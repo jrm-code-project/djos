@@ -6,7 +6,7 @@ differs from the naive reading of an earlier draft, and the reason, is logged
 in [DECISIONS.md](docs/DECISIONS.md). Where a document and DECISIONS.md disagree,
 fix the document.
 
-**Guides.** [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) covers building DJOS and booting it
+**Guides.** [docs/README.md](docs/README.md) is a quickstart and map of the documentation. [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) covers building DJOS and booting it
 under QEMU (emulated or accelerated) and Hyper-V. [docs/LOADING.md](docs/LOADING.md) covers the cold
 load, the warm load, and compiling and loading your own Lisp programs.
 
