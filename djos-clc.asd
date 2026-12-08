@@ -1,0 +1,20 @@
+;;; -*- mode: lisp; -*-
+
+(defsystem "djos-clc"
+  :description "CLC, the DJOS Common Lisp compiler (COMPILER.md, DECISIONS.md D38)"
+  :author "Joe Marshall <eval.apply@gmail.com>"
+  :license "MIT"
+  :depends-on ("djos-constants")
+  :components ((:file "clc")
+               (:file "clc-codegen" :depends-on ("clc"))
+               (:file "clc-asm" :depends-on ("clc"))
+               (:file "clc-unit" :depends-on ("clc-codegen" "clc-asm"))))
+
+(defsystem "djos-clc/test"
+  :description "CLC tests: host-side, and on the target in QEMU against the host's results"
+  :author "Joe Marshall <eval.apply@gmail.com>"
+  :license "MIT"
+  :depends-on ("djos-clc" "djos-kernel" "djos-os" "fiveam")
+  :components ((:file "clc-test")
+               (:file "clc-selfhost" :depends-on ("clc-test"))
+               (:file "clc-genesis" :depends-on ("clc-selfhost"))))

@@ -1,0 +1,32 @@
+# Build output (build.lisp, run-hyperv.ps1): disk images, the EFI binary, bundles, lib.fasl, VM disks
+/build/
+
+# Disk images: boot disks and the data disk (data/djos-data.vhdx is user data, created on first run)
+*.vhdx
+*.img
+# OVMF variable stores the run scripts copy next to a data disk
+*-ovmf-vars.fd
+
+# Compiled Lisp (SBCL and DJOS FASLs)
+*.fasl
+
+# Scratch files that test runs leave in the repository root
+/*.dat
+
+# Editor backups
+*~
+\#*#
+.#*
+
+# Python bytecode (tools/mkfont.py)
+__pycache__/
+*.pyc
+
+# Claude Code local state
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# OS clutter
+Thumbs.db
+Desktop.ini
+.DS_Store

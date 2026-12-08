@@ -1,0 +1,381 @@
+;;; -*- mode: lisp; -*-
+;;; Sequences (CLHS 17).  Most functions work on a list of the affected elements and rebuild a
+;;; sequence of the original kind; lists are handled directly where it matters.
+
+(in-package "DJOS-SYSTEM")
+
+(defun %check-sequence (s)
+  (if (or (listp s) (vectorp s)) s (error 'type-error :datum s :expected-type 'sequence)))
+
+(defun length (s)
+  (cond ((listp s) (let ((n 0))
+                     (loop (cond ((null s) (return n))
+                                 ((consp s) (setq n (+ n 1) s (cdr s)))
+                                 (t (error 'type-error :datum s :expected-type 'list))))))
+        ((simple-vector-p s) (%vector-length s))
+        ((%simple-string-p s) (%string-length s))
+        ((and (%array-p s) (%rank-one-p s))
+         (or (%array-fill-pointer s) (car (%array-dimensions s))))
+        (t (error 'type-error :datum s :expected-type 'sequence))))
+
+(defun elt (s i)
+  (cond ((listp s)
+         (let ((tail (nthcdr i s)))
+           (if (consp tail) (car tail) (error 'type-error :datum i :expected-type `(integer 0 (,(length s)))))))
+        (t (unless (and (integerp i) (>= i 0) (< i (length s)))
+             (error 'type-error :datum i :expected-type `(integer 0 (,(length s)))))
+           (row-major-aref s i))))
+
+(defun %setelt (s i v)
+  (if (listp s)
+      (let ((tail (nthcdr i s)))
+        (if (consp tail) (rplaca tail v) (error 'type-error :datum i :expected-type `(integer 0 (,(length s)))))
+        v)
+      (progn (unless (and (integerp i) (>= i 0) (< i (length s)))
+               (error 'type-error :datum i :expected-type `(integer 0 (,(length s)))))
+             (setf (row-major-aref s i) v))))
+(defun (setf elt) (v s i) (%setelt s i v))
+
+(defun %bounds (s start end)
+  (let ((n (length s)))
+    (let ((end (or end n)))
+      (unless (and (integerp end) (<= 0 end n))
+        (error 'type-error :datum end :expected-type `(or null (integer 0 ,n))))
+      (unless (and (integerp start) (<= 0 start end n))
+        (error 'type-error :datum start :expected-type `(integer 0 ,end)))
+      (unless (<= end n) (error 'type-error :datum end :expected-type `(integer 0 ,n)))
+      (values start end))))
+
+(defun %seq-list (s &optional (start 0) end)
+  "A fresh list of the elements of S from START below END."
+  (multiple-value-bind (start end) (%bounds s start end)
+    (if (listp s)
+        (let ((result nil) (tail (nthcdr start s)))
+          (dotimes (i (- end start) (nreverse result)) (push (car tail) result) (setq tail (cdr tail))))
+        (let ((result nil))
+          (do ((i (- end 1) (- i 1))) ((< i start) result) (push (row-major-aref s i) result))))))
+
+(defun %sequence-like (s list)
+  "A sequence of the same kind as S with the elements of LIST."
+  (cond ((listp s) list)
+        ((stringp s) (%string-from-list list (array-element-type s)))
+        ((bit-vector-p s) (make-array (length list) :element-type 'bit :initial-contents list))
+        ;; a specialised vector gives one of the same element type
+        ((not (eq (array-element-type s) t)) (make-array (length list) :element-type (array-element-type s) :initial-contents list))
+        (t (let ((r (%make-vector (length list))) (i 0))
+             (dolist (x list r) (%svset r i x) (setq i (+ i 1)))))))
+
+(defun %cdr-safe (x) (and (consp x) (cdr x)))
+
+(defun %string-from-list (list element-type)
+  ;; a simple string of ELEMENT-TYPE (BASE-CHAR or CHARACTER) holding the characters of LIST
+  (let ((r (%new-string (length list) (if (eq element-type 'base-char) 'base-char 'character))) (i 0))
+    (dolist (c list r) (%set-schar r i c) (setq i (+ i 1)))))
+
+(defun %make-sequence-of-type (type list)
+  (let ((head (if (consp type) (car type) type)))
+    (cond ((member head '(list cons null)) list)
+          ((member head '(string simple-string)) (%string-from-list list 'character))
+          ((member head '(base-string simple-base-string)) (%string-from-list list 'base-char))
+          ((member head '(bit-vector simple-bit-vector))
+           (make-array (length list) :element-type 'bit :initial-contents list))
+          ((member head '(vector simple-vector array simple-array))
+           (let* ((element (if (eq head 'simple-vector) t (and (consp type) (cdr type) (second type))))
+                  (upgraded (if (or (null (%cdr-safe type)) (eq element '*)) t (%upgrade-element-type element))))
+             (cond ((eq upgraded t) (%sequence-like #() list))
+                   ((%character-type-p upgraded) (%string-from-list list upgraded))
+                   (t (make-array (length list) :element-type upgraded :initial-contents list)))))
+          ((eq head 'sequence) list)
+          (t (let ((expander (%type-expander head)))
+               (if expander
+                   (%make-sequence-of-type (apply expander (if (consp type) (cdr type) nil)) list)
+                   (error 'type-error :datum type :expected-type '(satisfies %sequence-type-p))))))))
+
+(defun %sequence-type-p (type) (subtypep type 'sequence))
+
+(defun make-sequence (type size &key (initial-element nil initial-element-p))
+  ;; TYPE may be a class (named by its name); the result must be of TYPE, length included
+  (let* ((type (if (or (symbolp type) (consp type)) type (%class-name type)))
+         (result (%make-sequence-of-type type (make-list size :initial-element
+                                                         (if initial-element-p initial-element
+                                                             (%sequence-default-element type))))))
+    (unless (typep result type)
+      (error 'type-error :datum result :expected-type type))
+    result))
+
+(defun %sequence-default-element (type)
+  ;; an element a fresh sequence of TYPE can hold: 0 in a numeric vector, code 0 in a string
+  (when (member (if (consp type) (car type) type) '(bit-vector simple-bit-vector)) (return-from %sequence-default-element 0))
+  (let ((empty (%make-sequence-of-type type nil)))
+    (if (vectorp empty)
+        (let ((element-type (array-element-type empty)))
+          (cond ((eq element-type t) nil)
+                ((member element-type '(character base-char)) (code-char 0))
+                (t 0)))
+        nil)))
+
+(defun %check-unique-element-type (type)
+  (let ((element-types '()))
+    (dolist (alternative (cdr type))
+      (let ((r (ignore-errors (%make-sequence-of-type alternative '()))))
+        (when (vectorp r) (pushnew (array-element-type r) element-types :test #'equal))))
+    (when (cdr element-types)
+      (error 'simple-error :format-control "The element type of ~S is not determined." :format-arguments (list type)))))
+
+(defun %sequence-result (type list)
+  ;; the result of CONCATENATE, MERGE or MAP: a sequence of TYPE, length included
+  (let* ((type (if (or (symbolp type) (consp type)) type (%class-name type)))
+         (result (if (and (consp type) (eq (car type) 'or))
+                     ;; the first alternative that can hold the elements; vector alternatives
+                     ;; with different element types leave the result's element type unknown
+                     (dolist (alternative (progn (%check-unique-element-type type) (cdr type)) list)
+                       (let ((r (ignore-errors (%make-sequence-of-type alternative list))))
+                         (when (and r (typep r type)) (return r))))
+                     (%make-sequence-of-type type list))))
+    (unless (typep result type)
+      (error 'type-error :datum result :expected-type type))
+    result))
+
+(defun subseq (s start &optional end)
+  (if (listp s)
+      (multiple-value-bind (start end) (%bounds s start end)
+        (let ((result nil) (tail (nthcdr start s)))
+          (dotimes (i (- end start) (nreverse result)) (push (car tail) result) (setq tail (cdr tail)))))
+      (let ((elements (%seq-list s start end)))
+        (if (%array-p s)
+            ;; a fresh simple vector of the same element type
+            (make-array (length elements) :element-type (array-element-type s) :initial-contents elements)
+            (%sequence-like s elements)))))
+
+(defun (setf subseq) (new s start &optional end)
+  (replace s new :start1 start :end1 end)
+  new)
+
+(defun copy-seq (s) (subseq s 0))
+
+(defun reverse (s)
+  (if (listp s) (%reverse-list s) (%sequence-like s (%reverse-list (%seq-list s)))))
+
+(defun nreverse (s)
+  (if (listp s)
+      (let ((result nil))
+        (loop (when (null s) (return result))
+              (let ((next (cdr s))) (rplacd s result) (setq result s s next))))
+      (let ((n (length s)))
+        (dotimes (i (floor n 2) s)
+          (let ((tmp (row-major-aref s i)))
+            (setf (row-major-aref s i) (row-major-aref s (- n i 1)))
+            (setf (row-major-aref s (- n i 1)) tmp))))))
+
+(defun concatenate (type &rest sequences)
+  ;; SEQUENCE alone names no particular kind of result
+  (when (eq type 'sequence) (error 'simple-type-error :datum type :expected-type '(or list vector)
+                                   :format-control "~S is not a specific sequence type." :format-arguments (list type)))
+  (%sequence-result type (apply #'append (mapcar #'%seq-list sequences))))
+
+(defun map (type function sequence &rest more)
+  (let* ((lists (mapcar #'%seq-list (cons sequence more)))
+         (result (apply #'mapcar function lists)))
+    (if type (%sequence-result type result) nil)))
+
+(defun map-into (target function &rest sequences)
+  (let* ((lists (mapcar #'%seq-list sequences))
+         (n (if (and (vectorp target) (array-has-fill-pointer-p target))
+                (array-dimension target 0)
+                (length target))))
+    (let ((count 0))
+      (dotimes (i n)
+        (when (some #'endp lists) (return))
+        (%setelt-raw target i (apply function (mapcar #'car lists)))
+        (setq count (+ count 1))
+        (setq lists (mapcar #'cdr lists)))
+      ;; a fill pointer ends up after the last element stored (CLHS MAP-INTO)
+      (when (and (vectorp target) (array-has-fill-pointer-p target))
+        (setf (fill-pointer target) count)))
+    target))
+
+(defun %setelt-raw (s i v) (if (listp s) (rplaca (nthcdr i s) v) (setf (row-major-aref s i) v)))
+
+(defun some (predicate sequence &rest more)
+  (let ((lists (mapcar #'%seq-list (cons sequence more))))
+    (loop (when (some-endp lists) (return nil))
+          (let ((v (apply predicate (mapcar #'car lists)))) (when v (return v)))
+          (setq lists (mapcar #'cdr lists)))))
+(defun some-endp (lists) (dolist (l lists nil) (when (endp l) (return t))))
+(defun every (predicate sequence &rest more)
+  (let ((lists (mapcar #'%seq-list (cons sequence more))))
+    (loop (when (some-endp lists) (return t))
+          (unless (apply predicate (mapcar #'car lists)) (return nil))
+          (setq lists (mapcar #'cdr lists)))))
+(defun notany (predicate sequence &rest more) (not (apply #'some predicate sequence more)))
+(defun notevery (predicate sequence &rest more) (not (apply #'every predicate sequence more)))
+
+(defun reduce (function sequence &key key from-end (start 0) end (initial-value nil initial-value-p))
+  (let* ((key (%key-function key))
+         (items (mapcar key (%seq-list sequence start end))))
+    (when from-end (setq items (nreverse items)))
+    (cond ((null items) (if initial-value-p initial-value (funcall function)))
+          (t (let ((acc (if initial-value-p initial-value (pop items))))
+               (dolist (x items acc)
+                 (setq acc (if from-end (funcall function x acc) (funcall function acc x)))))))))
+
+;;; searching: the general engine returns the indices of the matching elements
+
+(defun %matching-indices (predicate sequence start end key from-end count)
+  (let* ((key (%key-function key))
+         (elements (%seq-list sequence start end))
+         (indices nil))
+    ;; the test sees the elements in the order the search goes: from the end with FROM-END
+    (if from-end
+        (let ((i (+ start (length elements) -1)))
+          (dolist (x (reverse elements))
+            (when (and count (>= (length indices) count)) (return))
+            (when (funcall predicate (funcall key x)) (push i indices))
+            (setq i (- i 1)))
+          (setq indices (nreverse indices)))
+        (let ((i start))
+          (dolist (x elements)
+            ;; the search stops at the COUNTth match: later elements are not seen
+            (when (and count (>= (length indices) count)) (return))
+            (when (funcall predicate (funcall key x)) (push i indices))
+            (setq i (+ i 1)))
+          (setq indices (nreverse indices))))
+    (when (and count (< count (length indices)))
+      (setq indices (subseq indices 0 (max count 0))))
+    indices))
+
+(defun %item-predicate (item test test-not)
+  (let ((test (%test-function test test-not))) (lambda (x) (funcall test item x))))
+
+(defun find-if (predicate sequence &key key from-end (start 0) end)
+  (let ((indices (%matching-indices predicate sequence start end key from-end 1)))
+    (if indices (elt sequence (car indices)) nil)))
+(defun find-if-not (predicate sequence &rest keys) (apply #'find-if (complement predicate) sequence keys))
+(defun find (item sequence &key key test test-not from-end (start 0) end)
+  (find-if (%item-predicate item test test-not) sequence :key key :from-end from-end :start start :end end))
+
+(defun position-if (predicate sequence &key key from-end (start 0) end)
+  (car (%matching-indices predicate sequence start end key from-end 1)))
+(defun position-if-not (predicate sequence &rest keys) (apply #'position-if (complement predicate) sequence keys))
+(defun position (item sequence &key key test test-not from-end (start 0) end)
+  (position-if (%item-predicate item test test-not) sequence :key key :from-end from-end :start start :end end))
+
+(defun count-if (predicate sequence &key key from-end (start 0) end)
+  (length (%matching-indices predicate sequence start end key from-end nil)))
+(defun count-if-not (predicate sequence &rest keys) (apply #'count-if (complement predicate) sequence keys))
+(defun count (item sequence &key key test test-not from-end (start 0) end)
+  (count-if (%item-predicate item test test-not) sequence :key key :from-end from-end :start start :end end))
+
+(defun remove-if (predicate sequence &key key from-end (start 0) end count)
+  (let ((indices (%matching-indices predicate sequence start end key from-end count)) (i 0) (result nil))
+    (if (null indices)
+        sequence
+        (progn
+          (dolist (x (%seq-list sequence))
+            (unless (member i indices) (push x result))
+            (setq i (+ i 1)))
+          (%sequence-like sequence (nreverse result))))))
+(defun remove-if-not (predicate sequence &rest keys) (apply #'remove-if (complement predicate) sequence keys))
+(defun remove (item sequence &key key test test-not from-end (start 0) end count)
+  (remove-if (%item-predicate item test test-not) sequence :key key :from-end from-end :start start :end end :count count))
+(defun delete-if (predicate sequence &rest keys) (apply #'remove-if predicate sequence keys))
+(defun delete-if-not (predicate sequence &rest keys) (apply #'remove-if-not predicate sequence keys))
+(defun delete (item sequence &rest keys) (apply #'remove item sequence keys))
+
+(defun substitute-if (new predicate sequence &key key from-end (start 0) end count)
+  (let ((indices (%matching-indices predicate sequence start end key from-end count)) (i 0) (result nil))
+    (dolist (x (%seq-list sequence))
+      (push (if (member i indices) new x) result)
+      (setq i (+ i 1)))
+    (%sequence-like sequence (nreverse result))))
+(defun substitute-if-not (new predicate sequence &rest keys) (apply #'substitute-if new (complement predicate) sequence keys))
+(defun substitute (new old sequence &key key test test-not from-end (start 0) end count)
+  (substitute-if new (%item-predicate old test test-not) sequence :key key :from-end from-end :start start :end end :count count))
+(defun nsubstitute-if (new predicate sequence &key key from-end (start 0) end count)
+  (dolist (i (%matching-indices predicate sequence start end key from-end count) sequence)
+    (%setelt-raw sequence i new)))
+(defun nsubstitute-if-not (new predicate sequence &rest keys) (apply #'nsubstitute-if new (complement predicate) sequence keys))
+(defun nsubstitute (new old sequence &key key test test-not from-end (start 0) end count)
+  (nsubstitute-if new (%item-predicate old test test-not) sequence :key key :from-end from-end :start start :end end :count count))
+
+(defun remove-duplicates (sequence &key key test test-not from-end (start 0) end)
+  (let* ((key (%key-function key)) (test (%test-function test test-not))
+         (all (%seq-list sequence))
+         (before (subseq all 0 start))
+         (middle (%seq-list sequence start end))
+         (after (nthcdr (length (append before middle)) all))
+         (kept nil))
+    (if from-end
+        (dolist (x middle) (unless (member (funcall key x) kept :key key :test test) (push x kept)))
+        (loop for (x . rest) on middle
+              do (unless (member (funcall key x) rest :key key :test test) (push x kept))))
+    (%sequence-like sequence (append before (nreverse kept) after))))
+(defun delete-duplicates (sequence &rest keys) (apply #'remove-duplicates sequence keys))
+
+(defun fill (sequence item &key (start 0) end)
+  (multiple-value-bind (start end) (%bounds sequence start end)
+    (do ((i start (+ i 1))) ((>= i end) sequence) (%setelt-raw sequence i item))))
+
+(defun replace (target source &key (start1 0) end1 (start2 0) end2)
+  (multiple-value-bind (start1 end1) (%bounds target start1 end1)
+    (let ((items (%seq-list source start2 end2)))
+      (do ((i start1 (+ i 1))) ((or (>= i end1) (null items)) target)
+        (%setelt-raw target i (pop items))))))
+
+(defun mismatch (s1 s2 &key from-end test test-not key (start1 0) end1 (start2 0) end2)
+  (let* ((test (%test-function test test-not)) (key (%key-function key))
+         (l1 (%seq-list s1 start1 end1)) (l2 (%seq-list s2 start2 end2)))
+    (if from-end
+        (let ((r1 (reverse l1)) (r2 (reverse l2)) (i (+ start1 (length l1))))
+          (loop (cond ((and (null r1) (null r2)) (return nil))
+                      ((or (null r1) (null r2) (not (funcall test (funcall key (car r1)) (funcall key (car r2)))))
+                       (return i)))
+                (setq r1 (cdr r1) r2 (cdr r2) i (- i 1))))
+        (let ((i start1))
+          (loop (cond ((and (null l1) (null l2)) (return nil))
+                      ((or (null l1) (null l2) (not (funcall test (funcall key (car l1)) (funcall key (car l2)))))
+                       (return i)))
+                (setq l1 (cdr l1) l2 (cdr l2) i (+ i 1)))))))
+
+(defun search (s1 s2 &key from-end test test-not key (start1 0) end1 (start2 0) end2)
+  (let* ((test (%test-function test test-not)) (key (%key-function key))
+         (pattern (mapcar key (%seq-list s1 start1 end1)))
+         (text (mapcar key (%seq-list s2 start2 end2)))
+         (n (length pattern)) (found nil) (i start2))
+    (loop
+      (let ((p pattern) (tail text) (ok t))
+        (dotimes (k n) (when (or (null tail) (not (funcall test (car p) (car tail)))) (setq ok nil) (return))
+          (setq p (cdr p) tail (cdr tail)))
+        (when ok (setq found i) (unless from-end (return found))))
+      (when (null text) (return found))
+      (setq text (cdr text) i (+ i 1)))))
+
+(defun %merge-lists (a b predicate key)
+  (let ((result nil))
+    (loop
+      (cond ((null a) (return (nreconc result b)))
+            ((null b) (return (nreconc result a)))
+            ((funcall predicate (funcall key (car b)) (funcall key (car a))) (push (pop b) result))
+            (t (push (pop a) result))))))
+
+(defun %merge-sort (list predicate key)
+  (let ((n (length list)))
+    (if (<= n 1)
+        list
+        (let* ((half (floor n 2))
+               (a (%merge-sort (subseq list 0 half) predicate key))
+               (b (%merge-sort (nthcdr half list) predicate key)))
+          (%merge-lists a b predicate key)))))
+
+(defun stable-sort (sequence predicate &key key)
+  (let ((sorted (%merge-sort (%seq-list sequence) predicate (%key-function key))))
+    (if (listp sequence)
+        sorted
+        (progn (replace sequence sorted) sequence))))
+(defun sort (sequence predicate &key key) (stable-sort sequence predicate :key key))
+
+(defun merge (type a b predicate &key key)
+  (%sequence-result type (%merge-lists (%seq-list a) (%seq-list b) predicate (%key-function key))))
+
+(defun complement (function) (lambda (&rest arguments) (not (apply function arguments))))
+(defun constantly (value) (lambda (&rest arguments) (declare (ignore arguments)) value))

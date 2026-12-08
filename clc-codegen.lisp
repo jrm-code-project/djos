@@ -1,0 +1,1438 @@
+;;; -*- mode: lisp; -*-
+;;; CLC code generation: IR (clc.lisp) -> LAP.
+;;;
+;;; Every value lives in RAX or on the stack: expressions leave their value in RAX (and, in a
+;;; multiple-value context, the value count as a fixnum in RCX, with all the values in the values
+;;; buffer when the count is not 1).  Temporaries are pushed; *DEPTH* counts them, relative to the
+;;; frame's slots or, inside a region whose stack depth is only known at run time (multiple values
+;;; being collected, PROGV bindings), to an RSP saved in a slot (*BASE*).  Local exits restore RSP
+;;; from the (base, depth) of their target.
+;;;
+;;; Static space used by the generated code and its runtime (D38): the unwind chain, the binding
+;;; chain and the values buffer.
+;;;   unwind entry (6 words, on the control stack): link, catch tag, RBP, binding chain, resume
+;;;     address, kind (fixnum 0 catch, 1 block/tagbody, 2 unwind-protect)
+;;;   binding record (3 words): old value, symbol, link
+
+(in-package "DJOS-CLC")
+
+(defconstant +chain-address+ (+ djos-constants:+static-base+ 8192) "Head of the unwind chain (a stack address or 0).")
+(defconstant +binding-address+ (+ djos-constants:+static-base+ 8200) "Head of the binding chain (a stack address or 0).")
+(defconstant +values-address+ (+ djos-constants:+static-base+ 8448) "The values buffer.")
+(defconstant +values-limit+ 256 "MULTIPLE-VALUES-LIMIT.")
+(defconstant +runtime-root-slot+ 10 "Static root slot of the runtime's package registry.")
+
+(defconstant +nil+ djos-constants:+nil-descriptor+)
+(defconstant +t+ djos-constants:+t-descriptor+)
+(defparameter +unbound+ (djos-constants:widetag :unbound-marker))
+(defparameter +closure-widetag+ (djos-constants:widetag :closure))
+(defparameter +symbol-widetag+ (djos-constants:widetag :symbol))
+
+(defun fixnum-value (n) (* 2 n))
+
+;;; Symbol (OBJECT-LAYOUT.md 7, as packages.lisp lays it out): value, function, plist, name, package,
+;;; flags.  Element E of an other-pointer object is at descriptor + 1 + 8E.
+(defun element-offset (e) (+ 1 (* 8 e)))
+(defun fun-element-offset (e) (+ 5 (* 8 e)))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Per-unit and per-function state
+
+(defvar *code*)
+(defvar *fn*)
+(defvar *depth*)
+(defvar *base*)
+(defvar *unwind-entries* '()
+  "Stack positions (base . depth) of the unwind entries the code being generated has pushed, innermost first.")
+(defvar *nslots*)
+(defvar *pending-fns*)
+(defvar *unit-constants*)            ; hash: object -> index
+(defvar *unit-constant-list*)        ; objects in index order (reversed)
+(defvar *unit-literals*)             ; alist (string . label)
+(defvar *label-counter* 0)
+(defvar *unit-name* "U")
+
+(defun emit (&rest instructions) (dolist (i instructions) (push i *code*)))
+(defun emit-list (instructions) (dolist (i instructions) (push i *code*)))
+
+(defun new-label (prefix)
+  (intern (format nil "~A-~A~D" *unit-name* prefix (incf *label-counter*)) "KEYWORD"))
+
+(defun new-slot () (prog1 *nslots* (incf *nslots*)))
+(defun slot (k) `(@ (+ :rbp ,(* -8 (1+ k)))))
+
+(defun push-rax () (emit '(push :rax)) (incf *depth*))
+(defun pop-reg (reg) (emit `(pop ,reg)) (decf *depth*))
+
+(defun absolute (address) `(@ ,address))
+
+(defun fn-entry-label (fn)
+  (or (fn-label fn)
+      (setf (fn-label fn)
+            (if (fn-raw fn)
+                (raw-label (fn-name fn))
+                (new-label (format nil "F-~A-" (let ((n (fn-name fn)))
+                                                 (if (symbolp n) (remove-if-not #'alphanumericp (symbol-name n)) "LAMBDA"))))))))
+
+(defun raw-label (name)
+  (intern (format nil "CLC-RAW-~A" (symbol-name name)) "KEYWORD"))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Constants
+
+(defun single-float-descriptor (x)
+  (logior (ash (ldb (byte 32 0) #+sbcl (sb-kernel:single-float-bits x) #-sbcl (djos-system::%single-bits x)) 32)
+          (djos-constants:widetag :single-float)))
+
+(defun immediate-constant? (x)
+  (or (null x) (eq x t) (characterp x) (typep x 'single-float)
+      (and (integerp x) (<= (- (expt 2 62)) x (1- (expt 2 62))))
+      (and (stringp x) (every (lambda (c) (< (char-code c) 256)) x))))
+
+(defun constant-index (x)
+  (or (gethash x *unit-constants*)
+      (progn (when (fn-raw *fn*) (error "Raw function ~S uses the constant ~S" (fn-name *fn*) x))
+             (push x *unit-constant-list*)
+             (setf (gethash x *unit-constants*) (hash-table-count *unit-constants*)))))
+
+(defun literal-label (string)
+  (or (cdr (assoc string *unit-literals* :test #'string=))
+      (let ((label (new-label "STR")))
+        (push (cons string label) *unit-literals*)
+        label)))
+
+(defun cg-constant (x)
+  (cond ((null x) (emit `(mov :eax ,+nil+)))
+        ((eq x t) (emit `(mov :eax ,+t+)))
+        ((characterp x) (emit `(mov :eax ,(+ (ash (char-code x) 8) (djos-constants:widetag :character)))))
+        ((typep x 'single-float) (emit `(mov :rax ,(single-float-descriptor x))))
+        ((and (integerp x) (<= (- (expt 2 62)) x (1- (expt 2 62))))
+         (let ((v (fixnum-value x)))
+           (if (<= (- (expt 2 31)) v (1- (expt 2 31)))
+               (emit `(mov :rax ,v))
+               (emit `(mov :rax ,(ldb (byte 64 0) v))))))
+        ((and (stringp x) (every (lambda (c) (< (char-code c) 256)) x))
+         (emit `(lea :rax (@ ,(literal-label (coerce x 'simple-string))))
+               `(add :rax ,djos-constants:+other-lowtag+)))
+        (t (let ((k (constant-index x)))
+             (emit `(mov :rax ,(slot 2))
+                   `(mov :rax (@ (+ :rax ,(element-offset k)))))))))
+
+(defun literal-data ()
+  (loop for (string . label) in (reverse *unit-literals*)
+        for characters = (map 'list #'char-code string)
+        for padding = (- (* 16 (ceiling (+ 16 (length characters) 1) 16)) 16 (length characters))
+        append `((:align 16)
+                 (:label ,label)
+                 (:data :byte ,@(loop for k below 8 collect (ldb (byte 8 (* 8 k)) (djos-constants:widetag :simple-base-string)))
+                        ,@(loop for k below 8 collect (ldb (byte 8 (* 8 k)) (* 2 (length characters))))
+                        ,@characters ,@(make-list padding :initial-element 0)))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Variables
+
+(defun free-index (var)
+  (or (position var (fn-free *fn*))
+      (error "Variable ~S is not available in ~S" (var-name var) (fn-name *fn*))))
+
+(defun load-var-cell (var)
+  "RAX = the slot contents of VAR as seen from the current function (the value, or its value cell)."
+  (if (eq (var-owner var) *fn*)
+      (emit `(mov :rax ,(slot (var-slot var))))
+      (emit `(mov :rax ,(slot 0))
+            `(mov :rax (@ (+ :rax ,(fun-element-offset (+ 2 (free-index var)))))))))
+
+(defun load-var (var)
+  (load-var-cell var)
+  (when (var-boxed? var) (emit '(mov :rax (@ (+ :rax -7))))))
+
+(defun card-mark (register &optional (offset 0))
+  "Marks the card of the address REGISTER + OFFSET (clobbers R11)."
+  (emit `(lea :r11 (@ (+ ,register ,offset)))
+        '(shr :r11 9)
+        '(mov :byte (@ (+ :r12 :r11)) 0)))
+
+(defun store-var (var)
+  "Stores RAX into VAR; RAX and RCX are preserved."
+  (cond ((and (eq (var-owner var) *fn*) (not (var-boxed? var)))
+         (emit `(mov ,(slot (var-slot var)) :rax)))
+        ((var-boxed? var)
+         (if (eq (var-owner var) *fn*)
+             (emit `(mov :r8 ,(slot (var-slot var))))
+             (emit `(mov :r8 ,(slot 0))
+                   `(mov :r8 (@ (+ :r8 ,(fun-element-offset (+ 2 (free-index var))))))))
+         (emit '(mov (@ (+ :r8 -7)) :rax))
+         (card-mark :r8 -7))
+        (t (error "Assignment to the closed-over variable ~S, which is not boxed" (var-name var)))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Allocation
+
+(defun emit-cons ()
+  "RAX = (cons RAX RCX)."
+  (let ((retry (new-label "CONS")) (ok (new-label "CONSOK")))
+    (emit `(:label ,retry)
+          '(mov :r8 :r13)
+          '(add :r13 16)
+          '(cmp :r13 :r14)
+          `(jbe ,ok)
+          '(sub :r13 16)
+          '(push :rax)
+          '(push :rcx)
+          '(call :generic-alloc-trap)
+          '(pop :rcx)
+          '(pop :rax)
+          `(jmp ,retry)
+          `(:label ,ok)
+          '(mov (@ :r8) :rax)
+          '(mov (@ (+ :r8 8)) :rcx)
+          `(lea :rax (@ (+ :r8 ,djos-constants:+list-lowtag+))))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Stack bases
+
+(defun set-rsp (base depth)
+  (emit `(:set-rsp ,base ,depth)))
+
+(defun resolve-pseudo (instructions nslots)
+  (loop for i in instructions
+        append (if (and (consp i) (eq (first i) :set-rsp))
+                   (destructuring-bind (base depth) (rest i)
+                     (if base
+                         `((mov :rsp ,(slot base)) ,@(when (plusp depth) `((lea :rsp (@ (+ :rsp ,(* -8 depth)))))))
+                         `((lea :rsp (@ (+ :rbp ,(* -8 (+ nslots depth))))))))
+                   (list i))))
+
+(defmacro with-dynamic-base ((slot-var) &body body)
+  "Runs BODY (which emits code) with the stack base moved to the current RSP, saved in a new slot."
+  `(let ((,slot-var (new-slot)))
+     (emit `(mov ,(slot ,slot-var) :rsp))
+     (let ((*base* ,slot-var) (*depth* 0))
+       ,@body)))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Multiple values
+
+(defun buffer-operand (k) `(@ ,(+ +values-address+ (* 8 k))))
+
+(defun single (ctx) (when (eq ctx :mv) (emit '(mov :ecx 2))))
+
+(defun push-values-dynamically ()
+  "Pushes the values in RAX/RCX (first value pushed first); leaves the count in RCX."
+  (let ((multi (new-label "MV")) (loop (new-label "MVLOOP")) (done (new-label "MVDONE")))
+    (emit '(cmp :rcx 2) `(jne ,multi)
+          '(push :rax) `(jmp ,done)
+          `(:label ,multi)
+          '(xor :r10d :r10d)
+          `(mov :r11 ,+values-address+)
+          `(:label ,loop)
+          '(cmp :r10 :rcx) `(jae ,done)
+          '(mov :r9 (@ (+ :r11 (* :r10 4))))
+          '(push :r9)
+          '(add :r10 2)
+          `(jmp ,loop)
+          `(:label ,done))))
+
+(defun save-values ()
+  "Pushes the values in RAX/RCX and then their count."
+  (push-values-dynamically)
+  (emit '(push :rcx)))
+
+(defun restore-values ()
+  "Pops what SAVE-VALUES pushed into RAX/RCX and the values buffer."
+  (let ((multi (new-label "RV")) (loop (new-label "RVLOOP")) (done (new-label "RVDONE")))
+    (emit '(pop :rcx)
+          '(cmp :rcx 2) `(jne ,multi)
+          '(pop :rax) `(jmp ,done)
+          `(:label ,multi)
+          '(mov :r10 :rcx)
+          `(mov :r11 ,+values-address+)
+          `(:label ,loop)
+          '(test :r10 :r10) `(je ,(intern (format nil "~A-FIRST" loop) "KEYWORD"))
+          '(sub :r10 2)
+          '(pop :r9)
+          '(mov (@ (+ :r11 (* :r10 4))) :r9)
+          `(jmp ,loop)
+          `(:label ,(intern (format nil "~A-FIRST" loop) "KEYWORD"))
+          `(mov :eax ,+nil+)
+          '(test :rcx :rcx) `(je ,done)
+          '(mov :rax (@ :r11))
+          `(:label ,done))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Unwind entries
+
+(defun push-unwind-entry (kind resume &optional tag-in-rax)
+  "Pushes an unwind entry (the catch tag is RAX if TAG-IN-RAX) and makes it the chain's head."
+  (emit `(push ,(fixnum-value kind))
+        `(lea :r8 (@ ,resume)) '(push :r8)
+        `(mov :r8 ,(absolute +binding-address+)) '(push :r8)
+        '(push :rbp)
+        (if tag-in-rax '(push :rax) '(push 0))
+        `(mov :r8 ,(absolute +chain-address+)) '(push :r8)
+        `(mov ,(absolute +chain-address+) :rsp))
+  (incf *depth* 6)
+  (push (cons *base* *depth*) *unwind-entries*))
+
+(defun pop-unwind-entry ()
+  (emit '(mov :r8 (@ :rsp))
+        `(mov ,(absolute +chain-address+) :r8)
+        '(add :rsp 48))
+  (decf *depth* 6)
+  (pop *unwind-entries*))
+
+(defun local-exit (base depth entries)
+  "Moves RSP to (BASE . DEPTH) for a local jump out to a point where ENTRIES unwind entries were
+pushed: a block or tagbody that closures exit non-locally has one, and a jump out of it must take
+the entries it leaves off the chain."
+  (let ((extra (- (length *unwind-entries*) entries)))
+    (when (plusp extra)
+      (let ((outermost (nth (1- extra) *unwind-entries*)))
+        (set-rsp (car outermost) (cdr outermost))
+        (emit '(mov :r8 (@ :rsp)) `(mov ,(absolute +chain-address+) :r8))))
+    (set-rsp base depth)))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Code generation for nodes
+
+(defun cg (node ctx)
+  (ecase (first node)
+    (:const (cg-constant (second node)) (single ctx))
+    (:const-slot (emit `(mov :rax ,(slot 2))
+                       `(mov :rax (@ (+ :rax ,(element-offset (second node))))))
+     (single ctx))
+    (:set-const-slot (cg (third node) :value)
+     (emit `(mov :r8 ,(slot 2)))
+     (emit `(mov (@ (+ :r8 ,(element-offset (second node)))) :rax))
+     (card-mark :r8 (element-offset (second node)))
+     (single ctx))
+    (:ref (load-var (second node)) (single ctx))
+    (:set (cg (third node) :value) (store-var (second node)) (single ctx))
+    (:gref (cg-gref (second node)) (single ctx))
+    (:gset (cg-gset (second node) (third node)) (single ctx))
+    (:if (cg-if node ctx))
+    (:seq (loop for (n . more) on (rest node)
+                do (cg n (if more :effect ctx))))
+    (:bind (cg-bind (second node) (third node) nil (fourth node) ctx))
+    (:mvbind (cg-bind (second node) nil (third node) (fourth node) ctx))
+    (:closure (cg-closure (second node)) (single ctx))
+    (:call (cg-call (second node) (third node)))
+    (:gcall (cg-gcall (second node) (third node)))
+    (:gfun (cg-gfun (second node)) (single ctx))
+    (:prim (cg-prim (second node) (third node) ctx))
+    (:block (cg-block node ctx))
+    (:return (cg-return node))
+    (:tagbody (cg-tagbody node) (single ctx))
+    (:go (cg-go node))
+    (:catch (cg-catch node ctx))
+    (:throw (cg-throw node))
+    (:uwp (cg-uwp node ctx))
+    (:mvcall (cg-mvcall node))
+    (:mvprog1 (cg-mvprog1 node ctx))
+    (:progv (cg-progv node ctx))))
+
+(defun cg-if (node ctx)
+  (destructuring-bind (test then else) (rest node)
+    (let ((else-label (new-label "ELSE")) (end (new-label "ENDIF")))
+      (cg test :value)
+      (emit `(cmp :rax ,+nil+) `(je ,else-label))
+      (cg then ctx)
+      (emit `(jmp ,end) `(:label ,else-label))
+      (cg else ctx)
+      (emit `(:label ,end)))))
+
+(defun load-symbol (symbol)
+  (if (null symbol) (emit `(mov :eax ,+nil+)) (cg-constant symbol)))
+
+(defun cg-gref (symbol)
+  (let ((ok (new-label "BOUND")))
+    (load-symbol symbol)
+    (emit '(mov :r8 :rax)
+          `(mov :rax (@ (+ :rax ,(element-offset 0))))
+          `(cmp :rax ,+unbound+) `(jne ,ok)
+          '(mov :rax :r8)
+          '(call :clc-unbound-variable)
+          `(:label ,ok))))
+
+(defun cg-gset (symbol value)
+  (cg value :value)
+  (push-rax)
+  (load-symbol symbol)
+  (pop-reg :rcx)
+  (emit `(mov (@ (+ :rax ,(element-offset 0))) :rcx))
+  (card-mark :rax (element-offset 0))
+  (emit '(mov :rax :rcx)))
+
+(defun bind-special (symbol value-slot)
+  "Pushes a binding record for SYMBOL and gives it the value in VALUE-SLOT."
+  (emit `(mov :r8 ,(absolute +binding-address+)) '(push :r8))
+  (load-symbol symbol)
+  (emit '(push :rax)
+        `(mov :r8 (@ (+ :rax ,(element-offset 0)))) '(push :r8)
+        `(mov ,(absolute +binding-address+) :rsp)
+        `(mov :r8 ,(slot value-slot))
+        `(mov (@ (+ :rax ,(element-offset 0))) :r8))
+  (card-mark :rax (element-offset 0))
+  (incf *depth* 3))
+
+(defun unbind-special ()
+  "Pops a binding record, restoring the old value; RAX and RCX are preserved."
+  (emit '(pop :r8) '(pop :r9)
+        `(mov (@ (+ :r9 ,(element-offset 0))) :r8))
+  (card-mark :r9 (element-offset 0))
+  (emit '(pop :r8) `(mov ,(absolute +binding-address+) :r8))
+  (decf *depth* 3))
+
+(defun cg-bind (vars inits mv-form body ctx)
+  (let ((temps (mapcar (lambda (v) (declare (ignore v)) (new-slot)) vars)))
+    (if mv-form
+        (let ((multi (new-label "MVB")) (done (new-label "MVBDONE")))
+          (cg mv-form :mv)
+          (emit '(cmp :rcx 2) `(jne ,multi))
+          (loop for temp in temps for k from 0
+                do (if (zerop k)
+                       (emit `(mov ,(slot temp) :rax))
+                       (emit `(mov :qword ,(slot temp) ,+nil+))))
+          (emit `(jmp ,done) `(:label ,multi))
+          (loop for temp in temps for k from 0
+                for skip = (new-label "MVBSKIP")
+                do (emit `(mov :r8d ,+nil+)
+                         `(cmp :rcx ,(fixnum-value k)) `(jle ,skip)
+                         `(mov :r8 ,(buffer-operand k))
+                         `(:label ,skip)
+                         `(mov ,(slot temp) :r8)))
+          (emit `(:label ,done)))
+        (loop for init in inits for temp in temps
+              do (cg init :value)
+                 (emit `(mov ,(slot temp) :rax))))
+    (let ((specials 0))
+      (loop for var in vars for temp in temps
+            do (cond ((var-special var)
+                      (bind-special (var-name var) temp)
+                      (incf specials))
+                     ((var-boxed? var)
+                      (emit `(mov :rax ,(slot temp)) `(mov :ecx ,+nil+))
+                      (emit-cons)
+                      (emit `(mov ,(slot temp) :rax))
+                      (setf (var-slot var) temp))
+                     (t (setf (var-slot var) temp))))
+      (cg body ctx)
+      (dotimes (k specials) (unbind-special)))))
+
+(defun cg-closure (fn)
+  (when (fn-raw fn) (error "A raw function cannot be a closure: ~S" (fn-name fn)))
+  (push fn *pending-fns*)
+  (let ((free (fn-free fn)))
+    (emit `(mov :eax ,(fixnum-value (+ 2 (length free))))
+          '(call :generic-vector-alloc)
+          '(mov :r9 :rax)
+          `(mov :qword (@ (+ :r9 ,(- djos-constants:+other-lowtag+))) ,+closure-widetag+)
+          `(lea :rcx (@ ,(fn-entry-label fn)))
+          `(mov (@ (+ :r9 ,(element-offset 0))) :rcx)
+          `(mov :rcx ,(slot 2))
+          `(mov (@ (+ :r9 ,(element-offset 1))) :rcx))
+    (loop for var in free for k from 2
+          do (load-var-cell var)
+             (emit `(mov (@ (+ :r9 ,(element-offset k))) :rax)))
+    (emit `(lea :rax (@ (+ :r9 ,(- djos-constants:+fun-lowtag+ djos-constants:+other-lowtag+)))))))
+
+(defun check-function-in-rax ()
+  (let ((ok (new-label "FUNOK")))
+    (emit '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+fun-lowtag+) `(je ,ok)
+          '(call :clc-coerce-function)
+          `(:label ,ok))))
+
+(defun push-arguments (args)
+  (dolist (a args) (cg a :value) (push-rax)))
+
+(defun cg-call (fnode args)
+  (let ((n (length args)))
+    (cg fnode :value)
+    (push-rax)
+    (push-arguments args)
+    (emit `(mov :rax (@ (+ :rsp ,(* 8 n)))))
+    (check-function-in-rax)
+    (emit `(mov :ecx ,(fixnum-value n))
+          `(call (@ (+ :rax ,(fun-element-offset 0))))
+          `(add :rsp ,(* 8 (1+ n)))
+          '(mov :rax :rdx))
+    (decf *depth* (1+ n))))
+
+(defun load-global-function (symbol)
+  (let ((ok (new-label "FDEF")))
+    (load-symbol symbol)
+    (emit '(mov :r8 :rax)
+          `(mov :rax (@ (+ :rax ,(element-offset 1))))
+          '(mov :ecx :eax) `(and :ecx ,djos-constants:+lowtag-mask+)
+          `(cmp :ecx ,djos-constants:+fun-lowtag+) `(je ,ok)
+          '(mov :rax :r8)
+          '(call :clc-undefined-function)
+          `(:label ,ok))))
+
+(defun cg-gcall (symbol args)
+  (let ((n (length args)))
+    (push-arguments args)
+    (load-global-function symbol)
+    (emit `(mov :ecx ,(fixnum-value n))
+          `(call (@ (+ :rax ,(fun-element-offset 0))))
+          '(mov :rax :rdx))
+    (when (plusp n) (emit `(add :rsp ,(* 8 n))))
+    (decf *depth* n)))
+
+(defun cg-gfun (symbol) (load-global-function symbol))
+
+(defun cg-block (node ctx)
+  (destructuring-bind (blk body) (rest node)
+    (setf (blk-ctx blk) ctx)
+    (if (blk-nonlocal blk)
+        (let ((resume (new-label "BLOCK")))
+          (push-unwind-entry 1 resume)
+          (when (blk-idvar blk)
+            (emit '(mov :rax :rsp))
+            (setf (var-slot (blk-idvar blk)) (new-slot))
+            (store-var (blk-idvar blk)))
+          (setf (blk-exit blk) resume (blk-base blk) *base* (blk-depth blk) *depth* (blk-entries blk) (length *unwind-entries*))
+          (cg body ctx)
+          (emit `(:label ,resume))
+          (pop-unwind-entry))
+        (let ((exit (new-label "BLOCKEND")))
+          (setf (blk-exit blk) exit (blk-base blk) *base* (blk-depth blk) *depth* (blk-entries blk) (length *unwind-entries*))
+          (cg body ctx)
+          (emit `(:label ,exit))))))
+
+(defun cg-return (node)
+  (destructuring-bind (blk id value) (rest node)
+    (let ((ctx (or (blk-ctx blk) :mv)))
+      (if (null id)
+          (progn (cg value ctx)
+                 (local-exit (blk-base blk) (blk-depth blk) (blk-entries blk))
+                 (emit `(jmp ,(blk-exit blk))))
+          (progn (cg id :value)
+                 (push-rax)
+                 (cg value (if (eq ctx :mv) :mv :value))
+                 (single (if (eq ctx :mv) nil :mv))
+                 (pop-reg :r8)
+                 (emit '(jmp :clc-unwind)))))))
+
+(defun cg-tagbody (node)
+  (destructuring-bind (tb items) (rest node)
+    (dolist (tag (tb-tags tb)) (setf (tag-label tag) (new-label "TAG")))
+    (if (tb-nonlocal tb)
+        (let ((resume (new-label "TBRESUME")) (start (new-label "TBSTART")))
+          (push-unwind-entry 1 resume)
+          (when (tb-idvar tb)
+            (emit '(mov :rax :rsp))
+            (setf (var-slot (tb-idvar tb)) (new-slot))
+            (store-var (tb-idvar tb)))
+          (setf (tb-base tb) *base* (tb-depth tb) *depth* (tb-entries tb) (length *unwind-entries*))
+          (emit `(jmp ,start) `(:label ,resume))
+          (dolist (tag (tb-tags tb))
+            (emit `(cmp :rax ,(fixnum-value (tag-index tag))) `(je ,(tag-label tag))))
+          (emit `(:label ,start))
+          (cg-tagbody-items items)
+          (pop-unwind-entry))
+        (progn (setf (tb-base tb) *base* (tb-depth tb) *depth* (tb-entries tb) (length *unwind-entries*))
+               (cg-tagbody-items items)))
+    (emit `(mov :eax ,+nil+))))
+
+(defun cg-tagbody-items (items)
+  (dolist (item items)
+    (if (tag-p item)
+        (emit `(:label ,(tag-label item)))
+        (cg item :effect))))
+
+(defun cg-go (node)
+  (destructuring-bind (tag id) (rest node)
+    (let ((tb (tag-tb tag)))
+      (if (null id)
+          (progn (local-exit (tb-base tb) (tb-depth tb) (tb-entries tb))
+                 (emit `(jmp ,(tag-label tag))))
+          (progn (cg id :value)
+                 (emit '(mov :r8 :rax)
+                       `(mov :eax ,(fixnum-value (tag-index tag)))
+                       ;; one value (the tag index): an UNWIND-PROTECT on the way saves RAX/RCX
+                       '(mov :ecx 2)
+                       '(jmp :clc-unwind)))))))
+
+(defun cg-catch (node ctx)
+  (destructuring-bind (tag body) (rest node)
+    (let ((resume (new-label "CATCH")) (ctx (if (eq ctx :effect) :effect :mv)))
+      (cg tag :value)
+      (push-unwind-entry 0 resume t)
+      (cg body ctx)
+      (emit `(:label ,resume))
+      (pop-unwind-entry))))
+
+(defun cg-throw (node)
+  (destructuring-bind (tag value) (rest node)
+    (cg tag :value)
+    (push-rax)
+    (cg value :mv)
+    (pop-reg :r8)
+    (emit '(jmp :clc-throw))))
+
+(defun cg-uwp (node ctx)
+  (destructuring-bind (protected cleanup) (rest node)
+    (let ((unwinding (new-label "UNWINDING")) (done (new-label "UWPDONE")))
+      (push-unwind-entry 2 unwinding)
+      (cg protected :mv)
+      (pop-unwind-entry)
+      (with-dynamic-base (s)
+        (declare (ignorable s))
+        (save-values)
+        (with-dynamic-base (s2)
+          (declare (ignorable s2))
+          (cg cleanup :effect))
+        (restore-values))
+      (emit `(jmp ,done))
+      ;; reached from CLC-UNWIND with RSP at the entry, R8 = the target, the values in RAX/RCX
+      (emit `(:label ,unwinding) '(add :rsp 48) '(push :r8))
+      (with-dynamic-base (s)
+        (declare (ignorable s))
+        (save-values)
+        (with-dynamic-base (s2)
+          (declare (ignorable s2))
+          (cg cleanup :effect))
+        (restore-values))
+      (emit '(pop :r8) '(jmp :clc-unwind))
+      (emit `(:label ,done))
+      (when (eq ctx :value) nil))))
+
+(defun cg-mvcall (node)
+  (destructuring-bind (fnode args) (rest node)
+    (let ((count (new-slot)) (outer-base *base*) (outer-depth *depth*))
+      (cg fnode :value)
+      (push-rax)
+      (emit `(mov :qword ,(slot count) 0))
+      (let ((b (new-slot)))
+        (dolist (arg args)
+          (emit `(mov ,(slot b) :rsp))
+          (let ((*base* b) (*depth* 0))
+            (cg arg :mv))
+          (push-values-dynamically)
+          (emit `(add ,(slot count) :rcx))))
+      (emit `(mov :r8 ,(slot count))
+            '(mov :rax (@ (+ :rsp (* :r8 4)))))
+      (check-function-in-rax)
+      (emit `(mov :rcx ,(slot count))
+            `(call (@ (+ :rax ,(fun-element-offset 0))))
+            '(mov :rax :rdx))
+      (set-rsp outer-base outer-depth)
+      (setf *depth* outer-depth))))
+
+(defun cg-mvprog1 (node ctx)
+  (destructuring-bind (first rest) (rest node)
+    (case ctx
+      (:mv (cg first :mv)
+       (let ((outer-base *base*) (outer-depth *depth*))
+         (with-dynamic-base (s)
+           (declare (ignorable s))
+           (save-values)
+           (with-dynamic-base (s2)
+             (declare (ignorable s2))
+             (cg rest :effect))
+           (restore-values))
+         (setf *base* outer-base *depth* outer-depth)))
+      (t (cg first :value)
+       (push-rax)
+       (cg rest :effect)
+       (pop-reg :rax)))))
+
+(defun cg-progv (node ctx)
+  (destructuring-bind (symbols values body) (rest node)
+    (let ((saved (new-slot)) (loop (new-label "PROGV")) (done (new-label "PROGVDONE"))
+          (unbound (new-label "PROGVUNBOUND")) (set (new-label "PROGVSET"))
+          (outer-base *base*) (outer-depth *depth*))
+      (cg symbols :value)
+      (push-rax)
+      (cg values :value)
+      (emit '(mov :r10 :rax))
+      (pop-reg :r9)
+      (emit `(mov :r8 ,(absolute +binding-address+))
+            `(mov ,(slot saved) :r8)
+            `(:label ,loop)
+            `(cmp :r9 ,+nil+) `(je ,done)
+            '(mov :rax (@ (+ :r9 -7)))
+            `(mov :r8 ,(absolute +binding-address+)) '(push :r8)
+            '(push :rax)
+            `(mov :r8 (@ (+ :rax ,(element-offset 0)))) '(push :r8)
+            `(mov ,(absolute +binding-address+) :rsp)
+            `(cmp :r10 ,+nil+) `(je ,unbound)
+            '(mov :r8 (@ (+ :r10 -7)))
+            '(mov :r10 (@ (+ :r10 1)))
+            `(jmp ,set)
+            `(:label ,unbound)
+            `(mov :r8d ,+unbound+)
+            `(:label ,set)
+            `(mov (@ (+ :rax ,(element-offset 0))) :r8))
+      (card-mark :rax (element-offset 0))
+      (emit '(mov :r9 (@ (+ :r9 1)))
+            `(jmp ,loop)
+            `(:label ,done))
+      (with-dynamic-base (s)
+        (declare (ignorable s))
+        (cg body ctx))
+      (emit `(mov :r8 ,(slot saved))
+            '(call :clc-unbind-to))
+      (set-rsp outer-base outer-depth)
+      (setf *base* outer-base *depth* outer-depth))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Functions
+
+(defun cg-function (fn)
+  "The LAP for FN."
+  (let* ((*fn* fn) (*code* '()) (*depth* 0) (*base* nil) (*unwind-entries* '()) (*nslots* 3)
+         (body-start (new-label "BODY")))
+    (declare (ignorable body-start))
+    (cg (fn-body fn) :mv)
+    (let* ((nslots *nslots*)
+           (body (resolve-pseudo (reverse *code*) nslots))
+           (label (fn-entry-label fn))
+           (nreq (fn-nreq fn)) (nopt (fn-nopt fn)))
+      `((:align 16)
+        ,@(when (fn-raw fn) `((:global ,label)))
+        (:label ,label)
+        (push :rbp)
+        (mov :rbp :rsp)
+        (sub :rsp ,(* 8 nslots))
+        (mov ,(slot 0) :rax)
+        (mov ,(slot 1) :rcx)
+        ,@(loop for k from 2 below nslots collect `(mov :qword ,(slot k) 0))
+        ,@(unless (fn-raw fn)
+            `((mov :r8 (@ (+ :rax ,(fun-element-offset 1))))
+              (mov ,(slot 2) :r8)))
+        ,@(when (plusp nreq) `((cmp :rcx ,(fixnum-value nreq)) (jl :clc-arity-error)))
+        ,@(unless (fn-rest-p fn) `((cmp :rcx ,(fixnum-value (+ nreq nopt))) (jg :clc-arity-error)))
+        ,@body
+        (mov :rdx :rax)
+        (mov :rsp :rbp)
+        (pop :rbp)
+        (ret)))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Primitives
+
+(defmacro defprim (name (min &optional (max min)) (args ctx) &body body)
+  `(setf (gethash ',name *primitives*)
+         (list ,min ,max (lambda (,args ,ctx) (declare (ignorable ,args ,ctx)) ,@body))))
+
+(defun cg-prim (name args ctx)
+  (funcall (third (gethash name *primitives*)) args ctx))
+
+(defun cg-args (args)
+  "Evaluates ARGS; the values end up in RAX, RCX, R9, R10 in order."
+  (let ((registers '(:rax :rcx :r9 :r10)))
+    (when (> (length args) 4) (error "Too many primitive arguments"))
+    (loop for (a . more) on args
+          do (cg a :value)
+             (when more (push-rax)))
+    (when args
+      (let ((n (length args)))
+        (unless (= n 1)
+          (emit `(mov ,(nth (1- n) registers) :rax))
+          (loop for k from (- n 2) downto 0 do (pop-reg (nth k registers))))))))
+
+(defun boolean-result (jump-if-true)
+  "RAX = T if the flags satisfy JUMP-IF-TRUE, else NIL."
+  (let ((yes (new-label "T")) (done (new-label "BOOL")))
+    (emit `(,jump-if-true ,yes) `(mov :eax ,+nil+) `(jmp ,done)
+          `(:label ,yes) `(mov :eax ,+t+) `(:label ,done))))
+
+(defun type-error-trap (code)
+  "Calls the type-error handler with the datum in RAX and the expected type CODE."
+  (emit `(mov :r8d ,(fixnum-value code)) '(call :clc-type-error)))
+
+(defparameter *type-codes*
+  '((:list . 0) (:cons . 1) (:fixnum . 2) (:symbol . 3) (:simple-vector . 4) (:simple-string . 5)
+    (:character . 6) (:function . 7) (:index . 8) (:other . 9) (:base-char . 10)))
+
+(defun check-type-code (name) (cdr (assoc name *type-codes*)))
+
+(defun check-lowtag (lowtag type &optional (register :rax))
+  (let ((ok (new-label "TYPEOK")))
+    (emit `(mov :r8d ,(if (eq register :rax) :eax :ecx)) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,lowtag) `(je ,ok))
+    (unless (eq register :rax) (emit `(mov :rax ,register)))
+    (type-error-trap (check-type-code type))
+    (emit `(:label ,ok))))
+
+(defun check-fixnum (register)
+  (let ((ok (new-label "FIXOK")))
+    (emit `(test ,(if (eq register :rax) :al :cl) 1) `(je ,ok))
+    (unless (eq register :rax) (emit `(mov :rax ,register)))
+    (type-error-trap (check-type-code :fixnum))
+    (emit `(:label ,ok))))
+
+(defun check-widetag (widetag type &optional (register :rax))
+  "Traps unless REGISTER holds an other-pointer whose header is WIDETAG."
+  (let ((bad (new-label "TYPEBAD")) (ok (new-label "TYPEOK")))
+    (emit `(mov :r8d ,(if (eq register :rax) :eax (ecase register (:rcx :ecx) (:r9 :r9d)))) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,bad)
+          `(cmp :byte (@ (+ ,register ,(- djos-constants:+other-lowtag+))) ,widetag) `(je ,ok)
+          `(:label ,bad))
+    (unless (eq register :rax) (emit `(mov :rax ,register)))
+    (type-error-trap (check-type-code type))
+    (emit `(:label ,ok))))
+
+(defprim cons (2) (args ctx)
+  (cg-args args) (emit-cons) (single ctx))
+
+(defun cg-car-cdr (args ctx offset checked)
+  (cg-args args)
+  (if checked
+      (let ((done (new-label "CXR")))
+        (emit `(cmp :rax ,+nil+) `(je ,done))
+        (check-lowtag djos-constants:+list-lowtag+ :list)
+        (emit `(mov :rax (@ (+ :rax ,offset))) `(:label ,done)))
+      (emit `(mov :rax (@ (+ :rax ,offset)))))
+  (single ctx))
+
+(defprim car (1) (args ctx) (cg-car-cdr args ctx -7 t))
+(defprim cdr (1) (args ctx) (cg-car-cdr args ctx 1 t))
+(defprim djos-system::%car (1) (args ctx) (cg-car-cdr args ctx -7 nil))
+(defprim djos-system::%cdr (1) (args ctx) (cg-car-cdr args ctx 1 nil))
+
+(defun cg-rplac (args ctx offset)
+  (cg-args args)
+  (check-lowtag djos-constants:+list-lowtag+ :cons)
+  (let ((ok (new-label "RPLOK")))
+    (emit `(cmp :rax ,+nil+) `(jne ,ok))
+    (type-error-trap (check-type-code :cons))
+    (emit `(:label ,ok)))
+  (emit `(mov (@ (+ :rax ,offset)) :rcx))
+  (card-mark :rax offset)
+  (single ctx))
+
+(defprim rplaca (2) (args ctx) (cg-rplac args ctx -7))
+(defprim rplacd (2) (args ctx) (cg-rplac args ctx 1))
+
+(defprim eq (2) (args ctx)
+  (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'je) (single ctx))
+
+(defun cg-predicate (args ctx test)
+  "TEST emits code on RAX that leaves the flags for JE meaning true."
+  (cg-args args) (funcall test) (boolean-result 'je) (single ctx))
+
+(defprim null (1) (args ctx) (cg-predicate args ctx (lambda () (emit `(cmp :rax ,+nil+)))))
+(defprim not (1) (args ctx) (cg-predicate args ctx (lambda () (emit `(cmp :rax ,+nil+)))))
+(defprim djos-system::%fixnump (1) (args ctx) (cg-predicate args ctx (lambda () (emit '(test :al 1)))))
+(defprim characterp (1) (args ctx)
+  (cg-predicate args ctx (lambda () (emit `(cmp :al ,(djos-constants:widetag :character))))))
+(defprim functionp (1) (args ctx)
+  (cg-predicate args ctx (lambda () (emit `(and :eax ,djos-constants:+lowtag-mask+) `(cmp :eax ,djos-constants:+fun-lowtag+)))))
+(defprim consp (1) (args ctx)
+  (cg-args args)
+  (let ((no (new-label "NOTCONS")) (done (new-label "CONSP")))
+    (emit `(cmp :rax ,+nil+) `(je ,no)
+          `(and :eax ,djos-constants:+lowtag-mask+) `(cmp :eax ,djos-constants:+list-lowtag+) `(jne ,no)
+          `(mov :eax ,+t+) `(jmp ,done)
+          `(:label ,no) `(mov :eax ,+nil+) `(:label ,done)))
+  (single ctx))
+(defprim listp (1) (args ctx)
+  (cg-predicate args ctx (lambda () (emit `(and :eax ,djos-constants:+lowtag-mask+) `(cmp :eax ,djos-constants:+list-lowtag+)))))
+(defprim djos-system::%lowtag (1) (args ctx)
+  (cg-args args) (emit `(and :eax ,djos-constants:+lowtag-mask+) '(shl :eax 1)) (single ctx))
+(defprim djos-system::%other-pointer-p (1) (args ctx)
+  (cg-predicate args ctx (lambda () (emit `(and :eax ,djos-constants:+lowtag-mask+) `(cmp :eax ,djos-constants:+other-lowtag+)))))
+(defprim djos-system::%instancep (1) (args ctx)
+  ;; instances are other-pointers with the INSTANCE widetag (the collector moves no other lowtag)
+  (cg-args args)
+  (let ((no (new-label "NOTINST")))
+    (emit '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,no)
+          `(cmp :byte (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :instance))
+          `(:label ,no)))
+  (boolean-result 'je)
+  (single ctx))
+(defprim djos-system::%read-tsc (0) (args ctx)
+  ;; the time-stamp counter divided by 4, as a fixnum
+  (emit '(rdtsc) '(shl :rdx 32) '(or :rax :rdx) '(shr :rax 2) '(shl :rax 1))
+  (single ctx))
+(defprim djos-system::%cmos-read (1) (args ctx)
+  ;; the byte in CMOS register N (the real-time clock)
+  (cg-args args)
+  (emit '(shr :eax 1) '(out #x70 :al) '(in :al #x71) '(movzx :eax :al) '(shl :eax 1))
+  (single ctx))
+(defprim djos-system::%io-in8 (1) (args ctx)
+  ;; the byte read from the I/O port (0-65535)
+  (cg-args args)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(xor :eax :eax) '(in :al :dx) '(shl :eax 1))
+  (single ctx))
+(defprim djos-system::%io-out8 (2) (args ctx)
+  ;; writes the byte to the I/O port; returns the byte
+  (cg-args args)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :eax 1) '(out :dx :al) '(mov :rax :r8))
+  (single ctx))
+(defprim djos-system::%widetag (1) (args ctx)
+  ;; the header's widetag for an other-pointer; the immediate's low byte otherwise
+  (cg-args args)
+  (let ((imm (new-label "IMM")) (done (new-label "WT")))
+    (emit '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,imm)
+          `(mov :al (@ (+ :rax ,(- djos-constants:+other-lowtag+)))) '(movzx :eax :al) `(jmp ,done)
+          `(:label ,imm) '(movzx :eax :al) `(:label ,done) '(shl :eax 1)))
+  (single ctx))
+
+;;; fixnum arithmetic: a fast path, else the generic function in the runtime
+
+(defun cg-arith (args ctx op slow)
+  (cg-args args)
+  (let ((slow-label (new-label "SLOW")) (done (new-label "ARITH")))
+    (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow-label))
+    (ecase op
+      (+ (emit '(mov :r8 :rax) '(add :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8)))
+      (- (emit '(mov :r8 :rax) '(sub :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8)))
+      (* (emit '(mov :r8 :rax) '(sar :r8 1) '(imul :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8))))
+    (emit `(jmp ,done) `(:label ,slow-label)
+          '(push :rax) '(push :rcx))
+    (load-global-function slow)
+    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0))))
+          '(add :rsp 16) '(mov :rax :rdx)
+          `(:label ,done))
+    (single ctx)))
+
+(defprim + (2) (args ctx) (cg-arith args ctx '+ (sys "%TWO-ARG-+")))
+(defprim - (2) (args ctx) (cg-arith args ctx '- (sys "%TWO-ARG--")))
+(defprim * (2) (args ctx) (cg-arith args ctx '* (sys "%TWO-ARG-*")))
+
+(defun cg-compare (args ctx jump slow)
+  (cg-args args)
+  (let ((slow-label (new-label "SLOW")) (done (new-label "CMP")))
+    (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow-label)
+          '(cmp :rax :rcx))
+    (boolean-result jump)
+    (emit `(jmp ,done) `(:label ,slow-label) '(push :rax) '(push :rcx))
+    (load-global-function slow)
+    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0))))
+          '(add :rsp 16) '(mov :rax :rdx)
+          `(:label ,done))
+    (single ctx)))
+
+(defprim < (2) (args ctx) (cg-compare args ctx 'jl (sys "%TWO-ARG-<")))
+(defprim > (2) (args ctx) (cg-compare args ctx 'jg (sys "%TWO-ARG->")))
+(defprim <= (2) (args ctx) (cg-compare args ctx 'jle (sys "%TWO-ARG-<=")))
+(defprim >= (2) (args ctx) (cg-compare args ctx 'jge (sys "%TWO-ARG->=")))
+(defprim = (2) (args ctx) (cg-compare args ctx 'je (sys "%TWO-ARG-=")))
+
+;;; unchecked fixnum operations for the runtime
+(defun cg-fixnum-op (args ctx instructions)
+  (cg-args args) (emit-list instructions) (single ctx))
+(defprim djos-system::%fx+ (2) (args ctx) (cg-fixnum-op args ctx '((add :rax :rcx))))
+(defprim djos-system::%fx- (2) (args ctx) (cg-fixnum-op args ctx '((sub :rax :rcx))))
+(defprim djos-system::%fx* (2) (args ctx) (cg-fixnum-op args ctx '((sar :rax 1) (imul :rax :rcx))))
+(defprim djos-system::%fx< (2) (args ctx) (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'jl) (single ctx))
+(defprim djos-system::%fx= (2) (args ctx) (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'je) (single ctx))
+(defprim djos-system::%fx-truncate (2) (args ctx)
+  ;; quotient; the remainder is the second value
+  (cg-args args)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(cqo) '(idiv :rcx) '(shl :rax 1) '(shl :rdx 1))
+  (if (eq ctx :mv)
+      (emit `(mov ,(buffer-operand 0) :rax) `(mov ,(buffer-operand 1) :rdx) '(mov :ecx 4))
+      nil))
+
+(defun cg-logical (args ctx instruction slow)
+  ;; fixnums inline; anything else (bignums, type errors) through the generic function SLOW
+  (cg-args args)
+  (let ((slow-label (new-label "SLOW")) (done (new-label "LOGICAL")))
+    (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow-label)
+          `(,instruction :rax :rcx) `(jmp ,done)
+          `(:label ,slow-label) '(push :rax) '(push :rcx))
+    (load-global-function slow)
+    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0))))
+          '(add :rsp 16) '(mov :rax :rdx)
+          `(:label ,done)))
+  (single ctx))
+(defprim logand (2) (args ctx) (cg-logical args ctx 'and (sys "%TWO-ARG-LOGAND")))
+(defprim logior (2) (args ctx) (cg-logical args ctx 'or (sys "%TWO-ARG-LOGIOR")))
+(defprim logxor (2) (args ctx) (cg-logical args ctx 'xor (sys "%TWO-ARG-LOGXOR")))
+(defprim lognot (1) (args ctx)
+  (cg-args args)
+  (let ((slow-label (new-label "SLOW")) (done (new-label "LOGNOT")))
+    (emit '(test :al 1) `(jne ,slow-label) '(xor :rax -2) `(jmp ,done)
+          `(:label ,slow-label) '(push :rax))
+    (load-global-function 'lognot)
+    (emit `(mov :ecx 2) `(call (@ (+ :rax ,(fun-element-offset 0))))
+          '(add :rsp 8) '(mov :rax :rdx)
+          `(:label ,done)))
+  (single ctx))
+(defprim djos-system::%fx-ash (2) (args ctx)
+  ;; (ash fixnum count) without overflow checks; count in -63..63
+  (cg-args args)
+  (let ((right (new-label "ASHR")) (done (new-label "ASH")))
+    (emit '(sar :rcx 1) '(test :rcx :rcx) `(jl ,right)
+          '(shl :rax :cl) `(jmp ,done)
+          `(:label ,right) '(mov :r8 :rcx) '(xor :ecx :ecx) '(sub :rcx :r8) '(sar :rax :cl) '(and :rax -2)
+          `(:label ,done)))
+  (single ctx))
+
+;;; objects
+
+(defun cg-index-check (object-register index-register)
+  "Traps unless INDEX-REGISTER is a fixnum below the length of the vector-shaped object."
+  (let ((ok (new-label "IDXOK")))
+    (check-fixnum index-register)
+    (emit `(cmp ,index-register (@ (+ ,object-register ,(- 8 djos-constants:+other-lowtag+)))) `(jb ,ok))
+    (emit `(mov :rax ,index-register))
+    (type-error-trap (check-type-code :index))
+    (emit `(:label ,ok))))
+
+(defprim svref (2) (args ctx)
+  (cg-args args)
+  (check-widetag (djos-constants:widetag :simple-vector) :simple-vector)
+  (cg-index-check :rax :rcx)
+  (emit `(mov :rax (@ (+ :rax (* :rcx 4) ,(element-offset 0)))))
+  (single ctx))
+
+(defprim djos-system::%svset (3) (args ctx)
+  (cg-args args)
+  (check-widetag (djos-constants:widetag :simple-vector) :simple-vector)
+  (cg-index-check :rax :rcx)
+  (emit `(lea :r8 (@ (+ :rax (* :rcx 4) ,(element-offset 0))))
+        '(mov (@ :r8) :r9)
+        '(shr :r8 9) '(mov :byte (@ (+ :r12 :r8)) 0)
+        '(mov :rax :r9))
+  (single ctx))
+
+(defprim djos-system::%make-vector (1) (args ctx)
+  (cg-args args) (check-fixnum :rax) (emit '(call :generic-vector-alloc)) (single ctx))
+
+(defprim djos-system::%vector-length (1) (args ctx)
+  (cg-args args) (emit `(mov :rax (@ (+ :rax ,(- 8 djos-constants:+other-lowtag+))))) (single ctx))
+
+(defprim djos-system::%object-ref (2) (args ctx)
+  (cg-args args)
+  (emit '(and :rax -16) `(mov :rax (@ (+ :rax (* :rcx 4) 16))))
+  (single ctx))
+
+(defprim djos-system::%object-set (3) (args ctx)
+  (cg-args args)
+  (emit '(and :rax -16) `(lea :r8 (@ (+ :rax (* :rcx 4) 16)))
+        '(mov (@ :r8) :r9)
+        '(shr :r8 9) '(mov :byte (@ (+ :r12 :r8)) 0)
+        '(mov :rax :r9))
+  (single ctx))
+
+(defprim djos-system::%object-length (1) (args ctx)
+  (cg-args args) (emit '(and :rax -16) '(mov :rax (@ (+ :rax 8)))) (single ctx))
+
+(defprim djos-system::%make-object (2) (args ctx)
+  ;; (%make-object widetag length): a vector-shaped object with the other-pointer lowtag
+  (cg-args args)
+  (emit '(push :rax) '(mov :rax :rcx) '(call :generic-vector-alloc)
+        '(pop :rcx) '(sar :rcx 1)
+        `(mov (@ (+ :rax ,(- djos-constants:+other-lowtag+))) :rcx))
+  (single ctx))
+
+(defprim djos-system::%make-instance-object (1) (args ctx)
+  (cg-args args)
+  (emit '(call :generic-vector-alloc)
+        `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :instance)))
+  (single ctx))
+
+(defprim djos-system::%set-widetag (2) (args ctx)
+  (cg-args args)
+  (emit '(sar :rcx 1) '(mov :r8 :rax) '(and :r8 -16) '(mov (@ :r8) :cl))
+  (single ctx))
+
+;;; Funcallable instances (RUNTIME.md 2.1): closures whose entry is CLC-FIN-TRAMPOLINE.  Element 1 is
+;;; the unit's constants, as in every closure; 2 the instance function, 3 the class, 4 the slot
+;;; vector, 5 the slot-name vector (the last three as a standard instance's elements 0-2).
+
+(defconstant +fin-length+ 6)
+
+(defprim djos-system::%make-funcallable-instance (0) (args ctx)
+  (emit `(mov :eax ,(fixnum-value +fin-length+))
+        '(call :generic-vector-alloc)
+        `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,+closure-widetag+)
+        '(lea :rcx (@ :clc-fin-trampoline))
+        `(mov (@ (+ :rax ,(element-offset 0))) :rcx)
+        `(mov :rcx ,(slot 2))
+        `(mov (@ (+ :rax ,(element-offset 1))) :rcx))
+  (loop for k from 2 below +fin-length+
+        do (emit `(mov :qword (@ (+ :rax ,(element-offset k))) ,+nil+)))
+  (emit `(sub :rax ,(- djos-constants:+other-lowtag+ djos-constants:+fun-lowtag+)))
+  (single ctx))
+
+(defprim djos-system::%funcallable-instance-p (1) (args ctx)
+  (cg-args args)
+  (let ((no (new-label "NOTFIN")) (done (new-label "FINP")))
+    (emit '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+fun-lowtag+) `(jne ,no)
+          `(mov :r8 (@ (+ :rax ,(fun-element-offset 0))))
+          '(lea :r9 (@ :clc-fin-trampoline))
+          '(cmp :r8 :r9) `(jne ,no)
+          `(mov :eax ,+t+) `(jmp ,done)
+          `(:label ,no) `(mov :eax ,+nil+) `(:label ,done)))
+  (single ctx))
+
+(defprim djos-system::%make-closure-object (2) (args ctx)
+  ;; (%make-closure-object template length) copies the entry and constants of TEMPLATE
+  (cg-args args)
+  (emit '(push :rax) '(mov :rax :rcx) '(call :generic-vector-alloc) '(pop :rcx)
+        `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,+closure-widetag+)
+        `(mov :r8 (@ (+ :rcx ,(fun-element-offset 0)))) `(mov (@ (+ :rax ,(element-offset 0))) :r8)
+        `(mov :r8 (@ (+ :rcx ,(fun-element-offset 1)))) `(mov (@ (+ :rax ,(element-offset 1))) :r8)
+        `(sub :rax ,(- djos-constants:+other-lowtag+ djos-constants:+fun-lowtag+)))
+  (single ctx))
+
+;;; strings and characters (simple-base-string: header, length, bytes)
+
+(defprim djos-system::%make-string (1) (args ctx)
+  (cg-args args) (check-fixnum :rax) (emit '(call :generic-string-alloc)) (single ctx))
+
+(defprim djos-system::%string-length (1) (args ctx)
+  (cg-args args) (emit `(mov :rax (@ (+ :rax ,(- 8 djos-constants:+other-lowtag+))))) (single ctx))
+
+;;; A simple string is a SIMPLE-BASE-STRING (header, length, a byte per character, codes below 256)
+;;; or a SIMPLE-CHARACTER-STRING (header, length, a word per character: the character itself, an
+;;; immediate the collector passes over).
+
+(defun check-simple-string ()
+  "Traps unless RAX is a simple string of either kind; leaves its widetag in R8D."
+  (let ((bad (new-label "STRBAD")) (ok (new-label "STROK")))
+    (emit '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,bad)
+          `(mov :r8 (@ (+ :rax ,(- djos-constants:+other-lowtag+)))) '(and :r8d 255)
+          `(cmp :r8d ,(djos-constants:widetag :simple-base-string)) `(je ,ok)
+          `(cmp :r8d ,(djos-constants:widetag :simple-character-string)) `(je ,ok)
+          `(:label ,bad))
+    (type-error-trap (check-type-code :simple-string))
+    (emit `(:label ,ok))))
+
+(defprim schar (2) (args ctx)
+  (cg-args args)
+  (check-simple-string)
+  (cg-index-check :rax :rcx)
+  (let ((wide (new-label "WIDECHAR")) (done (new-label "SCHAR")))
+    (emit `(cmp :r8d ,(djos-constants:widetag :simple-character-string)) `(je ,wide)
+          '(sar :rcx 1) `(mov :al (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+)))) '(movzx :eax :al)
+          '(shl :eax 8) `(or :eax ,(djos-constants:widetag :character)) `(jmp ,done)
+          `(:label ,wide) `(mov :rax (@ (+ :rax (* :rcx 4) ,(element-offset 0))))
+          `(:label ,done)))
+  (single ctx))
+
+(defprim djos-system::%set-schar (3) (args ctx)
+  (cg-args args)
+  (check-simple-string)
+  (cg-index-check :rax :rcx)
+  (let ((wide (new-label "WIDESET")) (done (new-label "SETSCHAR")) (ok (new-label "BASEOK")) (charok (new-label "CHAROK")))
+    ;; the new value must be a character; a base string takes only codes below 256
+    (emit `(cmp :r9b ,(djos-constants:widetag :character)) `(je ,charok) '(mov :rax :r9))
+    (type-error-trap (check-type-code :character))
+    (emit `(:label ,charok)
+          `(cmp :r8d ,(djos-constants:widetag :simple-character-string)) `(je ,wide)
+          '(mov :r8 :r9) '(shr :r8 8) '(cmp :r8 256) `(jb ,ok) '(mov :rax :r9))
+    (type-error-trap (check-type-code :base-char))
+    (emit `(:label ,ok)
+          '(sar :rcx 1) `(mov (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+))) :r8b) `(jmp ,done)
+          `(:label ,wide) `(mov (@ (+ :rax (* :rcx 4) ,(element-offset 0))) :r9)
+          `(:label ,done) '(mov :rax :r9)))
+  (single ctx))
+
+(defprim char-code (1) (args ctx)
+  (cg-args args)
+  (let ((ok (new-label "CHOK")))
+    (emit `(cmp :al ,(djos-constants:widetag :character)) `(je ,ok))
+    (type-error-trap (check-type-code :character))
+    (emit `(:label ,ok) '(shr :rax 7) '(and :eax -2)))
+  (single ctx))
+
+(defprim code-char (1) (args ctx)
+  (cg-args args) (check-fixnum :rax)
+  ;; a code from CHAR-CODE-LIMIT up (or negative: unsigned compare) names no character
+  (let ((none (new-label "NOCHAR")) (done (new-label "CODECHAR")))
+    (emit `(cmp :rax ,(fixnum-value #x110000)) `(jae ,none)
+          '(shl :rax 7) `(or :eax ,(djos-constants:widetag :character)) `(jmp ,done)
+          `(:label ,none) `(mov :eax ,+nil+) `(:label ,done)))
+  (single ctx))
+
+(defprim djos-system::%write-char (1) (args ctx)
+  (cg-args args)
+  (emit '(push :rax) '(shr :rax 7) '(and :eax -2) '(call :generic-write-char) '(pop :rax))
+  (single ctx))
+
+;;; static roots and markers
+
+(defprim djos-system::%static-ref (1) (args ctx)
+  (cg-args args)
+  (emit `(mov :r8 ,(+ djos-constants:+static-base+ 1024)) '(mov :rax (@ (+ :r8 (* :rax 4)))))
+  (single ctx))
+
+(defprim djos-system::%static-set (2) (args ctx)
+  (cg-args args)
+  (emit `(mov :r8 ,(+ djos-constants:+static-base+ 1024)) '(mov (@ (+ :r8 (* :rax 4))) :rcx) '(mov :rax :rcx))
+  (single ctx))
+
+(defprim djos-system::%unbound-marker (0) (args ctx)
+  (emit `(mov :eax ,+unbound+)) (single ctx))
+
+;;; arguments (inside a lambda's own frame: argument K is at RBP + 8 + 4*nargs(fixnum) - 8K)
+
+(defprim djos-system::%nargs (0) (args ctx)
+  (emit `(mov :rax ,(slot 1))) (single ctx))
+
+(defprim djos-system::%arg (1) (args ctx)
+  (let ((k (second (first args))))
+    (emit `(mov :rcx ,(slot 1))
+          `(mov :rax (@ (+ :rbp (* :rcx 4) ,(- 8 (* 8 k)))))))
+  (single ctx))
+
+(defprim djos-system::%arg-supplied-p (1) (args ctx)
+  (let ((k (second (first args))))
+    (emit `(cmp :qword ,(slot 1) ,(fixnum-value k)))
+    (boolean-result 'jg))
+  (single ctx))
+
+(defprim djos-system::%rest-list (1) (args ctx)
+  (let* ((start (second (first args)))
+         (acc (new-slot)) (k (new-slot))
+         (loop (new-label "REST")) (done (new-label "RESTDONE")))
+    (emit `(mov :qword ,(slot acc) ,+nil+)
+          `(mov :rax ,(slot 1)) `(mov ,(slot k) :rax)
+          `(:label ,loop)
+          `(mov :rax ,(slot k)) `(cmp :rax ,(fixnum-value start)) `(jle ,done)
+          '(sub :rax 2) `(mov ,(slot k) :rax)
+          `(mov :rcx ,(slot 1)) '(lea :r8 (@ (+ :rbp (* :rcx 4) 8)))
+          '(shl :rax 2) '(sub :r8 :rax) '(mov :rax (@ :r8))
+          `(mov :rcx ,(slot acc)))
+    (emit-cons)
+    (emit `(mov ,(slot acc) :rax) `(jmp ,loop)
+          `(:label ,done) `(mov :rax ,(slot acc))))
+  (single ctx))
+
+;;; multiple values
+
+(defprim values (0 nil) (args ctx)
+  (case ctx
+    (:mv (case (length args)
+           (0 (emit `(mov :eax ,+nil+) '(xor :ecx :ecx)))
+           (1 (cg (first args) :value) (emit '(mov :ecx 2)))
+           (t (when (> (length args) +values-limit+) (error "Too many values"))
+            (push-arguments args)
+            (loop for k from (1- (length args)) downto 0
+                  do (pop-reg :r8) (emit `(mov ,(buffer-operand k) :r8)))
+            (emit `(mov :rax ,(buffer-operand 0)) `(mov :ecx ,(fixnum-value (length args)))))))
+    (t (if args
+           (progn (cg (first args) :value)
+                  (when (rest args)
+                    (push-rax)
+                    (dolist (a (rest args)) (cg a :effect))
+                    (pop-reg :rax)))
+           (emit `(mov :eax ,+nil+))))))
+
+(defprim djos-system::%values-list (1) (args ctx)
+  ;; the elements of a proper list as multiple values (at most MULTIPLE-VALUES-LIMIT)
+  (cg-args args)
+  (let ((loop (new-label "VL")) (done (new-label "VLDONE")) (single-label (new-label "VLONE")))
+    (emit '(xor :ecx :ecx) `(mov :r11 ,+values-address+)
+          `(:label ,loop) `(cmp :rax ,+nil+) `(je ,done)
+          '(mov :r8 (@ (+ :rax -7))) '(mov (@ (+ :r11 (* :rcx 4))) :r8)
+          '(mov :rax (@ (+ :rax 1))) '(add :rcx 2)
+          `(cmp :rcx ,(fixnum-value +values-limit+)) `(jb ,loop)
+          `(:label ,done)
+          `(mov :eax ,+nil+) '(test :rcx :rcx) `(je ,single-label)
+          '(mov :rax (@ :r11))
+          `(:label ,single-label)))
+  (unless (eq ctx :mv) nil))
+
+;;; raw calls (to raw functions, which need no closure)
+
+(defprim djos-system::%raw-call (1 nil) (args ctx)
+  (let ((name (second (first args))) (n (length (rest args))))
+    (push-arguments (rest args))
+    (emit '(xor :eax :eax) `(mov :ecx ,(fixnum-value n)) `(call ,(raw-label name)) '(mov :rax :rdx))
+    (when (plusp n) (emit `(add :rsp ,(* 8 n))))
+    (decf *depth* n)
+    (single ctx)))
+
+;;; (%apply function list): calls FUNCTION with the elements of LIST as its arguments
+
+(defprim djos-system::%apply (2) (args ctx)
+  (let ((count (new-slot)) (outer-base *base*) (outer-depth *depth*)
+        (loop (new-label "APPLY")) (done (new-label "APPLYDONE")))
+    (cg-args args)
+    (emit '(push :rax))
+    (incf *depth*)
+    (emit `(mov :qword ,(slot count) 0)
+          `(:label ,loop) `(cmp :rcx ,+nil+) `(je ,done)
+          '(mov :r8 (@ (+ :rcx -7))) '(push :r8)
+          '(mov :rcx (@ (+ :rcx 1)))
+          `(add :qword ,(slot count) 2) `(jmp ,loop)
+          `(:label ,done)
+          `(mov :r8 ,(slot count))
+          '(mov :rax (@ (+ :rsp (* :r8 4)))))
+    (check-function-in-rax)
+    (emit `(mov :rcx ,(slot count))
+          `(call (@ (+ :rax ,(fun-element-offset 0))))
+          '(mov :rax :rdx))
+    (set-rsp outer-base outer-depth)
+    (setf *depth* outer-depth)
+    (unless (eq ctx :mv) nil)))
+
+;;; symbols' cells
+
+(defprim symbol-value (1) (args ctx)
+  ;; NIL and T are constants whose value is themselves
+  (cg-args args)
+  (let ((self (new-label "SELF")) (ok (new-label "BOUND")) (done (new-label "SV")))
+    (emit `(cmp :rax ,+nil+) `(je ,done) `(cmp :rax ,+t+) `(je ,done))
+    (check-widetag +symbol-widetag+ :symbol)
+    (emit '(mov :r8 :rax) `(mov :rax (@ (+ :rax ,(element-offset 0)))) `(cmp :rax ,+unbound+) `(jne ,ok)
+          '(mov :rax :r8) '(call :clc-unbound-variable) `(:label ,ok) `(:label ,self) `(:label ,done)))
+  (single ctx))
+
+(defprim djos-system::%symbol-ref (2) (args ctx)
+  ;; (%symbol-ref symbol k): raw access to slot K of a heap symbol
+  (cg-args args)
+  (emit '(mov :rax (@ (+ :rax (* :rcx 4) 1))))
+  (single ctx))
+
+(defprim djos-system::%symbol-set (3) (args ctx)
+  (cg-args args)
+  (emit '(lea :r8 (@ (+ :rax (* :rcx 4) 1))) '(mov (@ :r8) :r9)
+        '(shr :r8 9) '(mov :byte (@ (+ :r12 :r8)) 0) '(mov :rax :r9))
+  (single ctx))
+
+(defprim djos-system::%halt (0) (args ctx)
+  (emit '(jmp :generic-abort)))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Floats (D38).  A single-float is an immediate: its IEEE bits in the high half, the
+;;; SINGLE-FLOAT widetag in the low byte.  A double-float is an other-pointer object with the
+;;; DOUBLE-FLOAT widetag and two elements, the high and low 32 bits of its IEEE bits as fixnums,
+;;; so that the collector, which scans every word, never sees raw bits.  These primitives are
+;;; internal: the Lisp runtime checks the types before using them.
+
+(defun emit-load-double (register xmm)
+  "XMM = the double-float in REGISTER (clobbers R8 and RBX)."
+  (emit `(mov :r8 (@ (+ ,register ,(element-offset 0)))) '(sar :r8 1) '(shl :r8 32)
+        `(mov :rbx (@ (+ ,register ,(element-offset 1)))) '(sar :rbx 1) '(mov :ebx :ebx)
+        '(or :r8 :rbx) `(movq ,xmm :r8)))
+
+(defun emit-box-double ()
+  "RAX = a new double-float holding XMM0."
+  (emit '(movq :rcx :xmm0)
+        '(mov :rdx :rcx) '(shr :rdx 32) '(shl :rdx 1)
+        '(mov :edi :ecx) '(shl :rdi 1)
+        '(mov :eax 4) '(call :generic-vector-alloc)
+        `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :double-float))
+        `(mov (@ (+ :rax ,(element-offset 0))) :rdx)
+        `(mov (@ (+ :rax ,(element-offset 1))) :rdi)))
+
+(macrolet ((define-double-op (name instruction)
+             `(defprim ,name (2) (args ctx)
+                (cg-args args)
+                (emit-load-double :rax :xmm0)
+                (emit-load-double :rcx :xmm1)
+                (emit '(,instruction :xmm0 :xmm1))
+                (emit-box-double)
+                (single ctx))))
+  (define-double-op djos-system::%d+ addsd)
+  (define-double-op djos-system::%d- subsd)
+  (define-double-op djos-system::%d* mulsd)
+  (define-double-op djos-system::%d/ divsd))
+
+(defprim djos-system::%dsqrt (1) (args ctx)
+  (cg-args args) (emit-load-double :rax :xmm1) (emit '(sqrtsd :xmm0 :xmm1)) (emit-box-double) (single ctx))
+
+(defprim djos-system::%d< (2) (args ctx)
+  ;; ordered and a < b: compare b with a, "above"
+  (cg-args args) (emit-load-double :rax :xmm0) (emit-load-double :rcx :xmm1)
+  (emit '(ucomisd :xmm1 :xmm0)) (boolean-result 'ja) (single ctx))
+
+(defprim djos-system::%d= (2) (args ctx)
+  (cg-args args) (emit-load-double :rax :xmm0) (emit-load-double :rcx :xmm1)
+  (let ((ordered (new-label "ORDERED")))
+    ;; unordered (NaN) sets ZF and PF: clear ZF in that case
+    (emit '(ucomisd :xmm0 :xmm1) `(jnp ,ordered) '(test :rsp :rsp) `(:label ,ordered)))
+  (boolean-result 'je) (single ctx))
+
+(defprim djos-system::%fixnum-to-double (1) (args ctx)
+  (cg-args args) (emit '(sar :rax 1) '(cvtsi2sd :xmm0 :rax)) (emit-box-double) (single ctx))
+
+(defprim djos-system::%double-to-fixnum (1) (args ctx)
+  ;; truncates; the caller makes sure the result fits a fixnum
+  (cg-args args) (emit-load-double :rax :xmm0) (emit '(cvttsd2si :rax :xmm0) '(shl :rax 1)) (single ctx))
+
+(defprim djos-system::%double-to-single (1) (args ctx)
+  (cg-args args) (emit-load-double :rax :xmm1)
+  (emit '(cvtsd2ss :xmm0 :xmm1) '(movd :eax :xmm0) '(shl :rax 32) `(or :rax ,(djos-constants:widetag :single-float)))
+  (single ctx))
+
+(defprim djos-system::%single-to-double (1) (args ctx)
+  (cg-args args)
+  (emit '(shr :rax 32) '(movd :xmm1 :eax) '(cvtss2sd :xmm0 :xmm1))
+  (emit-box-double) (single ctx))
+
+(defprim djos-system::%single-bits (1) (args ctx)
+  ;; the IEEE bits of a single-float, as a non-negative fixnum
+  (cg-args args) (emit '(shr :rax 32) '(shl :rax 1)) (single ctx))
+
+(defprim djos-system::%make-single (1) (args ctx)
+  (cg-args args) (emit '(shr :rax 1) '(shl :rax 32) `(or :rax ,(djos-constants:widetag :single-float))) (single ctx))
+
+(defprim djos-system::%single-float-p (1) (args ctx)
+  (cg-predicate args ctx (lambda () (emit `(cmp :al ,(djos-constants:widetag :single-float))))))
+
+(defprim djos-system::%address (1) (args ctx)
+  ;; the object's current address bits as a fixnum: valid only until the next collection
+  (cg-args args) (emit '(shl :rax 1)) (single ctx))
+
+(defprim djos-system::%gc-count (0) (args ctx)
+  ;; the kernel's collection count (GC state block + 56)
+  (emit `(mov :r8 ,(+ djos-constants:+static-base+ 128 56)) '(mov :rax (@ :r8)) '(shl :rax 1))
+  (single ctx))
+
+;;; System access for the run-time linker and the initrd (D42): raw memory, the kernel's DMA pool,
+;;; its name resolution and boot information block, and calls of raw code.  Addresses and bytes are
+;;; fixnums.  The kernel services may clobber every register but RBP, RSP and R12-R15, and the
+;;; generated code keeps nothing in registers across a primitive.
+
+(defprim djos-system::%mem-ref8 (1) (args ctx)
+  (cg-args args)
+  (emit '(sar :rax 1) '(mov :al (@ :rax)) '(movzx :eax :al) '(shl :eax 1))
+  (single ctx))
+
+(defprim djos-system::%mem-set8 (2) (args ctx)
+  ;; (%mem-set8 address byte): stores the low byte of BYTE; returns BYTE
+  (cg-args args)
+  (emit '(sar :rax 1) '(mov :r8 :rcx) '(sar :r8 1) '(mov (@ :rax) :r8b) '(mov :rax :rcx))
+  (single ctx))
+
+(defprim djos-system::%mem-ref32 (1) (args ctx)
+  ;; the unsigned 32-bit word at the address
+  (cg-args args)
+  (emit '(sar :rax 1) '(mov :eax (@ :rax)) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::%mem-set32 (2) (args ctx)
+  (cg-args args)
+  (emit '(sar :rax 1) '(mov :r8 :rcx) '(sar :r8 1) '(mov (@ :rax) :r8d) '(mov :rax :rcx))
+  (single ctx))
+
+(defprim djos-system::%dma-allocate (1) (args ctx)
+  ;; a zeroed, page-aligned block of the DMA pool of at least N bytes; 0 when the pool is exhausted
+  (cg-args args)
+  (emit '(sar :rax 1) '(call :generic-dma-allocate) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::%resolve-name (1) (args ctx)
+  ;; the address of the kernel export or linked member function named by the NUL-terminated string
+  ;; at the address, or 0
+  (cg-args args)
+  (emit '(sar :rax 1) '(call :generic-resolve-name) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::%boot-info (0) (args ctx)
+  ;; the boot information block (kernel.lisp *BOOT-INFO*)
+  (emit '(call :generic-boot-info) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::%call-unit-entry (1) (args ctx)
+  ;; calls the entry of a linked unit (CLC-UNIT-name: it builds the constants and runs the toplevel
+  ;; forms); returns the toplevel function's value
+  (cg-args args)
+  (emit '(sar :rax 1) '(call :rax) '(mov :rax :rdx))
+  (single ctx))

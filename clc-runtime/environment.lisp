@@ -1,0 +1,370 @@
+;;; -*- mode: lisp; -*-
+;;; The environment (CLHS 25), package and hash-table iteration support, bit arrays (CLHS 15.2),
+;;; and the remaining standard variables and constants.
+
+(in-package "DJOS-SYSTEM")
+
+;;; ---- limits
+
+(defconstant call-arguments-limit 65536)   ; APPLY verified with 300,000 arguments
+(defconstant lambda-parameters-limit 4096)
+(defconstant multiple-values-limit 256)
+
+;;; ---- REPL variables (CLHS 25.1.1)
+
+(defvar * nil) (defvar ** nil) (defvar *** nil)
+(defvar + nil) (defvar ++ nil) (defvar +++ nil)
+(defvar - nil)
+(defvar / nil) (defvar // nil) (defvar /// nil)
+
+;;; ---- packages
+
+(defun %symbols-of-packages (packages kinds)
+  (let ((result '()))
+    (dolist (designator packages (nreverse result))
+      (dolist (entry (%package-symbols (%find-package-or-lose designator) kinds))
+        (push entry result)))))
+
+(defun %package-iterator-entries (package-list symbol-types)
+  (let ((result '()))
+    (dolist (designator (if (listp package-list) package-list (list package-list)) (nreverse result))
+      (let ((p (%find-package-or-lose designator)))
+        (dolist (entry (%package-symbols p symbol-types))
+          (push (list (car entry) (cdr entry) p) result))))))
+
+(defun %hash-table-iterator-entries (table)
+  (let ((result '()))
+    (maphash (lambda (k v) (push (list k v) result)) table)
+    (nreverse result)))
+
+(defun %iterator-next (cell)
+  (if (car cell)
+      (let ((entry (pop (car cell))))
+        (values-list (cons t entry)))
+      nil))
+
+(defun %defpackage (name options)
+  (let ((nicknames '()) (use '("COMMON-LISP")) (use-given nil) (shadow '()) (shadowing-imports '())
+        (imports '()) (exports '()) (interns '()))
+    (dolist (option options)
+      (let ((arguments (cdr option)))
+        (case (car option)
+          (:nicknames (setq nicknames (append nicknames (mapcar #'string arguments))))
+          (:use (setq use (if use-given (append use arguments) arguments) use-given t))
+          (:shadow (setq shadow (append shadow (mapcar #'string arguments))))
+          (:shadowing-import-from (push (cons (string (car arguments)) (mapcar #'string (cdr arguments))) shadowing-imports))
+          (:import-from (push (cons (string (car arguments)) (mapcar #'string (cdr arguments))) imports))
+          (:export (setq exports (append exports (mapcar #'string arguments))))
+          (:intern (setq interns (append interns (mapcar #'string arguments))))
+          ((:documentation :size)
+           (when (> (count (car option) options :key #'car) 1)
+             (error 'simple-program-error :format-control "DEFPACKAGE option ~S appears twice." :format-arguments (list (car option)))))
+          (t (error 'simple-program-error :format-control "Unknown DEFPACKAGE option ~S." :format-arguments (list option))))))
+    ;; a name may appear in only one of :SHADOW, :SHADOWING-IMPORT-FROM, :IMPORT-FROM and :INTERN,
+    ;; and not in both :INTERN and :EXPORT (CLHS DEFPACKAGE)
+    (flet ((check-disjoint (a b)
+             (let ((common (intersection a b :test #'string=)))
+               (when common
+                 (error 'simple-program-error :format-control "DEFPACKAGE: ~S given in conflicting options."
+                                              :format-arguments (list common))))))
+      (let ((groups (list shadow (mapcan (lambda (e) (copy-list (cdr e))) shadowing-imports)
+                          (mapcan (lambda (e) (copy-list (cdr e))) imports) interns)))
+        (loop for (a . rest) on groups do (dolist (b rest) (check-disjoint a b))))
+      (check-disjoint interns exports))
+    (let ((p (or (find-package name) (make-package name :use '()))))
+      (dolist (n nicknames)
+        (let ((other (find-package n)))
+          ;; a name another package has is a correctable package error (CONTINUE drops it)
+          (cond ((and other (not (eq other p)))
+                 (cerror "Do not add the nickname." 'simple-package-error :package other
+                         :format-control "~A already names the package ~A." :format-arguments (list n (package-name other))))
+                ((not (member n (package-nicknames p) :test #'string=))
+                 (%object-set p 2 (cons n (%object-ref p 2)))))))
+      (shadow shadow p)
+      (flet ((source-symbol (s from)
+               ;; a missing symbol is a correctable package error (CONTINUE skips it)
+               (multiple-value-bind (symbol status) (find-symbol s from)
+                 (if status
+                     (values symbol t)
+                     (progn (cerror "Skip the symbol." 'simple-package-error :package (find-package from)
+                                    :format-control "No symbol ~A in ~A." :format-arguments (list s from))
+                            (values nil nil))))))
+        (dolist (entry shadowing-imports)
+          (dolist (s (cdr entry))
+            (multiple-value-bind (symbol found) (source-symbol s (car entry))
+              (when found (shadowing-import (list symbol) p)))))
+        (use-package use p)
+        (dolist (entry imports)
+          (dolist (s (cdr entry))
+            (multiple-value-bind (symbol found) (source-symbol s (car entry))
+              (when found (import (list symbol) p))))))
+      (dolist (s interns) (intern s p))
+      (export (mapcar (lambda (s) (intern s p)) exports) p)
+      p)))
+
+;;; ---- places
+
+(defun %setf-function-fallback (symbol)
+  ;; code compiled before a DEFSETF or DEFINE-SETF-EXPANDER that was not at top level calls the
+  ;; function |(SETF name)|; once the expander exists at run time, the call stores through it
+  (let ((n (and (symbolp symbol) (symbol-name symbol))))
+    (when (and n (> (length n) 7) (string= "(SETF " n :end2 6) (char= (char n (- (length n) 1)) #\))
+               (eq (symbol-package symbol) (find-package "DJOS-SYSTEM")))
+      (let* ((inner (subseq n 6 (- (length n) 1)))
+             (colons (search "::" inner))
+             (name (if colons
+                       (and (find-package (subseq inner 0 colons))
+                            (find-symbol (subseq inner (+ colons 2)) (subseq inner 0 colons)))
+                       (or (find-symbol inner "COMMON-LISP") (find-symbol inner "DJOS-SYSTEM")))))
+        (when (and name (or (gethash name *setf-expanders*) (gethash name *setf-expansion-functions*)))
+          (lambda (new &rest arguments)
+            ;; the arguments as variables: an expander may take them as places
+            (let ((variables (mapcar (lambda (a) (declare (ignore a)) (gensym "ARG")) arguments)))
+              (eval `(let ,(mapcar (lambda (v a) (list v (list 'quote a))) variables arguments)
+                       (setf (,name ,@variables) ',new))))))))))
+
+(defun get-setf-expansion (place &optional environment)
+  (%setf-expansion place environment))
+
+;; COMPILER-MACRO-FUNCTION: symbols.lisp
+
+;;; ---- bit arrays
+
+(defun %bit-array-op (operation array1 array2 result)
+  (let ((result (cond ((null result) (make-array (array-dimensions array1) :element-type 'bit))
+                      ((eq result t) array1)
+                      (t result))))
+    (dotimes (i (array-total-size array1) result)
+      (setf (row-major-aref result i)
+            (logand 1 (funcall operation (row-major-aref array1 i) (if array2 (row-major-aref array2 i) 0)))))))
+
+(defun bit-and (a b &optional result) (%bit-array-op #'logand a b result))
+(defun bit-ior (a b &optional result) (%bit-array-op #'logior a b result))
+(defun bit-xor (a b &optional result) (%bit-array-op #'logxor a b result))
+(defun bit-eqv (a b &optional result) (%bit-array-op #'logeqv a b result))
+(defun bit-nand (a b &optional result) (%bit-array-op #'lognand a b result))
+(defun bit-nor (a b &optional result) (%bit-array-op #'lognor a b result))
+(defun bit-andc1 (a b &optional result) (%bit-array-op #'logandc1 a b result))
+(defun bit-andc2 (a b &optional result) (%bit-array-op #'logandc2 a b result))
+(defun bit-orc1 (a b &optional result) (%bit-array-op #'logorc1 a b result))
+(defun bit-orc2 (a b &optional result) (%bit-array-op #'logorc2 a b result))
+(defun bit-not (a &optional result) (%bit-array-op (lambda (x y) (declare (ignore y)) (lognot x)) a nil result))
+
+;;; ---- time (CLHS 25.1.4): the CMOS real-time clock (taken as UTC) and the time-stamp counter
+
+(defconstant internal-time-units-per-second 1000)
+
+(defun %leap-year-p (year)
+  (and (zerop (mod year 4)) (or (not (zerop (mod year 100))) (zerop (mod year 400)))))
+
+(defun %days-before-year (year)
+  ;; days from 1900-01-01 to YEAR-01-01
+  (let ((y (- year 1)))
+    (- (+ (* 365 (- year 1900)) (floor y 4) (- (floor y 100)) (floor y 400))
+       (+ (floor 1899 4) (- (floor 1899 100)) (floor 1899 400)))))
+
+(defun %days-before-month (month year)
+  (+ (svref #(0 31 59 90 120 151 181 212 243 273 304 334) (- month 1))
+     (if (and (> month 2) (%leap-year-p year)) 1 0)))
+
+(defun encode-universal-time (second minute hour date month year &optional time-zone)
+  (let* ((year (if (< year 100)
+                   ;; the year within 50 years of the current one
+                   (let* ((current (nth-value 5 (decode-universal-time (get-universal-time) 0)))
+                          (candidate (+ year (* 100 (floor current 100)))))
+                     (cond ((> (- candidate current) 50) (- candidate 100))
+                           ((> (- current candidate) 50) (+ candidate 100))
+                           (t candidate)))
+                   year))
+         (zone (or time-zone 0))
+         (days (+ (%days-before-year year) (%days-before-month month year) (- date 1))))
+    (+ (* days 86400) (* hour 3600) (* minute 60) second (rational (* zone 3600)))))
+
+(defun decode-universal-time (universal-time &optional time-zone)
+  (let* ((zone (or time-zone 0))
+         (local (- universal-time (rational (* zone 3600)))))
+    (multiple-value-bind (days seconds) (floor local 86400)
+      (let ((year 1900))
+        (loop (let ((length (if (%leap-year-p year) 366 365)))
+                (if (< days length) (return) (setq days (- days length) year (+ year 1)))))
+        (let ((month 1))
+          (loop (when (or (= month 12) (< days (%days-before-month (+ month 1) year))) (return))
+                (setq month (+ month 1)))
+          (multiple-value-bind (hour rest) (floor seconds 3600)
+            (multiple-value-bind (minute second) (floor rest 60)
+              (values second minute hour (+ 1 (- days (%days-before-month month year))) month year
+                      (mod (+ (floor local 86400) 0) 7) nil zone))))))))
+
+(defun %bcd (byte binary) (if binary byte (+ (* 10 (ash byte -4)) (logand byte 15))))
+
+(defun %read-rtc ()
+  ;; (values second minute hour date month year), read twice until two readings agree
+  (flet ((read-once ()
+           (loop (when (zerop (logand (%cmos-read #x0A) #x80)) (return)))
+           (let* ((status (%cmos-read #x0B)) (binary (logbitp 2 status)) (hour (%cmos-read 4)))
+             (list (%bcd (%cmos-read 0) binary) (%bcd (%cmos-read 2) binary)
+                   (let ((h (%bcd (logand hour #x7F) binary)))
+                     (if (or (logbitp 1 status) (not (logbitp 7 hour))) h (+ 12 (mod h 12))))
+                   (%bcd (%cmos-read 7) binary) (%bcd (%cmos-read 8) binary)
+                   (+ 2000 (%bcd (%cmos-read 9) binary))))))
+    (loop (let ((a (read-once)) (b (read-once)))
+            (when (equal a b) (return (values-list a)))))))
+
+(defun get-universal-time ()
+  (multiple-value-bind (second minute hour date month year) (%read-rtc)
+    (encode-universal-time second minute hour date month year 0)))
+
+(defun get-decoded-time () (decode-universal-time (get-universal-time)))
+
+(defvar %*tsc-origin* nil)
+(defvar %*tsc-per-second* nil)
+
+(defun %calibrate-tsc ()
+  ;; time-stamp counts over one second of the real-time clock
+  (flet ((next-second ()
+           (let ((s (%read-rtc)))
+             (loop (unless (eql (%read-rtc) s) (return (%read-tsc)))))))
+    (let* ((a (next-second)) (b (next-second)))
+      (setq %*tsc-per-second* (max 1 (- b a)) %*tsc-origin* b))))
+
+(defun get-internal-real-time ()
+  (unless %*tsc-per-second* (%calibrate-tsc))
+  (values (floor (* (- (%read-tsc) %*tsc-origin*) internal-time-units-per-second) %*tsc-per-second*)))
+
+(defun get-internal-run-time () (get-internal-real-time))
+
+(defun sleep (seconds)
+  (unless (and (realp seconds) (>= seconds 0)) (error 'type-error :datum seconds :expected-type '(real 0)))
+  (let ((end (+ (get-internal-real-time) (ceiling (* seconds internal-time-units-per-second)))))
+    (loop (when (>= (get-internal-real-time) end) (return nil)))))
+
+(defun %time (thunk)
+  (let* ((start (get-internal-real-time))
+         (gcs (%gc-count-or-zero))
+         (values (multiple-value-list (funcall thunk)))
+         (elapsed (- (get-internal-real-time) start)))
+    (format *trace-output* "~&Evaluation took:~%  ~,3F seconds of real time~%  ~D garbage collections~%"
+            (/ elapsed internal-time-units-per-second) (- (%gc-count-or-zero) gcs))
+    (values-list values)))
+
+(defun %gc-count-or-zero () (if (fboundp 'gc-count) (funcall 'gc-count) 0))
+
+;;; ---- the implementation and the machine
+
+(defun lisp-implementation-type () "DJOS CLC")
+(defun lisp-implementation-version () "0.1")
+(defun machine-type () "X86-64")
+(defun machine-version () nil)
+(defun machine-instance () "djos")
+(defun software-type () "DJOS")
+(defun software-version () "0.1")
+(defun short-site-name () nil)
+(defun long-site-name () nil)
+
+(defvar *modules* '())
+(defun provide (module-name)
+  (pushnew (string module-name) *modules* :test #'string=)
+  t)
+(defun require (module-name &optional pathnames)
+  (let ((name (string module-name)))
+    (unless (member name *modules* :test #'string=)
+      (if pathnames
+          (dolist (p (if (listp pathnames) pathnames (list pathnames))) (load p))
+          (error "Don't know how to REQUIRE ~A." name)))
+    nil))
+
+;;; ---- debugging tools
+
+(defun apropos-list (string &optional package)
+  (let ((string (string string)) (result '()))
+    (flet ((consider (s) (when (search string (symbol-name s) :test #'char-equal) (pushnew s result))))
+      (if package
+          (do-symbols (s package) (consider s))
+          (do-all-symbols (s) (consider s))))
+    (sort result #'string< :key #'symbol-name)))
+
+(defun apropos (string &optional package)
+  (dolist (s (apropos-list string package))
+    (prin1 s)
+    (when (fboundp s) (write-string (if (macro-function s) " (macro)" " (fbound)")))
+    (when (boundp s) (write-string " (bound)"))
+    (terpri))
+  (values))
+
+(defvar %*traced* '() "(name original wrapper): traced functions")
+(defvar %*trace-depth* 0)
+
+(defun %trace (names)
+  (dolist (name names)
+    (unless (assoc name %*traced* :test #'equal)
+      (let* ((original (fdefinition name))
+             (wrapper (lambda (&rest arguments)
+                        (let ((%*trace-depth* (+ %*trace-depth* 1)))
+                          (format *trace-output* "~&~V@T~D: ~S~%" (* 2 (- %*trace-depth* 1)) %*trace-depth* (cons name arguments))
+                          (let ((values (multiple-value-list (apply original arguments))))
+                            (format *trace-output* "~&~V@T~D: ~S returned~{ ~S~}~%" (* 2 (- %*trace-depth* 1)) %*trace-depth* name values)
+                            (values-list values)))))
+             (gf (and (fboundp '%function-generic-function) (%function-generic-function original))))
+        (push (list name original wrapper) %*traced*)
+        ;; a traced generic function stays one: DEFMETHOD finds it through the wrapper (and keeps it)
+        (when gf (setf (gethash wrapper %*generic-functions*) gf))
+        (setf (fdefinition name) wrapper))))
+  (mapcar #'car %*traced*))
+
+(defun %untrace (names)
+  (dolist (entry (if names
+                     (remove-if-not (lambda (e) (member (car e) names :test #'equal)) %*traced*)
+                     %*traced*))
+    (when (boundp '%*generic-functions*) (remhash (third entry) %*generic-functions*))
+    (setf (fdefinition (first entry)) (second entry))
+    (setq %*traced* (remove entry %*traced*)))
+  t)
+
+(defun room (&optional (x :default))
+  (declare (ignore x))
+  (format t "~&~D garbage collections so far.~%" (%gc-count-or-zero))
+  (values))
+
+(defun ed (&optional x) (declare (ignore x)) (format t "~&There is no editor.~%") nil)
+(defun inspect (object) (describe object) (values))
+(defun dribble (&optional pathname) (declare (ignore pathname)) (values))
+(defun disassemble (fn)
+  ;; a function, a function name, or a lambda expression (compiled first)
+  (let ((f (cond ((functionp fn) fn)
+                  ((and (consp fn) (eq (car fn) 'lambda)) (compile nil fn))
+                  (t (fdefinition fn)))))
+    (format t "~&; ~S is compiled to x86-64 code; there is no disassembler.~%" f)
+    nil))
+
+;;; ---- miscellany
+
+(defun upgraded-complex-part-type (typespec &optional environment)
+  (declare (ignore environment))
+  ;; NIL stays NIL: a subtype must upgrade to a subtype
+  (cond ((subtypep typespec nil) nil)
+        ((subtypep typespec 'single-float) 'single-float)
+        ((subtypep typespec 'double-float) 'double-float)
+        ((subtypep typespec 'rational) 'rational)
+        (t 'real)))
+
+(defun make-load-form-saving-slots (object &key slot-names environment)
+  (declare (ignore environment))
+  (let* ((class (class-of object))
+         ;; a structure's slots are named in its layout
+         (names (or slot-names
+                    (if (%structure-p object)
+                        (copy-list (svref (%object-ref object 0) 4))
+                        (mapcar #'slot-definition-name (class-slots class))))))
+    (values `(allocate-instance (find-class ',(%class-name class)))
+            `(progn ,@(mapcar (lambda (n)
+                                (if (slot-boundp object n)
+                                    `(setf (slot-value ,object ',n) ',(slot-value object n))
+                                    `(slot-makunbound ,object ',n)))
+                              names)))))
+
+;;; External symbols of COMMON-LISP the runtime does not otherwise mention (declaration
+;;; identifiers, optimize qualities, documentation types): a symbol of the package exists on the
+;;; target once code refers to it.
+(defparameter %*declaration-symbols*
+  '(compilation-speed compiler-macro debug declaration dynamic-extent ftype inline notinline
+    optimize safety space speed structure variable))

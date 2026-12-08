@@ -1,0 +1,77 @@
+#!/bin/sh
+# Boots the DJOS disk image in QEMU with UEFI firmware (OVMF).
+#
+#   ./run-qemu.sh                   build build/djos.img if missing, then boot it in a window
+#   ./run-qemu.sh --build           rebuild first
+#   ./run-qemu.sh --headless        no window: the console is the serial port in this terminal
+#   ./run-qemu.sh --data-disk PATH  use PATH as the data disk (default data/djos-data.vhdx)
+#   ./run-qemu.sh --no-data-disk    without the data disk
+#
+# DJOS_QEMU_ACCEL=kvm (or hvf, whpx) runs on a hardware accelerator instead of QEMU's emulator, tcg.
+#
+# OVMF is looked for in the usual places; set OVMF=/path/to/OVMF_CODE.fd to choose one (and
+# OVMF_VARS=/path/to/OVMF_VARS.fd for its variable store), and QEMU=... for another
+# qemu-system-x86_64.  The data disk (DATA-DISK.md) is created when missing and attached as a
+# virtio-blk device; DJOS mounts its FAT32 volume at boot.
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+image="$here/build/djos.img"
+build=no
+display=""
+data="$here/data/djos-data.vhdx"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --build) build=yes ;;
+        --headless) display="-display none" ;;
+        --data-disk) shift; data="$1" ;;
+        --no-data-disk) data="" ;;
+        *) echo "usage: $0 [--build] [--headless] [--data-disk PATH | --no-data-disk]" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+if [ "$build" = yes ] || [ ! -f "$image" ]; then
+    sbcl --noinform --non-interactive --load "$here/build.lisp"
+fi
+
+qemu=${QEMU:-qemu-system-x86_64}
+if [ -z "$OVMF" ]; then
+    for candidate in \
+        /usr/share/OVMF/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd \
+        /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.fd \
+        /usr/share/qemu/edk2-x86_64-code.fd /opt/homebrew/share/qemu/edk2-x86_64-code.fd \
+        /usr/local/share/qemu/edk2-x86_64-code.fd; do
+        if [ -f "$candidate" ]; then OVMF=$candidate; break; fi
+    done
+fi
+if [ -z "$OVMF" ]; then echo "OVMF firmware not found; set OVMF=" >&2; exit 1; fi
+
+set -- -machine q35 -m 1024 -no-reboot -rtc base=localtime \
+    -drive "if=pflash,format=raw,readonly=on,file=$OVMF" \
+    -drive "file=$image,format=raw" \
+    -serial stdio -accel "${DJOS_QEMU_ACCEL:-tcg}"
+if [ -n "$data" ]; then
+    case "$data" in /*) ;; *) data="$(pwd)/$data" ;; esac
+    if [ ! -f "$data" ]; then
+        sbcl --noinform --non-interactive --eval "(defparameter cl-user::*data-disk* \"$data\")" \
+             --load "$here/make-data-disk.lisp"
+    fi
+    # Without a variable store OVMF would keep its variables in a file NvVars on the data volume
+    vars="${data%.*}-ovmf-vars.fd"
+    if [ ! -f "$vars" ]; then
+        if [ -z "$OVMF_VARS" ]; then
+            for candidate in "$(dirname "$OVMF")/OVMF_VARS.fd" "$(dirname "$OVMF")/OVMF_VARS_4M.fd" \
+                             "$(dirname "$OVMF")/edk2-i386-vars.fd"; do
+                if [ -f "$candidate" ]; then OVMF_VARS=$candidate; break; fi
+            done
+        fi
+        if [ -n "$OVMF_VARS" ]; then cp "$OVMF_VARS" "$vars"; fi
+    fi
+    if [ -f "$vars" ]; then set -- "$@" -drive "if=pflash,format=raw,file=$vars"; fi
+    case "$data" in *.vhdx) format=vhdx ;; *) format=raw ;; esac
+    set -- "$@" -drive "file=$data,format=$format,if=none,id=data" \
+        -device virtio-blk-pci,drive=data,disable-legacy=on
+fi
+
+# shellcheck disable=SC2086
+exec "$qemu" "$@" $display

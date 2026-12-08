@@ -1,0 +1,49 @@
+;;; -*- mode: lisp; -*-
+;;; CLC on the target (D42).  Only the compiler source the target compiles holds this file
+;;; (/src/compiler.lisp: constants.lisp, clc.lisp, clc-codegen.lisp, clc-asm.lisp, clc-unit.lisp,
+;;; then this): loaded on the target, it makes COMPILE-FILE compile natively, and lets the runtime's
+;;; macros look things up in CLC's lexical environments.
+
+(in-package "DJOS-CLC")
+
+;;; The runtime's macros receive CLC's environments as &ENVIRONMENT (eval.lisp, foreign
+;;; environments): CLC answers for its local macros and symbol macros, and for the macros it noted.
+(setq djos-system::%*foreign-environment-macro*
+      (lambda (environment symbol)
+        (let ((entry (lookup :macro symbol environment)))
+          (cond ((and entry (eq (first entry) :macro)) (third entry))
+                (entry :shadowed)
+                (t (gethash symbol *macros*))))))
+
+(setq djos-system::%*foreign-environment-symbol-macro*
+      (lambda (environment symbol)
+        (let ((entry (lookup :symbol-macro symbol environment)))
+          (cond ((and entry (eq (first entry) :symbol-macro)) (list (third entry)))
+                (entry :shadowed)
+                ((nth-value 1 (gethash symbol *symbol-macros*)) (list (gethash symbol *symbol-macros*)))
+                (t nil)))))
+
+(defun native-compile-file (input-file &key output-file (verbose *compile-verbose*) print external-format)
+  "COMPILE-FILE on the target: the forms of INPUT-FILE, each read after the one before it has been
+processed, compiled into one unit named after the file, written as a native FASL (one member).
+Gensym names start from 0, so compiling the same file twice gives the same bytes."
+  (declare (ignore print external-format))
+  (let* ((input (merge-pathnames input-file))
+         (output (compile-file-pathname input :output-file output-file))
+         (*compile-file-pathname* input)
+         (*compile-file-truename* (truename input))
+         (*gensym-counter* 0)
+         (*package* *package*)
+         (*readtable* *readtable*)
+         (eof (list nil)))
+    (when verbose (format t "~&; compiling ~A~%" (namestring input)))
+    (let ((bytes (with-open-file (in input)
+                   (unit-object-bytes (lambda ()
+                                        (let ((form (read in nil eof)))
+                                          (if (eq form eof) (values nil t) (values form nil))))
+                                      :name (string-upcase (pathname-name input))))))
+      (djos-system::%write-file-bytes output (djos-system::fasl-bundle-bytes (list bytes)))
+      (when verbose (format t "~&; wrote ~A, ~D bytes~%" (namestring output) (+ 16 (length bytes))))
+      (values (truename output) nil nil))))
+
+(setf (fdefinition 'compile-file) #'native-compile-file)

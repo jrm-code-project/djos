@@ -1,0 +1,354 @@
+# Getting Started with DJOS
+
+This guide takes you from a fresh checkout to a running DJOS session. It covers
+building, booting under QEMU (emulated and hardware-accelerated) and booting under
+Hyper-V. [LOADING.md](LOADING.md) continues from here: the cold load, the warm load,
+and compiling and loading your own Lisp programs.
+
+DJOS is a 64-bit x86-64 Lisp operating system. It boots as a UEFI application and
+runs Lisp code compiled to machine code. No C or external assembler is involved.
+The design is specified in the other documents of this directory; the
+[README](../README.md) lists them in reading order.
+
+## 1. What you can boot
+
+One build produces three bootable disks. Each is a GPT disk with a FAT32 EFI System
+Partition, written twice: as a raw image (`.img`, for QEMU and USB sticks) and as a
+dynamic VHDX (`.vhdx`, for Hyper-V).
+
+| Disk | Files | What it runs | Input |
+|------|-------|--------------|-------|
+| **OS session** | `build/djos.img`, `build/djos.vhdx` | The kernel with the OS session: a REPL over a small Lisp evaluator, with system and file commands | Keyboard (QEMU window) or COM1 |
+| **Cold image** | `build/cold/djos-cold.img`, `.vhdx` | The cold load, then the warm load of `\warm.bundle`; prints its progress and stops | None |
+| **Genesis disk** | `build/genesis/djos-genesis.img`, `.vhdx` | The CLC runtime (full Common Lisp) and its compiler, loaded from the disk, then a listener | COM1 |
+
+The build also writes a fourth disk, the **self-host disk**
+(`build/genesis/djos-genesis-selfhost.img`, `.vhdx`). It takes no input: the target
+compiles the CLC compiler with itself twice and compares the results.
+
+Most people start with the OS session. Read [LOADING.md](LOADING.md) before you try
+the other disks.
+
+## 2. Prerequisites
+
+- **SBCL** with **Quicklisp** installed at `~/quicklisp/` (the build loads
+  `~/quicklisp/setup.lisp`). The test suites also need **fiveam**
+  (`(ql:quickload "fiveam")`).
+- **LAP**, the assembler, checked out next to this repository as `../lap/`
+  (`D:\repositories\lap` beside `D:\repositories\djos`).
+- **QEMU** for the QEMU boots. On Windows the scripts expect it in
+  `C:\Program Files\qemu\`, with the OVMF firmware QEMU ships
+  (`share\edk2-x86_64-code.fd` and `share\edk2-i386-vars.fd`). On Linux and macOS,
+  install `qemu-system-x86_64` and OVMF from your package manager; `run-qemu.sh`
+  looks for the firmware in the usual places.
+- **Hyper-V** (Windows 10/11 Pro, Enterprise or Education) for the Hyper-V boots.
+- **Windows Hypervisor Platform** for accelerated QEMU on Windows (section 4).
+
+## 3. Build
+
+From the repository root:
+
+```powershell
+sbcl --non-interactive --load build.lisp
+```
+
+This writes everything under `build/`:
+
+| Output | Contents |
+|--------|----------|
+| `build/djos.img`, `build/djos.vhdx` | The OS session disk |
+| `build/esp/EFI/BOOT/BOOTX64.EFI` | The OS kernel as a plain UEFI application |
+| `build/cold/` | The cold image: `djos-cold.img`/`.vhdx`, plus `cold.bundle`, `warm.bundle`, `manifest.sexp` and `esp/` |
+| `build/genesis/` | The genesis disk and the self-host disk |
+| `build/lib.fasl` | The library compiled from `lib/*.lisp` |
+
+You rarely need to run the build by hand. The run scripts build when their disk is
+missing, and `-Build` (`--build` in `run-qemu.sh`) rebuilds first. Rebuild after you
+change any source: the scripts don't check whether a disk is stale.
+
+### The data disk
+
+The OS session and the cold image use a second disk, the **data disk**
+`data/djos-data.vhdx`: 1 GiB with one FAT32 volume, holding `lib.fasl` when created.
+The run scripts create it on first use. To create it yourself:
+
+```powershell
+sbcl --non-interactive --load make-data-disk.lisp
+```
+
+An existing data disk is never overwritten. It is your data: DJOS reads and writes
+it, and Windows can mount it too (section 5.3). [DATA-DISK.md](DATA-DISK.md) has the
+details.
+
+## 4. Booting under QEMU
+
+### 4.1 The OS session
+
+On Windows:
+
+```powershell
+.\run-qemu.ps1              # build if needed, then boot in a QEMU window
+.\run-qemu.ps1 -Headless    # no window: the console is this terminal (COM1)
+```
+
+On Linux or macOS:
+
+```sh
+./run-qemu.sh               # build if needed, then boot in a QEMU window
+./run-qemu.sh --headless    # no window: the console is this terminal
+```
+
+The window shows the framebuffer console and takes the keyboard. The serial console
+(COM1, 115200 8N1) is mirrored in the terminal either way, and you can type in either
+place. After the boot messages you get a prompt:
+
+```
+DJOS - a Lisp operating system
+Type Lisp forms at the prompt; a form may span several lines.
+(help) lists the system commands; quit or (shutdown) powers off.
+
+DJOS: data volume vda1 (DJOSDATA) mounted read-write
+DJOS> (+ 1 2)
+3
+DJOS> (dir)
+...
+DJOS> quit
+```
+
+`(help)` lists the system commands. `quit` or `(shutdown)` unmounts the data volume,
+powers the machine off and ends QEMU. `(reboot)` resets the machine; the run scripts
+start QEMU with `-no-reboot`, so under QEMU it ends the run as well.
+
+Options of `run-qemu.ps1`:
+
+| Option | Effect |
+|--------|--------|
+| `-Build` | Rebuild before booting |
+| `-Headless` | No window; use the terminal |
+| `-NoDataDisk` | Boot without the data disk |
+| `-DataDisk PATH` | Attach another data disk (`.vhdx` or raw) |
+| `-MemoryMB N` | Guest memory (default 1024; 2048 with `-Genesis`) |
+| `-Genesis` | Boot the genesis disk instead (section 4.3) |
+| `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
+| `-Qemu PATH`, `-Firmware PATH`, `-FirmwareVars PATH` | Other QEMU or OVMF files |
+
+`run-qemu.sh` takes `--build`, `--headless`, `--data-disk PATH` and `--no-data-disk`.
+Set `OVMF=` (and `OVMF_VARS=`) if it can't find the firmware, and `QEMU=` for another
+`qemu-system-x86_64`.
+
+QEMU refuses to start while Windows has the data disk mounted. Run
+`.\run-hyperv.ps1 -DismountData` first.
+
+### 4.2 Emulated or accelerated
+
+QEMU can run DJOS in two ways:
+
+- **TCG**, QEMU's own emulator, works everywhere and needs nothing extra, but it is
+  slow. Booting the OS session is fine. Loading the CLC runtime and compiler on the
+  genesis disk takes minutes, and the full CLC test suite took about 25 minutes,
+  against 77 seconds accelerated.
+- **A hardware accelerator** runs the guest on the CPU directly: WHPX on Windows,
+  KVM on Linux, HVF on macOS.
+
+`run-qemu.ps1` uses WHPX by default. To use TCG, pass `-Accel tcg`, or set the
+environment variable for the whole session:
+
+```powershell
+.\run-qemu.ps1 -Accel tcg
+$env:DJOS_QEMU_ACCEL = 'tcg'; .\run-qemu.ps1
+```
+
+`run-qemu.sh` uses TCG by default. Set `DJOS_QEMU_ACCEL` to accelerate:
+
+```sh
+DJOS_QEMU_ACCEL=kvm ./run-qemu.sh     # Linux; needs access to /dev/kvm
+DJOS_QEMU_ACCEL=hvf ./run-qemu.sh     # macOS on Intel
+```
+
+**Enabling WHPX on Windows.** WHPX needs the *Windows Hypervisor Platform* feature.
+From an elevated PowerShell, then reboot:
+
+```powershell
+Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform
+```
+
+WHPX and Hyper-V work side by side. If QEMU stops with an error from `-accel whpx`,
+the feature is off: enable it, or use `-Accel tcg`. QEMU may print
+`warning: Ignoring request for interrupt vector 0` under WHPX; you can ignore it.
+
+The test suites follow the same rule. `run-tests.lisp --accel NAME` or
+`DJOS_QEMU_ACCEL` picks the accelerator, and the default is `whpx` on Windows and
+`tcg` elsewhere.
+
+### 4.3 The genesis disk
+
+```powershell
+.\run-qemu.ps1 -Genesis
+```
+
+This boots `build/genesis/djos-genesis.img` headless with 2 GiB and no data disk. The
+kernel loads the CLC runtime module by module from the disk, then the compiler, then
+starts the listener on COM1, which is this terminal:
+
+```
+DJOS: genesis: initrd of N bytes, M files
+DJOS: fasloaded /boot/lists.fasl, ...
+...
+DJOS: fasloaded /warm/compiler.fasl, ...
+DJOS listener: ...; (quit) leaves.
+* (+ 1 2)
+3
+* (quit)
+DJOS: listener done
+```
+
+The listener evaluates full Common Lisp in `COMMON-LISP-USER`. An error is reported,
+and the listener goes on. [LOADING.md](LOADING.md) section 6 shows how to compile files
+there.
+
+`run-qemu.sh` has no genesis option. On Linux or macOS, start QEMU directly:
+
+```sh
+qemu-system-x86_64 -machine q35 -m 2048 -no-reboot -display none -serial stdio \
+  -accel kvm \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \
+  -drive file=build/genesis/djos-genesis.img,format=raw
+```
+
+### 4.4 The cold image
+
+No script option boots the cold image under QEMU; start QEMU directly. See
+[LOADING.md](LOADING.md) section 3.
+
+## 5. Booting under Hyper-V
+
+### 5.1 Setup
+
+1. Enable Hyper-V from an elevated PowerShell, then reboot:
+
+   ```powershell
+   Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All
+   ```
+
+2. Hyper-V needs administrator rights or membership in the *Hyper-V Administrators*
+   group. Without them, `run-hyperv.ps1` builds as you and then relaunches itself
+   elevated, with one UAC prompt. To avoid the prompt for good, run this once from
+   an elevated PowerShell, then sign out and in:
+
+   ```powershell
+   Add-LocalGroupMember -SID S-1-5-32-578 -Member $env:USERNAME
+   ```
+
+### 5.2 The OS session
+
+```powershell
+.\run-hyperv.ps1
+```
+
+The script builds if needed and creates (or refreshes) a VM named `DJOS`:
+generation 2, Secure Boot off (DJOS is unsigned), 1 processor, 1 GiB static memory,
+no network adapter, no checkpoints. Each start boots a fresh copy of
+`build/djos.vhdx` (kept in `build/hyperv/`) and attaches the data disk in place. The
+script then connects the terminal to the VM's COM1.
+
+**Type in the terminal.** A generation 2 VM has no PS/2 keyboard, and DJOS has no
+driver for Hyper-V's VMBus keyboard, so all input goes through COM1. The VM window
+(`-Window`) only shows the screen.
+
+- **Ctrl+]** detaches the terminal; the VM keeps running. `.\run-hyperv.ps1 -Attach`
+  reattaches it.
+- **`quit`** or `(shutdown)` powers the VM off.
+- **`.\run-hyperv.ps1 -Remove`** turns the VM off and deletes it and its disk copy,
+  but not the data disk.
+
+You can also use PuTTY as the terminal: connection type Serial, serial line
+`\\.\pipe\DJOS-com1`. Hyper-V's COM1 keeps only the first byte of each multi-byte
+pipe write, so the script's relay sends input one byte at a time. A terminal that
+sends pasted text in a single write may lose all but its first character. Output
+still queued when the VM powers off is lost, so the last line or two of a session may
+not appear.
+
+Options of `run-hyperv.ps1`:
+
+| Option | Effect |
+|--------|--------|
+| `-Build` | Rebuild before booting |
+| `-Window` | Also open the VM window (vmconnect); it only shows the screen |
+| `-NoConsole` | Don't attach the terminal |
+| `-Attach` | Only attach the terminal to the running VM |
+| `-Remove` | Turn the VM off and delete it |
+| `-Name NAME` | Use another VM name (default `DJOS`); the COM1 pipe is `\\.\pipe\NAME-com1` |
+| `-MemoryMB N` | Memory (default 1024; 2048 with `-Genesis`) |
+| `-Cold` | Boot the cold image ([LOADING.md](LOADING.md) section 3) |
+| `-Genesis [-SelfHost]` | Boot the genesis disk, or the self-host disk |
+| `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |
+| `-MountData`, `-DismountData`, `-ResetDataDisk` | Manage the data disk (section 5.3) |
+
+### 5.3 Sharing the data disk with Windows
+
+The data disk is an ordinary VHDX with a FAT32 volume, so Windows can open it.
+
+```powershell
+.\run-hyperv.ps1 -MountData       # mount it on Windows; prints the drive letter
+.\run-hyperv.ps1 -DismountData    # dismount it
+.\run-hyperv.ps1 -ResetDataDisk   # replace it with an empty disk (asks first)
+```
+
+The disk has one owner at a time. Starting a VM dismounts it from Windows, and
+`run-qemu.ps1` refuses to start while it is mounted. This lets you edit files on
+Windows, run DJOS against them, and read the results back on Windows.
+
+`quit`, `(shutdown)` and `(reboot)` unmount the volume cleanly. After a crash, or a VM
+turned off without `quit`, DJOS mounts the volume read-only until Windows repairs it
+with `chkdsk X: /f` (X being the drive letter from `-MountData`).
+
+### 5.4 The genesis disk under Hyper-V
+
+```powershell
+.\run-hyperv.ps1 -Genesis -Name DJOS-Genesis              # the listener in this terminal
+.\run-hyperv.ps1 -Genesis -SelfHost -Name DJOS-Genesis    # the unattended self-host run
+```
+
+With the default name, `-Genesis` would replace the disk of your `DJOS` VM;
+`-Name DJOS-Genesis` keeps the two apart. The VM gets 2 GiB and no data disk.
+`(quit)` ends the listener, and the script turns the VM off.
+
+## 6. Real hardware
+
+DJOS has not yet been tried on a physical machine. To try it, write
+`build/djos.img` to a USB stick (`dd if=build/djos.img of=/dev/sdX bs=4M conv=fsync`,
+or Rufus in DD mode), or copy `build/esp/EFI` to the root of a FAT32 stick, and boot
+the stick from the firmware's boot menu. You need:
+
+- x86-64 with UEFI boot and **Secure Boot off**;
+- at least 512 MiB of RAM, with conventional memory covering physical
+  240 MiB-256 MiB and beyond;
+- a 32-bit-per-pixel GOP display mode;
+- a PS/2 keyboard, a USB keyboard with the firmware's legacy (8042) emulation, or
+  COM1. There is no USB keyboard driver yet.
+
+## 7. Running the tests
+
+```powershell
+sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options            # every suite
+sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options --no-qemu  # host-only suites
+```
+
+The QEMU suites boot QEMU many times; run only one QEMU test run at a time.
+[CLAUDE.md](../CLAUDE.md) lists the suites, the options (`--accel`, `--windows`,
+`--lap`, `--selfhost`) and how to run a single suite. `.\test-hyperv.ps1` (elevated)
+tests the data disk in a Hyper-V VM.
+
+## 8. Troubleshooting
+
+| Symptom | Cause and fix |
+|---------|---------------|
+| QEMU stops at `-accel whpx` | Windows Hypervisor Platform is off: enable it (section 4.2) or pass `-Accel tcg` |
+| `not found: C:\Program Files\qemu\...` | QEMU is elsewhere: pass `-Qemu` and `-Firmware` |
+| `OVMF firmware not found; set OVMF=` (`run-qemu.sh`) | Install OVMF or point `OVMF=` at `OVMF_CODE.fd` |
+| `... is mounted on Windows or attached to a VM` | Run `.\run-hyperv.ps1 -DismountData`, or stop the VM using the disk |
+| Data volume mounted read-only | It wasn't unmounted cleanly: `-MountData`, then `chkdsk X: /f` on Windows |
+| Typing in the Hyper-V window does nothing | Expected: type in the terminal (COM1) |
+| A UAC prompt on every Hyper-V run | Join *Hyper-V Administrators* (section 5.1) |
+| The build fails to find LAP | Check out LAP as `../lap/` next to this repository |
+| `no conventional memory region holds static space and ARENA_BASE` | Too little memory, or a firmware memory map without 240-256 MiB free |

@@ -1,0 +1,1 @@
+(defparameter *b* #.*bb*) (defparameter *a* #.*aa*)

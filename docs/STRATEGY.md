@@ -1,0 +1,340 @@
+# STRATEGY: How to Implement This OS
+
+This document turns the specification set into a build plan: what to build
+first, in what order, how each stage is verified, and where the risks are. It
+does not repeat design content; it points to it. Citations use the form
+`FILE.md N.M`. Read README.md first for the document map.
+
+---
+
+## 1. Strategic Principles
+
+1. **Cross-compile first, self-host second.** The first image is built by a host
+   Common Lisp running the cross-compiler (OS.md 1.2). Self-hosting is a
+   milestone, not a starting condition.
+2. **Emulator before hardware.** Every stage runs under QEMU (UEFI/OVMF,
+   `q35`, `-smp`) with a serial console before it touches real hardware.
+3. **Smallest vertical slice that proves the ABI.** The first goal is not a
+   feature set but one function, compiled, assembled, loaded and executed on the
+   target under the real register and object conventions (REGISTERS.md,
+   OBJECT-LAYOUT.md).
+4. **Freeze ABI early, change it deliberately.** The compatibility hash
+   (README.md) and the decision log (DECISIONS.md) make ABI changes explicit.
+   Anything that changes a header, register role or layout id is a flag day.
+5. **Test the model before the machine.** Collectors, allocators, rings,
+   decoders and the FASL loader run first as host-side Lisp code against
+   simulated memory, then on the target (section 9).
+6. **Reuse what exists.** LAP is the assembler, linker and dumper (LAP.md);
+   the host Lisp supplies the reader, printer and development tools until the
+   target can.
+7. **Every stage ends with a bootable artifact** and a regression test that
+   keeps it bootable.
+
+---
+
+## 2. The Dependency Spine
+
+```
+ LAP (exists) --> ABI constants --> cross-compiler --> FASL/COFF writer
+                                          |                 |
+                                          v                 v
+                   boot stub + runtime core (SYS-RAW) --> first image
+                                          |
+          GC + allocator --> threads --> interrupts/HAL --> scheduler
+                                          |
+                      drivers --> block layer --> filesystem
+                                          |
+                      self-hosting --> save/restore --> hardening
+```
+
+Dependencies between documents:
+
+| Needs | From |
+|-------|------|
+| object headers, widetags, layouts | OBJECT-LAYOUT.md |
+| register roles, calling convention | REGISTERS.md, COMPILER.md 8-9 |
+| allocation, barriers, collector | GC.md, THREADS.md 6 |
+| symbol table, relocations, loadable code | COFF.md 3-5, FASL.md |
+| raw code language | SYS-RAW.md, LAP.md |
+| boot, memory discovery | BOOT.md |
+| CPU, interrupts, devices | OS.md, HAL.md, DRIVERS.md |
+| images | SAVE-RESTORE.md |
+
+---
+
+## 3. Milestones
+
+Each milestone has an exit criterion that can be checked by a script.
+
+### M0. Tooling baseline
+- Load LAP in the host Lisp; run its test suite (LAP.md 13).
+- Add the LAP extensions needed first (sections, relocation kinds, `:data`
+  forms: LAP.md 12.1-12.4).
+- Create the **constants module**: one Lisp file generating every ABI number
+  (widetags, offsets, spaces, vectors) from the specs, used by the compiler,
+  the runtime core and the tests (README.md, SYS-RAW.md 8.3).
+- **Exit:** a golden-bytes test for every SYS-RAW intrinsic that will be used in
+  M2 (SYS-RAW.md 6).
+
+### M1. Cross-compiler for a subset
+- Host-side compiler: reader/macroexpansion by the host, IR1/IR2 for a minimal
+  Lisp (integers, conses, symbols, closures, `labels`, `tagbody`, `catch`
+  deferred) with VOPs for fixnum, cons and control (COMPILER.md 3-7).
+- Emits FASLs as COFF (FASL.md 2-3), with the symbol table and fixups
+  (COFF.md 3-5).
+- **Exit:** compile `(defun f (x) (+ x 1))`, disassemble it with LAP, and match
+  expected bytes; round-trip the FASL through `dump-coff-file` (LAP.md 10).
+
+### M2. Boot stub and runtime core (no GC)
+- UEFI loader and boot info (BOOT.md 2-3); long-mode entry; static space,
+  immobile space and arena reserved (BOOT.md 4-6); card table initialised
+  (BOOT.md 5).
+- Runtime core in `SYS-RAW`: runtime vector, `panic`, UART output, bump
+  allocator with no collection (OS.md 2; GC.md 3.2).
+- Loader that reads a FASL, places code in immobile space and applies
+  relocations (FASL.md 7).
+- **Exit:** QEMU boots, loads a FASL containing `f`, calls it, prints the
+  result on the serial port. This is the first proof that the full chain works.
+
+### M3. Object system and the basic runtime
+- Layouts, instances, symbols, packages, fdefns, `funcall` through fdefns
+  (OBJECT-LAYOUT.md); the standard ABI for full calls, multiple values and
+  `&rest` (COMPILER.md 8-9).
+- Enough of the CL kernel to cold-load: lists, sequences, strings, numbers,
+  printer, reader, `defstruct`, conditions, a minimal CLOS (the compiler
+  can start with host-built structures in the image).
+- Cold-load set and ordering (BOOT.md 8).
+- **Exit:** a REPL on the serial console evaluates expressions using
+  compiled code only (the evaluator compiles each form).
+
+### M4. Garbage collector
+Build in this order, each with the sim tests of section 9:
+1. Stop-the-world copying of a single generation without barriers
+   (GC.md 6, 9).
+2. Card marking and the biased R12 table (GC.md 4; REGISTERS.md 2); verify
+   every store path including compiler-emitted barriers (COMPILER.md 5.3).
+3. Generations and promotion policy (GC.md 5, 6).
+4. Immobile-space mark/sweep (GC.md 6.9).
+5. Pinning, weak objects, finalizers (GC.md 8). GC.md 11 gives a suggested
+   implementation order that this list follows.
+- **Exit:** a stress program allocating and mutating 10x the arena runs for an
+  hour under `-smp 1` with a heap verifier after every collection.
+
+### M5. Threads and interrupts
+- Thread block, TLS, stacks, pseudo-atomic (THREADS.md 2-6).
+- GDT/IDT/TSS, entry stubs, context frame, exception delivery (OS.md 4).
+- HAL phases H0-H3: APIC, timer (HAL.md 3.1, 6, 7).
+- Scheduler on one CPU, then SMP; locks; IPIs and stop-the-world GC
+  (OS.md 6-8; GC.md 9.1; THREADS.md 7).
+- **Exit:** N threads allocate and run under preemption with the collector
+  stopping them via IPI; `-smp 4` clean under the stress test.
+
+### M6. Devices and storage
+- HAL H4-H7, then DRIVERS.md priorities P0: UART, framebuffer, PS/2, virtio-blk,
+  NVMe (DRIVERS.md 5-10).
+- Block layer, GPT, read-only FAT32, then LFS (OS.md 11, DRIVERS.md 14).
+- **Exit:** boot from a disk image, read the cold-load FASLs from the boot
+  volume instead of the loader's memory, mount LFS, read and write files.
+- **Ahead of M5 and M6:** the data-disk track (DATA-DISK.md 11) builds a
+  polled block layer, virtio-blk, read-write FAT32, VMBus and StorVSC on the
+  console kernel, so files can move between Windows and DJOS early. M6 then
+  makes those drivers interrupt-driven and reuses the FAT32 driver read-only
+  for the boot volume.
+
+### M7. Self-hosting
+- Run the compiler, LAP and the CL kernel on the target; build the next
+  image on the target and compare with the host-built one
+  (OS.md 1.2; LAP.md 12.10, 13 for the fixpoint test).
+- **Exit:** the **bootstrap fixpoint**: the target-built image equals the
+  image the target was running (modulo timestamps and addresses recorded in
+  the manifest).
+
+### M8. Save and restore
+- Dump a running image as PE/COFF and restore it (SAVE-RESTORE.md 2-4), including
+  rebuild of hardware state (HAL.md 13, DRIVERS.md 16).
+- **Exit:** save, reboot, restore, run the test suite; the saved image
+  restores at a different `ARENA_BASE` (SAVE-RESTORE.md 4).
+
+### M9. Network, USB, hardening
+- virtio-net and TCP/IP, xHCI/HID, AHCI, e1000 (DRIVERS.md 8, 11-13).
+- Hardening: immobile code mapped R-X (OS.md 9), IOMMU investigation
+  (HAL.md 17), guard-page audit (OS.md 4.6).
+- **Exit:** the system boots on at least two real machines and serves a
+  network request.
+
+### M10. Windows driver support (optional, after M6)
+- PE loader, ABI bridge and the NT personality tiers T0-T5, in the order
+  N0-N7 of WINDRV.md 12.1.
+- **Exit:** an unmodified vendor NIC driver and a storage miniport run
+  alongside the native drivers and pass the same differential tests
+  (WINDRV.md 12.2).
+
+---
+
+## 4. Build Order Within the Runtime Core
+
+The runtime core is small and has strict internal dependencies. Build in this
+order (OS.md 2, SYS-RAW.md 6):
+
+1. emergency UART output and `panic` (needed to debug everything else);
+2. memory map and region setup from the boot info (BOOT.md 3-4);
+3. card table and the write barrier test (BOOT.md 5; GC.md 4);
+4. bump allocator, then `alloc_slow` with region management (GC.md 3);
+5. IDT/exception stubs with a register-dump handler (OS.md 4.2, 14);
+6. thread block for the initial thread (THREADS.md 2-3, 10);
+7. runtime vector fully populated (OS.md 2.1);
+8. interrupt controllers and timer (HAL.md 6-7).
+
+Rule: **diagnostics before function.** A faulting boot that prints a register
+dump and a backtrace over serial is worth more than any feature.
+
+---
+
+## 5. Choosing What to Defer
+
+Defer, with the stated consequence:
+
+| Deferred | Consequence | Revisit |
+|----------|-------------|---------|
+| Concurrent/incremental GC | stop-the-world pauses grow with heap | after M9 |
+| AML interpreter | no laptop power buttons, EC devices | after M9 (HAL.md 17) |
+| IOMMU | no DMA isolation | hardening (DRIVERS.md 18) |
+| Tickless scheduler | idle wakeups | after M5 (OS.md 6.7) |
+| Full CLOS/MOP dispatch optimisations | slower method calls | after M3 |
+| Packed virtqueues, NVMe SGL, multiqueue net | throughput | after M6 |
+| `eval` of arbitrary source at boot beyond REPL needs | none | M3 |
+
+Do **not** defer: the heap verifier, the symbol table in COFF format, the
+compatibility hash, golden-byte tests, and the serial console. These are
+what make the rest debuggable.
+
+---
+
+## 6. The Development Loop
+
+```
+ edit Lisp source (host) --> host SBCL/other CL --> cross-compile
+     --> FASLs (COFF) + runtime core --> image builder --> disk image
+     --> QEMU (serial -> terminal, GDB stub, -d int) --> test report
+```
+
+- **Image builder:** a host function that links the boot stub, runtime core
+  and cold-load FASLs into a disk image with an ESP (BOOT.md 2; LAP.md 7).
+  Build time target: under 60 s for incremental builds.
+- **Debugging:** QEMU's GDB stub with a script that understands the object
+  layout (tag bits, headers, layouts); `dump-coff-file` for artifacts
+  (LAP.md 10); LAP's disassembler for crash addresses (LAP.md 9).
+- **Heap inspection:** a host-side tool that reads a memory dump (or a saved
+  image) and walks it using OBJECT-LAYOUT.md rules; this tool doubles as the
+  heap verifier's second implementation.
+- **Reproducibility:** a build is a pure function of source and constants;
+  images carry the compatibility hash and a manifest (README.md,
+  SAVE-RESTORE.md 2).
+
+---
+
+## 7. Staffing by Track
+
+If more than one person works in parallel, the specs allow these tracks with
+narrow interfaces:
+
+| Track | Documents | Interface to others |
+|-------|-----------|---------------------|
+| Compiler and assembler | COMPILER.md, SYS-RAW.md, LAP.md, FASL.md, COFF.md | the ABI constants module; FASL format |
+| Runtime and GC | GC.md, OBJECT-LAYOUT.md, THREADS.md, REGISTERS.md | allocation and barrier contract; thread block |
+| Boot, HAL, OS core | BOOT.md, OS.md, HAL.md | runtime vector; per-CPU block |
+| Drivers and storage | DRIVERS.md, OS.md 10-12 | `DEVICE-DRIVER` protocol; block device protocol |
+| Images and tools | SAVE-RESTORE.md, tools of section 6 | COFF section definitions |
+
+Integration points are checked by the constants module and the compatibility
+hash, not by prose agreement.
+
+---
+
+## 8. Risk Register
+
+| Risk | Impact | Mitigation |
+|------|--------|------------|
+| GC bugs corrupt memory in rare interleavings | silent crashes | heap verifier after each GC; deterministic simulation (section 9); stress under all card/generation combinations |
+| A missed write barrier | lost old-to-young pointer | compiler emits barriers from one VOP template (COMPILER.md 5.3); verifier checks every old-space pointer into young space is on a dirty card |
+| Pseudo-atomic and interrupts interact incorrectly | allocation races | one implementation in THREADS.md 6 / OS.md 5.2; interrupt-injection tests at every instruction of the sequence |
+| ABI drift between compiler and runtime | mysterious crashes | single constants module; compatibility hash checked at load (README.md) |
+| Spec errors in this document set (written without an implementation) | wasted work | each milestone starts by reading the relevant spec critically and logging fixes in DECISIONS.md |
+| Hardware differences (APIC, timers, ACPI quirks) | boot failures on real machines | QEMU matrix first, then two reference machines; HAL.md 4, 11 fallbacks |
+| Debuggability of an OS written in itself | slow progress | serial console, panic dumps, GDB scripts, host-side model tests |
+| Vendor driver compatibility (WINDRV.md): structure layouts, exports, hostile or buggy drivers in a single address space | crashes, corruption | off by default; trusted-only; import census; containment path (WINDRV.md 9.4) |
+| Scope creep (networking, GUI, POSIX) | no usable core | milestone exit criteria; deferral table (section 5) |
+| LAP gaps (instructions, relocation kinds) | blocked codegen | extensions listed in LAP.md 12 land first, with golden tests |
+
+---
+
+## 9. Verification Strategy
+
+### 9.1 Layers
+1. **Unit tests on the host**: LAP (existing), compiler passes, FASL
+   reader/writer, layout and header encode/decode.
+2. **Model tests**: the collector, allocator and card table running on a
+   simulated address space in Lisp, with randomly generated object graphs and
+   mutation sequences, checking that reachable graphs are preserved. The same
+   code is then compiled for the target, so the model and the product share
+   algorithms.
+3. **Emulator tests**: QEMU boots with a test image that prints TAP lines over
+   serial; CI parses them. Matrix per DRIVERS.md 17 and HAL.md 16.
+4. **Hardware tests**: nightly or manual runs on reference machines.
+
+### 9.2 Always-on checks in debug builds
+- heap verifier after every GC (old-to-young pointers on dirty cards, no
+  pointers into free space, headers well-formed);
+- barrier checker: shadow remembered set compared with the card table at
+  GC time;
+- stack canaries and guard pages (THREADS.md 5; OS.md 4.6);
+- lock-order checking (OS.md 7);
+- register-convention checker in the compiler's emitted code (R12/R13
+  preserved: REGISTERS.md 2).
+
+### 9.3 Compliance with the specs
+Each document gets an **conformance list**: the checkable statements it makes
+("header size is 8 bytes", "stop IPI is vector 0xF0"). A script extracts
+these into tests where possible. Disagreements are resolved by updating the
+spec and DECISIONS.md, never silently.
+
+---
+
+## 10. Documentation Discipline
+
+- Any design change is made in the relevant `.md` **and** logged in
+  DECISIONS.md with problem, decision and rejected alternatives.
+- Citations of the form `FILE.md N.M` are validated by a script in CI
+  (the project's check script); a renamed section breaks the build.
+- Every milestone ends with a short report appended to the validation record
+  in DECISIONS.md: what was built, what deviated from the specs, what was
+  learned.
+
+---
+
+## 11. Immediate Next Actions
+
+1. Create the constants module and the host-side layout encoder/decoder
+   (OBJECT-LAYOUT.md, README.md); test against hand-computed headers.
+2. Run LAP's tests and implement LAP.md 12.1-12.4.
+3. Write the QEMU/OVMF launch script and a "hello over UART" boot stub
+   (BOOT.md 2; DRIVERS.md 5), as the end-to-end smoke test.
+4. Implement the FASL writer for one function and the loader of FASL.md 7;
+   achieve M2.
+5. Start the collector model tests in parallel (M4 steps 1-3) while the
+   compiler grows.
+
+---
+
+## 12. Cross-References
+
+- README.md: document map, constants, compatibility hash.
+- DECISIONS.md: decision log and validation record.
+- OBJECT-LAYOUT.md, REGISTERS.md: data and register conventions.
+- GC.md 3-6, 9; THREADS.md 2-7: allocation, collector, threads.
+- COFF.md 3-5, FASL.md 2-3, 7: symbols, relocation, loading.
+- BOOT.md 2-8, 10: boot sequence and cold load.
+- SAVE-RESTORE.md 2-4: images.
+- OS.md 1.2, 2, 4-9, 11: bootstrap, runtime core, interrupts, scheduling, storage.
+- HAL.md 3.1, 6, 7, 13, 16, 17; DRIVERS.md 5-17: hardware layer and drivers.
+- COMPILER.md 3-9, SYS-RAW.md 6, LAP.md 7, 9, 10, 12, 13: toolchain.

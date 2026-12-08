@@ -1,0 +1,18 @@
+;;; -*- mode: lisp; -*-
+
+(defsystem "djos-gc-sim"
+  :description "Host-side simulation of the DJOS copying collector (M4 step 1)"
+  :author "Joe Marshall <eval.apply@gmail.com>"
+  :license "MIT"
+  :depends-on ("djos-constants")
+  :components ((:file "gc-sim")
+               (:file "gc-gen-sim")))
+
+(defsystem "djos-gc-sim/test"
+  :description "Tests for the collector simulation"
+  :author "Joe Marshall <eval.apply@gmail.com>"
+  :license "MIT"
+  :depends-on ("djos-gc-sim" "fiveam")
+  :components ((:file "gc-sim-test")
+               (:file "gc-gen-sim-test")))
+
