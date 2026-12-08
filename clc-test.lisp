@@ -450,3 +450,162 @@ it, beta.quicklisp.org resolves through QEMU's DNS forwarder."
                (has "DJOS: compiled code returned")))
         (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") echo)
         (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") dns)))))
+
+;;; A TCP server on the host's 127.0.0.1 (the guest's 10.0.2.2), polled: each connection sends one
+;;; line, a command, and the server answers and closes:
+;;;   ECHO text      -> text and a newline
+;;;   SEND n         -> n bytes, byte i being (7i + 3) mod 256
+;;;   RECV n         -> reads n more bytes, then answers "GOT n s" (s: bytes not (13i + 5) mod 256)
+
+(defun sock (name) (find-symbol name "SB-BSD-SOCKETS"))
+
+(defstruct tcp-peer
+  socket (input (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
+  (output nil) (offset 0) (mode :command) (remaining 0) (index 0) (bad 0))
+
+(defun tcp-server-socket ()
+  "A non-blocking listening socket on an ephemeral port of 127.0.0.1; the socket and its port."
+  (let ((socket (make-instance (sock "INET-SOCKET") :type :stream :protocol :tcp)))
+    (funcall (fdefinition (list 'setf (sock "SOCKOPT-REUSE-ADDRESS"))) t socket)
+    (funcall (sock "SOCKET-BIND") socket #(127 0 0 1) 0)
+    (funcall (sock "SOCKET-LISTEN") socket 8)
+    (funcall (fdefinition (list 'setf (sock "NON-BLOCKING-MODE"))) t socket)
+    (values socket (nth-value 1 (funcall (sock "SOCKET-NAME") socket)))))
+
+(defun unused-tcp-port ()
+  (multiple-value-bind (socket port) (tcp-server-socket)
+    (funcall (sock "SOCKET-CLOSE") socket)
+    port))
+
+(defun tcp-peer-command (peer line)
+  (let* ((space (position #\Space line))
+         (verb (subseq line 0 space))
+         (argument (if space (subseq line (1+ space)) "")))
+    (cond ((string= verb "ECHO")
+           (setf (tcp-peer-output peer) (map '(vector (unsigned-byte 8)) #'char-code (format nil "~A~%" argument))))
+          ((string= verb "SEND")
+           (let* ((n (parse-integer argument)) (v (make-array n :element-type '(unsigned-byte 8))))
+             (dotimes (i n) (setf (aref v i) (mod (+ (* 7 i) 3) 256)))
+             (setf (tcp-peer-output peer) v)))
+          ((string= verb "RECV")
+           (setf (tcp-peer-mode peer) :receive (tcp-peer-remaining peer) (parse-integer argument)))
+          (t (setf (tcp-peer-output peer) (map '(vector (unsigned-byte 8)) #'char-code (format nil "BAD~%")))))))
+
+(defun tcp-peer-take (peer bytes)
+  "Handles input BYTES of PEER."
+  (loop for b across bytes
+        do (ecase (tcp-peer-mode peer)
+             (:command
+              (if (= b 10)
+                  (progn (setf (tcp-peer-mode peer) :done)
+                         (tcp-peer-command peer (map 'string #'code-char (tcp-peer-input peer))))
+                  (vector-push-extend b (tcp-peer-input peer))))
+             (:receive
+              (unless (= b (mod (+ (* 13 (tcp-peer-index peer)) 5) 256)) (incf (tcp-peer-bad peer)))
+              (incf (tcp-peer-index peer))
+              (when (zerop (decf (tcp-peer-remaining peer)))
+                (setf (tcp-peer-mode peer) :done
+                      (tcp-peer-output peer) (map '(vector (unsigned-byte 8)) #'char-code
+                                                  (format nil "GOT ~D ~D~%" (tcp-peer-index peer) (tcp-peer-bad peer))))))
+             (:done))))
+
+(defun tcp-serve (listener peers)
+  "Accepts, reads, answers and closes; returns the peers still open."
+  (loop (let ((socket (handler-case (funcall (sock "SOCKET-ACCEPT") listener) (error () nil))))
+          (unless socket (return))
+          (funcall (fdefinition (list 'setf (sock "NON-BLOCKING-MODE"))) t socket)
+          (push (make-tcp-peer :socket socket) peers)))
+  (let ((buffer (make-array 65536 :element-type '(unsigned-byte 8))))
+    (remove-if
+     (lambda (peer)
+       (let ((socket (tcp-peer-socket peer)) (closed nil))
+         ;; input
+         (loop (multiple-value-bind (data length)
+                   (handler-case (funcall (sock "SOCKET-RECEIVE") socket buffer 65536) (error () nil))
+                 (cond ((and data length (< 0 length 65537)) (tcp-peer-take peer (subseq buffer 0 length)))
+                       ((and data (eql length 0)) (setq closed t) (return))
+                       (t (return)))))
+         ;; output: as much as the socket takes; close once it is all sent
+         (let ((output (tcp-peer-output peer)))
+           (when output
+             (loop while (< (tcp-peer-offset peer) (length output))
+                   do (let* ((end (min (length output) (+ (tcp-peer-offset peer) 16384)))
+                             (sent (handler-case (funcall (sock "SOCKET-SEND") socket
+                                                          (subseq output (tcp-peer-offset peer) end) nil)
+                                     (error () nil))))
+                        (if (and sent (< 0 sent 65537))
+                            (incf (tcp-peer-offset peer) sent)
+                            (return))))
+             (when (= (tcp-peer-offset peer) (length output)) (setq closed t))))
+         (when closed (ignore-errors (funcall (sock "SOCKET-CLOSE") socket)))
+         closed))
+     peers)))
+
+(test tcp-connections
+  "TCP to a server on the host: a line echoed; 300000 bytes from the host (many windows, the peer's
+FIN); 200000 bytes to the host, checked there; a connection to a closed port fails (QEMU's user
+network on Windows drops that SYN instead of answering RST, so it times out); and, when the host
+itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt."
+  (require :sb-bsd-sockets)
+  (multiple-value-bind (listener port) (tcp-server-socket)
+    (let ((peers '()) (closed-port (unused-tcp-port)) (real (host-resolves? "beta.quicklisp.org")))
+      (unwind-protect
+           (let ((output
+                   (boot-split
+                    `((in-package "DJOS-CL-USER")
+                      (defun bytes-of (string) (map '(vector (unsigned-byte 8)) #'char-code string))
+                      (defun read-all (connection)
+                        "Everything up to the end of the stream, as a byte vector."
+                        (let ((all (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
+                              (buffer (make-array 4096 :element-type '(unsigned-byte 8))))
+                          (loop (let ((n (djos-system::tcp-read connection buffer)))
+                                  (when (zerop n) (return all))
+                                  (dotimes (i n) (vector-push-extend (aref buffer i) all))))))
+                      (djos-system::network-start)
+                      (let ((c (djos-system::tcp-connect "10.0.2.2" ,port)))
+                        (djos-system::tcp-write c (bytes-of (format nil "ECHO hello over tcp~%")))
+                        (format t "~&TECHO ~S~%" (map 'string #'code-char (read-all c)))
+                        (djos-system::tcp-close c)
+                        (format t "~&TSTATE ~S~%" (multiple-value-list (djos-system::tcp-connection-state c))))
+                      (let* ((c (djos-system::tcp-connect "10.0.2.2" ,port))
+                             (start (get-internal-real-time)))
+                        (djos-system::tcp-write c (bytes-of (format nil "SEND 300000~%")))
+                        (let ((data (read-all c)))
+                          (format t "~&TSEND ~D ~D ~D ms~%" (length data)
+                                  (loop for i below (length data) count (/= (aref data i) (mod (+ (* 7 i) 3) 256)))
+                                  (- (get-internal-real-time) start)))
+                        (djos-system::tcp-close c))
+                      (let ((c (djos-system::tcp-connect "10.0.2.2" ,port))
+                            (data (make-array 200000 :element-type '(unsigned-byte 8))))
+                        (dotimes (i 200000) (setf (aref data i) (mod (+ (* 13 i) 5) 256)))
+                        (djos-system::tcp-write c (bytes-of (format nil "RECV 200000~%")))
+                        (djos-system::tcp-write c data)
+                        (format t "~&TRECV ~S~%" (map 'string #'code-char (read-all c)))
+                        (djos-system::tcp-close c))
+                      (format t "~&TREFUSED ~A~%"
+                              (handler-case (progn (djos-system::tcp-connect "10.0.2.2" ,closed-port :timeout 5) "CONNECTED")
+                                (error (e) (princ-to-string e))))
+                      ,@(when real
+                          '((let ((c (djos-system::tcp-connect "beta.quicklisp.org" 80)))
+                              (djos-system::tcp-write c (bytes-of (format nil "GET /dist/quicklisp.txt HTTP/1.0~C~CHost: beta.quicklisp.org~C~C~C~C"
+                                                                          #\Return #\Newline #\Return #\Newline #\Return #\Newline)))
+                              (let ((text (map 'string #'code-char (read-all c))))
+                                (format t "~&THTTP ~A~%" (subseq text 0 (or (position #\Return text) 0)))
+                                (format t "~&TBODY ~A~%" (if (search "name: quicklisp" text) "QUICKLISP" "OTHER")))
+                              (djos-system::tcp-close c)))))
+                    :timeout 600 :qemu-arguments *qemu-network-arguments*
+                    :poll (lambda () (setq peers (tcp-serve listener peers))))))
+             (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+               (has (format nil "TECHO \"hello over tcp~%\""))
+               (has "TSTATE (:CLOSED NIL)")
+               (has "TSEND 300000 0 ")
+               (has (format nil "TRECV \"GOT 200000 0~%\""))
+               (has "TREFUSED TCP connection to 10.0.2.2:")
+               (if real
+                   (progn (has "THTTP HTTP/1.1 200 OK") (has "TBODY QUICKLISP"))
+                   (skip "the host cannot resolve beta.quicklisp.org"))
+               (has "DJOS: compiled code returned")
+               (let ((p (search "TSEND " output)))
+                 (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))))
+        (dolist (peer peers) (ignore-errors (funcall (sock "SOCKET-CLOSE") (tcp-peer-socket peer))))
+        (funcall (sock "SOCKET-CLOSE") listener)))))

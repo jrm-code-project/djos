@@ -48,9 +48,21 @@ which exists yet. STRATEGY.md puts networking at M9, after USB and hardening.
   its smallest TTL. It returns the first address and the list of all of them; for no address it
   returns NIL and `:not-found`, and NIL and `:no-answer` when no reply comes. A dotted quad is its
   own answer. `ping` and `udp-send` take host names through it.
+- **TCP**, client side only. The API is `tcp-connect`, `tcp-write`, `tcp-read` (returns 0 at the end
+  of the stream), `tcp-close`, `tcp-abort` and `tcp-connection-state`.
+  - A connection is a `%tcb` (named apart from the `%tcp-` functions, see the defstruct pitfall in
+    CLAUDE.md). The SYN carries MSS 1460, and segments are sent at once: no Nagle, no delayed ACK.
+  - Every segment that takes sequence space waits in a retransmission list. When its timeout passes
+    (1 s, doubling to 16 s) the oldest is sent again, and the connection ends after 8 tries.
+  - Data is taken in order only, into a 64 KiB buffer whose free space is the advertised window. An
+    out-of-order segment is dropped and acknowledged again. When reading reopens a nearly closed
+    window, a window update is sent.
+  - `tcp-write` keeps at most 32 segments in flight within the peer's window.
+  - There is no window scaling, SACK, timestamps, TIME-WAIT, zero-window probe or listening. A
+    segment for no connection is answered with RST.
+  - Connection failures signal errors (refused, reset, timed out).
 - **Order of work.** Done: virtio-net, Ethernet, ARP, IPv4 (no options, no fragments), ICMP echo
-  (`ping`); UDP, DHCP and the DNS resolver. Next: TCP, client side only (connect,
-  retransmission, windows, close); then a byte stream over TCP behind the five functions Quicklisp's
+  (`ping`); UDP, DHCP and the DNS resolver; TCP, client side. Next: a byte stream over TCP behind the five functions Quicklisp's
   `network.lisp` asks of an implementation (`host-address`, `open-connection`, `read-octets`,
   `write-octets`, `close-connection`). Quicklisp needs no TLS (it fetches over `http://`) and brings
   its own HTTP, gzip and tar code. Setting it up also needs `:djos` port layers for ASDF/UIOP and the

@@ -218,8 +218,20 @@ The machine has a virtio-net NIC on QEMU's user network. `(network-start)` finds
 and gets its address by DHCP (10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3).
 `(resolve-host "beta.quicklisp.org")` looks a name up through QEMU's DNS forwarder,
 and `(ping "10.0.2.2")` pings the gateway. QEMU's user network answers pings only
-for its own addresses, not for outside hosts. UDP works too (`udp-open`, `udp-send`,
-`udp-receive`); there is no TCP yet (DECISIONS.md D44).
+for its own addresses, not for outside hosts. UDP (`udp-open`, `udp-send`,
+`udp-receive`) and TCP work too (DECISIONS.md D44). For example, this fetches
+Quicklisp's dist file:
+
+```lisp
+(let ((c (tcp-connect "beta.quicklisp.org" 80))
+      (crlf (coerce '(#\Return #\Newline) 'string))
+      (buffer (make-array 4096 :element-type '(unsigned-byte 8))))
+  (tcp-write c (map '(vector (unsigned-byte 8)) #'char-code
+                    (format nil "GET /dist/quicklisp.txt HTTP/1.0~AHost: beta.quicklisp.org~A~A" crlf crlf crlf)))
+  (loop for n = (tcp-read c buffer) until (zerop n)
+        do (write-string (map 'string #'code-char (subseq buffer 0 n))))
+  (tcp-close c))
+```
 
 `run-qemu.sh` has no genesis option. On Linux or macOS, start QEMU directly:
 

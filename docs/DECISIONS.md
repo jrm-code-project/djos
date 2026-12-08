@@ -91,8 +91,9 @@ subject, or in a new file listed here.
   and cold set that saved them, into a running session; no PE core yet.
 - The LFS on-disk format is specified only at interface level (FAT32 is
   specified in DATA-DISK.md 6). The network stack (D44) so far has virtio-net,
-  Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP (no renewal) and a DNS resolver
-  (A records), all polled: no TCP yet, and no Hyper-V NIC.
+  Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP (no renewal), a DNS resolver
+  (A records) and client-side TCP (no window scaling, SACK or TIME-WAIT), all
+  polled; no Hyper-V NIC.
 - The VMBus and StorVSC constants of DATA-DISK.md 8-9 come from the Linux and
   FreeBSD drivers, as VMBus has no public specification. They were confirmed
   against a Windows 11 host, with one correction (DATA-DISK.md 16.3); other

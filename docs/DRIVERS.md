@@ -366,9 +366,10 @@ form of this section:** `clc-runtime/net.lisp` drives devices 0x1041 and
 0x1000 (transitional) on the modern transport, negotiating VERSION_1 and MAC
 only. It has queues of at most 64 entries with 2 KiB buffers, no interrupts,
 receive drained by `%net-poll`, and transmit one frame at a time. Above it are
-Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP and DNS (`network-start`,
-`arp-resolve`, `ping`, `udp-open`/`udp-send`/`udp-receive`/`udp-close`,
-`resolve-host`, `network-status`). The specification below is the target for the L2 driver.
+Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP, DNS and client-side TCP
+(`network-start`, `arp-resolve`, `ping`, `udp-open`/`udp-send`/`udp-receive`/
+`udp-close`, `resolve-host`, `tcp-connect`/`tcp-write`/`tcp-read`/`tcp-close`,
+`network-status`). The specification below is the target for the L2 driver.
 
 - Device 0x1041 (type 1), uses the transport of 9.1. Features: `MAC`,
   `STATUS`, `CSUM`/`GUEST_CSUM` optional, `MRG_RXBUF` required, `MQ` optional.
