@@ -215,9 +215,11 @@ and the listener goes on. [LOADING.md](LOADING.md) section 6 shows how to compil
 there.
 
 The machine has a virtio-net NIC on QEMU's user network. `(network-start)` finds it
-and takes QEMU's addresses (10.0.2.15, gateway 10.0.2.2), and `(ping "10.0.2.2")`
-pings the gateway. There is no UDP, DNS or TCP yet (DECISIONS.md D44). QEMU's user
-network answers pings only for its own addresses, not for outside hosts.
+and gets its address by DHCP (10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3).
+`(resolve-host "beta.quicklisp.org")` looks a name up through QEMU's DNS forwarder,
+and `(ping "10.0.2.2")` pings the gateway. QEMU's user network answers pings only
+for its own addresses, not for outside hosts. UDP works too (`udp-open`, `udp-send`,
+`udp-receive`); there is no TCP yet (DECISIONS.md D44).
 
 `run-qemu.sh` has no genesis option. On Linux or macOS, start QEMU directly:
 

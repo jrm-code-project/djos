@@ -34,10 +34,22 @@ which exists yet. STRATEGY.md puts networking at M9, after USB and hardening.
   at a time and waits for the device to take it. A Hyper-V NIC (netvsc over the VMBus client in
   `system.lisp`) comes later.
 - **Addresses** are integers: an IPv4 address is the 32-bit number of its bytes, a MAC address the
-  48-bit number of its six. Until DHCP exists, `network-start` takes a static configuration whose
-  defaults are QEMU's user network (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3).
-- **Order of work.** First (done): virtio-net, Ethernet, ARP, IPv4 (no options, no fragments), ICMP
-  echo (`ping`). Then UDP, DHCP and a DNS resolver; then TCP, client side only (connect,
+  48-bit number of its six. `network-start` configures the interface by DHCP, or statically when it is
+  given `:address` (and `:netmask`, `:gateway`, `:dns`).
+- **UDP** has ports with receive queues: `udp-open` (a given or ephemeral port), `udp-send`,
+  `udp-receive` (data, source address and source port as three values, or NIL on timeout) and
+  `udp-close`. Datagrams to ports that are not open are dropped, with no ICMP port unreachable.
+  Checksums use the pseudo-header, and a received checksum of 0 is accepted.
+- **DHCP** is the four-message exchange from port 68, broadcast with the broadcast flag set. It asks
+  for netmask, router, DNS server and lease time, retries until `:dhcp-timeout`, and does not renew
+  the lease. While the interface has no address, every IPv4 datagram is taken as its own.
+- **DNS:** `resolve-host` asks the interface's DNS server (or `:server`/`:port`) for A records over
+  UDP. It retries three times, two seconds apart, reads compressed names, and caches the answer for
+  its smallest TTL. It returns the first address and the list of all of them; for no address it
+  returns NIL and `:not-found`, and NIL and `:no-answer` when no reply comes. A dotted quad is its
+  own answer. `ping` and `udp-send` take host names through it.
+- **Order of work.** Done: virtio-net, Ethernet, ARP, IPv4 (no options, no fragments), ICMP echo
+  (`ping`); UDP, DHCP and the DNS resolver. Next: TCP, client side only (connect,
   retransmission, windows, close); then a byte stream over TCP behind the five functions Quicklisp's
   `network.lisp` asks of an implementation (`host-address`, `open-connection`, `read-octets`,
   `write-octets`, `close-connection`). Quicklisp needs no TLS (it fetches over `http://`) and brings

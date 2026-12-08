@@ -1,6 +1,6 @@
 ;;; -*- mode: lisp; -*-
-;;; The network, first part (DECISIONS.md D44, DRIVERS.md 11): a virtio-net driver over PCI and the
-;;; link and network layers above it, Ethernet, ARP, IPv4 and ICMP echo, in Common Lisp.
+;;; The network (DECISIONS.md D44, DRIVERS.md 11): a virtio-net driver over PCI and the layers above
+;;; it, Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP and DNS, in Common Lisp.
 ;;;
 ;;; Everything is polled, as the Hyper-V keyboard is (system.lisp): the device gets no interrupt
 ;;; (INTx disabled, no MSI-X vector, the rings' NO_INTERRUPT flag), and whatever waits for the
@@ -10,9 +10,10 @@
 ;;; buffers and a transmit queue used one frame at a time.
 ;;;
 ;;; Addresses are integers: an IPv4 address the 32-bit number of its four bytes (10.0.2.15 is
-;;; #x0A00020F), a MAC address the 48-bit number of its six.  Until DHCP comes, NETWORK-START takes
-;;; the address and gateway it is given, by default those of QEMU's user network (10.0.2.15 on
-;;; 10.0.2.0/24, gateway 10.0.2.2, DNS 10.0.2.3).
+;;; #x0A00020F), a MAC address the 48-bit number of its six.  NETWORK-START asks DHCP for the
+;;; interface's address, netmask, gateway and DNS server, unless it is given an address.
+;;;
+;;; Above IPv4: UDP (ports with receive queues), the DHCP client and a DNS resolver (A records).
 
 (in-package "DJOS-SYSTEM")
 
@@ -247,6 +248,12 @@ complement sum of its 16-bit words."
 
 (defun %ip-designator (x) (if (stringp x) (parse-ip-address x) x))
 
+(defun %host-address (host)
+  "The IPv4 address of HOST: an integer, a dotted quad or a host name (resolved by DNS)."
+  (if (integerp host)
+      host
+      (or (resolve-host host) (error "Unknown host: ~A" host))))
+
 ;;; ---- the interface: the NIC and its addresses
 
 (defstruct (%interface (:constructor %make-interface (nic mac address netmask gateway dns)))
@@ -254,6 +261,10 @@ complement sum of its 16-bit words."
   (arp (make-hash-table))               ; IPv4 address -> MAC address
   (echo-replies '())                    ; (identifier sequence time) of echo replies not yet claimed
   (ip-id 0)
+  (udp (make-hash-table))               ; local UDP port -> datagrams queued, (data source port) each
+  (next-port 0)                         ; the last ephemeral port given out
+  (dns-cache (make-hash-table :test 'equal))   ; lower-case name -> (address expiry-time)
+  (lease nil)                           ; the DHCP lease in seconds, or NIL for a static address
   (frames-in 0) (frames-out 0))
 
 (defvar %*interface* nil "The network interface once NETWORK-START has found one, else NIL.")
@@ -261,9 +272,11 @@ complement sum of its 16-bit words."
 (defun %interface ()
   (or %*interface* (error "The network is not started: call (network-start).")))
 
-(defun network-start (&key (address "10.0.2.15") (netmask "255.255.255.0") (gateway "10.0.2.2") (dns "10.0.2.3"))
-  "Finds the first virtio-net device, starts it, and gives it ADDRESS (by default QEMU's user
-network).  Returns the interface's MAC address as a string, or NIL when there is no device."
+(defun network-start (&key address (netmask "255.255.255.0") gateway dns (dhcp-timeout 10))
+  "Finds the first virtio-net device and starts it.  With ADDRESS (and NETMASK, GATEWAY and DNS,
+dotted-quad strings or integers) the configuration is static; without, DHCP provides it.  Returns
+the interface's address as a string, or NIL when there is no device or DHCP gets no answer within
+DHCP-TIMEOUT seconds."
   (let ((functions (%virtio-net-functions)))
     (when (null functions)
       (write-line "DJOS: network: no virtio-net device")
@@ -274,12 +287,22 @@ network).  Returns the interface's MAC address as a string, or NIL when there is
         (when (stringp nic)
           (format t "~&DJOS: network: ~A~%" nic)
           (return-from network-start nil))
-        (setq %*interface* (%make-interface nic (%nic-mac nic) (%ip-designator address) (%ip-designator netmask)
-                                            (%ip-designator gateway) (%ip-designator dns)))
-        (format t "~&DJOS: network: ~A, MAC ~A, address ~A, gateway ~A~%" (%nic-name nic)
-                (mac-address-string (%nic-mac nic)) (ip-address-string (%interface-address %*interface*))
-                (ip-address-string (%interface-gateway %*interface*)))
-        (mac-address-string (%nic-mac nic))))))
+        (let ((interface (%make-interface nic (%nic-mac nic) 0 0 0 0)))
+          (setq %*interface* interface)
+          (format t "~&DJOS: network: ~A, MAC ~A~%" (%nic-name nic) (mac-address-string (%nic-mac nic)))
+          (cond (address
+                 (setf (%interface-address interface) (%ip-designator address)
+                       (%interface-netmask interface) (%ip-designator netmask)
+                       (%interface-gateway interface) (if gateway (%ip-designator gateway) 0)
+                       (%interface-dns interface) (if dns (%ip-designator dns) 0)))
+                ((not (%dhcp interface dhcp-timeout))
+                 (write-line "DJOS: network: no answer from DHCP")
+                 (return-from network-start nil)))
+          (format t "~&DJOS: network: address ~A~A, netmask ~A, gateway ~A, DNS ~A~%"
+                  (ip-address-string (%interface-address interface)) (if address "" " (DHCP)")
+                  (ip-address-string (%interface-netmask interface)) (ip-address-string (%interface-gateway interface))
+                  (ip-address-string (%interface-dns interface)))
+          (ip-address-string (%interface-address interface)))))))
 
 ;;; ---- Ethernet
 
@@ -359,8 +382,11 @@ network).  Returns the interface's MAC address as a string, or NIL when there is
         (%interface-gateway interface))))
 
 (defun %ip-send (interface destination protocol payload)
-  "Sends PAYLOAD to DESTINATION in one IPv4 datagram; T, or NIL when the next hop does not answer ARP."
-  (let ((mac (arp-resolve (%ip-next-hop interface destination))))
+  "Sends PAYLOAD to DESTINATION in one IPv4 datagram; T, or NIL when the next hop does not answer ARP.
+The limited broadcast address 255.255.255.255 goes to every host on the link."
+  (let ((mac (if (= destination #xFFFFFFFF)
+                 %+broadcast-mac+
+                 (arp-resolve (%ip-next-hop interface destination)))))
     (when mac
       (let* ((length (+ 20 (length payload)))
              (p (make-array length :element-type '(unsigned-byte 8) :initial-element 0)))
@@ -384,11 +410,21 @@ network).  Returns the interface's MAC address as a string, or NIL when there is
                  (>= total header-length)
                  (zerop (internet-checksum frame 14 (+ 14 header-length)))
                  (zerop (logand (%get16 frame 20) #x3FFF))      ; not a fragment
-                 (or (= destination (%interface-address interface)) (= destination #xFFFFFFFF)))
+                 (%ip-for-us-p interface destination))
         (let ((source (%get32 frame 26))
               (data (subseq frame (+ 14 header-length) (+ 14 total))))
           (case (aref frame 23)
-            (1 (%icmp-receive interface source data))))))))
+            (1 (%icmp-receive interface source data))
+            (17 (%udp-receive interface source destination data))))))))
+
+(defun %ip-for-us-p (interface destination)
+  "True when a datagram to DESTINATION is ours: our address, a broadcast, or anything while we have no
+address yet (DHCP)."
+  (let ((address (%interface-address interface)) (mask (%interface-netmask interface)))
+    (or (zerop address)
+        (= destination address)
+        (= destination #xFFFFFFFF)
+        (and (plusp mask) (= destination (logior (logand address mask) (logand (lognot mask) #xFFFFFFFF)))))))
 
 ;;; ---- ICMP (RFC 792): echo
 
@@ -404,10 +440,10 @@ network).  Returns the interface's MAC address as a string, or NIL when there is
                (%interface-echo-replies interface))))))
 
 (defun ping (host &key (count 3) (timeout 2))
-  "Sends COUNT ICMP echo requests to HOST (an IPv4 address, as a string or an integer), a second
+  "Sends COUNT ICMP echo requests to HOST (a host name, or an IPv4 address as a string or an integer), a second
 apart, each waiting up to TIMEOUT seconds for its reply; prints each reply and returns the number
 received."
-  (let* ((interface (%interface)) (destination (%ip-designator host))
+  (let* ((interface (%interface)) (destination (%host-address host))
          (identifier (logand (get-internal-real-time) #xFFFF)) (received 0))
     (loop for sequence from 1 to count
           do (let ((request (make-array 40 :element-type '(unsigned-byte 8) :initial-element 0))
@@ -434,6 +470,240 @@ received."
                  (%net-wait (lambda () nil) (max 0 (- (+ sent 1000) (get-internal-real-time))) interface))))
     received))
 
+;;; ---- UDP (RFC 768)
+
+(defconstant %+ip-udp+ 17)
+
+(defun %udp-checksum (source destination segment)
+  "The UDP checksum of SEGMENT (header and data) between SOURCE and DESTINATION: over the IPv4
+pseudo-header and the segment; 0 becomes #xFFFF."
+  (let* ((length (length segment))
+         (bytes (make-array (+ 12 length (logand length 1)) :element-type '(unsigned-byte 8) :initial-element 0)))
+    (%put32 bytes 0 source)
+    (%put32 bytes 4 destination)
+    (setf (aref bytes 9) %+ip-udp+)
+    (%put16 bytes 10 length)
+    (replace bytes segment :start1 12)
+    (let ((sum (internet-checksum bytes)))
+      (if (zerop sum) #xFFFF sum))))
+
+(defun udp-open (&optional port)
+  "Opens the local UDP PORT, or else a free ephemeral port, for UDP-RECEIVE; returns the port."
+  (let* ((interface (%interface)) (table (%interface-udp interface)))
+    (unless port
+      (loop (let ((next (%interface-next-port interface)))
+              (setq next (if (or (< next 49152) (>= next 65535))
+                             (+ 49152 (mod (get-internal-real-time) 1000))
+                             (+ next 1)))
+              (setf (%interface-next-port interface) next)
+              (unless (nth-value 1 (gethash next table))
+                (return (setq port next))))))
+    (when (nth-value 1 (gethash port table)) (error "UDP port ~D is already open." port))
+    (setf (gethash port table) '())
+    port))
+
+(defun udp-close (port)
+  "Closes the local UDP PORT; datagrams still queued for it are dropped."
+  (remhash port (%interface-udp (%interface)))
+  nil)
+
+(defun udp-send (destination destination-port data &key source-port)
+  "Sends DATA (a byte vector, at most 1472 bytes) to DESTINATION (a host name, or an IPv4 address as a
+string or an integer) at DESTINATION-PORT, from SOURCE-PORT (by default an ephemeral port, not opened).  T, or NIL
+when the next hop does not answer ARP."
+  (let* ((interface (%interface)) (destination (%host-address destination))
+         (length (+ 8 (length data)))
+         (segment (make-array length :element-type '(unsigned-byte 8) :initial-element 0)))
+    (when (> length 1480) (error "UDP datagram of ~D bytes is too long." (length data)))
+    (%put16 segment 0 (or source-port (+ 49152 (mod (get-internal-real-time) 16384))))
+    (%put16 segment 2 destination-port)
+    (%put16 segment 4 length)
+    (replace segment data :start1 8)
+    (%put16 segment 6 (%udp-checksum (%interface-address interface) destination segment))
+    (%ip-send interface destination %+ip-udp+ segment)))
+
+(defun %udp-receive (interface source destination segment)
+  (when (>= (length segment) 8)
+    (let ((length (%get16 segment 4)) (checksum (%get16 segment 6)))
+      (when (and (<= 8 length (length segment))
+                 (or (zerop checksum)                  ; the sender computed none
+                     (zerop (internet-checksum
+                             (let* ((s (subseq segment 0 length))
+                                    (b (make-array (+ 12 length (logand length 1)) :element-type '(unsigned-byte 8)
+                                                                                   :initial-element 0)))
+                               (%put32 b 0 source) (%put32 b 4 destination)
+                               (setf (aref b 9) %+ip-udp+) (%put16 b 10 length)
+                               (replace b s :start1 12)
+                               b)))))
+        (let* ((table (%interface-udp interface)) (port (%get16 segment 2)))
+          (multiple-value-bind (queue open) (gethash port table)
+            (when open                                  ; datagrams to closed ports are dropped
+              (setf (gethash port table)
+                    (append queue (list (list (subseq segment 8 length) source (%get16 segment 0))))))))))))
+
+(defun udp-receive (port &key (timeout 2))
+  "The next datagram received on the open local PORT, waiting up to TIMEOUT seconds: its data (a
+byte vector), source address and source port as three values, or NIL on timeout."
+  (let* ((interface (%interface)) (table (%interface-udp interface)))
+    (unless (nth-value 1 (gethash port table)) (error "UDP port ~D is not open." port))
+    (if (%net-wait (lambda () (gethash port table)) (round (* 1000 timeout)) interface)
+        (let ((datagram (pop (gethash port table))))
+          (values (first datagram) (second datagram) (third datagram)))
+        nil)))
+
+;;; ---- DHCP (RFC 2131, 2132): DISCOVER, OFFER, REQUEST, ACK; the lease is not renewed
+
+(defun %dhcp-message (interface xid type &optional requested server)
+  (let* ((options (append (list 53 1 type)
+                          (when requested (list* 50 4 (loop for s from 24 downto 0 by 8 collect (ldb (byte 8 s) requested))))
+                          (when server (list* 54 4 (loop for s from 24 downto 0 by 8 collect (ldb (byte 8 s) server))))
+                          (list 55 4 1 3 6 51            ; ask for netmask, router, DNS server, lease time
+                                255)))
+         (m (make-array (+ 240 (length options)) :element-type '(unsigned-byte 8) :initial-element 0)))
+    (setf (aref m 0) 1 (aref m 1) 1 (aref m 2) 6)        ; BOOTREQUEST, Ethernet
+    (%put32 m 4 xid)
+    (%put16 m 10 #x8000)                                  ; broadcast the reply: we have no address
+    (%put48 m 28 (%interface-mac interface))
+    (%put32 m 236 #x63825363)                             ; the magic cookie
+    (replace m options :start1 240)
+    m))
+
+(defun %dhcp-options (m)
+  "The options of DHCP message M: an alist of (code . data bytes)."
+  (let ((i 240) (options '()))
+    (when (and (> (length m) 240) (= (%get32 m 236) #x63825363))
+      (loop while (< i (length m))
+            do (let ((code (aref m i)))
+                 (cond ((= code 255) (return))
+                       ((= code 0) (setq i (+ i 1)))
+                       ((>= (+ i 1) (length m)) (return))
+                       (t (let ((n (aref m (+ i 1))))
+                            (when (> (+ i 2 n) (length m)) (return))
+                            (push (cons code (subseq m (+ i 2) (+ i 2 n))) options)
+                            (setq i (+ i 2 n))))))))
+    (nreverse options)))
+
+(defun %dhcp-option32 (options code)
+  (let ((data (cdr (assoc code options))))
+    (and data (>= (length data) 4) (%get32 data 0))))
+
+(defun %dhcp-exchange (interface port xid type requested server timeout-ms)
+  "Broadcasts a DHCP message of TYPE and waits for the server's reply to XID: (address options), or NIL."
+  (udp-send #xFFFFFFFF 67 (%dhcp-message interface xid type requested server) :source-port 68)
+  (let ((deadline (+ (get-internal-real-time) timeout-ms)))
+    (loop (let ((m (udp-receive port :timeout (/ (max 0 (- deadline (get-internal-real-time))) 1000))))
+            (cond ((null m) (return nil))
+                  ((and (>= (length m) 240) (= (aref m 0) 2) (= (%get32 m 4) xid))
+                   (return (list (%get32 m 16) (%dhcp-options m)))))))))
+
+(defun %dhcp (interface timeout)
+  "Configures INTERFACE by DHCP within TIMEOUT seconds; true on success."
+  (setf (%interface-address interface) 0)
+  (let ((port (progn (udp-close 68) (udp-open 68)))
+        (deadline (+ (get-internal-real-time) (* 1000 timeout)))
+        (xid (logand (+ (%read-tsc) (%interface-mac interface)) #xFFFFFFFF)))
+    (unwind-protect
+         (loop
+           (when (>= (get-internal-real-time) deadline) (return nil))
+           (let ((offer (%dhcp-exchange interface port xid 1 nil nil 2000)))
+             (when (and offer (eql (aref (or (cdr (assoc 53 (second offer))) #(0)) 0) 2))
+               (destructuring-bind (address options) offer
+                 (let* ((server (%dhcp-option32 options 54))
+                        (ack (%dhcp-exchange interface port xid 3 address server 2000))
+                        (ack-options (second ack)))
+                   (when (and ack (eql (aref (or (cdr (assoc 53 ack-options)) #(0)) 0) 5))
+                     (setf (%interface-address interface) (first ack)
+                           (%interface-netmask interface) (or (%dhcp-option32 ack-options 1) #xFFFFFF00)
+                           (%interface-gateway interface) (or (%dhcp-option32 ack-options 3) 0)
+                           (%interface-dns interface) (or (%dhcp-option32 ack-options 6) 0)
+                           (%interface-lease interface) (%dhcp-option32 ack-options 51))
+                     (return t)))))
+             (setq xid (logand (+ xid 1) #xFFFFFFFF))))
+      (udp-close port))))
+
+;;; ---- DNS (RFC 1035): A records, over UDP to the interface's DNS server
+
+(defun %dns-query (id name)
+  (let ((labels '()) (start 0))
+    (loop (let ((dot (position #\. name :start start)))
+            (push (subseq name start dot) labels)
+            (if dot (setq start (+ dot 1)) (return))))
+    (setq labels (remove "" (nreverse labels) :test #'string=))
+    (when (some (lambda (l) (> (length l) 63)) labels) (error "DNS label too long in ~A" name))
+    (let* ((length (+ 12 (reduce #'+ labels :key (lambda (l) (+ 1 (length l)))) 1 4))
+           (q (make-array length :element-type '(unsigned-byte 8) :initial-element 0))
+           (i 12))
+      (%put16 q 0 id)
+      (%put16 q 2 #x0100)                                 ; a standard query, recursion desired
+      (%put16 q 4 1)
+      (dolist (l labels)
+        (setf (aref q i) (length l))
+        (dotimes (k (length l)) (setf (aref q (+ i 1 k)) (logand (char-code (char l k)) #x7F)))
+        (setq i (+ i 1 (length l))))
+      (setf (aref q i) 0)
+      (%put16 q (+ i 1) 1)                                ; type A
+      (%put16 q (+ i 3) 1)                                ; class IN
+      q)))
+
+(defun %dns-skip-name (m i)
+  "The index after the (possibly compressed) domain name at I in message M."
+  (loop (when (>= i (length m)) (error "DNS: truncated name"))
+        (let ((n (aref m i)))
+          (cond ((zerop n) (return (+ i 1)))
+                ((= (logand n #xC0) #xC0) (return (+ i 2)))   ; a pointer ends the name
+                (t (setq i (+ i 1 n)))))))
+
+(defun %dns-answer (m id)
+  "The A records in reply M to query ID: (values addresses minimum-ttl rcode), or NIL if M is not that reply."
+  (when (and (>= (length m) 12) (= (%get16 m 0) id) (logbitp 15 (%get16 m 2)))
+    (let ((rcode (logand (%get16 m 2) 15))
+          (questions (%get16 m 4)) (answers (%get16 m 6))
+          (i 12) (addresses '()) (ttl 3600))
+      (dotimes (k questions) (setq i (+ (%dns-skip-name m i) 4)))
+      (dotimes (k answers)
+        (setq i (%dns-skip-name m i))
+        (when (> (+ i 10) (length m)) (return))
+        (let ((type (%get16 m i)) (class (%get16 m (+ i 2))) (record-ttl (%get32 m (+ i 4)))
+              (length (%get16 m (+ i 8))))
+          (when (> (+ i 10 length) (length m)) (return))
+          (when (and (= type 1) (= class 1) (= length 4))
+            (push (%get32 m (+ i 10)) addresses)
+            (setq ttl (min ttl record-ttl)))
+          (setq i (+ i 10 length))))
+      (values (nreverse addresses) ttl rcode))))
+
+(defun resolve-host (name &key server (port 53) (timeout 2) (attempts 3))
+  "The IPv4 address of host NAME, as an integer: NAME itself when it is a dotted quad, else asked of
+the DNS SERVER (by default the interface's, from DHCP) and cached for the answer's TTL.  The second
+value is the list of all the addresses.  NIL when the name has no address (:NOT-FOUND as the second
+value) or no server answers (:NO-ANSWER)."
+  (when (and (plusp (length name)) (every (lambda (c) (or (digit-char-p c) (char= c #\.))) name)
+             (= 3 (count #\. name)))
+    (let ((address (parse-ip-address name))) (return-from resolve-host (values address (list address)))))
+  (let* ((interface (%interface))
+         (key (string-downcase (string-right-trim "." name)))
+         (cached (and (null server) (gethash key (%interface-dns-cache interface)))))
+    (when (and cached (< (get-internal-real-time) (second cached)))
+      (return-from resolve-host (values (first (first cached)) (first cached))))
+    (let ((server (if server (%ip-designator server) (%interface-dns interface)))
+          (local (udp-open)))
+      (when (zerop server) (udp-close local) (error "No DNS server is configured."))
+      (unwind-protect
+           (dotimes (attempt attempts (values nil :no-answer))
+             (let* ((id (logand (+ (%read-tsc) attempt) #xFFFF)) (query (%dns-query id key))
+                    (deadline (+ (get-internal-real-time) (* 1000 timeout))))
+               (udp-send server port query :source-port local)
+               (loop (let ((m (udp-receive local :timeout (/ (max 0 (- deadline (get-internal-real-time))) 1000))))
+                       (unless m (return))
+                       (multiple-value-bind (addresses ttl rcode) (%dns-answer m id)
+                         (when rcode                    ; the reply to this query
+                           (when (or (/= rcode 0) (null addresses))
+                             (return-from resolve-host (values nil :not-found)))
+                           (setf (gethash key (%interface-dns-cache interface))
+                                 (list addresses (+ (get-internal-real-time) (* 1000 (max 1 ttl)))))
+                           (return-from resolve-host (values (first addresses) addresses))))))))
+        (udp-close local)))))
+
 (defun network-status ()
   "A plist describing the interface, or NIL when the network is not started."
   (let ((i %*interface*))
@@ -442,6 +712,9 @@ received."
                  :netmask (ip-address-string (%interface-netmask i))
                  :gateway (ip-address-string (%interface-gateway i))
                  :dns (ip-address-string (%interface-dns i))
+                 :lease (%interface-lease i)
                  :frames-in (%interface-frames-in i) :frames-out (%interface-frames-out i)))))
 
-(import '(network-start network-status ping arp-resolve) "COMMON-LISP-USER")
+(import '(network-start network-status ping arp-resolve resolve-host udp-open udp-close udp-send udp-receive
+          ip-address-string parse-ip-address)
+        "COMMON-LISP-USER")

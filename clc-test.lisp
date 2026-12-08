@@ -133,11 +133,12 @@ host in load order (each unit sees the compile-time definitions of the ones befo
 
 (defun boot-split (unit-forms &key extra-files (timeout 120) (expect "DJOS: compiled code returned")
                                    (memory 512) (dma-pool-bytes (* 32 1024 1024)) (unit-name "TEST")
-                                   qemu-arguments)
+                                   qemu-arguments poll)
   "Boots the split runtime: the genesis unit in the kernel, an initrd holding the warm modules
 (/boot/NAME.fasl, in load order), EXTRA-FILES (a list of (name . contents)) and last, when
 UNIT-FORMS is not empty, the unit of UNIT-FORMS (/boot/zz-UNIT-NAME.fasl).  QEMU-ARGUMENTS are added
-to QEMU's command line.  Returns the serial output."
+to QEMU's command line; POLL, a function, is called a few times a second while the guest runs.
+Returns the serial output."
   (multiple-value-bind (genesis modules) (split-runtime)
     (let* ((unit (and unit-forms
                       ;; the forms run after the runtime, as in the single unit: their macros are dumped
@@ -149,7 +150,8 @@ to QEMU's command line.  Returns the serial output."
                             extra-files
                             (and unit (list (cons (format nil "/boot/zz-~(~A~).fasl" unit-name) (fasl-bundle (list unit)))))))))
       (boot-bundle (djos-cold::member-frame genesis 0) :timeout timeout :expect expect :initrd initrd
-                   :memory memory :dma-pool-bytes dma-pool-bytes :qemu-arguments qemu-arguments))))
+                   :memory memory :dma-pool-bytes dma-pool-bytes :qemu-arguments qemu-arguments
+                   :poll poll))))
 
 (defparameter *qemu* "C:/Program Files/qemu/qemu-system-x86_64.exe")
 (defparameter *firmware* "C:/Program Files/qemu/share/edk2-x86_64-code.fd")
@@ -164,10 +166,10 @@ to QEMU's command line.  Returns the serial output."
         "")))
 
 (defun boot-bundle (bundle &key (timeout 120) (expect "DJOS: compiled code returned") initrd (memory 512)
-                                (dma-pool-bytes djos-kernel::+dma-pool-bytes+) qemu-arguments)
+                                (dma-pool-bytes djos-kernel::+dma-pool-bytes+) qemu-arguments poll)
   "Boots a kernel carrying BUNDLE in QEMU; returns the serial output.  INITRD (bytes) goes on the boot
 volume as \warm.bundle, which the UEFI stage stages for the runtime (D42).  QEMU-ARGUMENTS are added
-to QEMU's command line."
+to QEMU's command line; POLL, a function, is called a few times a second while the guest runs."
   (let* ((root (merge-pathnames "djos-clc-qemu/" (uiop:temporary-directory)))
          (boot (merge-pathnames "esp/EFI/BOOT/" root))
          (warm (merge-pathnames "esp/warm.bundle" root))
@@ -194,7 +196,9 @@ to QEMU's command line."
                          (or (search expect s) (search "DJOS: panic" s) (search "DJOS: PANIC" s)
                              (search "arena exhausted" s) (search "Unhandled " s) (search "halted" s)
                              (search "CLC error" s) (search "CLC: " s)))
-                 do (sleep 0.25))
+                 do (if poll
+                        (loop repeat 5 do (funcall poll) (sleep 0.05))
+                        (sleep 0.25)))
         (sb-ext:process-kill process 9)
         (sb-ext:process-wait process))
       (sleep 0.3)
@@ -308,17 +312,18 @@ false: one unit of the whole runtime and the test forms, linked into the kernel.
 
 (defparameter *qemu-network-arguments*
   '("-netdev" "user,id=net0" "-device" "virtio-net-pci,netdev=net0,disable-legacy=on")
-  "A virtio-net device (modern only) on QEMU's user network: the guest is 10.0.2.15, the gateway
-10.0.2.2 answers ARP and ICMP echo.")
+  "A virtio-net device (modern only) on QEMU's user network: QEMU's DHCP server gives the guest
+10.0.2.15; the gateway 10.0.2.2 answers ARP and ICMP echo and forwards UDP to the host's 127.0.0.1;
+10.0.2.3 forwards DNS queries to the host's resolver.")
 
 (test virtio-net-ping
-  "The target finds the virtio-net device, resolves the gateway's MAC address with ARP and gets
-replies to ICMP echo requests from it."
+  "The target finds the virtio-net device, takes a static address, resolves the gateway's MAC
+address with ARP and gets replies to ICMP echo requests from it."
   (let ((output (boot-split '((in-package "DJOS-CL-USER")
                               (format t "~&CHECKSUM ~X~%"   ; RFC 1071's example sums to DDF2
                                       (djos-system::internet-checksum
                                        (coerce '(0 1 #xF2 3 #xF4 #xF5 #xF6 #xF7) '(vector (unsigned-byte 8)))))
-                              (djos-system::network-start)
+                              (djos-system::network-start :address "10.0.2.15" :gateway "10.0.2.2" :dns "10.0.2.3")
                               (format t "~&GATEWAY ~A~%" (djos-system::mac-address-string (djos-system::arp-resolve "10.0.2.2")))
                               (format t "~&REPLIES ~D~%" (djos-system::ping "10.0.2.2" :count 3))
                               (format t "~&STATUS ~S~%" (djos-system::network-status)))
@@ -326,8 +331,122 @@ replies to ICMP echo requests from it."
     (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "CHECKSUM 220D")
       (has "DJOS: network: virtio-net at ")
-      (has "MAC 52:54:00:12:34:56, address 10.0.2.15, gateway 10.0.2.2")
+      (has "MAC 52:54:00:12:34:56")
+      (has "address 10.0.2.15, netmask 255.255.255.0, gateway 10.0.2.2, DNS 10.0.2.3")
       (has "GATEWAY 52:55:0a:00:02:02")
       (has "icmp_seq=3")
       (has "REPLIES 3")
       (has "DJOS: compiled code returned"))))
+
+;;; UDP servers on the host's 127.0.0.1, which the guest reaches as 10.0.2.2: an echo, and a DNS
+;;; server that knows one name
+
+(defun udp-server-socket ()
+  "A non-blocking UDP socket bound to an ephemeral port of 127.0.0.1; the socket and its port."
+  (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :datagram :protocol :udp)))
+    (funcall (find-symbol "SOCKET-BIND" "SB-BSD-SOCKETS") socket #(127 0 0 1) 0)
+    (funcall (fdefinition (list 'setf (find-symbol "NON-BLOCKING-MODE" "SB-BSD-SOCKETS"))) t socket)
+    (values socket (nth-value 1 (funcall (find-symbol "SOCKET-NAME" "SB-BSD-SOCKETS") socket)))))
+
+(defun udp-serve (socket reply)
+  "Answers every datagram waiting on SOCKET with (funcall REPLY bytes), unless that is NIL."
+  (let ((buffer (make-array 2048 :element-type '(unsigned-byte 8))))
+    (loop (multiple-value-bind (data length host port)
+              (handler-case (funcall (find-symbol "SOCKET-RECEIVE" "SB-BSD-SOCKETS") socket buffer 2048)
+                (error () nil))
+            ;; with nothing waiting, Windows reports the length as 4294967295 (-1)
+            (unless (and data length (< 0 length 2049)) (return))
+            (let ((answer (funcall reply (subseq buffer 0 length))))
+              (when answer
+                (funcall (find-symbol "SOCKET-SEND" "SB-BSD-SOCKETS") socket answer (length answer)
+                         :address (list host port))))))))
+
+(defun dns-name-at (bytes i)
+  "The dotted name at I in BYTES (no compression: a question as the client sent it)."
+  (with-output-to-string (out)
+    (loop for n = (aref bytes i)
+          until (zerop n)
+          do (unless (= i 12) (write-char #\. out))
+             (loop for k from 1 to n do (write-char (code-char (aref bytes (+ i k))) out))
+             (incf i (1+ n)))))
+
+(defun fake-dns-reply (query)
+  "The reply to QUERY: test.djos.example is a CNAME of www.djos.example, which is 192.0.2.7 (both
+records name their owner by compression pointers); any other name does not exist."
+  (let* ((question-end (+ 12 (1+ (loop with i = 12 for n = (aref query i) until (zerop n)
+                                        do (incf i (1+ n)) finally (return (- i 12))))
+                          4))
+         (name (dns-name-at query 12))
+         (out (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
+    (flet ((u8 (b) (vector-push-extend b out))
+           (u16 (v) (vector-push-extend (ldb (byte 8 8) v) out) (vector-push-extend (ldb (byte 8 0) v) out)))
+      (u16 (+ (* 256 (aref query 0)) (aref query 1)))
+      (let ((found (string-equal name "test.djos.example")))
+        (u16 (if found #x8180 #x8183))
+        (u16 1) (u16 (if found 2 0)) (u16 0) (u16 0)
+        (loop for b across (subseq query 12 question-end) do (u8 b))
+        (when found
+          ;; the CNAME: owner -> the question's name (offset 12); its target "www" + pointer to "djos.example"
+          (u16 #xC00C) (u16 5) (u16 1) (u16 0) (u16 60) (u16 6)
+          (let ((target (length out)))
+            (u8 3) (map nil (lambda (c) (u8 (char-code c))) "www") (u16 (+ #xC000 12 5))
+            ;; the A record, owner -> the CNAME's target
+            (u16 (+ #xC000 target)) (u16 1) (u16 1) (u16 0) (u16 30) (u16 4)
+            (u8 192) (u8 0) (u8 2) (u8 7)))))
+    (coerce out '(simple-array (unsigned-byte 8) (*)))))
+
+(defun host-resolves? (name)
+  (handler-case (progn (funcall (find-symbol "GET-HOST-BY-NAME" "SB-BSD-SOCKETS") name) t)
+    (error () nil)))
+
+(test udp-dhcp-dns
+  "DHCP from QEMU's server configures the interface; a UDP datagram goes to an echo server on the
+host and comes back; the resolver follows a CNAME (with compressed names) to an A record from a DNS
+server on the host, and reports a name that does not exist; and, when the host itself can resolve
+it, beta.quicklisp.org resolves through QEMU's DNS forwarder."
+  (require :sb-bsd-sockets)
+  (multiple-value-bind (echo echo-port) (udp-server-socket)
+    (multiple-value-bind (dns dns-port) (udp-server-socket)
+      (unwind-protect
+           (let* ((real (host-resolves? "beta.quicklisp.org"))
+                  (output
+                    (boot-split
+                     `((in-package "DJOS-CL-USER")
+                       (djos-system::network-start)
+                       (format t "~&STATUS ~S~%" (djos-system::network-status))
+                       (let ((port (djos-system::udp-open)))
+                         (djos-system::udp-send "10.0.2.2" ,echo-port
+                                                (map '(vector (unsigned-byte 8)) #'char-code "hello, djos")
+                                                :source-port port)
+                         (multiple-value-bind (data source source-port) (djos-system::udp-receive port :timeout 5)
+                           (format t "~&ECHO ~S ~A ~D~%" (and data (map 'string #'code-char data))
+                                   (and source (djos-system::ip-address-string source)) source-port))
+                         (djos-system::udp-close port))
+                       (multiple-value-bind (address all)
+                           (djos-system::resolve-host "test.djos.example" :server "10.0.2.2" :port ,dns-port)
+                         (format t "~&DNS ~A ~D~%" (and address (djos-system::ip-address-string address)) (length all)))
+                       (format t "~&NX ~S~%" (multiple-value-list
+                                              (djos-system::resolve-host "missing.djos.example" :server "10.0.2.2"
+                                                                                                :port ,dns-port)))
+                       (format t "~&LITERAL ~A~%" (djos-system::ip-address-string (djos-system::resolve-host "10.0.2.3")))
+                       ,@(when real
+                           '((let ((address (djos-system::resolve-host "beta.quicklisp.org")))
+                               (format t "~&REAL ~A~%" (if address (djos-system::ip-address-string address) "NONE"))))))
+                     :timeout 300 :qemu-arguments *qemu-network-arguments*
+                     :poll (lambda ()
+                             (udp-serve echo (lambda (data) (concatenate '(vector (unsigned-byte 8)) (map 'vector #'char-code "echo: ") data)))
+                             (udp-serve dns #'fake-dns-reply)))))
+             (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+               (has "address 10.0.2.15 (DHCP), netmask 255.255.255.0, gateway 10.0.2.2, DNS 10.0.2.3")
+               (has ":LEASE 86400")
+               (has (format nil "ECHO \"echo: hello, djos\" 10.0.2.2 ~D" echo-port))
+               (has "DNS 192.0.2.7 1")
+               (has "NX (NIL :NOT-FOUND)")
+               (has "LITERAL 10.0.2.3")
+               (if real
+                   (progn (is (search "REAL " output))
+                          (is (not (search "REAL NONE" output)) "beta.quicklisp.org did not resolve on the target"))
+                   (skip "the host cannot resolve beta.quicklisp.org"))
+               (has "DJOS: compiled code returned")))
+        (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") echo)
+        (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") dns)))))
