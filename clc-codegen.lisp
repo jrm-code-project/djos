@@ -865,6 +865,25 @@ the entries it leaves off the chain."
   (cg-args args)
   (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :eax 1) '(out :dx :al) '(mov :rax :r8))
   (single ctx))
+;;; 16- and 32-bit port I/O (PCI configuration space through ports CF8/CFC, net.lisp)
+(defprim djos-system::%io-in16 (1) (args ctx)
+  (cg-args args)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(xor :eax :eax) '(in :ax :dx) '(shl :eax 1))
+  (single ctx))
+(defprim djos-system::%io-out16 (2) (args ctx)
+  (cg-args args)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :eax 1) '(out :dx :ax) '(mov :rax :r8))
+  (single ctx))
+(defprim djos-system::%io-in32 (1) (args ctx)
+  ;; the unsigned 32-bit word read from the I/O port
+  (cg-args args)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(in :eax :dx) '(shl :rax 1))
+  (single ctx))
+(defprim djos-system::%io-out32 (2) (args ctx)
+  ;; writes the low 32 bits of the value to the I/O port; returns the value
+  (cg-args args)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :rax 1) '(out :dx :eax) '(mov :rax :r8))
+  (single ctx))
 ;;; Hyper-V and the console keyboards (system.lisp, DRIVERS.md 7a).  Values are fixnums: an MSR as two
 ;;; 32-bit halves, a hypercall's result its 16-bit status.
 (defprim djos-system::%cpuid (3) (args ctx)
@@ -1450,6 +1469,18 @@ the entries it leaves off the chain."
   (emit '(sar :rax 1) '(mov :r8 :rcx) '(sar :r8 1) '(mov (@ :rax) :r8b) '(mov :rax :rcx))
   (single ctx))
 
+(defprim djos-system::%mem-ref16 (1) (args ctx)
+  ;; the unsigned 16-bit word at the address, read in one access (device registers)
+  (cg-args args)
+  (emit '(sar :rax 1) '(mov :ax (@ :rax)) '(and :eax #xFFFF) '(shl :eax 1))
+  (single ctx))
+
+(defprim djos-system::%mem-set16 (2) (args ctx)
+  ;; (%mem-set16 address word): stores the low 16 bits of WORD in one access; returns WORD
+  (cg-args args)
+  (emit '(sar :rax 1) '(mov :rdx :rcx) '(sar :rdx 1) '(mov (@ :rax) :dx) '(mov :rax :rcx))
+  (single ctx))
+
 (defprim djos-system::%mem-ref32 (1) (args ctx)
   ;; the unsigned 32-bit word at the address
   (cg-args args)
@@ -1465,6 +1496,13 @@ the entries it leaves off the chain."
   ;; a zeroed, page-aligned block of the DMA pool of at least N bytes; 0 when the pool is exhausted
   (cg-args args)
   (emit '(sar :rax 1) '(call :generic-dma-allocate) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::%map-mmio (2) (args ctx)
+  ;; (%map-mmio address length): maps the physical window uncached at its own address (kernel export
+  ;; GENERIC-MAP-MMIO); returns ADDRESS
+  (cg-args args)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-map-mmio) '(shl :rax 1))
   (single ctx))
 
 (defprim djos-system::%resolve-name (1) (args ctx)

@@ -5,7 +5,8 @@
 #   .\run-qemu.ps1 -Headless    no window: the console is the serial port in this terminal
 #   .\run-qemu.ps1 -NoDataDisk  without the data disk
 #   .\run-qemu.ps1 -Genesis     boot build\genesis\djos-genesis.img: genesis loads CLC's runtime and
-#                               compiler from the initrd, then the listener reads COM1 (this terminal)
+#                               compiler from the initrd, then the listener reads COM1 (this terminal);
+#                               a virtio-net NIC on QEMU's user network is attached
 #   .\run-qemu.ps1 -Accel tcg   run on QEMU's emulator instead of the Windows Hypervisor Platform
 #                               (the default is $env:DJOS_QEMU_ACCEL, else whpx)
 #
@@ -77,6 +78,10 @@ if (-not $NoDataDisk) {
         '-drive', "file=$DataDisk,format=$format,if=none,id=data",
         '-device', 'virtio-blk-pci,drive=data,disable-legacy=on'
     )
+}
+if ($Genesis) {
+    # a virtio-net NIC on QEMU's user network, for (network-start) and (ping "10.0.2.2") (D44)
+    $arguments += @('-netdev', 'user,id=net0', '-device', 'virtio-net-pci,netdev=net0,disable-legacy=on')
 }
 if ($Headless) { $arguments += @('-display', 'none') }
 & $Qemu @arguments

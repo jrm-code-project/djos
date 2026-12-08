@@ -274,8 +274,6 @@ forms.  Returns T."
   "The keyboard's interface class F912AD6D-2B17-48EA-BD65-F927A61C7684, as bytes.")
 
 (defun %hv-msr (n) (+ #x40000000 n))
-(defun %mem-ref16 (a) (logior (%mem-ref8 a) (ash (%mem-ref8 (+ a 1)) 8)))
-(defun %mem-set16 (a v) (%mem-set8 a (logand v 255)) (%mem-set8 (+ a 1) (logand (ash v -8) 255)))
 (defun %mem-set64 (a v) (%mem-set32 a (logand v #xFFFFFFFF)) (%mem-set32 (+ a 4) (logand (ash v -32) #xFFFFFFFF)))
 (defun %mem-zero (a n) (dotimes (i n) (%mem-set8 (+ a i) 0)))
 (defun %mem-move (to from n) (dotimes (i n) (%mem-set8 (+ to i) (%mem-ref8 (+ from i)))))

@@ -361,6 +361,14 @@ Shared by blk, net and future devices: `OS.DRIVERS.VIRTIO`.
 
 ## 11. virtio-net
 
+**Implemented first in the CLC runtime (DECISIONS.md D44), polled, as a reduced
+form of this section:** `clc-runtime/net.lisp` drives devices 0x1041 and
+0x1000 (transitional) on the modern transport, negotiating VERSION_1 and MAC
+only. It has queues of at most 64 entries with 2 KiB buffers, no interrupts,
+receive drained by `%net-poll`, and transmit one frame at a time. Above it are
+Ethernet, ARP, IPv4 and ICMP echo (`network-start`, `arp-resolve`, `ping`,
+`network-status`). The specification below is the target for the L2 driver.
+
 - Device 0x1041 (type 1), uses the transport of 9.1. Features: `MAC`,
   `STATUS`, `CSUM`/`GUEST_CSUM` optional, `MRG_RXBUF` required, `MQ` optional.
 - Queues: receive queue 0, transmit queue 1 (control queue unused in v1).

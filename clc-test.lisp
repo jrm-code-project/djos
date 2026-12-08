@@ -15,7 +15,7 @@
 (defparameter *runtime-files*
   '("macros" "loop" "boot" "genesis" "lists" "struct" "sequences" "arrays" "numbers" "floats" "strings" "types"
     "packages" "symbols" "conditions" "hashtables" "streams" "reader" "print" "format" "pprint" "eval" "clos" "subtypep" "pathnames" "environment"
-    "system"))
+    "system" "net"))
 
 (defvar *trace-load* nil "Whether the runtime reports each file as it finishes loading.")
 
@@ -132,10 +132,12 @@ host in load order (each unit sees the compile-time definitions of the ones befo
   (values (second *split-runtime*) (cddr *split-runtime*)))
 
 (defun boot-split (unit-forms &key extra-files (timeout 120) (expect "DJOS: compiled code returned")
-                                   (memory 512) (dma-pool-bytes (* 32 1024 1024)) (unit-name "TEST"))
+                                   (memory 512) (dma-pool-bytes (* 32 1024 1024)) (unit-name "TEST")
+                                   qemu-arguments)
   "Boots the split runtime: the genesis unit in the kernel, an initrd holding the warm modules
 (/boot/NAME.fasl, in load order), EXTRA-FILES (a list of (name . contents)) and last, when
-UNIT-FORMS is not empty, the unit of UNIT-FORMS (/boot/zz-UNIT-NAME.fasl).  Returns the serial output."
+UNIT-FORMS is not empty, the unit of UNIT-FORMS (/boot/zz-UNIT-NAME.fasl).  QEMU-ARGUMENTS are added
+to QEMU's command line.  Returns the serial output."
   (multiple-value-bind (genesis modules) (split-runtime)
     (let* ((unit (and unit-forms
                       ;; the forms run after the runtime, as in the single unit: their macros are dumped
@@ -147,7 +149,7 @@ UNIT-FORMS is not empty, the unit of UNIT-FORMS (/boot/zz-UNIT-NAME.fasl).  Retu
                             extra-files
                             (and unit (list (cons (format nil "/boot/zz-~(~A~).fasl" unit-name) (fasl-bundle (list unit)))))))))
       (boot-bundle (djos-cold::member-frame genesis 0) :timeout timeout :expect expect :initrd initrd
-                   :memory memory :dma-pool-bytes dma-pool-bytes))))
+                   :memory memory :dma-pool-bytes dma-pool-bytes :qemu-arguments qemu-arguments))))
 
 (defparameter *qemu* "C:/Program Files/qemu/qemu-system-x86_64.exe")
 (defparameter *firmware* "C:/Program Files/qemu/share/edk2-x86_64-code.fd")
@@ -162,9 +164,10 @@ UNIT-FORMS is not empty, the unit of UNIT-FORMS (/boot/zz-UNIT-NAME.fasl).  Retu
         "")))
 
 (defun boot-bundle (bundle &key (timeout 120) (expect "DJOS: compiled code returned") initrd (memory 512)
-                                (dma-pool-bytes djos-kernel::+dma-pool-bytes+))
+                                (dma-pool-bytes djos-kernel::+dma-pool-bytes+) qemu-arguments)
   "Boots a kernel carrying BUNDLE in QEMU; returns the serial output.  INITRD (bytes) goes on the boot
-volume as \warm.bundle, which the UEFI stage stages for the runtime (D42)."
+volume as \warm.bundle, which the UEFI stage stages for the runtime (D42).  QEMU-ARGUMENTS are added
+to QEMU's command line."
   (let* ((root (merge-pathnames "djos-clc-qemu/" (uiop:temporary-directory)))
          (boot (merge-pathnames "esp/EFI/BOOT/" root))
          (warm (merge-pathnames "esp/warm.bundle" root))
@@ -182,7 +185,7 @@ volume as \warm.bundle, which the UEFI stage stages for the runtime (D42)."
                           "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
                           "-drive" (format nil "file=fat:rw:~A,format=raw" (namestring (merge-pathnames "esp/" root)))
                           "-serial" (format nil "file:~A" (namestring serial))
-                          (djos-kernel:qemu-accelerator-arguments))
+                          (append qemu-arguments (djos-kernel:qemu-accelerator-arguments)))
                     :wait nil :output nil :error nil)))
       (unwind-protect
            (loop repeat (* 4 timeout)
@@ -300,3 +303,31 @@ false: one unit of the whole runtime and the test forms, linked into the kernel.
 (test clos2 (check-test-file "clos2"))
 (test mop (check-test-file "mop"))
 (test iteration (check-test-file "iteration"))
+
+;;; ---- the network (D44): virtio-net on QEMU's user network
+
+(defparameter *qemu-network-arguments*
+  '("-netdev" "user,id=net0" "-device" "virtio-net-pci,netdev=net0,disable-legacy=on")
+  "A virtio-net device (modern only) on QEMU's user network: the guest is 10.0.2.15, the gateway
+10.0.2.2 answers ARP and ICMP echo.")
+
+(test virtio-net-ping
+  "The target finds the virtio-net device, resolves the gateway's MAC address with ARP and gets
+replies to ICMP echo requests from it."
+  (let ((output (boot-split '((in-package "DJOS-CL-USER")
+                              (format t "~&CHECKSUM ~X~%"   ; RFC 1071's example sums to DDF2
+                                      (djos-system::internet-checksum
+                                       (coerce '(0 1 #xF2 3 #xF4 #xF5 #xF6 #xF7) '(vector (unsigned-byte 8)))))
+                              (djos-system::network-start)
+                              (format t "~&GATEWAY ~A~%" (djos-system::mac-address-string (djos-system::arp-resolve "10.0.2.2")))
+                              (format t "~&REPLIES ~D~%" (djos-system::ping "10.0.2.2" :count 3))
+                              (format t "~&STATUS ~S~%" (djos-system::network-status)))
+                            :timeout 300 :qemu-arguments *qemu-network-arguments*)))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (has "CHECKSUM 220D")
+      (has "DJOS: network: virtio-net at ")
+      (has "MAC 52:54:00:12:34:56, address 10.0.2.15, gateway 10.0.2.2")
+      (has "GATEWAY 52:55:0a:00:02:02")
+      (has "icmp_seq=3")
+      (has "REPLIES 3")
+      (has "DJOS: compiled code returned"))))

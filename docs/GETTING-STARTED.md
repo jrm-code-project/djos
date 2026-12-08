@@ -214,13 +214,18 @@ The listener evaluates full Common Lisp in `COMMON-LISP-USER`. An error is repor
 and the listener goes on. [LOADING.md](LOADING.md) section 6 shows how to compile files
 there.
 
+The machine has a virtio-net NIC on QEMU's user network. `(network-start)` finds it
+and takes QEMU's addresses (10.0.2.15, gateway 10.0.2.2), and `(ping "10.0.2.2")`
+pings the gateway. There is no UDP, DNS or TCP yet (DECISIONS.md D44). QEMU's user
+network answers pings only for its own addresses, not for outside hosts.
+
 `run-qemu.sh` has no genesis option. On Linux or macOS, start QEMU directly:
 
 ```sh
 qemu-system-x86_64 -machine q35 -m 2048 -no-reboot -display none -serial stdio \
   -accel kvm \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \
-  -drive file=build/genesis/djos-genesis.img,format=raw
+  -drive file=build/genesis/djos-genesis.img,format=raw   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=on
 ```
 
 ### 4.4 The cold image

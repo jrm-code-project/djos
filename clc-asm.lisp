@@ -8,7 +8,8 @@
 ;;; replayed), and the same symbol table (every label, by address then name; undefined names
 ;;; after them in the order of their first relocation).
 ;;;
-;;; Operands: registers are keywords (:rax ... :r15, :eax ... :r15d, :al ... :r15b, :xmm0 ...);
+;;; Operands: registers are keywords (:rax ... :r15, :eax ... :r15d, :ax ... :r15w, :al ... :r15b,
+;;; :xmm0 ...);
 ;;; immediates are integers; memory is (@ expr) with expr an integer, a register, a label keyword,
 ;;; or (+ term...) / (- term...) of those and (* register scale).  A size keyword (:byte :word :dword
 ;;; :qword) may precede the operands.  A label operand of a jump or call names its target.
@@ -33,6 +34,8 @@
                  "R8" "R9" "R10" "R11" "R12" "R13" "R14" "R15") 8)
           (add '("EAX" "ECX" "EDX" "EBX" "ESP" "EBP" "ESI" "EDI"
                  "R8D" "R9D" "R10D" "R11D" "R12D" "R13D" "R14D" "R15D") 4)
+          (add '("AX" "CX" "DX" "BX" "SP" "BP" "SI" "DI"
+                 "R8W" "R9W" "R10W" "R11W" "R12W" "R13W" "R14W" "R15W") 2)
           (add '("AL" "CL" "DL" "BL" "SPL" "BPL" "SIL" "DIL"
                  "R8B" "R9B" "R10B" "R11B" "R12B" "R13B" "R14B" "R15B") 1)
           (add '("XMM0" "XMM1" "XMM2" "XMM3" "XMM4" "XMM5" "XMM6" "XMM7"
@@ -354,9 +357,18 @@ branch whose size the layout chooses (CODE is the condition code, or NIL for JMP
             ((string= name "RDMSR") (values (list #x0F #x32) nil))
             ((string= name "WRMSR") (values (list #x0F #x30) nil))
             ((string= name "MFENCE") (values (list #x0F #xAE #xF0) nil))
-            ;; IN AL, imm8 / IN AL, DX; OUT imm8, AL / OUT DX, AL
-            ((string= name "IN") (values (if (eq (second operands) :dx) (list #xEC) (list #xE4 (second operands))) nil))
-            ((string= name "OUT") (values (if (eq (first operands) :dx) (list #xEE) (list #xE6 (first operands))) nil))
+            ;; IN AL/AX/EAX, imm8 or DX; OUT imm8 or DX, AL/AX/EAX
+            ((or (string= name "IN") (string= name "OUT"))
+             (let* ((in (string= name "IN"))
+                    (register (if in (first operands) (second operands)))
+                    (port (if in (second operands) (first operands)))
+                    (width (asm-reg-width register)))
+               (unless (and (eql (asm-reg-index register) 0) (member width '(1 2 4))) (asm-fail "bad ~A ~S" name item))
+               (values (append (when (eql width 2) '(#x66))
+                               (if (eq port :dx)
+                                   (list (+ (if in #xEC #xEE) (if (eql width 1) 0 1)))
+                                   (list (+ (if in #xE4 #xE6) (if (eql width 1) 0 1)) port)))
+                       nil)))
             ((or (string= name "MOVQ") (string= name "MOVD"))
              (let ((w (if (string= name "MOVQ") 1 0)) (a (first operands)) (b (second operands)))
                (if (eq (asm-operand-kind a) :xmm)

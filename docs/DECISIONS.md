@@ -73,6 +73,7 @@ subject, or in a new file listed here.
 | D41 | The warm load: a FASL.md loader in the cold set, fed from the ESP | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D42 | Self-hosting CLC: the target compiles the compiler | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D43 | Genesis: the CLC runtime comes from the initrd | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
+| D44 | The network stack is Common Lisp in the CLC runtime, polled, built up to fetching Quicklisp | [network.md](decisions/network.md) |
 
 ## 3. Retained decisions
 
@@ -88,8 +89,10 @@ subject, or in a new file listed here.
 - Saved image < 4 GiB.
 - Images are interim (SAVE-RESTORE.md 8, D37): restore only under the kernel
   and cold set that saved them, into a running session; no PE core yet.
-- Network protocol stacks and the LFS on-disk format are
-  specified only at interface level (FAT32 is specified in DATA-DISK.md 6).
+- The LFS on-disk format is specified only at interface level (FAT32 is
+  specified in DATA-DISK.md 6). The network stack (D44) so far has virtio-net,
+  Ethernet, ARP, IPv4 and ICMP echo, polled, with a static address: no UDP,
+  DHCP, DNS or TCP yet, and no Hyper-V NIC.
 - The VMBus and StorVSC constants of DATA-DISK.md 8-9 come from the Linux and
   FreeBSD drivers, as VMBus has no public specification. They were confirmed
   against a Windows 11 host, with one correction (DATA-DISK.md 16.3); other

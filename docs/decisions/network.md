@@ -1,0 +1,51 @@
+# Decision D44: The Network
+
+Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules.
+
+The network stack: its drivers and protocols, and where they live.
+
+## D44. The network stack is Common Lisp in the CLC runtime, polled, built up to fetching Quicklisp (DRIVERS.md 11; OS.md 12; STRATEGY.md M9; D38, D43)
+**Problem.** The goal is to download Quicklisp on the target and set it up after genesis loads the
+compiler. That needs an outbound HTTP connection by host name: a NIC driver, Ethernet, ARP, IPv4,
+UDP for DHCP and DNS, and TCP. OS.md 12 and DRIVERS.md 11 specify the stack only at interface
+level, as part of the L2 OS (threads, interrupts and the driver framework of DRIVERS.md 2), none of
+which exists yet. STRATEGY.md puts networking at M9, after USB and hardening.
+
+**Decision.**
+- **Where.** The stack is written in Common Lisp as CLC runtime files (`clc-runtime/net.lisp`
+  first), so it is a warm module on every genesis boot and in the listener. It is not in the
+  compiled subset of the OS session. Its names live in `DJOS-SYSTEM`, and the user-facing ones are
+  imported into `COMMON-LISP-USER`.
+- **Polled.** The kernel still has no asynchronous interrupts, so the stack takes none, as with the
+  Hyper-V keyboard (DRIVERS.md 7a). The device's INTx is disabled, no MSI-X vector is set, and the
+  available rings carry NO_INTERRUPT. Whatever waits for the network calls `%net-poll`, which takes
+  every received frame and answers it (ARP requests, ICMP echo requests) or records it. Timeouts
+  come from `get-internal-real-time`.
+- **Device access.** New CLC primitives give the driver the PCI configuration space and MMIO:
+  `%io-in16`/`%io-out16`, `%io-in32`/`%io-out32` (mechanism 1, ports CF8/CFC), and `%map-mmio`
+  (kernel export `GENERIC-MAP-MMIO`, the uncached mapping the OS session's virtio-blk uses).
+  `%mem-ref16`/`%mem-set16` became primitives so that 16-bit device registers are accessed in one
+  access.
+- **virtio-net first** (QEMU), on the modern transport only (VIRTIO_F_VERSION_1 required), devices
+  1AF4:1041 and the transitional 1AF4:1000. Only MAC is negotiated; MRG_RXBUF, checksum offload and
+  MQ are not. There are two queues of at most 64 entries, each in one DMA page (descriptors at 0,
+  available ring at 1024, used ring at 2048), with a 2 KiB DMA buffer per descriptor. The receive
+  queue is kept full, and each frame is copied out and its buffer handed back. Transmit is one frame
+  at a time and waits for the device to take it. A Hyper-V NIC (netvsc over the VMBus client in
+  `system.lisp`) comes later.
+- **Addresses** are integers: an IPv4 address is the 32-bit number of its bytes, a MAC address the
+  48-bit number of its six. Until DHCP exists, `network-start` takes a static configuration whose
+  defaults are QEMU's user network (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3).
+- **Order of work.** First (done): virtio-net, Ethernet, ARP, IPv4 (no options, no fragments), ICMP
+  echo (`ping`). Then UDP, DHCP and a DNS resolver; then TCP, client side only (connect,
+  retransmission, windows, close); then a byte stream over TCP behind the five functions Quicklisp's
+  `network.lisp` asks of an implementation (`host-address`, `open-connection`, `read-octets`,
+  `write-octets`, `close-connection`). Quicklisp needs no TLS (it fetches over `http://`) and brings
+  its own HTTP, gzip and tar code. Setting it up also needs `:djos` port layers for ASDF/UIOP and the
+  Quicklisp client.
+
+**Consequences.** This moves networking ahead of M9, in a form that does not follow
+DRIVERS.md 2's driver framework: there is no `OS::NETWORK-DEVICE` class, no deferred half and no
+static receive ring. When the L2 OS and interrupts exist, the driver's queue code carries over and
+its polling loop becomes the deferred half. Files written on the target live only in the volume in
+memory (D42) until CLC can reach the data disk, so anything downloaded is lost at power-off.
