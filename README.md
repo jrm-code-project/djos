@@ -13,7 +13,13 @@ load, the warm load, and compiling and loading your own Lisp programs.
 ## Building and booting
 
 The implementation so far boots to an interactive Lisp session on UEFI machines. It needs SBCL with
-Quicklisp, and the LAP assembler checked out next to this directory (`../lap/`).
+Quicklisp, and the [LAP assembler](https://github.com/jrm-code-project/lap) checked out next to this
+directory (`../lap/`):
+
+```sh
+git clone https://github.com/jrm-code-project/lap.git
+git clone https://github.com/jrm-code-project/djos.git
+```
 
 ```powershell
 sbcl --non-interactive --load build.lisp   # writes build/djos.img, build/djos.vhdx, build/esp/EFI/BOOT/BOOTX64.EFI

@@ -34,8 +34,16 @@ the other disks.
 - **SBCL** with **Quicklisp** installed at `~/quicklisp/` (the build loads
   `~/quicklisp/setup.lisp`). The test suites also need **fiveam**
   (`(ql:quickload "fiveam")`).
-- **LAP**, the assembler, checked out next to this repository as `../lap/`
-  (`D:\repositories\lap` beside `D:\repositories\djos`).
+- **LAP**, the assembler, from https://github.com/jrm-code-project/lap, checked out
+  next to this repository as `../lap/`. Clone both into the same parent directory:
+
+  ```sh
+  git clone https://github.com/jrm-code-project/lap.git
+  git clone https://github.com/jrm-code-project/djos.git
+  ```
+
+  `run-tests.lisp` expects them at `D:/repositories/lap/` and
+  `D:/repositories/djos/`; `build.lisp` and the run scripts work from any location.
 - **QEMU** for the QEMU boots. On Windows the scripts expect it in
   `C:\Program Files\qemu\`, with the OVMF firmware QEMU ships
   (`share\edk2-x86_64-code.fd` and `share\edk2-i386-vars.fd`). On Linux and macOS,
@@ -350,5 +358,5 @@ tests the data disk in a Hyper-V VM.
 | Data volume mounted read-only | It wasn't unmounted cleanly: `-MountData`, then `chkdsk X: /f` on Windows |
 | Typing in the Hyper-V window does nothing | Expected: type in the terminal (COM1) |
 | A UAC prompt on every Hyper-V run | Join *Hyper-V Administrators* (section 5.1) |
-| The build fails to find LAP | Check out LAP as `../lap/` next to this repository |
+| The build fails to find LAP | Clone https://github.com/jrm-code-project/lap as `../lap/` next to this repository |
 | `no conventional memory region holds static space and ARENA_BASE` | Too little memory, or a firmware memory map without 240-256 MiB free |
