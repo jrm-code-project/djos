@@ -3,8 +3,9 @@
 ;;; once it is written.  Its ESP holds the kernel, which carries only the genesis unit, and
 ;;; \warm.bundle, an initrd of the warm runtime modules, the compiler's source, the stage-0 compiler
 ;;; and a last unit that starts the listener.  At boot genesis links the runtime and the compiler
-;;; from the initrd and the listener reads forms typed on COM1.  djos-genesis.img (raw) and
-;;; djos-genesis.vhdx (Hyper-V generation 2) are the same disk.
+;;; from the initrd and the listener reads forms typed on COM1, or on the keyboard: the listener disk's
+;;; kernel has the console (framebuffer, PS/2, and the Hyper-V synthetic keyboard the listener opens,
+;;; DRIVERS.md 7a).  djos-genesis.img (raw) and djos-genesis.vhdx (Hyper-V generation 2) are the same disk.
 
 (in-package "DJOS-CLC-TEST")
 
@@ -18,10 +19,11 @@ code, and room for code loaded at run time.")
 (defparameter *selfhost-forms* '((in-package "DJOS-CL-USER") (djos-system::%run-initrd-script "/src/selfhost.lisp"))
   "The last unit of the self-host disk: runs /src/selfhost.lisp (*FIXED-POINT-SCRIPT*) from the initrd.")
 
-(defun genesis-disk-files (&key (final-forms *listener-forms*) (final-name "LISTENER") extra-files)
+(defun genesis-disk-files (&key (final-forms *listener-forms*) (final-name "LISTENER") extra-files console)
   "The kernel (BOOTX64.EFI bytes) and the initrd of a genesis disk: the runtime modules, the
 compiler's source, the stage-0 compiler, EXTRA-FILES ((name . contents) ...), then the unit of
-FINAL-FORMS, /boot/zz-FINAL-NAME.fasl."
+FINAL-FORMS, /boot/zz-FINAL-NAME.fasl.  With CONSOLE the kernel has the console stack: output on the
+framebuffer too, input from the PS/2 and Hyper-V keyboards as well as COM1."
   (multiple-value-bind (genesis modules) (split-runtime)
     (let* ((compiler (host-compiler-unit))
            (final (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t) final-forms)
@@ -35,7 +37,7 @@ FINAL-FORMS, /boot/zz-FINAL-NAME.fasl."
                             (list (cons (format nil "/boot/zz-~(~A~).fasl" final-name) (fasl-bundle (list final)))))))
            (efi (merge-pathnames "djos-genesis-BOOTX64.EFI" (uiop:temporary-directory))))
       (djos-kernel::build-kernel! efi nil 0 :bundle (djos-cold::member-frame genesis 0) :warm :esp
-                                            :dma-pool-bytes *genesis-dma-pool-bytes*)
+                                            :dma-pool-bytes *genesis-dma-pool-bytes* :console console)
       (values (prog1 (with-open-file (in efi :element-type '(unsigned-byte 8))
                        (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
                          (read-sequence bytes in)
@@ -51,7 +53,7 @@ as /src/selfhost.lisp), which runs with no input and ends the boot."
       (if selfhost
           (genesis-disk-files :final-forms *selfhost-forms* :final-name "SELFHOST"
                               :extra-files (list (cons "/src/selfhost.lisp" *fixed-point-script*)))
-          (genesis-disk-files))
+          (genesis-disk-files :console t))
     (let* ((directory (uiop:ensure-directory-pathname directory))
            (image (merge-pathnames (format nil "~A.img" name) directory))
            (vhdx (merge-pathnames (format nil "~A.vhdx" name) directory))

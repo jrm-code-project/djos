@@ -258,8 +258,17 @@ specification).
   events are dropped.
 - **Limits:** polled only (no interrupts), so keys typed while Lisp code runs
   wait in the 64 KiB ring until the next read; the host is never signalled that
-  ring space was freed, which is harmless at keyboard rates. No LEDs. The
-  genesis listener (CLC) still reads COM1 only.
+  ring space was freed, which is harmless at keyboard rates. No LEDs.
+- **The genesis listener (CLC):** `system.lisp` has the same VMBus client in
+  Common Lisp (`%vmbus-keyboard-start`: SynIC, contact, offers, GPADL, open,
+  protocol 1.0), using CLC primitives `%cpuid`, `%rdmsr-lo`, `%wrmsr`,
+  `%hypercall`, `%hypercall-fast` and `%mfence`. It hands the ring to the
+  kernel through export `GENERIC-VKBD-ATTACH` (`%vkbd-attach`), and the
+  console reads keys through `GENERIC-INPUT-POLL` (`%input-poll`), so the
+  decoder is the kernel's. The listener disk's kernel is built with the
+  console for this; where nothing answers on VMBus (QEMU with WHPX reports a
+  Microsoft hypervisor) the listener starts at once with
+  `DJOS: VMBus: no connection`.
 
 ---
 

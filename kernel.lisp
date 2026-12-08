@@ -842,6 +842,19 @@ drops terminal escape sequences, then hands out the finished line one byte per c
       (pop :rdx)
       (pop :rcx)
       (ret)
+      ;; RAX = the next input byte from any source (COM1, PS/2, the Hyper-V keyboard), or -1 at once
+      ;; when there is none; keeps every other register.  Export GENERIC-INPUT-POLL: CLC's console
+      ;; (streams.lisp) reads its lines through it.
+      (:label :input-poll)
+      (call :uart-poll)
+      (cmp :rax 0)
+      (jge :input-poll-done)
+      (call :ps2-poll)
+      (cmp :rax 0)
+      (jge :input-poll-done)
+      (call :vkbd-poll)
+      (:label :input-poll-done)
+      (ret)
       ;; RAX = the next input byte from any source, waiting for one
       (:label :input-wait)
       (call :uart-poll)
@@ -1216,6 +1229,8 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     ("GENERIC-WRITE-FIXNUM" :write-fixnum)
     ("GENERIC-WRITE-CHAR" :write-char)
     ("GENERIC-READ-CHAR" :read-char)
+    ("GENERIC-INPUT-POLL" :input-poll)
+    ("GENERIC-VKBD-ATTACH" :vkbd-attach)
     ("GENERIC-ARITY-FIXUP" :arity-fixup)
     ("GENERIC-RESET-SYSTEM" :reset-system)
     ("GENERIC-DMA-ALLOCATE" :dma-allocate)
@@ -3425,7 +3440,29 @@ DMA-ALLOCATE also places code linked at run time)."
             (and :eax #xFF)
             (shl :rax 1)
             (pop :rdx)
+            (ret)
+            ;; RAX = the next COM1 input byte, or -1 at once when there is none; keeps every other
+            ;; register (a CONSOLE kernel's :INPUT-POLL also polls the keyboards)
+            (:label :input-poll)
+            (push :rdx)
+            (mov :dx ,(+ +com1+ 5))
+            ,@(djos-sysraw:intrinsic-template :inb)
+            (test :al 1)
+            (mov :rax -1)
+            (je :input-poll-done)
+            (mov :dx ,+com1+)
+            ,@(djos-sysraw:intrinsic-template :inb)
+            (movzx :eax :al)
+            (:label :input-poll-done)
+            (pop :rdx)
             (ret)))
+      ;; RAX = the inbound ring header of a Hyper-V synthetic keyboard channel, RCX = its data bytes - 1:
+      ;; the console polls it from now on (:VKBD-POLL; a kernel without CONSOLE has no poller).  Export
+      ;; GENERIC-VKBD-ATTACH, for code that opens the channel without knowing the console block.
+      (:label :vkbd-attach)
+      (mov ,(console :vkbd-mask) :rcx)
+      (mov ,(console :vkbd-ring) :rax)
+      (ret)
       (:label :out-of-memory)
       (lea :rsi (@ :oom))
       (call :serial-puts)

@@ -255,6 +255,205 @@ forms.  Returns T."
          (dotimes (i (length x) t)
            (unless (= (aref x i) (aref y i)) (return nil))))))
 
+;;; ---- the Hyper-V synthetic keyboard (DRIVERS.md 7a): a VMBus client that opens the keyboard's
+;;; channel and hands its inbound ring to the kernel, whose console polls it with COM1 and PS/2
+;;; (GENERIC-INPUT-POLL).  The same steps as the OS session's driver (vmbus.lisp, DATA-DISK.md 8),
+;;; written in Common Lisp: the SynIC with message slot 2 polled, INITIATE_CONTACT, the offers, a GPADL
+;;; for the rings, OPENCHANNEL, then synth-kbd protocol 1.0.
+
+(defvar %*hv-hypercall* 0 "The hypercall page.")
+(defvar %*hv-input* 0 "The hypercall input page: a posted message is built at +16.")
+(defvar %*hv-simp* 0 "The SynIC message page.")
+(defvar %*hv-message* 0 "A copy of the last message received.")
+(defvar %*hv-monitor* 0 "The two monitor pages.")
+(defvar %*hv-connection* 0 "The connection ID for messages to the host.")
+(defvar %*hv-next-gpadl* 1)
+(defvar %*hv-keyboard* nil "The keyboard's offer, (child relid . connection ID), once seen.")
+
+(defparameter %+vkbd-class+ '(#x6D #xAD #x12 #xF9 #x17 #x2B #xEA #x48 #xBD #x65 #xF9 #x27 #xA6 #x1C #x76 #x84)
+  "The keyboard's interface class F912AD6D-2B17-48EA-BD65-F927A61C7684, as bytes.")
+
+(defun %hv-msr (n) (+ #x40000000 n))
+(defun %mem-ref16 (a) (logior (%mem-ref8 a) (ash (%mem-ref8 (+ a 1)) 8)))
+(defun %mem-set16 (a v) (%mem-set8 a (logand v 255)) (%mem-set8 (+ a 1) (logand (ash v -8) 255)))
+(defun %mem-set64 (a v) (%mem-set32 a (logand v #xFFFFFFFF)) (%mem-set32 (+ a 4) (logand (ash v -32) #xFFFFFFFF)))
+(defun %mem-zero (a n) (dotimes (i n) (%mem-set8 (+ a i) 0)))
+(defun %mem-move (to from n) (dotimes (i n) (%mem-set8 (+ to i) (%mem-ref8 (+ from i)))))
+
+(defun %hv-page (bytes)
+  (let ((a (%dma-allocate bytes)))
+    (when (zerop a) (error "The DMA pool is exhausted."))
+    a))
+
+(defun %hyperv-p ()
+  "True on a Microsoft hypervisor with the SynIC and hypercall MSRs."
+  (and (logbitp 31 (%cpuid 1 0 2))
+       (= (%cpuid #x40000000 0 1) #x7263694D)        ; "Micr"
+       (= (%cpuid #x40000000 0 2) #x666F736F)        ; "osof"
+       (= (%cpuid #x40000000 0 3) #x76482074)        ; "t Hv"
+       (= (%cpuid #x40000001 0 0) #x31237648)        ; "Hv#1"
+       (= (logand (%cpuid #x40000003 0 0) 36) 36)))
+
+(defun %hv-hardware ()
+  "The guest OS ID, the hypercall page and the SynIC (SINT2 unmasked, polled); true if the hypercall
+page is enabled."
+  (setq %*hv-hypercall* (%hv-page 4096) %*hv-input* (%hv-page 4096) %*hv-simp* (%hv-page 4096)
+        %*hv-message* (%hv-page 4096) %*hv-monitor* (%hv-page 8192))
+  (let ((siefp (%hv-page 4096)))
+    (%wrmsr (%hv-msr 1) 0 0)
+    (%wrmsr (%hv-msr 0) #xC4000000 1)                 ; open source, OS type #x44 ("D")
+    (%wrmsr (%hv-msr 1) 0 (logior %*hv-hypercall* 1))
+    (%wrmsr (%hv-msr 128) 0 0)                        ; SCONTROL off while set up
+    (%wrmsr (%hv-msr 131) 0 (logior %*hv-simp* 1))    ; SIMP
+    (%wrmsr (%hv-msr 130) 0 (logior siefp 1))         ; SIEFP
+    (%wrmsr (%hv-msr 146) 0 (logior 48 (ash 1 17)))   ; SINT2: vector #x30, auto-EOI
+    (%wrmsr (%hv-msr 128) 0 1)
+    (logbitp 0 (%rdmsr-lo (%hv-msr 1)))))
+
+(defun %hv-message-start (type)
+  (let ((p (+ %*hv-input* 16))) (%mem-zero p 240) (%mem-set32 p type) p))
+
+(defun %hv-post (connection size)
+  "HvPostMessage of the message built at the input page + 16: its status (0 = success)."
+  (let ((in %*hv-input*) (status 19))
+    (%mem-set32 in connection) (%mem-set32 (+ in 4) 0) (%mem-set32 (+ in 8) 1) (%mem-set32 (+ in 12) size)
+    (dotimes (i 100 status)
+      (setq status (%hypercall %*hv-hypercall* 92 in 0))
+      (unless (= status 19) (return status)))))
+
+(defun %hv-receive ()
+  "The next VMBus message (SIMP slot 2) copied to %*HV-MESSAGE*: its type, or 0 after a second."
+  (let ((slot (+ %*hv-simp* 512))
+        (deadline (+ (get-internal-real-time) internal-time-units-per-second)))
+    (loop (unless (zerop (%mem-ref32 slot)) (return))
+          (when (> (get-internal-real-time) deadline) (return-from %hv-receive 0)))
+    (let ((pending (logand (%mem-ref8 (+ slot 5)) 1)))
+      (%mem-move %*hv-message* (+ slot 16) 240)
+      (%mem-set32 slot 0)
+      (%mfence)
+      (when (= pending 1) (%wrmsr (%hv-msr 132) 0 0))  ; EOM: deliver the next one
+      (%mem-ref32 %*hv-message*))))
+
+(defun %hv-expect (type)
+  "Waits for a message of TYPE, noting the keyboard's offer if one arrives meanwhile; T or NIL."
+  (loop (let ((got (%hv-receive)))
+          (cond ((= got type) (return t))
+                ((= got 0) (return nil))
+                ((= got 1)                                 ; OFFERCHANNEL
+                 (let ((m %*hv-message*))
+                   (when (and (loop for b in %+vkbd-class+ for i from 8 always (= (%mem-ref8 (+ m i)) b))
+                              (zerop (%mem-ref16 (+ m 180))))
+                     (setq %*hv-keyboard* (cons (%mem-ref32 (+ m 184)) (%mem-ref32 (+ m 192)))))))))))
+
+(defun %hv-contact (version)
+  "INITIATE_CONTACT for VERSION: T if accepted, NIL if refused, :NONE if nothing answers."
+  (let ((p (%hv-message-start 14)))
+    (%mem-set32 (+ p 8) version)
+    (%mem-set8 (+ p 16) 2)                                 ; message SINT
+    (%mem-set64 (+ p 24) %*hv-monitor*)
+    (%mem-set64 (+ p 32) (+ %*hv-monitor* 4096))
+    (cond ((/= (%hv-post 4 40) 0) :none)
+          ((not (%hv-expect 15)) :none)
+          ((zerop (%mem-ref8 (+ %*hv-message* 8))) nil)
+          (t (setq %*hv-connection* (%mem-ref32 (+ %*hv-message* 12))) t))))
+
+(defun %hv-connect ()
+  (let ((versions '(#x50003 #x50002 #x50001 #x50000)))
+    (flet ((try () (dolist (v versions nil)
+                     (let ((r (%hv-contact v)))
+                       (when (eq r :none) (return :none))
+                       (when r (return t))))))
+      (let ((r (try)))
+        (cond ((eq r t) t)
+              ((eq r :none) nil)
+              (t (%hv-message-start 16) (%hv-post 4 8) (%hv-expect 17)   ; UNLOAD, then again
+                 (eq (try) t)))))))
+
+(defun %hv-gpadl (relid address pages)
+  "A GPADL for PAGES pages at ADDRESS: its handle, or 0."
+  (let ((handle %*hv-next-gpadl*) (p (%hv-message-start 8)) (first (min pages 26)) (k 0) (number 0))
+    (incf %*hv-next-gpadl*)
+    (%mem-set32 (+ p 8) relid)
+    (%mem-set32 (+ p 12) handle)
+    (%mem-set16 (+ p 16) (+ 8 (* 8 pages)))
+    (%mem-set16 (+ p 18) 1)
+    (%mem-set32 (+ p 20) (* pages 4096))
+    (loop while (< k first) do (%mem-set64 (+ p 28 (* 8 k)) (+ (ash address -12) k)) (incf k))
+    (%hv-post %*hv-connection* (+ 28 (* 8 first)))
+    (loop while (< k pages)
+          do (let ((b (%hv-message-start 9)) (j 0))
+               (%mem-set32 (+ b 8) number)
+               (%mem-set32 (+ b 12) handle)
+               (loop while (and (< j 28) (< k pages))
+                     do (%mem-set64 (+ b 16 (* 8 j)) (+ (ash address -12) k)) (incf j) (incf k))
+               (%hv-post %*hv-connection* (+ 16 (* 8 j)))
+               (incf number)))
+    (if (and (%hv-expect 10)
+             (= (%mem-ref32 (+ %*hv-message* 12)) handle)
+             (zerop (%mem-ref32 (+ %*hv-message* 16))))
+        handle
+        0)))
+
+(defun %hv-open (relid)
+  "Opens channel RELID with rings of 1 + 16 pages each way: the address of the rings, or NIL."
+  (let* ((rings (%hv-page (* 34 4096))) (handle (%hv-gpadl relid rings 34)))
+    (unless (zerop handle)
+      (let ((p (%hv-message-start 5)))
+        (%mem-set32 (+ p 8) relid)
+        (%mem-set32 (+ p 12) relid)
+        (%mem-set32 (+ p 16) handle)
+        (%mem-set32 (+ p 24) 17)                            ; the inbound ring's page offset
+        (%mem-set32 (+ rings (* 17 4096) 8) 1)              ; inbound interrupt mask: polled
+        (%hv-post %*hv-connection* 148)
+        (and (%hv-expect 6) (zerop (%mem-ref32 (+ %*hv-message* 16))) rings)))))
+
+(defun %vkbd-negotiate (rings connection)
+  "Sends the synth-kbd protocol request for version 1.0 and waits for the response: T if accepted."
+  (let* ((out rings) (data (+ out 4096)) (w (%mem-ref32 out)) (in (+ rings (* 17 4096))))
+    (unless (zerop w) (return-from %vkbd-negotiate nil))   ; a fresh ring: the packet cannot wrap
+    ;; in-band data, payload at 16, 24 bytes, completion requested, transaction 1; then the trailer
+    (%mem-set16 data 6) (%mem-set16 (+ data 2) 2) (%mem-set16 (+ data 4) 3) (%mem-set16 (+ data 6) 1)
+    (%mem-set64 (+ data 8) 1)
+    (%mem-set32 (+ data 16) 1)                              ; protocol request
+    (%mem-set32 (+ data 20) #x10000)                        ; version 1.0
+    (%mem-set64 (+ data 24) 0)
+    (%mfence)
+    (%mem-set32 out 32)
+    (%mfence)
+    (%hypercall-fast %*hv-hypercall* (+ 93 (ash 1 16)) connection)   ; HvSignalEvent
+    (let ((deadline (+ (get-internal-real-time) (* 2 internal-time-units-per-second))))
+      (loop (let ((read (%mem-ref32 (+ in 4))))
+              (cond ((/= read (%mem-ref32 in))
+                     (let* ((packet (+ in 4096 read))
+                            (message (+ packet (* 8 (%mem-ref16 (+ packet 2)))))
+                            (next (logand (+ read (* 8 (%mem-ref16 (+ packet 4))) 8) 65535)))
+                       (when (and (<= (+ read 64) 65536)  ; early packets lie in one piece
+                                  (= (%mem-ref16 packet) 6) (= (%mem-ref32 message) 2))
+                         (%mem-set32 (+ in 4) next)
+                         (return (logbitp 0 (%mem-ref32 (+ message 4)))))
+                       (%mem-set32 (+ in 4) next)))
+                    ((> (get-internal-real-time) deadline) (return nil))))))))
+
+(defun %vmbus-keyboard-start ()
+  "Under Hyper-V, opens the synthetic keyboard and hands it to the console; a no-op elsewhere.
+Never signals: the listener goes on with COM1 whatever happens."
+  (handler-case
+      (when (%hyperv-p)
+        (cond ((not (%hv-hardware)) (write-line "DJOS: VMBus: the hypercall page was not enabled"))
+              ((not (%hv-connect)) (write-line "DJOS: VMBus: no connection"))
+              (t (setq %*hv-keyboard* nil)
+                 (%hv-message-start 3)                       ; REQUESTOFFERS, then ALLOFFERS_DELIVERED
+                 (%hv-post %*hv-connection* 8)
+                 (%hv-expect 4)
+                 (let ((rings (and %*hv-keyboard* (%hv-open (car %*hv-keyboard*)))))
+                   (cond ((null %*hv-keyboard*) (write-line "DJOS: VMBus: no keyboard offered"))
+                         ((null rings) (write-line "DJOS: VMBus: the keyboard channel did not open"))
+                         ((not (%vkbd-negotiate rings (cdr %*hv-keyboard*)))
+                          (write-line "DJOS: VMBus keyboard: protocol 1.0 was refused"))
+                         (t (%vkbd-attach (+ rings (* 17 4096)) 65535)
+                            (write-line "DJOS: VMBus keyboard ready")))))))
+    (error (e) (format t "~&DJOS: VMBus keyboard: ~A~%" e))))
+
 (defun quit ()
   "Leaves the listener."
   (throw '%listener-quit nil))
@@ -263,6 +462,7 @@ forms.  Returns T."
   "The read-eval-print loop on the console (COM1; streams.lisp): reads a form, evaluates it in
 COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An error is reported and the
 loop goes on.  Sets *, ** and *** and +, ++ and +++."
+  (%vmbus-keyboard-start)
   (%console-enable-input)
   (format t "~&DJOS listener: ~A ~A; (quit) leaves.~%" (lisp-implementation-type) (lisp-implementation-version))
   (let ((*package* (find-package "COMMON-LISP-USER")) (eof (list nil)))

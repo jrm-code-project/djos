@@ -350,6 +350,10 @@ branch whose size the layout chooses (CODE is the condition code, or NIL for JMP
             ((string= name "RET") (values (list #xC3) nil))
             ((string= name "CQO") (values (list #x48 #x99) nil))
             ((string= name "RDTSC") (values (list #x0F #x31) nil))
+            ((string= name "CPUID") (values (list #x0F #xA2) nil))
+            ((string= name "RDMSR") (values (list #x0F #x32) nil))
+            ((string= name "WRMSR") (values (list #x0F #x30) nil))
+            ((string= name "MFENCE") (values (list #x0F #xAE #xF0) nil))
             ;; IN AL, imm8 / IN AL, DX; OUT imm8, AL / OUT DX, AL
             ((string= name "IN") (values (if (eq (second operands) :dx) (list #xEC) (list #xE4 (second operands))) nil))
             ((string= name "OUT") (values (if (eq (first operands) :dx) (list #xEE) (list #xE6 (first operands))) nil))

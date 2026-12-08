@@ -516,10 +516,14 @@ GPT/FAT32 disk. Its ESP holds the genesis kernel (128 MiB DMA pool) and
 
 Once the disk is written, the boot needs nothing from the host. Genesis
 links the runtime and the compiler from the disk, and `listener`
-(`system.lisp`) reads forms typed on COM1 and evaluates them in
-COMMON-LISP-USER. COM1 input is polled through the CLC primitives
-`%io-in8`/`%io-out8`; lines are echoed and edited, and the console turns it
-on only for the listener. The listener prints the values, reports an error
+(`system.lisp`) reads typed forms and evaluates them in COMMON-LISP-USER.
+The disk's kernel has the console stack (`:console`), so output also goes to
+the framebuffer, and input comes from COM1, the PS/2 keyboard or the Hyper-V
+synthetic keyboard: the console reads bytes through the kernel's
+`GENERIC-INPUT-POLL` (CLC primitive `%input-poll`; a kernel without the
+console polls COM1 only), and under Hyper-V the listener first opens the
+synthetic keyboard (`%vmbus-keyboard-start`, DRIVERS.md 7a). Lines are echoed
+and edited, and the console turns input on only for the listener. The listener prints the values, reports an error
 and goes on, and `(quit)` ends it. `compile-file` compiles natively and
 `fasload` loads the result.
 

@@ -865,6 +865,55 @@ the entries it leaves off the chain."
   (cg-args args)
   (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :eax 1) '(out :dx :al) '(mov :rax :r8))
   (single ctx))
+;;; Hyper-V and the console keyboards (system.lisp, DRIVERS.md 7a).  Values are fixnums: an MSR as two
+;;; 32-bit halves, a hypercall's result its 16-bit status.
+(defprim djos-system::%cpuid (3) (args ctx)
+  ;; (%cpuid leaf subleaf k): register K (0 EAX, 1 EBX, 2 ECX, 3 EDX) of CPUID
+  (cg-args args)
+  (let ((not-1 (new-label "CPUID")) (not-2 (new-label "CPUID")) (not-3 (new-label "CPUID")))
+    (emit '(sar :rax 1) '(sar :rcx 1) '(mov :r8 :r9) '(sar :r8 1) '(cpuid)
+          '(cmp :r8 1) `(jne ,not-1) '(mov :eax :ebx) `(:label ,not-1)
+          '(cmp :r8 2) `(jne ,not-2) '(mov :eax :ecx) `(:label ,not-2)
+          '(cmp :r8 3) `(jne ,not-3) '(mov :eax :edx) `(:label ,not-3)
+          '(mov :eax :eax) '(shl :rax 1)))
+  (single ctx))
+(defprim djos-system::%rdmsr-lo (1) (args ctx)
+  ;; the low 32 bits of the MSR
+  (cg-args args)
+  (emit '(sar :rax 1) '(mov :rcx :rax) '(rdmsr) '(mov :eax :eax) '(shl :rax 1))
+  (single ctx))
+(defprim djos-system::%wrmsr (3) (args ctx)
+  ;; (%wrmsr msr high low); returns 0
+  (cg-args args)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(mov :rdx :rcx) '(mov :rcx :rax) '(mov :eax :r9d) '(wrmsr)
+        '(xor :eax :eax))
+  (single ctx))
+(defprim djos-system::%hypercall (4) (args ctx)
+  ;; (%hypercall page control input output): a slow hypercall through the hypercall PAGE with the
+  ;; input and output pages' physical addresses; its status
+  (cg-args args)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(sar :r10 1) '(mov :r11 :rax) '(mov :rdx :r9) '(mov :r8 :r10)
+        '(call :r11) '(and :eax #xFFFF) '(shl :eax 1))
+  (single ctx))
+(defprim djos-system::%hypercall-fast (3) (args ctx)
+  ;; (%hypercall-fast page control parameter): a fast hypercall with one register parameter; its status
+  (cg-args args)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(mov :r11 :rax) '(mov :rdx :r9) '(call :r11)
+        '(and :eax #xFFFF) '(shl :eax 1))
+  (single ctx))
+(defprim djos-system::%mfence (0) (args ctx)
+  (emit '(mfence) '(xor :eax :eax))
+  (single ctx))
+(defprim djos-system::%input-poll (0) (args ctx)
+  ;; the next input byte (COM1, and in a console kernel the PS/2 and Hyper-V keyboards), or -1
+  (emit '(call :generic-input-poll) '(shl :rax 1))
+  (single ctx))
+(defprim djos-system::%vkbd-attach (2) (args ctx)
+  ;; (%vkbd-attach ring mask): the console polls the synthetic keyboard's inbound RING from now on;
+  ;; returns 0
+  (cg-args args)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-vkbd-attach) '(xor :eax :eax))
+  (single ctx))
 (defprim djos-system::%widetag (1) (args ctx)
   ;; the header's widetag for an other-pointer; the immediate's low byte otherwise
   (cg-args args)

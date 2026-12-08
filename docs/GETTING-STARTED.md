@@ -20,7 +20,7 @@ dynamic VHDX (`.vhdx`, for Hyper-V).
 |------|-------|--------------|-------|
 | **OS session** | `build/djos.img`, `build/djos.vhdx` | The kernel with the OS session: a REPL over a small Lisp evaluator, with system and file commands | Keyboard (QEMU window) or COM1 |
 | **Cold image** | `build/cold/djos-cold.img`, `.vhdx` | The cold load, then the warm load of `\warm.bundle`; prints its progress and stops | None |
-| **Genesis disk** | `build/genesis/djos-genesis.img`, `.vhdx` | The CLC runtime (full Common Lisp) and its compiler, loaded from the disk, then a listener | COM1 |
+| **Genesis disk** | `build/genesis/djos-genesis.img`, `.vhdx` | The CLC runtime (full Common Lisp) and its compiler, loaded from the disk, then a listener | Keyboard (Hyper-V window) or COM1 |
 
 The build also writes a fourth disk, the **self-host disk**
 (`build/genesis/djos-genesis-selfhost.img`, `.vhdx`). It takes no input: the target
@@ -316,12 +316,14 @@ with `chkdsk X: /f` (X being the drive letter from `-MountData`).
 ### 5.4 The genesis disk under Hyper-V
 
 ```powershell
-.\run-hyperv.ps1 -Genesis -Name DJOS-Genesis              # the listener in this terminal
+.\run-hyperv.ps1 -Genesis -Name DJOS-Genesis              # the listener: this terminal or the VM window
 .\run-hyperv.ps1 -Genesis -SelfHost -Name DJOS-Genesis    # the unattended self-host run
 ```
 
 With the default name, `-Genesis` would replace the disk of your `DJOS` VM;
 `-Name DJOS-Genesis` keeps the two apart. The VM gets 2 GiB and no data disk.
+As with the OS session, type in the terminal or in the VM window (`-Window`): the
+listener opens the synthetic keyboard and prints `DJOS: VMBus keyboard ready`.
 `(quit)` ends the listener, and the script turns the VM off.
 
 ## 6. Real hardware

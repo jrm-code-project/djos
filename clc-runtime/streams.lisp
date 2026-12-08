@@ -57,21 +57,23 @@
 
 ;;; ---- console input: lines typed on COM1, echoed.  Off until %CONSOLE-ENABLE-INPUT (the listener
 ;;; turns it on): until then the console reads as end of file, so a program that reads it without a
-;;; terminal attached does not wait forever.
+;;; terminal attached does not wait forever.  In a kernel with a console (the genesis disk's) the
+;;; PS/2 keyboard and the Hyper-V synthetic keyboard type too: the kernel polls them all
+;;; (GENERIC-INPUT-POLL).
 
 (defvar %*console-line* nil "The characters of the input line not yet read, or :EOF.")
 (defvar %*console-after-cr* nil "True when the last byte that ended a line was a carriage return.")
 
-(defun %com1-read-byte ()
-  ;; polls the line status register (data ready, bit 0), then reads the receive buffer
-  (loop (when (logtest (%io-in8 #x3FD) 1) (return (%io-in8 #x3F8)))))
+(defun %console-read-byte ()
+  ;; the kernel's input poll: COM1, and in a console kernel the keyboards; -1 while nothing is typed
+  (loop (let ((b (%input-poll))) (when (>= b 0) (return b)))))
 
 (defun %console-read-line-chars ()
-  "Reads a line from COM1, echoing it: backspace or DEL erases, CR, LF or CR LF ends it, Ctrl-D on an
+  "Reads a line from the console's input (COM1, the keyboards), echoing it: backspace or DEL erases, CR, LF or CR LF ends it, Ctrl-D on an
 empty line is end of file.  Returns the line's characters ending in a newline, or :EOF."
   (let ((chars '()))
     (loop
-      (let ((b (%com1-read-byte)))
+      (let ((b (%console-read-byte)))
         (cond ((= b 10) (if %*console-after-cr*
                             (setq %*console-after-cr* nil)
                             (progn (%write-utf-8 #\Newline) (return (nreverse (cons #\Newline chars))))))
@@ -84,7 +86,7 @@ empty line is end of file.  Returns the line's characters ending in a newline, o
                        ((>= b 32) (let ((c (code-char b))) (push c chars) (%write-char c))))))))))
 
 (defun %console-enable-input ()
-  "Makes the console read lines typed on COM1."
+  "Makes the console read typed lines (COM1, and the keyboards of a console kernel)."
   (let ((s *console*))
     (setf (stream-in s)
           (lambda ()

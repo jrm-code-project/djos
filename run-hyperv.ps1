@@ -7,7 +7,8 @@
 #   .\run-hyperv.ps1 -Cold        boot the cold image instead (build\cold\djos-cold.vhdx): the cold load,
 #                                 then the warm load of \warm.bundle; the VM is turned off at the end
 #   .\run-hyperv.ps1 -Genesis     boot the genesis disk (build\genesis\djos-genesis.vhdx): CLC's runtime
-#                                 and compiler from the disk's initrd, then the listener in this terminal;
+#                                 and compiler from the disk's initrd, then the listener (this terminal
+#                                 or the VM window: it opens the synthetic keyboard too);
 #                                 (quit) ends it and the VM is turned off
 #   .\run-hyperv.ps1 -Genesis -SelfHost   boot the self-host disk instead: no input; the target compiles
 #                                 the compiler twice and compares the results, then the VM is turned off
