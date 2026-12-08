@@ -1,0 +1,197 @@
+# Decisions D41–D43: The Warm Load, Self-Hosting and Genesis
+
+Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules.
+
+The warm load from the ESP, the target compiling CLC with itself, and the CLC runtime loaded from the
+initrd by the genesis unit.
+
+## D41. The warm load: a FASL.md loader in the cold set, fed from the ESP (COLD.md 6.1, 6.5, 6.8; FASL.md 4-8, 11; BOOT.md 2)
+**Problem.** The warm bundle reached the cold image only over COM1, as
+single-section COFF objects linked by the kernel's assembly loader, which
+knows REL32 only and runs no load-time actions. A warm set that defines the
+rest of the OS needs top-level forms, data and a loader it can grow. The
+pattern SBCL suggests, a FOP byte-code stream interpreted by `fasload`, is
+ruled out by FASL.md, whose FASLs are COFF objects and whose only opcode
+stream is `.linit`.
+**Decision.**
+- **Staging.** The UEFI stage reads `\warm.bundle` from the boot volume into
+  `EfiLoaderData` pages below 4 GiB (kernel `:warm :esp`). Every kernel writes
+  a 64-byte boot information block at static base + 3392 (`DJOSBOOT`, version,
+  address, length, CRC-32, flags). The memory-map scan ignores loader data, so
+  neither the boot heap nor the arena takes those pages.
+- **Format.** Each warm source becomes one FASL member (`fasl-writer.lisp`)
+  with the sections `.lfasl` (FASL.md 4 header: magic, version, flags
+  HAS-INIT and BUNDLE-MEMBER, layout and ABI hashes as CRC-32s of the host's
+  constants, `init_count`, the digest of the later sections), `.ltext`,
+  `.ldata` and `.linit`.
+  - `DEFUN` becomes DEFINE-FUNCTION, whose third operand is the closure
+    signature, since there are no fdefns or code headers to carry the arity.
+  - A literal `DEFPARAMETER` becomes SET-SYMBOL-VALUE.
+  - `DEFINE-ADDRESS` becomes an `ADDR64` word plus the implementation opcode
+    `#xF0` SET-SYMBOL-ADDRESS.
+  - Every other form becomes CALL-THUNK of a generated function.
+  - Name operands are undefined kind-`#x01`/`#x04` symbols, interned rather
+    than linked.
+- **Loader.** `cold-fasload` (`cold-fasload.lisp`) is a cold member written in
+  the cross-compiled subset, and the cold entry `cold-start` calls it. It uses
+  only raw memory primitives, the DMA pool and the package library.
+  - It checks the frames in index order, and each header, hash and digest.
+  - It copies `.ltext` and `.ldata` to the DMA pool.
+  - It resolves undefined symbols against the warm functions linked so far,
+    then through the new raw primitive `resolve-name`, which is the kernel's
+    own resolver (exports, then cold members) with a miss returning 0
+    instead of halting.
+  - It applies `REL32` and `ADDR64` relocations, then runs each member's
+    actions before the next member loads.
+  - The new raw primitive `boot-info` returns the block's address, and
+    `entry-closure` gained an optional signature argument.
+- **The serial path** (`:warm t`) stays for its tests and links only the warm
+  sources' `DEFUN`s.
+**Rejected.**
+- A FOP stream (FASL.md says FASLs are COFF objects with no bytecode
+  interpreter).
+- Growing the assembly loader into the action executor: the loader that
+  defines the OS should be Lisp, and the kernel only stages bytes.
+- Embedding the warm bundle in the EFI image: it would not be replaceable
+  without relinking the kernel.
+- AllocateAnyPages: it may return memory above the 4 GiB identity map on large
+  machines.
+
+## D42. Self-hosting CLC: the target compiles the compiler (COMPILER.md; D38, D41; FASL.md 11; COLD.md 6.8)
+**Problem.** CLC ran only on the host. It used SBCL's quasiquote structures and
+float bits, and it assembled through LAP, which needs SERIES and other
+libraries the target lacks. The target's COMPILE-FILE wrote source text. So
+DJOS could not compile its own compiler.
+**Decision.**
+- **Portable sources.** `clc.lisp`, `clc-codegen.lisp` and `clc-unit.lisp` are
+  portable Common Lisp. SBCL-only code is under `#+sbcl` (the host reader's
+  quasiquote, float bits, SB-MOP imports). The target's reader expands
+  backquote itself and its `*features*` have `:djos`, not `:sbcl`.
+- **Assembler.** `clc-asm.lisp` is CLC's own x86-64 assembler and COFF writer,
+  covering the instructions CLC emits. It reproduces LAP's choices exactly:
+  - the shortest encoding;
+  - LAP's layout rounds, in which branches start short, are encoded against
+    the previous round's label addresses, and only grow;
+  - LAP's symbol table: every label, by address then name, and undefined names
+    in the order of their first relocation.
+  For the whole runtime unit (7.6 MB) its output is byte-identical to LAP's,
+  and it is 17 times faster. CLC no longer uses LAP.
+- **The image's environment.** On the target, CLC consults the running image
+  after its own tables: specials (symbol flag 2), constants (flag 4), symbol
+  macros (`%symbol-macro`) and macros (`macro-function`). The runtime's macro
+  expanders then receive CLC's environments, which are lists. The runtime's
+  `%environment-macro` and `%symbol-macro-expansion` send a list environment
+  to `%*foreign-environment-macro*` and `%*foreign-environment-symbol-macro*`,
+  which `clc-target.lisp` sets when the compiler loads.
+- **Native COMPILE-FILE.** `clc-target.lisp`, part of the compiler source only,
+  replaces COMPILE-FILE with `native-compile-file`:
+  - each form is read after the one before it is processed
+    (`compile-unit-to-lap` accepts a form reader);
+  - the file becomes one CLC unit named after it, written as an LFB1 bundle of
+    one member;
+  - `*gensym-counter*` is bound to 0, so the output depends only on the source
+    and the compiler.
+- **Run-time linker.** `fasload` (`clc-runtime/system.lisp`) is Lisp, unlike
+  the kernel's assembly loader:
+  - it checks each frame (magic, index, CRC-32);
+  - it copies the code to the DMA pool;
+  - it applies the REL32 relocations, resolving each undefined name once
+    through the kernel's `resolve-name` (kernel exports, then the boot-linked
+    runtime unit's routines);
+  - it calls the unit's entry, which interns the unit's symbols into their
+    packages, builds its constant vector and runs its toplevel forms.
+  The kernel's loader looks a name up per relocation by scanning every
+  member's whole symbol table, which is far too slow for a compiler-sized
+  unit. New CLC primitives: `%mem-ref8`, `%mem-set8`, `%mem-ref32`,
+  `%mem-set32`, `%dma-allocate`, `%resolve-name`, `%boot-info` and
+  `%call-unit-entry`. A kernel option `:dma-pool-bytes` sizes the pool.
+- **Initrd and the warm load.** A `:warm :esp` kernel stages an initrd from the
+  boot volume (D41's staging), in the format `DJOSINRD`, version, count, then
+  per file: name length, data length, name, data, padding to 8 bytes.
+  - `cold-boot` reports the boot information block.
+  - `load-warm-modules` installs the files on the volume in memory, `.fasl`
+    files as bytes, and fasloads each `.fasl` file in order.
+  - The runtime's last form runs `/src/script.lisp` from the initrd with the
+    target's READ and EVAL.
+- **Bootstrap.**
+  - `/src/compiler.lisp` is the concatenation of `constants.lisp`, the four CLC
+    files and `clc-target.lisp`.
+  - The host compiles it with CLC, reading it as the target does, into the
+    stage-0 FASL `/warm/compiler.fasl`.
+  - On the target: stage 0 compiles the source into stage 1, stage 1 is loaded
+    in place of stage 0, and stage 1 compiles the source into stage 2. Stage 1
+    and stage 2 must be the same bytes.
+**Rejected.**
+- Porting LAP to the target (SERIES, FOLD and the disassembler-derived template
+  tables are far more than CLC needs).
+- Self-hosting the M1 subset compiler (`compiler.lisp`): it compiles only the
+  subset and emits LAP for the host.
+- Linking through the kernel's `load-bundle`: its per-relocation symbol-table
+  scans, and its member table is unnecessary for units that reach each other
+  through symbols.
+- Interpreting CLC on the target instead of compiling it: a fixed point needs
+  the compiler's own output to run.
+
+## D43. Genesis: the CLC runtime comes from the initrd (COLD.md 6.5, 6.9; D41, D42)
+**Problem.** The CLC runtime was one host-compiled unit linked into the
+kernel. Only the compiler and later programs came through `fasload`, and
+`fasload` is part of that runtime. So the cold image held the whole system,
+and the warm load could only add to a world that was already complete.
+**Decision.**
+- **Split.** A genesis boot links only the **genesis unit** into the kernel:
+  - `boot.lisp`: the raw package registry, `%intern-for-load` and the early
+    error handler;
+  - the primitives' functions;
+  - `genesis.lisp`.
+  Every later runtime file is a **warm module**: one CLC unit, compiled on the
+  host in load order, written to the initrd as `/boot/NAME.fasl`. The macro
+  files come last and are compiled for the target only, as in the
+  single-unit runtime. Units reach each other through symbols, and each unit
+  interns its own symbols at its entry through the registry of `boot.lisp`.
+  So the split changes no code; it only changes which unit holds a file.
+- **The cold loader.** `%genesis-load` (`clc-runtime/genesis.lisp`) is the
+  genesis unit's last toplevel form. It conses nothing and uses no warm
+  function: primitives and `boot.lisp` only, with its tables in the DMA pool
+  (the CRC-32 table, a name cache per unit by symbol index, the table of
+  loaded modules). It:
+  - checks the boot information block and the initrd's magic and CRC-32;
+  - links and runs every `.fasl` file in initrd order, the order the host
+    builder wrote: per LFB1 frame it checks the magic, index and CRC-32;
+  - copies the code to the DMA pool and applies the REL32 relocations,
+    resolving undefined names through `resolve-name` (kernel exports and the
+    genesis unit's routines; long names are passed in place in the string
+    table);
+  - calls the unit's entry.
+  Any failure prints `DJOS: genesis: <message>` and halts.
+- **Afterwards.** `%*genesis-modules*` holds the address of the table of
+  loaded modules. Each module is recorded before it runs, because a module's
+  toplevel may itself call `load-warm-modules`. `load-warm-modules` neither
+  installs nor loads those modules. It checks the initrd's CRC-32 in place:
+  copying the whole 12 MB initrd into a heap vector exhausted the arena. Files after the
+  runtime, such as the stage-0 compiler `/warm/compiler.fasl` or a test unit,
+  are loaded by genesis in the same pass. `clc-fin-trampoline` became a global
+  symbol, since `clos` now links against it from outside the genesis unit.
+- **Host.** `split-runtime` (clc-test.lisp) compiles the genesis unit and the
+  warm modules once per session. `boot-split` boots them, with extra initrd
+  files and a final unit. `run-target` (CLC-QEMU) and `selfhost-boot` use it
+  when `*genesis-boot*` is true, the default. The final unit starts with
+  `(%compile-mode :normal :dump-macros t)`, the mode it inherited in the single
+  unit. Without it, a test's `defmacro` defined no macro function on the
+  target, so `macroexpand-1` returned the form unchanged. The single-unit runtime remains
+  for the ANSI harness and the assembler test.
+- **The genesis disk and the listener.** `build-genesis-disk!` writes a
+  GPT/FAT32 disk (raw and VHDX) whose ESP holds the genesis kernel and an
+  initrd of the runtime modules, the compiler's source, the stage-0 compiler
+  and a unit that starts `listener`. Once written, the disk needs nothing
+  from the host: genesis links the system from the disk, and the listener
+  reads COM1. COM1 is polled through the new CLC primitives `%io-in8` and
+  `%io-out8`; `clc-asm.lisp` gained `in al, dx` and `out dx, al`, encoded as
+  LAP does. The console reads end of file until the listener turns input on,
+  so programs without a terminal never block.
+**Rejected.**
+- Loading the warm modules with `fasload`: it is part of the warm system and
+  conses into hash tables before they exist.
+- Linking warm modules in place in the staged initrd: that would change the
+  bytes `load-warm-modules` installs as files.
+- One FASL for the whole warm runtime: one module per file names the failing
+  layer and keeps the order visible in the initrd.

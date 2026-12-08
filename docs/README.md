@@ -54,7 +54,7 @@ For Hyper-V, the data disk, real hardware and troubleshooting, see
 | Build and boot under QEMU, QEMU with acceleration, or Hyper-V | [GETTING-STARTED.md](GETTING-STARTED.md) |
 | Understand the cold load and the warm load, or run them | [LOADING.md](LOADING.md) sections 2-3 |
 | Compile your own Lisp code and load it into DJOS | [LOADING.md](LOADING.md) sections 4-6 |
-| Know what is implemented today and what was verified | [DECISIONS.md](DECISIONS.md) section 5, [COLD.md](COLD.md) section 13 |
+| Know what is implemented today and what was verified | The validation record ([DECISIONS.md](DECISIONS.md) section 5 lists its files), [COLD.md](COLD.md) section 13 |
 | Understand the design as a whole | The [root README](../README.md): reading order, architecture in one page, shared constants |
 | Work on the code | [STRATEGY.md](STRATEGY.md), then the specification documents below; [CLAUDE.md](../CLAUDE.md) has the build, test and code conventions |
 
@@ -94,7 +94,7 @@ is right. Read them in this order; each depends on the ones before it.
 | 15 | [WINDRV.md](WINDRV.md) | Loading Windows kernel drivers |
 | 16 | [RUNTIME.md](RUNTIME.md) | The CL library, conditions, debugging, conformance |
 | 17 | [STRATEGY.md](STRATEGY.md) | Implementation milestones, build order, verification, risks |
-| 18 | [DECISIONS.md](DECISIONS.md) | The decision log, retained decisions, limitations, the validation record |
+| 18 | [DECISIONS.md](DECISIONS.md) | The decision log, retained decisions, limitations, the validation record (an index; the content is in [decisions/](decisions/)) |
 
 The [root README](../README.md) gives each document's dependencies and defines the
 shared constants (lowtags, widetags, addresses) the documents cite.

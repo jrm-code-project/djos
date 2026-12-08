@@ -1,0 +1,149 @@
+# Decisions D1–D23: Core Runtime (the Design Review)
+
+Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules.
+
+The critique of the first-draft documents (OBJECT-LAYOUT, REGISTERS, GC, COFF, FASL, BOOT,
+SAVE-RESTORE): each problem found, the decision taken, the alternatives rejected, and the documents
+changed.
+
+Severity in the headings: **S** = unsound/incorrect, **C** = cross-document inconsistency,
+**O** = non-optimal or underspecified.
+
+## D1. Exact card table, biased R12 (S; GC 4.2-4.4, REGISTERS 1/8/12, BOOT 4.2/5.2/5.3, COFF 5.3/5.6, SAVE-RESTORE 4.4, README)
+**Problem.** The draft hashed addresses into a power-of-two table with a mask.
+Two address ranges sharing a card byte means the GC cleaning one range can
+erase the dirty mark of another, losing an old-to-young pointer: unsound.
+It also forced the arena base to be aligned to the whole table span.
+**Decision.** One byte per arena card (`card_count = arena_bytes/512`), index
+`addr >> 9`, no mask. R12 holds `card_table - (arena_base >> 9)` so the barrier
+is `lea; shr; mov byte [R12+tmp],0`. COFF's `card_hint`/`card_index` fields
+become reserved (cards are all dirty at load).
+**Rejected.** Keeping the mask with larger tables (still aliases if the arena
+exceeds the table); two-level tables (extra load on every store).
+**Cost.** The table is 1/512 of the arena (16 MiB per 8 GiB), as before.
+
+## D2. Arena base low and fixed by default (C/O; GC 2.1, BOOT 4.1, SAVE-RESTORE 3.7/4.2/4.7)
+**Problem.** BOOT demanded alignment to `card_table_bytes*CARD_BYTES`, while
+SAVE-RESTORE said the default base was "chosen high", yet FASL/BOOT rely on
+32-bit absolute addresses for static and immobile objects.
+**Decision.** `ARENA_BASE = 0x1000_0000`; static + immobile < 2 GiB; only page
+alignment required. Rebase is allowed only when the 32-bit constraint holds.
+`ARENA_BASE` is an `abi_hash` input.
+
+## D3. Layout id, not layout address, in instance headers (O/C; OBJECT-LAYOUT 4/6, COFF 5.5)
+**Problem.** OBJECT-LAYOUT hedged ("compact header... otherwise slot 0").
+A 32-bit address in the header would need patching on rebase and cannot
+cover a high arena.
+**Decision.** Header high 32 bits = index into static `layout_table`. Headers
+contain no pointers, so neither GC nor rebase touches them.
+
+## D4. NIL layout fully specified (C; OBJECT-LAYOUT 5/7, BOOT 6)
+**Problem.** "NIL is a list and a symbol" was not made concrete.
+**Decision.** Descriptor `B+7`; car/cdr at `B`,`B+8` overlap the symbol's
+value/hash slots; symbol object starts at `B-8` (the only unaligned symbol),
+pad word at `B-16`. `symbol?` compares against the NIL constant.
+
+## D5. Return-value signal retained (O; REGISTERS 5)
+Carry clear = exactly one value is kept: it makes the common single-value
+return a cheap `jc` that is never taken, as in SBCL. RBX is the saved-SP
+register used only by multiple-value receivers (REGISTERS 5).
+
+## D6. Stop-the-world without POSIX signals (C; GC 9.1, REGISTERS 8, BOOT 7.2, SAVE-RESTORE 4.8)
+**Problem.** Drafts spoke of signals and polled safepoints; this is an OS.
+**Decision.** Initiator sets `stop_requested` and sends an IPI; the handler
+saves the context into the thread structure and parks the thread unless it is
+inside pseudo-atomic, where it sets the PA-interrupted flag and parks on exit.
+Contexts are scanned conservatively. Interrupt handlers use per-CPU stacks and
+must not heap-allocate outside PA-safe code. COFF "safepoint" records remain
+as *return-point maps*; the name does not imply polling.
+
+## D7. All code is immobile; immobile space is mark-swept in place (S/O; GC 2.1/6.5/6.6/6.9, OBJECT-LAYOUT 12, COFF 4/7.3, FASL 4/7.2/10, BOOT 4/8)
+**Problem.** The draft allowed code to move (CODE pages, fixup lists, `-delta`
+re-biasing of PC-relative references) *and* let code embed 32-bit addresses
+of fdefns and static data. Moving code breaks REL32 reach, makes return
+addresses on stacks need pinning, and makes the "IMMOBILE" flag an unsound
+option. It also left immobile space with no collector, so unloaded code leaks.
+**Decision.** Code, symbols, fdefns and layouts always live in immobile space.
+Closures and funcallable instances are ordinary dynamic objects. Immobile
+space is collected only on full GCs by non-moving mark/sweep (bitmap 1 bit/16 B,
+explicit mark stack, dead objects become fillers, free list). Return addresses
+and interior simple-fun pointers mark their component; no pinning. Fixup lists
+survive only for core rebase. FASL flag bit 0 is reserved.
+**Rejected.** Moving code with fixups (slower GC, complex, breaks REL32);
+never collecting code (leaks).
+**Limitation.** Immobile space can fragment; accepted.
+
+## D8. Saved heap restores into generation 5 (S; SAVE-RESTORE 3.2/3.6/4.4/4.8/4.9/7)
+**Problem.** Restoring saved data as `PSEUDO_STATIC` made it uncollectable, so
+"save again" could never shrink the image, contradicting SAVE-RESTORE 7.
+**Decision.** Saved dynamic pages are generation 5. `PSEUDO_STATIC` means
+static space only; `IMMOBILE` is its own page generation value.
+
+## D9. Page table covers the whole arena (C; GC 2.2, BOOT 4.2/5.1)
+The page table was sized for dynamic space only while GC 6.2 needed to
+classify any address and static/immobile pages carry generations. It now
+indexes `arena_pages`.
+
+## D10. Section names at most 8 characters (S; COFF 1/12)
+PE section names are 8 bytes inline; `.lversion` (9) was invalid. Renamed
+`.lver`; the rule is stated in COFF 1.
+
+## D11. PACKAGE-INFO aux record (C; COFF 3.1/5.9)
+Symbol kind `0x09` and FASL 7.3 referenced package marker records that had no
+format. Added tag `0x09` with flags, uses, nicknames, shadows.
+
+## D12. Saved image limited to 4 GiB (S; SAVE-RESTORE 3.7/5)
+PE `SizeOfImage` and section sizes are 32-bit. Save now checks and fails with
+`save-error`. Larger heaps need a multi-file format (limitation).
+
+## D13. Magic fields are 8 bytes, NUL padded (C; FASL 4, SAVE-RESTORE 3.4)
+`"\x7FLFASL\0"` is 7 characters plus pad; documented explicitly.
+
+## D14. SCRATCH never card-scanned; card scan set defined (S; GC 4.4)
+Scan set = generations above the condemned one, IMMOBILE and PSEUDO_STATIC;
+SCRATCH (conservative-pin staging) is excluded.
+
+## D15. Closure vs simple-fun vs funcallable-instance evacuation (S; GC 6.5)
+A function-tagged pointer could denote three different things; the draft only
+handled simple-funs inside code. Now decided by header widetag; only closures
+and funcallable instances are copied.
+
+## D16. Forwarded objects' sizes (S; GC 6.6)
+The draft said old sizes could be lost, yet step 6 of GC 6.1 walks pinned pages
+after forwarding. Sizes are now recovered from the copy.
+
+## D17. Weak "survived" definition (S; GC 8.1)
+Survival now includes pinned, immobile-marked and non-condemned referents, not
+only forwarded ones.
+
+## D18. FASL PSEUDO-STATIC means static space (C; FASL 4/7.2, BOOT 8)
+Cold `.ldata`/`.lrodata` go to static space (size configurable, default
+16 MiB; the old fixed 4 MiB was too small).
+
+## D19. Binding stack format and direction (C; REGISTERS 2/7, BOOT 7.3)
+REGISTERS said (symbol, old-value) pairs, REGISTERS 7 and BOOT said (old
+value, TLS index) and "grows upward". Unified.
+
+## D20. Compatibility hash inputs listed (O; README)
+Hash inputs were unspecified; README now enumerates them.
+
+## D21. BOOT 4.1 table rows (C)
+Boot tables and thread areas were listed as arena rows but live outside the
+arena; clarified.
+
+## D22. Immobile pages carry a distinct generation (C; GC 2.2, BOOT 5.1, FASL 7.2, COFF 5.1)
+`gen = 0xFD` lets the card scan and weak processing treat immobile space
+uniformly.
+
+## D23. Authoritative thread-structure layout (C/O; THREADS.md, GC 3.1, BOOT 7.2, README)
+**Problem.** Thread fields were scattered across REGISTERS, GC and BOOT with
+no offsets, yet compiled code bakes them in. GC 3.1 also still gave each thread
+a code allocation region although code is now allocated only in immobile space.
+**Decision.** THREADS.md fixes a 32 KiB page-aligned block at R13: 0x100-byte
+header (hot allocation/PA/binding fields below 0x80 for `disp8`), then a
+4064-slot TLS area whose indexes are byte offsets from R13 (global across
+threads). Stacks, context record and the Lisp `thread` instance are specified;
+the thread block is outside the arena and never moves. The code region is
+removed. Offsets are `abi_hash` inputs.
+**Rejected.** Indexing TLS from a separate base (needs another register);
+variable-size blocks (offset no longer a constant).
