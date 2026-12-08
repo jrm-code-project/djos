@@ -259,9 +259,12 @@ no network adapter, no checkpoints. Each start boots a fresh copy of
 `build/djos.vhdx` (kept in `build/hyperv/`) and attaches the data disk in place. The
 script then connects the terminal to the VM's COM1.
 
-**Type in the terminal.** A generation 2 VM has no PS/2 keyboard, and DJOS has no
-driver for Hyper-V's VMBus keyboard, so all input goes through COM1. The VM window
-(`-Window`) only shows the screen.
+**Type in the terminal or in the VM window.** The terminal is COM1. The VM window
+(`-Window`, or *Connect* in Hyper-V Manager) shows the framebuffer console and takes the
+keyboard: a generation 2 VM has no PS/2 keyboard, so DJOS drives Hyper-V's synthetic
+VMBus keyboard instead ([DRIVERS.md](DRIVERS.md) section 7a). The boot prints
+`DJOS: VMBus keyboard ready` once it is set up. The window's *Clipboard > Type
+clipboard text* works too.
 
 - **Ctrl+]** detaches the terminal; the VM keeps running. `.\run-hyperv.ps1 -Attach`
   reattaches it.
@@ -281,7 +284,7 @@ Options of `run-hyperv.ps1`:
 | Option | Effect |
 |--------|--------|
 | `-Build` | Rebuild before booting |
-| `-Window` | Also open the VM window (vmconnect); it only shows the screen |
+| `-Window` | Also open the VM window (vmconnect): the screen and the keyboard |
 | `-NoConsole` | Don't attach the terminal |
 | `-Attach` | Only attach the terminal to the running VM |
 | `-Remove` | Turn the VM off and delete it |
@@ -356,7 +359,7 @@ tests the data disk in a Hyper-V VM.
 | `OVMF firmware not found; set OVMF=` (`run-qemu.sh`) | Install OVMF or point `OVMF=` at `OVMF_CODE.fd` |
 | `... is mounted on Windows or attached to a VM` | Run `.\run-hyperv.ps1 -DismountData`, or stop the VM using the disk |
 | Data volume mounted read-only | It wasn't unmounted cleanly: `-MountData`, then `chkdsk X: /f` on Windows |
-| Typing in the Hyper-V window does nothing | Expected: type in the terminal (COM1) |
+| Typing in the Hyper-V window does nothing | Check the boot log for `DJOS: VMBus keyboard ready`; without it the keyboard didn't connect. Type in the terminal (COM1) meanwhile |
 | A UAC prompt on every Hyper-V run | Join *Hyper-V Administrators* (section 5.1) |
 | The build fails to find LAP | Clone https://github.com/jrm-code-project/lap as `../lap/` next to this repository |
 | `no conventional memory region holds static space and ARENA_BASE` | Too little memory, or a firmware memory map without 240-256 MiB free |

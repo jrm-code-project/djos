@@ -2,7 +2,7 @@
 #
 #   .\run-hyperv.ps1              build build\djos.vhdx if missing, create or refresh the VM, start it
 #                                 and attach this terminal to its serial console
-#   .\run-hyperv.ps1 -Window      also open the VM window (vmconnect), which only shows the screen
+#   .\run-hyperv.ps1 -Window      also open the VM window (vmconnect): the screen and the keyboard
 #   .\run-hyperv.ps1 -Build       rebuild first
 #   .\run-hyperv.ps1 -Cold        boot the cold image instead (build\cold\djos-cold.vhdx): the cold load,
 #                                 then the warm load of \warm.bundle; the VM is turned off at the end
@@ -23,11 +23,11 @@
 # second disk, never copied: it is your data.  One owner at a time: the VM and Windows never have
 # it at once.  -NoDataDisk starts the VM without it.
 #
-# Type into this terminal: a generation 2 VM has no PS/2 keyboard (its keyboard is a VMBus device
-# DJOS has no driver for), so input comes through COM1, which Hyper-V connects to the named pipe
-# \\.\pipe\<Name>-com1.  The VM window (-Window) only shows the framebuffer console and takes no
-# input, so it is not opened unless asked for.  Ctrl+] detaches;
-# quit or (shutdown) powers the VM off and ends the session.
+# Type into this terminal or into the VM window.  The terminal is COM1, which Hyper-V connects to the
+# named pipe \\.\pipe\<Name>-com1.  The VM window (-Window) shows the framebuffer console and takes
+# the keyboard: a generation 2 VM has no PS/2 keyboard, so DJOS drives its synthetic VMBus keyboard
+# instead (DRIVERS.md 7a; the window's Clipboard > Type clipboard text works too).  Ctrl+] detaches
+# the terminal; quit or (shutdown) powers the VM off and ends the session.
 #
 # Hyper-V needs administrator rights or membership in the Hyper-V Administrators group.  Without
 # them the script builds as you and then relaunches itself elevated (one UAC prompt).  To avoid the

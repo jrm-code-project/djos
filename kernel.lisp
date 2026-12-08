@@ -56,6 +56,8 @@ environment variable DJOS_QEMU_ACCEL sets it at load; run-tests.lisp's --accel N
     :guard 160                           ; the unmapped 2 MiB page below the Lisp stack (or 0)
     :dma-next 168 :dma-limit 176         ; the DMA pool (DATA-DISK.md 10.1): next free byte, end
     :map-extra 184                       ; page attribute bits :MAP-RANGE adds (#x18 = uncached)
+    :vkbd-ring 192 :vkbd-mask 200        ; the Hyper-V synthetic keyboard (VMBUS.LISP): inbound ring
+                                         ; header (0 when there is none), ring data bytes - 1
     :line 256)                           ; the line-edit buffer
   "Byte offsets of the console block's fields.")
 
@@ -383,7 +385,9 @@ RSP and R12-R15; the compiled caller saves the rest."
 byte out to the UART (when the probe found one; a bare LF gets a CR first) and to the framebuffer text
 grid.  The grid is drawn with the 8x16 font of FONT.LISP; a shadow copy of the cells in the boot heap
 lets scrolling redraw only the cells that change, without reading video memory.  Input: the UART and
-the PS/2 keyboard (scan-code set 1 as translated by the i8042, US layout) are polled, and :READ-CHAR
+the PS/2 keyboard (scan-code set 1 as translated by the i8042, US layout) are polled, and so is the
+Hyper-V synthetic keyboard once VMBUS.LISP has opened its channel (the same scan codes, read from the
+channel's inbound ring buffer; DRIVERS.md 7a).  :READ-CHAR
 is a cooked line discipline: it echoes, handles backspace/delete, Ctrl-U and CR, LF or CRLF line ends,
 drops terminal escape sequences, then hands out the finished line one byte per call."
   (let ((flags (console :flags))
@@ -631,19 +635,33 @@ drops terminal escape sequences, then hands out the finished line one byte per c
       (:label :ps2-poll)
       (push :rdx)
       (push :rcx)
-      (push :rsi)
       (test :byte ,flags ,+console-keyboard+)
-      (je :ps2-none)
+      (je :ps2-poll-none)
       (mov :dx #x64)
       ,@(djos-sysraw:intrinsic-template :inb)
       (test :al 1)
-      (je :ps2-none)
+      (je :ps2-poll-none)
       (mov :cl :al)
       (mov :dx #x60)
       ,@(djos-sysraw:intrinsic-template :inb)
       (test :cl #x20)                    ; a mouse byte
-      (jne :ps2-none)
+      (jne :ps2-poll-none)
       (movzx :eax :al)
+      (call :scancode-char)
+      (jmp :ps2-poll-done)
+      (:label :ps2-poll-none)
+      (mov :rax -1)
+      (:label :ps2-poll-done)
+      (pop :rcx)
+      (pop :rdx)
+      (ret)
+      ;; EAX = a byte of scan-code set 1 (#xE0 the extended prefix, bit 7 a break code): RAX = the
+      ;; character it completes, or -1.  Tracks the modifiers in the console's :KEYBOARD field; keeps
+      ;; every other register.  The PS/2 and the Hyper-V keyboards share it.
+      (:label :scancode-char)
+      (push :rdx)
+      (push :rcx)
+      (push :rsi)
       (cmp :eax #xE0)
       (jne :ps2-not-prefix)
       (or :qword ,(console :keyboard) 16)
@@ -715,12 +733,124 @@ drops terminal escape sequences, then hands out the finished line one byte per c
       (pop :rcx)
       (pop :rdx)
       (ret)
+      ;; RAX = the next character typed on the Hyper-V synthetic keyboard, or -1.  Consumes the
+      ;; packets of the inbound ring at :VKBD-RING (header page, then the data area of :VKBD-MASK + 1
+      ;; bytes, a power of two) until one completes a character.  A packet: type (6 = in-band data),
+      ;; payload offset / 8, length / 8, flags, transaction ID; 8 trailer bytes follow it.  Every field
+      ;; read is a 4-byte-aligned dword, so none straddles the end of the ring.  A keystroke payload
+      ;; (synth-kbd message 3): type, make code (16 bits), reserved, info (1 Unicode, 2 break, 4 E0, 8 E1).
+      ;; A Unicode event (text typed by the host, such as Msvm_Keyboard.TypeText or a clipboard paste)
+      ;; carries the character itself as its make code; its key-down event gives that character.
+      (:label :vkbd-poll)
+      (push :rcx)
+      (push :rdx)
+      (push :rsi)
+      (push :rdi)
+      (push :r8)
+      (push :r9)
+      (push :r10)
+      (mov :rsi ,(console :vkbd-ring))
+      (test :rsi :rsi)
+      (je :vkbd-none)
+      (lea :rdi (@ (+ :rsi 4096)))       ; the data area
+      (mov :rdx ,(console :vkbd-mask))
+      (:label :vkbd-next)
+      (mov :eax (@ (+ :rsi 4)))          ; read index
+      (mov :ecx (@ :rsi))                ; write index
+      (cmp :eax :ecx)
+      (je :vkbd-none)
+      (mov :r8d (@ (+ :rdi :rax)))       ; type | payload offset / 8 << 16
+      (lea :rcx (@ (+ :rax 4)))
+      (and :ecx :edx)
+      (mov :r9d (@ (+ :rdi :rcx)))       ; length / 8 | flags << 16
+      (and :r9d #xFFFF)
+      (shl :r9d 3)
+      (mov :r10d -1)                     ; the scan code, or -1 for none
+      (mov :ecx :r8d)
+      (and :ecx #xFFFF)
+      (cmp :ecx 6)
+      (jne :vkbd-consume)
+      (shr :r8d 16)
+      (shl :r8d 3)
+      (add :r8d :eax)                    ; the payload's offset in the ring
+      (mov :ecx :r8d)
+      (and :ecx :edx)
+      (mov :ecx (@ (+ :rdi :rcx)))
+      (cmp :ecx 3)                       ; a keystroke
+      (jne :vkbd-consume)
+      (lea :rcx (@ (+ :r8 4)))
+      (and :ecx :edx)
+      (mov :r10d (@ (+ :rdi :rcx)))
+      (and :r10d #xFFFF)                 ; make code
+      (lea :rcx (@ (+ :r8 8)))
+      (and :ecx :edx)
+      (mov :ecx (@ (+ :rdi :rcx)))       ; info
+      (test :ecx 1)                      ; Unicode (typed text): the make code is the character
+      (je :vkbd-not-unicode)
+      (test :ecx 2)                      ; its key-up event carries nothing
+      (jne :vkbd-ignore)
+      (cmp :r10d 256)                    ; Latin-1 only
+      (jae :vkbd-ignore)
+      (or :r10d #x200)
+      (jmp :vkbd-consume)
+      (:label :vkbd-not-unicode)
+      (test :ecx 8)                      ; E1 (Pause) sequences are not keys the console uses
+      (je :vkbd-scancode)
+      (:label :vkbd-ignore)
+      (mov :r10d -1)
+      (jmp :vkbd-consume)
+      (:label :vkbd-scancode)
+      (test :ecx 2)
+      (je :vkbd-make)
+      (or :r10d #x80)
+      (:label :vkbd-make)
+      (test :ecx 4)
+      (je :vkbd-consume)
+      (or :r10d #x100)                   ; E0: fed as a prefix byte first
+      (:label :vkbd-consume)
+      (add :eax :r9d)                    ; read index after the packet and its trailer
+      (add :eax 8)
+      (and :eax :edx)
+      (mov (@ (+ :rsi 4)) :eax)
+      (cmp :r10d 0)
+      (jl :vkbd-next)
+      (test :r10d #x200)
+      (je :vkbd-not-character)
+      (mov :eax :r10d)
+      (and :eax #xFF)
+      (jmp :vkbd-done)
+      (:label :vkbd-not-character)
+      (test :r10d #x100)
+      (je :vkbd-translate)
+      (mov :eax #xE0)
+      (call :scancode-char)
+      (and :r10d #xFF)
+      (:label :vkbd-translate)
+      (mov :eax :r10d)
+      (call :scancode-char)
+      (cmp :rax 0)
+      (jl :vkbd-next)
+      (jmp :vkbd-done)
+      (:label :vkbd-none)
+      (mov :rax -1)
+      (:label :vkbd-done)
+      (pop :r10)
+      (pop :r9)
+      (pop :r8)
+      (pop :rdi)
+      (pop :rsi)
+      (pop :rdx)
+      (pop :rcx)
+      (ret)
       ;; RAX = the next input byte from any source, waiting for one
       (:label :input-wait)
       (call :uart-poll)
       (cmp :rax 0)
       (jge :input-wait-done)
       (call :ps2-poll)
+      (cmp :rax 0)
+      (jge :input-wait-done)
+      (call :vkbd-poll)
       (cmp :rax 0)
       (jge :input-wait-done)
       (pause)

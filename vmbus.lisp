@@ -1,6 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;; VMBus and StorVSC (DATA-DISK.md 8-9): the Hyper-V synthetic SCSI controller, polled, as block
-;;; devices sda, sdb, ...  Written in the compiled subset, like STORAGE.LISP, whose block layer and
+;;; devices sda, sdb, ...; and the Hyper-V synthetic keyboard (DRIVERS.md 7a), whose inbound ring
+;;; the kernel's console polls for scan codes.  Written in the compiled subset, like STORAGE.LISP, whose block layer and
 ;;; helpers it uses.  Message layouts follow the Linux and FreeBSD drivers as protocol references
 ;;; (VMBus has no public specification); the hypercall and SynIC interface is Microsoft's TLFS.
 ;;;
@@ -18,6 +19,12 @@
 (in-package "DJOS-OS")
 
 (defparameter *vmbus-program*
+  (append
+  ;; the console block's fields for the synthetic keyboard (KERNEL.LISP *CONSOLE-FIELDS*)
+  `((defun vkbd-publish (ring mask)
+      (progn (mem-set64! ,(djos-kernel::console-address :vkbd-mask) mask)
+             (mfence)
+             (mem-set64! ,(djos-kernel::console-address :vkbd-ring) ring))))
   '((defun hv-msr (n) (+ (ash 1 30) n))
     (defun vmbus-state (i) (svref (st-ref 5) i))
     ;; DATA-DISK.md 8.1: a Microsoft hypervisor with the SynIC and hypercall MSRs
@@ -326,6 +333,36 @@
     (defun scsi-rw (ch lun write? sector count address)
       (let ((cdb (cons (if write? 138 136) (cons 0 (append (be-bytes sector 8) (append (be-bytes count 4) (list 0 0)))))))
         (if (scsi-ok? ch lun cdb (if write? 0 1) address (* count 512)) 0 1)))
+    ;; The synthetic keyboard (DRIVERS.md 7a; the Linux hyperv-keyboard driver is the protocol
+    ;; reference).  Messages start with a 32-bit type: 1 protocol request (then the version, 1.0 =
+    ;; #x10000), 2 protocol response (then a status, bit 0 accepted), 3 keystroke, 4 LED indicators.
+    ;; Once protocol 1.0 is accepted, the kernel's console polls the inbound ring (:VKBD-POLL); Lisp
+    ;; reads it no more.
+    (defun vkbd-open (offer)
+      (let ((ch (vmbus-open offer)))
+        (if (not ch) (write-line "DJOS: VMBus: the keyboard channel did not open")
+            (let ((p (+ (svref ch 5) 16)))
+              (progn (mem-set32! p 1)
+                     (mem-set32! (+ p 4) 65536)
+                     (if (= (vmbus-send ch 6 16 8) 0)
+                         (write-line "DJOS: VMBus keyboard: the protocol request was not sent")
+                         (if (vkbd-accepted? ch)
+                             (progn (vkbd-publish (svref ch 3) (- (svref ch 4) 1))
+                                    (write-line "DJOS: VMBus keyboard ready"))
+                             (write-line "DJOS: VMBus keyboard: protocol 1.0 was refused"))))))))
+    ;; waits for the protocol response, skipping other packets: T if it accepts
+    (defun vkbd-accepted? (ch)
+      (let ((result 0) (wait 0) (to (+ (svref ch 5) 4096)))
+        (progn (while (and (= result 0) (< wait 100000000))
+                 (let ((type (vmbus-read ch)))
+                   (if (= type 0) (setq wait (+ wait 1))
+                       (if (= type 6)
+                           (let ((m (+ to (* 8 (mem-ref16 (+ to 2))))))
+                             (if (= (mem-ref32 m) 2)
+                                 (setq result (if (= (logand (mem-ref32 (+ m 4)) 1) 1) 1 2))
+                                 nil))
+                           nil))))
+               (= result 1))))
     ;; discovery: target 0, LUNs 0-15; each direct-access disk with 512-byte sectors becomes sdX
     (defun storvsc-disks (ch)
       (let ((lun 0) (buffer (+ (svref ch 8) 1024)))
@@ -371,7 +408,9 @@
                           (let ((ch (vmbus-open o)))
                             (if ch (progn (storvsc-init ch) (storvsc-disks ch))
                                 (write-line "DJOS: VMBus: the SCSI channel did not open")))
-                          nil)))))
+                          nil))
+                    (dolist (o (vmbus-state 7))
+                      (if (string= (svref o 0) "F912AD6D-2B17-48EA-BD65-F927A61C7684") (vkbd-open o) nil)))))
           nil))
     (defun os-vmbus-offers ()
       (progn (if (and (storage-ready?) (st-ref 5)) nil (fail "VMBus is not connected" nil))
@@ -381,5 +420,5 @@
                       (write-string "  connection ") (write-fixnum (svref o 3))
                       (write-string "  sub-channel ") (write-fixnum (svref o 4))
                       (terpri)))
-             (length (vmbus-state 7)))))
-  "The VMBus and StorVSC driver; STORAGE-PROBE calls VMBUS-PROBE after the virtio driver.")
+             (length (vmbus-state 7))))))
+  "The VMBus, StorVSC and synthetic keyboard driver; STORAGE-PROBE calls VMBUS-PROBE after the virtio driver.")

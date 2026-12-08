@@ -227,6 +227,42 @@ and rebinds the same sinks after a restore.
 
 ---
 
+## 7a. Hyper-V Synthetic Keyboard (VMBus) — implemented
+
+A Hyper-V generation 2 VM has no i8042: its keyboard is a VMBus device, the
+synthetic keyboard (interface class `F912AD6D-2B17-48EA-BD65-F927A61C7684`).
+It delivers scan-code set 1, so it shares the PS/2 decoder. The protocol
+reference is the Linux `hyperv-keyboard` driver (VMBus has no public
+specification).
+
+- **Find and open (`vmbus.lisp`):** `vmbus-probe` (from `storage-probe`) opens
+  the keyboard's offer like StorVSC's: one GPADL for rings of 1 + 16 pages
+  each way, inbound interrupts masked (polled).
+- **Protocol:** every message starts with a 32-bit type. The guest sends a
+  protocol request (type 1, then version 1.0 = `#x10000`) as in-band data with
+  a completion requested. The host answers with a protocol response (type 2,
+  then a status; bit 0 = accepted). Keystrokes are type 3: make code (16 bits),
+  reserved (16), info (32: bit 0 Unicode, 1 break, 2 E0 prefix, 3 E1 prefix).
+  Type 4 (LED indicators) is not sent.
+- **Hand-off:** once the response accepts, `vkbd-publish` writes the inbound
+  ring header's address and the ring's data size - 1 to the console block
+  (`:vkbd-ring`, `:vkbd-mask`). From then on only the kernel reads the ring;
+  the boot prints `DJOS: VMBus keyboard ready`.
+- **Polling (`kernel.lisp`, `:vkbd-poll`):** the console's `:input-wait` polls
+  the ring after COM1 and PS/2. It consumes every packet. A keystroke becomes a
+  set-1 byte (`#x80` for a break, preceded by `#xE0` for an E0 key) and goes
+  through `:scancode-char`, the decoder `:ps2-poll` also uses (US layout, Shift,
+  Ctrl, Caps Lock, right Ctrl and keypad Enter). A Unicode key-down event, which
+  the host sends for typed text (`Msvm_Keyboard.TypeText`, a clipboard paste),
+  carries the character itself; characters above 255 are dropped. E1 (Pause)
+  events are dropped.
+- **Limits:** polled only (no interrupts), so keys typed while Lisp code runs
+  wait in the 64 KiB ring until the next read; the host is never signalled that
+  ring space was freed, which is harmless at keyboard rates. No LEDs. The
+  genesis listener (CLC) still reads COM1 only.
+
+---
+
 ## 8. xHCI and USB HID
 
 Needed on hardware without PS/2; P1.

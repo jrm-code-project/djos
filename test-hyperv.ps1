@@ -1,5 +1,6 @@
 # Tests the data disk under Hyper-V (DATA-DISK.md 12.4): VMBus, StorVSC and FAT32 in a generation 2
-# VM, and the round trip through Windows.  Opt-in: it needs an elevated PowerShell with the Hyper-V
+# VM, and the round trip through Windows; also the synthetic VMBus keyboard (DRIVERS.md 7a), typed on
+# through Msvm_Keyboard.  Opt-in: it needs an elevated PowerShell with the Hyper-V
 # module.  It uses its own VM (DJOS-TEST) and a temporary data disk, and removes both at the end.
 #
 #   .\test-hyperv.ps1           test build\djos.vhdx (built if missing)
@@ -100,6 +101,23 @@ try {
     Check ($boot -match 'DJOS: VMBus 5\.\d, \d+ offers') 'VMBus connects' $boot
     Check ($boot.Contains('data volume sdb1 (DJOSDATA) mounted read-write')) 'the data volume mounts read-write' $boot
     $r = Exchange $s '(disks)'; Check ($r -match 'sdb  1024 MiB  Hyper-V SCSI, LUN 1') 'the data disk is LUN 1' $r
+    # the synthetic VMBus keyboard (DRIVERS.md 7a): text (Unicode events) and raw scan codes
+    Check ($boot.Contains('DJOS: VMBus keyboard ready')) 'the VMBus keyboard connects' $boot
+    $vm = Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_ComputerSystem -Filter "ElementName='$Name'"
+    $keyboard = Get-CimAssociatedInstance -InputObject $vm -ResultClassName Msvm_Keyboard
+    $start = $s.Text.Length
+    $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeText -Arguments @{ asciiText = '(+ 40 2)' }
+    $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeKey -Arguments @{ keyCode = 13 }
+    $end = Read-Until $s 'DJOS> ' $start 60
+    $r = $s.Text.ToString().Substring($start)
+    Check ($end -ge 0 -and $r -match "`r`n42`r`n") 'text typed on the VMBus keyboard' $r
+    # Shift+9 ( Shift+= + space 1 space 2 Shift+0 ) and the keypad Enter (E0 1C)
+    $start = $s.Text.Length
+    $codes = [byte[]](0x2A,0x0A,0x8A,0xAA, 0x2A,0x0D,0x8D,0xAA, 0x39,0xB9, 0x02,0x82, 0x39,0xB9, 0x03,0x83, 0x2A,0x0B,0x8B,0xAA, 0xE0,0x1C,0xE0,0x9C)
+    $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeScancodes -Arguments @{ scanCodes = $codes }
+    $end = Read-Until $s 'DJOS> ' $start 60
+    $r = $s.Text.ToString().Substring($start)
+    Check ($end -ge 0 -and $r -match "\(\+ 1 2\)`r`n3`r`n") 'scan codes typed on the VMBus keyboard' $r
     $r = Exchange $s '(load "source files/cube.lisp")'; Check ($r -match "`r`nT`r`n") 'load a file Windows wrote' $r
     $r = Exchange $s '(cube 3)'; Check ($r -match "`r`n27`r`n") 'its function runs' $r
     $r = Exchange $s '(read-file "from windows.txt")'

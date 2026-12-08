@@ -36,9 +36,9 @@ GOP framebuffer and COM1; input comes from a PS/2 keyboard or COM1 (115200 8N1).
 **Hyper-V** (Windows with Hyper-V enabled). `.\run-hyperv.ps1` builds if needed, creates a
 generation 2 VM named `DJOS` (Secure Boot off, 1 processor, 1 GiB static memory, no network, no
 checkpoints), boots a fresh copy of `build/djos.vhdx` (`vhdx.lisp`: the same disk as a dynamic
-VHDX) and attaches the terminal to the VM's COM1. **Type in the terminal**: a generation 2 VM has
-no PS/2 keyboard and DJOS has no VMBus keyboard driver, so the VM window (opened only with
-`-Window`) just shows the screen. Ctrl+] detaches (`-Attach` reattaches), `quit` powers the VM
+VHDX) and attaches the terminal to the VM's COM1. Type in the terminal, or open the VM window with
+`-Window` and type there: a generation 2 VM has no PS/2 keyboard, and DJOS drives its synthetic
+VMBus keyboard instead ([DRIVERS.md 7a](docs/DRIVERS.md)). Ctrl+] detaches (`-Attach` reattaches), `quit` powers the VM
 off, and `-Remove` deletes it; `-MemoryMB`, `-Name`, `-Build`, `-Window` and `-NoConsole` adjust
 the run. Hyper-V needs administrator rights or the Hyper-V Administrators group. Without them the
 script builds as you and then relaunches itself elevated (one UAC prompt). To skip the prompt for

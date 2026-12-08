@@ -375,3 +375,63 @@ console font exactly (cells in inverse video, like the cursor, read as spaces)."
            (is-true (wait-for-exit session 30))
            (is (search "reset requested" (session-text session))))
       (remove-directory directory))))
+
+(defparameter *vkbd-ring-program*
+  '((defun main (a)
+      ;; a fake synthetic-keyboard inbound ring (DRIVERS.md 7a): header page, then 64 KiB of data.
+      ;; The indices start 16 bytes before the end, so the first packet wraps around it.
+      (let ((ring (dma (* 17 4096))))
+        (progn (mem-set32! ring 65520)
+               (mem-set32! (+ ring 4) 65520)
+               (vkbd-key ring 6 #x2A 0)           ; left Shift down
+               (vkbd-key ring 6 #x23 0)           ; h -> H
+               (vkbd-key ring 6 #x23 2)           ; h up
+               (vkbd-key ring 6 #x2A 2)           ; Shift up
+               (vkbd-key ring 11 0 0)             ; a completion packet: skipped
+               (vkbd-key ring 6 #x17 0)           ; i
+               (vkbd-key ring 6 33 1)             ; Unicode !
+               (vkbd-key ring 6 33 3)             ; its key-up: nothing
+               (vkbd-key ring 6 #x1D 4)           ; right Ctrl down (E0 1D) ...
+               (vkbd-key ring 6 #x1D 6)           ; ... and up, so no control characters follow
+               (vkbd-key ring 6 #x1C 4)           ; keypad Enter (E0 1C)
+               (write-line "vkbd: ring published")
+               (vkbd-publish ring 65535)
+               (let ((line (read-line)))
+                 (progn (write-string "vkbd line: [") (write-string line) (write-line "]")
+                        (write-string "vkbd read index ") (write-fixnum (mem-ref32 (+ ring 4))) (write-line " end")
+                        0)))))
+    ;; one packet at the write index: TYPE (6 in-band data), a 16-byte header with the payload at
+    ;; offset 16, a synth-kbd keystroke (message 3, CODE, INFO) padded to 16 bytes, an 8-byte trailer
+    (defun vkbd-key (ring type code info)
+      (let ((w (mem-ref32 ring)))
+        (progn (vkbd-put ring w 0 (+ type (ash 2 16)))
+               (vkbd-put ring w 4 4)
+               (vkbd-put ring w 8 0)
+               (vkbd-put ring w 12 0)
+               (vkbd-put ring w 16 3)
+               (vkbd-put ring w 20 code)
+               (vkbd-put ring w 24 info)
+               (vkbd-put ring w 28 0)
+               (vkbd-put ring w 32 0)
+               (vkbd-put ring w 36 0)
+               (mem-set32! ring (logand (+ w 40) 65535)))))
+    (defun vkbd-put (ring w k value)
+      (mem-set32! (+ ring (+ 4096 (logand (+ w k) 65535))) value)))
+  "A test entry for the OS kernel that feeds the console through a fabricated keyboard ring.")
+
+(test os-vmbus-keyboard-ring
+  ;; the console's :VKBD-POLL reads keystrokes from a synthetic-keyboard ring that VKBD-PUBLISH
+  ;; published: Shift, break codes, a skipped non-keystroke packet, a Unicode event, the E0 keys,
+  ;; and packets that wrap around the end of the ring
+  (let ((directory (scratch-directory "vkbd")))
+    (unwind-protect
+         (let ((image (djos-os:build-os! directory
+                                         :program (append *vkbd-ring-program* (cdr djos-os:*os-program*)))))
+           (with-os-session (session image :machine "q35,i8042=off")
+             (is-true (read-until session "vkbd line: " :timeout 60))
+             (is-true (read-until session " end" :timeout 10))
+             (let ((text (session-text session)))
+               (is (search "vkbd line: [Hi!]" text) "the line typed through the ring: ~A" text)
+               ;; 11 packets of 40 bytes from 65520, modulo 65536
+               (is (search "vkbd read index 424 end" text) "every packet consumed: ~A" text))))
+      (remove-directory directory))))
