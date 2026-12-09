@@ -251,7 +251,10 @@
 (defun sleep (seconds)
   (unless (and (realp seconds) (>= seconds 0)) (error 'type-error :datum seconds :expected-type '(real 0)))
   (let ((end (+ (get-internal-real-time) (ceiling (* seconds internal-time-units-per-second)))))
-    (loop (when (>= (get-internal-real-time) end) (return nil)))))
+    ;; the other threads run meanwhile (D45 step 4); %THREAD-YIELD is a primitive, so this file
+    ;; may use it before threads.lisp loads
+    (loop (when (>= (get-internal-real-time) end) (return nil))
+          (%thread-yield))))
 
 (defun %time (thunk)
   (let* ((start (get-internal-real-time))

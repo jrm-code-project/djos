@@ -350,6 +350,9 @@ branch whose size the layout chooses (CODE is the condition code, or NIL for JMP
             ((string= name "MOVZX")
              (asm-encode nil 0 '(#x0F #xB6) (asm-reg-index (first operands)) (asm-rm-operand (second operands)) nil
                          (asm-rex-for-bytes (second operands))))
+            ((string= name "XCHG")
+             ;; XCHG r/m64, r64 (87 /r): memory first, as CLC emits it
+             (asm-encode nil 1 '(#x87) (asm-reg-index (second operands)) (asm-rm-operand (first operands)) nil))
             ((string= name "RET") (values (list #xC3) nil))
             ((string= name "CQO") (values (list #x48 #x99) nil))
             ((string= name "RDTSC") (values (list #x0F #x31) nil))

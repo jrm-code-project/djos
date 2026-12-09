@@ -107,5 +107,72 @@ Step 3, as built (CLC; the old compiler has no special bindings):
   with missing values, non-local exits, EVAL, DEFVAR/DEFPARAMETER under a binding, and two
   bindings that only the TLS area keeps alive through about 6 million conses of collections.
 
+Step 4, as built (one CPU; CLC's runtime file `threads.lisp`):
+- **Scheduling.** Threads form a ring through `next_thread`/`prev_thread`, with thread 0 in it from
+  boot. The timer handler acknowledges the tick and counts down a 10-tick slice. When the slice runs
+  out, it switches to the next running thread unless the interrupted code is pseudo-atomic. A
+  switch saves the interrupted RSP in `saved_context` and loads the next thread's: the
+  `:irq-common` frame is the context record of THREADS.md 9. A voluntary yield (`:thread-yield`,
+  export `GENERIC-THREAD-YIELD`) is `int #xF1` (`VEC_IPI_RESCHED`), so both kinds of switch save the
+  same frame. XMM registers are not saved, so CLC keeps every float in XMM inside one pseudo-atomic
+  primitive.
+- **Pseudo-atomic** (THREADS.md 6) is bit 0 of the block's word at +#x30. The timer sets bit 1
+  instead of switching. Leaving clears bit 0, and if the word is then non-zero it calls
+  `GENERIC-PA-YIELD`. CLC brackets every inline cons, every store with its card mark (a minor
+  collection between them loses the young object), every float primitive and every primitive that
+  holds an untagged or derived pointer (`%object-ref`, `%mem-ref*`, ...). Deviation: the kernel's
+  own text (`:kernel-text-start` to `:kernel-text-end`) is never preempted, which makes the
+  allocator, the collector and the loaders implicitly pseudo-atomic without marking them.
+- **Threads.** `:thread-create` (export `GENERIC-THREAD-CREATE`; CLC `%thread-create`) carves a
+  thread area from the boot heap above thread 0's stack, up to static space (`heap-next`,
+  `heap-limit`): a 2 MiB unmapped guard, a 2 MiB stack, then the 32 KiB block. A dead thread's area
+  goes on a free list for reuse. The first context returns to `:thread-start`, which calls the
+  function. `:thread-exit` unlinks the thread, marks it dead (state 5) and switches away. A trap
+  in a thread other than thread 0 recovers by ending the thread. A stack overflow there prints
+  `DJOS: a thread's stack overflowed; the thread ends`.
+- **The runtime API** (DJOS-SYSTEM, imported into COMMON-LISP-USER) follows SBCL:
+  - `make-thread` (`:name`, `:arguments`), `join-thread` (`:default`), `thread-yield`,
+    `thread-alive-p`, `current-thread`.
+  - Mutexes: `grab-mutex`/`release-mutex`/`call-with-mutex`, with a word swapped by XCHG
+    (`%swap-car-fixnum`; `clc-asm.lisp` encodes XCHG).
+  - Waitqueues: `condition-wait`/`-notify`/`-broadcast`.
+  - A thread's error ends it; `join-thread` then returns the default.
+  - `sleep` yields while it waits.
+- **Allocation.** The nursery's cons half is handed out in zeroed 64 KiB chunks (`:cons-refill`).
+  Generation 0's cons free pointer is the end of the chunks handed out. Every thread's region is
+  emptied after a nursery collection. Vectors still come from the one shared vector half, inside
+  kernel text.
+- **Roots** (THREADS.md 8). The collector scans:
+  - Precisely: the running thread's stack (as before), and every thread's TLS area and
+    `lisp_thread`.
+  - Ambiguously: every other thread's stack from its saved context to its top, and every thread's
+    values buffer. A thread preempted between returning values and reading them holds them only
+    there: `floor` binds `truncate`'s remainder that way.
+
+  Deviation from D24: an ambiguous word is not pinned. It is evacuated and rewritten, but only if it
+  designates the start of an object in the generation being collected. For a cons that means below
+  the cons free pointer. For a vector-shaped object it means found by walking from the
+  first-object table's entry for its card, so the nursery now records every vector allocation in
+  that table. Pinning would need page-granular promotion, which the copying collector lacks. A
+  register holding an untagged or interior pointer is excluded by pseudo-atomic, not by the scan.
+- **Forwarding keeps the reference's lowtag.** CLC builds a closure through an other-pointer and
+  retags it at the end. A collection in between forwards the closure through the other-pointer, so
+  the forwarding lookup now combines the copy's address with the lowtag of the reference being
+  updated. It used to return the stored descriptor, which turned function references into
+  other-pointers ("not of type FUNCTION").
+- Two boot fixes surfaced on the way. `L"\warm.bundle"` moved to an odd address when the kernel's
+  strings grew, and OVMF asserts that CHAR16 strings are aligned: it now has `(:align 8)`. The heap
+  limit is computed before ExitBootServices, so it waits in the frame until static space is the
+  kernel's.
+- The CLC-QEMU test `threads` checks:
+  - joined results;
+  - preemption of two threads that never yield;
+  - TLS isolation of specials;
+  - a mutex held across yields;
+  - four threads plus the main one consing lists, vectors and boxed doubles through about 1100
+    collections with exact sums;
+  - a failing thread and a stack overflow in a thread;
+  - the switch count, and the ring back to one thread.
+
 **Rejected.** Polled safepoints, which D6 and D24 already rejected. Swapping shallow bindings on
 each context switch, which works on one CPU only.

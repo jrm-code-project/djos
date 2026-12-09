@@ -124,15 +124,16 @@ subject, or in a new file listed here.
   - The host's stage 0 and the target's stage 1 differ: the hosts' readers expand backquote differently. Only stage 1 and stage 2 are compared.
   - The compiler state left by the first compilation (macros, specials) is still present during the second. This is harmless only while nothing in the compiler's source is used before it is defined.
 - `unwind-protect` cleanups do not yet defer interrupts (D39). The kernel
-  now takes timer interrupts (D45), but its handlers only count ticks and run
-  no Lisp, so nothing can run inside a cleanup yet. CLC's `cg-uwp` must set
-  `INTERRUPTS_DISABLED` around its cleanups before deferred handlers,
-  preemption or `interrupt-thread` exist.
-- M5 (D45) has reached step 3: the local APIC timer interrupts one CPU, R13
-  holds thread 0's block (allocation region, CLC's chains and values buffer),
-  and CLC's special bindings live in its TLS area. There are no other threads,
-  scheduler or SMP yet. The TLS area is 3808 slots, not 4064, because CLC's
-  values buffer takes its top 2 KiB.
+  takes timer interrupts and preempts threads (D45), but a switch only runs
+  another thread: no handler runs Lisp in the interrupted thread, so nothing
+  can run inside a cleanup yet. CLC's `cg-uwp` must set `INTERRUPTS_DISABLED`
+  around its cleanups before deferred handlers or `interrupt-thread` exist.
+- M5 (D45) has reached step 4: threads on one CPU with a preemptive
+  scheduler (10 ms slices of the 1000 Hz local APIC timer), pseudo-atomic
+  sections, per-thread cons chunks and TLS, and a collector that scans every
+  thread. Each thread's stack and values buffer are scanned as validated
+  ambiguous roots, not pinned. SMP (step 5) is next. The TLS area is 3808
+  slots, not 4064, because CLC's values buffer takes its top 2 KiB.
 
 ## 5. Validation record
 

@@ -22,6 +22,8 @@
 (defconstant +values-offset+ #x7800 "The values buffer, in the thread block (kernel.lisp +VALUES-OFFSET+).")
 (defconstant +values-limit+ 256 "MULTIPLE-VALUES-LIMIT.")
 (defconstant +tls-start+ #x100 "The first TLS index (kernel.lisp +TLS-START+).")
+(defconstant +pa-offset+ #x30 "PSEUDO_ATOMIC in the thread block (THREADS.md 6).")
+(defconstant +lisp-thread-offset+ #x48 "LISP_THREAD in the thread block (THREADS.md 3).")
 (defconstant +tls-next-address+ (+ djos-constants:+static-base+ 8192)
   "The next unassigned TLS index (THREADS.md 4), shared by every thread.")
 (defconstant +runtime-root-slot+ 10 "Static root slot of the runtime's package registry.")
@@ -152,6 +154,31 @@
   (load-var-cell var)
   (when (var-boxed? var) (emit '(mov :rax (@ (+ :rax -7))))))
 
+;;; Pseudo-atomic sections (THREADS.md 6, D45 step 4).  A thread is preempted anywhere outside
+;;; them, and another thread may then collect.  The collector treats a preempted thread's registers
+;;; and stack words as ambiguous roots: it moves only what they designate exactly and rewrites them.
+;;; So a section must enclose every instruction sequence that keeps in a register a raw heap address
+;;; (a cons being made, an element's address), a raw integer that might look like a descriptor, a
+;;; float in an XMM register (a switch does not save them), or a store whose card is not marked yet.
+;;; No section may contain a type-error trap or a call that does not return, or the flag would stay
+;;; set.  Leaving clears PA_ACTIVE; a result of zero means no preemption was deferred meanwhile.
+
+(defun pa-begin ()
+  (emit `(or :qword ,(thread-operand +pa-offset+) 1)))
+
+(defun pa-end ()
+  "Clobbers the flags only."
+  (let ((done (new-label "PA")))
+    (emit `(and :qword ,(thread-operand +pa-offset+) -2) `(je ,done)
+          '(call :generic-pa-yield) `(:label ,done))))
+
+(defun barriered-store (store register offset)
+  "STORE (one instruction, to REGISTER + OFFSET), then the card mark, in one pseudo-atomic section."
+  (pa-begin)
+  (emit store)
+  (card-mark register offset)
+  (pa-end))
+
 (defun card-mark (register &optional (offset 0))
   "Marks the card of the address REGISTER + OFFSET (clobbers R11)."
   (emit `(lea :r11 (@ (+ ,register ,offset)))
@@ -167,8 +194,7 @@
              (emit `(mov :r8 ,(slot (var-slot var))))
              (emit `(mov :r8 ,(slot 0))
                    `(mov :r8 (@ (+ :r8 ,(fun-element-offset (+ 2 (free-index var))))))))
-         (emit '(mov (@ (+ :r8 -7)) :rax))
-         (card-mark :r8 -7))
+         (barriered-store '(mov (@ (+ :r8 -7)) :rax) :r8 -7))
         (t (error "Assignment to the closed-over variable ~S, which is not boxed" (var-name var)))))
 
 ;;; ------------------------------------------------------------------------------------------
@@ -178,6 +204,7 @@
   "RAX = (cons RAX RCX)."
   (let ((retry (new-label "CONS")) (ok (new-label "CONSOK")))
     ;; the cons region is the thread block's CONS_FREE/CONS_END (THREADS.md 3)
+    (pa-begin)
     (emit `(:label ,retry)
           '(mov :r8 (@ :r13))
           '(add :r8 16)
@@ -193,7 +220,8 @@
           '(mov (@ :r13) :r8)
           '(mov (@ (+ :r8 -16)) :rax)
           '(mov (@ (+ :r8 -8)) :rcx)
-          `(lea :rax (@ (+ :r8 ,(- djos-constants:+list-lowtag+ 16)))))))
+          `(lea :rax (@ (+ :r8 ,(- djos-constants:+list-lowtag+ 16)))))
+    (pa-end)))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Stack bases
@@ -325,8 +353,7 @@ the entries it leaves off the chain."
      (single ctx))
     (:set-const-slot (cg (third node) :value)
      (emit `(mov :r8 ,(slot 2)))
-     (emit `(mov (@ (+ :r8 ,(element-offset (second node)))) :rax))
-     (card-mark :r8 (element-offset (second node)))
+     (barriered-store `(mov (@ (+ :r8 ,(element-offset (second node)))) :rax) :r8 (element-offset (second node)))
      (single ctx))
     (:ref (load-var (second node)) (single ctx))
     (:set (cg (third node) :value) (store-var (second node)) (single ctx))
@@ -875,8 +902,7 @@ than this function did, since every caller restores RSP from its own frame."
     (emit `(cmp :rax ,+nil+) `(jne ,ok))
     (type-error-trap (check-type-code :cons))
     (emit `(:label ,ok)))
-  (emit `(mov (@ (+ :rax ,offset)) :rcx))
-  (card-mark :rax offset)
+  (barriered-store `(mov (@ (+ :rax ,offset)) :rcx) :rax offset)
   (single ctx))
 
 (defprim rplaca (2) (args ctx) (cg-rplac args ctx -7))
@@ -921,79 +947,80 @@ than this function did, since every caller restores RSP from its own frame."
   (boolean-result 'je)
   (single ctx))
 (defprim djos-system::%read-tsc (0) (args ctx)
+  (pa-begin)
   ;; the time-stamp counter divided by 4, as a fixnum
   (emit '(rdtsc) '(shl :rdx 32) '(or :rax :rdx) '(shr :rax 2) '(shl :rax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%cmos-read (1) (args ctx)
   ;; the byte in CMOS register N (the real-time clock)
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(shr :eax 1) '(out #x70 :al) '(in :al #x71) '(movzx :eax :al) '(shl :eax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%io-in8 (1) (args ctx)
   ;; the byte read from the I/O port (0-65535)
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(mov :rdx :rax) '(shr :edx 1) '(xor :eax :eax) '(in :al :dx) '(shl :eax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%io-out8 (2) (args ctx)
   ;; writes the byte to the I/O port; returns the byte
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :eax 1) '(out :dx :al) '(mov :rax :r8))
-  (single ctx))
+  (pa-end) (single ctx))
 ;;; 16- and 32-bit port I/O (PCI configuration space through ports CF8/CFC, net.lisp)
 (defprim djos-system::%io-in16 (1) (args ctx)
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(mov :rdx :rax) '(shr :edx 1) '(xor :eax :eax) '(in :ax :dx) '(shl :eax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%io-out16 (2) (args ctx)
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :eax 1) '(out :dx :ax) '(mov :rax :r8))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%io-in32 (1) (args ctx)
   ;; the unsigned 32-bit word read from the I/O port
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(mov :rdx :rax) '(shr :edx 1) '(in :eax :dx) '(shl :rax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%io-out32 (2) (args ctx)
   ;; writes the low 32 bits of the value to the I/O port; returns the value
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :rax 1) '(out :dx :eax) '(mov :rax :r8))
-  (single ctx))
+  (pa-end) (single ctx))
 ;;; Hyper-V and the console keyboards (system.lisp, DRIVERS.md 7a).  Values are fixnums: an MSR as two
 ;;; 32-bit halves, a hypercall's result its 16-bit status.
 (defprim djos-system::%cpuid (3) (args ctx)
   ;; (%cpuid leaf subleaf k): register K (0 EAX, 1 EBX, 2 ECX, 3 EDX) of CPUID
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (let ((not-1 (new-label "CPUID")) (not-2 (new-label "CPUID")) (not-3 (new-label "CPUID")))
     (emit '(sar :rax 1) '(sar :rcx 1) '(mov :r8 :r9) '(sar :r8 1) '(cpuid)
           '(cmp :r8 1) `(jne ,not-1) '(mov :eax :ebx) `(:label ,not-1)
           '(cmp :r8 2) `(jne ,not-2) '(mov :eax :ecx) `(:label ,not-2)
           '(cmp :r8 3) `(jne ,not-3) '(mov :eax :edx) `(:label ,not-3)
           '(mov :eax :eax) '(shl :rax 1)))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%rdmsr-lo (1) (args ctx)
   ;; the low 32 bits of the MSR
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(mov :rcx :rax) '(rdmsr) '(mov :eax :eax) '(shl :rax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%wrmsr (3) (args ctx)
   ;; (%wrmsr msr high low); returns 0
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(mov :rdx :rcx) '(mov :rcx :rax) '(mov :eax :r9d) '(wrmsr)
         '(xor :eax :eax))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%hypercall (4) (args ctx)
   ;; (%hypercall page control input output): a slow hypercall through the hypercall PAGE with the
   ;; input and output pages' physical addresses; its status
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(sar :r10 1) '(mov :r11 :rax) '(mov :rdx :r9) '(mov :r8 :r10)
         '(call :r11) '(and :eax #xFFFF) '(shl :eax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%hypercall-fast (3) (args ctx)
   ;; (%hypercall-fast page control parameter): a fast hypercall with one register parameter; its status
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(mov :r11 :rax) '(mov :rdx :r9) '(call :r11)
         '(and :eax #xFFFF) '(shl :eax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%mfence (0) (args ctx)
   (emit '(mfence) '(xor :eax :eax))
   (single ctx))
@@ -1004,9 +1031,9 @@ than this function did, since every caller restores RSP from its own frame."
 (defprim djos-system::%vkbd-attach (2) (args ctx)
   ;; (%vkbd-attach ring mask): the console polls the synthetic keyboard's inbound RING from now on;
   ;; returns 0
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-vkbd-attach) '(xor :eax :eax))
-  (single ctx))
+  (pa-end) (single ctx))
 (defprim djos-system::%widetag (1) (args ctx)
   ;; the header's widetag for an other-pointer; the immediate's low byte otherwise
   (cg-args args)
@@ -1026,7 +1053,13 @@ than this function did, since every caller restores RSP from its own frame."
     (ecase op
       (+ (emit '(mov :r8 :rax) '(add :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8)))
       (- (emit '(mov :r8 :rax) '(sub :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8)))
-      (* (emit '(mov :r8 :rax) '(sar :r8 1) '(imul :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8))))
+      (* (let ((overflow (new-label "OVERFLOW")) (product (new-label "PRODUCT")))
+           (pa-begin)
+           (emit '(mov :r8 :rax) '(sar :r8 1) '(imul :r8 :rcx) `(jo ,overflow) '(mov :rax :r8) `(jmp ,product)
+                 `(:label ,overflow))
+           (pa-end)
+           (emit `(jmp ,slow-label) `(:label ,product))
+           (pa-end))))
     (emit `(jmp ,done) `(:label ,slow-label)
           '(push :rax) '(push :rcx))
     (load-global-function slow)
@@ -1063,13 +1096,16 @@ than this function did, since every caller restores RSP from its own frame."
   (cg-args args) (emit-list instructions) (single ctx))
 (defprim djos-system::%fx+ (2) (args ctx) (cg-fixnum-op args ctx '((add :rax :rcx))))
 (defprim djos-system::%fx- (2) (args ctx) (cg-fixnum-op args ctx '((sub :rax :rcx))))
-(defprim djos-system::%fx* (2) (args ctx) (cg-fixnum-op args ctx '((sar :rax 1) (imul :rax :rcx))))
+(defprim djos-system::%fx* (2) (args ctx)
+  (cg-args args) (pa-begin) (emit '(sar :rax 1) '(imul :rax :rcx)) (pa-end) (single ctx))
 (defprim djos-system::%fx< (2) (args ctx) (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'jl) (single ctx))
 (defprim djos-system::%fx= (2) (args ctx) (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'je) (single ctx))
 (defprim djos-system::%fx-truncate (2) (args ctx)
   ;; quotient; the remainder is the second value
   (cg-args args)
+  (pa-begin)
   (emit '(sar :rax 1) '(sar :rcx 1) '(cqo) '(idiv :rcx) '(shl :rax 1) '(shl :rdx 1))
+  (pa-end)
   (if (eq ctx :mv)
       (emit `(mov ,(buffer-operand 0) :rax) `(mov ,(buffer-operand 1) :rdx) '(mov :ecx 4))
       nil))
@@ -1101,13 +1137,13 @@ than this function did, since every caller restores RSP from its own frame."
   (single ctx))
 (defprim djos-system::%fx-ash (2) (args ctx)
   ;; (ash fixnum count) without overflow checks; count in -63..63
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (let ((right (new-label "ASHR")) (done (new-label "ASH")))
     (emit '(sar :rcx 1) '(test :rcx :rcx) `(jl ,right)
           '(shl :rax :cl) `(jmp ,done)
           `(:label ,right) '(mov :r8 :rcx) '(xor :ecx :ecx) '(sub :rcx :r8) '(sar :rax :cl) '(and :rax -2)
           `(:label ,done)))
-  (single ctx))
+  (pa-end) (single ctx))
 
 ;;; objects
 
@@ -1131,10 +1167,12 @@ than this function did, since every caller restores RSP from its own frame."
   (cg-args args)
   (check-widetag (djos-constants:widetag :simple-vector) :simple-vector)
   (cg-index-check :rax :rcx)
+  (pa-begin)
   (emit `(lea :r8 (@ (+ :rax (* :rcx 4) ,(element-offset 0))))
         '(mov (@ :r8) :r9)
         '(shr :r8 9) '(mov :byte (@ (+ :r12 :r8)) 0)
         '(mov :rax :r9))
+  (pa-end)
   (single ctx))
 
 (defprim djos-system::%make-vector (1) (args ctx)
@@ -1144,20 +1182,20 @@ than this function did, since every caller restores RSP from its own frame."
   (cg-args args) (emit `(mov :rax (@ (+ :rax ,(- 8 djos-constants:+other-lowtag+))))) (single ctx))
 
 (defprim djos-system::%object-ref (2) (args ctx)
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(and :rax -16) `(mov :rax (@ (+ :rax (* :rcx 4) 16))))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%object-set (3) (args ctx)
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(and :rax -16) `(lea :r8 (@ (+ :rax (* :rcx 4) 16)))
         '(mov (@ :r8) :r9)
         '(shr :r8 9) '(mov :byte (@ (+ :r12 :r8)) 0)
         '(mov :rax :r9))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%object-length (1) (args ctx)
-  (cg-args args) (emit '(and :rax -16) '(mov :rax (@ (+ :rax 8)))) (single ctx))
+  (cg-args args) (pa-begin) (emit '(and :rax -16) '(mov :rax (@ (+ :rax 8)))) (pa-end) (single ctx))
 
 (defprim djos-system::%make-object (2) (args ctx)
   ;; (%make-object widetag length): a vector-shaped object with the other-pointer lowtag
@@ -1174,9 +1212,9 @@ than this function did, since every caller restores RSP from its own frame."
   (single ctx))
 
 (defprim djos-system::%set-widetag (2) (args ctx)
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rcx 1) '(mov :r8 :rax) '(and :r8 -16) '(mov (@ :r8) :cl))
-  (single ctx))
+  (pa-end) (single ctx))
 
 ;;; Funcallable instances (RUNTIME.md 2.1): closures whose entry is CLC-FIN-TRAMPOLINE.  Element 1 is
 ;;; the unit's constants, as in every closure; 2 the instance function, 3 the class, 4 the slot
@@ -1448,10 +1486,10 @@ than this function did, since every caller restores RSP from its own frame."
   (single ctx))
 
 (defprim djos-system::%symbol-set (3) (args ctx)
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(lea :r8 (@ (+ :rax (* :rcx 4) 1))) '(mov (@ :r8) :r9)
         '(shr :r8 9) '(mov :byte (@ (+ :r12 :r8)) 0) '(mov :rax :r9))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%halt (0) (args ctx)
   (emit '(jmp :generic-abort)))
@@ -1482,10 +1520,12 @@ than this function did, since every caller restores RSP from its own frame."
 (macrolet ((define-double-op (name instruction)
              `(defprim ,name (2) (args ctx)
                 (cg-args args)
+                (pa-begin)
                 (emit-load-double :rax :xmm0)
                 (emit-load-double :rcx :xmm1)
                 (emit '(,instruction :xmm0 :xmm1))
                 (emit-box-double)
+                (pa-end)
                 (single ctx))))
   (define-double-op djos-system::%d+ addsd)
   (define-double-op djos-system::%d- subsd)
@@ -1493,43 +1533,47 @@ than this function did, since every caller restores RSP from its own frame."
   (define-double-op djos-system::%d/ divsd))
 
 (defprim djos-system::%dsqrt (1) (args ctx)
-  (cg-args args) (emit-load-double :rax :xmm1) (emit '(sqrtsd :xmm0 :xmm1)) (emit-box-double) (single ctx))
+  (cg-args args) (pa-begin) (emit-load-double :rax :xmm1) (emit '(sqrtsd :xmm0 :xmm1)) (emit-box-double) (pa-end)
+  (single ctx))
 
 (defprim djos-system::%d< (2) (args ctx)
   ;; ordered and a < b: compare b with a, "above"
-  (cg-args args) (emit-load-double :rax :xmm0) (emit-load-double :rcx :xmm1)
-  (emit '(ucomisd :xmm1 :xmm0)) (boolean-result 'ja) (single ctx))
+  (cg-args args) (pa-begin) (emit-load-double :rax :xmm0) (emit-load-double :rcx :xmm1)
+  (emit '(ucomisd :xmm1 :xmm0)) (boolean-result 'ja) (pa-end) (single ctx))
 
 (defprim djos-system::%d= (2) (args ctx)
-  (cg-args args) (emit-load-double :rax :xmm0) (emit-load-double :rcx :xmm1)
+  (cg-args args) (pa-begin) (emit-load-double :rax :xmm0) (emit-load-double :rcx :xmm1)
   (let ((ordered (new-label "ORDERED")))
     ;; unordered (NaN) sets ZF and PF: clear ZF in that case
     (emit '(ucomisd :xmm0 :xmm1) `(jnp ,ordered) '(test :rsp :rsp) `(:label ,ordered)))
-  (boolean-result 'je) (single ctx))
+  (boolean-result 'je) (pa-end) (single ctx))
 
 (defprim djos-system::%fixnum-to-double (1) (args ctx)
-  (cg-args args) (emit '(sar :rax 1) '(cvtsi2sd :xmm0 :rax)) (emit-box-double) (single ctx))
+  (cg-args args) (pa-begin) (emit '(sar :rax 1) '(cvtsi2sd :xmm0 :rax)) (emit-box-double) (pa-end) (single ctx))
 
 (defprim djos-system::%double-to-fixnum (1) (args ctx)
   ;; truncates; the caller makes sure the result fits a fixnum
-  (cg-args args) (emit-load-double :rax :xmm0) (emit '(cvttsd2si :rax :xmm0) '(shl :rax 1)) (single ctx))
+  (cg-args args) (pa-begin) (emit-load-double :rax :xmm0) (emit '(cvttsd2si :rax :xmm0) '(shl :rax 1)) (pa-end)
+  (single ctx))
 
 (defprim djos-system::%double-to-single (1) (args ctx)
-  (cg-args args) (emit-load-double :rax :xmm1)
+  (cg-args args) (pa-begin) (emit-load-double :rax :xmm1)
   (emit '(cvtsd2ss :xmm0 :xmm1) '(movd :eax :xmm0) '(shl :rax 32) `(or :rax ,(djos-constants:widetag :single-float)))
+  (pa-end)
   (single ctx))
 
 (defprim djos-system::%single-to-double (1) (args ctx)
   (cg-args args)
+  (pa-begin)
   (emit '(shr :rax 32) '(movd :xmm1 :eax) '(cvtss2sd :xmm0 :xmm1))
-  (emit-box-double) (single ctx))
+  (emit-box-double) (pa-end) (single ctx))
 
 (defprim djos-system::%single-bits (1) (args ctx)
   ;; the IEEE bits of a single-float, as a non-negative fixnum
-  (cg-args args) (emit '(shr :rax 32) '(shl :rax 1)) (single ctx))
+  (cg-args args) (pa-begin) (emit '(shr :rax 32) '(shl :rax 1)) (pa-end) (single ctx))
 
 (defprim djos-system::%make-single (1) (args ctx)
-  (cg-args args) (emit '(shr :rax 1) '(shl :rax 32) `(or :rax ,(djos-constants:widetag :single-float))) (single ctx))
+  (cg-args args) (pa-begin) (emit '(shr :rax 1) '(shl :rax 32) `(or :rax ,(djos-constants:widetag :single-float))) (pa-end) (single ctx))
 
 (defprim djos-system::%single-float-p (1) (args ctx)
   (cg-predicate args ctx (lambda () (emit `(cmp :al ,(djos-constants:widetag :single-float))))))
@@ -1549,62 +1593,95 @@ than this function did, since every caller restores RSP from its own frame."
 ;;; generated code keeps nothing in registers across a primitive.
 
 (defprim djos-system::%mem-ref8 (1) (args ctx)
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(mov :al (@ :rax)) '(movzx :eax :al) '(shl :eax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%mem-set8 (2) (args ctx)
   ;; (%mem-set8 address byte): stores the low byte of BYTE; returns BYTE
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(mov :r8 :rcx) '(sar :r8 1) '(mov (@ :rax) :r8b) '(mov :rax :rcx))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%mem-ref16 (1) (args ctx)
   ;; the unsigned 16-bit word at the address, read in one access (device registers)
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(mov :ax (@ :rax)) '(and :eax #xFFFF) '(shl :eax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%mem-set16 (2) (args ctx)
   ;; (%mem-set16 address word): stores the low 16 bits of WORD in one access; returns WORD
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(mov :rdx :rcx) '(sar :rdx 1) '(mov (@ :rax) :dx) '(mov :rax :rcx))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%mem-ref32 (1) (args ctx)
   ;; the unsigned 32-bit word at the address
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(mov :eax (@ :rax)) '(shl :rax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%mem-set32 (2) (args ctx)
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(mov :r8 :rcx) '(sar :r8 1) '(mov (@ :rax) :r8d) '(mov :rax :rcx))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%dma-allocate (1) (args ctx)
   ;; a zeroed, page-aligned block of the DMA pool of at least N bytes; 0 when the pool is exhausted
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(call :generic-dma-allocate) '(shl :rax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%map-mmio (2) (args ctx)
   ;; (%map-mmio address length): maps the physical window uncached at its own address (kernel export
   ;; GENERIC-MAP-MMIO); returns ADDRESS
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-map-mmio) '(shl :rax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%resolve-name (1) (args ctx)
   ;; the address of the kernel export or linked member function named by the NUL-terminated string
   ;; at the address, or 0
-  (cg-args args)
+  (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(call :generic-resolve-name) '(shl :rax 1))
-  (single ctx))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%boot-info (0) (args ctx)
+  (pa-begin)
   ;; the boot information block (kernel.lisp *BOOT-INFO*)
   (emit '(call :generic-boot-info) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+;;; Threads (D45 step 4): the kernel's scheduler.  A thread's block address is a fixnum.
+
+(defprim djos-system::%thread-create (2) (args ctx)
+  ;; (%thread-create function thread-object): a new thread that calls FUNCTION with no arguments;
+  ;; its block, or 0 without a scheduler or without room
+  (cg-args args)
+  (emit '(call :generic-thread-create) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::%thread-yield (0) (args ctx)
+  ;; lets the other runnable threads run; NIL
+  (emit '(call :generic-thread-yield) `(mov :eax ,+nil+))
+  (single ctx))
+
+(defprim djos-system::%current-thread-object (0) (args ctx)
+  ;; the Lisp object of the running thread (its block's LISP_THREAD), NIL until one is set
+  (emit `(mov :rax ,(thread-operand +lisp-thread-offset+)))
+  (single ctx))
+
+(defprim djos-system::%set-current-thread-object (1) (args ctx)
+  ;; the block is not in the heap: no card to mark
+  (cg-args args)
+  (emit `(mov ,(thread-operand +lisp-thread-offset+) :rax))
+  (single ctx))
+
+(defprim djos-system::%swap-car-fixnum (2) (args ctx)
+  ;; (%swap-car-fixnum cons fixnum): stores FIXNUM in the car and returns the old car, atomically
+  ;; (XCHG); a fixnum needs no card mark
+  (cg-args args)
+  (emit '(xchg (@ (+ :rax -7)) :rcx) '(mov :rax :rcx))
   (single ctx))
 
 (defprim djos-system::%interrupt-state (0) (args ctx)

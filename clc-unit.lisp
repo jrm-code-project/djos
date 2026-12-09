@@ -133,10 +133,15 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
                 (mov (@ (+ :r13 :r8)) :rcx)
                 (ret)
                 (:label :clc-special-set-global)
+                (or :qword (@ (+ :r13 ,+pa-offset+)) 1)        ; the store and its card mark
                 (mov (@ (+ :rax ,(element-offset 0))) :rcx)
                 (lea :r8 (@ (+ :rax ,(element-offset 0))))
                 (shr :r8 9)
                 (mov :byte (@ (+ :r12 :r8)) 0)
+                (and :qword (@ (+ :r13 ,+pa-offset+)) -2)
+                (je :clc-special-set-done)
+                (call :generic-pa-yield)
+                (:label :clc-special-set-done)
                 (ret)
                 ;; CLC-TLS-INDEX: RAX = a heap symbol; R8 = its TLS index, which it is given now if
                 ;; it has none (THREADS.md 4).  Preserves every other register.
@@ -146,6 +151,8 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
                 (mov :r8 (@ (+ :rax ,(- djos-constants:+other-lowtag+))))
                 (shr :r8 32)
                 (jne :clc-tls-index-done)
+                ;; one pseudo-atomic section: no other thread takes the same index meanwhile
+                (or :qword (@ (+ :r13 ,+pa-offset+)) 1)
                 (mov :r8 (@ ,+tls-next-address+))
                 (cmp :r8 ,+values-offset+)
                 (jae :clc-tls-exhausted)
@@ -156,6 +163,9 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
                 (shl :r9 32)
                 (or (@ (+ :rax ,(- djos-constants:+other-lowtag+))) :r9)
                 (pop :r9)
+                (and :qword (@ (+ :r13 ,+pa-offset+)) -2)
+                (je :clc-tls-index-done)
+                (call :generic-pa-yield)
                 (:label :clc-tls-index-done)
                 (ret)
                 (:label :clc-tls-exhausted)

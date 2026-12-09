@@ -15,7 +15,7 @@
 (defparameter *runtime-files*
   '("macros" "loop" "boot" "genesis" "lists" "struct" "sequences" "arrays" "numbers" "floats" "strings" "types"
     "packages" "symbols" "conditions" "hashtables" "streams" "reader" "print" "format" "pprint" "eval" "clos" "subtypep" "pathnames" "environment"
-    "system" "net"))
+    "system" "threads" "net"))
 
 (defvar *trace-load* nil "Whether the runtime reports each file as it finishes loading.")
 
@@ -358,6 +358,100 @@ scheduling slices, never time."
     (is (and ticks (<= 150 ticks 650)) "~A ticks in half a second:~%~A" ticks output)
     (is (and real (<= 500 real 520)) "SLEEP 1/2 took ~A ms" real)
     (is (member (output-number "SOURCE" output) '(1 2)) "the timer was not calibrated:~%~A" output)
+    (is (search "DJOS: compiled code returned" output))))
+
+(test threads
+  "Threads on the kernel's preemptive scheduler (D45 step 4).  Threads return values to JOIN-THREAD;
+two threads that never yield both make progress (only preemption lets the main thread stop them); a
+thread sees the global value of a special the main thread has bound, and its own bindings stay its
+own; a mutex keeps 4 x 3000 increments exact although the holder yields inside; four threads cons
+lists, vectors and boxed doubles through many collections while the others are preempted at
+arbitrary points, and every sum comes out right; an error or a stack overflow ends only its thread."
+  (let* ((output (boot-split
+                  '((in-package "DJOS-CL-USER")
+                    (defvar *thread-special* :global)
+                    (defun thread-stress (seed)
+                      (let ((total 0) (items '()))
+                        (dotimes (round 30)
+                          (setf items '())
+                          (dotimes (j 4000)
+                            (push (list j (make-array 3 :initial-element (+ seed j)) (* 1d0 j)) items))
+                          (dolist (item items)
+                            (incf total (+ (first item) (aref (second item) 2) (floor (third item))))))
+                        total))
+                    (defun thread-deep (n) (+ 1 (thread-deep (+ n 1))))
+                    (let ((threads (loop for i below 4
+                                         collect (let ((i i))
+                                                   (djos-system::make-thread (lambda () (values (* i i) :done))
+                                                                             :name i)))))
+                      (format t "~&RESULTS ~S~%"
+                              (mapcar (lambda (thread) (multiple-value-list (djos-system::join-thread thread)))
+                                      threads)))
+                    (let* ((stop (list nil)) (a (list 0)) (b (list 0))
+                           (ta (djos-system::make-thread (lambda () (loop until (car stop) do (incf (car a))))))
+                           (tb (djos-system::make-thread (lambda () (loop until (car stop) do (incf (car b)))))))
+                      (sleep 1/5)
+                      (setf (car stop) t)
+                      (djos-system::join-thread ta)
+                      (djos-system::join-thread tb)
+                      (format t "~&PREEMPTED ~A~%" (if (and (plusp (car a)) (plusp (car b))) "BOTH" "NOT")))
+                    (let ((*thread-special* :main))
+                      (format t "~&SPECIALS ~S~%"
+                              (list *thread-special*
+                                    (djos-system::join-thread (djos-system::make-thread (lambda () *thread-special*)))
+                                    (djos-system::join-thread
+                                     (djos-system::make-thread (lambda ()
+                                                                 (let ((*thread-special* :inner))
+                                                                   (djos-system::thread-yield)
+                                                                   *thread-special*))))
+                                    *thread-special*)))
+                    (let* ((mutex (djos-system::make-mutex :name "counter")) (counter (list 0))
+                           (threads (loop repeat 4
+                                          collect (djos-system::make-thread
+                                                   (lambda ()
+                                                     (dotimes (i 3000)
+                                                       (djos-system::call-with-mutex
+                                                        mutex (lambda ()
+                                                                (let ((v (car counter)))
+                                                                  (when (zerop (mod i 5)) (djos-system::thread-yield))
+                                                                  (setf (car counter) (1+ v)))))))))))
+                      (mapc #'djos-system::join-thread threads)
+                      (format t "~&MUTEX ~D~%" (car counter)))
+                    (let* ((gcs (djos-system::%gc-count))
+                           (threads (loop for seed below 4
+                                          collect (let ((seed seed))
+                                                    (djos-system::make-thread (lambda () (thread-stress seed))))))
+                           (mine (thread-stress 9)))
+                      (format t "~&STRESS ~S ~S~%GCS ~D~%"
+                              (cons mine (mapcar #'djos-system::join-thread threads))
+                              (cons (thread-stress 9) (loop for seed below 4 collect (thread-stress seed)))
+                              (- (djos-system::%gc-count) gcs)))
+                    (format t "~&FAILED ~S~%"
+                            (list (djos-system::join-thread (djos-system::make-thread (lambda () (error "boom")))
+                                                            :default :failed)
+                                  (djos-system::join-thread (djos-system::make-thread (lambda () (thread-deep 0)))
+                                                            :default :died)))
+                    (format t "~&SWITCHES ~D~%THREADS ~D~%" (djos-system::%interrupt-field 128)
+                            (djos-system::%interrupt-field 88)))
+                  :timeout 600))
+         (stress (search "STRESS " output)))
+    (is (search "RESULTS ((0 :DONE) (1 :DONE) (4 :DONE) (9 :DONE))" output) "~A" output)
+    (is (search "PREEMPTED BOTH" output))
+    (is (search "SPECIALS (:MAIN :GLOBAL :INNER :MAIN)" output))
+    (is (search "MUTEX 12000" output))
+    (is (and stress
+             (let ((line (subseq output (+ stress 7) (position #\Newline output :start stress))))
+               (with-standard-io-syntax
+                 (let* ((*read-eval* nil)
+                        (got (read-from-string line))
+                        (want (read-from-string line t nil :start (nth-value 1 (read-from-string line)))))
+                   (equal got want)))))
+        "the threads' sums differ from the main thread's:~%~A" output)
+    (is (< 3 (or (output-number "GCS" output) 0)) "too few collections to test anything")
+    (is (search "FAILED (:FAILED :DIED)" output))
+    (is (search "a thread's stack overflowed" output))
+    (is (< 10 (or (output-number "SWITCHES" output) 0)))
+    (is (eql 1 (output-number "THREADS" output)) "threads left in the ring:~%~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
 ;;; ---- the network (D44): virtio-net on QEMU's user network

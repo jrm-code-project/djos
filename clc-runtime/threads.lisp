@@ -1,0 +1,140 @@
+;;;; Threads (D45 step 4; THREADS.md 11; OS.md 6-7): Lisp threads on the kernel's preemptive
+;;;; scheduler, one CPU.  The names follow SBCL's SB-THREAD.  A thread's Lisp object is a
+;;;; THREAD structure; its block (THREADS.md 2) holds the object in LISP_THREAD, so the collector
+;;;; keeps it while the thread runs.  Thread 0 gets its object the first time CURRENT-THREAD asks.
+
+(in-package "DJOS-SYSTEM")
+
+(defstruct (thread (:constructor %make-thread (name function)) (:copier nil))
+  name
+  function
+  (results nil)                         ; the function's values, once it returns
+  (finished nil)                        ; true once the function returned or failed
+  (failure nil)                         ; the error that ended it, if one did
+  (block 0)                             ; the kernel's thread block (a fixnum address)
+  (id -1))                              ; its thread id there
+
+(defun %thread-gone-p (thread)
+  "Whether the kernel ended THREAD without its function returning (a trap such as a stack overflow):
+its block is dead, or already another thread's."
+  (let ((block (thread-block thread)))
+    (and (/= block 0)
+         (or (/= (%mem-ref32 (+ block #xE8)) (thread-id thread))
+             (= (%mem-ref32 (+ block #xEC)) 5)))))
+
+(defun %thread-done-p (thread)
+  (or (thread-finished thread)
+      (when (%thread-gone-p thread)
+        (setf (thread-failure thread) "the kernel ended it (a trap)"
+              (thread-finished thread) t))))
+
+(defmethod print-object ((thread thread) stream)
+  (print-unreadable-object (thread stream :type t :identity t)
+    (format stream "~S ~A" (thread-name thread) (if (thread-finished thread) "finished" "alive"))))
+
+(defun current-thread ()
+  "The running thread's THREAD object."
+  (let ((object (%current-thread-object)))
+    (if (thread-p object)
+        object
+        (let ((main (%make-thread "main thread" nil)))
+          (%set-current-thread-object main)
+          main))))
+
+(defun %run-thread (thread arguments)
+  "The body of every thread but thread 0: calls its function and records how that ended.  The kernel
+ends the thread when this returns."
+  (handler-case
+      (setf (thread-results thread) (multiple-value-list (apply (thread-function thread) arguments)))
+    (error (condition)
+      (setf (thread-failure thread) condition)
+      (ignore-errors
+       (format *error-output* "~&;; thread ~S failed: ~A~%" (thread-name thread) condition))))
+  (setf (thread-finished thread) t)
+  nil)
+
+(defun make-thread (function &key name arguments)
+  "A new thread that applies FUNCTION to ARGUMENTS (a list, or one argument); it starts at once."
+  (let* ((thread (%make-thread name function))
+         (arguments (if (listp arguments) arguments (list arguments)))
+         (block (%thread-create (lambda () (%run-thread thread arguments)) thread)))
+    (when (eql block 0)
+      (error "Cannot make another thread: ~:[the kernel has no scheduler~;no room left for its stack~]"
+             (%thread-create-possible-p)))
+    (setf (thread-block thread) block
+          (thread-id thread) (%mem-ref32 (+ block #xE8)))
+    thread))
+
+(defun %thread-create-possible-p ()
+  ;; whether the kernel runs a scheduler at all (its running thread is in the interrupt state block)
+  (/= (%interrupt-field 72) 0))
+
+(defun thread-yield ()
+  "Lets the other runnable threads run before this one goes on."
+  (%thread-yield))
+
+(defun thread-alive-p (thread)
+  (not (%thread-done-p thread)))
+
+(defun join-thread (thread &key (default nil default-p))
+  "Waits for THREAD to finish and returns its function's values.  If an error ended it, returns
+DEFAULT when one is given, else signals an error."
+  (loop until (%thread-done-p thread) do (thread-yield))
+  (cond ((null (thread-failure thread)) (values-list (thread-results thread)))
+        (default-p default)
+        (t (error "Thread ~S failed: ~A" (thread-name thread) (thread-failure thread)))))
+
+;;; Mutexes and condition variables (OS.md 7, built in Lisp).  On one CPU the kernel switches
+;;; threads only at a tick or a yield; XCHG makes taking a mutex one indivisible step anyway, as
+;;; SMP will need.
+
+(defstruct (mutex (:constructor make-mutex (&key name)) (:copier nil))
+  name
+  (word (list 0))                       ; car: 0 free, 1 held
+  (owner nil))
+
+(defun grab-mutex (mutex &key (waitp t))
+  "Takes MUTEX, waiting (yielding) while another thread holds it; with WAITP false, returns NIL
+instead of waiting."
+  (loop
+    (when (eql (%swap-car-fixnum (mutex-word mutex) 1) 0)
+      (setf (mutex-owner mutex) (current-thread))
+      (return t))
+    (unless waitp (return nil))
+    (thread-yield)))
+
+(defun release-mutex (mutex)
+  (setf (mutex-owner mutex) nil)
+  (%swap-car-fixnum (mutex-word mutex) 0)
+  nil)
+
+(defun holding-mutex-p (mutex)
+  (eq (mutex-owner mutex) (current-thread)))
+
+(defun call-with-mutex (mutex function)
+  (grab-mutex mutex)
+  (unwind-protect (funcall function) (release-mutex mutex)))
+
+(defstruct (waitqueue (:constructor make-waitqueue (&key name)) (:copier nil))
+  name
+  (generation 0))                       ; counts notifications
+
+(defun condition-wait (queue mutex)
+  "Releases MUTEX, waits until QUEUE is notified, then takes MUTEX again."
+  (let ((generation (waitqueue-generation queue)))
+    (release-mutex mutex)
+    (loop while (eql generation (waitqueue-generation queue)) do (thread-yield))
+    (grab-mutex mutex)
+    t))
+
+(defun condition-notify (queue)
+  (setf (waitqueue-generation queue) (1+ (waitqueue-generation queue)))
+  nil)
+
+(defun condition-broadcast (queue)
+  (condition-notify queue))
+
+(import '(thread current-thread make-thread join-thread thread-yield thread-alive-p thread-name
+          mutex make-mutex grab-mutex release-mutex holding-mutex-p call-with-mutex
+          waitqueue make-waitqueue condition-wait condition-notify condition-broadcast)
+        "COMMON-LISP-USER")

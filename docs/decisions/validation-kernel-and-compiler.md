@@ -5,6 +5,22 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Threads with a preemptive scheduler on one CPU (2026-12-09, D45 step 4; THREADS.md 6, 8-10).
+  Thread blocks form a ring; the 1000 Hz timer switches every 10 ticks through the `:irq-common`
+  frame unless the thread is pseudo-atomic (bit 0 at +#x30) or in kernel text; `int #xF1` yields.
+  CLC brackets inline conses, store-plus-card-mark, float primitives and raw-pointer primitives in
+  pseudo-atomic sections. Conses come from 64 KiB nursery chunks per thread; the collector scans
+  every thread's TLS precisely and its stack and values buffer as validated ambiguous roots (no
+  pinning). Three bugs that only preemption exposes were found by the stress test and fixed:
+  values buffers were not roots (`floor` keeps `truncate`'s remainder only there), forwarding
+  returned the first reference's lowtag (a closure under construction is an other-pointer), and
+  `L"\warm.bundle"` landed on an odd address, which OVMF asserts against. Runtime `threads.lisp`:
+  `make-thread`, `join-thread`, mutexes, waitqueues. CLC-QEMU `threads`: results, preemption,
+  TLS isolation, a mutex across yields, five threads consing lists, vectors and doubles through
+  1110 collections with exact sums, a failing thread, a thread's stack overflow, 8632 switches.
+  Every suite passes: CONSTANTS 132, GC-SIM 28, GC-GEN-SIM 192, SYSRAW 47, COMPILER 17, OS 103,
+  CLC 18, KERNEL 353, OS-QEMU 157, CLC-QEMU 99 (`tcp-connections` lost its real-internet fetch
+  once in the full run and passed 9/9 alone), CLC-SELFHOST 3.
 - CLC's special bindings live in each thread's TLS area (2026-12-08, D45 step 3). A symbol gets a TLS
   index (a byte offset into the thread block, in its header's high 32 bits) the first time it is
   bound; reads and writes go through `clc-special-ref`/`clc-special-set`, so SYMBOL-VALUE, SET,
