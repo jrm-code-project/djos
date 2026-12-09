@@ -218,7 +218,7 @@ Step 5, as built (SMP):
   - **Without a scheduler**, before boot completes, KLOCK and KUNLOCK do nothing.
 - **Stop-the-world** (OS.md 8; GC.md 9.1). `:gc-cascade` and `gc-verify` call `:world-stop`:
   1. It sets `stop-requested` under the scheduler lock.
-  2. It sends `VEC_IPI_STOP` (#xF2) to every other CPU that runs a thread that has not parked, and
+  2. It sends `VEC_IPI_STOP` (#xF0) to every other CPU that runs a thread that has not parked, and
      repeats in rounds until all have parked.
   3. When the collection is over, `:world-start` clears the flag and waits for the parked CPUs to
      leave.

@@ -10,7 +10,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   broadcast into a hand-encoded real-mode trampoline below 1 MiB. One ring of threads sits under a
   scheduler spinlock, and threads carry their CPU in `:cpu` (+#xC0). A recursive kernel lock
   covers allocation, collection, thread areas, the DMA pool and the page tables. Stop-the-world
-  works by `VEC_IPI_STOP` (#xF2) in rounds until every running thread parks: pseudo-atomic
+  works by `VEC_IPI_STOP` (#xF0) in rounds until every running thread parks: pseudo-atomic
   threads park at their section's end, kernel-lock waiters at once. CLC's TLS counter takes a
   spinlock and checks the header again under it. `join-thread` no longer mistakes a thread that
   has just finished for a trapped one. CLC-QEMU `threads-smp` (`-smp 4`) passes 14/14: four CPUs

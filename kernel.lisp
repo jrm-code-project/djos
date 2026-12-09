@@ -1371,7 +1371,7 @@ STACK-BYTES.")
 (defconstant +spurious-vector+ #xFF "VEC_SPURIOUS (OS.md 4.1).")
 (defconstant +tick-hz+ 1000 "Timer interrupts per second (OS.md 6.4, TICK_US = 1000).")
 
-(defconstant +stop-vector+ #xF2
+(defconstant +stop-vector+ #xF0
   "VEC_IPI_STOP (OS.md 4.1, 8): parks the CPU's thread while another CPU collects (GC.md 9.1).")
 
 (defconstant +max-cpus+ 32 "Per-CPU blocks reserved at boot; an AP beyond them halts.")
