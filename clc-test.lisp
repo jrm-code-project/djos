@@ -831,3 +831,64 @@ itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt.
                  (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))))
         (dolist (peer peers) (ignore-errors (funcall (sock "SOCKET-CLOSE") (tcp-peer-socket peer))))
         (funcall (sock "SOCKET-CLOSE") listener)))))
+
+;;; ---- block devices (M6): virtio-blk on a raw disk file
+
+(defun test-disk-byte (sector offset) (mod (+ (* sector 7) offset) 251))
+
+(test virtio-blk
+  "The target finds a virtio-blk disk, reads sectors the host wrote (one, and 300 across request
+boundaries), writes sectors and flushes, all completing by MSI-X; the host then finds the writes in
+the disk file."
+  (let ((file (merge-pathnames (format nil "djos-blk-~D.img" (random 1000000 (make-random-state t)))
+                               (uiop:temporary-directory)))
+        (sectors 4096))
+    (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+      (let ((sector (make-array 512 :element-type '(unsigned-byte 8))))
+        (dotimes (s sectors)
+          (dotimes (j 512) (setf (aref sector j) (test-disk-byte s j)))
+          (write-sequence sector out))))
+    (unwind-protect
+         (let ((output (boot-split
+                        '((in-package "DJOS-CL-USER")
+                          (defun expected (s j) (mod (+ (* s 7) j) 251))
+                          (let* ((devices (djos-system::block-devices)) (d (first devices)))
+                            (format t "~&DEVICES ~D SECTORS ~D~%" (length devices) (djos-system::block-device-sectors d))
+                            (let ((a (djos-system::block-read d 0 1)) (b (djos-system::block-read d 100 300)))
+                              (format t "~&READ-1 ~:[BAD~;OK~]~%"
+                                      (dotimes (j 512 t) (unless (= (aref a j) (expected 0 j)) (return nil))))
+                              (format t "~&READ-300 ~:[BAD~;OK~] ~D~%"
+                                      (dotimes (k (* 300 512) t)
+                                        (unless (= (aref b k) (expected (+ 100 (floor k 512)) (mod k 512))) (return nil)))
+                                      (length b)))
+                            (let ((w (make-array (* 200 512) :element-type '(unsigned-byte 8))))
+                              (dotimes (k (length w)) (setf (aref w k) (mod (* k 3) 256)))
+                              (format t "~&WROTE ~D~%" (djos-system::block-write d 1000 w))
+                              (format t "~&FLUSH ~S~%" (djos-system::block-flush d))
+                              (format t "~&READ-BACK ~:[BAD~;OK~]~%" (equalp (djos-system::block-read d 1000 200) w)))
+                            (format t "~&OUTSIDE ~S~%" (handler-case (djos-system::block-read d 4095 2) (error () :error)))
+                            (let ((vector (djos-system::block-device-vector d)))
+                              (format t "~&BLK-VECTOR ~:[NONE~;SOME~] BLK-INTERRUPTS ~:[NONE~;SOME~]~%" (plusp vector)
+                                      (and (plusp vector) (plusp (djos-system::%interrupt-count vector)))))))
+                        :timeout 300
+                        :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
+                                              "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
+           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+             (has "DJOS: block: virtio-blk at ")
+             (has "DEVICES 1 SECTORS 4096")
+             (has "READ-1 OK")
+             (has "READ-300 OK 153600")
+             (has "WROTE 200")
+             (has "FLUSH T")
+             (has "READ-BACK OK")
+             (has "OUTSIDE :ERROR")
+             (has "BLK-VECTOR SOME BLK-INTERRUPTS SOME")
+             (has "DJOS: compiled code returned"))
+           ;; the writes reached the file; the sectors around them are untouched
+           (with-open-file (in file :element-type '(unsigned-byte 8))
+             (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
+               (read-sequence bytes in)
+               (is (loop for k below (* 200 512) always (= (aref bytes (+ (* 1000 512) k)) (mod (* k 3) 256))))
+               (is (loop for j below 512 always (and (= (aref bytes (+ (* 999 512) j)) (test-disk-byte 999 j))
+                                                     (= (aref bytes (+ (* 1200 512) j)) (test-disk-byte 1200 j))))))))
+      (ignore-errors (delete-file file)))))

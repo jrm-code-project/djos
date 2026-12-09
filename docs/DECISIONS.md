@@ -78,6 +78,7 @@ subject, or in a new file listed here.
 | D46 | Proper tail calls everywhere: both compilers, both interpreters, generic function dispatch | [clc.md](decisions/clc.md) |
 | D47 | Device interrupts wake blocked threads; drivers keep their device work in thread context | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D48 | M7: the target rebuilds the runtime, the kernel and its boot disk byte for byte (the bootstrap fixpoint) | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
+| D49 | Block devices in the CLC runtime: virtio-blk by MSI-X behind a synchronous sector interface | [storage-and-images.md](decisions/storage-and-images.md) |
 
 ## 3. Retained decisions
 
@@ -123,7 +124,7 @@ subject, or in a new file listed here.
   - Code loaded by `fasload` stays in the DMA pool for good, and is not in the kernel's member table, so images cannot hold it.
   - Files compiled on the target live only in the volume in memory.
   - Compiling and loading in QEMU under TCG takes minutes.
-  - The target writes its disk only into memory: it has no block driver to write it to a disk (D48 rebuilds the compiler, the runtime, the initrd, the kernel and the disk image on the target).
+  - The target writes its disk only into memory: nothing yet writes it to a disk through the block driver (D49). D48 rebuilds the compiler, the runtime, the initrd, the kernel and the disk image on the target.
   - The compiler state left by the first compilation (macros, specials) is still present during the second. This is harmless only while nothing in the compiler's source is used before it is defined.
 - `unwind-protect` cleanups do not yet defer interrupts (D39). The kernel
   takes timer interrupts and preempts threads (D45), but a switch only runs

@@ -1,8 +1,9 @@
-# Decisions D36–D37: The Data Disk and Interim Images
+# Decisions D36–D37, D49: The Data Disk, Interim Images and Block Devices
 
 Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules.
 
-The FAT32 data disk shared with Windows, and images as LFB1 bundles restored into a running session.
+The FAT32 data disk shared with Windows, images as LFB1 bundles restored into a running session,
+and the block devices of the CLC runtime.
 
 ## D36. A FAT32 data disk shared with Windows (DATA-DISK.md; OS 11, DRIVERS 1/14/15, HAL 11, STRATEGY 3)
 **Problem.** Nothing persists between boots: DJOS has no storage driver, and
@@ -63,3 +64,28 @@ instead).
 **Limitation.** An image only restores under the same kernel and cold set.
 Raw addresses held as fixnums are not translated, and whatever the saving
 caller's stack holds is saved.
+
+## D49. Block devices in the CLC runtime: virtio-blk by MSI-X, a synchronous sector interface (DRIVERS 9.2, 14; M6)
+**Problem.** The genesis listener and the self-hosted system (D43, D48) reach
+no disk: the OS session's drivers (storage.lisp, D36) are written in the old
+compiled subset for the console kernel, polled, and not part of the CLC
+runtime.
+**Decision.** Runtime file `clc-runtime/block.lisp`, a warm module after
+`net`, drives virtio-blk on net.lisp's virtio PCI transport (modern only,
+VIRTIO_F_VERSION_1; RO and FLUSH negotiated when offered). Requests complete
+by MSI-X: the requesting thread blocks on its queue's interrupt counter
+(D47), polling only when the function has no MSI-X. Each device has one
+queue, one request in flight under its mutex, and a 64 KiB DMA data buffer:
+a request is three descriptors (16-byte header, data, status byte), a flush
+two, and longer transfers are split. The interface counts 512-byte sectors
+and is synchronous: `block-devices` (attached on first call), `block-read`
+(an octet vector), `block-write`, `block-flush`, imported into
+COMMON-LISP-USER.
+**Rejected.** Porting storage.lisp (subset code with state in static root
+slots, polled). The 4 KiB block interface with continuations of DRIVERS.md
+14 now (it needs the deferred-half machinery; the synchronous calls are what
+the listener and the file systems above need first). Several requests in
+flight (later, with a tag table, when something can use the throughput).
+**Limitation.** Data is copied byte by byte between the DMA buffer and the
+caller's vector. No GPT or file system above it yet; no NVMe or StorVSC in
+the CLC runtime.

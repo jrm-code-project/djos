@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Block devices in the CLC runtime (2026-12-09, D49; M6). CLC-QEMU `virtio-blk` (12 checks, WHPX):
+  on a 2 MiB raw disk file attached as `virtio-blk-pci,disable-legacy=on`, the target finds the
+  device (4096 sectors, MSI-X vector), reads one sector and 300 sectors across 64 KiB request
+  boundaries, writes 200 sectors, flushes, reads them back, rejects a read past the end, and
+  its requests complete by interrupt; the host then finds the 200 sectors in the file and the
+  neighbouring sectors unchanged.
 - Interrupt-driven drivers, first part (2026-12-09, D47; M6). The kernel blocks a thread on a
   word in static or DMA memory until the word changes or a deadline in ticks passes
   (`GENERIC-WAIT-WORD`, state BLOCKED, wait fields at +#xC8-#xD8), and wakes it lazily when a
