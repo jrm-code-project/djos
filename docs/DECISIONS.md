@@ -84,6 +84,7 @@ subject, or in a new file listed here.
 | D52 | NVMe behind the block interface: one I/O queue pair by MSI-X, 512-byte namespaces as block devices | [storage-and-images.md](decisions/storage-and-images.md) |
 | D53 | StorVSC in the CLC runtime: Hyper-V SCSI LUNs behind the block interface, completions by the ring's write index | [storage-and-images.md](decisions/storage-and-images.md) |
 | D54 | The Hyper-V keyboard interrupts on the console's vector: SINT2 retargeted, its event flag cleared by the reader | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D55 | LFS: log-structured, copy-on-write, a two-slot superblock, CRC-checked extents, the free map rebuilt at mount | [storage-and-images.md](decisions/storage-and-images.md) |
 
 ## 3. Retained decisions
 
@@ -99,8 +100,8 @@ subject, or in a new file listed here.
 - Saved image < 4 GiB.
 - Images are interim (SAVE-RESTORE.md 8, D37): restore only under the kernel
   and cold set that saved them, into a running session; no PE core yet.
-- The LFS on-disk format is specified only at interface level (FAT32 is
-  specified in DATA-DISK.md 6). The network stack (D44) so far has virtio-net,
+- LFS (D55, LFS.md) reads and writes files whole and copies the directory
+  path on every change. The network stack (D44) so far has virtio-net,
   Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP (no renewal), a DNS resolver
   (A records) and client-side TCP (no window scaling, SACK or TIME-WAIT), all
   polled; no Hyper-V NIC.
@@ -149,8 +150,9 @@ subject, or in a new file listed here.
   vectors count interrupts that wake them. virtio-net receives by MSI-X, and
   COM1 input arrives through the I/O APIC, routed from the MADT (D51).
   `sleep` blocks. The PS/2 and Hyper-V keyboards interrupt too (D51, D54);
-  NVMe (D52) and StorVSC (D53) sit behind the block interface. Not yet done:
-  level-triggered lines and LFS. The old
+  NVMe (D52) and StorVSC (D53) sit behind the block interface, and LFS
+  volumes (D55) mount beside FAT32 ones. Not yet done: level-triggered
+  lines. The old
   compiler's storage drivers stay polled. The TLS area is 3808
   slots, not 4064, because CLC's values buffer takes its top 2 KiB.
 

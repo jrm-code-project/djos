@@ -5,6 +5,31 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- LFS (2026-12-09, D55; M6). The core, `clc-runtime/lfs.lisp`, is portable and
+  runs on the host too. CLC tests on the host:
+  - `lfs-round-trip`: directories, empty, small, multi-extent and non-ASCII
+    files, replace, rename, delete; the reopened volume has the same tree.
+  - `lfs-space-is-reused`: 100 replacing writes on a 64-block volume; a file
+    too large is refused and changes nothing.
+  - `lfs-detects-damage`: a bad file extent is an error on read, a bad
+    directory mounts read-only, no superblock does not open.
+  - `lfs-crash-consistency`: six kinds of change, every prefix of each
+    change's writes and the last write torn. Every crash point opens
+    writable, verifies, and holds the old tree or the new one.
+
+  CLC-QEMU `lfs-volume` (21 checks, WHPX): `mount-disks` mounts a host-made
+  LFS volume on a whole virtio-blk disk. Through CL's file functions the
+  target reads and `load`s files, makes directories, writes, replaces,
+  renames and deletes. `lfs-check` verifies the volume, and `format-lfs`
+  makes a second disk a volume, which the target mounts and writes. The host
+  reopens both images and finds the target's tree, every CRC holding.
+
+  The first QEMU run failed: `mount` found no volume on the freshly formatted
+  disk. Formatting writes commit 1 to slot 1 and leaves slot 0 zero, so
+  recognition now looks at both slots. The first host run caught a local
+  function named `directory`, which SBCL's package lock refuses and CLC had
+  allowed.
+
 - The Hyper-V keyboard by interrupt (2026-12-09, D54; M6). `test-hyperv-genesis.ps1` passes 18 of 18:
   - a line typed through Msvm_Keyboard raises the console vector's count, and
     `%*keyboard-routed*` is `:VMBUS`.

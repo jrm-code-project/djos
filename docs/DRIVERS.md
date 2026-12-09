@@ -440,7 +440,7 @@ All storage drivers implement `OS::BLOCK-DEVICE` (OS.md 11):
   variants park the thread (OS.md 6.5).
 - **Partitions:** GPT is parsed by the block layer; the EFI System Partition
   is exposed as read-only FAT32 for cold-load FASLs and saved cores
-  (OS.md 11, BOOT.md 8), the LFS partition by GUID, and the basic-data
+  (OS.md 11, BOOT.md 8), the LFS partition (LFS.md; recognised by its superblock), and the basic-data
   partition named `DJOS-DATA` as the read-write FAT32 data volume shared with
   Windows (DATA-DISK.md 2.3). DATA-DISK.md 4 specifies a first, polled
   version of this layer with its block cache.

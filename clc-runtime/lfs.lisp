@@ -1,0 +1,530 @@
+;;; -*- mode: lisp; -*-
+;;; LFS (docs/LFS.md; DECISIONS.md D55): DJOS's log-structured, copy-on-write file system.  This file
+;;; is the core, in portable Common Lisp: a volume reaches its device only through three functions,
+;;; (READ block count) -> octets, (WRITE block octets) and (FLUSH), so the host loads these forms too
+;;; (into a package of its own) to format images, to check what the target wrote and to simulate
+;;; crashes.  lfs-mount.lisp mounts volumes on block devices into CL's file functions.
+;;;
+;;; Objects (files and directories) are byte strings in checksummed extents; a reference is
+;;; (bytes . extents), an extent (first-block block-count crc).  A change loads the directories on
+;;; its paths as nodes, edits them, then %LFS-COMMIT writes the dirty nodes deepest first, flushes,
+;;; writes the next superblock to the other slot, flushes, and only then frees what was replaced.
+
+(in-package "DJOS-SYSTEM")
+
+(defconstant %+lfs-block+ 4096)
+(defparameter %+lfs-root-extents+ 248 "The most extents the superblock's root reference may have.")
+
+(define-condition lfs-error (simple-error) ()
+  (:documentation "An LFS volume refused an operation, or found itself damaged."))
+
+(defun %lfs-error (format &rest arguments)
+  (error 'lfs-error :format-control format :format-arguments arguments))
+
+;;; ---- octets, little-endian fields, CRC-32, UTF-8
+
+(defun %lfs-octets (n) (make-array n :element-type '(unsigned-byte 8) :initial-element 0))
+
+(defun %lfs-u16 (v i) (+ (aref v i) (ash (aref v (+ i 1)) 8)))
+(defun %lfs-u32 (v i) (+ (%lfs-u16 v i) (ash (%lfs-u16 v (+ i 2)) 16)))
+(defun %lfs-u64 (v i) (+ (%lfs-u32 v i) (ash (%lfs-u32 v (+ i 4)) 32)))
+(defun %lfs-set-u16 (v i n) (setf (aref v i) (logand n 255) (aref v (+ i 1)) (logand (ash n -8) 255)))
+(defun %lfs-set-u32 (v i n) (%lfs-set-u16 v i (logand n #xFFFF)) (%lfs-set-u16 v (+ i 2) (logand (ash n -16) #xFFFF)))
+(defun %lfs-set-u64 (v i n) (%lfs-set-u32 v i (logand n #xFFFFFFFF)) (%lfs-set-u32 v (+ i 4) (logand (ash n -32) #xFFFFFFFF)))
+
+(defvar %*lfs-crc-table*
+  (let ((table (make-array 256)))
+    (dotimes (n 256 table)
+      (let ((c n))
+        (dotimes (k 8) (setq c (if (logbitp 0 c) (logxor #xEDB88320 (ash c -1)) (ash c -1))))
+        (setf (aref table n) c)))))
+
+(defun %lfs-crc32 (v &optional (start 0) (end (length v)))
+  "The CRC-32 (ISO-HDLC) of the octets of V from START below END."
+  (let ((c #xFFFFFFFF) (table %*lfs-crc-table*))
+    (loop for i from start below end
+          do (setq c (logxor (aref table (logand (logxor c (aref v i)) 255)) (ash c -8))))
+    (logxor c #xFFFFFFFF)))
+
+(defun %lfs-utf8 (string)
+  "STRING as UTF-8 octets."
+  (let ((bytes '()))
+    (loop for ch across string
+          for c = (char-code ch)
+          do (cond ((< c #x80) (push c bytes))
+                   ((< c #x800) (push (logior #xC0 (ash c -6)) bytes)
+                    (push (logior #x80 (logand c 63)) bytes))
+                   ((< c #x10000) (push (logior #xE0 (ash c -12)) bytes)
+                    (push (logior #x80 (logand (ash c -6) 63)) bytes)
+                    (push (logior #x80 (logand c 63)) bytes))
+                   (t (push (logior #xF0 (ash c -18)) bytes)
+                      (push (logior #x80 (logand (ash c -12) 63)) bytes)
+                      (push (logior #x80 (logand (ash c -6) 63)) bytes)
+                      (push (logior #x80 (logand c 63)) bytes))))
+    (let ((v (%lfs-octets (length bytes))))
+      (loop for i downfrom (- (length bytes) 1)
+            for b in bytes
+            do (setf (aref v i) b))
+      v)))
+
+(defun %lfs-string (v start end)
+  "The UTF-8 octets of V from START below END as a string."
+  (let ((chars '()) (i start))
+    (loop while (< i end)
+          do (let* ((b (aref v i))
+                    (n (cond ((< b #x80) 1) ((< b #xE0) 2) ((< b #xF0) 3) (t 4)))
+                    (c (case n (1 b) (2 (logand b #x1F)) (3 (logand b #x0F)) (t (logand b #x07)))))
+               (loop for j from 1 below n
+                     do (setq c (logior (ash c 6) (logand (aref v (+ i j)) 63))))
+               (push (code-char c) chars)
+               (setq i (+ i n))))
+    (coerce (nreverse chars) 'string)))
+
+(defun %lfs-magic-p (octets)
+  "True if OCTETS (the first bytes of a volume) begin with an LFS superblock's magic."
+  (and (>= (length octets) 8)
+       (loop for c across "DJOSLFS1" for i from 0 always (= (aref octets i) (char-code c)))))
+
+;;; ---- the volume
+
+(defstruct (lfs-volume (:conc-name %lv-) (:constructor %make-lfs-volume) (:copier nil))
+  read-fn write-fn flush-fn
+  blocks                                ; in the volume
+  (sequence 0)                          ; of the last commit
+  (head 2)                              ; next-fit allocation head
+  (label "")
+  id                                    ; 16 octets
+  (live 2)                              ; blocks in use: the superblocks and the tree
+  bitmap                                ; octets, one bit per block, set when in use
+  root                                  ; the root directory's reference
+  read-only)                            ; NIL, or why
+
+(defun %lfs-read-blocks (fs start count) (funcall (%lv-read-fn fs) start count))
+(defun %lfs-write-blocks (fs start octets) (funcall (%lv-write-fn fs) start octets))
+(defun %lfs-flush (fs) (funcall (%lv-flush-fn fs)))
+
+(defun %lfs-used-p (fs b)
+  (logbitp (logand b 7) (aref (%lv-bitmap fs) (ash b -3))))
+
+(defun %lfs-mark (fs b used)
+  (let* ((map (%lv-bitmap fs)) (i (ash b -3)) (bit (ash 1 (logand b 7))))
+    (setf (aref map i) (if used (logior (aref map i) bit) (logand (aref map i) (logxor 255 bit))))))
+
+(defvar %*lfs-allocated* nil "The runs allocated by the change in progress, (start count) each.")
+
+(defun %lfs-allocate (fs count)
+  "COUNT free blocks, next-fit from the head: a list of (start count) runs, now marked in use."
+  (let ((n (%lv-blocks fs)) (runs '()) (need count) (b (%lv-head fs)) (seen 0))
+    (when (or (< b 2) (>= b n)) (setq b 2))
+    (loop while (and (plusp need) (< seen n))
+          do (cond ((>= b n) (setq b 2))
+                   ((and (zerop (logand b 7)) (<= (+ b 8) n) (= (aref (%lv-bitmap fs) (ash b -3)) 255))
+                    (setq b (+ b 8) seen (+ seen 8)))
+                   ((%lfs-used-p fs b) (setq b (+ b 1) seen (+ seen 1)))
+                   (t (let ((start b))
+                        (loop while (and (< b n) (plusp need) (not (%lfs-used-p fs b)))
+                              do (%lfs-mark fs b t)
+                                 (setq b (+ b 1) seen (+ seen 1) need (- need 1)))
+                        (push (list start (- b start)) runs)))))
+    (when (plusp need)
+      (dolist (r runs) (loop for x from (first r) repeat (second r) do (%lfs-mark fs x nil)))
+      (%lfs-error "the volume is full: ~D blocks wanted" count))
+    (setf (%lv-head fs) (if (>= b n) 2 b))
+    (setf (%lv-live fs) (+ (%lv-live fs) count))
+    (setq runs (nreverse runs))
+    (setq %*lfs-allocated* (append runs %*lfs-allocated*))
+    runs))
+
+(defun %lfs-free-runs (fs runs)
+  (dolist (r runs)
+    (loop for x from (first r) repeat (second r) do (%lfs-mark fs x nil))
+    (setf (%lv-live fs) (- (%lv-live fs) (second r)))))
+
+;;; ---- objects
+
+(defun %lfs-ref-blocks (ref) (loop for e in (cdr ref) sum (second e)))
+
+(defun %lfs-read-object (fs ref)
+  "The octets of the object REF, every extent's CRC checked."
+  (let* ((bytes (car ref)) (out (%lfs-octets bytes)) (pos 0))
+    (dolist (e (cdr ref) out)
+      (let ((data (%lfs-read-blocks fs (first e) (second e))))
+        (unless (= (%lfs-crc32 data) (third e))
+          (%lfs-error "the extent of ~D blocks at block ~D fails its CRC" (second e) (first e)))
+        (let ((n (min (length data) (- bytes pos))))
+          (when (plusp n) (replace out data :start1 pos :end2 n))
+          (setq pos (+ pos n)))))
+    (when (< pos bytes) (%lfs-error "an object of ~D bytes has extents for ~D" bytes pos))
+    out))
+
+(defun %lfs-write-object (fs octets)
+  "Writes OCTETS to newly allocated blocks: their reference."
+  (let* ((bytes (length octets)) (pos 0))
+    (cons bytes
+          (loop for (start count) in (%lfs-allocate fs (ceiling bytes %+lfs-block+))
+                collect (let ((data (%lfs-octets (* count %+lfs-block+))))
+                          (replace data octets :start2 pos :end2 (min bytes (+ pos (length data))))
+                          (setq pos (+ pos (length data)))
+                          (%lfs-write-blocks fs start data)
+                          (list start count (%lfs-crc32 data)))))))
+
+(defun %lfs-ref-size (ref) (+ 12 (* 16 (length (cdr ref)))))
+
+(defun %lfs-put-ref (v i ref)
+  (%lfs-set-u64 v i (car ref))
+  (%lfs-set-u32 v (+ i 8) (length (cdr ref)))
+  (loop for e in (cdr ref)
+        for o from (+ i 12) by 16
+        do (%lfs-set-u64 v o (first e)) (%lfs-set-u32 v (+ o 8) (second e)) (%lfs-set-u32 v (+ o 12) (third e)))
+  (+ i (%lfs-ref-size ref)))
+
+(defun %lfs-get-ref (v i)
+  "The reference at I of V, and the index after it."
+  (let ((k (%lfs-u32 v (+ i 8))))
+    (when (> (+ i 12 (* 16 k)) (length v)) (%lfs-error "an object reference runs past its directory"))
+    (values (cons (%lfs-u64 v i)
+                  (loop for j below k
+                        for o = (+ i 12 (* 16 j))
+                        collect (list (%lfs-u64 v o) (%lfs-u32 v (+ o 8)) (%lfs-u32 v (+ o 12)))))
+            (+ i 12 (* 16 k)))))
+
+;;; ---- directories
+
+(defstruct (%lfs-entry (:constructor %make-lfs-entry (name kind mtime ref)) (:copier nil))
+  name
+  kind                                  ; 1 file, 2 directory
+  mtime                                 ; universal time
+  ref                                   ; the object, or NIL for a directory made by this change
+  (node nil))                           ; a directory's node, once loaded
+
+(defstruct (%lfs-node (:constructor %make-lfs-node (ref entries)) (:copier nil))
+  ref                                   ; the directory object this node was read from, or NIL
+  entries                               ; sorted by name
+  (dirty nil))
+
+(defun %lfs-parse-directory (v)
+  (unless (and (>= (length v) 8) (= (aref v 0) 76) (= (aref v 1) 70) (= (aref v 2) 83) (= (aref v 3) 68))
+    (%lfs-error "a directory lacks its magic"))
+  (let ((i 8))
+    (loop repeat (%lfs-u32 v 4)
+          collect (let* ((kind (aref v i))
+                         (length (%lfs-u16 v (+ i 1)))
+                         (name (%lfs-string v (+ i 3) (+ i 3 length)))
+                         (mtime (%lfs-u64 v (+ i 3 length))))
+                    (unless (member kind '(1 2)) (%lfs-error "a directory entry of kind ~D" kind))
+                    (multiple-value-bind (ref next) (%lfs-get-ref v (+ i 11 length))
+                      (setq i next)
+                      (%make-lfs-entry name kind mtime ref))))))
+
+(defun %lfs-directory-octets (entries)
+  (let* ((names (mapcar (lambda (e) (%lfs-utf8 (%lfs-entry-name e))) entries))
+         (v (%lfs-octets (+ 8 (loop for e in entries
+                                    for name in names
+                                    sum (+ 11 (length name) (%lfs-ref-size (%lfs-entry-ref e)))))))
+         (i 8))
+    (replace v (%lfs-utf8 "LFSD"))
+    (%lfs-set-u32 v 4 (length entries))
+    (loop for e in entries
+          for name in names
+          do (setf (aref v i) (%lfs-entry-kind e))
+             (%lfs-set-u16 v (+ i 1) (length name))
+             (replace v name :start1 (+ i 3))
+             (%lfs-set-u64 v (+ i 3 (length name)) (%lfs-entry-mtime e))
+             (setq i (%lfs-put-ref v (+ i 11 (length name)) (%lfs-entry-ref e))))
+    v))
+
+(defun %lfs-load-node (fs ref)
+  (%make-lfs-node ref (%lfs-parse-directory (%lfs-read-object fs ref))))
+
+(defun %lfs-child (fs entry)
+  (or (%lfs-entry-node entry)
+      (setf (%lfs-entry-node entry) (%lfs-load-node fs (%lfs-entry-ref entry)))))
+
+(defun %lfs-find (node name)
+  (find name (%lfs-node-entries node) :key #'%lfs-entry-name :test #'string=))
+
+(defun %lfs-insert (node entry)
+  (setf (%lfs-node-entries node)
+        (merge 'list (list entry) (remove (%lfs-entry-name entry) (%lfs-node-entries node)
+                                          :key #'%lfs-entry-name :test #'string=)
+               #'string< :key #'%lfs-entry-name)))
+
+(defun %lfs-remove (node name)
+  (setf (%lfs-node-entries node) (remove name (%lfs-node-entries node) :key #'%lfs-entry-name :test #'string=)))
+
+;;; ---- paths ("a/b/c", directories "a/b/"; relative to the volume's root)
+
+(defun %lfs-split (rest)
+  (let ((parts '()) (start 0))
+    (loop for i from 0 to (length rest)
+          do (when (or (= i (length rest)) (char= (char rest i) #\/))
+               (when (> i start) (push (subseq rest start i) parts))
+               (setq start (+ i 1))))
+    (setq parts (nreverse parts))
+    (dolist (p parts parts)
+      (when (or (string= p ".") (string= p "..") (> (length (%lfs-utf8 p)) 65535))
+        (%lfs-error "~S is not a name LFS takes" p)))))
+
+(defun %lfs-walk (fs root parts)
+  "The nodes from ROOT down the directories PARTS, root first, or NIL if one is missing."
+  (let ((nodes (list root)))
+    (dolist (p parts (nreverse nodes))
+      (let ((e (%lfs-find (first nodes) p)))
+        (unless (and e (= (%lfs-entry-kind e) 2)) (return nil))
+        (push (%lfs-child fs e) nodes)))))
+
+(defun %lfs-touch (nodes)
+  (dolist (n nodes) (setf (%lfs-node-dirty n) t)))
+
+;;; ---- commits
+
+(defun %lfs-check-writable (fs)
+  (when (%lv-read-only fs) (%lfs-error "the volume is read-only: ~A" (%lv-read-only fs))))
+
+(defun %lfs-superblock-octets (fs sequence root live)
+  (let ((v (%lfs-octets %+lfs-block+)) (label (%lfs-utf8 (%lv-label fs))))
+    (when (> (length (cdr root)) %+lfs-root-extents+)
+      (%lfs-error "the root directory has ~D extents" (length (cdr root))))
+    (replace v (%lfs-utf8 "DJOSLFS1"))
+    (%lfs-set-u32 v 8 1)
+    (%lfs-set-u32 v 12 %+lfs-block+)
+    (%lfs-set-u64 v 16 (%lv-blocks fs))
+    (%lfs-set-u64 v 24 sequence)
+    (%lfs-set-u64 v 32 (%lv-head fs))
+    (%lfs-set-u64 v 40 (get-universal-time))
+    (replace v label :start1 48 :end2 (min 32 (length label)))
+    (replace v (%lv-id fs) :start1 80)
+    (%lfs-set-u64 v 96 live)
+    (%lfs-put-ref v 104 root)
+    (%lfs-set-u32 v 4092 (%lfs-crc32 v 0 4092))
+    v))
+
+(defun %lfs-commit (fs root freed)
+  "Writes the dirty nodes under ROOT, flushes, writes the next superblock, flushes, then frees the
+objects FREED (references) and the directory copies the commit replaced."
+  (let ((replaced freed) (now (get-universal-time)))
+    (labels ((write-node (node)
+               (dolist (e (%lfs-node-entries node))
+                 (let ((child (%lfs-entry-node e)))
+                   (when (and child (%lfs-node-dirty child))
+                     (setf (%lfs-entry-ref e) (write-node child)
+                           (%lfs-entry-mtime e) now))))
+               (when (%lfs-node-ref node) (push (%lfs-node-ref node) replaced))
+               (let ((ref (%lfs-write-object fs (%lfs-directory-octets (%lfs-node-entries node)))))
+                 (setf (%lfs-node-ref node) ref (%lfs-node-dirty node) nil)
+                 ref)))
+      (let* ((new-root (write-node root))
+             (sequence (+ (%lv-sequence fs) 1))
+             (live (- (%lv-live fs) (loop for r in replaced sum (%lfs-ref-blocks r))))
+             (superblock (%lfs-superblock-octets fs sequence new-root live)))
+        (%lfs-flush fs)
+        ;; from here a failure leaves the volume's state unknown until it is mounted again
+        (setf (%lv-read-only fs) "a commit failed")
+        (%lfs-write-blocks fs (mod sequence 2) superblock)
+        (%lfs-flush fs)
+        (setf (%lv-read-only fs) nil (%lv-sequence fs) sequence (%lv-root fs) new-root)
+        (dolist (r replaced) (%lfs-free-runs fs (mapcar (lambda (e) (list (first e) (second e))) (cdr r))))
+        sequence))))
+
+(defun %lfs-change (fs function)
+  "Calls FUNCTION with the root node; it edits nodes (marking them dirty), may write file objects,
+and returns the references it replaced.  Then commits.  If anything fails before the superblock is
+written, the blocks this change allocated are free again and the volume is as it was."
+  (%lfs-check-writable fs)
+  (let ((%*lfs-allocated* '()) (done nil))
+    (unwind-protect
+         (let* ((root (%lfs-load-node fs (%lv-root fs)))
+                (freed (funcall function root)))
+           (setf (%lfs-node-dirty root) t)
+           (prog1 (%lfs-commit fs root freed) (setq done t)))
+      (unless (or done (%lv-read-only fs))
+        (%lfs-free-runs fs %*lfs-allocated*)))))
+
+;;; ---- format and open
+
+(defun %lfs-volume-id ()
+  (let ((v (%lfs-octets 16)) (n (+ (* (get-universal-time) 1000003) (get-internal-real-time))))
+    (dotimes (i 16 v) (setf (aref v i) (logand (ash n (* -5 i)) 255)))))
+
+(defun lfs-format (read write flush blocks &key (label "lfs"))
+  "Writes an empty LFS volume of BLOCKS blocks through the functions READ, WRITE and FLUSH: commit
+1, an empty root directory.  Returns the volume, open."
+  (when (< blocks 16) (%lfs-error "~D blocks are too few for an LFS volume" blocks))
+  (let ((fs (%make-lfs-volume :read-fn read :write-fn write :flush-fn flush :blocks blocks
+                              :label label :id (%lfs-volume-id)
+                              :bitmap (%lfs-octets (ceiling blocks 8)))))
+    (%lfs-mark fs 0 t) (%lfs-mark fs 1 t)
+    (%lfs-write-blocks fs 0 (%lfs-octets (* 2 %+lfs-block+)))
+    (%lfs-flush fs)
+    (let ((root (%make-lfs-node nil '())))
+      (setf (%lfs-node-dirty root) t)
+      (%lfs-commit fs root '()))
+    fs))
+
+(defun %lfs-parse-superblock (v blocks)
+  "The fields of a valid superblock in V for a volume of BLOCKS blocks, as a plist, or NIL."
+  (and (%lfs-magic-p v)
+       (= (%lfs-u32 v 8) 1) (= (%lfs-u32 v 12) %+lfs-block+) (= (%lfs-u64 v 16) blocks)
+       (= (%lfs-u32 v 4092) (%lfs-crc32 v 0 4092))
+       (list :sequence (%lfs-u64 v 24) :head (%lfs-u64 v 32) :time (%lfs-u64 v 40)
+             :label (%lfs-string v 48 (or (position 0 v :start 48 :end 80) 80))
+             :id (subseq v 80 96) :live (%lfs-u64 v 96)
+             :root (values (%lfs-get-ref v 104)))))
+
+(defun %lfs-mark-tree (fs ref read-files)
+  "Marks the blocks of the directory REF and everything under it; returns the files and the
+directories counted.  With READ-FILES every file is read too, so its CRCs are checked."
+  (let ((files 0) (directories 0))
+    (labels ((mark (r)
+               (dolist (e (cdr r))
+                 (destructuring-bind (start count crc) e
+                   (declare (ignore crc))
+                   (when (or (< start 2) (> (+ start count) (%lv-blocks fs)) (zerop count))
+                     (%lfs-error "an extent at block ~D of ~D blocks lies outside the volume" start count))
+                   (loop for b from start repeat count
+                         do (when (%lfs-used-p fs b) (%lfs-error "block ~D is used twice" b))
+                            (%lfs-mark fs b t))
+                   (setf (%lv-live fs) (+ (%lv-live fs) count)))))
+             (walk-directory (r)
+               (mark r)
+               (setq directories (+ directories 1))
+               (dolist (e (%lfs-parse-directory (%lfs-read-object fs r)))
+                 (if (= (%lfs-entry-kind e) 2)
+                     (walk-directory (%lfs-entry-ref e))
+                     (progn (mark (%lfs-entry-ref e))
+                            (setq files (+ files 1))
+                            (when read-files (%lfs-read-object fs (%lfs-entry-ref e))))))))
+      (walk-directory ref)
+      (values files directories))))
+
+(defun lfs-open (read write flush blocks &key read-only)
+  "Opens the LFS volume of BLOCKS blocks reached through READ, WRITE and FLUSH: the newer valid
+superblock, then the tree walked into the free map.  A damaged tree opens read-only.  Signals
+LFS-ERROR when neither superblock is valid."
+  (let* ((slots (remove nil (list (%lfs-parse-superblock (funcall read 0 1) blocks)
+                                  (%lfs-parse-superblock (funcall read 1 1) blocks))))
+         (super (first (sort slots #'> :key (lambda (s) (getf s :sequence))))))
+    (unless super (%lfs-error "no valid LFS superblock"))
+    (let ((fs (%make-lfs-volume :read-fn read :write-fn write :flush-fn flush :blocks blocks
+                                :sequence (getf super :sequence) :head (getf super :head)
+                                :label (getf super :label) :id (getf super :id)
+                                :root (getf super :root) :bitmap (%lfs-octets (ceiling blocks 8)))))
+      (%lfs-mark fs 0 t) (%lfs-mark fs 1 t)
+      (handler-case
+          (progn (%lfs-mark-tree fs (%lv-root fs) nil)
+                 (unless (= (%lv-live fs) (getf super :live))
+                   (%lfs-error "the tree has ~D live blocks, the superblock says ~D" (%lv-live fs) (getf super :live))))
+        (lfs-error (e) (setf (%lv-read-only fs) (format nil "damaged: ~A" e))))
+      (when (and read-only (not (%lv-read-only fs)))
+        (setf (%lv-read-only fs) (if (stringp read-only) read-only "asked")))
+      fs)))
+
+(defun lfs-verify (fs)
+  "Reads every object of FS and checks every CRC and the free map: the files, the directories and the
+live blocks; signals LFS-ERROR on damage."
+  (let ((copy (%make-lfs-volume :read-fn (%lv-read-fn fs) :write-fn (%lv-write-fn fs) :flush-fn (%lv-flush-fn fs)
+                                :blocks (%lv-blocks fs) :bitmap (%lfs-octets (ceiling (%lv-blocks fs) 8)))))
+    (%lfs-mark copy 0 t) (%lfs-mark copy 1 t)
+    (multiple-value-bind (files directories) (%lfs-mark-tree copy (%lv-root fs) t)
+      (unless (= (%lv-live copy) (%lv-live fs))
+        (%lfs-error "the tree has ~D live blocks, the free map ~D" (%lv-live copy) (%lv-live fs)))
+      (values files directories (%lv-live copy)))))
+
+;;; ---- operations (REST is a path relative to the volume's root)
+
+(defun lfs-file (fs rest)
+  "The file REST: (octets . write-date), or NIL if there is no such file."
+  (let* ((parts (%lfs-split rest))
+         (nodes (and parts (%lfs-walk fs (%lfs-load-node fs (%lv-root fs)) (butlast parts))))
+         (e (and nodes (%lfs-find (car (last nodes)) (car (last parts))))))
+    (and e (= (%lfs-entry-kind e) 1)
+         (cons (%lfs-read-object fs (%lfs-entry-ref e)) (%lfs-entry-mtime e)))))
+
+(defun lfs-directory-p (fs rest)
+  (and (%lfs-walk fs (%lfs-load-node fs (%lv-root fs)) (%lfs-split rest)) t))
+
+(defun lfs-files (fs rest &optional recursive)
+  "The paths of the files in the directory REST, and in its subdirectories when RECURSIVE."
+  (let ((nodes (%lfs-walk fs (%lfs-load-node fs (%lv-root fs)) (%lfs-split rest)))
+        (prefix (if (or (string= rest "") (char= (char rest (- (length rest) 1)) #\/)) rest (concatenate 'string rest "/"))))
+    (when nodes
+      (labels ((walk (node prefix)
+                 (loop for e in (%lfs-node-entries node)
+                       if (= (%lfs-entry-kind e) 2)
+                         when recursive append (walk (%lfs-child fs e) (concatenate 'string prefix (%lfs-entry-name e) "/")) end
+                       else collect (concatenate 'string prefix (%lfs-entry-name e)))))
+        (walk (car (last nodes)) prefix)))))
+
+(defun %lfs-parent (fs root rest)
+  "The nodes down to REST's directory and REST's name; an error if the directory is missing."
+  (let* ((parts (%lfs-split rest))
+         (nodes (and parts (%lfs-walk fs root (butlast parts)))))
+    (unless nodes (%lfs-error "no directory for ~A" rest))
+    (values nodes (car (last parts)))))
+
+(defun lfs-store (fs rest octets)
+  "Creates or replaces the file REST with OCTETS; the commit's sequence."
+  (%lfs-change fs
+    (lambda (root)
+      (multiple-value-bind (nodes name) (%lfs-parent fs root rest)
+        (let ((old (%lfs-find (car (last nodes)) name)))
+          (when (and old (= (%lfs-entry-kind old) 2)) (%lfs-error "~A is a directory" rest))
+          (let ((ref (%lfs-write-object fs octets)))
+            (%lfs-touch nodes)
+            (%lfs-insert (car (last nodes)) (%make-lfs-entry name 1 (get-universal-time) ref))
+            (and old (list (%lfs-entry-ref old)))))))))
+
+(defun lfs-make-directory (fs rest)
+  "Makes the directory REST in its existing parent; NIL if it exists already."
+  (let ((parts (%lfs-split rest)))
+    (unless (lfs-directory-p fs rest)
+      (%lfs-change fs
+        (lambda (root)
+          (multiple-value-bind (nodes name) (%lfs-parent fs root rest)
+            (when (%lfs-find (car (last nodes)) name) (%lfs-error "~A is a file" rest))
+            (let ((e (%make-lfs-entry name 2 (get-universal-time) nil))
+                  (node (%make-lfs-node nil '())))
+              (setf (%lfs-node-dirty node) t (%lfs-entry-node e) node)
+              (%lfs-touch nodes)
+              (%lfs-insert (car (last nodes)) e)
+              '()))))
+      parts)))
+
+(defun lfs-delete (fs rest &optional directory)
+  "Deletes the file REST, or with DIRECTORY the empty directory REST."
+  (%lfs-change fs
+    (lambda (root)
+      (multiple-value-bind (nodes name) (%lfs-parent fs root rest)
+        (let ((e (%lfs-find (car (last nodes)) name)))
+          (cond ((null e) (%lfs-error "no ~:[file~;directory~] ~A" directory rest))
+                ((and directory (/= (%lfs-entry-kind e) 2)) (%lfs-error "~A is not a directory" rest))
+                ((and (not directory) (/= (%lfs-entry-kind e) 1)) (%lfs-error "~A is a directory" rest))
+                ((and directory (%lfs-node-entries (%lfs-child fs e))) (%lfs-error "~A is not empty" rest)))
+          (%lfs-touch nodes)
+          (%lfs-remove (car (last nodes)) name)
+          (list (%lfs-entry-ref e)))))))
+
+(defun lfs-rename (fs rest new-rest)
+  "Moves the file or directory REST to NEW-REST, replacing a file there."
+  (let ((from (%lfs-split rest)) (to (%lfs-split new-rest)))
+    (when (and (<= (length from) (length to)) (equal from (subseq to 0 (length from))) (not (equal from to)))
+      (%lfs-error "~A cannot move into itself" rest))
+    (%lfs-change fs
+      (lambda (root)
+        (multiple-value-bind (source name) (%lfs-parent fs root rest)
+          (multiple-value-bind (target new-name) (%lfs-parent fs root new-rest)
+            (let ((e (%lfs-find (car (last source)) name))
+                  (old (%lfs-find (car (last target)) new-name)))
+              (unless e (%lfs-error "no file ~A" rest))
+              (when (eq e old) (return-from lfs-rename nil))
+              (when (and old (= (%lfs-entry-kind old) 2)) (%lfs-error "~A is a directory" new-rest))
+              (%lfs-touch source) (%lfs-touch target)
+              (%lfs-remove (car (last source)) name)
+              (setf (%lfs-entry-name e) new-name (%lfs-entry-mtime e) (get-universal-time))
+              (%lfs-insert (car (last target)) e)
+              (and old (list (%lfs-entry-ref old))))))))))
+
+(defun lfs-statistics (fs)
+  "A plist: the volume's blocks, live blocks, commit sequence, label and read-only reason."
+  (list :blocks (%lv-blocks fs) :live (%lv-live fs) :sequence (%lv-sequence fs)
+        :label (%lv-label fs) :read-only (%lv-read-only fs)))

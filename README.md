@@ -99,6 +99,7 @@ named `KERNEL` and `OS-QEMU` boot QEMU; `--no-qemu` skips them.
 | 13 | [HAL.md](docs/HAL.md) | Hardware abstraction layer: CPU, interrupt controllers, timers, MMIO/DMA/PCI, console, power | OS, SYS-RAW, BOOT |
 | 14 | [DRIVERS.md](docs/DRIVERS.md) | Initial device drivers and the driver framework | OS, HAL |
 | 14a | [DATA-DISK.md](docs/DATA-DISK.md) | A FAT32 data disk shared with Windows: first block layer, virtio-blk, read-write FAT32, VMBus, Hyper-V storage (StorVSC) | DRIVERS, OS, HAL |
+| 14b | [LFS.md](docs/LFS.md) | LFS, DJOS's log-structured copy-on-write file system: on-disk format, commits, mounting | OS, DRIVERS, DATA-DISK |
 | 15 | [WINDRV.md](docs/WINDRV.md) | Loading Microsoft Windows kernel drivers: PE loader, ABI bridge, NT personality, adapters | DRIVERS, OS, GC |
 | 16 | [RUNTIME.md](docs/RUNTIME.md) | CL library scope, CLOS/condition bootstrap, traps/OOM/FP, debug info, versioning, testing, security | OBJECT-LAYOUT, OS, COMPILER |
 | 17 | [STRATEGY.md](docs/STRATEGY.md) | Implementation strategy: milestones, build order, verification, risks | all |

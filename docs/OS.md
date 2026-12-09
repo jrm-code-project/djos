@@ -544,7 +544,7 @@ framebuffer without allocating.
 - **Block layer:** `OS::BLOCK-DEVICE` with `READ-BLOCKS`, `WRITE-BLOCKS`,
   `FLUSH`; 4 KiB logical blocks; asynchronous completions wake waiting threads.
 - **Filesystem:** a simple log-structured, copy-on-write filesystem
-  (`LFS`), with a single-writer superblock and checksummed extents; plus
+  (`LFS`, specified in LFS.md), with a single-writer superblock and checksummed extents; plus
   read-only FAT32 for the boot volume (UEFI System Partition) so the
   cold-load FASLs (BOOT.md 8) and saved cores (SAVE-RESTORE.md) can be read
   without LFS; plus read-write FAT32 for a data volume on a second disk that

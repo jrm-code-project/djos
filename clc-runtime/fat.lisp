@@ -105,16 +105,31 @@
   (and (= (aref sector 510) #x55) (= (aref sector 511) #xAA)
        (equal (map 'string #'code-char (subseq sector 82 90)) "FAT32   ")))
 
+(defun %lfs-at-p (d first)
+  "True if an LFS superblock's magic is in either slot (blocks 0 and 1, sectors FIRST and FIRST + 8)
+of device D: a commit may have left the other slot empty or torn (docs/LFS.md 2).  lfs.lisp, a
+later module, knows the magic."
+  (and (fboundp '%lfs-magic-p)
+       (<= (+ first 16) (block-device-sectors d))
+       (or (funcall '%lfs-magic-p (block-read d first 1))
+           (funcall '%lfs-magic-p (block-read d (+ first 8) 1)))))
+
+(defun %volume-kind (p)
+  "What the partition P holds: :FAT32, :LFS or NIL."
+  (let ((d (partition-device p)) (first (partition-first p)))
+    (cond ((%fat32-boot-sector-p (block-read d first 1)) :fat32)
+          ((%lfs-at-p d first) :lfs))))
+
 (defun disk-partitions (device)
   "The partitions of DEVICE (a block device or its index): the GPT's, else the MBR's FAT32 ones, else
-the whole disk when it holds a FAT32 volume."
+the whole disk when it holds a FAT32 or an LFS volume."
   (let* ((d (%block-device device))
          (primary (%gpt-header d 1))
          (backup (and (not primary) (%gpt-header d (- (block-device-sectors d) 1)))))
     (or (and primary (%gpt-partitions d primary nil))
         (and backup (%gpt-partitions d backup t))
         (let ((mbr (block-read d 0 1)))
-          (cond ((%fat32-boot-sector-p mbr)
+          (cond ((or (%fat32-boot-sector-p mbr) (%lfs-at-p d 0))
                  (list (%make-partition d 0 0 (block-device-sectors d) nil :whole-disk nil)))
                 ((and (= (aref mbr 510) #x55) (= (aref mbr 511) #xAA))
                  (loop for k below 4
@@ -636,7 +651,7 @@ old one deleted, flush."
          (base (if (or (string= base "") (string= base "no name")) "volume" base)))
     (loop for n from 1
           for point = (if (= n 1) (format nil "/~A/" base) (format nil "/~A-~D/" base n))
-          unless (find point %*volumes* :key #'%volume-mount-point :test #'string-equal)
+          unless (find point %*mounts* :key #'car :test #'string-equal)
             return point)))
 
 (defun %set-dirty (v dirty)
@@ -656,18 +671,20 @@ old one deleted, flush."
   (%vflush v))
 
 (defun mount (device &key partition at read-only)
-  "Mounts the FAT32 volume of PARTITION (an index into DISK-PARTITIONS; by default the first that
-holds FAT32) of DEVICE (a block device or its index) at the directory AT (by default /LABEL/, the
-volume label in lower case); returns the mount point."
+  "Mounts the FAT32 or LFS volume of PARTITION (an index into DISK-PARTITIONS; by default the first
+that holds one) of DEVICE (a block device or its index) at the directory AT (by default /LABEL/,
+the volume label in lower case); returns the mount point.  LFS volumes go to lfs-mount.lisp."
   (let* ((d (%block-device device))
          (partitions (disk-partitions d))
          (p (cond ((integerp partition)
                    (or (find partition partitions :key #'partition-index)
                        (error "~A has no partition ~D" (block-device-name d) partition)))
                   (partition partition)
-                  (t (or (find-if (lambda (p) (%fat32-boot-sector-p (block-read d (partition-first p) 1))) partitions)
-                         (error "~A holds no FAT32 volume" (block-device-name d))))))
+                  (t (or (find-if #'%volume-kind partitions)
+                         (error "~A holds no FAT32 or LFS volume" (block-device-name d))))))
          (boot (block-read d (partition-first p) 1)))
+    (when (eq (%volume-kind p) :lfs)
+      (return-from mount (funcall '%lfs-mount d p at read-only)))
     (when (find-if (lambda (v) (and (eq (%volume-device v) d) (= (%volume-first v) (partition-first p)))) %*volumes*)
       (error "~A is mounted already" p))
     (unless (and (%fat32-boot-sector-p boot) (= (%le16 boot 11) 512) (= (%le16 boot 22) 0) (= (%le16 boot 17) 0)
@@ -706,7 +723,10 @@ volume label in lower case); returns the mount point."
         (%volume-mount-point v)))))
 
 (defun unmount (&optional mount-point)
-  "Unmounts the volume at MOUNT-POINT (by default every volume), marking it clean; T."
+  "Unmounts the volume at MOUNT-POINT (by default every volume), marking a FAT32 volume clean; T."
+  (let ((lfs (and (fboundp '%lfs-unmount)
+                  (funcall '%lfs-unmount (and mount-point (namestring (pathname mount-point)))))))
+    (when (and lfs mount-point) (return-from unmount t)))
   (dolist (v (if mount-point
                  (list (or (find (namestring (pathname mount-point)) %*volumes* :key #'%volume-mount-point :test #'string-equal)
                            (error "Nothing is mounted at ~A" mount-point)))
@@ -719,13 +739,13 @@ volume label in lower case); returns the mount point."
   t)
 
 (defun mount-disks ()
-  "Mounts the first FAT32 volume of each block device that has one, the data volume (the partition
-named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
+  "Mounts the first FAT32 or LFS volume of each block device that has one, the data volume (the
+partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
   (loop for d in (block-devices)
-        for p = (ignore-errors (find-if (lambda (p) (%fat32-boot-sector-p (block-read d (partition-first p) 1)))
-                                        (disk-partitions d)))
+        for p = (ignore-errors (find-if #'%volume-kind (disk-partitions d)))
         when (and p (not (find-if (lambda (v) (and (eq (%volume-device v) d) (= (%volume-first v) (partition-first p))))
-                                  %*volumes*)))
+                                  %*volumes*))
+                  (not (and (fboundp '%lfs-mounted-p) (funcall '%lfs-mounted-p d (partition-first p)))))
           collect (mount d :partition p
                            :at (and (equal (partition-name p) "DJOS-DATA")
                                     (not (find "/data/" %*volumes* :key #'%volume-mount-point :test #'string-equal))

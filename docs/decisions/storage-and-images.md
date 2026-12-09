@@ -226,3 +226,52 @@ write index is a word the host already changes.
 - Target 0 only.
 - No hot-plug (offers that arrive later are ignored).
 - The VMBus connection is never unloaded, so the listener cannot restart it.
+
+## D55. LFS: a log-structured, copy-on-write file system with a two-slot superblock (OS.md 11; LFS.md; M6)
+**Problem.** OS.md 11 names a log-structured, copy-on-write file system with
+a single-writer superblock and checksummed extents as DJOS's own, but gave no
+format. FAT32 (D50) updates in place, so a crash between its writes needs a
+repair, and it checks nothing it reads.
+**Decision.** The format and protocol are in LFS.md:
+- **Blocks of 4 KiB.** Two superblock slots, blocks 0 and 1. Commit *s* goes
+  to slot *s* mod 2, so a commit never overwrites the one before it. Each
+  slot carries a CRC-32; mount takes the valid slot with the higher sequence.
+- **Objects.** A file or directory is a byte string in extents. A reference is
+  the byte count plus extents (first block, count, CRC-32 of the extent's
+  blocks). A directory object holds entries sorted by name, each with kind,
+  UTF-8 name, write date and reference.
+- **Commits copy on write.** A change writes the new data, then a new copy of
+  every directory on its path, deepest first. It flushes, writes the next
+  superblock to the other slot, flushes, and only then frees what the commit
+  replaced. A crash at any point leaves the old tree or the new one.
+- **No free map on disk.** Mount walks the tree into an in-memory bitmap
+  (one bit per block). An overlap, an extent outside the volume, a bad
+  directory or a live count that disagrees with the superblock mounts the
+  volume read-only. A file's CRCs are checked whenever it is read, so damaged
+  data is an error, never data.
+- **Allocation is next-fit** from a head kept in the superblock, wrapping
+  around.
+- **The core is portable.** `clc-runtime/lfs.lisp` is portable Common
+  Lisp over three functions (read, write, flush). The host loads the same
+  forms (`clc-lfs.lisp`, package DJOS-LFS) to make images, to read what the
+  target wrote and to replay crashes.
+- **Mounting.** `clc-runtime/lfs-mount.lisp` adapts a partition of a block
+  device (D49, D52, D53) and mounts the volume through `%*mounts*` (D50).
+  CL's file functions work on it, and `mount`, `mount-disks` and `unmount`
+  dispatch on the volume's magic. Each volume has a mutex, so changes are
+  serial. `format-lfs` and `lfs-check` are user functions.
+**Rejected.**
+- A journal over an update-in-place layout. That is two formats to get
+  right, and replay code besides.
+- A persistent free map. It is another structure to keep consistent with
+  the tree; walking the tree at mount also checks it.
+- Segments and a cleaner, as in Sprite LFS. Next-fit over the freed blocks
+  is enough until fragmentation shows.
+**Limitation.**
+- Files are read and written whole.
+- Every change copies its directory path up to the root.
+- Mount reads every directory, but not file data.
+- No links, permissions or sparse files.
+- No TRIM.
+- The GPT partition type is defined but not checked; recognition is by
+  magic.
