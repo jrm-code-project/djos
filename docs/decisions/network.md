@@ -106,7 +106,8 @@ indexes (`cdb.lisp`), dists (`dist.lisp`), `setup`, `quickload`. Several of its 
   order (`*quicklisp-client-files*`), with one exception: `bundle.lisp` (`bundle-systems`) reads
   `bundle-template.lisp`, which sits beside its source, when it loads. That makes 24 units with
   the port files, compiled once per session (`quicklisp-units`).
-- **Package ASDF stood in.** Port file `ql-djos-asdf.lisp`, loaded after QL-INFO, defines
+- **Package ASDF stood in** (until D57, which put ASDF itself in its place and removed the file).
+  Port file `ql-djos-asdf.lisp`, loaded after QL-INFO, defined
   package `ASDF` with the names the client uses:
   - `find-system` finds only ASDF's own system, "asdf", which systems.txt lists as every
     system's dependency;
@@ -134,4 +135,60 @@ and stops at `asdf:load-system`.
 - `/quicklisp/` is the volume in memory; nothing yet puts it on a mounted volume (FAT32 or
   LFS).
 - No `bundle-systems`.
-- Next: ASDF and UIOP on the target, with a `:djos` port layer.
+- Next: ASDF and UIOP on the target, with a `:djos` port layer (D57).
+
+## D57. ASDF and UIOP on the target: Quicklisp's asdf.lisp, patched for DJOS, cross-compiled in sections (D56; M9)
+**Problem.** `quickload` needs ASDF, and ASDF needs UIOP's implementation layer. UIOP knows its
+implementations by feature: on one it does not know, it refuses to load, cannot name the operating
+system, and leaves `getenv`, `getcwd` and the like unimplemented.
+**Decision.**
+- **The source** is the `asdf.lisp` the Quicklisp client's client-info names (3.2.1: ASDF and
+  UIOP in one file). The host fetches it once into `build/quicklisp/asdf/VERSION/`, checking its
+  size and MD5 (`cached-checked-file`).
+- **Patched as text** (`*asdf-patches*` in clc-quicklisp.lisp; each patch must match exactly once,
+  so a new release fails loudly):
+  - `:djos` joins UIOP's supported implementations, `implementation-type`, `operating-system`, and
+    the implementations whose `hostname` is `machine-instance`.
+  - `os-unix-p` accepts `:djos`, since DJOS's pathnames are Unix's (no devices, `/`). DJOS gets
+    `:os-unix`, not `:unix`: libraries' `#+unix` stays off.
+  - Six `not-implemented-error` fallbacks get a `#+djos` form:
+    - `getenv`: NIL;
+    - `getcwd` and `chdir`: `*default-pathname-defaults*`, as on ABCL;
+    - `delete-empty-directory`: fat.lisp's `delete-directory`, which now also handles the volume in
+      memory;
+    - `quit`: the listener's;
+    - `raw-command-line-arguments`: NIL.
+
+  `implementation-identifier` is `djos-0.1-djos-x64`.
+- **In sections.** One unit for the whole file needs more than a COFF section's 65535
+  relocations. `asdf-sections` cuts it at its `;;;; -----` lines, between the files it
+  concatenates: 39 units, each prefixed with the last `in-package` before it. The units are not
+  loaded into the host afterwards: compiling them gave the host what later files need. The host's
+  ASDF and UIOP packages are renamed aside while they compile, so the host evaluates the fresh
+  UIOP's compile-time definitions, not the running host's.
+- **Macros for the target.** `cross-compile-source` binds `*dump-macros*`, as the target's
+  `compile-file` does, so `defsystem` and UIOP's macros exist on the target.
+- **CLC fixes found on the way:**
+  - In compile-time-too mode, a form whose operator is a standard CL macro is evaluated by the
+    host as written, with its own macro (`defun`, `defmacro`, `deftype`, `defconstant`, ...), and
+    CLC compiles the expansion for the target (CLHS 3.2.3.1). This generalises D56's case for
+    the defining forms.
+  - `host-form`'s walker took any list headed by `function` for `(function name)`, including a
+    lambda list whose first parameter is named `function`; that lost the parameters after it.
+- **Quicklisp with ASDF.** The units are QL-INFO, ASDF, then the client and the port; D56's
+  stand-in is gone. `ql-djos.lisp` adds what Quicklisp leaves to each implementation:
+  - `directory-entries`: DJOS's `directory` lists files only, so subdirectories come from the
+    files below the directory and the empty directories made in memory;
+  - `directory-write-date`: the latest entry's write date, 0 for an empty directory;
+  - `delete-directory`.
+**Result.** On the target, ASDF loads a system from `*central-registry*`: `compile-file` writes
+its FASLs under `/home/.cache/common-lisp/djos-0.1-djos-x64/`, and `load` loads them.
+`(ql:quickload "alexandria")` installs the release, then compiles and loads it, and its functions
+work.
+**Limitation.**
+- `compile-file` is the runtime's, unless the native compiler is loaded: FASLs keep the source,
+  evaluated when loaded.
+- `/quicklisp/` and the FASL cache are in the volume in memory.
+- No `run-program`, `launch-program`, image dumping or `combine-fasls` (still
+  `not-implemented-error`).
+- The process and image functions of UIOP are unported.

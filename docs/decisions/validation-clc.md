@@ -4,6 +4,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- ASDF and `quickload` on the target (2026-12-09, D57). Quicklisp's asdf.lisp 3.2.1, patched
+  (12 text patches), compiles as 39 units (9.6 MB of COFF).
+  - New CLC-QEMU test `asdf-load-system` (7 checks; no network): ASDF 3.2.1 on `:OS-UNIX`,
+    `djos-0.1-djos-x64`. A two-file system in the volume in memory is found, compiled to
+    `/home/.cache/...` and loaded, and its macro works. A second `load-system` has nothing to do.
+  - `quicklisp-setup` (8 checks, WHPX): `(ql:quickload "alexandria")` returns `("alexandria")`,
+    and `alexandria:flatten` works.
+
+  The failures that led to the D57 fixes, in order:
+  - a macro used by a compile-time function (fixed by host evaluation of standard macro forms);
+  - `deftype`, then the OS check, then `raw-command-line-arguments` evaluated at compile time;
+  - a macro whose lambda list starts with `function`;
+  - too many relocations for one unit;
+  - UIOP's implementation check on the target;
+  - `defsystem` undefined (macros were not dumped);
+  - Quicklisp's `%directory-entries`, then `directory-write-date`.
+
 - The whole Quicklisp client on the target (2026-12-09, D56). New CLC-QEMU test
   `quicklisp-setup` (7 checks, WHPX; needs the internet). It loads 24 cross-compiled units (the
   client without `bundle.lisp`, QL-INFO, the ASDF stand-in and the port).

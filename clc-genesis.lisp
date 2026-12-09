@@ -370,7 +370,9 @@ kernel's source and the disk writer and writes the disk it booted from, byte for
                    (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
                      (read-sequence bytes in)
                      bytes)))
-           (output (boot-disk-unattended image :timeout 5400 :expect "DISK-BUILD DONE")))
+           ;; 2.5 GiB, all below 4 GiB on q35: the arena must hold the compiler, the compiled kernel,
+           ;; the initrd and the 64 MiB image (2 GiB stopped being enough as the runtime grew)
+           (output (boot-disk-unattended image :timeout 5400 :expect "DISK-BUILD DONE" :memory 2560)))
       (is (search (format nil "DISK-BUILD disk ~D bytes" (length disk)) output)
           "~A" (subseq output (max 0 (- (length output) 3000))))
       (let ((differing (loop for crc in (disk-chunk-crcs disk) for index from 0

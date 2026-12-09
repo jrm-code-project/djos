@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Export thunks (2026-12-09, D58). At 2.5 GiB, OVMF loaded the kernel near `#x9DC00000`. The
+  REL32 calls from code in the boot heap wrapped, and the boot faulted at `RIP ffffffff9dcdf44d`.
+  This was found when `disk-fixed-point` ran out of its 2 GiB arena.
+  - With the thunks, genesis boots and runs at 2560 and 4096 MiB.
+  - `boot-info-and-resolve-name` passes.
+  - `disk-fixed-point` and the self-host disk (`run-hyperv.ps1 -SelfHost`) now get 2560 MiB.
+
 - SMP (2026-12-09, D45 step 5; OS.md 3, 7, 8; GC.md 9.1). There are per-CPU blocks through
   GS, each with its own GDT, TSS, idle thread and stacks. The APs start from an INIT-SIPI-SIPI
   broadcast into a hand-encoded real-mode trampoline below 1 MiB. One ring of threads sits under a

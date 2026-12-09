@@ -752,9 +752,21 @@ partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
                                     "/data/"))))
 
 (defun delete-directory (pathspec)
-  "Deletes the empty directory PATHSPEC on a mounted volume; T."
+  "Deletes the empty directory PATHSPEC, on a mounted volume or on the volume in memory; T."
   (let* ((key (namestring (merge-pathnames pathspec))) (mount (%mount-of key)))
-    (unless (and mount (%mount-call mount :delete-directory key))
+    (unless (if mount
+                (%mount-call mount :delete-directory key)
+                ;; in memory: a directory made, and no file or directory under it
+                (and (gethash key %*directories*)
+                     (not (block under
+                            (flet ((check (k v)
+                                     (declare (ignore v))
+                                     (when (and (> (length k) (length key)) (string= key k :end2 (length key)))
+                                       (return-from under t))))
+                              (maphash #'check %*files*)
+                              (maphash #'check %*directories*))
+                            nil))
+                     (remhash key %*directories*)))
       (error 'simple-file-error :pathname pathspec :format-control "Cannot delete the directory ~A"
                                 :format-arguments (list pathspec)))
     t))

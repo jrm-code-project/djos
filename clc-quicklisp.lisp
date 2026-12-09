@@ -48,23 +48,89 @@ bundle-template.lisp, beside its own source, when it loads.")
       (host-fetch *quicklisp-client-info-url* file))
     (read-sexp-file file)))
 
+(defun cached-checked-file (spec relative)
+  "The file SPEC (a client-info plist: :URL, :SIZE, :MD5) describes, in the cache at RELATIVE,
+fetched and checked when missing."
+  (let ((file (merge-pathnames relative (quicklisp-cache-directory))))
+    (unless (probe-file file)
+      (let ((partial (make-pathname :type "part" :defaults file)))
+        (host-fetch (getf spec :url) partial)
+        (let ((size (with-open-file (in partial :element-type '(unsigned-byte 8)) (file-length in)))
+              (md5 (md5-hex partial)))
+          (unless (and (eql size (getf spec :size)) (string-equal md5 (getf spec :md5)))
+            (delete-file partial)
+            (error "~A is ~D bytes with MD5 ~A; client-info says ~D and ~A."
+                   (getf spec :url) size md5 (getf spec :size) (getf spec :md5))))
+        (rename-file partial file)))
+    file))
+
 (defun quicklisp-client-tar (&key refresh)
   "The pathname of the client's tar, in the cache under its version, fetched and checked (size, MD5)
 when missing."
-  (let* ((info (quicklisp-client-info :refresh refresh))
-         (tar (getf info :client-tar))
-         (file (merge-pathnames (format nil "~A/quicklisp.tar" (getf info :version)) (quicklisp-cache-directory))))
-    (unless (probe-file file)
-      (let ((partial (make-pathname :type "part" :defaults file)))
-        (host-fetch (getf tar :url) partial)
-        (let ((size (with-open-file (in partial :element-type '(unsigned-byte 8)) (file-length in)))
-              (md5 (md5-hex partial)))
-          (unless (and (eql size (getf tar :size)) (string-equal md5 (getf tar :md5)))
-            (delete-file partial)
-            (error "The Quicklisp client from ~A is ~D bytes with MD5 ~A; client-info says ~D and ~A."
-                   (getf tar :url) size md5 (getf tar :size) (getf tar :md5))))
-        (rename-file partial file)))
-    file))
+  (let ((info (quicklisp-client-info :refresh refresh)))
+    (cached-checked-file (getf info :client-tar) (format nil "~A/quicklisp.tar" (getf info :version)))))
+
+(defun djos-fallback (not-implemented djos-form why)
+  "A patch putting #+DJOS DJOS-FORM before UIOP's (NOT-IMPLEMENTED-ERROR ...) form NOT-IMPLEMENTED,
+which stays for other implementations: the reader conditional before it, #-(OR ...), then reads
+DJOS's form."
+  (list not-implemented (format nil "#+djos ~A #-djos ~A" djos-form not-implemented) why))
+
+(defparameter *asdf-patches*
+  (list '("(or (featurep '(:or :unix :cygwin)) (os-macosx-p))"
+          "(or (featurep '(:or :unix :cygwin :djos)) (os-macosx-p))"
+          "OS-UNIX-P: DJOS's pathnames are Unix's (no devices, / between directories).")
+        '("#-(or abcl allegro clasp clisp clozure cmucl cormanlisp ecl gcl genera lispworks mcl mkcl sbcl scl xcl)
+(error \"ASDF is not supported on your implementation. Please help us port it.\")"
+          "#-(or abcl allegro clasp clisp clozure cmucl cormanlisp djos ecl gcl genera lispworks mcl mkcl sbcl scl xcl)
+(error \"ASDF is not supported on your implementation. Please help us port it.\")"
+          "UIOP/COMMON-LISP: DJOS is an implementation UIOP supports.")
+        '("(:lwpe :lispworks-personal-edition) (:lw :lispworks)
+       :mcl :mkcl :sbcl :scl (:smbx :symbolics) :xcl)))"
+          "(:lwpe :lispworks-personal-edition) (:lw :lispworks)
+       :mcl :mkcl :sbcl :scl (:smbx :symbolics) :xcl :djos)))"
+          "IMPLEMENTATION-TYPE: :DJOS.")
+        '("       :unix
+       :genera)))"
+          "       :unix
+       :genera :djos)))"
+          "OPERATING-SYSTEM: :DJOS (DJOS is its own operating system).")
+        '("#+(or abcl clasp clozure cmucl ecl genera lispworks mcl mkcl sbcl scl xcl) (machine-instance)"
+          "#+(or abcl clasp clozure cmucl djos ecl genera lispworks mcl mkcl sbcl scl xcl) (machine-instance)"
+          "HOSTNAME: MACHINE-INSTANCE.")
+        (djos-fallback "(not-implemented-error 'getenv)" "nil" "DJOS has no environment variables.")
+        (djos-fallback "(not-implemented-error 'getcwd)" "*default-pathname-defaults*"
+                       "The current directory is *DEFAULT-PATHNAME-DEFAULTS*, as on ABCL.")
+        (djos-fallback "(not-implemented-error 'chdir)" "(setf *default-pathname-defaults* (truename x))"
+                       "The current directory is *DEFAULT-PATHNAME-DEFAULTS*, as on ABCL.")
+        (djos-fallback "(not-implemented-error 'delete-empty-directory \"(on your platform)\")"
+                       "(djos-system::delete-directory directory-pathname)" "fat.lisp's DELETE-DIRECTORY.")
+        (djos-fallback "(not-implemented-error 'quit \"(called with exit code ~S)\" code)"
+                       "(progn code (djos-system::quit))" "Leaves the listener (system.lisp).")
+        (djos-fallback "(not-implemented-error 'raw-command-line-arguments)" "nil"
+                       "DJOS programs have no command line."))
+  "Changes made to asdf.lisp's text before it is compiled for DJOS (DECISIONS.md D57): (old new why)
+each; OLD must occur exactly once.")
+
+(defun patch-text (text patches)
+  (dolist (patch patches text)
+    (destructuring-bind (old new why) patch
+      (declare (ignore why))
+      (let ((at (search old text)))
+        (unless (and at (null (search old text :start2 (+ at 1))))
+          (error "The patch ~S does not match exactly once." old))
+        (setq text (concatenate 'string (subseq text 0 at) new (subseq text (+ at (length old)))))))))
+
+(defun quicklisp-asdf-source ()
+  "The text of the asdf.lisp the Quicklisp client's client-info names (ASDF and UIOP in one file),
+from the cache under ASDF's version, fetched and checked when missing."
+  (let* ((spec (getf (quicklisp-client-info) :asdf))
+         (version (let ((url (getf spec :url))) ; .../asdf/3.2.1/asdf.lisp
+                    (subseq url (+ 1 (position #\/ url :end (position #\/ url :from-end t) :from-end t))
+                            (position #\/ url :from-end t)))))
+    (patch-text (remove #\Return (uiop:read-file-string (cached-checked-file spec (format nil "asdf/~A/asdf.lisp" version))
+                                                        :external-format :utf-8))
+                *asdf-patches*)))
 
 (defun tar-members (bytes)
   "The regular files of the tar BYTES (ustar or old format): a list of (name . bytes)."
@@ -94,12 +160,32 @@ when missing."
           when (string-equal (pathname-type name) "lisp")
             collect (cons (pathname-name name) (remove #\Return (sb-ext:octets-to-string data :external-format :utf-8))))))
 
+(defun asdf-sections (text)
+  "asdf.lisp's TEXT in sections, each one unit: it is a concatenation of UIOP's and ASDF's files,
+separated by lines of ;;;; -----, and one unit for the whole is more than a COFF section's 65535
+relocations.  Each section after the first begins with the last IN-PACKAGE before it (CLC binds
+*PACKAGE* per unit, and some sections begin in the middle of a file).  A list of (name . text)."
+  (let ((starts (list 0)) (marker (format nil "~%;;;; -----")))
+    (loop for at = (search marker text :start2 (+ (first starts) 1))
+          while at do (push (+ at 1) starts))
+    (setq starts (nreverse starts))
+    (loop for (start end) on starts
+          for i from 1
+          collect (let* ((package-at (search (format nil "~%(in-package ") text :from-end t :end2 start))
+                         (prefix (if package-at
+                                     (subseq text (+ package-at 1) (+ 1 (position #\) text :start package-at)))
+                                     "")))
+                    (cons (format nil "asdf-~2,'0D" i)
+                          (concatenate 'string prefix (string #\Newline) (subseq text start end)))))))
+
 (defun quicklisp-host-package-p (package)
-  "True for the host's Quicklisp packages, and for its ASDF, whose name the client's files read as
-the target's (ql-djos-asdf.lisp)."
+  "True for the host's Quicklisp packages, and for its ASDF and UIOP packages: the client's files read
+ASDF's names as the target's, and compiling asdf.lisp defines UIOP's functions at compile time,
+which must not replace the running host's."
   (let ((name (package-name package)))
     (or (eql 0 (search "QL-" name)) (string= name "QUICKLISP-CLIENT") (string= name "QUICKLISP")
-        (string= name "ASDF") (member "ASDF" (package-nicknames package) :test #'string=))))
+        (eql 0 (search "ASDF" name)) (eql 0 (search "UIOP" name))
+        (member "ASDF" (package-nicknames package) :test #'string=))))
 
 (defun call-with-host-quicklisp-aside (thunk)
   "Calls THUNK with the host's Quicklisp packages renamed (%HOST-name, no nicknames); afterwards
@@ -121,8 +207,9 @@ deletes every package made meanwhile and gives the host's their names back."
 (defun cross-compile-source (name text)
   "The COFF object of TEXT, a file of Common Lisp for the target, compiled by CLC as the target's
 COMPILE-FILE would: each form read after the one before it is processed, with the target's features,
-starting in COMMON-LISP-USER."
+starting in COMMON-LISP-USER, its macros compiled for the target too (ASDF's DEFSYSTEM is used there)."
   (let ((*features* *target-features*)
+        (djos-clc::*dump-macros* t)
         (*package* (find-package "DJOS-CL-USER"))
         (*read-default-float-format* 'single-float)
         (*gensym-counter* 0))
@@ -145,11 +232,12 @@ records each interface in *INTERFACES* when it expands)."
         (load in)))))
 
 (defun cross-compile-units (sources)
-  "SOURCES, a list of (name . text), each compiled by CROSS-COMPILE-SOURCE and then loaded into the
-host: a list of (name . COFF bytes)."
-  (loop for (name . text) in sources
+  "SOURCES, a list of (name text host-load-p), each compiled by CROSS-COMPILE-SOURCE and then, when
+HOST-LOAD-P, loaded into the host: a list of (name . COFF bytes).  ASDF's sections are not loaded:
+compiling them gave the host what the files after them need (their EVAL-WHENs, packages and macros)."
+  (loop for (name text host-load-p) in sources
         collect (prog1 (cons name (cross-compile-source name text))
-                  (host-load-source text))))
+                  (when host-load-p (host-load-source text)))))
 
 (defun quicklisp-info-source ()
   "The source of package QL-INFO, which the client's quicklisp.asd defines (not a file of its own):
@@ -161,29 +249,30 @@ its *VERSION*, the client's version, goes in the User-Agent of Quicklisp's HTTP 
 (defvar *quicklisp-units* nil "QUICKLISP-UNITS' result, once per session.")
 
 (defun quicklisp-units ()
-  "QL-INFO, the ASDF stand-in, the client's files and the DJOS port (ql-djos-setup.lisp after
-package.lisp, ql-djos.lisp last), cross-compiled: a list of (name . COFF bytes)."
+  "QL-INFO, ASDF (and UIOP) in sections, the client's files and the DJOS port (ql-djos-setup.lisp
+after package.lisp, ql-djos.lisp last), cross-compiled: a list of (name . COFF bytes)."
   (or *quicklisp-units*
       (setq *quicklisp-units* (compile-quicklisp-units))))
 
 (defun compile-quicklisp-units ()
   (split-runtime)                       ; the runtime's macros, for the compiler
   (let ((sources (quicklisp-client-sources))
-        (asdf (port-source "ql-djos-asdf"))
+        (asdf (asdf-sections (quicklisp-asdf-source)))
         (setup (port-source "ql-djos-setup"))
         (port (port-source "ql-djos")))
     (call-with-host-quicklisp-aside
      (lambda ()
        (cross-compile-units
-        (list* (cons "ql-info" (quicklisp-info-source))
-               (cons "ql-djos-asdf" asdf)
-               (append (loop for name in *quicklisp-client-files*
-                             collect (cons name (or (cdr (assoc name sources :test #'string=))
-                                                    (error "The Quicklisp client has no ~A.lisp." name)))
-                             ;; QL-SETUP, which the files after package.lisp use as they load
-                             when (string= name "package")
-                               collect (cons "ql-djos-setup" setup))
-                       (list (cons "ql-djos" port)))))))))
+        (append (list (list "ql-info" (quicklisp-info-source) t))
+                (loop for (name . text) in asdf collect (list name text nil))
+                (loop for name in *quicklisp-client-files*
+                      collect (list name (or (cdr (assoc name sources :test #'string=))
+                                             (error "The Quicklisp client has no ~A.lisp." name))
+                                    t)
+                      ;; QL-SETUP, which the files after package.lisp use as they load
+                      when (string= name "package")
+                        collect (list "ql-djos-setup" setup t))
+                (list (list "ql-djos" port t))))))))
 
 (defun port-source (name)
   (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" (format nil "~A.lisp" name))))
@@ -213,11 +302,45 @@ the network.  Needs the host to reach beta.quicklisp.org."
           (has "QLFIRST name: quicklisp")
           (has "DJOS: compiled code returned")))))
 
+(test asdf-load-system
+  "ASDF and UIOP on the target (with the Quicklisp client's units): ASDF identifies DJOS, finds a
+system through *CENTRAL-REGISTRY* in the volume in memory, compiles its files (a package, then a
+macro and a function using it) into its output translations under /home/.cache/ and loads them;
+LOAD-SYSTEM again finds nothing to do."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (flet ((asdf (name &rest arguments) (apply (find-symbol name "ASDF") arguments))
+                          (uiop (name &rest arguments) (apply (find-symbol name "UIOP") arguments)))
+                     (format t "~&ASDF ~A ~S ~A~%" (asdf "ASDF-VERSION") (uiop "DETECT-OS") (uiop "IMPLEMENTATION-IDENTIFIER"))
+                     (ensure-directories-exist "/src/hello/")
+                     (with-open-file (s "/src/hello/hello.asd" :direction :output)
+                       (write-string "(asdf:defsystem \"hello\" :components ((:file \"package\") (:file \"hello\" :depends-on (\"package\"))))" s))
+                     (with-open-file (s "/src/hello/package.lisp" :direction :output)
+                       (write-string "(defpackage \"HELLO\" (:use \"COMMON-LISP\") (:export \"GREET\"))" s))
+                     (with-open-file (s "/src/hello/hello.lisp" :direction :output)
+                       (write-string "(in-package \"HELLO\") (defmacro twice (x) `(list ,x ,x)) (defun greet () (twice :hello))" s))
+                     (push #p"/src/hello/" (symbol-value (find-symbol "*CENTRAL-REGISTRY*" "ASDF")))
+                     (format t "~&FOUND ~A~%" (asdf "COMPONENT-NAME" (asdf "FIND-SYSTEM" "hello")))
+                     (format t "~&LOADED ~S~%" (asdf "LOAD-SYSTEM" "hello"))
+                     (format t "~&GREET ~S~%" (funcall (find-symbol "GREET" "HELLO")))
+                     (format t "~&OUTPUT ~S~%" (mapcar #'namestring (directory "/home/.cache/**/*.fasl")))
+                     (format t "~&AGAIN ~S~%" (asdf "LOAD-SYSTEM" "hello"))))
+                 :timeout 600 :memory 2048
+                 :extra-files (quicklisp-initrd-files (quicklisp-units)))))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (has "ASDF 3.2.1 :OS-UNIX djos-0.1-djos-x64")
+      (has "FOUND hello")
+      (has "LOADED T")
+      (has "GREET (:HELLO :HELLO)")
+      (has "OUTPUT (\"/home/.cache/common-lisp/djos-0.1-djos-x64/src/hello/hello.fasl\" \"/home/.cache/common-lisp/djos-0.1-djos-x64/src/hello/package.fasl\")")
+      (has "AGAIN T")
+      (has "DJOS: compiled code returned"))))
+
 (test quicklisp-setup
-  "The whole Quicklisp client on the target: QL:SETUP installs the Quicklisp dist into /quicklisp/
-(its distinfo, then the release and system indexes as CDB files); ENSURE-INSTALLED downloads a
-release's .tgz, gunzips and untars it; QUICKLOAD gets as far as ASDF, which is not on DJOS yet.
-Needs the host to reach beta.quicklisp.org."
+  "The whole Quicklisp client with ASDF on the target: QL:SETUP installs the Quicklisp dist into
+/quicklisp/ (its distinfo, then the release and system indexes as CDB files); ENSURE-INSTALLED
+downloads a release's .tgz, gunzips and untars it; QUICKLOAD loads it with ASDF, and its functions
+work.  Needs the host to reach beta.quicklisp.org."
   (if (not (host-resolves? "beta.quicklisp.org"))
       (skip "the host cannot resolve beta.quicklisp.org")
       (let ((output (boot-split '((flet ((ql (name package &rest arguments)
@@ -231,9 +354,8 @@ Needs the host to reach beta.quicklisp.org."
                                       (let ((file (ql "INSTALLED-ASDF-SYSTEM-FILE" "QL-DIST" system)))
                                         (format t "~&ASD ~A ~S~%" (file-namestring file) (and (probe-file file) t))
                                         (with-open-file (s file) (format t "~&ASD-FORM ~S~%" (car (read s))))))
-                                    (format t "~&QUICKLOAD ~A~%"
-                                            (handler-case (ql "QUICKLOAD" "QUICKLISP-CLIENT" "alexandria" :silent t)
-                                              (error (e) (princ-to-string e))))))
+                                    (format t "~&QUICKLOAD ~S~%" (ql "QUICKLOAD" "QUICKLISP-CLIENT" "alexandria" :silent t))
+                                    (format t "~&FLATTEN ~S~%" (funcall (find-symbol "FLATTEN" "ALEXANDRIA") '((1 (2)) 3)))))
                                 :timeout 900 :memory 2048 :qemu-arguments *qemu-network-arguments*
                                 :extra-files (quicklisp-initrd-files (quicklisp-units)))))
         (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
@@ -242,5 +364,6 @@ Needs the host to reach beta.quicklisp.org."
           (has "SYSTEM alexandria")
           (has "ASD alexandria.asd T")
           (has "ASD-FORM DEFSYSTEM")
-          (has "QUICKLOAD ASDF is not on DJOS yet: cannot load system alexandria.")
+          (has "QUICKLOAD (\"alexandria\")")
+          (has "FLATTEN (1 2 3)")
           (has "DJOS: compiled code returned")))))

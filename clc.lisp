@@ -867,7 +867,9 @@ expressions under commas."
                       (if found (list 'quote value) x)))
                    ((atom x) (if (comma? x) (template x) x))
                    ((eq (car x) 'quote) x)
-                   ((eq (car x) 'function)
+                   ;; (FUNCTION name): only a list of two, since the walker also passes through
+                   ;; lambda lists, where FUNCTION may be a parameter's name
+                   ((and (eq (car x) 'function) (consp (cdr x)) (null (cddr x)))
                     (if (symbolp (second x)) (list 'function (rename (second x))) (list 'function (code (second x)))))
                    ((quasiquote-form? x) (list (car x) (template (second x))))
                    ((symbolp (car x)) (cons (rename (car x)) (rest-code (cdr x))))
@@ -900,12 +902,21 @@ the runtime, which gives the target the expanders and their helpers); the compil
   (unless (eq *toplevel-mode* :host-only)
     (add-toplevel-node (convert form env))))
 
+(defun standard-macro-form? (form)
+  "True if FORM's operator is a macro of the COMMON-LISP package (not a special operator)."
+  (and (consp form) (symbolp (car form))
+       (eq (symbol-package (car form)) (find-package "COMMON-LISP"))
+       (not (special-operator-p (car form)))
+       (macro-function (car form))
+       t))
+
 (defun process-toplevel (form env compile-time-too)
-  ;; a DEFUN, DEFVAR, DEFPARAMETER or DEFCONSTANT the compiler also evaluates (in an EVAL-WHEN with
-  ;; :COMPILE-TOPLEVEL): the host evaluates it as written (CLC's expansion is target code), and the
-  ;; target gets it compiled; the expansion's notes (%NOTE-CONSTANT, ...) still act on the host
-  (when (and compile-time-too (consp form) (member (car form) '(defun defvar defparameter defconstant))
-             (not (eq *toplevel-mode* :target-only)))
+  ;; a form of a standard macro (DEFUN, DEFMACRO, DEFTYPE, DEFCONSTANT, WHEN, ...) the compiler also
+  ;; evaluates (in an EVAL-WHEN with :COMPILE-TOPLEVEL): the host evaluates it as written, with its
+  ;; own macro (CLC's expansion is target code, and a function defined so may use a macro or type
+  ;; defined so), and the target gets the expansion compiled; the expansion's notes (%NOTE-MACRO,
+  ;; %NOTE-CONSTANT, ...) still act on the host
+  (when (and compile-time-too (standard-macro-form? form) (not (eq *toplevel-mode* :target-only)))
     (host-eval form)
     (setq compile-time-too nil))
   (let ((form (clc-macroexpand form env)))

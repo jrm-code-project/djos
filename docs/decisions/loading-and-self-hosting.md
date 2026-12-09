@@ -292,3 +292,31 @@ must come out of the target's compiler with the same bytes.
 **Status.** M7's exit holds: the image the target builds is the image it
 ran. Each piece is also checked on its own: the compiler (D42), the runtime
 modules, the genesis unit, the initrd and the kernel.
+
+## D58. Kernel exports through thunks in the boot heap (D41, D43; COLD.md 6.3)
+**Problem.** Linked code calls the kernel's exports with REL32: the kernel's COFF loader, the
+run-time `load-bundle`, cold-fasload and CLC's `fasload` all patch a 32-bit displacement.
+- The code lives in the boot heap or the DMA pool, at the bottom of the largest region below 4 GiB,
+  usually near 1 MiB.
+- UEFI places the kernel image where it likes, usually high in low memory.
+
+With 2 GiB, OVMF loads the image near `#x7E000000`, and the distance just fits. With 2.5 GiB (q35
+keeps all of it below 4 GiB) the image is near `#x9DC00000`. The displacement wraps, so the first
+call into the kernel jumps to the sign-extended low 32 bits of the routine's address. It faults
+there (`RIP ffffffff9dcdf44d`) before the genesis loader prints anything. Any machine or VM with
+more than about 2 GiB below 4 GiB fails the same way. This turned up when `disk-fixed-point`
+needed more than 2 GiB.
+**Decision.**
+- Right after the card and first-object tables, the kernel writes one 16-byte thunk per entry of
+  `*kernel-exports*` at the bottom of the boot heap: `FF 25 00000000` (`jmp [rip+0]`), then the
+  routine's 64-bit address. The table's address goes in static base + 3384 (`*export-thunks*`).
+- `:resolve-symbol` returns the export's thunk, not the routine. Every linker, and `resolve-name`,
+  resolves kernel names through it, so all REL32 calls into the kernel land within the boot heap.
+- The kernel's own code still calls its routines directly.
+- A call from linked code into the kernel costs one more, well-predicted, indirect jump. Calls
+  between linked members are unchanged.
+**Result.** Genesis boots at 2.5 GiB and at 4 GiB.
+**Limitation.**
+- Linked code must stay within 2 GiB of the bottom of the boot heap. Its code and the DMA pool
+  are carved from the bottom up, so this holds.
+- The loaders still do not check that a REL32 fits.

@@ -86,6 +86,8 @@ subject, or in a new file listed here.
 | D54 | The Hyper-V keyboard interrupts on the console's vector: SINT2 retargeted, its event flag cleared by the reader | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D55 | LFS: log-structured, copy-on-write, a two-slot superblock, CRC-checked extents, the free map rebuilt at mount | [storage-and-images.md](decisions/storage-and-images.md) |
 | D56 | The whole Quicklisp client on the target, package ASDF stood in until ASDF loads | [network.md](decisions/network.md) |
+| D57 | ASDF and UIOP on the target: Quicklisp's asdf.lisp patched for `:djos`, cross-compiled in 39 sections; `quickload` works | [network.md](decisions/network.md) |
+| D58 | Kernel exports through `jmp [rip+0]` thunks at the bottom of the boot heap, so REL32 calls reach a kernel loaded more than 2 GiB above it | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 
 ## 3. Retained decisions
 

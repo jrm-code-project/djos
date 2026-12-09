@@ -2755,6 +2755,11 @@ run time by LOAD-BUNDLE.  Just below the member table, which GENERIC-MEMBER-TABL
 (defparameter *resolve-soft* (+ djos-constants:+static-base+ 3376)
   "Non-zero while the raw primitive RESOLVE-NAME looks a name up: a name that nothing defines then
 yields 0 instead of stopping the loader.")
+(defparameter *export-thunks* (+ djos-constants:+static-base+ 3384)
+  "The address of the export thunks (D58): one 16-byte `jmp [rip+0]; dq address' per kernel export, in
+the order of *KERNEL-EXPORTS*, at the bottom of the boot heap.  RESOLVE-SYMBOL returns a thunk, not the
+routine: linked code lives in the boot heap and reaches it with REL32, but UEFI may load the kernel
+image more than 2 GiB above the boot heap (any machine with more than about 2 GiB below 4 GiB).")
 (defparameter *boot-info* (+ djos-constants:+static-base+ 3392)
   "The boot information block (BOOT.md 2, COLD.md 4.4), 64 bytes written right after ExitBootServices
 in every build: +0 magic \"DJOSBOOT\", +8 version (1), +16 address and +24 length of the warm bundle
@@ -2886,13 +2891,14 @@ the address of the first external symbol defined in .text in RAX."
     ;; RDI = name; returns the kernel address of that export in RAX
     (:label :resolve-symbol)
     ,@(loop for (name label) in *kernel-exports*
-            for next = (gensym "NEXT")
+            for index from 0
             append `((lea :rsi (@ ,(export-name-label label)))
                      (mov :r8 :rdi)
                      (call :string-equal)
                      (mov :rdi :r8)
                      (jne ,(intern (format nil "NEXT-~A" label) "KEYWORD"))
-                     (lea :rax (@ ,label))
+                     (mov :rax (@ ,*export-thunks*)) ; the export's thunk (D58), near the code that calls it
+                     (add :rax ,(* 16 index))
                      (ret)
                      (:label ,(intern (format nil "NEXT-~A" label) "KEYWORD"))))
     (jmp :resolve-member)
@@ -3626,6 +3632,18 @@ bytes, and clears the RESOLVE-NAME flag."
     (call :serial-puts)
     (:label :boot-info-done)))
 
+(defun export-thunks-setup ()
+  "LAP that writes the export thunks (*EXPORT-THUNKS*, D58) at R15 and advances R15 past them: for
+export I, at +16I, FF 25 00000000 (jmp [rip+0]) and the routine's address."
+  `((mov (@ ,*export-thunks*) :r15)
+    ,@(loop for (name label) in *kernel-exports*
+            for offset from 0 by 16
+            append `((mov :eax #x25FF)
+                     (mov (@ (+ :r15 ,offset)) :rax)
+                     (lea :rax (@ ,label))
+                     (mov (@ (+ :r15 ,(+ offset 6))) :rax)))
+    (add :r15 ,(* 16 (length *kernel-exports*)))))
+
 (defun kernel-program (&optional (function *test-function*) (argument *test-argument*)
                        &key fault semispace-limit bundle warm (warm-argument argument) console
                          (stack-bytes (* 8 1024 1024)) (dma-pool-bytes +dma-pool-bytes+)
@@ -3902,6 +3920,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov (@ (+ :r8 16)) :rax)
       (lea :r15 (@ (+ :r15 :rcx 4095)))
       (and :r15 -4096)
+      ,@(export-thunks-setup)
       ;; NIL: both cons-shaped words contain NIL itself (OBJECT-LAYOUT.md 5)
       (mov :rax ,djos-constants:+nil-descriptor+)
       (mov :rcx ,djos-constants:+nil-address+)
