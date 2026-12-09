@@ -4,6 +4,11 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- M7 step 3, the kernel built on the target (2026-12-09, D48). CLC-SELFHOST `kernel-fixed-point`
+  (1 check): the target compiles sysraw.lisp, font.lisp and kernel.lisp, runs `kernel-program` and
+  assembles it with clc-asm's PE writer into the 219,136-byte EFI image of the kernel it booted, byte
+  for byte. The first run stopped compiling kernel.lisp on an unbound `+values-offset+`, used in a
+  later DEFCONSTANT's value: `host-form` now substitutes constants known only to CLC.
 - M7 step 2, the runtime's build on the target (2026-12-09, D48). The build's code moves to the
   portable `clc-build.lisp`, which the host's tests and the target share. CLC-SELFHOST
   `runtime-build-fixed-point` passes 29 checks: the genesis unit (191,897 bytes), all 27 warm modules

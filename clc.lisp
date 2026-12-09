@@ -856,10 +856,16 @@ since the environments it receives are CLC's.")
 (defun host-form (form)
   "FORM as the host evaluates it: calls of the CL functions that take a lexical environment (the
 head of a call, or #'NAME) go to CLC's versions, since the environments the code receives are
-CLC's.  Quoted data and backquote templates are left alone, except the expressions under commas."
+CLC's.  A constant the unit defined, which the host does not have, is replaced by its value (the
+host compiling a file defines its constants only for CLC, in *CONSTANTS*; a later DEFCONSTANT's
+value form may use them).  Quoted data and backquote templates are left alone, except the
+expressions under commas."
   (labels ((rename (symbol) (or (cdr (assoc symbol *host-environment-functions*)) symbol))
            (code (x)
-             (cond ((atom x) (if (comma? x) (template x) x))
+             (cond ((and x (symbolp x) (not (keywordp x)) (not (boundp x)))
+                    (multiple-value-bind (value found) (gethash x *constants*)
+                      (if found (list 'quote value) x)))
+                   ((atom x) (if (comma? x) (template x) x))
                    ((eq (car x) 'quote) x)
                    ((eq (car x) 'function)
                     (if (symbolp (second x)) (list 'function (rename (second x))) (list 'function (code (second x)))))

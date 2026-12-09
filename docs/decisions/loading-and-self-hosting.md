@@ -261,11 +261,19 @@ must come out of the target's compiler with the same bytes.
   `assembler-matches-lap-for-the-kernel` checks the genesis kernel, with and
   without the console, against `assemble-pe-executable`. kernel.lisp keeps its
   host-only code under `#-djos`.
+- **The kernel on the target.** CLC-SELFHOST `kernel-fixed-point`: the
+  target compiles sysraw.lisp, font.lisp and kernel.lisp with `compile-file`
+  (constants.lisp is part of the compiler), runs `kernel-program` with the
+  self-host boot's arguments, and `asm-pe-bytes` gives the EFI image of the
+  kernel it booted (219,136 bytes). For that, CLC's compile-time evaluation
+  (`host-form`) replaces a constant the unit defined, which the evaluating
+  Lisp lacks, with its value. The host passed only because SBCL had
+  kernel.lisp's constants loaded; the target had them only in CLC's
+  `*constants*`.
 **Rejected.**
 - Comparing after normalising the backquote forms: the FASLs themselves
   must match for the image to rebuild exactly.
 - A bigger guest: q35 maps at most 2 GiB below 4 GiB once a guest has more
   than about 2.75 GiB, and the arena must lie below 4 GiB.
-**Next.** The kernel built on the target (CLC-SELFHOST `kernel-fixed-point`:
-kernel.lisp compiled there, then CLC's assembler and PE writer), then the disk
-image.
+**Next.** The disk image (the GPT/FAT32 writer on the target), which is the
+bootstrap fixpoint.
