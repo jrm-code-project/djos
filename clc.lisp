@@ -1112,4 +1112,8 @@ COMMON-LISP-USER is DJOS-CL-USER)."
 (define-special djos-system::%raw-call (form env)
   (list :prim (sys "%RAW-CALL") (cons (const (second form)) (mapcar (lambda (a) (convert a env)) (cddr form)))))
 
-(defun djos-system::%macroexpand-1 (form env) (clc-macroexpand-1 form env))
+;; The runtime's macros expand places through this.  On the target it replaces the runtime's own
+;; (eval.lisp), which the interpreter also calls, with its environments (%ENV structures): those
+;; go to the runtime's MACROEXPAND-1.
+(defun djos-system::%macroexpand-1 (form env)
+  (if (listp env) (clc-macroexpand-1 form env) (macroexpand-1 form env)))

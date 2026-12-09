@@ -77,6 +77,7 @@ subject, or in a new file listed here.
 | D45 | M5 follows the specified model, built up in five steps | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D46 | Proper tail calls everywhere: both compilers, both interpreters, generic function dispatch | [clc.md](decisions/clc.md) |
 | D47 | Device interrupts wake blocked threads; drivers keep their device work in thread context | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D48 | M7 step 1: the target rebuilds the whole runtime byte for byte | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 
 ## 3. Retained decisions
 
@@ -122,7 +123,7 @@ subject, or in a new file listed here.
   - Code loaded by `fasload` stays in the DMA pool for good, and is not in the kernel's member table, so images cannot hold it.
   - Files compiled on the target live only in the volume in memory.
   - Compiling and loading in QEMU under TCG takes minutes.
-  - The host's stage 0 and the target's stage 1 differ: the hosts' readers expand backquote differently. Only stage 1 and stage 2 are compared.
+  - The genesis unit, the initrd, the kernel and the disk image are still built only on the host (D48 compares the compiler and the warm modules).
   - The compiler state left by the first compilation (macros, specials) is still present during the second. This is harmless only while nothing in the compiler's source is used before it is defined.
 - `unwind-protect` cleanups do not yet defer interrupts (D39). The kernel
   takes timer interrupts and preempts threads (D45), but a switch only runs

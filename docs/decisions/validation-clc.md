@@ -4,6 +4,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- M7 step 1, the runtime rebuilt on the target (2026-12-09, D48). Compiled on the target with
+  `compile-file`, the compiler (3,081,870 bytes) and all 25 warm runtime modules (`lists` 249,886 bytes
+  through `clos` 2,617,456 and `net` 813,723) are byte-identical to the host-built FASLs the target
+  booted from. Three causes of difference were found by diffing COFF symbol tables in address order.
+  First, SBCL's quasiquote: the host now reads target sources with `*target-readtable*`, which
+  expands backquote as the target's reader does. Second, SB-MOP symbols that the target's
+  DJOS-SYSTEM lacked (`environment`, `clos`). Third, DEFMACROs that the target's `compile-file` did
+  not install at load time (`floats`, `format`, `eval`, `clos`, the compiler). Compiling `clos` after the compiler
+  exhausted generation 3's 2U trigger, so the arena is now `[U][2U][4U][12U][12U]` with a 4U trigger
+  (GC-GEN-SIM's simulator too; KERNEL `heap-exhaustion-is-reported` allocates twice as much). New
+  CLC-SELFHOST test `runtime-fixed-point`; `native-compile-file` checks that a loaded FASL defines its
+  file's macro. The unattended disk boot no longer mistakes genesis's "initrd of" line for a failure. Full run with
+  `--selfhost`: CONSTANTS 132, GC-SIM 28, GC-GEN-SIM 192, SYSRAW 47, COMPILER 17, OS 103, CLC 18,
+  KERNEL 353, OS-QEMU 157, CLC-QEMU 122, CLC-SELFHOST 29 checks.
 - Proper tail calls everywhere (2026-12-08, D46). CLC jumps for calls in tail position, `%apply` and
   MULTIPLE-VALUE-CALL included; generic function dispatch, method combination and the CLC interpreter
   keep their last calls tail calls; the old compiler gains APPLY and its evaluator tail-calls through

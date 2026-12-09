@@ -231,9 +231,9 @@ the serial port (over TCP, because file character devices cannot take input on W
 
 (test heap-exhaustion-is-reported
   ;; a vector bigger than the vector half, and live data bigger than the cons half, both halt cleanly
-  (is (search "arena exhausted" (boot-and-capture '(defun h (a) (vector-length (make-vector 1000))) 1
+  (is (search "arena exhausted" (boot-and-capture '(defun h (a) (vector-length (make-vector 2000))) 1
                                                   :semispace-limit 2048 :expect "arena exhausted")))
-  (is (search "arena exhausted" (boot-and-capture '(defun h (a) (let ((l nil) (n 500)) (progn (while (> n 0) (setq l (cons n l)) (setq n (- n 1))) (car l)))) 1
+  (is (search "arena exhausted" (boot-and-capture '(defun h (a) (let ((l nil) (n 1000)) (progn (while (> n 0) (setq l (cons n l)) (setq n (- n 1))) (car l)))) 1
                                                   :semispace-limit 2048 :expect "arena exhausted"))))
 
 (test compiled-numeric-helpers

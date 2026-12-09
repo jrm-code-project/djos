@@ -195,3 +195,51 @@ and the warm load could only add to a world that was already complete.
   bytes `load-warm-modules` installs as files.
 - One FASL for the whole warm runtime: one module per file names the failing
   layer and keeps the order visible in the initrd.
+
+## D48. M7 step 1: the target rebuilds the whole runtime byte for byte (STRATEGY.md M7; D42, D43)
+**Problem.** D42's fixed point compared stage 1 with stage 2, both built on
+the target. The FASLs the target boots from are built on the host, and those
+differed from what the target built: the host's stage 0 was not stage 1,
+and nothing compiled the runtime's own files on the target. M7's exit is
+an image the target rebuilds exactly, so every file the target boots from
+must come out of the target's compiler with the same bytes.
+**Decision.**
+- **One reader for target sources.** The host reads the compiler and the
+  runtime (`read-target-source`, `runtime-file-forms`) with
+  `*target-readtable*` (clc-test.lisp). Its backquote expands to the forms the
+  target's reader makes (`%backquote-expand` in reader.lisp, mirrored as
+  `target-backquote-expand`), so host and target compile the same forms. SBCL's
+  quasiquote structures are no longer seen in target code.
+- **The same symbols.** The host's DJOS-SYSTEM imports SB-MOP's own symbols
+  (clc.lisp), so the runtime names them. The target's DJOS-SYSTEM now
+  shadowing-imports them when clos.lisp makes the SB-MOP package. Otherwise
+  a symbol like `slot-definition-name` read in DJOS-SYSTEM on the target had
+  a different home package, and its name literal differed.
+- **Files install their macros.** The target's `compile-file` binds
+  `*dump-macros*`, so a DEFMACRO is also compiled as code that defines the
+  macro when the FASL is loaded. The host compiles stage 0 the same way. The
+  runtime's warm modules already did, through `split-runtime`. Before this,
+  a FASL made on the target lost its file's macros.
+- **CLC's `%macroexpand-1`** (clc.lisp) dispatches on the environment. A
+  list is CLC's own; anything else is the interpreter's `%env` and goes to
+  the runtime's `macroexpand-1`. Compiling `strings.lisp` on the target
+  reached the interpreter with an `%env`.
+- **Generation 3 is 12U** (GC.md 13). The arena was `[U][2U][4U][8U][8U]` of
+  32U, which left 9U unused and gave generation 3 a 2U trigger (113 MB in a
+  2 GiB guest). Compiling `clos` (2.6 MB of FASL) on the target after the
+  compiler ran into it. It is now `[U][2U][4U][12U][12U]` with a 4U trigger,
+  the same guarantee (trigger + a whole half of generation 2 = half of
+  generation 3) in 31U. The host simulator `gc-gen-sim.lisp` has the same
+  layout.
+- **Test.** CLC-SELFHOST `runtime-fixed-point` boots the target from
+  host-built FASLs. It compiles the compiler and each warm module
+  (`warm-runtime-module-names`, 25 files) with `compile-file` and requires each
+  to equal the booted `/warm/compiler.fasl` or `/boot/NAME.fasl`. The
+  genesis unit is not yet compared.
+**Rejected.**
+- Comparing after normalising the backquote forms: the FASLs themselves
+  must match for the image to rebuild exactly.
+- A bigger guest: q35 maps at most 2 GiB below 4 GiB once a guest has more
+  than about 2.75 GiB, and the arena must lie below 4 GiB.
+**Next.** The genesis unit and the initrd built on the target, then the
+kernel (clc-asm and an EFI writer on the target), then the disk image.

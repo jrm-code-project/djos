@@ -3879,8 +3879,8 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov :rcx ,(+ djos-constants:+static-base+ 1024))
       ,@(loop for k below 16 collect `(mov :qword (@ (+ :rcx ,(* 8 k))) 0))
       ;; Generations (GC.md 5): the arena [ARENA_BASE, R14) is divided into the nursery
-      ;; (generation 0, U bytes), generations 1 and 2 (2U and 4U), and two 8U spaces for
-      ;; generation 3 (the second is the spare to-space of a major collection).  Every region
+      ;; (generation 0, U bytes), generations 1 and 2 (2U and 4U), and two 12U spaces for
+      ;; generation 3 (the second is the spare to-space of a major collection): 31U of 32.  Every region
       ;; has a cons half and a vector half.  GC state block in static space: +8 U, +24 stack
       ;; top, +40/+48 vector scan/free during a collection, +56 total collections (fixnum),
       ;; +80 generation being collected, +88/+96 its source/destination entries, +104 highest
@@ -3902,8 +3902,8 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov :qword (@ (+ :rbx 56)) 0)
       (mov :rcx :r13)
       ,@(loop for generation below 5
-              for shift in '(0 1 2 3 3)
-              append `((mov :rdx :rax)
+              for shift in '(0 1 2 2 2)
+              append `(,(if (< generation 3) '(mov :rdx :rax) '(lea :rdx (@ (+ :rax (* :rax 2)))))
                        (shl :rdx ,shift)
                        (mov (@ (+ :rbx ,(gc-entry generation 0))) :rcx)
                        (mov (@ (+ :rbx ,(gc-entry generation 8))) :rdx)
@@ -3915,7 +3915,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
                        (mov :r8 :rax)
                        ,@(case generation
                            (1 '((shr :r8 1)))
-                           ((3 4) '((shl :r8 1))))
+                           ((3 4) '((shl :r8 2))))
                        (mov (@ (+ :rbx ,(gc-entry generation 32))) :r8)
                        (mov :qword (@ (+ :rbx ,(gc-entry generation 40))) 0)
                        (add :rcx :rdx)))

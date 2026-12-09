@@ -777,7 +777,7 @@ verification), and logging of per-GC bytes copied, pinned pages, and times.
 
 The running kernel implements a simplified form of sections 4-6 without a page table:
 
-- The arena is split at boot into fixed regions `[gen0 U][gen1 2U][gen2 4U][gen3 8U][spare 8U]`; each has a cons half and a vector half with separate bump pointers (conses and vector headers cannot be told apart by a linear walk).
+- The arena is split at boot into fixed regions `[gen0 U][gen1 2U][gen2 4U][gen3 12U][spare 12U]` (U = arena/32 rounded to pages; generation 3 was 8U until M7, when compiling the runtime on the target outgrew it); each has a cons half and a vector half with separate bump pointers (conses and vector headers cannot be told apart by a linear walk).
 - `collect(g)` condemns exactly generation g and copies survivors to g+1 (generation 3 into the spare, after which the two swap). A cascade then collects g+1 when its half exceeds `half(g+1) - half(g)` bytes, which guarantees room; generation 3 over that trigger afterwards is out of memory.
 - Roots are the stack plus all non-clean 512-byte cards of generations above g, scanned over their used extents. Card states during a collection: 0 dirty, 1 clean, 2 scanned with no younger pointer (becomes clean), 3 still points to a younger generation (stays dirty).
 - Vectors larger than half the nursery are allocated directly in generation 3.

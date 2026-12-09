@@ -33,6 +33,8 @@ Gensym names start from 0, so compiling the same file twice gives the same bytes
          (*compile-file-pathname* input)
          (*compile-file-truename* (truename input))
          (*gensym-counter* 0)
+         ;; a DEFMACRO also compiles the code that installs the macro when the FASL is loaded
+         (*dump-macros* t)
          (*package* *package*)
          (*readtable* *readtable*)
          (eof (list nil)))

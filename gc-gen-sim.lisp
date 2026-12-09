@@ -4,7 +4,7 @@
 ;;; on target (GC.md 4-6 and 13), on a byte vector with the real descriptor, forwarding and
 ;;; card-table encodings.
 ;;;
-;;; Layout from ARENA_BASE: [gen0 U][gen1 2U][gen2 4U][gen3 8U][spare 8U].  Every region has a
+;;; Layout from ARENA_BASE: [gen0 U][gen1 2U][gen2 4U][gen3 12U][spare 12U].  Every region has a
 ;;; cons half and a vector half (vectors and strings) with separate bump pointers.  Collecting
 ;;; generation G condemns only G and copies its survivors to G+1 (generation 3 into the spare,
 ;;; after which the two swap).  A cascade then collects G+1 if its used cons or vector half is
@@ -54,7 +54,7 @@
 (defun make-gen-heap (&key (unit 4096) (root-count 8))
   "UNIT is the nursery size U in bytes (a multiple of 1024)."
   (assert (zerop (mod unit 1024)))
-  (let* ((total (* 23 unit))
+  (let* ((total (* 31 unit))
          (cards (ceiling total +card-bytes+)))
     (flet ((region-at (multiple size-multiple trigger)
              (make-region (+ +arena-base+ (* multiple unit)) (* size-multiple unit) trigger)))
@@ -65,8 +65,8 @@
        :regions (vector (region-at 0 1 0)
                         (region-at 1 2 (floor unit 2))
                         (region-at 3 4 unit)
-                        (region-at 7 8 (* 2 unit))
-                        (region-at 15 8 (* 2 unit)))
+                        (region-at 7 12 (* 4 unit))
+                        (region-at 19 12 (* 4 unit)))
        :counts (make-array 5 :initial-element 0)
        :roots (make-array root-count :initial-element +nil-descriptor+)))))
 

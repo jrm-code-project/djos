@@ -164,7 +164,10 @@ a file; returns the serial output once EXPECT (or a fatal message) shows up or T
     (unwind-protect
          (loop repeat (* 4 timeout)
                until (let ((s (read-file-string serial)))
-                       (or (search expect s) (search "DJOS: genesis: " s :start2 (max 0 (- (length s) 300)))
+                       (or (search expect s)
+                           ;; a genesis failure; "initrd of" is the line every boot prints
+                           (let ((p (search "DJOS: genesis: " s :from-end t)))
+                             (and p (not (eql (search "initrd of " s :start2 p) (+ p 15)))))
                            (search "arena exhausted" s) (search "halted" s) (search "CLC error" s)))
                do (sleep 0.25))
       (sb-ext:process-kill process 9)

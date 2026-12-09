@@ -26,8 +26,69 @@
   "Runtime files of macros and their compile-time helpers: compiled twice, first for the host only,
 then (at the end of the runtime) for the target only.")
 
+;;; The target's backquote on the host (M7): the target's reader (clc-runtime/reader.lisp) expands
+;;; backquote as it reads, into APPEND, LIST and COPY-LIST; SBCL's reader leaves quasiquote
+;;; structures that CLC expands into CONS and APPEND.  Reading the target's sources with this
+;;; readtable makes the code the host compiles the code the target compiles.
+
+(defvar *target-backquote-depth* 0)
+
+(defun target-unquote? (x) (and (consp x) (member (car x) '(target-unquote target-unquote-splicing target-unquote-nsplicing))))
+
+(defun target-backquote-expand (x)
+  ;; %BACKQUOTE-EXPAND, clc-runtime/reader.lisp
+  (cond ((and (consp x) (eq (car x) 'target-unquote)) (second x))
+        ((target-unquote? x) (error ",@ after backquote in ~S." x))
+        ((consp x) (target-backquote-list x))
+        ((simple-vector-p x) (list 'apply '#'vector (target-backquote-list (coerce x 'list))))
+        ((or (symbolp x) (consp x)) (list 'quote x))
+        (t x)))
+
+(defun target-backquote-list (x)
+  ;; %BACKQUOTE-LIST, clc-runtime/reader.lisp
+  (let ((pieces nil))
+    (loop
+      (cond ((null x) (return))
+            ((or (atom x) (eq (car x) 'target-unquote))
+             (push (target-backquote-expand x) pieces)
+             (return))
+            ((and (consp (car x)) (eq (caar x) 'target-unquote-splicing))
+             (push (list 'copy-list (second (car x))) pieces))
+            ((and (consp (car x)) (eq (caar x) 'target-unquote-nsplicing))
+             (push (second (car x)) pieces))
+            (t (push (list 'list (target-backquote-expand (car x))) pieces)))
+      (setq x (cdr x)))
+    (setq pieces (nreverse pieces))
+    (if (and pieces (null (cdr pieces)) (consp (car pieces)) (eq (caar pieces) 'list))
+        (car pieces)
+        (cons 'append pieces))))
+
+(defparameter *target-readtable*
+  (let ((readtable (copy-readtable nil)))
+    (set-macro-character
+     #\` (lambda (stream char)
+           (declare (ignore char))
+           (target-backquote-expand (let ((*target-backquote-depth* (1+ *target-backquote-depth*)))
+                                      (read stream t nil t))))
+     nil readtable)
+    (set-macro-character
+     #\, (lambda (stream char)
+           (declare (ignore char))
+           (when (<= *target-backquote-depth* 0) (error "Comma not inside a backquote."))
+           (let* ((next (read-char stream t nil t))
+                  (kind (case next
+                          (#\@ 'target-unquote-splicing)
+                          (#\. 'target-unquote-nsplicing)
+                          (t (unread-char next stream) 'target-unquote))))
+             (list kind (let ((*target-backquote-depth* (1- *target-backquote-depth*)))
+                          (read stream t nil t)))))
+     nil readtable)
+    readtable)
+  "The host's readtable for the target's sources: backquote as the target's reader expands it.")
+
 (defun runtime-file-forms (name)
-  (djos-clc:read-source-file (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" name))))
+  (let ((*readtable* *target-readtable*))
+    (djos-clc:read-source-file (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" name)))))
 
 (defun traced-file-forms (name forms)
   ;; *TRACE-LOAD* naming a file reports each of its toplevel forms; T reports each file

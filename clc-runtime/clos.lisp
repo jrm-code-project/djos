@@ -2428,4 +2428,8 @@
     (let ((symbol (if (second entry)
                       (let ((s (find-symbol (first entry) "COMMON-LISP"))) (import (list s) mop) s)
                       (intern (first entry) mop))))
-      (export (list symbol) mop))))
+      (export (list symbol) mop)
+      ;; DJOS-SYSTEM has SB-MOP's own symbols, as the host's does (clc.lisp): the runtime's sources,
+      ;; read in DJOS-SYSTEM on the target, then name the same symbols as the host-compiled runtime
+      (unless (or (second entry) (eq (find-symbol (first entry) "DJOS-SYSTEM") symbol))
+        (shadowing-import (list symbol) "DJOS-SYSTEM")))))

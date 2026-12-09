@@ -30,6 +30,7 @@
   "The forms of TEXT read as the target reads a file it compiles: its features, starting in
 COMMON-LISP-USER (DJOS-CL-USER on the host), IN-PACKAGE forms changing the package."
   (let ((*package* (find-package "DJOS-CL-USER"))
+        (*readtable* *target-readtable*)
         (*features* *target-features*)
         (*read-default-float-format* 'single-float)
         (forms '()))
@@ -45,7 +46,10 @@ COMMON-LISP-USER (DJOS-CL-USER on the host), IN-PACKAGE forms changing the packa
   "The stage-0 compiler: the COFF object of /src/compiler.lisp compiled by CLC on the host (the
 runtime is compiled first, which gives CLC the runtime's macros)."
   (let ((*gensym-counter* 0))
-    (djos-clc::unit-object-bytes (read-target-source (compiler-source-text)) :name "COMPILER")))
+    ;; as the target's COMPILE-FILE does: a DEFMACRO also installs the macro at load time
+    (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t)
+                                       (read-target-source (compiler-source-text)))
+                                 :name "COMPILER")))
 
 (defun fasl-bundle (members)
   "A FASL bundle (FASL.md 11) of the byte vectors MEMBERS."
@@ -197,7 +201,7 @@ CLC's sources cannot name the kernel's constants, since the target compiles them
 
 (test native-compile-file
   "Stage 0 loads from the initrd, COMPILE-FILE compiles natively on the target and FASLOAD links the
-result."
+result; loading the FASL defines the file's macros."
   (let ((output (selfhost-boot "(cold-boot)
 (load-warm-modules)
 (with-open-file (s \"/tmp/small.lisp\" :direction :output)
@@ -206,10 +210,11 @@ result."
 (defun lp (n) (loop for i below n collect (* i i)))\" s))
 (compile-file \"/tmp/small.lisp\" :output-file \"/tmp/small.fasl\")
 (fasload \"/tmp/small.fasl\")
-(format t \"~&RESULTS ~S ~S ~S ~S~%\" (sq 12) (hit) (pt-sum (make-pt :x 3 :y 4)) (lp 5))
+(format t \"~&RESULTS ~S ~S ~S ~S ~S~%\" (sq 12) (hit) (pt-sum (make-pt :x 3 :y 4)) (lp 5)
+        (and (macro-function 'twice) (eval '(let ((n 0)) (twice (incf n)) n))))
 " :timeout 900)))
     (is (search "DJOS: fasloaded /warm/compiler.fasl" output))
-    (is (search "RESULTS 144 2 7 (0 1 4 9 16)" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
+    (is (search "RESULTS 144 2 7 (0 1 4 9 16) 2" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
 
 (def-suite clc-selfhost :description "The target compiles CLC with itself to a fixed point (D42; long)")
 (in-suite clc-selfhost)
@@ -218,3 +223,48 @@ result."
   "The definition of done: stage 1 and stage 2, both compiled on the target, are the same bytes."
   (let ((output (selfhost-boot *fixed-point-script* :timeout 5400)))
     (is (search "*** DJOS IS FULLY SELF-HOSTING ***" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
+
+(defun warm-runtime-module-names ()
+  "The runtime files that genesis loads as warm modules /boot/NAME.fasl (D43)."
+  (loop for name in *runtime-files*
+        unless (or (member name *genesis-files* :test #'string=) (member name *macro-files* :test #'string=))
+          collect name))
+
+(defun runtime-fixed-point-script (modules)
+  "A script that compiles the compiler and each of MODULES on the target and compares each FASL with
+the one the target was booted from, printing RUNTIME-FIXED-POINT NAME EQUAL or DIFFER per file."
+  (with-standard-io-syntax
+    (let ((*package* (find-package "DJOS-CLC-TEST")))
+      (format nil "(cold-boot)
+(load-warm-modules)
+(defun booted-file (name)
+  (let ((f (find name (djos-system::%initrd-files) :key #'first :test #'string=)))
+    (djos-system::%memory-bytes (second f) (third f))))
+(defun compare (what source booted out)
+  (compile-file source :output-file out)
+  (let* ((a (booted-file booted)) (b (djos-system::%file-bytes out)) (m (mismatch a b)))
+    (format t \"~~&RUNTIME-FIXED-POINT ~~A ~~:[EQUAL~~;DIFFER~~] ~~D ~~D ~~S~~%\" what m (length a) (length b) m)
+    (delete-file out)))
+(compare \"compiler\" \"/src/compiler.lisp\" \"/warm/compiler.fasl\" \"/tmp/compiler.fasl\")
+(dolist (name '~S)
+  (compare name (format nil \"/src/runtime/~~A.lisp\" name) (format nil \"/boot/~~A.fasl\" name)
+           (format nil \"/tmp/~~A.fasl\" name)))
+(format t \"~~&RUNTIME-FIXED-POINT DONE~~%\")
+" modules))))
+
+(test runtime-fixed-point
+  "M7 (D48): compiled on the target, the compiler and every warm runtime module are the bytes of the
+FASLs the target was booted from."
+  (let* ((modules (warm-runtime-module-names))
+         (output (selfhost-boot (runtime-fixed-point-script modules)
+                                :timeout 5400 :expect "RUNTIME-FIXED-POINT DONE"
+                                :extra-files (loop for name in modules
+                                                   collect (cons (format nil "/src/runtime/~A.lisp" name)
+                                                                 (remove #\Return (uiop:read-file-string
+                                                                                   (asdf:system-relative-pathname
+                                                                                    "djos-clc" (format nil "clc-runtime/~A.lisp" name)))))))))
+    (dolist (name (cons "compiler" modules))
+      (is (search (format nil "RUNTIME-FIXED-POINT ~A EQUAL" name) output)
+          "~A: ~A" name (let ((p (search (format nil "RUNTIME-FIXED-POINT ~A " name) output)))
+                          (if p (subseq output p (or (position #\Newline output :start p) (length output)))
+                              (subseq output (max 0 (- (length output) 2000)))))))))
