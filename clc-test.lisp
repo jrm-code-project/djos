@@ -474,6 +474,46 @@ safe point) and the results stay exact."
     (is (<= 3 (or (output-number "CPUS-USED" output) 0)) "threads ran on too few CPUs:~%~A" output)
     (check-threads-output output)))
 
+(test vector-regions-smp
+  "Small vectors, strings and closures come from each thread's vector region without the kernel lock
+(D63): four threads on four CPUs keep objects with known contents while making enough garbage for
+nursery collections, a large vector now and then on the locked path; every kept object stays exact."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (let ((gc0 (djos-system::%gc-count)))
+                     (let ((threads
+                             (loop for k from 1 to 4
+                                   collect (let ((k k))
+                                             (djos-system::make-thread
+                                              (lambda ()
+                                                (let ((bad 0) (letter (code-char (+ 64 k))))
+                                                  (dotimes (round 40)
+                                                    (let ((keep (loop for i below 300
+                                                                      collect (case (mod i 3)
+                                                                                (0 (vector k i round))
+                                                                                (1 (make-string 3 :initial-element letter))
+                                                                                (t (let ((x (* k i))) (lambda () x))))))
+                                                          (big (make-array 3000 :initial-element k)))
+                                                      (dotimes (j 20000)
+                                                        (if (= 0 (mod j 5000)) (make-array 3000) (vector j j)))
+                                                      (loop for i below 300 for o in keep
+                                                            do (unless (case (mod i 3)
+                                                                         (0 (and (eql (svref o 0) k) (eql (svref o 1) i)
+                                                                                 (eql (svref o 2) round)))
+                                                                         (1 (and (= (length o) 3) (every (lambda (c) (eql c letter)) o)))
+                                                                         (t (eql (funcall o) (* k i))))
+                                                                 (incf bad)))
+                                                      (unless (every (lambda (e) (eql e k)) big) (incf bad))))
+                                                  bad)))))))
+                       (format t "~&REGIONS-BAD ~D~%REGIONS-GCS ~D~%"
+                               (reduce #'+ (mapcar #'djos-system::join-thread threads))
+                               (- (djos-system::%gc-count) gc0)))))
+                 :timeout 600 :qemu-arguments '("-smp" "4"))))
+    (is (search "DJOS: 4 CPUs online" output) "the APs did not come up:~%~A" output)
+    (is (eql 0 (output-number "REGIONS-BAD" output)) "objects changed:~%~A" output)
+    (is (plusp (or (output-number "REGIONS-GCS" output) 0)) "no collection ran:~%~A" output)
+    (is (search "DJOS: compiled code returned" output))))
+
 ;;; ---- device interrupts and blocking (M6, D47)
 
 (test blocking-waits

@@ -385,3 +385,62 @@ waited on.
   in the same word belong to channels that do not signal (StorVSC's
   inbound ring stays masked).
 - VMBus messages also arrive on SINT2, so they wake the reader for nothing.
+
+## D63. Each thread allocates small vectors, strings and closures from its own region, without the kernel lock (D45 step 5; GC.md 5; THREADS.md 3)
+**Problem.** `:vector-alloc` and `:string-alloc`, which serve every vector, string and closure, took
+the kernel lock for each object and zeroed it while holding the lock. Conses already came from a
+per-thread region. Measured under `-smp 4` with WHPX, each thread making 1M objects and no
+collection running:
+
+| Objects | 1 thread | 2 threads | 4 threads |
+|---|---|---|---|
+| closures | 16 ms | 120 ms | 482 ms |
+| `(vector i i)` | 44 ms | 167 ms | 542 ms |
+
+Conses took 4, 6 and 8 ms.
+
+**Decision.**
+- The thread block's reserved `:boxed-free`/`:boxed-end` (THREADS.md 3) delimit the running thread's
+  vector region: a piece of the nursery's vector half, `+vector-chunk-bytes+` (64 KiB) or what is
+  left.
+- **Fast path, no lock:** an object of at most `+vector-region-max+` (16 KiB) that fits is bumped
+  from the region. Its header and length are written, then a filler header over the rest of the
+  region, then `:note-object` for the object.
+- **The region always parses:** the objects allocated, then one filler simple-vector of zeros. Its
+  length is a fixnum count of words; sizes are multiples of 16, so the rest is 0 bytes or at least
+  16.
+- **Refill:** under the lock, the thread takes the region from generation 0's vector free pointer
+  (`(gc-entry 0 24)`). It unlocks, then zeroes the region, writes the filler and notes it in the
+  first-object table outside the lock.
+  - A world stop never parks a thread in kernel text (`:irq-stop`), so no collection walks a region
+    while its thread is filling it.
+  - Only that thread writes the table entries for the region's cards.
+- **The first-object table:** an entry for a card start inside the region's rest points at the
+  region's start, an object start before it. `:gc-evacuate-ambiguous` walks forward from the entry,
+  so it reaches any object of the region. Card scanning reads only older generations.
+- **Everything else stays under the lock:** larger objects, a refill when the vector half cannot
+  hold the object, and the collections themselves.
+- A nursery collection empties every thread's vector region, as it does the cons regions.
+  `generation-bytes` 0 leaves out the running thread's unused region.
+- **Against the specs:** GC.md 3.1 and THREADS.md 3 give a thread a boxed and an unboxed region.
+  Here one region, the boxed fields, holds vectors, closures, strings and octet vectors alike,
+  because the nursery has one vector half for both; `unboxed_free`/`unboxed_end` stay unused. GC.md
+  3.1's fast path is inline code in a pseudo-atomic section; this one is a kernel routine, which a
+  world stop does not interrupt.
+
+**Result.** The same measurement:
+
+| Objects | 1 thread | 2 threads | 4 threads |
+|---|---|---|---|
+| closures | 7 ms | 11 ms | 20 ms |
+| `(vector i i)` | 34 ms | 37 ms | 39 ms |
+
+CLC-QEMU `vector-regions-smp` runs 4 threads on 4 CPUs. Each keeps 300 small objects of known
+contents per round, plus a 24 KiB vector on the locked path, among enough garbage for 172 nursery
+collections. Every object stays exact.
+
+**Limitation.**
+- A thread's unused region is lost until the next nursery collection: up to 64 KiB a thread.
+- Larger objects, the refills, the DMA pool and the page tables still share the one kernel lock.
+- The 4-thread closure case is still about 3× the 1-thread one. What remains is memory bandwidth
+  and, probably, WHPX backing guest pages on first touch, not the lock.

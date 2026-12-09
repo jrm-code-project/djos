@@ -5,6 +5,21 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Per-thread vector regions (2026-12-09, D63). Measured under `-smp 4`, WHPX, each thread making 1M
+  objects, no collection, before → after:
+  - closures: 1 thread 16 → 7 ms, 2 threads 120 → 11 ms, 4 threads 482 → 20 ms;
+  - `(vector i i)`: 44 → 34 ms, 167 → 37 ms, 542 → 39 ms;
+  - `(make-string 2)`, mostly the runtime's own `make-string`: 161 → 155 ms, 205 → 173 ms,
+    474 → 180 ms;
+  - conses, already per thread: 5, 6, 7 ms, unchanged.
+
+  Zeroing a new region outside the lock took the 4-thread closure case from 28 to 20 ms. New
+  CLC-QEMU test `vector-regions-smp` (4 checks) passed 3 times out of 3 alone, with 172 nursery
+  collections a run.
+
+  Full run, `--accel whpx --selfhost`: 1,406 checks, none failed, 35 min 5 s. `kernel-fixed-point`:
+  the target's build of the new kernel equals the host's, 225,792 bytes.
+
 - Export thunks (2026-12-09, D58). At 2.5 GiB, OVMF loaded the kernel near `#x9DC00000`. The
   REL32 calls from code in the boot heap wrapped, and the boot faulted at `RIP ffffffff9dcdf44d`.
   This was found when `disk-fixed-point` ran out of its 2 GiB arena.

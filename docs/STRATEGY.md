@@ -329,9 +329,10 @@ spec and DECISIONS.md, never silently.
 
 ## 11. Immediate Next Actions
 
-1. Split the kernel lock (D45 step 5) where contention shows: allocation regions per thread for
-   vectors, a DMA pool lock, a page-table lock. (Quicklisp: `quickload` compiles natively, and
-   with `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.)
+1. Split the rest of the kernel lock (D45 step 5) where contention shows: a DMA pool lock, a
+   page-table lock. Small vectors, strings and closures no longer take it (D63); measure under
+   `-smp 4` as D63 did before splitting. (Quicklisp: `quickload` compiles natively, and with
+   `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.)
 2. Add a TLB shootdown IPI before anything unmaps pages at run time (D45 step 5).
 
 ---
