@@ -399,7 +399,8 @@ was loaded from (`EFI_LOADED_IMAGE_PROTOCOL.DeviceHandle`,
 `GetPosition`, reads it into `EfiLoaderData` pages below 4 GiB
 (`AllocateMaxAddress`), and after `ExitBootServices()` writes the **boot
 information block** (BOOT.md 2) at static base + 3392: magic `DJOSBOOT`,
-version 1, the bundle's address, length and CRC-32, and flag bit 0. Every
+version 1, the bundle's address, length and CRC-32, flag bit 0, and the
+ACPI RSDP (D51). Every
 kernel writes the block; without a file the length is 0. Loader-data pages
 are not conventional memory, so the boot heap and the arena never take them.
 

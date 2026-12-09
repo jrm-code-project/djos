@@ -5,6 +5,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- The MADT (2026-12-09, D51; M6). CLC-QEMU `acpi-madt` (9 checks, WHPX, `-smp 2`):
+  - the kernel finds the RSDP in OVMF's configuration table;
+  - the runtime walks the XSDT (FACP and APIC present, checksums valid);
+  - the MADT gives the local APIC at #xFEE00000 with the PC-AT flag;
+  - both CPUs come out enabled and online;
+  - the I/O APIC is at #xFEC00000 with GSI base 0 and 24 pins;
+  - the ISA override puts IRQ 0 on GSI 2, and the LINT1 NMI is recorded;
+  - COM1's IRQ 4 is routed through it.
+
+  The first run stopped at genesis with "the initrd fails its CRC-32": the new boot-info line
+  overwrote RAX, which still held the bundle's address. `genesis-disk-listener` still sees COM1
+  interrupting, now routed from the MADT.
 - The data disk in the genesis listener (2026-12-09, D50; M6). CLC-QEMU `genesis-disk-listener`
   (22 checks, WHPX) now attaches a 64 MiB data disk made by data-disk.lisp. The listener mounts it
   at `/data/` and reads the host's file. A source written there is compiled to `/data/sq.fasl`,

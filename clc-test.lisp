@@ -986,3 +986,34 @@ equal and the volume marked clean."
                (is (logbitp 27 (djos-disk-image::get-integer disk (+ fat1 4) 4)))
                (is (not (logbitp 0 (aref disk (+ base #x41))))))))
       (ignore-errors (delete-file file)))))
+
+;;; ---- ACPI and the MADT (HAL.md H2, 6; D51)
+
+(test acpi-madt
+  "The kernel finds the RSDP in the UEFI configuration table; the runtime walks the XSDT and reads
+the MADT of QEMU's q35 with two CPUs: both local APICs (enabled, online), the I/O APIC at #xFEC00000
+with its 24 pins, ISA IRQ 0's override to GSI 2 and the LINT1 NMI; COM1's IRQ 4 is routed through
+it."
+  (let ((output (boot-split '((in-package "DJOS-CL-USER")
+                              (let ((tables (djos-system::acpi-tables)) (m (djos-system::madt)))
+                                (format t "~&TABLES ~:[NO~;FACP~] ~:[NO~;APIC~]~%"
+                                        (member "FACP" tables :test #'string=) (member "APIC" tables :test #'string=))
+                                (format t "~&LAPIC ~X PCAT ~S~%" (djos-system::madt-local-apic-address m)
+                                        (djos-system::madt-pc-at-compatible m))
+                                (format t "~&CPUS ~S~%" (djos-system::machine-cpus))
+                                (format t "~&IOAPICS ~S~%" (mapcar (lambda (a) (list (second a) (third a) (fourth a)))
+                                                                    (djos-system::madt-io-apics m)))
+                                (format t "~&IRQ0 ~S~%" (second (assoc 0 (djos-system::madt-overrides m))))
+                                (format t "~&NMI-LINT ~S~%" (mapcar #'second (djos-system::madt-nmis m)))
+                                (format t "~&COM1-VECTOR ~:[NONE~;SOME~]~%" (plusp (djos-system::%console-interrupts-start)))))
+                            :timeout 300 :qemu-arguments '("-smp" "2"))))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (has "DJOS: 2 CPUs online")
+      (has "TABLES FACP APIC")
+      (has "LAPIC FEE00000 PCAT T")
+      (has "CPUS ((:APIC-ID 0 :ENABLED T :ONLINE T) (:APIC-ID 1 :ENABLED T :ONLINE T))")
+      (has "IOAPICS ((4273995776 0 24))")
+      (has "IRQ0 2")
+      (has "NMI-LINT (1)")
+      (has "COM1-VECTOR SOME")
+      (has "DJOS: compiled code returned"))))

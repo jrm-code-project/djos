@@ -2759,7 +2759,8 @@ yields 0 instead of stopping the loader.")
   "The boot information block (BOOT.md 2, COLD.md 4.4), 64 bytes written right after ExitBootServices
 in every build: +0 magic \"DJOSBOOT\", +8 version (1), +16 address and +24 length of the warm bundle
 the UEFI stage staged from \\warm.bundle on the boot volume (0 if none), +32 its CRC-32, +40 flags
-(bit 0: a warm bundle is present).")
+(bit 0: a warm bundle is present), +48 the physical address of the ACPI RSDP from the UEFI
+configuration table (0 if none; HAL.md H2).")
 (defparameter *boot-info-magic*
   (loop for c across "DJOSBOOT" for shift from 0 by 8 sum (ash (char-code c) shift))
   "\"DJOSBOOT\" as a little-endian 64-bit word.")
@@ -3608,6 +3609,8 @@ bytes, and clears the RESOLVE-NAME flag."
     (mov (@ (+ :rdi 24)) :rcx)
     (mov :qword (@ (+ :rdi 32)) 0)
     (mov :qword (@ (+ :rdi 40)) 0)
+    (mov :rdx (@ (+ :rsp #x90)))         ; RAX still holds the bundle's address
+    (mov (@ (+ :rdi 48)) :rdx)
     (test :rcx :rcx)
     (je :boot-info-done)
     (mov :rsi :rax)
@@ -3660,6 +3663,39 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov :r14 (@ (+ :r15 #x60)))       ; EFI_BOOT_SERVICES
       (mov :rax (@ (+ :r15 #x58)))       ; EFI_RUNTIME_SERVICES, kept for ResetSystem
       (mov (@ (+ :rsp #x58)) :rax)
+      ;; [RSP+#x90]: the ACPI RSDP from the configuration table (HAL.md H2): the ACPI 2.0 entry, else
+      ;; the ACPI 1.0 one, else 0.  Each entry is a GUID and a pointer, 24 bytes.
+      (mov :qword (@ (+ :rsp #x90)) 0)
+      (mov :rcx (@ (+ :r15 #x68)))       ; NumberOfTableEntries
+      (mov :rsi (@ (+ :r15 #x70)))       ; ConfigurationTable
+      (:label :acpi-scan)
+      (test :rcx :rcx)
+      (je :acpi-scan-done)
+      (mov :rdx (@ :rsi))
+      (mov :r8 (@ (+ :rsi 8)))
+      (mov :rax #x11D3E4F18868E871)      ; 8868E871-E4F1-11D3-BC22-0080C73C8881, ACPI 2.0
+      (cmp :rdx :rax)
+      (jne :acpi-scan-1.0)
+      (mov :rax #x81883CC7800022BC)
+      (cmp :r8 :rax)
+      (jne :acpi-scan-1.0)
+      (mov :rax (@ (+ :rsi 16)))
+      (mov (@ (+ :rsp #x90)) :rax)
+      (jmp :acpi-scan-done)
+      (:label :acpi-scan-1.0)
+      (mov :rax #x11D32D88EB9D2D30)      ; EB9D2D30-2D88-11D3-9A16-0090273FC14D, ACPI 1.0
+      (cmp :rdx :rax)
+      (jne :acpi-scan-next)
+      (mov :rax #x4DC13F279000169A)
+      (cmp :r8 :rax)
+      (jne :acpi-scan-next)
+      (mov :rax (@ (+ :rsi 16)))
+      (mov (@ (+ :rsp #x90)) :rax)
+      (:label :acpi-scan-next)
+      (add :rsi 24)
+      (sub :rcx 1)
+      (jmp :acpi-scan)
+      (:label :acpi-scan-done)
       (mov :qword (@ (+ :rsp #x50)) 0)
       ,@(when console
           ;; LocateProtocol(&gEfiGraphicsOutputProtocolGuid, NULL, &gop); no GOP is not an error

@@ -1,4 +1,4 @@
-# Decisions D45, D47: Threads and Interrupts
+# Decisions D45, D47, D51: Threads, Interrupts and the MADT
 
 Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules.
 
@@ -189,7 +189,7 @@ Step 5, as built (SMP):
   memory map, copies a hand-encoded trampoline there, and patches it with the BSP's CR4, CR3, EFER
   and CR0 and the address of `:ap-entry`. LAP has no 16-bit mode. The trampoline goes from real
   mode straight to long mode. It then broadcasts INIT, waits 10 ms, and sends two SIPIs.
-  - **Deviation:** the APs are not enumerated from the ACPI MADT, because a broadcast to all but
+  - **Deviation** (kept by D51, which checks it): the APs are not enumerated from the ACPI MADT, because a broadcast to all but
     self reaches every enabled CPU. An AP takes the next block with LOCK XADD and halts if none is
     left.
   - Each AP then:
@@ -287,7 +287,7 @@ static rings, with deferred handlers after them.
   APIC to a vector (physical, fixed, edge, active high), and sets the UART's IER and MCR.OUT2.
   `%console-read-byte` blocks on that counter for at most 10 ticks at a time. Between waits it
   polls the keyboards, which do not interrupt: the i8042's IRQ 1 is not routed, and the Hyper-V
-  keyboard's SINT2 is counted but not waited on. Deviation: the I/O APIC is assumed at #xFEC00000
+  keyboard's SINT2 is counted but not waited on. Deviation (lifted by D51): the I/O APIC is assumed at #xFEC00000
   with IRQ 4 on pin 4, as on QEMU's q35 and Hyper-V. It is checked by reading its version, not
   taken from the MADT.
 - **`sleep`** blocks too, on vector 0's counter, which never changes, for at most 10 ticks at a
@@ -309,3 +309,43 @@ Verification: CLC-QEMU `blocking-waits` checks:
 `virtio-net-ping` sees the NIC on vector 49 with interrupts counted. `genesis-disk-listener` reads
 what is typed with COM1 interrupting (`(:CONSOLE-INTERRUPTS T)`). The network, thread and timer
 tests pass unchanged.
+
+## D51. The MADT routes device interrupts and lists the CPUs (HAL.md H2, 6.1, 6.3; M6)
+**Problem.** D47 assumed the I/O APIC at #xFEC00000 with ISA IRQ 4 on pin 4,
+which holds on QEMU's q35 and on Hyper-V but on nothing in general. D45
+started the APs by broadcast and so did not know which CPUs the machine has.
+HAL.md 6.1 takes the I/O APICs, their GSI ranges and the ISA overrides from
+the MADT.
+**Decision.**
+- **The kernel** finds the ACPI RSDP before ExitBootServices: the ACPI 2.0
+  entry of the UEFI configuration table, else the ACPI 1.0 one. It records
+  the address at +48 of the boot information block.
+- **Runtime file `clc-runtime/acpi.lisp`**, a warm module before `system`,
+  checks the RSDP and walks the XSDT, or the RSDT before ACPI 2.0. Every
+  table's checksum is checked. The tables are read in place, in the
+  identity-mapped first 4 GiB.
+- **`(madt)`** parses the MADT: local APIC and x2APIC entries (APIC ID,
+  enabled, online-capable), I/O APICs (ID, address, GSI base, and the number
+  of pins, from the I/O APIC's version register), ISA interrupt source
+  overrides (GSI, polarity, trigger), NMI entries and the PC-AT flag.
+- **`(route-gsi gsi vector &key apic-id polarity trigger)`** programs the
+  redirection entry of the I/O APIC that owns the GSI: fixed delivery,
+  physical destination, by default the boot CPU. `%route-isa-irq` applies
+  the override for an ISA IRQ first. COM1's IRQ 4 is routed this way; the
+  old fixed address is used only when there is no MADT.
+- **`(machine-cpus)`** lists the MADT's CPUs, each marked enabled and online
+  by matching its APIC ID against the kernel's per-CPU blocks.
+- `acpi-tables`, `madt`, `machine-cpus` and `route-gsi` are in
+  COMMON-LISP-USER.
+**Rejected.** Starting the APs one by one from the MADT's list (INIT-SIPI per
+APIC ID). The broadcast reaches every enabled CPU, the per-CPU block limit
+stops extras, and `machine-cpus` shows any difference. Parsing the MADT in the
+kernel's assembly. Copying the tables into the boot heap, as HAL.md H2 has it:
+the firmware's ACPI memory is never reused, since only conventional memory is.
+**Limitation.**
+- Level-triggered GSIs are refused (D47's raw handlers do not quiet the
+  device).
+- The MADT's NMI entries are recorded but LINT0/1 are not programmed from
+  them.
+- Interrupts go to the boot CPU (no round-robin).
+- Tables above 4 GiB are ignored.

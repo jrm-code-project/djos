@@ -80,6 +80,7 @@ subject, or in a new file listed here.
 | D48 | M7: the target rebuilds the runtime, the kernel and its boot disk byte for byte (the bootstrap fixpoint) | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D49 | Block devices in the CLC runtime: virtio-blk by MSI-X behind a synchronous sector interface | [storage-and-images.md](decisions/storage-and-images.md) |
 | D50 | GPT and read-write FAT32 in the CLC runtime, mounted at directories of the CL file system | [storage-and-images.md](decisions/storage-and-images.md) |
+| D51 | The MADT routes device interrupts (I/O APICs, ISA overrides) and lists the CPUs | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 
@@ -139,10 +140,11 @@ subject, or in a new file listed here.
   validated ambiguous roots, not pinned. The APs are started by an INIT-SIPI
   broadcast, and collections stop the world by IPI. The remaining
   simplifications are listed in D45: one kernel lock, one ring with no run
-  queues, no MADT and no TLB shootdown.
+  queues, APs started by broadcast (D51 checks them against the MADT) and no
+  TLB shootdown.
 - M6 (D47) has begun. Threads block on a word (`%wait-word`), and device
   vectors count interrupts that wake them. virtio-net receives by MSI-X, and
-  COM1 input arrives through the I/O APIC (assumed at #xFEC00000; no MADT).
+  COM1 input arrives through the I/O APIC, routed from the MADT (D51).
   `sleep` blocks. Not yet done: level-triggered lines, PS/2 and the Hyper-V
   keyboard by interrupt, NVMe, LFS, and interrupt-driven storage. The old
   compiler's storage drivers stay polled. The TLS area is 3808

@@ -65,10 +65,11 @@ right after `ExitBootServices()`, at static base + 3392 (64 bytes):
 | 24 | its length in bytes; 0 if none was staged |
 | 32 | its CRC-32 (FASL.md 11) |
 | 40 | flags: bit 0, a warm bundle is present |
-| 48-63 | reserved |
+| 48 | physical address of the ACPI RSDP, from the UEFI configuration table (ACPI 2.0 entry, else 1.0); 0 if none |
+| 56-63 | reserved |
 
 Compiled code reads it through the raw primitive `(boot-info)`. The memory
-map, command line, framebuffer and RSDP are not recorded yet.
+map, command line and framebuffer are not recorded yet.
 
 The boot kernel immediately:
 1. switches to its own small static stack (16 KiB, 16-byte aligned) located in
