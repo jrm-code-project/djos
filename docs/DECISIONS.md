@@ -128,11 +128,14 @@ subject, or in a new file listed here.
   another thread: no handler runs Lisp in the interrupted thread, so nothing
   can run inside a cleanup yet. CLC's `cg-uwp` must set `INTERRUPTS_DISABLED`
   around its cleanups before deferred handlers or `interrupt-thread` exist.
-- M5 (D45) has reached step 4: threads on one CPU with a preemptive
-  scheduler (10 ms slices of the 1000 Hz local APIC timer), pseudo-atomic
-  sections, per-thread cons chunks and TLS, and a collector that scans every
-  thread. Each thread's stack and values buffer are scanned as validated
-  ambiguous roots, not pinned. SMP (step 5) is next. The TLS area is 3808
+- M5 (D45) is complete through step 5, SMP. Threads run on every CPU under a
+  preemptive scheduler (10 ms slices of the 1000 Hz local APIC timer), with
+  pseudo-atomic sections, per-thread cons chunks and TLS, and a collector that
+  scans every thread. Each thread's stack and values buffer are scanned as
+  validated ambiguous roots, not pinned. The APs are started by an INIT-SIPI
+  broadcast, and collections stop the world by IPI. The remaining
+  simplifications are listed in D45: one kernel lock, one ring with no run
+  queues, no MADT and no TLB shootdown. The TLS area is 3808
   slots, not 4064, because CLC's values buffer takes its top 2 KiB.
 
 ## 5. Validation record

@@ -28,6 +28,9 @@
   "The next unassigned TLS index (THREADS.md 4), shared by every thread.")
 (defconstant +runtime-root-slot+ 10 "Static root slot of the runtime's package registry.")
 
+(defconstant +tls-lock-address+ (+ djos-constants:+static-base+ 8200)
+  "The spinlock over the TLS counter (D45 step 5); the kernel zeroes it at boot.")
+
 (defconstant +nil+ djos-constants:+nil-descriptor+)
 (defconstant +t+ djos-constants:+t-descriptor+)
 (defparameter +unbound+ (djos-constants:widetag :unbound-marker))

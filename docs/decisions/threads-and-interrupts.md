@@ -46,7 +46,7 @@ Step 1, as built:
   neither the kernel guesses 100 MHz. The PIT comes first because QEMU on the Windows Hypervisor
   Platform reports the Hyper-V MSRs too, while its APIC timer counts at a different rate from the
   one they give. No ACPI parsing is needed yet.
-- Until step 5 brings per-CPU blocks, the timer state lives in an interrupt state block at static
+- The timer state lives in an interrupt state block at static
   base + 12288 (`*interrupt-fields*`: tick count, APIC mode and base, counts per millisecond,
   calibration source, unexpected-vector count). It is exported as `GENERIC-INTERRUPT-STATE` and read
   by the CLC primitive `%interrupt-state`. The CLC runtime takes its TSC rate from this block, not
@@ -89,9 +89,10 @@ Step 3, as built (CLC; the old compiler has no special bindings):
   header (THREADS.md 4, OBJECT-LAYOUT.md 7); widetags are compared by their low byte, so nothing
   else notices. A symbol gets its index the first time it is bound (`clc-tls-index`): one counter
   at static base + 8192, shared by every thread, starting at #x100 and failing with
-  `:tls-exhausted` (error code 7) at the values buffer. There is no free list or TLS lock yet:
-  symbols are never freed with an index (no immobile sweep), and until step 5 one CPU hands
-  indexes out with interrupts unable to bind.
+  `:tls-exhausted` (error code 7) at the values buffer. There is no free list:
+  symbols are never freed with an index (no immobile sweep). Step 5 adds a spinlock at static
+  base + 8200, taken inside the pseudo-atomic section, and the symbol's header is checked again
+  under it, so two CPUs binding the same new symbol agree on one index.
 - Every thread's TLS cells start as the no-TLS-value marker. Reading a special (`clc-special-ref`)
   takes the thread's cell unless the symbol has no index or the cell holds the marker, then the
   global value cell; setting one (`clc-special-set`) writes the same place, with a card mark only
@@ -173,6 +174,75 @@ Step 4, as built (one CPU; CLC's runtime file `threads.lisp`):
     collections with exact sums;
   - a failing thread and a stack overflow in a thread;
   - the switch count, and the ring back to one thread.
+
+Step 5, as built (SMP):
+- **Per-CPU blocks** (OS.md 3.2). The BSP reserves 32 blocks of 36 KiB (`+max-cpus+`,
+  `+cpu-block-bytes+`) from the boot heap and points IA32_GS_BASE at its own. A block holds:
+  - its fields (`*cpu-fields*`: self, CPU id, APIC id, current thread, idle thread, slice, online,
+    parked);
+  - its own GDT and TSS (IST 1 on its own 16 KiB stack);
+  - an idle thread block, a small stack for exiting threads, and the idle thread's 16 KiB stack.
+
+  The running thread is the CPU's `current_thread`. Each thread block gains `:cpu` at +#xC0, the
+  block of the CPU that runs it, or 0 if none does.
+- **AP bring-up** (OS.md 3.1). The BSP finds the highest conventional page below 1 MiB in the UEFI
+  memory map, copies a hand-encoded trampoline there, and patches it with the BSP's CR4, CR3, EFER
+  and CR0 and the address of `:ap-entry`. LAP has no 16-bit mode. The trampoline goes from real
+  mode straight to long mode. It then broadcasts INIT, waits 10 ms, and sends two SIPIs.
+  - **Deviation:** the APs are not enumerated from the ACPI MADT, because a broadcast to all but
+    self reaches every enabled CPU. An AP takes the next block with LOCK XADD and halts if none is
+    left.
+  - Each AP then:
+    - loads its own GDT and TSS, the BSP's IDT, GS, and R12;
+    - enables its local APIC in the BSP's mode (xAPIC or x2APIC);
+    - starts its timer at the BSP's calibration;
+    - becomes its idle thread (`sti; hlt` in a loop).
+  - The BSP waits until every AP that took a block is online and prints `DJOS: N CPUs online`.
+- **Scheduling.** There is one ring of threads under a raw spinlock (`:sched-lock`, taken with IF
+  clear), with no run queues or priorities.
+  - **Picking a thread.** A CPU whose slice runs out takes the next running thread that no CPU
+    runs. The idle thread looks for work on every tick, starting at thread 0. A thread with nothing
+    else to run keeps running.
+  - **Exit.** A thread that exits moves to its CPU's exit stack. It makes the idle thread current
+    before it frees its area, so the area can be reused at once.
+  - **Timekeeping.** Only CPU 0 counts the global ticks.
+- **The kernel lock.** One recursive lock (`:klock`/`:kunlock`) covers the allocator, the
+  collector, thread areas, the DMA pool and the page tables; this is a deviation from OS.md 7's
+  finer locks.
+  - **Holding it.** It is held with IF clear, and the outermost holder's RFLAGS are restored on
+    release.
+  - **Waiting for it.** A waiter spins with its caller's IF in a marked region, where a stop IPI
+    may park it: it holds nothing there.
+  - **Page tables.** `map-mmio` takes its page tables from the shared `heap-next` instead of R15,
+    which each thread only copies.
+  - **Without a scheduler**, before boot completes, KLOCK and KUNLOCK do nothing.
+- **Stop-the-world** (OS.md 8; GC.md 9.1). `:gc-cascade` and `gc-verify` call `:world-stop`:
+  1. It sets `stop-requested` under the scheduler lock.
+  2. It sends `VEC_IPI_STOP` (#xF2) to every other CPU that runs a thread that has not parked, and
+     repeats in rounds until all have parked.
+  3. When the collection is over, `:world-start` clears the flag and waits for the parked CPUs to
+     leave.
+
+  On the stop IPI, or on a tick while a stop is pending, a thread parks with its interrupt frame as
+  its saved context, so the collector scans and rewrites it like any preempted thread's:
+  - A thread in a pseudo-atomic section sets PA_INTERRUPTED instead. It yields at the section's
+    end, and a yield parks while a stop is pending.
+  - A thread in kernel text is left alone, and the next round asks it again.
+  - A thread spinning for the kernel lock parks at once.
+
+  Idle CPUs are not stopped. They check the flag under the scheduler lock before they take a
+  thread.
+- **No TLB shootdown.** The kernel unmaps nothing after boot. Guard pages are never present, so no
+  CPU caches a translation for them, and new MMIO mappings only add entries.
+- A race showed up in `join-thread`. On SMP a thread can finish and be marked dead between the
+  joiner's two reads. A dead block now counts as a trap only if `finished` is still false after
+  the block is found gone.
+- The CLC-QEMU test `threads-smp` runs the `threads` program under `-smp 4`, then six spinning
+  threads that record their CPUs. It checks:
+  - that four CPUs are online;
+  - that threads ran on at least three of them;
+  - every check of `threads`: exact sums through many stop-the-world collections, and mutex
+    counts.
 
 **Rejected.** Polled safepoints, which D6 and D24 already rejected. Swapping shallow bindings on
 each context switch, which works on one CPU only.

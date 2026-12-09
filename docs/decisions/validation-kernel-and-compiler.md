@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- SMP (2026-12-09, D45 step 5; OS.md 3, 7, 8; GC.md 9.1). There are per-CPU blocks through
+  GS, each with its own GDT, TSS, idle thread and stacks. The APs start from an INIT-SIPI-SIPI
+  broadcast into a hand-encoded real-mode trampoline below 1 MiB. One ring of threads sits under a
+  scheduler spinlock, and threads carry their CPU in `:cpu` (+#xC0). A recursive kernel lock
+  covers allocation, collection, thread areas, the DMA pool and the page tables. Stop-the-world
+  works by `VEC_IPI_STOP` (#xF2) in rounds until every running thread parks: pseudo-atomic
+  threads park at their section's end, kernel-lock waiters at once. CLC's TLS counter takes a
+  spinlock and checks the header again under it. `join-thread` no longer mistakes a thread that
+  has just finished for a trapped one. CLC-QEMU `threads-smp` (`-smp 4`) passes 14/14: four CPUs
+  online, threads on at least three, and every `threads` check. `threads` still passes on one CPU.
 - Threads with a preemptive scheduler on one CPU (2026-12-09, D45 step 4; THREADS.md 6, 8-10).
   Thread blocks form a ring; the 1000 Hz timer switches every 10 ticks through the `:irq-common`
   frame unless the thread is pseudo-atomic (bit 0 at +#x30) or in kernel text; `int #xF1` yields.

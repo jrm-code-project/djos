@@ -1,5 +1,5 @@
-;;;; Threads (D45 step 4; THREADS.md 11; OS.md 6-7): Lisp threads on the kernel's preemptive
-;;;; scheduler, one CPU.  The names follow SBCL's SB-THREAD.  A thread's Lisp object is a
+;;;; Threads (D45 steps 4-5; THREADS.md 11; OS.md 6-7): Lisp threads on the kernel's preemptive
+;;;; scheduler, on every CPU.  The names follow SBCL's SB-THREAD.  A thread's Lisp object is a
 ;;;; THREAD structure; its block (THREADS.md 2) holds the object in LISP_THREAD, so the collector
 ;;;; keeps it while the thread runs.  Thread 0 gets its object the first time CURRENT-THREAD asks.
 
@@ -23,10 +23,14 @@ its block is dead, or already another thread's."
              (= (%mem-ref32 (+ block #xEC)) 5)))))
 
 (defun %thread-done-p (thread)
+  ;; A thread sets FINISHED before the kernel ends it, so a block found gone is a trap only if
+  ;; FINISHED is still false afterwards: on another CPU the thread may finish between the reads.
   (or (thread-finished thread)
       (when (%thread-gone-p thread)
-        (setf (thread-failure thread) "the kernel ended it (a trap)"
-              (thread-finished thread) t))))
+        (unless (thread-finished thread)
+          (setf (thread-failure thread) "the kernel ended it (a trap)"
+                (thread-finished thread) t))
+        t)))
 
 (defmethod print-object ((thread thread) stream)
   (print-unreadable-object (thread stream :type t :identity t)
@@ -84,9 +88,8 @@ DEFAULT when one is given, else signals an error."
         (default-p default)
         (t (error "Thread ~S failed: ~A" (thread-name thread) (thread-failure thread)))))
 
-;;; Mutexes and condition variables (OS.md 7, built in Lisp).  On one CPU the kernel switches
-;;; threads only at a tick or a yield; XCHG makes taking a mutex one indivisible step anyway, as
-;;; SMP will need.
+;;; Mutexes and condition variables (OS.md 7, built in Lisp).  XCHG makes taking a mutex one
+;;; indivisible step on any number of CPUs.
 
 (defstruct (mutex (:constructor make-mutex (&key name)) (:copier nil))
   name

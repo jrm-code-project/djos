@@ -329,6 +329,11 @@ GENERIC-DMA-ALLOCATE, GENERIC-MAP-MMIO and GENERIC-GET-TIME.  Each may clobber e
 RSP and R12-R15; the compiled caller saves the rest."
   `(;; RAX = bytes: RAX = a zeroed, page-aligned block of the DMA pool, or 0 when it is exhausted
     (:label :dma-allocate)
+    (call :klock)
+    (call :dma-allocate-locked)
+    (call :kunlock)
+    (ret)
+    (:label :dma-allocate-locked)
     (mov :rcx ,(console :dma-next))
     (test :rcx :rcx)
     (je :dma-none)
@@ -353,6 +358,14 @@ RSP and R12-R15; the compiled caller saves the rest."
     ;; RAX = physical base, RCX = length: maps the window uncached (2 MiB pages, page tables from
     ;; the boot heap) and flushes the TLB; returns the base, which is also its address
     (:label :map-mmio)
+    (call :klock)
+    (push :r15)
+    ;; once threads exist, page tables come from the boot heap above thread 0's stack, where
+    ;; thread areas come from too (each thread's R15 is only a copy)
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :map-mmio-heap)
+    (mov :r15 ,(interrupt-field :heap-next))
+    (:label :map-mmio-heap)
     (push :rax)
     (lea :rcx (@ (+ :rax :rcx)))
     (mov :rdx :rax)
@@ -366,6 +379,12 @@ RSP and R12-R15; the compiled caller saves the rest."
     (mov :rax :cr3)
     (mov :cr3 :rax)
     (pop :rax)
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :map-mmio-done)
+    (mov ,(interrupt-field :heap-next) :r15)
+    (:label :map-mmio-done)
+    (pop :r15)
+    (call :kunlock)
     (ret)
     ;; RAX = address of a 16-byte EFI_TIME: UEFI GetTime(time, NULL) through the runtime services
     ;; (HAL.md 4.4), on a 16-byte aligned stack with the shadow space of the Microsoft x64 convention
@@ -1224,9 +1243,9 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
                          `((push :rax)
                            (push :rcx)
                            ;; the running thread's guard (thread 0's before the scheduler starts)
-                           (mov :rcx ,(interrupt-field :current-thread))
-                           (test :rcx :rcx)
+                           (cmp :qword ,(interrupt-field :scheduler) 0)
                            (je :isr-14-thread-zero)
+                           (mov :rcx ,(cpu-field :current-thread))
                            (mov :rcx (@ (+ :rcx ,(thread-offset :control-stack-guard))))
                            (jmp :isr-14-guard)
                            (:label :isr-14-thread-zero)
@@ -1243,9 +1262,9 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
                            (lea :rsi (@ :stack-overflow))
                            ;; another thread's overflow ends that thread only (:TRAP-RECOVER)
                            (push :rax)
-                           (mov :rax ,(interrupt-field :current-thread))
-                           (test :rax :rax)
+                           (cmp :qword ,(interrupt-field :scheduler) 0)
                            (je :isr-14-message)
+                           (mov :rax ,(cpu-field :current-thread))
                            (cmp :rax ,(interrupt-field :thread-zero))
                            (je :isr-14-message)
                            (lea :rsi (@ :thread-stack-overflow))
@@ -1309,8 +1328,8 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     :last-vector 48                      ; the last such vector
     :enabled 56                          ; 1 once the timer runs and RFLAGS.IF is set
     :source 64                           ; calibration: 0 none (guessed), 1 PIT, 2 Hyper-V MSRs
-    ;; the scheduler (D45 step 4; OS.md 6 for one CPU)
-    :current-thread 72                   ; block of the running thread, 0 without a scheduler
+    ;; the scheduler (D45 steps 4-5; OS.md 6)
+    :scheduler 72                        ; 1 once the scheduler runs (GS = the CPU's block)
     :thread-zero 80                      ; thread 0's block
     :thread-count 88                     ; threads in the ring
     :heap-next 96                        ; boot heap for thread areas (R15 stays thread 0's)
@@ -1318,7 +1337,19 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     :free-areas 112                      ; blocks of dead threads, linked through word 0
     :next-thread-id 120
     :switches 128                        ; context switches so far
-    :slice 136)                          ; ticks left in the running thread's slice
+    ;; SMP (D45 step 5; OS.md 3, 7, 8)
+    :kernel-lock 136                     ; the per-CPU block holding the kernel lock, or 0
+    :kernel-lock-depth 144               ; its nesting depth
+    :kernel-lock-flags 152               ; the holder's RFLAGS from before it took the lock
+    :sched-lock 160                      ; raw spinlock over the ring and each thread's CPU
+    :stop-requested 168                  ; 1 while a collection stops the world
+    :cpus-online 176
+    :cpu-next 184                        ; per-CPU blocks handed out (the BSP's is 0)
+    :cpu-base 192                        ; the per-CPU blocks, +MAX-CPUS+ of +CPU-BLOCK-BYTES+
+    :idtr 200                            ; the BSP's IDTR (10 bytes), for the APs
+    :gdtr 216                            ; the BSP's GDTR (10 bytes)
+    :card-base 232                       ; R12 (the biased card table), for the APs
+    :trampoline 240)                     ; the AP start-up page below 1 MiB, or 0
   "Byte offsets of the interrupt state block's fields.")
 
 (defconstant +timer-vector+ #xF8 "VEC_TIMER (OS.md 4.1).")
@@ -1340,6 +1371,44 @@ STACK-BYTES.")
 (defconstant +spurious-vector+ #xFF "VEC_SPURIOUS (OS.md 4.1).")
 (defconstant +tick-hz+ 1000 "Timer interrupts per second (OS.md 6.4, TICK_US = 1000).")
 
+(defconstant +stop-vector+ #xF2
+  "VEC_IPI_STOP (OS.md 4.1, 8): parks the CPU's thread while another CPU collects (GC.md 9.1).")
+
+(defconstant +max-cpus+ 32 "Per-CPU blocks reserved at boot; an AP beyond them halts.")
+
+(defconstant +cpu-block-bytes+ #x9000
+  "A per-CPU block (OS.md 3.2): its fields, GDT, TSS, idle thread block and a small stack for an
+exiting thread in the first 4 KiB, then the idle thread's 16 KiB stack (top at #x5000) and the
+16 KiB IST stack (top at #x9000).")
+
+(defparameter *cpu-fields*
+  '(:self #x00 :cpu-id #x08 :apic-id #x10 :current-thread #x18 :idle-thread #x20
+    :online #x58 :slice #x60 :parked #x70
+    :gdt #x100 :gdtr #x140 :tss #x180 :idle-block #x400 :exit-stack #x1000
+    :idle-stack #x5000 :ist-stack #x9000)
+  "Byte offsets in a per-CPU block (OS.md 3.2); GS holds the running CPU's.  :CURRENT-THREAD is the
+thread block in R13 on this CPU, :IDLE-THREAD the block (at :IDLE-BLOCK) of the thread that halts
+when nothing else can run, :SLICE the ticks left of the running thread's slice, :PARKED 1 while
+its thread waits for another CPU's collection.  The stacks grow down from the offsets given.")
+
+(defun cpu-offset (field)
+  (or (getf *cpu-fields* field) (error "No per-CPU field ~S." field)))
+
+(defun cpu-field (field)
+  "Memory operand for FIELD of the running CPU's block."
+  `(@ :gs ,(cpu-offset field)))
+
+(defun jump-if-in-range (register start end label scratch)
+  "Jumps to LABEL if REGISTER lies in [START, END) (labels); clobbers SCRATCH."
+  (let ((outside (intern (symbol-name (gensym "OUTSIDE-")) "KEYWORD")))
+    `((lea ,scratch (@ ,start))
+      (cmp ,register ,scratch)
+      (jb ,outside)
+      (lea ,scratch (@ ,end))
+      (cmp ,register ,scratch)
+      (jb ,label)
+      (:label ,outside))))
+
 (defun interrupt-field (field)
   "Absolute memory operand for FIELD of the interrupt state block."
   `(@ ,(interrupt-address field)))
@@ -1347,20 +1416,71 @@ STACK-BYTES.")
 (defun interrupt-address (field)
   (+ *interrupt-state* (or (getf *interrupt-fields* field) (error "No interrupt field ~S." field))))
 
+(defun per-cpu-setup ()
+  "The BSP's part of D45 step 5, after thread 0's block is set up: +MAX-CPUS+ zeroed per-CPU blocks
+from the boot heap (R15), the BSP's (the first) with thread 0 current and an idle thread whose first
+context returns to :IDLE-LOOP on its stack, GS, what the APs copy (IDTR, GDTR, R12) and the TLS lock;
+then the scheduler is on.  Keeps RAX."
+  (let ((frame-bytes (* 8 22)))
+    `((push :rax)
+      (add :r15 4095)
+      (and :r15 -4096)
+      (mov ,(interrupt-field :cpu-base) :r15)
+      (mov :rdi :r15)
+      (mov :ecx ,(/ (* +max-cpus+ +cpu-block-bytes+) 8))
+      (xor :eax :eax)
+      ,@(djos-sysraw:intrinsic-template :fill-words)
+      (mov :rbx :r15)
+      (add :r15 ,(* +max-cpus+ +cpu-block-bytes+))
+      (mov (@ (+ :rbx ,(cpu-offset :self))) :rbx)
+      (mov (@ (+ :rbx ,(cpu-offset :current-thread))) :r13)
+      (lea :rcx (@ (+ :rbx ,(cpu-offset :idle-block))))
+      (mov (@ (+ :rcx ,(thread-offset :self))) :rcx)
+      (mov (@ (+ :rbx ,(cpu-offset :idle-thread))) :rcx)
+      (mov :qword (@ (+ :rbx ,(cpu-offset :slice))) ,+slice-ticks+)
+      (mov :qword (@ (+ :rbx ,(cpu-offset :online))) 1)
+      (lea :rdi (@ (+ :rbx ,(- (cpu-offset :idle-stack) frame-bytes))))
+      (mov (@ (+ :rcx ,(thread-offset :saved-context))) :rdi)
+      (lea :rax (@ :idle-loop))
+      (mov (@ (+ :rdi 136)) :rax)
+      (mov :qword (@ (+ :rdi 144)) #x08)  ; CS
+      (mov :qword (@ (+ :rdi 152)) #x202) ; RFLAGS: IF
+      (lea :rax (@ (+ :rbx ,(cpu-offset :idle-stack))))
+      (mov (@ (+ :rdi 160)) :rax)         ; RSP
+      (mov :qword (@ (+ :rdi 168)) #x10)  ; SS
+      (mov (@ (+ :rdi 96)) :r12)
+      (mov (@ (+ :rdi 104)) :rcx)         ; R13 = the idle block
+      (mov ,(thread-field :cpu) :rbx)     ; thread 0 runs on the BSP
+      (mov :ecx #xC0000101)               ; IA32_GS_BASE
+      (mov :rax :rbx)
+      (mov :rdx :rbx)
+      (shr :rdx 32)
+      (wrmsr)
+      (mov :qword ,(interrupt-field :cpus-online) 1)
+      (mov :qword ,(interrupt-field :cpu-next) 1)
+      (mov ,(interrupt-field :card-base) :r12)
+      (sidt (@ ,(interrupt-address :idtr)))
+      (sgdt (@ ,(interrupt-address :gdtr)))
+      (mov :rcx ,(+ djos-constants:+static-base+ 8200))
+      (mov :qword (@ :rcx) 0)             ; CLC's TLS lock
+      (mov :qword ,(interrupt-field :scheduler) 1)
+      (pop :rax))))
+
 (defun thread-routines ()
-  "Threads on one CPU (D45 step 4; THREADS.md 10, OS.md 6): creation, the first frame, exit and
-yielding.  A thread's area is a 2 MiB guard page (unmapped), its control stack and its 32 KiB block,
-in that order, so the block's address is the stack's top.  Areas come from the boot heap above
-thread 0's stack, or from dead threads.  Only CLC creates threads; the old compiler's code runs on
-thread 0 alone."
+  "Threads (D45 steps 4-5; THREADS.md 10, OS.md 6): creation, the first frame, exit, yielding and
+the idle loop.  A thread's area is a 2 MiB guard page (unmapped), its control stack and its 32 KiB
+block, in that order, so the block's address is the stack's top.  Areas come from the boot heap
+above thread 0's stack, or from dead threads, under the kernel lock; the ring of threads and each
+thread's :CPU are under the scheduler lock.  Only CLC creates threads; the old compiler's code runs
+on thread 0 alone."
   (let ((frame-bytes (* 8 22)))
     `(;; THREAD-CREATE (export GENERIC-THREAD-CREATE): RAX = function, RCX = the Lisp thread object
       ;; (descriptors).  Returns RAX = the new thread's block, or 0 without a scheduler or without
       ;; room.  The thread runs (funcall function) with no arguments and exits when it returns.
-      ;; Kernel code is never preempted, so the ring needs no lock on one CPU.
       (:label :thread-create)
-      (cmp :qword ,(interrupt-field :current-thread) 0)
+      (cmp :qword ,(interrupt-field :scheduler) 0)
       (je :thread-create-fail)
+      (call :klock)
       (push :rax)
       (push :rcx)
       (mov :r8 ,(interrupt-field :free-areas))
@@ -1422,19 +1542,23 @@ thread 0 alone."
       (mov :qword (@ (+ :rdi 152)) #x202) ; RFLAGS: IF
       (mov (@ (+ :rdi 160)) :r8)          ; RSP: the stack's top
       (mov :qword (@ (+ :rdi 168)) #x10)  ; SS
-      ;; into the ring, after the running thread
-      (mov :rax ,(interrupt-field :current-thread))
+      ;; into the ring, after the running thread; any CPU may pick it from there
+      (call :sched-lock)
+      (mov :rax ,(cpu-field :current-thread))
       (mov :rcx (@ (+ :rax ,(thread-offset :next-thread))))
       (mov (@ (+ :r8 ,(thread-offset :next-thread))) :rcx)
       (mov (@ (+ :r8 ,(thread-offset :prev-thread))) :rax)
       (mov (@ (+ :rcx ,(thread-offset :prev-thread))) :r8)
       (mov (@ (+ :rax ,(thread-offset :next-thread))) :r8)
       (add :qword ,(interrupt-field :thread-count) 1)
+      (call :sched-unlock)
+      (call :kunlock)
       (mov :rax :r8)
       (ret)
       (:label :thread-create-full)
       (pop :rcx)
       (pop :rax)
+      (call :kunlock)
       (:label :thread-create-fail)
       (xor :eax :eax)
       (ret)
@@ -1443,13 +1567,22 @@ thread 0 alone."
       (xor :ecx :ecx)
       (call (@ (+ :rax 5)))
       ;; THREAD-EXIT: the running thread leaves the ring for good; its area goes on the free list
-      ;; (THREADS.md 10.2), to be reused only after this switch away from its stack.  Thread 0
-      ;; does not exit: it halts.
+      ;; (THREADS.md 10.2).  It first moves to its CPU's exit stack and makes the CPU's idle thread
+      ;; current, so that the area can be reused at once and no collection waits for it; interrupts
+      ;; stay off until it switches to the next runnable thread or the idle thread.  Thread 0 does
+      ;; not exit: it halts.
       (:label :thread-exit)
       (cli)
-      (mov :rax ,(interrupt-field :current-thread))
+      (cmp :qword ,(interrupt-field :scheduler) 0)
+      (je :halt)
+      (mov :rax ,(cpu-field :current-thread))
       (cmp :rax ,(interrupt-field :thread-zero))
       (je :halt)
+      (cmp :rax ,(cpu-field :idle-thread))
+      (je :halt)
+      (mov :rsp ,(cpu-field :self))
+      (add :rsp ,(cpu-offset :exit-stack))
+      (call :sched-lock)
       (mov :rcx (@ (+ :rax ,(thread-offset :next-thread))))
       (mov :rdx (@ (+ :rax ,(thread-offset :prev-thread))))
       (mov (@ (+ :rdx ,(thread-offset :next-thread))) :rcx)
@@ -1461,37 +1594,88 @@ thread 0 alone."
       (or :rdx :r8)
       (mov (@ (+ :rax ,(thread-offset :thread-id))) :rdx)
       (mov :qword (@ (+ :rax ,(thread-offset :lisp-thread))) 0)
+      (mov :qword (@ (+ :rax ,(thread-offset :cpu))) 0)
+      (mov :rcx ,(cpu-field :idle-thread))
+      (mov ,(cpu-field :current-thread) :rcx)
+      (call :sched-unlock)
+      (call :klock)
       (mov :rdx ,(interrupt-field :free-areas))
       (mov (@ :rax) :rdx)
       (mov ,(interrupt-field :free-areas) :rax)
-      ;; the next runnable thread (thread 0 always is one)
+      (call :kunlock)
+      ;; the next runnable thread that no CPU runs, else this CPU's idle thread
+      (call :sched-lock)
+      (mov :rcx ,(interrupt-field :thread-zero))
+      (mov :r8 ,(interrupt-field :thread-count))
       (:label :thread-exit-find)
       (mov :rdx (@ (+ :rcx ,(thread-offset :thread-id))))
       (shr :rdx 32)
       (cmp :edx ,+thread-running+)
-      (je :thread-exit-switch)
+      (jne :thread-exit-skip)
+      (cmp :qword (@ (+ :rcx ,(thread-offset :cpu))) 0)
+      (je :thread-exit-to)
+      (:label :thread-exit-skip)
       (mov :rcx (@ (+ :rcx ,(thread-offset :next-thread))))
-      (jmp :thread-exit-find)
-      (:label :thread-exit-switch)
-      (mov ,(interrupt-field :current-thread) :rcx)
-      (mov :qword ,(interrupt-field :slice) ,+slice-ticks+)
+      (sub :r8 1)
+      (jg :thread-exit-find)
+      (mov :rcx ,(cpu-field :idle-thread))
+      (mov :qword ,(cpu-field :slice) 1)
+      (jmp :thread-exit-go)
+      (:label :thread-exit-to)
+      (mov :rdx ,(cpu-field :self))
+      (mov (@ (+ :rcx ,(thread-offset :cpu))) :rdx)
+      (mov ,(cpu-field :current-thread) :rcx)
+      (mov :qword ,(cpu-field :slice) ,+slice-ticks+)
       (add :qword ,(interrupt-field :switches) 1)
+      (:label :thread-exit-go)
       (mov :rsp (@ (+ :rcx ,(thread-offset :saved-context))))
+      (call :sched-unlock)
       (jmp :irq-return)
       ;; THREAD-YIELD (export GENERIC-THREAD-YIELD): lets the other runnable threads run first.
       ;; Keeps every register.
       (:label :thread-yield)
-      (cmp :qword ,(interrupt-field :current-thread) 0)
+      (cmp :qword ,(interrupt-field :scheduler) 0)
       (je :thread-yield-done)
       (int ,+resched-vector+)
       (:label :thread-yield-done)
       (ret)
       ;; PA-YIELD (export GENERIC-PA-YIELD): called at the end of a pseudo-atomic section that a
-      ;; preemption was deferred from (THREADS.md 6): clears PA_INTERRUPTED and yields.  Keeps every
-      ;; register.
+      ;; preemption or a stop was deferred from (THREADS.md 6): clears PA_INTERRUPTED and yields,
+      ;; which parks the thread if a collection waits.  Keeps every register.
       (:label :pa-yield)
       (and :qword ,(thread-field :pseudo-atomic) -3)
-      (jmp :thread-yield))))
+      (jmp :thread-yield)
+      ;; a CPU's idle thread (OS.md 6.7): halts until an interrupt; the timer then looks for work
+      (:label :idle-loop)
+      (sti)
+      (hlt)
+      (jmp :idle-loop))))
+
+(defparameter *ap-trampoline*
+  (let ((bytes (make-array #x90 :initial-element #xF4)))
+    (flet ((put (offset &rest values)
+             (loop for value in values for i from offset do (setf (aref bytes i) value))))
+      ;; real mode at T (CS = T/16, IP = 0), straight to long mode: PAE, CR3, EFER.LME, then
+      ;; CR0.PE and CR0.PG together; data at T+#x60 and up, read through DS = CS
+      (put #x00 #xFA #x8C #xC8 #x8E #xD8)                ; cli; mov ax, cs; mov ds, ax
+      (put #x05 #x66 #x0F #x01 #x16 #x78 #x00)           ; lgdt [#x78] (32-bit base)
+      (put #x0B #x66 #xA1 #x80 #x00 #x0F #x22 #xE0)      ; mov eax, [#x80]; mov cr4, eax
+      (put #x12 #x66 #xA1 #x84 #x00 #x0F #x22 #xD8)      ; mov eax, [#x84]; mov cr3, eax
+      (put #x19 #x66 #xB9 #x80 #x00 #x00 #xC0)           ; mov ecx, IA32_EFER
+      (put #x1F #x66 #xA1 #x88 #x00 #x66 #x31 #xD2 #x0F #x30) ; mov eax, [#x88]; xor edx, edx; wrmsr
+      (put #x28 #x66 #xA1 #x8C #x00 #x0F #x22 #xC0)      ; mov eax, [#x8C]; mov cr0, eax
+      (put #x2F #x66 #xEA 0 0 0 0 #x08 #x00)             ; jmp far #x08:T+#x40 (offset at #x31)
+      ;; 64-bit, at T+#x40
+      (put #x40 #xB8 #x10 0 0 0 #x8E #xD8 #x8E #xC0 #x8E #xD0) ; mov eax, #x10; ds, es, ss
+      (put #x4B #x48 #xB8 0 0 0 0 0 0 0 0)               ; mov rax, :AP-ENTRY (at #x4D)
+      (put #x55 #xFF #xE0)                               ; jmp rax
+      ;; the GDT (null, 64-bit code #x08, data #x10), its GDTR (base at #x7A), then the BSP's
+      ;; CR4, CR3, EFER and CR0 (low halves), patched by :SMP-START
+      (put #x60 0 0 0 0 0 0 0 0 #xFF #xFF 0 0 0 #x9A #xAF 0 #xFF #xFF 0 0 0 #x92 #xCF 0)
+      (put #x78 23 0 0 0 0 0)
+      (loop for i from #x80 below #x90 do (setf (aref bytes i) 0)))
+    (coerce bytes 'list))
+  "The AP start-up trampoline (OS.md 3.1): a page below 1 MiB, entered in real mode by the SIPI.")
 
 (defun interrupt-routines ()
   "The common interrupt entry, local APIC access and :INTERRUPT-SETUP, which enables the local APIC,
@@ -1514,6 +1698,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (je :irq-timer)
     (cmp :eax ,+resched-vector+)
     (je :irq-resched)
+    (cmp :eax ,+stop-vector+)
+    (je :irq-stop)
     (cmp :eax ,+spurious-vector+)
     (je :irq-return)                     ; a spurious interrupt is not acknowledged
     (add :qword ,(interrupt-field :unexpected) 1)
@@ -1531,55 +1717,131 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (je :irq-return)
     (jmp :irq-eoi)
     (:label :irq-timer)
+    ;; the tick count is CPU 0's
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :irq-timer-tick)
+    (cmp :qword ,(cpu-field :cpu-id) 0)
+    (jne :irq-timer-ticked)
+    (:label :irq-timer-tick)
     (add :qword ,(interrupt-field :ticks) 1)
+    (:label :irq-timer-ticked)
     (mov :ecx #xB0)
     (xor :eax :eax)
     (call :lapic-write)
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :irq-return)
+    (cmp :qword ,(interrupt-field :stop-requested) 0)
+    (jne :irq-stop-check)
     ;; preemption (OS.md 6.4): once the running thread's slice is used up, switch, unless it is in a
     ;; pseudo-atomic section (it then yields at the section's end, THREADS.md 6) or in the kernel's
-    ;; own code, a runtime-core critical section that the next tick tries again after
-    (sub :qword ,(interrupt-field :slice) 1)
+    ;; own code, a runtime-core critical section that the next tick tries again after.  The idle
+    ;; thread looks for work on every tick.
+    (sub :qword ,(cpu-field :slice) 1)
     (jg :irq-return)
-    (mov :rax (@ (+ :rsp 136)))          ; the interrupted RIP
-    (lea :rcx (@ :kernel-text-start))
-    (cmp :rax :rcx)
-    (jb :irq-preempt)
-    (lea :rcx (@ :kernel-text-end))
-    (cmp :rax :rcx)
-    (jb :irq-return)
-    (:label :irq-preempt)
-    (mov :rax ,(interrupt-field :current-thread))
-    (test :rax :rax)
-    (je :irq-return)
+    (mov :rax ,(cpu-field :current-thread))
+    (cmp :rax ,(cpu-field :idle-thread))
+    (je :irq-switch)
+    (mov :rcx (@ (+ :rsp 136)))          ; the interrupted RIP
+    ,@(jump-if-in-range :rcx :kernel-text-start :kernel-text-end :irq-return :rdx)
     (test :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 1)
     (je :irq-switch)
     (or :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 2)
     (jmp :irq-return)
-    ;; VEC_IPI_RESCHED, raised by the running thread itself: a voluntary switch
+    ;; VEC_IPI_RESCHED, raised by the running thread itself (THREAD-YIELD): a voluntary switch, or
+    ;; a park while another CPU collects
     (:label :irq-resched)
-    (mov :rax ,(interrupt-field :current-thread))
-    (test :rax :rax)
+    (cmp :qword ,(interrupt-field :scheduler) 0)
     (je :irq-return)
-    ;; RAX = the running thread, whose context is this frame: switch to the next runnable thread
-    ;; in the ring, if there is one.  A thread's saved context is the frame at its saved RSP.
+    (mov :rax ,(cpu-field :current-thread))
+    (cmp :qword ,(interrupt-field :stop-requested) 0)
+    (jne :irq-park)
+    (jmp :irq-switch)
+    ;; VEC_IPI_STOP (OS.md 8, GC.md 9.1): park the running thread for another CPU's collection.  Not
+    ;; inside a pseudo-atomic section (PA_INTERRUPTED makes it yield, and so park, at the end) and
+    ;; not in kernel code (the collector sends the IPI again), except a thread spinning for the
+    ;; kernel lock, which is at a safe point.  An idle CPU has nothing to park.
+    (:label :irq-stop)
+    (mov :ecx #xB0)
+    (xor :eax :eax)
+    (call :lapic-write)
+    (:label :irq-stop-check)
+    (cmp :qword ,(interrupt-field :stop-requested) 0)
+    (je :irq-return)
+    (mov :rax ,(cpu-field :current-thread))
+    (cmp :rax ,(cpu-field :idle-thread))
+    (je :irq-return)
+    (mov :rcx (@ (+ :rsp 136)))
+    ,@(jump-if-in-range :rcx :klock-spin-start :klock-spin-end :irq-park :rdx)
+    (test :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 1)
+    (je :irq-stop-not-pa)
+    (or :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 2)
+    (jmp :irq-return)
+    (:label :irq-stop-not-pa)
+    ,@(jump-if-in-range :rcx :kernel-text-start :kernel-text-end :irq-return :rdx)
+    ;; RAX = the running thread, whose context is this frame: it waits here until the collection
+    ;; is over, with this frame as its saved context (the collector rewrites its roots in place)
+    (:label :irq-park)
+    (mov (@ (+ :rax ,(thread-offset :saved-context))) :rsp)
+    (mov :qword ,(cpu-field :parked) 1)
+    (:label :irq-park-wait)
+    (pause)
+    (cmp :qword ,(interrupt-field :stop-requested) 0)
+    (jne :irq-park-wait)
+    (mov :qword ,(cpu-field :parked) 0)
+    (jmp :irq-return)
+    ;; RAX = the running thread (or the idle thread), whose context is this frame: switch to the
+    ;; next runnable thread in the ring that no CPU runs, if there is one.  A thread's saved context
+    ;; is the frame at its saved RSP.  The idle thread starts looking at thread 0.
     (:label :irq-switch)
-    (mov :qword ,(interrupt-field :slice) ,+slice-ticks+)
-    (mov :rcx (@ (+ :rax ,(thread-offset :next-thread))))
-    (:label :irq-switch-find)
+    (call :sched-lock)
+    (cmp :qword ,(interrupt-field :stop-requested) 0)
+    (jne :irq-switch-stop)
+    (mov :qword ,(cpu-field :slice) ,+slice-ticks+)
+    (mov :r8 ,(interrupt-field :thread-count))
+    (mov :rcx :rax)
+    (cmp :rax ,(cpu-field :idle-thread))
+    (jne :irq-switch-next)
+    (mov :rcx ,(interrupt-field :thread-zero))
+    (jmp :irq-switch-check)
+    (:label :irq-switch-next)
+    (mov :rcx (@ (+ :rcx ,(thread-offset :next-thread))))
+    (:label :irq-switch-check)
     (cmp :rcx :rax)
-    (je :irq-return)
+    (je :irq-switch-none)
     (mov :rdx (@ (+ :rcx ,(thread-offset :thread-id))))
     (shr :rdx 32)                        ; the state
     (cmp :edx ,+thread-running+)
+    (jne :irq-switch-skip)
+    (cmp :qword (@ (+ :rcx ,(thread-offset :cpu))) 0)
     (je :irq-switch-to)
-    (mov :rcx (@ (+ :rcx ,(thread-offset :next-thread))))
-    (jmp :irq-switch-find)
+    (:label :irq-switch-skip)
+    (sub :r8 1)
+    (jg :irq-switch-next)
+    (:label :irq-switch-none)
+    (cmp :rax ,(cpu-field :idle-thread))
+    (jne :irq-switch-keep)
+    (mov :qword ,(cpu-field :slice) 1)
+    (:label :irq-switch-keep)
+    (call :sched-unlock)
+    (jmp :irq-return)
     (:label :irq-switch-to)
     (mov (@ (+ :rax ,(thread-offset :saved-context))) :rsp)
-    (mov ,(interrupt-field :current-thread) :rcx)
+    (cmp :rax ,(cpu-field :idle-thread))
+    (je :irq-switch-claim)
+    (mov :qword (@ (+ :rax ,(thread-offset :cpu))) 0)
+    (:label :irq-switch-claim)
+    (mov :rdx ,(cpu-field :self))
+    (mov (@ (+ :rcx ,(thread-offset :cpu))) :rdx)
+    (mov ,(cpu-field :current-thread) :rcx)
     (add :qword ,(interrupt-field :switches) 1)
     (mov :rsp (@ (+ :rcx ,(thread-offset :saved-context))))
+    (call :sched-unlock)
     (jmp :irq-return)
+    (:label :irq-switch-stop)
+    (call :sched-unlock)
+    (cmp :rax ,(cpu-field :idle-thread))
+    (je :irq-return)
+    (jmp :irq-park)
     (:label :irq-eoi)
     (mov :ecx #xB0)
     (xor :eax :eax)
@@ -1591,6 +1853,470 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
             collect `(pop ,register))
     (add :rsp 8)                         ; the vector
     (iretq)
+    ;; SCHED-LOCK / SCHED-UNLOCK: the raw spinlock over the ring of threads, their :CPU fields and
+    ;; the CPUs' current threads (OS.md 7).  Taken with RFLAGS.IF clear; keep every register.
+    (:label :sched-lock)
+    (push :rax)
+    (:label :sched-lock-retry)
+    (mov :eax 1)
+    (xchg ,(interrupt-field :sched-lock) :rax)
+    (test :rax :rax)
+    (je :sched-lock-done)
+    (:label :sched-lock-spin)
+    (pause)
+    (cmp :qword ,(interrupt-field :sched-lock) 0)
+    (jne :sched-lock-spin)
+    (jmp :sched-lock-retry)
+    (:label :sched-lock-done)
+    (pop :rax)
+    (ret)
+    (:label :sched-unlock)
+    (mov :qword ,(interrupt-field :sched-lock) 0)
+    (ret)
+    ;; KLOCK / KUNLOCK: the kernel lock (D45 step 5), recursive, over the allocator, the collector,
+    ;; thread areas, the DMA pool and the page tables.  It is held with RFLAGS.IF clear; KUNLOCK
+    ;; restores the flags of the outermost KLOCK.  A thread waiting for it spins with its caller's
+    ;; IF, between :KLOCK-SPIN-START and :KLOCK-SPIN-END, where a stop IPI may park it: it holds
+    ;; nothing there.  Without a scheduler (boot, one thread) both do nothing.  Keep every register.
+    (:label :klock)
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :klock-none)
+    (push :rax)
+    (push :rcx)
+    (pushfq)
+    (cli)
+    (mov :rcx ,(cpu-field :self))
+    (cmp :rcx ,(interrupt-field :kernel-lock))
+    (je :klock-again)
+    (:label :klock-try)
+    (xor :eax :eax)
+    (lock (cmpxchg ,(interrupt-field :kernel-lock) :rcx))
+    (je :klock-taken)
+    (test :qword (@ :rsp) #x200)
+    (je :klock-spin-start)
+    (sti)
+    (:label :klock-spin-start)
+    (pause)
+    (cmp :qword ,(interrupt-field :kernel-lock) 0)
+    (jne :klock-spin-start)
+    (cli)
+    (:label :klock-spin-end)
+    (jmp :klock-try)
+    (:label :klock-taken)
+    (mov :rax (@ :rsp))
+    (mov ,(interrupt-field :kernel-lock-flags) :rax)
+    (mov :qword ,(interrupt-field :kernel-lock-depth) 1)
+    (add :rsp 8)
+    (pop :rcx)
+    (pop :rax)
+    (ret)
+    (:label :klock-again)
+    (add :qword ,(interrupt-field :kernel-lock-depth) 1)
+    (add :rsp 8)
+    (pop :rcx)
+    (pop :rax)
+    (:label :klock-none)
+    (ret)
+    (:label :kunlock)
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :kunlock-none)
+    (sub :qword ,(interrupt-field :kernel-lock-depth) 1)
+    (jne :kunlock-none)
+    (push :rax)
+    (mov :rax ,(interrupt-field :kernel-lock-flags))
+    (mov :qword ,(interrupt-field :kernel-lock) 0)
+    (push :rax)
+    (popfq)
+    (pop :rax)
+    (:label :kunlock-none)
+    (ret)
+    ;; WORLD-STOP (GC.md 9.1, OS.md 8): with the kernel lock held, parks the thread of every other
+    ;; CPU that runs one, by VEC_IPI_STOP, sent again until each has parked (a thread inside a
+    ;; pseudo-atomic section or kernel code parks later).  Idle CPUs check STOP-REQUESTED under the
+    ;; scheduler lock before they pick a thread.  WORLD-START lets them go and waits until they
+    ;; have.  Both keep every register.
+    (:label :world-stop)
+    (cmp :qword ,(interrupt-field :cpus-online) 1)
+    (jbe :world-stop-none)
+    (push :rax)
+    (push :rcx)
+    (push :rdx)
+    (push :r8)
+    (push :r9)
+    (call :sched-lock)
+    (mov :qword ,(interrupt-field :stop-requested) 1)
+    (call :sched-unlock)
+    (:label :world-stop-round)
+    (xor :r9d :r9d)
+    (mov :rcx ,(interrupt-field :cpu-base))
+    (xor :r8d :r8d)
+    (:label :world-stop-cpu)
+    (cmp :r8 ,(interrupt-field :cpu-next))
+    (jae :world-stop-check)
+    (cmp :r8 ,+max-cpus+)
+    (jae :world-stop-check)
+    (cmp :rcx ,(cpu-field :self))
+    (je :world-stop-next)
+    (mov :rax (@ (+ :rcx ,(cpu-offset :current-thread))))
+    (test :rax :rax)
+    (je :world-stop-next)
+    (cmp :rax (@ (+ :rcx ,(cpu-offset :idle-thread))))
+    (je :world-stop-next)
+    (cmp :qword (@ (+ :rcx ,(cpu-offset :parked))) 0)
+    (jne :world-stop-next)
+    (add :r9d 1)
+    (mov :eax ,+stop-vector+)
+    (call :send-ipi)
+    (:label :world-stop-next)
+    (add :rcx ,+cpu-block-bytes+)
+    (add :r8 1)
+    (jmp :world-stop-cpu)
+    (:label :world-stop-check)
+    (test :r9d :r9d)
+    (je :world-stopped)
+    (mov :eax 20000)
+    (:label :world-stop-wait)
+    (pause)
+    (sub :eax 1)
+    (jne :world-stop-wait)
+    (jmp :world-stop-round)
+    (:label :world-stopped)
+    (pop :r9)
+    (pop :r8)
+    (pop :rdx)
+    (pop :rcx)
+    (pop :rax)
+    (:label :world-stop-none)
+    (ret)
+    (:label :world-start)
+    (cmp :qword ,(interrupt-field :stop-requested) 0)
+    (je :world-start-none)
+    (mov :qword ,(interrupt-field :stop-requested) 0)
+    (push :rcx)
+    (push :r8)
+    (mov :rcx ,(interrupt-field :cpu-base))
+    (xor :r8d :r8d)
+    (:label :world-start-cpu)
+    (cmp :r8 ,(interrupt-field :cpu-next))
+    (jae :world-started)
+    (cmp :r8 ,+max-cpus+)
+    (jae :world-started)
+    (cmp :qword (@ (+ :rcx ,(cpu-offset :parked))) 0)
+    (je :world-start-next)
+    (pause)
+    (jmp :world-start-cpu)
+    (:label :world-start-next)
+    (add :rcx ,+cpu-block-bytes+)
+    (add :r8 1)
+    (jmp :world-start-cpu)
+    (:label :world-started)
+    (pop :r8)
+    (pop :rcx)
+    (:label :world-start-none)
+    (ret)
+    ;; SEND-IPI (HAL.md 6.5): RCX = the target's per-CPU block, EAX = vector; fixed, physical, edge.
+    ;; Keeps every register.
+    (:label :send-ipi)
+    (push :rax)
+    (push :rcx)
+    (push :rdx)
+    (mov :edx (@ (+ :rcx ,(cpu-offset :apic-id))))
+    (or :eax #x4000)
+    (cmp :qword ,(interrupt-field :lapic-mode) 2)
+    (je :send-ipi-x2apic)
+    (push :rax)
+    (call :lapic-idle)
+    (shl :edx 24)
+    (mov :eax :edx)
+    (mov :ecx #x310)
+    (call :lapic-write)
+    (pop :rax)
+    (mov :ecx #x300)
+    (call :lapic-write)
+    (jmp :send-ipi-done)
+    (:label :send-ipi-x2apic)
+    (mov :ecx #x830)
+    (wrmsr)
+    (:label :send-ipi-done)
+    (pop :rdx)
+    (pop :rcx)
+    (pop :rax)
+    (ret)
+    ;; BROADCAST-IPI: EAX = the ICR's low word, destination shorthand included.  Clobbers RAX, RCX,
+    ;; RDX.
+    (:label :broadcast-ipi)
+    (cmp :qword ,(interrupt-field :lapic-mode) 2)
+    (je :broadcast-ipi-x2apic)
+    (push :rax)
+    (call :lapic-idle)
+    (xor :eax :eax)
+    (mov :ecx #x310)
+    (call :lapic-write)
+    (pop :rax)
+    (mov :ecx #x300)
+    (call :lapic-write)
+    (ret)
+    (:label :broadcast-ipi-x2apic)
+    (xor :edx :edx)
+    (mov :ecx #x830)
+    (wrmsr)
+    (ret)
+    ;; waits until the xAPIC has sent the last IPI (ICR delivery status); keeps every register
+    (:label :lapic-idle)
+    (push :rax)
+    (push :rcx)
+    (:label :lapic-idle-wait)
+    (mov :ecx #x300)
+    (call :lapic-read)
+    (test :eax #x1000)
+    (je :lapic-idle-done)
+    (pause)
+    (jmp :lapic-idle-wait)
+    (:label :lapic-idle-done)
+    (pop :rcx)
+    (pop :rax)
+    (ret)
+    ;; DELAY-US: EAX = microseconds, by the TSC (or a guess without one).  Clobbers RAX, RCX, RDX.
+    (:label :delay-us)
+    (mov :ecx :eax)
+    (mov :rax ,(interrupt-field :tsc-per-ms))
+    (test :rax :rax)
+    (je :delay-guess)
+    (imul :rax :rcx)
+    (xor :edx :edx)
+    (mov :ecx 1000)
+    (div :rcx)
+    (mov :rcx :rax)
+    (rdtsc)
+    (shl :rdx 32)
+    (or :rax :rdx)
+    (add :rcx :rax)
+    (:label :delay-wait)
+    (pause)
+    (rdtsc)
+    (shl :rdx 32)
+    (or :rax :rdx)
+    (cmp :rax :rcx)
+    (jb :delay-wait)
+    (ret)
+    (:label :delay-guess)
+    (mov :rax :rcx)
+    (mov :ecx 1000)
+    (imul :rax :rcx)
+    (add :rax 1)
+    (:label :delay-guess-wait)
+    (pause)
+    (sub :rax 1)
+    (jne :delay-guess-wait)
+    (ret)
+    ;; SMP-START (OS.md 3.1), on the BSP after :INTERRUPT-SETUP: copies the trampoline to its page
+    ;; below 1 MiB, sends INIT and two SIPIs to every other CPU and waits until each AP that took a
+    ;; per-CPU block is online.  Deviation: the APs are not enumerated from the ACPI MADT; the
+    ;; broadcast reaches every enabled one.  Clobbers RAX, RBX, RCX, RDX, RSI, RDI, R8.
+    (:label :smp-start)
+    (cmp :qword ,(interrupt-field :lapic-mode) 0)
+    (je :smp-none)
+    (mov :ecx #x20)                      ; the BSP's APIC ID
+    (call :lapic-read)
+    (cmp :qword ,(interrupt-field :lapic-mode) 2)
+    (je :smp-bsp-id)
+    (shr :eax 24)
+    (:label :smp-bsp-id)
+    (mov ,(cpu-field :apic-id) :rax)
+    (mov :rbx ,(interrupt-field :trampoline))
+    (test :rbx :rbx)
+    (je :smp-none)
+    (lea :rsi (@ :ap-trampoline))
+    (mov :rdi :rbx)
+    (mov :ecx ,(length *ap-trampoline*))
+    (cld)
+    (rep (movs :byte))
+    (lea :rax (@ (+ :rbx #x40)))         ; the far jump to the 64-bit part
+    (mov (@ (+ :rbx #x31)) :eax)
+    (lea :rax (@ (+ :rbx #x60)))         ; the GDTR's base
+    (mov (@ (+ :rbx #x7A)) :eax)
+    (mov :rax :cr4)
+    (and :eax -131073)                   ; not CR4.PCIDE, which needs long mode
+    (mov (@ (+ :rbx #x80)) :eax)
+    (mov :rax :cr3)
+    (mov (@ (+ :rbx #x84)) :eax)
+    (mov :ecx #xC0000080)                ; IA32_EFER without LMA
+    (rdmsr)
+    (and :eax -1025)
+    (mov (@ (+ :rbx #x88)) :eax)
+    (mov :rax :cr0)
+    (mov (@ (+ :rbx #x8C)) :eax)
+    (lea :rax (@ :ap-entry))
+    (mov (@ (+ :rbx #x4D)) :rax)
+    (mov :eax #xC4500)                   ; INIT, level assert, all but self
+    (call :broadcast-ipi)
+    (mov :eax 10000)
+    (call :delay-us)
+    ,@(loop repeat 2
+            append `((mov :rax :rbx)
+                     (shr :rax 12)
+                     (or :eax #xC4600)   ; STARTUP at the trampoline's page, all but self
+                     (call :broadcast-ipi)
+                     (mov :eax 200)
+                     (call :delay-us)))
+    (mov :eax 50000)
+    (call :delay-us)
+    (mov :r8d 1000)
+    (:label :smp-wait)
+    (mov :rax ,(interrupt-field :cpu-next))
+    (cmp :rax ,+max-cpus+)
+    (jbe :smp-wait-count)
+    (mov :eax ,+max-cpus+)
+    (:label :smp-wait-count)
+    (cmp :rax ,(interrupt-field :cpus-online))
+    (je :smp-online)
+    (mov :eax 1000)
+    (call :delay-us)
+    (sub :r8d 1)
+    (jne :smp-wait)
+    (:label :smp-online)
+    (cmp :qword ,(interrupt-field :cpus-online) 1)
+    (jbe :smp-none)
+    (lea :rsi (@ :smp-message))
+    (call :serial-puts)
+    (mov :rax ,(interrupt-field :cpus-online))
+    (call :serial-put-decimal)
+    (lea :rsi (@ :smp-message-end))
+    (call :serial-puts)
+    (:label :smp-none)
+    (ret)
+    ;; AP-ENTRY: an AP arrives here from the trampoline in long mode on the BSP's page tables, with
+    ;; no stack.  It takes the next per-CPU block, loads its own GDT and TSS, the shared IDT, GS,
+    ;; R12, enables its local APIC and timer and becomes the idle thread of its CPU.
+    (:label :ap-entry)
+    (mov :rcx ,(interrupt-address :cpu-next))
+    (mov :eax 1)
+    (lock (xadd (@ :rcx) :eax))
+    (cmp :eax ,+max-cpus+)
+    (jae :ap-halt)
+    (mov :ebx :eax)
+    (mov :eax ,+cpu-block-bytes+)
+    (imul :rax :rbx)
+    (add :rax ,(interrupt-field :cpu-base))
+    (mov :rbp :rax)
+    (lea :rsp (@ (+ :rbp ,(cpu-offset :idle-stack))))
+    ;; the GDT: the BSP's null, code and data descriptors, then this CPU's TSS (IST 1 = its stack)
+    (mov :rsi (@ ,(+ (interrupt-address :gdtr) 2)))
+    (mov :rax (@ (+ :rsi 8)))
+    (mov (@ (+ :rbp ,(+ (cpu-offset :gdt) 8))) :rax)
+    (mov :rax (@ (+ :rsi 16)))
+    (mov (@ (+ :rbp ,(+ (cpu-offset :gdt) 16))) :rax)
+    (lea :rax (@ (+ :rbp ,(cpu-offset :ist-stack))))
+    (mov (@ (+ :rbp ,(+ (cpu-offset :tss) 36))) :rax)
+    (mov :word (@ (+ :rbp ,(+ (cpu-offset :tss) 102))) 104)
+    (lea :rcx (@ (+ :rbp ,(cpu-offset :tss))))
+    (mov :rax :rcx)
+    (and :eax #xFFFF)
+    (shl :rax 16)
+    (or :rax 103)
+    (mov :rdx :rcx)
+    (shr :rdx 16)
+    (and :edx #xFF)
+    (shl :rdx 32)
+    (or :rax :rdx)
+    (mov :rdx #x890000000000)
+    (or :rax :rdx)
+    (mov :rdx :rcx)
+    (shr :rdx 24)
+    (and :edx #xFF)
+    (shl :rdx 56)
+    (or :rax :rdx)
+    (mov (@ (+ :rbp ,(+ (cpu-offset :gdt) 24))) :rax)
+    (shr :rcx 32)
+    (mov (@ (+ :rbp ,(+ (cpu-offset :gdt) 32))) :rcx)
+    (mov :word (@ (+ :rbp ,(cpu-offset :gdtr))) 39)
+    (lea :rax (@ (+ :rbp ,(cpu-offset :gdt))))
+    (mov (@ (+ :rbp ,(+ (cpu-offset :gdtr) 2))) :rax)
+    (lgdt (@ (+ :rbp ,(cpu-offset :gdtr))))
+    (lea :rax (@ :ap-gdt-loaded))
+    (push 8)
+    (push :rax)
+    (:data :byte #x48 #xCB)              ; retfq: reloads CS
+    (:label :ap-gdt-loaded)
+    (mov :eax #x10)
+    (mov :ds :ax)
+    (mov :es :ax)
+    (mov :ss :ax)
+    (mov :eax #x18)
+    (ltr :ax)
+    (lidt (@ ,(interrupt-address :idtr)))
+    (mov :ecx #xC0000101)                ; IA32_GS_BASE = this block
+    (mov :rax :rbp)
+    (mov :rdx :rbp)
+    (shr :rdx 32)
+    (wrmsr)
+    (mov :r12 ,(interrupt-field :card-base))
+    (xor :r15d :r15d)
+    (mov ,(cpu-field :self) :rbp)
+    (mov ,(cpu-field :cpu-id) :rbx)
+    (lea :r13 (@ (+ :rbp ,(cpu-offset :idle-block))))
+    (mov (@ (+ :r13 ,(thread-offset :self))) :r13)
+    (mov ,(cpu-field :idle-thread) :r13)
+    (mov ,(cpu-field :current-thread) :r13)
+    (mov :qword ,(cpu-field :slice) 1)
+    ;; its local APIC, in the BSP's mode
+    (mov :ecx #x1B)
+    (rdmsr)
+    (or :eax #x800)
+    (cmp :qword ,(interrupt-field :lapic-mode) 2)
+    (jne :ap-xapic)
+    (or :eax #x400)
+    (:label :ap-xapic)
+    (wrmsr)
+    (call :lapic-local)
+    (mov :ecx #x20)
+    (call :lapic-read)
+    (cmp :qword ,(interrupt-field :lapic-mode) 2)
+    (je :ap-apic-id)
+    (shr :eax 24)
+    (:label :ap-apic-id)
+    (mov ,(cpu-field :apic-id) :rax)
+    (call :lapic-timer-start)
+    (mov :rcx ,(interrupt-address :cpus-online))
+    (lock (add :qword (@ :rcx) 1))
+    (mov :qword ,(cpu-field :online) 1)
+    (jmp :idle-loop)
+    (:label :ap-halt)
+    (cli)
+    (hlt)
+    (jmp :ap-halt)
+    ;; the trampoline (copied to its page and patched by :SMP-START)
+    (:label :ap-trampoline)
+    (:data :byte ,@*ap-trampoline*)
+    (:label :smp-message) (:data :asciz "DJOS: ")
+    (:label :smp-message-end) (:data :asciz ,(crlf " CPUs online"))
+    ;; the local APIC's own setup, on every CPU: task priority 0 (HAL.md 6.2), software-enabled with
+    ;; the spurious vector, LVTs masked: LINT0 (the 8259's virtual wire), error, performance
+    ;; counters, thermal
+    (:label :lapic-local)
+    (mov :ecx #x80)
+    (xor :eax :eax)
+    (call :lapic-write)
+    (mov :ecx #xF0)
+    (mov :eax ,(logior #x100 +spurious-vector+))
+    (call :lapic-write)
+    ,@(loop for offset in '(#x350 #x370 #x340 #x330)
+            append `((mov :ecx ,offset) (mov :eax #x10000) (call :lapic-write)))
+    (ret)
+    ;; the timer: divide by 1, periodic on +TIMER-VECTOR+ at +TICK-HZ+ (calibrated by the BSP)
+    (:label :lapic-timer-start)
+    (mov :ecx #x3E0)
+    (mov :eax #xB)
+    (call :lapic-write)
+    (mov :ecx #x320)
+    (mov :eax ,(logior #x20000 +timer-vector+))
+    (call :lapic-write)
+    (mov :rax ,(interrupt-field :lapic-per-ms))
+    (mov :ecx ,(/ 1000 +tick-hz+))
+    (imul :eax :ecx)
+    (mov :ecx #x380)                     ; initial count: starts the timer
+    (call :lapic-write)
+    (ret)
     ;; INTERRUPT-STATE (export GENERIC-INTERRUPT-STATE): the address of the interrupt state block
     (:label :interrupt-state-address)
     (mov :rax ,*interrupt-state*)
@@ -1663,27 +2389,9 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (:label :interrupt-setup-x2apic)
     (mov :qword ,(interrupt-field :lapic-mode) 2)
     (:label :interrupt-setup-lapic)
-    (mov :ecx #x80)                      ; task priority 0 (HAL.md 6.2)
-    (xor :eax :eax)
-    (call :lapic-write)
-    (mov :ecx #xF0)                      ; software-enabled, spurious vector
-    (mov :eax ,(logior #x100 +spurious-vector+))
-    (call :lapic-write)
-    ;; LVTs masked: LINT0 (the 8259's virtual wire), error, performance counters, thermal
-    ,@(loop for offset in '(#x350 #x370 #x340 #x330)
-            append `((mov :ecx ,offset) (mov :eax #x10000) (call :lapic-write)))
+    (call :lapic-local)
     (call :timer-calibrate)
-    (mov :ecx #x3E0)                     ; divide by 1
-    (mov :eax #xB)
-    (call :lapic-write)
-    (mov :ecx #x320)                     ; periodic, +TIMER-VECTOR+
-    (mov :eax ,(logior #x20000 +timer-vector+))
-    (call :lapic-write)
-    (mov :rax ,(interrupt-field :lapic-per-ms))
-    (mov :ecx ,(/ 1000 +tick-hz+))
-    (imul :eax :ecx)
-    (mov :ecx #x380)                     ; initial count: starts the timer
-    (call :lapic-write)
+    (call :lapic-timer-start)
     (mov :qword ,(interrupt-field :enabled) 1)
     (lea :rsi (@ :interrupt-message))
     (call :serial-puts)
@@ -1829,7 +2537,7 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
   '(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
     :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
     :interrupt-flags #x60 :gc-inhibit #x68 :cons-start #x80 :control-stack-low #x98
-    :control-stack-high #xA0 :control-stack-guard #xA8 :saved-context #xE0 :thread-id #xE8 :state #xEC
+    :control-stack-high #xA0 :control-stack-guard #xA8 :cpu #xC0 :saved-context #xE0 :thread-id #xE8 :state #xEC
     :next-thread #xF0 :prev-thread #xF8)
   "Byte offsets of the thread block's header fields (THREADS.md 3).  R13 holds the running thread's
 block.  The kernel and the compilers use :CONS-FREE/:CONS-END (the cons region; the nursery's cons
@@ -2857,7 +3565,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov :rax (@ (+ :rsp #x58)))
       (mov ,(console :runtime) :rax)
       ;; the interrupt state block: zero until :INTERRUPT-SETUP fills it
-      ,@(loop for offset from 0 below 80 by 8 collect `(mov :qword (@ ,(+ *interrupt-state* offset)) 0))
+      ,@(loop for offset from 0 below 256 by 8 collect `(mov :qword (@ ,(+ *interrupt-state* offset)) 0))
       ,@(when console
           ;; a 16550 keeps what is written to its scratch register; without one the port reads #xFF.
           ;; Emulated UARTs need not have the scratch register, so a line status other than #xFF
@@ -2942,6 +3650,41 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov :rax :rdx)
       (:label :heap-limit-ok)
       (mov (@ (+ :rsp #x98)) :rax)          ; static space is the firmware's until ExitBootServices
+      ;; the AP trampoline's page (OS.md 3.1): the highest conventional page below 1 MiB, not page 0
+      (push :rcx)
+      (push :rdi)
+      (push :rbx)
+      (xor :ebx :ebx)
+      (xor :r8d :r8d)
+      (:label :trampoline-loop)
+      (cmp :dword (@ (+ :rsi :r8)) 7)
+      (jne :trampoline-next)
+      (mov :rax (@ (+ :rsi :r8 8)))
+      (mov :rdx (@ (+ :rsi :r8 24)))
+      (shl :rdx 12)
+      (add :rdx :rax)
+      (cmp :rax #x100000)
+      (jae :trampoline-next)
+      (cmp :rdx #x100000)
+      (jbe :trampoline-end)
+      (mov :edx #x100000)
+      (:label :trampoline-end)
+      (sub :rdx 4096)
+      (cmp :rdx :rax)
+      (jb :trampoline-next)
+      (cmp :rdx #x1000)
+      (jb :trampoline-next)
+      (cmp :rdx :rbx)
+      (jbe :trampoline-next)
+      (mov :rbx :rdx)
+      (:label :trampoline-next)
+      (add :r8 :r11)
+      (cmp :r8 :r9)
+      (jb :trampoline-loop)
+      (mov (@ (+ :rsp ,(+ #x90 24))) :rbx)
+      (pop :rbx)
+      (pop :rdi)
+      (pop :rcx)
       ;; R15 = boot heap (bottom of the largest region; page tables, tables, card table)
       (mov :r15 :rdi)
       (add :r15 4095)
@@ -3168,6 +3911,8 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (push :rax)                        ; the Lisp entry
       (mov :rax (@ (+ :rsp #xA0)))       ; [RSP+#x98] before the push
       (mov ,(interrupt-field :heap-limit) :rax)
+      (mov :rax (@ (+ :rsp #x98)))       ; [RSP+#x90]
+      (mov ,(interrupt-field :trampoline) :rax)
       (pop :rax)
       ;; the DMA pool (DATA-DISK.md 10.1): the next DMA-POOL-BYTES of boot heap, unless they would
       ;; overlap static space or the arena region ([RSP+#x48] is that region's end); without it
@@ -3210,19 +3955,17 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov ,(thread-field :prev-thread) :r13)
       (mov ,(interrupt-field :thread-zero) :r13)
       (mov :qword ,(interrupt-field :thread-count) 1)
+      ,@(when interrupts (per-cpu-setup))
       (mov ,(interrupt-field :heap-next) :r15)
       (mov :qword ,(interrupt-field :free-areas) 0)
       (mov :qword ,(interrupt-field :next-thread-id) 1)
       (mov :qword ,(interrupt-field :switches) 0)
-      (mov :qword ,(interrupt-field :slice) ,+slice-ticks+)
-      (mov :qword ,(interrupt-field :current-thread) 0)
-      ,@(when interrupts
-          `((mov ,(interrupt-field :current-thread) :r13)))
       ,@(when interrupts
           '((push :rax)
-            (push :rax)
+            (push :rbx)
             (call :interrupt-setup)
-            (pop :rax)
+            (call :smp-start)
+            (pop :rbx)
             (pop :rax)))
       (mov :rdx ,(* 2 argument))
       (mov :rcx ,(+ djos-constants:+static-base+ 128))
@@ -3337,6 +4080,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov :rbx ,*gc-state*)
       (mov :qword (@ (+ :rbx 104)) 3)
       (:label :gc-cascade)
+      (call :world-stop)                 ; every other CPU's thread parked (GC.md 9.1)
       (push :rsi)
       (push :rcx)
       (mov :qword (@ (+ :rbx 80)) 0)
@@ -3377,6 +4121,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (sub :rcx :rax)
       (cmp :rcx (@ (+ :rbx ,(gc-entry 3 32))))
       (ja :out-of-memory)
+      (call :world-start)
       (pop :rcx)
       (pop :rsi)
       (ret)
@@ -3454,9 +4199,9 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       ;; the saved context (the frame its registers are in) to its top as ambiguous roots; and the
       ;; running thread's Lisp object.  [RSP] = the thread, [RSP+8] = the running thread.
       (:label :gc-thread-roots)
-      (mov :rax ,(interrupt-field :current-thread))
-      (test :rax :rax)
+      (cmp :qword ,(interrupt-field :scheduler) 0)
       (je :gc-cards)
+      (mov :rax :r13)
       (push :rax)
       (lea :rsi (@ (+ :rax ,(thread-offset :lisp-thread))))
       (mov :rax (@ :rsi))
@@ -3608,9 +4353,9 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (jne :gc-not-nursery)
       (mov :qword ,(thread-field :cons-free) 0)
       (mov :qword ,(thread-field :cons-end) 0)
-      (mov :rax ,(interrupt-field :current-thread))
-      (test :rax :rax)
+      (cmp :qword ,(interrupt-field :scheduler) 0)
       (je :gc-not-nursery)
+      (mov :rax :r13)
       (mov :rcx :rax)
       (:label :gc-empty-regions)
       (mov :qword (@ (+ :rcx ,(thread-offset :cons-free))) 0)
@@ -4015,6 +4760,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       ;; (gc n): collects generations 0..n (n a fixnum 0-3), returns the collection count.
       ;; Preserves RDX/RDI/RSI, which are roots while the collection runs.
       (:label :gc-forced)
+      (call :klock)
       (push :rdx)
       (push :rdi)
       (push :rsi)
@@ -4030,6 +4776,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (pop :rsi)
       (pop :rdi)
       (pop :rdx)
+      (call :kunlock)
       (ret)
       ;; (generation-of x): the generation (0-3) of a heap object, else -1
       (:label :generation-of)
@@ -4091,6 +4838,8 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       ;; every pointer into the arena must land in a used area of its kind, and a pointer to a
       ;; younger generation must sit on a dirty card.  Preserves RDX/RDI/RSI.
       (:label :gc-verify)
+      (call :klock)
+      (call :world-stop)
       (push :rdx)
       (push :rdi)
       (push :rsi)
@@ -4181,6 +4930,8 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (pop :rsi)
       (pop :rdi)
       (pop :rdx)
+      (call :world-start)
+      (call :kunlock)
       (ret)
       ;; RSI = a slot of generation [rbx+120]: counts an error if it holds a pointer into the
       ;; arena that is outside the used areas, or to a younger generation with a clean card
@@ -4242,6 +4993,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       ;; (make-vector n): RAX = n (fixnum); returns the descriptor in RAX with every element 0.
       ;; Preserves RDX/RDI/RSI.  Stack: [rsp] = collected-already flag, [rsp+8] = n.
       (:label :vector-alloc)
+      (call :klock)
       (push :rdx)
       (push :rdi)
       (push :rsi)
@@ -4249,6 +5001,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (jmp :alloc-common)
       ;; (make-string n): same protocol; the object is a simple-base-string, n+1 zeroed bytes
       (:label :string-alloc)
+      (call :klock)
       (push :rdx)
       (push :rdi)
       (push :rsi)
@@ -4342,6 +5095,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (pop :rsi)
       (pop :rdi)
       (pop :rdx)
+      (call :kunlock)
       (ret)
       ;; RAX = simple-base-string descriptor; prints its characters (NUL-terminated), keeps RAX/RDX/RDI/RSI
       (:label :write-string)
@@ -4491,9 +5245,9 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       ;; A compiled (guard-set) records RSP, a resume address and RBP in static root slots 6-8.  After a trap message,
       ;; an armed guard disarms itself and resumes there with the fixnum 1 in RAX; otherwise the machine halts.
       (:label :trap-recover)
-      (mov :rax ,(interrupt-field :current-thread))
-      (test :rax :rax)
+      (cmp :qword ,(interrupt-field :scheduler) 0)
       (je :trap-recover-guard)
+      (mov :rax ,(cpu-field :current-thread))
       (cmp :rax ,(interrupt-field :thread-zero))
       (jne :thread-exit)
       (:label :trap-recover-guard)
@@ -4518,6 +5272,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       ;; return addresses, frame pointers and fixnums), then returns with the argument
       ;; registers updated.  The compiled site has already undone its failed bump.
       (:label :generic-alloc-trap)
+      (call :klock)
       (push :rdx)
       (push :rdi)
       (push :rsi)
@@ -4541,6 +5296,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (pop :rsi)
       (pop :rdi)
       (pop :rdx)
+      (call :kunlock)
       (ret)
       (:label :arity-error) (:data :asciz ,(crlf "DJOS: wrong number of arguments"))
       (:label :undefined-error) (:data :asciz ,(crlf "DJOS: undefined function"))
