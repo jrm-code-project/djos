@@ -4,6 +4,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- M7 step 2, the runtime's build on the target (2026-12-09, D48). The build's code moves to the
+  portable `clc-build.lisp`, which the host's tests and the target share. CLC-SELFHOST
+  `runtime-build-fixed-point` passes 29 checks: the genesis unit (191,897 bytes), all 27 warm modules
+  and the initrd (16,527,672 bytes) are the target's own. Three failures on the way: a stack overflow
+  from re-evaluating the macro files on the target, then twice running out of generation 3 holding
+  whole-runtime octet vectors (a word per byte on the target). clc-asm assembles the genesis kernel and
+  writes its EFI image byte for byte as LAP does (`assembler-matches-lap-for-the-kernel`, 2 checks;
+  27,648 and 32,256 bytes); `assembler-matches-lap` and `assembler-relocations` still pass.
 - M7 step 1, the runtime rebuilt on the target (2026-12-09, D48). Compiled on the target with
   `compile-file`, the compiler (3,081,870 bytes) and all 25 warm runtime modules (`lists` 249,886 bytes
   through `clos` 2,617,456 and `net` 813,723) are byte-identical to the host-built FASLs the target

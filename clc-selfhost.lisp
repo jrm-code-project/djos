@@ -12,7 +12,7 @@
 (in-package "DJOS-CLC-TEST")
 
 (defparameter *compiler-source-files*
-  '("constants.lisp" "clc.lisp" "clc-codegen.lisp" "clc-asm.lisp" "clc-unit.lisp" "clc-target.lisp")
+  '("constants.lisp" "clc.lisp" "clc-codegen.lisp" "clc-asm.lisp" "clc-unit.lisp" "clc-build.lisp" "clc-target.lisp")
   "The compiler's source, in load order: what /src/compiler.lisp concatenates.")
 
 (defparameter *target-features* '(:common-lisp :ansi-cl :djos :x86-64 :64-bit :ieee-floating-point :little-endian)
@@ -51,38 +51,13 @@ runtime is compiled first, which gives CLC the runtime's macros)."
                                        (read-target-source (compiler-source-text)))
                                  :name "COMPILER")))
 
-(defun fasl-bundle (members)
-  "A FASL bundle (FASL.md 11) of the byte vectors MEMBERS."
-  (let ((out (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
-    (loop for m in members for index from 0
-          do (let ((frame (djos-cold::member-frame m index)))
-               (loop for b across frame do (vector-push-extend b out))))
-    (coerce out '(simple-array (unsigned-byte 8) (*)))))
-
-(defun initrd-bytes (files)
-  "An initrd (clc-runtime/system.lisp) of FILES, a list of (name . contents), contents a string or bytes."
-  (let ((out (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
-    (labels ((u8 (b) (vector-push-extend b out))
-             (u32 (v) (dotimes (k 4) (u8 (ldb (byte 8 (* 8 k)) v))))
-             (octets (x) (if (stringp x)
-                             (map '(vector (unsigned-byte 8)) (lambda (c) (let ((code (char-code c)))
-                                                                             (assert (< code 256)) code))
-                                  x)
-                             x)))
-      (map nil (lambda (c) (u8 (char-code c))) "DJOSINRD")
-      (u32 1) (u32 (length files))
-      (loop for (name . contents) in files
-            do (let ((data (octets contents)))
-                 (u32 (length name)) (u32 (length data))
-                 (map nil (lambda (c) (u8 (char-code c))) name)
-                 (loop for b across data do (u8 b))
-                 (loop until (zerop (mod (length out) 8)) do (u8 0)))))
-    (coerce out '(simple-array (unsigned-byte 8) (*)))))
-
 (defun run-initrd-script-form (name)
   "The runtime's last form: reads and evaluates the initrd file NAME, form by form, on the target."
   `(progn (in-package "DJOS-CL-USER")
           (djos-system::%run-initrd-script ,name)))
+
+(defparameter *selfhost-dma-pool-bytes* (* 128 1024 1024)
+  "The DMA pool of the kernel SELFHOST-BOOT boots on the genesis path.")
 
 (defun selfhost-boot (script &key (timeout 3600) extra-files (expect "DJOS: compiled code returned"))
   "Boots the runtime with an initrd holding the compiler source, the stage-0 compiler, EXTRA-FILES
@@ -94,7 +69,7 @@ and SCRIPT (text, run as /src/script.lisp); returns the serial output."
       (return-from selfhost-boot
         (boot-split (list (run-initrd-script-form "/src/script.lisp"))
                     :unit-name "SCRIPT" :timeout timeout :expect expect :memory 2048
-                    :dma-pool-bytes (* 128 1024 1024)
+                    :dma-pool-bytes *selfhost-dma-pool-bytes*
                     :extra-files (append (list (cons "/src/script.lisp" script)
                                                (cons "/src/compiler.lisp" (compiler-source-text))
                                                (cons "/warm/compiler.fasl" (fasl-bundle (list compiler))))
@@ -158,6 +133,25 @@ own backquote)."
                                      (read-sequence b s) b))))
                   (is (equalp lap-bytes (djos-clc::asm-object-bytes items)))))
       (ignore-errors (delete-file pathname)))))
+
+(test assembler-matches-lap-for-the-kernel
+  "M7: CLC's assembler (clc-asm.lisp) and its PE writer give the bytes of LAP's
+ASSEMBLE-PE-EXECUTABLE for the genesis kernel, with and without the console."
+  (dolist (console '(nil t))
+    (let ((bundle (make-array 300 :element-type '(unsigned-byte 8) :initial-element 7))
+          (pathname (merge-pathnames (format nil "clc-asm-kernel-~D.efi" (random 1000000 (make-random-state t)))
+                                     (uiop:temporary-directory))))
+      (unwind-protect
+           (progn
+             (djos-kernel::build-kernel! pathname nil 0 :bundle bundle :warm :esp :console console)
+             (let ((lap-bytes (with-open-file (s pathname :element-type '(unsigned-byte 8))
+                                (let ((b (make-array (file-length s) :element-type '(unsigned-byte 8))))
+                                  (read-sequence b s) b))))
+               (is (equalp lap-bytes
+                           (djos-clc::asm-pe-bytes (djos-kernel::kernel-program nil 0 :bundle bundle :warm :esp :console console)
+                                                   :entry :efi-main :subsystem :efi-application))
+                   "console ~A" console)))
+        (ignore-errors (delete-file pathname))))))
 
 (test thread-block-offsets
   "CLC's per-thread state sits where the kernel's thread block layout puts it (THREADS.md 3, D45):
@@ -225,10 +219,8 @@ result; loading the FASL defines the file's macros."
     (is (search "*** DJOS IS FULLY SELF-HOSTING ***" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
 
 (defun warm-runtime-module-names ()
-  "The runtime files that genesis loads as warm modules /boot/NAME.fasl (D43)."
-  (loop for name in *runtime-files*
-        unless (or (member name *genesis-files* :test #'string=) (member name *macro-files* :test #'string=))
-          collect name))
+  "The runtime files that genesis loads as warm modules /boot/NAME.fasl (D43), but the macro files."
+  (remove-if (lambda (name) (member name *macro-files* :test #'string=)) (djos-clc::warm-module-names)))
 
 (defun runtime-fixed-point-script (modules)
   "A script that compiles the compiler and each of MODULES on the target and compares each FASL with
@@ -258,13 +250,130 @@ FASLs the target was booted from."
   (let* ((modules (warm-runtime-module-names))
          (output (selfhost-boot (runtime-fixed-point-script modules)
                                 :timeout 5400 :expect "RUNTIME-FIXED-POINT DONE"
-                                :extra-files (loop for name in modules
-                                                   collect (cons (format nil "/src/runtime/~A.lisp" name)
-                                                                 (remove #\Return (uiop:read-file-string
-                                                                                   (asdf:system-relative-pathname
-                                                                                    "djos-clc" (format nil "clc-runtime/~A.lisp" name)))))))))
+                                :extra-files (runtime-source-files modules))))
     (dolist (name (cons "compiler" modules))
       (is (search (format nil "RUNTIME-FIXED-POINT ~A EQUAL" name) output)
           "~A: ~A" name (let ((p (search (format nil "RUNTIME-FIXED-POINT ~A " name) output)))
                           (if p (subseq output p (or (position #\Newline output :start p) (length output)))
                               (subseq output (max 0 (- (length output) 2000)))))))))
+
+(defun runtime-source-files (names)
+  "Initrd entries /src/runtime/NAME.lisp for the runtime files NAMES."
+  (loop for name in names
+        collect (cons (format nil "/src/runtime/~A.lisp" name)
+                      (remove #\Return (uiop:read-file-string
+                                        (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" name)))))))
+
+(defparameter *runtime-build-script*
+  "(cold-boot)
+(load-warm-modules)
+(defun booted-file (name)
+  (let ((f (find name (djos-system::%initrd-files) :key #'first :test #'string=)))
+    (djos-system::%memory-bytes (second f) (third f))))
+(defun compare (what booted built)
+  (let ((m (mismatch booted built)))
+    (format t \"~&RUNTIME-BUILD ~A ~:[EQUAL~;DIFFER~] ~D ~D ~S~%\" what m (length booted) (length built) m)))
+;; each unit is compared as it is made (the target's octet vectors take a word per byte)
+(djos-clc::map-runtime-units
+ (lambda (name bytes)
+   (if (string= name \"genesis\")
+       (compare name (booted-file \"/src/genesis.obj\") bytes)
+       (let ((file (format nil \"/boot/~A.fasl\" name)))
+         (compare file (booted-file file) (djos-clc::fasl-bundle (list bytes))))))
+ (lambda (name)
+   (format t \"~&RUNTIME-BUILD reading ~A~%\" name)
+   (djos-clc:read-source-file (format nil \"/src/runtime/~A.lisp\" name))))
+;; the initrd written again from the files it holds, compared piece by piece with the staged one
+(format t \"~&RUNTIME-BUILD writing the initrd~%\")
+(multiple-value-bind (base length) (djos-system::%staged-bundle)
+  (let ((position 0) (first-difference nil))
+    (flet ((check (byte)
+             (when (and (null first-difference)
+                        (or (>= position length) (/= byte (djos-system::%mem-ref8 (+ base position)))))
+               (setq first-difference position))
+             (incf position)))
+      (djos-clc::write-initrd
+       (loop for (name address size) in (djos-system::%initrd-files)
+             collect (let ((address address) (size size))
+                       (cons name (lambda () (djos-system::%memory-bytes address size)))))
+       (lambda (x)
+         (if (integerp x)
+             (dotimes (k 4) (check (ldb (byte 8 (* 8 k)) x)))
+             (loop for byte across x do (check byte))))))
+    (when (/= position length) (setq first-difference (or first-difference (min position length))))
+    (format t \"~&RUNTIME-BUILD initrd ~:[EQUAL~;DIFFER~] ~D ~D ~S~%\" first-difference length position first-difference)))
+(format t \"~&RUNTIME-BUILD DONE~%\")
+"
+  "Rebuilds the runtime on the target with MAP-RUNTIME-UNITS (clc-build.lisp) and compares each unit
+with what the target booted from; then writes the initrd again and compares it with the staged one.")
+
+(test runtime-build-fixed-point
+  "M7 (D48): the target, compiling the runtime's sources with the build's own code (clc-build.lisp),
+makes the genesis unit the host linked into the kernel and every warm module of the initrd, byte for
+byte, and its initrd writer reproduces the staged initrd."
+  (let* ((output (selfhost-boot *runtime-build-script*
+                                :timeout 5400 :expect "RUNTIME-BUILD DONE"
+                                :extra-files (cons (cons "/src/genesis.obj" (split-runtime))
+                                                   (runtime-source-files *runtime-files*)))))
+    (dolist (name (append '("genesis" "initrd")
+                          (loop for name in *runtime-files*
+                                unless (member name *genesis-files* :test #'string=)
+                                  collect (format nil "/boot/~A.fasl" name))))
+      (is (search (format nil "RUNTIME-BUILD ~A EQUAL" name) output)
+          "~A: ~A" name (let ((p (search (format nil "RUNTIME-BUILD ~A " name) output)))
+                          (if p (subseq output p (or (position #\Newline output :start p) (length output)))
+                              (subseq output (max 0 (- (length output) 2000)))))))))
+
+(defparameter *kernel-source-files* '("sysraw.lisp" "font.lisp" "kernel.lisp")
+  "The kernel's source after constants.lisp (which the compiler holds), in load order.")
+
+(defun host-kernel-image (genesis)
+  "The EFI image of the kernel SELFHOST-BOOT boots, carrying the genesis unit GENESIS, built by LAP."
+  (let ((pathname (merge-pathnames (format nil "host-kernel-~D.efi" (random 1000000 (make-random-state t)))
+                                   (uiop:temporary-directory))))
+    (unwind-protect
+         (progn (djos-kernel::build-kernel! pathname nil 0 :bundle (fasl-bundle (list genesis)) :warm :esp
+                                            :dma-pool-bytes *selfhost-dma-pool-bytes*)
+                (with-open-file (s pathname :element-type '(unsigned-byte 8))
+                  (let ((b (make-array (file-length s) :element-type '(unsigned-byte 8)))) (read-sequence b s) b)))
+      (ignore-errors (delete-file pathname)))))
+
+(defparameter *kernel-build-script*
+  (format nil "(cold-boot)
+(load-warm-modules)
+(defun booted-file (name)
+  (let ((f (find name (djos-system::%initrd-files) :key #'first :test #'string=)))
+    (djos-system::%memory-bytes (second f) (third f))))
+(dolist (file '~S)
+  (format t \"~~&KERNEL-BUILD compiling ~~A~~%\" file)
+  (let ((out (format nil \"/tmp/~~A.fasl\" (pathname-name file))))
+    (compile-file (format nil \"/src/kernel/~~A\" file) :output-file out)
+    (fasload out)
+    (delete-file out)))
+(format t \"~~&KERNEL-BUILD assembling~~%\")
+(let* ((genesis (booted-file \"/src/genesis.obj\"))
+       (image (djos-clc::asm-pe-bytes
+               (djos-kernel::kernel-program nil 0 :bundle (djos-clc::fasl-bundle (list genesis)) :warm :esp
+                                            :dma-pool-bytes ~D)
+               :entry :efi-main :subsystem :efi-application))
+       (host (booted-file \"/src/kernel.efi\"))
+       (m (mismatch host image)))
+  (format t \"~~&KERNEL-BUILD kernel ~~:[EQUAL~~;DIFFER~~] ~~D ~~D ~~S~~%\" m (length host) (length image) m))
+(format t \"~~&KERNEL-BUILD DONE~~%\")
+" *kernel-source-files* *selfhost-dma-pool-bytes*)
+  "Compiles the kernel's source on the target and builds the EFI image of the kernel it booted.")
+
+(test kernel-fixed-point
+  "M7 (D48): the target compiles the kernel's source (constants.lisp is part of the compiler) and,
+with CLC's assembler and PE writer, builds the EFI image of the kernel it booted, byte for byte."
+  (let* ((genesis (split-runtime))
+         (output (selfhost-boot *kernel-build-script*
+                                :timeout 5400 :expect "KERNEL-BUILD DONE"
+                                :extra-files (list* (cons "/src/genesis.obj" genesis)
+                                                    (cons "/src/kernel.efi" (host-kernel-image genesis))
+                                                    (loop for file in *kernel-source-files*
+                                                          collect (cons (format nil "/src/kernel/~A" file)
+                                                                        (remove #\Return (uiop:read-file-string
+                                                                                          (asdf:system-relative-pathname "djos-clc" file)))))))))
+    (is (search "KERNEL-BUILD kernel EQUAL" output)
+        "~A" (subseq output (max 0 (- (length output) 3000))))))

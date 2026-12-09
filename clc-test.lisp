@@ -5,26 +5,16 @@
 
 (defpackage "DJOS-CLC-TEST"
   (:use "COMMON-LISP" "FIVEAM")
-  (:export "CLC" "CLC-QEMU" "RUN-TARGET" "COMPARE-ON-TARGET"))
+  (:export "CLC" "CLC-QEMU" "RUN-TARGET" "COMPARE-ON-TARGET")
+  ;; the runtime's build (clc-build.lisp), which the target runs too
+  (:import-from "DJOS-CLC" "*RUNTIME-FILES*" "*MACRO-FILES*" "*GENESIS-FILES*" "*TRACE-LOAD*"
+                "TRACE-MARKER" "TRACED-FILE-FORMS" "DEFINED-FUNCTION-NAMES" "*FRAME-PRIMITIVES*"
+                "PRIMITIVE-FUNCTION-FORMS" "FASL-BUNDLE" "INITRD-BYTES"))
 
 (in-package "DJOS-CLC-TEST")
 
 (def-suite clc :description "CLC on the host")
 (def-suite clc-qemu :description "CLC-compiled code on the target, compared with the host")
-
-(defparameter *runtime-files*
-  '("macros" "loop" "boot" "genesis" "lists" "struct" "sequences" "arrays" "numbers" "floats" "strings" "types"
-    "packages" "symbols" "conditions" "hashtables" "streams" "reader" "print" "format" "pprint" "eval" "clos" "subtypep" "pathnames" "environment"
-    "system" "threads" "net"))
-
-(defvar *trace-load* nil "Whether the runtime reports each file as it finishes loading.")
-
-(defun trace-marker (text)
-  `(progn ,@(map 'list (lambda (c) `(djos-system::%write-char ,c)) (format nil "~A~%" text))))
-
-(defparameter *macro-files* '("macros" "loop")
-  "Runtime files of macros and their compile-time helpers: compiled twice, first for the host only,
-then (at the end of the runtime) for the target only.")
 
 ;;; The target's backquote on the host (M7): the target's reader (clc-runtime/reader.lisp) expands
 ;;; backquote as it reads, into APPEND, LIST and COPY-LIST; SBCL's reader leaves quasiquote
@@ -90,43 +80,6 @@ then (at the end of the runtime) for the target only.")
   (let ((*readtable* *target-readtable*))
     (djos-clc:read-source-file (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" name)))))
 
-(defun traced-file-forms (name forms)
-  ;; *TRACE-LOAD* naming a file reports each of its toplevel forms; T reports each file
-  (append (if (equal *trace-load* name)
-              (loop for f in forms for i from 0
-                    collect f
-                    collect (trace-marker (format nil "CLC-FORM ~A ~D ~A" name i
-                                                  (if (consp f) (if (consp (cdr f)) (second f) (car f)) f))))
-              forms)
-          (when *trace-load* (list (trace-marker (format nil "CLC-LOADED ~A" name))))))
-
-(defun defined-function-names (forms)
-  (let ((names '()))
-    (labels ((walk (f)
-               (when (consp f)
-                 (cond ((member (car f) '(progn eval-when)) (mapc #'walk (if (eq (car f) 'progn) (cdr f) (cddr f))))
-                       ((eq (car f) 'defun) (push (second f) names))))))
-      (mapc #'walk forms))
-    names))
-
-(defparameter *frame-primitives*
-  '(djos-system::%nargs djos-system::%arg djos-system::%arg-supplied-p djos-system::%rest-list
-    djos-system::%raw-call)
-  "Primitives that read the calling function's frame: they have no function of their own.")
-
-(defun primitive-function-forms (defined)
-  "DEFUNs giving each fixed-arity open-coded primitive not otherwise DEFINED a function (for
-FUNCALL, APPLY, #' and EVAL)."
-  (let ((forms '()))
-    (maphash (lambda (name entry)
-               (destructuring-bind (min max &rest more) entry
-                 (declare (ignore more))
-                 (when (and (eql min max) (not (member name defined)) (not (member name *frame-primitives*)))
-                   (let ((args (loop for i below min collect (intern (format nil "A~D" i) "DJOS-SYSTEM"))))
-                     (push `(defun ,name ,args (,name ,@args)) forms)))))
-             djos-clc::*primitives*)
-    (sort forms #'string< :key (lambda (f) (symbol-name (second f))))))
-
 (defun runtime-forms ()
   (let* ((files (loop for name in *runtime-files* collect (cons name (runtime-file-forms name))))
          (defined (loop for (nil . forms) in files append (defined-function-names forms))))
@@ -148,35 +101,8 @@ FUNCALL, APPLY, #' and EVAL)."
 ;;; ---- the split runtime (COLD.md 6.9, D43): a small genesis unit linked into the kernel, and the
 ;;; other runtime files as warm modules, native FASLs in the initrd that genesis loads in order
 
-(defparameter *genesis-files* '("boot" "genesis")
-  "The runtime files of the genesis unit, besides the macro files (compiled for the host only).")
-
-(defun genesis-forms ()
-  "The genesis unit: the runtime's macros for the host, then boot.lisp, the primitives' functions and
-genesis.lisp, then the call that loads the warm modules from the initrd."
-  (let ((defined (loop for name in *runtime-files* append (defined-function-names (runtime-file-forms name)))))
-    (append
-     '((djos-system::%compile-mode :host-only))
-     (loop for name in *macro-files* append (runtime-file-forms name))
-     '((djos-system::%compile-mode :normal :dump-macros t))
-     (loop for name in *genesis-files*
-           append (traced-file-forms name (runtime-file-forms name))
-           when (string= name "boot")
-             append (primitive-function-forms defined))
-     '((djos-system::%genesis-load)))))
-
-(defun warm-module-forms ()
-  "The warm modules in load order: a list of (name . forms), one per runtime file after genesis, then
-the macro files for the target."
-  (append
-   (loop for name in *runtime-files*
-         unless (or (member name *genesis-files* :test #'string=) (member name *macro-files* :test #'string=))
-           collect (cons name (append '((djos-system::%compile-mode :normal :dump-macros t))
-                                      (traced-file-forms name (runtime-file-forms name)))))
-   (loop for name in *macro-files*
-         collect (cons name (append '((djos-system::%compile-mode :target-only))
-                                    (traced-file-forms name (runtime-file-forms name))
-                                    '((djos-system::%compile-mode :normal)))))))
+(defun genesis-forms () (djos-clc::genesis-forms #'runtime-file-forms))
+(defun warm-module-forms () (djos-clc::warm-module-forms #'runtime-file-forms))
 
 (defvar *split-runtime* nil
   "(trace-load genesis-bytes . ((name . unit-bytes) ...)) of the last split runtime compiled: the
@@ -186,9 +112,7 @@ runtime is compiled once per value of *TRACE-LOAD* in a session.")
   "The genesis unit's COFF bytes and the warm modules, a list of (name . COFF bytes), compiled on the
 host in load order (each unit sees the compile-time definitions of the ones before it)."
   (unless (and *split-runtime* (equal (first *split-runtime*) *trace-load*))
-    (let* ((genesis (djos-clc::unit-object-bytes (genesis-forms) :name "RT" :runtime t))
-           (modules (loop for (name . forms) in (warm-module-forms)
-                          collect (cons name (djos-clc::unit-object-bytes forms :name (string-upcase name))))))
+    (multiple-value-bind (genesis modules) (djos-clc::build-runtime #'runtime-file-forms)
       (setf *split-runtime* (list* *trace-load* genesis modules))))
   (values (second *split-runtime*) (cddr *split-runtime*)))
 

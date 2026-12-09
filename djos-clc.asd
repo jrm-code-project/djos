@@ -8,7 +8,8 @@
   :components ((:file "clc")
                (:file "clc-codegen" :depends-on ("clc"))
                (:file "clc-asm" :depends-on ("clc"))
-               (:file "clc-unit" :depends-on ("clc-codegen" "clc-asm"))))
+               (:file "clc-unit" :depends-on ("clc-codegen" "clc-asm"))
+               (:file "clc-build" :depends-on ("clc-unit"))))
 
 (defsystem "djos-clc/test"
   :description "CLC tests: host-side, and on the target in QEMU against the host's results"

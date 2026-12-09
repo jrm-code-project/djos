@@ -13,7 +13,8 @@
 (in-package "DJOS-KERNEL")
 
 (defvar *qemu-accelerator*
-  (let ((name (uiop:getenv "DJOS_QEMU_ACCEL")))
+  ;; the target (M7, which builds the kernel too) has no QEMU and no environment
+  (let ((name #-djos (uiop:getenv "DJOS_QEMU_ACCEL") #+djos nil))
     (if (and name (plusp (length name)))
         (intern (string-upcase name) "KEYWORD")
         #+win32 :whpx #-win32 :tcg))
@@ -2778,6 +2779,12 @@ the UEFI stage staged from \\warm.bundle on the boot volume (0 if none), +32 its
 (defun export-name-label (label)
   (intern (format nil "EXPORT-~A" label) "KEYWORD"))
 
+#+djos
+(defun fasl-bytes (function)
+  ;; the cross-compiler is host-only: the target builds only kernels without a test function
+  (error "No cross-compiler for ~S on the target." function))
+
+#-djos
 (defun fasl-bytes (function)
   "The COFF object for FUNCTION, as produced by the cross-compiler (FASL.md 2 stand-in)."
   (let ((pathname (merge-pathnames "djos-fasl.obj" (uiop:temporary-directory))))

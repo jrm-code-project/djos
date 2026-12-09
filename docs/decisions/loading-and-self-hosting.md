@@ -234,12 +234,38 @@ must come out of the target's compiler with the same bytes.
 - **Test.** CLC-SELFHOST `runtime-fixed-point` boots the target from
   host-built FASLs. It compiles the compiler and each warm module
   (`warm-runtime-module-names`, 25 files) with `compile-file` and requires each
-  to equal the booted `/warm/compiler.fasl` or `/boot/NAME.fasl`. The
-  genesis unit is not yet compared.
+  to equal the booted `/warm/compiler.fasl` or `/boot/NAME.fasl`.
+- **The build is shared code.** `clc-build.lisp` (part of the compiler's
+  source, so the target has it) holds what the host's tests used to: the
+  runtime's file lists, the genesis and warm-module forms, the primitives'
+  functions, FASL frames, the initrd writer, and `map-runtime-units` /
+  `build-runtime`. On the target, `genesis-forms` leaves out the host-only
+  pass over the macro files (`#-djos`). The target's compiler has those
+  macros from the runtime it runs, and evaluating the files again replaced
+  the running system's macros and their helpers. Reading `strings.lisp`
+  then overflowed the stack. The target's octet vectors take a word per
+  byte, so units are handed over one at a time and the initrd is written
+  through a function (`write-initrd`) rather than kept whole.
+- **Test.** CLC-SELFHOST `runtime-build-fixed-point`: the target compiles
+  the runtime's sources with this code. The genesis unit equals the one
+  the host linked into the kernel (put in the initrd as `/src/genesis.obj`),
+  every warm module (`macros` and `loop` included) equals its `/boot` FASL,
+  and the initrd written again equals the staged one (16,527,672 bytes).
+- **The kernel's assembler.** `clc-asm.lisp` now covers what kernel.lisp
+  emits: control and segment registers, segment-override memory operands
+  (`(@ :gs 24)`), INC DEC NOT NEG MUL DIV, byte and word shifts, ROL, IMUL
+  with an immediate, MOVZX from a word, REP STOS/MOVS, LOCK, CMPXCHG, XADD,
+  descriptor tables, the fixed instructions, and `:ascii`/`:asciz` data. It
+  keeps LAP's `push imm8` for 128-255, which the interrupt stubs depend on.
+  `asm-pe-bytes` writes LAP's PE32+ image. Host test
+  `assembler-matches-lap-for-the-kernel` checks the genesis kernel, with and
+  without the console, against `assemble-pe-executable`. kernel.lisp keeps its
+  host-only code under `#-djos`.
 **Rejected.**
 - Comparing after normalising the backquote forms: the FASLs themselves
   must match for the image to rebuild exactly.
 - A bigger guest: q35 maps at most 2 GiB below 4 GiB once a guest has more
   than about 2.75 GiB, and the arena must lie below 4 GiB.
-**Next.** The genesis unit and the initrd built on the target, then the
-kernel (clc-asm and an EFI writer on the target), then the disk image.
+**Next.** The kernel built on the target (CLC-SELFHOST `kernel-fixed-point`:
+kernel.lisp compiled there, then CLC's assembler and PE writer), then the disk
+image.

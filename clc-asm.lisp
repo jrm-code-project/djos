@@ -22,7 +22,7 @@
 ;;; ------------------------------------------------------------------------------------------
 ;;; Registers
 
-(defvar *asm-registers* nil "keyword -> (index . width), width 8, 4, 1 or :xmm.")
+(defvar *asm-registers* nil "keyword -> (index . width), width 8, 4, 2, 1, :xmm, :cr or :seg.")
 
 (defun asm-registers ()
   (or *asm-registers*
@@ -39,7 +39,10 @@
           (add '("AL" "CL" "DL" "BL" "SPL" "BPL" "SIL" "DIL"
                  "R8B" "R9B" "R10B" "R11B" "R12B" "R13B" "R14B" "R15B") 1)
           (add '("XMM0" "XMM1" "XMM2" "XMM3" "XMM4" "XMM5" "XMM6" "XMM7"
-                 "XMM8" "XMM9" "XMM10" "XMM11" "XMM12" "XMM13" "XMM14" "XMM15") :xmm))
+                 "XMM8" "XMM9" "XMM10" "XMM11" "XMM12" "XMM13" "XMM14" "XMM15") :xmm)
+          ;; for the kernel (M7): control and segment registers, only in MOV
+          (add '("CR0" "CR1" "CR2" "CR3" "CR4" "CR5" "CR6" "CR7" "CR8") :cr)
+          (add '("ES" "CS" "SS" "DS" "FS" "GS") :seg))
         (setf *asm-registers* table))))
 
 (defun asm-register (x) (and (keywordp x) (gethash x (asm-registers))))
@@ -59,12 +62,16 @@
 (defun asm-memory-form? (x) (and (consp x) (symbolp (car x)) (string= (symbol-name (car x)) "@")))
 
 (defun asm-parse-memory (form)
+  ;; (@ :GS address): ADDRESS with a segment override (the kernel's per-CPU block, M7)
+  (when (and (cddr form) (eq (asm-reg-width (second form)) :seg))
+    (return-from asm-parse-memory
+      (append (asm-parse-memory (list (first form) (third form))) (list (second form)))))
   (let ((registers '()) (displacement 0) (label nil))
     (labels ((fail () (asm-fail "bad memory operand ~S" form))
              (walk (term sign)
                (cond ((integerp term) (setq displacement (+ displacement (* sign term))))
                      ((asm-register term)
-                      (when (minusp sign) (fail))
+                      (when (or (minusp sign) (not (integerp (asm-reg-width term)))) (fail))
                       (push (cons (asm-reg-index term) 1) registers))
                      ((keywordp term)
                       (when (or (minusp sign) label) (fail))
@@ -106,6 +113,7 @@
 (defun asm-mem-scale (m) (fourth m))
 (defun asm-mem-displacement (m) (fifth m))
 (defun asm-mem-label (m) (sixth m))
+(defun asm-mem-segment (m) (seventh m))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Encoding.  An instruction encodes to a list of bytes, and for a label reference a fixup
@@ -158,7 +166,10 @@ operand, IMMEDIATE a list of bytes.  Returns the bytes and the fixup, if any."
                                  (when sib? (list (logior (ash scale-bits 6) (ash (if index (logand index 7) 4) 3) low)))
                                  (case mod (0 nil) (1 (asm-le displacement 1)) (t (asm-le displacement 4))))))))))
     (let* ((rex-bits (logior (ash w 3) (ash r 2) (ash x 1) b))
-           (head (append prefixes
+           (segment (and (consp rm) (asm-mem-segment rm)))
+           (head (append (when segment
+                           (list (ecase (asm-reg-index segment) (0 #x26) (1 #x2E) (2 #x36) (3 #x3E) (4 #x64) (5 #x65))))
+                         prefixes
                          (when (or (plusp rex-bits) force-rex) (list (logior #x40 rex-bits)))
                          opcodes))
            (bytes (append head modrm-and-rest immediate)))
@@ -217,6 +228,13 @@ operand, IMMEDIATE a list of bytes.  Returns the bytes and the fixup, if any."
 
 (defun asm-mov (operands size)
   (destructuring-bind (dst src) operands
+    ;; control registers (0F 22 /r and 0F 20 /r, no REX.W) and segment registers (66 8E /r, as LAP)
+    (cond ((eq (asm-reg-width dst) :cr)
+           (return-from asm-mov (asm-encode nil 0 '(#x0F #x22) (asm-reg-index dst) (asm-reg-index src) nil)))
+          ((eq (asm-reg-width src) :cr)
+           (return-from asm-mov (asm-encode nil 0 '(#x0F #x20) (asm-reg-index src) (asm-reg-index dst) nil)))
+          ((eq (asm-reg-width dst) :seg)
+           (return-from asm-mov (asm-encode '(#x66) 0 '(#x8E) (asm-reg-index dst) (asm-rm-operand src) nil))))
     (let* ((dk (asm-operand-kind dst)) (sk (asm-operand-kind src))
            (width (cond ((eq dk :reg) (asm-reg-width dst))
                         ((eq sk :reg) (asm-reg-width src))
@@ -277,10 +295,11 @@ operand, IMMEDIATE a list of bytes.  Returns the bytes and the fixup, if any."
 
 (defun asm-shift (n operands)
   (destructuring-bind (dst count) operands
-    (let* ((width (asm-reg-width dst)) (w (if (eql width 8) 1 0)) (i (asm-reg-index dst)))
-      (cond ((eql count 1) (asm-encode nil w '(#xD1) n i nil))
-            ((integerp count) (asm-encode nil w '(#xC1) n i (asm-le count 1)))
-            ((eq count :cl) (asm-encode nil w '(#xD3) n i nil))
+    (let* ((width (asm-reg-width dst)) (w (if (eql width 8) 1 0)) (i (asm-reg-index dst))
+           (byte (if (eql width 1) -1 0)) (pfx (when (eql width 2) '(#x66))) (rex (asm-rex-for-bytes dst)))
+      (cond ((eql count 1) (asm-encode pfx w (list (+ #xD1 byte)) n i nil rex))
+            ((integerp count) (asm-encode pfx w (list (+ #xC1 byte)) n i (asm-le count 1) rex))
+            ((eq count :cl) (asm-encode pfx w (list (+ #xD3 byte)) n i nil rex))
             (t (asm-fail "bad shift count ~S" count))))))
 
 (defun asm-rm-operand (x)
@@ -304,6 +323,33 @@ operand, IMMEDIATE a list of bytes.  Returns the bytes and the fixup, if any."
 
 (defparameter *asm-alu-ops* '(("ADD" . 0) ("OR" . 1) ("ADC" . 2) ("SBB" . 3) ("AND" . 4) ("SUB" . 5) ("XOR" . 6) ("CMP" . 7)))
 
+(defparameter *asm-unary*
+  ;; name /digit of F7 (F6 for bytes) or FF (FE for bytes)
+  '(("INC" 0) ("DEC" 1) ("NOT" 2) ("NEG" 3) ("MUL" 4) ("DIV" 6)))
+
+(defparameter *asm-fixed*
+  '(("CLD" #xFC) ("CLI" #xFA) ("STI" #xFB) ("HLT" #xF4) ("PAUSE" #xF3 #x90) ("PUSHFQ" #x9C)
+    ("POPFQ" #x9D) ("IRETQ" #x48 #xCF) ("NOP" #x90)))
+
+(defparameter *asm-descriptor-tables*
+  '(("SGDT" (#x0F #x01) 0) ("SIDT" (#x0F #x01) 1) ("LGDT" (#x0F #x01) 2) ("LIDT" (#x0F #x01) 3)
+    ("LTR" (#x0F #x00) 3)))
+
+(defun asm-unary (digit operand size)
+  "INC DEC (FF/FE) and NOT NEG MUL DIV (F7/F6) of a register, or of memory with SIZE."
+  (let* ((width (if (asm-register operand) (asm-reg-width operand) (asm-size-bytes (or size (asm-fail "operand size needed")))))
+         (ff (< digit 2)))
+    (asm-encode (when (eql width 2) '(#x66)) (if (eql width 8) 1 0)
+                (list (if ff (if (eql width 1) #xFE #xFF) (if (eql width 1) #xF6 #xF7)))
+                digit (asm-rm-operand operand) nil (and (asm-register operand) (asm-rex-for-bytes operand)))))
+
+(defun asm-instruction-bytes (item)
+  "The bytes and fixup of ITEM, which must not be a branch."
+  (let ((encoded (asm-instruction item)))
+    (ecase (first encoded)
+      (:bytes (values (coerce (second encoded) 'list) nil))
+      (:fixed (values (coerce (second encoded) 'list) (list (third encoded) (fourth encoded) (fifth encoded)))))))
+
 (defun asm-instruction (item)
   "The encoding of the instruction ITEM: (:bytes bytes) for one without label references,
 (:fixed bytes offset addend label) for one with a 4-byte label field, or (:jump code label) for a
@@ -325,7 +371,9 @@ branch whose size the layout chooses (CODE is the condition code, or NIL for JMP
              (let ((x (first operands)))
                (cond ((asm-register x)
                       (let ((i (asm-reg-index x))) (values (append (when (>= i 8) '(#x41)) (list (+ #x50 (logand i 7)))) nil)))
-                     ((and (integerp x) (asm-signed-fits? x 1)) (values (list #x6A (ldb (byte 8 0) x)) nil))
+                     ;; as LAP: 6A imm8 for -128..255, which the processor sign-extends (the kernel's
+                     ;; interrupt stubs push vectors 128-255 as negative numbers and mask them)
+                     ((and (integerp x) (<= -128 x 255)) (values (list #x6A (ldb (byte 8 0) x)) nil))
                      ((and (integerp x) (asm-signed-fits? x 4)) (values (cons #x68 (asm-le x 4)) nil))
                      ((asm-memory-form? x) (asm-encode nil 0 '(#xFF) 6 (asm-parse-memory x) nil))
                      (t (asm-fail "bad PUSH ~S" item)))))
@@ -342,13 +390,26 @@ branch whose size the layout chooses (CODE is the condition code, or NIL for JMP
             (cc (return-from asm-instruction (list :jump cc (first operands))))
             ((string= name "TEST") (asm-test operands size))
             ((string= name "SHL") (asm-shift 4 operands))
+            ((string= name "ROL") (asm-shift 0 operands))
+            ((string= name "ROR") (asm-shift 1 operands))
             ((string= name "SHR") (asm-shift 5 operands))
             ((string= name "SAR") (asm-shift 7 operands))
             ((string= name "IMUL")
-             (asm-encode nil 1 '(#x0F #xAF) (asm-reg-index (first operands)) (asm-rm-operand (second operands)) nil))
-            ((string= name "IDIV") (asm-encode nil 1 '(#xF7) 7 (asm-rm-operand (first operands)) nil))
+             (let ((w (if (eql (asm-reg-width (first operands)) 8) 1 0)) (immediate (third operands)))
+               (cond ((null immediate)
+                      (asm-encode nil w '(#x0F #xAF) (asm-reg-index (first operands)) (asm-rm-operand (second operands)) nil))
+                     ;; IMUL r, r/m, imm: 6B /r ib or 69 /r id
+                     ((asm-signed-fits? immediate 1)
+                      (asm-encode nil w '(#x6B) (asm-reg-index (first operands)) (asm-rm-operand (second operands))
+                                  (asm-le immediate 1)))
+                     (t (asm-encode nil w '(#x69) (asm-reg-index (first operands)) (asm-rm-operand (second operands))
+                                    (asm-le immediate 4))))))
+            ((string= name "IDIV") (asm-unary 7 (first operands) size))
             ((string= name "MOVZX")
-             (asm-encode nil 0 '(#x0F #xB6) (asm-reg-index (first operands)) (asm-rm-operand (second operands)) nil
+             ;; 0F B6 from a byte, 0F B7 from a word (a register's width, or SIZE for memory)
+             (asm-encode nil (if (eql (asm-reg-width (first operands)) 8) 1 0)
+                         (list #x0F (if (or (eql (asm-reg-width (second operands)) 2) (eq size :word)) #xB7 #xB6))
+                         (asm-reg-index (first operands)) (asm-rm-operand (second operands)) nil
                          (asm-rex-for-bytes (second operands))))
             ((string= name "XCHG")
              ;; XCHG r/m64, r64 (87 /r): memory first, as CLC emits it
@@ -381,6 +442,34 @@ branch whose size the layout chooses (CODE is the condition code, or NIL for JMP
              (destructuring-bind (prefix opcode w) (cdr sse)
                (asm-encode (list prefix) w (list #x0F opcode) (asm-reg-index (first operands))
                            (asm-rm-operand (second operands)) nil)))
+            ;; the kernel's (M7)
+            ((assoc name *asm-unary* :test #'string=)
+             (destructuring-bind (digit) (cdr (assoc name *asm-unary* :test #'string=))
+               (asm-unary digit (first operands) size)))
+            ((assoc name *asm-fixed* :test #'string=)
+             (values (copy-list (cdr (assoc name *asm-fixed* :test #'string=))) nil))
+            ((string= name "INT") (values (list #xCD (first operands)) nil))
+            ((string= name "REP")
+             ;; REP (STOS size) / REP (MOVS size)
+             (destructuring-bind (string-op width) (first operands)
+               (let ((stos (string= (symbol-name string-op) "STOS")))
+                 (values (append '(#xF3)
+                                 (case width (:word '(#x66)) (:qword '(#x48)))
+                                 (list (+ (if stos #xAA #xA4) (if (eq width :byte) 0 1))))
+                         nil))))
+            ((string= name "LOCK")
+             (multiple-value-bind (bytes fixup) (asm-instruction-bytes (first operands))
+               (values (cons #xF0 bytes) (and fixup (cons (1+ (first fixup)) (rest fixup))))))
+            ((or (string= name "CMPXCHG") (string= name "XADD"))
+             ;; r/m, r: 0F B1 /r, 0F C1 /r
+             (let ((width (asm-reg-width (second operands))))
+               (asm-encode (when (eql width 2) '(#x66)) (if (eql width 8) 1 0)
+                           (list #x0F (if (string= name "XADD") #xC1 #xB1))
+                           (asm-reg-index (second operands)) (asm-rm-operand (first operands)) nil)))
+            ((assoc name *asm-descriptor-tables* :test #'string=)
+             ;; LGDT LIDT SGDT SIDT m: 0F 01 /digit; LTR r/m16: 0F 00 /3
+             (destructuring-bind (opcodes digit) (cdr (assoc name *asm-descriptor-tables* :test #'string=))
+               (asm-encode nil 0 opcodes digit (asm-rm-operand (first operands)) nil)))
             (t (asm-fail "unknown instruction ~S" item))))
       (let ((bytes (coerce bytes '(simple-array (unsigned-byte 8) (*)))))
         (if fixup
@@ -402,10 +491,20 @@ branch whose size the layout chooses (CODE is the condition code, or NIL for JMP
             ((eq (car item) :global) (setq globals (append globals (cdr item))))
             ((eq (car item) :align) (push (list :align (second item)) entries))
             ((eq (car item) :data)
-             (unless (eq (second item) :byte) (asm-fail "unsupported data ~S" (second item)))
-             (push (list :bytes (coerce (mapcar (lambda (b) (ldb (byte 8 0) b)) (cddr item))
-                                        '(simple-array (unsigned-byte 8) (*))))
-                   entries))
+             ;; bytes and strings; :ASCII and :ASCIZ (a zero byte after) as LAP expands them
+             (let ((kind (second item)) (values (cddr item)))
+               (unless (member kind '(:byte :ascii :asciz)) (asm-fail "unsupported data ~S" kind))
+               (when (and (member kind '(:ascii :asciz)) (keywordp (first values)) (first values))
+                 (push (list :label (first values)) entries)
+                 (setf (gethash (first values) defined) t)
+                 (setq values (rest values)))
+               (push (list :bytes (coerce (append (loop for v in values
+                                                        append (if (stringp v)
+                                                                   (map 'list #'char-code v)
+                                                                   (list (ldb (byte 8 0) v))))
+                                                  (when (eq kind :asciz) '(0)))
+                                          '(simple-array (unsigned-byte 8) (*))))
+                     entries)))
             (t (push (asm-instruction item) entries))))
     (values (coerce (nreverse entries) 'simple-vector) globals defined)))
 
@@ -556,3 +655,65 @@ name), the global labels and the relocations ((offset label) for REL32 against a
             (let ((name (first (svref symbols i))))
               (when (> (length name) 8) (chars name) (u8 0))))
           out)))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; PE32+ executables (M7): the image LAP's ASSEMBLE-PE-EXECUTABLE writes for a program without
+;;; imports (lap-pe.lisp): .text at RVA #x1000, then an .idata section of an empty import
+;;; directory; headers in the first 512 bytes, sections aligned to #x1000 in memory and #x200 in
+;;; the file.  The kernel is position-independent: its code has no absolute label references, so
+;;; the code assembled at 0 is the code at #x1000.
+
+(defun asm-round-up (n alignment) (* alignment (ceiling n alignment)))
+
+(defun asm-pe-bytes (items &key (entry :main) (image-base #x140000000) (subsystem :efi-application))
+  "The PE32+ image of the program ITEMS whose entry point is the label ENTRY, as an octet vector."
+  (multiple-value-bind (text labels globals relocations) (asm-assemble items)
+    (declare (ignore globals))
+    (when relocations (asm-fail "undefined labels ~S" (mapcar #'second relocations)))
+    (let* ((text-rva #x1000)
+           (entry-address (or (cdr (assoc entry labels)) (asm-fail "entry label ~S is not defined" entry)))
+           (idata (make-array 24 :element-type '(unsigned-byte 8) :initial-element 0))
+           (idata-rva (+ text-rva (asm-round-up (length text) #x1000)))
+           ;; name rva bytes characteristics
+           (sections (list (list ".text" text-rva text #x60000020) (list ".idata" idata-rva idata #xC0000040)))
+           (headers-size (asm-round-up (+ #x40 4 20 240 (* 40 (length sections))) #x200))
+           (raw-size (lambda (section) (asm-round-up (length (third section)) #x200)))
+           (code-size (reduce #'+ (remove-if-not (lambda (s) (logtest #x20 (fourth s))) sections) :key raw-size))
+           (data-size (reduce #'+ (remove-if (lambda (s) (logtest #x20 (fourth s))) sections) :key raw-size))
+           (last-section (car (last sections)))
+           (image-size (+ (second last-section) (asm-round-up (length (third last-section)) #x1000)))
+           (directories (list (list 1 idata-rva 20) (list 12 (+ idata-rva 24) 0)))
+           (out (make-array (+ headers-size (reduce #'+ sections :key raw-size))
+                            :element-type '(unsigned-byte 8) :initial-element 0))
+           (position 0))
+      (labels ((put (value size) (dotimes (k size) (setf (aref out position) (ldb (byte 8 (* 8 k)) value)) (incf position)))
+               (skip (n) (incf position n))
+               (put-bytes (bytes) (replace out bytes :start1 position) (incf position (length bytes))))
+        ;; DOS header, PE signature, COFF header
+        (put #x5A4D 2) (skip 58) (put #x40 4)
+        (put #x00004550 4) (put #x8664 2) (put (length sections) 2) (put 0 4) (put 0 4) (put 0 4) (put 240 2)
+        ;; an EFI image has RELOCS_STRIPPED clear (LAP)
+        (put (if (eq subsystem :efi-application) #x0022 #x0023) 2)
+        ;; optional header (PE32+)
+        (put #x20B 2) (put 14 1) (put 0 1) (put code-size 4) (put data-size 4) (put 0 4)
+        (put (+ text-rva entry-address) 4) (put text-rva 4) (put image-base 8) (put #x1000 4) (put #x200 4)
+        (dolist (version '(6 0 0 0 6 0)) (put version 2))
+        (put 0 4) (put image-size 4) (put headers-size 4) (put 0 4)
+        (put (ecase subsystem (:gui 2) (:console 3) (:efi-application 10)) 2)
+        (put #x8100 2) (put #x100000 8) (put #x1000 8) (put #x100000 8) (put #x1000 8) (put 0 4) (put 16 4)
+        (dotimes (index 16)
+          (let ((d (assoc index directories)))
+            (put (if d (second d) 0) 4) (put (if d (third d) 0) 4)))
+        ;; section headers
+        (let ((raw-offset headers-size))
+          (dolist (section sections)
+            (let ((name (first section)))
+              (put-bytes (map 'vector #'char-code name)) (skip (- 8 (length name)))
+              (put (length (third section)) 4) (put (second section) 4) (put (funcall raw-size section) 4)
+              (put raw-offset 4) (skip 12) (put (fourth section) 4)
+              (incf raw-offset (funcall raw-size section)))))
+        (setq position headers-size)
+        (dolist (section sections)
+          (put-bytes (third section))
+          (skip (- (funcall raw-size section) (length (third section))))))
+      out)))

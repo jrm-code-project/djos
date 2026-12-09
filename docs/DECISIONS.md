@@ -123,7 +123,7 @@ subject, or in a new file listed here.
   - Code loaded by `fasload` stays in the DMA pool for good, and is not in the kernel's member table, so images cannot hold it.
   - Files compiled on the target live only in the volume in memory.
   - Compiling and loading in QEMU under TCG takes minutes.
-  - The genesis unit, the initrd, the kernel and the disk image are still built only on the host (D48 compares the compiler and the warm modules).
+  - The kernel and the disk image are still built only on the host (D48 rebuilds the compiler, the genesis unit, the warm modules and the initrd on the target).
   - The compiler state left by the first compilation (macros, specials) is still present during the second. This is harmless only while nothing in the compiler's source is used before it is defined.
 - `unwind-protect` cleanups do not yet defer interrupts (D39). The kernel
   takes timer interrupts and preempts threads (D45), but a switch only runs
