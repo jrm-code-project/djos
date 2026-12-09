@@ -40,7 +40,13 @@
         (setf (aref table n) c)))))
 
 (defun %lfs-crc32 (v &optional (start 0) (end (length v)))
-  "The CRC-32 (ISO-HDLC) of the octets of V from START below END."
+  "The CRC-32 (ISO-HDLC) of the octets of V from START below END.  On DJOS, the runtime's %CRC32 (the
+kernel's routine, natively); on the host, where these forms load into DJOS-LFS, this loop."
+  (if (fboundp '%crc32)
+      (funcall '%crc32 v start end)
+      (%lfs-crc32-loop v start end)))
+
+(defun %lfs-crc32-loop (v start end)
   (let ((c #xFFFFFFFF) (table %*lfs-crc-table*))
     (loop for i from start below end
           do (setq c (logxor (aref table (logand (logxor c (aref v i)) 255)) (ash c -8))))

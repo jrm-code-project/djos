@@ -188,7 +188,55 @@ work.
 **Limitation.**
 - `compile-file` is the runtime's, unless the native compiler is loaded: FASLs keep the source,
   evaluated when loaded.
-- `/quicklisp/` and the FASL cache are in the volume in memory.
+- `/quicklisp/` and the FASL cache are in the volume in memory (until D59's `ql:use-volume`).
 - No `run-program`, `launch-program`, image dumping or `combine-fasls` (still
   `not-implemented-error`).
 - The process and image functions of UIOP are unported.
+
+## D59. Quicklisp's home and ASDF's FASL cache on a mounted volume; FORCE-OUTPUT and the CRC made fast enough for it (D55, D57)
+**Problem.** What `quickload` installs and compiles lived in the volume in memory and was lost at
+each boot. Put on an LFS volume, the first boot ran past 15 minutes and never reached the release.
+Phase by phase timings found the cause: Quicklisp's CDB writer (`add-record`, cdb.lisp) calls
+`force-output` after every record, about 10,000 per index file. A DJOS file stream wrote its whole
+contents back on `force-output`, as on `finish-output`. Each record was a store of the growing file:
+an LFS commit with two host fsyncs, and its CRC. Everything was quadratic in the index's size.
+**Decision.**
+- **`ql:use-volume`** (ql-djos.lisp; exported from QUICKLISP-CLIENT): `(ql:use-volume "/data/")`
+  - sets Quicklisp's home to `ROOT/quicklisp/`;
+  - sets UIOP's `*user-cache*` to `ROOT/cache/common-lisp/`, so ASDF's FASLs go to the volume;
+  - clears ASDF's output translations;
+  - runs `setup`, which installs the dist only when the volume has none.
+
+  The listener does not call it by itself. The port's `export` names its package: when a FASL
+  loads, `*package*` is not the file's.
+- **`force-output` only initiates output** (CLHS 21.2):
+  - a stream with its own flush function (a TCP stream) sends;
+  - a file stream's contents are written back by `finish-output` and `close`;
+  - `finish-output` writes back only when the stream was written to since it last did (its `dirty`
+    flag, which nothing read before).
+- **One CRC-32, the kernel's.**
+  - New CLC primitives over the kernel's routine (export `GENERIC-CRC32`):
+    - `%kernel-crc32` (address count);
+    - `%octets-crc32` (octet vector, start, end), with the vector's data address taken inside one
+      pseudo-atomic section.
+  - Both save RDX, RSI and R8, which the routine clobbers.
+  - The runtime's `%crc32` uses `%octets-crc32` on the data of an `(unsigned-byte 8)` array that is
+    not displaced, and keeps the table loop for any other vector.
+  - fat.lisp's bit-at-a-time duplicate of `%crc32`, which replaced the runtime's once `fat` loaded,
+    is gone.
+  - lfs.lisp's `%lfs-crc32` calls `%crc32` when it is defined; on the host, where the LFS core
+    loads into DJOS-LFS, it keeps its loop.
+  - On the target, a megabyte now takes 26 ms, against 450 ms (table) and 580 ms (bitwise).
+**Result.** On an LFS volume, with WHPX:
+- the dist installs in 19 s;
+- the indexes build in 17 s (they had passed 13 minutes);
+- alexandria is fetched, gunzipped and untarred in 20 s, and compiled and loaded in 65 s;
+- after a reboot without network, `quickload` loads it from the volume without compiling (CLC-QEMU
+  `quicklisp-volume`).
+**Limitation.**
+- Bulk byte handling is still slow: generic `aref` on an `(unsigned-byte 8)` array conses its
+  subscripts, `replace` copies through a list, and file streams hold general vectors. Storing or
+  reading a megabyte takes 1.5-2.5 s.
+- A second `quickload` in the same session takes 20 s. ASDF checks every file's date, and each
+  lookup walks LFS's directories from the root: nothing caches directory nodes between operations.
+- ASDF still compiles with the runtime's `compile-file`, which writes source FASLs.

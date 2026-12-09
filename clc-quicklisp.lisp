@@ -367,3 +367,60 @@ work.  Needs the host to reach beta.quicklisp.org."
           (has "QUICKLOAD (\"alexandria\")")
           (has "FLATTEN (1 2 3)")
           (has "DJOS: compiled code returned")))))
+
+(defun quicklisp-volume-boot (disk forms &key network)
+  "Boots the Quicklisp units with DISK (an LFS image file) as a virtio-blk disk, mounts it, runs
+FORMS (in DJOS-CL-USER, with the function QL as in QUICKLISP-SETUP) and unmounts; the serial output."
+  (boot-split `((in-package "DJOS-CL-USER")
+                (flet ((ql (name package &rest arguments)
+                         (apply (find-symbol name package) arguments))
+                       (fasls ()
+                         (let ((files (directory "/data/cache/**/*.fasl")))
+                           (format t "~&FASLS ~D ~D~%" (length files)
+                                   (reduce #'max files :key #'file-write-date :initial-value 0)))))
+                  (format t "~&MOUNTED ~S~%" (djos-system::mount-disks))
+                  ,@(when network '((djos-system::network-start)))
+                  (format t "~&HOME ~A~%" (ql "USE-VOLUME" "QUICKLISP-CLIENT" "/data/"))
+                  ,@forms
+                  (format t "~&QUICKLOAD ~S~%" (ql "QUICKLOAD" "QUICKLISP-CLIENT" "alexandria" :silent t))
+                  (format t "~&FLATTEN ~S~%" (funcall (find-symbol "FLATTEN" "ALEXANDRIA") '((1 (2)) 3)))
+                  (fasls)
+                  (djos-system::unmount)))
+              :timeout 900 :memory 2048
+              :qemu-arguments (append (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
+                                            "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on")
+                                      (and network *qemu-network-arguments*))
+              :extra-files (quicklisp-initrd-files (quicklisp-units))))
+
+(test quicklisp-volume
+  "Quicklisp's home and ASDF's FASL cache on a mounted LFS volume (D59): the first boot installs the
+dist and alexandria there and compiles it; the second, with no network, quickloads it from the volume
+without compiling anything.  Needs the host to reach beta.quicklisp.org."
+  (if (not (host-resolves? "beta.quicklisp.org"))
+      (skip "the host cannot resolve beta.quicklisp.org")
+      (let ((disk (merge-pathnames (format nil "djos-ql-volume-~D.img" (random 1000000 (make-random-state t)))
+                                   (uiop:temporary-directory))))
+        (write-octets-file disk (lfs-image-bytes 32768 '() :label "data"))
+        (unwind-protect
+             (let* ((first (quicklisp-volume-boot disk '() :network t))
+                    (second (quicklisp-volume-boot
+                             disk '((format t "~&INSTALLED ~S~%"
+                                     (mapcar (find-symbol "NAME" "QL-DIST")
+                                             (ql "INSTALLED-RELEASES" "QL-DIST" (ql "DIST" "QL-DIST" "quicklisp")))))))
+                    (fasls (lambda (output)
+                             (let ((p (search "FASLS " output)))
+                               (and p (with-input-from-string (s output :start (+ p 6))
+                                        (list (read s) (read s))))))))
+               (dolist (output (list first second))
+                 (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+                   (has "(LFS \"data\", 128 MiB")
+                   (has "HOME /data/quicklisp/")
+                   (has "QUICKLOAD (\"alexandria\")")
+                   (has "FLATTEN (1 2 3)")
+                   (has "DJOS: unmounted /data/")
+                   (has "DJOS: compiled code returned")))
+               (is (search "INSTALLED (\"alexandria\")" second) "~A" (subseq second (max 0 (- (length second) 3000))))
+               (is (plusp (or (first (funcall fasls first)) 0)) "no FASLs in the cache")
+               (is (equal (funcall fasls first) (funcall fasls second))
+                   "the second boot compiled again: ~S then ~S" (funcall fasls first) (funcall fasls second)))
+          (delete-file disk)))))

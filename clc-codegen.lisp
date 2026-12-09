@@ -1690,6 +1690,30 @@ than this function did, since every caller restores RSP from its own frame."
   (emit '(sar :rax 1) '(call :generic-resolve-name) '(shl :rax 1))
   (pa-end) (single ctx))
 
+(defprim djos-system::%kernel-crc32 (2) (args ctx)
+  ;; (%kernel-crc32 address count): the CRC-32 (reflected, #xEDB88320) of COUNT bytes of memory at the
+  ;; address, by the kernel's routine (export GENERIC-CRC32: RSI bytes, RCX count; EAX; it also
+  ;; clobbers RDX and R8, and RDX/RSI may hold this function's arguments: saved around it)
+  (cg-args args) (pa-begin)
+  (emit '(push :rdx) '(push :rsi) '(push :r8)
+        '(sar :rax 1) '(sar :rcx 1) '(mov :rsi :rax) '(call :generic-crc32) '(shl :rax 1)
+        '(pop :r8) '(pop :rsi) '(pop :rdx))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%octets-crc32 (3) (args ctx)
+  ;; (%octets-crc32 octets start end): the CRC-32 of the octet vector's bytes START below END, by the
+  ;; kernel's routine; the caller checks 0 <= START <= END <= length.  The data address is an
+  ;; interior pointer: one pseudo-atomic section from taking it to the end of the call.
+  (cg-args args)
+  (check-octets)
+  (pa-begin)
+  (emit '(push :rdx) '(push :rsi) '(push :r8)   ; the routine clobbers them (see %KERNEL-CRC32)
+        '(sar :rcx 1) '(sar :r9 1) '(sub :r9 :rcx)
+        `(lea :rsi (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+))))
+        '(mov :rcx :r9) '(call :generic-crc32) '(shl :rax 1)
+        '(pop :r8) '(pop :rsi) '(pop :rdx))
+  (pa-end) (single ctx))
+
 (defprim djos-system::%boot-info (0) (args ctx)
   (pa-begin)
   ;; the boot information block (kernel.lisp *BOOT-INFO*)

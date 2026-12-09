@@ -38,17 +38,22 @@
         (setq %*crc-table* table))))
 
 (defun %memory-crc32 (address count)
-  "The CRC-32 of COUNT bytes of memory at ADDRESS, read in place."
-  (let ((table (%crc-table)) (c #xFFFFFFFF))
-    (dotimes (i count)
-      (setq c (logxor (svref table (logand (logxor c (%mem-ref8 (+ address i))) 255)) (ash c -8))))
-    (logxor c #xFFFFFFFF)))
+  "The CRC-32 of COUNT bytes of memory at ADDRESS, read in place (the kernel's routine)."
+  (%kernel-crc32 address count))
 
 (defun %crc32 (bytes &optional (start 0) (end (length bytes)))
-  (let ((table (%crc-table)) (c #xFFFFFFFF))
-    (do ((i start (+ i 1))) ((>= i end))
-      (setq c (logxor (svref table (logand (logxor c (aref bytes i)) 255)) (ash c -8))))
-    (logxor c #xFFFFFFFF)))
+  "The CRC-32 of BYTES from START below END.  For an (UNSIGNED-BYTE 8) array that is not displaced, the
+kernel's routine over its data, the octet vector, in place (natively, much faster than this loop,
+which serves other vectors)."
+  (unless (<= 0 start end (length bytes))
+    (error "The bounds ~S and ~S are not within a vector of length ~D." start end (length bytes)))
+  (let ((data (and (%array-p bytes) (null (%array-displaced-to bytes)) (%array-data bytes))))
+    (if (and data (%octets-p data))
+        (%octets-crc32 data start end)
+        (let ((table (%crc-table)) (c #xFFFFFFFF))
+          (do ((i start (+ i 1))) ((>= i end))
+            (setq c (logxor (svref table (logand (logxor c (aref bytes i)) 255)) (ash c -8))))
+          (logxor c #xFFFFFFFF)))))
 
 ;;; ---- the boot information block: +0 magic "DJOSBOOT", +8 version, +16 base and +24 length of the
 ;;; bundle staged from the boot volume, +32 its CRC-32, +40 flags (bit 0: present)

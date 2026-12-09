@@ -27,14 +27,6 @@
 (defun %set-le16 (v i n) (setf (aref v i) (ldb (byte 8 0) n) (aref v (+ i 1)) (ldb (byte 8 8) n)))
 (defun %set-le32 (v i n) (%set-le16 v i (ldb (byte 16 0) n)) (%set-le16 v (+ i 2) (ldb (byte 16 16) n)))
 
-(defun %crc32 (v &optional (start 0) (end (length v)))
-  "CRC-32 (reflected, polynomial #xEDB88320), as GPT uses."
-  (let ((crc #xFFFFFFFF))
-    (loop for i from start below end
-          do (setq crc (logxor crc (aref v i)))
-             (dotimes (k 8) (setq crc (if (logtest crc 1) (logxor (ash crc -1) #xEDB88320) (ash crc -1)))))
-    (logxor crc #xFFFFFFFF)))
-
 (defun %octets (n) (make-array n :element-type '(unsigned-byte 8) :initial-element 0))
 
 (defun %utf-8-octets (string)

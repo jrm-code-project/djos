@@ -408,14 +408,22 @@ empty line is end of file.  Returns the line's characters ending in a newline, o
         (progn (%stream-write-char s #\Newline) t))))
 
 (defun %file-write-back (s)
-  ;; a file stream's contents become the file's (close does this as well)
+  ;; a file stream's contents become the file's, if written to since they last did (CLOSE writes them
+  ;; back in any case).  Writing back stores the whole file: on a mounted volume, a commit.
   (when (and (typep s 'file-stream) (stream-open s) (member (file-stream-direction s) '(:output :io))
-             (stream-close-fn s))
-    (funcall (stream-close-fn s))))
+             (stream-close-fn s) (file-stream-dirty s))
+    (funcall (stream-close-fn s))
+    (setf (file-stream-dirty s) nil)))
 (defun %stream-flush (s)
   (if (stream-flush-fn s) (funcall (stream-flush-fn s)) (%file-write-back s)))
 (defun finish-output (&optional stream) (%stream-flush (%output-stream stream)) nil)
-(defun force-output (&optional stream) (%stream-flush (%output-stream stream)) nil)
+(defun force-output (&optional stream)
+  ;; only initiates output (CLHS): a stream with its own flush function (a TCP stream) sends now; a
+  ;; file stream's contents wait for FINISH-OUTPUT or CLOSE (Quicklisp's CDB writer forces output
+  ;; after each of its thousands of records)
+  (let ((s (%output-stream stream)))
+    (when (stream-flush-fn s) (funcall (stream-flush-fn s))))
+  nil)
 (defun clear-output (&optional stream) (%output-stream stream) nil)
 
 (defun write-sequence (sequence stream &key (start 0) end)

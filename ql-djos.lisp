@@ -56,3 +56,21 @@
   (reduce #'max (directory-entries pathname)
           :key (lambda (entry) (or (ignore-errors (file-write-date entry)) 0))
           :initial-value 0))
+
+(in-package "QUICKLISP-CLIENT")
+
+(defun use-volume (root)
+  "Keeps Quicklisp's files under ROOT, a mounted volume's directory such as \"/data/\" (D59): its home
+in ROOT/quicklisp/, and ASDF's FASL cache in ROOT/cache/common-lisp/, so what QUICKLOAD installs and
+compiles survives a reboot.  Then runs SETUP, which installs the Quicklisp dist only when ROOT has
+none (that needs the network).  Returns the new home."
+  (let ((root (pathname root)))
+    (unless (probe-file root)
+      (error "~A is not a mounted volume's directory." (namestring root)))
+    (setf ql-setup::*quicklisp-home* (merge-pathnames "quicklisp/" root)
+          uiop::*user-cache* (merge-pathnames "cache/common-lisp/" root))
+    (asdf:clear-output-translations)
+    (setup)
+    ql-setup::*quicklisp-home*))
+
+(export 'use-volume "QUICKLISP-CLIENT") ; *PACKAGE* is not this package when the FASL loads

@@ -4,6 +4,35 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Quicklisp on a mounted volume (2026-12-09, D59). New CLC-QEMU test `quicklisp-volume` (15 checks,
+  WHPX), two boots with the same empty 128 MiB LFS disk:
+  - Boot 1, with the network: `(ql:use-volume "/data/")`, then `quickload` of alexandria; 22 FASLs
+    in `/data/cache/`; 233 commits.
+  - Boot 2, without network: the dist is found, alexandria is installed, and `quickload` loads it.
+    The FASLs' count and latest write date are the same, so nothing was compiled.
+
+  How the cause was found:
+  - The first try timed out after 15 minutes.
+  - Per-phase timings showed `find-system` (the CDB indexes) past 13 minutes. Quicklisp's CDB writer
+    forces output after every record, and DJOS wrote the whole file back on `force-output`.
+  - With `force-output` fixed, the phases take 19 s (dist), 17 s (indexes), 20 s (fetch, gunzip,
+    untar) and 65 s (compile, load).
+
+  Target measurements on the way, per megabyte:
+  - CRC-32: table loop 450 ms, bitwise 580 ms, kernel routine 26 ms;
+  - `%contents-octets` 1.1 s;
+  - `%store-file` on LFS 1.8-2.0 s;
+  - `lfs-file` 1.4 s;
+  - `write-sequence` 2.3 s;
+  - `read-sequence` 1.6 s.
+
+  One LFS commit costs about 25 ms. The new primitive at first took an `(unsigned-byte 8)` array for
+  its octet vector; the array is an `%array` whose data is the octet vector.
+
+  All suites pass under WHPX with `--selfhost`, in 40 min 16 s against 53 min 32 s before D59 (one
+  test more). CLC-QEMU took about 15 minutes instead of about 50, and `disk-fixed-point` about 5
+  instead of 25-30: the target's file output had also been rewritten on every flush.
+
 - ASDF and `quickload` on the target (2026-12-09, D57). Quicklisp's asdf.lisp 3.2.1, patched
   (12 text patches), compiles as 39 units (9.6 MB of COFF).
   - New CLC-QEMU test `asdf-load-system` (7 checks; no network): ASDF 3.2.1 on `:OS-UNIX`,
