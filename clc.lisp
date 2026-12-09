@@ -1040,8 +1040,9 @@ runtime): the expander in the function cell and flag 8."
 (define-builtin-macro defvar (name &optional (value nil value-p) documentation)
   `(progn (eval-when (:compile-toplevel) (,(sys "%NOTE-SPECIAL") ',name))
           ,@(when value-p
-              `((if (eq (,(sys "%SYMBOL-REF") ',name 0) (,(sys "%UNBOUND-MARKER")))
-                    (,(sys "%SYMBOL-SET") ',name 0 ,value)
+              ;; the value in this thread, as SBCL's BOUNDP and SET see it (THREADS.md 4)
+              `((if (eq (,(sys "%SYMBOL-DYNAMIC-VALUE") ',name) (,(sys "%UNBOUND-MARKER")))
+                    (,(sys "%SET-SYMBOL-DYNAMIC-VALUE") ',name ,value)
                     nil)))
           (,(sys "%PROCLAIM-SPECIAL") ',name)
           ,@(variable-documentation-form name documentation)
@@ -1049,7 +1050,7 @@ runtime): the expander in the function cell and flag 8."
 
 (define-builtin-macro defparameter (name value &optional documentation)
   `(progn (eval-when (:compile-toplevel) (,(sys "%NOTE-SPECIAL") ',name))
-          (,(sys "%SYMBOL-SET") ',name 0 ,value)
+          (,(sys "%SET-SYMBOL-DYNAMIC-VALUE") ',name ,value)
           (,(sys "%PROCLAIM-SPECIAL") ',name)
           ,@(variable-documentation-form name documentation)
           ',name))

@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- CLC's special bindings live in each thread's TLS area (2026-12-08, D45 step 3). A symbol gets a TLS
+  index (a byte offset into the thread block, in its header's high 32 bits) the first time it is
+  bound; reads and writes go through `clc-special-ref`/`clc-special-set`, so SYMBOL-VALUE, SET,
+  BOUNDP, MAKUNBOUND and DEFVAR/DEFPARAMETER (compiled and interpreted) see the binding of the
+  running thread, as SBCL's do. The kernel fills thread 0's TLS area with the no-TLS-value marker
+  and scans it as roots. New CLC-QEMU corpus `specials` (bindings, PROGV, non-local exits, EVAL,
+  DEFVAR under a binding, bindings kept alive only by the TLS area through collections). Every
+  suite passes: CONSTANTS 132, GC-SIM 28, GC-GEN-SIM 192, SYSRAW 47, COMPILER 17, OS 103, CLC 16,
+  KERNEL 353, OS-QEMU 157, CLC-QEMU 88, CLC-SELFHOST 3.
 - The thread block in R13 (2026-12-08, D45 step 2, M5; THREADS.md 3). Thread 0's 32 KiB block
   holds the cons region (both compilers allocate through `[R13]`/`[R13+8]`), CLC's unwind and
   binding chain heads and its values buffer. Every kernel now runs Lisp on a boot-heap stack above

@@ -11,7 +11,7 @@
 
 (defun boundp (symbol)
   ;; NIL and T are static: their values are themselves
-  (if (or (null symbol) (eq symbol t)) t (not (eq (%symbol-ref (%check-symbol symbol) 0) (%unbound-marker)))))
+  (if (or (null symbol) (eq symbol t)) t (not (eq (%symbol-dynamic-value (%check-symbol symbol)) (%unbound-marker)))))
 (defun %check-symbol* (s)
   (cond ((null s) nil) ((eq s t) t) (t (%check-symbol s))))
 
@@ -19,12 +19,12 @@
   (%check-symbol symbol)
   (when (logtest (%symbol-flags symbol) 4)
     (error "~S is a constant and cannot be set." symbol))
-  (%symbol-set symbol 0 value))
+  (%set-symbol-dynamic-value symbol value))
 (defun (setf symbol-value) (value symbol) (set symbol value))
 (defun makunbound (symbol)
   (%check-symbol symbol)
   (when (or (null symbol) (eq symbol t)) (error 'simple-error :format-control "~S is a constant." :format-arguments (list symbol)))
-  (%symbol-set symbol 0 (%unbound-marker))
+  (%set-symbol-dynamic-value symbol (%unbound-marker))
   symbol)
 
 (defun %symbol-flags (symbol) (if (or (null symbol) (eq symbol t)) 4 (%symbol-ref symbol 5)))

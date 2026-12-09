@@ -84,5 +84,28 @@ Step 2, as built:
   `compile-file` on the target now honours `:print`: it names each toplevel form as it reaches it,
   which is how the form was found.
 
+Step 3, as built (CLC; the old compiler has no special bindings):
+- A symbol's TLS index is a byte offset into the thread block, kept in the high 32 bits of its
+  header (THREADS.md 4, OBJECT-LAYOUT.md 7); widetags are compared by their low byte, so nothing
+  else notices. A symbol gets its index the first time it is bound (`clc-tls-index`): one counter
+  at static base + 8192, shared by every thread, starting at #x100 and failing with
+  `:tls-exhausted` (error code 7) at the values buffer. There is no free list or TLS lock yet:
+  symbols are never freed with an index (no immobile sweep), and until step 5 one CPU hands
+  indexes out with interrupts unable to bind.
+- Every thread's TLS cells start as the no-TLS-value marker. Reading a special (`clc-special-ref`)
+  takes the thread's cell unless the symbol has no index or the cell holds the marker, then the
+  global value cell; setting one (`clc-special-set`) writes the same place, with a card mark only
+  for the global cell. BOUNDP, SET, MAKUNBOUND, SYMBOL-VALUE, and DEFVAR and DEFPARAMETER (compiled
+  or interpreted) all go through these, as SBCL's do; DEFCONSTANT and the runtime's own
+  bootstrapping still write the global cell.
+- A binding record on the control stack is still (old value, symbol, link), but the old value is
+  the thread's previous cell, and unbinding restores the cell through the symbol's index. The
+  global value is never touched by a binding, so other threads keep seeing it.
+- The collector scans the running thread's TLS area as roots, after the static roots. Step 4
+  scans every thread's.
+- The CLC-QEMU corpus `specials` checks bindings, SETQ, SET and MAKUNBOUND under a binding, PROGV
+  with missing values, non-local exits, EVAL, DEFVAR/DEFPARAMETER under a binding, and two
+  bindings that only the TLS area keeps alive through about 6 million conses of collections.
+
 **Rejected.** Polled safepoints, which D6 and D24 already rejected. Swapping shallow bindings on
 each context switch, which works on one CPU only.

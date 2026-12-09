@@ -280,6 +280,7 @@
     (5 (error '%simple-control-error :format-control "Attempt to THROW to a tag that does not exist: ~S"
               :format-arguments (list datum)))
     (6 (error '%simple-control-error :format-control "Attempt to exit to a block or tag that no longer exists."))
+    (7 (error "No thread-local storage index is left for ~S." datum))
     (100 (error 'type-error :datum (if (numberp datum) extra datum) :expected-type 'number))
     (101 (error 'program-error-odd-keys :keys datum))
     (102 (error 'program-error-unknown-key :key datum :allowed extra))

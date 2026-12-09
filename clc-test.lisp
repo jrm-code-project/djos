@@ -332,6 +332,7 @@ the host."
 (test tail-calls-dispatch
   ;; a million generic function calls through an interpreted effective method take a while
   (check-test-file "tail-calls-dispatch" :timeout 600))
+(test specials (check-test-file "specials"))
 
 ;;; ---- interrupts (M5): the local APIC timer
 

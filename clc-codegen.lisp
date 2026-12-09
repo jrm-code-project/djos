@@ -21,11 +21,15 @@
 (defconstant +binding-offset+ #x38 "Head of the binding chain (a stack address or 0): the thread block's BINDING_SP.")
 (defconstant +values-offset+ #x7800 "The values buffer, in the thread block (kernel.lisp +VALUES-OFFSET+).")
 (defconstant +values-limit+ 256 "MULTIPLE-VALUES-LIMIT.")
+(defconstant +tls-start+ #x100 "The first TLS index (kernel.lisp +TLS-START+).")
+(defconstant +tls-next-address+ (+ djos-constants:+static-base+ 8192)
+  "The next unassigned TLS index (THREADS.md 4), shared by every thread.")
 (defconstant +runtime-root-slot+ 10 "Static root slot of the runtime's package registry.")
 
 (defconstant +nil+ djos-constants:+nil-descriptor+)
 (defconstant +t+ djos-constants:+t-descriptor+)
 (defparameter +unbound+ (djos-constants:widetag :unbound-marker))
+(defparameter +no-tls+ (djos-constants:widetag :no-tls-value-marker))
 (defparameter +closure-widetag+ (djos-constants:widetag :closure))
 (defparameter +symbol-widetag+ (djos-constants:widetag :symbol))
 
@@ -366,13 +370,17 @@ the entries it leaves off the chain."
 (defun load-symbol (symbol)
   (if (null symbol) (emit `(mov :eax ,+nil+)) (cg-constant symbol)))
 
+;;; Special variables (THREADS.md 4, D45): a symbol's binding in this thread is the TLS cell at R13 +
+;;; its TLS index (the high 32 bits of its header, assigned when it is first bound); a cell holding
+;;; the no-TLS-value marker, or no index, means the global value in the symbol's value cell.
+
 (defun cg-gref (symbol)
   (let ((ok (new-label "BOUND")))
     (load-symbol symbol)
-    (emit '(mov :r8 :rax)
-          `(mov :rax (@ (+ :rax ,(element-offset 0))))
+    (emit '(mov :r9 :rax)
+          '(call :clc-special-ref)
           `(cmp :rax ,+unbound+) `(jne ,ok)
-          '(mov :rax :r8)
+          '(mov :rax :r9)
           '(call :clc-unbound-variable)
           `(:label ,ok))))
 
@@ -381,28 +389,27 @@ the entries it leaves off the chain."
   (push-rax)
   (load-symbol symbol)
   (pop-reg :rcx)
-  (emit `(mov (@ (+ :rax ,(element-offset 0))) :rcx))
-  (card-mark :rax (element-offset 0))
-  (emit '(mov :rax :rcx)))
+  (emit '(call :clc-special-set) '(mov :rax :rcx)))
 
 (defun bind-special (symbol value-slot)
-  "Pushes a binding record for SYMBOL and gives it the value in VALUE-SLOT."
+  "Pushes a binding record (old TLS cell, symbol, link) for SYMBOL and gives it the value in
+VALUE-SLOT in this thread."
   (emit `(mov :r8 ,(thread-operand +binding-offset+)) '(push :r8))
   (load-symbol symbol)
-  (emit '(push :rax)
-        `(mov :r8 (@ (+ :rax ,(element-offset 0)))) '(push :r8)
+  (emit '(call :clc-tls-index)
+        '(push :rax)
+        '(mov :r9 (@ (+ :r13 :r8))) '(push :r9)
         `(mov ,(thread-operand +binding-offset+) :rsp)
-        `(mov :r8 ,(slot value-slot))
-        `(mov (@ (+ :rax ,(element-offset 0))) :r8))
-  (card-mark :rax (element-offset 0))
+        `(mov :r9 ,(slot value-slot))
+        '(mov (@ (+ :r13 :r8)) :r9))
   (incf *depth* 3))
 
 (defun unbind-special ()
-  "Pops a binding record, restoring the old value; RAX and RCX are preserved."
+  "Pops a binding record, restoring the old TLS cell; RAX and RCX are preserved."
   (emit '(pop :r8) '(pop :r9)
-        `(mov (@ (+ :r9 ,(element-offset 0))) :r8))
-  (card-mark :r9 (element-offset 0))
-  (emit '(pop :r8) `(mov ,(thread-operand +binding-offset+) :r8))
+        `(mov :r10 (@ (+ :r9 ,(- djos-constants:+other-lowtag+)))) '(shr :r10 32)
+        '(mov (@ (+ :r13 :r10)) :r8)
+        '(pop :r8) `(mov ,(thread-operand +binding-offset+) :r8))
   (decf *depth* 3))
 
 (defun cg-bind (vars inits mv-form body ctx &optional tail)
@@ -723,17 +730,17 @@ than this function did, since every caller restores RSP from its own frame."
             '(mov :rax (@ (+ :r9 -7)))
             `(mov :r8 ,(thread-operand +binding-offset+)) '(push :r8)
             '(push :rax)
-            `(mov :r8 (@ (+ :rax ,(element-offset 0)))) '(push :r8)
+            '(call :clc-tls-index)
+            '(mov :r11 (@ (+ :r13 :r8))) '(push :r11)
             `(mov ,(thread-operand +binding-offset+) :rsp)
             `(cmp :r10 ,+nil+) `(je ,unbound)
-            '(mov :r8 (@ (+ :r10 -7)))
+            '(mov :r11 (@ (+ :r10 -7)))
             '(mov :r10 (@ (+ :r10 1)))
             `(jmp ,set)
             `(:label ,unbound)
-            `(mov :r8d ,+unbound+)
+            `(mov :r11 ,+unbound+)
             `(:label ,set)
-            `(mov (@ (+ :rax ,(element-offset 0))) :r8))
-      (card-mark :rax (element-offset 0))
+            '(mov (@ (+ :r13 :r8)) :r11))
       (emit '(mov :r9 (@ (+ :r9 1)))
             `(jmp ,loop)
             `(:label ,done))
@@ -1417,8 +1424,21 @@ than this function did, since every caller restores RSP from its own frame."
   (let ((self (new-label "SELF")) (ok (new-label "BOUND")) (done (new-label "SV")))
     (emit `(cmp :rax ,+nil+) `(je ,done) `(cmp :rax ,+t+) `(je ,done))
     (check-widetag +symbol-widetag+ :symbol)
-    (emit '(mov :r8 :rax) `(mov :rax (@ (+ :rax ,(element-offset 0)))) `(cmp :rax ,+unbound+) `(jne ,ok)
-          '(mov :rax :r8) '(call :clc-unbound-variable) `(:label ,ok) `(:label ,self) `(:label ,done)))
+    (emit '(mov :r9 :rax) '(call :clc-special-ref) `(cmp :rax ,+unbound+) `(jne ,ok)
+          '(mov :rax :r9) '(call :clc-unbound-variable) `(:label ,ok) `(:label ,self) `(:label ,done)))
+  (single ctx))
+
+(defprim djos-system::%symbol-dynamic-value (1) (args ctx)
+  ;; a heap symbol's value in this thread (its binding, else its global value), the unbound marker
+  ;; included
+  (cg-args args)
+  (emit '(call :clc-special-ref))
+  (single ctx))
+
+(defprim djos-system::%set-symbol-dynamic-value (2) (args ctx)
+  ;; sets a heap symbol's value in this thread: its binding if it has one, else its global value
+  (cg-args args)
+  (emit '(call :clc-special-set) '(mov :rax :rcx))
   (single ctx))
 
 (defprim djos-system::%symbol-ref (2) (args ctx)
