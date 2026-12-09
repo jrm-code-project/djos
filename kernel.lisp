@@ -1349,7 +1349,9 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     :idtr 200                            ; the BSP's IDTR (10 bytes), for the APs
     :gdtr 216                            ; the BSP's GDTR (10 bytes)
     :card-base 232                       ; R12 (the biased card table), for the APs
-    :trampoline 240)                     ; the AP start-up page below 1 MiB, or 0
+    :trampoline 240                      ; the AP start-up page below 1 MiB, or 0
+    ;; device interrupts (D47; OS.md 4.1, HAL.md 6.4)
+    :next-vector 248)                    ; the next device vector to hand out
   "Byte offsets of the interrupt state block's fields.")
 
 (defconstant +timer-vector+ #xF8 "VEC_TIMER (OS.md 4.1).")
@@ -1364,6 +1366,8 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
 STACK-BYTES.")
 
 (defconstant +thread-running+ 1 "THREADS.md 10: runnable or running.")
+(defconstant +thread-blocked+ 3
+  "THREADS.md 10: waiting until a word changes or a tick count passes (:WAIT-WORD).")
 (defconstant +thread-dead+ 5 "THREADS.md 10: finished; its area waits on the free list.")
 
 (defconstant +cons-chunk-bytes+ 65536
@@ -1373,6 +1377,14 @@ STACK-BYTES.")
 
 (defconstant +stop-vector+ #xF0
   "VEC_IPI_STOP (OS.md 4.1, 8): parks the CPU's thread while another CPU collects (GC.md 9.1).")
+
+(defconstant +device-vector-start+ 48
+  "The first device vector (OS.md 4.1).  #x30 itself is Hyper-V's SINT2 (vmbus.lisp, system.lisp),
+which is counted like a device's but never handed out.")
+(defconstant +device-vector-end+ 240 "Device vectors are below this (OS.md 4.1).")
+(defconstant +device-counters-offset+ 1024
+  "Offset in the interrupt state block of the 256 event counters, one 8-byte word per vector (D47):
+the raw handler of a device vector adds 1 to the low 32 bits of its word.")
 
 (defconstant +max-cpus+ 32 "Per-CPU blocks reserved at boot; an AP beyond them halts.")
 
@@ -1463,6 +1475,11 @@ then the scheduler is on.  Keeps RAX."
       (sgdt (@ ,(interrupt-address :gdtr)))
       (mov :rcx ,(+ djos-constants:+static-base+ 8200))
       (mov :qword (@ :rcx) 0)             ; CLC's TLS lock
+      (mov :rdi ,(+ *interrupt-state* +device-counters-offset+))
+      (mov :ecx 256)
+      (xor :eax :eax)
+      ,@(djos-sysraw:intrinsic-template :fill-words)
+      (mov :qword ,(interrupt-field :next-vector) ,(1+ +device-vector-start+))
       (mov :qword ,(interrupt-field :scheduler) 1)
       (pop :rax))))
 
@@ -1608,12 +1625,11 @@ on thread 0 alone."
       (mov :rcx ,(interrupt-field :thread-zero))
       (mov :r8 ,(interrupt-field :thread-count))
       (:label :thread-exit-find)
-      (mov :rdx (@ (+ :rcx ,(thread-offset :thread-id))))
-      (shr :rdx 32)
-      (cmp :edx ,+thread-running+)
-      (jne :thread-exit-skip)
       (cmp :qword (@ (+ :rcx ,(thread-offset :cpu))) 0)
-      (je :thread-exit-to)
+      (jne :thread-exit-skip)
+      (call :sched-runnable)
+      (test :edx :edx)
+      (jne :thread-exit-to)
       (:label :thread-exit-skip)
       (mov :rcx (@ (+ :rcx ,(thread-offset :next-thread))))
       (sub :r8 1)
@@ -1645,6 +1661,75 @@ on thread 0 alone."
       (:label :pa-yield)
       (and :qword ,(thread-field :pseudo-atomic) -3)
       (jmp :thread-yield)
+      ;; WAIT-WORD (export GENERIC-WAIT-WORD; D47, OS.md 6.5): RAX = the address of a 32-bit word
+      ;; outside the heap (static or DMA memory), ECX = the value it held, R9 = the most ticks to
+      ;; wait, 0 for no bound.  Blocks the running thread until the word differs or the ticks have
+      ;; passed; a collection may end the wait early, so callers check again.  Returns at once if
+      ;; the word differs already, or without a scheduler.  Clobbers RAX, RCX, RDX.
+      (:label :wait-word)
+      (cmp :qword ,(interrupt-field :scheduler) 0)
+      (je :wait-word-done)
+      (pushfq)
+      (cli)
+      (cmp (@ :rax) :ecx)
+      (jne :wait-word-woken)
+      (mov ,(thread-field :wait-address) :rax)
+      (mov :ecx :ecx)
+      (mov ,(thread-field :wait-value) :rcx)
+      (mov :rdx -1)
+      (test :r9 :r9)
+      (je :wait-word-unbounded)
+      (mov :rdx ,(interrupt-field :ticks))
+      (add :rdx :r9)
+      (:label :wait-word-unbounded)
+      (mov ,(thread-field :wait-deadline) :rdx)
+      (mov :dword (@ (+ :r13 ,(thread-offset :state))) ,+thread-blocked+)
+      (int ,+resched-vector+)
+      (mov :dword (@ (+ :r13 ,(thread-offset :state))) ,+thread-running+)
+      (:label :wait-word-woken)
+      (popfq)
+      (:label :wait-word-done)
+      (ret)
+      ;; SCHED-RUNNABLE, under the scheduler lock: RCX = a thread; EDX = 1 if it can run, else 0.
+      ;; A blocked thread whose word changed or whose deadline passed becomes running.
+      (:label :sched-runnable)
+      (mov :edx (@ (+ :rcx ,(thread-offset :state))))
+      (cmp :edx ,+thread-running+)
+      (je :sched-runnable-yes)
+      (cmp :edx ,+thread-blocked+)
+      (jne :sched-runnable-no)
+      (push :rax)
+      (mov :rax (@ (+ :rcx ,(thread-offset :wait-address))))
+      (mov :eax (@ :rax))
+      (cmp :eax (@ (+ :rcx ,(thread-offset :wait-value))))
+      (jne :sched-runnable-wake)
+      (mov :rax ,(interrupt-field :ticks))
+      (cmp :rax (@ (+ :rcx ,(thread-offset :wait-deadline))))
+      (jae :sched-runnable-wake)
+      (pop :rax)
+      (:label :sched-runnable-no)
+      (xor :edx :edx)
+      (ret)
+      (:label :sched-runnable-wake)
+      (pop :rax)
+      (mov :dword (@ (+ :rcx ,(thread-offset :state))) ,+thread-running+)
+      (:label :sched-runnable-yes)
+      (mov :edx 1)
+      (ret)
+      ;; ALLOCATE-VECTOR (export GENERIC-ALLOCATE-VECTOR; HAL.md 6.4): RAX = a device vector no one
+      ;; has, or 0.  Vectors are not given back.
+      (:label :allocate-vector)
+      (xor :eax :eax)
+      (cmp :qword ,(interrupt-field :scheduler) 0)
+      (je :allocate-vector-done)
+      (mov :rcx ,(interrupt-address :next-vector))
+      (mov :eax 1)
+      (lock (xadd (@ :rcx) :rax))
+      (cmp :rax ,+device-vector-end+)
+      (jb :allocate-vector-done)
+      (xor :eax :eax)
+      (:label :allocate-vector-done)
+      (ret)
       ;; a CPU's idle thread (OS.md 6.7): halts until an interrupt; the timer then looks for work
       (:label :idle-loop)
       (sti)
@@ -1702,6 +1787,39 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (je :irq-stop)
     (cmp :eax ,+spurious-vector+)
     (je :irq-return)                     ; a spurious interrupt is not acknowledged
+    (cmp :eax ,+device-vector-start+)
+    (jb :irq-unexpected)
+    (cmp :eax ,+device-vector-end+)
+    (jae :irq-unexpected)
+    ;; a device's raw handler (D47; OS.md 5.1, DRIVERS.md 2.6): counts the event, acknowledges it if
+    ;; it is in service (not Hyper-V's auto-EOI SINT) and, on an idle CPU, looks for a thread to run
+    ;; at once; a thread that waits on the count (:WAIT-WORD) is runnable again
+    (mov :rcx :rax)
+    (shl :rcx 3)
+    (mov :rdx ,(+ *interrupt-state* +device-counters-offset+))
+    (add :rcx :rdx)
+    (lock (add :dword (@ :rcx) 1))
+    (mov :ecx :eax)
+    (shr :ecx 5)
+    (shl :ecx 4)
+    (add :ecx #x100)
+    (call :lapic-read)
+    (mov :rcx (@ (+ :rsp 128)))
+    (and :ecx 31)
+    (shr :eax :cl)
+    (test :al 1)
+    (je :irq-device-acked)
+    (mov :ecx #xB0)
+    (xor :eax :eax)
+    (call :lapic-write)
+    (:label :irq-device-acked)
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :irq-return)
+    (mov :rax ,(cpu-field :current-thread))
+    (cmp :rax ,(cpu-field :idle-thread))
+    (jne :irq-return)
+    (jmp :irq-switch)
+    (:label :irq-unexpected)
     (add :qword ,(interrupt-field :unexpected) 1)
     (mov ,(interrupt-field :last-vector) :rax)
     ;; acknowledge it only if it is in service: an auto-EOI vector (Hyper-V's SINT) is not
@@ -1808,19 +1926,31 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (:label :irq-switch-check)
     (cmp :rcx :rax)
     (je :irq-switch-none)
-    (mov :rdx (@ (+ :rcx ,(thread-offset :thread-id))))
-    (shr :rdx 32)                        ; the state
-    (cmp :edx ,+thread-running+)
-    (jne :irq-switch-skip)
     (cmp :qword (@ (+ :rcx ,(thread-offset :cpu))) 0)
-    (je :irq-switch-to)
+    (jne :irq-switch-skip)
+    (call :sched-runnable)
+    (test :edx :edx)
+    (jne :irq-switch-to)
     (:label :irq-switch-skip)
     (sub :r8 1)
     (jg :irq-switch-next)
     (:label :irq-switch-none)
     (cmp :rax ,(cpu-field :idle-thread))
-    (jne :irq-switch-keep)
+    (jne :irq-switch-busy)
     (mov :qword ,(cpu-field :slice) 1)
+    (jmp :irq-switch-keep)
+    ;; nothing else can run: a thread that blocked keeps waiting on the idle thread
+    (:label :irq-switch-busy)
+    (mov :rcx :rax)
+    (call :sched-runnable)
+    (test :edx :edx)
+    (jne :irq-switch-keep)
+    (mov (@ (+ :rax ,(thread-offset :saved-context))) :rsp)
+    (mov :qword (@ (+ :rax ,(thread-offset :cpu))) 0)
+    (mov :rcx ,(cpu-field :idle-thread))
+    (mov ,(cpu-field :current-thread) :rcx)
+    (mov :qword ,(cpu-field :slice) 1)
+    (mov :rsp (@ (+ :rcx ,(thread-offset :saved-context))))
     (:label :irq-switch-keep)
     (call :sched-unlock)
     (jmp :irq-return)
@@ -2537,7 +2667,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
   '(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
     :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
     :interrupt-flags #x60 :gc-inhibit #x68 :cons-start #x80 :control-stack-low #x98
-    :control-stack-high #xA0 :control-stack-guard #xA8 :cpu #xC0 :saved-context #xE0 :thread-id #xE8 :state #xEC
+    :control-stack-high #xA0 :control-stack-guard #xA8 :cpu #xC0
+    :wait-address #xC8 :wait-value #xD0 :wait-deadline #xD8 :saved-context #xE0 :thread-id #xE8 :state #xEC
     :next-thread #xF0 :prev-thread #xF8)
   "Byte offsets of the thread block's header fields (THREADS.md 3).  R13 holds the running thread's
 block.  The kernel and the compilers use :CONS-FREE/:CONS-END (the cons region; the nursery's cons
@@ -2601,7 +2732,9 @@ binding chain in :BINDING-SP, and its values buffer at +VALUES-OFFSET+ (D45).")
     ("GENERIC-INTERRUPT-STATE" :interrupt-state-address)
     ("GENERIC-THREAD-CREATE" :thread-create)
     ("GENERIC-THREAD-YIELD" :thread-yield)
-    ("GENERIC-PA-YIELD" :pa-yield)))
+    ("GENERIC-PA-YIELD" :pa-yield)
+    ("GENERIC-WAIT-WORD" :wait-word)
+    ("GENERIC-ALLOCATE-VECTOR" :allocate-vector)))
 
 (defparameter *member-table* (+ djos-constants:+static-base+ 2048)
   "Loaded bundle members: a count, then (object address, text address) pairs (COLD.md 6.3).")

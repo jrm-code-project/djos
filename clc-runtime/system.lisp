@@ -452,6 +452,26 @@ Never signals: the listener goes on with COM1 whatever happens."
                             (write-line "DJOS: VMBus keyboard ready")))))))
     (error (e) (format t "~&DJOS: VMBus keyboard: ~A~%" e))))
 
+(defun %console-interrupts-start ()
+  "Routes COM1's interrupt (ISA IRQ 4) through the I/O APIC to a vector of its own and has the UART
+interrupt when a byte arrives (D47; HAL.md 6.3, DRIVERS.md 5); the vector, or 0 without a scheduler
+or an I/O APIC.  Deviation: the I/O APIC is assumed at #xFEC00000 with IRQ 4 on its pin 4, not read
+from the MADT."
+  (when (and (zerop %*console-vector*) (plusp (%interrupt-field 72)))
+    (let* ((ioapic (%map-mmio #xFEC00000 4096))
+           (version (progn (%mem-set32 ioapic 1) (%mem-ref32 (+ ioapic 16)))))
+      (when (and (/= version #xFFFFFFFF) (> (logand (ash version -16) #xFF) 4))
+        (let ((vector (%allocate-vector))
+              (apic-id (%mem-ref32 (+ (%interrupt-field 192) #x10))))   ; the boot CPU's
+          (when (plusp vector)
+            (%mem-set32 ioapic #x19) (%mem-set32 (+ ioapic 16) (ash apic-id 24))
+            ;; fixed, physical, active high, edge, unmasked
+            (%mem-set32 ioapic #x18) (%mem-set32 (+ ioapic 16) vector)
+            (%io-out8 #x3FC (logior (%io-in8 #x3FC) 8))      ; MCR.OUT2 gates the UART's IRQ line
+            (%io-out8 #x3F9 1)                               ; IER: received data available
+            (setq %*console-vector* vector))))))
+  %*console-vector*)
+
 (defun quit ()
   "Leaves the listener."
   (throw '%listener-quit nil))
@@ -462,6 +482,7 @@ COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An error i
 loop goes on.  Sets *, ** and *** and +, ++ and +++."
   (%vmbus-keyboard-start)
   (%console-enable-input)
+  (%console-interrupts-start)
   (format t "~&DJOS listener: ~A ~A; (quit) leaves.~%" (lisp-implementation-type) (lisp-implementation-version))
   (let ((*package* (find-package "COMMON-LISP-USER")) (eof (list nil)))
     (catch '%listener-quit

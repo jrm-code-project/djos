@@ -89,18 +89,44 @@ virtio function, each mapped; NIL if a capability is missing."
   (avail 0)                             ; the next available index the driver will publish
   (used 0))                             ; the used index the driver has seen
 
-(defun %virtqueue-setup (common notify multiplier index size-limit)
-  "Sets up queue INDEX with at most SIZE-LIMIT entries; the queue."
+(defun %pci-msix-enable (bus device function vector)
+  "Points entry 0 of the function's MSI-X table at the boot CPU with VECTOR (fixed, edge; HAL.md 6.6)
+and enables MSI-X with every other entry masked; true, or NIL without an MSI-X capability."
+  (let ((cap (if (logbitp 20 (%pci-read32 bus device function 4))
+                 (logand (%pci-read8 bus device function #x34) #xFC)
+                 0)))
+    (loop while (and (plusp cap) (/= (%pci-read8 bus device function cap) #x11))
+          do (setq cap (logand (%pci-read8 bus device function (+ cap 1)) #xFC)))
+    (when (plusp cap)
+      (let* ((header (%pci-read32 bus device function cap))
+             (entries (1+ (logand (ash header -16) #x7FF)))
+             (place (%pci-read32 bus device function (+ cap 4)))
+             (table (%map-mmio (+ (%pci-bar bus device function (logand place 7)) (logand place (lognot 7)))
+                               (* 16 entries)))
+             ;; the boot CPU's APIC ID, in its per-CPU block (kernel.lisp *CPU-FIELDS*)
+             (apic-id (%mem-ref32 (+ (%interrupt-field 192) #x10))))
+        (dotimes (i entries) (%mem-set32 (+ table (* 16 i) 12) 1))
+        (%mem-set32 table (logior #xFEE00000 (ash apic-id 12)))
+        (%mem-set32 (+ table 4) 0)
+        (%mem-set32 (+ table 8) vector)
+        (%mem-set32 (+ table 12) 0)
+        ;; MSI-X enable (bit 15 of message control), function mask (bit 14) clear
+        (%pci-write32 bus device function cap (logior (logand header (lognot (ash 1 30))) (ash 1 31)))
+        t))))
+
+(defun %virtqueue-setup (common notify multiplier index size-limit &optional (msix #xFFFF))
+  "Sets up queue INDEX with at most SIZE-LIMIT entries, interrupting through MSI-X entry MSIX
+(#xFFFF: none); the queue."
   (%mem-set16 (+ common 22) index)
   (let ((size (min size-limit (%mem-ref16 (+ common 24)))))
     (when (zerop size) (error "virtio: queue ~D does not exist" index))
     (let ((page (%net-dma 4096)) (buffers (%net-dma (* size %+net-buffer+))))
       (%mem-set16 (+ common 24) size)
-      (%mem-set16 (+ common 26) #xFFFF)                       ; no MSI-X vector
+      (%mem-set16 (+ common 26) msix)
       (%mem-set64 (+ common 32) page)
       (%mem-set64 (+ common 40) (+ page 1024))
       (%mem-set64 (+ common 48) (+ page 2048))
-      (%mem-set16 (+ page 1024) 1)                            ; available ring: NO_INTERRUPT
+      (%mem-set16 (+ page 1024) (if (= msix #xFFFF) 1 0))     ; available ring: NO_INTERRUPT unless
       (dotimes (i size)
         (let ((d (+ page (* 16 i))))
           (%mem-set64 d (+ buffers (* i %+net-buffer+)))
@@ -138,8 +164,9 @@ virtio function, each mapped; NIL if a capability is missing."
 
 ;;; ---- virtio-net (virtio 1.x, 5.1)
 
-(defstruct (%nic (:constructor %make-nic (name mac rx tx)))
-  name mac rx tx)
+(defstruct (%nic (:constructor %make-nic (name mac rx tx vector)))
+  name mac rx tx
+  vector)                               ; the interrupt vector of its receive queue, or 0 (polled)
 
 (defun %virtio-net-functions ()
   "The virtio-net functions: vendor 1AF4, device 1041 (modern) or 1000 (transitional)."
@@ -149,7 +176,8 @@ virtio function, each mapped; NIL if a capability is missing."
   "Starts the virtio-net function: the NIC, or a string saying why not."
   ;; memory decoding, bus mastering, INTx off
   (%pci-write32 bus device function 4 (logior (logand (%pci-read32 bus device function 4) #xFFFF) 6 #x400))
-  (let ((regions (%virtio-regions bus device function)))
+  (let ((regions (%virtio-regions bus device function))
+        (vector (%allocate-vector)))
     (unless regions (return-from %virtio-net-attach "virtio capabilities missing"))
     (destructuring-bind (common notify multiplier config) regions
       (flet ((status (s) (%mem-set8 (+ common 20) s))
@@ -168,7 +196,10 @@ virtio function, each mapped; NIL if a capability is missing."
           (status 11)                                           ; FEATURES_OK
           (unless (logbitp 3 (%mem-ref8 (+ common 20))) (return-from %virtio-net-attach "features refused"))
           (%mem-set16 (+ common 16) #xFFFF)                     ; no MSI-X vector for configuration
-          (let* ((receive (%virtqueue-setup common notify multiplier 0 64))
+          ;; received frames interrupt through MSI-X entry 0 (D47), when there is a vector for it
+          (unless (and (plusp vector) (%pci-msix-enable bus device function vector))
+            (setq vector 0))
+          (let* ((receive (%virtqueue-setup common notify multiplier 0 64 (if (plusp vector) 0 #xFFFF)))
                  (transmit (%virtqueue-setup common notify multiplier 1 64))
                  (mac (if (logbitp 5 low)
                           (let ((m 0)) (dotimes (i 6 m) (setq m (+ (ash m 8) (%mem-ref8 (+ config i))))))
@@ -179,7 +210,12 @@ virtio function, each mapped; NIL if a capability is missing."
               (%virtqueue-publish receive i))
             (status 15)                                         ; DRIVER_OK
             (%virtqueue-kick receive)
-            (%make-nic (format nil "virtio-net at ~D:~D.~D" bus device function) mac receive transmit)))))))
+            ;; the device answers #xFFFF if it could not take the MSI-X entry
+            (%mem-set16 (+ common 22) 0)
+            (when (and (plusp vector) (= (%mem-ref16 (+ common 26)) #xFFFF))
+              (setq vector 0))
+            (%make-nic (format nil "virtio-net at ~D:~D.~D" bus device function) mac receive transmit
+                       vector)))))))
 
 (defun %nic-receive (nic)
   "The next frame NIC has received (a byte vector, without the virtio header), or NIL."
@@ -336,13 +372,20 @@ DHCP-TIMEOUT seconds."
                     (#x0800 (%ip-receive interface frame))))))))))
 
 (defun %net-wait (predicate timeout-ms &optional (interface (%interface)))
-  "Polls the network until PREDICATE returns true (its value) or TIMEOUT-MS milliseconds pass (NIL)."
-  (let ((deadline (+ (get-internal-real-time) timeout-ms)))
-    (loop (%net-poll interface)
-          (%tcp-timers interface)
-          (let ((value (funcall predicate)))
-            (when value (return value)))
-          (when (> (get-internal-real-time) deadline) (return nil)))))
+  "Handles the network until PREDICATE returns true (its value) or TIMEOUT-MS milliseconds pass
+(NIL).  With an interrupt vector the thread blocks between frames (D47), for at most 10 ticks so
+that TCP's timers run; otherwise it polls."
+  (let ((deadline (+ (get-internal-real-time) timeout-ms))
+        (vector (%nic-vector (%interface-nic interface))))
+    (loop (let ((seen (and (plusp vector) (%interrupt-count vector))))
+            (%net-poll interface)
+            (%tcp-timers interface)
+            (let ((value (funcall predicate)))
+              (when value (return value)))
+            (let ((left (- deadline (get-internal-real-time))))
+              (when (< left 0) (return nil))
+              (when seen
+                (%wait-word (%interrupt-counter-address vector) seen (max 1 (min 10 left)))))))))
 
 ;;; ---- ARP (RFC 826), for IPv4 over Ethernet
 

@@ -76,6 +76,7 @@ subject, or in a new file listed here.
 | D44 | The network stack is Common Lisp in the CLC runtime, polled, built up to fetching Quicklisp | [network.md](decisions/network.md) |
 | D45 | M5 follows the specified model, built up in five steps | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D46 | Proper tail calls everywhere: both compilers, both interpreters, generic function dispatch | [clc.md](decisions/clc.md) |
+| D47 | Device interrupts wake blocked threads; drivers keep their device work in thread context | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 
@@ -135,7 +136,13 @@ subject, or in a new file listed here.
   validated ambiguous roots, not pinned. The APs are started by an INIT-SIPI
   broadcast, and collections stop the world by IPI. The remaining
   simplifications are listed in D45: one kernel lock, one ring with no run
-  queues, no MADT and no TLB shootdown. The TLS area is 3808
+  queues, no MADT and no TLB shootdown.
+- M6 (D47) has begun. Threads block on a word (`%wait-word`), and device
+  vectors count interrupts that wake them. virtio-net receives by MSI-X, and
+  COM1 input arrives through the I/O APIC (assumed at #xFEC00000; no MADT).
+  `sleep` blocks. Not yet done: level-triggered lines, PS/2 and the Hyper-V
+  keyboard by interrupt, NVMe, LFS, and interrupt-driven storage. The old
+  compiler's storage drivers stay polled. The TLS area is 3808
   slots, not 4064, because CLC's values buffer takes its top 2 KiB.
 
 ## 5. Validation record

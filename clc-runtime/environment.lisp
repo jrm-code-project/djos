@@ -224,6 +224,13 @@
   (let ((address (+ (%interrupt-state) offset)))
     (+ (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32))))
 
+(defun %interrupt-counter-address (vector)
+  ;; the word the kernel's raw handler of device VECTOR counts its interrupts in (D47)
+  (+ (%interrupt-state) 1024 (* 8 vector)))
+
+(defun %interrupt-count (vector)
+  (%mem-ref32 (%interrupt-counter-address vector)))
+
 (defun %timer-ticks ()
   ;; timer interrupts taken since boot (1000 a second), 0 when the kernel runs without interrupts
   (%interrupt-field 0))
@@ -251,10 +258,14 @@
 (defun sleep (seconds)
   (unless (and (realp seconds) (>= seconds 0)) (error 'type-error :datum seconds :expected-type '(real 0)))
   (let ((end (+ (get-internal-real-time) (ceiling (* seconds internal-time-units-per-second)))))
-    ;; the other threads run meanwhile (D45 step 4); %THREAD-YIELD is a primitive, so this file
-    ;; may use it before threads.lisp loads
-    (loop (when (>= (get-internal-real-time) end) (return nil))
-          (%thread-yield))))
+    ;; the thread blocks (D47): on the word of vector 0, which never counts, for at most 10 ticks at
+    ;; a time, since ticks only approximate real time (under TCG QEMU drops some); without a
+    ;; scheduler %WAIT-WORD returns at once and this polls
+    (let ((word (%interrupt-counter-address 0)))
+      (loop (let ((left (- end (get-internal-real-time))))
+              (when (<= left 0) (return nil))
+              (%wait-word word (%mem-ref32 word)
+                          (max 1 (min 10 (floor (* left 1000) internal-time-units-per-second)))))))))
 
 (defun %time (thunk)
   (let* ((start (get-internal-real-time))

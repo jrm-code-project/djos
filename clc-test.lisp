@@ -489,6 +489,46 @@ safe point) and the results stay exact."
     (is (<= 3 (or (output-number "CPUS-USED" output) 0)) "threads ran on too few CPUs:~%~A" output)
     (check-threads-output output)))
 
+;;; ---- device interrupts and blocking (M6, D47)
+
+(test blocking-waits
+  "Threads block in the kernel (D47): a thread waiting on a word in DMA memory sleeps until the main
+thread changes it; a bounded wait ends after its ticks; SLEEP blocks, so a spinning thread gets the
+CPU meanwhile; device vectors are handed out from 49."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (let* ((word (djos-system::%dma-allocate 4096))
+                          (woken (list nil))
+                          (waiter (djos-system::make-thread
+                                   (lambda ()
+                                     (djos-system::%wait-word word 0 0)
+                                     (setf (car woken) (djos-system::%mem-ref32 word))))))
+                     (sleep 1/10)
+                     (format t "~&BEFORE ~S~%" (car woken))
+                     (djos-system::%mem-set32 word 7)
+                     (djos-system::join-thread waiter)
+                     (format t "~&WOKEN ~S~%" (car woken))
+                     (let ((start (djos-system::%timer-ticks)))
+                       (djos-system::%wait-word word 7 50)
+                       (format t "~&TIMEOUT ~D~%" (- (djos-system::%timer-ticks) start))))
+                   (let* ((stop (list nil)) (count (list 0))
+                          (spinner (djos-system::make-thread
+                                    (lambda () (loop until (car stop) do (incf (car count)))))))
+                     (sleep 1/5)
+                     (setf (car stop) t)
+                     (djos-system::join-thread spinner)
+                     (format t "~&SPUN ~A~%" (if (> (car count) 1000) "YES" "NO")))
+                   (format t "~&VECTORS ~D ~D~%"
+                           (djos-system::%allocate-vector) (djos-system::%allocate-vector)))
+                 :timeout 300)))
+    (is (search "BEFORE NIL" output) "the waiter did not block:~%~A" output)
+    (is (search "WOKEN 7" output) "~A" output)
+    (let ((ticks (output-number "TIMEOUT" output)))
+      (is (and ticks (<= 50 ticks 80)) "a 50-tick wait took ~A ticks" ticks))
+    (is (search "SPUN YES" output))
+    (is (search "VECTORS 49 50" output))
+    (is (search "DJOS: compiled code returned" output))))
+
 ;;; ---- the network (D44): virtio-net on QEMU's user network
 
 (defparameter *qemu-network-arguments*
@@ -499,7 +539,7 @@ safe point) and the results stay exact."
 
 (test virtio-net-ping
   "The target finds the virtio-net device, takes a static address, resolves the gateway's MAC
-address with ARP and gets replies to ICMP echo requests from it."
+address with ARP and gets replies to ICMP echo requests from it; received frames arrive by MSI-X."
   (let ((output (boot-split '((in-package "DJOS-CL-USER")
                               (format t "~&CHECKSUM ~X~%"   ; RFC 1071's example sums to DDF2
                                       (djos-system::internet-checksum
@@ -507,7 +547,11 @@ address with ARP and gets replies to ICMP echo requests from it."
                               (djos-system::network-start :address "10.0.2.15" :gateway "10.0.2.2" :dns "10.0.2.3")
                               (format t "~&GATEWAY ~A~%" (djos-system::mac-address-string (djos-system::arp-resolve "10.0.2.2")))
                               (format t "~&REPLIES ~D~%" (djos-system::ping "10.0.2.2" :count 3))
-                              (format t "~&STATUS ~S~%" (djos-system::network-status)))
+                              (format t "~&STATUS ~S~%" (djos-system::network-status))
+                              (let ((vector (djos-system::%nic-vector
+                                             (djos-system::%interface-nic (djos-system::%interface)))))
+                                (format t "~&NIC-VECTOR ~D~%NIC-INTERRUPTS ~A~%" vector
+                                        (if (plusp (djos-system::%interrupt-count vector)) "SOME" "NONE"))))
                             :timeout 300 :qemu-arguments *qemu-network-arguments*)))
     (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "CHECKSUM 220D")
@@ -517,6 +561,8 @@ address with ARP and gets replies to ICMP echo requests from it."
       (has "GATEWAY 52:55:0a:00:02:02")
       (has "icmp_seq=3")
       (has "REPLIES 3")
+      (has "NIC-VECTOR 49")                ; received frames interrupt through MSI-X (D47)
+      (has "NIC-INTERRUPTS SOME")
       (has "DJOS: compiled code returned"))))
 
 ;;; UDP servers on the host's 127.0.0.1, which the guest reaches as 10.0.2.2: an echo, and a DNS

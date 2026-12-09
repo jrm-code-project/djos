@@ -5,6 +5,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Interrupt-driven drivers, first part (2026-12-09, D47; M6). The kernel blocks a thread on a
+  word in static or DMA memory until the word changes or a deadline in ticks passes
+  (`GENERIC-WAIT-WORD`, state BLOCKED, wait fields at +#xC8-#xD8), and wakes it lazily when a
+  CPU picks a thread. Device vectors 49-239 are handed out (`GENERIC-ALLOCATE-VECTOR`). The raw
+  handler of vectors 48-239 counts the interrupt at interrupt state + 1024 + 8 × vector, then
+  sends the EOI if the vector is in service. virtio-net's receive queue interrupts by MSI-X, and
+  `%net-wait` blocks between frames. COM1 is routed through the I/O APIC, and the console reader
+  blocks between bytes. `sleep` blocks. CLC-QEMU passes: `blocking-waits` (6),
+  `virtio-net-ping` (10, now with vector 49 and its interrupt count), `udp-dhcp-dns`,
+  `tcp-connections`, `quicklisp-http-fetch`, `genesis-disk-listener` (13, with
+  `(:CONSOLE-INTERRUPTS T)`), `timer-interrupts`, `threads` and `threads-smp`.
 - The Hyper-V synthetic keyboard works (2026-12-08, DRIVERS.md 7a). `vmbus.lisp` opens the keyboard's VMBus offer (`F912AD6D-2B17-48EA-BD65-F927A61C7684`), negotiates synth-kbd protocol 1.0 and publishes the inbound ring in new console fields `:vkbd-ring`/`:vkbd-mask`. The console kernel's `:input-wait` polls it in `:vkbd-poll` after COM1 and PS/2. Keystrokes go through `:scancode-char`, the set-1 decoder split out of `:ps2-poll`; Unicode key-down events (text the host types) give their character directly. In a generation 2 VM (1 GiB, no data disk), `Msvm_Keyboard.TypeText` and `TypeKey` typed `(+ 1 2)`, a string with spaces and quotes, Backspace and `quit` at the REPL. `TypeScancodes` typed Shift, the keypad Enter (E0 1C) and right Ctrl+U (E0 1D). The boot prints `DJOS: VMBus keyboard ready`. OS-QEMU test `os-vmbus-keyboard-ring` feeds a fabricated ring whose packets wrap around its end, including a skipped completion packet; it reads `Hi!` and consumes every packet. `test-hyperv.ps1` gains two keyboard checks (not yet run: it needs an elevated shell). KERNEL, OS and OS-QEMU pass.
 - QEMU runs on the Windows Hypervisor Platform by default on Windows
   (2026-12-07). Every host-side QEMU launch takes its accelerator from

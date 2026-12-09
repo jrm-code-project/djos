@@ -1669,6 +1669,19 @@ than this function did, since every caller restores RSP from its own frame."
   (emit '(call :generic-thread-yield) `(mov :eax ,+nil+))
   (single ctx))
 
+(defprim djos-system::%wait-word (3) (args ctx)
+  ;; (%wait-word address value ticks): blocks the running thread until the 32-bit word at ADDRESS
+  ;; (static or DMA memory) differs from VALUE or TICKS ticks pass (0: no bound); NIL.  It may
+  ;; return early (kernel export GENERIC-WAIT-WORD, D47)
+  (cg-args args)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(call :generic-wait-word) `(mov :eax ,+nil+))
+  (single ctx))
+
+(defprim djos-system::%allocate-vector (0) (args ctx)
+  ;; a device interrupt vector of its own (48-239), or 0 (kernel export GENERIC-ALLOCATE-VECTOR)
+  (emit '(call :generic-allocate-vector) '(shl :rax 1))
+  (single ctx))
+
 (defprim djos-system::%current-thread-object (0) (args ctx)
   ;; the Lisp object of the running thread (its block's LISP_THREAD), NIL until one is set
   (emit `(mov :rax ,(thread-operand +lisp-thread-offset+)))

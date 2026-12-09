@@ -115,7 +115,8 @@ returns everything the guest wrote, up to the kernel's final message or TIMEOUT 
 
 (test genesis-disk-listener
   "The genesis disk boots on its own: genesis links the runtime and the compiler from the initrd on
-the disk, and the listener reads, compiles (natively) and runs what is typed on COM1."
+the disk, and the listener reads, compiles (natively) and runs what is typed on COM1, which
+interrupts through the I/O APIC."
   (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory))
          (output (listener-session
@@ -129,6 +130,7 @@ the disk, and the listener reads, compiles (natively) and runs what is typed on 
                     "(compile-file \"/tmp/g.lisp\" :output-file \"/tmp/g.fasl\")"
                     "(fasload \"/tmp/g.fasl\")"
                     "(list (cube 3) (compiled-function-p #'cube) (package-name *package*))"
+                    "(list :console-interrupts (plusp (djos-system::%interrupt-count djos-system::%*console-vector*)))"
                     "(quit)"))))
     (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "DJOS: genesis: initrd of")
@@ -141,6 +143,7 @@ the disk, and the listener reads, compiles (natively) and runs what is typed on 
       (has ";; error:")
       (has (format nil "(* 6 7)~%42"))
       (has (format nil "~%(27 T \"COMMON-LISP-USER\")"))
+      (has "(:CONSOLE-INTERRUPTS T)")      ; typed bytes arrive by the I/O APIC (D47)
       (has "DJOS: listener done")
       (has "DJOS: compiled code returned"))))
 

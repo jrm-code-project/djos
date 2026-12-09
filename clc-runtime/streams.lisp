@@ -65,9 +65,18 @@
 (defvar %*console-line* nil "The characters of the input line not yet read, or :EOF.")
 (defvar %*console-after-cr* nil "True when the last byte that ended a line was a carriage return.")
 
+(defvar %*console-vector* 0
+  "The interrupt vector of COM1's received bytes (system.lisp %CONSOLE-INTERRUPTS-START), or 0.")
+
 (defun %console-read-byte ()
-  ;; the kernel's input poll: COM1, and in a console kernel the keyboards; -1 while nothing is typed
-  (loop (let ((b (%input-poll))) (when (>= b 0) (return b)))))
+  ;; the kernel's input poll: COM1, and in a console kernel the keyboards.  Between bytes the
+  ;; thread blocks (D47) until COM1 interrupts, or for 10 ticks, after which it polls the keyboards
+  ;; again; without a scheduler it polls
+  (loop (let* ((word (%interrupt-counter-address %*console-vector*))
+               (seen (%mem-ref32 word))
+               (b (%input-poll)))
+          (when (>= b 0) (return b))
+          (%wait-word word seen 10))))
 
 (defun %console-read-line-chars ()
   "Reads a line from the console's input (COM1, the keyboards), echoing it: backspace or DEL erases, CR, LF or CR LF ends it, Ctrl-D on an

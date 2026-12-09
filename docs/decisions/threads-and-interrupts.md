@@ -1,4 +1,4 @@
-# Decision D45: Threads and Interrupts
+# Decisions D45, D47: Threads and Interrupts
 
 Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules.
 
@@ -246,3 +246,66 @@ Step 5, as built (SMP):
 
 **Rejected.** Polled safepoints, which D6 and D24 already rejected. Swapping shallow bindings on
 each context switch, which works on one CPU only.
+
+## D47. Device interrupts wake blocked threads; drivers keep their device work in thread context (STRATEGY.md M6; OS.md 4.1, 5.1, 6.5; HAL.md 6.3-6.6; DRIVERS.md 2.6-2.7)
+**Problem.** M6 asks for interrupt-driven drivers. Every CLC driver polled: `%net-wait` spun
+through the network, and the console spun on `%input-poll`. A thread that waits for a device
+therefore kept a CPU busy, and no thread could wait without running. OS.md 6.5 specifies
+`block`/`wake` on wait queues. DRIVERS.md 2.6 specifies raw handlers that copy descriptors into
+static rings, with deferred handlers after them.
+
+**Decision.** Use one kernel mechanism, a blocking wait on a word, and keep raw handlers minimal:
+- **Blocking.** `:wait-word` (export `GENERIC-WAIT-WORD`; CLC `%wait-word address value ticks`)
+  blocks the running thread until the 32-bit word at ADDRESS differs from VALUE, or until TICKS
+  ticks pass. The word lives in static or DMA memory, never the heap. The thread is BLOCKED
+  (state 3), with `wait_address`, `wait_value` and `wait_deadline` in its block (+#xC8, +#xD0,
+  +#xD8), and switches away by `VEC_IPI_RESCHED`.
+- **Waking.** There are no wait queues: the scheduler wakes lazily. When a CPU looks for a thread
+  (`:sched-runnable`, under the scheduler lock), a blocked thread whose word changed or whose
+  deadline passed becomes running. A CPU whose only thread blocks runs its idle thread, and idle
+  CPUs look on every tick. A wait may end early (a stop for a collection), so callers check again.
+- **Device vectors.** Vectors 49-239 are handed out by `:allocate-vector` (export
+  `GENERIC-ALLOCATE-VECTOR`, CLC `%allocate-vector`) and never given back. Vector 48 is Hyper-V's
+  SINT2. The raw handler of every vector in 48-239 does three things:
+  1. It adds 1 to that vector's counter, a word at interrupt state + 1024 + 8 × vector
+     (`%interrupt-counter-address`, `%interrupt-count`).
+  2. It acknowledges the vector if it is in service. SINT2 is auto-EOI and must not be
+     acknowledged twice.
+  3. On an idle CPU, it looks for a thread to run at once.
+
+  A driver's thread waits on that counter. It samples the counter before it polls the device, so
+  an interrupt that arrives in between ends the wait at once.
+- **Deviation from DRIVERS.md 2.6-2.7.** The raw handler neither touches the device nor copies
+  descriptors. The waiting thread reads the device as it did when polling: the virtio used ring,
+  or the UART's FIFO. With edge-triggered sources (MSI-X, ISA) nothing needs masking, and no
+  driver code runs at interrupt time. Level-triggered lines are not supported yet.
+- **virtio-net.** It takes a vector and points MSI-X table entry 0 at the boot CPU
+  (`%pci-msix-enable`; HAL.md 6.6). Its receive queue interrupts through entry 0, and the transmit
+  queue keeps NO_INTERRUPT. `%net-wait` blocks between frames for at most 10 ticks, so TCP
+  retransmission still runs. Without MSI-X it polls as before.
+- **COM1.** `%console-interrupts-start`, called by the listener, routes ISA IRQ 4 through the I/O
+  APIC to a vector (physical, fixed, edge, active high), and sets the UART's IER and MCR.OUT2.
+  `%console-read-byte` blocks on that counter for at most 10 ticks at a time. Between waits it
+  polls the keyboards, which do not interrupt: the i8042's IRQ 1 is not routed, and the Hyper-V
+  keyboard's SINT2 is counted but not waited on. Deviation: the I/O APIC is assumed at #xFEC00000
+  with IRQ 4 on pin 4, as on QEMU's q35 and Hyper-V. It is checked by reading its version, not
+  taken from the MADT.
+- **`sleep`** blocks too, on vector 0's counter, which never changes, for at most 10 ticks at a
+  time. Ticks only approximate real time: QEMU under TCG drops some.
+- The old compiler's storage drivers (virtio-blk, StorVSC) stay polled. They run on the console
+  kernel's single thread, which has nothing to do while it waits.
+
+**Rejected.** Wait queues with explicit wakes from raw handlers: they need the handler to find
+threads and take the scheduler lock at interrupt time. The lazy check costs a scan of the ring per
+pick, which is small while threads are few. Deferred (L2) handlers: no driver needs work that
+cannot wait for its own thread.
+
+Verification: CLC-QEMU `blocking-waits` checks:
+- a thread blocked on a DMA word wakes when the main thread writes it;
+- a 50-tick bounded wait lasts 50-80 ticks;
+- a spinner runs while the main thread sleeps;
+- vectors 49 and 50 are handed out.
+
+`virtio-net-ping` sees the NIC on vector 49 with interrupts counted. `genesis-disk-listener` reads
+what is typed with COM1 interrupting (`(:CONSOLE-INTERRUPTS T)`). The network, thread and timer
+tests pass unchanged.
