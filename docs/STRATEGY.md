@@ -66,6 +66,21 @@ Dependencies between documents:
 
 Each milestone has an exit criterion that can be checked by a script.
 
+**Status (2026-12-09).** The implementation took two compilers: the cross-compiler for a subset
+(`compiler.lisp`, M1-M4) and CLC, a compiler for full Common Lisp in Common Lisp (D38). Most
+milestones were reached on a narrower path than the one specified; DECISIONS.md records each
+deviation.
+
+| Milestone | State |
+|---|---|
+| M0-M4 | Done. The collector is generational and copying, with cards; there is no immobile space, pinning, weak objects or finalizers. |
+| M5 | Done (D45). Interrupts and the local APIC timer, thread blocks at R13, TLS specials, a preemptive scheduler, then SMP: per-CPU blocks, AP bring-up, stop-the-world by IPI. CLC-QEMU `threads-smp` runs the threads stress test under `-smp 4`. Simplified: one kernel lock, one ring of threads, no MADT, no TLB shootdown. |
+| M6 | In part. Polled drivers on the console kernel: UART, framebuffer, PS/2, virtio-blk, VMBus/StorVSC and the Hyper-V keyboard; GPT; read-write FAT32 (DATA-DISK.md). Not yet: interrupt-driven drivers, NVMe, LFS. **Next.** |
+| M7 | Reached for CLC (D42, D43): the target compiles CLC with itself to a fixed point (CLC-SELFHOST), and the genesis disk boots the runtime from an initrd. |
+| M8 | Interim only (D37): images are LFB1 bundles restored into a running session, not PE/COFF images that boot. |
+| M9 | In part (D44): polled virtio-net with ARP, IPv4, ICMP, UDP, DHCP, DNS and client TCP, enough to fetch over HTTP. No USB, AHCI, e1000 or hardening. |
+| M10 | Not started. |
+
 ### M0. Tooling baseline
 - Load LAP in the host Lisp; run its test suite (LAP.md 13).
 - Add the LAP extensions needed first (sections, relocation kinds, `:data`
@@ -314,15 +329,15 @@ spec and DECISIONS.md, never silently.
 
 ## 11. Immediate Next Actions
 
-1. Create the constants module and the host-side layout encoder/decoder
-   (OBJECT-LAYOUT.md, README.md); test against hand-computed headers.
-2. Run LAP's tests and implement LAP.md 12.1-12.4.
-3. Write the QEMU/OVMF launch script and a "hello over UART" boot stub
-   (BOOT.md 2; DRIVERS.md 5), as the end-to-end smoke test.
-4. Implement the FASL writer for one function and the loader of FASL.md 7;
-   achieve M2.
-5. Start the collector model tests in parallel (M4 steps 1-3) while the
-   compiler grows.
+1. **M6: interrupt-driven drivers.** Route device interrupts through the I/O APIC or MSI-X
+   (HAL.md 6.3-6.4) to handlers that wake waiting threads, instead of polling. Start with COM1
+   and virtio-blk, then virtio-net (its `%net-wait` loop becomes a wait on a queue) and the
+   VMBus channels. The threads, waitqueues and per-CPU interrupt entry of M5 are the base.
+2. Finish the Quicklisp client on the target (D44), then ASDF/UIOP.
+3. Split the kernel lock (D45 step 5) where contention shows: allocation regions per thread for
+   vectors, a DMA pool lock, a page-table lock.
+4. Read the MADT for the CPU list (D45 step 5), and add a TLB shootdown IPI before anything
+   unmaps pages at run time.
 
 ---
 
