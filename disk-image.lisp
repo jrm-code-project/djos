@@ -49,6 +49,14 @@
 (defun put-octets (vector offset octets)
   (replace vector octets :start1 offset))
 
+(defun split-path (path)
+  "The components of PATH, separated by slashes (portable: the target builds disks too, D48)."
+  (loop with start = 0
+        for slash = (position #\/ path :start start)
+        collect (subseq path start slash)
+        while slash
+        do (setf start (1+ slash))))
+
 (defun guid-octets (string)
   "The 16-byte mixed-endian encoding of a GUID written as 8-4-4-4-12 hex digits."
   (let* ((hex (remove #\- string))
@@ -140,7 +148,7 @@
   "The root directory node for FILES, a list of (\"DIR/SUB/NAME.EXT\" . octets)."
   (let ((root (make-node "" t)))
     (loop for (path . contents) in files
-          do (let ((parts (uiop:split-string path :separator "/"))
+          do (let ((parts (split-path path))
                    (directory root))
                (loop for (part . more) on parts
                      do (if more
@@ -417,7 +425,7 @@ DISK, or NIL if it is absent."
                                         (logtest (aref directory (+ o 11)) #x10))
                      else do (setf long ""))))
       (let ((directory (contents (get-integer disk (+ base 44) 4)))
-            (parts (uiop:split-string path :separator "/")))
+            (parts (split-path path)))
         (loop for (part . more) on parts
               do (multiple-value-bind (cluster size directory?) (find-entry directory part)
                    (cond ((null cluster) (return nil))

@@ -275,5 +275,20 @@ must come out of the target's compiler with the same bytes.
   must match for the image to rebuild exactly.
 - A bigger guest: q35 maps at most 2 GiB below 4 GiB once a guest has more
   than about 2.75 GiB, and the arena must lie below 4 GiB.
-**Next.** The disk image (the GPT/FAT32 writer on the target), which is the
-bootstrap fixpoint.
+- **The disk image: the bootstrap fixpoint.** CLC-SELFHOST `disk-fixed-point`
+  boots the self-host disk, a genesis disk whose script is
+  `*disk-build-script*`, with no input. The target compiles the kernel's
+  source and assembles the kernel. It writes the initrd again from the files
+  it holds, compiles disk-image.lisp (now portable: `split-path`, not UIOP)
+  and writes the 64 MiB GPT/FAT32 disk. The CRC-32 of each MiB equals that
+  of the disk it booted from. A disk that size needs real octet vectors,
+  since a word per byte would take 512 MiB. `(unsigned-byte 8)` arrays now
+  keep their data in a SIMPLE-ARRAY-UNSIGNED-BYTE-8 object (header, length,
+  a byte per element), laid out like a simple-base-string. The collector,
+  the verifier and image relocation treat both alike. The CLC primitives are
+  `%make-octets`, `%octet-ref` and `%octet-set`, and storing anything but
+  0-255 is a TYPE-ERROR.
+
+**Status.** M7's exit holds: the image the target builds is the image it
+ran. Each piece is also checked on its own: the compiler (D42), the runtime
+modules, the genesis unit, the initrd and the kernel.

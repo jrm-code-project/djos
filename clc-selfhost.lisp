@@ -273,7 +273,7 @@ FASLs the target was booted from."
 (defun compare (what booted built)
   (let ((m (mismatch booted built)))
     (format t \"~&RUNTIME-BUILD ~A ~:[EQUAL~;DIFFER~] ~D ~D ~S~%\" what m (length booted) (length built) m)))
-;; each unit is compared as it is made (the target's octet vectors take a word per byte)
+;; each unit is compared as it is made
 (djos-clc::map-runtime-units
  (lambda (name bytes)
    (if (string= name \"genesis\")

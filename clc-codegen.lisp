@@ -850,7 +850,8 @@ than this function did, since every caller restores RSP from its own frame."
 
 (defparameter *type-codes*
   '((:list . 0) (:cons . 1) (:fixnum . 2) (:symbol . 3) (:simple-vector . 4) (:simple-string . 5)
-    (:character . 6) (:function . 7) (:index . 8) (:other . 9) (:base-char . 10)))
+    (:character . 6) (:function . 7) (:index . 8) (:other . 9) (:base-char . 10) (:octets . 11)
+    (:octet . 12)))
 
 (defun check-type-code (name) (cdr (assoc name *type-codes*)))
 
@@ -1312,6 +1313,46 @@ than this function did, since every caller restores RSP from its own frame."
           '(sar :rcx 1) `(mov (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+))) :r8b) `(jmp ,done)
           `(:label ,wide) `(mov (@ (+ :rax (* :rcx 4) ,(element-offset 0))) :r9)
           `(:label ,done) '(mov :rax :r9)))
+  (single ctx))
+
+;;; Octet vectors (SIMPLE-ARRAY-UNSIGNED-BYTE-8: header, length, a byte per element, laid out as a
+;;; simple-base-string, which the collector treats alike): the data of (UNSIGNED-BYTE 8) arrays.
+
+(defun check-octets ()
+  "Traps unless RAX is an octet vector."
+  (let ((bad (new-label "OCTBAD")) (ok (new-label "OCTOK")))
+    (emit '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,bad)
+          `(mov :r8 (@ (+ :rax ,(- djos-constants:+other-lowtag+)))) '(and :r8d 255)
+          `(cmp :r8d ,(djos-constants:widetag :simple-array-unsigned-byte-8)) `(je ,ok)
+          `(:label ,bad))
+    (type-error-trap (check-type-code :octets))
+    (emit `(:label ,ok))))
+
+(defprim djos-system::%make-octets (1) (args ctx)
+  ;; N zeroed bytes: the string allocator's object, relabelled (the collector sizes both alike)
+  (cg-args args) (check-fixnum :rax) (emit '(call :generic-string-alloc)
+                                           `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+)))
+                                                 ,(djos-constants:widetag :simple-array-unsigned-byte-8)))
+  (single ctx))
+
+(defprim djos-system::%octet-ref (2) (args ctx)
+  (cg-args args)
+  (check-octets)
+  (cg-index-check :rax :rcx)
+  (emit '(sar :rcx 1) `(mov :al (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+)))) '(movzx :eax :al) '(shl :eax 1))
+  (single ctx))
+
+(defprim djos-system::%octet-set (3) (args ctx)
+  (cg-args args)
+  (check-octets)
+  (cg-index-check :rax :rcx)
+  (let ((ok (new-label "OCTETOK")) (bad (new-label "OCTETBAD")))
+    ;; the new value must be a fixnum from 0 to 255 (510 tagged; negative ones compare above)
+    (emit '(test :r9b 1) `(jne ,bad) '(cmp :r9 510) `(jbe ,ok) `(:label ,bad) '(mov :rax :r9))
+    (type-error-trap (check-type-code :octet))
+    (emit `(:label ,ok) '(mov :r8 :r9) '(shr :r8 1) '(sar :rcx 1)
+          `(mov (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+))) :r8b) '(mov :rax :r9)))
   (single ctx))
 
 (defprim char-code (1) (args ctx)

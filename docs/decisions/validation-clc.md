@@ -4,6 +4,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- M7 step 4, the bootstrap fixpoint (2026-12-09, D48). CLC-SELFHOST `disk-fixed-point` (2 checks):
+  booted with no input from a 64 MiB self-host disk, the target compiles sysraw, font, kernel and
+  disk-image.lisp, assembles the kernel (222,208 bytes), writes the initrd (16,016,056 bytes) and the
+  GPT/FAT32 disk; its 64 per-MiB CRC-32s equal the host's for the disk it booted from. New:
+  octet vectors (SIMPLE-ARRAY-UNSIGNED-BYTE-8) for (unsigned-byte 8) arrays, checked in the
+  `library` corpus (GC survival, fill pointers, 2-D, type errors).
 - M7 step 3, the kernel built on the target (2026-12-09, D48). CLC-SELFHOST `kernel-fixed-point`
   (1 check): the target compiles sysraw.lisp, font.lisp and kernel.lisp, runs `kernel-program` and
   assembles it with clc-asm's PE writer into the 219,136-byte EFI image of the kernel it booted, byte

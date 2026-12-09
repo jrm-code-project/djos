@@ -168,7 +168,7 @@ an octet vector, or a function that returns one when the file is written."
   "Compiles the runtime from the files READ-FILE reads, in load order (each unit sees the
 compile-time definitions of the ones before it), and calls FUNCTION with the name and the COFF bytes
 of each unit as it is made: \"genesis\", then each warm module.  One file's forms at a time, and
-the caller keeps what it wants: the target's octet vectors take a word per byte."
+the caller keeps what it wants."
   (funcall function "genesis" (unit-object-bytes (genesis-forms read-file) :name "RT" :runtime t))
   (dolist (name (warm-module-names))
     (funcall function name (unit-object-bytes (warm-module-unit-forms name read-file) :name (string-upcase name)))))

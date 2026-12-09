@@ -248,7 +248,8 @@
 ;;; ---- the runtime routines' errors (asm traps and %RUNTIME-ERROR codes) become conditions
 
 (defparameter *trap-types* #(list cons fixnum symbol simple-vector simple-string character function
-                             (integer 0 *) t base-char))
+                             (integer 0 *) t base-char (simple-array (unsigned-byte 8) (*))
+                             (unsigned-byte 8)))
 
 (defvar %*runtime-error-depth* 0)
 

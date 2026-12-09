@@ -45,14 +45,17 @@ framebuffer too, input from the PS/2 and Hyper-V keyboards as well as COM1."
                 (ignore-errors (delete-file efi)))
               initrd))))
 
-(defun build-genesis-disk! (directory &key (image-mib 64) (name "djos-genesis") selfhost)
+(defun build-genesis-disk! (directory &key (image-mib 64) (name "djos-genesis") selfhost extra-files)
   "Writes DIRECTORY/NAME.img and DIRECTORY/NAME.vhdx, a genesis disk; returns their pathnames.  The
 disk ends in the listener; with SELFHOST, instead, in the fixed-point script (*FIXED-POINT-SCRIPT*,
-as /src/selfhost.lisp), which runs with no input and ends the boot."
+or SELFHOST itself when it is a string, as /src/selfhost.lisp), which runs with no input and ends
+the boot; the initrd also holds EXTRA-FILES ((name . contents) ...)."
   (multiple-value-bind (kernel initrd)
       (if selfhost
           (genesis-disk-files :final-forms *selfhost-forms* :final-name "SELFHOST"
-                              :extra-files (list (cons "/src/selfhost.lisp" *fixed-point-script*)))
+                              :extra-files (cons (cons "/src/selfhost.lisp"
+                                                       (if (stringp selfhost) selfhost *fixed-point-script*))
+                                                 extra-files))
           (genesis-disk-files :console t))
     (let* ((directory (uiop:ensure-directory-pathname directory))
            (image (merge-pathnames (format nil "~A.img" name) directory))
@@ -187,3 +190,80 @@ bytes."
          (output (boot-disk-unattended image :timeout 5400)))
     (is (search "DJOS: fasloaded /warm/compiler.fasl" output))
     (is (search "*** DJOS IS FULLY SELF-HOSTING ***" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
+
+;;; ---- the bootstrap fixpoint (M7, D48): the target writes the disk it booted from
+
+(defun disk-chunk-crcs (disk)
+  "The CRC-32 of each MiB of DISK, the digest DISK-FIXED-POINT compares."
+  (loop for start from 0 below (length disk) by (* 1024 1024)
+        collect (djos-disk-image::crc32 disk start (min (length disk) (+ start (* 1024 1024))))))
+
+(defparameter *disk-build-script*
+  (format nil "(cold-boot)
+(load-warm-modules)
+(defun booted-file (name)
+  (let ((f (find name (djos-system::%initrd-files) :key #'first :test #'string=)))
+    (djos-system::%memory-bytes (second f) (third f))))
+(dolist (file '~S)
+  (format t \"~~&DISK-BUILD compiling ~~A~~%\" file)
+  (let ((out (format nil \"/tmp/~~A.fasl\" (pathname-name file))))
+    (compile-file (format nil \"/src/kernel/~~A\" file) :output-file out)
+    (fasload out)
+    (delete-file out)))
+(format t \"~~&DISK-BUILD assembling the kernel~~%\")
+(defvar *kernel*
+  (djos-clc::asm-pe-bytes
+   (djos-kernel::kernel-program nil 0 :bundle (djos-clc::fasl-bundle (list (booted-file \"/src/genesis.obj\")))
+                                :warm :esp :dma-pool-bytes ~D)
+   :entry :efi-main :subsystem :efi-application))
+(format t \"~~&DISK-BUILD kernel ~~D bytes~~%DISK-BUILD writing the initrd~~%\" (length *kernel*))
+(defvar *initrd*
+  (multiple-value-bind (base length) (djos-system::%staged-bundle)
+    (declare (ignore base))
+    (multiple-value-bind (out put) (djos-clc::octet-writer length)
+      (djos-clc::write-initrd
+       (loop for (name address size) in (djos-system::%initrd-files)
+             collect (let ((address address) (size size))
+                       (cons name (lambda () (djos-system::%memory-bytes address size)))))
+       put)
+      out)))
+(format t \"~~&DISK-BUILD initrd ~~D bytes~~%DISK-BUILD compiling disk-image.lisp~~%\" (length *initrd*))
+(compile-file \"/src/disk-image.lisp\" :output-file \"/tmp/disk-image.fasl\")
+(fasload \"/tmp/disk-image.fasl\")
+(format t \"~~&DISK-BUILD writing the disk~~%\")
+(let ((disk (djos-disk-image:make-disk-image (list (cons \"EFI/BOOT/BOOTX64.EFI\" *kernel*)
+                                                   (cons \"warm.bundle\" *initrd*))
+                                             :size-mib ~D)))
+  (format t \"~~&DISK-BUILD disk ~~D bytes~~%\" (length disk))
+  (loop for start from 0 below (length disk) by (* 1024 1024)
+        for index from 0
+        do (format t \"~~&DISK-BUILD crc ~~D ~~D~~%\" index
+                   (djos-disk-image::crc32 disk start (min (length disk) (+ start (* 1024 1024)))))))
+(format t \"~~&DISK-BUILD DONE~~%\")
+" *kernel-source-files* *genesis-dma-pool-bytes* 64)
+  "Builds, on the target, the self-host disk it booted from: the kernel compiled and assembled there,
+the initrd written again from its files, and the GPT/FAT32 image by disk-image.lisp; prints the
+CRC-32 of each MiB.")
+
+(test disk-fixed-point
+  "The bootstrap fixpoint (M7, D48): booted from a disk, with no input, the target compiles the
+kernel's source and the disk writer and writes the disk it booted from, byte for byte."
+  (flet ((source (file) (remove #\Return (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" file)))))
+    (let* ((image (build-genesis-disk!
+                   (merge-pathnames "djos-disk-fixed-point/" (uiop:temporary-directory))
+                   :name "djos-disk-fixed-point" :image-mib 64 :selfhost *disk-build-script*
+                   :extra-files (list* (cons "/src/genesis.obj" (split-runtime))
+                                       (cons "/src/disk-image.lisp" (source "disk-image.lisp"))
+                                       (loop for file in *kernel-source-files*
+                                             collect (cons (format nil "/src/kernel/~A" file) (source file))))))
+           (disk (with-open-file (in image :element-type '(unsigned-byte 8))
+                   (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
+                     (read-sequence bytes in)
+                     bytes)))
+           (output (boot-disk-unattended image :timeout 5400 :expect "DISK-BUILD DONE")))
+      (is (search (format nil "DISK-BUILD disk ~D bytes" (length disk)) output)
+          "~A" (subseq output (max 0 (- (length output) 3000))))
+      (let ((differing (loop for crc in (disk-chunk-crcs disk) for index from 0
+                             unless (search (format nil "DISK-BUILD crc ~D ~D~%" index crc) output)
+                               collect index)))
+        (is (null differing) "The MiBs ~S differ." differing)))))
