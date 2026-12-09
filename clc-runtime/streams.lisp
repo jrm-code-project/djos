@@ -68,11 +68,18 @@
 (defvar %*console-vector* 0
   "The interrupt vector of COM1's received bytes (system.lisp %CONSOLE-INTERRUPTS-START), or 0.")
 
+(defvar %*console-event-flag* nil
+  "NIL, or (address . mask): a SynIC event flag (the Hyper-V keyboard's channel, D54) that the
+console's reader clears before it polls, since the host interrupts only when it sets a clear flag.")
+
 (defun %console-read-byte ()
   ;; the kernel's input poll: COM1, and in a console kernel the keyboards.  Between bytes the
-  ;; thread blocks (D47) until COM1 interrupts, or for 10 ticks, after which it polls the keyboards
-  ;; again; without a scheduler it polls
-  (loop (let* ((word (%interrupt-counter-address %*console-vector*))
+  ;; thread blocks (D47) until the console's vector counts an interrupt (COM1, the i8042, the
+  ;; Hyper-V keyboard's SINT2), or for 10 ticks, after which it polls again; without a scheduler it
+  ;; polls
+  (loop (let ((flag %*console-event-flag*))
+          (when flag (%mem-set32 (car flag) (logand (%mem-ref32 (car flag)) (lognot (cdr flag))))))
+        (let* ((word (%interrupt-counter-address %*console-vector*))
                (seen (%mem-ref32 word))
                (b (%input-poll)))
           (when (>= b 0) (return b))

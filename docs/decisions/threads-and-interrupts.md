@@ -1,4 +1,4 @@
-# Decisions D45, D47, D51: Threads, Interrupts and the MADT
+# Decisions D45, D47, D51, D54: Threads, Interrupts and the MADT
 
 Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules.
 
@@ -286,8 +286,8 @@ static rings, with deferred handlers after them.
 - **COM1.** `%console-interrupts-start`, called by the listener, routes ISA IRQ 4 through the I/O
   APIC to a vector (physical, fixed, edge, active high), and sets the UART's IER and MCR.OUT2.
   `%console-read-byte` blocks on that counter for at most 10 ticks at a time. Between waits it
-  polls the keyboards. The i8042's IRQ 1 is routed since D51; the Hyper-V
-  keyboard's SINT2 is counted but not waited on. Deviation (lifted by D51): the I/O APIC is assumed at #xFEC00000
+  polls the keyboards. The i8042's IRQ 1 is routed since D51, and the Hyper-V
+  keyboard's SINT2 since D54. Deviation (lifted by D51): the I/O APIC is assumed at #xFEC00000
   with IRQ 4 on pin 4, as on QEMU's q35 and Hyper-V. It is checked by reading its version, not
   taken from the MADT.
 - **`sleep`** blocks too, on vector 0's counter, which never changes, for at most 10 ticks at a
@@ -356,3 +356,32 @@ the firmware's ACPI memory is never reused, since only conventional memory is.
   them.
 - Interrupts go to the boot CPU (no round-robin).
 - Tables above 4 GiB are ignored.
+
+## D54. The Hyper-V keyboard interrupts on the console's vector (DRIVERS.md 7a; M6)
+**Problem.** Under Hyper-V the listener noticed the synthetic keyboard only by
+polling between 10-tick waits. The keyboard channel's inbound ring was masked,
+and SINT2, the VMBus SINT, interrupted on a vector of its own that nothing
+waited on.
+**Decision.**
+- **Routing.** `%keyboard-interrupts-start` (system.lisp), once COM1 has its
+  vector, clears the keyboard ring's inbound interrupt mask, so the host
+  signals when it adds a packet. It then writes SINT2 with the console's
+  vector (auto-EOI). A key now wakes the thread in `%console-read-byte` as
+  COM1 and the i8042 do, and `%*keyboard-routed*` is `:vmbus`.
+- **The event flag.** The host raises the SINT only when it sets a clear bit
+  in the SIEFP event flags: the channel's relid bit in SINT2's 256 bytes.
+  So `%console-read-byte` clears that flag (`%*console-event-flag*`,
+  address and mask) before it samples the counter and polls. A key that
+  arrives after the clear sets the bit again and interrupts. The raw handler
+  still touches nothing (D47).
+- **The first try** left the flag set and got exactly one interrupt per boot.
+**Rejected.**
+- A vector of its own for SINT2, with the reader waiting on two words:
+  `%wait-word` waits on one.
+- Clearing the flag in the kernel's interrupt handler, which would make the
+  raw handler device-specific.
+**Limitation.**
+- The flag is cleared by a read-modify-write that is not atomic. Other bits
+  in the same word belong to channels that do not signal (StorVSC's
+  inbound ring stays masked).
+- VMBus messages also arrive on SINT2, so they wake the reader for nothing.

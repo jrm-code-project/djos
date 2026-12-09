@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- The Hyper-V keyboard by interrupt (2026-12-09, D54; M6). `test-hyperv-genesis.ps1` passes 18 of 18:
+  - a line typed through Msvm_Keyboard raises the console vector's count, and
+    `%*keyboard-routed*` is `:VMBUS`.
+
+  The first run failed with a count of 0. A debug VM then showed SINT2 on vector 49 and the
+  ring unmasked, but only one interrupt per boot: the SIEFP event flag was never cleared, and
+  the host interrupts only when it sets a clear flag. After the fix, two typed lines counted 2,
+  then 4. `genesis-disk-listener` (QEMU, PS/2) passes unchanged.
 - StorVSC in the CLC runtime under Hyper-V (2026-12-09, D53; M6). `test-hyperv-genesis.ps1`
   (elevated, its own VM DJOS-GENESIS-TEST) passes 17 of 17:
   - a genesis disk running `*hyperv-check-script*` finds three SCSI LUNs: the boot disk, the

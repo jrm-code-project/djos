@@ -149,6 +149,21 @@ try {
         $e = Read-Until "`n* " $prompt 60
         $r = $text.ToString().Substring($prompt)
         Check ($e -ge 0 -and $r -match "42") 'text typed on the VMBus keyboard evaluates' $r
+        # the keyboard interrupts on the console's vector (SINT2, D54): its counter rises while a line
+        # is typed on it, with nothing arriving on COM1
+        function Send-Com([string]$line) {
+            foreach ($b in $latin1.GetBytes($line + "`r")) { $pipe.Write([byte[]]@($b), 0, 1); $pipe.Flush(); Start-Sleep -Milliseconds 2 }
+        }
+        $start = $text.Length
+        Send-Com '(defun kc () (djos-system::%interrupt-count djos-system::%*console-vector*))'
+        $p1 = Read-Until "`n* " $start 60
+        Send-Com '(defparameter *c0* (kc))'
+        $p2 = Read-Until "`n* " $p1 60
+        $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeText -Arguments @{ asciiText = '(list (- (kc) *c0*) djos-system::%*keyboard-routed*)' }
+        $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeKey -Arguments @{ keyCode = 13 }
+        $p3 = Read-Until "`n* " $p2 60
+        $r = $text.ToString().Substring([Math]::Max(0, $p2))
+        Check ($p3 -ge 0 -and $r -match '\(([1-9][0-9]*) :VMBUS\)') 'the VMBus keyboard interrupts on the console vector' $r
         $start = $text.Length
         foreach ($b in $latin1.GetBytes("(quit)`r")) { $pipe.Write([byte[]]@($b), 0, 1); $pipe.Flush(); Start-Sleep -Milliseconds 2 }
         $null = Read-Until 'compiled code returned' $start 60

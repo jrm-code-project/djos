@@ -272,6 +272,8 @@ forms.  Returns T."
 (defvar %*hv-offers* '()
   "The VMBus offers, each (class-octets child-relid connection-id sub-channel-index); class-octets is
 the interface class GUID as its 16 bytes.")
+(defvar %*hv-siefp* 0 "The SynIC event flags page (SIEFP).")
+(defvar %*hv-keyboard-rings* nil "The synthetic keyboard's channel rings once it is attached.")
 (defvar %*vmbus-state* :unknown "T once %VMBUS-START has connected, NIL if it could not.")
 
 (defparameter %+vkbd-class+ '(#x6D #xAD #x12 #xF9 #x17 #x2B #xEA #x48 #xBD #x65 #xF9 #x27 #xA6 #x1C #x76 #x84)
@@ -302,6 +304,7 @@ page is enabled."
   (setq %*hv-hypercall* (%hv-page 4096) %*hv-input* (%hv-page 4096) %*hv-simp* (%hv-page 4096)
         %*hv-message* (%hv-page 4096) %*hv-monitor* (%hv-page 8192))
   (let ((siefp (%hv-page 4096)))
+    (setq %*hv-siefp* siefp)
     (%wrmsr (%hv-msr 1) 0 0)
     (%wrmsr (%hv-msr 0) #xC4000000 1)                 ; open source, OS type #x44 ("D")
     (%wrmsr (%hv-msr 1) 0 (logior %*hv-hypercall* 1))
@@ -468,6 +471,7 @@ Never signals: the listener goes on with COM1 whatever happens."
                 ((not (%vkbd-negotiate rings (cdr %*hv-keyboard*)))
                  (write-line "DJOS: VMBus keyboard: protocol 1.0 was refused"))
                 (t (%vkbd-attach (+ rings (* 17 4096)) 65535)
+                   (setq %*hv-keyboard-rings* rings)
                    (write-line "DJOS: VMBus keyboard ready")))))
     (error (e) (format t "~&DJOS: VMBus keyboard: ~A~%" e))))
 
@@ -503,10 +507,20 @@ I/O APIC is taken to be at #xFEC00000 with IRQ 4 on its pin 4, as on QEMU's q35 
     (when (eq (logbitp bit (%io-in8 #x64)) set) (return t))))
 
 (defun %keyboard-interrupts-start ()
-  "Routes the i8042 keyboard's ISA IRQ 1 through the MADT (D51) to the console's vector and sets the
-keyboard interrupt bit of the i8042's command byte, so a key wakes the thread reading the console
-as COM1 does (D47; DRIVERS.md 5).  Without COM1's vector, a MADT or an i8042 (the status port
-reads #xFF, as on Hyper-V generation 2) nothing happens.  True if routed."
+  "Has the keyboards interrupt on the console's vector, so a key wakes the thread reading the
+console as COM1 does (D47; DRIVERS.md 5, 7a).  The Hyper-V synthetic keyboard: its channel's inbound
+ring is unmasked, so the host signals SINT2 when it adds a packet, and SINT2 is delivered on the
+console's vector; the reader clears the channel's event flag before each poll (D54).  The i8042: ISA IRQ 1 is routed through the MADT (D51) and the keyboard
+interrupt bit of its command byte is set.  Without COM1's vector, or a keyboard, nothing happens.
+:VMBUS or T if routed."
+  (when (and (not %*keyboard-routed*) (plusp %*console-vector*) %*hv-keyboard-rings*)
+    ;; the keyboard channel's event flag in SINT2's flags (the SIEFP page, 256 bytes per SINT)
+    (let ((relid (car %*hv-keyboard*)))
+      (setq %*console-event-flag* (cons (+ %*hv-siefp* 512 (* 4 (floor relid 32))) (ash 1 (mod relid 32)))))
+    (%mem-set32 (+ %*hv-keyboard-rings* (* 17 4096) 8) 0)  ; inbound interrupt mask: signal us
+    (%mfence)
+    (%wrmsr (%hv-msr 146) 0 (logior %*console-vector* (ash 1 17)))   ; SINT2: the vector, auto-EOI
+    (setq %*keyboard-routed* :vmbus))
   (when (and (not %*keyboard-routed*) (plusp %*console-vector*) (madt) (/= (%io-in8 #x64) #xFF))
     (loop repeat 16 while (logbitp 0 (%io-in8 #x64)) do (%io-in8 #x60))   ; pending bytes
     (when (and (%i8042-wait 1 nil) (progn (%io-out8 #x64 #x20) (%i8042-wait 0 t)))

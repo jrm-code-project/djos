@@ -83,6 +83,7 @@ subject, or in a new file listed here.
 | D51 | The MADT routes device interrupts (I/O APICs, ISA overrides) and lists the CPUs | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D52 | NVMe behind the block interface: one I/O queue pair by MSI-X, 512-byte namespaces as block devices | [storage-and-images.md](decisions/storage-and-images.md) |
 | D53 | StorVSC in the CLC runtime: Hyper-V SCSI LUNs behind the block interface, completions by the ring's write index | [storage-and-images.md](decisions/storage-and-images.md) |
+| D54 | The Hyper-V keyboard interrupts on the console's vector: SINT2 retargeted, its event flag cleared by the reader | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 
@@ -147,8 +148,9 @@ subject, or in a new file listed here.
 - M6 (D47) has begun. Threads block on a word (`%wait-word`), and device
   vectors count interrupts that wake them. virtio-net receives by MSI-X, and
   COM1 input arrives through the I/O APIC, routed from the MADT (D51).
-  `sleep` blocks. Not yet done: level-triggered lines, the Hyper-V
-  keyboard by interrupt (PS/2 interrupts since D51), LFS (NVMe since D52), and interrupt-driven storage. The old
+  `sleep` blocks. The PS/2 and Hyper-V keyboards interrupt too (D51, D54);
+  NVMe (D52) and StorVSC (D53) sit behind the block interface. Not yet done:
+  level-triggered lines and LFS. The old
   compiler's storage drivers stay polled. The TLS area is 3808
   slots, not 4064, because CLC's values buffer takes its top 2 KiB.
 
