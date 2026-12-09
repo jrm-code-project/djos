@@ -181,3 +181,62 @@ function F, without F's name appearing in the call, leaves the block without a c
 **Status.** Implemented. Tests: CLC-QEMU `tail-calls` (compiler) and `tail-calls-dispatch`
 (dispatch, method combination, the interpreter), every case a million calls deep; kernel tests
 `apply-and-tail-apply`, `closure-tail-calls` and `interpreted-tail-calls`.
+
+## D60. Bulk bytes and text: one-subscript AREF, REPLACE by index, file streams over octets and strings (D59; RUNTIME.md)
+**Problem.** Measured on the target, a megabyte through any byte or text path cost 1.5-2.5 s. Each
+element went through general code:
+- `aref` with one subscript on an `%array` (every `(unsigned-byte 8)` array, every adjustable or
+  fill-pointered vector) consed its `&rest` subscripts, applied `array-row-major-index` (which copies
+  the dimensions) and dispatched in `row-major-aref`; `(setf aref)` also checked the element type with
+  `typep`.
+- `replace` made a list of the whole source, then stored each element.
+- `adjust-array` copied element by element through `apply` with reversed subscript lists.
+- `vector-push-extend` called `fill-pointer` and `array-dimension`, which check and copy.
+- A file stream held its contents in a general vector, 8 bytes per byte, written and read one element
+  per call; `close` scanned and copied it, and a mounted volume converted it to octets again.
+
+**Decision.**
+- **`aref` / `(setf aref)`**: one subscript into a simple vector, a simple string, or a non-displaced
+  rank-1 `%array` in range goes straight to its data: `%octet-ref`/`%octet-set` (which checks the
+  value is a byte), `svref`/`%svset` for element type T, and `schar`/`%set-schar` for characters.
+  Everything else, including element types like `fixnum`, takes the general path with its checks and
+  errors.
+  - The lambda lists are `(a &optional (i nil i-p) &rest more)`.
+  - On the target, 1M calls cost the same with any of the lambda-list shapes measured (4-13 ms).
+- **`replace`** between vectors goes by index:
+  - octet data to octet data, and character data to character data, through the primitives
+    (`%octet-data`, `%string-data`);
+  - a string's path is used only when every character fits the target;
+  - overlapping regions of one object copy backwards;
+  - lists keep the old path.
+- **`adjust-array`** of a vector copies by index, past the fill pointer. **`vector-push-extend`**
+  reads the header's slots.
+- **File streams:**
+  - `data` is an adjustable octet vector for a byte stream (element type a subtype of
+    `(unsigned-byte 8)`) or for reading a file whose contents are octets (a text stream decodes
+    them as UTF-8). It is a character string for a text stream over a string or a new file, and a
+    general vector otherwise.
+  - `close` stores octets or a string as they are, and `%contents-octets` passes octets through.
+  - `read-sequence`/`write-sequence` on a byte file stream copy in one call.
+  - `read-line` on a character file stream scans the data for the newline and copies the line. Over
+    octets this holds while the line is ASCII, and a byte of 128 or more falls back to the decoding
+    path.
+  - `write-string` on one copies the range and sets the column from its last newline.
+  - The stream closures read the fill pointer from the slot.
+
+**Result.** On the target, per megabyte:
+
+| Operation | Before | After |
+|---|---|---|
+| `write-sequence` | 2292 ms | 163 ms |
+| `read-sequence` | 1601 ms | 15 ms |
+| `%store-file` on LFS | 1997 ms | 201 ms |
+| `lfs-file` | 1445 ms | 195 ms |
+
+600 KB of text written and read back by line: 2256 ms before, 382 ms after.
+
+**Limitation.**
+- Byte-at-a-time `write-byte`/`read-byte` still go through the stream closure, and `write-byte`
+  calls `subtypep` through `%binary-stream-p`.
+- `read-char` and the reader take a character at a time.
+- Copies stay element loops over the primitives, not a native block move.

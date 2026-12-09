@@ -317,10 +317,34 @@
     (do ((i start (+ i 1))) ((>= i end) sequence) (%setelt-raw sequence i item))))
 
 (defun replace (target source &key (start1 0) end1 (start2 0) end2)
-  (multiple-value-bind (start1 end1) (%bounds target start1 end1)
-    (let ((items (%seq-list source start2 end2)))
-      (do ((i start1 (+ i 1))) ((or (>= i end1) (null items)) target)
-        (%setelt-raw target i (pop items))))))
+  (if (and (vectorp target) (vectorp source))
+      ;; vector to vector by index, without a list of the source; byte arrays through their octet
+      ;; vectors.  Overlapping regions of one object copy backwards, as if the source were copied first.
+      (multiple-value-bind (start1 end1) (%bounds target start1 end1)
+        (multiple-value-bind (start2 end2) (%bounds source start2 end2)
+          (let* ((n (min (- end1 start1) (- end2 start2)))
+                 (to (%octet-data target)) (from (%octet-data source))
+                 (backward (and (eq target source) (> start1 start2)))
+                 ;; strings: through their character data, when every character fits the target's
+                 (to-chars (and (not to) (%string-data target)))
+                 (from-chars (and to-chars (%string-data source)))
+                 (chars (and from-chars (or (%simple-character-string-p to-chars) (%simple-base-string-p from-chars)))))
+            (cond ((and chars backward)
+                   (do ((k (- n 1) (- k 1))) ((< k 0)) (%set-schar to-chars (+ start1 k) (schar from-chars (+ start2 k)))))
+                  (chars
+                   (dotimes (k n) (%set-schar to-chars (+ start1 k) (schar from-chars (+ start2 k)))))
+                  ((and to from backward)
+                   (do ((k (- n 1) (- k 1))) ((< k 0)) (%octet-set to (+ start1 k) (%octet-ref from (+ start2 k)))))
+                  ((and to from)
+                   (dotimes (k n) (%octet-set to (+ start1 k) (%octet-ref from (+ start2 k)))))
+                  (backward
+                   (do ((k (- n 1) (- k 1))) ((< k 0)) (setf (aref target (+ start1 k)) (aref source (+ start2 k)))))
+                  (t (dotimes (k n) (setf (aref target (+ start1 k)) (aref source (+ start2 k))))))
+            target)))
+      (multiple-value-bind (start1 end1) (%bounds target start1 end1)
+        (let ((items (%seq-list source start2 end2)))
+          (do ((i start1 (+ i 1))) ((or (>= i end1) (null items)) target)
+            (%setelt-raw target i (pop items)))))))
 
 (defun mismatch (s1 s2 &key from-end test test-not key (start1 0) end1 (start2 0) end2)
   (let* ((test (%test-function test test-not)) (key (%key-function key))

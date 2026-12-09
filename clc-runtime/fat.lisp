@@ -492,6 +492,7 @@ zeroed cluster when there is no room; the offset of the last one."
 
 (defun %contents-octets (contents)
   (cond ((stringp contents) (%utf-8-octets contents))
+        ((%octet-data contents) contents)     ; bytes already (stored at once, so not copied)
         (t (let ((out (%octets (length contents))))
              (dotimes (i (length contents) out)
                (let ((x (aref contents i)))

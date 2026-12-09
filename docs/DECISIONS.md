@@ -89,6 +89,7 @@ subject, or in a new file listed here.
 | D57 | ASDF and UIOP on the target: Quicklisp's asdf.lisp patched for `:djos`, cross-compiled in 39 sections; `quickload` works | [network.md](decisions/network.md) |
 | D58 | Kernel exports through `jmp [rip+0]` thunks at the bottom of the boot heap, so REL32 calls reach a kernel loaded more than 2 GiB above it | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D59 | Quicklisp's home and ASDF's cache on a mounted volume (`ql:use-volume`); `force-output` no longer writes files back; the runtime's CRC-32 is the kernel's | [network.md](decisions/network.md) |
+| D60 | Bulk bytes and text: one-subscript `aref` without consing, `replace` by index, file streams over octet vectors and strings, line-level `read-line`/`write-string` | [clc.md](decisions/clc.md) |
 
 ## 3. Retained decisions
 

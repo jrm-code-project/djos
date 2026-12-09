@@ -561,6 +561,18 @@ bytes it takes; a byte that does not start a complete sequence is the character 
                 do (setq code (logior (ash code 6) (logand (aref data k) #x3F))))
           (values (code-char code) n)))))
 
+(defun %file-stream-contents (data)
+  "What closing a file stream stores of its DATA: a string if it holds characters only, an octet vector
+if bytes only (a mounted volume takes it as it is), else a simple vector."
+  (cond ((%octet-data data)                ; a byte stream's data: its octets, copied
+         (replace (make-array (length data) :element-type '(unsigned-byte 8)) data))
+        ((and (%array-p data) (eq (%array-element-type data) 'character)) ; a text stream's
+         (replace (make-string (length data)) data))
+        ((every #'characterp data) (coerce (subseq data 0) 'simple-string))
+        ((every (lambda (e) (and (integerp e) (<= 0 e 255))) data)
+         (replace (make-array (length data) :element-type '(unsigned-byte 8)) data))
+        (t (coerce data 'simple-vector))))
+
 (defun open (filespec &key (direction :input) (element-type 'character)
                            (if-exists nil if-exists-p) (if-does-not-exist nil if-does-not-exist-p)
                            (external-format :default))
@@ -590,7 +602,18 @@ bytes it takes; a byte that does not start a complete sequence is the character 
     ;; the contents: characters, or the integers of a binary file
     (let* ((data (make-array (if entry (length (car entry)) 0)
                              :fill-pointer (if entry (length (car entry)) 0)
-                             :adjustable t))
+                             :adjustable t
+                             ;; bytes in an octet vector (a byte stream, or reading a file of bytes: a
+                             ;; text stream decodes them as UTF-8); characters in a string; else anything
+                             :element-type (let ((contents (and entry (car entry)))
+                                                 (bytes (and (not (eq element-type :default))
+                                                             (subtypep element-type '(unsigned-byte 8))))
+                                                 (text (or (eq element-type :default) (subtypep element-type 'character))))
+                                             (cond ((and contents (%octet-data contents) (or bytes (eq direction :input)))
+                                                    '(unsigned-byte 8))
+                                                   ((and (null contents) bytes) '(unsigned-byte 8))
+                                                   ((and text (or (null contents) (stringp contents))) 'character)
+                                                   (t t)))))
            (s (%make-file-stream)))
       (when entry (replace data (car entry)))
       (setf (file-stream-pathname s) (if (logical-pathname-p pathname) (pathname filespec) (parse-namestring key)) ; as given
@@ -607,10 +630,10 @@ bytes it takes; a byte that does not start a complete sequence is the character 
           (setf (stream-in s)
                 (lambda ()
                   (let ((i (file-stream-position s)))
-                    (if (< i (fill-pointer data))
+                    (if (< i (%array-fill-pointer data))
                         (let ((e (aref data i)))
                           (cond ((and text (integerp e))
-                                 (multiple-value-bind (c n) (%utf-8-decode-at data i (fill-pointer data))
+                                 (multiple-value-bind (c n) (%utf-8-decode-at data i (%array-fill-pointer data))
                                    (setf (file-stream-position s) (+ i n) last n)
                                    c))
                                 (t (setf (file-stream-position s) (+ i 1) last 1)
@@ -622,7 +645,7 @@ bytes it takes; a byte that does not start a complete sequence is the character 
         (setf (stream-out s)
               (lambda (c)
                 (let ((i (file-stream-position s)))
-                  (if (< i (fill-pointer data))
+                  (if (< i (%array-fill-pointer data))
                       (setf (aref data i) c)
                       (vector-push-extend c data))
                   (setf (file-stream-position s) (+ i 1)
@@ -636,7 +659,7 @@ bytes it takes; a byte that does not start a complete sequence is the character 
       (setf (stream-close-fn s)
             (lambda ()
               (when (member direction '(:output :io))
-                (%store-file key (if (every #'characterp data) (coerce (subseq data 0) 'simple-string) (coerce data 'simple-vector))))))
+                (%store-file key (%file-stream-contents data)))))
       s)))
 
 ;;; ---- loading and compiling files

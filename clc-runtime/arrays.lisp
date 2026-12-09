@@ -84,6 +84,19 @@
 
 (defun %octets-p (x) (%widetag-is x #.(djos-constants:widetag :simple-array-unsigned-byte-8)))
 
+(defun %string-data (v)
+  "The simple string holding V's characters index for index, if V is a simple string or a character
+array that is not displaced; NIL otherwise."
+  (cond ((%simple-string-p v) v)
+        ((and (%array-p v) (null (%array-displaced-to v)) (%simple-string-p (%array-data v))) (%array-data v))
+        (t nil)))
+
+(defun %octet-data (v)
+  "The octet vector holding V's elements index for index, if V is an (UNSIGNED-BYTE 8) array that is not
+displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip AREF's general path."
+  (and (%array-p v) (null (%array-displaced-to v))
+       (let ((data (%array-data v))) (and (%octets-p data) data))))
+
 (defun %default-element (type)
   (cond ((member type '(character base-char)) (code-char 0)) ((member type '(bit fixnum (unsigned-byte 8)) :test #'equal) 0) (t nil)))
 
@@ -200,12 +213,40 @@
         (t (%check-array a)))
   value)
 
-(defun aref (a &rest subscripts)
-  (if (and subscripts (null (cdr subscripts)) (or (simple-vector-p a) (%simple-string-p a)))
-      (row-major-aref a (car subscripts))
-      (row-major-aref a (apply #'array-row-major-index a subscripts))))
-(defun (setf aref) (value a &rest subscripts)
-  (setf (row-major-aref a (apply #'array-row-major-index a subscripts)) value))
+(defun aref (a &optional (i nil i-p) &rest more)
+  ;; one subscript into a vector goes straight to the data: no subscript list, no dispatch (an
+  ;; (UNSIGNED-BYTE 8) array is an %ARRAY whose data is an octet vector); anything else, the general path
+  (if (and i-p (null more))
+      (cond ((simple-vector-p a) (svref a i))
+            ((%simple-string-p a) (schar a i))
+            ((and (%array-p a) (null (%array-displaced-to a)))
+             (let ((dims (%array-dimensions a)))
+               (if (and (consp dims) (null (cdr dims)) (integerp i) (>= i 0) (< i (car dims)))
+                   (let ((data (%array-data a)))
+                     (cond ((%octets-p data) (%octet-ref data i))
+                           ((simple-vector-p data) (svref data i))
+                           (t (schar data i))))
+                   (row-major-aref a (array-row-major-index a i)))))
+            (t (row-major-aref a (array-row-major-index a i))))
+      (row-major-aref a (apply #'array-row-major-index a (if i-p (cons i more) '())))))
+(defun (setf aref) (value a &optional (i nil i-p) &rest more)
+  ;; the same for one subscript into a simple vector or string, or into an %ARRAY of bytes
+  ;; (%OCTET-SET checks the value), characters or anything; out of range, the general path's error
+  (let ((one (and i-p (null more))))
+    (cond ((and one (simple-vector-p a) (integerp i) (>= i 0) (< i (%vector-length a)))
+           (%svset a i value) value)
+          ((and one (%simple-string-p a) (integerp i) (>= i 0) (< i (%string-length a)))
+           (%set-schar a i value) value)
+          ((and one (%array-p a) (null (%array-displaced-to a)))
+           (let ((dims (%array-dimensions a)) (data (%array-data a)))
+             (cond ((not (and (consp dims) (null (cdr dims)) (integerp i) (>= i 0) (< i (car dims))))
+                    (setf (row-major-aref a (array-row-major-index a i)) value))
+                   ((%octets-p data) (%octet-set data i value) value)
+                   ((and (eq (%array-element-type a) t) (simple-vector-p data)) (%svset data i value) value)
+                   ((and (characterp value) (eq (%array-element-type a) 'character) (%simple-character-string-p data))
+                    (%set-schar data i value) value)
+                   (t (setf (row-major-aref a i) value)))))
+          (t (setf (row-major-aref a (apply #'array-row-major-index a (if i-p (cons i more) '()))) value)))))
 
 (defun char (s i) (if (%simple-string-p s) (schar s i) (aref s i)))
 (defun (setf char) (c s i) (setf (aref s i) c))
@@ -227,6 +268,17 @@
         nil)))
 
 (defun vector-push-extend (x v &optional (extension 16))
+  (if (and (%array-p v) (%array-fill-pointer v) (null (%array-displaced-to v)))
+      ;; the usual case, read from the header's slots (FILL-POINTER and ARRAY-DIMENSION check and copy)
+      (let ((fp (%array-fill-pointer v)) (dim (car (%array-dimensions v))))
+        (when (>= fp dim)
+          (adjust-array v (+ dim (max extension dim 1))))
+        (setf (aref v fp) x)
+        (setf (%array-fill-pointer v) (+ fp 1))
+        fp)
+      (%vector-push-extend-general x v extension)))
+
+(defun %vector-push-extend-general (x v extension)
   (let ((fp (fill-pointer v)))
     (when (>= fp (array-dimension v 0))
       (adjust-array v (+ (array-dimension v 0) (max extension (array-dimension v 0) 1))))
@@ -252,12 +304,17 @@
           ((not displaced-to)
            ;; copy the elements whose subscripts are valid in both
            (let ((old-dims (array-dimensions array)))
+             (when (and (= (length old-dims) 1) (= (length dims) 1))
+               ;; a vector: by index, past any fill pointer (AREF's fast path; no subscript lists)
+               (dotimes (i (min (car old-dims) (car dims)))
+                 (setf (aref new i) (aref array i)))
+               (setq old-dims nil))
              (labels ((copy (prefix old new-d)
                         (if (null old)
                             (setf (apply #'aref new (reverse prefix)) (apply #'aref array (reverse prefix)))
                             (dotimes (i (min (car old) (car new-d)))
                               (copy (cons i prefix) (cdr old) (cdr new-d))))))
-               (when (= (length old-dims) (length dims)) (copy nil old-dims dims))))))
+               (when (and old-dims (= (length old-dims) (length dims))) (copy nil old-dims dims))))))
     (let ((fp (cond ((eq fill-pointer t) (first dims))
                     (fill-pointer fill-pointer)
                     ((array-has-fill-pointer-p array) (min (fill-pointer array) (first dims)))

@@ -355,8 +355,52 @@ empty line is end of file.  Returns the line's characters ending in a newline, o
 
 (defun clear-input (&optional stream) (%input-stream stream) nil)
 
+(defun %file-stream-text-data (s direction)
+  "The data of S if S is a character file stream open for DIRECTION (:INPUT or :OUTPUT), with no
+character pending, whose data a line can be read from or written to by index: a string, or for input
+octets; else NIL."
+  (and (typep s 'file-stream) (stream-open s) (null (stream-pending s))
+       (member (stream-etype s) '(character base-char :default))
+       (let ((data (file-stream-data s)))
+         (and data (%array-p data)
+              (if (eq direction :input)
+                  (and (stream-in s) (member (file-stream-direction s) '(:input :io))
+                       (or (eq (%array-element-type data) 'character) (%octet-data data)))
+                  (and (stream-out s) (member (file-stream-direction s) '(:output :io))
+                       (eq (%array-element-type data) 'character)))
+              data))))
+
+(defun %file-stream-read-line (s data)
+  ;; READ-LINE from a file stream's data by index: :EOF at the end; NIL when the line holds a byte
+  ;; of 128 or more (UTF-8: the general path decodes it); else the line and whether it lacked a newline
+  (let* ((start (file-stream-position s)) (fill (%array-fill-pointer data))
+         (octets (%octet-data data)) (end start))
+    (when (>= start fill) (return-from %file-stream-read-line :eof))
+    (if octets
+        (loop (when (>= end fill) (return))
+              (let ((b (%octet-ref octets end)))
+                (when (= b 10) (return))
+                (when (>= b 128) (return-from %file-stream-read-line nil)))
+              (setq end (+ end 1)))
+        (let ((chars (%array-data data)))
+          (loop (when (or (>= end fill) (char= (schar chars end) #\Newline)) (return))
+                (setq end (+ end 1)))))
+    (let ((line (make-string (- end start))) (newline (< end fill)))
+      (if octets
+          (dotimes (k (- end start)) (setf (schar line k) (code-char (%octet-ref octets (+ start k)))))
+          (replace line data :start2 start :end2 end))
+      (setf (file-stream-position s) (if newline (+ end 1) end))
+      (when newline (setf (stream-line-number s) (+ (stream-line-number s) 1)))
+      (values line (not newline)))))
+
 (defun read-line (&optional stream (eof-error-p t) eof-value recursive-p)
   (declare (ignore recursive-p))
+  (let ((data (%file-stream-text-data (%input-stream stream) :input)))
+    (when data
+      (multiple-value-bind (line missing-newline-p) (%file-stream-read-line (%input-stream stream) data)
+        (cond ((eq line :eof)
+               (return-from read-line (values (%eof (%input-stream stream) eof-error-p eof-value) t)))
+              (line (return-from read-line (values line missing-newline-p)))))))
   (let ((s (%input-stream stream))
         (buffer (make-array 80 :element-type 'character :fill-pointer 0 :adjustable t)))
     (loop
@@ -373,9 +417,48 @@ empty line is end of file.  Returns the line's characters ending in a newline, o
   (let ((type (stream-element-type s)))
     (and type (not (eq type 'character)) (not (eq type t)) (subtypep type 'integer))))
 
+(defun %file-stream-bulk-p (s direction)
+  "Whether a sequence transfer on S can go straight to its data: a binary file stream open for
+DIRECTION (:INPUT or :OUTPUT)."
+  (and (typep s 'file-stream) (stream-open s) (file-stream-data s)
+       (if (eq direction :input)
+           (and (stream-in s) (member (file-stream-direction s) '(:input :io)))
+           (and (stream-out s) (member (file-stream-direction s) '(:output :io))))
+       (%binary-stream-p s)))
+
+(defun %file-stream-read (s sequence start end)
+  ;; READ-SEQUENCE from a binary file stream: from its data by index (a character of a text file read
+  ;; as bytes is its code, as READ-BYTE gives it)
+  (let* ((data (file-stream-data s)) (i (file-stream-position s))
+         (n (max 0 (min (- end start) (- (fill-pointer data) i)))))
+    (if (%octet-data data)
+        (replace sequence data :start1 start :start2 i :end2 (+ i n))
+        (dotimes (k n)
+          (let ((e (aref data (+ i k))))
+            (setf (aref sequence (+ start k)) (if (characterp e) (char-code e) e)))))
+    (setf (file-stream-position s) (+ i n))
+    (+ start n)))
+
+(defun %file-stream-write (s sequence start end)
+  ;; WRITE-SEQUENCE to a binary file stream: the integers into its data at its position, the data
+  ;; grown once
+  (dotimes (k (- end start))
+    (let ((e (aref sequence (+ start k))))
+      (unless (integerp e) (error 'type-error :datum e :expected-type 'integer))))
+  (let* ((data (file-stream-data s)) (i (file-stream-position s)) (new-end (+ i (- end start))))
+    (when (> new-end (fill-pointer data))
+      (let ((dimension (array-dimension data 0)))
+        (when (> new-end dimension)
+          (adjust-array data (max new-end (* 2 dimension) 16))))
+      (setf (fill-pointer data) new-end))
+    (replace data sequence :start1 i :start2 start :end2 end)
+    (setf (file-stream-position s) new-end (file-stream-dirty s) t)))
+
 (defun read-sequence (sequence stream &key (start 0) end)
   (let* ((s (%input-stream stream)) (binary (%binary-stream-p s)))
     (multiple-value-bind (start end) (%bounds sequence start end)
+      (when (and (vectorp sequence) (%file-stream-bulk-p s :input))
+        (return-from read-sequence (%file-stream-read s sequence start end)))
       (do ((i start (+ i 1))) ((>= i end) i)
         (let ((c (%stream-read-char s)))
           (unless c (return i))
@@ -391,7 +474,20 @@ empty line is end of file.  Returns the line's characters ending in a newline, o
 (defun write-string (string &optional stream &key (start 0) end)
   (let ((s (%output-stream stream)))
     (multiple-value-bind (start end) (%bounds string start end)
-      (do ((i start (+ i 1))) ((>= i end)) (%stream-write-char s (char string i)))))
+      (let ((data (and (stringp string) (%file-stream-text-data s :output))))
+        (if data
+            ;; a character file stream: the range into its data at its position in one copy
+            (let* ((i (file-stream-position s)) (new-end (+ i (- end start))))
+              (when (> new-end (%array-fill-pointer data))
+                (let ((dimension (car (%array-dimensions data))))
+                  (when (> new-end dimension)
+                    (adjust-array data (max new-end (* 2 dimension) 16))))
+                (setf (%array-fill-pointer data) new-end))
+              (replace data string :start1 i :start2 start :end2 end)
+              (setf (file-stream-position s) new-end (file-stream-dirty s) t)
+              (let ((newline (position #\Newline string :start start :end end :from-end t)))
+                (setf (stream-column s) (if newline (- end newline 1) (+ (stream-column s) (- end start))))))
+            (do ((i start (+ i 1))) ((>= i end)) (%stream-write-char s (char string i)))))))
   string)
 
 (defun write-line (string &optional stream &key (start 0) end)
@@ -430,7 +526,9 @@ empty line is end of file.  Returns the line's characters ending in a newline, o
   (let ((s (%output-stream stream)))
     (multiple-value-bind (start end) (%bounds sequence start end)
       (if (%binary-stream-p s)
-          (do ((i start (+ i 1))) ((>= i end)) (write-byte (elt sequence i) s))
+          (if (and (vectorp sequence) (%file-stream-bulk-p s :output))
+              (%file-stream-write s sequence start end)
+              (do ((i start (+ i 1))) ((>= i end)) (write-byte (elt sequence i) s)))
           (do ((i start (+ i 1))) ((>= i end)) (%stream-write-char s (%check-character (elt sequence i)))))))
   sequence)
 

@@ -4,6 +4,26 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Bulk bytes and text (2026-12-09, D60). Measured on the target under WHPX with a probe boot
+  (`boot-split`), per megabyte, before → after:
+  - `write-sequence` to a file 2292 → 163 ms, `read-sequence` 1601 → 15 ms;
+  - `%contents-octets` of octets 1078 → 0 ms;
+  - `%store-file` on LFS 1997 → 201 ms, `lfs-file` 1445 → 195 ms;
+  - 600 KB of text by `write-line`/`read-line` 2256 → 382 ms.
+
+  The steps that mattered:
+  - the one-subscript `aref`, and `vector-push-extend` reading the header's slots: a stream's write
+    went 2292 → 1273 ms;
+  - octet data for byte streams: 1273 → 150 ms;
+  - `replace` from octets: `read-sequence` 260 → 9 ms;
+  - the line paths, then `replace` between strings: `read-line` 1394 → 859 → 382 ms.
+
+  On the target, 1M calls cost 4-13 ms whatever the lambda list (`&optional` with a supplied-p
+  parameter, `&rest`), so `aref`'s shape is not its cost. Full run, `--accel whpx --selfhost`:
+  1,400 checks, none failed, 34 min 44 s (40 min 16 s at D59). CLC-QEMU took about 10 min (about
+  15 at D59), and `disk-fixed-point` about 1.5 min (about 10). `runtime-build-fixed-point`: the
+  target's initrd equals the host's, 18,754,552 bytes.
+
 - Quicklisp on a mounted volume (2026-12-09, D59). New CLC-QEMU test `quicklisp-volume` (15 checks,
   WHPX), two boots with the same empty 128 MiB LFS disk:
   - Boot 1, with the network: `(ql:use-volume "/data/")`, then `quickload` of alexandria; 22 FASLs

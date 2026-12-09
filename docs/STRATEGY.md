@@ -329,10 +329,9 @@ spec and DECISIONS.md, never silently.
 
 ## 11. Immediate Next Actions
 
-1. Bulk byte handling: `aref` on `(unsigned-byte 8)` arrays without consing, `replace` without a
-   list, file streams over octet vectors (a megabyte through a file costs 1.5-2.5 s, D59); then
-   ASDF compiling with the native compiler (D42) instead of the runtime's source FASLs.
-   (`quickload` works, and with `ql:use-volume` its libraries survive a reboot: D56, D57, D59.)
+1. ASDF compiling with the native compiler (D42) instead of the runtime's source FASLs.
+   (`quickload` works; with `ql:use-volume` its libraries survive a reboot, D56, D57 and D59; a
+   megabyte through a file costs 15-200 ms, D60.)
 2. Split the kernel lock (D45 step 5) where contention shows: allocation regions per thread for
    vectors, a DMA pool lock, a page-table lock.
 3. Add a TLB shootdown IPI before anything unmaps pages at run time (D45 step 5).
