@@ -67,9 +67,10 @@ $ErrorActionPreference = 'Stop'
 $image = Join-Path $PSScriptRoot $(if ($Cold) { 'build\cold\djos-cold.vhdx' } else { 'build\djos.vhdx' })
 if ($Genesis) {
     # the genesis disk (COLD.md 6.9): CLC's runtime and compiler from the initrd on the disk, then the
-    # listener on COM1, or with -SelfHost the fixed-point script; no data disk, 2 GiB
+    # listener on COM1 with the data disk (StorVSC, D53; mounted at /data/), or with -SelfHost the
+    # fixed-point script and no data disk; 2 GiB
     $image = Join-Path $PSScriptRoot $(if ($SelfHost) { 'build\genesis\djos-genesis-selfhost.vhdx' } else { 'build\genesis\djos-genesis.vhdx' })
-    $NoDataDisk = $true
+    if ($SelfHost) { $NoDataDisk = $true }
     if (-not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = 2048 }
 }
 $vmDirectory = Join-Path $PSScriptRoot 'build\hyperv'

@@ -82,6 +82,7 @@ subject, or in a new file listed here.
 | D50 | GPT and read-write FAT32 in the CLC runtime, mounted at directories of the CL file system | [storage-and-images.md](decisions/storage-and-images.md) |
 | D51 | The MADT routes device interrupts (I/O APICs, ISA overrides) and lists the CPUs | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D52 | NVMe behind the block interface: one I/O queue pair by MSI-X, 512-byte namespaces as block devices | [storage-and-images.md](decisions/storage-and-images.md) |
+| D53 | StorVSC in the CLC runtime: Hyper-V SCSI LUNs behind the block interface, completions by the ring's write index | [storage-and-images.md](decisions/storage-and-images.md) |
 
 ## 3. Retained decisions
 

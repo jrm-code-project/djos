@@ -5,6 +5,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- StorVSC in the CLC runtime under Hyper-V (2026-12-09, D53; M6). `test-hyperv-genesis.ps1`
+  (elevated, its own VM DJOS-GENESIS-TEST) passes 17 of 17:
+  - a genesis disk running `*hyperv-check-script*` finds three SCSI LUNs: the boot disk, the
+    1 GiB data disk and a 32 MiB scratch disk;
+  - 300 sectors written across requests, SYNCHRONIZE CACHE, then read back on the scratch disk;
+  - `mount-disks` mounts the ESP at `/djos/` and DJOS-DATA at `/data/`;
+  - DJOS reads the file Windows wrote first and writes its own;
+  - Windows finds the volume clean, reads DJOS's file, and `chkdsk` finds no problems.
+  - the listener disk with the data disk: the VMBus keyboard connects (now through the shared
+    `%vmbus-start`), the listener mounts `/data/`, `(+ 40 2)` typed through Msvm_Keyboard gives 42,
+    and `(quit)` unmounts it.
+
+  It passed on its first run. In QEMU the module is inert (no Hyper-V): virtio-blk, `nvme-volume`
+  and `genesis-disk-listener` pass unchanged.
 - NVMe (2026-12-09, D52; M6). CLC-QEMU `nvme-volume` (11 checks, WHPX), on QEMU's `nvme` device over a
   64 MiB data disk image:
   - one namespace of 131072 sectors, read through the I/O queue (the protective MBR);

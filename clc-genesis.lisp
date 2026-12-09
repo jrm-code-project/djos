@@ -140,6 +140,42 @@ QEMU-ARGUMENTS are added to QEMU's command line."
       (sb-ext:process-wait process))
     (remove #\Return (coerce text 'simple-string))))
 
+;;; ---- a genesis disk that checks StorVSC under Hyper-V (test-hyperv-genesis.ps1; D53)
+
+(defparameter *hyperv-check-script*
+  "(cold-boot)
+(load-warm-modules)
+(handler-case
+    (progn
+      (let ((ds (block-devices)))
+        (format t \"~&CHECK DEVICES ~D~%\" (length ds))
+        (dolist (d ds) (format t \"~&CHECK DEVICE ~A ~D~%\" (block-device-name d) (block-device-sectors d))))
+      ;; the scratch disk, 32 MiB: raw writes across request boundaries, a flush, reads
+      (let ((d (find 65536 (block-devices) :key #'block-device-sectors)))
+        (format t \"~&CHECK SCRATCH ~:[NONE~;FOUND~]~%\" d)
+        (when d
+          (let ((w (make-array (* 300 512) :element-type '(unsigned-byte 8))))
+            (dotimes (k (length w)) (setf (aref w k) (mod (* k 7) 256)))
+            (format t \"~&CHECK WROTE ~D~%\" (block-write d 100 w))
+            (format t \"~&CHECK FLUSH ~S~%\" (block-flush d))
+            (format t \"~&CHECK READ-BACK ~:[BAD~;OK~]~%\" (equalp (block-read d 100 300) w)))))
+      (format t \"~&CHECK MOUNTED ~S~%\" (djos-system::mount-disks))
+      (format t \"~&CHECK FROM-WINDOWS ~S~%\" (with-open-file (s \"/data/from-windows.txt\") (read-line s)))
+      (with-open-file (s \"/data/from-storvsc.txt\" :direction :output :if-exists :supersede)
+        (write-line \"written over StorVSC\" s))
+      (format t \"~&CHECK READ-FILE ~S~%\" (with-open-file (s \"/data/from-storvsc.txt\") (read-line s)))
+      (djos-system::unmount)
+      (format t \"~&CHECK DONE~%\"))
+  (error (e) (format t \"~&CHECK ERROR ~A~%\" e)))
+"
+  "The script of the Hyper-V check disk: the block devices (StorVSC), raw I/O on the 32 MiB scratch
+disk, then the data volume at /data/ (a file Windows wrote, one DJOS writes).")
+
+(defun build-hyperv-check-disk! (directory)
+  "Writes DIRECTORY/djos-hyperv-check.{img,vhdx}, a genesis disk that runs *HYPERV-CHECK-SCRIPT* and
+ends the boot (test-hyperv-genesis.ps1)."
+  (build-genesis-disk! directory :name "djos-hyperv-check" :selfhost *hyperv-check-script*))
+
 (defun monitor-stream (port)
   "A character stream to QEMU's monitor on 127.0.0.1:PORT; its output is drained in the background."
   (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp)))

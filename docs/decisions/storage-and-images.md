@@ -1,4 +1,4 @@
-# Decisions D36–D37, D49–D50, D52: The Data Disk, Interim Images, Block Devices and Volumes
+# Decisions D36–D37, D49–D50, D52–D53: The Data Disk, Interim Images, Block Devices and Volumes
 
 Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules.
 
@@ -189,3 +189,40 @@ from the initrd.
 - No CC.SHN shutdown at power-off: data is durable through Flush, which
   FAT32 sends in its write ordering.
 - No Dataset Management (TRIM).
+
+## D53. StorVSC in the CLC runtime: the Hyper-V disks behind the block interface (DATA-DISK.md 8-9; M6)
+**Problem.** Under Hyper-V generation 2 the only disk controller is the
+synthetic SCSI controller on VMBus. The CLC listener could mount virtio-blk
+and NVMe volumes (D49-D52), but not the data disk under Hyper-V. The old
+compiler's StorVSC driver (`vmbus.lisp`) worked, but in the old session only.
+**Decision.**
+- **One VMBus connection.** `%vmbus-start` (system.lisp) connects once:
+  hypercall page, SynIC, INITIATE_CONTACT 5.3 down to 5.0, then
+  REQUESTOFFERS. It records every offer in `%*hv-offers*`. The synthetic
+  keyboard and StorVSC both use it.
+- **Runtime file `clc-runtime/storvsc.lisp`**, a warm module after `nvme`,
+  ports the old driver. It opens each SCSI controller's primary channel
+  (rings of 64 KiB each way), then initialises the vstor protocol (6.2, 6.0
+  or 5.1, with QUERY_PROPERTIES for the maximum transfer).
+- **LUNs.** LUNs 0-15 of target 0 are probed with INQUIRY and READ
+  CAPACITY (16). Each direct-access LUN with 512-byte sectors becomes a
+  `block-device` whose `request-fn` sends READ (16), WRITE (16) or
+  SYNCHRONIZE CACHE (10). Data goes by a GPA direct range over the
+  channel's 64 KiB DMA buffer. A command that fails with UNIT ATTENTION is
+  retried once.
+- **Completions.** The channel's inbound interrupt is masked. A thread
+  waiting for a completion blocks with `%wait-word` on the inbound ring's
+  write index, which the host changes when it adds a packet, so StorVSC
+  needs no interrupt vector and does not spin.
+- **One command in flight** per channel, under its mutex.
+- **Callers.** `block-devices` lists the LUNs after virtio-blk and NVMe, so
+  `mount-disks` and the listener reach the data disk under Hyper-V.
+  `run-hyperv.ps1 -Genesis` now attaches the data disk.
+**Rejected.** Waiting on the VMBus SINT, which would need the event flags page
+scanned per channel (the keyboard's SINT2 is still only counted, D47). The
+write index is a word the host already changes.
+**Limitation.**
+- Primary channel only (no sub-channels).
+- Target 0 only.
+- No hot-plug (offers that arrive later are ignored).
+- The VMBus connection is never unloaded, so the listener cannot restart it.

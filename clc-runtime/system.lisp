@@ -269,6 +269,10 @@ forms.  Returns T."
 (defvar %*hv-connection* 0 "The connection ID for messages to the host.")
 (defvar %*hv-next-gpadl* 1)
 (defvar %*hv-keyboard* nil "The keyboard's offer, (child relid . connection ID), once seen.")
+(defvar %*hv-offers* '()
+  "The VMBus offers, each (class-octets child-relid connection-id sub-channel-index); class-octets is
+the interface class GUID as its 16 bytes.")
+(defvar %*vmbus-state* :unknown "T once %VMBUS-START has connected, NIL if it could not.")
 
 (defparameter %+vkbd-class+ '(#x6D #xAD #x12 #xF9 #x17 #x2B #xEA #x48 #xBD #x65 #xF9 #x27 #xA6 #x1C #x76 #x84)
   "The keyboard's interface class F912AD6D-2B17-48EA-BD65-F927A61C7684, as bytes.")
@@ -339,6 +343,9 @@ page is enabled."
                 ((= got 0) (return nil))
                 ((= got 1)                                 ; OFFERCHANNEL
                  (let ((m %*hv-message*))
+                   (push (list (loop for i from 8 below 24 collect (%mem-ref8 (+ m i)))
+                               (%mem-ref32 (+ m 184)) (%mem-ref32 (+ m 192)) (%mem-ref16 (+ m 180)))
+                         %*hv-offers*)
                    (when (and (loop for b in %+vkbd-class+ for i from 8 always (= (%mem-ref8 (+ m i)) b))
                               (zerop (%mem-ref16 (+ m 180))))
                      (setq %*hv-keyboard* (cons (%mem-ref32 (+ m 184)) (%mem-ref32 (+ m 192)))))))))))
@@ -432,24 +439,36 @@ page is enabled."
                        (%mem-set32 (+ in 4) next)))
                     ((> (get-internal-real-time) deadline) (return nil))))))))
 
+(defun %vmbus-start ()
+  "Under Hyper-V, connects to the VMBus once (the hypercall page, the SynIC, INITIATE_CONTACT) and
+collects the offers in %*HV-OFFERS*; T if connected.  Elsewhere, or when it fails, NIL."
+  (when (eq %*vmbus-state* :unknown)
+    (setq %*vmbus-state*
+          (handler-case
+              (and (%hyperv-p)
+                   (cond ((not (%hv-hardware)) (write-line "DJOS: VMBus: the hypercall page was not enabled") nil)
+                         ((not (%hv-connect)) (write-line "DJOS: VMBus: no connection") nil)
+                         (t (setq %*hv-keyboard* nil %*hv-offers* '())
+                            (%hv-message-start 3)                ; REQUESTOFFERS, then ALLOFFERS_DELIVERED
+                            (%hv-post %*hv-connection* 8)
+                            (%hv-expect 4)
+                            (setq %*hv-offers* (nreverse %*hv-offers*))
+                            t)))
+            (error (e) (format t "~&DJOS: VMBus: ~A~%" e) nil))))
+  %*vmbus-state*)
+
 (defun %vmbus-keyboard-start ()
   "Under Hyper-V, opens the synthetic keyboard and hands it to the console; a no-op elsewhere.
 Never signals: the listener goes on with COM1 whatever happens."
   (handler-case
-      (when (%hyperv-p)
-        (cond ((not (%hv-hardware)) (write-line "DJOS: VMBus: the hypercall page was not enabled"))
-              ((not (%hv-connect)) (write-line "DJOS: VMBus: no connection"))
-              (t (setq %*hv-keyboard* nil)
-                 (%hv-message-start 3)                       ; REQUESTOFFERS, then ALLOFFERS_DELIVERED
-                 (%hv-post %*hv-connection* 8)
-                 (%hv-expect 4)
-                 (let ((rings (and %*hv-keyboard* (%hv-open (car %*hv-keyboard*)))))
-                   (cond ((null %*hv-keyboard*) (write-line "DJOS: VMBus: no keyboard offered"))
-                         ((null rings) (write-line "DJOS: VMBus: the keyboard channel did not open"))
-                         ((not (%vkbd-negotiate rings (cdr %*hv-keyboard*)))
-                          (write-line "DJOS: VMBus keyboard: protocol 1.0 was refused"))
-                         (t (%vkbd-attach (+ rings (* 17 4096)) 65535)
-                            (write-line "DJOS: VMBus keyboard ready")))))))
+      (when (%vmbus-start)
+        (let ((rings (and %*hv-keyboard* (%hv-open (car %*hv-keyboard*)))))
+          (cond ((null %*hv-keyboard*) (write-line "DJOS: VMBus: no keyboard offered"))
+                ((null rings) (write-line "DJOS: VMBus: the keyboard channel did not open"))
+                ((not (%vkbd-negotiate rings (cdr %*hv-keyboard*)))
+                 (write-line "DJOS: VMBus keyboard: protocol 1.0 was refused"))
+                (t (%vkbd-attach (+ rings (* 17 4096)) 65535)
+                   (write-line "DJOS: VMBus keyboard ready")))))
     (error (e) (format t "~&DJOS: VMBus keyboard: ~A~%" e))))
 
 (defun %console-interrupts-start ()

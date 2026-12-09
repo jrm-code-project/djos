@@ -96,8 +96,8 @@
 (defvar %*block-devices* :unknown "The block devices once BLOCK-DEVICES has looked for them.")
 
 (defun block-devices ()
-  "The block devices (virtio-blk, then NVMe namespaces; nvme.lisp), started the first time this is
-called."
+  "The block devices (virtio-blk, then NVMe namespaces, nvme.lisp, then Hyper-V SCSI LUNs,
+storvsc.lisp), started the first time this is called."
   (when (eq %*block-devices* :unknown)
     (setq %*block-devices*
           (append
@@ -111,7 +111,8 @@ called."
                              (floor (block-device-sectors d) 2048) (block-device-read-only d)
                              (and (plusp (block-device-vector d)) (block-device-vector d)))
                   and collect d)
-          (and (fboundp '%nvme-devices) (funcall '%nvme-devices)))))
+          (and (fboundp '%nvme-devices) (funcall '%nvme-devices))
+          (and (fboundp '%storvsc-devices) (funcall '%storvsc-devices)))))
   %*block-devices*)
 
 (defun %block-request (d type sector bytes)

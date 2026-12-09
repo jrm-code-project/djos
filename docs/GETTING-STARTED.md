@@ -394,7 +394,9 @@ with `chkdsk X: /f` (X being the drive letter from `-MountData`).
 ```
 
 With the default name, `-Genesis` would replace the disk of your `DJOS` VM;
-`-Name DJOS-Genesis` keeps the two apart. The VM gets 2 GiB and no data disk.
+`-Name DJOS-Genesis` keeps the two apart. The VM gets 2 GiB. The listener also gets
+the data disk, which it reaches through StorVSC (D53) and mounts at `/data/`
+(`-NoDataDisk` leaves it off); the self-host run has none.
 As with the OS session, type in the terminal or in the VM window (`-Window`): the
 listener opens the synthetic keyboard and prints `DJOS: VMBus keyboard ready`.
 `(quit)` ends the listener, and the script turns the VM off.
