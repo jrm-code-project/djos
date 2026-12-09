@@ -149,6 +149,25 @@ console block enables (:CONSOLE-PUTC).  :UART-PUTS works before the console bloc
     (call :serial-putc)
     (dec :r8)
     (jne :decimal-print)
+    (ret)
+    ;; RAX printed as 16 hexadecimal digits; keeps RBX
+    (:label :serial-put-hex)
+    (mov :r8d 16)
+    (:label :hex-digit)
+    (rol :rax 4)
+    (push :rax)
+    (and :eax 15)
+    (add :eax 48)
+    (cmp :eax 58)
+    (jb :hex-print)
+    (add :eax 39)
+    (:label :hex-print)
+    (push :r8)
+    (call :serial-putc)
+    (pop :r8)
+    (pop :rax)
+    (dec :r8d)
+    (jne :hex-digit)
     (ret)))
 
 (defun page-table-setup ()
@@ -1155,6 +1174,29 @@ boot heap (R15).  Page 1 holds the GDT, the GDTR at +64, the IDTR at +80 and the
                      (mov (@ (+ :rdi ,offset)) :rax)
                      (shr :rcx 32)
                      (mov (@ (+ :rdi ,(+ offset 8))) :rcx)))
+    ;; vectors 32-255: interrupt gates to the 16-byte stubs from :IRQ-STUBS
+    (lea :rcx (@ :irq-stubs))
+    (mov :r8d ,*exception-vectors*)
+    (:label :idt-irq-loop)
+    (mov :rax :rcx)
+    (and :eax #xFFFF)
+    (mov :rdx :rcx)
+    (shr :rdx 16)
+    (and :edx #xFFFF)
+    (shl :rdx 48)
+    (or :rax :rdx)
+    (mov :rdx #x8E0000080000)
+    (or :rax :rdx)
+    (mov :r10 :r8)
+    (shl :r10 4)
+    (mov (@ (+ :rdi :r10)) :rax)
+    (mov :rdx :rcx)
+    (shr :rdx 32)
+    (mov (@ (+ :rdi :r10 8)) :rdx)
+    (add :rcx 16)
+    (inc :r8d)
+    (cmp :r8d 256)
+    (jb :idt-irq-loop)
     (lgdt (@ (+ :r9 64)))
     (lea :rax (@ :gdt-reloaded))
     (push 8)
@@ -1195,14 +1237,348 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
                            (pop :rax)))
                      (push ,vector) (jmp :isr-common)))
     (:label :stack-overflow) (:data :asciz ,(crlf "DJOS: stack overflow"))
+    ;; [RSP] = vector, then the error code for the vectors that have one, then RIP: reports the
+    ;; vector, RIP and CR2 and halts
     (:label :isr-common)
     (lea :rsi (@ :panic))
     (call :serial-puts)
-    (pop :rax)
+    (mov :rax (@ :rsp))
     (call :serial-put-decimal)
+    (lea :rsi (@ :panic-rip))
+    (call :serial-puts)
+    (mov :rcx (@ :rsp))
+    (mov :edx #x60227D00)                ; vectors 8, 10-14, 17, 21, 29 and 30 push an error code
+    (shr :edx :cl)
+    (lea :rsi (@ (+ :rsp 8)))
+    (test :dl 1)
+    (je :isr-common-rip)
+    (add :rsi 8)
+    (:label :isr-common-rip)
+    (mov :rax (@ :rsi))
+    (call :serial-put-hex)
+    (lea :rsi (@ :panic-cr2))
+    (call :serial-puts)
+    (mov :rax :cr2)
+    (call :serial-put-hex)
     (lea :rsi (@ :done))
     (call :serial-puts)
-    (jmp :halt)))
+    (jmp :halt)
+    (:label :panic-rip) (:data :asciz " at RIP ")
+    (:label :panic-cr2) (:data :asciz ", CR2 ")
+    ;; vectors 32-255 (OS.md 4.1-4.2): 16-byte stubs that push the vector and enter :IRQ-COMMON
+    ,@(loop for vector from *exception-vectors* below 256
+            append `((:align 16)
+                     ,@(when (= vector *exception-vectors*) '((:label :irq-stubs)))
+                     (push ,vector)
+                     (jmp :irq-common)))))
+
+;;; Interrupts (OS.md 4, HAL.md 6-7): the local APIC, its timer and the common interrupt entry.
+
+(defparameter *interrupt-state* (+ djos-constants:+static-base+ 12288)
+  "Address of the interrupt state block.")
+
+(defparameter *interrupt-fields*
+  '(:ticks 0                             ; timer interrupts taken
+    :lapic-mode 8                        ; 0 no local APIC, 1 xAPIC (MMIO), 2 x2APIC (MSRs)
+    :lapic-base 16                       ; xAPIC register window (physical = virtual, uncached)
+    :lapic-per-ms 24                     ; local APIC timer counts per millisecond (divide by 1)
+    :tsc-per-ms 32                       ; time-stamp counts per millisecond, or 0 if unknown
+    :unexpected 40                       ; interrupts taken on a vector nothing handles
+    :last-vector 48                      ; the last such vector
+    :enabled 56                          ; 1 once the timer runs and RFLAGS.IF is set
+    :source 64)                          ; calibration: 0 none (guessed), 1 PIT, 2 Hyper-V MSRs
+  "Byte offsets of the interrupt state block's fields.")
+
+(defconstant +timer-vector+ #xF8 "VEC_TIMER (OS.md 4.1).")
+(defconstant +spurious-vector+ #xFF "VEC_SPURIOUS (OS.md 4.1).")
+(defconstant +tick-hz+ 1000 "Timer interrupts per second (OS.md 6.4, TICK_US = 1000).")
+
+(defun interrupt-field (field)
+  "Absolute memory operand for FIELD of the interrupt state block."
+  `(@ ,(interrupt-address field)))
+
+(defun interrupt-address (field)
+  (+ *interrupt-state* (or (getf *interrupt-fields* field) (error "No interrupt field ~S." field))))
+
+(defun interrupt-routines ()
+  "The common interrupt entry, local APIC access and :INTERRUPT-SETUP, which enables the local APIC,
+masks the 8259s, calibrates the APIC timer (and the TSC) against Hyper-V's frequency MSRs or PIT
+channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
+  `(;; [RSP] = vector, then the CPU's interrupt frame.  The pushes build a frame laid out like the
+    ;; context record of THREADS.md 9 (RAX at +0 ... R15 at +120; the RSP slot holds 0), followed by
+    ;; the vector at +128 and RIP, CS, RFLAGS, RSP, SS from +136.  Touches no heap: a raw handler
+    ;; (OS.md 5.1).
+    (:label :irq-common)
+    ,@(loop for register in '(:r15 :r14 :r13 :r12 :r11 :r10 :r9 :r8 :rdi :rsi :rbp)
+            collect `(push ,register))
+    (push 0)
+    ,@(loop for register in '(:rbx :rdx :rcx :rax) collect `(push ,register))
+    (cld)
+    (mov :rax (@ (+ :rsp 128)))
+    (and :eax #xFF)                      ; a stub's PUSH sign-extends vectors 128-255
+    (mov (@ (+ :rsp 128)) :rax)
+    (cmp :eax ,+timer-vector+)
+    (je :irq-timer)
+    (cmp :eax ,+spurious-vector+)
+    (je :irq-return)                     ; a spurious interrupt is not acknowledged
+    (add :qword ,(interrupt-field :unexpected) 1)
+    (mov ,(interrupt-field :last-vector) :rax)
+    ;; acknowledge it only if it is in service: an auto-EOI vector (Hyper-V's SINT) is not
+    (mov :ecx :eax)
+    (shr :ecx 5)
+    (shl :ecx 4)
+    (add :ecx #x100)                     ; ISR word of the vector
+    (call :lapic-read)
+    (mov :rcx (@ (+ :rsp 128)))
+    (and :ecx 31)
+    (shr :eax :cl)
+    (test :al 1)
+    (je :irq-return)
+    (jmp :irq-eoi)
+    (:label :irq-timer)
+    (add :qword ,(interrupt-field :ticks) 1)
+    (:label :irq-eoi)
+    (mov :ecx #xB0)
+    (xor :eax :eax)
+    (call :lapic-write)
+    (:label :irq-return)
+    ,@(loop for register in '(:rax :rcx :rdx :rbx) collect `(pop ,register))
+    (add :rsp 8)
+    ,@(loop for register in '(:rbp :rsi :rdi :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15)
+            collect `(pop ,register))
+    (add :rsp 8)                         ; the vector
+    (iretq)
+    ;; INTERRUPT-STATE (export GENERIC-INTERRUPT-STATE): the address of the interrupt state block
+    (:label :interrupt-state-address)
+    (mov :rax ,*interrupt-state*)
+    (ret)
+    ;; ECX = local APIC register offset: EAX = its value.  Keeps every other register.
+    (:label :lapic-read)
+    (cmp :qword ,(interrupt-field :lapic-mode) 2)
+    (je :lapic-read-msr)
+    (push :rcx)
+    (add :rcx ,(interrupt-field :lapic-base))
+    (mov :eax (@ :rcx))
+    (pop :rcx)
+    (ret)
+    (:label :lapic-read-msr)
+    (push :rcx)
+    (push :rdx)
+    (shr :ecx 4)
+    (add :ecx #x800)
+    (rdmsr)
+    (pop :rdx)
+    (pop :rcx)
+    (ret)
+    ;; ECX = local APIC register offset, EAX = value to write.  Keeps every register.
+    (:label :lapic-write)
+    (cmp :qword ,(interrupt-field :lapic-mode) 2)
+    (je :lapic-write-msr)
+    (push :rcx)
+    (add :rcx ,(interrupt-field :lapic-base))
+    (mov (@ :rcx) :eax)
+    (pop :rcx)
+    (ret)
+    (:label :lapic-write-msr)
+    (push :rcx)
+    (push :rdx)
+    (shr :ecx 4)
+    (add :ecx #x800)
+    (xor :edx :edx)
+    (wrmsr)
+    (pop :rdx)
+    (pop :rcx)
+    (ret)
+    ;; Runs once, with RFLAGS.IF clear, after the page tables exist (it maps the xAPIC window from
+    ;; the boot heap).  Clobbers every register but RBP, RSP and R12-R15 (R15 grows).
+    (:label :interrupt-setup)
+    ;; the 8259s: every line masked; they are never used (HAL.md 6.1)
+    (mov :al #xFF)
+    (mov :dx #x21)
+    (out :dx :al)
+    (mov :dx #xA1)
+    (out :dx :al)
+    (mov :eax 1)
+    (xor :ecx :ecx)
+    (cpuid)
+    (test :edx #x200)                    ; CPUID.1:EDX[9]: a local APIC
+    (je :interrupt-setup-none)
+    (mov :ecx #x1B)                      ; IA32_APIC_BASE
+    (rdmsr)
+    (test :eax #x400)                    ; x2APIC already enabled by the firmware
+    (jne :interrupt-setup-x2apic)
+    (or :eax #x800)                      ; globally enabled, xAPIC mode
+    (wrmsr)
+    (and :eax -4096)
+    (shl :rdx 32)
+    (or :rax :rdx)
+    (mov ,(interrupt-field :lapic-base) :rax)
+    (mov :ecx 4096)
+    (call :map-mmio)
+    (mov :qword ,(interrupt-field :lapic-mode) 1)
+    (jmp :interrupt-setup-lapic)
+    (:label :interrupt-setup-x2apic)
+    (mov :qword ,(interrupt-field :lapic-mode) 2)
+    (:label :interrupt-setup-lapic)
+    (mov :ecx #x80)                      ; task priority 0 (HAL.md 6.2)
+    (xor :eax :eax)
+    (call :lapic-write)
+    (mov :ecx #xF0)                      ; software-enabled, spurious vector
+    (mov :eax ,(logior #x100 +spurious-vector+))
+    (call :lapic-write)
+    ;; LVTs masked: LINT0 (the 8259's virtual wire), error, performance counters, thermal
+    ,@(loop for offset in '(#x350 #x370 #x340 #x330)
+            append `((mov :ecx ,offset) (mov :eax #x10000) (call :lapic-write)))
+    (call :timer-calibrate)
+    (mov :ecx #x3E0)                     ; divide by 1
+    (mov :eax #xB)
+    (call :lapic-write)
+    (mov :ecx #x320)                     ; periodic, +TIMER-VECTOR+
+    (mov :eax ,(logior #x20000 +timer-vector+))
+    (call :lapic-write)
+    (mov :rax ,(interrupt-field :lapic-per-ms))
+    (mov :ecx ,(/ 1000 +tick-hz+))
+    (imul :eax :ecx)
+    (mov :ecx #x380)                     ; initial count: starts the timer
+    (call :lapic-write)
+    (mov :qword ,(interrupt-field :enabled) 1)
+    (lea :rsi (@ :interrupt-message))
+    (call :serial-puts)
+    (mov :rax ,(interrupt-field :lapic-mode))
+    (lea :rsi (@ :interrupt-xapic))
+    (cmp :eax 1)
+    (je :interrupt-setup-mode)
+    (lea :rsi (@ :interrupt-x2apic))
+    (:label :interrupt-setup-mode)
+    (call :serial-puts)
+    (mov :rax ,(interrupt-field :tsc-per-ms))
+    (call :serial-put-decimal)
+    (mov :rax ,(interrupt-field :source))
+    (lea :rsi (@ :interrupt-guessed))
+    (cmp :eax 1)
+    (jb :interrupt-setup-source)
+    (lea :rsi (@ :interrupt-pit))
+    (je :interrupt-setup-source)
+    (lea :rsi (@ :interrupt-hyperv))
+    (:label :interrupt-setup-source)
+    (call :serial-puts)
+    (sti)
+    (ret)
+    (:label :interrupt-setup-none)
+    (lea :rsi (@ :interrupt-none))
+    (call :serial-puts)
+    (ret)
+    ;; :LAPIC-PER-MS, :TSC-PER-MS and :SOURCE (HAL.md 7.2): 50 ms of PIT channel 2 (one-shot, gated
+    ;; by port #x61); without a PIT, Hyper-V's frequency MSRs; with neither, a guess.  The PIT comes
+    ;; first because the MSRs describe Hyper-V's own APIC: QEMU on the Windows Hypervisor Platform
+    ;; reports them too, but emulates an APIC timer that counts four times as fast.
+    (:label :timer-calibrate)
+    (push :rbx)
+    (mov :ecx #x3E0)                     ; divide by 1
+    (mov :eax #xB)
+    (call :lapic-write)
+    (mov :ecx #x320)                     ; one-shot, masked
+    (mov :eax #x10000)
+    (call :lapic-write)
+    (mov :dx #x61)                       ; channel 2 gate on, speaker off
+    (in :al :dx)
+    (and :al #xFC)
+    (or :al 1)
+    (out :dx :al)
+    (mov :dx #x43)                       ; channel 2, low then high byte, mode 0
+    (mov :al #xB0)
+    (out :dx :al)
+    (mov :dx #x42)                       ; 59659 PIT clocks (1193182 Hz) = 50 ms
+    (mov :al #x0B)
+    (out :dx :al)
+    (mov :al #xE9)
+    (out :dx :al)
+    (mov :dx #x61)
+    (in :al :dx)
+    (test :al #x20)                      ; OUT2 is low while counting; no PIT reads #xFF
+    (jne :calibrate-hyperv)
+    (mov :ecx #x380)
+    (mov :eax #xFFFFFFFF)
+    (call :lapic-write)
+    (rdtsc)
+    (shl :rdx 32)
+    (or :rax :rdx)
+    (mov :rbx :rax)
+    (mov :r8d 400000000)
+    (mov :dx #x61)
+    (:label :calibrate-wait)
+    (in :al :dx)
+    (test :al #x20)
+    (jne :calibrate-elapsed)
+    (dec :r8d)
+    (jne :calibrate-wait)
+    (jmp :calibrate-hyperv)
+    (:label :calibrate-elapsed)
+    (mov :ecx #x390)                     ; current count
+    (call :lapic-read)
+    (mov :r8d :eax)
+    (rdtsc)
+    (shl :rdx 32)
+    (or :rax :rdx)
+    (sub :rax :rbx)
+    (xor :edx :edx)
+    (mov :ecx 50)
+    (div :rcx)
+    (mov ,(interrupt-field :tsc-per-ms) :rax)
+    (mov :eax #xFFFFFFFF)
+    (sub :eax :r8d)
+    (xor :edx :edx)
+    (mov :ecx 50)
+    (div :rcx)
+    (mov ,(interrupt-field :lapic-per-ms) :rax)
+    (mov :ecx #x380)                     ; stopped
+    (xor :eax :eax)
+    (call :lapic-write)
+    (mov :qword ,(interrupt-field :source) 1)
+    (cmp :qword ,(interrupt-field :lapic-per-ms) 100)
+    (jae :calibrate-done)
+    (:label :calibrate-hyperv)
+    (mov :ecx #x380)                     ; stopped
+    (xor :eax :eax)
+    (call :lapic-write)
+    (mov :eax #x40000000)
+    (xor :ecx :ecx)
+    (cpuid)
+    (cmp :ebx #x7263694D)                ; "Micr" (osoft Hv)
+    (jne :calibrate-none)
+    (cmp :eax #x40000003)
+    (jb :calibrate-none)
+    (mov :eax #x40000003)
+    (xor :ecx :ecx)
+    (cpuid)
+    (test :eax #x800)                    ; AccessFrequencyMsrs
+    (je :calibrate-none)
+    ,@(loop for (msr field) in '((#x40000022 :tsc-per-ms) (#x40000023 :lapic-per-ms))
+            append `((mov :ecx ,msr)
+                     (rdmsr)
+                     (shl :rdx 32)
+                     (or :rax :rdx)
+                     (xor :edx :edx)
+                     (mov :ecx 1000)
+                     (div :rcx)
+                     (mov ,(interrupt-field field) :rax)))
+    (mov :qword ,(interrupt-field :source) 2)
+    (cmp :qword ,(interrupt-field :lapic-per-ms) 100)
+    (jae :calibrate-done)
+    (:label :calibrate-none)
+    (mov :qword ,(interrupt-field :lapic-per-ms) 100000)
+    (mov :qword ,(interrupt-field :tsc-per-ms) 0)
+    (mov :qword ,(interrupt-field :source) 0)
+    (:label :calibrate-done)
+    (pop :rbx)
+    (ret)
+    (:label :interrupt-message) (:data :asciz "DJOS: interrupts on, 1000 Hz local APIC timer (")
+    (:label :interrupt-xapic) (:data :asciz "xAPIC), TSC ")
+    (:label :interrupt-x2apic) (:data :asciz "x2APIC), TSC ")
+    (:label :interrupt-guessed) (:data :asciz ,(crlf " per ms, uncalibrated"))
+    (:label :interrupt-pit) (:data :asciz ,(crlf " per ms by the PIT"))
+    (:label :interrupt-hyperv) (:data :asciz ,(crlf " per ms from Hyper-V"))
+    (:label :interrupt-none) (:data :asciz ,(crlf "DJOS: no local APIC; interrupts stay off"))))
 
 (defparameter *gc-state* (+ djos-constants:+static-base+ 128)
   "Address of the GC state block; the generation table follows at +128.")
@@ -1243,7 +1619,8 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     ("GENERIC-IMAGE-SNAPSHOT" :image-snapshot)
     ("GENERIC-IMAGE-INSTALL" :image-install)
     ("GENERIC-BOOT-INFO" :boot-info-address)
-    ("GENERIC-RESOLVE-NAME" :resolve-name-address)))
+    ("GENERIC-RESOLVE-NAME" :resolve-name-address)
+    ("GENERIC-INTERRUPT-STATE" :interrupt-state-address)))
 
 (defparameter *member-table* (+ djos-constants:+static-base+ 2048)
   "Loaded bundle members: a count, then (object address, text address) pairs (COLD.md 6.3).")
@@ -2124,7 +2501,8 @@ bytes, and clears the RESOLVE-NAME flag."
 
 (defun kernel-program (&optional (function *test-function*) (argument *test-argument*)
                        &key fault semispace-limit bundle warm (warm-argument argument) console
-                         (stack-bytes (* 8 1024 1024)) (dma-pool-bytes +dma-pool-bytes+))
+                         (stack-bytes (* 8 1024 1024)) (dma-pool-bytes +dma-pool-bytes+)
+                         (interrupts t))
   "The LAP program for the kernel; FUNCTION is compiled by DJOS-COMPILER.  With FAULT the
 kernel executes UD2 after installing the IDT, to exercise the panic path.  With BUNDLE (bytes in the
 format of FASL.md 11) the cold bundle is embedded instead of FUNCTION and its members are linked in
@@ -2138,7 +2516,8 @@ framebuffer; afterwards the console stack of CONSOLE-ROUTINES (UART if present, 
 PS/2 keyboard, cooked line input) replaces the bare serial port, and FUNCTION runs on a boot-heap stack
 of STACK-BYTES below an unmapped 2 MiB guard instead of the firmware's stack.  Warm loading needs the
 raw serial port, so CONSOLE and WARM do not mix.  DMA-POOL-BYTES is the size of the DMA pool (where
-DMA-ALLOCATE also places code linked at run time)."
+DMA-ALLOCATE also places code linked at run time).  With INTERRUPTS (the default) the kernel enables
+the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp (:INTERRUPT-SETUP)."
   (when (and console (eq warm t))
     (error "A :CONSOLE kernel reads cooked lines; it cannot also receive a :WARM bundle."))
   (unless (member warm '(nil t :esp))
@@ -2203,6 +2582,8 @@ DMA-ALLOCATE also places code linked at run time)."
       ,@(djos-sysraw:intrinsic-template :fill-words)
       (mov :rax (@ (+ :rsp #x58)))
       (mov ,(console :runtime) :rax)
+      ;; the interrupt state block: zero until :INTERRUPT-SETUP fills it
+      ,@(loop for offset from 0 below 80 by 8 collect `(mov :qword (@ ,(+ *interrupt-state* offset)) 0))
       ,@(when console
           ;; a 16550 keeps what is written to its scratch register; without one the port reads #xFF.
           ;; Emulated UARTs need not have the scratch register, so a line status other than #xFF
@@ -2504,6 +2885,12 @@ DMA-ALLOCATE also places code linked at run time)."
             (call :unmap-2m)
             (add :r15 ,(+ #x200000 (* 16 (ceiling stack-bytes 16))))
             (mov :rsp :r15)))
+      ,@(when interrupts
+          '((push :rax)
+            (push :rax)
+            (call :interrupt-setup)
+            (pop :rax)
+            (pop :rax)))
       (mov :rdx ,(* 2 argument))
       (mov :rcx ,(+ djos-constants:+static-base+ 128))
       (mov (@ (+ :rcx 24)) :rsp)         ; stack top for the allocation trap's root scan
@@ -3474,6 +3861,7 @@ DMA-ALLOCATE also places code linked at run time)."
       ,@(reset-routines)
       ,@(loader-routines)
       ,@(image-routines)
+      ,@(interrupt-routines)
       ;; EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID 9042A9DE-23DC-4A38-96FB-7ADED080516A
       (:label :gop-guid)
       (:data :byte #xDE #xA9 #x42 #x90 #xDC #x23 #x38 #x4A #x96 #xFB #x7A #xDE #xD0 #x80 #x51 #x6A)
@@ -3530,6 +3918,11 @@ DMA-ALLOCATE also places code linked at run time)."
       (mov :rax (@ :rcx))
       (test :rax :rax)
       (je :halt)
+      ;; a trap taken through an interrupt gate (a stack overflow's page fault) left IF clear
+      (cmp :qword ,(interrupt-field :enabled) 0)
+      (je :trap-recover-resume)
+      (sti)
+      (:label :trap-recover-resume)
       (mov :rsp :rax)
       (mov :r8 (@ (+ :rcx 8)))
       (mov :rbp (@ (+ :rcx 16)))

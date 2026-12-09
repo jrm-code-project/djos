@@ -74,6 +74,7 @@ subject, or in a new file listed here.
 | D42 | Self-hosting CLC: the target compiles the compiler | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D43 | Genesis: the CLC runtime comes from the initrd | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D44 | The network stack is Common Lisp in the CLC runtime, polled, built up to fetching Quicklisp | [network.md](decisions/network.md) |
+| D45 | M5 follows the specified model, built up in five steps | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 
@@ -121,10 +122,13 @@ subject, or in a new file listed here.
   - Compiling and loading in QEMU under TCG takes minutes.
   - The host's stage 0 and the target's stage 1 differ: the hosts' readers expand backquote differently. Only stage 1 and stage 2 are compared.
   - The compiler state left by the first compilation (macros, specials) is still present during the second. This is harmless only while nothing in the compiler's source is used before it is defined.
-- `unwind-protect` cleanups do not yet defer interrupts (D39). Nothing can
-  interrupt them while the kernel has no asynchronous interrupts, but CLC's
-  `cg-uwp` must set `INTERRUPTS_DISABLED` around its cleanups before deferred
-  handlers or `interrupt-thread` exist.
+- `unwind-protect` cleanups do not yet defer interrupts (D39). The kernel
+  now takes timer interrupts (D45), but its handlers only count ticks and run
+  no Lisp, so nothing can run inside a cleanup yet. CLC's `cg-uwp` must set
+  `INTERRUPTS_DISABLED` around its cleanups before deferred handlers,
+  preemption or `interrupt-thread` exist.
+- M5 (D45) has reached step 1: the local APIC timer interrupts one CPU. There
+  are no threads, TLS bindings, scheduler or SMP yet.
 
 ## 5. Validation record
 
@@ -133,6 +137,6 @@ first, dated):
 
 | File | Covers |
 |---|---|
-| [validation-kernel-and-compiler.md](decisions/validation-kernel-and-compiler.md) | The specification checks; the kernel, cross-compiler, GC, heap objects and the OS session's evaluator (M0-M4) |
+| [validation-kernel-and-compiler.md](decisions/validation-kernel-and-compiler.md) | The specification checks; the kernel, cross-compiler, GC, heap objects and the OS session's evaluator (M0-M4); interrupts and threads (M5) |
 | [validation-os-and-devices.md](decisions/validation-os-and-devices.md) | The bootable OS, console, Hyper-V, the data disk, library FASLs, images, the cold and warm loads, keyboards |
 | [validation-clc.md](decisions/validation-clc.md) | CLC, the ANSI test suite, self-hosting, genesis |

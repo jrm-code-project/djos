@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Interrupts and the local APIC timer (2026-12-08, D45 step 1, M5; OS.md 4, HAL.md 6-7). The IDT
+  has gates for all 256 vectors (16-byte stubs into `:irq-common`). The local APIC is enabled (xAPIC
+  under QEMU), the 8259s are masked, and the timer runs periodic at 1000 Hz, calibrated with the
+  TSC over 50 ms of PIT channel 2. RFLAGS.IF is set before Lisp runs. A panic now reports RIP and
+  CR2. Every suite passes with the timer on (CONSTANTS, GC-SIM, GC-GEN-SIM, SYSRAW, COMPILER, OS,
+  CLC, KERNEL 331, OS-QEMU 157, CLC-QEMU 82 under WHPX). The new CLC-QEMU test `timer-interrupts`
+  counts about 500 ticks in a half-second `sleep` under WHPX, but 333 under TCG, which drops ticks.
+  Two bugs were found on the way: LAP's `(push imm8)` sign-extends vectors 128-255, and
+  `%read-tsc` counts a quarter of the TSC, which the kernel's rate must be scaled to. Under QEMU on
+  WHPX the Hyper-V frequency MSRs disagree with the emulated APIC timer, so the PIT comes first.
 - Every `X.md N.M` citation was checked against the actual headings of the
   target document by script.
 - Retired terms were grepped and removed: `card_mask`, modulo/aliasing card

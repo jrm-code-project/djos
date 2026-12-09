@@ -1517,6 +1517,11 @@ the entries it leaves off the chain."
   (emit '(call :generic-boot-info) '(shl :rax 1))
   (single ctx))
 
+(defprim djos-system::%interrupt-state (0) (args ctx)
+  ;; the interrupt state block (kernel.lisp *INTERRUPT-STATE*)
+  (emit '(call :generic-interrupt-state) '(shl :rax 1))
+  (single ctx))
+
 (defprim djos-system::%call-unit-entry (1) (args ctx)
   ;; calls the entry of a linked unit (CLC-UNIT-name: it builds the constants and runs the toplevel
   ;; forms); returns the toplevel function's value

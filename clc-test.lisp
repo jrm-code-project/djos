@@ -308,6 +308,32 @@ false: one unit of the whole runtime and the test forms, linked into the kernel.
 (test mop (check-test-file "mop"))
 (test iteration (check-test-file "iteration"))
 
+;;; ---- interrupts (M5): the local APIC timer
+
+(defun output-number (label output)
+  "The integer after LABEL and a space in OUTPUT, or NIL."
+  (let ((p (search (concatenate 'string label " ") output)))
+    (and p (parse-integer output :start (+ p (length label) 1) :junk-allowed t))))
+
+(test timer-interrupts
+  "The kernel runs Lisp with the local APIC timer interrupting 1000 times a second: half a second of
+SLEEP (timed by the TSC, calibrated by the kernel) takes at most about 500 ticks.  Under TCG QEMU
+drops periodic ticks the slow guest has not taken yet (about a third of them), so ticks measure
+scheduling slices, never time."
+  (let* ((output (boot-split '((in-package "DJOS-CL-USER")
+                               (let ((ticks (djos-system::%timer-ticks)) (real (get-internal-real-time)))
+                                 (sleep 1/2)
+                                 (format t "~&TICKS ~D~%REAL ~D~%SOURCE ~D~%"
+                                         (- (djos-system::%timer-ticks) ticks) (- (get-internal-real-time) real)
+                                         (djos-system::%interrupt-field 64))))))
+         (ticks (output-number "TICKS" output))
+         (real (output-number "REAL" output)))
+    (is (search "DJOS: interrupts on, 1000 Hz local APIC timer" output) "no timer:~%~A" output)
+    (is (and ticks (<= 150 ticks 650)) "~A ticks in half a second:~%~A" ticks output)
+    (is (and real (<= 500 real 520)) "SLEEP 1/2 took ~A ms" real)
+    (is (member (output-number "SOURCE" output) '(1 2)) "the timer was not calibrated:~%~A" output)
+    (is (search "DJOS: compiled code returned" output))))
+
 ;;; ---- the network (D44): virtio-net on QEMU's user network
 
 (defparameter *qemu-network-arguments*

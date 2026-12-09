@@ -219,8 +219,23 @@
 (defvar %*tsc-origin* nil)
 (defvar %*tsc-per-second* nil)
 
+(defun %interrupt-field (offset)
+  ;; a 64-bit field of the kernel's interrupt state block (kernel.lisp *INTERRUPT-FIELDS*)
+  (let ((address (+ (%interrupt-state) offset)))
+    (+ (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32))))
+
+(defun %timer-ticks ()
+  ;; timer interrupts taken since boot (1000 a second), 0 when the kernel runs without interrupts
+  (%interrupt-field 0))
+
 (defun %calibrate-tsc ()
-  ;; time-stamp counts over one second of the real-time clock
+  ;; the kernel's calibration (PIT or Hyper-V) when it has one, otherwise the time-stamp counts
+  ;; over one second of the real-time clock
+  (let ((per-ms (%interrupt-field 32)))
+    (when (plusp per-ms)
+      (return-from %calibrate-tsc
+        ;; %READ-TSC counts a quarter of the time-stamp counter, to stay a fixnum
+        (setq %*tsc-per-second* (* per-ms 250) %*tsc-origin* (%read-tsc)))))
   (flet ((next-second ()
            (let ((s (%read-rtc)))
              (loop (unless (eql (%read-rtc) s) (return (%read-tsc)))))))
