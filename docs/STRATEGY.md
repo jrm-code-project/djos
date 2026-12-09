@@ -75,7 +75,7 @@ deviation.
 |---|---|
 | M0-M4 | Done. The collector is generational and copying, with cards; there is no immobile space, pinning, weak objects or finalizers. |
 | M5 | Done (D45). Interrupts and the local APIC timer, thread blocks at R13, TLS specials, a preemptive scheduler, then SMP: per-CPU blocks, AP bring-up, stop-the-world by IPI. CLC-QEMU `threads-smp` runs the threads stress test under `-smp 4`. Simplified: one kernel lock, one ring of threads, APs started by broadcast (checked against the MADT, D51), no TLB shootdown. |
-| M6 | In part. Polled drivers on the console kernel: UART, framebuffer, PS/2, virtio-blk, VMBus/StorVSC and the Hyper-V keyboard; GPT; read-write FAT32 (DATA-DISK.md). Interrupt-driven so far (D47): virtio-net by MSI-X and COM1 by the I/O APIC, with threads blocking until a device interrupts; in the CLC runtime, virtio-blk by MSI-X (D49), with GPT and read-write FAT32 volumes mounted into CL's file functions (D50). Device interrupts are routed through the MADT's I/O APICs and overrides (D51). The PS/2 keyboard interrupts too (IRQ 1, D51). Not yet: the Hyper-V keyboard by interrupt, NVMe, LFS. |
+| M6 | In part. Polled drivers on the console kernel: UART, framebuffer, PS/2, virtio-blk, VMBus/StorVSC and the Hyper-V keyboard; GPT; read-write FAT32 (DATA-DISK.md). Interrupt-driven so far (D47): virtio-net by MSI-X and COM1 by the I/O APIC, with threads blocking until a device interrupts; in the CLC runtime, virtio-blk by MSI-X (D49), with GPT and read-write FAT32 volumes mounted into CL's file functions (D50). Device interrupts are routed through the MADT's I/O APICs and overrides (D51). The PS/2 keyboard interrupts too (IRQ 1, D51). NVMe by MSI-X under the same block interface (D52). Not yet: the Hyper-V keyboard by interrupt, LFS. |
 | M7 | Step 1 done (D48): compiled on the target, the compiler and all 25 warm runtime modules are byte for byte the FASLs the target booted from (CLC-SELFHOST `runtime-fixed-point`). Before that, CLC reached a fixed point on the target (D42), and the genesis disk boots the runtime from an initrd (D43). Step 2: the genesis unit and the initrd are rebuilt on the target too (`runtime-build-fixed-point`), and CLC's assembler writes the kernel's EFI image as LAP does. Step 3: the target compiles kernel.lisp and builds the EFI image of the kernel it booted, byte for byte (`kernel-fixed-point`). **Done** (step 4, the bootstrap fixpoint): booted from the self-host disk, the target writes that disk again, byte for byte (`disk-fixed-point`). |
 | M8 | Interim only (D37): images are LFB1 bundles restored into a running session, not PE/COFF images that boot. |
 | M9 | In part (D44): polled virtio-net with ARP, IPv4, ICMP, UDP, DHCP, DNS and client TCP, enough to fetch over HTTP. No USB, AHCI, e1000 or hardening. |
@@ -330,8 +330,7 @@ spec and DECISIONS.md, never silently.
 ## 11. Immediate Next Actions
 
 1. **M6, continued.** StorVSC in the CLC runtime, so the listener reaches the data disk under
-   Hyper-V too (D50 has virtio-blk only); the VMBus SINT for the Hyper-V keyboard; then NVMe
-   and LFS.
+   Hyper-V too (D50 has virtio-blk only); the VMBus SINT for the Hyper-V keyboard; then LFS.
 2. Finish the Quicklisp client on the target (D44), then ASDF/UIOP.
 3. Split the kernel lock (D45 step 5) where contention shows: allocation regions per thread for
    vectors, a DMA pool lock, a page-table lock.

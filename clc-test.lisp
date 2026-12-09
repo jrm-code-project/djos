@@ -1017,3 +1017,55 @@ it."
       (has "NMI-LINT (1)")
       (has "COM1-VECTOR SOME")
       (has "DJOS: compiled code returned"))))
+
+;;; ---- NVMe (DRIVERS.md 9.3; D52)
+
+(test nvme-volume
+  "The target finds an NVMe controller (QEMU's nvme device) with one namespace, reads sectors the
+host wrote and writes and flushes through the I/O queue, completing by MSI-X; then mounts the
+FAT32 data volume on it at /data/, reads the host's file and writes one, which the host finds."
+  (let* ((directory (uiop:temporary-directory))
+         (file (merge-pathnames (format nil "djos-nvme-~D.img" (random 1000000 (make-random-state t))) directory)))
+    (djos-disk-image:write-data-disk file :size-mib 64 :cluster-bytes 512
+                                          :files (list (cons "hello.txt" (map 'vector #'char-code (format nil "from the host~%")))))
+    (unwind-protect
+         (let ((output (boot-split
+                        '((in-package "DJOS-CL-USER")
+                          (let* ((devices (djos-system::block-devices)) (d (first devices)))
+                            (format t "~&DEVICES ~D SECTORS ~D~%" (length devices) (djos-system::block-device-sectors d))
+                            (format t "~&PROTECTIVE ~:[BAD~;OK~]~%"
+                                    (let ((mbr (djos-system::block-read d 0 1)))
+                                      (and (= (aref mbr 510) #x55) (= (aref mbr 511) #xAA) (= (aref mbr 450) #xEE))))
+                            (let ((w (make-array (* 300 512) :element-type '(unsigned-byte 8)))
+                                  (last (- (djos-system::block-device-sectors d) 400)))
+                              (dotimes (k (length w)) (setf (aref w k) (mod (* k 7) 256)))
+                              (format t "~&WROTE ~D~%" (djos-system::block-write d last w))
+                              (format t "~&FLUSH ~S~%" (djos-system::block-flush d))
+                              (format t "~&READ-BACK ~:[BAD~;OK~]~%" (equalp (djos-system::block-read d last 300) w)))
+                            (format t "~&MOUNTED ~S~%" (djos-system::mount-disks))
+                            (format t "~&HELLO ~S~%" (with-open-file (s "/data/hello.txt") (read-line s)))
+                            (with-open-file (s "/data/from-nvme.txt" :direction :output :if-exists :supersede)
+                              (write-line "written over NVMe" s))
+                            (djos-system::unmount "/data/")
+                            (let ((vector (djos-system::block-device-vector d)))
+                              (format t "~&NVME-VECTOR ~:[NONE~;SOME~] NVME-INTERRUPTS ~:[NONE~;SOME~]~%" (plusp vector)
+                                      (and (plusp vector) (plusp (djos-system::%interrupt-count vector)))))))
+                        :timeout 300
+                        :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=nvm0" (namestring file))
+                                              "-device" "nvme,serial=djos0001,drive=nvm0"))))
+           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+             (has "DJOS: block: NVMe at ")
+             (has "DEVICES 1 SECTORS 131072")
+             (has "PROTECTIVE OK")
+             (has "WROTE 300")
+             (has "FLUSH T")
+             (has "READ-BACK OK")
+             (has "MOUNTED (")
+             (has "HELLO \"from the host\"")
+             (has "NVME-VECTOR SOME NVME-INTERRUPTS SOME")
+             (has "DJOS: compiled code returned"))
+           (let ((disk (with-open-file (in file :element-type '(unsigned-byte 8))
+                         (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
+             (is (equal (map 'string #'code-char (or (djos-disk-image:read-disk-file disk "from-nvme.txt") #()))
+                        (format nil "written over NVMe~%")))))
+      (ignore-errors (delete-file file)))))

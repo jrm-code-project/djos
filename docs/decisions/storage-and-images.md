@@ -1,4 +1,4 @@
-# Decisions D36–D37, D49–D50: The Data Disk, Interim Images, Block Devices and Volumes
+# Decisions D36–D37, D49–D50, D52: The Data Disk, Interim Images, Block Devices and Volumes
 
 Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules.
 
@@ -150,3 +150,42 @@ from the initrd.
 - Times are the RTC's, taken as UTC.
 - Characters beyond the Basic Multilingual Plane are refused in names.
 - `rename-file` replaces an existing file.
+
+## D52. NVMe behind the block interface of D49 (DRIVERS.md 10; M6)
+**Problem.** The block layer had only virtio-blk. Real hardware and QEMU's
+`nvme` device store on NVMe (DRIVERS.md 10, a P0 driver).
+**Decision.**
+- **Runtime file `clc-runtime/nvme.lisp`**, a warm module after `block`,
+  finds controllers by class 01:08:02.
+- **Start-up.** It resets the controller (CC.EN, then CSTS.RDY within CAP.TO)
+  and sets up the admin queue (AQA/ASQ/ACQ) and CC: NVM command set, 4 KiB
+  pages, 64- and 16-byte entries. Then IDENTIFY controller (model, MDTS,
+  volatile write cache) and SET FEATURES (one queue pair). Then one I/O
+  completion queue, interrupting through MSI-X entry 0, and one I/O
+  submission queue. All queues have 16 entries, each queue in a DMA page.
+- **Namespaces.** Every active namespace (IDENTIFY, CNS 2) whose LBA format
+  has 512-byte blocks becomes a `block-device`. The `request-fn` slot that
+  block.lisp gained calls `%nvme-request`, so `block-read`, `block-write`,
+  `block-flush`, GPT, FAT32 and `mount-disks` work unchanged. Namespaces
+  share their controller's mutex: one command at a time.
+- **Requests.** Data moves through one 64 KiB DMA buffer: PRP1, then PRP2
+  or a PRP list made once at start-up. A request carries at most
+  min(MDTS, 64 KiB), the per-device `max-bytes` slot. Flush is sent
+  whether or not there is a volatile cache.
+- **Completions.** The admin queue is polled. The I/O queue is waited for
+  on its MSI-X vector's counter (D47). The thread checks the phase bit and
+  rings the completion doorbell itself, since raw handlers do not touch the
+  device.
+- **Errors.** A non-zero status signals an error naming the status type and
+  code.
+**Rejected.**
+- One I/O queue pair per CPU (DRIVERS.md 10): one command is in flight at a
+  time, as with virtio-blk (D49).
+- Writing the NVMe driver as a second copy of the block functions: the
+  `request-fn` keeps one interface and one set of range checks.
+**Limitation.**
+- 4096-byte and metadata LBA formats are skipped.
+- No controller reset on CSTS.CFS.
+- No CC.SHN shutdown at power-off: data is durable through Flush, which
+  FAT32 sends in its write ordering.
+- No Dataset Management (TRIM).

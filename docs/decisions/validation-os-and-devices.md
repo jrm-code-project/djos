@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- NVMe (2026-12-09, D52; M6). CLC-QEMU `nvme-volume` (11 checks, WHPX), on QEMU's `nvme` device over a
+  64 MiB data disk image:
+  - one namespace of 131072 sectors, read through the I/O queue (the protective MBR);
+  - 300 sectors written and flushed (split into 64 KiB requests with PRP lists), then read back;
+  - completions counted on the MSI-X vector;
+  - `mount-disks` mounts DJOS-DATA at `/data/`, reads the host's `hello.txt` and writes
+    `from-nvme.txt`, which the host's reader finds in the image.
+
+  It passed on its first run. virtio-blk, `fat32-volume` and the listener pass through the new
+  `request-fn` dispatch.
 - PS/2 keyboard interrupts (2026-12-09, D51; M6). `genesis-disk-listener`:
   - `listener-session` now types a line on QEMU's PS/2 keyboard (`sendkey` on a monitor socket);
   - the console vector's counter rises, so IRQ 1, routed through the MADT, wakes the reader;

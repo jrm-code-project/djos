@@ -27,7 +27,9 @@
   request                               ; DMA: the header at 0, the status byte at 16
   buffer                                ; DMA: %+BLOCK-BUFFER+ bytes of data
   (mutex (make-mutex :name "block device"))
-  (reads 0) (writes 0))
+  (reads 0) (writes 0)
+  (request-fn nil)                      ; another driver's (lambda (d type sector bytes)), e.g. NVMe
+  (max-bytes %+block-buffer+))          ; data bytes in one request (at most %+BLOCK-BUFFER+)
 
 (defmethod print-object ((d block-device) stream)
   (print-unreadable-object (d stream :type t)
@@ -94,9 +96,11 @@
 (defvar %*block-devices* :unknown "The block devices once BLOCK-DEVICES has looked for them.")
 
 (defun block-devices ()
-  "The block devices (virtio-blk), started the first time this is called."
+  "The block devices (virtio-blk, then NVMe namespaces; nvme.lisp), started the first time this is
+called."
   (when (eq %*block-devices* :unknown)
     (setq %*block-devices*
+          (append
           (loop for (bus device function) in (%virtio-blk-functions)
                 for d = (%virtio-blk-attach bus device function)
                 if (stringp d)
@@ -106,12 +110,15 @@
                              (block-device-name d) (block-device-sectors d)
                              (floor (block-device-sectors d) 2048) (block-device-read-only d)
                              (and (plusp (block-device-vector d)) (block-device-vector d)))
-                  and collect d)))
+                  and collect d)
+          (and (fboundp '%nvme-devices) (funcall '%nvme-devices)))))
   %*block-devices*)
 
 (defun %block-request (d type sector bytes)
   "Makes one request of TYPE (0 read, 1 write, 4 flush) for BYTES of data in D's buffer from SECTOR
 and waits for it; signals an error unless the device reports success."
+  (when (block-device-request-fn d)
+    (return-from %block-request (funcall (block-device-request-fn d) d type sector bytes)))
   (let* ((q (block-device-queue d)) (page (%virtqueue-page q))
          (request (block-device-request d)) (vector (block-device-vector d)))
     (%mem-set32 request type)
@@ -165,7 +172,7 @@ an octet vector."
       (lambda ()
         (loop with done = 0
               while (< done count)
-              do (let* ((n (min (- count done) (floor %+block-buffer+ %+sector-bytes+)))
+              do (let* ((n (min (- count done) (floor (block-device-max-bytes d) %+sector-bytes+)))
                         (bytes (* n %+sector-bytes+))
                         (base (* done %+sector-bytes+)))
                    (%block-request d 0 (+ first done) bytes)
@@ -188,7 +195,7 @@ an octet vector."
       (lambda ()
         (loop with done = 0
               while (< done count)
-              do (let* ((n (min (- count done) (floor %+block-buffer+ %+sector-bytes+)))
+              do (let* ((n (min (- count done) (floor (block-device-max-bytes d) %+sector-bytes+)))
                         (bytes (* n %+sector-bytes+))
                         (base (* done %+sector-bytes+)))
                    (dotimes (i bytes) (%mem-set8 (+ buffer i) (aref octets (+ base i))))
@@ -198,7 +205,7 @@ an octet vector."
     count))
 
 (defun block-flush (device)
-  "Makes DEVICE's writes durable (VIRTIO_BLK_T_FLUSH); T."
+  "Makes DEVICE's writes durable (VIRTIO_BLK_T_FLUSH, NVMe Flush); T."
   (let ((d (%block-device device)))
     (call-with-mutex (block-device-mutex d) (lambda () (%block-request d 4 0 0)))
     t))

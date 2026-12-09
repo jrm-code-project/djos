@@ -81,6 +81,7 @@ subject, or in a new file listed here.
 | D49 | Block devices in the CLC runtime: virtio-blk by MSI-X behind a synchronous sector interface | [storage-and-images.md](decisions/storage-and-images.md) |
 | D50 | GPT and read-write FAT32 in the CLC runtime, mounted at directories of the CL file system | [storage-and-images.md](decisions/storage-and-images.md) |
 | D51 | The MADT routes device interrupts (I/O APICs, ISA overrides) and lists the CPUs | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D52 | NVMe behind the block interface: one I/O queue pair by MSI-X, 512-byte namespaces as block devices | [storage-and-images.md](decisions/storage-and-images.md) |
 
 ## 3. Retained decisions
 
@@ -146,7 +147,7 @@ subject, or in a new file listed here.
   vectors count interrupts that wake them. virtio-net receives by MSI-X, and
   COM1 input arrives through the I/O APIC, routed from the MADT (D51).
   `sleep` blocks. Not yet done: level-triggered lines, the Hyper-V
-  keyboard by interrupt (PS/2 interrupts since D51), NVMe, LFS, and interrupt-driven storage. The old
+  keyboard by interrupt (PS/2 interrupts since D51), LFS (NVMe since D52), and interrupt-driven storage. The old
   compiler's storage drivers stay polled. The TLS area is 3808
   slots, not 4064, because CLC's values buffer takes its top 2 KiB.
 

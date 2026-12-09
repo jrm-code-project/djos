@@ -334,6 +334,13 @@ Shared by blk, net and future devices: `OS.DRIVERS.VIRTIO`.
 
 ## 10. NVMe
 
+**Implemented first in the CLC runtime (DECISIONS.md D52), as a reduced form
+of this section.** `clc-runtime/nvme.lisp` has one admin queue pair and one
+I/O queue pair of 16 entries each, with the I/O completion queue on MSI-X. It
+makes every active namespace with 512-byte blocks a block device of D49, with
+one command in flight per controller. There is no reset on `CSTS.CFS` and no
+`CC.SHN` shutdown. The specification below is the target.
+
 - **Controller:** PCI class 0x0108 prog-if 0x02. BAR0 (64-bit) mapped uncached.
   Version >= 1.3 required.
 - **Reset and init:** disable (`CC.EN=0`, wait `CSTS.RDY=0`), program
