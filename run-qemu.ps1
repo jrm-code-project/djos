@@ -7,6 +7,8 @@
 #   .\run-qemu.ps1 -Genesis     boot build\genesis\djos-genesis.img: genesis loads CLC's runtime and
 #                               compiler from the initrd, then the listener reads COM1 (this terminal);
 #                               a virtio-net NIC on QEMU's user network is attached
+#   .\run-qemu.ps1 -Cpus 4      give the machine 4 CPUs (default 1): CLC's threads run on all of them
+#                               (DECISIONS.md D45); the OS session uses only the first
 #   .\run-qemu.ps1 -Accel tcg   run on QEMU's emulator instead of the Windows Hypervisor Platform
 #                               (the default is $env:DJOS_QEMU_ACCEL, else whpx)
 #
@@ -24,6 +26,7 @@ param(
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
     [int]$MemoryMB = 1024,
+    [int]$Cpus = 1,
     [string]$Qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe',
     [string]$Firmware = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd',
     [string]$FirmwareVars = 'C:\Program Files\qemu\share\edk2-i386-vars.fd',
@@ -49,7 +52,7 @@ foreach ($file in @($Qemu, $Firmware)) {
 }
 
 $arguments = @(
-    '-machine', 'q35', '-m', "$MemoryMB", '-no-reboot', '-rtc', 'base=localtime',
+    '-machine', 'q35', '-m', "$MemoryMB", '-smp', "$Cpus", '-no-reboot', '-rtc', 'base=localtime',
     '-drive', "if=pflash,format=raw,readonly=on,file=$Firmware",
     '-drive', "file=$image,format=raw",
     '-serial', 'stdio',

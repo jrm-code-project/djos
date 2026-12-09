@@ -7,6 +7,7 @@
 #   ./run-qemu.sh --data-disk PATH  use PATH as the data disk (default data/djos-data.vhdx)
 #   ./run-qemu.sh --no-data-disk    without the data disk
 #
+# CPUS=4 gives the machine 4 CPUs (default 1); CLC's threads run on all of them (DECISIONS.md D45).
 # DJOS_QEMU_ACCEL=kvm (or hvf, whpx) runs on a hardware accelerator instead of QEMU's emulator, tcg.
 #
 # OVMF is looked for in the usual places; set OVMF=/path/to/OVMF_CODE.fd to choose one (and
@@ -46,7 +47,7 @@ if [ -z "$OVMF" ]; then
 fi
 if [ -z "$OVMF" ]; then echo "OVMF firmware not found; set OVMF=" >&2; exit 1; fi
 
-set -- -machine q35 -m 1024 -no-reboot -rtc base=localtime \
+set -- -machine q35 -m 1024 -smp "${CPUS:-1}" -no-reboot -rtc base=localtime \
     -drive "if=pflash,format=raw,readonly=on,file=$OVMF" \
     -drive "file=$image,format=raw" \
     -serial stdio -accel "${DJOS_QEMU_ACCEL:-tcg}"

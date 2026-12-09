@@ -136,12 +136,13 @@ Options of `run-qemu.ps1`:
 | `-NoDataDisk` | Boot without the data disk |
 | `-DataDisk PATH` | Attach another data disk (`.vhdx` or raw) |
 | `-MemoryMB N` | Guest memory (default 1024; 2048 with `-Genesis`) |
+| `-Cpus N` | Processors (default 1). CLC's threads use them all (section 4.3); the OS session runs on the first |
 | `-Genesis` | Boot the genesis disk instead (section 4.3) |
 | `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
 | `-Qemu PATH`, `-Firmware PATH`, `-FirmwareVars PATH` | Other QEMU or OVMF files |
 
 `run-qemu.sh` takes `--build`, `--headless`, `--data-disk PATH` and `--no-data-disk`.
-Set `OVMF=` (and `OVMF_VARS=`) if it can't find the firmware, and `QEMU=` for another
+Set `CPUS=N` for several processors, `OVMF=` (and `OVMF_VARS=`) if it can't find the firmware, and `QEMU=` for another
 `qemu-system-x86_64`.
 
 QEMU refuses to start while Windows has the data disk mounted. Run
@@ -214,6 +215,30 @@ The listener evaluates full Common Lisp in `COMMON-LISP-USER`. An error is repor
 and the listener goes on. [LOADING.md](LOADING.md) section 6 shows how to compile files
 there.
 
+**Threads.** The listener runs preemptive threads with SBCL's names (DECISIONS.md D45):
+`make-thread`, `join-thread`, `thread-yield`, `current-thread`, mutexes (`make-mutex`,
+`grab-mutex`, `release-mutex`, `call-with-mutex`) and waitqueues (`condition-wait`,
+`condition-notify`). The machine has one CPU unless you ask for more, so give it several to run
+threads in parallel:
+
+```powershell
+.\run-qemu.ps1 -Genesis -Cpus 4
+```
+
+The boot log then says `DJOS: 4 CPUs online`, and this keeps four CPUs busy:
+
+```lisp
+(mapcar #'join-thread
+        (loop for i below 4
+              collect (let ((i i))
+                        (make-thread (lambda () (loop for k below 20000000 sum (logand k i)))))))
+```
+
+A thread that waits does not use a CPU (DECISIONS.md D47): `sleep`, the listener waiting
+for input, and the network waiting for frames block until a timer, a COM1 interrupt or an
+MSI-X interrupt from the NIC wakes them. A thread's error ends only that thread, and
+`join-thread` then returns its `:default`.
+
 The machine has a virtio-net NIC on QEMU's user network. `(network-start)` finds it
 and gets its address by DHCP (10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3).
 `(resolve-host "beta.quicklisp.org")` looks a name up through QEMU's DNS forwarder,
@@ -242,7 +267,7 @@ with it.
 `run-qemu.sh` has no genesis option. On Linux or macOS, start QEMU directly:
 
 ```sh
-qemu-system-x86_64 -machine q35 -m 2048 -no-reboot -display none -serial stdio \
+qemu-system-x86_64 -machine q35 -m 2048 -smp 4 -no-reboot -display none -serial stdio \
   -accel kvm \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \
   -drive file=build/genesis/djos-genesis.img,format=raw   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=on
@@ -350,6 +375,9 @@ With the default name, `-Genesis` would replace the disk of your `DJOS` VM;
 As with the OS session, type in the terminal or in the VM window (`-Window`): the
 listener opens the synthetic keyboard and prints `DJOS: VMBus keyboard ready`.
 `(quit)` ends the listener, and the script turns the VM off.
+
+The VM has one processor: DJOS's SMP start-up (DECISIONS.md D45) has been tested only under
+QEMU.
 
 ## 6. Real hardware
 
