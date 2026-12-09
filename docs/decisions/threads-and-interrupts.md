@@ -286,7 +286,7 @@ static rings, with deferred handlers after them.
 - **COM1.** `%console-interrupts-start`, called by the listener, routes ISA IRQ 4 through the I/O
   APIC to a vector (physical, fixed, edge, active high), and sets the UART's IER and MCR.OUT2.
   `%console-read-byte` blocks on that counter for at most 10 ticks at a time. Between waits it
-  polls the keyboards, which do not interrupt: the i8042's IRQ 1 is not routed, and the Hyper-V
+  polls the keyboards. The i8042's IRQ 1 is routed since D51; the Hyper-V
   keyboard's SINT2 is counted but not waited on. Deviation (lifted by D51): the I/O APIC is assumed at #xFEC00000
   with IRQ 4 on pin 4, as on QEMU's q35 and Hyper-V. It is checked by reading its version, not
   taken from the MADT.
@@ -333,6 +333,13 @@ the MADT.
   physical destination, by default the boot CPU. `%route-isa-irq` applies
   the override for an ISA IRQ first. COM1's IRQ 4 is routed this way; the
   old fixed address is used only when there is no MADT.
+- **The PS/2 keyboard.** `%keyboard-interrupts-start`, called by the
+  listener after COM1, routes ISA IRQ 1 through the MADT to COM1's vector.
+  It then sets bit 0 of the i8042's command byte (keyboard IRQ enable) and
+  keeps the translation bit. A key now wakes the thread blocked in
+  `%console-read-byte`, which still reads the byte through the kernel's poll.
+  Nothing happens without an i8042 (status port reads #xFF, as on Hyper-V
+  generation 2).
 - **`(machine-cpus)`** lists the MADT's CPUs, each marked enabled and online
   by matching its APIC ID against the kernel's per-CPU blocks.
 - `acpi-tables`, `madt`, `machine-cpus` and `route-gsi` are in

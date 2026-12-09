@@ -475,6 +475,30 @@ I/O APIC is taken to be at #xFEC00000 with IRQ 4 on its pin 4, as on QEMU's q35 
         (setq %*console-vector* vector))))
   %*console-vector*)
 
+(defvar %*keyboard-routed* nil
+  "True once the i8042's IRQ 1 counts on the console's vector (%KEYBOARD-INTERRUPTS-START).")
+
+(defun %i8042-wait (bit set)
+  "Waits (bounded) until bit BIT of the i8042's status register is SET (T) or clear (NIL); true if it was."
+  (dotimes (i 100000 nil)
+    (when (eq (logbitp bit (%io-in8 #x64)) set) (return t))))
+
+(defun %keyboard-interrupts-start ()
+  "Routes the i8042 keyboard's ISA IRQ 1 through the MADT (D51) to the console's vector and sets the
+keyboard interrupt bit of the i8042's command byte, so a key wakes the thread reading the console
+as COM1 does (D47; DRIVERS.md 5).  Without COM1's vector, a MADT or an i8042 (the status port
+reads #xFF, as on Hyper-V generation 2) nothing happens.  True if routed."
+  (when (and (not %*keyboard-routed*) (plusp %*console-vector*) (madt) (/= (%io-in8 #x64) #xFF))
+    (loop repeat 16 while (logbitp 0 (%io-in8 #x64)) do (%io-in8 #x60))   ; pending bytes
+    (when (and (%i8042-wait 1 nil) (progn (%io-out8 #x64 #x20) (%i8042-wait 0 t)))
+      (let ((config (%io-in8 #x60)))
+        (when (and (%route-isa-irq 1 %*console-vector*) (%i8042-wait 1 nil))
+          (%io-out8 #x64 #x60)
+          (when (%i8042-wait 1 nil)
+            (%io-out8 #x60 (logior config 1))        ; bit 0: IRQ 1 on keyboard data; translation kept
+            (setq %*keyboard-routed* t))))))
+  %*keyboard-routed*)
+
 (defun quit ()
   "Leaves the listener."
   (throw '%listener-quit nil))
@@ -486,6 +510,7 @@ loop goes on.  Sets *, ** and *** and +, ++ and +++."
   (%vmbus-keyboard-start)
   (%console-enable-input)
   (%console-interrupts-start)
+  (%keyboard-interrupts-start)
   ;; the disks' FAT32 volumes (fat.lisp, D50), unmounted again when the listener ends
   (when (fboundp 'mount-disks)
     (handler-case (funcall 'mount-disks)

@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- PS/2 keyboard interrupts (2026-12-09, D51; M6). `genesis-disk-listener`:
+  - `listener-session` now types a line on QEMU's PS/2 keyboard (`sendkey` on a monitor socket);
+  - the console vector's counter rises, so IRQ 1, routed through the MADT, wakes the reader;
+  - `%*keyboard-routed*` is T, and the line evaluates.
+
+  CLC-QEMU passes 179/179 under WHPX. The full run's one KERNEL failure, `shared-mutable-captures`,
+  was output cut off after "returned"; it passes alone.
 - The MADT (2026-12-09, D51; M6). CLC-QEMU `acpi-madt` (9 checks, WHPX, `-smp 2`):
   - the kernel finds the RSDP in OVMF's configuration table;
   - the runtime walks the XSDT (FACP and APIC present, checksums valid);

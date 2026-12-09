@@ -72,21 +72,39 @@ the boot; the initrd also holds EXTRA-FILES ((name . contents) ...)."
 ;;; ---- talking to the listener over QEMU's serial port (TCP: file character devices take no input
 ;;; on Windows)
 
+(defparameter *sendkey-names*
+  '((#\Space . "spc") (#\( . "shift-9") (#\) . "shift-0") (#\- . "minus") (#\* . "shift-8")
+    (#\% . "shift-5") (#\' . "apostrophe") (#\" . "shift-apostrophe") (#\: . "shift-semicolon")
+    (#\. . "dot") (#\/ . "slash") (#\= . "equal") (#\+ . "shift-equal") (#\; . "semicolon"))
+  "QEMU monitor key names (sendkey) of the characters LISTENER-SESSION types on the PS/2 keyboard
+besides letters and digits.")
+
+(defun sendkey-name (char)
+  (cond ((cdr (assoc char *sendkey-names*)))
+        ((lower-case-p char) (string char))
+        ((upper-case-p char) (format nil "shift-~(~C~)" char))
+        ((digit-char-p char) (string char))
+        (t (error "No key for ~S" char))))
+
 (defun listener-session (image lines &key (port 45893) (timeout 600) (memory 2048) qemu-arguments)
-  "Boots the raw disk IMAGE in QEMU and sends LINES, one each time the listener prompts \"* \";
-returns everything the guest wrote, up to the kernel's final message or TIMEOUT seconds.
+  "Boots the raw disk IMAGE in QEMU and sends LINES, one each time the listener prompts \"* \": a
+string goes to COM1; (:KEYS string) is typed on the PS/2 keyboard through QEMU's monitor, then
+Return.  Returns everything the guest wrote, up to the kernel's final message or TIMEOUT seconds.
 QEMU-ARGUMENTS are added to QEMU's command line."
   (require :sb-bsd-sockets)
-  (let ((process (sb-ext:run-program
-                  *qemu*
-                  (list* "-machine" "q35" "-m" (princ-to-string memory) "-display" "none" "-no-reboot"
-                         "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
-                         "-drive" (format nil "file=~A,format=raw" (namestring image))
-                         "-serial" (format nil "tcp:127.0.0.1:~D,server=on,wait=on" port)
-                         (append qemu-arguments (djos-kernel:qemu-accelerator-arguments)))
-                  :wait nil :output nil :error nil))
-        (socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp))
-        (text (make-array 0 :element-type 'character :adjustable t :fill-pointer 0)))
+  (let* ((monitor-port (+ port 1))
+         (process (sb-ext:run-program
+                   *qemu*
+                   (list* "-machine" "q35" "-m" (princ-to-string memory) "-display" "none" "-no-reboot"
+                          "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
+                          "-drive" (format nil "file=~A,format=raw" (namestring image))
+                          "-serial" (format nil "tcp:127.0.0.1:~D,server=on,wait=on" port)
+                          "-monitor" (format nil "tcp:127.0.0.1:~D,server=on,wait=off" monitor-port)
+                          (append qemu-arguments (djos-kernel:qemu-accelerator-arguments)))
+                   :wait nil :output nil :error nil))
+         (monitor nil)
+         (socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp))
+         (text (make-array 0 :element-type 'character :adjustable t :fill-pointer 0)))
     (unwind-protect
          (progn
            (loop repeat 80
@@ -105,15 +123,35 @@ QEMU-ARGUMENTS are added to QEMU's command line."
                                  (when (and (>= (length text) 3)
                                             (string= (format nil "~%* ") text :start2 (- (length text) 3))
                                             lines)
-                                   (format stream "~A~C" (pop lines) #\Return)
-                                   (finish-output stream))
+                                   (let ((line (pop lines)))
+                                     (if (stringp line)
+                                         (progn (format stream "~A~C" line #\Return) (finish-output stream))
+                                         (let ((m (or monitor (setq monitor (monitor-stream monitor-port)))))
+                                           (loop for c across (second line)
+                                                 do (format m "sendkey ~A~%" (sendkey-name c)) (finish-output m)
+                                                    (sleep 0.05))
+                                           (format m "sendkey ret~%") (finish-output m)))))
                                  (when (or (search "DJOS: compiled code returned" text) (search "DJOS: genesis: " text :start2 (max 0 (- (length text) 200)))
                                            (search "halted" text) (search "CLC error" text))
                                    (when (search "returned" text) (return)))))))
-             (ignore-errors (close stream))))
+             (ignore-errors (close stream))
+             (when monitor (ignore-errors (close monitor)))))
       (sb-ext:process-kill process 9)
       (sb-ext:process-wait process))
     (remove #\Return (coerce text 'simple-string))))
+
+(defun monitor-stream (port)
+  "A character stream to QEMU's monitor on 127.0.0.1:PORT; its output is drained in the background."
+  (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp)))
+    (loop repeat 40
+          do (handler-case (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
+                                  (return))
+               (error () (sleep 0.25))))
+    (let ((stream (funcall (find-symbol "SOCKET-MAKE-STREAM" "SB-BSD-SOCKETS") socket
+                           :input t :output t :buffering :full :external-format :latin-1)))
+      (sb-thread:make-thread (lambda () (ignore-errors (loop while (read-char stream nil nil))))
+                             :name "QEMU monitor drain")
+      stream)))
 
 (in-suite clc-qemu)
 
@@ -147,6 +185,11 @@ volume is clean again after QUIT."
                     "(compile-file \"/data/sq.lisp\" :output-file \"/data/sq.fasl\")"
                     "(fasload \"/data/sq.fasl\")"
                     "(sq3 4)"
+                    ;; typed on the PS/2 keyboard: its IRQ 1 counts on the console's vector (D51)
+                    "(defun kc () (djos-system::%interrupt-count djos-system::%*console-vector*))"
+                    "(defparameter *c0* (kc))"
+                    (:keys "(- (kc) *c0*)")
+                    "(list :ps2-interrupts (plusp *) djos-system::%*keyboard-routed*)"
                     "(quit)")
                   :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
                                         "-device" "virtio-blk-pci,drive=data,disable-legacy=on")))))
@@ -167,6 +210,7 @@ volume is clean again after QUIT."
       (has "\"/data/hello.txt\"")
       (has "\"from the host\"")
       (has (format nil "(sq3 4)~%64"))
+      (has "(:PS2-INTERRUPTS T T)")
       (has "DJOS: unmounted /data/")
       (has "DJOS: listener done")
       (has "DJOS: compiled code returned"))

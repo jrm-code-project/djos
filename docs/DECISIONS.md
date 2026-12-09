@@ -145,8 +145,8 @@ subject, or in a new file listed here.
 - M6 (D47) has begun. Threads block on a word (`%wait-word`), and device
   vectors count interrupts that wake them. virtio-net receives by MSI-X, and
   COM1 input arrives through the I/O APIC, routed from the MADT (D51).
-  `sleep` blocks. Not yet done: level-triggered lines, PS/2 and the Hyper-V
-  keyboard by interrupt, NVMe, LFS, and interrupt-driven storage. The old
+  `sleep` blocks. Not yet done: level-triggered lines, the Hyper-V
+  keyboard by interrupt (PS/2 interrupts since D51), NVMe, LFS, and interrupt-driven storage. The old
   compiler's storage drivers stay polled. The TLS area is 3808
   slots, not 4064, because CLC's values buffer takes its top 2 KiB.
 
