@@ -75,7 +75,7 @@ deviation.
 |---|---|
 | M0-M4 | Done. The collector is generational and copying, with cards; there is no immobile space, pinning, weak objects or finalizers. |
 | M5 | Done (D45). Interrupts and the local APIC timer, thread blocks at R13, TLS specials, a preemptive scheduler, then SMP: per-CPU blocks, AP bring-up, stop-the-world by IPI. CLC-QEMU `threads-smp` runs the threads stress test under `-smp 4`. Simplified: one kernel lock, one ring of threads, no MADT, no TLB shootdown. |
-| M6 | In part. Polled drivers on the console kernel: UART, framebuffer, PS/2, virtio-blk, VMBus/StorVSC and the Hyper-V keyboard; GPT; read-write FAT32 (DATA-DISK.md). Not yet: interrupt-driven drivers, NVMe, LFS. **Next.** |
+| M6 | In part. Polled drivers on the console kernel: UART, framebuffer, PS/2, virtio-blk, VMBus/StorVSC and the Hyper-V keyboard; GPT; read-write FAT32 (DATA-DISK.md). Interrupt-driven so far (D47): virtio-net by MSI-X and COM1 by the I/O APIC, with threads blocking until a device interrupts. Not yet: storage, PS/2 and the Hyper-V keyboard by interrupt, the MADT, NVMe, LFS. |
 | M7 | Reached for CLC (D42, D43): the target compiles CLC with itself to a fixed point (CLC-SELFHOST), and the genesis disk boots the runtime from an initrd. |
 | M8 | Interim only (D37): images are LFB1 bundles restored into a running session, not PE/COFF images that boot. |
 | M9 | In part (D44): polled virtio-net with ARP, IPv4, ICMP, UDP, DHCP, DNS and client TCP, enough to fetch over HTTP. No USB, AHCI, e1000 or hardening. |
@@ -329,10 +329,9 @@ spec and DECISIONS.md, never silently.
 
 ## 11. Immediate Next Actions
 
-1. **M6: interrupt-driven drivers.** Route device interrupts through the I/O APIC or MSI-X
-   (HAL.md 6.3-6.4) to handlers that wake waiting threads, instead of polling. Start with COM1
-   and virtio-blk, then virtio-net (its `%net-wait` loop becomes a wait on a queue) and the
-   VMBus channels. The threads, waitqueues and per-CPU interrupt entry of M5 are the base.
+1. **M6, continued.** A block driver in the CLC runtime (virtio-blk on MSI-X, on D47's
+   blocking wait), so the genesis listener reaches disks; the MADT for the I/O APIC and the CPU
+   list; the i8042's IRQ 1 and the VMBus SINT for the keyboards; then NVMe and LFS.
 2. Finish the Quicklisp client on the target (D44), then ASDF/UIOP.
 3. Split the kernel lock (D45 step 5) where contention shows: allocation regions per thread for
    vectors, a DMA pool lock, a page-table lock.
