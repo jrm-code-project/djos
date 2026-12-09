@@ -490,6 +490,13 @@ zeroed cluster when there is no room; the offset of the last one."
          (cons (%read-chain v (%chain v (%dirent-cluster e)) (%dirent-size e))
                (%fat-universal-time (%dirent-date e) (%dirent-time e))))))
 
+(defun %vol-date (v rest)
+  ;; the write date of the file REST, from its directory entry; NIL if there is no such file
+  (multiple-value-bind (directory name e) (%resolve v rest)
+    (declare (ignore name))
+    (and directory e (not (%dirent-directory-p e))
+         (%fat-universal-time (%dirent-date e) (%dirent-time e)))))
+
 (defun %contents-octets (contents)
   (cond ((stringp contents) (%utf-8-octets contents))
         ((%octet-data contents) contents)     ; bytes already (stored at once, so not copied)
@@ -627,6 +634,7 @@ old one deleted, flush."
       (lambda ()
         (ecase operation
           (:entry (%vol-entry v rest))
+          (:date (%vol-date v rest))
           (:store (%vol-store v rest (first arguments)))
           (:delete (%vol-delete v rest))
           (:delete-directory (%vol-delete v rest t))

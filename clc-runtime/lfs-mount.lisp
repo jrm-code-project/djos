@@ -51,6 +51,7 @@ there is lost."
           (handler-case
               (ecase operation
                 (:entry (lfs-file fs rest))
+                (:date (lfs-file-date fs rest))
                 (:store (lfs-store fs rest (%contents-octets (first arguments))))
                 (:delete (lfs-delete fs rest))
                 (:delete-directory (lfs-delete fs (string-right-trim "/" rest) t))

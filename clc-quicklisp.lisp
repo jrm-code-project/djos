@@ -413,6 +413,11 @@ FORMS (in DJOS-CL-USER, with the function QL as in QUICKLISP-SETUP) and unmounts
                     (format t "~&QUICKLOAD-MS ~D~%" (round (* 1000 (- (get-internal-real-time) start))
                                                            internal-time-units-per-second)))
                   (format t "~&FLATTEN ~S~%" (funcall (find-symbol "FLATTEN" "ALEXANDRIA") '((1 (2)) 3)))
+                  ;; a second QUICKLOAD in the session: ASDF checks every file's date again
+                  (let ((start (get-internal-real-time)))
+                    (ql "QUICKLOAD" "QUICKLISP-CLIENT" "alexandria" :silent t)
+                    (format t "~&QUICKLOAD-AGAIN-MS ~D~%" (round (* 1000 (- (get-internal-real-time) start))
+                                                                 internal-time-units-per-second)))
                   (fasls)
                   (djos-system::unmount)))
               :timeout 900 :memory 2048 :dma-pool-bytes *selfhost-dma-pool-bytes*

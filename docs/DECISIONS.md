@@ -91,6 +91,7 @@ subject, or in a new file listed here.
 | D59 | Quicklisp's home and ASDF's cache on a mounted volume (`ql:use-volume`); `force-output` no longer writes files back; the runtime's CRC-32 is the kernel's | [network.md](decisions/network.md) |
 | D60 | Bulk bytes and text: one-subscript `aref` without consing, `replace` by index, file streams over octet vectors and strings, line-level `read-line`/`write-string` | [clc.md](decisions/clc.md) |
 | D61 | ASDF compiles with the native compiler: Quicklisp boots carry CLC, `load` links native FASLs | [network.md](decisions/network.md) |
+| D62 | A mounted LFS volume keeps its directory tree; mount operation `:date` gives file dates without reading files; `load` reads a file once | [storage-and-images.md](decisions/storage-and-images.md) |
 
 ## 3. Retained decisions
 

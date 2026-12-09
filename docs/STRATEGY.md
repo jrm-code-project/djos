@@ -329,13 +329,10 @@ spec and DECISIONS.md, never silently.
 
 ## 11. Immediate Next Actions
 
-1. Cache LFS directory lookups between file operations. Each lookup walks the directories from the
-   root, so loading alexandria's native FASLs from the volume takes 10 s, and a second `quickload`
-   in one session 20 s (D59, D61). (`quickload` works and compiles natively, and with
-   `ql:use-volume` its libraries survive a reboot: D56, D57, D59, D61.)
-2. Split the kernel lock (D45 step 5) where contention shows: allocation regions per thread for
-   vectors, a DMA pool lock, a page-table lock.
-3. Add a TLB shootdown IPI before anything unmaps pages at run time (D45 step 5).
+1. Split the kernel lock (D45 step 5) where contention shows: allocation regions per thread for
+   vectors, a DMA pool lock, a page-table lock. (Quicklisp: `quickload` compiles natively, and
+   with `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.)
+2. Add a TLB shootdown IPI before anything unmaps pages at run time (D45 step 5).
 
 ---
 

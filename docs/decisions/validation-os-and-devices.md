@@ -5,6 +5,30 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- LFS keeps its directory tree; dates without reading files (2026-12-09, D62). CLC-QEMU
+  `quicklisp-volume`, WHPX, D61 → D62:
+  - alexandria's first `quickload` (fetch, compile, load): 43.5 → 24.0 s;
+  - offline from the volume: 10.0 → 2.0 s;
+  - a second `quickload` in the same session: 20 s (D59) → 0.6 s;
+  - the test's wall time: 92 → 58 s.
+
+  The host's LFS tests, crash replay included, pass with the kept tree, as do `lfs-volume`,
+  `fat32-volume` (FAT's `:date`), `nvme-volume` and `genesis-disk-listener`.
+
+  Full run, `--accel whpx --selfhost`, 34 min 0 s: 1,399 of 1,400 checks.
+  - CLC-SELFHOST's `runtime-fixed-point` covers the changed modules: `pathnames`, `system`, `fat`,
+    `lfs` and `lfs-mount` compile on the target to the host's bytes.
+  - KERNEL `local-functions` failed: its capture ended in `DJOS: compiled code returne`.
+  - The cause was a race in the test harness. `boot-and-capture` killed QEMU as soon as the serial
+    output held `:expect`, and the default `"DJOS: compiled"` is the start of the line whose end the
+    test reads. `capture-over-tcp` and `cold-boot-and-capture` had the same race.
+  - All three now read on to the end of the matched line; the file path waits at most 2 s more.
+  - Afterwards: `local-functions` passed 5 times out of 5 (about 8 s each). `exception-panics`
+    (2.6 s), `heap-exhaustion-is-reported`, `repl` (TCP), `cold-bundle-links-and-loads` and
+    `warm-bundle-fasloads-over-serial` pass at their usual times.
+  - The D61 run's OS-QEMU failure (`disk read error on vda` in `repl-loads-library-fasl`) did not
+    recur here (157 of 157); it remains unexplained.
+
 - LFS (2026-12-09, D55; M6). The core, `clc-runtime/lfs.lisp`, is portable and
   runs on the host too. CLC tests on the host:
   - `lfs-round-trip`: directories, empty, small, multi-extent and non-ASCII

@@ -424,6 +424,12 @@
   (let* ((key (%file-key pathname)) (mount (%mount-of key)))
     (if mount (%mount-call mount :entry key) (gethash key %*files*))))
 
+(defun %file-date (pathname)
+  "The write date of the file PATHNAME, or NIL if there is none; a mounted volume does not read the
+file for it."
+  (let* ((key (%file-key pathname)) (mount (%mount-of key)))
+    (if mount (%mount-call mount :date key) (cdr (gethash key %*files*)))))
+
 (defun %store-file (key contents)
   "Creates or replaces the file KEY with CONTENTS (a string, or a vector of bytes)."
   (let ((mount (%mount-of key)))
@@ -435,7 +441,7 @@
   ;; a directory exists on the volume in memory once it is made or holds a file (Quicklisp's setup
   ;; asks whether its dists/ exists); a mounted volume knows its own
   (let ((p (translate-logical-pathname (merge-pathnames pathspec))))
-    (cond ((%file-entry p) (parse-namestring (%file-key p)))
+    (cond ((%file-date p) (parse-namestring (%file-key p)))
           ((and (null (pathname-name p)) (null (pathname-type p)) (not (wild-pathname-p p)))
            (if (%directory-exists-p (namestring p)) p nil))
           (t nil))))
@@ -444,8 +450,7 @@
   (or (probe-file pathspec) (error 'file-error :pathname pathspec)))
 
 (defun file-write-date (pathspec)
-  (let ((entry (%file-entry pathspec)))
-    (if entry (cdr entry) (progn (truename pathspec) nil))))
+  (or (%file-date pathspec) (progn (truename pathspec) nil)))
 
 (defun file-author (pathspec)
   (truename pathspec)
@@ -685,16 +690,17 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
             (if if-does-not-exist (error 'file-error :pathname pathname) nil)
             (let ((*load-pathname* pathname) (*load-truename* (truename pathname)))
               (when verbose (format t "~&; loading ~A~%" (namestring *load-truename*)))
-              (if (%native-fasl-p pathname)
-                  ;; a native FASL (the compiler's COMPILE-FILE writes one): linked and run
-                  (funcall 'fasload pathname :verbose nil)
-                  (with-open-file (s pathname) (%load-stream s print))))))))
+              (let ((contents (car (%file-entry pathname))))
+                (if (%native-fasl-p contents)
+                    ;; a native FASL (the compiler's COMPILE-FILE writes one): linked and run
+                    (funcall '%fasload-octets contents)
+                    ;; text (bytes are decoded as UTF-8 by the file stream)
+                    (with-open-file (s pathname) (%load-stream s print)))))))))
 
-(defun %native-fasl-p (pathname)
-  "Whether the file PATHNAME holds a native FASL: bytes beginning with the bundle magic LFB1."
-  (let* ((entry (%file-entry (namestring pathname)))
-         (octets (and entry (%octet-data (car entry)))))
-    (and octets (>= (length (car entry)) 4)
+(defun %native-fasl-p (contents)
+  "Whether a file's CONTENTS are a native FASL: bytes beginning with the bundle magic LFB1."
+  (let ((octets (%octet-data contents)))
+    (and octets (>= (length contents) 4)
          (= (%octet-ref octets 0) 76) (= (%octet-ref octets 1) 70)
          (= (%octet-ref octets 2) 66) (= (%octet-ref octets 3) 49))))
 

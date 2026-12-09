@@ -103,6 +103,8 @@ kernel's routine, natively); on the host, where these forms load into DJOS-LFS, 
   (live 2)                              ; blocks in use: the superblocks and the tree
   bitmap                                ; octets, one bit per block, set when in use
   root                                  ; the root directory's reference
+  (root-node nil)                       ; the committed tree's root node, once loaded (directories
+                                        ; are read once each, then kept)
   read-only)                            ; NIL, or why
 
 (defun %lfs-read-blocks (fs start count) (funcall (%lv-read-fn fs) start count))
@@ -242,6 +244,10 @@ kernel's routine, natively); on the host, where these forms load into DJOS-LFS, 
 (defun %lfs-load-node (fs ref)
   (%make-lfs-node ref (%lfs-parse-directory (%lfs-read-object fs ref))))
 
+(defun %lfs-root-node (fs)
+  "The root node of the last commit, its directories loaded as they are reached and kept."
+  (or (%lv-root-node fs) (setf (%lv-root-node fs) (%lfs-load-node fs (%lv-root fs)))))
+
 (defun %lfs-child (fs entry)
   (or (%lfs-entry-node entry)
       (setf (%lfs-entry-node entry) (%lfs-load-node fs (%lfs-entry-ref entry)))))
@@ -339,12 +345,15 @@ written, the blocks this change allocated are free again and the volume is as it
   (%lfs-check-writable fs)
   (let ((%*lfs-allocated* '()) (done nil))
     (unwind-protect
-         (let* ((root (%lfs-load-node fs (%lv-root fs)))
+         ;; the change edits the kept tree: committed, it is the new tree; else it is dropped
+         (let* ((root (%lfs-root-node fs))
                 (freed (funcall function root)))
            (setf (%lfs-node-dirty root) t)
            (prog1 (%lfs-commit fs root freed) (setq done t)))
-      (unless (or done (%lv-read-only fs))
-        (%lfs-free-runs fs %*lfs-allocated*)))))
+      (unless done
+        (setf (%lv-root-node fs) nil)
+        (unless (%lv-read-only fs)
+          (%lfs-free-runs fs %*lfs-allocated*))))))
 
 ;;; ---- format and open
 
@@ -440,18 +449,27 @@ live blocks; signals LFS-ERROR on damage."
 
 (defun lfs-file (fs rest)
   "The file REST: (octets . write-date), or NIL if there is no such file."
+  (let ((e (%lfs-file-entry fs rest)))
+    (and e (cons (%lfs-read-object fs (%lfs-entry-ref e)) (%lfs-entry-mtime e)))))
+
+(defun lfs-file-date (fs rest)
+  "The write date of the file REST, or NIL if there is no such file; its contents are not read."
+  (let ((e (%lfs-file-entry fs rest)))
+    (and e (%lfs-entry-mtime e))))
+
+(defun %lfs-file-entry (fs rest)
+  ;; the directory entry of the file REST, or NIL
   (let* ((parts (%lfs-split rest))
-         (nodes (and parts (%lfs-walk fs (%lfs-load-node fs (%lv-root fs)) (butlast parts))))
+         (nodes (and parts (%lfs-walk fs (%lfs-root-node fs) (butlast parts))))
          (e (and nodes (%lfs-find (car (last nodes)) (car (last parts))))))
-    (and e (= (%lfs-entry-kind e) 1)
-         (cons (%lfs-read-object fs (%lfs-entry-ref e)) (%lfs-entry-mtime e)))))
+    (and e (= (%lfs-entry-kind e) 1) e)))
 
 (defun lfs-directory-p (fs rest)
-  (and (%lfs-walk fs (%lfs-load-node fs (%lv-root fs)) (%lfs-split rest)) t))
+  (and (%lfs-walk fs (%lfs-root-node fs) (%lfs-split rest)) t))
 
 (defun lfs-files (fs rest &optional recursive)
   "The paths of the files in the directory REST, and in its subdirectories when RECURSIVE."
-  (let ((nodes (%lfs-walk fs (%lfs-load-node fs (%lv-root fs)) (%lfs-split rest)))
+  (let ((nodes (%lfs-walk fs (%lfs-root-node fs) (%lfs-split rest)))
         (prefix (if (or (string= rest "") (char= (char rest (- (length rest) 1)) #\/)) rest (concatenate 'string rest "/"))))
     (when nodes
       (labels ((walk (node prefix)

@@ -34,6 +34,7 @@ bytes that arrive before the guest has set up the serial port are lost."
           (text (make-array 0 :element-type 'character :adjustable t :fill-pointer 0))
           (lines (uiop:split-string input :separator '(#\Newline)))
           (prompts 0)
+          (match nil)                   ; where EXPECT showed up
           (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
       (loop while (< (get-internal-real-time) deadline)
             do (let ((c (read-char-no-hang stream nil :eof)))
@@ -45,7 +46,14 @@ bytes that arrive before the guest has set up the serial port are lost."
                             (when lines
                               (format stream "~A~%" (pop lines))
                               (finish-output stream)))
-                          (when (search expect text) (return))))))
+                          ;; as BOOT-AND-CAPTURE: once EXPECT shows, read on to the end of its line
+                          ;; (at most 2 s more)
+                          (unless match
+                            (setq match (search expect text))
+                            (when match
+                              (setq deadline (min deadline (+ (get-internal-real-time)
+                                                              (* 2 internal-time-units-per-second))))))
+                          (when (and match (position #\Newline text :start match)) (return))))))
       (ignore-errors (close stream))
       (coerce text 'simple-string))))
 
@@ -80,9 +88,15 @@ the serial port (over TCP, because file character devices cannot take input on W
             (sb-ext:process-wait process))
           (progn
             (unwind-protect
-                 (loop repeat (* 2 timeout)
-                       until (search expect (read-file-string serial))
-                       do (sleep 0.5))
+                 ;; EXPECT is often the start of a line whose end the test reads ("DJOS: compiled"
+                 ;; before "code returned N"): once it shows, wait for the line to end (at most 2 s)
+                 (let ((grace 4))
+                   (loop repeat (* 2 timeout)
+                         do (let* ((text (read-file-string serial)) (p (search expect text)))
+                              (when p
+                                (when (or (position #\Newline text :start p) (<= grace 0)) (return))
+                                (decf grace)))
+                            (sleep 0.5)))
               (sb-ext:process-kill process 9)
               (sb-ext:process-wait process))
             (sleep 0.5)
@@ -725,7 +739,9 @@ output up to EXPECT."
                                                        (djos-cold::u32 (length warm-bytes)) warm-bytes)
                                           stream)
                           (finish-output stream))
-                        (when (search expect text) (return)))))
+                        ;; once EXPECT shows, on to the end of its line (the test reads what follows it)
+                        (let ((match (search expect text)))
+                          (when (and match (position #\Newline text :start match)) (return))))))
                (sb-ext:timeout () nil))
              (coerce text 'simple-string)))
       (ignore-errors (close socket))

@@ -275,3 +275,42 @@ repair, and it checks nothing it reads.
 - No TRIM.
 - The GPT partition type is defined but not checked; recognition is by
   magic.
+
+## D62. A mounted LFS volume keeps its directory tree; file dates come without reading the file (D55, D59; LFS.md)
+**Problem.** Every LFS operation read the root directory from disk, then each directory on the
+path, each object CRC-checked. `probe-file` and `file-write-date` went through the mount operation
+`:entry`, which returns a file's contents with its date, so they read and checked the whole file.
+On a mounted volume, `load` read the file five times: `probe-file` twice, `truename`, the
+native-FASL check and `fasload`. ASDF checks the date of every `.asd`, `.lisp` and `.fasl` on each
+operation. Loading alexandria offline from the volume took 10 s, and the first `quickload` 43.5 s
+(D61).
+
+**Decision.**
+- An LFS volume keeps the tree of its last commit (`lfs-volume` slot `root-node`,
+  `%lfs-root-node`). Its directories are read once each, as they are reached.
+  - `lfs-file`, `lfs-directory-p` and `lfs-files` start from it.
+  - A change (`%lfs-change`) edits it, and after the commit it is the committed tree: copy-on-write
+    gives the dirty nodes their new references, and the clean ones keep theirs.
+  - A change that fails drops it, and the next operation reads the tree from disk again.
+  - The cache is right only while the volume object is its disk's one writer, which the mount table
+    ensures (`%lfs-mounted-p`).
+- A mount handler answers `:date`, the write date of a file or NIL, from the directory entry:
+  `lfs-file-date` on LFS, `%vol-date` on FAT32.
+  - `%file-date` (pathnames.lisp) uses it, and so do `probe-file` and `file-write-date`.
+- `load` fetches a file's entry once. A native FASL's octets go straight to `%fasload-octets`
+  (system.lisp, split out of `fasload`). Text still loads through a file stream, which decodes
+  UTF-8.
+
+**Result.** CLC-QEMU `quicklisp-volume`, WHPX:
+
+| | Before | After |
+|---|---|---|
+| alexandria's first `quickload` (fetch, compile, load) | 43.5 s | 25.1 s |
+| loading it offline from the volume | 10.0 s | 2.2 s |
+| a second `quickload` in the same session | 20 s (D59) | 0.6 s |
+| the test's wall time | 92 s | 58 s |
+
+**Limitation.**
+- File contents are not cached: `open` and `load` read the file each time.
+- The kept tree is never trimmed: a session that walks a large volume keeps every directory it
+  reached.

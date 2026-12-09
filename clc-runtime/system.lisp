@@ -248,10 +248,14 @@ address of its entry (its first external .text symbol)."
 forms.  Returns T."
   (let ((bytes (%file-bytes filespec)))
     (when (stringp bytes) (error "~A is not a native FASL." filespec))
-    (dolist (frame (%fasl-frames bytes))
-      (%call-unit-entry (%link-unit bytes (car frame))))
+    (%fasload-octets bytes)
     (when verbose (format t "~&DJOS: fasloaded ~A, ~D bytes~%" filespec (length bytes)))
     t))
+
+(defun %fasload-octets (bytes)
+  "Links each member of the native FASL BYTES and runs its toplevel forms."
+  (dolist (frame (%fasl-frames bytes))
+    (%call-unit-entry (%link-unit bytes (car frame)))))
 
 (defun fasl-binary-equal (a b)
   "True when the files A and B on the volume in memory hold the same bytes."
