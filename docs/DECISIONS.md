@@ -85,6 +85,7 @@ subject, or in a new file listed here.
 | D53 | StorVSC in the CLC runtime: Hyper-V SCSI LUNs behind the block interface, completions by the ring's write index | [storage-and-images.md](decisions/storage-and-images.md) |
 | D54 | The Hyper-V keyboard interrupts on the console's vector: SINT2 retargeted, its event flag cleared by the reader | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D55 | LFS: log-structured, copy-on-write, a two-slot superblock, CRC-checked extents, the free map rebuilt at mount | [storage-and-images.md](decisions/storage-and-images.md) |
+| D56 | The whole Quicklisp client on the target, package ASDF stood in until ASDF loads | [network.md](decisions/network.md) |
 
 ## 3. Retained decisions
 

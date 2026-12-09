@@ -329,7 +329,8 @@ spec and DECISIONS.md, never silently.
 
 ## 11. Immediate Next Actions
 
-1. Finish the Quicklisp client on the target (D44), then ASDF/UIOP.
+1. ASDF and UIOP on the target (a `:djos` port layer), so `quickload` loads what the Quicklisp
+   client (D44, D56) installs; then Quicklisp's home on a mounted volume.
 2. Split the kernel lock (D45 step 5) where contention shows: allocation regions per thread for
    vectors, a DMA pool lock, a page-table lock.
 3. Add a TLB shootdown IPI before anything unmaps pages at run time (D45 step 5).

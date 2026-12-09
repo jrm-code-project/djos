@@ -432,12 +432,12 @@
         (setf (gethash key %*files*) (cons contents (setq %*file-clock* (+ %*file-clock* 1)))))))
 
 (defun probe-file (pathspec)
-  ;; every directory exists on the volume in memory; a mounted volume knows its own
+  ;; a directory exists on the volume in memory once it is made or holds a file (Quicklisp's setup
+  ;; asks whether its dists/ exists); a mounted volume knows its own
   (let ((p (translate-logical-pathname (merge-pathnames pathspec))))
     (cond ((%file-entry p) (parse-namestring (%file-key p)))
           ((and (null (pathname-name p)) (null (pathname-type p)) (not (wild-pathname-p p)))
-           (let ((mount (%mount-of (namestring p))))
-             (if (or (null mount) (%mount-call mount :directory-p (namestring p))) p nil)))
+           (if (%directory-exists-p (namestring p)) p nil))
           (t nil))))
 
 (defun truename (pathspec)

@@ -95,3 +95,43 @@ DRIVERS.md 2's driver framework: there is no `OS::NETWORK-DEVICE` class, no defe
 static receive ring. When the L2 OS and interrupts exist, the driver's queue code carries over and
 its polling loop becomes the deferred half. Files written on the target live only in the volume in
 memory (D42) until CLC can reach the data disk, so anything downloaded is lost at power-off.
+
+## D56. The whole Quicklisp client on the target, with package ASDF stood in until ASDF loads (D44; M9)
+**Problem.** D44 cross-compiled only the client's network files (`ql-http:fetch`). The rest of
+the client installs dists and releases: gunzip (`deflate.lisp`), tar (`minitar.lisp`), CDB
+indexes (`cdb.lisp`), dists (`dist.lisp`), `setup`, `quickload`. Several of its files read
+`asdf:` symbols, and ASDF does not run on DJOS yet.
+**Decision.**
+- **The whole client.** `clc-quicklisp.lisp` cross-compiles the client's files in quicklisp.asd's
+  order (`*quicklisp-client-files*`), with one exception: `bundle.lisp` (`bundle-systems`) reads
+  `bundle-template.lisp`, which sits beside its source, when it loads. That makes 24 units with
+  the port files, compiled once per session (`quicklisp-units`).
+- **Package ASDF stood in.** Port file `ql-djos-asdf.lisp`, loaded after QL-INFO, defines
+  package `ASDF` with the names the client uses:
+  - `find-system` finds only ASDF's own system, "asdf", which systems.txt lists as every
+    system's dependency;
+  - `load-system` signals "ASDF is not on DJOS yet";
+  - `clear-system`, `map-systems` and `initialize-source-registry` do nothing;
+  - the `missing-dependency` conditions are defined.
+
+  While the client compiles, the host's ASDF is renamed aside with its QL-* packages, so
+  `asdf:` symbols land in the stand-in's package (on the host, ASDF's symbols live in its
+  `ASDF/...` subpackages, which the target lacks). The real ASDF replaces the stand-in.
+- **CLC: compile-time defining forms.** In `(eval-when (:compile-toplevel :load-toplevel) ...)`,
+  CLC hands `defvar`, `defparameter` and `defconstant` to the host as written, as it already
+  did `defun` (CLHS 3.2.3.1). Their expansions are target code (`%symbol-set`), so the host
+  cannot evaluate them. deflate.lisp defines its window size this way.
+- **`probe-file` of a directory on the volume in memory** is true only once the directory is
+  made or holds a file. Before, every directory existed, so `ql:setup` thought its `dists/`
+  was installed.
+**Result.** On the target, `ql:setup` installs the Quicklisp dist into `/quicklisp/`.
+`find-system` builds its CDB indexes, and `ensure-installed` downloads a release's .tgz,
+gunzips it and untars it. `quickload` resolves a system and its dependencies, installs them,
+and stops at `asdf:load-system`.
+**Limitation.**
+- Building the CDB indexes needs more than a 512 MiB guest's heap (CLC-QEMU `quicklisp-setup`
+  boots with 2 GiB).
+- `/quicklisp/` is the volume in memory; nothing yet puts it on a mounted volume (FAT32 or
+  LFS).
+- No `bundle-systems`.
+- Next: ASDF and UIOP on the target, with a `:djos` port layer.

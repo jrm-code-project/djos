@@ -4,6 +4,26 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The whole Quicklisp client on the target (2026-12-09, D56). New CLC-QEMU test
+  `quicklisp-setup` (7 checks, WHPX; needs the internet). It loads 24 cross-compiled units (the
+  client without `bundle.lisp`, QL-INFO, the ASDF stand-in and the port).
+  - `ql:setup` installs the dist "quicklisp" (releases.txt 574 KB and systems.txt 472 KB, at about
+    125 KB/s).
+  - `find-system "alexandria"` builds the CDB indexes.
+  - `ensure-installed` fetches alexandria's .tgz (57 KB), gunzips and untars it, and its .asd
+    reads back.
+  - `quickload` stops at the stand-in's `load-system`.
+
+  `quicklisp-http-fetch` passes on the whole client too. Four runs failed before the pass:
+  - The host could not evaluate deflate.lisp's
+    `(eval-when (:compile-toplevel ...) (defconstant ...))`; CLC now hands such definitions to the
+    host as written.
+  - `bundle.lisp` reads its template at load time.
+  - `probe-file` called every directory present, so `ql:setup` skipped the install.
+  - The arena was exhausted building the CDBs in a 512 MiB guest.
+
+  A last run failed because `quickload` found no system "asdf", which a real ASDF provides.
+
 - M7 step 4, the bootstrap fixpoint (2026-12-09, D48). CLC-SELFHOST `disk-fixed-point` (2 checks):
   booted with no input from a 64 MiB self-host disk, the target compiles sysraw, font, kernel and
   disk-image.lisp, assembles the kernel (222,208 bytes), writes the initrd (16,016,056 bytes) and the

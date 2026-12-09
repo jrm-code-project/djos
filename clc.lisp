@@ -901,9 +901,11 @@ the runtime, which gives the target the expanders and their helpers); the compil
     (add-toplevel-node (convert form env))))
 
 (defun process-toplevel (form env compile-time-too)
-  ;; a DEFUN the compiler also evaluates: the host defines it as written (CLC's expansion is target
-  ;; code), and the target gets it compiled
-  (when (and compile-time-too (consp form) (eq (car form) 'defun) (not (eq *toplevel-mode* :target-only)))
+  ;; a DEFUN, DEFVAR, DEFPARAMETER or DEFCONSTANT the compiler also evaluates (in an EVAL-WHEN with
+  ;; :COMPILE-TOPLEVEL): the host evaluates it as written (CLC's expansion is target code), and the
+  ;; target gets it compiled; the expansion's notes (%NOTE-CONSTANT, ...) still act on the host
+  (when (and compile-time-too (consp form) (member (car form) '(defun defvar defparameter defconstant))
+             (not (eq *toplevel-mode* :target-only)))
     (host-eval form)
     (setq compile-time-too nil))
   (let ((form (clc-macroexpand form env)))

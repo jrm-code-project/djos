@@ -16,8 +16,12 @@
 (defparameter *quicklisp-client-info-url* "http://beta.quicklisp.org/client/quicklisp.sexp"
   "The current client's client-info (Quicklisp's subscription URL).")
 
-(defparameter *quicklisp-network-files* '("package" "utils" "config" "impl" "impl-util" "network" "progress" "http")
-  "The client files the network needs, in quicklisp.asd's order: enough for QL-HTTP:FETCH.")
+(defparameter *quicklisp-client-files*
+  '("package" "utils" "config" "impl" "impl-util" "network" "progress" "http" "deflate" "minitar" "cdb"
+    "dist" "setup" "client" "fetch-gzipped" "client-info" "client-update" "dist-update" "misc"
+    "local-projects")
+  "The client's files, in quicklisp.asd's order, without bundle.lisp (BUNDLE-SYSTEMS): it reads
+bundle-template.lisp, beside its own source, when it loads.")
 
 (defun quicklisp-cache-directory ()
   (merge-pathnames "build/quicklisp/" (asdf:system-source-directory "djos-clc")))
@@ -91,8 +95,11 @@ when missing."
             collect (cons (pathname-name name) (remove #\Return (sb-ext:octets-to-string data :external-format :utf-8))))))
 
 (defun quicklisp-host-package-p (package)
+  "True for the host's Quicklisp packages, and for its ASDF, whose name the client's files read as
+the target's (ql-djos-asdf.lisp)."
   (let ((name (package-name package)))
-    (or (eql 0 (search "QL-" name)) (string= name "QUICKLISP-CLIENT") (string= name "QUICKLISP"))))
+    (or (eql 0 (search "QL-" name)) (string= name "QUICKLISP-CLIENT") (string= name "QUICKLISP")
+        (string= name "ASDF") (member "ASDF" (package-nicknames package) :test #'string=))))
 
 (defun call-with-host-quicklisp-aside (thunk)
   "Calls THUNK with the host's Quicklisp packages renamed (%HOST-name, no nicknames); afterwards
@@ -151,22 +158,32 @@ its *VERSION*, the client's version, goes in the User-Agent of Quicklisp's HTTP 
                (defvar ql-info:*version* ~S)~%"
           (getf (quicklisp-client-info) :version)))
 
-(defun quicklisp-network-units ()
-  "QL-INFO, the client's network files and the DJOS port (ql-djos-setup.lisp after package.lisp,
-ql-djos.lisp last), cross-compiled: a list of (name . COFF bytes)."
+(defvar *quicklisp-units* nil "QUICKLISP-UNITS' result, once per session.")
+
+(defun quicklisp-units ()
+  "QL-INFO, the ASDF stand-in, the client's files and the DJOS port (ql-djos-setup.lisp after
+package.lisp, ql-djos.lisp last), cross-compiled: a list of (name . COFF bytes)."
+  (or *quicklisp-units*
+      (setq *quicklisp-units* (compile-quicklisp-units))))
+
+(defun compile-quicklisp-units ()
   (split-runtime)                       ; the runtime's macros, for the compiler
-  (let ((sources (quicklisp-client-sources)))
+  (let ((sources (quicklisp-client-sources))
+        (asdf (port-source "ql-djos-asdf"))
+        (setup (port-source "ql-djos-setup"))
+        (port (port-source "ql-djos")))
     (call-with-host-quicklisp-aside
      (lambda ()
        (cross-compile-units
         (list* (cons "ql-info" (quicklisp-info-source))
-               (append (loop for name in *quicklisp-network-files*
+               (cons "ql-djos-asdf" asdf)
+               (append (loop for name in *quicklisp-client-files*
                              collect (cons name (or (cdr (assoc name sources :test #'string=))
                                                     (error "The Quicklisp client has no ~A.lisp." name)))
                              ;; QL-SETUP, which the files after package.lisp use as they load
                              when (string= name "package")
-                               collect (cons "ql-djos-setup" (port-source "ql-djos-setup")))
-                       (list (cons "ql-djos" (port-source "ql-djos"))))))))))
+                               collect (cons "ql-djos-setup" setup))
+                       (list (cons "ql-djos" port)))))))))
 
 (defun port-source (name)
   (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" (format nil "~A.lisp" name))))
@@ -190,8 +207,40 @@ the network.  Needs the host to reach beta.quicklisp.org."
                                   (with-open-file (s "/tmp/quicklisp.txt")
                                     (format t "~&QLFIRST ~A~%" (read-line s))))
                                 :timeout 300 :qemu-arguments *qemu-network-arguments*
-                                :extra-files (quicklisp-initrd-files (quicklisp-network-units)))))
+                                :extra-files (quicklisp-initrd-files (quicklisp-units)))))
         (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-          (has "DJOS: fasloaded /boot/ql-11-ql-djos.fasl")
+          (has (format nil "DJOS: fasloaded /boot/ql-~2,'0D-ql-djos.fasl" (length (quicklisp-units))))
           (has "QLFIRST name: quicklisp")
+          (has "DJOS: compiled code returned")))))
+
+(test quicklisp-setup
+  "The whole Quicklisp client on the target: QL:SETUP installs the Quicklisp dist into /quicklisp/
+(its distinfo, then the release and system indexes as CDB files); ENSURE-INSTALLED downloads a
+release's .tgz, gunzips and untars it; QUICKLOAD gets as far as ASDF, which is not on DJOS yet.
+Needs the host to reach beta.quicklisp.org."
+  (if (not (host-resolves? "beta.quicklisp.org"))
+      (skip "the host cannot resolve beta.quicklisp.org")
+      (let ((output (boot-split '((flet ((ql (name package &rest arguments)
+                                           (apply (find-symbol name package) arguments)))
+                                    (djos-system::network-start)
+                                    (format t "~&SETUP ~S~%" (ql "SETUP" "QUICKLISP-CLIENT"))
+                                    (format t "~&DISTS ~S~%" (mapcar (find-symbol "NAME" "QL-DIST") (ql "ALL-DISTS" "QL-DIST")))
+                                    (let ((system (ql "FIND-SYSTEM" "QL-DIST" "alexandria")))
+                                      (format t "~&SYSTEM ~A~%" (ql "NAME" "QL-DIST" system))
+                                      (ql "ENSURE-INSTALLED" "QL-DIST" (ql "RELEASE" "QL-DIST" "alexandria"))
+                                      (let ((file (ql "INSTALLED-ASDF-SYSTEM-FILE" "QL-DIST" system)))
+                                        (format t "~&ASD ~A ~S~%" (file-namestring file) (and (probe-file file) t))
+                                        (with-open-file (s file) (format t "~&ASD-FORM ~S~%" (car (read s))))))
+                                    (format t "~&QUICKLOAD ~A~%"
+                                            (handler-case (ql "QUICKLOAD" "QUICKLISP-CLIENT" "alexandria" :silent t)
+                                              (error (e) (princ-to-string e))))))
+                                :timeout 900 :memory 2048 :qemu-arguments *qemu-network-arguments*
+                                :extra-files (quicklisp-initrd-files (quicklisp-units)))))
+        (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+          (has "SETUP T")
+          (has "DISTS (\"quicklisp\")")
+          (has "SYSTEM alexandria")
+          (has "ASD alexandria.asd T")
+          (has "ASD-FORM DEFSYSTEM")
+          (has "QUICKLOAD ASDF is not on DJOS yet: cannot load system alexandria.")
           (has "DJOS: compiled code returned")))))
