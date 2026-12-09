@@ -719,13 +719,17 @@ volume label in lower case); returns the mount point."
   t)
 
 (defun mount-disks ()
-  "Mounts the first FAT32 volume of each block device that has one; the mount points."
+  "Mounts the first FAT32 volume of each block device that has one, the data volume (the partition
+named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
   (loop for d in (block-devices)
         for p = (ignore-errors (find-if (lambda (p) (%fat32-boot-sector-p (block-read d (partition-first p) 1)))
                                         (disk-partitions d)))
         when (and p (not (find-if (lambda (v) (and (eq (%volume-device v) d) (= (%volume-first v) (partition-first p))))
                                   %*volumes*)))
-          collect (mount d :partition p)))
+          collect (mount d :partition p
+                           :at (and (equal (partition-name p) "DJOS-DATA")
+                                    (not (find "/data/" %*volumes* :key #'%volume-mount-point :test #'string-equal))
+                                    "/data/"))))
 
 (defun delete-directory (pathspec)
   "Deletes the empty directory PATHSPEC on a mounted volume; T."

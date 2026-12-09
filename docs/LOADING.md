@@ -393,9 +393,10 @@ halts.
 ### 6.2 Compile and load a file
 
 Boot with `.\run-qemu.ps1 -Genesis` (or `.\run-hyperv.ps1 -Genesis -Name
-DJOS-Genesis`). The genesis disk has no data disk: files live on the **in-memory
-volume** and are gone when the machine powers off. Create a file, compile it to native
-code and load the result:
+DJOS-Genesis`). Files under `/tmp/` (any path outside a mount point) live on the
+**in-memory volume** and are gone when the machine powers off. Under QEMU the data disk
+is mounted at `/data/` (DECISIONS.md D50), and the same steps there keep the source and
+the FASL across boots. Create a file, compile it to native code and load the result:
 
 ```lisp
 * (with-open-file (s "/tmp/g.lisp" :direction :output)

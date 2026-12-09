@@ -483,6 +483,10 @@ loop goes on.  Sets *, ** and *** and +, ++ and +++."
   (%vmbus-keyboard-start)
   (%console-enable-input)
   (%console-interrupts-start)
+  ;; the disks' FAT32 volumes (fat.lisp, D50), unmounted again when the listener ends
+  (when (fboundp 'mount-disks)
+    (handler-case (funcall 'mount-disks)
+      (error (e) (format t "~&DJOS: mounting the disks: ~A~%" e))))
   (format t "~&DJOS listener: ~A ~A; (quit) leaves.~%" (lisp-implementation-type) (lisp-implementation-version))
   (let ((*package* (find-package "COMMON-LISP-USER")) (eof (list nil)))
     (catch '%listener-quit
@@ -502,6 +506,9 @@ loop goes on.  Sets *, ** and *** and +, ++ and +++."
             (fresh-line)
             (format t ";; error: ~A" e)))))
     (fresh-line)
+    (when (fboundp 'unmount)
+      (handler-case (funcall 'unmount)
+        (error (e) (format t "~&DJOS: unmounting: ~A~%" e))))
     (write-line "DJOS: listener done")
     t))
 

@@ -329,8 +329,8 @@ spec and DECISIONS.md, never silently.
 
 ## 11. Immediate Next Actions
 
-1. **M6, continued.** Attach a data disk to the genesis listener and mount it at boot, unmount
-   at `quit` (D50); the MADT for the I/O APIC and the CPU
+1. **M6, continued.** StorVSC in the CLC runtime, so the listener reaches the data disk under
+   Hyper-V too (D50 has virtio-blk only); the MADT for the I/O APIC and the CPU
    list; the i8042's IRQ 1 and the VMBus SINT for the keyboards; then NVMe and LFS.
 2. Finish the Quicklisp client on the target (D44), then ASDF/UIOP.
 3. Split the kernel lock (D45 step 5) where contention shows: allocation regions per thread for

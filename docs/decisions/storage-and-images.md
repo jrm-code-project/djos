@@ -131,6 +131,9 @@ from the initrd.
   marks the volume clean and writes the next-free hint. `disks`,
   `disk-partitions`, `mount-disks` and `delete-directory` are in
   COMMON-LISP-USER.
+- **The listener.** It mounts every disk's first FAT32 volume when it starts
+  (`mount-disks`; the partition named DJOS-DATA at `/data/`), and unmounts
+  them when it ends. `run-qemu.ps1 -Genesis` attaches the data disk.
 **Rejected.**
 - Mounting under a pathname host or device (`djos:src;a.lisp`). Hosts are
   logical pathnames in CL, and a directory prefix needs no change to parsing
@@ -142,7 +145,8 @@ from the initrd.
 **Limitation.**
 - Whole files only.
 - 512-byte sectors only.
-- `quit` does not unmount yet.
+- Only the listener unmounts: powering off any other way leaves a mounted
+  volume dirty, and it then mounts read-only.
 - Times are the RTC's, taken as UTC.
 - Characters beyond the Basic Multilingual Plane are refused in names.
 - `rename-file` replaces an existing file.

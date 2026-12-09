@@ -5,6 +5,11 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- The data disk in the genesis listener (2026-12-09, D50; M6). CLC-QEMU `genesis-disk-listener`
+  (22 checks, WHPX) now attaches a 64 MiB data disk made by data-disk.lisp. The listener mounts it
+  at `/data/` and reads the host's file. A source written there is compiled to `/data/sq.fasl`,
+  fasloaded and called. At `(quit)` the listener unmounts the volume, and the host then finds both
+  files with its own reader, with the volume clean.
 - FAT32 volumes in the CLC runtime (2026-12-09, D50; M6). CLC-QEMU `fat32-volume` (26 checks,
   WHPX). The host writes a 64 MiB GPT disk with disk-image.lisp: an 8.3 file, a long-named file,
   a 100,000-byte file and a source file in a subdirectory. On the target, `(mount 0)` mounts it at

@@ -6,7 +6,8 @@
 #   .\run-qemu.ps1 -NoDataDisk  without the data disk
 #   .\run-qemu.ps1 -Genesis     boot build\genesis\djos-genesis.img: genesis loads CLC's runtime and
 #                               compiler from the initrd, then the listener reads COM1 (this terminal);
-#                               a virtio-net NIC on QEMU's user network is attached
+#                               a virtio-net NIC on QEMU's user network is attached, and the data disk,
+#                               which the listener mounts at /data/ (DECISIONS.md D50)
 #   .\run-qemu.ps1 -Cpus 4      give the machine 4 CPUs (default 1): CLC's threads run on all of them
 #                               (DECISIONS.md D45); the OS session uses only the first
 #   .\run-qemu.ps1 -Accel tcg   run on QEMU's emulator instead of the Windows Hypervisor Platform
@@ -36,10 +37,9 @@ $ErrorActionPreference = 'Stop'
 $image = Join-Path $PSScriptRoot 'build\djos.img'
 if ($Genesis) {
     # the genesis disk (COLD.md 6.9): CLC's runtime and compiler from the initrd, the listener on
-    # COM1 (this terminal); no framebuffer console and no data disk
+    # COM1 (this terminal); no framebuffer console.  The listener mounts the data disk at /data/
     $image = Join-Path $PSScriptRoot 'build\genesis\djos-genesis.img'
     $Headless = $true
-    $NoDataDisk = $true
     if (-not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = 2048 }
 }
 

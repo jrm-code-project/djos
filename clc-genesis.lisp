@@ -72,9 +72,10 @@ the boot; the initrd also holds EXTRA-FILES ((name . contents) ...)."
 ;;; ---- talking to the listener over QEMU's serial port (TCP: file character devices take no input
 ;;; on Windows)
 
-(defun listener-session (image lines &key (port 45893) (timeout 600) (memory 2048))
+(defun listener-session (image lines &key (port 45893) (timeout 600) (memory 2048) qemu-arguments)
   "Boots the raw disk IMAGE in QEMU and sends LINES, one each time the listener prompts \"* \";
-returns everything the guest wrote, up to the kernel's final message or TIMEOUT seconds."
+returns everything the guest wrote, up to the kernel's final message or TIMEOUT seconds.
+QEMU-ARGUMENTS are added to QEMU's command line."
   (require :sb-bsd-sockets)
   (let ((process (sb-ext:run-program
                   *qemu*
@@ -82,7 +83,7 @@ returns everything the guest wrote, up to the kernel's final message or TIMEOUT 
                          "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
                          "-drive" (format nil "file=~A,format=raw" (namestring image))
                          "-serial" (format nil "tcp:127.0.0.1:~D,server=on,wait=on" port)
-                         (djos-kernel:qemu-accelerator-arguments))
+                         (append qemu-arguments (djos-kernel:qemu-accelerator-arguments)))
                   :wait nil :output nil :error nil))
         (socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp))
         (text (make-array 0 :element-type 'character :adjustable t :fill-pointer 0)))
@@ -119,10 +120,16 @@ returns everything the guest wrote, up to the kernel's final message or TIMEOUT 
 (test genesis-disk-listener
   "The genesis disk boots on its own: genesis links the runtime and the compiler from the initrd on
 the disk, and the listener reads, compiles (natively) and runs what is typed on COM1, which
-interrupts through the I/O APIC."
+interrupts through the I/O APIC.  A data disk (DATA-DISK.md 2) is mounted at /data/ when the
+listener starts: a file on it is read, a source written there is compiled to it and loaded, and the
+volume is clean again after QUIT."
   (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory))
-         (output (listener-session
+         (data (merge-pathnames (format nil "djos-data-~D.img" (random 1000000 (make-random-state t))) directory))
+         (output (progn
+                   (djos-disk-image:write-data-disk data :size-mib 64 :cluster-bytes 512
+                                                         :files (list (cons "hello.txt" (map 'vector #'char-code (format nil "from the host~%")))))
+                   (listener-session
                   image
                   '("(+ 1 2)"
                     "(defun sq (x) (* x x))"
@@ -134,7 +141,15 @@ interrupts through the I/O APIC."
                     "(fasload \"/tmp/g.fasl\")"
                     "(list (cube 3) (compiled-function-p #'cube) (package-name *package*))"
                     "(list :console-interrupts (plusp (djos-system::%interrupt-count djos-system::%*console-vector*)))"
-                    "(quit)"))))
+                    "(mapcar #'namestring (directory \"/data/*.*\"))"
+                    "(with-open-file (s \"/data/HELLO.TXT\") (read-line s))"
+                    "(with-open-file (s \"/data/sq.lisp\" :direction :output) (write-string \"(defun sq3 (x) (* x x x))\" s))"
+                    "(compile-file \"/data/sq.lisp\" :output-file \"/data/sq.fasl\")"
+                    "(fasload \"/data/sq.fasl\")"
+                    "(sq3 4)"
+                    "(quit)")
+                  :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
+                                        "-device" "virtio-blk-pci,drive=data,disable-legacy=on")))))
     (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "DJOS: genesis: initrd of")
       (has "DJOS: fasloaded /boot/packages.fasl")
@@ -147,8 +162,23 @@ interrupts through the I/O APIC."
       (has (format nil "(* 6 7)~%42"))
       (has (format nil "~%(27 T \"COMMON-LISP-USER\")"))
       (has "(:CONSOLE-INTERRUPTS T)")      ; typed bytes arrive by the I/O APIC (D47)
+      (has "DJOS: mounted virtio-blk at ")
+      (has "at /data/")
+      (has "\"/data/hello.txt\"")
+      (has "\"from the host\"")
+      (has (format nil "(sq3 4)~%64"))
+      (has "DJOS: unmounted /data/")
       (has "DJOS: listener done")
-      (has "DJOS: compiled code returned"))))
+      (has "DJOS: compiled code returned"))
+    ;; the host finds the source and its FASL on the data disk, and the volume clean
+    (let ((disk (with-open-file (in data :element-type '(unsigned-byte 8))
+                  (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
+      (is (equal (map 'string #'code-char (or (djos-disk-image:read-disk-file disk "sq.lisp") #()))
+                 "(defun sq3 (x) (* x x x))"))
+      (is (plusp (length (djos-disk-image:read-disk-file disk "sq.fasl"))))
+      (let* ((base (* 2048 512)) (fat (+ base (* 512 (djos-disk-image::get-integer disk (+ base 14) 2)))))
+        (is (logbitp 27 (djos-disk-image::get-integer disk (+ fat 4) 4)))))
+    (ignore-errors (delete-file data))))
 
 ;;; ---- the self-host disk: no input at all
 

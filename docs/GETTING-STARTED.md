@@ -195,7 +195,7 @@ The test suites follow the same rule. `run-tests.lisp --accel NAME` or
 .\run-qemu.ps1 -Genesis
 ```
 
-This boots `build/genesis/djos-genesis.img` headless with 2 GiB and no data disk. The
+This boots `build/genesis/djos-genesis.img` headless with 2 GiB and the data disk. The
 kernel loads the CLC runtime module by module from the disk, then the compiler, then
 starts the listener on COM1, which is this terminal:
 
@@ -204,16 +204,39 @@ DJOS: genesis: initrd of N bytes, M files
 DJOS: fasloaded /boot/lists.fasl, ...
 ...
 DJOS: fasloaded /warm/compiler.fasl, ...
+DJOS: block: virtio-blk at ..., N sectors (... MiB), MSI-X vector ...
+DJOS: mounted virtio-blk at ... ("DJOSDATA", ... MiB) at /data/
 DJOS listener: ...; (quit) leaves.
 * (+ 1 2)
 3
 * (quit)
+DJOS: unmounted /data/
 DJOS: listener done
 ```
 
 The listener evaluates full Common Lisp in `COMMON-LISP-USER`. An error is reported,
 and the listener goes on. [LOADING.md](LOADING.md) section 6 shows how to compile files
 there.
+
+**Files on the data disk.** The listener mounts the data disk's FAT32 volume at `/data/`
+when it starts and unmounts it at `(quit)` (DECISIONS.md D50). The disk is the one
+`run-hyperv.ps1 -MountData` shows on Windows. CL's own file functions work on it:
+
+```lisp
+(directory "/data/*.*")
+(with-open-file (s "/data/notes.txt" :direction :output :if-exists :supersede)
+  (write-line "written on DJOS" s))
+(compile-file "/data/src/hello.lisp" :output-file "/data/hello.fasl")
+(fasload "/data/hello.fasl")
+```
+
+Paths outside a mount point are on the volume in memory, which is gone at the next boot.
+`(disks)` lists the block devices, their partitions and what is mounted. `(mount 0)`
+mounts another disk's volume at `/label/`, and `(unmount "/data/")` unmounts one. Files
+are read and written whole, so they must fit in memory. Quit with `(quit)` rather than by
+closing QEMU, so that the volume is marked clean: Windows offers to check a volume left dirty,
+and DJOS then mounts it read-only. With `-NoDataDisk` nothing is mounted. Under Hyper-V the
+listener has no disk driver yet (no StorVSC in the CLC runtime).
 
 **Threads.** The listener runs preemptive threads with SBCL's names (DECISIONS.md D45):
 `make-thread`, `join-thread`, `thread-yield`, `current-thread`, mutexes (`make-mutex`,
@@ -270,7 +293,7 @@ with it.
 qemu-system-x86_64 -machine q35 -m 2048 -smp 4 -no-reboot -display none -serial stdio \
   -accel kvm \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \
-  -drive file=build/genesis/djos-genesis.img,format=raw   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=on
+  -drive file=build/genesis/djos-genesis.img,format=raw   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=on   -drive file=data/djos-data.vhdx,format=vhdx,if=none,id=data -device virtio-blk-pci,drive=data,disable-legacy=on
 ```
 
 ### 4.4 The cold image
