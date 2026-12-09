@@ -118,7 +118,7 @@ time any Lisp code does."
     (car entry)))
 
 (defun %write-file-bytes (filespec bytes)
-  (setf (gethash (%file-key filespec) %*files*) (cons bytes (setq %*file-clock* (+ %*file-clock* 1))))
+  (%store-file (%file-key filespec) bytes)
   (parse-namestring (%file-key filespec)))
 
 (defvar %*genesis-modules* 0

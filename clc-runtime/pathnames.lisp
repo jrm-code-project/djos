@@ -397,13 +397,47 @@
     (when (wild-pathname-p p) (error 'file-error :pathname pathname))
     (namestring p)))
 
-(defun %file-entry (pathname) (gethash (%file-key pathname) %*files*))
+;;; Mounted volumes (fat.lisp, D50): a key under a mount point, such as "/djos/src/a.lisp" under
+;;; "/djos/", belongs to the volume, whose handler is called with an operation and the rest of the
+;;; key ("src/a.lisp"; a directory ends in "/", the root is ""):
+;;;   :ENTRY rest            -> (contents . write-date) of a file, or NIL
+;;;   :STORE rest contents   -> creates or replaces the file (contents a string or a vector of bytes)
+;;;   :DELETE rest           -> T, or NIL when there is no such file
+;;;   :RENAME rest new-rest  -> moves a file within the volume
+;;;   :DIRECTORY-P rest      -> true when the directory exists
+;;;   :MAKE-DIRECTORY rest   -> makes one directory, whose parent exists
+;;;   :FILES rest recursive  -> the rests of the files in a directory (and its subdirectories)
+;;; Everything else is the volume in memory.
+
+(defvar %*mounts* '() "The mounted volumes: (mount-point . handler), longest mount point first.")
+
+(defun %mount-of (key)
+  "The mount (mount-point . handler) KEY lies under, or NIL."
+  (find-if (lambda (m) (let ((point (car m)))
+                         (and (>= (length key) (length point)) (string= point key :end2 (length point)))))
+           %*mounts*))
+
+(defun %mount-call (mount operation key &rest arguments)
+  (apply (cdr mount) operation (subseq key (length (car mount))) arguments))
+
+(defun %file-entry (pathname)
+  (let* ((key (%file-key pathname)) (mount (%mount-of key)))
+    (if mount (%mount-call mount :entry key) (gethash key %*files*))))
+
+(defun %store-file (key contents)
+  "Creates or replaces the file KEY with CONTENTS (a string, or a vector of bytes)."
+  (let ((mount (%mount-of key)))
+    (if mount
+        (%mount-call mount :store key contents)
+        (setf (gethash key %*files*) (cons contents (setq %*file-clock* (+ %*file-clock* 1)))))))
 
 (defun probe-file (pathspec)
-  ;; every directory exists on the volume in memory
+  ;; every directory exists on the volume in memory; a mounted volume knows its own
   (let ((p (translate-logical-pathname (merge-pathnames pathspec))))
     (cond ((%file-entry p) (parse-namestring (%file-key p)))
-          ((and (null (pathname-name p)) (null (pathname-type p)) (not (wild-pathname-p p))) p)
+          ((and (null (pathname-name p)) (null (pathname-type p)) (not (wild-pathname-p p)))
+           (let ((mount (%mount-of (namestring p))))
+             (if (or (null mount) (%mount-call mount :directory-p (namestring p))) p nil)))
           (t nil))))
 
 (defun truename (pathspec)
@@ -418,24 +452,33 @@
   nil)
 
 (defun delete-file (filespec)
-  (let ((key (%file-key filespec)))
-    (unless (nth-value 1 (gethash key %*files*)) (error 'file-error :pathname filespec))
-    (remhash key %*files*)
+  (let* ((key (%file-key filespec)) (mount (%mount-of key)))
+    (if mount
+        (unless (%mount-call mount :delete key) (error 'file-error :pathname filespec))
+        (progn (unless (nth-value 1 (gethash key %*files*)) (error 'file-error :pathname filespec))
+               (remhash key %*files*)))
     t))
 
 (defun rename-file (filespec new-name)
   (let* ((old (%file-key filespec))
          (entry (gethash old %*files*))
          (new-pathname (merge-pathnames new-name (truename filespec)))
-         (new (%file-key new-pathname)))
-    (remhash old %*files*)
-    (setf (gethash new %*files*) entry)
+         (new (%file-key new-pathname))
+         (from (%mount-of old)) (to (%mount-of new)))
+    (cond ((and from (eq from to)) (%mount-call from :rename old (subseq new (length (car to)))))
+          ((or from to)                 ; between volumes: copied, then deleted
+           (%store-file new (car (%file-entry old)))
+           (delete-file old))
+          (t (remhash old %*files*)
+             (setf (gethash new %*files*) entry)))
     (values new-pathname (parse-namestring old) (parse-namestring new))))
 
 (defvar %*directories* (make-hash-table :test 'equal) "directory namestrings made by ENSURE-DIRECTORIES-EXIST")
 
 (defun %directory-exists-p (key)
-  ;; the root, a directory made, or one that holds a file
+  ;; the root, a directory made, or one that holds a file; a mounted volume knows its own
+  (let ((mount (%mount-of key)))
+    (when mount (return-from %directory-exists-p (%mount-call mount :directory-p key))))
   (or (string= key "/") (gethash key %*directories*)
       (block found
         (maphash (lambda (file entry)
@@ -456,7 +499,11 @@
                                                      :directory (subseq directory 0 end)
                                                      :name nil :type nil :version nil))))
                  (unless (%directory-exists-p key)
-                   (setf (gethash key %*directories*) t created t)
+                   (let ((mount (%mount-of key)))
+                     (if mount
+                         (%mount-call mount :make-directory key)
+                         (setf (gethash key %*directories*) t)))
+                   (setq created t)
                    (when verbose (format *standard-output* "~&Creating directory: ~A~%" key))))))
     (values pathspec created)))
 
@@ -471,6 +518,26 @@
                (declare (ignore entry))
                (when (pathname-match-p key pattern) (push (parse-namestring key) result)))
              %*files*)
+    ;; a mounted volume lists the directory the pattern starts in (its subdirectories too, when a
+    ;; directory component is wild); a pattern above the mount point lists the whole volume
+    (let* ((directory (pathname-directory pattern))
+           (fixed (if (consp directory)
+                      (loop for c in (cdr directory)
+                            while (and (stringp c) (not (find #\* c)) (not (find #\? c)))
+                            collect c)
+                      '()))
+           (start (format nil "/~{~A/~}" fixed))
+           (recursive (and (consp directory) (< (length fixed) (length (cdr directory))))))
+      (dolist (mount %*mounts*)
+        (let ((point (car mount)))
+          (cond ((and (>= (length start) (length point)) (string= point start :end2 (length point)))
+                 (dolist (rest (%mount-call mount :files start recursive))
+                   (let ((key (concatenate 'string point rest)))
+                     (when (pathname-match-p key pattern) (push (parse-namestring key) result)))))
+                ((and (> (length point) (length start)) (string= start point :end1 (length start)))
+                 (dolist (rest (funcall (cdr mount) :files "" t))
+                   (let ((key (concatenate 'string point rest)))
+                     (when (pathname-match-p key pattern) (push (parse-namestring key) result)))))))))
     (sort result #'string< :key #'namestring)))
 
 (defun user-homedir-pathname (&optional host)
@@ -499,7 +566,7 @@ bytes it takes; a byte that does not start a complete sequence is the character 
                            (external-format :default))
   (let* ((pathname (merge-pathnames filespec))
          (key (%file-key pathname))
-         (entry (gethash key %*files*))
+         (entry (%file-entry pathname))
          ;; the default for version :NEWEST is :NEW-VERSION (CLHS OPEN)
          (if-exists (cond (if-exists-p if-exists)
                           ;; as given: merging supplies :NEWEST to any name
@@ -561,17 +628,15 @@ bytes it takes; a byte that does not start a complete sequence is the character 
                   (setf (file-stream-position s) (+ i 1)
                         (file-stream-dirty s) t))))
         ;; created (or emptied) when opened, written back when closed
-        (unless entry (setf (gethash key %*files*) (cons "" (setq %*file-clock* (+ %*file-clock* 1))))))
+        (unless entry (%store-file key "")))
       ;; :IF-DOES-NOT-EXIST :CREATE makes an empty file for a probe as well
       (when (and (eq direction :probe) (null entry))
-        (setf (gethash key %*files*) (cons "" (setq %*file-clock* (+ %*file-clock* 1)))))
+        (%store-file key ""))
       (when (eq direction :probe) (setf (stream-open s) nil))
       (setf (stream-close-fn s)
             (lambda ()
               (when (member direction '(:output :io))
-                (setf (gethash key %*files*)
-                      (cons (if (every #'characterp data) (coerce (subseq data 0) 'simple-string) (coerce data 'simple-vector))
-                            (setq %*file-clock* (+ %*file-clock* 1)))))))
+                (%store-file key (if (every #'characterp data) (coerce (subseq data 0) 'simple-string) (coerce data 'simple-vector))))))
       s)))
 
 ;;; ---- loading and compiling files

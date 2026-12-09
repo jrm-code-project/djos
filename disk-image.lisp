@@ -416,7 +416,8 @@ DISK, or NIL if it is absent."
                      else
                        when (and (/= (aref directory o) #xE5)
                                  (not (logtest (aref directory (+ o 11)) #x08))
-                                 (or (string= (if (short-name? name) (short-name name) "")
+                                 ;; without regard to case, as FAT matches names (DATA-DISK.md 6.2)
+                                 (or (string= (if (short-name? (string-upcase name)) (short-name (string-upcase name)) "")
                                               (map 'string #'code-char (subseq directory o (+ o 11))))
                                      (and (plusp (length long)) (string-equal name long))))
                          return (values (logior (ash (get-integer directory (+ o 20) 2) 16)

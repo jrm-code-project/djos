@@ -1,9 +1,9 @@
-# Decisions D36–D37, D49: The Data Disk, Interim Images and Block Devices
+# Decisions D36–D37, D49–D50: The Data Disk, Interim Images, Block Devices and Volumes
 
 Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules.
 
 The FAT32 data disk shared with Windows, images as LFB1 bundles restored into a running session,
-and the block devices of the CLC runtime.
+and the block devices and FAT32 volumes of the CLC runtime.
 
 ## D36. A FAT32 data disk shared with Windows (DATA-DISK.md; OS 11, DRIVERS 1/14/15, HAL 11, STRATEGY 3)
 **Problem.** Nothing persists between boots: DJOS has no storage driver, and
@@ -89,3 +89,60 @@ flight (later, with a tag table, when something can use the throughput).
 **Limitation.** Data is copied byte by byte between the DMA buffer and the
 caller's vector. No GPT or file system above it yet; no NVMe or StorVSC in
 the CLC runtime.
+
+## D50. FAT32 volumes mounted into the CL file system (DATA-DISK 4, 6; M6)
+**Problem.** Above the block devices (D49), the CLC runtime needs partitions
+and the FAT32 file system of DATA-DISK.md 6, and CL's file functions must
+reach them. Until now those functions knew only the volume in memory, filled
+from the initrd.
+**Decision.**
+- **Partitions.** Runtime file `clc-runtime/fat.lisp`, a warm module after
+  `block`, reads a disk's GPT, checking the CRCs of the header and the entry
+  array. It falls back to the backup header, which makes the volume
+  read-only. Without a GPT it reads the MBR's FAT32 partitions, or a FAT32
+  volume on the whole disk.
+- **Mounting.** `(mount device)` mounts a FAT32 volume at a directory of the
+  pathname name space, by default `/LABEL/` with the label in lower case.
+  pathnames.lisp keeps a mount table: a key under a mount point goes to that
+  volume's handler (operations `:entry`, `:store`, `:delete`, `:rename`,
+  `:directory-p`, `:make-directory` and `:files`), and anything else to the
+  volume in memory. So `open`, `load`, `probe-file`, `directory`,
+  `delete-file`, `rename-file`, `ensure-directories-exist` and `compile-file`
+  work on disks unchanged.
+- **Files are whole.** A file is read when it is opened and written when the
+  stream closes. As in the memory volume, an output file is created when it
+  is opened. Strings are stored as UTF-8.
+- **DATA-DISK.md 6, as specified:**
+  - mount checks;
+  - long names checked against the short entry's checksum, and NTRes case
+    bits;
+  - case-insensitive matching;
+  - single-case 8.3 names written with case bits, other names with LFN
+    entries and a `BASIS~N` alias;
+  - allocation from the FSInfo hint, with the free count left "unknown";
+  - both FATs written;
+  - directories grown a zeroed cluster at a time;
+  - the dirty flag in FAT entry 1 and boot-sector byte `#x41`;
+  - the write ordering of 6.5, with a device flush between steps.
+
+  A dirty volume, one with a single active FAT, and one whose GPT came from
+  its backup mount read-only; a chain error makes a volume read-only.
+- **Locking and the user's functions.** Each volume has a mutex. `unmount`
+  marks the volume clean and writes the next-free hint. `disks`,
+  `disk-partitions`, `mount-disks` and `delete-directory` are in
+  COMMON-LISP-USER.
+**Rejected.**
+- Mounting under a pathname host or device (`djos:src;a.lisp`). Hosts are
+  logical pathnames in CL, and a directory prefix needs no change to parsing
+  or printing.
+- The block cache of DATA-DISK.md 4. Metadata other than the FAT is read
+  when needed, and FAT sectors are cached and written through. The cache
+  comes when its speed is needed.
+- File streams over clusters, to be added when files outgrow memory.
+**Limitation.**
+- Whole files only.
+- 512-byte sectors only.
+- `quit` does not unmount yet.
+- Times are the RTC's, taken as UTC.
+- Characters beyond the Basic Multilingual Plane are refused in names.
+- `rename-file` replaces an existing file.

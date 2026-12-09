@@ -5,6 +5,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- FAT32 volumes in the CLC runtime (2026-12-09, D50; M6). CLC-QEMU `fat32-volume` (26 checks,
+  WHPX). The host writes a 64 MiB GPT disk with disk-image.lisp: an 8.3 file, a long-named file,
+  a 100,000-byte file and a source file in a subdirectory. On the target, `(mount 0)` mounts it at
+  `/djos/`, and through CL's own functions the target:
+  - lists files with `directory`, flat and `**`;
+  - reads text and binary files, and `load`s the source file;
+  - makes nested directories with `ensure-directories-exist`;
+  - writes text, binary (70,000 bytes) and superseded files, under long names and single-case
+    8.3 names;
+  - renames into a subdirectory, deletes, and probes files and directories;
+  - signals FILE-ERROR for a missing file;
+  - unmounts.
+
+  The host's own FAT reader then finds every change. The GPT is still valid, both FATs are equal
+  and the volume is marked clean. OVMF had written NvVars on the volume at boot, and the target
+  lists it. disk-image.lisp's reader now matches short names without regard to case, so it
+  finds names the target stored with case bits, as Windows stores them.
 - Block devices in the CLC runtime (2026-12-09, D49; M6). CLC-QEMU `virtio-blk` (12 checks, WHPX):
   on a 2 MiB raw disk file attached as `virtio-blk-pci,disable-legacy=on`, the target finds the
   device (4096 sectors, MSI-X vector), reads one sector and 300 sectors across 64 KiB request
