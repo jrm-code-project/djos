@@ -1118,3 +1118,9 @@ the pathname of that file, or NIL) change the file, and boots it.  The image pli
         (is-true (< (search "DJOS: cold load finished" output) (search "DJOS: warm init" output)))
         (is (search "DJOS: warm code returned 45" output))
         (is (search "DJOS: compiled code returned 30" output))))))
+
+(test stack-overflow-without-console
+  ;; every kernel runs Lisp on its own stack above an unmapped guard page: unbounded recursion is a
+  ;; reported stack overflow, never the firmware's stack running into the descriptor tables (D45)
+  (let ((output (boot-and-capture '(defun main (a) (+ 1 (main a))) 0 :expect "stack overflow" :timeout 120)))
+    (is (search "DJOS: stack overflow" output) "~A" output)))

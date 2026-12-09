@@ -127,8 +127,11 @@ subject, or in a new file listed here.
   no Lisp, so nothing can run inside a cleanup yet. CLC's `cg-uwp` must set
   `INTERRUPTS_DISABLED` around its cleanups before deferred handlers,
   preemption or `interrupt-thread` exist.
-- M5 (D45) has reached step 1: the local APIC timer interrupts one CPU. There
-  are no threads, TLS bindings, scheduler or SMP yet.
+- M5 (D45) has reached step 2: the local APIC timer interrupts one CPU, and
+  R13 holds thread 0's block (allocation region, CLC's chains and values
+  buffer). There are no other threads, TLS bindings, scheduler or SMP yet. The
+  TLS area is 3808 slots, not 4064, because CLC's values buffer takes its top
+  2 KiB.
 
 ## 5. Validation record
 

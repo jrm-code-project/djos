@@ -39,8 +39,13 @@ region. R13 points at its first byte.
 
 ```
 R13 + 0x000 .. 0x0FF   fixed header (section 3)
-R13 + 0x100 .. 0x7FFF  TLS area (section 4): 4064 eight-byte slots
+R13 + 0x100 .. 0x77FF  TLS area (section 4): 3808 eight-byte slots
+R13 + 0x7800 .. 0x7FFF values buffer: 256 eight-byte slots (D45)
 ```
+
+The **values buffer** holds the values of a multiple-value return beyond what fits in
+registers (`MULTIPLE-VALUES-LIMIT` is 256). Its words are descriptors only while a
+multiple-value transfer is in flight, and they are never live across an interruptible point.
 
 Because R13-relative displacements are below 32 KiB, every header field and
 TLS slot is reachable with a `disp32`; the hot fields (offsets below `0x80`)
@@ -109,10 +114,10 @@ Rules:
 
 ## 4. The TLS Area
 
-Bytes `0x100 .. 0x7FFF` of the block are **thread-local symbol value cells**.
+Bytes `0x100 .. 0x77FF` of the block are **thread-local symbol value cells**.
 
 - A **TLS index** is the *byte offset from R13* of a cell: a multiple of 8 in
-  `[0x100, 0x7FF8]`. It is stored in the high 32 bits of the symbol header
+  `[0x100, 0x77F8]`. It is stored in the high 32 bits of the symbol header
   (OBJECT-LAYOUT.md 7; mirrored by COFF.md 5.4 `tls_index`). Index 0 means "no
   index assigned".
 - Reading special variable `S`: `mov rax,[R13 + idx]; cmp rax,NO_TLS_VALUE;
@@ -127,7 +132,7 @@ Bytes `0x100 .. 0x7FFF` of the block are **thread-local symbol value cells**.
 - When the immobile sweep (GC.md 6.9) frees a symbol that has an index, the
   index returns to the free list; before it is reused, every live thread's
   cell for that index is reset to `no-tls-value`.
-- **Exhaustion**: after 4064 indexes are in use, binding a new symbol signals
+- **Exhaustion**: after 3808 indexes are in use, binding a new symbol signals
   `tls-exhausted`. `THREAD_BLOCK_BYTES` and hence the capacity are a build
   parameter; changing it changes `abi_hash` and the core's recorded TLS size.
 - The whole TLS area is scanned **precisely** as tagged words (every cell is
@@ -353,7 +358,8 @@ A `thread` instance whose `thread_id` no longer matches its block's is *dead*.
 |----------|-------|
 | `THREAD_BLOCK_BYTES` | 32 KiB, page aligned |
 | Header size / TLS start | `0x100` |
-| TLS slots | 4064 (indexes `0x100`..`0x7FF8`, step 8) |
+| TLS slots | 3808 (indexes `0x100`..`0x77F8`, step 8) |
+| Values buffer | `0x7800`..`0x7FFF` (256 slots) |
 | `no-tls-value` | immediate marker (OBJECT-LAYOUT.md 3.3) |
 | Hot-field offsets | cons `0x00/0x08`, boxed `0x10/0x18`, unboxed `0x20/0x28`, `pseudo_atomic 0x30`, `binding_sp 0x38`, `self 0x40`, `lisp_thread 0x48`, `catch_block 0x50`, `unwind_block 0x58`, `interrupt_flags 0x60`, `gc_inhibit 0x68` |
 | Default stacks | control 2 MiB, binding 1 MiB, alien 1 MiB |

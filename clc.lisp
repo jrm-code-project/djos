@@ -1085,6 +1085,10 @@ runtime): the expander in the function cell and flag 8."
           (eval-when (:execute)
             (setq *package* (,(sys "%FIND-PACKAGE-OR-DIE") ,(string name))))))
 
+;;; Host only: on the target the runtime's own %DEFPACKAGE (environment.lisp) is the compile-time
+;;; effect, and this definition, compiled into the target's compiler, would replace it with one that
+;;; evaluates DEFPACKAGE, which calls %DEFPACKAGE again: an endless recursion.
+#+sbcl
 (defun djos-system::%defpackage (name options)
   "DEFPACKAGE's compile-time effect on the host (the runtime's DEFPACKAGE evaluates this at compile
 time, CLHS DEFPACKAGE): the host package NAME, made or brought in line with OPTIONS, so that later

@@ -8,17 +8,18 @@
 ;;; being collected, PROGV bindings), to an RSP saved in a slot (*BASE*).  Local exits restore RSP
 ;;; from the (base, depth) of their target.
 ;;;
-;;; Static space used by the generated code and its runtime (D38): the unwind chain, the binding
-;;; chain and the values buffer.
+;;; Per-thread state of the generated code and its runtime, in the thread block at R13 (THREADS.md
+;;; 3, D45): the unwind chain (CATCH_BLOCK), the binding chain (BINDING_SP) and the values buffer
+;;; (the top 2 KiB of the TLS area).
 ;;;   unwind entry (6 words, on the control stack): link, catch tag, RBP, binding chain, resume
 ;;;     address, kind (fixnum 0 catch, 1 block/tagbody, 2 unwind-protect)
 ;;;   binding record (3 words): old value, symbol, link
 
 (in-package "DJOS-CLC")
 
-(defconstant +chain-address+ (+ djos-constants:+static-base+ 8192) "Head of the unwind chain (a stack address or 0).")
-(defconstant +binding-address+ (+ djos-constants:+static-base+ 8200) "Head of the binding chain (a stack address or 0).")
-(defconstant +values-address+ (+ djos-constants:+static-base+ 8448) "The values buffer.")
+(defconstant +chain-offset+ #x50 "Head of the unwind chain (a stack address or 0): the thread block's CATCH_BLOCK.")
+(defconstant +binding-offset+ #x38 "Head of the binding chain (a stack address or 0): the thread block's BINDING_SP.")
+(defconstant +values-offset+ #x7800 "The values buffer, in the thread block (kernel.lisp +VALUES-OFFSET+).")
 (defconstant +values-limit+ 256 "MULTIPLE-VALUES-LIMIT.")
 (defconstant +runtime-root-slot+ 10 "Static root slot of the runtime's package registry.")
 
@@ -65,6 +66,7 @@
 (defun pop-reg (reg) (emit `(pop ,reg)) (decf *depth*))
 
 (defun absolute (address) `(@ ,address))
+(defun thread-operand (offset) `(@ (+ :r13 ,offset)))
 
 (defun fn-entry-label (fn)
   (or (fn-label fn)
@@ -171,12 +173,12 @@
 (defun emit-cons ()
   "RAX = (cons RAX RCX)."
   (let ((retry (new-label "CONS")) (ok (new-label "CONSOK")))
+    ;; the cons region is the thread block's CONS_FREE/CONS_END (THREADS.md 3)
     (emit `(:label ,retry)
-          '(mov :r8 :r13)
-          '(add :r13 16)
-          '(cmp :r13 :r14)
+          '(mov :r8 (@ :r13))
+          '(add :r8 16)
+          '(cmp :r8 (@ (+ :r13 8)))
           `(jbe ,ok)
-          '(sub :r13 16)
           '(push :rax)
           '(push :rcx)
           '(call :generic-alloc-trap)
@@ -184,9 +186,10 @@
           '(pop :rax)
           `(jmp ,retry)
           `(:label ,ok)
-          '(mov (@ :r8) :rax)
-          '(mov (@ (+ :r8 8)) :rcx)
-          `(lea :rax (@ (+ :r8 ,djos-constants:+list-lowtag+))))))
+          '(mov (@ :r13) :r8)
+          '(mov (@ (+ :r8 -16)) :rax)
+          '(mov (@ (+ :r8 -8)) :rcx)
+          `(lea :rax (@ (+ :r8 ,(- djos-constants:+list-lowtag+ 16)))))))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Stack bases
@@ -213,7 +216,7 @@
 ;;; ------------------------------------------------------------------------------------------
 ;;; Multiple values
 
-(defun buffer-operand (k) `(@ ,(+ +values-address+ (* 8 k))))
+(defun buffer-operand (k) `(@ (+ :r13 ,(+ +values-offset+ (* 8 k)))))
 
 (defun single (ctx) (when (eq ctx :mv) (emit '(mov :ecx 2))))
 
@@ -224,7 +227,7 @@
           '(push :rax) `(jmp ,done)
           `(:label ,multi)
           '(xor :r10d :r10d)
-          `(mov :r11 ,+values-address+)
+          `(lea :r11 (@ (+ :r13 ,+values-offset+)))
           `(:label ,loop)
           '(cmp :r10 :rcx) `(jae ,done)
           '(mov :r9 (@ (+ :r11 (* :r10 4))))
@@ -246,7 +249,7 @@
           '(pop :rax) `(jmp ,done)
           `(:label ,multi)
           '(mov :r10 :rcx)
-          `(mov :r11 ,+values-address+)
+          `(lea :r11 (@ (+ :r13 ,+values-offset+)))
           `(:label ,loop)
           '(test :r10 :r10) `(je ,(intern (format nil "~A-FIRST" loop) "KEYWORD"))
           '(sub :r10 2)
@@ -266,17 +269,17 @@
   "Pushes an unwind entry (the catch tag is RAX if TAG-IN-RAX) and makes it the chain's head."
   (emit `(push ,(fixnum-value kind))
         `(lea :r8 (@ ,resume)) '(push :r8)
-        `(mov :r8 ,(absolute +binding-address+)) '(push :r8)
+        `(mov :r8 ,(thread-operand +binding-offset+)) '(push :r8)
         '(push :rbp)
         (if tag-in-rax '(push :rax) '(push 0))
-        `(mov :r8 ,(absolute +chain-address+)) '(push :r8)
-        `(mov ,(absolute +chain-address+) :rsp))
+        `(mov :r8 ,(thread-operand +chain-offset+)) '(push :r8)
+        `(mov ,(thread-operand +chain-offset+) :rsp))
   (incf *depth* 6)
   (push (cons *base* *depth*) *unwind-entries*))
 
 (defun pop-unwind-entry ()
   (emit '(mov :r8 (@ :rsp))
-        `(mov ,(absolute +chain-address+) :r8)
+        `(mov ,(thread-operand +chain-offset+) :r8)
         '(add :rsp 48))
   (decf *depth* 6)
   (pop *unwind-entries*))
@@ -289,7 +292,7 @@ the entries it leaves off the chain."
     (when (plusp extra)
       (let ((outermost (nth (1- extra) *unwind-entries*)))
         (set-rsp (car outermost) (cdr outermost))
-        (emit '(mov :r8 (@ :rsp)) `(mov ,(absolute +chain-address+) :r8))))
+        (emit '(mov :r8 (@ :rsp)) `(mov ,(thread-operand +chain-offset+) :r8))))
     (set-rsp base depth)))
 
 ;;; ------------------------------------------------------------------------------------------
@@ -365,11 +368,11 @@ the entries it leaves off the chain."
 
 (defun bind-special (symbol value-slot)
   "Pushes a binding record for SYMBOL and gives it the value in VALUE-SLOT."
-  (emit `(mov :r8 ,(absolute +binding-address+)) '(push :r8))
+  (emit `(mov :r8 ,(thread-operand +binding-offset+)) '(push :r8))
   (load-symbol symbol)
   (emit '(push :rax)
         `(mov :r8 (@ (+ :rax ,(element-offset 0)))) '(push :r8)
-        `(mov ,(absolute +binding-address+) :rsp)
+        `(mov ,(thread-operand +binding-offset+) :rsp)
         `(mov :r8 ,(slot value-slot))
         `(mov (@ (+ :rax ,(element-offset 0))) :r8))
   (card-mark :rax (element-offset 0))
@@ -380,7 +383,7 @@ the entries it leaves off the chain."
   (emit '(pop :r8) '(pop :r9)
         `(mov (@ (+ :r9 ,(element-offset 0))) :r8))
   (card-mark :r9 (element-offset 0))
-  (emit '(pop :r8) `(mov ,(absolute +binding-address+) :r8))
+  (emit '(pop :r8) `(mov ,(thread-operand +binding-offset+) :r8))
   (decf *depth* 3))
 
 (defun cg-bind (vars inits mv-form body ctx)
@@ -649,15 +652,15 @@ the entries it leaves off the chain."
       (cg values :value)
       (emit '(mov :r10 :rax))
       (pop-reg :r9)
-      (emit `(mov :r8 ,(absolute +binding-address+))
+      (emit `(mov :r8 ,(thread-operand +binding-offset+))
             `(mov ,(slot saved) :r8)
             `(:label ,loop)
             `(cmp :r9 ,+nil+) `(je ,done)
             '(mov :rax (@ (+ :r9 -7)))
-            `(mov :r8 ,(absolute +binding-address+)) '(push :r8)
+            `(mov :r8 ,(thread-operand +binding-offset+)) '(push :r8)
             '(push :rax)
             `(mov :r8 (@ (+ :rax ,(element-offset 0)))) '(push :r8)
-            `(mov ,(absolute +binding-address+) :rsp)
+            `(mov ,(thread-operand +binding-offset+) :rsp)
             `(cmp :r10 ,+nil+) `(je ,unbound)
             '(mov :r8 (@ (+ :r10 -7)))
             '(mov :r10 (@ (+ :r10 1)))
@@ -1294,7 +1297,7 @@ the entries it leaves off the chain."
   ;; the elements of a proper list as multiple values (at most MULTIPLE-VALUES-LIMIT)
   (cg-args args)
   (let ((loop (new-label "VL")) (done (new-label "VLDONE")) (single-label (new-label "VLONE")))
-    (emit '(xor :ecx :ecx) `(mov :r11 ,+values-address+)
+    (emit '(xor :ecx :ecx) `(lea :r11 (@ (+ :r13 ,+values-offset+)))
           `(:label ,loop) `(cmp :rax ,+nil+) `(je ,done)
           '(mov :r8 (@ (+ :rax -7))) '(mov (@ (+ :r11 (* :rcx 4))) :r8)
           '(mov :rax (@ (+ :rax 1))) '(add :rcx 2)

@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- The thread block in R13 (2026-12-08, D45 step 2, M5; THREADS.md 3). Thread 0's 32 KiB block
+  holds the cons region (both compilers allocate through `[R13]`/`[R13+8]`), CLC's unwind and
+  binding chain heads and its values buffer. Every kernel now runs Lisp on a boot-heap stack above
+  an unmapped guard page: a non-console kernel's firmware stack had grown over the IDT, which the
+  timer then jumped through (new kernel test `stack-overflow-without-console`). The self-host
+  regression behind it, the host's `%defpackage` replacing the target's, is fixed, and target
+  `compile-file` honours `:print`. Every suite passes, self-hosting included: CONSTANTS 132,
+  GC-SIM 28, GC-GEN-SIM 192, SYSRAW 47, COMPILER 17, OS 103, CLC 15, KERNEL 332, OS-QEMU 157,
+  CLC-QEMU 82, CLC-SELFHOST 3 (fixed point in about a minute under WHPX).
 - Interrupts and the local APIC timer (2026-12-08, D45 step 1, M5; OS.md 4, HAL.md 6-7). The IDT
   has gates for all 256 vectors (16-byte stubs into `:irq-common`). The local APIC is enabled (xAPIC
   under QEMU), the 8259s are masked, and the timer runs periodic at 1000 Hz, calibrated with the

@@ -142,7 +142,7 @@ a code allocation region although code is now allocated only in immobile space.
 **Decision.** THREADS.md fixes a 32 KiB page-aligned block at R13: 0x100-byte
 header (hot allocation/PA/binding fields below 0x80 for `disp8`), then a
 4064-slot TLS area whose indexes are byte offsets from R13 (global across
-threads). Stacks, context record and the Lisp `thread` instance are specified;
+threads; D45 gives the top 2 KiB to the values buffer, leaving 3808 slots). Stacks, context record and the Lisp `thread` instance are specified;
 the thread block is outside the arena and never moves. The code region is
 removed. Offsets are `abi_hash` inputs.
 **Rejected.** Indexing TLS from a separate base (needs another register);

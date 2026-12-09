@@ -27,7 +27,7 @@
   "COMPILE-FILE on the target: the forms of INPUT-FILE, each read after the one before it has been
 processed, compiled into one unit named after the file, written as a native FASL (one member).
 Gensym names start from 0, so compiling the same file twice gives the same bytes."
-  (declare (ignore print external-format))
+  (declare (ignore external-format))
   (let* ((input (merge-pathnames input-file))
          (output (compile-file-pathname input :output-file output-file))
          (*compile-file-pathname* input)
@@ -40,6 +40,11 @@ Gensym names start from 0, so compiling the same file twice gives the same bytes
     (let ((bytes (with-open-file (in input)
                    (unit-object-bytes (lambda ()
                                         (let ((form (read in nil eof)))
+                                          ;; PRINT: each toplevel form's operator and name, as it is reached
+                                          (when (and print (consp form))
+                                            (format t "~&; ~S~@[ ~S~]~%" (car form)
+                                                    (and (consp (cdr form)) (atom (cadr form)) (cadr form)))
+                                            (finish-output))
                                           (if (eq form eof) (values nil t) (values form nil))))
                                       :name (string-upcase (pathname-name input))))))
       (djos-system::%write-file-bytes output (djos-system::fasl-bundle-bytes (list bytes)))

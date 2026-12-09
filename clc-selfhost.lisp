@@ -155,6 +155,14 @@ own backquote)."
                   (is (equalp lap-bytes (djos-clc::asm-object-bytes items)))))
       (ignore-errors (delete-file pathname)))))
 
+(test thread-block-offsets
+  "CLC's per-thread state sits where the kernel's thread block layout puts it (THREADS.md 3, D45):
+CLC's sources cannot name the kernel's constants, since the target compiles them too."
+  (is (= djos-clc::+chain-offset+ (djos-kernel::thread-offset :catch-block)))
+  (is (= djos-clc::+binding-offset+ (djos-kernel::thread-offset :binding-sp)))
+  (is (= djos-clc::+values-offset+ djos-kernel::+values-offset+))
+  (is (<= (+ djos-clc::+values-offset+ (* 8 djos-clc::+values-limit+)) djos-kernel::+thread-block-bytes+)))
+
 (test assembler-relocations
   "References to labels a unit does not define become REL32 relocations against undefined symbols."
   (let* ((bytes (djos-clc::asm-object-bytes '((:global :e) (:label :e) (call :outside) (jmp :outside) (je :e)

@@ -1580,6 +1580,29 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (:label :interrupt-hyperv) (:data :asciz ,(crlf " per ms from Hyper-V"))
     (:label :interrupt-none) (:data :asciz ,(crlf "DJOS: no local APIC; interrupts stay off"))))
 
+(defconstant +thread-block-bytes+ #x8000 "THREAD_BLOCK_BYTES (THREADS.md 2).")
+
+(defparameter *thread-fields*
+  '(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
+    :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
+    :interrupt-flags #x60 :gc-inhibit #x68 :cons-start #x80 :control-stack-low #x98
+    :control-stack-high #xA0 :saved-context #xE0 :thread-id #xE8 :state #xEC
+    :next-thread #xF0 :prev-thread #xF8)
+  "Byte offsets of the thread block's header fields (THREADS.md 3).  R13 holds the running thread's
+block.  The kernel and the compilers use :CONS-FREE/:CONS-END (the cons region; the nursery's cons
+half for thread 0), :SELF and :LISP-THREAD; CLC also keeps its unwind chain in :CATCH-BLOCK and its
+binding chain in :BINDING-SP, and its values buffer at +VALUES-OFFSET+ (D45).")
+
+(defconstant +values-offset+ #x7800
+  "Offset of CLC's values buffer (256 words) in the thread block: the top 2 KiB of the TLS area.")
+
+(defun thread-offset (field)
+  (or (getf *thread-fields* field) (error "No thread field ~S." field)))
+
+(defun thread-field (field)
+  "Memory operand for FIELD of the running thread's block."
+  `(@ (+ :r13 ,(thread-offset field))))
+
 (defparameter *gc-state* (+ djos-constants:+static-base+ 128)
   "Address of the GC state block; the generation table follows at +128.")
 
@@ -2758,6 +2781,22 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
                        (mov :qword (@ (+ :rbx ,(gc-entry generation 40))) 0)
                        (add :rcx :rdx)))
       (mov :r14 (@ (+ :rbx ,(gc-entry 0 24))))   ; cons limit = middle of the nursery
+      ;; thread 0's block (THREADS.md 2-3, D45 step 2): zeroed, cons region = [R13, R14), self,
+      ;; lisp_thread NIL, control stack top; from here on R13 is the block
+      (add :r15 4095)
+      (and :r15 -4096)
+      (mov :rdi :r15)
+      (mov :ecx ,(/ +thread-block-bytes+ 8))
+      (xor :eax :eax)
+      ,@(djos-sysraw:intrinsic-template :fill-words)
+      (mov (@ (+ :r15 ,(thread-offset :cons-free))) :r13)
+      (mov (@ (+ :r15 ,(thread-offset :cons-end))) :r14)
+      (mov (@ (+ :r15 ,(thread-offset :self))) :r15)
+      (mov :rax ,djos-constants:+nil-descriptor+)
+      (mov (@ (+ :r15 ,(thread-offset :lisp-thread))) :rax)
+      (mov :r13 :r15)
+      (add :r15 ,+thread-block-bytes+)
+      (xor :r14d :r14d)
       (mov :rax :r10)
       (shr :rax 8)                       ; 4 KiB pages -> MiB
       (call :serial-put-decimal)
@@ -2875,16 +2914,18 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov ,(console :dma-limit) :rdx)
       (mov :r15 :rdx)
       (:label :dma-pool-done)
-      ,@(when console
-          ;; the Lisp stack (BOOT.md 7.3): STACK-BYTES of boot heap above a 2 MiB page that is
-          ;; unmapped, so running off the end is a page fault instead of a corrupted boot heap
-          `((add :r15 #x1FFFFF)
-            (and :r15 ,(- #x200000))
-            (mov :rcx :r15)
-            (mov ,(console :guard) :rcx)
-            (call :unmap-2m)
-            (add :r15 ,(+ #x200000 (* 16 (ceiling stack-bytes 16))))
-            (mov :rsp :r15)))
+      ;; the Lisp stack (BOOT.md 7.3): STACK-BYTES of boot heap above a 2 MiB page that is
+      ;; unmapped, so running off the end is a page fault instead of a corrupted boot heap.  Every
+      ;; kernel has one: the firmware's stack lies in memory the boot heap reuses after
+      ;; ExitBootServices, and running Lisp on it let a deep recursion overwrite the IDT, which the
+      ;; timer's first interrupt after that jumped through (D45)
+      (add :r15 #x1FFFFF)
+      (and :r15 ,(- #x200000))
+      (mov :rcx :r15)
+      (mov ,(console :guard) :rcx)
+      (call :unmap-2m)
+      (add :r15 ,(+ #x200000 (* 16 (ceiling stack-bytes 16))))
+      (mov :rsp :r15)
       ,@(when interrupts
           '((push :rax)
             (push :rax)
@@ -2894,6 +2935,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov :rdx ,(* 2 argument))
       (mov :rcx ,(+ djos-constants:+static-base+ 128))
       (mov (@ (+ :rcx 24)) :rsp)         ; stack top for the allocation trap's root scan
+      (mov ,(thread-field :control-stack-high) :rsp)
       (call :rax)
       (sar :rdx 1)
       (mov :rax :rdx)
@@ -2916,6 +2958,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
             (mov :rdx ,(* 2 warm-argument))
             (mov :rcx ,(+ djos-constants:+static-base+ 128))
             (mov (@ (+ :rcx 24)) :rsp)
+            (mov ,(thread-field :control-stack-high) :rsp)
             (call :rax)
             (sar :rdx 1)
             (mov :rax :rdx)
@@ -2939,8 +2982,12 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (jmp :halt)
       ;; RCX = car, RDX = cdr (tagged); returns the list-tagged cons in RAX
       (:label :alloc-cons)
-      (mov :rax :r13)      (add :r13 16)      (cmp :r13 :r14)
+      (mov :rax ,(thread-field :cons-free))
+      (add :rax 16)
+      (cmp :rax ,(thread-field :cons-end))
       (ja :out-of-memory)
+      (mov ,(thread-field :cons-free) :rax)
+      (sub :rax 16)
       (mov (@ :rax) :rcx)
       (mov (@ (+ :rax 8)) :rdx)
       (or :rax ,djos-constants:+list-lowtag+)
@@ -3132,7 +3179,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (add :qword (@ (+ :rbx 56)) 2)
       (cmp :qword (@ (+ :rbx 80)) 0)
       (jne :gc-not-nursery)
-      (mov :r13 :rax)
+      (mov ,(thread-field :cons-free) :rax)
       (:label :gc-not-nursery)
       (cmp :qword (@ (+ :rbx 80)) 3)
       (jne :gc-finished)
@@ -3502,7 +3549,8 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (shr :rax 1)
       (shl :rax 6)
       (mov :rbx ,*gc-state*)
-      (mov (@ (+ :rbx ,(gc-entry 0 16))) :r13)
+      (mov :rcx ,(thread-field :cons-free))
+      (mov (@ (+ :rbx ,(gc-entry 0 16))) :rcx)
       (lea :rbx (@ (+ :rbx :rax 128)))
       (mov :rax (@ (+ :rbx 16)))
       (sub :rax (@ :rbx))
@@ -3521,7 +3569,8 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (push :rdi)
       (push :rsi)
       (mov :rbx ,*gc-state*)
-      (mov (@ (+ :rbx ,(gc-entry 0 16))) :r13)
+      (mov :rcx ,(thread-field :cons-free))
+      (mov (@ (+ :rbx ,(gc-entry 0 16))) :rcx)
       (mov :qword (@ (+ :rbx 112)) 0)
       (mov :qword (@ (+ :rbx 120)) 0)
       (:label :gv-gen)
@@ -3944,8 +3993,8 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (sub :rcx :rsi)
       (shr :rcx 3)
       (call :gc-collect)
-      (mov :rax :r14)
-      (sub :rax :r13)
+      (mov :rax ,(thread-field :cons-end))
+      (sub :rax ,(thread-field :cons-free))
       (cmp :rax 16)
       (jb :out-of-memory)
       (pop :rsi)

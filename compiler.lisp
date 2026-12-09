@@ -790,14 +790,14 @@ and R8.  Allocation uses R13/R14 (kernel allocation pointer and limit, see DECIS
                    (compile-expression (third expr) env)
                    `((mov :rcx :rax)
                      (pop :rax)
+                     ;; the cons region is [R13+0, R13+8) of the thread block (THREADS.md 3)
                      (:label ,retry-label)
-                     (mov :r8 :r13)
-                     (add :r13 16)
-                     (cmp :r13 :r14)
+                     (mov :r8 (@ :r13))
+                     (add :r8 16)
+                     (cmp :r8 (@ (+ :r13 8)))
                      (jbe ,ok-label)
-                     ;; Allocation failed: undo the bump, let the kernel collect with
-                     ;; the stack (including these two pushed values) as the roots.
-                     (sub :r13 16)
+                     ;; Allocation failed: let the kernel collect with the stack
+                     ;; (including these two pushed values) as the roots.
                      (push :rax)
                      (push :rcx)
                      (call :generic-alloc-trap)
@@ -805,9 +805,10 @@ and R8.  Allocation uses R13/R14 (kernel allocation pointer and limit, see DECIS
                      (pop :rax)
                      (jmp ,retry-label)
                      (:label ,ok-label)
-                     (mov (@ :r8) :rax)
-                     (mov (@ (+ :r8 8)) :rcx)
-                     (lea :rax (@ (+ :r8 ,djos-constants:+list-lowtag+)))))))
+                     (mov (@ :r13) :r8)
+                     (mov (@ (+ :r8 -16)) :rax)
+                     (mov (@ (+ :r8 -8)) :rcx)
+                     (lea :rax (@ (+ :r8 ,(- djos-constants:+list-lowtag+ 16))))))))
           ((and (consp expr) (symbolp (car expr)) (string= (symbol-name (car expr)) "LET")
                 (= (length expr) 3))
            ;; Parallel binding: every value is computed in the outer environment.

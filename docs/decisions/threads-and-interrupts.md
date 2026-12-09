@@ -53,5 +53,36 @@ Step 1, as built:
   from one second of the RTC. Ticks are for scheduling slices, not time: QEMU under TCG drops
   periodic ticks the slow guest has not taken yet. Time comes from the TSC.
 
+Step 2, as built:
+- R13 holds the running thread's block, laid out as THREADS.md 3 (`*thread-fields*` in
+  kernel.lisp). Thread 0's block is 32 KiB from the boot heap, zeroed, with `self`,
+  `lisp_thread` = NIL and `control_stack_high`. The kernel sets it up when the arena exists.
+- The cons region is `cons_free`/`cons_end`: the nursery's cons half for thread 0, as R13/R14 were.
+  Both compilers allocate a cons by loading `[R13]`, adding 16 and comparing with `[R13+8]`. They
+  store the new free pointer only after the check passes, so the slow path has no bump to undo.
+  R14 is no longer used, but stays reserved.
+- CLC's unwind chain head moves from static base + 8192 to `catch_block` (+#x50). Its one chain
+  holds catch, block/tagbody and unwind-protect entries, so `unwind_block` stays 0. Its binding
+  chain head moves from static base + 8200 to `binding_sp` (+#x38). The records are still linked
+  on the control stack, not on the separate binding stack of D19, and step 3 revisits them.
+- CLC's values buffer (256 words) moves from static base + 8448 to the top 2 KiB of the TLS area,
+  +#x7800. That leaves the TLS area 3808 slots (#x100-#x77F8) instead of the 4064 of THREADS.md 4.
+  A host test (`thread-block-offsets`) checks that CLC's constants match the kernel's, since CLC's
+  portable sources cannot name the kernel's.
+- Every kernel now runs Lisp on its own stack: `stack-bytes` (8 MiB) of boot heap above an unmapped
+  2 MiB guard page, as console kernels already did. Kernels without a console used to keep the
+  firmware's stack. That stack lies in memory the boot heap reuses after ExitBootServices: it sat
+  just above the GDT, IDT and IST stack. A runaway recursion grew it over the IDT, and with the
+  timer on, the next tick jumped through a corrupted gate and the machine stopped without a message
+  (seen as a hung self-host boot). Before step 1, nothing used the IDT, so the corruption never
+  showed. Overflow is now the guard's page fault: `DJOS: stack overflow` (kernel test
+  `stack-overflow-without-console`).
+- The recursion was a self-hosting regression from the Quicklisp work, not from M5:
+  `djos-system::%defpackage`, the host's compile-time effect of DEFPACKAGE in clc.lisp, was
+  compiled into the target's compiler too. There it replaced the runtime's own `%defpackage` with
+  one that evaluates DEFPACKAGE, which calls `%defpackage` again. It is now `#+sbcl`.
+  `compile-file` on the target now honours `:print`: it names each toplevel form as it reaches it,
+  which is how the form was found.
+
 **Rejected.** Polled safepoints, which D6 and D24 already rejected. Swapping shallow bindings on
 each context switch, which works on one CPU only.
