@@ -240,3 +240,33 @@ an LFS commit with two host fsyncs, and its CRC. Everything was quadratic in the
 - A second `quickload` in the same session takes 20 s. ASDF checks every file's date, and each
   lookup walks LFS's directories from the root: nothing caches directory nodes between operations.
 - ASDF still compiles with the runtime's `compile-file`, which writes source FASLs.
+
+## D61. ASDF compiles with the native compiler: Quicklisp boots carry CLC, and LOAD links native FASLs (D42, D59, D60)
+**Problem.** ASDF compiled with the runtime's `compile-file` (pathnames.lisp). It does each form's
+compile-time work and writes the form back as text, a source FASL that `load` reads and evaluates
+with the interpreter. Libraries ran interpreted, and compiling and loading alexandria took 65 s
+(D59). The native `compile-file` (`native-compile-file`, clc-target.lisp, D42) is installed only
+when the compiler is loaded, and Quicklisp boots did not load it.
+
+**Decision.**
+- `load` recognises a native FASL (contents that are octets beginning with the bundle magic `LFB1`,
+  `%native-fasl-p`) and links it with `fasload`, with `*load-pathname*` and `*load-truename*` bound.
+  Any other file is still read as text, so source FASLs and `.lisp` files load as before.
+- The Quicklisp boots (`quicklisp-initrd-files`, clc-quicklisp.lisp) put the stage-0 compiler
+  `/warm/compiler.fasl` before the client's units. Genesis loads it, `compile-file` becomes native,
+  and ASDF writes native FASLs with no change to ASDF.
+- The boots get the self-host boot's 128 MiB DMA pool (`*selfhost-dma-pool-bytes*`): linked code
+  lives in the DMA pool, the compiler's included.
+
+**Result.**
+- CLC-QEMU `asdf-load-system` checks that both FASLs begin with `LFB1`.
+- `quicklisp-volume` checks that all 22 FASLs in `/data/cache/` are native.
+- With WHPX, alexandria's `quickload` (download, gunzip, untar, compile, load) takes 43.5 s on the
+  first boot, against D59's 20 s fetch plus 65 s compile and load. Loading it offline from the
+  volume on the second boot takes 10.0 s.
+
+**Limitation.**
+- A native FASL's code stays in the DMA pool for the rest of the session: loading a system again
+  links new code beside the old.
+- The boot must load the compiler (several MB of code) to compile anything.
+- A second `quickload` still checks every file's date through LFS's directory walks (D59).

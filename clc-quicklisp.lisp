@@ -277,10 +277,18 @@ after package.lisp, ql-djos.lisp last), cross-compiled: a list of (name . COFF b
 (defun port-source (name)
   (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" (format nil "~A.lisp" name))))
 
+(defvar *quicklisp-compiler-fasl* nil
+  "The stage-0 compiler as a FASL bundle, made once per session.")
+
 (defun quicklisp-initrd-files (units)
-  "UNITS as initrd files that genesis loads in order, after the runtime: /boot/ql-NN-name.fasl."
-  (loop for (name . bytes) in units for i from 1
-        collect (cons (format nil "/boot/ql-~2,'0D-~A.fasl" i name) (fasl-bundle (list bytes)))))
+  "UNITS as initrd files that genesis loads in order, after the runtime and the stage-0 compiler
+(/warm/compiler.fasl: COMPILE-FILE is native, so ASDF writes native FASLs): /boot/ql-NN-name.fasl."
+  (unless *quicklisp-compiler-fasl*
+    (split-runtime)                     ; the runtime's macros first: the compiler's unit uses them
+    (setf *quicklisp-compiler-fasl* (fasl-bundle (list (host-compiler-unit)))))
+  (cons (cons "/warm/compiler.fasl" *quicklisp-compiler-fasl*)
+        (loop for (name . bytes) in units for i from 1
+              collect (cons (format nil "/boot/ql-~2,'0D-~A.fasl" i name) (fasl-bundle (list bytes))))))
 
 (in-suite clc-qemu)
 
@@ -295,7 +303,8 @@ the network.  Needs the host to reach beta.quicklisp.org."
                                            "/tmp/quicklisp.txt")
                                   (with-open-file (s "/tmp/quicklisp.txt")
                                     (format t "~&QLFIRST ~A~%" (read-line s))))
-                                :timeout 300 :qemu-arguments *qemu-network-arguments*
+                                :timeout 300 :memory 2048 :dma-pool-bytes *selfhost-dma-pool-bytes*
+                                :qemu-arguments *qemu-network-arguments*
                                 :extra-files (quicklisp-initrd-files (quicklisp-units)))))
         (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
           (has (format nil "DJOS: fasloaded /boot/ql-~2,'0D-ql-djos.fasl" (length (quicklisp-units))))
@@ -303,10 +312,10 @@ the network.  Needs the host to reach beta.quicklisp.org."
           (has "DJOS: compiled code returned")))))
 
 (test asdf-load-system
-  "ASDF and UIOP on the target (with the Quicklisp client's units): ASDF identifies DJOS, finds a
-system through *CENTRAL-REGISTRY* in the volume in memory, compiles its files (a package, then a
-macro and a function using it) into its output translations under /home/.cache/ and loads them;
-LOAD-SYSTEM again finds nothing to do."
+  "ASDF and UIOP on the target (with the Quicklisp client's units and the compiler): ASDF identifies
+DJOS, finds a system through *CENTRAL-REGISTRY* in the volume in memory, compiles its files (a
+package, then a macro and a function using it) into native FASLs under its output translations in
+/home/.cache/ and loads them; LOAD-SYSTEM again finds nothing to do."
   (let ((output (boot-split
                  '((in-package "DJOS-CL-USER")
                    (flet ((asdf (name &rest arguments) (apply (find-symbol name "ASDF") arguments))
@@ -324,8 +333,16 @@ LOAD-SYSTEM again finds nothing to do."
                      (format t "~&LOADED ~S~%" (asdf "LOAD-SYSTEM" "hello"))
                      (format t "~&GREET ~S~%" (funcall (find-symbol "GREET" "HELLO")))
                      (format t "~&OUTPUT ~S~%" (mapcar #'namestring (directory "/home/.cache/**/*.fasl")))
+                     ;; the compiler is loaded, so COMPILE-FILE wrote native FASLs, and LOAD linked them
+                     (format t "~&NATIVE ~S~%"
+                             (mapcar (lambda (file)
+                                       (with-open-file (s file :element-type '(unsigned-byte 8))
+                                         (let ((head (make-array 4 :element-type '(unsigned-byte 8))))
+                                           (read-sequence head s)
+                                           (map 'string #'code-char head))))
+                                     (directory "/home/.cache/**/*.fasl")))
                      (format t "~&AGAIN ~S~%" (asdf "LOAD-SYSTEM" "hello"))))
-                 :timeout 600 :memory 2048
+                 :timeout 600 :memory 2048 :dma-pool-bytes *selfhost-dma-pool-bytes*
                  :extra-files (quicklisp-initrd-files (quicklisp-units)))))
     (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "ASDF 3.2.1 :OS-UNIX djos-0.1-djos-x64")
@@ -333,6 +350,7 @@ LOAD-SYSTEM again finds nothing to do."
       (has "LOADED T")
       (has "GREET (:HELLO :HELLO)")
       (has "OUTPUT (\"/home/.cache/common-lisp/djos-0.1-djos-x64/src/hello/hello.fasl\" \"/home/.cache/common-lisp/djos-0.1-djos-x64/src/hello/package.fasl\")")
+      (has "NATIVE (\"LFB1\" \"LFB1\")")
       (has "AGAIN T")
       (has "DJOS: compiled code returned"))))
 
@@ -356,7 +374,8 @@ work.  Needs the host to reach beta.quicklisp.org."
                                         (with-open-file (s file) (format t "~&ASD-FORM ~S~%" (car (read s))))))
                                     (format t "~&QUICKLOAD ~S~%" (ql "QUICKLOAD" "QUICKLISP-CLIENT" "alexandria" :silent t))
                                     (format t "~&FLATTEN ~S~%" (funcall (find-symbol "FLATTEN" "ALEXANDRIA") '((1 (2)) 3)))))
-                                :timeout 900 :memory 2048 :qemu-arguments *qemu-network-arguments*
+                                :timeout 900 :memory 2048 :dma-pool-bytes *selfhost-dma-pool-bytes*
+                                :qemu-arguments *qemu-network-arguments*
                                 :extra-files (quicklisp-initrd-files (quicklisp-units)))))
         (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
           (has "SETUP T")
@@ -375,18 +394,28 @@ FORMS (in DJOS-CL-USER, with the function QL as in QUICKLISP-SETUP) and unmounts
                 (flet ((ql (name package &rest arguments)
                          (apply (find-symbol name package) arguments))
                        (fasls ()
+                         ;; how many, the latest write date, and how many are native (the bundle magic)
                          (let ((files (directory "/data/cache/**/*.fasl")))
-                           (format t "~&FASLS ~D ~D~%" (length files)
-                                   (reduce #'max files :key #'file-write-date :initial-value 0)))))
+                           (format t "~&FASLS ~D ~D ~D~%" (length files)
+                                   (reduce #'max files :key #'file-write-date :initial-value 0)
+                                   (count-if (lambda (file)
+                                               (with-open-file (s file :element-type '(unsigned-byte 8))
+                                                 (let ((head (make-array 4 :element-type '(unsigned-byte 8))))
+                                                   (read-sequence head s)
+                                                   (equalp head #(76 70 66 49)))))
+                                             files)))))
                   (format t "~&MOUNTED ~S~%" (djos-system::mount-disks))
                   ,@(when network '((djos-system::network-start)))
                   (format t "~&HOME ~A~%" (ql "USE-VOLUME" "QUICKLISP-CLIENT" "/data/"))
                   ,@forms
-                  (format t "~&QUICKLOAD ~S~%" (ql "QUICKLOAD" "QUICKLISP-CLIENT" "alexandria" :silent t))
+                  (let ((start (get-internal-real-time)))
+                    (format t "~&QUICKLOAD ~S~%" (ql "QUICKLOAD" "QUICKLISP-CLIENT" "alexandria" :silent t))
+                    (format t "~&QUICKLOAD-MS ~D~%" (round (* 1000 (- (get-internal-real-time) start))
+                                                           internal-time-units-per-second)))
                   (format t "~&FLATTEN ~S~%" (funcall (find-symbol "FLATTEN" "ALEXANDRIA") '((1 (2)) 3)))
                   (fasls)
                   (djos-system::unmount)))
-              :timeout 900 :memory 2048
+              :timeout 900 :memory 2048 :dma-pool-bytes *selfhost-dma-pool-bytes*
               :qemu-arguments (append (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
                                             "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on")
                                       (and network *qemu-network-arguments*))
@@ -394,8 +423,8 @@ FORMS (in DJOS-CL-USER, with the function QL as in QUICKLISP-SETUP) and unmounts
 
 (test quicklisp-volume
   "Quicklisp's home and ASDF's FASL cache on a mounted LFS volume (D59): the first boot installs the
-dist and alexandria there and compiles it; the second, with no network, quickloads it from the volume
-without compiling anything.  Needs the host to reach beta.quicklisp.org."
+dist and alexandria there and compiles it into native FASLs (D61); the second, with no network,
+quickloads it from the volume without compiling anything.  Needs the host to reach beta.quicklisp.org."
   (if (not (host-resolves? "beta.quicklisp.org"))
       (skip "the host cannot resolve beta.quicklisp.org")
       (let ((disk (merge-pathnames (format nil "djos-ql-volume-~D.img" (random 1000000 (make-random-state t)))
@@ -410,7 +439,7 @@ without compiling anything.  Needs the host to reach beta.quicklisp.org."
                     (fasls (lambda (output)
                              (let ((p (search "FASLS " output)))
                                (and p (with-input-from-string (s output :start (+ p 6))
-                                        (list (read s) (read s))))))))
+                                        (list (read s) (read s) (read s))))))))
                (dolist (output (list first second))
                  (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
                    (has "(LFS \"data\", 128 MiB")
@@ -421,6 +450,8 @@ without compiling anything.  Needs the host to reach beta.quicklisp.org."
                    (has "DJOS: compiled code returned")))
                (is (search "INSTALLED (\"alexandria\")" second) "~A" (subseq second (max 0 (- (length second) 3000))))
                (is (plusp (or (first (funcall fasls first)) 0)) "no FASLs in the cache")
+               (is (eql (first (funcall fasls first)) (third (funcall fasls first)))
+                   "not every FASL is native: ~S" (funcall fasls first))
                (is (equal (funcall fasls first) (funcall fasls second))
                    "the second boot compiled again: ~S then ~S" (funcall fasls first) (funcall fasls second)))
           (delete-file disk)))))

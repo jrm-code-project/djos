@@ -4,6 +4,21 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Native ASDF compilation (2026-12-09, D61). With the stage-0 compiler in the Quicklisp boots'
+  initrd and `load` linking `LFB1` files, ASDF writes native FASLs with no change to ASDF:
+  - CLC-QEMU `asdf-load-system` checks `NATIVE ("LFB1" "LFB1")`;
+  - `quicklisp-volume` checks that all 22 of alexandria's FASLs in `/data/cache/` are native.
+
+  Target times, WHPX: alexandria's first `quickload` (download, gunzip, untar, compile, load)
+  43.5 s, against D59's 20 s fetch plus 65 s compile and load; offline from the volume, 10.0 s.
+
+  Full run, `--accel whpx --selfhost`, 35 min 27 s:
+  - CLC-QEMU 243 of 243, CLC-SELFHOST 75 of 75 (initrd 18,760,952 bytes, equal on both sides).
+  - OS-QEMU 149 of 157: `repl-loads-library-fasl` got `DJOS: disk read error on vda` on its first
+    `load-fasl`, and 7 checks after it failed with it. The test boots the old OS session, none of
+    whose sources changed. It passed 3 times out of 3 alone, and in D60's run an hour before: an
+    intermittent virtio-blk error under WHPX, not yet explained.
+
 - Bulk bytes and text (2026-12-09, D60). Measured on the target under WHPX with a probe boot
   (`boot-split`), per megabyte, before → after:
   - `write-sequence` to a file 2292 → 163 ms, `read-sequence` 1601 → 15 ms;

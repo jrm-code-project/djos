@@ -685,7 +685,18 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
             (if if-does-not-exist (error 'file-error :pathname pathname) nil)
             (let ((*load-pathname* pathname) (*load-truename* (truename pathname)))
               (when verbose (format t "~&; loading ~A~%" (namestring *load-truename*)))
-              (with-open-file (s pathname) (%load-stream s print)))))))
+              (if (%native-fasl-p pathname)
+                  ;; a native FASL (the compiler's COMPILE-FILE writes one): linked and run
+                  (funcall 'fasload pathname :verbose nil)
+                  (with-open-file (s pathname) (%load-stream s print))))))))
+
+(defun %native-fasl-p (pathname)
+  "Whether the file PATHNAME holds a native FASL: bytes beginning with the bundle magic LFB1."
+  (let* ((entry (%file-entry (namestring pathname)))
+         (octets (and entry (%octet-data (car entry)))))
+    (and octets (>= (length (car entry)) 4)
+         (= (%octet-ref octets 0) 76) (= (%octet-ref octets 1) 70)
+         (= (%octet-ref octets 2) 66) (= (%octet-ref octets 3) 49))))
 
 (defun %load-stream (stream print)
   (let ((*package* *package*) (*readtable* *readtable*) (eof (list nil)))
