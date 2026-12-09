@@ -4,6 +4,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Proper tail calls everywhere (2026-12-08, D46). CLC jumps for calls in tail position, `%apply` and
+  MULTIPLE-VALUE-CALL included; generic function dispatch, method combination and the CLC interpreter
+  keep their last calls tail calls; the old compiler gains APPLY and its evaluator tail-calls through
+  bodies, COND, AND/OR, APPLY and FUNCALL. New corpora `tail-calls` (38 forms) and
+  `tail-calls-dispatch` (62 forms: three mutually recursive generic functions, :BEFORE/:AROUND,
+  CALL-NEXT-METHOD, PROGN/AND/OR and long-form combinations, interpreted DEFUN, LABELS, closures and
+  APPLY) loop a million calls deep; new kernel tests `apply-and-tail-apply`, `closure-tail-calls`,
+  `interpreted-tail-calls`. SBCL does not tail-call a primary method after :BEFORE methods, so the
+  host now evaluates corpus forms on a 1 GiB-stack thread. Every suite passes: CONSTANTS 132, GC-SIM
+  28, GC-GEN-SIM 192, SYSRAW 47, COMPILER 17, OS 103, CLC 15, KERNEL 353, OS-QEMU 157, CLC-QEMU 86,
+  CLC-SELFHOST 3 (the compiler reaches its fixed point emitting tail calls).
 - Quicklisp's own HTTP client fetches over DJOS's network (2026-12-08, D44). New host module
   `clc-quicklisp.lisp` downloads the Quicklisp client release 2021-02-13 (`quicklisp.tar`, size and
   MD5 checked, cached in `build/quicklisp/`). It cross-compiles `package`, `utils`, `config`, `impl`,

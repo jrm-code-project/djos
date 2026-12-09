@@ -142,3 +142,42 @@ Metaobject Protocol* (chapters 5 and 6), as SBCL provides it in `SB-MOP`.
 - On the host, `DJOS-SYSTEM` imports SB-MOP's own symbols, so the runtime
   defines SB-MOP's symbols. The target's SB-MOP package exports SBCL's list,
   taken when the runtime is compiled.
+
+## D46. Proper tail calls everywhere: both compilers, both interpreters, generic function dispatch (RUNTIME.md; COMPILER.md)
+
+**Decision.** A call in tail position never grows the stack, so code may loop by recursion.
+- **CLC** tracks tail position through IF, PROGN, LET and LET* without special bindings, and local
+  BLOCKs (`*tail*`, `cg-node`). A call there replaces the frame (`emit-tail-call`): the arguments
+  move to end where the function's own arguments ended, under its return address, RBP becomes the
+  caller's, and control jumps to the callee with RCX = the count. The callee may take more or fewer
+  arguments than the function it replaces, because every call that returns now restores RSP from
+  its own frame (`set-rsp`) instead of popping its arguments. That includes the arithmetic slow
+  paths, `%raw-call`, `%call-unit-entry` and the runtime's error-handler call, which now builds a
+  frame of its own. A form that leaves work in the frame passes no tail position on: CATCH,
+  UNWIND-PROTECT, a special binding, a non-local BLOCK, MULTIPLE-VALUE-PROG1.
+- `%apply` (and so APPLY and FUNCALL, runtime functions that end in it) and MULTIPLE-VALUE-CALL in
+  tail position use `emit-tail-call-counted`, the same with a count known only at run time.
+- **Generic functions** need no change of their own. The discriminating function, `%dispatch`, the
+  effective method, `%call-method`, the method function and its APPLY are a chain of tail calls,
+  CALL-NEXT-METHOD and :AROUND methods included. Method combination keeps the last call a tail call
+  where the combination allows: the primary method when no :AFTER methods follow it, and the last
+  method of PROGN, AND and OR (`%combine-progn`, `%combine-and`, `%combine-or`; these now return all
+  of its values, as CLHS 7.6.6.4 wants, where they used to return one).
+- **The CLC interpreter** evaluates a body's last form as a tail call (`%eval-body` is a recursion,
+  not a loop), and a BLOCK establishes its CATCH only when its body might leave it
+  (`%block-exit-possible-p`): it says RETURN-FROM the name or mentions the name other than as an
+  operator or in `#'name` (a lambda expression's body is searched), or, for NIL, says RETURN, MACROLET, or uses a local function or a non-standard macro.
+  Every interpreted DEFUN body is a BLOCK, and a self-call names the function only as an operator.
+- **The old compiler** already turned tail calls, FUNCALL included (closures too), into jumps. It
+  gains APPLY (`compile-apply`): at most six arguments, so the spread list's length picks one call
+  sequence per argument count, each with its arity check; in tail position each one jumps.
+- **The old evaluator** (packages.lisp) evaluates the last form of a body, the chosen COND clause
+  and the last AND/OR form as tail calls, and its APPLY and FUNCALL accept symbols and spread their
+  arguments.
+**Rejected.** A trampoline or a "tail call" that only reuses the frame when the argument counts
+match: both fail for calls between functions of different arity, which is the common case.
+**Known gap.** A global macro that hardcodes `(return-from f ...)` for an enclosing interpreted
+function F, without F's name appearing in the call, leaves the block without a catch.
+**Status.** Implemented. Tests: CLC-QEMU `tail-calls` (compiler) and `tail-calls-dispatch`
+(dispatch, method combination, the interpreter), every case a million calls deep; kernel tests
+`apply-and-tail-apply`, `closure-tail-calls` and `interpreted-tail-calls`.

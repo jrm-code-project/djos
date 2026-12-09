@@ -1124,3 +1124,66 @@ the pathname of that file, or NIL) change the file, and boots it.  The image pli
   ;; reported stack overflow, never the firmware's stack running into the descriptor tables (D45)
   (let ((output (boot-and-capture '(defun main (a) (+ 1 (main a))) 0 :expect "stack overflow" :timeout 120)))
     (is (search "DJOS: stack overflow" output) "~A" output)))
+
+(test apply-and-tail-apply
+  ;; APPLY spreads its last argument into the call; in tail position it jumps, so a million deep
+  ;; recursion through APPLY runs in constant stack, also when the argument count changes (D46)
+  (is (search "returned 10" (boot-and-capture '((defun main (a) (apply (function add3) 1 (list 2 a)))
+                                                 (defun add3 (x y z) (+ x (+ y z))))
+                                               7)))
+  (is (search "returned 9" (boot-and-capture '(defun main (a) (apply (lambda (x y) (+ x y)) (list 4 a))) 5)))
+  (is (search "returned 4" (boot-and-capture '((defun main (a) (+ (apply (function four) nil) (- a a)))
+                                                (defun four () 4))
+                                              3)))
+  (is (search "returned 1000000" (boot-and-capture '((defun main (a) (count-up 1000000 a))
+                                                      (defun count-up (n acc)
+                                                        (if (= n 0) acc (apply (function count-up) (- n 1) (list (+ acc 1))))))
+                                                    0)))
+  (is (search "returned 5" (boot-and-capture '((defun main (a) (walk 1000001 a 3))
+                                                (defun walk (n x y) (if (= n 0) x (apply (function walk-two) (list (- n 1) y))))
+                                                (defun walk-two (n x) (apply (function walk) n (list x 5))))
+                                              1))))
+
+(test closure-tail-calls
+  ;; FUNCALL in tail position jumps to closures too: from closure bodies, between closures, through
+  ;; LABELS, with boxed captured variables and with arguments spilled from R9-R11 (D46)
+  (dolist (probe '(((defun main (a) (let ((k a)) (ping-pong (lambda (self other n) (if (= n 0) k (funcall other other self (- n 1)))) 1000000)))
+                    (defun ping-pong (f n) (funcall f f f n)))
+                   ((defun main (a) (labels ((ev (n) (if (= n 0) a (od (- n 1)))) (od (n) (if (= n 0) 0 (ev (- n 1))))) (ev 1000000))))
+                   ((defun main (a) (let ((f nil)) (progn (setq f (lambda (n) (if (= n 0) a (funcall f (- n 1))))) (funcall f 1000000)))))
+                   ((defun main (a) (let ((f nil)) (progn (setq f (lambda (n acc) (cond ((= n 0) (- acc 1000000)) (t (let ((m (- n 1)) (b (+ acc 1))) (funcall f m b)))))) (funcall f 1000000 a)))))
+                   ((defun main (a) (let ((f nil)) (progn (setq f (lambda (n w x y z) (if (= n 0) (+ w z) (funcall f (- n 1) x y z w)))) (funcall f 1000001 a 0 0 1)))))
+                   ((defun main (a) (let ((f nil)) (progn (setq f (lambda (n) (if (= n 0) a (when t (funcall f (- n 1)))))) (funcall f 1000000)))))))
+    (is (search "returned 7" (boot-and-capture probe 7)))))
+
+(test interpreted-tail-calls
+  ;; the evaluator evaluates the last form of a body, the chosen COND clause and the last AND/OR form
+  ;; as tail calls, and APPLY (spreading its arguments) tail-calls: 100000 deep in constant stack (D46)
+  (let ((out (boot-and-capture '(defun main (a) (repl)) 0 :semispace-limit 32768 :timeout 300 :expect "returned 0"
+                               :input (format nil "~{~A~%~}quit~%"
+                                              '("(defun down (n) (if (= n 0) 'done (down (- n 1))))"
+                                                "(down 100000)"
+                                                "(defun dc (n) (cond ((= n 0) 'cond-done) (t (let ((m (- n 1))) (dc m)))))"
+                                                "(dc 100000)"
+                                                "(defun da (n) (and t (or nil (if (= n 0) 'and-or-done (da (- n 1))))))"
+                                                "(da 100000)"
+                                                "(defun dp (n acc) (if (= n 0) acc (progn (setq acc (+ acc 1)) (apply 'dp (- n 1) (list acc)))))"
+                                                "(dp 100000 0)"
+                                                "(defun dl (n) (if (= n 0) 'lambda-done (apply (lambda (m) (dl m)) (list (- n 1)))))"
+                                                "(dl 100000)"
+                                                "(defun df (n) (if (= n 0) 'funcall-done (funcall 'df (- n 1))))"
+                                                "(df 100000)"
+                                                "(defun dg (f n) (if (= n 0) 'closure-done (funcall f f (- n 1))))"
+                                                "(dg (lambda (g m) (dg g m)) 100000)"
+                                                "(apply '+ 1 '(2))"
+                                                "(apply (lambda (x y z) (list z y x)) 1 2 '(3))")))))
+    (is (search "> DONE" out) "~A" out)
+    (is (search "> COND-DONE" out))
+    (is (search "> AND-OR-DONE" out))
+    (is (search "> 100000" out))
+    (is (search "> LAMBDA-DONE" out))
+    (is (search "> FUNCALL-DONE" out))
+    (is (search "> CLOSURE-DONE" out))
+    (is (search "> 3" out))
+    (is (search "> (3 2 1)" out))
+    (is (search "returned 0" out))))

@@ -195,6 +195,7 @@ to QEMU's command line; POLL, a function, is called a few times a second while t
                          ;; the kernel's fatal messages end the run at once
                          (or (search expect s) (search "DJOS: panic" s) (search "DJOS: PANIC" s)
                              (search "arena exhausted" s) (search "Unhandled " s) (search "halted" s)
+                             (search "DJOS: stack overflow" s)
                              (search "CLC error" s) (search "CLC: " s)))
                  do (if poll
                         (loop repeat 5 do (funcall poll) (sleep 0.05))
@@ -227,7 +228,26 @@ false: one unit of the whole runtime and the test forms, linked into the kernel.
         (boot-bundle (djos-cold::member-frame (djos-clc::unit-object-bytes (append (runtime-forms) forms) :name "RT" :runtime t) 0)
                      :timeout timeout))))
 
+(defparameter *host-stack-bytes* (* 1024 1024 1024)
+  "Control stack of the thread that evaluates corpus forms on the host.  SBCL does not make every call
+DJOS makes a tail call (a primary method after :BEFORE methods, D46), so a loop a million calls deep
+needs more than SBCL's default 2 MiB.")
+
+(defun call-with-host-stack (thunk)
+  "THUNK's value, computed in a thread whose control stack is *HOST-STACK-BYTES*."
+  (let ((size (sb-alien:extern-alien "thread_control_stack_size" sb-alien:unsigned))
+        (result nil))
+    (setf (sb-alien:extern-alien "thread_control_stack_size" sb-alien:unsigned) *host-stack-bytes*)
+    (unwind-protect
+         (sb-thread:join-thread (sb-thread:make-thread (lambda () (setf result (funcall thunk)))
+                                                       :name "corpus host evaluation"))
+      (setf (sb-alien:extern-alien "thread_control_stack_size" sb-alien:unsigned) size))
+    result))
+
 (defun host-result (form)
+  (call-with-host-stack (lambda () (host-result-1 form))))
+
+(defun host-result-1 (form)
   (let ((*package* (find-package "DJOS-CL-USER")) (*print-pretty* nil) (*print-circle* nil)
         (*print-length* nil) (*print-level* nil) (*print-lines* nil) (*print-right-margin* nil)
         (*print-miser-width* nil) (*print-pprint-dispatch* (copy-pprint-dispatch nil)))
@@ -277,10 +297,11 @@ false: one unit of the whole runtime and the test forms, linked into the kernel.
     (let ((*package* (find-package "DJOS-CL-USER")))
       (loop for f = (read s nil s) until (eq f s) collect f))))
 
-(defun check-test-file (name)
-  "Runs clc-tests/NAME.lisp on the target and checks every form against the host."
+(defun check-test-file (name &key (timeout 120))
+  "Runs clc-tests/NAME.lisp on the target (allowing it TIMEOUT seconds) and checks every form against
+the host."
   (let ((forms (read-test-forms name)))
-    (multiple-value-bind (diffs output) (compare-on-target forms)
+    (multiple-value-bind (diffs output) (compare-on-target forms :timeout timeout)
       (is (search "DJOS: compiled code returned" output) "~A: the run did not finish:~%~A" name
           (subseq output (max 0 (- (length output) 2000))))
       (dolist (d diffs)
@@ -307,6 +328,10 @@ false: one unit of the whole runtime and the test forms, linked into the kernel.
 (test clos2 (check-test-file "clos2"))
 (test mop (check-test-file "mop"))
 (test iteration (check-test-file "iteration"))
+(test tail-calls (check-test-file "tail-calls"))
+(test tail-calls-dispatch
+  ;; a million generic function calls through an interpreted effective method take a while
+  (check-test-file "tail-calls-dispatch" :timeout 600))
 
 ;;; ---- interrupts (M5): the local APIC timer
 

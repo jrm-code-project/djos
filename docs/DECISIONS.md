@@ -75,6 +75,7 @@ subject, or in a new file listed here.
 | D43 | Genesis: the CLC runtime comes from the initrd | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D44 | The network stack is Common Lisp in the CLC runtime, polled, built up to fetching Quicklisp | [network.md](decisions/network.md) |
 | D45 | M5 follows the specified model, built up in five steps | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D46 | Proper tail calls everywhere: both compilers, both interpreters, generic function dispatch | [clc.md](decisions/clc.md) |
 
 ## 3. Retained decisions
 

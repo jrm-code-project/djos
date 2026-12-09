@@ -298,7 +298,22 @@ the entries it leaves off the chain."
 ;;; ------------------------------------------------------------------------------------------
 ;;; Code generation for nodes
 
+;;; Tail calls (D46).  A call whose value the function returns as it is, with nothing of the frame
+;;; left to undo (no unwind entry, no special binding, no dynamic stack region), replaces the frame:
+;;; EMIT-TAIL-CALL.  *TAIL* is true while generating such a node; CG passes it on only to the
+;;; subnodes in tail position of IF, SEQ, BIND (without specials) and local BLOCKs.  Every call that
+;;; returns restores RSP from the frame (SET-RSP), never by popping its arguments, so a callee may
+;;; return with RSP anywhere below its arguments: a tail call can take more arguments than its
+;;; function did.
+
+(defvar *tail* nil
+  "True while generating a node in tail position of the function being compiled.")
+
 (defun cg (node ctx)
+  (let ((tail (and *tail* (eq ctx :mv))) (*tail* nil))
+    (cg-node node ctx tail)))
+
+(defun cg-node (node ctx tail)
   (ecase (first node)
     (:const (cg-constant (second node)) (single ctx))
     (:const-slot (emit `(mov :rax ,(slot 2))
@@ -313,35 +328,39 @@ the entries it leaves off the chain."
     (:set (cg (third node) :value) (store-var (second node)) (single ctx))
     (:gref (cg-gref (second node)) (single ctx))
     (:gset (cg-gset (second node) (third node)) (single ctx))
-    (:if (cg-if node ctx))
+    (:if (cg-if node ctx tail))
     (:seq (loop for (n . more) on (rest node)
-                do (cg n (if more :effect ctx))))
-    (:bind (cg-bind (second node) (third node) nil (fourth node) ctx))
-    (:mvbind (cg-bind (second node) nil (third node) (fourth node) ctx))
+                do (if more
+                       (cg n :effect)
+                       (let ((*tail* tail)) (cg n ctx)))))
+    (:bind (cg-bind (second node) (third node) nil (fourth node) ctx tail))
+    (:mvbind (cg-bind (second node) nil (third node) (fourth node) ctx tail))
     (:closure (cg-closure (second node)) (single ctx))
-    (:call (cg-call (second node) (third node)))
-    (:gcall (cg-gcall (second node) (third node)))
+    (:call (cg-call (second node) (third node) tail))
+    (:gcall (cg-gcall (second node) (third node) tail))
     (:gfun (cg-gfun (second node)) (single ctx))
-    (:prim (cg-prim (second node) (third node) ctx))
-    (:block (cg-block node ctx))
+    (:prim (if (and tail (eq (second node) 'djos-system::%apply))
+               (cg-apply (third node) ctx t)
+               (cg-prim (second node) (third node) ctx)))
+    (:block (cg-block node ctx tail))
     (:return (cg-return node))
     (:tagbody (cg-tagbody node) (single ctx))
     (:go (cg-go node))
     (:catch (cg-catch node ctx))
     (:throw (cg-throw node))
     (:uwp (cg-uwp node ctx))
-    (:mvcall (cg-mvcall node))
+    (:mvcall (cg-mvcall node tail))
     (:mvprog1 (cg-mvprog1 node ctx))
     (:progv (cg-progv node ctx))))
 
-(defun cg-if (node ctx)
+(defun cg-if (node ctx &optional tail)
   (destructuring-bind (test then else) (rest node)
     (let ((else-label (new-label "ELSE")) (end (new-label "ENDIF")))
       (cg test :value)
       (emit `(cmp :rax ,+nil+) `(je ,else-label))
-      (cg then ctx)
+      (let ((*tail* tail)) (cg then ctx))
       (emit `(jmp ,end) `(:label ,else-label))
-      (cg else ctx)
+      (let ((*tail* tail)) (cg else ctx))
       (emit `(:label ,end)))))
 
 (defun load-symbol (symbol)
@@ -386,7 +405,7 @@ the entries it leaves off the chain."
   (emit '(pop :r8) `(mov ,(thread-operand +binding-offset+) :r8))
   (decf *depth* 3))
 
-(defun cg-bind (vars inits mv-form body ctx)
+(defun cg-bind (vars inits mv-form body ctx &optional tail)
   (let ((temps (mapcar (lambda (v) (declare (ignore v)) (new-slot)) vars)))
     (if mv-form
         (let ((multi (new-label "MVB")) (done (new-label "MVBDONE")))
@@ -419,7 +438,7 @@ the entries it leaves off the chain."
                       (emit `(mov ,(slot temp) :rax))
                       (setf (var-slot var) temp))
                      (t (setf (var-slot var) temp))))
-      (cg body ctx)
+      (let ((*tail* (and tail (zerop specials)))) (cg body ctx))
       (dotimes (k specials) (unbind-special)))))
 
 (defun cg-closure (fn)
@@ -449,18 +468,60 @@ the entries it leaves off the chain."
 (defun push-arguments (args)
   (dolist (a args) (cg a :value) (push-rax)))
 
-(defun cg-call (fnode args)
-  (let ((n (length args)))
+(defun emit-tail-call (n)
+  "Jumps to the function in RAX with the N arguments at RSP (the first one deepest) in place of this
+frame.  The arguments move to end where this function's own arguments end (slot 1 has their count),
+under the return address, and RBP becomes the caller's again; the callee may take more arguments
+than this function did, since every caller restores RSP from its own frame."
+  (emit '(mov :r8 (@ (+ :rbp 8)))                    ; the return address
+        '(mov :r9 (@ :rbp))                          ; the caller's RBP
+        `(mov :r10 ,(slot 1))
+        '(lea :r10 (@ (+ :rbp (* :r10 4) 16))))      ; the end of this function's arguments
+  ;; the destination is above the source: copying from the first (highest) argument down is safe
+  (loop for i below n
+        do (emit `(mov :r11 (@ (+ :rsp ,(* 8 (- n 1 i)))))
+                 `(mov (@ (+ :r10 ,(* -8 (1+ i)))) :r11)))
+  (emit `(lea :rsp (@ (+ :r10 ,(* -8 (1+ n)))))
+        '(mov (@ :rsp) :r8)
+        '(mov :rbp :r9)
+        `(mov :ecx ,(fixnum-value n))
+        `(jmp (@ (+ :rax ,(fun-element-offset 0))))))
+
+(defun emit-tail-call-counted ()
+  "EMIT-TAIL-CALL for a count known at run time: RCX = the count (a fixnum), the arguments at RSP."
+  (let ((loop (new-label "TAILCOPY")) (done (new-label "TAILJUMP")))
+    (emit '(mov :r8 (@ (+ :rbp 8)))
+          '(mov :r9 (@ :rbp))
+          `(mov :r10 ,(slot 1))
+          '(lea :r10 (@ (+ :rbp (* :r10 4) 16)))
+          '(lea :rdi (@ (+ :rsp (* :rcx 4) -8)))     ; the first argument
+          '(lea :rsi (@ (+ :r10 -8)))                ; where it goes
+          '(mov :rdx :rcx)
+          `(:label ,loop)
+          '(test :rdx :rdx) `(je ,done)
+          '(mov :r11 (@ :rdi)) '(mov (@ :rsi) :r11)
+          '(sub :rdi 8) '(sub :rsi 8) '(sub :rdx 2)
+          `(jmp ,loop)
+          `(:label ,done)
+          '(mov :rsp :rsi)
+          '(mov (@ :rsp) :r8)
+          '(mov :rbp :r9)
+          `(jmp (@ (+ :rax ,(fun-element-offset 0)))))))
+
+(defun cg-call (fnode args &optional tail)
+  (let ((n (length args)) (base *base*) (depth *depth*))
     (cg fnode :value)
     (push-rax)
     (push-arguments args)
     (emit `(mov :rax (@ (+ :rsp ,(* 8 n)))))
     (check-function-in-rax)
-    (emit `(mov :ecx ,(fixnum-value n))
-          `(call (@ (+ :rax ,(fun-element-offset 0))))
-          `(add :rsp ,(* 8 (1+ n)))
-          '(mov :rax :rdx))
-    (decf *depth* (1+ n))))
+    (if tail
+        (emit-tail-call n)
+        (progn (emit `(mov :ecx ,(fixnum-value n))
+                     `(call (@ (+ :rax ,(fun-element-offset 0))))
+                     '(mov :rax :rdx))
+               (set-rsp base depth)))
+    (setf *depth* depth)))
 
 (defun load-global-function (symbol)
   (let ((ok (new-label "FDEF")))
@@ -473,19 +534,21 @@ the entries it leaves off the chain."
           '(call :clc-undefined-function)
           `(:label ,ok))))
 
-(defun cg-gcall (symbol args)
-  (let ((n (length args)))
+(defun cg-gcall (symbol args &optional tail)
+  (let ((n (length args)) (base *base*) (depth *depth*))
     (push-arguments args)
     (load-global-function symbol)
-    (emit `(mov :ecx ,(fixnum-value n))
-          `(call (@ (+ :rax ,(fun-element-offset 0))))
-          '(mov :rax :rdx))
-    (when (plusp n) (emit `(add :rsp ,(* 8 n))))
-    (decf *depth* n)))
+    (if tail
+        (emit-tail-call n)
+        (progn (emit `(mov :ecx ,(fixnum-value n))
+                     `(call (@ (+ :rax ,(fun-element-offset 0))))
+                     '(mov :rax :rdx))
+               (set-rsp base depth)))
+    (setf *depth* depth)))
 
 (defun cg-gfun (symbol) (load-global-function symbol))
 
-(defun cg-block (node ctx)
+(defun cg-block (node ctx &optional tail)
   (destructuring-bind (blk body) (rest node)
     (setf (blk-ctx blk) ctx)
     (if (blk-nonlocal blk)
@@ -501,7 +564,7 @@ the entries it leaves off the chain."
           (pop-unwind-entry))
         (let ((exit (new-label "BLOCKEND")))
           (setf (blk-exit blk) exit (blk-base blk) *base* (blk-depth blk) *depth* (blk-entries blk) (length *unwind-entries*))
-          (cg body ctx)
+          (let ((*tail* tail)) (cg body ctx))
           (emit `(:label ,exit))))))
 
 (defun cg-return (node)
@@ -602,7 +665,7 @@ the entries it leaves off the chain."
       (emit `(:label ,done))
       (when (eq ctx :value) nil))))
 
-(defun cg-mvcall (node)
+(defun cg-mvcall (node &optional tail)
   (destructuring-bind (fnode args) (rest node)
     (let ((count (new-slot)) (outer-base *base*) (outer-depth *depth*))
       (cg fnode :value)
@@ -618,10 +681,11 @@ the entries it leaves off the chain."
       (emit `(mov :r8 ,(slot count))
             '(mov :rax (@ (+ :rsp (* :r8 4)))))
       (check-function-in-rax)
-      (emit `(mov :rcx ,(slot count))
-            `(call (@ (+ :rax ,(fun-element-offset 0))))
-            '(mov :rax :rdx))
-      (set-rsp outer-base outer-depth)
+      (emit `(mov :rcx ,(slot count)))
+      (if tail
+          (emit-tail-call-counted)
+          (progn (emit `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+                 (set-rsp outer-base outer-depth)))
       (setf *depth* outer-depth))))
 
 (defun cg-mvprog1 (node ctx)
@@ -689,7 +753,7 @@ the entries it leaves off the chain."
   (let* ((*fn* fn) (*code* '()) (*depth* 0) (*base* nil) (*unwind-entries* '()) (*nslots* 3)
          (body-start (new-label "BODY")))
     (declare (ignorable body-start))
-    (cg (fn-body fn) :mv)
+    (let ((*tail* t)) (cg (fn-body fn) :mv))
     (let* ((nslots *nslots*)
            (body (resolve-pseudo (reverse *code*) nslots))
            (label (fn-entry-label fn))
@@ -959,9 +1023,9 @@ the entries it leaves off the chain."
     (emit `(jmp ,done) `(:label ,slow-label)
           '(push :rax) '(push :rcx))
     (load-global-function slow)
-    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0))))
-          '(add :rsp 16) '(mov :rax :rdx)
-          `(:label ,done))
+    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+    (set-rsp *base* *depth*)
+    (emit `(:label ,done))
     (single ctx)))
 
 (defprim + (2) (args ctx) (cg-arith args ctx '+ (sys "%TWO-ARG-+")))
@@ -976,9 +1040,9 @@ the entries it leaves off the chain."
     (boolean-result jump)
     (emit `(jmp ,done) `(:label ,slow-label) '(push :rax) '(push :rcx))
     (load-global-function slow)
-    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0))))
-          '(add :rsp 16) '(mov :rax :rdx)
-          `(:label ,done))
+    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+    (set-rsp *base* *depth*)
+    (emit `(:label ,done))
     (single ctx)))
 
 (defprim < (2) (args ctx) (cg-compare args ctx 'jl (sys "%TWO-ARG-<")))
@@ -1011,9 +1075,9 @@ the entries it leaves off the chain."
           `(,instruction :rax :rcx) `(jmp ,done)
           `(:label ,slow-label) '(push :rax) '(push :rcx))
     (load-global-function slow)
-    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0))))
-          '(add :rsp 16) '(mov :rax :rdx)
-          `(:label ,done)))
+    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+    (set-rsp *base* *depth*)
+    (emit `(:label ,done)))
   (single ctx))
 (defprim logand (2) (args ctx) (cg-logical args ctx 'and (sys "%TWO-ARG-LOGAND")))
 (defprim logior (2) (args ctx) (cg-logical args ctx 'or (sys "%TWO-ARG-LOGIOR")))
@@ -1024,9 +1088,9 @@ the entries it leaves off the chain."
     (emit '(test :al 1) `(jne ,slow-label) '(xor :rax -2) `(jmp ,done)
           `(:label ,slow-label) '(push :rax))
     (load-global-function 'lognot)
-    (emit `(mov :ecx 2) `(call (@ (+ :rax ,(fun-element-offset 0))))
-          '(add :rsp 8) '(mov :rax :rdx)
-          `(:label ,done)))
+    (emit `(mov :ecx 2) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+    (set-rsp *base* *depth*)
+    (emit `(:label ,done)))
   (single ctx))
 (defprim djos-system::%fx-ash (2) (args ctx)
   ;; (ash fixnum count) without overflow checks; count in -63..63
@@ -1314,13 +1378,15 @@ the entries it leaves off the chain."
   (let ((name (second (first args))) (n (length (rest args))))
     (push-arguments (rest args))
     (emit '(xor :eax :eax) `(mov :ecx ,(fixnum-value n)) `(call ,(raw-label name)) '(mov :rax :rdx))
-    (when (plusp n) (emit `(add :rsp ,(* 8 n))))
     (decf *depth* n)
+    (set-rsp *base* *depth*)
     (single ctx)))
 
 ;;; (%apply function list): calls FUNCTION with the elements of LIST as its arguments
 
-(defprim djos-system::%apply (2) (args ctx)
+(defprim djos-system::%apply (2) (args ctx) (cg-apply args ctx))
+
+(defun cg-apply (args ctx &optional tail)
   (let ((count (new-slot)) (outer-base *base*) (outer-depth *depth*)
         (loop (new-label "APPLY")) (done (new-label "APPLYDONE")))
     (cg-args args)
@@ -1335,10 +1401,11 @@ the entries it leaves off the chain."
           `(mov :r8 ,(slot count))
           '(mov :rax (@ (+ :rsp (* :r8 4)))))
     (check-function-in-rax)
-    (emit `(mov :rcx ,(slot count))
-          `(call (@ (+ :rax ,(fun-element-offset 0))))
-          '(mov :rax :rdx))
-    (set-rsp outer-base outer-depth)
+    (emit `(mov :rcx ,(slot count)))
+    (if tail
+        (emit-tail-call-counted)
+        (progn (emit `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+               (set-rsp outer-base outer-depth)))
     (setf *depth* outer-depth)
     (unless (eq ctx :mv) nil)))
 
@@ -1530,4 +1597,5 @@ the entries it leaves off the chain."
   ;; forms); returns the toplevel function's value
   (cg-args args)
   (emit '(sar :rax 1) '(call :rax) '(mov :rax :rdx))
+  (set-rsp *base* *depth*)
   (single ctx))

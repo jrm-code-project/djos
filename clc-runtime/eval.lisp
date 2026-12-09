@@ -88,11 +88,10 @@ use the global definition.")
 (defun eval (form) (%eval form nil))
 
 (defun %eval-body (forms env)
-  (if (null forms)
-      nil
-      (loop (if (null (cdr forms))
-                (return (%eval (car forms) env))
-                (progn (%eval (car forms) env) (setq forms (cdr forms)))))))
+  ;; the last form is evaluated as a tail call, so interpreted code keeps its tail calls (D46)
+  (cond ((null forms) nil)
+        ((null (cdr forms)) (%eval (car forms) env))
+        (t (%eval (car forms) env) (%eval-body (cdr forms) env))))
 
 (defun %eval (form env)
   (cond ((symbolp form) (%eval-symbol form env))
@@ -414,8 +413,48 @@ use the global definition.")
 ;;; ---- control
 
 (%define-evaluator block (form env)
-  (let ((tag (list (second form))))
-    (catch tag (%eval-body (cddr form) (%env-extend env :blocks (list (cons (second form) tag)))))))
+  ;; a block nothing in its body can leave needs no catch, and its last form stays a tail call (D46)
+  (let* ((tag (list (second form)))
+         (inner (%env-extend env :blocks (list (cons (second form) tag)))))
+    (if (%block-exit-possible-p (second form) (cddr form) env)
+        (catch tag (%eval-body (cddr form) inner))
+        (%eval-body (cddr form) inner))))
+
+(defun %block-exit-possible-p (name body env)
+  "Whether BODY might leave the block NAME: it says RETURN-FROM NAME, or mentions NAME other than as
+an operator (a macro may build the RETURN-FROM), or, for NIL, says RETURN or uses a macro that is
+not standard, which might expand into RETURN."
+  (let ((seen 0))
+    (labels ((walk (x)
+               (when (consp x)
+                 (when (> (setq seen (+ seen 1)) 100000) (return-from %block-exit-possible-p t))
+                 (let ((head (car x)))
+                   (cond ((and (eq head 'return-from) (consp (cdr x)) (eq (cadr x) name))
+                          (return-from %block-exit-possible-p t))
+                         ((and (null name) (eq head 'return)) (return-from %block-exit-possible-p t))
+                         ((and (null name) (symbolp head) head
+                               (or (eq head 'macrolet)
+                                   (%env-fun env head)
+                                   (and (macro-function head)
+                                        (not (eq (symbol-package head) (find-package "COMMON-LISP"))))))
+                          (return-from %block-exit-possible-p t))
+                         ;; #'NAME cannot leave a block, so a function naming itself keeps its tail
+                         ;; calls; only a lambda expression's body is looked into
+                         ((eq head 'function)
+                          (when (and (consp (cdr x)) (consp (cadr x))) (walk (cadr x))))
+                         ((and name (symbolp head) (not (eq head 'quote)))
+                          (walk-arguments (cdr x)))
+                         ((eq head 'quote) nil)
+                         (t (walk head) (walk-arguments (cdr x)))))))
+             (walk-arguments (list)
+               (loop for tail on list
+                     do (let ((x (car tail)))
+                          (if (and name (eq x name))
+                              (return-from %block-exit-possible-p t)
+                              (walk x)))
+                     while (consp (cdr tail)))))
+      (walk-arguments body)
+      nil)))
 
 (%define-evaluator return-from (form env)
   (let ((entry (and env (assoc (second form) (%env-blocks env) :test #'eq))))

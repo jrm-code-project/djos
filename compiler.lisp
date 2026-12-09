@@ -909,6 +909,11 @@ and R8.  Allocation uses R13/R14 (kernel allocation pointer and limit, see DECIS
            ;; (image-snapshot): a full collection, then a string holding the image of the heap
            ;; (SAVE-RESTORE.md 8), or NIL if generation 3 has no room for it
            '((call :generic-image-snapshot)))
+          ((and (consp expr) (symbolp (car expr)) (string= (symbol-name (car expr)) "APPLY")
+                (<= 3 (length expr) 8))
+           (compile-apply expr env nil))
+          ((and (consp expr) (symbolp (car expr)) (string= (symbol-name (car expr)) "TAIL-APPLY"))
+           (compile-apply (cons 'apply (cdr expr)) env t))
           ((and (consp expr) (symbolp (car expr)) (string= (symbol-name (car expr)) "FUNCALL")
                 (<= 2 (length expr) 8))
            (let ((arguments (cddr expr)))
@@ -982,6 +987,56 @@ and R8.  Allocation uses R13/R14 (kernel allocation pointer and limit, see DECIS
                nil))
           (t (error "Unsupported expression ~S in the M1 subset" expr)))))
 
+(defun compile-apply (expr env tail)
+  "(apply function argument... list): at most six arguments in all, so the length of LIST picks one
+of the call sequences, one per argument count, each with its own arity check.  In tail position
+(TAIL) each one releases the frame and jumps, as TAIL-FUNCALL does."
+  (let* ((fixed (butlast (cddr expr)))
+         (k (length fixed))
+         (most (length *argument-registers*))
+         (arms (loop for count from k to most collect (cons count (make-label "APPLY-ARGS"))))
+         (done (make-label "APPLY-DONE")))
+    (when (> k most) (error "Too many arguments in ~S" expr))
+    (append (unless tail '((push :rdx) (push :rdi) (push :rsi)))
+            (compile-expression (second expr) env)
+            '((push :rax))
+            (loop for argument in fixed
+                  append (compile-expression argument env)
+                  collect '(push :rax))
+            (compile-expression (car (last expr)) env)
+            '((mov :r8 :rax))
+            ;; the list's elements go on the stack after the fixed arguments
+            (loop for count from k below most
+                  append `((cmp :r8 ,djos-constants:+nil-descriptor+)
+                           (je ,(cdr (assoc count arms)))
+                           (mov :ecx :r8d)
+                           (and :ecx ,djos-constants:+lowtag-mask+)
+                           (cmp :ecx ,djos-constants:+list-lowtag+)
+                           (jne :generic-type-trap)
+                           (mov :rcx (@ (+ :r8 ,(- djos-constants:+list-lowtag+))))
+                           (push :rcx)
+                           (mov :r8 (@ (+ :r8 ,(- 8 djos-constants:+list-lowtag+))))))
+            `((cmp :r8 ,djos-constants:+nil-descriptor+)
+              (jne :generic-arity-trap))
+            (loop for (count . label) in (reverse arms)
+                  append `((:label ,label)
+                           ,@(loop for register in (reverse (subseq *argument-registers* 0 count))
+                                   collect `(pop ,register))
+                           (pop :rax)
+                           (mov :rcx :rax)
+                           (and :ecx ,djos-constants:+lowtag-mask+)
+                           (cmp :ecx ,djos-constants:+fun-lowtag+)
+                           (jne :generic-type-trap)
+                           ,@(arity-check-code count)
+                           (mov :rcx (@ (+ :rax 5)))
+                           ,@(if tail
+                                 '((:frame-exit) (jmp :rcx))
+                                 `((call :rcx)
+                                   (mov :rax :rdx)
+                                   (pop :rsi) (pop :rdi) (pop :rdx)
+                                   (jmp ,done)))))
+            (unless tail `((:label ,done))))))
+
 (defun rewrite-tail-calls (expr name arity)
   "EXPR with calls to NAME in tail position replaced by (self-tail ...) forms."
   (flet ((same-call? (form)
@@ -1003,6 +1058,8 @@ and R8.  Allocation uses R13/R14 (kernel allocation pointer and limit, see DECIS
              `(,(first expr) ,(second expr) ,(rewrite-tail-calls (third expr) name arity)))
             ((and (named? expr "FUNCALL") (<= 2 (length expr) 8))
              `(tail-funcall ,@(cdr expr)))
+            ((and (named? expr "APPLY") (<= 3 (length expr) 8))
+             `(tail-apply ,@(cdr expr)))
             ((and (consp expr) (symbolp (car expr)) (<= (length (cdr expr)) 6)
                   (let ((function (assoc (symbol-name (car expr)) *functions* :test #'string=)))
                     (and function (= (cdr function) (length (cdr expr))))))

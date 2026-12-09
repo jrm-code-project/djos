@@ -1678,12 +1678,17 @@
       (return-from %standard-effective-method
         (lambda (args) (declare (ignore args))
           (error "No primary method for ~S." (%gf-name gf)))))
-    (let ((main (if (and (null before) (null after))
-                    (lambda (args) (%call-method (car primary) args (cdr primary)))
-                    (lambda (args)
-                      (dolist (m before) (%call-method m args nil))
-                      (multiple-value-prog1 (%call-method (car primary) args (cdr primary))
-                        (dolist (m after) (%call-method m args nil)))))))
+    ;; the primary method is a tail call unless :AFTER methods follow it (D46)
+    (let ((main (cond ((and (null before) (null after))
+                       (lambda (args) (%call-method (car primary) args (cdr primary))))
+                      ((null after)
+                       (lambda (args)
+                         (dolist (m before) (%call-method m args nil))
+                         (%call-method (car primary) args (cdr primary))))
+                      (t (lambda (args)
+                           (dolist (m before) (%call-method m args nil))
+                           (multiple-value-prog1 (%call-method (car primary) args (cdr primary))
+                             (dolist (m after) (%call-method m args nil))))))))
       (if around
           (lambda (args) (%call-method (car around) args (append (cdr around) (list main))))
           main))))
@@ -1713,11 +1718,27 @@
           main))))
 
 (defun %combine-operator (operator methods args)
+  ;; PROGN, AND and OR call their last method as a tail call, and return all its values (D46)
   (case operator
-    ((progn) (let ((result nil)) (dolist (m methods result) (setq result (%call-method m args nil)))))
-    ((and) (let ((result t)) (dolist (m methods result) (setq result (%call-method m args nil)) (unless result (return nil)))))
-    ((or) (dolist (m methods nil) (let ((r (%call-method m args nil))) (when r (return r)))))
+    ((progn) (%combine-progn methods args))
+    ((and) (%combine-and methods args))
+    ((or) (%combine-or methods args))
     (t (apply (fdefinition operator) (mapcar (lambda (m) (%call-method m args nil)) methods)))))
+
+(defun %combine-progn (methods args)
+  (if (cdr methods)
+      (progn (%call-method (car methods) args nil) (%combine-progn (cdr methods) args))
+      (%call-method (car methods) args nil)))
+
+(defun %combine-and (methods args)
+  (if (cdr methods)
+      (if (%call-method (car methods) args nil) (%combine-and (cdr methods) args) nil)
+      (%call-method (car methods) args nil)))
+
+(defun %combine-or (methods args)
+  (if (cdr methods)
+      (or (%call-method (car methods) args nil) (%combine-or (cdr methods) args))
+      (%call-method (car methods) args nil)))
 
 (defun %effective-method-form (gf mc methods)
   ;; the standard COMPUTE-EFFECTIVE-METHOD: a form of CALL-METHOD and MAKE-METHOD
@@ -1725,12 +1746,16 @@
          (multiple-value-bind (around before primary after) (%standard-method-groups methods)
            (if (null primary)
                `(error "No primary method for ~S." ',(%gf-name gf))
-               (let ((main (if (and (null before) (null after))
-                               `(call-method ,(car primary) ,(cdr primary))
+               (let ((main (cond ((and (null before) (null after))
+                                  `(call-method ,(car primary) ,(cdr primary)))
+                                 ((null after)
+                                  `(progn ,@(mapcar (lambda (m) `(call-method ,m)) before)
+                                          (call-method ,(car primary) ,(cdr primary))))
+                                 (t
                                `(multiple-value-prog1
                                     (progn ,@(mapcar (lambda (m) `(call-method ,m)) before)
                                            (call-method ,(car primary) ,(cdr primary)))
-                                  ,@(mapcar (lambda (m) `(call-method ,m)) after)))))
+                                  ,@(mapcar (lambda (m) `(call-method ,m)) after))))))
                  (if around
                      `(call-method ,(car around) (,@(cdr around) (make-method ,main)))
                      main)))))
