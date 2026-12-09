@@ -1085,6 +1085,22 @@ runtime): the expander in the function cell and flag 8."
           (eval-when (:execute)
             (setq *package* (,(sys "%FIND-PACKAGE-OR-DIE") ,(string name))))))
 
+(defun djos-system::%defpackage (name options)
+  "DEFPACKAGE's compile-time effect on the host (the runtime's DEFPACKAGE evaluates this at compile
+time, CLHS DEFPACKAGE): the host package NAME, made or brought in line with OPTIONS, so that later
+forms of the file can be read and compiled in it.  Target package names are the host's (the target's
+COMMON-LISP-USER is DJOS-CL-USER)."
+  (flet ((host-name (designator)
+           (let ((name (string designator)))
+             (or (car (rassoc name *host-to-target-packages* :test #'string=)) name))))
+    (eval `(defpackage ,(host-name name)
+             ,@(loop for (key . arguments) in options
+                     collect (case key
+                               ((:use) (cons key (mapcar #'host-name arguments)))
+                               ((:import-from :shadowing-import-from)
+                                (list* key (host-name (first arguments)) (rest arguments)))
+                               (t (cons key arguments))))))))
+
 (defun djos-system::%note-package (name)
   (setf *package* (or (find-package name) (error "No package ~A." name))))
 

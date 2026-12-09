@@ -233,6 +233,12 @@ Quicklisp's dist file:
   (tcp-close c))
 ```
 
+`(open-tcp-stream host port)` gives the same connection as a binary stream, for
+`read-sequence`, `write-sequence`, `finish-output` and `close`. The genesis disk
+doesn't carry Quicklisp yet. The CLC-QEMU test `quicklisp-http-fetch` boots
+Quicklisp's own HTTP code, cross-compiled on the host, and runs `ql-http:fetch`
+with it.
+
 `run-qemu.sh` has no genesis option. On Linux or macOS, start QEMU directly:
 
 ```sh

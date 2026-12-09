@@ -1,6 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;; Streams (CLHS 21).  A stream is a structure under STREAM whose function slots implement it:
-;;; OUT writes a character, IN reads one (NIL at end of file), LISTEN-FN and CLOSE-FN are optional.
+;;; OUT writes a character, IN reads one (NIL at end of file), LISTEN-FN, CLOSE-FN and FLUSH-FN (what
+;;; FINISH-OUTPUT and FORCE-OUTPUT do) are optional.
 ;;; The base layer handles unread characters, the column (for FRESH-LINE and ~T) and open/closed.
 ;;; The standard stream types are subtypes, so TYPEP and the type predicates work on them.
 
@@ -8,7 +9,7 @@
 
 (defstruct (stream (:constructor nil) (:copier nil) (:predicate streamp))
   (open t) (column 0) (out nil) (in nil) (pending nil) (listen-fn nil) (close-fn nil)
-  (column-fn nil) (etype 'character) (unread-fn nil) (line-number 0))
+  (column-fn nil) (etype 'character) (unread-fn nil) (line-number 0) (flush-fn nil))
 
 (defstruct (%console-stream (:include stream) (:constructor %make-console-stream ())))
 
@@ -395,8 +396,10 @@ empty line is end of file.  Returns the line's characters ending in a newline, o
   (when (and (typep s 'file-stream) (stream-open s) (member (file-stream-direction s) '(:output :io))
              (stream-close-fn s))
     (funcall (stream-close-fn s))))
-(defun finish-output (&optional stream) (%file-write-back (%output-stream stream)) nil)
-(defun force-output (&optional stream) (%file-write-back (%output-stream stream)) nil)
+(defun %stream-flush (s)
+  (if (stream-flush-fn s) (funcall (stream-flush-fn s)) (%file-write-back s)))
+(defun finish-output (&optional stream) (%stream-flush (%output-stream stream)) nil)
+(defun force-output (&optional stream) (%stream-flush (%output-stream stream)) nil)
 (defun clear-output (&optional stream) (%output-stream stream) nil)
 
 (defun write-sequence (sequence stream &key (start 0) end)

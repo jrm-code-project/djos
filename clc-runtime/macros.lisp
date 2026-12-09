@@ -960,7 +960,9 @@ the accessing form."
 ;;; ---- packages, iteration, places and the environment (CLHS 11, 5.1.2.9, 3.2.2.1, 25)
 
 (defmacro defpackage (name &rest options)
-  `(%defpackage ,(string name) ',options))
+  ;; the package exists at compile time too, for the rest of the file (CLHS DEFPACKAGE)
+  `(eval-when (:compile-toplevel :load-toplevel :execute)
+     (%defpackage ,(string name) ',options)))
 
 (defmacro do-symbols ((var &optional (package '*package*) result) &body body)
   `(%do-package-symbols (,var (list ,package) '(:internal :external :inherited) ,result) ,@body))

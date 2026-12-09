@@ -61,12 +61,34 @@ which exists yet. STRATEGY.md puts networking at M9, after USB and hardening.
   - There is no window scaling, SACK, timestamps, TIME-WAIT, zero-window probe or listening. A
     segment for no connection is answered with RST.
   - Connection failures signal errors (refused, reset, timed out).
+- **TCP streams.** `(open-tcp-stream host port)` is a binary stream of `(unsigned-byte 8)`, a
+  `stream` struct with buffers both ways (64 KiB in, 16 KiB out). Output goes out on
+  `finish-output`/`force-output`, which call a stream's new `flush-fn`, or when the buffer is
+  full. `close` sends what is buffered, then closes the connection.
+- **Quicklisp's network.** The Quicklisp client is downloaded on the host
+  (`clc-quicklisp.lisp`): the release that `quicklisp.sexp` names, checked against client-info's size
+  and MD5, cached in `build/quicklisp/VERSION/`. Its files are cross-compiled the way the target's
+  `compile-file` would, with the target's `*features*`, each read form by form after the one before it
+  is processed. Then each file is loaded into the host, as ASDF loads one file before compiling the
+  next (Quicklisp's `definterface` expander records the interface in `*interfaces*`, and `http.lisp`
+  reads a configuration value when it loads). The host's own Quicklisp packages are renamed out of
+  the way meanwhile. On the target, Quicklisp's `define-implementation-package` finds no feature it
+  knows, so it neuters every implementation. The DJOS port adds two files:
+  - `ql-djos-setup.lisp` loads after `package.lisp`. It gives `QL-SETUP` its home, `/quicklisp/`,
+    and `qmerge`/`qenough` (the client's `setup.lisp` is not used).
+  - `ql-djos.lisp` loads last. It makes class `djos` the implementation and opens connections with
+    `open-tcp-stream`; the defaults of the other four functions (`read-sequence`, `write-sequence`
+    plus `finish-output`, `close`, and `host-address` passing the name through to `resolve-host`)
+    are right for it.
+
+  `quicklisp.asd` defines package `QL-INFO` (the client's version, sent in the User-Agent), so a
+  generated unit defines it first. CLC's `defpackage` now has its compile-time effect (CLHS), which
+  files that define a package and then use it need.
 - **Order of work.** Done: virtio-net, Ethernet, ARP, IPv4 (no options, no fragments), ICMP echo
-  (`ping`); UDP, DHCP and the DNS resolver; TCP, client side. Next: a byte stream over TCP behind the five functions Quicklisp's
-  `network.lisp` asks of an implementation (`host-address`, `open-connection`, `read-octets`,
-  `write-octets`, `close-connection`). Quicklisp needs no TLS (it fetches over `http://`) and brings
-  its own HTTP, gzip and tar code. Setting it up also needs `:djos` port layers for ASDF/UIOP and the
-  Quicklisp client.
+  (`ping`); UDP, DHCP and the DNS resolver; client-side TCP; TCP streams; Quicklisp's network and
+  HTTP code (`ql-http:fetch`). Next: the rest of the client (gzip, tar, dists), and `:djos` port
+  layers for ASDF/UIOP. Then putting them in the genesis initrd, and setting up Quicklisp after the
+  compiler loads. Quicklisp needs no TLS (it fetches over `http://`).
 
 **Consequences.** This moves networking ahead of M9, in a form that does not follow
 DRIVERS.md 2's driver framework: there is no `OS::NETWORK-DEVICE` class, no deferred half and no

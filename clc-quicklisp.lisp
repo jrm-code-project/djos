@@ -1,0 +1,197 @@
+;;; -*- mode: lisp; -*-
+;;; Quicklisp for DJOS, on the host (DECISIONS.md D44): the Quicklisp client downloaded from
+;;; beta.quicklisp.org and cross-compiled by CLC into native FASLs for the target.
+;;;
+;;; The client is the release quicklisp.sexp names (client-info: the tar's URL, size and MD5); it is
+;;; kept in build/quicklisp/VERSION/ and fetched only when missing, so later builds work offline.
+;;; Each client file becomes one unit, compiled as the target's COMPILE-FILE would (each form read
+;;; after the one before it is processed, the target's *FEATURES*) and then loaded into the host,
+;;; as ASDF would load it before compiling the next (later files' macros and load-time forms use
+;;; what earlier ones define).  The DJOS port is ql-djos-setup.lisp and ql-djos.lisp.  The host has Quicklisp loaded too, under the same package names: while the client is
+;;; compiled, the host's QL-* packages are renamed out of the way, so the compile-time effects of the
+;;; client's DEFPACKAGEs and EVAL-WHENs land in fresh packages, which are deleted afterwards.
+
+(in-package "DJOS-CLC-TEST")
+
+(defparameter *quicklisp-client-info-url* "http://beta.quicklisp.org/client/quicklisp.sexp"
+  "The current client's client-info (Quicklisp's subscription URL).")
+
+(defparameter *quicklisp-network-files* '("package" "utils" "config" "impl" "impl-util" "network" "progress" "http")
+  "The client files the network needs, in quicklisp.asd's order: enough for QL-HTTP:FETCH.")
+
+(defun quicklisp-cache-directory ()
+  (merge-pathnames "build/quicklisp/" (asdf:system-source-directory "djos-clc")))
+
+(defun host-fetch (url file)
+  "Fetches URL to FILE with the host's Quicklisp (plain HTTP); returns FILE."
+  (ensure-directories-exist file)
+  (funcall (find-symbol "FETCH" "QL-HTTP") url file :quietly t)
+  file)
+
+(defun read-sexp-file (file)
+  (with-open-file (in file)
+    (let ((*read-eval* nil) (*package* (find-package "KEYWORD")))
+      (read in))))
+
+(defun md5-hex (file)
+  (require :sb-md5)
+  (format nil "~(~{~2,'0X~}~)" (coerce (funcall (find-symbol "MD5SUM-FILE" "SB-MD5") file) 'list)))
+
+(defun quicklisp-client-info (&key refresh)
+  "The client-info plist of the Quicklisp client, from the cache (fetched when missing or REFRESH)."
+  (let ((file (merge-pathnames "client-info.sexp" (quicklisp-cache-directory))))
+    (when (or refresh (not (probe-file file)))
+      (host-fetch *quicklisp-client-info-url* file))
+    (read-sexp-file file)))
+
+(defun quicklisp-client-tar (&key refresh)
+  "The pathname of the client's tar, in the cache under its version, fetched and checked (size, MD5)
+when missing."
+  (let* ((info (quicklisp-client-info :refresh refresh))
+         (tar (getf info :client-tar))
+         (file (merge-pathnames (format nil "~A/quicklisp.tar" (getf info :version)) (quicklisp-cache-directory))))
+    (unless (probe-file file)
+      (let ((partial (make-pathname :type "part" :defaults file)))
+        (host-fetch (getf tar :url) partial)
+        (let ((size (with-open-file (in partial :element-type '(unsigned-byte 8)) (file-length in)))
+              (md5 (md5-hex partial)))
+          (unless (and (eql size (getf tar :size)) (string-equal md5 (getf tar :md5)))
+            (delete-file partial)
+            (error "The Quicklisp client from ~A is ~D bytes with MD5 ~A; client-info says ~D and ~A."
+                   (getf tar :url) size md5 (getf tar :size) (getf tar :md5))))
+        (rename-file partial file)))
+    file))
+
+(defun tar-members (bytes)
+  "The regular files of the tar BYTES (ustar or old format): a list of (name . bytes)."
+  (flet ((field (start length)
+           (let ((end (or (position 0 bytes :start start :end (+ start length)) (+ start length))))
+             (map 'string #'code-char (subseq bytes start end))))
+         (octal (start length)
+           (let ((text (string-trim '(#\Space #\Nul) (map 'string #'code-char (subseq bytes start (+ start length))))))
+             (if (string= text "") 0 (parse-integer text :radix 8)))))
+    (loop with offset = 0
+          while (and (<= (+ offset 512) (length bytes)) (plusp (aref bytes offset)))
+          for name = (let ((prefix (field (+ offset 345) 155)) (name (field offset 100)))
+                       (if (and (string= (field (+ offset 257) 5) "ustar") (plusp (length prefix)))
+                           (format nil "~A/~A" prefix name)
+                           name))
+          for size = (octal (+ offset 124) 12)
+          for type = (code-char (aref bytes (+ offset 156)))
+          when (member type '(#\0 #\Nul))
+            collect (cons name (subseq bytes (+ offset 512) (+ offset 512 size)))
+          do (incf offset (+ 512 (* 512 (ceiling size 512)))))))
+
+(defun quicklisp-client-sources (&key refresh)
+  "The client's files: an alist from a file's name without directory or type (\"http\") to its text."
+  (let ((bytes (with-open-file (in (quicklisp-client-tar :refresh refresh) :element-type '(unsigned-byte 8))
+                 (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence v in) v))))
+    (loop for (name . data) in (tar-members bytes)
+          when (string-equal (pathname-type name) "lisp")
+            collect (cons (pathname-name name) (remove #\Return (sb-ext:octets-to-string data :external-format :utf-8))))))
+
+(defun quicklisp-host-package-p (package)
+  (let ((name (package-name package)))
+    (or (eql 0 (search "QL-" name)) (string= name "QUICKLISP-CLIENT") (string= name "QUICKLISP"))))
+
+(defun call-with-host-quicklisp-aside (thunk)
+  "Calls THUNK with the host's Quicklisp packages renamed (%HOST-name, no nicknames); afterwards
+deletes every package made meanwhile and gives the host's their names back."
+  (let ((before (list-all-packages)) (saved '()))
+    (dolist (p before)
+      (when (quicklisp-host-package-p p)
+        (push (list p (package-name p) (package-nicknames p)) saved)
+        (rename-package p (format nil "%HOST-~A" (package-name p)) '())))
+    (unwind-protect (funcall thunk)
+      (let ((made (set-difference (list-all-packages) before)))
+        ;; packages that use each other go in any order: unuse first
+        (dolist (p made) (dolist (u (package-use-list p)) (unuse-package u p)))
+        (dolist (p made)
+          (handler-bind ((error (lambda (c) (let ((r (find-restart 'continue c))) (when r (invoke-restart r))))))
+            (delete-package p))))
+      (dolist (s saved) (rename-package (first s) (second s) (third s))))))
+
+(defun cross-compile-source (name text)
+  "The COFF object of TEXT, a file of Common Lisp for the target, compiled by CLC as the target's
+COMPILE-FILE would: each form read after the one before it is processed, with the target's features,
+starting in COMMON-LISP-USER."
+  (let ((*features* *target-features*)
+        (*package* (find-package "DJOS-CL-USER"))
+        (*read-default-float-format* 'single-float)
+        (*gensym-counter* 0))
+    (with-input-from-string (in text)
+      (djos-clc::unit-object-bytes (lambda ()
+                                     (let ((form (read in nil in)))
+                                       (if (eq form in) (values nil t) (values form nil))))
+                                   :name (string-upcase name)))))
+
+(defun host-load-source (text)
+  "Loads TEXT, a file of Common Lisp for the target, into the host, with the target's features,
+starting in COMMON-LISP-USER (the host's DJOS-CL-USER): what ASDF does between files, so that the
+next file's macros find the functions and variables this one defines (Quicklisp's DEFINTERFACE
+records each interface in *INTERFACES* when it expands)."
+  (let ((*features* *target-features*)
+        (*package* (find-package "DJOS-CL-USER"))
+        (*read-default-float-format* 'single-float))
+    (with-input-from-string (in text)
+      (handler-bind ((warning #'muffle-warning))
+        (load in)))))
+
+(defun cross-compile-units (sources)
+  "SOURCES, a list of (name . text), each compiled by CROSS-COMPILE-SOURCE and then loaded into the
+host: a list of (name . COFF bytes)."
+  (loop for (name . text) in sources
+        collect (prog1 (cons name (cross-compile-source name text))
+                  (host-load-source text))))
+
+(defun quicklisp-info-source ()
+  "The source of package QL-INFO, which the client's quicklisp.asd defines (not a file of its own):
+its *VERSION*, the client's version, goes in the User-Agent of Quicklisp's HTTP requests."
+  (format nil "(defpackage \"QL-INFO\" (:use \"COMMON-LISP\") (:export \"*VERSION*\"))~%~
+               (defvar ql-info:*version* ~S)~%"
+          (getf (quicklisp-client-info) :version)))
+
+(defun quicklisp-network-units ()
+  "QL-INFO, the client's network files and the DJOS port (ql-djos-setup.lisp after package.lisp,
+ql-djos.lisp last), cross-compiled: a list of (name . COFF bytes)."
+  (split-runtime)                       ; the runtime's macros, for the compiler
+  (let ((sources (quicklisp-client-sources)))
+    (call-with-host-quicklisp-aside
+     (lambda ()
+       (cross-compile-units
+        (list* (cons "ql-info" (quicklisp-info-source))
+               (append (loop for name in *quicklisp-network-files*
+                             collect (cons name (or (cdr (assoc name sources :test #'string=))
+                                                    (error "The Quicklisp client has no ~A.lisp." name)))
+                             ;; QL-SETUP, which the files after package.lisp use as they load
+                             when (string= name "package")
+                               collect (cons "ql-djos-setup" (port-source "ql-djos-setup")))
+                       (list (cons "ql-djos" (port-source "ql-djos"))))))))))
+
+(defun port-source (name)
+  (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" (format nil "~A.lisp" name))))
+
+(defun quicklisp-initrd-files (units)
+  "UNITS as initrd files that genesis loads in order, after the runtime: /boot/ql-NN-name.fasl."
+  (loop for (name . bytes) in units for i from 1
+        collect (cons (format nil "/boot/ql-~2,'0D-~A.fasl" i name) (fasl-bundle (list bytes)))))
+
+(in-suite clc-qemu)
+
+(test quicklisp-http-fetch
+  "The Quicklisp client's network files, downloaded and cross-compiled on the host, load on the
+target after the runtime; with the DJOS port, QL-HTTP:FETCH downloads Quicklisp's dist file over
+the network.  Needs the host to reach beta.quicklisp.org."
+  (if (not (host-resolves? "beta.quicklisp.org"))
+      (skip "the host cannot resolve beta.quicklisp.org")
+      (let ((output (boot-split '((djos-system::network-start)
+                                  (funcall (intern "FETCH" "QL-HTTP") "http://beta.quicklisp.org/dist/quicklisp.txt"
+                                           "/tmp/quicklisp.txt")
+                                  (with-open-file (s "/tmp/quicklisp.txt")
+                                    (format t "~&QLFIRST ~A~%" (read-line s))))
+                                :timeout 300 :qemu-arguments *qemu-network-arguments*
+                                :extra-files (quicklisp-initrd-files (quicklisp-network-units)))))
+        (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+          (has "DJOS: fasloaded /boot/ql-11-ql-djos.fasl")
+          (has "QLFIRST name: quicklisp")
+          (has "DJOS: compiled code returned")))))

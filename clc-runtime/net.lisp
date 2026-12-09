@@ -1012,6 +1012,51 @@ connection is reset.  Returns T."
   "The state of the connection TCB, a keyword, and why it ended, if it has."
   (values (%tcb-state tcb) (%tcb-error tcb)))
 
+;;; ---- TCP streams: a binary stream ((UNSIGNED-BYTE 8)) over a connection, buffered both ways
+
+(defstruct (%tcp-stream (:include stream) (:constructor %make-tcp-stream (connection timeout)))
+  connection timeout
+  (input (make-array 65536 :element-type '(unsigned-byte 8))) (input-index 0) (input-end 0)
+  (output (make-array 16384 :element-type '(unsigned-byte 8))) (output-fill 0))
+
+(defun %tcps-next-byte (s)
+  "The next byte received on the TCP stream S, or NIL at the end of the stream."
+  (when (>= (%tcp-stream-input-index s) (%tcp-stream-input-end s))
+    (let ((n (tcp-read (%tcp-stream-connection s) (%tcp-stream-input s) :timeout (%tcp-stream-timeout s))))
+      (setf (%tcp-stream-input-index s) 0 (%tcp-stream-input-end s) n)))
+  (let ((i (%tcp-stream-input-index s)))
+    (when (< i (%tcp-stream-input-end s))
+      (setf (%tcp-stream-input-index s) (+ i 1))
+      (aref (%tcp-stream-input s) i))))
+
+(defun %tcps-send (s)
+  (let ((fill (%tcp-stream-output-fill s)))
+    (when (plusp fill)
+      (setf (%tcp-stream-output-fill s) 0)
+      (tcp-write (%tcp-stream-connection s) (%tcp-stream-output s) :end fill))))
+
+(defun open-tcp-stream (host port &key (timeout 60) (connect-timeout 10))
+  "A bidirectional binary stream of (UNSIGNED-BYTE 8) over a new TCP connection to PORT on HOST.
+Output is buffered until FINISH-OUTPUT or FORCE-OUTPUT (or a full buffer); a read waits up to TIMEOUT
+seconds.  CLOSE sends what is buffered and closes the connection."
+  (let ((s (%make-tcp-stream (tcp-connect host port :timeout connect-timeout) timeout)))
+    (setf (stream-etype s) '(unsigned-byte 8)
+          (stream-in s) (lambda () (%tcps-next-byte s))
+          (stream-out s) (lambda (byte)
+                           (when (= (%tcp-stream-output-fill s) (length (%tcp-stream-output s))) (%tcps-send s))
+                           (setf (aref (%tcp-stream-output s) (%tcp-stream-output-fill s)) byte)
+                           (incf (%tcp-stream-output-fill s))
+                           byte)
+          (stream-flush-fn s) (lambda () (%tcps-send s))
+          (stream-listen-fn s) (lambda ()
+                                 (or (< (%tcp-stream-input-index s) (%tcp-stream-input-end s))
+                                     (progn (%net-poll (%tcb-interface (%tcp-stream-connection s)))
+                                            (plusp (%tcb-buffered (%tcp-stream-connection s))))))
+          (stream-close-fn s) (lambda ()
+                                (unwind-protect (ignore-errors (%tcps-send s))
+                                  (tcp-close (%tcp-stream-connection s)))))
+    s))
+
 (defun network-status ()
   "A plist describing the interface, or NIL when the network is not started."
   (let ((i %*interface*))
@@ -1024,5 +1069,6 @@ connection is reset.  Returns T."
                  :frames-in (%interface-frames-in i) :frames-out (%interface-frames-out i)))))
 
 (import '(network-start network-status ping arp-resolve resolve-host udp-open udp-close udp-send udp-receive
-          tcp-connect tcp-write tcp-read tcp-close tcp-abort tcp-connection-state ip-address-string parse-ip-address)
+          tcp-connect tcp-write tcp-read tcp-close tcp-abort tcp-connection-state open-tcp-stream
+          ip-address-string parse-ip-address)
         "COMMON-LISP-USER")

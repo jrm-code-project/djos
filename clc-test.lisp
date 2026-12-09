@@ -543,7 +543,8 @@ it, beta.quicklisp.org resolves through QEMU's DNS forwarder."
 
 (test tcp-connections
   "TCP to a server on the host: a line echoed; 300000 bytes from the host (many windows, the peer's
-FIN); 200000 bytes to the host, checked there; a connection to a closed port fails (QEMU's user
+FIN); 200000 bytes to the host, checked there; 5000 bytes through a binary TCP stream
+(OPEN-TCP-STREAM); a connection to a closed port fails (QEMU's user
 network on Windows drops that SYN instead of answering RST, so it times out); and, when the host
 itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt."
   (require :sb-bsd-sockets)
@@ -582,6 +583,14 @@ itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt.
                         (djos-system::tcp-write c data)
                         (format t "~&TRECV ~S~%" (map 'string #'code-char (read-all c)))
                         (djos-system::tcp-close c))
+                      (let ((s (djos-system::open-tcp-stream "10.0.2.2" ,port))
+                            (buffer (make-array 5000 :element-type '(unsigned-byte 8))))
+                        (write-sequence (bytes-of (format nil "SEND 5000~%")) s)
+                        (finish-output s)
+                        (format t "~&TSTREAM ~S ~D ~D ~S~%" (stream-element-type s) (read-sequence buffer s)
+                                (loop for i below 5000 count (/= (aref buffer i) (mod (+ (* 7 i) 3) 256)))
+                                (read-byte s nil :eof))
+                        (close s))
                       (format t "~&TREFUSED ~A~%"
                               (handler-case (progn (djos-system::tcp-connect "10.0.2.2" ,closed-port :timeout 5) "CONNECTED")
                                 (error (e) (princ-to-string e))))
@@ -600,6 +609,7 @@ itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt.
                (has "TSTATE (:CLOSED NIL)")
                (has "TSEND 300000 0 ")
                (has (format nil "TRECV \"GOT 200000 0~%\""))
+               (has "TSTREAM (UNSIGNED-BYTE 8) 5000 0 :EOF")
                (has "TREFUSED TCP connection to 10.0.2.2:")
                (if real
                    (progn (has "THTTP HTTP/1.1 200 OK") (has "TBODY QUICKLISP"))

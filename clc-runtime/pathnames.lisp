@@ -479,6 +479,21 @@
 
 ;;; ---- file streams
 
+(defun %utf-8-decode-at (data start end)
+  "The character whose UTF-8 encoding starts at START in DATA, a vector of bytes, and the number of
+bytes it takes; a byte that does not start a complete sequence is the character of its code."
+  (let* ((b (aref data start))
+         (n (cond ((< b #x80) 1) ((= (logand b #xE0) #xC0) 2) ((= (logand b #xF0) #xE0) 3)
+                  ((= (logand b #xF8) #xF0) 4) (t 1))))
+    (if (or (= n 1) (> (+ start n) end)
+            (loop for k from (+ start 1) below (+ start n)
+                  thereis (let ((x (aref data k))) (not (and (integerp x) (= (logand x #xC0) #x80))))))
+        (values (code-char b) 1)
+        (let ((code (logand b (ash #xFF (- (+ n 1))))))
+          (loop for k from (+ start 1) below (+ start n)
+                do (setq code (logior (ash code 6) (logand (aref data k) #x3F))))
+          (values (code-char code) n)))))
+
 (defun open (filespec &key (direction :input) (element-type 'character)
                            (if-exists nil if-exists-p) (if-does-not-exist nil if-does-not-exist-p)
                            (external-format :default))
@@ -518,14 +533,24 @@
             (stream-etype s) element-type
             (file-stream-position s) (if (and entry (eq if-exists :append) (member direction '(:output :io))) (length data) 0))
       (unless (eq direction :output)
-        (setf (stream-in s)
-              (lambda ()
-                (let ((i (file-stream-position s)))
-                  (if (< i (fill-pointer data))
-                      (progn (setf (file-stream-position s) (+ i 1)) (aref data i))
-                      nil))))
-        (setf (stream-unread-fn s)
-              (lambda (c) (declare (ignore c)) (setf (file-stream-position s) (- (file-stream-position s) 1)))))
+        ;; a file holds what was written to it, characters or bytes: a character stream decodes
+        ;; bytes as UTF-8, a binary stream reads a character as its code
+        (let ((text (or (eq element-type :default) (subtypep element-type 'character)))
+              (last 1))                 ; elements the last character read took, for UNREAD-CHAR
+          (setf (stream-in s)
+                (lambda ()
+                  (let ((i (file-stream-position s)))
+                    (if (< i (fill-pointer data))
+                        (let ((e (aref data i)))
+                          (cond ((and text (integerp e))
+                                 (multiple-value-bind (c n) (%utf-8-decode-at data i (fill-pointer data))
+                                   (setf (file-stream-position s) (+ i n) last n)
+                                   c))
+                                (t (setf (file-stream-position s) (+ i 1) last 1)
+                                   (if (and (not text) (characterp e)) (char-code e) e))))
+                        nil))))
+          (setf (stream-unread-fn s)
+                (lambda (c) (declare (ignore c)) (setf (file-stream-position s) (- (file-stream-position s) last))))))
       (when (member direction '(:output :io))
         (setf (stream-out s)
               (lambda (c)

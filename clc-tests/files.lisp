@@ -52,3 +52,13 @@
 (with-open-file (s "/tmp/clc-bytes.bin" :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
   (dolist (b '(1 2 255)) (write-byte b s)) 'ok)
 (with-open-file (s "/tmp/clc-bytes.bin" :element-type '(unsigned-byte 8)) (list (read-byte s) (read-byte s) (read-byte s) (read-byte s nil :eof)))
+;; a file written as bytes reads as UTF-8 text, and one written as text reads as bytes
+(with-open-file (s "/tmp/clc-utf8.bin" :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+  (write-sequence #(110 195 169 10 226 130 172 120) s) 'ok)
+(with-open-file (s "/tmp/clc-utf8.bin" :external-format :utf-8)
+  (list (read-line s) (char-code (read-char s)) (read-char s) (read-char s nil :eof)))
+(with-open-file (s "/tmp/clc-utf8.bin" :external-format :utf-8)
+  (read-char s) (let ((c (read-char s))) (unread-char c s) (list (char-code (read-char s)) (read-char s))))
+(with-open-file (s "/tmp/clc-test-3.txt" :direction :output :if-exists :supersede) (write-string "Ab" s) 'ok)
+(with-open-file (s "/tmp/clc-test-3.txt" :element-type '(unsigned-byte 8)) (list (read-byte s) (read-byte s) (read-byte s nil :eof)))
+(progn (delete-file "/tmp/clc-utf8.bin") (delete-file "/tmp/clc-test-3.txt") 'deleted)
