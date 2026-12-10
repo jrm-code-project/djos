@@ -290,6 +290,11 @@ after package.lisp, ql-djos.lisp last), cross-compiled: a list of (name . COFF b
         (loop for (name . bytes) in units for i from 1
               collect (cons (format nil "/boot/ql-~2,'0D-~A.fasl" i name) (fasl-bundle (list bytes))))))
 
+(defun quicklisp-genesis-files ()
+  "The Quicklisp units (ASDF and UIOP, the client, the DJOS port) as initrd files of a genesis disk,
+which carries the stage-0 compiler already: genesis loads them after it, before the listener."
+  (rest (quicklisp-initrd-files (quicklisp-units))))
+
 (in-suite clc-qemu)
 
 (test quicklisp-http-fetch
@@ -460,3 +465,49 @@ quickloads it from the volume without compiling anything.  Needs the host to rea
                (is (equal (funcall fasls first) (funcall fasls second))
                    "the second boot compiled again: ~S then ~S" (funcall fasls first) (funcall fasls second)))
           (delete-file disk)))))
+
+(test quicklisp-genesis-disk
+  "The Quicklisp disk (build.lisp, run-qemu.ps1 -Genesis -Quicklisp): the genesis listener disk with
+ASDF, UIOP and the Quicklisp client loaded before the listener.  Typed at the listener: ASDF finds a
+system on the data disk (FAT32, mounted at /data/), compiles it natively and loads it.  When the host
+can resolve beta.quicklisp.org, also the user's steps: NETWORK-START, QL:USE-VOLUME on /data/, then
+QL:QUICKLOAD of alexandria, onto the FAT32 volume."
+  (let* ((directory (merge-pathnames "djos-genesis-ql-disk/" (uiop:temporary-directory)))
+         (image (build-genesis-disk! directory :name "djos-genesis-quicklisp" :quicklisp t))
+         (data (merge-pathnames (format nil "djos-data-~D.img" (random 1000000 (make-random-state t))) directory))
+         (online (host-resolves? "beta.quicklisp.org")))
+    (djos-disk-image:write-data-disk data :size-mib 512 :cluster-bytes 4096)
+    (unwind-protect
+         (let ((output (listener-session
+                        image
+                        (append
+                         '("(list (package-name (find-package \"QL\")) (asdf:asdf-version))"
+                           "(ensure-directories-exist \"/data/hello/\")"
+                           "(with-open-file (s \"/data/hello/hello.asd\" :direction :output) (write-string \"(asdf:defsystem \\\"hello\\\" :components ((:file \\\"hello\\\")))\" s))"
+                           "(with-open-file (s \"/data/hello/hello.lisp\" :direction :output) (write-string \"(defpackage \\\"HELLO\\\" (:use \\\"CL\\\") (:export \\\"GREET\\\")) (in-package \\\"HELLO\\\") (defun greet () (list :hello :from :fat32))\" s))"
+                           "(push #p\"/data/hello/\" asdf:*central-registry*)"
+                           "(asdf:load-system \"hello\")"
+                           "(hello:greet)")
+                         (when online
+                           '("(network-start)"
+                             "(ql:use-volume \"/data/\")"
+                             "(ql:quickload \"alexandria\" :silent t)"
+                             "(alexandria:flatten '((1 (2)) 3))"))
+                         '("(quit)"))
+                        :timeout 1200
+                        :qemu-arguments (append (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
+                                                      "-device" "virtio-blk-pci,drive=data,disable-legacy=on")
+                                                *qemu-network-arguments*))))
+           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+             (has "DJOS: fasloaded /warm/compiler.fasl")
+             (has "DJOS: fasloaded /boot/ql-")
+             (has "DJOS listener:")
+             (has "(\"QUICKLISP-CLIENT\" \"3.2.1\")")
+             (has (format nil "(asdf:load-system \"hello\")~%T"))
+             (has "(:HELLO :FROM :FAT32)")
+             (when online
+               (has "/data/quicklisp/")
+               (has "(\"alexandria\")")
+               (has "(1 2 3)"))
+             (has "DJOS: listener done")))
+      (ignore-errors (delete-file data)))))

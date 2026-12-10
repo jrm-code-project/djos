@@ -8,6 +8,10 @@
 #                               compiler from the initrd, then the listener reads COM1 (this terminal);
 #                               a virtio-net NIC on QEMU's user network is attached, and the data disk,
 #                               which the listener mounts at /data/ (DECISIONS.md D50)
+#   .\run-qemu.ps1 -Genesis -Quicklisp   boot build\genesis\djos-genesis-quicklisp.img instead: the
+#                               same, with ASDF, UIOP and the Quicklisp client loaded before the
+#                               listener starts: (network-start), (ql:use-volume "/data/"), then
+#                               (ql:quickload "alexandria") (DECISIONS.md D59, D61)
 #   .\run-qemu.ps1 -Cpus 4      give the machine 4 CPUs (default 1): CLC's threads run on all of them
 #                               (DECISIONS.md D45); the OS session uses only the first
 #   .\run-qemu.ps1 -Accel tcg   run on QEMU's emulator instead of the Windows Hypervisor Platform
@@ -24,6 +28,7 @@ param(
     [switch]$Build,
     [switch]$Headless,
     [switch]$Genesis,
+    [switch]$Quicklisp,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
     [int]$MemoryMB = 1024,
@@ -38,7 +43,7 @@ $image = Join-Path $PSScriptRoot 'build\djos.img'
 if ($Genesis) {
     # the genesis disk (COLD.md 6.9): CLC's runtime and compiler from the initrd, the listener on
     # COM1 (this terminal); no framebuffer console.  The listener mounts the data disk at /data/
-    $image = Join-Path $PSScriptRoot 'build\genesis\djos-genesis.img'
+    $image = Join-Path $PSScriptRoot $(if ($Quicklisp) { 'build\genesis\djos-genesis-quicklisp.img' } else { 'build\genesis\djos-genesis.img' })
     $Headless = $true
     if (-not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = 2048 }
 }

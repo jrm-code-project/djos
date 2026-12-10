@@ -329,10 +329,11 @@ spec and DECISIONS.md, never silently.
 
 ## 11. Immediate Next Actions
 
-1. Make images usable from the genesis disk (M8, D65): the UEFI stage should boot a saved image when
-   the boot volume holds one (for example `\djos.core` before `\warm.bundle`), and the listener disk
-   should be able to save to its own ESP. Then fold the kernel into the image, as SAVE-RESTORE.md 3
-   specifies.
+1. Make images usable from the genesis disks (M8, D65), the Quicklisp disk first: a session that
+   has quickloaded its libraries saves an image on the data disk, and the next boot starts from it.
+   The UEFI stage could boot an image from the boot volume when it holds one (for example
+   `\djos.core` before `\warm.bundle`), with the run scripts staging one from the data disk. Then fold
+   the kernel into the image, as SAVE-RESTORE.md 3 specifies.
 2. A synchronous TLB shootdown IPI before anything unmaps memory that running threads may use, such
    as freeing heap or DMA pages (D45 step 5). The guard pages of new thread areas are flushed
    lazily (D64).

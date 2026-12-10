@@ -4,6 +4,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The Quicklisp disk (2026-12-09; D57-D62 packaged).
+  - **What it is.** `build.lisp` writes `build/genesis/djos-genesis-quicklisp.{img,vhdx}`: the
+    genesis listener disk (128 MiB ESP) whose initrd also holds ASDF, UIOP and the Quicklisp client
+    (62 FASLs; initrd 33.3 MB, 99 files). `run-qemu.ps1 -Genesis -Quicklisp` and
+    `run-hyperv.ps1 -Genesis -Quicklisp` boot it.
+  - **Test.** New CLC-QEMU test `quicklisp-genesis-disk`, 10 checks, passed in 66 s. It builds the
+    disk as build.lisp does and types at its listener. ASDF finds a system on a FAT32 data disk
+    (512 MiB, 4 KiB clusters), compiles and loads it. Then `network-start`,
+    `(ql:use-volume "/data/")` (which installs the dist: about 1 MB in 5 s) and
+    `(ql:quickload "alexandria")` all on FAT32; until then Quicklisp had run only on LFS and in
+    memory.
+  - **Timing.** The whole session, boot to `(quit)`, took 51 s under WHPX.
+
 - Bootable images (2026-12-09, D65). New CLC-QEMU test `image-save-and-boot`, 34 checks, three
   boots on one FAT32 disk:
   - **Boot 1.** A genesis boot defines a list (string, character, double, bignum, ratio), an EQ hash

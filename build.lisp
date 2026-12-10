@@ -3,8 +3,9 @@
 ;;; System Partition, the same disk as build/djos.vhdx (Hyper-V), and build/esp/EFI/BOOT/BOOTX64.EFI.  LAP is expected in ../lap/ next to this
 ;;; directory, as for RUN-TESTS.LISP.  RUN-QEMU.PS1 / RUN-QEMU.SH boot the result.  It also builds
 ;;; the cold image into build/cold/ (djos-cold.img, djos-cold.vhdx; RUN-HYPERV.PS1 -Cold), the
-;;; genesis disk build/genesis/ (djos-genesis.img, djos-genesis.vhdx; RUN-QEMU.PS1 -Genesis) and the
-;;; library build/lib.fasl.
+;;; genesis disks build/genesis/ (djos-genesis.img, djos-genesis.vhdx; RUN-QEMU.PS1 -Genesis; with
+;;; Quicklisp, djos-genesis-quicklisp.img and .vhdx, RUN-QEMU.PS1 -Genesis -Quicklisp; the self-host
+;;; disk) and the library build/lib.fasl.
 
 (load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))
 
@@ -27,10 +28,17 @@
   (format t "~&Built ~A~%      ~A~%" (namestring image) (namestring vhdx)))
 
 ;; the genesis disk (COLD.md 6.9, D43): the kernel with only CLC's genesis unit, and an initrd of the
-;; runtime modules, the compiler and the listener; .un-qemu.ps1 -Genesis boots it
+;; runtime modules, the compiler and the listener; .\run-qemu.ps1 -Genesis boots it
 (ql:quickload "djos-clc/test" :silent t)
 (multiple-value-bind (image vhdx)
     (funcall (find-symbol "BUILD-GENESIS-DISK!" "DJOS-CLC-TEST") (merge-pathnames "build/genesis/" cl-user::*djos-directory*))
+  (format t "~&Built ~A~%      ~A~%" (namestring image) (namestring vhdx)))
+;; the Quicklisp disk: the genesis disk whose initrd also holds ASDF, UIOP and the Quicklisp client
+;; (cross-compiled; the client is downloaded into build/quicklisp/ the first time);
+;; .\run-qemu.ps1 -Genesis -Quicklisp boots it
+(multiple-value-bind (image vhdx)
+    (funcall (find-symbol "BUILD-GENESIS-DISK!" "DJOS-CLC-TEST") (merge-pathnames "build/genesis/" cl-user::*djos-directory*)
+             :name "djos-genesis-quicklisp" :quicklisp t)
   (format t "~&Built ~A~%      ~A~%" (namestring image) (namestring vhdx)))
 ;; the self-host disk: boots with no input and compiles the compiler twice to the same bytes;
 ;; .\run-hyperv.ps1 -Genesis -SelfHost boots it

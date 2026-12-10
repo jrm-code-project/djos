@@ -45,18 +45,21 @@ framebuffer too, input from the PS/2 and Hyper-V keyboards as well as COM1."
                 (ignore-errors (delete-file efi)))
               initrd))))
 
-(defun build-genesis-disk! (directory &key (image-mib 64) (name "djos-genesis") selfhost extra-files)
+(defun build-genesis-disk! (directory &key selfhost quicklisp (image-mib (if quicklisp 128 64)) (name "djos-genesis")
+                                           extra-files)
   "Writes DIRECTORY/NAME.img and DIRECTORY/NAME.vhdx, a genesis disk; returns their pathnames.  The
 disk ends in the listener; with SELFHOST, instead, in the fixed-point script (*FIXED-POINT-SCRIPT*,
 or SELFHOST itself when it is a string, as /src/selfhost.lisp), which runs with no input and ends
-the boot; the initrd also holds EXTRA-FILES ((name . contents) ...)."
+the boot.  With QUICKLISP the listener disk also loads ASDF, UIOP and the Quicklisp client
+(QUICKLISP-GENESIS-FILES) before the listener starts.  The initrd also holds EXTRA-FILES ((name .
+contents) ...)."
   (multiple-value-bind (kernel initrd)
       (if selfhost
           (genesis-disk-files :final-forms *selfhost-forms* :final-name "SELFHOST"
                               :extra-files (cons (cons "/src/selfhost.lisp"
                                                        (if (stringp selfhost) selfhost *fixed-point-script*))
                                                  extra-files))
-          (genesis-disk-files :console t))
+          (genesis-disk-files :console t :extra-files (append (and quicklisp (quicklisp-genesis-files)) extra-files)))
     (let* ((directory (uiop:ensure-directory-pathname directory))
            (image (merge-pathnames (format nil "~A.img" name) directory))
            (vhdx (merge-pathnames (format nil "~A.vhdx" name) directory))

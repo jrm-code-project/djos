@@ -10,6 +10,10 @@
 #                                 and compiler from the disk's initrd, then the listener (this terminal
 #                                 or the VM window: it opens the synthetic keyboard too);
 #                                 (quit) ends it and the VM is turned off
+#   .\run-hyperv.ps1 -Genesis -Quicklisp  boot the Quicklisp disk instead (djos-genesis-quicklisp.vhdx):
+#                                 the listener with ASDF and Quicklisp loaded; Hyper-V gives DJOS no
+#                                 network, so only what an earlier QEMU session installed on the data
+#                                 disk loads, with (ql:use-volume "/data/")
 #   .\run-hyperv.ps1 -Genesis -SelfHost   boot the self-host disk instead: no input; the target compiles
 #                                 the compiler twice and compares the results, then the VM is turned off
 #   .\run-hyperv.ps1 -Attach      only attach this terminal to the running VM's serial console
@@ -52,6 +56,7 @@ param(
     [switch]$Cold,
     [switch]$Genesis,
     [switch]$SelfHost,
+    [switch]$Quicklisp,
     [switch]$Attach,
     [switch]$Remove,
     [switch]$Window,
@@ -70,7 +75,9 @@ if ($Genesis) {
     # listener on COM1 with the data disk (StorVSC, D53; mounted at /data/), or with -SelfHost the
     # fixed-point script and no data disk; 2 GiB, or 2.5 GiB for -SelfHost (writing its disk holds the
     # compiled kernel, the initrd and the 64 MiB image at once)
-    $image = Join-Path $PSScriptRoot $(if ($SelfHost) { 'build\genesis\djos-genesis-selfhost.vhdx' } else { 'build\genesis\djos-genesis.vhdx' })
+    $image = Join-Path $PSScriptRoot $(if ($SelfHost) { 'build\genesis\djos-genesis-selfhost.vhdx' }
+                                       elseif ($Quicklisp) { 'build\genesis\djos-genesis-quicklisp.vhdx' }
+                                       else { 'build\genesis\djos-genesis.vhdx' })
     if ($SelfHost) { $NoDataDisk = $true }
     if (-not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = $(if ($SelfHost) { 2560 } else { 2048 }) }
 }

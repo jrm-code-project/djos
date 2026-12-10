@@ -22,9 +22,12 @@ dynamic VHDX (`.vhdx`, for Hyper-V).
 | **Cold image** | `build/cold/djos-cold.img`, `.vhdx` | The cold load, then the warm load of `\warm.bundle`; prints its progress and stops | None |
 | **Genesis disk** | `build/genesis/djos-genesis.img`, `.vhdx` | The CLC runtime (full Common Lisp) and its compiler, loaded from the disk, then a listener | Keyboard (Hyper-V window) or COM1 |
 
-The build also writes a fourth disk, the **self-host disk**
-(`build/genesis/djos-genesis-selfhost.img`, `.vhdx`). It takes no input: the target
-compiles the CLC compiler with itself twice and compares the results.
+The build also writes two more genesis disks:
+- **The Quicklisp disk** (`build/genesis/djos-genesis-quicklisp.img`, `.vhdx`): the
+  genesis disk with ASDF, UIOP and the Quicklisp client loaded before the listener
+  (section 4.3).
+- **The self-host disk** (`build/genesis/djos-genesis-selfhost.img`, `.vhdx`). It takes no
+  input: the target compiles the CLC compiler with itself twice and compares the results.
 
 Most people start with the OS session. Read [LOADING.md](LOADING.md) before you try
 the other disks.
@@ -67,8 +70,12 @@ This writes everything under `build/`:
 | `build/djos.img`, `build/djos.vhdx` | The OS session disk |
 | `build/esp/EFI/BOOT/BOOTX64.EFI` | The OS kernel as a plain UEFI application |
 | `build/cold/` | The cold image: `djos-cold.img`/`.vhdx`, plus `cold.bundle`, `warm.bundle`, `manifest.sexp` and `esp/` |
-| `build/genesis/` | The genesis disk and the self-host disk |
+| `build/genesis/` | The genesis disk, the Quicklisp disk and the self-host disk |
 | `build/lib.fasl` | The library compiled from `lib/*.lisp` |
+
+The first build downloads the Quicklisp client named by `quicklisp.sexp` into
+`build/quicklisp/`, so it needs the internet once, and cross-compiles it with ASDF for
+the Quicklisp disk.
 
 You rarely need to run the build by hand. The run scripts build when their disk is
 missing, and `-Build` (`--build` in `run-qemu.sh`) rebuilds first. Rebuild after you
@@ -138,6 +145,7 @@ Options of `run-qemu.ps1`:
 | `-MemoryMB N` | Guest memory (default 1024; 2048 with `-Genesis`) |
 | `-Cpus N` | Processors (default 1). CLC's threads use them all (section 4.3); the OS session runs on the first |
 | `-Genesis` | Boot the genesis disk instead (section 4.3) |
+| `-Genesis -Quicklisp` | Boot the Quicklisp disk instead (section 4.3) |
 | `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
 | `-Qemu PATH`, `-Firmware PATH`, `-FirmwareVars PATH` | Other QEMU or OVMF files |
 
@@ -236,7 +244,7 @@ mounts another disk's volume at `/label/`, and `(unmount "/data/")` unmounts one
 are read and written whole, so they must fit in memory. Quit with `(quit)` rather than by
 closing QEMU, so that the volume is marked clean: Windows offers to check a volume left dirty,
 and DJOS then mounts it read-only. With `-NoDataDisk` nothing is mounted. Under Hyper-V the
-listener has no disk driver yet (no StorVSC in the CLC runtime).
+listener reaches the data disk through StorVSC (section 5.4).
 
 **Threads.** The listener runs preemptive threads with SBCL's names (DECISIONS.md D45):
 `make-thread`, `join-thread`, `thread-yield`, `current-thread`, mutexes (`make-mutex`,
@@ -282,10 +290,47 @@ Quicklisp's dist file:
 ```
 
 `(open-tcp-stream host port)` gives the same connection as a binary stream, for
-`read-sequence`, `write-sequence`, `finish-output` and `close`. The genesis disk
-doesn't carry Quicklisp yet. The CLC-QEMU test `quicklisp-http-fetch` boots
-Quicklisp's own HTTP code, cross-compiled on the host, and runs `ql-http:fetch`
-with it.
+`read-sequence`, `write-sequence`, `finish-output` and `close`.
+
+**Quicklisp.** The Quicklisp disk is the genesis disk with ASDF 3.2.1, UIOP and the
+Quicklisp client loaded before the listener starts (DECISIONS.md D57-D62):
+
+```powershell
+.\run-qemu.ps1 -Genesis -Quicklisp
+```
+
+```
+* (network-start)
+DJOS: network: address 10.0.2.15 (DHCP), netmask 255.255.255.0, gateway 10.0.2.2, DNS 10.0.2.3
+"10.0.2.15"
+* (ql:use-volume "/data/")
+; Fetching #<URL "http://beta.quicklisp.org/dist/quicklisp.txt">
+Installing dist "quicklisp" version "...".
+...
+#P"/data/quicklisp/"
+* (ql:quickload "alexandria")
+To load "alexandria":
+  Load 1 ASDF system:
+    asdf
+  Install 1 Quicklisp release:
+    alexandria
+...
+("alexandria")
+* (alexandria:flatten '((1 (2)) 3))
+(1 2 3)
+```
+
+- **First use.** `(ql:use-volume "/data/")` puts Quicklisp's home and ASDF's FASL cache
+  on the data disk, and installs Quicklisp's dist there if the volume has none (about
+  1 MB). The first `quickload` of a system downloads and unpacks its release and
+  compiles it. The compiler is native, so ASDF writes native FASLs under `/data/cache/`.
+  Under QEMU with WHPX the session above, boot included, takes under a minute.
+- **Later boots.** `(ql:use-volume "/data/")` again and `quickload` loads the FASLs from
+  the volume, without the network and without compiling anything.
+- **Without the data disk** (`-NoDataDisk`), skip `use-volume`: Quicklisp then lives on
+  the volume in memory, for this boot only.
+- **Local systems.** ASDF finds your own through `asdf:*central-registry*`, for example
+  `(push #p"/data/hello/" asdf:*central-registry*)` then `(asdf:load-system "hello")`.
 
 `run-qemu.sh` has no genesis option. On Linux or macOS, start QEMU directly:
 
@@ -364,7 +409,7 @@ Options of `run-hyperv.ps1`:
 | `-Name NAME` | Use another VM name (default `DJOS`); the COM1 pipe is `\\.\pipe\NAME-com1` |
 | `-MemoryMB N` | Memory (default 1024; 2048 with `-Genesis`) |
 | `-Cold` | Boot the cold image ([LOADING.md](LOADING.md) section 3) |
-| `-Genesis [-SelfHost]` | Boot the genesis disk, or the self-host disk |
+| `-Genesis [-Quicklisp \| -SelfHost]` | Boot the genesis disk, the Quicklisp disk, or the self-host disk |
 | `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |
 | `-MountData`, `-DismountData`, `-ResetDataDisk` | Manage the data disk (section 5.3) |
 
@@ -390,8 +435,13 @@ with `chkdsk X: /f` (X being the drive letter from `-MountData`).
 
 ```powershell
 .\run-hyperv.ps1 -Genesis -Name DJOS-Genesis              # the listener: this terminal or the VM window
+.\run-hyperv.ps1 -Genesis -Quicklisp -Name DJOS-Genesis   # the listener with ASDF and Quicklisp
 .\run-hyperv.ps1 -Genesis -SelfHost -Name DJOS-Genesis    # the unattended self-host run
 ```
+
+Under Hyper-V DJOS has no network driver (no NetVSC), so the Quicklisp disk can't
+download. `(ql:use-volume "/data/")` and `quickload` then load only what a QEMU session
+installed on the data disk before.
 
 With the default name, `-Genesis` would replace the disk of your `DJOS` VM;
 `-Name DJOS-Genesis` keeps the two apart. The VM gets 2 GiB. The listener also gets

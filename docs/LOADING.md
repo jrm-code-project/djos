@@ -383,7 +383,8 @@ order:
 1. the runtime's warm modules, `/boot/lists.fasl` through `/boot/system.fasl`, then
    `/boot/macros.fasl` and `/boot/loop.fasl`;
 2. the compiler, `/warm/compiler.fasl`;
-3. `/boot/zz-listener.fasl`, which starts the listener.
+3. on the Quicklisp disk only, ASDF, UIOP and the Quicklisp client, `/boot/ql-NN-NAME.fasl`;
+4. `/boot/zz-listener.fasl`, which starts the listener.
 
 Each line `DJOS: fasloaded NAME, N bytes` is one module. Then `load-warm-modules`
 installs the initrd's other files, including `/src/compiler.lisp`, the compiler's
