@@ -972,7 +972,7 @@ output up to EXPECT."
                '((defun main (a)
                    (let ((info (boot-info)) (b (dma-allocate 4096)))
                      (if (and (= (mem-ref8 info) 68) (= (mem-ref8 (+ info 3)) 83) (= (mem-ref8 (+ info 4)) 66)
-                              (= (mem-ref8 (+ info 7)) 84) (= (mem-ref64 (+ info 8)) 1)
+                              (= (mem-ref8 (+ info 7)) 84) (= (mem-ref64 (+ info 8)) 2) (= (mem-ref64 (+ info 64)) 0)
                               (= (mem-ref64 (+ info 24)) 0) (= (mem-ref64 (+ info 40)) 0)
                               (> (resolve-name (c-name "GENERIC-CRC32" b)) 0)
                               (= (resolve-name (c-name "NO-SUCH-FUNCTION" b)) 0)

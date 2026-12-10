@@ -368,3 +368,42 @@ at the same addresses. CLC had no image at all.
 - A unit linked at run time keeps a copy of its object in the DMA pool.
 - Fixnums holding addresses from the saving boot are stale unless their variable is listed in
   `%*boot-state*`.
+
+## D67. The listener disks boot `\djos.core` from any FAT volume the firmware sees; an image that doesn't fit falls back to the initrd (SAVE-RESTORE.md 9.5; D65, D43; M8)
+**Problem.** A D65 image booted only as `\warm.bundle` on the boot volume, so using one meant
+copying it into the ESP by hand. The data disk, where `save-lisp-and-die` writes it, was not read
+before genesis. A session that had quickloaded its libraries could save itself but not start from
+that save.
+
+**Decision.** The UEFI stage looks for the image on every volume, and genesis decides whether to
+boot it.
+- **Kernel option.** `kernel-program :image-file "\djos.core"`, only with `:warm :esp`. The listener
+  disks (`*image-file*` in clc-genesis.lisp, plain and Quicklisp) set it. The self-host disk does
+  not, so its fixed points are unchanged.
+- **Search.** Before ExitBootServices, `image-search-routine` calls `LocateHandleBuffer(ByProtocol,
+  SimpleFileSystem)`. On each handle in turn it reads the file with `uefi-read-file`, the routine
+  `esp-stage-routine` now shares, into EfiLoaderData pages below 4 GiB. The first one found wins.
+  Under OVMF and Hyper-V's firmware the data disk's FAT32 partition is among those handles; an LFS
+  volume is not.
+- **Boot information, version 2.** +56 the image's address, +64 its length, +72 its CRC-32, flags
+  bit 1. The kernel prints `DJOS: image staged, N bytes`.
+- **Genesis.** `%genesis-image-problem` runs D65's checks (frames and their CRCs, version, frame
+  count, boot members) and returns a reason instead of halting. With flag bit 1 and no problem,
+  `%genesis-load` boots the image. Otherwise it prints `DJOS: genesis: not booting the image staged
+  from a volume: REASON` and loads the initrd, which the kernel staged as before.
+  `%genesis-restore` still halts on a `\warm.bundle` image that cannot boot, since there is nothing
+  to fall back to.
+- **Going back.** Deleting the file (`(delete-file "/data/djos.core")`) gives the initrd again.
+
+**Result.** See the validation bullet of 2026-12-09:
+- CLC-QEMU `genesis-disk-image`, three boots on one FAT32 data disk: the save, the image's boot,
+  then the fallback on a file that is not an image.
+- `test-hyperv-network.ps1`: a Quicklisp session saves after `quickload` and the next Hyper-V boot
+  starts from the image on the StorVSC disk.
+
+**Limitations.**
+- The image needs the same kernel build (D65). A rebuilt disk ignores an older image, with the
+  message.
+- The image is read whole by the firmware before ExitBootServices: tens of MB at firmware speed.
+- Only FAT volumes are searched; the first `\djos.core` found wins, with no menu.
+- The kernel is still not inside the image (STRATEGY next action 1).

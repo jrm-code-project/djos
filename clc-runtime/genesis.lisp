@@ -209,19 +209,40 @@
   "Loads every .fasl file of the staged initrd, in order.  Records the data address of each in a
 DMA table, word 0 the count, whose address is the value of %*GENESIS-MODULES* (LOAD-WARM-MODULES
 skips them).  Returns the number of modules.  When the staged bundle is an image, boots it instead
-(%GENESIS-RESTORE) and returns what its startup returns."
+(%GENESIS-RESTORE) and returns what its startup returns.  When the kernel also staged an image found
+on a volume (flags bit 1, D67), boots that if it can (%GENESIS-IMAGE-PROBLEM); otherwise says why
+and loads the initrd."
   (let ((info (%boot-info)))
     (if (%genesis-bytes= info "DJOSBOOT") nil (%genesis-fail "no boot information block"))
-    (if (%fx= (logand (%genesis-word (%fx+ info 40)) 1) 0) (%genesis-fail "no initrd was staged"))
-    (let* ((base (%genesis-word (%fx+ info 16)))
-           (length (%genesis-word (%fx+ info 24)))
-           (scratch (%genesis-allocate 16)))
-      (if (%fx= (%kernel-crc32 base length) (%mem-ref32 (%fx+ info 32)))
-          nil
-          (%genesis-fail "the staged bundle fails its CRC-32"))
-      (if (if (%genesis-bytes= base "LFB1") (%genesis-bytes= (%fx+ base 16) "DJOSCORE") nil)
-          (%genesis-restore base length scratch)
-          (%genesis-load-initrd base length scratch)))))
+    (let ((flags (%genesis-word (%fx+ info 40)))
+          (scratch (%genesis-allocate 16)))
+      (if (if (%fx= (logand flags 2) 0) nil (%genesis-staged-image-p info))
+          (%genesis-restore (%genesis-word (%fx+ info 56)) (%genesis-word (%fx+ info 64)) scratch)
+          (progn
+            (if (%fx= (logand flags 1) 0) (%genesis-fail "no initrd was staged"))
+            (let ((base (%genesis-word (%fx+ info 16)))
+                  (length (%genesis-word (%fx+ info 24))))
+              (if (%fx= (%kernel-crc32 base length) (%mem-ref32 (%fx+ info 32)))
+                  nil
+                  (%genesis-fail "the staged bundle fails its CRC-32"))
+              (if (if (%genesis-bytes= base "LFB1") (%genesis-bytes= (%fx+ base 16) "DJOSCORE") nil)
+                  (%genesis-restore base length scratch)
+                  (%genesis-load-initrd base length scratch))))))))
+
+(defun %genesis-staged-image-p (info)
+  ;; true if the image the kernel staged from a volume (boot information +56 address, +64 length,
+  ;; +72 CRC-32) can boot; otherwise says why not
+  (let* ((base (%genesis-word (%fx+ info 56)))
+         (length (%genesis-word (%fx+ info 64)))
+         (problem (if (%fx= (%kernel-crc32 base length) (%mem-ref32 (%fx+ info 72)))
+                      (%genesis-image-problem base length)
+                      "it fails its CRC-32")))
+    (if problem
+        (progn (%write-string "DJOS: genesis: not booting the image staged from a volume: ")
+               (%write-string problem)
+               (%write-char #\Newline)
+               nil)
+        t)))
 
 (defun %genesis-load-initrd (base length scratch)
   (if (%genesis-bytes= base "DJOSINRD") nil (%genesis-fail "the staged bundle is neither an initrd nor an image"))
@@ -270,50 +291,79 @@ skips them).  Returns the number of modules.  When the staged bundle is an image
 ;;; bytes, CRC-32 of the COFF object, load address.  After them: the TLS counter and the collection
 ;;; count when the image was saved.
 
-(defun %genesis-frame (p index end)
-  ;; the payload length of the LFB1 frame at P, checked: magic, index, bounds and CRC-32
-  (let ((size (%mem-ref32 (%fx+ p 4))))
-    (if (%fx= (%mem-ref32 p) #x3142464C) nil (%genesis-fail "the image has a bad frame"))
-    (if (%fx< end (%fx+ (%fx+ p 16) size)) (%genesis-fail "the image is truncated"))
-    (if (%fx= (%mem-ref32 (%fx+ p 8)) index) nil (%genesis-fail "the image's frames are out of order"))
-    (if (%fx= (%kernel-crc32 (%fx+ p 16) size) (%mem-ref32 (%fx+ p 12)))
+(defun %genesis-image-problem (base length)
+  "NIL if the image at BASE, LENGTH bytes, can boot under this kernel: every frame whole, in order and
+matching its CRC-32, version 2, as many frames as its header has units, and the same boot members as
+this kernel's (the genesis unit: its object's CRC-32 and text size).  Otherwise why not, a string."
+  (let ((end (%fx+ base length)) (header (%fx+ base 16)) (frames 0) (p base) (problem nil))
+    (if (if (%genesis-bytes= base "LFB1") (%genesis-bytes= header "DJOSCORE") nil)
         nil
-        (%genesis-fail "an image frame fails its CRC-32"))
-    size))
+        (setq problem "it is not an image"))
+    (tagbody
+     frame
+       (if (if problem nil (%fx< p end))
+           (let ((size (%mem-ref32 (%fx+ p 4))))
+             (if (%fx= (%mem-ref32 p) #x3142464C)
+                 (if (%fx< end (%fx+ (%fx+ p 16) size))
+                     (setq problem "it is truncated")
+                     (if (%fx= (%mem-ref32 (%fx+ p 8)) frames)
+                         (if (%fx= (%kernel-crc32 (%fx+ p 16) size) (%mem-ref32 (%fx+ p 12)))
+                             (progn (setq p (%fx+ (%fx+ p 16) size))
+                                    (setq frames (%fx+ frames 1)))
+                             (setq problem "a frame fails its CRC-32"))
+                         (setq problem "its frames are out of order")))
+                 (setq problem "it has a bad frame"))
+             (go frame))))
+    (if problem
+        problem
+        (let ((static (%static-base))
+              (boot (%genesis-word (%fx+ header 16)))
+              (members (%genesis-word (%fx+ header 24)))
+              (i 0))
+          (if (%fx= (%genesis-word (%fx+ header 8)) 2) nil (setq problem "it is not of version 2"))
+          (if problem nil
+              (if (%fx= frames (%fx+ 3 (%fx- members boot))) nil (setq problem "its frames do not match its header")))
+          (if problem nil
+              (if (%fx= boot (%genesis-word (%fx+ static 2040))) nil (setq problem "it was saved by another kernel")))
+          ;; the boot members: the same object (its frame's CRC-32 and its text size)
+          (tagbody
+           member
+             (if (if problem nil (%fx< i boot))
+                 (let ((entry (%fx+ (%fx+ header 192) (%fx* 32 i)))
+                       (object (%genesis-word (%fx+ static (%fx+ 2056 (%fx* 16 i))))))
+                   (if (if (%fx= (%mem-ref32 (%fx+ object 36)) (%genesis-word (%fx+ entry 8)))
+                           (%fx= (%mem-ref32 (%fx- object 4)) (%genesis-word (%fx+ entry 16)))
+                           nil)
+                       nil
+                       (setq problem "it was saved by another kernel"))
+                   (setq i (%fx+ i 1))
+                   (go member))))
+          problem))))
 
 (defun %genesis-restore (base length scratch)
   "Boots the image at BASE: links the code of its units into the DMA pool again, has the kernel install
 its heap (relocated: by each heap half's move, and by each member's for pointers into its code), takes
 up its TLS counter and makes the collection count larger than any the image saw (address-hashed tables
 rehash), then calls its startup function, static root slot 13, and returns its value."
-  (let ((end (%fx+ base length)) (header (%fx+ base 16)) (frames 0) (p base))
-    (tagbody
-     frame
-       (if (%fx< p end)
-           (progn (setq p (%fx+ (%fx+ p 16) (%genesis-frame p frames end)))
-                  (setq frames (%fx+ frames 1))
-                  (go frame))))
-    (if (%fx= (%genesis-word (%fx+ header 8)) 2) nil (%genesis-fail "the image is not of version 2"))
+  (let ((header (%fx+ base 16)) (p base) (problem (%genesis-image-problem base length)))
+    (if problem
+        (progn (%write-string "DJOS: genesis: the image cannot boot: ")
+               (%write-string problem)
+               (%write-char #\Newline)
+               (%halt)))
     (let* ((static (%static-base))
            (boot (%genesis-word (%fx+ header 16)))
            (members (%genesis-word (%fx+ header 24)))
            (table (%fx+ header 192))
            (extra (%fx+ table (%fx* 32 members)))
            (i 0))
-      (if (%fx= frames (%fx+ 3 (%fx- members boot))) nil (%genesis-fail "the image's frames do not match its header"))
-      (if (%fx= boot (%genesis-word (%fx+ static 2040))) nil (%genesis-fail "the image was saved by another kernel"))
-      ;; the boot members: the same object (its frame's CRC-32), wherever the kernel put its text
+      ;; the boot members (checked by %GENESIS-IMAGE-PROBLEM): their load address is where the kernel
+      ;; put their text this time
       (tagbody
        member
          (if (%fx< i boot)
              (let ((entry (%fx+ table (%fx* 32 i)))
-                   (object (%genesis-word (%fx+ static (%fx+ 2056 (%fx* 16 i)))))
                    (text (%genesis-word (%fx+ static (%fx+ 2064 (%fx* 16 i))))))
-               (if (if (%fx= (%mem-ref32 (%fx+ object 36)) (%genesis-word (%fx+ entry 8)))
-                       (%fx= (%mem-ref32 (%fx- object 4)) (%genesis-word (%fx+ entry 16)))
-                       nil)
-                   nil
-                   (%genesis-fail "the image was saved by another kernel"))
                (%genesis-set-word (%fx+ entry 24) text)
                (setq i (%fx+ i 1))
                (go member))))

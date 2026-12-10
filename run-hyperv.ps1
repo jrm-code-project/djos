@@ -299,7 +299,7 @@ if ($Window -and -not $NoWindow) { Start-Process vmconnect.exe -ArgumentList 'lo
 if (-not $NoConsole) {
     if ($Cold -or $Genesis) {
         # the cold kernel halts once the entry has returned (kernel.lisp), or on an error
-        $end = 'compiled code returned -?\d+\r?\n|PANIC|cold-fasload: |genesis: (?!initrd of)|CLC error|UEFI call failed|arena exhausted|no conventional memory region'
+        $end = 'compiled code returned -?\d+\r?\n|PANIC|cold-fasload: |genesis: (?!initrd of|image of|not booting)|saved image .*\r?\n|CLC error|UEFI call failed|arena exhausted|no conventional memory region'
         if (Connect-SerialConsole $pipeName -EndPattern $end) {
             Stop-VM -Name $Name -TurnOff -Force
             Write-Host "The boot has finished; VM $Name turned off." -ForegroundColor DarkGray

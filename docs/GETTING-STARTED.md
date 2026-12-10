@@ -331,6 +331,11 @@ To load "alexandria":
   the volume in memory, for this boot only.
 - **Local systems.** ASDF finds your own through `asdf:*central-registry*`, for example
   `(push #p"/data/hello/" asdf:*central-registry*)` then `(asdf:load-system "hello")`.
+- **Keeping a session.** `(save-lisp-and-die "/data/djos.core")` saves the whole session,
+  libraries included, on the data disk and halts. The next boot with that data disk starts
+  from it (`DJOS: image staged`, then `DJOS: genesis: image of ...`), on any listener disk
+  built by the same `build.lisp` run. `(delete-file "/data/djos.core")` goes back to the
+  initrd. LOADING.md 6.4 has more.
 
 `run-qemu.sh` has no genesis option. On Linux or macOS, start QEMU directly:
 
@@ -450,7 +455,8 @@ downloads as it does under QEMU:
 ```
 
 Without `-Network`, `(network-start)` says `no network device`, and `quickload` loads only
-what an earlier session installed on the data disk.
+what an earlier session installed on the data disk. An image saved as `/data/djos.core`
+boots under Hyper-V as under QEMU: the firmware reads it from the data disk.
 
 With the default name, `-Genesis` would replace the disk of your `DJOS` VM;
 `-Name DJOS-Genesis` keeps the two apart. The VM gets 2 GiB. The listener also gets

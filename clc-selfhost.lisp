@@ -136,21 +136,22 @@ own backquote)."
 
 (test assembler-matches-lap-for-the-kernel
   "M7: CLC's assembler (clc-asm.lisp) and its PE writer give the bytes of LAP's
-ASSEMBLE-PE-EXECUTABLE for the genesis kernel, with and without the console."
-  (dolist (console '(nil t))
+ASSEMBLE-PE-EXECUTABLE for the genesis kernel, with and without the console, and for the listener
+disk's kernel, which also looks for an image (D67)."
+  (dolist (options '((:console nil) (:console t) (:console t :image-file "\\djos.core")))
     (let ((bundle (make-array 300 :element-type '(unsigned-byte 8) :initial-element 7))
           (pathname (merge-pathnames (format nil "clc-asm-kernel-~D.efi" (random 1000000 (make-random-state t)))
                                      (uiop:temporary-directory))))
       (unwind-protect
            (progn
-             (djos-kernel::build-kernel! pathname nil 0 :bundle bundle :warm :esp :console console)
+             (apply #'djos-kernel::build-kernel! pathname nil 0 :bundle bundle :warm :esp options)
              (let ((lap-bytes (with-open-file (s pathname :element-type '(unsigned-byte 8))
                                 (let ((b (make-array (file-length s) :element-type '(unsigned-byte 8))))
                                   (read-sequence b s) b))))
                (is (equalp lap-bytes
-                           (djos-clc::asm-pe-bytes (djos-kernel::kernel-program nil 0 :bundle bundle :warm :esp :console console)
+                           (djos-clc::asm-pe-bytes (apply #'djos-kernel::kernel-program nil 0 :bundle bundle :warm :esp options)
                                                    :entry :efi-main :subsystem :efi-application))
-                   "console ~A" console)))
+                   "~S" options)))
         (ignore-errors (delete-file pathname))))))
 
 (test thread-block-offsets

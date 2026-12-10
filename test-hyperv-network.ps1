@@ -6,7 +6,10 @@
 #    through the receive buffer many times over.
 # 2. The Quicklisp disk with a fresh data disk (StorVSC, mounted at /data/): NETWORK-START,
 #    (ql:use-volume "/data/"), which installs Quicklisp's dist there, (ql:quickload "alexandria"),
-#    then a call into it.  -NoQuicklisp skips this part.
+#    then a call into it; then the session saves itself, (save-lisp-and-die "/data/djos.core") (D67).
+# 3. The same disks again: the firmware stages \djos.core from the data disk and genesis boots the
+#    image: alexandria is there without loading anything, and NETWORK-START works again.
+#    -NoQuicklisp skips parts 2 and 3.
 #
 # Opt-in: an elevated PowerShell with the Hyper-V module.  It uses its own VM (DJOS-NETWORK-TEST) and
 # temporary disks, and removes them at the end.
@@ -45,6 +48,7 @@ function Start-Session([string]$boot, [string[]]$extra = @()) {
     foreach ($d in $extra) { Add-VMHardDiskDrive -VMName $Name -Path $d -ControllerType SCSI -ControllerNumber 0 -ControllerLocation $location; $location++ }
     Set-VMFirmware -VMName $Name -EnableSecureBoot Off -FirstBootDevice $drive
     Start-VM -Name $Name
+    $script:started = [DateTime]::Now
     $script:pipe = [IO.Pipes.NamedPipeClientStream]::new('.', "$Name-com1", [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous)
     $script:pipe.Connect(60000)
     $script:buffer = [byte[]]::new(4096)
@@ -136,6 +140,7 @@ try {
         $prompt = Read-Until "`n* " 0 $TimeoutSeconds
         $boot = $script:text.ToString()
         Check ($prompt -ge 0) 'the Quicklisp listener prompts' (Tail $boot)
+        Write-Host "    first prompt $([int]([DateTime]::Now - $script:started).TotalSeconds) s after the VM started (the initrd)"
         Check ($boot -match 'fasloaded /boot/ql-\d+-ql-djos.fasl') 'genesis loaded the Quicklisp client' (Tail $boot)
         Check ($boot -match 'DJOS: mounted .*/data/') 'the data disk is mounted at /data/' (Tail $boot)
         if ($prompt -ge 0) {
@@ -147,6 +152,30 @@ try {
             Check ($r -match '\("alexandria"\)') '(ql:quickload "alexandria")' (Tail $r)
             $r = Eval "(alexandria:flatten '((1 (2)) 3))"
             Check ($r -match '\(1 2 3\)') 'alexandria works' $r
+            # the session saves itself on the data disk (D67) ...
+            $start = $script:text.Length
+            Send-Line '(save-lisp-and-die "/data/djos.core")'
+            $saved = Read-Until 'DJOS: saved image' $start 900
+            if ($saved -ge 0) { $null = Read-Until 'bytes' $saved 60 }
+            $r = $script:text.ToString().Substring($start)
+            Check ($r -match 'DJOS: saved image /data/djos.core, (\d+) bytes') '(save-lisp-and-die "/data/djos.core")' (Tail $r)
+            if ($r -match 'saved image /data/djos.core, (\d+) bytes') { Write-Host "    image of $($Matches[1]) bytes" }
+        }
+        Stop-Session
+
+        Write-Host '3. The next boot of the same disks starts from the image'
+        Start-Session $quicklispDisk @($data)
+        $prompt = Read-Until "`n* " 0 $TimeoutSeconds
+        $boot = $script:text.ToString()
+        Check ($prompt -ge 0) 'the listener prompts' (Tail $boot)
+        Write-Host "    first prompt $([int]([DateTime]::Now - $script:started).TotalSeconds) s after the VM started (the image)"
+        Check ($boot -match 'DJOS: image staged, \d+ bytes') "Hyper-V's firmware reads \djos.core from the data disk" (Tail $boot)
+        Check ($boot -match 'DJOS: genesis: image of \d+ bytes, \d+ units' -and $boot -notmatch 'genesis: initrd of') 'genesis boots the image, not the initrd' (Tail $boot)
+        if ($prompt -ge 0) {
+            $r = Eval "(alexandria:flatten '((1 (2)) 3))"
+            Check ($r -match '\(1 2 3\)') 'alexandria is there without loading anything' $r
+            $r = Eval '(network-start)'
+            Check ($r -match 'DJOS: network: address \d+\.\d+\.\d+\.\d+ \(DHCP\)') 'NETWORK-START again, on a fresh channel' $r
             Quit-Listener
             Check ($script:text.ToString() -match 'unmounted /data/') '(quit) unmounts /data/' (Tail $script:text.ToString())
         }

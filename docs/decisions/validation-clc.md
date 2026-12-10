@@ -4,6 +4,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Images from the genesis disks (2026-12-09, D67). New CLC-QEMU test `genesis-disk-image`, 17
+  checks, three boots of one listener disk with one FAT32 data disk (256 MiB), 36.5 s in all under
+  WHPX:
+  - **Boot 1.** The initrd boots; the session defines a special, a function and an EQUAL hash table,
+    then `(save-lisp-and-die "/data/djos.core")` writes 18.9 MB.
+  - **Boot 2.** The UEFI stage finds `\djos.core` on the data disk (`DJOS: image staged`), and genesis
+    boots it (37 units) without loading the initrd: the definitions are there, `compile` works, the
+    listener mounts `/data/` again. The session overwrites the file with 12 bytes of text.
+  - **Boot 3.** `DJOS: genesis: not booting the image staged from a volume: it is not an image`, then
+    the initrd boots as usual.
+  - `genesis-disk-listener` (no image on its disk) passed unchanged, and `assembler-matches-lap-for-the-kernel`
+    covers the kernel with the image search.
+  - **Full suite** (WHPX, `--selfhost`): 1,475 checks: CONSTANTS 132, GC-SIM 28, GC-GEN-SIM 192,
+    SYSRAW 47, COMPILER 17, OS 103, CLC 56, KERNEL 353, OS-QEMU 157, CLC-QEMU 313, CLC-SELFHOST 77.
+    KERNEL's `boot-info-and-resolve-name` expected boot information version 1; it now checks version
+    2 and no image staged, and passed on its own after the run.
+
 - The Quicklisp disk (2026-12-09; D57-D62 packaged).
   - **What it is.** `build.lisp` writes `build/genesis/djos-genesis-quicklisp.{img,vhdx}`: the
     genesis listener disk (128 MiB ESP) whose initrd also holds ASDF, UIOP and the Quicklisp client

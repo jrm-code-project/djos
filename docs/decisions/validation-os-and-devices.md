@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- An image on the StorVSC disk boots under Hyper-V (2026-12-09, D67). `test-hyperv-network.ps1`,
+  now 23 checks, all passed. After `(ql:quickload "alexandria")` the Quicklisp session saves
+  `/data/djos.core` (44.1 MB) on the StorVSC data disk. The next boot of the same disks: Hyper-V's
+  firmware reads the image from the data disk's FAT32 volume, genesis boots it instead of the
+  initrd, `alexandria:flatten` works without loading anything, and `network-start` opens a fresh
+  NetVSC channel. The listener prompted 6 s after the VM started, against 4 s for the initrd boot:
+  the firmware's read of 44 MB costs what skipping the modules saves, and the gain is the loaded
+  libraries.
+
 - NetVSC, the Hyper-V network adapter (2026-12-09, D66). `test-hyperv-network.ps1`, Windows 11 host,
   Default Switch: 17 of 17 checks.
   - **The listener disk.** `network-start` finds the adapter: NVSP #x60000, the VM's MAC, a DHCP

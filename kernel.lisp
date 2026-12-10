@@ -2779,11 +2779,12 @@ the order of *KERNEL-EXPORTS*, at the bottom of the boot heap.  RESOLVE-SYMBOL r
 routine: linked code lives in the boot heap and reaches it with REL32, but UEFI may load the kernel
 image more than 2 GiB above the boot heap (any machine with more than about 2 GiB below 4 GiB).")
 (defparameter *boot-info* (+ djos-constants:+static-base+ 3392)
-  "The boot information block (BOOT.md 2, COLD.md 4.4), 64 bytes written right after ExitBootServices
-in every build: +0 magic \"DJOSBOOT\", +8 version (1), +16 address and +24 length of the warm bundle
+  "The boot information block (BOOT.md 2, COLD.md 4.4), 80 bytes written right after ExitBootServices
+in every build: +0 magic \"DJOSBOOT\", +8 version (2), +16 address and +24 length of the warm bundle
 the UEFI stage staged from \\warm.bundle on the boot volume (0 if none), +32 its CRC-32, +40 flags
-(bit 0: a warm bundle is present), +48 the physical address of the ACPI RSDP from the UEFI
-configuration table (0 if none; HAL.md H2).")
+(bit 0: a warm bundle is present; bit 1: an image is present), +48 the physical address of the ACPI
+RSDP from the UEFI configuration table (0 if none; HAL.md H2), +56 address and +64 length of the image
+a kernel with an IMAGE-FILE staged from the first volume holding it (0 if none, D67), +72 its CRC-32.")
 (defparameter *boot-info-magic*
   (loop for c across "DJOSBOOT" for shift from 0 by 8 sum (ash (char-code c) shift))
   "\"DJOSBOOT\" as a little-endian 64-bit word.")
@@ -3545,12 +3546,88 @@ CRC and load address (the text address until a restore relinks the member elsewh
       (:label :image-entry-done)
       (ret))))
 
+(defun uefi-read-file (prefix name-label length address)
+  "LAP run before ExitBootServices (R14 = boot services) with an EFI_SIMPLE_FILE_SYSTEM_PROTOCOL at
+[RSP+#x68]: reads the file whose CHAR16 path is at NAME-LABEL from that volume into EfiLoaderData
+pages below 4 GiB, which the kernel's identity map covers and the conventional memory it takes for
+the boot heap and arena excludes.  Leaves the length at [RSP+LENGTH] and the address at
+[RSP+ADDRESS], which the caller zeroes first; a missing or unreadable file leaves both 0.  Uses
+[RSP+#x68], [RSP+#x70] and [RSP+#x88]; its labels begin with PREFIX."
+  (flet ((l (name) (intern (format nil "~A-~A" prefix name) "KEYWORD")))
+    `(;; fs->OpenVolume(fs, &root); root->Open(root, &file, NAME, READ, 0); root->Close(root)
+      (mov :rcx (@ (+ :rsp #x68)))
+      (lea :rdx (@ (+ :rsp #x70)))
+      (call (@ (+ :rcx 8)))
+      (test :rax :rax)
+      (jne ,(l "none"))
+      (mov :rcx (@ (+ :rsp #x70)))
+      (lea :rdx (@ (+ :rsp #x68)))
+      (lea :r8 (@ ,name-label))
+      (mov :r9 1)
+      (mov :qword (@ (+ :rsp #x20)) 0)
+      (call (@ (+ :rcx 8)))
+      (mov (@ (+ :rsp #x88)) :rax)
+      (mov :rcx (@ (+ :rsp #x70)))
+      (call (@ (+ :rcx 16)))
+      (cmp :qword (@ (+ :rsp #x88)) 0)
+      (jne ,(l "none"))
+      ;; the size: SetPosition(file, ~0) (the end), GetPosition(file, &size), SetPosition(file, 0)
+      (mov :rcx (@ (+ :rsp #x68)))
+      (mov :rdx -1)
+      (call (@ (+ :rcx 56)))
+      (test :rax :rax)
+      (jne ,(l "close"))
+      (mov :rcx (@ (+ :rsp #x68)))
+      (lea :rdx (@ (+ :rsp ,length)))
+      (call (@ (+ :rcx 48)))
+      (test :rax :rax)
+      (jne ,(l "close-empty"))
+      (mov :rcx (@ (+ :rsp #x68)))
+      (xor :edx :edx)
+      (call (@ (+ :rcx 56)))
+      (test :rax :rax)
+      (jne ,(l "close-empty"))
+      (cmp :qword (@ (+ :rsp ,length)) 0)
+      (je ,(l "close"))
+      ;; AllocatePages(AllocateMaxAddress, EfiLoaderData, pages, &address) with address <= 4 GiB - 1
+      (mov :rax (@ (+ :rsp ,length)))
+      (add :rax 4095)
+      (shr :rax 12)
+      (mov :r8 :rax)
+      (mov :eax #xFFFFFFFF)
+      (mov (@ (+ :rsp ,address)) :rax)
+      (mov :ecx 1)
+      (mov :edx 2)
+      (lea :r9 (@ (+ :rsp ,address)))
+      (call (@ (+ :r14 #x28)))
+      (test :rax :rax)
+      (jne ,(l "close-unallocated"))
+      ;; file->Read(file, &count, address): the whole file, or nothing
+      (mov :rax (@ (+ :rsp ,length)))
+      (mov (@ (+ :rsp #x88)) :rax)
+      (mov :rcx (@ (+ :rsp #x68)))
+      (lea :rdx (@ (+ :rsp #x88)))
+      (mov :r8 (@ (+ :rsp ,address)))
+      (call (@ (+ :rcx 32)))
+      (test :rax :rax)
+      (jne ,(l "close-unallocated"))
+      (mov :rax (@ (+ :rsp #x88)))
+      (cmp :rax (@ (+ :rsp ,length)))
+      (je ,(l "close"))
+      (:label ,(l "close-unallocated"))
+      (mov :qword (@ (+ :rsp ,address)) 0)
+      (:label ,(l "close-empty"))
+      (mov :qword (@ (+ :rsp ,length)) 0)
+      (:label ,(l "close"))
+      (mov :rcx (@ (+ :rsp #x68)))
+      (call (@ (+ :rcx 16)))
+      (:label ,(l "none")))))
+
 (defun esp-stage-routine ()
   "Before ExitBootServices (R13 = ImageHandle, R14 = boot services): reads \\warm.bundle from the volume
-the image was loaded from (EFI_LOADED_IMAGE_PROTOCOL.DeviceHandle, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL)
-into EfiLoaderData pages below 4 GiB, which the kernel's identity map covers and the conventional
-memory it takes for the boot heap and arena excludes.  Leaves the length at [RSP+#x78] and the address
-at [RSP+#x80]; a missing or unreadable file leaves both 0 (COLD.md 6.1: S1, staged in RAM)."
+the image was loaded from (EFI_LOADED_IMAGE_PROTOCOL.DeviceHandle, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL);
+leaves the length at [RSP+#x78] and the address at [RSP+#x80] (UEFI-READ-FILE; COLD.md 6.1: S1,
+staged in RAM)."
   `(;; HandleProtocol(ImageHandle, &LoadedImage, &image), then (image->DeviceHandle, &SimpleFs, &fs)
     (mov :rcx :r13)
     (lea :rdx (@ :loaded-image-guid))
@@ -3565,84 +3642,57 @@ at [RSP+#x80]; a missing or unreadable file leaves both 0 (COLD.md 6.1: S1, stag
     (call (@ (+ :r14 #x98)))
     (test :rax :rax)
     (jne :esp-none)
-    ;; fs->OpenVolume(fs, &root); root->Open(root, &file, L"\\warm.bundle", READ, 0); root->Close(root)
-    (mov :rcx (@ (+ :rsp #x68)))
-    (lea :rdx (@ (+ :rsp #x70)))
-    (call (@ (+ :rcx 8)))
-    (test :rax :rax)
-    (jne :esp-none)
-    (mov :rcx (@ (+ :rsp #x70)))
-    (lea :rdx (@ (+ :rsp #x68)))
-    (lea :r8 (@ :warm-file-name))
-    (mov :r9 1)
-    (mov :qword (@ (+ :rsp #x20)) 0)
-    (call (@ (+ :rcx 8)))
-    (mov (@ (+ :rsp #x88)) :rax)
-    (mov :rcx (@ (+ :rsp #x70)))
-    (call (@ (+ :rcx 16)))
-    (cmp :qword (@ (+ :rsp #x88)) 0)
-    (jne :esp-none)
-    ;; the size: SetPosition(file, ~0) (the end), GetPosition(file, &size), SetPosition(file, 0)
-    (mov :rcx (@ (+ :rsp #x68)))
-    (mov :rdx -1)
-    (call (@ (+ :rcx 56)))
-    (test :rax :rax)
-    (jne :esp-close)
-    (mov :rcx (@ (+ :rsp #x68)))
-    (lea :rdx (@ (+ :rsp #x78)))
-    (call (@ (+ :rcx 48)))
-    (test :rax :rax)
-    (jne :esp-close-empty)
-    (mov :rcx (@ (+ :rsp #x68)))
-    (xor :edx :edx)
-    (call (@ (+ :rcx 56)))
-    (test :rax :rax)
-    (jne :esp-close-empty)
-    (cmp :qword (@ (+ :rsp #x78)) 0)
-    (je :esp-close)
-    ;; AllocatePages(AllocateMaxAddress, EfiLoaderData, pages, &address) with address <= 4 GiB - 1
-    (mov :rax (@ (+ :rsp #x78)))
-    (add :rax 4095)
-    (shr :rax 12)
-    (mov :r8 :rax)
-    (mov :eax #xFFFFFFFF)
-    (mov (@ (+ :rsp #x80)) :rax)
-    (mov :ecx 1)
-    (mov :edx 2)
-    (lea :r9 (@ (+ :rsp #x80)))
-    (call (@ (+ :r14 #x28)))
-    (test :rax :rax)
-    (jne :esp-close-unallocated)
-    ;; file->Read(file, &count, address): the whole file, or nothing
-    (mov :rax (@ (+ :rsp #x78)))
-    (mov (@ (+ :rsp #x88)) :rax)
-    (mov :rcx (@ (+ :rsp #x68)))
-    (lea :rdx (@ (+ :rsp #x88)))
-    (mov :r8 (@ (+ :rsp #x80)))
-    (call (@ (+ :rcx 32)))
-    (test :rax :rax)
-    (jne :esp-close-unallocated)
-    (mov :rax (@ (+ :rsp #x88)))
-    (cmp :rax (@ (+ :rsp #x78)))
-    (je :esp-close)
-    (:label :esp-close-unallocated)
-    (mov :qword (@ (+ :rsp #x80)) 0)
-    (:label :esp-close-empty)
-    (mov :qword (@ (+ :rsp #x78)) 0)
-    (:label :esp-close)
-    (mov :rcx (@ (+ :rsp #x68)))
-    (call (@ (+ :rcx 16)))
+    ,@(uefi-read-file "esp-file" :warm-file-name #x78 #x80)
     (:label :esp-none)))
+
+(defun image-search-routine ()
+  "Before ExitBootServices (R14 = boot services), for a kernel with an IMAGE-FILE: looks for that file
+on every volume the firmware has a file system for (LocateHandleBuffer of
+EFI_SIMPLE_FILE_SYSTEM_PROTOCOL: the boot volume, the data disk, any other FAT volume) and stages the
+first one found (UEFI-READ-FILE), its length at [RSP+#xB8] and its address at [RSP+#xC0] (D67).
+Uses [RSP+#xC8] (the handle count), [RSP+#xD0] (the handle buffer) and [RSP+#xD8] (the index)."
+  `(;; LocateHandleBuffer(ByProtocol, &SimpleFs, NULL, &count, &handles)
+    (mov :ecx 2)
+    (lea :rdx (@ :simple-fs-guid))
+    (xor :r8d :r8d)
+    (lea :r9 (@ (+ :rsp #xC8)))
+    (lea :rax (@ (+ :rsp #xD0)))
+    (mov (@ (+ :rsp #x20)) :rax)
+    (call (@ (+ :r14 #x138)))
+    (test :rax :rax)
+    (jne :image-search-done)
+    (mov :qword (@ (+ :rsp #xD8)) 0)
+    (:label :image-search-next)
+    (mov :rax (@ (+ :rsp #xD8)))
+    (cmp :rax (@ (+ :rsp #xC8)))
+    (jae :image-search-free)
+    (add :qword (@ (+ :rsp #xD8)) 1)
+    ;; HandleProtocol(handles[i], &SimpleFs, &fs)
+    (mov :rcx (@ (+ :rsp #xD0)))
+    (shl :rax 3)
+    (mov :rcx (@ (+ :rcx :rax)))
+    (lea :rdx (@ :simple-fs-guid))
+    (lea :r8 (@ (+ :rsp #x68)))
+    (call (@ (+ :r14 #x98)))
+    (test :rax :rax)
+    (jne :image-search-next)
+    ,@(uefi-read-file "image-file" :image-file-name #xB8 #xC0)
+    (cmp :qword (@ (+ :rsp #xB8)) 0)
+    (je :image-search-next)
+    (:label :image-search-free)
+    (mov :rcx (@ (+ :rsp #xD0)))         ; FreePool(handles)
+    (call (@ (+ :r14 #x48)))
+    (:label :image-search-done)))
 
 (defun boot-info-setup ()
   "Right after ExitBootServices, in every build: writes the boot information block (*BOOT-INFO*) from
-the warm bundle's length and address at [RSP+#x78] and [RSP+#x80], with the CRC-32 of the staged
-bytes, and clears the RESOLVE-NAME flag."
+the warm bundle's length and address at [RSP+#x78] and [RSP+#x80] and the image's at [RSP+#xB8] and
+[RSP+#xC0], with the CRC-32 of each, and clears the RESOLVE-NAME flag."
   `((mov :qword (@ ,*resolve-soft*) 0)
     (mov :rdi ,*boot-info*)
     (mov :rax ,*boot-info-magic*)
     (mov (@ :rdi) :rax)
-    (mov :qword (@ (+ :rdi 8)) 1)
+    (mov :qword (@ (+ :rdi 8)) 2)
     (mov :rax (@ (+ :rsp #x80)))
     (mov (@ (+ :rdi 16)) :rax)
     (mov :rcx (@ (+ :rsp #x78)))
@@ -3651,8 +3701,13 @@ bytes, and clears the RESOLVE-NAME flag."
     (mov :qword (@ (+ :rdi 40)) 0)
     (mov :rdx (@ (+ :rsp #x90)))         ; RAX still holds the bundle's address
     (mov (@ (+ :rdi 48)) :rdx)
+    (mov :rdx (@ (+ :rsp #xC0)))
+    (mov (@ (+ :rdi 56)) :rdx)
+    (mov :rdx (@ (+ :rsp #xB8)))
+    (mov (@ (+ :rdi 64)) :rdx)
+    (mov :qword (@ (+ :rdi 72)) 0)
     (test :rcx :rcx)
-    (je :boot-info-done)
+    (je :boot-info-image)
     (mov :rsi :rax)
     (call :crc32)
     (mov :rdi ,*boot-info*)
@@ -3661,6 +3716,21 @@ bytes, and clears the RESOLVE-NAME flag."
     (lea :rsi (@ :warm-staged))
     (call :serial-puts)
     (mov :rax (@ ,(+ *boot-info* 24)))
+    (call :serial-put-decimal)
+    (lea :rsi (@ :warm-staged-bytes))
+    (call :serial-puts)
+    (:label :boot-info-image)
+    (mov :rcx (@ ,(+ *boot-info* 64)))
+    (test :rcx :rcx)
+    (je :boot-info-done)
+    (mov :rsi (@ ,(+ *boot-info* 56)))
+    (call :crc32)
+    (mov :rdi ,*boot-info*)
+    (mov (@ (+ :rdi 72)) :rax)
+    (or :qword (@ (+ :rdi 40)) 2)
+    (lea :rsi (@ :image-staged))
+    (call :serial-puts)
+    (mov :rax (@ ,(+ *boot-info* 64)))
     (call :serial-put-decimal)
     (lea :rsi (@ :warm-staged-bytes))
     (call :serial-puts)
@@ -3681,7 +3751,7 @@ export I, at +16I, FF 25 00000000 (jmp [rip+0]) and the routine's address."
 (defun kernel-program (&optional (function *test-function*) (argument *test-argument*)
                        &key fault semispace-limit bundle warm (warm-argument argument) console
                          (stack-bytes (* 8 1024 1024)) (dma-pool-bytes +dma-pool-bytes+)
-                         (interrupts t))
+                         (interrupts t) image-file)
   "The LAP program for the kernel; FUNCTION is compiled by DJOS-COMPILER.  With FAULT the
 kernel executes UD2 after installing the IDT, to exercise the panic path.  With BUNDLE (bytes in the
 format of FASL.md 11) the cold bundle is embedded instead of FUNCTION and its members are linked in
@@ -3696,11 +3766,15 @@ PS/2 keyboard, cooked line input) replaces the bare serial port, and FUNCTION ru
 of STACK-BYTES below an unmapped 2 MiB guard instead of the firmware's stack.  Warm loading needs the
 raw serial port, so CONSOLE and WARM do not mix.  DMA-POOL-BYTES is the size of the DMA pool (where
 DMA-ALLOCATE also places code linked at run time).  With INTERRUPTS (the default) the kernel enables
-the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp (:INTERRUPT-SETUP)."
+the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp (:INTERRUPT-SETUP).
+With IMAGE-FILE (a path such as \"\\djos.core\") and WARM :ESP the UEFI stage also stages the first
+copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which genesis boots if it can."
   (when (and console (eq warm t))
     (error "A :CONSOLE kernel reads cooked lines; it cannot also receive a :WARM bundle."))
   (unless (member warm '(nil t :esp))
     (error "WARM must be NIL, T (serial) or :ESP, not ~S." warm))
+  (when (and image-file (not (eq warm :esp)))
+    (error "An IMAGE-FILE is staged beside an :ESP warm bundle; WARM is ~S." warm))
   (progn
     `((:label :kernel-text-start)
       (:global :efi-main)
@@ -3763,6 +3837,10 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov :qword (@ (+ :rsp #x78)) 0)
       (mov :qword (@ (+ :rsp #x80)) 0)
       ,@(when (eq warm :esp) (esp-stage-routine))
+      ;; [RSP+#xB8] / [RSP+#xC0]: length and address of the staged image (0 if none, D67)
+      (mov :qword (@ (+ :rsp #xB8)) 0)
+      (mov :qword (@ (+ :rsp #xC0)) 0)
+      ,@(when image-file (image-search-routine))
       ;; GetMemoryMap(&size, map, &key, &descriptor-size, &version) then ExitBootServices.  The
       ;; map key goes stale if the firmware changes the map in between, so a failed exit fetches the
       ;; map again (a few times) before giving up (UEFI 2.x, ExitBootServices).
@@ -5561,6 +5639,10 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (:align 8)                         ; UEFI asserts that CHAR16 strings are aligned
       (:label :warm-file-name)
       (:data :byte ,@(loop for c across "\\warm.bundle" append (list (char-code c) 0)) 0 0)
+      ,@(when image-file
+          `((:align 8)
+            (:label :image-file-name)
+            (:data :byte ,@(loop for c across image-file append (list (char-code c) 0)) 0 0)))
       ,@(loop for (name label) in *kernel-exports*
               collect `(:label ,(export-name-label label)) collect `(:data :asciz ,name))
       ;; RAX = closure whose header did not match a call with ECX arguments.  An &optional
@@ -5665,6 +5747,7 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (:label :warm-result) (:data :asciz "DJOS: warm code returned ")
       (:label :warm-staged) (:data :asciz "DJOS: warm bundle staged from the boot volume, ")
       (:label :warm-staged-bytes) (:data :asciz ,(crlf " bytes"))
+      (:label :image-staged) (:data :asciz "DJOS: image staged, ")
       (:label :fasl) (:data :byte ,@(coerce (or bundle (fasl-bytes function)) 'list))
       (:label :generic-arith-trap)
       (lea :rsi (@ :overflow))

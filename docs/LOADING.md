@@ -440,13 +440,29 @@ DJOS: unmounted /data/
 DJOS: saved image /data/my.core, 15240689 bytes
 ```
 
-The image holds the heap and the code of every unit linked so far. Copy it to the boot
-volume as `\warm.bundle`, beside the same kernel. The next boot then loads no module:
+The image holds the heap and the code of every unit linked so far. Saved as `djos.core` at
+the root of a FAT32 volume, it boots next time: the listener disks' kernel looks for
+`\djos.core` on every volume the firmware can read, the data disk included (DECISIONS.md D67).
+The next boot then loads no module:
 
 ```
+DJOS: image staged, 15240689 bytes
 DJOS: genesis: image of 15240689 bytes, 36 units
 DJOS: image started
 ```
+
+A session that has quickloaded its libraries keeps them this way:
+
+```lisp
+* (ql:use-volume "/data/")
+* (ql:quickload "alexandria")
+* (save-lisp-and-die "/data/djos.core")
+```
+
+The next boot of the Quicklisp disk with the same data disk starts with alexandria loaded.
+To boot the initrd again, `(delete-file "/data/djos.core")`. An image the kernel cannot boot
+(another build, damaged) is reported and the initrd loads instead. On any genesis disk you
+can also put an image on the boot volume as `\warm.bundle`, beside the same kernel.
 
 The boot then calls `my-main`. Without `:toplevel`, the image starts the listener.
 Devices and mounts are found again at startup: mount volumes in your toplevel, as the
@@ -487,6 +503,8 @@ differently.
 | `DJOS: genesis: <message>` | The genesis loader failed and halted |
 | `DJOS: fasloaded NAME, N bytes` | A native FASL was linked and run |
 | `DJOS: saved image PATH, N bytes` | `save-lisp-and-die` wrote the image; the machine halts |
+| `DJOS: image staged, N bytes` | The UEFI stage found `\djos.core` on a volume |
+| `DJOS: genesis: not booting the image staged from a volume: REASON` | That image cannot boot under this kernel; the initrd loads instead |
 | `DJOS: genesis: image of N bytes, M units` | The staged bundle is an image; genesis relinks its units and installs its heap |
 | `DJOS: image started` | The image's heap is installed; its toplevel runs next |
 | `DJOS: compiled code returned N` | The kernel's entry returned N; the machine halts |

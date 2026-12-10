@@ -691,7 +691,11 @@ genesis kernel (COLD.md 6.9) boots one in place of the initrd. The decision is D
 | `*save-hooks*` | functions called, in order, before the image is taken |
 | `*init-hooks*` | functions an image calls, in order, when it boots, before `toplevel` |
 
-To boot an image, put it on the boot volume as `\warm.bundle`, beside the kernel it was saved with.
+To boot an image from a listener disk, save it as `djos.core` at the root of any volume the firmware
+can read, such as the data disk: `(save-lisp-and-die "/data/djos.core")`. The listener disks' kernel
+looks for `\djos.core` on every volume and boots the first one it finds (section 9.5, D67). Any
+kernel also boots an image put on the boot volume as `\warm.bundle`, beside the kernel it was saved
+with.
 
 ### 9.2 What is in an image
 
@@ -718,8 +722,8 @@ objects so that their code can be linked again wherever the DMA pool is.
 
 ### 9.3 Booting an image
 
-`%genesis-load` (genesis.lisp) finds frame 0's magic and calls `%genesis-restore`, which does not
-cons:
+`%genesis-load` (genesis.lisp) finds frame 0's magic, or an image staged from a volume (section
+9.5), and calls `%genesis-restore`, which does not cons:
 
 1. It checks every frame (magic, index, CRC-32), the version, the frame count against the header,
    and the boot members: the same number, each the same object (its frame's CRC and text size),
@@ -743,3 +747,24 @@ cons:
 - Not saved: other threads, dynamic bindings (only global values), and what describes the boot's
   machine. A runtime file that keeps such state adds its variables to `%*boot-state*`.
 - Code is relinked, not mapped. A unit linked at run time keeps a copy of its object in the DMA pool.
+
+### 9.5 Images found on a volume
+
+A kernel built with an image file (`kernel-program :image-file "\\djos.core"`; the listener disks
+have one, the self-host disk does not) also looks for that file before ExitBootServices:
+
+1. It asks the firmware for every handle with a simple file system (`LocateHandleBuffer`): the boot
+   volume, the data disk if its volume is FAT, any other FAT volume.
+2. On each in turn it opens `\djos.core` and reads the first one it finds into loader pages below
+   4 GiB, as it reads `\warm.bundle`. An LFS volume has no firmware driver, so an image must be on
+   FAT32.
+3. It records the image in the boot information block (version 2): address at +56, length at +64,
+   CRC-32 at +72, flag bit 1. It prints `DJOS: image staged, N bytes`.
+
+Genesis boots the staged image if it can. `%genesis-image-problem` checks the CRC, every frame, the
+version, the frame count and the boot members without halting. If any check fails it prints
+`DJOS: genesis: not booting the image staged from a volume: REASON` and loads the initrd as usual.
+So an image saved by another build of the kernel, or a damaged one, costs only the message.
+
+To go back to the initrd, delete the image: `(delete-file "/data/djos.core")`, or remove the file on
+the host.
