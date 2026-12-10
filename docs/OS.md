@@ -485,8 +485,10 @@ parked directly under the thread-list lock. NMI is never used for IPIs.
   executable (XD otherwise, when the CPU has NX) or not present, and
   optionally uncached. Changing or removing a present entry ends with a
   synchronous `IPI_TLB` shootdown before the frame is reused. A page fault
-  in the window outside kernel text becomes a Lisp `memory-fault-error` in
-  the faulting thread; the access is not resumed.
+  in the window outside kernel text calls a Lisp handler on the faulting
+  thread's stack, and the access runs again when it returns (D73): regions
+  can be populated on demand, by a pager; an unanswered fault is a
+  `memory-fault-error`.
 - Code placement in immobile space is RWX during load and not remapped. A
   later hardening step may map immobile code R-X and use a temporary writable
   alias for the loader; this does not change any addresses in the specification.

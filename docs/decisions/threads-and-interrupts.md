@@ -510,7 +510,7 @@ pages (D64), and had no way to make another CPU forget a translation before the 
   root slot 14 holds a function, does not panic. The stub drops the thread's registers and
   pseudo-atomic flag. It pushes the error code, the address and the RIP on the thread's own stack,
   then resumes the thread at `:region-fault-entry`, which calls the function in slot 14. The access is
-  **not resumed**, as with SBCL's `memory-fault-error`: CLC's raw accessors run inside
+  **not resumed** (D73 later resumes it), as with SBCL's `memory-fault-error`: CLC's raw accessors run inside
   pseudo-atomic sections whose registers cannot be trusted mid-instruction. A handler may change
   the protection and try again.
 - **Runtime** (`clc-runtime/regions.lisp`, warm module after `threads`): `make-memory-region`
@@ -544,3 +544,80 @@ pages (D64), and had no way to make another CPU forget a translation before the 
 - Faults are not resumable.
 - No PAT: uncached is PCD|PWT.
 - Kernel text faulting in the window still panics.
+
+## D73. Page faults in the region window are resumed: the kernel calls a Lisp handler on the faulting thread's stack, and regions are populated on demand (D70, D72; OS.md 9.1)
+**Problem.** Under D70 a fault in the region window unwound as a `memory-fault-error`, and the
+access never ran again. So nothing could be paged in on first touch. A region's every page had
+to be mapped when it was made, and a mapped file (D72) was copied in whole when mapped and
+written back whole, with no way to tell which pages had changed.
+
+**Decision.** The faulting instruction runs again when the Lisp handler returns.
+- **The stub** (`region-fault-check`, on the IST stack) takes a fault in the window, outside kernel
+  text, while static root slot 14 holds a function, as before. It writes the error code, the
+  address and the fault's interrupt frame (RIP, CS, RFLAGS, RSP, SS) below the thread's RSP. Then it
+  IRETQs to `:region-fault-entry` with every register as at the fault. The IST stack is free
+  again, so a fault inside the handler is taken like any other.
+- **The entry** (`:region-fault-entry`, kernel text) pushes the 15 general registers
+  (`*fault-saved-registers*`) and the thread's pseudo-atomic word, then clears that word.
+  - It calls the function in slot 14 with the address, the error code and the RIP as fixnums.
+  - When the function returns, the entry restores the pseudo-atomic word and the registers, and
+    IRETQs to the faulting instruction with its RSP and RFLAGS.
+  - When the function signals an error instead, it unwinds past the frame as under D70.
+- **Why this is safe while the faulting code is pseudo-atomic.**
+  - The handler is Lisp: it allocates, it can be preempted, and a collection can run.
+  - The saved registers sit on the thread's stack, which the collector scans ambiguously, as it
+    scans a preempted thread's saved context.
+  - The accesses that fault (`%mem-ref8`... and `%mem-set8`..., `%call-unit-entry`) hold only an
+    untagged address in the window, which is not a heap address, and tagged values. They hold no
+    interior heap pointer and no float in XMM; XMM is not saved.
+  - Code that touches region memory must keep to that rule.
+  - A deferred preemption (pseudo-atomic bit 1) is kept and honoured when the section ends.
+- **The kernel's protect routine** skips pages no region maps instead of stopping at the first
+  one, so a protection can cover a partly populated region.
+- **Regions** (`regions.lisp`):
+  - `make-memory-region :populate nil` maps no page until one is touched. Each page then gets a
+    zeroed frame with its protection, recorded per page, so a protection given before the page
+    is mapped is kept.
+  - `:fill` (a pager, which implies `:populate nil`) is called as `(fill region offset address)`.
+    The page is first mapped with no access and filled through its frame's identity-mapped
+    physical address, so no other thread sees it half filled. Then it gets its protection.
+  - `:fault-handler` is called as `(handler region offset access)` for a fault on a mapped page;
+    the access is retried when it returns true. It may not be called for the same address more
+    than 16 times in a row with nothing in the region changed (`%+region-fault-repeats+`): a
+    handler that answers without changing anything gets a `memory-fault-error`.
+  - `release-memory-region-pages` unmaps a demand region's pages; the next touch zeroes or fills
+    them again. `memory-region-populated-p` says whether a page is mapped.
+  - Each region has a mutex: population, protection and destruction take it, so a page is filled
+    once even when several CPUs touch it at the same time. A `:fill` must not touch its own
+    region, as the mutex is not recursive.
+- **Mapped files** (D72) are demand paged.
+  - The region's pages are filled on first touch from the bytes read at `map-file`.
+  - A shared (`:io`) mapping's pages are mapped read-only. The first write to one faults, and the
+    handler marks the page dirty and makes it writable.
+  - A sync writes back only the dirty pages: each is made read-only again before its bytes are
+    read, so a write that comes meanwhile dirties it anew. An unchanged mapping writes nothing,
+    and does not read the file.
+  - `mapped-file-dirty-pages` lists the dirty pages.
+
+**Result.**
+- CLC-QEMU `page-faults` (`-smp 4`, 15 checks):
+  - demand-zero pages, touched by the accessors, by a raw pseudo-atomic store, and by an access
+    across two pages;
+  - pages released and touched again, and a protection given before the page is mapped;
+  - a pager filling eight pages once each;
+  - a collection inside a fault (400,000 lists allocated by the pager), after which the faulting
+    code's live objects are intact;
+  - a fault handler opening pages for writing, and one answering without a change: an error after
+    17 calls;
+  - four threads on four CPUs touching one region of 64 pages: each page filled once.
+- `memory-regions` (25), `memory-regions-smp` (29) and `mapped-files` (23) pass. `mapped-files`
+  now also checks lazy filling, dirty pages, a sync of nothing, and re-dirtying after a sync.
+
+**Limitations.**
+- Only region-window faults are resumed. A fault in kernel text panics as before, for example
+  `%kernel-crc32` over a page not mapped yet.
+- XMM registers are not saved across the handler.
+- No eviction under memory pressure: pages go back only through `release-memory-region-pages` or
+  when the region is destroyed.
+- A mapped file's bytes are still read whole when it is mapped (volumes read files whole, D50),
+  and a sync stores the whole file.

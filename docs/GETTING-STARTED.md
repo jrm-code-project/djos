@@ -244,8 +244,8 @@ mounts another disk's volume at `/label/`, and `(unmount "/data/")` unmounts one
 from Windows mounts the same way, and DJOS writes NTFS too (DECISIONS.md D69, D71) when Windows
 shut the volume down cleanly; otherwise, as with Windows' Fast Startup, it mounts read-only and
 says why. Unmount it (or quit) before Windows gets the disk back. Files are read and written whole, so they must fit in memory. `(map-file path :direction :io)` maps a file into memory
-(DECISIONS.md D72): its bytes are read when mapped, and `unmap-file` or `sync-mapped-file` writes
-them back. Quit with `(quit)` rather than by
+(DECISIONS.md D72, D73): its pages are filled when first touched, and `unmap-file` or
+`sync-mapped-file` writes the changed ones back. Quit with `(quit)` rather than by
 closing QEMU, so that the volume is marked clean: Windows offers to check a volume left dirty,
 and DJOS then mounts it read-only. With `-NoDataDisk` nothing is mounted. Under Hyper-V the
 listener reaches the data disk through StorVSC (section 5.4).

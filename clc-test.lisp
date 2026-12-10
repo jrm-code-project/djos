@@ -1492,6 +1492,20 @@ while it destroys another region: every thread faults on its next read, none goe
         (let ((after (file-bytes "/maps/a.bin")))
           (format t "~&THREADS ~D ~D ~D~%" (count 7 after :end 4096) (count 8 after :start 4096 :end 8192)
                   (aref after 8192)))))
+    ;; demand paged (D73): pages filled when touched, written pages dirty until synced
+    (let* ((frames (djos-system::%interrupt-field 264))
+           (m (djos-system::map-file "/maps/a.bin" :direction :io)))
+      (format t "~&PAGED ~D ~D ~D ~S~%" (- (djos-system::%interrupt-field 264) frames)
+              (djos-system::mapped-file-ref8 m 9000) (- (djos-system::%interrupt-field 264) frames)
+              (djos-system::mapped-file-dirty-pages m))
+      (setf (djos-system::mapped-file-ref8 m 5000) 1)
+      (setf (djos-system::mapped-file-ref8 m 5001) 2)
+      (format t "~&DIRTY ~S ~D~%" (djos-system::mapped-file-dirty-pages m) (- (djos-system::%interrupt-field 264) frames))
+      (format t "~&RESYNC ~S ~S ~S" (djos-system::sync-mapped-file m) (djos-system::mapped-file-dirty-pages m)
+              (djos-system::sync-mapped-file m))
+      (setf (djos-system::mapped-file-ref8 m 5002) 3)
+      (format t " ~S ~S~%" (djos-system::mapped-file-dirty-pages m) (djos-system::unmap-file m))
+      (format t "~&PAGES-WRITTEN ~S~%" (coerce (subseq (file-bytes "/maps/a.bin") 5000 5003) 'list)))
     ;; a text file mapped past its end: longer when written back
     (with-open-file (s "/maps/t.txt" :direction :output) (write-string "hello" s))
     (djos-system::with-mapped-file (m "/maps/t.txt" :direction :io :length 8)
@@ -1536,6 +1550,10 @@ region is left."
       (has "SYNC T NIL")
       (has "SYNCED 10000 (175 1 2 3 4 180) 4")
       (has "THREADS 4096 4096 160")
+      (has "PAGED 0 215 1 NIL")
+      (has "DIRTY (4096) 2")
+      (has "RESYNC T NIL NIL (4096) T")
+      (has "PAGES-WRITTEN (1 2 3)")
       (has "GROWN \"hello!!!\"")
       (has "CREATED 4096 CAFEBABE")
       (has "MISSING NIL :FILE-ERROR :ERROR")
@@ -1543,4 +1561,122 @@ region is left."
       (has "UNWOUND :ERROR")
       (has "KEPT \"Hello!!!\"")
       (has "LEFT 0 0")
+      (has "DJOS: compiled code returned"))))
+
+(defparameter *page-fault-forms*
+  '((in-package "DJOS-CL-USER")
+    (defun region-frames () (djos-system::%interrupt-field 264))
+    (defun fault-outcome (function)
+      (handler-case (funcall function)
+        (djos-system::memory-fault-error (e) (list :fault (djos-system::memory-fault-error-access e)))
+        (error () :error)))
+    ;; demand zero: nothing mapped until touched
+    (let* ((frames (region-frames))
+           (r (djos-system::make-memory-region (* 3 4096) :populate nil)))
+      (format t "~&LAZY ~D ~S ~S~%" (- (region-frames) frames) (djos-system::memory-region-populated-p r 0)
+              (djos-system::memory-region-protection r 4096))
+      (format t "~&TOUCH ~D ~D ~S ~S~%" (djos-system::memory-region-ref8 r 5000) (- (region-frames) frames)
+              (djos-system::memory-region-populated-p r 4096) (djos-system::memory-region-populated-p r 0))
+      ;; a raw store (a pseudo-atomic primitive) to a page not mapped yet
+      (djos-system::%mem-set8 (+ (djos-system::memory-region-address r) 8200) 77)
+      (format t "~&RAW ~D ~D~%" (djos-system::memory-region-ref8 r 8200) (- (region-frames) frames))
+      ;; an access across two pages, the second not mapped
+      (djos-system::release-memory-region-pages r)
+      (setf (djos-system::memory-region-ref32 r 4094) #x11223344)
+      (format t "~&ACROSS ~X ~D~%" (djos-system::memory-region-ref32 r 4094) (- (region-frames) frames))
+      (format t "~&RELEASED ~D ~D ~S ~D~%" (djos-system::release-memory-region-pages r) (- (region-frames) frames)
+              (djos-system::memory-region-populated-p r 4096) (djos-system::memory-region-ref8 r 4095))
+      ;; protection given to pages not mapped yet, kept until they are
+      (djos-system::protect-memory-region r :none :start 8192)
+      (format t "~&PENDING ~S ~S~%" (djos-system::memory-region-protection r 8192)
+              (fault-outcome (lambda () (djos-system::memory-region-ref8 r 8192))))
+      (djos-system::destroy-memory-region r)
+      (format t "~&LAZY-FREED ~D~%" (- (region-frames) frames)))
+    ;; a pager: each page filled when first touched, with its page number
+    (let* ((fills 0)
+           (r (djos-system::make-memory-region (* 8 4096)
+                                               :protection :read
+                                               :fill (lambda (region offset address)
+                                                       (declare (ignore region))
+                                                       (incf fills)
+                                                       (dotimes (i 4096) (djos-system::%mem-set8 (+ address i) (floor offset 4096)))))))
+      (let ((sum 0) (live (list 1 2 3)))
+        (dotimes (i 8) (incf sum (+ i (djos-system::memory-region-ref8 r (+ 100 (* i 4096))))))
+        (format t "~&FILLED ~D ~D ~S ~S~%" sum fills (djos-system::memory-region-protection r 0) live))
+      (dotimes (i 8) (djos-system::memory-region-ref8 r (* i 4096)))
+      (format t "~&ONCE ~D ~S~%" fills (fault-outcome (lambda () (setf (djos-system::memory-region-ref8 r 0) 1))))
+      (djos-system::destroy-memory-region r))
+    ;; a collection while a fault is being answered: what the faulting code holds survives it
+    (let* ((before (djos-system::%gc-count))
+           (r (djos-system::make-memory-region 4096 :fill (lambda (region offset address)
+                                                            (declare (ignore region offset))
+                                                            (let ((junk nil))
+                                                              (dotimes (i 400000) (push (list i i) junk))
+                                                              (djos-system::%mem-set8 address (length junk))))))
+           (keep (loop for i below 1000 collect (make-string 3 :initial-element (code-char (+ 65 (mod i 26)))))))
+      (let ((value (djos-system::memory-region-ref8 r 0)))
+        (format t "~&COLLECTED ~:[NO~;YES~] ~D ~D ~S~%" (> (djos-system::%gc-count) before) value (length keep)
+                (list (first keep) (nth 999 keep))))
+      (djos-system::destroy-memory-region r))
+    ;; a fault handler: writes to a read-only region opened page by page
+    (let* ((handled 0)
+           (r (djos-system::make-memory-region (* 2 4096) :protection :read
+                                               :fault-handler (lambda (region offset access)
+                                                                (incf handled)
+                                                                ;; true either way: a read is
+                                                                ;; "answered" without a change
+                                                                (when (eq access :write)
+                                                                  (djos-system::protect-memory-region
+                                                                   region :read-write :start (* 4096 (floor offset 4096))
+                                                                   :end (* 4096 (1+ (floor offset 4096)))))
+                                                                t))))
+      (setf (djos-system::memory-region-ref8 r 10) 5)
+      (setf (djos-system::memory-region-ref8 r 11) 6)
+      (format t "~&HANDLED ~D ~D ~S ~S~%" handled (djos-system::memory-region-ref8 r 10)
+              (djos-system::memory-region-protection r 0) (djos-system::memory-region-protection r 4096))
+      ;; a handler that answers without changing anything: the fault becomes an error
+      (djos-system::protect-memory-region r :none)
+      (setq handled 0)
+      (format t "~&UNANSWERED ~S ~D~%" (fault-outcome (lambda () (djos-system::memory-region-ref8 r 0))) handled)
+      (djos-system::destroy-memory-region r))
+    ;; four threads touching one region on four CPUs: each page filled once
+    (let* ((fills (make-array 64 :initial-element 0))
+           (r (djos-system::make-memory-region (* 64 4096)
+                                               :fill (lambda (region offset address)
+                                                       (declare (ignore region))
+                                                       (incf (aref fills (floor offset 4096)))
+                                                       (djos-system::%mem-set8 address 1))))
+           (threads (loop for k below 4
+                          collect (let ((k k))
+                                    (djos-system::make-thread
+                                     (lambda () (loop for p below 64 sum (djos-system::memory-region-ref8 r (* 4096 (mod (+ p (* 16 k)) 64))))))))))
+      (format t "~&THREADS ~S ~S~%" (mapcar #'djos-system::join-thread threads)
+              (remove-duplicates (coerce fills 'list)))
+      (djos-system::destroy-memory-region r))
+    (format t "~&REGIONS ~D~%" (length (djos-system::memory-regions))))
+  "The program of CLC-QEMU PAGE-FAULTS.")
+
+(test page-faults
+  "Resumable page faults (D73), on four CPUs: regions populated on demand, zeroed or filled by a
+pager when first touched (by the accessors, by a raw pseudo-atomic store, by an access across two
+pages), released and filled again, with protections given to pages not mapped yet; a collection
+inside a fault leaves what the faulting code holds intact; a fault handler opens pages for writing
+and the writes go on; one that answers without changing anything makes the fault an error; four
+threads touching one region fill each page once."
+  (let ((output (boot-split *page-fault-forms* :timeout 300 :qemu-arguments '("-smp" "4"))))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (has "LAZY 0 NIL :READ-WRITE")
+      (has "TOUCH 0 1 T NIL")
+      (has "RAW 77 2")
+      (has "ACROSS 11223344 2")
+      (has "RELEASED 2 0 NIL 0")
+      (has "PENDING :NONE (:FAULT :READ)")
+      (has "LAZY-FREED 0")
+      (has "FILLED 56 8 :READ (1 2 3)")
+      (has "ONCE 8 (:FAULT :WRITE)")
+      (has "COLLECTED YES 128 1000 (\"AAA\" \"LLL\")")
+      (has "HANDLED 1 5 :READ-WRITE :READ")
+      (has "UNANSWERED (:FAULT :READ) 17")
+      (has "THREADS (64 64 64 64) (1)")
+      (has "REGIONS 0")
       (has "DJOS: compiled code returned"))))

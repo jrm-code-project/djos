@@ -1524,12 +1524,17 @@ then the scheduler is on.  Keeps RAX."
 (defparameter *region-fault-slot* (+ djos-constants:+static-base+ 1024 (* 8 14))
   "Static root slot 14 (D70): the Lisp function a page fault in the region window calls.")
 
+(defparameter *fault-saved-registers*
+  '(:rax :rbx :rcx :rdx :rsi :rdi :rbp :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15)
+  "The registers :REGION-FAULT-ENTRY saves around the Lisp fault handler, in the order pushed.")
+
 (defun region-fault-check ()
-  "The start of the page-fault stub (D70): a fault at an address in the region window, taken in Lisp
-code (not kernel text) while static root slot 14 holds a function, goes to that function.  The
-faulting instruction is not resumed: the thread leaves any pseudo-atomic section, its registers are
-dropped, and it continues at :REGION-FAULT-ENTRY with the error code, the address and the faulting
-RIP pushed on its own stack.  Any other fault goes on with RAX and RCX pushed, as before."
+  "The start of the page-fault stub (D70, D73): a fault at an address in the region window, taken in
+Lisp code (not kernel text) while static root slot 14 holds a function, goes to that function, and
+the faulting instruction runs again if it returns.  The stub leaves the IST stack: it writes the
+error code, the address and the fault's interrupt frame (RIP, CS, RFLAGS, RSP, SS) below the
+thread's RSP and continues the thread at :REGION-FAULT-ENTRY with its registers as they were.  Any
+other fault goes on with RAX and RCX pushed, as before."
   `((push :rax)
     (push :rcx)
     (push :rdx)
@@ -1548,14 +1553,13 @@ RIP pushed on its own stack.  Any other fault goes on with RAX and RCX pushed, a
     (and :ecx 15)
     (cmp :ecx ,djos-constants:+fun-lowtag+)
     (jne :isr-14-not-region)
-    (mov :qword (@ (+ :r13 ,(thread-offset :pseudo-atomic))) 0)
+    ;; the thread's stack, from its RSP down: SS, RSP, RFLAGS, CS, RIP, the address, the error code
     (mov :rcx (@ (+ :rsp 56)))
-    (sub :rcx 24)
-    (mov :rdx (@ (+ :rsp 32)))
-    (mov (@ (+ :rcx 16)) :rdx)
+    (sub :rcx 56)
+    ,@(loop for (to from) in '((0 24) (16 32) (24 40) (32 48) (40 56) (48 64))
+            append `((mov :rdx (@ (+ :rsp ,from)))
+                     (mov (@ (+ :rcx ,to)) :rdx)))
     (mov (@ (+ :rcx 8)) :rax)
-    (mov :rdx (@ (+ :rsp 24)))
-    (mov (@ :rcx) :rdx)
     (mov (@ (+ :rsp 56)) :rcx)
     (lea :rdx (@ :region-fault-entry))
     (mov (@ (+ :rsp 32)) :rdx)
@@ -1737,13 +1741,14 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (call :kunlock)
     (ret)
     ;; REGION-PROTECT (export GENERIC-REGION-PROTECT): RAX = address, RCX = pages, R9 = protection:
-    ;; sets the permission bits of page after page until one no region maps, then shoots the old
-    ;; translations down on every CPU: RAX = the pages changed.
+    ;; sets the permission bits of each page a region maps among them (pages not populated yet are
+    ;; skipped, D73), then shoots the old translations down on every CPU: RAX = the pages changed.
     (:label :region-protect)
     (call :klock)
     (push :rax)
     (push :rcx)
     (xor :ebx :ebx)
+    (xor :r10d :r10d)                    ; pages changed
     (:label :region-protect-loop)
     (cmp :rbx (@ :rsp))
     (jae :region-protect-done)
@@ -1753,19 +1758,22 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (xor :r11d :r11d)
     (call :region-pte)
     (test :rsi :rsi)
-    (je :region-protect-done)
+    (je :region-protect-next)
     (test :qword (@ :rsi) ,+pte-region+)
-    (je :region-protect-done)
+    (je :region-protect-next)
     (call :region-bits)
     (mov :rax (@ :rsi))
     (mov :rcx #x7FFFFFFFFFFFFFFC)        ; all but XD, writable and present
     (and :rax :rcx)
     (or :rax :rdx)
     (mov (@ :rsi) :rax)
+    (add :r10 1)
+    (:label :region-protect-next)
     (add :rbx 1)
     (jmp :region-protect-loop)
     (:label :region-protect-done)
     (add :rsp 16)
+    (mov :rbx :r10)
     (test :rbx :rbx)
     (je :region-protect-none)
     (call :tlb-shootdown)
@@ -1936,31 +1944,35 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (pop :rax)
     (ret)
     (:label :tlb-shootdown-message) (:data :asciz ,(crlf "DJOS: a CPU did not answer a TLB shootdown"))
-    ;; REGION-FAULT-ENTRY: where REGION-FAULT-CHECK sends a thread, with [RSP] = the error code,
-    ;; [RSP+8] = the address and [RSP+16] = the faulting RIP: calls the function in static root slot
-    ;; 14 with the address, the error code and the RIP as fixnums, pushed in that order as CLC's
-    ;; calls pass arguments (the three words are made fixnums in place too, as the collector scans
-    ;; this stack).  The function signals an error, which unwinds past this frame; should it return,
-    ;; the thread ends as after another trap.
+    ;; REGION-FAULT-ENTRY (D73): where REGION-FAULT-CHECK sends a thread, its registers as at the
+    ;; fault, with [RSP] = the error code, [RSP+8] = the address, then the fault's interrupt frame.
+    ;; Saves every general register and the thread's pseudo-atomic word, leaves pseudo-atomic, and
+    ;; calls the function in static root slot 14 with the address, the error code and the RIP as
+    ;; fixnums, pushed in that order as CLC's calls pass arguments.  The collector scans this frame
+    ;; ambiguously, as a preempted thread's registers.  Should the function return, everything is
+    ;; put back and IRETQ runs the faulting instruction again; it may instead signal an error, which
+    ;; unwinds past this frame.  XMM registers are not saved: Lisp code keeps no float in them across
+    ;; a region access, which is a pseudo-atomic section of its own.
     (:label :region-fault-entry)
+    ,@(loop for r in *fault-saved-registers* collect `(push ,r))
+    (mov :rax (@ (+ :r13 ,(thread-offset :pseudo-atomic))))
+    (push :rax)
+    (mov :qword (@ (+ :r13 ,(thread-offset :pseudo-atomic))) 0)
     (cld)
-    ,@(loop for offset in '(0 8 16)
-            append `((mov :rdx (@ (+ :rsp ,offset)))
+    (mov :rbp :rsp)
+    ,@(loop for offset in '(8 0 16)       ; the address, the error code, the RIP
+            append `((mov :rdx (@ (+ :rbp ,(+ 8 (* 8 (length *fault-saved-registers*)) offset))))
                      (shl :rdx 1)
-                     (mov (@ (+ :rsp ,offset)) :rdx)))
-    (mov :rdx (@ (+ :rsp 8)))            ; the address
-    (push :rdx)
-    (mov :rdx (@ (+ :rsp 8)))            ; the error code
-    (push :rdx)
-    (mov :rdx (@ (+ :rsp 32)))           ; the RIP
-    (push :rdx)
+                     (push :rdx)))
     (mov :rax (@ ,*region-fault-slot*))
     (mov :ecx 6)                         ; three arguments
     (call (@ (+ :rax 5)))
-    (lea :rsi (@ :region-fault-returned))
-    (call :serial-puts)
-    (jmp :trap-recover)
-    (:label :region-fault-returned) (:data :asciz ,(crlf "DJOS: a memory fault's handler returned"))))
+    (mov :rsp :rbp)
+    (pop :rax)
+    (mov (@ (+ :r13 ,(thread-offset :pseudo-atomic))) :rax)
+    ,@(loop for r in (reverse *fault-saved-registers*) collect `(pop ,r))
+    (add :rsp 16)                        ; the error code and the address
+    (iretq)))
 
 (defun thread-routines ()
   "Threads (D45 steps 4-5; THREADS.md 10, OS.md 6): creation, the first frame, exit, yielding and

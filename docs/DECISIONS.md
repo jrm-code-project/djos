@@ -102,6 +102,7 @@ subject, or in a new file listed here.
 | D70 | Memory regions: 4 KiB pages in a window of their own, protected and unmapped with a synchronous TLB shootdown; a fault in the window is a Lisp error | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D71 | NTFS volumes are written in place, without a journal, between a clean start and a clean close; Windows' chkdsk checks the result | [storage-and-images.md](decisions/storage-and-images.md) |
 | D72 | Memory-mapped files: a file's bytes in a memory region, filled when mapped and written back whole at sync and unmap | [storage-and-images.md](decisions/storage-and-images.md) |
+| D73 | Page faults in the region window are resumed: the kernel calls a Lisp handler on the faulting thread's stack, and regions are populated on demand | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 
@@ -121,8 +122,9 @@ subject, or in a new file listed here.
   left them clean, and a file must fit its MFT record (no extension records);
   no DOS names, compression or encryption are written, alternate data streams
   and reparse-point targets are not read.
-- Memory-mapped files (D72) are copies filled when mapped and written back
-  whole: no demand paging, not coherent with streams.
+- Memory-mapped files (D72, D73) are demand paged from bytes read whole when
+  mapped, and a sync stores the whole file; not coherent with streams. Region
+  pages are not evicted under memory pressure (D73).
 - LFS (D55, LFS.md) reads and writes files whole and copies the directory
   path on every change. The network stack (D44) so far has virtio-net,
   Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP (no renewal), a DNS resolver

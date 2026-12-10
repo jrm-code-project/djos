@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Resumable page faults (D73, 2026-12-10): CLC-QEMU `page-faults` (`-smp 4`, 15 checks) passes under
+  WHPX.
+  - It covers demand-zero and pager-filled pages, a raw pseudo-atomic store and an access across two
+    pages, released pages, and a collection inside a fault.
+  - A fault handler opens pages for writing; one that changes nothing gets an error after 17
+    calls. Four threads on four CPUs fill each of 64 pages once.
+  - `memory-regions` (25), `memory-regions-smp` (29) and `mapped-files` (23, now demand paged
+    with dirty pages) pass unchanged in what they check.
 - Memory regions (D70, 2026-12-10): CLC-QEMU `memory-regions` (25 checks) and `memory-regions-smp`
   (`-smp 4`, 29 checks) pass under WHPX.
   - Protections, NX, guard pages, frame accounting, physical and uncached mappings.

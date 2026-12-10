@@ -614,7 +614,8 @@ files whole (D50), through the mount handlers.
     error, as with mmap.
 - **Filled when mapped.** The file is read whole through its volume's handler, or from the volume
   in memory. The mapped bytes are copied into the region, which is then protected. There is no
-  demand paging: without resumable faults, a first touch cannot be served.
+  demand paging: without resumable faults, a first touch cannot be served (D73 adds it, and
+  dirty pages).
 - **Written back** by `sync-mapped-file` (whole, or `:start`/`:end`) and by `unmap-file`
   (unless `:sync nil`). The file is read again, its mapped bytes replaced, and the file stored
   through `%store-file`. A sync whose bytes equal the file's changes nothing and returns NIL, so
@@ -647,8 +648,8 @@ files whole (D50), through the mount handlers.
   back longer, and CLC-WINDOWS `ntfs-windows-accepts-target-writes` has `chkdsk` accept it.
 
 **Limitations.**
-- No demand paging: the mapped bytes are read when mapped, so a mapping must fit in memory
-  (in frames of the boot heap), and a whole file is read to map part of it.
+- No demand paging (D73 adds it): the mapped bytes are read when mapped, so a mapping must fit
+  in memory (in frames of the boot heap), and a whole file is read to map part of it.
 - A sync stores the whole file through its volume.
 - Not coherent with streams or other mappings of the same file: `open` sees the file as last
   synced, and two shared mappings of one file overwrite each other's bytes at sync.
