@@ -460,9 +460,12 @@ A session that has quickloaded its libraries keeps them this way:
 ```
 
 The next boot of the Quicklisp disk with the same data disk starts with alexandria loaded.
-To boot the initrd again, `(delete-file "/data/djos.core")`. An image the kernel cannot boot
-(another build, damaged) is reported and the initrd loads instead. On any genesis disk you
-can also put an image on the boot volume as `\warm.bundle`, beside the same kernel.
+To boot the initrd again, `(delete-file "/data/djos.core")`. The image carries the kernel
+it was saved under. A listener disk with another kernel, for example one rebuilt since,
+starts that kernel from the image (`DJOS: starting the image's own kernel`), so an image
+outlives the disk that made it (DECISIONS.md D68). A damaged image is reported and the
+initrd loads instead. On any genesis disk you can also put an image on the boot volume as
+`\warm.bundle`.
 
 The boot then calls `my-main`. Without `:toplevel`, the image starts the listener.
 Devices and mounts are found again at startup: mount volumes in your toplevel, as the
@@ -472,8 +475,9 @@ SAVE-RESTORE.md 9 and DECISIONS.md D65 have the details.
 ### 6.5 Testing programs against SBCL
 
 To check that a program behaves on DJOS as on SBCL, add a corpus to `clc-tests/` and
-a test to the `CLC-QEMU` suite (`(test name (check-test-file "name"))`). The suite
-boots each corpus and compares `prin1` of each form's values with SBCL's. Corpora
+its name to `*corpora*` (clc-test.lisp). The `CLC-QEMU` test `corpora` boots every
+corpus in one run and compares `prin1` of each form's values with SBCL's;
+`(check-test-file "name")` runs one corpus alone. Corpora
 share the package `DJOS-CL-USER`, so don't reuse a name another corpus defines
 differently.
 
@@ -504,6 +508,8 @@ differently.
 | `DJOS: fasloaded NAME, N bytes` | A native FASL was linked and run |
 | `DJOS: saved image PATH, N bytes` | `save-lisp-and-die` wrote the image; the machine halts |
 | `DJOS: image staged, N bytes` | The UEFI stage found `\djos.core` on a volume |
+| `DJOS: starting the image's own kernel` | The image was saved under another kernel; this one starts it, and it boots the image |
+| `DJOS: the image's kernel did not start` | The firmware refused it; this kernel goes on |
 | `DJOS: genesis: not booting the image staged from a volume: REASON` | That image cannot boot under this kernel; the initrd loads instead |
 | `DJOS: genesis: image of N bytes, M units` | The staged bundle is an image; genesis relinks its units and installs its heap |
 | `DJOS: image started` | The image's heap is installed; its toplevel runs next |

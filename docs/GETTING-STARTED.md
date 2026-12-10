@@ -333,8 +333,8 @@ To load "alexandria":
   `(push #p"/data/hello/" asdf:*central-registry*)` then `(asdf:load-system "hello")`.
 - **Keeping a session.** `(save-lisp-and-die "/data/djos.core")` saves the whole session,
   libraries included, on the data disk and halts. The next boot with that data disk starts
-  from it (`DJOS: image staged`, then `DJOS: genesis: image of ...`), on any listener disk
-  built by the same `build.lisp` run. `(delete-file "/data/djos.core")` goes back to the
+  from it (`DJOS: image staged`, then `DJOS: genesis: image of ...`). It does so on any
+  listener disk, even one rebuilt since: the image carries its kernel and starts it. `(delete-file "/data/djos.core")` goes back to the
   initrd. LOADING.md 6.4 has more.
 
 `run-qemu.sh` has no genesis option. On Linux or macOS, start QEMU directly:
@@ -490,7 +490,10 @@ sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options  
 sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options --no-qemu  # host-only suites
 ```
 
-The QEMU suites boot QEMU many times; run only one QEMU test run at a time.
+The QEMU suites boot QEMU many times; run only one test run at a time. Within a run the
+QEMU suites run side by side, each in its own SBCL with its own temporary directory, so
+the whole run takes about as long as its longest suite (`--serial` runs them one after
+another).
 [CLAUDE.md](../CLAUDE.md) lists the suites, the options (`--accel`, `--windows`,
 `--lap`, `--selfhost`) and how to run a single suite. `.\test-hyperv.ps1` (elevated)
 tests the data disk in a Hyper-V VM.

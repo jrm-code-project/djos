@@ -407,3 +407,54 @@ boot it.
 - The image is read whole by the firmware before ExitBootServices: tens of MB at firmware speed.
 - Only FAT volumes are searched; the first `\djos.core` found wins, with no menu.
 - The kernel is still not inside the image (STRATEGY next action 1).
+
+## D68. An image carries the kernel it was saved under; a kernel that finds an image of another kernel starts that one from memory and hands it the image (SAVE-RESTORE.md 9.6; D65, D67; M8)
+**Problem.** An image runs only under the kernel it was saved with (D65: the genesis unit, the DMA
+pool's size). Each rebuild of the disks made every saved image useless: D67 reported it and booted
+the initrd. SAVE-RESTORE.md 3 solves this by making the image one PE file with the kernel inside.
+That needs the heap and the units as the kernel's own sections, and a loader that maps them.
+
+**Decision.** The image carries its kernel's EFI file, and the firmware starts that kernel.
+- **The kernel's own file.** A listener kernel (`:image-file`) also reads `\EFI\BOOT\BOOTX64.EFI`
+  from its boot volume, beside `\warm.bundle`. Boot information version 3 records it: +80 address,
+  +88 length.
+- **Version 3 images.** `save-lisp-and-die` (`%write-image`) appends that file as the image's last
+  frame and writes version 3. Without the file it writes version 2, as before. Genesis accepts both;
+  a version 3 image has one frame more than its header's units.
+- **The hand-over.** After the search, `image-kernel-routine` takes the last frame of a version 3
+  image, checks its CRC-32 and `MZ`, and compares its length and CRC-32 with the kernel's own file.
+  When they differ:
+  - it publishes the staged image's address and length in a UEFI configuration table under its
+    own GUID (6A0D1B5E-58C1-4D3C-9E54-4A4F53494D47);
+  - it calls `LoadImage` on the frame (a memory source, no device path);
+  - it calls `StartImage` on a new 1 MiB stack, keeping its own in RBX.
+- **The started kernel.** Its `image-search-routine` finds the table first and takes the image from
+  it. It adopts the image's last frame as its own file, so a save carries the kernel on. It stages no
+  `\warm.bundle`: it has no boot volume.
+- **If it doesn't start.** If `LoadImage` or `StartImage` fails, the first kernel removes the table,
+  prints `DJOS: the image's kernel did not start`, and goes on. Genesis then decides as in D67.
+
+**Departures from SAVE-RESTORE.md 3.**
+- The image is not a PE file: it remains an LFB1 bundle that a disk's kernel finds.
+- Two kernels run in turn before ExitBootServices. The first one's memory (code, stack, the 1 MiB
+  stack) stays allocated as loader memory.
+
+**Also (Hyper-V, D66).** During validation, one boot's `network-start` failed:
+`the receive buffer's GPADL was refused`, and every later try in that boot failed too.
+- **Diagnosis.** `%hv-gpadl` ignored the status of the bodies it posted. A 2 MiB GPADL takes 19
+  messages, and `%hv-post` retried a full message buffer (status 19) only 100 times back to back.
+  A lost body leaves the GPADL incomplete on the host.
+- **Fix.** `%hv-post` now retries status 19 a clock tick apart for up to 2 s, as Linux's
+  `vmbus_post_msg` backs off. `%hv-gpadl` stops at the first message not taken and waits 5 s for
+  GPADL_CREATED. It says why it failed in `%*hv-gpadl-problem*`, which `network-start` prints.
+
+**Result.** See the validation bullets of 2026-12-09: CLC-QEMU `genesis-disk-image` (two disks with
+different kernels, five boots) and `test-hyperv-network.ps1` part 4 (the hand-over under Hyper-V's
+firmware).
+
+**Limitations.**
+- The kernel's file is found by its fixed path, `\EFI\BOOT\BOOTX64.EFI`, as on every DJOS disk.
+- The started kernel has no initrd. An image that its own kernel cannot boot, which would be a
+  damaged one, halts there.
+- The image grows by the kernel's size, about 400 KB.
+- Secure Boot would refuse the unsigned kernel, as it refuses every DJOS kernel.

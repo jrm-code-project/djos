@@ -2784,7 +2784,8 @@ in every build: +0 magic \"DJOSBOOT\", +8 version (2), +16 address and +24 lengt
 the UEFI stage staged from \\warm.bundle on the boot volume (0 if none), +32 its CRC-32, +40 flags
 (bit 0: a warm bundle is present; bit 1: an image is present), +48 the physical address of the ACPI
 RSDP from the UEFI configuration table (0 if none; HAL.md H2), +56 address and +64 length of the image
-a kernel with an IMAGE-FILE staged from the first volume holding it (0 if none, D67), +72 its CRC-32.")
+a kernel with an IMAGE-FILE staged from the first volume holding it (0 if none, D67), +72 its CRC-32.  Version 3 (D68): +80 address and +88 length of the kernel's own EFI file, which an image
+saved by this kernel carries (0 if unknown).")
 (defparameter *boot-info-magic*
   (loop for c across "DJOSBOOT" for shift from 0 by 8 sum (ash (char-code c) shift))
   "\"DJOSBOOT\" as a little-endian 64-bit word.")
@@ -3623,11 +3624,12 @@ the boot heap and arena excludes.  Leaves the length at [RSP+LENGTH] and the add
       (call (@ (+ :rcx 16)))
       (:label ,(l "none")))))
 
-(defun esp-stage-routine ()
+(defun esp-stage-routine (&optional kernel-file)
   "Before ExitBootServices (R13 = ImageHandle, R14 = boot services): reads \\warm.bundle from the volume
 the image was loaded from (EFI_LOADED_IMAGE_PROTOCOL.DeviceHandle, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL);
 leaves the length at [RSP+#x78] and the address at [RSP+#x80] (UEFI-READ-FILE; COLD.md 6.1: S1,
-staged in RAM)."
+staged in RAM).  With KERNEL-FILE it also reads the kernel's own file, \\EFI\\BOOT\\BOOTX64.EFI, to
+[RSP+#xA8] (length) and [RSP+#xB0] (address): an image saved by this kernel carries it (D68)."
   `(;; HandleProtocol(ImageHandle, &LoadedImage, &image), then (image->DeviceHandle, &SimpleFs, &fs)
     (mov :rcx :r13)
     (lea :rdx (@ :loaded-image-guid))
@@ -3642,7 +3644,14 @@ staged in RAM)."
     (call (@ (+ :r14 #x98)))
     (test :rax :rax)
     (jne :esp-none)
-    ,@(uefi-read-file "esp-file" :warm-file-name #x78 #x80)
+    ,@(if kernel-file
+          `((mov :rax (@ (+ :rsp #x68)))
+            (mov (@ (+ :rsp #xF0)) :rax)
+            ,@(uefi-read-file "esp-file" :warm-file-name #x78 #x80)
+            (mov :rax (@ (+ :rsp #xF0)))
+            (mov (@ (+ :rsp #x68)) :rax)
+            ,@(uefi-read-file "kernel-file" :kernel-file-name #xA8 #xB0))
+          (uefi-read-file "esp-file" :warm-file-name #x78 #x80))
     (:label :esp-none)))
 
 (defun image-search-routine ()
@@ -3650,8 +3659,35 @@ staged in RAM)."
 on every volume the firmware has a file system for (LocateHandleBuffer of
 EFI_SIMPLE_FILE_SYSTEM_PROTOCOL: the boot volume, the data disk, any other FAT volume) and stages the
 first one found (UEFI-READ-FILE), its length at [RSP+#xB8] and its address at [RSP+#xC0] (D67).
-Uses [RSP+#xC8] (the handle count), [RSP+#xD0] (the handle buffer) and [RSP+#xD8] (the index)."
-  `(;; LocateHandleBuffer(ByProtocol, &SimpleFs, NULL, &count, &handles)
+Uses [RSP+#xC8] (the handle count), [RSP+#xD0] (the handle buffer) and [RSP+#xD8] (the index).
+A kernel started by another one (IMAGE-KERNEL-ROUTINE) finds the image that one staged in the
+configuration table under :IMAGE-HANDOFF-GUID instead, and sets [RSP+#xD8] to -1 (D68)."
+  `((mov :qword (@ (+ :rsp #xD8)) 0)
+    (mov :rcx (@ (+ :r15 #x68)))         ; NumberOfTableEntries
+    (mov :rsi (@ (+ :r15 #x70)))         ; ConfigurationTable
+    (:label :image-handoff-scan)
+    (test :rcx :rcx)
+    (je :image-handoff-none)
+    (lea :rdx (@ :image-handoff-guid))
+    (mov :rax (@ :rdx))
+    (cmp :rax (@ :rsi))
+    (jne :image-handoff-next)
+    (mov :rax (@ (+ :rdx 8)))
+    (cmp :rax (@ (+ :rsi 8)))
+    (jne :image-handoff-next)
+    (mov :rsi (@ (+ :rsi 16)))           ; the handed-over (address, length)
+    (mov :rax (@ :rsi))
+    (mov (@ (+ :rsp #xC0)) :rax)
+    (mov :rax (@ (+ :rsi 8)))
+    (mov (@ (+ :rsp #xB8)) :rax)
+    (mov :qword (@ (+ :rsp #xD8)) -1)
+    (jmp :image-search-done)
+    (:label :image-handoff-next)
+    (add :rsi 24)
+    (sub :rcx 1)
+    (jmp :image-handoff-scan)
+    (:label :image-handoff-none)
+    ;; LocateHandleBuffer(ByProtocol, &SimpleFs, NULL, &count, &handles)
     (mov :ecx 2)
     (lea :rdx (@ :simple-fs-guid))
     (xor :r8d :r8d)
@@ -3684,6 +3720,128 @@ Uses [RSP+#xC8] (the handle count), [RSP+#xD0] (the handle buffer) and [RSP+#xD8
     (call (@ (+ :r14 #x48)))
     (:label :image-search-done)))
 
+(defun image-kernel-routine ()
+  "Before ExitBootServices, after IMAGE-SEARCH-ROUTINE: an image of version 3 or later carries the
+kernel it was saved under, its last frame (D68).  When that kernel is not this one (the CRC-32 and
+length of the kernel's own file at [RSP+#xA8]/[RSP+#xB0] differ), this kernel starts it from memory
+(LoadImage, StartImage on a stack of its own) and hands it the staged image through the configuration
+table (:IMAGE-HANDOFF-GUID, [RSP+#xE0]/[RSP+#xE8]); it does not come back.  A kernel that was handed
+the image ([RSP+#xD8] = -1) takes that frame as its own file.  If the image's kernel does not start,
+this kernel goes on, and genesis decides about the image.  Uses [RSP+#xE0]-[RSP+#xF8]."
+  `((cmp :qword (@ (+ :rsp #xB8)) 0)
+    (je :image-kernel-done)
+    (mov :rsi (@ (+ :rsp #xC0)))
+    (cmp :qword (@ (+ :rsi 24)) 3)       ; frame 0's payload starts at +16: version at +24
+    (jb :image-kernel-done)
+    ;; the last frame: walk them (magic, size at +4)
+    (mov :rdi :rsi)
+    (add :rdi (@ (+ :rsp #xB8)))         ; the end
+    (xor :edx :edx)
+    (:label :image-kernel-frame)
+    (lea :rax (@ (+ :rsi 16)))
+    (cmp :rax :rdi)
+    (ja :image-kernel-walked)
+    (mov :eax (@ :rsi))
+    (cmp :eax #x3142464C)                ; "LFB1"
+    (jne :image-kernel-walked)
+    (mov :rdx :rsi)
+    (mov :eax (@ (+ :rsi 4)))
+    (lea :rsi (@ (+ :rsi :rax)))
+    (add :rsi 16)
+    (jmp :image-kernel-frame)
+    (:label :image-kernel-walked)
+    (cmp :rsi :rdi)                      ; the frames must end where the image does
+    (jne :image-kernel-done)
+    (test :rdx :rdx)
+    (je :image-kernel-done)
+    ;; its payload, [RSP+#xE0] address and [RSP+#xE8] length, must match its CRC-32 and be a PE file
+    (lea :rax (@ (+ :rdx 16)))
+    (mov (@ (+ :rsp #xE0)) :rax)
+    (mov :eax (@ (+ :rdx 4)))
+    (mov (@ (+ :rsp #xE8)) :rax)
+    (mov :eax (@ (+ :rdx 12)))
+    (mov (@ (+ :rsp #xF8)) :rax)
+    (mov :rsi (@ (+ :rsp #xE0)))
+    (mov :eax (@ :rsi))
+    (and :eax #xFFFF)
+    (cmp :eax #x5A4D)                    ; "MZ"
+    (jne :image-kernel-done)
+    (mov :rcx (@ (+ :rsp #xE8)))
+    (call :crc32)
+    (cmp :rax (@ (+ :rsp #xF8)))
+    (jne :image-kernel-done)
+    ;; handed over: that kernel is this one
+    (cmp :qword (@ (+ :rsp #xD8)) -1)
+    (jne :image-kernel-compare)
+    (mov :rax (@ (+ :rsp #xE0)))
+    (mov (@ (+ :rsp #xB0)) :rax)
+    (mov :rax (@ (+ :rsp #xE8)))
+    (mov (@ (+ :rsp #xA8)) :rax)
+    (jmp :image-kernel-done)
+    (:label :image-kernel-compare)
+    (mov :rcx (@ (+ :rsp #xA8)))
+    (test :rcx :rcx)
+    (je :image-kernel-done)              ; this kernel's own file unknown: nothing to compare
+    (cmp :rcx (@ (+ :rsp #xE8)))
+    (jne :image-kernel-start)
+    (mov :rsi (@ (+ :rsp #xB0)))
+    (call :crc32)
+    (cmp :rax (@ (+ :rsp #xF8)))
+    (je :image-kernel-done)
+    (:label :image-kernel-start)
+    (lea :rsi (@ :image-kernel-starting))
+    (call :uart-puts)
+    ;; the image's address and length, for the configuration table
+    (mov :rax (@ (+ :rsp #xC0)))
+    (mov (@ (+ :rsp #xF0)) :rax)
+    (mov :rax (@ (+ :rsp #xB8)))
+    (mov (@ (+ :rsp #xF8)) :rax)
+    ;; LoadImage(FALSE, ImageHandle, NULL, payload, length, &child), the child at [RSP+#xE8]
+    (xor :ecx :ecx)
+    (mov :rdx :r13)
+    (xor :r8d :r8d)
+    (mov :r9 (@ (+ :rsp #xE0)))
+    (mov :rax (@ (+ :rsp #xE8)))
+    (mov (@ (+ :rsp #x20)) :rax)
+    (lea :rax (@ (+ :rsp #xE8)))
+    (mov (@ (+ :rsp #x28)) :rax)
+    (call (@ (+ :r14 #xC8)))
+    (test :rax :rax)
+    (jne :image-kernel-failed)
+    ;; InstallConfigurationTable(&handoff, &(address, length))
+    (lea :rcx (@ :image-handoff-guid))
+    (lea :rdx (@ (+ :rsp #xF0)))
+    (call (@ (+ :r14 #xC0)))
+    (test :rax :rax)
+    (jne :image-kernel-failed)
+    ;; a 1 MiB stack for it: AllocatePages(AnyPages, EfiLoaderData, 256, &pages) into [RSP+#xE0]
+    (xor :ecx :ecx)
+    (mov :edx 2)
+    (mov :r8d 256)
+    (lea :r9 (@ (+ :rsp #xE0)))
+    (call (@ (+ :r14 #x28)))
+    (test :rax :rax)
+    (jne :image-kernel-unhand)
+    ;; StartImage(child, NULL, NULL) on that stack; RBX (preserved by the firmware) keeps ours
+    (mov :rcx (@ (+ :rsp #xE8)))
+    (xor :edx :edx)
+    (xor :r8d :r8d)
+    (mov :rax (@ (+ :rsp #xE0)))
+    (add :rax #x100000)
+    (mov :rbx :rsp)
+    (mov :rsp :rax)
+    (sub :rsp #x20)
+    (call (@ (+ :r14 #xD0)))
+    (mov :rsp :rbx)
+    (:label :image-kernel-unhand)
+    (lea :rcx (@ :image-handoff-guid))   ; InstallConfigurationTable(&handoff, NULL): removed
+    (xor :edx :edx)
+    (call (@ (+ :r14 #xC0)))
+    (:label :image-kernel-failed)
+    (lea :rsi (@ :image-kernel-failure))
+    (call :uart-puts)
+    (:label :image-kernel-done)))
+
 (defun boot-info-setup ()
   "Right after ExitBootServices, in every build: writes the boot information block (*BOOT-INFO*) from
 the warm bundle's length and address at [RSP+#x78] and [RSP+#x80] and the image's at [RSP+#xB8] and
@@ -3692,7 +3850,11 @@ the warm bundle's length and address at [RSP+#x78] and [RSP+#x80] and the image'
     (mov :rdi ,*boot-info*)
     (mov :rax ,*boot-info-magic*)
     (mov (@ :rdi) :rax)
-    (mov :qword (@ (+ :rdi 8)) 2)
+    (mov :qword (@ (+ :rdi 8)) 3)
+    (mov :rdx (@ (+ :rsp #xB0)))
+    (mov (@ (+ :rdi 80)) :rdx)
+    (mov :rdx (@ (+ :rsp #xA8)))
+    (mov (@ (+ :rdi 88)) :rdx)
     (mov :rax (@ (+ :rsp #x80)))
     (mov (@ (+ :rdi 16)) :rax)
     (mov :rcx (@ (+ :rsp #x78)))
@@ -3836,11 +3998,15 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ;; [RSP+#x78] / [RSP+#x80]: length and address of the staged warm bundle (0 if none)
       (mov :qword (@ (+ :rsp #x78)) 0)
       (mov :qword (@ (+ :rsp #x80)) 0)
-      ,@(when (eq warm :esp) (esp-stage-routine))
+      ;; [RSP+#xA8] / [RSP+#xB0]: length and address of the kernel's own file (0 if not read, D68)
+      (mov :qword (@ (+ :rsp #xA8)) 0)
+      (mov :qword (@ (+ :rsp #xB0)) 0)
+      ,@(when (eq warm :esp) (esp-stage-routine image-file))
       ;; [RSP+#xB8] / [RSP+#xC0]: length and address of the staged image (0 if none, D67)
       (mov :qword (@ (+ :rsp #xB8)) 0)
       (mov :qword (@ (+ :rsp #xC0)) 0)
       ,@(when image-file (image-search-routine))
+      ,@(when image-file (image-kernel-routine))
       ;; GetMemoryMap(&size, map, &key, &descriptor-size, &version) then ExitBootServices.  The
       ;; map key goes stale if the firmware changes the map in between, so a failed exit fetches the
       ;; map again (a few times) before giving up (UEFI 2.x, ExitBootServices).
@@ -5642,7 +5808,14 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ,@(when image-file
           `((:align 8)
             (:label :image-file-name)
-            (:data :byte ,@(loop for c across image-file append (list (char-code c) 0)) 0 0)))
+            (:data :byte ,@(loop for c across image-file append (list (char-code c) 0)) 0 0)
+            (:align 8)
+            (:label :kernel-file-name)
+            (:data :byte ,@(loop for c across "\\EFI\\BOOT\\BOOTX64.EFI" append (list (char-code c) 0)) 0 0)
+            (:align 8)
+            ;; 6A0D1B5E-58C1-4D3C-9E54-4A4F53494D47: the image one kernel hands to another (D68)
+            (:label :image-handoff-guid)
+            (:data :byte #x5E #x1B #x0D #x6A #xC1 #x58 #x3C #x4D #x9E #x54 #x4A #x4F #x53 #x49 #x4D #x47)))
       ,@(loop for (name label) in *kernel-exports*
               collect `(:label ,(export-name-label label)) collect `(:data :asciz ,name))
       ;; RAX = closure whose header did not match a call with ECX arguments.  An &optional
@@ -5748,6 +5921,8 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (:label :warm-staged) (:data :asciz "DJOS: warm bundle staged from the boot volume, ")
       (:label :warm-staged-bytes) (:data :asciz ,(crlf " bytes"))
       (:label :image-staged) (:data :asciz "DJOS: image staged, ")
+      (:label :image-kernel-starting) (:data :asciz ,(crlf "DJOS: starting the image's own kernel"))
+      (:label :image-kernel-failure) (:data :asciz ,(crlf "DJOS: the image's kernel did not start"))
       (:label :fasl) (:data :byte ,@(coerce (or bundle (fasl-bytes function)) 'list))
       (:label :generic-arith-trap)
       (lea :rsi (@ :overflow))

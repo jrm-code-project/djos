@@ -4,6 +4,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The kernel inside the image (2026-12-09, D68). CLC-QEMU `genesis-disk-image`, now 30 checks over
+  five boots on two listener disks whose kernels differ (B's thread 0 stack is 12 MiB) and one
+  FAT32 data disk, 81 s under WHPX:
+  - **Boots 1-2.** A saves; A boots the image directly (no hand-over) and saves again.
+  - **Boot 3.** B finds that image, prints `DJOS: starting the image's own kernel`, and A's kernel,
+    started from memory, boots it: the session's definitions are there. It saves again.
+  - **Boot 4.** B hands over again, so the image saved under the started kernel still carries A's
+    kernel. The session overwrites `djos.core` with text.
+  - **Boot 5.** B reports the text and boots its own initrd.
+  - `assembler-matches-lap-for-the-kernel` (CLC's assembler against LAP for the image kernel, with
+    the new routines) and `genesis-disk-listener` passed.
+
 - Images from the genesis disks (2026-12-09, D67). New CLC-QEMU test `genesis-disk-image`, 17
   checks, three boots of one listener disk with one FAT32 data disk (256 MiB), 36.5 s in all under
   WHPX:

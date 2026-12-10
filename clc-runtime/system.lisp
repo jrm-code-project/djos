@@ -283,6 +283,8 @@ forms.  Returns T."
 (defvar %*hv-monitor* 0 "The two monitor pages.")
 (defvar %*hv-connection* 0 "The connection ID for messages to the host.")
 (defvar %*hv-next-gpadl* 1)
+(defvar %*hv-gpadl-problem* nil
+  "Why the last %HV-GPADL failed: a string, or NIL.")
 (defvar %*hv-keyboard* nil "The keyboard's offer, (child relid . connection ID), once seen.")
 (defvar %*hv-offers* '()
   "The VMBus offers, each (class-octets child-relid connection-id sub-channel-index); class-octets is
@@ -334,17 +336,22 @@ page is enabled."
   (let ((p (+ %*hv-input* 16))) (%mem-zero p 240) (%mem-set32 p type) p))
 
 (defun %hv-post (connection size)
-  "HvPostMessage of the message built at the input page + 16: its status (0 = success)."
-  (let ((in %*hv-input*) (status 19))
+  "HvPostMessage of the message built at the input page + 16: its status (0 = success).  While the
+host's message buffers are full (HV_STATUS_INSUFFICIENT_BUFFERS, 19) it tries again, a clock tick
+apart, for up to two seconds, as Linux's vmbus_post_msg backs off: a burst of messages, such as a
+large GPADL's bodies, can fill them."
+  (let ((in %*hv-input*) (status 19)
+        (deadline (+ (get-internal-real-time) (* 2 internal-time-units-per-second))))
     (%mem-set32 in connection) (%mem-set32 (+ in 4) 0) (%mem-set32 (+ in 8) 1) (%mem-set32 (+ in 12) size)
-    (dotimes (i 100 status)
-      (setq status (%hypercall %*hv-hypercall* 92 in 0))
-      (unless (= status 19) (return status)))))
+    (loop (setq status (%hypercall %*hv-hypercall* 92 in 0))
+          (unless (and (= status 19) (< (get-internal-real-time) deadline)) (return status))
+          (let ((now (get-internal-real-time)))
+            (loop while (= (get-internal-real-time) now))))))
 
-(defun %hv-receive ()
-  "The next VMBus message (SIMP slot 2) copied to %*HV-MESSAGE*: its type, or 0 after a second."
+(defun %hv-receive (&optional (seconds 1))
+  "The next VMBus message (SIMP slot 2) copied to %*HV-MESSAGE*: its type, or 0 after SECONDS."
   (let ((slot (+ %*hv-simp* 512))
-        (deadline (+ (get-internal-real-time) internal-time-units-per-second)))
+        (deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
     (loop (unless (zerop (%mem-ref32 slot)) (return))
           (when (> (get-internal-real-time) deadline) (return-from %hv-receive 0)))
     (let ((pending (logand (%mem-ref8 (+ slot 5)) 1)))
@@ -354,9 +361,10 @@ page is enabled."
       (when (= pending 1) (%wrmsr (%hv-msr 132) 0 0))  ; EOM: deliver the next one
       (%mem-ref32 %*hv-message*))))
 
-(defun %hv-expect (type)
-  "Waits for a message of TYPE, noting the keyboard's offer if one arrives meanwhile; T or NIL."
-  (loop (let ((got (%hv-receive)))
+(defun %hv-expect (type &optional (seconds 1))
+  "Waits for a message of TYPE, noting the keyboard's offer if one arrives meanwhile; T or NIL (no
+message for SECONDS)."
+  (loop (let ((got (%hv-receive seconds)))
           (cond ((= got type) (return t))
                 ((= got 0) (return nil))
                 ((= got 1)                                 ; OFFERCHANNEL
@@ -393,29 +401,39 @@ page is enabled."
                  (eq (try) t)))))))
 
 (defun %hv-gpadl (relid address pages)
-  "A GPADL for PAGES pages at ADDRESS: its handle, or 0."
+  "A GPADL for PAGES pages at ADDRESS: its handle, or 0, and then %*HV-GPADL-PROBLEM* says why.  It
+stops at the first message the host does not take: a GPADL missing a body never completes."
   (let ((handle %*hv-next-gpadl*) (p (%hv-message-start 8)) (first (min pages 26)) (k 0) (number 0))
     (incf %*hv-next-gpadl*)
+    (setq %*hv-gpadl-problem* nil)
     (%mem-set32 (+ p 8) relid)
     (%mem-set32 (+ p 12) handle)
     (%mem-set16 (+ p 16) (+ 8 (* 8 pages)))
     (%mem-set16 (+ p 18) 1)
     (%mem-set32 (+ p 20) (* pages 4096))
     (loop while (< k first) do (%mem-set64 (+ p 28 (* 8 k)) (+ (ash address -12) k)) (incf k))
-    (%hv-post %*hv-connection* (+ 28 (* 8 first)))
-    (loop while (< k pages)
-          do (let ((b (%hv-message-start 9)) (j 0))
-               (%mem-set32 (+ b 8) number)
-               (%mem-set32 (+ b 12) handle)
-               (loop while (and (< j 28) (< k pages))
-                     do (%mem-set64 (+ b 16 (* 8 j)) (+ (ash address -12) k)) (incf j) (incf k))
-               (%hv-post %*hv-connection* (+ 16 (* 8 j)))
-               (incf number)))
-    (if (and (%hv-expect 10)
-             (= (%mem-ref32 (+ %*hv-message* 12)) handle)
-             (zerop (%mem-ref32 (+ %*hv-message* 16))))
-        handle
-        0)))
+    (let ((status (%hv-post %*hv-connection* (+ 28 (* 8 first)))))
+      (loop while (and (zerop status) (< k pages))
+            do (let ((b (%hv-message-start 9)) (j 0))
+                 (%mem-set32 (+ b 8) number)
+                 (%mem-set32 (+ b 12) handle)
+                 (loop while (and (< j 28) (< k pages))
+                       do (%mem-set64 (+ b 16 (* 8 j)) (+ (ash address -12) k)) (incf j) (incf k))
+                 (setq status (%hv-post %*hv-connection* (+ 16 (* 8 j))))
+                 (incf number)))
+      (cond ((/= status 0)
+             (setq %*hv-gpadl-problem* (format nil "the host did not take message ~D of ~D pages (status ~D)" number pages status))
+             0)
+            ((not (%hv-expect 10 5))
+             (setq %*hv-gpadl-problem* (format nil "no GPADL_CREATED for ~D pages within 5 s" pages))
+             0)
+            ((/= (%mem-ref32 (+ %*hv-message* 12)) handle)
+             (setq %*hv-gpadl-problem* "GPADL_CREATED for another GPADL")
+             0)
+            ((/= (%mem-ref32 (+ %*hv-message* 16)) 0)
+             (setq %*hv-gpadl-problem* (format nil "GPADL refused, status ~D" (%mem-ref32 (+ %*hv-message* 16))))
+             0)
+            (t handle)))))
 
 (defun %hv-open (relid)
   "Opens channel RELID with rings of 1 + 16 pages each way: the address of the rings, or NIL."
@@ -645,7 +663,10 @@ that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
 
 (defun %write-image (pathname heap)
   "Writes the image of HEAP (what %IMAGE-SNAPSHOT returned: frames 0-2 of a D37 image) to PATHNAME:
-a version 2 header, HEAP's frames 1 and 2, then the object of each unit.  Returns its length."
+a header, HEAP's frames 1 and 2, then the object of each unit.  When the kernel read its own EFI
+file at boot (boot information version 3, +80 and +88), the image is of version 3 and that file is
+its last frame, so the image boots under the kernel it was saved with (D68); otherwise version 2.
+Returns its length."
   (let* ((heap (%make-array-header heap (list (%string-length heap)) nil '(unsigned-byte 8) nil nil 0))
          (units (%image-units))
          (static (%static-base))
@@ -655,9 +676,12 @@ a version 2 header, HEAP's frames 1 and 2, then the object of each unit.  Return
          (header (make-array (+ extra 16) :element-type '(unsigned-byte 8) :initial-element 0))
          (heap-start (+ 16 (%u32 heap 4)))
          (vectors (+ heap-start 16 (%u32 heap (+ heap-start 4))))
-         (heap-end (+ vectors 16 (%u32 heap (+ vectors 4)))))
+         (heap-end (+ vectors 16 (%u32 heap (+ vectors 4))))
+         (info (%boot-info))
+         (kernel (if (>= (%memory-word (+ info 8)) 3) (%memory-word (+ info 80)) 0))
+         (kernel-length (if (zerop kernel) 0 (%memory-word (+ info 88)))))
     (dotimes (i 8) (setf (aref header i) (char-code (char "DJOSCORE" i))))
-    (%put-u64 header 8 2)
+    (%put-u64 header 8 (if (zerop kernel-length) 2 3))
     (%put-u64 header 16 boot)
     (%put-u64 header 24 members)
     ;; the heap's extents and the static root slots, as the snapshot recorded them
@@ -691,13 +715,17 @@ a version 2 header, HEAP's frames 1 and 2, then the object of each unit.  Return
             (declare (ignore code size))
             (write-sequence (%frame-header index length (%kernel-crc32 object length)) out)
             (write-sequence (%memory-bytes object length) out)
-            (setq index (+ index 1)))))
+            (setq index (+ index 1))))
+        (unless (zerop kernel-length)
+          (write-sequence (%frame-header index kernel-length (%kernel-crc32 kernel kernel-length)) out)
+          (write-sequence (%memory-bytes kernel kernel-length) out)))
       (file-length out))))
 
 (defun save-lisp-and-die (pathname &key (toplevel #'listener))
   "Saves the system as an image at PATHNAME (on a mounted volume) and halts: the heap that survives a
-full collection, and the code of every unit linked into the DMA pool.  Staged as \\warm.bundle on a
-boot volume, the image boots without loading any module: genesis links its units' code again,
+full collection, the code of every unit linked into the DMA pool and the kernel's EFI file.  As
+djos.core at the root of a FAT volume (or \\warm.bundle on a boot volume), the image boots without
+loading any module, under its own kernel (D67, D68): genesis links its units' code again,
 installs its heap and calls TOPLEVEL, a function of no arguments, after *INIT-HOOKS* (D65).
 *SAVE-HOOKS* run first; the mounted volumes are unmounted after the write.  Other threads are not saved, nor what describes this boot's machine
 (%*BOOT-STATE*: devices, mounts); the dynamic bindings in effect are not saved either, only global

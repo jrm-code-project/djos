@@ -242,7 +242,8 @@ waits for its completion: the completion, an octet vector whose status (at 12) w
         (%nvsp-tell ch))
       (let* ((receive (%hv-page (* 4096 %+netvsc-receive-pages+)))
              (handle (%hv-gpadl relid receive %+netvsc-receive-pages+)))
-        (when (zerop handle) (return-from %netvsc-open "the receive buffer's GPADL was refused"))
+        (when (zerop handle)
+          (return-from %netvsc-open (format nil "the receive buffer's GPADL failed: ~A" %*hv-gpadl-problem*)))
         (let ((p (%nvsp-start ch 101)))                     ; SEND_RECV_BUF: the GPADL, ID #xCAFE
           (%mem-set32 (+ p 4) handle)
           (%mem-set16 (+ p 8) #xCAFE)

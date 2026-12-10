@@ -73,7 +73,7 @@ the serial port (over TCP, because file character devices cannot take input on W
                    :semispace-limit semispace-limit)
     (let ((process (sb-ext:run-program
                     *qemu*
-                    (list* "-machine" "q35" "-m" "512" "-display" "none" "-no-reboot"
+                    (list* "-machine" "q35" "-m" "512" "-display" "none" "-no-reboot" "-nic" "none"
                           "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
                           "-drive" (format nil "file=fat:rw:~A,format=raw"
                                            (namestring (merge-pathnames "esp/" root)))
@@ -89,17 +89,17 @@ the serial port (over TCP, because file character devices cannot take input on W
           (progn
             (unwind-protect
                  ;; EXPECT is often the start of a line whose end the test reads ("DJOS: compiled"
-                 ;; before "code returned N"): once it shows, wait for the line to end (at most 2 s)
-                 (let ((grace 4))
-                   (loop repeat (* 2 timeout)
+                 ;; before "code returned N"): once it shows, wait for the line to end (at most 2 s).
+                 ;; Polled every 50 ms: most boots take a second or two.
+                 (let ((grace 40))
+                   (loop repeat (* 20 timeout)
                          do (let* ((text (read-file-string serial)) (p (search expect text)))
                               (when p
                                 (when (or (position #\Newline text :start p) (<= grace 0)) (return))
                                 (decf grace)))
-                            (sleep 0.5)))
+                            (sleep 0.05)))
               (sb-ext:process-kill process 9)
               (sb-ext:process-wait process))
-            (sleep 0.5)
             (read-file-string serial))))))
 
 (test boots-and-runs-compiled-code
@@ -972,7 +972,7 @@ output up to EXPECT."
                '((defun main (a)
                    (let ((info (boot-info)) (b (dma-allocate 4096)))
                      (if (and (= (mem-ref8 info) 68) (= (mem-ref8 (+ info 3)) 83) (= (mem-ref8 (+ info 4)) 66)
-                              (= (mem-ref8 (+ info 7)) 84) (= (mem-ref64 (+ info 8)) 2) (= (mem-ref64 (+ info 64)) 0)
+                              (= (mem-ref8 (+ info 7)) 84) (= (mem-ref64 (+ info 8)) 3) (= (mem-ref64 (+ info 64)) 0) (= (mem-ref64 (+ info 88)) 0)
                               (= (mem-ref64 (+ info 24)) 0) (= (mem-ref64 (+ info 40)) 0)
                               (> (resolve-name (c-name "GENERIC-CRC32" b)) 0)
                               (= (resolve-name (c-name "NO-SUCH-FUNCTION" b)) 0)

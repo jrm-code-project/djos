@@ -5,6 +5,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- The hand-over under Hyper-V, and a GPADL fix (2026-12-09, D68). `test-hyperv-network.ps1`, now 29
+  checks. Its new part 4 boots a listener disk whose kernel differs with the Quicklisp session's
+  image (44.3 MB) on the data disk. Hyper-V's firmware loads the image's kernel from memory
+  (`LoadImage` with a memory source), and that kernel boots the image: alexandria is there and
+  `network-start` works. The listener prompted 5-6 s after the VM started, as for a direct image
+  boot.
+  - **First run: 23 of 29.** Part 1's `network-start` failed (`the receive buffer's GPADL was
+    refused`) and kept failing in that boot, while parts 2-4 passed. `%hv-gpadl` ignored the status
+    of its 19 posts, and `%hv-post` retried full message buffers back to back.
+  - **After the fix (D68, "Also"): 29 of 29**, with the full suite running on the same host.
+
 - An image on the StorVSC disk boots under Hyper-V (2026-12-09, D67). `test-hyperv-network.ps1`,
   now 23 checks, all passed. After `(ql:quickload "alexandria")` the Quicklisp session saves
   `/data/djos.core` (44.1 MB) on the StorVSC data disk. The next boot of the same disks: Hyper-V's

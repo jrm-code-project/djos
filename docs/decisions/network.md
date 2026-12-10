@@ -332,3 +332,7 @@ already there.
   write index changes, as StorVSC's does.
 - **Validation.** Like StorVSC's, the constants come from the Linux and FreeBSD drivers and were
   checked against one Windows 11 host.
+
+**Amended (D68).** A GPADL body the host did not take was ignored, so a boot could lose its
+receive buffer for good. `%hv-post` now backs off on full message buffers, and `%hv-gpadl` reports
+why it failed (storage-and-images.md D68, "Also").

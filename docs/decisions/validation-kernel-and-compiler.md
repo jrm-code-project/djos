@@ -5,6 +5,34 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- The QEMU suites trimmed and run side by side (2026-12-09).
+  - Before, one after another under WHPX: KERNEL 579 s (108 tests, 178 boots), OS-QEMU 81 s,
+    CLC-QEMU 640 s, CLC-SELFHOST 1022 s; about 39 minutes with the host suites.
+  - Boots: QEMU is polled every 50 ms instead of every 0.5 s, with no closing sleep, and gets
+    `-nic none` unless a test asks for a network (a KERNEL boot went from 3.2 s to 1.95 s).
+  - Cut, with what they checked kept elsewhere:
+    - the 20 corpus tests are one test, `corpora` (one boot);
+    - `tail-calls-dispatch` recurses 300,000 deep, not a million;
+    - `quicklisp-setup` and `quicklisp-http-fetch`: `quicklisp-volume` installs and quickloads
+      over the network too;
+    - `genesis-disk-image` boots 4 times, not 5;
+    - CLC-SELFHOST loses `fixed-point`, `runtime-fixed-point` and `kernel-fixed-point`.
+      `runtime-build-fixed-point` covers the modules, `disk-fixed-point` the kernel, and
+      `genesis-disk-fixed-point` now also compares stage 1 with the host's compiler FASL.
+  - `run-tests.lisp` runs the host suites (about 25 s), then the QEMU suites in child SBCLs at
+    once, each with its own TEMP: KERNEL; OS-QEMU then CLC-QEMU; one child per CLC-SELFHOST test.
+    `--serial` keeps the old order. `genesis-disk-image` moved to ports 45940-45952, clear of
+    OS-QEMU's.
+  - After, under load: KERNEL 535 s, OS-QEMU 114 s, CLC-QEMU 466 s; `genesis-disk-fixed-point`
+    126 s, `disk-fixed-point` 155 s, `runtime-build-fixed-point` 643 s (it now reads each source
+    once). The whole run takes 11 min 18 s. The parallel children slow each other: a suite alone
+    is faster.
+  - The first run lost one check: a QEMU that had just been killed still held the
+    `quicklisp-volume` disk when the test deleted it. The deletion now retries for 10 s
+    (`delete-file-patiently`). The second run passed every check: KERNEL 353, OS-QEMU 157,
+    CLC-QEMU 292, CLC-SELFHOST 42. It took 11 min 34 s, and `runtime-build-fixed-point` (661 s)
+    finished last.
+
 - Lazy TLB flush for unmapped guard pages; large objects zeroed outside the lock (2026-12-09, D64,
   D63).
   - New CLC-QEMU test `tlb-generation-smp` (5 checks, `-smp 4`) passed twice alone: 6 new thread

@@ -150,6 +150,14 @@ Returns the serial output."
           (subseq s 0 (read-sequence s stream)))
         "")))
 
+;; a QEMU that was just killed can hold its files a little longer on Windows, all the more when
+;; other test runs load the machine; a file left behind is not a test failure
+(defun delete-file-patiently (pathname)
+  "Deletes PATHNAME, retrying for up to 10 s; gives up quietly."
+  (loop repeat 100
+        until (or (not (probe-file pathname)) (ignore-errors (delete-file pathname) t))
+        do (sleep 0.1)))
+
 (defun boot-bundle (bundle &key (timeout 120) (expect "DJOS: compiled code returned") initrd (memory 512)
                                 (dma-pool-bytes djos-kernel::+dma-pool-bytes+) qemu-arguments poll)
   "Boots a kernel carrying BUNDLE in QEMU; returns the serial output.  INITRD (bytes) goes on the boot
@@ -168,26 +176,25 @@ to QEMU's command line; POLL, a function, is called a few times a second while t
                                 :warm (and initrd :esp) :dma-pool-bytes dma-pool-bytes)
     (let ((process (sb-ext:run-program
                     *qemu*
-                    (list* "-machine" "q35" "-m" (princ-to-string memory) "-display" "none" "-no-reboot"
+                    ;; -nic none: no default NIC, whose option ROM OVMF would load (network tests add theirs)
+                    (list* "-machine" "q35" "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
                           "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
                           "-drive" (format nil "file=fat:rw:~A,format=raw" (namestring (merge-pathnames "esp/" root)))
                           "-serial" (format nil "file:~A" (namestring serial))
                           (append qemu-arguments (djos-kernel:qemu-accelerator-arguments)))
                     :wait nil :output nil :error nil)))
       (unwind-protect
-           (loop repeat (* 4 timeout)
+           (loop repeat (* 20 timeout)
                  until (let ((s (read-file-string serial)))
                          ;; the kernel's fatal messages end the run at once
                          (or (search expect s) (search "DJOS: panic" s) (search "DJOS: PANIC" s)
                              (search "arena exhausted" s) (search "Unhandled " s) (search "halted" s)
                              (search "DJOS: stack overflow" s)
                              (search "CLC error" s) (search "CLC: " s)))
-                 do (if poll
-                        (loop repeat 5 do (funcall poll) (sleep 0.05))
-                        (sleep 0.25)))
+                 do (when poll (funcall poll))
+                    (sleep 0.05))
         (sb-ext:process-kill process 9)
         (sb-ext:process-wait process))
-      (sleep 0.3)
       (read-file-string serial))))
 
 (defun defining-form? (form)
@@ -296,28 +303,33 @@ the host."
 
 (in-suite clc-qemu)
 
-(test core (check-test-file "core"))
-(test library (check-test-file "library"))
-(test eval (check-test-file "eval"))
-(test clos (check-test-file "clos"))
-(test types (check-test-file "types"))
-(test files (check-test-file "files"))
-(test pprint (check-test-file "pprint"))
-(test combination (check-test-file "combination"))
-(test environment (check-test-file "environment"))
-(test conformance (check-test-file "conformance"))
-(test forms (check-test-file "forms"))
-(test objects (check-test-file "objects"))
-(test floats (check-test-file "floats"))
-(test symbols (check-test-file "symbols"))
-(test clos2 (check-test-file "clos2"))
-(test mop (check-test-file "mop"))
-(test iteration (check-test-file "iteration"))
-(test tail-calls (check-test-file "tail-calls"))
-(test tail-calls-dispatch
-  ;; a million generic function calls through an interpreted effective method take a while
-  (check-test-file "tail-calls-dispatch" :timeout 600))
-(test specials (check-test-file "specials"))
+(defparameter *corpora*
+  '("core" "library" "eval" "clos" "types" "files" "pprint" "combination" "environment" "conformance"
+    "forms" "objects" "floats" "symbols" "clos2" "mop" "iteration" "tail-calls" "tail-calls-dispatch"
+    "specials")
+  "The corpora in clc-tests/, in the order they run.")
+
+(defun check-corpora (names &key (timeout 900))
+  "Runs the forms of the corpora NAMES in one boot, in order, and checks every form against the host;
+a difference names its corpus.  (The host evaluates them in one package too: no two corpora may
+define a name differently.)"
+  (let* ((sources (loop for name in names collect (cons name (read-test-forms name))))
+         (forms (loop for (nil . fs) in sources append fs))
+         (corpus (make-hash-table :test #'eq)))
+    (loop for (name . fs) in sources do (dolist (f fs) (setf (gethash f corpus) name)))
+    (multiple-value-bind (diffs output) (compare-on-target forms :timeout timeout)
+      (is (search "DJOS: compiled code returned" output) "the run did not finish:~%~A"
+          (subseq output (max 0 (- (length output) 2000))))
+      (dolist (d diffs)
+        (let ((*package* (find-package "DJOS-CL-USER")))
+          (fail "~A: ~S~%  host:   ~A~%  target: ~A" (gethash (first d) corpus) (first d) (second d) (third d))))
+      (loop for (name . fs) in sources
+            do (pass "~A: ~D forms" name (length fs))))))
+
+(test corpora
+  "Every corpus in clc-tests/ (*CORPORA*), in one boot: each form's printed values are SBCL's.
+CHECK-TEST-FILE runs one corpus alone."
+  (check-corpora *corpora*))
 
 ;;; ---- interrupts (M5): the local APIC timer
 

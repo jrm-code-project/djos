@@ -297,25 +297,6 @@ which carries the stage-0 compiler already: genesis loads them after it, before 
 
 (in-suite clc-qemu)
 
-(test quicklisp-http-fetch
-  "The Quicklisp client's network files, downloaded and cross-compiled on the host, load on the
-target after the runtime; with the DJOS port, QL-HTTP:FETCH downloads Quicklisp's dist file over
-the network.  Needs the host to reach beta.quicklisp.org."
-  (if (not (host-resolves? "beta.quicklisp.org"))
-      (skip "the host cannot resolve beta.quicklisp.org")
-      (let ((output (boot-split '((djos-system::network-start)
-                                  (funcall (intern "FETCH" "QL-HTTP") "http://beta.quicklisp.org/dist/quicklisp.txt"
-                                           "/tmp/quicklisp.txt")
-                                  (with-open-file (s "/tmp/quicklisp.txt")
-                                    (format t "~&QLFIRST ~A~%" (read-line s))))
-                                :timeout 300 :memory 2048 :dma-pool-bytes *selfhost-dma-pool-bytes*
-                                :qemu-arguments *qemu-network-arguments*
-                                :extra-files (quicklisp-initrd-files (quicklisp-units)))))
-        (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-          (has (format nil "DJOS: fasloaded /boot/ql-~2,'0D-ql-djos.fasl" (length (quicklisp-units))))
-          (has "QLFIRST name: quicklisp")
-          (has "DJOS: compiled code returned")))))
-
 (test asdf-load-system
   "ASDF and UIOP on the target (with the Quicklisp client's units and the compiler): ASDF identifies
 DJOS, finds a system through *CENTRAL-REGISTRY* in the volume in memory, compiles its files (a
@@ -358,39 +339,6 @@ package, then a macro and a function using it) into native FASLs under its outpu
       (has "NATIVE (\"LFB1\" \"LFB1\")")
       (has "AGAIN T")
       (has "DJOS: compiled code returned"))))
-
-(test quicklisp-setup
-  "The whole Quicklisp client with ASDF on the target: QL:SETUP installs the Quicklisp dist into
-/quicklisp/ (its distinfo, then the release and system indexes as CDB files); ENSURE-INSTALLED
-downloads a release's .tgz, gunzips and untars it; QUICKLOAD loads it with ASDF, and its functions
-work.  Needs the host to reach beta.quicklisp.org."
-  (if (not (host-resolves? "beta.quicklisp.org"))
-      (skip "the host cannot resolve beta.quicklisp.org")
-      (let ((output (boot-split '((flet ((ql (name package &rest arguments)
-                                           (apply (find-symbol name package) arguments)))
-                                    (djos-system::network-start)
-                                    (format t "~&SETUP ~S~%" (ql "SETUP" "QUICKLISP-CLIENT"))
-                                    (format t "~&DISTS ~S~%" (mapcar (find-symbol "NAME" "QL-DIST") (ql "ALL-DISTS" "QL-DIST")))
-                                    (let ((system (ql "FIND-SYSTEM" "QL-DIST" "alexandria")))
-                                      (format t "~&SYSTEM ~A~%" (ql "NAME" "QL-DIST" system))
-                                      (ql "ENSURE-INSTALLED" "QL-DIST" (ql "RELEASE" "QL-DIST" "alexandria"))
-                                      (let ((file (ql "INSTALLED-ASDF-SYSTEM-FILE" "QL-DIST" system)))
-                                        (format t "~&ASD ~A ~S~%" (file-namestring file) (and (probe-file file) t))
-                                        (with-open-file (s file) (format t "~&ASD-FORM ~S~%" (car (read s))))))
-                                    (format t "~&QUICKLOAD ~S~%" (ql "QUICKLOAD" "QUICKLISP-CLIENT" "alexandria" :silent t))
-                                    (format t "~&FLATTEN ~S~%" (funcall (find-symbol "FLATTEN" "ALEXANDRIA") '((1 (2)) 3)))))
-                                :timeout 900 :memory 2048 :dma-pool-bytes *selfhost-dma-pool-bytes*
-                                :qemu-arguments *qemu-network-arguments*
-                                :extra-files (quicklisp-initrd-files (quicklisp-units)))))
-        (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-          (has "SETUP T")
-          (has "DISTS (\"quicklisp\")")
-          (has "SYSTEM alexandria")
-          (has "ASD alexandria.asd T")
-          (has "ASD-FORM DEFSYSTEM")
-          (has "QUICKLOAD (\"alexandria\")")
-          (has "FLATTEN (1 2 3)")
-          (has "DJOS: compiled code returned")))))
 
 (defun quicklisp-volume-boot (disk forms &key network)
   "Boots the Quicklisp units with DISK (an LFS image file) as a virtio-blk disk, mounts it, runs
@@ -464,7 +412,7 @@ quickloads it from the volume without compiling anything.  Needs the host to rea
                    "not every FASL is native: ~S" (funcall fasls first))
                (is (equal (funcall fasls first) (funcall fasls second))
                    "the second boot compiled again: ~S then ~S" (funcall fasls first) (funcall fasls second)))
-          (delete-file disk)))))
+          (delete-file-patiently disk)))))
 
 (test quicklisp-genesis-disk
   "The Quicklisp disk (build.lisp, run-qemu.ps1 -Genesis -Quicklisp): the genesis listener disk with

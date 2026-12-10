@@ -24,12 +24,13 @@ code, and room for code loaded at run time.")
 (save-lisp-and-die \"/data/djos.core\"), it boots instead of the initrd when it fits the kernel.")
 
 (defun genesis-disk-files (&key (final-forms *listener-forms*) (final-name "LISTENER") extra-files console
-                                image-file)
+                                image-file kernel-options)
   "The kernel (BOOTX64.EFI bytes) and the initrd of a genesis disk: the runtime modules, the
 compiler's source, the stage-0 compiler, EXTRA-FILES ((name . contents) ...), then the unit of
 FINAL-FORMS, /boot/zz-FINAL-NAME.fasl.  With CONSOLE the kernel has the console stack: output on the
 framebuffer too, input from the PS/2 and Hyper-V keyboards as well as COM1.  With IMAGE-FILE the
-kernel also stages that file from the first volume holding it, an image genesis boots if it can."
+kernel also stages that file from the first volume holding it, an image genesis boots if it can.
+KERNEL-OPTIONS are more arguments to KERNEL-PROGRAM."
   (multiple-value-bind (genesis modules) (split-runtime)
     (let* ((compiler (host-compiler-unit))
            (final (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t) final-forms)
@@ -42,9 +43,9 @@ kernel also stages that file from the first volume holding it, an image genesis 
                             extra-files
                             (list (cons (format nil "/boot/zz-~(~A~).fasl" final-name) (fasl-bundle (list final)))))))
            (efi (merge-pathnames "djos-genesis-BOOTX64.EFI" (uiop:temporary-directory))))
-      (djos-kernel::build-kernel! efi nil 0 :bundle (djos-cold::member-frame genesis 0) :warm :esp
-                                            :dma-pool-bytes *genesis-dma-pool-bytes* :console console
-                                            :image-file image-file)
+      (apply #'djos-kernel::build-kernel! efi nil 0 :bundle (djos-cold::member-frame genesis 0) :warm :esp
+             :dma-pool-bytes *genesis-dma-pool-bytes* :console console :image-file image-file
+             kernel-options)
       (values (prog1 (with-open-file (in efi :element-type '(unsigned-byte 8))
                        (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
                          (read-sequence bytes in)
@@ -53,21 +54,21 @@ kernel also stages that file from the first volume holding it, an image genesis 
               initrd))))
 
 (defun build-genesis-disk! (directory &key selfhost quicklisp (image-mib (if quicklisp 128 64)) (name "djos-genesis")
-                                           extra-files)
+                                           extra-files kernel-options)
   "Writes DIRECTORY/NAME.img and DIRECTORY/NAME.vhdx, a genesis disk; returns their pathnames.  The
 disk ends in the listener; with SELFHOST, instead, in the fixed-point script (*FIXED-POINT-SCRIPT*,
 or SELFHOST itself when it is a string, as /src/selfhost.lisp), which runs with no input and ends
 the boot.  With QUICKLISP the listener disk also loads ASDF, UIOP and the Quicklisp client
 (QUICKLISP-GENESIS-FILES) before the listener starts.  A listener disk's kernel boots an image saved
-as \\djos.core on any volume (*IMAGE-FILE*, D67).  The initrd also holds EXTRA-FILES ((name .
-contents) ...)."
+as \\djos.core on any volume (*IMAGE-FILE*, D67), under the kernel the image carries (D68).  The
+initrd also holds EXTRA-FILES ((name . contents) ...).  KERNEL-OPTIONS go to KERNEL-PROGRAM."
   (multiple-value-bind (kernel initrd)
       (if selfhost
-          (genesis-disk-files :final-forms *selfhost-forms* :final-name "SELFHOST"
+          (genesis-disk-files :final-forms *selfhost-forms* :final-name "SELFHOST" :kernel-options kernel-options
                               :extra-files (cons (cons "/src/selfhost.lisp"
                                                        (if (stringp selfhost) selfhost *fixed-point-script*))
                                                  extra-files))
-          (genesis-disk-files :console t :image-file *image-file*
+          (genesis-disk-files :console t :image-file *image-file* :kernel-options kernel-options
                               :extra-files (append (and quicklisp (quicklisp-genesis-files)) extra-files)))
     (let* ((directory (uiop:ensure-directory-pathname directory))
            (image (merge-pathnames (format nil "~A.img" name) directory))
@@ -108,7 +109,7 @@ command line."
   (let* ((monitor-port (+ port 1))
          (process (sb-ext:run-program
                    *qemu*
-                   (list* "-machine" "q35" "-m" (princ-to-string memory) "-display" "none" "-no-reboot"
+                   (list* "-machine" "q35" "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
                           "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
                           "-drive" (format nil "file=~A,format=raw" (namestring image))
                           "-serial" (format nil "tcp:127.0.0.1:~D,server=on,wait=on" port)
@@ -276,49 +277,73 @@ volume is clean again after QUIT."
     (ignore-errors (delete-file data))))
 
 (test genesis-disk-image
-  "D67: a session on the listener disk saves itself as /data/djos.core on the data disk; the next boot
-of the same disk finds the image there (the UEFI stage searches every volume), and genesis boots it
-instead of loading the initrd: what the session defined is there, the compiler works and the
-listener mounts /data/ again.  A \\djos.core that is not an image (or not this kernel's) is reported
-and the initrd boots as usual."
+  "D67, D68: a session on listener disk A saves itself as /data/djos.core on the data disk.  Listener
+disk B, whose kernel differs, finds the image there (the UEFI stage searches every volume), starts the
+kernel the image carries (A's) and hands it the image, which genesis boots instead of the initrd: what
+the session defined is there, the compiler works and the listener mounts /data/ again.  Saved again
+there, the image still carries A's kernel, so A boots it without a hand-over.  A \\djos.core that is
+not an image is reported and the initrd boots as usual."
   (let* ((directory (merge-pathnames "djos-genesis-image-disk/" (uiop:temporary-directory)))
-         (image (build-genesis-disk! directory :name "djos-genesis-image"))
+         (disk-a (build-genesis-disk! directory :name "djos-genesis-image-a"))
+         ;; another kernel: thread 0's stack 12 MiB instead of 8
+         (disk-b (build-genesis-disk! directory :name "djos-genesis-image-b"
+                                                :kernel-options (list :stack-bytes (* 12 1024 1024))))
          (data (merge-pathnames (format nil "djos-data-~D.img" (random 1000000 (make-random-state t))) directory))
          (drive (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
-                      "-device" "virtio-blk-pci,drive=data,disable-legacy=on")))
+                      "-device" "virtio-blk-pci,drive=data,disable-legacy=on"))
+         (handover "DJOS: starting the image's own kernel"))
     (djos-disk-image:write-data-disk data :size-mib 256 :cluster-bytes 2048)
     (unwind-protect
          ;; each boot on ports of its own: Windows may still hold the last one's for a while
-         (flet ((session (port lines) (listener-session image lines :port port :timeout 900 :qemu-arguments drive))
+         (flet ((session (disk port lines) (listener-session disk lines :port port :timeout 900 :qemu-arguments drive))
                 (has (output s)
-                  (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-           ;; 1. the session that saves itself
-           (let ((output (session 45920 '("(defvar *saved-at* (list :saved (+ 40 2)))"
-                                    "(defun image-greeting (name) (format nil \"hello ~A from ~S\" name *saved-at*))"
-                                    "(defparameter *table* (let ((h (make-hash-table :test 'equal))) (setf (gethash \"key\" h) 'value) h))"
-                                    "(save-lisp-and-die \"/data/djos.core\")"))))
+                  (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
+                (lacks (output s)
+                  (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+           (flet ((bytes (pathname)
+                    (with-open-file (in pathname :element-type '(unsigned-byte 8))
+                      (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
+             (is (not (equalp (bytes disk-a) (bytes disk-b))) "the two disks' kernels are the same"))
+           ;; 1. disk A: the session that saves itself
+           (let ((output (session disk-a 45940 '("(defvar *saved-at* (list :saved (+ 40 2)))"
+                                                 "(defun image-greeting (name) (format nil \"hello ~A from ~S\" name *saved-at*))"
+                                                 "(defparameter *table* (let ((h (make-hash-table :test 'equal))) (setf (gethash \"key\" h) 'value) h))"
+                                                 "(save-lisp-and-die \"/data/djos.core\")"))))
              (has output "DJOS: genesis: initrd of")
              (has output "DJOS: saved image /data/djos.core, "))
-           ;; 2. the next boot is the image's
-           (let ((output (session 45924 '("(image-greeting \"you\")"
-                                    "(gethash \"key\" *table*)"
-                                    "(funcall (compile nil '(lambda (x) (* x 2))) 21)"
-                                    "(mapcar #'pathname-name (directory \"/data/*.*\"))"
-                                    "(with-open-file (s \"/data/djos.core\" :direction :output :if-exists :supersede) (write-string \"not an image\" s))"
-                                    "(quit)"))))
+           ;; 2. disk B: its kernel starts the image's (A's), which boots the image; saved again there
+           (let ((output (session disk-b 45944 '("(image-greeting \"you\")"
+                                                 "(gethash \"key\" *table*)"
+                                                 "(funcall (compile nil '(lambda (x) (* x 2))) 21)"
+                                                 "(mapcar #'pathname-name (directory \"/data/*.*\"))"
+                                                 "(defvar *second-boot* :yes)"
+                                                 "(save-lisp-and-die \"/data/djos.core\")"))))
+             (has output handover)
              (has output "DJOS: image staged, ")
              (has output "DJOS: genesis: image of ")
              (has output "DJOS: image started")
-             (is (not (search "DJOS: genesis: initrd of" output)) "the initrd was loaded too")
+             (lacks output "DJOS: genesis: initrd of")
              (has output "\"hello you from (:SAVED 42)\"")
              (has output (format nil "VALUE~%T"))
              (has output (format nil "21)~%42"))
              (has output "at /data/")
              (has output "\"djos\")")                 ; OVMF may have written NvVars there too
+             (has output "DJOS: saved image /data/djos.core, "))
+           ;; 3. disk A: the image saved under the started kernel carries A's kernel, so A boots it
+           ;; itself
+           (let ((output (session disk-a 45948 '("(list (image-greeting \"A\") *second-boot*)"
+                                                 "(with-open-file (s \"/data/djos.core\" :direction :output :if-exists :supersede) (write-string \"not an image\" s))"
+                                                 "(quit)"))))
+             (has output "DJOS: image staged, ")
+             (lacks output handover)
+             (has output "DJOS: genesis: image of ")
+             (lacks output "DJOS: genesis: initrd of")
+             (has output "(\"hello A from (:SAVED 42)\" :YES)")
              (has output "DJOS: listener done"))
-           ;; 3. a \djos.core that is not an image: the initrd boots
-           (let ((output (session 45928 '("(+ 1 2)" "(quit)"))))
+           ;; 4. a \djos.core that is not an image: B's own initrd boots
+           (let ((output (session disk-b 45952 '("(+ 1 2)" "(quit)"))))
              (has output "DJOS: image staged, 12 bytes")
+             (lacks output handover)
              (has output "DJOS: genesis: not booting the image staged from a volume: it is not an image")
              (has output "DJOS: genesis: initrd of")
              (has output (format nil "(+ 1 2)~%3"))
@@ -333,7 +358,7 @@ a file; returns the serial output once EXPECT (or a fatal message) shows up or T
   (let* ((serial (merge-pathnames (format nil "djos-unattended-~D.txt" (get-universal-time)) (uiop:temporary-directory)))
          (process (sb-ext:run-program
                    *qemu*
-                   (list* "-machine" "q35" "-m" (princ-to-string memory) "-display" "none" "-no-reboot"
+                   (list* "-machine" "q35" "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
                           "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
                           "-drive" (format nil "file=~A,format=raw" (namestring image))
                           "-serial" (format nil "file:~A" (namestring serial))
@@ -356,14 +381,31 @@ a file; returns the serial output once EXPECT (or a fatal message) shows up or T
 
 (in-suite clc-selfhost)
 
+(defparameter *selfhost-disk-check-script*
+  "(cold-boot)
+(load-warm-modules)
+(compile-file \"/src/compiler.lisp\" :output-file \"/tmp/c1.fasl\")
+(let* ((f (find \"/warm/compiler.fasl\" (djos-system::%initrd-files) :key #'first :test #'string=))
+       (booted (djos-system::%memory-bytes (second f) (third f)))
+       (m (mismatch booted (djos-system::%file-bytes \"/tmp/c1.fasl\"))))
+  (format t \"~&STAGE 1 ~:[EQUALS~;DIFFERS FROM~] THE HOST'S COMPILER FASL ~S~%\" m m))
+(fasload \"/tmp/c1.fasl\")
+(compile-file \"/src/compiler.lisp\" :output-file \"/tmp/c2.fasl\")
+(assert (fasl-binary-equal \"/tmp/c1.fasl\" \"/tmp/c2.fasl\"))
+(format t \"~%*** DJOS IS FULLY SELF-HOSTING ***~%\")
+"
+  "*FIXED-POINT-SCRIPT* with one more check: stage 1, compiled on the target, is the FASL of the
+compiler the host built (D48), which the disk booted from.")
+
 (test genesis-disk-fixed-point
   "The self-host disk, once written, needs nothing from the host: booted with no input, genesis loads
-the runtime and the compiler from the disk, and the target compiles the compiler twice to the same
-bytes."
+the runtime and the compiler from the disk; the target compiles the compiler to the bytes of the
+host's FASL (D48), loads it and compiles it again to the same bytes."
   (let* ((image (build-genesis-disk! (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory))
-                                     :name "djos-genesis-selfhost" :selfhost t))
+                                     :name "djos-genesis-selfhost" :selfhost *selfhost-disk-check-script*))
          (output (boot-disk-unattended image :timeout 5400)))
     (is (search "DJOS: fasloaded /warm/compiler.fasl" output))
+    (is (search "STAGE 1 EQUALS THE HOST'S COMPILER FASL" output) "~A" (subseq output (max 0 (- (length output) 3000))))
     (is (search "*** DJOS IS FULLY SELF-HOSTING ***" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
 
 ;;; ---- the bootstrap fixpoint (M7, D48): the target writes the disk it booted from

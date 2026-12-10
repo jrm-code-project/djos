@@ -77,7 +77,7 @@ Requirements and current limits:
 - No interrupts, timers, SMP or storage drivers yet: the console is polled.
 
 `sbcl --non-interactive --load run-tests.lisp --end-toplevel-options` runs every suite. The suites
-named `KERNEL` and `OS-QEMU` boot QEMU; `--no-qemu` skips them.
+`KERNEL`, `OS-QEMU` and `CLC-QEMU` boot QEMU, side by side; `--no-qemu` skips them.
 
 ## Reading order
 

@@ -285,15 +285,17 @@ and loads the initrd."
     modules))
 
 ;;; ---- booting an image (D65, SAVE-RESTORE.md 9): LFB1 frames; frame 0 the header (D37's layout,
-;;; magic "DJOSCORE", version 2), frames 1 and 2 the heap's conses and vectors, then the COFF object
+;;; magic "DJOSCORE", version 2 or 3), frames 1 and 2 the heap's conses and vectors, then the COFF object
 ;;; of each unit the saving system had linked into its DMA pool, in link order.  The header's members
 ;;; are the boot members (the genesis unit, in the kernel) and then those units: text address, text
 ;;; bytes, CRC-32 of the COFF object, load address.  After them: the TLS counter and the collection
-;;; count when the image was saved.
+;;; count when the image was saved.  A version 3 image ends with one more frame, the EFI file of the
+;;; kernel it was saved under (D68).
 
 (defun %genesis-image-problem (base length)
   "NIL if the image at BASE, LENGTH bytes, can boot under this kernel: every frame whole, in order and
-matching its CRC-32, version 2, as many frames as its header has units, and the same boot members as
+matching its CRC-32, version 2 or 3, as many frames as its header has units (and with version 3
+its kernel's EFI file last, D68), and the same boot members as
 this kernel's (the genesis unit: its object's CRC-32 and text size).  Otherwise why not, a string."
   (let ((end (%fx+ base length)) (header (%fx+ base 16)) (frames 0) (p base) (problem nil))
     (if (if (%genesis-bytes= base "LFB1") (%genesis-bytes= header "DJOSCORE") nil)
@@ -320,9 +322,12 @@ this kernel's (the genesis unit: its object's CRC-32 and text size).  Otherwise 
               (boot (%genesis-word (%fx+ header 16)))
               (members (%genesis-word (%fx+ header 24)))
               (i 0))
-          (if (%fx= (%genesis-word (%fx+ header 8)) 2) nil (setq problem "it is not of version 2"))
-          (if problem nil
-              (if (%fx= frames (%fx+ 3 (%fx- members boot))) nil (setq problem "its frames do not match its header")))
+          (let ((version (%genesis-word (%fx+ header 8))))
+            (if (if (%fx= version 2) t (%fx= version 3)) nil (setq problem "it is not of version 2 or 3"))
+            (if problem nil
+                (if (%fx= frames (%fx+ (%fx+ 3 (%fx- members boot)) (if (%fx= version 3) 1 0)))
+                    nil
+                    (setq problem "its frames do not match its header"))))
           (if problem nil
               (if (%fx= boot (%genesis-word (%fx+ static 2040))) nil (setq problem "it was saved by another kernel")))
           ;; the boot members: the same object (its frame's CRC-32 and its text size)

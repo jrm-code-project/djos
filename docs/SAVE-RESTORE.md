@@ -703,9 +703,10 @@ An LFB1 bundle (FASL.md 11):
 
 | Frame | Payload |
 |-------|---------|
-| 0 | the header: section 8.2's layout, magic `"DJOSCORE"`, version 2 |
+| 0 | the header: section 8.2's layout, magic `"DJOSCORE"`, version 3 (2 without a kernel) |
 | 1, 2 | the heap after a full collection: generation 3's conses and vectors (`image-snapshot`, 8.3) |
 | 3.. | the COFF object of each unit linked into the DMA pool, in link order |
+| last (version 3) | the EFI file of the kernel the image was saved under (section 9.6) |
 
 - **Members.** The header's members are the boot members (the genesis unit, linked into the
   kernel) and then those units. Each has its text address, text bytes, the CRC-32 of its COFF object,
@@ -742,8 +743,9 @@ objects so that their code can be linked again wherever the DMA pool is.
 
 ### 9.4 Limitations
 
-- The image needs the kernel it was saved with: the same genesis unit (checked) and the same DMA pool
-  size. The arena and the DMA pool may lie elsewhere.
+- The image runs under the kernel it was saved with: the same genesis unit (checked) and the same DMA
+  pool size. A version 3 image carries that kernel and starts it when another kernel finds the image
+  (section 9.6). The arena and the DMA pool may lie elsewhere.
 - Not saved: other threads, dynamic bindings (only global values), and what describes the boot's
   machine. A runtime file that keeps such state adds its variables to `%*boot-state*`.
 - Code is relinked, not mapped. A unit linked at run time keeps a copy of its object in the DMA pool.
@@ -758,8 +760,11 @@ have one, the self-host disk does not) also looks for that file before ExitBootS
 2. On each in turn it opens `\djos.core` and reads the first one it finds into loader pages below
    4 GiB, as it reads `\warm.bundle`. An LFS volume has no firmware driver, so an image must be on
    FAT32.
-3. It records the image in the boot information block (version 2): address at +56, length at +64,
+3. It records the image in the boot information block (version 3): address at +56, length at +64,
    CRC-32 at +72, flag bit 1. It prints `DJOS: image staged, N bytes`.
+
+Before that, a version 3 image whose kernel is not this one is handed to its own kernel (section
+9.6).
 
 Genesis boots the staged image if it can. `%genesis-image-problem` checks the CRC, every frame, the
 version, the frame count and the boot members without halting. If any check fails it prints
@@ -768,3 +773,31 @@ So an image saved by another build of the kernel, or a damaged one, costs only t
 
 To go back to the initrd, delete the image: `(delete-file "/data/djos.core")`, or remove the file on
 the host.
+
+### 9.6 The kernel inside the image
+
+An image runs only under the kernel it was saved with, so a version 3 image carries that kernel
+(DECISIONS.md D68). This differs from section 3, where the kernel is the image's own code.
+
+1. **At boot.** A listener kernel also reads its own file, `\EFI\BOOT\BOOTX64.EFI` on its boot
+   volume. Boot information version 3 records it at +80 (address) and +88 (length).
+2. **At save.** `save-lisp-and-die` appends that file to the image as its last frame. Without it
+   (the kernel didn't read its file), it writes version 2 as before.
+3. **At the next boot.** After the search, `image-kernel-routine` finds the last frame of a version 3
+   image and checks its CRC-32 and its `MZ` magic. It compares the frame's length and CRC-32 with the
+   kernel's own file:
+   - **The same.** The boot goes on as in section 9.5.
+   - **Different.** It prints `DJOS: starting the image's own kernel`. It publishes the staged
+     image's address and length in a UEFI configuration table (GUID
+     6A0D1B5E-58C1-4D3C-9E54-4A4F53494D47). Then it calls `LoadImage` on the frame (from memory) and
+     `StartImage` on a fresh 1 MiB stack.
+4. **The started kernel.** It finds the image in that table instead of searching, and takes the
+   image's last frame as its own file, so the next save carries it again. It reads no
+   `\warm.bundle`: a kernel loaded from memory has no boot volume. Then it calls ExitBootServices
+   and boots the image.
+5. **If it doesn't start.** If `LoadImage` or `StartImage` fails, the first kernel removes the table,
+   prints `DJOS: the image's kernel did not start` and goes on. Genesis then boots the image if the
+   genesis units match, else the initrd.
+
+The started kernel's code comes from the data disk. Anyone who can write `\djos.core` could already
+run code through the image's units, so this adds no new trust.

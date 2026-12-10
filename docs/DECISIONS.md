@@ -97,6 +97,7 @@ subject, or in a new file listed here.
 | D65 | Bootable images: the CLC runtime saves its heap and the objects of its units; genesis boots the image | [storage-and-images.md](decisions/storage-and-images.md) |
 | D66 | NetVSC: the Hyper-V network adapter behind net.lisp's NIC, NVSP and RNDIS over the VMBus | [network.md](decisions/network.md) |
 | D67 | The listener disks boot `\djos.core` from any FAT volume the firmware sees; an image that doesn't fit falls back to the initrd | [storage-and-images.md](decisions/storage-and-images.md) |
+| D68 | An image carries the kernel it was saved under; a kernel that finds an image of another kernel starts that one from memory and hands it the image | [storage-and-images.md](decisions/storage-and-images.md) |
 
 ## 3. Retained decisions
 

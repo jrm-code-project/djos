@@ -9,7 +9,9 @@
 #    then a call into it; then the session saves itself, (save-lisp-and-die "/data/djos.core") (D67).
 # 3. The same disks again: the firmware stages \djos.core from the data disk and genesis boots the
 #    image: alexandria is there without loading anything, and NETWORK-START works again.
-#    -NoQuicklisp skips parts 2 and 3.
+# 4. A listener disk whose kernel differs, with the same data disk: it starts the kernel the image
+#    carries, which boots the image (D68).
+#    -NoQuicklisp skips parts 2, 3 and 4.
 #
 # Opt-in: an elevated PowerShell with the Hyper-V module.  It uses its own VM (DJOS-NETWORK-TEST) and
 # temporary disks, and removes them at the end.
@@ -25,6 +27,7 @@ $ErrorActionPreference = 'Stop'
 $work = Join-Path ([IO.Path]::GetTempPath()) "djos-hvnet-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 $listenerDisk = Join-Path $work 'djos-listener.vhdx'
 $quicklispDisk = Join-Path $work 'djos-quicklisp.vhdx'
+$otherDisk = Join-Path $work 'djos-other.vhdx'   # a listener disk whose kernel differs (D68)
 $data = Join-Path $work 'data.vhdx'
 $latin1 = [Text.Encoding]::GetEncoding(28591)
 $script:failures = 0
@@ -97,12 +100,15 @@ try {
     Write-Host "Building the listener disk$(if (-not $NoQuicklisp) { ', the Quicklisp disk and a data disk' })"
     $lispWork = ($work -replace '\\', '/') + '/'
     $builds = @('--eval', "(djos-clc-test::build-genesis-disk! `"$lispWork`" :name `"djos-listener`")")
-    if (-not $NoQuicklisp) { $builds += @('--eval', "(djos-clc-test::build-genesis-disk! `"$lispWork`" :name `"djos-quicklisp`" :quicklisp t)") }
+    if (-not $NoQuicklisp) {
+        $builds += @('--eval', "(djos-clc-test::build-genesis-disk! `"$lispWork`" :name `"djos-quicklisp`" :quicklisp t)",
+                     '--eval', "(djos-clc-test::build-genesis-disk! `"$lispWork`" :name `"djos-other`" :kernel-options (list :stack-bytes (* 12 1024 1024)))")
+    }
     sbcl --dynamic-space-size 4096 --noinform --non-interactive `
          --eval '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' `
          --eval '(dolist (d (list #p"D:/repositories/lap/" #p"D:/repositories/djos/")) (pushnew d asdf:*central-registry* :test (function equal)))' `
          --eval '(ql:quickload "djos-clc/test" :silent t)' @builds | Out-Null
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $listenerDisk) -or (-not $NoQuicklisp -and -not (Test-Path $quicklispDisk))) {
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $listenerDisk) -or (-not $NoQuicklisp -and -not ((Test-Path $quicklispDisk) -and (Test-Path $otherDisk)))) {
         throw "building the disks failed ($LASTEXITCODE)"
     }
 
@@ -178,6 +184,23 @@ try {
             Check ($r -match 'DJOS: network: address \d+\.\d+\.\d+\.\d+ \(DHCP\)') 'NETWORK-START again, on a fresh channel' $r
             Quit-Listener
             Check ($script:text.ToString() -match 'unmounted /data/') '(quit) unmounts /data/' (Tail $script:text.ToString())
+        }
+        Stop-Session
+
+        Write-Host '4. Another listener disk, another kernel: it starts the image''s own kernel (D68)'
+        Start-Session $otherDisk @($data)
+        $prompt = Read-Until "`n* " 0 $TimeoutSeconds
+        $boot = $script:text.ToString()
+        Check ($prompt -ge 0) 'the listener prompts' (Tail $boot)
+        Write-Host "    first prompt $([int]([DateTime]::Now - $script:started).TotalSeconds) s after the VM started (handed over)"
+        Check ($boot -match "DJOS: starting the image's own kernel") "the disk's kernel starts the image's kernel from memory" (Tail $boot)
+        Check ($boot -match 'DJOS: genesis: image of \d+ bytes, \d+ units' -and $boot -notmatch 'genesis: initrd of') 'that kernel boots the image' (Tail $boot)
+        if ($prompt -ge 0) {
+            $r = Eval "(alexandria:flatten '((1 (2)) 3))"
+            Check ($r -match '\(1 2 3\)') 'alexandria is there' $r
+            $r = Eval '(network-start)'
+            Check ($r -match 'DJOS: network: address \d+\.\d+\.\d+\.\d+ \(DHCP\)') 'NETWORK-START under the handed-over kernel' $r
+            Quit-Listener
         }
         Stop-Session
     }
