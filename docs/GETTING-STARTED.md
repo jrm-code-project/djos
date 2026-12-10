@@ -410,6 +410,7 @@ Options of `run-hyperv.ps1`:
 | `-MemoryMB N` | Memory (default 1024; 2048 with `-Genesis`) |
 | `-Cold` | Boot the cold image ([LOADING.md](LOADING.md) section 3) |
 | `-Genesis [-Quicklisp \| -SelfHost]` | Boot the genesis disk, the Quicklisp disk, or the self-host disk |
+| `-Network [-Switch NAME]` | Give the VM a network adapter on the Default Switch (or NAME), for the genesis listener's `(network-start)` |
 | `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |
 | `-MountData`, `-DismountData`, `-ResetDataDisk` | Manage the data disk (section 5.3) |
 
@@ -439,9 +440,17 @@ with `chkdsk X: /f` (X being the drive letter from `-MountData`).
 .\run-hyperv.ps1 -Genesis -SelfHost -Name DJOS-Genesis    # the unattended self-host run
 ```
 
-Under Hyper-V DJOS has no network driver (no NetVSC), so the Quicklisp disk can't
-download. `(ql:use-volume "/data/")` and `quickload` then load only what a QEMU session
-installed on the data disk before.
+Under Hyper-V the VM gets a network adapter with `-Network` (on the Default Switch,
+which provides NAT, DHCP and DNS; `-Switch NAME` picks another virtual switch).
+`(network-start)` then drives it through NetVSC (DECISIONS.md D66), so the Quicklisp disk
+downloads as it does under QEMU:
+
+```powershell
+.\run-hyperv.ps1 -Genesis -Quicklisp -Network -Name DJOS-Genesis
+```
+
+Without `-Network`, `(network-start)` says `no network device`, and `quickload` loads only
+what an earlier session installed on the data disk.
 
 With the default name, `-Genesis` would replace the disk of your `DJOS` VM;
 `-Name DJOS-Genesis` keeps the two apart. The VM gets 2 GiB. The listener also gets

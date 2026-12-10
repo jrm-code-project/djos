@@ -2,7 +2,7 @@
 
 Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules.
 
-The network stack: its drivers and protocols, and where they live.
+The network stack: its drivers (virtio-net, Hyper-V's NetVSC) and protocols, and where they live.
 
 ## D44. The network stack is Common Lisp in the CLC runtime, polled, built up to fetching Quicklisp (DRIVERS.md 11; OS.md 12; STRATEGY.md M9; D38, D43)
 **Problem.** The goal is to download Quicklisp on the target and set it up after genesis loads the
@@ -270,3 +270,65 @@ when the compiler is loaded, and Quicklisp boots did not load it.
   links new code beside the old.
 - The boot must load the compiler (several MB of code) to compile anything.
 - A second `quickload` still checks every file's date through LFS's directory walks (D59).
+
+## D66. NetVSC: the Hyper-V network adapter behind net.lisp's NIC, NVSP and RNDIS over the VMBus (D44, D53; DRIVERS.md 11a)
+**Problem.** A Hyper-V generation 2 VM has no virtio-net: its network adapter is the synthetic
+NetVSC, a VMBus device. The emulated "legacy network adapter" exists only in generation 1 VMs, which
+boot by BIOS, not UEFI. So `network-start` found nothing under Hyper-V, and the Quicklisp disk could
+download nothing there. The VMBus connection (system.lisp) and the channel code (StorVSC, D53) were
+already there.
+
+**Decision.**
+- **net.lisp's NIC is no longer virtio-net only.**
+  - A `%nic` may carry `receive-fn` and `send-fn`, which `%nic-receive` and `%nic-send` call.
+  - It also carries `wait-word`, the 32-bit word `%net-wait` blocks on (D47): virtio-net's MSI-X
+    counter, or a NetVSC channel's inbound write index.
+  - `network-start` takes the first virtio-net function, else `%netvsc-start` (through `fboundp`:
+    netvsc.lisp loads after net.lisp).
+- **Runtime file `clc-runtime/netvsc.lisp`** is a warm module after `storvsc`, on its channel code.
+  `%vmbus-send` takes optional flags and a transaction ID.
+- **NVSP**, in-band messages of 40 bytes:
+  - INIT is offered with versions #x60000, #x40000, #x30002 and 2, newest first.
+  - From #x30002 on, the NDIS configuration follows: MTU 1514, VLAN capability.
+  - Then the NDIS version: 6.1, or 6.30 above NVSP #x40000.
+  - The receive buffer is a 2 MiB GPADL (id #xCAFE). The Windows 11 host divides it into 1170
+    sections of 1792 bytes.
+- **RNDIS** travels inside NVSP 107:
+  - INITIALIZE (1.0, 16 KiB transfers);
+  - a query of OID_802_3_PERMANENT_ADDRESS;
+  - setting the packet filter to directed, multicast and broadcast.
+- **The data path.**
+  - **Sending.** A frame becomes an RNDIS PACKET_MSG in one of 16 one-page send slots (the
+    channel's 64 KiB buffer), sent by a GPA-direct range with no send buffer. The host's completion
+    frees the slot, and a send waits only when all 16 are in flight.
+  - **Receiving.** The host sends transfer-page packets that name ranges of the receive buffer.
+    `%netvsc-drain` queues their frames and keeps their control completions. It acknowledges each
+    packet with NVSP 108 under the packet's own transaction ID, which gives its sections back, and
+    signals the host once a drain has read anything.
+  - The inbound interrupt stays masked, as StorVSC's.
+- **One start per boot.** `%*netvsc-nic*` keeps the started adapter and is part of `%*boot-state*`
+  (D65). A start that fails closes the channel (CLOSECHANNEL), so a later call starts afresh.
+- **Debugging.** `%*netvsc-trace*` (a count) has the drain describe the packets it takes.
+- **Tooling.** `run-hyperv.ps1 -Network [-Switch NAME]` gives the VM an adapter (the Default Switch
+  by default: NAT, DHCP and DNS). `test-hyperv-network.ps1` (elevated, opt-in) tests NetVSC.
+
+**Result (Windows 11 host, Default Switch).**
+- Every check of `test-hyperv-network.ps1` passes, 17 of 17. NVSP #x60000 is negotiated, the MAC is
+  the VM's, DHCP gives an address, DNS resolves, and an HTTP request goes over a TCP stream.
+- A 588 KB download takes 2.2 s (about 270 KB/s; QEMU's virtio-net managed 200-240 KB/s).
+- On the Quicklisp disk with a StorVSC data disk: `network-start`, then `(ql:use-volume "/data/")`,
+  which installs the dist. `(ql:quickload "alexandria")` downloads, compiles and loads alexandria in
+  43.9 s on the VM's one CPU.
+
+**Limitation.**
+- **NVSP 6.1 (#x60001)** is accepted, then RNDIS INITIALIZE goes unanswered. Linux sends 6.1's
+  capabilities (RSC), and DJOS doesn't, so DJOS stops at 6.0. Version #x50000 was not seen working:
+  in the one boot that tried it, after several opens, the host refused the receive buffer's GPADL.
+- **Reopening.** Opening the channel many times in one boot leaves GPADLs behind, and after five
+  reopenings TCP received nothing. Only one start per boot is supported.
+- **Not used:** the send buffer (chimney), sub-channels (vRSS), checksum and segmentation offload,
+  and the per-packet information the host adds after a frame.
+- **Polling.** The channel is polled: a thread waiting for frames wakes on the timer tick after the
+  write index changes, as StorVSC's does.
+- **Validation.** Like StorVSC's, the constants come from the Linux and FreeBSD drivers and were
+  checked against one Windows 11 host.

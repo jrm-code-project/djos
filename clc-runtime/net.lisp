@@ -166,7 +166,10 @@ and enables MSI-X with every other entry masked; true, or NIL without an MSI-X c
 
 (defstruct (%nic (:constructor %make-nic (name mac rx tx vector)))
   name mac rx tx
-  vector)                               ; the interrupt vector of its receive queue, or 0 (polled)
+  vector                                ; the interrupt vector of its receive queue, or 0 (polled)
+  (wait-word 0)                         ; a 32-bit word that changes when a frame may have arrived, or 0
+  (receive-fn nil)                      ; for another kind of device (Hyper-V's NetVSC, netvsc.lisp):
+  (send-fn nil))                        ; functions of the NIC (and the frame) for %NIC-RECEIVE, %NIC-SEND
 
 (defun %virtio-net-functions ()
   "The virtio-net functions: vendor 1AF4, device 1041 (modern) or 1000 (transitional)."
@@ -214,11 +217,14 @@ and enables MSI-X with every other entry masked; true, or NIL without an MSI-X c
             (%mem-set16 (+ common 22) 0)
             (when (and (plusp vector) (= (%mem-ref16 (+ common 26)) #xFFFF))
               (setq vector 0))
-            (%make-nic (format nil "virtio-net at ~D:~D.~D" bus device function) mac receive transmit
-                       vector)))))))
+            (let ((nic (%make-nic (format nil "virtio-net at ~D:~D.~D" bus device function) mac receive transmit
+                                  vector)))
+              (when (plusp vector) (setf (%nic-wait-word nic) (%interrupt-counter-address vector)))
+              nic)))))))
 
 (defun %nic-receive (nic)
   "The next frame NIC has received (a byte vector, without the virtio header), or NIL."
+  (when (%nic-receive-fn nic) (return-from %nic-receive (funcall (%nic-receive-fn nic) nic)))
   (let* ((q (%nic-rx nic)) (element (%virtqueue-next-used q)))
     (when element
       (let* ((descriptor (car element))
@@ -233,6 +239,7 @@ and enables MSI-X with every other entry masked; true, or NIL without an MSI-X c
 (defun %nic-send (nic frame)
   "Sends FRAME (a byte vector, at most 1514 bytes) and waits until the device has taken it; T, or
 NIL after a second."
+  (when (%nic-send-fn nic) (return-from %nic-send (funcall (%nic-send-fn nic) nic frame)))
   (let* ((q (%nic-tx nic))
          (descriptor (mod (%virtqueue-avail q) (%virtqueue-size q)))
          (buffer (+ (%virtqueue-buffers q) (* descriptor %+net-buffer+)))
@@ -310,37 +317,42 @@ complement sum of its 16-bit words."
 (defun %interface ()
   (or %*interface* (error "The network is not started: call (network-start).")))
 
-(defun network-start (&key address (netmask "255.255.255.0") gateway dns (dhcp-timeout 10))
-  "Finds the first virtio-net device and starts it.  With ADDRESS (and NETMASK, GATEWAY and DNS,
-dotted-quad strings or integers) the configuration is static; without, DHCP provides it.  Returns
-the interface's address as a string, or NIL when there is no device or DHCP gets no answer within
-DHCP-TIMEOUT seconds."
+(defun %nic-start ()
+  "The first network device started: the first virtio-net function, else (under Hyper-V) the first
+NetVSC adapter (netvsc.lisp); a %NIC, or a string saying why there is none."
   (let ((functions (%virtio-net-functions)))
-    (when (null functions)
-      (write-line "DJOS: network: no virtio-net device")
+    (cond (functions
+           (destructuring-bind (bus device function id) (first functions)
+             (declare (ignore id))
+             (%virtio-net-attach bus device function)))
+          ((fboundp '%netvsc-start) (or (funcall '%netvsc-start) "no network device"))
+          (t "no network device"))))
+
+(defun network-start (&key address (netmask "255.255.255.0") gateway dns (dhcp-timeout 10))
+  "Finds the first network device (virtio-net, or Hyper-V's NetVSC) and starts it.  With ADDRESS
+(and NETMASK, GATEWAY and DNS, dotted-quad strings or integers) the configuration is static;
+without, DHCP provides it.  Returns the interface's address as a string, or NIL when there is no
+device or DHCP gets no answer within DHCP-TIMEOUT seconds."
+  (let ((nic (%nic-start)))
+    (when (stringp nic)
+      (format t "~&DJOS: network: ~A~%" nic)
       (return-from network-start nil))
-    (destructuring-bind (bus device function id) (first functions)
-      (declare (ignore id))
-      (let ((nic (%virtio-net-attach bus device function)))
-        (when (stringp nic)
-          (format t "~&DJOS: network: ~A~%" nic)
-          (return-from network-start nil))
-        (let ((interface (%make-interface nic (%nic-mac nic) 0 0 0 0)))
-          (setq %*interface* interface)
-          (format t "~&DJOS: network: ~A, MAC ~A~%" (%nic-name nic) (mac-address-string (%nic-mac nic)))
-          (cond (address
-                 (setf (%interface-address interface) (%ip-designator address)
-                       (%interface-netmask interface) (%ip-designator netmask)
-                       (%interface-gateway interface) (if gateway (%ip-designator gateway) 0)
-                       (%interface-dns interface) (if dns (%ip-designator dns) 0)))
-                ((not (%dhcp interface dhcp-timeout))
-                 (write-line "DJOS: network: no answer from DHCP")
-                 (return-from network-start nil)))
-          (format t "~&DJOS: network: address ~A~A, netmask ~A, gateway ~A, DNS ~A~%"
-                  (ip-address-string (%interface-address interface)) (if address "" " (DHCP)")
-                  (ip-address-string (%interface-netmask interface)) (ip-address-string (%interface-gateway interface))
-                  (ip-address-string (%interface-dns interface)))
-          (ip-address-string (%interface-address interface)))))))
+    (let ((interface (%make-interface nic (%nic-mac nic) 0 0 0 0)))
+      (setq %*interface* interface)
+      (format t "~&DJOS: network: ~A, MAC ~A~%" (%nic-name nic) (mac-address-string (%nic-mac nic)))
+      (cond (address
+             (setf (%interface-address interface) (%ip-designator address)
+                   (%interface-netmask interface) (%ip-designator netmask)
+                   (%interface-gateway interface) (if gateway (%ip-designator gateway) 0)
+                   (%interface-dns interface) (if dns (%ip-designator dns) 0)))
+            ((not (%dhcp interface dhcp-timeout))
+             (write-line "DJOS: network: no answer from DHCP")
+             (return-from network-start nil)))
+      (format t "~&DJOS: network: address ~A~A, netmask ~A, gateway ~A, DNS ~A~%"
+              (ip-address-string (%interface-address interface)) (if address "" " (DHCP)")
+              (ip-address-string (%interface-netmask interface)) (ip-address-string (%interface-gateway interface))
+              (ip-address-string (%interface-dns interface)))
+      (ip-address-string (%interface-address interface)))))
 
 ;;; ---- Ethernet
 
@@ -376,8 +388,8 @@ DHCP-TIMEOUT seconds."
 (NIL).  With an interrupt vector the thread blocks between frames (D47), for at most 10 ticks so
 that TCP's timers run; otherwise it polls."
   (let ((deadline (+ (get-internal-real-time) timeout-ms))
-        (vector (%nic-vector (%interface-nic interface))))
-    (loop (let ((seen (and (plusp vector) (%interrupt-count vector))))
+        (word (%nic-wait-word (%interface-nic interface))))
+    (loop (let ((seen (and (plusp word) (%mem-ref32 word))))
             (%net-poll interface)
             (%tcp-timers interface)
             (let ((value (funcall predicate)))
@@ -385,7 +397,7 @@ that TCP's timers run; otherwise it polls."
             (let ((left (- deadline (get-internal-real-time))))
               (when (< left 0) (return nil))
               (when seen
-                (%wait-word (%interrupt-counter-address vector) seen (max 1 (min 10 left)))))))))
+                (%wait-word word seen (max 1 (min 10 left)))))))))
 
 ;;; ---- ARP (RFC 826), for IPv4 over Ethernet
 

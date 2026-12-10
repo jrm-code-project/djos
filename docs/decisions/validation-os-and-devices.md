@@ -5,6 +5,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- NetVSC, the Hyper-V network adapter (2026-12-09, D66). `test-hyperv-network.ps1`, Windows 11 host,
+  Default Switch: 17 of 17 checks.
+  - **The listener disk.** `network-start` finds the adapter: NVSP #x60000, the VM's MAC, a DHCP
+    address (172.21.x.x/20). Then `resolve-host` and an HTTP request over `open-tcp-stream`. A
+    588,228-byte download takes 2.2 s; the session's 429 frames in and 440 out go through the
+    receive buffer and the 16 send slots.
+  - **The Quicklisp disk** with a StorVSC data disk: `network-start`, `(ql:use-volume "/data/")`
+    (installs the dist), then `(ql:quickload "alexandria")` in 43.9 s, alexandria's
+    `flatten`, and `(quit)` unmounting `/data/`.
+  - **Debugging** with `-Trace`. Under NVSP 6.1 the host consumed RNDIS INITIALIZE (outbound
+    read = write) and answered nothing. #x30002, #x40000, #x60000 and 2 work.
+  - **CLC-QEMU** `virtio-net-ping`, `udp-dhcp-dns` and `tcp-connections` pass with the generalised NIC.
+
 - LFS keeps its directory tree; dates without reading files (2026-12-09, D62). CLC-QEMU
   `quicklisp-volume`, WHPX, D61 → D62:
   - alexandria's first `quickload` (fetch, compile, load): 43.5 → 24.0 s;

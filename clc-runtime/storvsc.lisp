@@ -41,20 +41,22 @@ offset after them."
                (when (< first n) (%mem-move (+ address first) data (- n first)))))
     (mod (+ offset n) %+ring-bytes+)))
 
-(defun %vmbus-send (ch type descriptor payload)
+(defun %vmbus-send (ch type descriptor payload &optional (flags 1) transaction)
   "Sends the packet built in the channel's packet page (DESCRIPTOR bytes of header, then PAYLOAD
-bytes) with completion requested; its transaction ID, or NIL if the ring is full."
+bytes) with FLAGS (1: completion requested) and TRANSACTION, by default the channel's next
+transaction ID; the transaction ID, or NIL if the ring is full."
   (let* ((packet (%vmbus-channel-packet ch)) (out (%vmbus-channel-rings ch))
          (total (* 8 (ceiling (+ descriptor payload) 8)))
          (write (%mem-ref32 out)) (read (%mem-ref32 (+ out 4)))
          (free (if (>= write read) (- %+ring-bytes+ (- write read)) (- read write))))
     (when (> free (+ total 8))
-      (let ((transaction (%vmbus-channel-transaction ch)))
-        (setf (%vmbus-channel-transaction ch) (+ transaction 1))
+      (let ((transaction (or transaction (%vmbus-channel-transaction ch))))
+        (when (= transaction (%vmbus-channel-transaction ch))
+          (setf (%vmbus-channel-transaction ch) (+ transaction 1)))
         (%mem-set16 packet type)
         (%mem-set16 (+ packet 2) (floor descriptor 8))
         (%mem-set16 (+ packet 4) (floor total 8))
-        (%mem-set16 (+ packet 6) 1)                       ; completion requested
+        (%mem-set16 (+ packet 6) flags)
         (%mem-set64 (+ packet 8) transaction)
         (%mem-set32 (+ packet total) 0)                   ; the trailer: the old write index << 32
         (%mem-set32 (+ packet total 4) write)
@@ -88,7 +90,7 @@ bytes) with completion requested; its transaction ID, or NIL if the ring is full
                    (return (+ to (* 8 (%mem-ref16 (+ to 2))))))
                   ((/= type 0))
                   ((> (get-internal-real-time) deadline)
-                   (error "StorVSC: transaction ~D timed out" transaction))
+                   (error "VMBus: transaction ~D timed out" transaction))
                   (t (%wait-word in seen 10)))))))
 
 ;;; ---- vstor packets: operation, flags (1 = completion requested), status, then 52 bytes of body

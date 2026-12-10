@@ -19,6 +19,7 @@ DMA, PCI, console). Drivers are Lisp; their interrupt halves are `SYS-RAW`
 | P0 | NVMe | storage on modern hardware | 10 |
 | P0 | VMBus + StorVSC (Hyper-V synthetic SCSI) | storage in Hyper-V generation 2 VMs, which have no virtio, NVMe or AHCI | DATA-DISK.md 8-9 |
 | P1 | virtio-net | network in VMs | 11 |
+| P1 | NetVSC (Hyper-V synthetic network adapter) | network in Hyper-V generation 2 VMs, which have no virtio-net | 11a |
 | P1 | xHCI + USB HID (keyboard, mouse) | input on hardware without PS/2 | 8 |
 | P2 | AHCI/SATA | older storage | 12 |
 | P2 | e1000/e1000e | network on common NICs and QEMU | 13 |
@@ -389,6 +390,50 @@ Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP, DNS and client-side TCP
   later), posts the descriptor; completions recycle the buffer.
 - **Interface:** `OS::NETWORK-DEVICE` (`SEND-FRAME`, receive ring)
   (OS.md 12); MAC address and link state from the device config space.
+
+---
+
+## 11a. Hyper-V NetVSC — implemented
+
+**Implemented in the CLC runtime (DECISIONS.md D66), polled:** `clc-runtime/netvsc.lisp`
+drives the synthetic network adapter (interface class
+`F8615163-DF3E-46C5-913F-F2D2F965ED0E`) on the VMBus connection of `system.lisp`
+and the channel code of `storvsc.lisp`. `network-start` uses it when there is no
+virtio-net function. It hands net.lisp a `%nic` whose `receive-fn` and `send-fn`
+are its own, and whose `wait-word` is the channel's inbound write index. The
+layouts follow Linux's `hv_netvsc` and FreeBSD's `hn`, as VMBus has no public
+specification.
+
+- **Channel:** rings of 1 + 16 pages each way (`%hv-open`), inbound interrupt
+  masked.
+- **NVSP** (in-band, 32-bit message type first, 40-byte messages):
+  - INIT (1) with minimum = maximum = the version tried: #x60000, #x40000,
+    #x30002, 2. The host answers INIT_COMPLETE (2), status 1 = success.
+  - From #x30002: SEND_NDIS_CONFIG (125), MTU 1514 at +4, capabilities at +12
+    (bit 3, VLAN). No completion requested.
+  - SEND_NDIS_VERSION (100): major 6 at +4, minor at +8 (1, or 30 above #x40000).
+    No completion requested.
+  - SEND_RECV_BUF (101): GPADL handle at +4, id #xCAFE at +8, for a 2 MiB buffer.
+    The answer is SEND_RECV_BUF_COMPLETE (102): status at +4, section count at
+    +8, then the sections.
+- **RNDIS** messages are carried by SEND_RNDIS_PKT (107): channel type at +4 (0
+  data, 1 control), send-buffer section #xFFFFFFFF (none) at +8.
+  - **DJOS sends** each one from a one-page send slot (16 of them, the channel's
+    64 KiB buffer) as a GPA-direct packet (type 9, one range), completion
+    requested. The host's completion (type 11, SEND_RNDIS_PKT_COMPLETE 108)
+    frees the slot.
+  - **The host sends** transfer-page packets (type 7). Their ranges (byte
+    count, offset from +24) hold RNDIS messages in the receive buffer. Each
+    packet is completed with NVSP 108, status 1, under its own transaction ID.
+  - **Control:** INITIALIZE (2; 1.0, max transfer #x4000); QUERY (4) of
+    OID_802_3_PERMANENT_ADDRESS #x01010101; SET (5) of
+    OID_GEN_CURRENT_PACKET_FILTER #x0001010E = #x0B. Completions are
+    #x80000002/4/5, matched by request ID, with the status at +12.
+  - **Data:** PACKET_MSG (1), 44-byte header, data offset at +8 (from +8),
+    length at +12. The host may put per-packet information after the frame.
+  - The host also sends INDICATE_STATUS (7), media connect; it is ignored.
+- **Not used:** NVSP 6.1 (RNDIS INITIALIZE goes unanswered without its RSC
+  capability), the send buffer, sub-channels, offloads.
 
 ---
 

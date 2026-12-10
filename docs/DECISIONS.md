@@ -95,6 +95,7 @@ subject, or in a new file listed here.
 | D63 | Each thread allocates small vectors, strings and closures from its own region, without the kernel lock | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D64 | A page unmapped at run time is flushed lazily: a TLB generation each CPU catches up with before it switches to a thread | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D65 | Bootable images: the CLC runtime saves its heap and the objects of its units; genesis boots the image | [storage-and-images.md](decisions/storage-and-images.md) |
+| D66 | NetVSC: the Hyper-V network adapter behind net.lisp's NIC, NVSP and RNDIS over the VMBus | [network.md](decisions/network.md) |
 
 ## 3. Retained decisions
 
@@ -114,7 +115,7 @@ subject, or in a new file listed here.
   path on every change. The network stack (D44) so far has virtio-net,
   Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP (no renewal), a DNS resolver
   (A records) and client-side TCP (no window scaling, SACK or TIME-WAIT), all
-  polled; no Hyper-V NIC.
+  polled; under Hyper-V, NetVSC (D66, NVSP up to 6.0, no offloads).
 - The VMBus and StorVSC constants of DATA-DISK.md 8-9 come from the Linux and
   FreeBSD drivers, as VMBus has no public specification. They were confirmed
   against a Windows 11 host, with one correction (DATA-DISK.md 16.3); other

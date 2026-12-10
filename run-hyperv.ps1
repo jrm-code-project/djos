@@ -10,10 +10,12 @@
 #                                 and compiler from the disk's initrd, then the listener (this terminal
 #                                 or the VM window: it opens the synthetic keyboard too);
 #                                 (quit) ends it and the VM is turned off
-#   .\run-hyperv.ps1 -Genesis -Quicklisp  boot the Quicklisp disk instead (djos-genesis-quicklisp.vhdx):
-#                                 the listener with ASDF and Quicklisp loaded; Hyper-V gives DJOS no
-#                                 network, so only what an earlier QEMU session installed on the data
-#                                 disk loads, with (ql:use-volume "/data/")
+#   .\run-hyperv.ps1 -Genesis -Quicklisp -Network   boot the Quicklisp disk instead
+#                                 (djos-genesis-quicklisp.vhdx): the listener with ASDF and Quicklisp
+#                                 loaded; with -Network, (network-start) then (ql:quickload ...)
+#   -Network [-Switch NAME]       give the VM a network adapter on a virtual switch (the Default Switch:
+#                                 NAT, DHCP and DNS), which the genesis listener's (network-start)
+#                                 drives through NetVSC (DECISIONS.md D66); the OS session ignores it
 #   .\run-hyperv.ps1 -Genesis -SelfHost   boot the self-host disk instead: no input; the target compiles
 #                                 the compiler twice and compares the results, then the VM is turned off
 #   .\run-hyperv.ps1 -Attach      only attach this terminal to the running VM's serial console
@@ -47,7 +49,7 @@
 # off.  The data disk is attached as usual; the cold image lists it and loads lib.fasl if present.
 #
 # The VM: generation 2, Secure Boot off (DJOS is unsigned), 1 processor, static memory, no network
-# adapter, no checkpoints; its disk is a fresh copy of build\djos.vhdx (with -Cold,
+# adapter unless -Network, no checkpoints; its disk is a fresh copy of build\djos.vhdx (with -Cold,
 # build\cold\djos-cold.vhdx) in build\hyperv\ on every start.
 param(
     [string]$Name = 'DJOS',
@@ -57,6 +59,8 @@ param(
     [switch]$Genesis,
     [switch]$SelfHost,
     [switch]$Quicklisp,
+    [switch]$Network,
+    [string]$Switch = 'Default Switch',
     [switch]$Attach,
     [switch]$Remove,
     [switch]$Window,
@@ -273,9 +277,11 @@ Copy-Item $image $disk -Force
 
 if (-not $vm) {
     $vm = New-VM -Name $Name -Generation 2 -MemoryStartupBytes ($MemoryMB * 1MB) -NoVHD
-    Get-VMNetworkAdapter -VMName $Name | Remove-VMNetworkAdapter   # no network driver; also no PXE delay
     Set-VM -Name $Name -AutomaticCheckpointsEnabled $false -CheckpointType Disabled
 }
+# a network adapter only with -Network (NetVSC, D66); the disk boots first, so there is no PXE delay
+Get-VMNetworkAdapter -VMName $Name | Remove-VMNetworkAdapter
+if ($Network) { Add-VMNetworkAdapter -VMName $Name -SwitchName $Switch }
 # DJOS uses one processor and fixed physical addresses (static space at 240 MiB): static memory
 Set-VM -Name $Name -ProcessorCount 1 -StaticMemory -MemoryStartupBytes ($MemoryMB * 1MB) -AutomaticStopAction TurnOff
 Set-VMComPort -VMName $Name -Number 1 -Path "\\.\pipe\$pipeName"
@@ -288,7 +294,7 @@ if ($useData) {
 }
 
 Start-VM -Name $Name
-Write-Host "Started VM $Name ($MemoryMB MiB) from $disk$(if ($useData) { ", data disk $DataDisk" })"
+Write-Host "Started VM $Name ($MemoryMB MiB) from $disk$(if ($useData) { ", data disk $DataDisk" })$(if ($Network) { ", network adapter on '$Switch'" })"
 if ($Window -and -not $NoWindow) { Start-Process vmconnect.exe -ArgumentList 'localhost', $Name }
 if (-not $NoConsole) {
     if ($Cold -or $Genesis) {
