@@ -26,7 +26,8 @@ In scope:
 - the kernel primitives the current implementation lacks (10), the build
   steps (11) and the tests (12).
 
-Not in scope: concurrent access by Windows and DJOS (3.1); exFAT and NTFS;
+Not in scope: concurrent access by Windows and DJOS (3.1); exFAT and NTFS (NTFS
+volumes: DECISIONS.md D69, D71);
 files of 4 GiB or more (a FAT32 limit); the CL pathname and stream layer of
 OS.md 11, which later replaces the interface of section 7; interrupts
 (everything here polls until M5, STRATEGY.md 3); VMBus devices other than

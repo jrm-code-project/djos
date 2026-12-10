@@ -5,6 +5,26 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Memory-mapped files (D72, 2026-12-10).
+  - CLC-QEMU `mapped-files` (19 checks) passes under WHPX: read-only, private and shared mappings,
+    write-back only when changed, two threads, growth past the end, creation, errors, and
+    `with-mapped-file` on an error.
+  - CLC-QEMU `ntfs-volume` (24) maps a file on NTFS and writes it back longer; CLC-WINDOWS
+    `ntfs-windows-accepts-target-writes` (473): `chkdsk` accepts it.
+- NTFS writing (D71, 2026-12-10).
+  - Host tests pass: CLC `ntfs-writes-volume` (15 checks), `ntfs-refuses-changes` (12). CLC-QEMU
+    `ntfs-volume` (23) passes under WHPX: the target writes through CL's file functions.
+  - CLC-WINDOWS, elevated: `ntfs-windows-accepts-host-writes` (514 checks) and
+    `ntfs-windows-accepts-target-writes` (473). `chkdsk` finds no problems, and Windows reads every
+    file (MD5) as DJOS wrote it.
+  - chkdsk caught three faults on the way:
+    - attributes unsorted by name (an unnamed `$DATA` after the named stream `extra`);
+    - Win32 names without DOS names ("index entry ... is incorrect"; now POSIX names);
+    - index keys that still said compressed ("minor file name errors").
+  - A fourth showed only in Windows' read-only mount, which failed: DJOS had emptied the
+    `$LogFile`, which Windows must rebuild first. The log is now left clean as it was.
+  - Bisected by one-change images: each mounted; the failure was chkdsk dismounting the volume
+    before the script listed it. The script now lists first.
 - NTFS, read-only (2026-12-10, D69). Every check passed.
   - **The test volume.** `tools/make-ntfs-fixture.ps1` had Windows make a 32 MiB NTFS 3.1 volume
     with 4 KiB clusters. Its `fragmented.bin` ended up in 308 runs, with an attribute list.

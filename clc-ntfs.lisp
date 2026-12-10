@@ -6,16 +6,20 @@
 
 (defpackage "DJOS-NTFS" (:use "COMMON-LISP"))
 
+(eval-when (:compile-toplevel :load-toplevel :execute) (require :sb-md5))
+
 (in-package "DJOS-CLC-TEST")
 
 (defun load-ntfs-core ()
-  "Evaluates clc-runtime/ntfs.lisp's forms in DJOS-NTFS (its IN-PACKAGE skipped)."
+  "Evaluates the forms of clc-runtime/ntfs.lisp and ntfs-write.lisp in DJOS-NTFS (their IN-PACKAGE
+skipped)."
   (let ((*package* (find-package "DJOS-NTFS")))
-    (with-open-file (in (asdf:system-relative-pathname "djos-clc" "clc-runtime/ntfs.lisp"))
-      (loop for form = (read in nil in)
-            until (eq form in)
-            unless (and (consp form) (string= (symbol-name (car form)) "IN-PACKAGE"))
-              do (eval form)))))
+    (dolist (file '("clc-runtime/ntfs.lisp" "clc-runtime/ntfs-write.lisp"))
+      (with-open-file (in (asdf:system-relative-pathname "djos-clc" file))
+        (loop for form = (read in nil in)
+              until (eq form in)
+              unless (and (consp form) (string= (symbol-name (car form)) "IN-PACKAGE"))
+                do (eval form))))))
 
 (load-ntfs-core)
 
@@ -158,70 +162,330 @@ data; a volume without an NTFS boot sector does not open."
     (fill disk 0 :start (* 512 first) :end (* 512 (+ first 1)))
     (signals djos-ntfs::ntfs-error (fixture-volume disk))))
 
+;;; ---- writing (D71)
+
+(defun writable-fixture-volume (disk)
+  "Opens the NTFS volume of the first GPT partition of DISK (octets) for changes, written into DISK."
+  (let* ((entry 1024) (first (djos-ntfs::%ntfs-u64 disk (+ entry 32))) (last (djos-ntfs::%ntfs-u64 disk (+ entry 40))))
+    (djos-ntfs::ntfs-open (lambda (sector count)
+                            (subseq disk (* 512 (+ first sector)) (* 512 (+ first sector count))))
+                          (+ (- last first) 1)
+                          :write (lambda (sector octets)
+                                   (assert (zerop (mod (length octets) 512)))
+                                   (replace disk octets :start1 (* 512 (+ first sector))))
+                          :flush (lambda () t))))
+
+(defun ntfs-octets (string) (map '(vector (unsigned-byte 8)) #'char-code string))
+
+(defun ntfs-tree (fs)
+  "Every file of the volume but those of System Volume Information: a hash table, path -> octets."
+  (let ((tree (make-hash-table :test #'equal)))
+    (dolist (path (djos-ntfs::ntfs-files fs "" t) tree)
+      (unless (eql 0 (search "System Volume Information/" path))
+        (setf (gethash path tree) (car (djos-ntfs::ntfs-file fs path)))))))
+
+(defun ntfs-log-octets (disk)
+  (let ((fs (fixture-volume disk)))
+    (djos-ntfs::%ntfs-attr-octets fs (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs 2) #x80))))
+
+(defun ntfs-free-clusters (fs)
+  (loop for lcn below (djos-ntfs::%ntfs-total-clusters fs) count (not (djos-ntfs::%ntfs-cluster-used-p fs lcn))))
+
+(defun change-ntfs-fixture (disk)
+  "Changes the fixture volume of DISK as a user would, then closes it: the tree of files expected,
+a hash table path -> octets."
+  (let* ((fs (writable-fixture-volume disk))
+         (tree (ntfs-tree fs)))
+    (labels ((store (path octets) (djos-ntfs::ntfs-store fs path octets) (setf (gethash path tree) octets))
+             (remove-file (path) (djos-ntfs::ntfs-delete fs path) (remhash path tree))
+             (move (from to)
+               (djos-ntfs::ntfs-rename fs from to)
+               (let ((moved '()))
+                 (maphash (lambda (path octets)
+                            (cond ((string= path from) (push (cons to octets) moved))
+                                  ((eql 0 (search (concatenate 'string from "/") path))
+                                   (push (cons (concatenate 'string to (subseq path (length from))) octets) moved))))
+                          tree)
+                 (dolist (m moved)
+                   (remhash (if (string= (car m) to) from (concatenate 'string from (subseq (car m) (length to)))) tree)
+                   (setf (gethash (car m) tree) (cdr m))))))
+      (store "hello.txt" (ntfs-octets "hello from DJOS"))
+      (store "big.bin" (let ((v (make-array 100000 :element-type '(unsigned-byte 8))))
+                         (dotimes (i (length v) v) (setf (aref v i) (mod i 251)))))
+      (store "readme.txt" (ntfs-octets "rewritten by DJOS"))
+      (store "packed/compressed.txt" (ntfs-octets "no longer compressed"))
+      (store "empty.dat" (ntfs-octets "no longer empty"))
+      (djos-ntfs::ntfs-make-directory fs "made/")
+      (store "made/inner.txt" (ntfs-octets "inner"))
+      (dotimes (i 150) (store (format nil "many/new~3,'0D.txt" i) (ntfs-octets (format nil "new file ~D" i))))
+      (dotimes (i 50) (remove-file (format nil "many/file~4,'0D.bin" (* 2 i))))
+      (remove-file "fragmented.bin")
+      (move "noise.bin" "made/noise-moved.bin")
+      (move "src" "made/src2")
+      (djos-ntfs::ntfs-make-directory fs "empty-dir/")
+      (djos-ntfs::ntfs-make-directory fs "gone-dir/")
+      (djos-ntfs::ntfs-delete-directory fs "gone-dir/")
+      (move "hello.txt" "Hello Again.txt")
+      (store "victim.txt" (ntfs-octets "to be replaced"))
+      (store "mover.txt" (ntfs-octets "moved over"))
+      (move "mover.txt" "victim.txt")
+      (djos-ntfs::ntfs-close fs))
+    tree))
+
+(defun ntfs-trees-equal-p (expected actual)
+  (and (= (hash-table-count expected) (hash-table-count actual))
+       (loop for path being the hash-keys of expected using (hash-value octets)
+             always (equalp octets (gethash path actual)))))
+
+(in-suite clc)
+
+(test ntfs-writes-volume
+  "DJOS changes the volume Windows made (D71): files created resident and in clusters, replaced
+(a compressed one now plain, a file with an alternate stream keeping it), deleted (one in 308 runs
+with an attribute list), renamed within a directory, into another and over a file, directories
+made, moved and deleted; 150 files added to a directory of 400 and 50 taken out, growing the MFT
+and rebuilding the index as INDX records under a root.  Reopened, the volume holds exactly the
+expected tree, its $LogFile is as Windows left it (clean), its dirty flag clear, and the clusters of
+what was deleted are free again."
+  (let* ((disk (unpack-ntfs-fixture))
+         (log (ntfs-log-octets disk))
+         (records (floor (djos-ntfs::%ntfs-attr-data-size (djos-ntfs::%nv-mft (fixture-volume disk))) 1024))
+         (expected (change-ntfs-fixture disk))
+         (fs (fixture-volume disk)))
+    (is (ntfs-trees-equal-p expected (ntfs-tree fs)))
+    (is (gethash "many/new149.txt" expected))
+    (is (equal (mapcar #'first (djos-ntfs::ntfs-directory fs "made/")) '("inner.txt" "noise-moved.bin" "src2")))
+    (is (equal (djos-ntfs::ntfs-files fs "many/" nil)
+               (sort (copy-list (remove-if-not (lambda (p) (eql 0 (search "many/" p))) (loop for k being the hash-keys of expected collect k)))
+                     #'string-lessp)))
+    (is (djos-ntfs::ntfs-directory-p fs "empty-dir/"))
+    (is (null (djos-ntfs::ntfs-directory fs "empty-dir/")))
+    (is (not (djos-ntfs::ntfs-directory-p fs "gone-dir/")))
+    (is (> (floor (djos-ntfs::%ntfs-attr-data-size (djos-ntfs::%nv-mft fs)) 1024) records) "the MFT grew")
+    (let ((many (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs (djos-ntfs::%ntfs-resolve fs "many/")) #xA0 "$I30")))
+      (is (> (djos-ntfs::%ntfs-attr-data-size many) (* 10 4096)) "many/ is an index of INDX records"))
+    (is (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs (djos-ntfs::%ntfs-resolve fs "readme.txt")) #x80 "extra")
+        "readme.txt keeps its alternate data stream")
+    (is (not (djos-ntfs::ntfs-volume-dirty-p fs)))
+    (is (equalp log (ntfs-log-octets disk)) "the $LogFile is untouched")
+    (is (null (djos-ntfs::ntfs-write-problem (writable-fixture-volume disk))) "it can be changed again")
+    ;; a file stored then deleted gives its clusters back
+    (let* ((fs (writable-fixture-volume disk)) (free (ntfs-free-clusters fs)))
+      (djos-ntfs::ntfs-store fs "transient.bin" (make-array 200000 :element-type '(unsigned-byte 8) :initial-element 1))
+      (is (= (ntfs-free-clusters fs) (- free (ceiling 200000 4096))))
+      (djos-ntfs::ntfs-delete fs "transient.bin")
+      (is (= (ntfs-free-clusters fs) free))
+      (djos-ntfs::ntfs-close fs))))
+
+(test ntfs-refuses-changes
+  "A volume is changed only when Windows left it clean: not when it is dirty, nor when its
+$LogFile was not shut down cleanly, nor when opened without a write function; names with a slash,
+and a directory over a file, are refused; a change that fails (the volume full) leaves the volume
+as it was."
+  (let ((disk (unpack-ntfs-fixture)))
+    (is (search "read-only" (djos-ntfs::ntfs-write-problem (fixture-volume disk))))
+    (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-store (fixture-volume disk) "x.txt" (ntfs-octets "x")))
+    ;; dirty: $VOLUME_INFORMATION's flag set by hand
+    (let* ((d (copy-seq disk)) (fs (writable-fixture-volume d)))
+      (djos-ntfs::%ntfs-set-volume-dirty fs t)
+      (let ((fs (writable-fixture-volume d)))
+        (is (search "dirty" (djos-ntfs::ntfs-write-problem fs)))
+        (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-store fs "x.txt" (ntfs-octets "x")))))
+    ;; an unclean $LogFile: the restart areas' clean flag cleared
+    (let* ((d (copy-seq disk)) (fs (writable-fixture-volume d))
+           (log (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs 2) #x80)))
+      (dolist (o '(0 4096))
+        (let ((page (djos-ntfs::%ntfs-read-range fs log o 4096)))
+          (when (djos-ntfs::%ntfs-magic-p page 0 "RSTR")
+            (let ((area (djos-ntfs::%ntfs-u16 page 24)))
+              (djos-ntfs::%ntfs-set-u16 page (+ area 14) 0)
+              (djos-ntfs::%ntfs-attr-write fs log o page)))))
+      (is (search "shut it down" (djos-ntfs::ntfs-write-problem (writable-fixture-volume d)))))
+    (let ((fs (writable-fixture-volume disk)))
+      (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-store fs "a/b/c.txt" (ntfs-octets "x")))
+      (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-make-directory fs "readme.txt/"))
+      (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-delete-directory fs "many/"))
+      (let ((free (ntfs-free-clusters fs)) (tree (ntfs-tree fs)))
+        (signals djos-ntfs::ntfs-error
+          (djos-ntfs::ntfs-store fs "huge.bin" (make-array (* 40 1024 1024) :element-type '(unsigned-byte 8))))
+        (is (= free (ntfs-free-clusters fs)))
+        (is (ntfs-trees-equal-p tree (ntfs-tree fs)))
+        (djos-ntfs::ntfs-store fs "after.txt" (ntfs-octets "still works"))
+        (is (equalp (car (djos-ntfs::ntfs-file fs "after.txt")) (ntfs-octets "still works"))))
+      (djos-ntfs::ntfs-close fs))))
+
+;;; ---- Windows checks what DJOS wrote (opt-in: run-tests.lisp --windows, elevated)
+
+(def-suite clc-windows :description "NTFS volumes DJOS changed, checked by Windows' chkdsk (D71; opt-in)")
+
+(defun windows-check-ntfs (disk)
+  "Runs tools/check-ntfs-image.ps1 on DISK (octets): chkdsk's exit code and the files Windows sees,
+a hash table path -> (md5 . length), and the whole output."
+  (let ((file (merge-pathnames (format nil "djos-ntfs-check-~D.img" (random 1000000 (make-random-state t)))
+                               (uiop:temporary-directory))))
+    (write-octets-file file disk)
+    (unwind-protect
+         (let* ((output (with-output-to-string (out)
+                          (sb-ext:run-program "powershell.exe"
+                                              (list "-NoProfile" "-NonInteractive" "-ExecutionPolicy" "Bypass" "-File"
+                                                    (namestring (asdf:system-relative-pathname "djos-clc" "tools/check-ntfs-image.ps1"))
+                                                    "-Image" (namestring file))
+                                              :search t :output out :error out :external-format :utf-8)))
+                (files (make-hash-table :test #'equal))
+                (code nil))
+           (with-input-from-string (in output)
+             (loop for line = (read-line in nil) while line
+                   do (let ((line (string-right-trim '(#\Return) line)))
+                        (cond ((eql 0 (search "CHKDSK-EXIT " line)) (setq code (parse-integer line :start 12)))
+                              ((eql 0 (search "FILE " line))
+                               (let* ((a (position #\Space line :start 5)) (b (position #\Space line :start (+ a 1))))
+                                 (setf (gethash (subseq line (+ b 1)) files)
+                                       (cons (subseq line 5 a) (parse-integer line :start (+ a 1) :end b)))))))))
+           (values code files output))
+      (ignore-errors (delete-file file)))))
+
+(defun check-windows-sees (expected disk)
+  (multiple-value-bind (code files output) (windows-check-ntfs disk)
+    (is (eql code 0) "chkdsk found problems:~%~A" output)
+    (is (= (hash-table-count files) (hash-table-count expected)) "Windows sees ~D files, not ~D:~%~A"
+        (hash-table-count files) (hash-table-count expected) output)
+    (maphash (lambda (path octets)
+               (let ((seen (gethash path files)))
+                 (is (and seen (= (cdr seen) (length octets))
+                          (string-equal (car seen) (format nil "~{~2,'0X~}" (coerce (sb-md5:md5sum-sequence octets) 'list))))
+                     "Windows reads ~A otherwise: ~S" path seen)))
+             expected)))
+
+(in-suite clc-windows)
+
+(test ntfs-windows-accepts-host-writes
+  "chkdsk finds no problem on the volume after the changes of CHANGE-NTFS-FIXTURE, and Windows reads
+every file as DJOS wrote it."
+  (let* ((disk (unpack-ntfs-fixture)) (expected (change-ntfs-fixture disk)))
+    (check-windows-sees expected disk)))
+
 (in-suite clc-qemu)
+
+(defparameter *ntfs-target-forms*
+  '((in-package "DJOS-CL-USER")
+    (flet ((octets (path)
+             (with-open-file (s path :element-type '(unsigned-byte 8))
+               (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
+                 (read-sequence v s) v))))
+      (format t "~&MOUNTED ~S~%" (djos-system::mount-disks))
+      (with-open-file (s "/ntfsdata/readme.txt")
+        (format t "~&README ~S ~S~%" (read-line s) (read-line s)))
+      (let ((*package* (find-package "COMMON-LISP-USER"))) (load "/ntfsdata/SRC/hello.lisp"))
+      (format t "~&LOADED ~S~%" (funcall (find-symbol "NTFS-HELLO" "COMMON-LISP-USER")))
+      (format t "~&ROOT ~S~%" (mapcar #'namestring (directory "/ntfsdata/*.*")))
+      (format t "~&MANY ~D~%" (length (directory "/ntfsdata/many/*.bin")))
+      (format t "~&DEEP ~S~%" (mapcar #'namestring (directory "/ntfsdata/src/**/*.*")))
+      (let ((f (octets "/ntfsdata/fragmented.bin")))
+        (format t "~&FRAGMENTED ~D ~:[BAD~;OK~]~%" (length f)
+                (loop for k below (floor (length f) 4096)
+                      always (let ((name (format nil "block ~5,'0D" k)))
+                               (loop for j below 11 always (= (aref f (+ (* k 4096) j)) (char-code (char name j))))))))
+      (let ((c (octets "/ntfsdata/packed/compressed.txt")))
+        (format t "~&COMPRESSED ~D ~D~%" (length c) (djos-system::%crc32 c 0 (length c))))
+      (let ((s (octets "/ntfsdata/sparse.bin")))
+        (format t "~&SPARSE ~D ~D~%" (length s) (count 0 s)))
+      (format t "~&PROBE ~S ~S ~S~%" (and (probe-file "/ntfsdata/noise.bin") t) (probe-file "/ntfsdata/none.txt")
+              (and (probe-file "/ntfsdata/many/") t))
+      (format t "~&DATE ~D~%" (file-write-date "/ntfsdata/readme.txt"))
+      ;; changes (D71)
+      (with-open-file (s "/ntfsdata/new.txt" :direction :output) (write-line "written by DJOS" s))
+      (with-open-file (s "/ntfsdata/new.txt") (format t "~&NEW ~S~%" (read-line s)))
+      (with-open-file (s "/ntfsdata/readme.txt" :direction :output :if-exists :supersede)
+        (write-string "replaced on DJOS" s))
+      (ensure-directories-exist "/ntfsdata/made/deep/")
+      (with-open-file (s "/ntfsdata/made/deep/code.lisp" :direction :output)
+        (write-string "(defun ntfs-made () (list :made-on 'djos))" s))
+      (let ((*package* (find-package "COMMON-LISP-USER"))) (load "/ntfsdata/made/deep/code.lisp"))
+      (format t "~&MADE ~S~%" (funcall (find-symbol "NTFS-MADE" "COMMON-LISP-USER")))
+      (rename-file "/ntfsdata/noise.bin" "/ntfsdata/made/noise.bin")
+      (format t "~&MOVED ~S ~S~%" (probe-file "/ntfsdata/noise.bin") (length (octets "/ntfsdata/made/noise.bin")))
+      (format t "~&DELETED ~S ~S~%" (delete-file "/ntfsdata/fragmented.bin") (probe-file "/ntfsdata/fragmented.bin"))
+      (dotimes (i 60)
+        (with-open-file (s (format nil "/ntfsdata/many/target~2,'0D.txt" i) :direction :output)
+          (format s "target file ~D" i)))
+      (format t "~&MANY-AFTER ~D~%" (length (directory "/ntfsdata/many/*.*")))
+      ;; a shared mapping (D72) reaching past the end: written back, the file longer
+      (djos-system::with-mapped-file (m "/ntfsdata/new.txt" :direction :io :length 20)
+        (djos-system::replace-mapped-file m (map '(vector (unsigned-byte 8)) #'char-code "djos") :start 11)
+        (setf (djos-system::mapped-file-ref8 m 19) 33))
+      (format t "~&MAPPED-NTFS~{ ~D~}~%" (coerce (octets "/ntfsdata/new.txt") 'list))
+      (djos-system::unmount)))
+  "The program of CLC-QEMU NTFS-VOLUME: reads, then changes, the fixture volume.")
+
+(defun ntfs-target-session ()
+  "Boots *NTFS-TARGET-FORMS* with the fixture disk attached: the serial output and the disk after."
+  (let ((file (merge-pathnames (format nil "djos-ntfs-~D.img" (random 1000000 (make-random-state t)))
+                               (uiop:temporary-directory))))
+    (write-octets-file file (unpack-ntfs-fixture))
+    (unwind-protect
+         (let ((output (boot-split *ntfs-target-forms*
+                                   :timeout 300
+                                   :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
+                                                         "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
+           (values output (read-octets-file file)))
+      (ignore-errors (delete-file file)))))
+
+(defun ntfs-target-expected ()
+  "The tree of files *NTFS-TARGET-FORMS* leaves on the volume."
+  (let* ((tree (ntfs-tree (fixture-volume (unpack-ntfs-fixture)))))
+    (setf (gethash "new.txt" tree) (ntfs-octets (format nil "written by djos~%~C~C~C!" (code-char 0) (code-char 0) (code-char 0)))
+          (gethash "readme.txt" tree) (ntfs-octets "replaced on DJOS")
+          (gethash "made/deep/code.lisp" tree) (ntfs-octets "(defun ntfs-made () (list :made-on 'djos))")
+          (gethash "made/noise.bin" tree) (gethash "noise.bin" tree))
+    (remhash "noise.bin" tree)
+    (remhash "fragmented.bin" tree)
+    (dotimes (i 60) (setf (gethash (format nil "many/target~2,'0D.txt" i) tree) (ntfs-octets (format nil "target file ~D" i))))
+    tree))
 
 (test ntfs-volume
   "The target mounts the NTFS volume Windows made (mount-disks: a GPT partition, by its boot sector)
-read-only at /ntfsdata/ and reads it through CL's file functions: read-line, load, directory, a
-fragmented file with an attribute list, a compressed one, a sparse one, probe-file and
-file-write-date; writing is a file error."
-  (let ((file (merge-pathnames (format nil "djos-ntfs-~D.img" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory)))
-        (disk (unpack-ntfs-fixture)))
-    (write-octets-file file disk)
-    (unwind-protect
-         (let* ((fs (fixture-volume disk))
-                (compressed (car (djos-ntfs::ntfs-file fs "packed/compressed.txt")))
-                (output (boot-split
-                         '((in-package "DJOS-CL-USER")
-                           (flet ((octets (path)
-                                    (with-open-file (s path :element-type '(unsigned-byte 8))
-                                      (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
-                                        (read-sequence v s) v))))
-                             (format t "~&MOUNTED ~S~%" (djos-system::mount-disks))
-                             (with-open-file (s "/ntfsdata/readme.txt")
-                               (format t "~&README ~S ~S~%" (read-line s) (read-line s)))
-                             (let ((*package* (find-package "COMMON-LISP-USER"))) (load "/ntfsdata/SRC/hello.lisp"))
-                             (format t "~&LOADED ~S~%" (funcall (find-symbol "NTFS-HELLO" "COMMON-LISP-USER")))
-                             (format t "~&ROOT ~S~%" (mapcar #'namestring (directory "/ntfsdata/*.*")))
-                             (format t "~&MANY ~D~%" (length (directory "/ntfsdata/many/*.bin")))
-                             (format t "~&DEEP ~S~%" (mapcar #'namestring (directory "/ntfsdata/src/**/*.*")))
-                             (let ((f (octets "/ntfsdata/fragmented.bin")))
-                               (format t "~&FRAGMENTED ~D ~:[BAD~;OK~]~%" (length f)
-                                       (loop for k below (floor (length f) 4096)
-                                             always (let ((name (format nil "block ~5,'0D" k)))
-                                                      (loop for j below 11 always (= (aref f (+ (* k 4096) j)) (char-code (char name j))))))))
-                             (let ((c (octets "/ntfsdata/packed/compressed.txt")))
-                               (format t "~&COMPRESSED ~D ~D~%" (length c) (djos-system::%crc32 c 0 (length c))))
-                             (let ((s (octets "/ntfsdata/sparse.bin")))
-                               (format t "~&SPARSE ~D ~D~%" (length s) (count 0 s)))
-                             (format t "~&PROBE ~S ~S ~S~%" (and (probe-file "/ntfsdata/noise.bin") t) (probe-file "/ntfsdata/none.txt")
-                                     (and (probe-file "/ntfsdata/many/") t))
-                             (format t "~&DATE ~D~%" (file-write-date "/ntfsdata/readme.txt"))
-                             (format t "~&WRITE ~A~%"
-                                     (handler-case (with-open-file (s "/ntfsdata/new.txt" :direction :output) (write-line "x" s) :written)
-                                       (file-error () :file-error)))
-                             (format t "~&DELETE ~A~%" (handler-case (delete-file "/ntfsdata/readme.txt") (file-error () :file-error)))
-                             (djos-system::unmount)))
-                         :timeout 300
-                         :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
-                                               "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
-           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-             (has "(NTFS 3.1 \"ntfsdata\", 31 MiB) at /ntfsdata/, read-only")
-             (has "MOUNTED (\"/ntfsdata/\")")
-             (has "README \"hello from Windows\" \"second line\"")
-             (has "LOADED (:HELLO 69)")
-             (has (format nil "ROOT (\"/ntfsdata/empty.dat\" \"/ntfsdata/fragmented.bin\" \"/ntfsdata/noise.bin\" \"/ntfsdata/readme.txt\" \"/ntfsdata/sparse.bin\" \"/ntfsdata/~Cn~Ccode ~C.txt\")"
-                          (code-char #xDC) (code-char #xEF) (code-char #x3BB)))
-             (has "MANY 400")
-             (has "DEEP (\"/ntfsdata/src/Deeper Still/Long File Name.text\" \"/ntfsdata/src/hello.lisp\")")
-             (has (format nil "FRAGMENTED ~D OK" (* 1500 4096)))
-             (has (format nil "COMPRESSED ~D ~D" (length compressed) (djos-clc::octets-crc32 compressed)))
-             (has (format nil "SPARSE ~D ~D" (* 1024 1024) (- (* 1024 1024) 24)))
-             (has "PROBE T NIL T")
-             (has (format nil "DATE ~D" (encode-universal-time 0 0 12 10 12 2026 0)))
-             (has "WRITE FILE-ERROR")
-             (has "DELETE FILE-ERROR")
-             (has "DJOS: unmounted /ntfsdata/")
-             (has "DJOS: compiled code returned")))
-      (ignore-errors (delete-file file)))))
+at /ntfsdata/ and reads it through CL's file functions: read-line, load, directory, a fragmented
+file with an attribute list, a compressed one, a sparse one, probe-file and file-write-date.  Then
+it changes it (D71): a new file, a replaced one, a directory made by ensure-directories-exist with
+a file it loads, a file renamed into it, the fragmented file deleted, 60 files added to many/; at
+unmount the volume is marked clean, and the host reads back exactly the expected tree."
+  (multiple-value-bind (output disk) (ntfs-target-session)
+    (let* ((fs (fixture-volume (unpack-ntfs-fixture)))
+           (compressed (car (djos-ntfs::ntfs-file fs "packed/compressed.txt"))))
+      (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+        (has "(NTFS 3.1 \"ntfsdata\", 31 MiB) at /ntfsdata/")
+        (is (not (search "read-only" output)))
+        (has "MOUNTED (\"/ntfsdata/\")")
+        (has "README \"hello from Windows\" \"second line\"")
+        (has "LOADED (:HELLO 69)")
+        (has (format nil "ROOT (\"/ntfsdata/empty.dat\" \"/ntfsdata/fragmented.bin\" \"/ntfsdata/noise.bin\" \"/ntfsdata/readme.txt\" \"/ntfsdata/sparse.bin\" \"/ntfsdata/~Cn~Ccode ~C.txt\")"
+                     (code-char #xDC) (code-char #xEF) (code-char #x3BB)))
+        (has "MANY 400")
+        (has "DEEP (\"/ntfsdata/src/Deeper Still/Long File Name.text\" \"/ntfsdata/src/hello.lisp\")")
+        (has (format nil "FRAGMENTED ~D OK" (* 1500 4096)))
+        (has (format nil "COMPRESSED ~D ~D" (length compressed) (djos-clc::octets-crc32 compressed)))
+        (has (format nil "SPARSE ~D ~D" (* 1024 1024) (- (* 1024 1024) 24)))
+        (has "PROBE T NIL T")
+        (has (format nil "DATE ~D" (encode-universal-time 0 0 12 10 12 2026 0)))
+        (has "NEW \"written by DJOS\"")
+        (has "MADE (:MADE-ON DJOS)")
+        (has "MOVED NIL 70000")
+        (has "DELETED T NIL")
+        (has "MANY-AFTER 460")
+        (has (format nil "MAPPED-NTFS~{ ~D~}" (coerce (ntfs-octets (format nil "written by djos~%~C~C~C!" (code-char 0) (code-char 0) (code-char 0))) 'list)))
+        (has "DJOS: unmounted /ntfsdata/")
+        (has "DJOS: compiled code returned")))
+    (let ((after (fixture-volume disk)))
+      (is (ntfs-trees-equal-p (ntfs-target-expected) (ntfs-tree after)))
+      (is (not (djos-ntfs::ntfs-volume-dirty-p after)) "unmounting cleared the dirty flag")
+      (is (equalp (ntfs-log-octets disk) (ntfs-log-octets (unpack-ntfs-fixture))) "the $LogFile is untouched"))))
+
+(in-suite clc-windows)
+
+(test ntfs-windows-accepts-target-writes
+  "chkdsk finds no problem on the volume the target changed (CLC-QEMU NTFS-VOLUME's program), and
+Windows reads every file as DJOS wrote it."
+  (multiple-value-bind (output disk) (ntfs-target-session)
+    (is (search "DJOS: unmounted /ntfsdata/" output) "the session did not finish:~%~A"
+        (subseq output (max 0 (- (length output) 3000))))
+    (check-windows-sees (ntfs-target-expected) disk)))

@@ -682,7 +682,7 @@ old one deleted, flush."
   "Mounts the FAT32, LFS or NTFS volume of PARTITION (an index into DISK-PARTITIONS; by default the
 first that holds one) of DEVICE (a block device or its index) at the directory AT (by default
 /LABEL/, the volume label in lower case); returns the mount point.  LFS volumes go to
-lfs-mount.lisp, NTFS volumes (always read-only) to ntfs-mount.lisp."
+lfs-mount.lisp, NTFS volumes to ntfs-mount.lisp."
   (let* ((d (%block-device device))
          (partitions (disk-partitions d))
          (p (cond ((integerp partition)
@@ -695,7 +695,7 @@ lfs-mount.lisp, NTFS volumes (always read-only) to ntfs-mount.lisp."
     (when (eq (%volume-kind p) :lfs)
       (return-from mount (funcall '%lfs-mount d p at read-only)))
     (when (eq (%volume-kind p) :ntfs)
-      (return-from mount (funcall '%ntfs-mount d p at)))
+      (return-from mount (funcall '%ntfs-mount d p at read-only)))
     (when (find-if (lambda (v) (and (eq (%volume-device v) d) (= (%volume-first v) (partition-first p)))) %*volumes*)
       (error "~A is mounted already" p))
     (unless (and (%fat32-boot-sector-p boot) (= (%le16 boot 11) 512) (= (%le16 boot 22) 0) (= (%le16 boot 17) 0)

@@ -509,8 +509,148 @@ it could not read them.
   `ntfs-volume` mounts the disk with virtio-blk and reads it through CL's file functions.
 
 **Limitations.**
-- No writing.
+- No writing (D71 adds it).
 - Alternate data streams, encrypted files (an error) and the targets of reparse points are not
   read.
 - Files are read whole (D50).
 - Records cache up to 4096 entries per volume, cleared when full.
+
+## D71. NTFS volumes are written in place, without a journal, between a clean start and a clean close; Windows' chkdsk checks the result (D69; M6)
+**Problem.** D69 mounted NTFS read-only. A disk shared with Windows is useful only if DJOS can
+write it too, and Windows must accept what DJOS wrote. NTFS normally journals metadata changes
+in `$LogFile`. Writing that log as Windows does would be most of the work, and a log Windows
+cannot replay is worse than none.
+
+**Decision.** Write in place, as ntfs-3g does, but only between a clean start and a clean close.
+- **The session.** The first change of a mount checks that Windows left the volume clean: no
+  dirty flag in `$VOLUME_INFORMATION`, and the newer `$LogFile` restart area marked clean (flag 2;
+  an all-`#xFF` log, as ntfs-3g leaves it, counts too). Then it sets the dirty flag. `ntfs-close`,
+  called at unmount, writes what is left and clears the flag. Should DJOS stop between the two,
+  Windows runs chkdsk.
+- **The `$LogFile` is left as it is.** It says clean, so Windows replays nothing over DJOS's
+  changes. An emptied log is no better: Windows must rebuild it before it mounts the volume, so a
+  read-only mount fails. That is how the first test run found out.
+- **Records.** MFT records are rewritten whole, the update sequence number incremented, and
+  records 0-3 to `$MFTMirr` too. Attributes are laid out sorted by type and then by name, the
+  unnamed first (chkdsk reports "attribute records ... are unsorted" otherwise). Records come from
+  the `$MFT`'s `$BITMAP`, from 24 on. When the MFT is full it grows by 64 records, from clusters
+  after its last run when they are free, formatted before `$MFT` says it has them.
+- **Clusters** come from `$Bitmap`, first fit from a moving hint. Their blocks are cached and
+  written back at the end of each change, then the device is flushed.
+- **Directories.** A change rebuilds the directory's whole `$I30` index from its sorted entries.
+  - Collation is by name upcased through `$UpCase`, then as written.
+  - The root holds the entries when they fit, else a balanced B-tree of INDX records with the top
+    level in the root. A level's nodes are filled greedily, one entry lifted between each two.
+  - The allocation keeps its clusters and grows as needed; `$BITMAP` marks the blocks in use.
+  - Simpler than B-tree insertion and deletion, and always balanced. A change costs a directory
+    rewrite: about ten INDX records for 550 entries.
+- **Names** are written in the POSIX namespace, as ntfs-3g writes them. A Win32 name without a
+  DOS name beside it is an error to chkdsk on a volume that makes 8.3 names. An index key
+  duplicates its file's times, sizes and file attributes, the attributes from
+  `$STANDARD_INFORMATION` (chkdsk reports "minor file name errors" when they differ).
+- **New files** take their directory's security ID; their data is resident when the record holds
+  it, else in clusters of their own. A replaced file keeps its names, security and other streams;
+  it is no longer compressed or sparse.
+- **Operations.**
+  - `ntfs-store`, `ntfs-delete`, `ntfs-delete-directory` (empty only), `ntfs-make-directory`,
+    `ntfs-rename` (into another directory, over a file).
+  - Deleting frees every attribute's clusters and the extension records of an attribute list.
+  - The mount handler maps CL's file functions onto them.
+  - A change that fails drops the volume's caches. What reached the disk stays, and the dirty
+    flag stands.
+- **Mounting** (`ntfs-mount.lisp`) is read-write unless `mount :read-only` asks for read-only. It
+  is also read-only, and says why, when the device is read-only, when the GPT came from its
+  backup, or when `ntfs-write-problem` objects (dirty, an unclean log, NTFS other than 3.x).
+
+**Result.**
+- Host tests: CLC `ntfs-writes-volume` (15 checks) and `ntfs-refuses-changes` (12 checks).
+  - The session creates files resident and non-resident, and replaces a compressed one and one
+    with an alternate stream.
+  - It deletes the 308-run file with an attribute list, and renames in place, across directories,
+    over a file and a whole directory.
+  - It adds 150 files to the 400-file directory and takes 50 out; the MFT grows past 512 records.
+  - Reopened, the volume holds exactly the expected tree. Clusters come back; a volume full
+    midway leaves everything as it was.
+- CLC-QEMU `ntfs-volume` (23 checks): the target writes through `with-open-file`,
+  `ensure-directories-exist`, `load`, `rename-file` and `delete-file`. The host reads back the
+  expected tree, with the dirty flag clear.
+- CLC-WINDOWS (opt-in: `run-tests.lisp --windows`, elevated) runs `tools/check-ntfs-image.ps1`:
+  the image as a read-only VHD, every file's MD5 as Windows reads it, then `chkdsk`.
+  - `ntfs-windows-accepts-host-writes` (514 checks) and `ntfs-windows-accepts-target-writes`
+    (473): no problems found, every file as DJOS wrote it.
+  - On the way, chkdsk caught three faults:
+    - unsorted attributes (a new unnamed `$DATA` after the named stream);
+    - Win32 names without DOS names;
+    - index keys whose attributes still said compressed.
+    - The emptied log, the fourth, showed only as a failed read-only mount.
+
+**Limitations.**
+- No journal: a crash mid-session leaves the dirty flag for chkdsk to repair.
+- Files whose attributes spread over extension records (an attribute list) can be deleted but not
+  changed or renamed; DJOS makes no extension records, so a file must fit its record. A runlist
+  of more than about 100 runs does not.
+- No DOS names are made, no compression, sparse files or encryption are written, and alternate
+  data streams are kept but not written.
+- A new file's security descriptor is its directory's.
+- `$UsnJrnl` is not updated: programs that follow the change journal miss DJOS's changes.
+- A directory is rewritten whole at each change.
+- The MFT grows only when its first record holds the whole runlist, and only as far as its
+  `$BITMAP` reaches.
+
+## D72. Memory-mapped files: a file's bytes in a memory region, filled when mapped and written back whole at sync and unmap (D70, D50; M6)
+**Problem.** Programs want a file as memory: read in place through addresses, written with stores,
+and shared between threads. Real mmap pages a file in on demand, from the faults of first touch.
+In DJOS a fault in the region window cannot be resumed (D70). The volumes also read and write
+files whole (D50), through the mount handlers.
+
+**Decision.** A mapping is a D70 memory region holding a copy of the file's bytes.
+- **Runtime** (`clc-runtime/mapped-files.lisp`, the last warm module): `map-file` returns a
+  `mapped-file`.
+  - Arguments: `:direction` `:input` (the region read-only), `:io` (read-write, shared) or
+    `:private` (read-write, never written back); `:offset`; `:length` (by default to the end of the
+    file); `:if-does-not-exist` `:error`, `nil` or, for `:io`, `:create`.
+  - An `:io` mapping may reach past the end of the file. Writing it back makes the file longer,
+    with zeros between. Other mappings must lie within the file. A mapping of no bytes is an
+    error, as with mmap.
+- **Filled when mapped.** The file is read whole through its volume's handler, or from the volume
+  in memory. The mapped bytes are copied into the region, which is then protected. There is no
+  demand paging: without resumable faults, a first touch cannot be served.
+- **Written back** by `sync-mapped-file` (whole, or `:start`/`:end`) and by `unmap-file`
+  (unless `:sync nil`). The file is read again, its mapped bytes replaced, and the file stored
+  through `%store-file`. A sync whose bytes equal the file's changes nothing and returns NIL, so
+  an unchanged mapping costs no write. Writing back checks that the volume is still the one
+  mounted when the file was mapped.
+- **Unmapping** destroys the region, so a later access is a `memory-fault-error`, or an error from
+  the accessors. A failed write-back still unmaps; the error says what was lost.
+  `with-mapped-file` unmaps however its body is left, writing back on an error too, as a shared
+  mapping's stores would already be in a real file.
+- **Access.** `mapped-file-ref8`/`16`/`32` and their `setf`s go through the region's accessors
+  (bounds checked; a store into an `:input` mapping is a `memory-fault-error` with access
+  `:write`). There are also `mapped-file-octets`, `replace-mapped-file`, and
+  `mapped-file-address` for raw access (`%mem-ref8`...).
+- A mutex per mapping orders sync and unmap. Stores from several threads need no lock, as with
+  any memory. `mapped-files` lists the live mappings. Images boot with none (`%*boot-state*`), as
+  with regions.
+
+**Result.**
+- CLC-QEMU `mapped-files` (19 checks), on the volume in memory:
+  - a read-only mapping read through the accessors and as raw memory, and a store into it
+    faulting;
+  - a private mapping not written back;
+  - a shared window of a file written back where it lies, and only when changed;
+  - two threads storing into halves of one mapping;
+  - a text file mapped past its end growing, a file created by mapping it;
+  - missing files and bad arguments;
+  - `with-mapped-file` left by an error still writing back and unmapping;
+  - no mapping or region left.
+- CLC-QEMU `ntfs-volume` (24 checks) maps a file on the NTFS volume past its end. It is written
+  back longer, and CLC-WINDOWS `ntfs-windows-accepts-target-writes` has `chkdsk` accept it.
+
+**Limitations.**
+- No demand paging: the mapped bytes are read when mapped, so a mapping must fit in memory
+  (in frames of the boot heap), and a whole file is read to map part of it.
+- A sync stores the whole file through its volume.
+- Not coherent with streams or other mappings of the same file: `open` sees the file as last
+  synced, and two shared mappings of one file overwrite each other's bytes at sync.
+- The file's other changes in between are kept only outside the mapped bytes.
+- No executable mappings yet (`protect-memory-region` on the region can make them).

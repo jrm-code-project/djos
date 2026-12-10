@@ -100,6 +100,8 @@ subject, or in a new file listed here.
 | D68 | An image carries the kernel it was saved under; a kernel that finds an image of another kernel starts that one from memory and hands it the image | [storage-and-images.md](decisions/storage-and-images.md) |
 | D69 | NTFS volumes mount read-only: a portable reader over sector reads, tested on a volume Windows made | [storage-and-images.md](decisions/storage-and-images.md) |
 | D70 | Memory regions: 4 KiB pages in a window of their own, protected and unmapped with a synchronous TLB shootdown; a fault in the window is a Lisp error | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D71 | NTFS volumes are written in place, without a journal, between a clean start and a clean close; Windows' chkdsk checks the result | [storage-and-images.md](decisions/storage-and-images.md) |
+| D72 | Memory-mapped files: a file's bytes in a memory region, filled when mapped and written back whole at sync and unmap | [storage-and-images.md](decisions/storage-and-images.md) |
 
 ## 3. Retained decisions
 
@@ -115,8 +117,12 @@ subject, or in a new file listed here.
 - Saved image < 4 GiB.
 - Images are interim (SAVE-RESTORE.md 8, D37): restore only under the kernel
   and cold set that saved them, into a running session; no PE core yet.
-- NTFS volumes (D69) are read-only: no writing, no alternate data streams,
-  encrypted files or reparse-point targets.
+- NTFS volumes (D69, D71) are written without a journal, only when Windows
+  left them clean, and a file must fit its MFT record (no extension records);
+  no DOS names, compression or encryption are written, alternate data streams
+  and reparse-point targets are not read.
+- Memory-mapped files (D72) are copies filled when mapped and written back
+  whole: no demand paging, not coherent with streams.
 - LFS (D55, LFS.md) reads and writes files whole and copies the directory
   path on every change. The network stack (D44) so far has virtio-net,
   Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP (no renewal), a DNS resolver

@@ -1,9 +1,9 @@
 ;;; -*- mode: lisp; -*-
-;;; NTFS, read-only (DECISIONS.md D69).  This file is the core, in portable Common Lisp: a volume
+;;; NTFS (DECISIONS.md D69, D71).  This file is the reader, in portable Common Lisp: a volume
 ;;; reaches its device only through one function, (READ sector count) -> octets, in 512-byte sectors
 ;;; from the start of the volume, so the host loads these forms too (into package DJOS-NTFS) and
-;;; reads the test volume Windows made.  ntfs-mount.lisp mounts volumes on block devices into CL's
-;;; file functions.
+;;; reads the test volume Windows made.  ntfs-write.lisp changes volumes opened with a WRITE
+;;; function too; ntfs-mount.lisp mounts volumes on block devices into CL's file functions.
 ;;;
 ;;; What it reads: the boot sector; MFT records (update sequence fixups checked) and their attributes,
 ;;; resident and non-resident (runlists, sparse runs, bytes past the initialized size read as zeros),
@@ -12,7 +12,7 @@
 ;;; volume's $UpCase table and listed in order without the DOS-only names; the unnamed $DATA stream
 ;;; of a file, LZNT1-compressed or not; $STANDARD_INFORMATION's write time; and $Volume's label,
 ;;; version and dirty flag.  Encrypted files, alternate data streams and reparse points' targets are
-;;; not read.  Nothing is ever written.
+;;; not read.
 
 (in-package "DJOS-SYSTEM")
 
@@ -80,7 +80,17 @@
   mft                                   ; the $MFT's $DATA attribute
   upcase                                ; $UpCase's 65536 code units, an octet vector, or NIL
   label version dirty serial
-  (records (make-hash-table)))          ; record number -> its octets, fixups applied
+  (records (make-hash-table))           ; record number -> its octets, fixups applied
+  ;; writing (ntfs-write.lisp)
+  (write nil)                           ; (WRITE sector octets), or NIL: read-only
+  (flush nil)                           ; (FLUSH): makes the writes durable
+  (changing nil)                        ; true once the first change began (dirty flag set)
+  (bitmap nil)                          ; $Bitmap's $DATA attribute
+  (bitmap-blocks (make-hash-table))     ; its clusters read so far: index -> octets
+  (dirty-bitmap '())                    ; the indexes of those changed
+  (mft-bitmap nil)                      ; the $MFT's $BITMAP, octets
+  (mft-bitmap-dirty nil)
+  (next-lcn 0))                         ; where the next cluster search starts
 
 (defun %ntfs-read-bytes (fs sector count)
   (let ((bytes (funcall (%nv-read fs) sector count)))
@@ -417,8 +427,9 @@ key's directory flag, or NIL."
   (and (>= (length sector) 512) (= (aref sector 510) #x55) (= (aref sector 511) #xAA)
        (equal (map 'string #'code-char (subseq sector 3 11)) "NTFS    ")))
 
-(defun ntfs-open (read sectors)
-  "Opens the NTFS volume of SECTORS 512-byte sectors that READ reads: (READ sector count) -> octets."
+(defun ntfs-open (read sectors &key write flush)
+  "Opens the NTFS volume of SECTORS 512-byte sectors that READ reads: (READ sector count) -> octets.
+With WRITE, (WRITE sector octets), and FLUSH, ntfs-write.lisp may change it."
   (let ((boot (funcall read 0 1)))
     (unless (ntfs-boot-sector-p boot) (%ntfs-error "no NTFS boot sector"))
     (let* ((bps (%ntfs-u16 boot 11))
@@ -430,7 +441,7 @@ key's directory flag, or NIL."
              (fs (%make-ntfs-volume :read read :sectors (min sectors (* (%ntfs-u64 boot #x28) (floor bps 512)))
                                     :cluster-bytes cb :record-bytes record-bytes
                                     :index-bytes (%ntfs-record-size (aref boot #x44) cb)
-                                    :serial (%ntfs-u64 boot #x48)))
+                                    :serial (%ntfs-u64 boot #x48) :write write :flush flush))
              (mft-lcn (%ntfs-u64 boot #x30)))
         (unless (member record-bytes '(1024 2048 4096)) (%ntfs-error "~D-byte MFT records" record-bytes))
         ;; record 0 from where the boot sector says the MFT starts; its $DATA locates the rest

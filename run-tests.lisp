@@ -195,7 +195,9 @@ line by line with the group's first suite as prefix.  Records a group that fails
 ;; the data disk shared with Windows (DATA-DISK.md 12.3): needs an elevated shell and Hyper-V's
 ;; PowerShell module, for Mount-VHD
 (when (member "--windows" sb-ext:*posix-argv* :test #'string=)
-  (run-suite "djos-os/test" "DJOS-OS-TEST" "WINDOWS"))
+  (run-suite "djos-os/test" "DJOS-OS-TEST" "WINDOWS")
+  ;; and NTFS volumes DJOS changed, checked by chkdsk (D71)
+  (run-suite "djos-clc/test" "DJOS-CLC-TEST" "CLC-WINDOWS"))
 
 (when (member "--lap" sb-ext:*posix-argv* :test #'string=)
   (asdf:find-system "lap")

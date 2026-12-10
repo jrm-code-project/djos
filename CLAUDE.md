@@ -32,7 +32,7 @@ sbcl --non-interactive --load make-data-disk.lisp   # data/djos-data.vhdx (run s
 # (env DJOS_QEMU_PORT_OFFSET; a test's fixed port goes through djos-kernel::qemu-port).  Each prints
 # "SUITE NAME: N s".
 sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options [--no-qemu] [--windows] [--lap] [--selfhost] [--serial]
-# --no-qemu skips the QEMU suites; --windows runs WINDOWS (elevated, Mount-VHD); --lap runs LAP's suite;
+# --no-qemu skips the QEMU suites; --windows runs WINDOWS and CLC-WINDOWS (elevated, Mount-VHD, chkdsk); --lap runs LAP's suite;
 # --selfhost adds CLC-SELFHOST (the target compiles CLC, its runtime, kernel and disk to fixed points;
 #   its longest test, runtime-build-fixed-point, about 3 min alone under WHPX); --serial runs the QEMU
 #   suites in this process, one after another.  The whole run with --selfhost takes about 6 minutes.

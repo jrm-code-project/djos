@@ -1,14 +1,16 @@
 ;;; -*- mode: lisp; -*-
-;;; NTFS volumes on block devices (DECISIONS.md D69): a partition's sectors through BLOCK-READ
-;;; (block.lisp) under ntfs.lisp's reader, and a mount handler with the operations of fat.lisp's
-;;; (D50), so CL's file functions read NTFS files as they read FAT32 ones.  The volume is read-only:
-;;; every operation that would change it is a FILE-ERROR.  MOUNT, MOUNT-DISKS and UNMOUNT (fat.lisp)
-;;; hand NTFS partitions to %NTFS-MOUNT and %NTFS-UNMOUNT.
+;;; NTFS volumes on block devices (DECISIONS.md D69, D71): a partition's sectors through BLOCK-READ
+;;; and BLOCK-WRITE (block.lisp) under ntfs.lisp's reader and ntfs-write.lisp's writer, and a mount
+;;; handler with the operations of fat.lisp's (D50), so CL's file functions read and write NTFS files
+;;; as they do FAT32 ones.  A volume Windows did not leave clean mounts read-only, and says why.
+;;; MOUNT, MOUNT-DISKS and UNMOUNT (fat.lisp) hand NTFS partitions to %NTFS-MOUNT and %NTFS-UNMOUNT;
+;;; unmounting ends the session of changes (the dirty flag cleared).
 
 (in-package "DJOS-SYSTEM")
 
-(defstruct (%ntfs-mount (:constructor %make-ntfs-mount (fs partition point)) (:copier nil))
+(defstruct (%ntfs-mount (:constructor %make-ntfs-mount (fs partition point read-only)) (:copier nil))
   fs partition point
+  read-only                             ; why the volume cannot be changed, a string, or NIL
   (mutex (make-mutex :name "NTFS volume")))
 
 (defvar %*ntfs-mounts* '() "The mounted NTFS volumes.")
@@ -30,24 +32,40 @@
                 (:directory-p (ntfs-directory-p fs rest))
                 (:files (ntfs-files fs rest (first arguments)))
                 ((:store :delete :delete-directory :rename :make-directory)
-                 (%file-error rest "~A: the NTFS volume at ~A is read-only" rest (%ntfs-mount-point m))))
+                 (when (%ntfs-mount-read-only m)
+                   (%file-error rest "~A: the NTFS volume at ~A is read-only: ~A" rest (%ntfs-mount-point m)
+                                (%ntfs-mount-read-only m)))
+                 (ecase operation
+                   (:store (ntfs-store fs rest (%contents-octets (first arguments))))
+                   (:delete (ntfs-delete fs rest))
+                   (:delete-directory (ntfs-delete-directory fs rest))
+                   (:rename (ntfs-rename fs rest (first arguments)))
+                   (:make-directory (ntfs-make-directory fs rest)))))
             (ntfs-error (e) (%file-error rest "~A: ~A" rest e))))))))
 
-(defun %ntfs-mount (d p at)
-  "Mounts the NTFS volume of partition P of device D, read-only (MOUNT calls this); the mount point."
+(defun %ntfs-mount (d p at &optional read-only)
+  "Mounts the NTFS volume of partition P of device D (MOUNT calls this), read-only when READ-ONLY
+or when it cannot be changed; the mount point."
   (when (%ntfs-mounted-p d (partition-first p)) (error "~A is mounted already" p))
   (let* ((first (partition-first p))
-         (fs (ntfs-open (lambda (sector count) (block-read d (+ first sector) count)) (partition-sectors p)))
+         (fs (ntfs-open (lambda (sector count) (block-read d (+ first sector) count)) (partition-sectors p)
+                        :write (lambda (sector octets) (block-write d (+ first sector) octets))
+                        :flush (lambda () (block-flush d))))
+         (why (cond (read-only "asked")
+                    ((block-device-read-only d) "the device is read-only")
+                    ((partition-backup p) "the GPT was read from its backup")
+                    (t (ntfs-write-problem fs))))
          (point (if at
                     (let ((s (namestring (pathname at))))
                       (if (char= (char s (- (length s) 1)) #\/) s (concatenate 'string s "/")))
                     (%mount-point-for (ntfs-volume-label fs))))
-         (m (%make-ntfs-mount fs p point)))
+         (m (%make-ntfs-mount fs p point why)))
+    (when why (setf (%nv-write fs) nil))
     (push m %*ntfs-mounts*)
     (setq %*mounts* (sort (cons (cons point (%ntfs-handler m)) %*mounts*) #'> :key (lambda (x) (length (car x)))))
-    (format t "~&DJOS: mounted ~A (NTFS ~A ~S, ~D MiB) at ~A, read-only~:[~;; the volume is dirty: run chkdsk on it~]~%"
+    (format t "~&DJOS: mounted ~A (NTFS ~A ~S, ~D MiB) at ~A~@[, read-only: ~A~]~%"
             (block-device-name d) (ntfs-volume-version fs) (ntfs-volume-label fs)
-            (floor (ntfs-volume-bytes fs) (* 1024 1024)) point (ntfs-volume-dirty-p fs))
+            (floor (ntfs-volume-bytes fs) (* 1024 1024)) point why)
     point))
 
 (defun %ntfs-unmount (mount-point)
@@ -56,7 +74,10 @@
     (dolist (m (if mount-point
                    (remove-if-not (lambda (m) (string-equal (%ntfs-mount-point m) mount-point)) %*ntfs-mounts*)
                    %*ntfs-mounts*))
-      (call-with-mutex (%ntfs-mount-mutex m) (lambda () nil))   ; any read in progress ends first
+      ;; any operation in progress ends first; then the session's last writes, the dirty flag cleared
+      (call-with-mutex (%ntfs-mount-mutex m)
+        (lambda () (handler-case (ntfs-close (%ntfs-mount-fs m))
+                     (error (e) (format t "~&DJOS: ~A was not closed cleanly: ~A~%" (%ntfs-mount-point m) e)))))
       (setq %*ntfs-mounts* (remove m %*ntfs-mounts*)
             %*mounts* (remove (%ntfs-mount-point m) %*mounts* :key #'car :test #'string=)
             found t)
