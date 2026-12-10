@@ -27,6 +27,16 @@ environment variable DJOS_QEMU_ACCEL sets it at load; run-tests.lisp's --accel N
   "The QEMU arguments that select *QEMU-ACCELERATOR*."
   (list "-accel" (string-downcase (symbol-name *qemu-accelerator*))))
 
+(defvar *qemu-port-offset*
+  (let ((offset #-djos (uiop:getenv "DJOS_QEMU_PORT_OFFSET") #+djos nil))
+    (if (and offset (plusp (length offset))) (parse-integer offset) 0))
+  "Added to every fixed TCP port the QEMU tests give QEMU's serial line and monitor, so that test
+runs side by side (run-tests.lisp's children, which set DJOS_QEMU_PORT_OFFSET) do not collide.")
+
+(defun qemu-port (port)
+  "PORT, one of the QEMU tests' fixed ports, moved by *QEMU-PORT-OFFSET*."
+  (+ port *qemu-port-offset*))
+
 (defparameter *test-function* '(defun f (x) (+ x 1)))
 (defparameter *test-argument* 41)
 

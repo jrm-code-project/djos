@@ -99,7 +99,7 @@ besides letters and digits.")
         ((digit-char-p char) (string char))
         (t (error "No key for ~S" char))))
 
-(defun listener-session (image lines &key (port 45893) (timeout 600) (memory 2048) qemu-arguments)
+(defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 2048) qemu-arguments)
   "Boots the raw disk IMAGE in QEMU and sends LINES, one each time the listener prompts \"* \": a
 string goes to COM1; (:KEYS string) is typed on the PS/2 keyboard through QEMU's monitor, then
 Return.  Returns everything the guest wrote, up to the kernel's final message, the line that says an
@@ -295,7 +295,7 @@ not an image is reported and the initrd boots as usual."
     (djos-disk-image:write-data-disk data :size-mib 256 :cluster-bytes 2048)
     (unwind-protect
          ;; each boot on ports of its own: Windows may still hold the last one's for a while
-         (flet ((session (disk port lines) (listener-session disk lines :port port :timeout 900 :qemu-arguments drive))
+         (flet ((session (disk port lines) (listener-session disk lines :port (djos-kernel::qemu-port port) :timeout 900 :qemu-arguments drive))
                 (has (output s)
                   (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
                 (lacks (output s)

@@ -157,8 +157,8 @@ files a little longer.  Leftovers are not a test failure."
   (monitor nil :read-only t)
   (text (make-array 0 :element-type 'character :adjustable t :fill-pointer 0) :read-only t))
 
-(defparameter *serial-port* 45931)
-(defparameter *monitor-port* 45932)
+(defparameter *serial-port* (djos-kernel::qemu-port 45931))
+(defparameter *monitor-port* (djos-kernel::qemu-port 45932))
 
 (defun connect (port)
   (require :sb-bsd-sockets)

@@ -1,9 +1,11 @@
 ;;; Usage: sbcl --non-interactive --load run-tests.lisp [--no-qemu] [--windows] [--lap] [--selfhost]
 ;;;        [--accel tcg|whpx|kvm|hvf] [--serial]
 ;;; Loads LAP and DJOS from sibling directories and runs every test suite.  The host suites run first;
-;;; then the QEMU suites run side by side, in child SBCLs: KERNEL; OS-QEMU then CLC-QEMU; and with
-;;; --selfhost each test of CLC-SELFHOST.  Each child has a temporary directory of its own (TEMP, TMP and TMPDIR),
-;;; so the files the suites build in it cannot collide, and its output comes prefixed with its group.
+;;; then the QEMU suites run side by side, in child SBCLs: KERNEL in three shards, OS-QEMU, CLC-QEMU
+;;; in three shards, and with --selfhost each test of CLC-SELFHOST.  Each child has a temporary
+;;; directory of its own (TEMP, TMP and TMPDIR), so the files the suites build in it cannot collide,
+;;; and its own fixed QEMU ports (DJOS_QEMU_PORT_OFFSET, djos-kernel:qemu-port); its output comes
+;;; prefixed with its group.
 ;;; --serial runs the QEMU suites one after another in this process instead.
 ;;; (--suites A,B, used for the children, runs just those suites.)
 
@@ -37,17 +39,25 @@
 
 (defun option? (name) (member name sb-ext:*posix-argv* :test #'string=))
 
-(defun run-suite (system package suite &optional test)
-  "Runs SUITE (or only its TEST, a name) from SYSTEM's PACKAGE and says how long it took."
+(defun load-suite-system (system)
   (asdf:find-system (subseq system 0 (position #\/ system)))
   (ql:quickload system :silent t)
   (when (and *accel* (find-package "DJOS-KERNEL"))
     (setf (symbol-value (find-symbol "*QEMU-ACCELERATOR*" "DJOS-KERNEL"))
-          (intern (string-upcase *accel*) "KEYWORD")))
+          (intern (string-upcase *accel*) "KEYWORD"))))
+
+(defun run-suite (system package suite &optional tests label)
+  "Runs SUITE from SYSTEM's PACKAGE, or only its TESTS (names) when given, and says how long it took,
+naming it LABEL (else SUITE)."
+  (load-suite-system system)
   (let ((start (get-internal-real-time)))
-    (unless (fiveam:run! (find-symbol (or test suite) package))
+    (unless (if tests
+                (let ((results (loop for name in tests append (fiveam:run (find-symbol name package)))))
+                  (fiveam:explain! results)
+                  (fiveam:results-status results))
+                (fiveam:run! (find-symbol suite package)))
       (push system *failed*))
-    (format t "~&SUITE ~A~@[/~A~]: ~D s~%" suite test (round (- (get-internal-real-time) start) internal-time-units-per-second))
+    (format t "~&SUITE ~A: ~D s~%" (or label suite) (round (- (get-internal-real-time) start) internal-time-units-per-second))
     (finish-output)))
 
 (defparameter *qemu-suites*
@@ -57,13 +67,6 @@
     ("CLC-SELFHOST" "djos-clc/test" "DJOS-CLC-TEST"))
   "The suites that boot QEMU: (suite system package).")
 
-(defun run-named-suites (names)
-  "Runs the QEMU suites NAMES in order; a name SUITE/TEST runs one test of SUITE."
-  (dolist (name names)
-    (let ((slash (position #\/ name)))
-      (destructuring-bind (suite system package) (assoc (subseq name 0 slash) *qemu-suites* :test #'string=)
-        (run-suite system package suite (and slash (subseq name (1+ slash))))))))
-
 (defun suite-test-names (suite package)
   "The names of SUITE's tests, in definition order (SUITE's system is loaded)."
   (mapcar #'symbol-name
@@ -71,17 +74,61 @@
                             (funcall (find-symbol "TESTS" "IT.BESE.FIVEAM")
                                      (fiveam:get-test (find-symbol suite package)))))))
 
+(defparameter *shard-together*
+  '(("CLC-QEMU" "QUICKLISP-VOLUME" "QUICKLISP-GENESIS-DISK" "ASDF-LOAD-SYSTEM"))
+  "(suite test ...): tests that share a costly once-per-process setup (here QUICKLISP-UNITS, which
+cross-compiles ASDF, UIOP and the Quicklisp client), so a sharded suite runs them in its first shard,
+and nothing else there (they are a shard's worth).")
+
+(defun shard-test-names (suite package k n)
+  "The tests of shard K (from 1) of N of SUITE in definition order: *SHARD-TOGETHER*'s tests in
+shard 1, the others dealt round-robin over the other shards (over all N when there are none)."
+  (let* ((together (rest (assoc suite *shard-together* :test #'string=)))
+         (first (if (and together (> n 1)) 2 1))
+         (index -1))
+    (loop for name in (suite-test-names suite package)
+          when (if (member name together :test #'string=)
+                   (= k 1)
+                   (and (>= k first) (= (mod (incf index) (- n (1- first))) (- k first))))
+            collect name)))
+
+(defun run-named-suites (names)
+  "Runs the QEMU suites NAMES in order: a name SUITE runs the suite, SUITE/TEST one of its tests,
+SUITE#K-N shard K (from 1) of N of its tests (SHARD-TEST-NAMES)."
+  (dolist (name names)
+    (let* ((slash (position #\/ name))
+           (hash (position #\# name))
+           (suite (subseq name 0 (or slash hash))))
+      (destructuring-bind (system package) (rest (assoc suite *qemu-suites* :test #'string=))
+        (cond (slash (run-suite system package suite (list (subseq name (1+ slash))) name))
+              (hash (let* ((dash (position #\- name :start hash))
+                           (k (parse-integer name :start (1+ hash) :end dash))
+                           (n (parse-integer name :start (1+ dash))))
+                      (load-suite-system system)
+                      (run-suite system package suite (shard-test-names suite package k n) name)))
+              (t (run-suite system package suite)))))))
+
+(defun shards (suite n)
+  "The group names of SUITE in N shards, one group each."
+  (loop for k from 1 to n collect (list (format nil "~A#~D-~D" suite k n))))
+
 (defun group-label (group)
   "How a group's output is labelled, and its temporary directory named: its first suite or test."
-  (substitute #\- #\/ (first group)))
+  (substitute #\- #\# (substitute #\- #\/ (first group))))
 
 (defun run-suite-groups (groups)
   "Runs each group of QEMU suites (a list of names) in a child SBCL, all groups at once; their output,
 line by line with the group's first suite as prefix.  Records a group that fails in *FAILED*."
+  ;; compile every test system here first: children compiling the same file into ASDF's cache at
+  ;; once collide on Windows (the rename of a fresh FASL is refused)
+  (dolist (system (remove-duplicates (mapcar #'second *qemu-suites*) :test #'string=))
+    (load-suite-system system))
   (let ((lock (sb-thread:make-mutex))
         (children '()))
-    (dolist (group groups)
-      (let* ((temp (merge-pathnames (format nil "djos-tests-~(~A~)/" (group-label group)) (uiop:temporary-directory)))
+    (loop for group in groups
+          for index from 0
+          do (let* ((group group)       ; a binding of its own, for the output thread's closure
+                    (temp (merge-pathnames (format nil "djos-tests-~(~A~)/" (group-label group)) (uiop:temporary-directory)))
              (native (substitute #\\ #\/ (namestring temp)))
              (child (progn
                       (ensure-directories-exist temp)
@@ -92,9 +139,11 @@ line by line with the group's first suite as prefix.  Records a group that fails
                                                   (and *accel* (list "--accel" *accel*)))
                                           :input nil :output :stream :error :output :wait nil
                                           :environment (append (list "DJOS_TESTS_HEAP=1" (format nil "TEMP=~A" native)
+                                                                     ;; fixed QEMU ports apart: one child's span 82 ports
+                                                                     (format nil "DJOS_QEMU_PORT_OFFSET=~D" (* 100 index))
                                                                      (format nil "TMP=~A" native) (format nil "TMPDIR=~A" native))
                                                                (remove-if (lambda (e) (member (subseq e 0 (or (position #\= e) 0))
-                                                                                              '("DJOS_TESTS_HEAP" "TEMP" "TMP" "TMPDIR")
+                                                                                              '("DJOS_TESTS_HEAP" "DJOS_QEMU_PORT_OFFSET" "TEMP" "TMP" "TMPDIR")
                                                                                               :test #'string-equal))
                                                                           (sb-ext:posix-environ)))))))
         (push (list group child
@@ -128,9 +177,12 @@ line by line with the group's first suite as prefix.  Records a group that fails
 (run-suite "djos-compiler/test" "DJOS-COMPILER-TEST" "COMPILER")
 (run-suite "djos-os/test" "DJOS-OS-TEST" "OS")
 (run-suite "djos-clc/test" "DJOS-CLC-TEST" "CLC")
-;; the QEMU suites; --selfhost adds CLC compiling itself on the target to fixed points (D42, D48),
-;; each of those long tests in a child of its own
-(let ((groups (append (and (not (option? "--no-qemu")) '(("KERNEL") ("OS-QEMU" "CLC-QEMU")))
+;; the QEMU suites, KERNEL and CLC-QEMU in three shards each; --selfhost adds CLC compiling itself
+;; on the target to fixed points (D42, D48), each of those long tests in a child of its own
+(let ((groups (append (and (not (option? "--no-qemu"))
+                           (if (option? "--serial")
+                               '(("KERNEL" "OS-QEMU" "CLC-QEMU"))
+                               (append (shards "KERNEL" 3) '(("OS-QEMU")) (shards "CLC-QEMU" 3))))
                       (and (option? "--selfhost")
                            (if (option? "--serial")
                                '(("CLC-SELFHOST"))

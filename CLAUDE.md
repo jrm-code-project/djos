@@ -26,8 +26,11 @@ sbcl --non-interactive --load build.lisp     # build/djos.img (GPT+FAT32 ESP), b
 sbcl --non-interactive --load make-data-disk.lisp   # data/djos-data.vhdx (run scripts do this when missing)
 
 # the host suites in order: CONSTANTS, GC-SIM, GC-GEN-SIM, SYSRAW, COMPILER, OS, CLC (about 30 s); then the
-# QEMU suites side by side in child SBCLs, output prefixed [GROUP]: KERNEL | OS-QEMU then CLC-QEMU | with
-# --selfhost one child per CLC-SELFHOST test.  Each suite prints "SUITE NAME: N s".
+# QEMU suites side by side in child SBCLs, output prefixed [GROUP]: KERNEL in 3 shards (SUITE#K-N, tests
+# dealt round-robin) | OS-QEMU | CLC-QEMU in 3 shards (the Quicklisp tests together in the first) | with
+# --selfhost one child per CLC-SELFHOST test.  Each child has its own TEMP and its own fixed QEMU ports
+# (env DJOS_QEMU_PORT_OFFSET; a test's fixed port goes through djos-kernel::qemu-port).  Each prints
+# "SUITE NAME: N s".
 sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options [--no-qemu] [--windows] [--lap] [--selfhost] [--serial]
 # --no-qemu skips the QEMU suites; --windows runs WINDOWS (elevated, Mount-VHD); --lap runs LAP's suite;
 # --selfhost adds CLC-SELFHOST (the target compiles CLC, its runtime, kernel and disk to fixed points;

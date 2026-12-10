@@ -66,7 +66,7 @@ the serial port (over TCP, because file character devices cannot take input on W
          (boot (merge-pathnames "esp/EFI/BOOT/" root))
          ;; a fresh file per boot: on Windows a QEMU just killed may still hold the previous one
          (serial (merge-pathnames (format nil "serial-~D.txt" (incf *boot-count*)) root))
-         (port 45871))
+         (port (djos-kernel::qemu-port 45871)))
     (ensure-directories-exist boot)
     (ignore-errors (when (probe-file serial) (delete-file serial)))
     (build-kernel! (merge-pathnames "BOOTX64.EFI" boot) function argument :fault fault
@@ -696,7 +696,7 @@ bundle, WARM-BYTES are sent to it (a 32-bit little-endian length, then the bytes
 data disk, is attached as virtio-blk as the OS image does (DATA-DISK.md 5).  Returns the serial
 output up to EXPECT."
   (require :sb-bsd-sockets)
-  (let* ((port 45871)
+  (let* ((port (djos-kernel::qemu-port 45871))
          (process (sb-ext:run-program
                    *qemu*
                    (append

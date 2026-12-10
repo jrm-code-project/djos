@@ -5,6 +5,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- KERNEL and CLC-QEMU in three shards each (2026-12-10).
+  - A group name `SUITE#K-N` runs shard K of N of the suite's tests, dealt round-robin.
+    CLC-QEMU's Quicklisp tests (`*shard-together*`) share a costly setup, compiling
+    `quicklisp-units` once per process, so they make up its first shard alone.
+  - Each child gets its own fixed QEMU ports through `DJOS_QEMU_PORT_OFFSET` (100 × its index;
+    `djos-kernel::qemu-port`).
+  - The parent compiles the test systems before it starts the children. Without that, two
+    children wrote `kernel-test.fasl` into ASDF's cache at once, and Windows refused one of them
+    the rename.
+  - Times with 10 children at once:
+    - KERNEL shards 252, 257 and 262 s;
+    - OS-QEMU 145 s;
+    - CLC-QEMU shards 272, 297 and 217 s;
+    - CLC-SELFHOST 197, 231 and 662 s.
+    - All 844 checks pass. Without `--selfhost` the QEMU part takes about 5 minutes; with it,
+      `runtime-build-fixed-point` sets the length of the run, 11 min 40 s.
+
 - The QEMU suites trimmed and run side by side (2026-12-09).
   - Before, one after another under WHPX: KERNEL 579 s (108 tests, 178 boots), OS-QEMU 81 s,
     CLC-QEMU 640 s, CLC-SELFHOST 1022 s; about 39 minutes with the host suites.
