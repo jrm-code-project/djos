@@ -5,6 +5,21 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Lazy TLB flush for unmapped guard pages; large objects zeroed outside the lock (2026-12-09, D64,
+  D63).
+  - New CLC-QEMU test `tlb-generation-smp` (5 checks, `-smp 4`) passed twice alone: 6 new thread
+    areas make 6 unmaps, reused areas none, and no CPU is ahead of the generation. In one run
+    `(0 0 0 1)`, one CPU had not switched since the last unmap; it flushes at its next switch.
+  - Large objects (24 KiB arrays, 20,000 per thread): 1, 2 and 4 threads took 201, 280-286 and
+    359-372 ms (from 200, 289-298 and 394). Memory bandwidth limits them, not the lock.
+
+  Full run, `--accel whpx --selfhost`, 35 min 41 s: 1,408 of 1,411 checks.
+  - `kernel-fixed-point`: the new kernel equals the host's, 225,792 bytes.
+  - The 3 failures were all in CLC-QEMU `tcp-connections`'s real-internet part: the HTTP request to
+    beta.quicklisp.org (52.84.158.36) got nothing in 30 s. `quicklisp-setup` and
+    `quicklisp-volume` reached the same host in the same run, and `tcp-connections` alone then
+    passed 3 times out of 3 (9 checks each).
+
 - Per-thread vector regions (2026-12-09, D63). Measured under `-smp 4`, WHPX, each thread making 1M
   objects, no collection, before → after:
   - closures: 1 thread 16 → 7 ms, 2 threads 120 → 11 ms, 4 threads 482 → 20 ms;

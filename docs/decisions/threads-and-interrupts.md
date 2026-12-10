@@ -420,6 +420,9 @@ Conses took 4, 6 and 8 ms.
   so it reaches any object of the region. Card scanning reads only older generations.
 - **Everything else stays under the lock:** larger objects, a refill when the vector half cannot
   hold the object, and the collections themselves.
+  - A larger object takes the lock only to bump the free pointer and write its header and length.
+    Its contents are zeroed (`rep stosq`) after the lock is released, so one large array does not
+    hold up every other thread's refill while it is zeroed.
 - A nursery collection empties every thread's vector region, as it does the cons regions.
   `generation-bytes` 0 leaves out the running thread's unused region.
 - **Against the specs:** GC.md 3.1 and THREADS.md 3 give a thread a boxed and an unboxed region.
@@ -444,3 +447,31 @@ collections. Every object stays exact.
 - Larger objects, the refills, the DMA pool and the page tables still share the one kernel lock.
 - The 4-thread closure case is still about 3× the 1-thread one. What remains is memory bandwidth
   and, probably, WHPX backing guest pages on first touch, not the lock.
+
+## D64. A page unmapped at run time is flushed lazily: a TLB generation each CPU catches up with before it switches to a thread (D45 step 5; OS.md 7)
+**Problem.** `:thread-create` unmaps the 2 MiB guard page below each new thread area it carves from
+the boot heap, while other CPUs run. `:unmap-2m` reloaded CR3 on its own CPU only. Another CPU
+holding a translation for that page would let a stack overflow run through the guard instead of
+faulting. It could hold one only from a speculative page walk, since the page lies above
+everything the boot heap has handed out: improbable, but allowed by the architecture.
+
+**Decision.**
+- The interrupt state block has a TLB generation (`:tlb-generation`, offset 256). `:unmap-2m`
+  increments it after its local flush; at run time it runs under the kernel lock.
+- Each per-CPU block records the generation it last flushed at (`:tlb-generation`, #x78).
+  `:irq-switch-to`, before it restores a thread's context, reloads CR3 if the CPU's generation is
+  behind, and records the new one.
+- **Why no IPI:** the only page unmapped at run time is a new area's guard. Only that area's thread
+  can reach it, and that thread runs only after a switch to it on some CPU, which flushes first.
+  This needs no IPI, so it cannot deadlock with a CPU spinning for the kernel lock with interrupts
+  off.
+- A reused area (`:free-areas`) keeps its unmapped guard and unmaps nothing.
+
+**Result.** CLC-QEMU `tlb-generation-smp` (`-smp 4`):
+- 6 threads on new areas make 6 unmaps, and 6 more on the reused areas none;
+- no CPU is ever ahead of the generation;
+- the CPUs that switched since have caught up. In one run, `(0 0 0 1)` showed one CPU behind until
+  its next switch.
+
+**Limitation.** Unmapping memory that running threads may be using (freeing heap or DMA pages)
+still needs a synchronous shootdown IPI. Nothing does that yet.

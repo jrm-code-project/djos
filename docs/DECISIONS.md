@@ -93,6 +93,7 @@ subject, or in a new file listed here.
 | D61 | ASDF compiles with the native compiler: Quicklisp boots carry CLC, `load` links native FASLs | [network.md](decisions/network.md) |
 | D62 | A mounted LFS volume keeps its directory tree; mount operation `:date` gives file dates without reading files; `load` reads a file once | [storage-and-images.md](decisions/storage-and-images.md) |
 | D63 | Each thread allocates small vectors, strings and closures from its own region, without the kernel lock | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D64 | A page unmapped at run time is flushed lazily: a TLB generation each CPU catches up with before it switches to a thread | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

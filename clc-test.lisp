@@ -514,6 +514,35 @@ nursery collections, a large vector now and then on the locked path; every kept 
     (is (plusp (or (output-number "REGIONS-GCS" output) 0)) "no collection ran:~%~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
+(test tlb-generation-smp
+  "Unmapping a new thread area's guard page bumps the TLB generation; a CPU flushes when it switches
+to a thread with its generation behind (D64).  Reused areas unmap nothing."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (let ((before (djos-system::%interrupt-field 256)))
+                     (let ((threads (loop repeat 6 collect (djos-system::make-thread
+                                                            (lambda () (let ((x 0)) (dotimes (i 3000000) (setq x (+ x 1))) x))))))
+                       (format t "~&TLB-JOINED ~S~%" (mapcar #'djos-system::join-thread threads)))
+                     (let ((after-new (djos-system::%interrupt-field 256)))
+                       (mapc #'djos-system::join-thread
+                             (loop repeat 6 collect (djos-system::make-thread (lambda () 1))))
+                       (sleep 1/10)
+                       (let ((base (djos-system::%interrupt-field 192))
+                             (now (djos-system::%interrupt-field 256)))
+                         (format t "~&TLB-NEW ~D~%TLB-REUSED ~D~%TLB-CPUS ~S~%" (- after-new before) (- now after-new)
+                                 (loop for i below (djos-system::%interrupt-field 176)
+                                       collect (- now (djos-system::%mem-ref32 (+ base (* i #x9000) #x78)))))))))
+                 :timeout 600 :qemu-arguments '("-smp" "4"))))
+    (flet ((list-after (label)
+             (let ((p (search label output)))
+               (and p (ignore-errors (read-from-string output t nil :start (+ p (length label) 1)))))))
+      (is (search "TLB-JOINED (3000000 3000000 3000000 3000000 3000000 3000000)" output) "~A" output)
+      (is (eql 6 (output-number "TLB-NEW" output)) "six new areas, six unmaps:~%~A" output)
+      (is (eql 0 (output-number "TLB-REUSED" output)) "reused areas unmap nothing:~%~A" output)
+      (let ((behind (list-after "TLB-CPUS")))
+        (is (and behind (every (lambda (b) (>= b 0)) behind)) "a CPU ahead of the generation: ~S" behind)
+        (is (<= 3 (count 0 behind)) "too few CPUs flushed: ~S" behind)))))
+
 ;;; ---- device interrupts and blocking (M6, D47)
 
 (test blocking-waits

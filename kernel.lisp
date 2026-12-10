@@ -317,6 +317,9 @@ map at +#x100).  R8 = PML4."
     (mov :qword (@ :rax) 0)
     (mov :rax :cr3)
     (mov :cr3 :rax)
+    ;; D64: the other CPUs flush before they next switch to a thread (only a thread that has not
+    ;; run yet can reach this page: the guard of a new thread area)
+    (add :qword ,(interrupt-field :tlb-generation) 1)
     (pop :rdx)
     (pop :rax)
     (ret)))
@@ -1352,7 +1355,9 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     :card-base 232                       ; R12 (the biased card table), for the APs
     :trampoline 240                      ; the AP start-up page below 1 MiB, or 0
     ;; device interrupts (D47; OS.md 4.1, HAL.md 6.4)
-    :next-vector 248)                    ; the next device vector to hand out
+    :next-vector 248                     ; the next device vector to hand out
+    ;; TLB (D64): bumped by each unmap; a CPU behind it flushes before it switches to a thread
+    :tlb-generation 256)
   "Byte offsets of the interrupt state block's fields.")
 
 (defconstant +timer-vector+ #xF8 "VEC_TIMER (OS.md 4.1).")
@@ -1401,7 +1406,7 @@ exiting thread in the first 4 KiB, then the idle thread's 16 KiB stack (top at #
 
 (defparameter *cpu-fields*
   '(:self #x00 :cpu-id #x08 :apic-id #x10 :current-thread #x18 :idle-thread #x20
-    :online #x58 :slice #x60 :parked #x70
+    :online #x58 :slice #x60 :parked #x70 :tlb-generation #x78
     :gdt #x100 :gdtr #x140 :tss #x180 :idle-block #x400 :exit-stack #x1000
     :idle-stack #x5000 :ist-stack #x9000)
   "Byte offsets in a per-CPU block (OS.md 3.2); GS holds the running CPU's.  :CURRENT-THREAD is the
@@ -1970,6 +1975,14 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov (@ (+ :rcx ,(thread-offset :cpu))) :rdx)
     (mov ,(cpu-field :current-thread) :rcx)
     (add :qword ,(interrupt-field :switches) 1)
+    ;; D64: a page was unmapped since this CPU last flushed: flush before running the thread
+    (mov :rdx ,(interrupt-field :tlb-generation))
+    (cmp :rdx ,(cpu-field :tlb-generation))
+    (je :irq-switch-tlb-current)
+    (mov ,(cpu-field :tlb-generation) :rdx)
+    (mov :rdx :cr3)
+    (mov :cr3 :rdx)
+    (:label :irq-switch-tlb-current)
     (mov :rsp (@ (+ :rcx ,(thread-offset :saved-context))))
     (call :sched-unlock)
     (jmp :irq-return)
@@ -5405,19 +5418,24 @@ the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp
       (mov :rcx (@ (+ :rsp 8)))
       (mov (@ (+ :rax 8)) :rcx)
       (lea :r8 (@ (+ :rax 16)))
-      (:label :vector-alloc-zero)
-      (cmp :r8 :rdx)
-      (jae :vector-alloc-zeroed)
-      (mov :qword (@ :r8) 0)
-      (add :r8 8)
-      (jmp :vector-alloc-zero)
-      (:label :vector-alloc-zeroed)
-      (or :rax ,djos-constants:+other-lowtag+)
+      (mov :rcx :rdx)                      ; the object's end
       (add :rsp 24)
       (pop :rsi)
       (pop :rdi)
       (pop :rdx)
       (call :kunlock)
+      ;; its contents zeroed outside the lock (D63: no collection walks the object before this
+      ;; thread leaves kernel text)
+      (push :rdi)
+      (push :rax)
+      (mov :rdi :r8)
+      (sub :rcx :r8)
+      (shr :rcx 3)
+      (xor :eax :eax)
+      ,@(djos-sysraw:intrinsic-template :fill-words)
+      (pop :rax)
+      (pop :rdi)
+      (or :rax ,djos-constants:+other-lowtag+)
       (ret)
       ;; RAX = simple-base-string descriptor; prints its characters (NUL-terminated), keeps RAX/RDX/RDI/RSI
       (:label :write-string)

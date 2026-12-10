@@ -329,11 +329,13 @@ spec and DECISIONS.md, never silently.
 
 ## 11. Immediate Next Actions
 
-1. Split the rest of the kernel lock (D45 step 5) where contention shows: a DMA pool lock, a
-   page-table lock. Small vectors, strings and closures no longer take it (D63); measure under
-   `-smp 4` as D63 did before splitting. (Quicklisp: `quickload` compiles natively, and with
+1. A synchronous TLB shootdown IPI before anything unmaps memory that running threads may use, such
+   as freeing heap or DMA pages (D45 step 5). The guard pages of new thread areas are flushed
+   lazily (D64).
+2. Split the rest of the kernel lock (DMA pool, page tables) only if a workload shows contention.
+   Measured under `-smp 4` (D63): small objects no longer take it, and large objects are limited by
+   memory bandwidth, not the lock. (Quicklisp: `quickload` compiles natively, and with
    `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.)
-2. Add a TLB shootdown IPI before anything unmaps pages at run time (D45 step 5).
 
 ---
 
