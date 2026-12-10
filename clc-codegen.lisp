@@ -1770,6 +1770,38 @@ than this function did, since every caller restores RSP from its own frame."
   (emit '(call :generic-interrupt-state) '(shl :rax 1))
   (single ctx))
 
+;;; Images (D65, SAVE-RESTORE.md 9)
+
+(defprim djos-system::%static-base (0) (args ctx)
+  ;; the static space's address (constants.lisp +STATIC-BASE+): static root slots at +1024, the GC
+  ;; state at +128, the boot member count at +2040 and the member table at +2048, the TLS counter at
+  ;; +8192
+  (emit `(mov :rax ,(fixnum-value djos-constants:+static-base+)))
+  (single ctx))
+
+(defprim djos-system::%image-snapshot (0) (args ctx)
+  ;; a full collection, then the image of the heap that survived it (kernel export
+  ;; GENERIC-IMAGE-SNAPSHOT, SAVE-RESTORE.md 8.3) as an octet vector, or NIL when generation 3 has no
+  ;; room for it.  The kernel makes a string; it is relabelled, as %MAKE-OCTETS does.  The routine
+  ;; keeps RDX, RDI and RSI, which are roots meanwhile.
+  (let ((none (new-label "NOIMAGE")))
+    (emit '(call :generic-image-snapshot)
+          `(cmp :rax ,+nil+) `(je ,none)
+          `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+)))
+                ,(djos-constants:widetag :simple-array-unsigned-byte-8))
+          `(:label ,none)))
+  (single ctx))
+
+(defprim djos-system::%image-install (1) (args ctx)
+  ;; (%image-install address): installs the checked image whose frame 0 starts at ADDRESS (kernel
+  ;; export GENERIC-IMAGE-INSTALL): its heap into generation 3, its pointers relocated, its static
+  ;; roots; 0, or 1 when generation 3 has no room.  The routine clobbers RDX, RDI and RSI.
+  (cg-args args) (pa-begin)
+  (emit '(push :rdx) '(push :rdi) '(push :rsi)
+        '(sar :rax 1) '(call :generic-image-install) '(shl :rax 1)
+        '(pop :rsi) '(pop :rdi) '(pop :rdx))
+  (pa-end) (single ctx))
+
 (defprim djos-system::%call-unit-entry (1) (args ctx)
   ;; calls the entry of a linked unit (CLC-UNIT-name: it builds the constants and runs the toplevel
   ;; forms); returns the toplevel function's value

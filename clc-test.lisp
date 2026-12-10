@@ -1056,6 +1056,129 @@ equal and the volume marked clean."
                (is (not (logbitp 0 (aref disk (+ base #x41))))))))
       (ignore-errors (delete-file file)))))
 
+;;; ---- bootable images (D65, SAVE-RESTORE.md 9)
+
+(defparameter *image-main-forms*
+  '((defun image-report (tag)
+      (format t "~&~A-LIST ~S~%" tag *image-list*)
+      (format t "~&~A-TABLE ~S ~S ~S~%" tag (gethash *image-key* *image-table*) (gethash 'image-symbol *image-table*)
+              (hash-table-count *image-table*))
+      (format t "~&~A-GF ~S ~S~%" tag (image-describe *image-point*) (image-describe 7))
+      (format t "~&~A-CLOSURE ~S~%" tag (funcall *image-closure*))
+      (format t "~&~A-LATER ~S~%" tag (linked-later 5))
+      (format t "~&~A-SPECIAL ~S ~S~%" tag (let ((*image-special* 20)) (image-special)) (image-special))
+      (format t "~&~A-READ ~S~%" tag (read-from-string "(a b #\\c 1.5 \"s\")"))
+      (format t "~&~A-EVAL ~S~%" tag (eval '(let ((x 3)) (* x x))))
+      (format t "~&~A-INTERN ~S~%" tag (eq (intern "IMAGE-REPORT" (symbol-package 'image-report)) 'image-report))
+      ;; a few collections: the restored heap is the collector's like any other
+      (let ((before (djos-system::%gc-count)) (keep '()))
+        (dotimes (i 5000) (push (make-array 2000 :initial-element i) keep) (when (> (length keep) 20) (setq keep (subseq keep 0 10))))
+        (format t "~&~A-GC ~:[NONE~;SOME~] ~S ~S ~S~%" tag (> (djos-system::%gc-count) before)
+                (gethash *image-key* *image-table*) (image-describe *image-point*) *image-list*)))
+    (defun image-special () *image-special*)
+    (defun image-main ()
+      (image-report "IMAGE")
+      ;; the devices were forgotten: the disk is found and mounted again, and a second image saved
+      (format t "~&IMAGE-MOUNTED ~A~%" (djos-system::mount 0))
+      (djos-system::save-lisp-and-die "/djos/second.core" :toplevel 'image-main-2))
+    (defun image-main-2 ()
+      (image-report "SECOND")
+      :second-done))
+  "Run by the booted images of IMAGE-SAVE-AND-BOOT.")
+
+(test image-save-and-boot
+  "An image (D65): a genesis boot saves its heap and the code of every unit it linked, then a boot from
+that image alone (no module loaded) finds the same objects, calls the same code and collects; it saves
+again, and that image boots too."
+  (let ((file (merge-pathnames (format nil "djos-image-~D.img" (random 1000000 (make-random-state t)))
+                               (uiop:temporary-directory)))
+        (later (fasl-bundle (list (djos-clc::unit-object-bytes
+                                   '((in-package "DJOS-CL-USER") (defun linked-later (x) (list :later x)))
+                                   :name "LATER")))))
+    (djos-disk-image:write-disk-image file (list (cons "README.TXT" (map 'vector #'char-code "images"))) :size-mib 256)
+    (unwind-protect
+         (labels ((disk-args () (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
+                                      "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))
+                  (disk-file (name)
+                    (let ((disk (with-open-file (in file :element-type '(unsigned-byte 8))
+                                  (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
+                      (let ((b (djos-disk-image:read-disk-file disk name)))
+                        (and b (coerce b '(simple-array (unsigned-byte 8) (*)))))))
+                  (boot-image (image expect)
+                    (let ((start (get-internal-real-time)))
+                      (values (boot-bundle (djos-cold::member-frame (split-runtime) 0) :initrd image :memory 1024 :timeout 600
+                                           ;; the kernel BOOT-SPLIT built: the same DMA pool
+                                           :dma-pool-bytes (* 32 1024 1024)
+                                           :expect expect :qemu-arguments (disk-args))
+                              (/ (- (get-internal-real-time) start) internal-time-units-per-second 1.0))))
+                  (has (output s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
+                  (report (output tag)
+                    (has output (format nil "~A-LIST (1 2 3 \"three\" #\\x 1.5d0 1267650600228229401496703205376 3/4)" tag))
+                    (has output (format nil "~A-TABLE :FOUND :SYMBOL 2" tag))
+                    (has output (format nil "~A-GF (:POINT 1) (:INTEGER 7)" tag))
+                    (has output (format nil "~A-LATER (:LATER 5)" tag))
+                    (has output (format nil "~A-SPECIAL 20 10" tag))
+                    (has output (format nil "~A-READ (A B #\\c 1.5 \"s\")" tag))
+                    (has output (format nil "~A-EVAL 9" tag))
+                    (has output (format nil "~A-INTERN T" tag))
+                    (has output (format nil "~A-GC SOME :FOUND (:POINT 1) (1 2 3 \"three\" #\\x 1.5d0 1267650600228229401496703205376 3/4)" tag))))
+           (let* ((start (get-internal-real-time))
+                  (first (boot-split
+                          (append
+                           '((in-package "DJOS-CL-USER")
+                             (format t "~&MOUNTED ~A~%" (djos-system::mount 0))
+                             (defvar *image-list* (list 1 2 3 "three" #\x 1.5d0 (expt 2 100) 3/4))
+                             (defvar *image-key* (list :key))
+                             (defvar *image-table* (make-hash-table :test 'eq))
+                             (setf (gethash *image-key* *image-table*) :found (gethash 'image-symbol *image-table*) :symbol)
+                             (defclass image-point () ((x :initarg :x :reader image-point-x) (y :initarg :y)))
+                             (defvar *image-point* (make-instance 'image-point :x 1 :y 2))
+                             (defgeneric image-describe (x))
+                             (defmethod image-describe ((x integer)) (list :integer x))
+                             (defmethod image-describe ((x image-point)) (list :point (image-point-x x)))
+                             (defvar *image-closure* (let ((n 0)) (lambda () (setq n (+ n 1)))))
+                             (defvar *image-special* 10)
+                             ;; a unit linked at run time (system.lisp %LINK-UNIT), not by genesis
+                             (djos-system::load-warm-modules :verbose nil)
+                             (djos-system::%fasload-octets
+                              (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/later.lfb"))))
+                           *image-main-forms*
+                           '((format t "~&FIRST-CLOSURE ~S~%" (funcall *image-closure*))
+                             (format t "~&FIRST-LATER ~S~%" (linked-later 4))
+                             (djos-system::save-lisp-and-die "/djos/test.core" :toplevel 'image-main)))
+                          :extra-files (list (cons "/extra/later.lfb" later))
+                          :memory 1024 :timeout 600 :expect "DJOS: saved image" :qemu-arguments (disk-args)))
+                  (first-seconds (/ (- (get-internal-real-time) start) internal-time-units-per-second 1.0)))
+             (has first "MOUNTED /djos/")
+             (has first "FIRST-CLOSURE 1")
+             (has first "FIRST-LATER (:LATER 4)")
+             (has first "DJOS: saved image /djos/test.core")
+             (sleep 1)
+             (let ((image (disk-file "test.core")))
+               (is (and image (> (length image) 100000)) "no image on the disk")
+               (when image
+                 (multiple-value-bind (second second-seconds) (boot-image image "DJOS: saved image")
+                   (has second "DJOS: genesis: image of ")
+                   (is (not (search "DJOS: fasloaded" second)) "an image boot loaded modules:~%~A" second)
+                   (has second "DJOS: image started")
+                   (report second "IMAGE")
+                   (has second "IMAGE-CLOSURE 2")
+                   (has second "IMAGE-MOUNTED /djos/")
+                   (has second "DJOS: saved image /djos/second.core")
+                   (format t "~&;; image: ~D bytes; genesis boot to the save ~,1F s, image boot to the second save ~,1F s~%"
+                           (length image) first-seconds second-seconds)
+                   (sleep 1)
+                   (let ((again (disk-file "second.core")))
+                     (is (and again (> (length again) 100000)) "no second image on the disk")
+                     (when again
+                       (let ((third (boot-image again "DJOS: compiled code returned")))
+                         (has third "DJOS: genesis: image of ")
+                         (is (not (search "DJOS: fasloaded" third)))
+                         (report third "SECOND")
+                         (has third "SECOND-CLOSURE 3")
+                         (has third "DJOS: compiled code returned")))))))))
+      (ignore-errors (delete-file file)))))
+
 ;;; ---- ACPI and the MADT (HAL.md H2, 6; D51)
 
 (test acpi-madt

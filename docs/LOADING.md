@@ -429,7 +429,30 @@ suite) boots the self-host disk. The target compiles `/src/compiler.lisp`, loads
 result, compiles it again and compares the two FASLs. If they match, CLC reproduces
 itself on DJOS.
 
-### 6.4 Testing programs against SBCL
+### 6.4 Saving an image
+
+Once a program is loaded, save the whole system as an **image** on a mounted volume:
+
+```lisp
+* (save-lisp-and-die "/data/my.core" :toplevel #'my-main)
+DJOS: unmounted /data/
+DJOS: saved image /data/my.core, 15240689 bytes
+```
+
+The image holds the heap and the code of every unit linked so far. Copy it to the boot
+volume as `\warm.bundle`, beside the same kernel. The next boot then loads no module:
+
+```
+DJOS: genesis: image of 15240689 bytes, 36 units
+DJOS: image started
+```
+
+The boot then calls `my-main`. Without `:toplevel`, the image starts the listener.
+Devices and mounts are found again at startup: mount volumes in your toplevel, as the
+listener does. `*init-hooks*` run before the toplevel, and `*save-hooks*` before the save.
+SAVE-RESTORE.md 9 and DECISIONS.md D65 have the details.
+
+### 6.5 Testing programs against SBCL
 
 To check that a program behaves on DJOS as on SBCL, add a corpus to `clc-tests/` and
 a test to the `CLC-QEMU` suite (`(test name (check-test-file "name"))`). The suite
@@ -462,4 +485,7 @@ differently.
 | `DJOS: genesis: initrd of N bytes, M files` | The genesis loader found the initrd |
 | `DJOS: genesis: <message>` | The genesis loader failed and halted |
 | `DJOS: fasloaded NAME, N bytes` | A native FASL was linked and run |
+| `DJOS: saved image PATH, N bytes` | `save-lisp-and-die` wrote the image; the machine halts |
+| `DJOS: genesis: image of N bytes, M units` | The staged bundle is an image; genesis relinks its units and installs its heap |
+| `DJOS: image started` | The image's heap is installed; its toplevel runs next |
 | `DJOS: compiled code returned N` | The kernel's entry returned N; the machine halts |

@@ -3162,8 +3162,9 @@ CRC and load address (the text address until a restore relinks the member elsewh
       (ret)
       ;; (image-snapshot): a full collection, then a new string in generation 3 holding the image of
       ;; what it kept, or NIL if generation 3 has no room for it.  Preserves RDX/RDI/RSI, which are
-      ;; roots while the collection runs, like :GC-FORCED.
+      ;; roots while the collection runs, like :GC-FORCED, and holds the kernel lock throughout.
       (:label :image-snapshot)
+      (call :klock)
       (push :rdx)
       (push :rdi)
       (push :rsi)
@@ -3322,6 +3323,7 @@ CRC and load address (the text address until a restore relinks the member elsewh
       (pop :rsi)
       (pop :rdi)
       (pop :rdx)
+      (call :kunlock)
       (ret)
       ;; RDI = frame, RSI = payload, RCX = its bytes, EDX = index: writes the frame (CRC included) and
       ;; returns the next frame's address in RDI.  Keeps R9-R11.
@@ -3349,9 +3351,16 @@ CRC and load address (the text address until a restore relinks the member elsewh
       ;; primitive, so no collection runs meanwhile).  The saved heap is copied to the free ends of
       ;; generation 3's halves and its pointers relocated; a closure's entry inside a member's saved
       ;; text moves with the member's load address; then static root slots 0-4 (the packages, so every
-      ;; symbol) come from the image.  Nothing is overwritten: the old heap becomes garbage.  Returns 0,
-      ;; or 1 if generation 3 has no room under its trigger.
+      ;; symbol) come from the image; a version 2 image (CLC's, D65) also sets slots 10, 11 and 13 (the
+      ;; package registry, the error handler, the startup function).  Nothing is overwritten: the old
+      ;; heap becomes garbage.  Returns 0, or 1 if generation 3 has no room under its trigger.  Holds
+      ;; the kernel lock.
       (:label :image-install)
+      (call :klock)
+      (call :image-install-locked)
+      (call :kunlock)
+      (ret)
+      (:label :image-install-locked)
       (lea :rsi (@ (+ :rax 16)))
       (mov (@ ,(image-cell 6)) :rsi)
       ,@(loop for (offset cell) in '((24 4) (32 0) (40 1) (48 2) (56 3))
@@ -3476,6 +3485,13 @@ CRC and load address (the text address until a restore relinks the member elsewh
               append `((mov :rax (@ (+ :rsi ,(+ 64 (* 8 k)))))
                        (call :image-relocate)
                        (mov (@ ,(+ djos-constants:+static-base+ 1024 (* 8 k))) :rax)))
+      (cmp :qword (@ (+ :rsi 8)) 2)
+      (jb :image-install-done)
+      ,@(loop for k in '(10 11 13)
+              append `((mov :rax (@ (+ :rsi ,(+ 64 (* 8 k)))))
+                       (call :image-relocate)
+                       (mov (@ ,(+ djos-constants:+static-base+ 1024 (* 8 k))) :rax)))
+      (:label :image-install-done)
       (xor :eax :eax)
       (ret)
       (:label :image-install-full)

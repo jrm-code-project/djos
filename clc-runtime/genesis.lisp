@@ -8,9 +8,12 @@
 ;;; makes the runtime's load order (lists ... packages ... reader ... eval ... system, then the
 ;;; macros, then whatever follows, such as the compiler).
 ;;;
+;;; When the staged bundle is an image instead (D65, SAVE-RESTORE.md 9), %GENESIS-RESTORE relinks
+;;; the code of its units, installs its heap and calls its startup function: no module is loaded.
+;;;
 ;;; Nothing here may use a function a warm module defines, and nothing here conses: the code runs
 ;;; on primitives and boot.lisp alone, reads the staged bytes where they lie, and keeps its tables
-;;; (the CRC table, the per-unit name cache, the list of loaded modules) in the DMA pool.  Any
+;;; (the per-unit name cache, the list of loaded modules, the unit table) in the DMA pool.  Any
 ;;; failure prints "DJOS: genesis: <message>" and halts.
 
 (in-package "DJOS-SYSTEM")
@@ -25,6 +28,10 @@
 
 (defun %genesis-word (address)
   (%fx+ (%mem-ref32 address) (%fx-ash (%mem-ref32 (%fx+ address 4)) 32)))
+
+(defun %genesis-set-word (address value)
+  (%mem-set32 address (logand value #xFFFFFFFF))
+  (%mem-set32 (%fx+ address 4) (%fx-ash value -32)))
 
 (defun %genesis-allocate (bytes)
   (let ((address (%dma-allocate bytes)))
@@ -48,37 +55,40 @@
        (if (%fx< i count)
            (progn (%write-char (code-char (%mem-ref8 (%fx+ address i)))) (setq i (%fx+ i 1)) (go next))))))
 
-;;; ---- CRC-32 (reflected, polynomial #xEDB88320), the table in the DMA pool
+;;; ---- the unit table (D65): every unit linked into the DMA pool, in link order, so that an image
+;;; can link their code again wherever the pool is.  A DMA block whose address static root slot 12
+;;; holds (a fixnum; 0 before the first unit): word 0 the count, word 1 the capacity, then from +32
+;;; 32 bytes per unit: its code's address and size, and the address and length of its COFF object,
+;;; which stays in memory (in the initrd, in the staged image, or copied into the DMA pool).
 
-(defun %genesis-crc-table ()
-  (let ((table (%genesis-allocate 1024)) (n 0))
-    (tagbody
-     entry
-       (if (%fx< n 256)
-           (let ((c n) (k 0))
-             (tagbody
-              bit
-                (if (%fx< k 8)
-                    (progn (setq c (if (%fx= (logand c 1) 0)
-                                       (%fx-ash c -1)
-                                       (logxor #xEDB88320 (%fx-ash c -1))))
-                           (setq k (%fx+ k 1))
-                           (go bit))))
-             (%mem-set32 (%fx+ table (%fx* 4 n)) c)
-             (setq n (%fx+ n 1))
-             (go entry))))
-    table))
-
-(defun %genesis-crc32 (table address count)
-  (let ((c #xFFFFFFFF) (i 0))
-    (tagbody
-     next
-       (if (%fx< i count)
-           (progn (setq c (logxor (%mem-ref32 (%fx+ table (%fx* 4 (logand (logxor c (%mem-ref8 (%fx+ address i))) 255))))
-                                  (%fx-ash c -8)))
-                  (setq i (%fx+ i 1))
-                  (go next))))
-    (logxor c #xFFFFFFFF)))
+(defun %genesis-record-unit (code size object length)
+  (let ((table (%static-ref 12)))
+    (if (%fx= table 0)
+        (progn (setq table (%genesis-allocate 65536))
+               (%genesis-set-word (%fx+ table 8) 2047)
+               (%static-set 12 table)))
+    (let ((count (%genesis-word table)))
+      (if (%fx< count (%genesis-word (%fx+ table 8)))
+          nil
+          ;; full: one twice the size, the entries copied
+          (let* ((capacity (%genesis-word (%fx+ table 8)))
+                 (bigger (%genesis-allocate (%fx* 64 (%fx+ capacity 1))))
+                 (i 0)
+                 (n (%fx+ 32 (%fx* 32 count))))
+            (tagbody
+             copy
+               (if (%fx< i n)
+                   (progn (%mem-set32 (%fx+ bigger i) (%mem-ref32 (%fx+ table i))) (setq i (%fx+ i 4)) (go copy))))
+            (%genesis-set-word (%fx+ bigger 8) (%fx+ (%fx* 2 capacity) 1))
+            (%static-set 12 bigger)
+            (setq table bigger)))
+      (let ((entry (%fx+ table (%fx+ 32 (%fx* 32 count)))))
+        (%genesis-set-word entry code)
+        (%genesis-set-word (%fx+ entry 8) size)
+        (%genesis-set-word (%fx+ entry 16) object)
+        (%genesis-set-word (%fx+ entry 24) length)
+        (%genesis-set-word table (%fx+ count 1))
+        code))))
 
 ;;; ---- linking one CLC unit (the one-section COFF object of COMPILE-UNIT-TO-LAP)
 
@@ -107,9 +117,10 @@
                  (%halt))
           address))))
 
-(defun %genesis-link-unit (start scratch)
-  ;; links the COFF object at START: copies its code to the DMA pool, applies its REL32 relocations
-  ;; and returns the address of its entry (its first external symbol)
+(defun %genesis-link-unit (start length scratch)
+  ;; links the COFF object at START, LENGTH bytes long: copies its code to the DMA pool, applies its
+  ;; REL32 relocations, records it in the unit table and returns the address of its entry (its first
+  ;; external symbol)
   (if (%fx= (%genesis-u16 start) #x8664) nil (%genesis-fail "a module member is not an x86-64 COFF object"))
   (if (%fx= (%genesis-u16 (%fx+ start 2)) 1) nil (%genesis-fail "a module member has more than one section"))
   (let* ((symbols (%fx+ start (%mem-ref32 (%fx+ start 8))))
@@ -165,9 +176,11 @@
                  (setq entry (%fx+ code (%mem-ref32 (%fx+ symbol 8)))))
              (setq i (%fx+ i 1))
              (go find))))
-    (if (%fx= entry 0) (%genesis-fail "a module member defines no external symbol") entry)))
+    (if (%fx= entry 0) (%genesis-fail "a module member defines no external symbol"))
+    (%genesis-record-unit code size start length)
+    entry))
 
-(defun %genesis-load-module (data length crc-table scratch)
+(defun %genesis-load-module (data length scratch)
   ;; links and runs each member of the native FASL (LFB1 frames) at DATA
   (let ((p data) (end (%fx+ data length)) (index 0))
     (tagbody
@@ -177,10 +190,10 @@
              (if (%fx= (%mem-ref32 p) #x3142464C) nil (%genesis-fail "a module has a bad frame"))
              (if (%fx< end (%fx+ (%fx+ p 16) size)) (%genesis-fail "a module member is truncated"))
              (if (%fx= (%mem-ref32 (%fx+ p 8)) index) nil (%genesis-fail "a module's members are out of order"))
-             (if (%fx= (%genesis-crc32 crc-table (%fx+ p 16) size) (%mem-ref32 (%fx+ p 12)))
+             (if (%fx= (%kernel-crc32 (%fx+ p 16) size) (%mem-ref32 (%fx+ p 12)))
                  nil
                  (%genesis-fail "a module member fails its CRC-32"))
-             (%call-unit-entry (%genesis-link-unit (%fx+ p 16) scratch))
+             (%call-unit-entry (%genesis-link-unit (%fx+ p 16) size scratch))
              (setq p (%fx+ (%fx+ p 16) size) index (%fx+ index 1))
              (go member))))
     index))
@@ -195,52 +208,145 @@
 (defun %genesis-load ()
   "Loads every .fasl file of the staged initrd, in order.  Records the data address of each in a
 DMA table, word 0 the count, whose address is the value of %*GENESIS-MODULES* (LOAD-WARM-MODULES
-skips them).  Returns the number of modules."
+skips them).  Returns the number of modules.  When the staged bundle is an image, boots it instead
+(%GENESIS-RESTORE) and returns what its startup returns."
   (let ((info (%boot-info)))
     (if (%genesis-bytes= info "DJOSBOOT") nil (%genesis-fail "no boot information block"))
     (if (%fx= (logand (%genesis-word (%fx+ info 40)) 1) 0) (%genesis-fail "no initrd was staged"))
     (let* ((base (%genesis-word (%fx+ info 16)))
            (length (%genesis-word (%fx+ info 24)))
-           (crc-table (%genesis-crc-table))
            (scratch (%genesis-allocate 16)))
-      (if (%genesis-bytes= base "DJOSINRD") nil (%genesis-fail "the staged bundle is not an initrd"))
-      (if (%fx= (%genesis-crc32 crc-table base length) (%mem-ref32 (%fx+ info 32)))
+      (if (%fx= (%kernel-crc32 base length) (%mem-ref32 (%fx+ info 32)))
           nil
-          (%genesis-fail "the initrd fails its CRC-32"))
-      (let* ((count (%mem-ref32 (%fx+ base 12)))
-             (table (%genesis-allocate (%fx* 8 (%fx+ count 1))))
-             (p (%fx+ base 16))
-             (i 0)
-             (modules 0))
-        (%symbol-set '%*genesis-modules* 0 table)
-        (%write-string "DJOS: genesis: initrd of ")
-        (%write-fixnum length)
-        (%write-string " bytes, ")
-        (%write-fixnum count)
-        (%write-string " files")
-        (%write-char #\Newline)
-        (tagbody
-         file
-           (if (%fx< i count)
-               (let* ((name-length (%mem-ref32 p))
-                      (data-length (%mem-ref32 (%fx+ p 4)))
-                      (name (%fx+ p 8))
-                      (data (%fx+ name name-length)))
-                 (if (%fx< (%fx+ base length) (%fx+ data data-length)) (%genesis-fail "the initrd is truncated"))
-                 (if (%genesis-fasl-name-p name name-length)
-                     ;; recorded before it runs: a module's toplevel may call LOAD-WARM-MODULES
-                     (progn (setq modules (%fx+ modules 1))
-                            (%mem-set32 table modules)
-                            (%mem-set32 (%fx+ table (%fx* 8 modules)) data)
-                            (%genesis-load-module data data-length crc-table scratch)
-                            (%write-string "DJOS: fasloaded ")
-                            (%genesis-write-bytes name name-length)
-                            (%write-string ", ")
-                            (%write-fixnum data-length)
-                            (%write-string " bytes")
-                            (%write-char #\Newline)))
-                 ;; the next file starts at the next multiple of 8 bytes from the base
-                 (setq p (%fx+ base (%fx* 8 (%fx-truncate (%fx+ (%fx- (%fx+ data data-length) base) 7) 8))))
-                 (setq i (%fx+ i 1))
-                 (go file))))
-        modules))))
+          (%genesis-fail "the staged bundle fails its CRC-32"))
+      (if (if (%genesis-bytes= base "LFB1") (%genesis-bytes= (%fx+ base 16) "DJOSCORE") nil)
+          (%genesis-restore base length scratch)
+          (%genesis-load-initrd base length scratch)))))
+
+(defun %genesis-load-initrd (base length scratch)
+  (if (%genesis-bytes= base "DJOSINRD") nil (%genesis-fail "the staged bundle is neither an initrd nor an image"))
+  (let* ((count (%mem-ref32 (%fx+ base 12)))
+         (table (%genesis-allocate (%fx* 8 (%fx+ count 1))))
+         (p (%fx+ base 16))
+         (i 0)
+         (modules 0))
+    (%symbol-set '%*genesis-modules* 0 table)
+    (%write-string "DJOS: genesis: initrd of ")
+    (%write-fixnum length)
+    (%write-string " bytes, ")
+    (%write-fixnum count)
+    (%write-string " files")
+    (%write-char #\Newline)
+    (tagbody
+     file
+       (if (%fx< i count)
+           (let* ((name-length (%mem-ref32 p))
+                  (data-length (%mem-ref32 (%fx+ p 4)))
+                  (name (%fx+ p 8))
+                  (data (%fx+ name name-length)))
+             (if (%fx< (%fx+ base length) (%fx+ data data-length)) (%genesis-fail "the initrd is truncated"))
+             (if (%genesis-fasl-name-p name name-length)
+                 ;; recorded before it runs: a module's toplevel may call LOAD-WARM-MODULES
+                 (progn (setq modules (%fx+ modules 1))
+                        (%mem-set32 table modules)
+                        (%mem-set32 (%fx+ table (%fx* 8 modules)) data)
+                        (%genesis-load-module data data-length scratch)
+                        (%write-string "DJOS: fasloaded ")
+                        (%genesis-write-bytes name name-length)
+                        (%write-string ", ")
+                        (%write-fixnum data-length)
+                        (%write-string " bytes")
+                        (%write-char #\Newline)))
+             ;; the next file starts at the next multiple of 8 bytes from the base
+             (setq p (%fx+ base (%fx* 8 (%fx-truncate (%fx+ (%fx- (%fx+ data data-length) base) 7) 8))))
+             (setq i (%fx+ i 1))
+             (go file))))
+    modules))
+
+;;; ---- booting an image (D65, SAVE-RESTORE.md 9): LFB1 frames; frame 0 the header (D37's layout,
+;;; magic "DJOSCORE", version 2), frames 1 and 2 the heap's conses and vectors, then the COFF object
+;;; of each unit the saving system had linked into its DMA pool, in link order.  The header's members
+;;; are the boot members (the genesis unit, in the kernel) and then those units: text address, text
+;;; bytes, CRC-32 of the COFF object, load address.  After them: the TLS counter and the collection
+;;; count when the image was saved.
+
+(defun %genesis-frame (p index end)
+  ;; the payload length of the LFB1 frame at P, checked: magic, index, bounds and CRC-32
+  (let ((size (%mem-ref32 (%fx+ p 4))))
+    (if (%fx= (%mem-ref32 p) #x3142464C) nil (%genesis-fail "the image has a bad frame"))
+    (if (%fx< end (%fx+ (%fx+ p 16) size)) (%genesis-fail "the image is truncated"))
+    (if (%fx= (%mem-ref32 (%fx+ p 8)) index) nil (%genesis-fail "the image's frames are out of order"))
+    (if (%fx= (%kernel-crc32 (%fx+ p 16) size) (%mem-ref32 (%fx+ p 12)))
+        nil
+        (%genesis-fail "an image frame fails its CRC-32"))
+    size))
+
+(defun %genesis-restore (base length scratch)
+  "Boots the image at BASE: links the code of its units into the DMA pool again, has the kernel install
+its heap (relocated: by each heap half's move, and by each member's for pointers into its code), takes
+up its TLS counter and makes the collection count larger than any the image saw (address-hashed tables
+rehash), then calls its startup function, static root slot 13, and returns its value."
+  (let ((end (%fx+ base length)) (header (%fx+ base 16)) (frames 0) (p base))
+    (tagbody
+     frame
+       (if (%fx< p end)
+           (progn (setq p (%fx+ (%fx+ p 16) (%genesis-frame p frames end)))
+                  (setq frames (%fx+ frames 1))
+                  (go frame))))
+    (if (%fx= (%genesis-word (%fx+ header 8)) 2) nil (%genesis-fail "the image is not of version 2"))
+    (let* ((static (%static-base))
+           (boot (%genesis-word (%fx+ header 16)))
+           (members (%genesis-word (%fx+ header 24)))
+           (table (%fx+ header 192))
+           (extra (%fx+ table (%fx* 32 members)))
+           (i 0))
+      (if (%fx= frames (%fx+ 3 (%fx- members boot))) nil (%genesis-fail "the image's frames do not match its header"))
+      (if (%fx= boot (%genesis-word (%fx+ static 2040))) nil (%genesis-fail "the image was saved by another kernel"))
+      ;; the boot members: the same object (its frame's CRC-32), wherever the kernel put its text
+      (tagbody
+       member
+         (if (%fx< i boot)
+             (let ((entry (%fx+ table (%fx* 32 i)))
+                   (object (%genesis-word (%fx+ static (%fx+ 2056 (%fx* 16 i)))))
+                   (text (%genesis-word (%fx+ static (%fx+ 2064 (%fx* 16 i))))))
+               (if (if (%fx= (%mem-ref32 (%fx+ object 36)) (%genesis-word (%fx+ entry 8)))
+                       (%fx= (%mem-ref32 (%fx- object 4)) (%genesis-word (%fx+ entry 16)))
+                       nil)
+                   nil
+                   (%genesis-fail "the image was saved by another kernel"))
+               (%genesis-set-word (%fx+ entry 24) text)
+               (setq i (%fx+ i 1))
+               (go member))))
+      ;; the units, linked again in order; where each one's code is now is its load address
+      (setq p base)
+      (tagbody
+       skip
+         (if (%fx< i (%fx+ boot 3))
+             (progn (setq p (%fx+ (%fx+ p 16) (%mem-ref32 (%fx+ p 4)))) (setq i (%fx+ i 1)) (go skip))))
+      (setq i boot)
+      (tagbody
+       unit
+         (if (%fx< i members)
+             (let* ((size (%mem-ref32 (%fx+ p 4)))
+                    (entry (%fx+ table (%fx* 32 i))))
+               (%genesis-link-unit (%fx+ p 16) size scratch)
+               (let* ((units (%static-ref 12))
+                      (record (%fx+ units (%fx* 32 (%genesis-word units)))))
+                 (if (%fx= (%genesis-word (%fx+ record 8)) (%genesis-word (%fx+ entry 8)))
+                     nil
+                     (%genesis-fail "a unit's code does not match the image"))
+                 (%genesis-set-word (%fx+ entry 24) (%genesis-word record)))
+               (setq p (%fx+ (%fx+ p 16) size))
+               (setq i (%fx+ i 1))
+               (go unit))))
+      (%write-string "DJOS: genesis: image of ")
+      (%write-fixnum length)
+      (%write-string " bytes, ")
+      (%write-fixnum (%fx- members boot))
+      (%write-string " units")
+      (%write-char #\Newline)
+      (if (%fx= (%image-install base) 0) nil (%genesis-fail "generation 3 has no room for the image"))
+      (%genesis-set-word (%fx+ static 8192) (%genesis-word extra))
+      (let ((saved (%genesis-word (%fx+ extra 8))) (now (%genesis-word (%fx+ static 184))))
+        (%genesis-set-word (%fx+ static 184) (%fx+ (if (%fx< now saved) saved now) 1)))
+      (funcall (%static-ref 13)))))

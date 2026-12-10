@@ -4,6 +4,28 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Bootable images (2026-12-09, D65). New CLC-QEMU test `image-save-and-boot`, 34 checks, three
+  boots on one FAT32 disk:
+  - **Boot 1.** A genesis boot defines a list (string, character, double, bignum, ratio), an EQ hash
+    table keyed by a cons and a symbol, a CLOS instance and a generic function, a closure with
+    state and a special. It fasloads a unit at run time (`%link-unit`), then `save-lisp-and-die`
+    writes a 15.2 MB image of 36 units.
+  - **Boot 2.** The host stages the image as `\warm.bundle`. It boots with no module loaded, every
+    object intact; the closure counts on, the table rehashes, the reader, `eval` and `intern` work,
+    and the heap collects. It mounts the disk again and saves a second image.
+  - **Boot 3.** The second image boots the same way.
+  - **Timing.** In the first passing run the genesis boot reached its save in 22.1 s and the image
+    boot reached its own in 4.9 s, mount and a 15 MB write included.
+  - **Two failures on the way.** A boot from a kernel built with another DMA pool size ran out of
+    pool. A FAT32 volume left dirty by the halt came back read-only, so `save-lisp-and-die` now
+    unmounts first.
+
+  Full run, `--accel whpx --selfhost`: all 1,445 checks passed.
+  - `kernel-fixed-point`: the kernel equals the host's, 241,152 bytes.
+  - `runtime-build-fixed-point`: genesis unit 211,834 bytes, initrd 18,906,216 bytes.
+  - `quicklisp-volume`: 23.7 s, 2.0-2.3 s and 0.6 s, as with D62. Copying each run-time unit's
+    object into the DMA pool costs nothing measurable.
+
 - Native ASDF compilation (2026-12-09, D61). With the stage-0 compiler in the Quicklisp boots'
   initrd and `load` linking `LFB1` files, ASDF writes native FASLs with no change to ASDF:
   - CLC-QEMU `asdf-load-system` checks `NATIVE ("LFB1" "LFB1")`;

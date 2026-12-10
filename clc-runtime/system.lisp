@@ -181,9 +181,11 @@ loaded."
     (%mem-set8 (+ scratch (length name)) 0)
     (%resolve-name scratch)))
 
-(defun %link-unit (bytes start)
-  "Links the COFF object of a CLC unit at START in BYTES: its code goes to the DMA pool; returns the
-address of its entry (its first external .text symbol)."
+(defun %link-unit (bytes start &optional (length (- (length bytes) start)))
+  "Links the COFF object of a CLC unit at START in BYTES, LENGTH bytes long: its code goes to the DMA
+pool; returns the address of its entry (its first external .text symbol).  The unit is recorded in
+the unit table (genesis.lisp) with a copy of the object in the DMA pool, so that an image can link
+its code again (D65)."
   (unless (= (%u16 bytes start) #x8664) (error "FASL member is not an x86-64 COFF object."))
   (unless (= (%u16 bytes (+ start 2)) 1) (error "FASL member has more than one section."))
   (let* ((symbols (+ start (%u32 bytes (+ start 8))))
@@ -213,6 +215,10 @@ address of its entry (its first external .text symbol)."
         (unless (= (%u16 bytes (+ r 8)) 4) (error "FASL: unsupported relocation type ~D" (%u16 bytes (+ r 8))))
         (unless (<= (- (ash 1 31)) value (- (ash 1 31) 1)) (error "FASL: relocation out of range"))
         (%mem-set32 place (logand value #xFFFFFFFF))))
+    (let ((object (%dma-allocate length)))
+      (when (zerop object) (error "The DMA pool is exhausted (~D bytes of a unit's object)." length))
+      (dotimes (i length) (%mem-set8 (+ object i) (aref bytes (+ start i))))
+      (%genesis-record-unit code size object length))
     (dotimes (k symbol-count (error "FASL member defines no external symbol."))
       (let ((symbol (+ symbols (* 18 k))))
         (when (and (= (%u16 bytes (+ symbol 12)) 1) (= (aref bytes (+ symbol 16)) 2))
@@ -255,7 +261,7 @@ forms.  Returns T."
 (defun %fasload-octets (bytes)
   "Links each member of the native FASL BYTES and runs its toplevel forms."
   (dolist (frame (%fasl-frames bytes))
-    (%call-unit-entry (%link-unit bytes (car frame)))))
+    (%call-unit-entry (%link-unit bytes (car frame) (cdr frame)))))
 
 (defun fasl-binary-equal (a b)
   "True when the files A and B on the volume in memory hold the same bytes."
@@ -582,4 +588,134 @@ loop goes on.  Sets *, ** and *** and +, ++ and +++."
     (write-line "DJOS: listener done")
     t))
 
-(import '(cold-boot load-warm-modules fasload fasl-binary-equal listener quit) "COMMON-LISP-USER")
+
+;;; ---- images (D65, SAVE-RESTORE.md 9): the heap and the code of every unit linked into the DMA pool,
+;;; in one file that boots when it is staged as \warm.bundle (genesis.lisp %GENESIS-RESTORE)
+
+(defvar *save-hooks* '()
+  "Functions SAVE-LISP-AND-DIE calls, in order, before it takes the image.")
+
+(defvar *init-hooks* '()
+  "Functions an image calls, in order, when it boots, before its toplevel function.")
+
+(defparameter %*boot-state*
+  '((%*madt* . :unknown) (%*genesis-modules* . 0) (%*name-scratch*)
+    (%*hv-hypercall* . 0) (%*hv-input* . 0) (%*hv-simp* . 0) (%*hv-message* . 0) (%*hv-monitor* . 0)
+    (%*hv-connection* . 0) (%*hv-next-gpadl* . 1) (%*hv-keyboard*) (%*hv-offers*) (%*hv-siefp* . 0)
+    (%*hv-keyboard-rings*) (%*vmbus-state* . :unknown) (%*keyboard-routed*)
+    (%*console-line*) (%*console-after-cr*) (%*console-vector* . 0) (%*console-event-flag*)
+    (%*interface*) (%*block-devices* . :unknown) (%*volumes*) (%*lfs-mounts*) (%*mounts*))
+  "The variables that describe the machine of one boot (its devices and their DMA memory, the VMBus,
+the console's interrupts, the mounted volumes), each with the value a boot starts with.  An image
+sets them back when it boots (%IMAGE-START).  A runtime file that keeps such state adds its
+variables here.")
+
+(defun %image-start (toplevel)
+  "The startup of an image (static root slot 13, called by genesis): forgets the machine of the boot
+that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
+  (dolist (entry %*boot-state*)
+    (when (boundp (car entry)) (set (car entry) (cdr entry))))
+  (format t "~&DJOS: image started~%")
+  (dolist (hook *init-hooks*) (funcall hook))
+  (funcall toplevel))
+
+(defun %put-u32 (bytes i value)
+  (dotimes (k 4) (setf (aref bytes (+ i k)) (ldb (byte 8 (* 8 k)) value))))
+
+(defun %put-u64 (bytes i value)
+  (%put-u32 bytes i (ldb (byte 32 0) value))
+  (%put-u32 bytes (+ i 4) (ldb (byte 32 32) value)))
+
+(defun %frame-header (index length crc)
+  "The 16 bytes before a frame's payload (FASL.md 11)."
+  (let ((h (make-array 16 :element-type '(unsigned-byte 8))))
+    (%put-u32 h 0 #x3142464C) (%put-u32 h 4 length) (%put-u32 h 8 index) (%put-u32 h 12 crc)
+    h))
+
+(defun %image-units ()
+  "(code size object length) of each unit in the unit table, in link order."
+  (let ((table (%static-ref 12)) (units '()))
+    (when (plusp table)
+      (dotimes (i (%memory-word table))
+        (let ((entry (+ table 32 (* 32 i))))
+          (push (list (%memory-word entry) (%memory-word (+ entry 8))
+                      (%memory-word (+ entry 16)) (%memory-word (+ entry 24)))
+                units))))
+    (nreverse units)))
+
+(defun %write-image (pathname heap)
+  "Writes the image of HEAP (what %IMAGE-SNAPSHOT returned: frames 0-2 of a D37 image) to PATHNAME:
+a version 2 header, HEAP's frames 1 and 2, then the object of each unit.  Returns its length."
+  (let* ((heap (%make-array-header heap (list (%string-length heap)) nil '(unsigned-byte 8) nil nil 0))
+         (units (%image-units))
+         (static (%static-base))
+         (boot (%memory-word (+ static 2040)))
+         (members (+ boot (length units)))
+         (extra (+ 192 (* 32 members)))
+         (header (make-array (+ extra 16) :element-type '(unsigned-byte 8) :initial-element 0))
+         (heap-start (+ 16 (%u32 heap 4)))
+         (vectors (+ heap-start 16 (%u32 heap (+ heap-start 4))))
+         (heap-end (+ vectors 16 (%u32 heap (+ vectors 4)))))
+    (dotimes (i 8) (setf (aref header i) (char-code (char "DJOSCORE" i))))
+    (%put-u64 header 8 2)
+    (%put-u64 header 16 boot)
+    (%put-u64 header 24 members)
+    ;; the heap's extents and the static root slots, as the snapshot recorded them
+    (replace header heap :start1 32 :start2 (+ 16 32) :end2 (+ 16 192))
+    (dotimes (i boot)
+      (let ((object (%memory-word (+ static 2056 (* 16 i))))
+            (text (%memory-word (+ static 2064 (* 16 i))))
+            (entry (+ 192 (* 32 i))))
+        (%put-u64 header entry text)
+        (%put-u64 header (+ entry 8) (%mem-ref32 (+ object 36)))
+        (%put-u64 header (+ entry 16) (%mem-ref32 (- object 4)))
+        (%put-u64 header (+ entry 24) text)))
+    (let ((i boot))
+      (dolist (unit units)
+        (destructuring-bind (code size object length) unit
+          (let ((entry (+ 192 (* 32 i))))
+            (%put-u64 header entry code)
+            (%put-u64 header (+ entry 8) size)
+            (%put-u64 header (+ entry 16) (%kernel-crc32 object length))
+            (%put-u64 header (+ entry 24) code)))
+        (setq i (+ i 1))))
+    (%put-u64 header extra (%memory-word (+ static 8192)))
+    (%put-u64 header (+ extra 8) (%memory-word (+ static 184)))
+    (with-open-file (out pathname :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+      (write-sequence (%frame-header 0 (length header) (%crc32 header)) out)
+      (write-sequence header out)
+      (write-sequence heap out :start heap-start :end heap-end)
+      (let ((index 3))
+        (dolist (unit units)
+          (destructuring-bind (code size object length) unit
+            (declare (ignore code size))
+            (write-sequence (%frame-header index length (%kernel-crc32 object length)) out)
+            (write-sequence (%memory-bytes object length) out)
+            (setq index (+ index 1)))))
+      (file-length out))))
+
+(defun save-lisp-and-die (pathname &key (toplevel #'listener))
+  "Saves the system as an image at PATHNAME (on a mounted volume) and halts: the heap that survives a
+full collection, and the code of every unit linked into the DMA pool.  Staged as \\warm.bundle on a
+boot volume, the image boots without loading any module: genesis links its units' code again,
+installs its heap and calls TOPLEVEL, a function of no arguments, after *INIT-HOOKS* (D65).
+*SAVE-HOOKS* run first; the mounted volumes are unmounted after the write.  Other threads are not saved, nor what describes this boot's machine
+(%*BOOT-STATE*: devices, mounts); the dynamic bindings in effect are not saved either, only global
+values."
+  (dolist (hook *save-hooks*) (funcall hook))
+  (let ((toplevel (if (functionp toplevel) toplevel (fdefinition toplevel))))
+    (%static-set 13 (lambda () (%image-start toplevel))))
+  (let ((heap (%image-snapshot)))
+    (unless heap (error "Generation 3 has no room for the image."))
+    (let ((length (%write-image pathname heap)))
+      ;; the volumes left clean (a FAT32 volume left dirty mounts read-only)
+      (when (fboundp 'unmount)
+        (handler-case (funcall 'unmount)
+          (error (e) (format t "~&DJOS: unmounting: ~A~%" e))))
+      (format t "~&DJOS: saved image ~A, ~D bytes~%" pathname length)
+      (finish-output)
+      (%halt))))
+
+(import '(cold-boot load-warm-modules fasload fasl-binary-equal listener quit
+          save-lisp-and-die *save-hooks* *init-hooks*)
+        "COMMON-LISP-USER")

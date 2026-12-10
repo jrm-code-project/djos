@@ -94,6 +94,7 @@ subject, or in a new file listed here.
 | D62 | A mounted LFS volume keeps its directory tree; mount operation `:date` gives file dates without reading files; `load` reads a file once | [storage-and-images.md](decisions/storage-and-images.md) |
 | D63 | Each thread allocates small vectors, strings and closures from its own region, without the kernel lock | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D64 | A page unmapped at run time is flushed lazily: a TLB generation each CPU catches up with before it switches to a thread | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D65 | Bootable images: the CLC runtime saves its heap and the objects of its units; genesis boots the image | [storage-and-images.md](decisions/storage-and-images.md) |
 
 ## 3. Retained decisions
 

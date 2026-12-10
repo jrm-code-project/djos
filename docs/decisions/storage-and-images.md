@@ -314,3 +314,57 @@ operation. Loading alexandria offline from the volume took 10 s, and the first `
 - File contents are not cached: `open` and `load` read the file each time.
 - The kept tree is never trimmed: a session that walks a large volume keeps every directory it
   reached.
+
+## D65. Bootable images: the CLC runtime saves its heap and the objects of its units; genesis boots the image (SAVE-RESTORE.md 9; D37, D43; M8)
+**Problem.** A genesis boot links and runs 25 warm modules, and whatever a program loads after them,
+every time. D37's images restore only into a running session of the old compiler, and need its code
+at the same addresses. CLC had no image at all.
+
+**Decision.** An image is a file that boots in place of the initrd.
+- **Format.** An LFB1 bundle in D37's layout, magic `DJOSCORE`, version 2:
+  - frame 0 the header;
+  - frames 1-2 the heap after a full collection (the kernel's `image-snapshot`);
+  - then the COFF object of every unit linked into the DMA pool, in link order.
+
+  The header's members are the boot members (the genesis unit, inside the kernel), then those units.
+  After the members come the TLS index counter and the collection count.
+- **The unit table.** Genesis and `%link-unit` record every unit they link: code address and size,
+  and the address and length of its object, which stays in memory. It's in the initrd or the staged
+  image; a unit linked at run time gets a copy in the DMA pool. The table's address is static root
+  slot 12.
+- **Saving.** `(save-lisp-and-die path &key toplevel)` runs `*save-hooks*`, sets static root 13 to a
+  startup closure, takes the snapshot, writes the image to a mounted volume, unmounts the volumes and
+  halts.
+- **Booting.** Staged as `\warm.bundle`, the image makes `%genesis-load` call `%genesis-restore`:
+  - It checks every frame's CRC, the version, and that each boot member is the same object (its
+    frame's CRC; its text may lie elsewhere).
+  - It links each unit's object again into the DMA pool, without running its entry. Where its code
+    lands is the member's load address.
+  - The kernel's install copies the heap into generation 3 and relocates it: by each half's move,
+    and pointers into a member's code (string literals, closure entries, the funcallable-instance
+    trampoline) by that member's move. A version 2 image also installs roots 10, 11 and 13.
+  - Genesis then sets the TLS counter, and a collection count above the saved one, so address-hashed
+    tables rehash.
+  - Last it calls root 13. `%image-start` sets the variables of `%*boot-state*` (devices, DMA memory,
+    VMBus, console interrupts, mounts) back to their boot values, runs `*init-hooks*` and calls the
+    toplevel.
+- **Kernel changes.** `image-snapshot` and `image-install` now hold the kernel lock (SMP). Genesis
+  uses the kernel's CRC routine for the initrd too.
+
+**Departures from SAVE-RESTORE.md 3-4.**
+- Code stays outside the heap, in the DMA pool, and is relinked from its objects rather than mapped.
+- The kernel is not part of the image; the image needs the same kernel build (genesis unit).
+- The file is an LFB1 bundle, not a PE image.
+- Saved dynamic bindings, other threads and foreign state are not saved, as in 3.5.
+
+**Result.** CLC-QEMU `image-save-and-boot`, 34 checks:
+- A genesis boot that reached its save in 22.1 s wrote a 15.2 MB image (36 units).
+- The image booted, with no module loaded, to its own save in 4.9 s, the disk mounted again
+  included. Every object came back, and the restored heap collects.
+- The second image, saved from the restored system, boots too.
+
+**Limitations.**
+- The image is booted by putting it on the ESP as `\warm.bundle`; there is no boot menu.
+- A unit linked at run time keeps a copy of its object in the DMA pool.
+- Fixnums holding addresses from the saving boot are stale unless their variable is listed in
+  `%*boot-state*`.

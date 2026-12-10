@@ -77,7 +77,7 @@ deviation.
 | M5 | Done (D45). Interrupts and the local APIC timer, thread blocks at R13, TLS specials, a preemptive scheduler, then SMP: per-CPU blocks, AP bring-up, stop-the-world by IPI. CLC-QEMU `threads-smp` runs the threads stress test under `-smp 4`. Simplified: one kernel lock, which small vectors, strings and closures bypass through per-thread regions (D63); one ring of threads; APs started by broadcast (checked against the MADT, D51); guard pages unmapped at run time flushed lazily by a TLB generation, no shootdown IPI (D64). |
 | M6 | In part. Polled drivers on the console kernel: UART, framebuffer, PS/2, virtio-blk, VMBus/StorVSC and the Hyper-V keyboard; GPT; read-write FAT32 (DATA-DISK.md). Interrupt-driven so far (D47): virtio-net by MSI-X and COM1 by the I/O APIC, with threads blocking until a device interrupts; in the CLC runtime, virtio-blk by MSI-X (D49), with GPT and read-write FAT32 volumes mounted into CL's file functions (D50). Device interrupts are routed through the MADT's I/O APICs and overrides (D51). The PS/2 keyboard interrupts too (IRQ 1, D51). NVMe by MSI-X under the same block interface (D52), and StorVSC under Hyper-V (D53). The Hyper-V keyboard interrupts too (D54). LFS, the log-structured copy-on-write file system, mounts beside FAT32 (D55, LFS.md). Not yet: level-triggered lines. |
 | M7 | Step 1 done (D48): compiled on the target, the compiler and all 25 warm runtime modules are byte for byte the FASLs the target booted from (CLC-SELFHOST `runtime-fixed-point`). Before that, CLC reached a fixed point on the target (D42), and the genesis disk boots the runtime from an initrd (D43). Step 2: the genesis unit and the initrd are rebuilt on the target too (`runtime-build-fixed-point`), and CLC's assembler writes the kernel's EFI image as LAP does. Step 3: the target compiles kernel.lisp and builds the EFI image of the kernel it booted, byte for byte (`kernel-fixed-point`). **Done** (step 4, the bootstrap fixpoint): booted from the self-host disk, the target writes that disk again, byte for byte (`disk-fixed-point`). |
-| M8 | Interim only (D37): images are LFB1 bundles restored into a running session, not PE/COFF images that boot. |
+| M8 | In part (D65): the CLC runtime saves an image (`save-lisp-and-die`: its heap and the objects of its units) that a genesis kernel boots in place of the initrd, relinking the code and relocating the heap. It is an LFB1 bundle staged as `\warm.bundle`, not a PE/COFF image with the kernel inside, and needs the kernel it was saved with. The old session's images restore into a running session (D37). |
 | M9 | In part (D44): polled virtio-net with ARP, IPv4, ICMP, UDP, DHCP, DNS and client TCP, enough to fetch over HTTP. No USB, AHCI, e1000 or hardening. |
 | M10 | Not started. |
 
@@ -329,10 +329,14 @@ spec and DECISIONS.md, never silently.
 
 ## 11. Immediate Next Actions
 
-1. A synchronous TLB shootdown IPI before anything unmaps memory that running threads may use, such
+1. Make images usable from the genesis disk (M8, D65): the UEFI stage should boot a saved image when
+   the boot volume holds one (for example `\djos.core` before `\warm.bundle`), and the listener disk
+   should be able to save to its own ESP. Then fold the kernel into the image, as SAVE-RESTORE.md 3
+   specifies.
+2. A synchronous TLB shootdown IPI before anything unmaps memory that running threads may use, such
    as freeing heap or DMA pages (D45 step 5). The guard pages of new thread areas are flushed
    lazily (D64).
-2. Split the rest of the kernel lock (DMA pool, page tables) only if a workload shows contention.
+3. Split the rest of the kernel lock (DMA pool, page tables) only if a workload shows contention.
    Measured under `-smp 4` (D63): small objects no longer take it, and large objects are limited by
    memory bandwidth, not the lock. (Quicklisp: `quickload` compiles natively, and with
    `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.)

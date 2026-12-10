@@ -677,3 +677,69 @@ valid. The next form is read and evaluated against the image's packages.
 - Garbage reachable only from the saving caller's stack is saved.
 - The image's copies of device state (the old storage vector, for instance)
   are unreachable after the install and are collected.
+
+## 9. Bootable images of the CLC runtime
+
+Section 8 restores into a running session of the old compiler. The CLC runtime's images boot: a
+genesis kernel (COLD.md 6.9) boots one in place of the initrd. The decision is DECISIONS.md D65.
+
+### 9.1 Interface
+
+| Name | Meaning |
+|------|---------|
+| `(save-lisp-and-die path &key (toplevel #'listener))` | runs `*save-hooks*`, writes the image to `path` on a mounted volume, unmounts the volumes, prints `DJOS: saved image PATH, N bytes` and halts |
+| `*save-hooks*` | functions called, in order, before the image is taken |
+| `*init-hooks*` | functions an image calls, in order, when it boots, before `toplevel` |
+
+To boot an image, put it on the boot volume as `\warm.bundle`, beside the kernel it was saved with.
+
+### 9.2 What is in an image
+
+An LFB1 bundle (FASL.md 11):
+
+| Frame | Payload |
+|-------|---------|
+| 0 | the header: section 8.2's layout, magic `"DJOSCORE"`, version 2 |
+| 1, 2 | the heap after a full collection: generation 3's conses and vectors (`image-snapshot`, 8.3) |
+| 3.. | the COFF object of each unit linked into the DMA pool, in link order |
+
+- **Members.** The header's members are the boot members (the genesis unit, linked into the
+  kernel) and then those units. Each has its text address, text bytes, the CRC-32 of its COFF object,
+  and its load address.
+- **Extra words.** After the members come two words: the TLS index counter (static base + 8192) and
+  the collection count.
+- **Static roots.** All 16 slots are in the header. Slot 12 is the session's unit table and slot 13
+  the startup closure.
+
+Every unit linked into the DMA pool is recorded in the unit table. Genesis records the initrd's
+modules, and `%link-unit` the units linked at run time (`fasload`, `load` of a native FASL, ASDF).
+Each record holds the unit's code address and size and where its COFF object is. An image needs the
+objects so that their code can be linked again wherever the DMA pool is.
+
+### 9.3 Booting an image
+
+`%genesis-load` (genesis.lisp) finds frame 0's magic and calls `%genesis-restore`, which does not
+cons:
+
+1. It checks every frame (magic, index, CRC-32), the version, the frame count against the header,
+   and the boot members: the same number, each the same object (its frame's CRC and text size),
+   wherever the kernel put its text now.
+2. It links each unit's object into the DMA pool, without running its entry, and records it in the
+   new unit table. Where its code lands is its load address.
+3. `image-install` copies the heap into generation 3 and relocates every word. A pointer into a
+   saved half moves with the half. A pointer into a member's old text moves with the member: string
+   literals, closure entries, funcallable instances' trampoline. It installs static roots 0-4, 10, 11
+   and 13.
+4. It restores the TLS counter, so symbols keep their TLS indexes. It sets the collection count
+   above the saved one, so tables hashed by address rehash on first use.
+5. It calls root 13. `%image-start` sets each variable of `%*boot-state*` back to its boot value:
+   devices, their DMA memory, the VMBus connection, the console's interrupts, mounted volumes. Then
+   it runs `*init-hooks*` and calls `toplevel`. Its value is the boot's result.
+
+### 9.4 Limitations
+
+- The image needs the kernel it was saved with: the same genesis unit (checked) and the same DMA pool
+  size. The arena and the DMA pool may lie elsewhere.
+- Not saved: other threads, dynamic bindings (only global values), and what describes the boot's
+  machine. A runtime file that keeps such state adds its variables to `%*boot-state*`.
+- Code is relinked, not mapped. A unit linked at run time keeps a copy of its object in the DMA pool.
