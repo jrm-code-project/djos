@@ -1683,6 +1683,48 @@ than this function did, since every caller restores RSP from its own frame."
   (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-map-mmio) '(shl :rax 1))
   (pa-end) (single ctx))
 
+;;; Memory regions (D70; OS.md 9.1): kernel exports GENERIC-REGION-MAP, -PROTECT, -UNMAP and -QUERY.
+;;; Addresses are page-aligned addresses in the region window; a protection is bit 0 read, 1 write,
+;;; 2 execute (bit 3 uncached, when mapping).
+
+(defprim djos-system::%region-base (0) (args ctx)
+  ;; the region window's first address (constants.lisp +REGION-BASE+)
+  (emit `(mov :rax ,(fixnum-value djos-constants:+region-base+)))
+  (single ctx))
+
+(defprim djos-system::%region-window-bytes (0) (args ctx)
+  (emit `(mov :rax ,(fixnum-value djos-constants:+region-window-bytes+)))
+  (single ctx))
+
+(defprim djos-system::%region-map (4) (args ctx)
+  ;; (%region-map address pages protection physical): maps PAGES pages from ADDRESS to the physical
+  ;; memory at PHYSICAL, or to zeroed frames of the boot heap when PHYSICAL is -1; the pages mapped
+  ;; (fewer when one is mapped already or memory runs out)
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(sar :r10 1) '(call :generic-region-map) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%region-protect (3) (args ctx)
+  ;; (%region-protect address pages protection): the pages changed (up to the first unmapped one);
+  ;; every CPU's TLB is shot down before it returns
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(call :generic-region-protect) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%region-unmap (2) (args ctx)
+  ;; (%region-unmap address pages): the pages unmapped; frames of the boot heap go back to its pool
+  ;; after every CPU's TLB is shot down
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-region-unmap) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%region-query (1) (args ctx)
+  ;; (%region-query address): the page's physical address plus bit 0 readable, 1 writable, 2
+  ;; executable, 3 uncached, 4 a frame of the pool; -1 when no region maps it
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(call :generic-region-query) '(shl :rax 1))
+  (pa-end) (single ctx))
+
 (defprim djos-system::%resolve-name (1) (args ctx)
   ;; the address of the kernel export or linked member function named by the NUL-terminated string
   ;; at the address, or 0

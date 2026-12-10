@@ -98,6 +98,8 @@ subject, or in a new file listed here.
 | D66 | NetVSC: the Hyper-V network adapter behind net.lisp's NIC, NVSP and RNDIS over the VMBus | [network.md](decisions/network.md) |
 | D67 | The listener disks boot `\djos.core` from any FAT volume the firmware sees; an image that doesn't fit falls back to the initrd | [storage-and-images.md](decisions/storage-and-images.md) |
 | D68 | An image carries the kernel it was saved under; a kernel that finds an image of another kernel starts that one from memory and hands it the image | [storage-and-images.md](decisions/storage-and-images.md) |
+| D69 | NTFS volumes mount read-only: a portable reader over sector reads, tested on a volume Windows made | [storage-and-images.md](decisions/storage-and-images.md) |
+| D70 | Memory regions: 4 KiB pages in a window of their own, protected and unmapped with a synchronous TLB shootdown; a fault in the window is a Lisp error | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 
@@ -113,6 +115,8 @@ subject, or in a new file listed here.
 - Saved image < 4 GiB.
 - Images are interim (SAVE-RESTORE.md 8, D37): restore only under the kernel
   and cold set that saved them, into a running session; no PE core yet.
+- NTFS volumes (D69) are read-only: no writing, no alternate data streams,
+  encrypted files or reparse-point targets.
 - LFS (D55, LFS.md) reads and writes files whole and copies the directory
   path on every change. The network stack (D44) so far has virtio-net,
   Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP (no renewal), a DNS resolver
@@ -157,8 +161,9 @@ subject, or in a new file listed here.
   validated ambiguous roots, not pinned. The APs are started by an INIT-SIPI
   broadcast, and collections stop the world by IPI. The remaining
   simplifications are listed in D45: one kernel lock, one ring with no run
-  queues, APs started by broadcast (D51 checks them against the MADT) and no
-  TLB shootdown.
+  queues and APs started by broadcast (D51 checks them against the MADT).
+  The synchronous TLB shootdown (D70) serves memory regions only; D64's
+  guard pages stay lazy.
 - M6 (D47) has begun. Threads block on a word (`%wait-word`), and device
   vectors count interrupts that wake them. virtio-net receives by MSI-X, and
   COM1 input arrives through the I/O APIC, routed from the MADT (D51).

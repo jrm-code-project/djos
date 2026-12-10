@@ -44,5 +44,10 @@
   (is (zerop (mod +arena-base+ +page-bytes+)))
   (is (< (+ +static-size+ +immobile-size+) (expt 2 31)))
   (is (>= +phys-map-base+ (+ +arena-base+ (expt 2 32))))
+  ;; the region window has a PML4 entry of its own, apart from the identity map's and the physmap's
+  (is (zerop (mod +region-base+ (expt 2 39))))
+  (is (= +region-window-bytes+ (expt 2 39)))
+  (is (>= +region-base+ (expt 2 39)))
+  (is (<= (+ +region-base+ +region-window-bytes+) +phys-map-base+))
   (is (= +per-cpu-block-bytes+ (* 20 1024)))
   (is (< +thread-header-bytes+ +thread-block-bytes+)))

@@ -1273,3 +1273,166 @@ FAT32 data volume on it at /data/, reads the host's file and writes one, which t
              (is (equal (map 'string #'code-char (or (djos-disk-image:read-disk-file disk "from-nvme.txt") #()))
                         (format nil "written over NVMe~%")))))
       (ignore-errors (delete-file file)))))
+
+;;; Memory regions (D70; OS.md 9.1)
+
+(defparameter *memory-region-forms*
+  '((in-package "DJOS-CL-USER")
+    (defun region-fault (function)
+      ;; :READ, :WRITE or :EXECUTE when FUNCTION's access faults (and whether a region was named),
+      ;; else :NONE
+      (handler-case (progn (funcall function) :none)
+        (djos-system::memory-fault-error (e)
+          (list (djos-system::memory-fault-error-access e)
+                (if (djos-system::memory-fault-error-region e) :region :no-region)))))
+    (defun region-frames () (djos-system::%interrupt-field 264))
+    (let* ((frames (region-frames))
+           (r (djos-system::make-memory-region 10000))
+           (address (djos-system::memory-region-address r)))
+      (format t "~&WINDOW ~:[NO~;YES~]~%" (= address (djos-system::%region-base)))
+      (format t "~&FRAMES ~D~%" (- (region-frames) frames))
+      (format t "~&PROTECTION ~S~%" (djos-system::memory-region-protection r))
+      (format t "~&ZERO ~D~%" (loop for i below 10000 sum (djos-system::memory-region-ref8 r i)))
+      (setf (djos-system::memory-region-ref8 r 0) 42)
+      (setf (djos-system::memory-region-ref32 r 9996) #xDEADBEEF)
+      (setf (djos-system::memory-region-ref16 r 5000) 1234)
+      (format t "~&READ ~D ~X ~D~%" (djos-system::memory-region-ref8 r 0) (djos-system::memory-region-ref32 r 9996)
+              (djos-system::memory-region-ref16 r 5000))
+      (multiple-value-bind (physical protection uncached) (djos-system::memory-region-page r 0)
+        (format t "~&PAGE ~:[NONE~;SOME~] ~S ~S~%" (plusp physical) protection uncached))
+      (format t "~&BOUNDS ~A~%" (handler-case (djos-system::memory-region-ref8 r 10000)
+                                  (djos-system::memory-fault-error () :fault) (error () :error)))
+      (djos-system::protect-memory-region r :read)
+      (format t "~&READ-ONLY ~S ~S ~D~%" (region-fault (lambda () (setf (djos-system::memory-region-ref8 r 1) 7)))
+              (djos-system::memory-region-protection r) (djos-system::memory-region-ref8 r 0))
+      (djos-system::protect-memory-region r :none)
+      (format t "~&NO-ACCESS ~S~%" (region-fault (lambda () (djos-system::memory-region-ref8 r 0))))
+      (djos-system::protect-memory-region r :read-write :start 4096 :end 4097)
+      (format t "~&MIXED ~S ~S ~S~%" (djos-system::memory-region-protection r 0)
+              (djos-system::memory-region-protection r 4096) (djos-system::memory-region-protection r 8192))
+      (setf (djos-system::memory-region-ref8 r 4100) 9)
+      ;; a handler that fixes the protection and tries again
+      (format t "~&RETRY ~D~%"
+              (handler-case (djos-system::memory-region-ref8 r 0)
+                (djos-system::memory-fault-error ()
+                  (djos-system::protect-memory-region r :read-write)
+                  (djos-system::memory-region-ref8 r 0))))
+      (format t "~&GUARD ~S~%" (region-fault (lambda () (djos-system::%mem-ref8 (+ address 12288)))))
+      ;; no-execute: mov rdx, 84 (fixnum 42); ret
+      (djos-system::replace-memory-region r (coerce '(#x48 #xC7 #xC2 84 0 0 0 #xC3) '(vector (unsigned-byte 8))))
+      (format t "~&NX ~D ~S~%" (djos-system::%interrupt-field 296)
+              (region-fault (lambda () (djos-system::%call-unit-entry address))))
+      (djos-system::protect-memory-region r :read-execute :end 4096)
+      (format t "~&EXECUTE ~D~%" (djos-system::%call-unit-entry address))
+      (format t "~&DESTROY ~S ~S ~D~%" (djos-system::destroy-memory-region r) (djos-system::destroy-memory-region r)
+              (- (region-frames) frames))
+      (format t "~&AFTER ~S ~A~%" (region-fault (lambda () (djos-system::%mem-ref8 address)))
+              (handler-case (djos-system::memory-region-ref8 r 0) (error () :error)))
+      (let ((again (djos-system::make-memory-region 4096)))
+        (format t "~&REUSED ~:[NO~;YES~] ~D~%" (= (djos-system::memory-region-address again) address)
+                (djos-system::memory-region-ref8 again 0))
+        (djos-system::destroy-memory-region again)))
+    ;; a region of 768 pages takes two kernel calls each way
+    (let* ((frames (region-frames)) (r (djos-system::make-memory-region (* 3 1024 1024))))
+      (setf (djos-system::memory-region-ref8 r (- (* 3 1024 1024) 1)) 77)
+      (format t "~&BIG ~D ~D~%" (- (region-frames) frames) (djos-system::memory-region-ref8 r (- (* 3 1024 1024) 1)))
+      (djos-system::destroy-memory-region r)
+      (format t "~&BIG-FREED ~D~%" (- (region-frames) frames)))
+    ;; physical memory a region maps but does not own: a DMA block
+    (let* ((frames (region-frames))
+           (block (djos-system::%dma-allocate 4096)))
+      (djos-system::%mem-set8 (+ block 10) 99)
+      (let ((r (djos-system::make-memory-region 4096 :physical block)))
+        (multiple-value-bind (physical protection uncached) (djos-system::memory-region-page r 0)
+          (format t "~&PHYSICAL ~:[NO~;YES~] ~S ~S ~D~%" (= physical block) protection uncached
+                  (djos-system::memory-region-ref8 r 10)))
+        (setf (djos-system::memory-region-ref8 r 11) 98)
+        (djos-system::destroy-memory-region r)
+        (format t "~&SHARED ~D ~D ~D~%" (djos-system::%mem-ref8 (+ block 11)) (djos-system::%mem-ref8 (+ block 10))
+                (- (region-frames) frames))))
+    ;; uncached frames of its own (no other mapping of them is used meanwhile)
+    (let ((r (djos-system::make-memory-region 4096 :uncached t)))
+      (setf (djos-system::memory-region-ref32 r 8) 123456)
+      (format t "~&UNCACHED ~S ~D~%" (nth-value 2 (djos-system::memory-region-page r 0))
+              (djos-system::memory-region-ref32 r 8))
+      (djos-system::destroy-memory-region r))
+    ;; an unhandled fault ends a thread, not the system
+    (let ((r (djos-system::make-memory-region 4096 :protection :none)))
+      (format t "~&THREAD ~S~%" (djos-system::join-thread
+                                 (djos-system::make-thread (lambda () (djos-system::memory-region-ref8 r 0)))
+                                 :default :ended))
+      (djos-system::destroy-memory-region r))
+    (format t "~&REGIONS ~D~%" (length (djos-system::memory-regions))))
+  "The program of CLC-QEMU MEMORY-REGIONS.")
+
+(defun check-memory-region-output (output)
+  (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (has "WINDOW YES")
+    (has "FRAMES 3")
+    (has "PROTECTION :READ-WRITE")
+    (has "ZERO 0")
+    (has "READ 42 DEADBEEF 1234")
+    (has "PAGE SOME :READ-WRITE NIL")
+    (has "BOUNDS ERROR")
+    (has "READ-ONLY (:WRITE :REGION) :READ 42")
+    (has "NO-ACCESS (:READ :REGION)")
+    (has "MIXED :NONE :READ-WRITE :NONE")
+    (has "RETRY 42")
+    (has "GUARD (:READ :NO-REGION)")
+    (has "NX 1 (:EXECUTE :REGION)")
+    (has "EXECUTE 42")
+    (has "DESTROY T NIL 0")
+    (has "AFTER (:READ :NO-REGION) ERROR")
+    (has "REUSED YES 0")
+    (has "BIG 768 77")
+    (has "BIG-FREED 0")
+    (has "PHYSICAL YES :READ-WRITE NIL 99")
+    (has "SHARED 98 99 0")
+    (has "UNCACHED T 123456")
+    (has "THREAD :ENDED")
+    (has "REGIONS 0")
+    (has "DJOS: compiled code returned")))
+
+(test memory-regions
+  "Regions in the region window (D70): zeroed frames of the boot heap, read and written within
+bounds; protection changed for the whole region or a page of it, an access it refuses (or a guard
+page's, or a destroyed region's) a MEMORY-FAULT-ERROR naming the access, which a handler can answer
+by changing the protection and trying again; no-execute pages and executable ones; frames back to
+the pool when destroyed and the window's addresses reused; a region over physical memory it does
+not own; an unhandled fault ends its thread only."
+  (check-memory-region-output (boot-split *memory-region-forms* :timeout 300)))
+
+(test memory-regions-smp
+  "The same on four CPUs, then the synchronous TLB shootdown (D70): threads on other CPUs read a
+region in a loop, holding its translation, while thread 0 takes the read permission away, and again
+while it destroys another region: every thread faults on its next read, none goes on reading."
+  (let ((output (boot-split
+                 (append *memory-region-forms*
+                         '((let ((before (djos-system::%interrupt-field 304)))
+                             (dolist (action (list (lambda (r) (djos-system::protect-memory-region r :none))
+                                                   (lambda (r) (djos-system::destroy-memory-region r))))
+                               (let* ((r (djos-system::make-memory-region 4096))
+                                      (address (djos-system::memory-region-address r))
+                                      (counts (make-array 3 :initial-element 0))
+                                      (threads
+                                        (loop for k below 3
+                                              collect (let ((k k))
+                                                        (djos-system::make-thread
+                                                         (lambda ()
+                                                           (region-fault
+                                                            (lambda ()
+                                                              (loop (djos-system::%mem-ref8 address)
+                                                                    (setf (aref counts k) (+ (aref counts k) 1)))))))))))
+                                 ;; every thread has read the page (and holds its translation)
+                                 (loop until (every #'plusp counts) do (djos-system::thread-yield))
+                                 (funcall action r)
+                                 (format t "~&SHOT ~S~%" (mapcar #'djos-system::join-thread threads))
+                                 (when (djos-system::memory-region-live r) (djos-system::destroy-memory-region r))))
+                             (format t "~&SHOOTDOWNS ~:[NONE~;SOME~]~%" (> (djos-system::%interrupt-field 304) before))
+                             (format t "~&CPUS-ONLINE ~D~%" (djos-system::%interrupt-field 176)))))
+                 :timeout 600 :qemu-arguments '("-smp" "4"))))
+    (check-memory-region-output output)
+    (is (eql 4 (output-number "CPUS-ONLINE" output)))
+    (is (search "SHOT ((:READ :REGION) (:READ :REGION) (:READ :REGION))" output) "~A" output)
+    (is (search "SHOT ((:READ :NO-REGION) (:READ :NO-REGION) (:READ :NO-REGION))" output) "~A" output)
+    (is (search "SHOOTDOWNS SOME" output))))

@@ -20,4 +20,5 @@
                (:file "clc-selfhost" :depends-on ("clc-test"))
                (:file "clc-genesis" :depends-on ("clc-selfhost"))
                (:file "clc-quicklisp" :depends-on ("clc-selfhost" "clc-lfs"))
-               (:file "clc-lfs" :depends-on ("clc-genesis"))))
+               (:file "clc-lfs" :depends-on ("clc-genesis"))
+               (:file "clc-ntfs" :depends-on ("clc-lfs"))))

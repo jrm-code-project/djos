@@ -458,3 +458,59 @@ firmware).
   damaged one, halts there.
 - The image grows by the kernel's size, about 400 KB.
 - Secure Boot would refuse the unsigned kernel, as it refuses every DJOS kernel.
+
+## D69. NTFS volumes mount read-only: a portable reader over sector reads, tested on a volume Windows made (D50, D55; M6)
+**Problem.** Disks that come from Windows are NTFS. DJOS mounted only FAT32 (D50) and LFS (D55), so
+it could not read them.
+**Decision.**
+- **Read-only.** Writing NTFS so that Windows accepts the result means keeping its journal
+  (`$LogFile`), the MFT and cluster bitmaps, the `$I30` B-trees, `$Secure` and the duplicated
+  file-name data consistent. That is a larger job than this step. Every operation that would change
+  a mounted NTFS volume is a `FILE-ERROR` naming the volume as read-only. A dirty volume mounts too,
+  and the mount message tells you to run chkdsk on it.
+- **The core is portable.** `clc-runtime/ntfs.lisp` is portable Common Lisp over one function,
+  `(read sector count)` in 512-byte sectors of the volume. The host loads the same forms
+  (`clc-ntfs.lisp`, package DJOS-NTFS), as it does for LFS.
+- **What it reads.**
+  - The boot sector: bytes per sector (512 to 4096), sectors per cluster (including the 2^-n
+    encoding of large clusters), and the MFT and index record sizes.
+  - MFT records: update sequences are checked and put back for every 512-byte stride. A torn record
+    is an error, never data.
+  - Attributes, resident and non-resident. Runlists include sparse runs. Bytes past the initialized
+    size read as zeros. When an `$ATTRIBUTE_LIST` spreads an attribute over extension records, the
+    pieces are merged in VCN order. The `$MFT`'s own runlist goes through the same path once
+    record 0 has been read from the boot sector's LCN.
+  - Directories, as `$I30` B-trees (`$INDEX_ROOT`, then the INDX records of `$INDEX_ALLOCATION`).
+    A lookup descends the tree, comparing names after `$UpCase`, so it ignores case beyond ASCII
+    and finds 8.3 names. A listing walks the tree in collation order. It leaves out DOS-only names
+    and the root's metadata files (records below 16).
+  - A file's unnamed `$DATA` stream: plain, sparse, or LZNT1-compressed (compression units of
+    2^n clusters; a unit stored whole is copied as it is).
+  - Write dates, from `$STANDARD_INFORMATION`.
+  - `$Volume`'s label, version and dirty flag.
+- **Mounting.** `clc-runtime/ntfs-mount.lisp` adapts a partition (D49, D52, D53) and mounts the
+  volume through `%*mounts*` (D50) at `/label/`. fat.lisp's `%volume-kind` recognises NTFS by the
+  `NTFS    ` OEM ID of the boot sector, in a GPT partition, an MBR partition of type 07h or a
+  whole disk. `mount`, `mount-disks` and `unmount` dispatch to it, and `%*ntfs-mounts*` is boot
+  state (D65).
+- **The test volume is Windows' own.** `tools/make-ntfs-fixture.ps1` (elevated, Hyper-V module)
+  formats a 32 MiB VHD with Windows and fills it. The volume holds:
+  - 400 one-cluster files in one directory;
+  - a file grown a cluster at a time in turn with another file, which is then deleted. Windows gave
+    it 308 runs, more than one record holds, so it has an attribute list;
+  - a compressed directory with an LZNT1 file whose middle 70,000 bytes do not compress;
+  - a sparse file;
+  - Unicode names, 8.3 names, an alternate data stream and a set write date.
+
+  `pack-ntfs-fixture` stores the disk as `clc-tests/ntfs-fixture.bin` (603 KB) with its zero runs
+  left out. It also zeroes the `$LogFile` past its restart pages: the reader never reads that file,
+  and it was most of the size.
+- **Tests.** CLC `ntfs-reads-windows-volume` and `ntfs-detects-damage` run on the host. CLC-QEMU
+  `ntfs-volume` mounts the disk with virtio-blk and reads it through CL's file functions.
+
+**Limitations.**
+- No writing.
+- Alternate data streams, encrypted files (an error) and the targets of reparse points are not
+  read.
+- Files are read whole (D50).
+- Records cache up to 4096 entries per volume, cleared when full.

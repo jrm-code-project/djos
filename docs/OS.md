@@ -456,7 +456,7 @@ lock; otherwise the IPI is delivered at the next window when `IF` is set
 |--------|--------|------------------|
 | `IPI_STOP` | GC initiator (GC.md 9.1) | save frame into context record, set PARKED, spin until `gc_inhibit`/`STOP_REQUESTED` clear, `iretq` |
 | `IPI_RESCHED` | `wake` | set `need_resched` |
-| `IPI_TLB` | page-table changes | `invlpg` / reload CR3, ack |
+| `IPI_TLB` | region changes (D70) | reload CR3, record the TLB generation; sent again until every online CPU has it (a CPU spinning for the kernel lock catches up there) |
 
 Delivery: fixed mode, physical destination, edge. `IPI_STOP` is broadcast
 to all-but-self, then the initiator waits (bounded spin, then panic after
@@ -479,6 +479,14 @@ parked directly under the thread-list lock. NMI is never used for IPIs.
   (trampoline) and the UEFI runtime-services regions (HAL.md 4.4); the
   loader's broader identity map is dropped when the kernel's CR3 is loaded
   (BOOT.md 3.3).
+- **Region window** (9.1, D70): `REGION_BASE` (`0x0000_1000_0000_0000`,
+  PML4 slot 32, 512 GiB) holds memory regions in 4 KiB pages: zeroed frames
+  of the boot heap or given physical memory, each page readable, writable,
+  executable (XD otherwise, when the CPU has NX) or not present, and
+  optionally uncached. Changing or removing a present entry ends with a
+  synchronous `IPI_TLB` shootdown before the frame is reused. A page fault
+  in the window outside kernel text becomes a Lisp `memory-fault-error` in
+  the faulting thread; the access is not resumed.
 - Code placement in immobile space is RWX during load and not remapped. A
   later hardening step may map immobile code R-X and use a temporary writable
   alias for the loader; this does not change any addresses in the specification.

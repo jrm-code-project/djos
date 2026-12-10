@@ -5,6 +5,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Memory regions (D70, 2026-12-10): CLC-QEMU `memory-regions` (25 checks) and `memory-regions-smp`
+  (`-smp 4`, 29 checks) pass under WHPX.
+  - Protections, NX, guard pages, frame accounting, physical and uncached mappings.
+  - A fault becomes a `memory-fault-error` that a handler answers; an unhandled one ends its thread.
+  - Three threads on other CPUs reading a page all fault on their next read after it is protected,
+    and after it is destroyed.
+  - First run: the stub passed the handler's arguments in registers, while CLC passes them on the
+    stack (first argument deepest); the handler saw garbage.
+  - A race: a fault during `destroy-memory-region` named the region, which was still listed. The
+    region is now dead before its pages go.
+  - The full run with `--selfhost` passed except one check: corpus `specials` once saw
+    `*tls-b*` still bound after its `let` (3 million conses, with collections). It did not happen
+    again in 5 runs (`corpora` once, `specials` alone 4 times). None of D70's kernel paths runs
+    there; intermittent, not yet explained.
 - `runtime-build-fixed-point` and `disk-fixed-point` check their output natively (2026-12-10).
   - Timed piece by piece, `runtime-build-fixed-point`'s boot took 500 s:
     - 28 s for the genesis unit;

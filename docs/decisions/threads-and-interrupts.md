@@ -475,3 +475,72 @@ everything the boot heap has handed out: improbable, but allowed by the architec
 
 **Limitation.** Unmapping memory that running threads may be using (freeing heap or DMA pages)
 still needs a synchronous shootdown IPI. Nothing does that yet.
+
+## D70. Memory regions: 4 KiB pages in a window of their own, protected and unmapped with a synchronous TLB shootdown; a fault in the window is a Lisp error (OS.md 8, 9.1; D64)
+**Problem.** Programs need memory outside the Lisp heap, in pages whose protection they can change
+and which they can give back: guard and no-access areas, buffers that must not move, code they
+generate, device memory mapped by hand. The kernel mapped nothing at run time but 2 MiB guard
+pages (D64), and had no way to make another CPU forget a translation before the page was reused.
+
+**Decision.**
+- **The window.** `+REGION-BASE+` = `0x0000_1000_0000_0000` (PML4 slot 32), 512 GiB
+  (`+REGION-WINDOW-BYTES+`), below the physmap. Only regions use it, in 4 KiB pages; the kernel
+  builds its page tables on demand. Each entry carries two software bits: `+pte-region+` (#x400,
+  a region maps this page) and `+pte-owned+` (#x200, its frame is the pool's).
+- **Frames** come from a pool in the boot heap: frames given back first, then the next of a 2 MiB
+  chunk carved from `:heap-next` like a thread area. Frames are zeroed when handed out. The page
+  tables of the window come from the same pool and stay. Interrupt fields: `:region-frames` (264,
+  frames regions hold), `:frame-next`/`:frame-limit`, `:free-frames`, `:nx` (296), `:tlb-shootdowns` (304).
+- **Exports**, under the kernel lock: `GENERIC-REGION-MAP` (pages from the pool or from a
+  physical address; protection bits read, write, execute, uncached), `GENERIC-REGION-PROTECT`,
+  `GENERIC-REGION-UNMAP`, `GENERIC-REGION-QUERY`. Mapping touches only entries that were not
+  present, so it flushes nothing. Protecting flushes on every CPU before it returns. Unmapping
+  first makes the entries not present, then shoots down, and only then frees the frames, so no CPU
+  can reach a frame that is reused. CLC primitives `%region-map`, `%region-protect`,
+  `%region-unmap`, `%region-query`, `%region-base`, `%region-window-bytes`.
+- **NX.** `:interrupt-setup` sets EFER.NXE when CPUID 80000001h has it (`:nx` = 1); the APs copy
+  the BSP's EFER. A page without execute permission has XD set.
+- **Synchronous shootdown** (`:tlb-shootdown`, `IPI_TLB` = #xF2). It bumps D64's generation and
+  flushes locally. Then, round after round, it sends `IPI_TLB` to each online CPU still behind,
+  until every CPU has caught up. A CPU catches up in `:irq-tlb`, or in `:klock`'s spin loop: a
+  CPU waiting for the kernel lock with interrupts off would otherwise deadlock the shootdown.
+  World stops cannot interfere, as a collection holds the kernel lock first. After 5000 rounds it
+  panics.
+- **Faults.** A page fault whose address is in the window, taken outside kernel text while static
+  root slot 14 holds a function, does not panic. The stub drops the thread's registers and
+  pseudo-atomic flag. It pushes the error code, the address and the RIP on the thread's own stack,
+  then resumes the thread at `:region-fault-entry`, which calls the function in slot 14. The access is
+  **not resumed**, as with SBCL's `memory-fault-error`: CLC's raw accessors run inside
+  pseudo-atomic sections whose registers cannot be trusted mid-instruction. A handler may change
+  the protection and try again.
+- **Runtime** (`clc-runtime/regions.lisp`, warm module after `threads`): `make-memory-region`
+  (`:protection` `:none`/`:read`/`:read-write`/`:read-execute`/`:read-write-execute`,
+  `:physical`, `:uncached`), `protect-memory-region` (whole or `:start`/`:end`),
+  `destroy-memory-region`, `memory-regions`, `memory-region-page`/`-protection`, the accessors
+  `memory-region-ref8`/`16`/`32` and their `setf`s (bounds checked), `memory-region-octets` and
+  `replace-memory-region`. The condition is `memory-fault-error` (address, access `:read`/`:write`/
+  `:execute`, region or NIL, pc). The window's address space is first fit over released ranges.
+  Every region is followed by an unmapped guard page. Kernel calls cover at most 512 pages, so the
+  kernel lock is not held for long. The fault handler is installed at load and by an init hook.
+  Images boot with no regions (`%*boot-state*`).
+
+**Result.** Two CLC-QEMU tests:
+- `memory-regions` (25 checks) covers:
+  - map, zero fill, reads and writes;
+  - read-only, no-access and mixed protections, and retrying after a handler fixes the protection;
+  - the guard page, NX, and executing once the page allows it;
+  - destruction returns the frames (back to the baseline count) and the address is reused;
+  - a 768-page region;
+  - a region over a DMA block it doesn't own, and an uncached region;
+  - an unhandled fault ends its thread only.
+- `memory-regions-smp` (`-smp 4`, 29 checks): three threads on other CPUs keep reading a page
+  whose translation they hold. Taking the permission away, then destroying the region, makes each
+  of them fault on its next read.
+
+**Limitations.**
+- Regions do not survive an image.
+- The pool's frames return to the pool, never to the boot heap.
+- The window's page tables are never freed.
+- Faults are not resumable.
+- No PAT: uncached is PCD|PWT.
+- Kernel text faulting in the window still panics.

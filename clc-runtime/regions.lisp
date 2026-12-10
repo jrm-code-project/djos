@@ -1,0 +1,240 @@
+;;; -*- mode: lisp; -*-
+;;; Memory regions (DECISIONS.md D70; OS.md 9.1): page-granular memory outside the Lisp heap, mapped
+;;; in the kernel's region window, with a protection that can change while it lives, and destroyed
+;;; when no longer wanted.  A region is backed by zeroed frames of the boot heap, or maps physical
+;;; memory given to it (device memory, the DMA pool).  Each is followed by an unmapped guard page.
+;;;
+;;; The kernel does the page tables, the frame pool and the TLB shootdowns (kernel.lisp REGION-
+;;; ROUTINES, primitives %REGION-MAP, %REGION-PROTECT, %REGION-UNMAP, %REGION-QUERY); this file keeps
+;;; the window's address space and the regions, and turns a page fault in the window into a
+;;; MEMORY-FAULT-ERROR.  The faulting access is not resumed (D70): the error unwinds, and a handler
+;;; may change the protection and try again.  Regions do not survive SAVE-LISP-AND-DIE: an image
+;;; boots with none.
+
+(in-package "DJOS-SYSTEM")
+
+(defconstant %+region-page+ 4096)
+(defconstant %+region-chunk-pages+ 512
+  "The most pages one kernel call maps, changes or unmaps: it holds the kernel lock meanwhile.")
+
+(define-condition memory-fault-error (error)
+  ((address :initarg :address :reader memory-fault-error-address)
+   (access :initarg :access :reader memory-fault-error-access)   ; :READ, :WRITE or :EXECUTE
+   (region :initarg :region :initform nil :reader memory-fault-error-region)
+   (pc :initarg :pc :initform nil :reader memory-fault-error-pc))
+  (:report (lambda (c s)
+             (format s "Memory fault: ~(~A~) access to #x~X, ~:[which no region maps~;~:*in ~A~]"
+                     (memory-fault-error-access c) (memory-fault-error-address c) (memory-fault-error-region c))))
+  (:documentation "An access to the region window that the page's protection refuses, or to a page
+no live region maps (a destroyed region, a guard page).  SBCL's name."))
+
+(defstruct (memory-region (:constructor %make-memory-region (address size pages)) (:copier nil))
+  address                               ; its first byte, in the region window
+  size                                  ; bytes, as asked
+  pages                                 ; pages mapped (its guard page not counted)
+  (physical nil)                        ; the physical memory it maps, or NIL for frames of its own
+  (live t))
+
+(defmethod print-object ((r memory-region) stream)
+  (print-unreadable-object (r stream :type t :identity nil)
+    (format stream "#x~X, ~D bytes~:[, destroyed~;~]" (memory-region-address r) (memory-region-size r)
+            (memory-region-live r))))
+
+(defvar %*regions* '() "The live regions.")
+(defvar %*region-next* :unknown "The window's first address no region has used yet.")
+(defvar %*region-free* '() "Released ranges of the window, (address . pages), by address.")
+(defvar %*regions-mutex* (make-mutex :name "memory regions"))
+
+;;; ---- protections
+
+(defun %region-protection-bits (protection)
+  (case protection
+    (:none 0) (:read 1) (:read-write 3) (:read-execute 5) (:read-write-execute 7)
+    (t (error "~S is not a protection: :NONE, :READ, :READ-WRITE, :READ-EXECUTE or :READ-WRITE-EXECUTE"
+              protection))))
+
+(defun %region-protection-name (bits)
+  (case (logand bits 7)
+    (0 :none) (1 :read) (3 :read-write) (5 :read-execute) (7 :read-write-execute) (t :unknown)))
+
+;;; ---- the window's address space: first fit among released ranges, else fresh
+
+(defun %region-take (pages)
+  "The address of PAGES free pages of the window, or NIL."
+  (when (eq %*region-next* :unknown) (setq %*region-next* (%region-base)))
+  (let ((free (find-if (lambda (range) (>= (cdr range) pages)) %*region-free*)))
+    (cond (free
+           (let ((address (car free)))
+             (if (= (cdr free) pages)
+                 (setq %*region-free* (remove free %*region-free*))
+                 (setf (car free) (+ address (* pages %+region-page+))
+                       (cdr free) (- (cdr free) pages)))
+             address))
+          ((<= (+ %*region-next* (* pages %+region-page+)) (+ (%region-base) (%region-window-bytes)))
+           (prog1 %*region-next* (setq %*region-next* (+ %*region-next* (* pages %+region-page+)))))
+          (t nil))))
+
+(defun %region-release (address pages)
+  "Gives PAGES pages of the window from ADDRESS back, joined with released neighbours."
+  (let ((ranges (sort (cons (cons address pages) (copy-list %*region-free*)) #'< :key #'car))
+        (joined '()))
+    (dolist (range ranges)
+      (let ((last (first joined)))
+        (if (and last (= (+ (car last) (* (cdr last) %+region-page+)) (car range)))
+            (setf (cdr last) (+ (cdr last) (cdr range)))
+            (push (cons (car range) (cdr range)) joined))))
+    (setq %*region-free* (nreverse joined))))
+
+;;; ---- the kernel calls, a chunk at a time
+
+(defun %region-chunks (address pages function)
+  "Calls FUNCTION with the address and page count of each chunk of PAGES pages from ADDRESS; returns
+the sum of what it returns, stopping after a chunk it did only part of."
+  (let ((done 0))
+    (loop while (< done pages)
+          do (let* ((n (min %+region-chunk-pages+ (- pages done)))
+                    (k (funcall function (+ address (* done %+region-page+)) n done)))
+               (setq done (+ done k))
+               (when (< k n) (return))))
+    done))
+
+(defun %region-pages (region start end)
+  "The first page and the page count of the bytes START below END of REGION."
+  (let ((size (memory-region-size region)))
+    (unless (and (integerp start) (integerp end) (<= 0 start end size))
+      (error "Bytes ~S to ~S are not in ~S" start end region))
+    (let ((first (floor start %+region-page+)))
+      (values first (- (ceiling end %+region-page+) first)))))
+
+(defun %check-live-region (region)
+  (unless (memory-region-p region) (error 'type-error :datum region :expected-type 'memory-region))
+  (unless (memory-region-live region) (error "~S has been destroyed" region)))
+
+;;; ---- regions
+
+(defun make-memory-region (size &key (protection :read-write) physical uncached)
+  "Maps a new region of SIZE bytes (whole pages: SIZE rounded up) with PROTECTION (:NONE, :READ,
+:READ-WRITE, :READ-EXECUTE or :READ-WRITE-EXECUTE) and returns it.  Its pages are zeroed frames of
+the boot heap, or the physical memory from PHYSICAL (a page-aligned address) when given, which the
+region maps but does not own.  UNCACHED maps it uncached, as device memory wants.  An unmapped guard
+page follows it."
+  (unless (and (integerp size) (plusp size)) (error "~S is not a region size" size))
+  (when (and physical (not (and (integerp physical) (>= physical 0) (zerop (mod physical %+region-page+)))))
+    (error "~S is not a page-aligned physical address" physical))
+  (let* ((pages (ceiling size %+region-page+))
+         (bits (logior (%region-protection-bits protection) (if uncached 8 0))))
+    (call-with-mutex %*regions-mutex*
+      (lambda ()
+        (let ((address (or (%region-take (+ pages 1))
+                           (error "The region window has no room for ~D bytes" size))))
+          (let ((mapped (%region-chunks address pages
+                                        (lambda (at n done)
+                                          (%region-map at n bits (if physical (+ physical (* done %+region-page+)) -1))))))
+            (when (< mapped pages)
+              (%region-chunks address mapped (lambda (at n done) (declare (ignore done)) (%region-unmap at n) n))
+              (%region-release address (+ pages 1))
+              (error "No memory for a region of ~D bytes" size)))
+          (let ((region (%make-memory-region address size pages)))
+            (setf (memory-region-physical region) physical)
+            (push region %*regions*)
+            region))))))
+
+(defun protect-memory-region (region protection &key (start 0) (end (memory-region-size region)))
+  "Gives the pages of REGION that hold its bytes START below END the protection PROTECTION.  Every
+CPU sees the change when this returns.  Returns REGION."
+  (%check-live-region region)
+  (let ((bits (%region-protection-bits protection)))
+    (multiple-value-bind (first count) (%region-pages region start end)
+      (call-with-mutex %*regions-mutex*
+        (lambda ()
+          (%region-chunks (+ (memory-region-address region) (* first %+region-page+)) count
+                          (lambda (at n done) (declare (ignore done)) (%region-protect at n bits)))))))
+  region)
+
+(defun destroy-memory-region (region)
+  "Unmaps REGION: its own frames go back to the boot heap's pool once no CPU can reach them, and
+any later access to its addresses is a MEMORY-FAULT-ERROR.  Returns T, or NIL when it was destroyed
+already."
+  (unless (memory-region-p region) (error 'type-error :datum region :expected-type 'memory-region))
+  (call-with-mutex %*regions-mutex*
+    (lambda ()
+      (when (memory-region-live region)
+        ;; dead first, so that a fault while its pages go names no region
+        (setf (memory-region-live region) nil)
+        (setq %*regions* (remove region %*regions*))
+        (%region-chunks (memory-region-address region) (memory-region-pages region)
+                        (lambda (at n done) (declare (ignore done)) (%region-unmap at n) n))
+        (%region-release (memory-region-address region) (+ (memory-region-pages region) 1))
+        t))))
+
+(defun memory-regions () "The live regions." (copy-list %*regions*))
+
+(defun memory-region-page (region offset)
+  "The page of REGION that holds byte OFFSET: its physical address and protection, and whether it is
+uncached; NIL when it is not mapped."
+  (%check-live-region region)
+  (%region-pages region offset offset)
+  (let ((entry (%region-query (+ (memory-region-address region) (* %+region-page+ (floor offset %+region-page+))))))
+    (if (minusp entry)
+        nil
+        (values (logand entry (lognot 4095)) (%region-protection-name entry) (logbitp 3 entry)))))
+
+(defun memory-region-protection (region &optional (offset 0))
+  "The protection of the page of REGION that holds byte OFFSET."
+  (nth-value 1 (memory-region-page region offset)))
+
+;;; ---- access: bounds checked here, protection by the page tables
+
+(defun %region-at (region offset width)
+  (%check-live-region region)
+  (unless (and (integerp offset) (<= 0 offset) (<= (+ offset width) (memory-region-size region)))
+    (error "Offset ~S is not in ~S" offset region))
+  (+ (memory-region-address region) offset))
+
+(defun memory-region-ref8 (region offset) (%mem-ref8 (%region-at region offset 1)))
+(defun memory-region-ref16 (region offset) (%mem-ref16 (%region-at region offset 2)))
+(defun memory-region-ref32 (region offset) (%mem-ref32 (%region-at region offset 4)))
+(defun (setf memory-region-ref8) (value region offset) (%mem-set8 (%region-at region offset 1) value) value)
+(defun (setf memory-region-ref16) (value region offset) (%mem-set16 (%region-at region offset 2) value) value)
+(defun (setf memory-region-ref32) (value region offset) (%mem-set32 (%region-at region offset 4) value) value)
+
+(defun memory-region-octets (region &key (start 0) (end (memory-region-size region)))
+  "A new octet vector of REGION's bytes START below END."
+  (%region-pages region start end)
+  (let* ((address (+ (memory-region-address region) start))
+         (out (make-array (- end start) :element-type '(unsigned-byte 8))))
+    (dotimes (i (- end start) out)
+      (setf (aref out i) (%mem-ref8 (+ address i))))))
+
+(defun replace-memory-region (region octets &key (start 0))
+  "Copies OCTETS (a vector of bytes) into REGION from byte START; returns REGION."
+  (%region-pages region start (+ start (length octets)))
+  (let ((address (+ (memory-region-address region) start)))
+    (dotimes (i (length octets) region)
+      (%mem-set8 (+ address i) (aref octets i)))))
+
+;;; ---- faults
+
+(defun %region-fault (address code pc)
+  "Called by the kernel, in the faulting thread, for a page fault in the region window (static root
+slot 14): signals the MEMORY-FAULT-ERROR.  CODE is the page fault's error code."
+  (let ((region (find-if (lambda (r) (and (memory-region-live r)
+                                          (<= (memory-region-address r) address)
+                                          (< address (+ (memory-region-address r) (memory-region-size r)))))
+                         %*regions*)))
+    (error 'memory-fault-error :address address :region region :pc pc
+                               :access (cond ((logbitp 4 code) :execute) ((logbitp 1 code) :write) (t :read)))))
+
+(defun %region-install-fault-handler ()
+  (%static-set 14 #'%region-fault))
+
+(%region-install-fault-handler)
+(push '%region-install-fault-handler *init-hooks*)
+
+(import '(memory-region memory-region-p make-memory-region protect-memory-region destroy-memory-region
+          memory-regions memory-region-address memory-region-size memory-region-live memory-region-physical
+          memory-region-page memory-region-protection memory-region-ref8 memory-region-ref16 memory-region-ref32
+          memory-region-octets replace-memory-region
+          memory-fault-error memory-fault-error-address memory-fault-error-access memory-fault-error-region
+          memory-fault-error-pc)
+        "COMMON-LISP-USER")

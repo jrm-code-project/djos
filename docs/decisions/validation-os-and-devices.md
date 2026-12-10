@@ -5,6 +5,22 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- NTFS, read-only (2026-12-10, D69). Every check passed.
+  - **The test volume.** `tools/make-ntfs-fixture.ps1` had Windows make a 32 MiB NTFS 3.1 volume
+    with 4 KiB clusters. Its `fragmented.bin` ended up in 308 runs, with an attribute list.
+  - **Host.** CLC `ntfs-reads-windows-volume` (31 checks) reads the volume as Windows wrote it. The
+    LZNT1 file matches the bytes text + noise + text, with the noise checked against `noise.bin`,
+    which is stored plainly. `ntfs-detects-damage` (3 checks): a torn MFT record and a missing boot
+    sector are errors.
+  - **Target.** CLC-QEMU `ntfs-volume` (16 checks): `mount-disks` mounts the GPT partition
+    read-only at `/ntfsdata/`, and CL's file functions read it, including the 6 MB fragmented file.
+    Writing and deleting are `file-error`s.
+  - **First target run.** It ran out of heap: reading a file took two cluster-rounded copies and a
+    whole-run device read. Reads now go straight into the result, at most 256 clusters a device
+    read.
+  - **Full run.** The full run with `--selfhost` passed. `runtime-build-fixed-point` covers the two
+    new warm modules.
+
 - The hand-over under Hyper-V, and a GPADL fix (2026-12-09, D68). `test-hyperv-network.ps1`, now 29
   checks. Its new part 4 boots a listener disk whose kernel differs with the Quicklisp session's
   image (44.3 MB) on the data disk. Hyper-V's firmware loads the image's kernel from memory

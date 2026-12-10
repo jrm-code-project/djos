@@ -172,6 +172,7 @@ Each value is defined in one place; other documents must agree with it.
 | Generations | 0..5; `IMMOBILE` = `0xFD`; `SCRATCH` = `0xFE`; `PSEUDO_STATIC` = `0xFF` (static space) | GC 5.1, 2.2 |
 | Saved heap generation | 5 | SAVE-RESTORE 3.2 |
 | `PHYS_MAP_BASE` | `0x0000_2000_0000_0000` (all RAM linear map) | OS 9, BOOT 3.3 |
+| `REGION_BASE` | `0x0000_1000_0000_0000`, 512 GiB window of memory regions (4 KiB pages) | OS 9, D70 |
 | Per-CPU block | 20 KiB: 4 KiB structure at `gs:0` + 16 KiB interrupt stack | OS 3.2 |
 | `--dma-pool-size` / `--nt-pool-size` | 16 MiB / 32 MiB (boot heap, physically contiguous) | BOOT 12, WINDRV 6.1 |
 | `RESERVE_PAGES` | 64 pages (emergency heap-exhaustion reserve) | RUNTIME 4 |
