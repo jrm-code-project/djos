@@ -5,6 +5,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- `runtime-build-fixed-point` and `disk-fixed-point` check their output natively (2026-12-10).
+  - Timed piece by piece, `runtime-build-fixed-point`'s boot took 500 s:
+    - 28 s for the genesis unit;
+    - 135 s for the 25 warm modules (clos 23 s, macros 10 s, streams 9 s, net 8 s);
+    - 330 s for its check of the rewritten 19 MB initrd, which called a closure for every byte.
+  - The check now compares each piece whole: an integer with `%mem-ref32`, an octet vector by
+    `%crc32` against `%memory-crc32` of the staged bytes (both the kernel's routine). It takes
+    4.4 s, and the boot 186 s.
+  - `disk-fixed-point` computes each MiB's CRC of the disk it builds with the runtime's
+    `%crc32` (native) instead of disk-image.lisp's portable loop: 69 s alone, from 93.
+  - The whole run with `--selfhost` now takes 6 min 12 s, all 844 QEMU checks passing.
+    `runtime-build-fixed-point` takes 330 s with the other 9 children running; CLC-QEMU's second
+    shard 295 s.
+
 - KERNEL and CLC-QEMU in three shards each (2026-12-10).
   - A group name `SUITE#K-N` runs shard K of N of the suite's tests, dealt round-robin.
     CLC-QEMU's Quicklisp tests (`*shard-together*`) share a costly setup, compiling

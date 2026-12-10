@@ -247,20 +247,25 @@ result; loading the FASL defines the file's macros."
 ;; the initrd written again from the files it holds, compared piece by piece with the staged one
 (format t \"~&RUNTIME-BUILD writing the initrd~%\")
 (multiple-value-bind (base length) (djos-system::%staged-bundle)
+  ;; each piece written is checked whole: a 32-bit integer against the word at its position, an octet
+  ;; vector by its CRC against the CRC of the staged bytes it covers (both the kernel's native routine;
+  ;; byte by byte, the check of 19 MB took more than 5 minutes).  A difference is reported at the start
+  ;; of the piece it is in.
   (let ((position 0) (first-difference nil))
-    (flet ((check (byte)
-             (when (and (null first-difference)
-                        (or (>= position length) (/= byte (djos-system::%mem-ref8 (+ base position)))))
-               (setq first-difference position))
-             (incf position)))
+    (flet ((check (same size)
+             (unless (and same (<= (+ position size) length) (null first-difference))
+               (setq first-difference (or first-difference position)))
+             (incf position size)))
       (djos-clc::write-initrd
        (loop for (name address size) in (djos-system::%initrd-files)
              collect (let ((address address) (size size))
                        (cons name (lambda () (djos-system::%memory-bytes address size)))))
        (lambda (x)
          (if (integerp x)
-             (dotimes (k 4) (check (ldb (byte 8 (* 8 k)) x)))
-             (loop for byte across x do (check byte))))))
+             (check (and (<= (+ position 4) length) (= x (djos-system::%mem-ref32 (+ base position)))) 4)
+             (check (and (<= (+ position (length x)) length)
+                         (= (djos-system::%crc32 x) (djos-system::%memory-crc32 (+ base position) (length x))))
+                    (length x))))))
     (when (/= position length) (setq first-difference (or first-difference (min position length))))
     (format t \"~&RUNTIME-BUILD initrd ~:[EQUAL~;DIFFER~] ~D ~D ~S~%\" first-difference length position first-difference)))
 (format t \"~&RUNTIME-BUILD DONE~%\")

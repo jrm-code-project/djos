@@ -454,8 +454,10 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
   (format t \"~~&DISK-BUILD disk ~~D bytes~~%\" (length disk))
   (loop for start from 0 below (length disk) by (* 1024 1024)
         for index from 0
+        ;; the runtime's CRC-32 (the kernel's routine, native on an octet vector), the same function as
+        ;; disk-image.lisp's portable one, which the host's side uses
         do (format t \"~~&DISK-BUILD crc ~~D ~~D~~%\" index
-                   (djos-disk-image::crc32 disk start (min (length disk) (+ start (* 1024 1024)))))))
+                   (djos-system::%crc32 disk start (min (length disk) (+ start (* 1024 1024)))))))
 (format t \"~~&DISK-BUILD DONE~~%\")
 " *kernel-source-files* *genesis-dma-pool-bytes* 64)
   "Builds, on the target, the self-host disk it booted from: the kernel compiled and assembled there,

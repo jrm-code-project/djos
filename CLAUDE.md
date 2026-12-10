@@ -34,8 +34,8 @@ sbcl --non-interactive --load make-data-disk.lisp   # data/djos-data.vhdx (run s
 sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options [--no-qemu] [--windows] [--lap] [--selfhost] [--serial]
 # --no-qemu skips the QEMU suites; --windows runs WINDOWS (elevated, Mount-VHD); --lap runs LAP's suite;
 # --selfhost adds CLC-SELFHOST (the target compiles CLC, its runtime, kernel and disk to fixed points;
-#   its longest test, runtime-build-fixed-point, about 9 min under WHPX); --serial runs the QEMU suites in
-#   this process, one after another
+#   its longest test, runtime-build-fixed-point, about 3 min alone under WHPX); --serial runs the QEMU
+#   suites in this process, one after another.  The whole run with --selfhost takes about 6 minutes.
 # --accel NAME picks QEMU's accelerator (djos-kernel:*qemu-accelerator*, env DJOS_QEMU_ACCEL): whpx is the
 #   default on Windows (CLC-QEMU 77 s against ~25 min under tcg), tcg elsewhere
 # filter noise: | ? { $_ -notmatch '^\[GC' } | ? { $_ -match 'Did |Fail:|rror|Unexp' }
