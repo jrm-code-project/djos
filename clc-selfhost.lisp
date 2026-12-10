@@ -134,6 +134,34 @@ own backquote)."
                   (is (equalp lap-bytes (djos-clc::asm-object-bytes items)))))
       (ignore-errors (delete-file pathname)))))
 
+(defun rsp-raised-then-lowered (items)
+  "Pairs of consecutive instructions in ITEMS (any tree of instruction lists) where the first sets RSP
+and the second lowers it from there: between them RSP is above words still in use."
+  (flet ((op? (x name) (and (consp x) (symbolp (first x)) (string= (symbol-name (first x)) name)
+                            (eq (second x) :rsp))))
+    (let ((found '()))
+      (labels ((walk (x)
+                 (when (consp x)
+                   (loop for (a b) on x
+                         when (and (or (op? a "MOV") (op? a "LEA")) (op? b "LEA")
+                                   (equal (second (third b)) (list '+ :rsp (third (second (third b))))))
+                           do (push (list a b) found))
+                   (mapc #'walk x))))
+        (walk items))
+      found)))
+
+(test stack-restores-move-rsp-once
+  "A stack restore after a call (:SET-RSP) sets RSP in one instruction, through R11: an interrupt
+taken between two writes of RSP would push its frame over the words below the base (a special
+binding's record, pushed arguments).  Found when corpus specials saw a binding not undone."
+  (is (equal "((MOV :R11 (@ (+ :RBP -24))) (LEA :RSP (@ (+ :R11 -24))))"
+             (let ((*package* (find-package "DJOS-CLC"))) (prin1-to-string (djos-clc::resolve-pseudo '((:set-rsp 2 3)) 5)))))
+  (is (rsp-raised-then-lowered '((mov :rsp (@ (+ :rbp -8))) (lea :rsp (@ (+ :rsp -16)))))
+      "the check finds the old two-step restore")
+  (let ((items (djos-clc:compile-unit-to-lap (append (runtime-forms) '((in-package "DJOS-CL-USER") (+ 1 2)))
+                                             :name "RT" :runtime t)))
+    (is (null (rsp-raised-then-lowered items)))))
+
 (test assembler-matches-lap-for-the-kernel
   "M7: CLC's assembler (clc-asm.lisp) and its PE writer give the bytes of LAP's
 ASSEMBLE-PE-EXECUTABLE for the genesis kernel, with and without the console, and for the listener

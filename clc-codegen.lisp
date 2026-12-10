@@ -233,12 +233,15 @@
   (emit `(:set-rsp ,base ,depth)))
 
 (defun resolve-pseudo (instructions nslots)
+  ;; RSP moves in one instruction: never above the words pushed below the base, even for one
+  ;; instruction, since an interrupt's frame lands right under RSP and would overwrite them
+  ;; (binding records, pushed arguments).  R11 is never live across a :SET-RSP.
   (loop for i in instructions
         append (if (and (consp i) (eq (first i) :set-rsp))
                    (destructuring-bind (base depth) (rest i)
-                     (if base
-                         `((mov :rsp ,(slot base)) ,@(when (plusp depth) `((lea :rsp (@ (+ :rsp ,(* -8 depth)))))))
-                         `((lea :rsp (@ (+ :rbp ,(* -8 (+ nslots depth))))))))
+                     (cond ((null base) `((lea :rsp (@ (+ :rbp ,(* -8 (+ nslots depth)))))))
+                           ((plusp depth) `((mov :r11 ,(slot base)) (lea :rsp (@ (+ :r11 ,(* -8 depth))))))
+                           (t `((mov :rsp ,(slot base))))))
                    (list i))))
 
 (defmacro with-dynamic-base ((slot-var) &body body)

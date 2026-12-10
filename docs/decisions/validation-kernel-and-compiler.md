@@ -13,6 +13,10 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
     calls. Four threads on four CPUs fill each of 64 pages once.
   - `memory-regions` (25), `memory-regions-smp` (29) and `mapped-files` (23, now demand paged
     with dirty pages) pass unchanged in what they check.
+  - The full run with `--selfhost --windows` passed except one check: corpus `specials` again saw
+    `*tls-b*` still bound after its `let`, as during D70's run (below). `corpora` alone passed
+    on the next run. Found and fixed since: a stack restore that left RSP above live words for one
+    instruction (validation-clc.md, "A special binding not undone").
 - Memory regions (D70, 2026-12-10): CLC-QEMU `memory-regions` (25 checks) and `memory-regions-smp`
   (`-smp 4`, 29 checks) pass under WHPX.
   - Protections, NX, guard pages, frame accounting, physical and uncached mappings.
@@ -26,7 +30,8 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   - The full run with `--selfhost` passed except one check: corpus `specials` once saw
     `*tls-b*` still bound after its `let` (3 million conses, with collections). It did not happen
     again in 5 runs (`corpora` once, `specials` alone 4 times). None of D70's kernel paths runs
-    there; intermittent, not yet explained.
+    there; intermittent. Later explained and fixed: validation-clc.md, "A special binding not
+    undone".
 - `runtime-build-fixed-point` and `disk-fixed-point` check their output natively (2026-12-10).
   - Timed piece by piece, `runtime-build-fixed-point`'s boot took 500 s:
     - 28 s for the genesis unit;

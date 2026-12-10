@@ -4,6 +4,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- A special binding not undone: found and fixed (2026-12-10).
+  - **Symptom.** Corpus `specials` twice saw `*tls-b*` still bound after its `let` (a 3-million
+    cons loop), during D70's full run and D73's.
+  - **Reproduced** with four corpora boots side by side under WHPX: 4 of 12 runs failed, with output
+    otherwise identical. The program is deterministic, so the cause had to be where timer
+    interrupts land.
+  - **Cause.** `set-rsp`, which restores RSP after every call, did it in two instructions:
+    `mov rsp, [base slot]` then `lea rsp, [rsp - 8*depth]`. Between them RSP stood above the
+    words pushed below the base. A timer interrupt arriving there pushed its frame (5 words, then
+    16 from `:irq-common`) over them. Here that was the binding record (old TLS value, symbol,
+    link), so the unbind restored a saved register value into the wrong cell. Any pushed argument
+    or record live across a call was at risk, about once per few hundred thousand calls under load.
+  - **Fix.** `resolve-pseudo` emits `mov r11, [base slot]; lea rsp, [r11 - 8*depth]`. R11 is never
+    live across a restore.
+  - **Tests.** CLC host test `stack-restores-move-rsp-once` checks the expansion, and that no
+    instruction pair in the runtime unit raises RSP and then lowers it. Its control shows the old
+    pattern is caught.
 - The kernel inside the image (2026-12-09, D68). CLC-QEMU `genesis-disk-image`, now 30 checks over
   five boots on two listener disks whose kernels differ (B's thread 0 stack is 12 MiB) and one
   FAT32 data disk, 81 s under WHPX:
