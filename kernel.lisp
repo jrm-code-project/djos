@@ -2335,7 +2335,8 @@ on thread 0 alone."
     (#\S #x00D0FF #x001028)              ; 1 system: an interrupt handler or the scheduler
     (#\I #xFFB000 #x201000)              ; 2 I/O: a driver's request
     (#\G #xFF3333 #x280000)              ; 3 GC: a collection
-    (#\Space #x404040 #x181818))         ; 4 idle: the CPU halts until an interrupt
+    (,*runlight-lambda* #x5A7A5A #x282828))  ; 4 idle: the CPU halts until an interrupt; a dim
+                                         ; lambda, so the light is always visible
   "The runlight's states.")
 
 (defun runlight-routines ()

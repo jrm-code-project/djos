@@ -892,7 +892,8 @@ privilege level (D24) and no system calls.
   - S (cyan): an interrupt handler or the scheduler;
   - I (amber): a driver's request;
   - G (red): a collection;
-  - blank (dark grey): the CPU is idle.
+  - a dim λ on grey: the CPU is idle. It was first a blank dark grey pill, nearly invisible on the
+    black console, and at an idle listener the light shows idle almost all the time.
 - `:runlight-show` (state in AL) stores straight into the framebuffer, and only when the state
   shown changes. It keeps every register but the flags, takes no lock, and conses nothing.
 - It counts the paints of each state. Its fields are in the console block from +2048: on, the
@@ -914,7 +915,7 @@ privilege level (D24) and no system calls.
   framebuffer, `set-framebuffer-mode` moves it, and `runlight-off` and `runlight-counts` are there
   too.
 - Each state's glyph is a 16-byte bitmap in the kernel (`:runlight-bitmaps`, no SIMD constants).
-  S, I, G and the blank are the console font's. Lisp's λ is drawn by hand (`*runlight-lambda*`),
+  S, I and G are the console font's. Lisp's λ is drawn by hand (`*runlight-lambda*`),
   since the font holds only ASCII: ascender at row 1, baseline at row 11, strokes two pixels wide,
   like the font's letters. Painting the 240 pixels takes about a microsecond, twice a timer tick.
 
@@ -929,7 +930,7 @@ privilege level (D24) and no system calls.
   only interrupts and the scheduler count as system.
 - Tests: CLC-QEMU `graphics-bochs` turns the light on over the Bochs framebuffer. It reads the
   pill's colours (λ, then I inside `call-with-runlight`), and checks that consing makes the G count
-  rise, sleeping the idle count, and time the S count. The screendump shows the blank idle pill.
+  rise, sleeping the idle count, and time the S count. The screendump shows the idle pill's dim λ (or an interrupt's S).
   `genesis-disk-listener` finds a console kernel's light on, with idle and S paints counted.
 
 ## D84. Keyboard layouts: a table pair per layout in the kernel, chosen by a console field (DRIVERS.md 7, 7a)

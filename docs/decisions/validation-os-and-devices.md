@@ -5,6 +5,10 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- The runlight's idle state is a dim λ on grey (D83, 2026-12-11). The blank dark grey pill could
+  not be seen on Hyper-V. CLC-QEMU `graphics-bochs` (25 checks) passes under WHPX and finds the dim
+  λ (or S) in the screendump. A Hyper-V thumbnail of the genesis listener shows the dim λ at
+  1024x768.
 - Keyboard layouts (D84, 2026-12-11).
   - OS `keymap-lisp-dvorak` (32 checks) passes on the host.
   - CLC-QEMU `genesis-disk-listener` (38) passes under WHPX: switched to `:lisp-dvorak`, the PS/2

@@ -150,6 +150,10 @@ background flusher; the screendump shows the mode, the red rectangle and the tex
               (is (equal '(0 0 255) (pixel 5 470)))
               ;; the runlight's pill: its corner is margin in every state, so one of the states'
               ;; backgrounds (mostly idle's, since the guest sleeps; a dump can catch an interrupt's S)
+              (is (intersection '((#x5A #x7A #x5A) (0 #xD0 #xFF))   ; the idle lambda, or an interrupt's S
+                                (loop for y from 460 below 480 append (loop for x from 628 below 640 collect (pixel x y)))
+                                :test #'equal)
+                  "no glyph in the idle runlight")
               (is (member (pixel 628 460)
                           (loop for (nil nil bg) in djos-kernel::*runlight-states*
                                 collect (list (ldb (byte 8 16) bg) (ldb (byte 8 8) bg) (ldb (byte 8 0) bg)))

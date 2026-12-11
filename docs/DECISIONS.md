@@ -112,7 +112,7 @@ subject, or in a new file listed here.
 | D80 | Security descriptors (NT's binary form, a deny-first access check) and object capabilities (attenuation never escalates, revocation by ancestry, generation-checked handles) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D81 | An interactive debugger in the listener (restarts, nested levels, an RBP-chain backtrace); the condition system stays as it is | [clc.md](decisions/clc.md) |
 | D82 | Graphics: the framebuffer from QEMU's Bochs VGA (DISPI mode setting) or the GOP mode, a heap back buffer flushed by dirty rectangle, a text terminal; no write-combining, no Hyper-V mode setting | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
-| D83 | The runlight: a 12x20 pill in the framebuffer's corner (λ, S, I, G, blank idle) painted by the kernel straight into the framebuffer from interrupts, the collector and the idle loop; a thread's state is a thread field | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D83 | The runlight: a 12x20 pill in the framebuffer's corner (λ, S, I, G, a dim λ when idle) painted by the kernel straight into the framebuffer from interrupts, the collector and the idle loop; a thread's state is a thread field | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D84 | Keyboard layouts: the kernel carries a scan-code table pair per layout (US QWERTY, and a Dvorak with the parentheses unshifted) and a console field picks one; build.lisp's disks start in the Dvorak | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
