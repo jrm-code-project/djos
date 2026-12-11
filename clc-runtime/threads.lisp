@@ -94,15 +94,36 @@ DEFAULT when one is given, else signals an error."
 (defstruct (mutex (:constructor make-mutex (&key name)) (:copier nil))
   name
   (word (list 0))                       ; car: 0 free, 1 held
-  (owner nil))
+  (owner nil)
+  (recovery (list 0))                   ; car: 1 while a thread takes the mutex over from a dead owner
+  (abandoned 0))                        ; how many times a dead owner's hold was taken over
+
+(defun %take-abandoned-mutex (mutex owner)
+  ;; D79: OWNER, which holds MUTEX, has ended without releasing it (a trap ended its thread, or its
+  ;; function returned holding it).  One thread at a time looks, under the RECOVERY word; whoever
+  ;; still finds OWNER there takes the hold over.  The word stays 1 throughout, so nobody else can
+  ;; have taken the mutex meanwhile.  What the mutex guarded may be half changed: the new owner
+  ;; sees ABANDONED go up.
+  (when (eql (%swap-car-fixnum (mutex-recovery mutex) 1) 0)
+    (let ((taken (when (eq (mutex-owner mutex) owner)
+                   (setf (mutex-owner mutex) (current-thread)
+                         (mutex-abandoned mutex) (1+ (mutex-abandoned mutex)))
+                   t)))
+      (%swap-car-fixnum (mutex-recovery mutex) 0)
+      taken)))
 
 (defun grab-mutex (mutex &key (waitp t))
   "Takes MUTEX, waiting (yielding) while another thread holds it; with WAITP false, returns NIL
-instead of waiting."
+instead of waiting.  A mutex whose owner's thread has ended is taken over (MUTEX-ABANDONED counts
+those)."
   (loop
     (when (eql (%swap-car-fixnum (mutex-word mutex) 1) 0)
       (setf (mutex-owner mutex) (current-thread))
       (return t))
+    (let ((owner (mutex-owner mutex)))
+      (when (and (thread-p owner) (not (eq owner (current-thread))) (%thread-done-p owner)
+                 (%take-abandoned-mutex mutex owner))
+        (return t)))
     (unless waitp (return nil))
     (thread-yield)))
 
@@ -138,6 +159,6 @@ instead of waiting."
   (condition-notify queue))
 
 (import '(thread current-thread make-thread join-thread thread-yield thread-alive-p thread-name
-          mutex make-mutex grab-mutex release-mutex holding-mutex-p call-with-mutex
+          mutex make-mutex grab-mutex release-mutex holding-mutex-p call-with-mutex mutex-abandoned
           waitqueue make-waitqueue condition-wait condition-notify condition-broadcast)
         "COMMON-LISP-USER")

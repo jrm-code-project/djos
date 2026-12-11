@@ -621,3 +621,125 @@ written back whole, with no way to tell which pages had changed.
   when the region is destroyed.
 - A mapped file's bytes are still read whole when it is mapped (volumes read files whole, D50),
   and a sync stores the whole file.
+
+## D78. I/O completion ports: FIFO packets, LIFO waiters, a concurrency ceiling, and I/O issued to a port's own thread
+**Problem.** Work arriving from I/O was handled by whichever thread waited on it, with nothing to
+limit how many threads ran it at once. A spec asked for completion ports in the manner of Windows
+NT. Completed operations queue as packets on a port. Worker threads take packets from the port,
+the most recently idle worker first. The port counts its running workers against a ceiling. A
+packet's context can be a continuation, which the worker resumes directly.
+
+**Decision.** Runtime file **`clc-runtime/completion-ports.lisp`**, a warm module after `threads`.
+- **The port.** A completion port has:
+  - a lock, which is a mutex;
+  - a FIFO queue of `completion` packets, each with a key, a byte count, a context and an optional
+    `io-status`;
+  - a LIFO stack of waiters;
+  - the list of threads it counts as running, and its concurrency ceiling.
+- **Posting.** `post-completion` queues a packet, then dispatches: while the queue and the stack
+  are both non-empty and the running count is below the ceiling, the oldest packet goes to the
+  latest waiter.
+- **Taking.** `get-completion` removes the calling thread from the running list. Below the ceiling,
+  it takes the oldest packet; otherwise it pushes itself on the stack and blocks. A timeout is in
+  seconds: NIL waits as long as it takes, and 0 does not wait.
+- **Blocking.** A waiter blocks in the kernel, through `%wait-word` (D47), on a wake word lent to it
+  from a pool of DMA words. The pool is `%*wake-words*`, which is per-boot state.
+  - The poster sets the waiter's packet under the lock, and only then changes the word, so a woken
+    worker already holds its packet.
+  - `leave-completion-port` frees a slot, and so does a counted thread that ends: dispatch then
+    gives queued packets to waiters.
+- **Requests.** `issue-io` hands an operation to the port's I/O thread and returns at once with a
+  `:pending` `io-status`. Operations run in the order issued. `complete-io` records the result
+  (`:success` with the operation's values, the first being the byte count when it is an integer,
+  or `:error` with the condition) and posts the packet. `close-completion-port` stops the I/O
+  thread.
+- **Workers.** `run-completion-worker` is a worker loop: it calls each packet's context when that is
+  a function, until its `:until` predicate is true.
+
+**The spec's own algorithm, corrected.**
+- It lowers the running count on every get. A thread the port did not count would drive the count
+  negative. Here, only a counted thread gives up its slot.
+- A waiter that timed out removed itself without looking for a packet. A poster that handed it one
+  between the timeout and the lock lost that packet. Here, the waiter checks under the lock first.
+- A thread finding queued packets took one regardless of the ceiling. Here, it takes one only below
+  the ceiling, and otherwise waits.
+- A slot freed without a post (a worker leaving the port, or its thread ending) did not wake a
+  waiter while packets stayed queued. Here, it does.
+
+**Not taken from the spec.**
+- **IRP driver stacks, MDLs, DPCs and APCs.** DJOS drivers are Lisp functions that block their own
+  thread on interrupt counters (D47), and their transfers already use DMA memory outside the heap.
+  Asynchrony comes from the port's I/O thread instead: the caller does not wait, and that thread
+  does.
+- **A spinlock.** The port's lock is a mutex, which yields while it is held.
+
+**Result.** CLC-QEMU `completion-ports` (`-smp 4`, 12 checks) passes under WHPX:
+- 20 packets come out in order, and timeouts return NIL after their time;
+- the later of two waiters gets the first packet;
+- six workers on a port of concurrency 2 never run more than two packets at once;
+- a counted thread that ends frees its slot;
+- three issued requests (a slow read with a continuation, a failure, a write with two values)
+  return `:pending` at once and come back in order with their statuses;
+- 2,000 packets against six workers polling with 1 ms timeouts arrive exactly once each.
+
+**Limitations.**
+- A port has a single I/O thread, so issued operations run one at a time.
+- The running count is not lowered while a worker blocks elsewhere. NT lowers it when a counted
+  thread waits on something else, which lets another worker in.
+- Wake-word pages are never returned to the DMA pool; their words are reused.
+
+## D79. Driver failures are contained in software; D24's single privilege level stays
+**Problem.** A spec proposed isolating device drivers in their own privilege ring: ring 1 with a
+TSS I/O permission bitmap and call gates, or VMX non-root. A crashing driver was to fault into
+ring 0, which would end its requests and keep the system running. That reverses D24 (single
+address space, ring 0 only), and on x86-64 ring 1 isolates nothing in memory: paging treats CPL 0-2
+all as supervisor. Real isolation would need a page-table hierarchy per driver, out of reach of the
+shared heap that DJOS drivers allocate in, mark cards in and are collected from. The failure DJOS
+actually had was narrower:
+- any CPU exception other than a stack overflow or a region fault (D70, D73) halted the machine,
+  whichever thread took it;
+- a mutex held by a thread that ended stayed held for good;
+- a completion port whose I/O thread ended left its request pending for good.
+
+**Decision.** D24 stays, and the containment is done in software at three levels.
+- **Kernel (`:isr-common`).** An exception ends only the thread that took it, through
+  `:trap-recover` and `:thread-exit`, as a stack overflow already did, when all of these hold:
+  - the scheduler runs;
+  - the thread is not thread 0;
+  - the vector is one the program's own code can raise: #DE, #BP, #OF, #BR, #UD, #NM, #NP, #SS,
+    #GP, #PF, #MF, #AC or #XM;
+  - the saved RIP is outside kernel text.
+
+  The serial line says `DJOS: a thread took exception N at RIP r, CR2 c; the thread ends`.
+  Everything else still panics: thread 0, NMI, #DF, #MC, and any exception in kernel text, where
+  the kernel lock or the scheduler lock may be held.
+- **Mutexes (threads.lisp).** A thread waiting for a mutex whose owner has ended (`%thread-done-p`)
+  takes the hold over, under a separate `recovery` word that only one thread holds at a time. The
+  mutex's word stays 1 throughout, so no other thread can have taken it meanwhile.
+  `mutex-abandoned` counts these takeovers, so the new owner can tell that the data the mutex
+  guards may be half changed.
+- **Completion ports (D78).**
+  - An operation's `serious-condition` ends its request with `:error`.
+  - If the I/O thread itself ends (`%check-io-thread`, run when a thread next uses the port, and
+    every 10 ms by waiters), the request it was running fails with a `driver-failure` condition,
+    posted before any later packet. A new I/O thread then runs the requests issued after it.
+
+**Rejected.** Hardware rings for drivers: ring 1 without its own page tables (the I/O bitmap only,
+memory unprotected), and per-driver page tables or VMX (a different OS: drivers outside the heap,
+IPC for every buffer).
+
+**Result.** CLC-QEMU `driver-failures` (`-smp 2`, 10 checks) passes under WHPX:
+- a #GP (a non-canonical address) and a #PF (an unmapped address) in threads end those threads
+  only;
+- a mutex whose owner crashed is taken over (`mutex-abandoned` 1) and used again;
+- a completion port's I/O thread crashing in its second request gives packets `:before`, `:crash`
+  and `:after` in order, with statuses `:success`, `:error` (a `driver-failure`) and `:success`;
+  later requests run on a new I/O thread;
+- threads and collections go on, and nothing panics.
+
+**Limitations.**
+- A thread that ends between taking a mutex's word and recording itself as owner leaves the mutex
+  held.
+- A dead driver's device is not reset: whatever was in flight on it is the next owner's to sort
+  out.
+- Thread 0's exceptions still halt the machine.

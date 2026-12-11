@@ -107,6 +107,8 @@ subject, or in a new file listed here.
 | D75 | An optimization phase between analysis and code generation: propagation, IF simplification, dead bindings and blocks, then analysis again | [clc.md](decisions/clc.md) |
 | D76 | The optimizer inlines LAMBDAs called in place and local functions called once, rewriting the lambda list's frame primitives | [clc.md](decisions/clc.md) |
 | D77 | The optimizer inlines non-recursive LABELS functions called once and drops LABELS functions never called | [clc.md](decisions/clc.md) |
+| D78 | I/O completion ports: FIFO packets, LIFO waiters, a concurrency ceiling, and I/O issued to a port's own thread | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D79 | Driver failures are contained in software (an exception ends its thread only, a dead owner's mutex is taken over, a crashed I/O thread fails its request); D24's single privilege level stays | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

@@ -5,6 +5,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Driver failures contained (D79, 2026-12-11).
+  - CLC-QEMU `driver-failures` (`-smp 2`, 10 checks) passes under WHPX: a #GP and a #PF in
+    threads end those threads only, a dead owner's mutex is taken over, and a port's crashed I/O
+    thread fails its request in order and is replaced; no panic.
+  - Full run with `--selfhost` under WHPX, with D78: every suite passes. CLC 189, CLC-QEMU
+    34 + 207 + 190, KERNEL 102 + 122 + 129, OS-QEMU 157, CLC-SELFHOST 2 + 3 + 43.
+- I/O completion ports (D78, 2026-12-11).
+  - CLC-QEMU `completion-ports` (`-smp 4`, 12 checks) passes under WHPX: FIFO packets, timeouts,
+    the LIFO wake, a concurrency ceiling of 2 over six workers, a dead worker's slot freed,
+    `issue-io` (pending at once, then success, error and a continuation, in order), and 2,000
+    packets against 1 ms timeouts, each received once.
 - Memory-mapped files (D72, 2026-12-10).
   - CLC-QEMU `mapped-files` (19 checks) passes under WHPX: read-only, private and shared mappings,
     write-back only when changed, two threads, growth past the end, creation, errors, and
