@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Security descriptors and capabilities (D80, 2026-12-11).
+  - CLC host tests `security-sids-and-binary-form` (15), `security-access-check` (22),
+    `security-access-check-model` (20,000 random cases against a set-based model and every ACE
+    order; an allow-first mutant fails it) and `security-capabilities` (22) pass;
+    CLC-QEMU `security-on-target` (4) passes under WHPX.
+  - Full run with `--selfhost` under WHPX: every suite passes. CLC 251, CLC-QEMU 34 + 211 + 190,
+    KERNEL 102 + 122 + 129, OS-QEMU 157, CLC-SELFHOST 2 + 3 + 44. A first run failed
+    `runtime-build-fixed-point` on `/boot/security.fasl`: the final IMPORT was under `#+djos`, which
+    the host, reading with its own features, dropped.
 - Driver failures contained (D79, 2026-12-11).
   - CLC-QEMU `driver-failures` (`-smp 2`, 10 checks) passes under WHPX: a #GP and a #PF in
     threads end those threads only, a dead owner's mutex is taken over, and a port's crashed I/O

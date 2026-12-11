@@ -743,3 +743,83 @@ IPC for every buffer).
 - A dead driver's device is not reset: whatever was in flight on it is the next owner's to sort
   out.
 - Thread 0's exceptions still halt the machine.
+
+## D80. Security descriptors and capabilities: NT's policy face over object capabilities
+**Problem.** DJOS had no notion of who may do what to an object. A spec proposed two faces:
+- object capabilities: unforgeable tokens that carry rights, derived with fewer rights, and
+  revocable;
+- Windows NT security descriptors (SIDs, a DACL, a SACL, an access check), for compatibility with
+  NT's formats and drivers.
+
+Its pseudocode had flaws:
+- its loop evaluates ACEs in list order, so an allow ACE listed before a deny lets a denied right
+  through, though the spec says denies come first;
+- it maps no generic rights;
+- its bit diagram puts the standard rights in bits 8-15, where NT keeps them in bits 16-20;
+- its NULL DACL is the default, so an object without a policy is open to everyone.
+
+**Decision.** Runtime file **`clc-runtime/security.lisp`** (a warm module after
+`completion-ports`), in portable Common Lisp. The host loads it into DJOS-SECURITY to test it
+(`clc-security.lisp`).
+- **Masks.** NT's layout and values: the object's own rights in bits 0-15, `DELETE` through
+  `SYNCHRONIZE` in 16-20, `ACCESS_SYSTEM_SECURITY` in 24, `MAXIMUM_ALLOWED` in 25, and the generic
+  rights in 28-31. `access-mask` also takes keywords. Generic rights in requests and in ACEs are
+  mapped through a `generic-mapping` (files' and devices': NT's `FILE_GENERIC_*`).
+- **SIDs.** NT's string form and the well-known abbreviations SY, BA, BU, WD, CO and AU.
+  Descriptors read and write NT's self-relative binary form (`parse-security-descriptor`,
+  `security-descriptor-bytes`). Windows' own encodings parse and are written back byte for byte,
+  and the components come in Windows' order: owner, group, SACL, DACL.
+- **The access check.**
+  - It makes two passes: every deny ACE, then every allow ACE, so list order cannot matter.
+    `make-acl` also stores denies first.
+  - A requested right matching any deny refuses the whole request; `MAXIMUM_ALLOWED` instead
+    removes the denied rights.
+  - The owner always keeps `READ_CONTROL` and `WRITE_DAC`, against any deny, so an owner cannot be
+    locked out of its own descriptor.
+  - A NULL DACL must be asked for (`:null`). The default DACL gives `GENERIC_ALL` to the owner and
+    LOCAL SYSTEM, and an empty DACL allows only the owner's rights.
+  - `ACCESS_SYSTEM_SECURITY` needs the context's `:security` privilege, never an ACE.
+  - Audit ACEs call `*audit-hook*` on the outcome their flags name.
+  - Devices get `device-security-descriptor`: GENERIC_ALL for LOCAL SYSTEM and the Administrators,
+    nothing for anyone else.
+- **Capabilities.**
+  - `open-object` turns an access check into a `capability`. Its object is reachable only through
+    `capability-object`, which checks validity and the rights a use needs; there is no plain
+    accessor for the object.
+  - `attenuate-capability` derives a capability with a subset of the rights. Asking for a right
+    the parent lacks is an `access-denied` error, and so is asking for transferability the parent
+    lacks.
+  - `revoke-capability` invalidates a capability and, by ancestry, everything derived from it.
+- **Security contexts.** A context holds a user, groups (Everyone always among them) and
+  privileges (`:security`, `:take-ownership`). It keeps a handle table whose handles carry a
+  generation, so a handle to a closed slot is refused even after the slot is reused.
+  `transfer-handle` moves only transferable capabilities. `set-dacl` and `set-owner` work through
+  a capability holding `WRITE_DAC` and `WRITE_OWNER`; a new owner must be the caller or one of its
+  groups, unless the caller has `:take-ownership`.
+
+**What it is not.** DJOS keeps one address space and one privilege level (D24, D79). So this is a
+discipline the system's code keeps, not a barrier against hostile code: code that may use the raw
+memory primitives can reach any object. Objects carry no descriptor in their headers, and the
+existing drivers, volumes and files do not check capabilities yet. A subsystem opts in by keeping
+a descriptor for its objects and handing out capabilities.
+
+**Result.**
+- CLC host tests:
+  - `security-sids-and-binary-form` (15 checks): three descriptors encoded by Windows'
+    `RawSecurityDescriptor` parse and are written back byte for byte, and one built with the API
+    encodes as Windows encodes the same SDDL;
+  - `security-access-check` (22 checks);
+  - `security-access-check-model`: 20,000 random DACLs, contexts and requests agree with a
+    set-based model, grant exactly what was asked, and give the same answer for every order of the
+    ACEs. An allow-first single pass fails it;
+  - `security-capabilities` (22 checks): 5,000 random derivation chains never escalate and are
+    always refused beyond the parent's rights; revocation reaches derived capabilities; stale
+    handles are refused; an owner restores its own DACL after a deny-all.
+- CLC-QEMU `security-on-target`: the same module compiled by CLC gives the same results on the
+  target.
+
+**Limitations.**
+- No inheritance of ACEs to new child objects. The inheritance flags are kept, and
+  `:inherit-only` ACEs are skipped in checks.
+- No object or callback ACE types.
+- No SDDL parser.
