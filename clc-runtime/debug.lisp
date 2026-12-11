@@ -1,0 +1,187 @@
+;;;; The interactive debugger (D81; CLHS 9.1.5, INVOKE-DEBUGGER).  Where the listener binds
+;;;; %*DEBUGGER-INTERACTIVE*, an unhandled condition (and BREAK) enters %DEBUGGER instead of being
+;;;; reported and unwound.  The debugger shows the condition and the restarts, and reads commands
+;;;; at a prompt "N] ", N being the nesting level:
+;;;;   a number                   invokes that restart (interactively: it may ask for values)
+;;;;   :b [n]                     the backtrace, or its first n frames
+;;;;   :up :down :frame [n]       moves the current frame, or shows it
+;;;;   :e                         the condition again
+;;;;   :a                         the nearest ABORT restart that leaves this level
+;;;;   :help                      the commands
+;;;;   anything else              a form, evaluated and its values printed; an error in it
+;;;;                              enters a nested level
+;;;; End of input leaves the debugger, which then reports the condition as before.
+;;;;
+;;;; The backtrace walks the RBP chain: every CLC function opens a frame with PUSH RBP / MOV
+;;;; RBP,RSP (clc-codegen.lisp CG-FUNCTION), so the word at RBP is the caller's RBP and the next is
+;;;; the return address into the caller.  A frame is named by the function its return address lies
+;;;; in: the nearest entry of a global function (a symbol's or a SETF function) at or below the
+;;;; address.  Only stack words are read; the walk stops at the thread's CONTROL_STACK_HIGH.
+;;;; - A lambda shows as the global function whose code comes before its own, usually the one it
+;;;;   was written in.
+;;;; - A frame replaced by a tail call is gone (D46).
+;;;; - Compiled code keeps no variable names, so the debugger shows no local variables, and it
+;;;;   cannot return a value from a frame.
+
+(in-package "DJOS-SYSTEM")
+
+(defvar %*debugger-level* 0)
+
+(defvar %*code-names* nil
+  "A simple vector of (entry . name) for every global function, by entry address, made when a
+backtrace needs it.")
+
+(defun %stack-word (address)
+  (logior (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
+
+(defun %function-entry (function)
+  ;; the raw entry of a closure (its element 0, [closure+5]); read again if a collection moved it
+  (loop (let* ((count (%gc-count))
+               (entry (%stack-word (+ (%address function) 5))))
+          (when (= count (%gc-count)) (return entry)))))
+
+(defun %code-names ()
+  (let ((entries '()))
+    (flet ((note (name)
+             (when (fboundp name)
+               (let ((f (fdefinition name)))
+                 (when (and (functionp f) (not (%funcallable-instance-p f)))
+                   (push (cons (%function-entry f) name) entries))))))
+      (do-all-symbols (s)
+        (unless (or (macro-function s) (special-operator-p s)) (note s))
+        (note (list 'setf s))))
+    ;; each linked unit's code (the unit table, static root slot 12, D65): its start marks code
+    ;; before its first global function (its toplevel forms), its end code that is no unit's
+    (let ((table (%static-ref 12)))
+      (when (and (integerp table) (plusp table))
+        (dotimes (i (%stack-word table))
+          (let ((code (%stack-word (+ table 32 (* 32 i))))
+                (size (%stack-word (+ table 40 (* 32 i)))))
+            (push (cons code :toplevel) entries)
+            (push (cons (+ code size) nil) entries)))))
+    ;; the marks were pushed last, so they come first: REMOVE-DUPLICATES keeps the later entry,
+    ;; and at one address a function's name wins over a unit's mark
+    (setq %*code-names* (coerce (sort (remove-duplicates entries :key #'car) #'< :key #'car) 'vector))))
+
+(defun %code-name (address)
+  "The name of the global function whose code holds ADDRESS (the nearest entry at or below it),
+:TOPLEVEL in a unit's code before its first global function, or NIL."
+  (let* ((names (or %*code-names* (%code-names)))
+         (low 0) (high (length names)))
+    ;; the last entry <= ADDRESS
+    (loop while (< low high)
+          do (let ((mid (floor (+ low high) 2)))
+               (if (<= (car (svref names mid)) address) (setq low (1+ mid)) (setq high mid))))
+    (and (plusp low) (cdr (svref names (1- low))))))
+
+(defun %backtrace-frames (rbp)
+  "The frames from RBP up: a list of (rbp . return-address), innermost first."
+  (let ((high (%control-stack-high)) (frames '()))
+    (loop repeat 5000
+          while (and (> rbp 0) (< rbp high) (zerop (logand rbp 7)))
+          do (let ((next (%stack-word rbp)))
+               (push (cons rbp (%stack-word (+ rbp 8))) frames)
+               (unless (and (> next rbp) (< next high)) (return))
+               (setq rbp next)))
+    (nreverse frames)))
+
+(defun backtrace-names (&optional (rbp (%frame-pointer)))
+  "The names of the functions on the stack, innermost first: each frame's caller, from its return
+address."
+  (mapcar (lambda (frame) (or (%code-name (cdr frame)) '??)) (%backtrace-frames rbp)))
+
+(defun %debugger-frames ()
+  ;; the stack below the debugger: everything after INVOKE-DEBUGGER's caller
+  (let* ((frames (%backtrace-frames (%frame-pointer)))
+         (named (mapcar (lambda (frame) (cons (or (%code-name (cdr frame)) '??) frame)) frames))
+         (start (position 'invoke-debugger named :key #'car)))
+    (if start (nthcdr (1+ start) named) named)))
+
+(defun %debugger-print-frame (index frame)
+  (if (eq (car frame) :toplevel)
+      (format t "~&~3D: (a toplevel form)~%" index)
+      (format t "~&~3D: ~S~%" index (car frame))))
+
+(defun %debugger-describe (condition)
+  (format t "~&~%debugger invoked on a ~S~@[ in thread ~S~]:~%  " (type-of condition)
+          (let ((thread (%current-thread-object))) (and thread (thread-name thread))))
+  (handler-case (format t "~A" condition)
+    (error () (format t "#<~S, whose report failed>" (type-of condition))))
+  (terpri))
+
+(defun %debugger-restarts (condition)
+  (let ((restarts (compute-restarts condition)))
+    (format t "~&~%restarts (invoke with the number):~%")
+    (loop for r in restarts for i from 0
+          do (format t "~&~3D: [~A] " i (restart-name r))
+             (handler-case (%print-restart r *standard-output*)
+               (error () (write-string "(its report failed)")))
+             (terpri))
+    restarts))
+
+(defun %debugger-help ()
+  (format t "~&  a number     invoke that restart~%  :b [n]       backtrace~%  :up :down    move the current frame~%  :frame [n]   show or select a frame~%  :e           the condition~%  :a           abort this level~%  :help        this text~%  a form       evaluate it~%"))
+
+(defun %debugger (condition)
+  "The interactive debugger for CONDITION.  Returns only when its input ends."
+  (let* ((level (1+ %*debugger-level*))
+         (%*debugger-level* level)
+         (*debugger-hook* nil)
+         (frames (%debugger-frames))
+         (current 0)
+         (tag (list 'debugger level))
+         (eof (list nil)))
+    (%debugger-describe condition)
+    (loop
+      (catch tag
+        (restart-bind ((abort (lambda () (throw tag nil))
+                              :report-function (lambda (s) (format s "Return to debugger level ~D." level))))
+          (let ((own (find-restart 'abort))
+                (restarts (%debugger-restarts condition)))
+            (loop
+              (format t "~&~D] " level)
+              (finish-output)
+              (let ((line (read-line *standard-input* nil eof)))
+                (when (eq line eof) (return-from %debugger nil))
+                (multiple-value-bind (form end)
+                    (handler-case (read-from-string line nil eof)
+                      (end-of-file () (values eof 0)))
+                  (cond
+                    ((eq form eof))
+                    ((and (integerp form) (< -1 form (length restarts)))
+                     (invoke-restart-interactively (nth form restarts)))
+                    ((integerp form) (format t "~&No restart ~D.~%" form))
+                    ((keywordp form)
+                     (let ((argument (ignore-errors (read-from-string line nil nil :start end))))
+                       (case form
+                         ((:b :backtrace)
+                          (loop for frame in frames for i from 0
+                                while (or (not (integerp argument)) (< i argument))
+                                do (%debugger-print-frame i frame)))
+                         ((:up :u) (if (< (1+ current) (length frames))
+                                       (%debugger-print-frame (incf current) (nth current frames))
+                                       (format t "~&The outermost frame.~%")))
+                         ((:down :d) (if (plusp current)
+                                         (%debugger-print-frame (decf current) (nth current frames))
+                                         (format t "~&The innermost frame.~%")))
+                         ((:frame :f)
+                          (when (and (integerp argument) (< -1 argument (length frames)))
+                            (setq current argument))
+                          (if frames
+                              (%debugger-print-frame current (nth current frames))
+                              (format t "~&No frames.~%")))
+                         ((:e :error) (%debugger-describe condition))
+                         ((:a :abort)
+                          (let ((outer (find-if (lambda (r) (and (eq (restart-name r) 'abort) (not (eq r own))))
+                                                (compute-restarts condition))))
+                            (if outer (invoke-restart outer) (format t "~&No ABORT restart leaves this level.~%"))))
+                         ((:r :v)
+                          (format t "~&Compiled code keeps no variable names: no local variables, no return from a frame.~%"))
+                         ((:help :h :?) (%debugger-help))
+                         (t (format t "~&Unknown command ~S; :help lists them.~%" form)))))
+                    (t (let ((values (multiple-value-list (eval form))))
+                         (if values
+                             (dolist (v values) (fresh-line) (prin1 v))
+                             (progn (fresh-line) (write-string ";; No values")))))))))))))))
+
+(import '(backtrace-names) "COMMON-LISP-USER")

@@ -101,10 +101,17 @@
       (muffle-warning () nil))
     nil))
 
+(defvar %*debugger-interactive* nil
+  "True where an unhandled condition enters the interactive debugger (debug.lisp, D81): the
+listener binds it.  Elsewhere the condition is reported and the thread unwinds to its toplevel.")
+
 (defun invoke-debugger (condition)
   (when *debugger-hook*
     (let ((hook *debugger-hook*) (*debugger-hook* nil))
       (funcall hook condition hook)))
+  ;; the debugger returns only when its input ends
+  (when (and %*debugger-interactive* (fboundp '%debugger))
+    (funcall '%debugger condition))
   (%unhandled-condition condition))
 
 (defvar %*toplevel-catch* nil)
@@ -135,7 +142,14 @@
         (when (and x (or (symbolp x) (%fixnump x) (%simple-string-p x))) (setq found x))))))
 
 (defun break (&optional (format-control "Break") &rest arguments)
-  (format *error-output* "~&Break: ~?~%" format-control arguments)
+  ;; in the interactive debugger, with a CONTINUE restart that returns NIL (CLHS BREAK); elsewhere
+  ;; a report only
+  (if (and %*debugger-interactive* (fboundp '%debugger))
+      (with-simple-restart (continue "Return from BREAK.")
+        (let ((*debugger-hook* nil))
+          (invoke-debugger (make-condition 'simple-condition :format-control format-control
+                                                             :format-arguments arguments))))
+      (format *error-output* "~&Break: ~?~%" format-control arguments))
   nil)
 
 ;;; ---- restarts

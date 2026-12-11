@@ -4,6 +4,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The interactive debugger (2026-12-11, D81).
+  - CLC-QEMU `genesis-disk-listener` (34 checks) passes under WHPX with a debugger session: an
+    error in file-compiled code shows F1, F2 and `LISTENER` in its backtrace; a form evaluated at
+    level 1, a nested error at level 2, `:a` twice to the listener, a `use-value` restart with an
+    interactive function (99), and `break` continued (NIL).
+  - Full run with `--selfhost` under WHPX, with D80: every suite passes. CLC 251, CLC-QEMU
+    34 + 222 + 190, KERNEL 102 + 122 + 129, OS-QEMU 157, CLC-SELFHOST 2 + 3 + 45.
 - LABELS functions inlined and pruned (2026-12-10, D77).
   - **Sites.** The Quicklisp, ASDF and port units: 45 sites inlined (36 before), 14,766,011 to
     14,761,322 bytes. The runtime is unchanged: a survey of its 41 LABELS functions found 34

@@ -450,3 +450,64 @@ corpus `inlining`:
 - a function called twice, and one called through `#'` with keys;
 - closures made in a loop;
 - RETURN-FROM its own block, and GO out of it.
+
+## D81. An interactive debugger in the listener; the condition system stays as it is
+**Problem.** A spec of the Common Lisp condition system (CLHS chapter 9) asked for its machinery:
+- two-phase handling: handlers run without unwinding, and a handler that returns declines;
+- `handler-bind`, a `handler-case` that unwinds before its clause, and restarts;
+- an interactive debugger with restart selection, backtrace, frame motion, variables and return
+  from a frame.
+
+CLC's runtime already had the machinery in `conditions.lisp` and `macros.lisp`, and passes the
+ANSI suite's conditions chapter:
+- `signal` binds `*handler-clusters*` to the older clusters while a handler runs;
+- `handler-case` unwinds before its clause;
+- `cerror`, `warn` with `muffle-warning`, `compute-restarts`, `find-restart`, `invoke-restart`,
+  `invoke-restart-interactively` and `with-condition-restarts` all exist.
+
+What it lacked was the debugger. `invoke-debugger` printed the condition and threw to the top
+level (or halted), `break` only printed, and the listener caught every error with `handler-case`,
+so no handler ever saw the stack of the error.
+
+**Decision.** Runtime file **`clc-runtime/debug.lisp`** (a warm module after `system`).
+- **When it runs.** `invoke-debugger` calls `%debugger` after `*debugger-hook*`, but only where
+  `%*debugger-interactive*` is true. The listener binds it around each form, which now runs under
+  an `abort` restart ("Return to the listener.") instead of a `handler-case`. Everywhere else
+  (tests, threads, boot scripts) an unhandled condition is reported and unwound as before.
+- **BREAK.** It enters the debugger with a `continue` restart ("Return from BREAK.") where the
+  debugger is interactive, and only reports elsewhere.
+- **Levels.** The debugger prints the condition and the numbered restarts, then reads lines at
+  the prompt `N] `, N being the nesting level. Each level adds an `abort` restart ("Return to
+  debugger level N."), and an error in a form typed there enters level N+1.
+- **Commands.** A number invokes that restart interactively. `:b [n]` is the backtrace,
+  `:up`/`:down`/`:frame [n]` move or show the current frame, `:e` shows the condition again, and
+  `:a` invokes the nearest `abort` that leaves the level. Anything else is evaluated and its values
+  printed. End of input returns, and `invoke-debugger` then reports as before.
+- **Backtrace.** It walks the RBP chain. Every CLC function opens its frame with `push rbp; mov
+  rbp, rsp`, so the walk stays below the thread's `control_stack_high` and reads only stack words.
+  New primitives give it the pointers: `%frame-pointer`, `%control-stack-high` and `%stack-object`.
+  - Each frame is named by its return address, the function it lies in: the nearest entry at or
+    below the address in a table of every global function's entry (symbols and SETF functions,
+    read from `[closure+5]`, re-read if a collection intervenes).
+  - Each linked unit's start (from the unit table, static root slot 12) marks code before its
+    first global function, its top-level forms, and its end marks code that is no unit's. So code
+    outside any named function shows as "(a toplevel form)" or `??` instead of borrowing a
+    neighbour's name.
+  - `backtrace-names` returns the same names to programs.
+
+**Not done.**
+- Local variables (`:v`) and returning from a frame (`:r`): compiled code records no variable
+  names or frame layouts, and returning would need the frame's unwinding (special bindings,
+  `unwind-protect`) without a catch point. The debugger says so when asked.
+- Lambdas are named after the global function whose code precedes theirs, and frames replaced by
+  tail calls (D46) do not appear.
+- Code the listener evaluates is interpreted (`compile` is the identity), so its frames are the
+  interpreter's (`%eval-compound`, ...); code from `compile-file` has frames of its own.
+
+**Result.** CLC-QEMU `genesis-disk-listener` (34 checks) passes under WHPX. In the listener:
+- an error two calls deep in code compiled from a file shows its backtrace, F1 then F2 then
+  `LISTENER`;
+- a form evaluated in the debugger prints 42;
+- a nested error enters level 2, and `:a` twice returns to the listener;
+- a `use-value` restart with an `:interactive` function returns 99;
+- `break` continued returns NIL.

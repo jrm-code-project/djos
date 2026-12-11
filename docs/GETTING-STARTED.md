@@ -222,9 +222,18 @@ DJOS: unmounted /data/
 DJOS: listener done
 ```
 
-The listener evaluates full Common Lisp in `COMMON-LISP-USER`. An error is reported,
-and the listener goes on. [LOADING.md](LOADING.md) section 6 shows how to compile files
-there.
+The listener evaluates full Common Lisp in `COMMON-LISP-USER`. [LOADING.md](LOADING.md) section 6
+shows how to compile files there.
+
+**Errors and the debugger.** An unhandled error enters the debugger (DECISIONS.md D81). It shows
+the condition and numbered restarts, and prompts with `1] `; a nested error raises the number.
+- Type a restart's number to invoke it; the last restart, `[ABORT] Return to the listener.`,
+  goes back to `* `.
+- `:a` leaves the current level, and `:b` shows the backtrace.
+- `:e` shows the condition again, and `:help` lists the commands.
+- Any other form is evaluated in the debugger.
+
+`(break)` enters the debugger with a `CONTINUE` restart.
 
 **Files on the data disk.** The listener mounts the data disk's FAT32 volume at `/data/`
 when it starts and unmounts it at `(quit)` (DECISIONS.md D50). The disk is the one

@@ -1813,6 +1813,25 @@ unwind entries pushed there, and the value context CTX of the block."
   (emit `(mov :rax ,(thread-operand +lisp-thread-offset+)))
   (single ctx))
 
+;;; Stack frames, for the debugger's backtrace (D81).  Every CLC function opens a frame with
+;;; PUSH RBP / MOV RBP,RSP and keeps its closure in the slot below the saved RBP (SLOT 0).
+
+(defprim djos-system::%frame-pointer (0) (args ctx)
+  ;; RBP, the frame of the function this is compiled into, as a fixnum
+  (emit '(mov :rax :rbp) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::%control-stack-high (0) (args ctx)
+  ;; the top of the running thread's stack (its block's CONTROL_STACK_HIGH), as a fixnum
+  (emit `(mov :rax ,(thread-operand #xA0)) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::%stack-object (1) (args ctx)
+  ;; the Lisp object in the stack word at ADDRESS (a fixnum); the word must hold a descriptor
+  (cg-args args)
+  (emit '(sar :rax 1) '(mov :rax (@ :rax)))
+  (single ctx))
+
 (defprim djos-system::%set-current-thread-object (1) (args ctx)
   ;; the block is not in the heap: no card to mark
   (cg-args args)

@@ -571,8 +571,9 @@ interrupt bit of its command byte is set.  Without COM1's vector, or a keyboard,
 
 (defun listener ()
   "The read-eval-print loop on the console (COM1; streams.lisp): reads a form, evaluates it in
-COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An error is reported and the
-loop goes on.  Sets *, ** and *** and +, ++ and +++."
+COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An unhandled error enters the
+interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets *, ** and *** and
++, ++ and +++."
   (%vmbus-keyboard-start)
   (%console-enable-input)
   (%console-interrupts-start)
@@ -587,18 +588,20 @@ loop goes on.  Sets *, ** and *** and +, ++ and +++."
       (loop
         (fresh-line)
         (write-string "* ")
-        (handler-case
-            (let ((form (read *standard-input* nil eof)))
-              (when (eq form eof) (return))
-              (let ((values (multiple-value-list (eval form))))
-                (setq +++ ++ ++ + + form *** ** ** * * (car values))
-                (if values
-                    (dolist (v values) (fresh-line) (prin1 v))
-                    (progn (fresh-line) (write-string ";; No values")))))
-          (error (e)
+        (restart-case
+            (let ((%*debugger-interactive* t))
+              (let ((form (read *standard-input* nil eof)))
+                (when (eq form eof) (return))
+                (let ((values (multiple-value-list (eval form))))
+                  (setq +++ ++ ++ + + form *** ** ** * * (car values))
+                  (if values
+                      (dolist (v values) (fresh-line) (prin1 v))
+                      (progn (fresh-line) (write-string ";; No values"))))))
+          (abort ()
+            :report "Return to the listener."
             (setq %*console-line* nil)
             (fresh-line)
-            (format t ";; error: ~A" e)))))
+            (write-string ";; back in the listener")))))
     (fresh-line)
     (when (fboundp 'unmount)
       (handler-case (funcall 'unmount)

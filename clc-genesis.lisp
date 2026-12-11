@@ -99,6 +99,16 @@ besides letters and digits.")
         ((digit-char-p char) (string char))
         (t (error "No key for ~S" char))))
 
+(defun listener-prompt-p (text)
+  "Whether TEXT ends in a prompt: the listener's \"* \" or the debugger's \"N] \" (D81), on a line
+of its own."
+  (let ((n (length text)))
+    (or (and (>= n 3) (string= (format nil "~%* ") text :start2 (- n 3)))
+        (and (>= n 4) (string= "] " text :start2 (- n 2))
+             (let ((start (position #\Newline text :end (- n 2) :from-end t)))
+               (and start (< (1+ start) (- n 2))
+                    (every #'digit-char-p (subseq text (1+ start) (- n 2)))))))))
+
 (defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 2048) qemu-arguments)
   "Boots the raw disk IMAGE in QEMU and sends LINES, one each time the listener prompts \"* \": a
 string goes to COM1; (:KEYS string) is typed on the PS/2 keyboard through QEMU's monitor, then
@@ -134,9 +144,7 @@ command line."
                         (cond ((eq c :eof) (return))
                               ((null c) (sleep 0.02))
                               (t (vector-push-extend c text)
-                                 (when (and (>= (length text) 3)
-                                            (string= (format nil "~%* ") text :start2 (- (length text) 3))
-                                            lines)
+                                 (when (and (listener-prompt-p text) lines)
                                    (let ((line (pop lines)))
                                      (if (stringp line)
                                          (progn (format stream "~A~C" line #\Return) (finish-output stream))
@@ -224,7 +232,22 @@ volume is clean again after QUIT."
                   '("(+ 1 2)"
                     "(defun sq (x) (* x x))"
                     "(sq 12)"
-                    "(car 5)"
+                    ;; the debugger (D81): an error two calls deep in compiled code, its backtrace, a form evaluated
+                    ;; there, a nested error, :A twice back to the listener, a USE-VALUE restart
+                    ;; that asks for its value, and BREAK continued
+                    "(with-open-file (s \"/tmp/d.lisp\" :direction :output) (write-string \"(defun f1 (x) (car x)) (defun f2 (x) (1+ (f1 x)))\" s))"
+                    "(compile-file \"/tmp/d.lisp\" :output-file \"/tmp/d.fasl\")"
+                    "(fasload \"/tmp/d.fasl\")"
+                    "(f2 5)"
+                    ":b"
+                    "(+ 40 2)"
+                    "(car 6)"
+                    ":a"
+                    ":a"
+                    "(restart-case (error \"oops\") (use-value (v) :report \"Use a value.\" :interactive (lambda () (list 99)) v))"
+                    "1"
+                    "(break \"pause ~D\" 7)"
+                    "1"
                     "(* 6 7)"
                     "(with-open-file (s \"/tmp/g.lisp\" :direction :output) (write-string \"(defun cube (x) (* x x x))\" s))"
                     "(compile-file \"/tmp/g.lisp\" :output-file \"/tmp/g.fasl\")"
@@ -253,7 +276,23 @@ volume is clean again after QUIT."
       (has "DJOS listener:")
       (has (format nil "(+ 1 2)~%3"))
       (has (format nil "(sq 12)~%144"))
-      (has ";; error:")
+      (has "debugger invoked on a TYPE-ERROR")
+      (has "0: [ABORT] Return to debugger level 1.")
+      (has "1: [ABORT] Return to the listener.")
+      (let* ((b (search (format nil "~%1] :b") output))
+             (f1 (and b (search " F1" output :start2 b)))
+             (f2 (and f1 (search " F2" output :start2 f1)))
+             (listener (and f2 (search " LISTENER" output :start2 f2))))
+        (is (and b f1 f2 listener) "the backtrace lacks F1, F2, LISTENER in order:~%~A"
+            (and b (subseq output b (min (length output) (+ b 1500))))))
+      (has (format nil "(+ 40 2)~%42"))
+      (has (format nil "~%2] "))
+      (has "0: [ABORT] Return to debugger level 2.")
+      (has ";; back in the listener")
+      (has "[USE-VALUE] Use a value.")
+      (has (format nil "~%1] 1~%99"))
+      (has "pause 7")
+      (has "[CONTINUE] Return from BREAK.")
       (has (format nil "(* 6 7)~%42"))
       (has (format nil "~%(27 T \"COMMON-LISP-USER\")"))
       (has "(:CONSOLE-INTERRUPTS T)")      ; typed bytes arrive by the I/O APIC (D47)
