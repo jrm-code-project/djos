@@ -17,8 +17,15 @@
 ;;;   - IF on a constant test is the chosen branch; IF on (NOT x) or (NULL x) is IF on x with the
 ;;;     branches exchanged (no boolean is made); a SEQ as IF's test leaves its statements before
 ;;;     the IF;
-;;;   - a SEQ is flattened, and its statements without effect (CONST, REF, LTV-REF, CLOSURE) other
-;;;     than the last are dropped.
+;;;   - a SEQ is flattened, its statements without effect (CONST, REF, LTV-REF, CLOSURE) other than
+;;;     the last are dropped, and so are those after a RETURN, GO or THROW;
+;;;   - inlining: a CALL of a CLOSURE node (a LAMBDA called in place), or of a local function (a
+;;;     variable never assigned, bound by a BIND to a CLOSURE, whose one use is that call), becomes a
+;;;     BIND of new variables to the arguments around the function's body, in which the primitives
+;;;     that read the frame (%ARG, %ARG-SUPPLIED-P, %REST-LIST, %NARGS) read those variables or are
+;;;     constants; the body's bindings, blocks, tagbodies and closures move to the calling function.
+;;;     A call whose argument count the lambda list refuses is left to signal.  The next round's
+;;;     propagation dissolves the parameters' bindings and decides the optional parameters' tests.
 ;;; Pruning, from use counts made after the simplification:
 ;;;   - a BIND variable (not special) with no REF or SET whose value has no effect is no longer
 ;;;     bound (an unused FLET function, a propagated variable); a BIND left with none is its body;
@@ -32,11 +39,14 @@
 
 (defun optimizer-changed () (setf *optimizer-changed* t))
 
+(defvar *simplify-fn* nil "The function whose body SIMPLIFY is rewriting: the owner of inlined code.")
+
 (defun optimize-function (fn)
   "Optimizes the analyzed root function FN and the functions it makes closures of, then analyzes
 the result again.  Returns FN."
   (loop repeat 16
-        do (let ((*optimizer-changed* nil))
+        do (let ((*optimizer-changed* nil) (*simplify-fn* fn))
+             (count-uses (fn-body fn))                ; for inlining local functions
              (setf (fn-body fn) (simplify (fn-body fn)))
              (count-uses (fn-body fn))
              (setf (fn-body fn) (prune (fn-body fn)))
@@ -52,14 +62,21 @@ used."
     ((:closure) (not (fn-raw (closure-node-fn node))))
     (t nil)))
 
+(defun exit-node? (node)
+  "True if control never leaves NODE normally."
+  (member (node-kind node) '(:return :go :throw)))
+
 (defun make-seq* (nodes)
   "A node evaluating NODES in order to the last one's value: nested SEQs flattened, statements
-without effect other than the last dropped."
+without effect other than the last dropped, and so are the statements after an exit."
   (let ((flat '()))
     (dolist (node nodes)
-      (if (seq-node? node)
-          (progn (optimizer-changed) (dolist (n (seq-node-nodes node)) (push n flat)))
-          (push node flat)))
+      (cond ((and flat (exit-node? (first flat))) (optimizer-changed))
+            ((seq-node? node)
+             (optimizer-changed)
+             (dolist (n (seq-node-nodes node))
+               (unless (and flat (exit-node? (first flat))) (push n flat))))
+            (t (push node flat))))
     ;; FLAT is reversed: its first element is the value
     (let ((kept (cons (first flat)
                       (remove-if (lambda (n) (and (pure-node? n) (optimizer-changed))) (rest flat)))))
@@ -85,15 +102,37 @@ without effect other than the last dropped."
     ((:if) (simplify-if (simplify (if-node-test node)) (if-node-then node) (if-node-else node)))
     ((:seq) (make-seq* (mapcar #'simplify (seq-node-nodes node))))
     ((:bind)
-     (let ((inits (mapcar #'simplify (bind-node-inits node))))
+     (let ((vars (bind-node-vars node))
+           (inits (mapcar #'simplify (bind-node-inits node))))
        ;; the inits refer to variables outside the BIND: a substitute is already resolved
-       (loop for var in (bind-node-vars node) for init in inits
-             do (when (propagatable? var init) (setf (var-substitute var) init)))
-       (make-bind-node (bind-node-vars node) inits (simplify (bind-node-body node)))))
+       (loop for var in vars for init in inits
+             do (setf (var-inline var) nil)
+                (cond ((propagatable? var init)
+                       (setf (var-substitute var) init)
+                       ;; a copy would be a second use of a local function
+                       (when (ref-node? init) (setf (var-inline (ref-node-var init)) nil)))
+                      ((and (not (var-special var)) (not (var-assigned var)) (= (var-uses var) 1)
+                            (closure-node? init) (not (fn-raw (closure-node-fn init))))
+                       (setf (var-inline var) (closure-node-fn init)))))
+       (let ((body (simplify (bind-node-body node)))
+             (kept-vars '()) (kept-inits '()))
+         ;; an inlined local function is no longer bound
+         (loop for var in vars for init in inits
+               do (unless (eq (var-inline var) :inlined)
+                    (push var kept-vars) (push init kept-inits)))
+         (if kept-vars
+             (make-bind-node (nreverse kept-vars) (nreverse kept-inits) body)
+             body))))
     ((:closure)
      (let ((fn (closure-node-fn node)))
-       (setf (fn-body fn) (simplify (fn-body fn)))
+       (let ((*simplify-fn* fn))
+         (setf (fn-body fn) (simplify (fn-body fn))))
        node))
+    ((:call)
+     (let ((callee (simplify (call-node-callee node)))
+           (args (mapcar #'simplify (call-node-args node))))
+       (or (inline-call callee args)
+           (make-call-node callee args))))
     (t (map-node #'simplify node))))
 
 (defun simplify-if (test then else)
@@ -113,6 +152,73 @@ without effect other than the last dropped."
              (return (make-seq* (append (butlast nodes)
                                         (list (simplify-if (car (last nodes)) then else)))))))
           (t (return (make-if-node test (simplify then) (simplify else)))))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Inlining
+
+(defparameter *frame-primitive-names*
+  '(djos-system::%nargs djos-system::%arg djos-system::%arg-supplied-p djos-system::%rest-list)
+  "The primitives that read the frame of the function they are in: its arguments and their count.")
+
+(defun inline-call (callee args)
+  "The inlined form of the call of CALLEE (simplified) with ARGS (simplified), or NIL."
+  (let ((fn (cond ((closure-node? callee) (closure-node-fn callee))
+                  ((and (ref-node? callee) (fn-p (var-inline (ref-node-var callee))))
+                   (var-inline (ref-node-var callee)))
+                  (t nil))))
+    (when (and fn (inlinable? fn (length args)))
+      (when (ref-node? callee) (setf (var-inline (ref-node-var callee)) :inlined))
+      (optimizer-changed)
+      (inline-body fn args))))
+
+(defun inlinable? (fn nargs)
+  "True if FN's body can replace a call of FN with NARGS arguments: its lambda list accepts them,
+and its frame primitives have constant indexes."
+  (and (not (fn-raw fn))
+       (>= nargs (fn-nreq fn))
+       (or (fn-rest-p fn) (<= nargs (+ (fn-nreq fn) (fn-nopt fn))))
+       (labels ((ok? (node)
+                  (and (or (not (prim-node? node))
+                           (not (member (prim-node-name node) *frame-primitive-names*))
+                           (null (prim-node-args node))
+                           (let ((index (first (prim-node-args node))))
+                             (and (const-node? index) (typep (const-node-value index) '(integer 0)))))
+                       ;; a closure's frame primitives read its own frame
+                       (or (closure-node? node)
+                           (block children
+                             (map-children (lambda (child) (unless (ok? child) (return-from children nil))) node)
+                             t)))))
+         (ok? (fn-body fn)))))
+
+(defun inline-body (fn args)
+  "FN's body as code of the function being simplified, reading its arguments from new variables
+bound to ARGS."
+  (let* ((owner *simplify-fn*)
+         (n (length args))
+         (temps (loop repeat n collect (make-var (make-symbol "ARG") nil owner))))
+    (labels ((rest-list (vars)
+               (if vars
+                   (make-prim-node 'cons (list (make-ref-node (first vars)) (rest-list (rest vars))))
+                   +nil-node+))
+             (rewrite (node)
+               (case (node-kind node)
+                 ((:prim)
+                  (let ((name (prim-node-name node)))
+                    (if (member name *frame-primitive-names*)
+                        (let ((k (and (prim-node-args node) (const-node-value (first (prim-node-args node))))))
+                          (cond ((eq name 'djos-system::%nargs) (make-const-node n))
+                                ((eq name 'djos-system::%arg) (if (< k n) (make-ref-node (nth k temps)) +nil-node+))
+                                ((eq name 'djos-system::%arg-supplied-p) (make-const-node (< k n)))
+                                (t (rest-list (nthcdr k temps)))))
+                        (map-node #'rewrite node))))
+                 ((:bind) (dolist (v (bind-node-vars node)) (setf (var-owner v) owner)) (map-node #'rewrite node))
+                 ((:mvbind) (dolist (v (mvbind-node-vars node)) (setf (var-owner v) owner)) (map-node #'rewrite node))
+                 ((:block) (setf (blk-owner (block-node-blk node)) owner) (map-node #'rewrite node))
+                 ((:tagbody) (setf (tb-owner (tagbody-node-tb node)) owner) (map-node #'rewrite node))
+                 ((:closure) (setf (fn-parent (closure-node-fn node)) owner) node)
+                 (t (map-node #'rewrite node)))))
+      (let ((body (rewrite (fn-body fn))))
+        (if temps (make-bind-node temps args body) body)))))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Use counts and pruning

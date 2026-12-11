@@ -4,6 +4,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Inlining in the CLC optimizer (2026-12-10, D76).
+  - **Sites.** 43 calls inlined in the corpora and 36 in the Quicklisp, ASDF and port units; none
+    in the runtime, which has no LAMBDA called in place or local function called once. Sizes
+    against D75: corpora 4,227,092 to 4,200,585 bytes, Quicklisp 14,819,751 to 14,766,011.
+  - **Tests.** New CLC host test `optimizer-inlines`, and corpus `inlining`, which matches SBCL on
+    the target. While writing it, SBCL's package lock refused an FLET named `step` (a CL symbol),
+    so the corpus names it `inl-step`.
+  - **Full run** with `--selfhost` under WHPX: every suite passes. CLC 182 checks, CLC-QEMU
+    34 + 197 + 178, KERNEL 102 + 122 + 129, OS-QEMU 157, and the three CLC-SELFHOST fixed points
+    (2 + 3 + 42).
 - The CLC optimizer (2026-12-10, D75).
   - **Size.** The single-unit runtime's COFF object went from 12,985,427 to 12,066,582 bytes
     (-7.1%). The host compile still takes about 3 s.

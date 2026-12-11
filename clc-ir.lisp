@@ -36,8 +36,9 @@
   ;; analysis: referenced from a function other than its owner; the target of a SET node
   (captured nil) (assigned nil)
   ;; optimization: its REF and SET nodes; the node that stands for its value (a CONST, or a REF of
-  ;; another variable), when it is never assigned
-  (uses 0) (substitute nil)
+  ;; another variable), when it is never assigned; the FN of the closure it is bound to, when its
+  ;; one use is a call that may inline it (:INLINED once inlined)
+  (uses 0) (substitute nil) (inline nil)
   ;; code generation: the frame slot in its owner's frame
   (slot nil))
 

@@ -105,6 +105,7 @@ subject, or in a new file listed here.
 | D73 | Page faults in the region window are resumed: the kernel calls a Lisp handler on the faulting thread's stack, and regions are populated on demand | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D74 | CLC's intermediate representation is formal (a structure per node kind, typed fields, a verifier), and conversion, analysis and code generation are separate phases | [clc.md](decisions/clc.md) |
 | D75 | An optimization phase between analysis and code generation: propagation, IF simplification, dead bindings and blocks, then analysis again | [clc.md](decisions/clc.md) |
+| D76 | The optimizer inlines LAMBDAs called in place and local functions called once, rewriting the lambda list's frame primitives | [clc.md](decisions/clc.md) |
 
 ## 3. Retained decisions
 

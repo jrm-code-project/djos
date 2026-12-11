@@ -306,7 +306,7 @@ the host."
 (defparameter *corpora*
   '("core" "library" "eval" "clos" "types" "files" "pprint" "combination" "environment" "conformance"
     "forms" "objects" "floats" "symbols" "clos2" "mop" "iteration" "tail-calls" "tail-calls-dispatch"
-    "specials")
+    "specials" "inlining")
   "The corpora in clc-tests/, in the order they run.")
 
 (defun check-corpora (names &key (timeout 900))
@@ -1826,3 +1826,32 @@ analyzed and verified again."
     (djos-clc::optimize-function root)
     (let ((n (first (djos-clc::bind-node-vars (djos-clc::fn-body root)))))
       (is (djos-clc::var-boxed? n)))))
+
+(defun plain-names (sexp)
+  "SEXP with uninterned symbols (the optimizer's variables) replaced by their names."
+  (cond ((and (symbolp sexp) sexp (null (symbol-package sexp))) (symbol-name sexp))
+        ((consp sexp) (cons (plain-names (car sexp)) (plain-names (cdr sexp))))
+        (t sexp)))
+
+(defun ir-contains? (sexp kind)
+  (or (eq sexp kind) (and (consp sexp) (or (ir-contains? (car sexp) kind) (ir-contains? (cdr sexp) kind)))))
+
+(test optimizer-inlines
+  ;; a lambda called in place: its parameter becomes the argument's variable
+  (is (equal '(:bind ((:var "ARG")) ((:gcall g ())) (:gcall f ((:ref (:var "ARG")))))
+             (plain-names (optimized-sexp '((lambda (x) (f x)) (g))))))
+  ;; constant arguments propagate; a missing optional argument takes its default
+  (is (equal '(:gcall f ((:const 1) (:const 2)))
+             (optimized-sexp '(funcall (lambda (a &optional (b 2) (c nil c-p)) (f a (if c-p c b))) 1))))
+  ;; a rest list is consed in place
+  (is (equal '(:bind ((:var r)) ((:prim cons ((:const 1) (:prim cons ((:const 2) (:const nil))))))
+             (:gcall f ((:ref (:var r)))))
+             (optimized-sexp '((lambda (&rest r) (f r)) 1 2))))
+  ;; too few arguments: the call stays, to signal
+  (is (ir-contains? (optimized-sexp '((lambda (x) (f x)))) :closure))
+  ;; a local function used once is inlined, one used twice is not
+  (is (not (ir-contains? (optimized-sexp '(flet ((h (x) (f x x))) (h (g)))) :closure)))
+  (is (ir-contains? (optimized-sexp '(flet ((h (x) (f x))) (h 1) (h 2))) :closure))
+  ;; a RETURN-FROM out of the inlined lambda becomes a local exit
+  (is (equal '(:block b (:seq ((:gcall f ()) (:return b nil (:const 1)))))
+             (optimized-sexp '(block b ((lambda () (f) (return-from b 1))) 2)))))

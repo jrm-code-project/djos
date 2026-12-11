@@ -356,3 +356,55 @@ free lists and non-local exits that match the final tree.
 `ir-verifies-runtime` (verifies after optimization too). The CLC-QEMU corpora compare the
 optimized code's results with SBCL's, and CLC-SELFHOST checks that the optimizing compiler reaches
 its fixed points on the target.
+
+## D76. The optimizer inlines LAMBDAs called in place and local functions called once (D75)
+**Problem.** D75 left `((lambda ...) args)`, `(funcall (lambda ...) args)` and calls of local
+functions as calls. Each one allocates a closure, makes a frame, checks the arity, copies the
+arguments, and can turn an exit to an enclosing BLOCK or TAGBODY into a non-local one, with an
+unwind entry on the stack. D75 rejected inlining because conversion lowers a lambda list to
+primitives that read the function's own frame.
+
+**Decision.** `clc-optimize.lisp` simplifies a CALL whose callee is a CLOSURE node, or a REF of a
+local function, by inlining it.
+- **Local functions qualify** when the variable is never assigned, is bound by a BIND to a CLOSURE,
+  and has one use, which is this call. Use counts are now taken at the start of each round too.
+  A function that a propagated copy names is excluded, so no body is ever placed twice. LABELS
+  functions are assigned variables, so they are excluded, which also rules out recursion.
+- **The body replaces the call** (`inline-body`), inside a BIND of new variables (named `ARG`) to
+  the arguments, which are still evaluated once, in order:
+  - `%arg k` becomes the k-th of those variables (or NIL in a branch that cannot run);
+  - `%arg-supplied-p k` and `%nargs` become constants;
+  - `%rest-list k` becomes a chain of `cons` primitives, a fresh list each time.
+- The variables, blocks and tagbodies of the body, and the closures it makes, are re-owned by the
+  calling function. The re-analysis then finds exits that have become local, and closures that
+  capture the caller's variables.
+- An inlined local function's binding is dropped at once.
+- **Not inlined:**
+  - a raw function;
+  - an argument count the lambda list refuses, which keeps the call so that it signals at run time;
+  - a frame primitive with an index that is not a constant integer.
+- **The next round cleans up.** Propagation dissolves the parameters' bindings (the new variables
+  are never assigned). Constant `%arg-supplied-p` tests fold, so a missing optional argument costs
+  only its default.
+- **Dead code.** Statements after a RETURN, GO or THROW in a SEQ are dropped.
+- This supersedes D75's rejection of inlining.
+
+**Result.** The runtime has no call of these kinds, and its object is unchanged. Its local calls
+are of FLET functions used more than once, LABELS functions, and functions passed as arguments.
+Elsewhere:
+
+| Code | Sites inlined | Size before (D75) | Size after |
+|---|---|---|---|
+| The 20 corpora (before `inlining`) | 43 | 4,227,092 bytes | 4,200,585 bytes (−0.6%) |
+| The Quicklisp, ASDF and port units | 36 | 14,819,751 bytes | 14,766,011 bytes (−0.4%) |
+
+**Not done.**
+- Non-recursive LABELS functions called once.
+- Local functions called more than once: copying a body needs fresh binding objects.
+
+**Status.** Implemented. Tests:
+- CLC host test `optimizer-inlines`;
+- a new corpus `clc-tests/inlining.lisp`, checked against SBCL. It covers each kind of parameter,
+  argument order, arity errors still signalled, multiple values, special parameters, closures over
+  inlined parameters, the exits made local, a million-deep tail loop through an inlined lambda, and
+  local functions called once, twice or passed as values.
