@@ -294,13 +294,24 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
                     (values (djos-constants:widetag :double-float) (list (ldb (byte 32 32) bits) (ldb (byte 32 0) bits)))))
     (complex (values (djos-constants:widetag :complex) (list (realpart x) (imagpart x))))))
 
+(defvar *verify-ir* nil
+  "When true, the unit checks the IR of each of its functions after conversion and after analysis
+(clc-ir.lisp VERIFY-IR).")
+
+(defun prepare-function (fn)
+  "Analyzes the root function FN, verifying its IR before and after when *VERIFY-IR*.  Returns FN."
+  (when *verify-ir* (verify-ir fn))
+  (analyze-function fn)
+  (when *verify-ir* (verify-ir fn :analyzed t))
+  fn)
+
 (defun constant-builder-fn (vector-var)
   "A raw function whose body builds the unit's constant vector."
   (let* ((builder (make-fn :name (intern (format nil "%BUILD-CONSTANTS-~A" *unit-name*) "DJOS-SYSTEM") :raw t))
          (*current-fn* builder)
          (constants (reverse *unit-constant-list*))
          (uninterned (let ((acc '())) (dolist (c constants acc) (setf acc (uninterned-symbols-in c acc))))))
-    (setf (var-owner vector-var) builder)
+    (setf (var-owner vector-var) builder)   ; made before BUILDER, which it belongs to
     (dolist (u uninterned) (unless (gethash u *unit-constants*)
                              (push u *unit-constant-list*)
                              (setf (gethash u *unit-constants*) (hash-table-count *unit-constants*))))
@@ -309,26 +320,25 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
       (labels ((ref (x)
                  (cond ((immediate-constant? x) (const x))
                        ((and (symbolp x) (null (symbol-package x)))
-                        (list :prim 'svref (list (list :ref vector-var) (const (gethash x *unit-constants*)))))
+                        (make-prim-node 'svref (list (make-ref-node vector-var) (const (gethash x *unit-constants*)))))
                        (t (build x))))
                (build (x)
                  (cond ((immediate-constant? x) (const x))
                        ((symbolp x)
                         (if (symbol-package x)
-                            (list :prim (sys "%RAW-CALL")
-                                  (list (const (sys "%INTERN-FOR-LOAD")) (const (symbol-name x))
-                                        (const (target-package-name x))))
-                            (list :prim (sys "%RAW-CALL")
-                                  (list (const (sys "%MAKE-SYMBOL-FOR-LOAD")) (const (symbol-name x))))))
-                       ((consp x) (list :prim 'cons (list (ref (car x)) (ref (cdr x)))))
+                            (make-prim-node (sys "%RAW-CALL")
+                                            (list (const (sys "%INTERN-FOR-LOAD")) (const (symbol-name x))
+                                                  (const (target-package-name x))))
+                            (make-prim-node (sys "%RAW-CALL")
+                                            (list (const (sys "%MAKE-SYMBOL-FOR-LOAD")) (const (symbol-name x))))))
+                       ((consp x) (make-prim-node 'cons (list (ref (car x)) (ref (cdr x)))))
                        ((simple-vector-p x)
-                        (let ((tmp (make-var (gensym "V"))))
-                          (setf (var-owner tmp) builder)
-                          (list :bind (list tmp) (list (list :prim (sys "%MAKE-VECTOR") (list (const (length x)))))
-                                (cons :seq (append (loop for e across x for i from 0
-                                                         collect (list :prim (sys "%SVSET")
-                                                                       (list (list :ref tmp) (const i) (ref e))))
-                                                   (list (list :ref tmp)))))))
+                        (let ((tmp (make-var (gensym "V") nil builder)))
+                          (make-bind-node (list tmp) (list (make-prim-node (sys "%MAKE-VECTOR") (list (const (length x)))))
+                                          (make-seq-node (append (loop for e across x for i from 0
+                                                                       collect (make-prim-node (sys "%SVSET")
+                                                                                               (list (make-ref-node tmp) (const i) (ref e))))
+                                                                 (list (make-ref-node tmp)))))))
                        ((and (consp x) (eq (car x) :ltv)) +nil-node+)
                        ((typep x '(or integer ratio double-float complex))
                         (multiple-value-bind (widetag elements) (number-constant-layout x)
@@ -343,29 +353,28 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
                        (t (error "CLC cannot yet dump the constant ~S" x))))
                (object (x widetag elements)
                  (declare (ignore x))
-                 (let ((tmp (make-var (gensym "N"))))
-                   (setf (var-owner tmp) builder)
-                   (list :bind (list tmp)
-                         (list (list :prim (sys "%MAKE-OBJECT") (list (const widetag) (const (length elements)))))
-                         (cons :seq (append (loop for e in elements for i from 0
-                                                  collect (list :prim (sys "%OBJECT-SET")
-                                                                (list (list :ref tmp) (const i) (ref e))))
-                                            (list (list :ref tmp))))))))
+                 (let ((tmp (make-var (gensym "N") nil builder)))
+                   (make-bind-node (list tmp)
+                                   (list (make-prim-node (sys "%MAKE-OBJECT") (list (const widetag) (const (length elements)))))
+                                   (make-seq-node (append (loop for e in elements for i from 0
+                                                                collect (make-prim-node (sys "%OBJECT-SET")
+                                                                                        (list (make-ref-node tmp) (const i) (ref e))))
+                                                          (list (make-ref-node tmp))))))))
         (setf (fn-body builder)
-              (list :bind (list vector-var)
-                    (list (list :prim (sys "%MAKE-VECTOR") (list (const n))))
-                    (cons :seq
-                          (append
-                           ;; uninterned symbols first: other constants refer to them
-                           (loop for x in constants for i from 0
-                                 when (and (symbolp x) x (null (symbol-package x)))
-                                   collect (list :prim (sys "%SVSET") (list (list :ref vector-var) (const i) (build x))))
-                           (loop for x in constants for i from 0
-                                 unless (or (and (symbolp x) x (null (symbol-package x)))
-                                            (and (consp x) (eq (car x) :ltv)))
-                                   collect (list :prim (sys "%SVSET") (list (list :ref vector-var) (const i) (build x))))
-                           (list (list :ref vector-var))))))
-        builder))))
+              (make-bind-node (list vector-var)
+                              (list (make-prim-node (sys "%MAKE-VECTOR") (list (const n))))
+                              (make-seq-node
+                               (append
+                                ;; uninterned symbols first: other constants refer to them
+                                (loop for x in constants for i from 0
+                                      when (and (symbolp x) x (null (symbol-package x)))
+                                        collect (make-prim-node (sys "%SVSET") (list (make-ref-node vector-var) (const i) (build x))))
+                                (loop for x in constants for i from 0
+                                      unless (or (and (symbolp x) x (null (symbol-package x)))
+                                                 (and (consp x) (eq (car x) :ltv)))
+                                        collect (make-prim-node (sys "%SVSET") (list (make-ref-node vector-var) (const i) (build x))))
+                                (list (make-ref-node vector-var))))))
+        (prepare-function builder)))))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Units
@@ -387,7 +396,7 @@ external test suites.")
   (if (and (consp form) (eq (car form) (sys "%DEFUN-RAW")))
       (destructuring-bind (name lambda-list &rest body) (rest form)
         (let ((*current-fn* nil))
-          (second (convert-lambda lambda-list body nil name :raw t))))
+          (closure-node-fn (convert-lambda lambda-list body nil name :raw t))))
       (progn (process-toplevel form nil nil) nil)))
 
 (defun compile-unit-to-lap (forms &key (name "U") runtime)
@@ -398,7 +407,7 @@ routines and initialises the unwind and binding chains."
   (let* ((*package* *package*)
          (*toplevel-mode* :normal) (*dump-macros* *dump-macros*)
          (*unit-name* name) (*label-counter* 0)
-         (*toplevel-nodes* '()) (*ltv-forms* '())
+         (*toplevel-nodes* '()) (*ltv-forms* '()) (*ltv-cells* '())
          (*pending-fns* '())
          (*unit-constants* (make-hash-table :test #'eql))
          (*unit-constant-list* '())
@@ -414,7 +423,15 @@ routines and initialises the unwind and binding chains."
                     (when done (return))
                     (process form)))
             (dolist (form forms) (process form)))))
-    (setf (fn-body top) (cons :seq (append (reverse *toplevel-nodes*) (list +nil-node+))))
+    (setf (fn-body top) (make-seq-node (append (reverse *toplevel-nodes*) (list +nil-node+))))
+    ;; the load-time-value cells' constant slots come first, in the order of their forms
+    (dolist (cell (reverse *ltv-cells*))
+      (let ((placeholder (list :ltv)))
+        (push placeholder *unit-constant-list*)
+        (setf (ltv-cell-index cell)
+              (setf (gethash placeholder *unit-constants*) (hash-table-count *unit-constants*)))))
+    (prepare-function top)
+    (dolist (raw raw-fns) (prepare-function raw))
     (let* ((chunks '())                 ; each function's code, newest first (appending each
            (top-code (cg-function top)))  ; to the whole would be quadratic)
       (loop while *pending-fns*

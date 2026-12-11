@@ -103,6 +103,7 @@ subject, or in a new file listed here.
 | D71 | NTFS volumes are written in place, without a journal, between a clean start and a clean close; Windows' chkdsk checks the result | [storage-and-images.md](decisions/storage-and-images.md) |
 | D72 | Memory-mapped files: a file's bytes in a memory region, filled when mapped and written back whole at sync and unmap | [storage-and-images.md](decisions/storage-and-images.md) |
 | D73 | Page faults in the region window are resumed: the kernel calls a Lisp handler on the faulting thread's stack, and regions are populated on demand | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D74 | CLC's intermediate representation is formal (a structure per node kind, typed fields, a verifier), and conversion, analysis and code generation are separate phases | [clc.md](decisions/clc.md) |
 
 ## 3. Retained decisions
 

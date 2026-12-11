@@ -1,6 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;; CLC on the target (D42).  Only the compiler source the target compiles holds this file
-;;; (/src/compiler.lisp: constants.lisp, clc.lisp, clc-codegen.lisp, clc-asm.lisp, clc-unit.lisp,
+;;; (/src/compiler.lisp: constants.lisp, clc.lisp, clc-ir.lisp, clc-convert.lisp, clc-analyze.lisp,
+;;; clc-codegen.lisp, clc-asm.lisp, clc-unit.lisp, clc-build.lisp,
 ;;; then this): loaded on the target, it makes COMPILE-FILE compile natively, and lets the runtime's
 ;;; macros look things up in CLC's lexical environments.
 

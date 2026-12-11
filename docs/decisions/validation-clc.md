@@ -4,6 +4,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- CLC's IR made formal; conversion, analysis and code generation separated (2026-12-10, D74).
+  - **Same code.** The genesis unit, every warm module, the single-unit runtime, the 20 corpora and
+    the 62 Quicklisp, ASDF and port units compile to COFF objects byte-identical to the previous
+    compiler's. The baseline was made with one change first: exit identity variables named by
+    `make-symbol`, not `gensym`.
+  - **Tests.** New CLC host tests `ir-closure-analysis`, `ir-exit-analysis`, `ir-sexp-shape`,
+    `ir-verifier-rejects` and `ir-verifies-runtime`. The last verifies every function of the
+    runtime and the corpora before and after analysis, about 0.1 s over a 3 s compile.
+  - **Full run** with `--selfhost` under WHPX: every suite passes. CLC 160 checks, CLC-QEMU
+    34 + 196 + 178, KERNEL 102 + 122 + 129, OS-QEMU 157. The target compiles the new files to the
+    CLC-SELFHOST fixed points: `disk-fixed-point`, `genesis-disk-fixed-point` and
+    `runtime-build-fixed-point` (42 checks).
 - A special binding not undone: found and fixed (2026-12-10).
   - **Symptom.** Corpus `specials` twice saw `*tls-b*` still bound after its `let` (a 3-million
     cons loop), during D70's full run and D73's.

@@ -240,3 +240,65 @@ element went through general code:
   calls `subtypep` through `%binary-stream-p`.
 - `read-char` and the reader take a character at a time.
 - Copies stay element loops over the primitives, not a native block move.
+
+## D74. CLC's intermediate representation is formal, and each phase over it has its own file (D38, D42, D46; COMPILER.md)
+**Problem.** CLC's IR was implicit. Nodes were lists headed by a keyword, described by one comment
+and read with `second`, `third` and `destructuring-bind`. Conversion did more than convert: it found
+closed-over and assigned variables, built each function's free list, decided which exits were
+non-local (from environment entries that marked function and dynamic-state boundaries) and gave
+`load-time-value` forms constant slots in the code generator's tables. The code generator kept its
+frame positions and labels in the same structures as the scoping information. Nothing checked that
+a tree was well formed.
+**Decision.**
+- **The IR** (`clc-ir.lisp`) is a tree of nodes, one structure per kind, made by `define-node`. Each
+  field has a declared type (`:node`, `:nodes`, `:items`, `:var`, `:blk`, `:datum`, ...), and the
+  children are the fields of node types in evaluation order. There are 26 kinds: `const`,
+  `ltv-ref`, `ltv-init`, `ref`, `set`, `gref`, `gset`, `if`, `seq`, `bind`, `mvbind`, `closure`,
+  `call`, `gcall`, `gfun`, `prim`, `block`, `return`, `tagbody`, `go`, `catch`, `throw`, `uwp`,
+  `mvcall`, `mvprog1` and `progv`. A node's `kind` is a keyword, and the code generator dispatches
+  on it with `ecase`, as before.
+  - Nodes share binding objects: `var`, `fn`, `blk`, `tb`, `tag` and `ltv-cell`. Their fields are
+    grouped by the phase that sets them: conversion (scoping), analysis, and code generation (frame
+    slot, labels, an `exit-point`).
+  - Node fields are read-only, except the two analysis fields (`return`'s and `go`'s `id`).
+  - `map-children` walks any node. `ir-sexp` prints a tree as a list. `verify-ir` checks a root
+    function's tree. Each field must hold its type. Variables, blocks and tags must be used only in
+    their scope, from their owner or a function inside it. A variable is bound once, and a
+    tagbody's tags are its own. With `:analyzed`, the analysis must agree with the tree.
+- **The phases** are separate, in pipeline order:
+  - **Toplevel processing** (`clc.lisp`) handles the compile-time environment and macroexpansion.
+    Lexical environments are now pure name scopes, without `(:lambda fn)` or `(:dynamic)` entries,
+    and `lookup` returns only the entry.
+  - **Conversion** (`clc-convert.lisp`) turns source into IR. A `load-time-value` makes an
+    `ltv-cell`.
+  - **Analysis** (`clc-analyze.lisp`) is one walk per root function, closures included, in
+    evaluation order. It finds captured and assigned variables, builds free lists (in order of first
+    reference, as before) and marks non-local exits. An exit is non-local when it leaves its
+    function or crosses a dynamic-state boundary of its own: the body of a special binding, a CATCH
+    or a PROGV, or UNWIND-PROTECT's protected form. Its identity variable is now named by
+    `make-symbol` rather than `gensym`, so that running the analysis later does not change later
+    gensym names, which reach the constant data.
+  - **Code generation** (`clc-codegen.lisp`).
+  - `clc-unit.lisp` runs the phases over all of a unit's root functions (the toplevel function, raw
+    functions, the constant builder). Between conversion and code generation it gives the
+    load-time-value cells their constant slots, in the order of their forms, and it runs
+    `verify-ir` before and after analysis when `*verify-ir*` is true.
+- **The code is unchanged.** With the identity variables' names fixed first, the restructured
+  compiler gives byte-identical COFF objects for the genesis unit, every warm module, the
+  single-unit runtime, the 20 corpora and the 62 Quicklisp, ASDF and port units.
+
+**Rejected.**
+- Dispatching on structure types (`etypecase`) instead of a kind keyword: the target compiles
+  the compiler, and type dispatch there costs more than `ecase` on a keyword.
+- Keeping the code generator's annotations in hash tables keyed by binding objects: the target's
+  EQ tables on moving objects cost more than a field. The fields stay, grouped and documented as the
+  code generator's.
+
+**Relation to COMPILER.md.** This is CLC's tree IR, not COMPILER.md's IR1 (a continuation-based
+flow graph). An optimizer or a lowering to IR1 would be a new phase between analysis and code
+generation, over these structures.
+
+**Status.** Implemented. Tests: CLC host tests `ir-closure-analysis`, `ir-exit-analysis`,
+`ir-sexp-shape`, `ir-verifier-rejects` and `ir-verifies-runtime` (the single-unit runtime and every
+corpus, verified before and after analysis). CLC-SELFHOST checks that the target compiles the new
+files to the same fixed points.

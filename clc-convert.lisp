@@ -1,0 +1,485 @@
+;;; -*- mode: lisp; -*-
+;;; CLC conversion: source form -> IR (clc-ir.lisp).
+;;;
+;;; Conversion macroexpands, resolves every name in its lexical environment (clc.lisp) and builds the
+;;; IR tree: nodes, and the binding objects they share, with their scoping fields.  It decides
+;;; nothing about closures or exits: which variables are closed over or assigned, and which exits
+;;; are non-local, is the analysis phase's (clc-analyze.lisp).  LOAD-TIME-VALUE makes a cell, which
+;;; the unit gives a constant slot before code generation.
+
+(in-package "DJOS-CLC")
+
+(defvar *current-fn* nil "The function whose body is being converted: the owner of new bindings.")
+(defvar *ltv-forms* nil
+  "Load-time-value forms of the toplevel form being converted, newest first: (cell . form).")
+(defvar *ltv-cells* nil "The unit's load-time-value cells, newest first.")
+
+(defun const (x)
+  ;; a literal pathname is rebuilt from its namestring when evaluated (pathnames are not dumpable)
+  (cond ((pathnamep x)
+         (make-gcall-node 'parse-namestring (list (make-const-node (namestring x)))))
+        ((and (typep x 'class) (class-name x) (eq (find-class (class-name x) nil) x))
+         ;; a literal class (from #. in the source) is looked up by name
+         (make-gcall-node 'find-class (list (make-const-node (class-name x)))))
+        ((and (arrayp x) (not (simple-vector-p x)) (not (stringp x)))
+         ;; a multidimensional or specialised array literal: rebuilt from its contents when evaluated
+         (labels ((contents (dims index)
+                    (if (null dims)
+                        (row-major-aref x index)
+                        (let ((step (reduce #'* (cdr dims))))
+                          (loop for i below (car dims) collect (contents (cdr dims) (+ index (* i step))))))))
+           (make-gcall-node 'make-array
+                            (list (make-const-node (array-dimensions x)) (make-const-node :element-type)
+                                  (make-const-node (array-element-type x)) (make-const-node :initial-contents)
+                                  (const (contents (array-dimensions x) 0))))))
+        ((and (or (consp x) (simple-vector-p x)) (rebuilt-literal-inside? x))
+         ;; a list or vector holding such a literal: built by code too
+         (if (consp x)
+             (make-gcall-node 'cons (list (const (car x)) (const (cdr x))))
+             (make-gcall-node 'coerce (list (const (coerce x 'list)) (make-const-node 'simple-vector)))))
+        (t (make-const-node x))))
+
+(defun rebuilt-literal-inside? (x)
+  "True if the list or vector X holds a literal CONST rebuilds with code (a pathname, or an array
+other than a simple vector or a string)."
+  (let ((seen (make-hash-table :test #'eq)))
+    (labels ((walk (y)
+               (cond ((or (pathnamep y) (typep y 'class)) t)
+                     ((and (arrayp y) (not (simple-vector-p y)) (not (stringp y))) t)
+                     ((gethash y seen) nil)
+                     ((consp y) (setf (gethash y seen) t) (or (walk (car y)) (walk (cdr y))))
+                     ((simple-vector-p y) (setf (gethash y seen) t) (some #'walk y))
+                     (t nil))))
+      (walk x))))
+
+(defvar *special-operators* (make-hash-table :test #'eq))
+
+(defmacro define-special (name (form env) &body body)
+  `(setf (gethash ',name *special-operators*) (lambda (,form ,env) ,@body)))
+
+(defvar *primitives* (make-hash-table :test #'eq) "symbol -> (min-args max-args emitter)")
+
+(defun primitive? (symbol nargs)
+  (let ((p (gethash symbol *primitives*)))
+    (and p (<= (first p) nargs) (or (null (second p)) (<= nargs (second p))))))
+
+(defun convert-body (forms env)
+  (cond ((null forms) +nil-node+)
+        ((null (rest forms)) (convert (first forms) env))
+        (t (make-seq-node (mapcar (lambda (f) (convert f env)) forms)))))
+
+(defun convert-arguments (forms env)
+  (mapcar (lambda (a) (convert a env)) forms))
+
+(defun convert (form env)
+  (cond ((null form) +nil-node+)
+        ((eq form t) (const t))
+        ((keywordp form) (const form))
+        ((symbolp form) (convert-symbol form env))
+        ((host-global-function-name form) (convert-global-function-literal form env))
+        ((packagep form) (convert-package-literal form env))
+        ((gethash form *expander-sources*) (convert-expander-literal form))
+        ((atom form) (const form))
+        ((and (consp (car form)) (eq (caar form) 'lambda))
+         (convert `(funcall ,(car form) ,@(cdr form)) env))
+        ((not (symbolp (car form))) (error "Illegal function call ~S" form))
+        ((quasiquote-form? form) (convert (qq-expand (second form)) env))
+        (t (convert-compound form env))))
+
+(defun convert-symbol (symbol env)
+  (let ((entry (lookup :var symbol env)))
+    (cond ((and entry (eq (first entry) :var))
+           (let ((var (third entry)))
+             (if (var-special var)
+                 (make-gref-node symbol)
+                 (make-ref-node var))))
+          ((and entry (eq (first entry) :symbol-macro)) (convert (third entry) env))
+          (entry (make-gref-node symbol))   ; locally declared special
+          ((nth-value 1 (global-symbol-macro symbol)) (convert (global-symbol-macro symbol) env))
+          ((nth-value 1 (global-constant symbol))
+           (let ((value (global-constant symbol)))
+             (if (or (numberp value) (characterp value) (symbolp value) (stringp value))
+                 (const value)
+                 (make-gref-node symbol))))
+          (t (make-gref-node symbol)))))
+
+(defun convert-compound (form env)
+  (let* ((op (car form))
+         (entry (lookup :fun op env)))
+    (cond ((and entry (eq (first entry) :fun))
+           (make-call-node (make-ref-node (third entry)) (convert-arguments (cdr form) env)))
+          ((and entry (eq (first entry) :macro))
+           (convert (expand-macro-form (third entry) form env) env))
+          ((gethash op *special-operators*)
+           (funcall (gethash op *special-operators*) form env))
+          ((global-macro-function op)
+           (convert (expand-macro-form (global-macro-function op) form env) env))
+          ((primitive? op (length (cdr form)))
+           (make-prim-node op (convert-arguments (cdr form) env)))
+          (t (make-gcall-node op (convert-arguments (cdr form) env))))))
+
+;;; ---- the special operators
+
+(define-special quote (form env)
+  (cond ((host-global-function-name (second form)) (convert-global-function-literal (second form) env))
+        ((packagep (second form)) (convert-package-literal (second form) env))
+        ((and (functionp (second form)) (gethash (second form) *expander-sources*))
+         (convert-expander-literal (second form)))
+        (t (const (unquasiquote (second form))))))
+
+;;; A function is no externalizable object (CLHS 3.2.4), but a literal one that is the global
+;;; definition of a name on the host (#.(SYMBOL-FUNCTION 'F) read while the unit's forms are also
+;;; evaluated on the host) stands for that name's definition on the target, fetched where it is used
+(defun host-global-function-name (x)
+  (and (functionp x)
+       (let ((name (nth-value 2 (function-lambda-expression x))))
+         (and (or (and (symbolp name) name) (and (consp name) (eq (car name) 'setf) (symbolp (second name))))
+              (fboundp name) (not (and (symbolp name) (or (macro-function name) (special-operator-p name))))
+              (eq (fdefinition name) x)
+              name))))
+
+(defun convert-global-function-literal (x env)
+  (convert `(fdefinition ',(host-global-function-name x)) env))
+
+;;; A literal package (a macro may splice one into its expansion, as ansi-test's DEF-PPRINT-TEST
+;;; does): the target package of that name, looked up when the code runs
+(defun convert-package-literal (x env)
+  (let ((name (package-name x)))
+    (convert `(find-package ,(or (cdr (assoc name *host-to-target-packages* :test #'string=)) name)) env)))
+
+;;; A literal host expander of a local macro (MACRO-FUNCTION with a MACROLET's environment, quoted
+;;; into the expansion): the same expander compiled for the target, from its source.  A MACROLET's
+;;; expander is defined in the null lexical environment but for local macro definitions (CLHS
+;;; MACROLET), so only those come along; one closure per evaluation, as a function literal is one
+;;; object per evaluation of its code
+(defun convert-expander-literal (x)
+  (destructuring-bind (source macros) (gethash x *expander-sources*)
+    (convert `(function ,source) macros)))
+
+(defun contains-quasiquote? (x)
+  (let ((seen (make-hash-table :test #'eq)))
+    (labels ((walk (x)
+               (cond ((or (comma? x) (quasiquote-form? x)) t)
+                     ((and (consp x) (not (gethash x seen)))
+                      (setf (gethash x seen) t)
+                      (or (walk (car x)) (walk (cdr x))))
+                     ((and (simple-vector-p x) (not (gethash x seen)))
+                      (setf (gethash x seen) t)
+                      (some #'walk x))
+                     (t nil))))
+      (walk x))))
+
+(defun unquasiquote (x)
+  "Quoted data X with the host reader's quasiquote structures replaced by their expansions, as
+the target reader expands backquote (code quoted for EVAL on the target)."
+  (if (contains-quasiquote? x)
+      (labels ((walk (x)
+                 (cond ((quasiquote-form? x) (walk (qq-expand (second x))))
+                       ((consp x) (cons (walk (car x)) (walk (cdr x))))
+                       ((simple-vector-p x) (map 'simple-vector #'walk x))
+                       (t x))))
+        (walk x))
+      x))
+
+(define-special if (form env)
+  (make-if-node (convert (second form) env) (convert (third form) env) (convert (fourth form) env)))
+
+(define-special progn (form env)
+  (convert-body (cdr form) env))
+
+(define-special setq (form env)
+  (let ((pairs (cdr form)) (nodes '()))
+    (loop while pairs
+          do (let ((name (pop pairs)) (value (pop pairs)))
+               (push (convert-setq name value env) nodes)))
+    (cond ((null nodes) +nil-node+)
+          ((null (rest nodes)) (first nodes))
+          (t (make-seq-node (nreverse nodes))))))
+
+(defun convert-setq (name value env)
+  (let ((entry (lookup :var name env)))
+    (cond ((and entry (eq (first entry) :var) (not (var-special (third entry))))
+           (make-set-node (third entry) (convert value env)))
+          ((and entry (eq (first entry) :symbol-macro))
+           (convert `(setf ,(third entry) ,value) env))
+          ((and (null entry) (nth-value 1 (global-symbol-macro name)))
+           (convert `(setf ,(global-symbol-macro name) ,value) env))
+          (t (make-gset-node name (convert value env))))))
+
+(defun bind-environment (vars env specials)
+  "ENV extended with VARS and the free special declarations SPECIALS."
+  (let ((env env))
+    (dolist (v vars) (push (list :var (var-name v) v) env))
+    (dolist (s specials)
+      (unless (find s vars :key #'var-name) (push (list :special s) env)))
+    env))
+
+(defun new-var (name specials)
+  (make-var name (and (special-binding? name specials) t) *current-fn*))
+
+(define-special let (form env)
+  (multiple-value-bind (decls body) (parse-body (cddr form))
+    (let* ((specials (declared-specials decls))
+           (bindings (second form))
+           (names (mapcar (lambda (b) (if (consp b) (first b) b)) bindings))
+           (inits (mapcar (lambda (b) (if (and (consp b) (rest b)) (convert (second b) env) +nil-node+)) bindings))
+           (vars (mapcar (lambda (n) (new-var n specials)) names)))
+      (make-bind-node vars inits (convert-body body (bind-environment vars env specials))))))
+
+(define-special let* (form env)
+  (multiple-value-bind (decls body) (parse-body (cddr form))
+    (convert-let* (second form) body (declared-specials decls) env)))
+
+(defun convert-let* (bindings body specials env)
+  (if (null bindings)
+      (convert-body body (bind-environment '() env specials))
+      (let* ((b (first bindings))
+             (name (if (consp b) (first b) b))
+             (init (if (and (consp b) (rest b)) (convert (second b) env) +nil-node+))
+             (var (new-var name specials))
+             (inner (bind-environment (list var) env '())))
+        (make-bind-node (list var) (list init) (convert-let* (rest bindings) body specials inner)))))
+
+(define-special djos-system::%target-code (form env)
+  ;; like PROGN, but at toplevel never evaluated by the host, even in compile-time-too mode
+  (convert-body (cdr form) env))
+
+(define-special locally (form env)
+  (multiple-value-bind (decls body) (parse-body (cdr form))
+    (convert-body body (bind-environment '() env (declared-specials decls)))))
+
+(define-special the (form env)
+  (convert (third form) env))
+
+(define-special eval-when (form env)
+  (if (intersection (second form) '(:execute eval))
+      (convert-body (cddr form) env)
+      +nil-node+))
+
+(define-special block (form env)
+  (let* ((blk (make-blk :name (second form) :owner *current-fn*))
+         (body (convert-body (cddr form) (cons (list :block (second form) blk) env))))
+    (make-block-node blk body)))
+
+(define-special return-from (form env)
+  (let ((entry (lookup :block (second form) env)))
+    (unless entry (error "RETURN-FROM unknown block ~S" (second form)))
+    (make-return-node (third entry) (convert (third form) env))))
+
+(define-special tagbody (form env)
+  (let* ((tb (make-tb :owner *current-fn*))
+         (index -1)
+         (tags (loop for item in (cdr form)
+                     when (or (symbolp item) (integerp item))
+                       collect (make-tag :name item :tb tb :index (incf index))))
+         (env (append (mapcar (lambda (tag) (list :tag (tag-name tag) tag)) tags) env)))
+    (setf (tb-tags tb) tags)
+    (make-tagbody-node tb
+                       (loop for item in (cdr form)
+                             collect (if (or (symbolp item) (integerp item))
+                                         (find item tags :key #'tag-name)
+                                         (convert item env))))))
+
+(define-special go (form env)
+  ;; tags are compared with EQL: integers are tags too
+  (let ((entry (lookup :tag (second form) env)))
+    (unless entry (error "GO to unknown tag ~S" (second form)))
+    (make-go-node (third entry))))
+
+(define-special catch (form env)
+  (make-catch-node (convert (second form) env) (convert-body (cddr form) env)))
+
+(define-special throw (form env)
+  (make-throw-node (convert (second form) env) (convert (third form) env)))
+
+(define-special unwind-protect (form env)
+  (make-uwp-node (convert (second form) env) (convert-body (cddr form) env)))
+
+(define-special multiple-value-call (form env)
+  (make-mvcall-node (convert (second form) env) (convert-arguments (cddr form) env)))
+
+(define-special multiple-value-prog1 (form env)
+  (make-mvprog1-node (convert (second form) env) (convert-body (cddr form) env)))
+
+(define-special progv (form env)
+  (make-progv-node (convert (second form) env) (convert (third form) env) (convert-body (cdddr form) env)))
+
+(define-special load-time-value (form env)
+  (declare (ignore env))
+  ;; a constant slot of the unit, set when the toplevel form containing this one is loaded
+  (let ((cell (make-ltv-cell)))
+    (push cell *ltv-cells*)
+    (push (cons cell (second form)) *ltv-forms*)
+    (make-ltv-ref-node cell)))
+
+(defun add-toplevel-node (node)
+  "Adds NODE to the unit's toplevel code, preceded by the load-time-value forms it contains."
+  (let ((inits '()))
+    (loop while *ltv-forms*
+          do (destructuring-bind (cell . form) (pop *ltv-forms*)
+               (push (make-ltv-init-node cell (convert form nil)) inits)))
+    (dolist (i (reverse inits)) (push i *toplevel-nodes*))
+    (push node *toplevel-nodes*)))
+
+(define-special function (form env)
+  (let ((name (second form)))
+    (cond ((and (consp name) (eq (car name) 'lambda))
+           (convert-lambda (second name) (cddr name) env nil))
+          ((and (consp name) (eq (car name) (sys "NAMED-LAMBDA")))
+           (convert-lambda (third name) (cdddr name) env (second name)))
+          ((and (consp name) (eq (car name) 'setf) (not (lookup :fun name env)))
+           (make-gfun-node (setf-function-symbol (second name))))
+          (t (let ((entry (lookup :fun name env)))
+               (if (and entry (eq (first entry) :fun))
+                   (make-ref-node (third entry))
+                   (make-gfun-node name)))))))
+
+(defun setf-function-symbol (name)
+  "The symbol whose function cell holds #'(SETF NAME): |(SETF name)| in the name's package."
+  (or (gethash name *setf-functions*)
+      (setf (gethash name *setf-functions*)
+            ;; the same name %SETF-FUNCTION-SYMBOL computes on the target
+            (let ((package (target-package-name name)))
+              (intern (if (member package '(nil "COMMON-LISP" "DJOS-SYSTEM") :test #'equal)
+                          (format nil "(SETF ~A)" (symbol-name name))
+                          (format nil "(SETF ~A::~A)" package (symbol-name name)))
+                      (find-package "DJOS-SYSTEM"))))))
+
+(defun local-function-body (name body)
+  "BODY of the local function NAME inside the implicit block NAME (the second element of a
+(SETF F) name), its declarations kept outside."
+  (multiple-value-bind (decls forms) (parse-body body t)
+    `(,@(when decls `((declare ,@decls))) (block ,(if (consp name) (second name) name) ,@forms))))
+
+(define-special flet (form env)
+  (multiple-value-bind (decls body) (parse-body (cddr form))
+    (let* ((definitions (second form))
+           (vars (mapcar (lambda (d) (make-var (first d) nil *current-fn*)) definitions))
+           (closures (mapcar (lambda (d) (convert-lambda (second d) (local-function-body (first d) (cddr d)) env (first d))) definitions))
+           (inner (append (mapcar (lambda (v) (list :fun (var-name v) v)) vars) env)))
+      (make-bind-node vars closures
+                      (convert-body body (bind-environment '() inner (declared-specials decls)))))))
+
+(define-special labels (form env)
+  (multiple-value-bind (decls body) (parse-body (cddr form))
+    (let* ((definitions (second form))
+           (vars (mapcar (lambda (d) (make-var (first d) nil *current-fn*)) definitions))
+           (inner (append (mapcar (lambda (v) (list :fun (var-name v) v)) vars) env))
+           (closures (mapcar (lambda (d) (convert-lambda (second d) (local-function-body (first d) (cddr d)) inner (first d))) definitions)))
+      ;; each function is created in the scope of all of them; the variables are assigned once
+      (make-bind-node vars (mapcar (lambda (v) (declare (ignore v)) +nil-node+) vars)
+                      (make-seq-node (append (mapcar #'make-set-node vars closures)
+                                             (list (convert-body body (bind-environment '() inner (declared-specials decls))))))))))
+
+(define-special macrolet (form env)
+  (multiple-value-bind (decls body) (parse-body (cddr form))
+    (let ((inner (append (mapcar (lambda (d) (list :macro (first d) (macro-lambda (second d) (cddr d) (first d) env)))
+                                 (second form))
+                         env)))
+      (convert-body body (bind-environment '() inner (declared-specials decls))))))
+
+(define-special symbol-macrolet (form env)
+  (multiple-value-bind (decls body) (parse-body (cddr form))
+    ;; a special variable or constant cannot be a symbol macro, nor declared special in one
+    (let ((bad (find-if (lambda (name) (or (special-variable? name) (nth-value 1 (global-constant name))
+                                           (member name (declared-specials decls))
+                                           (keywordp name) (member name '(t nil))))
+                        (mapcar #'first (second form)))))
+      (if bad
+          (convert `(error ',(sys "SIMPLE-PROGRAM-ERROR") :format-control "~S cannot be a symbol macro."
+                           :format-arguments '(,bad))
+                   env)
+          (let ((inner (append (mapcar (lambda (d) (list :symbol-macro (first d) (second d))) (second form)) env)))
+            (convert-body body (bind-environment '() inner (declared-specials decls))))))))
+
+;;; Not special operators in CL, but special to CLC.
+
+(define-special funcall (form env)
+  (let ((f (second form)))
+    (cond ((null (cdr form))
+           ;; (FUNCALL) is a call with too few arguments
+           (convert '(error 'program-error) env))
+          ((and (consp f) (eq (car f) 'function) (symbolp (second f))
+                (not (lookup :fun (second f) env)))
+           (convert `(,(second f) ,@(cddr form)) env))
+          (t (make-call-node (convert f env) (convert-arguments (cddr form) env))))))
+
+(define-special lambda (form env)
+  (convert `(function ,form) env))
+
+(define-special multiple-value-bind (form env)
+  ;; (multiple-value-bind (var...) values-form decl* form*)
+  (multiple-value-bind (decls body) (parse-body (cdddr form))
+    (let* ((specials (declared-specials decls))
+           (vars (mapcar (lambda (n) (new-var n specials)) (second form))))
+      (make-mvbind-node vars (convert (third form) env)
+                        (convert-body body (bind-environment vars env specials))))))
+
+(define-special values (form env)
+  (make-prim-node 'values (convert-arguments (cdr form) env)))
+
+(define-special djos-system::%raw-call (form env)
+  (make-prim-node (sys "%RAW-CALL") (cons (const (second form)) (convert-arguments (cddr form) env))))
+
+;;; ---- lambda
+
+(defun parse-lambda-list (lambda-list)
+  "Required, optional ((name init supplied)...), rest, key-p, keys (((keyword name) init supplied)...),
+allow-other-keys, aux ((name init)...)."
+  (let ((state :required) required optional rest key-p keys allow aux)
+    (dolist (item lambda-list)
+      (case item
+        (&optional (setf state :optional))
+        ((&rest &body) (setf state :rest))
+        (&key (setf state :key key-p t))
+        (&allow-other-keys (setf allow t))
+        (&aux (setf state :aux))
+        (t (ecase state
+             (:required (push item required))
+             (:optional (push (if (consp item)
+                                  (list (first item) (second item) (third item))
+                                  (list item nil nil))
+                              optional))
+             (:rest (setf rest item))
+             (:key (push (let* ((spec (if (consp item) (first item) item))
+                                (name (if (consp spec) (second spec) spec))
+                                (keyword (if (consp spec) (first spec) (intern (symbol-name spec) "KEYWORD"))))
+                           (list (list keyword name)
+                                 (and (consp item) (second item))
+                                 (and (consp item) (third item))))
+                         keys))
+             (:aux (push (if (consp item) (list (first item) (second item)) (list item nil)) aux))))))
+    (values (nreverse required) (nreverse optional) rest key-p (nreverse keys) allow (nreverse aux))))
+
+(defun convert-lambda (lambda-list body env name &key raw)
+  "A CLOSURE node for (lambda LAMBDA-LIST . BODY) in ENV."
+  (let* ((fn (make-fn :name name :parent *current-fn* :raw raw :lambda-list lambda-list))
+         (*current-fn* fn))
+    (multiple-value-bind (required optional rest key-p keys allow aux) (parse-lambda-list lambda-list)
+      (multiple-value-bind (decls forms doc) (parse-body body t)
+        (declare (ignore doc))
+        (setf (fn-nreq fn) (length required)
+              (fn-nopt fn) (length optional)
+              (fn-rest-p fn) (or (and rest t) key-p))
+        (let* ((index -1)
+               (keys-var (and key-p (or rest (gensym "KEYS"))))
+               (bindings
+                 (append
+                  (mapcar (lambda (r) `(,r (,(sys "%ARG") ,(incf index)))) required)
+                  (loop for (o init supplied) in optional
+                        for i = (incf index)
+                        collect `(,o (if (,(sys "%ARG-SUPPLIED-P") ,i) (,(sys "%ARG") ,i) ,init))
+                        when supplied collect `(,supplied (,(sys "%ARG-SUPPLIED-P") ,i)))
+                  (when (or rest key-p) `((,(or rest keys-var) (,(sys "%REST-LIST") ,(incf index)))))
+                  (when key-p
+                    `((,(gensym "CHECK") (,(sys "%CHECK-KEYS") ,keys-var
+                                           ',(mapcar #'caar keys) ,(if allow 't 'nil)))))
+                  (loop for ((keyword name) init supplied) in keys
+                        for cell = (gensym "CELL")
+                        collect `(,cell (,(sys "%KEY-CELL") ,keys-var ',keyword))
+                        collect `(,name (if ,cell (car (cdr ,cell)) ,init))
+                        when supplied collect `(,supplied (if ,cell t nil)))
+                  aux)))
+          (setf (fn-body fn)
+                (convert `(let* ,bindings (declare ,@decls) ,@forms) env)))))
+    (make-closure-node fn)))

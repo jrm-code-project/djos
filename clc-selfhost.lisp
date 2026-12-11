@@ -12,7 +12,7 @@
 (in-package "DJOS-CLC-TEST")
 
 (defparameter *compiler-source-files*
-  '("constants.lisp" "clc.lisp" "clc-codegen.lisp" "clc-asm.lisp" "clc-unit.lisp" "clc-build.lisp" "clc-target.lisp")
+  '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-codegen.lisp" "clc-asm.lisp" "clc-unit.lisp" "clc-build.lisp" "clc-target.lisp")
   "The compiler's source, in load order: what /src/compiler.lisp concatenates.")
 
 (defparameter *target-features* '(:common-lisp :ansi-cl :djos :x86-64 :64-bit :ieee-floating-point :little-endian)

@@ -1680,3 +1680,106 @@ threads touching one region fill each page once."
       (has "THREADS (64 64 64 64) (1)")
       (has "REGIONS 0")
       (has "DJOS: compiled code returned"))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; The IR (D74): conversion, analysis and the verifier, on the host
+
+(in-suite clc)
+
+(defun analyzed-ir (form)
+  "The root function whose body is FORM, converted in the null lexical environment, verified,
+analyzed and verified again."
+  (let ((root (djos-clc::make-fn :name 'root)))
+    (let ((djos-clc::*current-fn* root) (djos-clc::*ltv-forms* '()) (djos-clc::*ltv-cells* '()))
+      (setf (djos-clc::fn-body root) (djos-clc::convert form nil)))
+    (djos-clc::verify-ir root)
+    (djos-clc::analyze-function root)
+    (djos-clc::verify-ir root :analyzed t)))
+
+(defun ir-nodes (fn kind)
+  "The nodes of KIND in FN's body and the bodies of its closures, in evaluation order."
+  (let ((found '()))
+    (labels ((walk (node)
+               (when (eq (djos-clc::node-kind node) kind) (push node found))
+               (when (djos-clc::closure-node? node)
+                 (walk (djos-clc::fn-body (djos-clc::closure-node-fn node))))
+               (djos-clc::map-children #'walk node)))
+      (walk (djos-clc::fn-body fn)))
+    (nreverse found)))
+
+(test ir-closure-analysis
+  (let* ((root (analyzed-ir '(let ((n 0) (m 1) (k 2))
+                              (lambda () (setq n (cons m n)) (lambda () (cons k m))))))
+         (closures (mapcar #'djos-clc::closure-node-fn (ir-nodes root :closure)))
+         (vars (djos-clc::bind-node-vars (first (ir-nodes root :bind)))))
+    (destructuring-bind (n m k) vars
+      (is (and (djos-clc::var-captured n) (djos-clc::var-assigned n) (djos-clc::var-boxed? n)))
+      (is (and (djos-clc::var-captured m) (not (djos-clc::var-boxed? m))))
+      (is (and (djos-clc::var-captured k) (not (djos-clc::var-assigned k))))
+      ;; free lists in the order of first references; the outer closure carries the inner one's
+      (is (equal (list n m k) (djos-clc::fn-free (first closures))))
+      (is (equal (list k m) (djos-clc::fn-free (second closures)))))))
+
+(test ir-exit-analysis
+  (flet ((return-ids (form)
+           (mapcar (lambda (node) (and (djos-clc::return-node-id node) t))
+                   (ir-nodes (analyzed-ir form) :return))))
+    ;; local, from a closure, across a special binding, across UNWIND-PROTECT's protected form only
+    (is (equal '(nil) (return-ids '(block b (return-from b 1)))))
+    (is (equal '(t) (return-ids '(block b (lambda () (return-from b 1))))))
+    (is (equal '(t nil) (return-ids '(block b (let ((x 1)) (declare (special x)) (return-from b x))
+                                      (block c (let ((y 1)) (return-from c y)))))))
+    (is (equal '(t nil) (return-ids '(block b (unwind-protect (return-from b 1) (return-from b 2))))))
+    (let* ((root (analyzed-ir '(tagbody top (catch 'x (go top)) (go top))))
+           (tb (djos-clc::tagbody-node-tb (first (ir-nodes root :tagbody)))))
+      (is (djos-clc::tb-nonlocal tb))
+      (is (equal '(t nil) (mapcar (lambda (node) (and (djos-clc::go-node-id node) t)) (ir-nodes root :go)))))))
+
+(test ir-sexp-shape
+  (is (equal '(:bind ((:var x)) ((:const 1)) (:if (:ref (:var x)) (:gcall foo ((:const "a"))) (:const nil)))
+             (djos-clc::ir-sexp (djos-clc::fn-body (analyzed-ir '(let ((x 1)) (if x (foo "a") nil)))))))
+  (is (equal '(:block b (:return b nil (:const 1)))
+             (djos-clc::ir-sexp (djos-clc::fn-body (analyzed-ir '(block b (return-from b 1))))))))
+
+(test ir-verifier-rejects
+  (flet ((rejects? (body &rest keys)
+           (let ((root (djos-clc::make-fn :name 'root)))
+             (setf (djos-clc::fn-body root) (funcall body root))
+             (handler-case (progn (apply #'djos-clc::verify-ir root keys) nil)
+               (error () t)))))
+    ;; a reference outside the variable's scope
+    (is (rejects? (lambda (root) (djos-clc::make-ref-node (djos-clc::make-var 'x nil root)))))
+    ;; a field of the wrong type
+    (is (rejects? (lambda (root) (declare (ignore root)) (djos-clc::make-if-node 1 2 3))))
+    ;; a variable bound twice
+    (is (rejects? (lambda (root)
+                    (let ((x (djos-clc::make-var 'x nil root)))
+                      (djos-clc::make-bind-node (list x) (list djos-clc::+nil-node+)
+                                                (djos-clc::make-bind-node (list x) (list djos-clc::+nil-node+)
+                                                                          djos-clc::+nil-node+))))))
+    ;; a RETURN outside its block
+    (is (rejects? (lambda (root)
+                    (djos-clc::make-return-node (djos-clc::make-blk :name 'b :owner root) djos-clc::+nil-node+))))
+    ;; analyzed, but the closed-over variable is on no free list
+    (is (rejects? (lambda (root)
+                    (let* ((x (djos-clc::make-var 'x nil root))
+                           (inner (djos-clc::make-fn :name 'inner :parent root
+                                                     :body (djos-clc::make-ref-node x))))
+                      (setf (djos-clc::var-captured x) t)
+                      (djos-clc::make-bind-node (list x) (list djos-clc::+nil-node+)
+                                                (djos-clc::make-closure-node inner))))
+                  :analyzed t))
+    ;; and a well-formed tree passes
+    (is (not (rejects? (lambda (root)
+                         (let ((x (djos-clc::make-var 'x nil root)))
+                           (djos-clc::make-bind-node (list x) (list djos-clc::+nil-node+) (djos-clc::make-ref-node x)))))))))
+
+(test ir-verifies-runtime
+  ;; every function of the runtime (one unit) and of the corpora, before and after analysis
+  (let ((djos-clc::*verify-ir* t))
+    (split-runtime)                     ; the runtime's macros, for the corpora
+    (is (plusp (length (djos-clc::unit-object-bytes (runtime-forms) :name "RT" :runtime t))))
+    (dolist (corpus *corpora*)
+      (is (plusp (length (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t)
+                                                             (read-test-forms corpus))
+                                                       :name "TEST")))))))
