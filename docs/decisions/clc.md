@@ -302,3 +302,57 @@ generation, over these structures.
 `ir-sexp-shape`, `ir-verifier-rejects` and `ir-verifies-runtime` (the single-unit runtime and every
 corpus, verified before and after analysis). CLC-SELFHOST checks that the target compiles the new
 files to the same fixed points.
+
+## D75. An optimization phase between analysis and code generation (D74)
+**Problem.** CLC generated code from the tree as conversion made it. Macroexpansions and lambda
+lists leave much behind that costs instructions and frame slots:
+- temporaries bound to other variables or to constants;
+- `(if (not x) ...)`, which builds T or NIL only to test it;
+- tests that are constants after expansion;
+- nested PROGNs with literal statements;
+- the implicit BLOCK of every DEFUN, and unused local functions.
+
+**Decision.** `clc-optimize.lisp` rewrites an analyzed root function's tree, closures included.
+It works in rounds, each a simplification and then a pruning, until a round changes nothing (at
+most 16). Then it clears the analysis fields and runs the analysis again, so code generation gets
+free lists and non-local exits that match the final tree.
+- **Simplification.**
+  - Copy and constant propagation. A lexical variable that is never assigned and that a BIND binds
+    to a CONST, or to a REF of another never-assigned variable, is replaced by that node (the
+    `substitute` field) wherever it is referenced, in closures too. A closure then no longer closes
+    over it.
+  - An IF on a constant test becomes the chosen branch.
+  - An IF on `(not x)` or `(null x)` becomes an IF on `x` with the branches exchanged.
+  - A SEQ as IF's test leaves its statements before the IF.
+  - SEQs are flattened, and their statements other than the last are dropped when they can neither
+    have an effect nor signal: CONST, REF, LTV-REF, CLOSURE.
+- **Pruning,** from use counts taken after the simplification (`uses`, `returns`):
+  - A BIND drops a lexical variable that has no REF or SET and whose init can be dropped. A BIND
+    left with none becomes its body.
+  - A BLOCK that no RETURN exits becomes its body.
+- **Never changed.** Calls (of primitives too), global references and assignments, special
+  bindings, multiple-value forms and exits are never removed or moved, so redefinition, rebinding
+  and the place an error is signalled are as in the source.
+- **The IR gains:**
+  - `map-node`, which rebuilds a node with new children through the constructor `define-node`
+    now registers;
+  - the optimization fields: var `uses` and `substitute`, blk `returns`.
+- **Pipeline.** `prepare-function` (clc-unit.lisp) runs it after the analysis when `*optimize*` is
+  true (the default), with `verify-ir :analyzed t` after it when `*verify-ir*` is true.
+
+**Result.**
+- The single-unit runtime's COFF object shrinks from 12,985,427 to 12,066,582 bytes (7.1%).
+- Host compile time is unchanged (about 3 s).
+
+**Rejected.**
+- Folding primitive calls on constants: arithmetic would have to reproduce the target's overflow
+  to bignums, and most primitives can signal.
+- Dropping unused bindings whose init is `%arg` or another primitive: some primitives signal, and
+  keeping the rule to effect-free node kinds keeps it obviously safe.
+- Inlining a FUNCALL of a LAMBDA: conversion lowers a lambda list to `%arg` primitives in the
+  function's own frame, so inlining needs a lambda-list conversion of its own. Left for later.
+
+**Status.** Implemented. Tests: CLC host tests `optimizer-rewrites`, `optimizer-keeps`, and
+`ir-verifies-runtime` (verifies after optimization too). The CLC-QEMU corpora compare the
+optimized code's results with SBCL's, and CLC-SELFHOST checks that the optimizing compiler reaches
+its fixed points on the target.

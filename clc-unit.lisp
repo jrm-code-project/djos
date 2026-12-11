@@ -299,10 +299,14 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
 (clc-ir.lisp VERIFY-IR).")
 
 (defun prepare-function (fn)
-  "Analyzes the root function FN, verifying its IR before and after when *VERIFY-IR*.  Returns FN."
+  "Analyzes the root function FN and, when *OPTIMIZE*, optimizes it (which analyzes it again),
+verifying its IR after each phase when *VERIFY-IR*.  Returns FN."
   (when *verify-ir* (verify-ir fn))
   (analyze-function fn)
   (when *verify-ir* (verify-ir fn :analyzed t))
+  (when *optimize*
+    (optimize-function fn)
+    (when *verify-ir* (verify-ir fn :analyzed t)))
   fn)
 
 (defun constant-builder-fn (vector-var)

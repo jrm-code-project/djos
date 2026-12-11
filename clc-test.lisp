@@ -1783,3 +1783,46 @@ analyzed and verified again."
       (is (plusp (length (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t)
                                                              (read-test-forms corpus))
                                                        :name "TEST")))))))
+
+;;; The optimizer (D75)
+
+(defun optimized-sexp (form)
+  "IR-SEXP of FORM's tree after analysis and optimization, verified."
+  (let ((root (analyzed-ir form)))
+    (djos-clc::optimize-function root)
+    (djos-clc::verify-ir root :analyzed t)
+    (djos-clc::ir-sexp (djos-clc::fn-body root))))
+
+(test optimizer-rewrites
+  ;; constant propagation, IF on a constant, NOT folded into the branches, the binding dropped
+  (is (equal '(:gcall g ()) (optimized-sexp '(let ((x 1)) (if (not x) (f) (g))))))
+  (is (equal '(:if (:gcall p ()) (:gcall b ()) (:gcall a ()))
+             (optimized-sexp '(if (null (p)) (a) (b)))))
+  ;; a SEQ test's statements go before the IF
+  (is (equal '(:seq ((:gcall f ()) (:gcall b ()))) (optimized-sexp '(if (progn (f) nil) (a) (b)))))
+  ;; nested PROGNs flattened, statements without effect dropped
+  (is (equal '(:seq ((:gcall f ()) (:gcall g ()) (:const 3)))
+             (optimized-sexp '(progn 1 (f) (progn 'x (g)) 3))))
+  ;; a block no RETURN-FROM exits, and an unused local function, disappear
+  (is (equal '(:gcall f ()) (optimized-sexp '(block b (flet ((unused () (g))) (f))))))
+  ;; copy propagation through a chain, into a closure
+  (destructuring-bind (kind vars inits body) (optimized-sexp '(let ((a (f))) (let ((b a)) (let ((c b)) (lambda () c)))))
+    (is (eq :bind kind))
+    (is (equal '((:var a)) vars))
+    (is (equal '((:gcall f ())) inits))
+    (is (equal '(:closure (:fn nil () (:ref (:var a)))) body))))
+
+(test optimizer-keeps
+  ;; an assigned variable, a special variable, an effect, a calling init and a block exited
+  (is (equal '(:bind ((:var x)) ((:const 1)) (:seq ((:set (:var x) (:const 2)) (:ref (:var x)))))
+             (optimized-sexp '(let ((x 1)) (setq x 2) x))))
+  (is (equal '(:bind ((:var x)) ((:const 1)) (:gref x))
+             (optimized-sexp '(let ((x 1)) (declare (special x)) x))))
+  (is (equal '(:bind ((:var x)) ((:gcall f ())) (:const 2)) (optimized-sexp '(let ((x (f))) 2))))
+  (is (equal '(:block b (:if (:gcall p ()) (:return b nil (:const 1)) (:const 2)))
+             (optimized-sexp '(block b (if (p) (return-from b 1) 2)))))
+  ;; a variable assigned in a closure is not propagated, and stays boxed
+  (let ((root (analyzed-ir '(let ((n 0)) (f (lambda () (setq n 1))) n))))
+    (djos-clc::optimize-function root)
+    (let ((n (first (djos-clc::bind-node-vars (djos-clc::fn-body root)))))
+      (is (djos-clc::var-boxed? n)))))

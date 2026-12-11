@@ -12,8 +12,12 @@
 ;;;                                  over or assigned, each function's free variables, which blocks
 ;;;                                  and tagbodies are exited non-locally, and the identity variable
 ;;;                                  a non-local RETURN-FROM or GO designates its exit by.
-;;;   code generation                IR -> LAP: reads both, and keeps its own annotations in the
-;;;     (clc-codegen.lisp)           code-generation fields (frame slots, labels, exit points).
+;;;   optimization                   IR -> IR (D75): rewrites the trees with what the analysis found
+;;;     (clc-optimize.lisp)          (new nodes; a closure's FN gets a new body), using the
+;;;                                  optimization fields, and analyzes the result again.
+;;;   code generation                IR -> LAP: reads the analyzed tree, and keeps its own
+;;;     (clc-codegen.lisp)           annotations in the code-generation fields (frame slots, labels,
+;;;                                  exit points).
 ;;;
 ;;; The unit (clc-unit.lisp) runs them in that order over all the unit's functions, then assigns
 ;;; load-time-value cells their constant slots, then generates code.  VERIFY-IR checks a tree's
@@ -31,6 +35,9 @@
   name special owner
   ;; analysis: referenced from a function other than its owner; the target of a SET node
   (captured nil) (assigned nil)
+  ;; optimization: its REF and SET nodes; the node that stands for its value (a CONST, or a REF of
+  ;; another variable), when it is never assigned
+  (uses 0) (substitute nil)
   ;; code generation: the frame slot in its owner's frame
   (slot nil))
 
@@ -55,6 +62,8 @@
   ;; analysis: exited from another function or across a dynamic-state boundary; the variable that
   ;; holds the exit's identity for such exits
   (nonlocal nil) (idvar nil)
+  ;; optimization: its RETURN nodes
+  (returns 0)
   ;; code generation: an EXIT-POINT
   (exit nil))
 
@@ -93,17 +102,20 @@
 (defvar *node-kinds* (make-hash-table :test #'eq)
   "Node kind -> its fields, a list of (name type accessor analysis-p).")
 
+(defvar *node-constructors* (make-hash-table :test #'eq)
+  "Node kind -> its constructor, which takes the fields that are not analysis fields, in order.")
+
 (defmacro define-node (kind documentation &rest fields)
   "Defines the node KIND (a keyword): the structure KIND-NODE with FIELDS, each (name type
 [:analysis]), the constructor MAKE-KIND-NODE taking the fields that are not :ANALYSIS in order, and
 the predicate KIND-NODE?."
   (let* ((type (intern (format nil "~A-NODE" (symbol-name kind)) "DJOS-CLC"))
+         (constructor (intern (format nil "MAKE-~A" (symbol-name type)) "DJOS-CLC"))
          (accessor (lambda (field) (intern (format nil "~A-~A" (symbol-name type) (symbol-name (first field))) "DJOS-CLC")))
          (given (remove-if (lambda (field) (member :analysis (cddr field))) fields)))
     `(progn
        (defstruct (,type (:include node (kind ,kind))
-                         (:constructor ,(intern (format nil "MAKE-~A" (symbol-name type)) "DJOS-CLC")
-                                       ,(mapcar #'first given))
+                         (:constructor ,constructor ,(mapcar #'first given))
                          (:predicate ,(intern (format nil "~A?" (symbol-name type)) "DJOS-CLC"))
                          (:copier nil))
          ,documentation
@@ -116,7 +128,8 @@ the predicate KIND-NODE?."
              (list ,@(mapcar (lambda (field)
                                `(list ',(first field) ',(second field) (function ,(funcall accessor field))
                                       ,(and (member :analysis (cddr field)) t)))
-                             fields)))
+                             fields))
+             (gethash ,kind *node-constructors*) (function ,constructor))
        ',type)))
 
 (define-node :const "The literal VALUE."
@@ -187,6 +200,21 @@ the predicate KIND-NODE?."
         ((:node?) (when value (funcall function value)))
         ((:nodes) (dolist (child value) (funcall function child)))
         ((:items) (dolist (item value) (when (node? item) (funcall function item))))))))
+
+(defun map-node (function node)
+  "A new node of NODE's kind whose children are FUNCTION's results on NODE's children, called in
+evaluation order (a tagbody's tags stay); its other fields are NODE's, and its analysis fields
+are empty."
+  (apply (gethash (node-kind node) *node-constructors*)
+         (loop for field in (node-fields node)
+               for value = (funcall (third field) node)
+               unless (fourth field)
+                 collect (case (second field)
+                           ((:node) (funcall function value))
+                           ((:node?) (and value (funcall function value)))
+                           ((:nodes) (mapcar function value))
+                           ((:items) (mapcar (lambda (item) (if (node? item) (funcall function item) item)) value))
+                           (t value)))))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Printing

@@ -9,9 +9,10 @@
                (:file "clc-ir" :depends-on ("clc"))
                (:file "clc-convert" :depends-on ("clc-ir"))
                (:file "clc-analyze" :depends-on ("clc-ir"))
+               (:file "clc-optimize" :depends-on ("clc-analyze"))
                (:file "clc-codegen" :depends-on ("clc-convert"))
                (:file "clc-asm" :depends-on ("clc"))
-               (:file "clc-unit" :depends-on ("clc-analyze" "clc-codegen" "clc-asm"))
+               (:file "clc-unit" :depends-on ("clc-optimize" "clc-codegen" "clc-asm"))
                (:file "clc-build" :depends-on ("clc-unit"))))
 
 (defsystem "djos-clc/test"

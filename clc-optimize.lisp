@@ -1,0 +1,172 @@
+;;; -*- mode: lisp; -*-
+;;; CLC optimization (D75): IR -> IR, between analysis and code generation.
+;;;
+;;; It takes an analyzed root function (clc-analyze.lisp) and rewrites its tree and its closures'
+;;; bodies in rounds, each a simplification and then a pruning, until a round changes nothing.  Then
+;;; it clears the analysis fields and analyzes the result again, so the code generator sees free
+;;; lists and non-local exits that match the tree it gets.
+;;;
+;;; Only rewrites that hold whatever the program does are made: global functions may be redefined,
+;;; specials rebound, and errors must still happen where the source has them, so calls (of
+;;; primitives too), global references and assignments are never removed or moved.
+;;;
+;;; Simplification:
+;;;   - copy and constant propagation: a lexical variable never assigned, bound by a BIND to a
+;;;     CONST or to a REF of another variable never assigned, is replaced by that node wherever it
+;;;     is referenced, in closures too (which then need not close over it);
+;;;   - IF on a constant test is the chosen branch; IF on (NOT x) or (NULL x) is IF on x with the
+;;;     branches exchanged (no boolean is made); a SEQ as IF's test leaves its statements before
+;;;     the IF;
+;;;   - a SEQ is flattened, and its statements without effect (CONST, REF, LTV-REF, CLOSURE) other
+;;;     than the last are dropped.
+;;; Pruning, from use counts made after the simplification:
+;;;   - a BIND variable (not special) with no REF or SET whose value has no effect is no longer
+;;;     bound (an unused FLET function, a propagated variable); a BIND left with none is its body;
+;;;   - a BLOCK no RETURN exits is its body.
+
+(in-package "DJOS-CLC")
+
+(defvar *optimize* t "Whether the unit optimizes its functions (clc-unit.lisp PREPARE-FUNCTION).")
+
+(defvar *optimizer-changed* nil "True when a rewrite of the current round changed the tree.")
+
+(defun optimizer-changed () (setf *optimizer-changed* t))
+
+(defun optimize-function (fn)
+  "Optimizes the analyzed root function FN and the functions it makes closures of, then analyzes
+the result again.  Returns FN."
+  (loop repeat 16
+        do (let ((*optimizer-changed* nil))
+             (setf (fn-body fn) (simplify (fn-body fn)))
+             (count-uses (fn-body fn))
+             (setf (fn-body fn) (prune (fn-body fn)))
+             (unless *optimizer-changed* (return))))
+  (clear-analysis (fn-body fn))
+  (analyze-function fn))
+
+(defun pure-node? (node)
+  "True if evaluating NODE has no effect and cannot signal: it can be dropped when its value is not
+used."
+  (case (node-kind node)
+    ((:const :ref :ltv-ref) t)
+    ((:closure) (not (fn-raw (closure-node-fn node))))
+    (t nil)))
+
+(defun make-seq* (nodes)
+  "A node evaluating NODES in order to the last one's value: nested SEQs flattened, statements
+without effect other than the last dropped."
+  (let ((flat '()))
+    (dolist (node nodes)
+      (if (seq-node? node)
+          (progn (optimizer-changed) (dolist (n (seq-node-nodes node)) (push n flat)))
+          (push node flat)))
+    ;; FLAT is reversed: its first element is the value
+    (let ((kept (cons (first flat)
+                      (remove-if (lambda (n) (and (pure-node? n) (optimizer-changed))) (rest flat)))))
+      (if (rest kept)
+          (make-seq-node (nreverse kept))
+          (first kept)))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Simplification
+
+(defun propagatable? (var init)
+  (and (not (var-special var)) (not (var-assigned var))
+       (or (const-node? init)
+           (and (ref-node? init) (not (var-assigned (ref-node-var init)))))))
+
+(defun simplify (node)
+  (case (node-kind node)
+    ((:ref)
+     (let ((substitute (var-substitute (ref-node-var node))))
+       (if substitute
+           (progn (optimizer-changed) substitute)
+           node)))
+    ((:if) (simplify-if (simplify (if-node-test node)) (if-node-then node) (if-node-else node)))
+    ((:seq) (make-seq* (mapcar #'simplify (seq-node-nodes node))))
+    ((:bind)
+     (let ((inits (mapcar #'simplify (bind-node-inits node))))
+       ;; the inits refer to variables outside the BIND: a substitute is already resolved
+       (loop for var in (bind-node-vars node) for init in inits
+             do (when (propagatable? var init) (setf (var-substitute var) init)))
+       (make-bind-node (bind-node-vars node) inits (simplify (bind-node-body node)))))
+    ((:closure)
+     (let ((fn (closure-node-fn node)))
+       (setf (fn-body fn) (simplify (fn-body fn)))
+       node))
+    (t (map-node #'simplify node))))
+
+(defun simplify-if (test then else)
+  "IF of the simplified TEST, THEN and ELSE (not simplified yet)."
+  (loop
+    (cond ((const-node? test)
+           (optimizer-changed)
+           (return (simplify (if (const-node-value test) then else))))
+          ((and (prim-node? test) (member (prim-node-name test) '(not null))
+                (= (length (prim-node-args test)) 1))
+           (optimizer-changed)
+           (rotatef then else)
+           (setf test (first (prim-node-args test))))
+          ((seq-node? test)
+           (optimizer-changed)
+           (let ((nodes (seq-node-nodes test)))
+             (return (make-seq* (append (butlast nodes)
+                                        (list (simplify-if (car (last nodes)) then else)))))))
+          (t (return (make-if-node test (simplify then) (simplify else)))))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Use counts and pruning
+
+(defun count-uses (node)
+  "Sets the use counts of the variables bound and the blocks in NODE (closures included)."
+  (case (node-kind node)
+    ((:bind) (dolist (v (bind-node-vars node)) (setf (var-uses v) 0)))
+    ((:mvbind) (dolist (v (mvbind-node-vars node)) (setf (var-uses v) 0)))
+    ((:block) (setf (blk-returns (block-node-blk node)) 0))
+    ((:ref) (incf (var-uses (ref-node-var node))))
+    ((:set) (incf (var-uses (set-node-var node))))
+    ((:return) (incf (blk-returns (return-node-blk node))))
+    ((:closure) (count-uses (fn-body (closure-node-fn node)))))
+  (map-children #'count-uses node))
+
+(defun prune (node)
+  (case (node-kind node)
+    ((:bind)
+     (let ((vars '()) (inits '()))
+       (loop for var in (bind-node-vars node) for init in (bind-node-inits node)
+             do (if (and (not (var-special var)) (zerop (var-uses var)) (pure-node? init))
+                    (optimizer-changed)
+                    (progn (push var vars) (push (prune init) inits))))
+       (let ((body (prune (bind-node-body node))))
+         (if vars
+             (make-bind-node (nreverse vars) (nreverse inits) body)
+             body))))
+    ((:block)
+     (if (zerop (blk-returns (block-node-blk node)))
+         (progn (optimizer-changed) (prune (block-node-body node)))
+         (make-block-node (block-node-blk node) (prune (block-node-body node)))))
+    ((:seq) (make-seq* (mapcar #'prune (seq-node-nodes node))))
+    ((:closure)
+     (let ((fn (closure-node-fn node)))
+       (setf (fn-body fn) (prune (fn-body fn)))
+       node))
+    (t (map-node #'prune node))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Clearing the analysis
+
+(defun clear-analysis (node)
+  "Empties the analysis fields of the bindings in NODE and of the functions it makes closures of."
+  (flet ((clear-var (var) (setf (var-captured var) nil (var-assigned var) nil)))
+    (case (node-kind node)
+      ((:bind) (mapc #'clear-var (bind-node-vars node)))
+      ((:mvbind) (mapc #'clear-var (mvbind-node-vars node)))
+      ((:block) (let ((blk (block-node-blk node))) (setf (blk-nonlocal blk) nil (blk-idvar blk) nil)))
+      ((:tagbody) (let ((tb (tagbody-node-tb node))) (setf (tb-nonlocal tb) nil (tb-idvar tb) nil)))
+      ((:return) (setf (return-node-id node) nil))
+      ((:go) (setf (go-node-id node) nil))
+      ((:closure)
+       (let ((fn (closure-node-fn node)))
+         (setf (fn-free fn) '())
+         (clear-analysis (fn-body fn))))))
+  (map-children #'clear-analysis node))

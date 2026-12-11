@@ -4,6 +4,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The CLC optimizer (2026-12-10, D75).
+  - **Size.** The single-unit runtime's COFF object went from 12,985,427 to 12,066,582 bytes
+    (-7.1%). The host compile still takes about 3 s.
+  - **Tests.** New CLC host tests `optimizer-rewrites` and `optimizer-keeps`.
+    `ir-verifies-runtime` now also verifies after optimization.
+  - **Full run** with `--selfhost` under WHPX: every suite passes. CLC 174 checks, CLC-QEMU
+    34 + 196 + 178 (every corpus's results equal SBCL's), KERNEL 102 + 122 + 129, OS-QEMU 157.
+    CLC-SELFHOST: the optimizing compiler reaches `disk-fixed-point`, `genesis-disk-fixed-point` and
+    `runtime-build-fixed-point` (42 checks). The last took 384 s, against 404 s in the previous
+    run. That is one run each, too few to call it a speed-up.
 - CLC's IR made formal; conversion, analysis and code generation separated (2026-12-10, D74).
   - **Same code.** The genesis unit, every warm module, the single-unit runtime, the 20 corpora and
     the 62 Quicklisp, ASDF and port units compile to COFF objects byte-identical to the previous

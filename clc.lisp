@@ -13,6 +13,7 @@
 ;;;     compile-time environment and macroexpansion)
 ;;;   -> conversion (clc-convert.lisp: source -> IR, the IR being defined in clc-ir.lisp)
 ;;;   -> analysis (clc-analyze.lisp: closures, assignments, non-local exits)
+;;;   -> optimization (clc-optimize.lisp: IR -> IR, then analysis again; D75)
 ;;;   -> code generation (clc-codegen.lisp: IR -> LAP) -> assembly (clc-asm.lisp: LAP -> COFF),
 ;;; driven per unit by clc-unit.lisp.
 ;;;
