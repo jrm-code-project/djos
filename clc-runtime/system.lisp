@@ -37,6 +37,12 @@
             (setf (svref table n) c)))
         (setq %*crc-table* table))))
 
+(defun call-with-runlight (state function)
+  "Calls FUNCTION with the running thread's runlight showing STATE (0 user, 2 I/O; D83), then
+restores the thread's state.  Drivers call it around a request."
+  (let ((old (%runlight state)))
+    (unwind-protect (funcall function) (%runlight old))))
+
 (defun %memory-crc32 (address count)
   "The CRC-32 of COUNT bytes of memory at ADDRESS, read in place (the kernel's routine)."
   (%kernel-crc32 address count))

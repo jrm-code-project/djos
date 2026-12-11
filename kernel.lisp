@@ -70,6 +70,10 @@ runs side by side (run-tests.lisp's children, which set DJOS_QEMU_PORT_OFFSET) d
     :vkbd-ring 192 :vkbd-mask 200        ; the Hyper-V synthetic keyboard (VMBUS.LISP): inbound ring
                                          ; header (0 when there is none), ring data bytes - 1
     :pixel-format 208                    ; the GOP mode's PixelFormat: 0 RGBX, 1 BGRX (D82)
+    ;; the runlight (D83): on (0/1), the pill's top left pixel, the framebuffer's stride and pixel
+    ;; format, the state shown (#xFF none), and how often each state 0-4 was painted
+    :runlight-on 2048 :runlight-address 2056 :runlight-stride 2064 :runlight-format 2072
+    :runlight-state 2080 :runlight-counts 2088
     :line 256)                           ; the line-edit buffer
   "Byte offsets of the console block's fields.")
 
@@ -2263,6 +2267,8 @@ on thread 0 alone."
       (ret)
       ;; a CPU's idle thread (OS.md 6.7): halts until an interrupt; the timer then looks for work
       (:label :idle-loop)
+      (mov :qword ,(thread-field :runlight) 4)   ; the runlight's idle state (D83)
+      (call :runlight-thread)
       (sti)
       (hlt)
       (jmp :idle-loop))))
@@ -2293,6 +2299,158 @@ on thread 0 alone."
     (coerce bytes 'list))
   "The AP start-up trampoline (OS.md 3.1): a page below 1 MiB, entered in real mode by the SIPI.")
 
+(defparameter *runlight-states*
+  ;; glyph, foreground, background (#xRRGGBB) of states 0-4 (D83)
+  '((#\U #x20C20E #x001800)              ; 0 user: Lisp code
+    (#\S #x00D0FF #x001028)              ; 1 system: an interrupt handler or the scheduler
+    (#\I #xFFB000 #x201000)              ; 2 I/O: a driver's request
+    (#\G #xFF3333 #x280000)              ; 3 GC: a collection
+    (#\Space #x404040 #x181818))         ; 4 idle: the CPU halts until an interrupt
+  "The runlight's states.")
+
+(defun runlight-routines ()
+  "The runlight (D83): a 12x20 pill in the framebuffer's bottom right corner that shows what the
+machine is doing, painted straight into the framebuffer (no back buffer), without a lock and without
+consing, from interrupt handlers, the collector and the idle loop.  A thread's own state is its
+:RUNLIGHT field (0 user, 2 I/O; the idle threads' 4), which the light shows whenever that thread
+resumes."
+  (flet ((swap (rgb) (logior (ash (logand rgb #xFF) 16) (logand rgb #xFF00) (ash rgb -16))))
+    `(;; RUNLIGHT-SHOW: shows state AL (0-4) unless it is shown already; keeps every register but
+      ;; the flags.  States from several CPUs race: the last painted wins.
+      (:label :runlight-show)
+      (cmp :qword ,(console :runlight-on) 0)
+      (je :runlight-off)
+      (push :rax)
+      (push :rcx)
+      (push :rdx)
+      (push :rsi)
+      (push :rdi)
+      (push :r8)
+      (push :r9)
+      (push :r10)
+      (push :r11)
+      (and :eax 7)
+      (cmp ,(console :runlight-state) :rax)
+      (je :runlight-done)
+      (mov ,(console :runlight-state) :rax)
+      (mov :rcx :rax)
+      (shl :rcx 3)
+      (mov :rdx ,(console-address :runlight-counts))
+      (add :qword (@ (+ :rdx :rcx)) 1)
+      (lea :rsi (@ :runlight-colors))
+      (cmp :qword ,(console :runlight-format) 0)
+      (jne :runlight-bgrx)
+      (add :rsi 40)                      ; RGBX
+      (:label :runlight-bgrx)
+      (mov :r8d (@ (+ :rsi :rcx)))       ; foreground
+      (mov :r9d (@ (+ :rsi :rcx 4)))     ; background
+      (lea :rsi (@ :runlight-glyphs))
+      (xor :ecx :ecx)
+      (mov :cl (@ (+ :rsi :rax)))
+      (sub :ecx ,djos-font:+first-glyph+)
+      (shl :ecx 4)
+      (lea :rsi (@ :console-font))
+      (add :rsi :rcx)
+      (mov :rdi ,(console :runlight-address))
+      (xor :edx :edx)
+      ;; 20 rows of 12 pixels; the glyph's 8x16 sits 2 pixels in from the top left
+      (:label :runlight-row)
+      (xor :ecx :ecx)
+      (cmp :edx 2)
+      (jb :runlight-bits)
+      (cmp :edx 18)
+      (jae :runlight-bits)
+      (mov :cl (@ (+ :rsi :rdx -2)))
+      (shl :ecx 2)                       ; pixel c is bit 11 - c
+      (:label :runlight-bits)
+      (mov :r11 :rdi)
+      (mov :r10d 12)
+      (:label :runlight-pixel)
+      (mov :eax :r9d)
+      (test :ecx #x800)
+      (je :runlight-store)
+      (mov :eax :r8d)
+      (:label :runlight-store)
+      (mov (@ :r11) :eax)
+      (add :r11 4)
+      (shl :ecx 1)
+      (sub :r10d 1)
+      (jne :runlight-pixel)
+      (add :rdi ,(console :runlight-stride))
+      (add :edx 1)
+      (cmp :edx 20)
+      (jb :runlight-row)
+      (:label :runlight-done)
+      (pop :r11)
+      (pop :r10)
+      (pop :r9)
+      (pop :r8)
+      (pop :rdi)
+      (pop :rsi)
+      (pop :rdx)
+      (pop :rcx)
+      (pop :rax)
+      (:label :runlight-off)
+      (ret)
+      ;; RUNLIGHT-THREAD: shows the running thread's own state; keeps every register
+      (:label :runlight-thread)
+      (push :rax)
+      (mov :rax ,(thread-field :runlight))
+      (call :runlight-show)
+      (pop :rax)
+      (ret)
+      ;; RUNLIGHT-SET (export GENERIC-RUNLIGHT): RAX = the running thread's new state (0-4), shown
+      ;; at once; returns the old one in RAX and keeps every other register
+      (:label :runlight-set)
+      (push :rcx)
+      (mov :rcx ,(thread-field :runlight))
+      (and :eax 7)
+      (mov ,(thread-field :runlight) :rax)
+      (call :runlight-show)
+      (mov :rax :rcx)
+      (pop :rcx)
+      (ret)
+      ;; RUNLIGHT-START: a console kernel's light, in the GOP framebuffer's bottom right corner
+      (:label :runlight-start)
+      (test :byte ,(console :flags) ,+console-framebuffer+)
+      (je :runlight-start-none)
+      (cmp :qword ,(console :width) 16)
+      (jb :runlight-start-none)
+      (cmp :qword ,(console :height) 24)
+      (jb :runlight-start-none)
+      (push :rax)
+      (push :rcx)
+      (mov :rax ,(console :height))
+      (sub :rax 20)
+      (mov :rcx ,(console :stride))
+      (imul :rax :rcx)
+      (mov :rcx ,(console :width))
+      (sub :rcx 12)
+      (shl :rcx 2)
+      (add :rax :rcx)
+      (add :rax ,(console :fb-base))
+      (mov ,(console :runlight-address) :rax)
+      (mov :rax ,(console :stride))
+      (mov ,(console :runlight-stride) :rax)
+      (mov :rax ,(console :pixel-format))
+      (mov ,(console :runlight-format) :rax)
+      (mov :qword ,(console :runlight-state) #xFF)
+      ,@(loop for i below 5 collect `(mov :qword (@ ,(+ (console-address :runlight-counts) (* 8 i))) 0))
+      (mov :qword ,(console :runlight-on) 1)
+      (mov :eax 0)
+      (call :runlight-show)
+      (pop :rcx)
+      (pop :rax)
+      (:label :runlight-start-none)
+      (ret)
+      (:align 8)
+      (:label :runlight-colors)          ; BGRX: foreground, background of each state; then RGBX
+      (:data :byte ,@(loop for word in (append (loop for (nil fg bg) in *runlight-states* append (list fg bg))
+                                               (loop for (nil fg bg) in *runlight-states* append (list (swap fg) (swap bg))))
+                           append (loop for k below 4 collect (ldb (byte 8 (* 8 k)) word))))
+      (:label :runlight-glyphs)
+      (:data :byte ,@(loop for (glyph) in *runlight-states* collect (char-code glyph))))))
+
 (defun interrupt-routines ()
   "The common interrupt entry, local APIC access and :INTERRUPT-SETUP, which enables the local APIC,
 masks the 8259s, calibrates the APIC timer (and the TSC) against Hyper-V's frequency MSRs or PIT
@@ -2307,6 +2465,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (push 0)
     ,@(loop for register in '(:rbx :rdx :rcx :rax) collect `(push ,register))
     (cld)
+    (mov :eax 1)                         ; the runlight shows S (D83)
+    (call :runlight-show)
     (mov :rax (@ (+ :rsp 128)))
     (and :eax #xFF)                      ; a stub's PUSH sign-extends vectors 128-255
     (mov (@ (+ :rsp 128)) :rax)
@@ -2526,6 +2686,13 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (xor :eax :eax)
     (call :lapic-write)
     (:label :irq-return)
+    ;; the runlight shows the state of the thread resumed, whose R13 the frame holds (D83)
+    (cmp :qword ,(console :runlight-on) 0)
+    (je :irq-return-pop)
+    (mov :rax (@ (+ :rsp 104)))
+    (mov :rax (@ (+ :rax ,(thread-offset :runlight))))
+    (call :runlight-show)
+    (:label :irq-return-pop)
     ,@(loop for register in '(:rax :rcx :rdx :rbx) collect `(pop ,register))
     (add :rsp 8)
     ,@(loop for register in '(:rbp :rsi :rdi :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15)
@@ -3245,7 +3412,7 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
     :interrupt-flags #x60 :gc-inhibit #x68 :cons-start #x80 :control-stack-low #x98
     :control-stack-high #xA0 :control-stack-guard #xA8 :cpu #xC0
-    :wait-address #xC8 :wait-value #xD0 :wait-deadline #xD8 :saved-context #xE0 :thread-id #xE8 :state #xEC
+    :wait-address #xC8 :wait-value #xD0 :wait-deadline #xD8 :saved-context #xE0 :thread-id #xE8 :state #xEC :runlight #x70
     :next-thread #xF0 :prev-thread #xF8)
   "Byte offsets of the thread block's header fields (THREADS.md 3).  R13 holds the running thread's
 block.  The kernel and the compilers use :CONS-FREE/:CONS-END (the cons region; the nursery's cons
@@ -3310,6 +3477,7 @@ binding chain in :BINDING-SP, and its values buffer at +VALUES-OFFSET+ (D45).")
     ("GENERIC-IMAGE-INSTALL" :image-install)
     ("GENERIC-BOOT-INFO" :boot-info-address)
     ("GENERIC-CONSOLE-FONT" :console-font-address)
+    ("GENERIC-RUNLIGHT" :runlight-set)
     ("GENERIC-RESOLVE-NAME" :resolve-name-address)
     ("GENERIC-INTERRUPT-STATE" :interrupt-state-address)
     ("GENERIC-THREAD-CREATE" :thread-create)
@@ -4608,6 +4776,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ,@(djos-sysraw:intrinsic-template :fill-words)
       (mov :rax (@ (+ :rsp #x58)))
       (mov ,(console :runtime) :rax)
+      (mov :qword ,(console :runlight-on) 0)
       ;; the interrupt state block: zero until :INTERRUPT-SETUP fills it
       ,@(loop for offset from 0 below 256 by 8 collect `(mov :qword (@ ,(+ *interrupt-state* offset)) 0))
       ,@(when console
@@ -5002,6 +5171,8 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov ,(thread-field :prev-thread) :r13)
       (mov ,(interrupt-field :thread-zero) :r13)
       (mov :qword ,(interrupt-field :thread-count) 1)
+      (mov :qword ,(thread-field :runlight) 0)
+      ,@(when console '((call :runlight-start)))
       ,@(when interrupts (per-cpu-setup))
       (mov ,(interrupt-field :heap-next) :r15)
       (mov :qword ,(interrupt-field :free-areas) 0)
@@ -5130,6 +5301,10 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov :qword (@ (+ :rbx 104)) 3)
       (:label :gc-cascade)
       (call :world-stop)                 ; every other CPU's thread parked (GC.md 9.1)
+      (push :rax)
+      (mov :eax 3)                       ; the runlight shows G (D83)
+      (call :runlight-show)
+      (pop :rax)
       (push :rsi)
       (push :rcx)
       (mov :qword (@ (+ :rbx 80)) 0)
@@ -5170,6 +5345,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (sub :rcx :rax)
       (cmp :rcx (@ (+ :rbx ,(gc-entry 3 32))))
       (ja :out-of-memory)
+      (call :runlight-thread)
       (call :world-start)
       (pop :rcx)
       (pop :rsi)
@@ -6362,6 +6538,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ,@(loader-routines)
       ,@(image-routines)
       ,@(interrupt-routines)
+      ,@(runlight-routines)
       ,@(thread-routines)
       ;; EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID 9042A9DE-23DC-4A38-96FB-7ADED080516A
       (:label :gop-guid)

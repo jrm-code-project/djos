@@ -877,3 +877,55 @@ configuration functions).
   framebuffer against the canvas and the dirty rectangles, scrolls the terminal and runs the
   flusher. QEMU screendumps taken through the monitor show the mode, the colours and the text.
   `genesis-disk-listener` reads the GOP mode a console kernel recorded.
+
+## D83. The runlight: the kernel paints the machine's state into a corner of the framebuffer (D82)
+**Problem.** Nothing on the screen said what the machine was doing: running Lisp, servicing
+interrupts, waiting for a device, collecting, or idle. A spec asked for a Lisp Machine runlight: a
+letter in the screen's corner, written straight into the framebuffer so that it keeps working when
+the system is hung or thrashing, with no lock, no consing and no back buffer, from any context.
+Its hooks assume rings, though: "S" at SYSCALL entry and "U" before SYSRET. DJOS has a single
+privilege level (D24) and no system calls.
+
+**Decision.** The kernel paints it (`runlight-routines`).
+- A 12x20 pill in the bottom right corner shows the 8x16 glyph of the state, 2 pixels in:
+  - U (green): Lisp code;
+  - S (cyan): an interrupt handler or the scheduler;
+  - I (amber): a driver's request;
+  - G (red): a collection;
+  - blank (dark grey): the CPU is idle.
+- `:runlight-show` (state in AL) stores straight into the framebuffer, and only when the state
+  shown changes. It keeps every register but the flags, takes no lock, and conses nothing.
+- It counts the paints of each state. Its fields are in the console block from +2048: on, the
+  pill's address, stride, pixel format, state shown, counts.
+- Each thread's own state is thread field `:runlight` (+#x70): 0 for a new thread, 4 for an idle
+  thread.
+- Where it is painted:
+  - interrupt entry (`:irq-common`) paints S;
+  - `:irq-return` paints the state of the thread it resumes, found through the R13 in the frame,
+    so a switch shows the new thread;
+  - a collection paints G after `:world-stop` and the thread's state before `:world-start`;
+  - the idle loop sets its state and paints it before `hlt`.
+- Lisp sets a thread's state with the CLC primitive `%runlight` (export `GENERIC-RUNLIGHT`).
+  `call-with-runlight` (system.lisp) shows a state around a function and restores the old one.
+  The drivers' request paths call it with I: `%block-request`, which serves virtio-blk, NVMe and
+  StorVSC, then `%nic-send` and `%net-wait`.
+- A console kernel shows the light from boot on its GOP framebuffer (`:runlight-start`, after
+  thread 0 exists and before interrupts are on). `runlight-on` (graphics.lisp) places it on any
+  framebuffer, `set-framebuffer-mode` moves it, and `runlight-off` and `runlight-counts` are there
+  too.
+- The glyphs are the console font's (no separate SIMD constants). Painting the 240 pixels takes
+  about a microsecond, twice a timer tick.
+
+**Consequences.**
+- Under load the pill flickers between U and S, as a runlight does. A hung machine leaves its last
+  state on the screen, and one whose timer still runs keeps showing it.
+- The machine has one light, so CPUs race for it: the last paint wins, and a pill may briefly mix
+  two glyphs until the next change.
+- Text or a canvas flush that overwrites the pill is repaired at the next state change, at the
+  latest the next timer tick.
+- Kernel services that Lisp calls directly (allocation slow paths, thread creation) show U, not S:
+  only interrupts and the scheduler count as system.
+- Tests: CLC-QEMU `graphics-bochs` turns the light on over the Bochs framebuffer. It reads the
+  pill's colours (U, then I inside `call-with-runlight`), and checks that consing makes the G count
+  rise, sleeping the idle count, and time the S count. The screendump shows the blank idle pill.
+  `genesis-disk-listener` finds a console kernel's light on, with idle and S paints counted.

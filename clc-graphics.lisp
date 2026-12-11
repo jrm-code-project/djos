@@ -36,6 +36,26 @@
         (sleep 1/2)
         (format t "~&BACKGROUND ~S~%" (djos-system::canvas-dirty canvas))
         (djos-system::stop-canvas-flusher canvas)
+        ;; the runlight (D83): U while this thread runs, I inside a request, and counts of
+        ;; collections, interrupts and idle time
+        (flet ((pill ()
+                 (let ((colors '()) (address (djos-system::framebuffer-address fb)) (pitch (djos-system::framebuffer-pitch fb)))
+                   (dotimes (y 20)
+                     (dotimes (x 12)
+                       (pushnew (logand #xFFFFFF (djos-system::%mem-ref32 (+ address (* (+ y 460) pitch) (* 4 (+ x 628)))))
+                                colors)))
+                   (format nil "~{~X~^ ~}" (sort colors #'<))))
+               (counts () (djos-system::runlight-counts)))
+          (djos-system::runlight-on fb)
+          (format t "~&PILL ~A ~A~%" (pill) (djos-system::call-with-runlight 2 #'pill))
+          (let ((before (counts)) (collections (djos-system::%gc-count)))
+            (dotimes (i 300000) (make-list 8))
+            (sleep 1/5)
+            (let ((after (counts)))
+              (format t "~&RUNLIGHT ~S~%"
+                      (list (> (djos-system::%gc-count) collections)
+                            (loop for state in '(:system :io :gc :idle)
+                                  collect (> (getf after state) (getf before state))))))))
         (format t "~&DRAWN~%")
         (sleep 4)))))
 
@@ -77,7 +97,8 @@
 (test graphics-bochs
   "Graphics on QEMU's Bochs VGA (D82): the DISPI mode change to 640x480, a canvas flushed through its
 dirty rectangle (every pixel in the framebuffer, then a one-pixel flush), the terminal scrolled, a
-background flusher; the screendump shows the mode, the red rectangle and the text."
+background flusher; the screendump shows the mode, the red rectangle and the text.  The runlight
+(D83) shows U, then I inside a request, and counts collections, interrupts and idle time."
   (require :sb-bsd-sockets)
   (let* ((port (djos-kernel::qemu-port 45951))
          (ppm (merge-pathnames (format nil "djos-graphics-~D.ppm" port) (uiop:temporary-directory)))
@@ -104,6 +125,8 @@ background flusher; the screendump shows the mode, the red rectangle and the tex
         (has "ONE (5 470 6 471)")
         (has "TERMINAL \"LINE 6\" \"LINE 34\" \"\"")
         (has "BACKGROUND NIL")
+        (has "PILL 1800 20C20E 201000 FFB000")
+        (has "RUNLIGHT (T (T NIL T T))")
         (has "DRAWN")
         (has "DJOS: compiled code returned"))
       (sleep 0.5)
@@ -116,7 +139,10 @@ background flusher; the screendump shows the mode, the red rectangle and the tex
             (flet ((pixel (x y) (coerce (subseq rgb (* 3 (+ (* y width) x)) (+ 3 (* 3 (+ (* y width) x)))) 'list)))
               (is (equal '(255 0 0) (pixel 500 350)))
               (is (equal '(0 0 0) (pixel 300 350)))
-              (is (equal '(0 0 255) (pixel 5 470))))
+              (is (equal '(0 0 255) (pixel 5 470)))
+              ;; the runlight's pill: blank and dark grey, since the guest sleeps (idle)
+              (is (every (lambda (p) (equal p '(#x18 #x18 #x18)))
+                         (loop for y from 460 below 480 append (loop for x from 628 below 640 collect (pixel x y))))))
             (let ((lines (ppm-text-lines width height rgb)))
               (is (equal "LINE 6" (first lines)) "screen row 0: ~S" (first lines))
               (is (equal "LINE 34" (nth 28 lines)) "screen row 28: ~S" (nth 28 lines))

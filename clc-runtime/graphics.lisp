@@ -110,6 +110,7 @@ console stops drawing on it.  Returns FB, updated."
   (setf (framebuffer-width fb) (%dispi-read 1)
         (framebuffer-height fb) (%dispi-read 2)
         (framebuffer-pitch fb) (* 4 (%dispi-read 6)))
+  (when (runlight-on-p) (runlight-on fb))
   fb)
 
 (defun %framebuffer-memory (fb)
@@ -122,6 +123,44 @@ console stops drawing on it.  Returns FB, updated."
   (if (and fb (eq (framebuffer-format fb) :rgbx))
       (logior red (ash green 8) (ash blue 16))
       (logior blue (ash green 8) (ash red 16))))
+
+;;; The runlight (D83): the kernel paints it (runlight-routines); this places it
+
+(defun %console-set64 (offset value)
+  (let ((c (%console-block)))
+    (%mem-set32 (+ c offset) (ldb (byte 32 0) value))
+    (%mem-set32 (+ c offset 4) (ldb (byte 32 32) value))))
+
+(defun runlight-on-p ()
+  "True when the runlight is shown."
+  (/= 0 (%word64 (+ (%console-block) 2048))))
+
+(defun runlight-on (&optional (fb (framebuffer)))
+  "Shows the runlight in FB's bottom right corner: a 12x20 pill whose letter says what the machine
+is doing (U Lisp, S an interrupt or the scheduler, I a driver's request, G a collection, blank
+idle).  A console kernel shows it from boot on the GOP framebuffer.  Returns FB."
+  (unless (and fb (>= (framebuffer-width fb) 16) (>= (framebuffer-height fb) 24))
+    (error "No framebuffer to show the runlight on: ~S" fb))
+  (%console-set64 2048 0)
+  (%console-set64 2056 (+ (%framebuffer-memory fb) (* (- (framebuffer-height fb) 20) (framebuffer-pitch fb))
+                          (* 4 (- (framebuffer-width fb) 12))))
+  (%console-set64 2064 (framebuffer-pitch fb))
+  (%console-set64 2072 (if (eq (framebuffer-format fb) :bgrx) 1 0))
+  (%console-set64 2080 #xFF)
+  (%console-set64 2048 1)
+  (%runlight (%runlight 0))             ; paints the running thread's state
+  fb)
+
+(defun runlight-off ()
+  "Stops painting the runlight (what it last painted stays on the screen)."
+  (%console-set64 2048 0)
+  nil)
+
+(defun runlight-counts ()
+  "How many times the runlight has painted each state since it was turned on: a plist."
+  (let ((base (+ (%console-block) 2088)))
+    (loop for state in '(:user :system :io :gc :idle) for i from 0
+          append (list state (%word64 (+ base (* 8 i)))))))
 
 ;;; Canvases
 
@@ -300,7 +339,8 @@ STOP-CANVAS-FLUSHER."
   (loop for c across string do (terminal-write-char terminal c))
   string)
 
-(import '(framebuffer framebuffer-source framebuffer-address framebuffer-width framebuffer-height
+(import '(runlight-on runlight-off runlight-on-p runlight-counts call-with-runlight
+          framebuffer framebuffer-source framebuffer-address framebuffer-width framebuffer-height
           framebuffer-pitch framebuffer-format gop-framebuffer bochs-framebuffer set-framebuffer-mode rgb
           canvas make-canvas canvas-width canvas-height canvas-dirty canvas-pixel fill-rectangle clear-canvas
           draw-pixel draw-character draw-string flush-canvas start-canvas-flusher stop-canvas-flusher

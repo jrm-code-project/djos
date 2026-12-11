@@ -117,9 +117,12 @@ storvsc.lisp), started the first time this is called."
 
 (defun %block-request (d type sector bytes)
   "Makes one request of TYPE (0 read, 1 write, 4 flush) for BYTES of data in D's buffer from SECTOR
-and waits for it; signals an error unless the device reports success."
+and waits for it; signals an error unless the device reports success.  The runlight shows I."
+  (call-with-runlight 2 (lambda () (%block-request-1 d type sector bytes))))
+
+(defun %block-request-1 (d type sector bytes)
   (when (block-device-request-fn d)
-    (return-from %block-request (funcall (block-device-request-fn d) d type sector bytes)))
+    (return-from %block-request-1 (funcall (block-device-request-fn d) d type sector bytes)))
   (let* ((q (block-device-queue d)) (page (%virtqueue-page q))
          (request (block-device-request d)) (vector (block-device-vector d)))
     (%mem-set32 request type)

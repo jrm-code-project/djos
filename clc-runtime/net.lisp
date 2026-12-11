@@ -238,8 +238,11 @@ and enables MSI-X with every other entry masked; true, or NIL without an MSI-X c
 
 (defun %nic-send (nic frame)
   "Sends FRAME (a byte vector, at most 1514 bytes) and waits until the device has taken it; T, or
-NIL after a second."
-  (when (%nic-send-fn nic) (return-from %nic-send (funcall (%nic-send-fn nic) nic frame)))
+NIL after a second.  The runlight shows I."
+  (call-with-runlight 2 (lambda () (%nic-send-1 nic frame))))
+
+(defun %nic-send-1 (nic frame)
+  (when (%nic-send-fn nic) (return-from %nic-send-1 (funcall (%nic-send-fn nic) nic frame)))
   (let* ((q (%nic-tx nic))
          (descriptor (mod (%virtqueue-avail q) (%virtqueue-size q)))
          (buffer (+ (%virtqueue-buffers q) (* descriptor %+net-buffer+)))
@@ -386,18 +389,20 @@ device or DHCP gets no answer within DHCP-TIMEOUT seconds."
 (defun %net-wait (predicate timeout-ms &optional (interface (%interface)))
   "Handles the network until PREDICATE returns true (its value) or TIMEOUT-MS milliseconds pass
 (NIL).  With an interrupt vector the thread blocks between frames (D47), for at most 10 ticks so
-that TCP's timers run; otherwise it polls."
+that TCP's timers run; otherwise it polls.  The runlight shows I."
   (let ((deadline (+ (get-internal-real-time) timeout-ms))
         (word (%nic-wait-word (%interface-nic interface))))
-    (loop (let ((seen (and (plusp word) (%mem-ref32 word))))
-            (%net-poll interface)
-            (%tcp-timers interface)
-            (let ((value (funcall predicate)))
-              (when value (return value)))
-            (let ((left (- deadline (get-internal-real-time))))
-              (when (< left 0) (return nil))
-              (when seen
-                (%wait-word word seen (max 1 (min 10 left)))))))))
+    (call-with-runlight
+     2 (lambda ()
+         (loop (let ((seen (and (plusp word) (%mem-ref32 word))))
+                 (%net-poll interface)
+                 (%tcp-timers interface)
+                 (let ((value (funcall predicate)))
+                   (when value (return value)))
+                 (let ((left (- deadline (get-internal-real-time))))
+                   (when (< left 0) (return nil))
+                   (when seen
+                     (%wait-word word seen (max 1 (min 10 left)))))))))))
 
 ;;; ---- ARP (RFC 826), for IPv4 over Ethernet
 

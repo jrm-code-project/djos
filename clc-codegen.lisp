@@ -1781,6 +1781,13 @@ unwind entries pushed there, and the value context CTX of the block."
   (emit '(call :generic-console-font) '(shl :rax 1))
   (single ctx))
 
+(defprim djos-system::%runlight (1) (args ctx)
+  ;; (%runlight state): the running thread's runlight state (0 user, 2 I/O; D83), shown at once
+  ;; (kernel export GENERIC-RUNLIGHT); returns the old one
+  (cg-args args)
+  (emit '(sar :rax 1) '(call :generic-runlight) '(shl :rax 1))
+  (single ctx))
+
 ;;; Pixels (D82): 32-bit stores into an octet vector, and copies from one to memory outside the
 ;;; heap (a framebuffer).  The caller checks the bounds; the data address is an interior pointer, so
 ;;; each loop is one pseudo-atomic section.

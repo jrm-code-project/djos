@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- The runlight (D83, 2026-12-11).
+  - CLC-QEMU `graphics-bochs` (23 checks) passes under WHPX. The pill over the Bochs framebuffer
+    shows U (#001800/#20C20E), then I inside `call-with-runlight` (#201000/#FFB000). Consing
+    raises the G count, sleeping the idle count, and time the S count. The screendump shows the
+    blank idle pill.
+  - `genesis-disk-listener` (36): a console kernel's light is on from boot, with idle and S paints
+    counted.
+  - Full run with `--selfhost` under WHPX: every suite passes. CLC 251 (CLC's assembler still
+    matches LAP on the kernel), CLC-QEMU 34 + 224 + 213, KERNEL 102 + 122 + 129, OS-QEMU 157
+    (its screen reading is undisturbed by the pill), CLC-SELFHOST 2 + 3 + 46.
 - Graphics (D82, 2026-12-11).
   - CLC-QEMU `graphics-bochs` (20 checks) passes under WHPX. It finds the Bochs VGA (BGRX), changes
     the mode to 640x480 through DISPI, finds every framebuffer pixel equal to the canvas after a
