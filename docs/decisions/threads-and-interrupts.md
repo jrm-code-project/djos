@@ -888,7 +888,7 @@ privilege level (D24) and no system calls.
 
 **Decision.** The kernel paints it (`runlight-routines`).
 - A 12x20 pill in the bottom right corner shows the 8x16 glyph of the state, 2 pixels in:
-  - U (green): Lisp code;
+  - λ (green): Lisp code, a lower case lambda;
   - S (cyan): an interrupt handler or the scheduler;
   - I (amber): a driver's request;
   - G (red): a collection;
@@ -913,8 +913,10 @@ privilege level (D24) and no system calls.
   thread 0 exists and before interrupts are on). `runlight-on` (graphics.lisp) places it on any
   framebuffer, `set-framebuffer-mode` moves it, and `runlight-off` and `runlight-counts` are there
   too.
-- The glyphs are the console font's (no separate SIMD constants). Painting the 240 pixels takes
-  about a microsecond, twice a timer tick.
+- Each state's glyph is a 16-byte bitmap in the kernel (`:runlight-bitmaps`, no SIMD constants).
+  S, I, G and the blank are the console font's. Lisp's λ is drawn by hand (`*runlight-lambda*`),
+  since the font holds only ASCII: ascender at row 1, baseline at row 11, strokes two pixels wide,
+  like the font's letters. Painting the 240 pixels takes about a microsecond, twice a timer tick.
 
 **Consequences.**
 - Under load the pill flickers between U and S, as a runlight does. A hung machine leaves its last
@@ -923,9 +925,9 @@ privilege level (D24) and no system calls.
   two glyphs until the next change.
 - Text or a canvas flush that overwrites the pill is repaired at the next state change, at the
   latest the next timer tick.
-- Kernel services that Lisp calls directly (allocation slow paths, thread creation) show U, not S:
+- Kernel services that Lisp calls directly (allocation slow paths, thread creation) show λ, not S:
   only interrupts and the scheduler count as system.
 - Tests: CLC-QEMU `graphics-bochs` turns the light on over the Bochs framebuffer. It reads the
-  pill's colours (U, then I inside `call-with-runlight`), and checks that consing makes the G count
+  pill's colours (λ, then I inside `call-with-runlight`), and checks that consing makes the G count
   rise, sleeping the idle count, and time the S count. The screendump shows the blank idle pill.
   `genesis-disk-listener` finds a console kernel's light on, with idle and S paints counted.

@@ -5,6 +5,9 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- The runlight's λ (D83, 2026-12-11): Lisp's state shows a lower case lambda, not U.
+  CLC-QEMU `graphics-bochs` (24 checks) passes under WHPX and reads the λ's bitmap back from the
+  framebuffer.
 - The runlight (D83, 2026-12-11).
   - CLC-QEMU `graphics-bochs` (23 checks) passes under WHPX. The pill over the Bochs framebuffer
     shows U (#001800/#20C20E), then I inside `call-with-runlight` (#201000/#FFB000). Consing

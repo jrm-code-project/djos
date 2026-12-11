@@ -137,7 +137,7 @@ console stops drawing on it.  Returns FB, updated."
 
 (defun runlight-on (&optional (fb (framebuffer)))
   "Shows the runlight in FB's bottom right corner: a 12x20 pill whose letter says what the machine
-is doing (U Lisp, S an interrupt or the scheduler, I a driver's request, G a collection, blank
+is doing (a lambda for Lisp, S an interrupt or the scheduler, I a driver's request, G a collection, blank
 idle).  A console kernel shows it from boot on the GOP framebuffer.  Returns FB."
   (unless (and fb (>= (framebuffer-width fb) 16) (>= (framebuffer-height fb) 24))
     (error "No framebuffer to show the runlight on: ~S" fb))

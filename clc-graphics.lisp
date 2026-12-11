@@ -45,9 +45,16 @@
                        (pushnew (logand #xFFFFFF (djos-system::%mem-ref32 (+ address (* (+ y 460) pitch) (* 4 (+ x 628)))))
                                 colors)))
                    (format nil "~{~X~^ ~}" (sort colors #'<))))
-               (counts () (djos-system::runlight-counts)))
+               (counts () (djos-system::runlight-counts))
+               (glyph ()                ; the 8x16 cell 2 pixels in: lit pixels as row bytes
+                 (let ((address (djos-system::framebuffer-address fb)) (pitch (djos-system::framebuffer-pitch fb)))
+                   (loop for y from 462 below 478
+                         collect (loop for x from 630 below 638 for bit downfrom 7
+                                       sum (if (= (logand #xFFFFFF (djos-system::%mem-ref32 (+ address (* y pitch) (* 4 x)))) #x20C20E)
+                                               (ash 1 bit) 0))))))
           (djos-system::runlight-on fb)
           (format t "~&PILL ~A ~A~%" (pill) (djos-system::call-with-runlight 2 #'pill))
+          (format t "~&LAMBDA ~S~%" (glyph))
           (let ((before (counts)) (collections (djos-system::%gc-count)))
             (dotimes (i 300000) (make-list 8))
             (sleep 1/5)
@@ -98,7 +105,7 @@
   "Graphics on QEMU's Bochs VGA (D82): the DISPI mode change to 640x480, a canvas flushed through its
 dirty rectangle (every pixel in the framebuffer, then a one-pixel flush), the terminal scrolled, a
 background flusher; the screendump shows the mode, the red rectangle and the text.  The runlight
-(D83) shows U, then I inside a request, and counts collections, interrupts and idle time."
+(D83) shows a lambda, then I inside a request, and counts collections, interrupts and idle time."
   (require :sb-bsd-sockets)
   (let* ((port (djos-kernel::qemu-port 45951))
          (ppm (merge-pathnames (format nil "djos-graphics-~D.ppm" port) (uiop:temporary-directory)))
@@ -126,6 +133,7 @@ background flusher; the screendump shows the mode, the red rectangle and the tex
         (has "TERMINAL \"LINE 6\" \"LINE 34\" \"\"")
         (has "BACKGROUND NIL")
         (has "PILL 1800 20C20E 201000 FFB000")
+        (has (format nil "LAMBDA ~S" djos-kernel::*runlight-lambda*))
         (has "RUNLIGHT (T (T NIL T T))")
         (has "DRAWN")
         (has "DJOS: compiled code returned"))
