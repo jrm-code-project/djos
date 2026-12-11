@@ -1855,3 +1855,19 @@ analyzed and verified again."
   ;; a RETURN-FROM out of the inlined lambda becomes a local exit
   (is (equal '(:block b (:seq ((:gcall f ()) (:return b nil (:const 1)))))
              (optimized-sexp '(block b ((lambda () (f) (return-from b 1))) 2)))))
+
+(test optimizer-inlines-labels
+  ;; a LABELS function called once
+  (is (equal '(:gcall g ((:const 1))) (optimized-sexp '(labels ((f (x) (g x))) (f 1)))))
+  ;; a chain: G (called once, from F) first, then F, which no longer refers to G
+  (is (equal '(:const 1) (optimized-sexp '(labels ((f () (g)) (g () 1)) (f)))))
+  ;; an unused LABELS function disappears, and so does the one only it called
+  (is (equal '(:const 2) (optimized-sexp '(labels ((u () (v)) (v () 1)) 2))))
+  ;; recursive, mutually recursive, called twice, or passed as a value: kept
+  (is (ir-contains? (optimized-sexp '(labels ((f (n) (if (p n) 0 (f (h n))))) (f 3))) :closure))
+  (is (ir-contains? (optimized-sexp '(labels ((ev (n) (if (p n) t (od (h n))))
+                                              (od (n) (if (p n) nil (ev (h n)))))
+                                      (ev 10)))
+                    :closure))
+  (is (ir-contains? (optimized-sexp '(labels ((f (x) (g x))) (f 1) (f 2))) :closure))
+  (is (ir-contains? (optimized-sexp '(labels ((f (x) (g x))) (mapcar #'f (h)))) :closure)))

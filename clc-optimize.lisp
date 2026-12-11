@@ -19,8 +19,10 @@
 ;;;     the IF;
 ;;;   - a SEQ is flattened, its statements without effect (CONST, REF, LTV-REF, CLOSURE) other than
 ;;;     the last are dropped, and so are those after a RETURN, GO or THROW;
-;;;   - inlining: a CALL of a CLOSURE node (a LAMBDA called in place), or of a local function (a
-;;;     variable never assigned, bound by a BIND to a CLOSURE, whose one use is that call), becomes a
+;;;   - inlining: a CALL of a CLOSURE node (a LAMBDA called in place), or of a local function whose
+;;;     one use is that call (an FLET function: a variable never assigned, bound by a BIND to a
+;;;     CLOSURE; a LABELS function: a variable whose only assignment is its LABELS's, whose body
+;;;     refers to no function of its LABELS, so it is not recursive), becomes a
 ;;;     BIND of new variables to the arguments around the function's body, in which the primitives
 ;;;     that read the frame (%ARG, %ARG-SUPPLIED-P, %REST-LIST, %NARGS) read those variables or are
 ;;;     constants; the body's bindings, blocks, tagbodies and closures move to the calling function.
@@ -29,6 +31,7 @@
 ;;; Pruning, from use counts made after the simplification:
 ;;;   - a BIND variable (not special) with no REF or SET whose value has no effect is no longer
 ;;;     bound (an unused FLET function, a propagated variable); a BIND left with none is its body;
+;;;   - a LABELS function whose only use is its assignment is no longer bound;
 ;;;   - a BLOCK no RETURN exits is its body.
 
 (in-package "DJOS-CLC")
@@ -114,15 +117,20 @@ without effect other than the last dropped, and so are the statements after an e
                       ((and (not (var-special var)) (not (var-assigned var)) (= (var-uses var) 1)
                             (closure-node? init) (not (fn-raw (closure-node-fn init))))
                        (setf (var-inline var) (closure-node-fn init)))))
-       (let ((body (simplify (bind-node-body node)))
-             (kept-vars '()) (kept-inits '()))
-         ;; an inlined local function is no longer bound
-         (loop for var in vars for init in inits
-               do (unless (eq (var-inline var) :inlined)
-                    (push var kept-vars) (push init kept-inits)))
-         (if kept-vars
-             (make-bind-node (nreverse kept-vars) (nreverse kept-inits) body)
-             body))))
+       ;; a LABELS function used once (its assignment, and a call), not recursive
+       (let ((functions (labels-functions node)))
+         (loop for (var . closure) in functions
+               do (when (and (= (var-uses var) 2) (not (fn-raw (closure-node-fn closure)))
+                             (not (refers-to-any? (fn-body (closure-node-fn closure)) (mapcar #'car functions))))
+                    (setf (var-inline var) (closure-node-fn closure)))))
+       ;; an inlined local function is no longer bound, nor assigned
+       (remove-functions (make-bind-node vars inits (simplify (bind-node-body node)))
+                         (remove-if-not (lambda (var) (eq (var-inline var) :inlined)) vars))))
+    ((:set)
+     ;; the assignment of a LABELS function inlined earlier in this round goes
+     (if (eq (var-inline (set-node-var node)) :inlined)
+         +nil-node+
+         (map-node #'simplify node)))
     ((:closure)
      (let ((fn (closure-node-fn node)))
        (let ((*simplify-fn* fn))
@@ -170,6 +178,44 @@ without effect other than the last dropped, and so are the statements after an e
       (when (ref-node? callee) (setf (var-inline (ref-node-var callee)) :inlined))
       (optimizer-changed)
       (inline-body fn args))))
+
+(defun labels-functions (node)
+  "If the BIND NODE is a LABELS's (its variables bound to NIL, then each assigned a closure, in
+order, first thing in its body): a list of (var . closure-node).  Else NIL."
+  (let ((vars (bind-node-vars node)) (body (bind-node-body node)))
+    (and vars (seq-node? body)
+         (every (lambda (init) (and (const-node? init) (null (const-node-value init)))) (bind-node-inits node))
+         (> (length (seq-node-nodes body)) (length vars))
+         (loop for var in vars for item in (seq-node-nodes body)
+               always (and (not (var-special var)) (set-node? item) (eq (set-node-var item) var)
+                           (closure-node? (set-node-value item))))
+         (loop for var in vars for item in (seq-node-nodes body)
+               collect (cons var (set-node-value item))))))
+
+(defun refers-to-any? (node vars)
+  "True if NODE, or a function it makes a closure of, refers to one of VARS."
+  (or (and (ref-node? node) (member (ref-node-var node) vars) t)
+      (and (set-node? node) (member (set-node-var node) vars) t)
+      (and (closure-node? node) (refers-to-any? (fn-body (closure-node-fn node)) vars))
+      (block children
+        (map-children (lambda (child) (when (refers-to-any? child vars) (return-from children t))) node)
+        nil)))
+
+(defun remove-functions (node doomed)
+  "The BIND NODE without the local functions DOOMED (variables of its own), their bindings and
+their assignments (at the head of its body)."
+  (if (null doomed)
+      node
+      (let ((vars '()) (inits '()) (body (bind-node-body node)))
+        (optimizer-changed)
+        (loop for var in (bind-node-vars node) for init in (bind-node-inits node)
+              do (unless (member var doomed) (push var vars) (push init inits)))
+        (when (seq-node? body)
+          (setf body (make-seq* (remove-if (lambda (item) (and (set-node? item) (member (set-node-var item) doomed)))
+                                           (seq-node-nodes body)))))
+        (if vars
+            (make-bind-node (nreverse vars) (nreverse inits) body)
+            body))))
 
 (defun inlinable? (fn nargs)
   "True if FN's body can replace a call of FN with NARGS arguments: its lambda list accepts them,
@@ -238,6 +284,12 @@ bound to ARGS."
 (defun prune (node)
   (case (node-kind node)
     ((:bind)
+     ;; a LABELS function only assigned is never called
+     (let ((unused (loop for (var) in (labels-functions node)
+                         when (= (var-uses var) 1) collect var)))
+       (when unused
+         (let ((rest (remove-functions node unused)))
+           (return-from prune (prune rest)))))
      (let ((vars '()) (inits '()))
        (loop for var in (bind-node-vars node) for init in (bind-node-inits node)
              do (if (and (not (var-special var)) (zerop (var-uses var)) (pure-node? init))

@@ -408,3 +408,45 @@ Elsewhere:
   argument order, arity errors still signalled, multiple values, special parameters, closures over
   inlined parameters, the exits made local, a million-deep tail loop through an inlined lambda, and
   local functions called once, twice or passed as values.
+
+## D77. The optimizer inlines LABELS functions called once and drops LABELS functions never called (D76)
+**Problem.** D76 inlined FLET functions called once, but not LABELS functions. LABELS converts to
+`(bind (f ...) (nil ...) (seq (set f closure) ... body))`, so its functions are assigned variables,
+and D76's rule wants variables that are never assigned. An unused LABELS function was never
+dropped either: its assignment counts as a use.
+
+**Decision.**
+- **Recognizing LABELS.** `labels-functions` recognizes LABELS's shape: a BIND of variables to NIL
+  whose body starts with one SET per variable, in order, each to a CLOSURE.
+- **Which functions.** A LABELS function is inlined at its call (`inline-body`, as in D76) when:
+  - its uses are exactly two, its SET and that call;
+  - its body, nested closures included, refers to no function of its LABELS (`refers-to-any?`).
+
+  This rules out self- and mutual recursion, and inlining one of them never makes another
+  recursive. Inlining can still enable a later one: in `(labels ((f () (g)) (g () 1)) (f))`, G is
+  inlined into F, after which F refers to no function of its LABELS and is inlined in the next
+  round. The call cannot run before the assignment, because the SETs only make closures.
+- **Removing it.** The inlined function's variable and SET go (`remove-functions`). A SET reached
+  after its function was inlined, earlier in the same round, simplifies to NIL and is dropped as a
+  statement.
+- **Pruning.** A LABELS function whose only use is its SET is dropped with it, so chains of unused
+  helpers go round by round.
+
+**Result.**
+- The runtime is unchanged. Its 41 LABELS functions are 34 recursive ones and 7 non-recursive ones
+  called two or more times, so none qualifies.
+- The Quicklisp, ASDF and port units gain 9 inlined sites (45 against 36) and shrink from
+  14,766,011 to 14,761,322 bytes.
+- The corpora other than `inlining` are unchanged.
+
+**Not done.** Copying a body into several call sites, which needs fresh binding objects for each
+copy.
+
+**Status.** Implemented. Tests: CLC host test `optimizer-inlines-labels`, and LABELS forms added to
+corpus `inlining`:
+- a helper called once, and a chain of helpers;
+- an unused function that would signal;
+- self- and mutual recursion, one a million deep;
+- a function called twice, and one called through `#'` with keys;
+- closures made in a loop;
+- RETURN-FROM its own block, and GO out of it.

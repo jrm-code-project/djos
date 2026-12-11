@@ -4,6 +4,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- LABELS functions inlined and pruned (2026-12-10, D77).
+  - **Sites.** The Quicklisp, ASDF and port units: 45 sites inlined (36 before), 14,766,011 to
+    14,761,322 bytes. The runtime is unchanged: a survey of its 41 LABELS functions found 34
+    recursive ones and 7 called two or more times.
+  - **Tests.** New CLC host test `optimizer-inlines-labels`, and LABELS forms in corpus
+    `inlining`, which matches SBCL on the target.
+  - **Full run** with `--selfhost` under WHPX: every suite passes. CLC 189 checks, CLC-QEMU
+    34 + 197 + 178, KERNEL 102 + 122 + 129, OS-QEMU 157, and the three CLC-SELFHOST fixed points
+    (2 + 3 + 42).
 - Inlining in the CLC optimizer (2026-12-10, D76).
   - **Sites.** 43 calls inlined in the corpora and 36 in the Quicklisp, ASDF and port units; none
     in the runtime, which has no LAMBDA called in place or local function called once. Sizes

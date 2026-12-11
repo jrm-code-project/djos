@@ -53,3 +53,17 @@
 ;; constant arguments fold the parameters' tests
 ((lambda (flag) (if flag :yes :no)) nil)
 ((lambda (flag) (if (not flag) :no :yes)) t)
+;; LABELS functions called once are inlined; recursive ones, and ones called twice, are kept
+(labels ((inl-helper (x) (list :helper x))) (inl-helper 5))
+(labels ((inl-a (x) (inl-b (* x 2))) (inl-b (y) (list :b y))) (inl-a 4))
+(labels ((inl-unused () (error "never called"))) :fine)
+(labels ((inl-count (n acc) (if (zerop n) acc (inl-count (1- n) (1+ acc))))) (inl-count 1000000 0))
+(labels ((inl-ev (n) (if (zerop n) t (inl-od (1- n)))) (inl-od (n) (if (zerop n) nil (inl-ev (1- n)))))
+  (list (inl-ev 10) (inl-od 7)))
+(labels ((inl-twice (x) (* x 2))) (+ (inl-twice 1) (inl-twice 2)))
+(labels ((inl-key (x &key (scale 10)) (* x scale))) (funcall #'inl-key 3 :scale 5))
+;; a closure over the inlined function's parameter, made in a loop
+(mapcar #'funcall (let ((fns '())) (dotimes (i 3) (labels ((inl-make (j) (lambda () (list j i)))) (push (inl-make (* i 10)) fns))) fns))
+;; RETURN-FROM its own block, and GO out of an inlined LABELS function
+(labels ((inl-first-odd (list) (dolist (x list nil) (when (oddp x) (return-from inl-first-odd x))))) (inl-first-odd '(2 4 7 8)))
+(let ((n 0)) (tagbody again (labels ((inl-bump () (when (< (incf n) 4) (go again)))) (inl-bump))) n)
