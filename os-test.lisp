@@ -128,6 +128,25 @@ files a little longer.  Leftovers are not a test failure."
     (is (= 8 (nth #x0E normal)) "Backspace")
     (is (= 0 (nth #x2A normal)) "Shift is not a character")))
 
+(test keymap-lisp-dvorak
+  "The modified Dvorak layout (D84): Dvorak's letters and punctuation, with ( ) unshifted where
+Dvorak has [ ], [ ] shifted there, and { } on shift-9 and shift-0."
+  (let ((normal (djos-kernel::keymap-bytes nil :lisp-dvorak))
+        (shifted (djos-kernel::keymap-bytes t :lisp-dvorak)))
+    (is (= 128 (length normal) (length shifted)))
+    (loop for (code plain shift) in '((#x0C #\( #\[) (#x0D #\) #\]) (#x0A #\9 #\{) (#x0B #\0 #\})
+                                      (#x10 #\' #\") (#x13 #\p #\P) (#x1B #\= #\+) (#x1E #\a #\A)
+                                      (#x1F #\o #\O) (#x26 #\n #\N) (#x28 #\- #\_) (#x2C #\; #\:)
+                                      (#x2D #\q #\Q) (#x35 #\z #\Z))
+          do (is (= (char-code plain) (nth code normal)) "~X unshifted" code)
+             (is (= (char-code shift) (nth code shifted)) "~X shifted" code))
+    ;; every character of the US layout is on some key, once
+    (let ((qwerty (append (djos-kernel::keymap-bytes nil) (djos-kernel::keymap-bytes t)))
+          (dvorak (append normal shifted)))
+      (is (equal (sort (remove 0 (copy-list qwerty)) #'<) (sort (remove 0 (copy-list dvorak)) #'<))))
+    (is (= 0 (djos-kernel::keyboard-layout-index :qwerty)))
+    (is (= 1 (djos-kernel::keyboard-layout-index :lisp-dvorak)))))
+
 (test font-covers-ascii
   (is (= (* 16 (1+ (- djos-font:+last-glyph+ djos-font:+first-glyph+))) (length djos-font:*glyphs*)))
   (is (every #'zerop (subseq djos-font:*glyphs* 0 16)) "space is blank")

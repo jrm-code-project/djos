@@ -70,6 +70,7 @@ runs side by side (run-tests.lisp's children, which set DJOS_QEMU_PORT_OFFSET) d
     :vkbd-ring 192 :vkbd-mask 200        ; the Hyper-V synthetic keyboard (VMBUS.LISP): inbound ring
                                          ; header (0 when there is none), ring data bytes - 1
     :pixel-format 208                    ; the GOP mode's PixelFormat: 0 RGBX, 1 BGRX (D82)
+    :keymap 216                          ; the keyboard layout: its index in *KEYBOARD-LAYOUTS* (D84)
     ;; the runlight (D83): on (0/1), the pill's top left pixel, the framebuffer's stride and pixel
     ;; format, the state shown (#xFF none), and how often each state 0-4 was painted
     :runlight-on 2048 :runlight-address 2056 :runlight-stride 2064 :runlight-format 2072
@@ -423,18 +424,34 @@ RSP and R12-R15; the compiled caller saves the rest."
     (pop :rbp)
     (ret)))
 
-(defun keymap-bytes (shifted)
-  "The 128-byte table from a scan-code set 1 make code to a character (0 = none), US layout."
+(defparameter *keyboard-layouts*
+  '((:qwerty                             ; US
+     ("1234567890-=" "!@#$%^&*()_+") ("qwertyuiop[]" "QWERTYUIOP{}")
+     ("asdfghjkl;'`" "ASDFGHJKL:\"~") ("\\zxcvbnm,./" "|ZXCVBNM<>?"))
+    (:lisp-dvorak                        ; US Dvorak with the parentheses unshifted (D84): Dvorak's
+                                         ; ( ) are { }, its { } are [ ], its [ ] are ( )
+     ("1234567890()" "!@#$%^&*{}[]") ("',.pyfgcrl/=" "\"<>PYFGCRL?+")
+     ("aoeuidhtns-`" "AOEUIDHTNS_~") ("\\;qjkxbmwvz" "|:QJKXBMWVZ")))
+  "Keyboard layouts: for each, the characters of the four rows of keys (scan codes #x02, #x10, #x1E
+and #x2B on), unshifted and shifted.  The kernel carries all of them; the console field :KEYMAP
+selects one (its index here).")
+
+(defvar *keyboard-layout* :qwerty
+  "The layout a console kernel's keyboards start in (a key of *KEYBOARD-LAYOUTS*); build.lisp sets
+it for the disks it writes.  The runtime's SET-KEYBOARD-LAYOUT changes it at run time.")
+
+(defun keyboard-layout-index (layout)
+  (or (position layout *keyboard-layouts* :key #'first) (error "No keyboard layout ~S." layout)))
+
+(defun keymap-bytes (shifted &optional (layout :qwerty))
+  "The 128-byte table from a scan-code set 1 make code to a character (0 = none) in LAYOUT."
   (let ((table (make-array 128 :initial-element 0)))
-    (flet ((row (start normal shift)
-             (loop for i from 0 for c across (if shifted shift normal)
-                   do (setf (aref table (+ start i)) (char-code c)))))
-      (setf (aref table #x01) 27 (aref table #x0E) 8 (aref table #x0F) 9 (aref table #x1C) 13
-            (aref table #x37) (char-code #\*) (aref table #x39) 32)
-      (row #x02 "1234567890-=" "!@#$%^&*()_+")
-      (row #x10 "qwertyuiop[]" "QWERTYUIOP{}")
-      (row #x1E "asdfghjkl;'`" "ASDFGHJKL:\"~")
-      (row #x2B "\\zxcvbnm,./" "|ZXCVBNM<>?"))
+    (setf (aref table #x01) 27 (aref table #x0E) 8 (aref table #x0F) 9 (aref table #x1C) 13
+          (aref table #x37) (char-code #\*) (aref table #x39) 32)
+    (loop for start in '(#x02 #x10 #x1E #x2B)
+          for (normal shift) in (rest (assoc layout *keyboard-layouts*))
+          do (loop for i from 0 for c across (if shifted shift normal)
+                   do (setf (aref table (+ start i)) (char-code c))))
     (coerce table 'list)))
 
 (defun console-routines ()
@@ -761,6 +778,9 @@ drops terminal escape sequences, then hands out the finished line one byte per c
       (je :ps2-lookup)
       (lea :rsi (@ :keymap-shifted))
       (:label :ps2-lookup)
+      (mov :rcx ,(console :keymap))      ; the layout's tables, 256 bytes each (D84)
+      (shl :rcx 8)
+      (add :rsi :rcx)
       (mov :cl (@ (+ :rsi :rax)))
       (movzx :eax :cl)
       (test :eax :eax)
@@ -1042,8 +1062,11 @@ drops terminal escape sequences, then hands out the finished line one byte per c
       (mov :al 8)
       (call :serial-putc)
       (ret)
-      (:label :keymap-normal) (:data :byte ,@(keymap-bytes nil))
-      (:label :keymap-shifted) (:data :byte ,@(keymap-bytes t)))))
+      ;; each layout's unshifted then shifted table, in the order of *KEYBOARD-LAYOUTS*
+      (:label :keymap-normal) (:data :byte ,@(keymap-bytes nil :qwerty))
+      (:label :keymap-shifted) (:data :byte ,@(keymap-bytes t :qwerty))
+      ,@(loop for (layout) in (rest *keyboard-layouts*)
+              collect `(:data :byte ,@(keymap-bytes nil layout) ,@(keymap-bytes t layout))))))
 
 (defun console-setup ()
   "Runs once the boot heap (R15) exists, before the arena is set up: the framebuffer text grid from
@@ -4784,6 +4807,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov :rax (@ (+ :rsp #x58)))
       (mov ,(console :runtime) :rax)
       (mov :qword ,(console :runlight-on) 0)
+      (mov :qword ,(console :keymap) ,(keyboard-layout-index *keyboard-layout*))
       ;; the interrupt state block: zero until :INTERRUPT-SETUP fills it
       ,@(loop for offset from 0 below 256 by 8 collect `(mov :qword (@ ,(+ *interrupt-state* offset)) 0))
       ,@(when console

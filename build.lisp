@@ -16,6 +16,13 @@
   (pushnew (truename dir) asdf:*central-registry* :test #'equal))
 
 (ql:quickload "djos-os" :silent t)
+;; the keyboard layout the disks' console kernels start in (D84): the environment variable
+;; DJOS_KEYBOARD (qwerty, lisp-dvorak), else the modified Dvorak; (set-keyboard-layout ...) changes it
+(setf (symbol-value (find-symbol "*KEYBOARD-LAYOUT*" "DJOS-KERNEL"))
+      (let ((name (uiop:getenv "DJOS_KEYBOARD")))
+        (if (and name (plusp (length name))) (intern (string-upcase name) "KEYWORD") :lisp-dvorak)))
+(funcall (find-symbol "KEYBOARD-LAYOUT-INDEX" "DJOS-KERNEL") (symbol-value (find-symbol "*KEYBOARD-LAYOUT*" "DJOS-KERNEL")))
+(format t "~&Keyboard layout: ~(~A~)~%" (symbol-value (find-symbol "*KEYBOARD-LAYOUT*" "DJOS-KERNEL")))
 
 (multiple-value-bind (image efi vhdx)
     (funcall (find-symbol "BUILD-OS!" "DJOS-OS") (merge-pathnames "build/" cl-user::*djos-directory*))

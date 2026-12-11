@@ -402,6 +402,14 @@ VMBus keyboard instead ([DRIVERS.md](DRIVERS.md) section 7a). The boot prints
 `DJOS: VMBus keyboard ready` once it is set up. The window's *Clipboard > Type
 clipboard text* works too.
 
+**Keyboard layout.** The VM window and QEMU's window send key positions, not characters, so
+DJOS's layout decides what each key types. The disks `build.lisp` writes start in a modified
+Dvorak (`:lisp-dvorak`): Dvorak with `(` `)` unshifted where Dvorak has `[` `]`, `[` `]` shifted
+there, and `{` `}` on Shift+9 and Shift+0. Build with the environment variable
+`DJOS_KEYBOARD=qwerty` for US QWERTY. In the listener, `(keyboard-layout)` names the layout and
+`(set-keyboard-layout :qwerty)` changes it. The COM1 terminal is unaffected: it sends the
+characters your own keyboard typed.
+
 - **Ctrl+]** detaches the terminal; the VM keeps running. `.\run-hyperv.ps1 -Attach`
   reattaches it.
 - **`quit`** or `(shutdown)` powers the VM off.

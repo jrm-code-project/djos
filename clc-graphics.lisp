@@ -148,9 +148,13 @@ background flusher; the screendump shows the mode, the red rectangle and the tex
               (is (equal '(255 0 0) (pixel 500 350)))
               (is (equal '(0 0 0) (pixel 300 350)))
               (is (equal '(0 0 255) (pixel 5 470)))
-              ;; the runlight's pill: blank and dark grey, since the guest sleeps (idle)
-              (is (every (lambda (p) (equal p '(#x18 #x18 #x18)))
-                         (loop for y from 460 below 480 append (loop for x from 628 below 640 collect (pixel x y))))))
+              ;; the runlight's pill: its corner is margin in every state, so one of the states'
+              ;; backgrounds (mostly idle's, since the guest sleeps; a dump can catch an interrupt's S)
+              (is (member (pixel 628 460)
+                          (loop for (nil nil bg) in djos-kernel::*runlight-states*
+                                collect (list (ldb (byte 8 16) bg) (ldb (byte 8 8) bg) (ldb (byte 8 0) bg)))
+                          :test #'equal)
+                  "the runlight's corner: ~S" (pixel 628 460)))
             (let ((lines (ppm-text-lines width height rgb)))
               (is (equal "LINE 6" (first lines)) "screen row 0: ~S" (first lines))
               (is (equal "LINE 34" (nth 28 lines)) "screen row 28: ~S" (nth 28 lines))

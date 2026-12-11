@@ -754,6 +754,24 @@ values."
       (finish-output)
       (%halt))))
 
+;;; The keyboard layout (D84): the console field :KEYMAP (console block +216) picks the kernel's
+;;; scan-code tables for the PS/2 and Hyper-V keyboards; COM1 input is characters already.
+
+(defparameter %*keyboard-layouts* '(:qwerty :lisp-dvorak)
+  "The kernel's keyboard layouts, in the order of its *KEYBOARD-LAYOUTS*.")
+
+(defun keyboard-layout ()
+  "The layout the PS/2 and Hyper-V keyboards are read in: :QWERTY or :LISP-DVORAK (Dvorak with
+( ) unshifted where Dvorak has [ ], [ ] shifted there, { } on shift-9 and shift-0)."
+  (nth (%mem-ref32 (+ (%static-base) 4096 216)) %*keyboard-layouts*))
+
+(defun set-keyboard-layout (layout)
+  "Reads the PS/2 and Hyper-V keyboards in LAYOUT (see KEYBOARD-LAYOUT) from now on; returns it."
+  (let ((index (position layout %*keyboard-layouts*)))
+    (unless index (error "No keyboard layout ~S; there are ~{~S~^, ~}." layout %*keyboard-layouts*))
+    (%mem-set32 (+ (%static-base) 4096 216) index)
+    layout))
+
 (import '(cold-boot load-warm-modules fasload fasl-binary-equal listener quit
-          save-lisp-and-die *save-hooks* *init-hooks*)
+          save-lisp-and-die *save-hooks* *init-hooks* keyboard-layout set-keyboard-layout)
         "COMMON-LISP-USER")

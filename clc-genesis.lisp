@@ -88,9 +88,24 @@ initrd also holds EXTRA-FILES ((name . contents) ...).  KERNEL-OPTIONS go to KER
 (defparameter *sendkey-names*
   '((#\Space . "spc") (#\( . "shift-9") (#\) . "shift-0") (#\- . "minus") (#\* . "shift-8")
     (#\% . "shift-5") (#\' . "apostrophe") (#\" . "shift-apostrophe") (#\: . "shift-semicolon")
-    (#\. . "dot") (#\/ . "slash") (#\= . "equal") (#\+ . "shift-equal") (#\; . "semicolon"))
+    (#\. . "dot") (#\/ . "slash") (#\= . "equal") (#\+ . "shift-equal") (#\; . "semicolon")
+    (#\[ . "bracket_left") (#\] . "bracket_right") (#\{ . "shift-bracket_left")
+    (#\} . "shift-bracket_right") (#\, . "comma") (#\< . "shift-comma") (#\> . "shift-dot")
+    (#\? . "shift-slash") (#\_ . "shift-minus"))
   "QEMU monitor key names (sendkey) of the characters LISTENER-SESSION types on the PS/2 keyboard
 besides letters and digits.")
+
+(defun layout-keys (string layout)
+  "The characters that, typed on a QWERTY keyboard, press the keys that give STRING in LAYOUT (a
+key of djos-kernel::*keyboard-layouts*)."
+  (let ((qwerty (list (djos-kernel::keymap-bytes nil :qwerty) (djos-kernel::keymap-bytes t :qwerty)))
+        (other (list (djos-kernel::keymap-bytes nil layout) (djos-kernel::keymap-bytes t layout))))
+    (map 'string (lambda (c)
+                   (loop for shift below 2
+                         for code = (position (char-code c) (nth shift other))
+                         when code return (code-char (nth code (nth shift qwerty)))
+                         finally (error "No key gives ~S in ~S." c layout)))
+         string)))
 
 (defun sendkey-name (char)
   (cond ((cdr (assoc char *sendkey-names*)))
@@ -229,7 +244,7 @@ volume is clean again after QUIT."
                                                          :files (list (cons "hello.txt" (map 'vector #'char-code (format nil "from the host~%")))))
                    (listener-session
                   image
-                  '("(+ 1 2)"
+                  `("(+ 1 2)"
                     "(defun sq (x) (* x x))"
                     "(sq 12)"
                     ;; the debugger (D81): an error two calls deep in compiled code, its backtrace, a form evaluated
@@ -269,6 +284,11 @@ volume is clean again after QUIT."
                     "(defparameter *c0* (kc))"
                     (:keys "(- (kc) *c0*)")
                     "(list :ps2-interrupts (plusp *) djos-system::%*keyboard-routed*)"
+                    ;; the modified Dvorak layout (D84): the keys typed are those that give this
+                    ;; form in it, so on QWERTY they would spell something else
+                    "(set-keyboard-layout :lisp-dvorak)"
+                    (:keys ,(layout-keys "(list :dvorak (+ 1 2))" :lisp-dvorak))
+                    "(list :layout (keyboard-layout))"
                     "(quit)")
                   :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
                                         "-device" "virtio-blk-pci,drive=data,disable-legacy=on")))))
@@ -281,6 +301,8 @@ volume is clean again after QUIT."
       (has (format nil "(+ 1 2)~%3"))
       (has "(:GOP 1280 800 :BGRX)")
       (has "(:RUNLIGHT T T T)")
+      (has (format nil "~%(:DVORAK 3)"))
+      (has "(:LAYOUT :LISP-DVORAK)")
       (has (format nil "(sq 12)~%144"))
       (has "debugger invoked on a TYPE-ERROR")
       (has "0: [ABORT] Return to debugger level 1.")

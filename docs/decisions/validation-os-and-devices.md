@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Keyboard layouts (D84, 2026-12-11).
+  - OS `keymap-lisp-dvorak` (32 checks) passes on the host.
+  - CLC-QEMU `genesis-disk-listener` (38) passes under WHPX: switched to `:lisp-dvorak`, the PS/2
+    keys `-pg;k Zh.soav -} 1 2==` (QWERTY names) type `(list :dvorak (+ 1 2))`, which answers
+    `(:DVORAK 3)`.
+  - Full run with `--selfhost` under WHPX: every suite passed except one check of `graphics-bochs`.
+    Its screendump caught the runlight in an interrupt's S, not idle. The check now accepts any
+    state's background at the pill's corner, and the test passes (24).
 - The runlight's λ (D83, 2026-12-11): Lisp's state shows a lower case lambda, not U.
   CLC-QEMU `graphics-bochs` (24 checks) passes under WHPX and reads the λ's bitmap back from the
   framebuffer.

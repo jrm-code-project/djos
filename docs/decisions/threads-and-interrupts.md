@@ -931,3 +931,44 @@ privilege level (D24) and no system calls.
   pill's colours (λ, then I inside `call-with-runlight`), and checks that consing makes the G count
   rise, sleeping the idle count, and time the S count. The screendump shows the blank idle pill.
   `genesis-disk-listener` finds a console kernel's light on, with idle and S paints counted.
+
+## D84. Keyboard layouts: a table pair per layout in the kernel, chosen by a console field (DRIVERS.md 7, 7a)
+**Problem.** The PS/2 keyboard and the Hyper-V synthetic keyboard deliver scan codes: key
+positions, not characters. The kernel translated them with one US QWERTY table pair (`:scancode-char`),
+so on a host keyboard laid out otherwise, the VM window typed the wrong characters. The user types
+a modified Dvorak:
+- `(` becomes `{`;
+- `)` becomes `}`;
+- `{` becomes `[`;
+- `}` becomes `]`;
+- `[` becomes `(`;
+- `]` becomes `)`.
+
+So the parentheses are unshifted, on the keys where Dvorak has the brackets.
+
+**Decision.**
+- `*keyboard-layouts*` (kernel.lisp) lists each layout as its four rows of keys, unshifted and
+  shifted. The layouts are `:qwerty`, and `:lisp-dvorak`, which is Dvorak with the six characters
+  above exchanged.
+- Every console kernel carries a table pair per layout, one after another. Console field `:keymap`
+  (+216) holds the layout's index, and `:scancode-char` adds 256 times it to the table it looks up.
+- `*keyboard-layout*` (default `:qwerty`) is the layout a kernel starts in. It is set in the
+  console block at boot.
+- `build.lisp` sets it for the disks it writes: the environment variable `DJOS_KEYBOARD`
+  (`qwerty`, `lisp-dvorak`), else `:lisp-dvorak`. Test builds stay QWERTY, since QEMU's `sendkey`
+  names QWERTY keys.
+- The runtime's `keyboard-layout` and `set-keyboard-layout` (system.lisp) read and change the
+  field.
+- COM1 input is not translated: a terminal sends characters, laid out by the host.
+
+**Consequences.**
+- Caps Lock, Shift and Ctrl work as before. Ctrl acts on the character the layout gives, so
+  Dvorak's Ctrl+C is the key labelled J on QWERTY.
+- A new layout is a new entry in `*keyboard-layouts*` and in the runtime's `%*keyboard-layouts*`,
+  in the same order.
+- Tests:
+  - OS `keymap-lisp-dvorak` checks the exchanged keys and that the layout has every character of
+    the US layout, once.
+  - CLC-QEMU `genesis-disk-listener` switches to `:lisp-dvorak` and types, through QEMU's PS/2
+    keyboard, the keys that give `(list :dvorak (+ 1 2))` in it (`-pg;k Zh.soav -} 1 2==` on
+    QWERTY), and reads `(:DVORAK 3)`.
