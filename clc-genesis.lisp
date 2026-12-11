@@ -260,6 +260,8 @@ volume is clean again after QUIT."
                     "(compile-file \"/data/sq.lisp\" :output-file \"/data/sq.fasl\")"
                     "(fasload \"/data/sq.fasl\")"
                     "(sq3 4)"
+                    ;; the GOP mode the console kernel recorded (D82), as graphics would use it under Hyper-V
+                    "(let ((fb (gop-framebuffer))) (list (framebuffer-source fb) (framebuffer-width fb) (framebuffer-height fb) (framebuffer-format fb)))"
                     ;; typed on the PS/2 keyboard: its IRQ 1 counts on the console's vector (D51)
                     "(defun kc () (djos-system::%interrupt-count djos-system::%*console-vector*))"
                     "(defparameter *c0* (kc))"
@@ -275,6 +277,7 @@ volume is clean again after QUIT."
       (has "DJOS: fasloaded /warm/compiler.fasl")
       (has "DJOS listener:")
       (has (format nil "(+ 1 2)~%3"))
+      (has "(:GOP 1280 800 :BGRX)")
       (has (format nil "(sq 12)~%144"))
       (has "debugger invoked on a TYPE-ERROR")
       (has "0: [ABORT] Return to debugger level 1.")

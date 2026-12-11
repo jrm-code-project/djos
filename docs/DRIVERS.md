@@ -202,8 +202,13 @@ and rebinds the same sinks after a restore.
 - **Emergency path:** writes directly to the framebuffer without the back
   buffer (HAL.md 9.1), so panic output appears even when the driver's
   state is corrupt.
-- **Mode setting:** none; the GOP mode chosen by the loader is kept.
-  Native GPU drivers are out of scope.
+- **Mode setting:** the GOP mode chosen by the loader is kept, except under
+  QEMU, where the runtime's graphics (DECISIONS.md D82) changes the Bochs VGA's
+  mode through its DISPI ports. Native GPU drivers are out of scope.
+- **Runtime graphics (D82, implemented):** `clc-runtime/graphics.lisp` finds the
+  framebuffer (the Bochs VGA, else the GOP mode a console kernel recorded) and
+  draws into a heap back buffer (`canvas`) flushed by dirty rectangle, with a
+  text `terminal` on it.
 
 ---
 

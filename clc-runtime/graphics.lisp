@@ -1,0 +1,308 @@
+;;;; Graphics (D82): the linear framebuffer, Bochs DISPI mode setting, a back buffer with dirty
+;;;; rectangle flushing, and a text terminal drawn with the kernel's 8x16 font.
+;;;;
+;;;; - The framebuffer.  FRAMEBUFFER finds the display.
+;;;;   - Under QEMU, the Bochs VGA device (PCI 1234:1111, `-vga std`, which OVMF's GOP drives): its
+;;;;     BAR 0 is the framebuffer, and its DISPI registers (ports #x1CE/#x1CF) hold the mode and
+;;;;     change it (SET-FRAMEBUFFER-MODE).
+;;;;   - Elsewhere, Hyper-V generation 2 included, the GOP mode the UEFI stage of a console kernel
+;;;;     recorded in the console block (base, size, stride, pixel format).  That mode cannot change
+;;;;     after boot: Hyper-V's synthetic video changes modes through its VMBus protocol, which DJOS
+;;;;     does not speak.  Its PCI device 1414:5353 exists only in generation 1 VMs, which DJOS, a
+;;;;     UEFI application, does not boot in.
+;;;;   Pixels are 32 bits, BGRX (#x00RRGGBB in a little-endian word) or RGBX.  RGB makes a pixel in
+;;;;   the framebuffer's format.
+;;;; - The back buffer.  A CANVAS is an (UNSIGNED-BYTE 8) array in the heap, WIDTH x HEIGHT x 4 bytes.  Drawing
+;;;;   (FILL-RECTANGLE, DRAW-PIXEL, DRAW-CHARACTER, DRAW-STRING) writes it and widens its dirty
+;;;;   rectangle; FLUSH-CANVAS copies only that rectangle to the framebuffer, a row at a time
+;;;;   (%OCTETS-TO-MEMORY), and clears it.  START-CANVAS-FLUSHER flushes every 1/60 s from a thread.
+;;;;   A canvas's mutex serializes its drawing and flushing.
+;;;; - The terminal.  A TERMINAL is a grid of characters on a canvas: TERMINAL-WRITE-STRING writes,
+;;;;   wraps, and scrolls by moving the canvas's rows up.
+;;;;
+;;;; Mapping.  The framebuffer stays mapped as the boot page tables have it: identity-mapped below
+;;;; 4 GiB, write-back.  On QEMU and Hyper-V the framebuffer is guest memory that the host reads, so
+;;;; write-back is coherent and the fastest; write-combining (a PAT entry) matters for a real GPU's
+;;;; aperture across PCIe, which DJOS does not drive.  A framebuffer above 4 GiB is mapped uncached
+;;;; with %MAP-MMIO.
+
+(in-package "DJOS-SYSTEM")
+
+(defvar %*framebuffer* nil "The framebuffer FRAMEBUFFER found, once it looked.")
+
+(defstruct (framebuffer (:constructor %make-framebuffer (source address width height pitch format)) (:copier nil))
+  source                                ; :BOCHS or :GOP
+  address                               ; its physical (and virtual) address
+  width height                          ; pixels
+  pitch                                 ; bytes from one row to the next
+  format                                ; :BGRX or :RGBX
+  (pci nil))                            ; (bus device function) of the Bochs device
+
+(defmethod print-object ((fb framebuffer) stream)
+  (print-unreadable-object (fb stream :type t)
+    (format stream "~S ~Dx~D ~S at #x~X" (framebuffer-source fb) (framebuffer-width fb) (framebuffer-height fb)
+            (framebuffer-format fb) (framebuffer-address fb))))
+
+(defun %word64 (address) (logior (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
+
+(defun %console-block () (+ (%static-base) 4096))
+
+(defun gop-framebuffer ()
+  "The GOP mode the UEFI stage recorded (a console kernel), as a framebuffer, or NIL."
+  (let ((c (%console-block)))
+    (when (logtest (%word64 c) 2)
+      (%make-framebuffer :gop (%word64 (+ c 8)) (%word64 (+ c 64)) (%word64 (+ c 72)) (%word64 (+ c 16))
+                         (if (= (%word64 (+ c 208)) 1) :bgrx :rgbx)))))
+
+;;; Bochs DISPI
+
+(defun %dispi-read (index) (%io-out16 #x1CE index) (%io-in16 #x1CF))
+(defun %dispi-write (index value) (%io-out16 #x1CE index) (%io-out16 #x1CF value))
+
+(defun %bochs-device ()
+  (find-if (lambda (f) (= (fourth f) #x11111234)) (%pci-functions)))
+
+(defun bochs-framebuffer ()
+  "QEMU's Bochs VGA device as a framebuffer in its current mode, or NIL without one."
+  (let ((device (%bochs-device)))
+    (when (and device (<= #xB0C0 (%dispi-read 0) #xB0CF))
+      (destructuring-bind (bus dev function id) device
+        (declare (ignore id))
+        (let ((fb (%make-framebuffer :bochs (%pci-bar bus dev function 0) (%dispi-read 1) (%dispi-read 2)
+                                     (* (%dispi-read 6) (floor (max 8 (%dispi-read 3)) 8)) :bgrx)))
+          (setf (framebuffer-pci fb) (list bus dev function))
+          fb)))))
+
+(defun framebuffer (&key refresh)
+  "The display's framebuffer: the Bochs device's under QEMU, else the GOP mode a console kernel
+recorded; NIL when there is neither.  Found once (REFRESH looks again)."
+  (when (or refresh (null %*framebuffer*))
+    (setq %*framebuffer* (or (bochs-framebuffer) (gop-framebuffer))))
+  %*framebuffer*)
+
+(defun %bochs-video-memory (fb)
+  ;; bytes of video memory: DISPI's VIDEO_MEMORY_64K (#xA) from version #xB0C5, else 16 MiB
+  (declare (ignore fb))
+  (if (>= (%dispi-read 0) #xB0C5) (* 65536 (%dispi-read #xA)) (* 16 1024 1024)))
+
+(defun set-framebuffer-mode (width height &optional (fb (framebuffer)))
+  "Changes the Bochs framebuffer FB to WIDTH x HEIGHT at 32 bits a pixel.  The kernel's text
+console stops drawing on it.  Returns FB, updated."
+  (unless (and fb (eq (framebuffer-source fb) :bochs))
+    (error "Only QEMU's Bochs VGA can change modes; this framebuffer is ~S." fb))
+  (unless (and (integerp width) (integerp height) (<= 64 width 4096) (<= 64 height 4096)
+               (zerop (mod width 8)))
+    (error "Unsupported mode ~Sx~S: 64-4096 each way, the width a multiple of 8." width height))
+  (when (> (* width height 4) (%bochs-video-memory fb))
+    (error "~Dx~D needs ~D bytes; the device has ~D." width height (* width height 4) (%bochs-video-memory fb)))
+  ;; the kernel's console grid was laid out for the old mode: it stops drawing
+  (let ((c (%console-block)))
+    (%mem-set32 c (logand (%mem-ref32 c) (lognot 2))))
+  (%dispi-write 4 0)                    ; disabled
+  (%dispi-write 1 width)
+  (%dispi-write 2 height)
+  (%dispi-write 3 32)
+  (%dispi-write 6 width)                ; virtual width
+  (%dispi-write 7 height)
+  (%dispi-write 8 0)
+  (%dispi-write 9 0)
+  (%dispi-write 4 #x41)                 ; enabled, linear framebuffer
+  (setf (framebuffer-width fb) (%dispi-read 1)
+        (framebuffer-height fb) (%dispi-read 2)
+        (framebuffer-pitch fb) (* 4 (%dispi-read 6)))
+  fb)
+
+(defun %framebuffer-memory (fb)
+  ;; the address code writes through: identity-mapped below 4 GiB, else mapped uncached
+  (let ((address (framebuffer-address fb)) (bytes (* (framebuffer-pitch fb) (framebuffer-height fb))))
+    (if (<= (+ address bytes) #x100000000) address (%map-mmio address bytes))))
+
+(defun rgb (red green blue &optional (fb (framebuffer)))
+  "A pixel of RED, GREEN and BLUE (0-255) in FB's format."
+  (if (and fb (eq (framebuffer-format fb) :rgbx))
+      (logior red (ash green 8) (ash blue 16))
+      (logior blue (ash green 8) (ash red 16))))
+
+;;; Canvases
+
+(defstruct (canvas (:constructor %make-canvas (width height pixels data framebuffer)) (:copier nil))
+  width height
+  pixels                                ; an (UNSIGNED-BYTE 8) array, 4 a pixel, row after row
+  data                                  ; its octet vector, which the pixel primitives take
+  framebuffer                           ; where FLUSH-CANVAS copies to, or NIL
+  (dirty nil)                           ; NIL, or (x1 y1 x2 y2), exclusive of x2 and y2
+  (mutex (make-mutex :name "canvas"))
+  (flusher nil))                        ; the flushing thread, while there is one
+
+(defun make-canvas (&key (framebuffer (framebuffer))
+                         (width (and framebuffer (framebuffer-width framebuffer)))
+                         (height (and framebuffer (framebuffer-height framebuffer))))
+  "A back buffer of WIDTH x HEIGHT pixels for FRAMEBUFFER (by default the display's, and its size),
+cleared to black."
+  (unless (and (integerp width) (integerp height) (plusp width) (plusp height))
+    (error "A canvas needs a size: ~S x ~S" width height))
+  (let ((pixels (make-array (* width height 4) :element-type '(unsigned-byte 8) :initial-element 0)))
+    (%make-canvas width height pixels (%array-data pixels) framebuffer)))
+
+(defun %mark-dirty (canvas x1 y1 x2 y2)
+  (let ((d (canvas-dirty canvas)))
+    (setf (canvas-dirty canvas)
+          (if d
+              (list (min x1 (first d)) (min y1 (second d)) (max x2 (third d)) (max y2 (fourth d)))
+              (list x1 y1 x2 y2)))))
+
+(defun %clip (canvas x y width height)
+  ;; the part of the rectangle on CANVAS: X1 Y1 X2 Y2, or NIL
+  (let ((x1 (max 0 x)) (y1 (max 0 y))
+        (x2 (min (canvas-width canvas) (+ x width))) (y2 (min (canvas-height canvas) (+ y height))))
+    (and (< x1 x2) (< y1 y2) (list x1 y1 x2 y2))))
+
+(defmacro %with-canvas ((canvas) &body body)
+  `(call-with-mutex (canvas-mutex ,canvas) (lambda () ,@body)))
+
+(defun %fill (canvas x1 y1 x2 y2 color)
+  (let ((pixels (canvas-data canvas)) (w (canvas-width canvas)))
+    (loop for y from y1 below y2
+          do (%octets-fill32 pixels (* 4 (+ (* y w) x1)) (- x2 x1) color))
+    (%mark-dirty canvas x1 y1 x2 y2)))
+
+(defun fill-rectangle (canvas x y width height color)
+  "Fills the rectangle at X, Y (clipped to CANVAS) with the pixel COLOR."
+  (let ((clip (%clip canvas x y width height)))
+    (when clip
+      (%with-canvas (canvas) (apply #'%fill canvas (append clip (list color))))))
+  canvas)
+
+(defun clear-canvas (canvas &optional (color 0))
+  (fill-rectangle canvas 0 0 (canvas-width canvas) (canvas-height canvas) color))
+
+(defun draw-pixel (canvas x y color)
+  (when (and (< -1 x (canvas-width canvas)) (< -1 y (canvas-height canvas)))
+    (%with-canvas (canvas) (%fill canvas x y (1+ x) (1+ y) color)))
+  canvas)
+
+(defun canvas-pixel (canvas x y)
+  "The pixel at X, Y of CANVAS's back buffer."
+  (let ((pixels (canvas-pixels canvas)) (i (* 4 (+ (* y (canvas-width canvas)) x))))
+    (logior (aref pixels i) (ash (aref pixels (+ i 1)) 8) (ash (aref pixels (+ i 2)) 16) (ash (aref pixels (+ i 3)) 24))))
+
+(defun %draw-glyph (canvas x y code foreground background)
+  ;; one 8x16 cell, clipped; bit 7 of a row's byte is its leftmost pixel.  The font holds codes
+  ;; 32-126; others draw as ?, as on the kernel's console.
+  (let ((font (%console-font)) (pixels (canvas-data canvas)) (w (canvas-width canvas)) (h (canvas-height canvas)))
+    (dotimes (row 16)
+      (let ((py (+ y row)))
+        (when (< -1 py h)
+          (let ((bits (%mem-ref8 (+ font (* 16 (- (if (<= 32 code 126) code 63) 32)) row))))
+            (dotimes (column 8)
+              (let ((px (+ x column)))
+                (when (< -1 px w)
+                  (%octets-fill32 pixels (* 4 (+ (* py w) px)) 1
+                                  (if (logbitp (- 7 column) bits) foreground background)))))))))
+    (let ((clip (%clip canvas x y 8 16)))
+      (when clip (apply #'%mark-dirty canvas clip)))))
+
+(defun draw-character (canvas x y character &key (foreground #xE0E0E0) (background 0))
+  "Draws CHARACTER in the 8x16 font (codes 32-126; others as ?) with its top left corner at X, Y."
+  (%with-canvas (canvas) (%draw-glyph canvas x y (char-code character) foreground background))
+  canvas)
+
+(defun draw-string (canvas x y string &key (foreground #xE0E0E0) (background 0))
+  "Draws STRING on one line from X, Y, 8 pixels a character."
+  (%with-canvas (canvas)
+    (loop for c across string for cx from x by 8
+          do (%draw-glyph canvas cx y (char-code c) foreground background)))
+  canvas)
+
+(defun flush-canvas (canvas)
+  "Copies CANVAS's dirty rectangle to its framebuffer and clears it; returns the rectangle, or NIL
+when nothing was dirty."
+  (%with-canvas (canvas)
+    (let ((dirty (canvas-dirty canvas)) (fb (canvas-framebuffer canvas)))
+      (when (and dirty fb)
+        (destructuring-bind (x1 y1 x2 y2) dirty
+          (let ((x2 (min x2 (framebuffer-width fb))) (y2 (min y2 (framebuffer-height fb)))
+                (memory (%framebuffer-memory fb)) (pitch (framebuffer-pitch fb)) (w (canvas-width canvas)))
+            (when (< x1 x2)
+              (loop for y from y1 below y2
+                    do (%octets-to-memory (canvas-data canvas) (* 4 (+ (* y w) x1))
+                                          (+ memory (* y pitch) (* 4 x1)) (- x2 x1))))))
+        (setf (canvas-dirty canvas) nil)
+        dirty))))
+
+(defun start-canvas-flusher (canvas &key (interval 1/60))
+  "A thread that flushes CANVAS every INTERVAL seconds while it is dirty, until
+STOP-CANVAS-FLUSHER."
+  (unless (canvas-flusher canvas)
+    (let ((run (list t)))
+      (setf (canvas-flusher canvas)
+            (cons run (make-thread (lambda () (loop while (car run) do (flush-canvas canvas) (sleep interval)))
+                                   :name "canvas flusher")))))
+  canvas)
+
+(defun stop-canvas-flusher (canvas)
+  (let ((flusher (canvas-flusher canvas)))
+    (when flusher
+      (setf (car (car flusher)) nil)
+      (join-thread (cdr flusher) :default nil)
+      (setf (canvas-flusher canvas) nil)
+      (flush-canvas canvas)))
+  canvas)
+
+;;; The terminal
+
+(defstruct (terminal (:constructor %make-terminal (canvas columns rows cells)) (:copier nil))
+  canvas columns rows
+  cells                                 ; a string, ROWS x COLUMNS characters
+  (column 0) (row 0)
+  (foreground #xE0E0E0) (background 0))
+
+(defun make-terminal (&optional (canvas (make-canvas)))
+  "A text terminal filling CANVAS with 8x16 cells."
+  (let ((columns (floor (canvas-width canvas) 8)) (rows (floor (canvas-height canvas) 16)))
+    (%make-terminal canvas columns rows (make-string (* columns rows) :initial-element #\Space))))
+
+(defun terminal-line (terminal row)
+  "The characters of ROW of TERMINAL's grid, trailing spaces removed."
+  (string-right-trim " " (subseq (terminal-cells terminal) (* row (terminal-columns terminal))
+                                 (* (1+ row) (terminal-columns terminal)))))
+
+(defun %terminal-scroll (terminal)
+  (let* ((canvas (terminal-canvas terminal)) (columns (terminal-columns terminal)) (rows (terminal-rows terminal))
+         (cells (terminal-cells terminal)) (pixels (canvas-pixels canvas))
+         (row-bytes (* 16 4 (canvas-width canvas))))
+    (replace cells cells :start2 columns)
+    (fill cells #\Space :start (* columns (1- rows)))
+    (%with-canvas (canvas)
+      (replace pixels pixels :start2 row-bytes :end2 (* rows row-bytes))
+      (%fill canvas 0 (* 16 (1- rows)) (* 8 columns) (* 16 rows) (terminal-background terminal))
+      (%mark-dirty canvas 0 0 (* 8 columns) (* 16 rows)))))
+
+(defun terminal-write-char (terminal char)
+  (let ((columns (terminal-columns terminal)))
+    (flet ((newline ()
+             (setf (terminal-column terminal) 0)
+             (if (< (1+ (terminal-row terminal)) (terminal-rows terminal))
+                 (incf (terminal-row terminal))
+                 (%terminal-scroll terminal))))
+      (cond ((char= char #\Newline) (newline))
+            ((char= char #\Return) (setf (terminal-column terminal) 0))
+            (t (when (>= (terminal-column terminal) columns) (newline))
+               (let ((col (terminal-column terminal)) (row (terminal-row terminal)))
+                 (setf (char (terminal-cells terminal) (+ (* row columns) col)) char)
+                 (draw-character (terminal-canvas terminal) (* 8 col) (* 16 row) char
+                                 :foreground (terminal-foreground terminal)
+                                 :background (terminal-background terminal))
+                 (incf (terminal-column terminal)))))))
+  char)
+
+(defun terminal-write-string (terminal string)
+  (loop for c across string do (terminal-write-char terminal c))
+  string)
+
+(import '(framebuffer framebuffer-source framebuffer-address framebuffer-width framebuffer-height
+          framebuffer-pitch framebuffer-format gop-framebuffer bochs-framebuffer set-framebuffer-mode rgb
+          canvas make-canvas canvas-width canvas-height canvas-dirty canvas-pixel fill-rectangle clear-canvas
+          draw-pixel draw-character draw-string flush-canvas start-canvas-flusher stop-canvas-flusher
+          terminal make-terminal terminal-canvas terminal-write-char terminal-write-string terminal-line)
+        "COMMON-LISP-USER")

@@ -1775,6 +1775,49 @@ unwind entries pushed there, and the value context CTX of the block."
         '(pop :r8) '(pop :rsi) '(pop :rdx))
   (pa-end) (single ctx))
 
+(defprim djos-system::%console-font (0) (args ctx)
+  ;; the address of the kernel's 8x16 font (kernel export GENERIC-CONSOLE-FONT, D82): 16 bytes a
+  ;; glyph, top row first, bit 7 the leftmost pixel
+  (emit '(call :generic-console-font) '(shl :rax 1))
+  (single ctx))
+
+;;; Pixels (D82): 32-bit stores into an octet vector, and copies from one to memory outside the
+;;; heap (a framebuffer).  The caller checks the bounds; the data address is an interior pointer, so
+;;; each loop is one pseudo-atomic section.
+
+(defprim djos-system::%octets-fill32 (4) (args ctx)
+  ;; (%octets-fill32 octets start count value): VALUE's low 32 bits at byte START, COUNT times
+  (cg-args args)
+  (check-octets)
+  (let ((loop (new-label "FILL")) (done (new-label "FILLED")))
+    (pa-begin)
+    (emit '(sar :rcx 1) '(sar :r9 1) '(sar :r10 1)
+          `(lea :r8 (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+))))
+          '(test :r9 :r9) `(je ,done)
+          `(:label ,loop)
+          '(mov (@ :r8) :r10d) '(add :r8 4) '(sub :r9 1) `(jne ,loop)
+          `(:label ,done)
+          `(mov :eax ,+nil+))
+    (pa-end))
+  (single ctx))
+
+(defprim djos-system::%octets-to-memory (4) (args ctx)
+  ;; (%octets-to-memory octets start address count): COUNT 32-bit words from byte START of the
+  ;; octet vector to ADDRESS (outside the heap)
+  (cg-args args)
+  (check-octets)
+  (let ((loop (new-label "COPY")) (done (new-label "COPIED")))
+    (pa-begin)
+    (emit '(sar :rcx 1) '(sar :r9 1) '(sar :r10 1)
+          `(lea :r8 (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+))))
+          '(test :r10 :r10) `(je ,done)
+          `(:label ,loop)
+          '(mov :r11d (@ :r8)) '(mov (@ :r9) :r11d) '(add :r8 4) '(add :r9 4) '(sub :r10 1) `(jne ,loop)
+          `(:label ,done)
+          `(mov :eax ,+nil+))
+    (pa-end))
+  (single ctx))
+
 (defprim djos-system::%boot-info (0) (args ctx)
   (pa-begin)
   ;; the boot information block (kernel.lisp *BOOT-INFO*)

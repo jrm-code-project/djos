@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Graphics (D82, 2026-12-11).
+  - CLC-QEMU `graphics-bochs` (20 checks) passes under WHPX. It finds the Bochs VGA (BGRX), changes
+    the mode to 640x480 through DISPI, finds every framebuffer pixel equal to the canvas after a
+    flush, and finds a one-pixel draw flushes a one-pixel rectangle. It also checks the terminal's
+    scroll and the background flusher. QEMU screendumps show 640x480, the red rectangle, the blue
+    pixel and the text, read back with the font.
+  - `genesis-disk-listener` (35) reads the GOP mode a console kernel recorded: 1280x800 BGRX.
+  - Full run with `--selfhost` under WHPX: every suite passes. CLC 251, CLC-QEMU 34 + 223 + 210,
+    KERNEL 102 + 122 + 129, OS-QEMU 157, CLC-SELFHOST 2 + 3 + 46.
 - Security descriptors and capabilities (D80, 2026-12-11).
   - CLC host tests `security-sids-and-binary-form` (15), `security-access-check` (22),
     `security-access-check-model` (20,000 random cases against a set-based model and every ACE

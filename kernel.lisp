@@ -69,6 +69,7 @@ runs side by side (run-tests.lisp's children, which set DJOS_QEMU_PORT_OFFSET) d
     :map-extra 184                       ; page attribute bits :MAP-RANGE adds (#x18 = uncached)
     :vkbd-ring 192 :vkbd-mask 200        ; the Hyper-V synthetic keyboard (VMBUS.LISP): inbound ring
                                          ; header (0 when there is none), ring data bytes - 1
+    :pixel-format 208                    ; the GOP mode's PixelFormat: 0 RGBX, 1 BGRX (D82)
     :line 256)                           ; the line-edit buffer
   "Byte offsets of the console block's fields.")
 
@@ -1038,8 +1039,7 @@ drops terminal escape sequences, then hands out the finished line one byte per c
       (call :serial-putc)
       (ret)
       (:label :keymap-normal) (:data :byte ,@(keymap-bytes nil))
-      (:label :keymap-shifted) (:data :byte ,@(keymap-bytes t))
-      (:label :console-font) (:data :byte ,@(coerce djos-font:*glyphs* 'list)))))
+      (:label :keymap-shifted) (:data :byte ,@(keymap-bytes t)))))
 
 (defun console-setup ()
   "Runs once the boot heap (R15) exists, before the arena is set up: the framebuffer text grid from
@@ -1054,6 +1054,7 @@ in the boot heap, and the PS/2 probe (the status port floats to #xFF without an 
     (mov :eax (@ (+ :rcx 12)))           ; PixelFormat
     (cmp :eax 1)
     (ja :console-no-framebuffer)
+    (mov ,(console :pixel-format) :rax)
     (mov :rax (@ (+ :rbx 24)))           ; FrameBufferBase
     (mov ,(console :fb-base) :rax)
     (mov :eax (@ (+ :rcx 4)))            ; HorizontalResolution
@@ -3308,6 +3309,7 @@ binding chain in :BINDING-SP, and its values buffer at +VALUES-OFFSET+ (D45).")
     ("GENERIC-IMAGE-SNAPSHOT" :image-snapshot)
     ("GENERIC-IMAGE-INSTALL" :image-install)
     ("GENERIC-BOOT-INFO" :boot-info-address)
+    ("GENERIC-CONSOLE-FONT" :console-font-address)
     ("GENERIC-RESOLVE-NAME" :resolve-name-address)
     ("GENERIC-INTERRUPT-STATE" :interrupt-state-address)
     ("GENERIC-THREAD-CREATE" :thread-create)
@@ -3579,6 +3581,12 @@ the address of the first external symbol defined in .text in RAX."
     (:label :boot-info-address)
     (mov :rax ,*boot-info*)
     (ret)
+    ;; CONSOLE-FONT (export GENERIC-CONSOLE-FONT, D82): the address of the 8x16 font, which every
+    ;; kernel carries (the console draws with it, and so does the runtime's graphics)
+    (:label :console-font-address)
+    (lea :rax (@ :console-font))
+    (ret)
+    (:label :console-font) (:data :byte ,@(coerce djos-font:*glyphs* 'list))
     (:label :string-equal)
     (mov :al (@ :rsi))
     (cmp :al (@ :rdi))

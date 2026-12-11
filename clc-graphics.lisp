@@ -1,0 +1,125 @@
+;;; -*- mode: lisp; -*-
+;;; Graphics (D82): clc-runtime/graphics.lisp on the target, under QEMU's Bochs VGA.  The guest
+;;; changes the mode, draws into a canvas and flushes it, and checks what reached the framebuffer;
+;;; the host takes screendumps through QEMU's monitor and reads the screen back.
+
+(in-package "DJOS-CLC-TEST")
+
+(defparameter *graphics-forms*
+  '((in-package "DJOS-CL-USER")
+    (let ((fb (djos-system::framebuffer)))
+      (format t "~&FB ~S ~S~%" (and fb (djos-system::framebuffer-source fb)) (and fb (djos-system::framebuffer-format fb)))
+      (djos-system::set-framebuffer-mode 640 480 fb)
+      (format t "~&MODE ~S ~S ~S~%" (djos-system::framebuffer-width fb) (djos-system::framebuffer-height fb) (djos-system::framebuffer-pitch fb))
+      (let* ((canvas (djos-system::make-canvas))
+             (terminal (djos-system::make-terminal canvas))
+             (red (djos-system::rgb 255 0 0)))
+        (dotimes (i 35) (djos-system::terminal-write-string terminal (format nil "LINE ~D~%" i)))
+        (djos-system::fill-rectangle canvas 400 300 200 100 red)
+        (djos-system::draw-string canvas 400 416 "Graphics!" :foreground (djos-system::rgb 0 255 0))
+        (format t "~&DIRTY ~S~%" (djos-system::canvas-dirty canvas))
+        (format t "~&FLUSH ~S ~S~%" (djos-system::flush-canvas canvas) (djos-system::flush-canvas canvas))
+        ;; every pixel the flush copied is in the framebuffer
+        (let ((address (djos-system::framebuffer-address fb)) (pitch (djos-system::framebuffer-pitch fb)) (bad 0))
+          (dotimes (y 480)
+            (dotimes (x 640)
+              (unless (= (djos-system::%mem-ref32 (+ address (* y pitch) (* 4 x))) (djos-system::canvas-pixel canvas x y))
+                (incf bad))))
+          (format t "~&MISMATCHED ~D~%" bad))
+        ;; one pixel dirties one pixel; only it is copied
+        (djos-system::draw-pixel canvas 5 470 (djos-system::rgb 0 0 255))
+        (format t "~&ONE ~S~%" (djos-system::flush-canvas canvas))
+        (format t "~&TERMINAL ~S ~S ~S~%" (djos-system::terminal-line terminal 0) (djos-system::terminal-line terminal 28) (djos-system::terminal-line terminal 29))
+        ;; a thread flushes at 60 Hz
+        (djos-system::start-canvas-flusher canvas)
+        (djos-system::draw-string canvas 400 432 "flushed" :foreground (djos-system::rgb 255 255 255))
+        (sleep 1/2)
+        (format t "~&BACKGROUND ~S~%" (djos-system::canvas-dirty canvas))
+        (djos-system::stop-canvas-flusher canvas)
+        (format t "~&DRAWN~%")
+        (sleep 4)))))
+
+(defun ppm-pixels (pathname)
+  "Width, height and RGB octets of a binary PPM (P6, maxval 255), as QEMU's screendump writes."
+  (let* ((bytes (with-open-file (in pathname :element-type '(unsigned-byte 8))
+                  (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence v in) v)))
+         (position 0) (fields '()))
+    (loop while (< (length fields) 4)
+          do (loop while (member (aref bytes position) '(9 10 13 32)) do (incf position))
+             (let ((end (position-if (lambda (b) (member b '(9 10 13 32))) bytes :start position)))
+               (push (map 'string #'code-char (subseq bytes position end)) fields)
+               (setf position end)))
+    (destructuring-bind (maxval height width magic) fields
+      (declare (ignore maxval magic))
+      (values (parse-integer width) (parse-integer height) (subseq bytes (1+ position))))))
+
+(defun ppm-text-lines (width height rgb &key (columns (floor width 8)))
+  "The text on the screen: each 8x16 cell whose lit pixels match a glyph of the console font."
+  (let ((glyphs (make-hash-table :test #'equalp)))
+    (loop for code from djos-font:+first-glyph+ to djos-font:+last-glyph+
+          for start = (* 16 (- code djos-font:+first-glyph+))
+          do (setf (gethash (subseq djos-font:*glyphs* start (+ start 16)) glyphs) (code-char code)))
+    (loop for row below (floor height 16)
+          collect (string-right-trim
+                   " " (coerce (loop for col below columns
+                                     collect (let ((cell (make-array 16 :element-type '(unsigned-byte 8))))
+                                               (dotimes (y 16)
+                                                 (dotimes (x 8)
+                                                   (when (> (reduce #'max (subseq rgb (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x))
+                                                                                  (+ 3 (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x)))))
+                                                            128)
+                                                     (setf (aref cell y) (logior (aref cell y) (ash #x80 (- x)))))))
+                                               (gethash cell glyphs #\Space)))
+                               'string)))))
+
+(in-suite clc-qemu)
+
+(test graphics-bochs
+  "Graphics on QEMU's Bochs VGA (D82): the DISPI mode change to 640x480, a canvas flushed through its
+dirty rectangle (every pixel in the framebuffer, then a one-pixel flush), the terminal scrolled, a
+background flusher; the screendump shows the mode, the red rectangle and the text."
+  (require :sb-bsd-sockets)
+  (let* ((port (djos-kernel::qemu-port 45951))
+         (ppm (merge-pathnames (format nil "djos-graphics-~D.ppm" port) (uiop:temporary-directory)))
+         (monitor nil) (calls 0))
+    (ignore-errors (delete-file ppm))
+    (let ((output (unwind-protect
+                       (boot-split *graphics-forms* :timeout 300
+                                   :qemu-arguments (list "-monitor" (format nil "tcp:127.0.0.1:~D,server=on,wait=off" port))
+                                   ;; a screendump every second: the last one, taken while the guest
+                                   ;; sleeps after drawing, shows the final screen
+                                   :poll (lambda ()
+                                           (when (zerop (mod (incf calls) 20))
+                                             (ignore-errors
+                                              (let ((m (or monitor (setq monitor (monitor-stream port)))))
+                                                (format m "screendump ~A~%" (substitute #\/ #\\ (namestring ppm)))
+                                                (finish-output m))))))
+                    (when monitor (ignore-errors (close monitor))))))
+      (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+        (has "FB :BOCHS :BGRX")
+        (has "MODE 640 480 2560")
+        (has "DIRTY (0 0 640 480)")
+        (has "FLUSH (0 0 640 480) NIL")
+        (has "MISMATCHED 0")
+        (has "ONE (5 470 6 471)")
+        (has "TERMINAL \"LINE 6\" \"LINE 34\" \"\"")
+        (has "BACKGROUND NIL")
+        (has "DRAWN")
+        (has "DJOS: compiled code returned"))
+      (sleep 0.5)
+      (is (probe-file ppm) "no screendump")
+      (when (probe-file ppm)
+        (multiple-value-bind (width height rgb) (ppm-pixels ppm)
+          (is (= 640 width))
+          (is (= 480 height))
+          (when (and (= width 640) (= height 480))
+            (flet ((pixel (x y) (coerce (subseq rgb (* 3 (+ (* y width) x)) (+ 3 (* 3 (+ (* y width) x)))) 'list)))
+              (is (equal '(255 0 0) (pixel 500 350)))
+              (is (equal '(0 0 0) (pixel 300 350)))
+              (is (equal '(0 0 255) (pixel 5 470))))
+            (let ((lines (ppm-text-lines width height rgb)))
+              (is (equal "LINE 6" (first lines)) "screen row 0: ~S" (first lines))
+              (is (equal "LINE 34" (nth 28 lines)) "screen row 28: ~S" (nth 28 lines))
+              (is (search "Graphics!" (nth 26 lines)) "screen row 26: ~S" (nth 26 lines))
+              (is (search "flushed" (nth 27 lines)) "screen row 27: ~S" (nth 27 lines)))))
+        (ignore-errors (delete-file ppm))))))

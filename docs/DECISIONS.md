@@ -111,6 +111,7 @@ subject, or in a new file listed here.
 | D79 | Driver failures are contained in software (an exception ends its thread only, a dead owner's mutex is taken over, a crashed I/O thread fails its request); D24's single privilege level stays | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D80 | Security descriptors (NT's binary form, a deny-first access check) and object capabilities (attenuation never escalates, revocation by ancestry, generation-checked handles) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D81 | An interactive debugger in the listener (restarts, nested levels, an RBP-chain backtrace); the condition system stays as it is | [clc.md](decisions/clc.md) |
+| D82 | Graphics: the framebuffer from QEMU's Bochs VGA (DISPI mode setting) or the GOP mode, a heap back buffer flushed by dirty rectangle, a text terminal; no write-combining, no Hyper-V mode setting | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

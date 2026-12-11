@@ -823,3 +823,57 @@ a descriptor for its objects and handing out capabilities.
   `:inherit-only` ACEs are skipped in checks.
 - No object or callback ACE types.
 - No SDDL parser.
+
+## D82. Graphics: a framebuffer from the Bochs VGA or the GOP mode, a back buffer flushed by dirty rectangle, a text terminal (DRIVERS.md 6)
+**Problem.** The kernel's text console draws on the GOP framebuffer the UEFI stage found, but the
+runtime could not draw: it did not know where the framebuffer is, could not change the mode, and
+had no way to compose pixels before showing them. A spec proposed two tiers. Tier 0 is the GOP
+framebuffer handed over at boot. Tier 1 is mode setting: Bochs DISPI ports under QEMU, and "PCI
+1414:5353, the Hyper-V synthetic video" under Hyper-V. It also proposed a write-combining mapping
+through the PAT, a back buffer with dirty rectangles flushed at 60 Hz, and an 8x16 glyph blitter.
+
+Some of it does not hold:
+- PCI 1414:5353 is the emulated S3 adapter of a generation 1 VM. A generation 2 VM, the only kind
+  a UEFI application like DJOS boots in, has no such PCI device. Its synthetic video is a VMBus
+  device whose mode changes are messages of its own protocol.
+- Write-combining pays off when stores cross PCIe to a real GPU's aperture. Under QEMU and Hyper-V
+  the framebuffer is guest memory the host reads, so the boot page tables' write-back mapping is
+  coherent and already the fastest.
+
+**Decision.** Runtime file `clc-runtime/graphics.lisp`, a warm module after `net` (it uses net's PCI
+configuration functions).
+- `framebuffer` finds the display once (a boot-state variable).
+  - Under QEMU it is the Bochs VGA (PCI 1234:1111, QEMU's default `-vga std`, which OVMF's GOP
+    drives): BAR 0 is the framebuffer, and the DISPI registers (ports #x1CE/#x1CF, ID #xB0C0-#xB0CF)
+    give the mode.
+  - Elsewhere, Hyper-V included, it is the GOP mode a console kernel recorded in the console block.
+    The kernel now records the pixel format too (field `:pixel-format`, +208).
+  - `set-framebuffer-mode` changes a Bochs framebuffer's mode: 32 bits a pixel, checked against the
+    device's video memory. It clears the console block's framebuffer flag, since the kernel's text
+    grid was laid out for the old mode. A GOP framebuffer refuses: mode setting under Hyper-V would
+    need the synthetic video's VMBus protocol, which is not implemented.
+  - Pixels are BGRX or RGBX; `rgb` makes one in the framebuffer's format.
+  - The framebuffer stays mapped as the boot page tables map it (identity, write-back, below 4 GiB);
+    one above 4 GiB is mapped uncached with `%map-mmio`.
+- A `canvas` is the back buffer: an `(unsigned-byte 8)` array in the heap, 4 bytes a pixel.
+  `fill-rectangle`, `draw-pixel`, `draw-character` and `draw-string` (the kernel's 8x16 font, kernel
+  export `GENERIC-CONSOLE-FONT`, now in every kernel, codes 32-126) widen its dirty rectangle.
+  `flush-canvas` copies only that rectangle, a row at a time, and clears it.
+  `start-canvas-flusher` flushes from a thread every 1/60 s. A mutex per canvas serializes drawing
+  and flushing.
+- Two CLC primitives do the per-pixel work: `%octets-fill32` stores a 32-bit value COUNT times into
+  an octet vector, and `%octets-to-memory` copies 32-bit words from one to an address outside the
+  heap. Each loop is one pseudo-atomic section, since it holds an interior pointer.
+- A `terminal` is a character grid on a canvas: it writes, wraps, and scrolls by moving the canvas's
+  pixel rows up.
+
+**Consequences.**
+- A program can draw and change the mode under QEMU, and draw in the boot mode under Hyper-V.
+- The kernel's console and a canvas both draw on the same framebuffer unless the mode changes: the
+  last flush wins on the screen.
+- Not done: write-combining (a PAT entry, worth it only on real hardware), Hyper-V synthetic video
+  mode setting (VMBus), hardware cursors and acceleration, ANSI escapes in the terminal.
+- Tests: CLC-QEMU `graphics-bochs` changes the mode to 640x480, draws, checks every pixel of the
+  framebuffer against the canvas and the dirty rectangles, scrolls the terminal and runs the
+  flusher. QEMU screendumps taken through the monitor show the mode, the colours and the text.
+  `genesis-disk-listener` reads the GOP mode a console kernel recorded.
