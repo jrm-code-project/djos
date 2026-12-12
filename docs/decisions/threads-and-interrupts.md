@@ -1630,7 +1630,8 @@ everything but the process-group calls. An interactive shell needs:
 
 ## D92. Job control
 
-**Status.** Proposed; after STRATEGY.md M11 (D91's "not covered").
+**Status.** Proposed; built (2026-12-12, validation-kernel-and-compiler.md), after STRATEGY.md
+M11 (D91's "not covered").
 
 **Context.** D91 gives the console to a program as its terminal, and busybox `sh -i` turns on
 job control: it puts each job in a process group of its own, makes it the terminal's foreground
@@ -1675,3 +1676,4 @@ brought back (`fg`).
   brought to the foreground.
 - Not covered: SIGTTOU for writes under `TOSTOP` and for `tcsetattr`/`TIOCSPGRP` from a background
   group (ash ignores SIGTTOU anyway); `waitid`'s stop and continue reports; `/proc` states.
+

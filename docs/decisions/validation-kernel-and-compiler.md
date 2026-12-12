@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Job control (D92, 2026-12-12): CLC-QEMU `job-control` (8 checks) passes under WHPX. In busybox
+  `sh -i` on the listener (`shell-session`, shared with `interactive-shell`):
+  - `sleep 1000`, Ctrl-Z: `^Z[1]+  Stopped                    sleep 1000`; `jobs` lists it;
+  - `fg` prints `sleep 1000`, and the sleep goes on (taken in place in `%task-wait`, not -EINTR)
+    until Ctrl-C three seconds later, with no prompt in between;
+  - `cat &` stops at its first read: `jobs` shows `Stopped (tty input)`; `fg`, `meow` typed,
+    cat writes it back; Ctrl-D ends it;
+  - `sleep 1000`, Ctrl-Z, `bg`: `jobs` shows `Running`; `kill %1`: `Terminated`.
+  - It passed at the first run of the implementation.
+  - Full run with `--selfhost` under WHPX: 1987 checks, all passed.
 - The console as a terminal for programs (D91, STRATEGY.md M11's exit, 2026-12-12): CLC-QEMU
   `interactive-shell` (7 checks) passes under WHPX. The genesis listener runs busybox `sh -i` with
   `:terminal t`, typed on COM1 through `listener-session`'s new `(:after pattern send)` items:

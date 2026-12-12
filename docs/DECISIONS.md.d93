@@ -1,0 +1,214 @@
+# Design Review and Decision Log
+
+This log records every design decision: the critique of the first-draft documents and each later
+choice (the problem, the decision, the alternatives rejected and the documents changed), and the
+validation record of what has been built and verified. **It is authoritative**: where a document and
+this log disagree, fix the document.
+
+The log is split into files under [decisions/](decisions/). This page is the index. It keeps the
+section numbers that documents cite: "DECISIONS.md D38" is decision D38 in the table of section 2,
+and "DECISIONS.md section 5" is the validation record.
+
+Severity in the headings: **S** = unsound/incorrect, **C** = cross-document inconsistency,
+**O** = non-optimal or underspecified.
+
+## 1. Method
+
+1. Read every document and build the list of shared constants and mechanisms
+   (cards, generations, spaces, registers, section names, aux records).
+2. For each mechanism, trace it through every document that mentions it
+   (e.g. the card table: GC 4 -> REGISTERS barrier -> BOOT 4/5 -> COFF aux
+   -> SAVE-RESTORE 4.4) and look for disagreements and soundness holes.
+3. Fix at the source document, then propagate; record here.
+4. Validate with a cross-reference checker (section citations resolve) and
+   greps for retired terms (see section 5).
+
+## 2. Decisions
+
+Decision numbers are permanent: a new decision takes the next number and goes in the file for its
+subject, or in a new file listed here.
+
+| Decision | Subject | File |
+|---|---|---|
+| D1 | Exact card table, biased R12 | [core-runtime.md](decisions/core-runtime.md) |
+| D2 | Arena base low and fixed by default | [core-runtime.md](decisions/core-runtime.md) |
+| D3 | Layout id, not layout address, in instance headers | [core-runtime.md](decisions/core-runtime.md) |
+| D4 | NIL layout fully specified | [core-runtime.md](decisions/core-runtime.md) |
+| D5 | Return-value signal retained | [core-runtime.md](decisions/core-runtime.md) |
+| D6 | Stop-the-world without POSIX signals | [core-runtime.md](decisions/core-runtime.md) |
+| D7 | All code is immobile; immobile space is mark-swept in place | [core-runtime.md](decisions/core-runtime.md) |
+| D8 | Saved heap restores into generation 5 | [core-runtime.md](decisions/core-runtime.md) |
+| D9 | Page table covers the whole arena | [core-runtime.md](decisions/core-runtime.md) |
+| D10 | Section names at most 8 characters | [core-runtime.md](decisions/core-runtime.md) |
+| D11 | PACKAGE-INFO aux record | [core-runtime.md](decisions/core-runtime.md) |
+| D12 | Saved image limited to 4 GiB | [core-runtime.md](decisions/core-runtime.md) |
+| D13 | Magic fields are 8 bytes, NUL padded | [core-runtime.md](decisions/core-runtime.md) |
+| D14 | SCRATCH never card-scanned; card scan set defined | [core-runtime.md](decisions/core-runtime.md) |
+| D15 | Closure vs simple-fun vs funcallable-instance evacuation | [core-runtime.md](decisions/core-runtime.md) |
+| D16 | Forwarded objects' sizes | [core-runtime.md](decisions/core-runtime.md) |
+| D17 | Weak "survived" definition | [core-runtime.md](decisions/core-runtime.md) |
+| D18 | FASL PSEUDO-STATIC means static space | [core-runtime.md](decisions/core-runtime.md) |
+| D19 | Binding stack format and direction | [core-runtime.md](decisions/core-runtime.md) |
+| D20 | Compatibility hash inputs listed | [core-runtime.md](decisions/core-runtime.md) |
+| D21 | BOOT 4.1 table rows | [core-runtime.md](decisions/core-runtime.md) |
+| D22 | Immobile pages carry a distinct generation | [core-runtime.md](decisions/core-runtime.md) |
+| D23 | Authoritative thread-structure layout | [core-runtime.md](decisions/core-runtime.md) |
+| D24 | OS layer specified (amended by D85: foreign programs in ring 3) | [system-design.md](decisions/system-design.md) |
+| D25 | The whole system is Lisp, down to the metal | [system-design.md](decisions/system-design.md) |
+| D26 | Compiler/ABI specified; syscalls are continuation-passing | [system-design.md](decisions/system-design.md) |
+| D27 | SYS-RAW specified | [system-design.md](decisions/system-design.md) |
+| D28 | SYS-ASM is LAP | [system-design.md](decisions/system-design.md) |
+| D29 | HAL specified | [system-design.md](decisions/system-design.md) |
+| D30 | Initial drivers specified | [system-design.md](decisions/system-design.md) |
+| D31 | Implementation strategy | [system-design.md](decisions/system-design.md) |
+| D32 | Windows kernel driver support | [system-design.md](decisions/system-design.md) |
+| D33 | Physmap instead of an identity map | [system-design.md](decisions/system-design.md) |
+| D34 | Smaller harmonization fixes | [system-design.md](decisions/system-design.md) |
+| D35 | Runtime library, debug information and conformance | [system-design.md](decisions/system-design.md) |
+| D36 | A FAT32 data disk shared with Windows | [storage-and-images.md](decisions/storage-and-images.md) |
+| D37 | Interim images: LFB1 bundles restored into a running session | [storage-and-images.md](decisions/storage-and-images.md) |
+| D38 | CLC: a Common Lisp compiler and runtime written in Common Lisp | [clc.md](decisions/clc.md) |
+| D39 | Unwind-protect cleanups run with interrupts deferred | [clc.md](decisions/clc.md) |
+| D40 | The full metaobject protocol | [clc.md](decisions/clc.md) |
+| D41 | The warm load: a FASL.md loader in the cold set, fed from the ESP | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
+| D42 | Self-hosting CLC: the target compiles the compiler | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
+| D43 | Genesis: the CLC runtime comes from the initrd | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
+| D44 | The network stack is Common Lisp in the CLC runtime, polled, built up to fetching Quicklisp | [network.md](decisions/network.md) |
+| D45 | M5 follows the specified model, built up in five steps | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D46 | Proper tail calls everywhere: both compilers, both interpreters, generic function dispatch | [clc.md](decisions/clc.md) |
+| D47 | Device interrupts wake blocked threads; drivers keep their device work in thread context | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D48 | M7: the target rebuilds the runtime, the kernel and its boot disk byte for byte (the bootstrap fixpoint) | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
+| D49 | Block devices in the CLC runtime: virtio-blk by MSI-X behind a synchronous sector interface | [storage-and-images.md](decisions/storage-and-images.md) |
+| D50 | GPT and read-write FAT32 in the CLC runtime, mounted at directories of the CL file system | [storage-and-images.md](decisions/storage-and-images.md) |
+| D51 | The MADT routes device interrupts (I/O APICs, ISA overrides) and lists the CPUs | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D52 | NVMe behind the block interface: one I/O queue pair by MSI-X, 512-byte namespaces as block devices | [storage-and-images.md](decisions/storage-and-images.md) |
+| D53 | StorVSC in the CLC runtime: Hyper-V SCSI LUNs behind the block interface, completions by the ring's write index | [storage-and-images.md](decisions/storage-and-images.md) |
+| D54 | The Hyper-V keyboard interrupts on the console's vector: SINT2 retargeted, its event flag cleared by the reader | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D55 | LFS: log-structured, copy-on-write, a two-slot superblock, CRC-checked extents, the free map rebuilt at mount | [storage-and-images.md](decisions/storage-and-images.md) |
+| D56 | The whole Quicklisp client on the target, package ASDF stood in until ASDF loads | [network.md](decisions/network.md) |
+| D57 | ASDF and UIOP on the target: Quicklisp's asdf.lisp patched for `:djos`, cross-compiled in 39 sections; `quickload` works | [network.md](decisions/network.md) |
+| D58 | Kernel exports through `jmp [rip+0]` thunks at the bottom of the boot heap, so REL32 calls reach a kernel loaded more than 2 GiB above it | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
+| D59 | Quicklisp's home and ASDF's cache on a mounted volume (`ql:use-volume`); `force-output` no longer writes files back; the runtime's CRC-32 is the kernel's | [network.md](decisions/network.md) |
+| D60 | Bulk bytes and text: one-subscript `aref` without consing, `replace` by index, file streams over octet vectors and strings, line-level `read-line`/`write-string` | [clc.md](decisions/clc.md) |
+| D61 | ASDF compiles with the native compiler: Quicklisp boots carry CLC, `load` links native FASLs | [network.md](decisions/network.md) |
+| D62 | A mounted LFS volume keeps its directory tree; mount operation `:date` gives file dates without reading files; `load` reads a file once | [storage-and-images.md](decisions/storage-and-images.md) |
+| D63 | Each thread allocates small vectors, strings and closures from its own region, without the kernel lock | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D64 | A page unmapped at run time is flushed lazily: a TLB generation each CPU catches up with before it switches to a thread | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D65 | Bootable images: the CLC runtime saves its heap and the objects of its units; genesis boots the image | [storage-and-images.md](decisions/storage-and-images.md) |
+| D66 | NetVSC: the Hyper-V network adapter behind net.lisp's NIC, NVSP and RNDIS over the VMBus | [network.md](decisions/network.md) |
+| D67 | The listener disks boot `\djos.core` from any FAT volume the firmware sees; an image that doesn't fit falls back to the initrd | [storage-and-images.md](decisions/storage-and-images.md) |
+| D68 | An image carries the kernel it was saved under; a kernel that finds an image of another kernel starts that one from memory and hands it the image | [storage-and-images.md](decisions/storage-and-images.md) |
+| D69 | NTFS volumes mount read-only: a portable reader over sector reads, tested on a volume Windows made | [storage-and-images.md](decisions/storage-and-images.md) |
+| D70 | Memory regions: 4 KiB pages in a window of their own, protected and unmapped with a synchronous TLB shootdown; a fault in the window is a Lisp error | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D71 | NTFS volumes are written in place, without a journal, between a clean start and a clean close; Windows' chkdsk checks the result | [storage-and-images.md](decisions/storage-and-images.md) |
+| D72 | Memory-mapped files: a file's bytes in a memory region, filled when mapped and written back whole at sync and unmap | [storage-and-images.md](decisions/storage-and-images.md) |
+| D73 | Page faults in the region window are resumed: the kernel calls a Lisp handler on the faulting thread's stack, and regions are populated on demand | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D74 | CLC's intermediate representation is formal (a structure per node kind, typed fields, a verifier), and conversion, analysis and code generation are separate phases | [clc.md](decisions/clc.md) |
+| D75 | An optimization phase between analysis and code generation: propagation, IF simplification, dead bindings and blocks, then analysis again | [clc.md](decisions/clc.md) |
+| D76 | The optimizer inlines LAMBDAs called in place and local functions called once, rewriting the lambda list's frame primitives | [clc.md](decisions/clc.md) |
+| D77 | The optimizer inlines non-recursive LABELS functions called once and drops LABELS functions never called | [clc.md](decisions/clc.md) |
+| D78 | I/O completion ports: FIFO packets, LIFO waiters, a concurrency ceiling, and I/O issued to a port's own thread | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D79 | Driver failures are contained in software (an exception ends its thread only, a dead owner's mutex is taken over, a crashed I/O thread fails its request); D24's single privilege level stays | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D80 | Security descriptors (NT's binary form, a deny-first access check) and object capabilities (attenuation never escalates, revocation by ancestry, generation-checked handles) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D81 | An interactive debugger in the listener (restarts, nested levels, an RBP-chain backtrace); the condition system stays as it is | [clc.md](decisions/clc.md) |
+| D82 | Graphics: the framebuffer from QEMU's Bochs VGA (DISPI mode setting) or the GOP mode, a heap back buffer flushed by dirty rectangle, a text terminal; no write-combining, no Hyper-V mode setting | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D83 | The runlight: a 12x20 pill in the framebuffer's corner (λ, S, I, G, a dim λ when idle) painted by the kernel straight into the framebuffer from interrupts, the collector and the idle loop; a thread's state is a thread field | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D84 | Keyboard layouts: the kernel carries a scan-code table pair per layout (US QWERTY, and a Dvorak with the parentheses unshifted) and a console field picks one; build.lisp's disks start in the Dvorak | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D85 | Foreign programs in ring 3 (proposed): an address space per process, the kernel behind a shared slot-511 entry area (CPU blocks, IDT, entry stubs; GS base there), swapgs and CR3 at CPL 3 crossings only, user memory reached only through a kernel copy routine, file descriptors on CL streams; Lisp stays in ring 0 | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D86 | A foreign process's memory and lifetime (proposed): mappings kept in Lisp and filled on first touch, ring-3 exceptions sent to the Lisp dispatcher (demand faults, signals), kernel unmap/protect/free of address spaces, `process-kill` through a kill word checked on the way to ring 3, every frame back to the pool | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D87 | Threads and signals of a foreign process (proposed): a task per ring-3 thread, `clone` through a kernel copy of the caller's user area, waits on a per-thread wake word (futex queues, sleeps, epoll/eventfd in Lisp), signals delivered on the way out to ring 3 by a `:signal` word and Linux's `rt_sigframe`, TLB shootdowns at unmap and protect | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D88 | Position-independent and dynamically linked programs (proposed): `ET_DYN` images at fixed bases, the `PT_INTERP` loader read from the process's root (`run-program :root`) with `AT_BASE`/`AT_PHDR`/`AT_ENTRY`, `PT_GNU_STACK` honoured, file-backed private `mmap` as copies filled on first touch from the descriptor's bytes | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D89 | Processes (proposed): `fork` by copy-on-write address spaces over 32-bit frame reference counts in the kernel (`GENERIC-ADDRESS-SPACE-FORK`, `GENERIC-USER-UNSHARE`), `execve` rewriting the running thread's CR3 and frame, children and `wait4`, pipes over a 64 KiB buffer, close-on-exec, `/dev/null`, `/dev/tty`, `/proc/self` | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D90 | Performance and limits of foreign programs (proposed): PCIDs cached per CPU in 8 slots checked against the TLB generation, a global entry area, files read and written by range (handler operations `:size`, `:read-range`, `:write-range`, `:truncate`; one open file per path), frames above 4 GiB identity-mapped in slot 0 for the frame pool | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D91 | The console as a terminal for programs: `run-program :terminal t`, termios and the terminal `ioctl`s, a line discipline in Lisp run by an input thread while a program holds the console (echo, erase, Ctrl-C/Ctrl-\ to the foreground group, raw mode) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D92 | Job control: stop signals stop a whole process, taken in place inside blocking waits so the call goes on after SIGCONT; wait4's WUNTRACED and WCONTINUED; SIGTTIN for terminal reads from background groups; stops discarded in orphaned groups | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D93 | Shared file pages (proposed): a page cache in Lisp of frames the kernel counts; a file mapping's page maps a cached frame read-only and copy-on-write (`GENERIC-USER-MAP-FRAME`, `GENERIC-USER-SHARE`, `GENERIC-FRAME-RELEASE`); changes of a file forget its frames | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+
+## 3. Retained decisions
+
+- 16-byte objects, 4-bit lowtags, SBCL widetags (OBJECT-LAYOUT).
+- Calls through fdefn `raw-addr` slots; RAX/RCX/RDX/RDI/RSI convention.
+- 32 KiB pages, 512 B cards, six generations, stop-the-world, conservative
+  stacks with precise heap.
+- FASLs and cores are real COFF/PE files readable by standard tools.
+
+## 4. Open issues and limitations
+
+- Immobile space fragmentation; no compaction.
+- Saved image < 4 GiB.
+- Images are interim (SAVE-RESTORE.md 8, D37): restore only under the kernel
+  and cold set that saved them, into a running session; no PE core yet.
+- NTFS volumes (D69, D71) are written without a journal, only when Windows
+  left them clean, and a file must fit its MFT record (no extension records);
+  no DOS names, compression or encryption are written, alternate data streams
+  and reparse-point targets are not read.
+- Memory-mapped files (D72, D73) are demand paged from bytes read whole when
+  mapped, and a sync stores the whole file; not coherent with streams. Region
+  pages are not evicted under memory pressure (D73).
+- LFS (D55, LFS.md) reads and writes files whole and copies the directory
+  path on every change. The network stack (D44) so far has virtio-net,
+  Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP (no renewal), a DNS resolver
+  (A records) and client-side TCP (no window scaling, SACK or TIME-WAIT), all
+  polled; under Hyper-V, NetVSC (D66, NVSP up to 6.0, no offloads).
+- The VMBus and StorVSC constants of DATA-DISK.md 8-9 come from the Linux and
+  FreeBSD drivers, as VMBus has no public specification. They were confirmed
+  against a Windows 11 host, with one correction (DATA-DISK.md 16.3); other
+  hosts may differ.
+- The data disk's host-side FAT32 tests, crash simulation and VMBus golden-byte
+  tests (DATA-DISK.md 12.1) are not written yet (DATA-DISK.md 14).
+- No IOMMU: DMA-capable devices (and NT drivers) are trusted.
+- SYS-RAW.md 11.1 assembler examples use an informal syntax; LAP.md is
+  authoritative.
+- Single-pass stop-the-world only; no concurrent or incremental GC.
+- Non-ASCII package/symbol names rely on the string encoding of
+  OBJECT-LAYOUT 10.2.
+- Physical vs. virtual memory, intrinsic names, constants, and the reading
+  order were cross-checked across all documents (D33-D35).
+- None of the documents has been validated against an implementation.
+- The warm loader (D41, COLD.md 6.8) implements only `REL32`/`ADDR64` and
+  the actions DEFINE-FUNCTION, SET-SYMBOL-VALUE, CALL-THUNK and
+  SET-SYMBOL-ADDRESS. It has no `.lsym`/`.lfdefn`/`.llayout`, no GC
+  registration and no load atomicity (FASL.md 7.5-7.6). Warm code is not in
+  the kernel's member table, so run-time `load-bundle` and images cannot
+  resolve against it. The cold bundle is still embedded in the kernel.
+- Self-hosting (D42) has these limits:
+  - Code loaded by `fasload` stays in the DMA pool for good, and is not in the kernel's member table, so images cannot hold it.
+  - Files compiled on the target live only in the volume in memory.
+  - Compiling and loading in QEMU under TCG takes minutes.
+  - The target writes its disk only into memory: nothing yet writes it to a disk through the block driver (D49) or a mounted volume (D50). D48 rebuilds the compiler, the runtime, the initrd, the kernel and the disk image on the target.
+  - The compiler state left by the first compilation (macros, specials) is still present during the second. This is harmless only while nothing in the compiler's source is used before it is defined.
+- `unwind-protect` cleanups do not yet defer interrupts (D39). The kernel
+  takes timer interrupts and preempts threads (D45), but a switch only runs
+  another thread: no handler runs Lisp in the interrupted thread, so nothing
+  can run inside a cleanup yet. CLC's `cg-uwp` must set `INTERRUPTS_DISABLED`
+  around its cleanups before deferred handlers or `interrupt-thread` exist.
+- M5 (D45) is complete through step 5, SMP. Threads run on every CPU under a
+  preemptive scheduler (10 ms slices of the 1000 Hz local APIC timer), with
+  pseudo-atomic sections, per-thread cons chunks and TLS, and a collector that
+  scans every thread. Each thread's stack and values buffer are scanned as
+  validated ambiguous roots, not pinned. The APs are started by an INIT-SIPI
+  broadcast, and collections stop the world by IPI. The remaining
+  simplifications are listed in D45: one kernel lock, one ring with no run
+  queues and APs started by broadcast (D51 checks them against the MADT).
+  The synchronous TLB shootdown (D70) serves memory regions only; D64's
+  guard pages stay lazy.
+- M6 (D47) has begun. Threads block on a word (`%wait-word`), and device
+  vectors count interrupts that wake them. virtio-net receives by MSI-X, and
+  COM1 input arrives through the I/O APIC, routed from the MADT (D51).
+  `sleep` blocks. The PS/2 and Hyper-V keyboards interrupt too (D51, D54);
+  NVMe (D52) and StorVSC (D53) sit behind the block interface, and LFS
+  volumes (D55) mount beside FAT32 ones. Not yet done: level-triggered
+  lines. The old
+  compiler's storage drivers stay polled. The TLS area is 3808
+  slots, not 4064, because CLC's values buffer takes its top 2 KiB.
+
+## 5. Validation record
+
+After each verified implementation step, add a bullet at the top of the file for its area (newest
+first, dated):
+
+| File | Covers |
+|---|---|
+| [validation-kernel-and-compiler.md](decisions/validation-kernel-and-compiler.md) | The specification checks; the kernel, cross-compiler, GC, heap objects and the OS session's evaluator (M0-M4); interrupts and threads (M5) |
+| [validation-os-and-devices.md](decisions/validation-os-and-devices.md) | The bootable OS, console, Hyper-V, the data disk, library FASLs, images, the cold and warm loads, keyboards |
+| [validation-clc.md](decisions/validation-clc.md) | CLC, the ANSI test suite, self-hosting, genesis |

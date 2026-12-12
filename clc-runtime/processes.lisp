@@ -51,6 +51,8 @@
   (children '())                        ; the children it has not waited for
   (pgid 0) (sid 0)                      ; its process group and session
   (terminal nil)                        ; its controlling terminal, a %TTY (D91), or NIL
+  (stopped nil)                         ; the stop signal it is stopped by (D92), or NIL
+  (report nil)                          ; for its parent's wait4: (:STOPPED . signal), :CONTINUED or NIL
   (cloexec (make-hash-table))           ; fd -> T for the descriptors closed at execve
   (break-start 0) (break 0)             ; brk: the heap's first byte and its end
   (map-next #x100000000000))            ; where the next anonymous mmap goes
@@ -1396,7 +1398,10 @@ deliver or the end of its process interrupts (:INTERRUPTED) or the monotonic clo
   (do () (nil)
     (let ((seen (%mem-ref32 (+ block #x60))))
       (cond ((funcall test) (return :done))
-            ((or (/= 0 (%mem-ref32 (+ block #x7C))) (/= 0 (%mem-ref32 (+ block #x64)))) (return :interrupted))
+            ((or (/= 0 (%mem-ref32 (+ block #x7C))) (/= 0 (%mem-ref32 (+ block #x64))))
+             ;; a stop is taken in place, and the wait goes on after SIGCONT (D92)
+             (unless (and (= 0 (%mem-ref32 (+ block #x7C))) (%stops-in-wait block))
+               (return :interrupted)))
             ((and deadline (>= (%monotonic-ns) deadline)) (return :timeout))
             ;; at most 10 ticks at a time: a tick only approximates a millisecond (as in SLEEP)
             (t (%wait-word (+ block #x60) seen
@@ -1575,15 +1580,16 @@ REQUEUE-ADDRESS; returns how many it woke and moved."
 (defconstant %+unblockable+ (logior (ash 1 8) (ash 1 18)) "SIGKILL and SIGSTOP's bits.")
 
 (defun %default-ignored-p (signal)
-  ;; SIGCHLD, SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU (no job control), SIGURG, SIGWINCH
-  (member signal '(17 18 19 20 21 22 23 28)))
+  ;; SIGCHLD, SIGCONT (which continues a stopped process all the same, D92), SIGURG, SIGWINCH
+  (member signal '(17 18 23 28)))
 
 (defun %signal-update-locked (task)
   "Sets TASK's :SIGNAL word when a signal it does not block is pending, else clears it; wakes it when
 one is.  Under its process's lock."
   (let ((block (%task-block task)))
     (unless (eql block 0)
-      (let ((ready (/= 0 (logandc2 (%task-pending task) (%task-mask task)))))
+      (let ((ready (or (/= 0 (logandc2 (%task-pending task) (%task-mask task)))
+                       (process-stopped (%task-process task)))))
         (%mem-set32 (+ block #x64) (if ready 1 0))
         (when ready (%wake-task task))))))
 
@@ -1592,17 +1598,115 @@ one is.  Under its process's lock."
 
 (defun %signal-task (task signal)
   "Sends SIGNAL to TASK: pending until it does not block it."
-  (let ((process (%task-process task)))
-    (if (= signal 9)
-        (%process-end process nil 9)
-        (call-with-mutex
-         (process-lock process)
-         (lambda ()
-           (let ((action (aref (process-actions process) signal)))
-             (unless (or (and action (eql (first action) 1))
-                         (and (or (null action) (eql (first action) 0)) (%default-ignored-p signal)))
-               (setf (%task-pending task) (logior (%task-pending task) (ash 1 (1- signal))))
-               (%signal-update-locked task))))))))
+  (let* ((process (%task-process task))
+         ;; D92: a stop from the terminal is discarded in an orphaned group
+         (discard (and (member signal '(20 21 22)) (%default-action-p process signal)
+                       (%orphaned-group-p (process-pgid process) (process-sid process)))))
+    (cond ((= signal 9) (%process-end process nil 9))
+          (t
+           (when (= signal 18) (%process-continue process))
+           (call-with-mutex
+            (process-lock process)
+            (lambda ()
+              (when (%stop-signal-p signal)    ; a stop forgets a pending SIGCONT
+                (dolist (k (process-tasks process)) (setf (%task-pending k) (logandc2 (%task-pending k) (ash 1 17)))))
+              (let ((action (aref (process-actions process) signal)))
+                (unless (or discard
+                            (and action (eql (first action) 1))
+                            (and (or (null action) (eql (first action) 0)) (%default-ignored-p signal)))
+                  (setf (%task-pending task) (logior (%task-pending task) (ash 1 (1- signal))))
+                  (%signal-update-locked task)))))))))
+
+;;; Job control (D92)
+
+(defconstant %+stop-bits+ (ash #b1111 18) "The pending bits of SIGSTOP, SIGTSTP, SIGTTIN and SIGTTOU.")
+
+(defun %stop-signal-p (signal)
+  (member signal '(19 20 21 22)))
+
+(defun %default-action-p (process signal)
+  (let ((action (aref (process-actions process) signal)))
+    (or (null action) (eql (first action) 0))))
+
+(defun %orphaned-group-p (pgid sid)
+  "True when no live process of group PGID has a live parent in another group of session SID:
+POSIX's orphaned process group, which nothing could continue once stopped (D92)."
+  (notany (lambda (p)
+            (and (= (process-pgid p) pgid) (not (%process-ended-p p))
+                 (let ((parent (process-parent p)))
+                   (and parent (not (%process-ended-p parent))
+                        (/= (process-pgid parent) pgid) (= (process-sid parent) sid)))))
+          (%all-processes)))
+
+(defun %notify-parent (process)
+  "PROCESS stopped or continued: its parent gets SIGCHLD, unless its action has SA_NOCLDSTOP, and a
+wake-up for wait4."
+  (let ((parent (process-parent process)))
+    (when (and parent (not (%process-ended-p parent)))
+      (let ((action (aref (process-actions parent) 17)))
+        (unless (and action (logtest (second action) 1))
+          (%signal-process parent 17)))
+      (%wake-process parent))))
+
+(defun %process-stop (process signal)
+  "Stops PROCESS by SIGNAL, unless it is stopped or ended: each of its threads stops at its next
+return to ring 3 or in the wait it is blocked in (D92)."
+  (let ((first nil))
+    (call-with-mutex (process-lock process)
+                     (lambda ()
+                       (unless (or (process-stopped process) (%process-ended-p process))
+                         (setf (process-stopped process) signal
+                               (process-report process) (cons :stopped signal)
+                               first t)
+                         (dolist (k (process-tasks process)) (%signal-update-locked k)))))
+    (when first (%notify-parent process))))
+
+(defun %process-continue (process)
+  "SIGCONT: PROCESS forgets its pending stop signals and, if stopped, runs again (D92)."
+  (let ((was nil))
+    (call-with-mutex (process-lock process)
+                     (lambda ()
+                       (dolist (k (process-tasks process))
+                         (setf (%task-pending k) (logandc2 (%task-pending k) %+stop-bits+)))
+                       (when (process-stopped process)
+                         (setf (process-stopped process) nil (process-report process) :continued was t))
+                       (dolist (k (process-tasks process)) (%signal-update-locked k))))
+    (when was
+      (%wake-process process)
+      (%notify-parent process))))
+
+(defun %stopped-wait (task)
+  "Blocks TASK while its process is stopped: until SIGCONT or the process's end."
+  (let ((block (%task-block task)) (process (%task-process task)))
+    (do () ((or (not (process-stopped process)) (/= 0 (%mem-ref32 (+ block #x7C)))))
+      (let ((seen (%mem-ref32 (+ block #x60))))
+        (when (and (process-stopped process) (= 0 (%mem-ref32 (+ block #x7C))))
+          (%wait-word (+ block #x60) seen 100))))))
+
+(defun %job-control-point (task)
+  "Where TASK would take a signal: a pending stop signal with the default action that it does not
+block stops its process, and TASK waits while the process is stopped.  True when it stopped."
+  (let ((process (%task-process task)) (stop nil))
+    (call-with-mutex (process-lock process)
+                     (lambda ()
+                       (let ((ready (logandc2 (%task-pending task) (%task-mask task))))
+                         (dolist (signal '(19 20 21 22))
+                           (when (and (logbitp (1- signal) ready) (%default-action-p process signal))
+                             (setf (%task-pending task) (logandc2 (%task-pending task) (ash 1 (1- signal))))
+                             (unless stop (setq stop signal)))))))
+    (when stop (%process-stop process stop))
+    (let ((stopped (process-stopped process)))
+      (when stopped (%stopped-wait task))
+      (%signal-update task)
+      (or stop stopped))))
+
+(defun %stops-in-wait (block)
+  "%TASK-WAIT was interrupted: true when that was only a stop, taken here, so the wait goes on."
+  (let ((task (%task-of-thread (%current-thread-object))))
+    (and task (eql (%task-block task) block)
+         (%job-control-point task)
+         (= 0 (%mem-ref32 (+ block #x64)))
+         (= 0 (%mem-ref32 (+ block #x7C))))))
 
 (defun %live-tasks (process)
   (remove-if (lambda (task) (or (%task-exited task) (%thread-gone-p (%task-thread task)))) (process-tasks process)))
@@ -1793,9 +1897,14 @@ on.  A \"#!\" script runs its interpreter."
 
 (defun %sys-wait4 (task pid status-address options)
   "wait4: a child that ended (PID -1 any, a pid, 0 the caller's group, below -1 the group -PID),
-released, its status written Linux's way; 0 with WNOHANG while none has; -ECHILD without one."
+released, its status written Linux's way, or under WUNTRACED/WCONTINUED one that stopped or
+continued (D92); 0 with WNOHANG while none has; -ECHILD without one."
   (let* ((process (%task-process task)) (space (process-space process)))
-    (flet ((candidates ()
+    (flet ((reportable (child)
+             (let ((report (process-report child)))
+               (or (and (consp report) (logtest options 2))           ; WUNTRACED
+                   (and (eq report :continued) (logtest options 8))))) ; WCONTINUED
+           (candidates ()
              (remove-if-not (lambda (child)
                               (cond ((> pid 0) (= (process-pid child) pid))
                                     ((= pid -1) t)
@@ -1804,8 +1913,23 @@ released, its status written Linux's way; 0 with WNOHANG while none has; -ECHILD
                             (process-children process))))
       (do () (nil)
         (let* ((all (call-with-mutex (process-lock process) #'candidates))
-               (ended (find-if #'%process-ended-p all)))
+               (ended (find-if #'%process-ended-p all))
+               (reported (and (not ended) (find-if #'reportable all))))
           (cond ((null all) (return (- %+echild+)))
+                (reported
+                 ;; WUNTRACED, WCONTINUED (D92): reported once, not reaped
+                 (let ((report nil))
+                   (call-with-mutex (process-lock reported)
+                                    (lambda () (when (reportable reported)
+                                                 (setq report (process-report reported))
+                                                 (setf (process-report reported) nil))))
+                   (when report
+                     (return
+                       (if (or (= status-address 0)
+                               (%user-write-u32 space status-address
+                                                (if (consp report) (logior (ash (cdr report) 8) #x7F) #xFFFF)))
+                           (process-pid reported)
+                           (- %+efault+))))))
                 (ended
                  (process-wait ended)
                  (call-with-mutex (process-lock process)
@@ -1819,7 +1943,9 @@ released, its status written Linux's way; 0 with WNOHANG while none has; -ECHILD
                        (process-pid ended)
                        (- %+efault+))))
                 ((logtest options 1) (return 0))                      ; WNOHANG
-                ((eq (%task-wait (%task-block task) nil (lambda () (some #'%process-ended-p all))) :interrupted)
+                ((eq (%task-wait (%task-block task) nil
+                                 (lambda () (some (lambda (child) (or (%process-ended-p child) (reportable child))) all)))
+                     :interrupted)
                  (return (- %+eintr+)))))))))
 
 (defun %sys-setpgid (process pid pgid)
@@ -1997,6 +2123,7 @@ take it."
   "The kernel's return to ring 3 found TASK's :SIGNAL word set: the lowest signal it does not block
 goes to its handler (T), is dropped (T), or ends the process (NIL)."
   (let* ((process (%task-process task)) (signal nil) (action nil))
+    (%job-control-point task)
     (call-with-mutex
      (process-lock process)
      (lambda ()
@@ -2015,6 +2142,10 @@ goes to its handler (T), is dropped (T), or ends the process (NIL)."
                            (%signal-update-locked task)))))
     (cond ((null signal) t)
           ((and action (eql (first action) 1)) t)
+          ((and (%stop-signal-p signal) (or (null action) (eql (first action) 0)))
+           (%process-stop process signal)
+           (%stopped-wait task)
+           t)
           ((or (null action) (eql (first action) 0))
            (if (%default-ignored-p signal) t (progn (%process-end process nil signal) nil)))
           (t (%mem-set32 (+ block #x78) 0)
@@ -2198,9 +2329,14 @@ thread, which it returns."
 
 (defun %tty-read (process task terminal address count nonblock)
   "read of the terminal (D91): canonical, from one line; raw, what there is up to COUNT bytes, at
-least one.  End of file once for VEOF on an empty line; else it waits, and a signal interrupts it."
+least one.  End of file once for VEOF on an empty line; else it waits, and a signal interrupts it.
+A process outside the foreground group stops by SIGTTIN first (D92)."
   (do () (nil)
-    (let ((bytes nil) (eof nil))
+    (let ((bytes nil) (eof nil) (check (%tty-background-read process task terminal)))
+     (cond
+      ((integerp check) (return check))
+      ((eq check :again))
+      (t
       (call-with-mutex
        (%tty-lock terminal)
        (lambda ()
@@ -2233,11 +2369,31 @@ least one.  End of file once for VEOF on an empty line; else it waits, and a sig
             (nonblock (return (- %+eagain+)))
             (t (call-with-mutex (%tty-lock terminal) (lambda () (push task (%tty-waiters terminal))))
                (let ((outcome (unwind-protect (%task-wait (%task-block task) nil
-                                                          (lambda () (%tty-queue terminal)))
+                                                          (lambda () (or (%tty-queue terminal)
+                                                                         (%tty-background-p process terminal))))
                                 (call-with-mutex (%tty-lock terminal)
                                                  (lambda () (setf (%tty-waiters terminal)
                                                                   (remove task (%tty-waiters terminal) :count 1)))))))
-                 (when (eq outcome :interrupted) (return (- %+eintr+)))))))))
+                 (when (eq outcome :interrupted) (return (- %+eintr+)))))))))))
+
+(defun %tty-background-p (process terminal)
+  (and (eq (process-terminal process) terminal) (/= (process-pgid process) (%tty-pgrp terminal))))
+
+(defun %tty-background-read (process task terminal)
+  "NIL when PROCESS may read TERMINAL now; else SIGTTIN goes to its group and the stop is taken
+here (:AGAIN, when continued), or what the read returns: -EIO when SIGTTIN is ignored or blocked
+or the group is orphaned (D92)."
+  (cond ((not (%tty-background-p process terminal)) nil)
+        ((or (let ((action (aref (process-actions process) 21))) (and action (eql (first action) 1)))
+             (logbitp 20 (%task-mask task))
+             (%orphaned-group-p (process-pgid process) (process-sid process)))
+         (- %+eio+))
+        (t (%sys-kill process (- (process-pgid process)) 21)
+           (if (and (%default-action-p process 21) (%job-control-point task)
+                    (= 0 (%mem-ref32 (+ (%task-block task) #x64)))
+                    (= 0 (%mem-ref32 (+ (%task-block task) #x7C))))
+               :again
+               (- %+eintr+)))))
 
 (defun %tty-termios (terminal)
   "Linux's struct termios (36 bytes) of TERMINAL."

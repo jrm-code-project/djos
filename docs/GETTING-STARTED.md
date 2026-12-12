@@ -364,6 +364,8 @@ djos$ exit
 0
 ```
 
+Job control works as in a Linux shell: Ctrl-Z, `jobs`, `fg`, `bg`, `kill %1`.
+
 `:root "/data"` runs the program with the volume as its `/`, which a dynamically linked
 program needs for its loader and libraries. Without `:terminal` a program's output goes to
 `*standard-output*` and its input is at end of file. DECISIONS.md D85-D91 have the details.
