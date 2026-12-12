@@ -1627,3 +1627,51 @@ everything but the process-group calls. An interactive shell needs:
     no SIGTTIN or SIGTTOU guards reads and writes from background groups;
   - `VMIN`/`VTIME` timeouts (`VTIME` is ignored);
   - flow control (`IXON`) and `TCSBRK`.
+
+## D92. Job control
+
+**Status.** Proposed; after STRATEGY.md M11 (D91's "not covered").
+
+**Context.** D91 gives the console to a program as its terminal, and busybox `sh -i` turns on
+job control: it puts each job in a process group of its own, makes it the terminal's foreground
+group with `TIOCSPGRP`, and waits for it with `WUNTRACED`. Ctrl-Z sends SIGTSTP to that group, but
+DJOS ignored the stop signals, so a job could not be stopped, put in the background (`bg`) or
+brought back (`fg`).
+
+**Decision.**
+- **A stop is a process's.** A stop signal (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) with the default
+  action, taken by any of a process's threads, stops the whole process: the process records the
+  signal, every thread's `:SIGNAL` word is set while it is stopped, and each thread, at its next
+  return to ring 3 or in the wait it is blocked in, waits on its wake word until SIGCONT or the
+  end of the process. SIGKILL ends a stopped process; other signals stay pending until it runs.
+- **In place.** A thread blocked in a system call (sleep, read, wait4, futex, poll) takes a
+  default stop inside `%task-wait` and goes on waiting after SIGCONT, as Linux restarts a call that
+  no handler interrupted, so `sleep 1000` stopped and continued still sleeps its time. A signal
+  with a handler still interrupts the wait with -EINTR.
+- **SIGCONT** continues a stopped process whatever its action (then it is delivered like any
+  signal, ignored by default) and forgets pending stop signals; a stop signal forgets a pending
+  SIGCONT.
+- **The parent learns** of a stop and of a continuation: SIGCHLD unless its action has
+  `SA_NOCLDSTOP`, and a wake-up for `wait4`, which reports a stopped child under `WUNTRACED`
+  (`sig << 8 | #x7F`) and a continued one under `WCONTINUED` (`#xFFFF`), once each, without
+  reaping it.
+- **Orphaned groups.** SIGTSTP, SIGTTIN and SIGTTOU with the default action are discarded for a
+  process whose group no live process of the session has a parent outside (POSIX's orphaned
+  process group): nothing could continue it. A program `run-program` starts has no parent, so
+  Ctrl-Z cannot stop the program the listener waits for.
+- **Background reads.** A read of its controlling terminal by a process outside the terminal's
+  foreground group sends SIGTTIN to the process's group, then takes the stop in place and looks
+  again when continued; -EIO when SIGTTIN is ignored or blocked or the group is orphaned. A
+  background job that waits for input sees the foreground change within 10 ms and stops before
+  it can take a line typed for the shell.
+
+**Alternatives.**
+- *Stopping only the thread that took the signal.* Simpler, but POSIX stops the process, and a
+  multi-threaded program (Go) would keep running.
+- *Interrupting blocked calls with -EINTR, as before.* Busybox `sleep` would end on `fg`.
+
+**Consequences.**
+- `sleep 1000`, Ctrl-Z, `jobs`, `fg`, `bg`; and `cat &` stops at its first read and reads once
+  brought to the foreground.
+- Not covered: SIGTTOU for writes under `TOSTOP` and for `tcsetattr`/`TIOCSPGRP` from a background
+  group (ash ignores SIGTTOU anyway); `waitid`'s stop and continue reports; `/proc` states.
