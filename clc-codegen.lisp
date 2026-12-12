@@ -102,6 +102,7 @@
       (and (stringp x) (every (lambda (c) (< (char-code c) 256)) x))))
 
 (defun constant-index (x)
+  (when (symbolp x) (setf x (target-symbol x)))   ; DJOS-LET:LET and CL:LET are one constant
   (or (gethash x *unit-constants*)
       (progn (when (fn-raw *fn*) (error "Raw function ~S uses the constant ~S" (fn-name *fn*) x))
              (push x *unit-constant-list*)

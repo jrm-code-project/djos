@@ -10,6 +10,8 @@
 
 (defpackage "DJOS-DISK-IMAGE"
   (:use "COMMON-LISP")
+  (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
   (:export "MAKE-DISK-IMAGE" "WRITE-DISK-IMAGE" "READ-DISK-FILE" "GPT-VALID?" "ESP-GEOMETRY"
            "+SECTOR-BYTES+" "+ESP-FIRST-LBA+"
            "MAKE-VHDX" "WRITE-VHDX" "READ-VHDX" "CRC32C" "+VHDX-BLOCK-BYTES+"

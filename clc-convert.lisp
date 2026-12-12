@@ -228,7 +228,7 @@ names, which needs no gensym."
           (inits (mapcar (lambda (b) (if (consp b) (second b) nil)) bindings)))
       `((lambda ,vars (labels ((,name ,vars ,@body)) (,name ,@vars))) ,@inits))))
 
-(define-special let (form env)
+(define-special cl:let (form env)
   (if (and (second form) (symbolp (second form)))
       (convert (named-let-form form) env)
       (convert-plain-let form env)))

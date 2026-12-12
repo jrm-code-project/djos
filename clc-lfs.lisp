@@ -4,7 +4,9 @@
 ;;; what the target wrote, and replays every prefix of a change's writes to check that a crash
 ;;; anywhere leaves the old tree or the new one.
 
-(defpackage "DJOS-LFS" (:use "COMMON-LISP"))
+(defpackage "DJOS-LFS" (:use "COMMON-LISP")
+  (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
 
 (in-package "DJOS-CLC-TEST")
 

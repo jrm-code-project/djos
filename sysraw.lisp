@@ -6,6 +6,8 @@
 
 (defpackage "DJOS-SYSRAW"
   (:use "COMMON-LISP")
+  (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
   (:export "*INTRINSIC-TEMPLATES*" "INTRINSIC-TEMPLATE" "INTRINSIC-BYTES"
            "INTRINSIC-NAMES"))
 

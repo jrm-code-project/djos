@@ -4,7 +4,9 @@
 ;;; (tools/make-ntfs-fixture.ps1), which is kept packed in clc-tests/ntfs-fixture.bin.  CLC-QEMU
 ;;; ntfs-volume mounts the same disk on the target.
 
-(defpackage "DJOS-NTFS" (:use "COMMON-LISP"))
+(defpackage "DJOS-NTFS" (:use "COMMON-LISP")
+  (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
 
 (eval-when (:compile-toplevel :load-toplevel :execute) (require :sb-md5))
 

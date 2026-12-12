@@ -2688,7 +2688,7 @@ SBCL (a million steps through a tail call), and CLC compiles both of its forms e
   (is (equal '((1 . 4) (2 . 5)) (fold-right (lambda (a b state) (cons (cons a b) state)) '(1 2) '(4 5 6) '())))
   (is (eql 7 (fold-left #'+ 7 '())))
   (is (eql 500000500000 (fold-left #'+ 0 (loop for i from 1 to 1000000 collect i))))
-  (is (equal "DJOS-LET" (djos-clc::target-package-name 'fold-left))))
+  (is (equal "DJOS-SYSTEM" (djos-clc::target-package-name 'fold-left))))
 
 (test optimizer-rewrites
   ;; constant propagation, IF on a constant, NOT folded into the branches, the binding dropped

@@ -6,6 +6,8 @@
 
 (defpackage "DJOS-CONSTANTS"
   (:use "COMMON-LISP")
+  (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
   (:export "+WORD-BYTES+" "+OBJECT-ALIGNMENT+" "+FIXNUM-TAG-BITS+"
            "+LOWTAG-BITS+" "+LOWTAG-MASK+"
            "+INSTANCE-LOWTAG+" "+LIST-LOWTAG+" "+FUN-LOWTAG+" "+OTHER-LOWTAG+"

@@ -30,12 +30,16 @@
 
 (defpackage "DJOS-CLC"
   (:use "COMMON-LISP")
+  (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
   (:export "COMPILE-UNIT-TO-LAP" "COMPILE-UNIT-TO-OBJECT" "READ-SOURCE-FILE" "*HOST-TO-TARGET-PACKAGES*"))
 
 ;;; Target internals: the runtime's own functions and the compiler's primitives live in DJOS-SYSTEM,
 ;;; on the host and on the target alike.
 (defpackage "DJOS-SYSTEM"
-  (:use "COMMON-LISP"))
+  (:use "COMMON-LISP")
+  (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
 
 ;;; The metaobject protocol (D40): the runtime defines SB-MOP's own symbols, which the target's
 ;;; SB-MOP package exports as SBCL's does.
@@ -55,10 +59,14 @@
   "Host package names whose symbols belong to a differently named package on the target.")
 
 (defparameter *host-symbol-aliases*
-  '(("DJOS-LET" "LET" . "COMMON-LISP"))
+  '(("DJOS-LET" "LET" . "COMMON-LISP")
+    ("DJOS-LET" "FOLD-LEFT" . "DJOS-SYSTEM")
+    ("DJOS-LET" "FOLD-RIGHT" . "DJOS-SYSTEM"))
   "(host-package symbol-name . target-package): host symbols that are another package's on the
 target, one way only.  DJOS-LET:LET, the host's LET with the named form (named-let.lisp), is CL:LET
-there; DJOS-LET's other symbols (FOLD-LEFT, FOLD-RIGHT) are the target's DJOS-LET's.  Unlike
+there; the folds, DJOS-LET:FOLD-LEFT and FOLD-RIGHT, are the runtime's (lists.lisp), whose home is
+DJOS-SYSTEM (the target's DJOS-LET exports them), so CLC built on the host names them as CLC built
+on the target does.  Unlike
 *HOST-TO-TARGET-PACKAGES*, never mapped back (%DEFPACKAGE would make a target COMMON-LISP the
 host's DJOS-LET).")
 
@@ -72,6 +80,18 @@ host's DJOS-LET).")
                               *host-symbol-aliases*))
                name)))))
 
+(defun target-symbol (symbol)
+  "The host symbol that is SYMBOL's symbol on the target: for one of *HOST-SYMBOL-ALIASES*, the symbol
+of that name in the target package (DJOS-LET:LET is CL:LET), else SYMBOL.  Constants are kept under
+it, so DJOS-LET:LET and CL:LET are one constant as they are one symbol on the target."
+  (let* ((package (symbol-package symbol))
+         (alias (and package
+                     (find-if (lambda (alias)
+                                (and (string= (first alias) (package-name package))
+                                     (string= (second alias) (symbol-name symbol))))
+                              *host-symbol-aliases*))))
+    (or (and alias (find-symbol (symbol-name symbol) (cddr alias))) symbol)))
+
 (defun sys (name) (intern name "DJOS-SYSTEM"))
 
 ;;; ------------------------------------------------------------------------------------------
@@ -84,8 +104,8 @@ host's DJOS-LET).")
 ;;; the target unchanged.
 #+sbcl
 (let ((host-let (and (find-package "DJOS-LET") (find-symbol "LET" "DJOS-LET"))))
-  (when (and host-let (not (eq host-let 'let)))
-    (setf (gethash host-let *macros*) (lambda (form env) (declare (ignore env)) (cons 'let (rest form))))))
+  (when (and host-let (not (eq host-let 'cl:let)))
+    (setf (gethash host-let *macros*) (lambda (form env) (declare (ignore env)) (cons 'cl:let (rest form))))))
 (defvar *symbol-macros* (make-hash-table :test #'eq))
 (defvar *specials* (make-hash-table :test #'eq) "Symbols proclaimed special.")
 (defvar *constants* (make-hash-table :test #'eq) "symbol -> value of DEFCONSTANT.")

@@ -4,7 +4,9 @@
 ;;; descriptors Windows encoded, against a set-based model of the access check, and for
 ;;; attenuation that never escalates.
 
-(defpackage "DJOS-SECURITY" (:use "COMMON-LISP"))
+(defpackage "DJOS-SECURITY" (:use "COMMON-LISP")
+  (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
 
 (in-package "DJOS-CLC-TEST")
 
