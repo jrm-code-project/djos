@@ -1679,7 +1679,8 @@ brought back (`fg`).
 
 ## D93. Shared file pages
 
-**Status.** Proposed; STRATEGY.md's next step after M11 (D88's and D90's deferred page cache).
+**Status.** Proposed; built (2026-12-12, validation-kernel-and-compiler.md). STRATEGY.md's next
+step after M11 (D88's and D90's deferred page cache).
 
 **Context.** Every process fills its own private copy of each page of a file it maps (D88): two
 shells running at once each hold their own libc. Fork (D89) already shares frames copy-on-write

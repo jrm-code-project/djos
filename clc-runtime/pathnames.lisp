@@ -427,7 +427,18 @@
                          (and (>= (length key) (length point)) (string= point key :end2 (length point)))))
            %*mounts*))
 
+(defvar %*file-change-hooks* '()
+  "Functions (or their names) of a file key, called before the file changes: written, truncated,
+replaced, deleted or renamed (D93: the page cache forgets its pages).")
+
+(defun %file-changing (key)
+  (dolist (hook %*file-change-hooks*) (funcall hook key)))
+
 (defun %mount-call (mount operation key &rest arguments)
+  (when (member operation '(:store :write-range :truncate :delete :rename))
+    (%file-changing key)
+    (when (and (eq operation :rename) (stringp (first arguments)))
+      (%file-changing (concatenate 'string (car mount) (first arguments)))))
   (apply (cdr mount) operation (subseq key (length (car mount))) arguments))
 
 (defun %file-entry (pathname)
@@ -445,7 +456,8 @@ file for it."
   (let ((mount (%mount-of key)))
     (if mount
         (%mount-call mount :store key contents)
-        (setf (gethash key %*files*) (cons contents (setq %*file-clock* (+ %*file-clock* 1)))))))
+        (progn (%file-changing key)
+               (setf (gethash key %*files*) (cons contents (setq %*file-clock* (+ %*file-clock* 1))))))))
 
 ;;; Files by range (D90): a volume's own operations, or the same done over :ENTRY and :STORE
 

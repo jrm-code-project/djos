@@ -5,6 +5,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Shared file pages (D93, 2026-12-12): CLC-QEMU `shared-file-pages` (13 checks) passes under WHPX.
+  Ubuntu's bash runs three times from a FAT32 root:
+  - the first run fills the page cache with 175 pages of libc.so.6 and libtinfo.so.6;
+  - the second hits all 175 and adds none, and ld.so's relocations write into private copies
+    (copy-on-write) without disturbing the cached frames;
+  - libtinfo rewritten with its own bytes from Lisp: the cache forgets it, and the third run hits
+    libc's 154 pages and fills libtinfo's 21 again;
+  - after each run the pool holds exactly the cache's 175 frames.
+  - Regressions passed: glibc-programs, dynamic-programs, mapped-files, go-program, large-files,
+    shell-scripts, process-lifetime, high-frames, busybox-on-volumes, elf-program,
+    threads-and-signals, job-control.
+  - Full run with `--selfhost` under WHPX: 2000 checks, all passed.
 - Job control (D92, 2026-12-12): CLC-QEMU `job-control` (8 checks) passes under WHPX. In busybox
   `sh -i` on the listener (`shell-session`, shared with `interactive-shell`):
   - `sleep 1000`, Ctrl-Z: `^Z[1]+  Stopped                    sleep 1000`; `jobs` lists it;

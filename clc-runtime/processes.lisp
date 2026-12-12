@@ -216,7 +216,89 @@ not mapped or longer than LIMIT."
 (defun %fill-page (space v page)
   "Maps a page of ring 3 at PAGE for the mapping V: zeros, or its file's bytes there (zeros past
 the file's end, D88), then V's protection.  NIL when memory runs out.  The caller holds the
-process's memory lock."
+process's memory lock.  A page of an open file is shared through the page cache (D93)."
+  (let ((source (%vma-source v)))
+    (if (%open-file-p source)
+        (%fill-shared-page space v page source)
+        (%fill-private-page space v page))))
+
+;;; Shared file pages (D93)
+
+(defconstant %+page-cache-limit+ 16384 "The frames the page cache holds at most: 64 MiB.")
+(defvar %*page-cache* nil "File key -> a hash table of page offset -> frame; NIL until first used.")
+(defvar %*page-cache-count* 0 "The frames %*PAGE-CACHE* holds.")
+(defvar %*page-cache-hits* 0 "The pages filled from the cache.")
+(defvar %*page-cache-generation* 0 "Moved by every change of a file: a fill that began before does not add.")
+(defvar %*page-cache-lock* (make-mutex :name "page cache"))
+
+(defun %page-cache-lookup (key offset)
+  "The cached frame of file KEY's page at OFFSET, or NIL; and the cache's generation."
+  (call-with-mutex %*page-cache-lock*
+                   (lambda ()
+                     (let ((pages (and %*page-cache* (gethash key %*page-cache*))))
+                       (values (and pages (gethash offset pages)) %*page-cache-generation*)))))
+
+(defun %page-cache-add (key offset frame generation)
+  "Records FRAME, of which the cache now holds a count, as file KEY's page at OFFSET, unless the
+file changed since GENERATION or the page is there already: then the count goes back."
+  (let ((keep nil) (release '()))
+    (call-with-mutex
+     %*page-cache-lock*
+     (lambda ()
+       (unless %*page-cache* (setq %*page-cache* (make-hash-table :test 'equal)))
+       (when (>= %*page-cache-count* %+page-cache-limit+)
+         ;; full: let go of everything (mapped frames stay, by their own counts)
+         (maphash (lambda (k pages) (declare (ignore k))
+                    (maphash (lambda (o f) (declare (ignore o)) (push f release)) pages))
+                  %*page-cache*)
+         (clrhash %*page-cache*)
+         (setq %*page-cache-count* 0))
+       (when (= generation %*page-cache-generation*)
+         (let ((pages (or (gethash key %*page-cache*)
+                          (setf (gethash key %*page-cache*) (make-hash-table)))))
+           (unless (gethash offset pages)
+             (setf (gethash offset pages) frame)
+             (incf %*page-cache-count*)
+             (setq keep t))))))
+    (unless keep (push frame release))
+    (dolist (f release) (%frame-release f))))
+
+(defun %page-cache-forget (key)
+  "File KEY is about to change: the cache lets go of its pages."
+  (let ((release '()))
+    (call-with-mutex
+     %*page-cache-lock*
+     (lambda ()
+       (setq %*page-cache-generation* (+ %*page-cache-generation* 1))
+       (let ((pages (and %*page-cache* (gethash key %*page-cache*))))
+         (when pages
+           (maphash (lambda (o f) (declare (ignore o)) (push f release)) pages)
+           (decf %*page-cache-count* (hash-table-count pages))
+           (remhash key %*page-cache*)))))
+    (dolist (f release) (%frame-release f))))
+
+(pushnew '%page-cache-forget %*file-change-hooks*)
+
+(defun %fill-shared-page (space v page source)
+  "%FILL-PAGE for a page of the open file SOURCE: its cached frame, mapped read-only and
+copy-on-write; else a page of the process's own, filled, which the cache then holds too."
+  (let* ((key (%open-file-path source))
+         (offset (+ (%vma-offset v) (- page (%vma-start v)))))
+    (multiple-value-bind (frame generation) (%page-cache-lookup key offset)
+      (cond ((and frame (not (eql 0 (%user-map-frame space page frame))))
+             (incf %*page-cache-hits*)
+             (%protect-filled space v page))
+            ((%fill-private-page space v page)
+             (let ((shared (%user-share space page)))
+               (unless (eql shared 0) (%page-cache-add key offset shared generation)))
+             t)))))
+
+(defun %protect-filled (space v page)
+  (unless (= (%vma-protection v) 7)
+    (%protect-pages space page (+ page 4096) (%vma-protection v)))
+  t)
+
+(defun %fill-private-page (space v page)
   (and (not (eql 0 (%user-map space page)))
        (let* ((source (%vma-source v))
               (from (and source (+ (%vma-offset v) (- page (%vma-start v)))))
@@ -229,9 +311,7 @@ process's memory lock."
          (when (and bytes (> (length bytes) 0))
            ;; the page was just mapped writable: the copy cannot fault
            (%user-copy-out (%octet-data bytes) space page (length bytes)))
-         (unless (= (%vma-protection v) 7)
-           (%protect-pages space page (+ page 4096) (%vma-protection v)))
-         t)))
+         (%protect-filled space v page))))
 
 (defun %protect-pages (space start end protection)
   (when (< start end)

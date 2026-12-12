@@ -407,8 +407,8 @@ spec and DECISIONS.md, never silently.
    Measured under `-smp 4` (D63): small objects no longer take it, and large objects are limited by
    memory bandwidth, not the lock. (Quicklisp: `quickload` compiles natively, and with
    `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.)
-4. After M11: D90's PCID path on a CPU that offers it (a Hyper-V VM); shared library frames
-   between processes (D88, D89). Job control is built (D92).
+4. After M11: D90's PCID path on a CPU that offers it (a Hyper-V VM). Job control (D92) and
+   shared file pages (D93) are built; the ELF loader's own segments could share the same way.
 
 ---
 

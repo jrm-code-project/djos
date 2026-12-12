@@ -635,7 +635,8 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (%*hv-keyboard-rings*) (%*vmbus-state* . :unknown) (%*keyboard-routed*)
     (%*console-line*) (%*console-after-cr*) (%*console-vector* . 0) (%*console-event-flag*)
     (%*interface*) (%*netvsc-nic*) (%*block-devices* . :unknown) (%*volumes*) (%*lfs-mounts*) (%*ntfs-mounts*) (%*mounts*)
-    (%*wake-words*) (%*regions*) (%*region-next* . :unknown) (%*region-free*) (%*mapped-files*) (%*framebuffer*) (%*processes*) (%*open-files*))
+    (%*wake-words*) (%*regions*) (%*region-next* . :unknown) (%*region-free*) (%*mapped-files*) (%*framebuffer*) (%*processes*) (%*open-files*)
+    (%*console-tty*) (%*page-cache*) (%*page-cache-count* . 0) (%*page-cache-hits* . 0))
   "The variables that describe the machine of one boot (its devices and their DMA memory, the VMBus,
 the console's interrupts, the mounted volumes), each with the value a boot starts with.  An image
 sets them back when it boots (%IMAGE-START).  A runtime file that keeps such state adds its

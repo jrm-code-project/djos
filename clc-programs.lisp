@@ -488,6 +488,84 @@ and that no system call failed."
     (is (not lacks) "~A" (and lacks (subseq output lacks (min (length output) (+ lacks 200))))))
   (is (search "DJOS: compiled code returned" output)))
 
+(test shared-file-pages
+  "Processes share the pages of the files they map (D93): Ubuntu's bash, whose loader maps libc and
+libtinfo from their files, runs three times.  The first run fills the page cache; the second
+finds its pages there, writes into its private copies of them (relocations, copy-on-write) and
+adds none; rewriting libtinfo, with the same bytes, makes the cache forget it, and the third run
+fills it again.  The frame pool's use comes back after each run but for the cache's pages."
+  (let ((disk (merge-pathnames (format nil "djos-root-~D.img" (random 1000000 (make-random-state t)))
+                               (uiop:temporary-directory))))
+    (djos-disk-image:write-disk-image disk (rootfs-files *ubuntu-rootfs* *ubuntu-test-files*) :size-mib 64)
+    (unwind-protect
+         (let* ((output
+                  (boot-split
+                   `((in-package "DJOS-CL-USER")
+                     (djos-system::mount-disks)
+                     (defun cached-keys ()
+                       (let ((keys '()))
+                         (when djos-system::%*page-cache*
+                           (maphash (lambda (k v) (declare (ignore v)) (push k keys)) djos-system::%*page-cache*))
+                         keys))
+                     (defun bash (command)
+                       (let* ((status nil)
+                              (text (with-output-to-string (s)
+                                      (setq status (djos-system::run-program "/usr/bin/bash" :arguments (list "-c" command)
+                                                                                             :root "/djos" :output s :error-output s)))))
+                         (sleep 1/2)
+                         (format t "~&RUN ~S ~S ~S CACHE ~D HITS ~D FRAMES ~D TINFO ~:[NIL~;T~]~%"
+                                 command status text djos-system::%*page-cache-count* djos-system::%*page-cache-hits*
+                                 (djos-system::pool-frames-used)
+                                 (find-if (lambda (k) (search "libtinfo" k)) (cached-keys)))))
+                     (format t "~&START FRAMES ~D~%" (djos-system::pool-frames-used))
+                     (bash "echo one $((6*7))")
+                     (bash "echo two $((6*7))")
+                     (format t "~&KEYS ~S~%" (cached-keys))
+                     (let* ((path (find-if (lambda (k) (search "libtinfo" k)) (cached-keys)))
+                            (bytes (with-open-file (s path :element-type '(unsigned-byte 8))
+                                     (let ((b (make-array (file-length s) :element-type '(unsigned-byte 8))))
+                                       (read-sequence b s) b))))
+                       (with-open-file (s path :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+                         (write-sequence bytes s))
+                       (format t "~&REWROTE ~A ~D~%" path (length bytes)))
+                     (bash "echo three $((6*7))")
+                     (djos-system::unmount))
+                   :timeout 600 :memory 1024
+                   :qemu-arguments (list "-cpu" "max" "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
+                                         "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on")))
+                (runs (let ((all '()) (at 0))
+                        (do () (nil)
+                          (let ((p (search "RUN \"" output :start2 at)))
+                            (unless p (return (nreverse all)))
+                            (let ((line (subseq output p (position #\Newline output :start (search " TINFO " output :start2 p)))))
+                              (push (read-from-string (format nil "(~A)" (substitute #\Space #\: line))) all))
+                            (setq at (1+ p)))))))
+           (format t "~&~{~S~%~}" runs)
+           (format t "~&~A~%" (let ((k (search "KEYS" output))) (and k (subseq output k (position #\Newline output :start k)))))
+           (is (= 3 (length runs)) "~A" (subseq output (max 0 (- (length output) 3000))))
+           (when (= 3 (length runs))
+             (destructuring-bind (one two three) runs
+               ;; (RUN command status text CACHE n HITS n FRAMES n TINFO t-or-nil)
+               (flet ((field (run name)
+                        (second (member name run :test (lambda (a b) (and (symbolp b) (string= a (symbol-name b))))))))
+                 (is (equal (list (third one) (fourth one)) (list 0 (format nil "one 42~%"))))
+                 (is (equal (list (third two) (fourth two)) (list 0 (format nil "two 42~%"))))
+                 (is (equal (list (third three) (fourth three)) (list 0 (format nil "three 42~%"))))
+                 (is (> (field one "CACHE") 50) "the first run cached ~D pages" (field one "CACHE"))
+                 (is (<= (field two "CACHE") (field one "CACHE")) "the second run added pages: ~D, ~D" (field one "CACHE") (field two "CACHE"))
+                 (is (> (- (field two "HITS") (field one "HITS")) 50) "the second run's hits: ~D" (- (field two "HITS") (field one "HITS")))
+                 (is (eq (field two "TINFO") 't))
+                 (is (search "REWROTE" output))
+                 (is (eq (field three "TINFO") 't) "the third run maps libtinfo again")
+                 (is (< (- (field three "HITS") (field two "HITS")) (- (field two "HITS") (field one "HITS")))
+                     "the third run filled libtinfo's pages again: hits ~D, then ~D"
+                     (- (field two "HITS") (field one "HITS")) (- (field three "HITS") (field two "HITS")))
+                 (is (<= (abs (- (- (field two "FRAMES") (field two "CACHE")) (- (field one "FRAMES") (field one "CACHE")))) 64)
+                     "the pool's use, the cache's pages aside: ~D then ~D"
+                     (- (field one "FRAMES") (field one "CACHE")) (- (field two "FRAMES") (field two "CACHE"))))))
+           (is (not (search "DJOS lacks system call" output))))
+      (ignore-errors (delete-file disk)))))
+
 (test dynamic-programs
   "Programs of a distribution run from a volume that is their root (D88, STRATEGY.md M11 step 7):
 Alpine's busybox (ET_DYN, PT_INTERP /lib/ld-musl-x86_64.so.1) and apk, whose libraries musl's
