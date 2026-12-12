@@ -1472,3 +1472,92 @@ A shell needs more:
   - `/proc` beyond `self`;
   - pipes larger than 64 KiB in one atomic write;
   - shared library frames between unrelated processes (D88's copies stay).
+
+## D90. Performance and limits of foreign programs: PCIDs cached per CPU and a global entry area, files read and written by range, frames above 4 GiB through the physmap (proposed)
+**Status.** Proposed; STRATEGY.md M11 step 9.
+
+**Problem.** Three limits that D85 recorded as consequences remain:
+- **Every crossing flushes the TLB.** Entry and exit write CR3 with CR4.PCIDE off and no global
+  pages, so a system call, a timer tick or a fault in ring 3 flushes everything, twice.
+- **Files are whole.** A descriptor reads its file whole at `open` and writes it back whole at
+  `close`. A file larger than the free heap cannot be read. Two descriptors on one file hold two
+  copies, the last `close` wins, and `O_APPEND` from two processes loses writes.
+- **Frames come from below 4 GiB.** The pool carves frames from the boot heap, the largest
+  conventional region below 4 GiB, and reaches them through their identity addresses. Memory
+  above 4 GiB, which QEMU and real machines with more than 2-3 GiB put there, is never used.
+
+**Decision.**
+- **PCIDs, cached per CPU and checked against the TLB generation.**
+  - Where CPUID.1:ECX.PCID is set, `:cpu-tables-load` turns on CR4.PCIDE, and on every CPU
+    CR4.PGE. The kernel runs as PCID 0.
+  - The kernel's CR3 (CPU field `:kernel-cr3`) carries bit 63, so entering from ring 3 keeps
+    the TLB. The kernel's own flushes (`mov cr3, cr3`) flush PCID 0, as before.
+  - Each CPU has 8 PCID slots (1-8): a PML4 and the TLB generation (D64, D70) when its PCID was
+    last flushed. On the way out to ring 3, `:irq-return-user` looks the thread's PML4 up:
+    - found, at the current generation: CR3 = PML4 | PCID | bit 63, no flush;
+    - otherwise: the slot (found, or the next in turn) gets the PML4, and CR3 = PML4 | PCID
+      without bit 63, which flushes that PCID's entries.
+  - So every change to an address space that can leave stale entries must move the TLB
+    generation. `:tlb-shootdown` does already (unmap, protect, unshare, fork).
+    `:address-space-free` moves it too, because a freed PML4's frame may come back as another
+    address space's PML4, which must not find the old slot current.
+  - The entry area's 2 MiB pages (the CPU blocks, the IDT, the entry stacks, the entry text's
+    alias) are global (G, bit 8), so the crossing never misses on them. They never change
+    after boot.
+  - Without PCID: CR3 as before (no bit 63, no slots); global pages still save the entry area.
+- **Files by range.**
+  - The volume handler protocol gains `:size rest`, `:read-range rest offset count` (fewer
+    octets at the end of the file) and `:write-range rest offset octets` (extends the file;
+    a gap reads as zeros), and `:truncate rest size`.
+  - FAT32 implements them over the cluster chain: reads by runs of clusters, writes in place,
+    new clusters linked to the tail, then the directory entry's size.
+  - A handler without them (LFS, whose extents are checked whole; NTFS; the in-memory volume)
+    gets the same operations from `pathnames.lisp`, over `:entry` and `:store`, so callers see
+    one protocol.
+  - A regular file's descriptor no longer holds its bytes. It refers to an **open file**, one
+    per real path for every process, which keeps the size and a lock:
+    - `read`, `pread` and `sendfile` read a range;
+    - `write` and `pwrite` write through at the position, or under `O_APPEND` at the size,
+      taken under the open file's lock;
+    - `O_TRUNC` and `ftruncate` truncate;
+    - `fstat` and `lseek(SEEK_END)` use the open file's size.
+  - A file-backed mapping (D88) fills each page by a range read. The ELF loader reads the
+    headers and segments it needs by range.
+- **Frames above 4 GiB, reached through the physmap.**
+  - The UEFI stage records the conventional regions at or above 4 GiB, up to 8, in the interrupt
+    state block. PML4 slot 64 (`+phys-map-base+`) gets a PDPT of its own, mapping 0-4 GiB as
+    slot 0 does, and those regions with 2 MiB pages.
+  - The pool hands out physical addresses, as page tables need. The kernel reads and writes
+    every pool frame and every ring-3 page table through the physmap, at physical +
+    `+phys-map-base+`, whichever side of 4 GiB the frame is on.
+  - `GENERIC-USER-MAP` and `GENERIC-USER-QUERY` return the physmap address of the frame, so Lisp
+    code that fills a page (D72's pagers, the tests) is unchanged.
+  - The pool takes its 2 MiB chunks from the high regions first, then from the boot heap. Each
+    high region keeps its frames' counts (D89) in a table at its own start.
+
+**Alternatives.**
+- *INVPCID to flush a page or a PCID on every CPU.* It is precise, but not every CPU has it,
+  and QEMU's default model lacks it. The generation check needs only CR3 writes and costs one
+  flush of a PCID after a change.
+- *A PCID per address space for its whole life.* There are 4095 PCIDs and more address spaces
+  may exist; it also needs the flush on reuse that the slots give.
+- *A page cache keyed by file and offset.* It would also let processes share the frames of a
+  mapped file (D88). Range reads alone meet the limit; a cache can come later, behind the same
+  protocol.
+- *1 GiB pages for the physmap.* They save tables, but not every CPU has them; 2 MiB pages cost
+  one page directory per GiB.
+
+**Consequences.**
+- A system call no longer flushes the TLB. The suite measures a `getpid` round trip in cycles
+  (CLC-QEMU `system-call-cost`).
+- A program reads a file larger than the free heap, and two descriptors on one file, in one
+  process or two, see each other's writes.
+- Writes to a FAT32 file go to the volume as they are made, in place. The new data and the
+  directory entry are written in that order, but no longer as a new chain swapped in, so a crash
+  in the middle can leave part of a write (as on Linux without `fsync`).
+- Memory above 4 GiB is used for ring-3 frames and page tables. The heap and the DMA pool stay
+  below 4 GiB.
+- Not covered:
+  - mapped files shared between processes;
+  - `MAP_SHARED` file mappings, which stay whole-file (D72);
+  - the heap above 4 GiB.
