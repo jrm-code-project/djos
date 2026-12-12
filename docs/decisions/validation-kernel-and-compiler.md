@@ -5,6 +5,9 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D90's kernel parts, full run with `--selfhost` under WHPX (2026-12-12): 1965 checks, all
+  passed. In it `system-call-cost` measured 13,746 cycles a call (-cpu max) and 13,143 (default
+  model), twice the figure alone, with ten QEMUs beside it; `*system-call-cycles*` is now 30,000.
 - Frames above 4 GiB (D90, STRATEGY.md M11 step 9, 2026-12-12): CLC-QEMU `high-frames` (4 checks)
   passes under WHPX with 3 GiB. The boot records one region, 4-5 GiB, and identity-maps it.
   - 600 pages of an address space all come from above 4 GiB, and Lisp writes and reads each

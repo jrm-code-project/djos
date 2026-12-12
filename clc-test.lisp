@@ -905,10 +905,10 @@ preemption while Lisp threads compute with floats and collect on two CPUs (STRAT
 
 ;;; ---- the cost of a system call (D90, STRATEGY.md M11 step 9)
 
-(defparameter *system-call-cycles* 20000
+(defparameter *system-call-cycles* 30000
   "The most cycles a getpid round trip may cost on average (D90): entry, the Lisp dispatcher and
-exit.  Under WHPX it costs about 6,700, with or without global pages; neither WHPX nor TCG offers
-the guest PCID.")
+exit.  Under WHPX it costs about 6,700 alone and about 13,700 while the whole suite runs beside
+it, with or without global pages; neither WHPX nor TCG offers the guest PCID.")
 
 (defun cost-elf ()
   "A static executable that times, with RDTSC, 100,000 getpid calls, and then 20,000 rounds of a
