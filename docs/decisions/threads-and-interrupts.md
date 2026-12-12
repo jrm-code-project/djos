@@ -1097,7 +1097,9 @@ ring 3, an address space of its own and system calls. The kernel is not ready fo
   read and write in the handler protocol.
 - Frames come only from below 4 GiB. Frames above it would need slot 64 (`+phys-map-base+`)
   extended past what slot 0 maps.
-- Not covered: several threads per process, `fork`, signals, dynamic linking.
+- Not covered here: several threads per process, `fork`, signals, dynamic linking. They are later
+  steps of STRATEGY.md M11, each with its own decision.
+- D85's four steps are STRATEGY.md M11 steps 1-4.
 
 **Steps.** Each step is checked by the full suite before the next:
 1. GS base and the descriptor tables move to the entry area, still all ring 0. No test should

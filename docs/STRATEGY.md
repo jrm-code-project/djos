@@ -80,6 +80,7 @@ deviation.
 | M8 | In part (D65): the CLC runtime saves an image (`save-lisp-and-die`: its heap and the objects of its units) that a genesis kernel boots in place of the initrd, relinking the code and relocating the heap. It is an LFB1 bundle, not a PE/COFF image with the kernel inside, and needs the kernel it was saved with. The listener disks boot `\djos.core` from any FAT volume, the data disk included, and fall back to the initrd when it doesn't fit (D67). The image carries its kernel: a disk with another kernel starts that one from memory and hands it the image (D68). The old session's images restore into a running session (D37). |
 | M9 | In part (D44): polled virtio-net with ARP, IPv4, ICMP, UDP, DHCP, DNS and client TCP, enough to fetch over HTTP; under Hyper-V, NetVSC (D66), so Quicklisp downloads there too. No USB, AHCI, e1000 or hardening. |
 | M10 | Not started. |
+| M11 | Not started. Steps 1-4 are designed (D85, proposed); steps 5-9 need decisions of their own. |
 
 ### M0. Tooling baseline
 - Load LAP in the host Lisp; run its test suite (LAP.md 13).
@@ -183,6 +184,73 @@ Build in this order, each with the sim tests of section 9:
 - **Exit:** an unmodified vendor NIC driver and a storage miniport run
   alongside the native drivers and pass the same differential tests
   (WINDRV.md 12.2).
+
+### M11. Foreign programs: Linux ELF executables (after M5, M6)
+Unmodified x86-64 Linux programs run in ring 3, each in an address space of its own, beside the
+Lisp system, which stays in ring 0 (D24 as amended by D85). Each step ends in a test the suite
+runs. Steps 1-4 are D85's; every later step takes its own decision first.
+
+**Test programs.** DJOS itself stays free of C, but the test programs are foreign by definition.
+- Steps 2-3: the host writes minimal ELF files itself, from code assembled by clc-asm (a portable
+  ELF writer beside `disk-image.lisp`), so the early steps need no toolchain.
+- From step 4: pinned, checksummed static binaries (busybox linked with musl, a small Go program)
+  fetched into `build/` when missing, the way `clc-quicklisp.lisp` fetches Quicklisp.
+- From step 7: dynamically linked binaries and their libraries from a pinned distribution
+  root filesystem, on a data disk.
+
+1. **Entry area** (D85 step 1). GS base, the GDT, the TSS and the IDT move to the shared PML4 slot
+   511, and everything still runs in ring 0.
+   - **Exit:** the full suite (`--selfhost`) passes unchanged.
+2. **A ring-3 thread** (D85 step 2). Ring-3 descriptors; CPL checks and `swapgs` in `:irq-common`
+   and `:isr-common`; RIP range tests limited to ring-0 frames; the runlight read from the CPU's
+   current thread; exit to ring 3 through the entry stack; the collector skipping user frames.
+   - **Exit:** a CLC-QEMU test runs a hand-assembled ring-3 loop under `-smp 2` while Lisp threads
+     allocate. The loop is preempted, parked by collections and its registers stay unchanged; a
+     #GP or #PF in it ends only that thread.
+3. **System calls and a static ELF** (D85 step 3). SYSCALL entry and exit, the Lisp dispatcher, an
+   ELF loader for `ET_EXEC` (`PT_LOAD` segments, a zeroed `.bss`, the initial stack with argv,
+   envp and auxv), `write` and `exit_group`; `run-program` returns the exit status to Lisp.
+   - **Exit:** a host-written ELF prints a line on the console and its exit status reaches the
+     listener.
+4. **Files and memory** (D85 step 4). `GENERIC-USER-COPY`, CR4.SMEP and CR4.SMAP; descriptors on
+   CL streams (`openat`, `read`, `write`, `close`, `lseek`, `fstat`, `getdents64`); `brk`;
+   anonymous `mmap` and `munmap`; `arch_prctl` for the FS base, saved and restored at every thread
+   switch; `uname`, `getpid`, `clock_gettime`, `getrandom`.
+   - **Exit:** static busybox runs `cat`, `ls`, `wc` and `sha256sum` on files of a mounted FAT32
+     and LFS volume, and the output matches the host's.
+5. **Faults and process lifetime.** Demand-filled anonymous memory; `mprotect`; a fault the
+   program does not handle ends it with the matching status (SIGSEGV, SIGILL, SIGFPE); ending a
+   process from Lisp; every frame and page-table page of an ended process goes back to the frame
+   pool.
+   - **Exit:** 1,000 short-lived processes run in a row, some faulting, and the frame pool's free
+     count is back where it started.
+6. **Threads and signals.** `clone` with `CLONE_VM` and `CLONE_THREAD`, `set_tid_address`,
+   `futex` (wait, wake, requeue) on top of `%wait-word`, `exit`; `rt_sigaction`,
+   `rt_sigprocmask`, `sigaltstack` and delivery on the way out to ring 3 (signal frame,
+   `rt_sigreturn`); `tgkill`, `nanosleep`, `sched_yield`, `sched_getaffinity`; timers for the Go
+   runtime's preemption signal.
+   - **Exit:** a static Go program (goroutines, channels, its own collector, timers) runs to
+     completion under `-smp 4`, alongside Lisp threads and their collections.
+7. **Position-independent and dynamically linked programs.** `ET_DYN` executables loaded at a
+   chosen base; `PT_INTERP` (the dynamic loader) loaded from a volume, with `AT_BASE`, `AT_PHDR`,
+   `AT_ENTRY` in the auxiliary vector; file-backed private `mmap` with copy-on-write pages (D72's
+   mapped files are whole-file and shared, so this needs a decision); `PT_GNU_STACK` and
+   `PT_GNU_RELRO` honoured.
+   - **Exit:** dynamically linked programs from the pinned distribution (glibc and musl) run from
+     the data disk.
+8. **Processes.** `fork` with copy-on-write address spaces, `execve`, `wait4`, `pipe2`, `dup3`,
+   `chdir`, `getcwd`, process groups as far as a shell needs them, `/dev/null`, `/dev/tty` on the
+   console, a minimal `/proc/self` (`exe`, `maps`, `fd`).
+   - **Exit:** busybox `sh` runs a script with pipelines, redirection, subshells and `wait`, and its
+     output matches the host's.
+9. **Performance and limits.** PCID and global pages for the entry area, so a crossing no longer
+   flushes the TLB; a block-level read and write in the volume handler protocol (partial reads,
+   two descriptors on one file, `O_APPEND`); frames above 4 GiB through slot 64.
+   - **Exit:** a system-call round trip (`getpid`) costs under a set number of cycles, measured by
+     the suite; a program reads a file larger than the free heap.
+
+- **Exit for M11:** steps 1-9 pass in one run of the suite, and the listener runs busybox `sh`
+  interactively on the console.
 
 ---
 
@@ -339,6 +407,8 @@ spec and DECISIONS.md, never silently.
    Measured under `-smp 4` (D63): small objects no longer take it, and large objects are limited by
    memory bandwidth, not the lock. (Quicklisp: `quickload` compiles natively, and with
    `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.)
+4. M11 step 1: move GS base, the GDT, the TSS and the IDT into D85's entry area while everything
+   still runs in ring 0, and check that the full suite does not change.
 
 ---
 
