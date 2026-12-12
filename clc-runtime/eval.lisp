@@ -70,7 +70,7 @@ use the global definition.")
 (defun %body-parts (body &optional doc-allowed)
   ;; (values declarations forms)
   (let ((decls '()))
-    (loop
+    (do () (nil)
       (cond ((and (consp (first body)) (eq (car (first body)) 'declare)) (push (pop body) decls))
             ((and doc-allowed (stringp (first body)) (rest body)) (pop body) (setq doc-allowed nil))
             (t (return (values (nreverse decls) body)))))))
@@ -159,9 +159,9 @@ use the global definition.")
 (%define-evaluator setq (form env)
   (let ((pairs (cdr form)) (value nil))
     (when (oddp (length pairs)) (error "Odd number of arguments to SETQ: ~S" form))
-    (loop (when (null pairs) (return value))
-          (setq value (%eval-assign (first pairs) (second pairs) env))
-          (setq pairs (cddr pairs)))))
+    (do () ((null pairs) value)
+      (setq value (%eval-assign (first pairs) (second pairs) env))
+      (setq pairs (cddr pairs)))))
 
 (defun %eval-assign (symbol value-form env)
   (unless (symbolp symbol) (error "~S is not a variable." symbol))
@@ -312,10 +312,8 @@ use the global definition.")
                       (when (oddp (length args))
                         (error 'simple-program-error :format-control "Odd number of keyword arguments: ~S"
                                                      :format-arguments (list args)))
-                      (let ((specs (loop for tail on (cdr ll)
-                                         until (member (car tail) lambda-list-keywords)
-                                         collect (car tail)))
-                            (after (member-if (lambda (x) (member x lambda-list-keywords)) (cdr ll))))
+                      (let* ((after (member-if (lambda (x) (member x lambda-list-keywords)) (cdr ll)))
+                             (specs (ldiff (cdr ll) after)))
                         (unless (or (eq (car after) '&allow-other-keys) (getf args :allow-other-keys))
                           (%check-keywords args specs))
                         (key-items specs args env (if (eq (car after) '&allow-other-keys) (cdr after) after))))
@@ -397,8 +395,8 @@ use the global definition.")
   ;; the functions see each other: their environment is the one they are added to
   (let* ((cells (mapcar (lambda (d) (cons (first d) nil)) (second form)))
          (inner (%env-extend env :funs cells)))
-    (loop for d in (second form) for cell in cells
-          do (rplacd cell (%make-function (cons 'lambda (cdr d)) inner (first d))))
+    (mapc (lambda (d cell) (rplacd cell (%make-function (cons 'lambda (cdr d)) inner (first d))))
+          (second form) cells)
     (multiple-value-bind (decls body) (%body-parts (cddr form))
       (%eval-body body (%free-special-env inner (%declared-specials decls) '())))))
 
@@ -457,12 +455,11 @@ not standard, which might expand into RETURN."
                          ((eq head 'quote) nil)
                          (t (walk head) (walk-arguments (cdr x)))))))
              (walk-arguments (list)
-               (loop for tail on list
-                     do (let ((x (car tail)))
-                          (if (and name (eq x name))
-                              (return-from %block-exit-possible-p t)
-                              (walk x)))
-                     while (consp (cdr tail)))))
+               (do ((tail list (cdr tail))) ((atom tail))
+                 (let ((x (car tail)))
+                   (if (and name (eq x name))
+                       (return-from %block-exit-possible-p t)
+                       (walk x))))))
       (walk-arguments body)
       nil)))
 
@@ -474,12 +471,13 @@ not standard, which might expand into RETURN."
 (%define-evaluator tagbody (form env)
   (let* ((id (list 'tagbody))
          (body (cdr form))
-         (tags (loop for tail on body
-                     when (or (symbolp (car tail)) (integerp (car tail)))
-                       collect (cons (car tail) (cons id (cdr tail)))))
+         (tags (mapcon (lambda (tail)
+                         (when (or (symbolp (car tail)) (integerp (car tail)))
+                           (list (cons (car tail) (cons id (cdr tail))))))
+                       body))
          (inner (%env-extend env :tags tags)))
     (block run
-      (loop
+      (do () (nil)
         (setq body (catch id
                      (dolist (f body)
                        (unless (or (symbolp f) (integerp f)) (%eval f inner)))
@@ -504,10 +502,11 @@ not standard, which might expand into RETURN."
 
 (defun %split-environment-parameter (lambda-list)
   (let ((items '()) (env nil))
-    (loop (cond ((atom lambda-list) (return (values (append (nreverse items) lambda-list) env)))
-                ((eq (car lambda-list) '&environment)
-                 (setq env (second lambda-list) lambda-list (cddr lambda-list)))
-                (t (push (pop lambda-list) items))))))
+    (do () (nil)
+      (cond ((atom lambda-list) (return (values (append (nreverse items) lambda-list) env)))
+            ((eq (car lambda-list) '&environment)
+             (setq env (second lambda-list) lambda-list (cddr lambda-list)))
+            (t (push (pop lambda-list) items))))))
 
 (defun %macro-lambda-expression (name lambda-list body)
   ;; (named-lambda name (form env) ...) destructuring FORM by the macro lambda list
@@ -573,7 +572,7 @@ not standard, which might expand into RETURN."
                                                        :format-arguments (list name))))
 
 (defun %proper-list-p (x)
-  (loop (cond ((null x) (return t)) ((atom x) (return nil)) (t (setq x (cdr x))))))
+  (do ((x x (cdr x))) ((atom x) (null x))))
 
 (defun proclaim (spec)
   ;; a declaration specifier is a proper list headed by a symbol (or a type specifier)

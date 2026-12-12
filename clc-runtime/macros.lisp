@@ -8,7 +8,7 @@
 (eval-when (:compile-toplevel)
   (defun %parse-body (body &optional doc-allowed)
     (let ((decls '()) (doc nil))
-      (loop
+      (do () (nil)
         (cond ((and (consp (first body)) (eq (car (first body)) 'declare))
                (push (pop body) decls))
               ((and doc-allowed (stringp (first body)) (rest body) (null doc))
@@ -78,20 +78,25 @@
   (let ((k (gensym "KEY")))
     `(let ((,k ,key))
        (case ,k ,@(%literal-key-clauses clauses)
-         (t (%case-failure ,k ',(loop for c in clauses append (if (listp (first c)) (first c) (list (first c))))))))))
+         (t (%case-failure ,k ',(mapcan (lambda (c) (if (listp (first c)) (copy-list (first c)) (list (first c))))
+                                         clauses)))))))
 
 (defmacro ccase (keyplace &body clauses)
   ;; the STORE-VALUE restart sets KEYPLACE and tries again
   (let ((top (gensym "CCASE")) (v (gensym "V")))
     `(block ,top
-       (loop (restart-case
-                 (return-from ,top
-                   (case ,keyplace ,@(%literal-key-clauses clauses)
-                     (t (%case-failure ,keyplace ',(loop for c in clauses append (if (listp (first c)) (first c) (list (first c))))))))
-               (store-value (,v)
-                 :report (lambda (s) (format s "Supply a new value for ~S." ',keyplace))
-                 :interactive (lambda () (list (eval (read *query-io*))))
-                 (setf ,keyplace ,v)))))))
+       (do () (nil)
+         (restart-case
+             (return-from ,top
+               (case ,keyplace ,@(%literal-key-clauses clauses)
+                 (t (%case-failure ,keyplace
+                                   ',(mapcan (lambda (c)
+                                               (if (listp (first c)) (copy-list (first c)) (list (first c))))
+                                             clauses)))))
+           (store-value (,v)
+             :report (lambda (s) (format s "Supply a new value for ~S." ',keyplace))
+             :interactive (lambda () (list (eval (read *query-io*))))
+             (setf ,keyplace ,v)))))))
 
 (defmacro typecase (key &body clauses)
   (let ((k (gensym "KEY")))
@@ -111,14 +116,15 @@
 (defmacro ctypecase (keyplace &body clauses)
   (let ((top (gensym "CTYPECASE")) (v (gensym "V")))
     `(block ,top
-       (loop (restart-case
-                 (return-from ,top
-                   (typecase ,keyplace ,@clauses
-                     (t (%etypecase-failure ,keyplace '(or ,@(mapcar #'first clauses))))))
-               (store-value (,v)
-                 :report (lambda (s) (format s "Supply a new value for ~S." ',keyplace))
-                 :interactive (lambda () (list (eval (read *query-io*))))
-                 (setf ,keyplace ,v)))))))
+       (do () (nil)
+         (restart-case
+             (return-from ,top
+               (typecase ,keyplace ,@clauses
+                 (t (%etypecase-failure ,keyplace '(or ,@(mapcar #'first clauses))))))
+           (store-value (,v)
+             :report (lambda (s) (format s "Supply a new value for ~S." ',keyplace))
+             :interactive (lambda () (list (eval (read *query-io*))))
+             (setf ,keyplace ,v)))))))
 
 ;;; ---- iteration
 
@@ -132,7 +138,7 @@
               ,top
               (if ,end-test (go ,test) nil)
               ,@forms
-              (psetq ,@(loop for b in bindings when (and (consp b) (cddr b)) append (list (first b) (third b))))
+              (psetq ,@(mapcan (lambda (b) (when (and (consp b) (cddr b)) (list (first b) (third b)))) bindings))
               (go ,top)
               ,test)
            (return-from nil (progn ,@result)))))))
@@ -147,7 +153,7 @@
               ,top
               (if ,end-test (go ,test) nil)
               ,@forms
-              (setq ,@(loop for b in bindings when (and (consp b) (cddr b)) append (list (first b) (third b))))
+              (setq ,@(mapcan (lambda (b) (when (and (consp b) (cddr b)) (list (first b) (third b)))) bindings))
               (go ,top)
               ,test)
            (return-from nil (progn ,@result)))))))
@@ -313,7 +319,9 @@ the accessing form."
 
 (defmacro setf (&rest pairs &environment env)
   (cond ((null pairs) nil)
-        ((cddr pairs) `(progn ,@(loop for (place value) on pairs by #'cddr collect `(setf ,place ,value))))
+        ((cddr pairs) `(progn ,@(do ((tail pairs (cddr tail))
+                                     (forms '() (cons `(setf ,(first tail) ,(second tail)) forms)))
+                                    ((atom tail) (nreverse forms)))))
         ((symbolp (first pairs))
          (multiple-value-bind (expansion expanded) (%macroexpand-1 (first pairs) env)
            (if expanded `(setf ,expansion ,(second pairs)) `(setq ,(first pairs) ,(second pairs)))))
@@ -324,10 +332,10 @@ the accessing form."
 
 (defmacro psetf (&rest pairs &environment env)
   (let ((bindings '()) (setters '()))
-    (loop for (place value) on pairs by #'cddr
-          do (multiple-value-bind (temps vals stores setter) (%setf-expansion place env)
-               (push (list (mapcar #'list temps vals) stores value) bindings)
-               (push setter setters)))
+    (do ((tail pairs (cddr tail))) ((atom tail))
+      (multiple-value-bind (temps vals stores setter) (%setf-expansion (first tail) env)
+        (push (list (mapcar #'list temps vals) stores (second tail)) bindings)
+        (push setter setters)))
     ;; each place's subforms, then its value, left to right; then all the stores
     (let ((form `(progn ,@(reverse setters) nil)))
       (dolist (b bindings form)
@@ -375,11 +383,10 @@ the accessing form."
   (if (null (rest places))
       nil
       (let ((expansions (mapcar (lambda (p) (multiple-value-list (%setf-expansion p env))) places)))
-        `(let* ,(loop for e in expansions append (mapcar #'list (first e) (second e)))
+        `(let* ,(mapcan (lambda (e) (mapcar #'list (first e) (second e))) expansions)
            (multiple-value-bind ,(third (first (last expansions))) ,(fifth (first expansions))
-             ,@(loop for (e next) on expansions
-                     while next
-                     collect `(multiple-value-bind ,(third e) ,(fifth next) ,(fourth e)))
+             ,@(mapcar (lambda (e next) `(multiple-value-bind ,(third e) ,(fifth next) ,(fourth e)))
+                       expansions (rest expansions))
              ,(fourth (first (last expansions))))
            nil))))
 
@@ -388,10 +395,12 @@ the accessing form."
          (value (first (last places-and-value)))
          (expansions (mapcar (lambda (p) (multiple-value-list (%setf-expansion p env))) places))
          (result (gensym "OLD")))
-    `(let* ,(loop for e in expansions append (mapcar #'list (first e) (second e)))
+    `(let* ,(mapcan (lambda (e) (mapcar #'list (first e) (second e))) expansions)
        (let ((,result ,(fifth (first expansions))))
-         ,@(loop for (e next) on expansions
-                 collect `(multiple-value-bind ,(third e) ,(if next (fifth next) value) ,(fourth e)))
+         ,@(maplist (lambda (tail)
+                      (let ((e (first tail)) (next (second tail)))
+                        `(multiple-value-bind ,(third e) ,(if next (fifth next) value) ,(fourth e))))
+                    expansions)
          ,result))))
 
 (defmacro defsetf (access-fn update-fn-or-lambda-list &rest more)
@@ -436,9 +445,8 @@ the accessing form."
                      (push (list g form) bindings)
                      (dolist (b (%destructuring-bindings pattern g)) (push b bindings)))
                    (push (list pattern form) bindings))))
-        (loop
-          (cond ((null lambda-list) (return))
-                ((symbolp lambda-list)
+        (do () ((null lambda-list))
+          (cond ((symbolp lambda-list)
                  ;; a dotted tail takes the rest, like &rest
                  (bind lambda-list tail)
                  (setf state :rest)
@@ -496,22 +504,24 @@ the accessing form."
   ;; the CONTINUE restart lets the user give new values for PLACES, then tests again
   (let ((top (gensym "ASSERT")))
     `(block ,top
-       (loop (when ,test (return-from ,top nil))
-             (restart-case ,(if datum `(error ,datum ,@arguments) `(error "The assertion ~S failed." ',test))
-               (continue ()
-                 :report (lambda (s) (format s "Retry assertion~:[~; with new value~P for ~{~S~^, ~}~]."
-                                             ',places ,(length places) ',places))
-                 ,@(mapcar (lambda (p) `(setf ,p (%assert-prompt ',p))) places)))))))
+       (do () (nil)
+         (when ,test (return-from ,top nil))
+         (restart-case ,(if datum `(error ,datum ,@arguments) `(error "The assertion ~S failed." ',test))
+           (continue ()
+             :report (lambda (s) (format s "Retry assertion~:[~; with new value~P for ~{~S~^, ~}~]."
+                                         ',places ,(length places) ',places))
+             ,@(mapcar (lambda (p) `(setf ,p (%assert-prompt ',p))) places)))))))
 
 (defmacro check-type (place type &optional type-string)
   (let ((top (gensym "CHECK-TYPE")) (v (gensym "V")))
     `(block ,top
-       (loop (when (typep ,place ',type) (return-from ,top nil))
-             (restart-case (%check-type-error ',place ,place ',type ,type-string)
-               (store-value (,v)
-                 :report (lambda (s) (format s "Supply a new value for ~S." ',place))
-                 :interactive (lambda () (list (eval (read *query-io*))))
-                 (setf ,place ,v)))))))
+       (do () (nil)
+         (when (typep ,place ',type) (return-from ,top nil))
+         (restart-case (%check-type-error ',place ,place ',type ,type-string)
+           (store-value (,v)
+             :report (lambda (s) (format s "Supply a new value for ~S." ',place))
+             :interactive (lambda () (list (eval (read *query-io*))))
+             (setf ,place ,v)))))))
 
 
 (defmacro lambda-list-keywords-placeholder () nil)
@@ -588,7 +598,10 @@ the accessing form."
                                    (make-list initial-offset :initial-element '(:fixed nil))
                                    (when named (list (list :fixed name)))
                                    (mapcar (lambda (s) (list :slot (first s))) own))))
-           (slot-positions (loop for e in spec for i from 0 when (eq (first e) :slot) collect i))
+           (slot-positions (do ((tail spec (cdr tail))
+                                (i 0 (+ i 1))
+                                (positions '() (if (eq (first (car tail)) :slot) (cons i positions) positions)))
+                               ((null tail) (nreverse positions))))
            (name-index (+ (length parent-spec) initial-offset)))
       (declare (ignorable offset))
       (setf (gethash name *structures*) (list slots type named offset spec))
@@ -612,34 +625,37 @@ the accessing form."
                      `((%set-structure-printer ',name
                                                (lambda (o s d) (declare (ignore d))
                                                  (funcall ,(if (symbolp print-object) `#',print-object `#',print-object) o s)))))))
-           ,@(loop for c in constructors
-                   collect (let ((cname (first c)))
-                             (if (rest c)
-                                 ;; a BOA constructor: its lambda list names slots; others get defaults
-                                 (let* ((lambda-list (second c))
-                                        (vars (loop for item in lambda-list
-                                                    unless (member item lambda-list-keywords)
-                                                      collect (let ((x (if (consp item) (first item) item)))
-                                                                (if (consp x) (second x) x))))
-                                        (full (loop with state = :required
-                                                    for item in lambda-list
-                                                    do (when (member item lambda-list-keywords) (setf state item))
-                                                    collect (if (and (member state '(&optional &key)) (symbolp item)
-                                                                     (not (member item lambda-list-keywords)))
-                                                                (let ((s (assoc item slots)))
-                                                                  (if s (list item (second s)) item))
-                                                                item))))
-                                   `(defun ,cname ,full
-                                      ,(constructor-body
-                                        (mapcar (lambda (s) (if (member (first s) vars) (first s) (second s))) slots))))
-                                 ;; fresh variables: a slot may be named by a special variable,
-                                 ;; a keyword or a constant, and later initforms see the outer binding
-                                 (let ((vars (mapcar (lambda (s) (declare (ignore s)) (gensym "SLOT")) slots)))
-                                   `(defun ,cname (&key ,@(mapcar (lambda (s v)
-                                                                    (list (list (intern (symbol-name (first s)) "KEYWORD") v)
-                                                                          (second s)))
-                                                                  slots vars))
-                                      ,(constructor-body vars))))))
+           ,@(mapcar (lambda (c)
+                       (let ((cname (first c)))
+                         (if (rest c)
+                             ;; a BOA constructor: its lambda list names slots; others get defaults
+                             (let* ((lambda-list (second c))
+                                    (vars (mapcan (lambda (item)
+                                                    (unless (member item lambda-list-keywords)
+                                                      (list (let ((x (if (consp item) (first item) item)))
+                                                              (if (consp x) (second x) x)))))
+                                                  lambda-list))
+                                    (full (let ((state :required))
+                                            (mapcar (lambda (item)
+                                                      (when (member item lambda-list-keywords) (setf state item))
+                                                      (if (and (member state '(&optional &key)) (symbolp item)
+                                                               (not (member item lambda-list-keywords)))
+                                                          (let ((s (assoc item slots)))
+                                                            (if s (list item (second s)) item))
+                                                          item))
+                                                    lambda-list))))
+                               `(defun ,cname ,full
+                                  ,(constructor-body
+                                    (mapcar (lambda (s) (if (member (first s) vars) (first s) (second s))) slots))))
+                             ;; fresh variables: a slot may be named by a special variable,
+                             ;; a keyword or a constant, and later initforms see the outer binding
+                             (let ((vars (mapcar (lambda (s) (declare (ignore s)) (gensym "SLOT")) slots)))
+                               `(defun ,cname (&key ,@(mapcar (lambda (s v)
+                                                                (list (list (intern (symbol-name (first s)) "KEYWORD") v)
+                                                                      (second s)))
+                                                              slots vars))
+                                  ,(constructor-body vars))))))
+                     constructors)
            ,@(let ((keyword-constructor (find-if (lambda (c) (null (rest c))) constructors)))
                (when (and keyword-constructor (not type))
                  `((%set-layout-extra (%find-layout ',name) :constructor #',(first keyword-constructor)))))
@@ -655,17 +671,21 @@ the accessing form."
                    ,(cond ((eq vector-type 'list) `(copy-list ,object))
                           (vector-type `(copy-seq ,object))
                           (t `(copy-structure (%check-structure ,object ,layout)))))))
-           ,@(loop for s in slots for k from 0
-                   for accessor = (if conc-name (%symbolicate conc-name (first s)) (first s))
-                   append `((defun ,accessor (,object)
-                              ,(cond ((eq vector-type 'list) `(nth ,(accessor-index k) ,object))
-                                     (vector-type `(elt ,object ,(accessor-index k)))
-                                     (t `(%instance-ref (%check-structure ,object ,layout) ,(accessor-index k)))))
-                            ,@(unless (fourth s)
-                                `((defun (setf ,accessor) (value ,object)
-                                    ,(cond ((eq vector-type 'list) `(setf (nth ,(accessor-index k) ,object) value))
-                                           (vector-type `(setf (elt ,object ,(accessor-index k)) value))
-                                           (t `(%instance-set (%check-structure ,object ,layout) ,(accessor-index k) value))))))))
+           ,@(let ((k -1))
+               (mapcan (lambda (s)
+                         (let ((accessor (if conc-name (%symbolicate conc-name (first s)) (first s)))
+                               (index (accessor-index (incf k))))
+                           (list* `(defun ,accessor (,object)
+                                     ,(cond ((eq vector-type 'list) `(nth ,index ,object))
+                                            (vector-type `(elt ,object ,index))
+                                            (t `(%instance-ref (%check-structure ,object ,layout) ,index))))
+                                  (unless (fourth s)
+                                    (list `(defun (setf ,accessor) (value ,object)
+                                             ,(cond ((eq vector-type 'list) `(setf (nth ,index ,object) value))
+                                                    (vector-type `(setf (elt ,object ,index) value))
+                                                    (t `(%instance-set (%check-structure ,object ,layout)
+                                                                       ,index value)))))))))
+                       slots))
            ',name)))))
 
 (defmacro deftype (name lambda-list &body body)
@@ -710,19 +730,21 @@ the accessing form."
          (own (mapcar (lambda (spec)
                         (let ((spec (if (consp spec) spec (list spec))))
                           (let ((initargs '()) (initform nil) (initform-p nil) (readers '()) (writers '()))
-                            (loop for (key value) on (rest spec) by #'cddr
-                                  do (case key
-                                       (:initarg (push value initargs))
-                                       (:initform (setf initform value initform-p t))
-                                       (:reader (push value readers))
-                                       (:writer (push value writers))
-                                       (:accessor (push value readers) (push `(setf ,value) writers))))
+                            (do ((tail (rest spec) (cddr tail))) ((atom tail))
+                              (let ((value (second tail)))
+                                (case (first tail)
+                                  (:initarg (push value initargs))
+                                  (:initform (setf initform value initform-p t))
+                                  (:reader (push value readers))
+                                  (:writer (push value writers))
+                                  (:accessor (push value readers) (push `(setf ,value) writers)))))
                             (list (first spec) (nreverse initargs) initform-p initform readers writers))))
                       slot-specs))
          ;; secondary parents contribute their slots too
-         (extra (loop for p in (rest parent-types)
-                      append (remove-if (lambda (s) (or (assoc (first s) inherited) (assoc (first s) own)))
-                                        (gethash p *condition-slots*))))
+         (extra (mapcan (lambda (p)
+                          (copy-list (remove-if (lambda (s) (or (assoc (first s) inherited) (assoc (first s) own)))
+                                                (gethash p *condition-slots*))))
+                        (rest parent-types)))
          (slots (append (remove-if (lambda (s) (assoc (first s) own)) inherited) extra own))
          (default-initargs (rest (assoc :default-initargs options)))
          (report (second (assoc :report options)))
@@ -741,8 +763,9 @@ the accessing form."
           (%make-structure
            (or layout (setq layout (%find-layout ',name)))
            ,@(mapcar (lambda (s)
-                       (let ((default (let ((d (loop for (k v) on default-initargs by #'cddr
-                                                     when (member k (second s)) return (list v))))
+                       (let ((default (let ((d (do ((tail default-initargs (cddr tail))) ((atom tail) nil)
+                                                 (when (member (first tail) (second s))
+                                                   (return (list (second tail)))))))
                                         (cond (d (first d)) ((third s) (fourth s)) (t '(%unbound-marker))))))
                          (if (second s)
                              `(let ((cell ,(if (cdr (second s))
@@ -757,13 +780,14 @@ the accessing form."
                ((stringp report) report)
                ((symbolp report) `#',report)
                (t `(function ,report))))
-       ,@(loop for s in own
-               append (append
-                       ;; by name: with several parents a slot's position differs between subtypes
-                       (mapcar (lambda (reader) `(%define-condition-reader ',reader ',(first s) ',name))
-                               (fifth s))
-                       (mapcar (lambda (writer) `(%define-condition-writer ',writer ',(first s) ',name))
-                               (sixth s))))
+       ,@(mapcan (lambda (s)
+                   (append
+                    ;; by name: with several parents a slot's position differs between subtypes
+                    (mapcar (lambda (reader) `(%define-condition-reader ',reader ',(first s) ',name))
+                            (fifth s))
+                    (mapcar (lambda (writer) `(%define-condition-writer ',writer ',(first s) ',name))
+                            (sixth s))))
+                 own)
        ',name)))
 
 (defmacro handler-bind (bindings &body body)
@@ -820,21 +844,21 @@ the accessing form."
 
 (defmacro restart-case (form &rest clauses &environment env)
   ;; a macro form (or symbol macro) that expands into SIGNAL, ERROR, CERROR or WARN counts as that call
-  (loop while (or (and form (symbolp form) (not (keywordp form)))
-                  (and (consp form) (symbolp (car form)) (not (member (car form) '(signal error cerror warn)))))
-        do (multiple-value-bind (expansion expanded) (%macroexpand-1 form env)
-             (if expanded (setq form expansion) (return))))
+  (do () ((not (or (and form (symbolp form) (not (keywordp form)))
+                   (and (consp form) (symbolp (car form)) (not (member (car form) '(signal error cerror warn)))))))
+    (multiple-value-bind (expansion expanded) (%macroexpand-1 form env)
+      (if expanded (setq form expansion) (return))))
   (let ((block (gensym "RESTART-CASE"))
         (arguments (gensym "ARGS"))
         (tags (mapcar (lambda (c) (declare (ignore c)) (gensym "RESTART")) clauses)))
     (flet ((parse (clause)
              ;; (name lambda-list [:report r] [:interactive i] [:test t] . body)
              (let ((body (cddr clause)) (report nil) (interactive nil) (test nil))
-               (loop (case (first body)
-                       (:report (setf report (second body) body (cddr body)))
-                       (:interactive (setf interactive (second body) body (cddr body)))
-                       (:test (setf test (second body) body (cddr body)))
-                       (t (return))))
+               (do () ((not (member (first body) '(:report :interactive :test))))
+                 (case (first body)
+                   (:report (setf report (second body) body (cddr body)))
+                   (:interactive (setf interactive (second body) body (cddr body)))
+                   (:test (setf test (second body) body (cddr body)))))
                (list (first clause) (second clause) report interactive test body))))
       (let ((parsed (mapcar #'parse clauses))
             ;; around SIGNAL, ERROR, CERROR or WARN the restarts belong to the condition signalled

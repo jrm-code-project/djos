@@ -77,19 +77,20 @@ console's reader clears before it polls, since the host interrupts only when it 
   ;; thread blocks (D47) until the console's vector counts an interrupt (COM1, the i8042, the
   ;; Hyper-V keyboard's SINT2), or for 10 ticks, after which it polls again; without a scheduler it
   ;; polls
-  (loop (let ((flag %*console-event-flag*))
-          (when flag (%mem-set32 (car flag) (logand (%mem-ref32 (car flag)) (lognot (cdr flag))))))
-        (let* ((word (%interrupt-counter-address %*console-vector*))
-               (seen (%mem-ref32 word))
-               (b (%input-poll)))
-          (when (>= b 0) (return b))
-          (%wait-word word seen 10))))
+  (do () (nil)
+    (let ((flag %*console-event-flag*))
+      (when flag (%mem-set32 (car flag) (logand (%mem-ref32 (car flag)) (lognot (cdr flag))))))
+    (let* ((word (%interrupt-counter-address %*console-vector*))
+           (seen (%mem-ref32 word))
+           (b (%input-poll)))
+      (when (>= b 0) (return b))
+      (%wait-word word seen 10))))
 
 (defun %console-read-line-chars ()
   "Reads a line from the console's input (COM1, the keyboards), echoing it: backspace or DEL erases, CR, LF or CR LF ends it, Ctrl-D on an
 empty line is end of file.  Returns the line's characters ending in a newline, or :EOF."
   (let ((chars '()))
-    (loop
+    (do () (nil)
       (let ((b (%console-read-byte)))
         (cond ((= b 10) (if %*console-after-cr*
                             (setq %*console-after-cr* nil)
@@ -223,10 +224,10 @@ empty line is end of file.  Returns the line's characters ending in a newline, o
   (let ((s (%make-concatenated-stream streams)))
     (setf (stream-in s)
           (lambda ()
-            (loop (when (null (concatenated-stream-streams s)) (return nil))
-                  (let ((c (%stream-read-char (car (concatenated-stream-streams s)))))
-                    (when c (return c))
-                    (setf (concatenated-stream-streams s) (cdr (concatenated-stream-streams s)))))))
+            (do () ((null (concatenated-stream-streams s)) nil)
+              (let ((c (%stream-read-char (car (concatenated-stream-streams s)))))
+                (when c (return c))
+                (setf (concatenated-stream-streams s) (cdr (concatenated-stream-streams s)))))))
     (setf (stream-unread-fn s)
           (lambda (c) (if (concatenated-stream-streams s)
                           (%stream-unread-char (car (concatenated-stream-streams s)) c)
@@ -234,9 +235,9 @@ empty line is end of file.  Returns the line's characters ending in a newline, o
     ;; a character is ready if one is in the first component not yet at its end
     (setf (stream-listen-fn s)
           (lambda ()
-            (loop (when (null (concatenated-stream-streams s)) (return nil))
-                  (unless (eq (peek-char nil (car (concatenated-stream-streams s)) nil :eof) :eof) (return t))
-                  (setf (concatenated-stream-streams s) (cdr (concatenated-stream-streams s))))))
+            (do () ((null (concatenated-stream-streams s)) nil)
+              (unless (eq (peek-char nil (car (concatenated-stream-streams s)) nil :eof) :eof) (return t))
+              (setf (concatenated-stream-streams s) (cdr (concatenated-stream-streams s))))))
     s))
 
 (defun make-two-way-stream (input output)
@@ -333,7 +334,7 @@ empty line is end of file.  Returns the line's characters ending in a newline, o
 (defun peek-char (&optional peek-type stream (eof-error-p t) eof-value recursive-p)
   (declare (ignore recursive-p))
   (let ((s (%input-stream stream)))
-    (loop
+    (do () (nil)
       (let ((c (let ((%*peeking* t)) (%stream-read-char s))))
         (cond ((null c) (return (%eof s eof-error-p eof-value)))
               ((or (null peek-type)
@@ -377,14 +378,14 @@ octets; else NIL."
          (octets (%octet-data data)) (end start))
     (when (>= start fill) (return-from %file-stream-read-line :eof))
     (if octets
-        (loop (when (>= end fill) (return))
-              (let ((b (%octet-ref octets end)))
-                (when (= b 10) (return))
-                (when (>= b 128) (return-from %file-stream-read-line nil)))
-              (setq end (+ end 1)))
+        (do () ((>= end fill))
+          (let ((b (%octet-ref octets end)))
+            (when (= b 10) (return))
+            (when (>= b 128) (return-from %file-stream-read-line nil)))
+          (setq end (+ end 1)))
         (let ((chars (%array-data data)))
-          (loop (when (or (>= end fill) (char= (schar chars end) #\Newline)) (return))
-                (setq end (+ end 1)))))
+          (do () ((or (>= end fill) (char= (schar chars end) #\Newline)))
+            (setq end (+ end 1)))))
     (let ((line (make-string (- end start))) (newline (< end fill)))
       (if octets
           (dotimes (k (- end start)) (setf (schar line k) (code-char (%octet-ref octets (+ start k)))))
@@ -403,7 +404,7 @@ octets; else NIL."
               (line (return-from read-line (values line missing-newline-p)))))))
   (let ((s (%input-stream stream))
         (buffer (make-array 80 :element-type 'character :fill-pointer 0 :adjustable t)))
-    (loop
+    (do () (nil)
       (let ((c (%stream-read-char s)))
         (cond ((null c)
                (return (if (= (fill-pointer buffer) 0)

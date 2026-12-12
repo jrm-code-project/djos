@@ -210,7 +210,7 @@
 
 (defun %read (stream eof-error-p eof-value recursive-p)
   "Reads one object, skipping macro characters that return no values."
-  (loop
+  (do () (nil)
     (multiple-value-bind (object found) (%read-1 stream)
       (cond ((eq object %*eof-marker*)
              (return (if (or eof-error-p recursive-p)
@@ -221,7 +221,7 @@
 (defun %read-1 (stream)
   "(values object T), (values NIL NIL) if a macro returned no values, or the EOF marker."
   (let ((rt *readtable*))
-    (loop
+    (do () (nil)
       (let ((c (%stream-read-char stream)))
         (when (null c) (return (values %*eof-marker* t)))
         (let ((syntax (%syntax c rt)))
@@ -237,9 +237,8 @@
   "(values string escaped-flags any-escape): the characters of a token, with case conversion."
   (let ((chars (make-array 16 :element-type 'character :fill-pointer 0 :adjustable t))
         (escapes (make-array 16 :fill-pointer 0 :adjustable t))
-        (any-escape nil) (c first))
-    (loop
-      (when (null c) (return))
+        (any-escape nil))
+    (do ((c first (%stream-read-char stream))) ((null c))
       (let ((syntax (%syntax c rt)))
         (case syntax
           (:single-escape
@@ -248,15 +247,16 @@
              (vector-push-extend next chars) (vector-push-extend t escapes) (setq any-escape t)))
           (:multiple-escape
            (setq any-escape t)
-           (loop (let ((next (%stream-read-char stream)))
-                   (unless next (error 'end-of-file :stream stream))
-                   (case (%syntax next rt)
-                     (:multiple-escape (return))
-                     (:single-escape
-                      (let ((n2 (%stream-read-char stream)))
-                        (unless n2 (error 'end-of-file :stream stream))
-                        (vector-push-extend n2 chars) (vector-push-extend t escapes)))
-                     (t (vector-push-extend next chars) (vector-push-extend t escapes))))))
+           (do () (nil)
+             (let ((next (%stream-read-char stream)))
+               (unless next (error 'end-of-file :stream stream))
+               (case (%syntax next rt)
+                 (:multiple-escape (return))
+                 (:single-escape
+                  (let ((n2 (%stream-read-char stream)))
+                    (unless n2 (error 'end-of-file :stream stream))
+                    (vector-push-extend n2 chars) (vector-push-extend t escapes)))
+                 (t (vector-push-extend next chars) (vector-push-extend t escapes))))))
           (:whitespace
            ;; READ discards the whitespace ending a token; READ-PRESERVING-WHITESPACE keeps it
            (when %*preserve-whitespace* (%stream-unread-char stream c))
@@ -265,8 +265,7 @@
            (%stream-unread-char stream c)
            (return))
           (:invalid (%reader-error stream "Invalid character ~S." c))
-          (t (vector-push-extend c chars) (vector-push-extend nil escapes))))
-      (setq c (%stream-read-char stream)))
+          (t (vector-push-extend c chars) (vector-push-extend nil escapes)))))
     (%apply-readtable-case chars escapes (readtable-case rt))
     (values (coerce chars 'simple-string) escapes any-escape)))
 
@@ -339,6 +338,11 @@
 
 (defun %digit-value (c base) (digit-char-p c base))
 
+(defun %digits-p (token start end base)
+  "True if the characters of TOKEN from START below END are all digits in BASE."
+  (do ((k start (+ k 1))) ((>= k end) t)
+    (unless (%digit-value (char token k) base) (return nil))))
+
 (defun %parse-integer-or-ratio (token base)
   (let* ((n (length token)) (i 0) (sign 1))
     (when (member (char token 0) '(#\+ #\-))
@@ -347,19 +351,19 @@
     (when (>= i n) (return-from %parse-integer-or-ratio nil))
     ;; decimal integer with a trailing point
     (when (and (char= (char token (- n 1)) #\.) (> (- n 1) i)
-               (loop for k from i below (- n 1) always (digit-char-p (char token k) 10)))
+               (%digits-p token i (- n 1) 10))
       (return-from %parse-integer-or-ratio
         (values (* sign (%digits-value token i (- n 1) 10)) t)))
     (let ((slash (position #\/ token)))
       (if slash
           (when (and (> slash i) (< (+ slash 1) n)
-                     (loop for k from i below slash always (%digit-value (char token k) base))
-                     (loop for k from (+ slash 1) below n always (%digit-value (char token k) base)))
+                     (%digits-p token i slash base)
+                     (%digits-p token (+ slash 1) n base))
             (let ((d (%digits-value token (+ slash 1) n base)))
               (if (zerop d)
                   (values nil :zero-denominator)
                   (values (/ (* sign (%digits-value token i slash base)) d) t))))
-          (when (loop for k from i below n always (%digit-value (char token k) base))
+          (when (%digits-p token i n base)
             (values (* sign (%digits-value token i n base)) t))))))
 
 (defun %digits-value (token start end base)
@@ -374,11 +378,11 @@
       (when (char= (char token 0) #\-) (setq sign -1))
       (setq i 1))
     (setq int-start i)
-    (loop while (and (< i n) (digit-char-p (char token i) 10)) do (setq i (+ i 1)))
+    (do () ((or (>= i n) (not (digit-char-p (char token i) 10)))) (setq i (+ i 1)))
     (setq int-end i)
     (when (and (< i n) (char= (char token i) #\.))
       (setq i (+ i 1) frac-start i)
-      (loop while (and (< i n) (digit-char-p (char token i) 10)) do (setq i (+ i 1)))
+      (do () ((or (>= i n) (not (digit-char-p (char token i) 10)))) (setq i (+ i 1)))
       (setq frac-end i))
     (when (and (< i n) (member (char-upcase (char token i)) '(#\E #\S #\F #\D #\L)))
       (setq marker (char-upcase (char token i)) i (+ i 1))
@@ -387,7 +391,7 @@
           (when (char= (char token i) #\-) (setq esign -1))
           (setq i (+ i 1)))
         (setq estart i)
-        (loop while (and (< i n) (digit-char-p (char token i) 10)) do (setq i (+ i 1)))
+        (do () ((or (>= i n) (not (digit-char-p (char token i) 10)))) (setq i (+ i 1)))
         (when (= estart i) (return-from %parse-float-token nil))
         (setq exponent (* esign (%digits-value token estart i 10)))))
     (when (< i n) (return-from %parse-float-token nil))
@@ -413,9 +417,8 @@
   (%reader-error stream "Unmatched close parenthesis."))
 
 (defun %skip-whitespace (stream)
-  (loop (let ((c (%stream-read-char stream)))
-          (cond ((null c) (return nil))
-                ((not (eq (%syntax c *readtable*) :whitespace)) (return c))))))
+  (do ((c (%stream-read-char stream) (%stream-read-char stream)))
+      ((or (null c) (not (eq (%syntax c *readtable*) :whitespace))) c)))
 
 (defun %read-list (stream char)
   (declare (ignore char))
@@ -423,7 +426,7 @@
 
 (defun %read-delimited (stream end dotted-ok)
   (let ((result nil) (tail nil))
-    (loop
+    (do () (nil)
       (let ((c (%skip-whitespace stream)))
         (cond ((null c) (error 'end-of-file :stream stream))
               ;; with *READ-SUPPRESS* a list reads as NIL, dots and all (CLHS 2.4.1)
@@ -445,14 +448,13 @@
 
 (defun %skip-whitespace-and-macros (stream)
   ;; after the object following a dot: skip whitespace and comments
-  (loop
-    (let ((c (%skip-whitespace stream)))
-      (cond ((null c) (return nil))
-            ((and (member (%syntax c *readtable*) '(:terminating :non-terminating))
-                  (not (char= c #\))))
-             (let ((values (multiple-value-list (funcall (%reader-macro-function c *readtable*) stream c))))
-               (when values (%reader-error stream "More than one object after . in list."))))
-            (t (return c))))))
+  (do ((c (%skip-whitespace stream) (%skip-whitespace stream)))
+      ((not (and c
+                 (member (%syntax c *readtable*) '(:terminating :non-terminating))
+                 (not (char= c #\)))))
+       c)
+    (let ((values (multiple-value-list (funcall (%reader-macro-function c *readtable*) stream c))))
+      (when values (%reader-error stream "More than one object after . in list.")))))
 
 (defun %dot-alone-p (stream)
   (let ((next (%stream-read-char stream)))
@@ -470,20 +472,20 @@
 
 (defun %read-comment (stream char)
   (declare (ignore char))
-  (loop (let ((c (%stream-read-char stream)))
-          (when (or (null c) (char= c #\Newline)) (return))))
+  (do ((c (%stream-read-char stream) (%stream-read-char stream)))
+      ((or (null c) (char= c #\Newline))))
   (values))
 
 (defun %read-string (stream char)
   (let ((buffer (make-array 16 :element-type 'character :fill-pointer 0 :adjustable t)))
-    (loop (let ((c (%stream-read-char stream)))
-            (cond ((null c) (error 'end-of-file :stream stream))
-                  ((char= c char) (return (coerce buffer 'simple-string)))
-                  ((eq (%syntax c *readtable*) :single-escape)
-                   (let ((next (%stream-read-char stream)))
-                     (unless next (error 'end-of-file :stream stream))
-                     (vector-push-extend next buffer)))
-                  (t (vector-push-extend c buffer)))))))
+    (do ((c (%stream-read-char stream) (%stream-read-char stream)))
+        ((and c (char= c char)) (coerce buffer 'simple-string))
+      (cond ((null c) (error 'end-of-file :stream stream))
+            ((eq (%syntax c *readtable*) :single-escape)
+             (let ((next (%stream-read-char stream)))
+               (unless next (error 'end-of-file :stream stream))
+               (vector-push-extend next buffer)))
+            (t (vector-push-extend c buffer))))))
 
 ;;; backquote
 
@@ -515,9 +517,8 @@
 (defun %backquote-list (x)
   ;; (append piece1 piece2 ... tail)
   (let ((pieces nil))
-    (loop
-      (cond ((null x) (return))
-            ((or (atom x) (eq (car x) '%unquote))
+    (do ((x x (cdr x))) ((null x))
+      (cond ((or (atom x) (eq (car x) '%unquote))
              ;; dotted tail, or `(a . ,b)
              (push (%backquote-expand x) pieces)
              (return))
@@ -525,8 +526,7 @@
              (push (list 'copy-list (second (car x))) pieces))
             ((and (consp (car x)) (eq (caar x) '%unquote-nsplicing))
              (push (second (car x)) pieces))
-            (t (push (list 'list (%backquote-expand (car x))) pieces)))
-      (setq x (cdr x)))
+            (t (push (list 'list (%backquote-expand (car x))) pieces))))
     (setq pieces (nreverse pieces))
     (if (and pieces (null (cdr pieces)) (consp (car pieces)) (eq (caar pieces) 'list))
         (car pieces)
@@ -536,12 +536,13 @@
 
 (defun %read-dispatch (stream char)
   (let ((parameter nil) (sub nil))
-    (loop (let ((c (%stream-read-char stream)))
-            (unless c (error 'end-of-file :stream stream))
-            (let ((d (digit-char-p c 10)))
-              (if d
-                  (setq parameter (+ (* (or parameter 0) 10) d))
-                  (progn (setq sub c) (return))))))
+    (do () (nil)
+      (let ((c (%stream-read-char stream)))
+        (unless c (error 'end-of-file :stream stream))
+        (let ((d (digit-char-p c 10)))
+          (if d
+              (setq parameter (+ (* (or parameter 0) 10) d))
+              (progn (setq sub c) (return))))))
     (let ((function (%sub-function char (char-upcase sub) *readtable*)))
       (unless function (%reader-error stream "No dispatch function for #~A." sub))
       (funcall function stream sub parameter))))
@@ -657,8 +658,9 @@
                (constructor (and layout (%layout-extra layout :constructor))))
           (unless constructor (%reader-error stream "~S is not a structure with a constructor." (car spec)))
           (apply constructor
-                 (loop for (key value) on (cdr spec) by #'cddr
-                       append (list (intern (string key) "KEYWORD") value)))))))
+                 (do ((tail (cdr spec) (cddr tail))
+                      (arguments '() (list* (second tail) (intern (string (first tail)) "KEYWORD") arguments)))
+                     ((atom tail) (nreverse arguments))))))))
 
 (defun %read-sharp-p (stream sub parameter)
   (declare (ignore sub parameter))
@@ -694,14 +696,15 @@
 (defun %read-sharp-bar (stream sub parameter)
   (declare (ignore sub parameter))
   (let ((depth 1) (previous nil))
-    (loop (let ((c (%stream-read-char stream)))
-            (unless c (error 'end-of-file :stream stream))
-            (cond ((and (eql previous #\|) (char= c #\#))
-                   (setq depth (- depth 1) c nil)
-                   (when (= depth 0) (return)))
-                  ((and (eql previous #\#) (char= c #\|))
-                   (setq depth (+ depth 1) c nil)))
-            (setq previous c)))
+    (do () (nil)
+      (let ((c (%stream-read-char stream)))
+        (unless c (error 'end-of-file :stream stream))
+        (cond ((and (eql previous #\|) (char= c #\#))
+               (setq depth (- depth 1) c nil)
+               (when (= depth 0) (return)))
+              ((and (eql previous #\#) (char= c #\|))
+               (setq depth (+ depth 1) c nil)))
+        (setq previous c)))
     (values)))
 
 (defun %read-sharp-equal (stream sub parameter)

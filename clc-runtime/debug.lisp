@@ -36,9 +36,10 @@ backtrace needs it.")
 
 (defun %function-entry (function)
   ;; the raw entry of a closure (its element 0, [closure+5]); read again if a collection moved it
-  (loop (let* ((count (%gc-count))
-               (entry (%stack-word (+ (%address function) 5))))
-          (when (= count (%gc-count)) (return entry)))))
+  (do () (nil)
+    (let* ((count (%gc-count))
+           (entry (%stack-word (+ (%address function) 5))))
+      (when (= count (%gc-count)) (return entry)))))
 
 (defun %code-names ()
   (let ((entries '()))
@@ -69,20 +70,20 @@ backtrace needs it.")
   (let* ((names (or %*code-names* (%code-names)))
          (low 0) (high (length names)))
     ;; the last entry <= ADDRESS
-    (loop while (< low high)
-          do (let ((mid (floor (+ low high) 2)))
-               (if (<= (car (svref names mid)) address) (setq low (1+ mid)) (setq high mid))))
+    (do () ((>= low high))
+      (let ((mid (floor (+ low high) 2)))
+        (if (<= (car (svref names mid)) address) (setq low (1+ mid)) (setq high mid))))
     (and (plusp low) (cdr (svref names (1- low))))))
 
 (defun %backtrace-frames (rbp)
   "The frames from RBP up: a list of (rbp . return-address), innermost first."
   (let ((high (%control-stack-high)) (frames '()))
-    (loop repeat 5000
-          while (and (> rbp 0) (< rbp high) (zerop (logand rbp 7)))
-          do (let ((next (%stack-word rbp)))
-               (push (cons rbp (%stack-word (+ rbp 8))) frames)
-               (unless (and (> next rbp) (< next high)) (return))
-               (setq rbp next)))
+    (do ((count 0 (+ count 1)))
+        ((or (>= count 5000) (not (and (> rbp 0) (< rbp high) (zerop (logand rbp 7))))))
+      (let ((next (%stack-word rbp)))
+        (push (cons rbp (%stack-word (+ rbp 8))) frames)
+        (unless (and (> next rbp) (< next high)) (return))
+        (setq rbp next)))
     (nreverse frames)))
 
 (defun backtrace-names (&optional (rbp (%frame-pointer)))
@@ -112,11 +113,12 @@ address."
 (defun %debugger-restarts (condition)
   (let ((restarts (compute-restarts condition)))
     (format t "~&~%restarts (invoke with the number):~%")
-    (loop for r in restarts for i from 0
-          do (format t "~&~3D: [~A] " i (restart-name r))
-             (handler-case (%print-restart r *standard-output*)
-               (error () (write-string "(its report failed)")))
-             (terpri))
+    (do ((tail restarts (cdr tail)) (i 0 (+ i 1))) ((endp tail))
+      (let ((r (car tail)))
+        (format t "~&~3D: [~A] " i (restart-name r))
+        (handler-case (%print-restart r *standard-output*)
+          (error () (write-string "(its report failed)")))
+        (terpri)))
     restarts))
 
 (defun %debugger-help ()
@@ -132,13 +134,13 @@ address."
          (tag (list 'debugger level))
          (eof (list nil)))
     (%debugger-describe condition)
-    (loop
+    (do () (nil)
       (catch tag
         (restart-bind ((abort (lambda () (throw tag nil))
                               :report-function (lambda (s) (format s "Return to debugger level ~D." level))))
           (let ((own (find-restart 'abort))
                 (restarts (%debugger-restarts condition)))
-            (loop
+            (do () (nil)
               (format t "~&~D] " level)
               (finish-output)
               (let ((line (read-line *standard-input* nil eof)))
@@ -155,9 +157,9 @@ address."
                      (let ((argument (ignore-errors (read-from-string line nil nil :start end))))
                        (case form
                          ((:b :backtrace)
-                          (loop for frame in frames for i from 0
-                                while (or (not (integerp argument)) (< i argument))
-                                do (%debugger-print-frame i frame)))
+                          (do ((tail frames (cdr tail)) (i 0 (+ i 1)))
+                              ((or (endp tail) (and (integerp argument) (>= i argument))))
+                            (%debugger-print-frame i (car tail))))
                          ((:up :u) (if (< (1+ current) (length frames))
                                        (%debugger-print-frame (incf current) (nth current frames))
                                        (format t "~&The outermost frame.~%")))

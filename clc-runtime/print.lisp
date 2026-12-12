@@ -96,7 +96,7 @@
               (setf (gethash x %*circle-table*) nil)
               (cond ((consp x)
                      (let ((cell x) (count 0))
-                       (loop
+                       (do () (nil)
                          (when (and limits *print-length* (>= count *print-length*)) (return))
                          (%circle-scan (car cell) (+ depth 1))
                          (setq count (+ count 1))
@@ -237,9 +237,10 @@
   (let* ((r (rational x))
          (k (let ((guess (floor (* (- (integer-length (numerator r)) (integer-length (denominator r))) 30103) 100000)))
               ;; make 10^(k-1) <= r < 10^k
-              (loop (cond ((< r (expt 10 (- guess 1))) (setq guess (- guess 1)))
-                          ((>= r (expt 10 guess)) (setq guess (+ guess 1)))
-                          (t (return guess)))))))
+              (do () (nil)
+                (cond ((< r (expt 10 (- guess 1))) (setq guess (- guess 1)))
+                      ((>= r (expt 10 guess)) (setq guess (+ guess 1)))
+                      (t (return guess)))))))
     (do ((n 1 (+ n 1))) (nil)
       (let* ((scale (expt 10 (- n k)))
              (m (round (* r scale))))
@@ -252,8 +253,8 @@
           (when (= m (expt 10 n)) (setq m (expt 10 (- n 1)) k (+ k 1)))
           (let ((digits (%integer-to-string m 10)))
             (let ((end (length digits)))
-              (loop (when (or (<= end 1) (char/= (char digits (- end 1)) #\0)) (return))
-                    (setq end (- end 1)))
+              (do () ((or (<= end 1) (char/= (char digits (- end 1)) #\0)))
+                (setq end (- end 1)))
               (return (values (subseq digits 0 end) k)))))))))
 
 (defun %float-exponent-marker (x)
@@ -419,7 +420,7 @@
       (let ((%*current-level* (+ %*current-level* 1)))
         (%stream-write-char stream #\()
         (let ((count 0) (tail x))
-          (loop
+          (do () (nil)
             (when (and *print-length* (not *print-readably*) (>= count *print-length*))
               (%write-raw "..." stream)
               (return))
