@@ -1936,6 +1936,21 @@ unwind entries pushed there, and the value context CTX of the block."
   (emit '(sar :rax 1) '(call :generic-address-space-free) `(mov :eax ,+nil+))
   (pa-end) (single ctx))
 
+(defprim djos-system::%address-space-fork (1) (args ctx)
+  ;; (%address-space-fork pml4): a new address space sharing every page of PML4's copy-on-write
+  ;; (D89), or 0 when the frame pool is empty
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(call :generic-address-space-fork) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%user-unshare (2) (args ctx)
+  ;; (%user-unshare pml4 address): makes the copy-on-write page at ADDRESS writable, with a frame of
+  ;; its own when another address space still shares it (D89); 1, or 0 when the page is not
+  ;; copy-on-write or the pool is empty
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-user-unshare) '(shl :rax 1))
+  (pa-end) (single ctx))
+
 (defprim djos-system::%user-query (2) (args ctx)
   ;; (%user-query pml4 address): the frame (identity address) of the ring-3 page mapped at ADDRESS's
   ;; page, or 0; maps nothing

@@ -5,6 +5,21 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Processes (D89, STRATEGY.md M11 step 8, 2026-12-12): CLC-QEMU `shell-scripts` (5 checks)
+  passes under WHPX.
+  - busybox `sh` (the pinned static busybox, under the names on its PATH) runs a script with
+    pipelines, `>`, `>>`, `<` and `2> /dev/null`, a subshell with `cd`, command substitution,
+    background jobs and `wait`, `false ||` and `sh -c 'exit 3'`; its output is the expected text,
+    and the frame pool is where it was once every process is released (copy-on-write counts
+    balance).
+  - A ladder of small runs found the two faults: a process's descriptors closed only at its
+    release, so a shell reading a command substitution's pipe waited for an end that needed its
+    `wait4` (they now close as it ends); and ash's `wait` uses `rt_sigsuspend`.
+  - Full run with `--selfhost` under WHPX: 1955 checks; every one passed but CLC-SELFHOST
+    `runtime-build-fixed-point`, whose `processes.fasl` differed by 90 bytes. The dispatcher used
+    the constant `%+unblockable+` before its definition: the host, which knows its value,
+    inlined it, while the target compiled a variable reference. With the code moved after the
+    constant, `runtime-build-fixed-point` (47 checks) and `shell-scripts` pass again.
 - Position-independent and dynamically linked programs (D88, STRATEGY.md M11 step 7,
   2026-12-12): CLC-QEMU `dynamic-programs` (11 checks) and `glibc-programs` (9 checks) pass under
   WHPX.

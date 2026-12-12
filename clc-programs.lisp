@@ -441,7 +441,8 @@ the dynamically linked busybox, and apk with the libraries it links.")
 (defun run-in-root (files runs)
   "Boots with FILES ((path . bytes)) on a FAT32 volume, mounted at /djos/, and runs each of RUNS,
 (directory program argument ...), with /djos as the program's root (D88).  Returns the boot's
-output and the (program-and-arguments status text) of each run, status a number or (:signal N)."
+output and the (program-and-arguments status text) of each run, status a number or (:signal N).
+The output also has the frame pool's use before and after the runs: \"FRAMES before after\"."
   (let ((disk (merge-pathnames (format nil "djos-root-~D.img" (random 1000000 (make-random-state t)))
                                (uiop:temporary-directory))))
     (djos-disk-image:write-disk-image disk files :size-mib 64)
@@ -449,6 +450,7 @@ output and the (program-and-arguments status text) of each run, status a number 
          (let ((output (boot-split
                         `((in-package "DJOS-CL-USER")
                           (djos-system::mount-disks)
+                          (defparameter *frames-before* (djos-system::pool-frames-used))
                           (dolist (run ',runs)
                             (destructuring-bind (directory program &rest arguments) run
                               (let* ((status nil)
@@ -459,6 +461,9 @@ output and the (program-and-arguments status text) of each run, status a number 
                                                                                    :output s :error-output s)
                                                (setq status (or code (list :signal signal)))))))
                                 (format t "~&BB ~S ~S ~S~%" (cons program arguments) status text))))
+                          ;; orphans are released by threads of their own: a moment for them
+                          (sleep 1/2)
+                          (format t "~&FRAMES ~D ~D~%" *frames-before* (djos-system::pool-frames-used))
                           (djos-system::unmount))
                         :timeout 600 :memory 1024
                         :qemu-arguments (list "-cpu" "max" "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
@@ -539,3 +544,51 @@ libpcre2-8 and libtinfo in its default directories; the loader run as the progra
                     (("/usr/bin/wc" "-c" "greeting.txt") 0 ,(format nil "~D greeting.txt~%" (length greeting)))
                     (("/usr/bin/bash" "-c" "echo $((6*7)) in $PWD") 0 ,(format nil "42 in /usr~%"))
                     (("/lib64/ld-linux-x86-64.so.2" "/usr/bin/cat" "/etc/greeting.txt") 0 ,greeting))))))
+
+;;; Processes (D89, STRATEGY.md M11 step 8): busybox sh runs a script with pipelines, redirections,
+;;; subshells, command substitution, background jobs and wait.  The pinned static busybox stands in
+;;; for every command, under the names the shell looks for on its PATH.
+
+(defparameter *shell-script*
+  "echo start
+echo 'one two three' | wc -w
+printf 'c\\nb\\na\\n' | sort | head -n 2
+echo redirected > /work/out.txt
+cat /work/out.txt
+echo appended >> /work/out.txt
+wc -l < /work/out.txt
+(cd /work && echo \"subshell in $(pwd)\")
+pwd
+x=$(echo captured | tr a-z A-Z); echo \"$x\"
+(echo bg1; echo bg2) > /work/bg.txt &
+sleep 0 &
+wait
+cat /work/bg.txt
+echo hidden > /dev/null
+false || echo 'false failed'
+sh -c 'exit 3'; echo \"status $?\"
+cat /work/missing.txt 2> /dev/null || echo 'cat failed quietly'
+echo done
+"
+  "The script CLC-QEMU shell-scripts runs; *SHELL-SCRIPT-OUTPUT* is what it writes.")
+
+(defparameter *shell-script-output*
+  (format nil "start~%3~%a~%b~%redirected~%2~%subshell in /work~%/~%CAPTURED~%bg1~%bg2~%false failed~%status 3~%cat failed quietly~%done~%"))
+
+(test shell-scripts
+  "busybox sh runs a script with pipelines, redirections, subshells, command substitution,
+background jobs and wait (D89, STRATEGY.md M11 step 8): fork with copy-on-write address spaces,
+execve, wait4, pipes, close-on-exec and /dev/null; its output is the script's, and the frame pool
+is back where it was once every process is released."
+  (let* ((busybox (busybox-octets))
+         (files (append (mapcar (lambda (name) (cons (format nil "bin/~A" name) busybox))
+                                '("sh" "cat" "wc" "sort" "head" "tr" "sleep"))
+                        (list (cons "test.sh" (map 'vector #'char-code *shell-script*))
+                              (cons "work/keep.txt" (map 'vector #'char-code "kept"))))))
+    (multiple-value-bind (output results)
+        (run-in-root files '(("/" "/bin/sh" "/test.sh")))
+      (check-runs output results `((("/bin/sh" "/test.sh") 0 ,*shell-script-output*)))
+      (let* ((at (search "FRAMES " output))
+             (numbers (and at (with-input-from-string (in output :start (+ at 7)) (list (read in) (read in))))))
+        (is (and numbers (= (first numbers) (second numbers)))
+            "the frame pool: ~S before the runs and after" numbers)))))

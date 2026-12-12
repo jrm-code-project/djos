@@ -1370,3 +1370,105 @@ that mean a distribution's tree, not DJOS's mount table.
 - Each process holds its own copy of every library page it touches.
 - Not covered: shared writable file mappings, `dlopen` of a library written after the program
   started (the bytes are those read at `open`), symbolic links, `execve` (step 8).
+
+## D89. Processes: `fork` with copy-on-write address spaces and frame reference counts, `execve` on the running thread, pipes and children in Lisp (proposed)
+**Status.** Proposed; built as STRATEGY.md M11 step 8 (2026-12-12, validation-kernel-and-compiler.md).
+
+**Problem.** After D88 a program runs alone: `run-program` starts it and Lisp waits for it.
+A shell needs more:
+- `fork` (or `clone` without `CLONE_VM`, or `vfork`) to make a child that runs on a copy of
+  its memory;
+- `execve` to replace a process's program in place;
+- `wait4` to collect a child's status;
+- pipes between processes, and a few device files: `/dev/null`, `/dev/tty`;
+- process groups as far as a shell asks for them, and a minimal `/proc/self`.
+
+**Decision.**
+- **Frame reference counts in the kernel.**
+  - Storage: a 32-bit count per frame of the pool, in a table the kernel carves from the boot
+    heap at the first frame it hands out (interrupt fields `:frame-counts`,
+    `:frame-counts-base`), covering every page from there to the heap's limit.
+  - `:frame-allocate` sets a frame's count to 1. `:frame-free` decrements it, and gives the
+    frame back only at 0.
+  - So `GENERIC-USER-UNMAP` and `GENERIC-ADDRESS-SPACE-FREE` stay as they are: a shared frame
+    outlives the first of its address spaces.
+- **`GENERIC-ADDRESS-SPACE-FORK`** (CLC `%address-space-fork`) copies a PML4's lower half,
+  every table level, into a new address space.
+  - Every present leaf is shared, its frame's count incremented. Every one, writable or not,
+    loses its writable bit in both spaces and gains the software bit 11, "copy on write"
+    (`+pte-copy-on-write+`; bits 9 and 10 already mark region pages), so a later `mprotect`
+    cannot make a shared frame writable.
+  - The parent's TLBs are then shot down (D87), since its other threads may run.
+- **`GENERIC-USER-UNSHARE`** (CLC `%user-unshare`) makes a copy-on-write page writable in one
+  space: the page's own if its count is 1, else a copy in a new frame, the old count
+  decremented.
+  - Lisp calls it where D86 fills pages: from a write fault on a present page whose mapping
+    allows writing, and from a system call's copy into such a page.
+  - `GENERIC-USER-PROTECT` keeps bit 11 and never sets a copy-on-write page writable, so
+    `mprotect` cannot break the sharing.
+  - D88's file-backed pages need nothing more: once filled, they are ordinary private pages.
+- **`fork`, `vfork` and `clone` without `CLONE_VM`** make a child process.
+  - Its memory and mappings are copied as above. Its descriptor table is copied with the same
+    descriptions (offsets shared, as on Linux). It also gets copies of the signal actions,
+    root, working directory, umask and process group.
+  - Its one thread is `GENERIC-USER-THREAD-CLONE` of the caller's in the new address space, so
+    it returns 0 from the call.
+  - `vfork` is a `fork`: the parent is not suspended, which no correct program can tell apart.
+- **`execve`** replaces the calling process's program while its thread keeps running.
+  - The new image (D88's loader: interpreter, root) is loaded into a fresh address space.
+  - The thread's `:cr3` field, its system-call frame (RIP, RSP, every other register 0) and its
+    user area's x87/SSE image (FCW `#x37F`, MXCSR `#x1F80`) are rewritten, and its FS base is
+    cleared. The kernel's return to ring 3 then lands in the new program.
+  - The old address space is freed, and the process's other threads are ended.
+  - Descriptors marked close-on-exec are closed. Caught signals go back to their defaults.
+  - The pid, root, working directory and the other descriptors stay.
+- **Children and `wait4`.**
+  - A process keeps its parent and its children. When it ends, it records its status, and its
+    parent gets SIGCHLD (ignored by default) and is woken.
+  - `wait4` (and `waitid`'s common case) waits on the parent's wake word for a child, or the
+    given one, to end, with `WNOHANG`. It encodes the status as Linux does, and releases the
+    child (D86's `process-wait`).
+  - Orphans are released by a Lisp thread each, when they end.
+  - A process's descriptors close as it ends (its status recorded), not when it is released: a
+    shell reading a command substitution's pipe to its end waits for it before `wait4`.
+  - `rt_sigsuspend` waits under its mask; the handler's frame records the mask from before, which
+    `rt_sigreturn` restores (ash's `wait` waits for SIGCHLD this way).
+  - `kill` reaches any process by pid, and a group by a negative pid.
+- **Pipes.**
+  - `pipe`/`pipe2` make two descriptions over one buffer of 64 KiB, which count their readers
+    and writers.
+  - A read blocks while the buffer is empty and a writer remains. A write blocks while it is
+    full and a reader remains, and with no reader it gets -EPIPE and the task SIGPIPE.
+  - Both wait on task wake words (D87), so signals interrupt them, and epoll sees them.
+  - Descriptions count their descriptors, so a pipe end closes when its last descriptor, in
+    any process, closes.
+- **Close-on-exec** is per descriptor, as on Linux: `O_CLOEXEC`, `F_SETFD`, `dup3`,
+  `F_DUPFD_CLOEXEC`.
+- **Devices and `/proc`.** `/dev/null`; `/dev/tty`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`
+  as the console or the process's descriptors; `/proc/self/exe`, `/proc/self/fd/` and
+  `/proc/self/maps`, made when opened.
+- **Process groups and sessions as far as a non-interactive shell goes**: `setpgid`, `getpgid`,
+  `setsid`, `getsid`, and `TIOCGPGRP`/`TIOCSPGRP` answered for the console. No job control
+  signals (SIGTTOU, SIGTSTP) yet.
+
+**Alternatives.**
+- *Copy a forking process's pages at once.* Simpler, with no counts in the kernel. But it costs
+  a shell's whole memory at every command, and step 9 and shared library pages (D88's
+  consequence) want the counts anyway.
+- *Counts in Lisp*, in a table of shared frames. The kernel's unmap and free routines give
+  frames back. They would then have to ask Lisp, or Lisp would have to take every unmap over.
+- *`execve` by a new thread*, the old one ending. A process keeps its thread's identity (the
+  TID a parent may wait on, the `clear_tid` address, the thread object Lisp knows) when its
+  thread is reused, and nothing in the kernel prevents rewriting a frame on the way out.
+
+**Consequences.**
+- A shell runs scripts with pipelines, redirections, subshells, background jobs and `wait`
+  (CLC-QEMU `shell-scripts`). Forking costs the page tables only, and a shell's memory is shared
+  until written.
+- Not covered:
+  - job control;
+  - terminal modes (`TCGETS` still answers -ENOTTY, so shells are non-interactive);
+  - `ptrace`;
+  - `/proc` beyond `self`;
+  - pipes larger than 64 KiB in one atomic write;
+  - shared library frames between unrelated processes (D88's copies stay).

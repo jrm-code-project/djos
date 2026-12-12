@@ -47,6 +47,10 @@
   (root nil)                            ; the directory that is its "/" (D88), or NIL: DJOS's own
   (exe "")                              ; the program's path in its root, for /proc/self/exe
   (umask #o022)                         ; kept for umask; files have no modes to apply it to
+  (parent nil)                          ; the process that forked it (D89), or NIL
+  (children '())                        ; the children it has not waited for
+  (pgid 0) (sid 0)                      ; its process group and session
+  (cloexec (make-hash-table))           ; fd -> T for the descriptors closed at execve
   (break-start 0) (break 0)             ; brk: the heap's first byte and its end
   (map-next #x100000000000))            ; where the next anonymous mmap goes
 
@@ -64,7 +68,8 @@
   (clear-tid 0)                         ; CLONE_CHILD_CLEARTID / set_tid_address
   (futex nil)                           ; the address it waits on in futex
   (woken nil)                           ; true once a FUTEX_WAKE chose it
-  (exited nil))                         ; true once it called exit
+  (exited nil)                          ; true once it called exit
+  (saved-mask nil))                     ; the mask rt_sigsuspend replaced, for the handler's frame (D89)
 
 (defun %task-of-thread (thread)
   (call-with-mutex %*process-lock* (lambda () (cdr (assoc thread %*processes*)))))
@@ -80,6 +85,7 @@
 (defconstant %+at-fdcwd+ -100)
 (defconstant %+eperm+ 1) (defconstant %+esrch+ 3) (defconstant %+eintr+ 4) (defconstant %+eagain+ 11)
 (defconstant %+etimedout+ 110) (defconstant %+espipe+ 29)
+(defconstant %+echild+ 10) (defconstant %+epipe+ 32) (defconstant %+enoexec+ 8) (defconstant %+eacces+ 13)
 
 ;;; Ring-3 memory
 
@@ -96,9 +102,12 @@ yet, where the mapping allows the access (WRITE or read); true when it filled an
       (do ((page (logandc2 address 4095) (+ page 4096))) ((>= page (+ address count)))
         (let* ((v (%vma-at process page)) (protection (if v (%vma-protection v) 0)))
           (unless (if write (logbitp 1 protection) (/= protection 0)) (return))
-          (when (eql 0 (%user-query (process-space process) page))
-            (unless (%fill-page (process-space process) v page) (return))
-            (setq filled t)))))))
+          (cond ((eql 0 (%user-query (process-space process) page))
+                 (unless (%fill-page (process-space process) v page) (return))
+                 (setq filled t))
+                ;; a page shared since a fork gets a frame of its own (D89)
+                ((and write (eql 1 (%user-unshare (process-space process) page)))
+                 (setq filled t))))))))
     filled))
 
 (defun %user-read (space address count)
@@ -404,10 +413,146 @@ points), sorted."
                                    rest)))))))))
     (sort (remove "" names :test #'string=) #'string<)))
 
+;;; Devices and /proc/self (D89), in the program's terms: opened or stated before its root is looked at
+
+(defun %prefix-p (prefix string)
+  (and (>= (length string) (length prefix)) (string= prefix string :end2 (length prefix))))
+
+(defun %fd-path-number (view)
+  "N for /dev/fd/N and /proc/self/fd/N, else NIL."
+  (let ((prefix (cond ((%prefix-p "/dev/fd/" view) "/dev/fd/") ((%prefix-p "/proc/self/fd/" view) "/proc/self/fd/"))))
+    (and prefix (> (length view) (length prefix))
+         (every #'digit-char-p (subseq view (length prefix)))
+         (parse-integer view :start (length prefix)))))
+
+(defun %maps-text (process)
+  "/proc/self/maps: a line per mapping, in address order."
+  (with-output-to-string (out)
+    (dolist (v (sort (copy-list (process-maps process)) #'< :key #'%vma-start))
+      (let ((p (%vma-protection v)))
+        (format out "~(~12,'0X-~12,'0X~) ~A~A~Ap ~8,'0X 00:00 0~%"
+                (%vma-start v) (%vma-end v)
+                (if (logbitp 0 p) "r" "-") (if (logbitp 1 p) "w" "-") (if (logbitp 2 p) "x" "-")
+                (%vma-offset v))))))
+
+(defun %open-special (process view flags)
+  "openat of a device or of /proc/self (D89): a descriptor, a negative errno, or NIL when VIEW is
+neither."
+  (declare (ignore flags))
+  (flet ((same (fd) (let ((d (%process-fd process fd))) (if d (%fd-install process d) (- %+enoent+))))
+         (text (string)
+           (%fd-install process (make-%file-descriptor :kind :file :path view
+                                                       :data (%octet-buffer (map 'vector #'char-code string))))))
+    (let ((n (%fd-path-number view)))
+      (cond ((string= view "/dev/null") (%fd-install process (make-%file-descriptor :kind :null :path view :writable t)))
+            ((string= view "/dev/tty")
+             (%fd-install process (make-%file-descriptor :kind :console :path view :writable t :direction :output)))
+            ((string= view "/dev/stdin") (same 0))
+            ((string= view "/dev/stdout") (same 1))
+            ((string= view "/dev/stderr") (same 2))
+            (n (same n))
+            ((member view '("/dev/fd" "/proc/self/fd") :test #'string=)
+             (let ((names '()) (table (process-descriptors process)))
+               (dotimes (fd (length table)) (when (aref table fd) (push (format nil "~D" fd) names)))
+               (%fd-install process (make-%file-descriptor :kind :directory :path view
+                                                           :names (coerce (list* "." ".." (nreverse names)) 'vector)))))
+            ((string= view "/proc/self/maps") (text (%maps-text process)))
+            ((string= view "/proc/self/exe") (%open-path process (%real-path (process-root process) (process-exe process)) 0))
+            (t nil)))))
+
+(defun %special-stat (process view)
+  "The stat bytes of a device or of /proc/self (D89), or NIL when VIEW is neither."
+  (cond ((member view '("/dev/null" "/dev/tty") :test #'string=) (%stat-bytes :console nil 0))
+        ((member view '("/dev/stdin" "/dev/stdout" "/dev/stderr") :test #'string=)
+         (let ((d (%process-fd process (position view '("/dev/stdin" "/dev/stdout" "/dev/stderr") :test #'string=))))
+           (and d (%fd-stat d))))
+        ((%fd-path-number view) (let ((d (%process-fd process (%fd-path-number view)))) (and d (%fd-stat d))))
+        ((member view '("/dev" "/dev/fd" "/proc" "/proc/self" "/proc/self/fd") :test #'string=)
+         (%stat-bytes :directory nil 4096))
+        ((string= view "/proc/self/maps") (%stat-bytes :file nil 0))
+        ((string= view "/proc/self/exe") (%path-stat (%real-path (process-root process) (process-exe process))))
+        (t nil)))
+
+;;; Pipes (D89): a 64 KiB circular buffer between the descriptions of its two ends
+
+(defstruct (%pipe (:constructor %make-pipe ()) (:copier nil))
+  (buffer (make-array 65536 :element-type '(unsigned-byte 8)))
+  (start 0) (count 0)                   ; COUNT bytes from START, circular
+  (readers 1) (writers 1)               ; the descriptions open on each end
+  (waiters '())                         ; the tasks blocked on it
+  (lock (make-mutex :name "pipe")))
+
+(defun %pipe-wake (pipe)
+  "Wakes every task blocked on PIPE, so that it looks again."
+  (dolist (task (call-with-mutex (%pipe-lock pipe) (lambda () (%pipe-waiters pipe))))
+    (%wake-task task)))
+
+(defun %pipe-wait (pipe task test)
+  "Blocks TASK on PIPE until TEST is true (:DONE), or a signal or the end of its process interrupts
+it (:INTERRUPTED)."
+  (call-with-mutex (%pipe-lock pipe) (lambda () (push task (%pipe-waiters pipe))))
+  (unwind-protect (%task-wait (%task-block task) nil test)
+    (call-with-mutex (%pipe-lock pipe)
+                     (lambda () (setf (%pipe-waiters pipe) (remove task (%pipe-waiters pipe) :count 1))))))
+
+(defun %pipe-read (process task descriptor address count)
+  "read of a pipe: what is there, up to COUNT bytes; 0 at the end (no writer left); else it waits."
+  (let ((pipe (%fdes-pipe descriptor)))
+    (do () (nil)
+      (let ((bytes nil) (end nil))
+        (call-with-mutex
+         (%pipe-lock pipe)
+         (lambda ()
+           (let ((n (min count (%pipe-count pipe))))
+             (cond ((> n 0)
+                    (let ((buffer (%pipe-buffer pipe)) (start (%pipe-start pipe)))
+                      (setq bytes (make-array n :element-type '(unsigned-byte 8)))
+                      (dotimes (i n) (setf (aref bytes i) (aref buffer (logand (+ start i) 65535))))
+                      (setf (%pipe-start pipe) (logand (+ start n) 65535)
+                            (%pipe-count pipe) (- (%pipe-count pipe) n))))
+                   ((= (%pipe-writers pipe) 0) (setq end t))))))
+        (cond (bytes (%pipe-wake pipe)
+                     (return (if (%user-write (process-space process) address bytes) (length bytes) (- %+efault+))))
+              ((or end (<= count 0)) (return 0))
+              ((%fdes-nonblock descriptor) (return (- %+eagain+)))
+              ((eq (%pipe-wait pipe task (lambda () (or (> (%pipe-count pipe) 0) (= (%pipe-writers pipe) 0))))
+                   :interrupted)
+               (return (- %+eintr+))))))))
+
+(defun %pipe-write (task descriptor bytes)
+  "write to a pipe: every byte, waiting for room; -EPIPE and SIGPIPE when no reader is left."
+  (let ((pipe (%fdes-pipe descriptor)) (done 0) (total (length bytes)))
+    (do () (nil)
+      (let ((broken nil))
+        (call-with-mutex
+         (%pipe-lock pipe)
+         (lambda ()
+           (if (= (%pipe-readers pipe) 0)
+               (setq broken t)
+               (let ((n (min (- total done) (- 65536 (%pipe-count pipe))))
+                     (buffer (%pipe-buffer pipe))
+                     (end (+ (%pipe-start pipe) (%pipe-count pipe))))
+                 (dotimes (i n) (setf (aref buffer (logand (+ end i) 65535)) (aref bytes (+ done i))))
+                 (setf (%pipe-count pipe) (+ (%pipe-count pipe) n))
+                 (setq done (+ done n))))))
+        (%pipe-wake pipe)
+        (cond (broken (%signal-task task 13)    ; SIGPIPE
+                      (return (if (> done 0) done (- %+epipe+))))
+              ((>= done total) (return total))
+              ((%fdes-nonblock descriptor) (return (if (> done 0) done (- %+eagain+))))
+              ((eq (%pipe-wait pipe task (lambda () (or (< (%pipe-count pipe) 65536) (= (%pipe-readers pipe) 0))))
+                   :interrupted)
+               (return (if (> done 0) done (- %+eintr+)))))))))
+
+(defun %current-task ()
+  (%task-of-thread (%current-thread-object)))
+
 ;;; Descriptors
 
 (defstruct (%file-descriptor (:conc-name %fdes-) (:copier nil))
-  kind                                  ; :console, :file or :directory
+  kind                                  ; :console, :file, :directory, :null, :pipe-read, :pipe-write, ...
+  (refs 0)                              ; the descriptors, in every process, that hold it (D89)
+  (pipe nil)                            ; a pipe end's %PIPE
   path
   (data nil)                            ; a file's bytes, an adjustable octet vector
   (position 0)
@@ -431,7 +576,31 @@ points), sorted."
                    (setf (process-descriptors process) (setq table (adjust-array table (* 2 (+ n 1)) :initial-element nil)))
                    n))))
     (setf (aref table fd) descriptor)
+    (when descriptor (incf (%fdes-refs descriptor)))
     fd))
+
+(defun %fdes-release (descriptor)
+  "One descriptor of DESCRIPTOR's was closed: a file is written back, and when no descriptor holds
+it any more, a pipe end closes (D89)."
+  (%fd-flush descriptor)
+  (when (<= (decf (%fdes-refs descriptor)) 0)
+    (let ((pipe (%fdes-pipe descriptor)))
+      (when pipe
+        (call-with-mutex (%pipe-lock pipe)
+                         (lambda ()
+                           (if (eq (%fdes-kind descriptor) :pipe-read)
+                               (decf (%pipe-readers pipe))
+                               (decf (%pipe-writers pipe)))))
+        (%pipe-wake pipe)))))
+
+(defun %fd-close (process fd)
+  "close: 0, or -EBADF when FD is not open."
+  (let ((d (%process-fd process fd)))
+    (cond ((null d) (- %+ebadf+))
+          (t (setf (aref (process-descriptors process) fd) nil)
+             (remhash fd (process-cloexec process))
+             (%fdes-release d)
+             0))))
 
 (defun %fd-flush (descriptor)
   (when (%fdes-dirty descriptor)
@@ -439,10 +608,8 @@ points), sorted."
     (setf (%fdes-dirty descriptor) nil)))
 
 (defun %process-close-all (process)
-  (let ((table (process-descriptors process)))
-    (dotimes (fd (length table))
-      (let ((d (aref table fd)))
-        (when d (ignore-errors (%fd-flush d)) (setf (aref table fd) nil))))))
+  (dotimes (fd (length (process-descriptors process)))
+    (ignore-errors (%fd-close process fd))))
 
 (defun %octet-buffer (bytes)
   (let ((v (make-array (length bytes) :element-type '(unsigned-byte 8) :adjustable t :fill-pointer (length bytes))))
@@ -477,6 +644,9 @@ points), sorted."
     (:eventfd (%eventfd-read process descriptor address count))
     (:epoll (- %+einval+))
     (:console 0)                        ; no console input for programs yet: end of file
+    (:null 0)
+    (:pipe-read (%pipe-read process (%current-task) descriptor address count))
+    (:pipe-write (- %+ebadf+))
     (:directory (- %+eisdir+))
     (t (let* ((data (%fdes-data descriptor)) (position (%fdes-position descriptor))
               (n (max 0 (min count (- (length data) position)))))
@@ -502,6 +672,9 @@ points), sorted."
   "Writes the octet vector BYTES to DESCRIPTOR; returns the count written or a negative errno."
   (let ((count (length bytes)))
     (cond ((eq (%fdes-kind descriptor) :console) (%console-write process descriptor bytes) count)
+          ((eq (%fdes-kind descriptor) :null) count)
+          ((eq (%fdes-kind descriptor) :pipe-write) (%pipe-write (%current-task) descriptor bytes))
+          ((eq (%fdes-kind descriptor) :pipe-read) (- %+ebadf+))
           ((eq (%fdes-kind descriptor) :eventfd) (%eventfd-write process descriptor bytes))
           ((eq (%fdes-kind descriptor) :epoll) (- %+einval+))
           ((eq (%fdes-kind descriptor) :directory) (- %+eisdir+))
@@ -521,13 +694,14 @@ points), sorted."
                count)))))
 
 (defun %stat-bytes (kind path size)
-  "Linux's struct stat (144 bytes) for a :file, :directory or :console."
+  "Linux's struct stat (144 bytes) for a :file, :directory, :console or :fifo; PATH NIL for one
+that is none of DJOS's files (D89)."
   (let ((b (make-array 144 :element-type '(unsigned-byte 8) :initial-element 0))
-        (mtime (max 0 (- (if (eq kind :console) 0 (%path-date path)) 2208988800))))
+        (mtime (max 0 (- (if (or (eq kind :console) (null path)) 0 (%path-date path)) 2208988800))))
     (%put-u64 b 0 1)                                         ; st_dev
     (%put-u64 b 8 (1+ (logand (sxhash (or path "")) #xFFFFFFF))) ; st_ino
     (%put-u64 b 16 (if (eq kind :directory) 2 1))            ; st_nlink
-    (%put-u32 b 24 (case kind (:directory #o40755) (:console #o20620) (t #o100644)))
+    (%put-u32 b 24 (case kind (:directory #o40755) (:console #o20620) (:fifo #o10600) (t #o100644)))
     (%put-u64 b 48 size)
     (%put-u64 b 56 4096)
     (%put-u64 b 64 (ceiling size 512))
@@ -545,6 +719,7 @@ points), sorted."
     (:console (%stat-bytes :console nil 0))
     (:directory (%stat-bytes :directory (%fdes-path descriptor) 4096))
     (:file (%stat-bytes :file (%fdes-path descriptor) (length (%fdes-data descriptor))))
+    ((:pipe-read :pipe-write) (%stat-bytes :fifo nil 0))
     (t (%stat-bytes :console nil 0))))
 
 (defun %getdents (process descriptor address count)
@@ -651,33 +826,45 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
          (space (process-space process))
          (root (process-root process)))
     (declare (ignorable a4 a5))
-    (flet ((fd (n) (%process-fd process (%int32 n)))
-           (path-at (dirfd address)
-             (let ((name (%user-string space address)) (dirfd (%int32 dirfd)))
-               ;; resolved in the program's terms, then found under its root (D88)
-               (cond ((null name) nil)
-                     ((or (= dirfd %+at-fdcwd+) (and (> (length name) 0) (char= (char name 0) #\/)))
-                      (%real-path root (%normalize-path name (process-cwd process))))
-                     (t (let ((d (%process-fd process dirfd)))
-                          (and d (eq (%fdes-kind d) :directory)
-                               (%real-path root (%normalize-path name (%view-path root (%fdes-path d))))))))))
-           (put-bytes (address bytes) (if (%user-write space address bytes) 0 (- %+efault+))))
+    (labels ((fd (n) (%process-fd process (%int32 n)))
+             (view-at (dirfd address)
+               ;; the path in the program's terms (D88), or NIL
+               (let ((name (%user-string space address)) (dirfd (%int32 dirfd)))
+                 (cond ((null name) nil)
+                       ((or (= dirfd %+at-fdcwd+) (and (> (length name) 0) (char= (char name 0) #\/)))
+                        (%normalize-path name (process-cwd process)))
+                       (t (let ((d (%process-fd process dirfd)))
+                            (and d (eq (%fdes-kind d) :directory) (%fdes-path d)
+                                 (%normalize-path name (%view-path root (%fdes-path d)))))))))
+             (path-at (dirfd address)
+               ;; found under the program's root
+               (let ((view (view-at dirfd address))) (and view (%real-path root view))))
+             (stat-at (dirfd address)
+               ;; the stat bytes of the path, a device or /proc/self's included (D89), or NIL
+               (let ((view (view-at dirfd address)))
+                 (and view (or (%special-stat process view) (%path-stat (%real-path root view))))))
+             (cloexec (fd flag)
+               (if flag (setf (gethash fd (process-cloexec process)) t) (remhash fd (process-cloexec process)))
+               fd)
+             (put-bytes (address bytes) (if (%user-write space address bytes) 0 (- %+efault+))))
       (case number
         (0 (let ((d (fd a0))) (if d (%fd-read process d a1 a2) (- %+ebadf+))))           ; read
         (1 (let ((d (fd a0))) (if d (%fd-write process d a1 a2) (- %+ebadf+))))          ; write
         ((2 257)                                                                           ; open, openat
-         (let ((path (if (= number 2) (path-at %+at-fdcwd+ a0) (path-at a0 a1))))
-           (if path (%open-path process path (if (= number 2) a1 a2)) (- %+enoent+))))
-        (3 (let ((d (fd a0)))                                                              ; close
-             (cond ((null d) (- %+ebadf+))
-                   (t (%fd-flush d) (setf (aref (process-descriptors process) a0) nil) 0))))
-        ((4 6) (let* ((path (path-at %+at-fdcwd+ a0)) (stat (and path (%path-stat path))))  ; stat, lstat
+         (let ((view (if (= number 2) (view-at %+at-fdcwd+ a0) (view-at a0 a1)))
+               (flags (if (= number 2) a1 a2)))
+           (if (null view)
+               (- %+enoent+)
+               (let ((fd (or (%open-special process view flags) (%open-path process (%real-path root view) flags))))
+                 (if (>= fd 0) (cloexec fd (logtest flags #o2000000)) fd)))))
+        (3 (%fd-close process (%int32 a0)))                                                ; close
+        ((4 6) (let ((stat (stat-at %+at-fdcwd+ a0)))                                     ; stat, lstat
                  (if stat (put-bytes a1 stat) (- %+enoent+))))
         (5 (let ((d (fd a0))) (if d (put-bytes a1 (%fd-stat d)) (- %+ebadf+))))           ; fstat
         (262 (let ((name (%user-string space a1)))                                        ; newfstatat
                (if (and (logtest a3 #x1000) (equal name ""))                             ; AT_EMPTY_PATH
                    (let ((d (fd a0))) (if d (put-bytes a2 (%fd-stat d)) (- %+ebadf+)))
-                   (let* ((path (path-at a0 a1)) (stat (and path (%path-stat path))))
+                   (let ((stat (stat-at a0 a1)))
                      (if stat (put-bytes a2 stat) (- %+enoent+))))))
         (8 (let ((d (fd a0)))                                                              ; lseek
              (cond ((null d) (- %+ebadf+))
@@ -733,7 +920,12 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
         ((232 281) (%sys-epoll-wait task block a0 a1 a2 (if (< a3 0) nil a3)))             ; epoll_wait, epoll_pwait
         (441 (%sys-epoll-wait task block a0 a1 a2                                          ; epoll_pwait2
                               (if (= a3 0) nil (let ((ns (%user-timespec space a3))) (and ns (ceiling ns 1000000)))))) 
-        (16 (- %+enotty+))                                                                 ; ioctl: no terminal
+        (16 (let ((d (fd a0)))                                                             ; ioctl
+              (cond ((null d) (- %+ebadf+))
+                    ((not (eq (%fdes-kind d) :console)) (- %+enotty+))
+                    ((= a1 #x540F) (if (%user-write-u32 space a2 (process-pgid process)) 0 (- %+efault+))) ; TIOCGPGRP
+                    ((= a1 #x5410) 0)                                                    ; TIOCSPGRP
+                    (t (- %+enotty+)))))                                                 ; TCGETS: no terminal modes
         ((19 20) (let ((d (fd a0)) (total 0))                                              ; readv, writev
                    (if (null d)
                        (- %+ebadf+)
@@ -746,18 +938,44 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
                                (when (< n 0) (return (if (= total 0) n total)))
                                (incf total n)
                                (when (< n length) (return total)))))))))
-        ((21 269) (let ((path (if (= number 21) (path-at %+at-fdcwd+ a0) (path-at a0 a1))))  ; access, faccessat
-                    (if (and path (or (%path-directory-p path) (%path-file-octets path))) 0 (- %+enoent+))))
-        ((32 33 292) (let ((d (fd a0)))                                                    ; dup, dup2, dup3
+        ((21 269) (if (if (= number 21) (stat-at %+at-fdcwd+ a0) (stat-at a0 a1)) 0 (- %+enoent+))) ; access, faccessat
+        ((32 33 292) (let ((d (fd a0)) (new (%int32 a1)))                                  ; dup, dup2, dup3
                        (cond ((null d) (- %+ebadf+))
                              ((= number 32) (%fd-install process d))
-                             ((= a0 a1) a1)
-                             ((< a1 0) (- %+ebadf+))
-                             (t (let ((old (fd a1))) (when old (%fd-flush old)))
-                                (do () ((< a1 (length (process-descriptors process))))
-                                  (%fd-install process nil (length (process-descriptors process))))
-                                (setf (aref (process-descriptors process) a1) d)
-                                a1))))
+                             ((= (%int32 a0) new) (if (= number 292) (- %+einval+) new))
+                             ((< new 0) (- %+ebadf+))
+                             (t (%fd-close process new)
+                                ;; the lowest free slot from NEW is NEW itself now
+                                (%fd-install process d new)
+                                (cloexec new (and (= number 292) (logtest a2 #o2000000)))))))
+        ((22 293) (let* ((flags (if (= number 293) a1 0))                                  ; pipe, pipe2
+                         (pipe (%make-pipe))
+                         (nonblock (logtest flags #o4000))
+                         (r (%fd-install process (make-%file-descriptor :kind :pipe-read :pipe pipe :nonblock nonblock)))
+                         (w (%fd-install process (make-%file-descriptor :kind :pipe-write :pipe pipe :writable t
+                                                                        :nonblock nonblock)))
+                         (b (make-array 8 :element-type '(unsigned-byte 8))))
+                    (cloexec r (logtest flags #o2000000))
+                    (cloexec w (logtest flags #o2000000))
+                    (%put-u32 b 0 r)
+                    (%put-u32 b 4 w)
+                    (if (%user-write space a0 b) 0 (progn (%fd-close process r) (%fd-close process w) (- %+efault+)))))
+        ((57 58) (%sys-fork task block 0 0))                                               ; fork, vfork
+        (59 (let ((view (view-at %+at-fdcwd+ a0))                                         ; execve
+                  (arguments (%user-strings space a1))
+                  (environment (%user-strings space a2)))
+              (cond ((null view) (- %+efault+))
+                    ((or (eq arguments :fault) (eq environment :fault)) (- %+efault+))
+                    (t (%sys-execve task frame block view arguments environment)))))
+        (61 (%sys-wait4 task (%int32 a0) a1 a2))                                           ; wait4
+        (109 (%sys-setpgid process (%int32 a0) (%int32 a1)))                               ; setpgid
+        (121 (let ((target (if (= (%int32 a0) 0) process (%process-by-pid (%int32 a0)))))  ; getpgid
+               (if target (process-pgid target) (- %+esrch+))))
+        (112 (if (= (process-pgid process) (process-pid process))                          ; setsid
+                 (- %+eperm+)
+                 (setf (process-sid process) (process-pid process) (process-pgid process) (process-pid process))))
+        (124 (let ((target (if (= (%int32 a0) 0) process (%process-by-pid (%int32 a0)))))  ; getsid
+               (if target (process-sid target) (- %+esrch+))))
         (39 (process-pid process))                                                         ; getpid
         (60 (%task-exit task (logand a0 255)))                                              ; exit
         (231 (%process-end process (logand a0 255) nil) nil)                                ; exit_group
@@ -768,7 +986,9 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
                   (incf i)))
               (put-bytes a0 b)))
         (72 (case a1                                                                       ; fcntl
-              ((0 1030) (if (fd a0) (%fd-install process (fd a0) (max a2 0)) (- %+ebadf+)))  ; F_DUPFD(_CLOEXEC)
+              ((0 1030) (if (fd a0) (cloexec (%fd-install process (fd a0) (max a2 0)) (= a1 1030)) (- %+ebadf+))) ; F_DUPFD(_CLOEXEC)
+              (1 (if (fd a0) (if (gethash (%int32 a0) (process-cloexec process)) 1 0) (- %+ebadf+))) ; F_GETFD
+              (2 (if (fd a0) (progn (cloexec (%int32 a0) (logtest a2 1)) 0) (- %+ebadf+)))  ; F_SETFD
               (3 (let ((d (fd a0)))                                                      ; F_GETFL
                    (if d (logior (if (%fdes-writable d) 2 0) (if (%fdes-nonblock d) #o4000 0)) (- %+ebadf+))))
               (4 (let ((d (fd a0)))                                                      ; F_SETFL
@@ -801,6 +1021,7 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
                               (unwind-protect (if (= number 17) (%fd-read process d a1 a2) (%fd-write process d a1 a2))
                                 (setf (%fdes-position d) position (%fdes-append d) append)))))))
         (273 0)                                                                            ; set_robust_list
+        (130 (%sys-sigsuspend task block (%user-u64 space a0)))                            ; rt_sigsuspend
         (40 (let ((out (fd a0)) (in (fd a1)))                                              ; sendfile
               (cond ((or (null out) (null in)) (- %+ebadf+))
                     ((not (eq (%fdes-kind in) :file)) (- %+einval+))
@@ -818,7 +1039,7 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
         (332 (let* ((name (%user-string space a1))                                         ; statx
                     (stat (if (and (logtest a2 #x1000) (equal name ""))                   ; AT_EMPTY_PATH
                               (let ((d (fd a0))) (and d (%fd-stat d)))
-                              (let ((path (path-at a0 a1))) (and path (%path-stat path))))))
+                              (stat-at a0 a1))))
                (if stat (put-bytes a4 (%statx-bytes stat)) (- %+enoent+))))
         (137 (let ((path (path-at %+at-fdcwd+ a0)))                                       ; statfs
                (if (and path (or (%path-directory-p path) (%path-file-octets path)))
@@ -826,7 +1047,7 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
                    (- %+enoent+))))
         (138 (if (fd a0) (put-bytes a1 (%statfs-bytes)) (- %+ebadf+)))                     ; fstatfs
         (221 (if (fd a0) 0 (- %+ebadf+)))                                                  ; fadvise64: advice taken
-        (111 (process-pid process))                                                        ; getpgrp: its own group
+        (111 (process-pgid process))                                                       ; getpgrp
         (95 (prog1 (process-umask process) (setf (process-umask process) (logand a0 #o777)))) ; umask
         (41 -97)                                                                           ; socket: -EAFNOSUPPORT
         ((51 52) -88)                                                                      ; getsockname, getpeername: -ENOTSOCK
@@ -837,7 +1058,7 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
               (%put-u64 b 8 (floor (mod now 1000000000) 1000))
               (if (= a0 0) 0 (put-bytes a0 b))))
         ((102 104 107 108) 0)                                                              ; getuid ... getegid
-        (110 1)                                                                            ; getppid
+        (110 (let ((parent (process-parent process))) (if parent (process-pid parent) 1)))   ; getppid
         (158 (case a0                                                                      ; arch_prctl
                (#x1002 (%mem-set32 (+ block #xB8) (ldb (byte 32 0) a1))                    ; ARCH_SET_FS
                        (%mem-set32 (+ block #xBC) (ldb (byte 32 32) a1))
@@ -970,7 +1191,10 @@ else it ends the process (NIL)."
                         (protection (if v (%vma-protection v) 0))
                         (space (process-space process))
                         (page (logandc2 address 4095)))
-                   (cond ((not (and v (not (logbitp 0 code))           ; not present
+                   (cond ((and v (logbitp 0 code) (logbitp 1 code) (logbitp 1 protection))
+                          ;; a write to a page shared since a fork (D89): a frame of its own
+                          (eql 1 (%user-unshare space page)))
+                         ((not (and v (not (logbitp 0 code))           ; not present
                                     (if (logbitp 1 code) (logbitp 1 protection) (/= protection 0))
                                     (or (not (logbitp 4 code)) (logbitp 2 protection))))
                           nil)
@@ -993,11 +1217,21 @@ else it ends the process (NIL)."
 (defun %process-end (process exit-code signal)
   "Records how PROCESS ended, the first of several endings, and ends each of its threads at its
 next return to ring 3 (D86, D87)."
-  (call-with-mutex (process-lock process)
-                   (lambda ()
-                     (unless (or (process-exit-code process) (process-signal process))
-                       (setf (process-exit-code process) exit-code (process-signal process) signal))))
-  (dolist (task (process-tasks process)) (%kill-task task)))
+  (let ((first nil))
+    (call-with-mutex (process-lock process)
+                     (lambda ()
+                       (unless (or (process-exit-code process) (process-signal process))
+                         (setf (process-exit-code process) exit-code (process-signal process) signal
+                               first t))))
+    (dolist (task (process-tasks process)) (%kill-task task))
+    ;; its descriptors close as it ends, not when it is released: a reader of a pipe it wrote to
+    ;; sees the end before anyone waits for it (D89)
+    (when first (%process-close-all process))
+    ;; its parent learns of it: SIGCHLD (ignored unless caught) and a wake-up for wait4 (D89)
+    (let ((parent (process-parent process)))
+      (when (and first parent)
+        (%signal-process parent 17)
+        (%wake-process parent)))))
 
 (defun %kill-task (task)
   (let ((block (%task-block task)))
@@ -1072,9 +1306,11 @@ deliver or the end of its process interrupts (:INTERRUPTED) or the monotonic clo
 ;;; Threads (D87)
 
 (defun %sys-clone (task block flags stack parent-tid child-tid tls)
-  "clone for a thread: CLONE_VM and CLONE_THREAD (fork and the rest are STRATEGY.md M11 step 8)."
-  (unless (and (logtest flags #x100) (logtest flags #x10000))
-    (return-from %sys-clone (- %+enosys+)))
+  "clone: a thread with CLONE_VM and CLONE_THREAD; a child process without CLONE_VM (D89)."
+  (unless (logtest flags #x100)
+    (return-from %sys-clone (%sys-fork task block flags child-tid)))
+  (unless (logtest flags #x10000)
+    (return-from %sys-clone (- %+enosys+)))             ; a process sharing memory: not yet
   (let* ((process (%task-process task))
          (space (process-space process))
          (tid (call-with-mutex %*process-lock* (lambda () (prog1 %*next-pid* (incf %*next-pid*)))))
@@ -1232,16 +1468,226 @@ one is.  Under its process's lock."
 (defun %live-tasks (process)
   (remove-if (lambda (task) (or (%task-exited task) (%thread-gone-p (%task-thread task)))) (process-tasks process)))
 
+(defun %signal-process (process signal)
+  "Sends SIGNAL to PROCESS: to its first thread that does not block it, else its first thread."
+  (let ((tasks (reverse (%live-tasks process))))   ; the first thread first
+    (when tasks
+      (%signal-task (or (find-if-not (lambda (task) (logbitp (1- signal) (%task-mask task))) tasks)
+                        (first tasks))
+                    signal))))
+
+(defun %all-processes ()
+  "The processes with a thread registered: running, or ended and not yet released."
+  (call-with-mutex %*process-lock*
+                   (lambda () (remove-duplicates (mapcar (lambda (entry) (%task-process (cdr entry))) %*processes*)))))
+
+(defun %process-by-pid (pid)
+  (find pid (%all-processes) :key #'process-pid))
+
 (defun %sys-kill (process pid signal)
-  (cond ((not (or (= pid (process-pid process)) (= pid 0) (= pid -1))) (- %+esrch+))
-        ((not (<= 0 signal 64)) (- %+einval+))
-        ((= signal 0) 0)
-        (t (let ((tasks (reverse (%live-tasks process))))   ; the first thread first
-             (when tasks
-               (%signal-task (or (find-if-not (lambda (task) (logbitp (1- signal) (%task-mask task))) tasks)
-                                 (first tasks))
-                             signal))
-             0))))
+  "kill: PID a process, 0 the caller's group, -1 every process, below -1 the group -PID (D89)."
+  (let ((targets (cond ((= pid (process-pid process)) (list process))
+                       ((> pid 0) (let ((p (%process-by-pid pid))) (and p (list p))))
+                       ((= pid 0) (remove (process-pgid process) (%all-processes) :key #'process-pgid :test #'/=))
+                       ((= pid -1) (%all-processes))
+                       (t (remove (- pid) (%all-processes) :key #'process-pgid :test #'/=)))))
+    (cond ((not (<= 0 signal 64)) (- %+einval+))
+          ((null targets) (- %+esrch+))
+          ((= signal 0) 0)
+          (t (dolist (target targets) (%signal-process target signal)) 0))))
+
+;;; Processes (D89): fork, execve, wait4
+
+(defun %process-ended-p (process)
+  (or (process-exit-code process) (process-signal process)))
+
+(defun %next-pid ()
+  (call-with-mutex %*process-lock* (lambda () (prog1 %*next-pid* (incf %*next-pid*)))))
+
+(defun %sys-fork (task block flags child-tid)
+  "fork, vfork and clone without CLONE_VM: a child process on a copy-on-write copy of the caller's
+memory (%ADDRESS-SPACE-FORK), whose one thread returns 0 from the call; the child's pid, or a
+negative errno."
+  (let* ((parent (%task-process task))
+         (space (call-with-mutex (process-memory-lock parent)
+                                 (lambda () (%address-space-fork (process-space parent))))))
+    (if (eql space 0)
+        (- %+enomem+)
+        (let* ((pid (%next-pid))
+               (thread (%make-thread (format nil "~A ~D" (process-path parent) pid) nil))
+               (child (%make-process space (process-path parent) thread
+                                     (process-output parent) (process-error-output parent)))
+               (child-task (%make-task child thread pid)))
+          (setf (process-pid child) pid
+                (process-parent child) parent
+                (process-root child) (process-root parent)
+                (process-exe child) (process-exe parent)
+                (process-cwd child) (process-cwd parent)
+                (process-umask child) (process-umask parent)
+                (process-pgid child) (process-pgid parent)
+                (process-sid child) (process-sid parent)
+                (process-break-start child) (process-break-start parent)
+                (process-break child) (process-break parent)
+                (process-map-next child) (process-map-next parent)
+                (process-maps child) (copy-list (process-maps parent))
+                (process-actions child) (copy-seq (process-actions parent))
+                (process-descriptors child) (copy-seq (process-descriptors parent)))
+          (maphash (lambda (fd value) (setf (gethash fd (process-cloexec child)) value)) (process-cloexec parent))
+          (let ((table (process-descriptors child)))
+            (dotimes (fd (length table))
+              (when (aref table fd) (incf (%fdes-refs (aref table fd))))))
+          (setf (%task-mask child-task) (%task-mask task)
+                (%task-altstack-sp child-task) (%task-altstack-sp task)
+                (%task-altstack-size child-task) (%task-altstack-size task)
+                (%task-altstack-flags child-task) (%task-altstack-flags task)
+                (process-tasks child) (list child-task))
+          (when (logtest flags #x200000) (setf (%task-clear-tid child-task) child-tid))   ; CLONE_CHILD_CLEARTID
+          (when (logtest flags #x1000000)                                                ; CLONE_CHILD_SETTID
+            (let ((%*demand-process* child)) (%user-write-u32 space child-tid pid)))
+          (call-with-mutex %*process-lock* (lambda () (push (cons thread child-task) %*processes*)))
+          (call-with-mutex (process-lock parent) (lambda () (push child (process-children parent))))
+          (let ((new (%user-thread-clone space 0 (+ (%mem-ref32 (+ block #xB8)) (ash (%mem-ref32 (+ block #xBC)) 32))
+                                         thread)))
+            (cond ((eql new 0)
+                   (call-with-mutex %*process-lock* (lambda () (setq %*processes* (remove thread %*processes* :key #'car))))
+                   (call-with-mutex (process-lock parent)
+                                    (lambda () (setf (process-children parent) (remove child (process-children parent)))))
+                   (%process-close-all child)
+                   (%address-space-free space)
+                   (- %+eagain+))
+                  (t (setf (thread-block thread) new
+                           (thread-id thread) (%mem-ref32 (+ new #xE8))
+                           (%task-block child-task) new)
+                     pid)))))))
+
+(defun %user-strings (space address)
+  "The strings of the NULL-terminated array of string pointers at ADDRESS (argv, envp), or :FAULT."
+  (if (= address 0)
+      '()
+      (do ((i 0 (1+ i)) (strings '()))
+          ((> i 4096) :fault)
+        (let ((pointer (%user-u64 space (+ address (* 8 i)))))
+          (cond ((null pointer) (return :fault))
+                ((= pointer 0) (return (nreverse strings)))
+                (t (let ((string (%user-string space pointer 131072)))
+                     (unless string (return :fault))
+                     (push string strings))))))))
+
+(defun %sys-execve (task frame block view arguments environment)
+  "execve (D89): the program at VIEW (a path in the process's root) replaces the process's, on the
+calling thread, which returns to ring 3 at its start; a negative errno while the old program goes
+on.  A \"#!\" script runs its interpreter."
+  (let* ((process (%task-process task))
+         (root (process-root process))
+         (exe view)
+         (bytes (%path-file-octets (%real-path root view))))
+    (cond ((%path-directory-p (%real-path root view)) (return-from %sys-execve (- %+eacces+)))
+          ((null bytes) (return-from %sys-execve (- %+enoent+))))
+    ;; #!interpreter [argument]
+    (when (and (> (length bytes) 2) (= (aref bytes 0) 35) (= (aref bytes 1) 33))
+      (let* ((end (or (position 10 bytes :end (min (length bytes) 256)) (min (length bytes) 256)))
+             (line (string-trim '(#\Space #\Tab #\Return) (map 'string #'code-char (subseq bytes 2 end))))
+             (space (position-if (lambda (c) (member c '(#\Space #\Tab))) line))
+             (interpreter (if space (subseq line 0 space) line))
+             (argument (and space (string-trim '(#\Space #\Tab) (subseq line space)))))
+        (setq exe (%normalize-path interpreter (process-cwd process))
+              arguments (append (list interpreter) (and argument (string/= argument "") (list argument))
+                                (list view) (rest arguments))
+              bytes (%path-file-octets (%real-path root exe)))
+        (unless bytes (return-from %sys-execve (- %+enoent+)))))
+    (let ((space (%address-space-create)))
+      (when (eql space 0) (return-from %sys-execve (- %+enomem+)))
+      (multiple-value-bind (start rsp top maps)
+          (handler-case (let ((%*demand-process* nil)) ; its pages are mapped as it writes them
+                          (%prepare-image space root bytes (or (first arguments) exe) exe (rest arguments) environment))
+            (error () (%address-space-free space) (return-from %sys-execve (- %+enoexec+))))
+        ;; no way back from here: the other threads end, the process takes the new image
+        (let ((old (process-space process))
+              (others (remove task (process-tasks process))))
+          (dolist (other others) (setf (%task-exited other) t) (%kill-task other))
+          (call-with-mutex
+           (process-memory-lock process)
+           (lambda ()
+             (setf (process-space process) space
+                   (process-maps process) maps
+                   (process-break-start process) (%page-up top)
+                   (process-break process) (%page-up top)
+                   (process-map-next process) #x100000000000
+                   (process-exe process) exe
+                   (process-path process) exe)))
+          (call-with-mutex
+           (process-lock process)
+           (lambda ()
+             ;; caught signals go back to their defaults; ignored ones stay ignored
+             (let ((actions (process-actions process)))
+               (dotimes (i (length actions))
+                 (let ((action (aref actions i)))
+                   (unless (and action (eql (first action) 1)) (setf (aref actions i) nil)))))
+             (setf (process-tasks process) (list task))))
+          (setf (%task-clear-tid task) 0 (%task-altstack-sp task) 0 (%task-altstack-size task) 0
+                (%task-altstack-flags task) 2)
+          (let ((closing '()))
+            (maphash (lambda (fd value) (declare (ignore value)) (push fd closing)) (process-cloexec process))
+            (dolist (fd closing) (%fd-close process fd)))
+          ;; the thread: the new address space (loaded at its next return to ring 3), registers,
+          ;; x87/SSE state and FS base
+          (%frame-set block #xB0 space)
+          (%frame-set block #xB8 0)
+          (dolist (offset '(0 8 16 24 40 48 56 64 72 80 88 96 104 112 120)) (%frame-set frame offset 0))
+          (%frame-set frame 136 start)
+          (%frame-set frame 152 #x202)
+          (%frame-set frame 160 rsp)
+          (let ((image (- block 512)))
+            (dotimes (i 128) (%mem-set32 (+ image (* 4 i)) 0))
+            (%mem-set32 image #x37F)                        ; FCW
+            (%mem-set32 (+ image 24) #x1F80))               ; MXCSR
+          ;; the old address space, once no thread runs in it
+          (if (every (lambda (other) (%thread-gone-p (%task-thread other))) others)
+              (%address-space-free old)
+              (make-thread (lambda ()
+                             (do () ((every (lambda (other) (%thread-gone-p (%task-thread other))) others))
+                               (sleep 1/100))
+                             (%address-space-free old))
+                           :name "execve: old address space"))
+          0)))))
+
+(defun %sys-wait4 (task pid status-address options)
+  "wait4: a child that ended (PID -1 any, a pid, 0 the caller's group, below -1 the group -PID),
+released, its status written Linux's way; 0 with WNOHANG while none has; -ECHILD without one."
+  (let* ((process (%task-process task)) (space (process-space process)))
+    (flet ((candidates ()
+             (remove-if-not (lambda (child)
+                              (cond ((> pid 0) (= (process-pid child) pid))
+                                    ((= pid -1) t)
+                                    ((= pid 0) (= (process-pgid child) (process-pgid process)))
+                                    (t (= (process-pgid child) (- pid)))))
+                            (process-children process))))
+      (do () (nil)
+        (let* ((all (call-with-mutex (process-lock process) #'candidates))
+               (ended (find-if #'%process-ended-p all)))
+          (cond ((null all) (return (- %+echild+)))
+                (ended
+                 (process-wait ended)
+                 (call-with-mutex (process-lock process)
+                                  (lambda () (setf (process-children process) (remove ended (process-children process)))))
+                 (return
+                   (if (or (= status-address 0)
+                           (%user-write-u32 space status-address
+                                            (if (process-exit-code ended)
+                                                (ash (logand (process-exit-code ended) 255) 8)
+                                                (logand (process-signal ended) 127))))
+                       (process-pid ended)
+                       (- %+efault+))))
+                ((logtest options 1) (return 0))                      ; WNOHANG
+                ((eq (%task-wait (%task-block task) nil (lambda () (some #'%process-ended-p all))) :interrupted)
+                 (return (- %+eintr+)))))))))
+
+(defun %sys-setpgid (process pid pgid)
+  (let ((target (cond ((or (= pid 0) (= pid (process-pid process))) process)
+                      (t (find pid (process-children process) :key #'process-pid)))))
+    (cond ((null target) (- %+esrch+))
+          ((< pgid 0) (- %+einval+))
+          (t (setf (process-pgid target) (if (= pgid 0) (process-pid target) pgid)) 0))))
 
 (defun %sys-tgkill (process tgid tid signal)
   (let ((task (find tid (%live-tasks process) :key #'%task-tid)))
@@ -1298,6 +1744,20 @@ one is.  Under its process's lock."
                                         %+unblockable+))
                         (%signal-update-locked task))))
                    0))))))
+
+(defun %sys-sigsuspend (task block mask)
+  "rt_sigsuspend (D89): waits under MASK for a signal; the handler's frame records the mask from
+before, which its sigreturn restores.  -EINTR, or -EFAULT when MASK could not be read (NIL)."
+  (if (null mask)
+      (- %+efault+)
+      (progn
+        (call-with-mutex (process-lock (%task-process task))
+                         (lambda ()
+                           (setf (%task-saved-mask task) (%task-mask task)
+                                 (%task-mask task) (logandc2 mask %+unblockable+))
+                           (%signal-update-locked task)))
+        (%task-wait block nil (lambda () nil))
+        (- %+eintr+))))
 
 (defun %on-altstack-p (task sp)
   (and (/= (%task-altstack-flags task) 2)
@@ -1363,10 +1823,10 @@ take it."
       (%put-u64 b (+ 48 144) (logior (%frame-word frame 144) (ash (%frame-word frame 168) 48)))
       (%put-u64 b (+ 48 152) (if (= code #x80) 0 (%frame-word block #x88)))   ; err
       (%put-u64 b (+ 48 160) (if (= code #x80) 0 vector))                       ; trapno
-      (%put-u64 b (+ 48 168) (%task-mask task))                                 ; oldmask
+      (%put-u64 b (+ 48 168) (or (%task-saved-mask task) (%task-mask task)))     ; oldmask
       (%put-u64 b (+ 48 176) address)                                           ; cr2
       (%put-u64 b (+ 48 184) fpstate)
-      (%put-u64 b 304 (%task-mask task))                       ; uc_sigmask
+      (%put-u64 b 304 (or (%task-saved-mask task) (%task-mask task))) ; uc_sigmask: sigreturn restores it
       (%put-u32 b 312 signal)                                  ; siginfo: si_signo, si_errno, si_code
       (%put-u32 b 320 (ldb (byte 32 0) code))
       (%put-u64 b 328 address)                                 ; si_addr, or si_pid and si_uid
@@ -1383,6 +1843,7 @@ take it."
       (call-with-mutex
        (process-lock process)
        (lambda ()
+         (setf (%task-saved-mask task) nil)                       ; in the frame now
          (setf (%task-mask task)
                (logandc2 (logior (%task-mask task) mask
                                  (if (logtest flags #x40000000) 0 (ash 1 (1- signal))))   ; SA_NODEFER
@@ -1405,6 +1866,13 @@ goes to its handler (T), is dropped (T), or ends the process (NIL)."
            (setf (%task-pending task) (logandc2 (%task-pending task) (ash 1 (1- signal))))
            (setq action (aref (process-actions process) signal))))
        (%signal-update-locked task)))
+    (unless (and signal action (not (member (first action) '(0 1))))
+      ;; no handler runs: a mask rt_sigsuspend replaced comes back now (D89)
+      (call-with-mutex (process-lock process)
+                       (lambda ()
+                         (when (%task-saved-mask task)
+                           (setf (%task-mask task) (%task-saved-mask task) (%task-saved-mask task) nil)
+                           (%signal-update-locked task)))))
     (cond ((null signal) t)
           ((and action (eql (first action) 1)) t)
           ((or (null action) (eql (first action) 0))
@@ -1568,6 +2036,37 @@ the volume in memory, where a file may be text)."
     (unless bytes (error 'file-error :pathname pathname))
     bytes))
 
+(defun %prepare-image (space root bytes path exe arguments environment)
+  "Loads the executable BYTES into SPACE, with the dynamic loader it names, read from ROOT (D88),
+and writes its initial stack: ARGUMENTS are argv (PATH first), EXE its own path.  Returns the
+first RIP, the first RSP, the end of its image (where brk starts) and its mappings, the stack's
+included."
+  (multiple-value-bind (entry phdr phnum top maps interp exec-stack) (%elf-load space bytes)
+    ;; a dynamically linked program starts in its interpreter, loaded beside it (D88)
+    (multiple-value-bind (start interp-maps interp-base)
+        (if interp
+            (let ((interp-bytes (%path-file-octets (%real-path root (%normalize-path interp "/")))))
+              (unless interp-bytes (error "The program's interpreter ~A is not there." interp))
+              (multiple-value-bind (i-entry i-phdr i-phnum i-top i-maps i-interp i-exec bias)
+                  (%elf-load space interp-bytes %+interpreter-base+)
+                (declare (ignore i-phdr i-phnum i-top i-interp i-exec))
+                (values i-entry i-maps bias)))
+            (values entry '() 0))
+      (let ((rsp (%initial-stack
+                  space (cons path arguments) environment
+                  ;; AT_PHDR AT_PHENT AT_PHNUM AT_PAGESZ AT_BASE AT_FLAGS AT_ENTRY AT_UID AT_EUID
+                  ;; AT_GID AT_EGID AT_SECURE AT_HWCAP AT_CLKTCK
+                  (list 3 phdr 4 56 5 phnum 6 4096 7 interp-base 8 0 9 entry 11 0 12 0 13 0 14 0
+                        23 0 16 (%cpuid 1 0 3) 17 100)
+                  exe))
+            (stack-protection (if exec-stack 7 3)))
+        ;; PT_GNU_STACK: the stack's pages mapped so far get its protection too
+        (unless exec-stack
+          (%protect-pages space (- %+stack-top+ %+stack-bytes+) %+stack-top+ stack-protection))
+        (values start rsp top
+                (cons (%make-vma (- %+stack-top+ %+stack-bytes+) %+stack-top+ stack-protection)
+                      (append maps interp-maps)))))))
+
 (defun run-program (program &key arguments environment (directory "/") root (wait t)
                                  (output *standard-output*) (error-output *error-output*))
   "Runs PROGRAM, a Linux x86-64 executable (its pathname, or its bytes), in ring 3 with ARGUMENTS
@@ -1587,51 +2086,32 @@ signal ended it; without, returns the PROCESS, for PROCESS-WAIT, PROCESS-KILL an
     (when (eql space 0) (error "No memory left for an address space."))
     (let ((thread (%make-thread path nil)) (process nil) (started nil))
       (unwind-protect
-           (multiple-value-bind (entry phdr phnum top maps interp exec-stack) (%elf-load space bytes)
-             ;; a dynamically linked program starts in its interpreter, loaded beside it (D88)
-             (multiple-value-bind (start interp-maps interp-base)
-                 (if interp
-                     (let ((interp-bytes (%path-file-octets (%real-path root (%normalize-path interp "/")))))
-                       (unless interp-bytes (error "The program's interpreter ~A is not there." interp))
-                       (multiple-value-bind (i-entry i-phdr i-phnum i-top i-maps i-interp i-exec bias)
-                           (%elf-load space interp-bytes %+interpreter-base+)
-                         (declare (ignore i-phdr i-phnum i-top i-interp i-exec))
-                         (values i-entry i-maps bias)))
-                     (values entry '() 0))
-               (let ((rsp (%initial-stack
-                           space (cons path arguments) environment
-                           ;; AT_PHDR AT_PHENT AT_PHNUM AT_PAGESZ AT_BASE AT_FLAGS AT_ENTRY AT_UID AT_EUID
-                           ;; AT_GID AT_EGID AT_SECURE AT_HWCAP AT_CLKTCK
-                           (list 3 phdr 4 56 5 phnum 6 4096 7 interp-base 8 0 9 entry 11 0 12 0 13 0 14 0
-                                 23 0 16 (%cpuid 1 0 3) 17 100)
-                           exe))
-                     (stack-protection (if exec-stack 7 3)))
-                 ;; PT_GNU_STACK: the stack's pages mapped so far get its protection too
-                 (unless exec-stack
-                   (%protect-pages space (- %+stack-top+ %+stack-bytes+) %+stack-top+ stack-protection))
-                 (setq process (%make-process space path thread output error-output))
-                 (setf (process-pid process) (call-with-mutex %*process-lock* (lambda () (prog1 %*next-pid* (incf %*next-pid*))))
-                       (process-root process) root
-                       (process-exe process) exe
-                       (process-cwd process) (%normalize-path directory "/")
-                       (process-break-start process) (%page-up top)
-                       (process-break process) (%page-up top)
-                       (process-maps process)
-                       (cons (%make-vma (- %+stack-top+ %+stack-bytes+) %+stack-top+ stack-protection)
-                             (append maps interp-maps)))
-                 (dotimes (fd 3)
-                   (%fd-install process (make-%file-descriptor :kind :console :writable (/= fd 0)
-                                                               :direction (case fd (0 :input) (1 :output) (t :error)))))
-                 ;; registered before the thread runs: its first system call looks for it
-                 (let ((task (%make-task process thread (process-pid process))))
-                   (setf (process-tasks process) (list task))
-                   (call-with-mutex %*process-lock* (lambda () (push (cons thread task) %*processes*)))
-                   (let ((block (%user-thread-create space start rsp thread)))
-                     (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
-                     (setf (thread-block thread) block
-                           (thread-id thread) (%mem-ref32 (+ block #xE8))
-                           (%task-block task) block
-                           started t))))))
+           (multiple-value-bind (start rsp top maps)
+               (%prepare-image space root bytes path exe arguments environment)
+             (setq process (%make-process space path thread output error-output))
+             (let ((pid (call-with-mutex %*process-lock* (lambda () (prog1 %*next-pid* (incf %*next-pid*))))))
+               (setf (process-pid process) pid
+                     (process-pgid process) pid
+                     (process-sid process) pid
+                     (process-root process) root
+                     (process-exe process) exe
+                     (process-cwd process) (%normalize-path directory "/")
+                     (process-break-start process) (%page-up top)
+                     (process-break process) (%page-up top)
+                     (process-maps process) maps))
+             (dotimes (fd 3)
+               (%fd-install process (make-%file-descriptor :kind :console :writable (/= fd 0)
+                                                           :direction (case fd (0 :input) (1 :output) (t :error)))))
+             ;; registered before the thread runs: its first system call looks for it
+             (let ((task (%make-task process thread (process-pid process))))
+               (setf (process-tasks process) (list task))
+               (call-with-mutex %*process-lock* (lambda () (push (cons thread task) %*processes*)))
+               (let ((block (%user-thread-create space start rsp thread)))
+                 (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
+                 (setf (thread-block thread) block
+                       (thread-id thread) (%mem-ref32 (+ block #xE8))
+                       (%task-block task) block
+                       started t))))
         (unless started
           (when process
             (call-with-mutex %*process-lock*
@@ -1648,19 +2128,26 @@ signal ended it; without, returns the PROCESS, for PROCESS-WAIT, PROCESS-KILL an
 
 (defun process-wait (process)
   "Waits until every thread of PROCESS has ended, then gives its address space back (D86); returns
-PROCESS."
+PROCESS.  Its children become orphans, each released by a thread of its own when it ends (D89)."
   (do () ((%process-done-p process)) (sleep 1/100))
-  (call-with-mutex
-   %*process-lock*
-   (lambda ()
-     (unless (process-released process)
-       (unless (or (process-exit-code process) (process-signal process))
-         ;; the kernel ended it without Lisp knowing why (an exception Lisp did not see): SIGKILL
-         (setf (process-signal process) 9))
-       (%process-close-all process)
-       (%address-space-free (process-space process))
-       (setf (process-released process) t)
-       (setq %*processes* (remove-if (lambda (entry) (eq (%task-process (cdr entry)) process)) %*processes*)))))
+  (let ((orphans '()))
+    (call-with-mutex
+     %*process-lock*
+     (lambda ()
+       (unless (process-released process)
+         (unless (or (process-exit-code process) (process-signal process))
+           ;; the kernel ended it without Lisp knowing why (an exception Lisp did not see): SIGKILL
+           (setf (process-signal process) 9))
+         (%process-close-all process)
+         (%address-space-free (process-space process))
+         (setf (process-released process) t
+               orphans (process-children process)
+               (process-children process) '())
+         (setq %*processes* (remove-if (lambda (entry) (eq (%task-process (cdr entry)) process)) %*processes*)))))
+    (dolist (child orphans)
+      (setf (process-parent child) nil)
+      (let ((child child))
+        (make-thread (lambda () (process-wait child)) :name "orphan"))))
   process)
 
 (defun process-kill (process &optional (signal 9))
