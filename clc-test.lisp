@@ -5,6 +5,7 @@
 
 (defpackage "DJOS-CLC-TEST"
   (:use "COMMON-LISP" "FIVEAM")
+  (:shadowing-import-from "DJOS-LET" "LET")
   (:export "CLC" "CLC-QEMU" "RUN-TARGET" "COMPARE-ON-TARGET")
   ;; the runtime's build (clc-build.lisp), which the target runs too
   (:import-from "DJOS-CLC" "*RUNTIME-FILES*" "*MACRO-FILES*" "*GENESIS-FILES*" "*TRACE-LOAD*"
@@ -355,6 +356,42 @@ scheduling slices, never time."
     (is (and ticks (<= 150 ticks 650)) "~A ticks in half a second:~%~A" ticks output)
     (is (and real (<= 500 real 520)) "SLEEP 1/2 took ~A ms" real)
     (is (member (output-number "SOURCE" output) '(1 2)) "the timer was not calibrated:~%~A" output)
+    (is (search "DJOS: compiled code returned" output))))
+
+(test named-let
+  "Scheme's named LET, a DJOS extension: (LET NAME ((VAR INIT) ...) ...) and the macro NAMED-LET
+(in COMMON-LISP-USER), compiled and interpreted.  A call in tail position loops a million times in
+constant stack; a call elsewhere recurses; the initial values are computed outside the loop's
+scope; a bare variable is bound to NIL; (LET () ...) is still CL's."
+  (let ((output (boot-split '((in-package "DJOS-CL-USER")
+                              (format t "~&NL-SUM ~D~%"
+                                      (djos-system::named-let next ((i 0) (acc 0))
+                                        (if (= i 1000000) acc (next (1+ i) (+ acc i)))))
+                              (format t "~&NL-FACT ~D~%"
+                                      (djos-system::named-let fact ((n 20))
+                                        (if (= n 0) 1 (* n (fact (1- n))))))
+                              (format t "~&NL-SCOPE ~S~%"
+                                      (let ((x 7))
+                                        (djos-system::named-let walk ((x (list x x)) (seen))
+                                          (if (null x) seen (walk (rest x) (cons (first x) seen))))))
+                              (format t "~&NL-INIT ~D~%"
+                                      (flet ((step-of (x) (* x 10)))
+                                        (djos-system::named-let step-of ((i (step-of 4))) i)))
+                              (format t "~&NL-LET ~D~%"
+                                      (let next ((i 0) (acc '())) (if (= i 5) (length acc) (next (1+ i) (cons i acc)))))
+                              (format t "~&NL-EVAL ~S~%"
+                                      (eval '(let next ((i 0) (acc 1)) (if (= i 100000) acc (next (1+ i) (- acc))))))
+                              (format t "~&NL-PLAIN ~S~%" (let () :empty))
+                              (format t "~&NL-USER ~S~%"
+                                      (eq (find-symbol "NAMED-LET" "COMMON-LISP-USER") 'djos-system::named-let))))))
+    (is (eql 499999500000 (output-number "NL-SUM" output)) "~A" output)
+    (is (eql 2432902008176640000 (output-number "NL-FACT" output)) "~A" output)
+    (is (search "NL-SCOPE (7 7)" output) "~A" output)
+    (is (eql 40 (output-number "NL-INIT" output)) "an initial value saw the loop's name:~%~A" output)
+    (is (eql 5 (output-number "NL-LET" output)) "LET with a name, compiled:~%~A" output)
+    (is (eql 1 (output-number "NL-EVAL" output)) "LET with a name, interpreted:~%~A" output)
+    (is (search "NL-PLAIN :EMPTY" output) "~A" output)
+    (is (search "NL-USER T" output) "~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
 (defparameter *threads-forms*
@@ -2621,6 +2658,19 @@ analyzed and verified again."
     (djos-clc::optimize-function root)
     (djos-clc::verify-ir root :analyzed t)
     (djos-clc::ir-sexp (djos-clc::fn-body root))))
+
+(test host-let
+  "The host's LET (named-let.lisp): this package's LET is DJOS-LET:LET, which runs the named form on
+SBCL (a million steps through a tail call), and CLC compiles both of its forms exactly as CL:LET's."
+  (is (eq 'let (find-symbol "LET" "DJOS-LET")))
+  (is (not (eq 'let 'cl:let)))
+  (is (eql 499999500000 (let next ((i 0) (acc 0)) (if (= i 1000000) acc (next (1+ i) (+ acc i))))))
+  (is (equal '(1 2) (let ((a 1) (b 2)) (list a b))))
+  (is (equal (optimized-sexp '(let ((x (f))) (g x x)))
+             (optimized-sexp '(cl:let ((x (f))) (g x x)))))
+  (is (equal (optimized-sexp '(let next ((i 0)) (if (f i) (next (g i)) i)))
+             (optimized-sexp '(cl:let next ((i 0)) (if (f i) (next (g i)) i)))))
+  (is (equal "COMMON-LISP" (djos-clc::target-package-name 'let))))
 
 (test optimizer-rewrites
   ;; constant propagation, IF on a constant, NOT folded into the branches, the binding dropped

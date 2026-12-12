@@ -1,7 +1,8 @@
 ;;; -*- mode: lisp; -*-
 
 (defpackage "DJOS-GC-GEN-SIM-TEST"
-  (:use "COMMON-LISP" "FIVEAM" "DJOS-GC-GEN-SIM" "DJOS-CONSTANTS"))
+  (:use "COMMON-LISP" "FIVEAM" "DJOS-GC-GEN-SIM" "DJOS-CONSTANTS")
+  (:shadowing-import-from "DJOS-LET" "LET"))
 
 (in-package "DJOS-GC-GEN-SIM-TEST")
 

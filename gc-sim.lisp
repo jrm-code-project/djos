@@ -8,6 +8,7 @@
 
 (defpackage "DJOS-GC-SIM"
   (:use "COMMON-LISP" "DJOS-CONSTANTS")
+  (:shadowing-import-from "DJOS-LET" "LET")
   (:export "MAKE-SIM-HEAP" "SIM-ALLOCATE-CONS" "SIM-CAR" "SIM-CDR" "SIM-RPLACA" "SIM-RPLACD"
            "SIM-COLLECT" "SIM-VERIFY" "SIM-USED-BYTES" "SIM-ROOT" "SIM-SET-ROOT"
            "SIM-OUT-OF-MEMORY" "SIM-COLLECTION-COUNT"))

@@ -11,5 +11,5 @@
   :description "Golden-bytes tests for the SYS-RAW intrinsics"
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
-  :depends-on ("sysraw" "fiveam")
+  :depends-on ("sysraw" "djos-let" "fiveam")
   :components ((:file "sysraw-test")))

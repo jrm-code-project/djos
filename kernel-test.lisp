@@ -1,7 +1,8 @@
 ;;; -*- mode: lisp; -*-
 
 (defpackage "DJOS-KERNEL-TEST"
-  (:use "COMMON-LISP" "FIVEAM" "DJOS-KERNEL"))
+  (:use "COMMON-LISP" "FIVEAM" "DJOS-KERNEL")
+  (:shadowing-import-from "DJOS-LET" "LET"))
 
 (in-package "DJOS-KERNEL-TEST")
 

@@ -1,7 +1,8 @@
 ;;; -*- mode: lisp; -*-
 
 (defpackage "DJOS-CONSTANTS-TEST"
-  (:use "COMMON-LISP" "FIVEAM" "DJOS-CONSTANTS"))
+  (:use "COMMON-LISP" "FIVEAM" "DJOS-CONSTANTS")
+  (:shadowing-import-from "DJOS-LET" "LET"))
 
 (in-package "DJOS-CONSTANTS-TEST")
 

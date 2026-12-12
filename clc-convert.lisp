@@ -217,7 +217,23 @@ the target reader expands backquote (code quoted for EVAL on the target)."
 (defun new-var (name specials)
   (make-var name (and (special-binding? name specials) t) *current-fn*))
 
+(defun named-let-form (form)
+  "The plain form of a named LET, (LET NAME ((VAR INIT) ...) . BODY), Scheme's: a DJOS extension,
+since CL's LET takes no symbol there.  The INITs are evaluated left to right outside the scope of
+NAME and the VARs; NAME is a local function of the VARs whose body is BODY, so a call to it in
+tail position loops (D46).  A lambda called in place binds the initial values under the VARs' own
+names, which needs no gensym."
+  (destructuring-bind (name bindings &rest body) (rest form)
+    (let ((vars (mapcar (lambda (b) (if (consp b) (first b) b)) bindings))
+          (inits (mapcar (lambda (b) (if (consp b) (second b) nil)) bindings)))
+      `((lambda ,vars (labels ((,name ,vars ,@body)) (,name ,@vars))) ,@inits))))
+
 (define-special let (form env)
+  (if (and (second form) (symbolp (second form)))
+      (convert (named-let-form form) env)
+      (convert-plain-let form env)))
+
+(defun convert-plain-let (form env)
   (multiple-value-bind (decls body) (parse-body (cddr form))
     (let* ((specials (declared-specials decls))
            (bindings (second form))

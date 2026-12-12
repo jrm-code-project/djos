@@ -1,7 +1,8 @@
 ;;; -*- mode: lisp; -*-
 
 (defpackage "DJOS-SYSRAW-TEST"
-  (:use "COMMON-LISP" "FIVEAM" "DJOS-SYSRAW"))
+  (:use "COMMON-LISP" "FIVEAM" "DJOS-SYSRAW")
+  (:shadowing-import-from "DJOS-LET" "LET"))
 
 (in-package "DJOS-SYSRAW-TEST")
 

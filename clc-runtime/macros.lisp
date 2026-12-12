@@ -1058,3 +1058,14 @@ the accessing form."
 (defmacro with-compilation-unit ((&rest options) &body body)
   (declare (ignore options))
   `(progn ,@body))
+
+;;; ---- DJOS extensions
+
+(defmacro named-let (name bindings &body body)
+  "(NAMED-LET NAME ((VAR INIT) ...) DECLARATION* FORM*): Scheme's named LET, the same as DJOS's
+(LET NAME ((VAR INIT) ...) ...).  The INITs are evaluated left to right outside the scope of NAME
+and the VARs; then BODY runs with each VAR bound to its value and NAME bound, as a local function,
+to a function of the VARs that runs BODY again with new values.  A call to NAME in tail position
+loops in constant stack (D46); a call elsewhere recurses.  A binding may be a bare VAR or (VAR),
+bound to NIL.  Returns the values of BODY."
+  `(let ,name ,bindings ,@body))

@@ -13,6 +13,7 @@
 
 (defpackage "DJOS-COMPILER"
   (:use "COMMON-LISP")
+  (:shadowing-import-from "DJOS-LET" "LET")
   (:export "COMPILE-DEFUN-TO-LAP" "COMPILE-DEFUN-TO-OBJECT"))
 
 (in-package "DJOS-COMPILER")

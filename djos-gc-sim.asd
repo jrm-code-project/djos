@@ -4,7 +4,7 @@
   :description "Host-side simulation of the DJOS copying collector (M4 step 1)"
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
-  :depends-on ("djos-constants")
+  :depends-on ("djos-constants" "djos-let")
   :components ((:file "gc-sim")
                (:file "gc-gen-sim")))
 

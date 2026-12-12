@@ -54,11 +54,20 @@
   '(("DJOS-CL-USER" . "COMMON-LISP-USER"))
   "Host package names whose symbols belong to a differently named package on the target.")
 
+(defparameter *host-package-aliases*
+  '(("DJOS-LET" . "COMMON-LISP"))
+  "Host packages whose symbols are another package's on the target, one way only: DJOS-LET:LET, the
+host's LET with the named form (named-let.lisp), is CL:LET there.  Unlike
+*HOST-TO-TARGET-PACKAGES*, never mapped back (%DEFPACKAGE would make a target COMMON-LISP the
+host's DJOS-LET).")
+
 (defun target-package-name (symbol)
   (let ((package (symbol-package symbol)))
     (and package
          (let ((name (package-name package)))
-           (or (cdr (assoc name *host-to-target-packages* :test #'string=)) name)))))
+           (or (cdr (assoc name *host-to-target-packages* :test #'string=))
+               (cdr (assoc name *host-package-aliases* :test #'string=))
+               name)))))
 
 (defun sys (name) (intern name "DJOS-SYSTEM"))
 
@@ -66,6 +75,14 @@
 ;;; Global compile-time environment
 
 (defvar *macros* (make-hash-table :test #'eq) "symbol -> expander (lambda (form env)).")
+
+;;; Host packages shadow LET with DJOS-LET:LET (named-let.lisp), which takes Scheme's named form as
+;;; CLC's own LET does: CLC compiles it as CL:LET, so forms written in those packages compile for
+;;; the target unchanged.
+#+sbcl
+(let ((host-let (and (find-package "DJOS-LET") (find-symbol "LET" "DJOS-LET"))))
+  (when (and host-let (not (eq host-let 'let)))
+    (setf (gethash host-let *macros*) (lambda (form env) (declare (ignore env)) (cons 'let (rest form))))))
 (defvar *symbol-macros* (make-hash-table :test #'eq))
 (defvar *specials* (make-hash-table :test #'eq) "Symbols proclaimed special.")
 (defvar *constants* (make-hash-table :test #'eq) "symbol -> value of DEFCONSTANT.")

@@ -236,7 +236,17 @@ use the global definition.")
             (%bind-sequentially (cdr bindings) forms (%env-extend env :vars (list (list name value)))
                                 specials names)))))
 
-(%define-evaluator let (form env) (%eval-let (second form) (cddr form) env nil))
+(defun %named-let-form (form)
+  "The plain form of a named LET, (LET NAME ((VAR INIT) ...) . BODY): as CLC's NAMED-LET-FORM."
+  (destructuring-bind (name bindings &rest body) (rest form)
+    (let ((vars (mapcar (lambda (b) (if (consp b) (first b) b)) bindings))
+          (inits (mapcar (lambda (b) (if (consp b) (second b) nil)) bindings)))
+      `((lambda ,vars (labels ((,name ,vars ,@body)) (,name ,@vars))) ,@inits))))
+
+(%define-evaluator let (form env)
+  (if (and (second form) (symbolp (second form)))
+      (%eval (%named-let-form form) env)
+      (%eval-let (second form) (cddr form) env nil)))
 (%define-evaluator let* (form env) (%eval-let (second form) (cddr form) env t))
 
 (%define-evaluator progv (form env)

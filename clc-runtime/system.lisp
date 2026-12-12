@@ -773,5 +773,13 @@ values."
     layout))
 
 (import '(cold-boot load-warm-modules fasload fasl-binary-equal listener quit
-          save-lisp-and-die *save-hooks* *init-hooks* keyboard-layout set-keyboard-layout)
+          save-lisp-and-die *save-hooks* *init-hooks* keyboard-layout set-keyboard-layout
+          named-let)
         "COMMON-LISP-USER")
+
+;;; DJOS-LET: the host's packages shadow LET with DJOS-LET:LET, which takes the named form
+;;; (named-let.lisp); here it is CL:LET itself, whose CLC takes it too.  Forms printed on the host
+;;; from such a package read back here.
+(let ((package (or (find-package "DJOS-LET") (make-package "DJOS-LET" :use '()))))
+  (import 'let package)
+  (export 'let package))

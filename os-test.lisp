@@ -6,7 +6,8 @@
 ;;; against a screendump, and power-off.
 
 (defpackage "DJOS-OS-TEST"
-  (:use "COMMON-LISP" "FIVEAM"))
+  (:use "COMMON-LISP" "FIVEAM")
+  (:shadowing-import-from "DJOS-LET" "LET"))
 
 (in-package "DJOS-OS-TEST")
 

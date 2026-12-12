@@ -4,7 +4,7 @@
   :description "The bootable DJOS image: console kernel, OS session and GPT/FAT32 disk image"
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
-  :depends-on ("djos-kernel")
+  :depends-on ("djos-kernel" "djos-let")
   :components ((:file "disk-image")
                (:file "elf-image")
                (:file "data-disk" :depends-on ("disk-image"))

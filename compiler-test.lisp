@@ -1,7 +1,8 @@
 ;;; -*- mode: lisp; -*-
 
 (defpackage "DJOS-COMPILER-TEST"
-  (:use "COMMON-LISP" "FIVEAM" "DJOS-COMPILER"))
+  (:use "COMMON-LISP" "FIVEAM" "DJOS-COMPILER")
+  (:shadowing-import-from "DJOS-LET" "LET"))
 
 (in-package "DJOS-COMPILER-TEST")
 

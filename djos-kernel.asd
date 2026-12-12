@@ -4,7 +4,7 @@
   :description "First-cut DJOS UEFI kernel image"
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
-  :depends-on ("lap" "sysraw" "djos-compiler" "djos-constants")
+  :depends-on ("lap" "sysraw" "djos-compiler" "djos-constants" "djos-let")
   :components ((:file "font")
                (:file "kernel" :depends-on ("font"))
                (:file "cold" :depends-on ("kernel"))

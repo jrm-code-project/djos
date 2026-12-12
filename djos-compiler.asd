@@ -4,7 +4,7 @@
   :description "DJOS cross-compiler (M1 slice)"
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
-  :depends-on ("lap" "sysraw" "djos-constants")
+  :depends-on ("lap" "sysraw" "djos-constants" "djos-let")
   :components ((:file "compiler")
                (:file "packages" :depends-on ("compiler"))))
 
