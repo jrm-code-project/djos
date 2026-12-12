@@ -973,3 +973,137 @@ So the parentheses are unshifted, on the keys where Dvorak has the brackets.
   - CLC-QEMU `genesis-disk-listener` switches to `:lisp-dvorak` and types, through QEMU's PS/2
     keyboard, the keys that give `(list :dvorak (+ 1 2))` in it (`-pg;k Zh.soav -} 1 2==` on
     QWERTY), and reads `(:DVORAK 3)`.
+
+## D85. Foreign programs in ring 3: an address space per process, the kernel behind a slot-511 entry area, and no kernel access to user addresses (proposed; amends D24 for foreign code only)
+**Status.** Proposed, not built. D24 carries an amendment naming this exception, and OS.md 15
+states it.
+
+**Problem.** DJOS runs only Lisp, in ring 0, in one address space (D24). Running a foreign program,
+a statically linked x86-64 Linux ELF executable (`ET_EXEC` at `#x400000`, glibc or Go), needs
+ring 3, an address space of its own and system calls. The kernel is not ready for any of these:
+- The GDT has only kernel code `#x08`, data `#x10` and the TSS `#x18`; the TSS sets only IST 1
+  (#DF, #PF); the SYSCALL MSRs are never set; no page has U/S set; CR4.SMEP and CR4.SMAP are off.
+- The kernel image, the boot heap (page tables, IDT, thread areas, DMA pool, frames), static space
+  and the arena all lie in PML4 slot 0, identity-mapped with 2 MiB pages. That is where an
+  `ET_EXEC` program must be loaded.
+- `:irq-common` and `:isr-common` assume every interrupted frame is a Lisp thread's:
+  - they use `cpu-field` (GS) at once, and GS is never swapped;
+  - `:irq-return` dereferences the saved R13 as a thread block, for the runlight;
+  - preemption, parking and D79's containment test the saved RIP against kernel text and
+    `:klock-spin-start..end`, ranges a user RIP can fall into.
+- The collector rewrites ambiguous stack words that designate an object start (no pinning), and a
+  parked thread's saved context is its interrupt frame, so user registers saved there would be
+  rewritten.
+
+**Decision.** Lisp stays in ring 0 with its single heap. Only foreign programs run in ring 3.
+- **Processes.** A process is a DJOS thread (one per process to begin with) with:
+  - a thread field `:cr3` (0 for a Lisp thread);
+  - its thread area's stack as its kernel stack;
+  - a process object in Lisp (address space, descriptor table, exit status).
+
+  User memory never holds a reference to a heap object.
+- **Address spaces.**
+  - A process's PML4 owns slot 0, in 4 KiB pages with U/S set, from `:frame-allocate` (boot-heap
+    frames below 4 GiB).
+  - Its only other entry is slot 511, the **entry area**, which every PML4, the kernel's included,
+    shares. The entry area holds:
+    - each CPU's block (#x9000 bytes: GDT, TSS, IST stack, fields), mapped supervisor-only;
+    - the IDT;
+    - the kernel image's text, with the entry stubs.
+  - GS base becomes the CPU block's entry-area address, so `cpu-field` is unchanged and works
+    under either CR3. The CPU block gains fields `:kernel-cr3`, `:entry-stack` and
+    `:user-rsp`.
+  - The IDT gates, LSTAR, GDTR, IDTR and the TSS descriptor point into the entry area.
+  - The kernel always runs on the kernel's PML4. A process's CR3 is loaded only on the way out to
+    ring 3. `:irq-switch-to` loads no CR3.
+- **Entry from ring 3** (interrupt, exception or SYSCALL):
+  1. TSS.RSP0 is fixed, one per CPU: a small entry stack in the CPU block.
+  2. An entry-area stub that sees CPL 3 in the saved CS does `swapgs`, loads `:kernel-cr3` and
+     copies the hardware frame (and the vector and error code) to the top of
+     `(cpu-field :current-thread)`'s kernel stack.
+  3. It then switches RSP there and jumps to `:irq-common` or `:isr-common` at their kernel-image
+     addresses, so that kernel-text range checks see the usual RIPs.
+  4. Entries from CPL 0 skip all of this.
+  5. A #PF from ring 3 leaves IST 1 the same way, so its handling may block.
+  6. SYSCALL's stub builds a frame laid out exactly like `:irq-common`'s, so every user frame has
+     one size and syscalls return through `:irq-return`.
+- **Exit to ring 3.** When the saved CS has CPL 3, `:irq-return`:
+  1. copies the IRET frame to the entry stack;
+  2. restores the general registers;
+  3. loads the thread's `:cr3`;
+  4. does `swapgs`;
+  5. does `iretq`.
+
+  `IA32_KERNEL_GS_BASE` starts at 0 on every CPU. Ring 3 cannot change it, so the swap pair
+  stays consistent.
+- **The common entry learns about user frames.** In `:irq-common` and `:isr-common`:
+  - the CPL check and `swapgs` come before anything else, `:runlight-show` included;
+  - every RIP range test (kernel text, the lock spin, D79's test) applies only to CPL 0 frames;
+  - the runlight reads `(cpu-field :current-thread)`, not the frame's R13.
+
+  An exception from ring 3 ends the process, never the machine (D79's rule, applied without its
+  kernel-text and thread-0 conditions).
+- **System calls.** The SYSCALL stub, after the entry above:
+  1. sets R13 to the thread block, R12 to the card-table base and RBP to 0;
+  2. enables interrupts;
+  3. calls a Lisp dispatcher, which runs outside kernel text, so a long call can be preempted
+     and parked like any Lisp thread.
+
+  The numbers and arguments are Linux x86-64's. Blocking uses the existing waits (`%wait-word`,
+  `int #xF1`).
+- **User memory.** The kernel never dereferences a user address.
+  - A new kernel export, `GENERIC-USER-COPY`, in kernel text, does all transfers. Page by page,
+    under `:klock` and inside one pseudo-atomic section, it walks the process's page tables and
+    copies through the frame's identity address. Holding `:klock` keeps the frame from being
+    unmapped and freed, and keeps a collection from moving the Lisp object being copied to or
+    from.
+  - With that, CR4.SMEP and CR4.SMAP are turned on, without STAC/CLAC anywhere.
+- **The collector.** For a thread whose `:cr3` is not 0:
+  - its stack is scanned only below `control_stack_high` minus the user frame;
+  - a thread parked from ring 3 (its saved context is the user frame) is not scanned at all.
+- **File descriptors.** A process's descriptors index a vector of CL streams:
+  - 0, 1 and 2 are the console streams;
+  - `openat` is `open`, so it reaches the mounted volumes of `%*mounts*` (pathnames.lisp) and
+    in-memory files;
+  - `read` and `write` are `read-sequence` and `write-sequence` on an octet stream, through
+    `GENERIC-USER-COPY`;
+  - `lseek` is `file-position`;
+  - a file `mmap` is a mapped file (D72).
+
+**Rejected.**
+- **Sharing slot 0 with the process (supervisor-only).**
+  - It would need no entry area and no CR3 writes.
+  - But `ET_EXEC` programs cannot load at `#x400000`, which the identity map holds.
+  - And the whole heap stays mapped under the process, readable by Meltdown on CPUs that have it.
+- **Per-thread TSS.RSP0 pointing at the thread's kernel stack.** That stack is not mapped under the
+  process's CR3, so the first interrupt in ring 3 would triple-fault.
+- **Direct user access with STAC/CLAC.** The kernel's PML4 does not map user pages, and mapping
+  them there would bring back the aliasing this design avoids.
+- **Running foreign code in ring 0.** It would give no isolation at all.
+
+**Consequences.**
+- Every crossing between ring 3 and the kernel writes CR3 twice. With CR4.PCIDE off (the AP
+  start-up clears it) and no global pages, each write flushes the whole TLB, and the 1000 Hz timer
+  makes at least 2000 of them a second per CPU running a process. PCID, and the G bit on the entry
+  area, are the later fix.
+- The existing TLB shootdowns (`:irq-tlb`, the D64 catch-up in `:irq-switch-to`) reload the
+  current CR3, which is always the kernel's. Because no page is global, that still flushes
+  everything, and a CPU in ring 3 flushes on its way in.
+- Files keep the volume interface's whole-file semantics:
+  - `open` reads the whole file;
+  - `finish-output` and `close` write it back.
+
+  Large files, two descriptors on one file and `O_APPEND` across processes will need a block-level
+  read and write in the handler protocol.
+- Frames come only from below 4 GiB. Frames above it would need slot 64 (`+phys-map-base+`)
+  extended past what slot 0 maps.
+- Not covered: several threads per process, `fork`, signals, dynamic linking.
+
+**Steps.** Each step is checked by the full suite before the next:
+1. GS base and the descriptor tables move to the entry area, still all ring 0. No test should
+   change.
+2. The CPL checks, `swapgs`, the runlight fix and ring-3 descriptors. A ring-3 thread runs a
+   hand-assembled loop while the timer preempts it, collections park it, and `-smp 2` runs
+   beside it.
+3. SYSCALL with `write` and `exit_group`, then a minimal static ELF.
+4. `GENERIC-USER-COPY`, SMEP and SMAP, and file descriptors on streams.

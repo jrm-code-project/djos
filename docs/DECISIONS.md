@@ -53,7 +53,7 @@ subject, or in a new file listed here.
 | D21 | BOOT 4.1 table rows | [core-runtime.md](decisions/core-runtime.md) |
 | D22 | Immobile pages carry a distinct generation | [core-runtime.md](decisions/core-runtime.md) |
 | D23 | Authoritative thread-structure layout | [core-runtime.md](decisions/core-runtime.md) |
-| D24 | OS layer specified | [system-design.md](decisions/system-design.md) |
+| D24 | OS layer specified (amended by D85: foreign programs in ring 3) | [system-design.md](decisions/system-design.md) |
 | D25 | The whole system is Lisp, down to the metal | [system-design.md](decisions/system-design.md) |
 | D26 | Compiler/ABI specified; syscalls are continuation-passing | [system-design.md](decisions/system-design.md) |
 | D27 | SYS-RAW specified | [system-design.md](decisions/system-design.md) |
@@ -114,6 +114,7 @@ subject, or in a new file listed here.
 | D82 | Graphics: the framebuffer from QEMU's Bochs VGA (DISPI mode setting) or the GOP mode, a heap back buffer flushed by dirty rectangle, a text terminal; no write-combining, no Hyper-V mode setting | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D83 | The runlight: a 12x20 pill in the framebuffer's corner (λ, S, I, G, a dim λ when idle) painted by the kernel straight into the framebuffer from interrupts, the collector and the idle loop; a thread's state is a thread field | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D84 | Keyboard layouts: the kernel carries a scan-code table pair per layout (US QWERTY, and a Dvorak with the parentheses unshifted) and a console field picks one; build.lisp's disks start in the Dvorak | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D85 | Foreign programs in ring 3 (proposed): an address space per process, the kernel behind a shared slot-511 entry area (CPU blocks, IDT, entry stubs; GS base there), swapgs and CR3 at CPL 3 crossings only, user memory reached only through a kernel copy routine, file descriptors on CL streams; Lisp stays in ring 0 | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

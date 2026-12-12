@@ -18,6 +18,12 @@ protection); DMA buffers only from an unmovable static pool
 (`--dma-pool-size`).
 **Rejected.** POSIX-style processes and syscalls; polled safepoints;
 masking IF for `WITHOUT-INTERRUPTS`.
+**Amended (D85, proposed).** The rule above still holds for all Lisp code,
+the runtime and drivers: one address space, ring 0, no syscalls. Foreign
+programs (statically linked x86-64 Linux ELF executables) are the exception:
+each runs in ring 3 in an address space of its own and enters the kernel
+through Linux x86-64 system calls. That is the only kind of process; it is not
+a way to run Lisp, and the continuation-passing "syscalls" of D26 are unrelated.
 
 ## D25. The whole system is Lisp, down to the metal (OS.md 1.1, 1.2)
 **Problem.** OS.md first described the runtime core as a separate

@@ -10,7 +10,9 @@ Design stance: **single address space, single privilege level.** All code runs
 in ring 0 in one virtual address space (the arena plus the physmap, section 9). Safety comes from the Lisp type
 system and the GC, not from hardware protection. There are no system calls,
 no user/kernel split and no processes; isolation is by package, capability
-objects and (optionally) separate heaps in later work. **Services are continuation-passing.** The OS interface (`OS-API`) consists
+objects and (optionally) separate heaps in later work. The one exception is
+foreign programs (DECISIONS.md D85, proposed; section 15): each runs in ring 3
+in an address space of its own and makes Linux system calls; Lisp never does. **Services are continuation-passing.** The OS interface (`OS-API`) consists
 of "syscalls" that take explicit continuations, one per outcome: success is an
 ordinary return and each error outcome is an alternative continuation chosen
 by the caller (COMPILER.md 9). Device and filesystem errors in this document
@@ -200,7 +202,9 @@ does not) and the vector number, then jumps to a common entry:
 
 ```
 common_entry:
-    ; ring 0 only: no swapgs needed, GS is always the per-CPU block
+    ; from ring 0, no swapgs is needed: GS is always the per-CPU block
+    ; (from ring 3, D85's entry-area stub has already done swapgs and
+    ; switched to the kernel's CR3 and the thread's kernel stack)
     push all 15 GPRs                  ; builds a context frame (4.4)
     mov  r13, gs:[0x18]               ; thread of the interrupted code
     ; R12 is invariant across all threads and CPUs, left as is
@@ -604,13 +608,22 @@ signalling (section 4.5).
 
 ## 15. Security Model and Non-Goals
 
-- No process isolation or user mode. Trust boundary = the image.
-- No ASLR (addresses are fixed by the layout constants).
+- Lisp has no process isolation or user mode: all Lisp code, the runtime and
+  drivers share one address space in ring 0. Trust boundary = the image.
+- Foreign programs (DECISIONS.md D85, proposed) are the one exception:
+  statically linked x86-64 Linux ELF executables, each in ring 3 with an
+  address space of its own, entering the kernel only through Linux system
+  calls. The kernel never dereferences their addresses, and their memory
+  never holds a reference into the Lisp heap.
+- No ASLR (addresses are fixed by the layout constants, and foreign programs
+  load at their `ET_EXEC` addresses).
 - Loaded Windows driver binaries (WINDRV.md) are fully trusted ring-0 code.
-- Untrusted code execution is a non-goal for this revision; the type safety
-  of compiled Lisp plus a safe compiler policy is the only protection.
+- Untrusted Lisp code execution is a non-goal for this revision; the type
+  safety of compiled Lisp plus a safe compiler policy is the only protection.
+  Untrusted foreign programs are confined by paging and ring 3 (D85).
 - Fault containment: a fault in one thread terminates or signals only that
-  thread unless the fault is in the runtime core.
+  thread unless the fault is in the runtime core; a fault in a foreign
+  program ends its process (D85).
 
 ---
 
