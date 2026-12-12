@@ -975,8 +975,13 @@ So the parentheses are unshifted, on the keys where Dvorak has the brackets.
     QWERTY), and reads `(:DVORAK 3)`.
 
 ## D85. Foreign programs in ring 3: an address space per process, the kernel behind a slot-511 entry area, and no kernel access to user addresses (proposed; amends D24 for foreign code only)
-**Status.** Proposed; steps 1 and 2 built (2026-12-12, validation-kernel-and-compiler.md), steps
-3-4 not yet. D24 carries an amendment naming this exception, and OS.md 15 states it.
+**Status.** Proposed; steps 1-3 built (2026-12-12, validation-kernel-and-compiler.md), step 4
+not yet. As built in step 3: the SYSCALL frame's vector slot is 0; instead of RBP = 0, the stub
+pushes a zero saved RBP and return address and points RBP at them, which ends the frame-pointer
+chain the same way and lets it restore RSP; R15 is the boot heap's `:heap-next`, as on the APs;
+the dispatcher (static root slot 15) returns the result or NIL, which ends the thread; and until
+step 4's `GENERIC-USER-COPY`, Lisp reaches ring-3 memory through the identity addresses of its
+frames (`GENERIC-USER-QUERY`). D24 carries an amendment naming this exception, and OS.md 15 states it.
 
 **Problem.** DJOS runs only Lisp, in ring 0, in one address space (D24). Running a foreign program,
 a statically linked x86-64 Linux ELF executable (`ET_EXEC` at `#x400000`, glibc or Go), needs

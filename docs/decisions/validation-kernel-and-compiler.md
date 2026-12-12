@@ -5,6 +5,24 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- System calls and a static ELF (D85, STRATEGY.md M11 step 3, 2026-12-12): CLC-QEMU `elf-program`
+  (`-smp 2`, 8 checks) passes, and so does the full run with `--selfhost` under WHPX, 1862 checks, none failing.
+  - An ELF executable written on the host (`elf-image.lisp`; code by LAP; four `PT_LOAD`
+    segments, one of them only `.bss`) is installed as `/bin/hello` on the volume in memory and
+    run by `run-program`. It prints its argv[1] and "hello from ring 3" through `write` on
+    SYSCALL, finds its `.bss` zero, gets -EBADF for descriptor 7 and -ENOSYS for call 999, and
+    `exit_group(42)` brings 42 back to Lisp. Without an argument it exits 1, as it checks argc.
+  - Two programs run at once from two Lisp threads on two CPUs, each in its own address space,
+    and both return 42.
+  - Their two `write`s first interleaved character by character on COM1; a `write` now appears
+    whole (a mutex around the stream), as on a terminal.
+  - The kernel stays byte-identical between LAP and CLC's assembler with the SYSCALL entry.
+  - The first full run failed `ntfs-volume`: processes.lisp defined a one-argument `%file-octets`,
+    which replaced mapped-files.lisp's two-argument one in DJOS-SYSTEM, so `map-file` failed.
+    `run-program` now reads through the existing function.
+  - Not done yet: XMM/x87 state of ring-3 threads (also across their system calls), user memory
+    through `GENERIC-USER-COPY`, SMEP/SMAP, and freeing an address space's frames.
+
 - Ring-3 threads (D85, STRATEGY.md M11 step 2, 2026-12-12): CLC-QEMU `ring3-thread` (`-smp 2`, 11
   checks) passes, and the full run with `--selfhost` under WHPX passes, 1853 checks, none failing.
   - A ring-3 program in an address space of its own loads a user selector into GS, keeps known

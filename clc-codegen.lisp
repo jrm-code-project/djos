@@ -1854,11 +1854,18 @@ unwind entries pushed there, and the value context CTX of the block."
   (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-user-map) '(shl :rax 1))
   (pa-end) (single ctx))
 
-(defprim djos-system::%user-thread-create (3) (args ctx)
-  ;; (%user-thread-create pml4 rip rsp): a thread in ring 3 in that address space, starting at RIP
-  ;; with RSP and every other register 0; its block, or 0
+(defprim djos-system::%user-thread-create (4) (args ctx)
+  ;; (%user-thread-create pml4 rip rsp thread): a thread in ring 3 in that address space, starting at
+  ;; RIP with RSP and every other register 0, whose Lisp object is THREAD (or 0); its block, or 0
   (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(call :generic-user-thread-create) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%user-query (2) (args ctx)
+  ;; (%user-query pml4 address): the frame (identity address) of the ring-3 page mapped at ADDRESS's
+  ;; page, or 0; maps nothing
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-user-query) '(shl :rax 1))
   (pa-end) (single ctx))
 
 (defprim djos-system::%thread-yield (0) (args ctx)

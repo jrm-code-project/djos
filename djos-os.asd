@@ -6,6 +6,7 @@
   :license "MIT"
   :depends-on ("djos-kernel")
   :components ((:file "disk-image")
+               (:file "elf-image")
                (:file "data-disk" :depends-on ("disk-image"))
                (:file "vhdx" :depends-on ("disk-image" "data-disk"))
                (:file "os" :depends-on ("disk-image" "vhdx"))

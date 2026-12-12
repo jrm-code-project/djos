@@ -1700,6 +1700,10 @@ on.  Keeps RAX."
       (mov :qword ,(interrupt-field :scheduler) 1)
       (pop :rax))))
 
+(defparameter *syscall-slot* (+ djos-constants:+static-base+ 1024 (* 8 15))
+  "Static root slot 15 (D85, STRATEGY.md M11 step 3): the Lisp function a ring-3 thread's SYSCALL
+calls, with the address of its frame and the thread's block.")
+
 (defparameter *region-fault-slot* (+ djos-constants:+static-base+ 1024 (* 8 14))
   "Static root slot 14 (D70): the Lisp function a page fault in the region window calls.")
 
@@ -2271,15 +2275,40 @@ on thread 0 alone."
       (:label :thread-create-fail)
       (xor :eax :eax)
       (ret)
-      ;; USER-THREAD-CREATE (export GENERIC-USER-THREAD-CREATE; D85, STRATEGY.md M11 step 2): RAX = the
-      ;; PML4 of an address space (ADDRESS-SPACE-CREATE), RCX = the first RIP, R9 = the first RSP, both
-      ;; addresses of ring 3.  Returns RAX = the new thread's block, or 0.  The thread runs in ring 3
-      ;; with every register 0 and no Lisp object; an exception it takes ends it.
+      ;; USER-THREAD-CREATE (export GENERIC-USER-THREAD-CREATE; D85, STRATEGY.md M11 steps 2-3): RAX =
+      ;; the PML4 of an address space (ADDRESS-SPACE-CREATE), RCX = the first RIP, R9 = the first RSP,
+      ;; both addresses of ring 3, R10 = the thread's Lisp object (a descriptor, or 0).  Returns RAX =
+      ;; the new thread's block, or 0.  The thread runs in ring 3 with every register 0; an exception
+      ;; it takes ends it.
       (:label :user-thread-create)
+      (mov :r11 :r10)
       (mov :r10 :rax)
       (mov :rax :rcx)
-      (xor :ecx :ecx)
+      (mov :rcx :r11)
       (jmp :thread-create-any)
+      ;; USER-QUERY (export GENERIC-USER-QUERY; D85): RAX = a PML4, RCX = a lower-half address.
+      ;; Returns RAX = the frame of the page mapped there for ring 3 (its identity address), or 0.
+      ;; Maps nothing.
+      (:label :user-query)
+      (mov :rdx #x800000000000)
+      (cmp :rcx :rdx)
+      (jae :user-query-none)
+      (mov :rsi :rax)
+      ,@(loop for shift in '(39 30 21 12)
+              append `((mov :r9 :rcx)
+                       (shr :r9 ,shift)
+                       (and :r9d 511)
+                       (shl :r9 3)
+                       (mov :rax (@ (+ :rsi :r9)))
+                       (test :al 1)
+                       (je :user-query-none)
+                       (mov :rsi ,+pte-frame-mask+)
+                       (and :rsi :rax)))
+      (mov :rax :rsi)
+      (ret)
+      (:label :user-query-none)
+      (xor :eax :eax)
+      (ret)
       ;; ADDRESS-SPACE-CREATE (export GENERIC-ADDRESS-SPACE-CREATE; D85): RAX = a new PML4, a frame of
       ;; the pool whose only entry is slot 511, the entry area, shared with the kernel's; 0 when the
       ;; pool is empty.  Its frames are not given back yet (STRATEGY.md M11 step 5).
@@ -2959,6 +2988,45 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (add :rax ,(cpu-field :alias-delta))
     (mov :rsp ,(cpu-field :exit-rsp))
     (jmp :rax)
+    ;; SYSCALL-COMMON (D85, STRATEGY.md M11 step 3): RSP = the frame SYSCALL-ENTRY built, interrupts
+    ;; off.  With the registers Lisp needs (R12, R13, R15) and interrupts on, calls the function in
+    ;; static root slot 15 with the frame's address and the thread's block, as fixnums.  It returns
+    ;; the call's result, which goes to the frame's RAX, or NIL, which ends the thread.  Without a
+    ;; function the result is -ENOSYS.  The Lisp call runs outside kernel text, so it is preempted
+    ;; and parked like any Lisp code; the collector never scans the frame (RUNNING-STACK-WORDS).
+    (:label :syscall-common)
+    (cld)
+    (mov :r13 ,(cpu-field :current-thread))
+    (mov :r12 ,(interrupt-field :card-base))
+    (mov :r15 ,(interrupt-field :heap-next))   ; as the APs start
+    (mov :rax (@ ,*syscall-slot*))
+    (mov :ecx :eax)
+    (and :ecx 15)
+    (cmp :ecx ,djos-constants:+fun-lowtag+)
+    (jne :syscall-none)
+    (mov :rdx :rsp)
+    (shl :rdx 1)
+    ;; a zero saved RBP and return address end the frame-pointer chain (the debugger's backtrace)
+    (push 0)
+    (push 0)
+    (mov :rbp :rsp)
+    (sti)
+    (push :rdx)
+    (mov :rdx :r13)
+    (shl :rdx 1)
+    (push :rdx)
+    (mov :ecx 4)                         ; two arguments
+    (call (@ (+ :rax 5)))
+    (cli)
+    (lea :rsp (@ (+ :rbp 16)))
+    (cmp :rdx ,djos-constants:+nil-descriptor+)
+    (je :thread-exit)
+    (sar :rdx 1)
+    (mov (@ :rsp) :rdx)
+    (jmp :irq-return)
+    (:label :syscall-none)
+    (mov :qword (@ :rsp) -38)            ; ENOSYS
+    (jmp :irq-return)
     ;; The entry text (D85; OS.md 4.2): what an interrupt or exception runs before the kernel's own
     ;; stubs, at its alias in the entry area, which every address space maps.  The IDT's gates point
     ;; at the ENTRY-STUBS' aliases.  From CPL 3, ENTRY-COMMON does SWAPGS, loads the kernel's CR3 and
@@ -3027,6 +3095,33 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (pop :rax)
     (:data :byte #x0F #x01 #xF8)         ; swapgs
     (iretq)
+    ;; SYSCALL-ENTRY (LSTAR's alias; D85, STRATEGY.md M11 step 3): RCX = ring 3's RIP, R11 its RFLAGS,
+    ;; RSP still ring 3's, interrupts off.  Builds a frame laid out like :IRQ-COMMON's at the top of
+    ;; the thread's kernel stack (vector 0, CS and SS ring 3's), so that the call returns through
+    ;; :IRQ-RETURN with RCX and R11 as SYSCALL left them, and continues at :SYSCALL-COMMON.
+    (:label :syscall-entry)
+    (:data :byte #x0F #x01 #xF8)         ; swapgs
+    (mov ,(cpu-field :entry-scratch) :rsp)
+    (mov :rsp ,(cpu-field :kernel-cr3))
+    (mov :cr3 :rsp)
+    (mov :rsp ,(cpu-field :current-thread))
+    (mov :rsp (@ (+ :rsp ,(thread-offset :control-stack-high))))
+    (push #x33)                          ; SS
+    (sub :rsp 8)                         ; RSP, stored below
+    (push :r11)                          ; RFLAGS
+    (push #x3B)                          ; CS
+    (push :rcx)                          ; RIP
+    (push 0)                             ; the vector
+    (mov :r11 ,(cpu-field :entry-scratch))
+    (mov (@ (+ :rsp 32)) :r11)
+    (mov :r11 (@ (+ :rsp 24)))
+    ,@(loop for register in '(:r15 :r14 :r13 :r12 :r11 :r10 :r9 :r8 :rdi :rsi :rbp)
+            collect `(push ,register))
+    (push 0)
+    ,@(loop for register in '(:rbx :rdx :rcx :rax) collect `(push ,register))
+    (lea :rax (@ :syscall-common))
+    (sub :rax ,(cpu-field :alias-delta))
+    (jmp :rax)
     ;; the stubs after ENTRY-COMMON, so that every stub's jump is backward and its length known
     ;; when it is encoded (CLC's assembler must give LAP's bytes, and a forward jump's relaxation
     ;; at the rel8 limit is where the two could part)
@@ -3420,6 +3515,27 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :rcx ,(+ djos-constants:+entry-area-base+ +entry-text-alias+))
     (sub :rcx :rax)
     (mov (@ (+ :rbp ,(cpu-offset :alias-delta))) :rcx)
+    ;; SYSCALL (D85, STRATEGY.md M11 step 3): EFER.SCE; STAR's kernel CS #x08 (SS #x10) and SYSRET
+    ;; base #x28 (CS #x3B, SS #x33); LSTAR = SYSCALL-ENTRY's alias; FMASK clears TF, IF, DF, IOPL,
+    ;; NT and AC, so the entry runs with interrupts off
+    (mov :ecx #xC0000080)
+    (rdmsr)
+    (or :eax 1)
+    (wrmsr)
+    (mov :ecx #xC0000081)
+    (xor :eax :eax)
+    (mov :edx #x00280008)
+    (wrmsr)
+    (lea :rax (@ :syscall-entry))
+    (add :rax (@ (+ :rbp ,(cpu-offset :alias-delta))))
+    (mov :rdx :rax)
+    (shr :rdx 32)
+    (mov :ecx #xC0000082)
+    (wrmsr)
+    (mov :ecx #xC0000084)
+    (mov :eax #x47700)
+    (xor :edx :edx)
+    (wrmsr)
     (lea :rax (@ (+ :rbp ,(cpu-offset :ist-stack))))
     (mov (@ (+ :rbp ,(+ (cpu-offset :tss) 36))) :rax)
     (mov :word (@ (+ :rbp ,(+ (cpu-offset :tss) 102))) 104)
@@ -3802,6 +3918,19 @@ Lisp thread and the PML4 of a ring-3 thread's address space (D85).")
   "D85: the frame a ring-3 thread's entry leaves at the top of its kernel stack, laid out like
 :IRQ-COMMON's (registers, vector, then the CPU's frame).")
 
+(defun running-stack-words (name)
+  "RCX = the words of the running thread's stack from RSI up to its top, which a collection scans: on
+a ring-3 thread (D85) only up to its user frame, which holds ring 3's registers.  NAME makes the
+label unique.  Keeps every other register."
+  (let ((label (intern (format nil "STACK-WORDS-~A" name) "KEYWORD")))
+    `((mov :rcx ,(thread-field :control-stack-high))
+      (cmp :qword ,(thread-field :cr3) 0)
+      (je ,label)
+      (sub :rcx ,+user-frame-bytes+)
+      (:label ,label)
+      (sub :rcx :rsi)
+      (shr :rcx 3))))
+
 (defconstant +values-offset+ #x7800
   "Offset of CLC's values buffer (256 words) in the thread block: the top 2 KiB of the TLS area.")
 
@@ -3867,6 +3996,7 @@ Lisp thread and the PML4 of a ring-3 thread's address space (D85).")
     ("GENERIC-USER-THREAD-CREATE" :user-thread-create)
     ("GENERIC-ADDRESS-SPACE-CREATE" :address-space-create)
     ("GENERIC-USER-MAP" :user-map)
+    ("GENERIC-USER-QUERY" :user-query)
     ("GENERIC-THREAD-YIELD" :thread-yield)
     ("GENERIC-PA-YIELD" :pa-yield)
     ("GENERIC-WAIT-WORD" :wait-word)
@@ -4296,9 +4426,7 @@ CRC and load address (the text address until a restore relinks the member elsewh
       (mov :rbx ,*gc-state*)
       (mov :qword (@ (+ :rbx 104)) 3)
       (mov :rsi :rsp)
-      (mov :rcx ,(thread-field :control-stack-high))
-      (sub :rcx :rsi)
-      (shr :rcx 3)
+      ,@(running-stack-words :snapshot)
       (call :gc-cascade)
       ;; everything live is in generation 3 now: its cons half [Cb, Cb+Cu), its vector half [Vb, Vb+Vu)
       (mov :rbx ,*gc-state*)
@@ -6406,9 +6534,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov :rbx ,*gc-state*)
       (mov (@ (+ :rbx 104)) :rax)
       (mov :rsi :rsp)
-      (mov :rcx ,(thread-field :control-stack-high))
-      (sub :rcx :rsi)
-      (shr :rcx 3)
+      ,@(running-stack-words :gc-request)
       (call :gc-cascade)
       (mov :rax (@ (+ :rbx 56)))
       (pop :rsi)
@@ -6779,9 +6905,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (jne :out-of-memory)
       (mov :qword (@ :rsp) 1)
       (mov :rsi :rsp)
-      (mov :rcx ,(thread-field :control-stack-high))
-      (sub :rcx :rsi)
-      (shr :rcx 3)
+      ,@(running-stack-words :vector-alloc)
       (call :gc-collect)
       (jmp :vector-alloc-retry)
       ;; larger than half the nursery: allocated directly in generation 3's vector half,
@@ -6800,9 +6924,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (jne :out-of-memory)
       (mov :qword (@ :rsp) 1)
       (mov :rsi :rsp)
-      (mov :rcx ,(thread-field :control-stack-high))
-      (sub :rcx :rsi)
-      (shr :rcx 3)
+      ,@(running-stack-words :alloc-large)
       (call :gc-collect-full)
       (jmp :vector-alloc-retry)
       (:label :alloc-large-fit)
@@ -7039,9 +7161,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (cmp :rax 16)
       (jae :alloc-trap-done)
       (mov :rsi :rsp)
-      (mov :rcx ,(thread-field :control-stack-high))
-      (sub :rcx :rsi)
-      (shr :rcx 3)
+      ,@(running-stack-words :alloc-trap)
       (call :gc-collect)
       (call :cons-refill)
       (mov :rax ,(thread-field :cons-end))

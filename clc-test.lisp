@@ -606,9 +606,9 @@ ring-3 threads end those threads only, and so does the loop's own HLT when told 
                        (dolist (b ',(ring3-page)) (djos-system::%mem-set8 (+ code i) b) (setq i (+ i 1))))
                      ;; the faults one after the other: the kernel's reports from two CPUs at
                      ;; once would interleave on the serial line
-                     (let* ((loop-thread (djos-system::%user-thread-create space #x400000 #x800000))
-                            (pf (djos-system::%user-thread-create space #x400800 #x800000))
-                            (gp (progn (sleep 1/10) (djos-system::%user-thread-create space #x400900 #x800000))))
+                     (let* ((loop-thread (djos-system::%user-thread-create space #x400000 #x800000 0))
+                            (pf (djos-system::%user-thread-create space #x400800 #x800000 0))
+                            (gp (progn (sleep 1/10) (djos-system::%user-thread-create space #x400900 #x800000 0))))
                        (sleep 1/5)
                        (format t "~&RING3-FAULTS ~D ~D~%"
                                (djos-system::%mem-ref32 (+ pf #xEC)) (djos-system::%mem-ref32 (+ gp #xEC)))
@@ -646,6 +646,96 @@ ring-3 threads end those threads only, and so does the loop's own HLT when told 
     (is (eql 0 (output-number "RING3-BAD" output)) "ring 3's registers changed:~%~A" output)
     (is (eql 5 (output-number "RING3-LOOP-STATE" output)) "the loop did not end at its HLT:~%~A" output)
     (is (search "DJOS: compiled code returned" output) "the machine did not go on:~%~A" output)))
+
+;;; ---- system calls and a static ELF (D85, STRATEGY.md M11 step 3)
+
+(defun hello-elf ()
+  "A static Linux x86-64 executable: writes argv[1] and a newline, then \"hello from ring 3\" on
+standard output, checks its .bss page reads 0 and that write returned the count, writes to an
+unopened descriptor (expecting -EBADF) and makes an unknown call (expecting -ENOSYS), then exits
+with status 42, or 1 if a check failed."
+  (let* ((message (map '(vector (unsigned-byte 8)) #'char-code (format nil "hello from ring 3~%")))
+         (code (lap:assemble
+                `((mov :rax (@ :rsp))            ; argc
+                  (cmp :rax 2)
+                  (jne :bad)
+                  (mov :rsi (@ (+ :rsp 16)))     ; argv[1]
+                  (xor :edx :edx)
+                  (:label :length)
+                  (cmp :byte (@ (+ :rsi :rdx)) 0)
+                  (je :length-done)
+                  (add :rdx 1)
+                  (jmp :length)
+                  (:label :length-done)
+                  (mov :edi 1)
+                  (mov :eax 1)
+                  (:data :byte #x0F #x05)        ; syscall
+                  (mov :edi 1)
+                  (mov :esi #x601000)
+                  (mov :edx 1)
+                  (mov :eax 1)
+                  (:data :byte #x0F #x05)
+                  (cmp :qword (@ #x600000) 0)    ; .bss
+                  (jne :bad)
+                  (cmp :qword (@ #x600FF8) 0)
+                  (jne :bad)
+                  (mov :edi 1)
+                  (mov :esi #x500000)
+                  (mov :edx ,(length message))
+                  (mov :eax 1)
+                  (:data :byte #x0F #x05)
+                  (cmp :rax ,(length message))
+                  (jne :bad)
+                  (mov :edi 7)                   ; not open
+                  (mov :eax 1)
+                  (:data :byte #x0F #x05)
+                  (cmp :rax -9)
+                  (jne :bad)
+                  (mov :eax 999)
+                  (:data :byte #x0F #x05)
+                  (cmp :rax -38)
+                  (jne :bad)
+                  (mov :edi 42)
+                  (mov :eax 231)                 ; exit_group
+                  (:data :byte #x0F #x05)
+                  (:label :bad)
+                  (mov :edi 1)
+                  (mov :eax 60)                  ; exit
+                  (:data :byte #x0F #x05)
+                  (hlt))
+                :origin #x401000 :enforce-pic nil)))
+    (djos-elf-image:elf-executable
+     (list (djos-elf-image:elf-segment #x401000 code)
+           (djos-elf-image:elf-segment #x500000 message :flags 4)
+           ;; .bss: a page of zeros below one holding the newline the program writes
+           (djos-elf-image:elf-segment #x600000 #() :memory-size 4096 :flags 6)
+           (djos-elf-image:elf-segment #x601000 (vector 10) :flags 6))
+     #x401000)))
+
+(test elf-program
+  "A static ELF written on the host runs in ring 3 (D85, STRATEGY.md M11 step 3): it prints its
+argument and a line through write on SYSCALL, finds its .bss zeroed and errors returned for a bad
+descriptor and an unknown call, and RUN-PROGRAM returns its exit status; twice at once on two CPUs."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   ;; the initrd's files onto the volume in memory, the program as a binary file
+                   (djos-system::load-warm-modules :verbose nil)
+                   (djos-system::%write-file-bytes
+                    "/bin/hello" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/hello")))
+                   (format t "~&ELF-STATUS ~S~%" (djos-system::run-program "/bin/hello" :arguments '("ARG-FIRST")))
+                   (let ((threads (loop for name in '("ARG-SECOND" "ARG-THIRD")
+                                        collect (let ((name name))
+                                                  (djos-system::make-thread
+                                                   (lambda () (djos-system::run-program "/bin/hello" :arguments (list name))))))))
+                     (format t "~&ELF-STATUSES ~S~%" (mapcar #'djos-system::join-thread threads)))
+                   (format t "~&ELF-ARGC-STATUS ~S~%" (djos-system::run-program "/bin/hello")))
+                 :extra-files (list (cons "/extra/hello" (hello-elf)))
+                 :qemu-arguments '("-smp" "2") :timeout 300)))
+    (dolist (line '("ARG-FIRST" "ARG-SECOND" "ARG-THIRD" "hello from ring 3" "ELF-STATUS 42"
+                    "ELF-STATUSES (42 42)" "ELF-ARGC-STATUS 1"))
+      (is (search line output) "missing ~S in~%~A" line output))
+    (is (= 3 (loop with start = 0 for p = (search "hello from ring 3" output :start2 start)
+                   while p count t do (setq start (1+ p)))))))
 
 ;;; ---- device interrupts and blocking (M6, D47)
 
