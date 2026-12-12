@@ -5,6 +5,25 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Files by range (D90, STRATEGY.md M11 step 9, 2026-12-12): CLC-QEMU `large-files` (7 checks)
+  passes under WHPX, and with it every test of M11 step 9; built in a worktree by a second agent
+  and merged.
+  - busybox `md5sum` and `wc -c` read a 300 MiB file on a 400 MiB FAT32 volume, with a 191 MiB
+    arena (200,671,232 bytes, printed by the test), and match the host's (sb-md5).
+  - A busybox `sh` script appends from three processes (`O_APPEND`), reads through an earlier
+    descriptor what a later one wrote, writes through two descriptors on one file, and uses
+    `truncate -s` and `dd seek=1000` (ftruncate, then a gap that reads as zeros).
+  - Found on the way: `block-read`/`block-write` copied through generic `aref`; through the
+    octet vector, reading 300 MiB fell from about 50 s to 6 s. A 614,400-element cluster list
+    given to `make-array :initial-contents` ran out of heap, so chains are filled by index.
+  - On merging, one read of an open file was capped at 16 MiB (a short read beyond), so a
+    program asking for more than the heap holds in one call still works.
+  - Before the merge the agent ran `busybox-on-volumes`, `dynamic-programs`, `glibc-programs`,
+    `shell-scripts`, `process-lifetime`, `threads-and-signals`, `elf-program`,
+    `ring3-state-preserved`, `fat32-volume`, `lfs-volume`, `ntfs-volume`, `mapped-files`,
+    `virtio-blk`, `nvme-volume`, the CLC host suite and `runtime-build-fixed-point`: all passed.
+  - Full run with `--selfhost` under WHPX after the merge: 1972 checks, all passed
+    (`system-call-cost` 11,133 cycles a call under the run's load).
 - D90's kernel parts, full run with `--selfhost` under WHPX (2026-12-12): 1965 checks, all
   passed. In it `system-call-cost` measured 13,746 cycles a call (-cpu max) and 13,143 (default
   model), twice the figure alone, with ten QEMUs beside it; `*system-call-cycles*` is now 30,000.

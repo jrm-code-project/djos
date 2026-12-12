@@ -1474,7 +1474,7 @@ A shell needs more:
   - shared library frames between unrelated processes (D88's copies stay).
 
 ## D90. Performance and limits of foreign programs: PCIDs cached per CPU and a global entry area, files read and written by range, frames above 4 GiB identity-mapped (proposed)
-**Status.** Proposed; STRATEGY.md M11 step 9.
+**Status.** Proposed; built as STRATEGY.md M11 step 9 (2026-12-12, validation-kernel-and-compiler.md).
 
 **Problem.** Three limits that D85 recorded as consequences remain:
 - **Every crossing flushes the TLB.** Entry and exit write CR3 with CR4.PCIDE off and no global
@@ -1508,7 +1508,8 @@ A shell needs more:
 - **Files by range.**
   - The volume handler protocol gains `:size rest`, `:read-range rest offset count` (fewer
     octets at the end of the file) and `:write-range rest offset octets` (extends the file;
-    a gap reads as zeros), and `:truncate rest size`.
+    a gap reads as zeros), and `:truncate rest size`. A handler names the ones it does itself
+    in its answer to `:operations`.
   - FAT32 implements them over the cluster chain: reads by runs of clusters, writes in place,
     new clusters linked to the tail, then the directory entry's size.
   - A handler without them (LFS, whose extents are checked whole; NTFS; the in-memory volume)
@@ -1516,13 +1517,14 @@ A shell needs more:
     one protocol.
   - A regular file's descriptor no longer holds its bytes. It refers to an **open file**, one
     per real path for every process, which keeps the size and a lock:
-    - `read`, `pread` and `sendfile` read a range;
+    - `read`, `pread` and `sendfile` read a range, at most 16 MiB at a time (a larger request
+      is a short read, as past Linux's own limit), through a 128 KiB window the open file keeps;
     - `write` and `pwrite` write through at the position, or under `O_APPEND` at the size,
       taken under the open file's lock;
     - `O_TRUNC` and `ftruncate` truncate;
     - `fstat` and `lseek(SEEK_END)` use the open file's size.
-  - A file-backed mapping (D88) fills each page by a range read. The ELF loader reads the
-    headers and segments it needs by range.
+  - A file-backed mapping (D88) fills each page by a range read. The ELF loader still reads a
+    program and its interpreter whole: they are small, and loading by range can come later.
 - **Frames above 4 GiB, identity-mapped.**
   - `page-table-setup` records the conventional regions at or above 4 GiB (whole 2 MiB pages,
     below 512 GiB, up to 8: interrupt fields `:high-count`, `:high-regions`) and maps them in
@@ -1562,6 +1564,7 @@ A shell needs more:
 - Memory above 4 GiB is used for the frame pool: ring-3 pages and page tables, and the pages of
   memory regions (D70), which no device reads by DMA. The heap and the DMA pool stay below 4 GiB.
 - Not covered:
+  - FAT32 names differing only in case are one file but two open files;
   - mapped files shared between processes;
   - `MAP_SHARED` file mappings, which stay whole-file (D72);
   - the heap above 4 GiB.

@@ -565,6 +565,9 @@ it (:INTERRUPTED)."
 (defvar %*open-files-lock* (make-mutex :name "open files"))
 
 (defconstant %+read-window+ 131072 "The bytes a read of an open file takes from the volume at least.")
+(defconstant %+read-limit+ 16777216
+  "The most bytes one read of an open file returns (D90): a larger request is a short read, as past
+Linux's own limit, so that a file larger than the heap is never read whole.")
 
 (defun %path-file-size (path)
   "The length of the file PATH (a normalized path), or NIL when there is none."
@@ -730,7 +733,7 @@ closes (D89), and a file's open file counts one description less (D90)."
   "Up to COUNT bytes of the file of DESCRIPTOR, a :FILE, from OFFSET: an octet vector."
   (let ((file (%fdes-file descriptor)))
     (if file
-        (%open-file-read file offset count)
+        (%open-file-read file offset (min count %+read-limit+))
         (let* ((data (%fdes-data descriptor)) (start (min offset (length data))))
           (%octet-subseq data start (min (length data) (+ start count)))))))
 
@@ -746,7 +749,7 @@ closes (D89), and a file's open file counts one description less (D90)."
     (t (let* ((file (%fdes-file descriptor))
               (position (%fdes-position descriptor))
               (data (if file
-                        (%open-file-read file position count)
+                        (%open-file-read file position (min count %+read-limit+))
                         (%fdes-data descriptor)))
               (start (if file 0 position))
               (n (max 0 (min count (- (length data) start)))))
