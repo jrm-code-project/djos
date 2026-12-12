@@ -2,7 +2,8 @@
 
 (defpackage "DJOS-KERNEL-TEST"
   (:use "COMMON-LISP" "FIVEAM" "DJOS-KERNEL")
-  (:shadowing-import-from "DJOS-LET" "LET"))
+  (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
 
 (in-package "DJOS-KERNEL-TEST")
 

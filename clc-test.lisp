@@ -6,6 +6,7 @@
 (defpackage "DJOS-CLC-TEST"
   (:use "COMMON-LISP" "FIVEAM")
   (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
   (:export "CLC" "CLC-QEMU" "RUN-TARGET" "COMPARE-ON-TARGET")
   ;; the runtime's build (clc-build.lisp), which the target runs too
   (:import-from "DJOS-CLC" "*RUNTIME-FILES*" "*MACRO-FILES*" "*GENESIS-FILES*" "*TRACE-LOAD*"
@@ -382,6 +383,14 @@ scope; a bare variable is bound to NIL; (LET () ...) is still CL's."
                               (format t "~&NL-EVAL ~S~%"
                                       (eval '(let next ((i 0) (acc 1)) (if (= i 100000) acc (next (1+ i) (- acc))))))
                               (format t "~&NL-PLAIN ~S~%" (let () :empty))
+                              (format t "~&NL-FOLDS ~S~%"
+                                      (list (fold-left (lambda (state x) (cons x state)) '() '(1 2 3))
+                                            (fold-right #'cons '(1 2 3) '())
+                                            (fold-left (lambda (state a b) (+ state (* a b))) 0 '(1 2 3) '(4 5 6 7))
+                                            (fold-right (lambda (a b state) (cons (cons a b) state)) '(1 2) '(4 5 6) '())
+                                            (fold-left #'+ 0 (make-list 100000 :initial-element 1))
+                                            (eq (find-symbol "FOLD-LEFT" "COMMON-LISP-USER")
+                                                (find-symbol "FOLD-LEFT" "DJOS-LET"))))
                               (format t "~&NL-USER ~S~%"
                                       (eq (find-symbol "NAMED-LET" "COMMON-LISP-USER") 'djos-system::named-let))))))
     (is (eql 499999500000 (output-number "NL-SUM" output)) "~A" output)
@@ -391,6 +400,7 @@ scope; a bare variable is bound to NIL; (LET () ...) is still CL's."
     (is (eql 5 (output-number "NL-LET" output)) "LET with a name, compiled:~%~A" output)
     (is (eql 1 (output-number "NL-EVAL" output)) "LET with a name, interpreted:~%~A" output)
     (is (search "NL-PLAIN :EMPTY" output) "~A" output)
+    (is (search "NL-FOLDS ((3 2 1) (1 2 3) 32 ((1 . 4) (2 . 5)) 100000 T)" output) "the folds:~%~A" output)
     (is (search "NL-USER T" output) "~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
@@ -2670,7 +2680,15 @@ SBCL (a million steps through a tail call), and CLC compiles both of its forms e
              (optimized-sexp '(cl:let ((x (f))) (g x x)))))
   (is (equal (optimized-sexp '(let next ((i 0)) (if (f i) (next (g i)) i)))
              (optimized-sexp '(cl:let next ((i 0)) (if (f i) (next (g i)) i)))))
-  (is (equal "COMMON-LISP" (djos-clc::target-package-name 'let))))
+  (is (equal "COMMON-LISP" (djos-clc::target-package-name 'let)))
+  ;; the folds: the state first for FOLD-LEFT, last for FOLD-RIGHT, as the call's arguments are
+  (is (equal '(3 2 1) (fold-left (lambda (state x) (cons x state)) '() '(1 2 3))))
+  (is (equal '(1 2 3) (fold-right #'cons '(1 2 3) '())))
+  (is (eql 32 (fold-left (lambda (state a b) (+ state (* a b))) 0 '(1 2 3) '(4 5 6 7))))
+  (is (equal '((1 . 4) (2 . 5)) (fold-right (lambda (a b state) (cons (cons a b) state)) '(1 2) '(4 5 6) '())))
+  (is (eql 7 (fold-left #'+ 7 '())))
+  (is (eql 500000500000 (fold-left #'+ 0 (loop for i from 1 to 1000000 collect i))))
+  (is (equal "DJOS-LET" (djos-clc::target-package-name 'fold-left))))
 
 (test optimizer-rewrites
   ;; constant propagation, IF on a constant, NOT folded into the branches, the binding dropped

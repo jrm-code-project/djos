@@ -15,6 +15,7 @@
 (defpackage "DJOS-OS"
   (:use "COMMON-LISP")
   (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
   (:export "*OS-PROGRAM*" "*OS-SESSION*" "COLD-STORAGE-PROGRAM" "PATHNAME-PROGRAM" "FASL-LOADER-PROGRAM" "BUILD-OS!" "BUILD-COLD-DISK!" "OS-EFI-BYTES" "*QEMU*" "*FIRMWARE*" "QEMU-ARGUMENTS"))
 
 (in-package "DJOS-OS")

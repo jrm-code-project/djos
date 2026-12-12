@@ -6,6 +6,7 @@
 (defpackage "DJOS-ELF-IMAGE"
   (:use "COMMON-LISP")
   (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
   (:export "ELF-EXECUTABLE" "ELF-SEGMENT"))
 
 (in-package "DJOS-ELF-IMAGE")

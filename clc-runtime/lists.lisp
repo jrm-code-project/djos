@@ -357,3 +357,35 @@
 
 (defun %some-list (predicate list)
   (dolist (x list nil) (let ((v (funcall predicate x))) (when v (return v)))))
+
+;;; ---- folds (a DJOS extension; the host has the same in named-let.lisp)
+
+(defun fold-left (function initial list &rest lists)
+  "Collapses the lists from the left: FUNCTION is called with the state so far and the next element
+of each list, (FUNCTION STATE ITEM1 ... ITEMN), starting from INITIAL, and its value is the next
+state; the last state is returned, INITIAL for an empty list.  Stops at the end of the shortest list.
+The state comes first, as INITIAL comes before the lists."
+  (if (endp lists)
+      (let next ((state initial) (list list))
+        (if (endp list) state (next (funcall function state (first list)) (rest list))))
+      (let next ((state initial) (lists (cons list lists)))
+        (if (some #'endp lists)
+            state
+            (next (apply function state (mapcar #'first lists)) (mapcar #'rest lists))))))
+
+(defun fold-right (function list &rest lists-and-final)
+  "(FOLD-RIGHT FUNCTION LIST1 ... LISTN FINAL): collapses the lists from the right, (FUNCTION ITEM1
+... ITEMN STATE) with the state so far last, starting from FINAL, and returns the last state.  The
+elements of each list are taken up to the length of the shortest.  The state comes last, as FINAL
+comes after the lists.  Runs in constant stack (on reversed copies of the lists)."
+  (let ((lists (cons list (butlast lists-and-final)))
+        (final (first (last lists-and-final))))
+    (if (endp lists-and-final)
+        (error "FOLD-RIGHT needs a list and a final value.")
+        (if (endp (rest lists))
+            (fold-left (lambda (state item) (funcall function item state)) final (reverse list))
+            (let ((count (reduce #'min (mapcar #'length lists))))
+              (apply #'fold-left
+                     (lambda (state &rest items) (apply function (append items (list state))))
+                     final
+                     (mapcar (lambda (l) (reverse (subseq l 0 count))) lists)))))))

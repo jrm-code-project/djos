@@ -54,10 +54,11 @@
   '(("DJOS-CL-USER" . "COMMON-LISP-USER"))
   "Host package names whose symbols belong to a differently named package on the target.")
 
-(defparameter *host-package-aliases*
-  '(("DJOS-LET" . "COMMON-LISP"))
-  "Host packages whose symbols are another package's on the target, one way only: DJOS-LET:LET, the
-host's LET with the named form (named-let.lisp), is CL:LET there.  Unlike
+(defparameter *host-symbol-aliases*
+  '(("DJOS-LET" "LET" . "COMMON-LISP"))
+  "(host-package symbol-name . target-package): host symbols that are another package's on the
+target, one way only.  DJOS-LET:LET, the host's LET with the named form (named-let.lisp), is CL:LET
+there; DJOS-LET's other symbols (FOLD-LEFT, FOLD-RIGHT) are the target's DJOS-LET's.  Unlike
 *HOST-TO-TARGET-PACKAGES*, never mapped back (%DEFPACKAGE would make a target COMMON-LISP the
 host's DJOS-LET).")
 
@@ -66,7 +67,9 @@ host's DJOS-LET).")
     (and package
          (let ((name (package-name package)))
            (or (cdr (assoc name *host-to-target-packages* :test #'string=))
-               (cdr (assoc name *host-package-aliases* :test #'string=))
+               (cddr (find-if (lambda (alias)
+                                (and (string= (first alias) name) (string= (second alias) (symbol-name symbol))))
+                              *host-symbol-aliases*))
                name)))))
 
 (defun sys (name) (intern name "DJOS-SYSTEM"))

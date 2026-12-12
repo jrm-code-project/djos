@@ -7,7 +7,8 @@
 
 (defpackage "DJOS-OS-TEST"
   (:use "COMMON-LISP" "FIVEAM")
-  (:shadowing-import-from "DJOS-LET" "LET"))
+  (:shadowing-import-from "DJOS-LET" "LET")
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
 
 (in-package "DJOS-OS-TEST")
 

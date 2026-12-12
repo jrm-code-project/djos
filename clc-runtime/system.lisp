@@ -774,12 +774,13 @@ values."
 
 (import '(cold-boot load-warm-modules fasload fasl-binary-equal listener quit
           save-lisp-and-die *save-hooks* *init-hooks* keyboard-layout set-keyboard-layout
-          named-let)
+          named-let fold-left fold-right)
         "COMMON-LISP-USER")
 
 ;;; DJOS-LET: the host's packages shadow LET with DJOS-LET:LET, which takes the named form
-;;; (named-let.lisp); here it is CL:LET itself, whose CLC takes it too.  Forms printed on the host
-;;; from such a package read back here.
+;;; (named-let.lisp), and import its FOLD-LEFT and FOLD-RIGHT; here LET is CL:LET itself, whose CLC
+;;; takes it too, and the folds are lists.lisp's.  Forms printed on the host from such a package
+;;; read back here.
 (let ((package (or (find-package "DJOS-LET") (make-package "DJOS-LET" :use '()))))
-  (import 'let package)
-  (export 'let package))
+  (import '(let fold-left fold-right) package)
+  (export '(let fold-left fold-right) package))
