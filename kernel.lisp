@@ -1282,7 +1282,10 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
   `(,@(loop for vector below *exception-vectors*
             append `((:label ,(isr-label vector))
                      ,@(when (= vector 14)
-                         `(,@(region-fault-check)
+                         `(;; from ring 3 (D85): no region, no guard; contained
+                           (test :byte (@ (+ :rsp 16)) 3)
+                           (jne :isr-14-user)
+                           ,@(region-fault-check)
                            ;; the running thread's guard (thread 0's before the scheduler starts)
                            (cmp :qword ,(interrupt-field :scheduler) 0)
                            (je :isr-14-thread-zero)
@@ -1315,7 +1318,8 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
                            (jmp :trap-recover)
                            (:label :isr-14-panic)
                            (pop :rcx)
-                           (pop :rax)))
+                           (pop :rax)
+                           (:label :isr-14-user)))
                      (push ,vector) (jmp :isr-common)))
     (:label :stack-overflow) (:data :asciz ,(crlf "DJOS: stack overflow"))
     (:label :thread-stack-overflow) (:data :asciz ,(crlf "DJOS: a thread's stack overflowed; the thread ends"))
@@ -1344,8 +1348,11 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     (je :isr-common-contained-rip)
     (add :rax 8)
     (:label :isr-common-contained-rip)
+    (test :byte (@ (+ :rax 8)) 3)        ; ring 3 (D85): never kernel text
+    (jne :isr-common-contained)
     (mov :rcx (@ :rax))
     ,@(jump-if-in-range :rcx :kernel-text-start :kernel-text-end :isr-common-panic :rdx)
+    (:label :isr-common-contained)
     (lea :rsi (@ :thread-exception))
     (call :serial-puts)
     (mov :rax (@ :rsp))
@@ -1501,17 +1508,30 @@ exiting thread in the first 4 KiB, then the idle thread's 16 KiB stack (top at #
 (defconstant +entry-idt-offset+ (* +max-cpus+ +cpu-block-bytes+)
   "D85: the IDT's offset in the entry area, after the per-CPU blocks; both fit its one 2 MiB page.")
 
-(assert (and (zerop (mod +entry-idt-offset+ 4096)) (<= (+ +entry-idt-offset+ 4096) #x200000)))
+(defconstant +entry-stacks-offset+ (+ +entry-idt-offset+ 4096)
+  "D85: each CPU's 4 KiB entry stack (TSS.RSP0) in the entry area, after the IDT, in CPU order.")
+
+(defconstant +entry-text-alias+ #x200000
+  "D85: the offset in the entry area of the alias of the 2 MiB pages holding the entry text.")
+
+(assert (and (zerop (mod +entry-idt-offset+ 4096))
+             (<= (+ +entry-stacks-offset+ (* +max-cpus+ 4096)) +entry-text-alias+)))
 
 (defparameter *cpu-fields*
   '(:self #x00 :cpu-id #x08 :apic-id #x10 :current-thread #x18 :idle-thread #x20
     :online #x58 :slice #x60 :parked #x70 :tlb-generation #x78
+    :kernel-cr3 #x80 :entry-top #x88 :entry-scratch #x90 :user-cr3 #x98 :exit-rsp #xA0
+    :alias-delta #xA8
     :gdt #x100 :gdtr #x140 :tss #x180 :idle-block #x400 :exit-stack #x1000
     :idle-stack #x5000 :ist-stack #x9000)
   "Byte offsets in a per-CPU block (OS.md 3.2); GS holds the running CPU's.  :CURRENT-THREAD is the
 thread block in R13 on this CPU, :IDLE-THREAD the block (at :IDLE-BLOCK) of the thread that halts
 when nothing else can run, :SLICE the ticks left of the running thread's slice, :PARKED 1 while
-its thread waits for another CPU's collection.  The stacks grow down from the offsets given.")
+its thread waits for another CPU's collection.  The stacks grow down from the offsets given.  D85
+(entry and exit at CPL 3): :KERNEL-CR3 the kernel's CR3, :ENTRY-TOP the top of this CPU's entry
+stack (TSS.RSP0), :ENTRY-SCRATCH a word the entry code saves a register in, :USER-CR3 and :EXIT-RSP
+what the exit to ring 3 loads, :ALIAS-DELTA what is added to a kernel-text address to give its
+alias in the entry area.")
 
 (defun cpu-offset (field)
   (or (getf *cpu-fields* field) (error "No per-CPU field ~S." field)))
@@ -1567,8 +1587,37 @@ on.  Keeps RAX."
       (call :table-entry-next)           ; RSI = the page directory
       (lea :rdx (@ (+ :r9 #x83)))         ; present, writable, 2 MiB page
       (mov (@ (+ :rsi ,(* 8 (ldb (byte 9 21) base)))) :rdx)
+      ;; the entry text (entry stubs, the CPL 3 entry and exit, D85) is reached through an alias
+      ;; of its 2 MiB pages from +ENTRY-TEXT-ALIAS+, which every address space will map
+      (lea :rax (@ :entry-text-start))
+      (and :rax ,(- #x200000))
+      (lea :rdx (@ (+ :rax #x83)))
+      (mov (@ (+ :rsi ,(* 8 (ldb (byte 9 21) (+ base +entry-text-alias+))))) :rdx)
+      (lea :rcx (@ :entry-text-end))
+      (sub :rcx 1)
+      (and :rcx ,(- #x200000))
+      (cmp :rcx :rax)
+      (je :entry-text-mapped)
+      (add :rdx #x200000)
+      (mov (@ (+ :rsi ,(* 8 (1+ (ldb (byte 9 21) (+ base +entry-text-alias+)))))) :rdx)
+      (:label :entry-text-mapped)
       (mov :rdx :cr3)
       (mov :cr3 :rdx)
+      ;; the kernel-text address of each vector's stub, where the entry code continues
+      (lea :rdi (@ :entry-targets))
+      ,@(loop for vector below *exception-vectors*
+              append `((lea :rax (@ ,(isr-label vector)))
+                       (mov (@ (+ :rdi ,(* 8 vector))) :rax)))
+      (lea :rax (@ :irq-stubs))
+      (mov :ecx ,*exception-vectors*)
+      (:label :entry-targets-fill)
+      (mov :rdx :rcx)
+      (shl :rdx 3)
+      (mov (@ (+ :rdi :rdx)) :rax)
+      (add :rax 16)
+      (add :ecx 1)
+      (cmp :ecx 256)
+      (jb :entry-targets-fill)
       (mov :rbx ,base)
       (mov ,(interrupt-field :cpu-base) :rbx)
       (mov (@ (+ :rbx ,(cpu-offset :self))) :rbx)
@@ -1604,6 +1653,36 @@ on.  Keeps RAX."
       (add :rdi 8)
       (sub :ecx 1)
       (jne :entry-idt-copy)
+      ;; each gate now enters through its entry stub's alias (D85), whatever the CPL
+      (mov :rdi ,(+ base +entry-idt-offset+))
+      (lea :rax (@ :entry-stubs))
+      (lea :rcx (@ :entry-text-start))
+      (and :rcx ,(- #x200000))
+      (mov :rdx ,(+ base +entry-text-alias+))
+      (sub :rdx :rcx)
+      (add :rax :rdx)
+      (xor :ecx :ecx)
+      (:label :entry-gate-patch)
+      (mov :rdx (@ :rdi))
+      (mov :r8 #x0000FFFFFFFF0000)        ; the selector and the attributes stay
+      (and :rdx :r8)
+      (mov :r8 :rax)
+      (and :r8d #xFFFF)
+      (or :rdx :r8)
+      (mov :r8 :rax)
+      (shr :r8 16)
+      (and :r8d #xFFFF)
+      (shl :r8 48)
+      (or :rdx :r8)
+      (mov (@ :rdi) :rdx)
+      (mov :r8 :rax)
+      (shr :r8 32)
+      (mov (@ (+ :rdi 8)) :r8)
+      (add :rdi 16)
+      (add :rax 16)
+      (add :ecx 1)
+      (cmp :ecx 256)
+      (jb :entry-gate-patch)
       (push :rbp)
       (mov :rbp :rbx)
       (call :cpu-tables-load)
@@ -2086,9 +2165,15 @@ on thread 0 alone."
       ;; (descriptors).  Returns RAX = the new thread's block, or 0 without a scheduler or without
       ;; room.  The thread runs (funcall function) with no arguments and exits when it returns.
       (:label :thread-create)
+      (xor :r10d :r10d)
+      ;; R10 = 0, or the PML4 of a ring-3 thread (USER-THREAD-CREATE, D85): RAX = its first RIP,
+      ;; R9 = its first RSP
+      (:label :thread-create-any)
       (cmp :qword ,(interrupt-field :scheduler) 0)
       (je :thread-create-fail)
       (call :klock)
+      (push :r9)
+      (push :r10)
       (push :rax)
       (push :rcx)
       (mov :r8 ,(interrupt-field :free-areas))
@@ -2140,6 +2225,10 @@ on thread 0 alone."
       ,@(djos-sysraw:intrinsic-template :fill-words)
       (mov :rdi (@ (+ :r8 ,(thread-offset :saved-context))))
       (pop :rax)
+      (pop :r10)
+      (pop :r9)
+      (test :r10 :r10)
+      (jne :thread-create-user)
       (mov (@ :rdi) :rax)
       (mov (@ (+ :rdi 96)) :r12)
       (mov (@ (+ :rdi 104)) :r8)
@@ -2150,6 +2239,16 @@ on thread 0 alone."
       (mov :qword (@ (+ :rdi 152)) #x202) ; RFLAGS: IF
       (mov (@ (+ :rdi 160)) :r8)          ; RSP: the stack's top
       (mov :qword (@ (+ :rdi 168)) #x10)  ; SS
+      (jmp :thread-create-ring)
+      ;; a ring-3 thread: every register 0, and an IRET frame to ring 3 (D85)
+      (:label :thread-create-user)
+      (mov (@ (+ :r8 ,(thread-offset :cr3))) :r10)
+      (mov (@ (+ :rdi 136)) :rax)
+      (mov :qword (@ (+ :rdi 144)) #x3B)  ; CS: user code, RPL 3
+      (mov :qword (@ (+ :rdi 152)) #x202) ; RFLAGS: IF
+      (mov (@ (+ :rdi 160)) :r9)
+      (mov :qword (@ (+ :rdi 168)) #x33)  ; SS: user data, RPL 3
+      (:label :thread-create-ring)
       ;; into the ring, after the running thread; any CPU may pick it from there
       (call :sched-lock)
       (mov :rax ,(cpu-field :current-thread))
@@ -2166,8 +2265,73 @@ on thread 0 alone."
       (:label :thread-create-full)
       (pop :rcx)
       (pop :rax)
+      (pop :r10)
+      (pop :r9)
       (call :kunlock)
       (:label :thread-create-fail)
+      (xor :eax :eax)
+      (ret)
+      ;; USER-THREAD-CREATE (export GENERIC-USER-THREAD-CREATE; D85, STRATEGY.md M11 step 2): RAX = the
+      ;; PML4 of an address space (ADDRESS-SPACE-CREATE), RCX = the first RIP, R9 = the first RSP, both
+      ;; addresses of ring 3.  Returns RAX = the new thread's block, or 0.  The thread runs in ring 3
+      ;; with every register 0 and no Lisp object; an exception it takes ends it.
+      (:label :user-thread-create)
+      (mov :r10 :rax)
+      (mov :rax :rcx)
+      (xor :ecx :ecx)
+      (jmp :thread-create-any)
+      ;; ADDRESS-SPACE-CREATE (export GENERIC-ADDRESS-SPACE-CREATE; D85): RAX = a new PML4, a frame of
+      ;; the pool whose only entry is slot 511, the entry area, shared with the kernel's; 0 when the
+      ;; pool is empty.  Its frames are not given back yet (STRATEGY.md M11 step 5).
+      (:label :address-space-create)
+      (call :klock)
+      (call :frame-allocate)
+      (test :rax :rax)
+      (je :address-space-done)
+      (mov :rcx :cr3)
+      (and :rcx -4096)
+      (mov :rdx (@ (+ :rcx ,(* 8 511))))
+      (mov (@ (+ :rax ,(* 8 511))) :rdx)
+      (:label :address-space-done)
+      (call :kunlock)
+      (ret)
+      ;; USER-MAP (export GENERIC-USER-MAP; D85): RAX = a PML4, RCX = a page-aligned address in the
+      ;; lower half.  Maps a zeroed frame of the pool there for ring 3 (present, writable, user,
+      ;; executable), making the tables on the way, unless a page is mapped there already.  Returns
+      ;; RAX = the page's frame, whose identity address the kernel reads and writes it through, or 0
+      ;; when the address is not a lower-half page or the pool is empty.
+      (:label :user-map)
+      (mov :rdx #x800000000000)
+      (cmp :rcx :rdx)
+      (jae :user-map-bad)
+      (test :ecx 4095)
+      (jne :user-map-bad)
+      (call :klock)
+      (mov :rsi :rax)
+      (mov :r8 :rcx)
+      ,@(loop for shift in '(39 30 21 12)
+              append `((mov :r9 :r8)
+                       (shr :r9 ,shift)
+                       (and :r9d 511)
+                       (shl :r9 3)
+                       (add :r9 :rsi)
+                       (mov :rax (@ :r9))
+                       (test :al 1)
+                       (jne ,(intern (format nil "USER-MAP-~D" shift) "KEYWORD"))
+                       (call :frame-allocate)
+                       (test :rax :rax)
+                       (je :user-map-full)
+                       (or :rax 7)                ; present, writable, user
+                       (mov (@ :r9) :rax)
+                       (:label ,(intern (format nil "USER-MAP-~D" shift) "KEYWORD"))
+                       (mov :rsi ,+pte-frame-mask+)
+                       (and :rsi :rax)))
+      (mov :rax :rsi)
+      (call :kunlock)
+      (ret)
+      (:label :user-map-full)
+      (call :kunlock)
+      (:label :user-map-bad)
       (xor :eax :eax)
       (ret)
       ;; a new thread's first instruction: (funcall function), then exit
@@ -2616,6 +2780,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :rax ,(cpu-field :current-thread))
     (cmp :rax ,(cpu-field :idle-thread))
     (je :irq-switch)
+    (test :byte (@ (+ :rsp 144)) 3)      ; ring 3 (D85) is never kernel text
+    (jne :irq-switch)
     (mov :rcx (@ (+ :rsp 136)))          ; the interrupted RIP
     ,@(jump-if-in-range :rcx :kernel-text-start :kernel-text-end :irq-return :rdx)
     (test :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 1)
@@ -2653,6 +2819,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :rax ,(cpu-field :current-thread))
     (cmp :rax ,(cpu-field :idle-thread))
     (je :irq-return)
+    (test :byte (@ (+ :rsp 144)) 3)      ; a thread in ring 3 (D85) is at a safe point
+    (jne :irq-park)
     (mov :rcx (@ (+ :rsp 136)))
     ,@(jump-if-in-range :rcx :klock-spin-start :klock-spin-end :irq-park :rdx)
     (test :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 1)
@@ -2750,19 +2918,127 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (xor :eax :eax)
     (call :lapic-write)
     (:label :irq-return)
-    ;; the runlight shows the state of the thread resumed, whose R13 the frame holds (D83)
+    ;; the runlight shows the state of the thread resumed, this CPU's current thread (D83; not the
+    ;; frame's R13, which is ring 3's own register in a user thread's frame, D85)
     (cmp :qword ,(console :runlight-on) 0)
     (je :irq-return-pop)
-    (mov :rax (@ (+ :rsp 104)))
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :irq-return-pop)
+    (mov :rax ,(cpu-field :current-thread))
     (mov :rax (@ (+ :rax ,(thread-offset :runlight))))
     (call :runlight-show)
     (:label :irq-return-pop)
+    (test :byte (@ (+ :rsp 144)) 3)
+    (jne :irq-return-user)
     ,@(loop for register in '(:rax :rcx :rdx :rbx) collect `(pop ,register))
     (add :rsp 8)
     ,@(loop for register in '(:rbp :rsi :rdi :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15)
             collect `(pop ,register))
     (add :rsp 8)                         ; the vector
     (iretq)
+    ;; IRQ-RETURN-USER (D85): back to ring 3.  The IRET frame and RAX go to the top of this CPU's
+    ;; entry stack, the other registers come from the frame, and ENTRY-EXIT, at its alias, loads
+    ;; the thread's CR3, RAX and ring 3's GS and returns.
+    (:label :irq-return-user)
+    (mov :rdi ,(cpu-field :entry-top))
+    ,@(loop for k below 5
+            append `((mov :rax (@ (+ :rsp ,(+ 136 (* 8 k)))))
+                     (mov (@ (+ :rdi ,(- (* 8 k) 40))) :rax)))
+    (mov :rax (@ :rsp))
+    (mov (@ (+ :rdi -48)) :rax)
+    (sub :rdi 48)
+    (mov ,(cpu-field :exit-rsp) :rdi)
+    (mov :rax ,(cpu-field :current-thread))
+    (mov :rax (@ (+ :rax ,(thread-offset :cr3))))
+    (mov ,(cpu-field :user-cr3) :rax)
+    ,@(loop for (register offset) in '((:rcx 8) (:rdx 16) (:rbx 24) (:rbp 40) (:rsi 48) (:rdi 56)
+                                       (:r8 64) (:r9 72) (:r10 80) (:r11 88) (:r12 96) (:r13 104)
+                                       (:r14 112) (:r15 120))
+            collect `(mov ,register (@ (+ :rsp ,offset))))
+    (lea :rax (@ :entry-exit))
+    (add :rax ,(cpu-field :alias-delta))
+    (mov :rsp ,(cpu-field :exit-rsp))
+    (jmp :rax)
+    ;; The entry text (D85; OS.md 4.2): what an interrupt or exception runs before the kernel's own
+    ;; stubs, at its alias in the entry area, which every address space maps.  The IDT's gates point
+    ;; at the ENTRY-STUBS' aliases.  From CPL 3, ENTRY-COMMON does SWAPGS, loads the kernel's CR3 and
+    ;; moves the frame to the top of the running thread's kernel stack; then, from either CPL, it
+    ;; continues at the vector's stub in kernel text (ENTRY-TARGETS), which pushes the vector again
+    ;; and goes on as before.  ENTRY-EXIT is the last of the way back to ring 3 (:IRQ-RETURN-USER).
+    ;; Interrupts stay off throughout.
+    (:align 4096)
+    (:label :entry-text-start)
+    ;; [RSP] = the vector (vectors 128-255 sign-extended), then the error code of the vectors that
+    ;; have one, then RIP, CS, RFLAGS, RSP, SS
+    (:label :entry-common)
+    (push :rax)
+    (push :rcx)
+    (mov :rcx (@ (+ :rsp 16)))
+    (and :ecx #xFF)
+    (mov (@ (+ :rsp 16)) :rcx)
+    ;; RAX = the saved CS's offset from RSP: 32, or 40 after an error code
+    (mov :eax #x60227D00)                ; vectors 8, 10-14, 17, 21, 29 and 30 push an error code
+    (cmp :ecx 32)
+    (jae :entry-no-code)
+    (shr :eax :cl)
+    (test :al 1)
+    (je :entry-no-code)
+    (mov :eax 40)
+    (jmp :entry-cs)
+    (:label :entry-no-code)
+    (mov :eax 32)
+    (:label :entry-cs)
+    (test :byte (@ (+ :rsp :rax)) 3)
+    (je :entry-kernel)
+    ;; from ring 3: the kernel's GS and CR3, then RAX bytes (to the frame's end) move from the
+    ;; entry stack (or IST 1) to the top of the running thread's kernel stack
+    (:data :byte #x0F #x01 #xF8)         ; swapgs
+    (add :eax 32)
+    (mov ,(cpu-field :entry-scratch) :rdx)
+    (mov :rcx :rax)
+    (mov :rax ,(cpu-field :kernel-cr3))
+    (mov :cr3 :rax)
+    (mov :rax ,(cpu-field :current-thread))
+    (mov :rax (@ (+ :rax ,(thread-offset :control-stack-high))))
+    (sub :rax :rcx)
+    (:label :entry-copy)
+    (sub :rcx 8)
+    (mov :rdx (@ (+ :rsp :rcx)))
+    (mov (@ (+ :rax :rcx)) :rdx)
+    (test :rcx :rcx)
+    (jne :entry-copy)
+    (mov :rdx ,(cpu-field :entry-scratch))
+    (mov :rsp :rax)
+    ;; [RSP] RCX, +8 RAX, +16 the vector, which becomes its stub's kernel-text address for RET
+    (:label :entry-kernel)
+    (mov :rcx (@ (+ :rsp 16)))
+    (shl :rcx 3)
+    (lea :rax (@ :entry-targets))
+    (add :rax :rcx)
+    (mov :rax (@ :rax))
+    (mov (@ (+ :rsp 16)) :rax)
+    (pop :rcx)
+    (pop :rax)
+    (ret)
+    ;; ENTRY-EXIT: on this CPU's entry stack, [RSP] = RAX, then the IRET frame to ring 3
+    (:label :entry-exit)
+    (mov :rax ,(cpu-field :user-cr3))
+    (mov :cr3 :rax)
+    (pop :rax)
+    (:data :byte #x0F #x01 #xF8)         ; swapgs
+    (iretq)
+    ;; the stubs after ENTRY-COMMON, so that every stub's jump is backward and its length known
+    ;; when it is encoded (CLC's assembler must give LAP's bytes, and a forward jump's relaxation
+    ;; at the rel8 limit is where the two could part)
+    ,@(loop for vector below 256
+            append `((:align 16)
+                     ,@(when (zerop vector) '((:label :entry-stubs)))
+                     (push ,vector)
+                     (jmp :entry-common)))
+    (:align 8)
+    (:label :entry-targets)              ; filled by PER-CPU-SETUP
+    (:data :byte ,@(make-list (* 8 256) :initial-element 0))
+    (:label :entry-text-end)
     ;; SCHED-LOCK / SCHED-UNLOCK: the raw spinlock over the ring of threads, their :CPU fields and
     ;; the CPUs' current threads (OS.md 7).  Taken with RFLAGS.IF clear; keep every register.
     (:label :sched-lock)
@@ -3107,14 +3383,43 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (:label :smp-none)
     (ret)
     ;; CPU-TABLES-LOAD: RBP = a per-CPU block (in the entry area, D85).  Loads its GDT (the BSP's
-    ;; null, code and data descriptors from the GDTR saved at boot, then this CPU's TSS, IST 1 = its
-    ;; stack), the TSS, the shared IDT and GS = the block.  Clobbers RAX, RCX, RDX, RSI.
+    ;; null, code and data descriptors from the GDTR saved at boot, this CPU's TSS at #x18, then
+    ;; ring 3's descriptors: #x28 null, user data #x30, user 64-bit code #x38, the order SYSRET
+    ;; needs), the TSS (RSP0 = this CPU's entry stack, IST 1 = its block's stack), the shared IDT
+    ;; and GS = the block, with IA32_KERNEL_GS_BASE 0.  Sets the block's D85 fields.  Clobbers
+    ;; RAX, RCX, RDX, RSI.
     (:label :cpu-tables-load)
     (mov :rsi (@ ,(+ (interrupt-address :gdtr) 2)))
     (mov :rax (@ (+ :rsi 8)))
     (mov (@ (+ :rbp ,(+ (cpu-offset :gdt) 8))) :rax)
     (mov :rax (@ (+ :rsi 16)))
     (mov (@ (+ :rbp ,(+ (cpu-offset :gdt) 16))) :rax)
+    (mov :qword (@ (+ :rbp ,(+ (cpu-offset :gdt) #x28))) 0)
+    (mov :rax #x00CFF2000000FFFF)        ; data, DPL 3
+    (mov (@ (+ :rbp ,(+ (cpu-offset :gdt) #x30))) :rax)
+    (mov :rax #x00AFFA000000FFFF)        ; 64-bit code, DPL 3
+    (mov (@ (+ :rbp ,(+ (cpu-offset :gdt) #x38))) :rax)
+    ;; this CPU's entry stack: the entry area's stacks, in the order of the blocks
+    (mov :rax :rbp)
+    (mov :rcx ,djos-constants:+entry-area-base+)
+    (sub :rax :rcx)
+    (xor :edx :edx)
+    (mov :ecx ,+cpu-block-bytes+)
+    (div :rcx)
+    (add :rax 1)
+    (shl :rax 12)
+    (mov :rcx ,(+ djos-constants:+entry-area-base+ +entry-stacks-offset+))
+    (add :rax :rcx)
+    (mov (@ (+ :rbp ,(cpu-offset :entry-top))) :rax)
+    (mov (@ (+ :rbp ,(+ (cpu-offset :tss) 4))) :rax)
+    (mov :rax :cr3)
+    (mov (@ (+ :rbp ,(cpu-offset :kernel-cr3))) :rax)
+    ;; the entry text's alias (the entry area from +ENTRY-TEXT-ALIAS+) minus its kernel address
+    (lea :rax (@ :entry-text-start))
+    (and :rax ,(- #x200000))
+    (mov :rcx ,(+ djos-constants:+entry-area-base+ +entry-text-alias+))
+    (sub :rcx :rax)
+    (mov (@ (+ :rbp ,(cpu-offset :alias-delta))) :rcx)
     (lea :rax (@ (+ :rbp ,(cpu-offset :ist-stack))))
     (mov (@ (+ :rbp ,(+ (cpu-offset :tss) 36))) :rax)
     (mov :word (@ (+ :rbp ,(+ (cpu-offset :tss) 102))) 104)
@@ -3138,7 +3443,7 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov (@ (+ :rbp ,(+ (cpu-offset :gdt) 24))) :rax)
     (shr :rcx 32)
     (mov (@ (+ :rbp ,(+ (cpu-offset :gdt) 32))) :rcx)
-    (mov :word (@ (+ :rbp ,(cpu-offset :gdtr))) 39)
+    (mov :word (@ (+ :rbp ,(cpu-offset :gdtr))) 63)
     (lea :rax (@ (+ :rbp ,(cpu-offset :gdt))))
     (mov (@ (+ :rbp ,(+ (cpu-offset :gdtr) 2))) :rax)
     (lgdt (@ (+ :rbp ,(cpu-offset :gdtr))))
@@ -3158,6 +3463,10 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :rax :rbp)
     (mov :rdx :rbp)
     (shr :rdx 32)
+    (wrmsr)
+    (mov :ecx #xC0000102)                ; IA32_KERNEL_GS_BASE: ring 3's, until SWAPGS
+    (xor :eax :eax)
+    (xor :edx :edx)
     (wrmsr)
     (ret)
     ;; AP-ENTRY: an AP arrives here from the trampoline in long mode on the BSP's page tables, with
@@ -3480,13 +3789,18 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
   '(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
     :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
     :interrupt-flags #x60 :gc-inhibit #x68 :cons-start #x80 :control-stack-low #x98
-    :control-stack-high #xA0 :control-stack-guard #xA8 :cpu #xC0
+    :control-stack-high #xA0 :control-stack-guard #xA8 :cr3 #xB0 :cpu #xC0
     :wait-address #xC8 :wait-value #xD0 :wait-deadline #xD8 :saved-context #xE0 :thread-id #xE8 :state #xEC :runlight #x70
     :next-thread #xF0 :prev-thread #xF8)
   "Byte offsets of the thread block's header fields (THREADS.md 3).  R13 holds the running thread's
 block.  The kernel and the compilers use :CONS-FREE/:CONS-END (the cons region; the nursery's cons
 half for thread 0), :SELF and :LISP-THREAD; CLC also keeps its unwind chain in :CATCH-BLOCK and its
-binding chain in :BINDING-SP, and its values buffer at +VALUES-OFFSET+ (D45).")
+binding chain in :BINDING-SP, and its values buffer at +VALUES-OFFSET+ (D45).  :CR3 is 0 for a
+Lisp thread and the PML4 of a ring-3 thread's address space (D85).")
+
+(defconstant +user-frame-bytes+ (* 8 22)
+  "D85: the frame a ring-3 thread's entry leaves at the top of its kernel stack, laid out like
+:IRQ-COMMON's (registers, vector, then the CPU's frame).")
 
 (defconstant +values-offset+ #x7800
   "Offset of CLC's values buffer (256 words) in the thread block: the top 2 KiB of the TLS area.")
@@ -3550,6 +3864,9 @@ binding chain in :BINDING-SP, and its values buffer at +VALUES-OFFSET+ (D45).")
     ("GENERIC-RESOLVE-NAME" :resolve-name-address)
     ("GENERIC-INTERRUPT-STATE" :interrupt-state-address)
     ("GENERIC-THREAD-CREATE" :thread-create)
+    ("GENERIC-USER-THREAD-CREATE" :user-thread-create)
+    ("GENERIC-ADDRESS-SPACE-CREATE" :address-space-create)
+    ("GENERIC-USER-MAP" :user-map)
     ("GENERIC-THREAD-YIELD" :thread-yield)
     ("GENERIC-PA-YIELD" :pa-yield)
     ("GENERIC-WAIT-WORD" :wait-word)
@@ -5537,18 +5854,27 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (add :rsi 8)
       (dec :r8d)
       (jmp :gc-thread-values-loop)
+      ;; a ring-3 thread's (D85) user frame, at the top of its kernel stack, holds ring 3's registers:
+      ;; never roots, so the scan stops below it (a thread parked in ring 3 has no roots at all)
       (:label :gc-thread-stack)
       (mov :rax (@ :rsp))
+      (mov :rcx (@ (+ :rax ,(thread-offset :control-stack-high))))
+      (cmp :qword (@ (+ :rax ,(thread-offset :cr3))) 0)
+      (je :gc-thread-stack-limit)
+      (sub :rcx ,+user-frame-bytes+)
+      (:label :gc-thread-stack-limit)
+      (push :rcx)
       (mov :rsi (@ (+ :rax ,(thread-offset :saved-context))))
       (:label :gc-thread-stack-loop)
-      (mov :rax (@ :rsp))
-      (cmp :rsi (@ (+ :rax ,(thread-offset :control-stack-high))))
-      (jae :gc-thread-done)
+      (cmp :rsi (@ :rsp))
+      (jae :gc-thread-stack-end)
       (mov :rax (@ :rsi))
       (call :gc-evacuate-ambiguous)
       (mov (@ :rsi) :rax)
       (add :rsi 8)
       (jmp :gc-thread-stack-loop)
+      (:label :gc-thread-stack-end)
+      (add :rsp 8)
       (:label :gc-thread-done)
       (pop :rax)
       (mov :rax (@ (+ :rax ,(thread-offset :next-thread))))

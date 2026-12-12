@@ -5,6 +5,26 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Ring-3 threads (D85, STRATEGY.md M11 step 2, 2026-12-12): CLC-QEMU `ring3-thread` (`-smp 2`, 11
+  checks) passes, and the full run with `--selfhost` under WHPX passes, 1853 checks, none failing.
+  - A ring-3 program in an address space of its own loads a user selector into GS, keeps known
+    values in all fifteen general registers and counts in its data page. It goes on counting
+    while two Lisp threads allocate through 44 collections on two CPUs (preempted, and parked by
+    every collection), and it never finds a register changed. Told to stop, it executes HLT and
+    only its thread ends.
+  - A #PF (a load from an unmapped page) and a #GP (HLT) in two other ring-3 threads end those
+    threads only (state 5), each reported on the serial line.
+  - Every IDT gate now enters through the entry text's alias in the entry area, so all existing
+    interrupt, exception, SMP, page-fault and TLB tests ran through the new entry path unchanged.
+  - Two problems found on the way. The two fault reports, taken at the same moment on two CPUs,
+    interleaved character by character on COM1 (exception reports are not serialised across
+    CPUs); the test starts the faulting threads 100 ms apart. And the host test
+    `assembler-matches-lap-for-the-kernel` failed: with the entry stubs before `:entry-common`,
+    LAP and CLC's assembler relaxed the last stubs' forward jumps differently at the rel8 limit
+    (LAP gave `66 EB 7F`). The stubs now follow `:entry-common`, so every stub's jump is backward.
+  - Not done yet: the XMM/x87 state of ring-3 threads is not saved at switches, address spaces'
+    frames are never given back, and only the kernel creates the code a ring-3 thread runs.
+
 - The entry area (D85, STRATEGY.md M11 step 1, 2026-12-12): the full run with `--selfhost` under WHPX
   passes, 1842 checks, none failing, the fixed points included.
   - `per-cpu-setup` takes a 2 MiB page of boot heap and maps it at `+entry-area-base+`

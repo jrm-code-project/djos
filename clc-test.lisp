@@ -555,6 +555,98 @@ to a thread with its generation behind (D64).  Reused areas unmap nothing."
         (is (and behind (every (lambda (b) (>= b 0)) behind)) "a CPU ahead of the generation: ~S" behind)
         (is (<= 3 (count 0 behind)) "too few CPUs flushed: ~S" behind)))))
 
+;;; ---- ring 3 (D85, STRATEGY.md M11 step 2)
+
+(defparameter *ring3-registers*
+  (loop for register in '(:rax :rbx :rcx :rdx :rsi :rdi :rbp :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15)
+        for k from 1
+        collect (list register (+ #x1000000 (* k #x10101))))
+  "The values the ring-3 test program keeps in its registers.")
+
+(defun ring3-page ()
+  "The code page of the ring-3 test, at #x400000: from #x400000 a loop that keeps known values in its
+registers (after loading a ring-3 selector into GS) and counts in the data page at #x401000 until
+the word at #x401008 is set, then executes HLT (a #GP in ring 3); a register found changed sets
+#x401010 and does the same.  At #x400800 a load from an unmapped page (#PF), at #x400900 HLT (#GP)."
+  (let ((page (make-array 4096 :element-type '(unsigned-byte 8) :initial-element #xCC)))
+    (flet ((put (offset forms)
+             (replace page (lap:assemble forms :origin (+ #x400000 offset) :enforce-pic nil) :start1 offset)))
+      (put 0 `((mov :eax #x33)
+               (mov :gs :ax)
+               ,@(loop for (register value) in *ring3-registers* collect `(mov ,register ,value))
+               (:label :ring3-loop)
+               (add :qword (@ #x401000) 1)
+               ,@(loop for (register value) in *ring3-registers*
+                       append `((cmp ,register ,value) (jne :ring3-bad)))
+               (cmp :rsp #x800000)
+               (jne :ring3-bad)
+               (cmp :qword (@ #x401008) 0)
+               (je :ring3-loop)
+               (hlt)
+               (:label :ring3-bad)
+               (mov :qword (@ #x401010) 1)
+               (hlt)))
+      (put #x800 '((mov :rax (@ #x10))))
+      (put #x900 '((hlt))))
+    (coerce page 'list)))
+
+(test ring3-thread
+  "Threads in ring 3 (D85, STRATEGY.md M11 step 2), on two CPUs beside Lisp threads that collect: a
+ring-3 loop in an address space of its own runs, is preempted and parked by every collection, and
+finds its registers (GS's selector changed by itself) as it left them; a #PF and a #GP in other
+ring-3 threads end those threads only, and so does the loop's own HLT when told to stop."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   (let* ((space (djos-system::%address-space-create))
+                          (code (djos-system::%user-map space #x400000))
+                          (data (djos-system::%user-map space #x401000))
+                          (stack (djos-system::%user-map space #x7FF000)))
+                     (format t "~&RING3-PAGES ~S~%" (every #'plusp (list space code data stack)))
+                     (let ((i 0))
+                       (dolist (b ',(ring3-page)) (djos-system::%mem-set8 (+ code i) b) (setq i (+ i 1))))
+                     ;; the faults one after the other: the kernel's reports from two CPUs at
+                     ;; once would interleave on the serial line
+                     (let* ((loop-thread (djos-system::%user-thread-create space #x400000 #x800000))
+                            (pf (djos-system::%user-thread-create space #x400800 #x800000))
+                            (gp (progn (sleep 1/10) (djos-system::%user-thread-create space #x400900 #x800000))))
+                       (sleep 1/5)
+                       (format t "~&RING3-FAULTS ~D ~D~%"
+                               (djos-system::%mem-ref32 (+ pf #xEC)) (djos-system::%mem-ref32 (+ gp #xEC)))
+                       (let ((start (djos-system::%mem-ref32 data))
+                             (gc0 (djos-system::%gc-count)))
+                         (mapc #'djos-system::join-thread
+                               (loop repeat 2
+                                     collect (djos-system::make-thread
+                                              (lambda ()
+                                                (dotimes (round 30)
+                                                  (let ((l '()))
+                                                    (dotimes (j 20000) (push (vector j j) l))
+                                                    (length l)))))))
+                         (sleep 1/5)
+                         (format t "~&RING3-COUNTED ~S~%RING3-GCS ~D~%"
+                                 (> (djos-system::%mem-ref32 data) start)
+                                 (- (djos-system::%gc-count) gc0))
+                         (format t "~&RING3-STARTED ~S~%" (plusp start)))
+                       (djos-system::%mem-set32 (+ data 8) 1)
+                       (sleep 1/5)
+                       (format t "~&RING3-BAD ~D~%RING3-LOOP-STATE ~D~%"
+                               (djos-system::%mem-ref32 (+ data 16))
+                               (djos-system::%mem-ref32 (+ loop-thread #xEC))))))
+                 :timeout 600 :qemu-arguments '("-smp" "2"))))
+    (is (search "DJOS: 2 CPUs online" output) "the AP did not come up:~%~A" output)
+    (is (search "RING3-PAGES T" output) "no address space or pages:~%~A" output)
+    (is (search "RING3-FAULTS 5 5" output) "the faulting threads did not end:~%~A" output)
+    (is (search "DJOS: a thread took exception 14" output) "no #PF reported:~%~A" output)
+    (is (<= 2 (loop for p = (search "DJOS: a thread took exception 13" output) then (search "DJOS: a thread took exception 13" output :start2 (1+ p))
+                    while p count t))
+        "#GPs not reported:~%~A" output)
+    (is (search "RING3-STARTED T" output) "the ring-3 loop did not run:~%~A" output)
+    (is (search "RING3-COUNTED T" output) "the ring-3 loop stopped running:~%~A" output)
+    (is (plusp (or (output-number "RING3-GCS" output) 0)) "no collection ran:~%~A" output)
+    (is (eql 0 (output-number "RING3-BAD" output)) "ring 3's registers changed:~%~A" output)
+    (is (eql 5 (output-number "RING3-LOOP-STATE" output)) "the loop did not end at its HLT:~%~A" output)
+    (is (search "DJOS: compiled code returned" output) "the machine did not go on:~%~A" output)))
+
 ;;; ---- device interrupts and blocking (M6, D47)
 
 (test blocking-waits

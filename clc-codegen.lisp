@@ -1840,6 +1840,27 @@ unwind entries pushed there, and the value context CTX of the block."
   (emit '(call :generic-thread-create) '(shl :rax 1))
   (single ctx))
 
+;;; Ring 3 (D85, STRATEGY.md M11 step 2): address spaces, their pages and ring-3 threads.
+
+(defprim djos-system::%address-space-create (0) (args ctx)
+  ;; a new address space: the address of its PML4, or 0 (export GENERIC-ADDRESS-SPACE-CREATE)
+  (emit '(call :generic-address-space-create) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::%user-map (2) (args ctx)
+  ;; (%user-map pml4 address): maps a zeroed page for ring 3 at ADDRESS, a page-aligned lower-half
+  ;; address, unless one is mapped there; the page's frame (its identity address), or 0
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-user-map) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%user-thread-create (3) (args ctx)
+  ;; (%user-thread-create pml4 rip rsp): a thread in ring 3 in that address space, starting at RIP
+  ;; with RSP and every other register 0; its block, or 0
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(call :generic-user-thread-create) '(shl :rax 1))
+  (pa-end) (single ctx))
+
 (defprim djos-system::%thread-yield (0) (args ctx)
   ;; lets the other runnable threads run; NIL
   (emit '(call :generic-thread-yield) `(mov :eax ,+nil+))

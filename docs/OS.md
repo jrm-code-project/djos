@@ -227,6 +227,15 @@ an IST entry is configured (4.3).
 - GDT: null, 64-bit code, data. TSS descriptor per CPU. Each CPU, the BSP
   included, loads the GDT and TSS of its own per-CPU block in the entry area
   (D85; implementation: `:cpu-tables-load`); the one IDT is in the entry area too.
+  The GDT also holds ring 3's descriptors (D85): `#x28` null, user data `#x30`,
+  user 64-bit code `#x38` (selectors `#x33` and `#x3B`, the order SYSRET needs).
+- The IDT's gates point at entry stubs in the **entry text**, a block of kernel
+  text that the entry area aliases (D85). From ring 3 the CPU pushes its frame
+  on the CPU's 4 KiB entry stack (TSS.RSP0, in the entry area); the entry code
+  does SWAPGS, loads the kernel's CR3 and moves the frame to the top of the
+  thread's kernel stack. From either ring it then continues at the vector's
+  stub in kernel text. The way back to ring 3 goes through the entry stack and
+  the entry text again (thread's CR3, SWAPGS, IRETQ).
 - Each CPU has a **16 KiB interrupt stack** in its per-CPU block, and the TSS
   `IST1` points to it. IDT entries for NMI, double fault, machine check and
   the **stack-overflow guard fault** (vector 14 with the fault address in a

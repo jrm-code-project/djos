@@ -975,8 +975,8 @@ So the parentheses are unshifted, on the keys where Dvorak has the brackets.
     QWERTY), and reads `(:DVORAK 3)`.
 
 ## D85. Foreign programs in ring 3: an address space per process, the kernel behind a slot-511 entry area, and no kernel access to user addresses (proposed; amends D24 for foreign code only)
-**Status.** Proposed; step 1 built (2026-12-12, validation-kernel-and-compiler.md), steps 2-4 not
-yet. D24 carries an amendment naming this exception, and OS.md 15 states it.
+**Status.** Proposed; steps 1 and 2 built (2026-12-12, validation-kernel-and-compiler.md), steps
+3-4 not yet. D24 carries an amendment naming this exception, and OS.md 15 states it.
 
 **Problem.** DJOS runs only Lisp, in ring 0, in one address space (D24). Running a foreign program,
 a statically linked x86-64 Linux ELF executable (`ET_EXEC` at `#x400000`, glibc or Go), needs
