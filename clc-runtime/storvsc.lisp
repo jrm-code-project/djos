@@ -85,13 +85,14 @@ transaction ID; the transaction ID, or NIL if the ring is full."
   "Waits for the completion of TRANSACTION, skipping other packets: the address of its payload."
   (let ((in (%channel-in ch)) (to (+ (%vmbus-channel-packet ch) 4096))
         (deadline (+ (get-internal-real-time) (* 60 internal-time-units-per-second))))
-    (loop (let* ((seen (%mem-ref32 in)) (type (%vmbus-read ch)))
-            (cond ((and (= type 11) (= (+ (%mem-ref32 (+ to 8)) (ash (%mem-ref32 (+ to 12)) 32)) transaction))
-                   (return (+ to (* 8 (%mem-ref16 (+ to 2))))))
-                  ((/= type 0))
-                  ((> (get-internal-real-time) deadline)
-                   (error "VMBus: transaction ~D timed out" transaction))
-                  (t (%wait-word in seen 10)))))))
+    (do () (nil)
+      (let* ((seen (%mem-ref32 in)) (type (%vmbus-read ch)))
+        (cond ((and (= type 11) (= (+ (%mem-ref32 (+ to 8)) (ash (%mem-ref32 (+ to 12)) 32)) transaction))
+               (return (+ to (* 8 (%mem-ref16 (+ to 2))))))
+              ((/= type 0))
+              ((> (get-internal-real-time) deadline)
+               (error "VMBus: transaction ~D timed out" transaction))
+              (t (%wait-word in seen 10)))))))
 
 ;;; ---- vstor packets: operation, flags (1 = completion requested), status, then 52 bytes of body
 
@@ -137,7 +138,7 @@ request page."
     (%mem-set8 (+ v 21) 20)                               ; sense-info length
     (%mem-set8 (+ v 22) direction)
     (%mem-set32 (+ v 24) count)
-    (loop for b in cdb for i from 28 do (%mem-set8 (+ v i) b))
+    (do ((bytes cdb (cdr bytes)) (i 28 (+ i 1))) ((null bytes)) (%mem-set8 (+ v i) (car bytes)))
     (%mem-set8 (+ v 51) 32)                               ; queue action: simple tag
     (%mem-set32 (+ v 52) (logior 10 (case direction (0 128) (1 64) (t 0))))
     (%mem-set32 (+ v 56) 60)                              ; timeout, seconds
@@ -173,7 +174,8 @@ request page."
              (= (%scsi ch lun cdb direction address count) 1)))))
 
 (defun %be-bytes (n count)
-  (loop for i from (1- count) downto 0 collect (logand (ash n (* -8 i)) 255)))
+  (let ((bytes '()))
+    (dotimes (i count bytes) (push (logand (ash n (* -8 i)) 255) bytes))))
 
 (defun %be32 (a)
   (+ (ash (%mem-ref8 a) 24) (ash (%mem-ref8 (+ a 1)) 16) (ash (%mem-ref8 (+ a 2)) 8) (%mem-ref8 (+ a 3))))
@@ -195,42 +197,47 @@ D's channel (D's QUEUE slot)."
 
 (defun %storvsc-luns (ch relid)
   "The direct-access LUNs of target 0 with 512-byte sectors, as BLOCK-DEVICEs."
-  (let ((buffer (+ (%vmbus-channel-request ch) 1024)))
-    (loop for lun below 16
-          for d = (progn
-                    (%mem-zero buffer 64)
-                    (when (and (%scsi-ok-p ch lun '(18 0 0 0 36 0) 1 buffer 36)               ; INQUIRY
-                               (zerop (%mem-ref8 buffer)))                                ; direct access
-                      (%mem-zero buffer 64)
-                      (when (%scsi-ok-p ch lun '(#x9E #x10 0 0 0 0 0 0 0 0 0 0 0 32 0 0) 1 buffer 32) ; READ CAPACITY(16)
-                        (let ((last (+ (ash (%be32 buffer) 32) (%be32 (+ buffer 4))))
-                              (block-bytes (%be32 (+ buffer 8))))
-                          (if (/= block-bytes 512)
-                              (format nil "LUN ~D has ~D-byte sectors (512 only)" lun block-bytes)
-                              (let ((d (%make-block-device (format nil "Hyper-V SCSI ~D, LUN ~D" relid lun)
-                                                           ch (+ last 1) nil 0 nil (%vmbus-channel-buffer ch))))
-                                (setf (block-device-mutex d) (%vmbus-channel-mutex ch)
-                                      (block-device-max-bytes d) (%vmbus-channel-max-bytes ch)
-                                      (block-device-request-fn d)
-                                      (let ((lun lun)) (lambda (d type sector bytes) (%storvsc-request d lun type sector bytes))))
-                                d))))))
-          if (stringp d) do (format t "~&DJOS: block: ~A~%" d)
-          else if d collect d)))
+  (let ((buffer (+ (%vmbus-channel-request ch) 1024)) (devices '()))
+    (dotimes (lun 16 (nreverse devices))
+      (let ((d (progn
+                 (%mem-zero buffer 64)
+                 (when (and (%scsi-ok-p ch lun '(18 0 0 0 36 0) 1 buffer 36)               ; INQUIRY
+                            (zerop (%mem-ref8 buffer)))                                ; direct access
+                   (%mem-zero buffer 64)
+                   (when (%scsi-ok-p ch lun '(#x9E #x10 0 0 0 0 0 0 0 0 0 0 0 32 0 0) 1 buffer 32) ; READ CAPACITY(16)
+                     (let ((last (+ (ash (%be32 buffer) 32) (%be32 (+ buffer 4))))
+                           (block-bytes (%be32 (+ buffer 8))))
+                       (if (/= block-bytes 512)
+                           (format nil "LUN ~D has ~D-byte sectors (512 only)" lun block-bytes)
+                           (let ((d (%make-block-device (format nil "Hyper-V SCSI ~D, LUN ~D" relid lun)
+                                                        ch (+ last 1) nil 0 nil (%vmbus-channel-buffer ch))))
+                             (setf (block-device-mutex d) (%vmbus-channel-mutex ch)
+                                   (block-device-max-bytes d) (%vmbus-channel-max-bytes ch)
+                                   (block-device-request-fn d)
+                                   (let ((lun lun)) (lambda (d type sector bytes) (%storvsc-request d lun type sector bytes))))
+                             d))))))))
+        (cond ((stringp d) (format t "~&DJOS: block: ~A~%" d))
+              (d (push d devices)))))))
 
 (defun %storvsc-devices ()
   "Under Hyper-V, opens each SCSI controller's primary channel; their LUNs as BLOCK-DEVICEs (BLOCK-DEVICES
 calls this)."
   (when (%vmbus-start)
-    (loop for (class relid connection sub-channel) in %*hv-offers*
-          when (and (equal class %+storvsc-class+) (zerop sub-channel))
-            append (handler-case
-                       (let ((rings (%hv-open relid)))
-                         (if (null rings)
-                             (progn (format t "~&DJOS: block: the SCSI channel ~D did not open~%" relid) '())
-                             (let ((ch (%make-vmbus-channel relid connection rings)))
-                               (%storvsc-initialize ch)
-                               (let ((ds (%storvsc-luns ch relid)))
-                                 (dolist (d ds ds)
-                                   (format t "~&DJOS: block: ~A, ~D sectors (~D MiB)~%" (block-device-name d)
-                                           (block-device-sectors d) (floor (block-device-sectors d) 2048)))))))
-                     (error (e) (format t "~&DJOS: block: SCSI channel ~D: ~A~%" relid e) '())))))
+    (let ((devices '()))
+      (dolist (offer %*hv-offers* devices)
+        (destructuring-bind (class relid connection sub-channel &rest more) offer
+          (declare (ignore more))
+          (when (and (equal class %+storvsc-class+) (zerop sub-channel))
+            (setq devices
+                  (append devices
+                          (handler-case
+                              (let ((rings (%hv-open relid)))
+                                (if (null rings)
+                                    (progn (format t "~&DJOS: block: the SCSI channel ~D did not open~%" relid) '())
+                                    (let ((ch (%make-vmbus-channel relid connection rings)))
+                                      (%storvsc-initialize ch)
+                                      (let ((ds (%storvsc-luns ch relid)))
+                                        (dolist (d ds ds)
+                                          (format t "~&DJOS: block: ~A, ~D sectors (~D MiB)~%" (block-device-name d)
+                                                  (block-device-sectors d) (floor (block-device-sectors d) 2048)))))))
+                            (error (e) (format t "~&DJOS: block: SCSI channel ~D: ~A~%" relid e) '()))))))))))

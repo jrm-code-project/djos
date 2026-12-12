@@ -92,41 +92,42 @@ completion's message, or NIL if the ring was full."
 sections of the receive buffer."
   (let ((ch (%netvsc-channel nv))
         (deadline (+ (get-internal-real-time) internal-time-units-per-second)))
-    (loop (let ((p (+ (%vmbus-channel-packet ch) 16)))
-            (%mem-set32 p 108) (%mem-set32 (+ p 4) 1)
-            (when (%vmbus-send ch 11 16 8 0 transaction) (return)))
-          (when (> (get-internal-real-time) deadline)
-            (error "NetVSC: no room in the ring to complete a receive")))))
+    (do () (nil)
+      (let ((p (+ (%vmbus-channel-packet ch) 16)))
+        (%mem-set32 p 108) (%mem-set32 (+ p 4) 1)
+        (when (%vmbus-send ch 11 16 8 0 transaction) (return)))
+      (when (> (get-internal-real-time) deadline)
+        (error "NetVSC: no room in the ring to complete a receive")))))
 
 (defun %netvsc-drain (nv)
   "Takes every packet the host has sent: frames are queued, RNDIS control completions kept, send
 completions free their slots, and each transfer page packet is acknowledged.  The number of packets."
   (let* ((ch (%netvsc-channel nv)) (to (+ (%vmbus-channel-packet ch) 4096)) (count 0))
-    (loop (let ((type (%vmbus-read ch)))
-            (when (zerop type) (return))
-            (incf count)
-            (when (plusp %*netvsc-trace*)
-              (decf %*netvsc-trace*)
-              (format t "~&NETVSC packet type ~D, offset ~D, length ~D, flags ~D, transaction ~D, NVSP ~D~%"
-                      type (* 8 (%mem-ref16 (+ to 2))) (* 8 (%mem-ref16 (+ to 4))) (%mem-ref16 (+ to 6))
-                      (%packet-transaction to) (%mem-ref32 (+ to (* 8 (%mem-ref16 (+ to 2))))))
-              (when (= type 7)
-                (dotimes (i (min 4 (%mem-ref32 (+ to 20))))
-                  (let* ((range (+ to 24 (* 8 i))) (m (+ (%netvsc-receive nv) (%mem-ref32 (+ range 4)))))
-                    (format t "~&NETVSC   range ~D bytes at ~D: message #x~X, ~D bytes, ~D ~D~%"
-                            (%mem-ref32 range) (%mem-ref32 (+ range 4)) (%mem-ref32 m) (%mem-ref32 (+ m 4))
-                            (%mem-ref32 (+ m 8)) (%mem-ref32 (+ m 12)))))))
-            (case type
-              (11 (let ((transaction (%packet-transaction to)) (pending (%netvsc-pending nv)))
-                    (dotimes (i %+netvsc-slots+)
-                      (when (eql (aref pending i) transaction) (setf (aref pending i) nil)))))
-              (7 (let ((transaction (%packet-transaction to)))
-                   (when (= (%mem-ref32 (+ to (* 8 (%mem-ref16 (+ to 2))))) 107)
-                     ;; the ranges: byte count and offset in the receive buffer, from +24
-                     (dotimes (i (%mem-ref32 (+ to 20)))
-                       (let ((range (+ to 24 (* 8 i))))
-                         (%netvsc-message nv (+ (%netvsc-receive nv) (%mem-ref32 (+ range 4)))))))
-                   (%netvsc-ack nv transaction))))))
+    (do ((type (%vmbus-read ch) (%vmbus-read ch)))
+        ((zerop type))
+      (incf count)
+      (when (plusp %*netvsc-trace*)
+        (decf %*netvsc-trace*)
+        (format t "~&NETVSC packet type ~D, offset ~D, length ~D, flags ~D, transaction ~D, NVSP ~D~%"
+                type (* 8 (%mem-ref16 (+ to 2))) (* 8 (%mem-ref16 (+ to 4))) (%mem-ref16 (+ to 6))
+                (%packet-transaction to) (%mem-ref32 (+ to (* 8 (%mem-ref16 (+ to 2))))))
+        (when (= type 7)
+          (dotimes (i (min 4 (%mem-ref32 (+ to 20))))
+            (let* ((range (+ to 24 (* 8 i))) (m (+ (%netvsc-receive nv) (%mem-ref32 (+ range 4)))))
+              (format t "~&NETVSC   range ~D bytes at ~D: message #x~X, ~D bytes, ~D ~D~%"
+                      (%mem-ref32 range) (%mem-ref32 (+ range 4)) (%mem-ref32 m) (%mem-ref32 (+ m 4))
+                      (%mem-ref32 (+ m 8)) (%mem-ref32 (+ m 12)))))))
+      (case type
+        (11 (let ((transaction (%packet-transaction to)) (pending (%netvsc-pending nv)))
+              (dotimes (i %+netvsc-slots+)
+                (when (eql (aref pending i) transaction) (setf (aref pending i) nil)))))
+        (7 (let ((transaction (%packet-transaction to)))
+             (when (= (%mem-ref32 (+ to (* 8 (%mem-ref16 (+ to 2))))) 107)
+               ;; the ranges: byte count and offset in the receive buffer, from +24
+               (dotimes (i (%mem-ref32 (+ to 20)))
+                 (let ((range (+ to 24 (* 8 i))))
+                   (%netvsc-message nv (+ (%netvsc-receive nv) (%mem-ref32 (+ range 4)))))))
+             (%netvsc-ack nv transaction)))))
     (when (plusp count) (%signal-host ch))                  ; room in the inbound ring again
     count))
 
@@ -134,12 +135,13 @@ completions free their slots, and each transfer page packet is acknowledged.  Th
   "Drains NV until PREDICATE returns true (its value) or SECONDS pass (NIL), blocking between packets."
   (let ((in (%channel-in (%netvsc-channel nv)))
         (deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
-    (loop (let ((seen (%mem-ref32 in)))
-            (%netvsc-drain nv)
-            (let ((value (funcall predicate)))
-              (when value (return value)))
-            (when (> (get-internal-real-time) deadline) (return nil))
-            (%wait-word in seen 1)))))
+    (do () (nil)
+      (let ((seen (%mem-ref32 in)))
+        (%netvsc-drain nv)
+        (let ((value (funcall predicate)))
+          (when value (return value)))
+        (when (> (get-internal-real-time) deadline) (return nil))
+        (%wait-word in seen 1)))))
 
 (defun %netvsc-slot (nv)
   "The address of the next send slot, once the host has completed its last send."
@@ -155,23 +157,24 @@ NVSP 107 with a GPA direct range for the slot, completion requested."
   (let* ((ch (%netvsc-channel nv)) (slot (%netvsc-next nv))
          (page (+ (%vmbus-channel-buffer ch) (* 4096 slot))) (packet (%vmbus-channel-packet ch))
          (deadline (+ (get-internal-real-time) internal-time-units-per-second)))
-    (loop (%mem-set32 (+ packet 16) 0)                      ; reserved, one range
-          (%mem-set32 (+ packet 20) 1)
-          (%mem-set32 (+ packet 24) length)                 ; the range: bytes, offset, page
-          (%mem-set32 (+ packet 28) 0)
-          (%mem-set64 (+ packet 32) (ash page -12))
-          (let ((n (+ packet 40)))
-            (%mem-zero n 32)
-            (%mem-set32 n 107)
-            (%mem-set32 (+ n 4) channel-type)
-            (%mem-set32 (+ n 8) #xFFFFFFFF))                ; no send buffer section
-          (let ((transaction (%vmbus-send ch 9 40 32)))
-            (when transaction
-              (setf (aref (%netvsc-pending nv) slot) transaction
-                    (%netvsc-next nv) (mod (+ slot 1) %+netvsc-slots+))
-              (return t)))
-          (when (> (get-internal-real-time) deadline) (error "NetVSC: the ring stays full"))
-          (%netvsc-drain nv))))
+    (do () (nil)
+      (%mem-set32 (+ packet 16) 0)                          ; reserved, one range
+      (%mem-set32 (+ packet 20) 1)
+      (%mem-set32 (+ packet 24) length)                     ; the range: bytes, offset, page
+      (%mem-set32 (+ packet 28) 0)
+      (%mem-set64 (+ packet 32) (ash page -12))
+      (let ((n (+ packet 40)))
+        (%mem-zero n 32)
+        (%mem-set32 n 107)
+        (%mem-set32 (+ n 4) channel-type)
+        (%mem-set32 (+ n 8) #xFFFFFFFF))                    ; no send buffer section
+      (let ((transaction (%vmbus-send ch 9 40 32)))
+        (when transaction
+          (setf (aref (%netvsc-pending nv) slot) transaction
+                (%netvsc-next nv) (mod (+ slot 1) %+netvsc-slots+))
+          (return t)))
+      (when (> (get-internal-real-time) deadline) (error "NetVSC: the ring stays full"))
+      (%netvsc-drain nv))))
 
 (defun %netvsc-send-frame (nic frame)
   "%NIC-SEND for a NetVSC adapter: FRAME as an RNDIS PACKET_MSG; T."
@@ -201,7 +204,7 @@ waits for its completion: the completion, an octet vector whose status (at 12) w
     (%mem-set32 page type)
     (%mem-set32 (+ page 4) length)
     (%mem-set32 (+ page 8) id)
-    (loop for w in words for i from 12 by 4 do (%mem-set32 (+ page i) w))
+    (do ((ws words (cdr ws)) (i 12 (+ i 4))) ((null ws)) (%mem-set32 (+ page i) (car ws)))
     (%netvsc-post nv length 1)
     (let ((reply (%netvsc-wait nv (lambda () (find id (%netvsc-control nv) :key (lambda (r) (%octets-u32 r 8))))
                                5)))

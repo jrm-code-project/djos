@@ -44,13 +44,14 @@
 (defun %nvme-wait-ready (c ready seconds)
   "Waits until CSTS.RDY is READY (1 or 0), at most SECONDS; signals an error otherwise or on CSTS.CFS."
   (let ((deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
-    (loop (let ((csts (%mem-ref32 (+ (%nvme-registers c) #x1C))))
-            (when (= csts #xFFFFFFFF) (error "~A: the controller does not answer" (%nvme-name c)))
-            (when (logbitp 1 csts) (error "~A: controller fatal status" (%nvme-name c)))
-            (when (= (logand csts 1) ready) (return t)))
-          (when (> (get-internal-real-time) deadline)
-            (error "~A: CSTS.RDY did not become ~D" (%nvme-name c) ready))
-          (thread-yield))))
+    (do () ((let ((csts (%mem-ref32 (+ (%nvme-registers c) #x1C))))
+              (when (= csts #xFFFFFFFF) (error "~A: the controller does not answer" (%nvme-name c)))
+              (when (logbitp 1 csts) (error "~A: controller fatal status" (%nvme-name c)))
+              (= (logand csts 1) ready))
+            t)
+      (when (> (get-internal-real-time) deadline)
+        (error "~A: CSTS.RDY did not become ~D" (%nvme-name c) ready))
+      (thread-yield))))
 
 (defun %nvme-command (c admin-p opcode &key (nsid 0) (prp1 0) (prp2 0) (cdw10 0) (cdw11 0) (cdw12 0))
   "Submits one command to the admin or the I/O queue and waits for its completion; returns its
@@ -75,7 +76,7 @@ DW0, or signals an error with the status."
     (%nvme-doorbell c (if admin-p 0 1) nil tail)
     (let ((deadline (+ (get-internal-real-time) (* 30 internal-time-units-per-second)))
           (cq (if admin-p (%nvme-acq c) (%nvme-iocq c))))
-      (loop
+      (do () (nil)
         (let* ((head (if admin-p (%nvme-acq-head c) (%nvme-iocq-head c)))
                (phase (if admin-p (%nvme-acq-phase c) (%nvme-iocq-phase c)))
                (completion (+ cq (* 16 head)))
@@ -132,7 +133,9 @@ DW0, or signals an error with the status."
     (%nvme-command c t 6 :prp1 (%nvme-identify c) :cdw10 1)
     (let* ((id (%nvme-identify c))
            (mdts (%mem-ref8 (+ id 77)))
-           (model (string-trim " " (map 'string #'code-char (loop for i from 24 below 64 collect (%mem-ref8 (+ id i)))))))
+           (model (string-trim " " (let ((s (make-string 40)))           ; bytes 24-63
+                                     (dotimes (i 40 s)
+                                       (setf (char s i) (code-char (%mem-ref8 (+ id 24 i)))))))))
       (setf (%nvme-max-bytes c) (if (or (zerop mdts) (> mdts 4)) %+block-buffer+ (* 4096 (ash 1 mdts)))
             (%nvme-volatile-cache c) (logbitp 0 (%mem-ref8 (+ id 525)))
             (%nvme-name c) (format nil "~A (~A)" (%nvme-name c) model)))
@@ -146,28 +149,31 @@ DW0, or signals an error with the status."
                          :cdw11 (logior 1 (ash 1 16)))               ; physically contiguous, CQ 1
     ;; the active namespaces (IDENTIFY, CNS 2), each with its own IDENTIFY
     (%nvme-command c t 6 :prp1 (%nvme-identify c) :cdw10 2)
-    (let ((nsids (loop for i below 1024
-                       for nsid = (%mem-ref32 (+ (%nvme-identify c) (* 4 i)))
-                       until (zerop nsid) collect nsid)))
-      (loop for nsid in nsids
-            for d = (progn
-                      (%nvme-command c t 6 :nsid nsid :prp1 (%nvme-identify c) :cdw10 0)
-                      (let* ((id (%nvme-identify c))
-                             (blocks (%nvme-ref64 id))
-                             (lba-format (logand (%mem-ref8 (+ id 26)) 15))
-                             (lbads (%mem-ref8 (+ id 128 (* 4 lba-format) 2))))
-                        (if (/= lbads 9)
-                            (format nil "namespace ~D has ~D-byte blocks (512 only)" nsid (ash 1 lbads))
-                            (let ((d (%make-block-device (format nil "~A namespace ~D" (%nvme-name c) nsid)
-                                                         c blocks nil (%nvme-vector c) nil (%nvme-buffer c))))
-                              (setf (block-device-mutex d) (%nvme-mutex c)
-                                    (block-device-max-bytes d) (%nvme-max-bytes c)
-                                    (block-device-request-fn d)
-                                    (let ((nsid nsid)) (lambda (d type sector bytes) (%nvme-request d nsid type sector bytes))))
-                              d))))
-            if (stringp d)
-              do (format t "~&DJOS: block: ~A: ~A~%" (%nvme-name c) d)
-            else collect d))))
+    (let ((nsids (let ((nsids '()))
+                   (dotimes (i 1024 (nreverse nsids))
+                     (let ((nsid (%mem-ref32 (+ (%nvme-identify c) (* 4 i)))))
+                       (when (zerop nsid) (return (nreverse nsids)))
+                       (push nsid nsids)))))
+          (devices '()))
+      (dolist (nsid nsids (nreverse devices))
+        (let ((d (progn
+                   (%nvme-command c t 6 :nsid nsid :prp1 (%nvme-identify c) :cdw10 0)
+                   (let* ((id (%nvme-identify c))
+                          (blocks (%nvme-ref64 id))
+                          (lba-format (logand (%mem-ref8 (+ id 26)) 15))
+                          (lbads (%mem-ref8 (+ id 128 (* 4 lba-format) 2))))
+                     (if (/= lbads 9)
+                         (format nil "namespace ~D has ~D-byte blocks (512 only)" nsid (ash 1 lbads))
+                         (let ((d (%make-block-device (format nil "~A namespace ~D" (%nvme-name c) nsid)
+                                                      c blocks nil (%nvme-vector c) nil (%nvme-buffer c))))
+                           (setf (block-device-mutex d) (%nvme-mutex c)
+                                 (block-device-max-bytes d) (%nvme-max-bytes c)
+                                 (block-device-request-fn d)
+                                 (let ((nsid nsid)) (lambda (d type sector bytes) (%nvme-request d nsid type sector bytes))))
+                           d))))))
+          (if (stringp d)
+              (format t "~&DJOS: block: ~A: ~A~%" (%nvme-name c) d)
+              (push d devices)))))))
 
 (defun %nvme-request (d nsid type sector bytes)
   "Block layer request TYPE (0 read, 1 write, 4 flush) of BYTES in the buffer from SECTOR on
@@ -186,15 +192,17 @@ namespace NSID of D's controller (D's QUEUE slot)."
 
 (defun %nvme-devices ()
   "Starts every NVMe controller; their namespaces as BLOCK-DEVICEs (BLOCK-DEVICES calls this)."
-  (loop for (bus device function) in (%nvme-functions)
-        for ds = (handler-case (%nvme-attach bus device function)
-                   (error (e) (format nil "~A" e)))
-        if (stringp ds)
-          do (format t "~&DJOS: block: NVMe at ~D:~D.~D: ~A~%" bus device function ds)
-        else
-          append (progn
-                   (dolist (d ds)
-                     (format t "~&DJOS: block: ~A, ~D sectors (~D MiB), ~:[polled~;MSI-X vector ~:*~D~]~%"
-                             (block-device-name d) (block-device-sectors d) (floor (block-device-sectors d) 2048)
-                             (and (plusp (block-device-vector d)) (block-device-vector d))))
-                   ds)))
+  (let ((devices '()))
+    (dolist (f (%nvme-functions) devices)
+      (destructuring-bind (bus device function &rest more) f   ; more: the PCI ID
+        (declare (ignore more))
+        (let ((ds (handler-case (%nvme-attach bus device function)
+                    (error (e) (format nil "~A" e)))))
+          (if (stringp ds)
+              (format t "~&DJOS: block: NVMe at ~D:~D.~D: ~A~%" bus device function ds)
+              (progn
+                (dolist (d ds)
+                  (format t "~&DJOS: block: ~A, ~D sectors (~D MiB), ~:[polled~;MSI-X vector ~:*~D~]~%"
+                          (block-device-name d) (block-device-sectors d) (floor (block-device-sectors d) 2048)
+                          (and (plusp (block-device-vector d)) (block-device-vector d))))
+                (setq devices (append devices ds)))))))))

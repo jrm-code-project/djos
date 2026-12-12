@@ -68,7 +68,7 @@
              (features (select) (%mem-set32 common select) (%mem-ref32 (+ common 4))))
         (status 0)                                              ; reset
         (let ((deadline (+ (get-internal-real-time) 1000)))
-          (loop until (or (zerop (%mem-ref8 (+ common 20))) (> (get-internal-real-time) deadline))))
+          (do () ((or (zerop (%mem-ref8 (+ common 20))) (> (get-internal-real-time) deadline)))))
         (status 1)                                              ; ACKNOWLEDGE
         (status 3)                                              ; DRIVER
         (let ((low (features 0)) (high (features 1)))
@@ -101,16 +101,19 @@ storvsc.lisp), started the first time this is called."
   (when (eq %*block-devices* :unknown)
     (setq %*block-devices*
           (append
-          (loop for (bus device function) in (%virtio-blk-functions)
-                for d = (%virtio-blk-attach bus device function)
-                if (stringp d)
-                  do (format t "~&DJOS: block: ~D:~D.~D: ~A~%" bus device function d)
-                else
-                  do (format t "~&DJOS: block: ~A, ~D sectors (~D MiB)~:[~;, read-only~], ~:[polled~;MSI-X vector ~:*~D~]~%"
-                             (block-device-name d) (block-device-sectors d)
-                             (floor (block-device-sectors d) 2048) (block-device-read-only d)
-                             (and (plusp (block-device-vector d)) (block-device-vector d)))
-                  and collect d)
+          (let ((devices '()))
+            (dolist (f (%virtio-blk-functions) (nreverse devices))
+              (destructuring-bind (bus device function &rest more) f   ; more: the PCI ID
+                (declare (ignore more))
+                (let ((d (%virtio-blk-attach bus device function)))
+                  (if (stringp d)
+                      (format t "~&DJOS: block: ~D:~D.~D: ~A~%" bus device function d)
+                      (progn
+                        (format t "~&DJOS: block: ~A, ~D sectors (~D MiB)~:[~;, read-only~], ~:[polled~;MSI-X vector ~:*~D~]~%"
+                                (block-device-name d) (block-device-sectors d)
+                                (floor (block-device-sectors d) 2048) (block-device-read-only d)
+                                (and (plusp (block-device-vector d)) (block-device-vector d)))
+                        (push d devices)))))))
           (and (fboundp '%nvme-devices) (funcall '%nvme-devices))
           (and (fboundp '%storvsc-devices) (funcall '%storvsc-devices)))))
   %*block-devices*)
@@ -143,13 +146,13 @@ and waits for it; signals an error unless the device reports success.  The runli
           (deadline (+ (get-internal-real-time) 30000)))
       (%virtqueue-publish q 0)
       (%virtqueue-kick q)
-      (loop (when (%virtqueue-next-used q) (return))
-            (when (> (get-internal-real-time) deadline)
-              (error "~A: request ~D at sector ~D timed out" (block-device-name d) type sector))
-            (if seen
-                (progn (%wait-word (%interrupt-counter-address vector) seen 100)
-                       (setq seen (%interrupt-count vector)))
-                (thread-yield))))
+      (do () ((%virtqueue-next-used q))
+        (when (> (get-internal-real-time) deadline)
+          (error "~A: request ~D at sector ~D timed out" (block-device-name d) type sector))
+        (if seen
+            (progn (%wait-word (%interrupt-counter-address vector) seen 100)
+                   (setq seen (%interrupt-count vector)))
+            (thread-yield))))
     (let ((status (%mem-ref8 (+ request 16))))
       (unless (zerop status)
         (error "~A: request ~D at sector ~D failed (status ~D)" (block-device-name d) type sector status)))))
@@ -174,14 +177,13 @@ an octet vector."
     (%check-sectors d first count)
     (call-with-mutex (block-device-mutex d)
       (lambda ()
-        (loop with done = 0
-              while (< done count)
-              do (let* ((n (min (- count done) (floor (block-device-max-bytes d) %+sector-bytes+)))
-                        (bytes (* n %+sector-bytes+))
-                        (base (* done %+sector-bytes+)))
-                   (%block-request d 0 (+ first done) bytes)
-                   (dotimes (i bytes) (setf (aref out (+ base i)) (%mem-ref8 (+ buffer i))))
-                   (incf done n)))
+        (do ((done 0)) ((>= done count))
+          (let* ((n (min (- count done) (floor (block-device-max-bytes d) %+sector-bytes+)))
+                 (bytes (* n %+sector-bytes+))
+                 (base (* done %+sector-bytes+)))
+            (%block-request d 0 (+ first done) bytes)
+            (dotimes (i bytes) (setf (aref out (+ base i)) (%mem-ref8 (+ buffer i))))
+            (incf done n)))
         (incf (block-device-reads d) count)))
     out))
 
@@ -197,14 +199,13 @@ an octet vector."
     (%check-sectors d first count)
     (call-with-mutex (block-device-mutex d)
       (lambda ()
-        (loop with done = 0
-              while (< done count)
-              do (let* ((n (min (- count done) (floor (block-device-max-bytes d) %+sector-bytes+)))
-                        (bytes (* n %+sector-bytes+))
-                        (base (* done %+sector-bytes+)))
-                   (dotimes (i bytes) (%mem-set8 (+ buffer i) (aref octets (+ base i))))
-                   (%block-request d 1 (+ first done) bytes)
-                   (incf done n)))
+        (do ((done 0)) ((>= done count))
+          (let* ((n (min (- count done) (floor (block-device-max-bytes d) %+sector-bytes+)))
+                 (bytes (* n %+sector-bytes+))
+                 (base (* done %+sector-bytes+)))
+            (dotimes (i bytes) (%mem-set8 (+ buffer i) (aref octets (+ base i))))
+            (%block-request d 1 (+ first done) bytes)
+            (incf done n)))
         (incf (block-device-writes d) count)))
     count))
 

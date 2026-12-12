@@ -48,48 +48,48 @@ kernel's routine, natively); on the host, where these forms load into DJOS-LFS, 
 
 (defun %lfs-crc32-loop (v start end)
   (let ((c #xFFFFFFFF) (table %*lfs-crc-table*))
-    (loop for i from start below end
-          do (setq c (logxor (aref table (logand (logxor c (aref v i)) 255)) (ash c -8))))
+    (do ((i start (+ i 1))) ((>= i end))
+      (setq c (logxor (aref table (logand (logxor c (aref v i)) 255)) (ash c -8))))
     (logxor c #xFFFFFFFF)))
 
 (defun %lfs-utf8 (string)
   "STRING as UTF-8 octets."
   (let ((bytes '()))
-    (loop for ch across string
-          for c = (char-code ch)
-          do (cond ((< c #x80) (push c bytes))
-                   ((< c #x800) (push (logior #xC0 (ash c -6)) bytes)
-                    (push (logior #x80 (logand c 63)) bytes))
-                   ((< c #x10000) (push (logior #xE0 (ash c -12)) bytes)
-                    (push (logior #x80 (logand (ash c -6) 63)) bytes)
-                    (push (logior #x80 (logand c 63)) bytes))
-                   (t (push (logior #xF0 (ash c -18)) bytes)
-                      (push (logior #x80 (logand (ash c -12) 63)) bytes)
-                      (push (logior #x80 (logand (ash c -6) 63)) bytes)
-                      (push (logior #x80 (logand c 63)) bytes))))
-    (let ((v (%lfs-octets (length bytes))))
-      (loop for i downfrom (- (length bytes) 1)
-            for b in bytes
-            do (setf (aref v i) b))
+    (map nil (lambda (ch)
+               (let ((c (char-code ch)))
+                 (cond ((< c #x80) (push c bytes))
+                       ((< c #x800) (push (logior #xC0 (ash c -6)) bytes)
+                        (push (logior #x80 (logand c 63)) bytes))
+                       ((< c #x10000) (push (logior #xE0 (ash c -12)) bytes)
+                        (push (logior #x80 (logand (ash c -6) 63)) bytes)
+                        (push (logior #x80 (logand c 63)) bytes))
+                       (t (push (logior #xF0 (ash c -18)) bytes)
+                          (push (logior #x80 (logand (ash c -12) 63)) bytes)
+                          (push (logior #x80 (logand (ash c -6) 63)) bytes)
+                          (push (logior #x80 (logand c 63)) bytes)))))
+         string)
+    ;; BYTES is in reverse: fill V from its end
+    (let* ((i (length bytes)) (v (%lfs-octets i)))
+      (dolist (b bytes) (setq i (- i 1)) (setf (aref v i) b))
       v)))
 
 (defun %lfs-string (v start end)
   "The UTF-8 octets of V from START below END as a string."
   (let ((chars '()) (i start))
-    (loop while (< i end)
-          do (let* ((b (aref v i))
-                    (n (cond ((< b #x80) 1) ((< b #xE0) 2) ((< b #xF0) 3) (t 4)))
-                    (c (case n (1 b) (2 (logand b #x1F)) (3 (logand b #x0F)) (t (logand b #x07)))))
-               (loop for j from 1 below n
-                     do (setq c (logior (ash c 6) (logand (aref v (+ i j)) 63))))
-               (push (code-char c) chars)
-               (setq i (+ i n))))
+    (do () ((>= i end))
+      (let* ((b (aref v i))
+             (n (cond ((< b #x80) 1) ((< b #xE0) 2) ((< b #xF0) 3) (t 4)))
+             (c (case n (1 b) (2 (logand b #x1F)) (3 (logand b #x0F)) (t (logand b #x07)))))
+        (do ((j 1 (+ j 1))) ((>= j n))
+          (setq c (logior (ash c 6) (logand (aref v (+ i j)) 63))))
+        (push (code-char c) chars)
+        (setq i (+ i n))))
     (coerce (nreverse chars) 'string)))
 
 (defun %lfs-magic-p (octets)
   "True if OCTETS (the first bytes of a volume) begin with an LFS superblock's magic."
   (and (>= (length octets) 8)
-       (loop for c across "DJOSLFS1" for i from 0 always (= (aref octets i) (char-code c)))))
+       (every (lambda (b c) (= b (char-code c))) octets "DJOSLFS1")))
 
 ;;; ---- the volume
 
@@ -124,18 +124,18 @@ kernel's routine, natively); on the host, where these forms load into DJOS-LFS, 
   "COUNT free blocks, next-fit from the head: a list of (start count) runs, now marked in use."
   (let ((n (%lv-blocks fs)) (runs '()) (need count) (b (%lv-head fs)) (seen 0))
     (when (or (< b 2) (>= b n)) (setq b 2))
-    (loop while (and (plusp need) (< seen n))
-          do (cond ((>= b n) (setq b 2))
-                   ((and (zerop (logand b 7)) (<= (+ b 8) n) (= (aref (%lv-bitmap fs) (ash b -3)) 255))
-                    (setq b (+ b 8) seen (+ seen 8)))
-                   ((%lfs-used-p fs b) (setq b (+ b 1) seen (+ seen 1)))
-                   (t (let ((start b))
-                        (loop while (and (< b n) (plusp need) (not (%lfs-used-p fs b)))
-                              do (%lfs-mark fs b t)
-                                 (setq b (+ b 1) seen (+ seen 1) need (- need 1)))
-                        (push (list start (- b start)) runs)))))
+    (do () ((not (and (plusp need) (< seen n))))
+      (cond ((>= b n) (setq b 2))
+            ((and (zerop (logand b 7)) (<= (+ b 8) n) (= (aref (%lv-bitmap fs) (ash b -3)) 255))
+             (setq b (+ b 8) seen (+ seen 8)))
+            ((%lfs-used-p fs b) (setq b (+ b 1) seen (+ seen 1)))
+            (t (let ((start b))
+                 (do () ((not (and (< b n) (plusp need) (not (%lfs-used-p fs b)))))
+                   (%lfs-mark fs b t)
+                   (setq b (+ b 1) seen (+ seen 1) need (- need 1)))
+                 (push (list start (- b start)) runs)))))
     (when (plusp need)
-      (dolist (r runs) (loop for x from (first r) repeat (second r) do (%lfs-mark fs x nil)))
+      (dolist (r runs) (dotimes (k (second r)) (%lfs-mark fs (+ (first r) k) nil)))
       (%lfs-error "the volume is full: ~D blocks wanted" count))
     (setf (%lv-head fs) (if (>= b n) 2 b))
     (setf (%lv-live fs) (+ (%lv-live fs) count))
@@ -145,12 +145,12 @@ kernel's routine, natively); on the host, where these forms load into DJOS-LFS, 
 
 (defun %lfs-free-runs (fs runs)
   (dolist (r runs)
-    (loop for x from (first r) repeat (second r) do (%lfs-mark fs x nil))
+    (dotimes (k (second r)) (%lfs-mark fs (+ (first r) k) nil))
     (setf (%lv-live fs) (- (%lv-live fs) (second r)))))
 
 ;;; ---- objects
 
-(defun %lfs-ref-blocks (ref) (loop for e in (cdr ref) sum (second e)))
+(defun %lfs-ref-blocks (ref) (fold-left (lambda (sum e) (+ sum (second e))) 0 (cdr ref)))
 
 (defun %lfs-read-object (fs ref)
   "The octets of the object REF, every extent's CRC checked."
@@ -169,21 +169,25 @@ kernel's routine, natively); on the host, where these forms load into DJOS-LFS, 
   "Writes OCTETS to newly allocated blocks: their reference."
   (let* ((bytes (length octets)) (pos 0))
     (cons bytes
-          (loop for (start count) in (%lfs-allocate fs (ceiling bytes %+lfs-block+))
-                collect (let ((data (%lfs-octets (* count %+lfs-block+))))
-                          (replace data octets :start2 pos :end2 (min bytes (+ pos (length data))))
-                          (setq pos (+ pos (length data)))
-                          (%lfs-write-blocks fs start data)
-                          (list start count (%lfs-crc32 data)))))))
+          (mapcar (lambda (run)
+                    (destructuring-bind (start count &rest more) run
+                      (declare (ignore more))
+                      (let ((data (%lfs-octets (* count %+lfs-block+))))
+                        (replace data octets :start2 pos :end2 (min bytes (+ pos (length data))))
+                        (setq pos (+ pos (length data)))
+                        (%lfs-write-blocks fs start data)
+                        (list start count (%lfs-crc32 data)))))
+                  (%lfs-allocate fs (ceiling bytes %+lfs-block+))))))
 
 (defun %lfs-ref-size (ref) (+ 12 (* 16 (length (cdr ref)))))
 
 (defun %lfs-put-ref (v i ref)
   (%lfs-set-u64 v i (car ref))
   (%lfs-set-u32 v (+ i 8) (length (cdr ref)))
-  (loop for e in (cdr ref)
-        for o from (+ i 12) by 16
-        do (%lfs-set-u64 v o (first e)) (%lfs-set-u32 v (+ o 8) (second e)) (%lfs-set-u32 v (+ o 12) (third e)))
+  (let ((o (+ i 12)))
+    (dolist (e (cdr ref))
+      (%lfs-set-u64 v o (first e)) (%lfs-set-u32 v (+ o 8) (second e)) (%lfs-set-u32 v (+ o 12) (third e))
+      (setq o (+ o 16))))
   (+ i (%lfs-ref-size ref)))
 
 (defun %lfs-get-ref (v i)
@@ -191,9 +195,10 @@ kernel's routine, natively); on the host, where these forms load into DJOS-LFS, 
   (let ((k (%lfs-u32 v (+ i 8))))
     (when (> (+ i 12 (* 16 k)) (length v)) (%lfs-error "an object reference runs past its directory"))
     (values (cons (%lfs-u64 v i)
-                  (loop for j below k
-                        for o = (+ i 12 (* 16 j))
-                        collect (list (%lfs-u64 v o) (%lfs-u32 v (+ o 8)) (%lfs-u32 v (+ o 12)))))
+                  (let ((extents '()))
+                    (dotimes (j k (nreverse extents))
+                      (let ((o (+ i 12 (* 16 j))))
+                        (push (list (%lfs-u64 v o) (%lfs-u32 v (+ o 8)) (%lfs-u32 v (+ o 12))) extents)))))
             (+ i 12 (* 16 k)))))
 
 ;;; ---- directories
@@ -213,32 +218,32 @@ kernel's routine, natively); on the host, where these forms load into DJOS-LFS, 
 (defun %lfs-parse-directory (v)
   (unless (and (>= (length v) 8) (= (aref v 0) 76) (= (aref v 1) 70) (= (aref v 2) 83) (= (aref v 3) 68))
     (%lfs-error "a directory lacks its magic"))
-  (let ((i 8))
-    (loop repeat (%lfs-u32 v 4)
-          collect (let* ((kind (aref v i))
-                         (length (%lfs-u16 v (+ i 1)))
-                         (name (%lfs-string v (+ i 3) (+ i 3 length)))
-                         (mtime (%lfs-u64 v (+ i 3 length))))
-                    (unless (member kind '(1 2)) (%lfs-error "a directory entry of kind ~D" kind))
-                    (multiple-value-bind (ref next) (%lfs-get-ref v (+ i 11 length))
-                      (setq i next)
-                      (%make-lfs-entry name kind mtime ref))))))
+  (let ((i 8) (entries '()))
+    (dotimes (k (%lfs-u32 v 4) (nreverse entries))
+      (let* ((kind (aref v i))
+             (length (%lfs-u16 v (+ i 1)))
+             (name (%lfs-string v (+ i 3) (+ i 3 length)))
+             (mtime (%lfs-u64 v (+ i 3 length))))
+        (unless (member kind '(1 2)) (%lfs-error "a directory entry of kind ~D" kind))
+        (multiple-value-bind (ref next) (%lfs-get-ref v (+ i 11 length))
+          (setq i next)
+          (push (%make-lfs-entry name kind mtime ref) entries))))))
 
 (defun %lfs-directory-octets (entries)
   (let* ((names (mapcar (lambda (e) (%lfs-utf8 (%lfs-entry-name e))) entries))
-         (v (%lfs-octets (+ 8 (loop for e in entries
-                                    for name in names
-                                    sum (+ 11 (length name) (%lfs-ref-size (%lfs-entry-ref e)))))))
+         (v (%lfs-octets (+ 8 (fold-left (lambda (sum e name)
+                                           (+ sum 11 (length name) (%lfs-ref-size (%lfs-entry-ref e))))
+                                         0 entries names))))
          (i 8))
     (replace v (%lfs-utf8 "LFSD"))
     (%lfs-set-u32 v 4 (length entries))
-    (loop for e in entries
-          for name in names
-          do (setf (aref v i) (%lfs-entry-kind e))
-             (%lfs-set-u16 v (+ i 1) (length name))
-             (replace v name :start1 (+ i 3))
-             (%lfs-set-u64 v (+ i 3 (length name)) (%lfs-entry-mtime e))
-             (setq i (%lfs-put-ref v (+ i 11 (length name)) (%lfs-entry-ref e))))
+    (mapc (lambda (e name)
+            (setf (aref v i) (%lfs-entry-kind e))
+            (%lfs-set-u16 v (+ i 1) (length name))
+            (replace v name :start1 (+ i 3))
+            (%lfs-set-u64 v (+ i 3 (length name)) (%lfs-entry-mtime e))
+            (setq i (%lfs-put-ref v (+ i 11 (length name)) (%lfs-entry-ref e))))
+          entries names)
     v))
 
 (defun %lfs-load-node (fs ref)
@@ -268,10 +273,10 @@ kernel's routine, natively); on the host, where these forms load into DJOS-LFS, 
 
 (defun %lfs-split (rest)
   (let ((parts '()) (start 0))
-    (loop for i from 0 to (length rest)
-          do (when (or (= i (length rest)) (char= (char rest i) #\/))
-               (when (> i start) (push (subseq rest start i) parts))
-               (setq start (+ i 1))))
+    (do ((i 0 (+ i 1))) ((> i (length rest)))
+      (when (or (= i (length rest)) (char= (char rest i) #\/))
+        (when (> i start) (push (subseq rest start i) parts))
+        (setq start (+ i 1))))
     (setq parts (nreverse parts))
     (dolist (p parts parts)
       (when (or (string= p ".") (string= p "..") (> (length (%lfs-utf8 p)) 65535))
@@ -327,7 +332,7 @@ objects FREED (references) and the directory copies the commit replaced."
                  ref)))
       (let* ((new-root (write-node root))
              (sequence (+ (%lv-sequence fs) 1))
-             (live (- (%lv-live fs) (loop for r in replaced sum (%lfs-ref-blocks r))))
+             (live (- (%lv-live fs) (fold-left (lambda (sum r) (+ sum (%lfs-ref-blocks r))) 0 replaced)))
              (superblock (%lfs-superblock-octets fs sequence new-root live)))
         (%lfs-flush fs)
         ;; from here a failure leaves the volume's state unknown until it is mounted again
@@ -396,9 +401,10 @@ directories counted.  With READ-FILES every file is read too, so its CRCs are ch
                    (declare (ignore crc))
                    (when (or (< start 2) (> (+ start count) (%lv-blocks fs)) (zerop count))
                      (%lfs-error "an extent at block ~D of ~D blocks lies outside the volume" start count))
-                   (loop for b from start repeat count
-                         do (when (%lfs-used-p fs b) (%lfs-error "block ~D is used twice" b))
-                            (%lfs-mark fs b t))
+                   (dotimes (k count)
+                     (let ((b (+ start k)))
+                       (when (%lfs-used-p fs b) (%lfs-error "block ~D is used twice" b))
+                       (%lfs-mark fs b t)))
                    (setf (%lv-live fs) (+ (%lv-live fs) count)))))
              (walk-directory (r)
                (mark r)
@@ -473,10 +479,14 @@ live blocks; signals LFS-ERROR on damage."
         (prefix (if (or (string= rest "") (char= (char rest (- (length rest) 1)) #\/)) rest (concatenate 'string rest "/"))))
     (when nodes
       (labels ((walk (node prefix)
-                 (loop for e in (%lfs-node-entries node)
-                       if (= (%lfs-entry-kind e) 2)
-                         when recursive append (walk (%lfs-child fs e) (concatenate 'string prefix (%lfs-entry-name e) "/")) end
-                       else collect (concatenate 'string prefix (%lfs-entry-name e)))))
+                 ;; every list spliced is fresh: WALK's result, or a LIST
+                 (mapcan (lambda (e)
+                           (if (= (%lfs-entry-kind e) 2)
+                               (and recursive
+                                    (walk (%lfs-child fs e)
+                                          (concatenate 'string prefix (%lfs-entry-name e) "/")))
+                               (list (concatenate 'string prefix (%lfs-entry-name e)))))
+                         (%lfs-node-entries node))))
         (walk (car (last nodes)) prefix)))))
 
 (defun %lfs-parent (fs root rest)

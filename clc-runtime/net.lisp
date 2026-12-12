@@ -43,10 +43,10 @@
           (unless (= (logand id #xFFFF) #xFFFF)
             (push (list bus device 0 id) found)
             (when (logbitp 7 (%pci-read8 bus device 0 14))      ; multi-function
-              (loop for function from 1 below 8
-                    do (let ((id (%pci-read32 bus device function 0)))
-                         (unless (= (logand id #xFFFF) #xFFFF)
-                           (push (list bus device function id) found)))))))))))
+              (do ((function 1 (+ function 1))) ((>= function 8))
+                (let ((id (%pci-read32 bus device function 0)))
+                  (unless (= (logand id #xFFFF) #xFFFF)
+                    (push (list bus device function id) found)))))))))))
 
 (defun %pci-bar (bus device function bar)
   "The base address in BAR (a 64-bit memory BAR spans two registers)."
@@ -64,18 +64,18 @@ virtio function, each mapped; NIL if a capability is missing."
         (cap (if (logbitp 20 (%pci-read32 bus device function 4))   ; capability list present
                  (logand (%pci-read8 bus device function #x34) #xFC)
                  0)))
-    (loop while (plusp cap)
-          do (when (= (%pci-read8 bus device function cap) 9)        ; vendor-specific
-               (let* ((bar (%pci-read8 bus device function (+ cap 4)))
-                      (base (%pci-bar bus device function bar))
-                      (offset (%pci-read32 bus device function (+ cap 8)))
-                      (length (%pci-read32 bus device function (+ cap 12)))
-                      (address (and (plusp base) (%map-mmio (+ base offset) length))))
-                 (case (%pci-read8 bus device function (+ cap 3))
-                   (1 (setq common address))
-                   (2 (setq notify address multiplier (%pci-read32 bus device function (+ cap 16))))
-                   (4 (setq config address)))))
-             (setq cap (logand (%pci-read8 bus device function (+ cap 1)) #xFC)))
+    (do () ((not (plusp cap)))
+      (when (= (%pci-read8 bus device function cap) 9)               ; vendor-specific
+        (let* ((bar (%pci-read8 bus device function (+ cap 4)))
+               (base (%pci-bar bus device function bar))
+               (offset (%pci-read32 bus device function (+ cap 8)))
+               (length (%pci-read32 bus device function (+ cap 12)))
+               (address (and (plusp base) (%map-mmio (+ base offset) length))))
+          (case (%pci-read8 bus device function (+ cap 3))
+            (1 (setq common address))
+            (2 (setq notify address multiplier (%pci-read32 bus device function (+ cap 16))))
+            (4 (setq config address)))))
+      (setq cap (logand (%pci-read8 bus device function (+ cap 1)) #xFC)))
     (and common notify config (list common notify multiplier config))))
 
 ;;; A virtqueue in one DMA page: SIZE descriptors at 0 (16 bytes each), the available ring at 1024,
@@ -95,8 +95,8 @@ and enables MSI-X with every other entry masked; true, or NIL without an MSI-X c
   (let ((cap (if (logbitp 20 (%pci-read32 bus device function 4))
                  (logand (%pci-read8 bus device function #x34) #xFC)
                  0)))
-    (loop while (and (plusp cap) (/= (%pci-read8 bus device function cap) #x11))
-          do (setq cap (logand (%pci-read8 bus device function (+ cap 1)) #xFC)))
+    (do () ((or (not (plusp cap)) (= (%pci-read8 bus device function cap) #x11)))
+      (setq cap (logand (%pci-read8 bus device function (+ cap 1)) #xFC)))
     (when (plusp cap)
       (let* ((header (%pci-read32 bus device function cap))
              (entries (1+ (logand (ash header -16) #x7FF)))
@@ -187,7 +187,7 @@ and enables MSI-X with every other entry masked; true, or NIL without an MSI-X c
              (features (select) (%mem-set32 common select) (%mem-ref32 (+ common 4))))
         (status 0)                                              ; reset
         (let ((deadline (+ (get-internal-real-time) 1000)))
-          (loop until (or (zerop (%mem-ref8 (+ common 20))) (> (get-internal-real-time) deadline))))
+          (do () ((or (zerop (%mem-ref8 (+ common 20))) (> (get-internal-real-time) deadline)))))
         (status 1)                                              ; ACKNOWLEDGE
         (status 3)                                              ; DRIVER
         (let ((low (features 0)) (high (features 1)))
@@ -254,8 +254,8 @@ NIL after a second.  The runlight shows I."
     (%virtqueue-publish q descriptor)
     (%virtqueue-kick q)
     (let ((deadline (+ (get-internal-real-time) 1000)))
-      (loop (when (%virtqueue-next-used q) (return t))
-            (when (> (get-internal-real-time) deadline) (return nil))))))
+      (do () ((%virtqueue-next-used q) t)
+        (when (> (get-internal-real-time) deadline) (return nil))))))
 
 ;;; ---- bytes in network order
 
@@ -270,10 +270,10 @@ NIL after a second.  The runlight shows I."
   "The Internet checksum (RFC 1071) of BYTES from START to END: the complement of the ones'
 complement sum of its 16-bit words."
   (let ((sum 0) (i start))
-    (loop while (< (+ i 1) end)
-          do (setq sum (+ sum (%get16 bytes i)) i (+ i 2)))
+    (do () ((>= (+ i 1) end))
+      (setq sum (+ sum (%get16 bytes i)) i (+ i 2)))
     (when (< i end) (setq sum (+ sum (ash (aref bytes i) 8))))
-    (loop while (> sum #xFFFF) do (setq sum (+ (logand sum #xFFFF) (ash sum -16))))
+    (do () ((<= sum #xFFFF)) (setq sum (+ (logand sum #xFFFF) (ash sum -16))))
     (logxor sum #xFFFF)))
 
 (defun parse-ip-address (string)
@@ -291,7 +291,7 @@ complement sum of its 16-bit words."
           (ldb (byte 8 8) address) (ldb (byte 8 0) address)))
 
 (defun mac-address-string (mac)
-  (string-downcase (format nil "~{~2,'0X~^:~}" (loop for shift from 40 downto 0 by 8 collect (ldb (byte 8 shift) mac)))))
+  (string-downcase (format nil "~{~2,'0X~^:~}" (mapcar (lambda (shift) (ldb (byte 8 shift) mac)) '(40 32 24 16 8 0)))))
 
 (defun %ip-designator (x) (if (stringp x) (parse-ip-address x) x))
 
@@ -375,16 +375,16 @@ device or DHCP gets no answer within DHCP-TIMEOUT seconds."
 (defun %net-poll (&optional (interface (%interface)))
   "Takes every frame the device has received and handles it; the number of frames."
   (let ((count 0))
-    (loop (let ((frame (%nic-receive (%interface-nic interface))))
-            (unless frame (return count))
-            (incf count)
-            (incf (%interface-frames-in interface))
-            (when (>= (length frame) 14)
-              (let ((destination (%get48 frame 0)))
-                (when (or (= destination (%interface-mac interface)) (= destination %+broadcast-mac+))
-                  (case (%get16 frame 12)
-                    (#x0806 (%arp-receive interface frame))
-                    (#x0800 (%ip-receive interface frame))))))))))
+    (do ((frame (%nic-receive (%interface-nic interface)) (%nic-receive (%interface-nic interface))))
+        ((null frame) count)
+      (incf count)
+      (incf (%interface-frames-in interface))
+      (when (>= (length frame) 14)
+        (let ((destination (%get48 frame 0)))
+          (when (or (= destination (%interface-mac interface)) (= destination %+broadcast-mac+))
+            (case (%get16 frame 12)
+              (#x0806 (%arp-receive interface frame))
+              (#x0800 (%ip-receive interface frame)))))))))
 
 (defun %net-wait (predicate timeout-ms &optional (interface (%interface)))
   "Handles the network until PREDICATE returns true (its value) or TIMEOUT-MS milliseconds pass
@@ -394,15 +394,16 @@ that TCP's timers run; otherwise it polls.  The runlight shows I."
         (word (%nic-wait-word (%interface-nic interface))))
     (call-with-runlight
      2 (lambda ()
-         (loop (let ((seen (and (plusp word) (%mem-ref32 word))))
-                 (%net-poll interface)
-                 (%tcp-timers interface)
-                 (let ((value (funcall predicate)))
-                   (when value (return value)))
-                 (let ((left (- deadline (get-internal-real-time))))
-                   (when (< left 0) (return nil))
-                   (when seen
-                     (%wait-word word seen (max 1 (min 10 left)))))))))))
+         (do () (nil)
+           (let ((seen (and (plusp word) (%mem-ref32 word))))
+             (%net-poll interface)
+             (%tcp-timers interface)
+             (let ((value (funcall predicate)))
+               (when value (return value)))
+             (let ((left (- deadline (get-internal-real-time))))
+               (when (< left 0) (return nil))
+               (when seen
+                 (%wait-word word seen (max 1 (min 10 left)))))))))))
 
 ;;; ---- ARP (RFC 826), for IPv4 over Ethernet
 
@@ -428,11 +429,12 @@ that TCP's timers run; otherwise it polls.  The runlight shows I."
   (let* ((interface (%interface)) (ip (%ip-designator ip)) (table (%interface-arp interface)))
     (or (gethash ip table)
         (let ((deadline (+ (get-internal-real-time) (* 1000 timeout))))
-          (loop (%arp-send interface 1 0 ip %+broadcast-mac+)
-                (let ((mac (%net-wait (lambda () (gethash ip table))
-                                      (min 500 (max 0 (- deadline (get-internal-real-time)))) interface)))
-                  (when mac (return mac)))
-                (when (>= (get-internal-real-time) deadline) (return nil)))))))
+          (do () (nil)
+            (%arp-send interface 1 0 ip %+broadcast-mac+)
+            (let ((mac (%net-wait (lambda () (gethash ip table))
+                                  (min 500 (max 0 (- deadline (get-internal-real-time)))) interface)))
+              (when mac (return mac)))
+            (when (>= (get-internal-real-time) deadline) (return nil)))))))
 
 ;;; ---- IPv4 (RFC 791): no options, no fragments
 
@@ -509,29 +511,29 @@ apart, each waiting up to TIMEOUT seconds for its reply; prints each reply and r
 received."
   (let* ((interface (%interface)) (destination (%host-address host))
          (identifier (logand (get-internal-real-time) #xFFFF)) (received 0))
-    (loop for sequence from 1 to count
-          do (let ((request (make-array 40 :element-type '(unsigned-byte 8) :initial-element 0))
-                   (sent (get-internal-real-time)))
-               (setf (aref request 0) 8)
-               (%put16 request 4 identifier)
-               (%put16 request 6 sequence)
-               (dotimes (i 32) (setf (aref request (+ 8 i)) (+ 97 (mod i 23))))
-               (%put16 request 2 (internet-checksum request))
-               (if (not (%ip-send interface destination %+ip-icmp+ request))
-                   (format t "~&ping ~A: no route (ARP got no answer)~%" (ip-address-string destination))
-                   (let ((reply (%net-wait (lambda ()
-                                             (find-if (lambda (r) (and (= (first r) destination) (= (second r) identifier)
-                                                                       (= (third r) sequence)))
-                                                      (%interface-echo-replies interface)))
-                                           (* 1000 timeout) interface)))
-                     (cond (reply
-                            (setf (%interface-echo-replies interface) (remove reply (%interface-echo-replies interface)))
-                            (incf received)
-                            (format t "~&~D bytes from ~A: icmp_seq=~D time=~D ms~%" (length request)
-                                    (ip-address-string destination) sequence (- (fourth reply) sent)))
-                           (t (format t "~&ping ~A: icmp_seq=~D timed out~%" (ip-address-string destination) sequence)))))
-               (when (< sequence count)
-                 (%net-wait (lambda () nil) (max 0 (- (+ sent 1000) (get-internal-real-time))) interface))))
+    (do ((sequence 1 (+ sequence 1))) ((> sequence count))
+      (let ((request (make-array 40 :element-type '(unsigned-byte 8) :initial-element 0))
+            (sent (get-internal-real-time)))
+        (setf (aref request 0) 8)
+        (%put16 request 4 identifier)
+        (%put16 request 6 sequence)
+        (dotimes (i 32) (setf (aref request (+ 8 i)) (+ 97 (mod i 23))))
+        (%put16 request 2 (internet-checksum request))
+        (if (not (%ip-send interface destination %+ip-icmp+ request))
+            (format t "~&ping ~A: no route (ARP got no answer)~%" (ip-address-string destination))
+            (let ((reply (%net-wait (lambda ()
+                                      (find-if (lambda (r) (and (= (first r) destination) (= (second r) identifier)
+                                                                (= (third r) sequence)))
+                                               (%interface-echo-replies interface)))
+                                    (* 1000 timeout) interface)))
+              (cond (reply
+                     (setf (%interface-echo-replies interface) (remove reply (%interface-echo-replies interface)))
+                     (incf received)
+                     (format t "~&~D bytes from ~A: icmp_seq=~D time=~D ms~%" (length request)
+                             (ip-address-string destination) sequence (- (fourth reply) sent)))
+                    (t (format t "~&ping ~A: icmp_seq=~D timed out~%" (ip-address-string destination) sequence)))))
+        (when (< sequence count)
+          (%net-wait (lambda () nil) (max 0 (- (+ sent 1000) (get-internal-real-time))) interface))))
     received))
 
 ;;; ---- UDP (RFC 768)
@@ -558,13 +560,14 @@ first LENGTH bytes of SEGMENT: what UDP and TCP put in their checksum fields (0 
   "Opens the local UDP PORT, or else a free ephemeral port, for UDP-RECEIVE; returns the port."
   (let* ((interface (%interface)) (table (%interface-udp interface)))
     (unless port
-      (loop (let ((next (%interface-next-port interface)))
-              (setq next (if (or (< next 49152) (>= next 65535))
-                             (+ 49152 (mod (get-internal-real-time) 1000))
-                             (+ next 1)))
-              (setf (%interface-next-port interface) next)
-              (unless (nth-value 1 (gethash next table))
-                (return (setq port next))))))
+      (do () (nil)
+        (let ((next (%interface-next-port interface)))
+          (setq next (if (or (< next 49152) (>= next 65535))
+                         (+ 49152 (mod (get-internal-real-time) 1000))
+                         (+ next 1)))
+          (setf (%interface-next-port interface) next)
+          (unless (nth-value 1 (gethash next table))
+            (return (setq port next))))))
     (when (nth-value 1 (gethash port table)) (error "UDP port ~D is already open." port))
     (setf (gethash port table) '())
     port))
@@ -615,8 +618,8 @@ byte vector), source address and source port as three values, or NIL on timeout.
 
 (defun %dhcp-message (interface xid type &optional requested server)
   (let* ((options (append (list 53 1 type)
-                          (when requested (list* 50 4 (loop for s from 24 downto 0 by 8 collect (ldb (byte 8 s) requested))))
-                          (when server (list* 54 4 (loop for s from 24 downto 0 by 8 collect (ldb (byte 8 s) server))))
+                          (when requested (list* 50 4 (mapcar (lambda (s) (ldb (byte 8 s) requested)) '(24 16 8 0))))
+                          (when server (list* 54 4 (mapcar (lambda (s) (ldb (byte 8 s) server)) '(24 16 8 0))))
                           (list 55 4 1 3 6 51            ; ask for netmask, router, DNS server, lease time
                                 255)))
          (m (make-array (+ 240 (length options)) :element-type '(unsigned-byte 8) :initial-element 0)))
@@ -632,15 +635,15 @@ byte vector), source address and source port as three values, or NIL on timeout.
   "The options of DHCP message M: an alist of (code . data bytes)."
   (let ((i 240) (options '()))
     (when (and (> (length m) 240) (= (%get32 m 236) #x63825363))
-      (loop while (< i (length m))
-            do (let ((code (aref m i)))
-                 (cond ((= code 255) (return))
-                       ((= code 0) (setq i (+ i 1)))
-                       ((>= (+ i 1) (length m)) (return))
-                       (t (let ((n (aref m (+ i 1))))
-                            (when (> (+ i 2 n) (length m)) (return))
-                            (push (cons code (subseq m (+ i 2) (+ i 2 n))) options)
-                            (setq i (+ i 2 n))))))))
+      (do () ((>= i (length m)))
+        (let ((code (aref m i)))
+          (cond ((= code 255) (return))
+                ((= code 0) (setq i (+ i 1)))
+                ((>= (+ i 1) (length m)) (return))
+                (t (let ((n (aref m (+ i 1))))
+                     (when (> (+ i 2 n) (length m)) (return))
+                     (push (cons code (subseq m (+ i 2) (+ i 2 n))) options)
+                     (setq i (+ i 2 n))))))))
     (nreverse options)))
 
 (defun %dhcp-option32 (options code)
@@ -651,10 +654,11 @@ byte vector), source address and source port as three values, or NIL on timeout.
   "Broadcasts a DHCP message of TYPE and waits for the server's reply to XID: (address options), or NIL."
   (udp-send #xFFFFFFFF 67 (%dhcp-message interface xid type requested server) :source-port 68)
   (let ((deadline (+ (get-internal-real-time) timeout-ms)))
-    (loop (let ((m (udp-receive port :timeout (/ (max 0 (- deadline (get-internal-real-time))) 1000))))
-            (cond ((null m) (return nil))
-                  ((and (>= (length m) 240) (= (aref m 0) 2) (= (%get32 m 4) xid))
-                   (return (list (%get32 m 16) (%dhcp-options m)))))))))
+    (do () (nil)
+      (let ((m (udp-receive port :timeout (/ (max 0 (- deadline (get-internal-real-time))) 1000))))
+        (cond ((null m) (return nil))
+              ((and (>= (length m) 240) (= (aref m 0) 2) (= (%get32 m 4) xid))
+               (return (list (%get32 m 16) (%dhcp-options m)))))))))
 
 (defun %dhcp (interface timeout)
   "Configures INTERFACE by DHCP within TIMEOUT seconds; true on success."
@@ -663,7 +667,7 @@ byte vector), source address and source port as three values, or NIL on timeout.
         (deadline (+ (get-internal-real-time) (* 1000 timeout)))
         (xid (logand (+ (%read-tsc) (%interface-mac interface)) #xFFFFFFFF)))
     (unwind-protect
-         (loop
+         (do () (nil)
            (when (>= (get-internal-real-time) deadline) (return nil))
            (let ((offer (%dhcp-exchange interface port xid 1 nil nil 2000)))
              (when (and offer (eql (aref (or (cdr (assoc 53 (second offer))) #(0)) 0) 2))
@@ -684,10 +688,11 @@ byte vector), source address and source port as three values, or NIL on timeout.
 ;;; ---- DNS (RFC 1035): A records, over UDP to the interface's DNS server
 
 (defun %dns-query (id name)
-  (let ((labels '()) (start 0))
-    (loop (let ((dot (position #\. name :start start)))
-            (push (subseq name start dot) labels)
-            (if dot (setq start (+ dot 1)) (return))))
+  (let ((labels '()))
+    (let next ((start 0))
+      (let ((dot (position #\. name :start start)))
+        (push (subseq name start dot) labels)
+        (when dot (next (+ dot 1)))))
     (setq labels (remove "" (nreverse labels) :test #'string=))
     (when (some (lambda (l) (> (length l) 63)) labels) (error "DNS label too long in ~A" name))
     (let* ((length (+ 12 (reduce #'+ labels :key (lambda (l) (+ 1 (length l)))) 1 4))
@@ -707,11 +712,12 @@ byte vector), source address and source port as three values, or NIL on timeout.
 
 (defun %dns-skip-name (m i)
   "The index after the (possibly compressed) domain name at I in message M."
-  (loop (when (>= i (length m)) (error "DNS: truncated name"))
-        (let ((n (aref m i)))
-          (cond ((zerop n) (return (+ i 1)))
-                ((= (logand n #xC0) #xC0) (return (+ i 2)))   ; a pointer ends the name
-                (t (setq i (+ i 1 n)))))))
+  (let next ((i i))
+    (when (>= i (length m)) (error "DNS: truncated name"))
+    (let ((n (aref m i)))
+      (cond ((zerop n) (+ i 1))
+            ((= (logand n #xC0) #xC0) (+ i 2))                ; a pointer ends the name
+            (t (next (+ i 1 n)))))))
 
 (defun %dns-answer (m id)
   "The A records in reply M to query ID: (values addresses minimum-ttl rcode), or NIL if M is not that reply."
@@ -753,15 +759,16 @@ value) or no server answers (:NO-ANSWER)."
              (let* ((id (logand (+ (%read-tsc) attempt) #xFFFF)) (query (%dns-query id key))
                     (deadline (+ (get-internal-real-time) (* 1000 timeout))))
                (udp-send server port query :source-port local)
-               (loop (let ((m (udp-receive local :timeout (/ (max 0 (- deadline (get-internal-real-time))) 1000))))
-                       (unless m (return))
-                       (multiple-value-bind (addresses ttl rcode) (%dns-answer m id)
-                         (when rcode                    ; the reply to this query
-                           (when (or (/= rcode 0) (null addresses))
-                             (return-from resolve-host (values nil :not-found)))
-                           (setf (gethash key (%interface-dns-cache interface))
-                                 (list addresses (+ (get-internal-real-time) (* 1000 (max 1 ttl)))))
-                           (return-from resolve-host (values (first addresses) addresses))))))))
+               (do () (nil)
+                 (let ((m (udp-receive local :timeout (/ (max 0 (- deadline (get-internal-real-time))) 1000))))
+                   (unless m (return))
+                   (multiple-value-bind (addresses ttl rcode) (%dns-answer m id)
+                     (when rcode                        ; the reply to this query
+                       (when (or (/= rcode 0) (null addresses))
+                         (return-from resolve-host (values nil :not-found)))
+                       (setf (gethash key (%interface-dns-cache interface))
+                             (list addresses (+ (get-internal-real-time) (* 1000 (max 1 ttl)))))
+                       (return-from resolve-host (values (first addresses) addresses))))))))
         (udp-close local)))))
 
 ;;; ---- TCP (RFC 9293), client side: connections that TCP-CONNECT opens
@@ -858,15 +865,15 @@ of 4); it acknowledges RCV-NXT whenever FLAGS has ACK."
 
 (defun %tcp-mss-option (segment header)
   "The MSS option among the options of SEGMENT (HEADER bytes long), or NIL."
-  (let ((i 20))
-    (loop (when (>= i header) (return nil))
-          (let ((kind (aref segment i)))
-            (cond ((= kind 0) (return nil))
-                  ((= kind 1) (setq i (+ i 1)))
-                  ((>= (+ i 1) header) (return nil))
-                  ((and (= kind 2) (= (aref segment (+ i 1)) 4) (<= (+ i 4) header))
-                   (return (%get16 segment (+ i 2))))
-                  (t (setq i (+ i (max 2 (aref segment (+ i 1)))))))))))
+  (let next ((i 20))
+    (when (< i header)
+      (let ((kind (aref segment i)))
+        (cond ((= kind 0) nil)
+              ((= kind 1) (next (+ i 1)))
+              ((>= (+ i 1) header) nil)
+              ((and (= kind 2) (= (aref segment (+ i 1)) 4) (<= (+ i 4) header))
+               (%get16 segment (+ i 2)))
+              (t (next (+ i (max 2 (aref segment (+ i 1)))))))))))
 
 (defun %tcp-receive (interface source destination segment)
   (when (and (>= (length segment) 20) (zerop (%pseudo-checksum source destination %+ip-tcp+ segment)))
@@ -968,8 +975,8 @@ a connection after 8 tries."
 
 (defun %tcp-local-port (interface)
   (let ((port (+ 49152 (mod (%read-tsc) 16000))))
-    (loop while (find port (%interface-tcp interface) :key #'%tcb-local-port)
-          do (setq port (+ 49152 (mod (+ port 1) 16000))))
+    (do () ((not (find port (%interface-tcp interface) :key #'%tcb-local-port)))
+      (setq port (+ 49152 (mod (+ port 1) 16000))))
     port))
 
 (defun %tcp-check (tcb)
@@ -998,26 +1005,26 @@ the connection, or an error if it is refused or not answered within TIMEOUT seco
   "Sends the bytes of DATA from START to END on the connection TCB, as the peer's window allows;
 returns the number of bytes, once all of them are sent (not necessarily acknowledged)."
   (let ((i start))
-    (loop while (< i end)
-          do (%tcp-check tcb)
-             (unless (member (%tcb-state tcb) '(:established :close-wait))
-               (error "TCP connection is closing: no more data can be sent."))
-             (let* ((in-flight (logand (- (%tcb-snd-nxt tcb) (%tcb-snd-una tcb)) #xFFFFFFFF))
-                    (room (- (%tcb-snd-wnd tcb) in-flight))
-                    (n (min (%tcb-mss tcb) (- end i) room)))
-               (if (and (plusp n) (< (length (%tcb-unacked tcb)) 32))
-                   (progn (%tcp-transmit tcb (logior %+tcp-ack+ (if (= (+ i n) end) %+tcp-psh+ 0))
-                                         (subseq data i (+ i n)))
-                          (setq i (+ i n))
-                          (%net-poll (%tcb-interface tcb)))
-                   (unless (%net-wait (lambda ()
-                                        (or (%tcb-error tcb)
-                                            (and (< (length (%tcb-unacked tcb)) 32)
-                                                 (> (%tcb-snd-wnd tcb)
-                                                    (logand (- (%tcb-snd-nxt tcb) (%tcb-snd-una tcb)) #xFFFFFFFF)))))
-                                      (* 1000 timeout) (%tcb-interface tcb))
-                     (error "TCP connection to ~A:~D: the peer's window stayed closed."
-                            (ip-address-string (%tcb-remote tcb)) (%tcb-remote-port tcb))))))
+    (do () ((>= i end))
+      (%tcp-check tcb)
+      (unless (member (%tcb-state tcb) '(:established :close-wait))
+        (error "TCP connection is closing: no more data can be sent."))
+      (let* ((in-flight (logand (- (%tcb-snd-nxt tcb) (%tcb-snd-una tcb)) #xFFFFFFFF))
+             (room (- (%tcb-snd-wnd tcb) in-flight))
+             (n (min (%tcb-mss tcb) (- end i) room)))
+        (if (and (plusp n) (< (length (%tcb-unacked tcb)) 32))
+            (progn (%tcp-transmit tcb (logior %+tcp-ack+ (if (= (+ i n) end) %+tcp-psh+ 0))
+                                  (subseq data i (+ i n)))
+                   (setq i (+ i n))
+                   (%net-poll (%tcb-interface tcb)))
+            (unless (%net-wait (lambda ()
+                                 (or (%tcb-error tcb)
+                                     (and (< (length (%tcb-unacked tcb)) 32)
+                                          (> (%tcb-snd-wnd tcb)
+                                             (logand (- (%tcb-snd-nxt tcb) (%tcb-snd-una tcb)) #xFFFFFFFF)))))
+                               (* 1000 timeout) (%tcb-interface tcb))
+              (error "TCP connection to ~A:~D: the peer's window stayed closed."
+                     (ip-address-string (%tcb-remote tcb)) (%tcb-remote-port tcb))))))
     (- end start)))
 
 (defun tcp-read (tcb buffer &key (start 0) (end (length buffer)) (timeout 30))
@@ -1030,15 +1037,15 @@ seconds for the first byte; returns the number of bytes read, 0 at the end of th
              (ip-address-string (%tcb-remote tcb)) (%tcb-remote-port tcb) timeout)))
   (when (zerop (%tcb-buffered tcb)) (%tcp-check tcb))
   (let ((i start))
-    (loop while (and (< i end) (%tcb-chunks tcb))
-          do (let* ((chunk (first (%tcb-chunks tcb)))
-                    (bytes (car chunk)) (from (cdr chunk))
-                    (n (min (- end i) (- (length bytes) from))))
-               (replace buffer bytes :start1 i :end1 (+ i n) :start2 from)
-               (setq i (+ i n))
-               (if (= (+ from n) (length bytes))
-                   (pop (%tcb-chunks tcb))
-                   (setf (cdr chunk) (+ from n)))))
+    (do () ((not (and (< i end) (%tcb-chunks tcb))))
+      (let* ((chunk (first (%tcb-chunks tcb)))
+             (bytes (car chunk)) (from (cdr chunk))
+             (n (min (- end i) (- (length bytes) from))))
+        (replace buffer bytes :start1 i :end1 (+ i n) :start2 from)
+        (setq i (+ i n))
+        (if (= (+ from n) (length bytes))
+            (pop (%tcb-chunks tcb))
+            (setf (cdr chunk) (+ from n)))))
     (setf (%tcb-buffered tcb) (- (%tcb-buffered tcb) (- i start)))
     ;; a window that was nearly shut and has opened again is announced
     (when (and (< (%tcb-advertised tcb) (* 2 (%tcb-mss tcb))) (>= (%tcp-window tcb) (* 2 (%tcb-mss tcb)))
