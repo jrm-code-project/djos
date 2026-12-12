@@ -1010,6 +1010,12 @@ unwind entries pushed there, and the value context CTX of the block."
   (pa-end) (single ctx))
 ;;; Hyper-V and the console keyboards (system.lisp, DRIVERS.md 7a).  Values are fixnums: an MSR as two
 ;;; 32-bit halves, a hypercall's result its 16-bit status.
+(defprim djos-system::%cr4 (0) (args ctx)
+  ;; (%cr4): this CPU's CR4 (D85: SMEP is bit 20, SMAP bit 21)
+  (declare (ignore args))
+  (emit '(mov :rax :cr4) '(shl :rax 1))
+  (single ctx))
+
 (defprim djos-system::%cpuid (3) (args ctx)
   ;; (%cpuid leaf subleaf k): register K (0 EAX, 1 EBX, 2 ECX, 3 EDX) of CPUID
   (cg-args args) (pa-begin)
@@ -1860,6 +1866,28 @@ unwind entries pushed there, and the value context CTX of the block."
   (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(call :generic-user-thread-create) '(shl :rax 1))
   (pa-end) (single ctx))
+
+(defun user-copy-primitive (direction args ctx)
+  (cg-args args)
+  (check-octets)
+  (pa-begin)
+  ;; the octet vector's data address is an interior pointer: taken inside the pseudo-atomic
+  ;; section, which the kernel lock then keeps a collection out of
+  (emit `(lea :r8 (@ (+ :rax ,(- 16 djos-constants:+other-lowtag+))))
+        '(mov :rax :rcx) '(sar :rax 1) '(mov :rcx :r9) '(sar :rcx 1) '(sar :r10 1) '(mov :r9 :r8)
+        `(mov :r11d ,direction) '(call :generic-user-copy) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%user-copy-in (4) (args ctx)
+  ;; (%user-copy-in octets pml4 address count): COUNT bytes of ring 3's memory at ADDRESS into the
+  ;; octet vector from index 0 (the caller checks COUNT against its length); the bytes copied,
+  ;; fewer when a page is not mapped for ring 3
+  (user-copy-primitive 0 args ctx))
+
+(defprim djos-system::%user-copy-out (4) (args ctx)
+  ;; (%user-copy-out octets pml4 address count): the octet vector's first COUNT bytes to ring 3's
+  ;; memory at ADDRESS; the bytes copied
+  (user-copy-primitive 1 args ctx))
 
 (defprim djos-system::%user-query (2) (args ctx)
   ;; (%user-query pml4 address): the frame (identity address) of the ring-3 page mapped at ADDRESS's

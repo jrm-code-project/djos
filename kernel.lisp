@@ -1514,6 +1514,20 @@ exiting thread in the first 4 KiB, then the idle thread's 16 KiB stack (top at #
 (defconstant +entry-text-alias+ #x200000
   "D85: the offset in the entry area of the alias of the 2 MiB pages holding the entry text.")
 
+(defconstant +user-frame-bytes+ (* 8 22)
+  "D85: the frame a ring-3 thread's entry leaves near the top of its kernel stack, laid out like
+:IRQ-COMMON's (registers, vector, then the CPU's frame).")
+
+(defconstant +user-fxsave-bytes+ 512
+  "D85 (STRATEGY.md M11 step 4): ring 3's x87/SSE state, FXSAVE64's image, at the very top of a
+ring-3 thread's kernel stack, above its user frame.  Saved at every entry from ring 3 and restored
+at every exit to it, so Lisp, which keeps no float in XMM across a preemption, may use the
+registers in between.")
+
+(defconstant +user-area-bytes+ (+ +user-frame-bytes+ +user-fxsave-bytes+)
+  "D85: the top of a ring-3 thread's kernel stack that holds ring 3's state (the FXSAVE image, then
+below it the user frame), which no collection scans.")
+
 (assert (and (zerop (mod +entry-idt-offset+ 4096))
              (<= (+ +entry-stacks-offset+ (* +max-cpus+ 4096)) +entry-text-alias+)))
 
@@ -2247,6 +2261,18 @@ on thread 0 alone."
       ;; a ring-3 thread: every register 0, and an IRET frame to ring 3 (D85)
       (:label :thread-create-user)
       (mov (@ (+ :r8 ,(thread-offset :cr3))) :r10)
+      ;; its frame lies below the user area's FXSAVE image, whose start state is FNINIT's and
+      ;; MXCSR's power-on value
+      (mov :r10 :rax)
+      (lea :rdi (@ (+ :r8 ,(- +user-area-bytes+))))
+      (mov (@ (+ :r8 ,(thread-offset :saved-context))) :rdi)
+      (mov :ecx ,(/ +user-area-bytes+ 8))
+      (xor :eax :eax)
+      ,@(djos-sysraw:intrinsic-template :fill-words)
+      (mov :rdi (@ (+ :r8 ,(thread-offset :saved-context))))
+      (mov :dword (@ (+ :r8 ,(- +user-fxsave-bytes+))) #x37F)
+      (mov :dword (@ (+ :r8 ,(+ (- +user-fxsave-bytes+) 24))) #x1F80)
+      (mov :rax :r10)
       (mov (@ (+ :rdi 136)) :rax)
       (mov :qword (@ (+ :rdi 144)) #x3B)  ; CS: user code, RPL 3
       (mov :qword (@ (+ :rdi 152)) #x202) ; RFLAGS: IF
@@ -2286,6 +2312,99 @@ on thread 0 alone."
       (mov :rax :rcx)
       (mov :rcx :r11)
       (jmp :thread-create-any)
+      ;; USER-COPY (export GENERIC-USER-COPY; D85, STRATEGY.md M11 step 4): RAX = a PML4, RCX = an
+      ;; address of ring 3, R9 = a kernel address, R10 = a count of bytes, R11 = 0 to copy from ring
+      ;; 3 to the kernel, else from the kernel to ring 3.  Page by page under the kernel lock, which
+      ;; keeps a collection from moving a Lisp object at R9 (the caller is pseudo-atomic) and the
+      ;; page from being unmapped, through the identity address of each frame.  Returns RAX = the
+      ;; bytes copied: fewer than R10 when a page is not mapped for ring 3.  The kernel never
+      ;; touches a ring-3 address itself, so SMEP and SMAP can stay on.
+      (:label :user-copy)
+      (call :klock)
+      (mov :rbx :rax)
+      (xor :r8d :r8d)
+      (:label :user-copy-page)
+      (cmp :r8 :r10)
+      (jae :user-copy-done)
+      (lea :rdx (@ (+ :rcx :r8)))
+      (mov :rax #x800000000000)
+      (cmp :rdx :rax)
+      (jae :user-copy-done)
+      (mov :rsi :rbx)
+      (mov :rax :rdx)
+      (shr :rax 39)
+      (and :eax 511)
+      (shl :rax 3)
+      (add :rax :rsi)
+      (mov :rax (@ :rax))
+      (mov :esi 5)                       ; present and user
+      (and :rsi :rax)
+      (cmp :esi 5)
+      (jne :user-copy-done)
+      (mov :rsi ,+pte-frame-mask+)
+      (and :rsi :rax)
+      (mov :rax :rdx)
+      (shr :rax 30)
+      (and :eax 511)
+      (shl :rax 3)
+      (add :rax :rsi)
+      (mov :rax (@ :rax))
+      (mov :esi 5)                       ; present and user
+      (and :rsi :rax)
+      (cmp :esi 5)
+      (jne :user-copy-done)
+      (mov :rsi ,+pte-frame-mask+)
+      (and :rsi :rax)
+      (mov :rax :rdx)
+      (shr :rax 21)
+      (and :eax 511)
+      (shl :rax 3)
+      (add :rax :rsi)
+      (mov :rax (@ :rax))
+      (mov :esi 5)                       ; present and user
+      (and :rsi :rax)
+      (cmp :esi 5)
+      (jne :user-copy-done)
+      (mov :rsi ,+pte-frame-mask+)
+      (and :rsi :rax)
+      (mov :rax :rdx)
+      (shr :rax 12)
+      (and :eax 511)
+      (shl :rax 3)
+      (add :rax :rsi)
+      (mov :rax (@ :rax))
+      (mov :esi 5)                       ; present and user
+      (and :rsi :rax)
+      (cmp :esi 5)
+      (jne :user-copy-done)
+      (mov :rsi ,+pte-frame-mask+)
+      (and :rsi :rax)
+      (mov :eax :edx)
+      (and :eax 4095)
+      (add :rsi :rax)                    ; the identity address of ring 3's byte
+      (mov :edi 4096)
+      (sub :rdi :rax)                    ; what is left of its page
+      (mov :rax :r10)
+      (sub :rax :r8)
+      (cmp :rdi :rax)
+      (jbe :user-copy-length)
+      (mov :rdi :rax)
+      (:label :user-copy-length)
+      (push :rcx)
+      (mov :rcx :rdi)
+      (lea :rdi (@ (+ :r9 :r8)))
+      (add :r8 :rcx)
+      (test :r11 :r11)
+      (je :user-copy-in)
+      (xchg :rsi :rdi)
+      (:label :user-copy-in)
+      (rep (movs :byte))
+      (pop :rcx)
+      (jmp :user-copy-page)
+      (:label :user-copy-done)
+      (mov :rax :r8)
+      (call :kunlock)
+      (ret)
       ;; USER-QUERY (export GENERIC-USER-QUERY; D85): RAX = a PML4, RCX = a lower-half address.
       ;; Returns RAX = the frame of the page mapped there for ring 3 (its identity address), or 0.
       ;; Maps nothing.
@@ -2969,6 +3088,15 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     ;; entry stack, the other registers come from the frame, and ENTRY-EXIT, at its alias, loads
     ;; the thread's CR3, RAX and ring 3's GS and returns.
     (:label :irq-return-user)
+    ;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4); the frame keeps the registers
+    (mov :rdi ,(cpu-field :current-thread))
+    (mov :rcx (@ (+ :rdi ,(thread-offset :control-stack-high))))
+    (:data :byte #x48 #x0F #xAE #x89 #x00 #xFE #xFF #xFF)   ; fxrstor64 [rcx-512]
+    (mov :rax (@ (+ :rdi ,(thread-offset :fs-base))))
+    (mov :rdx :rax)
+    (shr :rdx 32)
+    (mov :ecx #xC0000100)                ; IA32_FS_BASE
+    (wrmsr)
     (mov :rdi ,(cpu-field :entry-top))
     ,@(loop for k below 5
             append `((mov :rax (@ (+ :rsp ,(+ 136 (* 8 k)))))
@@ -3068,6 +3196,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :cr3 :rax)
     (mov :rax ,(cpu-field :current-thread))
     (mov :rax (@ (+ :rax ,(thread-offset :control-stack-high))))
+    (:data :byte #x48 #x0F #xAE #x80 #x00 #xFE #xFF #xFF)   ; fxsave64 [rax-512]: ring 3's x87/SSE
+    (sub :rax ,+user-fxsave-bytes+)
     (sub :rax :rcx)
     (:label :entry-copy)
     (sub :rcx 8)
@@ -3077,6 +3207,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (jne :entry-copy)
     (mov :rdx ,(cpu-field :entry-scratch))
     (mov :rsp :rax)
+    (lea :rcx (@ :entry-mxcsr))
+    (:data :byte #x0F #xAE #x11)         ; ldmxcsr [rcx]: Lisp's floats round as it expects
     ;; [RSP] RCX, +8 RAX, +16 the vector, which becomes its stub's kernel-text address for RET
     (:label :entry-kernel)
     (mov :rcx (@ (+ :rsp 16)))
@@ -3106,6 +3238,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :cr3 :rsp)
     (mov :rsp ,(cpu-field :current-thread))
     (mov :rsp (@ (+ :rsp ,(thread-offset :control-stack-high))))
+    (:data :byte #x48 #x0F #xAE #x84 #x24 #x00 #xFE #xFF #xFF)   ; fxsave64 [rsp-512]
+    (sub :rsp ,+user-fxsave-bytes+)
     (push #x33)                          ; SS
     (sub :rsp 8)                         ; RSP, stored below
     (push :r11)                          ; RFLAGS
@@ -3119,6 +3253,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
             collect `(push ,register))
     (push 0)
     ,@(loop for register in '(:rbx :rdx :rcx :rax) collect `(push ,register))
+    (lea :rax (@ :entry-mxcsr))
+    (:data :byte #x0F #xAE #x10)         ; ldmxcsr [rax]
     (lea :rax (@ :syscall-common))
     (sub :rax ,(cpu-field :alias-delta))
     (jmp :rax)
@@ -3131,6 +3267,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
                      (push ,vector)
                      (jmp :entry-common)))
     (:align 8)
+    (:label :entry-mxcsr)                ; MXCSR's power-on value: every exception masked, nearest
+    (:data :byte #x80 #x1F 0 0 0 0 0 0)
     (:label :entry-targets)              ; filled by PER-CPU-SETUP
     (:data :byte ,@(make-list (* 8 256) :initial-element 0))
     (:label :entry-text-end)
@@ -3536,6 +3674,28 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :eax #x47700)
     (xor :edx :edx)
     (wrmsr)
+    ;; SMEP and SMAP when the CPU has them (D85, STRATEGY.md M11 step 4): the kernel neither runs
+    ;; nor touches ring 3's pages, which it reaches only through frames' identity addresses
+    (push :rbx)
+    (xor :eax :eax)
+    (cpuid)
+    (cmp :eax 7)
+    (jb :cpu-no-smap)
+    (mov :eax 7)
+    (xor :ecx :ecx)
+    (cpuid)
+    (mov :rax :cr4)
+    (test :ebx #x80)
+    (je :cpu-no-smep)
+    (or :eax #x100000)
+    (:label :cpu-no-smep)
+    (test :ebx #x100000)
+    (je :cpu-cr4)
+    (or :eax #x200000)
+    (:label :cpu-cr4)
+    (mov :cr4 :rax)
+    (:label :cpu-no-smap)
+    (pop :rbx)
     (lea :rax (@ (+ :rbp ,(cpu-offset :ist-stack))))
     (mov (@ (+ :rbp ,(+ (cpu-offset :tss) 36))) :rax)
     (mov :word (@ (+ :rbp ,(+ (cpu-offset :tss) 102))) 104)
@@ -3905,28 +4065,24 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
   '(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
     :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
     :interrupt-flags #x60 :gc-inhibit #x68 :cons-start #x80 :control-stack-low #x98
-    :control-stack-high #xA0 :control-stack-guard #xA8 :cr3 #xB0 :cpu #xC0
+    :control-stack-high #xA0 :control-stack-guard #xA8 :cr3 #xB0 :fs-base #xB8 :cpu #xC0
     :wait-address #xC8 :wait-value #xD0 :wait-deadline #xD8 :saved-context #xE0 :thread-id #xE8 :state #xEC :runlight #x70
     :next-thread #xF0 :prev-thread #xF8)
   "Byte offsets of the thread block's header fields (THREADS.md 3).  R13 holds the running thread's
 block.  The kernel and the compilers use :CONS-FREE/:CONS-END (the cons region; the nursery's cons
 half for thread 0), :SELF and :LISP-THREAD; CLC also keeps its unwind chain in :CATCH-BLOCK and its
 binding chain in :BINDING-SP, and its values buffer at +VALUES-OFFSET+ (D45).  :CR3 is 0 for a
-Lisp thread and the PML4 of a ring-3 thread's address space (D85).")
-
-(defconstant +user-frame-bytes+ (* 8 22)
-  "D85: the frame a ring-3 thread's entry leaves at the top of its kernel stack, laid out like
-:IRQ-COMMON's (registers, vector, then the CPU's frame).")
+Lisp thread and the PML4 of a ring-3 thread's address space (D85), whose FS base is :FS-BASE.")
 
 (defun running-stack-words (name)
   "RCX = the words of the running thread's stack from RSI up to its top, which a collection scans: on
-a ring-3 thread (D85) only up to its user frame, which holds ring 3's registers.  NAME makes the
+a ring-3 thread (D85) only up to its user area, which holds ring 3's registers.  NAME makes the
 label unique.  Keeps every other register."
   (let ((label (intern (format nil "STACK-WORDS-~A" name) "KEYWORD")))
     `((mov :rcx ,(thread-field :control-stack-high))
       (cmp :qword ,(thread-field :cr3) 0)
       (je ,label)
-      (sub :rcx ,+user-frame-bytes+)
+      (sub :rcx ,+user-area-bytes+)
       (:label ,label)
       (sub :rcx :rsi)
       (shr :rcx 3))))
@@ -3997,6 +4153,7 @@ label unique.  Keeps every other register."
     ("GENERIC-ADDRESS-SPACE-CREATE" :address-space-create)
     ("GENERIC-USER-MAP" :user-map)
     ("GENERIC-USER-QUERY" :user-query)
+    ("GENERIC-USER-COPY" :user-copy)
     ("GENERIC-THREAD-YIELD" :thread-yield)
     ("GENERIC-PA-YIELD" :pa-yield)
     ("GENERIC-WAIT-WORD" :wait-word)
@@ -5989,7 +6146,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov :rcx (@ (+ :rax ,(thread-offset :control-stack-high))))
       (cmp :qword (@ (+ :rax ,(thread-offset :cr3))) 0)
       (je :gc-thread-stack-limit)
-      (sub :rcx ,+user-frame-bytes+)
+      (sub :rcx ,+user-area-bytes+)
       (:label :gc-thread-stack-limit)
       (push :rcx)
       (mov :rsi (@ (+ :rax ,(thread-offset :saved-context))))

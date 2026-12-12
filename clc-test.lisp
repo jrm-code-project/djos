@@ -737,6 +737,94 @@ descriptor and an unknown call, and RUN-PROGRAM returns its exit status; twice a
     (is (= 3 (loop with start = 0 for p = (search "hello from ring 3" output :start2 start)
                    while p count t do (setq start (1+ p)))))))
 
+;;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4)
+
+(defun xmm-value (n) (* (+ n 1) #x0101010101))
+
+(defun movq-xmm (direction n)
+  "The bytes of MOVQ between RAX and XMMn: :to-xmm (66 REX.W 0F 6E) or :from-xmm (66 REX.W 0F 7E)."
+  `(:data :byte #x66 ,(if (< n 8) #x48 #x4C) #x0F ,(if (eq direction :to-xmm) #x6E #x7E)
+          ,(logior #xC0 (ash (logand n 7) 3))))
+
+(defun state-elf ()
+  "A static executable that sets its FS base (arch_prctl) to a page whose first word is #x1234, all
+sixteen XMM registers and MXCSR = #x7F80 (round toward zero), then makes 20,000 getpid calls,
+checking all of them after each; exits 42, or 1 at the first difference."
+  (let ((code (lap:assemble
+               `((mov :edi #x1002)
+                 (mov :esi #x600000)
+                 (mov :eax 158)
+                 (:data :byte #x0F #x05)
+                 (test :rax :rax)
+                 (jne :bad)
+                 ,@(loop for n below 16 append `((mov :rax ,(xmm-value n)) ,(movq-xmm :to-xmm n)))
+                 (push #x7F80)
+                 (:data :byte #x0F #xAE #x14 #x24)      ; ldmxcsr [rsp]
+                 (mov :r12d 20000)
+                 (:label :round)
+                 (mov :eax 39)
+                 (:data :byte #x0F #x05)
+                 ,@(loop for n below 16
+                         append `(,(movq-xmm :from-xmm n) (mov :rcx ,(xmm-value n)) (cmp :rax :rcx) (jne :bad)))
+                 (:data :byte #x0F #xAE #x1C #x24)      ; stmxcsr [rsp]
+                 (cmp :dword (@ :rsp) #x7F80)
+                 (jne :bad)
+                 (:data :byte #x64 #x48 #x8B #x04 #x25 0 0 0 0)   ; mov rax, fs:[0]
+                 (cmp :rax #x1234)
+                 (jne :bad)
+                 (sub :r12 1)
+                 (jne :round)
+                 (mov :edi 42)
+                 (mov :eax 231)
+                 (:data :byte #x0F #x05)
+                 (:label :bad)
+                 (mov :edi 1)
+                 (mov :eax 231)
+                 (:data :byte #x0F #x05))
+               :origin #x401000 :enforce-pic nil)))
+    (djos-elf-image:elf-executable
+     (list (djos-elf-image:elf-segment #x401000 code)
+           (djos-elf-image:elf-segment #x600000 (vector #x34 #x12 0 0 0 0 0 0) :flags 6))
+     #x401000)))
+
+(test ring3-state-preserved
+  "A ring-3 program's XMM registers, MXCSR and FS base survive 20,000 system calls and every
+preemption while Lisp threads compute with floats and collect on two CPUs (STRATEGY.md M11 step 4)."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (djos-system::%write-file-bytes
+                    "/bin/state" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/state")))
+                   (let* ((floats (loop repeat 2
+                                        collect (djos-system::make-thread
+                                                 (lambda ()
+                                                   (let ((x 0d0) (l '()))
+                                                     (dotimes (i 300000 x)
+                                                       (setq x (+ x (sqrt (float i 1d0))))
+                                                       (when (zerop (mod i 10)) (push (* x 1.5d0) l))))))))
+                          (programs (loop repeat 2
+                                          collect (djos-system::make-thread
+                                                   (lambda () (djos-system::run-program "/bin/state"))))))
+                     (format t "~&STATE-STATUSES ~S~%" (mapcar #'djos-system::join-thread programs))
+                     ;; CR4.SMEP and CR4.SMAP are on wherever CPUID offers them
+                     (let ((features (djos-system::%cpuid 7 0 1)) (cr4 (djos-system::%cr4)))
+                       (format t "~&SMEP-SMAP ~S ~S~%"
+                               (list (logbitp 7 features) (logbitp 20 features))
+                               (list (logbitp 20 cr4) (logbitp 21 cr4))))
+                     (format t "~&FLOATS ~S~%" (mapcar (lambda (th) (floatp (djos-system::join-thread th))) floats))))
+                 :extra-files (list (cons "/extra/state" (state-elf)))
+                 ;; a CPU model that offers SMEP and SMAP, where the accelerator has them
+                 :qemu-arguments '("-smp" "2" "-cpu" "max") :timeout 300)))
+    (is (search "STATE-STATUSES (42 42)" output) "~A" (subseq output (max 0 (- (length output) 2000))))
+    (is (search "FLOATS (T T)" output))
+    (let* ((p (search "SMEP-SMAP " output))
+           (line (and p (subseq output (+ p 10) (position #\Newline output :start p)))))
+      (is (stringp line) "no SMEP-SMAP line")
+      (when line
+        (format t "~&; SMEP-SMAP (offered) (on): ~A~%" line)
+        (with-input-from-string (in line)
+          (is (equal (read in) (read in))))))))
+
 ;;; ---- device interrupts and blocking (M6, D47)
 
 (test blocking-waits

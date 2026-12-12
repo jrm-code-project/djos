@@ -5,6 +5,28 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Files and memory for ring 3 (D85, STRATEGY.md M11 step 4, 2026-12-12): CLC-QEMU
+  `busybox-on-volumes` (11 checks), `ring3-state-preserved` (4) and CLC `sha256-matches-fips` (3)
+  pass, and so does the full run with `--selfhost` under WHPX, 1880 checks, none failing.
+  - busybox 1.35.0 (static, musl; pinned by size and SHA-256, fetched once into `build/busybox/`)
+    is copied onto a FAT32 volume beside an LFS volume, both mounted by `mount-disks`. From
+    `/djos/bin/busybox`, `run-program` runs `cat` (absolute and relative to the working directory
+    `/lfsdata`), `ls` of a directory and of a volume's root, `wc` of two files with the total,
+    `sha256sum` of a 100,000-byte file and a text file, `sh -c "echo ... > /lfsdata/out.txt"`
+    (a file Lisp then reads) and `cat` of a missing file (status 1, musl's message, so `errno` in
+    its TLS through the FS base works). Every output equals what the host computes, field by
+    field for `wc`, and no system call failed.
+  - A hand-written program sets its FS base, all sixteen XMM registers and MXCSR (round toward
+    zero), then checks them after each of 20,000 system calls while two Lisp threads compute with
+    floats on two CPUs; two copies run at once and both find everything unchanged. With the
+    FXRSTOR replaced by NOPs both exit 1, so the test sees a lost state.
+  - QEMU's default CPU model under WHPX offers neither SMEP nor SMAP; with `-cpu max` both are
+    offered and the kernel turns both on (`%cr4`), and both tests above run that way.
+  - `GENERIC-USER-COPY` is now the only way Lisp reaches ring-3 memory.
+  - Not done yet: no page of a process is unmapped and no frame given back (`munmap` and
+    `mprotect` succeed without effect); a file is read whole at `open`; no console input for
+    programs; `fork`, signals and threads of a process are later steps.
+
 - System calls and a static ELF (D85, STRATEGY.md M11 step 3, 2026-12-12): CLC-QEMU `elf-program`
   (`-smp 2`, 8 checks) passes, and so does the full run with `--selfhost` under WHPX, 1862 checks, none failing.
   - An ELF executable written on the host (`elf-image.lisp`; code by LAP; four `PT_LOAD`

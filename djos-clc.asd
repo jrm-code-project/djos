@@ -27,4 +27,5 @@
                (:file "clc-lfs" :depends-on ("clc-genesis"))
                (:file "clc-ntfs" :depends-on ("clc-lfs"))
                (:file "clc-security" :depends-on ("clc-lfs"))
-               (:file "clc-graphics" :depends-on ("clc-genesis"))))
+               (:file "clc-graphics" :depends-on ("clc-genesis"))
+               (:file "clc-programs" :depends-on ("clc-lfs"))))

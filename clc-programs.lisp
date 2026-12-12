@@ -1,0 +1,209 @@
+;;; -*- mode: lisp; -*-
+;;; Foreign programs on the target (D85; STRATEGY.md M11 step 4): a pinned static busybox (musl),
+;;; fetched once into build/busybox/ and checked against its SHA-256, run by RUN-PROGRAM on files of
+;;; a mounted FAT32 volume and an LFS volume; its output is compared with what the host computes.
+
+(in-package "DJOS-CLC-TEST")
+
+(defparameter *busybox*
+  '(:url "https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox"
+    :version "1.35.0-x86_64-linux-musl"
+    :size 1131168
+    :sha256 "6e123e7f3202a8c1e9b1f94d8941580a25135382b99e8d3e34fb858bba311348")
+  "The static busybox the tests run (STRATEGY.md M11: pinned, checksummed static binaries).")
+
+;;; SHA-256 (FIPS 180-4), for the pin and for checking sha256sum's output
+
+(defparameter *sha256-k*
+  (coerce '(#x428a2f98 #x71374491 #xb5c0fbcf #xe9b5dba5 #x3956c25b #x59f111f1 #x923f82a4 #xab1c5ed5
+            #xd807aa98 #x12835b01 #x243185be #x550c7dc3 #x72be5d74 #x80deb1fe #x9bdc06a7 #xc19bf174
+            #xe49b69c1 #xefbe4786 #x0fc19dc6 #x240ca1cc #x2de92c6f #x4a7484aa #x5cb0a9dc #x76f988da
+            #x983e5152 #xa831c66d #xb00327c8 #xbf597fc7 #xc6e00bf3 #xd5a79147 #x06ca6351 #x14292967
+            #x27b70a85 #x2e1b2138 #x4d2c6dfc #x53380d13 #x650a7354 #x766a0abb #x81c2c92e #x92722c85
+            #xa2bfe8a1 #xa81a664b #xc24b8b70 #xc76c51a3 #xd192e819 #xd6990624 #xf40e3585 #x106aa070
+            #x19a4c116 #x1e376c08 #x2748774c #x34b0bcb5 #x391c0cb3 #x4ed8aa4a #x5b9cca4f #x682e6ff3
+            #x748f82ee #x78a5636f #x84c87814 #x8cc70208 #x90befffa #xa4506ceb #xbef9a3f7 #xc67178f2)
+          'vector))
+
+(defun sha256-hex (octets)
+  "The SHA-256 of OCTETS (a vector of bytes) as 64 lower-case hex digits."
+  (flet ((rotr (x n) (logand #xFFFFFFFF (logior (ash x (- n)) (ash x (- 32 n)))))
+         (add (&rest xs) (logand #xFFFFFFFF (apply #'+ xs))))
+    (let* ((length (length octets))
+           (padded (make-array (* 64 (ceiling (+ length 9) 64)) :element-type '(unsigned-byte 8) :initial-element 0))
+           (h (vector #x6a09e667 #xbb67ae85 #x3c6ef372 #xa54ff53a #x510e527f #x9b05688c #x1f83d9ab #x5be0cd19))
+           (w (make-array 64)))
+      (replace padded octets)
+      (setf (aref padded length) #x80)
+      (dotimes (k 8) (setf (aref padded (- (length padded) 1 k)) (ldb (byte 8 (* 8 k)) (* 8 length))))
+      (loop for chunk from 0 below (length padded) by 64
+            do (dotimes (i 16)
+                 (setf (aref w i) (loop for k below 4 sum (ash (aref padded (+ chunk (* 4 i) k)) (* 8 (- 3 k))))))
+               (loop for i from 16 below 64
+                     do (let* ((a (aref w (- i 15))) (b (aref w (- i 2)))
+                               (s0 (logxor (rotr a 7) (rotr a 18) (ash a -3)))
+                               (s1 (logxor (rotr b 17) (rotr b 19) (ash b -10))))
+                          (setf (aref w i) (add (aref w (- i 16)) s0 (aref w (- i 7)) s1))))
+               (let ((a (aref h 0)) (b (aref h 1)) (c (aref h 2)) (d (aref h 3))
+                     (e (aref h 4)) (f (aref h 5)) (g (aref h 6)) (hh (aref h 7)))
+                 (dotimes (i 64)
+                   (let* ((t1 (add hh (logxor (rotr e 6) (rotr e 11) (rotr e 25))
+                                   (logxor (logand e f) (logand (logxor e #xFFFFFFFF) g))
+                                   (aref *sha256-k* i) (aref w i)))
+                          (t2 (add (logxor (rotr a 2) (rotr a 13) (rotr a 22))
+                                   (logxor (logand a b) (logand a c) (logand b c)))))
+                     (setf hh g g f f e e (add d t1) d c c b b a a (add t1 t2))))
+                 (loop for x in (list a b c d e f g hh) for i from 0
+                       do (setf (aref h i) (add (aref h i) x)))))
+      (format nil "~(~{~8,'0X~}~)" (coerce h 'list)))))
+
+;;; The pinned binary
+
+(defun read-octets-file (path)
+  (with-open-file (in path :element-type '(unsigned-byte 8))
+    (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8))))
+      (read-sequence b in)
+      b)))
+
+(defun busybox-octets ()
+  "The pinned busybox, from build/busybox/VERSION/ (fetched with the host's curl when missing, and
+checked against its size and SHA-256 every time)."
+  (let ((file (merge-pathnames (format nil "build/busybox/~A/busybox" (getf *busybox* :version))
+                               (asdf:system-source-directory "djos-clc"))))
+    (unless (probe-file file)
+      (ensure-directories-exist file)
+      ;; checked below, and deleted when it does not match the pin
+      (uiop:run-program (list "curl" "-sSfL" "--max-time" "120" "-o" (uiop:native-namestring file)
+                              (getf *busybox* :url))
+                        :error-output t))
+    (let* ((bytes (read-octets-file file)) (sha (sha256-hex bytes)))
+      (unless (and (= (length bytes) (getf *busybox* :size)) (string= sha (getf *busybox* :sha256)))
+        (delete-file file)
+        (error "~A is ~D bytes with SHA-256 ~A; the pin says ~D and ~A."
+               file (length bytes) sha (getf *busybox* :size) (getf *busybox* :sha256)))
+      bytes)))
+
+(in-suite clc)
+
+(test sha256-matches-fips
+  "SHA-256 of FIPS 180-4's examples."
+  (is (string= (sha256-hex (map 'vector #'char-code "abc"))
+               "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+  (is (string= (sha256-hex #())
+               "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
+  (is (string= (sha256-hex (map 'vector #'char-code "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))
+               "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")))
+
+;;; busybox on FAT32 and LFS
+
+(in-suite clc-qemu)
+
+(defun word-count (octets)
+  (let ((n 0) (in nil))
+    (loop for b across octets
+          do (if (member b '(32 9 10 11 12 13))
+                 (setq in nil)
+                 (unless in (setq in t) (incf n))))
+    n))
+
+(defun busybox-wc-line (octets name)
+  "wc's line for OCTETS: lines, words, bytes, then NAME (compared field by field)."
+  (format nil "~D ~D ~D ~A" (count 10 octets) (word-count octets) (length octets) name))
+
+(defun whitespace-fields (text)
+  (let ((fields '()) (start nil))
+    (loop for i from 0 to (length text)
+          do (let ((white (or (= i (length text)) (member (char text i) '(#\Space #\Tab #\Newline)))))
+               (cond ((and white start) (push (subseq text start i) fields) (setq start nil))
+                     ((and (not white) (null start)) (setq start i)))))
+    (nreverse fields)))
+
+(defun busybox-results (output)
+  "The (arguments status text) of every \"BB \" line of OUTPUT, read back with the host's reader."
+  (let ((results '()) (start 0))
+    (loop for p = (search (format nil "~%BB (") output :start2 start)
+          while p
+          do (with-input-from-string (in output :start (+ p 4))
+               (let ((*read-eval* nil))
+                 (ignore-errors (push (list (read in) (read in) (read in)) results))))
+             (setq start (+ p 1)))
+    (nreverse results)))
+
+(test busybox-on-volumes
+  "A static busybox (musl) from a FAT32 volume runs in ring 3 (D85, STRATEGY.md M11 step 4):
+`cat`, `ls`, `wc` and `sha256sum` on files of the FAT32 volume and of an LFS volume give what the
+host computes, and `echo` writes a file that Lisp then reads."
+  (let* ((busybox (busybox-octets))
+         (directory (uiop:temporary-directory))
+         (fat (merge-pathnames (format nil "djos-bb-fat-~D.img" (random 1000000 (make-random-state t))) directory))
+         (lfs (merge-pathnames (format nil "djos-bb-lfs-~D.img" (random 1000000 (make-random-state t))) directory))
+         (readme (format nil "hello from the host~%second line, five words~%"))
+         (big (fat-test-pattern 100000))
+         (poem (format nil "one two three~%four five~%~%six~%")))
+    (djos-disk-image:write-disk-image
+     fat (list (cons "README.TXT" (map 'vector #'char-code readme))
+               (cons "BIG.BIN" big)
+               (cons "bin/busybox" busybox))
+     :size-mib 64)
+    (write-octets-file lfs (lfs-image-bytes 4096 `(("poem.txt" . ,poem)
+                                                   ("src/a.lisp" . "(a)")
+                                                   ("src/b.lisp" . "(b)"))
+                                            :label "lfsdata" :directories '("src/")))
+    (unwind-protect
+         (let ((output (boot-split
+                        '((in-package "DJOS-CL-USER")
+                          (djos-system::mount-disks)
+                          (flet ((bb (&rest arguments)
+                                   (let* ((status nil)
+                                          (text (with-output-to-string (s)
+                                                  (setq status (djos-system::run-program
+                                                                "/djos/bin/busybox" :arguments arguments
+                                                                :output s :error-output s :directory "/lfsdata")))))
+                                     (format t "~&BB ~S ~S ~S~%" arguments status text))))
+                            (bb "cat" "/djos/readme.txt")
+                            (bb "cat" "poem.txt")
+                            (bb "ls" "/lfsdata/src")
+                            (bb "ls" "/lfsdata")
+                            (bb "wc" "/djos/readme.txt" "/lfsdata/poem.txt")
+                            (bb "sha256sum" "/djos/big.bin" "poem.txt")
+                            (bb "sh" "-c" "echo written by busybox > /lfsdata/out.txt")
+                            (with-open-file (s "/lfsdata/out.txt") (format t "~&OUT ~S~%" (read-line s)))
+                            (bb "cat" "/lfsdata/missing.txt"))
+                          (djos-system::unmount))
+                        :timeout 600 :memory 1024
+                        ;; SMEP and SMAP on: the kernel reaches ring 3's memory only through frames
+                        :qemu-arguments (list "-cpu" "max" "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring fat))
+                                              "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"
+                                              "-drive" (format nil "file=~A,if=none,format=raw,id=blk1" (namestring lfs))
+                                              "-device" "virtio-blk-pci,drive=blk1,disable-legacy=on"))))
+           (let ((results (busybox-results output)))
+             (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
+                    (ran (arguments status text &key fields)
+                      (let ((r (assoc arguments results :test #'equal)))
+                        (is (and r (eql (second r) status)
+                                 (if fields
+                                     (equal (whitespace-fields (third r)) (whitespace-fields text))
+                                     (string= (third r) text)))
+                            "busybox ~S: ~S, expected ~S ~S" arguments r status text))))
+               (let ((r (map 'vector #'char-code readme)) (p (map 'vector #'char-code poem)))
+                 (ran '("cat" "/djos/readme.txt") 0 readme)
+                 (ran '("cat" "poem.txt") 0 poem)
+                 (ran '("ls" "/lfsdata/src") 0 (format nil "a.lisp~%b.lisp~%"))
+                 (ran '("ls" "/lfsdata") 0 (format nil "poem.txt~%src~%"))
+                 (ran '("wc" "/djos/readme.txt" "/lfsdata/poem.txt") 0
+                      (format nil "~A~%~A~%~A~%"
+                              (busybox-wc-line r "/djos/readme.txt")
+                              (busybox-wc-line p "/lfsdata/poem.txt")
+                              (format nil "~D ~D ~D total" (+ (count 10 r) (count 10 p))
+                                      (+ (word-count r) (word-count p)) (+ (length r) (length p))))
+                      :fields t)
+                 (ran '("sha256sum" "/djos/big.bin" "poem.txt") 0
+                      (format nil "~A  /djos/big.bin~%~A  poem.txt~%" (sha256-hex big) (sha256-hex p)))
+                 (ran '("sh" "-c" "echo written by busybox > /lfsdata/out.txt") 0 "")
+                 (has "OUT \"written by busybox\"")
+                 (ran '("cat" "/lfsdata/missing.txt") 1
+                      (format nil "cat: can't open '/lfsdata/missing.txt': No such file or directory~%"))
+                 (is (not (search ";; system call" output)) "a system call failed")
+                 (has "DJOS: compiled code returned")))))
+      (ignore-errors (delete-file fat))
+      (ignore-errors (delete-file lfs)))))
