@@ -182,7 +182,8 @@ an octet vector."
                  (bytes (* n %+sector-bytes+))
                  (base (* done %+sector-bytes+)))
             (%block-request d 0 (+ first done) bytes)
-            (dotimes (i bytes) (setf (aref out (+ base i)) (%mem-ref8 (+ buffer i))))
+            (let ((data (%octet-data out)))   ; by the octet vector: AREF's general path is slow
+              (dotimes (i bytes) (%octet-set data (+ base i) (%mem-ref8 (+ buffer i)))))
             (incf done n)))
         (incf (block-device-reads d) count)))
     out))
@@ -203,7 +204,10 @@ an octet vector."
           (let* ((n (min (- count done) (floor (block-device-max-bytes d) %+sector-bytes+)))
                  (bytes (* n %+sector-bytes+))
                  (base (* done %+sector-bytes+)))
-            (dotimes (i bytes) (%mem-set8 (+ buffer i) (aref octets (+ base i))))
+            (let ((data (%octet-data octets)))
+              (if data
+                  (dotimes (i bytes) (%mem-set8 (+ buffer i) (%octet-ref data (+ base i))))
+                  (dotimes (i bytes) (%mem-set8 (+ buffer i) (aref octets (+ base i))))))
             (%block-request d 1 (+ first done) bytes)
             (incf done n)))
         (incf (block-device-writes d) count)))

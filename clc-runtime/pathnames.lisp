@@ -407,6 +407,16 @@
 ;;;   :DIRECTORY-P rest      -> true when the directory exists
 ;;;   :MAKE-DIRECTORY rest   -> makes one directory, whose parent exists
 ;;;   :FILES rest recursive  -> the rests of the files in a directory (and its subdirectories)
+;;;   :OPERATIONS rest       -> the operations below the volume does itself (D90; REST is ignored)
+;;; and, files by range (D90), done by the volume when :OPERATIONS names them, else here over :ENTRY
+;;; and :STORE (%FILE-SIZE and the functions after it), so that callers see one protocol:
+;;;   :SIZE rest                      -> the file's length in bytes, or NIL when there is no such file
+;;;   :READ-RANGE rest offset count   -> an octet vector of the COUNT bytes from OFFSET (fewer at the
+;;;                                      end of the file, none past it), or NIL when there is no file
+;;;   :WRITE-RANGE rest offset octets -> writes OCTETS at OFFSET, making the file longer if they reach
+;;;                                      past its end (a gap reads as zeros) and creating it if absent
+;;;   :TRUNCATE rest size             -> makes the file SIZE bytes long (zeros added); NIL when there
+;;;                                      is no such file
 ;;; Everything else is the volume in memory.
 
 (defvar %*mounts* '() "The mounted volumes: (mount-point . handler), longest mount point first.")
@@ -436,6 +446,68 @@ file for it."
     (if mount
         (%mount-call mount :store key contents)
         (setf (gethash key %*files*) (cons contents (setq %*file-clock* (+ %*file-clock* 1)))))))
+
+;;; Files by range (D90): a volume's own operations, or the same done over :ENTRY and :STORE
+
+(defun %native-operation-p (mount operation)
+  "True when the volume of MOUNT does OPERATION (:SIZE, :READ-RANGE, ...) itself."
+  (and mount (member operation (funcall (cdr mount) :operations "")) t))
+
+(defun %octet-subseq (octets start end)
+  "A fresh octet vector of the bytes of OCTETS from START to END (copied by REPLACE, not by SUBSEQ's
+list of the elements)."
+  (replace (make-array (- end start) :element-type '(unsigned-byte 8)) octets :start2 start :end2 end))
+
+(defun %entry-octets (key mount)
+  "The bytes of the file KEY on MOUNT (NIL: the volume in memory), an octet vector, or NIL when there
+is no such file."
+  (let ((entry (if mount (%mount-call mount :entry key) (gethash key %*files*))))
+    (and entry (%contents-octets (car entry)))))
+
+(defun %file-size (key)
+  "The length in bytes of the file KEY, or NIL when there is none."
+  (let ((mount (%mount-of key)))
+    (if (%native-operation-p mount :size)
+        (%mount-call mount :size key)
+        (let ((octets (%entry-octets key mount))) (and octets (length octets))))))
+
+(defun %file-read-range (key offset count)
+  "The COUNT bytes of the file KEY from OFFSET, an octet vector (shorter at the end of the file), or
+NIL when there is no such file."
+  (let ((mount (%mount-of key)))
+    (if (%native-operation-p mount :read-range)
+        (%mount-call mount :read-range key offset count)
+        (let ((octets (%entry-octets key mount)))
+          (and octets
+               (let* ((start (min offset (length octets))) (end (min (length octets) (+ offset count))))
+                 (%octet-subseq octets start end)))))))
+
+(defun %file-write-range (key offset octets)
+  "Writes the octet vector OCTETS into the file KEY at OFFSET, making the file longer when they reach
+past its end (zeros in a gap) and creating it when there is none."
+  (let ((mount (%mount-of key)))
+    (if (%native-operation-p mount :write-range)
+        (%mount-call mount :write-range key offset octets)
+        (let* ((old (or (%entry-octets key mount) (make-array 0 :element-type '(unsigned-byte 8))))
+               (end (+ offset (length octets)))
+               (new (if (> end (length old))
+                        (replace (make-array end :element-type '(unsigned-byte 8) :initial-element 0) old)
+                        (%octet-subseq old 0 (length old)))))
+          (replace new octets :start1 offset)
+          (%store-file key new)))
+    t))
+
+(defun %file-truncate (key size)
+  "Makes the file KEY SIZE bytes long, cutting it or adding zeros; NIL when there is no such file."
+  (let ((mount (%mount-of key)))
+    (if (%native-operation-p mount :truncate)
+        (%mount-call mount :truncate key size)
+        (let ((old (%entry-octets key mount)))
+          (when old
+            (let ((new (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
+              (replace new old)
+              (%store-file key new)
+              t))))))
 
 (defun probe-file (pathspec)
   ;; a directory exists on the volume in memory once it is made or holds a file (Quicklisp's setup

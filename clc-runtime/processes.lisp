@@ -85,7 +85,7 @@
 (defconstant %+at-fdcwd+ -100)
 (defconstant %+eperm+ 1) (defconstant %+esrch+ 3) (defconstant %+eintr+ 4) (defconstant %+eagain+ 11)
 (defconstant %+etimedout+ 110) (defconstant %+espipe+ 29)
-(defconstant %+echild+ 10) (defconstant %+epipe+ 32) (defconstant %+enoexec+ 8) (defconstant %+eacces+ 13)
+(defconstant %+eio+ 5) (defconstant %+echild+ 10) (defconstant %+epipe+ 32) (defconstant %+enoexec+ 8) (defconstant %+eacces+ 13)
 
 ;;; Ring-3 memory
 
@@ -182,7 +182,8 @@ not mapped or longer than LIMIT."
 (defstruct (%vma (:constructor %make-vma (start end protection &optional source (offset 0))) (:copier nil))
   start end                             ; page-aligned: [start, end)
   protection                            ; bit 0 read, 1 write, 2 execute; 0 none
-  source                                ; a file mapping's bytes (D88), an octet vector; NIL: zeros
+  source                                ; a file mapping's (D88): its %OPEN-FILE (D90) or an octet
+                                        ; vector of its bytes; NIL: zeros
   offset)                               ; the file offset of START in SOURCE
 
 (defun %page-up (n) (* 4096 (ceiling n 4096)))
@@ -216,12 +217,15 @@ process's memory lock."
   (and (not (eql 0 (%user-map space page)))
        (let* ((source (%vma-source v))
               (from (and source (+ (%vma-offset v) (- page (%vma-start v)))))
-              (to (and source (min (length source) (+ from 4096)))))
-         (when (and source (< from to))
-           (let ((bytes (make-array (- to from) :element-type '(unsigned-byte 8))))
-             (replace bytes source :start2 from :end2 to)
-             ;; the page was just mapped writable: the copy cannot fault
-             (%user-copy-out (%octet-data bytes) space page (- to from))))
+              ;; a range read of the file (D90), else the bytes
+              (bytes (cond ((null source) nil)
+                           ((not (%open-file-p source))
+                            (%octet-subseq source (min from (length source)) (min (length source) (+ from 4096))))
+                           ((> (%open-file-refs source) 0) (%open-file-read source from 4096))
+                           (t (%file-read-range (%open-file-path source) from 4096)))))
+         (when (and bytes (> (length bytes) 0))
+           ;; the page was just mapped writable: the copy cannot fault
+           (%user-copy-out (%octet-data bytes) space page (length bytes)))
          (unless (= (%vma-protection v) 7)
            (%protect-pages space page (+ page 4096) (%vma-protection v)))
          t)))
@@ -547,6 +551,84 @@ it (:INTERRUPTED)."
 (defun %current-task ()
   (%task-of-thread (%current-thread-object)))
 
+;;; Open files (D90): one per real path for every process, shared by the descriptions open on it;
+;;; the bytes stay on the volume, read and written by range
+
+(defstruct (%open-file (:constructor %make-open-file (path size)) (:copier nil))
+  path                                  ; the real path, a key of the volume
+  size                                  ; the file's length in bytes
+  (refs 0)                              ; the descriptions open on it
+  (window nil) (window-start 0)         ; the bytes last read from the volume, and their offset
+  (lock (make-mutex :name "open file")))
+
+(defvar %*open-files* '() "The open files of programs: (real path . %OPEN-FILE), one per path (D90).")
+(defvar %*open-files-lock* (make-mutex :name "open files"))
+
+(defconstant %+read-window+ 131072 "The bytes a read of an open file takes from the volume at least.")
+
+(defun %path-file-size (path)
+  "The length of the file PATH (a normalized path), or NIL when there is none."
+  (unless (string= path "/")
+    (let ((mount (%mount-of path)))
+      (and (not (and mount (string= (%directory-key path) (car mount))))
+           (%file-size path)))))
+
+(defun %open-file-acquire (path)
+  "The open file of the existing file PATH, made when no description has it open, with one more
+description counted."
+  (call-with-mutex %*open-files-lock*
+                   (lambda ()
+                     (let ((of (cdr (assoc path %*open-files* :test #'string=))))
+                       (unless of
+                         (setq of (%make-open-file path (or (%path-file-size path) 0)))
+                         (push (cons path of) %*open-files*))
+                       (incf (%open-file-refs of))
+                       of))))
+
+(defun %open-file-release (of)
+  "A description open on OF closed: forgotten after the last."
+  (call-with-mutex %*open-files-lock*
+                   (lambda ()
+                     (when (<= (decf (%open-file-refs of)) 0)
+                       (setq %*open-files* (remove of %*open-files* :key #'cdr))))))
+
+(defun %open-file-read (of offset count)
+  "Up to COUNT bytes of OF from OFFSET, an octet vector (none at or past its end)."
+  (call-with-mutex
+   (%open-file-lock of)
+   (lambda ()
+     (let ((end (min (%open-file-size of) (+ offset (max count 0)))))
+       (if (>= offset end)
+           (make-array 0 :element-type '(unsigned-byte 8))
+           (let ((window (%open-file-window of)) (start (%open-file-window-start of)))
+             (unless (and window (<= start offset) (<= end (+ start (length window))))
+               (setq window (or (%file-read-range (%open-file-path of) offset (max (- end offset) %+read-window+))
+                                (make-array 0 :element-type '(unsigned-byte 8)))
+                     start offset)
+               (setf (%open-file-window of) window (%open-file-window-start of) start))
+             (%octet-subseq window (min (- offset start) (length window))
+                            (max (min (- offset start) (length window)) (min (length window) (- end start))))))))))
+
+(defun %open-file-write (of offset bytes append)
+  "Writes BYTES into OF at OFFSET, or at its end when APPEND (taken under its lock); the offset
+after them."
+  (call-with-mutex
+   (%open-file-lock of)
+   (lambda ()
+     (let ((at (if append (%open-file-size of) offset)))
+       (setf (%open-file-window of) nil)
+       (%file-write-range (%open-file-path of) at bytes)
+       (setf (%open-file-size of) (max (%open-file-size of) (+ at (length bytes))))
+       (+ at (length bytes))))))
+
+(defun %open-file-truncate (of size)
+  "Makes OF SIZE bytes long."
+  (call-with-mutex (%open-file-lock of)
+                   (lambda ()
+                     (setf (%open-file-window of) nil)
+                     (%file-truncate (%open-file-path of) size)
+                     (setf (%open-file-size of) size))))
+
 ;;; Descriptors
 
 (defstruct (%file-descriptor (:conc-name %fdes-) (:copier nil))
@@ -554,11 +636,11 @@ it (:INTERRUPTED)."
   (refs 0)                              ; the descriptors, in every process, that hold it (D89)
   (pipe nil)                            ; a pipe end's %PIPE
   path
-  (data nil)                            ; a file's bytes, an adjustable octet vector
+  (file nil)                            ; a regular file's %OPEN-FILE (D90)
+  (data nil)                            ; a :file without one: its bytes, an octet vector (/proc/self/maps)
   (position 0)
   (writable nil)
   (append nil)
-  (dirty nil)
   (names nil)                           ; a directory's entries, from getdents64's first call
   (direction :output)                   ; a console's: :input, :output or :error
   (nonblock nil)                        ; O_NONBLOCK
@@ -580,11 +662,13 @@ it (:INTERRUPTED)."
     fd))
 
 (defun %fdes-release (descriptor)
-  "One descriptor of DESCRIPTOR's was closed: a file is written back, and when no descriptor holds
-it any more, a pipe end closes (D89)."
-  (%fd-flush descriptor)
+  "One descriptor of DESCRIPTOR's was closed: when no descriptor holds it any more, a pipe end
+closes (D89), and a file's open file counts one description less (D90)."
   (when (<= (decf (%fdes-refs descriptor)) 0)
-    (let ((pipe (%fdes-pipe descriptor)))
+    (let ((pipe (%fdes-pipe descriptor)) (file (%fdes-file descriptor)))
+      (when file
+        (setf (%fdes-file descriptor) nil)
+        (%open-file-release file))
       (when pipe
         (call-with-mutex (%pipe-lock pipe)
                          (lambda ()
@@ -602,11 +686,6 @@ it any more, a pipe end closes (D89)."
              (%fdes-release d)
              0))))
 
-(defun %fd-flush (descriptor)
-  (when (%fdes-dirty descriptor)
-    (%store-file (%fdes-path descriptor) (coerce (%fdes-data descriptor) '(simple-array (unsigned-byte 8) (*))))
-    (setf (%fdes-dirty descriptor) nil)))
-
 (defun %process-close-all (process)
   (dotimes (fd (length (process-descriptors process)))
     (ignore-errors (%fd-close process fd))))
@@ -623,21 +702,37 @@ it any more, a pipe end closes (D89)."
          (truncate (logtest flags #o1000)) (append (logtest flags #o2000))
          (directory-only (logtest flags #o200000))
          (directory (%path-directory-p path))
-         (bytes (and (not directory) (%path-file-octets path))))
+         (exists (and (not directory) (%path-file-size path))))
     (cond (directory
            (if (/= access 0)
                (- %+eisdir+)
                (%fd-install process (make-%file-descriptor :kind :directory :path path))))
-          (directory-only (if bytes (- %+enotdir+) (- %+enoent+)))
-          ((and bytes create exclusive) (- %+eexist+))
-          ((and (null bytes) (not create)) (- %+enoent+))
-          ((and (null bytes) (not (%path-directory-p (%normalize-path ".." path)))) (- %+enoent+))
+          (directory-only (if exists (- %+enotdir+) (- %+enoent+)))
+          ((and exists create exclusive) (- %+eexist+))
+          ((and (null exists) (not create)) (- %+enoent+))
+          ((and (null exists) (not (%path-directory-p (%normalize-path ".." path)))) (- %+enoent+))
           (t (let ((writable (/= access 0)))
-               (%fd-install process
-                            (make-%file-descriptor
-                             :kind :file :path path :writable writable :append append
-                             :data (%octet-buffer (if (or truncate (null bytes)) #() bytes))
-                             :dirty (and writable (or truncate (null bytes))))))))))
+               ;; the file made when absent, then its open file (D90), truncated by O_TRUNC
+               (unless exists (%store-file path (make-array 0 :element-type '(unsigned-byte 8))))
+               (let ((file (%open-file-acquire path)))
+                 (when (and writable truncate (/= (%open-file-size file) 0))
+                   (%open-file-truncate file 0))
+                 (%fd-install process
+                              (make-%file-descriptor :kind :file :path path :writable writable :append append
+                                                     :file file))))))))
+
+(defun %fdes-size (descriptor)
+  "The length of the file of DESCRIPTOR, a :FILE: its open file's, or its bytes'."
+  (let ((file (%fdes-file descriptor)))
+    (if file (%open-file-size file) (length (%fdes-data descriptor)))))
+
+(defun %fdes-range (descriptor offset count)
+  "Up to COUNT bytes of the file of DESCRIPTOR, a :FILE, from OFFSET: an octet vector."
+  (let ((file (%fdes-file descriptor)))
+    (if file
+        (%open-file-read file offset count)
+        (let* ((data (%fdes-data descriptor)) (start (min offset (length data))))
+          (%octet-subseq data start (min (length data) (+ start count)))))))
 
 (defun %fd-read (process descriptor address count)
   (case (%fdes-kind descriptor)
@@ -648,11 +743,16 @@ it any more, a pipe end closes (D89)."
     (:pipe-read (%pipe-read process (%current-task) descriptor address count))
     (:pipe-write (- %+ebadf+))
     (:directory (- %+eisdir+))
-    (t (let* ((data (%fdes-data descriptor)) (position (%fdes-position descriptor))
-              (n (max 0 (min count (- (length data) position)))))
+    (t (let* ((file (%fdes-file descriptor))
+              (position (%fdes-position descriptor))
+              (data (if file
+                        (%open-file-read file position count)
+                        (%fdes-data descriptor)))
+              (start (if file 0 position))
+              (n (max 0 (min count (- (length data) start)))))
          (if (= n 0)
              0
-             (if (%user-write (process-space process) address data :start position :end (+ position n))
+             (if (%user-write (process-space process) address data :start start :end (+ start n))
                  (progn (setf (%fdes-position descriptor) (+ position n)) n)
                  (- %+efault+)))))))
 
@@ -679,6 +779,13 @@ it any more, a pipe end closes (D89)."
           ((eq (%fdes-kind descriptor) :epoll) (- %+einval+))
           ((eq (%fdes-kind descriptor) :directory) (- %+eisdir+))
           ((not (%fdes-writable descriptor)) (- %+ebadf+))
+          ((%fdes-file descriptor)          ; through to the volume (D90)
+           (handler-case
+               (progn (setf (%fdes-position descriptor)
+                            (%open-file-write (%fdes-file descriptor) (%fdes-position descriptor) bytes
+                                              (%fdes-append descriptor)))
+                      count)
+             (file-error () (- %+eio+))))
           (t (let* ((data (%fdes-data descriptor))
                     (position (if (%fdes-append descriptor) (length data) (%fdes-position descriptor)))
                     (end (+ position count)))
@@ -690,7 +797,7 @@ it any more, a pipe end closes (D89)."
                    (setf (fill-pointer data) end)
                    (fill data 0 :start old :end end)))
                (replace data bytes :start1 position)
-               (setf (%fdes-position descriptor) end (%fdes-dirty descriptor) t)
+               (setf (%fdes-position descriptor) end)
                count)))))
 
 (defun %stat-bytes (kind path size)
@@ -711,14 +818,14 @@ that is none of DJOS's files (D89)."
 (defun %path-stat (path)
   "The stat bytes of the normalized PATH, or NIL when nothing is there."
   (cond ((%path-directory-p path) (%stat-bytes :directory path 4096))
-        (t (let ((bytes (%path-file-octets path)))
-             (and bytes (%stat-bytes :file path (length bytes)))))))
+        (t (let ((size (%path-file-size path)))
+             (and size (%stat-bytes :file path size))))))
 
 (defun %fd-stat (descriptor)
   (case (%fdes-kind descriptor)
     (:console (%stat-bytes :console nil 0))
     (:directory (%stat-bytes :directory (%fdes-path descriptor) 4096))
-    (:file (%stat-bytes :file (%fdes-path descriptor) (length (%fdes-data descriptor))))
+    (:file (%stat-bytes :file (%fdes-path descriptor) (%fdes-size descriptor)))
     ((:pipe-read :pipe-write) (%stat-bytes :fifo nil 0))
     (t (%stat-bytes :console nil 0))))
 
@@ -870,7 +977,7 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
              (cond ((null d) (- %+ebadf+))
                    ((not (eq (%fdes-kind d) :file)) (- %+einval+))
                    (t (let ((new (case a2 (0 a1) (1 (+ (%fdes-position d) a1))
-                                   (2 (+ (length (%fdes-data d)) a1)) (t -1))))
+                                   (2 (+ (%fdes-size d) a1)) (t -1))))
                         (if (< new 0) (- %+einval+) (setf (%fdes-position d) new)))))))
         ((9 10 11 12)                                                                      ; mmap, mprotect, munmap, brk
          (call-with-mutex (process-memory-lock process)
@@ -1026,11 +1133,10 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
               (cond ((or (null out) (null in)) (- %+ebadf+))
                     ((not (eq (%fdes-kind in) :file)) (- %+einval+))
                     (t (let* ((start (if (= a2 0) (%fdes-position in) (%user-u64 space a2)))
-                              (data (%fdes-data in))
-                              (end (and start (min (length data) (+ start (max a3 0))))))
+                              (data (and start (%fdes-range in start (max a3 0)))))
                          (cond ((null start) (- %+efault+))
-                               ((>= start end) 0)
-                               (t (let ((n (%fd-write-octets process out (subseq data start end))))
+                               ((= (length data) 0) 0)
+                               (t (let ((n (%fd-write-octets process out data)))
                                     (when (> n 0)
                                       (if (= a2 0)
                                           (setf (%fdes-position in) (+ start n))
@@ -1042,11 +1148,23 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
                               (stat-at a0 a1))))
                (if stat (put-bytes a4 (%statx-bytes stat)) (- %+enoent+))))
         (137 (let ((path (path-at %+at-fdcwd+ a0)))                                       ; statfs
-               (if (and path (or (%path-directory-p path) (%path-file-octets path)))
+               (if (and path (or (%path-directory-p path) (%path-file-size path)))
                    (put-bytes a1 (%statfs-bytes))
                    (- %+enoent+))))
         (138 (if (fd a0) (put-bytes a1 (%statfs-bytes)) (- %+ebadf+)))                     ; fstatfs
         (221 (if (fd a0) 0 (- %+ebadf+)))                                                  ; fadvise64: advice taken
+        (77 (let ((d (fd a0)))                                                             ; ftruncate (D90)
+              (cond ((null d) (- %+ebadf+))
+                    ((or (not (%fdes-file d)) (not (%fdes-writable d))) (- %+einval+))
+                    ((< a1 0) (- %+einval+))
+                    (t (%open-file-truncate (%fdes-file d) a1) 0))))
+        (76 (let ((path (path-at %+at-fdcwd+ a0)))                                         ; truncate (D90)
+              (cond ((or (null path) (null (%path-file-size path))) (- %+enoent+))
+                    ((< a1 0) (- %+einval+))
+                    (t (let ((file (%open-file-acquire path)))
+                         (unwind-protect (%open-file-truncate file a1) (%open-file-release file)))
+                       0))))
+        ((74 75) (if (fd a0) 0 (- %+ebadf+)))                                              ; fsync, fdatasync: written through
         (111 (process-pgid process))                                                       ; getpgrp
         (95 (prog1 (process-umask process) (setf (process-umask process) (logand a0 #o777)))) ; umask
         (41 -97)                                                                           ; socket: -EAFNOSUPPORT
@@ -1137,7 +1255,7 @@ was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last
                       (- %+eexist+))
                      (t (when fixed (%sys-munmap process start size))
                         (%vma-add process start (+ start size) (%linux-protection prot)
-                                  (and d (%fdes-data d)) (if d offset 0))
+                                  (and d (or (%fdes-file d) (%fdes-data d))) (if d offset 0))
                         start)))))))
 
 (defun %sys-munmap (process address length)

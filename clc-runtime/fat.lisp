@@ -151,6 +151,8 @@ ones, else the whole disk when it holds a FAT32, an NTFS or an LFS volume."
   (fat-cache (make-hash-table))         ; FAT sector (from the first FAT) -> its 512 bytes
   (fat-dirty '())                       ; FAT sectors changed and not yet written
   (next-free 2)
+  (chains (make-hash-table))            ; first cluster -> its chain, a simple vector (D90); emptied
+                                        ; whenever the FAT changes
   mount-point
   (mutex (make-mutex :name "volume")))
 
@@ -183,6 +185,7 @@ ones, else the whole disk when it holds a FAT32, an NTFS or an LFS volume."
 (defun %fat-set (v c value)
   (let* ((s (floor (* c 4) 512)) (sector (%fat-sector v s)) (o (mod (* c 4) 512)))
     (%set-le32 sector o (logior (logand (%le32 sector o) #xF0000000) (logand value #x0FFFFFFF)))
+    (when (plusp (hash-table-count (%volume-chains v))) (clrhash (%volume-chains v)))
     (pushnew s (%volume-fat-dirty v))))
 
 (defun %fat-write (v)
@@ -648,6 +651,148 @@ old one deleted, flush."
                     (list (concatenate 'string prefix (%dirent-name e)))))
               (%parse-directory (%read-directory v cluster))))))
 
+;;; Files by range (D90): reads of the clusters that hold the range, writes in place, new clusters
+;;; linked to the tail, then the directory entry
+
+(defun %file-clusters (v first)
+  "The chain from cluster FIRST as a vector with a fill pointer (empty for 0), cached until the FAT
+changes; a write that makes the file longer pushes its new clusters onto it."
+  (or (and (plusp first) (gethash first (%volume-chains v)))
+      (let* ((chain (%chain v first))
+             (clusters (make-array (length chain) :adjustable t :fill-pointer (length chain))))
+        ;; by index: :INITIAL-CONTENTS copies a long list through more memory than the heap has
+        (do ((k 0 (+ k 1)) (c chain (cdr c))) ((null c)) (setf (aref clusters k) (car c)))
+        (when (plusp first) (setf (gethash first (%volume-chains v)) clusters))
+        clusters)))
+
+(defun %vol-file (v rest)
+  "The directory entry of the file REST, or NIL; then its directory's bytes and chain."
+  (multiple-value-bind (directory name e bytes chain) (%resolve v rest)
+    (declare (ignore name))
+    (if (and directory e (not (%dirent-directory-p e)))
+        (values e bytes chain)
+        nil)))
+
+(defun %vol-size (v rest)
+  (let ((e (%vol-file v rest))) (and e (%dirent-size e))))
+
+(defun %clusters-span (v clusters start end function)
+  "Calls FUNCTION for each run of consecutive clusters of CLUSTERS that holds bytes of [START, END)
+of the file: with the run's first sector, the run's part of the range, as a first and an end byte
+of the file, and the file byte at that first sector."
+  (let* ((cb (%cluster-bytes v)) (last (floor (- end 1) cb)) (k (floor start cb)))
+    (when (>= last (length clusters))
+      (setf (%volume-read-only v) t)
+      (%volume-error v "a cluster chain from ~D is shorter than its file"
+                     (if (plusp (length clusters)) (aref clusters 0) 0)))
+    (do () ((> k last))
+      (let ((n 1))
+        (do () ((not (and (<= (+ k n) last) (= (aref clusters (+ k n)) (+ (aref clusters k) n)))))
+          (incf n))
+        (let* ((run-start (* k cb))
+               (a (max start run-start)) (b (min end (* (+ k n) cb)))
+               (s0 (floor (- a run-start) 512)))
+          (funcall function (+ (%cluster-sector v (aref clusters k)) s0) a b (+ run-start (* 512 s0))))
+        (incf k n)))))
+
+(defun %vol-read-range (v rest offset count)
+  "The COUNT bytes of the file REST from OFFSET (fewer at its end), read from the clusters that hold
+them; NIL when there is no such file."
+  (let ((e (%vol-file v rest)))
+    (when e
+      (let* ((size (%dirent-size e))
+             (start (min offset size)) (end (min size (+ offset (max count 0))))
+             (out (%octets (max 0 (- end start)))))
+        (when (< start end)
+          (%clusters-span v (%file-clusters v (%dirent-cluster e)) start end
+                          (lambda (sector a b at)
+                            (let ((bytes (%vread v sector (ceiling (- b at) 512))))
+                              (replace out bytes :start1 (- a start) :start2 (- a at) :end2 (- b at))))))
+        out))))
+
+(defun %vol-patch-dirent (v bytes chain e cluster size)
+  "Writes E's first CLUSTER, SIZE and the time now into its directory (BYTES on CHAIN), then flushes."
+  (multiple-value-bind (date time) (%fat-now)
+    (let ((o (%dirent-offset e)))
+      (%set-le16 bytes (+ o 20) (ash cluster -16)) (%set-le16 bytes (+ o 26) (logand cluster #xFFFF))
+      (%set-le32 bytes (+ o 28) size)
+      (%set-le16 bytes (+ o 22) time) (%set-le16 bytes (+ o 24) date)
+      (%write-directory-range v bytes chain o (+ o 32))))
+  (%vflush v))
+
+(defun %vol-write-range (v rest offset octets)
+  "Writes OCTETS into the file REST at OFFSET (D90), creating it when there is none: the bytes in
+place, and in new clusters (zeros in a gap), flush; the new clusters linked to the tail, flush; the
+directory entry's size, flush."
+  (%check-writable v)
+  (unless (%vol-file v rest)
+    (multiple-value-bind (directory name e) (%resolve v rest)
+      (declare (ignore name))
+      (unless directory (%file-error rest "no directory for ~A" rest))
+      (when e (%file-error rest "~A is a directory" rest)))
+    (%vol-store v rest (%octets 0)))
+  (multiple-value-bind (e bytes chain) (%vol-file v rest)
+    (let* ((size (%dirent-size e))
+           (end (+ offset (length octets))) (new-size (max size end))
+           (from (min offset size))
+           (clusters (%file-clusters v (%dirent-cluster e)))
+           (old-count (length clusters))
+           (needed (ceiling new-size (%cluster-bytes v)))
+           (new '())
+           (linked nil))
+      (when (> new-size #xFFFFFFFF) (%file-error rest "~A: a FAT32 file holds less than 4 GiB" rest))
+      (when (> needed old-count) (setq new (%allocate v (- needed old-count))))
+      ;; the new clusters on the cached chain, taken off again unless they are linked
+      (dolist (c new) (vector-push-extend c clusters))
+      (unwind-protect
+           (progn
+             (when (< from end)
+               (%clusters-span v clusters from end
+                               (lambda (sector a b at)
+                                 ;; whole sectors; a partial first or last one with old bytes is read first
+                                 (let* ((count (ceiling (- b at) 512)) (buffer (%octets (* 512 count))))
+                                   (when (and (/= a at) (< at size))
+                                     (replace buffer (%vread v sector 1)))
+                                   (when (and (/= 0 (mod (- b at) 512)) (< b size) (or (> count 1) (= a at)))
+                                     (replace buffer (%vread v (+ sector count -1) 1) :start1 (* 512 (- count 1))))
+                                   ;; zeros from the old end to OFFSET, then the octets
+                                   (when (< (max a size) (min b offset))
+                                     (fill buffer 0 :start (- (max a size) at) :end (- (min b offset) at)))
+                                   (when (< (max a offset) b)
+                                     (replace buffer octets :start1 (- (max a offset) at)
+                                                            :start2 (- (max a offset) offset) :end2 (- b offset)))
+                                   (%vwrite v sector buffer)))))
+             (%vflush v)
+             (when new
+               (%link-chain v new)
+               (when (plusp old-count) (%fat-set v (aref clusters (- old-count 1)) (first new)))
+               (%fat-write v)
+               (%vflush v)
+               (setf (gethash (aref clusters 0) (%volume-chains v)) clusters))
+             (setq linked t))
+        (unless linked (setf (fill-pointer clusters) old-count)))
+      (%vol-patch-dirent v bytes chain e (if (plusp (length clusters)) (aref clusters 0) 0) new-size)
+      t)))
+
+(defun %vol-truncate (v rest size)
+  "Makes the file REST SIZE bytes long (D90): zeros written past its end, or the directory entry's
+size, flush, then the clusters past SIZE freed, flush.  NIL when there is no such file."
+  (%check-writable v)
+  (multiple-value-bind (e bytes chain) (%vol-file v rest)
+    (cond ((null e) nil)
+          ((> size (%dirent-size e))
+           (do ((at (%dirent-size e) (+ at 1048576))) ((>= at size) t)
+             (%vol-write-range v rest at (%octets (min 1048576 (- size at))))))
+          (t (let* ((clusters (%file-clusters v (%dirent-cluster e)))
+                    (keep (ceiling size (%cluster-bytes v))))
+               (%vol-patch-dirent v bytes chain e (if (plusp keep) (aref clusters 0) 0) size)
+               (when (< keep (length clusters))
+                 (when (plusp keep) (%fat-set v (aref clusters (- keep 1)) #x0FFFFFFF))
+                 (do ((k keep (+ k 1))) ((>= k (length clusters))) (%fat-set v (aref clusters k) 0))
+                 (%fat-write v)
+                 (%vflush v))
+               t)))))
+
 (defun %volume-handler (v)
   (lambda (operation rest &rest arguments)
     (call-with-mutex (%volume-mutex v)
@@ -661,7 +806,12 @@ old one deleted, flush."
           (:rename (%vol-rename v rest (first arguments)))
           (:directory-p (%vol-directory-p v rest))
           (:make-directory (%vol-make-directory v rest))
-          (:files (%vol-files v rest (first arguments))))))))
+          (:files (%vol-files v rest (first arguments)))
+          (:operations '(:size :read-range :write-range :truncate))
+          (:size (%vol-size v rest))
+          (:read-range (%vol-read-range v rest (first arguments) (second arguments)))
+          (:write-range (%vol-write-range v rest (first arguments) (second arguments)))
+          (:truncate (%vol-truncate v rest (first arguments))))))))
 
 ;;; ---- mounting
 

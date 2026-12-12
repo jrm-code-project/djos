@@ -438,18 +438,20 @@ image, each under the path a program names it by."
   "The files of Alpine's root the test puts on its volume: musl's loader (its C library too),
 the dynamically linked busybox, and apk with the libraries it links.")
 
-(defun run-in-root (files runs)
-  "Boots with FILES ((path . bytes)) on a FAT32 volume, mounted at /djos/, and runs each of RUNS,
-(directory program argument ...), with /djos as the program's root (D88).  Returns the boot's
-output and the (program-and-arguments status text) of each run, status a number or (:signal N).
-The output also has the frame pool's use before and after the runs: \"FRAMES before after\"."
+(defun run-in-root (files runs &key (size-mib 64) (memory 1024) prelude)
+  "Boots with FILES ((path . bytes)) on a FAT32 volume of SIZE-MIB MiB, mounted at /djos/, and runs
+each of RUNS, (directory program argument ...), with /djos as the program's root (D88), after the
+forms PRELUDE.  Returns the boot's output and the (program-and-arguments status text) of each run,
+status a number or (:signal N).  The output also has the frame pool's use before and after the
+runs: \"FRAMES before after\"."
   (let ((disk (merge-pathnames (format nil "djos-root-~D.img" (random 1000000 (make-random-state t)))
                                (uiop:temporary-directory))))
-    (djos-disk-image:write-disk-image disk files :size-mib 64)
+    (djos-disk-image:write-disk-image disk files :size-mib size-mib)
     (unwind-protect
          (let ((output (boot-split
                         `((in-package "DJOS-CL-USER")
                           (djos-system::mount-disks)
+                          ,@prelude
                           (defparameter *frames-before* (djos-system::pool-frames-used))
                           (dolist (run ',runs)
                             (destructuring-bind (directory program &rest arguments) run
@@ -465,7 +467,7 @@ The output also has the frame pool's use before and after the runs: \"FRAMES bef
                           (sleep 1/2)
                           (format t "~&FRAMES ~D ~D~%" *frames-before* (djos-system::pool-frames-used))
                           (djos-system::unmount))
-                        :timeout 600 :memory 1024
+                        :timeout 600 :memory memory
                         :qemu-arguments (list "-cpu" "max" "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
                                               "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
            (values output (busybox-results output)))
@@ -592,3 +594,81 @@ is back where it was once every process is released."
              (numbers (and at (with-input-from-string (in output :start (+ at 7)) (list (read in) (read in))))))
         (is (and numbers (= (first numbers) (second numbers)))
             "the frame pool: ~S before the runs and after" numbers)))))
+
+;;; Files by range (D90, STRATEGY.md M11 step 9): a descriptor refers to an open file, one per path,
+;;; and reads and writes the volume by range, so a program reads a file larger than the heap, and
+;;; descriptors on one file, in one process or several, see each other's writes.
+
+(defparameter *large-file-bytes* (* 300 1024 1024)
+  "The length of the file CLC-QEMU large-files reads: more than the whole arena of a 512 MiB boot,
+which starts at ARENA_BASE (256 MiB) and ends below the top of memory; the test checks it against
+the arena the boot reports.")
+
+(defun large-file-octets (n)
+  "N bytes of a pattern that differs from sector to sector."
+  (let ((v (make-array n :element-type '(unsigned-byte 8))))
+    (dotimes (i n v)
+      (declare (type fixnum i))
+      (setf (aref v i) (logand #xFF (+ (* i 7) (ash i -9) (ash i -18)))))))
+
+(defun md5-hex (octets)
+  "The MD5 of OCTETS as 32 lower-case hex digits (SBCL's sb-md5)."
+  (require :sb-md5)
+  (format nil "~(~{~2,'0X~}~)" (coerce (funcall (intern "MD5SUM-SEQUENCE" "SB-MD5") octets) 'list)))
+
+(defparameter *open-file-script*
+  "echo one >> /work/log
+(echo two >> /work/log)
+sh -c 'echo three >> /work/log'
+exec 3< /work/log
+echo four >> /work/log
+cat <&3
+exec 3<&-
+exec 4> /work/two 5>> /work/two
+echo aaaa >&4
+echo bb >&5
+echo c >&4
+exec 4>&- 5>&-
+cat /work/two
+truncate -s 3 /work/two
+cat /work/two; echo
+printf x | dd of=/work/gap bs=1 seek=1000 2> /dev/null
+wc -c < /work/gap
+tr -d '\\000' < /work/gap; echo
+"
+  "Appends from three processes, a descriptor opened before a write that reads it, two descriptors
+writing one file (one at a position, one appending), truncate, and a write past the end.")
+
+(defparameter *open-file-script-output*
+  (format nil "one~%two~%three~%four~%aaaa~%c~%~%aaa~%1001~%x~%"))
+
+(test large-files
+  "Files by range (D90, STRATEGY.md M11 step 9): busybox reads a file on the FAT32 volume that is
+larger than the boot's whole arena, and md5sum and wc -c agree with the host; a shell script's
+processes share open files: O_APPEND from three processes, a reader sees a later write, two
+descriptors on one file, truncate and a gap that reads as zeros."
+  (let* ((busybox (busybox-octets))
+         (big (large-file-octets *large-file-bytes*))
+         (md5 (md5-hex big))
+         (files (append (mapcar (lambda (name) (cons (format nil "bin/~A" name) busybox))
+                                '("sh" "cat" "md5sum" "wc" "dd" "tr" "truncate"))
+                        (list (cons "test.sh" (map 'vector #'char-code *open-file-script*))
+                              (cons "work/big.bin" big)))))
+    (multiple-value-bind (output results)
+        (run-in-root files '(("/" "/bin/md5sum" "/work/big.bin")
+                             ("/" "/bin/wc" "-c" "/work/big.bin")
+                             ("/" "/bin/sh" "/test.sh"))
+                     :size-mib 400 :memory 512
+                     ;; the arena's size: 32 U, U the nursery's (GC state block +8)
+                     :prelude '((let ((u (+ (djos-system::%mem-ref32 (+ (djos-system::%static-base) 136))
+                                            (ash (djos-system::%mem-ref32 (+ (djos-system::%static-base) 140)) 32))))
+                                  (format t "~&ARENA ~D~%" (* 32 u)))))
+      (check-runs output results
+                  `((("/bin/md5sum" "/work/big.bin") 0 ,(format nil "~A  /work/big.bin~%" md5))
+                    (("/bin/wc" "-c" "/work/big.bin") 0 ,(format nil "~D /work/big.bin~%" *large-file-bytes*))
+                    (("/bin/sh" "/test.sh") 0 ,*open-file-script-output*)))
+      (let* ((at (search "ARENA " output))
+             (arena (and at (parse-integer output :start (+ at 6) :junk-allowed t))))
+        (is (and arena (> *large-file-bytes* arena))
+            "the file (~D bytes) is not larger than the arena (~S bytes)" *large-file-bytes* arena)
+        (format t "~&large-files: arena ~S bytes, file ~D bytes~%" arena *large-file-bytes*)))))

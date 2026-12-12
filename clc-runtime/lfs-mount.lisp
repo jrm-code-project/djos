@@ -58,7 +58,8 @@ there is lost."
                 (:rename (lfs-rename fs (string-right-trim "/" rest) (string-right-trim "/" (first arguments))))
                 (:directory-p (lfs-directory-p fs rest))
                 (:make-directory (lfs-make-directory fs rest))
-                (:files (lfs-files fs rest (first arguments))))
+                (:files (lfs-files fs rest (first arguments)))
+                (:operations '()))            ; files by range through pathnames.lisp (D90)
             (lfs-error (e) (%file-error rest "~A: ~A" rest e))))))))
 
 (defun %lfs-mount (d p at read-only)

@@ -31,6 +31,7 @@
                 (:date (ntfs-file-date fs rest))
                 (:directory-p (ntfs-directory-p fs rest))
                 (:files (ntfs-files fs rest (first arguments)))
+                (:operations '())         ; files by range through pathnames.lisp (D90)
                 ((:store :delete :delete-directory :rename :make-directory)
                  (when (%ntfs-mount-read-only m)
                    (%file-error rest "~A: the NTFS volume at ~A is read-only: ~A" rest (%ntfs-mount-point m)
