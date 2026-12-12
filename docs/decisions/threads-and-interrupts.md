@@ -1568,3 +1568,59 @@ A shell needs more:
   - mapped files shared between processes;
   - `MAP_SHARED` file mappings, which stay whole-file (D72);
   - the heap above 4 GiB.
+
+## D91. The console as a terminal for programs: a line discipline in Lisp, fed by an input thread while a program holds the console (proposed)
+**Status.** Proposed; STRATEGY.md M11's exit.
+
+**Problem.** M11 ends when the listener runs busybox `sh` interactively on the console. Today a
+program's standard input on the console reads as end of file, and `ioctl` answers `-ENOTTY` to
+everything but the process-group calls. An interactive shell needs:
+- to read what is typed, a line at a time with echo and erase, or byte by byte with echo off for
+  its own line editing;
+- the terminal calls: `TCGETS`, `TCSETS`/`TCSETSW`/`TCSETSF`, `TIOCGWINSZ`, `TIOCGPGRP`,
+  `TIOCSPGRP`, `FIONREAD`;
+- Ctrl-C to interrupt the foreground job (a `sleep`, which never reads), and Ctrl-\.
+
+**Decision.**
+- **A terminal, `%terminal`**, for the console: Linux's termios fields (`c_iflag`, `c_oflag`,
+  `c_cflag`, `c_lflag`, `c_cc`, with Linux's defaults), a window size (24 × 80, or the
+  framebuffer terminal's), the foreground process group and the session.
+- **Attached by `run-program :terminal t`.** The program's descriptors 0, 1 and 2 are the
+  terminal, it leads its session and its process group is the foreground. Without `:terminal`
+  nothing changes: descriptors on the console read end of file and are not terminals, as the
+  tests' programs expect.
+- **An input thread while the program holds the console.** It reads the console's bytes
+  (`%console-read-byte`) and does what Linux's line discipline does as each byte arrives:
+  - `ICRNL` turns CR into LF;
+  - with `ISIG`, VINTR (Ctrl-C), VQUIT (Ctrl-\) and VSUSP (Ctrl-Z) signal the foreground
+    process group (SIGINT, SIGQUIT, SIGTSTP) and drop the line being edited;
+  - with `ICANON`, VERASE (DEL or BS), VKILL and VWERASE edit the line, and LF or VEOF (Ctrl-D)
+    hands it to readers; VEOF on an empty line is end of file;
+  - without `ICANON`, every byte goes to readers as it comes;
+  - with `ECHO`, what is typed is echoed (control characters as `^C` with `ECHOCTL`).
+
+  When the program ends, the thread stops, and a byte it has already taken goes back to the
+  listener (`%*console-pushback*`, which `%console-read-byte` returns first).
+- **Reads** take one line (canonical) or what there is (raw: at least VMIN bytes) from the
+  terminal's queue, blocking on the task's wake word as pipe reads do (D89), so a signal
+  interrupts them with -EINTR.
+- **Writes** go to the console byte for byte (the program's bytes are already UTF-8), with
+  `OPOST` and `ONLCR` as Linux's.
+- **`/dev/tty`** opens the terminal for a process attached to it.
+
+**Alternatives.**
+- *Cooking input only when a program reads.* No thread, but Ctrl-C would reach nobody while the
+  foreground job does not read, which is when it is needed.
+- *A pseudo-terminal pair, the listener as the master.* The general design, needed for terminal
+  emulators and `script`; the console is the one terminal M11 needs.
+- *The listener's own line reader for programs.* It knows neither raw mode nor signals.
+
+**Consequences.**
+- The listener runs busybox `sh` interactively over COM1, and on the framebuffer console, which
+  shows the escape sequences ash's line editing writes only as far as the terminal (D82)
+  interprets them.
+- Not covered:
+  - job control: SIGTSTP is sent but stopping a process is not supported (it is ignored), and
+    no SIGTTIN or SIGTTOU guards reads and writes from background groups;
+  - `VMIN`/`VTIME` timeouts (`VTIME` is ignored);
+  - flow control (`IXON`) and `TCSBRK`.
