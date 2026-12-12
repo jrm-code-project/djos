@@ -36,8 +36,10 @@ KERNEL-OPTIONS are more arguments to KERNEL-PROGRAM."
            (final (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t) final-forms)
                                                :name final-name))
            (initrd (initrd-bytes
-                    (append (loop for (name . bytes) in modules
-                                  collect (cons (format nil "/boot/~A.fasl" name) (fasl-bundle (list bytes))))
+                    (append (mapcar (lambda (module)
+                                      (destructuring-bind (name . bytes) module
+                                        (cons (format nil "/boot/~A.fasl" name) (fasl-bundle (list bytes)))))
+                                    modules)
                             (list (cons "/src/compiler.lisp" (compiler-source-text))
                                   (cons "/warm/compiler.fasl" (fasl-bundle (list compiler))))
                             extra-files
@@ -101,10 +103,13 @@ key of djos-kernel::*keyboard-layouts*)."
   (let ((qwerty (list (djos-kernel::keymap-bytes nil :qwerty) (djos-kernel::keymap-bytes t :qwerty)))
         (other (list (djos-kernel::keymap-bytes nil layout) (djos-kernel::keymap-bytes t layout))))
     (map 'string (lambda (c)
-                   (loop for shift below 2
-                         for code = (position (char-code c) (nth shift other))
-                         when code return (code-char (nth code (nth shift qwerty)))
-                         finally (error "No key gives ~S in ~S." c layout)))
+                   (let next ((shift 0))
+                     (if (< shift 2)
+                         (let ((code (position (char-code c) (nth shift other))))
+                           (if code
+                               (code-char (nth code (nth shift qwerty)))
+                               (next (1+ shift))))
+                         (error "No key gives ~S in ~S." c layout))))
          string)))
 
 (defun sendkey-name (char)
@@ -146,33 +151,34 @@ command line."
          (text (make-array 0 :element-type 'character :adjustable t :fill-pointer 0)))
     (unwind-protect
          (progn
-           (loop repeat 80
-                 do (handler-case
-                        (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
-                               (return))
-                      (error () (sleep 0.25))))
+           (dotimes (attempt 80)
+             (handler-case
+                 (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
+                        (return))
+               (error () (sleep 0.25))))
            (let ((stream (funcall (find-symbol "SOCKET-MAKE-STREAM" "SB-BSD-SOCKETS") socket
                                   :input t :output t :buffering :none :external-format :latin-1))
                  (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
-             (loop while (< (get-internal-real-time) deadline)
-                   do (let ((c (read-char-no-hang stream nil :eof)))
-                        (cond ((eq c :eof) (return))
-                              ((null c) (sleep 0.02))
-                              (t (vector-push-extend c text)
-                                 (when (and (listener-prompt-p text) lines)
-                                   (let ((line (pop lines)))
-                                     (if (stringp line)
-                                         (progn (format stream "~A~C" line #\Return) (finish-output stream))
-                                         (let ((m (or monitor (setq monitor (monitor-stream monitor-port)))))
-                                           (loop for c across (second line)
-                                                 do (format m "sendkey ~A~%" (sendkey-name c)) (finish-output m)
-                                                    (sleep 0.05))
-                                           (format m "sendkey ret~%") (finish-output m)))))
-                                 (when (or (search "DJOS: compiled code returned" text) (search "DJOS: genesis: " text :start2 (max 0 (- (length text) 200)))
-                                           (search "halted" text) (search "CLC error" text))
-                                   (when (search "returned" text) (return)))
-                                 (let ((k (search "DJOS: saved image " text :start2 (max 0 (- (length text) 300)))))
-                                   (when (and k (position #\Newline text :start k)) (return)))))))
+             (do () ((>= (get-internal-real-time) deadline))
+               (let ((c (read-char-no-hang stream nil :eof)))
+                 (cond ((eq c :eof) (return))
+                       ((null c) (sleep 0.02))
+                       (t (vector-push-extend c text)
+                          (when (and (listener-prompt-p text) lines)
+                            (let ((line (pop lines)))
+                              (if (stringp line)
+                                  (progn (format stream "~A~C" line #\Return) (finish-output stream))
+                                  (let ((m (or monitor (setq monitor (monitor-stream monitor-port)))))
+                                    (map nil (lambda (c)
+                                               (format m "sendkey ~A~%" (sendkey-name c)) (finish-output m)
+                                               (sleep 0.05))
+                                         (second line))
+                                    (format m "sendkey ret~%") (finish-output m)))))
+                          (when (or (search "DJOS: compiled code returned" text) (search "DJOS: genesis: " text :start2 (max 0 (- (length text) 200)))
+                                    (search "halted" text) (search "CLC error" text))
+                            (when (search "returned" text) (return)))
+                          (let ((k (search "DJOS: saved image " text :start2 (max 0 (- (length text) 300)))))
+                            (when (and k (position #\Newline text :start k)) (return)))))))
              (ignore-errors (close stream))
              (when monitor (ignore-errors (close monitor)))))
       (sb-ext:process-kill process 9)
@@ -218,13 +224,13 @@ ends the boot (test-hyperv-genesis.ps1)."
 (defun monitor-stream (port)
   "A character stream to QEMU's monitor on 127.0.0.1:PORT; its output is drained in the background."
   (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp)))
-    (loop repeat 40
-          do (handler-case (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
-                                  (return))
-               (error () (sleep 0.25))))
+    (dotimes (attempt 40)
+      (handler-case (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
+                           (return))
+        (error () (sleep 0.25))))
     (let ((stream (funcall (find-symbol "SOCKET-MAKE-STREAM" "SB-BSD-SOCKETS") socket
                            :input t :output t :buffering :full :external-format :latin-1)))
-      (sb-thread:make-thread (lambda () (ignore-errors (loop while (read-char stream nil nil))))
+      (sb-thread:make-thread (lambda () (ignore-errors (do () ((not (read-char stream nil nil))))))
                              :name "QEMU monitor drain")
       stream)))
 
@@ -432,14 +438,15 @@ a file; returns the serial output once EXPECT (or a fatal message) shows up or T
                           (djos-kernel:qemu-accelerator-arguments))
                    :wait nil :output nil :error nil)))
     (unwind-protect
-         (loop repeat (* 4 timeout)
-               until (let ((s (read-file-string serial)))
-                       (or (search expect s)
-                           ;; a genesis failure; "initrd of" is the line every boot prints
-                           (let ((p (search "DJOS: genesis: " s :from-end t)))
-                             (and p (not (eql (search "initrd of " s :start2 p) (+ p 15)))))
-                           (search "arena exhausted" s) (search "halted" s) (search "CLC error" s)))
-               do (sleep 0.25))
+         (dotimes (poll (* 4 timeout))
+           (when (let ((s (read-file-string serial)))
+                   (or (search expect s)
+                       ;; a genesis failure; "initrd of" is the line every boot prints
+                       (let ((p (search "DJOS: genesis: " s :from-end t)))
+                         (and p (not (eql (search "initrd of " s :start2 p) (+ p 15)))))
+                       (search "arena exhausted" s) (search "halted" s) (search "CLC error" s)))
+             (return))
+           (sleep 0.25))
       (sb-ext:process-kill process 9)
       (sb-ext:process-wait process))
     (sleep 0.3)
@@ -479,8 +486,9 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
 
 (defun disk-chunk-crcs (disk)
   "The CRC-32 of each MiB of DISK, the digest DISK-FIXED-POINT compares."
-  (loop for start from 0 below (length disk) by (* 1024 1024)
-        collect (djos-disk-image::crc32 disk start (min (length disk) (+ start (* 1024 1024))))))
+  (do ((start 0 (+ start (* 1024 1024)))
+       (crcs '() (cons (djos-disk-image::crc32 disk start (min (length disk) (+ start (* 1024 1024)))) crcs)))
+      ((>= start (length disk)) (nreverse crcs))))
 
 (defparameter *disk-build-script*
   (format nil "(cold-boot)
@@ -506,9 +514,10 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
     (declare (ignore base))
     (multiple-value-bind (out put) (djos-clc::octet-writer length)
       (djos-clc::write-initrd
-       (loop for (name address size) in (djos-system::%initrd-files)
-             collect (let ((address address) (size size))
-                       (cons name (lambda () (djos-system::%memory-bytes address size)))))
+       (mapcar (lambda (file)
+                 (let ((address (second file)) (size (third file)))
+                   (cons (first file) (lambda () (djos-system::%memory-bytes address size)))))
+               (djos-system::%initrd-files))
        put)
       out)))
 (format t \"~~&DISK-BUILD initrd ~~D bytes~~%DISK-BUILD compiling disk-image.lisp~~%\" (length *initrd*))
@@ -519,12 +528,13 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
                                                    (cons \"warm.bundle\" *initrd*))
                                              :size-mib ~D)))
   (format t \"~~&DISK-BUILD disk ~~D bytes~~%\" (length disk))
-  (loop for start from 0 below (length disk) by (* 1024 1024)
-        for index from 0
-        ;; the runtime's CRC-32 (the kernel's routine, native on an octet vector), the same function as
-        ;; disk-image.lisp's portable one, which the host's side uses
-        do (format t \"~~&DISK-BUILD crc ~~D ~~D~~%\" index
-                   (djos-system::%crc32 disk start (min (length disk) (+ start (* 1024 1024)))))))
+  (do ((start 0 (+ start (* 1024 1024)))
+       (index 0 (1+ index)))
+      ((>= start (length disk)))
+    ;; the runtime's CRC-32 (the kernel's routine, native on an octet vector), the same function as
+    ;; disk-image.lisp's portable one, which the host's side uses
+    (format t \"~~&DISK-BUILD crc ~~D ~~D~~%\" index
+            (djos-system::%crc32 disk start (min (length disk) (+ start (* 1024 1024)))))))
 (format t \"~~&DISK-BUILD DONE~~%\")
 " *kernel-source-files* *genesis-dma-pool-bytes* 64)
   "Builds, on the target, the self-host disk it booted from: the kernel compiled and assembled there,
@@ -540,8 +550,8 @@ kernel's source and the disk writer and writes the disk it booted from, byte for
                    :name "djos-disk-fixed-point" :image-mib 64 :selfhost *disk-build-script*
                    :extra-files (list* (cons "/src/genesis.obj" (split-runtime))
                                        (cons "/src/disk-image.lisp" (source "disk-image.lisp"))
-                                       (loop for file in *kernel-source-files*
-                                             collect (cons (format nil "/src/kernel/~A" file) (source file))))))
+                                       (mapcar (lambda (file) (cons (format nil "/src/kernel/~A" file) (source file)))
+                                               *kernel-source-files*))))
            (disk (with-open-file (in image :element-type '(unsigned-byte 8))
                    (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
                      (read-sequence bytes in)
@@ -551,7 +561,9 @@ kernel's source and the disk writer and writes the disk it booted from, byte for
            (output (boot-disk-unattended image :timeout 5400 :expect "DISK-BUILD DONE" :memory 2560)))
       (is (search (format nil "DISK-BUILD disk ~D bytes" (length disk)) output)
           "~A" (subseq output (max 0 (- (length output) 3000))))
-      (let ((differing (loop for crc in (disk-chunk-crcs disk) for index from 0
-                             unless (search (format nil "DISK-BUILD crc ~D ~D~%" index crc) output)
-                               collect index)))
+      (let ((differing (let next ((crcs (disk-chunk-crcs disk)) (index 0) (differing '()))
+                         (cond ((null crcs) (nreverse differing))
+                               ((search (format nil "DISK-BUILD crc ~D ~D~%" index (first crcs)) output)
+                                (next (rest crcs) (1+ index) differing))
+                               (t (next (rest crcs) (1+ index) (cons index differing)))))))
         (is (null differing) "The MiBs ~S differ." differing)))))

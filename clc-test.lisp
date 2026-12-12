@@ -38,19 +38,15 @@
 
 (defun target-backquote-list (x)
   ;; %BACKQUOTE-LIST, clc-runtime/reader.lisp
-  (let ((pieces nil))
-    (loop
-      (cond ((null x) (return))
-            ((or (atom x) (eq (car x) 'target-unquote))
-             (push (target-backquote-expand x) pieces)
-             (return))
-            ((and (consp (car x)) (eq (caar x) 'target-unquote-splicing))
-             (push (list 'copy-list (second (car x))) pieces))
-            ((and (consp (car x)) (eq (caar x) 'target-unquote-nsplicing))
-             (push (second (car x)) pieces))
-            (t (push (list 'list (target-backquote-expand (car x))) pieces)))
-      (setq x (cdr x)))
-    (setq pieces (nreverse pieces))
+  (let ((pieces (let next ((x x) (pieces '()))
+                  (cond ((null x) (nreverse pieces))
+                        ((or (atom x) (eq (car x) 'target-unquote))
+                         (nreverse (cons (target-backquote-expand x) pieces)))
+                        ((and (consp (car x)) (eq (caar x) 'target-unquote-splicing))
+                         (next (cdr x) (cons (list 'copy-list (second (car x))) pieces)))
+                        ((and (consp (car x)) (eq (caar x) 'target-unquote-nsplicing))
+                         (next (cdr x) (cons (second (car x)) pieces)))
+                        (t (next (cdr x) (cons (list 'list (target-backquote-expand (car x))) pieces)))))))
     (if (and pieces (null (cdr pieces)) (consp (car pieces)) (eq (caar pieces) 'list))
         (car pieces)
         (cons 'append pieces))))
@@ -83,22 +79,21 @@
     (djos-clc:read-source-file (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" name)))))
 
 (defun runtime-forms ()
-  (let* ((files (loop for name in *runtime-files* collect (cons name (runtime-file-forms name))))
-         (defined (loop for (nil . forms) in files append (defined-function-names forms))))
-    (append
-     '((djos-system::%compile-mode :host-only))
-     (loop for (name . forms) in files
-           when (member name *macro-files* :test #'string=) append forms)
-     '((djos-system::%compile-mode :normal :dump-macros t))
-     (loop for (name . forms) in files
-           unless (member name *macro-files* :test #'string=)
-             append (traced-file-forms name forms)
-           when (string= name "boot")
-             append (primitive-function-forms defined))
-     '((djos-system::%compile-mode :target-only))
-     (loop for (name . forms) in files
-           when (member name *macro-files* :test #'string=) append (traced-file-forms name forms))
-     '((djos-system::%compile-mode :normal)))))
+  (let* ((files (mapcar (lambda (name) (cons name (runtime-file-forms name))) *runtime-files*))
+         (defined (apply #'append (mapcar (lambda (file) (defined-function-names (cdr file))) files))))
+    (flet ((macro-file? (file) (member (car file) *macro-files* :test #'string=)))
+      (append
+       '((djos-system::%compile-mode :host-only))
+       (apply #'append (mapcar (lambda (file) (and (macro-file? file) (cdr file))) files))
+       '((djos-system::%compile-mode :normal :dump-macros t))
+       (apply #'append (mapcar (lambda (file)
+                                 (append (and (not (macro-file? file)) (traced-file-forms (car file) (cdr file)))
+                                         (and (string= (car file) "boot") (primitive-function-forms defined))))
+                               files))
+       '((djos-system::%compile-mode :target-only))
+       (apply #'append (mapcar (lambda (file) (and (macro-file? file) (traced-file-forms (car file) (cdr file))))
+                               files))
+       '((djos-system::%compile-mode :normal))))))
 
 ;;; ---- the split runtime (COLD.md 6.9, D43): a small genesis unit linked into the kernel, and the
 ;;; other runtime files as warm modules, native FASLs in the initrd that genesis loads in order
@@ -132,8 +127,10 @@ Returns the serial output."
                       (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t) unit-forms)
                                                    :name unit-name)))
            (initrd (initrd-bytes
-                    (append (loop for (name . bytes) in modules
-                                  collect (cons (format nil "/boot/~A.fasl" name) (fasl-bundle (list bytes))))
+                    (append (mapcar (lambda (module)
+                                      (destructuring-bind (name . bytes) module
+                                        (cons (format nil "/boot/~A.fasl" name) (fasl-bundle (list bytes)))))
+                                    modules)
                             extra-files
                             (and unit (list (cons (format nil "/boot/zz-~(~A~).fasl" unit-name) (fasl-bundle (list unit)))))))))
       (boot-bundle (djos-cold::member-frame genesis 0) :timeout timeout :expect expect :initrd initrd
@@ -156,9 +153,10 @@ Returns the serial output."
 ;; other test runs load the machine; a file left behind is not a test failure
 (defun delete-file-patiently (pathname)
   "Deletes PATHNAME, retrying for up to 10 s; gives up quietly."
-  (loop repeat 100
-        until (or (not (probe-file pathname)) (ignore-errors (delete-file pathname) t))
-        do (sleep 0.1)))
+  (dotimes (attempt 100)
+    (when (or (not (probe-file pathname)) (ignore-errors (delete-file pathname) t))
+      (return))
+    (sleep 0.1)))
 
 (defun boot-bundle (bundle &key (timeout 120) (expect "DJOS: compiled code returned") initrd (memory 512)
                                 (dma-pool-bytes djos-kernel::+dma-pool-bytes+) qemu-arguments poll)
@@ -186,15 +184,16 @@ to QEMU's command line; POLL, a function, is called a few times a second while t
                           (append qemu-arguments (djos-kernel:qemu-accelerator-arguments)))
                     :wait nil :output nil :error nil)))
       (unwind-protect
-           (loop repeat (* 20 timeout)
-                 until (let ((s (read-file-string serial)))
-                         ;; the kernel's fatal messages end the run at once
-                         (or (search expect s) (search "DJOS: panic" s) (search "DJOS: PANIC" s)
-                             (search "arena exhausted" s) (search "Unhandled " s) (search "halted" s)
-                             (search "DJOS: stack overflow" s)
-                             (search "CLC error" s) (search "CLC: " s)))
-                 do (when poll (funcall poll))
-                    (sleep 0.05))
+           (dotimes (poll-count (* 20 timeout))
+             (when (let ((s (read-file-string serial)))
+                     ;; the kernel's fatal messages end the run at once
+                     (or (search expect s) (search "DJOS: panic" s) (search "DJOS: PANIC" s)
+                         (search "arena exhausted" s) (search "Unhandled " s) (search "halted" s)
+                         (search "DJOS: stack overflow" s)
+                         (search "CLC error" s) (search "CLC: " s)))
+               (return))
+             (when poll (funcall poll))
+             (sleep 0.05))
         (sb-ext:process-kill process 9)
         (sb-ext:process-wait process))
       (read-file-string serial))))
@@ -213,10 +212,15 @@ false: one unit of the whole runtime and the test forms, linked into the kernel.
 (defun run-target (test-forms &key (timeout 120))
   "Serial output of the runtime plus TEST-FORMS (reported with %REPORT) run on the target."
   (let ((forms (append (list '(in-package "DJOS-CL-USER"))
-                       (loop for f in test-forms for i from 1
-                             collect (if (defining-form? f)
-                                         `(progn ,f (djos-system::%report ,i (list ',(let ((name (second f))) (if (consp name) (car name) name)))))
-                                         `(djos-system::%report-guarded ,i (lambda () (multiple-value-list ,f))))))))
+                       (let next ((fs test-forms) (i 1) (reports '()))
+                         (if (null fs)
+                             (nreverse reports)
+                             (let ((f (first fs)))
+                               (next (rest fs) (1+ i)
+                                     (cons (if (defining-form? f)
+                                               `(progn ,f (djos-system::%report ,i (list ',(let ((name (second f))) (if (consp name) (car name) name)))))
+                                               `(djos-system::%report-guarded ,i (lambda () (multiple-value-list ,f))))
+                                           reports))))))))
     (if *genesis-boot*
         (boot-split forms :timeout timeout)
         (boot-bundle (djos-cold::member-frame (djos-clc::unit-object-bytes (append (runtime-forms) forms) :name "RT" :runtime t) 0)
@@ -258,38 +262,44 @@ needs more than SBCL's default 2 MiB.")
         (text (remove #\Return output)))
     (flet ((line-start? (p) (or (= p 0) (char= (char text (1- p)) #\Newline)))
            (result-end (from)
-             (loop for q = (position #\Newline text :start from) then (position #\Newline text :start (1+ q))
-                   when (or (null q)
-                            (eql (search "CLC-TEST " text :start2 (1+ q)) (1+ q))
-                            (eql (search "DJOS: " text :start2 (1+ q)) (1+ q)))
-                     return (or q (length text)))))
-      (loop with start = 0
-            for p = (search "CLC-TEST " text :start2 start)
-            while p
-            do (if (not (line-start? p))
-                   (setf start (1+ p))
-                   (let* ((rest (+ p 9))
-                          (space (position #\Space text :start rest))
-                          (end (result-end (1+ space))))
-                     (setf (gethash (parse-integer text :start rest :end space) results)
-                           (subseq text (1+ space) end))
-                     (setf start (max end (1+ p)))))))
+             (let next ((q (position #\Newline text :start from)))
+               (if (or (null q)
+                       (eql (search "CLC-TEST " text :start2 (1+ q)) (1+ q))
+                       (eql (search "DJOS: " text :start2 (1+ q)) (1+ q)))
+                   (or q (length text))
+                   (next (position #\Newline text :start (1+ q)))))))
+      (let next ((start 0))
+        (let ((p (search "CLC-TEST " text :start2 start)))
+          (when p
+            (if (not (line-start? p))
+                (next (1+ p))
+                (let* ((rest (+ p 9))
+                       (space (position #\Space text :start rest))
+                       (end (result-end (1+ space))))
+                  (setf (gethash (parse-integer text :start rest :end space) results)
+                        (subseq text (1+ space) end))
+                  (next (max end (1+ p)))))))))
     results))
 
 (defun compare-on-target (forms &key (timeout 120))
   "Runs FORMS on the target; returns a list of (form host target) for those that differ."
   (let* ((output (run-target forms :timeout timeout))
          (results (target-results output)))
-    (values (loop for f in forms for i from 1
-                  for host = (host-result f)
-                  for target = (gethash i results)
-                  unless (equal host target) collect (list f host target))
+    (values (let next ((fs forms) (i 1) (diffs '()))
+              (if (null fs)
+                  (nreverse diffs)
+                  (let* ((f (first fs))
+                         (host (host-result f))
+                         (target (gethash i results)))
+                    (next (rest fs) (1+ i) (if (equal host target) diffs (cons (list f host target) diffs))))))
             output)))
 
 (defun read-test-forms (name)
   (with-open-file (s (asdf:system-relative-pathname "djos-clc" (format nil "clc-tests/~A.lisp" name)))
     (let ((*package* (find-package "DJOS-CL-USER")))
-      (loop for f = (read s nil s) until (eq f s) collect f))))
+      (let next ((forms '()))
+        (let ((f (read s nil s)))
+          (if (eq f s) (nreverse forms) (next (cons f forms))))))))
 
 (defun check-test-file (name &key (timeout 120))
   "Runs clc-tests/NAME.lisp on the target (allowing it TIMEOUT seconds) and checks every form against
@@ -315,18 +325,18 @@ the host."
   "Runs the forms of the corpora NAMES in one boot, in order, and checks every form against the host;
 a difference names its corpus.  (The host evaluates them in one package too: no two corpora may
 define a name differently.)"
-  (let* ((sources (loop for name in names collect (cons name (read-test-forms name))))
-         (forms (loop for (nil . fs) in sources append fs))
+  (let* ((sources (mapcar (lambda (name) (cons name (read-test-forms name))) names))
+         (forms (apply #'append (mapcar #'cdr sources)))
          (corpus (make-hash-table :test #'eq)))
-    (loop for (name . fs) in sources do (dolist (f fs) (setf (gethash f corpus) name)))
+    (dolist (source sources) (dolist (f (cdr source)) (setf (gethash f corpus) (car source))))
     (multiple-value-bind (diffs output) (compare-on-target forms :timeout timeout)
       (is (search "DJOS: compiled code returned" output) "the run did not finish:~%~A"
           (subseq output (max 0 (- (length output) 2000))))
       (dolist (d diffs)
         (let ((*package* (find-package "DJOS-CL-USER")))
           (fail "~A: ~S~%  host:   ~A~%  target: ~A" (gethash (first d) corpus) (first d) (second d) (third d))))
-      (loop for (name . fs) in sources
-            do (pass "~A: ~D forms" name (length fs))))))
+      (dolist (source sources)
+        (pass "~A: ~D forms" (car source) (length (cdr source)))))))
 
 (test corpora
   "Every corpus in clc-tests/ (*CORPORA*), in one boot: each form's printed values are SBCL's.
@@ -417,16 +427,16 @@ scope; a bare variable is bound to NIL; (LET () ...) is still CL's."
             (incf total (+ (first item) (aref (second item) 2) (floor (third item))))))
         total))
     (defun thread-deep (n) (+ 1 (thread-deep (+ n 1))))
-    (let ((threads (loop for i below 4
-                         collect (let ((i i))
-                                   (djos-system::make-thread (lambda () (values (* i i) :done))
-                                                             :name i)))))
+    (let ((threads (mapcar (lambda (i)
+                             (djos-system::make-thread (lambda () (values (* i i) :done))
+                                                       :name i))
+                           '(0 1 2 3))))
       (format t "~&RESULTS ~S~%"
               (mapcar (lambda (thread) (multiple-value-list (djos-system::join-thread thread)))
                       threads)))
     (let* ((stop (list nil)) (a (list 0)) (b (list 0))
-           (ta (djos-system::make-thread (lambda () (loop until (car stop) do (incf (car a))))))
-           (tb (djos-system::make-thread (lambda () (loop until (car stop) do (incf (car b)))))))
+           (ta (djos-system::make-thread (lambda () (do () ((car stop)) (incf (car a))))))
+           (tb (djos-system::make-thread (lambda () (do () ((car stop)) (incf (car b)))))))
       (sleep 1/5)
       (setf (car stop) t)
       (djos-system::join-thread ta)
@@ -443,25 +453,25 @@ scope; a bare variable is bound to NIL; (LET () ...) is still CL's."
                                                    *thread-special*))))
                     *thread-special*)))
     (let* ((mutex (djos-system::make-mutex :name "counter")) (counter (list 0))
-           (threads (loop repeat 4
-                          collect (djos-system::make-thread
-                                   (lambda ()
-                                     (dotimes (i 3000)
-                                       (djos-system::call-with-mutex
-                                        mutex (lambda ()
-                                                (let ((v (car counter)))
-                                                  (when (zerop (mod i 5)) (djos-system::thread-yield))
-                                                  (setf (car counter) (1+ v)))))))))))
+           (threads (map-into (make-list 4)
+                              (lambda ()
+                                (djos-system::make-thread
+                                 (lambda ()
+                                   (dotimes (i 3000)
+                                     (djos-system::call-with-mutex
+                                      mutex (lambda ()
+                                              (let ((v (car counter)))
+                                                (when (zerop (mod i 5)) (djos-system::thread-yield))
+                                                (setf (car counter) (1+ v))))))))))))
       (mapc #'djos-system::join-thread threads)
       (format t "~&MUTEX ~D~%" (car counter)))
     (let* ((gcs (djos-system::%gc-count))
-           (threads (loop for seed below 4
-                          collect (let ((seed seed))
-                                    (djos-system::make-thread (lambda () (thread-stress seed))))))
+           (threads (mapcar (lambda (seed) (djos-system::make-thread (lambda () (thread-stress seed))))
+                            '(0 1 2 3)))
            (mine (thread-stress 9)))
       (format t "~&STRESS ~S ~S~%GCS ~D~%"
               (cons mine (mapcar #'djos-system::join-thread threads))
-              (cons (thread-stress 9) (loop for seed below 4 collect (thread-stress seed)))
+              (cons (thread-stress 9) (mapcar #'thread-stress '(0 1 2 3)))
               (- (djos-system::%gc-count) gcs)))
     (format t "~&FAILED ~S~%"
             (list (djos-system::join-thread (djos-system::make-thread (lambda () (error "boom")))
@@ -509,23 +519,23 @@ safe point) and the results stay exact."
   (let ((output (boot-split (append *threads-forms*
                                     '((let* ((stop (list nil))
                                              (threads
-                                               (loop repeat 6
-                                                     collect (djos-system::make-thread
-                                                              (lambda ()
-                                                                (let ((cpus '()))
-                                                                  (loop until (car stop)
-                                                                        do (pushnew (djos-system::%mem-ref32
-                                                                                     (+ (djos-system::thread-block
-                                                                                         (djos-system::current-thread))
-                                                                                        #xC0))
-                                                                                    cpus))
-                                                                  cpus))))))
+                                               (map-into (make-list 6)
+                                                         (lambda ()
+                                                           (djos-system::make-thread
+                                                            (lambda ()
+                                                              (let ((cpus '()))
+                                                                (do () ((car stop))
+                                                                  (pushnew (djos-system::%mem-ref32
+                                                                            (+ (djos-system::thread-block
+                                                                                (djos-system::current-thread))
+                                                                               #xC0))
+                                                                           cpus))
+                                                                cpus)))))))
                                         (sleep 1/2)
                                         (setf (car stop) t)
                                         (format t "~&CPUS-USED ~D~%CPUS-ONLINE ~D~%"
                                                 (length (remove-duplicates
-                                                         (loop for thread in threads
-                                                               append (djos-system::join-thread thread))))
+                                                         (apply #'append (mapcar #'djos-system::join-thread threads))))
                                                 (djos-system::%interrupt-field 176)))))
                             :timeout 600 :qemu-arguments '("-smp" "4"))))
     (is (search "DJOS: 4 CPUs online" output) "the APs did not come up:~%~A" output)
@@ -541,29 +551,33 @@ nursery collections, a large vector now and then on the locked path; every kept 
                  '((in-package "DJOS-CL-USER")
                    (let ((gc0 (djos-system::%gc-count)))
                      (let ((threads
-                             (loop for k from 1 to 4
-                                   collect (let ((k k))
-                                             (djos-system::make-thread
-                                              (lambda ()
-                                                (let ((bad 0) (letter (code-char (+ 64 k))))
-                                                  (dotimes (round 40)
-                                                    (let ((keep (loop for i below 300
-                                                                      collect (case (mod i 3)
-                                                                                (0 (vector k i round))
-                                                                                (1 (make-string 3 :initial-element letter))
-                                                                                (t (let ((x (* k i))) (lambda () x))))))
-                                                          (big (make-array 3000 :initial-element k)))
-                                                      (dotimes (j 20000)
-                                                        (if (= 0 (mod j 5000)) (make-array 3000) (vector j j)))
-                                                      (loop for i below 300 for o in keep
-                                                            do (unless (case (mod i 3)
-                                                                         (0 (and (eql (svref o 0) k) (eql (svref o 1) i)
-                                                                                 (eql (svref o 2) round)))
-                                                                         (1 (and (= (length o) 3) (every (lambda (c) (eql c letter)) o)))
-                                                                         (t (eql (funcall o) (* k i))))
-                                                                 (incf bad)))
-                                                      (unless (every (lambda (e) (eql e k)) big) (incf bad))))
-                                                  bad)))))))
+                             (mapcar (lambda (k)
+                                       (djos-system::make-thread
+                                        (lambda ()
+                                          (let ((bad 0) (letter (code-char (+ 64 k))))
+                                            (dotimes (round 40)
+                                              (let ((keep (let ((items '()))
+                                                            (dotimes (i 300 (nreverse items))
+                                                              (push (case (mod i 3)
+                                                                      (0 (vector k i round))
+                                                                      (1 (make-string 3 :initial-element letter))
+                                                                      (t (let ((x (* k i))) (lambda () x))))
+                                                                    items))))
+                                                    (big (make-array 3000 :initial-element k)))
+                                                (dotimes (j 20000)
+                                                  (if (= 0 (mod j 5000)) (make-array 3000) (vector j j)))
+                                                (do ((i 0 (1+ i)) (os keep (rest os)))
+                                                    ((or (= i 300) (null os)))
+                                                  (let ((o (first os)))
+                                                    (unless (case (mod i 3)
+                                                              (0 (and (eql (svref o 0) k) (eql (svref o 1) i)
+                                                                      (eql (svref o 2) round)))
+                                                              (1 (and (= (length o) 3) (every (lambda (c) (eql c letter)) o)))
+                                                              (t (eql (funcall o) (* k i))))
+                                                      (incf bad))))
+                                                (unless (every (lambda (e) (eql e k)) big) (incf bad))))
+                                            bad))))
+                                     '(1 2 3 4))))
                        (format t "~&REGIONS-BAD ~D~%REGIONS-GCS ~D~%"
                                (reduce #'+ (mapcar #'djos-system::join-thread threads))
                                (- (djos-system::%gc-count) gc0)))))
@@ -579,18 +593,21 @@ to a thread with its generation behind (D64).  Reused areas unmap nothing."
   (let ((output (boot-split
                  '((in-package "DJOS-CL-USER")
                    (let ((before (djos-system::%interrupt-field 256)))
-                     (let ((threads (loop repeat 6 collect (djos-system::make-thread
-                                                            (lambda () (let ((x 0)) (dotimes (i 3000000) (setq x (+ x 1))) x))))))
+                     (let ((threads (map-into (make-list 6)
+                                              (lambda ()
+                                                (djos-system::make-thread
+                                                 (lambda () (let ((x 0)) (dotimes (i 3000000) (setq x (+ x 1))) x)))))))
                        (format t "~&TLB-JOINED ~S~%" (mapcar #'djos-system::join-thread threads)))
                      (let ((after-new (djos-system::%interrupt-field 256)))
                        (mapc #'djos-system::join-thread
-                             (loop repeat 6 collect (djos-system::make-thread (lambda () 1))))
+                             (map-into (make-list 6) (lambda () (djos-system::make-thread (lambda () 1)))))
                        (sleep 1/10)
                        (let ((base (djos-system::%interrupt-field 192))
                              (now (djos-system::%interrupt-field 256)))
                          (format t "~&TLB-NEW ~D~%TLB-REUSED ~D~%TLB-CPUS ~S~%" (- after-new before) (- now after-new)
-                                 (loop for i below (djos-system::%interrupt-field 176)
-                                       collect (- now (djos-system::%mem-ref32 (+ base (* i #x9000) #x78)))))))))
+                                 (let ((behind '()))
+                                   (dotimes (i (djos-system::%interrupt-field 176) (nreverse behind))
+                                     (push (- now (djos-system::%mem-ref32 (+ base (* i #x9000) #x78))) behind))))))))
                  :timeout 600 :qemu-arguments '("-smp" "4"))))
     (flet ((list-after (label)
              (let ((p (search label output)))
@@ -1275,7 +1292,7 @@ CPU meanwhile; device vectors are handed out from 49."
                        (format t "~&TIMEOUT ~D~%" (- (djos-system::%timer-ticks) start))))
                    (let* ((stop (list nil)) (count (list 0))
                           (spinner (djos-system::make-thread
-                                    (lambda () (loop until (car stop) do (incf (car count)))))))
+                                    (lambda () (do () ((car stop)) (incf (car count)))))))
                      (sleep 1/5)
                      (setf (car stop) t)
                      (djos-system::join-thread spinner)
@@ -1340,30 +1357,34 @@ address with ARP and gets replies to ICMP echo requests from it; received frames
 (defun udp-serve (socket reply)
   "Answers every datagram waiting on SOCKET with (funcall REPLY bytes), unless that is NIL."
   (let ((buffer (make-array 2048 :element-type '(unsigned-byte 8))))
-    (loop (multiple-value-bind (data length host port)
-              (handler-case (funcall (find-symbol "SOCKET-RECEIVE" "SB-BSD-SOCKETS") socket buffer 2048)
-                (error () nil))
-            ;; with nothing waiting, Windows reports the length as 4294967295 (-1)
-            (unless (and data length (< 0 length 2049)) (return))
-            (let ((answer (funcall reply (subseq buffer 0 length))))
-              (when answer
-                (funcall (find-symbol "SOCKET-SEND" "SB-BSD-SOCKETS") socket answer (length answer)
-                         :address (list host port))))))))
+    (let next ()
+      (multiple-value-bind (data length host port)
+          (handler-case (funcall (find-symbol "SOCKET-RECEIVE" "SB-BSD-SOCKETS") socket buffer 2048)
+            (error () nil))
+        ;; with nothing waiting, Windows reports the length as 4294967295 (-1)
+        (when (and data length (< 0 length 2049))
+          (let ((answer (funcall reply (subseq buffer 0 length))))
+            (when answer
+              (funcall (find-symbol "SOCKET-SEND" "SB-BSD-SOCKETS") socket answer (length answer)
+                       :address (list host port))))
+          (next))))))
 
 (defun dns-name-at (bytes i)
   "The dotted name at I in BYTES (no compression: a question as the client sent it)."
   (with-output-to-string (out)
-    (loop for n = (aref bytes i)
-          until (zerop n)
-          do (unless (= i 12) (write-char #\. out))
-             (loop for k from 1 to n do (write-char (code-char (aref bytes (+ i k))) out))
-             (incf i (1+ n)))))
+    (let next ((i i))
+      (let ((n (aref bytes i)))
+        (unless (zerop n)
+          (unless (= i 12) (write-char #\. out))
+          (dotimes (k n) (write-char (code-char (aref bytes (+ i 1 k))) out))
+          (next (+ i 1 n)))))))
 
 (defun fake-dns-reply (query)
   "The reply to QUERY: test.djos.example is a CNAME of www.djos.example, which is 192.0.2.7 (both
 records name their owner by compression pointers); any other name does not exist."
-  (let* ((question-end (+ 12 (1+ (loop with i = 12 for n = (aref query i) until (zerop n)
-                                        do (incf i (1+ n)) finally (return (- i 12))))
+  (let* ((question-end (+ 12 (1+ (let next ((i 12))
+                                   (let ((n (aref query i)))
+                                     (if (zerop n) (- i 12) (next (+ i 1 n))))))
                           4))
          (name (dns-name-at query 12))
          (out (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
@@ -1373,7 +1394,7 @@ records name their owner by compression pointers); any other name does not exist
       (let ((found (string-equal name "test.djos.example")))
         (u16 (if found #x8180 #x8183))
         (u16 1) (u16 (if found 2 0)) (u16 0) (u16 0)
-        (loop for b across (subseq query 12 question-end) do (u8 b))
+        (map nil #'u8 (subseq query 12 question-end))
         (when found
           ;; the CNAME: owner -> the question's name (offset 12); its target "www" + pointer to "djos.example"
           (u16 #xC00C) (u16 5) (u16 1) (u16 0) (u16 60) (u16 6)
@@ -1482,49 +1503,53 @@ it, beta.quicklisp.org resolves through QEMU's DNS forwarder."
 
 (defun tcp-peer-take (peer bytes)
   "Handles input BYTES of PEER."
-  (loop for b across bytes
-        do (ecase (tcp-peer-mode peer)
-             (:command
-              (if (= b 10)
-                  (progn (setf (tcp-peer-mode peer) :done)
-                         (tcp-peer-command peer (map 'string #'code-char (tcp-peer-input peer))))
-                  (vector-push-extend b (tcp-peer-input peer))))
-             (:receive
-              (unless (= b (mod (+ (* 13 (tcp-peer-index peer)) 5) 256)) (incf (tcp-peer-bad peer)))
-              (incf (tcp-peer-index peer))
-              (when (zerop (decf (tcp-peer-remaining peer)))
-                (setf (tcp-peer-mode peer) :done
-                      (tcp-peer-output peer) (map '(vector (unsigned-byte 8)) #'char-code
-                                                  (format nil "GOT ~D ~D~%" (tcp-peer-index peer) (tcp-peer-bad peer))))))
-             (:done))))
+  (map nil (lambda (b)
+             (ecase (tcp-peer-mode peer)
+               (:command
+                (if (= b 10)
+                    (progn (setf (tcp-peer-mode peer) :done)
+                           (tcp-peer-command peer (map 'string #'code-char (tcp-peer-input peer))))
+                    (vector-push-extend b (tcp-peer-input peer))))
+               (:receive
+                (unless (= b (mod (+ (* 13 (tcp-peer-index peer)) 5) 256)) (incf (tcp-peer-bad peer)))
+                (incf (tcp-peer-index peer))
+                (when (zerop (decf (tcp-peer-remaining peer)))
+                  (setf (tcp-peer-mode peer) :done
+                        (tcp-peer-output peer) (map '(vector (unsigned-byte 8)) #'char-code
+                                                    (format nil "GOT ~D ~D~%" (tcp-peer-index peer) (tcp-peer-bad peer))))))
+               (:done)))
+       bytes))
 
 (defun tcp-serve (listener peers)
   "Accepts, reads, answers and closes; returns the peers still open."
-  (loop (let ((socket (handler-case (funcall (sock "SOCKET-ACCEPT") listener) (error () nil))))
-          (unless socket (return))
-          (funcall (fdefinition (list 'setf (sock "NON-BLOCKING-MODE"))) t socket)
-          (push (make-tcp-peer :socket socket) peers)))
+  (let next ()
+    (let ((socket (handler-case (funcall (sock "SOCKET-ACCEPT") listener) (error () nil))))
+      (when socket
+        (funcall (fdefinition (list 'setf (sock "NON-BLOCKING-MODE"))) t socket)
+        (push (make-tcp-peer :socket socket) peers)
+        (next))))
   (let ((buffer (make-array 65536 :element-type '(unsigned-byte 8))))
     (remove-if
      (lambda (peer)
        (let ((socket (tcp-peer-socket peer)) (closed nil))
          ;; input
-         (loop (multiple-value-bind (data length)
-                   (handler-case (funcall (sock "SOCKET-RECEIVE") socket buffer 65536) (error () nil))
-                 (cond ((and data length (< 0 length 65537)) (tcp-peer-take peer (subseq buffer 0 length)))
-                       ((and data (eql length 0)) (setq closed t) (return))
-                       (t (return)))))
+         (let next ()
+           (multiple-value-bind (data length)
+               (handler-case (funcall (sock "SOCKET-RECEIVE") socket buffer 65536) (error () nil))
+             (cond ((and data length (< 0 length 65537)) (tcp-peer-take peer (subseq buffer 0 length)) (next))
+                   ((and data (eql length 0)) (setq closed t)))))
          ;; output: as much as the socket takes; close once it is all sent
          (let ((output (tcp-peer-output peer)))
            (when output
-             (loop while (< (tcp-peer-offset peer) (length output))
-                   do (let* ((end (min (length output) (+ (tcp-peer-offset peer) 16384)))
-                             (sent (handler-case (funcall (sock "SOCKET-SEND") socket
-                                                          (subseq output (tcp-peer-offset peer) end) nil)
-                                     (error () nil))))
-                        (if (and sent (< 0 sent 65537))
-                            (incf (tcp-peer-offset peer) sent)
-                            (return))))
+             (let next ()
+               (when (< (tcp-peer-offset peer) (length output))
+                 (let* ((end (min (length output) (+ (tcp-peer-offset peer) 16384)))
+                        (sent (handler-case (funcall (sock "SOCKET-SEND") socket
+                                                     (subseq output (tcp-peer-offset peer) end) nil)
+                                (error () nil))))
+                   (when (and sent (< 0 sent 65537))
+                     (incf (tcp-peer-offset peer) sent)
+                     (next)))))
              (when (= (tcp-peer-offset peer) (length output)) (setq closed t))))
          (when closed (ignore-errors (funcall (sock "SOCKET-CLOSE") socket)))
          closed))
@@ -1548,9 +1573,9 @@ itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt.
                         "Everything up to the end of the stream, as a byte vector."
                         (let ((all (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
                               (buffer (make-array 4096 :element-type '(unsigned-byte 8))))
-                          (loop (let ((n (djos-system::tcp-read connection buffer)))
-                                  (when (zerop n) (return all))
-                                  (dotimes (i n) (vector-push-extend (aref buffer i) all))))))
+                          (do ((n (djos-system::tcp-read connection buffer) (djos-system::tcp-read connection buffer)))
+                              ((zerop n) all)
+                            (dotimes (i n) (vector-push-extend (aref buffer i) all)))))
                       (djos-system::network-start)
                       (let ((c (djos-system::tcp-connect "10.0.2.2" ,port)))
                         (djos-system::tcp-write c (bytes-of (format nil "ECHO hello over tcp~%")))
@@ -1562,7 +1587,9 @@ itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt.
                         (djos-system::tcp-write c (bytes-of (format nil "SEND 300000~%")))
                         (let ((data (read-all c)))
                           (format t "~&TSEND ~D ~D ~D ms~%" (length data)
-                                  (loop for i below (length data) count (/= (aref data i) (mod (+ (* 7 i) 3) 256)))
+                                  (let ((bad 0))
+                                    (dotimes (i (length data) bad)
+                                      (when (/= (aref data i) (mod (+ (* 7 i) 3) 256)) (incf bad))))
                                   (- (get-internal-real-time) start)))
                         (djos-system::tcp-close c))
                       (let ((c (djos-system::tcp-connect "10.0.2.2" ,port))
@@ -1577,7 +1604,9 @@ itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt.
                         (write-sequence (bytes-of (format nil "SEND 5000~%")) s)
                         (finish-output s)
                         (format t "~&TSTREAM ~S ~D ~D ~S~%" (stream-element-type s) (read-sequence buffer s)
-                                (loop for i below 5000 count (/= (aref buffer i) (mod (+ (* 7 i) 3) 256)))
+                                (let ((bad 0))
+                                  (dotimes (i 5000 bad)
+                                    (when (/= (aref buffer i) (mod (+ (* 7 i) 3) 256)) (incf bad))))
                                 (read-byte s nil :eof))
                         (close s))
                       (format t "~&TREFUSED ~A~%"
@@ -1665,9 +1694,12 @@ the disk file."
            (with-open-file (in file :element-type '(unsigned-byte 8))
              (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
                (read-sequence bytes in)
-               (is (loop for k below (* 200 512) always (= (aref bytes (+ (* 1000 512) k)) (mod (* k 3) 256))))
-               (is (loop for j below 512 always (and (= (aref bytes (+ (* 999 512) j)) (test-disk-byte 999 j))
-                                                     (= (aref bytes (+ (* 1200 512) j)) (test-disk-byte 1200 j))))))))
+               (is (dotimes (k (* 200 512) t)
+                     (unless (= (aref bytes (+ (* 1000 512) k)) (mod (* k 3) 256)) (return nil))))
+               (is (dotimes (j 512 t)
+                     (unless (and (= (aref bytes (+ (* 999 512) j)) (test-disk-byte 999 j))
+                                  (= (aref bytes (+ (* 1200 512) j)) (test-disk-byte 1200 j)))
+                       (return nil)))))))
       (ignore-errors (delete-file file)))))
 
 ;;; ---- GPT and FAT32 (M6): a disk written by disk-image.lisp, mounted, changed, checked again
@@ -1988,7 +2020,8 @@ FAT32 data volume on it at /data/, reads the host's file and writes one, which t
       (format t "~&WINDOW ~:[NO~;YES~]~%" (= address (djos-system::%region-base)))
       (format t "~&FRAMES ~D~%" (- (region-frames) frames))
       (format t "~&PROTECTION ~S~%" (djos-system::memory-region-protection r))
-      (format t "~&ZERO ~D~%" (loop for i below 10000 sum (djos-system::memory-region-ref8 r i)))
+      (format t "~&ZERO ~D~%" (let ((sum 0))
+                                (dotimes (i 10000 sum) (incf sum (djos-system::memory-region-ref8 r i)))))
       (setf (djos-system::memory-region-ref8 r 0) 42)
       (setf (djos-system::memory-region-ref32 r 9996) #xDEADBEEF)
       (setf (djos-system::memory-region-ref16 r 5000) 1234)
@@ -2111,16 +2144,17 @@ while it destroys another region: every thread faults on its next read, none goe
                                       (address (djos-system::memory-region-address r))
                                       (counts (make-array 3 :initial-element 0))
                                       (threads
-                                        (loop for k below 3
-                                              collect (let ((k k))
-                                                        (djos-system::make-thread
-                                                         (lambda ()
-                                                           (region-fault
-                                                            (lambda ()
-                                                              (loop (djos-system::%mem-ref8 address)
-                                                                    (setf (aref counts k) (+ (aref counts k) 1)))))))))))
+                                        (mapcar (lambda (k)
+                                                  (djos-system::make-thread
+                                                   (lambda ()
+                                                     (region-fault
+                                                      (lambda ()
+                                                        (do () (nil)
+                                                          (djos-system::%mem-ref8 address)
+                                                          (setf (aref counts k) (+ (aref counts k) 1))))))))
+                                                '(0 1 2))))
                                  ;; every thread has read the page (and holds its translation)
-                                 (loop until (every #'plusp counts) do (djos-system::thread-yield))
+                                 (do () ((every #'plusp counts)) (djos-system::thread-yield))
                                  (funcall action r)
                                  (format t "~&SHOT ~S~%" (mapcar #'djos-system::join-thread threads))
                                  (when (djos-system::memory-region-live r) (djos-system::destroy-memory-region r))))
@@ -2178,11 +2212,11 @@ while it destroys another region: every thread faults on its next read, none goe
         (djos-system::unmap-file m))
       ;; two threads writing halves of one mapping
       (let* ((m (djos-system::map-file "/maps/a.bin" :direction :io :offset 0 :length 8192))
-             (threads (loop for k below 2
-                            collect (let ((k k))
-                                      (djos-system::make-thread
-                                       (lambda () (loop for i from (* k 4096) below (* (1+ k) 4096)
-                                                        do (setf (djos-system::mapped-file-ref8 m i) (+ k 7)))))))))
+             (threads (mapcar (lambda (k)
+                                (djos-system::make-thread
+                                 (lambda () (do ((i (* k 4096) (1+ i))) ((>= i (* (1+ k) 4096)))
+                                              (setf (djos-system::mapped-file-ref8 m i) (+ k 7))))))
+                              '(0 1))))
         (mapc #'djos-system::join-thread threads)
         (djos-system::unmap-file m)
         (let ((after (file-bytes "/maps/a.bin")))
@@ -2309,7 +2343,9 @@ region is left."
                                                             (let ((junk nil))
                                                               (dotimes (i 400000) (push (list i i) junk))
                                                               (djos-system::%mem-set8 address (length junk))))))
-           (keep (loop for i below 1000 collect (make-string 3 :initial-element (code-char (+ 65 (mod i 26)))))))
+           (keep (let ((strings '()))
+                   (dotimes (i 1000 (nreverse strings))
+                     (push (make-string 3 :initial-element (code-char (+ 65 (mod i 26)))) strings)))))
       (let ((value (djos-system::memory-region-ref8 r 0)))
         (format t "~&COLLECTED ~:[NO~;YES~] ~D ~D ~S~%" (> (djos-system::%gc-count) before) value (length keep)
                 (list (first keep) (nth 999 keep))))
@@ -2342,10 +2378,13 @@ region is left."
                                                        (declare (ignore region))
                                                        (incf (aref fills (floor offset 4096)))
                                                        (djos-system::%mem-set8 address 1))))
-           (threads (loop for k below 4
-                          collect (let ((k k))
-                                    (djos-system::make-thread
-                                     (lambda () (loop for p below 64 sum (djos-system::memory-region-ref8 r (* 4096 (mod (+ p (* 16 k)) 64))))))))))
+           (threads (mapcar (lambda (k)
+                              (djos-system::make-thread
+                               (lambda ()
+                                 (let ((sum 0))
+                                   (dotimes (p 64 sum)
+                                     (incf sum (djos-system::memory-region-ref8 r (* 4096 (mod (+ p (* 16 k)) 64)))))))))
+                            '(0 1 2 3))))
       (format t "~&THREADS ~S ~S~%" (mapcar #'djos-system::join-thread threads)
               (remove-duplicates (coerce fills 'list)))
       (djos-system::destroy-memory-region r))
@@ -2382,14 +2421,16 @@ threads touching one region fill each page once."
     (defun cp-wait-until (predicate)
       ;; yields until PREDICATE is true, for at most about 5 seconds
       (let ((end (+ (get-internal-real-time) (* 5 internal-time-units-per-second))))
-        (loop until (or (funcall predicate) (> (get-internal-real-time) end)) do (djos-system::thread-yield))
+        (do () ((or (funcall predicate) (> (get-internal-real-time) end))) (djos-system::thread-yield))
         (funcall predicate)))
     ;; FIFO: packets come out in the order they went in
     (let ((port (djos-system::make-completion-port :name "fifo")))
       (dotimes (i 20) (djos-system::post-completion port i :bytes (* i 10)))
       (format t "~&QUEUED ~D~%" (djos-system::completion-port-queued-count port))
-      (format t "~&FIFO ~S~%" (equal (loop repeat 20 collect (djos-system::completion-key (djos-system::get-completion port)))
-                                     (loop for i below 20 collect i)))
+      (format t "~&FIFO ~S~%" (let ((in-order t))
+                                (dotimes (i 20 in-order)
+                                  (unless (eql (djos-system::completion-key (djos-system::get-completion port)) i)
+                                    (setq in-order nil)))))
       (format t "~&RUNNING ~D~%" (djos-system::completion-port-running-count port))
       ;; nothing queued: a timeout of 0 returns at once, a short one after its time
       (let ((start (get-internal-real-time)))
@@ -2418,12 +2459,13 @@ threads touching one region fill each page once."
                    (djos-system::call-with-mutex lock (lambda () (incf active) (setf most (max most active))))
                    (sleep 1/500)
                    (djos-system::call-with-mutex lock (lambda () (decf active) (incf done)))))
-           (workers (loop repeat 6
-                          collect (djos-system::make-thread
-                                   (lambda ()
-                                     (djos-system::run-completion-worker
-                                      port :until (lambda (packet) (eq (djos-system::completion-key packet) :stop)))
-                                     t)))))
+           (workers (map-into (make-list 6)
+                              (lambda ()
+                                (djos-system::make-thread
+                                 (lambda ()
+                                   (djos-system::run-completion-worker
+                                    port :until (lambda (packet) (eq (djos-system::completion-key packet) :stop)))
+                                   t))))))
       (dotimes (i 60) (djos-system::post-completion port i :context work))
       (dotimes (i 6) (djos-system::post-completion port :stop))
       (let ((joined (mapcar #'djos-system::join-thread workers)))
@@ -2443,7 +2485,7 @@ threads touching one region fill each page once."
            (state (djos-system::io-status-state s1))
            (s2 (djos-system::issue-io port :fail (lambda () (error "device gone"))))
            (s3 (djos-system::issue-io port :write (lambda () (values 4 :written)))))
-      (let ((packets (loop repeat 3 collect (djos-system::get-completion port :timeout 5))))
+      (let ((packets (map-into (make-list 3) (lambda () (djos-system::get-completion port :timeout 5)))))
         (dolist (p packets) (when (functionp (djos-system::completion-context p)) (funcall (djos-system::completion-context p) p)))
         (format t "~&IO ~S ~S ~S ~S ~S ~S ~S ~S~%" state (mapcar #'djos-system::completion-key packets)
                 (djos-system::io-status-state s1) (djos-system::io-status-information s1) resumed
@@ -2457,14 +2499,15 @@ threads touching one region fill each page once."
     (let* ((port (djos-system::make-completion-port :name "stress" :concurrency 4))
            (lock (djos-system::make-mutex))
            (count 0) (sum 0)
-           (workers (loop repeat 6
-                          collect (djos-system::make-thread
-                                   (lambda ()
-                                     (loop until (>= count 2000)
-                                           do (let ((p (djos-system::get-completion port :timeout 1/1000)))
-                                                (when p
-                                                  (djos-system::call-with-mutex
-                                                   lock (lambda () (incf count) (incf sum (djos-system::completion-key p))))))))))))
+           (workers (map-into (make-list 6)
+                              (lambda ()
+                                (djos-system::make-thread
+                                 (lambda ()
+                                   (do () ((>= count 2000))
+                                     (let ((p (djos-system::get-completion port :timeout 1/1000)))
+                                       (when p
+                                         (djos-system::call-with-mutex
+                                          lock (lambda () (incf count) (incf sum (djos-system::completion-key p)))))))))))))
       (dotimes (i 2000)
         (djos-system::post-completion port i)
         (when (zerop (mod i 7)) (djos-system::thread-yield)))
@@ -2519,7 +2562,7 @@ packets against workers with 1 ms timeouts arrive once each."
            (before (djos-system::issue-io port :before (lambda () 1)))
            (crash (djos-system::issue-io port :crash #'df-page-fault))
            (after (djos-system::issue-io port :after (lambda () 2)))
-           (packets (loop repeat 3 collect (djos-system::get-completion port :timeout 10))))
+           (packets (map-into (make-list 3) (lambda () (djos-system::get-completion port :timeout 10)))))
       (format t "~&PORT ~S ~S ~S ~S~%"
               (mapcar (lambda (p) (and p (djos-system::completion-key p))) packets)
               (mapcar #'djos-system::io-status-state (list before crash after))
@@ -2532,10 +2575,10 @@ packets against workers with 1 ms timeouts arrive once each."
     ;; the machine goes on: threads and collections still work
     (format t "~&STILL ~S~%"
             (mapcar #'djos-system::join-thread
-                    (loop for i below 3
-                          collect (let ((i i))
-                                    (djos-system::make-thread
-                                     (lambda () (length (loop repeat (* 20000 (1+ i)) collect (list i))))))))))
+                    (mapcar (lambda (i)
+                              (djos-system::make-thread
+                               (lambda () (length (map-into (make-list (* 20000 (1+ i))) (lambda () (list i)))))))
+                            '(0 1 2)))))
   "The program of CLC-QEMU DRIVER-FAILURES.")
 
 (test driver-failures
