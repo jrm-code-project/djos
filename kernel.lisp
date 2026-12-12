@@ -430,7 +430,7 @@ RSP and R12-R15; the compiled caller saves the rest."
      ("asdfghjkl;'`" "ASDFGHJKL:\"~") ("\\zxcvbnm,./" "|ZXCVBNM<>?"))
     (:lisp-dvorak                        ; US Dvorak with the parentheses unshifted (D84): Dvorak's
                                          ; ( ) are { }, its { } are [ ], its [ ] are ( )
-     ("1234567890-=" "!@#$%^&*{}_+") ("',.pyfgcrl()" "\"<>PYFGCRL[]")
+     ("1234567890/=" "!@#$%^&*{}?+") ("',.pyfgcrl()" "\"<>PYFGCRL[]")
      ("aoeuidhtns-`" "AOEUIDHTNS_~") ("\\;qjkxbmwvz" "|:QJKXBMWVZ")))
   "Keyboard layouts: for each, the characters of the four rows of keys (scan codes #x02, #x10, #x1E
 and #x2B on), unshifted and shifted.  The kernel carries all of them; the console field :KEYMAP
