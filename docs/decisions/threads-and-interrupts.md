@@ -937,20 +937,19 @@ privilege level (D24) and no system calls.
 **Problem.** The PS/2 keyboard and the Hyper-V synthetic keyboard deliver scan codes: key
 positions, not characters. The kernel translated them with one US QWERTY table pair (`:scancode-char`),
 so on a host keyboard laid out otherwise, the VM window typed the wrong characters. The user types
-a modified Dvorak:
-- `(` becomes `{`;
-- `)` becomes `}`;
-- `{` becomes `[`;
-- `}` becomes `]`;
-- `[` becomes `(`;
-- `]` becomes `)`.
+a modified Dvorak (as revised on 2026-12-12; the first version put the parentheses on Dvorak's
+bracket keys):
+- the two keys right of L, Dvorak's `/` `?` and `=` `+`, give `(` `[` and `)` `]`;
+- the top row's last two keys, Dvorak's `[` `{` and `]` `}`, give `/` `?` and `=` `+`;
+- shift-9 and shift-0 give `{` and `}` instead of `(` and `)`.
 
-So the parentheses are unshifted, on the keys where Dvorak has the brackets.
+So the parentheses are unshifted, on the home row's right, and every character of the US layout
+is still on exactly one key.
 
 **Decision.**
 - `*keyboard-layouts*` (kernel.lisp) lists each layout as its four rows of keys, unshifted and
-  shifted. The layouts are `:qwerty`, and `:lisp-dvorak`, which is Dvorak with the six characters
-  above exchanged.
+  shifted. The layouts are `:qwerty`, and `:lisp-dvorak`, which is Dvorak with the keys above
+  changed.
 - Every console kernel carries a table pair per layout, one after another. Console field `:keymap`
   (+216) holds the layout's index, and `:scancode-char` adds 256 times it to the table it looks up.
 - `*keyboard-layout*` (default `:qwerty`) is the layout a kernel starts in. It is set in the
@@ -971,8 +970,8 @@ So the parentheses are unshifted, on the keys where Dvorak has the brackets.
   - OS `keymap-lisp-dvorak` checks the exchanged keys and that the layout has every character of
     the US layout, once.
   - CLC-QEMU `genesis-disk-listener` switches to `:lisp-dvorak` and types, through QEMU's PS/2
-    keyboard, the keys that give `(list :dvorak (+ 1 2))` in it (`-pg;k Zh.soav -} 1 2==` on
-    QWERTY), and reads `(:DVORAK 3)`.
+    keyboard, the keys that give `(list :dvorak (+ 1 2))` in it (`[pg;k Zh.soav [+ 1 2]]` on
+    QWERTY, computed from the layout by `layout-keys`), and reads `(:DVORAK 3)`.
 
 ## D85. Foreign programs in ring 3: an address space per process, the kernel behind a slot-511 entry area, and no kernel access to user addresses (proposed; amends D24 for foreign code only)
 **Status.** Proposed; steps 1-4 built (2026-12-12, validation-kernel-and-compiler.md). As built in

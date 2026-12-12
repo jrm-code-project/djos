@@ -428,8 +428,10 @@ RSP and R12-R15; the compiled caller saves the rest."
   '((:qwerty                             ; US
      ("1234567890-=" "!@#$%^&*()_+") ("qwertyuiop[]" "QWERTYUIOP{}")
      ("asdfghjkl;'`" "ASDFGHJKL:\"~") ("\\zxcvbnm,./" "|ZXCVBNM<>?"))
-    (:lisp-dvorak                        ; US Dvorak with the parentheses unshifted (D84): Dvorak's
-                                         ; ( ) are { }, its { } are [ ], its [ ] are ( )
+    (:lisp-dvorak                        ; US Dvorak with the parentheses unshifted (D84): ( ) and
+                                         ; [ ] on the keys right of L (Dvorak's / = and ? +), / = and
+                                         ; ? + on the top row's last two (its [ ] and { }), { } on
+                                         ; shift-9 and shift-0 (its ( ))
      ("1234567890/=" "!@#$%^&*{}?+") ("',.pyfgcrl()" "\"<>PYFGCRL[]")
      ("aoeuidhtns-`" "AOEUIDHTNS_~") ("\\;qjkxbmwvz" "|:QJKXBMWVZ")))
   "Keyboard layouts: for each, the characters of the four rows of keys (scan codes #x02, #x10, #x1E
