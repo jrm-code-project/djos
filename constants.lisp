@@ -17,7 +17,7 @@
            "+GENERATION-COUNT+" "+GEN-IMMOBILE+" "+GEN-SCRATCH+" "+GEN-PSEUDO-STATIC+"
            "+SAVED-HEAP-GENERATION+"
            "+ARENA-BASE+" "+STATIC-BASE+" "+NIL-ADDRESS+" "+NIL-DESCRIPTOR+" "+T-ADDRESS+" "+T-DESCRIPTOR+" "+STATIC-SIZE+" "+IMMOBILE-SIZE+" "+PHYS-MAP-BASE+"
-           "+REGION-BASE+" "+REGION-WINDOW-BYTES+"
+           "+REGION-BASE+" "+REGION-WINDOW-BYTES+" "+ENTRY-AREA-BASE+"
            "+THREAD-BLOCK-BYTES+" "+THREAD-HEADER-BYTES+"
            "+PER-CPU-STRUCT-BYTES+" "+INTERRUPT-STACK-BYTES+" "+PER-CPU-BLOCK-BYTES+"
            "+ALIEN-STACK-BYTES+" "+DMA-POOL-DEFAULT+" "+NT-POOL-DEFAULT+"
@@ -92,6 +92,9 @@
 ;;; OS.md 9.1 (D70): the window of memory regions, mapped in 4 KiB pages; PML4 slot 32
 (defconstant +region-base+ #x0000100000000000)
 (defconstant +region-window-bytes+ (expt 2 39))
+;;; D85 (STRATEGY.md M11 step 1): the entry area, PML4 slot 511 (canonical #xFFFFFF8000000000), which
+;;; every address space will share: the per-CPU blocks and the IDT.  Negative, so it is a fixnum.
+(defconstant +entry-area-base+ (- (expt 2 39)))
 
 ;;; THREADS.md 2-5; OS.md 3.2
 (defconstant +thread-block-bytes+ (* 32 1024))

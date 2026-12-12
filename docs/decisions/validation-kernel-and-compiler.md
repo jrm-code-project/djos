@@ -5,6 +5,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- The entry area (D85, STRATEGY.md M11 step 1, 2026-12-12): the full run with `--selfhost` under WHPX
+  passes, 1842 checks, none failing, the fixed points included.
+  - `per-cpu-setup` takes a 2 MiB page of boot heap and maps it at `+entry-area-base+`
+    (`#xFFFFFF8000000000`, PML4 slot 511) as well as identity. It holds the 32 per-CPU blocks
+    and, after them, a copy of the IDT.
+  - GS base, `:self` and `:cpu-base` use the entry-area addresses. Every CPU, the BSP now
+    included, loads its own block's GDT and TSS (IST 1 = its block's stack) through
+    `:cpu-tables-load`, and all load the entry area's IDTR.
+  - The first run failed two CLC-QEMU tests that read the CPU blocks from Lisp, `acpi-madt`
+    (CPU 1 shown offline) and `tlb-generation-smp` (no flushes seen). `%interrupt-field`
+    (environment.lisp) built 64-bit fields unsigned, so the upper-half `:cpu-base` became a
+    bignum that `%mem-ref32` cannot use. It now sign-extends, so an upper-half address is a
+    negative fixnum, as `+entry-area-base+` is.
+
 - Resumable page faults (D73, 2026-12-10): CLC-QEMU `page-faults` (`-smp 4`, 15 checks) passes under
   WHPX.
   - It covers demand-zero and pager-filled pages, a raw pseudo-atomic store and an access across two

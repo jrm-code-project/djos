@@ -220,9 +220,11 @@
 (defvar %*tsc-per-second* nil)
 
 (defun %interrupt-field (offset)
-  ;; a 64-bit field of the kernel's interrupt state block (kernel.lisp *INTERRUPT-FIELDS*)
-  (let ((address (+ (%interrupt-state) offset)))
-    (+ (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32))))
+  ;; a 64-bit field of the kernel's interrupt state block (kernel.lisp *INTERRUPT-FIELDS*), signed: a
+  ;; canonical address in the upper half, such as the entry area's (D85), is a negative fixnum
+  (let* ((address (+ (%interrupt-state) offset))
+         (high (%mem-ref32 (+ address 4))))
+    (+ (%mem-ref32 address) (ash (if (logbitp 31 high) (- high #x100000000) high) 32))))
 
 (defun %interrupt-counter-address (vector)
   ;; the word the kernel's raw handler of device VECTOR counts its interrupts in (D47)

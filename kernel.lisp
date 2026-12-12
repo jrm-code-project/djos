@@ -1425,7 +1425,7 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     :stop-requested 168                  ; 1 while a collection stops the world
     :cpus-online 176
     :cpu-next 184                        ; per-CPU blocks handed out (the BSP's is 0)
-    :cpu-base 192                        ; the per-CPU blocks, +MAX-CPUS+ of +CPU-BLOCK-BYTES+
+    :cpu-base 192                        ; the per-CPU blocks, +MAX-CPUS+ of +CPU-BLOCK-BYTES+ (D85: in the entry area)
     :idtr 200                            ; the BSP's IDTR (10 bytes), for the APs
     :gdtr 216                            ; the BSP's GDTR (10 bytes)
     :card-base 232                       ; R12 (the biased card table), for the APs
@@ -1498,6 +1498,11 @@ the raw handler of a device vector adds 1 to the low 32 bits of its word.")
 exiting thread in the first 4 KiB, then the idle thread's 16 KiB stack (top at #x5000) and the
 16 KiB IST stack (top at #x9000).")
 
+(defconstant +entry-idt-offset+ (* +max-cpus+ +cpu-block-bytes+)
+  "D85: the IDT's offset in the entry area, after the per-CPU blocks; both fit its one 2 MiB page.")
+
+(assert (and (zerop (mod +entry-idt-offset+ 4096)) (<= (+ +entry-idt-offset+ 4096) #x200000)))
+
 (defparameter *cpu-fields*
   '(:self #x00 :cpu-id #x08 :apic-id #x10 :current-thread #x18 :idle-thread #x20
     :online #x58 :slice #x60 :parked #x70 :tlb-generation #x78
@@ -1534,21 +1539,38 @@ its thread waits for another CPU's collection.  The stacks grow down from the of
   (+ *interrupt-state* (or (getf *interrupt-fields* field) (error "No interrupt field ~S." field))))
 
 (defun per-cpu-setup ()
-  "The BSP's part of D45 step 5, after thread 0's block is set up: +MAX-CPUS+ zeroed per-CPU blocks
-from the boot heap (R15), the BSP's (the first) with thread 0 current and an idle thread whose first
-context returns to :IDLE-LOOP on its stack, GS, what the APs copy (IDTR, GDTR, R12) and the TLS lock;
-then the scheduler is on.  Keeps RAX."
-  (let ((frame-bytes (* 8 22)))
+  "The BSP's part of D45 step 5, after thread 0's block is set up: the entry area (D85), +MAX-CPUS+
+zeroed per-CPU blocks in it, the BSP's (the first) with thread 0 current and an idle thread whose
+first context returns to :IDLE-LOOP on its stack, the IDT copied into it, the BSP's own GDT, TSS and
+GS (:CPU-TABLES-LOAD), what the APs copy (IDTR, GDTR, R12) and the TLS lock; then the scheduler is
+on.  Keeps RAX."
+  (let ((frame-bytes (* 8 22))
+        (base djos-constants:+entry-area-base+))
     `((push :rax)
-      (add :r15 4095)
-      (and :r15 -4096)
-      (mov ,(interrupt-field :cpu-base) :r15)
+      ;; the entry area (D85, STRATEGY.md M11 step 1): a zeroed 2 MiB page of boot heap mapped at
+      ;; +ENTRY-AREA-BASE+, PML4 slot 511, holding the per-CPU blocks and the IDT.  Every address
+      ;; space will share that slot, so GS, the GDTs, the TSSs, the IST stacks and the IDTR use the
+      ;; entry area's addresses; the page stays identity-mapped too.
+      (add :r15 #x1FFFFF)
+      (and :r15 ,(- #x200000))
       (mov :rdi :r15)
-      (mov :ecx ,(/ (* +max-cpus+ +cpu-block-bytes+) 8))
+      (mov :ecx ,(/ (+ +entry-idt-offset+ 4096) 8))
       (xor :eax :eax)
       ,@(djos-sysraw:intrinsic-template :fill-words)
-      (mov :rbx :r15)
-      (add :r15 ,(* +max-cpus+ +cpu-block-bytes+))
+      (mov :r9 :r15)
+      (add :r15 #x200000)
+      (mov :r8 :cr3)
+      (and :r8 -4096)
+      (lea :rsi (@ (+ :r8 ,(* 8 (ldb (byte 9 39) base)))))
+      (call :table-entry-next)           ; RSI = the slot's PDPT, made if absent
+      (add :rsi ,(* 8 (ldb (byte 9 30) base)))
+      (call :table-entry-next)           ; RSI = the page directory
+      (lea :rdx (@ (+ :r9 #x83)))         ; present, writable, 2 MiB page
+      (mov (@ (+ :rsi ,(* 8 (ldb (byte 9 21) base)))) :rdx)
+      (mov :rdx :cr3)
+      (mov :cr3 :rdx)
+      (mov :rbx ,base)
+      (mov ,(interrupt-field :cpu-base) :rbx)
       (mov (@ (+ :rbx ,(cpu-offset :self))) :rbx)
       (mov (@ (+ :rbx ,(cpu-offset :current-thread))) :r13)
       (lea :rcx (@ (+ :rbx ,(cpu-offset :idle-block))))
@@ -1568,16 +1590,27 @@ then the scheduler is on.  Keeps RAX."
       (mov (@ (+ :rdi 96)) :r12)
       (mov (@ (+ :rdi 104)) :rcx)         ; R13 = the idle block
       (mov ,(thread-field :cpu) :rbx)     ; thread 0 runs on the BSP
-      (mov :ecx #xC0000101)               ; IA32_GS_BASE
-      (mov :rax :rbx)
-      (mov :rdx :rbx)
-      (shr :rdx 32)
-      (wrmsr)
+      ;; the IDT moves into the entry area; the APs copy the GDTR's code and data descriptors
+      (sgdt (@ ,(interrupt-address :gdtr)))
+      (sidt (@ ,(interrupt-address :idtr)))
+      (mov :rsi (@ ,(+ (interrupt-address :idtr) 2)))
+      (mov :rdi ,(+ base +entry-idt-offset+))
+      (mov (@ ,(+ (interrupt-address :idtr) 2)) :rdi)
+      (mov :ecx 512)
+      (:label :entry-idt-copy)
+      (mov :rdx (@ :rsi))
+      (mov (@ :rdi) :rdx)
+      (add :rsi 8)
+      (add :rdi 8)
+      (sub :ecx 1)
+      (jne :entry-idt-copy)
+      (push :rbp)
+      (mov :rbp :rbx)
+      (call :cpu-tables-load)
+      (pop :rbp)
       (mov :qword ,(interrupt-field :cpus-online) 1)
       (mov :qword ,(interrupt-field :cpu-next) 1)
       (mov ,(interrupt-field :card-base) :r12)
-      (sidt (@ ,(interrupt-address :idtr)))
-      (sgdt (@ ,(interrupt-address :gdtr)))
       (mov :rcx ,(+ djos-constants:+static-base+ 8200))
       (mov :qword (@ :rcx) 0)             ; CLC's TLS lock
       (mov :rdi ,(+ *interrupt-state* +device-counters-offset+))
@@ -3073,22 +3106,10 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (call :serial-puts)
     (:label :smp-none)
     (ret)
-    ;; AP-ENTRY: an AP arrives here from the trampoline in long mode on the BSP's page tables, with
-    ;; no stack.  It takes the next per-CPU block, loads its own GDT and TSS, the shared IDT, GS,
-    ;; R12, enables its local APIC and timer and becomes the idle thread of its CPU.
-    (:label :ap-entry)
-    (mov :rcx ,(interrupt-address :cpu-next))
-    (mov :eax 1)
-    (lock (xadd (@ :rcx) :eax))
-    (cmp :eax ,+max-cpus+)
-    (jae :ap-halt)
-    (mov :ebx :eax)
-    (mov :eax ,+cpu-block-bytes+)
-    (imul :rax :rbx)
-    (add :rax ,(interrupt-field :cpu-base))
-    (mov :rbp :rax)
-    (lea :rsp (@ (+ :rbp ,(cpu-offset :idle-stack))))
-    ;; the GDT: the BSP's null, code and data descriptors, then this CPU's TSS (IST 1 = its stack)
+    ;; CPU-TABLES-LOAD: RBP = a per-CPU block (in the entry area, D85).  Loads its GDT (the BSP's
+    ;; null, code and data descriptors from the GDTR saved at boot, then this CPU's TSS, IST 1 = its
+    ;; stack), the TSS, the shared IDT and GS = the block.  Clobbers RAX, RCX, RDX, RSI.
+    (:label :cpu-tables-load)
     (mov :rsi (@ ,(+ (interrupt-address :gdtr) 2)))
     (mov :rax (@ (+ :rsi 8)))
     (mov (@ (+ :rbp ,(+ (cpu-offset :gdt) 8))) :rax)
@@ -3121,11 +3142,11 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (lea :rax (@ (+ :rbp ,(cpu-offset :gdt))))
     (mov (@ (+ :rbp ,(+ (cpu-offset :gdtr) 2))) :rax)
     (lgdt (@ (+ :rbp ,(cpu-offset :gdtr))))
-    (lea :rax (@ :ap-gdt-loaded))
+    (lea :rax (@ :cpu-gdt-loaded))
     (push 8)
     (push :rax)
     (:data :byte #x48 #xCB)              ; retfq: reloads CS
-    (:label :ap-gdt-loaded)
+    (:label :cpu-gdt-loaded)
     (mov :eax #x10)
     (mov :ds :ax)
     (mov :es :ax)
@@ -3138,6 +3159,23 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :rdx :rbp)
     (shr :rdx 32)
     (wrmsr)
+    (ret)
+    ;; AP-ENTRY: an AP arrives here from the trampoline in long mode on the BSP's page tables, with
+    ;; no stack.  It takes the next per-CPU block, loads its own GDT and TSS, the shared IDT, GS,
+    ;; R12, enables its local APIC and timer and becomes the idle thread of its CPU.
+    (:label :ap-entry)
+    (mov :rcx ,(interrupt-address :cpu-next))
+    (mov :eax 1)
+    (lock (xadd (@ :rcx) :eax))
+    (cmp :eax ,+max-cpus+)
+    (jae :ap-halt)
+    (mov :ebx :eax)
+    (mov :eax ,+cpu-block-bytes+)
+    (imul :rax :rbx)
+    (add :rax ,(interrupt-field :cpu-base))
+    (mov :rbp :rax)
+    (lea :rsp (@ (+ :rbp ,(cpu-offset :idle-stack))))
+    (call :cpu-tables-load)
     (mov :r12 ,(interrupt-field :card-base))
     (xor :r15d :r15d)
     (mov ,(cpu-field :self) :rbp)

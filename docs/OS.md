@@ -155,7 +155,11 @@ the boot loader marked reserved (BOOT.md 3.2). Each AP:
 
 ### 3.2 The per-CPU block
 One 20 KiB block per CPU (a 4 KiB structure at offset 0 followed by its 16 KiB
-interrupt stack), allocated from the boot heap (BOOT.md 7.1), array `cpu_table[ncpu]`:
+interrupt stack), allocated from the boot heap (BOOT.md 7.1), array `cpu_table[ncpu]`.
+The array, with the IDT after it, lies in the **entry area** (DECISIONS.md D85): one 2 MiB
+page of boot heap mapped at `+ENTRY-AREA-BASE+` (PML4 slot 511, `#xFFFFFF8000000000`), which
+every address space will share. GS base, `self`, each CPU's GDTR, TSS descriptor and IST1,
+and the IDTR all use entry-area addresses; the page stays identity-mapped as well.
 
 | Offset | Field | Notes |
 |--------|-------|-------|
@@ -220,7 +224,9 @@ Because there is no ring transition, the CPU does not switch stacks unless
 an IST entry is configured (4.3).
 
 ### 4.3 Stacks, GDT, TSS
-- GDT: null, 64-bit code, data. TSS descriptor per CPU.
+- GDT: null, 64-bit code, data. TSS descriptor per CPU. Each CPU, the BSP
+  included, loads the GDT and TSS of its own per-CPU block in the entry area
+  (D85; implementation: `:cpu-tables-load`); the one IDT is in the entry area too.
 - Each CPU has a **16 KiB interrupt stack** in its per-CPU block, and the TSS
   `IST1` points to it. IDT entries for NMI, double fault, machine check and
   the **stack-overflow guard fault** (vector 14 with the fault address in a

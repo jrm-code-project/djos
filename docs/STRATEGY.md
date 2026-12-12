@@ -80,7 +80,7 @@ deviation.
 | M8 | In part (D65): the CLC runtime saves an image (`save-lisp-and-die`: its heap and the objects of its units) that a genesis kernel boots in place of the initrd, relinking the code and relocating the heap. It is an LFB1 bundle, not a PE/COFF image with the kernel inside, and needs the kernel it was saved with. The listener disks boot `\djos.core` from any FAT volume, the data disk included, and fall back to the initrd when it doesn't fit (D67). The image carries its kernel: a disk with another kernel starts that one from memory and hands it the image (D68). The old session's images restore into a running session (D37). |
 | M9 | In part (D44): polled virtio-net with ARP, IPv4, ICMP, UDP, DHCP, DNS and client TCP, enough to fetch over HTTP; under Hyper-V, NetVSC (D66), so Quicklisp downloads there too. No USB, AHCI, e1000 or hardening. |
 | M10 | Not started. |
-| M11 | Not started. Steps 1-4 are designed (D85, proposed); steps 5-9 need decisions of their own. |
+| M11 | Step 1 done (D85): the per-CPU blocks, GDTs, TSSs, IST stacks and the IDT are in the entry area at PML4 slot 511, and GS base points there; the full suite passes unchanged. Steps 2-4 are designed (D85, proposed); steps 5-9 need decisions of their own. |
 
 ### M0. Tooling baseline
 - Load LAP in the host Lisp; run its test suite (LAP.md 13).
@@ -407,8 +407,9 @@ spec and DECISIONS.md, never silently.
    Measured under `-smp 4` (D63): small objects no longer take it, and large objects are limited by
    memory bandwidth, not the lock. (Quicklisp: `quickload` compiles natively, and with
    `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.)
-4. M11 step 1: move GS base, the GDT, the TSS and the IDT into D85's entry area while everything
-   still runs in ring 0, and check that the full suite does not change.
+4. M11 step 2: a ring-3 thread (D85): ring-3 descriptors, the CPL check and `swapgs` in
+   `:irq-common` and `:isr-common`, RIP range tests for ring-0 frames only, the runlight read from
+   the CPU's current thread, and the collector skipping user frames.
 
 ---
 
