@@ -1473,7 +1473,7 @@ A shell needs more:
   - pipes larger than 64 KiB in one atomic write;
   - shared library frames between unrelated processes (D88's copies stay).
 
-## D90. Performance and limits of foreign programs: PCIDs cached per CPU and a global entry area, files read and written by range, frames above 4 GiB through the physmap (proposed)
+## D90. Performance and limits of foreign programs: PCIDs cached per CPU and a global entry area, files read and written by range, frames above 4 GiB identity-mapped (proposed)
 **Status.** Proposed; STRATEGY.md M11 step 9.
 
 **Problem.** Three limits that D85 recorded as consequences remain:
@@ -1523,17 +1523,18 @@ A shell needs more:
     - `fstat` and `lseek(SEEK_END)` use the open file's size.
   - A file-backed mapping (D88) fills each page by a range read. The ELF loader reads the
     headers and segments it needs by range.
-- **Frames above 4 GiB, reached through the physmap.**
-  - The UEFI stage records the conventional regions at or above 4 GiB, up to 8, in the interrupt
-    state block. PML4 slot 64 (`+phys-map-base+`) gets a PDPT of its own, mapping 0-4 GiB as
-    slot 0 does, and those regions with 2 MiB pages.
-  - The pool hands out physical addresses, as page tables need. The kernel reads and writes
-    every pool frame and every ring-3 page table through the physmap, at physical +
-    `+phys-map-base+`, whichever side of 4 GiB the frame is on.
-  - `GENERIC-USER-MAP` and `GENERIC-USER-QUERY` return the physmap address of the frame, so Lisp
-    code that fills a page (D72's pagers, the tests) is unchanged.
+- **Frames above 4 GiB, identity-mapped.**
+  - `page-table-setup` records the conventional regions at or above 4 GiB (whole 2 MiB pages,
+    below 512 GiB, up to 8: interrupt fields `:high-count`, `:high-regions`) and maps them in
+    PML4 slot 0 at their physical addresses, as it maps 0-4 GiB and the framebuffer. Slot 64
+    (`+phys-map-base+`) aliases slot 0's PDPT, so it covers them too.
+  - So a frame's identity address is still its physical address, on either side of 4 GiB, and
+    every routine that reads or writes frames and ring-3 page tables (`:user-copy`, `:user-leaf`,
+    `:fork-table`, `:user-unshare`, D72's pagers through `%user-map`) is unchanged. Ring-3 PML4s
+    do not map slot 0, so none of it is visible to a process.
   - The pool takes its 2 MiB chunks from the high regions first, then from the boot heap. Each
-    high region keeps its frames' counts (D89) in a table at its own start.
+    high region keeps its frames' counts (D89) in a table at its own start, made with its first
+    chunk; `:frame-count-address` finds a frame's count in either table.
 
 **Alternatives.**
 - *INVPCID to flush a page or a PCID on every CPU.* It is precise, but not every CPU has it,
@@ -1544,8 +1545,11 @@ A shell needs more:
 - *A page cache keyed by file and offset.* It would also let processes share the frames of a
   mapped file (D88). Range reads alone meet the limit; a cache can come later, behind the same
   protocol.
-- *1 GiB pages for the physmap.* They save tables, but not every CPU has them; 2 MiB pages cost
-  one page directory per GiB.
+- *A physmap of its own for high memory*, every dereference of a frame adding
+  `+phys-map-base+`. It would change a dozen kernel routines and the addresses Lisp gets from
+  `%user-map`, for no gain while memory ends below 512 GiB, which slot 0 covers.
+- *1 GiB pages for the high regions.* They save tables, but not every CPU has them; 2 MiB pages
+  cost one page directory per GiB.
 
 **Consequences.**
 - A system call no longer flushes the TLB. The suite measures a `getpid` round trip in cycles
@@ -1555,8 +1559,8 @@ A shell needs more:
 - Writes to a FAT32 file go to the volume as they are made, in place. The new data and the
   directory entry are written in that order, but no longer as a new chain swapped in, so a crash
   in the middle can leave part of a write (as on Linux without `fsync`).
-- Memory above 4 GiB is used for ring-3 frames and page tables. The heap and the DMA pool stay
-  below 4 GiB.
+- Memory above 4 GiB is used for the frame pool: ring-3 pages and page tables, and the pages of
+  memory regions (D70), which no device reads by DMA. The heap and the DMA pool stay below 4 GiB.
 - Not covered:
   - mapped files shared between processes;
   - `MAP_SHARED` file mappings, which stay whole-file (D72);

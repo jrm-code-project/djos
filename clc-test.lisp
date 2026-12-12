@@ -1014,6 +1014,60 @@ it on exit, so the rounds of a call and 128 page writes no longer miss on every 
         (is (member (getf measured :pcid) '("NIL NIL" "T T") :test #'equal)
             "PCID offered, but CR4.PCIDE ~S" (getf measured :pcid))))))
 
+;;; ---- frames above 4 GiB (D90, STRATEGY.md M11 step 9)
+
+(test high-frames
+  "With 3 GiB, of which QEMU's q35 puts 1 GiB above 4 GiB, the UEFI stage records that region and
+identity-maps it, and the frame pool takes its chunks from it first (D90, STRATEGY.md M11 step 9):
+an address space's pages are frames above 4 GiB that Lisp reads and writes through their identity
+addresses; busybox sh forks and pipes on such frames; and the pool ends where it began."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (let ((bytes (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/busybox"))))
+                     (dolist (name '("sh" "cat" "wc" "tr"))
+                       (djos-system::%write-file-bytes (format nil "/bin/~A" name) bytes)))
+                   (let ((count (djos-system::%interrupt-field 336)) (regions '()))
+                     (dotimes (k count)
+                       (push (list (djos-system::%interrupt-field (+ 344 (* 32 k)))
+                                   (djos-system::%interrupt-field (+ 352 (* 32 k))))
+                             regions))
+                     (format t "~&HIGH-REGIONS ~D ~S~%" count (reverse regions)))
+                   (defparameter *frames-before* (djos-system::pool-frames-used))
+                   (let* ((space (djos-system::%address-space-create))
+                          (frames (let ((l '()))
+                                    (dotimes (k 600 (nreverse l))
+                                      (push (djos-system::%user-map space (* (+ 16 k) 4096)) l)))))
+                     ;; every frame its own page: written through its identity address, read back
+                     (dolist (frame frames) (djos-system::%mem-set32 (+ frame 8) (logand frame #xFFFFFFF)))
+                     (format t "~&HIGH-PAGES ~D ~D ~S~%"
+                             (count-if (lambda (frame) (>= frame #x100000000)) frames)
+                             (length frames)
+                             (every (lambda (frame) (= (djos-system::%mem-ref32 (+ frame 8)) (logand frame #xFFFFFFF)))
+                                    frames))
+                     (djos-system::%address-space-free space))
+                   (let* ((status nil)
+                          (text (with-output-to-string (s)
+                                  (setq status (djos-system::run-program
+                                                "/bin/sh" :arguments '("-c" "echo one two | wc -w; x=$(echo high | tr a-z A-Z); echo $x")
+                                                          :output s :error-output s)))))
+                     (format t "~&HIGH-SH ~S ~S~%" status text))
+                   (sleep 1/2)
+                   (format t "~&HIGH-FRAMES ~D ~D~%" *frames-before* (djos-system::pool-frames-used)))
+                 :extra-files (list (cons "/extra/busybox" (busybox-octets)))
+                 :memory 3072 :timeout 600)))
+    (let ((regions (search "HIGH-REGIONS " output)))
+      (is (and regions (plusp (output-number "HIGH-REGIONS" output)))
+          "no region above 4 GiB recorded: ~A" (subseq output (max 0 (- (length output) 1500))))
+      (when regions (format t "~&; ~A~%" (subseq output regions (position #\Newline output :start regions)))))
+    (is (search "HIGH-PAGES 600 600 T" output) "pages not above 4 GiB, or not read back: ~A"
+        (let ((p (search "HIGH-PAGES" output))) (and p (subseq output p (position #\Newline output :start p)))))
+    (is (search (format nil "HIGH-SH 0 ~S" (format nil "2~%HIGH~%")) output)
+        "busybox sh: ~A" (let ((p (search "HIGH-SH" output))) (and p (subseq output p (min (length output) (+ p 200))))))
+    (let* ((p (search "HIGH-FRAMES " output))
+           (numbers (and p (with-input-from-string (in output :start (+ p 12)) (list (read in) (read in))))))
+      (is (and numbers (= (first numbers) (second numbers))) "the frame pool: ~S before and after" numbers))))
+
 (defun lifetime-elf ()
   "A static executable whose argv[1]'s first letter picks what it does.  o: maps 64 KiB anonymous,
 writes each page (faults that fill them), unmaps the second half, grows its brk heap by 64 KiB and

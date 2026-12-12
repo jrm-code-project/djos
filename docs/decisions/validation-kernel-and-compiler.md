@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Frames above 4 GiB (D90, STRATEGY.md M11 step 9, 2026-12-12): CLC-QEMU `high-frames` (4 checks)
+  passes under WHPX with 3 GiB. The boot records one region, 4-5 GiB, and identity-maps it.
+  - 600 pages of an address space all come from above 4 GiB, and Lisp writes and reads each
+    through its identity address.
+  - busybox `sh` runs a pipeline and a command substitution (fork, copy-on-write, page tables)
+    on those frames, and the pool is back where it began.
+  - `memory-regions`, `page-faults`, `process-lifetime`, `shell-scripts`, `threads-and-signals`
+    and `elf-program` (512 MiB, no high memory) pass on the same kernel.
 - PCIDs and a global entry area (D90, STRATEGY.md M11 step 9, 2026-12-12): CLC-QEMU
   `system-call-cost` (5 checks) passes under WHPX, as do `elf-program`, `ring3-state-preserved`,
   `ring3-thread`, `process-lifetime`, `threads-and-signals`, `shell-scripts`, `threads-smp`,
