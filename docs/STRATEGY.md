@@ -408,7 +408,7 @@ spec and DECISIONS.md, never silently.
    memory bandwidth, not the lock. (Quicklisp: `quickload` compiles natively, and with
    `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.)
 4. After M11: D90's PCID path on a CPU that offers it (a Hyper-V VM). Job control (D92) and
-   shared file pages (D93) are built; the ELF loader's own segments could share the same way.
+   shared file pages (D93, programs' own segments included) are built.
 
 ---
 

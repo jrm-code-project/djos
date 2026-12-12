@@ -5,6 +5,24 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Programs' own pages shared (D93, 2026-12-12): the ELF loader maps a program's and its
+  interpreter's whole file pages from the file, filled on first touch through the page cache.
+  CLC-QEMU `shared-file-pages` (14 checks): the cache holds 375 pages after bash's first run,
+  `/usr/bin/bash` and `ld-linux-x86-64.so.2` among its keys, and the second run hits all 375.
+  `shell-scripts` and `high-frames` failed at first, rightly: the pool kept busybox's pages
+  (253 and 116 frames) in the cache; their checks now leave the cache's frames aside.
+  Regressions passed: glibc-programs, dynamic-programs, mapped-files, go-program, large-files,
+  process-lifetime, busybox-on-volumes, elf-program, threads-and-signals, job-control,
+  ring3-state-preserved.
+  - The full run then failed `go-program` (7 checks): Go's runtime died with "morestack on g0"
+    in its collector, under `-smp 4`. A page was mapped zeroed and then copied into, so another
+    thread could read zeros meanwhile; the loader used to write a program's pages before it
+    ran, which hid the window D88's file mappings always had. `GENERIC-USER-MAP-FRAME` had a
+    window of its own (it mapped a zeroed frame, then swapped). Now every page with bytes is
+    filled in `%*fill-space*` and mapped by one entry write; `GENERIC-USER-SHARE` gave way to
+    `GENERIC-FRAME-RETAIN`. `go-program` then passed four times, three of them beside other
+    QEMU suites.
+  - Full run with `--selfhost` under WHPX: 2001 checks, all passed.
 - Shared file pages (D93, 2026-12-12): CLC-QEMU `shared-file-pages` (13 checks) passes under WHPX.
   Ubuntu's bash runs three times from a FAT32 root:
   - the first run fills the page cache with 175 pages of libc.so.6 and libtinfo.so.6;

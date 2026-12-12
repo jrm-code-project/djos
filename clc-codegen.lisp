@@ -1951,16 +1951,16 @@ unwind entries pushed there, and the value context CTX of the block."
   (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-user-unshare) '(shl :rax 1))
   (pa-end) (single ctx))
 
-(defprim djos-system::%user-share (2) (args ctx)
-  ;; (%user-share pml4 address): makes the page at ADDRESS read-only and copy-on-write and counts its
-  ;; frame up, for the page cache (D93); the frame, or 0 when no page is mapped there
+(defprim djos-system::%frame-retain (1) (args ctx)
+  ;; (%frame-retain frame): counts up a frame the page cache keeps (D93)
   (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-user-share) '(shl :rax 1))
+  (emit '(sar :rax 1) '(call :generic-frame-retain) `(mov :eax ,+nil+))
   (pa-end) (single ctx))
 
 (defprim djos-system::%user-map-frame (3) (args ctx)
-  ;; (%user-map-frame pml4 address frame): maps FRAME at ADDRESS read-only and copy-on-write, counted
-  ;; up (D93); the frame, or 0 when a page is there already or the pool is empty
+  ;; (%user-map-frame pml4 address frame): maps the filled FRAME at ADDRESS read-only and
+  ;; copy-on-write, counted up, in one entry write (D93); the frame, or 0 when a page is there
+  ;; already or the pool is empty
   (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(mov :rdx :r9) '(call :generic-user-map-frame) '(shl :rax 1))
   (pa-end) (single ctx))

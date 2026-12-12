@@ -1693,27 +1693,41 @@ and three kernel exports.
   `%+page-cache-limit+` frames it lets go of all of them (the frames still mapped stay, by their
   own counts).
 - **Filling a page of a file mapping** (`%fill-page`, a source that is an open file): a cached
-  frame is mapped read-only and copy-on-write (`GENERIC-USER-MAP-FRAME`, counted up); else the
-  page is filled as before, in a frame of the process's own, which then becomes the cache's too
-  (`GENERIC-USER-SHARE`: read-only, copy-on-write, counted up). A write to such a page faults and
-  gets a frame of its own (`GENERIC-USER-UNSHARE`, D89), whatever the mapping's protection, since
-  `GENERIC-USER-PROTECT` never makes a copy-on-write page writable. Programs and interpreters that
-  the ELF loader maps itself keep their private copies (D90).
+  frame is mapped read-only and copy-on-write (`GENERIC-USER-MAP-FRAME`, counted up); else a frame
+  is filled with the file's bytes there and kept by the cache too (`GENERIC-FRAME-RETAIN`), then
+  mapped the same way. A write to such a page faults and gets a frame of its own
+  (`GENERIC-USER-UNSHARE`, D89), whatever the mapping's protection, since `GENERIC-USER-PROTECT`
+  never makes a copy-on-write page writable.
+- **Filled before it is mapped.** Every page with bytes, cached or not, is filled in
+  `%*fill-space*`, an address space no thread runs in, and only then mapped in the process, by
+  one write of its page-table entry: another thread of the process never reads a page half
+  filled. (Mapping a zeroed page and then copying into it, as D88 did, let a thread that touched
+  the page meanwhile read zeros; with programs' pages filled on first touch, Go's runtime crashed
+  on them under `-smp 4`.)
+- **The ELF loader too.** A page of a program or interpreter that lies wholly in one segment's
+  file bytes (its file offset and address agree modulo 4096, as ELF requires) is not written at
+  load: its mapping's source is the file, and it is filled on first touch through the cache. A
+  page with `.bss` zeros or of two segments is written at load as before. A program given as
+  octets, not a file, is loaded as before.
 - **Writes forget.** Every change of a file (`%mount-call`'s `:store`, `:write-range`,
   `:truncate`, `:delete`, `:rename`, and the volume in memory's `%store-file`) runs
   `%*file-change-hooks*` first; the cache's forgets the file's frames and moves a generation, so
   a fill that read the old bytes does not add them. A page already mapped keeps the bytes it was
   filled with, as Linux leaves unspecified for `MAP_PRIVATE`.
-- **`GENERIC-FRAME-RELEASE`** counts a frame the cache lets go of down.
+- **`GENERIC-FRAME-RELEASE`** counts down a frame the cache lets go of.
 
 **Alternatives.**
-- *Filling a frame of the cache's own, then mapping it.* Lisp has no primitive that copies into a
-  frame outside ring 3; filling through the faulting process's page uses `%user-copy-out` as before.
+- *Filling the page in the faulting process, then sharing it.* Lisp has no primitive that copies
+  into a frame outside an address space, and the process's other threads would see the page
+  before its bytes.
 - *Evicting by use.* Needs each frame's count from the kernel to know which frames only the cache
   holds; letting go of everything at the limit is enough while libraries are a few MiB.
 
 **Consequences.**
 - Processes mapping the same library share its unwritten pages; a second program costs its
   private pages only (CLC-QEMU `shared-file-pages` counts `:frames-used`).
-- Not covered: the ELF loader's own segments, writable `MAP_SHARED` mappings (D72), and two
-  spellings of one FAT name (two keys).
+- Every busybox a shell starts shares busybox's pages, and loads only the pages it touches.
+- Tests that check the frame pool ends where it began leave the cache's frames aside
+  (`%page-cache-frames`: its pages and the fill space's four page-table frames).
+- Not covered: writable `MAP_SHARED` mappings (D72), and two spellings of one FAT name (two
+  keys).

@@ -443,7 +443,7 @@ the dynamically linked busybox, and apk with the libraries it links.")
 each of RUNS, (directory program argument ...), with /djos as the program's root (D88), after the
 forms PRELUDE.  Returns the boot's output and the (program-and-arguments status text) of each run,
 status a number or (:signal N).  The output also has the frame pool's use before and after the
-runs: \"FRAMES before after\"."
+runs, the page cache's aside (D93): \"FRAMES before after\"."
   (let ((disk (merge-pathnames (format nil "djos-root-~D.img" (random 1000000 (make-random-state t)))
                                (uiop:temporary-directory))))
     (djos-disk-image:write-disk-image disk files :size-mib size-mib)
@@ -452,7 +452,7 @@ runs: \"FRAMES before after\"."
                         `((in-package "DJOS-CL-USER")
                           (djos-system::mount-disks)
                           ,@prelude
-                          (defparameter *frames-before* (djos-system::pool-frames-used))
+                          (defparameter *frames-before* (- (djos-system::pool-frames-used) (djos-system::%page-cache-frames)))
                           (dolist (run ',runs)
                             (destructuring-bind (directory program &rest arguments) run
                               (let* ((status nil)
@@ -465,7 +465,7 @@ runs: \"FRAMES before after\"."
                                 (format t "~&BB ~S ~S ~S~%" (cons program arguments) status text))))
                           ;; orphans are released by threads of their own: a moment for them
                           (sleep 1/2)
-                          (format t "~&FRAMES ~D ~D~%" *frames-before* (djos-system::pool-frames-used))
+                          (format t "~&FRAMES ~D ~D~%" *frames-before* (- (djos-system::pool-frames-used) (djos-system::%page-cache-frames)))
                           (djos-system::unmount))
                         :timeout 600 :memory memory
                         :qemu-arguments (list "-cpu" "max" "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
@@ -489,8 +489,8 @@ and that no system call failed."
   (is (search "DJOS: compiled code returned" output)))
 
 (test shared-file-pages
-  "Processes share the pages of the files they map (D93): Ubuntu's bash, whose loader maps libc and
-libtinfo from their files, runs three times.  The first run fills the page cache; the second
+  "Processes share the pages of the files they map and of the programs they run (D93): Ubuntu's
+bash, whose loader maps libc and libtinfo from their files, runs three times.  The first run fills the page cache; the second
 finds its pages there, writes into its private copies of them (relocations, copy-on-write) and
 adds none; rewriting libtinfo, with the same bytes, makes the cache forget it, and the third run
 fills it again.  The frame pool's use comes back after each run but for the cache's pages."
@@ -563,6 +563,9 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                  (is (<= (abs (- (- (field two "FRAMES") (field two "CACHE")) (- (field one "FRAMES") (field one "CACHE")))) 64)
                      "the pool's use, the cache's pages aside: ~D then ~D"
                      (- (field one "FRAMES") (field one "CACHE")) (- (field two "FRAMES") (field two "CACHE"))))))
+           ;; the ELF loader's own segments too: the program and its interpreter
+           (let ((keys (let ((k (search "KEYS" output))) (and k (subseq output k (position #\Newline output :start k))))))
+             (is (and keys (search "usr/bin/bash" keys) (search "ld-linux-x86-64.so.2" keys)) "~A" keys))
            (is (not (search "DJOS lacks system call" output))))
       (ignore-errors (delete-file disk)))))
 

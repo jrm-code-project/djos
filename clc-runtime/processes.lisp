@@ -216,13 +216,57 @@ not mapped or longer than LIMIT."
 (defun %fill-page (space v page)
   "Maps a page of ring 3 at PAGE for the mapping V: zeros, or its file's bytes there (zeros past
 the file's end, D88), then V's protection.  NIL when memory runs out.  The caller holds the
-process's memory lock.  A page of an open file is shared through the page cache (D93)."
+process's memory lock.  A page with bytes is filled before it is mapped, so another thread never
+reads it half filled; a page of an open file is shared through the page cache (D93)."
   (let ((source (%vma-source v)))
-    (if (%open-file-p source)
-        (%fill-shared-page space v page source)
-        (%fill-private-page space v page))))
+    (cond ((null source)
+           (and (not (eql 0 (%user-map space page))) (%protect-filled space v page)))
+          ((%open-file-p source) (%fill-shared-page space v page source))
+          (t (let* ((from (+ (%vma-offset v) (- page (%vma-start v))))
+                    (frame (%filled-frame (%octet-subseq source (min from (length source))
+                                                         (min (length source) (+ from 4096)))
+                                          nil)))
+               (%install-frame space v page frame))))))
 
 ;;; Shared file pages (D93)
+
+(defvar %*fill-space* nil
+  "An address space no thread runs in, where a page is filled before a process maps its frame.")
+(defvar %*fill-lock* (make-mutex :name "page fill"))
+(defconstant %+fill-page+ #x1000 "Where %*FILL-SPACE* holds the page being filled.")
+
+(defun %filled-frame (bytes keep)
+  "A frame of the pool holding BYTES (an octet vector of at most 4096) then zeros, filled in
+%*FILL-SPACE*, with one count for a caller to map it by (%INSTALL-FRAME) and, with KEEP, one more
+(the page cache's); NIL when memory runs out."
+  (call-with-mutex
+   %*fill-lock*
+   (lambda ()
+     (unless %*fill-space*
+       (let ((space (%address-space-create)))
+         (unless (eql space 0) (setq %*fill-space* space))))
+     (let ((frame (and %*fill-space* (%user-map %*fill-space* %+fill-page+))))
+       (when (and frame (not (eql frame 0)))
+         (when (> (length bytes) 0)
+           (%user-copy-out (%octet-data bytes) %*fill-space* %+fill-page+ (length bytes)))
+         (%frame-retain frame)                ; the mapping's
+         (when keep (%frame-retain frame))    ; the cache's
+         (%user-unmap %*fill-space* %+fill-page+ 1)
+         frame)))))
+
+(defun %install-frame (space v page frame)
+  "Maps FRAME, which %FILLED-FRAME counted for it, at PAGE, then V's protection; NIL when it could
+not (FRAME's count goes back)."
+  (cond ((null frame) nil)
+        ((eql 0 (%user-map-frame space page frame)) (%frame-release frame) nil)
+        (t (%frame-release frame)             ; %USER-MAP-FRAME counted the mapping
+           (%protect-filled space v page))))
+
+(defun %page-cache-frames ()
+  "The frames the page cache keeps: its pages, and %*FILL-SPACE*'s PML4 and three tables, once made
+(one page at %+FILL-PAGE+ needs one table at each level).  Tests that expect the frame pool to end
+where it began leave these aside."
+  (+ %*page-cache-count* (if %*fill-space* 4 0)))
 
 (defconstant %+page-cache-limit+ 16384 "The frames the page cache holds at most: 64 MiB.")
 (defvar %*page-cache* nil "File key -> a hash table of page offset -> frame; NIL until first used.")
@@ -280,38 +324,25 @@ file changed since GENERATION or the page is there already: then the count goes 
 (pushnew '%page-cache-forget %*file-change-hooks*)
 
 (defun %fill-shared-page (space v page source)
-  "%FILL-PAGE for a page of the open file SOURCE: its cached frame, mapped read-only and
-copy-on-write; else a page of the process's own, filled, which the cache then holds too."
+  "%FILL-PAGE for a page of the open file SOURCE: its cached frame, else a frame filled with the
+file's bytes there, which the cache then keeps too; mapped read-only and copy-on-write."
   (let* ((key (%open-file-path source))
          (offset (+ (%vma-offset v) (- page (%vma-start v)))))
     (multiple-value-bind (frame generation) (%page-cache-lookup key offset)
-      (cond ((and frame (not (eql 0 (%user-map-frame space page frame))))
-             (incf %*page-cache-hits*)
-             (%protect-filled space v page))
-            ((%fill-private-page space v page)
-             (let ((shared (%user-share space page)))
-               (unless (eql shared 0) (%page-cache-add key offset shared generation)))
-             t)))))
+      (if (and frame (not (eql 0 (%user-map-frame space page frame))))
+          (progn (incf %*page-cache-hits*) (%protect-filled space v page))
+          (let ((filled (%filled-frame (or (if (> (%open-file-refs source) 0)
+                                               (%open-file-read source offset 4096)
+                                               (%file-read-range key offset 4096))
+                                           (make-array 0 :element-type '(unsigned-byte 8)))
+                                       t)))
+            (when filled (%page-cache-add key offset filled generation))
+            (%install-frame space v page filled))))))
 
 (defun %protect-filled (space v page)
   (unless (= (%vma-protection v) 7)
     (%protect-pages space page (+ page 4096) (%vma-protection v)))
   t)
-
-(defun %fill-private-page (space v page)
-  (and (not (eql 0 (%user-map space page)))
-       (let* ((source (%vma-source v))
-              (from (and source (+ (%vma-offset v) (- page (%vma-start v)))))
-              ;; a range read of the file (D90), else the bytes
-              (bytes (cond ((null source) nil)
-                           ((not (%open-file-p source))
-                            (%octet-subseq source (min from (length source)) (min (length source) (+ from 4096))))
-                           ((> (%open-file-refs source) 0) (%open-file-read source from 4096))
-                           (t (%file-read-range (%open-file-path source) from 4096)))))
-         (when (and bytes (> (length bytes) 0))
-           ;; the page was just mapped writable: the copy cannot fault
-           (%user-copy-out (%octet-data bytes) space page (length bytes)))
-         (%protect-filled space v page))))
 
 (defun %protect-pages (space start end protection)
   (when (< start end)
@@ -320,12 +351,14 @@ copy-on-write; else a page of the process's own, filled, which the cache then ho
 (defconstant %+program-base+ #x555555554000 "Where an ET_DYN program's lowest page goes (D88).")
 (defconstant %+interpreter-base+ #x7FFFF7000000 "Where a program's interpreter's lowest page goes (D88).")
 
-(defun %elf-load (space bytes &optional (base %+program-base+))
+(defun %elf-load (space bytes &optional (base %+program-base+) key)
   "Maps the PT_LOAD segments of the ELF executable BYTES into SPACE: an ET_EXEC file where it says,
 an ET_DYN file with its lowest page at BASE (D88).  Returns its entry point, the ring-3 address of
 its program headers (0 when no segment holds them), their number, the end of the highest segment,
 the mappings made, the path its PT_INTERP names (or NIL), whether PT_GNU_STACK asks for an
-executable stack, and the bias added to its addresses."
+executable stack, and the bias added to its addresses.  With KEY, the file's real path, a page that
+lies wholly in one segment's file bytes is not written now: its mapping's source is the file, and
+it is filled on first touch through the page cache (D93)."
   (unless (and (>= (length bytes) 64) (= (%le bytes 0 4) #x464C457F)
                (= (aref bytes 4) 2) (= (aref bytes 5) 1))
     (error "Not a 64-bit little-endian ELF file."))
@@ -360,7 +393,10 @@ executable stack, and the bias added to its addresses."
           (setq phdr (+ vaddr (- phoff offset))))
         (when (> memsz (* 1024 1024 1024 64)) (error "A segment of the program is too large."))))
     (unless low (error "The program has no segment to load."))
-    (let ((bias (if dynamic (- base low) 0)))
+    (let ((bias (if dynamic (- base low) 0))
+          (segments (make-hash-table))  ; page -> how many segments it is in
+          (lazy (make-hash-table))      ; page -> its file offset, for a page filled on first touch
+          (source (and key (%make-open-file key (length bytes)))))
       (dolist (h headers)
         (destructuring-bind (type flags offset vaddr filesz memsz) h
           (when (= type 1)                                                ; PT_LOAD
@@ -368,21 +404,40 @@ executable stack, and the bias added to its addresses."
               (when (or (> (+ offset filesz) (length bytes)) (> filesz memsz)
                         (>= (+ vaddr memsz) #x800000000000))
                 (error "A segment of the program is malformed."))
-              ;; zeroed pages, so the part beyond the file's bytes (.bss) reads 0
-              (unless (%map-user-range space vaddr (+ vaddr memsz))
-                (error "No memory left for the program."))
-              (unless (%user-write space vaddr bytes :start offset :end (+ offset filesz))
-                (error "A segment of the program cannot be written."))
               (setq top (max top (+ vaddr memsz)))
               ;; p_flags: 1 execute, 2 write, 4 read
               (let ((protection (logior (if (logtest flags 4) 1 0) (if (logtest flags 2) 2 0) (if (logtest flags 1) 4 0))))
                 (do ((page (logandc2 vaddr 4095) (+ page 4096))) ((>= page (+ vaddr memsz)))
-                  (setf (gethash page pages) (logior protection (gethash page pages 0)))))))))
+                  (setf (gethash page pages) (logior protection (gethash page pages 0)))
+                  (setf (gethash page segments) (1+ (gethash page segments 0)))
+                  (when (and source (= (logand (- offset vaddr) 4095) 0)
+                             (<= vaddr page) (<= (+ page 4096) (+ vaddr filesz)))
+                    (setf (gethash page lazy) (+ offset (- page vaddr))))))))))
+      (maphash (lambda (page n) (when (> n 1) (remhash page lazy))) segments)
+      ;; the other pages now: zeroed, so the part beyond the file's bytes (.bss) reads 0
+      (dolist (h headers)
+        (destructuring-bind (type flags offset vaddr filesz memsz) h
+          (declare (ignore flags))
+          (when (= type 1)
+            (let ((vaddr (+ vaddr bias)))
+              (do ((page (logandc2 vaddr 4095) (+ page 4096))) ((>= page (+ vaddr memsz)))
+                (unless (gethash page lazy)
+                  (when (and (eql 0 (%user-query space page)) (eql 0 (%user-map space page)))
+                    (error "No memory left for the program."))
+                  (let ((from (max vaddr page)) (to (min (+ vaddr filesz) (+ page 4096))))
+                    (when (and (< from to)
+                               (not (%user-write space from bytes :start (+ offset (- from vaddr))
+                                                                  :end (+ offset (- to vaddr)))))
+                      (error "A segment of the program cannot be written.")))))))))
       ;; the protections once every segment is written; one mapping per page
       (let ((maps '()))
         (maphash (lambda (page protection)
-                   (unless (= protection 7) (%protect-pages space page (+ page 4096) protection))
-                   (push (%make-vma page (+ page 4096) protection) maps))
+                   (let ((at (gethash page lazy)))
+                     (if at
+                         (push (%make-vma page (+ page 4096) protection source at) maps)
+                         (progn
+                           (unless (= protection 7) (%protect-pages space page (+ page 4096) protection))
+                           (push (%make-vma page (+ page 4096) protection) maps)))))
                  pages)
         (values (+ (%le bytes 24 8) bias) (if phdr (+ phdr bias) 0) phnum top maps interp exec-stack bias)))))
 
@@ -1923,7 +1978,8 @@ on.  A \"#!\" script runs its interpreter."
       (when (eql space 0) (return-from %sys-execve (- %+enomem+)))
       (multiple-value-bind (start rsp top maps)
           (handler-case (let ((%*demand-process* nil)) ; its pages are mapped as it writes them
-                          (%prepare-image space root bytes (or (first arguments) exe) exe (rest arguments) environment))
+                          (%prepare-image space root bytes (or (first arguments) exe) exe (rest arguments) environment
+                                          (%real-path root exe)))
             (error () (%address-space-free space) (return-from %sys-execve (- %+enoexec+))))
         ;; no way back from here: the other threads end, the process takes the new image
         (let ((old (process-space process))
@@ -2692,19 +2748,21 @@ the volume in memory, where a file may be text)."
     (unless bytes (error 'file-error :pathname pathname))
     bytes))
 
-(defun %prepare-image (space root bytes path exe arguments environment)
+(defun %prepare-image (space root bytes path exe arguments environment &optional key)
   "Loads the executable BYTES into SPACE, with the dynamic loader it names, read from ROOT (D88),
-and writes its initial stack: ARGUMENTS are argv (PATH first), EXE its own path.  Returns the
+and writes its initial stack: ARGUMENTS are argv (PATH first), EXE its own path; KEY is the real
+path BYTES were read from, when they were (D93: its pages are then shared).  Returns the
 first RIP, the first RSP, the end of its image (where brk starts) and its mappings, the stack's
 included."
-  (multiple-value-bind (entry phdr phnum top maps interp exec-stack) (%elf-load space bytes)
+  (multiple-value-bind (entry phdr phnum top maps interp exec-stack) (%elf-load space bytes %+program-base+ key)
     ;; a dynamically linked program starts in its interpreter, loaded beside it (D88)
     (multiple-value-bind (start interp-maps interp-base)
         (if interp
-            (let ((interp-bytes (%path-file-octets (%real-path root (%normalize-path interp "/")))))
+            (let* ((interp-key (%real-path root (%normalize-path interp "/")))
+                   (interp-bytes (%path-file-octets interp-key)))
               (unless interp-bytes (error "The program's interpreter ~A is not there." interp))
               (multiple-value-bind (i-entry i-phdr i-phnum i-top i-maps i-interp i-exec bias)
-                  (%elf-load space interp-bytes %+interpreter-base+)
+                  (%elf-load space interp-bytes %+interpreter-base+ interp-key)
                 (declare (ignore i-phdr i-phnum i-top i-interp i-exec))
                 (values i-entry i-maps bias)))
             (values entry '() 0))
@@ -2745,7 +2803,10 @@ terminal, which it reads what is typed from, and its group is the terminal's for
     (let ((thread (%make-thread path nil)) (process nil) (started nil) (input nil))
       (unwind-protect
            (multiple-value-bind (start rsp top maps)
-               (%prepare-image space root bytes path exe arguments environment)
+               (%prepare-image space root bytes path exe arguments environment
+                               (cond ((not (typep program '(or string pathname))) nil)
+                                     ((null root) (%file-key program))
+                                     (t (%real-path root exe))))
              (setq process (%make-process space path thread output error-output))
              (let ((pid (call-with-mutex %*process-lock* (lambda () (prog1 %*next-pid* (incf %*next-pid*))))))
                (setf (process-pid process) pid
