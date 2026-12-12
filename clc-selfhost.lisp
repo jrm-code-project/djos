@@ -35,11 +35,11 @@ COMMON-LISP-USER (DJOS-CL-USER on the host), IN-PACKAGE forms changing the packa
         (*read-default-float-format* 'single-float)
         (forms '()))
     (with-input-from-string (in text)
-      (loop for form = (read in nil in)
-            until (eq form in)
-            do (when (and (consp form) (eq (car form) 'in-package))
-                 (setf *package* (find-package (second form))))
-               (push form forms)))
+      (do ((form (read in nil in) (read in nil in)))
+          ((eq form in))
+        (when (and (consp form) (eq (car form) 'in-package))
+          (setf *package* (find-package (second form))))
+        (push form forms)))
     (nreverse forms)))
 
 (defun host-compiler-unit ()
@@ -142,10 +142,12 @@ and the second lowers it from there: between them RSP is above words still in us
     (let ((found '()))
       (labels ((walk (x)
                  (when (consp x)
-                   (loop for (a b) on x
-                         when (and (or (op? a "MOV") (op? a "LEA")) (op? b "LEA")
-                                   (equal (second (third b)) (list '+ :rsp (third (second (third b))))))
-                           do (push (list a b) found))
+                   (do ((tail x (cdr tail)))
+                       ((atom tail))
+                     (let ((a (first tail)) (b (second tail)))
+                       (when (and (or (op? a "MOV") (op? a "LEA")) (op? b "LEA")
+                                  (equal (second (third b)) (list '+ :rsp (third (second (third b))))))
+                         (push (list a b) found))))
                    (mapc #'walk x))))
         (walk items))
       found)))
@@ -244,10 +246,11 @@ result; loading the FASL defines the file's macros."
 
 (defun runtime-source-files (names)
   "Initrd entries /src/runtime/NAME.lisp for the runtime files NAMES."
-  (loop for name in names
-        collect (cons (format nil "/src/runtime/~A.lisp" name)
-                      (remove #\Return (uiop:read-file-string
-                                        (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" name)))))))
+  (mapcar (lambda (name)
+            (cons (format nil "/src/runtime/~A.lisp" name)
+                  (remove #\Return (uiop:read-file-string
+                                    (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" name))))))
+          names))
 
 (defparameter *runtime-build-script*
   "(cold-boot)
@@ -285,9 +288,10 @@ result; loading the FASL defines the file's macros."
                (setq first-difference (or first-difference position)))
              (incf position size)))
       (djos-clc::write-initrd
-       (loop for (name address size) in (djos-system::%initrd-files)
-             collect (let ((address address) (size size))
-                       (cons name (lambda () (djos-system::%memory-bytes address size)))))
+       (mapcar (lambda (file)
+                 (let ((name (first file)) (address (second file)) (size (third file)))
+                   (cons name (lambda () (djos-system::%memory-bytes address size)))))
+               (djos-system::%initrd-files))
        (lambda (x)
          (if (integerp x)
              (check (and (<= (+ position 4) length) (= x (djos-system::%mem-ref32 (+ base position)))) 4)
@@ -310,9 +314,9 @@ byte, and its initrd writer reproduces the staged initrd."
                                 :extra-files (cons (cons "/src/genesis.obj" (split-runtime))
                                                    (runtime-source-files *runtime-files*)))))
     (dolist (name (append '("genesis" "initrd")
-                          (loop for name in *runtime-files*
-                                unless (member name *genesis-files* :test #'string=)
-                                  collect (format nil "/boot/~A.fasl" name))))
+                          (mapcar (lambda (name) (format nil "/boot/~A.fasl" name))
+                                  (remove-if (lambda (name) (member name *genesis-files* :test #'string=))
+                                             *runtime-files*))))
       (is (search (format nil "RUNTIME-BUILD ~A EQUAL" name) output)
           "~A: ~A" name (let ((p (search (format nil "RUNTIME-BUILD ~A " name) output)))
                           (if p (subseq output p (or (position #\Newline output :start p) (length output)))

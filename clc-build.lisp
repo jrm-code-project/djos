@@ -28,10 +28,12 @@ then (at the end of the runtime) for the target only.")
 (defun traced-file-forms (name forms)
   ;; *TRACE-LOAD* naming a file reports each of its toplevel forms; T reports each file
   (append (if (equal *trace-load* name)
-              (loop for f in forms for i from 0
-                    collect f
-                    collect (trace-marker (format nil "CLC-FORM ~A ~D ~A" name i
-                                                  (if (consp f) (if (consp (cdr f)) (second f) (car f)) f))))
+              (let ((i -1))
+                (mapcan (lambda (f)
+                          (incf i)
+                          (list f (trace-marker (format nil "CLC-FORM ~A ~D ~A" name i
+                                                        (if (consp f) (if (consp (cdr f)) (second f) (car f)) f)))))
+                        forms))
               forms)
           (when *trace-load* (list (trace-marker (format nil "CLC-LOADED ~A" name))))))
 
@@ -57,7 +59,9 @@ FUNCALL, APPLY, #' and EVAL)."
                (destructuring-bind (min max &rest more) entry
                  (declare (ignore more))
                  (when (and (eql min max) (not (member name defined)) (not (member name *frame-primitives*)))
-                   (let ((args (loop for i below min collect (intern (format nil "A~D" i) "DJOS-SYSTEM"))))
+                   (let ((args (let ((names '()))
+                                 (dotimes (i min (nreverse names))
+                                   (push (intern (format nil "A~D" i) "DJOS-SYSTEM") names)))))
                      (push `(defun ,name ,args (,name ,@args)) forms)))))
              *primitives*)
     (sort forms #'string< :key (lambda (f) (symbol-name (second f))))))
@@ -65,18 +69,21 @@ FUNCALL, APPLY, #' and EVAL)."
 (defun genesis-forms (read-file)
   "The genesis unit: the runtime's macros for the host, then boot.lisp, the primitives' functions and
 genesis.lisp, then the call that loads the warm modules from the initrd."
-  (let ((defined (loop for name in *runtime-files* append (defined-function-names (funcall read-file name)))))
+  (let ((defined (mapcan (lambda (name) (defined-function-names (funcall read-file name))) *runtime-files*)))
     (append
      ;; the host's compiler learns the runtime's macros from their files.  The target's compiler has
      ;; them already, from the runtime it runs: evaluating the files again would replace the running
      ;; system's macros and their helpers.
      #-djos '((djos-system::%compile-mode :host-only))
-     #-djos (loop for name in *macro-files* append (funcall read-file name))
+     #-djos (reduce #'append (mapcar read-file *macro-files*) :from-end t)
      '((djos-system::%compile-mode :normal :dump-macros t))
-     (loop for name in *genesis-files*
-           append (traced-file-forms name (funcall read-file name))
-           when (string= name "boot")
-             append (primitive-function-forms defined))
+     (reduce #'append
+             (mapcar (lambda (name)
+                       (append (traced-file-forms name (funcall read-file name))
+                               (when (string= name "boot")
+                                 (primitive-function-forms defined))))
+                     *genesis-files*)
+             :from-end t)
      '((djos-system::%genesis-load)))))
 
 (defun warm-module-names ()
@@ -98,19 +105,19 @@ installed at load time."
 
 (defun warm-module-forms (read-file)
   "The warm modules in load order: a list of (name . forms)."
-  (loop for name in (warm-module-names) collect (cons name (warm-module-unit-forms name read-file))))
+  (mapcar (lambda (name) (cons name (warm-module-unit-forms name read-file))) (warm-module-names)))
 
 ;;; ---- FASL bundles and the initrd
 
 (defun octets-crc32 (bytes)
   "The CRC-32 (reflected, polynomial #xEDB88320) of the octet vector BYTES, as in FASL.md 11."
   (let ((crc #xFFFFFFFF))
-    (loop for byte across bytes
-          do (setf crc (logxor crc byte))
-             (loop repeat 8
-                   do (setf crc (if (logtest crc 1)
-                                    (logxor (ash crc -1) #xEDB88320)
-                                    (ash crc -1)))))
+    (dotimes (i (length bytes))
+      (setf crc (logxor crc (aref bytes i)))
+      (dotimes (k 8)
+        (setf crc (if (logtest crc 1)
+                      (logxor (ash crc -1) #xEDB88320)
+                      (ash crc -1)))))
     (logxor crc #xFFFFFFFF)))
 
 (defun string-octets (string)
@@ -132,11 +139,14 @@ which keeps building a large initrd from allocating its size many times over."
 (defun fasl-bundle (members)
   "A FASL bundle (FASL.md 11) of the byte vectors MEMBERS: each preceded by its 16-byte frame,
 \"LFB1\", length, index, CRC-32."
-  (multiple-value-bind (out put) (octet-writer (loop for m in members sum (+ 16 (length m))))
-    (loop for m in members for index from 0
-          do (funcall put (string-octets "LFB1"))
-             (funcall put (length m)) (funcall put index) (funcall put (octets-crc32 m))
-             (funcall put m))
+  (multiple-value-bind (out put)
+      (octet-writer (reduce #'+ members :key (lambda (m) (+ 16 (length m))) :initial-value 0))
+    (do ((rest members (cdr rest)) (index 0 (1+ index)))
+        ((endp rest))
+      (let ((m (car rest)))
+        (funcall put (string-octets "LFB1"))
+        (funcall put (length m)) (funcall put index) (funcall put (octets-crc32 m))
+        (funcall put m)))
     out))
 
 (defun write-initrd (files put)
@@ -145,22 +155,26 @@ function of an octet vector or a 32-bit little-endian integer (OCTET-WRITER).  C
 an octet vector, or a function that returns one when the file is written."
   (funcall put (string-octets "DJOSINRD"))
   (funcall put 1) (funcall put (length files))
-  (loop for (name . contents) in files
-        do (let* ((name (string-octets name))
-                  (data (cond ((functionp contents) (funcall contents))
-                              ((stringp contents) (string-octets contents))
-                              (t contents)))
-                  (entry (+ 8 (length name) (length data))))
-             ;; each entry is padded to 8 bytes, so every entry starts 8-aligned after the 16-byte header
-             (funcall put (length name)) (funcall put (length data))
-             (funcall put name) (funcall put data)
-             (funcall put (make-array (mod (- entry) 8) :element-type '(unsigned-byte 8) :initial-element 0)))))
+  (dolist (file files)
+    (let* ((contents (cdr file))
+           (name (string-octets (car file)))
+           (data (cond ((functionp contents) (funcall contents))
+                       ((stringp contents) (string-octets contents))
+                       (t contents)))
+           (entry (+ 8 (length name) (length data))))
+      ;; each entry is padded to 8 bytes, so every entry starts 8-aligned after the 16-byte header
+      (funcall put (length name)) (funcall put (length data))
+      (funcall put name) (funcall put data)
+      (funcall put (make-array (mod (- entry) 8) :element-type '(unsigned-byte 8) :initial-element 0)))))
 
 (defun initrd-bytes (files)
   "The initrd of FILES (WRITE-INITRD) as an octet vector; contents are strings or octet vectors."
   (multiple-value-bind (out put)
-      (octet-writer (+ 16 (loop for (name . data) in files
-                                sum (let ((entry (+ 8 (length name) (length data)))) (+ entry (mod (- entry) 8))))))
+      (octet-writer (+ 16 (reduce #'+ files
+                                  :key (lambda (file)
+                                         (let ((entry (+ 8 (length (car file)) (length (cdr file)))))
+                                           (+ entry (mod (- entry) 8))))
+                                  :initial-value 0)))
     (write-initrd files put)
     out))
 

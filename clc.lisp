@@ -167,7 +167,7 @@ it, so DJOS-LET:LET and CL:LET are one constant as they are one symbol on the ta
 (defun parse-body (body &optional documentation-allowed)
   "Declarations, forms and documentation string of BODY."
   (let ((decls '()) (doc nil))
-    (loop
+    (do () (nil)
       (cond ((and (consp (first body)) (eq (car (first body)) 'declare))
              (setf decls (append decls (cdr (pop body)))))
             ((and documentation-allowed (stringp (first body)) (rest body) (null doc))
@@ -175,8 +175,7 @@ it, so DJOS-LET:LET and CL:LET are one constant as they are one symbol on the ta
             (t (return (values decls body doc)))))))
 
 (defun declared-specials (decls)
-  (loop for d in decls
-        when (and (consp d) (eq (car d) 'special)) append (cdr d)))
+  (mapcan (lambda (d) (when (and (consp d) (eq (car d) 'special)) (copy-list (cdr d)))) decls))
 
 (defun special-binding? (name specials)
   (or (member name specials) (special-variable? name)))
@@ -215,10 +214,10 @@ PROGRAM-ERROR when it runs instead, as a compiler does for a form it cannot comp
         (t (values form nil))))
 
 (defun clc-macroexpand (form env)
-  (let ((expanded nil))
-    (loop (multiple-value-bind (new more) (clc-macroexpand-1 form env)
-            (unless more (return (values form expanded)))
-            (setf form new expanded t)))))
+  (do ((expanded nil t)) (nil)
+    (multiple-value-bind (new more) (clc-macroexpand-1 form env)
+      (unless more (return (values form expanded)))
+      (setf form new))))
 
 (defvar *expander-sources* (make-hash-table :test #'eq #+sbcl :weakness #+sbcl :key)
   "Host macro expander -> (source-lambda local-macro-environment), for compiling it for the target.")
@@ -228,14 +227,14 @@ PROGRAM-ERROR when it runs instead, as a compiler does for a form it cannot comp
 body is in an implicit block NAME.  LEXICAL-ENV is the environment of a MACROLET: its symbol
 macros are visible to the expander (CLHS MACROLET)."
   (let ((form (gensym "FORM")) (env (gensym "ENV")) (whole nil) (environment nil) (ll '()))
-    (loop while lambda-list
-          do (if (atom lambda-list)
-                 ;; a dotted tail is &rest
-                 (setf ll (append ll (list '&rest lambda-list)) lambda-list nil)
-                 (let ((item (pop lambda-list)))
-                   (cond ((eq item '&whole) (setf whole (pop lambda-list)))
-                         ((eq item '&environment) (setf environment (pop lambda-list)))
-                         (t (setf ll (append ll (list item))))))))
+    (do () ((null lambda-list))
+      (if (atom lambda-list)
+          ;; a dotted tail is &rest
+          (setf ll (append ll (list '&rest lambda-list)) lambda-list nil)
+          (let ((item (pop lambda-list)))
+            (cond ((eq item '&whole) (setf whole (pop lambda-list)))
+                  ((eq item '&environment) (setf environment (pop lambda-list)))
+                  (t (setf ll (append ll (list item))))))))
     (multiple-value-bind (decls forms) (parse-body body t)
       (let* ((body-forms (if name-p `((block ,name ,@forms)) forms))
              (inner `(destructuring-bind ,ll (cdr ,form)
@@ -292,15 +291,15 @@ macros are visible to the expander (CLHS MACROLET)."
          (qq-expand (qq-expand (second x))))
         ((consp x)
          (let ((items '()) (tail x))
-           (loop while (consp tail)
-                 do (let ((item (car tail)))
-                      (push (if (and (comma? item) (plusp (comma-kind item)))
-                                (list :splice (comma-expr item))
-                                (list :one (qq-expand item)))
-                            items))
-                    (setf tail (cdr tail))
-                    (when (comma? tail)
-                      (return)))
+           (do () ((not (consp tail)))
+             (let ((item (car tail)))
+               (push (if (and (comma? item) (plusp (comma-kind item)))
+                         (list :splice (comma-expr item))
+                         (list :one (qq-expand item)))
+                     items))
+             (setf tail (cdr tail))
+             (when (comma? tail)
+               (return)))
            (let ((result (cond ((null tail) nil)
                                ((comma? tail) (comma-expr tail))
                                (t (list 'quote tail)))))
@@ -324,10 +323,10 @@ macros are visible to the expander (CLHS MACROLET)."
 
 (defun host-macroexpand-1 (form &optional env) (clc-macroexpand-1 form env))
 (defun host-macroexpand (form &optional env)
-  (let ((expanded-any nil))
-    (loop (multiple-value-bind (new expanded) (clc-macroexpand-1 form env)
-            (unless expanded (return (values form expanded-any)))
-            (setf form new expanded-any t)))))
+  (do ((expanded-any nil t)) (nil)
+    (multiple-value-bind (new expanded) (clc-macroexpand-1 form env)
+      (unless expanded (return (values form expanded-any)))
+      (setf form new))))
 (defun host-get-setf-expansion (place &optional env)
   (funcall (find-symbol "%SETF-EXPANSION" "DJOS-SYSTEM") place env))
 
@@ -510,10 +509,11 @@ runtime): the expander in the function cell and flag 8."
 (defun split-environment-parameter (lambda-list)
   "LAMBDA-LIST without &ENVIRONMENT var (at its top level), and var."
   (let ((items '()) (env nil))
-    (loop (cond ((atom lambda-list) (return (values (append (nreverse items) lambda-list) env)))
-                ((eq (car lambda-list) '&environment)
-                 (setf env (second lambda-list) lambda-list (cddr lambda-list)))
-                (t (push (pop lambda-list) items))))))
+    (do () (nil)
+      (cond ((atom lambda-list) (return (values (append (nreverse items) lambda-list) env)))
+            ((eq (car lambda-list) '&environment)
+             (setf env (second lambda-list) lambda-list (cddr lambda-list)))
+            (t (push (pop lambda-list) items))))))
 
 (define-builtin-macro djos-system::%destructure-macro-form (form env lambda-list &rest body)
   ;; FORM destructured by the macro lambda list LAMBDA-LIST around BODY, with the runtime's
@@ -585,12 +585,14 @@ runtime): the expander in the function cell and flag 8."
 
 (define-builtin-macro declaim (&rest specs)
   `(progn (eval-when (:compile-toplevel)
-            ,@(loop for spec in specs
-                    when (and (consp spec) (eq (car spec) 'special))
-                      append (mapcar (lambda (n) `(,(sys "%NOTE-SPECIAL") ',n)) (cdr spec))))
-          ,@(loop for spec in specs
-                  when (and (consp spec) (eq (car spec) 'special))
-                    append (mapcar (lambda (n) `(,(sys "%PROCLAIM-SPECIAL") ',n)) (cdr spec)))
+            ,@(mapcan (lambda (spec)
+                        (when (and (consp spec) (eq (car spec) 'special))
+                          (mapcar (lambda (n) `(,(sys "%NOTE-SPECIAL") ',n)) (cdr spec))))
+                      specs))
+          ,@(mapcan (lambda (spec)
+                      (when (and (consp spec) (eq (car spec) 'special))
+                        (mapcar (lambda (n) `(,(sys "%PROCLAIM-SPECIAL") ',n)) (cdr spec))))
+                    specs)
           nil))
 
 (define-builtin-macro in-package (name)
@@ -616,12 +618,14 @@ COMMON-LISP-USER is DJOS-CL-USER)."
            (let ((name (string designator)))
              (or (car (rassoc name *host-to-target-packages* :test #'string=)) name))))
     (eval `(defpackage ,(host-name name)
-             ,@(loop for (key . arguments) in options
-                     collect (case key
-                               ((:use) (cons key (mapcar #'host-name arguments)))
-                               ((:import-from :shadowing-import-from)
-                                (list* key (host-name (first arguments)) (rest arguments)))
-                               (t (cons key arguments))))))))
+             ,@(mapcar (lambda (option)
+                         (let ((key (car option)) (arguments (cdr option)))
+                           (case key
+                             ((:use) (cons key (mapcar #'host-name arguments)))
+                             ((:import-from :shadowing-import-from)
+                              (list* key (host-name (first arguments)) (rest arguments)))
+                             (t (cons key arguments)))))
+                       options)))))
 
 (defun djos-system::%note-package (name)
   (setf *package* (or (find-package name) (error "No package ~A." name))))

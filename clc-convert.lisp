@@ -27,7 +27,9 @@
                     (if (null dims)
                         (row-major-aref x index)
                         (let ((step (reduce #'* (cdr dims))))
-                          (loop for i below (car dims) collect (contents (cdr dims) (+ index (* i step))))))))
+                          (let ((rows '()))
+                            (dotimes (i (car dims) (nreverse rows))
+                              (push (contents (cdr dims) (+ index (* i step))) rows)))))))
            (make-gcall-node 'make-array
                             (list (make-const-node (array-dimensions x)) (make-const-node :element-type)
                                   (make-const-node (array-element-type x)) (make-const-node :initial-contents)
@@ -189,9 +191,9 @@ the target reader expands backquote (code quoted for EVAL on the target)."
 
 (define-special setq (form env)
   (let ((pairs (cdr form)) (nodes '()))
-    (loop while pairs
-          do (let ((name (pop pairs)) (value (pop pairs)))
-               (push (convert-setq name value env) nodes)))
+    (do () ((null pairs))
+      (let ((name (pop pairs)) (value (pop pairs)))
+        (push (convert-setq name value env) nodes)))
     (cond ((null nodes) +nil-node+)
           ((null (rest nodes)) (first nodes))
           (t (make-seq-node (nreverse nodes))))))
@@ -285,16 +287,18 @@ names, which needs no gensym."
 (define-special tagbody (form env)
   (let* ((tb (make-tb :owner *current-fn*))
          (index -1)
-         (tags (loop for item in (cdr form)
-                     when (or (symbolp item) (integerp item))
-                       collect (make-tag :name item :tb tb :index (incf index))))
+         (tags (mapcan (lambda (item)
+                         (when (or (symbolp item) (integerp item))
+                           (list (make-tag :name item :tb tb :index (incf index)))))
+                       (cdr form)))
          (env (append (mapcar (lambda (tag) (list :tag (tag-name tag) tag)) tags) env)))
     (setf (tb-tags tb) tags)
     (make-tagbody-node tb
-                       (loop for item in (cdr form)
-                             collect (if (or (symbolp item) (integerp item))
-                                         (find item tags :key #'tag-name)
-                                         (convert item env))))))
+                       (mapcar (lambda (item)
+                                 (if (or (symbolp item) (integerp item))
+                                     (find item tags :key #'tag-name)
+                                     (convert item env)))
+                               (cdr form)))))
 
 (define-special go (form env)
   ;; tags are compared with EQL: integers are tags too
@@ -331,9 +335,9 @@ names, which needs no gensym."
 (defun add-toplevel-node (node)
   "Adds NODE to the unit's toplevel code, preceded by the load-time-value forms it contains."
   (let ((inits '()))
-    (loop while *ltv-forms*
-          do (destructuring-bind (cell . form) (pop *ltv-forms*)
-               (push (make-ltv-init-node cell (convert form nil)) inits)))
+    (do () ((null *ltv-forms*))
+      (destructuring-bind (cell . form) (pop *ltv-forms*)
+        (push (make-ltv-init-node cell (convert form nil)) inits)))
     (dolist (i (reverse inits)) (push i *toplevel-nodes*))
     (push node *toplevel-nodes*)))
 
@@ -482,19 +486,24 @@ allow-other-keys, aux ((name init)...)."
                (bindings
                  (append
                   (mapcar (lambda (r) `(,r (,(sys "%ARG") ,(incf index)))) required)
-                  (loop for (o init supplied) in optional
-                        for i = (incf index)
-                        collect `(,o (if (,(sys "%ARG-SUPPLIED-P") ,i) (,(sys "%ARG") ,i) ,init))
-                        when supplied collect `(,supplied (,(sys "%ARG-SUPPLIED-P") ,i)))
+                  (mapcan (lambda (spec)
+                            (let ((o (first spec)) (init (second spec)) (supplied (third spec))
+                                  (i (incf index)))
+                              (list* `(,o (if (,(sys "%ARG-SUPPLIED-P") ,i) (,(sys "%ARG") ,i) ,init))
+                                     (when supplied `((,supplied (,(sys "%ARG-SUPPLIED-P") ,i)))))))
+                          optional)
                   (when (or rest key-p) `((,(or rest keys-var) (,(sys "%REST-LIST") ,(incf index)))))
                   (when key-p
                     `((,(gensym "CHECK") (,(sys "%CHECK-KEYS") ,keys-var
                                            ',(mapcar #'caar keys) ,(if allow 't 'nil)))))
-                  (loop for ((keyword name) init supplied) in keys
-                        for cell = (gensym "CELL")
-                        collect `(,cell (,(sys "%KEY-CELL") ,keys-var ',keyword))
-                        collect `(,name (if ,cell (car (cdr ,cell)) ,init))
-                        when supplied collect `(,supplied (if ,cell t nil)))
+                  (mapcan (lambda (spec)
+                            (let ((keyword (first (first spec))) (name (second (first spec)))
+                                  (init (second spec)) (supplied (third spec))
+                                  (cell (gensym "CELL")))
+                              (list* `(,cell (,(sys "%KEY-CELL") ,keys-var ',keyword))
+                                     `(,name (if ,cell (car (cdr ,cell)) ,init))
+                                     (when supplied `((,supplied (if ,cell t nil)))))))
+                          keys)
                   aux)))
           (setf (fn-body fn)
                 (convert `(let* ,bindings (declare ,@decls) ,@forms) env)))))

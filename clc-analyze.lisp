@@ -29,13 +29,13 @@ and the functions it makes closures of.  Returns FN."
 (defun note-reference (var)
   "VAR is referenced from the function being analyzed: each function between it and VAR's owner
 closes over VAR."
-  (loop for f = *analysis-fn* then (fn-parent f)
-        until (eq f (var-owner var))
-        do (unless f
-             (error "CLC analysis: ~S is referenced outside the function that binds it." (var-name var)))
-           (setf (var-captured var) t)
-           (unless (member var (fn-free f))
-             (setf (fn-free f) (append (fn-free f) (list var))))))
+  (do ((f *analysis-fn* (fn-parent f)))
+      ((eq f (var-owner var)))
+    (unless f
+      (error "CLC analysis: ~S is referenced outside the function that binds it." (var-name var)))
+    (setf (var-captured var) t)
+    (unless (member var (fn-free f))
+      (setf (fn-free f) (append (fn-free f) (list var))))))
 
 (defun analyze-dynamic (node)
   "Analyzes NODE, which lies inside a dynamic-state boundary."

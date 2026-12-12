@@ -47,13 +47,13 @@
 (defun optimize-function (fn)
   "Optimizes the analyzed root function FN and the functions it makes closures of, then analyzes
 the result again.  Returns FN."
-  (loop repeat 16
-        do (let ((*optimizer-changed* nil) (*simplify-fn* fn))
-             (count-uses (fn-body fn))                ; for inlining local functions
-             (setf (fn-body fn) (simplify (fn-body fn)))
-             (count-uses (fn-body fn))
-             (setf (fn-body fn) (prune (fn-body fn)))
-             (unless *optimizer-changed* (return))))
+  (dotimes (pass 16)
+    (let ((*optimizer-changed* nil) (*simplify-fn* fn))
+      (count-uses (fn-body fn))                       ; for inlining local functions
+      (setf (fn-body fn) (simplify (fn-body fn)))
+      (count-uses (fn-body fn))
+      (setf (fn-body fn) (prune (fn-body fn)))
+      (unless *optimizer-changed* (return))))
   (clear-analysis (fn-body fn))
   (analyze-function fn))
 
@@ -108,21 +108,23 @@ without effect other than the last dropped, and so are the statements after an e
      (let ((vars (bind-node-vars node))
            (inits (mapcar #'simplify (bind-node-inits node))))
        ;; the inits refer to variables outside the BIND: a substitute is already resolved
-       (loop for var in vars for init in inits
-             do (setf (var-inline var) nil)
-                (cond ((propagatable? var init)
-                       (setf (var-substitute var) init)
-                       ;; a copy would be a second use of a local function
-                       (when (ref-node? init) (setf (var-inline (ref-node-var init)) nil)))
-                      ((and (not (var-special var)) (not (var-assigned var)) (= (var-uses var) 1)
-                            (closure-node? init) (not (fn-raw (closure-node-fn init))))
-                       (setf (var-inline var) (closure-node-fn init)))))
+       (mapc (lambda (var init)
+               (setf (var-inline var) nil)
+               (cond ((propagatable? var init)
+                      (setf (var-substitute var) init)
+                      ;; a copy would be a second use of a local function
+                      (when (ref-node? init) (setf (var-inline (ref-node-var init)) nil)))
+                     ((and (not (var-special var)) (not (var-assigned var)) (= (var-uses var) 1)
+                           (closure-node? init) (not (fn-raw (closure-node-fn init))))
+                      (setf (var-inline var) (closure-node-fn init)))))
+             vars inits)
        ;; a LABELS function used once (its assignment, and a call), not recursive
        (let ((functions (labels-functions node)))
-         (loop for (var . closure) in functions
-               do (when (and (= (var-uses var) 2) (not (fn-raw (closure-node-fn closure)))
-                             (not (refers-to-any? (fn-body (closure-node-fn closure)) (mapcar #'car functions))))
-                    (setf (var-inline var) (closure-node-fn closure)))))
+         (dolist (entry functions)
+           (let ((var (car entry)) (closure (cdr entry)))
+             (when (and (= (var-uses var) 2) (not (fn-raw (closure-node-fn closure)))
+                        (not (refers-to-any? (fn-body (closure-node-fn closure)) (mapcar #'car functions))))
+               (setf (var-inline var) (closure-node-fn closure))))))
        ;; an inlined local function is no longer bound, nor assigned
        (remove-functions (make-bind-node vars inits (simplify (bind-node-body node)))
                          (remove-if-not (lambda (var) (eq (var-inline var) :inlined)) vars))))
@@ -145,7 +147,7 @@ without effect other than the last dropped, and so are the statements after an e
 
 (defun simplify-if (test then else)
   "IF of the simplified TEST, THEN and ELSE (not simplified yet)."
-  (loop
+  (do () (nil)
     (cond ((const-node? test)
            (optimizer-changed)
            (return (simplify (if (const-node-value test) then else))))
@@ -186,11 +188,11 @@ order, first thing in its body): a list of (var . closure-node).  Else NIL."
     (and vars (seq-node? body)
          (every (lambda (init) (and (const-node? init) (null (const-node-value init)))) (bind-node-inits node))
          (> (length (seq-node-nodes body)) (length vars))
-         (loop for var in vars for item in (seq-node-nodes body)
-               always (and (not (var-special var)) (set-node? item) (eq (set-node-var item) var)
-                           (closure-node? (set-node-value item))))
-         (loop for var in vars for item in (seq-node-nodes body)
-               collect (cons var (set-node-value item))))))
+         (every (lambda (var item)
+                  (and (not (var-special var)) (set-node? item) (eq (set-node-var item) var)
+                       (closure-node? (set-node-value item))))
+                vars (seq-node-nodes body))
+         (mapcar (lambda (var item) (cons var (set-node-value item))) vars (seq-node-nodes body)))))
 
 (defun refers-to-any? (node vars)
   "True if NODE, or a function it makes a closure of, refers to one of VARS."
@@ -208,8 +210,8 @@ their assignments (at the head of its body)."
       node
       (let ((vars '()) (inits '()) (body (bind-node-body node)))
         (optimizer-changed)
-        (loop for var in (bind-node-vars node) for init in (bind-node-inits node)
-              do (unless (member var doomed) (push var vars) (push init inits)))
+        (mapc (lambda (var init) (unless (member var doomed) (push var vars) (push init inits)))
+              (bind-node-vars node) (bind-node-inits node))
         (when (seq-node? body)
           (setf body (make-seq* (remove-if (lambda (item) (and (set-node? item) (member (set-node-var item) doomed)))
                                            (seq-node-nodes body)))))
@@ -241,7 +243,7 @@ and its frame primitives have constant indexes."
 bound to ARGS."
   (let* ((owner *simplify-fn*)
          (n (length args))
-         (temps (loop repeat n collect (make-var (make-symbol "ARG") nil owner))))
+         (temps (mapcar (lambda (arg) (declare (ignore arg)) (make-var (make-symbol "ARG") nil owner)) args)))
     (labels ((rest-list (vars)
                (if vars
                    (make-prim-node 'cons (list (make-ref-node (first vars)) (rest-list (rest vars))))
@@ -285,16 +287,17 @@ bound to ARGS."
   (case (node-kind node)
     ((:bind)
      ;; a LABELS function only assigned is never called
-     (let ((unused (loop for (var) in (labels-functions node)
-                         when (= (var-uses var) 1) collect var)))
+     (let ((unused (mapcan (lambda (entry) (when (= (var-uses (car entry)) 1) (list (car entry))))
+                           (labels-functions node))))
        (when unused
          (let ((rest (remove-functions node unused)))
            (return-from prune (prune rest)))))
      (let ((vars '()) (inits '()))
-       (loop for var in (bind-node-vars node) for init in (bind-node-inits node)
-             do (if (and (not (var-special var)) (zerop (var-uses var)) (pure-node? init))
-                    (optimizer-changed)
-                    (progn (push var vars) (push (prune init) inits))))
+       (mapc (lambda (var init)
+               (if (and (not (var-special var)) (zerop (var-uses var)) (pure-node? init))
+                   (optimizer-changed)
+                   (progn (push var vars) (push (prune init) inits))))
+             (bind-node-vars node) (bind-node-inits node))
        (let ((body (prune (bind-node-body node))))
          (if vars
              (make-bind-node (nreverse vars) (nreverse inits) body)
