@@ -132,7 +132,9 @@ of its own."
 (defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 2048) qemu-arguments)
   "Boots the raw disk IMAGE in QEMU and sends LINES, one each time the listener prompts \"* \": a
 string goes to COM1; (:KEYS string) is typed on the PS/2 keyboard through QEMU's monitor, then
-Return.  Returns everything the guest wrote, up to the kernel's final message, the line that says an
+Return.  (:AFTER pattern send &optional delay) is sent instead once the output since the last thing
+sent contains PATTERN, DELAY seconds later: SEND a string (then Return) or a list of bytes, to COM1
+as they are (a program's terminal, D91).  Returns everything the guest wrote, up to the kernel's final message, the line that says an
 image was saved (the machine halts after it), or TIMEOUT seconds.  QEMU-ARGUMENTS are added to QEMU's
 command line."
   (require :sb-bsd-sockets)
@@ -158,13 +160,27 @@ command line."
                (error () (sleep 0.25))))
            (let ((stream (funcall (find-symbol "SOCKET-MAKE-STREAM" "SB-BSD-SOCKETS") socket
                                   :input t :output t :buffering :none :external-format :latin-1))
-                 (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
+                 (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second)))
+                 (sent 0))
              (do () ((>= (get-internal-real-time) deadline))
                (let ((c (read-char-no-hang stream nil :eof)))
                  (cond ((eq c :eof) (return))
                        ((null c) (sleep 0.02))
                        (t (vector-push-extend c text)
-                          (when (and (listener-prompt-p text) lines)
+                          (let ((line (first lines)))
+                            (when (and (consp line) (eq (first line) :after)
+                                       (search (second line) text :start2 sent))
+                              (destructuring-bind (pattern send &optional delay) (rest (pop lines))
+                                (declare (ignore pattern))
+                                (when delay (sleep delay))
+                                (if (stringp send)
+                                    (format stream "~A~C" send #\Return)
+                                    (map nil (lambda (b) (write-char (code-char b) stream)) send))
+                                (finish-output stream)
+                                (setq sent (length text)))))
+                          (when (and (listener-prompt-p text) lines
+                                     (not (and (consp (first lines)) (eq (first (first lines)) :after))))
+                            (setq sent (length text))
                             (let ((line (pop lines)))
                               (if (stringp line)
                                   (progn (format stream "~A~C" line #\Return) (finish-output stream))
@@ -184,6 +200,53 @@ command line."
       (sb-ext:process-kill process 9)
       (sb-ext:process-wait process))
     (remove #\Return (coerce text 'simple-string))))
+
+;;; ---- busybox sh interactive on the listener's console (D91, STRATEGY.md M11's exit)
+
+(in-suite clc-qemu)
+
+(test interactive-shell
+  "The listener runs busybox sh with the console as its terminal (D91): typed on COM1, a command
+runs and its output shows; ash's own line editing (raw mode, echo off) erases with DEL; a pipeline
+runs; Ctrl-C interrupts a foreground sleep that never reads, and the shell prompts again; exit
+returns to the listener, which reads Lisp again."
+  (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
+         (image (build-genesis-disk! directory))
+         (prompt (format nil "~%djos$ "))   ; at a line's start: not in the run-program line's echo
+         (disk (merge-pathnames (format nil "djos-shell-~D.img" (random 1000000 (make-random-state t))) directory))
+         (busybox (busybox-octets))
+         (output (progn
+                   (djos-disk-image:write-disk-image
+                    disk (mapcar (lambda (name) (cons (format nil "bin/~A" name) busybox)) '("sh" "wc" "sleep" "cat"))
+                    :size-mib 64)
+                   (unwind-protect
+                        (listener-session
+                         image
+                         `("(run-program \"/bin/sh\" :root \"/djos\" :terminal t :arguments '(\"-i\") :environment '(\"PS1=djos$ \" \"PATH=/bin\" \"HOME=/\" \"TERM=vt100\"))"
+                           (:after ,prompt "echo hello $((6*7))")
+                           (:after ,prompt (101 99 104 111 32 97 98 88 127 99 13))     ; echo abX, DEL, c
+                           (:after ,prompt "printf 'a\\nb\\n' | wc -l")
+                           ;; longer than the session: only Ctrl-C gets the shell back
+                           (:after ,prompt "sleep 1000")
+                           (:after "sleep 1000" (3) 2)                                  ; Ctrl-C
+                           (:after ,prompt "echo after interrupt")
+                           (:after ,prompt "exit")
+                           "(+ 1 2)"
+                           "(quit)")
+                         :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
+                                               "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))
+                     (ignore-errors (delete-file disk))))))
+    (let ((start (search "(run-program" output)))
+      (when start (format t "~&; the session:~%~A~%" (subseq output start (min (length output) (+ start 1500))))))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (has "hello 42")
+      (has (format nil "~%abc~%"))
+      (has (format nil "~%2~%"))
+      (has "^C")
+      (has (format nil "~%after interrupt~%"))
+      (has (format nil "(+ 1 2)~%3"))
+      (is (not (search "lacks system call" output)) "a system call DJOS lacks: ~A"
+          (let ((p (search "lacks system call" output))) (and p (subseq output (max 0 (- p 100)) (+ p 60))))))))
 
 ;;; ---- a genesis disk that checks StorVSC under Hyper-V (test-hyperv-genesis.ps1; D53)
 

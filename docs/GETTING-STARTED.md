@@ -350,6 +350,24 @@ To load "alexandria":
   listener disk, even one rebuilt since: the image carries its kernel and starts it. `(delete-file "/data/djos.core")` goes back to the
   initrd. LOADING.md 6.4 has more.
 
+**Linux programs.** The listener runs static or dynamically linked x86-64 Linux programs in ring
+3 (STRATEGY.md M11). `:terminal t` gives a program the console as its terminal, so an
+interactive shell works, with its line editing and Ctrl-C. With a static busybox copied onto
+the data disk (as `busybox`; section 5.3 shows how to reach the volume from Windows):
+
+```
+* (run-program "/data/busybox" :arguments '("sh" "-i") :terminal t
+               :environment '("PS1=djos$ " "TERM=vt100"))
+djos$ echo hello $((6*7))
+hello 42
+djos$ exit
+0
+```
+
+`:root "/data"` runs the program with the volume as its `/`, which a dynamically linked
+program needs for its loader and libraries. Without `:terminal` a program's output goes to
+`*standard-output*` and its input is at end of file. DECISIONS.md D85-D91 have the details.
+
 `run-qemu.sh` has no genesis option. On Linux or macOS, start QEMU directly:
 
 ```sh

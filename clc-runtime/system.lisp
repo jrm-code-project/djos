@@ -650,6 +650,9 @@ that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
   (dolist (hook *init-hooks*) (funcall hook))
   (funcall toplevel))
 
+(defun %put-u16 (bytes i value)
+  (dotimes (k 2) (setf (aref bytes (+ i k)) (ldb (byte 8 (* 8 k)) value))))
+
 (defun %put-u32 (bytes i value)
   (dotimes (k 4) (setf (aref bytes (+ i k)) (ldb (byte 8 (* 8 k)) value))))
 

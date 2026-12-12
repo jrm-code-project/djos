@@ -5,6 +5,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- The console as a terminal for programs (D91, STRATEGY.md M11's exit, 2026-12-12): CLC-QEMU
+  `interactive-shell` (7 checks) passes under WHPX. The genesis listener runs busybox `sh -i` with
+  `:terminal t`, typed on COM1 through `listener-session`'s new `(:after pattern send)` items:
+  - `echo hello $((6*7))` prints `hello 42`;
+  - ash's line editing runs in raw mode (DEL comes back as `^H ESC[J`) and `echo abX`, DEL, `c`
+    prints `abc`;
+  - `printf 'a\nb\n' | wc -l` prints 2;
+  - Ctrl-C ends a `sleep 1000`, longer than the session may last, and the shell prompts again;
+  - `exit` returns 0 to the listener, which reads `(+ 1 2)` and answers 3.
+  - ash asks the terminal for its cursor position (`ESC[6n`) before each line; with no answer
+    on the test's serial line it waits briefly and goes on.
+  - Found by the full run: the first `%terminal` structure's constructor `%make-terminal`
+    replaced graphics.lisp's terminal's (D82), and `graphics-bochs` failed 13 checks with a
+    wrong argument count; the structure is `%tty` now. And the test sat before clc-genesis.lisp's
+    `(in-suite clc-qemu)`, outside every suite the runner runs; it is in CLC-QEMU now.
+  - Full run with `--selfhost` under WHPX: 1979 checks, all passed, `interactive-shell` in it:
+    every step of M11 passes in one run of the suite.
 - Files by range (D90, STRATEGY.md M11 step 9, 2026-12-12): CLC-QEMU `large-files` (7 checks)
   passes under WHPX, and with it every test of M11 step 9; built in a worktree by a second agent
   and merged.
