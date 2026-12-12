@@ -26,11 +26,11 @@ The lines of INPUT are sent one at a time, each after the guest prints its next 
 bytes that arrive before the guest has set up the serial port are lost."
   (require :sb-bsd-sockets)
   (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp)))
-    (loop repeat 40
-          do (handler-case
-                 (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
-                        (return))
-               (error () (sleep 0.25))))
+    (dotimes (attempt 40)
+      (handler-case
+          (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
+                 (return))
+        (error () (sleep 0.25))))
     (let ((stream (funcall (find-symbol "SOCKET-MAKE-STREAM" "SB-BSD-SOCKETS") socket
                            :input t :output t :buffering :none :external-format :latin-1))
           (text (make-array 0 :element-type 'character :adjustable t :fill-pointer 0))
@@ -38,24 +38,24 @@ bytes that arrive before the guest has set up the serial port are lost."
           (prompts 0)
           (match nil)                   ; where EXPECT showed up
           (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
-      (loop while (< (get-internal-real-time) deadline)
-            do (let ((c (read-char-no-hang stream nil :eof)))
-                 (cond ((eq c :eof) (return))
-                       ((null c) (sleep 0.05))
-                       (t (vector-push-extend c text)
-                          (when (and (>= (length text) 2) (string= "> " text :start2 (- (length text) 2)))
-                            (incf prompts)
-                            (when lines
-                              (format stream "~A~%" (pop lines))
-                              (finish-output stream)))
-                          ;; as BOOT-AND-CAPTURE: once EXPECT shows, read on to the end of its line
-                          ;; (at most 2 s more)
-                          (unless match
-                            (setq match (search expect text))
-                            (when match
-                              (setq deadline (min deadline (+ (get-internal-real-time)
-                                                              (* 2 internal-time-units-per-second))))))
-                          (when (and match (position #\Newline text :start match)) (return))))))
+      (do () ((>= (get-internal-real-time) deadline))
+        (let ((c (read-char-no-hang stream nil :eof)))
+          (cond ((eq c :eof) (return))
+                ((null c) (sleep 0.05))
+                (t (vector-push-extend c text)
+                   (when (and (>= (length text) 2) (string= "> " text :start2 (- (length text) 2)))
+                     (incf prompts)
+                     (when lines
+                       (format stream "~A~%" (pop lines))
+                       (finish-output stream)))
+                   ;; as BOOT-AND-CAPTURE: once EXPECT shows, read on to the end of its line
+                   ;; (at most 2 s more)
+                   (unless match
+                     (setq match (search expect text))
+                     (when match
+                       (setq deadline (min deadline (+ (get-internal-real-time)
+                                                       (* 2 internal-time-units-per-second))))))
+                   (when (and match (position #\Newline text :start match)) (return))))))
       (ignore-errors (close stream))
       (coerce text 'simple-string))))
 
@@ -94,12 +94,12 @@ the serial port (over TCP, because file character devices cannot take input on W
                  ;; before "code returned N"): once it shows, wait for the line to end (at most 2 s).
                  ;; Polled every 50 ms: most boots take a second or two.
                  (let ((grace 40))
-                   (loop repeat (* 20 timeout)
-                         do (let* ((text (read-file-string serial)) (p (search expect text)))
-                              (when p
-                                (when (or (position #\Newline text :start p) (<= grace 0)) (return))
-                                (decf grace)))
-                            (sleep 0.05)))
+                   (dotimes (poll (* 20 timeout))
+                     (let* ((text (read-file-string serial)) (p (search expect text)))
+                       (when p
+                         (when (or (position #\Newline text :start p) (<= grace 0)) (return))
+                         (decf grace)))
+                     (sleep 0.05)))
               (sb-ext:process-kill process 9)
               (sb-ext:process-wait process))
             (read-file-string serial))))))
@@ -719,11 +719,11 @@ output up to EXPECT."
          (socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp)))
     (unwind-protect
          (progn
-           (loop repeat 40
-                 do (handler-case
-                        (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
-                               (return))
-                      (error () (sleep 0.25))))
+           (dotimes (attempt 40)
+             (handler-case
+                 (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
+                        (return))
+               (error () (sleep 0.25))))
            (let ((stream (funcall (find-symbol "SOCKET-MAKE-STREAM" "SB-BSD-SOCKETS") socket
                                   :input t :output t :buffering :none :element-type '(unsigned-byte 8)))
                  (text (make-array 0 :element-type 'character :adjustable t :fill-pointer 0))
@@ -731,19 +731,19 @@ output up to EXPECT."
                  (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
              (handler-case
               (sb-ext:with-timeout timeout
-               (loop while (< (get-internal-real-time) deadline)
-                   do (let ((byte (read-byte stream nil :eof)))
-                        (when (eq byte :eof) (return))
-                        (vector-push-extend (code-char byte) text)
-                        (when (and warm-bytes (not sent) (search "waiting for warm bundle" text))
-                          (setf sent t)
-                          (write-sequence (concatenate '(vector (unsigned-byte 8))
-                                                       (djos-cold::u32 (length warm-bytes)) warm-bytes)
-                                          stream)
-                          (finish-output stream))
-                        ;; once EXPECT shows, on to the end of its line (the test reads what follows it)
-                        (let ((match (search expect text)))
-                          (when (and match (position #\Newline text :start match)) (return))))))
+               (do () ((>= (get-internal-real-time) deadline))
+                 (let ((byte (read-byte stream nil :eof)))
+                   (when (eq byte :eof) (return))
+                   (vector-push-extend (code-char byte) text)
+                   (when (and warm-bytes (not sent) (search "waiting for warm bundle" text))
+                     (setf sent t)
+                     (write-sequence (concatenate '(vector (unsigned-byte 8))
+                                                  (djos-cold::u32 (length warm-bytes)) warm-bytes)
+                                     stream)
+                     (finish-output stream))
+                   ;; once EXPECT shows, on to the end of its line (the test reads what follows it)
+                   (let ((match (search expect text)))
+                     (when (and match (position #\Newline text :start match)) (return))))))
                (sb-ext:timeout () nil))
              (coerce text 'simple-string)))
       (ignore-errors (close socket))
@@ -991,11 +991,13 @@ output up to EXPECT."
 
 (defun fasl-sections (member)
   "Alist of (name size pointer relocation-pointer relocation-count) of the COFF MEMBER's sections."
-  (loop for k below (djos-cold::le member 2 2)
-        for h = (+ 20 (* 40 k))
-        collect (list (map 'string #'code-char (remove 0 (subseq member h (+ h 8))))
-                      (djos-cold::le member (+ h 16) 4) (djos-cold::le member (+ h 20) 4)
-                      (djos-cold::le member (+ h 24) 4) (djos-cold::le member (+ h 32) 2))))
+  (let ((sections '()))
+    (dotimes (k (djos-cold::le member 2 2) (nreverse sections))
+      (let ((h (+ 20 (* 40 k))))
+        (push (list (map 'string #'code-char (remove 0 (subseq member h (+ h 8))))
+                    (djos-cold::le member (+ h 16) 4) (djos-cold::le member (+ h 20) 4)
+                    (djos-cold::le member (+ h 24) 4) (djos-cold::le member (+ h 32) 2))
+              sections)))))
 
 (defun fasl-symbol-name (member index)
   (let* ((table (djos-cold::le member 8 4))
@@ -1037,11 +1039,12 @@ output up to EXPECT."
     ;; .linit: count, then (opcode, operand count, operands)
     (is (= 4 (djos-cold::le member linit 4)))
     (is (equal '(#x01 3 #x02 2 #xF0 2 #x07 1)
-               (let ((p (+ linit 4)))
-                 (loop repeat 4
-                       append (let ((op (aref member p)) (n (aref member (+ p 1))))
-                                (incf p (+ 2 (* 4 n)))
-                                (list op n))))))
+               (let ((p (+ linit 4)) (fields '()))
+                 (dotimes (k 4 (nreverse fields))
+                   (let ((op (aref member p)) (n (aref member (+ p 1))))
+                     (incf p (+ 2 (* 4 n)))
+                     (push op fields)
+                     (push n fields))))))
     (is (= 1 (djos-cold::le member (+ linit 4 2 8) 4)) "DEFINE-FUNCTION's third operand: F's signature, one parameter")
     (is (= 14 (djos-cold::le member (third ldata) 8)) "the descriptor of 7")
     (is (= 1 (fifth ldata)))
