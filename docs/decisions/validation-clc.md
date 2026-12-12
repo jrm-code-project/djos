@@ -4,6 +4,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Named LET, FOLD-LEFT/FOLD-RIGHT, and the code without LOOP (2026-12-12).
+  - CLC's LET takes Scheme's named form (compiler and interpreter); on the host `DJOS-LET:LET` does,
+    and every package but DJOS-CL-USER and DJOS-FONT shadows LET with it and imports the folds.
+    CLC keeps constants under `target-symbol`: before that, the host compiled `DJOS-LET:LET` and
+    `CL:LET` into two constants and CLC-SELFHOST `genesis-disk-fixed-point` found stage 1 different
+    from the host's compiler FASL (416 bytes).
+  - 920 LOOPs replaced by DO, DOTIMES, DOLIST, mapping functions, named LET and the folds, in ten
+    commits; one LOOP is left on purpose (a file the target compiles in clc-selfhost.lisp, to test
+    LOOP), besides clc-runtime/loop.lisp and the corpora.  Two faults found by the suite:
+    `destructuring-bind` refusing the PCI ID LOOP had ignored (every boot with a disk failed), and
+    a named LET in EXPT, a closure per call, which TYPEP of `(unsigned-byte 8)` makes per element
+    (CLC-QEMU `ntfs-volume` ran out of arena; found by bisecting groups, files, hunks).
+  - Full run with `--selfhost` under WHPX: 1930 checks, all pass, including the three fixed points;
+    the committed tree is the one tested, byte for byte.
 - The interactive debugger (2026-12-11, D81).
   - CLC-QEMU `genesis-disk-listener` (34 checks) passes under WHPX with a debugger session: an
     error in file-compiled code shows F1, F2 and `LISTENER` in its backtrace; a form evaluated at
