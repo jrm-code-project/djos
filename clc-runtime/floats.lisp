@@ -73,7 +73,7 @@
                (b (denominator q))
                (e (max minimum-exponent (- (integer-length a) (integer-length b) precision)))
                (limit (ash 1 precision)))
-          (loop
+          (do () (nil)                      ; no closure: every float conversion comes here
             (multiple-value-bind (m r)
                 (if (>= e 0) (floor a (ash b e)) (floor (ash a (- e)) b))
               (if (>= m limit)
@@ -562,8 +562,8 @@
 (defun random (limit &optional (state *random-state*))
   (cond ((and (integerp limit) (plusp limit))
          (let ((bits (integer-length limit)) (acc 0) (have 0))
-           (loop (when (>= have (+ bits 8)) (return (mod acc limit)))
-                 (setq acc (+ (ash acc 60) (logand (%next-random state) 1152921504606846975)) have (+ have 60)))))
+           (do () ((>= have (+ bits 8)) (mod acc limit))
+             (setq acc (+ (ash acc 60) (logand (%next-random state) 1152921504606846975)) have (+ have 60)))))
         ((and (floatp limit) (plusp limit))
          (* limit (%float-like (/ (random 9007199254740992 state) 9007199254740992) limit)))
         (t (error 'type-error :datum limit :expected-type '(or (integer 1) (float (0)))))))

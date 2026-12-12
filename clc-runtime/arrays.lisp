@@ -22,7 +22,7 @@
 
 (defun %make-character-string (n)
   (let ((s (%make-object #.(djos-constants:widetag :simple-character-string) n)) (zero (code-char 0)) (i 0))
-    (loop (when (>= i n) (return s)) (%set-schar s i zero) (setq i (+ i 1)))))
+    (do () ((>= i n) s) (%set-schar s i zero) (setq i (+ i 1)))))
 
 (defun %new-string (n element-type)
   "A simple string of N characters for elements of the (upgraded) ELEMENT-TYPE."
@@ -170,10 +170,11 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
   (let ((dims (array-dimensions a)) (index 0))
     (unless (= (length subscripts) (length dims))
       (error "Wrong number of subscripts ~S for ~S" subscripts a))
-    (loop for s in subscripts for d in dims
-          do (unless (and (integerp s) (>= s 0) (< s d))
-               (error 'type-error :datum s :expected-type `(integer 0 (,d))))
-             (setq index (+ (* index d) s)))
+    (do ((ss subscripts (cdr ss)) (ds dims (cdr ds))) ((or (endp ss) (endp ds)))
+      (let ((s (car ss)) (d (car ds)))
+        (unless (and (integerp s) (>= s 0) (< s d))
+          (error 'type-error :datum s :expected-type `(integer 0 (,d))))
+        (setq index (+ (* index d) s))))
     index))
 
 (defun row-major-aref (a index)

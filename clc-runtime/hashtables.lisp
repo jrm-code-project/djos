@@ -32,7 +32,7 @@
                       :buckets (let ((v (%make-vector n))) (dotimes (i n v) (%svset v i nil)))
                       :rehash-size rehash-size :rehash-threshold rehash-threshold :weakness weakness)))
 
-(defun %next-power-of-two (n) (let ((p 1)) (loop (when (>= p n) (return p)) (setq p (* p 2)))))
+(defun %next-power-of-two (n) (do ((p 1 (* p 2))) ((>= p n) p)))
 
 (defun hash-table-size (table) (%vector-length (hash-table-buckets table)))
 
@@ -101,10 +101,9 @@
   (unless (hash-table-p table) (error 'type-error :datum table :expected-type 'hash-table))
   ;; an address-hashed table rehashes after a collection, again if one happens during the
   ;; rehash (it allocates)
-  (loop (let ((stamp (hash-table-stamp table)))
-          (if (and stamp (/= stamp (%gc-count)))
-              (%rehash table (hash-table-size table))
-              (return))))
+  (do ((stamp (hash-table-stamp table) (hash-table-stamp table)))
+      ((not (and stamp (/= stamp (%gc-count)))))
+    (%rehash table (hash-table-size table)))
   table)
 
 (defun %bucket-index (table key)
@@ -137,12 +136,13 @@
   ;; the search is made again when a collection happened between the two: it may have moved KEY
   ;; or the table's keys away from their buckets
   (unless (hash-table-p table) (error 'type-error :datum table :expected-type 'hash-table))
-  (loop (let ((count (%gc-count)) (stamp (hash-table-stamp table)))
-          (if (and stamp (/= stamp count))
-              (%rehash table (hash-table-size table))
-              (let ((entry (%find-entry table key)))
-                (when (or entry (null stamp) (= count (%gc-count)))
-                  (return entry)))))))
+  (do ((count (%gc-count) (%gc-count)) (stamp (hash-table-stamp table) (hash-table-stamp table)))
+      (nil)
+    (if (and stamp (/= stamp count))
+        (%rehash table (hash-table-size table))
+        (let ((entry (%find-entry table key)))
+          (when (or entry (null stamp) (= count (%gc-count)))
+            (return entry))))))
 
 (defun gethash (key table &optional default)
   (let ((entry (%lookup table key)))

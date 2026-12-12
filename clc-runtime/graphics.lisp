@@ -159,8 +159,8 @@ lambda idle).  A console kernel shows it from boot on the GOP framebuffer.  Retu
 (defun runlight-counts ()
   "How many times the runlight has painted each state since it was turned on: a plist."
   (let ((base (+ (%console-block) 2088)))
-    (loop for state in '(:user :system :io :gc :idle) for i from 0
-          append (list state (%word64 (+ base (* 8 i)))))))
+    (mapcan (lambda (state i) (list state (%word64 (+ base (* 8 i)))))
+            '(:user :system :io :gc :idle) '(0 1 2 3 4))))
 
 ;;; Canvases
 
@@ -201,8 +201,8 @@ cleared to black."
 
 (defun %fill (canvas x1 y1 x2 y2 color)
   (let ((pixels (canvas-data canvas)) (w (canvas-width canvas)))
-    (loop for y from y1 below y2
-          do (%octets-fill32 pixels (* 4 (+ (* y w) x1)) (- x2 x1) color))
+    (do ((y y1 (+ y 1))) ((>= y y2))
+      (%octets-fill32 pixels (* 4 (+ (* y w) x1)) (- x2 x1) color))
     (%mark-dirty canvas x1 y1 x2 y2)))
 
 (defun fill-rectangle (canvas x y width height color)
@@ -249,8 +249,8 @@ cleared to black."
 (defun draw-string (canvas x y string &key (foreground #xE0E0E0) (background 0))
   "Draws STRING on one line from X, Y, 8 pixels a character."
   (%with-canvas (canvas)
-    (loop for c across string for cx from x by 8
-          do (%draw-glyph canvas cx y (char-code c) foreground background)))
+    (dotimes (i (length string))
+      (%draw-glyph canvas (+ x (* 8 i)) y (char-code (aref string i)) foreground background)))
   canvas)
 
 (defun flush-canvas (canvas)
@@ -263,9 +263,9 @@ when nothing was dirty."
           (let ((x2 (min x2 (framebuffer-width fb))) (y2 (min y2 (framebuffer-height fb)))
                 (memory (%framebuffer-memory fb)) (pitch (framebuffer-pitch fb)) (w (canvas-width canvas)))
             (when (< x1 x2)
-              (loop for y from y1 below y2
-                    do (%octets-to-memory (canvas-data canvas) (* 4 (+ (* y w) x1))
-                                          (+ memory (* y pitch) (* 4 x1)) (- x2 x1))))))
+              (do ((y y1 (+ y 1))) ((>= y y2))
+                (%octets-to-memory (canvas-data canvas) (* 4 (+ (* y w) x1))
+                                   (+ memory (* y pitch) (* 4 x1)) (- x2 x1))))))
         (setf (canvas-dirty canvas) nil)
         dirty))))
 
@@ -275,7 +275,7 @@ STOP-CANVAS-FLUSHER."
   (unless (canvas-flusher canvas)
     (let ((run (list t)))
       (setf (canvas-flusher canvas)
-            (cons run (make-thread (lambda () (loop while (car run) do (flush-canvas canvas) (sleep interval)))
+            (cons run (make-thread (lambda () (do () ((not (car run))) (flush-canvas canvas) (sleep interval)))
                                    :name "canvas flusher")))))
   canvas)
 
@@ -336,7 +336,7 @@ STOP-CANVAS-FLUSHER."
   char)
 
 (defun terminal-write-string (terminal string)
-  (loop for c across string do (terminal-write-char terminal c))
+  (map nil (lambda (c) (terminal-write-char terminal c)) string)
   string)
 
 (import '(runlight-on runlight-off runlight-on-p runlight-counts call-with-runlight

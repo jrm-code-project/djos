@@ -114,9 +114,8 @@ time any Lisp code does."
     (unless file (error "The initrd holds no ~A." name))
     (with-input-from-string (in (%memory-string (second file) (third file)))
       (let ((*package* (find-package "COMMON-LISP-USER")) (eof (list nil)))
-        (loop (let ((form (read in nil eof)))
-                (when (eq form eof) (return t))
-                (eval form)))))))
+        (do ((form (read in nil eof) (read in nil eof))) ((eq form eof) t)
+          (eval form))))))
 
 (defun %binary-file-name-p (name)
   (let ((dot (position #\. name :from-end t)))
@@ -233,15 +232,15 @@ its code again (D65)."
 (defun %fasl-frames (bytes)
   "The (start . length) of each member of the bundle BYTES, checked."
   (let ((i 0) (n (length bytes)) (index 0) (frames '()))
-    (loop (when (>= i n) (return (nreverse frames)))
-          (unless (and (<= (+ i 16) n) (= (%u32 bytes i) #x3142464C)) (error "FASL: bad frame at ~D" i))
-          (let ((length (%u32 bytes (+ i 4))))
-            (unless (<= (+ i 16 length) n) (error "FASL: truncated member ~D" index))
-            (unless (= (%u32 bytes (+ i 8)) index) (error "FASL: member ~D out of order" index))
-            (unless (= (%crc32 bytes (+ i 16) (+ i 16 length)) (%u32 bytes (+ i 12)))
-              (error "FASL: member ~D fails its CRC-32" index))
-            (push (cons (+ i 16) length) frames)
-            (setq i (+ i 16 length) index (+ index 1))))))
+    (do () ((>= i n) (nreverse frames))
+      (unless (and (<= (+ i 16) n) (= (%u32 bytes i) #x3142464C)) (error "FASL: bad frame at ~D" i))
+      (let ((length (%u32 bytes (+ i 4))))
+        (unless (<= (+ i 16 length) n) (error "FASL: truncated member ~D" index))
+        (unless (= (%u32 bytes (+ i 8)) index) (error "FASL: member ~D out of order" index))
+        (unless (= (%crc32 bytes (+ i 16) (+ i 16 length)) (%u32 bytes (+ i 12)))
+          (error "FASL: member ~D fails its CRC-32" index))
+        (push (cons (+ i 16) length) frames)
+        (setq i (+ i 16 length) index (+ index 1))))))
 
 (defun fasl-bundle-bytes (members)
   "The bundle (FASL.md 11) of the MEMBERS, byte vectors."
@@ -346,20 +345,20 @@ page is enabled."
 host's message buffers are full (HV_STATUS_INSUFFICIENT_BUFFERS, 19) it tries again, a clock tick
 apart, for up to two seconds, as Linux's vmbus_post_msg backs off: a burst of messages, such as a
 large GPADL's bodies, can fill them."
-  (let ((in %*hv-input*) (status 19)
+  (let ((in %*hv-input*)
         (deadline (+ (get-internal-real-time) (* 2 internal-time-units-per-second))))
     (%mem-set32 in connection) (%mem-set32 (+ in 4) 0) (%mem-set32 (+ in 8) 1) (%mem-set32 (+ in 12) size)
-    (loop (setq status (%hypercall %*hv-hypercall* 92 in 0))
-          (unless (and (= status 19) (< (get-internal-real-time) deadline)) (return status))
-          (let ((now (get-internal-real-time)))
-            (loop while (= (get-internal-real-time) now))))))
+    (do ((status (%hypercall %*hv-hypercall* 92 in 0) (%hypercall %*hv-hypercall* 92 in 0)))
+        ((not (and (= status 19) (< (get-internal-real-time) deadline))) status)
+      (let ((now (get-internal-real-time)))
+        (do () ((/= (get-internal-real-time) now)))))))
 
 (defun %hv-receive (&optional (seconds 1))
   "The next VMBus message (SIMP slot 2) copied to %*HV-MESSAGE*: its type, or 0 after SECONDS."
   (let ((slot (+ %*hv-simp* 512))
         (deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
-    (loop (unless (zerop (%mem-ref32 slot)) (return))
-          (when (> (get-internal-real-time) deadline) (return-from %hv-receive 0)))
+    (do () ((not (zerop (%mem-ref32 slot))))
+      (when (> (get-internal-real-time) deadline) (return-from %hv-receive 0)))
     (let ((pending (logand (%mem-ref8 (+ slot 5)) 1)))
       (%mem-move %*hv-message* (+ slot 16) 240)
       (%mem-set32 slot 0)
@@ -370,17 +369,18 @@ large GPADL's bodies, can fill them."
 (defun %hv-expect (type &optional (seconds 1))
   "Waits for a message of TYPE, noting the keyboard's offer if one arrives meanwhile; T or NIL (no
 message for SECONDS)."
-  (loop (let ((got (%hv-receive seconds)))
-          (cond ((= got type) (return t))
-                ((= got 0) (return nil))
-                ((= got 1)                                 ; OFFERCHANNEL
-                 (let ((m %*hv-message*))
-                   (push (list (loop for i from 8 below 24 collect (%mem-ref8 (+ m i)))
-                               (%mem-ref32 (+ m 184)) (%mem-ref32 (+ m 192)) (%mem-ref16 (+ m 180)))
-                         %*hv-offers*)
-                   (when (and (loop for b in %+vkbd-class+ for i from 8 always (= (%mem-ref8 (+ m i)) b))
-                              (zerop (%mem-ref16 (+ m 180))))
-                     (setq %*hv-keyboard* (cons (%mem-ref32 (+ m 184)) (%mem-ref32 (+ m 192)))))))))))
+  (do ((got (%hv-receive seconds) (%hv-receive seconds))) ((= got type) t)
+    (cond ((= got 0) (return nil))
+          ((= got 1)                                       ; OFFERCHANNEL
+           (let ((m %*hv-message*))
+             (push (list (let ((class '()))
+                           (dotimes (i 16 (nreverse class)) (push (%mem-ref8 (+ m 8 i)) class)))
+                         (%mem-ref32 (+ m 184)) (%mem-ref32 (+ m 192)) (%mem-ref16 (+ m 180)))
+                   %*hv-offers*)
+             (when (and (do ((bs %+vkbd-class+ (cdr bs)) (i 8 (+ i 1))) ((endp bs) t)
+                          (unless (= (%mem-ref8 (+ m i)) (car bs)) (return nil)))
+                        (zerop (%mem-ref16 (+ m 180))))
+               (setq %*hv-keyboard* (cons (%mem-ref32 (+ m 184)) (%mem-ref32 (+ m 192))))))))))
 
 (defun %hv-contact (version)
   "INITIATE_CONTACT for VERSION: T if accepted, NIL if refused, :NONE if nothing answers."
@@ -417,16 +417,16 @@ stops at the first message the host does not take: a GPADL missing a body never 
     (%mem-set16 (+ p 16) (+ 8 (* 8 pages)))
     (%mem-set16 (+ p 18) 1)
     (%mem-set32 (+ p 20) (* pages 4096))
-    (loop while (< k first) do (%mem-set64 (+ p 28 (* 8 k)) (+ (ash address -12) k)) (incf k))
+    (do () ((>= k first)) (%mem-set64 (+ p 28 (* 8 k)) (+ (ash address -12) k)) (incf k))
     (let ((status (%hv-post %*hv-connection* (+ 28 (* 8 first)))))
-      (loop while (and (zerop status) (< k pages))
-            do (let ((b (%hv-message-start 9)) (j 0))
-                 (%mem-set32 (+ b 8) number)
-                 (%mem-set32 (+ b 12) handle)
-                 (loop while (and (< j 28) (< k pages))
-                       do (%mem-set64 (+ b 16 (* 8 j)) (+ (ash address -12) k)) (incf j) (incf k))
-                 (setq status (%hv-post %*hv-connection* (+ 16 (* 8 j))))
-                 (incf number)))
+      (do () ((not (and (zerop status) (< k pages))))
+        (let ((b (%hv-message-start 9)) (j 0))
+          (%mem-set32 (+ b 8) number)
+          (%mem-set32 (+ b 12) handle)
+          (do () ((not (and (< j 28) (< k pages))))
+            (%mem-set64 (+ b 16 (* 8 j)) (+ (ash address -12) k)) (incf j) (incf k))
+          (setq status (%hv-post %*hv-connection* (+ 16 (* 8 j))))
+          (incf number)))
       (cond ((/= status 0)
              (setq %*hv-gpadl-problem* (format nil "the host did not take message ~D of ~D pages (status ~D)" number pages status))
              0)
@@ -469,17 +469,18 @@ stops at the first message the host does not take: a GPADL missing a body never 
     (%mfence)
     (%hypercall-fast %*hv-hypercall* (+ 93 (ash 1 16)) connection)   ; HvSignalEvent
     (let ((deadline (+ (get-internal-real-time) (* 2 internal-time-units-per-second))))
-      (loop (let ((read (%mem-ref32 (+ in 4))))
-              (cond ((/= read (%mem-ref32 in))
-                     (let* ((packet (+ in 4096 read))
-                            (message (+ packet (* 8 (%mem-ref16 (+ packet 2)))))
-                            (next (logand (+ read (* 8 (%mem-ref16 (+ packet 4))) 8) 65535)))
-                       (when (and (<= (+ read 64) 65536)  ; early packets lie in one piece
-                                  (= (%mem-ref16 packet) 6) (= (%mem-ref32 message) 2))
-                         (%mem-set32 (+ in 4) next)
-                         (return (logbitp 0 (%mem-ref32 (+ message 4)))))
-                       (%mem-set32 (+ in 4) next)))
-                    ((> (get-internal-real-time) deadline) (return nil))))))))
+      (let poll ()
+        (let ((read (%mem-ref32 (+ in 4))))
+          (cond ((/= read (%mem-ref32 in))
+                 (let* ((packet (+ in 4096 read))
+                        (message (+ packet (* 8 (%mem-ref16 (+ packet 2)))))
+                        (next (logand (+ read (* 8 (%mem-ref16 (+ packet 4))) 8) 65535))
+                        (response (and (<= (+ read 64) 65536)  ; early packets lie in one piece
+                                       (= (%mem-ref16 packet) 6) (= (%mem-ref32 message) 2))))
+                   (%mem-set32 (+ in 4) next)
+                   (if response (logbitp 0 (%mem-ref32 (+ message 4))) (poll))))
+                ((> (get-internal-real-time) deadline) nil)
+                (t (poll))))))))
 
 (defun %vmbus-start ()
   "Under Hyper-V, connects to the VMBus once (the hypercall page, the SynIC, INITIATE_CONTACT) and
@@ -561,7 +562,7 @@ interrupt bit of its command byte is set.  Without COM1's vector, or a keyboard,
     (%wrmsr (%hv-msr 146) 0 (logior %*console-vector* (ash 1 17)))   ; SINT2: the vector, auto-EOI
     (setq %*keyboard-routed* :vmbus))
   (when (and (not %*keyboard-routed*) (plusp %*console-vector*) (madt) (/= (%io-in8 #x64) #xFF))
-    (loop repeat 16 while (logbitp 0 (%io-in8 #x64)) do (%io-in8 #x60))   ; pending bytes
+    (dotimes (i 16) (unless (logbitp 0 (%io-in8 #x64)) (return)) (%io-in8 #x60))   ; pending bytes
     (when (and (%i8042-wait 1 nil) (progn (%io-out8 #x64 #x20) (%i8042-wait 0 t)))
       (let ((config (%io-in8 #x60)))
         (when (and (%route-isa-irq 1 %*console-vector*) (%i8042-wait 1 nil))
@@ -591,23 +592,25 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   (format t "~&DJOS listener: ~A ~A; (quit) leaves.~%" (lisp-implementation-type) (lisp-implementation-version))
   (let ((*package* (find-package "COMMON-LISP-USER")) (eof (list nil)))
     (catch '%listener-quit
-      (loop
-        (fresh-line)
-        (write-string "* ")
-        (restart-case
-            (let ((%*debugger-interactive* t))
-              (let ((form (read *standard-input* nil eof)))
-                (when (eq form eof) (return))
-                (let ((values (multiple-value-list (eval form))))
-                  (setq +++ ++ ++ + + form *** ** ** * * (car values))
-                  (if values
-                      (dolist (v values) (fresh-line) (prin1 v))
-                      (progn (fresh-line) (write-string ";; No values"))))))
-          (abort ()
-            :report "Return to the listener."
-            (setq %*console-line* nil)
-            (fresh-line)
-            (write-string ";; back in the listener")))))
+      (block nil                        ; end of file returns
+        (let next ()
+          (fresh-line)
+          (write-string "* ")
+          (restart-case
+              (let ((%*debugger-interactive* t))
+                (let ((form (read *standard-input* nil eof)))
+                  (when (eq form eof) (return))
+                  (let ((values (multiple-value-list (eval form))))
+                    (setq +++ ++ ++ + + form *** ** ** * * (car values))
+                    (if values
+                        (dolist (v values) (fresh-line) (prin1 v))
+                        (progn (fresh-line) (write-string ";; No values"))))))
+            (abort ()
+              :report "Return to the listener."
+              (setq %*console-line* nil)
+              (fresh-line)
+              (write-string ";; back in the listener")))
+          (next))))
     (fresh-line)
     (when (fboundp 'unmount)
       (handler-case (funcall 'unmount)

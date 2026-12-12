@@ -74,8 +74,7 @@
     (when (and *break-on-signals* (typep condition *break-on-signals*))
       (invoke-debugger condition))
     (let ((clusters *handler-clusters*))
-      (loop
-        (when (null clusters) (return nil))
+      (do () ((null clusters) nil)
         (let ((cluster (car clusters)))
           (setq clusters (cdr clusters))
           (let ((*handler-clusters* clusters))

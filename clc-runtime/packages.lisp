@@ -301,11 +301,12 @@
 (defun gentemp (&optional (prefix "T") (package *package*))
   (unless (stringp prefix) (error 'type-error :datum prefix :expected-type 'string))
   (setq package (%find-package-or-lose package))
-  (loop
+  (let next ()
     (setq *gentemp-counter* (+ *gentemp-counter* 1))
     (let ((name (concatenate 'string (string prefix) (%integer-to-string *gentemp-counter* 10))))
-      (unless (nth-value 1 (find-symbol name package))
-        (return (values (intern name package)))))))
+      (if (nth-value 1 (find-symbol name package))
+          (next)
+          (values (intern name package))))))
 
 ;;; ---- the standard packages (the loader made them as it met their symbols)
 
