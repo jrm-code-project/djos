@@ -129,15 +129,16 @@ files a little longer.  Leftovers are not a test failure."
     (is (= 0 (nth #x2A normal)) "Shift is not a character")))
 
 (test keymap-lisp-dvorak
-  "The modified Dvorak layout (D84): Dvorak's letters and punctuation, with ( ) unshifted where
-Dvorak has [ ], [ ] shifted there, and { } on shift-9 and shift-0."
+  "The modified Dvorak layout (D84): Dvorak's letters and punctuation, with ( ) unshifted and [ ]
+shifted on the two keys right of L, where Dvorak has / = and ? +; / = and ? + on the top row in
+place of Dvorak's [ ] and { }, and { } on shift-9 and shift-0."
   (let ((normal (djos-kernel::keymap-bytes nil :lisp-dvorak))
         (shifted (djos-kernel::keymap-bytes t :lisp-dvorak)))
     (is (= 128 (length normal) (length shifted)))
-    (loop for (code plain shift) in '((#x0C #\( #\[) (#x0D #\) #\]) (#x0A #\9 #\{) (#x0B #\0 #\})
-                                      (#x10 #\' #\") (#x13 #\p #\P) (#x1B #\= #\+) (#x1E #\a #\A)
-                                      (#x1F #\o #\O) (#x26 #\n #\N) (#x28 #\- #\_) (#x2C #\; #\:)
-                                      (#x2D #\q #\Q) (#x35 #\z #\Z))
+    (loop for (code plain shift) in '((#x0A #\9 #\{) (#x0B #\0 #\}) (#x0C #\/ #\?) (#x0D #\= #\+)
+                                      (#x1A #\( #\[) (#x1B #\) #\]) (#x10 #\' #\") (#x13 #\p #\P)
+                                      (#x1E #\a #\A) (#x1F #\o #\O) (#x26 #\n #\N) (#x28 #\- #\_)
+                                      (#x2C #\; #\:) (#x2D #\q #\Q) (#x35 #\z #\Z))
           do (is (= (char-code plain) (nth code normal)) "~X unshifted" code)
              (is (= (char-code shift) (nth code shifted)) "~X shifted" code))
     ;; every character of the US layout is on some key, once
