@@ -1677,3 +1677,42 @@ brought back (`fg`).
 - Not covered: SIGTTOU for writes under `TOSTOP` and for `tcsetattr`/`TIOCSPGRP` from a background
   group (ash ignores SIGTTOU anyway); `waitid`'s stop and continue reports; `/proc` states.
 
+## D93. Shared file pages
+
+**Status.** Proposed; STRATEGY.md's next step after M11 (D88's and D90's deferred page cache).
+
+**Context.** Every process fills its own private copy of each page of a file it maps (D88): two
+shells running at once each hold their own libc. Fork (D89) already shares frames copy-on-write
+through reference counts, and files are read by range (D90), so a page cache needs only a table
+and three kernel exports.
+
+**Decision.**
+- **A page cache in Lisp**, `%*page-cache*`: (file key, page offset) to a frame of the pool that
+  the cache holds one reference to. It is per boot (`%*boot-state*`), and bounded: when it holds
+  `%+page-cache-limit+` frames it lets go of all of them (the frames still mapped stay, by their
+  own counts).
+- **Filling a page of a file mapping** (`%fill-page`, a source that is an open file): a cached
+  frame is mapped read-only and copy-on-write (`GENERIC-USER-MAP-FRAME`, counted up); else the
+  page is filled as before, in a frame of the process's own, which then becomes the cache's too
+  (`GENERIC-USER-SHARE`: read-only, copy-on-write, counted up). A write to such a page faults and
+  gets a frame of its own (`GENERIC-USER-UNSHARE`, D89), whatever the mapping's protection, since
+  `GENERIC-USER-PROTECT` never makes a copy-on-write page writable. Programs and interpreters that
+  the ELF loader maps itself keep their private copies (D90).
+- **Writes forget.** Every change of a file (`%mount-call`'s `:store`, `:write-range`,
+  `:truncate`, `:delete`, `:rename`, and the volume in memory's `%store-file`) runs
+  `%*file-change-hooks*` first; the cache's forgets the file's frames and moves a generation, so
+  a fill that read the old bytes does not add them. A page already mapped keeps the bytes it was
+  filled with, as Linux leaves unspecified for `MAP_PRIVATE`.
+- **`GENERIC-FRAME-RELEASE`** counts a frame the cache lets go of down.
+
+**Alternatives.**
+- *Filling a frame of the cache's own, then mapping it.* Lisp has no primitive that copies into a
+  frame outside ring 3; filling through the faulting process's page uses `%user-copy-out` as before.
+- *Evicting by use.* Needs each frame's count from the kernel to know which frames only the cache
+  holds; letting go of everything at the limit is enough while libraries are a few MiB.
+
+**Consequences.**
+- Processes mapping the same library share its unwritten pages; a second program costs its
+  private pages only (CLC-QEMU `shared-file-pages` counts `:frames-used`).
+- Not covered: the ELF loader's own segments, writable `MAP_SHARED` mappings (D72), and two
+  spellings of one FAT name (two keys).
