@@ -622,9 +622,9 @@ to a thread with its generation behind (D64).  Reused areas unmap nothing."
 ;;; ---- ring 3 (D85, STRATEGY.md M11 step 2)
 
 (defparameter *ring3-registers*
-  (loop for register in '(:rax :rbx :rcx :rdx :rsi :rdi :rbp :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15)
-        for k from 1
-        collect (list register (+ #x1000000 (* k #x10101))))
+  (mapcar (lambda (register k) (list register (+ #x1000000 (* k #x10101))))
+          '(:rax :rbx :rcx :rdx :rsi :rdi :rbp :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15)
+          '(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15))
   "The values the ring-3 test program keeps in its registers.")
 
 (defun ring3-page ()
@@ -637,11 +637,11 @@ the word at #x401008 is set, then executes HLT (a #GP in ring 3); a register fou
              (replace page (lap:assemble forms :origin (+ #x400000 offset) :enforce-pic nil) :start1 offset)))
       (put 0 `((mov :eax #x33)
                (mov :gs :ax)
-               ,@(loop for (register value) in *ring3-registers* collect `(mov ,register ,value))
+               ,@(mapcar (lambda (entry) `(mov ,(first entry) ,(second entry))) *ring3-registers*)
                (:label :ring3-loop)
                (add :qword (@ #x401000) 1)
-               ,@(loop for (register value) in *ring3-registers*
-                       append `((cmp ,register ,value) (jne :ring3-bad)))
+               ,@(mapcan (lambda (entry) (list `(cmp ,(first entry) ,(second entry)) '(jne :ring3-bad)))
+                         *ring3-registers*)
                (cmp :rsp #x800000)
                (jne :ring3-bad)
                (cmp :qword (@ #x401008) 0)
@@ -679,13 +679,15 @@ ring-3 threads end those threads only, and so does the loop's own HLT when told 
                        (let ((start (djos-system::%mem-ref32 data))
                              (gc0 (djos-system::%gc-count)))
                          (mapc #'djos-system::join-thread
-                               (loop repeat 2
-                                     collect (djos-system::make-thread
-                                              (lambda ()
-                                                (dotimes (round 30)
-                                                  (let ((l '()))
-                                                    (dotimes (j 20000) (push (vector j j) l))
-                                                    (length l)))))))
+                               (mapcar (lambda (k)
+                                         (declare (ignore k))
+                                         (djos-system::make-thread
+                                          (lambda ()
+                                            (dotimes (round 30)
+                                              (let ((l '()))
+                                                (dotimes (j 20000) (push (vector j j) l))
+                                                (length l))))))
+                                       '(1 2)))
                          (sleep 1/5)
                          (format t "~&RING3-COUNTED ~S~%RING3-GCS ~D~%"
                                  (> (djos-system::%mem-ref32 data) start)
@@ -701,8 +703,8 @@ ring-3 threads end those threads only, and so does the loop's own HLT when told 
     (is (search "RING3-PAGES T" output) "no address space or pages:~%~A" output)
     (is (search "RING3-FAULTS 5 5" output) "the faulting threads did not end:~%~A" output)
     (is (search "DJOS: a thread took exception 14" output) "no #PF reported:~%~A" output)
-    (is (<= 2 (loop for p = (search "DJOS: a thread took exception 13" output) then (search "DJOS: a thread took exception 13" output :start2 (1+ p))
-                    while p count t))
+    (is (<= 2 (let next ((p (search "DJOS: a thread took exception 13" output)) (n 0))
+                (if p (next (search "DJOS: a thread took exception 13" output :start2 (1+ p)) (1+ n)) n)))
         "#GPs not reported:~%~A" output)
     (is (search "RING3-STARTED T" output) "the ring-3 loop did not run:~%~A" output)
     (is (search "RING3-COUNTED T" output) "the ring-3 loop stopped running:~%~A" output)
@@ -787,10 +789,10 @@ descriptor and an unknown call, and RUN-PROGRAM returns its exit status; twice a
                    (djos-system::%write-file-bytes
                     "/bin/hello" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/hello")))
                    (format t "~&ELF-STATUS ~S~%" (djos-system::run-program "/bin/hello" :arguments '("ARG-FIRST")))
-                   (let ((threads (loop for name in '("ARG-SECOND" "ARG-THIRD")
-                                        collect (let ((name name))
-                                                  (djos-system::make-thread
-                                                   (lambda () (djos-system::run-program "/bin/hello" :arguments (list name))))))))
+                   (let ((threads (mapcar (lambda (name)
+                                            (djos-system::make-thread
+                                             (lambda () (djos-system::run-program "/bin/hello" :arguments (list name)))))
+                                          '("ARG-SECOND" "ARG-THIRD"))))
                      (format t "~&ELF-STATUSES ~S~%" (mapcar #'djos-system::join-thread threads)))
                    (format t "~&ELF-ARGC-STATUS ~S~%" (djos-system::run-program "/bin/hello")))
                  :extra-files (list (cons "/extra/hello" (hello-elf)))
@@ -798,8 +800,9 @@ descriptor and an unknown call, and RUN-PROGRAM returns its exit status; twice a
     (dolist (line '("ARG-FIRST" "ARG-SECOND" "ARG-THIRD" "hello from ring 3" "ELF-STATUS 42"
                     "ELF-STATUSES (42 42)" "ELF-ARGC-STATUS 1"))
       (is (search line output) "missing ~S in~%~A" line output))
-    (is (= 3 (loop with start = 0 for p = (search "hello from ring 3" output :start2 start)
-                   while p count t do (setq start (1+ p)))))))
+    (is (= 3 (let next ((start 0) (n 0))
+               (let ((p (search "hello from ring 3" output :start2 start)))
+                 (if p (next (1+ p) (1+ n)) n)))))))
 
 ;;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4)
 
@@ -821,15 +824,20 @@ checking all of them after each; exits 42, or 1 at the first difference."
                  (:data :byte #x0F #x05)
                  (test :rax :rax)
                  (jne :bad)
-                 ,@(loop for n below 16 append `((mov :rax ,(xmm-value n)) ,(movq-xmm :to-xmm n)))
+                 ,@(do ((n 0 (1+ n))
+                        (forms '() (revappend `((mov :rax ,(xmm-value n)) ,(movq-xmm :to-xmm n)) forms)))
+                       ((= n 16) (nreverse forms)))
                  (push #x7F80)
                  (:data :byte #x0F #xAE #x14 #x24)      ; ldmxcsr [rsp]
                  (mov :r12d 20000)
                  (:label :round)
                  (mov :eax 39)
                  (:data :byte #x0F #x05)
-                 ,@(loop for n below 16
-                         append `(,(movq-xmm :from-xmm n) (mov :rcx ,(xmm-value n)) (cmp :rax :rcx) (jne :bad)))
+                 ,@(do ((n 0 (1+ n))
+                        (forms '() (revappend `(,(movq-xmm :from-xmm n) (mov :rcx ,(xmm-value n))
+                                                (cmp :rax :rcx) (jne :bad))
+                                              forms)))
+                       ((= n 16) (nreverse forms)))
                  (:data :byte #x0F #xAE #x1C #x24)      ; stmxcsr [rsp]
                  (cmp :dword (@ :rsp) #x7F80)
                  (jne :bad)
@@ -859,16 +867,20 @@ preemption while Lisp threads compute with floats and collect on two CPUs (STRAT
                    (djos-system::load-warm-modules :verbose nil)
                    (djos-system::%write-file-bytes
                     "/bin/state" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/state")))
-                   (let* ((floats (loop repeat 2
-                                        collect (djos-system::make-thread
-                                                 (lambda ()
-                                                   (let ((x 0d0) (l '()))
-                                                     (dotimes (i 300000 x)
-                                                       (setq x (+ x (sqrt (float i 1d0))))
-                                                       (when (zerop (mod i 10)) (push (* x 1.5d0) l))))))))
-                          (programs (loop repeat 2
-                                          collect (djos-system::make-thread
-                                                   (lambda () (djos-system::run-program "/bin/state"))))))
+                   (let* ((floats (mapcar (lambda (k)
+                                            (declare (ignore k))
+                                            (djos-system::make-thread
+                                             (lambda ()
+                                               (let ((x 0d0) (l '()))
+                                                 (dotimes (i 300000 x)
+                                                   (setq x (+ x (sqrt (float i 1d0))))
+                                                   (when (zerop (mod i 10)) (push (* x 1.5d0) l)))))))
+                                          '(1 2)))
+                          (programs (mapcar (lambda (k)
+                                              (declare (ignore k))
+                                              (djos-system::make-thread
+                                               (lambda () (djos-system::run-program "/bin/state"))))
+                                            '(1 2))))
                      (format t "~&STATE-STATUSES ~S~%" (mapcar #'djos-system::join-thread programs))
                      ;; CR4.SMEP and CR4.SMAP are on wherever CPUID offers them
                      (let ((features (djos-system::%cpuid 7 0 1)) (cr4 (djos-system::%cr4)))
@@ -1226,7 +1238,9 @@ c: sched_getaffinity."
                (mov :rdi :r12) (lea :rsi (@ (+ :r15 336))) (mov :edx 8)
                ,@(sys 0)
                (xor :edi :edi) ,@(sys 60)
-               ,@(loop for n from 1 to 9 append `((:label ,@(failure n)) ,@(exit n))))
+               ,@(do ((n 1 (1+ n))
+                      (forms '() (revappend `((:label ,@(failure n)) ,@(exit n)) forms)))
+                     ((> n 9) (nreverse forms))))
              :origin #x401000 :enforce-pic nil)))
       (djos-elf-image:elf-executable (list (djos-elf-image:elf-segment #x401000 code)) #x401000))))
 
@@ -1694,9 +1708,9 @@ the disk file."
            (with-open-file (in file :element-type '(unsigned-byte 8))
              (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
                (read-sequence bytes in)
-               (is (dotimes (k (* 200 512) t)
+               (is-true (dotimes (k (* 200 512) t)
                      (unless (= (aref bytes (+ (* 1000 512) k)) (mod (* k 3) 256)) (return nil))))
-               (is (dotimes (j 512 t)
+               (is-true (dotimes (j 512 t)
                      (unless (and (= (aref bytes (+ (* 999 512) j)) (test-disk-byte 999 j))
                                   (= (aref bytes (+ (* 1200 512) j)) (test-disk-byte 1200 j)))
                        (return nil)))))))
@@ -2730,7 +2744,8 @@ SBCL (a million steps through a tail call), and CLC compiles both of its forms e
   (is (eql 32 (fold-left (lambda (state a b) (+ state (* a b))) 0 '(1 2 3) '(4 5 6 7))))
   (is (equal '((1 . 4) (2 . 5)) (fold-right (lambda (a b state) (cons (cons a b) state)) '(1 2) '(4 5 6) '())))
   (is (eql 7 (fold-left #'+ 7 '())))
-  (is (eql 500000500000 (fold-left #'+ 0 (loop for i from 1 to 1000000 collect i))))
+  (is (eql 500000500000 (fold-left #'+ 0 (do ((i 1000000 (1- i)) (integers '() (cons i integers)))
+                                            ((< i 1) integers)))))
   (is (equal "DJOS-SYSTEM" (djos-clc::target-package-name 'fold-left))))
 
 (test optimizer-rewrites

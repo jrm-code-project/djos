@@ -131,7 +131,7 @@ file, Unicode names, lookups without regard to case and by 8.3 name, and write d
           "fragmented.bin has an attribute list")
       (is (> (length (djos-ntfs::%ntfs-attr-runs data)) 200))
       (is (= (length octets) (* 1500 4096)))
-      (is (dotimes (k 1500 t) (unless (ntfs-block-p octets k) (return nil)))))
+      (is-true (dotimes (k 1500 t) (unless (ntfs-block-p octets k) (return nil)))))
     (let* ((n (djos-ntfs::%ntfs-resolve fs "packed/compressed.txt"))
            (data (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs n) #x80))
            (octets (car (djos-ntfs::ntfs-file fs "packed/compressed.txt")))

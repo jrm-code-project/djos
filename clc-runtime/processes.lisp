@@ -90,13 +90,13 @@ yet, where the mapping allows the access (WRITE or read); true when it filled an
   (let ((process %*demand-process*) (filled nil))
     (when process
       (call-with-mutex (process-memory-lock process) (lambda ()
-      (loop for page from (logandc2 address 4095) below (+ address count) by 4096
-            do (let* ((v (%vma-at process page)) (protection (if v (%vma-protection v) 0)))
-                 (unless (if write (logbitp 1 protection) (/= protection 0)) (return))
-                 (when (eql 0 (%user-query (process-space process) page))
-                   (when (eql 0 (%user-map (process-space process) page)) (return))
-                   (unless (= protection 7) (%protect-pages (process-space process) page (+ page 4096) protection))
-                   (setq filled t)))))))
+      (do ((page (logandc2 address 4095) (+ page 4096))) ((>= page (+ address count)))
+        (let* ((v (%vma-at process page)) (protection (if v (%vma-protection v) 0)))
+          (unless (if write (logbitp 1 protection) (/= protection 0)) (return))
+          (when (eql 0 (%user-query (process-space process) page))
+            (when (eql 0 (%user-map (process-space process) page)) (return))
+            (unless (= protection 7) (%protect-pages (process-space process) page (+ page 4096) protection))
+            (setq filled t)))))))
     filled))
 
 (defun %user-read (space address count)
@@ -142,12 +142,12 @@ mapped, else T."
   "The NUL-terminated string at ADDRESS in ring 3 (bytes as Latin-1 characters), or NIL when it is
 not mapped or longer than LIMIT."
   (let ((out (make-string-output-stream)) (a address))
-    (loop
+    (do () (nil)
       (let* ((n (min (- 4096 (logand a 4095)) 256))
              (b (%user-read space a n)))
         (unless b (return nil))
         (let ((nul (position 0 b)))
-          (loop for i below (or nul n) do (write-char (code-char (aref b i)) out))
+          (dotimes (i (or nul n)) (write-char (code-char (aref b i)) out))
           (when nul (return (get-output-stream-string out))))
         (setq a (+ a n))
         (when (> (- a address) limit) (return nil))))))
@@ -162,8 +162,9 @@ not mapped or longer than LIMIT."
 
 (defun %map-user-range (space start end)
   "Maps zeroed pages for ring 3 over [START, END) where none is mapped; NIL when memory runs out."
-  (loop for page from (logandc2 start 4095) below end by 4096
-        always (/= 0 (%user-map space page))))
+  (do ((page (logandc2 start 4095) (+ page 4096)))
+      ((>= page end) t)
+    (when (= 0 (%user-map space page)) (return nil))))
 
 ;;; Mappings (D86)
 
@@ -228,8 +229,8 @@ the highest segment."
           ;; p_flags: 1 execute, 2 write, 4 read
           (let* ((flags (%le bytes (+ h 4) 4))
                  (protection (logior (if (logtest flags 4) 1 0) (if (logtest flags 2) 2 0) (if (logtest flags 1) 4 0))))
-            (loop for page from (logandc2 vaddr 4095) below (+ vaddr memsz) by 4096
-                  do (setf (gethash page pages) (logior protection (gethash page pages 0)))))
+            (do ((page (logandc2 vaddr 4095) (+ page 4096))) ((>= page (+ vaddr memsz)))
+              (setf (gethash page pages) (logior protection (gethash page pages 0)))))
           (when (and (<= offset phoff) (< phoff (+ offset filesz)))
             (setq phdr (+ vaddr (- phoff offset)))))))
     ;; the protections once every segment is written; one mapping per page
@@ -273,7 +274,8 @@ Returns the stack pointer, 16-byte aligned."
                                   25 random 15 platform 0 0)))
              (rsp (logandc2 (- top (* 8 (length items))) 15))
              (block (make-array (* 8 (length items)) :element-type '(unsigned-byte 8))))
-        (loop for item in items for i from 0 do (%put-u64 block (* 8 i) item))
+        (let ((i 0))
+          (dolist (item items) (%put-u64 block (* 8 i) item) (incf i)))
         (%user-write space rsp block)
         rsp))))
 
@@ -360,7 +362,7 @@ points), sorted."
 
 (defun %fd-install (process descriptor &optional (minimum 0))
   (let* ((table (process-descriptors process))
-         (fd (or (loop for i from minimum below (length table) unless (aref table i) return i)
+         (fd (or (and (< minimum (length table)) (position nil table :start minimum))
                  (let ((n (max (length table) minimum)))
                    (setf (process-descriptors process) (setq table (adjust-array table (* 2 (+ n 1)) :initial-element nil)))
                    n))))
@@ -484,18 +486,18 @@ points), sorted."
     (setf (%fdes-names descriptor) (coerce (list* "." ".." (%directory-names (%fdes-path descriptor))) 'vector)))
   (let* ((names (%fdes-names descriptor)) (out (make-array count :element-type '(unsigned-byte 8) :initial-element 0))
          (used 0) (i (%fdes-position descriptor)))
-    (loop while (< i (length names))
-          do (let* ((name (aref names i))
-                    (reclen (* 8 (ceiling (+ 19 (length name) 1) 8)))
-                    (path (%normalize-path name (%fdes-path descriptor))))
-               (when (> (+ used reclen) count) (return))
-               (%put-u64 out used (1+ (logand (sxhash path) #xFFFFFFF)))
-               (%put-u64 out (+ used 8) (1+ i))
-               (setf (aref out (+ used 16)) (logand reclen 255) (aref out (+ used 17)) (ash reclen -8))
-               (setf (aref out (+ used 18)) (if (or (< i 2) (%path-directory-p path)) 4 8))   ; DT_DIR, DT_REG
-               (dotimes (k (length name)) (setf (aref out (+ used 19 k)) (logand (char-code (char name k)) 255)))
-               (incf used reclen)
-               (incf i)))
+    (do () ((>= i (length names)))
+      (let* ((name (aref names i))
+             (reclen (* 8 (ceiling (+ 19 (length name) 1) 8)))
+             (path (%normalize-path name (%fdes-path descriptor))))
+        (when (> (+ used reclen) count) (return))
+        (%put-u64 out used (1+ (logand (sxhash path) #xFFFFFFF)))
+        (%put-u64 out (+ used 8) (1+ i))
+        (setf (aref out (+ used 16)) (logand reclen 255) (aref out (+ used 17)) (ash reclen -8))
+        (setf (aref out (+ used 18)) (if (or (< i 2) (%path-directory-p path)) 4 8))   ; DT_DIR, DT_REG
+        (dotimes (k (length name)) (setf (aref out (+ used 19 k)) (logand (char-code (char name k)) 255)))
+        (incf used reclen)
+        (incf i)))
     (when (and (= used 0) (< i (length names))) (return-from %getdents (- %+einval+)))
     (setf (%fdes-position descriptor) i)
     (if (%user-write (process-space process) address out :end used) used (- %+efault+))))
@@ -653,17 +655,18 @@ to resume after an exception or signal, or NIL to end the thread."
                              ((= a0 a1) a1)
                              ((< a1 0) (- %+ebadf+))
                              (t (let ((old (fd a1))) (when old (%fd-flush old)))
-                                (loop while (>= a1 (length (process-descriptors process)))
-                                      do (%fd-install process nil (length (process-descriptors process))))
+                                (do () ((< a1 (length (process-descriptors process))))
+                                  (%fd-install process nil (length (process-descriptors process))))
                                 (setf (aref (process-descriptors process) a1) d)
                                 a1))))
         (39 (process-pid process))                                                         ; getpid
         (60 (%task-exit task (logand a0 255)))                                              ; exit
         (231 (%process-end process (logand a0 255) nil) nil)                                ; exit_group
         (63 (let ((b (make-array 390 :element-type '(unsigned-byte 8) :initial-element 0)))  ; uname
-              (loop for field in '("Linux" "djos" "5.15.0-djos" "#1 DJOS" "x86_64" "(none)")
-                    for i from 0
-                    do (dotimes (k (length field)) (setf (aref b (+ (* 65 i) k)) (char-code (char field k)))))
+              (let ((i 0))
+                (dolist (field '("Linux" "djos" "5.15.0-djos" "#1 DJOS" "x86_64" "(none)"))
+                  (dotimes (k (length field)) (setf (aref b (+ (* 65 i) k)) (char-code (char field k))))
+                  (incf i)))
               (put-bytes a0 b)))
         (72 (case a1                                                                       ; fcntl
               ((0 1030) (if (fd a0) (%fd-install process (fd a0) (max a2 0)) (- %+ebadf+)))  ; F_DUPFD(_CLOEXEC)
@@ -770,7 +773,8 @@ there unmapped), else above the last."
   "Changes the protection of the mapped part of the range; -ENOMEM when part of it is unmapped."
   (let ((end (+ address (%page-up length))) (protection (%linux-protection prot)))
     (cond ((/= 0 (logand address 4095)) (- %+einval+))
-          ((loop for a from address below end by 4096 thereis (null (%vma-at process a))) (- %+enomem+))
+          ((do ((a address (+ a 4096))) ((>= a end) nil) (unless (%vma-at process a) (return t)))
+           (- %+enomem+))
           (t (%vma-add process address end protection)
              (%protect-pages (process-space process) address end protection)
              0))))
@@ -854,7 +858,7 @@ next return to ring 3 (D86, D87)."
   "Blocks the running task, whose thread block is BLOCK, until TEST returns true (:DONE), a signal to
 deliver or the end of its process interrupts (:INTERRUPTED) or the monotonic clock passes DEADLINE
 (nanoseconds; :TIMEOUT; NIL waits without one)."
-  (loop
+  (do () (nil)
     (let ((seen (%mem-ref32 (+ block #x60))))
       (cond ((funcall test) (return :done))
             ((or (/= 0 (%mem-ref32 (+ block #x7C))) (/= 0 (%mem-ref32 (+ block #x64)))) (return :interrupted))
@@ -965,17 +969,17 @@ REQUEUE-ADDRESS; returns how many it woke and moved."
      (process-lock process)
      (lambda ()
        (let ((queue (gethash address (process-futexes process))))
-         (loop while (and queue (< (length woken) count))
-               do (let ((task (pop queue)))
-                    (setf (%task-woken task) t (%task-futex task) nil)
-                    (push task woken)))
+         (do () ((not (and queue (< (length woken) count))))
+           (let ((task (pop queue)))
+             (setf (%task-woken task) t (%task-futex task) nil)
+             (push task woken)))
          (when requeue-address
-           (loop while (and queue (< moved requeue))
-                 do (let ((task (pop queue)))
-                      (setf (%task-futex task) requeue-address)
-                      (setf (gethash requeue-address (process-futexes process))
-                            (append (gethash requeue-address (process-futexes process)) (list task)))
-                      (incf moved))))
+           (do () ((not (and queue (< moved requeue))))
+             (let ((task (pop queue)))
+               (setf (%task-futex task) requeue-address)
+               (setf (gethash requeue-address (process-futexes process))
+                     (append (gethash requeue-address (process-futexes process)) (list task)))
+               (incf moved))))
          (if queue
              (setf (gethash address (process-futexes process)) queue)
              (remhash address (process-futexes process))))))
@@ -1092,7 +1096,8 @@ one is.  Under its process's lock."
                (when (/= old 0)
                  (let ((b (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))
                    (when previous
-                     (loop for value in previous for i from 0 do (%put-u64 b (* 8 i) value)))
+                     (let ((i 0))
+                       (dolist (value previous) (%put-u64 b (* 8 i) value) (incf i))))
                    (unless (%user-write space old b) (return-from %sys-sigaction (- %+efault+)))))
                (when (/= new 0)
                  (let ((b (%user-read space new 32)))
@@ -1189,8 +1194,10 @@ take it."
       (%put-u64 b 0 restorer)                                  ; the handler's return address
       (%put-u64 b 8 6)                                         ; uc_flags: UC_SIGCONTEXT_SS, UC_STRICT_RESTORE_SS
       (replace b (%altstack-bytes task rsp) :start1 24)        ; uc_stack
-      (loop for offset in %*sigcontext-registers* for i from 0
-            do (%put-u64 b (+ 48 (* 8 i)) (%frame-word frame offset)))
+      (let ((i 0))
+        (dolist (offset %*sigcontext-registers*)
+          (%put-u64 b (+ 48 (* 8 i)) (%frame-word frame offset))
+          (incf i)))
       (%put-u64 b (+ 48 144) (logior (%frame-word frame 144) (ash (%frame-word frame 168) 48)))
       (%put-u64 b (+ 48 152) (if (= code #x80) 0 (%frame-word block #x88)))   ; err
       (%put-u64 b (+ 48 160) (if (= code #x80) 0 vector))                       ; trapno
@@ -1254,9 +1261,11 @@ to keep RAX as restored."
     (unless b
       (%process-end process nil 11)
       (return-from %sys-sigreturn nil))
-    (loop for offset in %*sigcontext-registers* for i from 0
-          do (unless (= offset 152)
-               (%frame-set frame offset (%le b (+ 40 (* 8 i)) 8))))
+    (let ((i 0))
+      (dolist (offset %*sigcontext-registers*)
+        (unless (= offset 152)
+          (%frame-set frame offset (%le b (+ 40 (* 8 i)) 8)))
+        (incf i)))
     ;; RFLAGS: the bits a program may change (CF PF AF ZF SF TF DF OF AC), IF on
     (%frame-set frame 152 (logior #x202 (logand (%le b (+ 40 (* 8 17)) 8) #x40DD5)))
     (let ((fpstate (%le b (+ 40 184) 8)))
@@ -1294,7 +1303,7 @@ to keep RAX as restored."
   (if (< count 8)
       (- %+einval+)
       (let ((block (%current-block)))
-        (loop
+        (do () (nil)
           (let ((taken nil))
             (call-with-mutex (process-lock process)
                              (lambda ()
@@ -1372,8 +1381,11 @@ what became ready since it last reported."
                      (return-from %sys-epoll-wait (- %+eintr+)))))
                (let* ((ready (subseq ready 0 (min count (length ready))))
                       (b (make-array (* 12 (length ready)) :element-type '(unsigned-byte 8))))
-                 (loop for (events data) in ready for i from 0
-                       do (%put-u32 b (* 12 i) events) (%put-u64 b (+ (* 12 i) 4) data))
+                 (let ((i 0))
+                   (dolist (entry ready)
+                     (%put-u32 b (* 12 i) (first entry))           ; events
+                     (%put-u64 b (+ (* 12 i) 4) (second entry))    ; data
+                     (incf i)))
                  (if (or (null ready) (%user-write (process-space process) address b))
                      (length ready)
                      (- %+efault+))))))))
@@ -1446,7 +1458,7 @@ PROCESS, for PROCESS-WAIT, PROCESS-KILL and PROCESS-STATUS."
 (defun process-wait (process)
   "Waits until every thread of PROCESS has ended, then gives its address space back (D86); returns
 PROCESS."
-  (loop until (%process-done-p process) do (sleep 1/100))
+  (do () ((%process-done-p process)) (sleep 1/100))
   (call-with-mutex
    %*process-lock*
    (lambda ()
