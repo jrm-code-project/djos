@@ -83,7 +83,7 @@ ends the thread when this returns."
 (defun join-thread (thread &key (default nil default-p))
   "Waits for THREAD to finish and returns its function's values.  If an error ended it, returns
 DEFAULT when one is given, else signals an error."
-  (loop until (%thread-done-p thread) do (thread-yield))
+  (do () ((%thread-done-p thread)) (thread-yield))
   (cond ((null (thread-failure thread)) (values-list (thread-results thread)))
         (default-p default)
         (t (error "Thread ~S failed: ~A" (thread-name thread) (thread-failure thread)))))
@@ -116,7 +116,7 @@ DEFAULT when one is given, else signals an error."
   "Takes MUTEX, waiting (yielding) while another thread holds it; with WAITP false, returns NIL
 instead of waiting.  A mutex whose owner's thread has ended is taken over (MUTEX-ABANDONED counts
 those)."
-  (loop
+  (do () (nil)
     (when (eql (%swap-car-fixnum (mutex-word mutex) 1) 0)
       (setf (mutex-owner mutex) (current-thread))
       (return t))
@@ -147,7 +147,7 @@ those)."
   "Releases MUTEX, waits until QUEUE is notified, then takes MUTEX again."
   (let ((generation (waitqueue-generation queue)))
     (release-mutex mutex)
-    (loop while (eql generation (waitqueue-generation queue)) do (thread-yield))
+    (do () ((not (eql generation (waitqueue-generation queue)))) (thread-yield))
     (grab-mutex mutex)
     t))
 

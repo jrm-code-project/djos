@@ -89,9 +89,10 @@ file, which LENGTH then must give).  A mapping of no bytes is an error, as with 
   (let* ((data (mapped-file-data m))
          (from (+ (mapped-file-offset m) page-offset))
          (to (min (+ from 4096) (length data))))
-    (loop for i from from below to
-          for a from address
-          do (%mem-set8 a (aref data i)))))
+    (do ((i from (1+ i))
+         (a address (1+ a)))
+        ((>= i to))
+      (%mem-set8 a (aref data i)))))
 
 (defun %mapped-write-fault (m byte access)
   "The fault handler of a shared mapping: a write to a read-only page makes it dirty and writable."
@@ -114,8 +115,9 @@ file, which LENGTH then must give).  A mapping of no bytes is an error, as with 
 file, making them read-only again (a write meanwhile dirties a page anew); returns true when it
 wrote.  Under M's mutex."
   (let* ((dirty (mapped-file-dirty m))
-         (pages (loop for page from (floor start 4096) below (ceiling end 4096)
-                      when (svref dirty page) collect page)))
+         (pages (let ((limit (ceiling end 4096)) (found '()))
+                  (do ((page (floor start 4096) (1+ page))) ((>= page limit) (nreverse found))
+                    (when (svref dirty page) (push page found))))))
     (when pages
       (let ((mount (mapped-file-mount m)) (key (mapped-file-key m)) (length (mapped-file-length m)))
         (when (and mount (not (member mount %*mounts*)))
@@ -177,7 +179,9 @@ mapping back), however BODY is left."
   "The offsets of the pages of M written since the last sync."
   (%check-mapped m)
   (let ((dirty (mapped-file-dirty m)))
-    (and dirty (loop for page below (length dirty) when (svref dirty page) collect (* page 4096)))))
+    (and dirty (let ((offsets '()))
+                 (dotimes (page (length dirty) (nreverse offsets))
+                   (when (svref dirty page) (push (* page 4096) offsets)))))))
 
 (defun mapped-file-address (m)
   "The address of M's first byte, for raw memory access (%MEM-REF8 and the like): valid until M is

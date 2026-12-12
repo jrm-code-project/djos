@@ -121,9 +121,10 @@ WD, CO, AU)."
     (if known
         (apply #'make-sid (rest known))
         (let ((parts '()) (start 0))
-          (loop (let ((dash (position #\- string :start start)))
-                  (push (subseq string start dash) parts)
-                  (if dash (setf start (1+ dash)) (return))))
+          (let next ()
+            (let ((dash (position #\- string :start start)))
+              (push (subseq string start dash) parts)
+              (when dash (setf start (1+ dash)) (next))))
           (setf parts (nreverse parts))
           (unless (and (>= (length parts) 3) (string-equal (first parts) "S") (string= (second parts) "1"))
             (error "Not a SID: ~S" string))
@@ -320,9 +321,9 @@ allowed.  The owner always has READ-CONTROL and WRITE-DAC."
 
 (defun capability-valid-p (capability)
   "Whether neither CAPABILITY nor any capability it derives from has been revoked."
-  (loop for c = capability then (%capability-parent c)
-        while c
-        never (%capability-revoked c)))
+  (let next ((c capability))
+    (or (null c)
+        (and (not (%capability-revoked c)) (next (%capability-parent c))))))
 
 (defun open-object (object sd context desired &key (mapping *file-generic-mapping*) (transferable t))
   "A capability for OBJECT with the rights the access check grants CONTEXT for DESIRED; an
@@ -442,21 +443,28 @@ CONTEXT's user or one of its groups unless CONTEXT has the :TAKE-OWNERSHIP privi
 (defun %sd-put-u16 (v i n) (setf (aref v i) (logand n #xFF) (aref v (+ i 1)) (ldb (byte 8 8) n)))
 (defun %sd-put-u32 (v i n) (dotimes (k 4) (setf (aref v (+ i k)) (ldb (byte 8 (* 8 k)) n))))
 (defun %sd-get-u16 (v i) (logior (aref v i) (ash (aref v (+ i 1)) 8)))
-(defun %sd-get-u32 (v i) (loop for k below 4 sum (ash (aref v (+ i k)) (* 8 k))))
+(defun %sd-get-u32 (v i)
+  (let ((n 0)) (dotimes (k 4 n) (incf n (ash (aref v (+ i k)) (* 8 k))))))
 
 (defun %sid-length (sid) (+ 8 (* 4 (length (sid-subauthorities sid)))))
 
 (defun %put-sid (v i sid)
   (setf (aref v i) 1 (aref v (+ i 1)) (length (sid-subauthorities sid)))
   (dotimes (k 6) (setf (aref v (+ i 2 k)) (ldb (byte 8 (* 8 (- 5 k))) (sid-authority sid))))
-  (loop for s across (sid-subauthorities sid) for j from (+ i 8) by 4 do (%sd-put-u32 v j s)))
+  (let ((subauthorities (sid-subauthorities sid)))
+    (dotimes (k (length subauthorities))
+      (%sd-put-u32 v (+ i 8 (* 4 k)) (aref subauthorities k)))))
 
 (defun %get-sid (v i)
   (unless (= (aref v i) 1) (error "Bad SID revision ~D at ~D" (aref v i) i))
-  (%make-sid (loop for k below 6 sum (ash (aref v (+ i 2 k)) (* 8 (- 5 k))))
-             (coerce (loop for k below (aref v (+ i 1)) collect (%sd-get-u32 v (+ i 8 (* 4 k)))) 'vector)))
+  (%make-sid (let ((authority 0))
+               (dotimes (k 6 authority) (incf authority (ash (aref v (+ i 2 k)) (* 8 (- 5 k))))))
+             (let ((subauthorities (make-array (aref v (+ i 1)))))
+               (dotimes (k (length subauthorities) subauthorities)
+                 (setf (svref subauthorities k) (%sd-get-u32 v (+ i 8 (* 4 k))))))))
 
-(defun %acl-length (acl) (+ 8 (loop for ace in (acl-aces acl) sum (+ 8 (%sid-length (ace-sid ace))))))
+(defun %acl-length (acl)
+  (fold-left (lambda (length ace) (+ length 8 (%sid-length (ace-sid ace)))) 8 (acl-aces acl)))
 
 (defun %put-acl (v i acl)
   (setf (aref v i) 2 (aref v (+ i 1)) 0)
@@ -467,7 +475,8 @@ CONTEXT's user or one of its groups unless CONTEXT has the :TAKE-OWNERSHIP privi
     (dolist (ace (acl-aces acl))
       (let ((size (+ 8 (%sid-length (ace-sid ace)))))
         (setf (aref v j) (ecase (ace-type ace) (:allow 0) (:deny 1) (:audit 2))
-              (aref v (+ j 1)) (loop for f in (ace-flags ace) sum (cdr (assoc f *ace-flags*))))
+              (aref v (+ j 1)) (fold-left (lambda (bits f) (+ bits (cdr (assoc f *ace-flags*))))
+                                          0 (ace-flags ace)))
         (%sd-put-u16 v (+ j 2) size)
         (%sd-put-u32 v (+ j 4) (ace-mask ace))
         (%put-sid v (+ j 8) (ace-sid ace))
@@ -479,7 +488,8 @@ CONTEXT's user or one of its groups unless CONTEXT has the :TAKE-OWNERSHIP privi
     (dotimes (n count)
       (let ((type (case (aref v j) (0 :allow) (1 :deny) (2 :audit)
                     (t (error "Unsupported ACE type ~D at ~D" (aref v j) j))))
-            (flags (loop for (f . bit) in *ace-flags* when (logtest bit (aref v (+ j 1))) collect f)))
+            (flags (mapcan (lambda (entry) (when (logtest (cdr entry) (aref v (+ j 1))) (list (car entry))))
+                           *ace-flags*)))
         (push (%make-ace type (%sd-get-u32 v (+ j 4)) (%get-sid v (+ j 8)) flags) aces)
         (incf j (%sd-get-u16 v (+ j 2)))))
     (make-acl (nreverse aces) :kind kind)))

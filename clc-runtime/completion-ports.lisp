@@ -49,7 +49,7 @@
       (unless %*wake-words*
         (let ((page (%dma-allocate 4096)))
           (when (eql page 0) (error "No DMA memory left for a completion port's wake words"))
-          (loop for offset from 4092 downto 0 by 4 do (push (+ page offset) %*wake-words*))))
+          (do ((offset 4092 (- offset 4))) ((< offset 0)) (push (+ page offset) %*wake-words*))))
       (pop %*wake-words*))))
 
 (defun %give-wake-word (word)
@@ -110,16 +110,17 @@
 (defun %port-dispatch (port)
   ;; under the lock: gives queued packets, oldest first, to waiting workers, latest first, while
   ;; the running count is below the ceiling
-  (loop while (and (completion-port-head port) (completion-port-waiters port)
-                   (progn (when (>= (length (completion-port-running port)) (completion-port-concurrency port))
-                            (%port-forget-dead port))
-                          (< (length (completion-port-running port)) (completion-port-concurrency port))))
-        do (let ((waiter (pop (completion-port-waiters port)))
-                 (packet (pop (completion-port-head port))))
-             (push (%waiter-thread waiter) (completion-port-running port))
-             (setf (%waiter-packet waiter) packet)
-             (let ((word (%waiter-word waiter)))
-               (%mem-set32 word (logand (1+ (%mem-ref32 word)) #xFFFFFFFF))))))
+  (do ()
+      ((not (and (completion-port-head port) (completion-port-waiters port)
+                 (progn (when (>= (length (completion-port-running port)) (completion-port-concurrency port))
+                          (%port-forget-dead port))
+                        (< (length (completion-port-running port)) (completion-port-concurrency port))))))
+    (let ((waiter (pop (completion-port-waiters port)))
+          (packet (pop (completion-port-head port))))
+      (push (%waiter-thread waiter) (completion-port-running port))
+      (setf (%waiter-packet waiter) packet)
+      (let ((word (%waiter-word waiter)))
+        (%mem-set32 word (logand (1+ (%mem-ref32 word)) #xFFFFFFFF))))))
 
 (defun post-completion (port key &key (bytes 0) context status)
   "Queues a completion packet on PORT, or hands it at once to the worker that waited last if the
@@ -135,15 +136,16 @@ port's running count allows.  Returns the packet."
   ;; blocks until a poster sets the waiter's packet or DEADLINE (internal real time; NIL: none)
   ;; passes.  %WAIT-WORD may return early, so the loop checks again.
   (let ((word (%waiter-word waiter)))
-    (loop (let ((seen (%mem-ref32 word)))
-            (when (%waiter-packet waiter) (return))
-            (%check-io-thread port)
-            (let ((ticks (if deadline
-                             (let ((left (- deadline (get-internal-real-time))))
-                               (when (<= left 0) (return))
-                               (max 1 (min 10 (ceiling (* left 1000) internal-time-units-per-second))))
-                             10)))
-              (%wait-word word seen ticks))))))
+    (do () (nil)
+      (let ((seen (%mem-ref32 word)))
+        (when (%waiter-packet waiter) (return))
+        (%check-io-thread port)
+        (let ((ticks (if deadline
+                         (let ((left (- deadline (get-internal-real-time))))
+                           (when (<= left 0) (return))
+                           (max 1 (min 10 (ceiling (* left 1000) internal-time-units-per-second))))
+                         10)))
+          (%wait-word word seen ticks))))))
 
 (defun get-completion (port &key timeout)
   "Takes the oldest completion packet from PORT.  If none is queued, or the port already counts as
@@ -226,7 +228,7 @@ packet until its next call, the thread counts as one of the port's running worke
 (defun %io-thread-loop (port)
   (let ((word (completion-port-io-word port))
         (lock (completion-port-io-lock port)))
-    (loop
+    (do () (nil)
       (let* ((seen (%mem-ref32 word))
              (request (call-with-mutex lock
                         (lambda ()
@@ -316,7 +318,7 @@ values the condition.  Operations run in the order they were issued."
   "A worker's loop: takes packets from PORT and, for each whose context is a function, calls it with
 the packet (the continuation of the operation).  Returns when UNTIL, called with each packet, is
 true; the thread then leaves the port."
-  (loop
+  (do () (nil)
     (let ((packet (get-completion port)))
       (when (functionp (completion-context packet))
         (funcall (completion-context packet) packet))

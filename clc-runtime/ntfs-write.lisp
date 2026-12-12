@@ -38,7 +38,8 @@
 
 (defun %ntfs-utf16-octets (string)
   (let* ((units (%ntfs-units string)) (v (%ntfs-octets (* 2 (length units)))))
-    (loop for u in units for i from 0 by 2 do (%ntfs-set-u16 v i u))
+    (let ((i 0))
+      (dolist (u units) (%ntfs-set-u16 v i u) (setq i (+ i 2))))
     v))
 
 ;;; ---- the device
@@ -51,14 +52,14 @@
   "Writes OCTETS (whole sectors) into the non-resident attribute A from byte OFFSET (512-aligned),
 through its runs; every cluster written must be allocated."
   (let ((cb (%nv-cluster-bytes fs)) (done 0) (n (length octets)))
-    (loop while (< done n)
-          do (let* ((at (+ offset done)) (within (mod at cb)))
-               (multiple-value-bind (lcn run) (%ntfs-lcn-at a (floor at cb))
-                 (unless lcn (%ntfs-error "a write reached an unallocated cluster"))
-                 (let ((k (min (- n done) (- (* (min run 64) cb) within))))
-                   (%ntfs-write-bytes fs (+ (* lcn (floor cb 512)) (floor within 512))
-                                      (if (and (zerop done) (= k n)) octets (subseq octets done (+ done k))))
-                   (setq done (+ done k))))))))
+    (do () ((>= done n))
+      (let* ((at (+ offset done)) (within (mod at cb)))
+        (multiple-value-bind (lcn run) (%ntfs-lcn-at a (floor at cb))
+          (unless lcn (%ntfs-error "a write reached an unallocated cluster"))
+          (let ((k (min (- n done) (- (* (min run 64) cb) within))))
+            (%ntfs-write-bytes fs (+ (* lcn (floor cb 512)) (floor within 512))
+                               (if (and (zerop done) (= k n)) octets (subseq octets done (+ done k))))
+            (setq done (+ done k))))))))
 
 (defun %ntfs-unfix (v size)
   "A copy of the multi-sector record V (SIZE bytes, fixups applied) for the disk, with its update
@@ -68,10 +69,10 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
          (disk (subseq v 0 size)))
     (%ntfs-set-u16 v usa usn)
     (%ntfs-set-u16 disk usa usn)
-    (loop for k from 1 below count
-          for end = (- (* 512 k) 2)
-          do (setf (aref disk (+ usa (* 2 k))) (aref v end) (aref disk (+ usa (* 2 k) 1)) (aref v (+ end 1)))
-             (%ntfs-set-u16 disk end usn))
+    (do ((k 1 (+ k 1))) ((>= k count))
+      (let ((end (- (* 512 k) 2)))
+        (setf (aref disk (+ usa (* 2 k))) (aref v end) (aref disk (+ usa (* 2 k) 1)) (aref v (+ end 1)))
+        (%ntfs-set-u16 disk end usn)))
     disk))
 
 ;;; ---- MFT records
@@ -104,11 +105,11 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
 (defun %ntfs-blobs (v)
   "The attributes of record V as fresh octet vectors, in order."
   (let ((i (%ntfs-u16 v #x14)) (blobs '()))
-    (loop (when (or (> (+ i 8) (length v)) (= (%ntfs-u32 v i) #xFFFFFFFF)) (return (nreverse blobs)))
-          (let ((length (%ntfs-u32 v (+ i 4))))
-            (when (or (< length 24) (> (+ i length) (length v))) (%ntfs-error "bad attribute length ~D" length))
-            (push (subseq v i (+ i length)) blobs)
-            (setq i (+ i length))))))
+    (do () ((or (> (+ i 8) (length v)) (= (%ntfs-u32 v i) #xFFFFFFFF)) (nreverse blobs))
+      (let ((length (%ntfs-u32 v (+ i 4))))
+        (when (or (< length 24) (> (+ i length) (length v))) (%ntfs-error "bad attribute length ~D" length))
+        (push (subseq v i (+ i length)) blobs)
+        (setq i (+ i length))))))
 
 (defun %ntfs-blob-type (b) (%ntfs-u32 b 0))
 (defun %ntfs-blob-name (b)
@@ -143,7 +144,7 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
 
 (defun %ntfs-signed-size (x)
   "The fewest bytes that hold X as a two's complement integer."
-  (loop for n from 1 when (< (- (ash 1 (- (* 8 n) 1))) (+ x 1) (+ (ash 1 (- (* 8 n) 1)) 1)) return n))
+  (do ((n 1 (+ n 1))) ((< (- (ash 1 (- (* 8 n) 1))) (+ x 1) (+ (ash 1 (- (* 8 n) 1)) 1)) n)))
 
 (defun %ntfs-encode-runs (runs)
   "The runlist of RUNS, a list of (vcn count lcn) with LCN NIL for a sparse run."
@@ -166,7 +167,7 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
   (let* ((nm (%ntfs-name-blob-part name))
          (encoded (%ntfs-encode-runs runs))
          (runs-offset (%ntfs-align8 (+ #x40 (length nm))))
-         (clusters (loop for r in runs sum (second r)))
+         (clusters (fold-left (lambda (sum r) (+ sum (second r))) 0 runs))
          (b (%ntfs-octets (%ntfs-align8 (+ runs-offset (length encoded))))))
     (%ntfs-set-u32 b 0 type) (%ntfs-set-u32 b 4 (length b)) (setf (aref b 8) 1)
     (setf (aref b 9) (floor (length nm) 2)) (%ntfs-set-u16 b 10 #x40) (%ntfs-set-u16 b 12 flags)
@@ -184,13 +185,13 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
   (let ((ta (%ntfs-blob-type a)) (tb (%ntfs-blob-type b)))
     (if (/= ta tb)
         (< ta tb)
-        (let ((na (mapcar (lambda (u) (%ntfs-upcase-unit fs u)) (%ntfs-units (%ntfs-blob-name a))))
-              (nb (mapcar (lambda (u) (%ntfs-upcase-unit fs u)) (%ntfs-units (%ntfs-blob-name b)))))
-          (loop (cond ((null nb) (return nil))
-                      ((null na) (return t))
-                      ((< (first na) (first nb)) (return t))
-                      ((> (first na) (first nb)) (return nil)))
-                (pop na) (pop nb))))))
+        (let next ((na (mapcar (lambda (u) (%ntfs-upcase-unit fs u)) (%ntfs-units (%ntfs-blob-name a))))
+                   (nb (mapcar (lambda (u) (%ntfs-upcase-unit fs u)) (%ntfs-units (%ntfs-blob-name b)))))
+          (cond ((null nb) nil)
+                ((null na) t)
+                ((< (first na) (first nb)) t)
+                ((> (first na) (first nb)) nil)
+                (t (next (rest na) (rest nb))))))))
 
 (defun %ntfs-build-record (fs v blobs)
   "Record V with its attributes replaced by BLOBS (sorted by type and name, kept in order otherwise; a blob
@@ -199,7 +200,7 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
          (out (%ntfs-octets size))
          (next-id (%ntfs-u16 v #x28))
          (blobs (stable-sort (copy-list blobs) (lambda (a b) (%ntfs-blob-before-p fs a b))))
-         (end (+ start (loop for b in blobs sum (length b)))))
+         (end (+ start (fold-left (lambda (sum b) (+ sum (length b))) 0 blobs))))
     (when (> (+ end 8) size) (return-from %ntfs-build-record nil))
     (replace out v :end2 start)
     (let ((i start))
@@ -242,29 +243,29 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
 
 (defun %ntfs-mark-clusters (fs lcn count used)
   (let ((bits (* 8 (%nv-cluster-bytes fs))))
-    (loop for c from lcn below (+ lcn count)
-          do (let* ((k (floor c bits)) (block (%ntfs-bitmap-block fs k)) (i (floor (mod c bits) 8)))
-               (setf (aref block i) (if used (logior (aref block i) (ash 1 (mod c 8)))
-                                        (logand (aref block i) (lognot (ash 1 (mod c 8))))))
-               (pushnew k (%nv-dirty-bitmap fs))))))
+    (do ((c lcn (+ c 1))) ((>= c (+ lcn count)))
+      (let* ((k (floor c bits)) (block (%ntfs-bitmap-block fs k)) (i (floor (mod c bits) 8)))
+        (setf (aref block i) (if used (logior (aref block i) (ash 1 (mod c 8)))
+                                 (logand (aref block i) (lognot (ash 1 (mod c 8))))))
+        (pushnew k (%nv-dirty-bitmap fs))))))
 
 (defun %ntfs-allocate (fs count &optional hint)
   "COUNT free clusters, marked used: a list of (lcn count) runs, the first from HINT when it is free."
   (let ((total (%ntfs-total-clusters fs)) (runs '()) (need count)
         (lcn (if (and hint (< hint (%ntfs-total-clusters fs))) hint (%nv-next-lcn fs))) (scanned 0))
-    (loop while (and (plusp need) (< scanned total))
-          do (when (>= lcn total) (setq lcn 0))
-             (cond ((and (zerop (mod lcn 8)) (<= (+ lcn 8) total)
-                         (= (aref (%ntfs-bitmap-block fs (floor lcn (* 8 (%nv-cluster-bytes fs))))
-                                  (floor (mod lcn (* 8 (%nv-cluster-bytes fs))) 8))
-                            255))
-                    (setq lcn (+ lcn 8) scanned (+ scanned 8)))
-                   ((%ntfs-cluster-used-p fs lcn) (setq lcn (+ lcn 1) scanned (+ scanned 1)))
-                   (t (let ((start lcn))
-                        (loop while (and (plusp need) (< lcn total) (not (%ntfs-cluster-used-p fs lcn)))
-                              do (setq lcn (+ lcn 1) need (- need 1) scanned (+ scanned 1)))
-                        (%ntfs-mark-clusters fs start (- lcn start) t)
-                        (push (list start (- lcn start)) runs)))))
+    (do () ((not (and (plusp need) (< scanned total))))
+      (when (>= lcn total) (setq lcn 0))
+      (cond ((and (zerop (mod lcn 8)) (<= (+ lcn 8) total)
+                  (= (aref (%ntfs-bitmap-block fs (floor lcn (* 8 (%nv-cluster-bytes fs))))
+                           (floor (mod lcn (* 8 (%nv-cluster-bytes fs))) 8))
+                     255))
+             (setq lcn (+ lcn 8) scanned (+ scanned 8)))
+            ((%ntfs-cluster-used-p fs lcn) (setq lcn (+ lcn 1) scanned (+ scanned 1)))
+            (t (let ((start lcn))
+                 (do () ((not (and (plusp need) (< lcn total) (not (%ntfs-cluster-used-p fs lcn)))))
+                   (setq lcn (+ lcn 1) need (- need 1) scanned (+ scanned 1)))
+                 (%ntfs-mark-clusters fs start (- lcn start) t)
+                 (push (list start (- lcn start)) runs)))))
     (when (plusp need)
       (dolist (r runs) (%ntfs-mark-clusters fs (first r) (second r) nil))
       (%ntfs-error "the volume is full"))
@@ -284,12 +285,12 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
   "Writes OCTETS into the clusters of RUNS, (vcn count lcn) lists, the last cluster padded with zeros."
   (let* ((cb (%nv-cluster-bytes fs))
          (a (make-%ntfs-attr :runs (coerce runs 'vector))))
-    (loop for r in runs
-          do (let* ((start (* (first r) cb)) (end (min (length octets) (+ start (* (second r) cb)))))
-               (when (< start end)
-                 (let ((chunk (%ntfs-octets (* cb (ceiling (- end start) cb)))))
-                   (replace chunk octets :start2 start :end2 end)
-                   (%ntfs-attr-write fs a start chunk)))))))
+    (dolist (r runs)
+      (let* ((start (* (first r) cb)) (end (min (length octets) (+ start (* (second r) cb)))))
+        (when (< start end)
+          (let ((chunk (%ntfs-octets (* cb (ceiling (- end start) cb)))))
+            (replace chunk octets :start2 start :end2 end)
+            (%ntfs-attr-write fs a start chunk)))))))
 
 ;;; ---- records ($MFT's $BITMAP)
 
@@ -334,7 +335,7 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
            (count (ceiling (* 64 size) cb))
            (last (car (last runs)))
            (new (%ntfs-allocate fs count (and (third last) (+ (third last) (second last)))))
-           (clusters (loop for r in runs sum (second r)))
+           (clusters (fold-left (lambda (sum r) (+ sum (second r))) 0 runs))
            (more (%ntfs-vcn-runs new clusters))
            (all (append runs more))
            (added (floor (* count cb) size)))
@@ -358,15 +359,15 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
 
 (defun %ntfs-allocate-record (fs)
   "A free MFT record from 24 on, marked used: its number and the sequence number it gets."
-  (loop
+  (do () (nil)
     (let ((records (floor (%ntfs-attr-data-size (%nv-mft fs)) (%nv-record-bytes fs))))
-      (loop for n from 24 below records
-            when (%ntfs-record-free-p fs n)
-              do (let ((old (%ntfs-raw-record fs n)))
-                   (unless (and old (logtest (%ntfs-u16 old #x16) 1))   ; in use after all: leave it
-                     (%ntfs-mark-record fs n t)
-                     (return-from %ntfs-allocate-record
-                       (values n (let ((s (if old (%ntfs-sequence old) 0))) (if (zerop s) 1 s)))))))
+      (do ((n 24 (+ n 1))) ((>= n records))
+        (when (%ntfs-record-free-p fs n)
+          (let ((old (%ntfs-raw-record fs n)))
+            (unless (and old (logtest (%ntfs-u16 old #x16) 1))   ; in use after all: leave it
+              (%ntfs-mark-record fs n t)
+              (return-from %ntfs-allocate-record
+                (values n (let ((s (if old (%ntfs-sequence old) 0))) (if (zerop s) 1 s))))))))
       (%ntfs-grow-mft fs))))
 
 (defun %ntfs-free-record (fs n)
@@ -410,11 +411,12 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
 (defun %ntfs-log-clean-p (fs)
   "True if the newer restart area of the $LogFile says Windows left the volume clean."
   (let* ((log (%ntfs-find (%ntfs-attributes fs 2) #x80))
-         (pages (loop for o in '(0 4096)
-                      for v = (%ntfs-read-range fs log o 4096)
-                      when (%ntfs-magic-p v 0 "RSTR")
-                        collect (let ((area (%ntfs-u16 v 24)))
-                                  (cons (%ntfs-u64 v area) (logtest (%ntfs-u16 v (+ area 14)) 2))))))
+         (pages (mapcan (lambda (o)
+                          (let ((v (%ntfs-read-range fs log o 4096)))
+                            (when (%ntfs-magic-p v 0 "RSTR")
+                              (let ((area (%ntfs-u16 v 24)))
+                                (list (cons (%ntfs-u64 v area) (logtest (%ntfs-u16 v (+ area 14)) 2)))))))
+                        '(0 4096))))
     (or (null pages)                    ; emptied (all #xFF), as ntfs-3g leaves it
         (cdr (first (sort pages #'> :key #'car))))))
 
@@ -528,22 +530,26 @@ attributes CLEAR-ATTRIBUTES cleared."
   "True if the $FILE_NAME key A collates before key B: by name, upcased, then as it is."
   (let ((la (aref a #x40)) (lb (aref b #x40)))
     (flet ((unit (v k) (%ntfs-u16 v (+ #x42 (* 2 k)))))
-      (loop for k below (min la lb)
-            do (let ((x (%ntfs-upcase-unit fs (unit a k))) (y (%ntfs-upcase-unit fs (unit b k))))
-                 (cond ((< x y) (return-from %ntfs-collate t)) ((> x y) (return-from %ntfs-collate nil)))))
+      (dotimes (k (min la lb))
+        (let ((x (%ntfs-upcase-unit fs (unit a k))) (y (%ntfs-upcase-unit fs (unit b k))))
+          (cond ((< x y) (return-from %ntfs-collate t)) ((> x y) (return-from %ntfs-collate nil)))))
       (when (/= la lb) (return-from %ntfs-collate (< la lb)))
-      (loop for k below la
-            do (let ((x (unit a k)) (y (unit b k)))
-                 (cond ((< x y) (return-from %ntfs-collate t)) ((> x y) (return-from %ntfs-collate nil)))))
+      (dotimes (k la)
+        (let ((x (unit a k)) (y (unit b k)))
+          (cond ((< x y) (return-from %ntfs-collate t)) ((> x y) (return-from %ntfs-collate nil)))))
       nil)))
 
 (defun %ntfs-entry-bytes (key child)
   (+ (%ntfs-align8 (+ 16 (length key))) (if child 8 0)))
 
+(defun %ntfs-entries-bytes (items)
+  "The bytes of the entries ITEMS, (reference key child) lists, without the last entry."
+  (fold-left (lambda (sum item) (+ sum (%ntfs-entry-bytes (second item) (third item)))) 0 items))
+
 (defun %ntfs-node-octets (items end-child vcn-of)
   "The entries of a node: ITEMS ((reference key child) lists, CHILD a node number or NIL), then the
 last entry, pointing to END-CHILD."
-  (let* ((size (+ (loop for (nil key child) in items sum (%ntfs-entry-bytes key child)) (if end-child 24 16)))
+  (let* ((size (+ (%ntfs-entries-bytes items) (if end-child 24 16)))
          (out (%ntfs-octets size)) (i 0))
     (dolist (item items)
       (destructuring-bind (reference key child) item
@@ -631,23 +637,24 @@ the directory's times to TIME."
           (return-from %ntfs-write-index n)))
       ;; a large one: levels of INDX records under a root that fits the record
       (let* ((room (- (%nv-record-bytes fs) 8 (%ntfs-u16 v #x14)
-                      (loop for b in others sum (length b))
-                      32 32                ; the root attribute's header and its index header
+                      (fold-left (lambda (sum b) (+ sum (length b))) 0 others)
+                      32 32               ; the root attribute's header and its index header
                       (+ #x48 64)          ; $INDEX_ALLOCATION with room for its runs
                       #x30))               ; $BITMAP
              (capacity (- size (%ntfs-align8 (+ #x28 (* 2 (+ 1 (floor size 512)))))))
              (nodes '()) (level items) (end-child nil))
-        (loop (multiple-value-bind (packed lifted) (%ntfs-pack-level level end-child capacity (length nodes))
-                (setq nodes (append nodes packed)
-                      level lifted
-                      end-child (- (length nodes) 1)))
-              (when (<= (+ (loop for (nil key child) in level sum (%ntfs-entry-bytes key child)) 24) room)
-                (return)))
+        (do () (nil)
+          (multiple-value-bind (packed lifted) (%ntfs-pack-level level end-child capacity (length nodes))
+            (setq nodes (append nodes packed)
+                  level lifted
+                  end-child (- (length nodes) 1)))
+          (when (<= (+ (%ntfs-entries-bytes level) 24) room)
+            (return)))
         (let* ((count (length nodes))
                (clusters-each (max 1 (floor size cb)))
                (blocks-each (if (< size cb) (floor cb size) 1))
                (old-runs (and allocation (%ntfs-blob-runs allocation)))
-               (old-clusters (loop for r in old-runs sum (second r)))
+               (old-clusters (fold-left (lambda (sum r) (+ sum (second r))) 0 old-runs))
                (need (* clusters-each (ceiling count blocks-each)))
                (runs (if (> need old-clusters)
                          (append old-runs (%ntfs-vcn-runs (%ntfs-allocate fs (- need old-clusters)
@@ -660,9 +667,11 @@ the directory's times to TIME."
                (vcn-of (lambda (k) (floor (* k size) unit)))
                (a (make-%ntfs-attr :runs (coerce runs 'vector)))
                (bits (%ntfs-octets (%ntfs-align8 (ceiling blocks 8)))))
-          (loop for node in nodes for k from 0
-                do (%ntfs-attr-write fs a (* k size) (%ntfs-unfix (%ntfs-indx-block fs node (funcall vcn-of k) vcn-of) size))
-                   (setf (aref bits (floor k 8)) (logior (aref bits (floor k 8)) (ash 1 (mod k 8)))))
+          (let ((k 0))
+            (dolist (node nodes)
+              (%ntfs-attr-write fs a (* k size) (%ntfs-unfix (%ntfs-indx-block fs node (funcall vcn-of k) vcn-of) size))
+              (setf (aref bits (floor k 8)) (logior (aref bits (floor k 8)) (ash 1 (mod k 8))))
+              (setq k (+ k 1))))
           (let ((new-allocation (keep-id (%ntfs-nonresident-blob #xA0 "$I30" runs (* blocks size) :cluster-bytes cb) allocation))
                 (new-bitmap (keep-id (%ntfs-resident-blob #xB0 "$I30" bits) bitmap)))
             (%ntfs-rewrite-record fs n v (append others (list (root-blob level end-child vcn-of) new-allocation new-bitmap)))))))
@@ -713,7 +722,7 @@ with ADD, (reference key) lists."
   (let ((data (%ntfs-find (%ntfs-attributes fs n) #x80)))
     (cond ((null data) (values 0 0))
           ((%ntfs-attr-resident-p data) (values (%ntfs-align8 (length (%ntfs-attr-value data))) (length (%ntfs-attr-value data))))
-          (t (values (* (%nv-cluster-bytes fs) (loop for r across (%ntfs-attr-runs data) sum (second r)))
+          (t (values (* (%nv-cluster-bytes fs) (reduce #'+ (%ntfs-attr-runs data) :key #'second))
                      (%ntfs-attr-data-size data))))))
 
 (defun %ntfs-key-for (fs n fn-blob time)
@@ -810,11 +819,11 @@ or sparse."
     (when list
       (let ((entries (%ntfs-attr-octets fs (%ntfs-blob-attr list))) (i 0))
         (unless (%ntfs-blob-resident-p list) (%ntfs-free-runs fs (%ntfs-blob-runs list)))
-        (loop while (< (+ i 26) (length entries))
-              do (let ((length (%ntfs-u16 entries (+ i 4))) (r (%ntfs-u48 entries (+ i 16))))
-                   (when (zerop length) (return))
-                   (unless (or (= r n) (member r extensions)) (push r extensions))
-                   (setq i (+ i length))))))
+        (do () ((>= (+ i 26) (length entries)))
+          (let ((length (%ntfs-u16 entries (+ i 4))) (r (%ntfs-u48 entries (+ i 16))))
+            (when (zerop length) (return))
+            (unless (or (= r n) (member r extensions)) (push r extensions))
+            (setq i (+ i length))))))
     (dolist (r extensions) (%ntfs-free-record fs r))
     (%ntfs-free-record fs n)))
 
@@ -843,12 +852,13 @@ or sparse."
 
 (defun %ntfs-inside-p (fs n directory)
   "True if directory N is DIRECTORY or holds it, at any depth."
-  (loop for d = directory then (let ((fn (first (%ntfs-fn-blobs fs d))))
-                                 (and fn (ldb (byte 48 0) (%ntfs-u64 (%ntfs-blob-value fn) 0))))
-        repeat 64
-        while d
-        do (when (= d n) (return t))
-           (when (= d 5) (return nil))))
+  ;; at most 64 levels up
+  (do ((d directory (let ((fn (first (%ntfs-fn-blobs fs d))))
+                      (and fn (ldb (byte 48 0) (%ntfs-u64 (%ntfs-blob-value fn) 0)))))
+       (k 0 (+ k 1)))
+      ((or (>= k 64) (null d)) nil)
+    (when (= d n) (return t))
+    (when (= d 5) (return nil))))
 
 (defun ntfs-rename (fs rest new-rest)
   "Moves the file or directory REST to NEW-REST, replacing a file there; T."
