@@ -52,7 +52,8 @@ naming it LABEL (else SUITE)."
   (load-suite-system system)
   (let ((start (get-internal-real-time)))
     (unless (if tests
-                (let ((results (loop for name in tests append (fiveam:run (find-symbol name package)))))
+                (let ((results (reduce #'append (mapcar (lambda (name) (fiveam:run (find-symbol name package))) tests)
+                                       :from-end t)))
                   (fiveam:explain! results)
                   (fiveam:results-status results))
                 (fiveam:run! (find-symbol suite package)))
@@ -85,12 +86,13 @@ and nothing else there (they are a shard's worth).")
 shard 1, the others dealt round-robin over the other shards (over all N when there are none)."
   (let* ((together (rest (assoc suite *shard-together* :test #'string=)))
          (first (if (and together (> n 1)) 2 1))
-         (index -1))
-    (loop for name in (suite-test-names suite package)
-          when (if (member name together :test #'string=)
-                   (= k 1)
-                   (and (>= k first) (= (mod (incf index) (- n (1- first))) (- k first))))
-            collect name)))
+         (index -1)
+         (names '()))
+    (dolist (name (suite-test-names suite package) (nreverse names))
+      (when (if (member name together :test #'string=)
+                (= k 1)
+                (and (>= k first) (= (mod (incf index) (- n (1- first))) (- k first))))
+        (push name names)))))
 
 (defun run-named-suites (names)
   "Runs the QEMU suites NAMES in order: a name SUITE runs the suite, SUITE/TEST one of its tests,
@@ -110,7 +112,9 @@ SUITE#K-N shard K (from 1) of N of its tests (SHARD-TEST-NAMES)."
 
 (defun shards (suite n)
   "The group names of SUITE in N shards, one group each."
-  (loop for k from 1 to n collect (list (format nil "~A#~D-~D" suite k n))))
+  (let ((groups '()))
+    (dotimes (k n (nreverse groups))
+      (push (list (format nil "~A#~D-~D" suite (1+ k) n)) groups))))
 
 (defun group-label (group)
   "How a group's output is labelled, and its temporary directory named: its first suite or test."
@@ -125,37 +129,39 @@ line by line with the group's first suite as prefix.  Records a group that fails
     (load-suite-system system))
   (let ((lock (sb-thread:make-mutex))
         (children '()))
-    (loop for group in groups
-          for index from 0
-          do (let* ((group group)       ; a binding of its own, for the output thread's closure
-                    (temp (merge-pathnames (format nil "djos-tests-~(~A~)/" (group-label group)) (uiop:temporary-directory)))
-             (native (substitute #\\ #\/ (namestring temp)))
-             (child (progn
-                      (ensure-directories-exist temp)
-                      (sb-ext:run-program sb-ext:*runtime-pathname*
-                                          (append (list "--dynamic-space-size" "4096" "--noinform" "--non-interactive"
-                                                        "--load" (namestring *load-truename*) "--end-toplevel-options"
-                                                        "--suites" (format nil "~{~A~^,~}" group))
-                                                  (and *accel* (list "--accel" *accel*)))
-                                          :input nil :output :stream :error :output :wait nil
-                                          :environment (append (list "DJOS_TESTS_HEAP=1" (format nil "TEMP=~A" native)
-                                                                     ;; fixed QEMU ports apart: one child's span 82 ports
-                                                                     (format nil "DJOS_QEMU_PORT_OFFSET=~D" (* 100 index))
-                                                                     (format nil "TMP=~A" native) (format nil "TMPDIR=~A" native))
-                                                               (remove-if (lambda (e) (member (subseq e 0 (or (position #\= e) 0))
-                                                                                              '("DJOS_TESTS_HEAP" "DJOS_QEMU_PORT_OFFSET" "TEMP" "TMP" "TMPDIR")
-                                                                                              :test #'string-equal))
-                                                                          (sb-ext:posix-environ)))))))
-        (push (list group child
-                    (sb-thread:make-thread
-                     (lambda ()
-                       (loop for line = (read-line (sb-ext:process-output child) nil)
-                             while line
-                             do (sb-thread:with-mutex (lock)
-                                  (format t "~&[~A] ~A~%" (group-label group) (string-right-trim '(#\Return) line))
-                                  (finish-output))))
-                     :name (format nil "~A output" (first group))))
-              children)))
+    (let ((index 0))
+      (dolist (group groups)
+        (let* ((group group)            ; a binding of its own, for the output thread's closure
+               (temp (merge-pathnames (format nil "djos-tests-~(~A~)/" (group-label group)) (uiop:temporary-directory)))
+               (native (substitute #\\ #\/ (namestring temp)))
+               (child (progn
+                        (ensure-directories-exist temp)
+                        (sb-ext:run-program sb-ext:*runtime-pathname*
+                                            (append (list "--dynamic-space-size" "4096" "--noinform" "--non-interactive"
+                                                          "--load" (namestring *load-truename*) "--end-toplevel-options"
+                                                          "--suites" (format nil "~{~A~^,~}" group))
+                                                    (and *accel* (list "--accel" *accel*)))
+                                            :input nil :output :stream :error :output :wait nil
+                                            :environment (append (list "DJOS_TESTS_HEAP=1" (format nil "TEMP=~A" native)
+                                                                       ;; fixed QEMU ports apart: one child's span 82 ports
+                                                                       (format nil "DJOS_QEMU_PORT_OFFSET=~D" (* 100 index))
+                                                                       (format nil "TMP=~A" native) (format nil "TMPDIR=~A" native))
+                                                                 (remove-if (lambda (e) (member (subseq e 0 (or (position #\= e) 0))
+                                                                                                '("DJOS_TESTS_HEAP" "DJOS_QEMU_PORT_OFFSET" "TEMP" "TMP" "TMPDIR")
+                                                                                                :test #'string-equal))
+                                                                            (sb-ext:posix-environ)))))))
+          (push (list group child
+                      (sb-thread:make-thread
+                       (lambda ()
+                         (do ((line (read-line (sb-ext:process-output child) nil)
+                                    (read-line (sb-ext:process-output child) nil)))
+                             ((null line))
+                           (sb-thread:with-mutex (lock)
+                             (format t "~&[~A] ~A~%" (group-label group) (string-right-trim '(#\Return) line))
+                             (finish-output))))
+                       :name (format nil "~A output" (first group))))
+                children))
+        (incf index)))
     (dolist (c (reverse children))
       (destructuring-bind (group child reader) c
         (sb-ext:process-wait child)
@@ -186,8 +192,8 @@ line by line with the group's first suite as prefix.  Records a group that fails
                       (and (option? "--selfhost")
                            (if (option? "--serial")
                                '(("CLC-SELFHOST"))
-                               (loop for test in (suite-test-names "CLC-SELFHOST" "DJOS-CLC-TEST")
-                                     collect (list (format nil "CLC-SELFHOST/~A" test))))))))
+                               (mapcar (lambda (test) (list (format nil "CLC-SELFHOST/~A" test)))
+                                       (suite-test-names "CLC-SELFHOST" "DJOS-CLC-TEST")))))))
   (if (option? "--serial")
       (run-named-suites (reduce #'append groups))
       (when groups (run-suite-groups groups))))

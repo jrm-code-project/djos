@@ -48,7 +48,9 @@
 
 (defun word-value (string)
   "STRING (at most 8 characters, NUL-padded) as a little-endian 64-bit word."
-  (loop for c across string for shift from 0 by 8 sum (ash (char-code c) shift)))
+  (let ((value 0))
+    (dotimes (k (length string) value)
+      (incf value (ash (char-code (char string k)) (* 8 k))))))
 
 (defun fasl-layout-hash ()
   "CRC-32 of the object-layout constants compiled code depends on (FASL.md 4 layout_hash)."
@@ -134,7 +136,9 @@ target), and the actions, in order: (:define-function name signature), (:set-sym
   (class 0 :read-only t))
 
 (defun le (bytes offset count)
-  (loop for k below count sum (ash (aref bytes (+ offset k)) (* 8 k))))
+  (let ((value 0))
+    (dotimes (k count value)
+      (incf value (ash (aref bytes (+ offset k)) (* 8 k))))))
 
 (defun parse-compiled-object (bytes)
   "The .text bytes, the relocations (offset symbol-index type) and the symbols of BYTES, a COFF object
@@ -149,22 +153,25 @@ written by DJOS-COMPILER."
          (relocation-pointer (le bytes 44 4))
          (relocation-count (le bytes 52 2)))
     (values (subseq bytes raw-pointer (+ raw-pointer raw-size))
-            (loop for k below relocation-count
-                  for p = (+ relocation-pointer (* 10 k))
-                  collect (list (le bytes p 4) (le bytes (+ p 4) 4) (le bytes (+ p 8) 2)))
-            (loop for i below symbol-count
-                  for p = (+ symbol-table (* 18 i))
-                  do (unless (zerop (aref bytes (+ p 17)))
-                       (error "Unexpected aux records in a compiled object."))
-                  collect (make-coff-symbol
-                           (if (zerop (le bytes p 4))
-                               (let ((start (+ string-table (le bytes (+ p 4) 4))))
-                                 (map 'string #'code-char (subseq bytes start (position 0 bytes :start start))))
-                               (map 'string #'code-char (remove 0 (subseq bytes p (+ p 8)))))
-                           (le bytes (+ p 8) 4)
-                           (let ((section (le bytes (+ p 12) 2))) (if (>= section #x8000) (- section #x10000) section))
-                           (le bytes (+ p 14) 2)
-                           (aref bytes (+ p 16)))))))
+            (let ((relocations '()))
+              (dotimes (k relocation-count (nreverse relocations))
+                (let ((p (+ relocation-pointer (* 10 k))))
+                  (push (list (le bytes p 4) (le bytes (+ p 4) 4) (le bytes (+ p 8) 2)) relocations))))
+            (let ((symbols '()))
+              (dotimes (i symbol-count (nreverse symbols))
+                (let ((p (+ symbol-table (* 18 i))))
+                  (unless (zerop (aref bytes (+ p 17)))
+                    (error "Unexpected aux records in a compiled object."))
+                  (push (make-coff-symbol
+                         (if (zerop (le bytes p 4))
+                             (let ((start (+ string-table (le bytes (+ p 4) 4))))
+                               (map 'string #'code-char (subseq bytes start (position 0 bytes :start start))))
+                             (map 'string #'code-char (remove 0 (subseq bytes p (+ p 8)))))
+                         (le bytes (+ p 8) 4)
+                         (let ((section (le bytes (+ p 12) 2))) (if (>= section #x8000) (- section #x10000) section))
+                         (le bytes (+ p 14) 2)
+                         (aref bytes (+ p 16)))
+                        symbols)))))))
 
 (defun put (vector offset value count)
   (dotimes (k count vector)
@@ -188,19 +195,25 @@ its bundle.  EXTERNALS and MINIMUMS describe the functions of earlier members (C
                                                      (= (coff-symbol-class s) +class-external+)))
                                     symbols)
                        (error "~A is not a function of this member." name))))
-          (let* ((data-symbols (loop for k from 0 below (length data)
-                                     collect (add-symbol (format nil ".L~D" k) (* 8 k) 3 +kind-heap-object+ +class-static+)))
+          (let* ((data-symbols (let ((indices '()))
+                                 (dotimes (k (length data) (nreverse indices))
+                                   (push (add-symbol (format nil ".L~D" k) (* 8 k) 3 +kind-heap-object+ +class-static+)
+                                         indices))))
                  (data-relocations
-                   (loop for (nil target) in data
-                         for k from 0
-                         when target
-                           collect (list (* 8 k)
-                                         (or (position-if (lambda (s) (and (string= (coff-symbol-name s) target)
-                                                                           (= (coff-symbol-section s) 0)
-                                                                           (zerop (ldb (byte 8 0) (coff-symbol-type s)))))
-                                                          symbols)
-                                             (add-symbol target 0 0 0 +class-external+))
-                                         +rel-addr64+)))
+                   (let ((relocations '()))
+                     (do ((words data (rest words))
+                          (k 0 (1+ k)))
+                         ((endp words) (nreverse relocations))
+                       (let ((target (second (first words))))
+                         (when target
+                           (push (list (* 8 k)
+                                       (or (position-if (lambda (s) (and (string= (coff-symbol-name s) target)
+                                                                         (= (coff-symbol-section s) 0)
+                                                                         (zerop (ldb (byte 8 0) (coff-symbol-type s)))))
+                                                        symbols)
+                                           (add-symbol target 0 0 0 +class-external+))
+                                       +rel-addr64+)
+                                 relocations))))))
                  (linit
                    (let ((bytes (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
                      (flet ((emit (value count)
@@ -228,17 +241,21 @@ its bundle.  EXTERNALS and MINIMUMS describe the functions of earlier members (C
                              (dolist (operand operands) (emit operand 4))))))
                      (coerce bytes '(simple-array (unsigned-byte 8) (*)))))
                  (ldata (let ((v (make-array (* 8 (length data)) :element-type '(unsigned-byte 8))))
-                          (loop for (descriptor) in data for k from 0 do (put v (* 8 k) descriptor 8))
+                          (do ((words data (rest words))
+                               (k 0 (1+ k)))
+                              ((endp words))
+                            (put v (* 8 k) (first (first words)) 8))
                           v))
                  (all-symbols
-                   (append (loop for s in symbols
-                                 collect (if (= (coff-symbol-section s) 1)
-                                             (make-coff-symbol (coff-symbol-name s) (coff-symbol-value s) 2
-                                                               (if (= (coff-symbol-class s) +class-external+)
-                                                                   (logior #x2000 +kind-function+)
-                                                                   (coff-symbol-type s))
-                                                               (coff-symbol-class s))
-                                             s))
+                   (append (mapcar (lambda (s)
+                                     (if (= (coff-symbol-section s) 1)
+                                         (make-coff-symbol (coff-symbol-name s) (coff-symbol-value s) 2
+                                                           (if (= (coff-symbol-class s) +class-external+)
+                                                               (logior #x2000 +kind-function+)
+                                                               (coff-symbol-type s))
+                                                           (coff-symbol-class s))
+                                         s))
+                                   symbols)
                            (reverse extra))))
             (write-fasl-member text relocations ldata data-relocations linit (length actions) all-symbols)))))))
 
@@ -251,24 +268,25 @@ its bundle.  EXTERNALS and MINIMUMS describe the functions of earlier members (C
                                      (list ".linit" linit '() #x40500040))))
          (count (length sections))
          (raw-start (+ 20 (* 40 count)))
-         (raw-offsets (loop with offset = raw-start
-                            for (nil raw) in sections
-                            collect offset do (incf offset (length raw))))
+         (raw-offsets (let ((offset raw-start))
+                        (mapcar (lambda (section) (prog1 offset (incf offset (length (second section)))))
+                                sections)))
          (raw-end (+ raw-start (reduce #'+ sections :key (lambda (s) (length (second s))))))
-         (relocation-offsets (loop with offset = raw-end
-                                   for (nil nil relocations) in sections
-                                   collect offset do (incf offset (* 10 (length relocations)))))
+         (relocation-offsets (let ((offset raw-end))
+                               (mapcar (lambda (section) (prog1 offset (incf offset (* 10 (length (third section))))))
+                                       sections)))
          (symbol-table (+ raw-end (* 10 (reduce #'+ sections :key (lambda (s) (length (third s)))))))
          (strings (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
          (size (+ symbol-table (* 18 (length symbols))))
          (header (second (first sections))))
     ;; long names go to the string table, which starts with its own 4-byte size
     (let ((string-offsets
-            (loop for s in symbols
-                  collect (when (> (length (coff-symbol-name s)) 8)
-                            (prog1 (+ 4 (length strings))
-                              (loop for c across (coff-symbol-name s) do (vector-push-extend (char-code c) strings))
-                              (vector-push-extend 0 strings)))))
+            (mapcar (lambda (s)
+                      (when (> (length (coff-symbol-name s)) 8)
+                        (prog1 (+ 4 (length strings))
+                          (map nil (lambda (c) (vector-push-extend (char-code c) strings)) (coff-symbol-name s))
+                          (vector-push-extend 0 strings))))
+                    symbols))
           (bytes nil))
       (setf bytes (make-array (+ size 4 (length strings)) :element-type '(unsigned-byte 8) :initial-element 0))
       ;; the FASL header (FASL.md 4); the digest covers the sections after it, which lie contiguously
@@ -288,31 +306,34 @@ its bundle.  EXTERNALS and MINIMUMS describe the functions of earlier members (C
       (put bytes 8 symbol-table 4)
       (put bytes 12 (length symbols) 4)
       (put bytes 18 #x0024 2)
-      (loop for (name raw relocations characteristics) in sections
-            for k from 0
-            for h = (+ 20 (* 40 k))
-            for raw-offset in raw-offsets
-            for relocation-offset in relocation-offsets
-            do (replace bytes (octets name) :start1 h)
-               (put bytes (+ h 16) (length raw) 4)
-               (put bytes (+ h 20) raw-offset 4)
-               (put bytes (+ h 24) (if relocations relocation-offset 0) 4)
-               (put bytes (+ h 32) (length relocations) 2)
-               (put bytes (+ h 36) characteristics 4)
-               (replace bytes raw :start1 raw-offset)
-               (loop for (offset symbol type) in relocations
-                     for p from relocation-offset by 10
-                     do (put bytes p offset 4) (put bytes (+ p 4) symbol 4) (put bytes (+ p 8) type 2)))
-      (loop for s in symbols
-            for string-offset in string-offsets
-            for p from symbol-table by 18
-            do (if string-offset
-                   (put bytes (+ p 4) string-offset 4)
-                   (replace bytes (octets (coff-symbol-name s)) :start1 p))
-               (put bytes (+ p 8) (coff-symbol-value s) 4)
-               (put bytes (+ p 12) (ldb (byte 16 0) (coff-symbol-section s)) 2)
-               (put bytes (+ p 14) (coff-symbol-type s) 2)
-               (put bytes (+ p 16) (coff-symbol-class s) 1))
+      (let ((h 20))
+        (mapc (lambda (section raw-offset relocation-offset)
+                (destructuring-bind (name raw relocations characteristics) section
+                  (replace bytes (octets name) :start1 h)
+                  (put bytes (+ h 16) (length raw) 4)
+                  (put bytes (+ h 20) raw-offset 4)
+                  (put bytes (+ h 24) (if relocations relocation-offset 0) 4)
+                  (put bytes (+ h 32) (length relocations) 2)
+                  (put bytes (+ h 36) characteristics 4)
+                  (replace bytes raw :start1 raw-offset)
+                  (do ((entries relocations (rest entries))
+                       (p relocation-offset (+ p 10)))
+                      ((endp entries))
+                    (destructuring-bind (offset symbol type) (first entries)
+                      (put bytes p offset 4) (put bytes (+ p 4) symbol 4) (put bytes (+ p 8) type 2))))
+                (incf h 40))
+              sections raw-offsets relocation-offsets))
+      (let ((p symbol-table))
+        (mapc (lambda (s string-offset)
+                (if string-offset
+                    (put bytes (+ p 4) string-offset 4)
+                    (replace bytes (octets (coff-symbol-name s)) :start1 p))
+                (put bytes (+ p 8) (coff-symbol-value s) 4)
+                (put bytes (+ p 12) (ldb (byte 16 0) (coff-symbol-section s)) 2)
+                (put bytes (+ p 14) (coff-symbol-type s) 2)
+                (put bytes (+ p 16) (coff-symbol-class s) 1)
+                (incf p 18))
+              symbols string-offsets))
       (put bytes size (+ 4 (length strings)) 4)
       (replace bytes strings :start1 (+ size 4))
       bytes)))
@@ -328,12 +349,13 @@ definitions and minimums, EXTERNALS included."
   (let ((definitions (copy-list externals))
         (minimums (copy-list external-minimums))
         (frames '()))
-    (loop for source in sources
-          for index from 0
-          do (let ((forms (source-forms source)))
-               (push (member-frame (fasl-member forms definitions :minimums minimums :index index) index) frames)
-               (setf definitions (append (warm-definitions forms) definitions)
-                     minimums (append (source-minimums (remove-if-not #'defun-form-p forms)) minimums))))
+    (let ((index 0))
+      (dolist (source sources)
+        (let ((forms (source-forms source)))
+          (push (member-frame (fasl-member forms definitions :minimums minimums :index index) index) frames)
+          (setf definitions (append (warm-definitions forms) definitions)
+                minimums (append (source-minimums (remove-if-not #'defun-form-p forms)) minimums)))
+        (incf index)))
     (values (coerce (apply #'concatenate '(vector (unsigned-byte 8)) (reverse frames))
                     '(simple-array (unsigned-byte 8) (*)))
             definitions

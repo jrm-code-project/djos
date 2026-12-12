@@ -30,6 +30,30 @@
 
 (defvar *self-extra-operands* nil "Frame-slot operands of the current function's parameters beyond the third.")
 
+(defun mappend (function &rest lists)
+  "The lists FUNCTION returns for the elements of LISTS, called in order as MAPCAR calls it, appended."
+  (reduce #'append (apply #'mapcar function lists) :from-end t))
+
+(defun range (start end)
+  "The integers from START below END, in increasing order."
+  (do ((k (1- end) (1- k))
+       (integers '() (cons k integers)))
+      ((< k start) integers)))
+
+(defun proper-elements (list)
+  "The elements of LIST, which may be dotted or an atom, without the atom that ends it."
+  (do ((rest list (cdr rest))
+       (elements '() (cons (car rest) elements)))
+      ((atom rest) (nreverse elements))))
+
+(defun push-arguments (arguments env)
+  "Code that computes each of ARGUMENTS in order and pushes its value."
+  (mappend (lambda (argument) (append (compile-expression argument env) (list '(push :rax)))) arguments))
+
+(defun pop-arguments (count)
+  "Code that pops COUNT pushed arguments into their argument registers, the last one first."
+  (mapcar (lambda (register) `(pop ,register)) (reverse (subseq *argument-registers* 0 count))))
+
 (defvar *slot-count* 0 "Frame slots allocated so far for LET variables of the current function.")
 
 (defvar *self-body-label* nil "Label of the current function's body, the target of self tail calls.")
@@ -77,19 +101,21 @@ parameters, so calls to them pad missing arguments as calls within the unit do."
         label)))
 
 (defun little-endian-bytes (value count)
-  (loop for k below count collect (ldb (byte 8 (* 8 k)) value)))
+  (mapcar (lambda (k) (ldb (byte 8 (* 8 k)) value)) (range 0 count)))
 
 (defun literal-data (literals)
   "LAP data for string literals: 16-byte aligned header, fixnum length, NUL-terminated
 characters padded to a 16-byte multiple (the layout of OBJECT-LAYOUT.md simple-base-string)."
-  (loop for (string . label) in literals
-        for characters = (map 'list #'char-code string)
-        for padding = (- (* 16 (ceiling (+ 16 (length characters) 1) 16)) 16 (length characters))
-        append `((:align 16)
-                 (:label ,label)
-                 (:data :byte ,@(little-endian-bytes (djos-constants:widetag :simple-base-string) 8)
-                                ,@(little-endian-bytes (* 2 (length characters)) 8)
-                                ,@characters ,@(make-list padding :initial-element 0)))))
+  (mappend (lambda (literal)
+             (destructuring-bind (string . label) literal
+               (let* ((characters (map 'list #'char-code string))
+                      (padding (- (* 16 (ceiling (+ 16 (length characters) 1) 16)) 16 (length characters))))
+                 `((:align 16)
+                   (:label ,label)
+                   (:data :byte ,@(little-endian-bytes (djos-constants:widetag :simple-base-string) 8)
+                                  ,@(little-endian-bytes (* 2 (length characters)) 8)
+                                  ,@characters ,@(make-list padding :initial-element 0))))))
+           literals))
 
 (defvar *package-prelude* nil "Package and symbol library, defined in packages.lisp.")
 
@@ -215,16 +241,14 @@ kernel fixup either pads missing optional arguments or traps."
 (defun compile-make-closure (name captured env)
   "Allocates a closure: a vector-shaped object (header, length, entry address, captured values)
 tagged with the fun lowtag.  Captured values sit on the stack while the allocation may collect."
-  (append (loop for expr in captured
-                append (compile-expression expr env)
-                collect '(push :rax))
+  (append (push-arguments captured env)
           `((mov :rax ,(fixnum-immediate (1+ (length captured))))
             (call :generic-vector-alloc)
             (mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(closure-header (cdr (assoc (symbol-name name) *functions* :test #'string=)) (cdr (assoc (symbol-name name) *function-minimums* :test #'string=))))
             (lea :rcx (@ ,(function-label name)))
             (mov (@ (+ :rax 1)) :rcx))
-          (loop for k from (length captured) downto 1
-                append `((pop :rcx) (mov (@ (+ :rax ,(+ 1 (* 8 k)))) :rcx)))
+          (mappend (lambda (k) `((pop :rcx) (mov (@ (+ :rax ,(+ 1 (* 8 k)))) :rcx)))
+                   (reverse (range 1 (1+ (length captured)))))
           `((sub :rax ,(- djos-constants:+other-lowtag+ djos-constants:+fun-lowtag+)))))
 
 ;;; Raw primitives (DATA-DISK.md 10): port I/O, physical memory, MSRs, hypercalls and a few kernel
@@ -298,25 +322,24 @@ tagged with the fun lowtag.  Captured values sit on the stack while the allocati
 
 (defun local-labels (body)
   "BODY with its labels renamed apart, so a primitive can be used more than once in a unit."
-  (let ((renames (loop for item in body
-                       when (and (consp item) (eq (car item) :label))
-                         collect (cons (second item) (make-label (symbol-name (second item)))))))
+  (let ((renames (mapcan (lambda (item)
+                           (when (and (consp item) (eq (car item) :label))
+                             (list (cons (second item) (make-label (symbol-name (second item)))))))
+                         body)))
     (sublis renames body)))
 
 (defun compile-raw-primitive (entry arguments env)
   (destructuring-bind (name arity result body) entry
     (declare (ignore name))
-    (append (loop for argument in arguments
-                  append (compile-expression argument env)
-                  collect '(push :rax))
+    (append (push-arguments arguments env)
             '((push :rdx) (push :rdi) (push :rsi) (push :r9) (push :r10) (push :r11) (push :rbx))
-            (loop for k below arity
-                  for register in '(:rax :rcx :r8 :r9)
-                  for operand = `(@ (+ :rsp ,(+ 56 (* 8 (- arity 1 k)))))
-                  append `((test :byte ,operand 1)
+            (mappend (lambda (k register)
+                       (let ((operand `(@ (+ :rsp ,(+ 56 (* 8 (- arity 1 k)))))))
+                         `((test :byte ,operand 1)
                            (jne :generic-type-trap)
                            (mov ,register ,operand)
-                           (sar ,register 1)))
+                           (sar ,register 1))))
+                     (range 0 arity) '(:rax :rcx :r8 :r9))
             (local-labels body)
             '((pop :rbx) (pop :r11) (pop :r10) (pop :r9) (pop :rsi) (pop :rdi) (pop :rdx))
             (when (plusp arity) `((add :rsp ,(* 8 arity))))
@@ -332,15 +355,13 @@ bounds-checked copies between a simple-base-string's characters and raw memory. 
          (arguments (if to-memory?
                         (cdr expr)
                         (list (third expr) (fourth expr) (second expr) (fifth expr)))))
-    (append (loop for argument in arguments
-                  append (compile-expression argument env)
-                  collect '(push :rax))
+    (append (push-arguments arguments env)
             '((push :rdx) (push :rdi) (push :rsi))
             ;; [rsp+48] string, +40 start, +32 address, +24 count
             '((mov :r8 (@ (+ :rsp 48))))
             (string-type-check)
-            `(,@(loop for offset in '(40 32 24)
-                      append `((test :byte (@ (+ :rsp ,offset)) 1) (jne :generic-type-trap)))
+            `(,@(mappend (lambda (offset) `((test :byte (@ (+ :rsp ,offset)) 1) (jne :generic-type-trap)))
+                         '(40 32 24))
               (mov :rcx (@ (+ :rsp 40)))
               (mov :rax (@ (+ :rsp 24)))
               (cmp :rcx 0) (jl :generic-type-trap)
@@ -391,11 +412,13 @@ are built with the symbols found in the user's source so name-based matching sti
             ((and (string= name "CASE") args)
              (let ((g (gensym "KEY")))
                `(,(find-symbol "LET" "COMMON-LISP") ((,g ,(first args)))
-                 (cond ,@(loop for (keys . body) in (rest args)
-                               collect (list (cond ((and (symbolp keys) (member (symbol-name keys) '("T" "OTHERWISE") :test #'string=)) t)
-                                                   (t `(or ,@(loop for key in (if (listp keys) keys (list keys))
-                                                                   collect `(eq ,g ,key)))))
-                                             `(progn ,@body)))))))
+                 (cond ,@(mapcar (lambda (clause)
+                                   (destructuring-bind (keys . body) clause
+                                     (list (cond ((and (symbolp keys) (member (symbol-name keys) '("T" "OTHERWISE") :test #'string=)) t)
+                                                 (t `(or ,@(mapcar (lambda (key) `(eq ,g ,key))
+                                                                   (if (listp keys) keys (list keys))))))
+                                           `(progn ,@body))))
+                                 (rest args))))))
             ((and (string= name "CHAR") (= (length args) 2))
              `(code-char (schar ,@args)))
             ((and (string= name "WRITE-CHAR") (= (length args) 1))
@@ -424,10 +447,10 @@ are built with the symbols found in the user's source so name-based matching sti
              (let ((g (gensym "VALUES")))
                `(,(find-symbol "LET" "COMMON-LISP") ((,g (multiple-value-list ,(second args))))
                  (,(find-symbol "LET" "COMMON-LISP")
-                  ,(loop for variable in (first args)
-                         for k from 0
-                         collect `(,variable (car ,(let ((tail g))
-                                                     (dotimes (i k tail) (setf tail `(cdr ,tail)))))))
+                  ,(mapcar (lambda (variable k)
+                             `(,variable (car ,(let ((tail g))
+                                                 (dotimes (i k tail) (setf tail `(cdr ,tail)))))))
+                           (first args) (range 0 (length (first args))))
                   (progn ,@(cddr args))))))            ((and (string= name "1+") (= (length args) 1)) `(+ ,(first args) 1))
             ((and (string= name "1-") (= (length args) 1)) `(- ,(first args) 1))
             ((and (string= name "ZEROP") (= (length args) 1)) `(= ,(first args) 0))
@@ -598,7 +621,7 @@ and R8.  Allocation uses R13/R14 (kernel allocation pointer and limit, see DECIS
                          env))
           ((and (consp expr) (symbolp (car expr)) (string= (symbol-name (car expr)) "PROGN")
                 (cdr expr))
-           (loop for form in (cdr expr) append (compile-expression form env)))
+           (mappend (lambda (form) (compile-expression form env)) (cdr expr)))
           ((stringp expr)
           (let ((label (string-literal-label expr)))
             `((lea :rax (@ ,label)) (or :rax ,djos-constants:+other-lowtag+))))
@@ -815,11 +838,13 @@ and R8.  Allocation uses R13/R14 (kernel allocation pointer and limit, see DECIS
                 (= (length expr) 3))
            ;; Parallel binding: every value is computed in the outer environment.
            (let ((new-env env))
-             (append (loop for (variable value) in (second expr)
-                           for slot = `(@ (+ :rbp ,(* -8 (incf *slot-count*))))
-                           append (compile-expression value env)
-                           collect `(mov ,slot :rax)
-                           do (push (cons variable slot) new-env))
+             (append (mappend (lambda (binding)
+                                (destructuring-bind (variable &optional value) binding
+                                  ;; the slot is taken before the value is compiled
+                                  (let ((slot `(@ (+ :rbp ,(* -8 (incf *slot-count*))))))
+                                    (prog1 (append (compile-expression value env) (list `(mov ,slot :rax)))
+                                      (push (cons variable slot) new-env)))))
+                              (second expr))
                      (compile-expression (third expr) new-env))))
           ((and (consp expr) (eq (car expr) '*) (= (length expr) 3))
            (append (compile-expression (second expr) env)
@@ -863,7 +888,7 @@ and R8.  Allocation uses R13/R14 (kernel allocation pointer and limit, see DECIS
            (let ((top (make-label "WHILE")) (done (make-label "WHILEEND")))
              (append `((:label ,top))
                      (compile-condition (second expr) env done)
-                     (loop for form in (cddr expr) append (compile-expression form env))
+                     (mappend (lambda (form) (compile-expression form env)) (cddr expr))
                      `((jmp ,top) (:label ,done) (mov :rax ,djos-constants:+nil-descriptor+)))))
           ((and (consp expr) (symbolp (car expr))
                 (member (symbol-name (car expr)) '("FUNCTION" "MAKE-CLOSURE") :test #'string=)
@@ -922,11 +947,8 @@ and R8.  Allocation uses R13/R14 (kernel allocation pointer and limit, see DECIS
              (append '((push :rdx) (push :rdi) (push :rsi))
                      (compile-expression (second expr) env)
                      '((push :rax))
-                     (loop for argument in arguments
-                           append (compile-expression argument env)
-                           collect '(push :rax))
-                     (loop for register in (reverse (subseq *argument-registers* 0 (length arguments)))
-                           collect `(pop ,register))
+                     (push-arguments arguments env)
+                     (pop-arguments (length arguments))
                      `((pop :rax)
                        (mov :rcx :rax)
                        (and :ecx ,djos-constants:+lowtag-mask+)
@@ -941,34 +963,24 @@ and R8.  Allocation uses R13/R14 (kernel allocation pointer and limit, see DECIS
                 *self-body-label*)
            ;; Self tail call: new arguments replace the old ones and control returns to the
            ;; start of the body; the frame is reused.
-           (append (loop for argument in (cdr expr)
-                         append (compile-expression argument env)
-                         collect '(push :rax))
-                   (loop for register in (reverse (subseq *argument-registers* 0 (length (cdr expr))))
-                         collect `(pop ,register))
-                   (loop for operand in *self-extra-operands*
-                         for register in (nthcdr 3 *argument-registers*)
-                         collect `(mov ,operand ,register))
+           (append (push-arguments (cdr expr) env)
+                   (pop-arguments (length (cdr expr)))
+                   (mapcar (lambda (operand register) `(mov ,operand ,register))
+                           *self-extra-operands* (nthcdr 3 *argument-registers*))
                    `((jmp ,*self-body-label*))))
           ((and (consp expr) (symbolp (car expr)) (string= (symbol-name (car expr)) "TAIL-CALL"))
            ;; General tail call: arguments go into place, the frame is released and control
            ;; jumps, so the callee returns directly to our caller and the stack does not grow.
            (let ((arguments (cddr expr)))
-             (append (loop for argument in arguments
-                           append (compile-expression argument env)
-                           collect '(push :rax))
-                     (loop for register in (reverse (subseq *argument-registers* 0 (length arguments)))
-                           collect `(pop ,register))
+             (append (push-arguments arguments env)
+                     (pop-arguments (length arguments))
                      `((:frame-exit) (jmp ,(function-label (second expr)))))))
           ((and (consp expr) (symbolp (car expr)) (string= (symbol-name (car expr)) "TAIL-FUNCALL"))
            (let ((arguments (cddr expr)))
              (append (compile-expression (second expr) env)
                      '((push :rax))
-                     (loop for argument in arguments
-                           append (compile-expression argument env)
-                           collect '(push :rax))
-                     (loop for register in (reverse (subseq *argument-registers* 0 (length arguments)))
-                           collect `(pop ,register))
+                     (push-arguments arguments env)
+                     (pop-arguments (length arguments))
                      `((pop :rax)
                        (mov :rcx :rax)
                        (and :ecx ,djos-constants:+lowtag-mask+)
@@ -996,34 +1008,33 @@ of the call sequences, one per argument count, each with its own arity check.  I
   (let* ((fixed (butlast (cddr expr)))
          (k (length fixed))
          (most (length *argument-registers*))
-         (arms (loop for count from k to most collect (cons count (make-label "APPLY-ARGS"))))
+         (arms (mapcar (lambda (count) (cons count (make-label "APPLY-ARGS"))) (range k (1+ most))))
          (done (make-label "APPLY-DONE")))
     (when (> k most) (error "Too many arguments in ~S" expr))
     (append (unless tail '((push :rdx) (push :rdi) (push :rsi)))
             (compile-expression (second expr) env)
             '((push :rax))
-            (loop for argument in fixed
-                  append (compile-expression argument env)
-                  collect '(push :rax))
+            (push-arguments fixed env)
             (compile-expression (car (last expr)) env)
             '((mov :r8 :rax))
             ;; the list's elements go on the stack after the fixed arguments
-            (loop for count from k below most
-                  append `((cmp :r8 ,djos-constants:+nil-descriptor+)
-                           (je ,(cdr (assoc count arms)))
-                           (mov :ecx :r8d)
-                           (and :ecx ,djos-constants:+lowtag-mask+)
-                           (cmp :ecx ,djos-constants:+list-lowtag+)
-                           (jne :generic-type-trap)
-                           (mov :rcx (@ (+ :r8 ,(- djos-constants:+list-lowtag+))))
-                           (push :rcx)
-                           (mov :r8 (@ (+ :r8 ,(- 8 djos-constants:+list-lowtag+))))))
+            (mappend (lambda (count)
+                       `((cmp :r8 ,djos-constants:+nil-descriptor+)
+                         (je ,(cdr (assoc count arms)))
+                         (mov :ecx :r8d)
+                         (and :ecx ,djos-constants:+lowtag-mask+)
+                         (cmp :ecx ,djos-constants:+list-lowtag+)
+                         (jne :generic-type-trap)
+                         (mov :rcx (@ (+ :r8 ,(- djos-constants:+list-lowtag+))))
+                         (push :rcx)
+                         (mov :r8 (@ (+ :r8 ,(- 8 djos-constants:+list-lowtag+))))))
+                     (range k most))
             `((cmp :r8 ,djos-constants:+nil-descriptor+)
               (jne :generic-arity-trap))
-            (loop for (count . label) in (reverse arms)
-                  append `((:label ,label)
-                           ,@(loop for register in (reverse (subseq *argument-registers* 0 count))
-                                   collect `(pop ,register))
+            (mappend (lambda (arm)
+                       (destructuring-bind (count . label) arm
+                         `((:label ,label)
+                           ,@(pop-arguments count)
                            (pop :rax)
                            (mov :rcx :rax)
                            (and :ecx ,djos-constants:+lowtag-mask+)
@@ -1036,7 +1047,8 @@ of the call sequences, one per argument count, each with its own arity check.  I
                                  `((call :rcx)
                                    (mov :rax :rdx)
                                    (pop :rsi) (pop :rdi) (pop :rdx)
-                                   (jmp ,done)))))
+                                   (jmp ,done))))))
+                     (reverse arms))
             (unless tail `((:label ,done))))))
 
 (defun rewrite-tail-calls (expr name arity)
@@ -1136,11 +1148,8 @@ stack, pops them into place and calls.  The callee may clobber every register bu
 the allocation registers."
   (let ((arguments (cdr expr)))
     (append '((push :rdx) (push :rdi) (push :rsi))
-            (loop for argument in arguments
-                  append (compile-expression argument env)
-                  collect '(push :rax))
-            (loop for register in (reverse (subseq *argument-registers* 0 (length arguments)))
-                  collect `(pop ,register))
+            (push-arguments arguments env)
+            (pop-arguments (length arguments))
             `((call ,(function-label (car expr)))
               (mov :rax :rdx)
               (pop :rsi) (pop :rdi) (pop :rdx)))))
@@ -1174,14 +1183,12 @@ to FALSE-LABEL otherwise."
       (error "Unsupported form ~S" form))
     (let* ((label (function-label name))
            (captured (cdr (assoc name *lambda-captures*)))
-           (env (append (loop for variable in captured
-                             for k from 1
-                             collect (cons variable `(@ (+ :rbp ,(* -8 k)))))
-                        (loop for argument in arguments
-                              for index from 0
-                              collect (cons argument (argument-operand index (length captured))))))
-           (extra-operands (loop for index from 3 below (length arguments)
-                                 collect (argument-operand index (length captured))))
+           (env (append (mapcar (lambda (variable k) (cons variable `(@ (+ :rbp ,(* -8 k)))))
+                                captured (range 1 (1+ (length captured))))
+                        (mapcar (lambda (argument index) (cons argument (argument-operand index (length captured))))
+                                arguments (range 0 (length arguments)))))
+           (extra-operands (mapcar (lambda (index) (argument-operand index (length captured)))
+                                   (range 3 (length arguments))))
            (*self-extra-operands* extra-operands)
            (*slot-count* (+ (length captured) (length extra-operands)))
            (*self-body-label* (make-label (format nil "~A-BODY" (symbol-name name))))
@@ -1190,20 +1197,20 @@ to FALSE-LABEL otherwise."
         ,@(when (plusp *slot-count*)
             `((push :rbp) (mov :rbp :rsp) (sub :rsp ,(* 8 *slot-count*))
               ;; slots start as zero fixnums so the allocation trap's stack scan sees no garbage
-              ,@(loop for k from 1 to *slot-count*
-                      collect `(mov :qword (@ (+ :rbp ,(* -8 k))) 0))
+              ,@(mapcar (lambda (k) `(mov :qword (@ (+ :rbp ,(* -8 k))) 0))
+                        (range 1 (1+ *slot-count*)))
               ;; captured values are copied out of the closure object (descriptor in RAX)
-              ,@(loop for k from 1 to (length captured)
-                      append `((mov :rcx (@ (+ :rax ,(+ 5 (* 8 k)))))
-                               (mov (@ (+ :rbp ,(* -8 k))) :rcx)))
+              ,@(mappend (lambda (k)
+                           `((mov :rcx (@ (+ :rax ,(+ 5 (* 8 k)))))
+                             (mov (@ (+ :rbp ,(* -8 k))) :rcx)))
+                         (range 1 (1+ (length captured))))
               ;; arguments beyond the third arrive in R9-R11 and are spilled before anything can allocate
-              ,@(loop for operand in extra-operands
-                      for register in (nthcdr 3 *argument-registers*)
-                      collect `(mov ,operand ,register))))
+              ,@(mapcar (lambda (operand register) `(mov ,operand ,register))
+                        extra-operands (nthcdr 3 *argument-registers*))))
         ,@(when (find `(jmp ,*self-body-label*) body :test #'equal) `((:label ,*self-body-label*)))
         ,@(let ((exit (if (plusp *slot-count*) '((mov :rsp :rbp) (pop :rbp)) nil)))
-            (loop for instruction in body
-                  if (equal instruction '(:frame-exit)) append exit else collect instruction))
+            (mappend (lambda (instruction) (if (equal instruction '(:frame-exit)) exit (list instruction)))
+                     body))
         (mov :rdx :rax)
         ,@(when (plusp *slot-count*) '((mov :rsp :rbp) (pop :rbp)))
         (ret)))))
@@ -1284,22 +1291,20 @@ to FALSE-LABEL otherwise."
   (cond ((symbolp tree) nil)
         ((atom tree) nil)
         (t (or (and (symbolp (car tree)) (string= (symbol-name (car tree)) name))
-               (loop for rest = tree then (cdr rest)
-                     while (consp rest)
-                     thereis (mentions-function? (car rest) name))))))
+               (some (lambda (item) (mentions-function? item name)) (proper-elements tree))))))
 
 (defun with-prelude (forms &optional forced)
   "FORMS plus the prelude functions they (transitively) call, unless defined by the unit itself.
 The functions named in FORCED are linked even if no form mentions them."
-  (let ((unit (copy-list forms)))
-    (loop
-      (let ((added (loop for form in (append *prelude* *package-prelude*)
-                         for name = (symbol-name (second form))
-                         unless (or (find name unit :key (lambda (f) (symbol-name (second f))) :test #'string=)
-                                    (and (not (member name forced :test #'string=))
-                                         (notany (lambda (f) (mentions-function? (cddr f) name)) unit)))
-                           collect (list (first form) (second form) (third form) (expand-quotes (fourth form))))))
-        (if added (setf unit (append unit added)) (return unit))))))
+  (let next ((unit (copy-list forms)))
+    (let ((added (mapcan (lambda (form)
+                           (let ((name (symbol-name (second form))))
+                             (unless (or (find name unit :key (lambda (f) (symbol-name (second f))) :test #'string=)
+                                         (and (not (member name forced :test #'string=))
+                                              (notany (lambda (f) (mentions-function? (cddr f) name)) unit)))
+                               (list (list (first form) (second form) (third form) (expand-quotes (fourth form)))))))
+                         (append *prelude* *package-prelude*))))
+      (if added (next (append unit added)) unit))))
 
 (defvar *lifted-lambdas* nil "Defuns produced by lifting lambda expressions of the current unit.")
 (defvar *lambda-captures* nil "Alist of (lifted-name . captured-variables) for the current unit.")
@@ -1312,15 +1317,14 @@ The functions named in FORCED are linked even if no form mentions them."
   (cond ((and (symbolp tree) tree) (and (member tree bound) (list tree)))
         ((atom tree) nil)
         (t (remove-duplicates
-            (loop for rest = (if (symbolp (car tree)) (cdr tree) tree) then (cdr rest)
-                  while (consp rest)
-                  append (free-references (car rest) bound))
+            (mappend (lambda (item) (free-references item bound))
+                     (proper-elements (if (symbolp (car tree)) (cdr tree) tree)))
             :from-end t))))
 
 (defun binding-variables (form)
   "Variables a let/let*/dotimes/dolist FORM introduces (over-approximated for the whole form)."
   (cond ((and (or (form-named? form "LET") (form-named? form "LET*")) (listp (second form)))
-         (loop for binding in (second form) collect (if (consp binding) (car binding) binding)))
+         (mapcar (lambda (binding) (if (consp binding) (car binding) binding)) (second form)))
         ((and (or (form-named? form "DOTIMES") (form-named? form "DOLIST")) (consp (second form)))
          (list (car (second form))))))
 
@@ -1343,9 +1347,7 @@ the closure sees later mutation of neither side)."
              (push (cons name captured) *lambda-captures*)
              `(make-closure ,name ,@captured)))
           (t (let ((inner (append (binding-variables expr) bound)))
-               (loop for rest = expr then (cdr rest)
-                     while (consp rest)
-                     collect (lift-lambdas (car rest) inner)))))))
+               (mapcar (lambda (item) (lift-lambdas item inner)) (proper-elements expr)))))))
 
 (defun expand-local-functions (form &optional names)
   "FORM with labels/flet rewritten into variables holding closures: local calls become funcall.
@@ -1357,32 +1359,32 @@ closure-boxing pass shares them."
                 (own (mapcar #'first specs))
                 (inner (append own names))
                 (lambda-names (if (form-named? form "LABELS") inner names)))
-           `(let ,(loop for name in own collect (list name nil))
+           `(let ,(mapcar (lambda (name) (list name nil)) own)
               (progn
-                ,@(loop for (name parameters . body) in specs
-                        collect `(setq ,name (lambda ,parameters
-                                               ,@(mapcar (lambda (f) (expand-local-functions f lambda-names))
-                                                         body))))
+                ,@(mapcar (lambda (spec)
+                            (destructuring-bind (name parameters . body) spec
+                              `(setq ,name (lambda ,parameters
+                                             ,@(mapcar (lambda (f) (expand-local-functions f lambda-names))
+                                                       body)))))
+                          specs)
                 ,@(mapcar (lambda (f) (expand-local-functions f inner)) (cddr form))))))
         ((and (form-named? form "FUNCTION") (= (length form) 2) (member (second form) names))
          (second form))
         ((and (symbolp (car form)) (member (car form) names))
          `(funcall ,@(mapcar (lambda (f) (expand-local-functions f names)) form)))
-        (t (loop for rest = form then (cdr rest)
-                 for first? = t then nil
-                 while (consp rest)
-                 collect (if (and first? (symbolp (car rest)))
-                             (car rest)
-                             (expand-local-functions (car rest) names))))))
+        (t (let ((elements (proper-elements form)))
+             ;; a symbol in operator position stays as it is
+             (cons (if (symbolp (first elements))
+                       (first elements)
+                       (expand-local-functions (first elements) names))
+                   (mapcar (lambda (f) (expand-local-functions f names)) (rest elements)))))))
 (defun mutated-variables (tree)
   "Symbols assigned by setq, incf or decf anywhere in TREE."
   (when (consp tree)
     (append (when (and (symbolp (car tree)) (consp (cdr tree)) (symbolp (second tree)) (second tree)
                        (member (symbol-name (car tree)) '("SETQ" "INCF" "DECF") :test #'string=))
               (list (second tree)))
-            (loop for rest = tree then (cdr rest)
-                  while (consp rest)
-                  append (mutated-variables (car rest))))))
+            (mappend #'mutated-variables (proper-elements tree)))))
 
 (defun lambda-referenced-variables (tree)
   "Symbols referenced as variables inside the lambda expressions of TREE, excluding each
@@ -1392,25 +1394,19 @@ lambda's own parameters."
         (let ((own (second tree)))
           (append (set-difference (all-variable-symbols (cddr tree)) own)
                   (lambda-referenced-variables (cddr tree))))
-        (loop for rest = tree then (cdr rest)
-              while (consp rest)
-              append (lambda-referenced-variables (car rest))))))
+        (mappend #'lambda-referenced-variables (proper-elements tree)))))
 
 (defun all-variable-symbols (tree)
   (cond ((and (symbolp tree) tree) (list tree))
         ((atom tree) nil)
-        (t (loop for rest = (if (symbolp (car tree)) (cdr tree) tree) then (cdr rest)
-                 while (consp rest)
-                 append (all-variable-symbols (car rest))))))
+        (t (mappend #'all-variable-symbols (proper-elements (if (symbolp (car tree)) (cdr tree) tree))))))
 
 (defun loop-variables (tree)
   (when (consp tree)
     (append (when (and (or (form-named? tree "DOTIMES") (form-named? tree "DOLIST"))
                        (consp (second tree)))
               (list (car (second tree))))
-            (loop for rest = tree then (cdr rest)
-                  while (consp rest)
-                  append (loop-variables (car rest))))))
+            (mappend #'loop-variables (proper-elements tree)))))
 
 (defun box-variables (expr boxed)
   "EXPR with each variable in BOXED held in a cons cell: bindings allocate the cell, references
@@ -1420,7 +1416,7 @@ read its car and assignments store into it.  This gives closures shared mutable 
              (wrap-parameters (parameters body)
                (let ((cells (remove-if-not #'box? parameters)))
                  (if cells
-                     `(,let-symbol ,(loop for p in cells collect `(,p (cons ,p nil))) ,body)
+                     `(,let-symbol ,(mapcar (lambda (p) `(,p (cons ,p nil))) cells) ,body)
                      body)))
              (walk (form)
                (cond ((and (symbolp form) (box? form)) `(car ,form))
@@ -1436,12 +1432,13 @@ read its car and assignments store into it.  This gives closures shared mutable 
                         `(car (rplaca ,variable ,value))))
                      ((and (or (form-named? form "LET") (form-named? form "LET*")) (listp (second form)))
                       `(,(first form)
-                        ,(loop for binding in (second form)
-                               collect (let ((variable (if (consp binding) (car binding) binding))
-                                             (init (if (consp binding) (walk (second binding)) nil)))
-                                         (if (box? variable)
-                                             `(,variable (cons ,init nil))
-                                             (list variable init))))
+                        ,(mapcar (lambda (binding)
+                                   (let ((variable (if (consp binding) (car binding) binding))
+                                         (init (if (consp binding) (walk (second binding)) nil)))
+                                     (if (box? variable)
+                                         `(,variable (cons ,init nil))
+                                         (list variable init))))
+                                 (second form))
                         ,@(mapcar #'walk (cddr form))))
                      ((and (or (form-named? form "DOTIMES") (form-named? form "DOLIST")) (consp (second form)))
                       `(,(first form) (,(first (second form)) ,@(mapcar #'walk (cdr (second form))))
@@ -1450,10 +1447,9 @@ read its car and assignments store into it.  This gives closures shared mutable 
                       `(,(first form) ,(second form)
                         ,(wrap-parameters (second form)
                                           `(progn ,@(mapcar #'walk (cddr form))))))
-                     (t (loop for rest = form then (cdr rest)
-                              for first? = t then nil
-                              while (consp rest)
-                              collect (if (and first? (symbolp (car rest))) (car rest) (walk (car rest))))))))
+                     (t (let ((elements (proper-elements form)))
+                          (cons (if (symbolp (first elements)) (first elements) (walk (first elements)))
+                                (mapcar #'walk (rest elements))))))))
       (values #'walk #'wrap-parameters))))
 
 (defun box-captured-variables (arguments expr)
@@ -1485,14 +1481,14 @@ see quoted names as variables."
                  ((consp datum) `(cons ,(expand-quotes `(,(car form) ,(car datum)))
                                        ,(expand-quotes `(,(car form) ,(cdr datum)))))
                  (t datum))))
-        (t (loop for rest = form then (cdr rest)
-                 while (consp rest)
-                 collect (expand-quotes (car rest))))))
+        (t (mapcar #'expand-quotes (proper-elements form)))))
 
 (defun lift-unit-lambdas (forms)
   (let ((*lifted-lambdas* nil))
-    (let ((rewritten (loop for (defun name arguments expr) in forms
-                           collect (list defun name arguments (lift-lambdas (box-captured-variables arguments (expand-local-functions (expand-quotes expr))) arguments)))))
+    (let ((rewritten (mapcar (lambda (form)
+                               (destructuring-bind (defun name arguments expr) form
+                                 (list defun name arguments (lift-lambdas (box-captured-variables arguments (expand-local-functions (expand-quotes expr))) arguments))))
+                             forms)))
       (append rewritten (reverse *lifted-lambdas*)))))
 
 (defun expand-optional-parameters (form)
@@ -1506,13 +1502,14 @@ required parameters, or NIL if there is no &optional."
           (values form nil)
           (let* ((optionals (nthcdr (1+ position) parameters))
                  (names (append (subseq parameters 0 position)
-                                (loop for optional in optionals collect (if (consp optional) (first optional) optional)))))
+                                (mapcar (lambda (optional) (if (consp optional) (first optional) optional)) optionals))))
             (values `(,defun ,name ,names
-                       (let* ,(loop for optional in optionals
-                                    for variable = (if (consp optional) (first optional) optional)
-                                    collect `(,variable (if (eq ,variable (unbound-marker))
-                                                            ,(if (consp optional) (second optional) nil)
-                                                            ,variable)))
+                       (let* ,(mapcar (lambda (optional)
+                                        (let ((variable (if (consp optional) (first optional) optional)))
+                                          `(,variable (if (eq ,variable (unbound-marker))
+                                                          ,(if (consp optional) (second optional) nil)
+                                                          ,variable))))
+                                      optionals)
                          ,expr))
                     position))))))
 
@@ -1524,17 +1521,18 @@ such calls, it is compiled again with the package library linked in (FORCED-PREL
   (let* ((*lambda-captures* nil)
          (*uses-global-calls* nil)
          (*function-minimums* (copy-alist *external-minimums*))
-         (source-forms (loop for form in (if (and (consp source) (consp (first source))) source (list source))
-                             collect (multiple-value-bind (expanded minimum) (expand-optional-parameters form)
-                                       (when minimum
-                                         (push (cons (symbol-name (second form)) minimum) *function-minimums*))
-                                       expanded)))
+         (source-forms (mapcar (lambda (form)
+                                 (multiple-value-bind (expanded minimum) (expand-optional-parameters form)
+                                   (when minimum
+                                     (push (cons (symbol-name (second form)) minimum) *function-minimums*))
+                                   expanded))
+                               (if (and (consp source) (consp (first source))) source (list source))))
          (forms (with-prelude (lift-unit-lambdas source-forms) forced-prelude))
-         (*functions* (append (loop for (nil name arguments) in forms
-                                    collect (cons (symbol-name name) (length arguments)))
+         (*functions* (append (mapcar (lambda (form) (cons (symbol-name (second form)) (length (third form))))
+                                      forms)
                               *external-functions*))
          (*literals* nil))
-    (let ((code (loop for form in forms append (compile-one-defun form))))
+    (let ((code (mappend #'compile-one-defun forms)))
       (if (and *uses-global-calls* (not forced-prelude))
           (compile-defun-to-lap source (list "GLOBAL-FUNCTION" "INTERN-NAME"))
           (append code (literal-data *literals*))))))

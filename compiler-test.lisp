@@ -15,7 +15,9 @@
     (lap::section-image-bytes (first (lap::object-image-sections image)))))
 
 (defun u32 (bytes offset)
-  (loop for i below 4 sum (ash (aref bytes (+ offset i)) (* 8 i))))
+  (let ((value 0))
+    (dotimes (i 4 value)
+      (incf value (ash (aref bytes (+ offset i)) (* 8 i))))))
 
 ;;; Expected bytes come from the Intel SDM.
 (test add-one

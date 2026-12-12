@@ -59,8 +59,8 @@
     :complex-character-string :weak-pointer :layout))
 
 (defparameter widetags
-  (loop for name in *widetag-names* for i from 0
-        collect (cons name (+ 1 (* 4 i)))))
+  (let ((i -1))
+    (mapcar (lambda (name) (cons name (+ 1 (* 4 (incf i))))) *widetag-names*)))
 
 (defun widetag (name)
   (or (cdr (assoc name widetags))

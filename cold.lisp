@@ -76,9 +76,11 @@ only COMMON-LISP so the compiler sees the standard symbols whatever the user's i
       (let ((*package* (find-package "DJOS-COLD-SOURCE"))
             (*read-eval* nil))
         (with-open-file (stream source)
-          (loop for form = (read stream nil stream)
-                until (eq form stream)
-                collect form)))))
+          (let next ((forms '()))
+            (let ((form (read stream nil stream)))
+              (if (eq form stream)
+                  (nreverse forms)
+                  (next (cons form forms)))))))))
 
 (defun defun-form-p (form)
   (and (consp form) (symbolp (first form)) (string= (symbol-name (first form)) "DEFUN")))
@@ -89,27 +91,30 @@ only COMMON-LISP so the compiler sees the standard symbols whatever the user's i
 (defun source-definitions (forms)
   "Alist of (name . arity) of the DEFUNs in FORMS; the arity counts every parameter, optional ones
 included, as the compiled function takes them."
-  (loop for form in forms
-        when (defun-form-p form)
-          collect (cons (symbol-name (second form))
-                        (count-if-not (lambda (p) (and (symbolp p) (string= (symbol-name p) "&OPTIONAL")))
-                                      (third form)))))
+  (mapcan (lambda (form)
+            (when (defun-form-p form)
+              (list (cons (symbol-name (second form))
+                          (count-if-not (lambda (p) (and (symbolp p) (string= (symbol-name p) "&OPTIONAL")))
+                                        (third form))))))
+          forms))
 
 (defun source-minimums (forms)
   "Alist of (name . required-parameter-count) of the DEFUNs in FORMS that take &optional parameters."
-  (loop for form in forms
-        for position = (and (defun-form-p form) (optional-position (third form)))
-        when position collect (cons (symbol-name (second form)) position)))
+  (mapcan (lambda (form)
+            (let ((position (and (defun-form-p form) (optional-position (third form)))))
+              (when position (list (cons (symbol-name (second form)) position)))))
+          forms))
 
 (defun crc32 (bytes)
   "The CRC-32 (reflected, polynomial #xEDB88320) of BYTES, as in FASL.md 11."
   (let ((crc #xFFFFFFFF))
-    (loop for byte across bytes
-          do (setf crc (logxor crc byte))
-             (loop repeat 8
-                   do (setf crc (if (logtest crc 1)
-                                    (logxor (ash crc -1) #xEDB88320)
-                                    (ash crc -1)))))
+    (map nil (lambda (byte)
+               (setf crc (logxor crc byte))
+               (dotimes (k 8)
+                 (setf crc (if (logtest crc 1)
+                               (logxor (ash crc -1) #xEDB88320)
+                               (ash crc -1)))))
+         bytes)
     (logxor crc #xFFFFFFFF)))
 
 (defun compile-member (forms externals &optional minimums)
@@ -128,7 +133,7 @@ those that take &optional parameters."
       (ignore-errors (delete-file pathname)))))
 
 (defun u32 (value)
-  (loop for shift from 0 below 32 by 8 collect (ldb (byte 8 shift) value)))
+  (mapcar (lambda (shift) (ldb (byte 8 shift) value)) '(0 8 16 24)))
 
 (defun member-frame (bytes index)
   "BYTES preceded by its 16-byte bundle frame: \"LFB1\", length, index, CRC-32."
@@ -144,12 +149,13 @@ vector), the alist of (name . arity) of everything defined, EXTERNALS included, 
   (let ((definitions (copy-list externals))
         (minimums (copy-list external-minimums))
         (frames '()))
-    (loop for source in sources
-          for index from 0
-          do (let ((forms (source-forms source)))
-               (push (member-frame (compile-member forms definitions minimums) index) frames)
-               (setf definitions (append (source-definitions forms) definitions)
-                     minimums (append (source-minimums forms) minimums))))
+    (let ((index 0))
+      (dolist (source sources)
+        (let ((forms (source-forms source)))
+          (push (member-frame (compile-member forms definitions minimums) index) frames)
+          (setf definitions (append (source-definitions forms) definitions)
+                minimums (append (source-minimums forms) minimums)))
+        (incf index)))
     (values (coerce (apply #'concatenate '(vector (unsigned-byte 8)) (reverse frames))
                     '(simple-array (unsigned-byte 8) (*)))
             definitions
@@ -160,8 +166,10 @@ vector), the alist of (name . arity) of everything defined, EXTERNALS included, 
 alist of (name . function) for every function named in DEFINITIONS, an alist of (name . arity), in
 order.  The functions are defined by earlier members, so each (FUNCTION name) is a closure over an
 entry that the on-target loader resolves."
-  (let ((pairs (loop for (name) in definitions
-                     collect `(cons ,name (function ,(intern name "DJOS-COLD-SOURCE"))))))
+  (let ((pairs (mapcar (lambda (definition)
+                         (let ((name (first definition)))
+                           `(cons ,name (function ,(intern name "DJOS-COLD-SOURCE")))))
+                       definitions)))
     (list :forms "exports"
           `((defun ,(intern "LIBRARY-EXPORTS" "DJOS-COLD-SOURCE") ()
               ,(reduce (lambda (pair rest) `(cons ,pair ,rest)) pairs :from-end t :initial-value nil))))))
@@ -172,7 +180,8 @@ of their members in order, then the member of LIBRARY-EXPORTS-SOURCE.  The libra
 nothing but the kernel's exports, so the cold image and the OS session can both load it.  Returns
 the bundle and the alist of (name . arity) of the functions it exports."
   (multiple-value-bind (bundle definitions minimums) (build-bundle sources)
-    (let ((exports (loop for source in sources append (source-definitions (source-forms source)))))
+    ;; SOURCE-DEFINITIONS returns a fresh list, so MAPCAN may splice them
+    (let ((exports (mapcan (lambda (source) (source-definitions (source-forms source))) sources)))
       (when (/= (length exports) (length (remove-duplicates exports :key #'car :test #'string=)))
         (error "A library defines a function twice: ~S" (mapcar #'car exports)))
       (values (concatenate '(simple-array (unsigned-byte 8) (*))
