@@ -825,6 +825,132 @@ preemption while Lisp threads compute with floats and collect on two CPUs (STRAT
         (with-input-from-string (in line)
           (is (equal (read in) (read in))))))))
 
+;;; process lifetime (D86, STRATEGY.md M11 step 5)
+
+(defun lifetime-elf ()
+  "A static executable whose argv[1]'s first letter picks what it does.  o: maps 64 KiB anonymous,
+writes each page (faults that fill them), unmaps the second half, grows its brk heap by 64 KiB and
+writes both ends, makes its first mmap page read-only and reads it, exits 0.  w and u: the same,
+then writes the read-only page (w) or the unmapped half (u).  s: loads from address #x10.  i:
+UD2.  d: divides by zero.  f: loops forever."
+  (flet ((sys (n) `((mov :eax ,n) (:data :byte #x0F #x05)))
+         (exit (n) `((mov :edi ,n) (mov :eax 231) (:data :byte #x0F #x05))))
+    (let ((code (lap:assemble
+                 `((mov :rax (@ (+ :rsp 16)))
+                   (mov :rax (@ :rax))
+                   (and :eax 255)
+                   (mov :r14 :rax)
+                   (cmp :eax ,(char-code #\s)) (je :segv)
+                   (cmp :eax ,(char-code #\i)) (je :ill)
+                   (cmp :eax ,(char-code #\d)) (je :fpe)
+                   (cmp :eax ,(char-code #\f)) (je :forever)
+                   ;; mmap(0, 65536, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
+                   (xor :edi :edi) (mov :esi 65536) (mov :edx 3) (mov :r10d #x22) (mov :r8 -1) (xor :r9d :r9d)
+                   ,@(sys 9)
+                   (cmp :rax 0) (jl :bad)
+                   (mov :r12 :rax)
+                   (xor :ecx :ecx)
+                   (:label :touch)
+                   (mov :byte (@ (+ :r12 :rcx)) 1)
+                   (add :rcx 4096)
+                   (cmp :rcx 65536)
+                   (jb :touch)
+                   ;; munmap(the second half)
+                   (lea :rdi (@ (+ :r12 32768))) (mov :esi 32768)
+                   ,@(sys 11)
+                   (test :rax :rax) (jne :bad)
+                   ;; brk(0), brk(+64 KiB), and both ends of the new heap
+                   (xor :edi :edi)
+                   ,@(sys 12)
+                   (mov :r13 :rax)
+                   (lea :rdi (@ (+ :r13 65536)))
+                   ,@(sys 12)
+                   (lea :rcx (@ (+ :r13 65536)))
+                   (cmp :rax :rcx) (jne :bad)
+                   (mov :byte (@ :r13) 1)
+                   (mov :byte (@ (+ :r13 65535)) 1)
+                   ;; mprotect(the first page, 4096, PROT_READ), then a read of it
+                   (mov :rdi :r12) (mov :esi 4096) (mov :edx 1)
+                   ,@(sys 10)
+                   (test :rax :rax) (jne :bad)
+                   (cmp :byte (@ :r12) 1) (jne :bad)
+                   (cmp :r14d ,(char-code #\w)) (jne :not-w)
+                   (mov :byte (@ :r12) 2)
+                   (:label :not-w)
+                   (cmp :r14d ,(char-code #\u)) (jne :not-u)
+                   (mov :byte (@ (+ :r12 40000)) 2)
+                   (:label :not-u)
+                   ,@(exit 0)
+                   (:label :bad)
+                   ,@(exit 3)
+                   (:label :segv)
+                   (mov :rax (@ #x10))
+                   ,@(exit 4)
+                   (:label :ill)
+                   (:data :byte #x0F #x0B)       ; ud2
+                   ,@(exit 4)
+                   (:label :fpe)
+                   (xor :edx :edx)
+                   (xor :eax :eax)
+                   (xor :ecx :ecx)
+                   (div :rcx)
+                   ,@(exit 4)
+                   (:label :forever)
+                   (jmp :forever))
+                 :origin #x401000 :enforce-pic nil)))
+      (djos-elf-image:elf-executable (list (djos-elf-image:elf-segment #x401000 code)) #x401000))))
+
+(defparameter *lifetime-modes*
+  '(("o" 0 nil) ("s" nil 11) ("i" nil 4) ("d" nil 8) ("w" nil 11) ("u" nil 11))
+  "Each mode of LIFETIME-ELF with the exit status and signal it ends with.")
+
+(test process-lifetime
+  "1,000 short-lived programs one after another (D86, STRATEGY.md M11 step 5): demand-filled mmap
+and brk memory, munmap and mprotect; a #PF, #UD, #DE, a write to a read-only page and one to an
+unmapped page each end their program with SIGSEGV, SIGILL or SIGFPE; a program looping in ring 3 is
+ended by PROCESS-KILL.  Afterwards the frame pool holds exactly as many frames in use as before."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (djos-system::%write-file-bytes
+                    "/bin/life" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/life")))
+                   ;; one run first, so that whatever a first run sets up once is counted before
+                   (djos-system::run-program "/bin/life" :arguments '("o"))
+                   (let ((before (djos-system::pool-frames-used)) (wrong '()) (counts (make-hash-table :test 'equal))
+                         (start (get-internal-real-time)))
+                     (dotimes (i 1000)
+                       (destructuring-bind (mode code signal) (nth (mod i 6) ',*lifetime-modes*)
+                         (multiple-value-bind (c s) (djos-system::run-program "/bin/life" :arguments (list mode))
+                           (incf (gethash mode counts 0))
+                           (unless (and (eql c code) (eql s signal))
+                             (push (list i mode c s) wrong)))))
+                     (format t "~&LIFE-WRONG ~S~%" (subseq (reverse wrong) 0 (min 5 (length wrong))))
+                     (format t "~&LIFE-SECONDS ~,1F~%" (/ (- (get-internal-real-time) start) internal-time-units-per-second))
+                     (let ((p (djos-system::run-program "/bin/life" :arguments '("f") :wait nil)))
+                       (sleep 1/5)
+                       (format t "~&LIFE-RUNNING ~S ~S~%" (djos-system::process-status p)
+                               (> (djos-system::pool-frames-used) before))
+                       (djos-system::process-kill p)
+                       (djos-system::process-wait p)
+                       (format t "~&LIFE-KILLED ~S ~S~%" (djos-system::process-status p) (djos-system::process-signal p)))
+                     (format t "~&LIFE-FRAMES ~D ~D~%" before (djos-system::pool-frames-used))))
+                 :extra-files (list (cons "/extra/life" (lifetime-elf)))
+                 :qemu-arguments '("-smp" "2" "-cpu" "max") :timeout 900)))
+    (flet ((tail () (subseq output (max 0 (- (length output) 3000)))))
+      (is (search "LIFE-WRONG NIL" output) "~A" (tail))
+      ;; a running program holds frames, so the count of frames in use moves
+      (is (search "LIFE-RUNNING :RUNNING T" output) "~A" (tail))
+      (is (search "LIFE-KILLED :SIGNALED 9" output) "~A" (tail))
+      (let ((frames (search "LIFE-FRAMES " output)))
+        (is (integerp frames) "~A" (tail))
+        (when frames
+          (with-input-from-string (in output :start (+ frames 12))
+            (let ((before (read in)) (after (read in)))
+              (is (eql before after) "frames in use ~S before, ~S after" before after)))))
+      (dolist (key '("LIFE-SECONDS " "LIFE-FRAMES "))
+        (let ((p (search key output)))
+          (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))))))
+
 ;;; ---- device interrupts and blocking (M6, D47)
 
 (test blocking-waits

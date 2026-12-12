@@ -5,6 +5,29 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Process memory and lifetime (D86, STRATEGY.md M11 step 5, 2026-12-12): CLC-QEMU
+  `process-lifetime` (`-smp 2 -cpu max`, 5 checks) passes, so do `busybox-on-volumes`,
+  `ring3-state-preserved`, `ring3-thread` and `elf-program` again, and the full run with
+  `--selfhost` under WHPX passes (1885 checks, none failing).
+  - 1,000 programs run one after another in 11 s, cycling through six behaviours.
+    - The well-behaved one maps 64 KiB anonymously and writes every page (sixteen demand
+      faults), unmaps half, grows its `brk` heap by 64 KiB and writes both ends, then makes a
+      page read-only and reads it; it exits 0.
+    - The others end with the right signal: a load from address `#x10` (SIGSEGV), UD2
+      (SIGILL), a division by zero (SIGFPE), a write to the read-only page (SIGSEGV) and a write
+      to the unmapped half (SIGSEGV).
+    - Every status and signal is as expected.
+  - A program spinning in ring 3, started with `:wait nil`, is `:running` and holds frames.
+    After `process-kill` and `process-wait` it is `:signaled` with signal 9.
+  - The pool's frames in use are the same after all of them as before (none: each test boots
+    fresh, and the first run gives back everything it took).
+  - The first busybox run after the change failed `cat` with "read error: Bad address": its
+    buffer was a page of a mapping not filled yet, which the kernel's copy rightly refused. A
+    system call's copy now fills such pages first.
+  - The kernel stays byte-identical between LAP and CLC's assembler.
+  - Not done yet: copy-on-write and file-backed `mmap`, `fork`, signal handlers, several threads
+    per process (which will need shootdowns at unmap and protect).
+
 - Files and memory for ring 3 (D85, STRATEGY.md M11 step 4, 2026-12-12): CLC-QEMU
   `busybox-on-volumes` (11 checks), `ring3-state-preserved` (4) and CLC `sha256-matches-fips` (3)
   pass, and so does the full run with `--selfhost` under WHPX, 1880 checks, none failing.

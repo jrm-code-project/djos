@@ -1,4 +1,4 @@
-;;;; Foreign programs (D85; STRATEGY.md M11 steps 3-4): Linux x86-64 ELF executables, each run by
+;;;; Foreign programs (D85, D86; STRATEGY.md M11 steps 3-5): Linux x86-64 ELF executables, each run by
 ;;;; one ring-3 thread in an address space of its own.  RUN-PROGRAM maps an ET_EXEC file's PT_LOAD
 ;;;; segments, builds the initial stack (argc, argv, envp, the auxiliary vector) and waits for the
 ;;;; program's exit status.  A program's SYSCALL arrives at %SYSCALL (static root slot 15), on the
@@ -8,7 +8,13 @@
 ;;;; by page through the frames' identity addresses, so SMEP and SMAP stay on.  Descriptors are
 ;;;; files of the mount table (%*MOUNTS*) or the volume in memory, read whole when opened and
 ;;;; written back whole when closed (as CL's file streams do), directories, and the console.
-;;;; Nothing unmaps a program's pages or gives its frames back yet (step 5).
+;;;;
+;;;; Memory (D86): a process's mappings (%VMA) say what each range of ring 3 may hold and how it is
+;;;; protected; the image's segments and the top of the stack are mapped at load, everything else
+;;;; (anonymous mmap, the brk heap, the rest of the stack) on the first touch, when the page fault
+;;;; arrives here from the kernel.  Another exception, or a fault outside a mapping or against its
+;;;; protection, ends the process with a signal.  When it has ended, every frame of its address
+;;;; space goes back to the pool (%ADDRESS-SPACE-FREE).
 
 (in-package "DJOS-SYSTEM")
 
@@ -17,7 +23,10 @@
   path                                  ; the program's name, argv[0]
   thread                                ; the THREAD object of its ring-3 thread
   output error-output                   ; the streams of descriptors 1 and 2
-  (status nil)                          ; its exit status, once it exited
+  (exit-code nil)                       ; its exit status, once it called exit
+  (signal nil)                          ; the signal that ended it, if one did
+  (released nil)                        ; true once its address space went back to the pool
+  (maps '())                            ; its mappings (%VMA), unordered
   (pid 0)
   (descriptors (make-array 16 :initial-element nil :adjustable t))
   (cwd "/")
@@ -41,12 +50,31 @@
 
 ;;; Ring-3 memory
 
+(defvar %*demand-process* nil
+  "The process whose system call runs (bound by %SYSCALL): a copy that meets a page of its mappings
+not yet filled fills it, as the program's own touch would (D86).")
+
+(defun %user-fill (address count write)
+  "Fills the pages of %*DEMAND-PROCESS*'s mappings in [ADDRESS, ADDRESS + COUNT) that are not there
+yet, where the mapping allows the access (WRITE or read); true when it filled any."
+  (let ((process %*demand-process*) (filled nil))
+    (when process
+      (loop for page from (logandc2 address 4095) below (+ address count) by 4096
+            do (let* ((v (%vma-at process page)) (protection (if v (%vma-protection v) 0)))
+                 (unless (if write (logbitp 1 protection) (/= protection 0)) (return))
+                 (when (eql 0 (%user-query (process-space process) page))
+                   (when (eql 0 (%user-map (process-space process) page)) (return))
+                   (unless (= protection 7) (%protect-pages (process-space process) page (+ page 4096) protection))
+                   (setq filled t)))))
+    filled))
+
 (defun %user-read (space address count)
   "COUNT bytes of SPACE's ring-3 memory from ADDRESS, an octet vector, or NIL when a page of them is
 not mapped."
   (let ((bytes (make-array count :element-type '(unsigned-byte 8))))
-    (and (or (= count 0) (= (%user-copy-in (%octet-data bytes) space address count) count))
-         bytes)))
+    (flet ((copy () (= (%user-copy-in (%octet-data bytes) space address count) count)))
+      (and (or (= count 0) (copy) (and (%user-fill address count nil) (copy)))
+           bytes))))
 
 (defun %user-write (space address bytes &key (start 0) (end (length bytes)))
   "Writes BYTES from START to END into SPACE's ring-3 memory at ADDRESS; NIL when a page is not
@@ -57,7 +85,8 @@ mapped, else T."
                      (replace copy bytes :start2 start :end2 end)
                      (%octet-data copy)))))
     ;; the kernel copies from the octet vector's start: an array's data begins at its index 0
-    (or (= count 0) (= (%user-copy-out data space address count) count))))
+    (flet ((copy () (= (%user-copy-out data space address count) count)))
+      (or (= count 0) (copy) (and (%user-fill address count t) (copy))))))
 
 (defun %user-write-u64 (space address value)
   (let ((b (make-array 8 :element-type '(unsigned-byte 8))))
@@ -96,6 +125,36 @@ not mapped or longer than LIMIT."
   (loop for page from (logandc2 start 4095) below end by 4096
         always (/= 0 (%user-map space page))))
 
+;;; Mappings (D86)
+
+(defstruct (%vma (:constructor %make-vma (start end protection)) (:copier nil))
+  start end                             ; page-aligned: [start, end)
+  protection)                           ; bit 0 read, 1 write, 2 execute; 0 none
+
+(defun %page-up (n) (* 4096 (ceiling n 4096)))
+
+(defun %vma-at (process address)
+  (find-if (lambda (v) (and (<= (%vma-start v) address) (< address (%vma-end v)))) (process-maps process)))
+
+(defun %vma-remove (process start end)
+  "Takes [START, END) out of PROCESS's mappings, splitting those that straddle it."
+  (let ((kept '()))
+    (dolist (v (process-maps process))
+      (let ((a (%vma-start v)) (b (%vma-end v)))
+        (if (or (<= b start) (<= end a))
+            (push v kept)
+            (progn (when (< a start) (push (%make-vma a start (%vma-protection v)) kept))
+                   (when (< end b) (push (%make-vma end b (%vma-protection v)) kept))))))
+    (setf (process-maps process) kept)))
+
+(defun %vma-add (process start end protection)
+  (%vma-remove process start end)
+  (push (%make-vma start end protection) (process-maps process)))
+
+(defun %protect-pages (space start end protection)
+  (when (< start end)
+    (%user-protect space start (floor (- end start) 4096) protection)))
+
 (defun %elf-load (space bytes)
   "Maps the PT_LOAD segments of the ELF executable BYTES into SPACE.  Returns its entry point, the
 ring-3 address of its program headers (0 when no segment holds them), their number and the end of
@@ -108,7 +167,8 @@ the highest segment."
   (unless (= (%le bytes 16 2) 2)
     (error "Only ET_EXEC executables run so far (STRATEGY.md M11 step 7)."))
   (let ((entry (%le bytes 24 8)) (phoff (%le bytes 32 8))
-        (phentsize (%le bytes 54 2)) (phnum (%le bytes 56 2)) (phdr 0) (top 0))
+        (phentsize (%le bytes 54 2)) (phnum (%le bytes 56 2)) (phdr 0) (top 0)
+        (pages (make-hash-table)))       ; page -> the union of its segments' protections
     (when (> (+ phoff (* phnum phentsize)) (length bytes))
       (error "The program headers lie outside the file."))
     (dotimes (i phnum)
@@ -125,19 +185,32 @@ the highest segment."
           (unless (%user-write space vaddr bytes :start offset :end (+ offset filesz))
             (error "Segment ~D of the program cannot be written." i))
           (setq top (max top (+ vaddr memsz)))
+          ;; p_flags: 1 execute, 2 write, 4 read
+          (let* ((flags (%le bytes (+ h 4) 4))
+                 (protection (logior (if (logtest flags 4) 1 0) (if (logtest flags 2) 2 0) (if (logtest flags 1) 4 0))))
+            (loop for page from (logandc2 vaddr 4095) below (+ vaddr memsz) by 4096
+                  do (setf (gethash page pages) (logior protection (gethash page pages 0)))))
           (when (and (<= offset phoff) (< phoff (+ offset filesz)))
             (setq phdr (+ vaddr (- phoff offset)))))))
-    (values entry phdr phnum top)))
+    ;; the protections once every segment is written; one mapping per page
+    (let ((maps '()))
+      (maphash (lambda (page protection)
+                 (unless (= protection 7) (%protect-pages space page (+ page 4096) protection))
+                 (push (%make-vma page (+ page 4096) protection) maps))
+               pages)
+      (values entry phdr phnum top maps))))
 
 (defconstant %+stack-top+ #x7FFFFFFFF000 "The top of a program's stack (ring 3).")
-(defconstant %+stack-pages+ 64 "The pages of a program's stack, mapped at its start.")
+(defconstant %+stack-bytes+ (* 8 1024 1024) "The size of a program's stack mapping (RLIMIT_STACK's usual).")
 
 (defun %initial-stack (space arguments environment entry phdr phnum)
   "Maps the stack of SPACE and writes the System V initial stack: argc, the argv and envp pointers
 (each list ends in 0), the auxiliary vector, and above them the strings and 16 random bytes.
 Returns the stack pointer, 16-byte aligned."
-  (unless (%map-user-range space (- %+stack-top+ (* %+stack-pages+ 4096)) %+stack-top+)
-    (error "No memory left for the program's stack."))
+  ;; the pages the initial stack takes are mapped now, the rest of the stack on first touch
+  (let ((bytes (+ 4096 (reduce #'+ (mapcar (lambda (s) (+ 9 (length s))) (append arguments environment))))))
+    (unless (%map-user-range space (- %+stack-top+ (%page-up (* 2 bytes))) %+stack-top+)
+      (error "No memory left for the program's stack.")))
   (let ((top %+stack-top+))
     (flet ((put-string (string)
              (let ((b (make-array (1+ (length string)) :element-type '(unsigned-byte 8) :initial-element 0)))
@@ -390,15 +463,27 @@ RSI 48, RDI 56, R8 64, R9 72, R10 80, R11 88)."
 (defun %syscall (frame block)
   "Static root slot 15: a ring-3 thread's SYSCALL, with its frame's address and its block.  Returns
 the call's result, or NIL to end the thread."
-  (let ((process (%process-of-thread (%current-thread-object))))
-    (if (null process)
-        (- %+enosys+)
-        (handler-case (%syscall-dispatch process frame block)
-          (error (condition)
-            (ignore-errors
-             (format *error-output* "~&;; system call ~D of ~A failed: ~A~%"
-                     (%frame-word frame 0) (process-path process) condition))
-            (- %+efault+))))))
+  (let ((process (%process-of-thread (%current-thread-object)))
+        (exception (/= 0 (%frame-word frame 128))))
+    (cond ((and exception (null process))
+           ;; a ring-3 thread without a process (the kernel's tests): reported, and it ends
+           (format *error-output* "~&DJOS: a thread took exception ~D at RIP ~X, CR2 ~X; the thread ends~%"
+                   (%mem-ref32 (+ block #x78)) (%frame-word frame 136) (%frame-word block #x90))
+           nil)
+          ((null process) (- %+enosys+))
+          (exception
+           (handler-case (%user-exception process frame block)
+             (error (condition)
+               (ignore-errors (format *error-output* "~&;; an exception of ~A: ~A~%" (process-path process) condition))
+               (%process-finish process nil 11)
+               nil)))
+          (t
+           (handler-case (let ((%*demand-process* process)) (%syscall-dispatch process frame block))
+             (error (condition)
+               (ignore-errors
+                (format *error-output* "~&;; system call ~D of ~A failed: ~A~%"
+                        (%frame-word frame 0) (process-path process) condition))
+               (- %+efault+)))))))
 
 (defun %syscall-dispatch (process frame block)
   (let* ((number (%frame-word frame 0))
@@ -438,8 +523,10 @@ the call's result, or NIL to end the thread."
                    (t (let ((new (case a2 (0 a1) (1 (+ (%fdes-position d) a1))
                                    (2 (+ (length (%fdes-data d)) a1)) (t -1))))
                         (if (< new 0) (- %+einval+) (setf (%fdes-position d) new)))))))
-        (9 (%sys-mmap process a0 a1 a3 a4))                                                 ; mmap
-        ((10 11 28) 0)                                                                     ; mprotect, munmap, madvise
+        (9 (%sys-mmap process a0 a1 a2 a3))                                                 ; mmap
+        (10 (%sys-mprotect process a0 a1 a2))                                              ; mprotect
+        (11 (%sys-munmap process a0 a1))                                                   ; munmap
+        (28 0)                                                                             ; madvise
         (12 (%sys-brk process a0))                                                         ; brk
         ((13 14 131) 0)                                                                    ; rt_sigaction, rt_sigprocmask, sigaltstack
         (16 (- %+enotty+))                                                                 ; ioctl: no terminal
@@ -468,7 +555,7 @@ the call's result, or NIL to end the thread."
                                 (setf (aref (process-descriptors process) a1) d)
                                 a1))))
         (39 (process-pid process))                                                         ; getpid
-        ((60 231) (%process-exit process (logand a0 255)) nil)                             ; exit, exit_group
+        ((60 231) (%process-finish process (logand a0 255) nil) nil)                       ; exit, exit_group
         (63 (let ((b (make-array 390 :element-type '(unsigned-byte 8) :initial-element 0)))  ; uname
               (loop for field in '("Linux" "djos" "5.15.0-djos" "#1 DJOS" "x86_64" "(none)")
                     for i from 0
@@ -519,39 +606,97 @@ the call's result, or NIL to end the thread."
         (t (- %+enosys+))))))
 
 (defun %sys-brk (process address)
-  "brk: moves the break to ADDRESS when it is above the heap's start and memory remains; returns the
-break."
-  (let ((old (process-break process)))
-    (when (and (> address old) (< address (+ (process-break-start process) #x40000000)))
-      (when (%map-user-range (process-space process) old address)
-        (setf (process-break process) address)))
-    (when (and (>= address (process-break-start process)) (< address old))
-      (setf (process-break process) address))   ; the pages stay mapped (step 5)
+  "brk: moves the break to ADDRESS when it lies above the heap's start, within a GiB of it, and
+clear of other mappings; returns the break.  The heap's pages are filled on first touch."
+  (let ((start (process-break-start process)) (old (process-break process)))
+    (when (and (>= address start) (< address (+ start #x40000000)))
+      (let ((old-end (%page-up old)) (new-end (%page-up address)))
+        (cond ((> new-end old-end)
+               (unless (find-if (lambda (v) (and (< (%vma-start v) new-end) (< old-end (%vma-end v))))
+                                (process-maps process))
+                 (%vma-add process start new-end 3)
+                 (setf (process-break process) address)))
+              (t (when (< new-end old-end)
+                   (%user-unmap (process-space process) new-end (floor (- old-end new-end) 4096)))
+                 (%vma-remove process new-end old-end)
+                 (when (> new-end start) (%vma-add process start new-end 3))
+                 (setf (process-break process) address)))))
     (process-break process)))
 
-(defun %sys-mmap (process address length flags fd)
-  "Anonymous private or shared memory only, zeroed; at ADDRESS with MAP_FIXED, else above the last."
-  (declare (ignore fd))
+(defun %linux-protection (prot)
+  "PROT_READ 1, PROT_WRITE 2, PROT_EXEC 4: the same bits as a mapping's."
+  (logand prot 7))
+
+(defun %sys-mmap (process address length prot flags)
+  "Anonymous memory only, filled with zeros on first touch: at ADDRESS with MAP_FIXED (whatever was
+there unmapped), else above the last."
   (cond ((not (logtest flags #x20)) (- %+enodev+))          ; MAP_ANONYMOUS
         ((<= length 0) (- %+einval+))
-        (t (let* ((size (* 4096 (ceiling length 4096)))
+        (t (let* ((size (%page-up length))
                   (start (if (logtest flags #x10)          ; MAP_FIXED
                              address
                              (prog1 (process-map-next process)
-                               (incf (process-map-next process) size)))))
-             (cond ((/= 0 (logand start 4095)) (- %+einval+))
-                   ((not (%map-user-range (process-space process) start (+ start size))) (- %+enomem+))
-                   ((logtest flags #x10)
-                    ;; a fixed mapping over pages already there reads zeros, as a new one does
-                    (%user-write (process-space process) start (make-array size :element-type '(unsigned-byte 8) :initial-element 0))
-                    start)
-                   (t start))))))
+                               (incf (process-map-next process) (+ size 4096))))))
+             (cond ((or (/= 0 (logand start 4095)) (>= (+ start size) #x800000000000)) (- %+einval+))
+                   (t (when (logtest flags #x10) (%sys-munmap process start size))
+                      (%vma-add process start (+ start size) (%linux-protection prot))
+                      start))))))
 
-(defun %process-exit (process status)
-  (setf (process-status process) status)
+(defun %sys-munmap (process address length)
+  (cond ((or (/= 0 (logand address 4095)) (<= length 0)) (- %+einval+))
+        (t (let ((end (+ address (%page-up length))))
+             (%user-unmap (process-space process) address (floor (- end address) 4096))
+             (%vma-remove process address end)
+             0))))
+
+(defun %sys-mprotect (process address length prot)
+  "Changes the protection of the mapped part of the range; -ENOMEM when part of it is unmapped."
+  (let ((end (+ address (%page-up length))) (protection (%linux-protection prot)))
+    (cond ((/= 0 (logand address 4095)) (- %+einval+))
+          ((loop for a from address below end by 4096 thereis (null (%vma-at process a))) (- %+enomem+))
+          (t (%vma-add process address end protection)
+             (%protect-pages (process-space process) address end protection)
+             0))))
+
+;;; Exceptions (D86)
+
+(defun %exception-signal (vector)
+  "The signal Linux sends for an exception's VECTOR."
+  (case vector
+    ((0 16 19) 8)                       ; #DE, #MF, #XM: SIGFPE
+    (6 4)                               ; #UD: SIGILL
+    ((1 3) 5)                           ; #DB, #BP: SIGTRAP
+    (17 7)                              ; #AC: SIGBUS
+    (t 11)))                            ; SIGSEGV
+
+(defun %user-exception (process frame block)
+  "An exception PROCESS's thread took in ring 3: a page fault in a mapping that allows the access
+gets its page and the thread goes on (T); anything else ends the process with a signal (NIL)."
+  (let* ((vector (%mem-ref32 (+ block #x78)))
+         (code (%frame-word block #x88))
+         (address (%frame-word block #x90))
+         (v (and (= vector 14) (%vma-at process address)))
+         (protection (if v (%vma-protection v) 0)))
+    (declare (ignore frame))
+    (cond ((and v (not (logbitp 0 code))           ; not present
+                (if (logbitp 1 code) (logbitp 1 protection) (/= protection 0))
+                (or (not (logbitp 4 code)) (logbitp 2 protection)))
+           (let* ((space (process-space process)) (page (logandc2 address 4095)))
+             (when (eql 0 (%user-map space page))
+               (%process-finish process nil 9)      ; no memory: Linux's OOM killer sends SIGKILL
+               (return-from %user-exception nil))
+             (unless (= protection 7) (%protect-pages space page (+ page 4096) protection))
+             t))
+          (t (%process-finish process nil (%exception-signal vector))
+             nil))))
+
+(defun %process-finish (process exit-code signal)
+  "Records how PROCESS ended and closes its descriptors; the first of several endings counts."
+  (unless (or (process-exit-code process) (process-signal process))
+    (setf (process-exit-code process) exit-code (process-signal process) signal))
   (%process-close-all process)
   (let ((thread (process-thread process)))
-    (setf (thread-results thread) (list status)
+    (setf (thread-results thread) (list exit-code)
           (thread-finished thread) t)))
 
 (defun %syscall-install ()
@@ -570,38 +715,93 @@ the volume in memory, where a file may be text)."
     (unless bytes (error 'file-error :pathname pathname))
     bytes))
 
-(defun run-program (program &key arguments environment (directory "/")
+(defun run-program (program &key arguments environment (directory "/") (wait t)
                                  (output *standard-output*) (error-output *error-output*))
   "Runs PROGRAM, a Linux x86-64 executable (its pathname, or its bytes), in ring 3 with ARGUMENTS
 after argv[0] and ENVIRONMENT (strings \"NAME=value\"), in the working DIRECTORY; what it writes on
-descriptors 1 and 2 goes to OUTPUT and ERROR-OUTPUT.  Waits for it and returns its exit status, or
-NIL when the kernel ended it (an exception it took)."
+descriptors 1 and 2 goes to OUTPUT and ERROR-OUTPUT.  With WAIT (the default), waits for it and
+returns its exit status, or NIL and the signal when a signal ended it; without, returns the
+PROCESS, for PROCESS-WAIT, PROCESS-KILL and PROCESS-STATUS."
   (let* ((path (if (typep program '(or string pathname)) (namestring program) "program"))
          (bytes (if (typep program '(or string pathname)) (%program-octets program) program))
          (space (%address-space-create)))
     (when (eql space 0) (error "No memory left for an address space."))
-    (multiple-value-bind (entry phdr phnum top) (%elf-load space bytes)
-      (let* ((rsp (%initial-stack space (cons path arguments) environment entry phdr phnum))
-             (thread (%make-thread path nil))
-             (process (%make-process space path thread output error-output)))
-        (setf (process-pid process) (call-with-mutex %*process-lock* (lambda () (prog1 %*next-pid* (incf %*next-pid*))))
-              (process-cwd process) (%normalize-path directory "/")
-              (process-break-start process) (* 4096 (ceiling top 4096))
-              (process-break process) (* 4096 (ceiling top 4096)))
-        (dotimes (fd 3)
-          (%fd-install process (make-%file-descriptor :kind :console :writable (/= fd 0)
-                                                      :direction (case fd (0 :input) (1 :output) (t :error)))))
-        ;; registered before the thread runs: its first system call looks for it
-        (call-with-mutex %*process-lock* (lambda () (push (cons thread process) %*processes*)))
-        (unwind-protect
-             (let ((block (%user-thread-create space entry rsp thread)))
-               (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
-               (setf (thread-block thread) block
-                     (thread-id thread) (%mem-ref32 (+ block #xE8)))
-               (loop until (%thread-done-p thread) do (sleep 1/100))
-               (process-status process))
-          (%process-close-all process)
-          (call-with-mutex %*process-lock*
-                           (lambda () (setq %*processes* (remove thread %*processes* :key #'car)))))))))
+    (let ((thread (%make-thread path nil)) (process nil) (started nil))
+      (unwind-protect
+           (multiple-value-bind (entry phdr phnum top maps) (%elf-load space bytes)
+             (let ((rsp (%initial-stack space (cons path arguments) environment entry phdr phnum)))
+               (setq process (%make-process space path thread output error-output))
+               (setf (process-pid process) (call-with-mutex %*process-lock* (lambda () (prog1 %*next-pid* (incf %*next-pid*))))
+                     (process-cwd process) (%normalize-path directory "/")
+                     (process-break-start process) (%page-up top)
+                     (process-break process) (%page-up top)
+                     (process-maps process)
+                     (cons (%make-vma (- %+stack-top+ %+stack-bytes+) %+stack-top+ 3) maps))
+               (dotimes (fd 3)
+                 (%fd-install process (make-%file-descriptor :kind :console :writable (/= fd 0)
+                                                             :direction (case fd (0 :input) (1 :output) (t :error)))))
+               ;; registered before the thread runs: its first system call looks for it
+               (call-with-mutex %*process-lock* (lambda () (push (cons thread process) %*processes*)))
+               (let ((block (%user-thread-create space entry rsp thread)))
+                 (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
+                 (setf (thread-block thread) block
+                       (thread-id thread) (%mem-ref32 (+ block #xE8))
+                       started t))))
+        (unless started
+          (when process
+            (call-with-mutex %*process-lock*
+                             (lambda () (setq %*processes* (remove thread %*processes* :key #'car)))))
+          (%address-space-free space)))
+      (if wait
+          (progn (process-wait process)
+                 (values (process-exit-code process) (process-signal process)))
+          process))))
 
-(import '(run-program process process-p process-status process-path) "COMMON-LISP-USER")
+(defun process-wait (process)
+  "Waits until PROCESS has ended, then gives its address space back (D86); returns PROCESS."
+  (let ((thread (process-thread process)))
+    (loop until (%thread-done-p thread) do (sleep 1/100))
+    ;; done may come a moment before the thread leaves the CPU: its block ends up dead or reused
+    (loop until (%thread-gone-p thread) do (sleep 1/1000))
+    (call-with-mutex
+     %*process-lock*
+     (lambda ()
+       (unless (process-released process)
+         (unless (or (process-exit-code process) (process-signal process))
+           ;; the kernel ended it without Lisp knowing why (PROCESS-KILL, or an exception Lisp did
+           ;; not see): SIGKILL
+           (setf (process-signal process) 9))
+         (%process-close-all process)
+         (%address-space-free (process-space process))
+         (setf (process-released process) t)
+         (setq %*processes* (remove thread %*processes* :key #'car)))))
+    process))
+
+(defun process-kill (process &optional (signal 9))
+  "Ends PROCESS as SIGNAL would (only SIGKILL's ending so far): its thread leaves at its next return
+to ring 3, within a timer tick if it runs there."
+  (let ((block (thread-block (process-thread process))))
+    (call-with-mutex %*process-lock*
+                     (lambda ()
+                       (unless (or (process-exit-code process) (process-signal process))
+                         (setf (process-signal process) signal))))
+    (unless (%thread-done-p (process-thread process))
+      (%mem-set32 (+ block #x7C) 1))
+    process))
+
+(defun process-status (process)
+  ":RUNNING, :EXITED or :SIGNALED, as SBCL's SB-EXT:PROCESS-STATUS."
+  (cond ((not (%thread-done-p (process-thread process))) :running)
+        ((process-exit-code process) :exited)
+        (t :signaled)))
+
+(defun process-alive-p (process) (eq (process-status process) :running))
+
+(defun pool-frames-used ()
+  "Frames of the kernel's frame pool in use: page tables and pages of address spaces, and of memory
+regions (D70, D86)."
+  (%interrupt-field 312))
+
+(import '(run-program process process-p process-status process-exit-code process-signal process-path
+          process-pid process-wait process-kill process-alive-p pool-frames-used)
+        "COMMON-LISP-USER")

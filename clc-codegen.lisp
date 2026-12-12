@@ -1889,6 +1889,27 @@ unwind entries pushed there, and the value context CTX of the block."
   ;; memory at ADDRESS; the bytes copied
   (user-copy-primitive 1 args ctx))
 
+(defprim djos-system::%user-unmap (3) (args ctx)
+  ;; (%user-unmap pml4 address pages): unmaps the ring-3 pages mapped in the range, their frames back
+  ;; to the pool (D86); the pages unmapped
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(call :generic-user-unmap) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%user-protect (4) (args ctx)
+  ;; (%user-protect pml4 address pages protection): bit 0 read, 1 write, 2 execute, 0 none, for the
+  ;; pages mapped in the range (D86); the pages changed
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(sar :r10 1) '(call :generic-user-protect) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%address-space-free (1) (args ctx)
+  ;; (%address-space-free pml4): every frame of an address space no thread runs in, back to the pool
+  ;; (D86)
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(call :generic-address-space-free) `(mov :eax ,+nil+))
+  (pa-end) (single ctx))
+
 (defprim djos-system::%user-query (2) (args ctx)
   ;; (%user-query pml4 address): the frame (identity address) of the ring-3 page mapped at ADDRESS's
   ;; page, or 0; maps nothing

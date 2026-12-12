@@ -1122,3 +1122,83 @@ ring 3, an address space of its own and system calls. The kernel is not ready fo
    beside it.
 3. SYSCALL with `write` and `exit_group`, then a minimal static ELF.
 4. `GENERIC-USER-COPY`, SMEP and SMAP, and file descriptors on streams.
+
+## D86. A foreign process's memory and lifetime: mappings kept in Lisp, faults handled in Lisp, every frame back to the pool when it ends (proposed)
+**Status.** Proposed; built as STRATEGY.md M11 step 5 (2026-12-12, validation-kernel-and-compiler.md).
+
+**Problem.** After D85, a program's pages were all mapped at load and never given back.
+- Anonymous `mmap` and the stack took their whole size in frames at once.
+- `munmap` and `mprotect` succeeded without doing anything.
+- An exception in ring 3 ended the thread from kernel text, and Lisp learnt only that the
+  thread had gone, not why.
+- The frames of an ended process's address space, and its page tables, stayed taken, so a
+  workload that starts many short programs (a shell) exhausted the frame pool.
+
+**Decision.**
+- **Mappings live in Lisp.** A process keeps a list of mappings (`%vma`: page-aligned start and
+  end, protection bits read 1, write 2, execute 4). The kernel's page tables hold only the pages
+  filled so far.
+  - At load, the image's `PT_LOAD` pages are mapped and written, then given the union of the
+    protections of the segments on each page. The top pages of the stack are mapped too, for
+    the initial stack.
+  - Everything else is filled on the first touch: anonymous `mmap`, the `brk` heap, and the
+    rest of an 8 MiB stack mapping.
+  - A system call's copy that meets a page of a mapping not yet filled fills it first, as the
+    program's own touch would. So `read` into an untouched buffer works.
+- **Ring-3 exceptions go to Lisp.**
+  - Which vectors: those D79 already treats as a program's own (#DE, #BP, #OF, #BR, #UD, #NM,
+    #NP, #SS, #GP, #PF, #MF, #AC, #XM). From CPL 3, `:isr-common` sends them to `:user-fault`.
+  - How: `:user-fault` records the vector, error code and CR2 in the thread block (`:fault`,
+    `:fault-code`, `:fault-address`). It builds the SYSCALL frame with `#x100` in its vector
+    slot, and calls the dispatcher in static root slot 15 the way a system call does (outside
+    kernel text, interrupts on).
+  - The dispatcher returns NIL to end the thread, anything else to resume it unchanged.
+  - A not-present #PF inside a mapping whose protection allows the access gets a zeroed page,
+    and the thread resumes.
+  - Anything else ends the process with Linux's signal for the vector: SIGFPE for #DE/#MF/#XM,
+    SIGILL for #UD, SIGTRAP for #DB/#BP, SIGBUS for #AC, SIGSEGV otherwise.
+  - A ring-3 thread without a process is reported on the error output and ends, as before.
+  - NMI, #DF and #MC taken while ring 3 runs still panic: they are not the program's doing.
+- **Three kernel routines change a process's tables**, under `:klock`:
+  - `GENERIC-USER-UNMAP` clears the pages mapped in a range and gives their frames back;
+  - `GENERIC-USER-PROTECT` rewrites the entries mapped in a range. A page stays present, so its
+    frame stays the page's. PROT_NONE clears the user bit, so ring 3 faults and the kernel's copy
+    refuses it. Execute-disable needs EFER.NXE.
+  - `GENERIC-ADDRESS-SPACE-FREE` gives back every frame of the lower half, pages and tables,
+    and the PML4.
+
+  No TLB shootdown is needed while a process has one thread. Every CPU runs on the kernel's CR3
+  until it returns to ring 3, and loading a process's CR3 there drops its old entries (user
+  pages are not global; PCID is off). STRATEGY.md M11 step 6 (`clone`) must revisit this.
+- **Copies to ring 3 need a writable page.** `GENERIC-USER-COPY` refuses a read-only page as it
+  refuses a missing one.
+- **Ending.**
+  - `exit` and `exit_group` record the status, a fault records the signal, and `process-kill`
+    (SIGKILL) sets the thread's `:kill` word. `:irq-return-user` then ends the thread instead of
+    returning to ring 3, within a tick if it runs there.
+  - `process-wait` waits until the thread has left the CPU (its block dead or reused). It then
+    closes the descriptors and gives the address space back, once.
+  - `run-program` returns the exit status, or NIL and the signal. With `:wait nil` it returns
+    the process, as SBCL's `run-program` does (`process-status` :running, :exited or :signaled,
+    `process-exit-code`, `process-wait`, `process-kill`).
+- **Accounting.** Interrupt field `:frames-used` counts the pool's frames handed out and not
+  given back (`pool-frames-used`).
+
+**Alternatives.**
+- *Keep the page tables as the only record of a process's memory* (no Lisp mappings). Demand
+  filling then needs software bits for "may be filled, with this protection" in non-present
+  entries, and every table level made in advance for a reservation of gigabytes. Lisp's list is
+  simpler, and the fault already runs in Lisp.
+- *Handle demand faults in kernel text*, as D73's region faults run their pager in Lisp only
+  for some regions. A program's faults are rare next to its system calls, and Lisp has the
+  mappings.
+- *Shootdowns at every unmap.* Not needed with one thread per process (above). They come with
+  threads.
+
+**Consequences.**
+- Memory a program never touches costs nothing. busybox, its stack and its heap take only what
+  they use.
+- 1,000 short programs in a row, a sixth of them faulting in five different ways, leave the
+  pool exactly where it was. A program spinning in ring 3 is killed within a tick.
+- Not covered: copy-on-write and file-backed `mmap` (step 7), `fork` (step 8), signal delivery
+  to handlers (step 6). Several threads per process need shootdowns at unmap and protect.

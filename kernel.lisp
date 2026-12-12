@@ -1329,6 +1329,25 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     ;; stack overflow.  Only the vectors a program's own code can raise qualify (#DE, #BP, #OF,
     ;; #BR, #UD, #NM, #NP, #SS, #GP, #PF, #MF, #AC, #XM); NMI, #DF, #MC and the rest still halt.
     (:label :isr-common)
+    ;; from ring 3 (D86), one of the vectors a program's own code raises: to Lisp, as a system
+    ;; call is (:USER-FAULT)
+    (push :rax)
+    (push :rcx)
+    (mov :rcx (@ (+ :rsp 16)))           ; the vector
+    (mov :eax #xB78F9)                   ; vectors 0, 3-7, 11-14, 16, 17 and 19
+    (shr :eax :cl)
+    (test :al 1)
+    (je :isr-common-kernel)
+    (mov :eax #x60227D00)                ; vectors 8, 10-14, 17, 21, 29 and 30 push an error code
+    (shr :eax :cl)
+    (and :eax 1)
+    (shl :eax 3)
+    (add :rax :rsp)
+    (test :byte (@ (+ :rax 32)) 3)       ; the saved CS
+    (jne :user-fault)
+    (:label :isr-common-kernel)
+    (pop :rcx)
+    (pop :rax)
     (cmp :qword ,(interrupt-field :scheduler) 0)
     (je :isr-common-panic)
     (mov :rax ,(cpu-field :current-thread))
@@ -1447,7 +1466,8 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     :frame-limit 280                     ; and its end
     :free-frames 288                     ; frames given back by unmaps, linked through word 0
     :nx 296                              ; 1 when EFER.NXE is on, so a PTE may carry XD
-    :tlb-shootdowns 304)                 ; synchronous shootdowns (TLB-SHOOTDOWN) so far
+    :tlb-shootdowns 304                  ; synchronous shootdowns (TLB-SHOOTDOWN) so far
+    :frames-used 312)                    ; frames of the pool handed out and not given back (D86)
   "Byte offsets of the interrupt state block's fields.")
 
 (defconstant +timer-vector+ #xF8 "VEC_TIMER (OS.md 4.1).")
@@ -1799,6 +1819,7 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (lea :rdx (@ (+ :rax 4096)))
     (mov ,(interrupt-field :frame-next) :rdx)
     (:label :frame-allocate-zero)
+    (add :qword ,(interrupt-field :frames-used) 1)
     (push :rax)
     (mov :rdi :rax)
     (mov :ecx 512)
@@ -1811,6 +1832,7 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (ret)
     ;; FRAME-FREE: RAX = a frame of the pool, given back.  Under the kernel lock.  Clobbers RCX.
     (:label :frame-free)
+    (sub :qword ,(interrupt-field :frames-used) 1)
     (mov :rcx ,(interrupt-field :free-frames))
     (mov (@ :rax) :rcx)
     (mov ,(interrupt-field :free-frames) :rax)
@@ -2377,6 +2399,11 @@ on thread 0 alone."
       (and :rsi :rax)
       (cmp :esi 5)
       (jne :user-copy-done)
+      (test :r11 :r11)
+      (je :user-copy-readable)
+      (test :al 2)                       ; to ring 3: writable too
+      (je :user-copy-done)
+      (:label :user-copy-readable)
       (mov :rsi ,+pte-frame-mask+)
       (and :rsi :rax)
       (mov :eax :edx)
@@ -2403,6 +2430,201 @@ on thread 0 alone."
       (jmp :user-copy-page)
       (:label :user-copy-done)
       (mov :rax :r8)
+      (call :kunlock)
+      (ret)
+      ;; USER-LEAF (D86): RBX = a PML4, RDX = a lower-half address.  RSI = the address of the entry
+      ;; for RDX's page in its last table; or RSI = 0 when a table on the way is missing, with RDX
+      ;; moved to the first address past what that table would map.  Clobbers RAX and RCX.
+      (:label :user-leaf)
+      (mov :rsi :rbx)
+      (mov :rax :rdx)
+      (shr :rax 39)
+      (and :eax 511)
+      (mov :rax (@ (+ :rsi (* :rax 8))))
+      (test :al 1)
+      (jne :user-leaf-39)
+      (mov :rcx #x7FFFFFFFFF)
+      (or :rdx :rcx)
+      (add :rdx 1)
+      (xor :esi :esi)
+      (ret)
+      (:label :user-leaf-39)
+      (mov :rsi ,+pte-frame-mask+)
+      (and :rsi :rax)
+      (mov :rax :rdx)
+      (shr :rax 30)
+      (and :eax 511)
+      (mov :rax (@ (+ :rsi (* :rax 8))))
+      (test :al 1)
+      (jne :user-leaf-30)
+      (mov :rcx #x3FFFFFFF)
+      (or :rdx :rcx)
+      (add :rdx 1)
+      (xor :esi :esi)
+      (ret)
+      (:label :user-leaf-30)
+      (mov :rsi ,+pte-frame-mask+)
+      (and :rsi :rax)
+      (mov :rax :rdx)
+      (shr :rax 21)
+      (and :eax 511)
+      (mov :rax (@ (+ :rsi (* :rax 8))))
+      (test :al 1)
+      (jne :user-leaf-21)
+      (mov :rcx #x1FFFFF)
+      (or :rdx :rcx)
+      (add :rdx 1)
+      (xor :esi :esi)
+      (ret)
+      (:label :user-leaf-21)
+      (mov :rsi ,+pte-frame-mask+)
+      (and :rsi :rax)
+      (mov :rax :rdx)
+      (shr :rax 12)
+      (and :eax 511)
+      (lea :rsi (@ (+ :rsi (* :rax 8))))
+      (ret)
+      ;; USER-UNMAP (export GENERIC-USER-UNMAP; D86): RAX = a PML4, RCX = a page-aligned lower-half
+      ;; address, R9 = pages.  Unmaps every page mapped in the range and gives its frame back to the
+      ;; pool; tables stay until ADDRESS-SPACE-FREE.  Returns RAX = the pages unmapped.  No TLB
+      ;; holds them: every CPU runs on the kernel's CR3 until it returns to ring 3, and loading a
+      ;; process's CR3 flushes its entries (one thread per process; D86).
+      (:label :user-unmap)
+      (call :klock)
+      (mov :rbx :rax)
+      (mov :rdx :rcx)
+      (shl :r9 12)
+      (lea :r10 (@ (+ :rcx :r9)))
+      (xor :r11d :r11d)
+      (:label :user-unmap-loop)
+      (cmp :rdx :r10)
+      (jae :user-unmap-done)
+      (call :user-leaf)
+      (test :rsi :rsi)
+      (je :user-unmap-loop)
+      (mov :rax (@ :rsi))
+      (test :rax :rax)
+      (je :user-unmap-next)
+      (mov :qword (@ :rsi) 0)
+      (mov :rcx ,+pte-frame-mask+)
+      (and :rax :rcx)
+      (call :frame-free)
+      (add :r11 1)
+      (:label :user-unmap-next)
+      (add :rdx 4096)
+      (jmp :user-unmap-loop)
+      (:label :user-unmap-done)
+      (mov :rax :r11)
+      (call :kunlock)
+      (ret)
+      ;; USER-PROTECT (export GENERIC-USER-PROTECT; D86): RAX = a PML4, RCX = a page-aligned
+      ;; lower-half address, R9 = pages, R10 = protection (bit 0 read, 1 write, 2 execute; 0 none).
+      ;; Rewrites the entry of every page mapped in the range: present always, so its frame stays
+      ;; the page's; user unless the protection is none; writable for write; execute-disable
+      ;; without execute when EFER.NXE is on.  Returns RAX = the pages changed.
+      (:label :user-protect)
+      (call :klock)
+      (mov :rbx :rax)
+      (mov :rdx :rcx)
+      (shl :r9 12)
+      (lea :r9 (@ (+ :rcx :r9)))
+      (mov :r8d 1)                       ; present
+      (test :r10 :r10)
+      (je :user-protect-bits)
+      (or :r8d 4)                        ; user
+      (test :r10d 2)
+      (je :user-protect-read)
+      (or :r8d 2)                        ; writable
+      (:label :user-protect-read)
+      (test :r10d 4)
+      (jne :user-protect-bits)
+      (cmp :qword ,(interrupt-field :nx) 0)
+      (je :user-protect-bits)
+      (mov :rax #x8000000000000000)      ; execute-disable
+      (or :r8 :rax)
+      (:label :user-protect-bits)
+      (xor :r11d :r11d)
+      (:label :user-protect-loop)
+      (cmp :rdx :r9)
+      (jae :user-protect-done)
+      (call :user-leaf)
+      (test :rsi :rsi)
+      (je :user-protect-loop)
+      (mov :rax (@ :rsi))
+      (test :rax :rax)
+      (je :user-protect-next)
+      (mov :rcx ,+pte-frame-mask+)
+      (and :rax :rcx)
+      (or :rax :r8)
+      (mov (@ :rsi) :rax)
+      (add :r11 1)
+      (:label :user-protect-next)
+      (add :rdx 4096)
+      (jmp :user-protect-loop)
+      (:label :user-protect-done)
+      (mov :rax :r11)
+      (call :kunlock)
+      (ret)
+      ;; FREE-TABLE (D86): RSI = a table of a ring-3 address space, EDX = its level (3 a PDPT, 2 a
+      ;; PD, 1 a page table).  Gives back to the pool every frame its entries hold, the tables below
+      ;; first.  Keeps RSI and RDX.  Clobbers RAX, RCX and R8.  Under the kernel lock.
+      (:label :free-table)
+      (push :rbx)
+      (xor :ebx :ebx)
+      (:label :free-table-loop)
+      (mov :rax (@ (+ :rsi (* :rbx 8))))
+      (test :rax :rax)
+      (je :free-table-next)
+      (mov :rcx ,+pte-frame-mask+)
+      (and :rax :rcx)
+      (cmp :edx 1)
+      (je :free-table-frame)
+      (push :rsi)
+      (push :rdx)
+      (push :rax)
+      (mov :rsi :rax)
+      (sub :edx 1)
+      (call :free-table)
+      (pop :rax)
+      (pop :rdx)
+      (pop :rsi)
+      (:label :free-table-frame)
+      (call :frame-free)
+      (:label :free-table-next)
+      (add :ebx 1)
+      (cmp :ebx 512)
+      (jb :free-table-loop)
+      (pop :rbx)
+      (ret)
+      ;; ADDRESS-SPACE-FREE (export GENERIC-ADDRESS-SPACE-FREE; D86): RAX = a PML4 no thread runs
+      ;; in any more.  Gives back every frame of its lower half (pages and tables) and the PML4.
+      (:label :address-space-free)
+      (call :klock)
+      (push :rax)
+      (mov :rdi :rax)
+      (xor :r9d :r9d)
+      (:label :address-space-free-loop)
+      (mov :rax (@ (+ :rdi (* :r9 8))))
+      (test :rax :rax)
+      (je :address-space-free-next)
+      (mov :rcx ,+pte-frame-mask+)
+      (and :rax :rcx)
+      (push :rdi)
+      (push :r9)
+      (push :rax)
+      (mov :rsi :rax)
+      (mov :edx 3)
+      (call :free-table)
+      (pop :rax)
+      (call :frame-free)
+      (pop :r9)
+      (pop :rdi)
+      (:label :address-space-free-next)
+      (add :r9d 1)
+      (cmp :r9d 256)
+      (jb :address-space-free-loop)
+      (pop :rax)
+      (call :frame-free)
       (call :kunlock)
       (ret)
       ;; USER-QUERY (export GENERIC-USER-QUERY; D85): RAX = a PML4, RCX = a lower-half address.
@@ -3088,8 +3310,11 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     ;; entry stack, the other registers come from the frame, and ENTRY-EXIT, at its alias, loads
     ;; the thread's CR3, RAX and ring 3's GS and returns.
     (:label :irq-return-user)
-    ;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4); the frame keeps the registers
+    ;; a thread told to end (D86) ends here, never back in ring 3
     (mov :rdi ,(cpu-field :current-thread))
+    (cmp :dword (@ (+ :rdi ,(thread-offset :kill))) 0)
+    (jne :thread-exit)
+    ;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4); the frame keeps the registers
     (mov :rcx (@ (+ :rdi ,(thread-offset :control-stack-high))))
     (:data :byte #x48 #x0F #xAE #x89 #x00 #xFE #xFF #xFF)   ; fxrstor64 [rcx-512]
     (mov :rax (@ (+ :rdi ,(thread-offset :fs-base))))
@@ -3119,9 +3344,42 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     ;; SYSCALL-COMMON (D85, STRATEGY.md M11 step 3): RSP = the frame SYSCALL-ENTRY built, interrupts
     ;; off.  With the registers Lisp needs (R12, R13, R15) and interrupts on, calls the function in
     ;; static root slot 15 with the frame's address and the thread's block, as fixnums.  It returns
-    ;; the call's result, which goes to the frame's RAX, or NIL, which ends the thread.  Without a
+    ;; the call's result, which goes to the frame's RAX, or NIL, which ends the thread; for an
+    ;; exception (USER-FAULT, vector slot #x100) any other value resumes the thread unchanged.  Without a
     ;; function the result is -ENOSYS.  The Lisp call runs outside kernel text, so it is preempted
     ;; and parked like any Lisp code; the collector never scans the frame (RUNNING-STACK-WORDS).
+    ;; USER-FAULT (D86): an exception taken in ring 3, on the thread's kernel stack (ENTRY-COMMON
+    ;; moved it there) with [RSP] = RCX, RAX, the vector, the error code if any, then the CPU's
+    ;; frame.  Records the vector, error code and CR2 in the thread's block, then builds the frame
+    ;; SYSCALL-ENTRY builds, with #x100 in its vector slot, and goes on as a system call does.
+    (:label :user-fault)
+    (push :rdx)
+    (mov :rdx ,(cpu-field :current-thread))
+    (mov :rcx (@ (+ :rsp 24)))
+    (mov (@ (+ :rdx ,(thread-offset :fault))) :ecx)
+    (mov :qword (@ (+ :rdx ,(thread-offset :fault-code))) 0)
+    (mov :eax #x60227D00)
+    (shr :eax :cl)
+    (and :eax 1)
+    (je :user-fault-no-code)
+    (mov :rcx (@ (+ :rsp 32)))
+    (mov (@ (+ :rdx ,(thread-offset :fault-code))) :rcx)
+    (:label :user-fault-no-code)
+    (mov :rcx :cr2)
+    (mov (@ (+ :rdx ,(thread-offset :fault-address))) :rcx)
+    (shl :eax 3)                         ; the CPU's frame starts at RSP + 32, + 8 after a code
+    (add :rax :rsp)
+    (add :rax 32)
+    (mov ,(cpu-field :entry-scratch) :rax)
+    (pop :rdx)
+    (pop :rcx)
+    (pop :rax)
+    (mov :rsp ,(cpu-field :entry-scratch))
+    (push #x100)                         ; the vector slot: an exception
+    ,@(loop for register in '(:r15 :r14 :r13 :r12 :r11 :r10 :r9 :r8 :rdi :rsi :rbp)
+            collect `(push ,register))
+    (push 0)
+    ,@(loop for register in '(:rbx :rdx :rcx :rax) collect `(push ,register))
     (:label :syscall-common)
     (cld)
     (mov :r13 ,(cpu-field :current-thread))
@@ -3149,11 +3407,18 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (lea :rsp (@ (+ :rbp 16)))
     (cmp :rdx ,djos-constants:+nil-descriptor+)
     (je :thread-exit)
+    (cmp :qword (@ (+ :rsp 128)) 0)
+    (jne :syscall-resume)               ; an exception the function handled: resume as it was
     (sar :rdx 1)
     (mov (@ :rsp) :rdx)
     (jmp :irq-return)
     (:label :syscall-none)
+    (cmp :qword (@ (+ :rsp 128)) 0)
+    (jne :thread-exit)                  ; an exception, and nothing to handle it
     (mov :qword (@ :rsp) -38)            ; ENOSYS
+    (jmp :irq-return)
+    (:label :syscall-resume)
+    (mov :qword (@ (+ :rsp 128)) 0)
     (jmp :irq-return)
     ;; The entry text (D85; OS.md 4.2): what an interrupt or exception runs before the kernel's own
     ;; stubs, at its alias in the entry area, which every address space maps.  The IDT's gates point
@@ -4064,7 +4329,7 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
 (defparameter *thread-fields*
   '(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
     :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
-    :interrupt-flags #x60 :gc-inhibit #x68 :cons-start #x80 :control-stack-low #x98
+    :interrupt-flags #x60 :gc-inhibit #x68 :fault #x78 :kill #x7C :cons-start #x80 :fault-code #x88 :fault-address #x90 :control-stack-low #x98
     :control-stack-high #xA0 :control-stack-guard #xA8 :cr3 #xB0 :fs-base #xB8 :cpu #xC0
     :wait-address #xC8 :wait-value #xD0 :wait-deadline #xD8 :saved-context #xE0 :thread-id #xE8 :state #xEC :runlight #x70
     :next-thread #xF0 :prev-thread #xF8)
@@ -4072,7 +4337,10 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
 block.  The kernel and the compilers use :CONS-FREE/:CONS-END (the cons region; the nursery's cons
 half for thread 0), :SELF and :LISP-THREAD; CLC also keeps its unwind chain in :CATCH-BLOCK and its
 binding chain in :BINDING-SP, and its values buffer at +VALUES-OFFSET+ (D45).  :CR3 is 0 for a
-Lisp thread and the PML4 of a ring-3 thread's address space (D85), whose FS base is :FS-BASE.")
+Lisp thread and the PML4 of a ring-3 thread's address space (D85), whose FS base is :FS-BASE.
+A ring-3 thread's last exception is in :FAULT (its vector, a 32-bit word), :FAULT-CODE (the error
+code) and :FAULT-ADDRESS (CR2); :KILL (32 bits), once not 0, ends it at its next return to ring 3
+(D86).")
 
 (defun running-stack-words (name)
   "RCX = the words of the running thread's stack from RSI up to its top, which a collection scans: on
@@ -4154,6 +4422,9 @@ label unique.  Keeps every other register."
     ("GENERIC-USER-MAP" :user-map)
     ("GENERIC-USER-QUERY" :user-query)
     ("GENERIC-USER-COPY" :user-copy)
+    ("GENERIC-USER-UNMAP" :user-unmap)
+    ("GENERIC-USER-PROTECT" :user-protect)
+    ("GENERIC-ADDRESS-SPACE-FREE" :address-space-free)
     ("GENERIC-THREAD-YIELD" :thread-yield)
     ("GENERIC-PA-YIELD" :pa-yield)
     ("GENERIC-WAIT-WORD" :wait-word)

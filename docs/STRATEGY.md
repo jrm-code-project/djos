@@ -80,7 +80,7 @@ deviation.
 | M8 | In part (D65): the CLC runtime saves an image (`save-lisp-and-die`: its heap and the objects of its units) that a genesis kernel boots in place of the initrd, relinking the code and relocating the heap. It is an LFB1 bundle, not a PE/COFF image with the kernel inside, and needs the kernel it was saved with. The listener disks boot `\djos.core` from any FAT volume, the data disk included, and fall back to the initrd when it doesn't fit (D67). The image carries its kernel: a disk with another kernel starts that one from memory and hands it the image (D68). The old session's images restore into a running session (D37). |
 | M9 | In part (D44): polled virtio-net with ARP, IPv4, ICMP, UDP, DHCP, DNS and client TCP, enough to fetch over HTTP; under Hyper-V, NetVSC (D66), so Quicklisp downloads there too. No USB, AHCI, e1000 or hardening. |
 | M10 | Not started. |
-| M11 | Steps 1-4 done (D85). Step 1: the per-CPU blocks, GDTs, TSSs, IST stacks and the IDT are in the entry area at PML4 slot 511, and GS base points there. Step 2: threads run in ring 3 in address spaces of their own, entering through the entry text's alias with SWAPGS and a CR3 switch; CLC-QEMU `ring3-thread`. Step 3: SYSCALL into a Lisp dispatcher, `run-program` loads a static `ET_EXEC` ELF and returns its exit status (`write`, `exit_group`); CLC-QEMU `elf-program`. Step 4: ring 3's XMM state and FS base kept across entries, `GENERIC-USER-COPY`, SMEP and SMAP, descriptors over the mount table, `brk`, anonymous `mmap`; a pinned static busybox runs `cat`, `ls`, `wc`, `sha256sum` and `sh -c` on FAT32 and LFS volumes (CLC-QEMU `busybox-on-volumes`, `ring3-state-preserved`). D85's four steps are built; steps 5-9 need decisions of their own. |
+| M11 | Steps 1-5 done (D85, D86). Step 1: the per-CPU blocks, GDTs, TSSs, IST stacks and the IDT are in the entry area at PML4 slot 511, and GS base points there. Step 2: threads run in ring 3 in address spaces of their own, entering through the entry text's alias with SWAPGS and a CR3 switch; CLC-QEMU `ring3-thread`. Step 3: SYSCALL into a Lisp dispatcher, `run-program` loads a static `ET_EXEC` ELF and returns its exit status (`write`, `exit_group`); CLC-QEMU `elf-program`. Step 4: ring 3's XMM state and FS base kept across entries, `GENERIC-USER-COPY`, SMEP and SMAP, descriptors over the mount table, `brk`, anonymous `mmap`; a pinned static busybox runs `cat`, `ls`, `wc`, `sha256sum` and `sh -c` on FAT32 and LFS volumes (CLC-QEMU `busybox-on-volumes`, `ring3-state-preserved`). D85's four steps are built. Step 5 (D86, proposed): mappings kept in Lisp and filled on first touch, ring-3 exceptions handled in Lisp (demand faults, or the process ends with SIGSEGV, SIGILL or SIGFPE), real `munmap`/`mprotect`, `process-kill`, and every frame of an ended process back in the pool (CLC-QEMU `process-lifetime`). Steps 6-9 need decisions of their own. |
 
 ### M0. Tooling baseline
 - Load LAP in the host Lisp; run its test suite (LAP.md 13).
@@ -407,10 +407,9 @@ spec and DECISIONS.md, never silently.
    Measured under `-smp 4` (D63): small objects no longer take it, and large objects are limited by
    memory bandwidth, not the lock. (Quicklisp: `quickload` compiles natively, and with
    `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.)
-4. M11 step 5: faults and process lifetime, which needs a decision of its own: demand-filled
-   anonymous memory, `mprotect` and `munmap` that change the page tables (today they succeed
-   without doing anything), a fault that ends the process with a status, and every frame and
-   page-table page of an ended process back in the frame pool.
+4. M11 step 6: threads and signals, which needs a decision of its own: `clone` with `CLONE_VM`,
+   `futex`, signal delivery on the way out to ring 3; with several threads in one address space,
+   `munmap` and `mprotect` need TLB shootdowns (D86 relies on one thread per process).
 
 ---
 

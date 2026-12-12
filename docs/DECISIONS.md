@@ -115,6 +115,7 @@ subject, or in a new file listed here.
 | D83 | The runlight: a 12x20 pill in the framebuffer's corner (λ, S, I, G, a dim λ when idle) painted by the kernel straight into the framebuffer from interrupts, the collector and the idle loop; a thread's state is a thread field | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D84 | Keyboard layouts: the kernel carries a scan-code table pair per layout (US QWERTY, and a Dvorak with the parentheses unshifted) and a console field picks one; build.lisp's disks start in the Dvorak | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D85 | Foreign programs in ring 3 (proposed): an address space per process, the kernel behind a shared slot-511 entry area (CPU blocks, IDT, entry stubs; GS base there), swapgs and CR3 at CPL 3 crossings only, user memory reached only through a kernel copy routine, file descriptors on CL streams; Lisp stays in ring 0 | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D86 | A foreign process's memory and lifetime (proposed): mappings kept in Lisp and filled on first touch, ring-3 exceptions sent to the Lisp dispatcher (demand faults, signals), kernel unmap/protect/free of address spaces, `process-kill` through a kill word checked on the way to ring 3, every frame back to the pool | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 
