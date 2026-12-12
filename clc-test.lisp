@@ -903,6 +903,117 @@ preemption while Lisp threads compute with floats and collect on two CPUs (STRAT
 
 ;;; process lifetime (D86, STRATEGY.md M11 step 5)
 
+;;; ---- the cost of a system call (D90, STRATEGY.md M11 step 9)
+
+(defparameter *system-call-cycles* 20000
+  "The most cycles a getpid round trip may cost on average (D90): entry, the Lisp dispatcher and
+exit.  Under WHPX it costs about 6,700, with or without global pages; neither WHPX nor TCG offers
+the guest PCID.")
+
+(defun cost-elf ()
+  "A static executable that times, with RDTSC, 100,000 getpid calls, and then 20,000 rounds of a
+getpid call and a write to each of 128 pages, and writes the cycles of each on standard output as
+\"CALL-CYCLES n\" and \"ROUND-CYCLES n\".  When every crossing flushes the TLB, each round misses on
+all 128 pages again."
+  (flet ((timed (label count body)
+           `((mov :r12d ,count)
+             (:data :byte #x0F #x31)                ; rdtsc
+             (shl :rdx 32)
+             (or :rax :rdx)
+             (mov :r13 :rax)
+             (:label ,(intern (format nil "~A-LOOP" label) "KEYWORD"))
+             ,@body
+             (sub :r12 1)
+             (jne ,(intern (format nil "~A-LOOP" label) "KEYWORD"))
+             (:data :byte #x0F #x31)
+             (shl :rdx 32)
+             (or :rax :rdx)
+             (sub :rax :r13)
+             (xor :edx :edx)
+             (mov :ecx ,count)
+             (div :rcx)
+             (mov :r14 ,(if (string= label "CALL") #x500000 #x500010))
+             (call :print))))
+    (let ((code (lap:assemble
+                 `(,@(timed "CALL" 100000 '((mov :eax 39) (:data :byte #x0F #x05)))
+                   ,@(timed "ROUND" 20000
+                            `((mov :eax 39)
+                              (:data :byte #x0F #x05)
+                              (mov :ecx #x600000)
+                              (:label :touch)
+                              (mov (@ :rcx) :eax)
+                              (add :rcx 4096)
+                              (cmp :rcx ,(+ #x600000 (* 128 4096)))
+                              (jb :touch)))
+                   (xor :edi :edi)
+                   (mov :eax 231)
+                   (:data :byte #x0F #x05)
+                   ;; PRINT: R14 = a 16-byte label, RAX = the number: writes "label number\n"
+                   (:label :print)
+                   (mov :rsi #x780040)
+                   (mov :byte (@ :rsi) 10)
+                   (mov :ecx 10)
+                   (:label :digit)
+                   (xor :edx :edx)
+                   (div :rcx)
+                   (add :edx 48)
+                   (sub :rsi 1)
+                   (mov (@ :rsi) :dl)
+                   (test :rax :rax)
+                   (jne :digit)
+                   (mov :rcx 16)
+                   (:label :label-copy)
+                   (sub :rsi 1)
+                   (sub :rcx 1)
+                   (mov :dl (@ (+ :r14 :rcx)))
+                   (mov (@ :rsi) :dl)
+                   (test :rcx :rcx)
+                   (jne :label-copy)
+                   (mov :edx #x780041)
+                   (sub :rdx :rsi)
+                   (mov :edi 1)
+                   (mov :eax 1)
+                   (:data :byte #x0F #x05)
+                   (ret))
+                 :origin #x401000 :enforce-pic nil))
+          (labels (map '(vector (unsigned-byte 8)) #'char-code
+                       (format nil "~16A~16A" (format nil "~%CALL-CYCLES ") (format nil "~%ROUND-CYCLES ")))))
+      (djos-elf-image:elf-executable
+       (list (djos-elf-image:elf-segment #x401000 code)
+             (djos-elf-image:elf-segment #x500000 labels :flags 4)
+             (djos-elf-image:elf-segment #x600000 #() :memory-size (* 128 4096) :flags 6)
+             (djos-elf-image:elf-segment #x780000 #() :memory-size 4096 :flags 6))
+       #x401000))))
+
+(test system-call-cost
+  "A getpid round trip costs under *SYSTEM-CALL-CYCLES* cycles (D90, STRATEGY.md M11 step 9), under
+-cpu max and under QEMU's default CPU model; both are reported, with whether CPUID offers PCID and
+CR4.PCIDE is on.  Where it is, the kernel's CR3 keeps the TLB on entry and a process's PCID keeps
+it on exit, so the rounds of a call and 128 page writes no longer miss on every page."
+  (flet ((measure (cpu)
+           (let ((output (boot-split
+                          `((in-package "DJOS-CL-USER")
+                            (djos-system::load-warm-modules :verbose nil)
+                            (djos-system::%write-file-bytes
+                             "/bin/cost" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/cost")))
+                            (format t "~&PCID ~S ~S~%" (logbitp 17 (djos-system::%cpuid 1 0 2)) (logbitp 17 (djos-system::%cr4)))
+                            (format t "~&COST-STATUS ~S~%" (djos-system::run-program "/bin/cost")))
+                          :extra-files (list (cons "/extra/cost" (cost-elf)))
+                          :qemu-arguments (and cpu (list "-cpu" cpu)) :timeout 300)))
+             (is (search "COST-STATUS 0" output) "~A" (subseq output (max 0 (- (length output) 2000))))
+             (let ((pcid (search "PCID " output)))
+               (list :pcid (and pcid (subseq output (+ pcid 5) (position #\Newline output :start pcid)))
+                     :call (output-number "CALL-CYCLES" output)
+                     :round (output-number "ROUND-CYCLES" output))))))
+    (let ((max (measure "max")) (default (measure nil)))
+      (format t "~&; system calls, -cpu max: ~S~%; system calls, default model: ~S~%" max default)
+      (dolist (measured (list max default))
+        (is (and (numberp (getf measured :call)) (< (getf measured :call) *system-call-cycles*))
+            "a getpid round trip took ~S cycles, not under ~D" (getf measured :call) *system-call-cycles*)
+        ;; where CPUID offers PCID the kernel turns it on
+        (is (member (getf measured :pcid) '("NIL NIL" "T T") :test #'equal)
+            "PCID offered, but CR4.PCIDE ~S" (getf measured :pcid))))))
+
 (defun lifetime-elf ()
   "A static executable whose argv[1]'s first letter picks what it does.  o: maps 64 KiB anonymous,
 writes each page (faults that fill them), unmaps the second half, grows its brk heap by 64 KiB and

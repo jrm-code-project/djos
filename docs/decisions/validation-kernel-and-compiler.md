@@ -5,6 +5,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- PCIDs and a global entry area (D90, STRATEGY.md M11 step 9, 2026-12-12): CLC-QEMU
+  `system-call-cost` (5 checks) passes under WHPX, as do `elf-program`, `ring3-state-preserved`,
+  `ring3-thread`, `process-lifetime`, `threads-and-signals`, `shell-scripts`, `threads-smp`,
+  `memory-regions` and `page-faults` on the new kernel.
+  - A `getpid` round trip costs about 6,700 cycles (-cpu max 6,759, the default model 6,988).
+    The kernel from before, without global pages, measured 6,711 and 6,519. The entry area is a
+    few pages, so global pages make no difference that shows; the cost is the Lisp dispatcher.
+  - No CPU model here offers the guest PCID: CPUID.1:ECX bit 17 is clear under WHPX for `max`,
+    `max,+pcid`, `host` and `Skylake-Client,+pcid`, and under TCG for `max` and `max,+pcid`.
+    CR4.PGE is on everywhere. So the PCID path (CR4.PCIDE, the kernel CR3's bit 63, the slots
+    in `:irq-return-user`) has not run yet; Hyper-V's own VMs are the next place to check it.
 - Processes (D89, STRATEGY.md M11 step 8, 2026-12-12): CLC-QEMU `shell-scripts` (5 checks)
   passes under WHPX.
   - busybox `sh` (the pinned static busybox, under the names on its PATH) runs a script with

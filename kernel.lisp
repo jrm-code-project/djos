@@ -1585,7 +1585,7 @@ below it the user frame), which no collection scans.")
   '(:self #x00 :cpu-id #x08 :apic-id #x10 :current-thread #x18 :idle-thread #x20
     :online #x58 :slice #x60 :parked #x70 :tlb-generation #x78
     :kernel-cr3 #x80 :entry-top #x88 :entry-scratch #x90 :user-cr3 #x98 :exit-rsp #xA0
-    :alias-delta #xA8
+    :alias-delta #xA8 :pcid-on #xB0 :pcid-next #xB8 :pcid-slots #x200
     :gdt #x100 :gdtr #x140 :tss #x180 :idle-block #x400 :exit-stack #x1000
     :idle-stack #x5000 :ist-stack #x9000)
   "Byte offsets in a per-CPU block (OS.md 3.2); GS holds the running CPU's.  :CURRENT-THREAD is the
@@ -1595,7 +1595,9 @@ its thread waits for another CPU's collection.  The stacks grow down from the of
 (entry and exit at CPL 3): :KERNEL-CR3 the kernel's CR3, :ENTRY-TOP the top of this CPU's entry
 stack (TSS.RSP0), :ENTRY-SCRATCH a word the entry code saves a register in, :USER-CR3 and :EXIT-RSP
 what the exit to ring 3 loads, :ALIAS-DELTA what is added to a kernel-text address to give its
-alias in the entry area.")
+alias in the entry area.  D90: :PCID-ON 1 when CR4.PCIDE is on, :PCID-SLOTS 8 slots of 16 bytes
+(a PML4, then the TLB generation when its PCID, the slot's number plus 1, was last flushed),
+:PCID-NEXT the slot taken last.")
 
 (defun cpu-offset (field)
   (or (getf *cpu-fields* field) (error "No per-CPU field ~S." field)))
@@ -1649,13 +1651,13 @@ on.  Keeps RAX."
       (call :table-entry-next)           ; RSI = the slot's PDPT, made if absent
       (add :rsi ,(* 8 (ldb (byte 9 30) base)))
       (call :table-entry-next)           ; RSI = the page directory
-      (lea :rdx (@ (+ :r9 #x83)))         ; present, writable, 2 MiB page
+      (lea :rdx (@ (+ :r9 #x183)))        ; present, writable, 2 MiB page, global (D90)
       (mov (@ (+ :rsi ,(* 8 (ldb (byte 9 21) base)))) :rdx)
       ;; the entry text (entry stubs, the CPL 3 entry and exit, D85) is reached through an alias
       ;; of its 2 MiB pages from +ENTRY-TEXT-ALIAS+, which every address space will map
       (lea :rax (@ :entry-text-start))
       (and :rax ,(- #x200000))
-      (lea :rdx (@ (+ :rax #x83)))
+      (lea :rdx (@ (+ :rax #x183)))
       (mov (@ (+ :rsi ,(* 8 (ldb (byte 9 21) (+ base +entry-text-alias+))))) :rdx)
       (lea :rcx (@ :entry-text-end))
       (sub :rcx 1)
@@ -2201,6 +2203,7 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (add :qword ,(interrupt-field :tlb-shootdowns) 1)
     (cmp :qword ,(interrupt-field :scheduler) 0)
     (jne :tlb-shootdown-smp)
+    (add :qword ,(interrupt-field :tlb-generation) 1)   ; D90: PCID slots fall behind
     (mov :rax :cr3)
     (mov :cr3 :rax)
     (jmp :tlb-shootdown-done)
@@ -2800,6 +2803,9 @@ on thread 0 alone."
       (jb :address-space-free-loop)
       (pop :rax)
       (call :frame-free)
+      ;; D90: the PML4's frame may come back as another address space's, which must not find a
+      ;; CPU's PCID slot for it current
+      (add :qword ,(interrupt-field :tlb-generation) 1)
       (call :kunlock)
       (ret)
       ;; FORK-TABLE (D89): RSI = a table of a ring-3 address space, R8D = its level (3 a PDPT, 2 a
@@ -3701,6 +3707,44 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov ,(cpu-field :exit-rsp) :rdi)
     (mov :rax ,(cpu-field :current-thread))
     (mov :rax (@ (+ :rax ,(thread-offset :cr3))))
+    ;; D90: the PML4's PCID on this CPU, flushed unless its slot is at the current TLB generation
+    (cmp :qword ,(cpu-field :pcid-on) 0)
+    (je :user-cr3-store)
+    (mov :rdx ,(interrupt-field :tlb-generation))
+    (mov :rsi ,(cpu-field :self))
+    (add :rsi ,(cpu-offset :pcid-slots))
+    (mov :ecx 1)
+    (:label :user-pcid-find)
+    (cmp (@ :rsi) :rax)
+    (je :user-pcid-found)
+    (add :rsi 16)
+    (add :ecx 1)
+    (cmp :ecx 9)
+    (jb :user-pcid-find)
+    (mov :rcx ,(cpu-field :pcid-next))   ; not there: the next slot in turn
+    (add :rcx 1)
+    (and :ecx 7)
+    (mov ,(cpu-field :pcid-next) :rcx)
+    (mov :rsi :rcx)
+    (shl :rsi 4)
+    (add :rsi ,(cpu-field :self))
+    (add :rsi ,(cpu-offset :pcid-slots))
+    (add :ecx 1)
+    (mov (@ :rsi) :rax)
+    (jmp :user-pcid-flush)
+    (:label :user-pcid-found)
+    (cmp (@ (+ :rsi 8)) :rdx)
+    (je :user-pcid-current)
+    (:label :user-pcid-flush)
+    (mov (@ (+ :rsi 8)) :rdx)
+    (or :rax :rcx)                       ; bit 63 clear: the PCID's entries go
+    (jmp :user-cr3-store)
+    (:label :user-pcid-current)
+    (or :rax :rcx)
+    (mov :rdx 1)
+    (shl :rdx 63)
+    (or :rax :rdx)                       ; kept
+    (:label :user-cr3-store)
     (mov ,(cpu-field :user-cr3) :rax)
     ,@(mapcar (lambda (register offset) `(mov ,register (@ (+ :rsp ,offset))))
               '(:rcx :rdx :rbx :rbp :rsi :rdi :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15)
@@ -4329,6 +4373,24 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (:label :cpu-cr4)
     (mov :cr4 :rax)
     (:label :cpu-no-smap)
+    ;; D90: global pages (the entry area's), and PCIDs where CPUID offers them: the kernel is
+    ;; PCID 0, and its CR3 carries bit 63, so entering from ring 3 keeps the TLB
+    (mov :eax 1)
+    (cpuid)
+    (mov :rax :cr4)
+    (or :eax #x80)                       ; CR4.PGE
+    (mov :cr4 :rax)
+    (test :ecx #x20000)
+    (je :cpu-no-pcid)
+    (or :eax #x20000)                    ; CR4.PCIDE (CR3's PCID is 0)
+    (mov :cr4 :rax)
+    (mov :qword (@ (+ :rbp ,(cpu-offset :pcid-on))) 1)
+    (mov :rax (@ (+ :rbp ,(cpu-offset :kernel-cr3))))
+    (mov :rcx 1)
+    (shl :rcx 63)
+    (or :rax :rcx)
+    (mov (@ (+ :rbp ,(cpu-offset :kernel-cr3))) :rax)
+    (:label :cpu-no-pcid)
     (pop :rbx)
     (lea :rax (@ (+ :rbp ,(cpu-offset :ist-stack))))
     (mov (@ (+ :rbp ,(+ (cpu-offset :tss) 36))) :rax)
