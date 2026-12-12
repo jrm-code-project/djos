@@ -140,25 +140,30 @@ from the cache under ASDF's version, fetched and checked when missing."
          (octal (start length)
            (let ((text (string-trim '(#\Space #\Nul) (map 'string #'code-char (subseq bytes start (+ start length))))))
              (if (string= text "") 0 (parse-integer text :radix 8)))))
-    (loop with offset = 0
-          while (and (<= (+ offset 512) (length bytes)) (plusp (aref bytes offset)))
-          for name = (let ((prefix (field (+ offset 345) 155)) (name (field offset 100)))
-                       (if (and (string= (field (+ offset 257) 5) "ustar") (plusp (length prefix)))
-                           (format nil "~A/~A" prefix name)
-                           name))
-          for size = (octal (+ offset 124) 12)
-          for type = (code-char (aref bytes (+ offset 156)))
-          when (member type '(#\0 #\Nul))
-            collect (cons name (subseq bytes (+ offset 512) (+ offset 512 size)))
-          do (incf offset (+ 512 (* 512 (ceiling size 512)))))))
+    (let next ((offset 0) (members '()))
+      (if (not (and (<= (+ offset 512) (length bytes)) (plusp (aref bytes offset))))
+          (nreverse members)
+          (let* ((name (let ((prefix (field (+ offset 345) 155)) (name (field offset 100)))
+                         (if (and (string= (field (+ offset 257) 5) "ustar") (plusp (length prefix)))
+                             (format nil "~A/~A" prefix name)
+                             name)))
+                 (size (octal (+ offset 124) 12))
+                 (type (code-char (aref bytes (+ offset 156)))))
+            (next (+ offset 512 (* 512 (ceiling size 512)))
+                  (if (member type '(#\0 #\Nul))
+                      (cons (cons name (subseq bytes (+ offset 512) (+ offset 512 size))) members)
+                      members)))))))
 
 (defun quicklisp-client-sources (&key refresh)
   "The client's files: an alist from a file's name without directory or type (\"http\") to its text."
   (let ((bytes (with-open-file (in (quicklisp-client-tar :refresh refresh) :element-type '(unsigned-byte 8))
                  (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence v in) v))))
-    (loop for (name . data) in (tar-members bytes)
-          when (string-equal (pathname-type name) "lisp")
-            collect (cons (pathname-name name) (remove #\Return (sb-ext:octets-to-string data :external-format :utf-8))))))
+    (mapcan (lambda (entry)
+              (let ((name (car entry)) (data (cdr entry)))
+                (when (string-equal (pathname-type name) "lisp")
+                  (list (cons (pathname-name name)
+                              (remove #\Return (sb-ext:octets-to-string data :external-format :utf-8)))))))
+            (tar-members bytes))))
 
 (defun asdf-sections (text)
   "asdf.lisp's TEXT in sections, each one unit: it is a concatenation of UIOP's and ASDF's files,
@@ -166,17 +171,24 @@ separated by lines of ;;;; -----, and one unit for the whole is more than a COFF
 relocations.  Each section after the first begins with the last IN-PACKAGE before it (CLC binds
 *PACKAGE* per unit, and some sections begin in the middle of a file).  A list of (name . text)."
   (let ((starts (list 0)) (marker (format nil "~%;;;; -----")))
-    (loop for at = (search marker text :start2 (+ (first starts) 1))
-          while at do (push (+ at 1) starts))
+    (do ((at (search marker text :start2 (+ (first starts) 1))
+             (search marker text :start2 (+ (first starts) 1))))
+        ((null at))
+      (push (+ at 1) starts))
     (setq starts (nreverse starts))
-    (loop for (start end) on starts
-          for i from 1
-          collect (let* ((package-at (search (format nil "~%(in-package ") text :from-end t :end2 start))
-                         (prefix (if package-at
-                                     (subseq text (+ package-at 1) (+ 1 (position #\) text :start package-at)))
-                                     "")))
-                    (cons (format nil "asdf-~2,'0D" i)
-                          (concatenate 'string prefix (string #\Newline) (subseq text start end)))))))
+    (let ((sections '()))
+      (do ((tail starts (cdr tail))
+           (i 1 (1+ i)))
+          ((endp tail) (nreverse sections))
+        (let* ((start (first tail))
+               (end (second tail))
+               (package-at (search (format nil "~%(in-package ") text :from-end t :end2 start))
+               (prefix (if package-at
+                           (subseq text (+ package-at 1) (+ 1 (position #\) text :start package-at)))
+                           "")))
+          (push (cons (format nil "asdf-~2,'0D" i)
+                      (concatenate 'string prefix (string #\Newline) (subseq text start end)))
+                sections))))))
 
 (defun quicklisp-host-package-p (package)
   "True for the host's Quicklisp packages, and for its ASDF and UIOP packages: the client's files read
@@ -235,9 +247,11 @@ records each interface in *INTERFACES* when it expands)."
   "SOURCES, a list of (name text host-load-p), each compiled by CROSS-COMPILE-SOURCE and then, when
 HOST-LOAD-P, loaded into the host: a list of (name . COFF bytes).  ASDF's sections are not loaded:
 compiling them gave the host what the files after them need (their EVAL-WHENs, packages and macros)."
-  (loop for (name text host-load-p) in sources
-        collect (prog1 (cons name (cross-compile-source name text))
-                  (when host-load-p (host-load-source text)))))
+  (mapcar (lambda (source)
+            (destructuring-bind (name text host-load-p) source
+              (prog1 (cons name (cross-compile-source name text))
+                (when host-load-p (host-load-source text)))))
+          sources))
 
 (defun quicklisp-info-source ()
   "The source of package QL-INFO, which the client's quicklisp.asd defines (not a file of its own):
@@ -264,14 +278,15 @@ after package.lisp, ql-djos.lisp last), cross-compiled: a list of (name . COFF b
      (lambda ()
        (cross-compile-units
         (append (list (list "ql-info" (quicklisp-info-source) t))
-                (loop for (name . text) in asdf collect (list name text nil))
-                (loop for name in *quicklisp-client-files*
-                      collect (list name (or (cdr (assoc name sources :test #'string=))
-                                             (error "The Quicklisp client has no ~A.lisp." name))
-                                    t)
-                      ;; QL-SETUP, which the files after package.lisp use as they load
-                      when (string= name "package")
-                        collect (list "ql-djos-setup" setup t))
+                (mapcar (lambda (section) (list (car section) (cdr section) nil)) asdf)
+                (mapcan (lambda (name)
+                          (cons (list name (or (cdr (assoc name sources :test #'string=))
+                                               (error "The Quicklisp client has no ~A.lisp." name))
+                                      t)
+                                ;; QL-SETUP, which the files after package.lisp use as they load
+                                (when (string= name "package")
+                                  (list (list "ql-djos-setup" setup t)))))
+                        *quicklisp-client-files*)
                 (list (list "ql-djos" port t))))))))
 
 (defun port-source (name)
@@ -287,8 +302,11 @@ after package.lisp, ql-djos.lisp last), cross-compiled: a list of (name . COFF b
     (split-runtime)                     ; the runtime's macros first: the compiler's unit uses them
     (setf *quicklisp-compiler-fasl* (fasl-bundle (list (host-compiler-unit)))))
   (cons (cons "/warm/compiler.fasl" *quicklisp-compiler-fasl*)
-        (loop for (name . bytes) in units for i from 1
-              collect (cons (format nil "/boot/ql-~2,'0D-~A.fasl" i name) (fasl-bundle (list bytes))))))
+        (let ((i 0))
+          (mapcar (lambda (unit)
+                    (cons (format nil "/boot/ql-~2,'0D-~A.fasl" (incf i) (car unit))
+                          (fasl-bundle (list (cdr unit)))))
+                  units))))
 
 (defun quicklisp-genesis-files ()
   "The Quicklisp units (ASDF and UIOP, the client, the DJOS port) as initrd files of a genesis disk,

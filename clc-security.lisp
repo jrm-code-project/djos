@@ -15,10 +15,10 @@
 into COMMON-LISP-USER that serves the target, skipped)."
   (let ((*package* (find-package "DJOS-SECURITY")))
     (with-open-file (in (asdf:system-relative-pathname "djos-clc" "clc-runtime/security.lisp"))
-      (loop for form = (read in nil in)
-            until (eq form in)
-            unless (and (consp form) (member (symbol-name (car form)) '("IN-PACKAGE" "IMPORT") :test #'string=))
-              do (eval form)))))
+      (do ((form (read in nil in) (read in nil in)))
+          ((eq form in))
+        (unless (and (consp form) (member (symbol-name (car form)) '("IN-PACKAGE" "IMPORT") :test #'string=))
+          (eval form))))))
 
 (load-security-core)
 
@@ -56,8 +56,9 @@ encodes as Windows encodes the same SDDL."
   (is (string= "S-1-5-32-544" (djos-security::sid-string (djos-security::parse-sid "BA"))))
   (dolist (bad '("S-1" "X-1-5" "S-2-5-18" "S-1-5-x" "S-1--5"))
     (signals error (djos-security::parse-sid bad)))
-  (let ((parsed (loop for (nil hex) in *windows-security-descriptors*
-                      collect (djos-security::parse-security-descriptor (hex-octets hex)))))
+  (let ((parsed (mapcar (lambda (entry)
+                          (djos-security::parse-security-descriptor (hex-octets (second entry))))
+                        *windows-security-descriptors*)))
     (is (equal '("S-1-5-18" "S-1-5-32-544" ((:allow #x10000000 "S-1-5-18" ()) (:allow #x1200A9 "S-1-5-32-545" ())) nil)
                (sd-summary (first parsed))))
     (is (equal '("S-1-5-32-544" "S-1-5-18"
@@ -66,9 +67,11 @@ encodes as Windows encodes the same SDDL."
                  ((:audit #x10000 "S-1-1-0" (:failed-access))))
                (sd-summary (second parsed))))
     (is (equal '("S-1-5-18" nil :null nil) (sd-summary (third parsed))))
-    (loop for sd in parsed
-          for (sddl hex) in *windows-security-descriptors*
-          do (is (equalp (hex-octets hex) (djos-security::security-descriptor-bytes sd)) "~A written back differs" sddl)))
+    (mapc (lambda (sd entry)
+            (destructuring-bind (sddl hex) entry
+              (is (equalp (hex-octets hex) (djos-security::security-descriptor-bytes sd))
+                  "~A written back differs" sddl)))
+          parsed *windows-security-descriptors*))
   (is (equalp (hex-octets (second (first *windows-security-descriptors*)))
               (djos-security::security-descriptor-bytes
                (djos-security::create-security-descriptor
@@ -145,10 +148,13 @@ empty DACLs, the default DACL, generic mapping, MAXIMUM-ALLOWED, the SACL's priv
   ;; a random DACL over a few SIDs, a context holding some of them, and a desired mask
   (let* ((sids (mapcar #'djos-security::parse-sid '("S-1-5-21-7-1" "S-1-5-21-7-2" "S-1-5-21-7-3" "WD")))
          (rights '(1 2 4 8 #x10000 #x20000 #x40000 #x80000))
-         (pick-mask (lambda () (loop for r in rights when (zerop (random 3 random)) sum r)))
-         (aces (loop repeat (random 6 random)
-                     collect (djos-security::make-ace (if (zerop (random 3 random)) :deny :allow)
-                                                      (funcall pick-mask) (nth (random 4 random) sids))))
+         (pick-mask (lambda ()
+                      (fold-left (lambda (mask r) (if (zerop (random 3 random)) (+ mask r) mask)) 0 rights)))
+         (aces (let ((collected '()))
+                 (dotimes (k (random 6 random) (nreverse collected))
+                   (push (djos-security::make-ace (if (zerop (random 3 random)) :deny :allow)
+                                                  (funcall pick-mask) (nth (random 4 random) sids))
+                         collected))))
          (owner (nth (random 4 random) sids))
          (user (nth (random 3 random) sids))
          (groups (remove-if (lambda (s) (declare (ignore s)) (zerop (random 2 random))) (subseq sids 0 3))))
@@ -177,8 +183,8 @@ grants exactly the rights asked for, and gives the same answer whatever the orde
         (let* ((sd (djos-security::create-security-descriptor :owner owner :dacl aces))
                (shuffled (djos-security::create-security-descriptor
                           :owner owner :dacl (let ((v (coerce aces 'vector)))
-                                               (loop for i from (1- (length v)) downto 1
-                                                     do (rotatef (aref v i) (aref v (random (1+ i) random))))
+                                               (do ((i (1- (length v)) (1- i))) ((< i 1))
+                                                 (rotatef (aref v i) (aref v (random (1+ i) random))))
                                                (coerce v 'list)))))
           (multiple-value-bind (granted ok) (djos-security::access-check sd context desired)
             (unless (eq ok (model-access aces owner context desired)) (incf disagreements))
@@ -266,10 +272,11 @@ capability's rights, and an owner can always restore its DACL."
         (dotimes (i (length v) v) (setf (aref v i) (parse-integer hex :start (* 2 i) :end (+ 2 (* 2 i)) :radix 16)))))
     ;; Windows' bytes parse and are written back unchanged
     (format t "~&BINARY ~S~%"
-            (loop for hex in ',(mapcar #'second *windows-security-descriptors*)
-                  collect (equalp (sec-octets hex)
-                                  (djos-system::security-descriptor-bytes
-                                   (djos-system::parse-security-descriptor (sec-octets hex))))))
+            (mapcar (lambda (hex)
+                      (equalp (sec-octets hex)
+                              (djos-system::security-descriptor-bytes
+                               (djos-system::parse-security-descriptor (sec-octets hex)))))
+                    ',(mapcar #'second *windows-security-descriptors*)))
     (let* ((alice (djos-system::make-security-context :user "S-1-5-21-9-9-9-1001" :groups '("BU")))
            (bob (djos-system::make-security-context :user "S-1-5-21-9-9-9-1002" :groups '("BU")))
            (sd (djos-system::create-security-descriptor

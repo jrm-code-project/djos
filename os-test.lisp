@@ -24,9 +24,10 @@
 (defun remove-directory (directory)
   "Deletes DIRECTORY, retrying for a while: on Windows a QEMU that was just killed can hold its
 files a little longer.  Leftovers are not a test failure."
-  (loop repeat 20
-        until (ignore-errors (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore) t)
-        do (sleep 0.5)))
+  (dotimes (attempt 20)
+    (when (ignore-errors (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore) t)
+      (return))
+    (sleep 0.5)))
 
 (defun read-octets (pathname)
   (with-open-file (stream pathname :element-type '(unsigned-byte 8))
@@ -122,10 +123,11 @@ files a little longer.  Leftovers are not a test failure."
   (let ((normal (djos-kernel::keymap-bytes nil))
         (shifted (djos-kernel::keymap-bytes t)))
     (is (= 128 (length normal) (length shifted)))
-    (loop for (code plain shift) in '((#x1E #\a #\A) (#x02 #\1 #\!) (#x0A #\9 #\() (#x0B #\0 #\))
-                                      (#x0D #\= #\+) (#x28 #\' #\") (#x2B #\\ #\|) (#x35 #\/ #\?))
-          do (is (= (char-code plain) (nth code normal)))
-             (is (= (char-code shift) (nth code shifted))))
+    (dolist (key '((#x1E #\a #\A) (#x02 #\1 #\!) (#x0A #\9 #\() (#x0B #\0 #\))
+                   (#x0D #\= #\+) (#x28 #\' #\") (#x2B #\\ #\|) (#x35 #\/ #\?)))
+      (destructuring-bind (code plain shift) key
+        (is (= (char-code plain) (nth code normal)))
+        (is (= (char-code shift) (nth code shifted)))))
     (is (= 13 (nth #x1C normal)) "Enter")
     (is (= 8 (nth #x0E normal)) "Backspace")
     (is (= 0 (nth #x2A normal)) "Shift is not a character")))
@@ -137,12 +139,13 @@ place of Dvorak's [ ] and { }, and { } on shift-9 and shift-0."
   (let ((normal (djos-kernel::keymap-bytes nil :lisp-dvorak))
         (shifted (djos-kernel::keymap-bytes t :lisp-dvorak)))
     (is (= 128 (length normal) (length shifted)))
-    (loop for (code plain shift) in '((#x0A #\9 #\{) (#x0B #\0 #\}) (#x0C #\/ #\?) (#x0D #\= #\+)
-                                      (#x1A #\( #\[) (#x1B #\) #\]) (#x10 #\' #\") (#x13 #\p #\P)
-                                      (#x1E #\a #\A) (#x1F #\o #\O) (#x26 #\n #\N) (#x28 #\- #\_)
-                                      (#x2C #\; #\:) (#x2D #\q #\Q) (#x35 #\z #\Z))
-          do (is (= (char-code plain) (nth code normal)) "~X unshifted" code)
-             (is (= (char-code shift) (nth code shifted)) "~X shifted" code))
+    (dolist (key '((#x0A #\9 #\{) (#x0B #\0 #\}) (#x0C #\/ #\?) (#x0D #\= #\+)
+                   (#x1A #\( #\[) (#x1B #\) #\]) (#x10 #\' #\") (#x13 #\p #\P)
+                   (#x1E #\a #\A) (#x1F #\o #\O) (#x26 #\n #\N) (#x28 #\- #\_)
+                   (#x2C #\; #\:) (#x2D #\q #\Q) (#x35 #\z #\Z)))
+      (destructuring-bind (code plain shift) key
+        (is (= (char-code plain) (nth code normal)) "~X unshifted" code)
+        (is (= (char-code shift) (nth code shifted)) "~X shifted" code)))
     ;; every character of the US layout is on some key, once
     (let ((qwerty (append (djos-kernel::keymap-bytes nil) (djos-kernel::keymap-bytes t)))
           (dvorak (append normal shifted)))
@@ -185,11 +188,11 @@ place of Dvorak's [ ] and { }, and { } on shift-9 and shift-0."
 (defun connect (port)
   (require :sb-bsd-sockets)
   (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp)))
-    (loop repeat 80
-          do (handler-case
-                 (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
-                        (return))
-               (error () (sleep 0.25))))
+    (dotimes (attempt 80)
+      (handler-case
+          (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
+                 (return))
+        (error () (sleep 0.25))))
     (funcall (find-symbol "SOCKET-MAKE-STREAM" "SB-BSD-SOCKETS") socket
              :input t :output t :buffering :none :external-format :latin-1)))
 
@@ -210,7 +213,7 @@ place of Dvorak's [ ] and { }, and { } on shift-9 and shift-0."
 the position just after it, or NIL."
   (let ((deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second)))
         (text (session-text session)))
-    (loop
+    (do () (nil)
       (let ((found (search expect text :start2 start)))
         (when found (return (+ found (length expect)))))
       (when (> (get-internal-real-time) deadline) (return nil))
@@ -234,12 +237,12 @@ the position just after it, or NIL."
      (write-line command stream)
      (finish-output stream)
      (sleep 0.3)
-     (loop while (read-char-no-hang stream nil nil)))))
+     (do () ((not (read-char-no-hang stream nil nil)))))))
 
 (defun wait-for-exit (session timeout)
-  (loop repeat (* 10 timeout)
-        while (session-alive? session)
-        do (read-until session (string (code-char 0)) :timeout 0.1))
+  (dotimes (tick (* 10 timeout))
+    (unless (session-alive? session) (return))
+    (read-until session (string (code-char 0)) :timeout 0.1))
   (not (session-alive? session)))
 
 (defun end-session (session)
@@ -277,16 +280,16 @@ the position just after it, or NIL."
           (t (error "No key for ~S" char)))))
 
 (defun type-keys (session text)
-  (loop for c across text do (monitor-command session (format nil "sendkey ~A" (key-name c)))))
+  (map nil (lambda (c) (monitor-command session (format nil "sendkey ~A" (key-name c)))) text))
 
 (defun read-ppm (pathname)
   "Width, height and RGB octets of a binary PPM (P6) with maxval 255."
   (let* ((bytes (read-octets pathname))
          (position 0))
     (flet ((token ()
-             (loop while (member (aref bytes position) '(9 10 13 32)) do (incf position))
+             (do () ((not (member (aref bytes position) '(9 10 13 32)))) (incf position))
              (let ((start position))
-               (loop until (member (aref bytes position) '(9 10 13 32)) do (incf position))
+               (do () ((member (aref bytes position) '(9 10 13 32))) (incf position))
                (map 'string #'code-char (subseq bytes start position)))))
       (assert (string= (token) "P6"))
       (let ((width (parse-integer (token))) (height (parse-integer (token))))
@@ -298,26 +301,29 @@ the position just after it, or NIL."
 console font exactly (cells in inverse video, like the cursor, read as spaces)."
   (multiple-value-bind (width height rgb) (read-ppm pathname)
     (let ((glyphs (make-hash-table :test #'equalp)))
-      (loop for code from djos-font:+first-glyph+ to djos-font:+last-glyph+
-            for start = (* 16 (- code djos-font:+first-glyph+))
-            do (setf (gethash (subseq djos-font:*glyphs* start (+ start 16)) glyphs) (code-char code)))
-      (loop for row below (floor height 16)
-            collect (string-right-trim
-                     " "
-                     (coerce (loop for col below (floor width 8)
-                                   collect (let ((cell (make-array 16 :element-type '(unsigned-byte 8))))
-                                             (dotimes (y 16)
-                                               (dotimes (x 8)
-                                                 (when (> (aref rgb (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x))) 128)
-                                                   (setf (aref cell y) (logior (aref cell y) (ash #x80 (- x)))))))
-                                             (gethash cell glyphs #\Space)))
-                             'string))))))
+      (do ((code djos-font:+first-glyph+ (1+ code))) ((> code djos-font:+last-glyph+))
+        (let ((start (* 16 (- code djos-font:+first-glyph+))))
+          (setf (gethash (subseq djos-font:*glyphs* start (+ start 16)) glyphs) (code-char code))))
+      (let ((lines '()))
+        (dotimes (row (floor height 16) (nreverse lines))
+          (let ((line (make-string (floor width 8))))
+            (dotimes (col (length line))
+              (setf (char line col)
+                    (let ((cell (make-array 16 :element-type '(unsigned-byte 8))))
+                      (dotimes (y 16)
+                        (dotimes (x 8)
+                          (when (> (aref rgb (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x))) 128)
+                            (setf (aref cell y) (logior (aref cell y) (ash #x80 (- x)))))))
+                      (gethash cell glyphs #\Space))))
+            (push (string-right-trim " " line) lines)))))))
 
 (defun screendump-lines (session directory)
   (let ((ppm (merge-pathnames "screen.ppm" directory)))
     (ignore-errors (delete-file ppm))
     (monitor-command session (format nil "screendump ~A" (substitute #\/ #\\ (namestring ppm))))
-    (loop repeat 50 until (probe-file ppm) do (sleep 0.1))
+    (dotimes (attempt 50)
+      (when (probe-file ppm) (return))
+      (sleep 0.1))
     (sleep 0.5)
     (screen-lines ppm)))
 

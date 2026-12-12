@@ -18,9 +18,10 @@
       (setf list (sim-allocate-cons heap (fixnum-of n) list)))))
 
 (defun read-list (heap descriptor)
-  (loop until (= descriptor +nil-descriptor+)
-        collect (/ (sim-car heap descriptor) 2)
-        do (setf descriptor (sim-cdr heap descriptor))))
+  (let next ((numbers '()) (descriptor descriptor))
+    (if (= descriptor +nil-descriptor+)
+        (nreverse numbers)
+        (next (cons (/ (sim-car heap descriptor) 2) numbers) (sim-cdr heap descriptor)))))
 
 (test list-survives-and-moves
   (let ((heap (make-sim-heap)))
@@ -33,7 +34,7 @@
 
 (test garbage-is-reclaimed
   (let ((heap (make-sim-heap)))
-    (build-list heap (loop for i below 100 collect i))
+    (build-list heap (let ((numbers '())) (dotimes (i 100 (nreverse numbers)) (push i numbers))))
     (sim-set-root heap 1 (build-list heap '(7 8)))
     (is (= 1632 (sim-used-bytes heap)))
     (is (= 32 (sim-collect heap)))
@@ -65,7 +66,7 @@
 (test out-of-memory-then-collect
   (let ((heap (make-sim-heap :semispace-bytes 256)))
     (sim-set-root heap 0 (build-list heap '(1 2)))
-    (signals sim-out-of-memory (loop (sim-allocate-cons heap 0 +nil-descriptor+)))
+    (signals sim-out-of-memory (do () (nil) (sim-allocate-cons heap 0 +nil-descriptor+)))
     (sim-collect heap)
     (is (= 32 (sim-used-bytes heap)))
     (finishes (build-list heap '(1 2 3)))))

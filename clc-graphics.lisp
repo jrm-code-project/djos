@@ -48,10 +48,15 @@
                (counts () (djos-system::runlight-counts))
                (glyph ()                ; the 8x16 cell 2 pixels in: lit pixels as row bytes
                  (let ((address (djos-system::framebuffer-address fb)) (pitch (djos-system::framebuffer-pitch fb)))
-                   (loop for y from 462 below 478
-                         collect (loop for x from 630 below 638 for bit downfrom 7
-                                       sum (if (= (logand #xFFFFFF (djos-system::%mem-ref32 (+ address (* y pitch) (* 4 x)))) #x20C20E)
-                                               (ash 1 bit) 0))))))
+                   (let ((rows '()))
+                     (dotimes (row 16 (nreverse rows))
+                       (let ((y (+ 462 row)) (bits 0))
+                         (dotimes (column 8)
+                           (when (= (logand #xFFFFFF
+                                            (djos-system::%mem-ref32 (+ address (* y pitch) (* 4 (+ 630 column)))))
+                                    #x20C20E)
+                             (incf bits (ash 1 (- 7 column)))))
+                         (push bits rows)))))))
           (djos-system::runlight-on fb)
           (format t "~&PILL ~A ~A~%" (pill) (djos-system::call-with-runlight 2 #'pill))
           (format t "~&LAMBDA ~S~%" (glyph))
@@ -61,8 +66,8 @@
             (let ((after (counts)))
               (format t "~&RUNLIGHT ~S~%"
                       (list (> (djos-system::%gc-count) collections)
-                            (loop for state in '(:system :io :gc :idle)
-                                  collect (> (getf after state) (getf before state))))))))
+                            (mapcar (lambda (state) (> (getf after state) (getf before state)))
+                                    '(:system :io :gc :idle)))))))
         (format t "~&DRAWN~%")
         (sleep 4)))))
 
@@ -71,11 +76,11 @@
   (let* ((bytes (with-open-file (in pathname :element-type '(unsigned-byte 8))
                   (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence v in) v)))
          (position 0) (fields '()))
-    (loop while (< (length fields) 4)
-          do (loop while (member (aref bytes position) '(9 10 13 32)) do (incf position))
-             (let ((end (position-if (lambda (b) (member b '(9 10 13 32))) bytes :start position)))
-               (push (map 'string #'code-char (subseq bytes position end)) fields)
-               (setf position end)))
+    (do () ((>= (length fields) 4))
+      (do () ((not (member (aref bytes position) '(9 10 13 32)))) (incf position))
+      (let ((end (position-if (lambda (b) (member b '(9 10 13 32))) bytes :start position)))
+        (push (map 'string #'code-char (subseq bytes position end)) fields)
+        (setf position end)))
     (destructuring-bind (maxval height width magic) fields
       (declare (ignore maxval magic))
       (values (parse-integer width) (parse-integer height) (subseq bytes (1+ position))))))
@@ -83,21 +88,23 @@
 (defun ppm-text-lines (width height rgb &key (columns (floor width 8)))
   "The text on the screen: each 8x16 cell whose lit pixels match a glyph of the console font."
   (let ((glyphs (make-hash-table :test #'equalp)))
-    (loop for code from djos-font:+first-glyph+ to djos-font:+last-glyph+
-          for start = (* 16 (- code djos-font:+first-glyph+))
-          do (setf (gethash (subseq djos-font:*glyphs* start (+ start 16)) glyphs) (code-char code)))
-    (loop for row below (floor height 16)
-          collect (string-right-trim
-                   " " (coerce (loop for col below columns
-                                     collect (let ((cell (make-array 16 :element-type '(unsigned-byte 8))))
-                                               (dotimes (y 16)
-                                                 (dotimes (x 8)
-                                                   (when (> (reduce #'max (subseq rgb (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x))
-                                                                                  (+ 3 (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x)))))
-                                                            128)
-                                                     (setf (aref cell y) (logior (aref cell y) (ash #x80 (- x)))))))
-                                               (gethash cell glyphs #\Space)))
-                               'string)))))
+    (do ((code djos-font:+first-glyph+ (1+ code))) ((> code djos-font:+last-glyph+))
+      (let ((start (* 16 (- code djos-font:+first-glyph+))))
+        (setf (gethash (subseq djos-font:*glyphs* start (+ start 16)) glyphs) (code-char code))))
+    (let ((lines '()))
+      (dotimes (row (floor height 16) (nreverse lines))
+        (let ((line (make-string columns)))
+          (dotimes (col columns)
+            (setf (char line col)
+                  (let ((cell (make-array 16 :element-type '(unsigned-byte 8))))
+                    (dotimes (y 16)
+                      (dotimes (x 8)
+                        (when (> (reduce #'max (subseq rgb (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x))
+                                                       (+ 3 (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x)))))
+                                 128)
+                          (setf (aref cell y) (logior (aref cell y) (ash #x80 (- x)))))))
+                    (gethash cell glyphs #\Space))))
+          (push (string-right-trim " " line) lines))))))
 
 (in-suite clc-qemu)
 
@@ -151,12 +158,17 @@ background flusher; the screendump shows the mode, the red rectangle and the tex
               ;; the runlight's pill: its corner is margin in every state, so one of the states'
               ;; backgrounds (mostly idle's, since the guest sleeps; a dump can catch an interrupt's S)
               (is (intersection '((#x5A #x7A #x5A) (0 #xD0 #xFF))   ; the idle lambda, or an interrupt's S
-                                (loop for y from 460 below 480 append (loop for x from 628 below 640 collect (pixel x y)))
+                                (let ((pixels '()))
+                                  (do ((y 460 (1+ y))) ((>= y 480) (nreverse pixels))
+                                    (do ((x 628 (1+ x))) ((>= x 640))
+                                      (push (pixel x y) pixels))))
                                 :test #'equal)
                   "no glyph in the idle runlight")
               (is (member (pixel 628 460)
-                          (loop for (nil nil bg) in djos-kernel::*runlight-states*
-                                collect (list (ldb (byte 8 16) bg) (ldb (byte 8 8) bg) (ldb (byte 8 0) bg)))
+                          (mapcar (lambda (state)
+                                    (let ((bg (third state)))
+                                      (list (ldb (byte 8 16) bg) (ldb (byte 8 8) bg) (ldb (byte 8 0) bg))))
+                                  djos-kernel::*runlight-states*)
                           :test #'equal)
                   "the runlight's corner: ~S" (pixel 628 460)))
             (let ((lines (ppm-text-lines width height rgb)))

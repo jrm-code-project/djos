@@ -52,8 +52,8 @@
 (defun crc32c (vector &optional (start 0) (end (length vector)))
   "CRC-32C (Castagnoli, reflected polynomial #x82F63B78), the checksum of VHDX headers and tables."
   (let ((crc #xFFFFFFFF) (table *crc32c-table*))
-    (loop for i from start below end
-          do (setf crc (logxor (aref table (logand (logxor crc (aref vector i)) #xFF)) (ash crc -8))))
+    (do ((i start (1+ i))) ((>= i end))
+      (setf crc (logxor (aref table (logand (logxor crc (aref vector i)) #xFF)) (ash crc -8))))
     (logxor crc #xFFFFFFFF)))
 
 (defun vhdx-checksum (file start length)
@@ -89,7 +89,8 @@ need not exist as one vector, so this also writes disks larger than the Lisp hea
     (unless (and (plusp size) (zerop (mod size +vhdx-block-bytes+)))
       (error "A ~D-byte disk is not a whole number of ~D-byte blocks." size +vhdx-block-bytes+))
     (let* ((blocks (/ size +vhdx-block-bytes+))
-           (contents (loop for b below blocks collect (funcall block b)))
+           (contents (let ((collected '()))
+                       (dotimes (b blocks (nreverse collected)) (push (funcall block b) collected))))
            (present (mapcar (lambda (c) (and c t)) contents))
            (chunk-ratio (vhdx-chunk-ratio +sector-bytes+ +vhdx-block-bytes+))
            (file (make-array (+ +vhdx-payload+ (* +vhdx-block-bytes+ (count t present)))
@@ -98,30 +99,35 @@ need not exist as one vector, so this also writes disks larger than the Lisp hea
         (error "A ~D-byte disk needs a BAT larger than 1 MiB." size))
       ;; file type identifier: signature and a UTF-16 creator string
       (put-ascii file 0 "vhdxfile")
-      (loop for c across "DJOS disk-image" for i from 0
-            do (put-integer file (+ 8 (* 2 i)) (char-code c) 2))
+      (let ((creator "DJOS disk-image"))
+        (dotimes (i (length creator))
+          (put-integer file (+ 8 (* 2 i)) (char-code (char creator i)) 2)))
       ;; two headers, identical but for the sequence number; the higher one is current
-      (loop for (offset sequence) in `((,+vhdx-header-1+ 1) (,+vhdx-header-2+ 2))
-            do (put-ascii file offset "head")
-               (put-integer file (+ offset 8) sequence 8)
-               (put-octets file (+ offset 16) (guid-octets *vhdx-file-write-guid*))
-               (put-octets file (+ offset 32) (guid-octets *vhdx-data-write-guid*))
-               ;; LogGuid (offset 48) zero: no log entries to replay
-               (put-integer file (+ offset 64) 0 2)             ; LogVersion
-               (put-integer file (+ offset 66) 1 2)             ; Version
-               (put-integer file (+ offset 68) +mib+ 4)         ; LogLength
-               (put-integer file (+ offset 72) +vhdx-log+ 8)    ; LogOffset
-               (put-integer file (+ offset 4) (vhdx-checksum file offset 4096) 4))
+      (dolist (header `((,+vhdx-header-1+ 1) (,+vhdx-header-2+ 2)))
+        (destructuring-bind (offset sequence) header
+          (put-ascii file offset "head")
+          (put-integer file (+ offset 8) sequence 8)
+          (put-octets file (+ offset 16) (guid-octets *vhdx-file-write-guid*))
+          (put-octets file (+ offset 32) (guid-octets *vhdx-data-write-guid*))
+          ;; LogGuid (offset 48) zero: no log entries to replay
+          (put-integer file (+ offset 64) 0 2)             ; LogVersion
+          (put-integer file (+ offset 66) 1 2)             ; Version
+          (put-integer file (+ offset 68) +mib+ 4)         ; LogLength
+          (put-integer file (+ offset 72) +vhdx-log+ 8)    ; LogOffset
+          (put-integer file (+ offset 4) (vhdx-checksum file offset 4096) 4)))
       ;; two identical region tables: the BAT and the metadata region, both required
       (dolist (offset (list +vhdx-region-table-1+ +vhdx-region-table-2+))
         (put-ascii file offset "regi")
         (put-integer file (+ offset 8) 2 4)
-        (loop for (guid region) in `((,*vhdx-bat-guid* ,+vhdx-bat+) (,*vhdx-metadata-guid* ,+vhdx-metadata+))
-              for entry from (+ offset 16) by 32
-              do (put-octets file entry (guid-octets guid))
-                 (put-integer file (+ entry 16) region 8)
-                 (put-integer file (+ entry 24) +mib+ 4)
-                 (put-integer file (+ entry 28) 1 4))           ; Required
+        (do ((regions `((,*vhdx-bat-guid* ,+vhdx-bat+) (,*vhdx-metadata-guid* ,+vhdx-metadata+))
+                      (cdr regions))
+             (entry (+ offset 16) (+ entry 32)))
+            ((endp regions))
+          (destructuring-bind (guid region) (car regions)
+            (put-octets file entry (guid-octets guid))
+            (put-integer file (+ entry 16) region 8)
+            (put-integer file (+ entry 24) +mib+ 4)
+            (put-integer file (+ entry 28) 1 4)))         ; Required
         (put-integer file (+ offset 4) (vhdx-checksum file offset (* 64 1024)) 4))
       ;; metadata: the table at the start of the region, the items from 64 KiB on
       (let ((items `((,*vhdx-file-parameters-guid* 8 #b100 ,+vhdx-block-bytes+ 4) ; flags word stays 0
@@ -131,25 +137,29 @@ need not exist as one vector, so this also writes disks larger than the Lisp hea
                      (,*vhdx-physical-sector-guid* 4 #b110 ,+vhdx-physical-sector-bytes+ 4))))
         (put-ascii file +vhdx-metadata+ "metadata")
         (put-integer file (+ +vhdx-metadata+ 10) (length items) 2)
-        (loop for (guid length flags value value-bytes) in items
-              for entry from (+ +vhdx-metadata+ 32) by 32
-              for item from (* 64 1024) by 64
-              do (put-octets file entry (guid-octets guid))
-                 (put-integer file (+ entry 16) item 4)
-                 (put-integer file (+ entry 20) length 4)
-                 (put-integer file (+ entry 24) flags 4)        ; IsUser 1, IsVirtualDisk 2, IsRequired 4
-                 (if (integerp value)
-                     (put-integer file (+ +vhdx-metadata+ item) value value-bytes)
-                     (put-octets file (+ +vhdx-metadata+ item) value))))
+        (do ((tail items (cdr tail))
+             (entry (+ +vhdx-metadata+ 32) (+ entry 32))
+             (item (* 64 1024) (+ item 64)))
+            ((endp tail))
+          (destructuring-bind (guid length flags value value-bytes) (car tail)
+            (put-octets file entry (guid-octets guid))
+            (put-integer file (+ entry 16) item 4)
+            (put-integer file (+ entry 20) length 4)
+            (put-integer file (+ entry 24) flags 4)        ; IsUser 1, IsVirtualDisk 2, IsRequired 4
+            (if (integerp value)
+                (put-integer file (+ +vhdx-metadata+ item) value value-bytes)
+                (put-octets file (+ +vhdx-metadata+ item) value)))))
       ;; BAT and payload; sector-bitmap entries (only in differencing disks) stay NOT_PRESENT
-      (loop with next = +vhdx-payload+
-            for b below blocks
-            for octets in contents
-            when octets
-              do (replace file octets :start1 next)
-                 (put-integer file (+ +vhdx-bat+ (* 8 (vhdx-bat-index b chunk-ratio)))
-                              (logior 6 (ash (/ next +mib+) 20)) 8) ; PAYLOAD_BLOCK_FULLY_PRESENT
-                 (incf next +vhdx-block-bytes+))
+      (let ((next +vhdx-payload+))
+        (do ((b 0 (1+ b))
+             (tail contents (cdr tail)))
+            ((or (>= b blocks) (endp tail)))
+          (let ((octets (car tail)))
+            (when octets
+              (replace file octets :start1 next)
+              (put-integer file (+ +vhdx-bat+ (* 8 (vhdx-bat-index b chunk-ratio)))
+                           (logior 6 (ash (/ next +mib+) 20)) 8) ; PAYLOAD_BLOCK_FULLY_PRESENT
+              (incf next +vhdx-block-bytes+)))))
       file)))
 
 (defun write-vhdx (pathname disk)
@@ -183,18 +193,17 @@ the current header, the region table or the metadata is malformed or fails its c
       (unless (every #'zerop (guid-at (+ header 48))) (error "The log must be replayed first.")))
     (checked +vhdx-region-table-1+ (* 64 1024) "regi")
     (let (bat metadata)
-      (loop for entry from (+ +vhdx-region-table-1+ 16) by 32
-            repeat (get-integer file (+ +vhdx-region-table-1+ 8) 4)
-            do (cond ((guid= entry *vhdx-bat-guid*) (setf bat (get-integer file (+ entry 16) 8)))
-                     ((guid= entry *vhdx-metadata-guid*) (setf metadata (get-integer file (+ entry 16) 8)))))
+      (dotimes (i (get-integer file (+ +vhdx-region-table-1+ 8) 4))
+        (let ((entry (+ +vhdx-region-table-1+ 16 (* 32 i))))
+          (cond ((guid= entry *vhdx-bat-guid*) (setf bat (get-integer file (+ entry 16) 8)))
+                ((guid= entry *vhdx-metadata-guid*) (setf metadata (get-integer file (+ entry 16) 8))))))
       (unless (and bat metadata) (error "The region table lacks the BAT or the metadata."))
       (unless (string= "metadata" (ascii metadata 8)) (error "No metadata table."))
       (flet ((item (guid bytes)
-               (loop for entry from (+ metadata 32) by 32
-                     repeat (get-integer file (+ metadata 10) 2)
-                     when (guid= entry guid)
-                       return (get-integer file (+ metadata (get-integer file (+ entry 16) 4)) bytes)
-                     finally (error "Metadata item ~A missing." guid))))
+               (dotimes (i (get-integer file (+ metadata 10) 2) (error "Metadata item ~A missing." guid))
+                 (let ((entry (+ metadata 32 (* 32 i))))
+                   (when (guid= entry guid)
+                     (return (get-integer file (+ metadata (get-integer file (+ entry 16) 4)) bytes)))))))
         (let* ((block-bytes (item *vhdx-file-parameters-guid* 4))
                (size (item *vhdx-disk-size-guid* 8))
                (chunk-ratio (vhdx-chunk-ratio (item *vhdx-logical-sector-guid* 4) block-bytes))

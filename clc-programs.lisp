@@ -36,25 +36,29 @@
       (replace padded octets)
       (setf (aref padded length) #x80)
       (dotimes (k 8) (setf (aref padded (- (length padded) 1 k)) (ldb (byte 8 (* 8 k)) (* 8 length))))
-      (loop for chunk from 0 below (length padded) by 64
-            do (dotimes (i 16)
-                 (setf (aref w i) (loop for k below 4 sum (ash (aref padded (+ chunk (* 4 i) k)) (* 8 (- 3 k))))))
-               (loop for i from 16 below 64
-                     do (let* ((a (aref w (- i 15))) (b (aref w (- i 2)))
-                               (s0 (logxor (rotr a 7) (rotr a 18) (ash a -3)))
-                               (s1 (logxor (rotr b 17) (rotr b 19) (ash b -10))))
-                          (setf (aref w i) (add (aref w (- i 16)) s0 (aref w (- i 7)) s1))))
-               (let ((a (aref h 0)) (b (aref h 1)) (c (aref h 2)) (d (aref h 3))
-                     (e (aref h 4)) (f (aref h 5)) (g (aref h 6)) (hh (aref h 7)))
-                 (dotimes (i 64)
-                   (let* ((t1 (add hh (logxor (rotr e 6) (rotr e 11) (rotr e 25))
-                                   (logxor (logand e f) (logand (logxor e #xFFFFFFFF) g))
-                                   (aref *sha256-k* i) (aref w i)))
-                          (t2 (add (logxor (rotr a 2) (rotr a 13) (rotr a 22))
-                                   (logxor (logand a b) (logand a c) (logand b c)))))
-                     (setf hh g g f f e e (add d t1) d c c b b a a (add t1 t2))))
-                 (loop for x in (list a b c d e f g hh) for i from 0
-                       do (setf (aref h i) (add (aref h i) x)))))
+      (do ((chunk 0 (+ chunk 64))) ((>= chunk (length padded)))
+        (dotimes (i 16)
+          (setf (aref w i) (let ((word 0))
+                             (dotimes (k 4 word)
+                               (incf word (ash (aref padded (+ chunk (* 4 i) k)) (* 8 (- 3 k))))))))
+        (do ((i 16 (1+ i))) ((>= i 64))
+          (let* ((a (aref w (- i 15))) (b (aref w (- i 2)))
+                 (s0 (logxor (rotr a 7) (rotr a 18) (ash a -3)))
+                 (s1 (logxor (rotr b 17) (rotr b 19) (ash b -10))))
+            (setf (aref w i) (add (aref w (- i 16)) s0 (aref w (- i 7)) s1))))
+        (let ((a (aref h 0)) (b (aref h 1)) (c (aref h 2)) (d (aref h 3))
+              (e (aref h 4)) (f (aref h 5)) (g (aref h 6)) (hh (aref h 7)))
+          (dotimes (i 64)
+            (let* ((t1 (add hh (logxor (rotr e 6) (rotr e 11) (rotr e 25))
+                            (logxor (logand e f) (logand (logxor e #xFFFFFFFF) g))
+                            (aref *sha256-k* i) (aref w i)))
+                   (t2 (add (logxor (rotr a 2) (rotr a 13) (rotr a 22))
+                            (logxor (logand a b) (logand a c) (logand b c)))))
+              (setf hh g g f f e e (add d t1) d c c b b a a (add t1 t2))))
+          (do ((xs (list a b c d e f g hh) (cdr xs))
+               (i 0 (1+ i)))
+              ((endp xs))
+            (setf (aref h i) (add (aref h i) (car xs))))))
       (format nil "~(~{~8,'0X~}~)" (coerce h 'list)))))
 
 ;;; The pinned binary
@@ -159,10 +163,11 @@ source is newer."
 
 (defun word-count (octets)
   (let ((n 0) (in nil))
-    (loop for b across octets
-          do (if (member b '(32 9 10 11 12 13))
-                 (setq in nil)
-                 (unless in (setq in t) (incf n))))
+    (map nil (lambda (b)
+               (if (member b '(32 9 10 11 12 13))
+                   (setq in nil)
+                   (unless in (setq in t) (incf n))))
+         octets)
     n))
 
 (defun busybox-wc-line (octets name)
@@ -171,21 +176,22 @@ source is newer."
 
 (defun whitespace-fields (text)
   (let ((fields '()) (start nil))
-    (loop for i from 0 to (length text)
-          do (let ((white (or (= i (length text)) (member (char text i) '(#\Space #\Tab #\Newline)))))
-               (cond ((and white start) (push (subseq text start i) fields) (setq start nil))
-                     ((and (not white) (null start)) (setq start i)))))
+    (dotimes (i (1+ (length text)))     ; one past the end, to close the last field
+      (let ((white (or (= i (length text)) (member (char text i) '(#\Space #\Tab #\Newline)))))
+        (cond ((and white start) (push (subseq text start i) fields) (setq start nil))
+              ((and (not white) (null start)) (setq start i)))))
     (nreverse fields)))
 
 (defun busybox-results (output)
   "The (arguments status text) of every \"BB \" line of OUTPUT, read back with the host's reader."
   (let ((results '()) (start 0))
-    (loop for p = (search (format nil "~%BB (") output :start2 start)
-          while p
-          do (with-input-from-string (in output :start (+ p 4))
-               (let ((*read-eval* nil))
-                 (ignore-errors (push (list (read in) (read in) (read in)) results))))
-             (setq start (+ p 1)))
+    (do ((p (search (format nil "~%BB (") output :start2 start)
+            (search (format nil "~%BB (") output :start2 start)))
+        ((null p))
+      (with-input-from-string (in output :start (+ p 4))
+        (let ((*read-eval* nil))
+          (ignore-errors (push (list (read in) (read in) (read in)) results))))
+      (setq start (+ p 1)))
     (nreverse results)))
 
 (test busybox-on-volumes
@@ -285,9 +291,11 @@ goroutine's alternate stack, rt_sigreturn) all work, and its lines match what th
                    (format t "~&GO-START~%")
                    (let* ((stop nil)
                           (collections (djos-system::%gc-count))
-                          (workers (loop repeat 2
-                                         collect (djos-system::make-thread
-                                                  (lambda () (loop until stop do (make-list 2000)))))))
+                          (workers (let ((threads '()))
+                                     (dotimes (i 2 (nreverse threads))
+                                       (push (djos-system::make-thread
+                                              (lambda () (do () (stop) (make-list 2000))))
+                                             threads)))))
                      (format t "~&GO-STATUS ~S~%" (multiple-value-list (djos-system::run-program "/bin/go-test")))
                      (setq stop t)
                      (mapc #'djos-system::join-thread workers)

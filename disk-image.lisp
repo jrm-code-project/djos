@@ -40,24 +40,24 @@
 ;;; Little-endian fields
 
 (defun put-integer (vector offset value bytes)
-  (loop for i below bytes do (setf (aref vector (+ offset i)) (ldb (byte 8 (* 8 i)) value))))
+  (dotimes (i bytes) (setf (aref vector (+ offset i)) (ldb (byte 8 (* 8 i)) value))))
 
 (defun get-integer (vector offset bytes)
-  (loop for i below bytes sum (ash (aref vector (+ offset i)) (* 8 i))))
+  (let ((sum 0))
+    (dotimes (i bytes sum) (incf sum (ash (aref vector (+ offset i)) (* 8 i))))))
 
 (defun put-ascii (vector offset string)
-  (loop for c across string for i from 0 do (setf (aref vector (+ offset i)) (char-code c))))
+  (dotimes (i (length string)) (setf (aref vector (+ offset i)) (char-code (char string i)))))
 
 (defun put-octets (vector offset octets)
   (replace vector octets :start1 offset))
 
 (defun split-path (path)
   "The components of PATH, separated by slashes (portable: the target builds disks too, D48)."
-  (loop with start = 0
-        for slash = (position #\/ path :start start)
-        collect (subseq path start slash)
-        while slash
-        do (setf start (1+ slash))))
+  (do ((start 0 (1+ slash))
+       (slash (position #\/ path) (position #\/ path :start (1+ slash)))
+       (parts '() (cons (subseq path start slash) parts)))
+      ((null slash) (nreverse (cons (subseq path start) parts)))))
 
 (defun guid-octets (string)
   "The 16-byte mixed-endian encoding of a GUID written as 8-4-4-4-12 hex digits."
@@ -67,17 +67,17 @@
     (put-integer octets 0 (funcall field 0 8) 4)
     (put-integer octets 4 (funcall field 8 12) 2)
     (put-integer octets 6 (funcall field 12 16) 2)
-    (loop for i from 0 below 8
-          do (setf (aref octets (+ 8 i)) (funcall field (+ 16 (* 2 i)) (+ 18 (* 2 i)))))
+    (dotimes (i 8)
+      (setf (aref octets (+ 8 i)) (funcall field (+ 16 (* 2 i)) (+ 18 (* 2 i)))))
     octets))
 
 (defun crc32 (vector &optional (start 0) (end (length vector)))
   "CRC-32 (reflected, polynomial #xEDB88320), as GPT requires."
   (let ((crc #xFFFFFFFF))
-    (loop for i from start below end
-          do (setf crc (logxor crc (aref vector i)))
-             (loop repeat 8
-                   do (setf crc (if (logtest crc 1) (logxor (ash crc -1) #xEDB88320) (ash crc -1)))))
+    (do ((i start (1+ i))) ((>= i end))
+      (setf crc (logxor crc (aref vector i)))
+      (dotimes (k 8)
+        (setf crc (if (logtest crc 1) (logxor (ash crc -1) #xEDB88320) (ash crc -1)))))
     (logxor crc #xFFFFFFFF)))
 
 ;;; FAT names, dates and the file tree
@@ -113,10 +113,8 @@
                           (plusp (length extension)) extension)))))
 
 (defun lfn-checksum (name11)
-  (let ((sum 0))
-    (loop for c across name11
-          do (setf sum (ldb (byte 8 0) (+ (ash (logand sum 1) 7) (ash sum -1) (char-code c)))))
-    sum))
+  (reduce (lambda (sum c) (ldb (byte 8 0) (+ (ash (logand sum 1) 7) (ash sum -1) (char-code c))))
+          name11 :initial-value 0))
 
 (defun lfn-entries (name name11)
   "The 32-byte long-name entries for NAME, in the order they precede the 8.3 entry NAME11 on disk."
@@ -125,15 +123,16 @@
                         (when (plusp (mod (length name) 13)) (list 0))
                         (make-list (* 13 count) :initial-element #xFFFF)))
          (sum (lfn-checksum name11)))
-    (loop for ordinal from count downto 1
-          collect (let ((e (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))
-                    (setf (aref e 0) (if (= ordinal count) (logior ordinal #x40) ordinal)
-                          (aref e 11) #x0F
-                          (aref e 13) sum)
-                    (loop for position in '(1 3 5 7 9 14 16 18 20 22 24 28 30)
-                          for unit in (nthcdr (* 13 (1- ordinal)) units)
-                          do (put-integer e position unit 2))
-                    e))))
+    (let ((entries '()))
+      (do ((ordinal count (1- ordinal))) ((< ordinal 1) (nreverse entries))
+        (let ((e (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))
+          (setf (aref e 0) (if (= ordinal count) (logior ordinal #x40) ordinal)
+                (aref e 11) #x0F
+                (aref e 13) sum)
+          (mapc (lambda (position unit) (put-integer e position unit 2))
+                '(1 3 5 7 9 14 16 18 20 22 24 28 30)
+                (nthcdr (* 13 (1- ordinal)) units))
+          (push e entries))))))
 
 (defun fat-date (year month day) (logior (ash (- year 1980) 9) (ash month 5) day))
 (defun fat-time (hour minute second) (logior (ash hour 11) (ash minute 5) (floor second 2)))
@@ -149,43 +148,48 @@
 (defun build-tree (files)
   "The root directory node for FILES, a list of (\"DIR/SUB/NAME.EXT\" . octets)."
   (let ((root (make-node "" t)))
-    (loop for (path . contents) in files
-          do (let ((parts (split-path path))
-                   (directory root))
-               (loop for (part . more) on parts
-                     do (if more
-                            (setf directory
-                                  (or (find part (node-children directory) :key #'node-name :test #'string=)
-                                      (let ((new (make-node part t)))
-                                        (setf (node-children directory)
-                                              (append (node-children directory) (list new)))
-                                        new)))
-                            (progn
-                              (when (find part (node-children directory) :key #'node-name :test #'string=)
-                                (error "~S appears twice." path))
-                              (setf (node-children directory)
-                                    (append (node-children directory)
-                                            (list (make-node part nil (coerce contents '(vector (unsigned-byte 8))))))))))))
+    (dolist (file files)
+      (let* ((path (car file))
+             (contents (cdr file))
+             (parts (split-path path))
+             (directory root))
+        (do ((tail parts (cdr tail))) ((endp tail))
+          (let ((part (car tail)) (more (cdr tail)))
+            (if more
+                (setf directory
+                      (or (find part (node-children directory) :key #'node-name :test #'string=)
+                          (let ((new (make-node part t)))
+                            (setf (node-children directory)
+                                  (append (node-children directory) (list new)))
+                            new)))
+                (progn
+                  (when (find part (node-children directory) :key #'node-name :test #'string=)
+                    (error "~S appears twice." path))
+                  (setf (node-children directory)
+                        (append (node-children directory)
+                                (list (make-node part nil (coerce contents '(vector (unsigned-byte 8)))))))))))))
     root))
 
 (defun child-names (node)
   "For each child of directory NODE, in order, (NAME11 . LONG-ENTRIES): its 8.3 name and the long-name
 entries that precede it, NIL for an upper-case 8.3 name.  Long names that differ only in case are
 rejected, as FAT compares names without case."
-  (let ((aliases 0) (seen '()))
-    (loop for child in (node-children node)
-          for name = (node-name child)
-          do (when (member name seen :test #'string-equal) (error "~S appears twice." name))
-             (push name seen)
-          collect (if (short-name? name)
-                      (list (short-name name))
-                      (let ((name11 (alias-short-name name (incf aliases))))
-                        (cons name11 (lfn-entries name name11)))))))
+  (let ((aliases 0) (seen '()) (names '()))
+    (dolist (child (node-children node) (nreverse names))
+      (let ((name (node-name child)))
+        (when (member name seen :test #'string-equal) (error "~S appears twice." name))
+        (push name seen)
+        (push (if (short-name? name)
+                  (list (short-name name))
+                  (let ((name11 (alias-short-name name (incf aliases))))
+                    (cons name11 (lfn-entries name name11))))
+              names)))))
 
 (defun directory-entries (node root?)
   "Number of 32-byte entries in directory NODE: its children with their long-name entries, plus the
 volume label in the root or the . and .. entries elsewhere."
-  (+ (loop for (nil . long) in (child-names node) sum (1+ (length long))) (if root? 1 2)))
+  (+ (reduce #'+ (child-names node) :key (lambda (names) (1+ (length (cdr names)))) :initial-value 0)
+     (if root? 1 2)))
 
 ;;; Geometry
 
@@ -226,8 +230,8 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
                (let ((count (max 1 (ceiling bytes +sector-bytes+))))
                  (setf (node-cluster node) next-cluster
                        (node-clusters node) count)
-                 (loop for c from next-cluster below (+ next-cluster count -1)
-                       do (setf (aref fat c) (1+ c)))
+                 (do ((c next-cluster (1+ c))) ((>= c (+ next-cluster count -1)))
+                   (setf (aref fat c) (1+ c)))
                  (setf (aref fat (+ next-cluster count -1)) #x0FFFFFFF)
                  (incf next-cluster count)
                  (when (> next-cluster (+ cluster-count 2))
@@ -259,15 +263,17 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
                      (progn (put-entry offset ".          " #x10 (node-cluster node) 0)
                             (put-entry (+ offset 32) "..         " #x10 parent-cluster 0)
                             (incf offset 64)))
-                 (loop for child in (node-children node)
-                       for (name11 . long) in (child-names node)
-                       do (dolist (entry long) (put-octets disk offset entry) (incf offset 32))
-                          (if (node-directory? child)
-                              (put-entry offset name11 #x10 (node-cluster child) 0)
-                              (progn (put-entry offset name11 #x20 (node-cluster child)
-                                                (length (node-contents child)))
-                                     (put-octets disk (cluster-offset (node-cluster child)) (node-contents child))))
-                          (incf offset 32))
+                 (do ((children (node-children node) (cdr children))
+                      (names (child-names node) (cdr names)))
+                     ((or (endp children) (endp names)))
+                   (let ((child (car children)) (name11 (car (car names))) (long (cdr (car names))))
+                     (dolist (entry long) (put-octets disk offset entry) (incf offset 32))
+                     (if (node-directory? child)
+                         (put-entry offset name11 #x10 (node-cluster child) 0)
+                         (progn (put-entry offset name11 #x20 (node-cluster child)
+                                           (length (node-contents child)))
+                                (put-octets disk (cluster-offset (node-cluster child)) (node-contents child))))
+                     (incf offset 32)))
                  (dolist (child (node-children node))
                    (when (node-directory? child)
                      ;; ".." of a directory in the root names cluster 0
@@ -278,8 +284,8 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
       (setf (aref fat 0) #x0FFFFFF8 (aref fat 1) #x0FFFFFFF)
       (dotimes (copy +fat-count+)
         (let ((start (+ base (* (+ +reserved-sectors+ (* copy fat-sectors)) +sector-bytes+))))
-          (loop for i from 0 below next-cluster
-                do (put-integer disk (+ start (* 4 i)) (aref fat i) 4))))
+          (dotimes (i next-cluster)
+            (put-integer disk (+ start (* 4 i)) (aref fat i) 4))))
       ;; boot sector and FSInfo, each with its backup at sector 6 / 7
       (dolist (sector '(0 6))
         (let ((o (+ base (* sector +sector-bytes+))))
@@ -323,8 +329,9 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
       (put-octets entries 16 (guid-octets *partition-guid*))
       (put-integer entries 32 first-lba 8)
       (put-integer entries 40 (+ first-lba partition-sectors -1) 8)
-      (loop for c across "EFI System Partition" for i from 0
-            do (put-integer entries (+ 56 (* 2 i)) (char-code c) 2))
+      (let ((name "EFI System Partition"))
+        (dotimes (i (length name))
+          (put-integer entries (+ 56 (* 2 i)) (char-code (char name i)) 2)))
       (let ((entries-crc (crc32 entries)))
         (put-octets disk (* 2 +sector-bytes+) entries)
         (put-octets disk (* (- total 1 +gpt-entry-sectors+) +sector-bytes+) entries)
@@ -393,45 +400,47 @@ DISK, or NIL if it is absent."
          (data-start (+ base (* (+ reserved (* fats fat-sectors)) bytes-per-sector)))
          (cluster-bytes (* bytes-per-sector sectors-per-cluster)))
     (labels ((chain (cluster)
-               (loop while (< 1 cluster #x0FFFFFF8)
-                     collect cluster
-                     do (setf cluster (logand (get-integer disk (+ fat-start (* 4 cluster)) 4) #x0FFFFFFF))))
+               (let ((clusters '()))
+                 (do () ((not (< 1 cluster #x0FFFFFF8)) (nreverse clusters))
+                   (push cluster clusters)
+                   (setf cluster (logand (get-integer disk (+ fat-start (* 4 cluster)) 4) #x0FFFFFFF)))))
              (contents (cluster)
                (let ((out (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
                  (dolist (c (chain cluster) out)
                    (let ((o (+ data-start (* (- c 2) cluster-bytes))))
-                     (loop for i from o below (+ o cluster-bytes) do (vector-push-extend (aref disk i) out))))))
+                     (do ((i o (1+ i))) ((>= i (+ o cluster-bytes)))
+                       (vector-push-extend (aref disk i) out))))))
              (long-name-part (directory o)
                ;; the 13 characters of long-name entry O, up to a terminating NUL
-               (let ((units (loop for p in '(1 3 5 7 9 14 16 18 20 22 24 28 30)
-                                  collect (get-integer directory (+ o p) 2))))
+               (let ((units (mapcar (lambda (p) (get-integer directory (+ o p) 2))
+                                    '(1 3 5 7 9 14 16 18 20 22 24 28 30))))
                  (map 'string #'code-char (subseq units 0 (or (position 0 units) 13)))))
              (find-entry (directory name)
                ;; NAME is an 8.3 name compared with the stored one, or a long name compared without
                ;; case with the long-name entries before an entry
-               (loop with long = ""
-                     for o from 0 below (length directory) by 32
-                     until (zerop (aref directory o))
-                     when (and (/= (aref directory o) #xE5) (= (aref directory (+ o 11)) #x0F))
-                       do (setf long (concatenate 'string (long-name-part directory o)
-                                                  (if (logtest (aref directory o) #x40) "" long)))
-                     else
-                       when (and (/= (aref directory o) #xE5)
-                                 (not (logtest (aref directory (+ o 11)) #x08))
-                                 ;; without regard to case, as FAT matches names (DATA-DISK.md 6.2)
-                                 (or (string= (if (short-name? (string-upcase name)) (short-name (string-upcase name)) "")
-                                              (map 'string #'code-char (subseq directory o (+ o 11))))
-                                     (and (plusp (length long)) (string-equal name long))))
-                         return (values (logior (ash (get-integer directory (+ o 20) 2) 16)
-                                                (get-integer directory (+ o 26) 2))
-                                        (get-integer directory (+ o 28) 4)
-                                        (logtest (aref directory (+ o 11)) #x10))
-                     else do (setf long ""))))
+               (let ((long ""))
+                 (do ((o 0 (+ o 32)))
+                     ((or (>= o (length directory)) (zerop (aref directory o))) nil)
+                   (cond ((and (/= (aref directory o) #xE5) (= (aref directory (+ o 11)) #x0F))
+                          (setf long (concatenate 'string (long-name-part directory o)
+                                                  (if (logtest (aref directory o) #x40) "" long))))
+                         ((and (/= (aref directory o) #xE5)
+                               (not (logtest (aref directory (+ o 11)) #x08))
+                               ;; without regard to case, as FAT matches names (DATA-DISK.md 6.2)
+                               (or (string= (if (short-name? (string-upcase name)) (short-name (string-upcase name)) "")
+                                            (map 'string #'code-char (subseq directory o (+ o 11))))
+                                   (and (plusp (length long)) (string-equal name long))))
+                          (return (values (logior (ash (get-integer directory (+ o 20) 2) 16)
+                                                  (get-integer directory (+ o 26) 2))
+                                          (get-integer directory (+ o 28) 4)
+                                          (logtest (aref directory (+ o 11)) #x10))))
+                         (t (setf long "")))))))
       (let ((directory (contents (get-integer disk (+ base 44) 4)))
             (parts (split-path path)))
-        (loop for (part . more) on parts
-              do (multiple-value-bind (cluster size directory?) (find-entry directory part)
-                   (cond ((null cluster) (return nil))
-                         (more (unless directory? (return nil))
-                               (setf directory (contents cluster)))
-                         (t (return (subseq (contents cluster) 0 size))))))))))
+        (do ((tail parts (cdr tail))) ((endp tail))
+          (let ((part (car tail)) (more (cdr tail)))
+            (multiple-value-bind (cluster size directory?) (find-entry directory part)
+              (cond ((null cluster) (return nil))
+                    (more (unless directory? (return nil))
+                          (setf directory (contents cluster)))
+                    (t (return (subseq (contents cluster) 0 size)))))))))))

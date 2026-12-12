@@ -29,11 +29,12 @@ segment's bytes begin on a page of the file of their own, at the offset within t
 segment's address, as p_offset = p_vaddr modulo the page size requires."
   (let* ((header-bytes (+ 64 (* 56 (length segments))))
          (offsets (let ((page (ceiling header-bytes 4096)))
-                    (loop for s in segments
-                          collect (+ (* 4096 page) (mod (elf-segment-address s) 4096))
-                          do (incf page (ceiling (+ (mod (elf-segment-address s) 4096)
-                                                    (length (elf-segment-bytes s)))
-                                                 4096)))))
+                    (mapcar (lambda (s)
+                              (prog1 (+ (* 4096 page) (mod (elf-segment-address s) 4096))
+                                (incf page (ceiling (+ (mod (elf-segment-address s) 4096)
+                                                       (length (elf-segment-bytes s)))
+                                                    4096))))
+                            segments)))
          (size (reduce #'max (mapcar (lambda (s o) (+ o (length (elf-segment-bytes s)))) segments offsets)
                        :initial-value header-bytes))
          (octets (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
@@ -47,14 +48,17 @@ segment's address, as p_offset = p_vaddr modulo the page size requires."
     (put-le octets 54 56 2)                           ; e_phentsize
     (put-le octets 56 (length segments) 2)
     (put-le octets 58 64 2)                           ; e_shentsize, with no sections
-    (loop for s in segments for o in offsets for h from 64 by 56
-          do (put-le octets h 1 4)                    ; PT_LOAD
-             (put-le octets (+ h 4) (elf-segment-flags s) 4)
-             (put-le octets (+ h 8) o 8)
-             (put-le octets (+ h 16) (elf-segment-address s) 8)
-             (put-le octets (+ h 24) (elf-segment-address s) 8)
-             (put-le octets (+ h 32) (length (elf-segment-bytes s)) 8)
-             (put-le octets (+ h 40) (elf-segment-memory-size s) 8)
-             (put-le octets (+ h 48) 4096 8)
-             (replace octets (elf-segment-bytes s) :start1 o))
+    (let ((h 64))                                     ; each segment's program header
+      (mapc (lambda (s o)
+              (put-le octets h 1 4)                   ; PT_LOAD
+              (put-le octets (+ h 4) (elf-segment-flags s) 4)
+              (put-le octets (+ h 8) o 8)
+              (put-le octets (+ h 16) (elf-segment-address s) 8)
+              (put-le octets (+ h 24) (elf-segment-address s) 8)
+              (put-le octets (+ h 32) (length (elf-segment-bytes s)) 8)
+              (put-le octets (+ h 40) (elf-segment-memory-size s) 8)
+              (put-le octets (+ h 48) 4096 8)
+              (replace octets (elf-segment-bytes s) :start1 o)
+              (incf h 56))
+            segments offsets))
     octets))

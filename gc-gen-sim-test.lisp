@@ -13,9 +13,10 @@
 (defun fixnum-of (n) (* 2 n))
 
 (defun read-list (heap descriptor)
-  (loop until (= descriptor +nil-descriptor+)
-        collect (/ (gen-car heap descriptor) 2)
-        do (setf descriptor (gen-cdr heap descriptor))))
+  (let next ((numbers '()) (descriptor descriptor))
+    (if (= descriptor +nil-descriptor+)
+        (nreverse numbers)
+        (next (cons (/ (gen-car heap descriptor) 2) numbers) (gen-cdr heap descriptor)))))
 
 (defun push-number! (heap root n)
   (gen-with-gc! heap
@@ -36,11 +37,11 @@
   (let ((heap (make-gen-heap)))
     (dolist (n '(3 2 1)) (push-number! heap 0 n))
     (is (= 0 (gen-generation-of heap (gen-root heap 0))))
-    (loop for g from 0 to 3
-          do (gen-collect! heap g)
-             (is (= (min 3 (1+ g)) (gen-generation-of heap (gen-root heap 0))))
-             (is (equal '(1 2 3) (read-list heap (gen-root heap 0))))
-             (is (zerop (gen-verify heap))))
+    (dotimes (g 4)
+      (gen-collect! heap g)
+      (is (= (min 3 (1+ g)) (gen-generation-of heap (gen-root heap 0))))
+      (is (equal '(1 2 3) (read-list heap (gen-root heap 0))))
+      (is (zerop (gen-verify heap))))
     (is (= 48 (gen-generation-bytes heap 3)))
     (is (zerop (gen-generation-bytes heap 0)))))
 
@@ -72,10 +73,10 @@
     (dotimes (i 20) (gen-string-set! heap (gen-root heap 1) i (+ 65 i)))
     (dotimes (i 5)
       (gen-svset! heap (gen-root heap 0) i (fixnum-of (* i i))))
-    (loop for g from 0 to 3 do (gen-collect! heap g))
+    (dotimes (g 4) (gen-collect! heap g))
     (is (= 3 (gen-generation-of heap (gen-root heap 0))))
     (is (equal '(0 1 4 9 16)
-               (loop for i below 5 collect (/ (gen-svref heap (gen-root heap 0) i) 2))))
+               (mapcar (lambda (i) (/ (gen-svref heap (gen-root heap 0) i) 2)) '(0 1 2 3 4))))
     (is (string= "ABCDEFGHIJKLMNOPQRST" (read-string heap (gen-root heap 1))))
     (is (zerop (gen-verify heap)))))
 

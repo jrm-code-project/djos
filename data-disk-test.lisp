@@ -8,13 +8,17 @@
 (def-suite windows :description "The data disk shared with Windows through Mount-VHD (opt-in)")
 
 (defun le (octets offset bytes)
-  (loop for i below bytes sum (ash (aref octets (+ offset i)) (* 8 i))))
+  (let ((sum 0))
+    (dotimes (i bytes sum) (incf sum (ash (aref octets (+ offset i)) (* 8 i))))))
 
 (defun serial (control &rest arguments)
   "FORMAT's output as it arrives over the serial console, where each newline is CR LF."
   (with-output-to-string (out)
-    (loop for c across (apply #'format nil control arguments)
-          do (if (char= c #\Newline) (progn (write-char #\Return out) (write-char #\Newline out)) (write-char c out)))))
+    (map nil (lambda (c)
+               (if (char= c #\Newline)
+                   (progn (write-char #\Return out) (write-char #\Newline out))
+                   (write-char c out)))
+         (apply #'format nil control arguments))))
 
 (defun sparse-blocks (disk) (djos-disk-image::sparse-disk-blocks disk))
 
@@ -34,7 +38,7 @@
     (is (equalp #(#xA2 #xA0 #xD0 #xEB #xE5 #xB9 #x33 #x44 #x87 #xC0 #x68 #xB6 #xB7 #x26 #x99 #xC7)
                 (subseq disk entry (+ entry 16))))
     (is (string= "DJOS-DATA" (map 'string (lambda (i) (code-char (le disk (+ entry 56 (* 2 i)) 2)))
-                                  (loop for i below 9 collect i))))
+                                  '(0 1 2 3 4 5 6 7 8))))
     (is (= 0 (le disk (+ entry 56 18) 2)))
     (is (= 2048 (le disk (+ entry 32) 8)))
     (is (every #'zerop (subseq disk (+ entry 128) (+ entry 256))) "only one partition")
