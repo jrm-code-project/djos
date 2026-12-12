@@ -511,3 +511,50 @@ so no handler ever saw the stack of the error.
 - a nested error enters level 2, and `:a` twice returns to the listener;
 - a `use-value` restart with an `:interactive` function returns 99;
 - `break` continued returns NIL.
+
+## D94. Inline LAP: `%lap`
+
+**Status.** Proposed.
+
+**Context.** A routine that needs a few machine instructions (a compare-and-swap, a fence, a
+privileged register) gets a one-off `defprim` in `clc-codegen.lisp` or lives as LAP in
+`kernel.lisp`. Either way the compiler or the kernel changes for each one.
+
+**Decision.** `(djos-system::%lap inputs output &rest instructions)`, a special form of CLC:
+- **Inputs**, `((register expression [:raw]) ...)`: the expressions are evaluated left to right,
+  as arguments are, then loaded into their registers. All but the last are pushed, the last moved
+  to its register, the others popped into theirs, so any number of distinct registers works.
+  The registers allowed are RAX, RBX, RCX, RDX, RSI, RDI and R8-R11; CLC keeps nothing live in
+  them across a primitive. `:raw` untags a fixnum (`sar`) inside the pseudo-atomic section; an
+  input without it arrives as a Lisp descriptor.
+- **Output**: `nil` (the form's value is NIL) or `(register [:raw])`: the register's contents are
+  the value, moved to RAX; `:raw` tags it as a fixnum (`shl`) inside the section. Options follow
+  it: `:pa t` (the default) wraps the instructions, the untagging and the tagging in one
+  pseudo-atomic section; `:pa nil` does not.
+- **Instructions** are LAP forms that clc-asm encodes, `(:label name)` included; what it has no
+  mnemonic for can be `(:data :byte ...)`.
+- **A prim node**, as `%raw-call` is: `(%lap spec input ...)` with the spec a constant the code
+  generator reads. The IR, the analysis and the optimizer need no change: they already walk a
+  prim's arguments, and a prim is never pure, so a `%lap` used only for its effect is never
+  dropped. It is one of `*frame-primitives*`, which get no function of their own.
+- **Labels** the instructions define are renamed (`new-label`) at every emission, references
+  included, so inlining and macros can repeat a `%lap`; other labels (`:klock`, an export) stay.
+- **Refused at compile time**: a register not in the list above; RSP, RBP and R12-R15 as an
+  instruction's destination; a label named like a register; more pushes than pops or fewer;
+  under `:pa t`, `cli`, `sti`, `hlt`, `iretq`, a move to a control register and `(call :klock)`.
+- **Compiled code only**: the interpreter signals an error for `%lap`.
+- The author's: under `:pa t`, no call that allocates or can collect; a raw value left in a
+  register or on the stack outside the section must not look like a heap pointer.
+
+**Alternatives.**
+- *A node kind of its own* (`define-node :lap`): the IR's walkers, its verifier and the
+  optimizer's rules would all learn it, for what the prim node already gets right.
+- *Inputs only in `cg-args`'s registers* (RAX, RCX, R9, R10): fewer moves, but every body would
+  start by moving values where its instructions want them.
+- *Leaving tagging to the body*: every existing `defprim` untags and tags by hand, and a mistake
+  hands the collector a raw integer.
+
+**Consequences.**
+- One-off primitives can be written where they are used. Moving existing `defprim`s to `%lap`
+  changes the runtime's bytes and is a step of its own.
+- Without a use of `%lap`, the runtime, corpora and Quicklisp units compile to the same bytes.

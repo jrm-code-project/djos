@@ -123,6 +123,7 @@ subject, or in a new file listed here.
 | D91 | The console as a terminal for programs: `run-program :terminal t`, termios and the terminal `ioctl`s, a line discipline in Lisp run by an input thread while a program holds the console (echo, erase, Ctrl-C/Ctrl-\ to the foreground group, raw mode) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D92 | Job control: stop signals stop a whole process, taken in place inside blocking waits so the call goes on after SIGCONT; wait4's WUNTRACED and WCONTINUED; SIGTTIN for terminal reads from background groups; stops discarded in orphaned groups | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D93 | Shared file pages: a page cache in Lisp of frames the kernel counts; a file mapping's page maps a cached frame read-only and copy-on-write (`GENERIC-USER-MAP-FRAME`, `GENERIC-FRAME-RETAIN`, `GENERIC-FRAME-RELEASE`), filled in an address space of its own before it is mapped; changes of a file forget its frames | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D94 | Inline LAP (proposed): `%lap` places Lisp values in named registers, runs LAP instructions and returns a register's contents, raw fixnums tagged inside one pseudo-atomic section; a prim node like `%raw-call`, its labels renamed per emission, reserved registers and unsafe instructions refused | [clc.md](decisions/clc.md) |
 
 ## 3. Retained decisions
 
