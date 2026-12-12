@@ -2206,12 +2206,16 @@ on thread 0 alone."
       ;; room.  The thread runs (funcall function) with no arguments and exits when it returns.
       (:label :thread-create)
       (xor :r10d :r10d)
+      (xor :r11d :r11d)
       ;; R10 = 0, or the PML4 of a ring-3 thread (USER-THREAD-CREATE, D85): RAX = its first RIP,
-      ;; R9 = its first RSP
+      ;; R9 = its first RSP, RDX = its FS base, R11 = 0, or a ring-3 thread's user area for the new
+      ;; thread's to copy (USER-THREAD-CLONE, D87)
       (:label :thread-create-any)
       (cmp :qword ,(interrupt-field :scheduler) 0)
       (je :thread-create-fail)
       (call :klock)
+      (push :rdx)
+      (push :r11)
       (push :r9)
       (push :r10)
       (push :rax)
@@ -2267,6 +2271,8 @@ on thread 0 alone."
       (pop :rax)
       (pop :r10)
       (pop :r9)
+      (pop :r11)
+      (pop :rdx)
       (test :r10 :r10)
       (jne :thread-create-user)
       (mov (@ :rdi) :rax)
@@ -2300,6 +2306,26 @@ on thread 0 alone."
       (mov :qword (@ (+ :rdi 152)) #x202) ; RFLAGS: IF
       (mov (@ (+ :rdi 160)) :r9)
       (mov :qword (@ (+ :rdi 168)) #x33)  ; SS: user data, RPL 3
+      (mov (@ (+ :r8 ,(thread-offset :fs-base))) :rdx)
+      (test :r11 :r11)
+      (je :thread-create-ring)
+      ;; a clone (D87): the parent's registers, x87/SSE state and IRET frame, but RAX = 0 and, unless
+      ;; R9 is 0, RSP = R9
+      (mov :rsi :r11)
+      (mov :ecx ,(/ +user-area-bytes+ 8))
+      (:label :thread-create-copy)
+      (mov :rax (@ :rsi))
+      (mov (@ :rdi) :rax)
+      (add :rsi 8)
+      (add :rdi 8)
+      (sub :ecx 1)
+      (jne :thread-create-copy)
+      (mov :rdi (@ (+ :r8 ,(thread-offset :saved-context))))
+      (mov :qword (@ :rdi) 0)
+      (mov :qword (@ (+ :rdi 128)) 0)
+      (test :r9 :r9)
+      (je :thread-create-ring)
+      (mov (@ (+ :rdi 160)) :r9)
       (:label :thread-create-ring)
       ;; into the ring, after the running thread; any CPU may pick it from there
       (call :sched-lock)
@@ -2319,6 +2345,8 @@ on thread 0 alone."
       (pop :rax)
       (pop :r10)
       (pop :r9)
+      (pop :r11)
+      (pop :rdx)
       (call :kunlock)
       (:label :thread-create-fail)
       (xor :eax :eax)
@@ -2333,16 +2361,36 @@ on thread 0 alone."
       (mov :r10 :rax)
       (mov :rax :rcx)
       (mov :rcx :r11)
+      (xor :r11d :r11d)
+      (xor :edx :edx)
+      (jmp :thread-create-any)
+      ;; USER-THREAD-CLONE (export GENERIC-USER-THREAD-CLONE; D87, STRATEGY.md M11 step 6), called by
+      ;; a ring-3 thread's system call: RAX = the PML4 of the new thread's address space, RCX = its
+      ;; first RSP (0: the caller's), R9 = its FS base, R10 = its Lisp object.  Returns RAX = the new
+      ;; thread's block, or 0.  The thread starts where the caller's system call returns to, with the
+      ;; caller's registers and x87/SSE state, but RAX = 0.
+      (:label :user-thread-clone)
+      (mov :rdx :r9)
+      (mov :r9 :rcx)
+      (mov :rcx :r10)
+      (mov :r10 :rax)
+      (mov :r11 ,(cpu-field :current-thread))
+      (mov :r11 (@ (+ :r11 ,(thread-offset :control-stack-high))))
+      (sub :r11 ,+user-area-bytes+)
+      (xor :eax :eax)
       (jmp :thread-create-any)
       ;; USER-COPY (export GENERIC-USER-COPY; D85, STRATEGY.md M11 step 4): RAX = a PML4, RCX = an
-      ;; address of ring 3, R9 = a kernel address, R10 = a count of bytes, R11 = 0 to copy from ring
-      ;; 3 to the kernel, else from the kernel to ring 3.  Page by page under the kernel lock, which
-      ;; keeps a collection from moving a Lisp object at R9 (the caller is pseudo-atomic) and the
-      ;; page from being unmapped, through the identity address of each frame.  Returns RAX = the
+      ;; address of ring 3, R9 = an octet vector (its descriptor: D87, a collection may move it
+      ;; while this waits for the kernel lock, where a stop IPI parks the thread and only a pointer
+      ;; to an object's start is rewritten), R10 = a count of bytes, R11 = 0 to copy from ring 3 to
+      ;; the vector's data, else from the data to ring 3.  Page by page under the kernel lock, which
+      ;; then keeps a collection from moving the vector and the page from being unmapped, through
+      ;; the identity address of each frame.  Returns RAX = the
       ;; bytes copied: fewer than R10 when a page is not mapped for ring 3.  The kernel never
       ;; touches a ring-3 address itself, so SMEP and SMAP can stay on.
       (:label :user-copy)
       (call :klock)
+      (add :r9 ,(- 16 djos-constants:+other-lowtag+))   ; the data, now that nothing moves it
       (mov :rbx :rax)
       (xor :r8d :r8d)
       (:label :user-copy-page)
@@ -2486,33 +2534,52 @@ on thread 0 alone."
       (ret)
       ;; USER-UNMAP (export GENERIC-USER-UNMAP; D86): RAX = a PML4, RCX = a page-aligned lower-half
       ;; address, R9 = pages.  Unmaps every page mapped in the range and gives its frame back to the
-      ;; pool; tables stay until ADDRESS-SPACE-FREE.  Returns RAX = the pages unmapped.  No TLB
-      ;; holds them: every CPU runs on the kernel's CR3 until it returns to ring 3, and loading a
-      ;; process's CR3 flushes its entries (one thread per process; D86).
+      ;; pool, after a TLB shootdown (D87); tables stay until ADDRESS-SPACE-FREE.  Returns RAX = the
+      ;; pages unmapped.
       (:label :user-unmap)
       (call :klock)
       (mov :rbx :rax)
       (mov :rdx :rcx)
       (shl :r9 12)
       (lea :r10 (@ (+ :rcx :r9)))
+      (mov :r9 :rcx)                     ; the start, for the second pass
       (xor :r11d :r11d)
+      ;; first every page not present, its frame still in the entry, then every CPU's TLB flushed
+      ;; (another thread of the process may run in ring 3 elsewhere, D87), then the frames freed
       (:label :user-unmap-loop)
       (cmp :rdx :r10)
-      (jae :user-unmap-done)
+      (jae :user-unmap-flush)
       (call :user-leaf)
       (test :rsi :rsi)
       (je :user-unmap-loop)
-      (mov :rax (@ :rsi))
-      (test :rax :rax)
+      (cmp :qword (@ :rsi) 0)
       (je :user-unmap-next)
-      (mov :qword (@ :rsi) 0)
-      (mov :rcx ,+pte-frame-mask+)
-      (and :rax :rcx)
-      (call :frame-free)
+      (and :qword (@ :rsi) -6)           ; neither present nor user
       (add :r11 1)
       (:label :user-unmap-next)
       (add :rdx 4096)
       (jmp :user-unmap-loop)
+      (:label :user-unmap-flush)
+      (test :r11 :r11)
+      (je :user-unmap-done)
+      (call :tlb-shootdown)
+      (mov :rdx :r9)
+      (:label :user-unmap-free)
+      (cmp :rdx :r10)
+      (jae :user-unmap-done)
+      (call :user-leaf)
+      (test :rsi :rsi)
+      (je :user-unmap-free)
+      (mov :rax (@ :rsi))
+      (test :rax :rax)
+      (je :user-unmap-free-next)
+      (mov :qword (@ :rsi) 0)
+      (mov :rcx ,+pte-frame-mask+)
+      (and :rax :rcx)
+      (call :frame-free)
+      (:label :user-unmap-free-next)
+      (add :rdx 4096)
+      (jmp :user-unmap-free)
       (:label :user-unmap-done)
       (mov :rax :r11)
       (call :kunlock)
@@ -2562,6 +2629,10 @@ on thread 0 alone."
       (add :rdx 4096)
       (jmp :user-protect-loop)
       (:label :user-protect-done)
+      (test :r11 :r11)
+      (je :user-protect-none)
+      (call :tlb-shootdown)              ; D87: another thread of the process may run elsewhere
+      (:label :user-protect-none)
       (mov :rax :r11)
       (call :kunlock)
       (ret)
@@ -3314,6 +3385,12 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :rdi ,(cpu-field :current-thread))
     (cmp :dword (@ (+ :rdi ,(thread-offset :kill))) 0)
     (jne :thread-exit)
+    ;; a signal to deliver (D87): to the system-call function first, vector slot #x101
+    (cmp :dword (@ (+ :rdi ,(thread-offset :signal))) 0)
+    (je :irq-return-user-go)
+    (mov :qword (@ (+ :rsp 128)) #x101)
+    (jmp :syscall-common)
+    (:label :irq-return-user-go)
     ;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4); the frame keeps the registers
     (mov :rcx (@ (+ :rdi ,(thread-offset :control-stack-high))))
     (:data :byte #x48 #x0F #xAE #x89 #x00 #xFE #xFF #xFF)   ; fxrstor64 [rcx-512]
@@ -4329,7 +4406,7 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
 (defparameter *thread-fields*
   '(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
     :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
-    :interrupt-flags #x60 :gc-inhibit #x68 :fault #x78 :kill #x7C :cons-start #x80 :fault-code #x88 :fault-address #x90 :control-stack-low #x98
+    :wake #x60 :signal #x64 :gc-inhibit #x68 :fault #x78 :kill #x7C :cons-start #x80 :fault-code #x88 :fault-address #x90 :control-stack-low #x98
     :control-stack-high #xA0 :control-stack-guard #xA8 :cr3 #xB0 :fs-base #xB8 :cpu #xC0
     :wait-address #xC8 :wait-value #xD0 :wait-deadline #xD8 :saved-context #xE0 :thread-id #xE8 :state #xEC :runlight #x70
     :next-thread #xF0 :prev-thread #xF8)
@@ -4340,7 +4417,8 @@ binding chain in :BINDING-SP, and its values buffer at +VALUES-OFFSET+ (D45).  :
 Lisp thread and the PML4 of a ring-3 thread's address space (D85), whose FS base is :FS-BASE.
 A ring-3 thread's last exception is in :FAULT (its vector, a 32-bit word), :FAULT-CODE (the error
 code) and :FAULT-ADDRESS (CR2); :KILL (32 bits), once not 0, ends it at its next return to ring 3
-(D86).")
+(D86).  :SIGNAL (32 bits), once not 0, sends its next return to ring 3 to the system-call function
+instead, to deliver a signal; :WAKE (32 bits) is the word its waits in Lisp block on (D87).")
 
 (defun running-stack-words (name)
   "RCX = the words of the running thread's stack from RSI up to its top, which a collection scans: on
@@ -4423,6 +4501,7 @@ label unique.  Keeps every other register."
     ("GENERIC-USER-QUERY" :user-query)
     ("GENERIC-USER-COPY" :user-copy)
     ("GENERIC-USER-UNMAP" :user-unmap)
+    ("GENERIC-USER-THREAD-CLONE" :user-thread-clone)
     ("GENERIC-USER-PROTECT" :user-protect)
     ("GENERIC-ADDRESS-SPACE-FREE" :address-space-free)
     ("GENERIC-THREAD-YIELD" :thread-yield)

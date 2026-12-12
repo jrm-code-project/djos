@@ -83,6 +83,65 @@ checked against its size and SHA-256 every time)."
                file (length bytes) sha (getf *busybox* :size) (getf *busybox* :sha256)))
       bytes)))
 
+;;; The Go program (D87, STRATEGY.md M11 step 6): built from programs/go-test/ by a pinned Go
+;;; toolchain, fetched once into build/go/ and checked against its SHA-256.  A Go build is
+;;; reproducible (-trimpath, no VCS stamp), so the binary depends only on the toolchain and the source.
+
+(defparameter *go-toolchain*
+  '(:url "https://go.dev/dl/go1.27.5.windows-amd64.zip"
+    :version "go1.27.5"
+    :size 79174232
+    :sha256 "d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847")
+  "The Go toolchain that builds the test program, for the Windows host.")
+
+(defun djos-build-file (name)
+  (merge-pathnames name (asdf:system-source-directory "djos-clc")))
+
+(defun go-toolchain ()
+  "The pinned toolchain's go.exe, under build/go/VERSION/ (fetched and unpacked when missing)."
+  (let* ((root (djos-build-file (format nil "build/go/~A/" (getf *go-toolchain* :version))))
+         (go (merge-pathnames "go/bin/go.exe" root))
+         (zip (merge-pathnames "go.zip" root)))
+    (unless (probe-file go)
+      (ensure-directories-exist zip)
+      (unless (probe-file zip)
+        (uiop:run-program (list "curl" "-sSfL" "--max-time" "900" "-o" (uiop:native-namestring zip)
+                                (getf *go-toolchain* :url))
+                          :error-output t))
+      (let* ((bytes (read-octets-file zip)) (sha (sha256-hex bytes)))
+        (unless (and (= (length bytes) (getf *go-toolchain* :size)) (string= sha (getf *go-toolchain* :sha256)))
+          (delete-file zip)
+          (error "~A is ~D bytes with SHA-256 ~A; the pin says ~D and ~A."
+                 zip (length bytes) sha (getf *go-toolchain* :size) (getf *go-toolchain* :sha256))))
+      ;; Windows's own tar (bsdtar) reads zip archives
+      (uiop:run-program (list "C:/Windows/System32/tar.exe" "-xf" (uiop:native-namestring zip)
+                              "-C" (uiop:native-namestring root))
+                        :error-output t)
+      (delete-file zip))
+    go))
+
+(defun go-test-octets ()
+  "The Go test program, a static linux/amd64 executable, built into build/go/go-test when its
+source is newer."
+  (let ((source (djos-build-file "programs/go-test/main.go"))
+        (binary (djos-build-file "build/go/go-test")))
+    (unless (and (probe-file binary) (>= (file-write-date binary) (file-write-date source)))
+      (let ((go (go-toolchain)) (cache (djos-build-file "build/go/cache/")))
+        (ensure-directories-exist cache)
+        (let ((process (sb-ext:run-program
+                        (uiop:native-namestring go)
+                        (list "build" "-trimpath" "-buildvcs=false" "-o" (uiop:native-namestring binary) ".")
+                        :directory (uiop:native-namestring (djos-build-file "programs/go-test/"))
+                        :environment (append (list "GOOS=linux" "GOARCH=amd64" "CGO_ENABLED=0" "GOTOOLCHAIN=local"
+                                                   "GOFLAGS=" "GOWORK=off"
+                                                   (format nil "GOCACHE=~A" (uiop:native-namestring cache)))
+                                             (remove-if (lambda (v) (and (> (length v) 2) (string-equal "GO" v :end2 2)))
+                                                        (sb-ext:posix-environ)))
+                        :output *standard-output* :error *standard-output* :search nil)))
+          (unless (eql 0 (sb-ext:process-exit-code process))
+            (error "go build failed (~S)." (sb-ext:process-exit-code process))))))
+    (read-octets-file binary)))
+
 (in-suite clc)
 
 (test sha256-matches-fips
@@ -207,3 +266,39 @@ host computes, and `echo` writes a file that Lisp then reads."
                  (has "DJOS: compiled code returned")))))
       (ignore-errors (delete-file fat))
       (ignore-errors (delete-file lfs)))))
+
+;;; A Go program (D87, STRATEGY.md M11 step 6)
+
+(test go-program
+  "The Go test program (programs/go-test/main.go, built by the pinned toolchain) runs to completion
+under -smp 4 while two Lisp threads allocate, so that Lisp's collections park its threads: its
+goroutines, channels and collector, its timers (which sleep in epoll_pwait), mutexes (futexes) and
+asynchronous preemption (SIGURG by tgkill to a thread running in ring 3, a signal frame on the
+goroutine's alternate stack, rt_sigreturn) all work, and its lines match what the host computes."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (let* ((text (djos-system::%file-bytes "/extra/go-test"))
+                          (bytes (make-array (length text) :element-type '(unsigned-byte 8))))
+                     (dotimes (i (length text)) (setf (aref bytes i) (char-code (char text i))))
+                     (djos-system::%write-file-bytes "/bin/go-test" bytes))
+                   (format t "~&GO-START~%")
+                   (let* ((stop nil)
+                          (collections (djos-system::%gc-count))
+                          (workers (loop repeat 2
+                                         collect (djos-system::make-thread
+                                                  (lambda () (loop until stop do (make-list 2000)))))))
+                     (format t "~&GO-STATUS ~S~%" (multiple-value-list (djos-system::run-program "/bin/go-test")))
+                     (setq stop t)
+                     (mapc #'djos-system::join-thread workers)
+                     (format t "~&GO-LISP-COLLECTIONS ~S~%" (> (djos-system::%gc-count) collections))))
+                 :extra-files (list (cons "/extra/go-test" (go-test-octets)))
+                 :memory 2048 :qemu-arguments '("-smp" "4" "-cpu" "max") :timeout 900)))
+    ;; what the program printed, from its start (a Go crash prints its goroutines' stacks)
+    (flet ((tail () (subseq output (or (search "GO-START" output) (max 0 (- (length output) 4000))))))
+      (unless (search "GO-DONE" output) (format t "~&~A~%" (tail)))
+      (dolist (line '("GO-CPUS 4" "GO-SIEVE 500 3571" "GO-CHURN 640000" "GO-MUTEX 160000"
+                      "GO-TIMERS true true true" "GO-PREEMPT true" "GO-GC true" "GO-DONE"
+                      "GO-STATUS (0 NIL)" "GO-LISP-COLLECTIONS T"))
+        (is (search line output) "missing ~S" line))
+      (is (not (search "DJOS lacks system call" output)) "~A" (tail)))))

@@ -1169,7 +1169,8 @@ ring 3, an address space of its own and system calls. The kernel is not ready fo
 
   No TLB shootdown is needed while a process has one thread. Every CPU runs on the kernel's CR3
   until it returns to ring 3, and loading a process's CR3 there drops its old entries (user
-  pages are not global; PCID is off). STRATEGY.md M11 step 6 (`clone`) must revisit this.
+  pages are not global; PCID is off). STRATEGY.md M11 step 6 (`clone`) must revisit this; D87
+  does, with shootdowns at unmap and protect.
 - **Copies to ring 3 need a writable page.** `GENERIC-USER-COPY` refuses a read-only page as it
   refuses a missing one.
 - **Ending.**
@@ -1202,3 +1203,104 @@ ring 3, an address space of its own and system calls. The kernel is not ready fo
   pool exactly where it was. A program spinning in ring 3 is killed within a tick.
 - Not covered: copy-on-write and file-backed `mmap` (step 7), `fork` (step 8), signal delivery
   to handlers (step 6). Several threads per process need shootdowns at unmap and protect.
+
+## D87. Threads and signals of a foreign process: tasks in Lisp, waits on a per-thread wake word, signals delivered on the way out to ring 3 (proposed)
+**Status.** Proposed; built as STRATEGY.md M11 step 6 (2026-12-12, validation-kernel-and-compiler.md).
+
+**Problem.** Go's runtime, and any threaded program, needs several things after D86:
+- several ring-3 threads in one address space (`clone`);
+- blocking primitives that other threads wake (`futex`), and sleeps and timeouts;
+- signals: handlers, masks, alternate stacks, and delivery to a thread that is running in ring 3
+  without making a system call. Go preempts goroutines that way, with SIGURG from `tgkill`.
+- the poller Go's timers sleep in (`epoll_pwait` on an `eventfd`).
+
+D86's unmap and protect relied on one thread per process to need no TLB shootdown.
+
+**Decision.**
+- **Tasks.** A process has one task (`%task`) per ring-3 thread, with its tid, signal mask,
+  pending signals, alternate stack and clear-child-tid address. `%*processes*` maps each thread
+  to its task.
+  - `clone` with `CLONE_VM` and `CLONE_THREAD` calls `GENERIC-USER-THREAD-CLONE` (CLC
+    `%user-thread-clone`). The new thread copies the caller's whole user area: the frame of its
+    system call and its x87/SSE image. It gets RAX = 0, the given stack, and the given FS base
+    (CLONE_SETTLS) or the caller's. It joins the ring only after the copy.
+  - `exit` ends one thread; its clear-child-tid word is zeroed and woken. The last thread's exit
+    ends the process. `exit_group`, a fatal signal and `process-kill` set every thread's `:kill`
+    word.
+  - Other `clone` flags (`fork`) wait for step 8.
+- **Waiting.** A task that blocks in Lisp waits on thread field `:wake` (+#x60, 32 bits) with
+  `%wait-word`, at most 10 ticks at a time, deadlines on the TSC-based monotonic clock.
+  - Wakers change the word under one mutex, so a change is never lost: futex wakes, eventfd
+    writes, a signal that becomes deliverable, the end of the process.
+  - The waiter checks its condition after reading the word. A pending deliverable signal or the
+    kill word interrupts any wait (-EINTR).
+  - Futex queues live in Lisp, per process and address, under the process's lock: WAIT, WAKE,
+    REQUEUE, CMP_REQUEUE, and the BITSET forms without masks.
+- **Signals.**
+  - `rt_sigaction`, `rt_sigprocmask` and `sigaltstack` keep Linux's semantics in the process and
+    task records.
+  - A signal sent to a task (`kill`, `tgkill`, `tkill`, a fault) becomes pending. Once it is not
+    blocked, thread field `:signal` (+#x64) is set, and `:irq-return-user` gives the thread's
+    next return to ring 3 to the dispatcher instead, with vector slot `#x101`.
+  - The dispatcher pushes Linux's `rt_sigframe`: the return address SA_RESTORER gave, the
+    `ucontext` with `sigcontext` and signal mask, the `siginfo`, and below it the FXSAVE image as
+    `fpstate`. It goes on the thread's stack below the red zone, or on its alternate stack for
+    SA_ONSTACK, and the frame is aimed at the handler.
+  - `rt_sigreturn` restores registers, flags (the bits a program may change), mask, alternate
+    stack and x87/SSE state (MXCSR's reserved bits cleared, or FXRSTOR would fault in the
+    kernel). It marks its frame's vector slot so that the kernel keeps the restored RAX.
+  - A fault whose signal the program handles and does not block is delivered at once, with
+    `si_code` and `si_addr`.
+  - Default actions: ignore SIGCHLD, SIGCONT, SIGURG, SIGWINCH and the stop signals (no job
+    control); end the process for the rest. SIGKILL ends the process at once.
+  - A thread running in ring 3 sees a new signal within a tick on its CPU (no IPI).
+- **TLB.** `GENERIC-USER-UNMAP` first makes every entry in the range not present, keeping the
+  frame, then runs `:tlb-shootdown` (D70), and only then frees the frames, so no other CPU writes
+  through a stale entry into a frame back in the pool. `GENERIC-USER-PROTECT` shoots down after
+  rewriting.
+- **Copies take the vector, not its data.** `GENERIC-USER-COPY` receives the octet vector's
+  descriptor and takes the address of its data only once it holds the kernel lock. A thread that
+  waits for the lock spins where a stop IPI may park it, and a collection then rewrites only
+  references to an object's start: an interior address taken before the wait pointed into the
+  vector's old copy, so a system call's copy went astray whenever another thread's collection
+  moved it meanwhile (seen as signal frames that read back as zeros under Go).
+- **Memory given back.** `madvise` MADV_DONTNEED and MADV_FREE unmap the range's pages; the
+  mapping stays, so the next touch gets a zeroed page, as on Linux. Go's runtime reuses memory it
+  gave back this way as already zeroed; ignoring the advice corrupted its heap.
+- **Poller.** `eventfd`/`eventfd2` and `epoll_create(1)`/`epoll_ctl`/`epoll_wait`/
+  `epoll_pwait(2)`.
+  - Readiness is computed on demand: an eventfd is readable when its count is above 0; output
+    descriptors and files are always ready.
+  - Edge-triggered entries report changes only.
+  - Waiters sleep on their wake words; an eventfd write wakes every task of the process.
+- **Smaller calls.** `nanosleep`, `clock_nanosleep`, `clock_getres`, `sched_yield`,
+  `sched_getaffinity` (the online CPUs), `getrlimit`/`prlimit64`, `gettid`,
+  `set_tid_address`, `F_GETFL`/`F_SETFL` with O_NONBLOCK, `prctl` (PR_SET_NAME accepted, the rest
+  -EINVAL). `clock_gettime` and `gettimeofday`
+  now count nanoseconds from the TSC.
+- **Reporting.** A system call DJOS lacks is reported once per program on the error output, under
+  the output lock.
+
+**Alternatives.**
+- *Futexes in the kernel*, waiting on the user word itself. FUTEX_WAKE must wake a waiter whether
+  or not the word changed, and requeue moves waiters between addresses; both need queues. Lisp
+  has them, and the wait already runs in Lisp.
+- *An IPI per signal to the CPU running the target.* Faster than waiting up to a tick for the
+  next one. The timer's tick is enough for preemption (Go sends SIGURG at most every 10 ms) and
+  costs no new kernel path; step 9 can add one.
+- *Delivering signals in kernel text.* The frame's layout, the masks and the actions are Lisp
+  data, so it would mean copying them to the kernel; the dispatcher already runs for every
+  return through `:syscall-common`.
+
+**Consequences.**
+- A threaded static program runs: Go's runtime with goroutines, its collector, timers and
+  asynchronous preemption (CLC-QEMU `go-program`), beside Lisp threads and their collections.
+- A test program covers the same under `-smp 4`: three threads counting under `clone` and
+  futexes, handlers on an alternate stack, a SIGSEGV handler resuming elsewhere, a signal to a
+  thread spinning in ring 3, a blocked signal, and epoll on an eventfd (CLC-QEMU
+  `threads-and-signals`).
+- Not covered:
+  - `setitimer`/`timer_create`, which Go needs only for its profiler;
+  - process-directed signals beyond picking a thread that does not block them;
+  - `SA_RESTART`: every interrupted wait returns -EINTR;
+  - signal queues: a signal pending twice is delivered once.

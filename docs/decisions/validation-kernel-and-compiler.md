@@ -5,6 +5,28 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Threads and signals of a foreign process (D87, STRATEGY.md M11 step 6, 2026-12-12): CLC-QEMU
+  `go-program` (`-smp 4 -cpu max`, 2 GiB, 11 checks) passes. A static Go 1.27.5 program built from
+  `programs/go-test/` by the pinned toolchain runs to completion beside two Lisp threads that
+  allocate through collections. It covers a prime sieve over channels, 16 goroutines churning maps
+  and lists, a mutex under contention, a ticker, `time.After` and `time.Sleep`, asynchronous
+  preemption of a spinning goroutine (SIGURG by `tgkill`) and three forced collections. It passed
+  seven runs out of seven after the last two fixes.
+  - `threads-and-signals` (8 checks; four programs, 30 repeats with frames in use unchanged)
+    passes. So do `process-lifetime`, `elf-program`, `ring3-thread`, `ring3-state-preserved` and
+    `busybox-on-volumes` again.
+  - The full run with `--selfhost` under WHPX did 1913 checks. Its only failures were the 7
+    checks of `keymap-lisp-dvorak` and the real-internet step of `tcp-connections`, which passes
+    alone (9 checks). The keymap failures came from an edit of the `:lisp-dvorak` layout outside
+    this step, which stays out of this step's commit.
+  - Two bugs showed only under Go.
+    - `GENERIC-USER-COPY` received the octet vector's data address, which the caller took before
+      waiting for the kernel lock. A thread in `:klock`'s spin loop can be parked and the vector
+      moved, and only pointers to an object's start are rewritten. So a copy now and then went to
+      the vector's old place, and signal frames read back as zeros. It now receives the vector and
+      takes the data address under the lock.
+    - `madvise` MADV_DONTNEED was a no-op. Go reuses memory it gave back as zeroed, and its
+      collector then found pointers to free objects. The pages are now unmapped.
 - Process memory and lifetime (D86, STRATEGY.md M11 step 5, 2026-12-12): CLC-QEMU
   `process-lifetime` (`-smp 2 -cpu max`, 5 checks) passes, so do `busybox-on-volumes`,
   `ring3-state-preserved`, `ring3-thread` and `elf-program` again, and the full run with
