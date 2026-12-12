@@ -5,6 +5,21 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Position-independent and dynamically linked programs (D88, STRATEGY.md M11 step 7,
+  2026-12-12): CLC-QEMU `dynamic-programs` (11 checks) and `glibc-programs` (9 checks) pass under
+  WHPX.
+  - Alpine 3.21.3's minirootfs (pinned) on a FAT32 volume that is the programs' root: the
+    dynamically linked busybox (`echo`, `cat`, `ls`, `pwd` in a working directory,
+    `readlink /proc/self/exe`, `sha256sum` of a relative path), `apk --version` with libapk,
+    libcrypto, libssl and libz mapped from their files by musl's loader, and musl's loader run as
+    the program, loading busybox itself.
+  - Ubuntu 24.04.3's base (pinned): `cat`, `ls` (libselinux, libpcre2-8), `readlink`, `wc` of a
+    relative path, `bash -c` arithmetic and `$PWD`, and glibc's loader run as the program; the
+    interpreter is found through the `/lib64` link, resolved on the host.
+  - Both tests fail on any system call DJOS lacks; the first boots showed glibc's dirfd in EDI with
+    RDI's upper half as it was (`AT_FDCWD` read as 4294967196), now read as an int, and the calls
+    then added (`statx`, `statfs`, `sendfile`, `umask`, `fadvise64`, `getpgrp`, `socket`).
+  - Full run with `--selfhost` under WHPX: 1950 checks, all pass, including the three fixed points.
 - Threads and signals of a foreign process (D87, STRATEGY.md M11 step 6, 2026-12-12): CLC-QEMU
   `go-program` (`-smp 4 -cpu max`, 2 GiB, 11 checks) passes. A static Go 1.27.5 program built from
   `programs/go-test/` by the pinned toolchain runs to completion beside two Lisp threads that

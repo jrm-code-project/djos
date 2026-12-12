@@ -43,7 +43,10 @@
   (maps '())                            ; its mappings (%VMA), unordered
   (pid 0)
   (descriptors (make-array 16 :initial-element nil :adjustable t))
-  (cwd "/")
+  (cwd "/")                             ; in the program's terms (its root's)
+  (root nil)                            ; the directory that is its "/" (D88), or NIL: DJOS's own
+  (exe "")                              ; the program's path in its root, for /proc/self/exe
+  (umask #o022)                         ; kept for umask; files have no modes to apply it to
   (break-start 0) (break 0)             ; brk: the heap's first byte and its end
   (map-next #x100000000000))            ; where the next anonymous mmap goes
 
@@ -76,7 +79,7 @@
 (defconstant %+enotty+ 25) (defconstant %+erange+ 34) (defconstant %+enosys+ 38) (defconstant %+enodev+ 19)
 (defconstant %+at-fdcwd+ -100)
 (defconstant %+eperm+ 1) (defconstant %+esrch+ 3) (defconstant %+eintr+ 4) (defconstant %+eagain+ 11)
-(defconstant %+etimedout+ 110)
+(defconstant %+etimedout+ 110) (defconstant %+espipe+ 29)
 
 ;;; Ring-3 memory
 
@@ -94,8 +97,7 @@ yet, where the mapping allows the access (WRITE or read); true when it filled an
         (let* ((v (%vma-at process page)) (protection (if v (%vma-protection v) 0)))
           (unless (if write (logbitp 1 protection) (/= protection 0)) (return))
           (when (eql 0 (%user-query (process-space process) page))
-            (when (eql 0 (%user-map (process-space process) page)) (return))
-            (unless (= protection 7) (%protect-pages (process-space process) page (+ page 4096) protection))
+            (unless (%fill-page (process-space process) v page) (return))
             (setq filled t)))))))
     filled))
 
@@ -168,9 +170,11 @@ not mapped or longer than LIMIT."
 
 ;;; Mappings (D86)
 
-(defstruct (%vma (:constructor %make-vma (start end protection)) (:copier nil))
+(defstruct (%vma (:constructor %make-vma (start end protection &optional source (offset 0))) (:copier nil))
   start end                             ; page-aligned: [start, end)
-  protection)                           ; bit 0 read, 1 write, 2 execute; 0 none
+  protection                            ; bit 0 read, 1 write, 2 execute; 0 none
+  source                                ; a file mapping's bytes (D88), an octet vector; NIL: zeros
+  offset)                               ; the file offset of START in SOURCE
 
 (defun %page-up (n) (* 4096 (ceiling n 4096)))
 
@@ -184,69 +188,115 @@ not mapped or longer than LIMIT."
       (let ((a (%vma-start v)) (b (%vma-end v)))
         (if (or (<= b start) (<= end a))
             (push v kept)
-            (progn (when (< a start) (push (%make-vma a start (%vma-protection v)) kept))
-                   (when (< end b) (push (%make-vma end b (%vma-protection v)) kept))))))
+            (progn (when (< a start) (push (%vma-piece v a start (%vma-protection v)) kept))
+                   (when (< end b) (push (%vma-piece v end b (%vma-protection v)) kept))))))
     (setf (process-maps process) kept)))
 
-(defun %vma-add (process start end protection)
+(defun %vma-piece (v start end protection)
+  "The part [START, END) of the mapping V with PROTECTION, its source and offset kept (D88)."
+  (%make-vma start end protection (%vma-source v) (+ (%vma-offset v) (- start (%vma-start v)))))
+
+(defun %vma-add (process start end protection &optional source (offset 0))
   (%vma-remove process start end)
-  (push (%make-vma start end protection) (process-maps process)))
+  (push (%make-vma start end protection source offset) (process-maps process)))
+
+(defun %fill-page (space v page)
+  "Maps a page of ring 3 at PAGE for the mapping V: zeros, or its file's bytes there (zeros past
+the file's end, D88), then V's protection.  NIL when memory runs out.  The caller holds the
+process's memory lock."
+  (and (not (eql 0 (%user-map space page)))
+       (let* ((source (%vma-source v))
+              (from (and source (+ (%vma-offset v) (- page (%vma-start v)))))
+              (to (and source (min (length source) (+ from 4096)))))
+         (when (and source (< from to))
+           (let ((bytes (make-array (- to from) :element-type '(unsigned-byte 8))))
+             (replace bytes source :start2 from :end2 to)
+             ;; the page was just mapped writable: the copy cannot fault
+             (%user-copy-out (%octet-data bytes) space page (- to from))))
+         (unless (= (%vma-protection v) 7)
+           (%protect-pages space page (+ page 4096) (%vma-protection v)))
+         t)))
 
 (defun %protect-pages (space start end protection)
   (when (< start end)
     (%user-protect space start (floor (- end start) 4096) protection)))
 
-(defun %elf-load (space bytes)
-  "Maps the PT_LOAD segments of the ELF executable BYTES into SPACE.  Returns its entry point, the
-ring-3 address of its program headers (0 when no segment holds them), their number and the end of
-the highest segment."
+(defconstant %+program-base+ #x555555554000 "Where an ET_DYN program's lowest page goes (D88).")
+(defconstant %+interpreter-base+ #x7FFFF7000000 "Where a program's interpreter's lowest page goes (D88).")
+
+(defun %elf-load (space bytes &optional (base %+program-base+))
+  "Maps the PT_LOAD segments of the ELF executable BYTES into SPACE: an ET_EXEC file where it says,
+an ET_DYN file with its lowest page at BASE (D88).  Returns its entry point, the ring-3 address of
+its program headers (0 when no segment holds them), their number, the end of the highest segment,
+the mappings made, the path its PT_INTERP names (or NIL), whether PT_GNU_STACK asks for an
+executable stack, and the bias added to its addresses."
   (unless (and (>= (length bytes) 64) (= (%le bytes 0 4) #x464C457F)
                (= (aref bytes 4) 2) (= (aref bytes 5) 1))
     (error "Not a 64-bit little-endian ELF file."))
   (unless (= (%le bytes 18 2) #x3E)
     (error "Not an x86-64 ELF file."))
-  (unless (= (%le bytes 16 2) 2)
-    (error "Only ET_EXEC executables run so far (STRATEGY.md M11 step 7)."))
-  (let ((entry (%le bytes 24 8)) (phoff (%le bytes 32 8))
-        (phentsize (%le bytes 54 2)) (phnum (%le bytes 56 2)) (phdr 0) (top 0)
-        (pages (make-hash-table)))       ; page -> the union of its segments' protections
+  (unless (member (%le bytes 16 2) '(2 3))
+    (error "Not an executable: neither ET_EXEC nor ET_DYN."))
+  (let* ((dynamic (= (%le bytes 16 2) 3))
+         (phoff (%le bytes 32 8)) (phentsize (%le bytes 54 2)) (phnum (%le bytes 56 2))
+         (headers '()) (low nil) (phdr nil) (top 0) (interp nil) (exec-stack t)
+         (pages (make-hash-table)))      ; page -> the union of its segments' protections
     (when (> (+ phoff (* phnum phentsize)) (length bytes))
       (error "The program headers lie outside the file."))
     (dotimes (i phnum)
-      (let* ((h (+ phoff (* i phentsize)))
-             (offset (%le bytes (+ h 8) 8)) (vaddr (%le bytes (+ h 16) 8))
-             (filesz (%le bytes (+ h 32) 8)) (memsz (%le bytes (+ h 40) 8)))
-        (when (= (%le bytes h 4) 1)            ; PT_LOAD
-          (when (or (> (+ offset filesz) (length bytes)) (> filesz memsz)
-                    (>= (+ vaddr memsz) #x800000000000))
-            (error "Segment ~D of the program is malformed." i))
-          ;; zeroed pages, so the part beyond the file's bytes (.bss) reads 0
-          (unless (%map-user-range space vaddr (+ vaddr memsz))
-            (error "No memory left for the program."))
-          (unless (%user-write space vaddr bytes :start offset :end (+ offset filesz))
-            (error "Segment ~D of the program cannot be written." i))
-          (setq top (max top (+ vaddr memsz)))
-          ;; p_flags: 1 execute, 2 write, 4 read
-          (let* ((flags (%le bytes (+ h 4) 4))
-                 (protection (logior (if (logtest flags 4) 1 0) (if (logtest flags 2) 2 0) (if (logtest flags 1) 4 0))))
-            (do ((page (logandc2 vaddr 4095) (+ page 4096))) ((>= page (+ vaddr memsz)))
-              (setf (gethash page pages) (logior protection (gethash page pages 0)))))
-          (when (and (<= offset phoff) (< phoff (+ offset filesz)))
-            (setq phdr (+ vaddr (- phoff offset)))))))
-    ;; the protections once every segment is written; one mapping per page
-    (let ((maps '()))
-      (maphash (lambda (page protection)
-                 (unless (= protection 7) (%protect-pages space page (+ page 4096) protection))
-                 (push (%make-vma page (+ page 4096) protection) maps))
-               pages)
-      (values entry phdr phnum top maps))))
+      (let ((h (+ phoff (* i phentsize))))
+        (push (list (%le bytes h 4) (%le bytes (+ h 4) 4) (%le bytes (+ h 8) 8) (%le bytes (+ h 16) 8)
+                    (%le bytes (+ h 32) 8) (%le bytes (+ h 40) 8))
+              headers)))
+    (setq headers (nreverse headers))
+    (dolist (h headers)
+      (destructuring-bind (type flags offset vaddr filesz memsz) h
+        (case type
+          (1 (setq low (min (or low vaddr) (logandc2 vaddr 4095))))
+          (3 (when (> (+ offset filesz) (length bytes))                  ; PT_INTERP
+               (error "The program's interpreter lies outside the file."))
+             (setq interp (map 'string #'code-char
+                               (subseq bytes offset (or (position 0 bytes :start offset :end (+ offset filesz))
+                                                        (+ offset filesz))))))
+          (#x6474E551 (setq exec-stack (logtest flags 1))))                ; PT_GNU_STACK
+        (when (= type 6) (setq phdr vaddr))                               ; PT_PHDR
+        (when (and (= type 1) (null phdr) (<= offset phoff) (< phoff (+ offset filesz)))
+          (setq phdr (+ vaddr (- phoff offset))))
+        (when (> memsz (* 1024 1024 1024 64)) (error "A segment of the program is too large."))))
+    (unless low (error "The program has no segment to load."))
+    (let ((bias (if dynamic (- base low) 0)))
+      (dolist (h headers)
+        (destructuring-bind (type flags offset vaddr filesz memsz) h
+          (when (= type 1)                                                ; PT_LOAD
+            (let ((vaddr (+ vaddr bias)))
+              (when (or (> (+ offset filesz) (length bytes)) (> filesz memsz)
+                        (>= (+ vaddr memsz) #x800000000000))
+                (error "A segment of the program is malformed."))
+              ;; zeroed pages, so the part beyond the file's bytes (.bss) reads 0
+              (unless (%map-user-range space vaddr (+ vaddr memsz))
+                (error "No memory left for the program."))
+              (unless (%user-write space vaddr bytes :start offset :end (+ offset filesz))
+                (error "A segment of the program cannot be written."))
+              (setq top (max top (+ vaddr memsz)))
+              ;; p_flags: 1 execute, 2 write, 4 read
+              (let ((protection (logior (if (logtest flags 4) 1 0) (if (logtest flags 2) 2 0) (if (logtest flags 1) 4 0))))
+                (do ((page (logandc2 vaddr 4095) (+ page 4096))) ((>= page (+ vaddr memsz)))
+                  (setf (gethash page pages) (logior protection (gethash page pages 0)))))))))
+      ;; the protections once every segment is written; one mapping per page
+      (let ((maps '()))
+        (maphash (lambda (page protection)
+                   (unless (= protection 7) (%protect-pages space page (+ page 4096) protection))
+                   (push (%make-vma page (+ page 4096) protection) maps))
+                 pages)
+        (values (+ (%le bytes 24 8) bias) (if phdr (+ phdr bias) 0) phnum top maps interp exec-stack bias)))))
 
 (defconstant %+stack-top+ #x7FFFFFFFF000 "The top of a program's stack (ring 3).")
 (defconstant %+stack-bytes+ (* 8 1024 1024) "The size of a program's stack mapping (RLIMIT_STACK's usual).")
 
-(defun %initial-stack (space arguments environment entry phdr phnum)
+(defun %initial-stack (space arguments environment auxiliary execfn)
   "Maps the stack of SPACE and writes the System V initial stack: argc, the argv and envp pointers
-(each list ends in 0), the auxiliary vector, and above them the strings and 16 random bytes.
+(each list ends in 0), the auxiliary vector (AUXILIARY, a list of type and value, then AT_RANDOM,
+AT_PLATFORM and AT_EXECFN, the string EXECFN), and above them the strings and 16 random bytes.
 Returns the stack pointer, 16-byte aligned."
   ;; the pages the initial stack takes are mapped now, the rest of the stack on first touch
   (let ((bytes (+ 4096 (reduce #'+ (mapcar (lambda (s) (+ 9 (length s))) (append arguments environment))))))
@@ -259,7 +309,8 @@ Returns the stack pointer, 16-byte aligned."
                (setq top (- top (length b)))
                (%user-write space top b)
                top)))
-      (let* ((argv (mapcar #'put-string arguments))
+      (let* ((execfn (put-string execfn))
+             (argv (mapcar #'put-string arguments))
              (envp (mapcar #'put-string environment))
              (platform (put-string "x86_64"))
              (random (let ((b (make-array 16 :element-type '(unsigned-byte 8))))
@@ -267,11 +318,9 @@ Returns the stack pointer, 16-byte aligned."
                        (setq top (logandc2 (- top 16) 15))
                        (%user-write space top b)
                        top))
-             ;; AT_PHDR AT_PHENT AT_PHNUM AT_PAGESZ AT_ENTRY AT_UID AT_EUID AT_GID AT_EGID AT_SECURE
-             ;; AT_RANDOM AT_PLATFORM AT_NULL
+             ;; then AT_RANDOM AT_PLATFORM AT_EXECFN AT_NULL
              (items (append (list (length argv)) argv (list 0) envp (list 0)
-                            (list 3 phdr 4 56 5 phnum 6 4096 9 entry 11 0 12 0 13 0 14 0 23 0
-                                  25 random 15 platform 0 0)))
+                            auxiliary (list 25 random 15 platform 31 execfn 0 0)))
              (rsp (logandc2 (- top (* 8 (length items))) 15))
              (block (make-array (* 8 (length items)) :element-type '(unsigned-byte 8))))
         (let ((i 0))
@@ -295,6 +344,21 @@ Returns the stack pointer, 16-byte aligned."
     (if parts (format nil "~{/~A~}" (reverse parts)) "/")))
 
 (defun %directory-key (path) (if (string= path "/") "/" (concatenate 'string path "/")))
+
+(defun %real-path (root path)
+  "The path in DJOS's tree of PATH, a normalized path of a program whose root is ROOT (D88)."
+  (cond ((null root) path)
+        ((string= path "/") root)
+        (t (concatenate 'string root path))))
+
+(defun %view-path (root path)
+  "The normalized PATH of DJOS's tree as a program whose root is ROOT names it: \"/\" for the root
+itself, and for anything outside it."
+  (cond ((null root) path)
+        ((and (> (length path) (length root)) (string= root path :end2 (length root))
+              (char= (char path (length root)) #\/))
+         (subseq path (length root)))
+        (t "/")))
 
 (defun %path-file-octets (path)
   "The bytes of the file PATH (a normalized path), or NIL when there is none."
@@ -432,8 +496,12 @@ points), sorted."
 
 (defun %fd-write (process descriptor address count)
   (let ((bytes (%user-read (process-space process) address count)))
-    (cond ((null bytes) (- %+efault+))
-          ((eq (%fdes-kind descriptor) :console) (%console-write process descriptor bytes) count)
+    (if bytes (%fd-write-octets process descriptor bytes) (- %+efault+))))
+
+(defun %fd-write-octets (process descriptor bytes)
+  "Writes the octet vector BYTES to DESCRIPTOR; returns the count written or a negative errno."
+  (let ((count (length bytes)))
+    (cond ((eq (%fdes-kind descriptor) :console) (%console-write process descriptor bytes) count)
           ((eq (%fdes-kind descriptor) :eventfd) (%eventfd-write process descriptor bytes))
           ((eq (%fdes-kind descriptor) :epoll) (- %+einval+))
           ((eq (%fdes-kind descriptor) :directory) (- %+eisdir+))
@@ -547,21 +615,52 @@ to resume after an exception or signal, or NIL to end the thread."
              (when result (%signal-update task))
              result)))))
 
+(defun %int32 (n)
+  "The low 32 bits of the argument N as a signed int: a descriptor is an int, and glibc leaves the
+register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
+  (let ((low (ldb (byte 32 0) n))) (if (logbitp 31 low) (- low #x100000000) low)))
+
+(defun %statx-bytes (stat)
+  "Linux's struct statx (256 bytes) for the struct stat bytes STAT (D88)."
+  (let ((b (make-array 256 :element-type '(unsigned-byte 8) :initial-element 0)))
+    (%put-u32 b 0 #x7FF)                                     ; STATX_BASIC_STATS
+    (%put-u32 b 4 (%le stat 56 4))                           ; stx_blksize
+    (%put-u32 b 16 (%le stat 16 4))                          ; stx_nlink
+    (%put-u32 b 28 (%le stat 24 2))                          ; stx_mode (16 bits; the next field 0)
+    (%put-u64 b 32 (%le stat 8 8))                           ; stx_ino
+    (%put-u64 b 40 (%le stat 48 8))                          ; stx_size
+    (%put-u64 b 48 (%le stat 64 8))                          ; stx_blocks
+    (dolist (o '(64 80 96 112)) (%put-u64 b o (%le stat 88 8))) ; atime, btime, ctime, mtime: st_mtime
+    (%put-u32 b 140 1)                                       ; stx_dev_minor, as st_dev
+    b))
+
+(defun %statfs-bytes ()
+  "Linux's struct statfs (120 bytes) of any DJOS volume: a FAT-like file system of 4 KiB blocks."
+  (let ((b (make-array 120 :element-type '(unsigned-byte 8) :initial-element 0)))
+    (%put-u64 b 0 #x4D44)                                    ; f_type: MSDOS_SUPER_MAGIC
+    (%put-u64 b 8 4096)                                      ; f_bsize
+    (%put-u64 b 64 255)                                      ; f_namelen
+    (%put-u64 b 72 4096)                                     ; f_frsize
+    b))
+
 (defun %syscall-dispatch (task frame block)
   (let* ((process (%task-process task))
          (number (%frame-word frame 0))
          (a0 (%frame-word frame 56)) (a1 (%frame-word frame 48)) (a2 (%frame-word frame 16))
          (a3 (%frame-word frame 80)) (a4 (%frame-word frame 64)) (a5 (%frame-word frame 72))
-         (space (process-space process)))
+         (space (process-space process))
+         (root (process-root process)))
     (declare (ignorable a4 a5))
-    (flet ((fd (n) (%process-fd process n))
+    (flet ((fd (n) (%process-fd process (%int32 n)))
            (path-at (dirfd address)
-             (let ((name (%user-string space address)))
+             (let ((name (%user-string space address)) (dirfd (%int32 dirfd)))
+               ;; resolved in the program's terms, then found under its root (D88)
                (cond ((null name) nil)
                      ((or (= dirfd %+at-fdcwd+) (and (> (length name) 0) (char= (char name 0) #\/)))
-                      (%normalize-path name (process-cwd process)))
+                      (%real-path root (%normalize-path name (process-cwd process))))
                      (t (let ((d (%process-fd process dirfd)))
-                          (and d (eq (%fdes-kind d) :directory) (%normalize-path name (%fdes-path d))))))))
+                          (and d (eq (%fdes-kind d) :directory)
+                               (%real-path root (%normalize-path name (%view-path root (%fdes-path d))))))))))
            (put-bytes (address bytes) (if (%user-write space address bytes) 0 (- %+efault+))))
       (case number
         (0 (let ((d (fd a0))) (if d (%fd-read process d a1 a2) (- %+ebadf+))))           ; read
@@ -590,7 +689,7 @@ to resume after an exception or signal, or NIL to end the thread."
          (call-with-mutex (process-memory-lock process)
                           (lambda ()
                             (case number
-                              (9 (%sys-mmap process a0 a1 a2 a3))
+                              (9 (%sys-mmap process a0 a1 a2 a3 a4 a5))
                               (10 (%sys-mprotect process a0 a1 a2))
                               (11 (%sys-munmap process a0 a1))
                               (t (%sys-brk process a0))))))
@@ -683,9 +782,55 @@ to resume after an exception or signal, or NIL to end the thread."
                     (t (- %+efault+)))))
         (80 (let ((path (path-at %+at-fdcwd+ a0)))                                         ; chdir
               (cond ((null path) (- %+enoent+))
-                    ((%path-directory-p path) (setf (process-cwd process) path) 0)
+                    ((%path-directory-p path) (setf (process-cwd process) (%view-path root path)) 0)
                     (t (- %+enotdir+)))))
-        ((89 267) (- %+einval+))                                                           ; readlink(at): no links
+        ((89 267) (let ((name (%user-string space (if (= number 89) a0 a1)))               ; readlink(at)
+                        (buffer (if (= number 89) a1 a2)) (size (if (= number 89) a2 a3)))
+                    ;; no links but the program's own path (D88)
+                    (if (equal name "/proc/self/exe")
+                        (let* ((exe (map '(vector (unsigned-byte 8)) #'char-code (process-exe process)))
+                               (n (max 0 (min size (length exe)))))
+                          (if (%user-write space buffer exe :end n) n (- %+efault+)))
+                        (- %+einval+))))
+        ((17 18) (let ((d (fd a0)))                                                        ; pread64, pwrite64
+                   (cond ((null d) (- %+ebadf+))
+                         ((not (eq (%fdes-kind d) :file)) (- %+espipe+))
+                         ((< a3 0) (- %+einval+))
+                         (t (let ((position (%fdes-position d)) (append (%fdes-append d)))
+                              (setf (%fdes-position d) a3 (%fdes-append d) nil)
+                              (unwind-protect (if (= number 17) (%fd-read process d a1 a2) (%fd-write process d a1 a2))
+                                (setf (%fdes-position d) position (%fdes-append d) append)))))))
+        (273 0)                                                                            ; set_robust_list
+        (40 (let ((out (fd a0)) (in (fd a1)))                                              ; sendfile
+              (cond ((or (null out) (null in)) (- %+ebadf+))
+                    ((not (eq (%fdes-kind in) :file)) (- %+einval+))
+                    (t (let* ((start (if (= a2 0) (%fdes-position in) (%user-u64 space a2)))
+                              (data (%fdes-data in))
+                              (end (and start (min (length data) (+ start (max a3 0))))))
+                         (cond ((null start) (- %+efault+))
+                               ((>= start end) 0)
+                               (t (let ((n (%fd-write-octets process out (subseq data start end))))
+                                    (when (> n 0)
+                                      (if (= a2 0)
+                                          (setf (%fdes-position in) (+ start n))
+                                          (%user-write-u64 space a2 (+ start n))))
+                                    n))))))))
+        (332 (let* ((name (%user-string space a1))                                         ; statx
+                    (stat (if (and (logtest a2 #x1000) (equal name ""))                   ; AT_EMPTY_PATH
+                              (let ((d (fd a0))) (and d (%fd-stat d)))
+                              (let ((path (path-at a0 a1))) (and path (%path-stat path))))))
+               (if stat (put-bytes a4 (%statx-bytes stat)) (- %+enoent+))))
+        (137 (let ((path (path-at %+at-fdcwd+ a0)))                                       ; statfs
+               (if (and path (or (%path-directory-p path) (%path-file-octets path)))
+                   (put-bytes a1 (%statfs-bytes))
+                   (- %+enoent+))))
+        (138 (if (fd a0) (put-bytes a1 (%statfs-bytes)) (- %+ebadf+)))                     ; fstatfs
+        (221 (if (fd a0) 0 (- %+ebadf+)))                                                  ; fadvise64: advice taken
+        (111 (process-pid process))                                                        ; getpgrp: its own group
+        (95 (prog1 (process-umask process) (setf (process-umask process) (logand a0 #o777)))) ; umask
+        (41 -97)                                                                           ; socket: -EAFNOSUPPORT
+        ((51 52) -88)                                                                      ; getsockname, getpeername: -ENOTSOCK
+        (334 (- %+enosys+))                                                                ; rseq: the C library goes on without
         (96 (let ((b (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))  ; gettimeofday
                   (now (%realtime-ns)))
               (%put-u64 b 0 (floor now 1000000000))
@@ -747,20 +892,32 @@ clear of other mappings; returns the break.  The heap's pages are filled on firs
   "PROT_READ 1, PROT_WRITE 2, PROT_EXEC 4: the same bits as a mapping's."
   (logand prot 7))
 
-(defun %sys-mmap (process address length prot flags)
-  "Anonymous memory only, filled with zeros on first touch: at ADDRESS with MAP_FIXED (whatever was
-there unmapped), else above the last."
-  (cond ((not (logtest flags #x20)) (- %+enodev+))          ; MAP_ANONYMOUS
-        ((<= length 0) (- %+einval+))
-        (t (let* ((size (%page-up length))
-                  (start (if (logtest flags #x10)          ; MAP_FIXED
-                             address
-                             (prog1 (process-map-next process)
-                               (incf (process-map-next process) (+ size 4096))))))
-             (cond ((or (/= 0 (logand start 4095)) (>= (+ start size) #x800000000000)) (- %+einval+))
-                   (t (when (logtest flags #x10) (%sys-munmap process start size))
-                      (%vma-add process start (+ start size) (%linux-protection prot))
-                      start))))))
+(defun %sys-mmap (process address length prot flags fd offset)
+  "Anonymous memory, filled with zeros on first touch, or a file's (D88): a private copy of the
+bytes of descriptor FD from OFFSET, filled on first touch too.  At ADDRESS with MAP_FIXED (whatever
+was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last."
+  (let* ((anonymous (logtest flags #x20))
+         (d (and (not anonymous) (%process-fd process fd)))
+         (fixed (logtest flags #x100010)))
+    (cond ((<= length 0) (- %+einval+))
+          ((and (not anonymous) (null d)) (- %+ebadf+))
+          ((and d (not (eq (%fdes-kind d) :file))) (- %+enodev+))
+          ((and d (/= 0 (logand offset 4095))) (- %+einval+))
+          ((and d (= (logand flags 3) 1) (logtest prot 2)) (- %+enodev+))   ; MAP_SHARED and writable
+          (t (let* ((size (%page-up length))
+                    (start (if fixed
+                               address
+                               (prog1 (process-map-next process)
+                                 (incf (process-map-next process) (+ size 4096))))))
+               (cond ((or (/= 0 (logand start 4095)) (>= (+ start size) #x800000000000)) (- %+einval+))
+                     ((and (logtest flags #x100000)               ; MAP_FIXED_NOREPLACE
+                           (find-if (lambda (v) (and (< (%vma-start v) (+ start size)) (< start (%vma-end v))))
+                                    (process-maps process)))
+                      (- %+eexist+))
+                     (t (when fixed (%sys-munmap process start size))
+                        (%vma-add process start (+ start size) (%linux-protection prot)
+                                  (and d (%fdes-data d)) (if d offset 0))
+                        start)))))))
 
 (defun %sys-munmap (process address length)
   (cond ((or (/= 0 (logand address 4095)) (<= length 0)) (- %+einval+))
@@ -775,7 +932,13 @@ there unmapped), else above the last."
     (cond ((/= 0 (logand address 4095)) (- %+einval+))
           ((do ((a address (+ a 4096))) ((>= a end) nil) (unless (%vma-at process a) (return t)))
            (- %+enomem+))
-          (t (%vma-add process address end protection)
+          (t ;; each piece keeps its source (D88)
+             (let ((pieces '()))
+               (dolist (v (process-maps process))
+                 (let ((a (max (%vma-start v) address)) (b (min (%vma-end v) end)))
+                   (when (< a b) (push (%vma-piece v a b protection) pieces))))
+               (%vma-remove process address end)
+               (setf (process-maps process) (nconc pieces (process-maps process))))
              (%protect-pages (process-space process) address end protection)
              0))))
 
@@ -812,9 +975,8 @@ else it ends the process (NIL)."
                                     (or (not (logbitp 4 code)) (logbitp 2 protection))))
                           nil)
                          ((/= 0 (%user-query space page)) t)         ; another thread filled it first
-                         ((eql 0 (%user-map space page)) :none)
-                         (t (unless (= protection 7) (%protect-pages space page (+ page 4096) protection))
-                            t)))))))
+                         ((%fill-page space v page) t)
+                         (t :none)))))))
         (case filled
           ((t) (return-from %user-exception t))
           (:none (%process-end process nil 9)      ; no memory: Linux's OOM killer sends SIGKILL
@@ -1406,41 +1568,70 @@ the volume in memory, where a file may be text)."
     (unless bytes (error 'file-error :pathname pathname))
     bytes))
 
-(defun run-program (program &key arguments environment (directory "/") (wait t)
+(defun run-program (program &key arguments environment (directory "/") root (wait t)
                                  (output *standard-output*) (error-output *error-output*))
   "Runs PROGRAM, a Linux x86-64 executable (its pathname, or its bytes), in ring 3 with ARGUMENTS
 after argv[0] and ENVIRONMENT (strings \"NAME=value\"), in the working DIRECTORY; what it writes on
-descriptors 1 and 2 goes to OUTPUT and ERROR-OUTPUT.  With WAIT (the default), waits for it and
-returns its exit status, or NIL and the signal when a signal ended it; without, returns the
-PROCESS, for PROCESS-WAIT, PROCESS-KILL and PROCESS-STATUS."
+descriptors 1 and 2 goes to OUTPUT and ERROR-OUTPUT.  ROOT, a directory, is the program's \"/\"
+(D88): PROGRAM, DIRECTORY, the dynamic loader it names and every path it gives are found under it.
+With WAIT (the default), waits for it and returns its exit status, or NIL and the signal when a
+signal ended it; without, returns the PROCESS, for PROCESS-WAIT, PROCESS-KILL and PROCESS-STATUS."
   (let* ((path (if (typep program '(or string pathname)) (namestring program) "program"))
-         (bytes (if (typep program '(or string pathname)) (%program-octets program) program))
+         (root (and root (let ((r (%normalize-path (namestring root) "/"))) (and (string/= r "/") r))))
+         (exe (if (typep program '(or string pathname)) (%normalize-path path "/") path))
+         (bytes (cond ((not (typep program '(or string pathname))) program)
+                      ((null root) (%program-octets program))
+                      (t (or (%path-file-octets (%real-path root exe))
+                             (error 'file-error :pathname program)))))
          (space (%address-space-create)))
     (when (eql space 0) (error "No memory left for an address space."))
     (let ((thread (%make-thread path nil)) (process nil) (started nil))
       (unwind-protect
-           (multiple-value-bind (entry phdr phnum top maps) (%elf-load space bytes)
-             (let ((rsp (%initial-stack space (cons path arguments) environment entry phdr phnum)))
-               (setq process (%make-process space path thread output error-output))
-               (setf (process-pid process) (call-with-mutex %*process-lock* (lambda () (prog1 %*next-pid* (incf %*next-pid*))))
-                     (process-cwd process) (%normalize-path directory "/")
-                     (process-break-start process) (%page-up top)
-                     (process-break process) (%page-up top)
-                     (process-maps process)
-                     (cons (%make-vma (- %+stack-top+ %+stack-bytes+) %+stack-top+ 3) maps))
-               (dotimes (fd 3)
-                 (%fd-install process (make-%file-descriptor :kind :console :writable (/= fd 0)
-                                                             :direction (case fd (0 :input) (1 :output) (t :error)))))
-               ;; registered before the thread runs: its first system call looks for it
-               (let ((task (%make-task process thread (process-pid process))))
-                 (setf (process-tasks process) (list task))
-                 (call-with-mutex %*process-lock* (lambda () (push (cons thread task) %*processes*)))
-                 (let ((block (%user-thread-create space entry rsp thread)))
-                   (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
-                   (setf (thread-block thread) block
-                         (thread-id thread) (%mem-ref32 (+ block #xE8))
-                         (%task-block task) block
-                         started t)))))
+           (multiple-value-bind (entry phdr phnum top maps interp exec-stack) (%elf-load space bytes)
+             ;; a dynamically linked program starts in its interpreter, loaded beside it (D88)
+             (multiple-value-bind (start interp-maps interp-base)
+                 (if interp
+                     (let ((interp-bytes (%path-file-octets (%real-path root (%normalize-path interp "/")))))
+                       (unless interp-bytes (error "The program's interpreter ~A is not there." interp))
+                       (multiple-value-bind (i-entry i-phdr i-phnum i-top i-maps i-interp i-exec bias)
+                           (%elf-load space interp-bytes %+interpreter-base+)
+                         (declare (ignore i-phdr i-phnum i-top i-interp i-exec))
+                         (values i-entry i-maps bias)))
+                     (values entry '() 0))
+               (let ((rsp (%initial-stack
+                           space (cons path arguments) environment
+                           ;; AT_PHDR AT_PHENT AT_PHNUM AT_PAGESZ AT_BASE AT_FLAGS AT_ENTRY AT_UID AT_EUID
+                           ;; AT_GID AT_EGID AT_SECURE AT_HWCAP AT_CLKTCK
+                           (list 3 phdr 4 56 5 phnum 6 4096 7 interp-base 8 0 9 entry 11 0 12 0 13 0 14 0
+                                 23 0 16 (%cpuid 1 0 3) 17 100)
+                           exe))
+                     (stack-protection (if exec-stack 7 3)))
+                 ;; PT_GNU_STACK: the stack's pages mapped so far get its protection too
+                 (unless exec-stack
+                   (%protect-pages space (- %+stack-top+ %+stack-bytes+) %+stack-top+ stack-protection))
+                 (setq process (%make-process space path thread output error-output))
+                 (setf (process-pid process) (call-with-mutex %*process-lock* (lambda () (prog1 %*next-pid* (incf %*next-pid*))))
+                       (process-root process) root
+                       (process-exe process) exe
+                       (process-cwd process) (%normalize-path directory "/")
+                       (process-break-start process) (%page-up top)
+                       (process-break process) (%page-up top)
+                       (process-maps process)
+                       (cons (%make-vma (- %+stack-top+ %+stack-bytes+) %+stack-top+ stack-protection)
+                             (append maps interp-maps)))
+                 (dotimes (fd 3)
+                   (%fd-install process (make-%file-descriptor :kind :console :writable (/= fd 0)
+                                                               :direction (case fd (0 :input) (1 :output) (t :error)))))
+                 ;; registered before the thread runs: its first system call looks for it
+                 (let ((task (%make-task process thread (process-pid process))))
+                   (setf (process-tasks process) (list task))
+                   (call-with-mutex %*process-lock* (lambda () (push (cons thread task) %*processes*)))
+                   (let ((block (%user-thread-create space start rsp thread)))
+                     (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
+                     (setf (thread-block thread) block
+                           (thread-id thread) (%mem-ref32 (+ block #xE8))
+                           (%task-block task) block
+                           started t))))))
         (unless started
           (when process
             (call-with-mutex %*process-lock*

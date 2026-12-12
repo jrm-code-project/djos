@@ -1,7 +1,8 @@
 ;;; -*- mode: lisp; -*-
-;;; Foreign programs on the target (D85; STRATEGY.md M11 step 4): a pinned static busybox (musl),
-;;; fetched once into build/busybox/ and checked against its SHA-256, run by RUN-PROGRAM on files of
-;;; a mounted FAT32 volume and an LFS volume; its output is compared with what the host computes.
+;;; Foreign programs on the target (D85, D88; STRATEGY.md M11 steps 4-7): a pinned static busybox
+;;; (musl), fetched once into build/busybox/ and checked against its SHA-256, run by RUN-PROGRAM on files
+;;; of a mounted FAT32 volume and an LFS volume, its output compared with what the host computes; a
+;;; pinned Go program; and the dynamically linked programs of a pinned Alpine root.
 
 (in-package "DJOS-CLC-TEST")
 
@@ -310,3 +311,231 @@ goroutine's alternate stack, rt_sigreturn) all work, and its lines match what th
                       "GO-STATUS (0 NIL)" "GO-LISP-COLLECTIONS T"))
         (is (search line output) "missing ~S" line))
       (is (not (search "DJOS lacks system call" output)) "~A" (tail)))))
+
+;;; Dynamically linked programs (D88, STRATEGY.md M11 step 7): Alpine Linux's minirootfs, pinned and
+;;; checksummed, fetched once into build/alpine/.  Its files are read from the tarball on the host
+;;; (gunzipped by the host Quicklisp's own gunzipper), symbolic links resolved, and written to a
+;;; FAT32 volume that a program sees as its root.
+
+(defparameter *alpine-rootfs*
+  '(:url "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz"
+    :version "3.21.3"
+    :size 3507952
+    :sha256 "1a694899e406ce55d32334c47ac0b2efb6c06d7e878102d1840892ad44cd5239")
+  "The Alpine root file system whose musl programs and libraries the tests run (STRATEGY.md M11:
+binaries from a pinned distribution).")
+
+(defparameter *ubuntu-rootfs*
+  '(:url "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.3-base-amd64.tar.gz"
+    :name "ubuntu" :version "24.04.3"
+    :size 29983772
+    :sha256 "6bc2cde3930ad088b3bb46fa45279e96d25bc3810f209850ecbe4722711874f9")
+  "Ubuntu's base root file system, whose glibc programs and libraries the tests run.")
+
+(defun rootfs-tarball (pin)
+  "The pinned root file system PIN, gunzipped: build/NAME/VERSION/rootfs.tar (made once from the
+tarball fetched with the host's curl, which is checked against its size and SHA-256)."
+  (let* ((directory (djos-build-file (format nil "build/~A/~A/" (getf pin :name "alpine") (getf pin :version))))
+         (gz (merge-pathnames "rootfs.tar.gz" directory))
+         (tar (merge-pathnames "rootfs.tar" directory)))
+    (unless (probe-file tar)
+      (ensure-directories-exist gz)
+      (unless (probe-file gz)
+        (uiop:run-program (list "curl" "-sSfL" "--max-time" "300" "-o" (uiop:native-namestring gz)
+                                (getf pin :url))
+                          :error-output t))
+      (let* ((bytes (read-octets-file gz)) (sha (sha256-hex bytes)))
+        (unless (and (= (length bytes) (getf pin :size)) (string= sha (getf pin :sha256)))
+          (delete-file gz)
+          (error "~A is ~D bytes with SHA-256 ~A; the pin says ~D and ~A."
+                 gz (length bytes) sha (getf pin :size) (getf pin :sha256))))
+      (let ((partial (merge-pathnames "rootfs.tar.partial" directory)))
+        (uiop:symbol-call "QL-GUNZIPPER" "GUNZIP" gz partial)
+        (rename-file partial tar)))
+    tar))
+
+(defun tar-string (octets start end)
+  "The NUL-terminated ASCII field of OCTETS in [START, END)."
+  (map 'string #'code-char (subseq octets start (or (position 0 octets :start start :end end) end))))
+
+(defun tar-entries (octets)
+  "The entries of the tar archive OCTETS (ustar, with pax and GNU long names), a hash table from a
+path without its leading \"./\" to (:file . bytes), (:link . target) or (:directory)."
+  (let ((entries (make-hash-table :test #'equal)) (long-name nil) (long-link nil))
+    (flet ((clean (name)
+             (string-right-trim "/" (string-left-trim "./" name))))
+      (do ((at 0)) ((or (> (+ at 512) (length octets)) (every #'zerop (subseq octets at (+ at 512)))))
+        (let* ((size (parse-integer (string-trim '(#\Space #\Nul) (tar-string octets (+ at 124) (+ at 136)))
+                                    :radix 8 :junk-allowed t))
+               (type (code-char (aref octets (+ at 156))))
+               (prefix (tar-string octets (+ at 345) (+ at 500)))
+               (name (or long-name (if (string= prefix "") (tar-string octets at (+ at 100))
+                                       (concatenate 'string prefix "/" (tar-string octets at (+ at 100))))))
+               (link (or long-link (tar-string octets (+ at 157) (+ at 257))))
+               (data (subseq octets (+ at 512) (+ at 512 (or size 0)))))
+          (case type
+            ((#\x #\g)                   ; pax: "LEN key=value\n" records
+             (setq long-name nil long-link nil)
+             (when (char= type #\x)
+               (let ((text (map 'string #'code-char data)) (p 0))
+                 (do () ((>= p (length text)))
+                   (let* ((space (position #\Space text :start p))
+                          (len (parse-integer text :start p :end space))
+                          (record (subseq text (1+ space) (+ p len -1)))
+                          (equals (position #\= record)))
+                     (cond ((string= (subseq record 0 equals) "path") (setq long-name (subseq record (1+ equals))))
+                           ((string= (subseq record 0 equals) "linkpath") (setq long-link (subseq record (1+ equals)))))
+                     (setq p (+ p len)))))))     ; they describe the next entry
+            (#\L (setq long-name (tar-string data 0 (length data))))
+            (#\K (setq long-link (tar-string data 0 (length data))))
+            (t (setf (gethash (clean name) entries)
+                     (case type
+                       ((#\0 #\Nul #\7) (cons :file data))
+                       (#\2 (cons :link link))
+                       (#\1 (cons :link (concatenate 'string "/" (clean link)))) ; a hard link: the same bytes
+                       (#\5 (list :directory))
+                       (t (list :other))))
+               (setq long-name nil long-link nil)))
+          (setq at (+ at 512 (* 512 (ceiling (or size 0) 512)))))))
+    entries))
+
+(defun tar-resolve (entries path &optional (depth 0))
+  "PATH (absolute, or from the archive's root) as a path of the tar ENTRIES with every symbolic link
+along it followed, directories' included (/lib64 -> usr/lib64): its parts, from the root."
+  (when (> depth 32) (error "Too many symbolic links resolving ~A." path))
+  (fold-left (lambda (parts part)
+               (cond ((member part '("" ".") :test #'string=) parts)
+                     ((string= part "..") (butlast parts))
+                     (t (let* ((candidate (append parts (list part)))
+                               (entry (gethash (format nil "~{~A~^/~}" candidate) entries)))
+                          (if (eq (car entry) :link)
+                              (let ((target (cdr entry)))
+                                (tar-resolve entries
+                                             (if (and (> (length target) 0) (char= (char target 0) #\/))
+                                                 target
+                                                 (format nil "~{~A/~}~A" parts target))
+                                             (1+ depth)))
+                              candidate)))))
+             '()
+             (uiop:split-string path :separator "/")))
+
+(defun tar-file (entries path)
+  "The bytes of the file PATH in the tar ENTRIES, symbolic links followed; NIL when there is none."
+  (let ((entry (gethash (format nil "~{~A~^/~}" (tar-resolve entries path)) entries)))
+    (and (eq (car entry) :file) (cdr entry))))
+
+(defun rootfs-files (pin paths)
+  "The files PATHS of the pinned root file system PIN, links resolved: (path . bytes) for a disk
+image, each under the path a program names it by."
+  (let ((entries (tar-entries (read-octets-file (rootfs-tarball pin)))))
+    (mapcar (lambda (path)
+              (cons path (or (tar-file entries path) (error "~A is not in ~A." path (getf pin :url)))))
+            paths)))
+
+(defparameter *alpine-test-files*
+  '("lib/ld-musl-x86_64.so.1" "bin/busybox" "sbin/apk" "usr/lib/libapk.so.2.14.0"
+    "usr/lib/libcrypto.so.3" "usr/lib/libssl.so.3" "usr/lib/libz.so.1")
+  "The files of Alpine's root the test puts on its volume: musl's loader (its C library too),
+the dynamically linked busybox, and apk with the libraries it links.")
+
+(defun run-in-root (files runs)
+  "Boots with FILES ((path . bytes)) on a FAT32 volume, mounted at /djos/, and runs each of RUNS,
+(directory program argument ...), with /djos as the program's root (D88).  Returns the boot's
+output and the (program-and-arguments status text) of each run, status a number or (:signal N)."
+  (let ((disk (merge-pathnames (format nil "djos-root-~D.img" (random 1000000 (make-random-state t)))
+                               (uiop:temporary-directory))))
+    (djos-disk-image:write-disk-image disk files :size-mib 64)
+    (unwind-protect
+         (let ((output (boot-split
+                        `((in-package "DJOS-CL-USER")
+                          (djos-system::mount-disks)
+                          (dolist (run ',runs)
+                            (destructuring-bind (directory program &rest arguments) run
+                              (let* ((status nil)
+                                     (text (with-output-to-string (s)
+                                             (multiple-value-bind (code signal)
+                                                 (djos-system::run-program program :arguments arguments :root "/djos"
+                                                                                   :directory directory
+                                                                                   :output s :error-output s)
+                                               (setq status (or code (list :signal signal)))))))
+                                (format t "~&BB ~S ~S ~S~%" (cons program arguments) status text))))
+                          (djos-system::unmount))
+                        :timeout 600 :memory 1024
+                        :qemu-arguments (list "-cpu" "max" "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
+                                              "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
+           (values output (busybox-results output)))
+      (ignore-errors (delete-file disk)))))
+
+(defun check-runs (output results expectations)
+  "Checks each of EXPECTATIONS, (program-and-arguments status text-or-predicate), against RESULTS,
+and that no system call failed."
+  (dolist (e expectations)
+    (destructuring-bind (arguments status test) e
+      (let ((r (assoc arguments results :test #'equal)))
+        (is (and r (equal (second r) status)
+                 (if (stringp test) (string= (third r) test) (funcall test (third r))))
+            "~S: ~S, expected ~S ~S~%~A" arguments r status test
+            (subseq output (max 0 (- (length output) 3000)))))))
+  (is (not (search ";; system call" output)) "a system call failed")
+  (let ((lacks (search "DJOS lacks system call" output)))
+    (is (not lacks) "~A" (and lacks (subseq output lacks (min (length output) (+ lacks 200))))))
+  (is (search "DJOS: compiled code returned" output)))
+
+(test dynamic-programs
+  "Programs of a distribution run from a volume that is their root (D88, STRATEGY.md M11 step 7):
+Alpine's busybox (ET_DYN, PT_INTERP /lib/ld-musl-x86_64.so.1) and apk, whose libraries musl's
+loader maps from their files; the loader run as the program, loading busybox itself."
+  (let* ((files (rootfs-files *alpine-rootfs* *alpine-test-files*))
+         (greeting (format nil "hello from the host~%")))
+    (multiple-value-bind (output results)
+        (run-in-root (cons (cons "etc/greeting.txt" (map 'vector #'char-code greeting)) files)
+                     '(("/" "/bin/busybox" "echo" "hello from alpine")
+                       ("/" "/bin/busybox" "cat" "/etc/greeting.txt")
+                       ("/" "/bin/busybox" "ls" "/usr/lib")
+                       ("/usr/lib" "/bin/busybox" "pwd")
+                       ("/" "/bin/busybox" "readlink" "/proc/self/exe")
+                       ("/usr" "/bin/busybox" "sha256sum" "lib/libz.so.1")
+                       ("/" "/sbin/apk" "--version")
+                       ("/" "/lib/ld-musl-x86_64.so.1" "/bin/busybox" "echo" "through the loader")))
+      (check-runs output results
+                  `((("/bin/busybox" "echo" "hello from alpine") 0 ,(format nil "hello from alpine~%"))
+                    (("/bin/busybox" "cat" "/etc/greeting.txt") 0 ,greeting)
+                    (("/bin/busybox" "ls" "/usr/lib") 0
+                     ,(format nil "libapk.so.2.14.0~%libcrypto.so.3~%libssl.so.3~%libz.so.1~%"))
+                    (("/bin/busybox" "pwd") 0 ,(format nil "/usr/lib~%"))
+                    (("/bin/busybox" "readlink" "/proc/self/exe") 0 ,(format nil "/bin/busybox~%"))
+                    (("/bin/busybox" "sha256sum" "lib/libz.so.1") 0
+                     ,(format nil "~A  lib/libz.so.1~%" (sha256-hex (cdr (assoc "usr/lib/libz.so.1" files :test #'string=)))))
+                    (("/sbin/apk" "--version") 0 ,(lambda (text) (eql 0 (search "apk-tools 2.14" text))))
+                    (("/lib/ld-musl-x86_64.so.1" "/bin/busybox" "echo" "through the loader") 0
+                     ,(format nil "through the loader~%")))))))
+
+(defparameter *ubuntu-test-files*
+  '("lib64/ld-linux-x86-64.so.2" "usr/bin/ls" "usr/bin/cat" "usr/bin/readlink" "usr/bin/wc" "usr/bin/bash"
+    "usr/lib/x86_64-linux-gnu/libc.so.6" "usr/lib/x86_64-linux-gnu/libselinux.so.1"
+    "usr/lib/x86_64-linux-gnu/libpcre2-8.so.0" "usr/lib/x86_64-linux-gnu/libtinfo.so.6")
+  "The files of Ubuntu's root the test puts on its volume: glibc's loader (found through the
+/lib64 link) and C library, coreutils, bash, and the libraries ls and bash link.")
+
+(test glibc-programs
+  "glibc programs of a distribution run from a volume that is their root (D88, STRATEGY.md M11 step
+7): Ubuntu's coreutils and bash through ld-linux-x86-64.so.2, which finds libc, libselinux,
+libpcre2-8 and libtinfo in its default directories; the loader run as the program."
+  (let* ((files (rootfs-files *ubuntu-rootfs* *ubuntu-test-files*))
+         (greeting (format nil "hello from the host~%")))
+    (multiple-value-bind (output results)
+        (run-in-root (cons (cons "etc/greeting.txt" (map 'vector #'char-code greeting)) files)
+                     '(("/" "/usr/bin/cat" "/etc/greeting.txt")
+                       ("/" "/usr/bin/ls" "/usr/lib/x86_64-linux-gnu")
+                       ("/" "/usr/bin/readlink" "/proc/self/exe")
+                       ("/etc" "/usr/bin/wc" "-c" "greeting.txt")
+                       ("/usr" "/usr/bin/bash" "-c" "echo $((6*7)) in $PWD")
+                       ("/" "/lib64/ld-linux-x86-64.so.2" "/usr/bin/cat" "/etc/greeting.txt")))
+      (check-runs output results
+                  `((("/usr/bin/cat" "/etc/greeting.txt") 0 ,greeting)
+                    (("/usr/bin/ls" "/usr/lib/x86_64-linux-gnu") 0
+                     ,(format nil "libc.so.6~%libpcre2-8.so.0~%libselinux.so.1~%libtinfo.so.6~%"))
+                    (("/usr/bin/readlink" "/proc/self/exe") 0 ,(format nil "/usr/bin/readlink~%"))
+                    (("/usr/bin/wc" "-c" "greeting.txt") 0 ,(format nil "~D greeting.txt~%" (length greeting)))
+                    (("/usr/bin/bash" "-c" "echo $((6*7)) in $PWD") 0 ,(format nil "42 in /usr~%"))
+                    (("/lib64/ld-linux-x86-64.so.2" "/usr/bin/cat" "/etc/greeting.txt") 0 ,greeting))))))

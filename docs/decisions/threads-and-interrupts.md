@@ -1303,3 +1303,70 @@ D86's unmap and protect relied on one thread per process to need no TLB shootdow
   - process-directed signals beyond picking a thread that does not block them;
   - `SA_RESTART`: every interrupted wait returns -EINTR;
   - signal queues: a signal pending twice is delivered once.
+
+## D88. Position-independent and dynamically linked programs: `ET_DYN` at a chosen base, the interpreter from the program's root, file-backed private mappings filled on first touch (proposed)
+**Status.** Proposed; built as STRATEGY.md M11 step 7 (2026-12-12, validation-kernel-and-compiler.md).
+
+**Problem.** After D87, only static `ET_EXEC` files run. Every program a distribution ships is a
+position-independent executable (`ET_DYN`) that names a dynamic loader in `PT_INTERP`, and the
+loader maps libraries with `mmap` of a file descriptor, which DJOS refused (-ENODEV). The
+programs also name their files by absolute paths (`/lib/ld-musl-x86_64.so.1`, `/usr/lib/...`)
+that mean a distribution's tree, not DJOS's mount table.
+
+**Decision.**
+- **Bases.** An `ET_DYN` image is loaded with its lowest `PT_LOAD` page at a chosen base: the
+  program at `#x555555554000` (Linux's `ELF_ET_DYN_BASE` without randomization), its interpreter
+  at `#x7FFFF7000000`, below the 8 MiB stack. `ET_EXEC` images stay where they say. No address
+  randomization: runs are repeatable.
+- **The interpreter.** When the program has `PT_INTERP`, the file it names is read from the
+  process's root and loaded as a second `ET_DYN` image; the thread starts at the interpreter's
+  entry. The auxiliary vector then carries `AT_PHDR` (from `PT_PHDR`, else the segment holding
+  the headers), `AT_PHENT`, `AT_PHNUM`, `AT_ENTRY` of the program, `AT_BASE` of the interpreter,
+  and also `AT_HWCAP` (CPUID.1:EDX), `AT_CLKTCK` (100) and `AT_EXECFN`. No vDSO: the C libraries
+  fall back to system calls for the clocks.
+- **`PT_GNU_STACK`.** The stack mapping is read-write, and executable only when the program's
+  `PT_GNU_STACK` says so (or it has none). `PT_GNU_RELRO` is the loader's to apply, with
+  `mprotect`, which D86 made real.
+- **File-backed mappings are private copies filled on first touch.** `mmap` of a descriptor
+  (`MAP_PRIVATE`, or `MAP_SHARED` without `PROT_WRITE`) records a mapping whose source is the
+  descriptor's bytes (read whole at `open`, D85) and the file offset. A page is filled on its
+  first touch, by the fault or by a system call's copy (D86), from those bytes, zeros past the
+  file's end, and then belongs to the process: writes never reach the file. `mprotect`,
+  `munmap` and `MAP_FIXED` split mappings and keep each piece's source and offset. A writable
+  `MAP_SHARED` file mapping is refused (-ENODEV) until a program needs one (D72's mapped files
+  are the model).
+- **A process root.** `run-program :root` names a directory of DJOS's file tree (a mount, say
+  `/alpine/`) that is the program's `/`: every path it gives is resolved inside the root (`..`
+  stops there), `getcwd` answers in its terms, and the program and its interpreter are read
+  there. Without `:root` the program sees DJOS's tree as before. Symbolic links are not
+  followed (the volumes have none); a tree copied to a volume has its links resolved to copies.
+- **System calls the loaders and the distributions' programs make**: `pread64`, `pwrite64`,
+  `set_robust_list` (accepted), `rseq` (-ENOSYS, glibc's documented fallback), `readlink` of
+  `/proc/self/exe` (the program's path in its root), `statx`, `statfs`/`fstatfs`, `sendfile`,
+  `fadvise64` (accepted), `umask`, `getpgrp`; `socket` answers -EAFNOSUPPORT.
+- **Descriptors are ints.** A descriptor argument is read as the low 32 bits of its register,
+  sign-extended, as Linux does: glibc passes `AT_FDCWD` in EDI and leaves RDI's upper half as it
+  was, where musl sign-extends.
+
+**Alternatives.**
+- *Sharing frames between processes that map the same file, copying a page on its first
+  write.* That needs a frame's reference count and a page cache keyed by file and offset, which
+  `fork` (step 8) needs anyway for anonymous memory; until then each process filling its own
+  copies costs memory, not correctness.
+- *Running the interpreter as the program* (`ld.so program`), so the kernel loads one image.
+  The loaders support it, but `AT_EXECFN`, `/proc/self/exe` and argv[0] then name the loader,
+  and programs that re-execute themselves break. Linux loads both; so does DJOS.
+- *Mapping file pages from the volume's own blocks.* The descriptor's bytes are already in
+  memory (D85 reads files whole); block-level reads come with step 9.
+- *Randomized bases.* Repeatable addresses make failures easier to compare across runs; ASLR can
+  come with a decision of its own.
+
+**Consequences.**
+- Programs of a distribution run from a data disk: Alpine's musl busybox, and `apk`, which
+  links libapk, libcrypto, libssl and libz through musl's loader (CLC-QEMU `dynamic-programs`);
+  Ubuntu's coreutils and bash through glibc's `ld-linux-x86-64.so.2`, which finds libc,
+  libselinux, libpcre2-8 and libtinfo in its default directories (CLC-QEMU `glibc-programs`).
+  Both loaders also run as the program, loading the program named after them.
+- Each process holds its own copy of every library page it touches.
+- Not covered: shared writable file mappings, `dlopen` of a library written after the program
+  started (the bytes are those read at `open`), symbolic links, `execve` (step 8).
