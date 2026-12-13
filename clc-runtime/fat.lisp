@@ -956,6 +956,61 @@ partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
                   (partition-first p) (+ (partition-first p) (partition-sectors p) -1) (partition-name p)
                   (and v (%volume-mount-point v)) (and v (%volume-read-only v))))))))
 
+;;; ---- the runtime's later modules from the boot volume (D98)
+
+(defun %boot-volume-matches-p (point file)
+  "True when the volume mounted at POINT holds FILE, (name length crc), as the initrd expects it."
+  (destructuring-bind (name length crc) file
+    (let ((key (concatenate 'string (string-right-trim "/" point) name)))
+      (and (eql (ignore-errors (%file-size key)) length)
+           (let ((bytes (%file-read-range key 0 length)))
+             (and bytes (= (length bytes) length) (= (%crc32 bytes) crc)))))))
+
+(defun %boot-volume-find (file)
+  "Mounts, read-only at /boot-volume/, the FAT32 volume that holds FILE as the initrd expects it (the
+boot volume); its mount point, or NIL.  Volumes that do not hold it are unmounted again."
+  (dolist (d (block-devices) nil)
+    (dolist (p (ignore-errors (disk-partitions d)))
+      (when (eq (ignore-errors (%volume-kind p)) :fat32)
+        (let ((point (handler-case (mount d :partition p :read-only t :at "/boot-volume/")
+                       (error (e) (format t "~&DJOS: boot volume: ~A: ~A~%" (block-device-name d) e) nil))))
+          (when point
+            (if (%boot-volume-matches-p point file)
+                (return-from %boot-volume-find point)
+                (unmount point))))))))
+
+(defun %boot-volume-load (files)
+  "Loads the runtime's later modules from the boot volume (D98): FILES are the native FASLs that a
+listener disk keeps beside its initrd, ((name length crc) ...) in load order, NAME as the initrd
+would name it (/boot/lfs.fasl).  Finds the volume holding the first one (%BOOT-VOLUME-FIND), then
+reads each, checks it and links and runs it as genesis does an initrd module (its code and object in
+the DMA pool, recorded in the unit table).  Returns the number of modules loaded; when the volume or
+a file is missing or damaged it says so and loads no more."
+  (let ((point (and files (%boot-volume-find (first files)))) (loaded 0))
+    (cond ((null files) 0)
+          ((null point)
+           (format t "~&DJOS: boot volume: not found (no FAT32 volume holds ~A); ~D modules not loaded~%"
+                   (first (first files)) (length files))
+           0)
+          (t (format t "~&DJOS: boot volume at ~A~%" point)
+             (dolist (file files loaded)
+               (destructuring-bind (name length crc) file
+                 (let* ((key (concatenate 'string (string-right-trim "/" point) name))
+                        (bytes (ignore-errors (%file-read-range key 0 length))))
+                   (unless (and bytes (= (length bytes) length) (= (%crc32 bytes) crc))
+                     (format t "~&DJOS: boot volume: ~A is missing or damaged; ~D modules not loaded~%"
+                             key (- (length files) loaded))
+                     (return loaded))
+                   (let* ((words (ceiling length 4))
+                          (data (%dma-allocate (* 4 words)))
+                          (scratch (%dma-allocate 16)))
+                     (when (or (zerop data) (zerop scratch)) (error "The DMA pool is exhausted."))
+                     (%octets-to-memory (or (%octet-data bytes) bytes) 0 data words)
+                     (setq bytes nil)
+                     (%genesis-load-module data length scratch))
+                   (format t "~&DJOS: fasloaded ~A, ~D bytes~%" key length)
+                   (setq loaded (+ loaded 1)))))))))
+
 (import '(partition partition-p disk-partitions partition-index partition-first partition-sectors partition-name
           mount unmount mount-disks delete-directory disks)
         "COMMON-LISP-USER")

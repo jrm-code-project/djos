@@ -23,26 +23,52 @@ code, and room for code loaded at run time.")
   "The image a listener disk's kernel looks for on every volume at boot (D67): saved by
 (save-lisp-and-die \"/data/djos.core\"), it boots instead of the initrd when it fits the kernel.")
 
+(defparameter *initrd-last-module* "fat"
+  "On a listener disk (D98) the last runtime module in the initrd: the storage drivers and FAT32,
+which find the boot volume; the modules after it are files on that volume.")
+
 (defun genesis-disk-files (&key (final-forms *listener-forms*) (final-name "LISTENER") extra-files console
-                                image-file kernel-options)
+                                image-file kernel-options boot-volume)
   "The kernel (BOOTX64.EFI bytes) and the initrd of a genesis disk: the runtime modules, the
 compiler's source, the stage-0 compiler, EXTRA-FILES ((name . contents) ...), then the unit of
 FINAL-FORMS, /boot/zz-FINAL-NAME.fasl.  With CONSOLE the kernel has the console stack: output on the
 framebuffer too, input from the PS/2 and Hyper-V keyboards as well as COM1.  With IMAGE-FILE the
 kernel also stages that file from the first volume holding it, an image genesis boots if it can.
-KERNEL-OPTIONS are more arguments to KERNEL-PROGRAM."
+KERNEL-OPTIONS are more arguments to KERNEL-PROGRAM.
+With BOOT-VOLUME (D98) the initrd keeps only the modules up to *INITRD-LAST-MODULE*, then a unit
+that loads the rest from the boot volume (%BOOT-VOLUME-LOAD), then the final unit; the third value
+is the files for the boot volume, ((name . contents) ...), each named as the initrd would name it
+(without the leading slash): the later modules, the compiler's source and the stage-0 compiler, and
+EXTRA-FILES."
   (multiple-value-bind (genesis modules) (split-runtime)
     (let* ((compiler (host-compiler-unit))
            (final (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t) final-forms)
                                                :name final-name))
+           (module-files (mapcar (lambda (module)
+                                   (destructuring-bind (name . bytes) module
+                                     (cons (format nil "/boot/~A.fasl" name) (fasl-bundle (list bytes)))))
+                                 modules))
+           (cut (and boot-volume
+                     (1+ (or (position (format nil "/boot/~A.fasl" *initrd-last-module*) module-files
+                                       :key #'car :test #'string=)
+                             (error "No runtime module ~S." *initrd-last-module*)))))
+           (later (append (if cut (nthcdr cut module-files) '())
+                          (list (cons "/src/compiler.lisp" (compiler-source-text))
+                                (cons "/warm/compiler.fasl" (fasl-bundle (list compiler))))
+                          extra-files))
+           (volume-unit (and boot-volume
+                             (djos-clc::unit-object-bytes
+                              `((djos-system::%boot-volume-load
+                                 ',(mapcar (lambda (file)
+                                             (destructuring-bind (name . bytes) file
+                                               (list name (length bytes) (djos-disk-image::crc32 bytes))))
+                                           (remove-if-not (lambda (file) (fasl-name? (car file))) later))))
+                              :name "VOLUME")))
            (initrd (initrd-bytes
-                    (append (mapcar (lambda (module)
-                                      (destructuring-bind (name . bytes) module
-                                        (cons (format nil "/boot/~A.fasl" name) (fasl-bundle (list bytes)))))
-                                    modules)
-                            (list (cons "/src/compiler.lisp" (compiler-source-text))
-                                  (cons "/warm/compiler.fasl" (fasl-bundle (list compiler))))
-                            extra-files
+                    (append (if cut (subseq module-files 0 cut) module-files)
+                            (if boot-volume
+                                (list (cons "/boot/zz-volume.fasl" (fasl-bundle (list volume-unit))))
+                                later)
                             (list (cons (format nil "/boot/zz-~(~A~).fasl" final-name) (fasl-bundle (list final)))))))
            (efi (merge-pathnames "djos-genesis-BOOTX64.EFI" (uiop:temporary-directory))))
       (apply #'djos-kernel::build-kernel! efi :bundle (member-frame genesis 0) :warm :esp
@@ -53,7 +79,19 @@ KERNEL-OPTIONS are more arguments to KERNEL-PROGRAM."
                          (read-sequence bytes in)
                          bytes))
                 (ignore-errors (delete-file efi)))
-              initrd))))
+              initrd
+              (and boot-volume
+                   (mapcar (lambda (file)
+                             (destructuring-bind (name . contents) file
+                               (cons (subseq name 1)
+                                     (if (stringp contents)
+                                         (map '(vector (unsigned-byte 8)) #'char-code contents)
+                                         contents))))
+                           later))))))
+
+(defun fasl-name? (name)
+  "True when NAME names a native FASL (ends in .fasl), as genesis decides."
+  (let ((n (length name))) (and (>= n 5) (string= ".fasl" name :start2 (- n 5)))))
 
 (defun build-genesis-disk! (directory &key selfhost quicklisp (image-mib (if quicklisp 128 64)) (name "djos-genesis")
                                            extra-files kernel-options)
@@ -63,20 +101,25 @@ or SELFHOST itself when it is a string, as /src/selfhost.lisp), which runs with 
 the boot.  With QUICKLISP the listener disk also loads ASDF, UIOP and the Quicklisp client
 (QUICKLISP-GENESIS-FILES) before the listener starts.  A listener disk's kernel boots an image saved
 as \\djos.core on any volume (*IMAGE-FILE*, D67), under the kernel the image carries (D68).  The
-initrd also holds EXTRA-FILES ((name . contents) ...).  KERNEL-OPTIONS go to KERNEL-PROGRAM."
-  (multiple-value-bind (kernel initrd)
+initrd also holds EXTRA-FILES ((name . contents) ...).  KERNEL-OPTIONS go to KERNEL-PROGRAM.
+A listener disk keeps only the runtime up to its storage drivers in the initrd (D98): the later
+modules, the compiler and EXTRA-FILES are files on the disk's FAT32 volume (boot/, warm/, src/),
+which the runtime finds, mounts read-only and loads them from.  The self-host disk keeps everything
+in its initrd."
+  (multiple-value-bind (kernel initrd volume-files)
       (if selfhost
           (genesis-disk-files :final-forms *selfhost-forms* :final-name "SELFHOST" :kernel-options kernel-options
                               :extra-files (cons (cons "/src/selfhost.lisp"
                                                        (if (stringp selfhost) selfhost *fixed-point-script*))
                                                  extra-files))
-          (genesis-disk-files :console t :image-file *image-file* :kernel-options kernel-options
+          (genesis-disk-files :console t :image-file *image-file* :kernel-options kernel-options :boot-volume t
                               :extra-files (append (and quicklisp (quicklisp-genesis-files)) extra-files)))
     (let* ((directory (uiop:ensure-directory-pathname directory))
            (image (merge-pathnames (format nil "~A.img" name) directory))
            (vhdx (merge-pathnames (format nil "~A.vhdx" name) directory))
-           (disk (djos-disk-image:make-disk-image (list (cons "EFI/BOOT/BOOTX64.EFI" kernel)
-                                                        (cons "warm.bundle" initrd))
+           (disk (djos-disk-image:make-disk-image (list* (cons "EFI/BOOT/BOOTX64.EFI" kernel)
+                                                         (cons "warm.bundle" initrd)
+                                                         volume-files)
                                                   :size-mib image-mib)))
       (ensure-directories-exist image)
       (with-open-file (out image :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
@@ -460,7 +503,11 @@ volume is clean again after QUIT."
       (has "DJOS: genesis: initrd of")
       (has "DJOS: fasloaded /boot/packages.fasl")
       (has "DJOS: fasloaded /boot/reader.fasl")
-      (has "DJOS: fasloaded /warm/compiler.fasl")
+      ;; D98: the later modules and the compiler come from the boot volume (AHCI port 0)
+      (has "DJOS: mounted AHCI at 0:31.2 port 0 (QEMU HARDDISK) (\"DJOS\"")
+      (has "DJOS: boot volume at /boot-volume/")
+      (has "DJOS: fasloaded /boot-volume/boot/processes.fasl")
+      (has "DJOS: fasloaded /boot-volume/warm/compiler.fasl")
       (has "DJOS listener:")
       (has (format nil "(+ 1 2)~%3"))
       (has "(:GOP 1280 800 :BGRX)")

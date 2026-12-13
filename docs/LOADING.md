@@ -38,7 +38,8 @@ You load your own code in the listener: `compile-file` and `fasload` for native 
 - **Warm module**: every other runtime file, compiled to its own FASL and loaded at boot
   by the genesis unit.
 - **Initrd**: a small file system of FASLs and source files (magic `DJOSINRD`), kept on
-  the boot volume as `\warm.bundle`.
+  the boot volume as `\warm.bundle`. On a listener disk it holds the runtime up to its
+  storage drivers; the rest are files on the boot volume (DECISIONS.md D98).
 - **Stage-in**: before it leaves UEFI boot services, the kernel reads `\warm.bundle`
   from the boot volume into memory. It records the file's address, length and CRC-32 in
   the **boot information block** (static base + 3392), where the genesis loader finds
@@ -57,19 +58,25 @@ You load your own code in the listener: `compile-file` and `fasload` for native 
 3. **Genesis.** The kernel calls the genesis unit. Its last top-level form,
    `%genesis-load`, prints `DJOS: genesis: initrd of N bytes, M files`, then walks the
    initrd and links and runs each `.fasl` in order:
-   1. the runtime's warm modules, `/boot/lists.fasl` through `/boot/system.fasl`, then
-      `/boot/macros.fasl` and `/boot/loop.fasl`;
-   2. the compiler, `/warm/compiler.fasl` (the stage-0 compiler, built on the host);
-   3. on the Quicklisp disk only, ASDF, UIOP and the Quicklisp client,
-      `/boot/ql-NN-NAME.fasl`;
-   4. `/boot/zz-listener.fasl`, which starts the listener.
+   1. the runtime's warm modules, `/boot/lists.fasl` through `/boot/fat.fasl`: the
+      language, the system, threads, the network and the storage drivers (virtio-blk,
+      NVMe, AHCI, StorVSC) and FAT32;
+   2. `/boot/zz-volume.fasl`, which finds the **boot volume**: the FAT32 volume that holds
+      the next module with the length and CRC-32 the initrd expects. It mounts it
+      read-only (`DJOS: mounted DEVICE ("DJOS", N MiB) at /boot-volume/, read-only: asked`,
+      then `DJOS: boot volume at /boot-volume/`) and links and runs, in order, the files the
+      disk keeps there: the later runtime modules (`/boot-volume/boot/lfs.fasl` through
+      `/boot-volume/boot/processes.fasl`), the compiler (`/boot-volume/warm/compiler.fasl`, the stage-0
+      compiler built on the host) and, on the Quicklisp disk only, ASDF, UIOP and the
+      Quicklisp client (`/boot-volume/boot/ql-NN-NAME.fasl`). The compiler's source is there
+      too, `/boot-volume/src/compiler.lisp`;
+   3. `/boot/zz-listener.fasl`, which starts the listener.
 
-   Each line `DJOS: fasloaded NAME, N bytes` is one module. A failure prints
-   `DJOS: genesis: <message>` and halts.
-4. **The listener.** Before it starts, `load-warm-modules` installs the initrd's other
-   files on an in-memory volume, among them `/src/compiler.lisp`, the compiler's source.
-   The listener then opens the keyboard, mounts the disks (the data disk at `/data/`)
-   and prompts with `* `.
+   Each line `DJOS: fasloaded NAME, N bytes` is one module. A failure in genesis prints
+   `DJOS: genesis: <message>` and halts. If the boot volume can't be found or a file on
+   it is damaged, the boot says so and the listener starts without the later modules.
+4. **The listener.** It opens the keyboard, mounts the other disks (the data disk at
+   `/data/`) and prompts with `* `.
 5. **The end.** `(quit)` unmounts the disks and prints `DJOS: listener done`; the kernel
    prints `DJOS: compiled code returned N` and halts.
 
@@ -77,8 +84,10 @@ When an image is staged instead, genesis relinks the image's units and installs 
 (`DJOS: genesis: image of N bytes, M units`), and no module is loaded (section 6).
 
 The host builds all of this in `build.lisp`: CLC compiles the genesis unit into the
-kernel, and each warm module, the stage-0 compiler and the listener unit into the
-initrd (`clc-build.lisp`, `clc-genesis.lisp` `build-genesis-disk!`).
+kernel, the warm modules up to FAT32, the boot-volume unit and the listener unit into the
+initrd, and the later modules and the stage-0 compiler into files beside it on the disk's
+FAT32 volume (`clc-build.lisp`, `clc-genesis.lisp` `build-genesis-disk!`). The self-host
+disk keeps everything in its initrd.
 
 ## 4. Compiling and loading files
 
@@ -186,6 +195,9 @@ differently.
 | `DJOS: the image's kernel did not start` | The firmware refused it; this kernel goes on |
 | `DJOS: genesis: initrd of N bytes, M files` | The genesis loader found the initrd |
 | `DJOS: fasloaded NAME, N bytes` | A native FASL was linked and run |
+| `DJOS: boot volume at /boot-volume/` | The runtime found the volume it boots from and loads the later modules from it |
+| `DJOS: boot volume: not found (...); N modules not loaded` | No FAT32 volume holds the files the initrd expects (no driver for the disk, or another disk's files); the listener starts without them |
+| `DJOS: boot volume: FILE is missing or damaged; N modules not loaded` | A file on the boot volume differs from what the initrd expects |
 | `DJOS: genesis: unresolved symbol NAME` | A module refers to a name nothing loaded before it defines; the boot halts |
 | `DJOS: genesis: <message>` | The genesis loader failed and halted |
 | `DJOS: genesis: not booting the image staged from a volume: REASON` | That image cannot boot under this kernel; the initrd loads instead |

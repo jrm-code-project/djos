@@ -107,17 +107,21 @@ The machine gets 2 GiB, the data disk and a virtio-net NIC on QEMU's user networ
 window shows the framebuffer console and takes the keyboard (PS/2). The serial console
 (COM1, 115200 8N1) is this terminal either way, and the listener reads both, so you can
 type in either place. The kernel loads the CLC runtime module by module from the disk,
-then the compiler, mounts the data disk and starts the listener:
+then (from the disk's boot volume, mounted read-only at `/boot-volume/`) the rest of the runtime
+and the compiler, mounts the data disk and starts the listener:
 
 ```
 DJOS: genesis: initrd of N bytes, M files
 DJOS: fasloaded /boot/lists.fasl, ...
 ...
-DJOS: fasloaded /warm/compiler.fasl, ...
 DJOS: block: virtio-blk at ..., N sectors (... MiB), MSI-X vector ...
 DJOS: block: AHCI at 0:31.2 port 0 (QEMU HARDDISK), N sectors (... MiB), MSI vector ...
+DJOS: mounted AHCI at 0:31.2 port 0 (QEMU HARDDISK) ("DJOS", ... MiB) at /boot-volume/, read-only: asked
+DJOS: boot volume at /boot-volume/
+DJOS: fasloaded /boot-volume/boot/lfs.fasl, ...
+...
+DJOS: fasloaded /boot-volume/warm/compiler.fasl, ...
 DJOS: mounted virtio-blk at ... ("DJOSDATA", ... MiB) at /data/
-DJOS: mounted AHCI at 0:31.2 port 0 (QEMU HARDDISK) ("DJOS", ... MiB) at /djos/
 DJOS listener: ...; (quit) leaves.
 * (+ 1 2)
 3
@@ -232,7 +236,8 @@ when it starts and unmounts it at `(quit)` (DECISIONS.md D50). The disk is the o
 
 - Paths outside a mount point are on the volume in memory, which is gone at the next boot.
 - Under QEMU the boot disk is a block device too, on the q35 machine's AHCI controller, so
-  the listener mounts its ESP at `/djos/` (and unmounts it at `(quit)`).
+  the boot finds its ESP there and mounts it read-only at `/boot-volume/`: the rest of the
+  runtime and the compiler load from it (DECISIONS.md D98).
 - `(disks)` lists the block devices, their partitions and what is mounted. `(mount 0)`
   mounts another disk's volume at `/label/`, and `(unmount "/data/")` unmounts one.
 - A disk from Windows mounts the same way, and DJOS writes NTFS too (DECISIONS.md D69, D71)

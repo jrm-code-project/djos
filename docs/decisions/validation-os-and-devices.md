@@ -5,6 +5,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- The runtime from the boot volume (D98 part 3, 2026-12-13): M6's exit. A listener disk's initrd
+  holds genesis's modules through `fat`, then `/boot/zz-volume.fasl` and the listener unit; the later
+  modules, the stage-0 compiler, its source and (Quicklisp disk) ASDF, UIOP and the client are files
+  on the ESP. Booted on QEMU's default attachment (q35 AHCI port 0), the runtime mounts the ESP
+  read-only at `/boot-volume/` and loads `/boot-volume/boot/lfs.fasl` through
+  `/boot-volume/warm/compiler.fasl`. Passed under WHPX: `genesis-disk-listener` (41, checking those
+  lines), `genesis-disk-image` 26, `quicklisp-genesis-disk` 10 (ASDF from FAT32, quickload over the
+  network), `genesis-disk-console` 9, `interactive-shell` 7, `image-save-and-boot` 34, `ahci-volume`
+  16, `virtio-blk` 14, `virtio-blk-intx` 14, `lfs-volume` 21. A first try failed in the boot: the
+  range read returns an `(unsigned-byte 8)` array, whose octet vector (`%octet-data`) is what
+  `%octets-to-memory` takes. Not run: the Hyper-V scripts (elevated), where the boot volume is a
+  StorVSC disk.
 - AHCI (D98 part 2, 2026-12-12; M6). `clc-runtime/ahci.lisp`: q35's ICH9 AHCI controller (0:31.2) is reset
   and put in AHCI mode, and every ATA disk on its ports becomes a `block-device` (one command
   slot, LBA48 READ/WRITE DMA EXT, FLUSH CACHE EXT, completions by MSI through the new

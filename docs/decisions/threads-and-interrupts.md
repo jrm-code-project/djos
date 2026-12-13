@@ -1835,7 +1835,7 @@ old compiler's OS session keeps the kernel's routines until D95's stage 3.
 
 ## D98. M6 finished: level-triggered lines, an AHCI driver, and the runtime read from the boot volume (D47, D51, D43, D97; M6)
 
-**Status.** Accepted (2026-12-12); in progress: part 1 built (validation-os-and-devices.md).
+**Status.** Accepted; built (2026-12-13, validation-os-and-devices.md: parts 1-3).
 
 **Context.** STRATEGY.md M6's exit asked to "boot from a disk image, read the cold-load FASLs from
 the boot volume instead of the loader's memory, mount LFS, read and write files", and DECISIONS.md
@@ -1867,8 +1867,15 @@ active high, on the GSIs of the same number. So a PCI function's INTx line is fo
    by MSI (else INTx, else polling). QEMU's default disks and real SATA disks mount like the others.
 3. **The runtime from the boot volume.** The initrd keeps genesis's modules up to the storage
    drivers and FAT32; the modules after them, the compiler and the listener are files on the boot
-   volume, which the runtime finds (by an identifier the initrd records), mounts read-only and loads
-   them from. The exit test boots the listener disk on QEMU's default AHCI attachment.
+   volume (`boot/`, `warm/`, `src/`, named as the initrd would name them). The initrd's
+   `/boot/zz-volume.fasl` calls `%boot-volume-load` (fat.lisp) with the FASLs' names, lengths and
+   CRC-32s: the FAT32 volume holding the first as expected is the boot volume, mounted read-only at
+   `/boot-volume/` (others are probed and unmounted), and each file, checked, is copied to the DMA
+   pool and linked by genesis's own `%genesis-load-module`, so the modules sit and are recorded
+   exactly as from the initrd. A missing or damaged boot volume is reported and the listener starts
+   without the later modules. The self-host disk keeps everything in its initrd, since its
+   fixed points compare initrds. The exit test is `genesis-disk-listener` on QEMU's default AHCI
+   attachment.
 
 **Rejected.** Parsing the DSDT's `_PRT` for INTx routing: that needs an AML interpreter, and the
 Interrupt Line with the MADT's overrides gives the same answer on the machines DJOS runs on. Masking
