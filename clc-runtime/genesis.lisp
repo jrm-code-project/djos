@@ -402,6 +402,7 @@ rehash), then calls its startup function, static root slot 13, and returns its v
       (%write-char #\Newline)
       (if (%fx= (%image-install base) 0) nil (%genesis-fail "generation 3 has no room for the image"))
       (%genesis-set-word (%fx+ static #.(djos-constants:static-offset :tls-next)) (%genesis-word extra))
+      ;; the kernel keeps the count tagged (a collection adds 2), so the next count is 2 more
       (let ((saved (%genesis-word (%fx+ extra 8))) (now (%genesis-word (%fx+ static #.(+ (djos-constants:static-offset :gc-state) 56)))))
-        (%genesis-set-word (%fx+ static #.(+ (djos-constants:static-offset :gc-state) 56)) (%fx+ (if (%fx< now saved) saved now) 1)))
+        (%genesis-set-word (%fx+ static #.(+ (djos-constants:static-offset :gc-state) 56)) (%fx+ (if (%fx< now saved) saved now) 2)))
       (funcall (%static-ref #.(djos-constants:static-root :image-start))))))
