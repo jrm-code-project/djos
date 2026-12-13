@@ -5,6 +5,21 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- NT drivers, N0: the PE loader (D119, 2026-12-13). CLC-QEMU `nt-driver-entry` (11 checks)
+  builds a driver with LAP. LAP gained the NATIVE subsystem: `write-pe-image :native`, with
+  `build-import-section` for ntoskrnl.exe and a `.reloc` section with one DIR64 entry. The test
+  loads the driver on the target. It checks:
+  - the protections: headers read, `.text` read and execute, `.rdata` read, `.data` and `.idata`
+    read and write, `.reloc` read;
+  - that DriverEntry returns STATUS_SUCCESS, after DbgPrint's message, a UNICODE_STRING made by
+    RtlInitUnicodeString (10 and 12 bytes, its buffer), KeGetCurrentIrql's PASSIVE_LEVEL, the
+    relocated pointer, and DriverUnload set;
+  - that the default dispatch routine answers STATUS_INVALID_DEVICE_REQUEST;
+  - that writing `.text` from Lisp is a `memory-fault-error`;
+  - that a driver importing `NoSuchExport` is refused with the name and leaves no region.
+
+  Full run with `--selfhost --lap` (WHPX): no failures. CLC-QEMU 935 checks in 5 shards; the
+  self-host fixed points 2, 3 and 53 checks (`nt.fasl` among the warm modules).
 - Boot heap layout and free regions (D118, 2026-12-13): `test-hyperv-pcid.ps1` (elevated), in a
   Hyper-V generation 2 VM with 4 processors and 2 GiB.
   - Before the change:

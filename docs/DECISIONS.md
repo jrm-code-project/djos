@@ -148,6 +148,7 @@ subject, or in a new file listed here.
 | D116 | Every run-time unmap is a synchronous TLB shootdown: `:unmap-2m` (new thread areas' guards, lazy since D64) calls D70's `:tlb-shootdown`; nothing else unmapped lazily | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D117 | Kernel lock measured (interrupt fields 672-720: acquisitions, contended, wait/held/shootdown cycles; CLC-QEMU `kernel-lock-contention`), not split: the contention was `:tlb-shootdown` waiting a fixed 20000 pauses; it now polls, and waits outside collections are 3-6% of the CPUs' time | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D118 | The boot heap stays below its limit (DMA pool cut, halt otherwise); conventional regions below 4 GiB outside the boot heap's and the arena's are recorded for the frame pool and thread areas (Hyper-V: 61 MiB unused, thread 0's stack in static space, no room for processes) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D119 | M10 N0, the PE loader (built): a driver image in a memory region at its RVAs, relocated (DIR64, HIGHLOW), imports bound strictly to the personality, sections protected by their characteristics; leaf stubs (DbgPrint, RtlInitUnicodeString, KeGetCurrentIrql) in machine code; `nt-start-driver` builds a DRIVER_OBJECT and calls DriverEntry (`clc-runtime/nt.lisp`) | [nt-drivers.md](decisions/nt-drivers.md) |
 
 ## 3. Retained decisions
 

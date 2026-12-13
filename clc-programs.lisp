@@ -967,3 +967,152 @@ ends the boot (test-hyperv-pcid.ps1)."
                                             (cons "/extra/big.bin" big)
                                             (cons "/extra/big.sha" (map 'vector #'char-code (sha256-hex big)))))))
 
+;;; ---- NT drivers (M10, WINDRV.md): N0, the PE loader (D119)
+
+(defparameter *nt-test-imports*
+  '(("DbgPrint" :iat-dbgprint) ("RtlInitUnicodeString" :iat-rtlinit) ("KeGetCurrentIrql" :iat-irql))
+  "The ntoskrnl.exe imports of the N0 test driver.")
+
+(defun nt-test-driver (&key (imports *nt-test-imports*) (image-base #x140000000))
+  "A PE32+ driver (subsystem NATIVE) assembled with LAP, and the RVAs of its labels (an alist).
+Sections: .text (DriverEntry, Unload), .rdata (a message, a UTF-16 string), .data (a pointer to
+the message, which needs a DIR64 base relocation, a UNICODE_STRING, the IRQL and a flag), .idata
+(LAP's import tables for IMPORTS from ntoskrnl.exe) and .reloc.  DriverEntry prints the message
+with DbgPrint, makes the UNICODE_STRING with RtlInitUnicodeString, stores KeGetCurrentIrql's
+value, sets the flag when the relocated pointer is the message's address, sets DriverUnload in the
+DRIVER_OBJECT and returns STATUS_SUCCESS."
+  (flet ((program (message-address)
+           `((:label :driver-entry)
+             (sub :rsp 40)
+             (mov (@ (+ :rsp 48)) :rcx)
+             (lea :rcx (@ :message))
+             (call (@ :iat-dbgprint))
+             (lea :rcx (@ :unicode))
+             (lea :rdx (@ :wide))
+             (call (@ :iat-rtlinit))
+             (call (@ :iat-irql))
+             (mov (@ :irql) :al)
+             (mov :rax (@ :message-pointer))
+             (lea :rdx (@ :message))
+             (cmp :rax :rdx)
+             (jne :relocation-wrong)
+             (mov :qword (@ :relocated) 1)
+             (:label :relocation-wrong)
+             (mov :rcx (@ (+ :rsp 48)))
+             (lea :rax (@ :unload))
+             (mov (@ (+ :rcx #x68)) :rax)
+             (xor :eax :eax)
+             (add :rsp 40)
+             (ret)
+             (:label :unload)
+             (ret)
+             (:align 4096)
+             (:label :rdata)
+             (:data :asciz :message "DjosTest: DriverEntry")
+             (:align 2)
+             (:label :wide)
+             (:data :word ,@(map 'list #'char-code "Hello") 0)
+             (:align 4096)
+             (:label :data)
+             (:label :message-pointer)
+             (:data :qword ,message-address)
+             (:label :unicode)
+             (:data :qword 0 0)
+             (:label :irql)
+             (:data :qword #xFF)
+             (:label :relocated)
+             (:data :qword 0))))
+    (let* ((lap-imports (list (list :dll "ntoskrnl.exe" :functions imports)))
+           (idata-rva #x4000)
+           (reloc-rva #x5000))
+      (multiple-value-bind (idata symbols directories) (lap::build-import-section lap-imports idata-rva)
+        (let* ((externs (mapcar (lambda (s) (cons (car s) (+ image-base (cdr s)))) symbols))
+               (origin (+ image-base #x1000))
+               (labels (nth-value 1 (lap:assemble (program 0) :origin origin :externs externs)))
+               (rva (lambda (label) (- (cdr (assoc label labels)) image-base))))
+          (multiple-value-bind (bytes labels)
+              (lap:assemble (program (cdr (assoc :message labels))) :origin origin :externs externs)
+            (assert (= (funcall rva :rdata) #x2000))
+            (assert (= (funcall rva :data) #x3000))
+            (assert (< (length bytes) (- idata-rva #x1000)))
+            (let* ((pointer (funcall rva :message-pointer))
+                   (reloc (make-array 12 :element-type '(unsigned-byte 8) :initial-element 0))
+                   (file (merge-pathnames (format nil "djos-nt-~D.sys" (random 1000000 (make-random-state t)))
+                                          (uiop:temporary-directory))))
+              ;; one block: page #x3000, a DIR64 entry, an ABSOLUTE one to pad it to 4 bytes
+              (lap::put-little-endian! reloc 0 (logand pointer (lognot #xFFF)) 4)
+              (lap::put-little-endian! reloc 4 12 4)
+              (lap::put-little-endian! reloc 8 (logior (ash 10 12) (logand pointer #xFFF)) 2)
+              (with-open-file (s file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+                (lap::write-pe-image
+                 s (list (lap::make-pe-section ".text" #x1000 (subseq bytes 0 #x1000) #x60000020)
+                         (lap::make-pe-section ".rdata" #x2000 (subseq bytes #x1000 #x2000) #x40000040)
+                         (lap::make-pe-section ".data" #x3000 (subseq bytes #x2000) #xC0000040)
+                         (lap::make-pe-section ".idata" idata-rva idata #xC0000040)
+                         (lap::make-pe-section ".reloc" reloc-rva reloc #x42000040))
+                 (funcall rva :driver-entry) image-base :native
+                 (list (cons 1 (getf directories :import-directory))
+                       (cons 12 (getf directories :iat))
+                       (cons 5 (list reloc-rva 12)))))
+              (multiple-value-prog1 (values (read-octets-file file)
+                             (mapcar (lambda (entry) (cons (car entry) (- (cdr entry) image-base))) labels))
+                (delete-file file)))))))))
+
+(test nt-driver-entry
+  "N0 of M10 (D119, WINDRV.md 12.1): the PE loader lays a driver out in a memory region, applies its
+DIR64 base relocation, binds its ntoskrnl.exe imports to the personality's stubs and protects each
+section (.text read and execute, .rdata read, .data read and write); its DriverEntry, called with
+a DRIVER_OBJECT and a registry path, prints with DbgPrint, makes a UNICODE_STRING, reads the IRQL,
+sees its relocated pointer and sets DriverUnload.  .text cannot be written.  A driver importing
+what the personality lacks is refused, naming it, and leaves no region behind."
+  (multiple-value-bind (driver labels) (nt-test-driver)
+    (let* ((missing (nt-test-driver :imports (append *nt-test-imports* '(("NoSuchExport" :iat-none)))))
+           (rva (lambda (label) (cdr (assoc label labels))))
+           (output
+             (boot-split
+              `((in-package "DJOS-CL-USER")
+                (djos-system::load-warm-modules :verbose nil)
+                (flet ((octets (name) (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes name))))
+                  (let ((image (djos-system::nt-load-image (octets "/extra/test.sys") :name "DjosTest")))
+                    (format t "~&NT-PROTECTION ~S~%"
+                            (mapcar (lambda (rva) (djos-system::nt-image-protection image rva))
+                                    '(0 #x1000 #x2000 #x3000 #x4000 #x5000)))
+                    (multiple-value-bind (status object) (djos-system::nt-start-driver image)
+                      (let ((base (djos-system::nt-image-base image)))
+                        (format t "~&NT-STATUS ~X~%" status)
+                        (format t "~&NT-MESSAGES ~S~%" (djos-system::nt-debug-messages))
+                        (format t "~&NT-UNICODE ~D ~D ~S~%"
+                                (djos-system::%mem-ref16 (+ base ,(funcall rva :unicode)))
+                                (djos-system::%mem-ref16 (+ base ,(+ 2 (funcall rva :unicode))))
+                                (= (djos-system::%word (+ base ,(+ 8 (funcall rva :unicode)))) (+ base ,(funcall rva :wide))))
+                        (format t "~&NT-IRQL ~D~%" (djos-system::%mem-ref8 (+ base ,(funcall rva :irql))))
+                        (format t "~&NT-RELOCATED ~D~%" (djos-system::%word (+ base ,(funcall rva :relocated))))
+                        (format t "~&NT-UNLOAD ~S~%" (= (djos-system::%word (+ object #x68)) (+ base ,(funcall rva :unload))))
+                        (format t "~&NT-DISPATCH ~X~%"
+                                (djos-system::nt-call (djos-system::%word (+ object #x70)) 0 0))))
+                    (format t "~&NT-TEXT-WRITE ~S~%"
+                            (handler-case (progn (setf (djos-system::memory-region-ref8 (djos-system::nt-image-region image) #x1000) 0)
+                                                 :written)
+                              (djos-system::memory-fault-error () :fault))))
+                  (let ((regions (length (djos-system::memory-regions))))
+                    (format t "~&NT-MISSING ~A~%"
+                            (handler-case (progn (djos-system::nt-load-image (octets "/extra/missing.sys") :name "Missing") :loaded)
+                              (djos-system::nt-load-error (e) (princ-to-string e))))
+                    (format t "~&NT-REGIONS ~D ~D~%" regions (length (djos-system::memory-regions))))))
+              :extra-files (list (cons "/extra/test.sys" driver) (cons "/extra/missing.sys" missing))
+              :timeout 300)))
+      (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+        (has "NT-PROTECTION (:READ :READ-EXECUTE :READ :READ-WRITE :READ-WRITE :READ)")
+        (has "NT-STATUS 0")
+        (has "NT-MESSAGES (\"DjosTest: DriverEntry\")")
+        (has "NT-UNICODE 10 12 T")
+        (has "NT-IRQL 0")
+        (has "NT-RELOCATED 1")
+        (has "NT-UNLOAD T")
+        (has "NT-DISPATCH C0000010")
+        (has "NT-TEXT-WRITE :FAULT")
+        (has "NT-MISSING Cannot load the driver Missing: missing import ntoskrnl.exe!NoSuchExport")
+        (let ((p (search "NT-REGIONS " output)))
+          (is (and p (with-input-from-string (in output :start (+ p 11)) (= (read in) (read in))))
+              "a refused driver left a region: ~A" (and p (subseq output p (min (length output) (+ p 30))))))))))
+
