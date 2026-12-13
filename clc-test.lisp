@@ -2285,6 +2285,73 @@ does not know (404); HEAD (the length, no body); a malformed request (400); a st
       (is (eql (first (response :garbage)) 400) "garbage: ~S" (response :garbage))
       (is (equalp (third (response :lambda)) #(206 187 120)) "lambda: ~S" (third (response :lambda))))))
 
+(test network-threads
+  "D104: four guest threads (on two CPUs) accept from one listener and serve twelve host connections
+made at once, each uploading 50000 bytes to its FIN and getting the count back, while a fifth
+thread pings the gateway: the interface's lock keeps the stack whole."
+  (require :sb-bsd-sockets)
+  (let* ((port (unused-tcp-port))
+         (clients
+           (loop for k below 12
+                 collect (let ((k k))
+                           (sb-thread:make-thread
+                            (lambda ()
+                              (let ((deadline (+ (get-internal-real-time) (* 300 internal-time-units-per-second))))
+                                (do ((answer nil)) ((or answer (> (get-internal-real-time) deadline)) answer)
+                                  (let ((a (host-tcp-exchange port (pattern-octets 50000 13 5) :half-close t)))
+                                    (if (and (vectorp a) (plusp (length a)))
+                                        (setq answer (octets-string a))
+                                        (sleep (+ 0.5 (* 0.05 k))))))))
+                            :name (format nil "network-threads client ~D" k)))))
+         (output
+           (boot-split
+            '((in-package "DJOS-CL-USER")
+              (defvar *active* 0)
+              (defvar *most* 0)
+              (defvar *count-lock* (djos-system::make-mutex))
+              (defun count-active (delta)
+                (djos-system::call-with-mutex *count-lock*
+                  (lambda () (setq *active* (+ *active* delta) *most* (max *most* *active*)))))
+              (defun serve-uploads (l n)
+                (let ((buffer (make-array 8192 :element-type '(unsigned-byte 8))) (served 0))
+                  (dotimes (k n served)
+                    (let ((c (djos-system::tcp-accept l :timeout 300)) (total 0) (bad 0))
+                      (when c
+                        (count-active 1)
+                        (do ((m (djos-system::tcp-read c buffer) (djos-system::tcp-read c buffer))) ((zerop m))
+                          (dotimes (i m) (unless (= (aref buffer i) (mod (+ (* 13 (+ total i)) 5) 256)) (incf bad)))
+                          (incf total m))
+                        (djos-system::tcp-write c (map '(vector (unsigned-byte 8)) #'char-code
+                                                       (format nil "GOT ~D ~D~%" total bad)))
+                        (djos-system::tcp-close c)
+                        (count-active -1)
+                        (incf served))))))
+              (djos-system::network-start)
+              (let* ((l (djos-system::tcp-listen 7000 :backlog 16))
+                     (pinger (djos-system::make-thread
+                              (lambda () (let ((*standard-output* (make-broadcast-stream)))
+                                           (djos-system::ping "10.0.2.2" :count 8 :timeout 2)))))
+                     (workers (list (djos-system::make-thread (lambda () (serve-uploads l 3)))
+                                    (djos-system::make-thread (lambda () (serve-uploads l 3)))
+                                    (djos-system::make-thread (lambda () (serve-uploads l 3)))
+                                    (djos-system::make-thread (lambda () (serve-uploads l 3))))))
+                (format t "~&NWORKERS ~S~%" (mapcar (lambda (w) (djos-system::join-thread w :default :failed)) workers))
+                (format t "~&NPINGS ~S~%" (djos-system::join-thread pinger :default :failed))
+                (format t "~&NMOST ~D~%" *most*)
+                (djos-system::tcp-unlisten l)))
+            :timeout 600
+            :qemu-arguments (list "-smp" "2"
+                                  "-netdev" (format nil "user,id=net0,hostfwd=tcp:127.0.0.1:~D-:7000" port)
+                                  "-device" "virtio-net-pci,netdev=net0,disable-legacy=on")))
+         (answers (mapcar (lambda (c) (sb-thread:join-thread c :default :timeout)) clients)))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (has "NWORKERS (3 3 3 3)")
+      (let ((pings (output-number "NPINGS" output)) (most (output-number "NMOST" output)))
+        (is (and pings (>= pings 6)) "~A of 8 pings answered" pings)
+        (is (and most (>= most 2)) "at most ~A connections were served at once" most)
+        (format t "~&; network-threads: ~A pings, ~A connections at once~%" pings most)))
+    (is (every (lambda (a) (equal a (format nil "GOT 50000 0~%"))) answers) "answers: ~S" answers)))
+
 ;;; ---- block devices (M6): virtio-blk on a raw disk file
 
 (defun test-disk-byte (sector offset) (mod (+ (* sector 7) offset) 251))

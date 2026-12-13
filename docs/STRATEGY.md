@@ -404,8 +404,8 @@ spec and DECISIONS.md, never silently.
 
 ## 11. Immediate Next Actions
 
-1. M9: server-side TCP (D102) and a small HTTP server (D103) are built. Next, a lock so several
-   threads can use the network; e1000; xHCI/HID; hardening; boots on real machines.
+1. M9: server-side TCP (D102), a small HTTP server (D103) and a lock per interface (D104) are
+   built. Next, e1000; xHCI/HID; hardening; boots on real machines.
 2. M8 is done (D99-D101). Later, perhaps: the heap and the units as sections of their own, mapped in
    place (SAVE-RESTORE.md 3) instead of relinked; an ARENA_BASE chosen at boot.
 3. A synchronous TLB shootdown IPI before anything unmaps memory that running threads may use, such

@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Network lock (D104, 2026-12-13; M9): CLC-QEMU `network-threads` (4 checks, `-smp 2`, WHPX, 18 s).
+  - Four guest threads accepted from one listener and served twelve host connections made at once.
+    Each connection uploaded 50,000 bytes and got `GOT 50000 0` back, and each worker served 3.
+  - A fifth thread meanwhile got all 8 of its pings to the gateway answered.
+  - Up to 4 connections were being served at once.
+  - Also passed: `http-server` 24, `tcp-server` 15, `tcp-connections` 9, `udp-dhcp-dns` 9 and
+    `virtio-net-ping` 10.
+  - The full suite with `--selfhost` passed: CONSTANTS 152, GC-SIM 28, GC-GEN-SIM 192, SYSRAW 47,
+    DISK 127, CLC 265, CLC-QEMU 34 + 202 + 194 + 150 + 208, and CLC-SELFHOST `disk-fixed-point` 2,
+    `genesis-disk-fixed-point` 3, `runtime-build-fixed-point` 49.
 - HTTP server (D103, 2026-12-13; M9): CLC-QEMU `http-server` (24 checks, WHPX, 21 s).
   - `http-serve` on the guest's port 8080, forwarded from a free host port, answered a host
     thread's eight requests, one per connection.
