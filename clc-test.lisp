@@ -451,6 +451,111 @@ register survives the collections a loop's allocation causes; the interpreter re
     (is (search "is for compiled code only" output) "~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
+(test kernel-probes
+  "The kernel's own checks that the KERNEL suite made through the old compiler (D97 step 1), as CLC
+probes on one boot.  The collector: a collection counts once and %GC returns the count; a list ages
+through generations 1, 2 and 3 as (%gc n) collects 0..n; immediates are in no generation; an old
+vector and cons keep young objects stored into them through minor collections (dirty cards); a
+vector bigger than half the nursery is allocated in generation 3, and young objects stored deep
+inside it survive; strings of every length among small vectors scan cleanly; retained data ages
+while minor collections outnumber major ones; and %GC-VERIFY finds no inconsistency after each.
+The services: the kernel's CRC-32 of \"123456789\" is the standard check value, RESOLVE-NAME finds
+an export and returns 0 for an unknown name, the boot information block begins \"DJOSBOOT\", and
+port I/O reads the q35 host bridge's vendor ID through PCI configuration space."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (defun gen (x) (djos-system::%generation-of x))
+                   (defun verify () (djos-system::%gc-verify))
+                   (defun nursery-bytes ()
+                     ;; generation 0's extent in the GC state block's generation table
+                     (djos-system::%mem-ref32 (+ (djos-system::%static-base) 128 128 8)))
+                   (let ((g (djos-system::%gc-count)))
+                     (format t "~&KP-COUNT ~S ~S~%" (= (djos-system::%gc 0) (djos-system::%gc-count))
+                             (- (djos-system::%gc-count) g)))
+                   (let ((l (list 1 2 3)) (gens '()))
+                     (push (gen l) gens)
+                     (dotimes (n 4) (djos-system::%gc n) (push (gen l) gens))
+                     (format t "~&KP-PROMOTE ~S ~S ~S~%" (reverse gens) l (verify)))
+                   (format t "~&KP-IMMEDIATE ~S ~S ~S~%" (gen 5) (gen nil) (gen #\a))
+                   (let ((v (make-array 4)) (c (cons 0 0)))
+                     (djos-system::%gc 2)
+                     (let ((old (list (gen v) (gen c))))
+                       (dotimes (i 200)
+                         (setf (svref v (mod i 4)) (list i (make-string 3)))
+                         (rplaca c (cons i i))
+                         (cons i i))
+                       (djos-system::%gc 0)
+                       (djos-system::%gc 0)
+                       (format t "~&KP-OLD-YOUNG ~S ~S ~S ~S~%" old (first (svref v 3)) (car c) (verify))))
+                   (let* ((n (floor (nursery-bytes) 8)) (big (make-array n)) (s (make-string 700)) (w (make-array 3)))
+                     (format t "~&KP-LARGE ~S~%" (gen big))
+                     (dotimes (i 50)
+                       (setf (svref big (- n 1 (* i 997))) (list i))
+                       (setf (svref w (mod i 3)) (cons i s))
+                       (make-list 100))
+                     (djos-system::%gc 0)
+                     (format t "~&KP-DEEP ~S ~S ~S ~S~%" (svref big (- n 1)) (svref big (- n 1 (* 49 997)))
+                             (car (svref w 1)) (verify)))
+                   (let ((keep '()))
+                     (dotimes (i 300) (push (make-string (mod i 41)) keep) (push (make-array (1+ (mod i 3))) keep))
+                     (djos-system::%gc 1)
+                     (format t "~&KP-STRINGS ~S ~S~%" (length keep) (verify)))
+                   (let ((l '()))
+                     (dotimes (i 20000) (push i l) (make-list 20))
+                     (let ((counts (mapcar #'djos-system::%generation-count '(0 1 2 3))))
+                       (format t "~&KP-AGES ~S ~S ~S~%" (length l) (apply #'> counts) (verify))))
+                   (let ((a (djos-system::%dma-allocate 4096)))
+                     (dotimes (i 9) (djos-system::%mem-set8 (+ a i) (+ 49 i)))
+                     (format t "~&KP-CRC ~S~%" (djos-system::%kernel-crc32 a 9))
+                     (flet ((resolve (name)
+                              (dotimes (i (length name)) (djos-system::%mem-set8 (+ a i) (char-code (char name i))))
+                              (djos-system::%mem-set8 (+ a (length name)) 0)
+                              (djos-system::%resolve-name a)))
+                       (format t "~&KP-RESOLVE ~S ~S~%" (/= 0 (resolve "GENERIC-GC")) (resolve "NO-SUCH-NAME"))))
+                   (let ((b (djos-system::%boot-info)))
+                     (format t "~&KP-BOOT-INFO ~A~%"
+                             (map 'string (lambda (i) (code-char (djos-system::%mem-ref8 (+ b i)))) '(0 1 2 3 4 5 6 7))))
+                   (djos-system::%io-out32 #xCF8 #x80000000)
+                   (format t "~&KP-PCI ~X~%" (logand (djos-system::%io-in32 #xCFC) #xFFFF)))
+                 :timeout 300)))
+    (is (search "KP-COUNT T 1" output) "~A" output)
+    (is (search "KP-PROMOTE (0 1 2 3 3) (1 2 3) 0" output))
+    (is (search "KP-IMMEDIATE -1 -1 -1" output))
+    (is (search "KP-OLD-YOUNG (3 3) 199 (199 . 199) 0" output))
+    (is (search "KP-LARGE 3" output))
+    (is (search "KP-DEEP (0) (49) 49 0" output))
+    (is (search "KP-STRINGS 600 0" output))
+    (is (search "KP-AGES 20000 T 0" output))
+    (is (search "KP-CRC 3421780262" output))
+    (is (search "KP-RESOLVE T 0" output))
+    (is (search "KP-BOOT-INFO DJOSBOOT" output))
+    (is (search "KP-PCI 8086" output))))
+
+(test kernel-stops
+  "The ways the kernel stops the machine (D97 step 1, from the KERNEL suite): an exception thread 0
+takes is a panic naming its vector; unbounded recursion on thread 0 is a reported stack overflow, never
+the stack running into what lies below its guard page; and a vector bigger than the arena is
+\"arena exhausted\"."
+  (let ((panic (boot-split '((in-package "DJOS-CL-USER")
+                             (format t "~&KS-BEFORE~%")
+                             (djos-system::%lap () nil (:data :byte #x0F #x0B))
+                             (format t "~&KS-AFTER~%"))
+                           :expect "PANIC" :timeout 120))
+        (overflow (boot-split '((in-package "DJOS-CL-USER")
+                                (defun deep (n) (1+ (deep n)))
+                                (format t "~&KS-DEEP ~S~%" (deep 0)))
+                              :expect "stack overflow" :timeout 120))
+        (exhausted (boot-split '((in-package "DJOS-CL-USER")
+                                 (format t "~&KS-HUGE ~S~%" (length (make-array 30000000))))
+                               :expect "arena exhausted" :timeout 120)))
+    (is (search "KS-BEFORE" panic) "~A" panic)
+    (is (search "DJOS: PANIC: exception 6" panic))
+    (is (not (search "KS-AFTER" panic)))
+    (is (search "DJOS: stack overflow" overflow) "~A" overflow)
+    (is (not (search "KS-DEEP" overflow)))
+    (is (search "DJOS: arena exhausted" exhausted) "~A" exhausted)
+    (is (not (search "KS-HUGE" exhausted)))))
+
 (test kernel-lock-sections
   "Lisp code holding the kernel lock (D96), on four CPUs: interrupts are off inside a section and
 back on after it, nested or not; an error inside is signalled again outside, a THROW leaves the

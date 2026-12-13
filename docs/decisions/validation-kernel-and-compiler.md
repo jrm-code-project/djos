@@ -5,6 +5,32 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D97 step 1, the kernel's collector and stop checks as CLC probes (2026-12-12).
+  - CLC primitives over the collector's test exports: `%gc`, `%gc-verify`, `%generation-of`,
+    `%generation-count`, `%generation-bytes`.
+  - CLC-QEMU `kernel-probes` (12 checks), on one boot:
+    - collection counting, promotion through generations 1-3, immediates;
+    - old-to-young stores through dirty cards;
+    - a vector bigger than half the nursery allocated in generation 3, with deep dirty cards;
+    - strings among vectors, and ageing while minor collections dominate;
+    - a clean `%gc-verify` after each;
+    - the kernel's CRC-32 check value, `resolve-name`, the boot information block, and PCI port I/O.
+  - CLC-QEMU `kernel-stops` (7 checks): thread 0's exception panic, thread 0's stack overflow, and
+    arena exhaustion.
+  - Two defects found and fixed:
+    - `%gc-count` shifted the kernel's already-tagged count again, so it reported twice the
+      collections. Every caller compared deltas, so nothing had broken.
+    - `:gc-verify` knew only six widetags and stopped at any other with an inconsistency, so it
+      could not walk a CLC heap. It now takes any well-formed header as header, length and
+      descriptors, as the collector scans it (CLC keeps raw data as fixnums).
+  - Tests:
+    - host CLC (265);
+    - CLC-QEMU `kernel-probes`, `kernel-stops`, `kernel-lock-sections`, `corpora` (22);
+    - CLC-SELFHOST `runtime-build-fixed-point` (48);
+    - KERNEL `generation-promotion`, `old-to-young-roots`, `first-object-table`,
+      `gc-scans-past-strings`, `generational-counters`, `large-vectors-go-old`, `gc-count`,
+      `on-target-collection`.
+
 - D95 stage 2, thread areas in Lisp (2026-12-12).
   - `%thread-create`, `%user-thread-create` and `%user-thread-clone` (environment.lisp
     `%thread-create-any`, `%thread-area`) replace `GENERIC-THREAD-CREATE`,

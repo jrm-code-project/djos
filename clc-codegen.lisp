@@ -1711,8 +1711,42 @@ inlining and macros may emit one %LAP form more than once in a unit."
   (cg-args args) (emit '(shl :rax 1)) (single ctx))
 
 (defprim djos-system::%gc-count (0) (args ctx)
-  ;; the kernel's collection count (GC state block + 56)
-  (emit `(mov :r8 ,(+ djos-constants:+static-base+ 128 56)) '(mov :rax (@ :r8)) '(shl :rax 1))
+  ;; the kernel's collection count (GC state block + 56), which the kernel keeps tagged
+  (emit `(mov :r8 ,(+ djos-constants:+static-base+ 128 56)) '(mov :rax (@ :r8)))
+  (single ctx))
+
+;;; The collector's test exports (D97 step 1: the KERNEL suite's collector checks as CLC probes).
+;;; Each takes and returns fixnums; the counters they read are kept tagged.
+
+(defprim djos-system::%gc (1) (args ctx)
+  ;; (%gc n): collects generations 0..N (0-3) now; the collection count (export GENERIC-GC)
+  (cg-args args)
+  (emit '(call :generic-gc))
+  (single ctx))
+
+(defprim djos-system::%gc-verify (0) (args ctx)
+  ;; (%gc-verify): with the world stopped, the inconsistencies in generations 0-3 (export
+  ;; GENERIC-GC-VERIFY): a pointer into the arena outside a used area of its kind, or to a younger
+  ;; generation from a clean card
+  (emit '(call :generic-gc-verify))
+  (single ctx))
+
+(defprim djos-system::%generation-of (1) (args ctx)
+  ;; (%generation-of x): the generation (0-3) of a heap object, else -1 (export GENERIC-GENERATION-OF)
+  (cg-args args) (pa-begin)
+  (emit '(call :generic-generation-of))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%generation-count (1) (args ctx)
+  ;; (%generation-count g): the collections of generation G, 0-3 (export GENERIC-GENERATION-COUNT)
+  (cg-args args)
+  (emit '(call :generic-generation-count))
+  (single ctx))
+
+(defprim djos-system::%generation-bytes (1) (args ctx)
+  ;; (%generation-bytes g): the bytes in use in generation G, 0-3 (export GENERIC-GENERATION-BYTES)
+  (cg-args args)
+  (emit '(call :generic-generation-bytes))
   (single ctx))
 
 ;;; System access for the run-time linker and the initrd (D42): raw memory, the kernel's DMA pool,

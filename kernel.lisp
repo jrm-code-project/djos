@@ -6518,13 +6518,18 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (push :rcx)
       (add :rsi 24)
       (jmp :gv-elements)
+      ;; any other object is laid out as the collector scans it: header, length, then descriptors
+      ;; (CLC keeps raw data, a double-float's bits or a bignum's digits, as fixnums, D97 step 1);
+      ;; a forwarding marker or a word that is no widetag is a bad header
       (:label :gv-not-closure)
-      (cmp :ecx ,(djos-constants:widetag :simple-vector))
-      (je :gv-plain)
-      (cmp :ecx ,(djos-constants:widetag :symbol))
-      (je :gv-plain)
-      (cmp :ecx ,(djos-constants:widetag :instance))
+      (cmp :ecx ,(djos-constants:widetag :forwarding-marker))
+      (je :gv-bad-header)
+      (mov :r8d :ecx)
+      (and :r8d 3)
+      (cmp :r8d 1)
       (jne :gv-bad-header)
+      (cmp :ecx ,(djos-constants:widetag :layout))
+      (ja :gv-bad-header)
       (:label :gv-plain)
       (mov :rcx (@ (+ :rsi 8)))
       (shr :rcx 1)
