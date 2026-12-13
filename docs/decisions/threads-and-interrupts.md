@@ -2000,3 +2000,36 @@ are found once, at `usb-start`. No USB 3 hubs: a SuperSpeed hub would need its d
 SET_HUB_DEPTH. The polled waits use `thread-yield`.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D110. DMA remapping with VT-d: one domain that maps only the DMA pool's buffers (STRATEGY.md M9 hardening; HAL.md 17; OS.md 15)
+**Problem.** Without an IOMMU any PCI device can write anywhere in memory: the Lisp heap, code, page
+tables. A device programmed with a wrong address, or a hostile one, corrupts the system. HAL.md 17
+names VT-d as the first hardening step.
+
+**Decision.** A new warm module, **`clc-runtime/iommu.lisp`** (after `xhci`), turns on Intel VT-d
+DMA remapping when `iommu-start` is called. That is opt-in for now; the test calls it.
+- **Discovery.** The DMAR table's remapping hardware unit definitions (type 0) give each unit's
+  register base. Each unit's registers are mapped with `%map-mmio`.
+- **One domain.** Every PCI function is in domain 1: all 256 root entries name one context table,
+  and its 256 entries name one set of second-level tables. Those have 3 levels (39-bit) or 4
+  (48-bit), as CAP.SAGAW offers. The tables map only the DMA pool's buffers, read and write, in 4 KiB
+  identity pages: from the pool's base (new console field `:dma-base`, set by the kernel when it
+  carves the pool) to its limit at `iommu-start` (D108's code pages above it are not mapped).
+- **Turning it on.** If ECAP.C is clear, the unit doesn't snoop the CPU caches when it walks the
+  tables, so a `WBINVD` (a new no-operand opcode of clc-asm) writes the caches back first. Then a
+  write-buffer flush if CAP.RWBF asks for one, RTADDR with SRTP, global context-cache and IOTLB
+  invalidations, and TE. Each global command waits for its status bit.
+- **Faults** are polled: `iommu-faults` reads and clears the fault recording registers. Each fault
+  gives the requester (bus:device.function), the page, the reason and whether it was a write.
+  `iommu-status` reports the units, levels, pages and whether translation is on.
+- `%*iommu*` is boot state: an image starts with remapping off, as the hardware does.
+
+**Departures.**
+- The tables are in the pool, so a device could rewrite them.
+- Code pages taken from the pool after `iommu-start` stay mapped.
+- No interrupt remapping, no fault events (polled only), no AMD-Vi, and no per-device domains.
+- Virtio devices reach memory through the IOMMU only if they offer `VIRTIO_F_ACCESS_PLATFORM` and the
+  driver accepts it. QEMU's virtio devices need `iommu_platform=on` for that, and DJOS's virtio
+  drivers don't negotiate it yet.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

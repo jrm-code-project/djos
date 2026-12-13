@@ -380,7 +380,9 @@ block. A buffer is **never** handed to a device unless it came from the pool
 or from static space. `below-4g?` selects the low sub-pool for 32-bit-only
 devices. A failure invokes the `dma-exhausted` continuation (section 12).
 The IOMMU (VT-d/AMD-Vi) is not used in the first milestone, and is listed in
-OS.md 15 as a non-goal.
+OS.md 15 as a non-goal. Built since (D110): `iommu-start` puts every PCI function
+behind VT-d into one domain that maps only the DMA pool, at its own addresses,
+so `phys` is still the physical address.
 
 ### 8.6 Port I/O
 Legacy ports are accessed only through `hal:inb`/`outb!` etc. (section 5.2).
@@ -547,8 +549,8 @@ the low dword is `0x00070106`.
 
 ## 17. Open Issues
 
-1. **IOMMU**: no DMA isolation; any driver bug can corrupt memory
-   (OS.md 15). VT-d support is the first hardening step; `hal:dma-allocate`
+1. **IOMMU**: VT-d remapping to one domain, the DMA pool (D110), opt-in; no
+   AMD-Vi, no per-device domains, no interrupt remapping (OS.md 15). VT-d support is the first hardening step; `hal:dma-allocate`
    already returns separate `phys` for that reason.
 2. **AML interpreter**: needed for ACPI power buttons, embedded-controller
    devices, laptops and for non-PCI device enumeration.

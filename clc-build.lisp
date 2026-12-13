@@ -10,7 +10,7 @@
 (defparameter *runtime-files*
   '("macros" "loop" "boot" "genesis" "lists" "struct" "sequences" "arrays" "numbers" "floats" "strings" "types"
     "packages" "symbols" "conditions" "hashtables" "streams" "reader" "print" "format" "pprint" "eval" "clos" "subtypep" "pathnames" "environment"
-    "bytes" "acpi" "system" "debug" "threads" "completion-ports" "security" "regions" "net" "graphics" "block" "nvme" "ahci" "storvsc" "netvsc" "e1000" "xhci" "fat" "lfs" "lfs-mount" "ntfs" "ntfs-write" "ntfs-mount" "mapped-files" "processes")
+    "bytes" "acpi" "system" "debug" "threads" "completion-ports" "security" "regions" "net" "graphics" "block" "nvme" "ahci" "storvsc" "netvsc" "e1000" "xhci" "iommu" "fat" "lfs" "lfs-mount" "ntfs" "ntfs-write" "ntfs-mount" "mapped-files" "processes")
   "The runtime's files (clc-runtime/NAME.lisp) in load order.")
 
 (defparameter *macro-files* '("macros" "loop")

@@ -5240,6 +5240,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (cmp :rcx (@ (+ :rsp #x48)))
       (jb :dma-pool-done)
       (:label :dma-pool-ok)
+      (mov ,(console :dma-base) :rcx)
       (mov ,(console :dma-next) :rcx)
       (mov ,(console :dma-limit) :rdx)
       (mov :r15 :rdx)

@@ -229,13 +229,14 @@ registers in between.")
     :dma-next 168 :dma-limit 176         ; the DMA pool (DATA-DISK.md 10.1): next free byte, end
     :map-extra 184                       ; page attribute bits :MAP-RANGE adds (#x18 = uncached)
     :code-next 192                       ; D108: the lowest byte of code handed out (0 before the first)
+    :dma-base 200                        ; D110: the DMA pool's first byte (0 without a pool)
     :pixel-format 208                    ; the GOP mode's PixelFormat: 0 RGBX, 1 BGRX (D82)
     :keymap 216                          ; the keyboard layout: its index in *KEYBOARD-LAYOUTS* (D84)
     ;; the runlight (D83): on (0/1), the pill's top left pixel, the framebuffer's stride and pixel
     ;; format, the state shown (#xFF none), and how often each state 0-4 was painted
     :runlight-on 2048 :runlight-address 2056 :runlight-stride 2064 :runlight-format 2072
     :runlight-state 2080 :runlight-counts 2088)
-  "Byte offsets of the console block's fields.  The gaps at 80-104, 120, 136, 200 and 256-1279
+  "Byte offsets of the console block's fields.  The gaps at 80-104, 120, 136 and 256-1279
 held the kernel's line discipline and keyboard state, which the runtime keeps since D97 (streams.lisp).")
 
 (defun console-offset (field)

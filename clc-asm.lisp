@@ -424,6 +424,7 @@ branch whose size the layout chooses (CODE is the condition code, or NIL for JMP
             ((string= name "RDMSR") (values (list #x0F #x32) nil))
             ((string= name "WRMSR") (values (list #x0F #x30) nil))
             ((string= name "MFENCE") (values (list #x0F #xAE #xF0) nil))
+            ((string= name "WBINVD") (values (list #x0F #x09) nil))
             ;; IN AL/AX/EAX, imm8 or DX; OUT imm8 or DX, AL/AX/EAX
             ((or (string= name "IN") (string= name "OUT"))
              (let* ((in (string= name "IN"))

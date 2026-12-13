@@ -603,6 +603,45 @@ at its own address."
         "~A" output)
     (is (search "NX-AFTER 3" output) "~A" output)))
 
+(test iommu
+  "D110: under QEMU's intel-iommu, IOMMU-START finds the VT-d unit in the DMAR table and turns
+translation on with a domain mapping only the DMA pool's buffers.  The AHCI disk (the ESP) still reads
+through it; a read whose buffer is a frame outside the pool leaves the frame as it was and is recorded
+as a write fault from the AHCI function naming that frame (QEMU's AHCI reports the command done all
+the same); the disk reads again afterwards."
+  (let ((output (boot-split '((in-package "DJOS-CL-USER")
+                              (let ((status (djos-system::iommu-start)))
+                                (format t "~&IOMMU ~S ~S ~S~%" (getf status :levels) (getf status :translating)
+                                        (plusp (getf status :pages))))
+                              (let* ((d (first (djos-system::block-devices)))
+                                     (port (djos-system::block-device-queue d))
+                                     (saved (djos-system::%ahci-port-buffer port))
+                                     (frame (djos-system::%with-kernel-lock (djos-system::%frame-allocate))))
+                                (format t "~&READ ~X~%" (aref (djos-system::block-read d 0 1) 510))
+                                (djos-system::%mem-set32 frame #x12345678)
+                                (setf (djos-system::%ahci-port-buffer port) frame)
+                                (format t "~&OUTSIDE ~S~%"
+                                        (handler-case (progn (djos-system::block-read d 0 1) :read) (error () :error)))
+                                (setf (djos-system::%ahci-port-buffer port) saved)
+                                (format t "~&FRAME ~X~%" (djos-system::%mem-ref32 frame))
+                                (format t "~&FAULTS ~S~%"
+                                        (mapcar (lambda (f) (list (getf f :source) (= (getf f :address) frame) (getf f :write)))
+                                                (djos-system::iommu-faults)))
+                                (format t "~&AGAIN ~X~%"
+                                        (handler-case (aref (djos-system::block-read d 0 1) 510) (error (e) (princ-to-string e))))))
+                            :timeout 240
+                            :qemu-arguments '("-device" "intel-iommu,intremap=off"))))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000))))))
+      (has "DJOS: IOMMU: 1 VT-d unit")
+      (has "IOMMU 3 T T")
+      (has "READ 55")
+      (has "FRAME 12345678")
+      (has "FAULTS ((\"0:31.2\" T T)")
+      (has "AGAIN 55")
+      (has "DJOS: compiled code returned"))
+    (let ((p (search "DJOS: IOMMU:" output)))
+      (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))))
+
 (test kernel-lock-sections
   "Lisp code holding the kernel lock (D96), on four CPUs: interrupts are off inside a section and
 back on after it, nested or not; an error inside is signalled again outside, a THROW leaves the

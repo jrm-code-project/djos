@@ -5,6 +5,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- VT-d DMA remapping (D110, 2026-12-13; M9 hardening): CLC-QEMU `iommu` (7 checks, WHPX, 15 s,
+  `-device intel-iommu,intremap=off`).
+  - "1 VT-d unit (FED90000), 3-level tables, 5374 pages of DMA pool from 1B02000 to 3000000 mapped;
+    translation on".
+  - The AHCI disk read through the domain.
+  - With the port's buffer swapped for a frame of the frame pool, a read left the frame's
+    `12345678` as it was, and `iommu-faults` gave `(("0:31.2" T T))`: the AHCI function, that frame,
+    a write.
+  - The disk read again afterwards.
+  - QEMU's AHCI reports the blocked command as done, so the test does not expect an error.
+  - Full suite with `--selfhost` passed, 0 failures: CONSTANTS 152, GC-SIM 28, GC-GEN-SIM 192,
+    SYSRAW 47, DISK 127, CLC 265; CLC-QEMU 34 + 213 + 187 + 247 + 186; CLC-SELFHOST
+    disk-fixed-point 2, genesis-disk-fixed-point 3, runtime-build-fixed-point 52.
 - USB hubs (D109, 2026-12-13; M9): CLC-QEMU `usb-keyboard` (11 checks, WHPX, 31 s).
   - The first session, keyboard and mouse on root ports, is as in D106.
   - The second puts both behind `usb-hub` on root port 1 (mouse on its port 1, keyboard on port 2):
