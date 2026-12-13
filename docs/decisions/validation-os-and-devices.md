@@ -5,6 +5,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- M8's exit (D101, 2026-12-13): CLC-QEMU `m8-exit` (18 checks, WHPX).
+  - A listener session on 2 GiB saved a 24.7 MB executable image on the data disk.
+  - Alone on a disk, it booted on 2 GiB: heap moved by -683,134,976 (conses) and -687,828,992
+    (vectors) bytes, code by -442,368.
+  - It booted on 1.5 GiB: -800,575,488 and -905,932,800 bytes, code by -9,879,552. In neither boot
+    was there an initrd, and the saved variable was back.
+  - The 1.5 GiB system ran all 21 corpora with EVAL, 1,454 forms read from the data disk, and every
+    printed result equals SBCL's. SBCL's side is computed in a fresh SBCL.
+  - Its first runs found an interpreter bug, now fixed: a block left from a MACROLET's quoted
+    template (`pprint-logical-block` with `pprint-exit-if-list-exhausted` inside LOOP) was never
+    established. Two forms in `clc-tests/eval.lisp` check it; CLC-QEMU `corpora` 22.
+  - The test also needed two harness fixes. Serial output is bytes, so the host decodes it as UTF-8.
+    Host results evaluated in the test process duplicated the CORPORA test's definitions, so they
+    come from a fresh SBCL.
+  - The full suite with `--selfhost` passed: CONSTANTS 152, GC-SIM 28, GC-GEN-SIM 192, SYSRAW 47,
+    DISK 127, CLC 265, CLC-QEMU 34 + 211 + 165 + 192 + 143, and CLC-SELFHOST `disk-fixed-point` 2,
+    `genesis-disk-fixed-point` 3, `runtime-build-fixed-point` 49.
 - Executable images (D100, 2026-12-13; M8). `save-lisp-and-die :executable t` writes the kernel's PE
   file with the image as a `.djcore` section; a listener kernel stages it from itself
   (`pe-core-routine`), and image-only disks hold only `BOOTX64.EFI`. Passed under WHPX:

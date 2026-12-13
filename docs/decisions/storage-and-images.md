@@ -738,3 +738,36 @@ again) and `genesis-disk-image` (the host's single-file disk).
 - An executable image ignores `\djos.core` files on volumes; delete or replace the executable to go
   back to a listener disk.
 - Secure Boot would refuse it, as it refuses every DJOS kernel.
+
+## D101. M8's exit: an executable image saved, booted elsewhere in memory, runs the corpora (STRATEGY.md M8; D65, D100)
+**Problem.** STRATEGY's exit for M8 reads: save, reboot, restore, run the test suite, and the saved
+image restores at a different ARENA_BASE. In DJOS, ARENA_BASE is a constant compiled into every
+unit: NIL, T and static space lie just below it. The suites run on the host, which boots
+the target for each test, so "run the test suite" in a restored image needs reading too.
+
+**Decision.** The exit is read as follows, and checked by CLC-QEMU `m8-exit` (clc-genesis.lisp).
+- **Elsewhere in memory.** The arena runs from ARENA_BASE to the end of its memory region, and its
+  generations scale with it (U = arena/32). On another memory size, generation 3, where `image-install`
+  puts the saved heap, lies elsewhere, and so does the DMA pool where the units are relinked.
+  Genesis now reports the moves after the install:
+  `DJOS: genesis: heap moved by C (conses) and V (vectors) bytes, code by K`. These are the kernel's
+  image cells 8 and 9, and the first unit's new load address minus its saved one.
+- **The test.**
+  1. A listener session on 2 GiB saves an executable image (D100) on the data disk.
+  2. That file alone on a disk boots on 2 GiB, then on 1.5 GiB. The moves must differ.
+  3. On 1.5 GiB the restored system loads a driver from the data disk, reads every corpus of
+     `*corpora*` from it (as UTF-8) and reports each form's values. It uses EVAL, as the listener
+     does, so the forms go through the restored interpreter, compiler, CLOS and printer.
+  4. The host compares the reports with SBCL's, computed in a fresh SBCL, since earlier tests have
+     already evaluated the corpora in the test process's DJOS-CL-USER. It decodes the serial output
+     as UTF-8.
+- **A bug it found.** The interpreter's `%block-exit-possible-p` skipped quoted data. A MACROLET
+  expander's template such as `'(return-from #:block nil)` (PPRINT-LOGICAL-BLOCK's
+  `pprint-exit-if-list-exhausted`) left its block unestablished, and the exit threw to no tag. For
+  a named block, quoted data that mentions the name now counts. Two forms in the `eval` corpus
+  check it.
+
+**Departures.** ARENA_BASE itself does not change: moving it would need every unit compiled again.
+The suite run inside the image is the corpora, not the host's suites.
+
+**Result.** See the validation bullet of 2026-12-13.

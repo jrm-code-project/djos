@@ -232,6 +232,7 @@ differently.
 | `DJOS: genesis: <message>` | The genesis loader failed and halted |
 | `DJOS: genesis: not booting the image staged from a volume: REASON` | That image cannot boot under this kernel; the initrd loads instead |
 | `DJOS: genesis: image of N bytes, M units` | The staged bundle is an image; genesis relinks its units and installs its heap |
+| `DJOS: genesis: heap moved by C (conses) and V (vectors) bytes, code by K` | How far the installed heap's two halves and the first unit's code lie from where they were saved |
 | `DJOS: image started` | The image's heap is installed; its toplevel runs next |
 | `DJOS: mounted DEVICE (LABEL, N MiB) at PATH` | The listener mounted a volume; `, read-only: REASON` says why it can't write |
 | `DJOS: mounting the disks: <message>` | Mounting failed; the listener starts without the volume |

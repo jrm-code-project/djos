@@ -914,6 +914,159 @@ That boot saves an executable image over its own file, and the next boot starts 
                (has output "DJOS: listener done")))
         (ignore-errors (delete-file blank))))))
 
+;;; ---- M8's exit: save, reboot, restore elsewhere, run the suite
+
+(defparameter *m8-driver*
+  "(defun m8-defining-form-p (form)
+  (and (consp form)
+       (member (car form) '(defun defvar defparameter defconstant defmacro defstruct defclass defgeneric
+                            defmethod deftype define-condition defsetf define-symbol-macro define-modify-macro
+                            define-setf-expander define-compiler-macro define-method-combination defpackage))))
+(defun m8-run-corpora (names)
+  (let ((i 1) (eof (list :eof)))
+    (dolist (name names)
+      (with-open-file (s (format nil \"/data/m8-~A.lisp\" name) :external-format :utf-8)
+        (do ((form (read s nil eof) (read s nil eof))) ((eq form eof))
+          (let ((f form) (n i))
+            (if (m8-defining-form-p f)
+                (djos-system::%report-guarded n (lambda () (eval f) (list (let ((d (second f))) (if (consp d) (car d) d)))))
+                (djos-system::%report-guarded n (lambda () (multiple-value-list (eval f))))))
+          (setq i (+ i 1)))))
+    (format t \"DJOS: corpora done, ~D forms~%\" (- i 1))  ; %REPORT's newline ends the last line
+    (- i 1)))
+"
+  "Loaded by the restored image in M8-EXIT: reads each corpus from the data disk and reports every
+form's values as RUN-TARGET's forms do (CLC-TEST n ...), evaluated with EVAL as the listener and the
+host's side (HOST-RESULT) evaluate them.")
+
+(defun write-corpora-host-results (names file)
+  "Writes to FILE the list of HOST-RESULT strings of every form of the corpora NAMES, in order."
+  (let ((results (mapcar #'host-result (apply #'append (mapcar #'read-test-forms names)))))
+    (with-open-file (out file :direction :output :if-exists :supersede :external-format :utf-8)
+      (with-standard-io-syntax (prin1 results out)))
+    (length results)))
+
+(defun corpora-host-results (names)
+  "HOST-RESULT of every form of the corpora NAMES, computed in a fresh SBCL: in this one, earlier tests
+(CORPORA) have already evaluated them in DJOS-CL-USER, so methods would be added twice and packages
+made again."
+  (let ((file (merge-pathnames (format nil "djos-host-results-~D.sexp" (random 1000000 (make-random-state t)))
+                               (uiop:temporary-directory))))
+    (unwind-protect
+         (progn
+           (uiop:run-program
+            (list (namestring sb-ext:*runtime-pathname*) "--dynamic-space-size" "4096" "--noinform" "--non-interactive"
+                  "--eval" "(load (merge-pathnames \"quicklisp/setup.lisp\" (user-homedir-pathname)))"
+                  "--eval" (with-standard-io-syntax
+                             (format nil "(dolist (d '~S) (pushnew (pathname d) asdf:*central-registry* :test #'equal))"
+                                     (mapcar (lambda (d) (namestring (eval d))) asdf:*central-registry*)))
+                  "--eval" "(ql:quickload \"djos-clc/test\" :silent t)"
+                  "--eval" (with-standard-io-syntax
+                             (format nil "(djos-clc-test::write-corpora-host-results '~S ~S)" names (namestring file))))
+            :output nil :error-output nil)
+           (with-open-file (in file :external-format :utf-8)
+             (with-standard-io-syntax (read in))))
+      (ignore-errors (delete-file file)))))
+
+(defun utf-8-output (output)
+  "OUTPUT, a session's serial output read a byte per character, decoded as UTF-8."
+  (sb-ext:octets-to-string (map '(vector (unsigned-byte 8)) (lambda (c) (min 255 (char-code c))) output)
+                           :external-format '(:utf-8 :replacement #\?)))
+
+(defun restore-moves (output)
+  "The three integers of genesis's \"heap moved by\" line in OUTPUT (conses, vectors, code), or NIL."
+  (let ((p (search "DJOS: genesis: heap moved by " output)))
+    (when p
+      (let ((numbers '()) (i (+ p 29)))
+        (dotimes (k 3 (nreverse numbers))
+          (multiple-value-bind (n end) (parse-integer output :start i :junk-allowed t)
+            (push n numbers)
+            (setf i (or (position-if (lambda (c) (or (digit-char-p c) (char= c #\-))) output :start (min (length output) (+ end 1)))
+                        (length output)))))))))
+
+(test m8-exit
+  "M8's exit (STRATEGY.md 3): save, reboot, restore, run the test suite, the image restored elsewhere.
+A listener session on 2 GiB saves an executable image (D100) on the data disk.  That one file, alone
+on a disk, boots on 2 GiB, then on 1.5 GiB, where the arena (from ARENA_BASE to the end of its
+memory region) is smaller, so generation 3 and with it the installed heap lie elsewhere: genesis
+reports the heap's moves, which differ.  ARENA_BASE itself is a constant compiled into every unit
+(NIL, T and static space lie just below it).  The second restored system loads a driver from the data
+disk and runs every corpus of *CORPORA* with EVAL, as the listener evaluates; each form's printed
+values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
+  (let* ((directory (merge-pathnames "djos-m8-exit/" (uiop:temporary-directory)))
+         (listener-disk (build-genesis-disk! directory :name "djos-genesis-m8"))
+         (image-disk (merge-pathnames "djos-m8-image.img" directory))
+         (data (merge-pathnames (format nil "djos-m8-data-~D.img" (random 1000000 (make-random-state t))) directory))
+         (drive (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
+                      "-device" "virtio-blk-pci,drive=data,disable-legacy=on"))
+         (in-itself "DJOS: the image is a section of this kernel's own file"))
+    (djos-disk-image:write-data-disk
+     data :size-mib 256 :cluster-bytes 2048
+          :files (cons (cons "m8-driver.lisp" (map '(vector (unsigned-byte 8)) #'char-code *m8-driver*))
+                       (mapcar (lambda (name)
+                                 (cons (format nil "m8-~A.lisp" name)
+                                       (file-octets (asdf:system-relative-pathname "djos-clc" (format nil "clc-tests/~A.lisp" name)))))
+                               *corpora*)))
+    (flet ((has (output s)
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
+           (lacks (output s)
+             (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (unwind-protect
+           (progn
+             ;; 1. save
+             (let ((output (listener-session listener-disk '("(defvar *m8-saved* (list :saved-at (* 2 1024)))"
+                                                             "(save-lisp-and-die \"/data/djos.efi\" :executable t)")
+                                             :port (djos-kernel::qemu-port 45964) :timeout 900 :memory 2048
+                                             :qemu-arguments drive)))
+               (has output "DJOS: genesis: initrd of")
+               (has output "DJOS: saved image /data/djos.efi, "))
+             ;; 2. a disk holding only that file
+             (let ((executable (djos-disk-image:read-disk-file (file-octets data) "djos.efi")))
+               (is-true (and executable (executable-image-core executable)) "djos.efi is an executable image")
+               (djos-disk-image:write-disk-image image-disk (list (cons "EFI/BOOT/BOOTX64.EFI" executable))
+                                                 :size-mib (max 64 (+ 16 (ceiling (* 11/10 (length executable)) (* 1024 1024))))))
+             ;; 3. restored on 2 GiB, as saved, and 4. on 1.5 GiB, where it runs the corpora
+             (let* ((same (listener-session image-disk '("*m8-saved*" "(quit)")
+                                            :port (djos-kernel::qemu-port 45966) :timeout 900 :memory 2048))
+                    (forms (apply #'append (mapcar #'read-test-forms *corpora*)))
+                    (hosts (corpora-host-results *corpora*))
+                    (output (listener-session image-disk
+                                              (list "*m8-saved*"
+                                                    "(load \"/data/m8-driver.lisp\")"
+                                                    (let ((*print-length* nil) (*print-level* nil) (*print-pretty* nil))
+                                                      (format nil "(m8-run-corpora '~S)" *corpora*))
+                                                    "(quit)")
+                                              :port (djos-kernel::qemu-port 45968) :timeout 2400 :memory 1536
+                                              :qemu-arguments drive))
+                    (decoded (utf-8-output output))
+                    (same-moves (restore-moves same))
+                    (moves (restore-moves output)))
+               (format t "~&M8-EXIT heap and code moves (conses vectors code): ~S on 2 GiB, ~S on 1.5 GiB~%" same-moves moves)
+               (dolist (o (list same output))
+                 (has o in-itself)
+                 (lacks o "DJOS: genesis: initrd of")
+                 (has o "(:SAVED-AT 2048)")
+                 (has o "DJOS: listener done"))
+               (is (and same-moves moves (every #'integerp same-moves) (every #'integerp moves))
+                   "no moves reported:~%~A~%~A" same-moves moves)
+               (is (and moves (or (/= 0 (first moves)) (/= 0 (second moves)))) "the heap did not move on 1.5 GiB: ~S" moves)
+               (is (not (equal (subseq same-moves 0 2) (subseq moves 0 2)))
+                   "the heap landed where it did on 2 GiB: ~S ~S" same-moves moves)
+               (has output (format nil "DJOS: corpora done, ~D forms" (length forms)))
+               (is (= (length forms) (length hosts)) "the fresh SBCL gave ~D results for ~D forms" (length hosts) (length forms))
+               (let ((results (target-results decoded)) (differences 0))
+                 (let next ((fs forms) (hs hosts) (i 1))
+                   (when fs
+                     (let ((host (first hs)) (target (gethash i results)))
+                       (unless (equal host target)
+                         (incf differences)
+                         (let ((*package* (find-package "DJOS-CL-USER")))
+                           (fail "form ~D: ~S~%  host:   ~A~%  target: ~A" i (first fs) host target))))
+                     (next (rest fs) (rest hs) (1+ i))))
+                 (is (zerop differences) "~D of ~D forms differ" differences (length forms))
+                 (pass "~D corpus forms in the restored image" (length forms)))))
+        (ignore-errors (delete-file data))))))
+
 ;;; ---- the self-host disk: no input at all
 
 (defun boot-disk-unattended (image &key (timeout 3600) (memory 2048) (expect "DJOS: compiled code returned"))

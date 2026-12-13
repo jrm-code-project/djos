@@ -66,3 +66,5 @@
 (car (macroexpand-1 '(eval-swap x y) nil))
 (eval '(macrolet ((m () (macroexpand-1 '(eval-swap a b)))) 1))
 (eval '(flet ((f () 1)) (macrolet ((g () '(f))) (g))))
+(eval '(block outer (macrolet ((leave () '(return-from outer :left))) (dotimes (i 3) (leave))) :not-left))
+(eval '(with-output-to-string (s) (pprint-logical-block (s '(1 2 3)) (loop (pprint-exit-if-list-exhausted) (write (pprint-pop) :stream s)))))

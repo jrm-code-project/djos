@@ -433,8 +433,8 @@ use the global definition.")
 
 (defun %block-exit-possible-p (name body env)
   "Whether BODY might leave the block NAME: it says RETURN-FROM NAME, or mentions NAME other than as
-an operator (a macro may build the RETURN-FROM), or, for NIL, says RETURN or uses a macro that is
-not standard, which might expand into RETURN."
+an operator (a macro may build the RETURN-FROM), quoted data included (a MACROLET's template), or, for
+NIL, says RETURN or uses a macro that is not standard, which might expand into RETURN."
   (let ((seen 0))
     (labels ((walk (x)
                (when (consp x)
@@ -455,8 +455,18 @@ not standard, which might expand into RETURN."
                           (when (and (consp (cdr x)) (consp (cadr x))) (walk (cadr x))))
                          ((and name (symbolp head) (not (eq head 'quote)))
                           (walk-arguments (cdr x)))
-                         ((eq head 'quote) nil)
+                         ;; quoted data may be a template a MACROLET expander returns, such as
+                         ;; '(RETURN-FROM #:BLOCK NIL): for a named block, mentioning NAME anywhere
+                         ;; in it counts
+                         ((eq head 'quote)
+                          (when (and name (consp (cdr x))) (mentions (cadr x))))
                          (t (walk head) (walk-arguments (cdr x)))))))
+             (mentions (x)
+               (cond ((eq x name) (return-from %block-exit-possible-p t))
+                     ((consp x)
+                      (when (> (setq seen (+ seen 1)) 100000) (return-from %block-exit-possible-p t))
+                      (mentions (car x))
+                      (mentions (cdr x)))))
              (walk-arguments (list)
                (do ((tail list (cdr tail))) ((atom tail))
                  (let ((x (car tail)))

@@ -401,6 +401,17 @@ rehash), then calls its startup function, static root slot 13, and returns its v
       (%write-string " units")
       (%write-char #\Newline)
       (if (%fx= (%image-install base) 0) nil (%genesis-fail "generation 3 has no room for the image"))
+      ;; how far the heap's halves moved (the kernel's image cells 8 and 9) and the first unit's code
+      (%write-string "DJOS: genesis: heap moved by ")
+      (%write-fixnum (%genesis-word (%fx+ static #.(+ (djos-constants:static-offset :image-scratch) 64))))
+      (%write-string " (conses) and ")
+      (%write-fixnum (%genesis-word (%fx+ static #.(+ (djos-constants:static-offset :image-scratch) 72))))
+      (%write-string " (vectors) bytes, code by ")
+      (%write-fixnum (if (%fx< boot members)
+                         (%fx- (%genesis-word (%fx+ table (%fx+ (%fx* 32 boot) 24)))
+                               (%genesis-word (%fx+ table (%fx* 32 boot))))
+                         0))
+      (%write-char #\Newline)
       (%genesis-set-word (%fx+ static #.(djos-constants:static-offset :tls-next)) (%genesis-word extra))
       ;; the kernel keeps the count tagged (a collection adds 2), so the next count is 2 more
       (let ((saved (%genesis-word (%fx+ extra 8))) (now (%genesis-word (%fx+ static #.(+ (djos-constants:static-offset :gc-state) 56)))))
