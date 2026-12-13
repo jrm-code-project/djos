@@ -5,6 +5,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- AHCI (D98 part 2, 2026-12-12; M6). `clc-runtime/ahci.lisp`: q35's ICH9 AHCI controller (0:31.2) is reset
+  and put in AHCI mode, and every ATA disk on its ports becomes a `block-device` (one command
+  slot, LBA48 READ/WRITE DMA EXT, FLUSH CACHE EXT, completions by MSI through the new
+  `%pci-msi-enable`). CLC-QEMU `ahci-volume` (16 checks, WHPX), a 64 MiB data disk on `ide.1`:
+  - two AHCI disks found, the ESP QEMU boots from on port 0 and the data disk on port 1 (QEMU
+    HARDDISK, 131072 sectors, MSI vector);
+  - one sector and 300 sectors (three requests) of the host's pattern read; 300 sectors written,
+    flushed and read back; a read past the end refused; completions counted on the MSI vector;
+  - `mount-disks` mounts DJOS-DATA at `/data/`, reads the host's `hello.txt` and writes
+    `from-ahci.txt`; the host finds the file, the written sectors, and the pattern around them.
+
+  It passed on its first run. Since the boot disk is now a block device in every QEMU boot,
+  `virtio-blk`, `nvme-volume` and `lfs-volume` count one more device; with that they pass, as do
+  `fat32-volume` (26), `image-save-and-boot` (34), `genesis-disk-listener` (38),
+  `genesis-disk-image` (26) and the host suite CLC (265). The ATAPI CD-ROM q35 adds to listener
+  boots (port 2, signature EB140101) is ignored. A listener session on the genesis disk mounts
+  its own ESP from AHCI port 0 at `/djos/` and lists `/djos/EFI/BOOT/BOOTX64.EFI`.
 - Level-triggered lines (D98 part 1, 2026-12-12). The kernel's raw handler masks a vector's I/O
   APIC pin when the vector has a level route (the high half of its event counter), under the new
   `:io-apic-lock`; `route-gsi :trigger :level` records the route, `%level-unmask` unmasks it, and

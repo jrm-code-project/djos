@@ -116,8 +116,8 @@
 (defvar %*block-devices* :unknown "The block devices once BLOCK-DEVICES has looked for them.")
 
 (defun block-devices ()
-  "The block devices (virtio-blk, then NVMe namespaces, nvme.lisp, then Hyper-V SCSI LUNs,
-storvsc.lisp), started the first time this is called."
+  "The block devices (virtio-blk, then NVMe namespaces, nvme.lisp, then SATA disks, ahci.lisp,
+then Hyper-V SCSI LUNs, storvsc.lisp), started the first time this is called."
   (when (eq %*block-devices* :unknown)
     (setq %*block-devices*
           (append
@@ -135,6 +135,7 @@ storvsc.lisp), started the first time this is called."
                                 (plusp (block-device-vector d)) (block-device-isr d) (block-device-vector d))
                         (push d devices)))))))
           (and (fboundp '%nvme-devices) (funcall '%nvme-devices))
+          (and (fboundp '%ahci-devices) (funcall '%ahci-devices))
           (and (fboundp '%storvsc-devices) (funcall '%storvsc-devices)))))
   %*block-devices*)
 
@@ -237,7 +238,7 @@ an octet vector."
     count))
 
 (defun block-flush (device)
-  "Makes DEVICE's writes durable (VIRTIO_BLK_T_FLUSH, NVMe Flush); T."
+  "Makes DEVICE's writes durable (VIRTIO_BLK_T_FLUSH, NVMe Flush, FLUSH CACHE EXT); T."
   (let ((d (%block-device device)))
     (call-with-mutex (block-device-mutex d) (lambda () (%block-request d 4 0 0)))
     t))

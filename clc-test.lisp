@@ -2076,7 +2076,7 @@ in the disk file."
                                               "-device" (format nil "virtio-blk-pci,drive=blk0,disable-legacy=on~A" device-options)))))
            (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
              (has "DJOS: block: virtio-blk at ")
-             (has "DEVICES 1 SECTORS 4096")
+             (has "DEVICES 2 SECTORS 4096")              ; and the ESP, AHCI port 0
              (has "READ-1 OK")
              (has "READ-300 OK 153600")
              (has "WROTE 200")
@@ -2394,7 +2394,7 @@ FAT32 data volume on it at /data/, reads the host's file and writes one, which t
                                               "-device" "nvme,serial=djos0001,drive=nvm0"))))
            (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
              (has "DJOS: block: NVMe at ")
-             (has "DEVICES 1 SECTORS 131072")
+             (has "DEVICES 2 SECTORS 131072")            ; and the ESP, AHCI port 0
              (has "PROTECTIVE OK")
              (has "WROTE 300")
              (has "FLUSH T")
@@ -2407,6 +2407,87 @@ FAT32 data volume on it at /data/, reads the host's file and writes one, which t
                          (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
              (is (equal (map 'string #'code-char (or (djos-disk-image:read-disk-file disk "from-nvme.txt") #()))
                         (format nil "written over NVMe~%")))))
+      (ignore-errors (delete-file file)))))
+
+;;; ---- AHCI (SATA, DRIVERS.md 9)
+
+(test ahci-volume
+  "The target finds q35's AHCI controller with two disks: the ESP QEMU boots from (port 0) and a
+64 MiB data disk on port 1.  It reads sectors the host wrote near the data disk's end (one, and
+300 across request boundaries), writes 300 and flushes, reads them back, completing by MSI; then
+mounts the FAT32 data volume at /data/, reads the host's file and writes one, which the host finds
+with the target's sectors."
+  (let* ((directory (uiop:temporary-directory))
+         (file (merge-pathnames (format nil "djos-ahci-~D.img" (random 1000000 (make-random-state t))) directory))
+         (pattern 129000))                ; 600 sectors of TEST-DISK-BYTE, in the volume's free clusters
+    (djos-disk-image:write-data-disk file :size-mib 64 :cluster-bytes 512
+                                          :files (list (cons "hello.txt" (map 'vector #'char-code (format nil "from the host~%")))))
+    (with-open-file (out file :direction :io :element-type '(unsigned-byte 8) :if-exists :overwrite)
+      (let ((sector (make-array 512 :element-type '(unsigned-byte 8))))
+        (file-position out (* pattern 512))
+        (dotimes (s 600)
+          (dotimes (j 512) (setf (aref sector j) (test-disk-byte (+ pattern s) j)))
+          (write-sequence sector out))))
+    (unwind-protect
+         (let ((output (boot-split
+                        `((in-package "DJOS-CL-USER")
+                          (defun expected (s j) (mod (+ (* s 7) j) 251))
+                          (let* ((devices (djos-system::block-devices))
+                                 (ahci (remove-if-not (lambda (d) (search "AHCI" (djos-system::block-device-name d))) devices))
+                                 (d (find 131072 ahci :key #'djos-system::block-device-sectors)))
+                            (format t "~&AHCI-DEVICES ~D DISK ~:[NONE~;FOUND~]~%" (length ahci) d)
+                            (let ((a (djos-system::block-read d ,pattern 1)) (b (djos-system::block-read d ,(+ pattern 100) 300)))
+                              (format t "~&READ-1 ~:[BAD~;OK~]~%"
+                                      (dotimes (j 512 t) (unless (= (aref a j) (expected ,pattern j)) (return nil))))
+                              (format t "~&READ-300 ~:[BAD~;OK~] ~D~%"
+                                      (dotimes (k (* 300 512) t)
+                                        (unless (= (aref b k) (expected (+ ,(+ pattern 100) (floor k 512)) (mod k 512))) (return nil)))
+                                      (length b)))
+                            (format t "~&PROTECTIVE ~:[BAD~;OK~]~%"
+                                    (let ((mbr (djos-system::block-read d 0 1)))
+                                      (and (= (aref mbr 510) #x55) (= (aref mbr 511) #xAA) (= (aref mbr 450) #xEE))))
+                            (let ((w (make-array (* 300 512) :element-type '(unsigned-byte 8))))
+                              (dotimes (k (length w)) (setf (aref w k) (mod (* k 3) 256)))
+                              (format t "~&WROTE ~D~%" (djos-system::block-write d ,(+ pattern 200) w))
+                              (format t "~&FLUSH ~S~%" (djos-system::block-flush d))
+                              (format t "~&READ-BACK ~:[BAD~;OK~]~%" (equalp (djos-system::block-read d ,(+ pattern 200) 300) w)))
+                            (format t "~&OUTSIDE ~S~%" (handler-case (djos-system::block-read d 131071 2) (error () :error)))
+                            (format t "~&MOUNTED ~S~%" (djos-system::mount-disks))
+                            (format t "~&HELLO ~S~%" (with-open-file (s "/data/hello.txt") (read-line s)))
+                            (with-open-file (s "/data/from-ahci.txt" :direction :output :if-exists :supersede)
+                              (write-line "written over AHCI" s))
+                            (djos-system::unmount "/data/")
+                            (let ((vector (djos-system::block-device-vector d)))
+                              (format t "~&AHCI-VECTOR ~:[NONE~;SOME~] AHCI-INTERRUPTS ~:[NONE~;SOME~]~%" (plusp vector)
+                                      (and (plusp vector) (plusp (djos-system::%interrupt-count vector)))))))
+                        :timeout 300
+                        :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=sata0" (namestring file))
+                                              "-device" "ide-hd,drive=sata0,bus=ide.1"))))
+           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+             (has "DJOS: block: AHCI at 0:31.2 port 1 (QEMU HARDDISK), 131072 sectors (64 MiB), MSI vector ")
+             (has "AHCI-DEVICES 2 DISK FOUND")
+             (has "READ-1 OK")
+             (has "READ-300 OK 153600")
+             (has "PROTECTIVE OK")
+             (has "WROTE 300")
+             (has "FLUSH T")
+             (has "READ-BACK OK")
+             (has "OUTSIDE :ERROR")
+             (has "MOUNTED (")
+             (has "HELLO \"from the host\"")
+             (has "AHCI-VECTOR SOME AHCI-INTERRUPTS SOME")
+             (has "DJOS: compiled code returned"))
+           (let ((disk (with-open-file (in file :element-type '(unsigned-byte 8))
+                         (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
+             ;; the target's sectors, and the host's around them untouched
+             (is-true (dotimes (k (* 300 512) t)
+                        (unless (= (aref disk (+ (* (+ pattern 200) 512) k)) (mod (* k 3) 256)) (return nil))))
+             (is-true (dotimes (j 512 t)
+                        (unless (and (= (aref disk (+ (* (+ pattern 199) 512) j)) (test-disk-byte (+ pattern 199) j))
+                                     (= (aref disk (+ (* (+ pattern 500) 512) j)) (test-disk-byte (+ pattern 500) j)))
+                          (return nil))))
+             (is (equal (map 'string #'code-char (or (djos-disk-image:read-disk-file disk "from-ahci.txt") #()))
+                        (format nil "written over AHCI~%")))))
       (ignore-errors (delete-file file)))))
 
 ;;; Memory regions (D70; OS.md 9.1)

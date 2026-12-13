@@ -263,7 +263,7 @@ every CRC holds."
                                               "-drive" (format nil "file=~A,if=none,format=raw,id=blk1" (namestring b))
                                               "-device" "virtio-blk-pci,drive=blk1,disable-legacy=on"))))
            (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-             (has "DEVICES 2")
+             (has "DEVICES 3")                           ; and the ESP, AHCI port 0
              (has "DJOS: mounted virtio-blk at ")
              (has "(LFS \"lfsdata\", 16 MiB, commit 4) at /lfsdata/")
              (has "README \"hello from the host\" \"second line\"")

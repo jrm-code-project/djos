@@ -114,6 +114,33 @@ and enables MSI-X with every other entry masked; true, or NIL without an MSI-X c
         (%pci-write32 bus device function cap (logior (logand header (lognot (ash 1 30))) (ash 1 31)))
         t))))
 
+(defun %pci-msi-enable (bus device function vector)
+  "Points the function's MSI (capability 5; one message, 32- or 64-bit address, per-vector mask
+cleared) at the boot CPU with VECTOR (fixed, edge; HAL.md 6.6) and enables it; true, or NIL
+without an MSI capability."
+  (let ((cap (if (logbitp 20 (%pci-read32 bus device function 4))
+                 (logand (%pci-read8 bus device function #x34) #xFC)
+                 0)))
+    (do () ((or (not (plusp cap)) (= (%pci-read8 bus device function cap) 5)))
+      (setq cap (logand (%pci-read8 bus device function (+ cap 1)) #xFC)))
+    (when (plusp cap)
+      (let* ((header (%pci-read32 bus device function cap))
+             (control (ash header -16))
+             (wide (logbitp 7 control))         ; 64-bit message address
+             (data (+ cap (if wide 12 8)))
+             (apic-id (%mem-ref32 (+ (%interrupt-field #.(djos-constants:interrupt-offset :cpu-base)) #.(djos-constants:cpu-offset :apic-id)))))
+        ;; disabled while it is changed
+        (%pci-write32 bus device function cap (logand header (lognot (ash 1 16))))
+        (%pci-write32 bus device function (+ cap 4) (logior #xFEE00000 (ash apic-id 12)))
+        (when wide (%pci-write32 bus device function (+ cap 8) 0))
+        (%pci-write32 bus device function data vector)
+        (when (logbitp 8 control)               ; per-vector masking: the mask bits follow the data
+          (%pci-write32 bus device function (+ data 4) 0))
+        ;; one message (Multiple Message Enable 0), MSI enable (bit 0 of message control)
+        (%pci-write32 bus device function cap
+                      (logior (logand header (lognot (ash #x70 16))) (ash 1 16)))
+        t))))
+
 (defun %virtqueue-setup (common notify multiplier index size-limit &optional (msix #xFFFF))
   "Sets up queue INDEX with at most SIZE-LIMIT entries, interrupting through MSI-X entry MSIX
 (#xFFFF: none); the queue."

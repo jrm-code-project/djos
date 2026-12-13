@@ -457,6 +457,12 @@ specification.
 - Interrupt: MSI preferred; per-port interrupt status cleared in the raw
   handler; completion bits (`PxCI`/`PxSACT`) scanned into the tag table.
 
+Built (M6, `clc-runtime/ahci.lisp`): a first step of the above. Global reset, `AE=1`, one
+command slot per port (one request in flight per disk, under its mutex), the 64 KiB block
+buffer in one PRDT entry, `IDENTIFY DEVICE` (LBA48 capacity, model), `READ/WRITE DMA EXT`
+and `FLUSH CACHE EXT`, completion by MSI (one vector per controller, edge) or polling.
+Not yet: BIOS/OS handoff, NCQ, sector sizes other than 512, hot plug, port multipliers.
+
 ---
 
 ## 13. e1000 / e1000e (P2)
