@@ -392,7 +392,9 @@ map at +#x100).  R8 = PML4."
     (mov :rsi :rdx)
     (and :rsi -4096)
     (ret)
-    ;; RCX = a 2 MiB-aligned address mapped by a 2 MiB page in the current tables: unmaps it
+    ;; RCX = a 2 MiB-aligned address mapped by a 2 MiB page in the current tables: unmaps it, and
+    ;; returns once no CPU can still translate it (D116: TLB-SHOOTDOWN; under the kernel lock once
+    ;; the scheduler runs)
     (:label :unmap-2m)
     (push :rax)
     (push :rdx)
@@ -409,11 +411,9 @@ map at +#x100).  R8 = PML4."
                          (and :rax -4096)))))
                '(39 30 21))
     (mov :qword (@ :rax) 0)
-    (mov :rax :cr3)
-    (mov :cr3 :rax)
-    ;; D64: the other CPUs flush before they next switch to a thread (only a thread that has not
-    ;; run yet can reach this page: the guard of a new thread area)
-    (add :qword ,(interrupt-field :tlb-generation) 1)
+    ;; D116: every CPU flushes now, not at its next switch (D64): a guard any CPU could still
+    ;; translate, from a speculative walk, would let an overflow run through it
+    (call :tlb-shootdown)
     (pop :rdx)
     (pop :rax)
     (ret)))

@@ -474,7 +474,8 @@ everything the boot heap has handed out: improbable, but allowed by the architec
   its next switch.
 
 **Limitation.** Unmapping memory that running threads may be using (freeing heap or DMA pages)
-still needs a synchronous shootdown IPI. Nothing does that yet.
+still needs a synchronous shootdown IPI. Nothing does that yet. (D70 built the shootdown, and D116
+made this unmap use it too.)
 
 ## D70. Memory regions: 4 KiB pages in a window of their own, protected and unmapped with a synchronous TLB shootdown; a fault in the window is a Lisp error (OS.md 8, 9.1; D64)
 **Problem.** Programs need memory outside the Lisp heap, in pages whose protection they can change
@@ -2158,5 +2159,30 @@ longer than the stack holds signals too. MULTIPLE-VALUE-CALL pushes at most `+va
 The debugger's table of code names (debug.lisp `%*code-names*`) is made again whenever the number of
 linked units has changed since it was made, and it is boot state. Before, a function linked after
 the first backtrace was named after the global function whose code came before it.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D116. Every run-time unmap is a synchronous TLB shootdown, the guards of new thread areas included (D64, D70; OS.md 8)
+**Problem.** STRATEGY.md section 11 still listed a synchronous shootdown IPI before anything unmaps
+memory that running threads may use. D70 built one (`:tlb-shootdown`, `IPI_TLB`). An audit of every
+place that clears, narrows or replaces a present entry at run time found it used everywhere but one:
+- regions' protect and unmap (D70);
+- ring 3's `%user-unmap`, `%user-protect`, `%user-unshare` and `%address-space-fork` (D86-D89);
+- code memory taking pool pages read-only and executable (`:code-allocate`, D108).
+
+Mapping a page that was not present needs no flush, so `:map-mmio`, `%user-map` and
+`%user-map-frame` need none. Nothing frees heap or DMA pages: the arena and the DMA pool are never
+given back. `%address-space-free` frees a dead process's tables. No CPU runs that address space any
+more, and the generation it moves makes a reused PML4's PCID slot flush (D90).
+
+The one exception was `:unmap-2m`, the 2 MiB guard of each new thread area, flushed lazily (D64). Each
+CPU caught up only at its next switch to a thread. D64 argued no CPU could hold a translation except
+from a speculative page walk. If one did, a thread's overflow on that CPU would run through its
+guard into the area below.
+
+**Decision.** `:unmap-2m` ends with `:tlb-shootdown`. It is under the kernel lock at run time, as
+`%thread-area` holds it, and the shootdown flushes locally alone before the scheduler starts, which
+covers thread 0's guard at boot. D64's generation check in `:irq-switch-to` stays: PCIDs (D90) and
+`%address-space-free` still rely on it. Creating a thread on a new area now costs one shootdown.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.

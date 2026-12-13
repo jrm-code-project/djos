@@ -1075,11 +1075,13 @@ nursery collections, a large vector now and then on the locked path; every kept 
     (is (search "DJOS: compiled code returned" output))))
 
 (test tlb-generation-smp
-  "Unmapping a new thread area's guard page bumps the TLB generation; a CPU flushes when it switches
-to a thread with its generation behind (D64).  Reused areas unmap nothing."
+  "Unmapping a new thread area's guard page is a synchronous TLB shootdown (D116; lazy before, D64):
+the TLB generation moves once per new area, and every CPU has flushed when the unmap returns.
+Reused areas unmap nothing."
   (let ((output (boot-split
                  '((in-package "DJOS-CL-USER")
-                   (let ((before (djos-system::%interrupt-field 256)))
+                   (let ((before (djos-system::%interrupt-field 256))
+                         (shootdowns (djos-system::%interrupt-field 304)))
                      (let ((threads (map-into (make-list 6)
                                               (lambda ()
                                                 (djos-system::make-thread
@@ -1091,6 +1093,7 @@ to a thread with its generation behind (D64).  Reused areas unmap nothing."
                        (sleep 1/10)
                        (let ((base (djos-system::%interrupt-field 192))
                              (now (djos-system::%interrupt-field 256)))
+                         (format t "~&TLB-SHOOTDOWNS ~D~%" (- (djos-system::%interrupt-field 304) shootdowns))
                          (format t "~&TLB-NEW ~D~%TLB-REUSED ~D~%TLB-CPUS ~S~%" (- after-new before) (- now after-new)
                                  (let ((behind '()))
                                    (dotimes (i (djos-system::%interrupt-field 176) (nreverse behind))
@@ -1104,7 +1107,8 @@ to a thread with its generation behind (D64).  Reused areas unmap nothing."
       (is (eql 0 (output-number "TLB-REUSED" output)) "reused areas unmap nothing:~%~A" output)
       (let ((behind (list-after "TLB-CPUS")))
         (is (and behind (every (lambda (b) (>= b 0)) behind)) "a CPU ahead of the generation: ~S" behind)
-        (is (<= 3 (count 0 behind)) "too few CPUs flushed: ~S" behind)))))
+        (is (and (eql 4 (length behind)) (every #'zerop behind)) "a CPU has not flushed: ~S" behind))
+      (is (eql 6 (output-number "TLB-SHOOTDOWNS" output)) "one shootdown per new area:~%~A" output))))
 
 ;;; ---- ring 3 (D85, STRATEGY.md M11 step 2)
 

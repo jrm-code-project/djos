@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Guard unmaps shot down synchronously (D116, 2026-12-13): CLC-QEMU `tlb-generation-smp` (6 checks, WHPX, 11 s, `-smp 4`).
+  - 6 threads on new areas made 6 unmaps and 6 shootdowns, and 6 more on reused areas none.
+  - With the unmaps returned, every one of the 4 CPUs was at the generation: `(0 0 0 0)`. Under
+    D64 one CPU could stay behind until its next switch.
+  - Also passed: `threads-smp` 14, `memory-regions-smp` 29, `stack-guards` 11 and
+    `kernel-lock-sections` 8.
 - APPLY checks the stack limit (D115, 2026-12-13): CLC-QEMU `stack-exhausted` (10 checks, WHPX, 15 s).
   - `(apply #'list (make-list 2000000))` (16 MB of arguments) signals CONTROL-STACK-EXHAUSTED and is
     caught on thread 0 and on another thread, and the limit is armed again afterwards.

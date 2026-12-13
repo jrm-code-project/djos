@@ -411,9 +411,9 @@ spec and DECISIONS.md, never silently.
    (D115). Next, boots on real machines.
 2. M8 is done (D99-D101). Later, perhaps: the heap and the units as sections of their own, mapped in
    place (SAVE-RESTORE.md 3) instead of relinked; an ARENA_BASE chosen at boot.
-3. A synchronous TLB shootdown IPI before anything unmaps memory that running threads may use, such
-   as freeing heap or DMA pages (D45 step 5). The guard pages of new thread areas are flushed
-   lazily (D64).
+3. Done: every run-time unmap is a synchronous TLB shootdown (D70, D116), the guard pages of new
+   thread areas included. Freeing heap or DMA pages, should anything ever do it, must call
+   `:tlb-shootdown` before the pages are reused.
 4. Split the rest of the kernel lock (DMA pool, page tables) only if a workload shows contention.
    Measured under `-smp 4` (D63): small objects no longer take it, and large objects are limited by
    memory bandwidth, not the lock. (Quicklisp: `quickload` compiles natively, and with
