@@ -31,7 +31,7 @@
            "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
            "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
            "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+" "+FRAME-SIGRETURN+"
-           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+"))
+           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+"))
 
 (in-package "DJOS-CONSTANTS")
 
@@ -277,6 +277,15 @@
 
 (defun interrupt-offset (field)
   (%field-offset *interrupt-fields* field "interrupt"))
+
+(defconstant +device-vector-start+ 48
+  "The first device vector (OS.md 4.1).  #x30 itself is Hyper-V's SINT2 (vmbus.lisp, system.lisp),
+which is counted like a device's but never handed out.")
+(defconstant +device-vector-end+ 240 "Device vectors are below this (OS.md 4.1).")
+
+(defconstant +user-limit+ #x800000000000
+  "The end of ring 3's addresses: the lower half's canonical limit (D85).")
+(defconstant +pte-frame-mask+ #x000FFFFFFFFFF000 "The frame address bits of a page-table entry.")
 
 (defconstant +device-counters-offset+ 1024
   "Offset in the interrupt state block of the 256 event counters, one 8-byte word per vector (D47):

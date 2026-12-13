@@ -228,6 +228,30 @@
          (high (%mem-ref32 (+ address 4))))
     (+ (%mem-ref32 address) (ash (if (logbitp 31 high) (- high #x100000000) high) 32))))
 
+(defun %allocate-vector ()
+  "A device interrupt vector of the caller's own (49-239), or 0 when there is none left or the kernel
+runs without interrupts.  Vectors are not given back (HAL.md 6.4; D95: once a kernel export)."
+  (if (zerop (%interrupt-field #.(djos-constants:interrupt-offset :scheduler)))
+      0
+      (let ((vector (djos-system::%lap ((:rcx (+ (%interrupt-state) #.(djos-constants:interrupt-offset :next-vector)) :raw))
+                        (:rax :raw)
+                      (mov :eax 1)
+                      (lock (xadd (@ :rcx) :rax)))))
+        (if (< vector #.djos-constants:+device-vector-end+) vector 0))))
+
+(defun %user-query (pml4 address)
+  "The frame (its identity address) of the ring-3 page mapped at ADDRESS in the address space whose
+PML4 is PML4, or 0; maps nothing.  The walk takes no lock, as the kernel's did before D95: another
+CPU may change the tables meanwhile, and the caller rechecks what it relies on."
+  (if (>= address #.djos-constants:+user-limit+)
+      0
+      (do ((table pml4) (shift 39 (- shift 9)))
+          ((< shift 12) table)
+        (let* ((entry (+ table (* 8 (ldb (byte 9 shift) address))))
+               (low (%mem-ref32 entry)))
+          (when (zerop (logand low 1)) (return 0))
+          (setq table (logand (+ low (ash (%mem-ref32 (+ entry 4)) 32)) #.djos-constants:+pte-frame-mask+))))))
+
 (defun %interrupt-counter-address (vector)
   ;; the word the kernel's raw handler of device VECTOR counts its interrupts in (D47)
   (+ (%interrupt-state) #.djos-constants:+device-counters-offset+ (* 8 vector)))

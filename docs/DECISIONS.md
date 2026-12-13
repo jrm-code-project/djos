@@ -124,7 +124,7 @@ subject, or in a new file listed here.
 | D92 | Job control: stop signals stop a whole process, taken in place inside blocking waits so the call goes on after SIGCONT; wait4's WUNTRACED and WCONTINUED; SIGTTIN for terminal reads from background groups; stops discarded in orphaned groups | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D93 | Shared file pages: a page cache in Lisp of frames the kernel counts; a file mapping's page maps a cached frame read-only and copy-on-write (`GENERIC-USER-MAP-FRAME`, `GENERIC-FRAME-RETAIN`, `GENERIC-FRAME-RELEASE`), filled in an address space of its own before it is mapped; changes of a file forget its frames | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D94 | Inline LAP: `%lap` places Lisp values in named registers, runs LAP instructions and returns a register's contents, raw fixnums tagged inside one pseudo-atomic section; a prim node like `%raw-call`, its labels renamed per emission, reserved registers and unsafe instructions refused | [clc.md](decisions/clc.md) |
-| D95 | The kernel's routines move into Lisp in stages (proposed): first the lock-free exports only CLC calls (`INTERRUPT-STATE`, `ALLOCATE-VECTOR` by `%lap`, `USER-QUERY`); a rule for Lisp that holds kernel locks, and the old OS's retirement, are later decisions | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D95 | The kernel's routines move into Lisp in stages (stage 1 built): first the lock-free exports only CLC calls (`INTERRUPT-STATE`, `ALLOCATE-VECTOR` by `%lap`, `USER-QUERY`); a rule for Lisp that holds kernel locks, and the old OS's retirement, are later decisions | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

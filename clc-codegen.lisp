@@ -2012,13 +2012,6 @@ inlining and macros may emit one %LAP form more than once in a unit."
   (emit '(sar :rax 1) '(call :generic-frame-release) `(mov :eax ,+nil+))
   (pa-end) (single ctx))
 
-(defprim djos-system::%user-query (2) (args ctx)
-  ;; (%user-query pml4 address): the frame (identity address) of the ring-3 page mapped at ADDRESS's
-  ;; page, or 0; maps nothing
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-user-query) '(shl :rax 1))
-  (pa-end) (single ctx))
-
 (defprim djos-system::%thread-yield (0) (args ctx)
   ;; lets the other runnable threads run; NIL
   (emit '(call :generic-thread-yield) `(mov :eax ,+nil+))
@@ -2030,11 +2023,6 @@ inlining and macros may emit one %LAP form more than once in a unit."
   ;; return early (kernel export GENERIC-WAIT-WORD, D47)
   (cg-args args)
   (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(call :generic-wait-word) `(mov :eax ,+nil+))
-  (single ctx))
-
-(defprim djos-system::%allocate-vector (0) (args ctx)
-  ;; a device interrupt vector of its own (48-239), or 0 (kernel export GENERIC-ALLOCATE-VECTOR)
-  (emit '(call :generic-allocate-vector) '(shl :rax 1))
   (single ctx))
 
 (defprim djos-system::%current-thread-object (0) (args ctx)
@@ -2075,8 +2063,8 @@ inlining and macros may emit one %LAP form more than once in a unit."
   (single ctx))
 
 (defprim djos-system::%interrupt-state (0) (args ctx)
-  ;; the interrupt state block (kernel.lisp *INTERRUPT-STATE*)
-  (emit '(call :generic-interrupt-state) '(shl :rax 1))
+  ;; the interrupt state block's address, a fixnum (D95: no longer a kernel export)
+  (emit `(mov :rax ,(ash (djos-constants:static-address :interrupt-state) 1)))
   (single ctx))
 
 ;;; Images (D65, SAVE-RESTORE.md 9)

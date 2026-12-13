@@ -1732,9 +1732,10 @@ and three kernel exports.
 - Not covered: writable `MAP_SHARED` mappings (D72), and two spellings of one FAT name (two
   keys).
 
-## D95. The kernel's routines move into Lisp in stages, first those that hold no lock (proposed)
+## D95. The kernel's routines move into Lisp in stages, first those that hold no lock
 
-**Status.** Proposed.
+**Status.** Accepted; stage 1 built (2026-12-12, validation-kernel-and-compiler.md). Stages 2 and
+3 wait on decisions of their own.
 
 **Context.** `kernel.lisp` is about 8,000 lines of LAP. With inline LAP (D94), CLC code can run the
 few instructions a routine needs, and clc-asm already assembles all of `kernel.lisp` (test

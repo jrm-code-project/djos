@@ -5,6 +5,22 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D95 stage 1, three kernel exports become runtime code (2026-12-12).
+  - `GENERIC-INTERRUPT-STATE`: `%interrupt-state` now loads the address as a constant.
+  - `GENERIC-ALLOCATE-VECTOR`: `%allocate-vector` (environment.lisp) is a `%lap` `lock xadd` on
+    interrupt field `:next-vector`.
+  - `GENERIC-USER-QUERY`: `%user-query` (environment.lisp) walks the four page-table levels with
+    `%mem-ref32`.
+  - Their kernel routines are gone: 55 exports remain.
+  - `+device-vector-start+`/`-end+`, `+pte-frame-mask+` and the new `+user-limit+` moved to
+    `DJOS-CONSTANTS`.
+  - Tests:
+    - `blocking-waits` (vectors 49 and 50 as before), the device tests (`virtio-net-ping`,
+      `virtio-blk`, `nvme-volume`), the ring-3 and program tests (`ring3-thread`,
+      `elf-program`, `mapped-files`, `dynamic-programs`, `shared-file-pages`, `go-program`,
+      `threads-and-signals`), `inline-lap` and `runtime-build-fixed-point`;
+    - the full run with `--selfhost`, 2,022 checks.
+
 - Shared layouts in `DJOS-CONSTANTS` (2026-12-12): the console, interrupt-state, per-CPU and thread
   block tables moved from kernel.lisp to constants.lisp with their lookups, beside new tables for
   static space, the static root slots by name and the frame `:irq-common` builds, and the frame

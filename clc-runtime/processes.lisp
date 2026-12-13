@@ -145,7 +145,7 @@ a constant's name compiles to its value and the code is CASE's."
 (defconstant %+frame-exception+ #.djos-constants:+frame-exception+ "An exception in ring 3; its vector is in the thread block (D86).")
 (defconstant %+frame-signal+ #.djos-constants:+frame-signal+ "A signal to deliver before the thread returns to ring 3 (D87).")
 (defconstant %+frame-sigreturn+ #.djos-constants:+frame-sigreturn+ "Set by rt_sigreturn: the kernel keeps RAX as restored (D87).")
-(defconstant %+user-limit+ #x800000000000 "The end of ring 3's addresses: the lower half's canonical limit.")
+(defconstant %+user-limit+ #.djos-constants:+user-limit+ "The end of ring 3's addresses: the lower half's canonical limit.")
 
 ;; open and fcntl
 (defconstant %+o-accmode+ 3) (defconstant %+o-rdwr+ 2) (defconstant %+o-creat+ #o100) (defconstant %+o-excl+ #o200)

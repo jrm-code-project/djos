@@ -13,7 +13,9 @@
                 "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
                 "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
                 "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+"
-                "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+THREAD-BLOCK-BYTES+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+")
+                "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+"
+                "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+"
+                "+THREAD-BLOCK-BYTES+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+")
   (:export "KERNEL-PROGRAM" "BUILD-KERNEL!" "*TEST-FUNCTION*" "*TEST-ARGUMENT*"
            "*QEMU-ACCELERATOR*" "QEMU-ACCELERATOR-ARGUMENTS"))
 
@@ -1508,7 +1510,6 @@ for.")
 it when the page is unmapped.")
 (defconstant +pte-region+ #x400
   "Software bit 10 of a region page's entry (D70): a region maps the page, present or not.")
-(defconstant +pte-frame-mask+ #x000FFFFFFFFFF000 "The frame address bits of a page-table entry.")
 
 (defconstant +pte-copy-on-write+ #x800
   "Software bit 11 of a ring-3 page-table entry (D89): the frame is shared with another address
@@ -1517,10 +1518,6 @@ space, so the entry is read-only until GENERIC-USER-UNSHARE gives the page a fra
 (defconstant +stop-vector+ #xF0
   "VEC_IPI_STOP (OS.md 4.1, 8): parks the CPU's thread while another CPU collects (GC.md 9.1).")
 
-(defconstant +device-vector-start+ 48
-  "The first device vector (OS.md 4.1).  #x30 itself is Hyper-V's SINT2 (vmbus.lisp, system.lisp),
-which is counted like a device's but never handed out.")
-(defconstant +device-vector-end+ 240 "Device vectors are below this (OS.md 4.1).")
 
 (defconstant +max-cpus+ 32 "Per-CPU blocks reserved at boot; an AP beyond them halts.")
 
@@ -3062,30 +3059,6 @@ on thread 0 alone."
       (call :frame-free)
       (call :kunlock)
       (ret)
-      ;; USER-QUERY (export GENERIC-USER-QUERY; D85): RAX = a PML4, RCX = a lower-half address.
-      ;; Returns RAX = the frame of the page mapped there for ring 3 (its identity address), or 0.
-      ;; Maps nothing.
-      (:label :user-query)
-      (mov :rdx #x800000000000)
-      (cmp :rcx :rdx)
-      (jae :user-query-none)
-      (mov :rsi :rax)
-      ,@(mappend (lambda (shift)
-                   `((mov :r9 :rcx)
-                     (shr :r9 ,shift)
-                     (and :r9d 511)
-                     (shl :r9 3)
-                     (mov :rax (@ (+ :rsi :r9)))
-                     (test :al 1)
-                     (je :user-query-none)
-                     (mov :rsi ,+pte-frame-mask+)
-                     (and :rsi :rax)))
-                 '(39 30 21 12))
-      (mov :rax :rsi)
-      (ret)
-      (:label :user-query-none)
-      (xor :eax :eax)
-      (ret)
       ;; ADDRESS-SPACE-CREATE (export GENERIC-ADDRESS-SPACE-CREATE; D85): RAX = a new PML4, a frame of
       ;; the pool whose only entry is slot 511, the entry area, shared with the kernel's; 0 when the
       ;; pool is empty.  Its frames are not given back yet (STRATEGY.md M11 step 5).
@@ -3277,20 +3250,6 @@ on thread 0 alone."
       (mov :dword (@ (+ :rcx ,(thread-offset :state))) ,+thread-running+)
       (:label :sched-runnable-yes)
       (mov :edx 1)
-      (ret)
-      ;; ALLOCATE-VECTOR (export GENERIC-ALLOCATE-VECTOR; HAL.md 6.4): RAX = a device vector no one
-      ;; has, or 0.  Vectors are not given back.
-      (:label :allocate-vector)
-      (xor :eax :eax)
-      (cmp :qword ,(interrupt-field :scheduler) 0)
-      (je :allocate-vector-done)
-      (mov :rcx ,(interrupt-address :next-vector))
-      (mov :eax 1)
-      (lock (xadd (@ :rcx) :rax))
-      (cmp :rax ,+device-vector-end+)
-      (jb :allocate-vector-done)
-      (xor :eax :eax)
-      (:label :allocate-vector-done)
       (ret)
       ;; a CPU's idle thread (OS.md 6.7): halts until an interrupt; the timer then looks for work
       (:label :idle-loop)
@@ -4597,10 +4556,6 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :ecx #x380)                     ; initial count: starts the timer
     (call :lapic-write)
     (ret)
-    ;; INTERRUPT-STATE (export GENERIC-INTERRUPT-STATE): the address of the interrupt state block
-    (:label :interrupt-state-address)
-    (mov :rax ,*interrupt-state*)
-    (ret)
     ;; ECX = local APIC register offset: EAX = its value.  Keeps every other register.
     (:label :lapic-read)
     (cmp :qword ,(interrupt-field :lapic-mode) 2)
@@ -4892,12 +4847,10 @@ label unique.  Keeps every other register."
     ("GENERIC-CONSOLE-FONT" :console-font-address)
     ("GENERIC-RUNLIGHT" :runlight-set)
     ("GENERIC-RESOLVE-NAME" :resolve-name-address)
-    ("GENERIC-INTERRUPT-STATE" :interrupt-state-address)
     ("GENERIC-THREAD-CREATE" :thread-create)
     ("GENERIC-USER-THREAD-CREATE" :user-thread-create)
     ("GENERIC-ADDRESS-SPACE-CREATE" :address-space-create)
     ("GENERIC-USER-MAP" :user-map)
-    ("GENERIC-USER-QUERY" :user-query)
     ("GENERIC-USER-COPY" :user-copy)
     ("GENERIC-USER-UNMAP" :user-unmap)
     ("GENERIC-USER-THREAD-CLONE" :user-thread-clone)
@@ -4910,8 +4863,7 @@ label unique.  Keeps every other register."
     ("GENERIC-FRAME-RELEASE" :frame-release)
     ("GENERIC-THREAD-YIELD" :thread-yield)
     ("GENERIC-PA-YIELD" :pa-yield)
-    ("GENERIC-WAIT-WORD" :wait-word)
-    ("GENERIC-ALLOCATE-VECTOR" :allocate-vector)))
+    ("GENERIC-WAIT-WORD" :wait-word)))
 
 (defparameter *member-table* (static-address :member-table)
   "Loaded bundle members: a count, then (object address, text address) pairs (COLD.md 6.3).")
