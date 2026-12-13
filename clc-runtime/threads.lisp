@@ -19,8 +19,8 @@
 its block is dead, or already another thread's."
   (let ((block (thread-block thread)))
     (and (/= block 0)
-         (or (/= (%mem-ref32 (+ block #xE8)) (thread-id thread))
-             (= (%mem-ref32 (+ block #xEC)) 5)))))
+         (or (/= (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id))) (thread-id thread))
+             (= (%mem-ref32 (+ block #.(djos-constants:thread-offset :state))) 5)))))
 
 (defun %thread-done-p (thread)
   ;; A thread sets FINISHED before the kernel ends it, so a block found gone is a trap only if
@@ -66,12 +66,12 @@ ends the thread when this returns."
       (error "Cannot make another thread: ~:[the kernel has no scheduler~;no room left for its stack~]"
              (%thread-create-possible-p)))
     (setf (thread-block thread) block
-          (thread-id thread) (%mem-ref32 (+ block #xE8)))
+          (thread-id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id))))
     thread))
 
 (defun %thread-create-possible-p ()
   ;; whether the kernel runs a scheduler at all (its running thread is in the interrupt state block)
-  (/= (%interrupt-field 72) 0))
+  (/= (%interrupt-field #.(djos-constants:interrupt-offset :scheduler)) 0))
 
 (defun thread-yield ()
   "Lets the other runnable threads run before this one goes on."

@@ -4,6 +4,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The runtime's byte helpers in one file, and Linux's numbers named (2026-12-12).
+  - `clc-runtime/bytes.lisp` (the first warm module) holds the little- and big-endian readers and
+    writers that fat, lfs, ntfs, security, net, netvsc and system each had their own copies of;
+    processes.lisp's `%le` became `%u16`/`%u32`/`%u64`.
+  - processes.lisp names Linux's system call numbers, errnos, flags, ioctls, signals and ELF
+    constants. `%constant-case`, `case`'s expansion with each key spliced in unquoted, dispatches
+    on them: CLC turns a reference to a numeric constant into the constant node a literal makes.
+    The function code is the same, but two errno returns now negate a constant like every other
+    in the file.
+  - Tests:
+    - the Linux-program tests (ELF, dynamic, glibc, Go, signals, shell, job control, shared
+      pages, busybox, large and mapped files) and `runtime-build-fixed-point` (48);
+    - the full run with `--selfhost`, 2,009 checks.
+
 - Inline LAP, `%lap` (D94, 2026-12-12).
   - On the host: a compare-and-swap loads three inputs into R8, RAX and RDX (pushed, the last
     moved, the others popped), untags them, runs `lock cmpxchg` and tags RAX, all inside one

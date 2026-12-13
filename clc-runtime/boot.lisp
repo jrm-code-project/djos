@@ -73,7 +73,7 @@
   (if (eq s nil) "NIL" (if (eq s t) "T" (%symbol-ref s 3))))
 
 (%defun-raw %registry ()
-  (let ((r (%static-ref 10))) (if (%fixnump r) nil r)))
+  (let ((r (%static-ref #.(djos-constants:static-root :runtime-registry)))) (if (%fixnump r) nil r)))
 
 (%defun-raw %package-named (name)
   (let ((l (%raw-call %registry)) (found nil))
@@ -104,7 +104,7 @@
     (%object-set p 6 (%raw-call %make-symbol-table))
     (%object-set p 7 nil)
     (%object-set p 8 nil)
-    (%static-set 10 (cons p (%raw-call %registry)))
+    (%static-set #.(djos-constants:static-root :runtime-registry) (cons p (%raw-call %registry)))
     (if (%raw-call %raw-string= name "COMMON-LISP")
         (progn (%raw-call %table-add (%object-ref p 6) nil)
                (%raw-call %table-add (%object-ref p 6) t)))
@@ -197,7 +197,7 @@
                           (progn (%write-char #\() (%early-print (car x)) (%write-string " ...)"))
                           (%write-string "#<object>"))))))))
 
-(%static-set 11 #'%runtime-error)
+(%static-set #.(djos-constants:static-root :runtime-error) #'%runtime-error)
 
 (defun %write-fixnum (n)
   (if (< n 0)

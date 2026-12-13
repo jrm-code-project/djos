@@ -342,7 +342,7 @@ MEMORY-FAULT-ERROR.  CODE is the page fault's error code."
     (error 'memory-fault-error :address address :region region :pc pc :access access)))
 
 (defun %region-install-fault-handler ()
-  (%static-set 14 #'%region-fault))
+  (%static-set #.(djos-constants:static-root :region-fault) #'%region-fault))
 
 (%region-install-fault-handler)
 (push '%region-install-fault-handler *init-hooks*)

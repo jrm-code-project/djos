@@ -518,7 +518,7 @@ Never signals: the listener goes on with COM1 whatever happens."
 interrupt when a byte arrives (D47; HAL.md 6.3, DRIVERS.md 5); the vector, or 0 without a scheduler
 or an I/O APIC.  The I/O APIC and IRQ 4's GSI come from the MADT (acpi.lisp, D51); without one, the
 I/O APIC is taken to be at #xFEC00000 with IRQ 4 on its pin 4, as on QEMU's q35 and Hyper-V."
-  (when (and (zerop %*console-vector*) (plusp (%interrupt-field 72)))
+  (when (and (zerop %*console-vector*) (plusp (%interrupt-field #.(djos-constants:interrupt-offset :scheduler))))
     (let ((vector (%allocate-vector)))
       (when (and (plusp vector)
                  (if (madt)
@@ -527,7 +527,7 @@ I/O APIC is taken to be at #xFEC00000 with IRQ 4 on its pin 4, as on QEMU's q35 
                             (version (progn (%mem-set32 ioapic 1) (%mem-ref32 (+ ioapic 16)))))
                        (when (and (/= version #xFFFFFFFF) (> (logand (ash version -16) #xFF) 4))
                          (%mem-set32 ioapic #x19)
-                         (%mem-set32 (+ ioapic 16) (ash (%mem-ref32 (+ (%interrupt-field 192) #x10)) 24))
+                         (%mem-set32 (+ ioapic 16) (ash (%mem-ref32 (+ (%interrupt-field #.(djos-constants:interrupt-offset :cpu-base)) #.(djos-constants:cpu-offset :apic-id))) 24))
                          ;; fixed, physical, active high, edge, unmasked
                          (%mem-set32 ioapic #x18) (%mem-set32 (+ ioapic 16) vector)
                          t))))
@@ -657,7 +657,7 @@ that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
 
 (defun %image-units ()
   "(code size object length) of each unit in the unit table, in link order."
-  (let ((table (%static-ref 12)) (units '()))
+  (let ((table (%static-ref #.(djos-constants:static-root :unit-table))) (units '()))
     (when (plusp table)
       (dotimes (i (%memory-word table))
         (let ((entry (+ table 32 (* 32 i))))
@@ -675,7 +675,7 @@ Returns its length."
   (let* ((heap (%make-array-header heap (list (%string-length heap)) nil '(unsigned-byte 8) nil nil 0))
          (units (%image-units))
          (static (%static-base))
-         (boot (%memory-word (+ static 2040)))
+         (boot (%memory-word (+ static #.(djos-constants:static-offset :boot-member-count))))
          (members (+ boot (length units)))
          (extra (+ 192 (* 32 members)))
          (header (make-array (+ extra 16) :element-type '(unsigned-byte 8) :initial-element 0))
@@ -708,8 +708,8 @@ Returns its length."
             (%put-u64 header (+ entry 16) (%kernel-crc32 object length))
             (%put-u64 header (+ entry 24) code)))
         (setq i (+ i 1))))
-    (%put-u64 header extra (%memory-word (+ static 8192)))
-    (%put-u64 header (+ extra 8) (%memory-word (+ static 184)))
+    (%put-u64 header extra (%memory-word (+ static #.(djos-constants:static-offset :tls-next))))
+    (%put-u64 header (+ extra 8) (%memory-word (+ static #.(+ (djos-constants:static-offset :gc-state) 56)))) ; the collection count
     (with-open-file (out pathname :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
       (write-sequence (%frame-header 0 (length header) (%crc32 header)) out)
       (write-sequence header out)
@@ -737,7 +737,7 @@ installs its heap and calls TOPLEVEL, a function of no arguments, after *INIT-HO
 values."
   (dolist (hook *save-hooks*) (funcall hook))
   (let ((toplevel (if (functionp toplevel) toplevel (fdefinition toplevel))))
-    (%static-set 13 (lambda () (%image-start toplevel))))
+    (%static-set #.(djos-constants:static-root :image-start) (lambda () (%image-start toplevel))))
   (let ((heap (%image-snapshot)))
     (unless heap (error "Generation 3 has no room for the image."))
     (let ((length (%write-image pathname heap)))
@@ -758,13 +758,13 @@ values."
 (defun keyboard-layout ()
   "The layout the PS/2 and Hyper-V keyboards are read in: :QWERTY or :LISP-DVORAK (Dvorak with
 ( ) unshifted where Dvorak has [ ], [ ] shifted there, { } on shift-9 and shift-0)."
-  (nth (%mem-ref32 (+ (%static-base) 4096 216)) %*keyboard-layouts*))
+  (nth (%mem-ref32 (+ (%static-base) #.(djos-constants:static-offset :console) #.(djos-constants:console-offset :keymap))) %*keyboard-layouts*))
 
 (defun set-keyboard-layout (layout)
   "Reads the PS/2 and Hyper-V keyboards in LAYOUT (see KEYBOARD-LAYOUT) from now on; returns it."
   (let ((index (position layout %*keyboard-layouts*)))
     (unless index (error "No keyboard layout ~S; there are ~{~S~^, ~}." layout %*keyboard-layouts*))
-    (%mem-set32 (+ (%static-base) 4096 216) index)
+    (%mem-set32 (+ (%static-base) #.(djos-constants:static-offset :console) #.(djos-constants:console-offset :keymap)) index)
     layout))
 
 (import '(cold-boot load-warm-modules fasload fasl-binary-equal listener quit

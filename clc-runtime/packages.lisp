@@ -257,7 +257,7 @@
        (dolist (table (list (%object-ref p 5) (%object-ref p 6)))
          (dolist (s (%table-symbols table))
            (when (eq (%symbol-ref s 4) p) (%symbol-set s 4 nil))))
-       (%static-set 10 (remove p (%raw-call %registry)))
+       (%static-set #.(djos-constants:static-root :runtime-registry) (remove p (%raw-call %registry)))
        (%object-set p 1 nil)
        t))))
 

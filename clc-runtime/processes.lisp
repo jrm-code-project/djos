@@ -141,10 +141,10 @@ a constant's name compiles to its value and the code is CASE's."
 (defconstant %+sys-epoll-pwait2+ 441)
 
 ;; what the kernel hands %SYSCALL, in the frame's vector slot (D85, D86, D87)
-(defconstant %+frame-system-call+ 0 "A SYSCALL instruction.")
-(defconstant %+frame-exception+ #x100 "An exception in ring 3; its vector is in the thread block (D86).")
-(defconstant %+frame-signal+ #x101 "A signal to deliver before the thread returns to ring 3 (D87).")
-(defconstant %+frame-sigreturn+ #x102 "Set by rt_sigreturn: the kernel keeps RAX as restored (D87).")
+(defconstant %+frame-system-call+ #.djos-constants:+frame-system-call+ "A SYSCALL instruction.")
+(defconstant %+frame-exception+ #.djos-constants:+frame-exception+ "An exception in ring 3; its vector is in the thread block (D86).")
+(defconstant %+frame-signal+ #.djos-constants:+frame-signal+ "A signal to deliver before the thread returns to ring 3 (D87).")
+(defconstant %+frame-sigreturn+ #.djos-constants:+frame-sigreturn+ "Set by rt_sigreturn: the kernel keeps RAX as restored (D87).")
 (defconstant %+user-limit+ #x800000000000 "The end of ring 3's addresses: the lower half's canonical limit.")
 
 ;; open and fcntl
@@ -1143,8 +1143,8 @@ that is none of DJOS's files (D89)."
 ;;; System calls
 
 (defun %frame-word (frame offset)
-  "The signed 64-bit word at OFFSET in a system call's frame (RAX 0, RCX 8, RDX 16, RBX 24, RBP 40,
-RSI 48, RDI 56, R8 64, R9 72, R10 80, R11 88)."
+  "The signed 64-bit word at OFFSET in a system call's frame (DJOS-CONSTANTS:*FRAME-FIELDS*); also
+used for the 64-bit fields of a thread block."
   (let ((low (%mem-ref32 (+ frame offset))) (high (%mem-ref32 (+ frame offset 4))))
     (+ low (ash (if (logbitp 31 high) (- high #x100000000) high) 32))))
 
@@ -1159,12 +1159,14 @@ to deliver (#x101, D87), with its frame's address and its block.  Returns a syst
 to resume after an exception or signal, or NIL to end the thread."
   (let* ((task (%task-of-thread (%current-thread-object)))
          (process (and task (%task-process task)))
-         (kind (%frame-word frame 128)))
+         (kind (%frame-word frame #.(djos-constants:frame-offset :vector))))
     (when (and task (eql (%task-block task) 0)) (setf (%task-block task) block))
     (cond ((and (/= kind %+frame-system-call+) (null process))
            ;; a ring-3 thread without a process (the kernel's tests): reported, and it ends
            (format *error-output* "~&DJOS: a thread took exception ~D at RIP ~X, CR2 ~X; the thread ends~%"
-                   (%mem-ref32 (+ block #x78)) (%frame-word frame 136) (%frame-word block #x90))
+                   (%mem-ref32 (+ block #.(djos-constants:thread-offset :fault)))
+                   (%frame-word frame #.(djos-constants:frame-offset :rip))
+                   (%frame-word block #.(djos-constants:thread-offset :fault-address)))
            nil)
           ((null process) (- %+enosys+))
           (t
@@ -1178,7 +1180,7 @@ to resume after an exception or signal, or NIL to end the thread."
                      (error (condition)
                        (ignore-errors
                         (format *error-output* "~&;; ~:[system call ~D~;~*an exception~] of ~A failed: ~A~%"
-                                (/= kind %+frame-system-call+) (%frame-word frame 0) (process-path process) condition))
+                                (/= kind %+frame-system-call+) (%frame-word frame #.(djos-constants:frame-offset :rax)) (process-path process) condition))
                        (if (= kind %+frame-system-call+)
                            (- %+efault+)
                            (progn (%process-end process nil %+sigsegv+) nil))))))
@@ -1215,9 +1217,13 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
 
 (defun %syscall-dispatch (task frame block)
   (let* ((process (%task-process task))
-         (number (%frame-word frame 0))
-         (a0 (%frame-word frame 56)) (a1 (%frame-word frame 48)) (a2 (%frame-word frame 16))
-         (a3 (%frame-word frame 80)) (a4 (%frame-word frame 64)) (a5 (%frame-word frame 72))
+         (number (%frame-word frame #.(djos-constants:frame-offset :rax)))
+         (a0 (%frame-word frame #.(djos-constants:frame-offset :rdi)))
+         (a1 (%frame-word frame #.(djos-constants:frame-offset :rsi)))
+         (a2 (%frame-word frame #.(djos-constants:frame-offset :rdx)))
+         (a3 (%frame-word frame #.(djos-constants:frame-offset :r10)))
+         (a4 (%frame-word frame #.(djos-constants:frame-offset :r8)))
+         (a5 (%frame-word frame #.(djos-constants:frame-offset :r9)))
          (space (process-space process))
          (root (process-root process)))
     (declare (ignorable a4 a5))
@@ -1311,7 +1317,7 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
         (%+sys-sched-getaffinity+
          (if (< a1 8) (- %+einval+)
              (let ((b (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0)))
-               (%put-u64 b 0 (1- (ash 1 (max 1 (min 64 (%interrupt-field 176))))))
+               (%put-u64 b 0 (1- (ash 1 (max 1 (min 64 (%interrupt-field #.(djos-constants:interrupt-offset :cpus-online)))))))
                (if (%user-write space a2 b) 8 (- %+efault+)))))
         (%+sys-getrlimit+ (%put-rlimit space a0 a1))
         (%+sys-setrlimit+ 0)
@@ -1509,11 +1515,11 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
         (%+sys-getppid+ (let ((parent (process-parent process))) (if parent (process-pid parent) 1)))
         (%+sys-arch-prctl+
          (%constant-case a0
-           (%+arch-set-fs+ (%mem-set32 (+ block #xB8) (ldb (byte 32 0) a1))
-                           (%mem-set32 (+ block #xBC) (ldb (byte 32 32) a1))
+           (%+arch-set-fs+ (%mem-set32 (+ block #.(djos-constants:thread-offset :fs-base)) (ldb (byte 32 0) a1))
+                           (%mem-set32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4)) (ldb (byte 32 32) a1))
                            0)
-           (%+arch-get-fs+ (if (%user-write-u64 space a1 (+ (%mem-ref32 (+ block #xB8))
-                                                            (ash (%mem-ref32 (+ block #xBC)) 32)))
+           (%+arch-get-fs+ (if (%user-write-u64 space a1 (+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :fs-base)))
+                                                            (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32)))
                                0 (- %+efault+)))
            (t (- %+einval+))))
         (%+sys-gettid+ (%task-tid task))
@@ -1632,9 +1638,9 @@ was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last
 and the thread goes on (T); anything else is a signal, which a handler the program installed takes,
 else it ends the process (NIL)."
   (let* ((process (%task-process task))
-         (vector (%mem-ref32 (+ block #x78)))
-         (code (%frame-word block #x88))
-         (address (%frame-word block #x90)))
+         (vector (%mem-ref32 (+ block #.(djos-constants:thread-offset :fault))))
+         (code (%frame-word block #.(djos-constants:thread-offset :fault-code)))
+         (address (%frame-word block #.(djos-constants:thread-offset :fault-address))))
     (when (= vector 14)
       (let ((filled
               (call-with-mutex
@@ -1664,7 +1670,7 @@ else it ends the process (NIL)."
           (%push-signal-frame task frame block signal action
                               ;; si_code: the page fault's, else the kernel's
                               (if (= vector 14) (if (logbitp 0 code) %+segv-accerr+ %+segv-maperr+) %+si-kernel+)
-                              (if (= vector 14) address (%frame-word frame 136)))
+                              (if (= vector 14) address (%frame-word frame #.(djos-constants:frame-offset :rip))))
           (progn (%process-end process nil signal) nil)))))
 
 (defun %process-end (process exit-code signal)
@@ -1689,7 +1695,7 @@ next return to ring 3 (D86, D87)."
 (defun %kill-task (task)
   (let ((block (%task-block task)))
     (unless (eql block 0)
-      (%mem-set32 (+ block #x7C) 1)
+      (%mem-set32 (+ block #.(djos-constants:thread-offset :kill)) 1)
       (%wake-task task))))
 
 ;;; Waiting (D87): a task blocks on its thread block's :WAKE word, which every waker changes
@@ -1701,22 +1707,22 @@ next return to ring 3 (D86, D87)."
   (let ((block (%task-block task)))
     (unless (eql block 0)
       (call-with-mutex %*wake-lock*
-                       (lambda () (%mem-set32 (+ block #x60) (logand (1+ (%mem-ref32 (+ block #x60))) #xFFFFFFFF)))))))
+                       (lambda () (%mem-set32 (+ block #.(djos-constants:thread-offset :wake)) (logand (1+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :wake)))) #xFFFFFFFF)))))))
 
 (defun %task-wait (block deadline test)
   "Blocks the running task, whose thread block is BLOCK, until TEST returns true (:DONE), a signal to
 deliver or the end of its process interrupts (:INTERRUPTED) or the monotonic clock passes DEADLINE
 (nanoseconds; :TIMEOUT; NIL waits without one)."
   (do () (nil)
-    (let ((seen (%mem-ref32 (+ block #x60))))
+    (let ((seen (%mem-ref32 (+ block #.(djos-constants:thread-offset :wake)))))
       (cond ((funcall test) (return :done))
-            ((or (/= 0 (%mem-ref32 (+ block #x7C))) (/= 0 (%mem-ref32 (+ block #x64))))
+            ((or (/= 0 (%mem-ref32 (+ block #.(djos-constants:thread-offset :kill)))) (/= 0 (%mem-ref32 (+ block #.(djos-constants:thread-offset :signal)))))
              ;; a stop is taken in place, and the wait goes on after SIGCONT (D92)
-             (unless (and (= 0 (%mem-ref32 (+ block #x7C))) (%stops-in-wait block))
+             (unless (and (= 0 (%mem-ref32 (+ block #.(djos-constants:thread-offset :kill)))) (%stops-in-wait block))
                (return :interrupted)))
             ((and deadline (>= (%monotonic-ns) deadline)) (return :timeout))
             ;; at most 10 ticks at a time: a tick only approximates a millisecond (as in SLEEP)
-            (t (%wait-word (+ block #x60) seen
+            (t (%wait-word (+ block #.(djos-constants:thread-offset :wake)) seen
                            (if deadline (max 1 (min 10 (ceiling (- deadline (%monotonic-ns)) 1000000))) 10)))))))
 
 ;;; Clocks
@@ -1784,7 +1790,7 @@ deliver or the end of its process interrupts (:INTERRUPTED) or the monotonic clo
     (let ((new (%user-thread-clone space stack
                                    (if (logtest flags %+clone-settls+)
                                        tls
-                                       (+ (%mem-ref32 (+ block #xB8)) (ash (%mem-ref32 (+ block #xBC)) 32)))
+                                       (+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :fs-base))) (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32)))
                                    thread)))
       (cond ((eql new 0)
              (call-with-mutex %*process-lock* (lambda () (setq %*processes* (remove thread %*processes* :key #'car))))
@@ -1906,7 +1912,7 @@ one is.  Under its process's lock."
     (unless (eql block 0)
       (let ((ready (or (/= 0 (logandc2 (%task-pending task) (%task-mask task)))
                        (process-stopped (%task-process task)))))
-        (%mem-set32 (+ block #x64) (if ready 1 0))
+        (%mem-set32 (+ block #.(djos-constants:thread-offset :signal)) (if ready 1 0))
         (when ready (%wake-task task))))))
 
 (defun %signal-update (task)
@@ -1994,10 +2000,10 @@ return to ring 3 or in the wait it is blocked in (D92)."
 (defun %stopped-wait (task)
   "Blocks TASK while its process is stopped: until SIGCONT or the process's end."
   (let ((block (%task-block task)) (process (%task-process task)))
-    (do () ((or (not (process-stopped process)) (/= 0 (%mem-ref32 (+ block #x7C)))))
-      (let ((seen (%mem-ref32 (+ block #x60))))
-        (when (and (process-stopped process) (= 0 (%mem-ref32 (+ block #x7C))))
-          (%wait-word (+ block #x60) seen 100))))))
+    (do () ((or (not (process-stopped process)) (/= 0 (%mem-ref32 (+ block #.(djos-constants:thread-offset :kill))))))
+      (let ((seen (%mem-ref32 (+ block #.(djos-constants:thread-offset :wake)))))
+        (when (and (process-stopped process) (= 0 (%mem-ref32 (+ block #.(djos-constants:thread-offset :kill)))))
+          (%wait-word (+ block #.(djos-constants:thread-offset :wake)) seen 100))))))
 
 (defun %job-control-point (task)
   "Where TASK would take a signal: a pending stop signal with the default action that it does not
@@ -2021,8 +2027,8 @@ block stops its process, and TASK waits while the process is stopped.  True when
   (let ((task (%task-of-thread (%current-thread-object))))
     (and task (eql (%task-block task) block)
          (%job-control-point task)
-         (= 0 (%mem-ref32 (+ block #x64)))
-         (= 0 (%mem-ref32 (+ block #x7C))))))
+         (= 0 (%mem-ref32 (+ block #.(djos-constants:thread-offset :signal))))
+         (= 0 (%mem-ref32 (+ block #.(djos-constants:thread-offset :kill)))))))
 
 (defun %live-tasks (process)
   (remove-if (lambda (task) (or (%task-exited task) (%thread-gone-p (%task-thread task)))) (process-tasks process)))
@@ -2106,7 +2112,7 @@ negative errno."
             (let ((%*demand-process* child)) (%user-write-u32 space child-tid pid)))
           (call-with-mutex %*process-lock* (lambda () (push (cons thread child-task) %*processes*)))
           (call-with-mutex (process-lock parent) (lambda () (push child (process-children parent))))
-          (let ((new (%user-thread-clone space 0 (+ (%mem-ref32 (+ block #xB8)) (ash (%mem-ref32 (+ block #xBC)) 32))
+          (let ((new (%user-thread-clone space 0 (+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :fs-base))) (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32))
                                          thread)))
             (cond ((eql new 0)
                    (call-with-mutex %*process-lock* (lambda () (setq %*processes* (remove thread %*processes* :key #'car))))
@@ -2192,12 +2198,12 @@ on.  A \"#!\" script runs its interpreter."
             (dolist (fd closing) (%fd-close process fd)))
           ;; the thread: the new address space (loaded at its next return to ring 3), registers,
           ;; x87/SSE state and FS base
-          (%frame-set block #xB0 space)
-          (%frame-set block #xB8 0)
-          (dolist (offset '(0 8 16 24 40 48 56 64 72 80 88 96 104 112 120)) (%frame-set frame offset 0))
-          (%frame-set frame 136 start)
-          (%frame-set frame 152 #x202)
-          (%frame-set frame 160 rsp)
+          (%frame-set block #.(djos-constants:thread-offset :cr3) space)
+          (%frame-set block #.(djos-constants:thread-offset :fs-base) 0)
+          (dolist (offset '#.(mapcar #'djos-constants:frame-offset '(:rax :rcx :rdx :rbx :rbp :rsi :rdi :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15))) (%frame-set frame offset 0))
+          (%frame-set frame #.(djos-constants:frame-offset :rip) start)
+          (%frame-set frame #.(djos-constants:frame-offset :rflags) #x202)
+          (%frame-set frame #.(djos-constants:frame-offset :rsp) rsp)
           (let ((image (- block 512)))
             (dotimes (i 128) (%mem-set32 (+ image (* 4 i)) 0))
             (%mem-set32 image #x37F)                        ; FCW
@@ -2358,7 +2364,7 @@ before, which its sigreturn restores.  -EINTR, or -EFAULT when MASK could not be
     b))
 
 (defun %sys-sigaltstack (task frame new old)
-  (let ((space (process-space (%task-process task))) (sp (%frame-word frame 160)))
+  (let ((space (process-space (%task-process task))) (sp (%frame-word frame #.(djos-constants:frame-offset :rsp))))
     (when (and (/= old 0) (not (%user-write space old (%altstack-bytes task sp))))
       (return-from %sys-sigaltstack (- %+efault+)))
     (if (= new 0)
@@ -2377,7 +2383,8 @@ before, which its sigreturn restores.  -EINTR, or -EFAULT when MASK could not be
 
 ;; struct sigcontext's general registers, in its order, as offsets in the kernel's frame: R8-R15,
 ;; RDI, RSI, RBP, RBX, RDX, RAX, RCX, RSP, RIP, RFLAGS
-(defparameter %*sigcontext-registers* '(64 72 80 88 96 104 112 120 56 48 40 24 16 0 8 160 136 152))
+(defparameter %*sigcontext-registers* '#.(mapcar #'djos-constants:frame-offset
+                   '(:r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15 :rdi :rsi :rbp :rbx :rdx :rax :rcx :rsp :rip :rflags)))
 
 (defun %fxsave-image (block)
   "The 512 bytes of ring 3's x87/SSE state, saved at the top of the thread's kernel stack."
@@ -2391,14 +2398,14 @@ take it."
   (destructuring-bind (handler flags restorer mask) action
     (let* ((process (%task-process task))
            (space (process-space process))
-           (rsp (%frame-word frame 160))
+           (rsp (%frame-word frame #.(djos-constants:frame-offset :rsp)))
            (alternate (and (logtest flags %+sa-onstack+) (/= (%task-altstack-flags task) %+ss-disable+)
                            (not (%on-altstack-p task rsp))))
            (top (if alternate (+ (%task-altstack-sp task) (%task-altstack-size task)) (- rsp 128)))
            (fpstate (logandc2 (- top 512) 63))
            (start (- (logandc2 (- fpstate 440) 15) 8))
            (b (make-array 440 :element-type '(unsigned-byte 8) :initial-element 0))
-           (vector (%mem-ref32 (+ block #x78))))
+           (vector (%mem-ref32 (+ block #.(djos-constants:thread-offset :fault)))))
       (%put-u64 b 0 restorer)                                  ; the handler's return address
       (%put-u64 b 8 6)                                         ; uc_flags: UC_SIGCONTEXT_SS, UC_STRICT_RESTORE_SS
       (replace b (%altstack-bytes task rsp) :start1 24)        ; uc_stack
@@ -2406,8 +2413,8 @@ take it."
         (dolist (offset %*sigcontext-registers*)
           (%put-u64 b (+ 48 (* 8 i)) (%frame-word frame offset))
           (incf i)))
-      (%put-u64 b (+ 48 144) (logior (%frame-word frame 144) (ash (%frame-word frame 168) 48)))
-      (%put-u64 b (+ 48 152) (if (= code %+si-kernel+) 0 (%frame-word block #x88)))   ; err
+      (%put-u64 b (+ 48 144) (logior (%frame-word frame #.(djos-constants:frame-offset :cs)) (ash (%frame-word frame #.(djos-constants:frame-offset :ss)) 48)))
+      (%put-u64 b (+ 48 152) (if (= code %+si-kernel+) 0 (%frame-word block #.(djos-constants:thread-offset :fault-code))))   ; err
       (%put-u64 b (+ 48 160) (if (= code %+si-kernel+) 0 vector))                       ; trapno
       (%put-u64 b (+ 48 168) (or (%task-saved-mask task) (%task-mask task)))     ; oldmask
       (%put-u64 b (+ 48 176) address)                                           ; cr2
@@ -2419,13 +2426,13 @@ take it."
       (unless (and (%user-write space start b) (%user-write space fpstate (%fxsave-image block)))
         (%process-end process nil %+sigsegv+)
         (return-from %push-signal-frame nil))
-      (%frame-set frame 136 handler)
-      (%frame-set frame 160 start)
-      (%frame-set frame 56 signal)
-      (%frame-set frame 48 (+ start 312))
-      (%frame-set frame 16 (+ start 8))
-      (%frame-set frame 0 0)
-      (%frame-set frame 152 (logior #x202 (logandc2 (%frame-word frame 152) #x40500)))   ; no DF, TF or AC
+      (%frame-set frame #.(djos-constants:frame-offset :rip) handler)
+      (%frame-set frame #.(djos-constants:frame-offset :rsp) start)
+      (%frame-set frame #.(djos-constants:frame-offset :rdi) signal)
+      (%frame-set frame #.(djos-constants:frame-offset :rsi) (+ start 312))
+      (%frame-set frame #.(djos-constants:frame-offset :rdx) (+ start 8))
+      (%frame-set frame #.(djos-constants:frame-offset :rax) 0)
+      (%frame-set frame #.(djos-constants:frame-offset :rflags) (logior #x202 (logandc2 (%frame-word frame #.(djos-constants:frame-offset :rflags)) #x40500)))   ; no DF, TF or AC
       (call-with-mutex
        (process-lock process)
        (lambda ()
@@ -2468,7 +2475,7 @@ goes to its handler (T), is dropped (T), or ends the process (NIL)."
            t)
           ((or (null action) (eql (first action) %+sig-dfl+))
            (if (%default-ignored-p signal) t (progn (%process-end process nil signal) nil)))
-          (t (%mem-set32 (+ block #x78) 0)
+          (t (%mem-set32 (+ block #.(djos-constants:thread-offset :fault)) 0)
              ;; from this process
              (%push-signal-frame task frame block signal action (ldb (byte 32 0) %+si-tkill+) (process-pid process))))))
 
@@ -2477,7 +2484,7 @@ goes to its handler (T), is dropped (T), or ends the process (NIL)."
 the stack pointer saved, the handler's changes included.  The frame's vector slot tells the kernel
 to keep RAX as restored."
   (let* ((process (%task-process task)) (space (process-space process))
-         (uc (%frame-word frame 160))
+         (uc (%frame-word frame #.(djos-constants:frame-offset :rsp)))
          (b (%user-read space uc 304)))
     (unless b
       (%process-end process nil %+sigsegv+)
@@ -2488,7 +2495,7 @@ to keep RAX as restored."
           (%frame-set frame offset (%u64 b (+ 40 (* 8 i)))))
         (incf i)))
     ;; RFLAGS: the bits a program may change (CF PF AF ZF SF TF DF OF AC), IF on
-    (%frame-set frame 152 (logior #x202 (logand (%u64 b (+ 40 (* 8 17))) #x40DD5)))
+    (%frame-set frame #.(djos-constants:frame-offset :rflags) (logior #x202 (logand (%u64 b (+ 40 (* 8 17))) #x40DD5)))
     (let ((fpstate (%u64 b (+ 40 184))))
       (unless (eql fpstate 0)
         (let ((image (%user-read space fpstate 512)))
@@ -2503,13 +2510,13 @@ to keep RAX as restored."
      (lambda ()
        (setf (%task-mask task) (logandc2 (%u64 b 296) %+unblockable+))
        (%signal-update-locked task)))
-    (unless (%on-altstack-p task (%frame-word frame 160))
+    (unless (%on-altstack-p task (%frame-word frame #.(djos-constants:frame-offset :rsp)))
       (if (logtest (%u32 b 24) %+ss-disable+)
           (setf (%task-altstack-flags task) %+ss-disable+)
           (when (>= (%u64 b 32) 2048)
             (setf (%task-altstack-sp task) (%u64 b 16) (%task-altstack-size task) (%u64 b 32)
                   (%task-altstack-flags task) 0))))
-    (%frame-set frame 128 %+frame-sigreturn+)
+    (%frame-set frame #.(djos-constants:frame-offset :vector) %+frame-sigreturn+)
     t))
 
 ;;; The console as a terminal (D91): termios, a line discipline run by an input thread while a
@@ -2918,7 +2925,7 @@ what became ready since it last reported."
                      (- %+efault+))))))))
 
 (defun %syscall-install ()
-  (%static-set 15 #'%syscall))
+  (%static-set #.(djos-constants:static-root :syscall) #'%syscall))
 
 (%syscall-install)
 (push '%syscall-install *init-hooks*)
@@ -3014,7 +3021,7 @@ terminal, which it reads what is typed from, and its group is the terminal's for
                (let ((block (%user-thread-create space start rsp thread)))
                  (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
                  (setf (thread-block thread) block
-                       (thread-id thread) (%mem-ref32 (+ block #xE8))
+                       (thread-id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))
                        (%task-block task) block
                        started t))))
         (when (and started (process-terminal process))
@@ -3077,7 +3084,7 @@ at its next return to ring 3, within a timer tick if it runs there."
 (defun pool-frames-used ()
   "Frames of the kernel's frame pool in use: page tables and pages of address spaces, and of memory
 regions (D70, D86)."
-  (%interrupt-field 312))
+  (%interrupt-field #.(djos-constants:interrupt-offset :frames-used)))
 
 (import '(run-program process process-p process-status process-exit-code process-signal process-path
           process-pid process-wait process-kill process-alive-p pool-frames-used)

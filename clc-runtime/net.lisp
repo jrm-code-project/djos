@@ -104,7 +104,7 @@ and enables MSI-X with every other entry masked; true, or NIL without an MSI-X c
              (table (%map-mmio (+ (%pci-bar bus device function (logand place 7)) (logand place (lognot 7)))
                                (* 16 entries)))
              ;; the boot CPU's APIC ID, in its per-CPU block (kernel.lisp *CPU-FIELDS*)
-             (apic-id (%mem-ref32 (+ (%interrupt-field 192) #x10))))
+             (apic-id (%mem-ref32 (+ (%interrupt-field #.(djos-constants:interrupt-offset :cpu-base)) #.(djos-constants:cpu-offset :apic-id)))))
         (dotimes (i entries) (%mem-set32 (+ table (* 16 i) 12) 1))
         (%mem-set32 table (logior #xFEE00000 (ash apic-id 12)))
         (%mem-set32 (+ table 4) 0)

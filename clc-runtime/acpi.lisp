@@ -127,12 +127,12 @@
 
 (defun %online-apic-ids ()
   "The APIC IDs of the CPUs online (the kernel's per-CPU blocks; D45 step 5)."
-  (let ((base (%interrupt-field 192)) (count (max 1 (%interrupt-field 176))))
+  (let ((base (%interrupt-field #.(djos-constants:interrupt-offset :cpu-base))) (count (max 1 (%interrupt-field #.(djos-constants:interrupt-offset :cpus-online)))))
     (if (zerop base)
         '()
         (let ((ids '()))
           (dotimes (k count (nreverse ids))
-            (push (%mem-ref32 (+ base (* k #x9000) #x10)) ids))))))
+            (push (%mem-ref32 (+ base (* k #.djos-constants:+cpu-block-bytes+) #.(djos-constants:cpu-offset :apic-id))) ids))))))
 
 (defun machine-cpus ()
   "The CPUs: those the MADT lists, each as (:apic-id N :enabled T/NIL :online T/NIL), followed by
@@ -163,7 +163,7 @@ APIC owns GSI.  Level-triggered lines are refused: raw handlers do not quiet the
         (declare (ignore id entries))
         (let ((window (%map-mmio address 4096))
               (pin (- gsi base))
-              (apic-id (or apic-id (%mem-ref32 (+ (%interrupt-field 192) #x10)))))
+              (apic-id (or apic-id (%mem-ref32 (+ (%interrupt-field #.(djos-constants:interrupt-offset :cpu-base)) #.(djos-constants:cpu-offset :apic-id))))))
           (%mem-set32 window (+ #x11 (* 2 pin))) (%mem-set32 (+ window 16) (ash apic-id 24))
           (%mem-set32 window (+ #x10 (* 2 pin)))
           (%mem-set32 (+ window 16) (logior vector (if (eq polarity :low) (ash 1 13) 0)))

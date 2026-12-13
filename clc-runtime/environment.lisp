@@ -222,7 +222,7 @@
 (defvar %*tsc-per-second* nil)
 
 (defun %interrupt-field (offset)
-  ;; a 64-bit field of the kernel's interrupt state block (kernel.lisp *INTERRUPT-FIELDS*), signed: a
+  ;; a 64-bit field of the kernel's interrupt state block (DJOS-CONSTANTS:*INTERRUPT-FIELDS*), signed: a
   ;; canonical address in the upper half, such as the entry area's (D85), is a negative fixnum
   (let* ((address (+ (%interrupt-state) offset))
          (high (%mem-ref32 (+ address 4))))
@@ -230,19 +230,19 @@
 
 (defun %interrupt-counter-address (vector)
   ;; the word the kernel's raw handler of device VECTOR counts its interrupts in (D47)
-  (+ (%interrupt-state) 1024 (* 8 vector)))
+  (+ (%interrupt-state) #.djos-constants:+device-counters-offset+ (* 8 vector)))
 
 (defun %interrupt-count (vector)
   (%mem-ref32 (%interrupt-counter-address vector)))
 
 (defun %timer-ticks ()
   ;; timer interrupts taken since boot (1000 a second), 0 when the kernel runs without interrupts
-  (%interrupt-field 0))
+  (%interrupt-field #.(djos-constants:interrupt-offset :ticks)))
 
 (defun %calibrate-tsc ()
   ;; the kernel's calibration (PIT or Hyper-V) when it has one, otherwise the time-stamp counts
   ;; over one second of the real-time clock
-  (let ((per-ms (%interrupt-field 32)))
+  (let ((per-ms (%interrupt-field #.(djos-constants:interrupt-offset :tsc-per-ms))))
     (when (plusp per-ms)
       (return-from %calibrate-tsc
         ;; %READ-TSC counts a quarter of the time-stamp counter, to stay a fixnum

@@ -53,7 +53,7 @@ backtrace needs it.")
         (note (list 'setf s))))
     ;; each linked unit's code (the unit table, static root slot 12, D65): its start marks code
     ;; before its first global function (its toplevel forms), its end code that is no unit's
-    (let ((table (%static-ref 12)))
+    (let ((table (%static-ref #.(djos-constants:static-root :unit-table))))
       (when (and (integerp table) (plusp table))
         (dotimes (i (%stack-word table))
           (let ((code (%stack-word (+ table 32 (* 32 i))))

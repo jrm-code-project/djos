@@ -45,7 +45,7 @@
 
 (defun %word64 (address) (logior (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
 
-(defun %console-block () (+ (%static-base) 4096))
+(defun %console-block () (+ (%static-base) #.(djos-constants:static-offset :console)))
 
 (defun gop-framebuffer ()
   "The GOP mode the UEFI stage recorded (a console kernel), as a framebuffer, or NIL."

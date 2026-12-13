@@ -25,7 +25,13 @@
            "+ALIEN-STACK-BYTES+" "+DMA-POOL-DEFAULT+" "+NT-POOL-DEFAULT+"
            "+RESERVE-PAGES+" "+SECTION-NAME-MAX+"
            "TAG-OF" "POINTER-DESCRIPTOR?" "FIXNUM-DESCRIPTOR"
-           "CARD-INDEX" "BIASED-CARD-TABLE-BASE"))
+           "CARD-INDEX" "BIASED-CARD-TABLE-BASE"
+           ;; the layouts the kernel, the compilers and the runtime share
+           "*STATIC-FIELDS*" "STATIC-OFFSET" "STATIC-ADDRESS" "*STATIC-ROOTS*" "STATIC-ROOT" "STATIC-ROOT-ADDRESS"
+           "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
+           "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
+           "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+" "+FRAME-SIGRETURN+"
+           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+"))
 
 (in-package "DJOS-CONSTANTS")
 
@@ -132,3 +138,224 @@
 
 (defun biased-card-table-base (card-table-address &optional (arena-base +arena-base+))
   (- card-table-address (card-index arena-base)))
+
+;;; ---- Layouts the kernel, the compilers and the runtime share
+;;;
+;;; Each table is a plist of field names and byte offsets; FOO-OFFSET looks a field up and signals
+;;; an error for a name the table lacks.  The kernel builds memory operands from them (kernel.lisp
+;;; THREAD-FIELD, CPU-FIELD, INTERRUPT-FIELD, CONSOLE), CLC names its thread-block constants with
+;;; them (clc-codegen.lisp), and the runtime reads them at read time, #.(djos-constants:...), so its
+;;; code holds the same immediates it would with the numbers written out.
+
+(defun %field-offset (table field what)
+  (or (getf table field) (error "No ~A field ~S." what field)))
+
+(defparameter *static-fields*
+  '(:gc-state 128                        ; the GC state block, then the generation table (kernel.lisp)
+    :roots 1024                          ; the 16 static root slots, 8 bytes each (*STATIC-ROOTS*)
+    :boot-member-count 2040              ; members the kernel linked at boot (COLD.md 6.3)
+    :member-table 2048                   ; loaded members: a count, then (object, text) address pairs
+    :name-buffer-a 3200                  ; scratch for an undefined symbol's name
+    :name-buffer-b 3232                  ; scratch for a candidate definition's name
+    :runtime-load-heap 3264              ; R15 while LOAD-BUNDLE runs for compiled code, else 0
+    :image-scratch 3280                  ; twelve words for :IMAGE-SNAPSHOT/:IMAGE-INSTALL
+    :resolve-soft 3376                   ; not 0 while RESOLVE-NAME may yield 0 for an unknown name
+    :export-thunks 3384                  ; the export thunks' address (D58)
+    :boot-info 3392                      ; the boot information block (BOOT.md 2)
+    :console 4096                        ; the console block (*CONSOLE-FIELDS*)
+    :tls-next 8192                       ; the next TLS index to hand out (D45 step 3)
+    :tls-lock 8200                       ; the lock over it
+    :interrupt-state 12288)              ; the interrupt state block (*INTERRUPT-FIELDS*)
+  "Byte offsets from +STATIC-BASE+ of the blocks in static space.")
+
+(defun static-offset (field)
+  "The offset from +STATIC-BASE+ of FIELD of *STATIC-FIELDS*."
+  (%field-offset *static-fields* field "static-space"))
+
+(defun static-address (field)
+  "The address in static space of FIELD of *STATIC-FIELDS*."
+  (+ +static-base+ (static-offset field)))
+
+(defparameter *static-roots*
+  '(:packages 0 :current-package 1 :gensym-counter 2 :keyword 3 :common-lisp 4 ; an image's roots
+    :values-transfer 5                   ; the old compiler's multiple values (compiler.lisp)
+    :guard 6                             ; 6-8: the REPL guard
+    :storage 9                           ; the old OS's storage state (storage.lisp ST-REF)
+    :runtime-registry 10                 ; CLC: the runtime's package registry
+    :runtime-error 11                    ; CLC: the function a runtime error calls
+    :unit-table 12                       ; CLC: the units linked (D65)
+    :image-start 13                      ; CLC: what a saved image runs first (D65)
+    :region-fault 14                     ; the function a page fault in the region window calls (D70)
+    :syscall 15)                         ; the function a ring-3 thread's entries call (D85)
+  "The static root slots (GC roots at STATIC-ADDRESS :ROOTS), by name.")
+
+(defun static-root (name)
+  "The index of the static root slot NAME."
+  (%field-offset *static-roots* name "static root"))
+
+(defun static-root-address (name)
+  "The address of the static root slot NAME."
+  (+ (static-address :roots) (* +word-bytes+ (static-root name))))
+
+(defparameter *console-fields*
+  '(:flags 0                             ; +console-uart+ | +console-framebuffer+ | +console-keyboard+
+    :fb-base 8 :stride 16 :cols 24 :rows 32 :col 40 :row 48 :shadow 56 :width 64 :height 72
+    :keyboard 80                         ; 1 left shift, 2 right shift, 4 ctrl, 8 caps lock, 16 E0 prefix
+    :line-length 88 :line-position 96 :line-ready 104
+    :last-output 112                     ; last byte sent to the UART (for LF -> CRLF)
+    :escape 120                          ; 0, 1 after ESC, 2 inside a CSI sequence
+    :runtime 128                         ; EFI_RUNTIME_SERVICES, for ResetSystem
+    :last-input 136 :foreground 144 :background 152
+    :guard 160                           ; the unmapped 2 MiB page below the Lisp stack (or 0)
+    :dma-next 168 :dma-limit 176         ; the DMA pool (DATA-DISK.md 10.1): next free byte, end
+    :map-extra 184                       ; page attribute bits :MAP-RANGE adds (#x18 = uncached)
+    :vkbd-ring 192 :vkbd-mask 200        ; the Hyper-V synthetic keyboard (VMBUS.LISP): inbound ring
+                                         ; header (0 when there is none), ring data bytes - 1
+    :pixel-format 208                    ; the GOP mode's PixelFormat: 0 RGBX, 1 BGRX (D82)
+    :keymap 216                          ; the keyboard layout: its index in *KEYBOARD-LAYOUTS* (D84)
+    ;; the runlight (D83): on (0/1), the pill's top left pixel, the framebuffer's stride and pixel
+    ;; format, the state shown (#xFF none), and how often each state 0-4 was painted
+    :runlight-on 2048 :runlight-address 2056 :runlight-stride 2064 :runlight-format 2072
+    :runlight-state 2080 :runlight-counts 2088
+    :line 256)                           ; the line-edit buffer
+  "Byte offsets of the console block's fields.")
+
+(defun console-offset (field)
+  (%field-offset *console-fields* field "console"))
+
+(defparameter *interrupt-fields*
+  '(:ticks 0                             ; timer interrupts taken
+    :lapic-mode 8                        ; 0 no local APIC, 1 xAPIC (MMIO), 2 x2APIC (MSRs)
+    :lapic-base 16                       ; xAPIC register window (physical = virtual, uncached)
+    :lapic-per-ms 24                     ; local APIC timer counts per millisecond (divide by 1)
+    :tsc-per-ms 32                       ; time-stamp counts per millisecond, or 0 if unknown
+    :unexpected 40                       ; interrupts taken on a vector nothing handles
+    :last-vector 48                      ; the last such vector
+    :enabled 56                          ; 1 once the timer runs and RFLAGS.IF is set
+    :source 64                           ; calibration: 0 none (guessed), 1 PIT, 2 Hyper-V MSRs
+    ;; the scheduler (D45 steps 4-5; OS.md 6)
+    :scheduler 72                        ; 1 once the scheduler runs (GS = the CPU's block)
+    :thread-zero 80                      ; thread 0's block
+    :thread-count 88                     ; threads in the ring
+    :heap-next 96                        ; boot heap for thread areas (R15 stays thread 0's)
+    :heap-limit 104                      ; end of the boot heap's region (at most static space)
+    :free-areas 112                      ; blocks of dead threads, linked through word 0
+    :next-thread-id 120
+    :switches 128                        ; context switches so far
+    ;; SMP (D45 step 5; OS.md 3, 7, 8)
+    :kernel-lock 136                     ; the per-CPU block holding the kernel lock, or 0
+    :kernel-lock-depth 144               ; its nesting depth
+    :kernel-lock-flags 152               ; the holder's RFLAGS from before it took the lock
+    :sched-lock 160                      ; raw spinlock over the ring and each thread's CPU
+    :stop-requested 168                  ; 1 while a collection stops the world
+    :cpus-online 176
+    :cpu-next 184                        ; per-CPU blocks handed out (the BSP's is 0)
+    :cpu-base 192                        ; the per-CPU blocks, +MAX-CPUS+ of +CPU-BLOCK-BYTES+ (D85: in the entry area)
+    :idtr 200                            ; the BSP's IDTR (10 bytes), for the APs
+    :gdtr 216                            ; the BSP's GDTR (10 bytes)
+    :card-base 232                       ; R12 (the biased card table), for the APs
+    :trampoline 240                      ; the AP start-up page below 1 MiB, or 0
+    ;; device interrupts (D47; OS.md 4.1, HAL.md 6.4)
+    :next-vector 248                     ; the next device vector to hand out
+    ;; TLB (D64): bumped by each unmap; a CPU behind it flushes before it switches to a thread
+    :tlb-generation 256
+    ;; memory regions (D70; OS.md 9.1)
+    :region-frames 264                   ; frames of the pool mapped by regions now
+    :frame-next 272                      ; the frame pool's current 2 MiB chunk: next frame
+    :frame-limit 280                     ; and its end
+    :free-frames 288                     ; frames given back by unmaps, linked through word 0
+    :nx 296                              ; 1 when EFER.NXE is on, so a PTE may carry XD
+    :tlb-shootdowns 304                  ; synchronous shootdowns (TLB-SHOOTDOWN) so far
+    :frames-used 312                     ; frames of the pool handed out and not given back (D86)
+    :frame-counts 320                    ; D89: a 32-bit reference count per frame of the pool, or 0
+    :frame-counts-base 328               ; the first frame address it covers
+    ;; D90: conventional memory above 4 GiB, identity-mapped like 0-4 GiB, for the frame pool
+    :high-count 336                      ; regions recorded (at most +HIGH-REGIONS+)
+    :high-regions 344)                   ; 32 bytes each: start, end (2 MiB-aligned), the counts
+                                         ; table at its start (0 until made), the next 2 MiB chunk
+  "Byte offsets of the interrupt state block's fields.")
+
+(defun interrupt-offset (field)
+  (%field-offset *interrupt-fields* field "interrupt"))
+
+(defconstant +device-counters-offset+ 1024
+  "Offset in the interrupt state block of the 256 event counters, one 8-byte word per vector (D47):
+the raw handler of a device vector adds 1 to the low 32 bits of its word.")
+
+(defparameter *cpu-fields*
+  '(:self #x00 :cpu-id #x08 :apic-id #x10 :current-thread #x18 :idle-thread #x20
+    :online #x58 :slice #x60 :parked #x70 :tlb-generation #x78
+    :kernel-cr3 #x80 :entry-top #x88 :entry-scratch #x90 :user-cr3 #x98 :exit-rsp #xA0
+    :alias-delta #xA8 :pcid-on #xB0 :pcid-next #xB8 :pcid-slots #x200
+    :gdt #x100 :gdtr #x140 :tss #x180 :idle-block #x400 :exit-stack #x1000
+    :idle-stack #x5000 :ist-stack #x9000)
+  "Byte offsets in a per-CPU block (OS.md 3.2); GS holds the running CPU's.  :CURRENT-THREAD is the
+thread block in R13 on this CPU, :IDLE-THREAD the block (at :IDLE-BLOCK) of the thread that halts
+when nothing else can run, :SLICE the ticks left of the running thread's slice, :PARKED 1 while
+its thread waits for another CPU's collection.  The stacks grow down from the offsets given.  D85
+(entry and exit at CPL 3): :KERNEL-CR3 the kernel's CR3, :ENTRY-TOP the top of this CPU's entry
+stack (TSS.RSP0), :ENTRY-SCRATCH a word the entry code saves a register in, :USER-CR3 and :EXIT-RSP
+what the exit to ring 3 loads, :ALIAS-DELTA what is added to a kernel-text address to give its
+alias in the entry area.  D90: :PCID-ON 1 when CR4.PCIDE is on, :PCID-SLOTS 8 slots of 16 bytes
+(a PML4, then the TLB generation when its PCID, the slot's number plus 1, was last flushed),
+:PCID-NEXT the slot taken last.")
+
+(defun cpu-offset (field)
+  (%field-offset *cpu-fields* field "per-CPU"))
+
+(defconstant +cpu-block-bytes+ #x9000
+  "A per-CPU block (OS.md 3.2): its fields, GDT, TSS, idle thread block and a small stack for an
+exiting thread in the first 4 KiB, then the idle thread's 16 KiB stack (top at #x5000) and the
+16 KiB IST stack (top at #x9000).")
+
+(defparameter *thread-fields*
+  '(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
+    :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
+    :wake #x60 :signal #x64 :gc-inhibit #x68 :fault #x78 :kill #x7C :cons-start #x80 :fault-code #x88 :fault-address #x90 :control-stack-low #x98
+    :control-stack-high #xA0 :control-stack-guard #xA8 :cr3 #xB0 :fs-base #xB8 :cpu #xC0
+    :wait-address #xC8 :wait-value #xD0 :wait-deadline #xD8 :saved-context #xE0 :thread-id #xE8 :state #xEC :runlight #x70
+    :next-thread #xF0 :prev-thread #xF8)
+  "Byte offsets of the thread block's header fields (THREADS.md 3).  R13 holds the running thread's
+block.  The kernel and the compilers use :CONS-FREE/:CONS-END (the cons region; the nursery's cons
+half for thread 0), :SELF and :LISP-THREAD; CLC also keeps its unwind chain in :CATCH-BLOCK and its
+binding chain in :BINDING-SP, and its values buffer at +VALUES-OFFSET+ (D45).  :CR3 is 0 for a
+Lisp thread and the PML4 of a ring-3 thread's address space (D85), whose FS base is :FS-BASE.
+A ring-3 thread's last exception is in :FAULT (its vector, a 32-bit word), :FAULT-CODE (the error
+code) and :FAULT-ADDRESS (CR2); :KILL (32 bits), once not 0, ends it at its next return to ring 3
+(D86).  :SIGNAL (32 bits), once not 0, sends its next return to ring 3 to the system-call function
+instead, to deliver a signal; :WAKE (32 bits) is the word its waits in Lisp block on (D87).")
+
+(defun thread-offset (field)
+  (%field-offset *thread-fields* field "thread"))
+
+(defconstant +values-offset+ #x7800
+  "Offset of CLC's values buffer (256 words) in the thread block: the top 2 KiB of the TLS area.")
+
+(defconstant +tls-start+ +thread-header-bytes+ "The TLS area's first cell (THREADS.md 4).")
+(defconstant +values-slots+ 256 "Words in the values buffer.")
+(defconstant +tls-slots+ (/ (- +values-offset+ +tls-start+) 8) "TLS cells: 3808.")
+
+(defparameter *frame-fields*
+  '(:rax 0 :rcx 8 :rdx 16 :rbx 24
+    :rsp-slot 32                         ; 0: the interrupted RSP is the CPU's, at :RSP
+    :rbp 40 :rsi 48 :rdi 56 :r8 64 :r9 72 :r10 80 :r11 88 :r12 96 :r13 104 :r14 112 :r15 120
+    :vector 128                          ; the vector; for a ring-3 thread's entry to Lisp its kind:
+                                         ; 0 a system call, #x100 an exception, #x101 a signal
+    :rip 136 :cs 144 :rflags 152 :rsp 160 :ss 168) ; the CPU's interrupt frame
+  "Byte offsets in the frame :IRQ-COMMON builds on an interrupt (and :ISR-COMMON on an exception,
+and :SYSCALL-ENTRY on a system call, in the same shape): the registers as THREADS.md 9's context
+record has them, the vector, then the CPU's frame.  A ring-3 thread's entry leaves it at the top of
+its kernel stack (kernel.lisp +USER-FRAME-BYTES+), and the runtime's system-call function reads and
+sets it (processes.lisp %FRAME-WORD).")
+
+(defconstant +frame-bytes+ 176 "The size of a frame laid out as *FRAME-FIELDS*.")
+
+(defun frame-offset (field)
+  (%field-offset *frame-fields* field "frame"))
+
+;;; What a ring-3 thread's entry to the runtime's system-call function (static root :SYSCALL) has
+;;; in its frame's :VECTOR slot (D85-D87; processes.lisp %SYSCALL)
+(defconstant +frame-system-call+ 0 "A SYSCALL instruction.")
+(defconstant +frame-exception+ #x100 "An exception in ring 3; its vector is in the thread block (D86).")
+(defconstant +frame-signal+ #x101 "A signal to deliver before the thread returns to ring 3 (D87).")
+(defconstant +frame-sigreturn+ #x102 "Set by rt_sigreturn: the kernel keeps RAX as restored (D87).")

@@ -319,7 +319,7 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
       (when (eq n name) (return (%object-ref instance i)))
       (setq i (+ i 1)))))
 
-(%static-set 11 #'%runtime-error)
+(%static-set #.(djos-constants:static-root :runtime-error) #'%runtime-error)
 
 (define-condition simple-parse-error (parse-error simple-condition) ())
 (define-condition simple-stream-error (stream-error simple-condition) ())

@@ -5,6 +5,27 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Shared layouts in `DJOS-CONSTANTS` (2026-12-12): the console, interrupt-state, per-CPU and thread
+  block tables moved from kernel.lisp to constants.lisp with their lookups, beside new tables for
+  static space, the static root slots by name and the frame `:irq-common` builds, and the frame
+  kinds (system call, exception, signal, sigreturn).
+  - Who uses them now:
+    - kernel.lisp imports the names. Its static-space parameters, root slots, frame builders and
+      entry code's frame references go through them.
+    - CLC's thread-block constants derive from them.
+    - The runtime names its frame, thread-block, interrupt-field, static-space and root-slot
+      offsets with `#.(djos-constants:...)`.
+  - Byte identity, against the previous commit:
+    - kernel images (no options, `:console t`, `:interrupts nil`, and the listener's `:console t
+      :image-file`), the old OS's EFI, the 46 runtime units and the single-unit runtime.
+    - On a first try only `system` differed (186 bytes): a rewrite had folded `(+ (%static-base)
+      4096 216)`'s three arguments into two, which CLC compiles differently.
+  - Tests:
+    - the constants test `layouts` (16 checks: no two fields share a name or an offset, each
+      table fits its block, the frame's words are 8 apart);
+    - CLC-SELFHOST `thread-block-offsets` now checks that the kernel and CLC share one table;
+    - the full run with `--selfhost`, 2,022 checks.
+
 - Programs' own pages shared (D93, 2026-12-12): the ELF loader maps a program's and its
   interpreter's whole file pages from the file, filled on first touch through the page cache.
   CLC-QEMU `shared-file-pages` (14 checks): the cache holds 375 pages after bash's first run,

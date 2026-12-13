@@ -62,11 +62,11 @@
 ;;; which stays in memory (in the initrd, in the staged image, or copied into the DMA pool).
 
 (defun %genesis-record-unit (code size object length)
-  (let ((table (%static-ref 12)))
+  (let ((table (%static-ref #.(djos-constants:static-root :unit-table))))
     (if (%fx= table 0)
         (progn (setq table (%genesis-allocate 65536))
                (%genesis-set-word (%fx+ table 8) 2047)
-               (%static-set 12 table)))
+               (%static-set #.(djos-constants:static-root :unit-table) table)))
     (let ((count (%genesis-word table)))
       (if (%fx< count (%genesis-word (%fx+ table 8)))
           nil
@@ -80,7 +80,7 @@
                (if (%fx< i n)
                    (progn (%mem-set32 (%fx+ bigger i) (%mem-ref32 (%fx+ table i))) (setq i (%fx+ i 4)) (go copy))))
             (%genesis-set-word (%fx+ bigger 8) (%fx+ (%fx* 2 capacity) 1))
-            (%static-set 12 bigger)
+            (%static-set #.(djos-constants:static-root :unit-table) bigger)
             (setq table bigger)))
       (let ((entry (%fx+ table (%fx+ 32 (%fx* 32 count)))))
         (%genesis-set-word entry code)
@@ -329,7 +329,7 @@ this kernel's (the genesis unit: its object's CRC-32 and text size).  Otherwise 
                     nil
                     (setq problem "its frames do not match its header"))))
           (if problem nil
-              (if (%fx= boot (%genesis-word (%fx+ static 2040))) nil (setq problem "it was saved by another kernel")))
+              (if (%fx= boot (%genesis-word (%fx+ static #.(djos-constants:static-offset :boot-member-count)))) nil (setq problem "it was saved by another kernel")))
           ;; the boot members: the same object (its frame's CRC-32 and its text size)
           (tagbody
            member
@@ -385,7 +385,7 @@ rehash), then calls its startup function, static root slot 13, and returns its v
              (let* ((size (%mem-ref32 (%fx+ p 4)))
                     (entry (%fx+ table (%fx* 32 i))))
                (%genesis-link-unit (%fx+ p 16) size scratch)
-               (let* ((units (%static-ref 12))
+               (let* ((units (%static-ref #.(djos-constants:static-root :unit-table)))
                       (record (%fx+ units (%fx* 32 (%genesis-word units)))))
                  (if (%fx= (%genesis-word (%fx+ record 8)) (%genesis-word (%fx+ entry 8)))
                      nil
@@ -401,7 +401,7 @@ rehash), then calls its startup function, static root slot 13, and returns its v
       (%write-string " units")
       (%write-char #\Newline)
       (if (%fx= (%image-install base) 0) nil (%genesis-fail "generation 3 has no room for the image"))
-      (%genesis-set-word (%fx+ static 8192) (%genesis-word extra))
-      (let ((saved (%genesis-word (%fx+ extra 8))) (now (%genesis-word (%fx+ static 184))))
-        (%genesis-set-word (%fx+ static 184) (%fx+ (if (%fx< now saved) saved now) 1)))
-      (funcall (%static-ref 13)))))
+      (%genesis-set-word (%fx+ static #.(djos-constants:static-offset :tls-next)) (%genesis-word extra))
+      (let ((saved (%genesis-word (%fx+ extra 8))) (now (%genesis-word (%fx+ static #.(+ (djos-constants:static-offset :gc-state) 56)))))
+        (%genesis-set-word (%fx+ static #.(+ (djos-constants:static-offset :gc-state) 56)) (%fx+ (if (%fx< now saved) saved now) 1)))
+      (funcall (%static-ref #.(djos-constants:static-root :image-start))))))
