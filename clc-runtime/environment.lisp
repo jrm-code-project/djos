@@ -590,6 +590,138 @@ its length); the bytes copied, fewer when a page is not mapped for ring 3."
 copied."
   (%user-copy octets pml4 address count t))
 
+;;; Thread areas (D45 step 4, THREADS.md 10; D95 stage 2: once the kernel's THREAD-CREATE).  An area is
+;;; a 2 MiB guard page (unmapped), the thread's control stack and its block, in that order, so the
+;;; block's address is the stack's top.  Areas come from the boot heap above thread 0's stack, or
+;;; from dead threads (the kernel's THREAD-EXIT puts them on :FREE-AREAS), under the kernel lock.
+
+(defun %word (address)
+  "The 64-bit word at ADDRESS, an address or a count (not a heap object)."
+  (+ (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
+
+(defun %word-set (address value)
+  "Stores VALUE, a fixnum, as the 64-bit word at ADDRESS, in one store."
+  (djos-system::%lap ((:rcx address :raw) (:rax value :raw)) nil
+    (mov (@ :rcx) :rax))
+  value)
+
+(defun %words-fill (address count value)
+  "Stores VALUE, a fixnum, in COUNT 64-bit words from ADDRESS."
+  (djos-system::%lap ((:rdi address :raw) (:rcx count :raw) (:rax value :raw)) nil
+    (rep (stos :qword))))
+
+(defun %thread-area ()
+  "A thread area's block, from a dead thread or carved from the boot heap with its guard unmapped;
+0 when the boot heap has no room.  Under the kernel lock."
+  (let ((free (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-areas)))))
+    (if (/= free 0)
+        (progn (%word-set (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-areas)) (%word free)) free)
+        (let* ((start (logand (+ (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next))) #x1FFFFF) (lognot #x1FFFFF)))
+               (block (+ start #x200000 #.djos-constants:+thread-stack-bytes+))
+               (end (+ block #.djos-constants:+thread-block-bytes+)))
+          (cond ((> end (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-limit)))) 0)
+                (t (%word-set (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next)) end)
+                   (%unmap-2m start)
+                   block))))))
+
+(defun %current-thread-block ()
+  "The running thread's block (R13)."
+  (djos-system::%lap () (:rax :raw) (mov :rax :r13)))
+
+(defun %thread-create-any (function thread pml4 rip rsp fs-base parent-area)
+  "A new thread's block, or 0 without a scheduler or without room.  Without PML4 the thread runs
+(funcall FUNCTION) and exits when it returns.  With PML4 it runs in ring 3 in that address space
+(D85), at RIP with RSP, every register 0, x87/SSE state FNINIT's and MXCSR's power-on value, and FS
+base FS-BASE; with PARENT-AREA too it is a clone (D87): the parent's user area (registers, x87/SSE
+state, IRET frame) but RAX = 0 and, unless RSP is 0, RSP.  THREAD is its Lisp object (or 0).  The
+block is filled first; the heap pointers (FUNCTION, THREAD) are stored last, with nothing allocated
+until the thread is in the ring, where collections find them."
+  (if (zerop (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :scheduler))))
+      0
+      (%with-kernel-lock
+        (let ((block (%thread-area)))
+          (unless (zerop block)
+            ;; zeroed, every TLS cell "not bound in this thread" (THREADS.md 10.1)
+            (%words-fill block #.(/ djos-constants:+thread-block-bytes+ 8) 0)
+            (%words-fill (+ block #.djos-constants:+tls-start+) #.djos-constants:+tls-slots+
+                         #.(djos-constants:widetag :no-tls-value-marker))
+            (%word-set (+ block #.(djos-constants:thread-offset :self)) block)
+            (%word-set (+ block #.(djos-constants:thread-offset :control-stack-high)) block)
+            (%word-set (+ block #.(djos-constants:thread-offset :control-stack-low))
+                       (- block #.djos-constants:+thread-stack-bytes+))
+            (%word-set (+ block #.(djos-constants:thread-offset :control-stack-guard))
+                       (- block #.(+ djos-constants:+thread-stack-bytes+ #x200000)))
+            (let ((id (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :next-thread-id)))))
+              (%interrupt-field-add #.(djos-constants:interrupt-offset :next-thread-id) 1)
+              (%word-set (+ block #.(djos-constants:thread-offset :thread-id))
+                         (logior id #.(ash djos-constants:+thread-running+ 32))))   ; the id and the state
+            (let ((frame (if pml4
+                             (- block #.djos-constants:+user-area-bytes+)
+                             (- block #.djos-constants:+frame-bytes+))))
+              (%word-set (+ block #.(djos-constants:thread-offset :saved-context)) frame)
+              (cond ((null pml4)
+                     ;; a frame like :IRQ-COMMON's at the top of the stack, which returns to the
+                     ;; kernel's THREAD-START with RAX = the function, R12/R15 as now and R13 = the block
+                     (%words-fill frame #.(/ djos-constants:+frame-bytes+ 8) 0)
+                     (djos-system::%lap ((:rcx frame :raw) (:rdx block :raw)) nil
+                       (mov (@ (+ :rcx #.(djos-constants:frame-offset :r12))) :r12)
+                       (mov (@ (+ :rcx #.(djos-constants:frame-offset :r13))) :rdx)
+                       (mov (@ (+ :rcx #.(djos-constants:frame-offset :r15))) :r15))
+                     (%word-set (+ frame #.(djos-constants:frame-offset :rip)) (%thread-start-address))
+                     (%word-set (+ frame #.(djos-constants:frame-offset :cs)) #x08)
+                     (%word-set (+ frame #.(djos-constants:frame-offset :rflags)) #x202)   ; IF
+                     (%word-set (+ frame #.(djos-constants:frame-offset :rsp)) block)
+                     (%word-set (+ frame #.(djos-constants:frame-offset :ss)) #x10))
+                    (t
+                     ;; ring 3: the frame lies below the user area's FXSAVE image (D85)
+                     (%word-set (+ block #.(djos-constants:thread-offset :cr3)) pml4)
+                     (%words-fill frame #.(/ djos-constants:+user-area-bytes+ 8) 0)
+                     (%mem-set32 (- block #.djos-constants:+user-fxsave-bytes+) #x37F)
+                     (%mem-set32 (+ (- block #.djos-constants:+user-fxsave-bytes+) 24) #x1F80)
+                     (%word-set (+ frame #.(djos-constants:frame-offset :rip)) rip)
+                     (%word-set (+ frame #.(djos-constants:frame-offset :cs)) #x3B)   ; user code, RPL 3
+                     (%word-set (+ frame #.(djos-constants:frame-offset :rflags)) #x202)
+                     (%word-set (+ frame #.(djos-constants:frame-offset :rsp)) rsp)
+                     (%word-set (+ frame #.(djos-constants:frame-offset :ss)) #x33)   ; user data, RPL 3
+                     (%word-set (+ block #.(djos-constants:thread-offset :fs-base)) fs-base)
+                     (when parent-area
+                       (djos-system::%lap ((:rsi parent-area :raw) (:rdi frame :raw)
+                                           (:rcx #.(/ djos-constants:+user-area-bytes+ 8) :raw))
+                           nil
+                         (rep (movs :qword)))
+                       (%word-set frame 0)                   ; RAX
+                       (%word-set (+ frame #.(djos-constants:frame-offset :vector)) 0)
+                       (unless (zerop rsp)
+                         (%word-set (+ frame #.(djos-constants:frame-offset :rsp)) rsp)))))
+              ;; the heap pointers, then into the ring at once
+              (djos-system::%lap ((:rcx (+ block #.(djos-constants:thread-offset :lisp-thread)) :raw)
+                                  (:rax thread))
+                  nil
+                (mov (@ :rcx) :rax))
+              (when function
+                (djos-system::%lap ((:rcx frame :raw) (:rax function)) nil
+                  (mov (@ :rcx) :rax))))
+            (%thread-enqueue block))
+          block))))
+
+(defun %thread-create (function thread)
+  "A new thread that calls FUNCTION with no arguments, whose Lisp object is THREAD; its block, or 0
+without a scheduler or without room."
+  (%thread-create-any function thread nil 0 0 0 nil))
+
+(defun %user-thread-create (pml4 rip rsp thread)
+  "A thread in ring 3 in PML4's address space (D85), starting at RIP with RSP and every other register
+0, whose Lisp object is THREAD (or 0); its block, or 0."
+  (%thread-create-any nil thread pml4 rip rsp 0 nil))
+
+(defun %user-thread-clone (pml4 rsp fs-base thread)
+  "From a ring-3 thread's system call (D87): a thread in ring 3 that starts where the call returns to,
+with the caller's registers and x87/SSE state but RAX = 0, RSP (0: the caller's) and FS-BASE; its
+block, or 0."
+  (%thread-create-any nil thread pml4 0 rsp fs-base
+                      (- (%word (+ (%current-thread-block) #.(djos-constants:thread-offset :control-stack-high)))
+                         #.djos-constants:+user-area-bytes+)))
+
 (defun %interrupt-counter-address (vector)
   ;; the word the kernel's raw handler of device VECTOR counts its interrupts in (D47)
   (+ (%interrupt-state) #.djos-constants:+device-counters-offset+ (* 8 vector)))

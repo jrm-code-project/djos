@@ -31,7 +31,7 @@
            "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
            "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
            "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+" "+FRAME-SIGRETURN+"
-           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-OWNED+" "+PTE-REGION+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+"))
+           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-OWNED+" "+PTE-REGION+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+" "+THREAD-STACK-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+"))
 
 (in-package "DJOS-CONSTANTS")
 
@@ -106,6 +106,19 @@
 
 ;;; THREADS.md 2-5; OS.md 3.2
 (defconstant +thread-block-bytes+ (* 32 1024))
+(defconstant +thread-stack-bytes+ (* 2 1024 1024)
+  "Control stack of a thread other than thread 0 (THREADS.md 5); thread 0 keeps the kernel's
+STACK-BYTES.")
+
+(defconstant +thread-running+ 1 "THREADS.md 10: runnable or running.")
+(defconstant +thread-blocked+ 3
+  "THREADS.md 10: waiting until a word changes or a tick count passes (:WAIT-WORD).")
+(defconstant +thread-dead+ 5 "THREADS.md 10: finished; its area waits on the free list.")
+(defconstant +user-fxsave-bytes+ 512
+  "D85 (STRATEGY.md M11 step 4): ring 3's x87/SSE state, FXSAVE64's image, at the very top of a
+ring-3 thread's kernel stack, above its user frame.  Saved at every entry from ring 3 and restored
+at every exit to it, so Lisp, which keeps no float in XMM across a preemption, may use the
+registers in between.")
 (defconstant +thread-header-bytes+ #x100)
 (defconstant +per-cpu-struct-bytes+ 4096)
 (defconstant +interrupt-stack-bytes+ (* 16 1024))
@@ -366,6 +379,10 @@ its kernel stack (kernel.lisp +USER-FRAME-BYTES+), and the runtime's system-call
 sets it (processes.lisp %FRAME-WORD).")
 
 (defconstant +frame-bytes+ 176 "The size of a frame laid out as *FRAME-FIELDS*.")
+
+(defconstant +user-area-bytes+ (+ +frame-bytes+ +user-fxsave-bytes+)
+  "D85: the top of a ring-3 thread's kernel stack that holds ring 3's state (the FXSAVE image, then
+below it the user frame), which no collection scans.")
 
 (defun frame-offset (field)
   (%field-offset *frame-fields* field "frame"))

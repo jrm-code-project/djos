@@ -15,7 +15,7 @@
                 "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+"
                 "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+"
                 "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-OWNED+" "+PTE-REGION+"
-                "+THREAD-BLOCK-BYTES+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+")
+                "+THREAD-BLOCK-BYTES+" "+THREAD-STACK-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+")
   (:export "KERNEL-PROGRAM" "BUILD-KERNEL!" "*TEST-FUNCTION*" "*TEST-ARGUMENT*"
            "*QEMU-ACCELERATOR*" "QEMU-ACCELERATOR-ARGUMENTS"))
 
@@ -1482,14 +1482,6 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
 
 (defconstant +slice-ticks+ 10 "Timer ticks in a thread's time slice (OS.md 6.4).")
 
-(defconstant +thread-stack-bytes+ (* 2 1024 1024)
-  "Control stack of a thread other than thread 0 (THREADS.md 5); thread 0 keeps the kernel's
-STACK-BYTES.")
-
-(defconstant +thread-running+ 1 "THREADS.md 10: runnable or running.")
-(defconstant +thread-blocked+ 3
-  "THREADS.md 10: waiting until a word changes or a tick count passes (:WAIT-WORD).")
-(defconstant +thread-dead+ 5 "THREADS.md 10: finished; its area waits on the free list.")
 
 (defconstant +cons-chunk-bytes+ 65536
   "Size of the piece of the nursery's cons half a thread conses into before it takes another.")
@@ -1527,15 +1519,7 @@ for.")
   "D85: the frame a ring-3 thread's entry leaves near the top of its kernel stack, laid out like
 :IRQ-COMMON's (registers, vector, then the CPU's frame).")
 
-(defconstant +user-fxsave-bytes+ 512
-  "D85 (STRATEGY.md M11 step 4): ring 3's x87/SSE state, FXSAVE64's image, at the very top of a
-ring-3 thread's kernel stack, above its user frame.  Saved at every entry from ring 3 and restored
-at every exit to it, so Lisp, which keeps no float in XMM across a preemption, may use the
-registers in between.")
 
-(defconstant +user-area-bytes+ (+ +user-frame-bytes+ +user-fxsave-bytes+)
-  "D85: the top of a ring-3 thread's kernel stack that holds ring 3's state (the FXSAVE image, then
-below it the user frame), which no collection scans.")
 
 (assert (and (zerop (mod +entry-idt-offset+ 4096))
              (<= (+ +entry-stacks-offset+ (* +max-cpus+ 4096)) +entry-text-alias+)))
@@ -2050,133 +2034,11 @@ above thread 0's stack, or from dead threads, under the kernel lock; the ring of
 thread's :CPU are under the scheduler lock.  Only CLC creates threads; the old compiler's code runs
 on thread 0 alone."
   (let ((frame-bytes +frame-bytes+))
-    `(;; THREAD-CREATE (export GENERIC-THREAD-CREATE): RAX = function, RCX = the Lisp thread object
-      ;; (descriptors).  Returns RAX = the new thread's block, or 0 without a scheduler or without
-      ;; room.  The thread runs (funcall function) with no arguments and exits when it returns.
-      (:label :thread-create)
-      (xor :r10d :r10d)
-      (xor :r11d :r11d)
-      ;; R10 = 0, or the PML4 of a ring-3 thread (USER-THREAD-CREATE, D85): RAX = its first RIP,
-      ;; R9 = its first RSP, RDX = its FS base, R11 = 0, or a ring-3 thread's user area for the new
-      ;; thread's to copy (USER-THREAD-CLONE, D87)
-      (:label :thread-create-any)
-      (cmp :qword ,(interrupt-field :scheduler) 0)
-      (je :thread-create-fail)
-      (call :klock)
-      (push :rdx)
-      (push :r11)
-      (push :r9)
-      (push :r10)
-      (push :rax)
-      (push :rcx)
-      (mov :r8 ,(interrupt-field :free-areas))
-      (test :r8 :r8)
-      (je :thread-create-carve)
-      (mov :rax (@ :r8))
-      (mov ,(interrupt-field :free-areas) :rax)
-      (jmp :thread-create-init)
-      (:label :thread-create-carve)
-      (mov :rcx ,(interrupt-field :heap-next))
-      (add :rcx #x1FFFFF)
-      (and :rcx ,(- #x200000))
-      (lea :rdx (@ (+ :rcx ,(+ #x200000 +thread-stack-bytes+ +thread-block-bytes+))))
-      (cmp :rdx ,(interrupt-field :heap-limit))
-      (ja :thread-create-full)
-      (mov ,(interrupt-field :heap-next) :rdx)
-      (call :unmap-2m)                   ; the guard
-      (lea :r8 (@ (+ :rcx ,(+ #x200000 +thread-stack-bytes+))))
-      ;; R8 = the block: zeroed, every TLS cell "not bound in this thread" (THREADS.md 10.1)
-      (:label :thread-create-init)
-      (mov :rdi :r8)
-      (mov :ecx ,(/ +thread-block-bytes+ 8))
-      (xor :eax :eax)
-      ,@(djos-sysraw:intrinsic-template :fill-words)
-      (lea :rdi (@ (+ :r8 ,+tls-start+)))
-      (mov :ecx ,+tls-slots+)
-      (mov :rax ,(djos-constants:widetag :no-tls-value-marker))
-      ,@(djos-sysraw:intrinsic-template :fill-words)
-      (mov (@ (+ :r8 ,(thread-offset :self))) :r8)
-      (pop :rcx)
-      (mov (@ (+ :r8 ,(thread-offset :lisp-thread))) :rcx)
-      (mov (@ (+ :r8 ,(thread-offset :control-stack-high))) :r8)
-      (lea :rax (@ (+ :r8 ,(- +thread-stack-bytes+))))
-      (mov (@ (+ :r8 ,(thread-offset :control-stack-low))) :rax)
-      (lea :rax (@ (+ :r8 ,(- (+ +thread-stack-bytes+ #x200000)))))
-      (mov (@ (+ :r8 ,(thread-offset :control-stack-guard))) :rax)
-      (mov :rax ,(interrupt-field :next-thread-id))
-      (add :qword ,(interrupt-field :next-thread-id) 1)
-      (mov :ecx ,+thread-running+)
-      (shl :rcx 32)
-      (or :rax :rcx)
-      (mov (@ (+ :r8 ,(thread-offset :thread-id))) :rax)   ; the id and the state
-      ;; the first context: a frame like :IRQ-COMMON's at the top of the stack, which returns to
-      ;; :THREAD-START with RAX = the function, R12/R15 as now and R13 = the block
-      (lea :rdi (@ (+ :r8 ,(- frame-bytes))))
-      (mov (@ (+ :r8 ,(thread-offset :saved-context))) :rdi)
-      (mov :ecx ,(/ frame-bytes 8))
-      (xor :eax :eax)
-      ,@(djos-sysraw:intrinsic-template :fill-words)
-      (mov :rdi (@ (+ :r8 ,(thread-offset :saved-context))))
-      (pop :rax)
-      (pop :r10)
-      (pop :r9)
-      (pop :r11)
-      (pop :rdx)
-      (test :r10 :r10)
-      (jne :thread-create-user)
-      (mov (@ :rdi) :rax)
-      (mov (@ (+ :rdi ,(frame-offset :r12))) :r12)
-      (mov (@ (+ :rdi ,(frame-offset :r13))) :r8)
-      (mov (@ (+ :rdi ,(frame-offset :r15))) :r15)
-      (lea :rax (@ :thread-start))
-      (mov (@ (+ :rdi ,(frame-offset :rip))) :rax)
-      (mov :qword (@ (+ :rdi ,(frame-offset :cs))) #x08)  ; CS
-      (mov :qword (@ (+ :rdi ,(frame-offset :rflags))) #x202) ; RFLAGS: IF
-      (mov (@ (+ :rdi ,(frame-offset :rsp))) :r8)          ; RSP: the stack's top
-      (mov :qword (@ (+ :rdi ,(frame-offset :ss))) #x10)  ; SS
-      (jmp :thread-create-ring)
-      ;; a ring-3 thread: every register 0, and an IRET frame to ring 3 (D85)
-      (:label :thread-create-user)
-      (mov (@ (+ :r8 ,(thread-offset :cr3))) :r10)
-      ;; its frame lies below the user area's FXSAVE image, whose start state is FNINIT's and
-      ;; MXCSR's power-on value
-      (mov :r10 :rax)
-      (lea :rdi (@ (+ :r8 ,(- +user-area-bytes+))))
-      (mov (@ (+ :r8 ,(thread-offset :saved-context))) :rdi)
-      (mov :ecx ,(/ +user-area-bytes+ 8))
-      (xor :eax :eax)
-      ,@(djos-sysraw:intrinsic-template :fill-words)
-      (mov :rdi (@ (+ :r8 ,(thread-offset :saved-context))))
-      (mov :dword (@ (+ :r8 ,(- +user-fxsave-bytes+))) #x37F)
-      (mov :dword (@ (+ :r8 ,(+ (- +user-fxsave-bytes+) 24))) #x1F80)
-      (mov :rax :r10)
-      (mov (@ (+ :rdi ,(frame-offset :rip))) :rax)
-      (mov :qword (@ (+ :rdi ,(frame-offset :cs))) #x3B)  ; CS: user code, RPL 3
-      (mov :qword (@ (+ :rdi ,(frame-offset :rflags))) #x202) ; RFLAGS: IF
-      (mov (@ (+ :rdi ,(frame-offset :rsp))) :r9)
-      (mov :qword (@ (+ :rdi ,(frame-offset :ss))) #x33)  ; SS: user data, RPL 3
-      (mov (@ (+ :r8 ,(thread-offset :fs-base))) :rdx)
-      (test :r11 :r11)
-      (je :thread-create-ring)
-      ;; a clone (D87): the parent's registers, x87/SSE state and IRET frame, but RAX = 0 and, unless
-      ;; R9 is 0, RSP = R9
-      (mov :rsi :r11)
-      (mov :ecx ,(/ +user-area-bytes+ 8))
-      (:label :thread-create-copy)
-      (mov :rax (@ :rsi))
-      (mov (@ :rdi) :rax)
-      (add :rsi 8)
-      (add :rdi 8)
-      (sub :ecx 1)
-      (jne :thread-create-copy)
-      (mov :rdi (@ (+ :r8 ,(thread-offset :saved-context))))
-      (mov :qword (@ :rdi) 0)
-      (mov :qword (@ (+ :rdi ,(frame-offset :vector))) 0)
-      (test :r9 :r9)
-      (je :thread-create-ring)
-      (mov (@ (+ :rdi ,(frame-offset :rsp))) :r9)
-      (:label :thread-create-ring)
-      ;; into the ring, after the running thread; any CPU may pick it from there
+    `(;; THREAD-ENQUEUE (export GENERIC-THREAD-ENQUEUE; D95 stage 2): RAX = a new thread's block,
+      ;; made by the runtime's %THREAD-CREATE-ANY: into the ring after the running thread, under the
+      ;; scheduler lock; any CPU may pick it from there.  Under the kernel lock.
+      (:label :thread-enqueue)
+      (mov :r8 :rax)
       (call :sched-lock)
       (mov :rax ,(cpu-field :current-thread))
       (mov :rcx (@ (+ :rax ,(thread-offset :next-thread))))
@@ -2186,48 +2048,13 @@ on thread 0 alone."
       (mov (@ (+ :rax ,(thread-offset :next-thread))) :r8)
       (add :qword ,(interrupt-field :thread-count) 1)
       (call :sched-unlock)
-      (call :kunlock)
-      (mov :rax :r8)
       (ret)
-      (:label :thread-create-full)
-      (pop :rcx)
-      (pop :rax)
-      (pop :r10)
-      (pop :r9)
-      (pop :r11)
-      (pop :rdx)
-      (call :kunlock)
-      (:label :thread-create-fail)
-      (xor :eax :eax)
+      ;; UNMAP-2M-EXPORT (export GENERIC-UNMAP-2M; D95 stage 2): RAX = a 2 MiB-aligned address mapped
+      ;; by a 2 MiB page: unmaps it (a new thread area's guard).  Under the kernel lock.
+      (:label :unmap-2m-export)
+      (mov :rcx :rax)
+      (call :unmap-2m)
       (ret)
-      ;; USER-THREAD-CREATE (export GENERIC-USER-THREAD-CREATE; D85, STRATEGY.md M11 steps 2-3): RAX =
-      ;; the PML4 of an address space (ADDRESS-SPACE-CREATE), RCX = the first RIP, R9 = the first RSP,
-      ;; both addresses of ring 3, R10 = the thread's Lisp object (a descriptor, or 0).  Returns RAX =
-      ;; the new thread's block, or 0.  The thread runs in ring 3 with every register 0; an exception
-      ;; it takes ends it.
-      (:label :user-thread-create)
-      (mov :r11 :r10)
-      (mov :r10 :rax)
-      (mov :rax :rcx)
-      (mov :rcx :r11)
-      (xor :r11d :r11d)
-      (xor :edx :edx)
-      (jmp :thread-create-any)
-      ;; USER-THREAD-CLONE (export GENERIC-USER-THREAD-CLONE; D87, STRATEGY.md M11 step 6), called by
-      ;; a ring-3 thread's system call: RAX = the PML4 of the new thread's address space, RCX = its
-      ;; first RSP (0: the caller's), R9 = its FS base, R10 = its Lisp object.  Returns RAX = the new
-      ;; thread's block, or 0.  The thread starts where the caller's system call returns to, with the
-      ;; caller's registers and x87/SSE state, but RAX = 0.
-      (:label :user-thread-clone)
-      (mov :rdx :r9)
-      (mov :r9 :rcx)
-      (mov :rcx :r10)
-      (mov :r10 :rax)
-      (mov :r11 ,(cpu-field :current-thread))
-      (mov :r11 (@ (+ :r11 ,(thread-offset :control-stack-high))))
-      (sub :r11 ,+user-area-bytes+)
-      (xor :eax :eax)
-      (jmp :thread-create-any)
       ;; FRAME-COUNT-ADDRESS-EXPORT (export GENERIC-FRAME-COUNT-ADDRESS; D95 stage 2): RAX = a frame
       ;; of the pool: RAX = the address of its 32-bit count.  Under the kernel lock.
       (:label :frame-count-address-export)
@@ -2248,7 +2075,8 @@ on thread 0 alone."
       (call :frame-free)
       (call :kunlock)
       (ret)
-      ;; a new thread's first instruction: (funcall function), then exit
+      ;; a new thread's first instruction (export GENERIC-THREAD-START, the RIP of its first frame,
+      ;; with RAX = the function): (funcall function), then exit
       (:label :thread-start)
       (xor :ecx :ecx)
       (call (@ (+ :rax 5)))
@@ -4009,9 +3837,6 @@ label unique.  Keeps every other register."
     ("GENERIC-CONSOLE-FONT" :console-font-address)
     ("GENERIC-RUNLIGHT" :runlight-set)
     ("GENERIC-RESOLVE-NAME" :resolve-name-address)
-    ("GENERIC-THREAD-CREATE" :thread-create)
-    ("GENERIC-USER-THREAD-CREATE" :user-thread-create)
-    ("GENERIC-USER-THREAD-CLONE" :user-thread-clone)
     ("GENERIC-FRAME-RETAIN" :frame-retain)
     ("GENERIC-FRAME-RELEASE" :frame-release)
     ("GENERIC-THREAD-YIELD" :thread-yield)
@@ -4021,7 +3846,10 @@ label unique.  Keeps every other register."
     ("GENERIC-KERNEL-UNLOCK" :kunlock)
     ("GENERIC-FRAME-ALLOCATE" :frame-allocate)
     ("GENERIC-TLB-SHOOTDOWN" :tlb-shootdown)
-    ("GENERIC-FRAME-COUNT-ADDRESS" :frame-count-address-export)))
+    ("GENERIC-FRAME-COUNT-ADDRESS" :frame-count-address-export)
+    ("GENERIC-THREAD-ENQUEUE" :thread-enqueue)
+    ("GENERIC-UNMAP-2M" :unmap-2m-export)
+    ("GENERIC-THREAD-START" :thread-start)))
 
 (defparameter *member-table* (static-address :member-table)
   "Loaded bundle members: a count, then (object address, text address) pairs (COLD.md 6.3).")

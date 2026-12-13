@@ -5,6 +5,32 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D95 stage 2, thread areas in Lisp (2026-12-12).
+  - `%thread-create`, `%user-thread-create` and `%user-thread-clone` (environment.lisp
+    `%thread-create-any`, `%thread-area`) replace `GENERIC-THREAD-CREATE`,
+    `GENERIC-USER-THREAD-CREATE`, `GENERIC-USER-THREAD-CLONE` and the kernel's `:thread-create-any`.
+  - Under `%with-kernel-lock`, the code:
+    - takes a dead thread's area or carves one;
+    - fills the block (zeroes, TLS markers, ids, stack bounds);
+    - builds the first frame: a kernel thread's, a ring-3 thread's, or a clone of the caller's
+      user area.
+  - It stores the function and the Lisp thread object last, with nothing allocated until the block
+    is in the ring.
+  - New exports: `GENERIC-THREAD-ENQUEUE` (the ring under the scheduler lock), `GENERIC-UNMAP-2M`
+    (the guard) and `GENERIC-THREAD-START` (the first frame's RIP).
+  - The thread stack size, thread states and user-area sizes moved to `DJOS-CONSTANTS`.
+  - Tests:
+    - host CLC (265);
+    - CLC-QEMU `threads`, `threads-smp`, `kernel-lock-sections`, `vector-regions-smp`,
+      `tlb-generation-smp`, `blocking-waits`, `memory-regions-smp`, `ring3-thread`,
+      `process-lifetime`, `threads-and-signals`, `go-program`, `job-control`, `shell-scripts`,
+      `elf-program`, `glibc-programs`;
+    - CLC-SELFHOST `runtime-build-fixed-point` (48);
+    - the full run with `--selfhost`, 2,030 checks, every suite passing (the kernel shards
+      included).
+  - This closes stage 2. The frame pool, `dma-allocate` and `map-mmio` stay in the kernel; D95
+    says why.
+
 - D95 stage 2, the region exports in Lisp (2026-12-12).
   - `%region-map`, `%region-protect`, `%region-unmap` and `%region-query` (regions.lisp, with
     `%region-pte` and `%region-bits`) replace the four `GENERIC-REGION-*` exports and the kernel's

@@ -1869,29 +1869,27 @@ inlining and macros may emit one %LAP form more than once in a unit."
 
 ;;; Threads (D45 step 4): the kernel's scheduler.  A thread's block address is a fixnum.
 
-(defprim djos-system::%thread-create (2) (args ctx)
-  ;; (%thread-create function thread-object): a new thread that calls FUNCTION with no arguments;
-  ;; its block, or 0 without a scheduler or without room
-  (cg-args args)
-  (emit '(call :generic-thread-create) '(shl :rax 1))
-  (single ctx))
-
 ;;; Ring 3 (D85, STRATEGY.md M11 step 2): address spaces, their pages and ring-3 threads.
 
-(defprim djos-system::%user-thread-create (4) (args ctx)
-  ;; (%user-thread-create pml4 rip rsp thread): a thread in ring 3 in that address space, starting at
-  ;; RIP with RSP and every other register 0, whose Lisp object is THREAD (or 0); its block, or 0
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(call :generic-user-thread-create) '(shl :rax 1))
-  (pa-end) (single ctx))
+(defprim djos-system::%thread-enqueue (1) (args ctx)
+  ;; D95 stage 2: (%thread-enqueue block) puts a new thread's block in the ring after the running
+  ;; thread (kernel export GENERIC-THREAD-ENQUEUE); only inside %WITH-KERNEL-LOCK
+  (cg-args args)
+  (emit '(sar :rax 1) '(call :generic-thread-enqueue) `(mov :eax ,+nil+))
+  (single ctx))
 
-(defprim djos-system::%user-thread-clone (4) (args ctx)
-  ;; (%user-thread-clone pml4 rsp fs-base thread), from a ring-3 thread's system call: a thread in
-  ;; ring 3 that starts where the call returns to, with the caller's registers but RAX = 0, RSP (0:
-  ;; the caller's) and FS-BASE (D87); its block, or 0
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(call :generic-user-thread-clone) '(shl :rax 1))
-  (pa-end) (single ctx))
+(defprim djos-system::%unmap-2m (1) (args ctx)
+  ;; D95 stage 2: (%unmap-2m address) unmaps the 2 MiB page at ADDRESS (a thread area's guard; kernel
+  ;; export GENERIC-UNMAP-2M); only inside %WITH-KERNEL-LOCK
+  (cg-args args)
+  (emit '(sar :rax 1) '(call :generic-unmap-2m) `(mov :eax ,+nil+))
+  (single ctx))
+
+(defprim djos-system::%thread-start-address (0) (args ctx)
+  ;; D95 stage 2: the RIP of a new thread's first frame, which calls the function in its RAX (kernel
+  ;; export GENERIC-THREAD-START, reached through its thunk)
+  (emit '(lea :rax (@ :generic-thread-start)) '(shl :rax 1))
+  (single ctx))
 
 (defprim djos-system::%frame-allocate (0) (args ctx)
   ;; D95 stage 2: a zeroed 4 KiB frame of the pool (its identity address), or 0 when the pool is
