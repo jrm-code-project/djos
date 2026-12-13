@@ -323,7 +323,7 @@ needed more than 2 GiB.
 
 ## D97. The old compiler's path retires: CLC and genesis are the only Lisp on the target (D41, D37, D95)
 
-**Status.** Accepted (2026-12-12); in progress: steps 1-3 done.
+**Status.** Accepted (2026-12-12); in progress: steps 1-3 done; step 4 has deleted the kernel routines only the old path used, and moving console input into the runtime is next.
 
 **Context.** Two Lisp paths reach the target:
 - **CLC (D38):** the genesis unit, warm modules from the initrd, the listener disk, images

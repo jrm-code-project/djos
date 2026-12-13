@@ -45,7 +45,7 @@ KERNEL-OPTIONS are more arguments to KERNEL-PROGRAM."
                             extra-files
                             (list (cons (format nil "/boot/zz-~(~A~).fasl" final-name) (fasl-bundle (list final)))))))
            (efi (merge-pathnames "djos-genesis-BOOTX64.EFI" (uiop:temporary-directory))))
-      (apply #'djos-kernel::build-kernel! efi nil 0 :bundle (member-frame genesis 0) :warm :esp
+      (apply #'djos-kernel::build-kernel! efi :bundle (member-frame genesis 0) :warm :esp
              :dma-pool-bytes *genesis-dma-pool-bytes* :console console :image-file image-file
              kernel-options)
       (values (prog1 (with-open-file (in efi :element-type '(unsigned-byte 8))
@@ -729,7 +729,7 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
 (format t \"~~&DISK-BUILD assembling the kernel~~%\")
 (defvar *kernel*
   (djos-clc::asm-pe-bytes
-   (djos-kernel::kernel-program nil 0 :bundle (djos-clc::fasl-bundle (list (booted-file \"/src/genesis.obj\")))
+   (djos-kernel::kernel-program :bundle (djos-clc::fasl-bundle (list (booted-file \"/src/genesis.obj\")))
                                 :warm :esp :dma-pool-bytes ~D)
    :entry :efi-main :subsystem :efi-application))
 (format t \"~~&DISK-BUILD kernel ~~D bytes~~%DISK-BUILD writing the initrd~~%\" (length *kernel*))

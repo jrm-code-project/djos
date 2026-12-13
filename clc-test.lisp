@@ -180,7 +180,7 @@ to QEMU's command line; POLL, a function, is called a few times a second while t
         (with-open-file (out warm :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
           (write-sequence initrd out))
         (when (probe-file warm) (delete-file warm)))
-    (djos-kernel::build-kernel! (merge-pathnames "BOOTX64.EFI" boot) nil 0 :bundle bundle
+    (djos-kernel::build-kernel! (merge-pathnames "BOOTX64.EFI" boot) :bundle bundle
                                 :warm (and initrd :esp) :dma-pool-bytes dma-pool-bytes)
     (let ((process (sb-ext:run-program
                     *qemu*

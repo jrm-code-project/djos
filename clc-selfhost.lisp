@@ -174,12 +174,12 @@ disk's kernel, which also looks for an image (D67)."
                                      (uiop:temporary-directory))))
       (unwind-protect
            (progn
-             (apply #'djos-kernel::build-kernel! pathname nil 0 :bundle bundle :warm :esp options)
+             (apply #'djos-kernel::build-kernel! pathname :bundle bundle :warm :esp options)
              (let ((lap-bytes (with-open-file (s pathname :element-type '(unsigned-byte 8))
                                 (let ((b (make-array (file-length s) :element-type '(unsigned-byte 8))))
                                   (read-sequence b s) b))))
                (is (equalp lap-bytes
-                           (djos-clc::asm-pe-bytes (apply #'djos-kernel::kernel-program nil 0 :bundle bundle :warm :esp options)
+                           (djos-clc::asm-pe-bytes (apply #'djos-kernel::kernel-program :bundle bundle :warm :esp options)
                                                    :entry :efi-main :subsystem :efi-application))
                    "~S" options)))
         (ignore-errors (delete-file pathname))))))

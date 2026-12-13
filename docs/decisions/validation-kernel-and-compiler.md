@@ -5,6 +5,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D97 step 4, part 1: the kernel routines only the old path used, deleted (2026-12-12).
+  - Exports gone (no CLC primitive or unit code calls them): the arith, type, arity and undefined
+    traps, `ARITY-FIXUP`, `GC-COUNT`, `WRITE-FIXNUM`, `READ-CHAR`, `GET-TIME`, `LOAD-BUNDLE`,
+    `MEMBER-TABLE`; 36 remain.
+  - Routines gone with them: the console's cooked line discipline (`:read-char`, `:input-wait`,
+    `:echo-rubout`; the runtime's streams.lisp has its own), the serial `:read-char`,
+    `:receive-bundle` and the `:warm t` path, `:runtime-load-bundle` (the runtime's `fasload` links
+    run-time units), `:get-time`, `:write-fixnum`.
+  - `kernel-program` takes keywords only: the old test FUNCTION and ARGUMENT, `:fault`,
+    `:semispace-limit` and `:warm-argument` are gone; the entry is called with 0, as genesis always
+    was. About 400 lines fewer.
+  - Kept: the boot-time linker (`:load-bundle`, `:load-fasl`, `:resolve-symbol`), which links the
+    embedded genesis unit and serves `%resolve-name`; the image routines (`save-lisp-and-die`).
+  - Checks: CLC 265 (with `assembler-matches-lap-for-the-kernel`); CLC-QEMU `kernel-probes` 12,
+    `kernel-stops` 7, `image-save-and-boot` 34, `genesis-disk-console` 9, `genesis-disk-listener`
+    38, `genesis-disk-image` 26, `threads-smp` 14; CLC-SELFHOST `disk-fixed-point`.
+
 - D97 step 3, the old path deleted (2026-12-12).
   - Deleted:
     - the cross-compiler (`compiler.lisp`, `packages.lisp`, `djos-compiler.asd`) and the COMPILER

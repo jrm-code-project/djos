@@ -16,7 +16,7 @@
                 "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+"
                 "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-OWNED+" "+PTE-REGION+"
                 "+THREAD-BLOCK-BYTES+" "+THREAD-STACK-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+")
-  (:export "KERNEL-PROGRAM" "BUILD-KERNEL!" "*TEST-FUNCTION*" "*TEST-ARGUMENT*"
+  (:export "KERNEL-PROGRAM" "BUILD-KERNEL!"
            "*QEMU-ACCELERATOR*" "QEMU-ACCELERATOR-ARGUMENTS"))
 
 (in-package "DJOS-KERNEL")
@@ -46,8 +46,6 @@ runs side by side (run-tests.lisp's children, which set DJOS_QEMU_PORT_OFFSET) d
   "PORT, one of the QEMU tests' fixed ports, moved by *QEMU-PORT-OFFSET*."
   (+ port *qemu-port-offset*))
 
-(defparameter *test-function* '(defun f (x) (+ x 1)))
-(defparameter *test-argument* 41)
 
 (defparameter +com1+ #x3F8)
 
@@ -78,8 +76,6 @@ the last, so FUNCTION may return constant or backquoted structure."
 (defconstant +console-uart+ 1)
 (defconstant +console-framebuffer+ 2)
 (defconstant +console-keyboard+ 4)
-(defconstant +line-capacity+ 1000
-  "Characters the line editor accepts; the REPL's READ-LINE buffer holds 1024.")
 
 (defun console (field)
   "Absolute memory operand for FIELD of the console block."
@@ -386,8 +382,8 @@ map at +#x100).  R8 = PML4."
   "The DMA pool reserved from the boot heap at boot (DATA-DISK.md 10.1).")
 
 (defun driver-service-routines ()
-  "Kernel services for drivers compiled from the subset (DATA-DISK.md 10), reached through the exports
-GENERIC-DMA-ALLOCATE, GENERIC-MAP-MMIO and GENERIC-GET-TIME.  Each may clobber every register but RBP,
+  "Kernel services for the runtime's drivers (DATA-DISK.md 10), reached through the exports
+GENERIC-DMA-ALLOCATE and GENERIC-MAP-MMIO.  Each may clobber every register but RBP,
 RSP and R12-R15; the compiled caller saves the rest."
   `(;; RAX = bytes: RAX = a zeroed, page-aligned block of the DMA pool, or 0 when it is exhausted
     (:label :dma-allocate)
@@ -447,23 +443,6 @@ RSP and R12-R15; the compiled caller saves the rest."
     (:label :map-mmio-done)
     (pop :r15)
     (call :kunlock)
-    (ret)
-    ;; RAX = address of a 16-byte EFI_TIME: UEFI GetTime(time, NULL) through the runtime services
-    ;; (HAL.md 4.4), on a 16-byte aligned stack with the shadow space of the Microsoft x64 convention
-    (:label :get-time)
-    (push :rbp)
-    (mov :rbp :rsp)
-    (and :rsp -16)
-    (sub :rsp 32)
-    (mov :rcx :rax)
-    (xor :edx :edx)
-    (mov :rax ,(console :runtime))
-    (test :rax :rax)
-    (je :get-time-done)
-    (call (@ (+ :rax #x18)))             ; EFI_RUNTIME_SERVICES.GetTime
-    (:label :get-time-done)
-    (mov :rsp :rbp)
-    (pop :rbp)
     (ret)))
 
 (defparameter *keyboard-layouts*
@@ -506,12 +485,10 @@ byte out to the UART (when the probe found one; a bare LF gets a CR first) and t
 grid.  The grid is drawn with the 8x16 font of FONT.LISP; a shadow copy of the cells in the boot heap
 lets scrolling redraw only the cells that change, without reading video memory.  Input: the UART and
 the PS/2 keyboard (scan-code set 1 as translated by the i8042, US layout) are polled, and so is the
-Hyper-V synthetic keyboard once VMBUS.LISP has opened its channel (the same scan codes, read from the
-channel's inbound ring buffer; DRIVERS.md 7a).  :READ-CHAR
-is a cooked line discipline: it echoes, handles backspace/delete, Ctrl-U and CR, LF or CRLF line ends,
-drops terminal escape sequences, then hands out the finished line one byte per call."
-  (let ((flags (console :flags))
-        (line (console-address :line)))
+Hyper-V synthetic keyboard once the runtime has opened its channel (the same scan codes, read from the
+channel's inbound ring buffer; DRIVERS.md 7a).  :INPUT-POLL (export GENERIC-INPUT-POLL) hands out one
+raw byte or -1; the line discipline is the runtime's (streams.lisp, D97)."
+  (let ((flags (console :flags)))
     `(;; AL = character for every sink; keeps every register
       (:label :console-putc)
       (push :rax)
@@ -979,136 +956,6 @@ drops terminal escape sequences, then hands out the finished line one byte per c
       (jge :input-poll-done)
       (call :vkbd-poll)
       (:label :input-poll-done)
-      (ret)
-      ;; RAX = the next input byte from any source, waiting for one
-      (:label :input-wait)
-      (call :uart-poll)
-      (cmp :rax 0)
-      (jge :input-wait-done)
-      (call :ps2-poll)
-      (cmp :rax 0)
-      (jge :input-wait-done)
-      (call :vkbd-poll)
-      (cmp :rax 0)
-      (jge :input-wait-done)
-      (pause)
-      (jmp :input-wait)
-      (:label :input-wait-done)
-      (ret)
-      ;; the cooked :READ-CHAR: a fixnum character code; keeps every other register
-      (:label :read-char)
-      (push :rcx)
-      (push :rdx)
-      (push :rsi)
-      (:label :read-char-next)
-      (cmp :qword ,(console :line-ready) 0)
-      (je :read-char-edit)
-      (mov :rcx ,(console :line-position))
-      (mov :rsi ,line)
-      (mov :al (@ (+ :rsi :rcx)))
-      (movzx :eax :al)
-      (add :rcx 1)
-      (mov ,(console :line-position) :rcx)
-      (cmp :rcx ,(console :line-length))
-      (jb :read-char-return)
-      (mov :qword ,(console :line-ready) 0)
-      (mov :qword ,(console :line-length) 0)
-      (mov :qword ,(console :line-position) 0)
-      (:label :read-char-return)
-      (shl :rax 1)
-      (pop :rsi)
-      (pop :rdx)
-      (pop :rcx)
-      (ret)
-      (:label :read-char-edit)
-      (call :input-wait)
-      (mov :rcx ,(console :escape))
-      (test :rcx :rcx)
-      (je :read-char-plain)
-      (cmp :rcx 1)
-      (jne :read-char-in-sequence)
-      (mov :qword ,(console :escape) 0)
-      (cmp :eax 91)                      ; ESC [
-      (je :read-char-sequence)
-      (cmp :eax 79)                      ; ESC O
-      (jne :read-char-edit)
-      (:label :read-char-sequence)
-      (mov :qword ,(console :escape) 2)
-      (jmp :read-char-edit)
-      (:label :read-char-in-sequence)
-      (cmp :eax 64)                      ; a final byte ends the sequence
-      (jb :read-char-edit)
-      (cmp :eax 126)
-      (ja :read-char-edit)
-      (mov :qword ,(console :escape) 0)
-      (jmp :read-char-edit)
-      (:label :read-char-plain)
-      (cmp :eax 27)
-      (jne :read-char-not-escape)
-      (mov :qword ,(console :escape) 1)
-      (jmp :read-char-edit)
-      (:label :read-char-not-escape)
-      (cmp :eax 10)
-      (jne :read-char-not-lf)
-      (cmp :qword ,(console :last-input) 13)
-      (mov :qword ,(console :last-input) 10)
-      (je :read-char-edit)               ; the LF of a CRLF
-      (jmp :read-char-enter)
-      (:label :read-char-not-lf)
-      (mov ,(console :last-input) :rax)
-      (cmp :eax 13)
-      (je :read-char-enter)
-      (cmp :eax 8)
-      (je :read-char-rubout)
-      (cmp :eax 127)
-      (je :read-char-rubout)
-      (cmp :eax 21)                      ; Ctrl-U
-      (je :read-char-kill)
-      (cmp :eax 32)
-      (jb :read-char-edit)
-      (cmp :eax 126)
-      (ja :read-char-edit)
-      (mov :rcx ,(console :line-length))
-      (cmp :rcx ,+line-capacity+)
-      (jae :read-char-edit)
-      (mov :rsi ,line)
-      (mov (@ (+ :rsi :rcx)) :al)
-      (add :rcx 1)
-      (mov ,(console :line-length) :rcx)
-      (call :serial-putc)
-      (jmp :read-char-edit)
-      (:label :read-char-rubout)
-      (cmp :qword ,(console :line-length) 0)
-      (je :read-char-edit)
-      (sub :qword ,(console :line-length) 1)
-      (call :echo-rubout)
-      (jmp :read-char-edit)
-      (:label :read-char-kill)
-      (cmp :qword ,(console :line-length) 0)
-      (je :read-char-edit)
-      (sub :qword ,(console :line-length) 1)
-      (call :echo-rubout)
-      (jmp :read-char-kill)
-      (:label :read-char-enter)
-      (mov :al 13)
-      (call :serial-putc)
-      (mov :al 10)
-      (call :serial-putc)
-      (mov :rcx ,(console :line-length))
-      (mov :rsi ,line)
-      (mov :byte (@ (+ :rsi :rcx)) 10)
-      (add :rcx 1)
-      (mov ,(console :line-length) :rcx)
-      (mov :qword ,(console :line-position) 0)
-      (mov :qword ,(console :line-ready) 1)
-      (jmp :read-char-next)
-      (:label :echo-rubout)
-      (mov :al 8)
-      (call :serial-putc)
-      (mov :al 32)
-      (call :serial-putc)
-      (mov :al 8)
-      (call :serial-putc)
       (ret)
       ;; each layout's unshifted then shifted table, in the order of *KEYBOARD-LAYOUTS*
       (:label :keymap-normal) (:data :byte ,@(keymap-bytes nil :qwerty))
@@ -3803,34 +3650,23 @@ label unique.  Keeps every other register."
   (+ 128 (* 64 generation) field))
 
 (defparameter *kernel-exports*
-  '(("GENERIC-ARITH-TRAP" :generic-arith-trap)
-    ("GENERIC-TYPE-TRAP" :generic-type-trap)
-    ("GENERIC-ARITY-TRAP" :generic-arity-trap)
-    ("GENERIC-UNDEFINED-TRAP" :generic-undefined-trap)
-    ("GENERIC-ALLOC-TRAP" :generic-alloc-trap)
+  '(("GENERIC-ALLOC-TRAP" :generic-alloc-trap)
     ("GENERIC-VECTOR-ALLOC" :vector-alloc)
     ("GENERIC-STRING-ALLOC" :string-alloc)
-    ("GENERIC-GC-COUNT" :gc-count)
     ("GENERIC-GC" :gc-forced)
     ("GENERIC-GC-VERIFY" :gc-verify)
     ("GENERIC-GENERATION-OF" :generation-of)
     ("GENERIC-GENERATION-COUNT" :generation-count)
     ("GENERIC-GENERATION-BYTES" :generation-bytes)
     ("GENERIC-WRITE-STRING" :write-string)
-    ("GENERIC-WRITE-FIXNUM" :write-fixnum)
     ("GENERIC-WRITE-CHAR" :write-char)
-    ("GENERIC-READ-CHAR" :read-char)
     ("GENERIC-INPUT-POLL" :input-poll)
     ("GENERIC-VKBD-ATTACH" :vkbd-attach)
-    ("GENERIC-ARITY-FIXUP" :arity-fixup)
     ("GENERIC-RESET-SYSTEM" :reset-system)
     ("GENERIC-DMA-ALLOCATE" :dma-allocate)
     ("GENERIC-MAP-MMIO" :map-mmio)
-    ("GENERIC-GET-TIME" :get-time)
     ("GENERIC-ABORT" :trap-recover)
-    ("GENERIC-LOAD-BUNDLE" :runtime-load-bundle)
     ("GENERIC-CRC32" :crc32)
-    ("GENERIC-MEMBER-TABLE" :member-table-address)
     ("GENERIC-IMAGE-SNAPSHOT" :image-snapshot)
     ("GENERIC-IMAGE-INSTALL" :image-install)
     ("GENERIC-BOOT-INFO" :boot-info-address)
@@ -3858,12 +3694,9 @@ label unique.  Keeps every other register."
 (defparameter *name-buffer-b* (static-address :name-buffer-b)
   "Scratch for the name of a candidate definition.")
 (defconstant +member-limit+ 64)
-(defparameter *runtime-load-heap* (static-address :runtime-load-heap)
-  "While LOAD-BUNDLE runs for compiled code (:RUNTIME-LOAD-BUNDLE), the caller's boot-heap pointer (R15),
-which a loader failure restores before it unwinds to the REPL guard; 0 otherwise.")
 (defparameter *boot-member-count* (static-address :boot-member-count)
-  "The number of members the kernel linked at boot (the cold set); members after them were linked at
-run time by LOAD-BUNDLE.  Just below the member table, which GENERIC-MEMBER-TABLE returns.")
+  "The number of members the kernel linked at boot, just below the member table.  Since D97 the kernel
+links only at boot (the runtime's FASLOAD links later units itself), so it equals the member count.")
 (defparameter *image-scratch* (static-address :image-scratch)
   "Twelve words of scratch for :IMAGE-SNAPSHOT and :IMAGE-INSTALL (SAVE-RESTORE.md 8).")
 (defparameter *resolve-soft* (static-address :resolve-soft)
@@ -4120,30 +3953,9 @@ the address of the first external symbol defined in .text in RAX."
     (:label :loader-panic)
     (lea :rsi (@ :loader-failure))
     (call :serial-puts)
-    ;; at boot a loader failure halts; under :RUNTIME-LOAD-BUNDLE it restores R15 and unwinds to the
-    ;; REPL guard like a trap (which halts too if no guard is armed)
+    ;; the loader runs only at boot (the runtime links what it loads later itself), so a failure halts
     (:label :loader-stop)
-    (mov :rcx ,*runtime-load-heap*)
-    (mov :rax (@ :rcx))
-    (test :rax :rax)
-    (je :halt)
-    (mov :r15 :rax)
-    (mov :qword (@ :rcx) 0)
-    (jmp :trap-recover)
-    ;; LOAD-BUNDLE for compiled code (the raw primitive of that name, export GENERIC-LOAD-BUNDLE):
-    ;; RAX = bundle, RCX = its length, R8 = a code area large enough for every member's .text (the
-    ;; caller allocates it, so loading leaves the boot heap alone).  Returns the entry of the last
-    ;; member in RAX.  The bundle must stay where it is: later loads resolve against its symbol table.
-    (:label :runtime-load-bundle)
-    (mov :rdx ,*runtime-load-heap*)
-    (mov (@ :rdx) :r15)
-    (mov :r15 :r8)
-    (mov :rsi :rax)
-    (call :load-bundle)
-    (mov :rdx ,*runtime-load-heap*)
-    (mov :r15 (@ :rdx))
-    (mov :qword (@ :rdx) 0)
-    (ret)
+    (jmp :halt)
     ;; RSI = bundle (FASL.md 11: frames "LFB1", length, index, crc32 each followed by a COFF member),
     ;; RCX = its length; links every member in order and returns the entry of the last one in RAX.
     (:label :load-bundle)
@@ -4202,38 +4014,6 @@ the address of the first external symbol defined in .text in RAX."
     (jmp :crc-byte)
     (:label :crc-done)
     (not :eax)
-    (ret)
-    ;; Reads a bundle from the serial port (a 32-bit little-endian length, then the bytes) into
-    ;; the boot heap: RSI = its address, RCX = its length.
-    (:label :receive-bundle)
-    (mov :r8 0)
-    ,@(mappend (lambda (shift)
-                 `((call :read-char)
-                   (shr :rax 1)
-                   ,@(when (plusp shift) `((shl :rax ,shift)))
-                   (or :r8 :rax)))
-               '(0 8 16 24))
-    (mov :rdi :r15)
-    (add :rdi 15)
-    (and :rdi -16)
-    (mov :r9 :rdi)
-    (lea :r15 (@ (+ :rdi :r8 15)))
-    (and :r15 -16)
-    (mov :rcx :r8)
-    (:label :receive-byte)
-    (test :rcx :rcx)
-    (je :receive-done)
-    (push :rcx)
-    (call :read-char)
-    (pop :rcx)
-    (shr :rax 1)
-    (mov (@ :rdi) :al)
-    (inc :rdi)
-    (dec :rcx)
-    (jmp :receive-byte)
-    (:label :receive-done)
-    (mov :rsi :r9)
-    (mov :rcx :r8)
     (ret)))
 
 (defun image-routines ()
@@ -4246,12 +4026,7 @@ CRC and load address (the text address until a restore relinks the member elsewh
   (let ((mt *member-table*)
         (string-widetag (djos-constants:widetag :simple-base-string))
         (closure-widetag (djos-constants:widetag :closure)))
-    `(;; GENERIC-MEMBER-TABLE: RAX = the member table (count, then object and text address pairs);
-      ;; the boot member count is the word below it
-      (:label :member-table-address)
-      (mov :rax ,mt)
-      (ret)
-      ;; (image-snapshot): a full collection, then a new string in generation 3 holding the image of
+    `(;; (image-snapshot): a full collection, then a new string in generation 3 holding the image of
       ;; what it kept, or NIL if generation 3 has no room for it.  Preserves RDX/RDI/RSI, which are
       ;; roots while the collection runs, like :GC-FORCED, and holds the kernel lock throughout.
       (:label :image-snapshot)
@@ -5005,32 +4780,25 @@ export I, at +16I, FF 25 00000000 (jmp [rip+0]) and the routine's address."
   "The bytes of STRING as UEFI CHAR16 (UCS-2 little-endian), without the terminator."
   (mappend (lambda (c) (list (char-code c) 0)) (coerce string 'list)))
 
-(defun kernel-program (&optional (function *test-function*) (argument *test-argument*)
-                       &key fault semispace-limit bundle warm (warm-argument argument) console
-                         (stack-bytes (* 8 1024 1024)) (dma-pool-bytes +dma-pool-bytes+)
-                         (interrupts t) image-file)
+(defun kernel-program (&key bundle warm console (stack-bytes (* 8 1024 1024))
+                         (dma-pool-bytes +dma-pool-bytes+) (interrupts t) image-file)
   "The LAP program for the kernel.  BUNDLE (bytes in the format of FASL.md 11) is required: the
 bundle embedded in the kernel, whose members are linked in order and the entry of the last one
-called (CLC's genesis unit, or a test's runtime unit; the old cross-compiler that compiled FUNCTION
-retired with D97).  With FAULT the kernel executes UD2 after installing the IDT, to exercise the
-panic path.  With WARM T the kernel then reads a warm bundle from the
-serial port, links it against the cold members and calls its entry with WARM-ARGUMENT.  With WARM
-:ESP the UEFI stage reads \\warm.bundle from the boot volume into loader-data pages before
-ExitBootServices and records it in the boot information block (*BOOT-INFO*); the kernel calls no warm
-entry itself: the cold set's COLD-FASLOAD loads it (COLD.md 6.1, 6.5).
-With CONSOLE the kernel is the bootable OS image: before ExitBootServices it records the GOP
-framebuffer; afterwards the console stack of CONSOLE-ROUTINES (UART if present, framebuffer text grid,
-PS/2 keyboard, cooked line input) replaces the bare serial port, and FUNCTION runs on a boot-heap stack
-of STACK-BYTES below an unmapped 2 MiB guard instead of the firmware's stack.  Warm loading needs the
-raw serial port, so CONSOLE and WARM do not mix.  DMA-POOL-BYTES is the size of the DMA pool (where
+called with the fixnum 0 (CLC's genesis unit, or a test's runtime unit).  With WARM :ESP the UEFI
+stage reads \\warm.bundle from the boot volume into loader-data pages before ExitBootServices and
+records it in the boot information block (*BOOT-INFO*); the kernel calls no warm entry itself: the
+genesis unit loads it (D43).  With CONSOLE the kernel is the bootable OS image: before
+ExitBootServices it records the GOP framebuffer; afterwards the console stack of CONSOLE-ROUTINES
+(UART if present, framebuffer text grid, PS/2 and Hyper-V keyboard polling) replaces the bare serial
+port.  Lisp runs on a boot-heap stack of STACK-BYTES below an unmapped 2 MiB guard.  DMA-POOL-BYTES is the size of the DMA pool (where
 DMA-ALLOCATE also places code linked at run time).  With INTERRUPTS (the default) the kernel enables
 the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp (:INTERRUPT-SETUP).
 With IMAGE-FILE (a path such as \"\\djos.core\") and WARM :ESP the UEFI stage also stages the first
 copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which genesis boots if it can."
-  (when (and console (eq warm t))
-    (error "A :CONSOLE kernel reads cooked lines; it cannot also receive a :WARM bundle."))
-  (unless (member warm '(nil t :esp))
-    (error "WARM must be NIL, T (serial) or :ESP, not ~S." warm))
+  (unless bundle
+    (error "No BUNDLE for the kernel (D97: CLC builds every kernel's bundle)."))
+  (unless (member warm '(nil :esp))
+    (error "WARM must be NIL or :ESP, not ~S." warm))
   (when (and image-file (not (eq warm :esp)))
     (error "An IMAGE-FILE is staged beside an :ESP warm bundle; WARM is ~S." warm))
   (progn
@@ -5334,12 +5102,6 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (sub :rax :r13)
       (shr :rax 5)
       (and :rax -4096)
-      ,@(when semispace-limit
-          `((mov :rcx ,semispace-limit)
-            (cmp :rax :rcx)
-            (jbe :semispace-ok)
-            (mov :rax :rcx)
-            (:label :semispace-ok)))
       (mov (@ (+ :rbx 8)) :rax)
       (mov :qword (@ (+ :rbx 56)) 0)
       (mov :rcx :r13)
@@ -5473,12 +5235,10 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ,@(descriptor-table-setup)
       (lea :rsi (@ :idt-ok))
       (call :serial-puts)
-      ,@(when fault '((ud2)))
       (mov :qword (@ ,*member-table*) 0)
       (lea :rsi (@ :fasl))
-      ,@(if bundle
-            `((mov :rcx ,(length bundle)) (call :load-bundle))
-            `((call :load-fasl)))
+      (mov :rcx ,(length bundle))
+      (call :load-bundle)
       (mov :rcx (@ ,*member-table*))
       (mov (@ ,*boot-member-count*) :rcx)
       (lea :rsi (@ :loaded))
@@ -5548,7 +5308,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
             (call :smp-start)
             (pop :rbx)
             (pop :rax)))
-      (mov :rdx ,(* 2 argument))
+      (xor :edx :edx)                    ; the entry's argument, the fixnum 0
       (mov :rcx ,(static-address :gc-state))
       (mov (@ (+ :rcx 24)) :rsp)         ; stack top for the allocation trap's root scan
       (mov ,(thread-field :control-stack-high) :rsp)
@@ -5562,29 +5322,6 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (call :serial-put-decimal)
       (lea :rsi (@ :done))
       (call :serial-puts)
-      ,@(when (eq warm t)
-          `((lea :rsi (@ :warm-wait))
-            (call :serial-puts)
-            (call :receive-bundle)
-            (call :load-bundle)
-            (push :rax)
-            (lea :rsi (@ :warm-loaded))
-            (call :serial-puts)
-            (pop :rax)
-            (mov :rdx ,(* 2 warm-argument))
-            (mov :rcx ,(static-address :gc-state))
-            (mov (@ (+ :rcx 24)) :rsp)
-            (mov ,(thread-field :control-stack-high) :rsp)
-            (call :rax)
-            (sar :rdx 1)
-            (mov :rax :rdx)
-            (push :rax)
-            (lea :rsi (@ :warm-result))
-            (call :serial-puts)
-            (pop :rax)
-            (call :serial-put-decimal)
-            (lea :rsi (@ :done))
-            (call :serial-puts)))
       (:label :halt)
       (hlt)
       (jmp :halt)
@@ -6365,11 +6102,6 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov :qword (@ :rdx) ,(djos-constants:widetag :forwarding-marker))
       (mov (@ (+ :rdx 8)) :rax)
       (ret)
-      ;; (gc-count): RAX = number of collections so far as a fixnum; preserves everything else
-      (:label :gc-count)
-      (mov :rax ,*gc-state*)
-      (mov :rax (@ (+ :rax 56)))
-      (ret)
       ;; (gc n): collects generations 0..n (n a fixnum 0-3), returns the collection count.
       ;; Preserves RDX/RDI/RSI, which are roots while the collection runs.
       (:label :gc-forced)
@@ -6825,27 +6557,6 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (pop :rsi)
       (pop :rdx)
       (ret)
-      ;; RAX = fixnum, printed in decimal (with a minus sign); keeps RAX/RDX/RDI/RSI
-      (:label :write-fixnum)
-      (push :rdx)
-      (push :rsi)
-      (push :rax)
-      (sar :rax 1)
-      (cmp :rax 0)
-      (jge :write-fixnum-digits)
-      (mov :rcx :rax)
-      (mov :rax 0)
-      (sub :rax :rcx)
-      (push :rax)
-      (mov :al 45)
-      (call :serial-putc)
-      (pop :rax)
-      (:label :write-fixnum-digits)
-      (call :serial-put-decimal)
-      (pop :rax)
-      (pop :rsi)
-      (pop :rdx)
-      (ret)
       ;; RAX = character code as a fixnum; keeps RAX/RDX/RDI/RSI
       (:label :write-char)
       (push :rdx)
@@ -6857,23 +6568,8 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (pop :rsi)
       (pop :rdx)
       (ret)
-      ;; returns the next serial input byte as a fixnum, waiting for one; keeps RDX/RDI/RSI
-      ;; (a CONSOLE kernel has the cooked :READ-CHAR of CONSOLE-ROUTINES instead)
       ,@(unless console
-          `((:label :read-char)
-            (push :rdx)
-            (:label :read-char-wait)
-            (mov :dx ,(+ +com1+ 5))
-            ,@(djos-sysraw:intrinsic-template :inb)
-            (test :al 1)
-            (je :read-char-wait)
-            (mov :dx ,+com1+)
-            ,@(djos-sysraw:intrinsic-template :inb)
-            (and :eax #xFF)
-            (shl :rax 1)
-            (pop :rdx)
-            (ret)
-            ;; RAX = the next COM1 input byte, or -1 at once when there is none; keeps every other
+          `(;; RAX = the next COM1 input byte, or -1 at once when there is none; keeps every other
             ;; register (a CONSOLE kernel's :INPUT-POLL also polls the keyboards)
             (:label :input-poll)
             (push :rdx)
@@ -6938,41 +6634,6 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ,@(mappend (lambda (export)
                    `((:label ,(export-name-label (second export))) (:data :asciz ,(first export))))
                  *kernel-exports*)
-      ;; RAX = closure whose header did not match a call with ECX arguments.  An &optional
-      ;; function (required count + 1 at header bit 24) accepts min <= ECX <= max: the missing
-      ;; argument registers get the unbound marker and the caller goes on; otherwise it traps.
-      (:label :arity-fixup)
-      (mov :r8 (@ (+ :rax ,(- djos-constants:+fun-lowtag+))))
-      (shr :r8 24)
-      (and :r8d 255)
-      (je :generic-arity-trap)
-      (dec :r8)
-      (cmp :rcx :r8)
-      (jl :generic-arity-trap)
-      (mov :r8 (@ (+ :rax ,(- djos-constants:+fun-lowtag+))))
-      (shr :r8 8)
-      (and :r8d 255)
-      (cmp :rcx :r8)
-      (jg :generic-arity-trap)
-      ,@(mappend (lambda (register index)
-                   (let ((skip (intern (format nil "FIXUP-SKIP-~D" index) "KEYWORD")))
-                     `((cmp :rcx ,index) (jg ,skip) (cmp :r8 ,index) (jle ,skip)
-                       (mov ,register ,(djos-constants:widetag :unbound-marker))
-                       (:label ,skip))))
-                 '(:rdx :rdi :rsi :r9 :r10 :r11) '(0 1 2 3 4 5))
-      (ret)
-      (:label :generic-arity-trap)
-      (lea :rsi (@ :arity-error))
-      (call :serial-puts)
-      (jmp :trap-recover)
-      (:label :generic-undefined-trap)
-      (lea :rsi (@ :undefined-error))
-      (call :serial-puts)
-      (jmp :trap-recover)
-      (:label :generic-type-trap)
-      (lea :rsi (@ :type-error))
-      (call :serial-puts)
-      (jmp :trap-recover)
       ;; A compiled (guard-set) records RSP, a resume address and RBP in static root slots 6-8.  After a trap message,
       ;; an armed guard disarms itself and resumes there with the fixnum 1 in RAX; otherwise the machine halts.
       (:label :trap-recover)
@@ -7027,29 +6688,18 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (pop :rdx)
       (call :kunlock)
       (ret)
-      (:label :arity-error) (:data :asciz ,(crlf "DJOS: wrong number of arguments"))
-      (:label :undefined-error) (:data :asciz ,(crlf "DJOS: undefined function"))
-      (:label :type-error) (:data :asciz ,(crlf "DJOS: type error (not a cons)"))
       (:label :loaded) (:data :asciz ,(crlf "DJOS: loaded compiled function from COFF object"))
       (:label :loader-failure) (:data :asciz ,(crlf "DJOS: COFF loader failure"))      (:label :crc-failure) (:data :asciz ,(crlf "DJOS: bundle member CRC mismatch"))
       (:label :unresolved-message) (:data :asciz "DJOS: unresolved symbol ")
-      (:label :warm-wait) (:data :asciz ,(crlf "DJOS: waiting for warm bundle"))
-      (:label :warm-loaded) (:data :asciz ,(crlf "DJOS: warm bundle loaded"))
-      (:label :warm-result) (:data :asciz "DJOS: warm code returned ")
       (:label :warm-staged) (:data :asciz "DJOS: warm bundle staged from the boot volume, ")
       (:label :warm-staged-bytes) (:data :asciz ,(crlf " bytes"))
       (:label :image-staged) (:data :asciz "DJOS: image staged, ")
       (:label :image-kernel-starting) (:data :asciz ,(crlf "DJOS: starting the image's own kernel"))
       (:label :image-kernel-failure) (:data :asciz ,(crlf "DJOS: the image's kernel did not start"))
-      (:label :fasl) (:data :byte ,@(coerce (or bundle (error "No BUNDLE for the kernel (D97: CLC builds every kernel's bundle).")) 'list))
-      (:label :generic-arith-trap)
-      (lea :rsi (@ :overflow))
-      (call :serial-puts)
-      (jmp :trap-recover)
+      (:label :fasl) (:data :byte ,@(coerce bundle 'list))
       ,@(exception-stubs)
       (:label :panic) (:data :asciz "DJOS: PANIC: exception ")
       (:label :idt-ok) (:data :asciz ,(crlf "DJOS: GDT and IDT loaded"))
-      (:label :overflow) (:data :asciz ,(crlf "DJOS: fixnum overflow (no bignums yet)"))
       (:label :banner) (:data :asciz ,(crlf "DJOS: kernel running"))
       (:label :result) (:data :asciz "DJOS: compiled code returned ")
       (:label :exited) (:data :asciz ,(crlf "DJOS: boot services exited"))
