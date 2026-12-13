@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- VT-d tables outside the domain (D113, 2026-12-13; M9 hardening): CLC-QEMU `iommu` (16 checks, WHPX, 17 s).
+  - The root table lies outside the DMA pool (`TABLES-OUTSIDE T`).
+  - An AHCI read with the root table as its buffer left the table as it was, and gave one fault
+    naming it (`ROOT-KEPT T (T)`); the disk read again (`ROOT-AGAIN 55`).
+  - Also passed: `usb-keyboard` 15 (the listener under `intel-iommu`) and CLC-SELFHOST
+    `runtime-build-fixed-point` 52.
 - The listener starts VT-d (D112, 2026-12-13; M9 hardening): CLC-QEMU `usb-keyboard` (15 checks, WHPX, 30 s).
   - The hub session's machine has `intel-iommu`. The listener printed "DJOS: IOMMU: 1 VT-d unit ...",
     typing came through the xHCI controller's translated DMA, and

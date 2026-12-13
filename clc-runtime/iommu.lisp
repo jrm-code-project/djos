@@ -2,7 +2,8 @@
 ;;;;
 ;;;; IOMMU-START finds the remapping units in ACPI's DMAR table and puts every PCI function behind
 ;;;; them into one domain whose second-level tables map only the DMA pool's buffers, identity, read
-;;;; and write: a device may then reach no other memory.  A DMA elsewhere is blocked and recorded in
+;;;; and write: a device may then reach no other memory, the tables themselves included (they are
+;;;; frames of the frame pool, D113).  A DMA elsewhere is blocked and recorded in
 ;;;; the unit's fault recording registers (IOMMU-FAULTS).  Polled: fault events are not routed.
 
 (in-package "DJOS-SYSTEM")
@@ -64,8 +65,10 @@ the status's persistent ones (VT-d 11.4.4)."
 ;;; ---- the domain
 
 (defun %iommu-page ()
-  (let ((a (%dma-allocate 4096)))
-    (when (zerop a) (error "IOMMU: the DMA pool is exhausted."))
+  "A zeroed page for the remapping tables: a frame of the frame pool, outside the DMA pool, so that no
+device can reach the tables that confine it (D113)."
+  (let ((a (%with-kernel-lock (%frame-allocate))))
+    (when (zerop a) (error "IOMMU: the frame pool is exhausted."))
     a))
 
 (defun %iommu-leaf-table (root levels address)
@@ -154,6 +157,7 @@ REPORT-ABSENT is false; the listener calls it so, D112); once started, it only r
 (defun iommu-status ()
   (let ((u (first %*iommu*)))
     (and u (list :units (mapcar #'%iommu-unit-base %*iommu*) :levels (%iommu-unit-levels u)
+                 :root (%iommu-unit-root u)
                  :pages (%iommu-unit-pages u)
                  :translating (every (lambda (u) (logbitp 31 (%iommu-ref32 u #x1C))) %*iommu*)))))
 

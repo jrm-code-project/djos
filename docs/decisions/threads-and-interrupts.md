@@ -2025,7 +2025,7 @@ DMA remapping when `iommu-start` is called. That is opt-in for now; the test cal
 - `%*iommu*` is boot state: an image starts with remapping off, as the hardware does.
 
 **Departures.**
-- The tables are in the pool, so a device could rewrite them.
+- The tables were in the pool, so a device could rewrite them (moved out by D113).
 - Code pages taken from the pool after `iommu-start` stay mapped.
 - No interrupt remapping, no fault events (polled only), no AMD-Vi, and no per-device domains.
 - Virtio devices reach memory through the IOMMU only if they offer `VIRTIO_F_ACCESS_PLATFORM` and the
@@ -2057,5 +2057,15 @@ keyboard and before USB, so the domain is in place before the xHCI controller st
 is silent when there is no DMAR table: QEMU without `intel-iommu`, and Hyper-V. An error is reported
 and the listener goes on without remapping. The boot-volume drivers attached earlier keep working,
 since their rings and buffers are already in the pool the domain maps.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D113. The remapping tables are frames of the frame pool, outside every device's reach (D110)
+**Problem.** D110 took the root, context and second-level tables from the DMA pool, which the domain
+maps. A device could rewrite the tables that confine it, giving itself the rest of memory.
+
+**Decision.** `%iommu-page` takes zeroed frames of the frame pool (`%frame-allocate` under the kernel
+lock): identity-mapped memory that the domain does not map. `iommu-status` gives the root table's
+address (`:root`).
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.

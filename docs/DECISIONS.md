@@ -142,6 +142,7 @@ subject, or in a new file listed here.
 | D110 | VT-d DMA remapping (built, opt-in `iommu-start`): DMAR units, one domain (ID 1) for every requester mapping only the DMA pool's buffers in 4 KiB identity pages; faults polled (`iommu-faults`) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D111 | virtio-net and virtio-blk accept VIRTIO_F_ACCESS_PLATFORM when offered, so their DMA goes through D110's domain | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D112 | The listener calls `iommu-start` (silent without a DMAR table) before starting USB | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D113 | The VT-d tables are frames of the frame pool, which the domain does not map | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 
