@@ -441,6 +441,119 @@ names, which needs no gensym."
 (define-special djos-system::%raw-call (form env)
   (make-prim-node (sys "%RAW-CALL") (cons (const (second form)) (convert-arguments (cddr form) env))))
 
+;;; ---- %lap: inline LAP (D94)
+
+(defparameter *lap-registers* '(:rax :rbx :rcx :rdx :rsi :rdi :r8 :r9 :r10 :r11)
+  "The registers %LAP loads its inputs into and returns from: CLC keeps nothing live in them
+across a primitive.")
+
+(defparameter *lap-reserved-names*
+  '("RSP" "ESP" "SP" "SPL" "RBP" "EBP" "BP" "BPL"
+    "R12" "R12D" "R12W" "R12B" "R13" "R13D" "R13W" "R13B"
+    "R14" "R14D" "R14W" "R14B" "R15" "R15D" "R15W" "R15B")
+  "The registers no %LAP instruction may write: the stack pointer, the frame pointer (backtraces
+walk RBP), the card table's base, the thread block, R14 (reserved) and the boot-heap pointer.")
+
+(defparameter *lap-word-names*
+  '("LABEL" "DATA" "ALIGN" "GLOBAL" "BYTE" "WORD" "DWORD" "QWORD" "ASCII" "ASCIZ")
+  "Keywords of LAP's own that a %LAP label may not be named, since renaming rewrites every
+occurrence of a label's keyword.")
+
+(defun lap-inner (instruction)
+  "INSTRUCTION through its LOCK or REP prefix form."
+  (if (and (consp instruction) (symbolp (car instruction)) (not (keywordp (car instruction)))
+           (member (symbol-name (car instruction)) '("LOCK" "REP") :test #'string=)
+           (consp (second instruction)))
+      (lap-inner (second instruction))
+      instruction))
+
+(defun lap-op (instruction)
+  "The operation name of INSTRUCTION (through a prefix), or NIL for a directive such as (:label x)."
+  (let ((inner (lap-inner instruction)))
+    (and (consp inner) (symbolp (car inner)) (not (keywordp (car inner)))
+         (symbol-name (car inner)))))
+
+(defun lap-spec (inputs output instructions)
+  "Checks the parts of a %LAP form (D94) and returns its spec for the code generator: ((register
+raw) ...) for the inputs, the output register or NIL, whether the output is raw, whether the body
+runs pseudo-atomic, and the instructions."
+  (flet ((fail (control &rest arguments)
+           (error "%LAP: ~?" control arguments))
+         (named (x names)
+           (and (symbolp x) (member (symbol-name x) names :test #'string=))))
+    (unless (listp inputs) (fail "the inputs ~S are not a list" inputs))
+    (let ((input-spec '()) (out nil) (raw nil) (pa t))
+      (dolist (input inputs)
+        (unless (and (consp input) (consp (cdr input))
+                     (or (null (cddr input)) (and (eq (third input) :raw) (null (cdddr input)))))
+          (fail "an input is (register expression [:raw]), not ~S" input))
+        (unless (member (first input) *lap-registers*)
+          (fail "~S is not one of the input registers ~S" (first input) *lap-registers*))
+        (when (assoc (first input) input-spec)
+          (fail "~S is given twice" (first input)))
+        (push (list (first input) (eq (third input) :raw)) input-spec))
+      (unless (listp output) (fail "the output ~S is not NIL or a list" output))
+      (when output
+        (let ((options (rest output)))
+          (setq out (first output))
+          (when (eq (first options) :raw) (setq raw t options (rest options)))
+          (do ((rest options (cddr rest))) ((null rest))
+            (unless (and (eq (first rest) :pa) (consp (cdr rest)))
+              (fail "unknown output option ~S" (first rest)))
+            (setq pa (second rest))))
+        (unless (or (null out) (member out *lap-registers*))
+          (fail "the output ~S is not one of ~S" out *lap-registers*))
+        (when (and raw (null out)) (fail "a :RAW output needs a register")))
+      (let ((defined '()) (pushes 0) (pops 0))
+        (dolist (instruction instructions)
+          (unless (consp instruction) (fail "~S is not an instruction" instruction))
+          (when (eq (car instruction) :label)
+            (let ((label (second instruction)))
+              (unless (keywordp label) (fail "the label ~S is not a keyword" label))
+              (when (or (member label *lap-registers*) (named label *lap-reserved-names*)
+                        (named label *lap-word-names*)
+                        (let ((name (symbol-name label)))
+                          (and (> (length name) 1)
+                               (member (subseq name 0 (min 3 (length name))) '("XMM" "CR0" "CR1" "CR2" "CR3" "CR4" "CR8")
+                                       :test #'string=))))
+                (fail "the label ~S is named like a register or a LAP keyword" label))
+              (when (member label defined) (fail "the label ~S is defined twice" label))
+              (push label defined)))
+          (let* ((op (lap-op instruction)) (inner (lap-inner instruction))
+                 (destinations (cond ((null op) '())
+                                     ((member op '("PUSH" "CMP" "TEST" "CALL" "JMP" "INT" "OUT") :test #'string=) '())
+                                     ((string= op "XCHG") (list (second inner) (third inner)))
+                                     (t (list (second inner))))))
+            (when op
+              (when (member op '("PUSH" "PUSHFQ") :test #'string=) (incf pushes))
+              (when (member op '("POP" "POPFQ") :test #'string=) (incf pops))
+              (dolist (d destinations)
+                (when (named d *lap-reserved-names*)
+                  (fail "~S writes ~S, which %LAP must leave as it is" instruction d)))
+              (when pa
+                (when (member op '("CLI" "STI" "HLT" "IRETQ") :test #'string=)
+                  (fail "~S under :PA T; pass :PA NIL" instruction))
+                (when (and (string= op "MOV") (symbolp (second inner))
+                           (let ((name (symbol-name (second inner))))
+                             (and (>= (length name) 3) (string= (subseq name 0 2) "CR")
+                                  (digit-char-p (char name 2)))))
+                  (fail "~S writes a control register under :PA T; pass :PA NIL" instruction))
+                (when (and (string= op "CALL") (eq (second inner) :klock))
+                  (fail "~S under :PA T: a thread waiting for the kernel lock must be parkable" instruction))))))
+        (unless (= pushes pops)
+          (fail "~D push~:P and ~D pop~:P: RSP must leave as it came" pushes pops)))
+      (list (nreverse input-spec) out raw pa instructions))))
+
+(define-special djos-system::%lap (form env)
+  ;; (%lap ((register expression [:raw]) ...) output instruction ...): the checked spec is a
+  ;; constant the code generator reads, the expressions are the prim's arguments (D94)
+  (unless (and (consp (cdr form)) (consp (cddr form)))
+    (error "%LAP: (%lap inputs output instruction ...), not ~S" form))
+  (destructuring-bind (inputs output &rest instructions) (rest form)
+    (let ((spec (lap-spec inputs output instructions)))
+      (make-prim-node (sys "%LAP")
+                      (cons (const spec) (convert-arguments (mapcar #'second inputs) env))))))
+
 ;;; ---- lambda
 
 (defun parse-lambda-list (lambda-list)

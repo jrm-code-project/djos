@@ -48,8 +48,9 @@ then (at the end of the runtime) for the target only.")
 
 (defparameter *frame-primitives*
   '(djos-system::%nargs djos-system::%arg djos-system::%arg-supplied-p djos-system::%rest-list
-    djos-system::%raw-call)
-  "Primitives that read the calling function's frame: they have no function of their own.")
+    djos-system::%raw-call djos-system::%lap)
+  "Primitives that have no function of their own: those that read the calling function's frame,
+and %LAP (D94), whose first argument is code.")
 
 (defun primitive-function-forms (defined)
   "DEFUNs giving each fixed-arity open-coded primitive not otherwise DEFINED a function (for

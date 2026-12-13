@@ -414,6 +414,43 @@ scope; a bare variable is bound to NIL; (LET () ...) is still CL's."
     (is (search "NL-USER T" output) "~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
+(test inline-lap
+  "Inline LAP (D94): %LAP loads Lisp values into named registers, untagging the :RAW ones, runs its
+instructions in a pseudo-atomic section and returns a register, tagged when :RAW.  A compare-and-
+swap on a word of the DMA pool succeeds, then fails; a macro emits the same loop label twice in one
+function and each gets its own; a %LAP for effect only returns NIL; a list passed through a
+register survives the collections a loop's allocation causes; the interpreter refuses %LAP."
+  (let ((output (boot-split '((in-package "DJOS-CL-USER")
+                              (defun lap-cas (address old new)
+                                (djos-system::%lap ((:r8 address :raw) (:rax old :raw) (:rdx new :raw)) (:rax :raw)
+                                  (lock (cmpxchg (@ :r8) :rdx))))
+                              (defmacro count-to (n)
+                                `(djos-system::%lap () (:rcx :raw)
+                                   (xor :ecx :ecx) (:label :again) (add :rcx 1) (cmp :rcx ,n) (jne :again)))
+                              (defun counts () (list (count-to 3) (count-to 5)))
+                              (defun lap-identity (object) (djos-system::%lap ((:rdi object)) (:rdi)))
+                              (defun lap-effect (x) (djos-system::%lap ((:rsi x)) nil (mov :rax :rsi)) x)
+                              (let ((a (djos-system::%dma-allocate 4096)))
+                                (djos-system::%mem-set32 a 7)
+                                (let ((first (lap-cas a 7 9)) (after (djos-system::%mem-ref32 a)))
+                                  (format t "~&LAP-CAS ~D ~D~%" first after))
+                                (let ((first (lap-cas a 7 11)) (after (djos-system::%mem-ref32 a)))
+                                  (format t "~&LAP-CAS-FAIL ~D ~D~%" first after)))
+                              (format t "~&LAP-LABELS ~S~%" (counts))
+                              (format t "~&LAP-EFFECT ~S ~S~%" (djos-system::%lap () nil) (lap-effect :sym))
+                              (let ((x '()))
+                                (dotimes (i 300000) (setq x (lap-identity (cons (make-string 4) (cons i x)))))
+                                (format t "~&LAP-GC ~D ~D~%" (length x) (second x)))
+                              (format t "~&LAP-EVAL ~A~%"
+                                      (handler-case (eval '(djos-system::%lap () nil)) (error (e) (princ-to-string e))))))))
+    (is (search "LAP-CAS 7 9" output) "~A" output)
+    (is (search "LAP-CAS-FAIL 9 9" output) "~A" output)
+    (is (search "LAP-LABELS (3 5)" output) "~A" output)
+    (is (search "LAP-EFFECT NIL :SYM" output) "~A" output)
+    (is (search "LAP-GC 600000 299999" output) "~A" output)
+    (is (search "is for compiled code only" output) "~A" output)
+    (is (search "DJOS: compiled code returned" output))))
+
 (defparameter *threads-forms*
   '((in-package "DJOS-CL-USER")
     (defvar *thread-special* :global)

@@ -249,6 +249,9 @@ use the global definition.")
       (%eval-let (second form) (cddr form) env nil)))
 (%define-evaluator let* (form env) (%eval-let (second form) (cddr form) env t))
 
+(%define-evaluator %lap (form env)
+  (error "~S is for compiled code only (D94): ~S" '%lap (progn env form)))
+
 (%define-evaluator progv (form env)
   (progv (%eval (second form) env) (%eval (third form) env)
     (%eval-body (cdddr form) env)))

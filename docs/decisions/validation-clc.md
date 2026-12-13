@@ -4,6 +4,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Inline LAP, `%lap` (D94, 2026-12-12).
+  - On the host: a compare-and-swap loads three inputs into R8, RAX and RDX (pushed, the last
+    moved, the others popped), untags them, runs `lock cmpxchg` and tags RAX, all inside one
+    pseudo-atomic section; one loop label emitted twice in a function became `T-LAP8` and
+    `T-LAP10`. Refused with their messages: `(mov :rsp :rax)`, an unbalanced `push`, `cli`
+    under `:pa t` (accepted with `:pa nil`), input register R12, a label named `:rax`.
+  - CLC-QEMU `inline-lap` (7 checks): the compare-and-swap on a DMA word succeeds (7 to 9) and
+    fails (9 stays); the macro-emitted loops return 3 and 5; a `%lap` for effect returns NIL; a
+    list passed through RDI 300,000 times while the loop allocates survives the collections
+    (600,000 elements); the interpreter's error names compiled code only.
+  - Byte identity: every runtime unit built on the host by the new compiler and by the one before
+    (a checkout of the previous commit): 45 of 46 identical, `eval` 1,250 bytes longer by the
+    `%lap` evaluator.
+  - CLC host suite 268/268, `corpora` 22/22 (after recreating `C:\tmp`, which the host's side
+    of the `files` corpus writes to and which had been removed from the machine),
+    `runtime-build-fixed-point` 47/47, `genesis-disk-fixed-point` 3/3.
+
 - Named LET, FOLD-LEFT/FOLD-RIGHT, and the code without LOOP (2026-12-12).
   - CLC's LET takes Scheme's named form (compiler and interpreter); on the host `DJOS-LET:LET` does,
     and every package but DJOS-CL-USER and DJOS-FONT shadows LET with it and imports the folds.

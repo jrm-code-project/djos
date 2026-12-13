@@ -1514,6 +1514,42 @@ unwind entries pushed there, and the value context CTX of the block."
     (set-rsp *base* *depth*)
     (single ctx)))
 
+;;; %lap: inline LAP (D94; the spec is checked by LAP-SPEC, clc-convert.lisp)
+
+(defun lap-rename-labels (instructions)
+  "INSTRUCTIONS with each label they define, and every reference to it, renamed for this emission:
+inlining and macros may emit one %LAP form more than once in a unit."
+  (let ((renames '()))
+    (dolist (instruction instructions)
+      (when (and (consp instruction) (eq (car instruction) :label))
+        (push (cons (second instruction) (new-label "LAP")) renames)))
+    (labels ((walk (x)
+               (cond ((consp x) (cons (walk (car x)) (walk (cdr x))))
+                     ((and (keywordp x) (assoc x renames)) (cdr (assoc x renames)))
+                     (t x))))
+      (if renames (mapcar #'walk instructions) instructions))))
+
+(defprim djos-system::%lap (1 nil) (args ctx)
+  (destructuring-bind (inputs output raw pa instructions) (const-node-value (first args))
+    ;; the inputs left to right, all but the last pushed; then each into its register
+    (do ((rest (rest args) (cdr rest))) ((atom rest))
+      (cg (car rest) :value)
+      (when (cdr rest) (push-rax)))
+    (when pa (pa-begin))
+    (when inputs
+      (let* ((registers (mapcar #'first inputs)) (last-register (car (last registers))))
+        (unless (eq last-register :rax) (emit `(mov ,last-register :rax)))
+        (dolist (register (reverse (butlast registers))) (pop-reg register))))
+    (dolist (input inputs)
+      (when (second input) (emit `(sar ,(first input) 1))))
+    (emit-list (lap-rename-labels instructions))
+    (when output
+      (when raw (emit `(shl ,output 1)))
+      (unless (eq output :rax) (emit `(mov :rax ,output))))
+    (when pa (pa-end))
+    (unless output (emit `(mov :eax ,+nil+)))
+    (single ctx)))
+
 ;;; (%apply function list): calls FUNCTION with the elements of LIST as its arguments
 
 (defprim djos-system::%apply (2) (args ctx) (cg-apply args ctx))

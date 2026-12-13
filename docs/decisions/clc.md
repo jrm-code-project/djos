@@ -514,7 +514,7 @@ so no handler ever saw the stack of the error.
 
 ## D94. Inline LAP: `%lap`
 
-**Status.** Proposed.
+**Status.** Proposed; built (2026-12-12, validation-clc.md).
 
 **Context.** A routine that needs a few machine instructions (a compare-and-swap, a fence, a
 privileged register) gets a one-off `defprim` in `clc-codegen.lisp` or lives as LAP in
