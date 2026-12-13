@@ -5,6 +5,31 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Win32 console programs in ring 3 (D122, 2026-12-13). CLC-QEMU `tcc-program` (6 checks): the Tiny C
+  Compiler 0.9.27's official win64 build (`tcc.exe` and `libtcc.dll`, both MinGW-built with TLS
+  directories; pinned by SHA-256, its include/ and lib/ in the initrd under `/w/tcc/`, which is
+  `C:\tcc`) runs on the Win32 personality.
+  - `tcc -v` prints "tcc version 0.9.27 (x86_64 Windows)".
+  - `tcc -run C:\hello.c world` compiles the program in memory and runs it. The headers come from
+    `C:\tcc\include`; `libtcc1-64.a` and `msvcrt.def` from `C:\tcc\lib`. LoadLibraryA and
+    GetProcAddress give msvcrt's functions, and VirtualProtect makes the code executable. Output:
+    "hello from tcc: argc 2, sorted 1 3 5 7 9, 0.667, world" (qsort calls the program's comparison
+    function, `%.3f`); exit code 42.
+  - `tcc -o C:\hello.exe C:\hello.c` writes a PE file, which `run-windows-program` then runs with
+    the same output.
+  - Afterwards the frame pool is back to 0.
+
+  The first boots found:
+  - the initrd's files were read as UTF-8 (`%w-file-octets` reads byte characters as bytes);
+  - tcc's own C runtime imports msvcrt's `__argc`, `__argv` and `_environ` as data.
+
+  CLC `win32-ring3-golden-bytes`, `assembler-matches-lap-for-the-kernel`, `elf-program`,
+  `ring3-state-preserved`, `process-lifetime`, `threads-and-signals`, `busybox-on-volumes`,
+  `go-program`, `system-call-cost`, `shell-scripts`, `dynamic-programs`, `glibc-programs`,
+  `job-control`, `nt-bridge` and `nt-edu` pass with the kernel writing ring 3's GS base.
+
+  Full run with `--selfhost` (WHPX): no failures. CLC-QEMU 962 checks in 5 shards; CLC 291; the
+  self-host fixed points 2, 3 and 54 checks (win32.lisp is a warm module the target rebuilds).
 - NT drivers, N2: IRQL, DPCs, timers and interrupts (D121, 2026-12-13). CLC-QEMU `nt-edu` (10
   checks) runs a WDM driver LAP assembles against QEMU's `-device edu` (PCI 1234:11E8) on one CPU.
   The test routes the device's MSI to a vector of its own.

@@ -2258,3 +2258,82 @@ unused. Only regions above 4 GiB were recorded (D90).
 **Result.** Under Hyper-V the boot heap ends at #xEA04000 with a 123 MiB pool, and the 60 MiB region
 at #x800000 gives frames and thread areas. busybox runs there, four processes at once on four CPUs
 (`test-hyperv-pcid.ps1`). See validation-os-and-devices.md, 2026-12-13.
+
+## D122. Win32 console programs in ring 3: PE images in a process's address space, KERNEL32 and msvcrt done in Lisp behind SYSCALL stubs (D85-D89; WINDRV.md is drivers)
+**Problem.** Run a Windows x64 console program on DJOS, with the official Win32 build of the Tiny
+C Compiler (`tcc.exe` with `libtcc.dll`, MinGW's C runtime, a TLS directory) as the test. Such a
+program needs these pieces of Windows:
+- its images laid out at their RVAs, relocated and bound;
+- the DLLs it imports: KERNEL32 (28 functions), msvcrt (about 100 functions and variables) and USER32
+  (`MessageBoxA`);
+- TLS callbacks and DllMain run before its entry point;
+- a TEB reached through GS: MinGW's startup reads `gs:[0x30]` before `main`.
+
+**Decision.**
+- **A Windows program is a `process` (processes.lisp) with a `win32` slot** (win32.lisp `%win32`).
+  It has an address space of its own, a ring-3 thread, mappings (`%vma`) filled on first touch,
+  `process-wait` and `process-end`. `%syscall` sends its system calls to `%win32-call` and its
+  exceptions to `%win32-exception`, which reports and ends the program unless a demand fault fills
+  a page.
+- **The system DLLs are this system's.**
+  - Each function of `%+w-functions+` is a 32-byte stub in the system image at `#x7FF000000000`:
+    `mov r10, rcx; mov eax, index; syscall; ret`, R10 because SYSCALL takes RCX, as NT's own stubs
+    do.
+  - A function returning a double ends with `movq xmm0, rax`; `ldexp` begins with `movq r10, xmm0`.
+  - `%win32-call` binds the call's frame and calls the Lisp function. `%w-arg` reads arguments from
+    R10, RDX, R8, R9, then from the stack above the shadow space; a va_list is read as words.
+  - The result goes to the frame's RAX whole: the vector slot is set to `+frame-sigreturn+`, so the
+    kernel keeps RAX, since a 64-bit result need not be a fixnum.
+  - Variables (`_fmode`, `_acmdln`, `__initenv`, `__argc`, `__argv`, `_environ`, `_iob`) are words in
+    the system image's data page.
+  - What calls the program back is ring-3 machine code (`%+w-ring3-code+`, checked against
+    clc-programs.lisp `win32-ring3-lap` by CLC `win32-ring3-golden-bytes`):
+    - `_initterm`;
+    - `qsort`, an insertion sort;
+    - START, the thread's first instruction. It calls each entry of a start table that Lisp writes:
+      the TLS callbacks and DllMain (DLL_PROCESS_ATTACH) of each DLL, dependencies first; then the
+      program's TLS callbacks and entry point (RCX the PEB); then ExitProcess.
+- **The loader** (`%w-load-module`):
+  - builds the image in Lisp at its RVAs;
+  - applies base relocations when the preferred base is taken;
+  - binds imports by name or ordinal, loading a PE DLL from beside the image when it is not this
+    system's, and refuses an image with any import missing, naming them all;
+  - reads the export table (GetProcAddress) and the TLS directory;
+  - writes the image into ring 3 and gives each section its protection from its characteristics.
+- **TLS and the TEB.** Each image with a TLS directory gets a block holding its template, its index
+  written where the image says, and a TLS array whose address is the TEB's +#x58. The TEB (NT_TIB
+  stack bounds, Self at +#x30, ClientId, the PEB at +#x60) is the thread's FS base.
+- **The kernel gives ring 3 GS = FS.** `:irq-return-user` writes the FS base to
+  IA32_KERNEL_GS_BASE as well, which ENTRY-EXIT's SWAPGS makes ring 3's GS base. Linux programs do
+  not use GS (glibc, musl and Go keep their TLS in FS).
+- **The heap** is a 4 GiB mapping filled on first touch at `#x10000000000`. `malloc` and the rest
+  keep their blocks in Lisp (address to size, free lists by size), so no header in the program's
+  memory can be overwritten.
+- **Files.**
+  - A path is a Windows path on drive C:, whose root is a DJOS directory (`run-windows-program
+    :root`). Separators are `\` or `/`. A name in the volume in memory may differ in case.
+  - An initrd's file (a string of byte characters) is read as those bytes.
+  - `fopen`, `_open` and the stdio and io functions keep a file's bytes in Lisp and store them at
+    `fclose`, `_close`, `fflush` and exit.
+  - stdout and stderr go to the process's output streams.
+- **printf, scanf and strtod** are Lisp: flags, widths, precisions, `h l ll I64 z` (long is 32
+  bits), `%f %e %g` from the exact rational value, `%[`.
+
+**Not yet.**
+- One thread: no `CreateThread`; critical sections do nothing.
+- No SEH: an exception ends the program. `SetUnhandledExceptionFilter` is recorded but not called.
+- `RtlAddFunctionTable` is accepted and ignored.
+- `atexit` and `_onexit` functions are not run.
+- No text-mode CR-LF translation.
+- `LoadLibraryA` finds only modules already loaded.
+- No console input; no wide-character functions; `_spawnvp` fails.
+
+**Alternatives.**
+- *Running Microsoft's own msvcrt.dll and kernel32.dll.* They need ntdll and the NT system calls
+  beneath it.
+- *Implementing msvcrt in ring-3 machine code.* A large body of hand-written assembly; Lisp
+  through a system call is fast enough for a compiler that calls it a few thousand times.
+- *A GS base field of its own in the thread block.* No 8-byte header slot is free, and a Linux
+  program never looks at GS.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

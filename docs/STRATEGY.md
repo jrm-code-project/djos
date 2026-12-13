@@ -426,6 +426,9 @@ spec and DECISIONS.md, never silently.
    Hyper-V VM, but this repository's host (an AMD Ryzen) gets no PCID under Hyper-V either (WSL 2's
    guest sees `invpcid` but not `pcid`). It still needs an Intel host's Hyper-V, or real hardware.
    That VM found the boot heap overflowing into static space and no room for processes (D118, fixed).
+6. Win32 console programs run in ring 3 (D122): the Tiny C Compiler's official `tcc.exe` compiles C
+   on DJOS, runs it in memory and writes executables that DJOS runs too (CLC-QEMU `tcc-program`).
+   Next for them, perhaps: SEH (shared with M10's drivers), threads, console input.
 
 ---
 

@@ -2090,3 +2090,232 @@ spins), while at PASSIVE_LEVEL it is.  Unload disconnects the interrupt."
         (has "NT-EDU-HOLD 1 STILL")
         (has "NT-EDU-HOLD 0 MOVED")
         (has "NT-EDU-UNLOAD T NIL NIL")))))
+
+;;; ---- Win32 programs in ring 3 (D122)
+
+(defun win32-ring3-lap ()
+  "The ring-3 code of the Win32 personality (clc-runtime/win32.lisp), which runs in the program's
+address space at the system image's base, Microsoft x64 convention.  START is the first thread's
+first instruction (RSP 16-byte aligned): it calls each entry of the start table (function, RCX,
+RDX, R8; the TLS callbacks and DllMain of each module with DLL_PROCESS_ATTACH), and at the entry
+whose function is 0 calls the program's entry point (the entry's second word) with the PEB (third)
+and passes its result to ExitProcess (fourth).  INITTERM is msvcrt's _initterm: it calls every
+function pointer that is not 0 in [RCX, RDX).  QSORT is qsort(base, count, size, compare), an
+insertion sort swapping elements byte by byte: both call the program back, which a system call
+cannot."
+  `((:label :start)
+    (sub :rsp 32)
+    (mov :rbx ,(+ #x7FF000000000 #x10000))   ; the start table: the system image's data page
+    (:label :start-next)
+    (mov :rax (@ :rbx))
+    (test :rax :rax)
+    (je :start-main)
+    (mov :rcx (@ (+ :rbx 8)))
+    (mov :rdx (@ (+ :rbx 16)))
+    (mov :r8 (@ (+ :rbx 24)))
+    (add :rbx 32)
+    (call :rax)
+    (jmp :start-next)
+    (:label :start-main)
+    (mov :rax (@ (+ :rbx 8)))
+    (mov :rcx (@ (+ :rbx 16)))
+    (call :rax)
+    (mov :ecx :eax)
+    (mov :rax (@ (+ :rbx 24)))
+    (call :rax)
+    (:label :start-stop)
+    (jmp :start-stop)
+    (:label :initterm)
+    (push :rbx)
+    (push :rsi)
+    (sub :rsp 40)
+    (mov :rbx :rcx)
+    (mov :rsi :rdx)
+    (:label :initterm-next)
+    (cmp :rbx :rsi)
+    (jae :initterm-done)
+    (mov :rax (@ :rbx))
+    (test :rax :rax)
+    (je :initterm-skip)
+    (call :rax)
+    (:label :initterm-skip)
+    (add :rbx 8)
+    (jmp :initterm-next)
+    (:label :initterm-done)
+    (add :rsp 40)
+    (pop :rsi)
+    (pop :rbx)
+    (ret)
+    (:label :qsort)
+    (push :rbx)
+    (push :rsi)
+    (push :rdi)
+    (push :r12)
+    (push :r13)
+    (push :r14)
+    (push :r15)
+    (sub :rsp 32)
+    (mov :r12 :rcx)                          ; base
+    (mov :r13 :rdx)                          ; count
+    (mov :r14 :r8)                           ; size
+    (mov :r15 :r9)                           ; compare
+    (mov :ebx 1)                             ; i
+    (:label :qsort-outer)
+    (cmp :rbx :r13)
+    (jae :qsort-done)
+    (mov :rsi :rbx)                          ; j
+    (:label :qsort-inner)
+    (test :rsi :rsi)
+    (je :qsort-next)
+    (mov :rax :rsi)
+    (sub :rax 1)
+    (imul :rax :r14)
+    (lea :rdi (@ (+ :r12 :rax)))             ; element j-1
+    (mov :rcx :rdi)
+    (lea :rdx (@ (+ :rdi :r14)))             ; element j
+    (call :r15)
+    (test :eax :eax)
+    (jle :qsort-next)
+    (lea :r10 (@ (+ :rdi :r14)))
+    (mov :r11 :r14)
+    (:label :qsort-swap)
+    (mov :al (@ :rdi))
+    (mov :cl (@ :r10))
+    (mov (@ :rdi) :cl)
+    (mov (@ :r10) :al)
+    (add :rdi 1)
+    (add :r10 1)
+    (sub :r11 1)
+    (jne :qsort-swap)
+    (sub :rsi 1)
+    (jmp :qsort-inner)
+    (:label :qsort-next)
+    (add :rbx 1)
+    (jmp :qsort-outer)
+    (:label :qsort-done)
+    (add :rsp 32)
+    (pop :r15)
+    (pop :r14)
+    (pop :r13)
+    (pop :r12)
+    (pop :rdi)
+    (pop :rsi)
+    (pop :rbx)
+    (ret)))
+
+(defun win32-ring3-bytes ()
+  "WIN32-RING3-LAP assembled: its octets as a list, and (label . offset) of START, INITTERM, QSORT."
+  (multiple-value-bind (octets labels) (lap:assemble (win32-ring3-lap) :origin 0)
+    (values (coerce octets 'list)
+            (mapcar (lambda (l) (cons l (let ((v (if (hash-table-p labels) (gethash l labels) (cdr (assoc l labels))))) v)))
+                    '(:start :initterm :qsort)))))
+
+(test (win32-ring3-golden-bytes :suite clc)
+  "D122: the Win32 personality's ring-3 code in clc-runtime/win32.lisp (%+W-RING3-CODE+, and its
+entries) is what WIN32-RING3-LAP assembles to."
+  (let ((forms (with-open-file (in (merge-pathnames "clc-runtime/win32.lisp" (asdf:system-source-directory "djos-clc")))
+                 (let ((*package* (find-package "DJOS-SYSTEM")))
+                   (loop for form = (read in nil in)
+                         until (eq form in)
+                         when (and (consp form) (eq (first form) 'defparameter)
+                                   (member (symbol-name (second form)) '("%+W-RING3-CODE+" "%+W-RING3-ENTRIES+")
+                                           :test #'string=))
+                           collect (cons (symbol-name (second form)) (second (third form))))))))
+    (multiple-value-bind (octets entries) (win32-ring3-bytes)
+      (is (equal (cdr (assoc "%+W-RING3-CODE+" forms :test #'string=)) octets))
+      (is (equal (cdr (assoc "%+W-RING3-ENTRIES+" forms :test #'string=)) entries)))))
+
+(defparameter *tcc*
+  '(:url "https://download.savannah.gnu.org/releases/tinycc/tcc-0.9.27-win64-bin.zip"
+    :sha256 "34a721949a2583fdff725312da092fa0f5f1f284b702e6f811c6954714faabb2")
+  "Tiny C Compiler 0.9.27, the official win64 binary release (tcc.exe, libtcc.dll, its headers and
+libraries), which D122's test runs as a Win32 program.")
+
+(defun tcc-directory ()
+  "The tcc tree of *TCC*'s archive, fetched into build/tcc/ with the host's curl (checked against
+its SHA-256 every time) and unpacked once with the host's tar."
+  (let* ((dir (djos-build-file "build/tcc/"))
+         (zip (merge-pathnames "tcc-0.9.27-win64-bin.zip" dir))
+         (tree (merge-pathnames "extract/tcc/" dir)))
+    (unless (probe-file zip)
+      (ensure-directories-exist zip)
+      (uiop:run-program (list "curl" "-sSfL" "--max-time" "120" "-o" (uiop:native-namestring zip) (getf *tcc* :url))
+                        :error-output t))
+    (let ((sha (sha256-hex (read-octets-file zip))))
+      (unless (string= sha (getf *tcc* :sha256))
+        (delete-file zip)
+        (error "~A has SHA-256 ~A; the pin says ~A." zip sha (getf *tcc* :sha256))))
+    (unless (probe-file (merge-pathnames "tcc.exe" tree))
+      (ensure-directories-exist (merge-pathnames "extract/" dir))
+      (uiop:run-program (list "tar" "-xf" (uiop:native-namestring zip)
+                              "-C" (uiop:native-namestring (merge-pathnames "extract/" dir)))
+                        :error-output t))
+    tree))
+
+(defun tcc-files ()
+  "The tcc tree's files as extra files under /w/tcc/, their names in lower case (libtcc lowers the
+path it finds itself at): tcc.exe, libtcc.dll, include/ and lib/."
+  (let* ((tree (tcc-directory)) (root (namestring tree)))
+    (loop for file in (directory (merge-pathnames "**/*.*" tree))
+          for name = (substitute #\/ #\\ (subseq (namestring file) (length root)))
+          when (and (pathname-name file)
+                    (or (member name '("tcc.exe" "libtcc.dll") :test #'string=)
+                        (eql 0 (search "include/" name)) (eql 0 (search "lib/" name))))
+            collect (cons (concatenate 'string "/w/tcc/" (string-downcase name))
+                          (read-octets-file file)))))
+
+(defparameter *tcc-hello*
+  "#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+static int compare(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+
+int main(int argc, char **argv) {
+    int v[] = {5, 3, 9, 1, 7};
+    char buffer[64];
+    int i;
+    qsort(v, 5, sizeof v[0], compare);
+    sprintf(buffer, \"%d %d %d %d %d\", v[0], v[1], v[2], v[3], v[4]);
+    printf(\"hello from tcc: argc %d, sorted %s, %.3f, %s\\n\", argc, buffer, 2.0 / 3, argv[argc - 1]);
+    return 42;
+}
+"
+  "The C program D122's test compiles with tcc.exe on DJOS.")
+
+(test tcc-program
+  "D122: tcc.exe, the Tiny C Compiler's official Win32 x64 build (MinGW's CRT, TLS, libtcc.dll),
+runs in ring 3 on DJOS's Win32 personality: tcc -v prints its version; tcc -run compiles a C
+program in memory (headers and libtcc1-64.a from C:\\tcc, msvcrt resolved with LoadLibraryA and
+GetProcAddress, the code made executable with VirtualProtect) and runs it, qsort calling back into
+it; tcc -o writes a PE executable to the volume, which DJOS then runs as a Win32 program too."
+  (let ((output
+          (boot-split
+           `((in-package "DJOS-CL-USER")
+             (djos-system::load-warm-modules :verbose nil)
+             (djos-system::%write-file-bytes "/w/hello.c" (map '(vector (unsigned-byte 8)) #'char-code ,*tcc-hello*))
+             (flet ((tcc (&rest arguments)
+                      (let ((code (handler-case (djos-system::run-windows-program "C:\\tcc\\tcc.exe" :arguments arguments :root "/w")
+                                    (error (c) (format t "~&TCC-ERROR ~A~%" c) :error))))
+                        (format t "~&TCC-EXIT ~S~%" code))))
+               (tcc "-v")
+               (tcc "-run" "C:\\hello.c" "world")
+               (tcc "-o" "C:\\hello.exe" "C:\\hello.c")
+               (format t "~&TCC-HELLO-EXE ~S~%" (probe-file "/w/hello.exe"))
+               (format t "~&TCC-EXIT ~S~%"
+                       (handler-case (djos-system::run-windows-program "C:\\hello.exe" :arguments '("again") :root "/w")
+                         (error (c) (format t "~&TCC-ERROR ~A~%" c) :error)))
+               (format t "~&TCC-FRAMES ~D~%" (djos-system::pool-frames-used))))
+           :extra-files (tcc-files)
+           :timeout 600)))
+    ;; the programs' own lines, for the log
+    (with-input-from-string (in output)
+      (loop for line = (read-line in nil) while line
+            when (or (search "tcc" line) (search "TCC-" line)) do (format t "~&  ~A~%" line)))
+    (flet ((has (line) (is (search line output) "missing ~S in:~%~A" line output)))
+      (has "tcc version 0.9.27 (x86_64 Windows)")
+      (has "hello from tcc: argc 2, sorted 1 3 5 7 9, 0.667, world")
+      (has "TCC-EXIT 42")
+      (has "TCC-HELLO-EXE #P\"/w/hello.exe\"")
+      (has "hello from tcc: argc 2, sorted 1 3 5 7 9, 0.667, again")
+      (is (not (search "TCC-ERROR" output)) "~A" output))))

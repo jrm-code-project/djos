@@ -2621,6 +2621,10 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (shr :rdx 32)
     (mov :ecx #xC0000100)                ; IA32_FS_BASE
     (wrmsr)
+    ;; and ring 3's GS base, which ENTRY-EXIT's SWAPGS brings in (D122): the same, since a Linux
+    ;; program does not use GS and a Windows program's TEB, its FS base here, is found through GS
+    (mov :ecx #xC0000102)                ; IA32_KERNEL_GS_BASE
+    (wrmsr)
     (mov :rdi ,(cpu-field :entry-top))
     ,@(mappend (lambda (k)
                  `((mov :rax (@ (+ :rsp ,(+ (frame-offset :rip) (* 8 k)))))

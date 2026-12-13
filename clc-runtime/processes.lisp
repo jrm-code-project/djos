@@ -55,7 +55,8 @@
   (report nil)                          ; for its parent's wait4: (:STOPPED . signal), :CONTINUED or NIL
   (cloexec (make-hash-table))           ; fd -> T for the descriptors closed at execve
   (break-start 0) (break 0)             ; brk: the heap's first byte and its end
-  (map-next #x100000000000))            ; where the next anonymous mmap goes
+  (map-next #x100000000000)             ; where the next anonymous mmap goes
+  (win32 nil))                          ; a Win32 program's state (win32.lisp, D122), or NIL
 
 (defvar %*processes* '() "The ring-3 threads of the running programs: (thread . task).")
 (defvar %*process-lock* (make-mutex :name "processes"))
@@ -1174,8 +1175,12 @@ to resume after an exception or signal, or NIL to end the thread."
                    (handler-case
                        (let ((%*demand-process* process))
                          (%constant-case kind
-                           (%+frame-system-call+ (%syscall-dispatch task frame block))
-                           (%+frame-exception+ (%user-exception task frame block))
+                           (%+frame-system-call+ (if (process-win32 process)
+                                                     (%win32-call task frame block)
+                                                     (%syscall-dispatch task frame block)))
+                           (%+frame-exception+ (if (process-win32 process)
+                                                   (%win32-exception task frame block)
+                                                   (%user-exception task frame block)))
                            (t (%deliver-signal task frame block))))
                      ;; a serious condition: CONTROL-STACK-EXHAUSTED is not an error (D115)
                      (serious-condition (condition)
