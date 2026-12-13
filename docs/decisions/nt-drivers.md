@@ -155,3 +155,92 @@ only machine-code exports.
   driver that waits would stop every collection.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D121. N2: IRQL is CR8; dispatcher objects wait on their SignalState word; DPCs, timers and interrupts are served by the personality's threads (WINDRV.md 6.2-6.4, 12.1; D45, D47, D120)
+**Problem.** N2 asks for IRQL, spin locks, DPCs, interrupts, timers and dispatcher objects, with a
+WDM driver serving an emulated device. On x64, drivers do not import their IRQL calls.
+`KeGetCurrentIrql`, `KeRaiseIrql` and `KeLowerIrql` are inline functions that read and write CR8
+(the local APIC's task priority). So IRQL cannot be a variable of the personality's: a real driver
+would never see it.
+
+**Decision.**
+- **IRQL is CR8.**
+  - In the timer interrupt, the kernel does not preempt a thread while CR8 is 2 or more. The
+    slice stays used up, so the next tick tries again.
+  - A stop for a collection still parks such a thread. Parking spins in place on the same CPU and
+    resumes the same thread, so no other thread runs there meanwhile. A spinning thread at
+    DISPATCH_LEVEL therefore never holds up a collection.
+  - Device vectors (49-239) are masked by the TPR's class, as DIRQLs are on Windows. The timer
+    (#xF8) and the IPIs (#xF0-#xF2) are class 15.
+  - `:thread-exit` sets CR8 back to 0, so a driver that faults at a raised IRQL does not leave its
+    CPU unpreemptible.
+  - ENTER takes the IRQL a function runs at (in RBX). It returns the CR8 the function returned at,
+    and a mismatch is bug check #x4A.
+  - EXPORT-COMMON keeps the driver's CR8 in the export frame (the slot that was padding) and runs
+    the Lisp at PASSIVE_LEVEL. RESUME restores it.
+  - Leaf stubs: `KeGetCurrentIrql`, `KfRaiseIrql`, `KeRaiseIrqlToDpcLevel`, `KeLowerIrql`,
+    `KfLowerIrql`.
+- **Spin locks** are bit 0 of the KSPIN_LOCK word (`lock bts`, then spinning on a plain read).
+  Leaf stubs: `KeAcquireSpinLockRaiseToDpc` and `KeReleaseSpinLock` (raise to 2, restore),
+  `KeAcquireSpinLockAtDpcLevel`, `KeReleaseSpinLockFromDpcLevel`,
+  `KeTryToAcquireSpinLockAtDpcLevel`.
+- **Dispatcher objects** keep their state in the DISPATCHER_HEADER's SignalState (the 32-bit word
+  at +4).
+  - `KeSetEvent`, `KeResetEvent`, `KeClearEvent`, `KeReadStateEvent` and `KeReadStateTimer` are
+    leaf stubs (an XCHG). So they are safe at any IRQL, from an ISR too.
+  - `KeWaitForSingleObject` (Lisp) satisfies a wait by type:
+    - notification events and timers (0, 8): signalled while not 0;
+    - synchronization events and timers (1, 9): CAS to 0;
+    - semaphores (5): CAS down by one.
+
+    Otherwise it blocks on that word with `%wait-word` (D47), in waits of at most 10 ticks.
+    It honours the PLARGE_INTEGER timeout (relative or absolute 100 ns units) and gives
+    STATUS_TIMEOUT.
+  - Also: `KeInitializeEvent`, `KeInitializeSemaphore`, `KeReleaseSemaphore` (bug check #x40 past
+    the limit), `KeDelayExecutionThread`, `KeStallExecutionProcessor` (TSC),
+    `KeQueryPerformanceCounter`, `KeQuerySystemTimePrecise`.
+- **DPCs.**
+  - `KeInsertQueueDpc` is a leaf stub, so an ISR may call it. It CASes DpcData from 0 to 1, stores
+    the arguments, pushes the KDPC onto a lock-free list in the personality's data page and counts
+    up the page's wake word. The page's address is patched into the stub's MOV R10 when the stub
+    is written.
+  - The personality's thread "NT DPCs" takes the whole list with an XCHG and runs the DPCs oldest
+    first, at DISPATCH_LEVEL. Each DPC's fields are read before DpcData lets it be queued again.
+  - `KeRemoveQueueDpc` marks a queued DPC 2, and the thread skips it.
+- **Timers.** `KeInitializeTimer(Ex)`, `KeSetTimer(Ex)` (periodic too) and `KeCancelTimer` keep a
+  Lisp list ordered by due time. The DPC thread waits until the next due time, sets the timer's
+  SignalState and runs its DPC.
+- **Interrupts.** `IoConnectInterrupt` takes a vector of this system's that the device already
+  delivers to (N3's resources will supply it; the test routes the device's MSI itself) and its
+  IRQL. It makes a KINTERRUPT in the pool (+8 lock, +#x10 synchronize IRQL, +#x18 routine, +#x20
+  context) and starts a thread that waits on the vector's counter (D47).
+  - For each interrupt counted, the thread calls the leaf ISR-CALL at the DIRQL, which runs the
+    service routine under the KINTERRUPT's lock. The baseline count is taken at connect time, so
+    an interrupt before the thread first runs is served.
+  - `KeSynchronizeExecution` is a leaf stub doing the same for a routine.
+  - `IoDisconnectInterrupt` stops and joins the thread.
+  - `MmMapIoSpace` maps uncached with `%map-mmio`; `MmUnmapIoSpace` does nothing.
+- An export's Lisp error now returns STATUS_UNSUCCESSFUL to the driver and is logged, instead of
+  unwinding through its frames (WINDRV.md 6.5). Bug checks still unwind.
+
+**Not yet.**
+- ISRs run on a thread, not on the interrupt stack (WINDRV.md 6.3). The device's interrupts are
+  edge (MSI) only, since a level line would need masking until the ISR has run.
+- Lisp exports run at PASSIVE_LEVEL even when called at DISPATCH_LEVEL, so a Lisp export called
+  with a spin lock held can be preempted. A thread spinning for that lock at DISPATCH_LEVEL then
+  waits until another CPU runs the holder.
+- `KeWaitForMultipleObjects`, mutants, APCs, work items and system threads are still to come.
+- KUSER_SHARED_DATA, which the inline `KeQuerySystemTime` and `KeQueryTickCount` read, is not
+  mapped.
+- IRQL 1 (APC_LEVEL) is not kept across a thread switch.
+
+**Alternatives.**
+- *IRQL as a variable of the personality's, with imported `KeRaiseIrql`.* Real x64 drivers write
+  CR8 themselves.
+- *Deferring parking at DISPATCH_LEVEL too.* A thread spinning for a lock held by a thread that is
+  collecting would never park: a deadlock.
+- *ISRs in the interrupt handler, on the interrupt stack.* That needs a per-vector raw thunk in
+  the kernel that calls foreign code. D47's model (count, then a thread) is the one every native
+  driver uses, and it serves MSI devices.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

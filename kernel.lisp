@@ -1931,6 +1931,8 @@ on thread 0 alone."
       ;; not exit: it halts.
       (:label :thread-exit)
       (cli)
+      (xor :eax :eax)                    ; a Windows driver's IRQL (CR8, D121) ends with its thread
+      (mov :cr8 :rax)
       (cmp :qword ,(interrupt-field :scheduler) 0)
       (je :halt)
       (mov :rax ,(cpu-field :current-thread))
@@ -2441,6 +2443,10 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (jne :irq-switch)
     (mov :rcx (@ (+ :rsp ,(frame-offset :rip))))          ; the interrupted RIP
     ,@(jump-if-in-range :rcx :kernel-text-start :kernel-text-end :irq-return :rdx)
+    ;; nor a Windows driver at DISPATCH_LEVEL or above (CR8, D121): the next tick tries again
+    (mov :rdx :cr8)
+    (cmp :edx 2)
+    (jae :irq-return)
     (test :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 1)
     (je :irq-switch)
     (or :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 2)

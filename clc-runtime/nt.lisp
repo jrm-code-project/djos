@@ -85,22 +85,25 @@
 ;;; The machine code of the bridge (ENTER, RESUME, EXPORT-COMMON, below) and of the leaf exports,
 ;;; by name: clc-programs.lisp NT-BRIDGE-LAP is their source (CLC test NT-BRIDGE-GOLDEN-BYTES).  The
 ;;; absolute addresses in them are the interrupt state's :CARD-BASE and :HEAP-NEXT, the offset
-;;; #x68 thread field :FOREIGN-SP and #x18 CPU field :CURRENT-THREAD.
+;;; #x68 thread field :FOREIGN-SP and #x18 CPU field :CURRENT-THREAD.  DPC-INSERT's immediate
+;;; (bytes 2-9) is replaced by the data page's address when the stub is written.
 
 (defparameter %+nt-stub-code+
-  '((:enter #x55 #x49 #x89 #x65 #x68 #x4C #x89 #xD4 #x48 #x83 #xE4 #xF0 #x48 #x83 #xEC #x20 #xFF
-            #xD0 #x65 #x4C #x8B #x2C #x25 #x18 #x0 #x0 #x0 #x4C #x8B #x24 #x25 #xE8 #x30 #x0 #xF
-            #xFC #x49 #x8B #x65 #x68 #x49 #xC7 #x45 #x68 #x0 #x0 #x0 #x0 #x89 #xC0 #x48 #xD1 #xE0
-            #x5D #xC3)
-    (:resume #x55 #x49 #x89 #x65 #x68 #x48 #x89 #xC4 #x48 #x89 #xC8 #x48 #x83 #xC4 #x30 #x48 #xF #xAE
-             #xC #x24 #x48 #x81 #xC4 #x8 #x2 #x0 #x0 #x41 #x5F #x41 #x5E #x41 #x5D #x41 #x5C #x5E
-             #x5F #x5D #x5B #xC3)
+  '((:enter #x55 #x49 #x89 #x65 #x68 #x4C #x89 #xD4 #x48 #x83 #xE4 #xF0 #x53 #x48 #x83 #xEC #x28
+            #x44 #xF #x22 #xC3 #xFF #xD0 #x44 #xF #x20 #xC1 #x31 #xD2 #x44 #xF #x22 #xC2 #x65 #x4C
+            #x8B #x2C #x25 #x18 #x0 #x0 #x0 #x4C #x8B #x24 #x25 #xE8 #x30 #x0 #xF #xFC #x49 #x8B
+            #x65 #x68 #x49 #xC7 #x45 #x68 #x0 #x0 #x0 #x0 #x89 #xC0 #x48 #xC1 #xE1 #x20 #x48 #x9
+            #xC8 #x48 #xD1 #xE0 #x5D #xC3)
+    (:resume #x55 #x49 #x89 #x65 #x68 #x48 #x89 #xC4 #x48 #x8B #x44 #x24 #x28 #x44 #xF #x22 #xC0 #x48
+             #x89 #xC8 #x48 #x83 #xC4 #x30 #x48 #xF #xAE #xC #x24 #x48 #x81 #xC4 #x8 #x2 #x0 #x0 #x41
+             #x5F #x41 #x5E #x41 #x5D #x41 #x5C #x5E #x5F #x5D #x5B #xC3)
     (:export-common #x53 #x55 #x57 #x56 #x41 #x54 #x41 #x55 #x41 #x56 #x41 #x57 #x48 #x81 #xEC #x8 #x2 #x0
-                    #x0 #x48 #xF #xAE #x4 #x24 #x48 #x83 #xEC #x30 #x48 #x89 #x4 #x24 #x48 #x89 #x4C #x24
-                    #x8 #x48 #x89 #x54 #x24 #x10 #x4C #x89 #x44 #x24 #x18 #x4C #x89 #x4C #x24 #x20 #xFC #x65
-                    #x4C #x8B #x2C #x25 #x18 #x0 #x0 #x0 #x4C #x8B #x24 #x25 #xE8 #x30 #x0 #xF #x4C #x8B
-                    #x3C #x25 #x60 #x30 #x0 #xF #x48 #x8D #x44 #x24 #x1 #x49 #x8B #x65 #x68 #x49 #xC7 #x45
-                    #x68 #x0 #x0 #x0 #x0 #x5D #xC3)
+                    #x0 #x48 #xF #xAE #x4 #x24 #x48 #x83 #xEC #x30 #x48 #x89 #x4 #x24 #x44 #xF #x20 #xC0
+                    #x48 #x89 #x44 #x24 #x28 #x31 #xC0 #x44 #xF #x22 #xC0 #x48 #x89 #x4C #x24 #x8 #x48 #x89
+                    #x54 #x24 #x10 #x4C #x89 #x44 #x24 #x18 #x4C #x89 #x4C #x24 #x20 #xFC #x65 #x4C #x8B
+                    #x2C #x25 #x18 #x0 #x0 #x0 #x4C #x8B #x24 #x25 #xE8 #x30 #x0 #xF #x4C #x8B #x3C #x25
+                    #x60 #x30 #x0 #xF #x48 #x8D #x44 #x24 #x1 #x49 #x8B #x65 #x68 #x49 #xC7 #x45 #x68 #x0
+                    #x0 #x0 #x0 #x5D #xC3)
     (:memcpy #x57 #x56 #x48 #x89 #xC8 #x48 #x89 #xCF #x48 #x89 #xD6 #x4C #x89 #xC1 #xF3 #xA4 #x5E
              #x5F #xC3)
     (:memmove #x57 #x56 #x48 #x89 #xC8 #x48 #x89 #xCF #x48 #x89 #xD6 #x4C #x89 #xC1 #x48 #x39 #xF7
@@ -109,7 +112,31 @@
               #x5F #xC3)
     (:memset #x57 #x49 #x89 #xC9 #x48 #x89 #xCF #x89 #xD0 #x4C #x89 #xC1 #xF3 #xAA #x4C #x89 #xC8
              #x5F #xC3)
-    (:irql-passive #x31 #xC0 #xC3)
+    (:irql-get #x44 #xF #x20 #xC0 #xC3)
+    (:irql-raise #xF #xB6 #xC9 #x44 #xF #x20 #xC0 #x44 #xF #x22 #xC1 #xC3)
+    (:irql-lower #xF #xB6 #xC9 #x44 #xF #x22 #xC1 #xC3)
+    (:irql-raise-to-dpc #x44 #xF #x20 #xC0 #xB9 #x2 #x0 #x0 #x0 #x44 #xF #x22 #xC1 #xC3)
+    (:spin-acquire-raise #x44 #xF #x20 #xC0 #xBA #x2 #x0 #x0 #x0 #x44 #xF #x22 #xC2 #xF0 #x48 #xF #xBA #x29 #x0
+                         #x73 #x9 #xF3 #x90 #xF6 #x1 #x1 #x75 #xF9 #xEB #xEF #xC3)
+    (:spin-acquire #xF0 #x48 #xF #xBA #x29 #x0 #x73 #x9 #xF3 #x90 #xF6 #x1 #x1 #x75 #xF9 #xEB #xEF #xC3)
+    (:spin-try #xF0 #x48 #xF #xBA #x29 #x0 #xB8 #x0 #x0 #x0 #x0 #x72 #x5 #xB8 #x1 #x0 #x0 #x0 #xC3)
+    (:spin-release-lower #x48 #xC7 #x1 #x0 #x0 #x0 #x0 #xF #xB6 #xD2 #x44 #xF #x22 #xC2 #xC3)
+    (:spin-release #x48 #xC7 #x1 #x0 #x0 #x0 #x0 #xC3)
+    (:event-set #xB8 #x1 #x0 #x0 #x0 #x87 #x41 #x4 #xC3)
+    (:event-reset #x31 #xC0 #x87 #x41 #x4 #xC3)
+    (:event-clear #xC7 #x41 #x4 #x0 #x0 #x0 #x0 #xC3)
+    (:event-read #x8B #x41 #x4 #xC3)
+    (:dpc-insert #x49 #xBA #x88 #x77 #x66 #x55 #x44 #x33 #x22 #x11 #x31 #xC0 #x49 #xC7 #xC1 #x1 #x0 #x0
+                 #x0 #xF0 #x4C #xF #xB1 #x49 #x38 #x75 #x21 #x48 #x89 #x51 #x28 #x4C #x89 #x41 #x30 #x49
+                 #x8B #x2 #x48 #x89 #x41 #x8 #xF0 #x49 #xF #xB1 #xA #x75 #xF5 #xF0 #x4D #x1 #x4A #x8 #xB8
+                 #x1 #x0 #x0 #x0 #xC3 #x31 #xC0 #xC3)
+    (:sync-execute #x53 #x56 #x48 #x83 #xEC #x28 #x48 #x89 #xCB #x44 #xF #x20 #xC6 #x48 #x8B #x43 #x10 #x44
+                   #xF #x22 #xC0 #xF0 #x48 #xF #xBA #x6B #x8 #x0 #x73 #xA #xF3 #x90 #xF6 #x43 #x8 #x1 #x75
+                   #xF8 #xEB #xED #x4C #x89 #xC1 #xFF #xD2 #x48 #xC7 #x43 #x8 #x0 #x0 #x0 #x0 #x44 #xF #x22
+                   #xC6 #x48 #x83 #xC4 #x28 #x5E #x5B #xC3)
+    (:isr-call #x53 #x48 #x83 #xEC #x20 #x48 #x89 #xCB #xF0 #x48 #xF #xBA #x6B #x8 #x0 #x73 #xA #xF3
+               #x90 #xF6 #x43 #x8 #x1 #x75 #xF8 #xEB #xED #x48 #x89 #xD9 #x48 #x8B #x53 #x20 #xFF #x53
+               #x18 #x48 #xC7 #x43 #x8 #x0 #x0 #x0 #x0 #xF #xB6 #xC0 #x48 #x83 #xC4 #x20 #x5B #xC3)
     (:invalid-request #xB8 #x10 #x0 #x0 #xC0 #xC3)))
 
 (defparameter %+nt-rtl-init-unicode-string+
@@ -126,8 +153,15 @@ case, names with it.")
 
 (defvar %*nt-images* '() "The images loaded, newest first.")
 (defvar %*nt-stub-addresses* '() "(stub name . address) of the bridge's and the leaf exports' stubs.")
-(defvar %*nt-lisp-exports* nil "The Lisp exports' functions, by the index their stub passes.")
+(defvar %*nt-lisp-exports* nil "The Lisp exports, (name . function), by the index their stub passes.")
 (defvar %*nt-stub-regions* '() "The regions holding stubs.")
+(defvar %*nt-data* nil
+  "A read-write page of the personality's: +0 the DPC list's head (the newest first, linked
+through DpcListEntry), +8 the DPC thread's wake word.")
+(defvar %*nt-dpc-thread* nil "The thread that runs DPCs and fires timers.")
+(defvar %*nt-timers* '() "The set timers, (due timer period), by due time (internal real time).")
+(defvar %*nt-interrupts* '() "The connected interrupts: (KINTERRUPT address . %nt-interrupt).")
+
 
 ;;; ---- loading
 
@@ -306,9 +340,9 @@ meanwhile runs below it.")
         ((>= value (ash 1 63)) (- value (ash 1 64)))
         (t value)))
 
-(defun %nt-enter (function a b c d top)
-  (djos-system::%lap ((:rax function :raw) (:rcx a :raw) (:rdx b :raw) (:r8 c :raw) (:r9 d :raw)
-                      (:r10 top :raw) (:r11 (%nt-stub :enter) :raw))
+(defun %nt-enter (irql function a b c d top)
+  (djos-system::%lap ((:rax function :raw) (:rbx irql :raw) (:rcx a :raw) (:rdx b :raw) (:r8 c :raw)
+                      (:r9 d :raw) (:r10 top :raw) (:r11 (%nt-stub :enter) :raw))
       (:rax :raw :pa nil)
     (call :r11)))
 
@@ -324,23 +358,42 @@ the first four from the registers the stub saved, the rest from the driver's sta
              (+ frame 8 (* 8 index))
              (+ frame 672 (* 8 (- index 4))))))
 
-(defun %nt-run (value)
+(defun %nt-call-export (index frame)
+  "Calls Lisp export INDEX with FRAME.  A Lisp error in it does not unwind into the driver's frames:
+the driver gets STATUS_UNSUCCESSFUL (WINDRV.md 6.5), and the error is logged; a bug check goes on."
+  (let ((entry (aref %*nt-lisp-exports* index)))
+    (handler-case (funcall (cdr entry) frame)
+      (error (c)
+        (when (typep c 'nt-bugcheck) (error c))
+        (%nt-message (format nil "DJOS: ~A failed: ~A" (car entry) c))
+        #xC0000001))))
+
+(defun %nt-run (value irql)
   "Runs a driver from what ENTER or RESUME returned until its function returns; serves its calls of
-Lisp exports meanwhile.  Returns the function's 32-bit result."
+Lisp exports meanwhile.  Returns the function's 32-bit result.  A function that returns at another
+IRQL than IRQL is a bug check."
   (loop
-    (when (evenp value) (return (ash value -1)))
+    (when (evenp value)
+      (let ((result (ash value -1)))
+        (unless (= (ash result -32) irql)
+          (%nt-bugcheck #x4A 0 (ash result -32) irql 0))   ; IRQL_GT_ZERO_AT_SYSTEM_SERVICE
+        (return (logand result #xFFFFFFFF))))
     (let* ((frame (- value 1))
-           (function (aref %*nt-lisp-exports* (%mem-ref32 frame)))
            (result (let ((%*nt-frame* frame))
-                     (%nt-signed (funcall function frame)))))
+                     (%nt-signed (%nt-call-export (%mem-ref32 frame) frame)))))
       (setq value (%nt-resume frame result)))))
 
-(defun nt-call (function &optional (a 0) (b 0) (c 0) (d 0))
-  "Calls the Microsoft x64 FUNCTION (an address) with up to four integer arguments on this thread's
-alien stack; returns RAX's low 32 bits (an NTSTATUS, say) as an unsigned integer."
+(defun nt-call-at (irql function &optional (a 0) (b 0) (c 0) (d 0))
+  "Calls the Microsoft x64 FUNCTION (an address) at IRQL (CR8) with up to four integer arguments
+on this thread's alien stack; returns RAX's low 32 bits (an NTSTATUS, say) as an unsigned integer."
   (%nt-setup)
-  (%nt-run (%nt-enter function (%nt-signed a) (%nt-signed b) (%nt-signed c) (%nt-signed d)
-                      (%nt-alien-top))))
+  (%nt-run (%nt-enter irql function (%nt-signed a) (%nt-signed b) (%nt-signed c) (%nt-signed d)
+                      (%nt-alien-top))
+           irql))
+
+(defun nt-call (function &optional (a 0) (b 0) (c 0) (d 0))
+  "NT-CALL-AT PASSIVE_LEVEL."
+  (nt-call-at 0 function a b c d))
 
 ;;; ---- strings in driver memory
 
@@ -699,7 +752,26 @@ Information) and whether the driver completed the IRP."
     ("ntoskrnl.exe" "IofCompleteRequest" %nt-iof-complete-request)
     ("ntoskrnl.exe" "RtlCopyUnicodeString" %nt-rtl-copy-unicode-string)
     ("ntoskrnl.exe" "RtlEqualUnicodeString" %nt-rtl-equal-unicode-string)
-    ("ntoskrnl.exe" "RtlCompareMemory" %nt-rtl-compare-memory))
+    ("ntoskrnl.exe" "RtlCompareMemory" %nt-rtl-compare-memory)
+    ("ntoskrnl.exe" "KeInitializeEvent" %nt-ke-initialize-event)
+    ("ntoskrnl.exe" "KeInitializeSemaphore" %nt-ke-initialize-semaphore)
+    ("ntoskrnl.exe" "KeReleaseSemaphore" %nt-ke-release-semaphore)
+    ("ntoskrnl.exe" "KeWaitForSingleObject" %nt-ke-wait-for-single-object)
+    ("ntoskrnl.exe" "KeDelayExecutionThread" %nt-ke-delay-execution-thread)
+    ("ntoskrnl.exe" "KeStallExecutionProcessor" %nt-ke-stall-execution-processor)
+    ("ntoskrnl.exe" "KeQueryPerformanceCounter" %nt-ke-query-performance-counter)
+    ("ntoskrnl.exe" "KeQuerySystemTimePrecise" %nt-ke-query-system-time-precise)
+    ("ntoskrnl.exe" "KeInitializeDpc" %nt-ke-initialize-dpc)
+    ("ntoskrnl.exe" "KeRemoveQueueDpc" %nt-ke-remove-queue-dpc)
+    ("ntoskrnl.exe" "KeInitializeTimer" %nt-ke-initialize-timer)
+    ("ntoskrnl.exe" "KeInitializeTimerEx" %nt-ke-initialize-timer-ex)
+    ("ntoskrnl.exe" "KeSetTimer" %nt-ke-set-timer)
+    ("ntoskrnl.exe" "KeSetTimerEx" %nt-ke-set-timer-ex)
+    ("ntoskrnl.exe" "KeCancelTimer" %nt-ke-cancel-timer)
+    ("ntoskrnl.exe" "IoConnectInterrupt" %nt-io-connect-interrupt)
+    ("ntoskrnl.exe" "IoDisconnectInterrupt" %nt-io-disconnect-interrupt)
+    ("ntoskrnl.exe" "MmMapIoSpace" %nt-mm-map-io-space)
+    ("ntoskrnl.exe" "MmUnmapIoSpace" %nt-mm-unmap-io-space))
   "The personality's exports written in Lisp (T0 of WINDRV.md 5.2, so far): module, name and the
 function, called with the export frame (NT-ARGUMENT reads its arguments), whose integer result
 goes to RAX.")
@@ -709,8 +781,24 @@ goes to RAX.")
     ("ntoskrnl.exe" "memmove" :memmove)
     ("ntoskrnl.exe" "RtlMoveMemory" :memmove)
     ("ntoskrnl.exe" "memset" :memset)
-    ("ntoskrnl.exe" "KeGetCurrentIrql" :irql-passive)
-    ("ntoskrnl.exe" "RtlInitUnicodeString" :rtl-init-unicode-string))
+    ("ntoskrnl.exe" "RtlInitUnicodeString" :rtl-init-unicode-string)
+    ("ntoskrnl.exe" "KeGetCurrentIrql" :irql-get)
+    ("ntoskrnl.exe" "KfRaiseIrql" :irql-raise)
+    ("ntoskrnl.exe" "KeRaiseIrqlToDpcLevel" :irql-raise-to-dpc)
+    ("ntoskrnl.exe" "KeLowerIrql" :irql-lower)
+    ("ntoskrnl.exe" "KfLowerIrql" :irql-lower)
+    ("ntoskrnl.exe" "KeAcquireSpinLockRaiseToDpc" :spin-acquire-raise)
+    ("ntoskrnl.exe" "KeReleaseSpinLock" :spin-release-lower)
+    ("ntoskrnl.exe" "KeAcquireSpinLockAtDpcLevel" :spin-acquire)
+    ("ntoskrnl.exe" "KeReleaseSpinLockFromDpcLevel" :spin-release)
+    ("ntoskrnl.exe" "KeTryToAcquireSpinLockAtDpcLevel" :spin-try)
+    ("ntoskrnl.exe" "KeSetEvent" :event-set)
+    ("ntoskrnl.exe" "KeResetEvent" :event-reset)
+    ("ntoskrnl.exe" "KeClearEvent" :event-clear)
+    ("ntoskrnl.exe" "KeReadStateEvent" :event-read)
+    ("ntoskrnl.exe" "KeReadStateTimer" :event-read)
+    ("ntoskrnl.exe" "KeInsertQueueDpc" :dpc-insert)
+    ("ntoskrnl.exe" "KeSynchronizeExecution" :sync-execute))
   "The leaf exports (WINDRV.md 4.3): module, name and the stub of %+NT-STUB-CODE+.")
 
 (defvar %*nt-added-exports* '()
@@ -742,7 +830,8 @@ execute once written, and enters them in the export tables.  Under %*NT-LOCK*."
           ((null d))
         (destructuring-bind (module name function) (car d)
           (let ((index (fill-pointer %*nt-lisp-exports*)))
-            (vector-push-extend (if (symbolp function) (symbol-function function) function) %*nt-lisp-exports*)
+            (vector-push-extend (cons name (if (symbolp function) (symbol-function function) function))
+                                %*nt-lisp-exports*)
             (replace-memory-region region (coerce (%nt-export-stub-bytes index (+ base at) (%nt-stub :export-common))
                                                   '(vector (unsigned-byte 8)))
                                    :start at)
@@ -761,7 +850,12 @@ execute once written, and enters them in the export tables.  Under %*NT-LOCK*."
                  (base (memory-region-address stubs))
                  (at 0)
                  (addresses '()))
+            (setq %*nt-data* (make-memory-region 4096))
             (flet ((stub (name bytes)
+                     (when (eq name :dpc-insert)  ; MOV R10, the data page
+                       (setq bytes (copy-list bytes))
+                       (dotimes (k 8)
+                         (setf (nth (+ 2 k) bytes) (ldb (byte 8 (* 8 k)) (memory-region-address %*nt-data*)))))
                      (replace-memory-region stubs (coerce bytes '(vector (unsigned-byte 8))) :start at)
                      (push (cons name (+ base at)) addresses)
                      (setq at (* 16 (ceiling (+ at (length bytes)) 16)))))
@@ -774,7 +868,8 @@ execute once written, and enters them in the export tables.  Under %*NT-LOCK*."
                   %*nt-stub-addresses* addresses)
             (dolist (entry %+nt-leaf-export-table+)
               (%nt-add-export (first entry) (second entry) (%nt-stub (third entry))))
-            (%nt-make-lisp-stubs (append %+nt-lisp-export-table+ %*nt-added-exports*)))))))
+            (%nt-make-lisp-stubs (append %+nt-lisp-export-table+ %*nt-added-exports*))
+            (setq %*nt-dpc-thread* (make-thread #'%nt-dpc-loop :name "NT DPCs")))))))
   t)
 
 (defun nt-define-export (module name function)
@@ -796,3 +891,327 @@ what they bound."
   (%nt-setup)
   (let ((table (cdr (assoc module %*nt-exports* :test #'string-equal))))
     (cdr (assoc name table :test #'string=))))
+
+;;; ---- IRQL, dispatcher objects, DPCs, timers and interrupts (N2, D121; WINDRV.md 6.2-6.4)
+;;;
+;;; IRQL is CR8, as on Windows x64 (drivers read and write it inline): the kernel does not preempt
+;;; a thread at DISPATCH_LEVEL or above, and the TPR masks device vectors by class.  Lisp runs at
+;;; PASSIVE_LEVEL: EXPORT-COMMON keeps the driver's IRQL in the export frame and RESUME restores
+;;; it.  Dispatcher objects keep their state in SignalState (the DISPATCHER_HEADER's word at +4),
+;;; which leaf stubs change and a Lisp wait blocks on (%WAIT-WORD).  DPCs go onto a list in a page
+;;; of the personality's (KeInsertQueueDpc is a leaf stub, so an ISR may call it) and run on the
+;;; personality's DPC thread at DISPATCH_LEVEL, which also fires timers.  An interrupt connected by
+;;; IoConnectInterrupt is served by a thread of its own that waits on the vector's counter (D47)
+;;; and calls the service routine at its IRQL under the KINTERRUPT's spin lock.
+
+(defstruct (%nt-interrupt (:constructor %make-nt-interrupt (object vector irql seen)))
+  object vector irql seen (stop nil) (thread nil) (calls 0))
+
+(defun %nt-cas32 (address old new)
+  "Stores NEW in the 32-bit word at ADDRESS if it holds OLD, atomically; true if it did."
+  (= 1 (djos-system::%lap ((:rcx address :raw) (:rax old :raw) (:rdx new :raw)) (:rax :raw)
+         (lock (cmpxchg (@ :rcx) :edx))
+         (mov :eax 0)
+         (jne :changed)
+         (mov :eax 1)
+         (:label :changed))))
+
+(defun %nt-cas64 (address old new)
+  "Stores NEW in the 64-bit word at ADDRESS if it holds OLD, atomically; true if it did."
+  (= 1 (djos-system::%lap ((:rcx address :raw) (:rax old :raw) (:rdx new :raw)) (:rax :raw)
+         (lock (cmpxchg (@ :rcx) :rdx))
+         (mov :eax 0)
+         (jne :changed)
+         (mov :eax 1)
+         (:label :changed))))
+
+(defun %nt-swap64 (address new)
+  "Stores NEW in the 64-bit word at ADDRESS atomically; returns what it held (an address)."
+  (djos-system::%lap ((:rcx address :raw) (:rax new :raw)) (:rax :raw)
+    (xchg (@ :rcx) :rax)))
+
+(defun %nt-wake ()
+  "Counts the DPC thread's wake word up, so it looks at its DPCs and timers again."
+  (djos-system::%lap ((:rcx (+ (memory-region-address %*nt-data*) 8) :raw) (:rax 1 :raw)) nil
+    (lock (xadd (@ :rcx) :eax))))
+
+(defun %nt-now () (get-internal-real-time))
+
+(defun %nt-ticks-until (deadline)
+  "Timer ticks (1000 a second) until DEADLINE (internal real time), at least 1 and at most 10."
+  (max 1 (min 10 (ceiling (* 1000 (- deadline (%nt-now))) internal-time-units-per-second))))
+
+(defun %nt-system-time ()
+  "Windows system time: 100 ns units since 1601."
+  (* 10000000 (+ (get-universal-time) 9435484800)))
+
+(defun %nt-due (time)
+  "The internal real time a Windows due time TIME (signed: negative relative in 100 ns units,
+else absolute system time) stands for."
+  (+ (%nt-now)
+     (ceiling (* (if (minusp time) (- time) (max 0 (- time (%nt-system-time))))
+                 internal-time-units-per-second)
+              10000000)))
+
+(defun %nt-timeout (pointer)
+  "The deadline a wait's PLARGE_INTEGER timeout stands for; NIL without one."
+  (if (zerop pointer) nil (%nt-due (%nt-signed (%word pointer)))))
+
+;;; dispatcher objects
+
+(defun %nt-header (object type size state)
+  (%mem-set8 object type)
+  (%mem-set8 (+ object 1) 0)
+  (%mem-set8 (+ object 2) size)                         ; in 32-bit words
+  (%mem-set8 (+ object 3) 0)
+  (%mem-set32 (+ object 4) state)
+  (%mem-set64 (+ object 8) (+ object 8))                ; WaitListHead: empty
+  (%mem-set64 (+ object 16) (+ object 8)))
+
+(defun %nt-ke-initialize-event (frame)
+  ;; NotificationEvent 0, SynchronizationEvent 1
+  (%nt-header (nt-argument frame 0) (logand (nt-argument frame 1) 1) 6 (if (logtest (nt-argument frame 2) #xFF) 1 0))
+  0)
+
+(defun %nt-ke-initialize-semaphore (frame)
+  (let ((semaphore (nt-argument frame 0)))
+    (%nt-header semaphore 5 8 (logand (nt-argument frame 1) #xFFFFFFFF))
+    (%mem-set32 (+ semaphore #x18) (logand (nt-argument frame 2) #xFFFFFFFF))   ; Limit
+    0))
+
+(defun %nt-ke-release-semaphore (frame)
+  (let ((state (+ (nt-argument frame 0) 4))
+        (adjustment (logand (nt-argument frame 2) #xFFFFFFFF)))
+    (loop
+      (let ((count (%mem-ref32 state)))
+        (when (> (+ count adjustment) (%mem-ref32 (+ (nt-argument frame 0) #x18)))
+          (%nt-bugcheck #x40 (nt-argument frame 0) count adjustment 0))   ; SEMAPHORE_LIMIT_EXCEEDED
+        (when (%nt-cas32 state count (+ count adjustment))
+          (return count))))))
+
+(defun %nt-consume (object)
+  "Satisfies a wait on OBJECT if it is signalled (taking what a synchronization object gives);
+true if it did."
+  (let ((state (+ object 4)))
+    (case (%mem-ref8 object)
+      ((0 8) (/= 0 (%mem-ref32 state)))               ; notification events and timers
+      ((1 9) (loop (let ((s (%mem-ref32 state)))       ; synchronization events and timers
+                     (when (zerop s) (return nil))
+                     (when (%nt-cas32 state s 0) (return t)))))
+      (5 (loop (let ((s (%mem-ref32 state)))           ; semaphores
+                 (when (zerop s) (return nil))
+                 (when (%nt-cas32 state s (- s 1)) (return t)))))
+      (t (error "DJOS cannot wait for a dispatcher object of type ~D" (%mem-ref8 object))))))
+
+(defun %nt-wait (object deadline)
+  "Waits until OBJECT is signalled (STATUS_SUCCESS, consuming it) or DEADLINE passes
+(STATUS_TIMEOUT)."
+  (loop
+    (when (%nt-consume object) (return 0))
+    (when (and deadline (>= (%nt-now) deadline)) (return #x102))
+    (%wait-word (+ object 4) (%mem-ref32 (+ object 4)) (if deadline (%nt-ticks-until deadline) 10))))
+
+(defun %nt-ke-wait-for-single-object (frame)
+  (%nt-wait (nt-argument frame 0) (%nt-timeout (nt-argument frame 4))))
+
+(defun %nt-ke-delay-execution-thread (frame)
+  (let ((deadline (%nt-timeout (nt-argument frame 2))))
+    (when deadline
+      (do () ((>= (%nt-now) deadline))
+        (%wait-word (%interrupt-counter-address 0) (%interrupt-count 0) (%nt-ticks-until deadline))))
+    0))
+
+(defun %nt-ke-stall-execution-processor (frame)
+  (let* ((per-ms (max 1 (%interrupt-field #.(djos-constants:interrupt-offset :tsc-per-ms))))
+         (end (+ (%read-tsc) (ceiling (* (logand (nt-argument frame 0) #xFFFFFFFF) per-ms) 1000))))
+    (do () ((>= (%read-tsc) end)))
+    0))
+
+(defun %nt-ke-query-performance-counter (frame)
+  (let ((frequency (nt-argument frame 0)))
+    (unless (zerop frequency)
+      (%mem-set64 frequency (* 1000 (%interrupt-field #.(djos-constants:interrupt-offset :tsc-per-ms)))))
+    (%read-tsc)))
+
+(defun %nt-ke-query-system-time-precise (frame)
+  (%mem-set64 (nt-argument frame 0) (%nt-system-time))
+  0)
+
+;;; DPCs
+
+(defun %nt-ke-initialize-dpc (frame)
+  (let ((dpc (nt-argument frame 0)))
+    (%mem-set8 dpc #x13)                                ; DpcObject
+    (%mem-set8 (+ dpc 1) 1)                             ; MediumImportance
+    (%mem-set16 (+ dpc 2) 0)
+    (%mem-set32 (+ dpc 4) 0)
+    (%mem-set64 (+ dpc 8) 0)                            ; DpcListEntry
+    (%mem-set64 (+ dpc #x10) 0)
+    (%mem-set64 (+ dpc #x18) (nt-argument frame 1))     ; DeferredRoutine
+    (%mem-set64 (+ dpc #x20) (nt-argument frame 2))     ; DeferredContext
+    (%mem-set64 (+ dpc #x28) 0)
+    (%mem-set64 (+ dpc #x30) 0)
+    (%mem-set64 (+ dpc #x38) 0)                         ; DpcData: 0 not queued, 1 queued, 2 removed
+    0))
+
+(defun %nt-ke-remove-queue-dpc (frame)
+  ;; the DPC thread skips a removed DPC (and only then can it be queued again)
+  (if (%nt-cas64 (+ (nt-argument frame 0) #x38) 1 2) 1 0))
+
+(defun %nt-call-dpc (dpc argument-1 argument-2)
+  (handler-case (nt-call-at 2 (%word (+ dpc #x18)) dpc (%word (+ dpc #x20)) argument-1 argument-2)
+    (error (c) (%nt-message (format nil "DJOS: a DPC (routine #x~X) failed: ~A" (%word (+ dpc #x18)) c)))))
+
+(defun %nt-run-dpcs ()
+  (let ((dpcs '()))
+    ;; the list, oldest first; each DPC's fields read before its DpcData lets it be queued again
+    (do ((dpc (%nt-swap64 (memory-region-address %*nt-data*) 0) (%word (+ dpc 8))))
+        ((zerop dpc))
+      (push (list dpc (%word (+ dpc #x28)) (%word (+ dpc #x30))) dpcs))
+    (dolist (entry dpcs)
+      (destructuring-bind (dpc argument-1 argument-2) entry
+        (if (%nt-cas64 (+ dpc #x38) 1 0)
+            (%nt-call-dpc dpc argument-1 argument-2)
+            (%nt-cas64 (+ dpc #x38) 2 0))))))
+
+;;; timers (KTIMER: the header, DueTime +#x18, Dpc +#x30, Period +#x3C)
+
+(defun %nt-ke-initialize-timer (frame)
+  (%nt-header (nt-argument frame 0) 8 16 0)            ; NotificationTimer
+  (%mem-set64 (+ (nt-argument frame 0) #x30) 0)
+  0)
+
+(defun %nt-ke-initialize-timer-ex (frame)
+  (%nt-header (nt-argument frame 0) (+ 8 (logand (nt-argument frame 1) 1)) 16 0)
+  (%mem-set64 (+ (nt-argument frame 0) #x30) 0)
+  0)
+
+(defun %nt-cancel-timer (timer)
+  (call-with-mutex %*nt-lock*
+    (lambda ()
+      (let ((entry (find timer %*nt-timers* :key #'second)))
+        (setq %*nt-timers* (remove entry %*nt-timers*))
+        (and entry t)))))
+
+(defun %nt-ke-set-timer-ex (frame)
+  (let* ((timer (nt-argument frame 0))
+         (due (%nt-due (%nt-signed (nt-argument frame 1))))
+         (period (logand (nt-argument frame 2) #xFFFFFFFF))
+         (was-set (%nt-cancel-timer timer)))
+    (%mem-set32 (+ timer 4) 0)
+    (%mem-set64 (+ timer #x30) (nt-argument frame 3))
+    (%mem-set32 (+ timer #x3C) period)
+    (call-with-mutex %*nt-lock*
+      (lambda ()
+        (setq %*nt-timers* (merge 'list %*nt-timers* (list (list due timer period)) #'< :key #'first))))
+    (%nt-wake)
+    (if was-set 1 0)))
+
+(defun %nt-ke-set-timer (frame)
+  ;; KeSetTimer (timer, due, dpc): KeSetTimerEx without a period
+  (let* ((timer (nt-argument frame 0))
+         (due (%nt-due (%nt-signed (nt-argument frame 1))))
+         (was-set (%nt-cancel-timer timer)))
+    (%mem-set32 (+ timer 4) 0)
+    (%mem-set64 (+ timer #x30) (nt-argument frame 2))
+    (%mem-set32 (+ timer #x3C) 0)
+    (call-with-mutex %*nt-lock*
+      (lambda ()
+        (setq %*nt-timers* (merge 'list %*nt-timers* (list (list due timer 0)) #'< :key #'first))))
+    (%nt-wake)
+    (if was-set 1 0)))
+
+(defun %nt-ke-cancel-timer (frame)
+  (if (%nt-cancel-timer (nt-argument frame 0)) 1 0))
+
+(defun %nt-run-timers ()
+  (loop
+    (let ((entry (call-with-mutex %*nt-lock*
+                   (lambda ()
+                     (let ((first (first %*nt-timers*)))
+                       (when (and first (<= (first first) (%nt-now)))
+                         (pop %*nt-timers*)
+                         (when (plusp (third first))       ; periodic: due again a period later
+                           (setq %*nt-timers*
+                                 (merge 'list %*nt-timers*
+                                        (list (list (+ (first first) (ceiling (* (third first) internal-time-units-per-second) 1000))
+                                                    (second first) (third first)))
+                                        #'< :key #'first)))
+                         first))))))
+      (unless entry (return))
+      (let* ((timer (second entry)) (dpc (%word (+ timer #x30))))
+        (%mem-set32 (+ timer 4) 1)
+        (unless (zerop dpc) (%nt-call-dpc dpc 0 0))))))
+
+(defun %nt-dpc-loop ()
+  (let ((wake (+ (memory-region-address %*nt-data*) 8)))
+    (loop
+      (let ((seen (%mem-ref32 wake)))
+        (%nt-run-dpcs)
+        (%nt-run-timers)
+        (let ((next (first (first %*nt-timers*))))
+          (%wait-word wake seen (if next (%nt-ticks-until next) 10)))))))
+
+;;; interrupts
+
+(defun %nt-interrupt-loop (interrupt)
+  ;; SEEN is the count when the interrupt was connected: one that arrives before this thread runs
+  ;; is served too
+  (let* ((vector (%nt-interrupt-vector interrupt))
+         (seen (%nt-interrupt-seen interrupt)))
+    (do () ((%nt-interrupt-stop interrupt))
+      (let ((count (%interrupt-count vector)))
+        (if (= count seen)
+            (%wait-word (%interrupt-counter-address vector) (logand count #xFFFFFFFF) 10)
+            (progn
+              (setq seen count)
+              (incf (%nt-interrupt-calls interrupt))
+              (handler-case (nt-call-at (%nt-interrupt-irql interrupt) (%nt-stub :isr-call)
+                                        (%nt-interrupt-object interrupt))
+                (error (c) (%nt-message (format nil "DJOS: an interrupt service routine failed: ~A" c))))))))))
+
+(defun %nt-io-connect-interrupt (frame)
+  ;; (InterruptObject*, ServiceRoutine, ServiceContext, SpinLock, Vector, Irql, SynchronizeIrql,
+  ;;  InterruptMode, ShareVector, ProcessorEnableMask, FloatingSave): VECTOR is a vector of this
+  ;; system's that the device's interrupts arrive on (N3's resources will give it)
+  (let* ((vector (logand (nt-argument frame 4) #xFF))
+         (irql (logand (nt-argument frame 5) #xFF))
+         (object (%nt-pool-allocate #x80 #x746E4949 t)))
+    (if (zerop object)
+        #xC000009A
+        (let ((interrupt (%make-nt-interrupt object vector irql (%interrupt-count vector))))
+          (%mem-set8 object #x16)                       ; InterruptObject
+          (%mem-set64 (+ object #x10) (max irql (logand (nt-argument frame 6) #xFF)))
+          (%mem-set64 (+ object #x18) (nt-argument frame 1))
+          (%mem-set64 (+ object #x20) (nt-argument frame 2))
+          (%mem-set64 (+ object #x28) vector)
+          (%mem-set64 (+ object #x30) irql)
+          (call-with-mutex %*nt-lock* (lambda () (push (cons object interrupt) %*nt-interrupts*)))
+          (setf (%nt-interrupt-thread interrupt)
+                (make-thread #'%nt-interrupt-loop :name "NT interrupt" :arguments (list interrupt)))
+          (%mem-set64 (nt-argument frame 0) object)
+          0))))
+
+(defun %nt-io-disconnect-interrupt (frame)
+  (let* ((object (nt-argument frame 0))
+         (interrupt (call-with-mutex %*nt-lock*
+                      (lambda ()
+                        (let ((entry (assoc object %*nt-interrupts*)))
+                          (setq %*nt-interrupts* (remove entry %*nt-interrupts*))
+                          (cdr entry))))))
+    (when interrupt
+      (setf (%nt-interrupt-stop interrupt) t)
+      (join-thread (%nt-interrupt-thread interrupt) :default nil)
+      (%nt-pool-free object))
+    0))
+
+(defun nt-interrupt-calls (object)
+  "How often the service routine of the KINTERRUPT at OBJECT was called."
+  (let ((interrupt (cdr (assoc object (call-with-mutex %*nt-lock* (lambda () (copy-list %*nt-interrupts*)))))))
+    (and interrupt (%nt-interrupt-calls interrupt))))
+
+(defun %nt-mm-map-io-space (frame)
+  ;; (PhysicalAddress, NumberOfBytes, CacheType): device memory is mapped uncached at its own address
+  (%map-mmio (nt-argument frame 0) (max 1 (nt-argument frame 1))))
+
+(defun %nt-mm-unmap-io-space (frame) (declare (ignore frame)) 0)

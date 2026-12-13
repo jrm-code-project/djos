@@ -332,7 +332,11 @@ Windows IRQL levels are mapped onto this OS's interrupt classes
 
 `KeRaiseIrql/KeLowerIrql`, `KfRaiseIrql`, `KeAcquireSpinLock*` and the
 `...AtDpcLevel` variants adjust `irql` and the preemption/interrupt state
-accordingly. Calling a PASSIVE-only export at raised IRQL is caught in debug
+accordingly.
+
+**As built (DECISIONS.md D121).** IRQL is CR8, the APIC's task priority, as on Windows x64:
+x64 drivers read and write it inline. There is no `irql` field. The kernel does not preempt at
+CR8 >= 2. A stop for a collection still parks such a thread in place. Calling a PASSIVE-only export at raised IRQL is caught in debug
 builds (the stub checks `irql`) and reported as the driver's bug.
 
 ### 6.3 Interrupts and DPCs

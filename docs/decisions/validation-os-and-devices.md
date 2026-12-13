@@ -5,6 +5,29 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- NT drivers, N2: IRQL, DPCs, timers and interrupts (D121, 2026-12-13). CLC-QEMU `nt-edu` (10
+  checks) runs a WDM driver LAP assembles against QEMU's `-device edu` (PCI 1234:11E8) on one CPU.
+  The test routes the device's MSI to a vector of its own.
+  - ATTACH maps BAR 0 with MmMapIoSpace, connects the interrupt with IoConnectInterrupt and reads
+    the identification register #x10000ED.
+  - FACTORIAL 5 and 10 give 120 and 3628800. The edu device raises the interrupt; the ISR runs at
+    the vector's IRQL (CR8 = vector >> 4), acks and queues the DPC; the DPC runs at IRQL 2 and
+    sets the synchronization event that KeWaitForSingleObject waits for.
+  - A 20 ms KeSetTimer fires its DPC once, and the wait on the timer succeeds.
+  - KeAcquireSpinLockRaiseToDpc and KeReleaseSpinLock: CR8 reads 0, 2, 0.
+  - The liveness register inverts #x12345678.
+  - HOLD: a driver spinning about 60 million TSC counts at DISPATCH_LEVEL leaves another thread's
+    counter unchanged (no preemption). At PASSIVE_LEVEL the counter moves.
+  - Unload disconnects the interrupt and deletes the device.
+
+  The first boot found that an interrupt arriving before the interrupt thread first ran was
+  missed: the baseline count is now taken at connect time. `nt-bridge-golden-bytes` (24 checks
+  now), `nt-driver-entry`, `nt-bridge`, `threads`, `threads-smp`, `kernel-stops`, `stack-guards`,
+  `process-lifetime`, `threads-and-signals`, `shell-scripts`, `completion-ports`,
+  `driver-failures`, `kernel-lock-sections` and `assembler-matches-lap-for-the-kernel` pass.
+
+  Full run with `--selfhost` (WHPX): no failures. CLC-QEMU 956 checks in 5 shards; CLC 289; the
+  self-host fixed points 2, 3 and 53 checks.
 - NT drivers, N1: the bridge (D120, 2026-12-13).
   - CLC `nt-bridge-golden-bytes`: the 9 stubs in nt.lisp equal their LAP source.
   - CLC-QEMU `nt-bridge` (11 checks), with `-smp 2` and a driver LAP assembles:
