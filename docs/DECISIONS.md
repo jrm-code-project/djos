@@ -66,11 +66,11 @@ subject, or in a new file listed here.
 | D34 | Smaller harmonization fixes | [system-design.md](decisions/system-design.md) |
 | D35 | Runtime library, debug information and conformance | [system-design.md](decisions/system-design.md) |
 | D36 | A FAT32 data disk shared with Windows | [storage-and-images.md](decisions/storage-and-images.md) |
-| D37 | Interim images: LFB1 bundles restored into a running session | [storage-and-images.md](decisions/storage-and-images.md) |
+| D37 | Interim images: LFB1 bundles restored into a running session (superseded by D65 and D97; the kernel's image routines remain) | [storage-and-images.md](decisions/storage-and-images.md) |
 | D38 | CLC: a Common Lisp compiler and runtime written in Common Lisp | [clc.md](decisions/clc.md) |
 | D39 | Unwind-protect cleanups run with interrupts deferred | [clc.md](decisions/clc.md) |
 | D40 | The full metaobject protocol | [clc.md](decisions/clc.md) |
-| D41 | The warm load: a FASL.md loader in the cold set, fed from the ESP | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
+| D41 | The warm load: a FASL.md loader in the cold set, fed from the ESP (superseded by D97: genesis loads the initrd) | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D42 | Self-hosting CLC: the target compiles the compiler | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D43 | Genesis: the CLC runtime comes from the initrd | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D44 | The network stack is Common Lisp in the CLC runtime, polled, built up to fetching Quicklisp | [network.md](decisions/network.md) |
@@ -126,7 +126,7 @@ subject, or in a new file listed here.
 | D94 | Inline LAP: `%lap` places Lisp values in named registers, runs LAP instructions and returns a register's contents, raw fixnums tagged inside one pseudo-atomic section; a prim node like `%raw-call`, its labels renamed per emission, reserved registers and unsafe instructions refused | [clc.md](decisions/clc.md) |
 | D95 | The kernel's routines move into Lisp in stages (stage 1 built): first the lock-free exports only CLC calls (`INTERRUPT-STATE`, `ALLOCATE-VECTOR` by `%lap`, `USER-QUERY`); a rule for Lisp that holds kernel locks, and the old OS's retirement, are later decisions | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D96 | Lisp code may hold the kernel lock in `%with-kernel-lock` sections (interrupts off, never parked) that may allocate but not block: the kernel stops the system if a holder yields or waits, defers pseudo-atomic yields, and releases the lock when a holder's thread ends; serious conditions are signalled again outside | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
-| D97 | The old compiler's path retires (built): the kernel's own KERNEL-suite checks become CLC-QEMU probes, the listener disk becomes the default boot, then the old compiler, OS session, subset storage stack, cold image, warm bundle, library FASLs and D37 images are deleted; then D95 stage 3 drops or moves the kernel routines only they used | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
+| D97 | The old compiler's path retires (built): the kernel's own KERNEL-suite checks become CLC-QEMU probes, the listener disk becomes the default boot, then the old compiler, OS session, subset storage stack, cold image, warm bundle, library FASLs and D37 images are deleted; then D95 stage 3 drops the kernel routines only they used and moves console input into the runtime | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 
 ## 3. Retained decisions
 

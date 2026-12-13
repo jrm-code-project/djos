@@ -533,6 +533,13 @@ different base and compare the *heap contents modulo `delta`*. Other aids:
 
 ## 8. Interim implementation: images in LFB1 bundles
 
+> **Status (2026-12-12, DECISIONS.md D97).** The session this section describes (the old compiler's
+> REPL, `save-image`/`restore-image`, `GENERIC-MEMBER-TABLE`, frames 3.. of members linked at run
+> time) is retired; git history has it. What remains is the kernel's half, which section 9 uses:
+> `image-snapshot` writes the header and heap frames of 8.2 (CLC primitive `%image-snapshot`; the
+> member count equals the boot member count, so there are no run-time member frames) and
+> `image-install` installs them as 8.4 describes (`%image-install`).
+
 Sections 1-7 describe the target design (PE/COFF core files, restore at boot,
 immobile code). Until that exists, the running system can **save its heap to
 a file and restore it into a running session** with an interim format built

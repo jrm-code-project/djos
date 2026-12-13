@@ -37,6 +37,9 @@ and spare hardware only); loading Windows' own `storvsc.sys` through WINDRV
 through shared VHDX (meant for cluster file systems).
 
 ## D37. Interim images: LFB1 bundles restored into a running session (SAVE-RESTORE 8; FASL 11, COLD 6.7, GC 5)
+**Status.** Superseded (2026-12-12): D65's bootable CLC images replaced the session's images, and D97
+deleted the session. The kernel's `image-snapshot` and `image-install` remain; D65 uses them.
+
 **Problem.** SAVE-RESTORE 1-7 needs pieces that do not exist yet: PE core
 writing, a boot-time restore entry, immobile code, a page table and pointer
 maps. Without them a session's work (definitions typed at the REPL, loaded

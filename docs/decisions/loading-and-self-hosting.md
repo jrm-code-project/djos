@@ -6,6 +6,9 @@ The warm load from the ESP, the target compiling CLC with itself, and the CLC ru
 initrd by the genesis unit.
 
 ## D41. The warm load: a FASL.md loader in the cold set, fed from the ESP (COLD.md 6.1, 6.5, 6.8; FASL.md 4-8, 11; BOOT.md 2)
+**Status.** Superseded by D97 (2026-12-12): the cold set and its loader are deleted. The UEFI stage
+still stages `\warm.bundle` (the initrd), which CLC's genesis unit loads (D43).
+
 **Problem.** The warm bundle reached the cold image only over COM1, as
 single-section COFF objects linked by the kernel's assembly loader, which
 knows REL32 only and runs no load-time actions. A warm set that defines the
