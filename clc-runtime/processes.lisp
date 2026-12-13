@@ -82,6 +82,21 @@
 
 ;;; Linux's numbers
 
+(defmacro %constant-case (key &body clauses)
+  "CASE whose keys are evaluated: numbers, or names of the constants below.  CASE does not evaluate
+its keys, so (CASE N (%+SYS-READ+ ...)) would compare N with the symbol %+SYS-READ+ and never
+match.  The expansion is CASE's own (macros.lisp) with each key as written where CASE quotes it, so
+a constant's name compiles to its value and the code is CASE's."
+  (let ((k (gensym "KEY")))
+    `(let ((,k ,key))
+       (cond ,@(mapcar (lambda (clause)
+                         (let ((keys (first clause)))
+                           (cond ((member keys '(t otherwise)) `(t ,@(or (rest clause) '(nil))))
+                                 ((listp keys) `((or ,@(mapcar (lambda (x) `(eql ,k ,x)) keys)) ,@(or (rest clause) '(nil))))
+                                 (t `((eql ,k ,keys) ,@(or (rest clause) '(nil)))))))
+                       clauses)))))
+
+;; errno: a system call returns its negation
 (defconstant %+enoent+ 2) (defconstant %+ebadf+ 9) (defconstant %+enomem+ 12) (defconstant %+efault+ 14)
 (defconstant %+eexist+ 17) (defconstant %+enotdir+ 20) (defconstant %+eisdir+ 21) (defconstant %+einval+ 22)
 (defconstant %+enotty+ 25) (defconstant %+erange+ 34) (defconstant %+enosys+ 38) (defconstant %+enodev+ 19)
@@ -89,6 +104,130 @@
 (defconstant %+eperm+ 1) (defconstant %+esrch+ 3) (defconstant %+eintr+ 4) (defconstant %+eagain+ 11)
 (defconstant %+etimedout+ 110) (defconstant %+espipe+ 29)
 (defconstant %+eio+ 5) (defconstant %+echild+ 10) (defconstant %+epipe+ 32) (defconstant %+enoexec+ 8) (defconstant %+eacces+ 13)
+(defconstant %+enotsock+ 88) (defconstant %+eafnosupport+ 97)
+
+;; system call numbers (x86-64), as %SYSCALL-DISPATCH takes them from RAX
+(defconstant %+sys-read+ 0) (defconstant %+sys-write+ 1) (defconstant %+sys-open+ 2) (defconstant %+sys-close+ 3)
+(defconstant %+sys-stat+ 4) (defconstant %+sys-fstat+ 5) (defconstant %+sys-lstat+ 6) (defconstant %+sys-poll+ 7)
+(defconstant %+sys-lseek+ 8) (defconstant %+sys-mmap+ 9) (defconstant %+sys-mprotect+ 10) (defconstant %+sys-munmap+ 11)
+(defconstant %+sys-brk+ 12) (defconstant %+sys-rt-sigaction+ 13) (defconstant %+sys-rt-sigprocmask+ 14)
+(defconstant %+sys-rt-sigreturn+ 15) (defconstant %+sys-ioctl+ 16) (defconstant %+sys-pread64+ 17)
+(defconstant %+sys-pwrite64+ 18) (defconstant %+sys-readv+ 19) (defconstant %+sys-writev+ 20) (defconstant %+sys-access+ 21)
+(defconstant %+sys-pipe+ 22) (defconstant %+sys-sched-yield+ 24) (defconstant %+sys-madvise+ 28) (defconstant %+sys-dup+ 32)
+(defconstant %+sys-dup2+ 33) (defconstant %+sys-nanosleep+ 35) (defconstant %+sys-getpid+ 39) (defconstant %+sys-sendfile+ 40)
+(defconstant %+sys-socket+ 41) (defconstant %+sys-getsockname+ 51) (defconstant %+sys-getpeername+ 52)
+(defconstant %+sys-clone+ 56) (defconstant %+sys-fork+ 57) (defconstant %+sys-vfork+ 58) (defconstant %+sys-execve+ 59)
+(defconstant %+sys-exit+ 60) (defconstant %+sys-wait4+ 61) (defconstant %+sys-kill+ 62) (defconstant %+sys-uname+ 63)
+(defconstant %+sys-fcntl+ 72) (defconstant %+sys-fsync+ 74) (defconstant %+sys-fdatasync+ 75) (defconstant %+sys-truncate+ 76)
+(defconstant %+sys-ftruncate+ 77) (defconstant %+sys-getcwd+ 79) (defconstant %+sys-chdir+ 80) (defconstant %+sys-readlink+ 89)
+(defconstant %+sys-umask+ 95) (defconstant %+sys-gettimeofday+ 96) (defconstant %+sys-getrlimit+ 97)
+(defconstant %+sys-getuid+ 102) (defconstant %+sys-getgid+ 104) (defconstant %+sys-geteuid+ 107)
+(defconstant %+sys-getegid+ 108) (defconstant %+sys-setpgid+ 109) (defconstant %+sys-getppid+ 110)
+(defconstant %+sys-getpgrp+ 111) (defconstant %+sys-setsid+ 112) (defconstant %+sys-getpgid+ 121)
+(defconstant %+sys-getsid+ 124) (defconstant %+sys-rt-sigsuspend+ 130) (defconstant %+sys-sigaltstack+ 131)
+(defconstant %+sys-statfs+ 137) (defconstant %+sys-fstatfs+ 138) (defconstant %+sys-prctl+ 157)
+(defconstant %+sys-arch-prctl+ 158) (defconstant %+sys-setrlimit+ 160) (defconstant %+sys-gettid+ 186)
+(defconstant %+sys-tkill+ 200) (defconstant %+sys-time+ 201) (defconstant %+sys-futex+ 202)
+(defconstant %+sys-sched-setaffinity+ 203) (defconstant %+sys-sched-getaffinity+ 204)
+(defconstant %+sys-epoll-create+ 213) (defconstant %+sys-getdents64+ 217) (defconstant %+sys-set-tid-address+ 218)
+(defconstant %+sys-fadvise64+ 221) (defconstant %+sys-clock-gettime+ 228) (defconstant %+sys-clock-getres+ 229)
+(defconstant %+sys-clock-nanosleep+ 230) (defconstant %+sys-exit-group+ 231) (defconstant %+sys-epoll-wait+ 232)
+(defconstant %+sys-epoll-ctl+ 233) (defconstant %+sys-tgkill+ 234) (defconstant %+sys-openat+ 257)
+(defconstant %+sys-newfstatat+ 262) (defconstant %+sys-readlinkat+ 267) (defconstant %+sys-faccessat+ 269)
+(defconstant %+sys-ppoll+ 271) (defconstant %+sys-set-robust-list+ 273) (defconstant %+sys-epoll-pwait+ 281)
+(defconstant %+sys-eventfd+ 284) (defconstant %+sys-eventfd2+ 290) (defconstant %+sys-epoll-create1+ 291)
+(defconstant %+sys-dup3+ 292) (defconstant %+sys-pipe2+ 293) (defconstant %+sys-prlimit64+ 302)
+(defconstant %+sys-getrandom+ 318) (defconstant %+sys-statx+ 332) (defconstant %+sys-rseq+ 334)
+(defconstant %+sys-epoll-pwait2+ 441)
+
+;; what the kernel hands %SYSCALL, in the frame's vector slot (D85, D86, D87)
+(defconstant %+frame-system-call+ 0 "A SYSCALL instruction.")
+(defconstant %+frame-exception+ #x100 "An exception in ring 3; its vector is in the thread block (D86).")
+(defconstant %+frame-signal+ #x101 "A signal to deliver before the thread returns to ring 3 (D87).")
+(defconstant %+frame-sigreturn+ #x102 "Set by rt_sigreturn: the kernel keeps RAX as restored (D87).")
+(defconstant %+user-limit+ #x800000000000 "The end of ring 3's addresses: the lower half's canonical limit.")
+
+;; open and fcntl
+(defconstant %+o-accmode+ 3) (defconstant %+o-rdwr+ 2) (defconstant %+o-creat+ #o100) (defconstant %+o-excl+ #o200)
+(defconstant %+o-trunc+ #o1000) (defconstant %+o-append+ #o2000) (defconstant %+o-nonblock+ #o4000)
+(defconstant %+o-directory+ #o200000) (defconstant %+o-cloexec+ #o2000000)
+(defconstant %+at-empty-path+ #x1000)
+(defconstant %+f-dupfd+ 0) (defconstant %+f-getfd+ 1) (defconstant %+f-setfd+ 2) (defconstant %+f-getfl+ 3)
+(defconstant %+f-setfl+ 4) (defconstant %+f-dupfd-cloexec+ 1030) (defconstant %+fd-cloexec+ 1)
+(defconstant %+seek-set+ 0) (defconstant %+seek-cur+ 1) (defconstant %+seek-end+ 2)
+(defconstant %+efd-semaphore+ 1)
+(defconstant %+epoll-ctl-add+ 1) (defconstant %+epoll-ctl-del+ 2) (defconstant %+epoll-ctl-mod+ 3)
+
+;; poll's (and epoll's) event bits
+(defconstant %+pollin+ 1) (defconstant %+pollout+ 4) (defconstant %+pollerr+ 8) (defconstant %+pollhup+ 16)
+(defconstant %+pollnval+ 32)
+(defconstant %+poll-in-out+ 5 "POLLIN and POLLOUT: a descriptor always ready.")
+(defconstant %+poll-in-hup+ 17 "POLLIN and POLLHUP: a pipe whose writers are gone.")
+(defconstant %+poll-always+ 56 "POLLERR, POLLHUP and POLLNVAL: reported whether asked for or not.")
+(defconstant %+epoll-always+ #x18 "EPOLLERR and EPOLLHUP: reported whether asked for or not.")
+
+;; terminal ioctls (D91)
+(defconstant %+tcgets+ #x5401) (defconstant %+tcsets+ #x5402) (defconstant %+tcsetsw+ #x5403)
+(defconstant %+tcsetsf+ #x5404) (defconstant %+tcsbrk+ #x5409) (defconstant %+tcxonc+ #x540A)
+(defconstant %+tcflsh+ #x540B) (defconstant %+tiocsctty+ #x540E) (defconstant %+tiocgpgrp+ #x540F)
+(defconstant %+tiocspgrp+ #x5410) (defconstant %+tiocgwinsz+ #x5413) (defconstant %+tiocswinsz+ #x5414)
+(defconstant %+fionread+ #x541B) (defconstant %+tiocnotty+ #x5422) (defconstant %+tcsbrkp+ #x5425)
+(defconstant %+tiocgsid+ #x5429)
+;; termios: c_iflag and c_lflag bits, c_cc indexes
+(defconstant %+inlcr+ #o100) (defconstant %+igncr+ #o200) (defconstant %+icrnl+ #o400)
+(defconstant %+isig+ 1) (defconstant %+icanon+ 2) (defconstant %+echo+ #o10) (defconstant %+echonl+ #o100)
+(defconstant %+noflsh+ #o200) (defconstant %+echoctl+ #o1000)
+(defconstant %+vintr+ 0) (defconstant %+vquit+ 1) (defconstant %+verase+ 2) (defconstant %+vkill+ 3)
+(defconstant %+veof+ 4) (defconstant %+vsusp+ 10) (defconstant %+veol+ 11) (defconstant %+vwerase+ 14)
+(defconstant %+veol2+ 16)
+
+;; memory
+(defconstant %+prot-write+ 2)
+(defconstant %+map-shared+ 1) (defconstant %+map-type+ 3) (defconstant %+map-anonymous+ #x20)
+(defconstant %+map-fixed-noreplace+ #x100000)
+(defconstant %+map-fixed-any+ #x100010 "MAP_FIXED or MAP_FIXED_NOREPLACE.")
+
+;; processes, threads and futexes
+(defconstant %+clone-vm+ #x100) (defconstant %+clone-thread+ #x10000) (defconstant %+clone-settls+ #x80000)
+(defconstant %+clone-parent-settid+ #x100000) (defconstant %+clone-child-cleartid+ #x200000)
+(defconstant %+clone-child-settid+ #x1000000)
+(defconstant %+wnohang+ 1) (defconstant %+wuntraced+ 2) (defconstant %+wcontinued+ 8)
+(defconstant %+futex-wait+ 0) (defconstant %+futex-wake+ 1) (defconstant %+futex-requeue+ 3)
+(defconstant %+futex-cmp-requeue+ 4) (defconstant %+futex-wait-bitset+ 9) (defconstant %+futex-wake-bitset+ 10)
+(defconstant %+futex-command+ 127 "The bits of a futex op that name the operation.")
+(defconstant %+futex-clock-realtime+ 256)
+(defconstant %+arch-set-fs+ #x1002) (defconstant %+arch-get-fs+ #x1003)
+(defconstant %+pr-set-name+ 15)
+(defconstant %+rlimit-stack+ 3) (defconstant %+rlimit-nofile+ 7)
+(defconstant %+timer-abstime+ 1)
+
+;; signals
+(defconstant %+sigint+ 2) (defconstant %+sigquit+ 3) (defconstant %+sigill+ 4) (defconstant %+sigtrap+ 5)
+(defconstant %+sigbus+ 7) (defconstant %+sigfpe+ 8) (defconstant %+sigkill+ 9) (defconstant %+sigsegv+ 11)
+(defconstant %+sigpipe+ 13) (defconstant %+sigchld+ 17) (defconstant %+sigcont+ 18) (defconstant %+sigstop+ 19)
+(defconstant %+sigtstp+ 20) (defconstant %+sigttin+ 21) (defconstant %+sigttou+ 22)
+(defconstant %+sig-block+ 0) (defconstant %+sig-unblock+ 1) (defconstant %+sig-setmask+ 2)
+(defconstant %+sig-dfl+ 0 "An action's handler: the default.") (defconstant %+sig-ign+ 1 "An action's handler: ignored.")
+(defconstant %+sa-nocldstop+ 1) (defconstant %+sa-onstack+ #x08000000) (defconstant %+sa-nodefer+ #x40000000)
+(defconstant %+sa-resethand+ #x80000000)
+(defconstant %+ss-onstack+ 1) (defconstant %+ss-disable+ 2)
+(defconstant %+segv-maperr+ 1) (defconstant %+segv-accerr+ 2) (defconstant %+si-kernel+ #x80) (defconstant %+si-tkill+ -6)
+
+;; ELF
+(defconstant %+elf-magic+ #x464C457F "The bytes #x7F, E, L, F: the file's first word, little-endian.")
+(defconstant %+elfclass64+ 2) (defconstant %+elfdata2lsb+ 1) (defconstant %+et-dyn+ 3) (defconstant %+em-x86-64+ #x3E)
+(defconstant %+pt-load+ 1) (defconstant %+pt-interp+ 3) (defconstant %+pt-phdr+ 6) (defconstant %+pt-gnu-stack+ #x6474E551)
+(defconstant %+pf-x+ 1) (defconstant %+pf-w+ 2) (defconstant %+pf-r+ 4)
+;; the auxiliary vector's types
+(defconstant %+at-null+ 0) (defconstant %+at-phdr+ 3) (defconstant %+at-phent+ 4) (defconstant %+at-phnum+ 5)
+(defconstant %+at-pagesz+ 6) (defconstant %+at-base+ 7) (defconstant %+at-flags+ 8) (defconstant %+at-entry+ 9)
+(defconstant %+at-uid+ 11) (defconstant %+at-euid+ 12) (defconstant %+at-gid+ 13) (defconstant %+at-egid+ 14)
+(defconstant %+at-platform+ 15) (defconstant %+at-hwcap+ 16) (defconstant %+at-clktck+ 17) (defconstant %+at-secure+ 23)
+(defconstant %+at-random+ 25) (defconstant %+at-execfn+ 31)
+
+;; file systems
+(defconstant %+statx-basic-stats+ #x7FF)
+(defconstant %+msdos-super-magic+ #x4D44)
 
 ;;; Ring-3 memory
 
@@ -359,14 +498,14 @@ the mappings made, the path its PT_INTERP names (or NIL), whether PT_GNU_STACK a
 executable stack, and the bias added to its addresses.  With KEY, the file's real path, a page that
 lies wholly in one segment's file bytes is not written now: its mapping's source is the file, and
 it is filled on first touch through the page cache (D93)."
-  (unless (and (>= (length bytes) 64) (= (%le bytes 0 4) #x464C457F)
-               (= (aref bytes 4) 2) (= (aref bytes 5) 1))
+  (unless (and (>= (length bytes) 64) (= (%le bytes 0 4) %+elf-magic+)
+               (= (aref bytes 4) %+elfclass64+) (= (aref bytes 5) %+elfdata2lsb+))
     (error "Not a 64-bit little-endian ELF file."))
-  (unless (= (%le bytes 18 2) #x3E)
+  (unless (= (%le bytes 18 2) %+em-x86-64+)
     (error "Not an x86-64 ELF file."))
   (unless (member (%le bytes 16 2) '(2 3))
     (error "Not an executable: neither ET_EXEC nor ET_DYN."))
-  (let* ((dynamic (= (%le bytes 16 2) 3))
+  (let* ((dynamic (= (%le bytes 16 2) %+et-dyn+))
          (phoff (%le bytes 32 8)) (phentsize (%le bytes 54 2)) (phnum (%le bytes 56 2))
          (headers '()) (low nil) (phdr nil) (top 0) (interp nil) (exec-stack t)
          (pages (make-hash-table)))      ; page -> the union of its segments' protections
@@ -380,16 +519,17 @@ it is filled on first touch through the page cache (D93)."
     (setq headers (nreverse headers))
     (dolist (h headers)
       (destructuring-bind (type flags offset vaddr filesz memsz) h
-        (case type
-          (1 (setq low (min (or low vaddr) (logandc2 vaddr 4095))))
-          (3 (when (> (+ offset filesz) (length bytes))                  ; PT_INTERP
-               (error "The program's interpreter lies outside the file."))
-             (setq interp (map 'string #'code-char
-                               (subseq bytes offset (or (position 0 bytes :start offset :end (+ offset filesz))
-                                                        (+ offset filesz))))))
-          (#x6474E551 (setq exec-stack (logtest flags 1))))                ; PT_GNU_STACK
-        (when (= type 6) (setq phdr vaddr))                               ; PT_PHDR
-        (when (and (= type 1) (null phdr) (<= offset phoff) (< phoff (+ offset filesz)))
+        (%constant-case type
+          (%+pt-load+ (setq low (min (or low vaddr) (logandc2 vaddr 4095))))
+          (%+pt-interp+
+           (when (> (+ offset filesz) (length bytes))
+             (error "The program's interpreter lies outside the file."))
+           (setq interp (map 'string #'code-char
+                             (subseq bytes offset (or (position 0 bytes :start offset :end (+ offset filesz))
+                                                      (+ offset filesz))))))
+          (%+pt-gnu-stack+ (setq exec-stack (logtest flags %+pf-x+))))
+        (when (= type %+pt-phdr+) (setq phdr vaddr))
+        (when (and (= type %+pt-load+) (null phdr) (<= offset phoff) (< phoff (+ offset filesz)))
           (setq phdr (+ vaddr (- phoff offset))))
         (when (> memsz (* 1024 1024 1024 64)) (error "A segment of the program is too large."))))
     (unless low (error "The program has no segment to load."))
@@ -399,14 +539,15 @@ it is filled on first touch through the page cache (D93)."
           (source (and key (%make-open-file key (length bytes)))))
       (dolist (h headers)
         (destructuring-bind (type flags offset vaddr filesz memsz) h
-          (when (= type 1)                                                ; PT_LOAD
+          (when (= type %+pt-load+)
             (let ((vaddr (+ vaddr bias)))
               (when (or (> (+ offset filesz) (length bytes)) (> filesz memsz)
-                        (>= (+ vaddr memsz) #x800000000000))
+                        (>= (+ vaddr memsz) %+user-limit+))
                 (error "A segment of the program is malformed."))
               (setq top (max top (+ vaddr memsz)))
-              ;; p_flags: 1 execute, 2 write, 4 read
-              (let ((protection (logior (if (logtest flags 4) 1 0) (if (logtest flags 2) 2 0) (if (logtest flags 1) 4 0))))
+              ;; p_flags as a mapping's protection bits: read 1, write 2, execute 4
+              (let ((protection (logior (if (logtest flags %+pf-r+) 1 0) (if (logtest flags %+pf-w+) 2 0)
+                                        (if (logtest flags %+pf-x+) 4 0))))
                 (do ((page (logandc2 vaddr 4095) (+ page 4096))) ((>= page (+ vaddr memsz)))
                   (setf (gethash page pages) (logior protection (gethash page pages 0)))
                   (setf (gethash page segments) (1+ (gethash page segments 0)))
@@ -418,7 +559,7 @@ it is filled on first touch through the page cache (D93)."
       (dolist (h headers)
         (destructuring-bind (type flags offset vaddr filesz memsz) h
           (declare (ignore flags))
-          (when (= type 1)
+          (when (= type %+pt-load+)
             (let ((vaddr (+ vaddr bias)))
               (do ((page (logandc2 vaddr 4095) (+ page 4096))) ((>= page (+ vaddr memsz)))
                 (unless (gethash page lazy)
@@ -471,7 +612,7 @@ Returns the stack pointer, 16-byte aligned."
                        top))
              ;; then AT_RANDOM AT_PLATFORM AT_EXECFN AT_NULL
              (items (append (list (length argv)) argv (list 0) envp (list 0)
-                            auxiliary (list 25 random 15 platform 31 execfn 0 0)))
+                            auxiliary (list %+at-random+ random %+at-platform+ platform %+at-execfn+ execfn %+at-null+ 0)))
              (rsp (logandc2 (- top (* 8 (length items))) 15))
              (block (make-array (* 8 (length items)) :element-type '(unsigned-byte 8))))
         (let ((i 0))
@@ -679,7 +820,7 @@ it (:INTERRUPTED)."
                  (setf (%pipe-count pipe) (+ (%pipe-count pipe) n))
                  (setq done (+ done n))))))
         (%pipe-wake pipe)
-        (cond (broken (%signal-task task 13)    ; SIGPIPE
+        (cond (broken (%signal-task task %+sigpipe+)
                       (return (if (> done 0) done (- %+epipe+))))
               ((>= done total) (return total))
               ((%fdes-nonblock descriptor) (return (if (> done 0) done (- %+eagain+))))
@@ -840,10 +981,10 @@ closes (D89), and a file's open file counts one description less (D90)."
 
 (defun %open-path (process path flags)
   "openat's work: a descriptor for the normalized PATH, or a negative errno."
-  (let* ((access (logand flags 3))
-         (create (logtest flags #o100)) (exclusive (logtest flags #o200))
-         (truncate (logtest flags #o1000)) (append (logtest flags #o2000))
-         (directory-only (logtest flags #o200000))
+  (let* ((access (logand flags %+o-accmode+))
+         (create (logtest flags %+o-creat+)) (exclusive (logtest flags %+o-excl+))
+         (truncate (logtest flags %+o-trunc+)) (append (logtest flags %+o-append+))
+         (directory-only (logtest flags %+o-directory+))
          (directory (%path-directory-p path))
          (exists (and (not directory) (%path-file-size path))))
     (cond (directory
@@ -1026,7 +1167,7 @@ to resume after an exception or signal, or NIL to end the thread."
          (process (and task (%task-process task)))
          (kind (%frame-word frame 128)))
     (when (and task (eql (%task-block task) 0)) (setf (%task-block task) block))
-    (cond ((and (/= kind 0) (null process))
+    (cond ((and (/= kind %+frame-system-call+) (null process))
            ;; a ring-3 thread without a process (the kernel's tests): reported, and it ends
            (format *error-output* "~&DJOS: a thread took exception ~D at RIP ~X, CR2 ~X; the thread ends~%"
                    (%mem-ref32 (+ block #x78)) (%frame-word frame 136) (%frame-word block #x90))
@@ -1036,17 +1177,17 @@ to resume after an exception or signal, or NIL to end the thread."
            (let ((result
                    (handler-case
                        (let ((%*demand-process* process))
-                         (case kind
-                           (0 (%syscall-dispatch task frame block))
-                           (#x100 (%user-exception task frame block))
+                         (%constant-case kind
+                           (%+frame-system-call+ (%syscall-dispatch task frame block))
+                           (%+frame-exception+ (%user-exception task frame block))
                            (t (%deliver-signal task frame block))))
                      (error (condition)
                        (ignore-errors
                         (format *error-output* "~&;; ~:[system call ~D~;~*an exception~] of ~A failed: ~A~%"
-                                (/= kind 0) (%frame-word frame 0) (process-path process) condition))
-                       (if (= kind 0)
+                                (/= kind %+frame-system-call+) (%frame-word frame 0) (process-path process) condition))
+                       (if (= kind %+frame-system-call+)
                            (- %+efault+)
-                           (progn (%process-end process nil 11) nil))))))
+                           (progn (%process-end process nil %+sigsegv+) nil))))))
              (when result (%signal-update task))
              result)))))
 
@@ -1058,7 +1199,7 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
 (defun %statx-bytes (stat)
   "Linux's struct statx (256 bytes) for the struct stat bytes STAT (D88)."
   (let ((b (make-array 256 :element-type '(unsigned-byte 8) :initial-element 0)))
-    (%put-u32 b 0 #x7FF)                                     ; STATX_BASIC_STATS
+    (%put-u32 b 0 %+statx-basic-stats+)                      ; stx_mask
     (%put-u32 b 4 (%le stat 56 4))                           ; stx_blksize
     (%put-u32 b 16 (%le stat 16 4))                          ; stx_nlink
     (%put-u32 b 28 (%le stat 24 2))                          ; stx_mode (16 bits; the next field 0)
@@ -1072,7 +1213,7 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
 (defun %statfs-bytes ()
   "Linux's struct statfs (120 bytes) of any DJOS volume: a FAT-like file system of 4 KiB blocks."
   (let ((b (make-array 120 :element-type '(unsigned-byte 8) :initial-element 0)))
-    (%put-u64 b 0 #x4D44)                                    ; f_type: MSDOS_SUPER_MAGIC
+    (%put-u64 b 0 %+msdos-super-magic+)                      ; f_type
     (%put-u64 b 8 4096)                                      ; f_bsize
     (%put-u64 b 64 255)                                      ; f_namelen
     (%put-u64 b 72 4096)                                     ; f_frsize
@@ -1107,256 +1248,298 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
                (if flag (setf (gethash fd (process-cloexec process)) t) (remhash fd (process-cloexec process)))
                fd)
              (put-bytes (address bytes) (if (%user-write space address bytes) 0 (- %+efault+))))
-      (case number
-        (0 (let ((d (fd a0))) (if d (%fd-read process d a1 a2) (- %+ebadf+))))           ; read
-        (1 (let ((d (fd a0))) (if d (%fd-write process d a1 a2) (- %+ebadf+))))          ; write
-        ((2 257)                                                                           ; open, openat
-         (let ((view (if (= number 2) (view-at %+at-fdcwd+ a0) (view-at a0 a1)))
-               (flags (if (= number 2) a1 a2)))
+      (%constant-case number
+        (%+sys-read+ (let ((d (fd a0))) (if d (%fd-read process d a1 a2) (- %+ebadf+))))
+        (%+sys-write+ (let ((d (fd a0))) (if d (%fd-write process d a1 a2) (- %+ebadf+))))
+        ((%+sys-open+ %+sys-openat+)
+         (let ((view (if (= number %+sys-open+) (view-at %+at-fdcwd+ a0) (view-at a0 a1)))
+               (flags (if (= number %+sys-open+) a1 a2)))
            (if (null view)
                (- %+enoent+)
                (let ((fd (or (%open-special process view flags) (%open-path process (%real-path root view) flags))))
-                 (if (>= fd 0) (cloexec fd (logtest flags #o2000000)) fd)))))
-        (3 (%fd-close process (%int32 a0)))                                                ; close
-        ((4 6) (let ((stat (stat-at %+at-fdcwd+ a0)))                                     ; stat, lstat
-                 (if stat (put-bytes a1 stat) (- %+enoent+))))
-        (5 (let ((d (fd a0))) (if d (put-bytes a1 (%fd-stat d)) (- %+ebadf+))))           ; fstat
-        (262 (let ((name (%user-string space a1)))                                        ; newfstatat
-               (if (and (logtest a3 #x1000) (equal name ""))                             ; AT_EMPTY_PATH
-                   (let ((d (fd a0))) (if d (put-bytes a2 (%fd-stat d)) (- %+ebadf+)))
-                   (let ((stat (stat-at a0 a1)))
-                     (if stat (put-bytes a2 stat) (- %+enoent+))))))
-        (8 (let ((d (fd a0)))                                                              ; lseek
-             (cond ((null d) (- %+ebadf+))
-                   ((not (eq (%fdes-kind d) :file)) (- %+einval+))
-                   (t (let ((new (case a2 (0 a1) (1 (+ (%fdes-position d) a1))
-                                   (2 (+ (%fdes-size d) a1)) (t -1))))
-                        (if (< new 0) (- %+einval+) (setf (%fdes-position d) new)))))))
-        ((9 10 11 12)                                                                      ; mmap, mprotect, munmap, brk
+                 (if (>= fd 0) (cloexec fd (logtest flags %+o-cloexec+)) fd)))))
+        (%+sys-close+ (%fd-close process (%int32 a0)))
+        ((%+sys-stat+ %+sys-lstat+)
+         (let ((stat (stat-at %+at-fdcwd+ a0)))
+           (if stat (put-bytes a1 stat) (- %+enoent+))))
+        (%+sys-fstat+ (let ((d (fd a0))) (if d (put-bytes a1 (%fd-stat d)) (- %+ebadf+))))
+        (%+sys-newfstatat+
+         (let ((name (%user-string space a1)))
+           (if (and (logtest a3 %+at-empty-path+) (equal name ""))
+               (let ((d (fd a0))) (if d (put-bytes a2 (%fd-stat d)) (- %+ebadf+)))
+               (let ((stat (stat-at a0 a1)))
+                 (if stat (put-bytes a2 stat) (- %+enoent+))))))
+        (%+sys-lseek+
+         (let ((d (fd a0)))
+           (cond ((null d) (- %+ebadf+))
+                 ((not (eq (%fdes-kind d) :file)) (- %+einval+))
+                 (t (let ((new (%constant-case a2
+                                 (%+seek-set+ a1)
+                                 (%+seek-cur+ (+ (%fdes-position d) a1))
+                                 (%+seek-end+ (+ (%fdes-size d) a1))
+                                 (t -1))))
+                      (if (< new 0) (- %+einval+) (setf (%fdes-position d) new)))))))
+        ((%+sys-mmap+ %+sys-mprotect+ %+sys-munmap+ %+sys-brk+)
          (call-with-mutex (process-memory-lock process)
                           (lambda ()
-                            (case number
-                              (9 (%sys-mmap process a0 a1 a2 a3 a4 a5))
-                              (10 (%sys-mprotect process a0 a1 a2))
-                              (11 (%sys-munmap process a0 a1))
+                            (%constant-case number
+                              (%+sys-mmap+ (%sys-mmap process a0 a1 a2 a3 a4 a5))
+                              (%+sys-mprotect+ (%sys-mprotect process a0 a1 a2))
+                              (%+sys-munmap+ (%sys-munmap process a0 a1))
                               (t (%sys-brk process a0))))))
-        (28 (if (and (member a2 '(4 8)) (= 0 (logand a0 4095)) (> a1 0))                  ; madvise
-                ;; MADV_DONTNEED, MADV_FREE: the pages go and come back zero on their next touch,
-                ;; which the Go runtime counts on when it reuses memory it gave back
-                (call-with-mutex (process-memory-lock process)
-                                 (lambda ()
-                                   (%user-unmap (process-space process) a0 (floor (%page-up a1) 4096))
-                                   0))
-                0))
-        (157 (if (= a0 15) 0 (- %+einval+)))                                               ; prctl: PR_SET_NAME only
-        (13 (%sys-sigaction task a0 a1 a2))                                                ; rt_sigaction
-        (14 (%sys-sigprocmask task a0 a1 a2))                                              ; rt_sigprocmask
-        (15 (%sys-sigreturn task frame block))                                             ; rt_sigreturn
-        (131 (%sys-sigaltstack task frame a0 a1))                                          ; sigaltstack
-        (24 (thread-yield) 0)                                                              ; sched_yield
-        (35 (%sys-sleep task block (%user-timespec space a0) nil))                         ; nanosleep
-        (230 (%sys-sleep task block (%user-timespec space a2) (and (logtest a1 1) a0)))    ; clock_nanosleep
-        (229 (if (= a1 0) 0 (put-bytes a1 (let ((b (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))) ; clock_getres
-                                            (%put-u64 b 8 1) b))))
-        (56 (%sys-clone task block a0 a1 a2 a3 a4))                                         ; clone
-        (62 (%sys-kill process a0 a1))                                                     ; kill
-        (200 (%sys-tgkill process nil a0 a1))                                              ; tkill
-        (234 (%sys-tgkill process a0 a1 a2))                                               ; tgkill
-        (202 (%sys-futex task block a0 a1 a2 a3 a4 a5))                                    ; futex
-        (203 0)                                                                            ; sched_setaffinity
-        (204 (if (< a1 8) (- %+einval+)                                                    ; sched_getaffinity
-                 (let ((b (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0)))
-                   (%put-u64 b 0 (1- (ash 1 (max 1 (min 64 (%interrupt-field 176))))))
-                   (if (%user-write space a2 b) 8 (- %+efault+)))))
-        (97 (%put-rlimit space a0 a1))                                                     ; getrlimit
-        (160 0)                                                                            ; setrlimit
-        (302 (if (= a3 0) 0 (%put-rlimit space a1 a3)))                                    ; prlimit64
-        ((284 290) (%fd-install process (make-%file-descriptor                             ; eventfd, eventfd2
-                                         :kind :eventfd :writable t :count a0
-                                         :nonblock (and (= number 290) (logtest a1 #o4000))
-                                         :semaphore (and (= number 290) (logtest a1 1)))))
-        ((213 291) (%fd-install process (make-%file-descriptor :kind :epoll)))             ; epoll_create(1)
-        (233 (%sys-epoll-ctl process a0 a1 a2 a3))                                         ; epoll_ctl
-        ((232 281) (%sys-epoll-wait task block a0 a1 a2 (if (< a3 0) nil a3)))             ; epoll_wait, epoll_pwait
-        (7 (%sys-poll task block a0 a1 (if (< (%int32 a2) 0) nil (* (%int32 a2) 1000000))))   ; poll
-        (271 (if (and (/= a2 0) (null (%user-timespec space a2)))                       ; ppoll (its mask unused)
-                 (- %+efault+)
-                 (%sys-poll task block a0 a1 (and (/= a2 0) (%user-timespec space a2)))))
-        (441 (%sys-epoll-wait task block a0 a1 a2                                          ; epoll_pwait2
-                              (if (= a3 0) nil (let ((ns (%user-timespec space a3))) (and ns (ceiling ns 1000000)))))) 
-        (16 (let ((d (fd a0)))                                                             ; ioctl
-              (cond ((null d) (- %+ebadf+))
-                    ((not (eq (%fdes-kind d) :console)) (- %+enotty+))
-                    ((%fdes-terminal d) (%tty-ioctl process (%fdes-terminal d) a1 a2))
-                    ((= a1 #x540F) (if (%user-write-u32 space a2 (process-pgid process)) 0 (- %+efault+))) ; TIOCGPGRP
-                    ((= a1 #x5410) 0)                                                    ; TIOCSPGRP
-                    (t (- %+enotty+)))))                                                 ; TCGETS: no terminal modes
-        ((19 20) (let ((d (fd a0)) (total 0))                                              ; readv, writev
-                   (if (null d)
-                       (- %+ebadf+)
-                       (dotimes (i a2 total)
-                         (let* ((base (%user-u64 space (+ a1 (* 16 i))))
-                                (length (%user-u64 space (+ a1 (* 16 i) 8))))
-                           (unless (and base length) (return (- %+efault+)))
-                           (when (> length 0)
-                             (let ((n (if (= number 19) (%fd-read process d base length) (%fd-write process d base length))))
-                               (when (< n 0) (return (if (= total 0) n total)))
-                               (incf total n)
-                               (when (< n length) (return total)))))))))
-        ((21 269) (if (if (= number 21) (stat-at %+at-fdcwd+ a0) (stat-at a0 a1)) 0 (- %+enoent+))) ; access, faccessat
-        ((32 33 292) (let ((d (fd a0)) (new (%int32 a1)))                                  ; dup, dup2, dup3
-                       (cond ((null d) (- %+ebadf+))
-                             ((= number 32) (%fd-install process d))
-                             ((= (%int32 a0) new) (if (= number 292) (- %+einval+) new))
-                             ((< new 0) (- %+ebadf+))
-                             (t (%fd-close process new)
-                                ;; the lowest free slot from NEW is NEW itself now
-                                (%fd-install process d new)
-                                (cloexec new (and (= number 292) (logtest a2 #o2000000)))))))
-        ((22 293) (let* ((flags (if (= number 293) a1 0))                                  ; pipe, pipe2
-                         (pipe (%make-pipe))
-                         (nonblock (logtest flags #o4000))
-                         (r (%fd-install process (make-%file-descriptor :kind :pipe-read :pipe pipe :nonblock nonblock)))
-                         (w (%fd-install process (make-%file-descriptor :kind :pipe-write :pipe pipe :writable t
-                                                                        :nonblock nonblock)))
-                         (b (make-array 8 :element-type '(unsigned-byte 8))))
-                    (cloexec r (logtest flags #o2000000))
-                    (cloexec w (logtest flags #o2000000))
-                    (%put-u32 b 0 r)
-                    (%put-u32 b 4 w)
-                    (if (%user-write space a0 b) 0 (progn (%fd-close process r) (%fd-close process w) (- %+efault+)))))
-        ((57 58) (%sys-fork task block 0 0))                                               ; fork, vfork
-        (59 (let ((view (view-at %+at-fdcwd+ a0))                                         ; execve
-                  (arguments (%user-strings space a1))
-                  (environment (%user-strings space a2)))
-              (cond ((null view) (- %+efault+))
-                    ((or (eq arguments :fault) (eq environment :fault)) (- %+efault+))
-                    (t (%sys-execve task frame block view arguments environment)))))
-        (61 (%sys-wait4 task (%int32 a0) a1 a2))                                           ; wait4
-        (109 (%sys-setpgid process (%int32 a0) (%int32 a1)))                               ; setpgid
-        (121 (let ((target (if (= (%int32 a0) 0) process (%process-by-pid (%int32 a0)))))  ; getpgid
-               (if target (process-pgid target) (- %+esrch+))))
-        (112 (if (= (process-pgid process) (process-pid process))                          ; setsid
-                 (- %+eperm+)
-                 (setf (process-sid process) (process-pid process) (process-pgid process) (process-pid process))))
-        (124 (let ((target (if (= (%int32 a0) 0) process (%process-by-pid (%int32 a0)))))  ; getsid
-               (if target (process-sid target) (- %+esrch+))))
-        (39 (process-pid process))                                                         ; getpid
-        (60 (%task-exit task (logand a0 255)))                                              ; exit
-        (231 (%process-end process (logand a0 255) nil) nil)                                ; exit_group
-        (63 (let ((b (make-array 390 :element-type '(unsigned-byte 8) :initial-element 0)))  ; uname
-              (let ((i 0))
-                (dolist (field '("Linux" "djos" "5.15.0-djos" "#1 DJOS" "x86_64" "(none)"))
-                  (dotimes (k (length field)) (setf (aref b (+ (* 65 i) k)) (char-code (char field k))))
-                  (incf i)))
-              (put-bytes a0 b)))
-        (72 (case a1                                                                       ; fcntl
-              ((0 1030) (if (fd a0) (cloexec (%fd-install process (fd a0) (max a2 0)) (= a1 1030)) (- %+ebadf+))) ; F_DUPFD(_CLOEXEC)
-              (1 (if (fd a0) (if (gethash (%int32 a0) (process-cloexec process)) 1 0) (- %+ebadf+))) ; F_GETFD
-              (2 (if (fd a0) (progn (cloexec (%int32 a0) (logtest a2 1)) 0) (- %+ebadf+)))  ; F_SETFD
-              (3 (let ((d (fd a0)))                                                      ; F_GETFL
-                   (if d (logior (if (%fdes-writable d) 2 0) (if (%fdes-nonblock d) #o4000 0)) (- %+ebadf+))))
-              (4 (let ((d (fd a0)))                                                      ; F_SETFL
-                   (cond ((null d) (- %+ebadf+)) (t (setf (%fdes-nonblock d) (logtest a2 #o4000)) 0))))
-              (t (if (fd a0) 0 (- %+ebadf+)))))
-        (79 (let* ((cwd (process-cwd process))                                             ; getcwd
-                   (b (make-array (1+ (length cwd)) :element-type '(unsigned-byte 8) :initial-element 0)))
-              (dotimes (k (length cwd)) (setf (aref b k) (char-code (char cwd k))))
-              (cond ((> (length b) a1) (- %+erange+))
-                    ((%user-write space a0 b) (length b))
-                    (t (- %+efault+)))))
-        (80 (let ((path (path-at %+at-fdcwd+ a0)))                                         ; chdir
-              (cond ((null path) (- %+enoent+))
-                    ((%path-directory-p path) (setf (process-cwd process) (%view-path root path)) 0)
-                    (t (- %+enotdir+)))))
-        ((89 267) (let ((name (%user-string space (if (= number 89) a0 a1)))               ; readlink(at)
-                        (buffer (if (= number 89) a1 a2)) (size (if (= number 89) a2 a3)))
-                    ;; no links but the program's own path (D88)
-                    (if (equal name "/proc/self/exe")
-                        (let* ((exe (map '(vector (unsigned-byte 8)) #'char-code (process-exe process)))
-                               (n (max 0 (min size (length exe)))))
-                          (if (%user-write space buffer exe :end n) n (- %+efault+)))
-                        (- %+einval+))))
-        ((17 18) (let ((d (fd a0)))                                                        ; pread64, pwrite64
-                   (cond ((null d) (- %+ebadf+))
-                         ((not (eq (%fdes-kind d) :file)) (- %+espipe+))
-                         ((< a3 0) (- %+einval+))
-                         (t (let ((position (%fdes-position d)) (append (%fdes-append d)))
-                              (setf (%fdes-position d) a3 (%fdes-append d) nil)
-                              (unwind-protect (if (= number 17) (%fd-read process d a1 a2) (%fd-write process d a1 a2))
-                                (setf (%fdes-position d) position (%fdes-append d) append)))))))
-        (273 0)                                                                            ; set_robust_list
-        (130 (%sys-sigsuspend task block (%user-u64 space a0)))                            ; rt_sigsuspend
-        (40 (let ((out (fd a0)) (in (fd a1)))                                              ; sendfile
-              (cond ((or (null out) (null in)) (- %+ebadf+))
-                    ((not (eq (%fdes-kind in) :file)) (- %+einval+))
-                    (t (let* ((start (if (= a2 0) (%fdes-position in) (%user-u64 space a2)))
-                              (data (and start (%fdes-range in start (max a3 0)))))
-                         (cond ((null start) (- %+efault+))
-                               ((= (length data) 0) 0)
-                               (t (let ((n (%fd-write-octets process out data)))
-                                    (when (> n 0)
-                                      (if (= a2 0)
-                                          (setf (%fdes-position in) (+ start n))
-                                          (%user-write-u64 space a2 (+ start n))))
-                                    n))))))))
-        (332 (let* ((name (%user-string space a1))                                         ; statx
-                    (stat (if (and (logtest a2 #x1000) (equal name ""))                   ; AT_EMPTY_PATH
-                              (let ((d (fd a0))) (and d (%fd-stat d)))
-                              (stat-at a0 a1))))
-               (if stat (put-bytes a4 (%statx-bytes stat)) (- %+enoent+))))
-        (137 (let ((path (path-at %+at-fdcwd+ a0)))                                       ; statfs
-               (if (and path (or (%path-directory-p path) (%path-file-size path)))
-                   (put-bytes a1 (%statfs-bytes))
-                   (- %+enoent+))))
-        (138 (if (fd a0) (put-bytes a1 (%statfs-bytes)) (- %+ebadf+)))                     ; fstatfs
-        (221 (if (fd a0) 0 (- %+ebadf+)))                                                  ; fadvise64: advice taken
-        (77 (let ((d (fd a0)))                                                             ; ftruncate (D90)
-              (cond ((null d) (- %+ebadf+))
-                    ((or (not (%fdes-file d)) (not (%fdes-writable d))) (- %+einval+))
-                    ((< a1 0) (- %+einval+))
-                    (t (%open-file-truncate (%fdes-file d) a1) 0))))
-        (76 (let ((path (path-at %+at-fdcwd+ a0)))                                         ; truncate (D90)
-              (cond ((or (null path) (null (%path-file-size path))) (- %+enoent+))
-                    ((< a1 0) (- %+einval+))
-                    (t (let ((file (%open-file-acquire path)))
-                         (unwind-protect (%open-file-truncate file a1) (%open-file-release file)))
-                       0))))
-        ((74 75) (if (fd a0) 0 (- %+ebadf+)))                                              ; fsync, fdatasync: written through
-        (111 (process-pgid process))                                                       ; getpgrp
-        (95 (prog1 (process-umask process) (setf (process-umask process) (logand a0 #o777)))) ; umask
-        (41 -97)                                                                           ; socket: -EAFNOSUPPORT
-        ((51 52) -88)                                                                      ; getsockname, getpeername: -ENOTSOCK
-        (334 (- %+enosys+))                                                                ; rseq: the C library goes on without
-        (96 (let ((b (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))  ; gettimeofday
-                  (now (%realtime-ns)))
-              (%put-u64 b 0 (floor now 1000000000))
-              (%put-u64 b 8 (floor (mod now 1000000000) 1000))
-              (if (= a0 0) 0 (put-bytes a0 b))))
-        ((102 104 107 108) 0)                                                              ; getuid ... getegid
-        (110 (let ((parent (process-parent process))) (if parent (process-pid parent) 1)))   ; getppid
-        (158 (case a0                                                                      ; arch_prctl
-               (#x1002 (%mem-set32 (+ block #xB8) (ldb (byte 32 0) a1))                    ; ARCH_SET_FS
-                       (%mem-set32 (+ block #xBC) (ldb (byte 32 32) a1))
-                       0)
-               (#x1003 (if (%user-write-u64 space a1 (+ (%mem-ref32 (+ block #xB8))      ; ARCH_GET_FS
-                                                        (ash (%mem-ref32 (+ block #xBC)) 32)))
-                           0 (- %+efault+)))
-               (t (- %+einval+))))
-        (186 (%task-tid task))                                                             ; gettid
-        (218 (setf (%task-clear-tid task) a0) (%task-tid task))                            ; set_tid_address
-        (201 (let ((now (- (get-universal-time) 2208988800)))                              ; time
-               (if (or (= a0 0) (%user-write-u64 space a0 now)) now (- %+efault+))))
-        (217 (let ((d (fd a0))) (if d (%getdents process d a1 a2) (- %+ebadf+))))         ; getdents64
-        (228 (let ((b (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))  ; clock_gettime
-                   ;; REALTIME and its coarse and alarm clocks; every other clock is the monotonic one
-                   (ns (if (member a0 '(0 5 8 11)) (%realtime-ns) (%monotonic-ns))))
-               (%put-u64 b 0 (floor ns 1000000000))
-               (%put-u64 b 8 (mod ns 1000000000))
-               (put-bytes a1 b)))
-        (318 (let ((b (make-array (max a1 0) :element-type '(unsigned-byte 8))))            ; getrandom
-               (dotimes (k (length b)) (setf (aref b k) (random 256)))
-               (if (%user-write space a0 b) (length b) (- %+efault+))))
+        (%+sys-madvise+
+         (if (and (member a2 '(4 8)) (= 0 (logand a0 4095)) (> a1 0))
+             ;; MADV_DONTNEED (4), MADV_FREE (8): the pages go and come back zero on their next
+             ;; touch, which the Go runtime counts on when it reuses memory it gave back
+             (call-with-mutex (process-memory-lock process)
+                              (lambda ()
+                                (%user-unmap (process-space process) a0 (floor (%page-up a1) 4096))
+                                0))
+             0))
+        (%+sys-prctl+ (if (= a0 %+pr-set-name+) 0 (- %+einval+)))                  ; PR_SET_NAME only
+        (%+sys-rt-sigaction+ (%sys-sigaction task a0 a1 a2))
+        (%+sys-rt-sigprocmask+ (%sys-sigprocmask task a0 a1 a2))
+        (%+sys-rt-sigreturn+ (%sys-sigreturn task frame block))
+        (%+sys-sigaltstack+ (%sys-sigaltstack task frame a0 a1))
+        (%+sys-sched-yield+ (thread-yield) 0)
+        (%+sys-nanosleep+ (%sys-sleep task block (%user-timespec space a0) nil))
+        (%+sys-clock-nanosleep+
+         (%sys-sleep task block (%user-timespec space a2) (and (logtest a1 %+timer-abstime+) a0)))
+        (%+sys-clock-getres+
+         (if (= a1 0) 0 (put-bytes a1 (let ((b (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))
+                                        (%put-u64 b 8 1) b))))
+        (%+sys-clone+ (%sys-clone task block a0 a1 a2 a3 a4))
+        (%+sys-kill+ (%sys-kill process a0 a1))
+        (%+sys-tkill+ (%sys-tgkill process nil a0 a1))
+        (%+sys-tgkill+ (%sys-tgkill process a0 a1 a2))
+        (%+sys-futex+ (%sys-futex task block a0 a1 a2 a3 a4 a5))
+        (%+sys-sched-setaffinity+ 0)
+        (%+sys-sched-getaffinity+
+         (if (< a1 8) (- %+einval+)
+             (let ((b (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0)))
+               (%put-u64 b 0 (1- (ash 1 (max 1 (min 64 (%interrupt-field 176))))))
+               (if (%user-write space a2 b) 8 (- %+efault+)))))
+        (%+sys-getrlimit+ (%put-rlimit space a0 a1))
+        (%+sys-setrlimit+ 0)
+        (%+sys-prlimit64+ (if (= a3 0) 0 (%put-rlimit space a1 a3)))
+        ((%+sys-eventfd+ %+sys-eventfd2+)
+         (%fd-install process (make-%file-descriptor
+                               :kind :eventfd :writable t :count a0
+                               :nonblock (and (= number %+sys-eventfd2+) (logtest a1 %+o-nonblock+))
+                               :semaphore (and (= number %+sys-eventfd2+) (logtest a1 %+efd-semaphore+)))))
+        ((%+sys-epoll-create+ %+sys-epoll-create1+) (%fd-install process (make-%file-descriptor :kind :epoll)))
+        (%+sys-epoll-ctl+ (%sys-epoll-ctl process a0 a1 a2 a3))
+        ((%+sys-epoll-wait+ %+sys-epoll-pwait+) (%sys-epoll-wait task block a0 a1 a2 (if (< a3 0) nil a3)))
+        (%+sys-poll+ (%sys-poll task block a0 a1 (if (< (%int32 a2) 0) nil (* (%int32 a2) 1000000))))
+        (%+sys-ppoll+                                                                ; its mask unused
+         (if (and (/= a2 0) (null (%user-timespec space a2)))
+             (- %+efault+)
+             (%sys-poll task block a0 a1 (and (/= a2 0) (%user-timespec space a2)))))
+        (%+sys-epoll-pwait2+
+         (%sys-epoll-wait task block a0 a1 a2
+                          (if (= a3 0) nil (let ((ns (%user-timespec space a3))) (and ns (ceiling ns 1000000))))))
+        (%+sys-ioctl+
+         (let ((d (fd a0)))
+           (cond ((null d) (- %+ebadf+))
+                 ((not (eq (%fdes-kind d) :console)) (- %+enotty+))
+                 ((%fdes-terminal d) (%tty-ioctl process (%fdes-terminal d) a1 a2))
+                 ((= a1 %+tiocgpgrp+) (if (%user-write-u32 space a2 (process-pgid process)) 0 (- %+efault+)))
+                 ((= a1 %+tiocspgrp+) 0)
+                 (t (- %+enotty+)))))                                      ; TCGETS: no terminal modes
+        ((%+sys-readv+ %+sys-writev+)
+         (let ((d (fd a0)) (total 0))
+           (if (null d)
+               (- %+ebadf+)
+               (dotimes (i a2 total)
+                 (let* ((base (%user-u64 space (+ a1 (* 16 i))))
+                        (length (%user-u64 space (+ a1 (* 16 i) 8))))
+                   (unless (and base length) (return (- %+efault+)))
+                   (when (> length 0)
+                     (let ((n (if (= number %+sys-readv+) (%fd-read process d base length) (%fd-write process d base length))))
+                       (when (< n 0) (return (if (= total 0) n total)))
+                       (incf total n)
+                       (when (< n length) (return total)))))))))
+        ((%+sys-access+ %+sys-faccessat+)
+         (if (if (= number %+sys-access+) (stat-at %+at-fdcwd+ a0) (stat-at a0 a1)) 0 (- %+enoent+)))
+        ((%+sys-dup+ %+sys-dup2+ %+sys-dup3+)
+         (let ((d (fd a0)) (new (%int32 a1)))
+           (cond ((null d) (- %+ebadf+))
+                 ((= number %+sys-dup+) (%fd-install process d))
+                 ((= (%int32 a0) new) (if (= number %+sys-dup3+) (- %+einval+) new))
+                 ((< new 0) (- %+ebadf+))
+                 (t (%fd-close process new)
+                    ;; the lowest free slot from NEW is NEW itself now
+                    (%fd-install process d new)
+                    (cloexec new (and (= number %+sys-dup3+) (logtest a2 %+o-cloexec+)))))))
+        ((%+sys-pipe+ %+sys-pipe2+)
+         (let* ((flags (if (= number %+sys-pipe2+) a1 0))
+                (pipe (%make-pipe))
+                (nonblock (logtest flags %+o-nonblock+))
+                (r (%fd-install process (make-%file-descriptor :kind :pipe-read :pipe pipe :nonblock nonblock)))
+                (w (%fd-install process (make-%file-descriptor :kind :pipe-write :pipe pipe :writable t
+                                                               :nonblock nonblock)))
+                (b (make-array 8 :element-type '(unsigned-byte 8))))
+           (cloexec r (logtest flags %+o-cloexec+))
+           (cloexec w (logtest flags %+o-cloexec+))
+           (%put-u32 b 0 r)
+           (%put-u32 b 4 w)
+           (if (%user-write space a0 b) 0 (progn (%fd-close process r) (%fd-close process w) (- %+efault+)))))
+        ((%+sys-fork+ %+sys-vfork+) (%sys-fork task block 0 0))
+        (%+sys-execve+
+         (let ((view (view-at %+at-fdcwd+ a0))
+               (arguments (%user-strings space a1))
+               (environment (%user-strings space a2)))
+           (cond ((null view) (- %+efault+))
+                 ((or (eq arguments :fault) (eq environment :fault)) (- %+efault+))
+                 (t (%sys-execve task frame block view arguments environment)))))
+        (%+sys-wait4+ (%sys-wait4 task (%int32 a0) a1 a2))
+        (%+sys-setpgid+ (%sys-setpgid process (%int32 a0) (%int32 a1)))
+        (%+sys-getpgid+
+         (let ((target (if (= (%int32 a0) 0) process (%process-by-pid (%int32 a0)))))
+           (if target (process-pgid target) (- %+esrch+))))
+        (%+sys-setsid+
+         (if (= (process-pgid process) (process-pid process))
+             (- %+eperm+)
+             (setf (process-sid process) (process-pid process) (process-pgid process) (process-pid process))))
+        (%+sys-getsid+
+         (let ((target (if (= (%int32 a0) 0) process (%process-by-pid (%int32 a0)))))
+           (if target (process-sid target) (- %+esrch+))))
+        (%+sys-getpid+ (process-pid process))
+        (%+sys-exit+ (%task-exit task (logand a0 255)))
+        (%+sys-exit-group+ (%process-end process (logand a0 255) nil) nil)
+        (%+sys-uname+
+         (let ((b (make-array 390 :element-type '(unsigned-byte 8) :initial-element 0)))
+           (let ((i 0))
+             (dolist (field '("Linux" "djos" "5.15.0-djos" "#1 DJOS" "x86_64" "(none)"))
+               (dotimes (k (length field)) (setf (aref b (+ (* 65 i) k)) (char-code (char field k))))
+               (incf i)))
+           (put-bytes a0 b)))
+        (%+sys-fcntl+
+         (%constant-case a1
+           ((%+f-dupfd+ %+f-dupfd-cloexec+)
+            (if (fd a0) (cloexec (%fd-install process (fd a0) (max a2 0)) (= a1 %+f-dupfd-cloexec+)) (- %+ebadf+)))
+           (%+f-getfd+ (if (fd a0) (if (gethash (%int32 a0) (process-cloexec process)) %+fd-cloexec+ 0) (- %+ebadf+)))
+           (%+f-setfd+ (if (fd a0) (progn (cloexec (%int32 a0) (logtest a2 %+fd-cloexec+)) 0) (- %+ebadf+)))
+           (%+f-getfl+ (let ((d (fd a0)))
+                         (if d
+                             (logior (if (%fdes-writable d) %+o-rdwr+ 0) (if (%fdes-nonblock d) %+o-nonblock+ 0))
+                             (- %+ebadf+))))
+           (%+f-setfl+ (let ((d (fd a0)))
+                         (cond ((null d) (- %+ebadf+)) (t (setf (%fdes-nonblock d) (logtest a2 %+o-nonblock+)) 0))))
+           (t (if (fd a0) 0 (- %+ebadf+)))))
+        (%+sys-getcwd+
+         (let* ((cwd (process-cwd process))
+                (b (make-array (1+ (length cwd)) :element-type '(unsigned-byte 8) :initial-element 0)))
+           (dotimes (k (length cwd)) (setf (aref b k) (char-code (char cwd k))))
+           (cond ((> (length b) a1) (- %+erange+))
+                 ((%user-write space a0 b) (length b))
+                 (t (- %+efault+)))))
+        (%+sys-chdir+
+         (let ((path (path-at %+at-fdcwd+ a0)))
+           (cond ((null path) (- %+enoent+))
+                 ((%path-directory-p path) (setf (process-cwd process) (%view-path root path)) 0)
+                 (t (- %+enotdir+)))))
+        ((%+sys-readlink+ %+sys-readlinkat+)
+         (let ((name (%user-string space (if (= number %+sys-readlink+) a0 a1)))
+               (buffer (if (= number %+sys-readlink+) a1 a2)) (size (if (= number %+sys-readlink+) a2 a3)))
+           ;; no links but the program's own path (D88)
+           (if (equal name "/proc/self/exe")
+               (let* ((exe (map '(vector (unsigned-byte 8)) #'char-code (process-exe process)))
+                      (n (max 0 (min size (length exe)))))
+                 (if (%user-write space buffer exe :end n) n (- %+efault+)))
+               (- %+einval+))))
+        ((%+sys-pread64+ %+sys-pwrite64+)
+         (let ((d (fd a0)))
+           (cond ((null d) (- %+ebadf+))
+                 ((not (eq (%fdes-kind d) :file)) (- %+espipe+))
+                 ((< a3 0) (- %+einval+))
+                 (t (let ((position (%fdes-position d)) (append (%fdes-append d)))
+                      (setf (%fdes-position d) a3 (%fdes-append d) nil)
+                      (unwind-protect (if (= number %+sys-pread64+) (%fd-read process d a1 a2) (%fd-write process d a1 a2))
+                        (setf (%fdes-position d) position (%fdes-append d) append)))))))
+        (%+sys-set-robust-list+ 0)
+        (%+sys-rt-sigsuspend+ (%sys-sigsuspend task block (%user-u64 space a0)))
+        (%+sys-sendfile+
+         (let ((out (fd a0)) (in (fd a1)))
+           (cond ((or (null out) (null in)) (- %+ebadf+))
+                 ((not (eq (%fdes-kind in) :file)) (- %+einval+))
+                 (t (let* ((start (if (= a2 0) (%fdes-position in) (%user-u64 space a2)))
+                           (data (and start (%fdes-range in start (max a3 0)))))
+                      (cond ((null start) (- %+efault+))
+                            ((= (length data) 0) 0)
+                            (t (let ((n (%fd-write-octets process out data)))
+                                 (when (> n 0)
+                                   (if (= a2 0)
+                                       (setf (%fdes-position in) (+ start n))
+                                       (%user-write-u64 space a2 (+ start n))))
+                                 n))))))))
+        (%+sys-statx+
+         (let* ((name (%user-string space a1))
+                (stat (if (and (logtest a2 %+at-empty-path+) (equal name ""))
+                          (let ((d (fd a0))) (and d (%fd-stat d)))
+                          (stat-at a0 a1))))
+           (if stat (put-bytes a4 (%statx-bytes stat)) (- %+enoent+))))
+        (%+sys-statfs+
+         (let ((path (path-at %+at-fdcwd+ a0)))
+           (if (and path (or (%path-directory-p path) (%path-file-size path)))
+               (put-bytes a1 (%statfs-bytes))
+               (- %+enoent+))))
+        (%+sys-fstatfs+ (if (fd a0) (put-bytes a1 (%statfs-bytes)) (- %+ebadf+)))
+        (%+sys-fadvise64+ (if (fd a0) 0 (- %+ebadf+)))                            ; advice taken
+        (%+sys-ftruncate+                                                          ; D90
+         (let ((d (fd a0)))
+           (cond ((null d) (- %+ebadf+))
+                 ((or (not (%fdes-file d)) (not (%fdes-writable d))) (- %+einval+))
+                 ((< a1 0) (- %+einval+))
+                 (t (%open-file-truncate (%fdes-file d) a1) 0))))
+        (%+sys-truncate+                                                           ; D90
+         (let ((path (path-at %+at-fdcwd+ a0)))
+           (cond ((or (null path) (null (%path-file-size path))) (- %+enoent+))
+                 ((< a1 0) (- %+einval+))
+                 (t (let ((file (%open-file-acquire path)))
+                      (unwind-protect (%open-file-truncate file a1) (%open-file-release file)))
+                    0))))
+        ((%+sys-fsync+ %+sys-fdatasync+) (if (fd a0) 0 (- %+ebadf+)))              ; written through
+        (%+sys-getpgrp+ (process-pgid process))
+        (%+sys-umask+ (prog1 (process-umask process) (setf (process-umask process) (logand a0 #o777))))
+        (%+sys-socket+ (- %+eafnosupport+))
+        ((%+sys-getsockname+ %+sys-getpeername+) (- %+enotsock+))
+        (%+sys-rseq+ (- %+enosys+))                                               ; the C library goes on without
+        (%+sys-gettimeofday+
+         (let ((b (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))
+               (now (%realtime-ns)))
+           (%put-u64 b 0 (floor now 1000000000))
+           (%put-u64 b 8 (floor (mod now 1000000000) 1000))
+           (if (= a0 0) 0 (put-bytes a0 b))))
+        ((%+sys-getuid+ %+sys-getgid+ %+sys-geteuid+ %+sys-getegid+) 0)
+        (%+sys-getppid+ (let ((parent (process-parent process))) (if parent (process-pid parent) 1)))
+        (%+sys-arch-prctl+
+         (%constant-case a0
+           (%+arch-set-fs+ (%mem-set32 (+ block #xB8) (ldb (byte 32 0) a1))
+                           (%mem-set32 (+ block #xBC) (ldb (byte 32 32) a1))
+                           0)
+           (%+arch-get-fs+ (if (%user-write-u64 space a1 (+ (%mem-ref32 (+ block #xB8))
+                                                            (ash (%mem-ref32 (+ block #xBC)) 32)))
+                               0 (- %+efault+)))
+           (t (- %+einval+))))
+        (%+sys-gettid+ (%task-tid task))
+        (%+sys-set-tid-address+ (setf (%task-clear-tid task) a0) (%task-tid task))
+        (%+sys-time+
+         (let ((now (- (get-universal-time) 2208988800)))
+           (if (or (= a0 0) (%user-write-u64 space a0 now)) now (- %+efault+))))
+        (%+sys-getdents64+ (let ((d (fd a0))) (if d (%getdents process d a1 a2) (- %+ebadf+))))
+        (%+sys-clock-gettime+
+         (let ((b (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))
+               ;; CLOCK_REALTIME (0) and its kin, _COARSE (5), _ALARM (8) and CLOCK_TAI (11);
+               ;; every other clock is the monotonic one
+               (ns (if (member a0 '(0 5 8 11)) (%realtime-ns) (%monotonic-ns))))
+           (%put-u64 b 0 (floor ns 1000000000))
+           (%put-u64 b 8 (mod ns 1000000000))
+           (put-bytes a1 b)))
+        (%+sys-getrandom+
+         (let ((b (make-array (max a1 0) :element-type '(unsigned-byte 8))))
+           (dotimes (k (length b)) (setf (aref b k) (random 256)))
+           (if (%user-write space a0 b) (length b) (- %+efault+))))
         (t (unless (member number (process-unknown process))
              (push number (process-unknown process))
              ;; once per program and call, whole, as the program's own writes are
@@ -1393,21 +1576,21 @@ clear of other mappings; returns the break.  The heap's pages are filled on firs
   "Anonymous memory, filled with zeros on first touch, or a file's (D88): a private copy of the
 bytes of descriptor FD from OFFSET, filled on first touch too.  At ADDRESS with MAP_FIXED (whatever
 was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last."
-  (let* ((anonymous (logtest flags #x20))
+  (let* ((anonymous (logtest flags %+map-anonymous+))
          (d (and (not anonymous) (%process-fd process fd)))
-         (fixed (logtest flags #x100010)))
+         (fixed (logtest flags %+map-fixed-any+)))
     (cond ((<= length 0) (- %+einval+))
           ((and (not anonymous) (null d)) (- %+ebadf+))
           ((and d (not (eq (%fdes-kind d) :file))) (- %+enodev+))
           ((and d (/= 0 (logand offset 4095))) (- %+einval+))
-          ((and d (= (logand flags 3) 1) (logtest prot 2)) (- %+enodev+))   ; MAP_SHARED and writable
+          ((and d (= (logand flags %+map-type+) %+map-shared+) (logtest prot %+prot-write+)) (- %+enodev+))
           (t (let* ((size (%page-up length))
                     (start (if fixed
                                address
                                (prog1 (process-map-next process)
                                  (incf (process-map-next process) (+ size 4096))))))
-               (cond ((or (/= 0 (logand start 4095)) (>= (+ start size) #x800000000000)) (- %+einval+))
-                     ((and (logtest flags #x100000)               ; MAP_FIXED_NOREPLACE
+               (cond ((or (/= 0 (logand start 4095)) (>= (+ start size) %+user-limit+)) (- %+einval+))
+                     ((and (logtest flags %+map-fixed-noreplace+)
                            (find-if (lambda (v) (and (< (%vma-start v) (+ start size)) (< start (%vma-end v))))
                                     (process-maps process)))
                       (- %+eexist+))
@@ -1444,11 +1627,11 @@ was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last
 (defun %exception-signal (vector)
   "The signal Linux sends for an exception's VECTOR."
   (case vector
-    ((0 16 19) 8)                       ; #DE, #MF, #XM: SIGFPE
-    (6 4)                               ; #UD: SIGILL
-    ((1 3) 5)                           ; #DB, #BP: SIGTRAP
-    (17 7)                              ; #AC: SIGBUS
-    (t 11)))                            ; SIGSEGV
+    ((0 16 19) %+sigfpe+)               ; #DE, #MF, #XM
+    (6 %+sigill+)                       ; #UD
+    ((1 3) %+sigtrap+)                  ; #DB, #BP
+    (17 %+sigbus+)                      ; #AC
+    (t %+sigsegv+)))
 
 (defun %user-exception (task frame block)
   "An exception TASK took in ring 3: a page fault in a mapping that allows the access gets its page
@@ -1479,14 +1662,14 @@ else it ends the process (NIL)."
                          (t :none)))))))
         (case filled
           ((t) (return-from %user-exception t))
-          (:none (%process-end process nil 9)      ; no memory: Linux's OOM killer sends SIGKILL
+          (:none (%process-end process nil %+sigkill+)      ; no memory: as Linux's OOM killer
                  (return-from %user-exception nil)))))
     (let* ((signal (%exception-signal vector))
            (action (aref (process-actions process) signal)))
-      (if (and action (> (first action) 1) (not (logbitp (1- signal) (%task-mask task))))
+      (if (and action (> (first action) %+sig-ign+) (not (logbitp (1- signal) (%task-mask task))))
           (%push-signal-frame task frame block signal action
-                              ;; si_code: SEGV_MAPERR or SEGV_ACCERR, else the kernel's (SI_KERNEL)
-                              (if (= vector 14) (if (logbitp 0 code) 2 1) #x80)
+                              ;; si_code: the page fault's, else the kernel's
+                              (if (= vector 14) (if (logbitp 0 code) %+segv-accerr+ %+segv-maperr+) %+si-kernel+)
                               (if (= vector 14) address (%frame-word frame 136)))
           (progn (%process-end process nil signal) nil)))))
 
@@ -1506,7 +1689,7 @@ next return to ring 3 (D86, D87)."
     ;; its parent learns of it: SIGCHLD (ignored unless caught) and a wake-up for wait4 (D89)
     (let ((parent (process-parent process)))
       (when (and first parent)
-        (%signal-process parent 17)
+        (%signal-process parent %+sigchld+)
         (%wake-process parent)))))
 
 (defun %kill-task (task)
@@ -1577,7 +1760,10 @@ deliver or the end of its process interrupts (:INTERRUPTED) or the monotonic clo
 (defun %put-rlimit (space resource address)
   (let ((b (make-array 16 :element-type '(unsigned-byte 8))) (infinity #xFFFFFFFFFFFFFFFF))
     (multiple-value-bind (soft hard)
-        (case resource (3 (values (* 8 1024 1024) infinity)) (7 (values 1024 4096)) (t (values infinity infinity)))
+        (%constant-case resource
+          (%+rlimit-stack+ (values (* 8 1024 1024) infinity))
+          (%+rlimit-nofile+ (values 1024 4096))
+          (t (values infinity infinity)))
       (%put-u64 b 0 soft)
       (%put-u64 b 8 hard))
     (if (%user-write space address b) 0 (- %+efault+))))
@@ -1586,9 +1772,9 @@ deliver or the end of its process interrupts (:INTERRUPTED) or the monotonic clo
 
 (defun %sys-clone (task block flags stack parent-tid child-tid tls)
   "clone: a thread with CLONE_VM and CLONE_THREAD; a child process without CLONE_VM (D89)."
-  (unless (logtest flags #x100)
+  (unless (logtest flags %+clone-vm+)
     (return-from %sys-clone (%sys-fork task block flags child-tid)))
-  (unless (logtest flags #x10000)
+  (unless (logtest flags %+clone-thread+)
     (return-from %sys-clone (- %+enosys+)))             ; a process sharing memory: not yet
   (let* ((process (%task-process task))
          (space (process-space process))
@@ -1596,13 +1782,13 @@ deliver or the end of its process interrupts (:INTERRUPTED) or the monotonic clo
          (thread (%make-thread (format nil "~A ~D" (process-path process) tid) nil))
          (child (%make-task process thread tid)))
     (setf (%task-mask child) (%task-mask task))
-    (when (logtest flags #x200000) (setf (%task-clear-tid child) child-tid))       ; CLONE_CHILD_CLEARTID
-    (when (logtest flags #x100000) (%user-write-u32 space parent-tid tid))         ; CLONE_PARENT_SETTID
-    (when (logtest flags #x1000000) (%user-write-u32 space child-tid tid))         ; CLONE_CHILD_SETTID
+    (when (logtest flags %+clone-child-cleartid+) (setf (%task-clear-tid child) child-tid))
+    (when (logtest flags %+clone-parent-settid+) (%user-write-u32 space parent-tid tid))
+    (when (logtest flags %+clone-child-settid+) (%user-write-u32 space child-tid tid))
     (call-with-mutex %*process-lock* (lambda () (push (cons thread child) %*processes*)))
     (call-with-mutex (process-lock process) (lambda () (push child (process-tasks process))))
     (let ((new (%user-thread-clone space stack
-                                   (if (logtest flags #x80000)                     ; CLONE_SETTLS
+                                   (if (logtest flags %+clone-settls+)
                                        tls
                                        (+ (%mem-ref32 (+ block #xB8)) (ash (%mem-ref32 (+ block #xBC)) 32)))
                                    thread)))
@@ -1689,25 +1875,26 @@ REQUEUE-ADDRESS; returns how many it woke and moved."
 
 (defun %sys-futex (task block address op value timeout address2 value3)
   (let* ((process (%task-process task)) (space (process-space process))
-         (command (logand op 127)))
+         (command (logand op %+futex-command+)))
     (flet ((deadline (absolute)
              (if (eql timeout 0)
                  nil
                  (let ((ns (%user-timespec space timeout)))
                    (cond ((null ns) nil)
                          ((not absolute) (%deadline-after ns))
-                         ((logtest op 256) (%deadline-after (- ns (%realtime-ns))))   ; FUTEX_CLOCK_REALTIME
+                         ((logtest op %+futex-clock-realtime+) (%deadline-after (- ns (%realtime-ns))))
                          (t (%deadline-after (- ns (%monotonic-ns)))))))))
       (cond ((/= 0 (logand address 3)) (- %+einval+))
-            (t (case command
-                 (0 (%futex-wait task block address value (deadline nil)))               ; FUTEX_WAIT
-                 (9 (%futex-wait task block address value (deadline t)))                 ; FUTEX_WAIT_BITSET
-                 ((1 10) (%futex-wake process address (max value 0)))                    ; FUTEX_WAKE(_BITSET)
-                 (3 (%futex-wake process address (max value 0) address2 (max timeout 0))) ; FUTEX_REQUEUE
-                 (4 (let ((now (%user-u32 space address)))                               ; FUTEX_CMP_REQUEUE
-                      (cond ((null now) (- %+efault+))
-                            ((/= now (logand value3 #xFFFFFFFF)) (- %+eagain+))
-                            (t (%futex-wake process address (max value 0) address2 (max timeout 0))))))
+            (t (%constant-case command
+                 (%+futex-wait+ (%futex-wait task block address value (deadline nil)))
+                 (%+futex-wait-bitset+ (%futex-wait task block address value (deadline t)))
+                 ((%+futex-wake+ %+futex-wake-bitset+) (%futex-wake process address (max value 0)))
+                 (%+futex-requeue+ (%futex-wake process address (max value 0) address2 (max timeout 0)))
+                 (%+futex-cmp-requeue+
+                  (let ((now (%user-u32 space address)))
+                    (cond ((null now) (- %+efault+))
+                          ((/= now (logand value3 #xFFFFFFFF)) (- %+eagain+))
+                          (t (%futex-wake process address (max value 0) address2 (max timeout 0))))))
                  (t (- %+enosys+))))))))
 
 ;;; Signals (D87)
@@ -1737,9 +1924,9 @@ one is.  Under its process's lock."
          ;; D92: a stop from the terminal is discarded in an orphaned group
          (discard (and (member signal '(20 21 22)) (%default-action-p process signal)
                        (%orphaned-group-p (process-pgid process) (process-sid process)))))
-    (cond ((= signal 9) (%process-end process nil 9))
+    (cond ((= signal %+sigkill+) (%process-end process nil %+sigkill+))
           (t
-           (when (= signal 18) (%process-continue process))
+           (when (= signal %+sigcont+) (%process-continue process))
            (call-with-mutex
             (process-lock process)
             (lambda ()
@@ -1747,8 +1934,8 @@ one is.  Under its process's lock."
                 (dolist (k (process-tasks process)) (setf (%task-pending k) (logandc2 (%task-pending k) (ash 1 17)))))
               (let ((action (aref (process-actions process) signal)))
                 (unless (or discard
-                            (and action (eql (first action) 1))
-                            (and (or (null action) (eql (first action) 0)) (%default-ignored-p signal)))
+                            (and action (eql (first action) %+sig-ign+))
+                            (and (or (null action) (eql (first action) %+sig-dfl+)) (%default-ignored-p signal)))
                   (setf (%task-pending task) (logior (%task-pending task) (ash 1 (1- signal))))
                   (%signal-update-locked task)))))))))
 
@@ -1761,7 +1948,7 @@ one is.  Under its process's lock."
 
 (defun %default-action-p (process signal)
   (let ((action (aref (process-actions process) signal)))
-    (or (null action) (eql (first action) 0))))
+    (or (null action) (eql (first action) %+sig-dfl+))))
 
 (defun %orphaned-group-p (pgid sid)
   "True when no live process of group PGID has a live parent in another group of session SID:
@@ -1778,9 +1965,9 @@ POSIX's orphaned process group, which nothing could continue once stopped (D92).
 wake-up for wait4."
   (let ((parent (process-parent process)))
     (when (and parent (not (%process-ended-p parent)))
-      (let ((action (aref (process-actions parent) 17)))
-        (unless (and action (logtest (second action) 1))
-          (%signal-process parent 17)))
+      (let ((action (aref (process-actions parent) %+sigchld+)))
+        (unless (and action (logtest (second action) %+sa-nocldstop+))
+          (%signal-process parent %+sigchld+)))
       (%wake-process parent))))
 
 (defun %process-stop (process signal)
@@ -1920,8 +2107,8 @@ negative errno."
                 (%task-altstack-size child-task) (%task-altstack-size task)
                 (%task-altstack-flags child-task) (%task-altstack-flags task)
                 (process-tasks child) (list child-task))
-          (when (logtest flags #x200000) (setf (%task-clear-tid child-task) child-tid))   ; CLONE_CHILD_CLEARTID
-          (when (logtest flags #x1000000)                                                ; CLONE_CHILD_SETTID
+          (when (logtest flags %+clone-child-cleartid+) (setf (%task-clear-tid child-task) child-tid))
+          (when (logtest flags %+clone-child-settid+)
             (let ((%*demand-process* child)) (%user-write-u32 space child-tid pid)))
           (call-with-mutex %*process-lock* (lambda () (push (cons thread child-task) %*processes*)))
           (call-with-mutex (process-lock parent) (lambda () (push child (process-children parent))))
@@ -2002,10 +2189,10 @@ on.  A \"#!\" script runs its interpreter."
              (let ((actions (process-actions process)))
                (dotimes (i (length actions))
                  (let ((action (aref actions i)))
-                   (unless (and action (eql (first action) 1)) (setf (aref actions i) nil)))))
+                   (unless (and action (eql (first action) %+sig-ign+)) (setf (aref actions i) nil)))))
              (setf (process-tasks process) (list task))))
           (setf (%task-clear-tid task) 0 (%task-altstack-sp task) 0 (%task-altstack-size task) 0
-                (%task-altstack-flags task) 2)
+                (%task-altstack-flags task) %+ss-disable+)
           (let ((closing '()))
             (maphash (lambda (fd value) (declare (ignore value)) (push fd closing)) (process-cloexec process))
             (dolist (fd closing) (%fd-close process fd)))
@@ -2038,8 +2225,8 @@ continued (D92); 0 with WNOHANG while none has; -ECHILD without one."
   (let* ((process (%task-process task)) (space (process-space process)))
     (flet ((reportable (child)
              (let ((report (process-report child)))
-               (or (and (consp report) (logtest options 2))           ; WUNTRACED
-                   (and (eq report :continued) (logtest options 8))))) ; WCONTINUED
+               (or (and (consp report) (logtest options %+wuntraced+))
+                   (and (eq report :continued) (logtest options %+wcontinued+)))))
            (candidates ()
              (remove-if-not (lambda (child)
                               (cond ((> pid 0) (= (process-pid child) pid))
@@ -2078,7 +2265,7 @@ continued (D92); 0 with WNOHANG while none has; -ECHILD without one."
                                                 (logand (process-signal ended) 127))))
                        (process-pid ended)
                        (- %+efault+))))
-                ((logtest options 1) (return 0))                      ; WNOHANG
+                ((logtest options %+wnohang+) (return 0))
                 ((eq (%task-wait (%task-block task) nil
                                  (lambda () (some (lambda (child) (or (%process-ended-p child) (reportable child))) all)))
                      :interrupted)
@@ -2116,9 +2303,10 @@ continued (D92); 0 with WNOHANG while none has; -ECHILD without one."
                      (call-with-mutex
                       (process-lock process)
                       (lambda ()
-                        (setf (aref (process-actions process) signal) (if (eql (first action) 0) nil action))
+                        (setf (aref (process-actions process) signal) (if (eql (first action) %+sig-dfl+) nil action))
                         ;; ignored now: whatever is pending is dropped
-                        (when (or (eql (first action) 1) (and (eql (first action) 0) (%default-ignored-p signal)))
+                        (when (or (eql (first action) %+sig-ign+)
+                                  (and (eql (first action) %+sig-dfl+) (%default-ignored-p signal)))
                           (dolist (other (process-tasks process))
                             (setf (%task-pending other) (logandc2 (%task-pending other) (ash 1 (1- signal)))))))))))
                0)))))
@@ -2133,15 +2321,15 @@ continued (D92); 0 with WNOHANG while none has; -ECHILD without one."
         0
         (let ((set (%user-u64 space new)))
           (cond ((null set) (- %+efault+))
-                ((not (<= 0 how 2)) (- %+einval+))
+                ((not (<= %+sig-block+ how %+sig-setmask+)) (- %+einval+))
                 (t (let ((set (logand set #xFFFFFFFFFFFFFFFF)))
                      (call-with-mutex
                       (process-lock (%task-process task))
                       (lambda ()
                         (setf (%task-mask task)
-                              (logandc2 (case how
-                                          (0 (logior (%task-mask task) set))
-                                          (1 (logandc2 (%task-mask task) set))
+                              (logandc2 (%constant-case how
+                                          (%+sig-block+ (logior (%task-mask task) set))
+                                          (%+sig-unblock+ (logandc2 (%task-mask task) set))
                                           (t set))
                                         %+unblockable+))
                         (%signal-update-locked task))))
@@ -2162,14 +2350,16 @@ before, which its sigreturn restores.  -EINTR, or -EFAULT when MASK could not be
         (- %+eintr+))))
 
 (defun %on-altstack-p (task sp)
-  (and (/= (%task-altstack-flags task) 2)
+  (and (/= (%task-altstack-flags task) %+ss-disable+)
        (< (%task-altstack-sp task) sp (+ (%task-altstack-sp task) (%task-altstack-size task) 1))))
 
 (defun %altstack-bytes (task sp)
   "stack_t for TASK's alternate stack as SP sees it."
   (let ((b (make-array 24 :element-type '(unsigned-byte 8) :initial-element 0)))
     (%put-u64 b 0 (%task-altstack-sp task))
-    (%put-u32 b 8 (cond ((%on-altstack-p task sp) 1) ((= (%task-altstack-flags task) 2) 2) (t 0)))
+    (%put-u32 b 8 (cond ((%on-altstack-p task sp) %+ss-onstack+)
+                        ((= (%task-altstack-flags task) %+ss-disable+) %+ss-disable+)
+                        (t 0)))
     (%put-u64 b 16 (%task-altstack-size task))
     b))
 
@@ -2182,8 +2372,8 @@ before, which its sigreturn restores.  -EINTR, or -EFAULT when MASK could not be
         (let ((b (%user-read space new 24)))
           (cond ((null b) (- %+efault+))
                 ((%on-altstack-p task sp) (- %+eperm+))
-                ((logtest (%le b 8 4) 2)
-                 (setf (%task-altstack-flags task) 2 (%task-altstack-sp task) 0 (%task-altstack-size task) 0)
+                ((logtest (%le b 8 4) %+ss-disable+)
+                 (setf (%task-altstack-flags task) %+ss-disable+ (%task-altstack-sp task) 0 (%task-altstack-size task) 0)
                  0)
                 ((< (%le b 16 8) 2048) (- %+enomem+))
                 (t (setf (%task-altstack-sp task) (%le b 0 8)
@@ -2208,7 +2398,7 @@ take it."
     (let* ((process (%task-process task))
            (space (process-space process))
            (rsp (%frame-word frame 160))
-           (alternate (and (logtest flags #x08000000) (/= (%task-altstack-flags task) 2)
+           (alternate (and (logtest flags %+sa-onstack+) (/= (%task-altstack-flags task) %+ss-disable+)
                            (not (%on-altstack-p task rsp))))
            (top (if alternate (+ (%task-altstack-sp task) (%task-altstack-size task)) (- rsp 128)))
            (fpstate (logandc2 (- top 512) 63))
@@ -2223,8 +2413,8 @@ take it."
           (%put-u64 b (+ 48 (* 8 i)) (%frame-word frame offset))
           (incf i)))
       (%put-u64 b (+ 48 144) (logior (%frame-word frame 144) (ash (%frame-word frame 168) 48)))
-      (%put-u64 b (+ 48 152) (if (= code #x80) 0 (%frame-word block #x88)))   ; err
-      (%put-u64 b (+ 48 160) (if (= code #x80) 0 vector))                       ; trapno
+      (%put-u64 b (+ 48 152) (if (= code %+si-kernel+) 0 (%frame-word block #x88)))   ; err
+      (%put-u64 b (+ 48 160) (if (= code %+si-kernel+) 0 vector))                       ; trapno
       (%put-u64 b (+ 48 168) (or (%task-saved-mask task) (%task-mask task)))     ; oldmask
       (%put-u64 b (+ 48 176) address)                                           ; cr2
       (%put-u64 b (+ 48 184) fpstate)
@@ -2233,7 +2423,7 @@ take it."
       (%put-u32 b 320 (ldb (byte 32 0) code))
       (%put-u64 b 328 address)                                 ; si_addr, or si_pid and si_uid
       (unless (and (%user-write space start b) (%user-write space fpstate (%fxsave-image block)))
-        (%process-end process nil 11)
+        (%process-end process nil %+sigsegv+)
         (return-from %push-signal-frame nil))
       (%frame-set frame 136 handler)
       (%frame-set frame 160 start)
@@ -2248,9 +2438,9 @@ take it."
          (setf (%task-saved-mask task) nil)                       ; in the frame now
          (setf (%task-mask task)
                (logandc2 (logior (%task-mask task) mask
-                                 (if (logtest flags #x40000000) 0 (ash 1 (1- signal))))   ; SA_NODEFER
+                                 (if (logtest flags %+sa-nodefer+) 0 (ash 1 (1- signal))))
                          %+unblockable+))
-         (when (logtest flags #x80000000)                                                ; SA_RESETHAND
+         (when (logtest flags %+sa-resethand+)
            (setf (aref (process-actions process) signal) nil))
          (%signal-update-locked task)))
       t)))
@@ -2277,16 +2467,16 @@ goes to its handler (T), is dropped (T), or ends the process (NIL)."
                            (setf (%task-mask task) (%task-saved-mask task) (%task-saved-mask task) nil)
                            (%signal-update-locked task)))))
     (cond ((null signal) t)
-          ((and action (eql (first action) 1)) t)
-          ((and (%stop-signal-p signal) (or (null action) (eql (first action) 0)))
+          ((and action (eql (first action) %+sig-ign+)) t)
+          ((and (%stop-signal-p signal) (or (null action) (eql (first action) %+sig-dfl+)))
            (%process-stop process signal)
            (%stopped-wait task)
            t)
-          ((or (null action) (eql (first action) 0))
+          ((or (null action) (eql (first action) %+sig-dfl+))
            (if (%default-ignored-p signal) t (progn (%process-end process nil signal) nil)))
           (t (%mem-set32 (+ block #x78) 0)
-             ;; SI_TKILL, from this process
-             (%push-signal-frame task frame block signal action (ldb (byte 32 0) -6) (process-pid process))))))
+             ;; from this process
+             (%push-signal-frame task frame block signal action (ldb (byte 32 0) %+si-tkill+) (process-pid process))))))
 
 (defun %sys-sigreturn (task frame block)
   "rt_sigreturn: the registers, signal mask, alternate stack and x87/SSE state the signal frame at
@@ -2296,7 +2486,7 @@ to keep RAX as restored."
          (uc (%frame-word frame 160))
          (b (%user-read space uc 304)))
     (unless b
-      (%process-end process nil 11)
+      (%process-end process nil %+sigsegv+)
       (return-from %sys-sigreturn nil))
     (let ((i 0))
       (dolist (offset %*sigcontext-registers*)
@@ -2309,7 +2499,7 @@ to keep RAX as restored."
       (unless (eql fpstate 0)
         (let ((image (%user-read space fpstate 512)))
           (unless image
-            (%process-end process nil 11)
+            (%process-end process nil %+sigsegv+)
             (return-from %sys-sigreturn nil))
           (%put-u32 image 24 (logand (%le image 24 4) #xFFFF))   ; MXCSR: no reserved bit, or FXRSTOR faults
           (%put-u32 image 28 0)
@@ -2320,12 +2510,12 @@ to keep RAX as restored."
        (setf (%task-mask task) (logandc2 (%le b 296 8) %+unblockable+))
        (%signal-update-locked task)))
     (unless (%on-altstack-p task (%frame-word frame 160))
-      (if (logtest (%le b 24 4) 2)
-          (setf (%task-altstack-flags task) 2)
+      (if (logtest (%le b 24 4) %+ss-disable+)
+          (setf (%task-altstack-flags task) %+ss-disable+)
           (when (>= (%le b 32 8) 2048)
             (setf (%task-altstack-sp task) (%le b 16 8) (%task-altstack-size task) (%le b 32 8)
                   (%task-altstack-flags task) 0))))
-    (%frame-set frame 128 #x102)
+    (%frame-set frame 128 %+frame-sigreturn+)
     t))
 
 ;;; The console as a terminal (D91): termios, a line discipline run by an input thread while a
@@ -2377,46 +2567,46 @@ VSTOP ^S, VSUSP ^Z, VREPRINT ^R, VDISCARD ^O, VWERASE ^W, VLNEXT ^V."
   "One byte typed on the console, through the line discipline (D91): ICRNL, the signal characters
 under ISIG, editing and lines under ICANON, else the byte as it is; echoed under ECHO."
   (let* ((iflag (%tty-iflag terminal)) (lflag (%tty-lflag terminal)) (cc (%tty-cc terminal))
-         (echo-on (logtest lflag #o10)) (echo '()) (signal nil))
+         (echo-on (logtest lflag %+echo+)) (echo '()) (signal nil))
     (flet ((is (index) (and (/= (aref cc index) 0) (= byte (aref cc index))))
            (show (b)                     ; a byte as echoed: ^X for a control character under ECHOCTL
-             (if (and (< b 32) (/= b 9) (/= b 10) (logtest lflag #o1000)) (list 94 (+ b 64)) (list b))))
-      (cond ((and (= byte 13) (logtest iflag #o200)) (setq byte nil))              ; IGNCR
-            ((and (= byte 13) (logtest iflag #o400)) (setq byte 10))               ; ICRNL
-            ((and (= byte 10) (logtest iflag #o100)) (setq byte 13)))              ; INLCR
+             (if (and (< b 32) (/= b 9) (/= b 10) (logtest lflag %+echoctl+)) (list 94 (+ b 64)) (list b))))
+      (cond ((and (= byte 13) (logtest iflag %+igncr+)) (setq byte nil))
+            ((and (= byte 13) (logtest iflag %+icrnl+)) (setq byte 10))
+            ((and (= byte 10) (logtest iflag %+inlcr+)) (setq byte 13)))
       (when byte
         (call-with-mutex
          (%tty-lock terminal)
          (lambda ()
            (flet ((deliver (item) (setf (%tty-queue terminal) (append (%tty-queue terminal) (list item))))
                   (line () (coerce (reverse (%tty-line terminal)) '(simple-array (unsigned-byte 8) (*)))))
-             (cond ((and (logtest lflag 1) (or (is 0) (is 1) (is 10)))              ; ISIG
-                    (setq signal (cond ((is 0) 2) ((is 1) 3) (t 20)))
-                    (unless (logtest lflag #o200) (setf (%tty-line terminal) '()))   ; NOFLSH
+             (cond ((and (logtest lflag %+isig+) (or (is %+vintr+) (is %+vquit+) (is %+vsusp+)))
+                    (setq signal (cond ((is %+vintr+) %+sigint+) ((is %+vquit+) %+sigquit+) (t %+sigtstp+)))
+                    (unless (logtest lflag %+noflsh+) (setf (%tty-line terminal) '()))
                     (when echo-on (setq echo (show byte))))
-                   ((not (logtest lflag 2))                                         ; raw
+                   ((not (logtest lflag %+icanon+))                                 ; raw
                     (deliver (make-array 1 :element-type '(unsigned-byte 8) :initial-element byte))
                     (when echo-on (setq echo (show byte))))
-                   ((or (is 2) (= byte 8))                                          ; VERASE
+                   ((or (is %+verase+) (= byte 8))
                     (when (%tty-line terminal)
                       (let ((b (pop (%tty-line terminal))))
                         (when echo-on
-                          (setq echo (if (and (< b 32) (logtest lflag #o1000)) '(8 8 32 32 8 8) '(8 32 8)))))))
-                   ((or (is 3) (is 14))                                             ; VKILL, VWERASE
+                          (setq echo (if (and (< b 32) (logtest lflag %+echoctl+)) '(8 8 32 32 8 8) '(8 32 8)))))))
+                   ((or (is %+vkill+) (is %+vwerase+))
                     ;; VKILL erases the line; VWERASE the spaces before the cursor, then the word
-                    (let ((word (is 14)) (seen-word nil))
+                    (let ((word (is %+vwerase+)) (seen-word nil))
                       (do () ((or (null (%tty-line terminal))
                                   (and word seen-word (= (first (%tty-line terminal)) 32))))
                         (when (/= (pop (%tty-line terminal)) 32) (setq seen-word t))
                         (when echo-on (setq echo (append echo '(8 32 8)))))))
-                   ((is 4)                                                          ; VEOF
+                   ((is %+veof+)
                     (deliver (if (%tty-line terminal) (line) :eof))
                     (setf (%tty-line terminal) '()))
-                   ((or (= byte 10) (is 11) (is 16))                                ; a line's end
+                   ((or (= byte 10) (is %+veol+) (is %+veol2+))                     ; a line's end
                     (push byte (%tty-line terminal))
                     (deliver (line))
                     (setf (%tty-line terminal) '())
-                    (when (or echo-on (logtest lflag #o100)) (setq echo (list 10)))) ; ECHONL
+                    (when (or echo-on (logtest lflag %+echonl+)) (setq echo (list 10))))
                    (t (push byte (%tty-line terminal))
                       (when echo-on (setq echo (show byte))))))))
         (%tty-echo echo)
@@ -2459,7 +2649,7 @@ thread, which it returns."
 (defun %tty-available (terminal)
   "The bytes a read could take now (FIONREAD): the first line, canonical, else all."
   (let ((queue (%tty-queue terminal)))
-    (if (logtest (%tty-lflag terminal) 2)
+    (if (logtest (%tty-lflag terminal) %+icanon+)
         (if (vectorp (first queue)) (length (first queue)) 0)
         (let ((n 0)) (dolist (item queue n) (if (vectorp item) (incf n (length item)) (return n)))))))
 
@@ -2480,7 +2670,7 @@ A process outside the foreground group stops by SIGTTIN first (D92)."
            (cond ((null queue))
                  ((eq (first queue) :eof) (pop (%tty-queue terminal)) (setq eof t))
                  ((<= count 0))
-                 ((logtest (%tty-lflag terminal) 2)
+                 ((logtest (%tty-lflag terminal) %+icanon+)
                   (let ((chunk (first queue)))
                     (if (<= (length chunk) count)
                         (setq bytes chunk queue (rest queue))
@@ -2520,12 +2710,12 @@ A process outside the foreground group stops by SIGTTIN first (D92)."
 here (:AGAIN, when continued), or what the read returns: -EIO when SIGTTIN is ignored or blocked
 or the group is orphaned (D92)."
   (cond ((not (%tty-background-p process terminal)) nil)
-        ((or (let ((action (aref (process-actions process) 21))) (and action (eql (first action) 1)))
-             (logbitp 20 (%task-mask task))
+        ((or (let ((action (aref (process-actions process) %+sigttin+))) (and action (eql (first action) %+sig-ign+)))
+             (logbitp 20 (%task-mask task))                     ; SIGTTIN's
              (%orphaned-group-p (process-pgid process) (process-sid process)))
          (- %+eio+))
-        (t (%sys-kill process (- (process-pgid process)) 21)
-           (if (and (%default-action-p process 21) (%job-control-point task)
+        (t (%sys-kill process (- (process-pgid process)) %+sigttin+)
+           (if (and (%default-action-p process %+sigttin+) (%job-control-point task)
                     (= 0 (%mem-ref32 (+ (%task-block task) #x64)))
                     (= 0 (%mem-ref32 (+ (%task-block task) #x7C))))
                :again
@@ -2552,7 +2742,7 @@ line being edited goes to readers when canonical mode ends."
                            (%tty-lflag terminal) (%le b 12 4)
                            (%tty-cc terminal) (%octet-subseq b 17 36))
                      (cond (flush (setf (%tty-queue terminal) '() (%tty-line terminal) '()))
-                           ((and (not (logtest (%le b 12 4) 2)) (%tty-line terminal))
+                           ((and (not (logtest (%le b 12 4) %+icanon+)) (%tty-line terminal))
                             (setf (%tty-queue terminal)
                                   (append (%tty-queue terminal)
                                           (list (coerce (reverse (%tty-line terminal))
@@ -2565,45 +2755,46 @@ line being edited goes to readers when canonical mode ends."
   "ioctl of a descriptor that is the terminal (D91)."
   (let ((space (process-space process)))
     (flet ((put (b) (if (%user-write space argument b) 0 (- %+efault+))))
-      (case request
-        (#x5401 (put (%tty-termios terminal)))                                       ; TCGETS
-        ((#x5402 #x5403 #x5404) (let ((b (%user-read space argument 36)))                 ; TCSETS, -W, -F
-                                  (if b (%tty-set-termios terminal b (= request #x5404)) (- %+efault+))))
-        (#x5413 (let ((b (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0)))   ; TIOCGWINSZ
-                  (%put-u16 b 0 (%tty-rows terminal))
-                  (%put-u16 b 2 (%tty-columns terminal))
-                  (put b)))
-        (#x5414 (let ((b (%user-read space argument 8)))                                   ; TIOCSWINSZ
-                  (if b
-                      (progn (setf (%tty-rows terminal) (%le b 0 2) (%tty-columns terminal) (%le b 2 2)) 0)
-                      (- %+efault+))))
-        (#x540F (if (%user-write-u32 space argument (%tty-pgrp terminal)) 0 (- %+efault+)))   ; TIOCGPGRP
-        (#x5410 (let ((pgrp (%user-u32 space argument)))                                  ; TIOCSPGRP
-                  (cond ((null pgrp) (- %+efault+))
-                        (t (setf (%tty-pgrp terminal) pgrp) 0))))
-        (#x5429 (if (%user-write-u32 space argument (%tty-sid terminal)) 0 (- %+efault+)))    ; TIOCGSID
-        (#x541B (if (%user-write-u32 space argument (%tty-available terminal)) 0 (- %+efault+))) ; FIONREAD
-        (#x540B (when (member argument '(0 2))                                            ; TCFLSH
-                  (call-with-mutex (%tty-lock terminal)
-                                   (lambda () (setf (%tty-queue terminal) '() (%tty-line terminal) '()))))
-                0)
-        ((#x540E #x5422 #x5409 #x540A #x5425) 0)          ; TIOCSCTTY, TIOCNOTTY, TCSBRK, TCXONC, TCSBRKP
+      (%constant-case request
+        (%+tcgets+ (put (%tty-termios terminal)))
+        ((%+tcsets+ %+tcsetsw+ %+tcsetsf+)
+         (let ((b (%user-read space argument 36)))
+           (if b (%tty-set-termios terminal b (= request %+tcsetsf+)) (- %+efault+))))
+        (%+tiocgwinsz+ (let ((b (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0)))
+                         (%put-u16 b 0 (%tty-rows terminal))
+                         (%put-u16 b 2 (%tty-columns terminal))
+                         (put b)))
+        (%+tiocswinsz+ (let ((b (%user-read space argument 8)))
+                         (if b
+                             (progn (setf (%tty-rows terminal) (%le b 0 2) (%tty-columns terminal) (%le b 2 2)) 0)
+                             (- %+efault+))))
+        (%+tiocgpgrp+ (if (%user-write-u32 space argument (%tty-pgrp terminal)) 0 (- %+efault+)))
+        (%+tiocspgrp+ (let ((pgrp (%user-u32 space argument)))
+                        (cond ((null pgrp) (- %+efault+))
+                              (t (setf (%tty-pgrp terminal) pgrp) 0))))
+        (%+tiocgsid+ (if (%user-write-u32 space argument (%tty-sid terminal)) 0 (- %+efault+)))
+        (%+fionread+ (if (%user-write-u32 space argument (%tty-available terminal)) 0 (- %+efault+)))
+        (%+tcflsh+ (when (member argument '(0 2))                ; TCIFLUSH, TCIOFLUSH
+                     (call-with-mutex (%tty-lock terminal)
+                                      (lambda () (setf (%tty-queue terminal) '() (%tty-line terminal) '()))))
+                   0)
+        ((%+tiocsctty+ %+tiocnotty+ %+tcsbrk+ %+tcxonc+ %+tcsbrkp+) 0)
         (t (- %+enotty+))))))
 
 (defun %fd-poll-state (descriptor)
-  "What poll reports of DESCRIPTOR now: POLLIN 1, POLLOUT 4, POLLERR 8, POLLHUP 16."
+  "What poll reports of DESCRIPTOR now."
   (case (%fdes-kind descriptor)
     (:console (let ((terminal (%fdes-terminal descriptor)))
-                (if terminal (logior 4 (if (%tty-queue terminal) 1 0)) 5)))
+                (if terminal (logior %+pollout+ (if (%tty-queue terminal) %+pollin+ 0)) %+poll-in-out+)))
     (:pipe-read (let ((pipe (%fdes-pipe descriptor)))
-                  (logior (if (> (%pipe-count pipe) 0) 1 0) (if (= (%pipe-writers pipe) 0) 17 0))))
+                  (logior (if (> (%pipe-count pipe) 0) %+pollin+ 0) (if (= (%pipe-writers pipe) 0) %+poll-in-hup+ 0))))
     (:pipe-write (let ((pipe (%fdes-pipe descriptor)))
-                   (cond ((= (%pipe-readers pipe) 0) 8)
-                         ((< (%pipe-count pipe) 65536) 4)
+                   (cond ((= (%pipe-readers pipe) 0) %+pollerr+)
+                         ((< (%pipe-count pipe) 65536) %+pollout+)
                          (t 0))))
-    (:eventfd (logior 4 (if (> (%fdes-count descriptor) 0) 1 0)))
+    (:eventfd (logior %+pollout+ (if (> (%fdes-count descriptor) 0) %+pollin+ 0)))
     (:epoll 0)
-    (t 5)))
+    (t %+poll-in-out+)))
 
 (defun %sys-poll (task block address count nanoseconds)
   "poll and ppoll (D91): the ready descriptors of COUNT struct pollfd at ADDRESS, waiting up to
@@ -2619,8 +2810,8 @@ NANOSECONDS (NIL: without a limit) for one, in slices of 10 ms; -EINTR when a si
                      (let* ((fd (%int32 (%le b (* 8 k) 4)))
                             (events (%le b (+ (* 8 k) 4) 2))
                             (d (and (>= fd 0) (%process-fd process fd)))
-                            (state (cond ((< fd 0) 0) ((null d) 32) (t (%fd-poll-state d))))   ; POLLNVAL
-                            (revents (logand state (logior events 56))))
+                            (state (cond ((< fd 0) 0) ((null d) %+pollnval+) (t (%fd-poll-state d))))
+                            (revents (logand state (logior events %+poll-always+))))
                        (%put-u16 b (+ (* 8 k) 6) revents)
                        (when (/= revents 0) (incf ready)))))))
           (do () (nil)
@@ -2678,14 +2869,14 @@ NANOSECONDS (NIL: without a limit) for one, in slices of 10 ms; -EINTR when a si
     (cond ((or (null epoll) (null target)) (- %+ebadf+))
           ((not (eq (%fdes-kind epoll) :epoll)) (- %+einval+))
           (t (let ((entry (assoc fd (%fdes-interest epoll)))
-                   (b (and (/= op 2) (%user-read (process-space process) event 12))))
-               (cond ((and (/= op 2) (null b)) (- %+efault+))
-                     ((= op 1) (if entry
-                                   (- %+eexist+)
-                                   (progn (push (list fd (%le b 0 4) (%le b 4 8) 0) (%fdes-interest epoll)) 0)))
+                   (b (and (/= op %+epoll-ctl-del+) (%user-read (process-space process) event 12))))
+               (cond ((and (/= op %+epoll-ctl-del+) (null b)) (- %+efault+))
+                     ((= op %+epoll-ctl-add+) (if entry
+                                                  (- %+eexist+)
+                                                  (progn (push (list fd (%le b 0 4) (%le b 4 8) 0) (%fdes-interest epoll)) 0)))
                      ((null entry) (- %+enoent+))
-                     ((= op 2) (setf (%fdes-interest epoll) (remove entry (%fdes-interest epoll))) 0)
-                     ((= op 3) (setf (second entry) (%le b 0 4) (third entry) (%le b 4 8) (fourth entry) 0) 0)
+                     ((= op %+epoll-ctl-del+) (setf (%fdes-interest epoll) (remove entry (%fdes-interest epoll))) 0)
+                     ((= op %+epoll-ctl-mod+) (setf (second entry) (%le b 0 4) (third entry) (%le b 4 8) (fourth entry) 0) 0)
                      (t (- %+einval+))))))))
 
 (defun %epoll-ready (process epoll)
@@ -2698,11 +2889,11 @@ what became ready since it last reported."
                (state (if (null d)
                           0
                           (case (%fdes-kind d)
-                            (:eventfd (logior 4 (if (> (%fdes-count d) 0) 1 0)))
-                            (:console (if (eq (%fdes-direction d) :input) 0 4))
+                            (:eventfd (logior %+pollout+ (if (> (%fdes-count d) 0) %+pollin+ 0)))
+                            (:console (if (eq (%fdes-direction d) :input) 0 %+pollout+))
                             (:epoll 0)
-                            (t 5))))
-               (mask (logand state (logior events #x18))))   ; EPOLLERR and EPOLLHUP always count
+                            (t %+poll-in-out+))))
+               (mask (logand state (logior events %+epoll-always+))))
           (if (logbitp 31 events)                            ; EPOLLET
               (let ((mark (+ mask (if (and d (eq (%fdes-kind d) :eventfd)) (* 64 (%fdes-count d)) 0))))
                 (when (and (/= mask 0) (/= mark last)) (push (list mask data) ready))
@@ -2768,10 +2959,9 @@ included."
             (values entry '() 0))
       (let ((rsp (%initial-stack
                   space (cons path arguments) environment
-                  ;; AT_PHDR AT_PHENT AT_PHNUM AT_PAGESZ AT_BASE AT_FLAGS AT_ENTRY AT_UID AT_EUID
-                  ;; AT_GID AT_EGID AT_SECURE AT_HWCAP AT_CLKTCK
-                  (list 3 phdr 4 56 5 phnum 6 4096 7 interp-base 8 0 9 entry 11 0 12 0 13 0 14 0
-                        23 0 16 (%cpuid 1 0 3) 17 100)
+                  (list %+at-phdr+ phdr %+at-phent+ 56 %+at-phnum+ phnum %+at-pagesz+ 4096
+                        %+at-base+ interp-base %+at-flags+ 0 %+at-entry+ entry %+at-uid+ 0 %+at-euid+ 0
+                        %+at-gid+ 0 %+at-egid+ 0 %+at-secure+ 0 %+at-hwcap+ (%cpuid 1 0 3) %+at-clktck+ 100)
                   exe))
             (stack-protection (if exec-stack 7 3)))
         ;; PT_GNU_STACK: the stack's pages mapped so far get its protection too
@@ -2861,8 +3051,8 @@ PROCESS.  Its children become orphans, each released by a thread of its own when
      (lambda ()
        (unless (process-released process)
          (unless (or (process-exit-code process) (process-signal process))
-           ;; the kernel ended it without Lisp knowing why (an exception Lisp did not see): SIGKILL
-           (setf (process-signal process) 9))
+           ;; the kernel ended it without Lisp knowing why (an exception Lisp did not see)
+           (setf (process-signal process) %+sigkill+))
          (%process-close-all process)
          (%address-space-free (process-space process))
          (setf (process-released process) t
@@ -2875,7 +3065,7 @@ PROCESS.  Its children become orphans, each released by a thread of its own when
         (make-thread (lambda () (process-wait child)) :name "orphan"))))
   process)
 
-(defun process-kill (process &optional (signal 9))
+(defun process-kill (process &optional (signal %+sigkill+))
   "Sends SIGNAL (SIGKILL by default) to PROCESS, as kill(2) would.  SIGKILL ends every thread of it
 at its next return to ring 3, within a timer tick if it runs there."
   (unless (%process-done-p process)
