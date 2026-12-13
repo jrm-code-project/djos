@@ -45,7 +45,7 @@ KERNEL-OPTIONS are more arguments to KERNEL-PROGRAM."
                             extra-files
                             (list (cons (format nil "/boot/zz-~(~A~).fasl" final-name) (fasl-bundle (list final)))))))
            (efi (merge-pathnames "djos-genesis-BOOTX64.EFI" (uiop:temporary-directory))))
-      (apply #'djos-kernel::build-kernel! efi nil 0 :bundle (djos-cold::member-frame genesis 0) :warm :esp
+      (apply #'djos-kernel::build-kernel! efi nil 0 :bundle (member-frame genesis 0) :warm :esp
              :dma-pool-bytes *genesis-dma-pool-bytes* :console console :image-file image-file
              kernel-options)
       (values (prog1 (with-open-file (in efi :element-type '(unsigned-byte 8))

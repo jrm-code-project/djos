@@ -5,6 +5,33 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D97 step 3, the old path deleted (2026-12-12).
+  - Deleted:
+    - the cross-compiler (`compiler.lisp`, `packages.lisp`, `djos-compiler.asd`) and the COMPILER
+      suite;
+    - the OS session and its storage stack (`os.lisp`, `storage.lisp`, `vmbus.lisp`,
+      `pathnames.lisp`, `fasl-loader.lisp`);
+    - the cold image and warm load (`cold.lisp`, `fasl-writer.lisp`, `cold-fasload.lisp`, `cold/`,
+      `warm/`), library FASLs (`lib/`, `build/lib.fasl`), and D37's images;
+    - the KERNEL suite (108 tests, `kernel-test.lisp`; what tested the kernel itself moved to CLC-QEMU
+      in step 1) and OS-QEMU and WINDOWS (`os-test.lisp`, `data-disk-test.lisp`).
+  - `djos-kernel` is `font.lisp` and `kernel.lisp` alone, with no dependency on the old compiler:
+    `kernel-program` requires a BUNDLE (`fasl-bytes` is gone).
+  - New system `djos-disk` (`disk-image.lisp`, `elf-image.lisp`, `data-disk.lisp`, `vhdx.lisp`)
+    replaces `djos-os`. Its host suite DISK (126 checks) holds the disk, VHDX, data-disk, keymap and
+    font tests.
+  - `member-frame` moved into clc-test.lisp. `make-data-disk.lisp` writes an empty data disk.
+  - `run-tests.lisp` runs CONSTANTS, GC-SIM, GC-GEN-SIM, SYSRAW, DISK and CLC on the host, then
+    CLC-QEMU in five shards.
+  - CLAUDE.md, README.md, and notes in COLD.md and DATA-DISK.md updated.
+  - The full suite with `--selfhost` found one defect, from step 1 (fixed in its own commit):
+    `%genesis-restore` added 1 to the kernel's tagged collection count. The old doubling `%gc-count`
+    had hidden the odd word; once that was fixed, it read as a non-fixnum after an image boot.
+    - CLC-QEMU `image-save-and-boot` (34) and `genesis-disk-image` (26) failed on it, and pass with
+      the fix, as does `runtime-build-fixed-point` (48).
+  - Full suite with `--selfhost`, otherwise clean: CONSTANTS 152, GC-SIM 28, GC-GEN-SIM 192,
+    SYSRAW 47, DISK 126, CLC 265, the other CLC-QEMU shards, and CLC-SELFHOST.
+
 - D97 step 2, the listener disk is the default boot (2026-12-12).
   - `build.lisp` writes only the genesis disks (listener, Quicklisp, self-host) and, until step 3,
     `build/lib.fasl`; no more `djos.img`, `djos.vhdx`, `build/esp/` or `build/cold/`.

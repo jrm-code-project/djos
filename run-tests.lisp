@@ -1,8 +1,8 @@
 ;;; Usage: sbcl --non-interactive --load run-tests.lisp [--no-qemu] [--windows] [--lap] [--selfhost]
 ;;;        [--accel tcg|whpx|kvm|hvf] [--serial]
 ;;; Loads LAP and DJOS from sibling directories and runs every test suite.  The host suites run first;
-;;; then the QEMU suites run side by side, in child SBCLs: KERNEL in three shards, OS-QEMU, CLC-QEMU
-;;; in three shards, and with --selfhost each test of CLC-SELFHOST.  Each child has a temporary
+;;; then the QEMU suites run side by side, in child SBCLs: CLC-QEMU in five shards, and with
+;;; --selfhost each test of CLC-SELFHOST.  Each child has a temporary
 ;;; directory of its own (TEMP, TMP and TMPDIR), so the files the suites build in it cannot collide,
 ;;; and its own fixed QEMU ports (DJOS_QEMU_PORT_OFFSET, djos-kernel:qemu-port); its output comes
 ;;; prefixed with its group.
@@ -62,9 +62,7 @@ naming it LABEL (else SUITE)."
     (finish-output)))
 
 (defparameter *qemu-suites*
-  '(("KERNEL" "djos-kernel/test" "DJOS-KERNEL-TEST")
-    ("OS-QEMU" "djos-os/test" "DJOS-OS-TEST")
-    ("CLC-QEMU" "djos-clc/test" "DJOS-CLC-TEST")
+  '(("CLC-QEMU" "djos-clc/test" "DJOS-CLC-TEST")
     ("CLC-SELFHOST" "djos-clc/test" "DJOS-CLC-TEST"))
   "The suites that boot QEMU: (suite system package).")
 
@@ -180,15 +178,14 @@ line by line with the group's first suite as prefix.  Records a group that fails
 (run-suite "djos-gc-sim/test" "DJOS-GC-SIM-TEST" "GC-SIM")
 (run-suite "djos-gc-sim/test" "DJOS-GC-GEN-SIM-TEST" "GC-GEN-SIM")
 (run-suite "sysraw/test" "DJOS-SYSRAW-TEST" "SYSRAW")
-(run-suite "djos-compiler/test" "DJOS-COMPILER-TEST" "COMPILER")
-(run-suite "djos-os/test" "DJOS-OS-TEST" "OS")
+(run-suite "djos-disk/test" "DJOS-DISK-TEST" "DISK")
 (run-suite "djos-clc/test" "DJOS-CLC-TEST" "CLC")
-;; the QEMU suites, KERNEL and CLC-QEMU in three shards each; --selfhost adds CLC compiling itself
+;; the QEMU suites: CLC-QEMU in five shards; --selfhost adds CLC compiling itself
 ;; on the target to fixed points (D42, D48), each of those long tests in a child of its own
 (let ((groups (append (and (not (option? "--no-qemu"))
                            (if (option? "--serial")
-                               '(("KERNEL" "OS-QEMU" "CLC-QEMU"))
-                               (append (shards "KERNEL" 3) '(("OS-QEMU")) (shards "CLC-QEMU" 3))))
+                               '(("CLC-QEMU"))
+                               (shards "CLC-QEMU" 5)))
                       (and (option? "--selfhost")
                            (if (option? "--serial")
                                '(("CLC-SELFHOST"))
@@ -198,11 +195,9 @@ line by line with the group's first suite as prefix.  Records a group that fails
       (run-named-suites (reduce #'append groups))
       (when groups (run-suite-groups groups))))
 
-;; the data disk shared with Windows (DATA-DISK.md 12.3): needs an elevated shell and Hyper-V's
+;; NTFS volumes DJOS changed, checked by chkdsk (D71): needs an elevated shell and Hyper-V's
 ;; PowerShell module, for Mount-VHD
 (when (member "--windows" sb-ext:*posix-argv* :test #'string=)
-  (run-suite "djos-os/test" "DJOS-OS-TEST" "WINDOWS")
-  ;; and NTFS volumes DJOS changed, checked by chkdsk (D71)
   (run-suite "djos-clc/test" "DJOS-CLC-TEST" "CLC-WINDOWS"))
 
 (when (member "--lap" sb-ext:*posix-argv* :test #'string=)

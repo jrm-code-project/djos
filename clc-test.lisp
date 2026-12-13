@@ -133,9 +133,17 @@ Returns the serial output."
                                     modules)
                             extra-files
                             (and unit (list (cons (format nil "/boot/zz-~(~A~).fasl" unit-name) (fasl-bundle (list unit)))))))))
-      (boot-bundle (djos-cold::member-frame genesis 0) :timeout timeout :expect expect :initrd initrd
+      (boot-bundle (member-frame genesis 0) :timeout timeout :expect expect :initrd initrd
                    :memory memory :dma-pool-bytes dma-pool-bytes :qemu-arguments qemu-arguments
                    :poll poll))))
+
+(defun member-frame (bytes index)
+  "BYTES preceded by its 16-byte bundle frame (FASL.md 11): \"LFB1\", length, index, CRC-32."
+  (flet ((u32 (value) (mapcar (lambda (shift) (ldb (byte 8 shift) value)) '(0 8 16 24))))
+    (concatenate '(vector (unsigned-byte 8))
+                 (map 'vector #'char-code "LFB1")
+                 (u32 (length bytes)) (u32 index) (u32 (djos-disk-image::crc32 bytes))
+                 bytes)))
 
 (defparameter *qemu* "C:/Program Files/qemu/qemu-system-x86_64.exe")
 (defparameter *firmware* "C:/Program Files/qemu/share/edk2-x86_64-code.fd")
@@ -223,7 +231,7 @@ false: one unit of the whole runtime and the test forms, linked into the kernel.
                                            reports))))))))
     (if *genesis-boot*
         (boot-split forms :timeout timeout)
-        (boot-bundle (djos-cold::member-frame (djos-clc::unit-object-bytes (append (runtime-forms) forms) :name "RT" :runtime t) 0)
+        (boot-bundle (member-frame (djos-clc::unit-object-bytes (append (runtime-forms) forms) :name "RT" :runtime t) 0)
                      :timeout timeout))))
 
 (defparameter *host-stack-bytes* (* 1024 1024 1024)
@@ -2229,7 +2237,7 @@ again, and that image boots too."
                         (and b (coerce b '(simple-array (unsigned-byte 8) (*)))))))
                   (boot-image (image expect)
                     (let ((start (get-internal-real-time)))
-                      (values (boot-bundle (djos-cold::member-frame (split-runtime) 0) :initrd image :memory 1024 :timeout 600
+                      (values (boot-bundle (member-frame (split-runtime) 0) :initrd image :memory 1024 :timeout 600
                                            ;; the kernel BOOT-SPLIT built: the same DMA pool
                                            :dma-pool-bytes (* 32 1024 1024)
                                            :expect expect :qemu-arguments (disk-args))

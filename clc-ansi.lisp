@@ -253,7 +253,7 @@ for one unit)."
          (forms (append (runtime-forms) (ansi-chapter-forms chapter :start start :end end)))
          (bytes (djos-clc::unit-object-bytes forms :name "RT" :runtime t))
          (skipped djos-clc::*skipped-forms*)
-         (output (remove #\Return (boot-bundle (djos-cold::member-frame bytes 0) :timeout timeout)))
+         (output (remove #\Return (boot-bundle (member-frame bytes 0) :timeout timeout)))
          (failures (with-input-from-string (s output)
                      (let next ((failures '()))
                        (let ((line (read-line s nil)))

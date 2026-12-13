@@ -3903,23 +3903,6 @@ saved by this kernel carries (0 if unknown).")
 (defun export-name-label (label)
   (intern (format nil "EXPORT-~A" label) "KEYWORD"))
 
-#+djos
-(defun fasl-bytes (function)
-  ;; the cross-compiler is host-only: the target builds only kernels without a test function
-  (error "No cross-compiler for ~S on the target." function))
-
-#-djos
-(defun fasl-bytes (function)
-  "The COFF object for FUNCTION, as produced by the cross-compiler (FASL.md 2 stand-in)."
-  (let ((pathname (merge-pathnames "djos-fasl.obj" (uiop:temporary-directory))))
-    (unwind-protect
-         (progn (djos-compiler:compile-defun-to-object function pathname)
-                (with-open-file (stream pathname :element-type '(unsigned-byte 8))
-                  (let ((bytes (make-array (file-length stream) :element-type '(unsigned-byte 8))))
-                    (read-sequence bytes stream)
-                    bytes)))
-      (ignore-errors (delete-file pathname)))))
-
 (defun loader-routines ()
   "A minimal COFF loader: RSI = object; copies .text to the boot heap, applies REL32
 relocations (undefined symbols are resolved against the kernel's export list) and returns
@@ -5026,10 +5009,11 @@ export I, at +16I, FF 25 00000000 (jmp [rip+0]) and the routine's address."
                        &key fault semispace-limit bundle warm (warm-argument argument) console
                          (stack-bytes (* 8 1024 1024)) (dma-pool-bytes +dma-pool-bytes+)
                          (interrupts t) image-file)
-  "The LAP program for the kernel; FUNCTION is compiled by DJOS-COMPILER.  With FAULT the
-kernel executes UD2 after installing the IDT, to exercise the panic path.  With BUNDLE (bytes in the
-format of FASL.md 11) the cold bundle is embedded instead of FUNCTION and its members are linked in
-order; the entry of the last one is called.  With WARM T the kernel then reads a warm bundle from the
+  "The LAP program for the kernel.  BUNDLE (bytes in the format of FASL.md 11) is required: the
+bundle embedded in the kernel, whose members are linked in order and the entry of the last one
+called (CLC's genesis unit, or a test's runtime unit; the old cross-compiler that compiled FUNCTION
+retired with D97).  With FAULT the kernel executes UD2 after installing the IDT, to exercise the
+panic path.  With WARM T the kernel then reads a warm bundle from the
 serial port, links it against the cold members and calls its entry with WARM-ARGUMENT.  With WARM
 :ESP the UEFI stage reads \\warm.bundle from the boot volume into loader-data pages before
 ExitBootServices and records it in the boot information block (*BOOT-INFO*); the kernel calls no warm
@@ -7057,7 +7041,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (:label :image-staged) (:data :asciz "DJOS: image staged, ")
       (:label :image-kernel-starting) (:data :asciz ,(crlf "DJOS: starting the image's own kernel"))
       (:label :image-kernel-failure) (:data :asciz ,(crlf "DJOS: the image's kernel did not start"))
-      (:label :fasl) (:data :byte ,@(coerce (or bundle (fasl-bytes function)) 'list))
+      (:label :fasl) (:data :byte ,@(coerce (or bundle (error "No BUNDLE for the kernel (D97: CLC builds every kernel's bundle).")) 'list))
       (:label :generic-arith-trap)
       (lea :rsi (@ :overflow))
       (call :serial-puts)

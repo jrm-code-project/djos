@@ -3,8 +3,8 @@
 ;;; (.img, QEMU) and as VHDX (Hyper-V generation 2): djos-genesis, the listener disk that
 ;;; RUN-QEMU.PS1 / RUN-QEMU.SH and RUN-HYPERV.PS1 boot; djos-genesis-quicklisp, the same with ASDF,
 ;;; UIOP and the Quicklisp client (-Quicklisp); djos-genesis-selfhost, the self-host check
-;;; (RUN-HYPERV.PS1 -SelfHost).  Also the library build/lib.fasl.  LAP is expected in ../lap/ next
-;;; to this directory, as for RUN-TESTS.LISP.
+;;; (RUN-HYPERV.PS1 -SelfHost).  LAP is expected in ../lap/ next to this directory, as for
+;;; RUN-TESTS.LISP.
 
 (load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))
 
@@ -14,7 +14,7 @@
 (dolist (dir (list (merge-pathnames "../lap/" cl-user::*djos-directory*) cl-user::*djos-directory*))
   (pushnew (truename dir) asdf:*central-registry* :test #'equal))
 
-(ql:quickload "djos-os" :silent t)
+(ql:quickload "djos-kernel" :silent t)
 ;; the keyboard layout the disks' console kernels start in (D84): the environment variable
 ;; DJOS_KEYBOARD (qwerty, lisp-dvorak), else the modified Dvorak; (set-keyboard-layout ...) changes it
 (setf (symbol-value (find-symbol "*KEYBOARD-LAYOUT*" "DJOS-KERNEL"))
@@ -42,8 +42,3 @@
     (funcall (find-symbol "BUILD-GENESIS-DISK!" "DJOS-CLC-TEST") (merge-pathnames "build/genesis/" cl-user::*djos-directory*)
              :name "djos-genesis-selfhost" :selfhost t)
   (format t "~&Built ~A~%      ~A~%" (namestring image) (namestring vhdx)))
-
-;; the library (lib/*.lisp, COLD.md 6.7) as a FASL file; copy it to the data volume and (load-fasl "lib.fasl")
-(format t "~&Built ~A~%"
-        (namestring (funcall (find-symbol "WRITE-LIBRARY" "DJOS-COLD")
-                             (merge-pathnames "build/lib.fasl" cl-user::*djos-directory*))))

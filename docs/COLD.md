@@ -1,5 +1,12 @@
 # Cold Load: Building the First Image
 
+> **Status (2026-12-12, DECISIONS.md D97).** The cold image, the warm load of
+> sections 6.1-6.8 and their host code (`cold.lisp`, `fasl-writer.lisp`,
+> `cold-fasload.lisp`, `cold/`, `warm/`, `lib/`) are retired; git history has
+> them. Genesis (6.9) is how DJOS boots: the kernel links CLC's genesis unit and
+> loads the runtime's warm modules from the initrd. Mentions of `kernel-test.lisp`
+> and `djos-os` below are historical.
+
 This document specifies the **cold load**: how a machine that has nothing but
 the boot kernel becomes a running Lisp system, and how that system is then
 **saved to disk as an image**. It is the one-time (per build) path. Every later

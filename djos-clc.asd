@@ -19,7 +19,7 @@
   :description "CLC tests: host-side, and on the target in QEMU against the host's results"
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
-  :depends-on ("djos-clc" "djos-kernel" "djos-os" "fiveam")
+  :depends-on ("djos-clc" "djos-kernel" "djos-disk" "fiveam")
   :components ((:file "clc-test")
                (:file "clc-selfhost" :depends-on ("clc-test"))
                (:file "clc-genesis" :depends-on ("clc-selfhost"))

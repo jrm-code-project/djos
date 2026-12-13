@@ -79,8 +79,8 @@ Requirements and current limits:
   (8042) emulation enabled. There is no USB HID driver yet (DRIVERS.md 8). Without either, use COM1.
 - No interrupts, timers, SMP or storage drivers yet: the console is polled.
 
-`sbcl --non-interactive --load run-tests.lisp --end-toplevel-options` runs every suite. The suites
-`KERNEL`, `OS-QEMU` and `CLC-QEMU` boot QEMU, side by side; `--no-qemu` skips them.
+`sbcl --non-interactive --load run-tests.lisp --end-toplevel-options` runs every suite. `CLC-QEMU`
+boots QEMU, in five shards side by side; `--no-qemu` skips it.
 
 ## Reading order
 

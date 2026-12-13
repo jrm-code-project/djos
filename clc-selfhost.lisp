@@ -83,7 +83,7 @@ and SCRIPT (text, run as /src/script.lisp); returns the serial output."
                                        extra-files))))
     (format t "~&; runtime ~D bytes, stage-0 compiler ~D bytes, initrd ~D bytes~%"
             (length runtime) (length compiler) (length initrd))
-    (boot-bundle (djos-cold::member-frame runtime 0) :timeout timeout :expect expect :initrd initrd
+    (boot-bundle (member-frame runtime 0) :timeout timeout :expect expect :initrd initrd
                  :memory 2048 :dma-pool-bytes (* 96 1024 1024))))
 
 (defparameter *fixed-point-script*

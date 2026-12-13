@@ -1,5 +1,13 @@
 # DATA-DISK: A FAT32 Data Disk Shared with Windows
 
+> **Status (2026-12-12, DECISIONS.md D97).** The first implementation of this
+> document, in the old compiler's subset (`storage.lisp`, `vmbus.lisp`,
+> `pathnames.lisp`) with its suites (`OS-QEMU`, `WINDOWS`, `kernel-test.lisp`,
+> `test-hyperv.ps1`), is retired; git history has it. The CLC runtime's drivers
+> carry the design on (`clc-runtime/block.lisp`, `fat.lisp`, `storvsc.lisp`; D49,
+> D50, D53), tested by CLC-QEMU and `test-hyperv-genesis.ps1`. The host's disk
+> writer (`data-disk.lisp`) is tested by suite `DISK`.
+
 This document specifies a second virtual disk, `djos-data.vhdx`, that holds one
 FAT32 volume. Windows reads and writes it after `Mount-VHD`; DJOS reads and
 writes it through its own drivers: virtio-blk under QEMU (DRIVERS.md 9.2) and
