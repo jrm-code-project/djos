@@ -22,49 +22,52 @@ git clone https://github.com/jrm-code-project/djos.git
 ```
 
 ```powershell
-sbcl --non-interactive --load build.lisp   # writes build/djos.img, build/djos.vhdx, build/esp/EFI/BOOT/BOOTX64.EFI
-.\run-qemu.ps1                             # boot it in QEMU + OVMF (-Headless: serial console only)
+sbcl --non-interactive --load build.lisp   # writes the disks in build/genesis/
+.\run-qemu.ps1                             # boot the listener disk in QEMU + OVMF (-Headless: serial console only)
 .\run-hyperv.ps1                           # boot it in a Hyper-V VM (see below)
 ./run-qemu.sh                              # the same on Linux/macOS (set OVMF=... if not found)
 ```
 
-`build/djos.img` is a raw GPT disk with one FAT32 EFI System Partition (`disk-image.lisp`). The
-session (`os.lisp`) is a REPL over the evaluator of the package library: `(help)` lists the system
-commands, a form may span several lines, and `quit` powers the machine off. Output goes to the
-GOP framebuffer and COM1; input comes from a PS/2 keyboard or COM1 (115200 8N1).
+`build/genesis/djos-genesis.img` is a raw GPT disk with one FAT32 EFI System Partition
+(`disk-image.lisp`), and `djos-genesis.vhdx` the same disk for Hyper-V (`vhdx.lisp`). Its kernel
+links CLC's genesis unit; the runtime's warm modules and the compiler come from the initrd beside
+it, and the listener then reads, compiles (natively) and runs full Common Lisp: `compile-file`,
+`fasload`, the debugger, threads, the network, `save-lisp-and-die` (COLD.md 6.9, DECISIONS.md D43,
+D97). Output goes to the GOP framebuffer and COM1; input comes from a PS/2 keyboard, Hyper-V's
+synthetic keyboard or COM1 (115200 8N1). `(quit)` leaves the listener, and the machine halts.
+`djos-genesis-quicklisp` also loads ASDF, UIOP and the Quicklisp client (`-Quicklisp`), and
+`djos-genesis-selfhost` compiles the compiler on the target to a fixed point (`run-hyperv.ps1
+-SelfHost`).
 
 **Hyper-V** (Windows with Hyper-V enabled). `.\run-hyperv.ps1` builds if needed, creates a
-generation 2 VM named `DJOS` (Secure Boot off, 1 processor, 1 GiB static memory, no network, no
-checkpoints), boots a fresh copy of `build/djos.vhdx` (`vhdx.lisp`: the same disk as a dynamic
-VHDX) and attaches the terminal to the VM's COM1. Type in the terminal, or open the VM window with
-`-Window` and type there: a generation 2 VM has no PS/2 keyboard, and DJOS drives its synthetic
-VMBus keyboard instead ([DRIVERS.md 7a](docs/DRIVERS.md)). Ctrl+] detaches (`-Attach` reattaches), `quit` powers the VM
-off, and `-Remove` deletes it; `-MemoryMB`, `-Name`, `-Build`, `-Window` and `-NoConsole` adjust
-the run. Hyper-V needs administrator rights or the Hyper-V Administrators group. Without them the
-script builds as you and then relaunches itself elevated (one UAC prompt). To skip the prompt for
-good, run `Add-LocalGroupMember -SID S-1-5-32-578 -Member $env:USERNAME` once from an elevated
-prompt, then sign out and in. PuTTY also works as the terminal (connection type Serial, serial line
-`\\.\pipe\DJOS-com1`). Tested under Hyper-V on Windows 11 (2026-12-02): boot, the serial session,
-traps and stack overflow, the framebuffer console, `(reboot)` and `quit`. Hyper-V's COM1 keeps only
-the first byte of a multi-byte pipe write, so the relay sends input one byte at a time; a terminal
-that sends pasted text in one write (possibly PuTTY; untested) would lose all but its first character. Output still queued
-when the VM resets or powers off (the echo of `quit`, the "powering off" line) is lost.
+generation 2 VM named `DJOS` (Secure Boot off, 1 processor, 2 GiB static memory, no network unless
+`-Network`, no checkpoints), boots a fresh copy of `build/genesis/djos-genesis.vhdx` and attaches
+the terminal to the VM's COM1. Type in the terminal, or open the VM window with `-Window` and type
+there: a generation 2 VM has no PS/2 keyboard, and the listener opens its synthetic VMBus keyboard
+instead ([DRIVERS.md 7a](docs/DRIVERS.md)). Ctrl+] detaches (`-Attach` reattaches); when the boot
+ends the script turns the VM off, and `-Remove` deletes it; `-MemoryMB`, `-Name`, `-Build`,
+`-Window` and `-NoConsole` adjust the run. Hyper-V needs administrator rights or the Hyper-V
+Administrators group. Without them the script builds as you and then relaunches itself elevated
+(one UAC prompt). To skip the prompt for good, run `Add-LocalGroupMember -SID S-1-5-32-578 -Member
+$env:USERNAME` once from an elevated prompt, then sign out and in. PuTTY also works as the terminal
+(connection type Serial, serial line `\\.\pipe\DJOS-com1`). Hyper-V's COM1 keeps only the first
+byte of a multi-byte pipe write, so the relay sends input one byte at a time; a terminal that sends
+pasted text in one write would lose all but its first character.
 
 **The data disk** ([DATA-DISK.md](docs/DATA-DISK.md)). Both run scripts attach `data/djos-data.vhdx`, a
 1 GiB disk with one FAT32 volume, creating it on first use (`-NoDataDisk` leaves it out, `-DataDisk`
-names another). DJOS mounts it at boot, through virtio-blk under QEMU and VMBus with the Hyper-V
-SCSI driver under Hyper-V, and `(help)` lists the file commands: `(dir)`, `(read-file "a.txt")`,
-`(write-file "a.txt" "text")`, `(load "src/x.lisp")`, `delete-file`, `make-directory`,
-`delete-directory`, `rename-file`, `(disks)`, `mount` and `unmount`. Windows opens the same disk:
-`.\run-hyperv.ps1 -MountData` mounts it and prints its drive letter, and starting a VM (or
-`-DismountData`) dismounts it again; the disk has one owner at a time. `quit`, `(shutdown)` and
-`(reboot)` unmount the volume first; after a crash or a VM turned off without `quit`, DJOS mounts it
-read-only until `chkdsk E: /f` on Windows clears it. `.\run-hyperv.ps1 -ResetDataDisk` replaces it
-with an empty disk. `.\test-hyperv.ps1` (elevated) tests all of this in a VM of its own.
+names another). The listener mounts it at `/data/`, through virtio-blk under QEMU and StorVSC under
+Hyper-V, and CL's file functions work on it (`(directory "/data/*.*")`, `with-open-file`,
+`compile-file`, `load`). Windows opens the same disk: `.\run-hyperv.ps1 -MountData` mounts it and
+prints its drive letter, and starting a VM (or `-DismountData`) dismounts it again; the disk has one
+owner at a time. `(quit)` unmounts the volume first; after a crash or a VM turned off without it,
+DJOS mounts it read-only until `chkdsk E: /f` on Windows clears it. `.\run-hyperv.ps1
+-ResetDataDisk` replaces it with an empty disk. `.\test-hyperv-genesis.ps1` (elevated) tests all of
+this in a VM of its own.
 
 **Real hardware** (not yet tried on any machine). Either write the image to a USB stick
-(`dd if=build/djos.img of=/dev/sdX bs=4M conv=fsync`, or Rufus in DD mode on Windows), or copy
-`build/esp/EFI` to the root of any FAT32-formatted stick, then boot it from the firmware's boot menu.
+(`dd if=build/genesis/djos-genesis.img of=/dev/sdX bs=4M conv=fsync`, or Rufus in DD mode on
+Windows), then boot it from the firmware's boot menu.
 Requirements and current limits:
 
 - x86-64 with UEFI boot (no legacy BIOS); **Secure Boot off** (the image is unsigned).

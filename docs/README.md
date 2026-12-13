@@ -16,11 +16,8 @@ cd djos
 sbcl --non-interactive --load build.lisp                    # writes build/
 ```
 
-The build takes about 20 seconds. It writes every bootable disk (the OS session, the
-cold image, the genesis and self-host disks) and `lib.fasl`. Measured on 2026-12-08
-with SBCL 2.6.8 on Windows 11 (AMD Ryzen AI 9 HX PRO 370): 17 seconds from fresh
-clones, 13 seconds to rebuild. The build runs on one core, so expect it to scale with
-single-thread speed. The run scripts also create the data disk on their first run.
+The build writes the listener disk, the Quicklisp disk and the self-host disk into
+`build/genesis/`. The run scripts also create the data disk on their first run.
 
 ```powershell
 .\run-qemu.ps1              # Windows: boot in a QEMU window
@@ -30,19 +27,17 @@ single-thread speed. The run scripts also create the data disk on their first ru
 ./run-qemu.sh               # Linux/macOS (DJOS_QEMU_ACCEL=kvm to accelerate)
 ```
 
-At the `DJOS>` prompt, try:
+Genesis links CLC's runtime and compiler from the disk's initrd, then the listener
+prompts `* `. It compiles what you type natively and has `compile-file` and
+`fasload`. Try:
 
 ```lisp
-DJOS> (+ 1 2)
-DJOS> (help)
-DJOS> (load-fasl "lib.fasl")
-DJOS> (factorial 10)
-DJOS> quit
+* (+ 1 2)
+* (defun fact (n) (if (< n 2) 1 (* n (fact (1- n)))))
+* (fact 20)
+* (directory "/data/*.*")
+* (quit)
 ```
-
-To use full Common Lisp, boot the genesis disk instead: `.\run-qemu.ps1 -Genesis`.
-Its listener has the CLC compiler on the target, so `compile-file` and `fasload`
-work there.
 
 For Hyper-V, the data disk, real hardware and troubleshooting, see
 [GETTING-STARTED.md](GETTING-STARTED.md).
@@ -65,7 +60,7 @@ For Hyper-V, the data disk, real hardware and troubleshooting, see
 | Document | Covers |
 |----------|--------|
 | [GETTING-STARTED.md](GETTING-STARTED.md) | Prerequisites, the build, the bootable disks, QEMU (TCG, WHPX, KVM, HVF), Hyper-V, the data disk, tests, troubleshooting |
-| [LOADING.md](LOADING.md) | Cold load and warm load, writing a warm set, library FASLs in the OS session, `compile-file` and `fasload` on the genesis disk |
+| [LOADING.md](LOADING.md) | How the listener disk loads (genesis, warm modules), `compile-file` and `fasload`, the self-host check, saving an image |
 
 ### Specification
 

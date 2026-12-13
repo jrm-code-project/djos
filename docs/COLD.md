@@ -405,13 +405,13 @@ kernel writes the block; without a file the length is 0. Loader-data pages
 are not conventional memory, so the boot heap and the arena never take them.
 
 **Boot disk.** The tests boot the image from its `esp/` directory (QEMU's
-virtual FAT). `djos-os:build-cold-disk!` (which `build.lisp` runs, into
-`build/cold/`) also packages it as a GPT/FAT32 disk, `djos-cold.img` and
+virtual FAT). `djos-os:build-cold-disk!` (which `build.lisp` ran, into
+`build/cold/`, until D97 step 2) also packages it as a GPT/FAT32 disk, `djos-cold.img` and
 `djos-cold.vhdx`, holding `\EFI\BOOT\BOOTX64.EFI` and `\warm.bundle`. Since
 `warm.bundle` is not an 8.3 name, the image writer (`disk-image.lisp`) stores
 it as a VFAT long name with the alias `WARM~1.BUN`, and the firmware's FAT
-driver opens it by the long name. `.\run-hyperv.ps1 -Cold` boots that disk in
-a Hyper-V generation 2 VM: the cold load (including the data volume through
+driver opens it by the long name. `.\run-hyperv.ps1 -Cold` booted that disk in
+a Hyper-V generation 2 VM (until D97 step 2): the cold load (including the data volume through
 VMBus/StorVSC), then the warm load, with the output on COM1. The kernel halts
 when the entry returns, so the script turns the VM off once it has printed
 `compiled code returned N` or an error that halts it.
@@ -531,11 +531,11 @@ and goes on, and `(quit)` ends it. `compile-file` compiles natively and
 `build.lisp` also writes a **self-host disk**, `djos-genesis-selfhost.{img,vhdx}`.
 Its last unit runs `/src/selfhost.lisp` from the initrd, the fixed-point
 script of D42, with no input: the target compiles the compiler, loads the
-result, compiles it again and compares. `.\run-qemu.ps1 -Genesis` boots the disk with
-the listener in the terminal. The CLC-QEMU test `genesis-disk-listener`
+result, compiles it again and compares. `.\run-qemu.ps1` boots the listener disk,
+the default boot since D97, with the listener in its window and the terminal. The CLC-QEMU test `genesis-disk-listener`
 boots the raw image itself, not a host directory, and types a session over
 TCP. CLC-SELFHOST's `genesis-disk-fixed-point` boots the self-host disk with
-only a serial log attached. `run-hyperv.ps1 -Genesis [-SelfHost]` boots
+only a serial log attached. `run-hyperv.ps1 [-SelfHost]` boots
 either disk in a Hyper-V generation 2 VM. Hyper-V's COM1 keeps only the
 first byte of a multi-byte pipe write, so input goes one byte at a time.
 

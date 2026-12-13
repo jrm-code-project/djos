@@ -1,23 +1,21 @@
-# Boots DJOS in a Hyper-V generation 2 VM.
+# Boots DJOS in a Hyper-V generation 2 VM: the listener disk (build\genesis\djos-genesis.vhdx).
+# Genesis links CLC's runtime and compiler from the disk's initrd, then the listener reads, compiles
+# and runs Common Lisp (COLD.md 6.9, DECISIONS.md D43, D97).
 #
-#   .\run-hyperv.ps1              build build\djos.vhdx if missing, create or refresh the VM, start it
-#                                 and attach this terminal to its serial console
+#   .\run-hyperv.ps1              build the disks if missing, create or refresh the VM, start it and
+#                                 attach this terminal to its serial console; (quit) ends the listener
+#                                 and the VM is turned off
 #   .\run-hyperv.ps1 -Window      also open the VM window (vmconnect): the screen and the keyboard
 #   .\run-hyperv.ps1 -Build       rebuild first
-#   .\run-hyperv.ps1 -Cold        boot the cold image instead (build\cold\djos-cold.vhdx): the cold load,
-#                                 then the warm load of \warm.bundle; the VM is turned off at the end
-#   .\run-hyperv.ps1 -Genesis     boot the genesis disk (build\genesis\djos-genesis.vhdx): CLC's runtime
-#                                 and compiler from the disk's initrd, then the listener (this terminal
-#                                 or the VM window: it opens the synthetic keyboard too);
-#                                 (quit) ends it and the VM is turned off
-#   .\run-hyperv.ps1 -Genesis -Quicklisp -Network   boot the Quicklisp disk instead
+#   .\run-hyperv.ps1 -Quicklisp -Network   boot the Quicklisp disk instead
 #                                 (djos-genesis-quicklisp.vhdx): the listener with ASDF and Quicklisp
 #                                 loaded; with -Network, (network-start) then (ql:quickload ...)
 #   -Network [-Switch NAME]       give the VM a network adapter on a virtual switch (the Default Switch:
-#                                 NAT, DHCP and DNS), which the genesis listener's (network-start)
-#                                 drives through NetVSC (DECISIONS.md D66); the OS session ignores it
-#   .\run-hyperv.ps1 -Genesis -SelfHost   boot the self-host disk instead: no input; the target compiles
-#                                 the compiler twice and compares the results, then the VM is turned off
+#                                 NAT, DHCP and DNS), which the listener's (network-start) drives
+#                                 through NetVSC (DECISIONS.md D66)
+#   .\run-hyperv.ps1 -SelfHost    boot the self-host disk instead: no input; the target compiles the
+#                                 compiler twice and compares the results, then the VM is turned off
+#   -Genesis                      still accepted: the listener disk is the default (D97)
 #   .\run-hyperv.ps1 -Attach      only attach this terminal to the running VM's serial console
 #   .\run-hyperv.ps1 -Remove      turn the VM off and delete it and its disk (not the data disk)
 #   .\run-hyperv.ps1 -MountData   mount the data disk on Windows and print its drive letter
@@ -25,37 +23,30 @@
 #   .\run-hyperv.ps1 -ResetDataDisk replace the data disk with an empty one (asks first)
 #
 # The data disk (DATA-DISK.md), data\djos-data.vhdx unless -DataDisk names another, holds a FAT32
-# volume that DJOS mounts at boot and Windows mounts with -MountData: edit files on Windows, run
+# volume that the listener mounts at /data/ (StorVSC, D53) and Windows mounts with -MountData: edit files on Windows, run
 # DJOS, read its results on Windows.  It is created when missing and attached in place as the VM's
 # second disk, never copied: it is your data.  One owner at a time: the VM and Windows never have
 # it at once.  -NoDataDisk starts the VM without it.
 #
 # Type into this terminal or into the VM window.  The terminal is COM1, which Hyper-V connects to the
 # named pipe \\.\pipe\<Name>-com1.  The VM window (-Window) shows the framebuffer console and takes
-# the keyboard: a generation 2 VM has no PS/2 keyboard, so DJOS drives its synthetic VMBus keyboard
-# instead (DRIVERS.md 7a; the window's Clipboard > Type clipboard text works too).  Ctrl+] detaches
-# the terminal; quit or (shutdown) powers the VM off and ends the session.
+# the keyboard: a generation 2 VM has no PS/2 keyboard, so the listener opens its synthetic VMBus
+# keyboard instead (DRIVERS.md 7a; the window's Clipboard > Type clipboard text works too).  Ctrl+]
+# detaches the terminal.  When the boot ends ((quit), a saved image, or an error that stops it) the
+# script turns the VM off.
 #
 # Hyper-V needs administrator rights or membership in the Hyper-V Administrators group.  Without
 # them the script builds as you and then relaunches itself elevated (one UAC prompt).  To avoid the
 # prompt, once, from an elevated PowerShell, then sign out and in:
 #   Add-LocalGroupMember -SID S-1-5-32-578 -Member $env:USERNAME
 #
-# -Cold boots the cold image (COLD.md; DJOS-OS:BUILD-COLD-DISK!, which build.lisp runs): a kernel
-# without a console whose cold members are linked at boot.  Once they have run, COLD-FASLOAD loads
-# \warm.bundle, which the UEFI stage read from the boot disk, and runs its top-level forms.  Its
-# output goes to COM1, so it shows in this terminal (the VM window stays blank).  It takes no input:
-# when the boot ends ("compiled code returned N", or an error that halts it) the script turns the VM
-# off.  The data disk is attached as usual; the cold image lists it and loads lib.fasl if present.
-#
 # The VM: generation 2, Secure Boot off (DJOS is unsigned), 1 processor, static memory, no network
-# adapter unless -Network, no checkpoints; its disk is a fresh copy of build\djos.vhdx (with -Cold,
-# build\cold\djos-cold.vhdx) in build\hyperv\ on every start.
+# adapter unless -Network, no checkpoints; its disk is a fresh copy of the disk it boots in
+# build\hyperv\ on every start.
 param(
     [string]$Name = 'DJOS',
-    [int]$MemoryMB = 1024,
+    [int]$MemoryMB = 2048,
     [switch]$Build,
-    [switch]$Cold,
     [switch]$Genesis,
     [switch]$SelfHost,
     [switch]$Quicklisp,
@@ -64,7 +55,7 @@ param(
     [switch]$Attach,
     [switch]$Remove,
     [switch]$Window,
-    [switch]$NoWindow,      # the default now; still accepted (test-hyperv.ps1 passes it)
+    [switch]$NoWindow,      # the default now; still accepted
     [switch]$NoConsole,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
@@ -73,18 +64,14 @@ param(
     [switch]$ResetDataDisk
 )
 $ErrorActionPreference = 'Stop'
-$image = Join-Path $PSScriptRoot $(if ($Cold) { 'build\cold\djos-cold.vhdx' } else { 'build\djos.vhdx' })
-if ($Genesis) {
-    # the genesis disk (COLD.md 6.9): CLC's runtime and compiler from the initrd on the disk, then the
-    # listener on COM1 with the data disk (StorVSC, D53; mounted at /data/), or with -SelfHost the
-    # fixed-point script and no data disk; 2 GiB, or 2.5 GiB for -SelfHost (writing its disk holds the
-    # compiled kernel, the initrd and the 64 MiB image at once)
-    $image = Join-Path $PSScriptRoot $(if ($SelfHost) { 'build\genesis\djos-genesis-selfhost.vhdx' }
-                                       elseif ($Quicklisp) { 'build\genesis\djos-genesis-quicklisp.vhdx' }
-                                       else { 'build\genesis\djos-genesis.vhdx' })
-    if ($SelfHost) { $NoDataDisk = $true }
-    if (-not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = $(if ($SelfHost) { 2560 } else { 2048 }) }
-}
+# the listener on COM1 with the data disk (StorVSC, D53; mounted at /data/), or with -SelfHost the
+# fixed-point script and no data disk; 2 GiB, or 2.5 GiB for -SelfHost (writing its disk holds the
+# compiled kernel, the initrd and the 64 MiB image at once)
+$image = Join-Path $PSScriptRoot $(if ($SelfHost) { 'build\genesis\djos-genesis-selfhost.vhdx' }
+                                   elseif ($Quicklisp) { 'build\genesis\djos-genesis-quicklisp.vhdx' }
+                                   else { 'build\genesis\djos-genesis.vhdx' })
+if ($SelfHost) { $NoDataDisk = $true }
+if ($SelfHost -and -not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = 2560 }
 $vmDirectory = Join-Path $PSScriptRoot 'build\hyperv'
 $disk = Join-Path $vmDirectory "$Name.vhdx"
 $pipeName = "$Name-com1"
@@ -174,8 +161,8 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
             }
             if ($ended -and ([DateTime]::Now - $ended).TotalSeconds -ge 1) { return $true }
             if ($redirected) {
-                # the OS session prompts "> ", the genesis listener "* " at the start of a line
-                if ($tail.EndsWith('> ') -or $tail.EndsWith("`n* ")) {
+                # the listener prompts "* " at the start of a line, its debugger "N] "
+                if ($tail.EndsWith('] ') -or $tail.EndsWith("`n* ")) {
                     $tail = ''
                     $text = [Console]::In.ReadLine()
                     if ($null -ne $text) { & $send ([System.Text.Encoding]::GetEncoding(28591).GetBytes($text + "`r")) }
@@ -297,14 +284,10 @@ Start-VM -Name $Name
 Write-Host "Started VM $Name ($MemoryMB MiB) from $disk$(if ($useData) { ", data disk $DataDisk" })$(if ($Network) { ", network adapter on '$Switch'" })"
 if ($Window -and -not $NoWindow) { Start-Process vmconnect.exe -ArgumentList 'localhost', $Name }
 if (-not $NoConsole) {
-    if ($Cold -or $Genesis) {
-        # the cold kernel halts once the entry has returned (kernel.lisp), or on an error
-        $end = 'compiled code returned -?\d+\r?\n|PANIC|cold-fasload: |genesis: (?!initrd of|image of|not booting)|saved image .*\r?\n|CLC error|UEFI call failed|arena exhausted|no conventional memory region'
-        if (Connect-SerialConsole $pipeName -EndPattern $end) {
-            Stop-VM -Name $Name -TurnOff -Force
-            Write-Host "The boot has finished; VM $Name turned off." -ForegroundColor DarkGray
-        }
-    } else {
-        $null = Connect-SerialConsole $pipeName
+    # the kernel halts once the listener (or the self-host script) has returned, or on an error
+    $end = 'compiled code returned -?\d+\r?\n|PANIC|genesis: (?!initrd of|image of|not booting)|saved image .*\r?\n|CLC error|UEFI call failed|arena exhausted|no conventional memory region'
+    if (Connect-SerialConsole $pipeName -EndPattern $end) {
+        Stop-VM -Name $Name -TurnOff -Force
+        Write-Host "The boot has finished; VM $Name turned off." -ForegroundColor DarkGray
     }
 }

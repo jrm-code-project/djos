@@ -1,29 +1,31 @@
-# Boots the DJOS disk image in QEMU with UEFI firmware (OVMF).
+# Boots DJOS in QEMU with UEFI firmware (OVMF): the listener disk (build\genesis\djos-genesis.img).
+# Genesis links CLC's runtime and compiler from the disk's initrd, then the listener reads, compiles
+# and runs Common Lisp (COLD.md 6.9, DECISIONS.md D43, D97).
 #
-#   .\run-qemu.ps1              build build\djos.img if missing, then boot it in a window
+#   .\run-qemu.ps1              build the disks if missing, then boot the listener disk in a window
 #   .\run-qemu.ps1 -Build       rebuild first
 #   .\run-qemu.ps1 -Headless    no window: the console is the serial port in this terminal
-#   .\run-qemu.ps1 -NoDataDisk  without the data disk
-#   .\run-qemu.ps1 -Genesis     boot build\genesis\djos-genesis.img: genesis loads CLC's runtime and
-#                               compiler from the initrd, then the listener reads COM1 (this terminal);
-#                               a virtio-net NIC on QEMU's user network is attached, and the data disk,
-#                               which the listener mounts at /data/ (DECISIONS.md D50)
-#   .\run-qemu.ps1 -Genesis -Quicklisp   boot build\genesis\djos-genesis-quicklisp.img instead: the
-#                               same, with ASDF, UIOP and the Quicklisp client loaded before the
-#                               listener starts: (network-start), (ql:use-volume "/data/"), then
+#   .\run-qemu.ps1 -Quicklisp   boot build\genesis\djos-genesis-quicklisp.img instead: the same, with
+#                               ASDF, UIOP and the Quicklisp client loaded before the listener starts:
+#                               (network-start), (ql:use-volume "/data/"), then
 #                               (ql:quickload "alexandria") (DECISIONS.md D59, D61)
+#   .\run-qemu.ps1 -NoDataDisk  without the data disk
 #   .\run-qemu.ps1 -Cpus 4      give the machine 4 CPUs (default 1): CLC's threads run on all of them
-#                               (DECISIONS.md D45); the OS session uses only the first
+#                               (DECISIONS.md D45)
 #   .\run-qemu.ps1 -Accel tcg   run on QEMU's emulator instead of the Windows Hypervisor Platform
 #                               (the default is $env:DJOS_QEMU_ACCEL, else whpx)
+#   -Genesis                    still accepted: the listener disk is the default (D97)
 #
 # The window shows the framebuffer console and takes the keyboard (PS/2); the serial console is
-# mirrored on this terminal in either case.  quit or (shutdown) powers the machine off and ends QEMU.
+# this terminal in either case, and the listener reads both.  A virtio-net NIC on QEMU's user
+# network is attached, for (network-start) and (ping "10.0.2.2") (D44).  (quit) ends the listener,
+# which unmounts /data/; the machine then halts: close the window.  (reboot) resets it, which ends
+# QEMU (-no-reboot).
 #
 # The data disk (DATA-DISK.md), data\djos-data.vhdx unless -DataDisk names another, is created when
-# missing and attached as a virtio-blk device; DJOS mounts its FAT32 volume at boot.  It is the same
-# disk run-hyperv.ps1 attaches and Windows mounts (run-hyperv.ps1 -MountData), so QEMU refuses to
-# start while Windows has it mounted.
+# missing and attached as a virtio-blk device; the listener mounts its FAT32 volume at /data/
+# (DECISIONS.md D50).  It is the same disk run-hyperv.ps1 attaches and Windows mounts
+# (run-hyperv.ps1 -MountData), so QEMU refuses to start while Windows has it mounted.
 param(
     [switch]$Build,
     [switch]$Headless,
@@ -31,7 +33,7 @@ param(
     [switch]$Quicklisp,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
-    [int]$MemoryMB = 1024,
+    [int]$MemoryMB = 2048,
     [int]$Cpus = 1,
     [string]$Qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe',
     [string]$Firmware = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd',
@@ -39,14 +41,7 @@ param(
     [string]$Accel = $(if ($env:DJOS_QEMU_ACCEL) { $env:DJOS_QEMU_ACCEL } else { 'whpx' })
 )
 $ErrorActionPreference = 'Stop'
-$image = Join-Path $PSScriptRoot 'build\djos.img'
-if ($Genesis) {
-    # the genesis disk (COLD.md 6.9): CLC's runtime and compiler from the initrd, the listener on
-    # COM1 (this terminal); no framebuffer console.  The listener mounts the data disk at /data/
-    $image = Join-Path $PSScriptRoot $(if ($Quicklisp) { 'build\genesis\djos-genesis-quicklisp.img' } else { 'build\genesis\djos-genesis.img' })
-    $Headless = $true
-    if (-not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = 2048 }
-}
+$image = Join-Path $PSScriptRoot $(if ($Quicklisp) { 'build\genesis\djos-genesis-quicklisp.img' } else { 'build\genesis\djos-genesis.img' })
 
 if ($Build -or -not (Test-Path $image)) {
     sbcl --noinform --non-interactive --load (Join-Path $PSScriptRoot 'build.lisp')
@@ -87,9 +82,7 @@ if (-not $NoDataDisk) {
         '-device', 'virtio-blk-pci,drive=data,disable-legacy=on'
     )
 }
-if ($Genesis) {
-    # a virtio-net NIC on QEMU's user network, for (network-start) and (ping "10.0.2.2") (D44)
-    $arguments += @('-netdev', 'user,id=net0', '-device', 'virtio-net-pci,netdev=net0,disable-legacy=on')
-}
+# a virtio-net NIC on QEMU's user network, for (network-start) and (ping "10.0.2.2") (D44)
+$arguments += @('-netdev', 'user,id=net0', '-device', 'virtio-net-pci,netdev=net0,disable-legacy=on')
 if ($Headless) { $arguments += @('-display', 'none') }
 & $Qemu @arguments

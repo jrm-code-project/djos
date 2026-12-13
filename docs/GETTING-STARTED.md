@@ -1,14 +1,14 @@
 # Getting Started with DJOS
 
-This guide takes you from a fresh checkout to a running DJOS session. It covers
+This guide takes you from a fresh checkout to a running DJOS listener. It covers
 building, booting under QEMU (emulated and hardware-accelerated) and booting under
-Hyper-V. [LOADING.md](LOADING.md) continues from here: the cold load, the warm load,
-and compiling and loading your own Lisp programs.
+Hyper-V. [LOADING.md](LOADING.md) continues from here: how DJOS loads its runtime and
+compiler, and how to compile and load your own Lisp programs.
 
 DJOS is a 64-bit x86-64 Lisp operating system. It boots as a UEFI application and
-runs Lisp code compiled to machine code. No C or external assembler is involved.
-The design is specified in the other documents of this directory; the
-[README](../README.md) lists them in reading order.
+runs Common Lisp compiled to machine code by its own compiler, CLC. No C or external
+assembler is involved. The design is specified in the other documents of this
+directory; the [README](../README.md) lists them in reading order.
 
 ## 1. What you can boot
 
@@ -18,19 +18,11 @@ dynamic VHDX (`.vhdx`, for Hyper-V).
 
 | Disk | Files | What it runs | Input |
 |------|-------|--------------|-------|
-| **OS session** | `build/djos.img`, `build/djos.vhdx` | The kernel with the OS session: a REPL over a small Lisp evaluator, with system and file commands | Keyboard (QEMU window) or COM1 |
-| **Cold image** | `build/cold/djos-cold.img`, `.vhdx` | The cold load, then the warm load of `\warm.bundle`; prints its progress and stops | None |
-| **Genesis disk** | `build/genesis/djos-genesis.img`, `.vhdx` | The CLC runtime (full Common Lisp) and its compiler, loaded from the disk, then a listener | Keyboard (Hyper-V window) or COM1 |
+| **DJOS** (the listener disk) | `build/genesis/djos-genesis.img`, `.vhdx` | The CLC runtime (full Common Lisp) and its compiler, loaded from the disk, then a listener | Keyboard (QEMU or Hyper-V window) or COM1 |
+| **Quicklisp disk** | `build/genesis/djos-genesis-quicklisp.img`, `.vhdx` | The same, with ASDF, UIOP and the Quicklisp client loaded before the listener starts (section 4.4) | Keyboard or COM1 |
+| **Self-host disk** | `build/genesis/djos-genesis-selfhost.img`, `.vhdx` | The target compiles the CLC compiler with itself twice and compares the results, then stops | None |
 
-The build also writes two more genesis disks:
-- **The Quicklisp disk** (`build/genesis/djos-genesis-quicklisp.img`, `.vhdx`): the
-  genesis disk with ASDF, UIOP and the Quicklisp client loaded before the listener
-  (section 4.3).
-- **The self-host disk** (`build/genesis/djos-genesis-selfhost.img`, `.vhdx`). It takes no
-  input: the target compiles the CLC compiler with itself twice and compares the results.
-
-Most people start with the OS session. Read [LOADING.md](LOADING.md) before you try
-the other disks.
+Most people start with the listener disk; the run scripts boot it by default.
 
 ## 2. Prerequisites
 
@@ -53,7 +45,7 @@ the other disks.
   install `qemu-system-x86_64` and OVMF from your package manager; `run-qemu.sh`
   looks for the firmware in the usual places.
 - **Hyper-V** (Windows 10/11 Pro, Enterprise or Education) for the Hyper-V boots.
-- **Windows Hypervisor Platform** for accelerated QEMU on Windows (section 4).
+- **Windows Hypervisor Platform** for accelerated QEMU on Windows (section 4.2).
 
 ## 3. Build
 
@@ -63,15 +55,13 @@ From the repository root:
 sbcl --non-interactive --load build.lisp
 ```
 
-This writes everything under `build/`:
+This writes the three disks of section 1 under `build/genesis/`:
 
 | Output | Contents |
 |--------|----------|
-| `build/djos.img`, `build/djos.vhdx` | The OS session disk |
-| `build/esp/EFI/BOOT/BOOTX64.EFI` | The OS kernel as a plain UEFI application |
-| `build/cold/` | The cold image: `djos-cold.img`/`.vhdx`, plus `cold.bundle`, `warm.bundle`, `manifest.sexp` and `esp/` |
-| `build/genesis/` | The genesis disk, the Quicklisp disk and the self-host disk |
-| `build/lib.fasl` | The library compiled from `lib/*.lisp` |
+| `build/genesis/djos-genesis.img`, `.vhdx` | The listener disk |
+| `build/genesis/djos-genesis-quicklisp.img`, `.vhdx` | The Quicklisp disk |
+| `build/genesis/djos-genesis-selfhost.img`, `.vhdx` | The self-host disk |
 
 The first build downloads the Quicklisp client named by `quicklisp.sexp` into
 `build/quicklisp/`, so it needs the internet once, and cross-compiles it with ASDF for
@@ -83,8 +73,8 @@ change any source: the scripts don't check whether a disk is stale.
 
 ### The data disk
 
-The OS session and the cold image use a second disk, the **data disk**
-`data/djos-data.vhdx`: 1 GiB with one FAT32 volume, holding `lib.fasl` when created.
+The listener uses a second disk, the **data disk** `data/djos-data.vhdx`: 1 GiB with
+one FAT32 volume labelled `DJOSDATA`. The listener mounts it at `/data/` (section 4.3).
 The run scripts create it on first use. To create it yourself:
 
 ```powershell
@@ -97,61 +87,79 @@ details.
 
 ## 4. Booting under QEMU
 
-### 4.1 The OS session
+### 4.1 Running DJOS
 
 On Windows:
 
 ```powershell
-.\run-qemu.ps1              # build if needed, then boot in a QEMU window
+.\run-qemu.ps1              # build if needed, then boot the listener disk in a QEMU window
 .\run-qemu.ps1 -Headless    # no window: the console is this terminal (COM1)
 ```
 
 On Linux or macOS:
 
 ```sh
-./run-qemu.sh               # build if needed, then boot in a QEMU window
+./run-qemu.sh               # build if needed, then boot the listener disk in a QEMU window
 ./run-qemu.sh --headless    # no window: the console is this terminal
 ```
 
-The window shows the framebuffer console and takes the keyboard. The serial console
-(COM1, 115200 8N1) is mirrored in the terminal either way, and you can type in either
-place. After the boot messages you get a prompt:
+The machine gets 2 GiB, the data disk and a virtio-net NIC on QEMU's user network. The
+window shows the framebuffer console and takes the keyboard (PS/2). The serial console
+(COM1, 115200 8N1) is this terminal either way, and the listener reads both, so you can
+type in either place. The kernel loads the CLC runtime module by module from the disk,
+then the compiler, mounts the data disk and starts the listener:
 
 ```
-DJOS - a Lisp operating system
-Type Lisp forms at the prompt; a form may span several lines.
-(help) lists the system commands; quit or (shutdown) powers off.
-
-DJOS: data volume vda1 (DJOSDATA) mounted read-write
-DJOS> (+ 1 2)
-3
-DJOS> (dir)
+DJOS: genesis: initrd of N bytes, M files
+DJOS: fasloaded /boot/lists.fasl, ...
 ...
-DJOS> quit
+DJOS: fasloaded /warm/compiler.fasl, ...
+DJOS: block: virtio-blk at ..., N sectors (... MiB), MSI-X vector ...
+DJOS: mounted virtio-blk at ... ("DJOSDATA", ... MiB) at /data/
+DJOS listener: ...; (quit) leaves.
+* (+ 1 2)
+3
+* (quit)
+DJOS: unmounted /data/
+DJOS: listener done
+DJOS: compiled code returned ...
 ```
 
-`(help)` lists the system commands. `quit` or `(shutdown)` unmounts the data volume,
-powers the machine off and ends QEMU. `(reboot)` resets the machine; the run scripts
-start QEMU with `-no-reboot`, so under QEMU it ends the run as well.
+The listener evaluates full Common Lisp in `COMMON-LISP-USER`. [LOADING.md](LOADING.md)
+section 4 shows how to compile files there.
+
+`(quit)` ends the listener: it unmounts `/data/` and the machine halts. QEMU keeps
+running after the halt, so close its window (or press Ctrl+C in the terminal when
+headless). `(reboot)` restarts the machine at once, without unmounting the data disk
+first; the run scripts start QEMU with `-no-reboot`, so under QEMU it ends QEMU.
+
+**Keyboard layout.** QEMU's window and the Hyper-V VM window send key positions, not
+characters, so DJOS's layout decides what each key types. The disks `build.lisp` writes
+start in a modified Dvorak (`:lisp-dvorak`): Dvorak with `(` `)` unshifted where Dvorak has
+`[` `]`, `[` `]` shifted there, and `{` `}` on Shift+9 and Shift+0. Build with the
+environment variable `DJOS_KEYBOARD=qwerty` for US QWERTY. In the listener,
+`(keyboard-layout)` names the layout and `(set-keyboard-layout :qwerty)` changes it. The
+COM1 terminal is unaffected: it sends the characters your own keyboard typed.
 
 Options of `run-qemu.ps1`:
 
 | Option | Effect |
 |--------|--------|
 | `-Build` | Rebuild before booting |
-| `-Headless` | No window; use the terminal |
+| `-Headless` | No window; COM1 in this terminal only |
+| `-Quicklisp` | Boot the Quicklisp disk instead (section 4.4) |
 | `-NoDataDisk` | Boot without the data disk |
 | `-DataDisk PATH` | Attach another data disk (`.vhdx` or raw) |
-| `-MemoryMB N` | Guest memory (default 1024; 2048 with `-Genesis`) |
-| `-Cpus N` | Processors (default 1). CLC's threads use them all (section 4.3); the OS session runs on the first |
-| `-Genesis` | Boot the genesis disk instead (section 4.3) |
-| `-Genesis -Quicklisp` | Boot the Quicklisp disk instead (section 4.3) |
+| `-MemoryMB N` | Guest memory (default 2048) |
+| `-Cpus N` | Processors (default 1). The listener's threads use them all (section 4.3) |
 | `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
 | `-Qemu PATH`, `-Firmware PATH`, `-FirmwareVars PATH` | Other QEMU or OVMF files |
 
-`run-qemu.sh` takes `--build`, `--headless`, `--data-disk PATH` and `--no-data-disk`.
-Set `CPUS=N` for several processors, `OVMF=` (and `OVMF_VARS=`) if it can't find the firmware, and `QEMU=` for another
-`qemu-system-x86_64`.
+`-Genesis` is still accepted and changes nothing: the listener disk is the default.
+
+`run-qemu.sh` takes `--build`, `--headless`, `--quicklisp`, `--data-disk PATH` and
+`--no-data-disk`. Set `CPUS=N` for several processors, `MEMORY=MiB` for more or less than 2048 MiB, `OVMF=` (and `OVMF_VARS=`) if it
+can't find the firmware, and `QEMU=` for another `qemu-system-x86_64`.
 
 QEMU refuses to start while Windows has the data disk mounted. Run
 `.\run-hyperv.ps1 -DismountData` first.
@@ -161,9 +169,8 @@ QEMU refuses to start while Windows has the data disk mounted. Run
 QEMU can run DJOS in two ways:
 
 - **TCG**, QEMU's own emulator, works everywhere and needs nothing extra, but it is
-  slow. Booting the OS session is fine. Loading the CLC runtime and compiler on the
-  genesis disk takes minutes, and the full CLC test suite took about 25 minutes,
-  against 77 seconds accelerated.
+  slow. Loading the CLC runtime and compiler takes minutes, and the full CLC test suite
+  took about 25 minutes, against 77 seconds accelerated.
 - **A hardware accelerator** runs the guest on the CPU directly: WHPX on Windows,
   KVM on Linux, HVF on macOS.
 
@@ -197,33 +204,7 @@ The test suites follow the same rule. `run-tests.lisp --accel NAME` or
 `DJOS_QEMU_ACCEL` picks the accelerator, and the default is `whpx` on Windows and
 `tcg` elsewhere.
 
-### 4.3 The genesis disk
-
-```powershell
-.\run-qemu.ps1 -Genesis
-```
-
-This boots `build/genesis/djos-genesis.img` headless with 2 GiB and the data disk. The
-kernel loads the CLC runtime module by module from the disk, then the compiler, then
-starts the listener on COM1, which is this terminal:
-
-```
-DJOS: genesis: initrd of N bytes, M files
-DJOS: fasloaded /boot/lists.fasl, ...
-...
-DJOS: fasloaded /warm/compiler.fasl, ...
-DJOS: block: virtio-blk at ..., N sectors (... MiB), MSI-X vector ...
-DJOS: mounted virtio-blk at ... ("DJOSDATA", ... MiB) at /data/
-DJOS listener: ...; (quit) leaves.
-* (+ 1 2)
-3
-* (quit)
-DJOS: unmounted /data/
-DJOS: listener done
-```
-
-The listener evaluates full Common Lisp in `COMMON-LISP-USER`. [LOADING.md](LOADING.md) section 6
-shows how to compile files there.
+### 4.3 Using the listener
 
 **Errors and the debugger.** An unhandled error enters the debugger (DECISIONS.md D81). It shows
 the condition and numbered restarts, and prompts with `1] `; a nested error raises the number.
@@ -247,17 +228,20 @@ when it starts and unmounts it at `(quit)` (DECISIONS.md D50). The disk is the o
 (fasload "/data/hello.fasl")
 ```
 
-Paths outside a mount point are on the volume in memory, which is gone at the next boot.
-`(disks)` lists the block devices, their partitions and what is mounted. `(mount 0)`
-mounts another disk's volume at `/label/`, and `(unmount "/data/")` unmounts one. A disk
-from Windows mounts the same way, and DJOS writes NTFS too (DECISIONS.md D69, D71) when Windows
-shut the volume down cleanly; otherwise, as with Windows' Fast Startup, it mounts read-only and
-says why. Unmount it (or quit) before Windows gets the disk back. Files are read and written whole, so they must fit in memory. `(map-file path :direction :io)` maps a file into memory
-(DECISIONS.md D72, D73): its pages are filled when first touched, and `unmap-file` or
-`sync-mapped-file` writes the changed ones back. Quit with `(quit)` rather than by
-closing QEMU, so that the volume is marked clean: Windows offers to check a volume left dirty,
-and DJOS then mounts it read-only. With `-NoDataDisk` nothing is mounted. Under Hyper-V the
-listener reaches the data disk through StorVSC (section 5.4).
+- Paths outside a mount point are on the volume in memory, which is gone at the next boot.
+- `(disks)` lists the block devices, their partitions and what is mounted. `(mount 0)`
+  mounts another disk's volume at `/label/`, and `(unmount "/data/")` unmounts one.
+- A disk from Windows mounts the same way, and DJOS writes NTFS too (DECISIONS.md D69, D71)
+  when Windows shut the volume down cleanly; otherwise, as with Windows' Fast Startup, it
+  mounts read-only and says why. Unmount it (or quit) before Windows gets the disk back.
+- Files are read and written whole, so they must fit in memory. `(map-file path :direction
+  :io)` maps a file into memory (DECISIONS.md D72, D73): its pages are filled when first
+  touched, and `unmap-file` or `sync-mapped-file` writes the changed ones back.
+- Quit with `(quit)` rather than by closing QEMU or with `(reboot)`, so that the volume is
+  marked clean: Windows offers to check a volume left dirty, and DJOS then mounts it
+  read-only.
+- With `-NoDataDisk` nothing is mounted. Under Hyper-V the listener reaches the data disk
+  through StorVSC (section 5.2).
 
 **Threads.** The listener runs preemptive threads with SBCL's names (DECISIONS.md D45):
 `make-thread`, `join-thread`, `thread-yield`, `current-thread`, mutexes (`make-mutex`,
@@ -266,7 +250,7 @@ listener reaches the data disk through StorVSC (section 5.4).
 threads in parallel:
 
 ```powershell
-.\run-qemu.ps1 -Genesis -Cpus 4
+.\run-qemu.ps1 -Cpus 4
 ```
 
 The boot log then says `DJOS: 4 CPUs online`, and this keeps four CPUs busy:
@@ -283,8 +267,8 @@ for input, and the network waiting for frames block until a timer, a COM1 interr
 MSI-X interrupt from the NIC wakes them. A thread's error ends only that thread, and
 `join-thread` then returns its `:default`.
 
-The machine has a virtio-net NIC on QEMU's user network. `(network-start)` finds it
-and gets its address by DHCP (10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3).
+**The network.** The machine has a virtio-net NIC on QEMU's user network. `(network-start)`
+finds it and gets its address by DHCP (10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3).
 `(resolve-host "beta.quicklisp.org")` looks a name up through QEMU's DNS forwarder,
 and `(ping "10.0.2.2")` pings the gateway. QEMU's user network answers pings only
 for its own addresses, not for outside hosts. UDP (`udp-open`, `udp-send`,
@@ -305,11 +289,13 @@ Quicklisp's dist file:
 `(open-tcp-stream host port)` gives the same connection as a binary stream, for
 `read-sequence`, `write-sequence`, `finish-output` and `close`.
 
-**Quicklisp.** The Quicklisp disk is the genesis disk with ASDF 3.2.1, UIOP and the
-Quicklisp client loaded before the listener starts (DECISIONS.md D57-D62):
+### 4.4 Quicklisp
+
+The Quicklisp disk is the listener disk with ASDF 3.2.1, UIOP and the Quicklisp client
+loaded before the listener starts (DECISIONS.md D57-D62):
 
 ```powershell
-.\run-qemu.ps1 -Genesis -Quicklisp
+.\run-qemu.ps1 -Quicklisp
 ```
 
 ```
@@ -344,14 +330,20 @@ To load "alexandria":
   the volume in memory, for this boot only.
 - **Local systems.** ASDF finds your own through `asdf:*central-registry*`, for example
   `(push #p"/data/hello/" asdf:*central-registry*)` then `(asdf:load-system "hello")`.
-- **Keeping a session.** `(save-lisp-and-die "/data/djos.core")` saves the whole session,
-  libraries included, on the data disk and halts. The next boot with that data disk starts
-  from it (`DJOS: image staged`, then `DJOS: genesis: image of ...`). It does so on any
-  listener disk, even one rebuilt since: the image carries its kernel and starts it. `(delete-file "/data/djos.core")` goes back to the
-  initrd. LOADING.md 6.4 has more.
 
-**Linux programs.** The listener runs static or dynamically linked x86-64 Linux programs in ring
-3 (STRATEGY.md M11). `:terminal t` gives a program the console as its terminal, so an
+### 4.5 Keeping a session
+
+`(save-lisp-and-die "/data/djos.core")` saves the whole session, loaded libraries
+included, on the data disk and halts. The next boot with that data disk starts from it
+(`DJOS: image staged`, then `DJOS: genesis: image of ...`). It does so on any listener
+disk, even one rebuilt since: the image carries its kernel and starts it.
+`(delete-file "/data/djos.core")` goes back to the initrd. [LOADING.md](LOADING.md)
+section 6 has more.
+
+### 4.6 Linux programs
+
+The listener runs static or dynamically linked x86-64 Linux programs in ring 3
+(STRATEGY.md M11). `:terminal t` gives a program the console as its terminal, so an
 interactive shell works, with its line editing and Ctrl-C. With a static busybox copied onto
 the data disk (as `busybox`; section 5.3 shows how to reach the volume from Windows):
 
@@ -369,20 +361,6 @@ Job control works as in a Linux shell: Ctrl-Z, `jobs`, `fg`, `bg`, `kill %1`.
 `:root "/data"` runs the program with the volume as its `/`, which a dynamically linked
 program needs for its loader and libraries. Without `:terminal` a program's output goes to
 `*standard-output*` and its input is at end of file. DECISIONS.md D85-D91 have the details.
-
-`run-qemu.sh` has no genesis option. On Linux or macOS, start QEMU directly:
-
-```sh
-qemu-system-x86_64 -machine q35 -m 2048 -smp 4 -no-reboot -display none -serial stdio \
-  -accel kvm \
-  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \
-  -drive file=build/genesis/djos-genesis.img,format=raw   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=on   -drive file=data/djos-data.vhdx,format=vhdx,if=none,id=data -device virtio-blk-pci,drive=data,disable-legacy=on
-```
-
-### 4.4 The cold image
-
-No script option boots the cold image under QEMU; start QEMU directly. See
-[LOADING.md](LOADING.md) section 3.
 
 ## 5. Booting under Hyper-V
 
@@ -403,45 +381,58 @@ No script option boots the cold image under QEMU; start QEMU directly. See
    Add-LocalGroupMember -SID S-1-5-32-578 -Member $env:USERNAME
    ```
 
-### 5.2 The OS session
+### 5.2 Running DJOS
 
 ```powershell
-.\run-hyperv.ps1
+.\run-hyperv.ps1                         # the listener: this terminal or the VM window
+.\run-hyperv.ps1 -Quicklisp -Network     # the listener with ASDF and Quicklisp, and a network
+.\run-hyperv.ps1 -SelfHost               # the unattended self-host run
 ```
 
 The script builds if needed and creates (or refreshes) a VM named `DJOS`:
-generation 2, Secure Boot off (DJOS is unsigned), 1 processor, 1 GiB static memory,
-no network adapter, no checkpoints. Each start boots a fresh copy of
-`build/djos.vhdx` (kept in `build/hyperv/`) and attaches the data disk in place. The
-script then connects the terminal to the VM's COM1.
+generation 2, Secure Boot off (DJOS is unsigned), 1 processor, 2 GiB static memory,
+no network adapter unless `-Network`, no checkpoints. Each start boots a fresh copy of
+`build/genesis/djos-genesis.vhdx` (kept in `build/hyperv/`) and attaches the data disk in
+place. The listener reaches the data disk through StorVSC (DECISIONS.md D53) and mounts it
+at `/data/`. The script then connects the terminal to the VM's COM1.
 
 **Type in the terminal or in the VM window.** The terminal is COM1. The VM window
 (`-Window`, or *Connect* in Hyper-V Manager) shows the framebuffer console and takes the
-keyboard: a generation 2 VM has no PS/2 keyboard, so DJOS drives Hyper-V's synthetic
+keyboard: a generation 2 VM has no PS/2 keyboard, so the listener opens Hyper-V's synthetic
 VMBus keyboard instead ([DRIVERS.md](DRIVERS.md) section 7a). The boot prints
 `DJOS: VMBus keyboard ready` once it is set up. The window's *Clipboard > Type
-clipboard text* works too.
-
-**Keyboard layout.** The VM window and QEMU's window send key positions, not characters, so
-DJOS's layout decides what each key types. The disks `build.lisp` writes start in a modified
-Dvorak (`:lisp-dvorak`): Dvorak with `(` `)` unshifted where Dvorak has `[` `]`, `[` `]` shifted
-there, and `{` `}` on Shift+9 and Shift+0. Build with the environment variable
-`DJOS_KEYBOARD=qwerty` for US QWERTY. In the listener, `(keyboard-layout)` names the layout and
-`(set-keyboard-layout :qwerty)` changes it. The COM1 terminal is unaffected: it sends the
-characters your own keyboard typed.
+clipboard text* works too. Section 4.1 describes the keyboard layout.
 
 - **Ctrl+]** detaches the terminal; the VM keeps running. `.\run-hyperv.ps1 -Attach`
   reattaches it.
-- **`quit`** or `(shutdown)` powers the VM off.
+- **`(quit)`** ends the listener. When the boot ends (`(quit)`, a saved image, or an
+  error that stops it) the script turns the VM off.
 - **`.\run-hyperv.ps1 -Remove`** turns the VM off and deletes it and its disk copy,
   but not the data disk.
+
+**The network.** `-Network` gives the VM a network adapter on the Default Switch, which
+provides NAT, DHCP and DNS (`-Switch NAME` picks another virtual switch). `(network-start)`
+then drives it through NetVSC (DECISIONS.md D66), so the Quicklisp disk downloads as it
+does under QEMU (section 4.4). Without `-Network`, `(network-start)` says
+`no network device`, and `quickload` loads only what an earlier session installed on the
+data disk.
+
+**Images.** An image saved as `/data/djos.core` boots under Hyper-V as under QEMU
+(section 4.5): the firmware reads it from the data disk.
+
+**The self-host disk.** `-SelfHost` boots it with 2.5 GiB and no data disk. It takes no
+input: the target compiles the compiler twice and compares the results
+([LOADING.md](LOADING.md) section 5), then the script turns the VM off.
 
 You can also use PuTTY as the terminal: connection type Serial, serial line
 `\\.\pipe\DJOS-com1`. Hyper-V's COM1 keeps only the first byte of each multi-byte
 pipe write, so the script's relay sends input one byte at a time. A terminal that
 sends pasted text in a single write may lose all but its first character. Output
-still queued when the VM powers off is lost, so the last line or two of a session may
+still queued when the VM turns off is lost, so the last line or two of a session may
 not appear.
+
+The VM has one processor: DJOS's SMP start-up (DECISIONS.md D45) has been tested only under
+QEMU.
 
 Options of `run-hyperv.ps1`:
 
@@ -453,12 +444,14 @@ Options of `run-hyperv.ps1`:
 | `-Attach` | Only attach the terminal to the running VM |
 | `-Remove` | Turn the VM off and delete it |
 | `-Name NAME` | Use another VM name (default `DJOS`); the COM1 pipe is `\\.\pipe\NAME-com1` |
-| `-MemoryMB N` | Memory (default 1024; 2048 with `-Genesis`) |
-| `-Cold` | Boot the cold image ([LOADING.md](LOADING.md) section 3) |
-| `-Genesis [-Quicklisp \| -SelfHost]` | Boot the genesis disk, the Quicklisp disk, or the self-host disk |
-| `-Network [-Switch NAME]` | Give the VM a network adapter on the Default Switch (or NAME), for the genesis listener's `(network-start)` |
+| `-MemoryMB N` | Memory (default 2048; 2560 with `-SelfHost`) |
+| `-Quicklisp` | Boot the Quicklisp disk |
+| `-SelfHost` | Boot the self-host disk |
+| `-Network [-Switch NAME]` | Give the VM a network adapter on the Default Switch (or NAME) |
 | `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |
 | `-MountData`, `-DismountData`, `-ResetDataDisk` | Manage the data disk (section 5.3) |
+
+`-Genesis` is still accepted and changes nothing: the listener disk is the default.
 
 ### 5.3 Sharing the data disk with Windows
 
@@ -474,52 +467,20 @@ The disk has one owner at a time. Starting a VM dismounts it from Windows, and
 `run-qemu.ps1` refuses to start while it is mounted. This lets you edit files on
 Windows, run DJOS against them, and read the results back on Windows.
 
-`quit`, `(shutdown)` and `(reboot)` unmount the volume cleanly. After a crash, or a VM
-turned off without `quit`, DJOS mounts the volume read-only until Windows repairs it
-with `chkdsk X: /f` (X being the drive letter from `-MountData`).
-
-### 5.4 The genesis disk under Hyper-V
-
-```powershell
-.\run-hyperv.ps1 -Genesis -Name DJOS-Genesis              # the listener: this terminal or the VM window
-.\run-hyperv.ps1 -Genesis -Quicklisp -Name DJOS-Genesis   # the listener with ASDF and Quicklisp
-.\run-hyperv.ps1 -Genesis -SelfHost -Name DJOS-Genesis    # the unattended self-host run
-```
-
-Under Hyper-V the VM gets a network adapter with `-Network` (on the Default Switch,
-which provides NAT, DHCP and DNS; `-Switch NAME` picks another virtual switch).
-`(network-start)` then drives it through NetVSC (DECISIONS.md D66), so the Quicklisp disk
-downloads as it does under QEMU:
-
-```powershell
-.\run-hyperv.ps1 -Genesis -Quicklisp -Network -Name DJOS-Genesis
-```
-
-Without `-Network`, `(network-start)` says `no network device`, and `quickload` loads only
-what an earlier session installed on the data disk. An image saved as `/data/djos.core`
-boots under Hyper-V as under QEMU: the firmware reads it from the data disk.
-
-With the default name, `-Genesis` would replace the disk of your `DJOS` VM;
-`-Name DJOS-Genesis` keeps the two apart. The VM gets 2 GiB. The listener also gets
-the data disk, which it reaches through StorVSC (D53) and mounts at `/data/`
-(`-NoDataDisk` leaves it off); the self-host run has none.
-As with the OS session, type in the terminal or in the VM window (`-Window`): the
-listener opens the synthetic keyboard and prints `DJOS: VMBus keyboard ready`.
-`(quit)` ends the listener, and the script turns the VM off.
-
-The VM has one processor: DJOS's SMP start-up (DECISIONS.md D45) has been tested only under
-QEMU.
+`(quit)` unmounts the volume cleanly. After a crash, a `(reboot)`, or a VM turned off
+without `(quit)`, DJOS mounts the volume read-only until Windows repairs it with
+`chkdsk X: /f` (X being the drive letter from `-MountData`).
 
 ## 6. Real hardware
 
 DJOS has not yet been tried on a physical machine. To try it, write
-`build/djos.img` to a USB stick (`dd if=build/djos.img of=/dev/sdX bs=4M conv=fsync`,
-or Rufus in DD mode), or copy `build/esp/EFI` to the root of a FAT32 stick, and boot
-the stick from the firmware's boot menu. You need:
+`build/genesis/djos-genesis.img` to a USB stick
+(`dd if=build/genesis/djos-genesis.img of=/dev/sdX bs=4M conv=fsync`, or Rufus in DD
+mode), and boot the stick from the firmware's boot menu. You need:
 
 - x86-64 with UEFI boot and **Secure Boot off**;
-- at least 512 MiB of RAM, with conventional memory covering physical
-  240 MiB-256 MiB and beyond;
+- RAM: the run scripts give the listener 2 GiB, and less is untested; conventional
+  memory covering physical 240 MiB-256 MiB and beyond;
 - a 32-bit-per-pixel GOP display mode;
 - a PS/2 keyboard, a USB keyboard with the firmware's legacy (8042) emulation, or
   COM1. There is no USB keyboard driver yet.
@@ -536,8 +497,13 @@ QEMU suites run side by side, each in its own SBCL with its own temporary direct
 the whole run takes about as long as its longest suite (`--serial` runs them one after
 another).
 [CLAUDE.md](../CLAUDE.md) lists the suites, the options (`--accel`, `--windows`,
-`--lap`, `--selfhost`) and how to run a single suite. `.\test-hyperv.ps1` (elevated)
-tests the data disk in a Hyper-V VM.
+`--lap`, `--selfhost`) and how to run a single suite.
+
+Two scripts test DJOS under Hyper-V, each in its own VM, from an elevated PowerShell:
+- `.\test-hyperv-genesis.ps1` tests StorVSC, the synthetic keyboard, the `/data/` volume
+  shared with Windows and its check by `chkdsk`;
+- `.\test-hyperv-network.ps1` (needs the internet) tests NetVSC: DHCP, DNS and HTTP, then
+  a quickload onto the StorVSC disk and a saved image booted from it.
 
 ## 8. Troubleshooting
 
@@ -547,8 +513,10 @@ tests the data disk in a Hyper-V VM.
 | `not found: C:\Program Files\qemu\...` | QEMU is elsewhere: pass `-Qemu` and `-Firmware` |
 | `OVMF firmware not found; set OVMF=` (`run-qemu.sh`) | Install OVMF or point `OVMF=` at `OVMF_CODE.fd` |
 | `... is mounted on Windows or attached to a VM` | Run `.\run-hyperv.ps1 -DismountData`, or stop the VM using the disk |
-| Data volume mounted read-only | It wasn't unmounted cleanly: `-MountData`, then `chkdsk X: /f` on Windows |
+| `DJOS: mounted ... at /data/, read-only: ...` | The volume wasn't unmounted cleanly: `-MountData`, then `chkdsk X: /f` on Windows |
 | Typing in the Hyper-V window does nothing | Check the boot log for `DJOS: VMBus keyboard ready`; without it the keyboard didn't connect. Type in the terminal (COM1) meanwhile |
+| `(network-start)` says `no network device` under Hyper-V | Start the VM with `-Network` |
+| Booting takes minutes | QEMU is emulating (TCG): use an accelerator (section 4.2) |
 | A UAC prompt on every Hyper-V run | Join *Hyper-V Administrators* (section 5.1) |
 | The build fails to find LAP | Clone https://github.com/jrm-code-project/lap as `../lap/` next to this repository |
 | `no conventional memory region holds static space and ARENA_BASE` | Too little memory, or a firmware memory map without 240-256 MiB free |

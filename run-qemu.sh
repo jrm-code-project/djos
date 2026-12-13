@@ -1,22 +1,29 @@
 #!/bin/sh
-# Boots the DJOS disk image in QEMU with UEFI firmware (OVMF).
+# Boots DJOS in QEMU with UEFI firmware (OVMF): the listener disk (build/genesis/djos-genesis.img).
+# Genesis links CLC's runtime and compiler from the disk's initrd, then the listener reads, compiles
+# and runs Common Lisp (COLD.md 6.9, DECISIONS.md D43, D97).
 #
-#   ./run-qemu.sh                   build build/djos.img if missing, then boot it in a window
+#   ./run-qemu.sh                   build the disks if missing, then boot the listener disk in a window
 #   ./run-qemu.sh --build           rebuild first
 #   ./run-qemu.sh --headless        no window: the console is the serial port in this terminal
+#   ./run-qemu.sh --quicklisp       boot build/genesis/djos-genesis-quicklisp.img instead (ASDF, UIOP
+#                                   and the Quicklisp client loaded before the listener starts)
 #   ./run-qemu.sh --data-disk PATH  use PATH as the data disk (default data/djos-data.vhdx)
 #   ./run-qemu.sh --no-data-disk    without the data disk
 #
+# MEMORY=4096 gives the machine 4 GiB (default 2048 MiB).
 # CPUS=4 gives the machine 4 CPUs (default 1); CLC's threads run on all of them (DECISIONS.md D45).
 # DJOS_QEMU_ACCEL=kvm (or hvf, whpx) runs on a hardware accelerator instead of QEMU's emulator, tcg.
 #
 # OVMF is looked for in the usual places; set OVMF=/path/to/OVMF_CODE.fd to choose one (and
 # OVMF_VARS=/path/to/OVMF_VARS.fd for its variable store), and QEMU=... for another
 # qemu-system-x86_64.  The data disk (DATA-DISK.md) is created when missing and attached as a
-# virtio-blk device; DJOS mounts its FAT32 volume at boot.
+# virtio-blk device; the listener mounts its FAT32 volume at /data/.  A virtio-net NIC on QEMU's
+# user network is attached, for (network-start).  (quit) ends the listener and the machine halts:
+# close the window; (reboot) resets it, which ends QEMU (-no-reboot).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
-image="$here/build/djos.img"
+image="$here/build/genesis/djos-genesis.img"
 build=no
 display=""
 data="$here/data/djos-data.vhdx"
@@ -24,9 +31,11 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --build) build=yes ;;
         --headless) display="-display none" ;;
+        --quicklisp) image="$here/build/genesis/djos-genesis-quicklisp.img" ;;
+        --genesis) ;;
         --data-disk) shift; data="$1" ;;
         --no-data-disk) data="" ;;
-        *) echo "usage: $0 [--build] [--headless] [--data-disk PATH | --no-data-disk]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--build] [--headless] [--quicklisp] [--data-disk PATH | --no-data-disk]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -47,10 +56,11 @@ if [ -z "$OVMF" ]; then
 fi
 if [ -z "$OVMF" ]; then echo "OVMF firmware not found; set OVMF=" >&2; exit 1; fi
 
-set -- -machine q35 -m 1024 -smp "${CPUS:-1}" -no-reboot -rtc base=localtime \
+set -- -machine q35 -m "${MEMORY:-2048}" -smp "${CPUS:-1}" -no-reboot -rtc base=localtime \
     -drive "if=pflash,format=raw,readonly=on,file=$OVMF" \
     -drive "file=$image,format=raw" \
-    -serial stdio -accel "${DJOS_QEMU_ACCEL:-tcg}"
+    -serial stdio -accel "${DJOS_QEMU_ACCEL:-tcg}" \
+    -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=on
 if [ -n "$data" ]; then
     case "$data" in /*) ;; *) data="$(pwd)/$data" ;; esac
     if [ ! -f "$data" ]; then

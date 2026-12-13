@@ -5,6 +5,25 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D97 step 2, the listener disk is the default boot (2026-12-12).
+  - `build.lisp` writes only the genesis disks (listener, Quicklisp, self-host) and, until step 3,
+    `build/lib.fasl`; no more `djos.img`, `djos.vhdx`, `build/esp/` or `build/cold/`.
+  - `run-qemu.ps1`/`run-qemu.sh` boot `djos-genesis.img` by default: a window with the framebuffer
+    console and PS/2, COM1 in the terminal, 2 GiB, the NIC, the data disk; `-Quicklisp`
+    (`--quicklisp`); `-Genesis` is accepted and does nothing.
+  - `run-hyperv.ps1` boots `djos-genesis.vhdx` by default, with `-Quicklisp`/`-SelfHost`; `-Cold` is
+    gone, and the VM is turned off whenever the boot ends.
+  - `test-hyperv.ps1` is deleted: `test-hyperv-genesis.ps1` covers StorVSC, the synthetic keyboard
+    and the data disk shared with Windows.
+  - GETTING-STARTED.md, LOADING.md, README.md and docs/README.md describe only the listener disk.
+  - Checks:
+    - `build.lisp` builds the three disk pairs;
+    - `run-qemu.ps1 -Headless -NoDataDisk` boots the disk to the listener's banner (input piped into
+      QEMU's `-serial stdio` from a script never reaches the guest on Windows, so typing was not
+      checked this way; CLC-QEMU `genesis-disk-console` and `genesis-disk-listener` type at the same
+      disk over TCP and on PS/2);
+    - the scripts parse (PowerShell parser, `sh -n`).
+
 - D97 step 1, the console checks on the listener disk (2026-12-12).
   - CLC-QEMU `genesis-disk-console` (9 checks) takes over OS-QEMU's `os-keyboard-and-framebuffer`,
     `os-vmbus-keyboard-ring`, `os-vhdx-boots-without-ps2` and `os-reboot-resets-the-machine`:
