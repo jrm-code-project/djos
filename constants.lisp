@@ -31,7 +31,7 @@
            "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
            "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
            "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+" "+FRAME-SIGRETURN+"
-           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+"))
+           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+"))
 
 (in-package "DJOS-CONSTANTS")
 
@@ -285,6 +285,9 @@ which is counted like a device's but never handed out.")
 
 (defconstant +user-limit+ #x800000000000
   "The end of ring 3's addresses: the lower half's canonical limit (D85).")
+(defconstant +pte-copy-on-write+ #x800
+  "Software bit 11 of a ring-3 page-table entry (D89): the frame is shared with another address
+space, so the entry is read-only until GENERIC-USER-UNSHARE gives the page a frame of its own.")
 (defconstant +pte-frame-mask+ #x000FFFFFFFFFF000 "The frame address bits of a page-table entry.")
 
 (defconstant +device-counters-offset+ 1024

@@ -1734,8 +1734,9 @@ and three kernel exports.
 
 ## D95. The kernel's routines move into Lisp in stages, first those that hold no lock
 
-**Status.** Accepted; stage 1 built (2026-12-12, validation-kernel-and-compiler.md). Stages 2 and
-3 wait on decisions of their own.
+**Status.** Accepted; stage 1 built (2026-12-12, validation-kernel-and-compiler.md). Stage 2's
+rule is D96, and stage 2 is under way: address-space creation, `user-map` and `user-map-frame`
+are Lisp (2026-12-12). Stage 3 waits on a decision of its own.
 
 **Context.** `kernel.lisp` is about 8,000 lines of LAP. With inline LAP (D94), CLC code can run the
 few instructions a routine needs, and clc-asm already assembles all of `kernel.lisp` (test

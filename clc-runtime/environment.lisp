@@ -270,6 +270,83 @@ outside the lock, so that no handler or debugger runs while it is held."
   "Runs BODY holding the kernel lock (D96; see %CALL-WITH-KERNEL-LOCK)."
   `(%call-with-kernel-lock (lambda () ,@body)))
 
+;;; Ring-3 address spaces (D85, D93; D95 stage 2: once kernel exports).  Page-table entries are
+;;; 64-bit words in frames of the pool, read and written through their identity addresses, under the
+;;; kernel lock.  An entry is written in one store, so that no CPU's page walk sees half of it.
+
+(defun %page-entry (address)
+  "The page-table entry at ADDRESS, an integer (a bignum when its bit 63, XD, is set)."
+  (+ (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
+
+(defun %page-entry-set (address entry)
+  "Writes the page-table entry ENTRY at ADDRESS in one 64-bit store."
+  (djos-system::%lap ((:rcx address :raw)
+                      (:rax (ldb (byte 32 0) entry) :raw)
+                      (:rdx (ldb (byte 32 32) entry) :raw))
+      nil
+    (shl :rdx 32)
+    (or :rax :rdx)
+    (mov (@ :rcx) :rax))
+  entry)
+
+(defun %kernel-pml4 ()
+  "The PML4 of the address space the running code is in (CR3's frame)."
+  (djos-system::%lap () (:rax :raw) (mov :rax :cr3) (and :rax -4096)))
+
+(defun %user-page-p (address)
+  "True when ADDRESS is a page-aligned address in ring 3's half."
+  (and (< -1 address #.djos-constants:+user-limit+) (zerop (logand address 4095))))
+
+(defun %user-table (pml4 address levels)
+  "The table LEVELS levels below PML4 on ADDRESS's way (4 gives the page's frame), each missing table
+made from a zeroed frame (present, writable, user); NIL when the pool is empty.  Under the kernel
+lock."
+  (do ((table pml4) (shift 39 (- shift 9)) (level 0 (1+ level)))
+      ((= level levels) table)
+    (let* ((entry (+ table (* 8 (ldb (byte 9 shift) address))))
+           (value (%page-entry entry)))
+      (if (logbitp 0 value)
+          (setq table (logand value #.djos-constants:+pte-frame-mask+))
+          (let ((frame (%frame-allocate)))
+            (when (zerop frame) (return nil))
+            (%page-entry-set entry (logior frame 7))
+            (setq table frame))))))
+
+(defun %address-space-create ()
+  "A new address space: the address of its PML4, a frame of the pool whose only entry is slot 511,
+the entry area, shared with the kernel's (D85); 0 when the pool is empty."
+  (%with-kernel-lock
+    (let ((pml4 (%frame-allocate)))
+      (unless (zerop pml4)
+        (%page-entry-set (+ pml4 (* 8 511)) (%page-entry (+ (%kernel-pml4) (* 8 511)))))
+      pml4)))
+
+(defun %user-map (pml4 address)
+  "Maps a zeroed frame of the pool for ring 3 at ADDRESS, a lower-half page (present, writable,
+user, executable), making the tables on the way, unless a page is mapped there already.  Returns
+the page's frame (its identity address), or 0 when ADDRESS is not a lower-half page or the pool is
+empty."
+  (if (%user-page-p address)
+      (%with-kernel-lock (or (%user-table pml4 address 4) 0))
+      0))
+
+(defun %user-map-frame (pml4 address frame)
+  "Maps FRAME, a filled frame of the pool, at ADDRESS for ring 3, read-only and copy-on-write, and
+counts it up (D93); the entry is written once, so no thread sees the page before its bytes.  Returns
+FRAME, or 0 when a page is mapped there already, ADDRESS is not a lower-half page or the pool is
+empty."
+  (if (%user-page-p address)
+      (%with-kernel-lock
+        (let ((table (%user-table pml4 address 3)))
+          (if (null table)
+              0
+              (let ((entry (+ table (* 8 (ldb (byte 9 12) address)))))
+                (cond ((logbitp 0 (%page-entry entry)) 0)
+                      (t (%frame-retain frame)
+                         (%page-entry-set entry (logior frame #.(logior 5 djos-constants:+pte-copy-on-write+)))
+                         frame))))))
+      0))
+
 (defun %interrupt-counter-address (vector)
   ;; the word the kernel's raw handler of device VECTOR counts its interrupts in (D47)
   (+ (%interrupt-state) #.djos-constants:+device-counters-offset+ (* 8 vector)))

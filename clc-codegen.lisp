@@ -1907,18 +1907,6 @@ inlining and macros may emit one %LAP form more than once in a unit."
 
 ;;; Ring 3 (D85, STRATEGY.md M11 step 2): address spaces, their pages and ring-3 threads.
 
-(defprim djos-system::%address-space-create (0) (args ctx)
-  ;; a new address space: the address of its PML4, or 0 (export GENERIC-ADDRESS-SPACE-CREATE)
-  (emit '(call :generic-address-space-create) '(shl :rax 1))
-  (single ctx))
-
-(defprim djos-system::%user-map (2) (args ctx)
-  ;; (%user-map pml4 address): maps a zeroed page for ring 3 at ADDRESS, a page-aligned lower-half
-  ;; address, unless one is mapped there; the page's frame (its identity address), or 0
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-user-map) '(shl :rax 1))
-  (pa-end) (single ctx))
-
 (defprim djos-system::%user-thread-create (4) (args ctx)
   ;; (%user-thread-create pml4 rip rsp thread): a thread in ring 3 in that address space, starting at
   ;; RIP with RSP and every other register 0, whose Lisp object is THREAD (or 0); its block, or 0
@@ -1992,18 +1980,17 @@ inlining and macros may emit one %LAP form more than once in a unit."
   (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-user-unshare) '(shl :rax 1))
   (pa-end) (single ctx))
 
+(defprim djos-system::%frame-allocate (0) (args ctx)
+  ;; D95 stage 2: a zeroed 4 KiB frame of the pool (its identity address), or 0 when the pool is
+  ;; empty.  Only inside %WITH-KERNEL-LOCK: kernel export GENERIC-FRAME-ALLOCATE expects the lock.
+  (pa-begin)
+  (emit '(call :generic-frame-allocate) '(shl :rax 1))
+  (pa-end) (single ctx))
+
 (defprim djos-system::%frame-retain (1) (args ctx)
   ;; (%frame-retain frame): counts up a frame the page cache keeps (D93)
   (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(call :generic-frame-retain) `(mov :eax ,+nil+))
-  (pa-end) (single ctx))
-
-(defprim djos-system::%user-map-frame (3) (args ctx)
-  ;; (%user-map-frame pml4 address frame): maps the filled FRAME at ADDRESS read-only and
-  ;; copy-on-write, counted up, in one entry write (D93); the frame, or 0 when a page is there
-  ;; already or the pool is empty
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(mov :rdx :r9) '(call :generic-user-map-frame) '(shl :rax 1))
   (pa-end) (single ctx))
 
 (defprim djos-system::%frame-release (1) (args ctx)

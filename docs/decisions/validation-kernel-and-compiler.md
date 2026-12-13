@@ -5,6 +5,22 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D95 stage 2, the mapping routines in Lisp (2026-12-12).
+  - `%address-space-create`, `%user-map` and `%user-map-frame` (environment.lisp) replace
+    `GENERIC-ADDRESS-SPACE-CREATE`, `GENERIC-USER-MAP` and `GENERIC-USER-MAP-FRAME`.
+  - They run under `%with-kernel-lock` (D96) and allocate tables through the new export
+    `GENERIC-FRAME-ALLOCATE`.
+  - Each page-table entry is written in one 64-bit store (`%page-entry-set`, a `%lap`
+    `mov [rcx], rax`), so the D93 rule holds: a filled frame is mapped in one entry write.
+  - `+pte-copy-on-write+` moved to `DJOS-CONSTANTS`.
+  - Tests:
+    - `high-frames` (frames above 4 GiB, so entries with a high half), `ring3-thread`,
+      `elf-program`, `process-lifetime`, `threads-and-signals`, `dynamic-programs`,
+      `glibc-programs`, `shell-scripts`, `shared-file-pages`, `mapped-files`, `go-program`,
+      `busybox-on-volumes`, `job-control`, `kernel-lock-sections` and
+      `runtime-build-fixed-point`;
+    - the full run with `--selfhost`, 2,030 checks.
+
 - Lisp holding the kernel lock (D96, 2026-12-12).
   - CLC-QEMU `kernel-lock-sections` (8 checks, `-smp 4`):
     - RFLAGS.IF is 1, then 0 inside a section and inside nested ones, and 1 after;

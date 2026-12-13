@@ -14,7 +14,7 @@
                 "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
                 "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+"
                 "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+"
-                "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+"
+                "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+"
                 "+THREAD-BLOCK-BYTES+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+")
   (:export "KERNEL-PROGRAM" "BUILD-KERNEL!" "*TEST-FUNCTION*" "*TEST-ARGUMENT*"
            "*QEMU-ACCELERATOR*" "QEMU-ACCELERATOR-ARGUMENTS"))
@@ -1511,9 +1511,6 @@ it when the page is unmapped.")
 (defconstant +pte-region+ #x400
   "Software bit 10 of a region page's entry (D70): a region maps the page, present or not.")
 
-(defconstant +pte-copy-on-write+ #x800
-  "Software bit 11 of a ring-3 page-table entry (D89): the frame is shared with another address
-space, so the entry is read-only until GENERIC-USER-UNSHARE gives the page a frame of its own.")
 
 (defconstant +stop-vector+ #xF0
   "VEC_IPI_STOP (OS.md 4.1, 8): parks the CPU's thread while another CPU collects (GC.md 9.1).")
@@ -2997,61 +2994,6 @@ on thread 0 alone."
       (xor :eax :eax)
       (call :kunlock)
       (ret)
-      ;; USER-MAP-FRAME (export GENERIC-USER-MAP-FRAME; D93): RAX = a PML4, RCX = a page-aligned
-      ;; lower-half address, RDX = a frame of the pool, filled.  Maps the frame there for ring 3,
-      ;; read-only and copy-on-write, and counts it up, making the tables on the way as USER-MAP
-      ;; does; the entry is written once, so no thread sees the page before its bytes.  Returns
-      ;; RAX = the frame, or 0 when a page is mapped there already, the address is not a lower-half
-      ;; page or the pool is empty.
-      (:label :user-map-frame)
-      (mov :r10 #x800000000000)
-      (cmp :rcx :r10)
-      (jae :user-map-frame-bad)
-      (test :ecx 4095)
-      (jne :user-map-frame-bad)
-      (call :klock)
-      (push :rdx)
-      (mov :rsi :rax)
-      (mov :r8 :rcx)
-      ,@(mappend (lambda (shift)
-                   `((mov :r9 :r8)
-                     (shr :r9 ,shift)
-                     (and :r9d 511)
-                     (shl :r9 3)
-                     (add :r9 :rsi)
-                     (mov :rax (@ :r9))
-                     (test :al 1)
-                     (jne ,(intern (format nil "USER-MAP-FRAME-~D" shift) "KEYWORD"))
-                     (call :frame-allocate)
-                     (test :rax :rax)
-                     (je :user-map-frame-full)
-                     (or :rax 7)                ; present, writable, user
-                     (mov (@ :r9) :rax)
-                     (:label ,(intern (format nil "USER-MAP-FRAME-~D" shift) "KEYWORD"))
-                     (mov :rsi ,+pte-frame-mask+)
-                     (and :rsi :rax)))
-                 '(39 30 21))
-      (mov :r9 :r8)
-      (shr :r9 12)
-      (and :r9d 511)
-      (shl :r9 3)
-      (add :r9 :rsi)
-      (test :byte (@ :r9) 1)
-      (jne :user-map-frame-full)         ; a page is there already
-      (mov :rax (@ :rsp))
-      (call :frame-count-up)
-      (pop :rax)
-      (mov :rdi :rax)
-      (or :rdi ,(logior 5 +pte-copy-on-write+)) ; present, user, copy-on-write
-      (mov (@ :r9) :rdi)
-      (call :kunlock)
-      (ret)
-      (:label :user-map-frame-full)
-      (add :rsp 8)
-      (call :kunlock)
-      (:label :user-map-frame-bad)
-      (xor :eax :eax)
-      (ret)
       ;; FRAME-RETAIN (export GENERIC-FRAME-RETAIN; D93): RAX = a frame of the pool that one more
       ;; holder keeps (the page cache): counted up.
       (:label :frame-retain)
@@ -3065,61 +3007,6 @@ on thread 0 alone."
       (call :klock)
       (call :frame-free)
       (call :kunlock)
-      (ret)
-      ;; ADDRESS-SPACE-CREATE (export GENERIC-ADDRESS-SPACE-CREATE; D85): RAX = a new PML4, a frame of
-      ;; the pool whose only entry is slot 511, the entry area, shared with the kernel's; 0 when the
-      ;; pool is empty.  Its frames are not given back yet (STRATEGY.md M11 step 5).
-      (:label :address-space-create)
-      (call :klock)
-      (call :frame-allocate)
-      (test :rax :rax)
-      (je :address-space-done)
-      (mov :rcx :cr3)
-      (and :rcx -4096)
-      (mov :rdx (@ (+ :rcx ,(* 8 511))))
-      (mov (@ (+ :rax ,(* 8 511))) :rdx)
-      (:label :address-space-done)
-      (call :kunlock)
-      (ret)
-      ;; USER-MAP (export GENERIC-USER-MAP; D85): RAX = a PML4, RCX = a page-aligned address in the
-      ;; lower half.  Maps a zeroed frame of the pool there for ring 3 (present, writable, user,
-      ;; executable), making the tables on the way, unless a page is mapped there already.  Returns
-      ;; RAX = the page's frame, whose identity address the kernel reads and writes it through, or 0
-      ;; when the address is not a lower-half page or the pool is empty.
-      (:label :user-map)
-      (mov :rdx #x800000000000)
-      (cmp :rcx :rdx)
-      (jae :user-map-bad)
-      (test :ecx 4095)
-      (jne :user-map-bad)
-      (call :klock)
-      (mov :rsi :rax)
-      (mov :r8 :rcx)
-      ,@(mappend (lambda (shift)
-                   `((mov :r9 :r8)
-                     (shr :r9 ,shift)
-                     (and :r9d 511)
-                     (shl :r9 3)
-                     (add :r9 :rsi)
-                     (mov :rax (@ :r9))
-                     (test :al 1)
-                     (jne ,(intern (format nil "USER-MAP-~D" shift) "KEYWORD"))
-                     (call :frame-allocate)
-                     (test :rax :rax)
-                     (je :user-map-full)
-                     (or :rax 7)                ; present, writable, user
-                     (mov (@ :r9) :rax)
-                     (:label ,(intern (format nil "USER-MAP-~D" shift) "KEYWORD"))
-                     (mov :rsi ,+pte-frame-mask+)
-                     (and :rsi :rax)))
-                 '(39 30 21 12))
-      (mov :rax :rsi)
-      (call :kunlock)
-      (ret)
-      (:label :user-map-full)
-      (call :kunlock)
-      (:label :user-map-bad)
-      (xor :eax :eax)
       (ret)
       ;; a new thread's first instruction: (funcall function), then exit
       (:label :thread-start)
@@ -4888,8 +4775,6 @@ label unique.  Keeps every other register."
     ("GENERIC-RESOLVE-NAME" :resolve-name-address)
     ("GENERIC-THREAD-CREATE" :thread-create)
     ("GENERIC-USER-THREAD-CREATE" :user-thread-create)
-    ("GENERIC-ADDRESS-SPACE-CREATE" :address-space-create)
-    ("GENERIC-USER-MAP" :user-map)
     ("GENERIC-USER-COPY" :user-copy)
     ("GENERIC-USER-UNMAP" :user-unmap)
     ("GENERIC-USER-THREAD-CLONE" :user-thread-clone)
@@ -4898,13 +4783,13 @@ label unique.  Keeps every other register."
     ("GENERIC-ADDRESS-SPACE-FORK" :address-space-fork)
     ("GENERIC-USER-UNSHARE" :user-unshare)
     ("GENERIC-FRAME-RETAIN" :frame-retain)
-    ("GENERIC-USER-MAP-FRAME" :user-map-frame)
     ("GENERIC-FRAME-RELEASE" :frame-release)
     ("GENERIC-THREAD-YIELD" :thread-yield)
     ("GENERIC-PA-YIELD" :pa-yield)
     ("GENERIC-WAIT-WORD" :wait-word)
     ("GENERIC-KERNEL-LOCK" :klock)
-    ("GENERIC-KERNEL-UNLOCK" :kunlock)))
+    ("GENERIC-KERNEL-UNLOCK" :kunlock)
+    ("GENERIC-FRAME-ALLOCATE" :frame-allocate)))
 
 (defparameter *member-table* (static-address :member-table)
   "Loaded bundle members: a count, then (object address, text address) pairs (COLD.md 6.3).")
