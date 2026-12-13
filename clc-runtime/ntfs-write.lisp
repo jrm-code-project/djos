@@ -25,10 +25,6 @@
 
 ;;; ---- octets
 
-(defun %ntfs-set-u32 (v i n)
-  (%ntfs-set-u16 v i (logand n #xFFFF)) (%ntfs-set-u16 v (+ i 2) (logand (ash n -16) #xFFFF)))
-(defun %ntfs-set-u64 (v i n)
-  (%ntfs-set-u32 v i (logand n #xFFFFFFFF)) (%ntfs-set-u32 v (+ i 4) (logand (ash n -32) #xFFFFFFFF)))
 (defun %ntfs-align8 (n) (* 8 (ceiling n 8)))
 
 (defun %ntfs-filetime (universal-time) (* (+ universal-time 9435484800) 10000000))
@@ -39,7 +35,7 @@
 (defun %ntfs-utf16-octets (string)
   (let* ((units (%ntfs-units string)) (v (%ntfs-octets (* 2 (length units)))))
     (let ((i 0))
-      (dolist (u units) (%ntfs-set-u16 v i u) (setq i (+ i 2))))
+      (dolist (u units) (%put-u16 v i u) (setq i (+ i 2))))
     v))
 
 ;;; ---- the device
@@ -64,15 +60,15 @@ through its runs; every cluster written must be allocated."
 (defun %ntfs-unfix (v size)
   "A copy of the multi-sector record V (SIZE bytes, fixups applied) for the disk, with its update
 sequence number incremented (in V too) and the last two bytes of each 512-byte stride stood in for."
-  (let* ((usa (%ntfs-u16 v 4)) (count (%ntfs-u16 v 6))
-         (usn (let ((u (+ (%ntfs-u16 v usa) 1))) (if (or (= u #x10000) (= u #xFFFF)) 1 u)))
+  (let* ((usa (%u16 v 4)) (count (%u16 v 6))
+         (usn (let ((u (+ (%u16 v usa) 1))) (if (or (= u #x10000) (= u #xFFFF)) 1 u)))
          (disk (subseq v 0 size)))
-    (%ntfs-set-u16 v usa usn)
-    (%ntfs-set-u16 disk usa usn)
+    (%put-u16 v usa usn)
+    (%put-u16 disk usa usn)
     (do ((k 1 (+ k 1))) ((>= k count))
       (let ((end (- (* 512 k) 2)))
         (setf (aref disk (+ usa (* 2 k))) (aref v end) (aref disk (+ usa (* 2 k) 1)) (aref v (+ end 1)))
-        (%ntfs-set-u16 disk end usn)))
+        (%put-u16 disk end usn)))
     disk))
 
 ;;; ---- MFT records
@@ -96,7 +92,7 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
     (and (%ntfs-magic-p v 0 "FILE")
          (handler-case (%ntfs-fixup v 0 size "FILE") (ntfs-error () nil)))))
 
-(defun %ntfs-sequence (v) (%ntfs-u16 v #x10))
+(defun %ntfs-sequence (v) (%u16 v #x10))
 
 (defun %ntfs-reference-of (fs n) (%ntfs-reference n (%ntfs-sequence (%ntfs-record fs n))))
 
@@ -104,28 +100,28 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
 
 (defun %ntfs-blobs (v)
   "The attributes of record V as fresh octet vectors, in order."
-  (let ((i (%ntfs-u16 v #x14)) (blobs '()))
-    (do () ((or (> (+ i 8) (length v)) (= (%ntfs-u32 v i) #xFFFFFFFF)) (nreverse blobs))
-      (let ((length (%ntfs-u32 v (+ i 4))))
+  (let ((i (%u16 v #x14)) (blobs '()))
+    (do () ((or (> (+ i 8) (length v)) (= (%u32 v i) #xFFFFFFFF)) (nreverse blobs))
+      (let ((length (%u32 v (+ i 4))))
         (when (or (< length 24) (> (+ i length) (length v))) (%ntfs-error "bad attribute length ~D" length))
         (push (subseq v i (+ i length)) blobs)
         (setq i (+ i length))))))
 
-(defun %ntfs-blob-type (b) (%ntfs-u32 b 0))
+(defun %ntfs-blob-type (b) (%u32 b 0))
 (defun %ntfs-blob-name (b)
-  (let ((n (aref b 9))) (if (zerop n) "" (%ntfs-utf16 b (%ntfs-u16 b 10) n))))
+  (let ((n (aref b 9))) (if (zerop n) "" (%ntfs-utf16 b (%u16 b 10) n))))
 (defun %ntfs-blob-resident-p (b) (zerop (aref b 8)))
 (defun %ntfs-blob-value (b)
-  (let ((o (%ntfs-u16 b 20))) (subseq b o (+ o (%ntfs-u32 b 16)))))
+  (let ((o (%u16 b 20))) (subseq b o (+ o (%u32 b 16)))))
 (defun %ntfs-blob-is (b type &optional (name "")) (and (= (%ntfs-blob-type b) type) (string= (%ntfs-blob-name b) name)))
 (defun %ntfs-blob-attr (b)
   "The reader's attribute for blob B."
   (%ntfs-merge (%ntfs-record-attributes (let ((v (%ntfs-octets (+ (length b) 8))))
                                      (replace v b)
-                                     (%ntfs-set-u32 v (length b) #xFFFFFFFF)
+                                     (%put-u32 v (length b) #xFFFFFFFF)
                                      ;; a record whose first attribute is at 0: put B at the header's offset
                                      (let ((r (%ntfs-octets (+ (length v) #x38))))
-                                       (%ntfs-set-u16 r #x14 #x38)
+                                       (%put-u16 r #x14 #x38)
                                        (replace r v :start1 #x38)
                                        r)))))
 
@@ -136,9 +132,9 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
   (let* ((nm (%ntfs-name-blob-part name))
          (value-offset (%ntfs-align8 (+ #x18 (length nm))))
          (b (%ntfs-octets (%ntfs-align8 (+ value-offset (length value))))))
-    (%ntfs-set-u32 b 0 type) (%ntfs-set-u32 b 4 (length b))
-    (setf (aref b 9) (floor (length nm) 2)) (%ntfs-set-u16 b 10 #x18) (%ntfs-set-u16 b 12 flags)
-    (%ntfs-set-u32 b 16 (length value)) (%ntfs-set-u16 b 20 value-offset) (setf (aref b 22) (if indexed 1 0))
+    (%put-u32 b 0 type) (%put-u32 b 4 (length b))
+    (setf (aref b 9) (floor (length nm) 2)) (%put-u16 b 10 #x18) (%put-u16 b 12 flags)
+    (%put-u32 b 16 (length value)) (%put-u16 b 20 value-offset) (setf (aref b 22) (if indexed 1 0))
     (replace b nm :start1 #x18) (replace b value :start1 value-offset)
     b))
 
@@ -169,16 +165,16 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
          (runs-offset (%ntfs-align8 (+ #x40 (length nm))))
          (clusters (fold-left (lambda (sum r) (+ sum (second r))) 0 runs))
          (b (%ntfs-octets (%ntfs-align8 (+ runs-offset (length encoded))))))
-    (%ntfs-set-u32 b 0 type) (%ntfs-set-u32 b 4 (length b)) (setf (aref b 8) 1)
-    (setf (aref b 9) (floor (length nm) 2)) (%ntfs-set-u16 b 10 #x40) (%ntfs-set-u16 b 12 flags)
-    (%ntfs-set-u64 b #x10 0) (%ntfs-set-u64 b #x18 (- clusters 1)) (%ntfs-set-u16 b #x20 runs-offset)
-    (%ntfs-set-u64 b #x28 (* clusters cluster-bytes)) (%ntfs-set-u64 b #x30 data-size) (%ntfs-set-u64 b #x38 initialized)
+    (%put-u32 b 0 type) (%put-u32 b 4 (length b)) (setf (aref b 8) 1)
+    (setf (aref b 9) (floor (length nm) 2)) (%put-u16 b 10 #x40) (%put-u16 b 12 flags)
+    (%put-u64 b #x10 0) (%put-u64 b #x18 (- clusters 1)) (%put-u16 b #x20 runs-offset)
+    (%put-u64 b #x28 (* clusters cluster-bytes)) (%put-u64 b #x30 data-size) (%put-u64 b #x38 initialized)
     (replace b nm :start1 #x40) (replace b encoded :start1 runs-offset)
     b))
 
 (defun %ntfs-blob-runs (b)
   "The runs of the non-resident blob B, a list of (vcn count lcn)."
-  (%ntfs-decode-runs b (%ntfs-u16 b #x20) (%ntfs-u64 b #x10)))
+  (%ntfs-decode-runs b (%u16 b #x20) (%u64 b #x10)))
 
 (defun %ntfs-blob-before-p (fs a b)
   "True if attribute A goes before B in a record: by type, then by name (the unnamed first), upcased."
@@ -196,9 +192,9 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
 (defun %ntfs-build-record (fs v blobs)
   "Record V with its attributes replaced by BLOBS (sorted by type and name, kept in order otherwise; a blob
 whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do not fit."
-  (let* ((size (%nv-record-bytes fs)) (start (%ntfs-u16 v #x14))
+  (let* ((size (%nv-record-bytes fs)) (start (%u16 v #x14))
          (out (%ntfs-octets size))
-         (next-id (%ntfs-u16 v #x28))
+         (next-id (%u16 v #x28))
          (blobs (stable-sort (copy-list blobs) (lambda (a b) (%ntfs-blob-before-p fs a b))))
          (end (+ start (fold-left (lambda (sum b) (+ sum (length b))) 0 blobs))))
     (when (> (+ end 8) size) (return-from %ntfs-build-record nil))
@@ -206,16 +202,16 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
     (let ((i start))
       (dolist (b blobs)
         (replace out b :start1 i)
-        (when (= (%ntfs-u16 b 14) #xFFFF)
-          (%ntfs-set-u16 out (+ i 14) next-id)
+        (when (= (%u16 b 14) #xFFFF)
+          (%put-u16 out (+ i 14) next-id)
           (setq next-id (+ next-id 1)))
         (setq i (+ i (length b)))))
-    (%ntfs-set-u32 out end #xFFFFFFFF)
-    (%ntfs-set-u32 out #x18 (+ end 8))
-    (%ntfs-set-u16 out #x28 next-id)
+    (%put-u32 out end #xFFFFFFFF)
+    (%put-u32 out #x18 (+ end 8))
+    (%put-u16 out #x28 next-id)
     out))
 
-(defun %ntfs-new-blob (b) "B, to be given a fresh attribute id." (%ntfs-set-u16 b 14 #xFFFF) b)
+(defun %ntfs-new-blob (b) "B, to be given a fresh attribute id." (%put-u16 b 14 #xFFFF) b)
 
 (defun %ntfs-rewrite-record (fs n v blobs)
   "Writes record N as V with the attributes BLOBS; an error when they do not fit."
@@ -317,10 +313,10 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
   "A record N not in use, of SEQUENCE."
   (let ((v (%ntfs-octets (%nv-record-bytes fs))))
     (replace v (map 'vector #'char-code "FILE"))
-    (%ntfs-set-u16 v 4 #x30) (%ntfs-set-u16 v 6 (+ 1 (floor (length v) 512)))
-    (%ntfs-set-u16 v #x10 sequence) (%ntfs-set-u16 v #x14 #x38)
-    (%ntfs-set-u32 v #x18 #x40) (%ntfs-set-u32 v #x1C (length v)) (%ntfs-set-u32 v #x2C n)
-    (%ntfs-set-u32 v #x38 #xFFFFFFFF)
+    (%put-u16 v 4 #x30) (%put-u16 v 6 (+ 1 (floor (length v) 512)))
+    (%put-u16 v #x10 sequence) (%put-u16 v #x14 #x38)
+    (%put-u32 v #x18 #x40) (%put-u32 v #x1C (length v)) (%put-u32 v #x2C n)
+    (%put-u32 v #x38 #xFFFFFFFF)
     v))
 
 (defun %ntfs-grow-mft (fs)
@@ -331,7 +327,7 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
     (when (find-if (lambda (b) (= (%ntfs-blob-type b) #x20)) blobs)
       (%ntfs-error "the $MFT has an attribute list: DJOS does not grow it"))
     (let* ((runs (%ntfs-blob-runs data))
-           (records (floor (%ntfs-u64 data #x30) size))
+           (records (floor (%u64 data #x30) size))
            (count (ceiling (* 64 size) cb))
            (last (car (last runs)))
            (new (%ntfs-allocate fs count (and (third last) (+ (third last) (second last)))))
@@ -353,7 +349,7 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
                         all))
             (bytes (* (+ clusters count) cb)))
         (let ((blob (%ntfs-nonresident-blob #x80 "" joined bytes :cluster-bytes cb)))
-          (%ntfs-set-u16 blob 14 (%ntfs-u16 data 14))
+          (%put-u16 blob 14 (%u16 data 14))
           (%ntfs-rewrite-record fs 0 v (substitute blob data blobs))
           (setf (%nv-mft fs) (%ntfs-blob-attr blob)))))))
 
@@ -364,7 +360,7 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
       (do ((n 24 (+ n 1))) ((>= n records))
         (when (%ntfs-record-free-p fs n)
           (let ((old (%ntfs-raw-record fs n)))
-            (unless (and old (logtest (%ntfs-u16 old #x16) 1))   ; in use after all: leave it
+            (unless (and old (logtest (%u16 old #x16) 1))   ; in use after all: leave it
               (%ntfs-mark-record fs n t)
               (return-from %ntfs-allocate-record
                 (values n (let ((s (if old (%ntfs-sequence old) 0))) (if (zerop s) 1 s))))))))
@@ -373,8 +369,8 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
 (defun %ntfs-free-record (fs n)
   "Marks record N not in use (its sequence number incremented) and free."
   (let ((v (copy-seq (%ntfs-raw-record fs n))))
-    (%ntfs-set-u16 v #x16 0)
-    (%ntfs-set-u16 v #x10 (let ((s (+ (%ntfs-sequence v) 1))) (if (> s #xFFFF) 1 s)))
+    (%put-u16 v #x16 0)
+    (%put-u16 v #x10 (let ((s (+ (%ntfs-sequence v) 1))) (if (> s #xFFFF) 1 s)))
     (%ntfs-write-record fs n v)
     (remhash n (%nv-records fs))
     (%ntfs-mark-record fs n nil)))
@@ -392,7 +388,7 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
            (bits (%nv-mft-bitmap fs)))
       (if (%ntfs-blob-resident-p blob)
           (let ((new (copy-seq blob)))
-            (replace new bits :start1 (%ntfs-u16 blob 20) :end2 (%ntfs-u32 blob 16))
+            (replace new bits :start1 (%u16 blob 20) :end2 (%u32 blob 16))
             (%ntfs-rewrite-record fs 0 v (substitute new blob blobs :test #'equalp)))
           (let ((a (%ntfs-blob-attr blob)))
             (%ntfs-attr-write fs a 0 (let ((out (%ntfs-octets (* 512 (ceiling (length bits) 512)))))
@@ -414,8 +410,8 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
          (pages (mapcan (lambda (o)
                           (let ((v (%ntfs-read-range fs log o 4096)))
                             (when (%ntfs-magic-p v 0 "RSTR")
-                              (let ((area (%ntfs-u16 v 24)))
-                                (list (cons (%ntfs-u64 v area) (logtest (%ntfs-u16 v (+ area 14)) 2)))))))
+                              (let ((area (%u16 v 24)))
+                                (list (cons (%u64 v area) (logtest (%u16 v (+ area 14)) 2)))))))
                         '(0 4096))))
     (or (null pages)                    ; emptied (all #xFF), as ntfs-3g leaves it
         (cdr (first (sort pages #'> :key #'car))))))
@@ -437,8 +433,8 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
   (let* ((v (copy-seq (%ntfs-record fs 3))) (blobs (%ntfs-blobs v))
          (info (or (find-if (lambda (b) (%ntfs-blob-is b #x70)) blobs) (%ntfs-error "no $VOLUME_INFORMATION")))
          (new (copy-seq info))
-         (o (+ (%ntfs-u16 info 20) 10)))
-    (%ntfs-set-u16 new o (if dirty (logior (%ntfs-u16 info o) 1) (logand (%ntfs-u16 info o) (lognot 1))))
+         (o (+ (%u16 info 20) 10)))
+    (%put-u16 new o (if dirty (logior (%u16 info o) 1) (logand (%u16 info o) (lognot 1))))
     (%ntfs-rewrite-record fs 3 v (substitute new info blobs))))
 
 (defun %ntfs-begin-changes (fs)
@@ -473,17 +469,17 @@ caches are dropped (what reached the disk stays: the volume is marked dirty)."
 
 (defun %ntfs-si-value (time attributes security-id)
   (let ((v (%ntfs-octets 72)))
-    (dolist (o '(0 8 16 24)) (%ntfs-set-u64 v o time))
-    (%ntfs-set-u32 v 32 attributes)
-    (%ntfs-set-u32 v 52 security-id)
+    (dolist (o '(0 8 16 24)) (%put-u64 v o time))
+    (%put-u32 v 32 attributes)
+    (%put-u32 v 52 security-id)
     v))
 
 (defun %ntfs-fn-value (parent-reference name namespace time allocated size attributes)
   (let* ((nm (%ntfs-utf16-octets name)) (v (%ntfs-octets (+ #x42 (length nm)))))
     (when (> (length nm) 510) (%ntfs-error "the name ~A is too long" name))
-    (%ntfs-set-u64 v 0 parent-reference)
-    (dolist (o '(8 16 24 32)) (%ntfs-set-u64 v o time))
-    (%ntfs-set-u64 v #x28 allocated) (%ntfs-set-u64 v #x30 size) (%ntfs-set-u32 v #x38 attributes)
+    (%put-u64 v 0 parent-reference)
+    (dolist (o '(8 16 24 32)) (%put-u64 v o time))
+    (%put-u64 v #x28 allocated) (%put-u64 v #x30 size) (%put-u32 v #x38 attributes)
     (setf (aref v #x40) (floor (length nm) 2) (aref v #x41) namespace)
     (replace v nm :start1 #x42)
     v))
@@ -501,16 +497,16 @@ it (a Win32 name without one is an error to chkdsk on a volume that makes 8.3 na
 attributes CLEAR-ATTRIBUTES cleared."
   (mapcar (lambda (b)
             (if (%ntfs-blob-is b #x10)
-                (let ((new (copy-seq b)) (o (%ntfs-u16 b 20)))
-                  (dolist (k '(8 16 24)) (%ntfs-set-u64 new (+ o k) time))
-                  (%ntfs-set-u32 new (+ o 32) (logand (%ntfs-u32 b (+ o 32)) (lognot clear-attributes)))
+                (let ((new (copy-seq b)) (o (%u16 b 20)))
+                  (dolist (k '(8 16 24)) (%put-u64 new (+ o k) time))
+                  (%put-u32 new (+ o 32) (logand (%u32 b (+ o 32)) (lognot clear-attributes)))
                   new)
                 b))
           blobs))
 
 (defun %ntfs-security-id (fs n)
   (let ((si (find-if (lambda (b) (%ntfs-blob-is b #x10)) (%ntfs-blobs (%ntfs-record fs n)))))
-    (if (and si (>= (%ntfs-u32 si 16) 56)) (%ntfs-u32 si (+ (%ntfs-u16 si 20) 52)) 0)))
+    (if (and si (>= (%u32 si 16) 56)) (%u32 si (+ (%u16 si 20) 52)) 0)))
 
 (defun %ntfs-fn-blobs (fs n)
   "The $FILE_NAME blobs of the base record of file N."
@@ -522,14 +518,14 @@ attributes CLEAR-ATTRIBUTES cleared."
   "The entries of directory N in index order: a list of (reference key-octets)."
   (let ((items '()))
     (%ntfs-map-directory fs n (lambda (v key)
-                                (push (list (%ntfs-u64 v (- key 16)) (subseq v key (+ key (%ntfs-u16 v (- key 6)))))
+                                (push (list (%u64 v (- key 16)) (subseq v key (+ key (%u16 v (- key 6)))))
                                       items)))
     (nreverse items)))
 
 (defun %ntfs-collate (fs a b)
   "True if the $FILE_NAME key A collates before key B: by name, upcased, then as it is."
   (let ((la (aref a #x40)) (lb (aref b #x40)))
-    (flet ((unit (v k) (%ntfs-u16 v (+ #x42 (* 2 k)))))
+    (flet ((unit (v k) (%u16 v (+ #x42 (* 2 k)))))
       (dotimes (k (min la lb))
         (let ((x (%ntfs-upcase-unit fs (unit a k))) (y (%ntfs-upcase-unit fs (unit b k))))
           (cond ((< x y) (return-from %ntfs-collate t)) ((> x y) (return-from %ntfs-collate nil)))))
@@ -554,13 +550,13 @@ last entry, pointing to END-CHILD."
     (dolist (item items)
       (destructuring-bind (reference key child) item
         (let ((length (%ntfs-entry-bytes key child)))
-          (%ntfs-set-u64 out i reference) (%ntfs-set-u16 out (+ i 8) length) (%ntfs-set-u16 out (+ i 10) (length key))
-          (%ntfs-set-u32 out (+ i 12) (if child 1 0))
+          (%put-u64 out i reference) (%put-u16 out (+ i 8) length) (%put-u16 out (+ i 10) (length key))
+          (%put-u32 out (+ i 12) (if child 1 0))
           (replace out key :start1 (+ i 16))
-          (when child (%ntfs-set-u64 out (+ i length -8) (funcall vcn-of child)))
+          (when child (%put-u64 out (+ i length -8) (funcall vcn-of child)))
           (setq i (+ i length)))))
-    (%ntfs-set-u16 out (+ i 8) (if end-child 24 16)) (%ntfs-set-u32 out (+ i 12) (if end-child 3 2))
-    (when end-child (%ntfs-set-u64 out (+ i 16) (funcall vcn-of end-child)))
+    (%put-u16 out (+ i 8) (if end-child 24 16)) (%put-u32 out (+ i 12) (if end-child 3 2))
+    (when end-child (%put-u64 out (+ i 16) (funcall vcn-of end-child)))
     out))
 
 (defun %ntfs-pack-level (items end-child capacity first-node)
@@ -593,11 +589,11 @@ end-child), and the lifted entries, each pointing to the node before it."
          (entries (%ntfs-node-octets (first node) (second node) vcn-of)))
     (when (> (+ entries-at (length entries)) size) (%ntfs-error "an index entry does not fit"))
     (replace v (map 'vector #'char-code "INDX"))
-    (%ntfs-set-u16 v 4 #x28) (%ntfs-set-u16 v 6 count) (%ntfs-set-u64 v #x10 vcn)
-    (%ntfs-set-u32 v header (- entries-at header))
-    (%ntfs-set-u32 v (+ header 4) (+ (- entries-at header) (length entries)))
-    (%ntfs-set-u32 v (+ header 8) (- size header))
-    (%ntfs-set-u32 v (+ header 12) (if (or (second node) (some #'third (first node))) 1 0))
+    (%put-u16 v 4 #x28) (%put-u16 v 6 count) (%put-u64 v #x10 vcn)
+    (%put-u32 v header (- entries-at header))
+    (%put-u32 v (+ header 4) (+ (- entries-at header) (length entries)))
+    (%put-u32 v (+ header 8) (- size header))
+    (%put-u32 v (+ header 12) (if (or (second node) (some #'third (first node))) 1 0))
     (replace v entries :start1 entries-at)
     v))
 
@@ -605,8 +601,8 @@ end-child), and the lifted entries, each pointing to the node before it."
   (let* ((entries (%ntfs-node-octets items end-child vcn-of))
          (v (%ntfs-octets (+ 32 (length entries)))))
     (replace v root-head :end2 16)
-    (%ntfs-set-u32 v 16 16) (%ntfs-set-u32 v 20 (+ 16 (length entries))) (%ntfs-set-u32 v 24 (+ 16 (length entries)))
-    (%ntfs-set-u32 v 28 (if end-child 1 0))
+    (%put-u32 v 16 16) (%put-u32 v 20 (+ 16 (length entries))) (%put-u32 v 24 (+ 16 (length entries)))
+    (%put-u32 v 28 (if end-child 1 0))
     (replace v entries :start1 32)
     v))
 
@@ -626,9 +622,9 @@ the directory's times to TIME."
          (unit (if (< size cb) 512 cb)))
     (flet ((root-blob (items end-child vcn-of)
              (let ((b (%ntfs-resident-blob #x90 "$I30" (%ntfs-root-value root-head items end-child vcn-of))))
-               (%ntfs-set-u16 b 14 (%ntfs-u16 root 14))
+               (%put-u16 b 14 (%u16 root 14))
                b))
-           (keep-id (new old) (if old (progn (%ntfs-set-u16 new 14 (%ntfs-u16 old 14)) new) (%ntfs-new-blob new))))
+           (keep-id (new old) (if old (progn (%put-u16 new 14 (%u16 old 14)) new) (%ntfs-new-blob new))))
       ;; a small index: the root holds every entry
       (let ((small (%ntfs-build-record fs v (cons (root-blob items nil #'identity) others))))
         (when small
@@ -636,7 +632,7 @@ the directory's times to TIME."
           (when allocation (%ntfs-free-runs fs (%ntfs-blob-runs allocation)))
           (return-from %ntfs-write-index n)))
       ;; a large one: levels of INDX records under a root that fits the record
-      (let* ((room (- (%nv-record-bytes fs) 8 (%ntfs-u16 v #x14)
+      (let* ((room (- (%nv-record-bytes fs) 8 (%u16 v #x14)
                       (fold-left (lambda (sum b) (+ sum (length b))) 0 others)
                       32 32               ; the root attribute's header and its index header
                       (+ #x48 64)          ; $INDEX_ALLOCATION with room for its runs
@@ -731,12 +727,12 @@ with ADD, (reference key) lists."
         (si (find-if (lambda (b) (%ntfs-blob-is b #x10)) (%ntfs-blobs (%ntfs-record fs n)))))
     (multiple-value-bind (allocated size) (%ntfs-data-sizes fs n)
       (unless (%ntfs-directory-record-p fs n)
-        (%ntfs-set-u64 key #x28 allocated) (%ntfs-set-u64 key #x30 size)))
+        (%put-u64 key #x28 allocated) (%put-u64 key #x30 size)))
     ;; the duplicated file attributes are $STANDARD_INFORMATION's, a directory's flagged as such
     (when si
-      (%ntfs-set-u32 key #x38 (logior (%ntfs-u32 (%ntfs-blob-value si) 32)
+      (%put-u32 key #x38 (logior (%u32 (%ntfs-blob-value si) 32)
                                       (if (%ntfs-directory-record-p fs n) #x10000000 0))))
-    (dolist (o '(16 24 32)) (%ntfs-set-u64 key o time))
+    (dolist (o '(16 24 32)) (%put-u64 key o time))
     key))
 
 ;;; ---- the operations
@@ -758,10 +754,10 @@ or sparse."
                (when (find-if (lambda (b) (= (%ntfs-blob-type b) #x20)) blobs)
                  (%ntfs-error "~A has an attribute list: DJOS does not change such files" rest))
                (let ((data (find-if (lambda (b) (%ntfs-blob-is b #x80)) blobs)))
-                 (when (and data (logtest (%ntfs-u16 data 12) #x4000)) (%ntfs-error "~A is encrypted" rest))
+                 (when (and data (logtest (%u16 data 12) #x4000)) (%ntfs-error "~A is encrypted" rest))
                  (when (and data (not (%ntfs-blob-resident-p data))) (%ntfs-free-runs fs (%ntfs-blob-runs data)))
                  (%ntfs-place-data fs n v (%ntfs-update-si (remove data blobs) time #xA00) octets))
-               (let ((names (remove-if-not (lambda (b) (= (ldb (byte 48 0) (%ntfs-u64 (%ntfs-blob-value b) 0)) parent))
+               (let ((names (remove-if-not (lambda (b) (= (ldb (byte 48 0) (%u64 (%ntfs-blob-value b) 0)) parent))
                                            (%ntfs-fn-blobs fs n))))
                  (%ntfs-change-index fs parent (list n)
                                      (mapcar (lambda (b) (list (%ntfs-reference-of fs n) (%ntfs-key-for fs n b time))) names)
@@ -772,8 +768,8 @@ or sparse."
                                                                        %+ntfs-posix-namespace+ time 0 0 #x20)
                                                :indexed t))
                       (si (%ntfs-resident-blob #x10 "" (%ntfs-si-value time #x20 (%ntfs-security-id fs parent)))))
-                 (%ntfs-set-u16 v #x12 1)
-                 (%ntfs-set-u16 v #x16 1)
+                 (%put-u16 v #x12 1)
+                 (%put-u16 v #x16 1)
                  (%ntfs-place-data fs n v (list (%ntfs-new-blob si) (%ntfs-new-blob fn)) octets)
                  (%ntfs-change-index fs parent '() (list (list (%ntfs-reference n sequence) (%ntfs-key-for fs n fn time)))
                                      time))))
@@ -798,10 +794,10 @@ or sparse."
                 (fn (%ntfs-resident-blob #x30 "" (%ntfs-fn-value (%ntfs-reference-of fs parent) name
                                                                  %+ntfs-posix-namespace+ time 0 0 #x10000000)
                                          :indexed t)))
-           (%ntfs-set-u32 head 0 #x30) (%ntfs-set-u32 head 4 1) (%ntfs-set-u32 head 8 size)
+           (%put-u32 head 0 #x30) (%put-u32 head 4 1) (%put-u32 head 8 size)
            (setf (aref head 12) (if (>= size cb) (floor size cb) (floor size 512)))
-           (%ntfs-set-u16 v #x12 1)
-           (%ntfs-set-u16 v #x16 3)
+           (%put-u16 v #x12 1)
+           (%put-u16 v #x16 3)
            (%ntfs-rewrite-record fs n v (list (%ntfs-new-blob (%ntfs-resident-blob #x10 "" (%ntfs-si-value time 0 (%ntfs-security-id fs parent))))
                                               (%ntfs-new-blob fn)
                                               (%ntfs-new-blob (%ntfs-resident-blob #x90 "$I30" (%ntfs-root-value head '() nil #'identity)))))
@@ -820,7 +816,7 @@ or sparse."
       (let ((entries (%ntfs-attr-octets fs (%ntfs-blob-attr list))) (i 0))
         (unless (%ntfs-blob-resident-p list) (%ntfs-free-runs fs (%ntfs-blob-runs list)))
         (do () ((>= (+ i 26) (length entries)))
-          (let ((length (%ntfs-u16 entries (+ i 4))) (r (%ntfs-u48 entries (+ i 16))))
+          (let ((length (%u16 entries (+ i 4))) (r (%u48 entries (+ i 16))))
             (when (zerop length) (return))
             (unless (or (= r n) (member r extensions)) (push r extensions))
             (setq i (+ i length))))))
@@ -839,7 +835,7 @@ or sparse."
            (unless (eq (and (%ntfs-directory-record-p fs n) t) (and directory-wanted t)) (return-from deleting nil))
            (when (< n 24) (%ntfs-error "~A is a file of the file system" rest))
            (when (and directory-wanted (%ntfs-index-items fs n)) (%ntfs-error "the directory ~A is not empty" rest))
-           (let ((parents (remove-duplicates (mapcar (lambda (b) (ldb (byte 48 0) (%ntfs-u64 (%ntfs-blob-value b) 0)))
+           (let ((parents (remove-duplicates (mapcar (lambda (b) (ldb (byte 48 0) (%u64 (%ntfs-blob-value b) 0)))
                                                      (%ntfs-fn-blobs fs n)))))
              (%ntfs-free-file fs n)
              (dolist (p (adjoin parent parents)) (%ntfs-change-index fs p (list n)))
@@ -854,7 +850,7 @@ or sparse."
   "True if directory N is DIRECTORY or holds it, at any depth."
   ;; at most 64 levels up
   (do ((d directory (let ((fn (first (%ntfs-fn-blobs fs d))))
-                      (and fn (ldb (byte 48 0) (%ntfs-u64 (%ntfs-blob-value fn) 0)))))
+                      (and fn (ldb (byte 48 0) (%u64 (%ntfs-blob-value fn) 0)))))
        (k 0 (+ k 1)))
       ((or (>= k 64) (null d)) nil)
     (when (= d n) (return t))
@@ -883,10 +879,10 @@ or sparse."
                (when (find-if (lambda (b) (= (%ntfs-blob-type b) #x20)) blobs)
                  (%ntfs-error "~A has an attribute list: DJOS does not change such files" rest))
                (let* ((old (remove-if-not (lambda (b) (and (= (%ntfs-blob-type b) #x30)
-                                                           (= (ldb (byte 48 0) (%ntfs-u64 (%ntfs-blob-value b) 0)) from)))
+                                                           (= (ldb (byte 48 0) (%u64 (%ntfs-blob-value b) 0)) from)))
                                           blobs))
                       (kept (remove-if (lambda (b) (member b old)) blobs))
-                      (attributes (if old (%ntfs-u32 (%ntfs-blob-value (first old)) #x38) (if directory-p #x10000000 #x20)))
+                      (attributes (if old (%u32 (%ntfs-blob-value (first old)) #x38) (if directory-p #x10000000 #x20)))
                       (fn (%ntfs-resident-blob #x30 "" (%ntfs-fn-value (%ntfs-reference-of fs to) new-name
                                                                        %+ntfs-posix-namespace+ time 0 0 attributes)
                                                :indexed t))
@@ -894,7 +890,7 @@ or sparse."
                                                              (/= (aref (%ntfs-blob-value b) #x41) 2)))
                                             kept)))
                       (out (copy-seq v)))
-                 (%ntfs-set-u16 out #x12 links)
+                 (%put-u16 out #x12 links)
                  (%ntfs-rewrite-record fs n out (append (%ntfs-update-si kept time) (list (%ntfs-new-blob fn))))
                  (let ((add (list (list (%ntfs-reference-of fs n) (%ntfs-key-for fs n fn time)))))
                    (if (= from to)

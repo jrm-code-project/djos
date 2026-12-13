@@ -257,21 +257,14 @@ NIL after a second.  The runlight shows I."
       (do () ((%virtqueue-next-used q) t)
         (when (> (get-internal-real-time) deadline) (return nil))))))
 
-;;; ---- bytes in network order
-
-(defun %get16 (v i) (+ (ash (aref v i) 8) (aref v (+ i 1))))
-(defun %get32 (v i) (+ (ash (%get16 v i) 16) (%get16 v (+ i 2))))
-(defun %get48 (v i) (+ (ash (%get16 v i) 32) (%get32 v (+ i 2))))
-(defun %put16 (v i n) (setf (aref v i) (ldb (byte 8 8) n) (aref v (+ i 1)) (ldb (byte 8 0) n)))
-(defun %put32 (v i n) (%put16 v i (ldb (byte 16 16) n)) (%put16 v (+ i 2) (ldb (byte 16 0) n)))
-(defun %put48 (v i n) (%put16 v i (ldb (byte 16 32) n)) (%put32 v (+ i 2) (ldb (byte 32 0) n)))
+;;; ---- bytes in network order: bytes.lisp (%BE16, %PUT-BE16, ...)
 
 (defun internet-checksum (bytes &optional (start 0) (end (length bytes)))
   "The Internet checksum (RFC 1071) of BYTES from START to END: the complement of the ones'
 complement sum of its 16-bit words."
   (let ((sum 0) (i start))
     (do () ((>= (+ i 1) end))
-      (setq sum (+ sum (%get16 bytes i)) i (+ i 2)))
+      (setq sum (+ sum (%be16 bytes i)) i (+ i 2)))
     (when (< i end) (setq sum (+ sum (ash (aref bytes i) 8))))
     (do () ((<= sum #xFFFF)) (setq sum (+ (logand sum #xFFFF) (ash sum -16))))
     (logxor sum #xFFFF)))
@@ -365,9 +358,9 @@ device or DHCP gets no answer within DHCP-TIMEOUT seconds."
 
 (defun %ethernet-send (interface destination type payload)
   (let ((frame (make-array (max 60 (+ 14 (length payload))) :element-type '(unsigned-byte 8) :initial-element 0)))
-    (%put48 frame 0 destination)
-    (%put48 frame 6 (%interface-mac interface))
-    (%put16 frame 12 type)
+    (%put-be48 frame 0 destination)
+    (%put-be48 frame 6 (%interface-mac interface))
+    (%put-be16 frame 12 type)
     (replace frame payload :start1 14)
     (incf (%interface-frames-out interface))
     (%nic-send (%interface-nic interface) frame)))
@@ -380,9 +373,9 @@ device or DHCP gets no answer within DHCP-TIMEOUT seconds."
       (incf count)
       (incf (%interface-frames-in interface))
       (when (>= (length frame) 14)
-        (let ((destination (%get48 frame 0)))
+        (let ((destination (%be48 frame 0)))
           (when (or (= destination (%interface-mac interface)) (= destination %+broadcast-mac+))
-            (case (%get16 frame 12)
+            (case (%be16 frame 12)
               (#x0806 (%arp-receive interface frame))
               (#x0800 (%ip-receive interface frame)))))))))
 
@@ -409,16 +402,16 @@ that TCP's timers run; otherwise it polls.  The runlight shows I."
 
 (defun %arp-send (interface operation target-mac target-ip destination)
   (let ((p (make-array 28 :element-type '(unsigned-byte 8))))
-    (%put16 p 0 1) (%put16 p 2 %+ethertype-ip+) (setf (aref p 4) 6 (aref p 5) 4)
-    (%put16 p 6 operation)
-    (%put48 p 8 (%interface-mac interface)) (%put32 p 14 (%interface-address interface))
-    (%put48 p 18 target-mac) (%put32 p 24 target-ip)
+    (%put-be16 p 0 1) (%put-be16 p 2 %+ethertype-ip+) (setf (aref p 4) 6 (aref p 5) 4)
+    (%put-be16 p 6 operation)
+    (%put-be48 p 8 (%interface-mac interface)) (%put-be32 p 14 (%interface-address interface))
+    (%put-be48 p 18 target-mac) (%put-be32 p 24 target-ip)
     (%ethernet-send interface destination %+ethertype-arp+ p)))
 
 (defun %arp-receive (interface frame)
-  (when (and (>= (length frame) 42) (= (%get16 frame 14) 1) (= (%get16 frame 16) %+ethertype-ip+))
-    (let ((operation (%get16 frame 20))
-          (sender-mac (%get48 frame 22)) (sender-ip (%get32 frame 28)) (target-ip (%get32 frame 38)))
+  (when (and (>= (length frame) 42) (= (%be16 frame 14) 1) (= (%be16 frame 16) %+ethertype-ip+))
+    (let ((operation (%be16 frame 20))
+          (sender-mac (%be48 frame 22)) (sender-ip (%be32 frame 28)) (target-ip (%be32 frame 38)))
       (when (= target-ip (%interface-address interface))
         (setf (gethash sender-ip (%interface-arp interface)) sender-mac)
         (when (= operation 1)                                   ; a request for our address: reply
@@ -456,27 +449,27 @@ The limited broadcast address 255.255.255.255 goes to every host on the link."
       (let* ((length (+ 20 (length payload)))
              (p (make-array length :element-type '(unsigned-byte 8) :initial-element 0)))
         (setf (aref p 0) #x45)
-        (%put16 p 2 length)
-        (%put16 p 4 (setf (%interface-ip-id interface) (logand (+ (%interface-ip-id interface) 1) #xFFFF)))
-        (%put16 p 6 #x4000)                                     ; don't fragment
+        (%put-be16 p 2 length)
+        (%put-be16 p 4 (setf (%interface-ip-id interface) (logand (+ (%interface-ip-id interface) 1) #xFFFF)))
+        (%put-be16 p 6 #x4000)                                     ; don't fragment
         (setf (aref p 8) 64 (aref p 9) protocol)
-        (%put32 p 12 (%interface-address interface))
-        (%put32 p 16 destination)
-        (%put16 p 10 (internet-checksum p 0 20))
+        (%put-be32 p 12 (%interface-address interface))
+        (%put-be32 p 16 destination)
+        (%put-be16 p 10 (internet-checksum p 0 20))
         (replace p payload :start1 20)
         (%ethernet-send interface mac %+ethertype-ip+ p)))))
 
 (defun %ip-receive (interface frame)
   (when (>= (length frame) 34)
     (let* ((header-length (* 4 (logand (aref frame 14) 15)))
-           (total (%get16 frame 16))
-           (destination (%get32 frame 30)))
+           (total (%be16 frame 16))
+           (destination (%be32 frame 30)))
       (when (and (= (ash (aref frame 14) -4) 4) (>= header-length 20) (<= (+ 14 total) (length frame))
                  (>= total header-length)
                  (zerop (internet-checksum frame 14 (+ 14 header-length)))
-                 (zerop (logand (%get16 frame 20) #x3FFF))      ; not a fragment
+                 (zerop (logand (%be16 frame 20) #x3FFF))      ; not a fragment
                  (%ip-for-us-p interface destination))
-        (let ((source (%get32 frame 26))
+        (let ((source (%be32 frame 26))
               (data (subseq frame (+ 14 header-length) (+ 14 total))))
           (case (aref frame 23)
             (1 (%icmp-receive interface source data))
@@ -499,10 +492,10 @@ address yet (DHCP)."
     (case (aref data 0)
       (8 (let ((reply (copy-seq data)))                         ; echo request: reply in kind
            (setf (aref reply 0) 0)
-           (%put16 reply 2 0)
-           (%put16 reply 2 (internet-checksum reply))
+           (%put-be16 reply 2 0)
+           (%put-be16 reply 2 (internet-checksum reply))
            (%ip-send interface source %+ip-icmp+ reply)))
-      (0 (push (list source (%get16 data 4) (%get16 data 6) (get-internal-real-time))   ; echo reply
+      (0 (push (list source (%be16 data 4) (%be16 data 6) (get-internal-real-time))   ; echo reply
                (%interface-echo-replies interface))))))
 
 (defun ping (host &key (count 3) (timeout 2))
@@ -515,10 +508,10 @@ received."
       (let ((request (make-array 40 :element-type '(unsigned-byte 8) :initial-element 0))
             (sent (get-internal-real-time)))
         (setf (aref request 0) 8)
-        (%put16 request 4 identifier)
-        (%put16 request 6 sequence)
+        (%put-be16 request 4 identifier)
+        (%put-be16 request 6 sequence)
         (dotimes (i 32) (setf (aref request (+ 8 i)) (+ 97 (mod i 23))))
-        (%put16 request 2 (internet-checksum request))
+        (%put-be16 request 2 (internet-checksum request))
         (if (not (%ip-send interface destination %+ip-icmp+ request))
             (format t "~&ping ~A: no route (ARP got no answer)~%" (ip-address-string destination))
             (let ((reply (%net-wait (lambda ()
@@ -544,10 +537,10 @@ received."
   "The Internet checksum over the IPv4 pseudo-header (SOURCE, DESTINATION, PROTOCOL, LENGTH) and the
 first LENGTH bytes of SEGMENT: what UDP and TCP put in their checksum fields (0 if they are right)."
   (let ((bytes (make-array (+ 12 length (logand length 1)) :element-type '(unsigned-byte 8) :initial-element 0)))
-    (%put32 bytes 0 source)
-    (%put32 bytes 4 destination)
+    (%put-be32 bytes 0 source)
+    (%put-be32 bytes 4 destination)
     (setf (aref bytes 9) protocol)
-    (%put16 bytes 10 length)
+    (%put-be16 bytes 10 length)
     (replace bytes segment :start1 12 :end2 length)
     (internet-checksum bytes)))
 
@@ -585,24 +578,24 @@ when the next hop does not answer ARP."
          (length (+ 8 (length data)))
          (segment (make-array length :element-type '(unsigned-byte 8) :initial-element 0)))
     (when (> length 1480) (error "UDP datagram of ~D bytes is too long." (length data)))
-    (%put16 segment 0 (or source-port (+ 49152 (mod (get-internal-real-time) 16384))))
-    (%put16 segment 2 destination-port)
-    (%put16 segment 4 length)
+    (%put-be16 segment 0 (or source-port (+ 49152 (mod (get-internal-real-time) 16384))))
+    (%put-be16 segment 2 destination-port)
+    (%put-be16 segment 4 length)
     (replace segment data :start1 8)
-    (%put16 segment 6 (%udp-checksum (%interface-address interface) destination segment))
+    (%put-be16 segment 6 (%udp-checksum (%interface-address interface) destination segment))
     (%ip-send interface destination %+ip-udp+ segment)))
 
 (defun %udp-receive (interface source destination segment)
   (when (>= (length segment) 8)
-    (let ((length (%get16 segment 4)) (checksum (%get16 segment 6)))
+    (let ((length (%be16 segment 4)) (checksum (%be16 segment 6)))
       (when (and (<= 8 length (length segment))
                  (or (zerop checksum)                  ; the sender computed none
                      (zerop (%pseudo-checksum source destination %+ip-udp+ segment length))))
-        (let* ((table (%interface-udp interface)) (port (%get16 segment 2)))
+        (let* ((table (%interface-udp interface)) (port (%be16 segment 2)))
           (multiple-value-bind (queue open) (gethash port table)
             (when open                                  ; datagrams to closed ports are dropped
               (setf (gethash port table)
-                    (append queue (list (list (subseq segment 8 length) source (%get16 segment 0))))))))))))
+                    (append queue (list (list (subseq segment 8 length) source (%be16 segment 0))))))))))))
 
 (defun udp-receive (port &key (timeout 2))
   "The next datagram received on the open local PORT, waiting up to TIMEOUT seconds: its data (a
@@ -624,17 +617,17 @@ byte vector), source address and source port as three values, or NIL on timeout.
                                 255)))
          (m (make-array (+ 240 (length options)) :element-type '(unsigned-byte 8) :initial-element 0)))
     (setf (aref m 0) 1 (aref m 1) 1 (aref m 2) 6)        ; BOOTREQUEST, Ethernet
-    (%put32 m 4 xid)
-    (%put16 m 10 #x8000)                                  ; broadcast the reply: we have no address
-    (%put48 m 28 (%interface-mac interface))
-    (%put32 m 236 #x63825363)                             ; the magic cookie
+    (%put-be32 m 4 xid)
+    (%put-be16 m 10 #x8000)                                  ; broadcast the reply: we have no address
+    (%put-be48 m 28 (%interface-mac interface))
+    (%put-be32 m 236 #x63825363)                             ; the magic cookie
     (replace m options :start1 240)
     m))
 
 (defun %dhcp-options (m)
   "The options of DHCP message M: an alist of (code . data bytes)."
   (let ((i 240) (options '()))
-    (when (and (> (length m) 240) (= (%get32 m 236) #x63825363))
+    (when (and (> (length m) 240) (= (%be32 m 236) #x63825363))
       (do () ((>= i (length m)))
         (let ((code (aref m i)))
           (cond ((= code 255) (return))
@@ -648,7 +641,7 @@ byte vector), source address and source port as three values, or NIL on timeout.
 
 (defun %dhcp-option32 (options code)
   (let ((data (cdr (assoc code options))))
-    (and data (>= (length data) 4) (%get32 data 0))))
+    (and data (>= (length data) 4) (%be32 data 0))))
 
 (defun %dhcp-exchange (interface port xid type requested server timeout-ms)
   "Broadcasts a DHCP message of TYPE and waits for the server's reply to XID: (address options), or NIL."
@@ -657,8 +650,8 @@ byte vector), source address and source port as three values, or NIL on timeout.
     (do () (nil)
       (let ((m (udp-receive port :timeout (/ (max 0 (- deadline (get-internal-real-time))) 1000))))
         (cond ((null m) (return nil))
-              ((and (>= (length m) 240) (= (aref m 0) 2) (= (%get32 m 4) xid))
-               (return (list (%get32 m 16) (%dhcp-options m)))))))))
+              ((and (>= (length m) 240) (= (aref m 0) 2) (= (%be32 m 4) xid))
+               (return (list (%be32 m 16) (%dhcp-options m)))))))))
 
 (defun %dhcp (interface timeout)
   "Configures INTERFACE by DHCP within TIMEOUT seconds; true on success."
@@ -698,16 +691,16 @@ byte vector), source address and source port as three values, or NIL on timeout.
     (let* ((length (+ 12 (reduce #'+ labels :key (lambda (l) (+ 1 (length l)))) 1 4))
            (q (make-array length :element-type '(unsigned-byte 8) :initial-element 0))
            (i 12))
-      (%put16 q 0 id)
-      (%put16 q 2 #x0100)                                 ; a standard query, recursion desired
-      (%put16 q 4 1)
+      (%put-be16 q 0 id)
+      (%put-be16 q 2 #x0100)                                 ; a standard query, recursion desired
+      (%put-be16 q 4 1)
       (dolist (l labels)
         (setf (aref q i) (length l))
         (dotimes (k (length l)) (setf (aref q (+ i 1 k)) (logand (char-code (char l k)) #x7F)))
         (setq i (+ i 1 (length l))))
       (setf (aref q i) 0)
-      (%put16 q (+ i 1) 1)                                ; type A
-      (%put16 q (+ i 3) 1)                                ; class IN
+      (%put-be16 q (+ i 1) 1)                                ; type A
+      (%put-be16 q (+ i 3) 1)                                ; class IN
       q)))
 
 (defun %dns-skip-name (m i)
@@ -721,19 +714,19 @@ byte vector), source address and source port as three values, or NIL on timeout.
 
 (defun %dns-answer (m id)
   "The A records in reply M to query ID: (values addresses minimum-ttl rcode), or NIL if M is not that reply."
-  (when (and (>= (length m) 12) (= (%get16 m 0) id) (logbitp 15 (%get16 m 2)))
-    (let ((rcode (logand (%get16 m 2) 15))
-          (questions (%get16 m 4)) (answers (%get16 m 6))
+  (when (and (>= (length m) 12) (= (%be16 m 0) id) (logbitp 15 (%be16 m 2)))
+    (let ((rcode (logand (%be16 m 2) 15))
+          (questions (%be16 m 4)) (answers (%be16 m 6))
           (i 12) (addresses '()) (ttl 3600))
       (dotimes (k questions) (setq i (+ (%dns-skip-name m i) 4)))
       (dotimes (k answers)
         (setq i (%dns-skip-name m i))
         (when (> (+ i 10) (length m)) (return))
-        (let ((type (%get16 m i)) (class (%get16 m (+ i 2))) (record-ttl (%get32 m (+ i 4)))
-              (length (%get16 m (+ i 8))))
+        (let ((type (%be16 m i)) (class (%be16 m (+ i 2))) (record-ttl (%be32 m (+ i 4)))
+              (length (%be16 m (+ i 8))))
           (when (> (+ i 10 length) (length m)) (return))
           (when (and (= type 1) (= class 1) (= length 4))
-            (push (%get32 m (+ i 10)) addresses)
+            (push (%be32 m (+ i 10)) addresses)
             (setq ttl (min ttl record-ttl)))
           (setq i (+ i 10 length))))
       (values (nreverse addresses) ttl rcode))))
@@ -819,15 +812,15 @@ of 4); it acknowledges RCV-NXT whenever FLAGS has ACK."
          (header (+ 20 (length options)))
          (segment (make-array (+ header (length data)) :element-type '(unsigned-byte 8) :initial-element 0))
          (window (%tcp-window tcb)))
-    (%put16 segment 0 (%tcb-local-port tcb))
-    (%put16 segment 2 (%tcb-remote-port tcb))
-    (%put32 segment 4 seq)
-    (when (logtest flags %+tcp-ack+) (%put32 segment 8 (%tcb-rcv-nxt tcb)))
-    (%put16 segment 12 (logior (ash (/ header 4) 12) flags))
-    (%put16 segment 14 window)
+    (%put-be16 segment 0 (%tcb-local-port tcb))
+    (%put-be16 segment 2 (%tcb-remote-port tcb))
+    (%put-be32 segment 4 seq)
+    (when (logtest flags %+tcp-ack+) (%put-be32 segment 8 (%tcb-rcv-nxt tcb)))
+    (%put-be16 segment 12 (logior (ash (/ header 4) 12) flags))
+    (%put-be16 segment 14 window)
     (replace segment options :start1 20)
     (replace segment data :start1 header)
-    (%put16 segment 16 (%pseudo-checksum (%interface-address interface) (%tcb-remote tcb) %+ip-tcp+ segment))
+    (%put-be16 segment 16 (%pseudo-checksum (%interface-address interface) (%tcb-remote tcb) %+ip-tcp+ segment))
     (setf (%tcb-advertised tcb) window)
     (%ip-send interface (%tcb-remote tcb) %+ip-tcp+ segment)))
 
@@ -855,12 +848,12 @@ of 4); it acknowledges RCV-NXT whenever FLAGS has ACK."
   "Answers a segment that belongs to no connection with RST (unless it is itself a RST)."
   (unless (logtest flags %+tcp-rst+)
     (let ((reply (make-array 20 :element-type '(unsigned-byte 8) :initial-element 0)))
-      (%put16 reply 0 (%get16 segment 2))
-      (%put16 reply 2 (%get16 segment 0))
+      (%put-be16 reply 0 (%be16 segment 2))
+      (%put-be16 reply 2 (%be16 segment 0))
       (if (logtest flags %+tcp-ack+)
-          (progn (%put32 reply 4 ack) (%put16 reply 12 (logior (ash 5 12) %+tcp-rst+)))
-          (progn (%put32 reply 8 (%seq+ seq length)) (%put16 reply 12 (logior (ash 5 12) %+tcp-rst+ %+tcp-ack+))))
-      (%put16 reply 16 (%pseudo-checksum destination source %+ip-tcp+ reply))
+          (progn (%put-be32 reply 4 ack) (%put-be16 reply 12 (logior (ash 5 12) %+tcp-rst+)))
+          (progn (%put-be32 reply 8 (%seq+ seq length)) (%put-be16 reply 12 (logior (ash 5 12) %+tcp-rst+ %+tcp-ack+))))
+      (%put-be16 reply 16 (%pseudo-checksum destination source %+ip-tcp+ reply))
       (%ip-send interface source %+ip-tcp+ reply))))
 
 (defun %tcp-mss-option (segment header)
@@ -872,16 +865,16 @@ of 4); it acknowledges RCV-NXT whenever FLAGS has ACK."
               ((= kind 1) (next (+ i 1)))
               ((>= (+ i 1) header) nil)
               ((and (= kind 2) (= (aref segment (+ i 1)) 4) (<= (+ i 4) header))
-               (%get16 segment (+ i 2)))
+               (%be16 segment (+ i 2)))
               (t (next (+ i (max 2 (aref segment (+ i 1)))))))))))
 
 (defun %tcp-receive (interface source destination segment)
   (when (and (>= (length segment) 20) (zerop (%pseudo-checksum source destination %+ip-tcp+ segment)))
-    (let* ((source-port (%get16 segment 0)) (port (%get16 segment 2))
-           (seq (%get32 segment 4)) (ack (%get32 segment 8))
+    (let* ((source-port (%be16 segment 0)) (port (%be16 segment 2))
+           (seq (%be32 segment 4)) (ack (%be32 segment 8))
            (header (* 4 (ash (aref segment 12) -4)))
            (flags (logand (aref segment 13) #x3F))
-           (window (%get16 segment 14))
+           (window (%be16 segment 14))
            (data (if (<= 20 header (length segment)) (subseq segment header) #()))
            (length (+ (length data) (if (logtest flags %+tcp-syn+) 1 0) (if (logtest flags %+tcp-fin+) 1 0)))
            (tcb (find-if (lambda (c) (and (= (%tcb-local-port c) port) (= (%tcb-remote c) source)

@@ -11,13 +11,14 @@
 (in-package "DJOS-CLC-TEST")
 
 (defun load-lfs-core ()
-  "Evaluates clc-runtime/lfs.lisp's forms in DJOS-LFS (its IN-PACKAGE skipped)."
+  "Evaluates the forms of clc-runtime/bytes.lisp and lfs.lisp in DJOS-LFS (their IN-PACKAGE skipped)."
   (let ((*package* (find-package "DJOS-LFS")))
-    (with-open-file (in (asdf:system-relative-pathname "djos-clc" "clc-runtime/lfs.lisp"))
-      (do ((form (read in nil in) (read in nil in)))
-          ((eq form in))
-        (unless (and (consp form) (string= (symbol-name (car form)) "IN-PACKAGE"))
-          (eval form))))))
+    (dolist (file '("clc-runtime/bytes.lisp" "clc-runtime/lfs.lisp"))
+      (with-open-file (in (asdf:system-relative-pathname "djos-clc" file))
+        (do ((form (read in nil in) (read in nil in)))
+            ((eq form in))
+          (unless (and (consp form) (string= (symbol-name (car form)) "IN-PACKAGE"))
+            (eval form)))))))
 
 (load-lfs-core)
 

@@ -1,0 +1,83 @@
+;;; -*- mode: lisp; -*-
+;;; Unsigned integers packed into byte vectors: little-endian (on-disk formats, FASL frames, Linux
+;;; structures) and big-endian (network order).  V is any vector of octets (AREF, so an octet vector
+;;; or a general vector of integers 0-255), I the index of the field's first byte.  A reader returns
+;;; the field as a non-negative integer; a writer stores the low bits of N (any integer: LDB takes
+;;; them in two's complement) and returns N.  No bounds are checked beyond AREF's own.
+;;;
+;;; Portable Common Lisp: the host loads this file into DJOS-LFS, DJOS-NTFS and DJOS-SECURITY before
+;;; lfs.lisp, ntfs.lisp and security.lisp (clc-lfs.lisp, clc-ntfs.lisp, clc-security.lisp).
+
+(in-package "DJOS-SYSTEM")
+
+;;; ---- little-endian
+
+(defun %u16 (v i)
+  "The little-endian 16-bit unsigned integer at I of V."
+  (+ (aref v i) (ash (aref v (+ i 1)) 8)))
+
+(defun %u32 (v i)
+  "The little-endian 32-bit unsigned integer at I of V."
+  (+ (%u16 v i) (ash (%u16 v (+ i 2)) 16)))
+
+(defun %u48 (v i)
+  "The little-endian 48-bit unsigned integer at I of V."
+  (+ (%u32 v i) (ash (%u16 v (+ i 4)) 32)))
+
+(defun %u64 (v i)
+  "The little-endian 64-bit unsigned integer at I of V."
+  (+ (%u32 v i) (ash (%u32 v (+ i 4)) 32)))
+
+(defun %put-u16 (v i n)
+  "Stores the low 16 bits of N little-endian at I of V; returns N."
+  (setf (aref v i) (ldb (byte 8 0) n) (aref v (+ i 1)) (ldb (byte 8 8) n))
+  n)
+
+(defun %put-u32 (v i n)
+  "Stores the low 32 bits of N little-endian at I of V; returns N."
+  (%put-u16 v i (ldb (byte 16 0) n))
+  (%put-u16 v (+ i 2) (ldb (byte 16 16) n))
+  n)
+
+(defun %put-u48 (v i n)
+  "Stores the low 48 bits of N little-endian at I of V; returns N."
+  (%put-u32 v i (ldb (byte 32 0) n))
+  (%put-u16 v (+ i 4) (ldb (byte 16 32) n))
+  n)
+
+(defun %put-u64 (v i n)
+  "Stores the low 64 bits of N little-endian at I of V; returns N."
+  (%put-u32 v i (ldb (byte 32 0) n))
+  (%put-u32 v (+ i 4) (ldb (byte 32 32) n))
+  n)
+
+;;; ---- big-endian (network order)
+
+(defun %be16 (v i)
+  "The big-endian 16-bit unsigned integer at I of V."
+  (+ (ash (aref v i) 8) (aref v (+ i 1))))
+
+(defun %be32 (v i)
+  "The big-endian 32-bit unsigned integer at I of V."
+  (+ (ash (%be16 v i) 16) (%be16 v (+ i 2))))
+
+(defun %be48 (v i)
+  "The big-endian 48-bit unsigned integer at I of V."
+  (+ (ash (%be16 v i) 32) (%be32 v (+ i 2))))
+
+(defun %put-be16 (v i n)
+  "Stores the low 16 bits of N big-endian at I of V; returns N."
+  (setf (aref v i) (ldb (byte 8 8) n) (aref v (+ i 1)) (ldb (byte 8 0) n))
+  n)
+
+(defun %put-be32 (v i n)
+  "Stores the low 32 bits of N big-endian at I of V; returns N."
+  (%put-be16 v i (ldb (byte 16 16) n))
+  (%put-be16 v (+ i 2) (ldb (byte 16 0) n))
+  n)
+
+(defun %put-be48 (v i n)
+  "Stores the low 48 bits of N big-endian at I of V; returns N."
+  (%put-be16 v i (ldb (byte 16 32) n))
+  (%put-be32 v (+ i 2) (ldb (byte 32 0) n))
+  n)

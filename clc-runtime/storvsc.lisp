@@ -177,7 +177,7 @@ request page."
   (let ((bytes '()))
     (dotimes (i count bytes) (push (logand (ash n (* -8 i)) 255) bytes))))
 
-(defun %be32 (a)
+(defun %mem-be32 (a)
   (+ (ash (%mem-ref8 a) 24) (ash (%mem-ref8 (+ a 1)) 16) (ash (%mem-ref8 (+ a 2)) 8) (%mem-ref8 (+ a 3))))
 
 (defun %storvsc-request (d lun type sector bytes)
@@ -205,8 +205,8 @@ D's channel (D's QUEUE slot)."
                             (zerop (%mem-ref8 buffer)))                                ; direct access
                    (%mem-zero buffer 64)
                    (when (%scsi-ok-p ch lun '(#x9E #x10 0 0 0 0 0 0 0 0 0 0 0 32 0 0) 1 buffer 32) ; READ CAPACITY(16)
-                     (let ((last (+ (ash (%be32 buffer) 32) (%be32 (+ buffer 4))))
-                           (block-bytes (%be32 (+ buffer 8))))
+                     (let ((last (+ (ash (%mem-be32 buffer) 32) (%mem-be32 (+ buffer 4))))
+                           (block-bytes (%mem-be32 (+ buffer 8))))
                        (if (/= block-bytes 512)
                            (format nil "LUN ~D has ~D-byte sectors (512 only)" lun block-bytes)
                            (let ((d (%make-block-device (format nil "Hyper-V SCSI ~D, LUN ~D" relid lun)

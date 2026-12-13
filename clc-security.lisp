@@ -11,14 +11,15 @@
 (in-package "DJOS-CLC-TEST")
 
 (defun load-security-core ()
-  "Evaluates clc-runtime/security.lisp's forms in DJOS-SECURITY (its IN-PACKAGE, and the IMPORT
-into COMMON-LISP-USER that serves the target, skipped)."
+  "Evaluates the forms of clc-runtime/bytes.lisp and security.lisp in DJOS-SECURITY (their
+IN-PACKAGE, and the IMPORT into COMMON-LISP-USER that serves the target, skipped)."
   (let ((*package* (find-package "DJOS-SECURITY")))
-    (with-open-file (in (asdf:system-relative-pathname "djos-clc" "clc-runtime/security.lisp"))
-      (do ((form (read in nil in) (read in nil in)))
-          ((eq form in))
-        (unless (and (consp form) (member (symbol-name (car form)) '("IN-PACKAGE" "IMPORT") :test #'string=))
-          (eval form))))))
+    (dolist (file '("clc-runtime/bytes.lisp" "clc-runtime/security.lisp"))
+      (with-open-file (in (asdf:system-relative-pathname "djos-clc" file))
+        (do ((form (read in nil in) (read in nil in)))
+            ((eq form in))
+          (unless (and (consp form) (member (symbol-name (car form)) '("IN-PACKAGE" "IMPORT") :test #'string=))
+            (eval form)))))))
 
 (load-security-core)
 

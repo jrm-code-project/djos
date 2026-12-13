@@ -47,9 +47,6 @@ then leaves RNDIS INITIALIZE unanswered (Linux sends 6.1's capabilities, RSC, wh
   (let ((v (make-array n :element-type '(unsigned-byte 8))))
     (dotimes (i n v) (setf (aref v i) (%mem-ref8 (+ address i))))))
 
-(defun %octets-u32 (v i)
-  (+ (aref v i) (ash (aref v (+ i 1)) 8) (ash (aref v (+ i 2)) 16) (ash (aref v (+ i 3)) 24)))
-
 (defun %packet-transaction (packet)
   (+ (%mem-ref32 (+ packet 8)) (ash (%mem-ref32 (+ packet 12)) 32)))
 
@@ -206,15 +203,15 @@ waits for its completion: the completion, an octet vector whose status (at 12) w
     (%mem-set32 (+ page 8) id)
     (do ((ws words (cdr ws)) (i 12 (+ i 4))) ((null ws)) (%mem-set32 (+ page i) (car ws)))
     (%netvsc-post nv length 1)
-    (let ((reply (%netvsc-wait nv (lambda () (find id (%netvsc-control nv) :key (lambda (r) (%octets-u32 r 8))))
+    (let ((reply (%netvsc-wait nv (lambda () (find id (%netvsc-control nv) :key (lambda (r) (%u32 r 8))))
                                5)))
       (cond ((null reply)
              (let ((ch (%netvsc-channel nv)))
                (error "no answer to RNDIS message ~D (outbound ring write ~D read ~D, inbound write ~D read ~D)"
                       type (%mem-ref32 (%vmbus-channel-rings ch)) (%mem-ref32 (+ (%vmbus-channel-rings ch) 4))
                       (%mem-ref32 (%channel-in ch)) (%mem-ref32 (+ (%channel-in ch) 4)))))
-            ((/= (%octets-u32 reply 12) 0)
-             (error "RNDIS message ~D failed, status #x~X" type (%octets-u32 reply 12)))
+            ((/= (%u32 reply 12) 0)
+             (error "RNDIS message ~D failed, status #x~X" type (%u32 reply 12)))
             (t (setf (%netvsc-control nv) (remove reply (%netvsc-control nv)))
                reply)))))
 
@@ -259,9 +256,9 @@ waits for its completion: the completion, an octet vector whose status (at 12) w
         (let ((nv (%make-netvsc ch receive)))
           (%rndis-request nv 2 '(1 0 #x4000))               ; INITIALIZE: RNDIS 1.0, 16 KiB transfers
           (let* ((r (%rndis-request nv 4 '(#x01010101 0 20 0)))   ; QUERY OID_802_3_PERMANENT_ADDRESS
-                 (at (+ 8 (%octets-u32 r 20)))
+                 (at (+ 8 (%u32 r 20)))
                  (mac 0))
-            (when (< (%octets-u32 r 16) 6) (return-from %netvsc-open "no MAC address"))
+            (when (< (%u32 r 16) 6) (return-from %netvsc-open "no MAC address"))
             (dotimes (i 6) (setq mac (+ (ash mac 8) (aref r (+ at i)))))
             ;; SET OID_GEN_CURRENT_PACKET_FILTER: directed, multicast, broadcast
             (%rndis-request nv 5 '(#x0001010E 4 20 0 #x0B))

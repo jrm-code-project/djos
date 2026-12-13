@@ -13,10 +13,10 @@
 (in-package "DJOS-CLC-TEST")
 
 (defun load-ntfs-core ()
-  "Evaluates the forms of clc-runtime/ntfs.lisp and ntfs-write.lisp in DJOS-NTFS (their IN-PACKAGE
-skipped)."
+  "Evaluates the forms of clc-runtime/bytes.lisp, ntfs.lisp and ntfs-write.lisp in DJOS-NTFS (their
+IN-PACKAGE skipped)."
   (let ((*package* (find-package "DJOS-NTFS")))
-    (dolist (file '("clc-runtime/ntfs.lisp" "clc-runtime/ntfs-write.lisp"))
+    (dolist (file '("clc-runtime/bytes.lisp" "clc-runtime/ntfs.lisp" "clc-runtime/ntfs-write.lisp"))
       (with-open-file (in (asdf:system-relative-pathname "djos-clc" file))
         (do ((form (read in nil in) (read in nil in)))
             ((eq form in))
@@ -35,7 +35,7 @@ skipped)."
 (defun pack-ntfs-fixture (image &optional (out *ntfs-fixture*))
   "Packs the raw disk IMAGE (tools/make-ntfs-fixture.ps1's output) into OUT; OUT's size in bytes."
   (let* ((disk (read-octets-file image)) (n (length disk)) (pieces '()) (i 0))
-    (let* ((first (djos-ntfs::%ntfs-u64 disk (+ 1024 32)))
+    (let* ((first (djos-ntfs::%u64 disk (+ 1024 32)))
            (fs (fixture-volume disk))
            (log (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs 2) #x80)))
       (map nil (lambda (run)
@@ -79,7 +79,7 @@ skipped)."
 
 (defun fixture-volume (disk)
   "Opens the NTFS volume of the first GPT partition of DISK (octets)."
-  (let* ((entry 1024) (first (djos-ntfs::%ntfs-u64 disk (+ entry 32))) (last (djos-ntfs::%ntfs-u64 disk (+ entry 40))))
+  (let* ((entry 1024) (first (djos-ntfs::%u64 disk (+ entry 32))) (last (djos-ntfs::%u64 disk (+ entry 40))))
     (djos-ntfs::ntfs-open (lambda (sector count)
                             (subseq disk (* 512 (+ first sector)) (* 512 (+ first sector count))))
                           (+ (- last first) 1))))
@@ -158,7 +158,7 @@ file, Unicode names, lookups without regard to case and by 8.3 name, and write d
 data; a volume without an NTFS boot sector does not open."
   (let* ((disk (unpack-ntfs-fixture)) (fs (fixture-volume disk))
          (n (djos-ntfs::%ntfs-resolve fs "readme.txt"))
-         (first (djos-ntfs::%ntfs-u64 disk (+ 1024 32)))
+         (first (djos-ntfs::%u64 disk (+ 1024 32)))
          (mft (djos-ntfs::%nv-mft fs))
          (vcn (floor (* n 1024) 4096))
          (lcn (djos-ntfs::%ntfs-lcn-at mft vcn))
@@ -174,7 +174,7 @@ data; a volume without an NTFS boot sector does not open."
 
 (defun writable-fixture-volume (disk)
   "Opens the NTFS volume of the first GPT partition of DISK (octets) for changes, written into DISK."
-  (let* ((entry 1024) (first (djos-ntfs::%ntfs-u64 disk (+ entry 32))) (last (djos-ntfs::%ntfs-u64 disk (+ entry 40))))
+  (let* ((entry 1024) (first (djos-ntfs::%u64 disk (+ entry 32))) (last (djos-ntfs::%u64 disk (+ entry 40))))
     (djos-ntfs::ntfs-open (lambda (sector count)
                             (subseq disk (* 512 (+ first sector)) (* 512 (+ first sector count))))
                           (+ (- last first) 1)
@@ -313,8 +313,8 @@ as it was."
       (dolist (o '(0 4096))
         (let ((page (djos-ntfs::%ntfs-read-range fs log o 4096)))
           (when (djos-ntfs::%ntfs-magic-p page 0 "RSTR")
-            (let ((area (djos-ntfs::%ntfs-u16 page 24)))
-              (djos-ntfs::%ntfs-set-u16 page (+ area 14) 0)
+            (let ((area (djos-ntfs::%u16 page 24)))
+              (djos-ntfs::%put-u16 page (+ area 14) 0)
               (djos-ntfs::%ntfs-attr-write fs log o page)))))
       (is (search "shut it down" (djos-ntfs::ntfs-write-problem (writable-fixture-volume d)))))
     (let ((fs (writable-fixture-volume disk)))

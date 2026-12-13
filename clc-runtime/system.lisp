@@ -163,8 +163,6 @@ loaded."
 
 ;;; ---- the run-time linker
 
-(defun %u16 (bytes i) (+ (aref bytes i) (ash (aref bytes (+ i 1)) 8)))
-(defun %u32 (bytes i) (+ (%u16 bytes i) (ash (%u16 bytes (+ i 2)) 16)))
 (defun %signed32 (n) (if (>= n #x80000000) (- n #x100000000) n))
 
 (defun %coff-symbol-name (bytes symbol strings)
@@ -650,16 +648,6 @@ that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
   (format t "~&DJOS: image started~%")
   (dolist (hook *init-hooks*) (funcall hook))
   (funcall toplevel))
-
-(defun %put-u16 (bytes i value)
-  (dotimes (k 2) (setf (aref bytes (+ i k)) (ldb (byte 8 (* 8 k)) value))))
-
-(defun %put-u32 (bytes i value)
-  (dotimes (k 4) (setf (aref bytes (+ i k)) (ldb (byte 8 (* 8 k)) value))))
-
-(defun %put-u64 (bytes i value)
-  (%put-u32 bytes i (ldb (byte 32 0) value))
-  (%put-u32 bytes (+ i 4) (ldb (byte 32 32) value)))
 
 (defun %frame-header (index length crc)
   "The 16 bytes before a frame's payload (FASL.md 11)."
