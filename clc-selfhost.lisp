@@ -9,14 +9,45 @@
 ;;; target compiles /src/compiler.lisp (stage 1), loads it in place of stage 0, compiles it again
 ;;; (stage 2) and compares the two FASLs byte for byte.
 
+;;; Read LAP as the target does, without the host LAP package's SERIES
+;;; shadows. The writer's LAP:ASSEMBLE must still be the very same symbol.
+(defpackage "DJOS-LAP"
+  (:use "COMMON-LISP")
+  (:import-from "LAP" "ASSEMBLE")
+  (:export "ASSEMBLE" "ASSEMBLY-ERROR"))
+
 (in-package "DJOS-CLC-TEST")
 
 (defparameter *compiler-source-files*
-  '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-optimize.lisp" "clc-codegen.lisp" "clc-asm.lisp" "clc-unit.lisp" "clc-build.lisp" "clc-target.lisp")
+  '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-optimize.lisp" "clc-codegen.lisp"
+    "lap.lisp" "lap-assembler-core.lisp" "lap-assembler.lisp" "lap-target.lisp"
+    "clc-asm.lisp" "clc-unit.lisp" "clc-build.lisp" "clc-target.lisp")
   "The compiler's source, in load order: what /src/compiler.lisp concatenates.")
 
 (defparameter *target-features* '(:common-lisp :ansi-cl :djos :x86-64 :64-bit :ieee-floating-point :little-endian)
   "The target's *FEATURES* (clc-runtime/reader.lisp).")
+
+(defun lap-template-data ()
+  "Freeze LAP's disassembler-derived tables, preserving candidate order.
+Sort the groups so hash iteration order cannot change the compiler source."
+  (lap::ensure-templates!)
+  (with-standard-io-syntax
+    (let ((*package* (find-package "LAP")) (*print-pretty* nil) (groups nil))
+      (maphash
+       (lambda (key candidates)
+         (push (prin1-to-string
+                (cons key
+                      (mapcar (lambda (x)
+                                (list (lap::template-kind x) (lap::template-lead x) (lap::template-map x)
+                                      (lap::template-opcode x) (lap::template-w x) (lap::template-l x)
+                                      (lap::template-mode x) (lap::template-reg-field x) (lap::template-rm-field x)
+                                      (lap::template-roles x) (lap::template-vvvv? x) (lap::template-vsib x)
+                                      (lap::template-disp8 x)))
+                              candidates)))
+               groups))
+       lap::*templates*)
+      (with-output-to-string (out)
+        (dolist (group (sort groups #'string<)) (write-line group out))))))
 
 (defun compiler-source-text ()
   (with-output-to-string (out)
@@ -24,7 +55,13 @@
             *compiler-source-files*)
     (dolist (file *compiler-source-files*)
       (format out "~%;;; ---- ~A~%~%" file)
-      (write-string (remove #\Return (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" file))) out))))
+      (when (string= file "lap.lisp")
+        (write-line "(defpackage \"LAP\" (:use \"COMMON-LISP\") (:export \"ASSEMBLE\" \"ASSEMBLY-ERROR\"))" out))
+      (when (string= file "lap-target.lisp")
+        (format out "(defparameter *template-data* ~S)~%" (lap-template-data)))
+      (let ((system (if (member file '("lap.lisp" "lap-assembler-core.lisp" "lap-assembler.lisp") :test #'string=)
+                        "lap" "djos-clc")))
+        (write-string (remove #\Return (uiop:read-file-string (asdf:system-relative-pathname system file))) out)))))
 
 (defun read-target-source (text)
   "The forms of TEXT read as the target reads a file it compiles: its features, starting in
@@ -38,14 +75,15 @@ COMMON-LISP-USER (DJOS-CL-USER on the host), IN-PACKAGE forms changing the packa
       (do ((form (read in nil in) (read in nil in)))
           ((eq form in))
         (when (and (consp form) (eq (car form) 'in-package))
-          (setf *package* (find-package (second form))))
+          (setf *package* (find-package (djos-clc::host-package-name (second form)))))
         (push form forms)))
     (nreverse forms)))
 
 (defun host-compiler-unit ()
   "The stage-0 compiler: the COFF object of /src/compiler.lisp compiled by CLC on the host (the
 runtime is compiled first, which gives CLC the runtime's macros)."
-  (let ((*gensym-counter* 0))
+  (let ((*gensym-counter* 0)
+        (djos-clc:*host-to-target-packages* (acons "DJOS-LAP" "LAP" djos-clc:*host-to-target-packages*)))
     ;; as the target's COMPILE-FILE does: a DEFMACRO also installs the macro at load time
     (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t)
                                        (read-target-source (compiler-source-text)))
@@ -116,12 +154,13 @@ and SCRIPT (text, run as /src/script.lisp); returns the serial output."
 (test compiler-source-is-portable
   "Read as the target reads it, the compiler's source names nothing of SBCL's (but the host reader's
 own backquote)."
-  (let ((forms (read-target-source (compiler-source-text))))
+  (let* ((djos-clc:*host-to-target-packages* (acons "DJOS-LAP" "LAP" djos-clc:*host-to-target-packages*))
+         (forms (read-target-source (compiler-source-text))))
     (is (> (length forms) 400))
     (is (null (remove 'sb-int:quasiquote (sbcl-symbols-in forms))))))
 
 (test assembler-matches-lap
-  "CLC's assembler (clc-asm.lisp) gives the bytes LAP gives, for the whole runtime unit."
+  "CLC's in-memory COFF writer agrees with LAP's section writer for the whole runtime unit."
   (let* ((items (djos-clc:compile-unit-to-lap (append (runtime-forms) '((in-package "DJOS-CL-USER") (+ 1 2)))
                                               :name "RT" :runtime t))
          (pathname (merge-pathnames (format nil "clc-asm-~D.obj" (random 1000000 (make-random-state t)))
@@ -165,11 +204,12 @@ binding's record, pushed arguments).  Found when corpus specials saw a binding n
     (is (null (rsp-raised-then-lowered items)))))
 
 (test assembler-matches-lap-for-the-kernel
-  "M7: CLC's assembler (clc-asm.lisp) and its PE writer give the bytes of LAP's
+  "M7: CLC's in-memory PE writer gives the bytes of LAP's
 ASSEMBLE-PE-EXECUTABLE for the genesis kernel, with and without the console, and for the listener
 disk's kernel, which also looks for an image (D67)."
   (dolist (options '((:console nil) (:console t) (:console t :image-file "\\djos.core")))
-    (let ((bundle (make-array 300 :element-type '(unsigned-byte 8) :initial-element 7))
+    (let ((bundle (member-frame (djos-clc::asm-object-bytes
+                                 '((:global :probe) (:label :probe) (call :generic-gc) (ret))) 0))
           (pathname (merge-pathnames (format nil "clc-asm-kernel-~D.efi" (random 1000000 (make-random-state t)))
                                      (uiop:temporary-directory))))
       (unwind-protect
@@ -195,6 +235,7 @@ fits the block."
 
 (test assembler-relocations
   "References to labels a unit does not define become REL32 relocations against undefined symbols."
+  (signals error (djos-clc::asm-object-bytes '((:data :dword (:secrel32 :outside)))))
   (let* ((bytes (djos-clc::asm-object-bytes '((:global :e) (:label :e) (call :outside) (jmp :outside) (je :e)
                                                (lea :rax (@ :outside)) (mov :qword (@ :outside) 5) (ret))))
          (u16 (lambda (i) (+ (aref bytes i) (ash (aref bytes (1+ i)) 8))))
@@ -227,16 +268,21 @@ fits the block."
 result; loading the FASL defines the file's macros."
   (let ((output (selfhost-boot "(cold-boot)
 (load-warm-modules)
+(format t \"~&LAP-ENCODING ~S~%\" (coerce (lap:assemble '((vaddps :zmm0 :zmm1 :zmm2))) 'list))
 (with-open-file (s \"/tmp/small.lisp\" :direction :output)
   (write-string \"(defun sq (x) (* x x)) (defmacro twice (f) `(progn ,f ,f)) (defvar *hits* 0)
 (defun hit () (twice (incf *hits*)) *hits*) (defstruct pt x y) (defun pt-sum (p) (+ (pt-x p) (pt-y p)))
-(defun lp (n) (loop for i below n collect (* i i)))\" s))
+(defun lp (n) (loop for i below n collect (* i i)))
+(defun swap32 (x) (djos-system::%lap ((:rax x :raw)) (:rax :raw) (bswap :eax)))\" s))
 (compile-file \"/tmp/small.lisp\" :output-file \"/tmp/small.fasl\")
 (fasload \"/tmp/small.fasl\")
+(format t \"~&LAP-SWAP ~X~%\" (swap32 #x12345678))
 (format t \"~&RESULTS ~S ~S ~S ~S ~S~%\" (sq 12) (hit) (pt-sum (make-pt :x 3 :y 4)) (lp 5)
         (and (macro-function 'twice) (eval '(let ((n 0)) (twice (incf n)) n))))
 " :timeout 900)))
     (is (search "DJOS: fasloaded /warm/compiler.fasl" output))
+    (is (search "LAP-ENCODING (98 241 116 72 88 194)" output))
+    (is (search "LAP-SWAP 78563412" output))
     (is (search "RESULTS 144 2 7 (0 1 4 9 16) 2" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
 
 (def-suite clc-selfhost :description "The target compiles CLC with itself to a fixed point (D42; long)")

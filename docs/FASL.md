@@ -219,12 +219,12 @@ relocated slot is marked tagged.
 
 ## 7. The Linking Loader
 
-> **Status (2026-12-12, DECISIONS.md D97).** Two loaders implement the part of this section CLC's
-> units need (one `.text` section, REL32 relocations, the unit's entry run once; no `.linit`): the
-> kernel's `:load-bundle`, which links only the bundle embedded in the kernel (the genesis unit), and
-> the runtime's `fasload` (system.lisp), which links every later unit in Lisp, resolving names once
-> each through the kernel's `resolve-name`. The old session's `load-fasl` and the D41 warm loader
-> are retired.
+> **Status (2026-12-13, DECISIONS.md D97, D125).** CLC uses one `.text` section, REL32
+> relocations and one unit entry, not `.linit`. For the embedded bundle the Lisp builder
+> `boot-link` resolves symbols and computes the adjustments relative to the export thunks.
+> Boot checks each member's CRC, copies the text and applies the adjustments. The runtime's
+> genesis linker and `fasload` link later units in Lisp, using `%resolve-name` to search
+> the builder's directory of kernel exports and boot definitions.
 
 ### 7.1 Overview
 

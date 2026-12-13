@@ -186,11 +186,9 @@ registers in between.")
     :roots 1024                          ; the 16 static root slots, 8 bytes each (*STATIC-ROOTS*)
     :boot-member-count 2040              ; members the kernel linked at boot (COLD.md 6.3)
     :member-table 2048                   ; loaded members: a count, then (object, text) address pairs
-    :name-buffer-a 3200                  ; scratch for an undefined symbol's name
-    :name-buffer-b 3232                  ; scratch for a candidate definition's name
     :runtime-load-heap 3264              ; R15 while LOAD-BUNDLE runs for compiled code, else 0
     :image-scratch 3280                  ; twelve words for :IMAGE-SNAPSHOT/:IMAGE-INSTALL
-    :resolve-soft 3376                   ; not 0 while RESOLVE-NAME may yield 0 for an unknown name
+    :boot-symbols 3376                   ; immutable directory of names and thunk-relative offsets
     :export-thunks 3384                  ; the export thunks' address (D58)
     :boot-info 3392                      ; the boot information block (BOOT.md 2)
     :console 4096                        ; the console block (*CONSOLE-FIELDS*)

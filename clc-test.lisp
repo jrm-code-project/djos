@@ -461,6 +461,20 @@ register survives the collections a loop's allocation causes; the interpreter re
     (is (search "is for compiled code only" output) "~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
+(test boot-link
+  "D125: the last member calls an earlier one by an eight-byte inline name
+and a string-table name. The original member CRC still guards the copy."
+  (let* ((first (djos-clc::asm-object-bytes
+                 '((:global :add-eight) (:label :add-eight) (add :rdx 16) (ret)
+                   (:global :add-more) (:label :add-more) (add :rdx 68) (ret))))
+         (last (djos-clc::asm-object-bytes
+                '((:global :start) (:label :start) (call :add-eight) (call :add-more) (ret))))
+         (bundle (fasl-bundle (list first last))))
+    (is (search "compiled code returned 42" (boot-bundle bundle :expect "compiled code returned 42")))
+    (signals error (djos-kernel::kernel-program :bundle (fasl-bundle (list last))))
+    (setf (aref bundle 12) (logxor 1 (aref bundle 12)))
+    (is (search "bundle member CRC mismatch" (boot-bundle bundle :expect "bundle member CRC mismatch")))))
+
 (test kernel-probes
   "The kernel's own checks that the KERNEL suite made through the old compiler (D97 step 1), as CLC
 probes on one boot.  The collector: a collection counts once and %GC returns the count; a list ages

@@ -533,12 +533,10 @@ different base and compare the *heap contents modulo `delta`*. Other aids:
 
 ## 8. Interim implementation: images in LFB1 bundles
 
-> **Status (2026-12-12, DECISIONS.md D97).** The session this section describes (the old compiler's
+> **Status (2026-12-13, DECISIONS.md D97, D125).** The session this section describes (the old compiler's
 > REPL, `save-image`/`restore-image`, `GENERIC-MEMBER-TABLE`, frames 3.. of members linked at run
-> time) is retired; git history has it. What remains is the kernel's half, which section 9 uses:
-> `image-snapshot` writes the header and heap frames of 8.2 (CLC primitive `%image-snapshot`; the
-> member count equals the boot member count, so there are no run-time member frames) and
-> `image-install` installs them as 8.4 describes (`%image-install`).
+> time) is retired; git history has it. Section 9 uses the raw heap snapshot and
+> `image-install` still relocates the heap as 8.4 describes.
 
 Sections 1-7 describe the target design (PE/COFF core files, restore at boot,
 immobile code). Until that exists, the running system can **save its heap to
@@ -706,12 +704,19 @@ with.
 
 ### 9.2 What is in an image
 
+`%image-snapshot` returns an octet vector, or NIL if generation 3 has no room
+under its trigger. Under the kernel lock it collects through generation 3 and
+copies the cons base and byte count, vector base and byte count, and 16 static
+roots (160 bytes in all), followed by the two live extents. `%write-image`
+copies those first 160 bytes to header offset 32 and frames and checksums the
+two extents in Lisp. The snapshot itself is outside the recorded extents.
+
 An LFB1 bundle (FASL.md 11):
 
 | Frame | Payload |
 |-------|---------|
 | 0 | the header: section 8.2's layout, magic `"DJOSCORE"`, version 3 (2 without a kernel) |
-| 1, 2 | the heap after a full collection: generation 3's conses and vectors (`image-snapshot`, 8.3) |
+| 1, 2 | the heap after a full collection: generation 3's conses and vectors |
 | 3.. | the COFF object of each unit linked into the DMA pool, in link order |
 | last (version 3) | the EFI file of the kernel the image was saved under (section 9.6) |
 

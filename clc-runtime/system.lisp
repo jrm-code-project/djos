@@ -744,8 +744,8 @@ distance from it to that section and its length.  The kernel then boots that sec
       out)))
 
 (defun %write-image (pathname heap &optional executable)
-  "Writes the image of HEAP (what %IMAGE-SNAPSHOT returned: frames 0-2 of a D37 image) to PATHNAME:
-a header, HEAP's frames 1 and 2, then the object of each unit.  When the kernel read its own EFI
+  "Writes the raw snapshot to PATHNAME: a header, a frame per heap half, then the object of
+each unit.  When the kernel read its own EFI
 file at boot (boot information version 3, +80 and +88), the image is of version 3 and that file is
 its last frame, so the image boots under the kernel it was saved with (D68); otherwise version 2.
 With EXECUTABLE the file is that kernel's PE file with the image as its last section
@@ -757,9 +757,9 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
          (members (+ boot (length units)))
          (extra (+ 192 (* 32 members)))
          (header (make-array (+ extra 16) :element-type '(unsigned-byte 8) :initial-element 0))
-         (heap-start (+ 16 (%u32 heap 4)))
-         (vectors (+ heap-start 16 (%u32 heap (+ heap-start 4))))
-         (heap-end (+ vectors 16 (%u32 heap (+ vectors 4))))
+         (heap-start 160)
+         (vectors (+ heap-start (%u64 heap 8)))
+         (heap-end (+ vectors (%u64 heap 24)))
          (info (%boot-info))
          (kernel (if (>= (%memory-word (+ info 8)) 3) (%memory-word (+ info 80)) 0))
          (kernel-length (if (zerop kernel) 0 (%memory-word (+ info 88)))))
@@ -768,7 +768,7 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
     (%put-u64 header 16 boot)
     (%put-u64 header 24 members)
     ;; the heap's extents and the static root slots, as the snapshot recorded them
-    (replace header heap :start1 32 :start2 (+ 16 32) :end2 (+ 16 192))
+    (replace header heap :start1 32 :end2 heap-start)
     (dotimes (i boot)
       (let ((object (%memory-word (+ static 2056 (* 16 i))))
             (text (%memory-word (+ static 2064 (* 16 i))))
@@ -789,7 +789,7 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
     (%put-u64 header extra (%memory-word (+ static #.(djos-constants:static-offset :tls-next))))
     (%put-u64 header (+ extra 8) (%memory-word (+ static #.(+ (djos-constants:static-offset :gc-state) 56)))) ; the collection count
     (with-open-file (out pathname :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-      (let ((length (+ 16 (length header) (- heap-end heap-start)
+      (let ((length (+ 48 (length header) (- heap-end heap-start)
                        (let ((sum 0)) (dolist (unit units sum) (setq sum (+ sum 16 (fourth unit)))))
                        (if (zerop kernel-length) 0 (+ 16 kernel-length)))))
         (when executable
@@ -799,7 +799,11 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
             (setq executable (- (%round-up length (%u32 prefix (+ (%u32 prefix #x3C) 24 36))) length)))))
       (write-sequence (%frame-header 0 (length header) (%crc32 header)) out)
       (write-sequence header out)
-      (write-sequence heap out :start heap-start :end heap-end)
+      (flet ((write-half (index start end)
+               (write-sequence (%frame-header index (- end start) (%crc32 heap start end)) out)
+               (write-sequence heap out :start start :end end)))
+        (write-half 1 heap-start vectors)
+        (write-half 2 vectors heap-end))
       (let ((index 3))
         (dolist (unit units)
           (destructuring-bind (code size object length) unit

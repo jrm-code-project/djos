@@ -61,6 +61,8 @@ stream is `.linit`.
   machines.
 
 ## D42. Self-hosting CLC: the target compiles the compiler (COMPILER.md; D38, D41; FASL.md 11; COLD.md 6.8)
+**Update (D126).** The separate CLC assembler described below has been retired.
+
 **Problem.** CLC ran only on the host. It used SBCL's quasiquote structures and
 float bits, and it assembled through LAP, which needs SERIES and other
 libraries the target lacks. The target's COMPILE-FILE wrote source text. So
@@ -422,3 +424,25 @@ The old compiler is not kept frozen: the git history holds it (the last commit b
   probes are meant to keep what that check was worth.
 - The specs that describe the old path need passes, as the steps land: COLD.md, FASL.md,
   SAVE-RESTORE.md 8, DATA-DISK.md's REPL commands, and README's dependency table.
+
+## D126. One LAP assembler for both CLC builds (D42, D48)
+
+**Decision (2026-12-13).** The `djos-clc` system depends on `lap`. `clc-asm.lisp`
+keeps the in-memory COFF and PE writers, not an instruction encoder or a layout
+pass. Both writers call `lap:assemble`. The COFF writer asks for relocations
+and rejects any kind other than REL32, the only kind the boot and runtime
+linkers support. The PE writer uses a fully resolved position-independent
+assembly.
+
+The compiler in the initrd carries LAP's register tables, template definitions
+and assembler source from the same ASDF checkout. The host derives the templates
+with LAP's disassembler, sorts the groups for reproducible source and preserves
+candidate order within each group. `lap-target.lisp` restores the lookup tables
+on first use. No disassembler, SERIES or Quicklisp installation is needed to
+compile on DJOS. Stage 0 reads LAP in a CL-only mirror package (`DJOS-LAP`)
+mapped to `LAP` during cross-compilation, so host SERIES macros do not change
+the forms. The target reads them in `LAP` directly.
+
+This replaces D42's subset and D48's duplicate instruction work. LAP's branch
+relaxation decides instruction lengths; the fixed point is between LAP on the
+host and LAP on the target, not the retired encoder. See validation-clc.md.

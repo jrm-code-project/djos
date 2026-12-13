@@ -2467,3 +2467,34 @@ the aux port's bytes.
   save-under kept in step with the programs' drawing.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D125. More kernel work in Lisp: physical frames, image framing and boot linking (D95-D97)
+
+**Status.** Accepted (2026-12-13). See validation-kernel-and-compiler.md.
+
+**Decision.** Use the phase where Lisp can do each job without weakening the rules
+for boot, collection or preemption.
+
+- After D95 no raw kernel path calls the physical frame pool. `environment.lisp`
+  allocates and counts frames under D96, using the existing word stores and bulk
+  fill. Allocation and count lookup require the caller's lock; retain and release
+  take it themselves because the page cache also calls them outside the lock.
+  Thread areas and frame chunks share the calculation of space for a region's
+  count table. D89, D90, D93 and D118 keep their layouts and allocation order.
+- The kernel still collects and copies a consistent snapshot under the lock. It
+  no longer builds a D37 image only to have `%write-image` discard the header.
+  Lisp frames and checksums the two halves after unlocking (SAVE-RESTORE.md 9).
+  Installation and relocation of the live heap stay in the kernel.
+- The embedded bundle is known at build time. `boot-link` reads its original
+  LFB1/COFF bytes and resolves REL32 references against D58's thunks and earlier
+  members. Thunks now immediately precede the aligned texts: both endpoints
+  move by the same amount, so the builder can compute every adjustment. A bad
+  object or missing definition fails the build. Boot verifies the original
+  member CRCs, copies the texts, adds the adjustments to the existing addends
+  and calls the last entry. The member table still describes the original objects
+  and loaded texts for D65. The EFI image also contains a directory in lookup
+  order (32-bit record length and thunk-relative offset, NUL-terminated name;
+  zero length ends it). Genesis `%resolve-name` reads it without consing or
+  shared scratch; `:boot-symbols` reuses the old resolver flag at static +3376.
+  `%boot-info` is a constant like `%interrupt-state`. Later units still link
+  at run time, and the disk and image formats are unchanged.

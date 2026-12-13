@@ -4,7 +4,7 @@
   :description "CLC, the DJOS Common Lisp compiler (COMPILER.md, DECISIONS.md D38)"
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
-  :depends-on ("djos-constants" "djos-let")
+  :depends-on ("djos-constants" "djos-let" "lap")
   :components ((:file "clc")
                (:file "clc-ir" :depends-on ("clc"))
                (:file "clc-convert" :depends-on ("clc-ir"))

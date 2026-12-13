@@ -1826,13 +1826,6 @@ inlining and macros may emit one %LAP form more than once in a unit."
   (emit `(mov :rax ,(fixnum-value djos-constants:+region-window-bytes+)))
   (single ctx))
 
-(defprim djos-system::%resolve-name (1) (args ctx)
-  ;; the address of the kernel export or linked member function named by the NUL-terminated string
-  ;; at the address, or 0
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(call :generic-resolve-name) '(shl :rax 1))
-  (pa-end) (single ctx))
-
 (defprim djos-system::%kernel-crc32 (2) (args ctx)
   ;; (%kernel-crc32 address count): the CRC-32 (reflected, #xEDB88320) of COUNT bytes of memory at the
   ;; address, by the kernel's routine (export GENERIC-CRC32: RSI bytes, RCX count; EAX; it also
@@ -1908,10 +1901,8 @@ inlining and macros may emit one %LAP form more than once in a unit."
   (single ctx))
 
 (defprim djos-system::%boot-info (0) (args ctx)
-  (pa-begin)
-  ;; the boot information block (kernel.lisp *BOOT-INFO*)
-  (emit '(call :generic-boot-info) '(shl :rax 1))
-  (pa-end) (single ctx))
+  (emit `(mov :rax ,(fixnum-value (djos-constants:static-address :boot-info))))
+  (single ctx))
 
 ;;; Threads (D45 step 4): the kernel's scheduler.  A thread's block address is a fixnum.
 
@@ -1937,37 +1928,11 @@ inlining and macros may emit one %LAP form more than once in a unit."
   (emit '(lea :rax (@ :generic-thread-start)) '(shl :rax 1))
   (single ctx))
 
-(defprim djos-system::%frame-allocate (0) (args ctx)
-  ;; D95 stage 2: a zeroed 4 KiB frame of the pool (its identity address), or 0 when the pool is
-  ;; empty.  Only inside %WITH-KERNEL-LOCK: kernel export GENERIC-FRAME-ALLOCATE expects the lock.
-  (pa-begin)
-  (emit '(call :generic-frame-allocate) '(shl :rax 1))
-  (pa-end) (single ctx))
-
 (defprim djos-system::%tlb-shootdown (0) (args ctx)
   ;; D95 stage 2: flushes every online CPU's TLB, returning once all have; only inside
   ;; %WITH-KERNEL-LOCK (kernel export GENERIC-TLB-SHOOTDOWN expects the lock and keeps every register)
   (emit '(call :generic-tlb-shootdown) `(mov :eax ,+nil+))
   (single ctx))
-
-(defprim djos-system::%frame-count-address (1) (args ctx)
-  ;; D95 stage 2: the address of a pool frame's 32-bit reference count (D89, D90); only inside
-  ;; %WITH-KERNEL-LOCK
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(call :generic-frame-count-address) '(shl :rax 1))
-  (pa-end) (single ctx))
-
-(defprim djos-system::%frame-retain (1) (args ctx)
-  ;; (%frame-retain frame): counts up a frame the page cache keeps (D93)
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(call :generic-frame-retain) `(mov :eax ,+nil+))
-  (pa-end) (single ctx))
-
-(defprim djos-system::%frame-release (1) (args ctx)
-  ;; (%frame-release frame): counts down a frame the page cache held (D93)
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(call :generic-frame-release) `(mov :eax ,+nil+))
-  (pa-end) (single ctx))
 
 (defprim djos-system::%kernel-lock (0) (args ctx)
   ;; D96: takes the kernel lock (recursive, interrupts off while it is held); kernel export
@@ -2047,15 +2012,9 @@ inlining and macros may emit one %LAP form more than once in a unit."
 
 (defprim djos-system::%image-snapshot (0) (args ctx)
   ;; a full collection, then the image of the heap that survived it (kernel export
-  ;; GENERIC-IMAGE-SNAPSHOT, SAVE-RESTORE.md 8.3) as an octet vector, or NIL when generation 3 has no
-  ;; room for it.  The kernel makes a string; it is relabelled, as %MAKE-OCTETS does.  The routine
-  ;; keeps RDX, RDI and RSI, which are roots meanwhile.
-  (let ((none (new-label "NOIMAGE")))
-    (emit '(call :generic-image-snapshot)
-          `(cmp :rax ,+nil+) `(je ,none)
-          `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+)))
-                ,(djos-constants:widetag :simple-array-unsigned-byte-8))
-          `(:label ,none)))
+  ;; GENERIC-IMAGE-SNAPSHOT, SAVE-RESTORE.md 9) as an octet vector, or NIL when generation 3 has no
+  ;; room for it. The routine keeps RDX, RDI and RSI, which are roots meanwhile.
+  (emit '(call :generic-image-snapshot))
   (single ctx))
 
 (defprim djos-system::%image-install (1) (args ctx)

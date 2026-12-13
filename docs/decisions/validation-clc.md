@@ -4,6 +4,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- D126, compiler fixed point (2026-12-13). The host reader and compile-time
+  `IN-PACKAGE` now use the same package mapping, so `DEFSTRUCT` interns
+  LAP's generated names in the package that references them. The host,
+  stage 1 and stage 2 produced identical 5,188,522-byte compiler FASLs.
+  `--lap --selfhost` passed 838 host, 1,001 QEMU, 61 self-host (including
+  the runtime and disk fixed points) and 453 LAP checks.
+
+- D126, LAP on the host and target (2026-12-13). The runtime COFF stream
+  went from 22,893,598 to 22,893,486 bytes; only two units differed, with
+  short jumps in place of near jumps. Reusing layout-independent encodings
+  in LAP gave the same bytes as uncached LAP. `native-compile-file` now also
+  assembles EVEX `vaddps` without executing it and compiles and runs inline
+  `bswap` on DJOS. `assembler-relocations` rejects a SECREL32 record.
+
 - The runtime's byte helpers in one file, and Linux's numbers named (2026-12-12).
   - `clc-runtime/bytes.lisp` (the first warm module) holds the little- and big-endian readers and
     writers that fat, lfs, ntfs, security, net, netvsc and system each had their own copies of;

@@ -27,6 +27,7 @@ Cross-references use the form `FILE.md N.M`.
 | `lap.lisp` | register tables, widths (`register?`, `register-width`, `register-for`, `width-bytes`) |
 | `lap-grammar.md` | the normative grammar and size-resolution rules |
 | `lap-disassembler*.lisp` | the decoder: base, system, legacy, EVEX, extra (x87, BMI, AMX, ...) |
+| `lap-assembler-core.lisp` | operand classification, template structure and indexes shared with the target |
 | `lap-assembler-table.lisp` | instruction templates **derived from the disassembler** |
 | `lap-assembler.lisp` | two-pass assembler with relaxation and fixup records |
 | `lap-peephole.lisp` | peephole optimizer |
@@ -416,6 +417,10 @@ are `(:global ...)` in objects so that the symbol table (COFF.md 3) records
 them; local labels stay static.
 
 ### 11.4 Assembly modes
+The current CLC path (D126) uses LAP's default PIC policy, `:relocatable t`
+for single-section COFF units and resolved assembly for the kernel PE.
+The following modes concern the planned immobile layout.
+
 - **Compiled Lisp code** (non-naked): assembled with `:relocatable t`,
   `:enforce-pic nil`, because references to immobile fdefns/symbols and static
   space use 32-bit absolute operands (OS.md 2.1) and rip-relative operands to
@@ -513,9 +518,11 @@ whose bytes the runtime decodes (REGISTERS.md 8) and for naked functions
 remain visible outside it.
 
 ### 12.11 Dependencies
-LAP depends on `series`, `named-let`, `fold` and `function`. Since LAP must
-build on the target (self-hosting, OS.md 1.2) these libraries become part of
-the system's cold-load set or are reimplemented inside LAP's own package.
+The full host system needs the libraries in section 1. For self-hosting (D126),
+`clc-selfhost.lisp` takes `lap.lisp`, `lap-assembler-core.lisp` and
+`lap-assembler.lisp` from the ASDF system alongside the generated encoding
+tables. DJOS compiles that source in a CL-only `LAP` package. `lap-target.lisp`
+supplies the table loader in place of the host's disassembler probes.
 
 ---
 

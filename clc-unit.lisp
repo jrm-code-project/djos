@@ -560,7 +560,7 @@ routines and initialises the unwind and binding chains."
     pathname))
 
 (defun unit-object-bytes (forms &rest keys)
-  "The COFF object of the unit of FORMS, as an (UNSIGNED-BYTE 8) vector (CLC's assembler, clc-asm.lisp)."
+  "The LAP-assembled COFF object of FORMS, as an (UNSIGNED-BYTE 8) vector."
   (asm-object-bytes (apply #'compile-unit-to-lap forms keys)))
 
 (defun read-source-file (pathname &optional (package "DJOS-SYSTEM"))

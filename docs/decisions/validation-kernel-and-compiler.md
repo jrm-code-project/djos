@@ -5,6 +5,25 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D125, boot linker and final comparison (2026-12-13). With the same
+  genesis bundle, console, ESP and image search, `kernel-program` emits
+  6,789 instruction forms against 7,510 at `413840f` (exclude `:global`,
+  `:align`, `:label`, `:data`), 721 fewer; 29 exports against 35.
+  `boot-link` checks a cross-member call through both COFF name encodings,
+  a missing definition at build time and a bad CRC at boot. `run-tests.lisp
+  --end-toplevel-options --selfhost`: 837 host, 999 QEMU and 61 self-host
+  checks passed, none skipped. Includes both assemblers' PE byte comparison,
+  relocated image boots and all three self-host fixed points.
+
+- D125, raw heap snapshot (2026-12-13). `image-save-and-boot` and
+  `genesis-disk-image`: 71/71 with Lisp writing both heap frames and
+  computing their CRCs directly over the snapshot instead of unpacking D37.
+
+- D125, frame pool in `environment.lisp` (2026-12-13). Removed four kernel
+  exports and their primitives. `high-frames`, `memory-regions-smp`,
+  `shared-file-pages` and `process-lifetime`: 52/52, including reuse of
+  shared pages, frames above 4 GiB and return to the initial live count.
+
 - D97 step 4, part 2: console input moves into the runtime (2026-12-12).
   - streams.lisp: `%input-poll` is Lisp (`%uart-poll`, `%ps2-poll`, `%vkbd-poll`, `%scancode-char`,
     `%vkbd-attach`); the modifiers and the synthetic keyboard's ring are boot state

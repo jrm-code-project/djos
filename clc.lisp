@@ -14,7 +14,7 @@
 ;;;   -> conversion (clc-convert.lisp: source -> IR, the IR being defined in clc-ir.lisp)
 ;;;   -> analysis (clc-analyze.lisp: closures, assignments, non-local exits)
 ;;;   -> optimization (clc-optimize.lisp: IR -> IR, then analysis again; D75)
-;;;   -> code generation (clc-codegen.lisp: IR -> LAP) -> assembly (clc-asm.lisp: LAP -> COFF),
+;;;   -> code generation (clc-codegen.lisp: IR -> LAP) -> LAP:ASSEMBLE -> COFF (clc-asm.lisp),
 ;;; driven per unit by clc-unit.lisp.
 ;;;
 ;;; Calling convention (an interim subset of REGISTERS.md 4-5, recorded in D38): the caller pushes
@@ -605,6 +605,12 @@ runtime): the expander in the function cell and flag 8."
           (eval-when (:execute)
             (setq *package* (,(sys "%FIND-PACKAGE-OR-DIE") ,(string name))))))
 
+#+sbcl
+(defun host-package-name (designator)
+  "Use the same host package for DEFPACKAGE and for names interned by macros after IN-PACKAGE."
+  (let ((name (string designator)))
+    (or (car (rassoc name *host-to-target-packages* :test #'string=)) name)))
+
 ;;; Host only: on the target the runtime's own %DEFPACKAGE (environment.lisp) is the compile-time
 ;;; effect, and this definition, compiled into the target's compiler, would replace it with one that
 ;;; evaluates DEFPACKAGE, which calls %DEFPACKAGE again: an endless recursion.
@@ -614,21 +620,19 @@ runtime): the expander in the function cell and flag 8."
 time, CLHS DEFPACKAGE): the host package NAME, made or brought in line with OPTIONS, so that later
 forms of the file can be read and compiled in it.  Target package names are the host's (the target's
 COMMON-LISP-USER is DJOS-CL-USER)."
-  (flet ((host-name (designator)
-           (let ((name (string designator)))
-             (or (car (rassoc name *host-to-target-packages* :test #'string=)) name))))
-    (eval `(defpackage ,(host-name name)
-             ,@(mapcar (lambda (option)
-                         (let ((key (car option)) (arguments (cdr option)))
-                           (case key
-                             ((:use) (cons key (mapcar #'host-name arguments)))
-                             ((:import-from :shadowing-import-from)
-                              (list* key (host-name (first arguments)) (rest arguments)))
-                             (t (cons key arguments)))))
-                       options)))))
+  (eval `(defpackage ,(host-package-name name)
+           ,@(mapcar (lambda (option)
+                       (let ((key (car option)) (arguments (cdr option)))
+                         (case key
+                           ((:use) (cons key (mapcar #'host-package-name arguments)))
+                           ((:import-from :shadowing-import-from)
+                            (list* key (host-package-name (first arguments)) (rest arguments)))
+                           (t (cons key arguments)))))
+                     options))))
 
 (defun djos-system::%note-package (name)
-  (setf *package* (or (find-package name) (error "No package ~A." name))))
+  (setf *package* (or (find-package #+sbcl (host-package-name name) #-sbcl name)
+                      (error "No package ~A." name))))
 
 ;; The runtime's macros expand places through this.  On the target it replaces the runtime's own
 ;; (eval.lisp), which the interpreter also calls, with its environments (%ENV structures): those

@@ -97,6 +97,26 @@
 
 ;;; ---- linking one CLC unit (the one-section COFF object of COMPILE-UNIT-TO-LAP)
 
+(defun %boot-name=? (left right)
+  "Compare two NUL-terminated names without allocating, even before warm load."
+  (let ((byte (%mem-ref8 left)))
+    (if (%fx= byte (%mem-ref8 right))
+        (if (%fx= byte 0) t (%boot-name=? (%fx+ left 1) (%fx+ right 1)))
+        nil)))
+
+(defun %boot-symbol-address (name entry)
+  "Search the builder's directory: record size, thunk-relative offset, name and NUL."
+  (let ((size (%mem-ref32 entry)))
+    (if (%fx= size 0) 0
+        (if (%boot-name=? name (%fx+ entry 8))
+            (%fx+ (%genesis-word #.(djos-constants:static-address :export-thunks))
+                  (%mem-ref32 (%fx+ entry 4)))
+            (%boot-symbol-address name (%fx+ entry size))))))
+
+(defun %resolve-name (name)
+  "Address of the named kernel export or boot member definition, or zero."
+  (%boot-symbol-address name (%genesis-word #.(djos-constants:static-address :boot-symbols))))
+
 (defun %genesis-resolve (symbol strings scratch)
   ;; the address of the undefined COFF symbol at SYMBOL: a kernel export or a function of the
   ;; genesis unit.  A long name is NUL-terminated in the string table already; a short one (at most

@@ -610,6 +610,100 @@ copied."
   (djos-system::%lap ((:rdi address :raw) (:rcx count :raw) (:rax value :raw)) nil
     (rep (stos :qword))))
 
+;;; Physical frame pool (D89, D90, D118). All changes, including the thread
+;;; allocator's claims at the other end of a region, hold the kernel lock.
+
+(defun %frame-count-end (base limit alignment)
+  "First aligned address after four bytes per 4 KiB page in [BASE,LIMIT)."
+  (+ base (logand (+ (ash (- limit base) -10) (1- alignment)) (- alignment))))
+
+(defun %ensure-frame-counts ()
+  "Reserve the boot heap's counts before taking the first frame from any source."
+  (or (not (zerop (%interrupt-field #.(djos-constants:interrupt-offset :frame-counts))))
+      (let* ((next (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next)))
+             (base (logand (+ (%word next) 4095) -4096))
+             (limit (%interrupt-field #.(djos-constants:interrupt-offset :heap-limit)))
+             (end (%frame-count-end base limit 4096)))
+        (when (<= base end limit)
+          (%words-fill base (ash (- end base) -3) 0)
+          (%word-set next end)
+          (%word-set (+ (%interrupt-state) #.(djos-constants:interrupt-offset :frame-counts-base)) end)
+          (%word-set (+ (%interrupt-state) #.(djos-constants:interrupt-offset :frame-counts)) base)))))
+
+(defun %frame-chunk ()
+  "Claim 2 MiB from a recorded region, then the boot heap, or return NIL."
+  (let scan ((entry (+ (%interrupt-state) #.(djos-constants:interrupt-offset :high-regions)))
+             (left (%interrupt-field #.(djos-constants:interrupt-offset :high-count))))
+    (if (zerop left)
+        (let* ((next (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next)))
+               (start (logand (+ (%word next) #x1fffff) (- #x200000)))
+               (end (+ start #x200000)))
+          (when (<= end (%interrupt-field #.(djos-constants:interrupt-offset :heap-limit)))
+            (%word-set next end)
+            start))
+        (let* ((base (%word entry)) (limit (%word (+ entry 8)))
+               (new (zerop (%word (+ entry 16))))
+               (start (if new (%frame-count-end base limit #x200000) (%word (+ entry 24))))
+               (end (+ start #x200000)))
+          (if (> end limit)
+              (scan (+ entry 32) (1- left))
+              (progn
+                (when new
+                  (%words-fill base (ash (- start base) -3) 0)
+                  (%word-set (+ entry 16) base))
+                (%word-set (+ entry 24) end)
+                start))))))
+
+(defun %frame-count-address (frame)
+  "Address of FRAME's 32-bit count under the kernel lock. Frames are page aligned."
+  (let scan ((entry (+ (%interrupt-state) #.(djos-constants:interrupt-offset :high-regions)))
+             (left (%interrupt-field #.(djos-constants:interrupt-offset :high-count))))
+    (cond ((zerop left)
+           (+ (%interrupt-field #.(djos-constants:interrupt-offset :frame-counts))
+              (ash (- frame (%interrupt-field #.(djos-constants:interrupt-offset :frame-counts-base))) -10)))
+          ((and (<= (%word entry) frame) (< frame (%word (+ entry 8))))
+           (+ (%word (+ entry 16)) (ash (- frame (%word entry)) -10)))
+          (t (scan (+ entry 32) (1- left))))))
+
+(defun %frame-allocate ()
+  "Under the kernel lock, return a zeroed page with one reference, or 0."
+  (unless (%ensure-frame-counts) (return-from %frame-allocate 0))
+  (let* ((head (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-frames)))
+         (free (%word head))
+         (next (+ (%interrupt-state) #.(djos-constants:interrupt-offset :frame-next)))
+         (limit (+ (%interrupt-state) #.(djos-constants:interrupt-offset :frame-limit)))
+         (frame (cond ((not (zerop free)) (%word-set head (%word free)) free)
+                      (t (let ((start (if (< (%word next) (%word limit)) (%word next)
+                                          (let ((chunk (%frame-chunk)))
+                                            (unless chunk (return-from %frame-allocate 0))
+                                            (%word-set limit (+ chunk #x200000))
+                                            chunk))))
+                           (%word-set next (+ start 4096))
+                           start)))))
+    (%words-fill frame 512 0)
+    (%mem-set32 (%frame-count-address frame) 1)
+    (%interrupt-field-add #.(djos-constants:interrupt-offset :frames-used) 1)
+    frame))
+
+(defun %frame-retain (frame)
+  "Take another reference to a live pool frame, including from the page cache."
+  (%with-kernel-lock
+    (let ((count (%frame-count-address frame)))
+      (%mem-set32 count (1+ (%mem-ref32 count)))))
+  nil)
+
+(defun %frame-release (frame)
+  "Drop one reference, linking the page onto the free list only at zero."
+  (%with-kernel-lock
+    (let* ((count (%frame-count-address frame)) (remaining (1- (%mem-ref32 count))))
+      (%mem-set32 count remaining)
+      (when (zerop remaining)
+        (let ((head (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-frames))))
+          (%word-set frame (%word head))
+          (%word-set head frame))
+        (%interrupt-field-add #.(djos-constants:interrupt-offset :frames-used) -1))))
+  nil)
+
 (defun %thread-area ()
   "A thread area's block, from a dead thread or carved with its guard unmapped from the boot heap,
 else (D118) from the top of a region the frame pool takes chunks from; 0 when none has room.  Under
@@ -642,8 +736,7 @@ region has room.  Under the kernel lock."
              (start (- (%word (+ entry 8)) %+region-area-bytes+)))
         ;; a region whose counts are not made yet keeps room for them below the area
         (when (>= start (if (zerop (%word (+ entry 16)))
-                            (+ (%word (+ entry 24))
-                               (logand (+ (ash (- (%word (+ entry 8)) (%word entry)) -10) #x1FFFFF) (lognot #x1FFFFF)))
+                            (%frame-count-end (%word entry) (%word (+ entry 8)) #x200000)
                             (%word (+ entry 24))))
           (%word-set (+ entry 8) start)
           (%unmap-2m start)
