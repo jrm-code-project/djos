@@ -808,3 +808,31 @@ An image runs only under the kernel it was saved with, so a version 3 image carr
 
 The started kernel's code comes from the data disk. Anyone who can write `\djos.core` could already
 run code through the image's units, so this adds no new trust.
+
+### 9.7 Executable images: one PE file
+
+`(save-lisp-and-die path :executable t)` writes section 3.9's `:executable t` form in the shape of
+section 9 (DECISIONS.md D100). The file is the kernel's own PE file with one more section, `.djcore`,
+which holds the version 3 image of section 9.2, LFB1 frames and all. As `\EFI\BOOT\BOOTX64.EFI`
+it boots by itself.
+
+1. **The descriptor.** A listener kernel carries 16 bytes of data after the magic
+   `DJOS-PE-CORE-V1.` (`djos-constants:+pe-core-magic+`): the distance from those bytes to the
+   image, then the image's length. Both are 0 in a plain kernel.
+2. **At save.** `%executable-kernel` copies the kernel's own file and adds the section header
+   (VirtualSize the image's length, at the next section-aligned RVA, raw data at the file's end). It
+   updates NumberOfSections, SizeOfImage and SizeOfInitializedData and fills in the descriptor. The
+   image follows, padded to the file alignment. A kernel whose own file is already an executable
+   image is refused.
+3. **At boot.** The firmware loads the whole file, the section included. Before anything else in
+   the UEFI stage, `pe-core-routine` reads the descriptor. When it is filled in, the kernel stages
+   the section's bytes as the image and prints `DJOS: the image is a section of this kernel's own
+   file`. It reads no `\warm.bundle` and searches no volume. It takes the image's last frame as its
+   own file, as a kernel that was handed an image does (9.6). `page-table-setup` identity-maps the
+   staged image wherever the firmware loaded it. Genesis then boots it as in section 9.3.
+4. **Saving again.** The kernel's own file is now the image's last frame, the plain kernel. So a
+   further save, executable or not, carries that kernel.
+
+Departures from section 3: the heap and the units are not sections of their own. The image is the
+same LFB1 bundle in one section, relinked and relocated at boot as before, and its last frame
+repeats the kernel (about 400 KB).

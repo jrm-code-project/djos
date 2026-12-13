@@ -171,12 +171,22 @@ outlives the disk that made it (DECISIONS.md D68). A damaged image is reported a
 initrd loads instead. You can also put an image on a disk's boot volume as
 `\warm.bundle`, in place of the initrd.
 
-An image also makes a disk by itself. `make-image-disk.lisp` (on the host) takes
-`\djos.core` from the data disk, or the file `cl-user::*image*` names, and writes
-`build/image/djos-image.img` and `.vhdx`: a FAT32 boot volume holding only
-`\EFI\BOOT\BOOTX64.EFI`, the kernel the image carries, and `\djos.core`. The kernel finds
-no initrd, stages the image from its own volume and boots it (`run-qemu.ps1 -Image`). Such a
-disk cannot fall back: if its image cannot boot, genesis stops with `no initrd was staged`.
+An image can also be one executable file, the kernel with the image inside (DECISIONS.md
+D100):
+
+```lisp
+* (save-lisp-and-die "/data/djos.efi" :executable t)
+```
+
+Copied to a FAT volume as `\EFI\BOOT\BOOTX64.EFI`, it boots by itself. The kernel finds the
+image in its own file (`DJOS: the image is a section of this kernel's own file`), reads no
+initrd and searches no volume. Such a boot cannot fall back: if the image cannot boot, genesis
+stops with `no initrd was staged`.
+
+`make-image-disk.lisp` (on the host) makes such a disk. It takes `\djos.core` from the data
+disk, or the file `cl-user::*image*` names, and writes `build/image/djos-image.img` and `.vhdx`:
+a FAT32 boot volume whose only file is the executable `\EFI\BOOT\BOOTX64.EFI`
+(`run-qemu.ps1 -Image` boots it).
 
 A running system can write such a disk of itself onto a block device, and halt:
 
@@ -187,8 +197,8 @@ A running system can write such a disk of itself onto a block device, and halt:
 
 `save-image-disk` (`&key toplevel label`) partitions the device with `format-boot-disk` (a GPT with
 one EFI System Partition and an empty FAT32 volume, at least about 34 MiB), mounts it at
-`/image-disk/`, writes the kernel it booted under and the image, and halts. The machine boots that
-disk as it is.
+`/image-disk/`, saves the executable image there as `\EFI\BOOT\BOOTX64.EFI`, and halts. The
+machine boots that disk as it is.
 
 The boot then calls `my-main`. Without `:toplevel`, the image starts the listener.
 Devices and mounts are found again at startup: mount volumes in your toplevel, as the
@@ -209,7 +219,8 @@ differently.
 | Message | Meaning |
 |---------|---------|
 | `DJOS: warm bundle staged from the boot volume, N bytes` | The UEFI stage found `\warm.bundle` (the initrd) |
-| `DJOS: image staged, N bytes` | The UEFI stage found `\djos.core` on a volume |
+| `DJOS: the image is a section of this kernel's own file` | An executable image: the kernel boots the image inside it |
+| `DJOS: image staged, N bytes` | The UEFI stage found `\djos.core` on a volume, or in the kernel's own file |
 | `DJOS: starting the image's own kernel` | The image was saved under another kernel; this one starts it, and it boots the image |
 | `DJOS: the image's kernel did not start` | The firmware refused it; this kernel goes on |
 | `DJOS: genesis: initrd of N bytes, M files` | The genesis loader found the initrd |

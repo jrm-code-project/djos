@@ -356,8 +356,10 @@ A saved session can also be a disk of its own, with no initrd: quit QEMU, then
                                # \djos.core on the data disk, then boot it
 ```
 
-The image-only disk holds just the kernel the image carries and the image. A session can also
-write one onto a disk it sees, `(save-image-disk device)` (LOADING.md section 6).
+The image-only disk holds one file, `\EFI\BOOT\BOOTX64.EFI`: the kernel with the image inside.
+`(save-lisp-and-die "/data/djos.efi" :executable t)` saves such a file, and
+`(save-image-disk device)` writes a whole disk of it onto a disk the session sees (LOADING.md
+section 6).
 
 ### 4.6 Linux programs
 

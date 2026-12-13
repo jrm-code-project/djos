@@ -9,7 +9,7 @@
 #   ./run-qemu.sh --quicklisp       boot build/genesis/djos-genesis-quicklisp.img instead (ASDF, UIOP
 #                                   and the Quicklisp client loaded before the listener starts)
 #   ./run-qemu.sh --image           boot build/image/djos-image.img, the image-only disk (M8): the
-#                                   kernel and \djos.core, no initrd; make-image-disk.lisp writes it
+#                                   kernel with the image inside; make-image-disk.lisp writes it
 #                                   (when missing, or with --build) from the djos.core that
 #                                   (save-lisp-and-die "/data/djos.core") left on the data disk
 #   ./run-qemu.sh --data-disk PATH  use PATH as the data disk (default data/djos-data.vhdx)

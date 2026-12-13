@@ -5,6 +5,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Executable images (D100, 2026-12-13; M8). `save-lisp-and-die :executable t` writes the kernel's PE
+  file with the image as a `.djcore` section; a listener kernel stages it from itself
+  (`pe-core-routine`), and image-only disks hold only `BOOTX64.EFI`. Passed under WHPX:
+  - CLC-QEMU `image-disk-on-target` (24 checks, three boots). `save-image-disk` writes the disk, whose
+    only file is `BOOTX64.EFI`; the host's `executable-image` of its kernel and image gives the same
+    bytes. Booted alone, it prints `the image is a section of this kernel's own file`, with no warm
+    bundle, hand-over or initrd. That boot saves an executable over its own `BOOTX64.EFI`: the same
+    kernel again, now with the boot's new variable, which the third boot answers.
+  - `genesis-disk-image` (37): the host's single-file disk from the image on the data disk.
+  - CLC `assembler-matches-lap-for-the-kernel`.
+  - The full suite with `--selfhost`: CONSTANTS 152, GC-SIM 28, GC-GEN-SIM 192, SYSRAW 47, DISK 127,
+    CLC 265, CLC-QEMU 34 + 196 + 176 + 179 + 142, and CLC-SELFHOST `disk-fixed-point` 2,
+    `genesis-disk-fixed-point` 3 and `runtime-build-fixed-point` 49, all passing.
 - Image-only disks written by the target (D99 part 2, 2026-12-13; M8). `format-boot-disk` and
   `save-image-disk` (fat.lisp). CLC-QEMU `image-disk-on-target` (15 checks, WHPX): a listener
   session on a fresh listener disk defines a variable and a function, then runs `save-image-disk` on

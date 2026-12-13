@@ -129,6 +129,11 @@ in its initrd."
 
 ;;; ---- image-only disks (M8): the kernel and an image, nothing else
 
+(defun file-octets (pathname)
+  "The contents of the file PATHNAME, an octet vector."
+  (with-open-file (in pathname :element-type '(unsigned-byte 8))
+    (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b)))
+
 (defun image-frames (image)
   "The frames of the LFB1 image octets IMAGE, a list of (start . size) of each frame's data, after
 checking each frame's magic, index and CRC-32 and that IMAGE is a DJOSCORE image."
@@ -163,25 +168,78 @@ checking each frame's magic, index and CRC-32 and that IMAGE is a DJOSCORE image
         (error "The image's last frame is not an EFI file."))
       kernel)))
 
+(defun executable-image (kernel image)
+  "The executable image of the image octets IMAGE under KERNEL (a listener kernel's PE file, D100):
+KERNEL with one more section, .djcore, holding IMAGE at the file's end, and the kernel's image
+section descriptor (after djos-constants:+pe-core-magic+) filled in with the distance from it to
+that section and IMAGE's length.  The runtime's %EXECUTABLE-KERNEL does the same on the target."
+  (flet ((u16 (o) (djos-disk-image::get-integer kernel o 2))
+         (u32 (o) (djos-disk-image::get-integer kernel o 4))
+         (round-up (n a) (* a (ceiling n a))))
+    (let* ((pe (u32 #x3C))
+           (sections (u16 (+ pe 6)))
+           (optional (+ pe 24))
+           (table (+ optional (u16 (+ pe 20))))
+           (header (+ table (* 40 sections)))
+           (section-alignment (u32 (+ optional 32)))
+           (file-alignment (u32 (+ optional 36)))
+           (core-rva (round-up (u32 (+ optional 56)) section-alignment))
+           (raw-size (round-up (length image) file-alignment))
+           (at (search (map '(vector (unsigned-byte 8)) #'char-code djos-constants:+pe-core-magic+) kernel))
+           (descriptor (+ (or at (error "The kernel has no image section descriptor.")) 16))
+           (out (make-array (+ (length kernel) raw-size) :element-type '(unsigned-byte 8) :initial-element 0)))
+      (assert (and (= (u16 0) #x5A4D) (= (u32 pe) #x4550) (<= (+ header 40) (u32 (+ optional 60)))
+                   (zerop (mod (length kernel) file-alignment))
+                   (every #'zerop (subseq kernel descriptor (+ descriptor 16)))))
+      (replace out kernel)
+      (replace out image :start1 (length kernel))
+      (flet ((put (o value bytes) (djos-disk-image::put-integer out o value bytes)))
+        (let ((descriptor-rva
+                (dotimes (i sections (error "The descriptor is in no section."))
+                  (let* ((h (+ table (* 40 i))) (va (u32 (+ h 12))) (raw (u32 (+ h 20))))
+                    (when (and (<= raw descriptor) (< descriptor (+ raw (u32 (+ h 16)))))
+                      (return (+ va (- descriptor raw))))))))
+          (put descriptor (- core-rva descriptor-rva) 8)
+          (put (+ descriptor 8) (length image) 8))
+        (replace out (map 'vector #'char-code ".djcore") :start1 header)
+        (put (+ header 8) (length image) 4)
+        (put (+ header 12) core-rva 4)
+        (put (+ header 16) raw-size 4)
+        (put (+ header 20) (length kernel) 4)
+        (put (+ header 36) #x40000040 4)
+        (put (+ pe 6) (+ sections 1) 2)
+        (put (+ optional 8) (+ (u32 (+ optional 8)) raw-size) 4)
+        (put (+ optional 56) (+ core-rva (round-up (length image) section-alignment)) 4))
+      out)))
+
+(defun executable-image-core (pe)
+  "The image an executable image PE carries (its .djcore section), or NIL."
+  (flet ((u16 (o) (djos-disk-image::get-integer pe o 2))
+         (u32 (o) (djos-disk-image::get-integer pe o 4)))
+    (let* ((header (u32 #x3C)) (table (+ header 24 (u16 (+ header 20)))))
+      (dotimes (i (u16 (+ header 6)) nil)
+        (let ((h (+ table (* 40 i))))
+          (when (string= ".djcore" (map 'string #'code-char (subseq pe h (+ h 7))))
+            (return (subseq pe (u32 (+ h 20)) (+ (u32 (+ h 20)) (u32 (+ h 8)))))))))))
+
 (defun build-image-disk! (image directory &key (name "djos-image"))
   "Writes DIRECTORY/NAME.img and DIRECTORY/NAME.vhdx, an image-only disk: its FAT32 volume holds only
-the kernel IMAGE carries, as \\EFI\\BOOT\\BOOTX64.EFI, and IMAGE as \\djos.core (*IMAGE-FILE*).  The
-kernel finds no initrd, stages the image from its own volume and boots it under itself (D67, D68).
-IMAGE is the image's octets or a pathname; returns the two pathnames."
+\\EFI\\BOOT\\BOOTX64.EFI, the executable image of IMAGE under the kernel IMAGE carries (D99, D100).
+That kernel finds the image in itself and boots it.  IMAGE is the image's octets or a pathname;
+returns the two pathnames."
   (let* ((image (if (typep image '(vector (unsigned-byte 8)))
                     image
                     (with-open-file (in image :element-type '(unsigned-byte 8))
                       (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8))))
                         (read-sequence b in)
                         b))))
-         (kernel (image-kernel image))
+         (executable (executable-image (image-kernel image) image))
          (directory (uiop:ensure-directory-pathname directory))
          (raw (merge-pathnames (format nil "~A.img" name) directory))
          (vhdx (merge-pathnames (format nil "~A.vhdx" name) directory))
          ;; the files, their directories and FAT32's overhead, and at least FAT32's smallest volume
-         (size-mib (max 64 (+ 16 (ceiling (* 11/10 (+ (length image) (length kernel))) (* 1024 1024)))))
-         (disk (djos-disk-image:make-disk-image (list (cons "EFI/BOOT/BOOTX64.EFI" kernel)
-                                                      (cons (string-left-trim "\\" *image-file*) image))
+         (size-mib (max 64 (+ 16 (ceiling (* 11/10 (length executable)) (* 1024 1024)))))
+         (disk (djos-disk-image:make-disk-image (list (cons "EFI/BOOT/BOOTX64.EFI" executable))
                                                 :size-mib size-mib)))
     (ensure-directories-exist raw)
     (with-open-file (out raw :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
@@ -751,6 +809,10 @@ not an image is reported and the initrd boots as usual."
                                                 (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))
                                               "EFI/BOOT/BOOTX64.EFI"))
                  "the image saved under the started kernel carries disk A's kernel")
+             (is (equalp core (executable-image-core (djos-disk-image:read-disk-file
+                                                      (file-octets only) "EFI/BOOT/BOOTX64.EFI")))
+                 "the disk's only file carries the image")
+             (has output "DJOS: the image is a section of this kernel's own file")
              (has output "DJOS: image staged, ")
              (lacks output "DJOS: warm bundle staged")
              (lacks output handover)
@@ -781,29 +843,31 @@ not an image is reported and the initrd boots as usual."
       (ignore-errors (delete-file data)))))
 
 (test image-disk-on-target
-  "D99: a listener session writes an image-only disk of itself onto a blank disk (SAVE-IMAGE-DISK:
-FORMAT-BOOT-DISK's GPT and FAT32 ESP, its kernel's own file, its image).  The host finds a valid GPT,
-the listener disk's kernel as BOOTX64.EFI and as the image's last frame; booted alone, the disk starts
-from the image: no initrd, the session's definitions back, the compiler working."
+  "D99, D100: a listener session writes a boot disk of itself onto a blank disk (SAVE-IMAGE-DISK:
+FORMAT-BOOT-DISK's GPT and FAT32 ESP, then one file, BOOTX64.EFI, the executable image: the kernel's
+PE file with the image as a section).  The host finds a valid GPT and that one file, the listener
+disk's kernel with the image the host would have appended (EXECUTABLE-IMAGE).  Booted alone, the
+kernel finds the image in itself: no initrd, the session's definitions back, the compiler working.
+That boot saves an executable image over its own file, and the next boot starts from it."
   (let* ((directory (merge-pathnames "djos-image-disk-target/" (uiop:temporary-directory)))
          (listener-disk (build-genesis-disk! directory :name "djos-genesis-image-target"))
          (blank (merge-pathnames (format nil "djos-blank-~D.img" (random 1000000 (make-random-state t))) directory))
-         (sectors (* 128 2048)))
+         (sectors (* 128 2048))
+         (in-itself "DJOS: the image is a section of this kernel's own file"))
     (with-open-file (out blank :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
       ;; SECTORS sectors of zeros, but for old bytes where the FATs will be
       (file-position out (+ (* 512 2048) (* 512 40)))
       (write-sequence (make-array 4096 :element-type '(unsigned-byte 8) :initial-element #xA5) out)
       (file-position out (1- (* 512 sectors)))
       (write-byte 0 out))
-    (flet ((octets (pathname)
-             (with-open-file (in pathname :element-type '(unsigned-byte 8))
-               (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b)))
-           (has (output s)
+    (flet ((has (output s)
              (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
            (lacks (output s)
-             (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+             (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
+           (boot (port lines) (listener-session blank lines :port (djos-kernel::qemu-port port) :timeout 900)))
       (unwind-protect
-           (progn
+           (let ((kernel (djos-disk-image:read-disk-file (file-octets listener-disk) "EFI/BOOT/BOOTX64.EFI")))
+             ;; 1. the listener disk writes the boot disk onto the blank one
              (let ((output (listener-session listener-disk
                                              (list "(defvar *made-on* (list :target (* 6 7)))"
                                                    "(defun disk-greeting (name) (format nil \"~A from ~S\" name *made-on*))"
@@ -813,25 +877,40 @@ from the image: no initrd, the session's definitions back, the compiler working.
                                                                    "-device" "virtio-blk-pci,drive=blank,disable-legacy=on"))))
                (has output "DJOS: genesis: initrd of")
                (has output "at /image-disk/")
-               (has output "DJOS: saved image /image-disk/djos.core, "))
-             (let* ((disk (octets blank))
-                    (kernel (djos-disk-image:read-disk-file (octets listener-disk) "EFI/BOOT/BOOTX64.EFI"))
-                    (core (djos-disk-image:read-disk-file disk "djos.core")))
+               (has output "DJOS: saved image /image-disk/EFI/BOOT/BOOTX64.EFI, "))
+             (let* ((disk (file-octets blank))
+                    (executable (djos-disk-image:read-disk-file disk "EFI/BOOT/BOOTX64.EFI"))
+                    (core (and executable (executable-image-core executable))))
                (is (= (length disk) (* 512 sectors)))
                (is-true (djos-disk-image:gpt-valid? disk) "the target's GPT")
-               (is (equalp kernel (djos-disk-image:read-disk-file disk "EFI/BOOT/BOOTX64.EFI")))
-               (is-true core)
-               (when core (is (equalp kernel (image-kernel core)))))
-             (let ((output (listener-session blank '("(disk-greeting \"hello\")"
-                                                     "(funcall (compile nil '(lambda (x) (+ x 1))) 41)"
-                                                     "(quit)")
-                                             :port (djos-kernel::qemu-port 45960) :timeout 900)))
+               (is (null (djos-disk-image:read-disk-file disk "djos.core")))
+               (is-true core "BOOTX64.EFI carries an image")
+               (when core
+                 (is (equalp kernel (image-kernel core)) "the image's kernel is the listener disk's")
+                 (is (equalp executable (executable-image kernel core)) "the target's executable is the host's")))
+             ;; 2. the disk alone: the kernel boots the image in itself, which saves itself again there
+             (let ((output (boot 45960 '("(disk-greeting \"hello\")"
+                                         "(funcall (compile nil '(lambda (x) (+ x 1))) 41)"
+                                         "(defvar *second* :again)"
+                                         "(save-lisp-and-die \"/djos/EFI/BOOT/BOOTX64.EFI\" :executable t)"))))
+               (has output in-itself)
                (has output "DJOS: image staged, ")
                (lacks output "DJOS: warm bundle staged")
+               (lacks output "DJOS: starting the image's own kernel")
                (has output "DJOS: genesis: image of ")
                (lacks output "DJOS: genesis: initrd of")
                (has output "\"hello from (:TARGET 42)\"")
                (has output (format nil "41)~%42"))
+               (has output "DJOS: saved image /djos/EFI/BOOT/BOOTX64.EFI, "))
+             (let* ((executable (djos-disk-image:read-disk-file (file-octets blank) "EFI/BOOT/BOOTX64.EFI"))
+                    (core (and executable (executable-image-core executable))))
+               (is-true core)
+               (when core (is (equalp executable (executable-image kernel core)) "saved again under the same kernel")))
+             ;; 3. the executable that boot saved
+             (let ((output (boot 45962 '("(list (disk-greeting \"third\") *second*)" "(quit)"))))
+               (has output in-itself)
+               (lacks output "DJOS: genesis: initrd of")
+               (has output "(\"third from (:TARGET 42)\" :AGAIN)")
                (has output "DJOS: listener done")))
         (ignore-errors (delete-file blank))))))
 

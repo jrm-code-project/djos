@@ -672,12 +672,62 @@ that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
                 units))))
     (nreverse units)))
 
-(defun %write-image (pathname heap)
+(defun %round-up (n alignment) (* alignment (ceiling n alignment)))
+
+(defun %executable-kernel (kernel image-length)
+  "KERNEL, the octets of this kernel's own PE file, made the start of an executable image (D100): one
+more section, .djcore, of IMAGE-LENGTH bytes at the file's end (which the caller writes after these
+octets, padded to the file alignment), and the kernel's :PE-CORE descriptor filled in with the
+distance from it to that section and its length.  The kernel then boots that section as its image."
+  (let ((magic (map '(vector (unsigned-byte 8)) #'char-code #.djos-constants:+pe-core-magic+)))
+    (unless (and (> (length kernel) #x200) (= (%u16 kernel 0) #x5A4D))
+      (error "The kernel's own file is not a PE file."))
+    (let* ((pe (%u32 kernel #x3C))
+           (sections (%u16 kernel (+ pe 6)))
+           (optional (+ pe 24))
+           (table (+ optional (%u16 kernel (+ pe 20))))
+           (header (+ table (* 40 sections)))
+           (section-alignment (%u32 kernel (+ optional 32)))
+           (file-alignment (%u32 kernel (+ optional 36)))
+           (core-rva (%round-up (%u32 kernel (+ optional 56)) section-alignment))
+           (raw-size (%round-up image-length file-alignment))
+           (at (search magic kernel))
+           (descriptor (and at (+ at 16)))
+           (out (copy-seq kernel)))
+      (unless (= (%u32 kernel pe) #x4550) (error "The kernel's own file has no PE header."))
+      (unless descriptor (error "This kernel has no image section descriptor (only listener kernels do)."))
+      (unless (and (zerop (%u64 kernel descriptor)) (zerop (%u64 kernel (+ descriptor 8))))
+        (error "The kernel's own file is an executable image already."))
+      (unless (<= (+ header 40) (%u32 kernel (+ optional 60)))
+        (error "The kernel's PE headers have no room for another section."))
+      (unless (zerop (mod (length kernel) file-alignment))
+        (error "The kernel's file does not end at its file alignment."))
+      (let ((descriptor-rva
+              (dotimes (i sections (error "The image section descriptor is in no section."))
+                (let* ((h (+ table (* 40 i))) (va (%u32 kernel (+ h 12))) (raw (%u32 kernel (+ h 20))))
+                  (when (and (<= raw descriptor) (< descriptor (+ raw (%u32 kernel (+ h 16)))))
+                    (return (+ va (- descriptor raw))))))))
+        (%put-u64 out descriptor (- core-rva descriptor-rva))
+        (%put-u64 out (+ descriptor 8) image-length))
+      ;; the section header: .djcore, initialized data, readable
+      (dotimes (i 7) (setf (aref out (+ header i)) (char-code (char ".djcore" i))))
+      (%put-u32 out (+ header 8) image-length)
+      (%put-u32 out (+ header 12) core-rva)
+      (%put-u32 out (+ header 16) raw-size)
+      (%put-u32 out (+ header 20) (length kernel))
+      (%put-u32 out (+ header 36) #x40000040)
+      (%put-u16 out (+ pe 6) (+ sections 1))
+      (%put-u32 out (+ optional 8) (+ (%u32 kernel (+ optional 8)) raw-size))
+      (%put-u32 out (+ optional 56) (+ core-rva (%round-up image-length section-alignment)))
+      out)))
+
+(defun %write-image (pathname heap &optional executable)
   "Writes the image of HEAP (what %IMAGE-SNAPSHOT returned: frames 0-2 of a D37 image) to PATHNAME:
 a header, HEAP's frames 1 and 2, then the object of each unit.  When the kernel read its own EFI
 file at boot (boot information version 3, +80 and +88), the image is of version 3 and that file is
 its last frame, so the image boots under the kernel it was saved with (D68); otherwise version 2.
-Returns its length."
+With EXECUTABLE the file is that kernel's PE file with the image as its last section
+(%EXECUTABLE-KERNEL, D100), bootable by itself.  Returns the file's length."
   (let* ((heap (%make-array-header heap (list (%string-length heap)) nil '(unsigned-byte 8) nil nil 0))
          (units (%image-units))
          (static (%static-base))
@@ -717,6 +767,14 @@ Returns its length."
     (%put-u64 header extra (%memory-word (+ static #.(djos-constants:static-offset :tls-next))))
     (%put-u64 header (+ extra 8) (%memory-word (+ static #.(+ (djos-constants:static-offset :gc-state) 56)))) ; the collection count
     (with-open-file (out pathname :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+      (let ((length (+ 16 (length header) (- heap-end heap-start)
+                       (let ((sum 0)) (dolist (unit units sum) (setq sum (+ sum 16 (fourth unit)))))
+                       (if (zerop kernel-length) 0 (+ 16 kernel-length)))))
+        (when executable
+          (when (zerop kernel-length) (error "This kernel did not read its own EFI file at boot."))
+          (let ((prefix (%executable-kernel (%memory-bytes kernel kernel-length) length)))
+            (write-sequence prefix out)
+            (setq executable (- (%round-up length (%u32 prefix (+ (%u32 prefix #x3C) 24 36))) length)))))
       (write-sequence (%frame-header 0 (length header) (%crc32 header)) out)
       (write-sequence header out)
       (write-sequence heap out :start heap-start :end heap-end)
@@ -730,9 +788,12 @@ Returns its length."
         (unless (zerop kernel-length)
           (write-sequence (%frame-header index kernel-length (%kernel-crc32 kernel kernel-length)) out)
           (write-sequence (%memory-bytes kernel kernel-length) out)))
+      ;; an executable's section padded to the file alignment
+      (when executable
+        (write-sequence (make-array executable :element-type '(unsigned-byte 8) :initial-element 0) out))
       (file-length out))))
 
-(defun save-lisp-and-die (pathname &key (toplevel #'listener))
+(defun save-lisp-and-die (pathname &key (toplevel #'listener) executable)
   "Saves the system as an image at PATHNAME (on a mounted volume) and halts: the heap that survives a
 full collection, the code of every unit linked into the DMA pool and the kernel's EFI file.  As
 djos.core at the root of a FAT volume (or \\warm.bundle on a boot volume), the image boots without
@@ -740,13 +801,17 @@ loading any module, under its own kernel (D67, D68): genesis links its units' co
 installs its heap and calls TOPLEVEL, a function of no arguments, after *INIT-HOOKS* (D65).
 *SAVE-HOOKS* run first; the mounted volumes are unmounted after the write.  Other threads are not saved, nor what describes this boot's machine
 (%*BOOT-STATE*: devices, mounts); the dynamic bindings in effect are not saved either, only global
-values."
+values.  With EXECUTABLE the file is one PE file, the kernel with the image as a section of its own
+(D100): as \\EFI\\BOOT\\BOOTX64.EFI it boots by itself, with no initrd and no other file."
+  (when (and executable
+             (let ((info (%boot-info))) (or (< (%memory-word (+ info 8)) 3) (zerop (%memory-word (+ info 88))))))
+    (error "This kernel did not read its own EFI file at boot (a listener kernel does): no executable image."))
   (dolist (hook *save-hooks*) (funcall hook))
   (let ((toplevel (if (functionp toplevel) toplevel (fdefinition toplevel))))
     (%static-set #.(djos-constants:static-root :image-start) (lambda () (%image-start toplevel))))
   (let ((heap (%image-snapshot)))
     (unless heap (error "Generation 3 has no room for the image."))
-    (let ((length (%write-image pathname heap)))
+    (let ((length (%write-image pathname heap executable)))
       ;; the volumes left clean (a FAT32 volume left dirty mounts read-only)
       (when (fboundp 'unmount)
         (handler-case (funcall 'unmount)

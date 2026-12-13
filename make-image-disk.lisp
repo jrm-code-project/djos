@@ -1,8 +1,9 @@
 ;;; Usage: sbcl --dynamic-space-size 4096 --non-interactive --load make-image-disk.lisp
 ;;;          [--eval '(defparameter cl-user::*image* "path")'] (before --load)
 ;;; Writes an image-only disk (M8), build/image/djos-image.img and .vhdx: a FAT32 EFI System
-;;; Partition holding just the kernel an image carries, as \EFI\BOOT\BOOTX64.EFI, and the image as
-;;; \djos.core.  The kernel stages the image from its own volume and boots it; there is no initrd.
+;;; Partition holding one file, \EFI\BOOT\BOOTX64.EFI, the executable image: the kernel the image
+;;; carries, with the image as a section of its own (D100).  The kernel boots the image in itself;
+;;; there is no initrd.
 ;;; The image is cl-user::*image*: a file, or by default \djos.core on the data disk
 ;;; data/djos-data.vhdx, where (save-lisp-and-die "/data/djos.core") writes it.  The image must be
 ;;; of version 3 (saved under a listener kernel, which every listener disk has).

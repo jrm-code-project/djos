@@ -702,3 +702,39 @@ block device (part 2). Neither the kernel nor genesis changes.
 **Result.** See the validation bullets of 2026-12-13: CLC-QEMU `genesis-disk-image` boots the image
 it saved on the data disk from an image-only disk, with no data disk attached; `image-disk-on-target`
 boots the disk a session wrote onto a blank virtio-blk disk.
+
+## D100. Executable images: one PE file, the kernel with the image as a section of its own (SAVE-RESTORE.md 3.9, 9.7; D65, D68, D99; M8)
+**Problem.** An image-only disk (D99) still held two files, the kernel and `\djos.core`, found by a
+search of every volume. SAVE-RESTORE.md 3 asks for one PE file that boots by itself.
+
+**Decision.** `save-lisp-and-die :executable t` appends the image to the kernel's PE file as a
+section, and the kernel looks in itself first.
+- **The descriptor.** A listener kernel (`:image-file`) carries 16 bytes after the magic
+  `djos-constants:+pe-core-magic+`: the distance from them to the image, and its length. They are
+  zeros until a save fills them in. The descriptor is found by its magic in the file and by the
+  section table in the loaded kernel, so no PE parsing happens in the UEFI stage.
+- **The file.** The kernel's own file (boot information +80/+88) gets a `.djcore` section at its end,
+  marked initialized data, readable. That section holds the version 3 image unchanged. The runtime's
+  `%executable-kernel` and the host's `executable-image` (clc-genesis.lisp) write the same bytes.
+- **The boot.** `pe-core-routine` runs before the ESP stage. With the descriptor filled in, it stages
+  the section as the image and sets `[RSP+#xD8]` to -1, so `image-kernel-routine` adopts the image's
+  kernel frame as the kernel's own file. It skips `\warm.bundle` and the volume search.
+  `page-table-setup` now identity-maps any staged image's 2 MiB pages, since the firmware may load
+  the kernel above 4 GiB. Genesis is unchanged.
+- **Disks.** `save-image-disk` and `build-image-disk!` write only `\EFI\BOOT\BOOTX64.EFI`, the
+  executable image.
+
+**Departures from SAVE-RESTORE.md 3.** The heap and the units are not sections of their own and are
+not mapped in place. The image is relinked into the DMA pool and its heap copied into generation 3,
+as D65 does. The kernel frame inside the image duplicates the PE's own code.
+
+**Result.** See the validation bullet of 2026-12-13: CLC-QEMU `image-disk-on-target` (a disk with
+one file, written by the target, equal to the host's composition, saved again over itself and booted
+again) and `genesis-disk-image` (the host's single-file disk).
+
+**Limitations.**
+- The firmware reads the whole file, image included, before the kernel starts: tens of MB at
+  firmware speed. OVMF's LoadImage also holds the file twice for a moment.
+- An executable image ignores `\djos.core` files on volumes; delete or replace the executable to go
+  back to a listener disk.
+- Secure Boot would refuse it, as it refuses every DJOS kernel.

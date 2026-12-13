@@ -129,6 +129,7 @@ subject, or in a new file listed here.
 | D97 | The old compiler's path retires (built): the kernel's own KERNEL-suite checks become CLC-QEMU probes, the listener disk becomes the default boot, then the old compiler, OS session, subset storage stack, cold image, warm bundle, library FASLs and D37 images are deleted; then D95 stage 3 drops the kernel routines only they used and moves console input into the runtime | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D98 | M6 finished (built): level-triggered lines masked by the raw handler and unmasked by the driver, PCI INTx through the Interrupt Line and the MADT's overrides; an AHCI driver; the runtime's later modules read from the boot volume | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D99 | Image-only disks (built): a FAT32 boot volume holding only the kernel a version 3 image carries, as `\EFI\BOOT\BOOTX64.EFI`, and the image as `\djos.core`; no initrd, no fallback; written by the host (`build-image-disk!`) or by the target onto a block device (`save-image-disk`, over `format-boot-disk`'s GPT and FAT32 ESP) | [storage-and-images.md](decisions/storage-and-images.md) |
+| D100 | Executable images (built): `save-lisp-and-die :executable t` writes the kernel's PE file with the image as a `.djcore` section, found through a descriptor in the kernel; it boots by itself as `BOOTX64.EFI`, and image-only disks hold only that file | [storage-and-images.md](decisions/storage-and-images.md) |
 
 ## 3. Retained decisions
 

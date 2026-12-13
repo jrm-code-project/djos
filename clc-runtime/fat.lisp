@@ -1166,22 +1166,18 @@ Whatever the device held is lost.  Returns the partition."
         (error "~A: the GPT just written does not read back" (block-device-name d)))))
 
 (defun save-image-disk (device &key (toplevel #'listener) (label "DJOS"))
-  "Makes DEVICE an image-only disk of this system and halts (D99): FORMAT-BOOT-DISK, then the
-kernel's own EFI file as \\EFI\\BOOT\\BOOTX64.EFI and the image SAVE-LISP-AND-DIE writes (with
-TOPLEVEL) as \\djos.core.  Booted, the disk's kernel finds no initrd and boots the image.  Needs a
-kernel that read its own file at boot (a listener kernel, boot information version 3)."
-  (let* ((info (%boot-info))
-         (kernel (if (>= (%memory-word (+ info 8)) 3) (%memory-word (+ info 80)) 0))
-         (kernel-length (if (zerop kernel) 0 (%memory-word (+ info 88)))))
-    (when (zerop kernel-length)
-      (error "This kernel did not read its own EFI file at boot (a listener kernel does): the disk would have no kernel."))
-    (let* ((p (format-boot-disk device :label label))
-           (point (mount (partition-device p) :partition p :at "/image-disk/"))
-           (file (concatenate 'string point "EFI/BOOT/BOOTX64.EFI")))
-      (ensure-directories-exist file)
-      (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-        (write-sequence (%memory-bytes kernel kernel-length) out))
-      (save-lisp-and-die (concatenate 'string point "djos.core") :toplevel toplevel))))
+  "Makes DEVICE a boot disk of this system and halts (D99, D100): FORMAT-BOOT-DISK, then the
+executable image SAVE-LISP-AND-DIE writes (with TOPLEVEL), the kernel's PE file with the image as a
+section of its own, as \\EFI\\BOOT\\BOOTX64.EFI, the disk's only file.  Booted, that kernel finds
+the image in itself.  Needs a kernel that read its own file at boot (a listener kernel)."
+  (let ((info (%boot-info)))
+    (when (or (< (%memory-word (+ info 8)) 3) (zerop (%memory-word (+ info 88))))
+      (error "This kernel did not read its own EFI file at boot (a listener kernel does): the disk would have no kernel.")))
+  (let* ((p (format-boot-disk device :label label))
+         (point (mount (partition-device p) :partition p :at "/image-disk/"))
+         (file (concatenate 'string point "EFI/BOOT/BOOTX64.EFI")))
+    (ensure-directories-exist file)
+    (save-lisp-and-die file :toplevel toplevel :executable t)))
 
 (import '(partition partition-p disk-partitions partition-index partition-first partition-sectors partition-name
           mount unmount mount-disks delete-directory disks format-boot-disk save-image-disk)

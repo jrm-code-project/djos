@@ -14,8 +14,8 @@
 #                               (DECISIONS.md D45)
 #   .\run-qemu.ps1 -Accel tcg   run on QEMU's emulator instead of the Windows Hypervisor Platform
 #                               (the default is $env:DJOS_QEMU_ACCEL, else whpx)
-#   .\run-qemu.ps1 -Image       boot build\image\djos-image.img, the image-only disk (M8): the kernel and
-#                               \djos.core, no initrd; make-image-disk.lisp writes it (when missing, or
+#   .\run-qemu.ps1 -Image       boot build\image\djos-image.img, the image-only disk (M8): one file, the
+#                               kernel with the image inside; make-image-disk.lisp writes it (when missing, or
 #                               with -Build) from the djos.core that (save-lisp-and-die
 #                               "/data/djos.core") left on the data disk
 #   -Genesis                    still accepted: the listener disk is the default (D97)

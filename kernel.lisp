@@ -221,6 +221,15 @@ map at +#x100).  R8 = PML4."
       (xor :eax :eax)
       (:label :map-stack)
       (call :map-range)
+      ;; the staged image ([RSP+#xB8] length, [RSP+#xC0] address): a section of the kernel's own file
+      ;; may lie anywhere the firmware loaded it (D100)
+      (mov :rax (@ (+ :rsp #xC0)))
+      (mov :rcx (@ (+ :rsp #xB8)))
+      (test :rcx :rcx)
+      (je :map-image-done)
+      (add :rcx :rax)
+      (call :map-range)
+      (:label :map-image-done)
       (lea :rsi (@ (+ :rsp #x100)))
       (xor :r9d :r9d)
       (mov :qword ,(interrupt-field :high-count) 0)
@@ -4350,6 +4359,25 @@ configuration table under :IMAGE-HANDOFF-GUID instead, and sets [RSP+#xD8] to -1
     (call (@ (+ :r14 #x48)))
     (:label :image-search-done)))
 
+(defun pe-core-routine ()
+  "Before ExitBootServices, for a kernel with an IMAGE-FILE: when the kernel's own file carries an
+image (its :PE-CORE descriptor is filled in, D100), stages that image, length at [RSP+#xB8] and address
+at [RSP+#xC0], sets [RSP+#xD8] to -1 so IMAGE-KERNEL-ROUTINE takes the image's last frame as the
+kernel's own file, and goes to :PE-CORE-FOUND: no warm bundle is staged and no volume searched."
+  `((lea :rsi (@ :pe-core))
+    (mov :rax (@ :rsi))
+    (test :rax :rax)
+    (je :pe-core-none)
+    (add :rax :rsi)
+    (mov (@ (+ :rsp #xC0)) :rax)
+    (mov :rax (@ (+ :rsi 8)))
+    (mov (@ (+ :rsp #xB8)) :rax)
+    (mov :qword (@ (+ :rsp #xD8)) -1)
+    (lea :rsi (@ :pe-core-staged))
+    (call :uart-puts)
+    (jmp :pe-core-found)
+    (:label :pe-core-none)))
+
 (defun image-kernel-routine ()
   "Before ExitBootServices, after IMAGE-SEARCH-ROUTINE: an image of version 3 or later carries the
 kernel it was saved under, its last frame (D68).  When that kernel is not this one (the CRC-32 and
@@ -4629,11 +4657,13 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ;; [RSP+#xA8] / [RSP+#xB0]: length and address of the kernel's own file (0 if not read, D68)
       (mov :qword (@ (+ :rsp #xA8)) 0)
       (mov :qword (@ (+ :rsp #xB0)) 0)
-      ,@(when (eq warm :esp) (esp-stage-routine image-file))
       ;; [RSP+#xB8] / [RSP+#xC0]: length and address of the staged image (0 if none, D67)
       (mov :qword (@ (+ :rsp #xB8)) 0)
       (mov :qword (@ (+ :rsp #xC0)) 0)
+      ,@(when image-file (pe-core-routine))
+      ,@(when (eq warm :esp) (esp-stage-routine image-file))
       ,@(when image-file (image-search-routine))
+      ,@(when image-file '((:label :pe-core-found)))
       ,@(when image-file (image-kernel-routine))
       ;; GetMemoryMap(&size, map, &key, &descriptor-size, &version) then ExitBootServices.  The
       ;; map key goes stale if the firmware changes the map in between, so a failed exit fetches the
@@ -6371,7 +6401,13 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
             (:align 8)
             ;; 6A0D1B5E-58C1-4D3C-9E54-4A4F53494D47: the image one kernel hands to another (D68)
             (:label :image-handoff-guid)
-            (:data :byte #x5E #x1B #x0D #x6A #xC1 #x58 #x3C #x4D #x9E #x54 #x4A #x4F #x53 #x49 #x4D #x47)))
+            (:data :byte #x5E #x1B #x0D #x6A #xC1 #x58 #x3C #x4D #x9E #x54 #x4A #x4F #x53 #x49 #x4D #x47)
+            ;; D100: the image section's descriptor, which an executable image fills in (PE-CORE-ROUTINE)
+            (:align 8)
+            (:data :byte ,@(map 'list #'char-code djos-constants:+pe-core-magic+))
+            (:label :pe-core)
+            (:data :byte ,@(make-list 16 :initial-element 0))
+            (:label :pe-core-staged) (:data :asciz ,(crlf "DJOS: the image is a section of this kernel's own file"))))
       ,@(mappend (lambda (export)
                    `((:label ,(export-name-label (second export))) (:data :asciz ,(first export))))
                  *kernel-exports*)
