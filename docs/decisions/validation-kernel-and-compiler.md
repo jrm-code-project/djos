@@ -5,6 +5,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Lisp holding the kernel lock (D96, 2026-12-12).
+  - CLC-QEMU `kernel-lock-sections` (8 checks, `-smp 4`):
+    - RFLAGS.IF is 1, then 0 inside a section and inside nested ones, and 1 after;
+    - an error inside is caught outside with interrupts back on, and a `throw` leaves the section;
+    - multiple values come through;
+    - four threads bump a DMA word 2,000 times each, reading and writing it apart with 200 conses
+      in between, while a fifth thread allocates outside any section: 8,000 exactly;
+    - a thread that executes UD2 inside a section ends, and the next section takes the lock;
+    - a second boot that yields inside a section stops with the new message.
+  - The full run with `--selfhost`, 2,030 checks.
+
 - D95 stage 1, three kernel exports become runtime code (2026-12-12).
   - `GENERIC-INTERRUPT-STATE`: `%interrupt-state` now loads the address as a constant.
   - `GENERIC-ALLOCATE-VECTOR`: `%allocate-vector` (environment.lisp) is a `%lap` `lock xadd` on

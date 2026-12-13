@@ -2012,6 +2012,18 @@ inlining and macros may emit one %LAP form more than once in a unit."
   (emit '(sar :rax 1) '(call :generic-frame-release) `(mov :eax ,+nil+))
   (pa-end) (single ctx))
 
+(defprim djos-system::%kernel-lock (0) (args ctx)
+  ;; D96: takes the kernel lock (recursive, interrupts off while it is held); kernel export
+  ;; GENERIC-KERNEL-LOCK keeps every register.  Use %WITH-KERNEL-LOCK, which releases it however
+  ;; its body ends.
+  (emit '(call :generic-kernel-lock) `(mov :eax ,+nil+))
+  (single ctx))
+
+(defprim djos-system::%kernel-unlock (0) (args ctx)
+  ;; D96: releases one level of the kernel lock; the outermost restores the interrupt flag
+  (emit '(call :generic-kernel-unlock) `(mov :eax ,+nil+))
+  (single ctx))
+
 (defprim djos-system::%thread-yield (0) (args ctx)
   ;; lets the other runnable threads run; NIL
   (emit '(call :generic-thread-yield) `(mov :eax ,+nil+))

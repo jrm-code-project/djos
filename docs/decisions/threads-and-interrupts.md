@@ -1742,9 +1742,9 @@ few instructions a routine needs, and clc-asm already assembles all of `kernel.l
 `assembler-matches-lap-for-the-kernel`), so moving a routine needs no assembler work. Five things
 limit what can move:
 1. **Kernel text is never preempted or parked** (D45, D63). A collection's stop IPI parks threads
-   only outside it, and the collector takes `:klock` first. Lisp code that held `:klock` could be
-   parked while holding it, and the collection would wait forever. D63's allocation without the
-   lock relies on the same rule.
+   only outside it, and the collector takes `:klock` first. D63's allocation without the lock
+   relies on the same rule. (D96 corrects what this means for Lisp: `:klock` holds interrupts
+   off, so its holder is never parked; the dangers lie elsewhere.)
 2. **The old compiler's OS session and the cold image** call the console routines,
    `GENERIC-LOAD-BUNDLE`, the image routines and the test exports (`GC-COUNT`, `GENERATION-*`,
    `CRC32`, `MEMBER-TABLE`, `BOOT-INFO`, `RESOLVE-NAME`, `READ-CHAR`, `RESET-SYSTEM`).
@@ -1779,3 +1779,55 @@ limit what can move:
 **Consequences.** Stage 1 is small and proves the pattern: a kernel export replaced by runtime
 code, the tests unchanged. The later stages depend on decisions not yet taken, so this decision
 makes no claim about the kernel's final size.
+
+## D96. Lisp code may hold the kernel lock, in sections that cannot block
+
+**Status.** Accepted; built (2026-12-12, validation-kernel-and-compiler.md).
+
+**Context.** Stage 2 of D95 moves routines that run under the kernel lock (`:klock`) into Lisp.
+The lock is the CPU's, recursive, and held with RFLAGS.IF clear. So a thread that holds it takes no
+timer interrupt and no stop IPI: it is never preempted or parked, and a collection on another CPU
+waits for the lock, spinning where it may itself be parked. D95's worry that a Lisp holder could
+be parked does not arise. The real dangers are these:
+1. **Yielding or waiting while holding it.** `int #xF1` works with interrupts off. The next
+   thread on the CPU would find the lock "already held" by its CPU and enter, and mutual
+   exclusion would be gone.
+2. **Leaving abnormally.** An error, a `throw` or a `return-from` that skips `:kunlock` leaves the
+   lock held, and the CPU with interrupts off, for good.
+3. **Handlers and the debugger.** A handler or the interactive debugger that ran inside the
+   section could wait for input with the lock held.
+4. **Dying.** A thread that traps inside the section (D79) or is killed ends with the lock held.
+5. **Pseudo-atomic yields.** `GENERIC-PA-YIELD` at a section's end yields.
+
+**Decision.**
+- **New primitives:** kernel exports `GENERIC-KERNEL-LOCK` and `GENERIC-KERNEL-UNLOCK` (`:klock`,
+  `:kunlock`), CLC primitives `%kernel-lock` and `%kernel-unlock`.
+- **A section:** Lisp code takes the lock only through `%with-kernel-lock` (environment.lisp;
+  `%call-with-kernel-lock`):
+  - The body's values are returned.
+  - `unwind-protect` releases the lock however the body ends.
+  - A serious condition signalled inside is caught by a `handler-case` and signalled again
+    outside the lock, so no handler and no debugger runs inside. Its restarts are lost, which is
+    acceptable because an error inside a section is a bug.
+- **Inside a section:**
+  - **Allowed:** allocation, with any collection it causes running right there, as the kernel's
+    allocation slow paths and collector always do under the lock. Nested sections, and calls to
+    kernel exports, which take the lock recursively.
+  - **Not allowed:** yielding, waiting, sleeping, taking a Lisp mutex, or anything else that can
+    block.
+- **What the kernel enforces:**
+  - `:thread-yield` and `:wait-word` stop the system with "a thread yielded or waited while it
+    held the kernel lock (D96)" when the running CPU holds it. A loud stop beats a silent loss of
+    mutual exclusion.
+  - `:pa-yield` leaves its deferred-switch bit set and returns, so the first pseudo-atomic end
+    after the lock is released yields.
+  - `:thread-exit` releases the lock if the ending thread's CPU holds it.
+- **Long sections:** while a section runs, the CPU takes no interrupts. On CPU 0, ticks are lost,
+  and other CPUs wait for the lock. Sections should be as short as the kernel routines they
+  replace.
+
+**Consequences.** Routines that run under `:klock` (page tables, the DMA and frame pools, thread
+areas, the ring-3 memory exports) can move into Lisp as `%with-kernel-lock` sections, with `%lap`
+for their few privileged instructions. The rule holds for code that only the runtime calls: the
+old compiler's OS session keeps the kernel's routines until D95's stage 3.
+

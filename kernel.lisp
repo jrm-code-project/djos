@@ -1552,6 +1552,13 @@ below it the user frame), which no collection scans.")
   "Memory operand for FIELD of the running CPU's block."
   `(@ :gs ,(cpu-offset field)))
 
+(defun kernel-lock-held-jump (label scratch)
+  "Jumps to LABEL if the running CPU holds the kernel lock (D96); clobbers SCRATCH.  Only with the
+scheduler on (GS valid)."
+  `((mov ,scratch ,(cpu-field :self))
+    (cmp ,scratch ,(interrupt-field :kernel-lock))
+    (je ,label)))
+
 (defun jump-if-in-range (register start end label scratch)
   "Jumps to LABEL if REGISTER lies in [START, END) (labels); clobbers SCRATCH."
   (let ((outside (intern (symbol-name (gensym "OUTSIDE-")) "KEYWORD")))
@@ -3134,6 +3141,13 @@ on thread 0 alone."
       (je :halt)
       (mov :rsp ,(cpu-field :self))
       (add :rsp ,(cpu-offset :exit-stack))
+      ;; D96: a thread that ends inside a kernel-lock section (a trap, a kill) gives the lock up
+      (mov :rcx ,(cpu-field :self))
+      (cmp :rcx ,(interrupt-field :kernel-lock))
+      (jne :thread-exit-unlocked)
+      (mov :qword ,(interrupt-field :kernel-lock-depth) 0)
+      (mov :qword ,(interrupt-field :kernel-lock) 0)
+      (:label :thread-exit-unlocked)
       (call :sched-lock)
       (mov :rcx (@ (+ :rax ,(thread-offset :next-thread))))
       (mov :rdx (@ (+ :rax ,(thread-offset :prev-thread))))
@@ -3187,15 +3201,39 @@ on thread 0 alone."
       (:label :thread-yield)
       (cmp :qword ,(interrupt-field :scheduler) 0)
       (je :thread-yield-done)
+      (push :rax)
+      ,@(kernel-lock-held-jump :kernel-lock-blocked :rax)
+      (pop :rax)
       (int ,+resched-vector+)
       (:label :thread-yield-done)
       (ret)
       ;; PA-YIELD (export GENERIC-PA-YIELD): called at the end of a pseudo-atomic section that a
       ;; preemption or a stop was deferred from (THREADS.md 6): clears PA_INTERRUPTED and yields,
       ;; which parks the thread if a collection waits.  Keeps every register.
+      ;; D96: inside a kernel-lock section (Lisp holding :KLOCK) the switch waits: the bit stays set,
+      ;; and the first section's end after the lock is released yields.
       (:label :pa-yield)
+      (cmp :qword ,(interrupt-field :scheduler) 0)
+      (je :pa-yield-now)
+      (push :rax)
+      ,@(kernel-lock-held-jump :pa-yield-held :rax)
+      (pop :rax)
+      (:label :pa-yield-now)
       (and :qword ,(thread-field :pseudo-atomic) -3)
       (jmp :thread-yield)
+      (:label :pa-yield-held)
+      (pop :rax)
+      (ret)
+      ;; D96: a thread that yields or waits while its CPU holds the kernel lock would hand the lock
+      ;; to whichever thread runs next on the CPU (the lock is the CPU's, and recursive): the
+      ;; system stops with this message instead
+      (:label :kernel-lock-blocked)
+      (cli)
+      (lea :rsi (@ :kernel-lock-blocked-message))
+      (call :serial-puts)
+      (jmp :halt)
+      (:label :kernel-lock-blocked-message)
+      (:data :asciz ,(crlf "DJOS: a thread yielded or waited while it held the kernel lock (D96)"))
       ;; WAIT-WORD (export GENERIC-WAIT-WORD; D47, OS.md 6.5): RAX = the address of a 32-bit word
       ;; outside the heap (static or DMA memory), ECX = the value it held, R9 = the most ticks to
       ;; wait, 0 for no bound.  Blocks the running thread until the word differs or the ticks have
@@ -3204,6 +3242,7 @@ on thread 0 alone."
       (:label :wait-word)
       (cmp :qword ,(interrupt-field :scheduler) 0)
       (je :wait-word-done)
+      ,@(kernel-lock-held-jump :kernel-lock-blocked :rdx)
       (pushfq)
       (cli)
       (cmp (@ :rax) :ecx)
@@ -4863,7 +4902,9 @@ label unique.  Keeps every other register."
     ("GENERIC-FRAME-RELEASE" :frame-release)
     ("GENERIC-THREAD-YIELD" :thread-yield)
     ("GENERIC-PA-YIELD" :pa-yield)
-    ("GENERIC-WAIT-WORD" :wait-word)))
+    ("GENERIC-WAIT-WORD" :wait-word)
+    ("GENERIC-KERNEL-LOCK" :klock)
+    ("GENERIC-KERNEL-UNLOCK" :kunlock)))
 
 (defparameter *member-table* (static-address :member-table)
   "Loaded bundle members: a count, then (object address, text address) pairs (COLD.md 6.3).")

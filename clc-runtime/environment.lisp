@@ -252,6 +252,24 @@ CPU may change the tables meanwhile, and the caller rechecks what it relies on."
           (when (zerop (logand low 1)) (return 0))
           (setq table (logand (+ low (ash (%mem-ref32 (+ entry 4)) 32)) #.djos-constants:+pte-frame-mask+))))))
 
+(defun %call-with-kernel-lock (thunk)
+  "Calls THUNK holding the kernel lock and returns its values (D96).  The lock is the one the
+kernel's allocator, collector, page tables, DMA and frame pools and thread areas run under: it is
+recursive, held by the CPU, and holds interrupts off, so no stop IPI parks the thread and no other
+thread runs on its CPU meanwhile.  THUNK may allocate (a collection then runs right there) but must
+not yield, wait, sleep or take a Lisp lock: the kernel stops the system with a message if it does.
+However THUNK ends, the lock is released; a serious condition signalled inside is signalled again
+outside the lock, so that no handler or debugger runs while it is held."
+  (handler-case
+      (progn
+        (%kernel-lock)
+        (unwind-protect (funcall thunk) (%kernel-unlock)))
+    (serious-condition (condition) (error condition))))
+
+(defmacro %with-kernel-lock (&body body)
+  "Runs BODY holding the kernel lock (D96; see %CALL-WITH-KERNEL-LOCK)."
+  `(%call-with-kernel-lock (lambda () ,@body)))
+
 (defun %interrupt-counter-address (vector)
   ;; the word the kernel's raw handler of device VECTOR counts its interrupts in (D47)
   (+ (%interrupt-state) #.djos-constants:+device-counters-offset+ (* 8 vector)))

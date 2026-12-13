@@ -451,6 +451,68 @@ register survives the collections a loop's allocation causes; the interpreter re
     (is (search "is for compiled code only" output) "~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
+(test kernel-lock-sections
+  "Lisp code holding the kernel lock (D96), on four CPUs: interrupts are off inside a section and
+back on after it, nested or not; an error inside is signalled again outside, a THROW leaves the
+section and values come through.  Four threads each bump a word in DMA memory 2,000 times, read and
+written apart with allocation (and so collections, which stop the world) in between, while a fifth
+allocates outside any section: the count is exact.  A thread that traps inside a section ends and
+leaves the lock free.  A second boot yields inside a section, and the kernel stops with its message."
+  (let ((output (boot-split '((in-package "DJOS-CL-USER")
+                              (defun if-flag ()
+                                (djos-system::%lap () (:rax :raw) (pushfq) (pop :rax) (shr :rax 9) (and :eax 1)))
+                              (defun kl-bump (cell n)
+                                (dotimes (i n)
+                                  (djos-system::%with-kernel-lock
+                                    (let ((v (djos-system::%mem-ref32 cell)))
+                                      (make-list 200)
+                                      (djos-system::%mem-set32 cell (1+ v))))))
+                              (format t "~&KL-FLAGS ~S~%"
+                                      (list (if-flag)
+                                            (djos-system::%with-kernel-lock (if-flag))
+                                            (djos-system::%with-kernel-lock
+                                              (djos-system::%with-kernel-lock (if-flag)))
+                                            (if-flag)))
+                              (format t "~&KL-ERROR ~S~%"
+                                      (handler-case (djos-system::%with-kernel-lock (error "boom"))
+                                        (error (e) (list (if-flag) (princ-to-string e)))))
+                              (format t "~&KL-THROW ~S~%"
+                                      (list (catch :out (djos-system::%with-kernel-lock (throw :out (if-flag))))
+                                            (if-flag)))
+                              (format t "~&KL-VALUES ~S~%"
+                                      (multiple-value-list (djos-system::%with-kernel-lock (values 1 2 3))))
+                              (let* ((cell (djos-system::%dma-allocate 4096))
+                                     (stop (list nil))
+                                     (garbage (djos-system::make-thread
+                                               (lambda () (do () ((car stop)) (make-list 1000)))))
+                                     (bumpers (mapcar (lambda (k)
+                                                        (declare (ignore k))
+                                                        (djos-system::make-thread (lambda () (kl-bump cell 2000))))
+                                                      '(0 1 2 3))))
+                                (mapc #'djos-system::join-thread bumpers)
+                                (setf (car stop) t)
+                                (djos-system::join-thread garbage)
+                                (format t "~&KL-COUNT ~D~%" (djos-system::%mem-ref32 cell)))
+                              (let ((trapper (djos-system::make-thread
+                                              (lambda ()
+                                                (djos-system::%with-kernel-lock
+                                                  (djos-system::%lap () (nil :pa nil) (:data :byte #x0F #x0B)))))))
+                                (djos-system::join-thread trapper :default :ended)
+                                (format t "~&KL-AFTER-TRAP ~S ~S~%"
+                                        (djos-system::%with-kernel-lock :free) (if-flag))))
+                            :timeout 600 :qemu-arguments '("-smp" "4")))
+        (blocked (boot-split '((in-package "DJOS-CL-USER")
+                               (djos-system::%with-kernel-lock (djos-system::%thread-yield)))
+                             :expect "held the kernel lock")))
+    (is (search "KL-FLAGS (1 0 0 1)" output) "~A" output)
+    (is (search "KL-ERROR (1 \"boom\")" output) "~A" output)
+    (is (search "KL-THROW (0 1)" output) "~A" output)
+    (is (search "KL-VALUES (1 2 3)" output) "~A" output)
+    (is (eql 8000 (output-number "KL-COUNT" output)) "~A" output)
+    (is (search "KL-AFTER-TRAP :FREE 1" output) "~A" output)
+    (is (search "DJOS: compiled code returned" output))
+    (is (search "DJOS: a thread yielded or waited while it held the kernel lock (D96)" blocked) "~A" blocked)))
+
 (defparameter *threads-forms*
   '((in-package "DJOS-CL-USER")
     (defvar *thread-special* :global)
