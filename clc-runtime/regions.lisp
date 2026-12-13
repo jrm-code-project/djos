@@ -4,9 +4,10 @@
 ;;; when no longer wanted.  A region is backed by zeroed frames of the boot heap, or maps physical
 ;;; memory given to it (device memory, the DMA pool).  Each is followed by an unmapped guard page.
 ;;;
-;;; The kernel does the page tables, the frame pool and the TLB shootdowns (kernel.lisp REGION-
-;;; ROUTINES, primitives %REGION-MAP, %REGION-PROTECT, %REGION-UNMAP, %REGION-QUERY); this file keeps
-;;; the window's address space and the regions, and answers a page fault in the window (D73): the
+;;; The page tables are written here, under the kernel lock (%REGION-MAP, %REGION-PROTECT,
+;;; %REGION-UNMAP, %REGION-QUERY; kernel exports until D95 stage 2); the kernel keeps the frame pool
+;;; and the TLB shootdowns.  This file also keeps the window's address space and the regions, and
+;;; answers a page fault in the window (D73): the
 ;;; kernel calls %REGION-FAULT on the faulting thread's stack, and the access runs again when it
 ;;; returns.  A region made with :POPULATE NIL maps a page only when it is first touched, zeroed or
 ;;; filled by its :FILL function (a pager); a region's :FAULT-HANDLER may answer the other faults
@@ -14,6 +15,114 @@
 ;;; MEMORY-FAULT-ERROR.  Regions do not survive SAVE-LISP-AND-DIE: an image boots with none.
 
 (in-package "DJOS-SYSTEM")
+
+(defun %region-pte (address make)
+  "The address of the page-table entry for ADDRESS, in the region window of the kernel's address
+space; missing tables are made (present and writable: the leaf decides) from the frame pool when
+MAKE, else NIL is returned for one, as it is when the pool is empty.  Under the kernel lock."
+  (do ((table (%kernel-pml4)) (shift 39 (- shift 9)))
+      ((< shift 21) (+ table (* 8 (ldb (byte 9 12) address))))
+    (let* ((entry (+ table (* 8 (ldb (byte 9 shift) address))))
+           (low (%mem-ref32 entry)))
+      (cond ((logbitp 0 low) (setq table (%entry-frame low (%mem-ref32 (+ entry 4)))))
+            ((not make) (return nil))
+            (t (let ((frame (%frame-allocate)))
+                 (when (zerop frame) (return nil))
+                 (%page-entry-set entry (logior frame 3))
+                 (setq table frame)))))))
+
+(defun %region-bits (protection)
+  "The permission bits of a region page's entry for PROTECTION (bit 0 read, 1 write, 2 execute), as
+its low and high halves: present when any access is allowed (on x86 writing and executing imply
+reading), writable, and execute-disable unless executing is allowed (when the CPU has NX)."
+  (if (zerop (logand protection 7))
+      (values 0 0)
+      (values (if (logbitp 1 protection) 3 1)
+              (if (and (not (logbitp 2 protection))
+                       (/= 0 (%interrupt-field #.(djos-constants:interrupt-offset :nx))))
+                  #x80000000
+                  0))))
+
+(defun %region-entry-p (entry)
+  "True when ENTRY, the address of a page-table entry or NIL, is one a region maps, present or not."
+  (and entry (logtest (%mem-ref32 entry) #.djos-constants:+pte-region+)))
+
+(defun %region-map (address pages protection physical)
+  "Maps PAGES pages from ADDRESS, page-aligned in the window, to the physical memory at PHYSICAL, or
+to zeroed frames of the pool when PHYSICAL is -1, with PROTECTION (bits 0-2 read, write, execute; bit
+3 uncached).  Stops at a page mapped already or when memory runs out; returns the pages mapped.
+Entries that were not present are in no TLB, so nothing is flushed."
+  (%with-kernel-lock
+    (multiple-value-bind (low-bits high-bits) (%region-bits protection)
+      (let ((cache (if (logbitp 3 protection) #x18 0)))   ; PCD and PWT: uncached
+        (do ((index 0 (1+ index))) ((= index pages) index)
+          (let ((entry (%region-pte (+ address (* index 4096)) t)))
+            (when (or (null entry) (%region-entry-p entry)) (return index))
+            (let ((frame (if (= physical -1)
+                             (%frame-allocate)
+                             (logand (+ physical (* index 4096)) #.djos-constants:+pte-frame-mask+)))
+                  (owned 0))
+              (when (= physical -1)
+                (when (zerop frame) (return index))
+                (%interrupt-field-add #.(djos-constants:interrupt-offset :region-frames) 1)
+                (setq owned #.djos-constants:+pte-owned+))
+              (%page-entry-store entry
+                                 (logior (ldb (byte 32 0) frame) owned cache low-bits #.djos-constants:+pte-region+)
+                                 (logior (ash frame -32) high-bits)))))))))
+
+(defun %region-protect (address pages protection)
+  "Sets the permission bits of each page a region maps among the PAGES pages from ADDRESS (pages not
+populated yet are skipped, D73), then shoots the old translations down on every CPU; returns the pages
+changed."
+  (%with-kernel-lock
+    (multiple-value-bind (low-bits high-bits) (%region-bits protection)
+      (let ((count 0))
+        (do ((index 0 (1+ index))) ((= index pages))
+          (let ((entry (%region-pte (+ address (* index 4096)) nil)))
+            (when (%region-entry-p entry)
+              (%page-entry-store entry
+                                 (logior (logand (%mem-ref32 entry) #xFFFFFFFC) low-bits)
+                                 (logior (logand (%mem-ref32 (+ entry 4)) #x7FFFFFFF) high-bits))
+              (incf count))))
+        (unless (zerop count) (%tlb-shootdown))
+        count))))
+
+(defun %region-unmap (address pages)
+  "Unmaps every page a region maps among the PAGES pages from ADDRESS: first each made not present,
+then the TLBs shot down, and only then the entries cleared and the pool's frames given back, so no CPU
+can still reach a frame that is reused.  Returns the pages unmapped."
+  (%with-kernel-lock
+    (let ((count 0))
+      (do ((index 0 (1+ index))) ((= index pages))
+        (let ((entry (%region-pte (+ address (* index 4096)) nil)))
+          (when (%region-entry-p entry)
+            (%mem-set32 entry (logand (%mem-ref32 entry) #xFFFFFFFC))   ; not present, not writable
+            (incf count))))
+      (unless (zerop count) (%tlb-shootdown))
+      (do ((index 0 (1+ index))) ((= index pages))
+        (let ((entry (%region-pte (+ address (* index 4096)) nil)))
+          (when (%region-entry-p entry)
+            (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
+              (%page-entry-store entry 0 0)
+              (when (logtest low #.djos-constants:+pte-owned+)
+                (%frame-release (%entry-frame low high))
+                (%interrupt-field-add #.(djos-constants:interrupt-offset :region-frames) -1))))))
+      count)))
+
+(defun %region-query (address)
+  "The physical address of ADDRESS's page plus bit 0 readable, 1 writable, 2 executable, 3 uncached, 4
+a frame of the pool; -1 when no region maps it."
+  (%with-kernel-lock
+    (let ((entry (%region-pte address nil)))
+      (if (not (%region-entry-p entry))
+          -1
+          (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
+            (logior (%entry-frame low high)
+                    (if (logbitp 0 low)
+                        (logior 1 (if (logbitp 1 low) 2 0) (if (logbitp 31 high) 0 4))
+                        0)
+                    (if (logbitp 4 low) 8 0)
+                    (if (logtest low #.djos-constants:+pte-owned+) 16 0)))))))
 
 (defconstant %+region-page+ 4096)
 (defconstant %+region-chunk-pages+ 512

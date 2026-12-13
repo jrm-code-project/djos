@@ -462,14 +462,19 @@ the page is not copy-on-write or the pool is empty."
                   (%tlb-shootdown)
                   1)))))))
 
+(defun %interrupt-field-add (offset delta)
+  "Adds DELTA to the 64-bit field at OFFSET of the kernel's interrupt state block.  Under the kernel
+lock, which every writer of such a counter holds."
+  (djos-system::%lap ((:rcx (+ (%interrupt-state) offset) :raw) (:rax delta :raw))
+      nil
+    (mov :rdx (@ :rcx))
+    (add :rdx :rax)
+    (mov (@ :rcx) :rdx)))
+
 (defun %tlb-generation-advance ()
   "Moves the TLB generation on (D90), so that no CPU finds a PCID slot current for a PML4 frame that
 comes back as another address space's.  Under the kernel lock."
-  (djos-system::%lap ((:rcx (+ (%interrupt-state) #.(djos-constants:interrupt-offset :tlb-generation)) :raw))
-      nil
-    (mov :rax (@ :rcx))
-    (add :rax 1)
-    (mov (@ :rcx) :rax)))
+  (%interrupt-field-add #.(djos-constants:interrupt-offset :tlb-generation) 1))
 
 (defun %free-table (table level &optional (entries 512))
   "Gives back to the pool every frame the first ENTRIES entries of TABLE hold, the tables below

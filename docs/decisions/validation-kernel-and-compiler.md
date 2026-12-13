@@ -5,6 +5,22 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D95 stage 2, the region exports in Lisp (2026-12-12).
+  - `%region-map`, `%region-protect`, `%region-unmap` and `%region-query` (regions.lisp, with
+    `%region-pte` and `%region-bits`) replace the four `GENERIC-REGION-*` exports and the kernel's
+    `:region-pte`/`:region-bits`.
+  - They run under `%with-kernel-lock`.
+  - Unmapping keeps D70's order: not present, then the shootdown, then the entries cleared and
+    the frames given back.
+  - `%interrupt-field-add` (environment.lisp) keeps `:region-frames`.
+  - `+pte-owned+` and `+pte-region+` moved to `DJOS-CONSTANTS`.
+  - Tests:
+    - host CLC (265);
+    - CLC-QEMU `memory-regions` (25), `memory-regions-smp` (29), `vector-regions-smp`,
+      `nvme-volume`, `virtio-net-ping`, `completion-ports`, `graphics-bochs` (25),
+      `mapped-files`, `shared-file-pages`, `kernel-lock-sections`, `elf-program`;
+    - CLC-SELFHOST `runtime-build-fixed-point` (48).
+
 - D95 stage 2, `user-copy` in Lisp (2026-12-12).
   - `%user-copy-in`/`%user-copy-out` (environment.lisp `%user-copy`, `%user-frame`) replace
     `GENERIC-USER-COPY` and its two CLC primitives.
