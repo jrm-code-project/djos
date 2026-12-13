@@ -222,7 +222,9 @@ without an MSI capability."
           (%mem-set32 (+ common 8) 0)
           (%mem-set32 (+ common 12) (logand low 32))            ; VIRTIO_NET_F_MAC, if offered
           (%mem-set32 (+ common 8) 1)
-          (%mem-set32 (+ common 12) 1)                          ; VIRTIO_F_VERSION_1
+          ;; VIRTIO_F_VERSION_1, and VIRTIO_F_ACCESS_PLATFORM if offered: the device's DMA then goes
+          ;; through the IOMMU (D110), whose domain maps the DMA pool at its own addresses
+          (%mem-set32 (+ common 12) (logior 1 (logand high 2)))
           (status 11)                                           ; FEATURES_OK
           (unless (logbitp 3 (%mem-ref8 (+ common 20))) (return-from %virtio-net-attach "features refused"))
           (%mem-set16 (+ common 16) #xFFFF)                     ; no MSI-X vector for configuration

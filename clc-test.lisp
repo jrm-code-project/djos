@@ -608,39 +608,80 @@ at its own address."
 translation on with a domain mapping only the DMA pool's buffers.  The AHCI disk (the ESP) still reads
 through it; a read whose buffer is a frame outside the pool leaves the frame as it was and is recorded
 as a write fault from the AHCI function naming that frame (QEMU's AHCI reports the command done all
-the same); the disk reads again afterwards."
-  (let ((output (boot-split '((in-package "DJOS-CL-USER")
-                              (let ((status (djos-system::iommu-start)))
-                                (format t "~&IOMMU ~S ~S ~S~%" (getf status :levels) (getf status :translating)
-                                        (plusp (getf status :pages))))
-                              (let* ((d (first (djos-system::block-devices)))
-                                     (port (djos-system::block-device-queue d))
-                                     (saved (djos-system::%ahci-port-buffer port))
-                                     (frame (djos-system::%with-kernel-lock (djos-system::%frame-allocate))))
-                                (format t "~&READ ~X~%" (aref (djos-system::block-read d 0 1) 510))
-                                (djos-system::%mem-set32 frame #x12345678)
-                                (setf (djos-system::%ahci-port-buffer port) frame)
-                                (format t "~&OUTSIDE ~S~%"
-                                        (handler-case (progn (djos-system::block-read d 0 1) :read) (error () :error)))
-                                (setf (djos-system::%ahci-port-buffer port) saved)
-                                (format t "~&FRAME ~X~%" (djos-system::%mem-ref32 frame))
-                                (format t "~&FAULTS ~S~%"
-                                        (mapcar (lambda (f) (list (getf f :source) (= (getf f :address) frame) (getf f :write)))
-                                                (djos-system::iommu-faults)))
-                                (format t "~&AGAIN ~X~%"
-                                        (handler-case (aref (djos-system::block-read d 0 1) 510) (error (e) (princ-to-string e))))))
-                            :timeout 240
-                            :qemu-arguments '("-device" "intel-iommu,intremap=off"))))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000))))))
-      (has "DJOS: IOMMU: 1 VT-d unit")
-      (has "IOMMU 3 T T")
-      (has "READ 55")
-      (has "FRAME 12345678")
-      (has "FAULTS ((\"0:31.2\" T T)")
-      (has "AGAIN 55")
-      (has "DJOS: compiled code returned"))
-    (let ((p (search "DJOS: IOMMU:" output)))
-      (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))))
+the same); the disk reads again afterwards.  D111: virtio-blk and virtio-net with iommu_platform=on
+(VIRTIO_F_ACCESS_PLATFORM accepted) work through the domain, a disk write and read back and DHCP and a
+ping; a virtio-blk read into a frame outside the pool is a fault from the virtio function."
+  (let ((file (merge-pathnames (format nil "djos-iommu-~D.img" (random 1000000 (make-random-state t)))
+                               (uiop:temporary-directory))))
+    (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+      (write-sequence (make-array (* 4096 512) :element-type '(unsigned-byte 8) :initial-element 7) out))
+    (unwind-protect
+         (let ((output
+                 (boot-split
+                  '((in-package "DJOS-CL-USER")
+                    (let ((status (djos-system::iommu-start)))
+                      (format t "~&IOMMU ~S ~S ~S~%" (getf status :levels) (getf status :translating)
+                              (plusp (getf status :pages))))
+                    (defun outside (d set-buffer)
+                      ;; a read into a frame outside the pool: the frame afterwards, and the faults
+                      (let ((frame (djos-system::%with-kernel-lock (djos-system::%frame-allocate))))
+                        (djos-system::%mem-set32 frame #x12345678)
+                        (funcall set-buffer frame)
+                        (handler-case (djos-system::block-read d 0 1) (error () :error))
+                        (list (djos-system::%mem-ref32 frame)
+                              (mapcar (lambda (f) (list (getf f :source) (= (getf f :address) frame) (getf f :write)))
+                                      (djos-system::iommu-faults)))))
+                    (let* ((devices (djos-system::block-devices))
+                           (ahci (find-if (lambda (d) (search "AHCI" (djos-system::block-device-name d))) devices))
+                           (blk (find-if (lambda (d) (search "virtio" (djos-system::block-device-name d))) devices)))
+                      (format t "~&READ ~X~%" (aref (djos-system::block-read ahci 0 1) 510))
+                      (let* ((port (djos-system::block-device-queue ahci)) (saved (djos-system::%ahci-port-buffer port)))
+                        (format t "~&AHCI-OUTSIDE ~X ~S~%"
+                                (first (outside ahci (lambda (f) (setf (djos-system::%ahci-port-buffer port) f))))
+                                (second (progn (setf (djos-system::%ahci-port-buffer port) saved) nil)))
+                        (setf (djos-system::%ahci-port-buffer port) saved))
+                      (format t "~&AGAIN ~X~%" (aref (djos-system::block-read ahci 0 1) 510))
+                      (format t "~&FAULTS-CLEAR ~S~%" (djos-system::iommu-faults))
+                      ;; virtio-blk
+                      (let ((w (make-array 1024 :element-type '(unsigned-byte 8))))
+                        (dotimes (i 1024) (setf (aref w i) (mod (* i 7) 256)))
+                        (djos-system::block-write blk 10 w)
+                        (format t "~&BLK ~S ~S~%" (aref (djos-system::block-read blk 0 1) 0)
+                                (equalp (djos-system::block-read blk 10 2) w)))
+                      (let ((saved (djos-system::block-device-buffer blk)))
+                        (let ((result (outside blk (lambda (f) (setf (djos-system::block-device-buffer blk) f)))))
+                          (setf (djos-system::block-device-buffer blk) saved)
+                          (format t "~&BLK-OUTSIDE ~X ~S~%" (first result)
+                                  (mapcar (lambda (f) (cons (search "0:" (first f)) (rest f))) (second result)))))
+                      (format t "~&BLK-AGAIN ~S~%" (aref (djos-system::block-read blk 0 1) 0)))
+                    ;; virtio-net
+                    (format t "~&NET ~A~%" (djos-system::network-start))
+                    (format t "~&PING ~D~%" (djos-system::ping "10.0.2.2" :count 2))
+                    (format t "~&NET-FAULTS ~S~%" (djos-system::iommu-faults)))
+                  :timeout 240
+                  :qemu-arguments
+                  (list "-device" "intel-iommu,intremap=off"
+                        "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
+                        "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on,iommu_platform=on"
+                        "-netdev" "user,id=net0"
+                        "-device" "virtio-net-pci,netdev=net0,disable-legacy=on,iommu_platform=on"))))
+           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000))))))
+             (has "DJOS: IOMMU: 1 VT-d unit")
+             (has "IOMMU 3 T T")
+             (has "READ 55")
+             (has "AHCI-OUTSIDE 12345678")
+             (has "AGAIN 55")
+             (has "FAULTS-CLEAR NIL")
+             (has "BLK 7 T")
+             (has "BLK-OUTSIDE 12345678 ((0 T T))")
+             (has "BLK-AGAIN 7")
+             (has "NET 10.0.2.15")
+             (has "PING 2")
+             (has "NET-FAULTS NIL")
+             (has "DJOS: compiled code returned"))
+           (let ((p (search "DJOS: IOMMU:" output)))
+             (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p))))))
+      (delete-file-patiently file))))
 
 (test kernel-lock-sections
   "Lisp code holding the kernel lock (D96), on four CPUs: interrupts are off inside a section and

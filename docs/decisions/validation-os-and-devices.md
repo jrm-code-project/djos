@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Virtio through the IOMMU (D111, 2026-12-13; M9 hardening): CLC-QEMU `iommu` (13 checks, WHPX, 17 s).
+  - The test adds virtio-blk and virtio-net with `iommu_platform=on`.
+  - The virtio-blk disk wrote 2 sectors and read them back through the domain.
+  - A virtio-blk read into a frame outside the pool left `12345678` and was recorded as a write fault
+    from the virtio function, naming that frame; the disk read again.
+  - virtio-net got 10.0.2.15 by DHCP and 2 of 2 pings answered, with no faults.
+  - Without an IOMMU nothing changed: `virtio-blk` 14, `virtio-blk-intx` 14, `virtio-net-ping` 10,
+    `udp-dhcp-dns` 9, `tcp-connections` 9, CLC-SELFHOST `runtime-build-fixed-point` 52.
 - VT-d DMA remapping (D110, 2026-12-13; M9 hardening): CLC-QEMU `iommu` (7 checks, WHPX, 15 s,
   `-device intel-iommu,intremap=off`).
   - "1 VT-d unit (FED90000), 3-level tables, 5374 pages of DMA pool from 1B02000 to 3000000 mapped;

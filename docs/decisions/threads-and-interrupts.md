@@ -2029,7 +2029,21 @@ DMA remapping when `iommu-start` is called. That is opt-in for now; the test cal
 - Code pages taken from the pool after `iommu-start` stay mapped.
 - No interrupt remapping, no fault events (polled only), no AMD-Vi, and no per-device domains.
 - Virtio devices reach memory through the IOMMU only if they offer `VIRTIO_F_ACCESS_PLATFORM` and the
-  driver accepts it. QEMU's virtio devices need `iommu_platform=on` for that, and DJOS's virtio
-  drivers don't negotiate it yet.
+  driver accepts it. QEMU's virtio devices need `iommu_platform=on` for that; DJOS's virtio drivers
+  accept it since D111.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D111. Virtio devices accept VIRTIO_F_ACCESS_PLATFORM, so their DMA goes through the IOMMU (D110; virtio 1.2, 6)
+**Problem.** A modern virtio device that does not negotiate `VIRTIO_F_ACCESS_PLATFORM` (feature 33)
+may use physical addresses and bypass the platform's IOMMU, which is what QEMU's virtio devices do. A
+device that offers the feature expects the driver to accept it, and may refuse `FEATURES_OK` if it
+doesn't. So the virtio drivers were outside D110's domain.
+
+**Decision.** virtio-net (net.lisp `%virtio-net-attach`) and virtio-blk (block.lisp
+`%virtio-blk-attach`) accept `VIRTIO_F_ACCESS_PLATFORM` whenever it is offered. The addresses they
+give the device are unchanged: physical addresses of the DMA pool, which D110's domain maps at those
+same addresses, and which are right with no IOMMU as well. A virtio device that offers the feature is
+then confined to the pool once `iommu-start` has run. The graphics driver's Bochs VGA does no DMA.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
