@@ -1944,20 +1944,6 @@ inlining and macros may emit one %LAP form more than once in a unit."
   ;; memory at ADDRESS; the bytes copied
   (user-copy-primitive 1 args ctx))
 
-(defprim djos-system::%address-space-free (1) (args ctx)
-  ;; (%address-space-free pml4): every frame of an address space no thread runs in, back to the pool
-  ;; (D86)
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(call :generic-address-space-free) `(mov :eax ,+nil+))
-  (pa-end) (single ctx))
-
-(defprim djos-system::%address-space-fork (1) (args ctx)
-  ;; (%address-space-fork pml4): a new address space sharing every page of PML4's copy-on-write
-  ;; (D89), or 0 when the frame pool is empty
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(call :generic-address-space-fork) '(shl :rax 1))
-  (pa-end) (single ctx))
-
 (defprim djos-system::%frame-allocate (0) (args ctx)
   ;; D95 stage 2: a zeroed 4 KiB frame of the pool (its identity address), or 0 when the pool is
   ;; empty.  Only inside %WITH-KERNEL-LOCK: kernel export GENERIC-FRAME-ALLOCATE expects the lock.

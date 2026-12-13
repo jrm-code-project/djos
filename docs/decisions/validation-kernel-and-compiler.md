@@ -5,6 +5,26 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D95 stage 2, address-space free and fork in Lisp (2026-12-12).
+  - `%address-space-free` and `%address-space-fork` (environment.lisp, under `%with-kernel-lock`,
+    with `%free-table` and `%fork-table`) replace `GENERIC-ADDRESS-SPACE-FREE`,
+    `GENERIC-ADDRESS-SPACE-FORK` and the kernel's `:free-table` and `:fork-table`.
+  - Freeing moves the TLB generation on (`%tlb-generation-advance`, D90).
+  - A fork that runs out of frames gives its partial copy back and returns 0.
+  - No new exports.
+  - Tests: the affected set as before, all passing.
+  - Two full runs with `--selfhost` passed every suite but the first kernel shard (2,030 checks).
+    - In both, cold-image tests that attach a data disk failed with an empty serial capture.
+      The host's read of the test's `data.img` then failed with Windows error 4 ("The system
+      cannot open the file", too many open files).
+    - The first run failed three such tests in two shards; the second failed only
+      `cold-image-lists-the-data-volume`.
+    - The test passed five times in a row alone, and its shard (`--suites KERNEL#1-3`, offset and
+      TEMP as in the full run) passed all 102 checks.
+    - So it fails only with every shard running at once: a host resource limit under that load,
+      not this change (the cold image runs no CLC runtime code). Open: find the handle leak or
+      limit in the test harness.
+
 - D95 stage 2, unmapping, protection and copy-on-write in Lisp (2026-12-12).
   - `%user-unmap`, `%user-protect` and `%user-unshare` (environment.lisp, under
     `%with-kernel-lock`) replace `GENERIC-USER-UNMAP`, `GENERIC-USER-PROTECT` and

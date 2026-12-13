@@ -462,6 +462,78 @@ the page is not copy-on-write or the pool is empty."
                   (%tlb-shootdown)
                   1)))))))
 
+(defun %tlb-generation-advance ()
+  "Moves the TLB generation on (D90), so that no CPU finds a PCID slot current for a PML4 frame that
+comes back as another address space's.  Under the kernel lock."
+  (djos-system::%lap ((:rcx (+ (%interrupt-state) #.(djos-constants:interrupt-offset :tlb-generation)) :raw))
+      nil
+    (mov :rax (@ :rcx))
+    (add :rax 1)
+    (mov (@ :rcx) :rax)))
+
+(defun %free-table (table level &optional (entries 512))
+  "Gives back to the pool every frame the first ENTRIES entries of TABLE hold, the tables below
+first (D86).  LEVEL is TABLE's: 1 a page table, 2 a PD, 3 a PDPT, 4 a PML4.  Under the kernel lock."
+  (do ((index 0 (1+ index))) ((= index entries))
+    (let* ((entry (+ table (* 8 index)))
+           (low (%mem-ref32 entry))
+           (high (%mem-ref32 (+ entry 4))))
+      (unless (and (zerop low) (zerop high))
+        (let ((frame (%entry-frame low high)))
+          (when (> level 1) (%free-table frame (1- level)))
+          (%frame-release frame))))))
+
+(defun %address-space-free (pml4)
+  "Gives back every frame of PML4's lower half, pages and tables, then PML4 itself (D86).  No thread
+may run in the address space any more."
+  (%with-kernel-lock
+    (%free-table pml4 4 256)
+    (%frame-release pml4)
+    (%tlb-generation-advance))
+  nil)
+
+(defun %fork-table (table level)
+  "A new table mapping the frames TABLE maps (D89), LEVEL being TABLE's (1 a page table, 2 a PD, 3 a
+PDPT): every page shared, read-only and copy-on-write in both, its frame counted once more.  NIL when
+the pool is empty, the copy so far given back.  Under the kernel lock."
+  (let ((copy (%frame-allocate)))
+    (unless (zerop copy)
+      (do ((index 0 (1+ index))) ((= index 512) copy)
+        (let* ((entry (+ table (* 8 index)))
+               (low (%mem-ref32 entry)))
+          (when (logbitp 0 low)
+            (let ((high (%mem-ref32 (+ entry 4))))
+              (if (= level 1)
+                  (let ((shared (logior (logand low #xFFFFFFFD) #.djos-constants:+pte-copy-on-write+)))
+                    (%page-entry-store entry shared high)
+                    (%page-entry-store (+ copy (* 8 index)) shared high)
+                    (%frame-retain (%entry-frame low high)))
+                  (let ((below (%fork-table (%entry-frame low high) (1- level))))
+                    (when (null below)
+                      (%free-table copy level)
+                      (%frame-release copy)
+                      (return nil))
+                    (%page-entry-set (+ copy (* 8 index)) (logior below (logand low 4095))))))))))))
+
+(defun %address-space-fork (pml4)
+  "A new address space mapping PML4's pages, every one shared copy-on-write by both (D89), PML4's
+TLBs shot down since its threads may run elsewhere; 0 when the pool is empty."
+  (%with-kernel-lock
+    (let ((copy (%frame-allocate)))
+      (if (zerop copy)
+          0
+          (let ((kernel-entry (+ (%kernel-pml4) (* 8 511))))
+            (%page-entry-store (+ copy (* 8 511)) (%mem-ref32 kernel-entry) (%mem-ref32 (+ kernel-entry 4)))
+            (prog1 (do ((index 0 (1+ index))) ((= index 256) copy)
+                     (let ((low (%mem-ref32 (+ pml4 (* 8 index)))))
+                       (when (logbitp 0 low)
+                         (let ((below (%fork-table (%entry-frame low (%mem-ref32 (+ pml4 (* 8 index) 4))) 3)))
+                           (when (null below)
+                             (%address-space-free copy)
+                             (return 0))
+                           (%page-entry-set (+ copy (* 8 index)) (logior below (logand low 4095)))))))
+              (%tlb-shootdown)))))))
+
 (defun %interrupt-counter-address (vector)
   ;; the word the kernel's raw handler of device VECTOR counts its interrupts in (D47)
   (+ (%interrupt-state) #.djos-constants:+device-counters-offset+ (* 8 vector)))
