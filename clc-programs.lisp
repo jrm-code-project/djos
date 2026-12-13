@@ -753,3 +753,125 @@ descriptors on one file, truncate and a gap that reads as zeros."
         (is (and arena (> *large-file-bytes* arena))
             "the file (~D bytes) is not larger than the arena (~S bytes)" *large-file-bytes* arena)
         (format t "~&large-files: arena ~S bytes, file ~D bytes~%" arena *large-file-bytes*)))))
+
+;;; ---- the kernel lock's contention (D117; STRATEGY.md section 11)
+
+(defun kernel-lock-figures (output)
+  "The lines KLC NAME ACQUIRED CONTENDED WAIT-CYCLES GC-WAIT-CYCLES ELAPSED-CYCLES COLLECTIONS
+HELD-CYCLES SHOOTDOWN-CYCLES SHOOTDOWNS of OUTPUT, each as a list."
+  (let ((figures '()) (start 0))
+    (do ((p (search "KLC " output :start2 start) (search "KLC " output :start2 start)))
+        ((null p) (nreverse figures))
+      (let ((end (or (position #\Newline output :start p) (length output))))
+        (with-standard-io-syntax
+          (let ((*read-eval* nil))
+            (push (ignore-errors (read-from-string (format nil "(~A)" (subseq output (+ p 4) end)))) figures)))
+        (setq start end)))))
+
+(test kernel-lock-contention
+  "How much the kernel lock is contended (D117), and that a TLB shootdown does not wait longer than
+its answers take: four threads on four CPUs run each workload at once,
+and the kernel's counters (interrupt fields :KLOCK-ACQUIRED, :KLOCK-CONTENDED, :KLOCK-WAIT-CYCLES)
+give the acquisitions, the ones that waited and the TSC cycles spent waiting, against the elapsed
+cycles of all four CPUs.  Workloads: small objects (conses, small vectors, floats: chunk refills and
+collections), large vectors (each one under the lock), memory regions made and destroyed (page
+tables, the frame pool, shootdowns), and busybox processes (fork and exec in sh, sha256sum of a
+100 KB file: address spaces, page faults and copies to ring 3)."
+  (let* ((busybox (busybox-octets))
+         (fat (merge-pathnames (format nil "djos-klc-~D.img" (random 1000000 (make-random-state t)))
+                               (uiop:temporary-directory))))
+    (djos-disk-image:write-disk-image
+     fat (list (cons "BIG.BIN" (fat-test-pattern 100000)) (cons "bin/busybox" busybox)) :size-mib 64)
+    (unwind-protect
+         (let* ((output
+                  (boot-split
+                   '((in-package "DJOS-CL-USER")
+                     (djos-system::mount-disks)
+                     (defun klc-field (offset) (djos-system::%interrupt-field offset))
+                     (defun klc-measure (name work)
+                       ;; WORK runs on four threads at once; its results must all be T
+                       (let ((acquired (klc-field 672)) (contended (klc-field 680)) (waited (klc-field 688))
+                             (gc-waited (klc-field 696)) (gcs (djos-system::%gc-count))
+                             (held (klc-field 704)) (shot (klc-field 720)) (shootdowns (klc-field 304))
+                             (start (djos-system::%read-tsc)))
+                         (let ((results (mapcar #'djos-system::join-thread
+                                                (mapcar (lambda (k) (djos-system::make-thread (lambda () (funcall work k))))
+                                                        '(0 1 2 3)))))
+                           ;; %READ-TSC is the TSC / 4: the cycles of four CPUs are 16 times its change
+                           (format t "~&KLC ~A ~D ~D ~D ~D ~D ~D ~D ~D ~D~%~A-OK ~S~%"
+                                   name (- (klc-field 672) acquired) (- (klc-field 680) contended)
+                                   (- (klc-field 688) waited) (- (klc-field 696) gc-waited)
+                                   (* 16 (- (djos-system::%read-tsc) start)) (- (djos-system::%gc-count) gcs)
+                                   (- (klc-field 704) held) (- (klc-field 720) shot) (- (klc-field 304) shootdowns)
+                                   name (every (lambda (r) (eq r t)) results)))))
+                     (defun klc-busybox (&rest arguments)
+                       (let ((text (with-output-to-string (s)
+                                     (djos-system::run-program "/djos/bin/busybox" :arguments arguments
+                                                               :output s :error-output s))))
+                         text))
+                     (klc-measure "SMALL"
+                                  (lambda (k)
+                                    (let ((total 0))
+                                      (dotimes (round 40)
+                                        (let ((items '()))
+                                          (dotimes (j 4000) (push (list j (make-array 3 :initial-element k) (* 1d0 j)) items))
+                                          (dolist (item items) (incf total (first item)))))
+                                      (= total (* 40 (/ (* 3999 4000) 2))))))
+                     (klc-measure "LARGE"
+                                  (lambda (k)
+                                    (let ((ok t))
+                                      (dotimes (i 3000 ok)
+                                        (let ((v (make-array 10000 :initial-element k)))
+                                          (unless (eql (svref v 9999) k) (setq ok nil)))))))
+                     (klc-measure "REGIONS"
+                                  (lambda (k)
+                                    (declare (ignore k))
+                                    (let ((ok t))
+                                      (dotimes (i 300 ok)
+                                        (let ((r (djos-system::make-memory-region 65536)))
+                                          (setf (djos-system::memory-region-ref8 r 65535) 7)
+                                          (unless (eql (djos-system::memory-region-ref8 r 65535) 7) (setq ok nil))
+                                          (djos-system::destroy-memory-region r))))))
+                     (klc-measure "PROCESSES"
+                                  (lambda (k)
+                                    (declare (ignore k))
+                                    (and (search "20" (klc-busybox "sh" "-c"
+                                                                   "i=0; while [ $i -lt 20 ]; do /djos/bin/busybox true; i=$((i+1)); done; echo $i"))
+                                         (let ((ok t))
+                                           (dotimes (i 5 ok)
+                                             (unless (search "big.bin" (klc-busybox "sha256sum" "/djos/big.bin")) (setq ok nil))))
+                                         t)))
+                     (djos-system::unmount))
+                   :timeout 900 :memory 1024
+                   :qemu-arguments (list "-smp" "4" "-cpu" "max"
+                                         "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring fat))
+                                         "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on")))
+                (figures (kernel-lock-figures output)))
+           (dolist (name '("SMALL" "LARGE" "REGIONS" "PROCESSES"))
+             (is (search (format nil "~A-OK T" name) output) "~A failed:~%~A" name output))
+           (is (eql 4 (length figures)) "~A" output)
+           (format t "~&kernel-lock-contention (cycles of four CPUs):~%")
+           (dolist (f figures)
+             (when f
+               (destructuring-bind (name acquired contended waited gc-waited elapsed collections
+                                    held shot shootdowns)
+                   f
+                 (is (<= 0 contended acquired) "~S" f)
+                 (is (<= 0 gc-waited waited) "~S" f)
+                 ;; D117: a shootdown returns once every CPU has answered; it used to wait out 20000
+                 ;; pauses (over a million cycles) every time
+                 (let ((each (if (plusp shootdowns) (round shot shootdowns) 0)))
+                   (is (< each 1000000) "~A: shootdowns of ~D cycles each" name each))
+                 (format t "~&  ~10A ~8D acquisitions, ~7D waited (~5,1F%); time waiting ~5,2F% of ~
+                            the CPUs', ~5,2F% outside collections (~D collections)~%~
+                            ~13Theld ~5,2F% of one CPU's time, shootdowns ~5,2F% (~D, ~D cycles each)~%"
+                         name acquired contended
+                         (if (plusp acquired) (* 100 (/ contended acquired)) 0)
+                         (if (plusp elapsed) (* 100 (/ waited elapsed)) 0)
+                         (if (plusp elapsed) (* 100 (/ (- waited gc-waited) elapsed)) 0)
+                         collections
+                         (if (plusp elapsed) (* 400 (/ held elapsed)) 0)
+                         (if (plusp elapsed) (* 400 (/ shot elapsed)) 0)
+                         shootdowns (if (plusp shootdowns) (round shot shootdowns) 0))))))
+      (ignore-errors (delete-file fat)))))
+

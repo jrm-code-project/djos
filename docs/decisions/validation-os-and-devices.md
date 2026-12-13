@@ -5,6 +5,22 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Kernel lock measured (D117, 2026-12-13): CLC-QEMU `kernel-lock-contention` (17 checks, WHPX, 19 s,
+  `-smp 4`). Four threads ran each workload at once. Percentages are of four CPUs' time; "held" is
+  of one CPU's.
+  - Before the polling shootdown:
+    - regions: 49% of acquisitions waited, and waits outside collections took 27.6%;
+    - processes: 47% waited, 34.5% outside collections;
+    - shootdowns took 1.2-1.35 million cycles each, 82% and 63% of the time the lock was held.
+  - After:
+    - small objects: 8.6% waited, 5.8% outside collections;
+    - large vectors: 4.2% waited, 0.03% outside collections (their waits are collections: 87);
+    - regions: 19.9% waited, 3.7% outside collections, shootdowns 25,000 cycles;
+    - processes: 14.4% waited, 2.5% outside collections, shootdowns 50,000 cycles.
+  - The lock stays whole.
+  - Full run with `--selfhost` (WHPX): no other failure. CLC-QEMU's 5 shards ran 918 checks, the
+    3 self-host fixed points passed, and CLC passed 265 checks. The test itself failed once: fiveam's
+    `is` evaluates both arguments of an `or`, so `(/ 0 0)` was computed; it passed on rerun once fixed.
 - Guard unmaps shot down synchronously (D116, 2026-12-13): CLC-QEMU `tlb-generation-smp` (6 checks, WHPX, 11 s, `-smp 4`).
   - 6 threads on new areas made 6 unmaps and 6 shootdowns, and 6 more on reused areas none.
   - With the unmaps returned, every one of the 4 CPUs was at the generation: `(0 0 0 0)`. Under

@@ -337,8 +337,16 @@ per layout."
                                          ; table at its start (0 until made), the next 2 MiB chunk
     ;; D98: level-triggered lines
     :io-apic-lock 600                    ; raw spinlock over the I/O APICs' register select windows
-    :io-apics 608)                       ; 8 words: the mapped register windows of the I/O APICs
+    :io-apics 608                        ; 8 words: the mapped register windows of the I/O APICs
                                          ; level routes name (an index here), 0 when unused
+    ;; D117: the kernel lock's use, counted under it (outermost acquisitions only)
+    :klock-acquired 672                  ; acquisitions
+    :klock-contended 680                 ; acquisitions that waited for another CPU
+    :klock-wait-cycles 688               ; TSC cycles those waits took, all CPUs together
+    :klock-wait-gc-cycles 696            ; the part of them taken by waits a collection ran in
+    :klock-held-cycles 704               ; TSC cycles it was held, outermost acquisition to release
+    :klock-taken-at 712                  ; the TSC when the holder took it
+    :tlb-shootdown-cycles 720)           ; TSC cycles TLB-SHOOTDOWN took (under the kernel lock)
   "Byte offsets of the interrupt state block's fields.")
 
 (defun interrupt-offset (field)

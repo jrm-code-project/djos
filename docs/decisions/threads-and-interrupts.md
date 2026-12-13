@@ -2186,3 +2186,40 @@ covers thread 0's guard at boot. D64's generation check in `:irq-switch-to` stay
 `%address-space-free` still rely on it. Creating a thread on a new area now costs one shootdown.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D117. The kernel lock is measured, not split: its contention was the TLB shootdown waiting out a fixed delay (STRATEGY.md section 11; D63, D70)
+**Problem.** STRATEGY.md section 11 kept the rest of the kernel lock (DMA pool, page tables) whole
+unless a workload showed contention. Nothing measured it.
+
+**Decision.** The kernel counts the lock's use, in interrupt fields from 672, updated under the lock.
+- `:klock-acquired`, `:klock-contended` and `:klock-wait-cycles`: outermost acquisitions, the ones
+  that waited, and the TSC cycles those waits took.
+- `:klock-wait-gc-cycles`: the part of those waits a collection ran in. A collection holds the lock
+  with the world stopped, and no split would shorten that.
+- `:klock-held-cycles`: the cycles from each outermost acquisition to its release, with
+  `:klock-taken-at` as the start.
+- `:tlb-shootdown-cycles`: the cycles `:tlb-shootdown` took.
+
+A contended `:klock` keeps the collection count and the wait's start TSC on its stack, both even, so
+a collection that scans a parked spinner's stack sees fixnums.
+
+CLC-QEMU `kernel-lock-contention` (clc-programs.lisp) runs four workloads, each on four threads under
+`-smp 4`, and prints the figures:
+- small objects;
+- 80 KB vectors;
+- memory regions made and destroyed;
+- busybox: `sh` running `busybox true` 20 times, and `sha256sum` of 100 KB, 5 times.
+
+The first measurement (WHPX) had waits outside collections take 27.6% of four CPUs' time with
+regions and 34.5% with processes. Shootdowns were 82% and 63% of the time the lock was held, at
+about 1.3 million cycles each. `:tlb-shootdown` sent its IPIs and then always waited 20000 PAUSEs
+before looking again, so each shootdown took about a millisecond, however fast the CPUs answered.
+
+The shootdown now scans the CPUs' generations between pauses, returns as soon as none is behind,
+and sends again only after 20000 pauses (an IPI lost). A shootdown now takes 23,000-48,000 cycles.
+Waits outside collections fell to 3.4% (regions) and 3.1% (processes); they are 6.4% with small
+objects (chunk refills) and 0.04% with large vectors, whose waits are collections.
+
+The lock stays whole: no workload shows contention that a split would remove.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

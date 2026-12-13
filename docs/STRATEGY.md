@@ -417,7 +417,10 @@ spec and DECISIONS.md, never silently.
 4. Split the rest of the kernel lock (DMA pool, page tables) only if a workload shows contention.
    Measured under `-smp 4` (D63): small objects no longer take it, and large objects are limited by
    memory bandwidth, not the lock. (Quicklisp: `quickload` compiles natively, and with
-   `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.)
+   `ql:use-volume` loads alexandria from an LFS volume in 2.2 s: D59, D61, D62.) Measured again
+   (D117, CLC-QEMU `kernel-lock-contention`): regions and processes did contend, because each TLB
+   shootdown waited out a fixed millisecond. With that fixed, waits outside collections are 3-6% of
+   the CPUs' time, so the lock stays whole.
 5. After M11: D90's PCID path on a CPU that offers it (a Hyper-V VM). Job control (D92) and
    shared file pages (D93, programs' own segments included) are built.
 
