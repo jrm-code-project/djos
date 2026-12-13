@@ -129,11 +129,6 @@ in its initrd."
 
 ;;; ---- image-only disks (M8): the kernel and an image, nothing else
 
-(defun file-octets (pathname)
-  "The contents of the file PATHNAME, an octet vector."
-  (with-open-file (in pathname :element-type '(unsigned-byte 8))
-    (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b)))
-
 (defun image-frames (image)
   "The frames of the LFB1 image octets IMAGE, a list of (start . size) of each frame's data, after
 checking each frame's magic, index and CRC-32 and that IMAGE is a DJOSCORE image."
@@ -141,15 +136,17 @@ checking each frame's magic, index and CRC-32 and that IMAGE is a DJOSCORE image
     (let ((frames '()))
       (do ((p 0) (index 0 (1+ index)))
           ((>= p (length image)))
-        (let ((size (u32 (+ p 4))))
-          (unless (and (<= (+ p 16) (length image)) (= (u32 p) #x3142464C))
+        (let ((size (u32 (+ p djos-constants:+lfb-length+))))
+          (unless (and (<= (+ p djos-constants:+lfb-header-bytes+) (length image)) (= (u32 p) djos-constants:+lfb-magic+))
             (error "Frame ~D of the image has no LFB1 magic." index))
-          (unless (<= (+ p 16 size) (length image)) (error "Frame ~D of the image is truncated." index))
-          (unless (= (u32 (+ p 8)) index) (error "The image's frames are out of order at ~D." index))
-          (unless (= (djos-disk-image::crc32 image (+ p 16) (+ p 16 size)) (u32 (+ p 12)))
+          (unless (<= (+ p djos-constants:+lfb-header-bytes+ size) (length image)) (error "Frame ~D of the image is truncated." index))
+          (unless (= (u32 (+ p djos-constants:+lfb-index+)) index) (error "The image's frames are out of order at ~D." index))
+          (unless (= (djos-disk-image::crc32 image (+ p djos-constants:+lfb-header-bytes+)
+                                             (+ p djos-constants:+lfb-header-bytes+ size))
+                     (u32 (+ p djos-constants:+lfb-crc+)))
             (error "Frame ~D of the image fails its CRC-32." index))
-          (push (cons (+ p 16) size) frames)
-          (setf p (+ p 16 size))))
+          (push (cons (+ p djos-constants:+lfb-header-bytes+) size) frames)
+          (setf p (+ p djos-constants:+lfb-header-bytes+ size))))
       (setf frames (nreverse frames))
       (unless (and frames (string= "DJOSCORE" (map 'string #'code-char (subseq image (car (first frames)) (+ (car (first frames)) 8)))))
         (error "Not a DJOS image."))

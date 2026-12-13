@@ -161,17 +161,11 @@ own backquote)."
 
 (test assembler-matches-lap
   "CLC's in-memory COFF writer agrees with LAP's section writer for the whole runtime unit."
-  (let* ((items (djos-clc:compile-unit-to-lap (append (runtime-forms) '((in-package "DJOS-CL-USER") (+ 1 2)))
-                                              :name "RT" :runtime t))
-         (pathname (merge-pathnames (format nil "clc-asm-~D.obj" (random 1000000 (make-random-state t)))
-                                    (uiop:temporary-directory))))
-    (unwind-protect
-         (progn (lap::assemble-sections-to-object items pathname)
-                (let ((lap-bytes (with-open-file (s pathname :element-type '(unsigned-byte 8))
-                                   (let ((b (make-array (file-length s) :element-type '(unsigned-byte 8))))
-                                     (read-sequence b s) b))))
-                  (is (equalp lap-bytes (djos-clc::asm-object-bytes items)))))
-      (ignore-errors (delete-file pathname)))))
+  (let ((items (djos-clc:compile-unit-to-lap (append (runtime-forms) '((in-package "DJOS-CL-USER") (+ 1 2)))
+                                             :name "RT" :runtime t)))
+    (uiop:with-temporary-file (:pathname pathname :prefix "clc-asm-" :type "obj")
+      (lap::assemble-sections-to-object items pathname)
+      (is (equalp (file-octets pathname) (djos-clc::asm-object-bytes items))))))
 
 (defun rsp-raised-then-lowered (items)
   "Pairs of consecutive instructions in ITEMS (any tree of instruction lists) where the first sets RSP
@@ -209,20 +203,13 @@ ASSEMBLE-PE-EXECUTABLE for the genesis kernel, with and without the console, and
 disk's kernel, which also looks for an image (D67)."
   (dolist (options '((:console nil) (:console t) (:console t :image-file "\\djos.core")))
     (let ((bundle (member-frame (djos-clc::asm-object-bytes
-                                 '((:global :probe) (:label :probe) (call :generic-gc) (ret))) 0))
-          (pathname (merge-pathnames (format nil "clc-asm-kernel-~D.efi" (random 1000000 (make-random-state t)))
-                                     (uiop:temporary-directory))))
-      (unwind-protect
-           (progn
-             (apply #'djos-kernel::build-kernel! pathname :bundle bundle :warm :esp options)
-             (let ((lap-bytes (with-open-file (s pathname :element-type '(unsigned-byte 8))
-                                (let ((b (make-array (file-length s) :element-type '(unsigned-byte 8))))
-                                  (read-sequence b s) b))))
-               (is (equalp lap-bytes
-                           (djos-clc::asm-pe-bytes (apply #'djos-kernel::kernel-program :bundle bundle :warm :esp options)
-                                                   :entry :efi-main :subsystem :efi-application))
-                   "~S" options)))
-        (ignore-errors (delete-file pathname))))))
+                                 '((:global :probe) (:label :probe) (call :generic-gc) (ret))) 0)))
+      (uiop:with-temporary-file (:pathname pathname :prefix "clc-asm-kernel-" :type "efi")
+        (apply #'djos-kernel::build-kernel! pathname :bundle bundle :warm :esp options)
+        (is (equalp (file-octets pathname)
+                    (djos-clc::asm-pe-bytes (apply #'djos-kernel::kernel-program :bundle bundle :warm :esp options)
+                                            :entry :efi-main :subsystem :efi-application))
+            "~S" options)))))
 
 (test thread-block-offsets
   "CLC's per-thread state sits where the kernel's thread block layout puts it (THREADS.md 3, D45):
@@ -366,5 +353,5 @@ byte, and its initrd writer reproduces the staged initrd."
                           (if p (subseq output p (or (position #\Newline output :start p) (length output)))
                               (subseq output (max 0 (- (length output) 2000)))))))))
 
-(defparameter *kernel-source-files* '("sysraw.lisp" "font.lisp" "kernel.lisp")
+(defparameter *kernel-source-files* '("sysraw.lisp" "font.lisp" "kernel-sys.lisp" "kernel.lisp")
   "The kernel's source after constants.lisp (which the compiler holds), in load order.")

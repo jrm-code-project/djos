@@ -199,8 +199,8 @@
 (defun card-mark (register &optional (offset 0))
   "Marks the card of the address REGISTER + OFFSET (clobbers R11)."
   (emit `(lea :r11 (@ (+ ,register ,offset)))
-        '(shr :r11 9)
-        '(mov :byte (@ (+ :r12 :r11)) 0)))
+        '(shr :r11 #.djos-constants:+card-shift+)
+        '(mov :byte (@ (+ :r12 :r11)) #.djos-constants:+card-dirty+)))
 
 (defun store-var (var)
   "Stores RAX into VAR; RAX and RCX are preserved."
@@ -1223,7 +1223,7 @@ unwind entries pushed there, and the value context CTX of the block."
   (pa-begin)
   (emit `(lea :r8 (@ (+ :rax (* :rcx 4) ,(element-offset 0))))
         '(mov (@ :r8) :r9)
-        '(shr :r8 9) '(mov :byte (@ (+ :r12 :r8)) 0)
+        '(shr :r8 #.djos-constants:+card-shift+) '(mov :byte (@ (+ :r12 :r8)) #.djos-constants:+card-dirty+)
         '(mov :rax :r9))
   (pa-end)
   (single ctx))
@@ -1243,7 +1243,7 @@ unwind entries pushed there, and the value context CTX of the block."
   (cg-args args) (pa-begin)
   (emit '(and :rax -16) `(lea :r8 (@ (+ :rax (* :rcx 4) 16)))
         '(mov (@ :r8) :r9)
-        '(shr :r8 9) '(mov :byte (@ (+ :r12 :r8)) 0)
+        '(shr :r8 #.djos-constants:+card-shift+) '(mov :byte (@ (+ :r12 :r8)) #.djos-constants:+card-dirty+)
         '(mov :rax :r9))
   (pa-end) (single ctx))
 
@@ -1621,7 +1621,7 @@ inlining and macros may emit one %LAP form more than once in a unit."
 (defprim djos-system::%symbol-set (3) (args ctx)
   (cg-args args) (pa-begin)
   (emit '(lea :r8 (@ (+ :rax (* :rcx 4) 1))) '(mov (@ :r8) :r9)
-        '(shr :r8 9) '(mov :byte (@ (+ :r12 :r8)) 0) '(mov :rax :r9))
+        '(shr :r8 #.djos-constants:+card-shift+) '(mov :byte (@ (+ :r12 :r8)) #.djos-constants:+card-dirty+) '(mov :rax :r9))
   (pa-end) (single ctx))
 
 (defprim djos-system::%halt (0) (args ctx)

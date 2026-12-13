@@ -141,11 +141,11 @@ which keeps building a large initrd from allocating its size many times over."
   "A FASL bundle (FASL.md 11) of the byte vectors MEMBERS: each preceded by its 16-byte frame,
 \"LFB1\", length, index, CRC-32."
   (multiple-value-bind (out put)
-      (octet-writer (reduce #'+ members :key (lambda (m) (+ 16 (length m))) :initial-value 0))
+      (octet-writer (reduce #'+ members :key (lambda (m) (+ djos-constants:+lfb-header-bytes+ (length m))) :initial-value 0))
     (do ((rest members (cdr rest)) (index 0 (1+ index)))
         ((endp rest))
       (let ((m (car rest)))
-        (funcall put (string-octets "LFB1"))
+        (funcall put djos-constants:+lfb-magic+)
         (funcall put (length m)) (funcall put index) (funcall put (octets-crc32 m))
         (funcall put m)))
     out))

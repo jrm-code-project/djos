@@ -137,6 +137,11 @@ Returns the serial output."
                    :memory memory :dma-pool-bytes dma-pool-bytes :qemu-arguments qemu-arguments
                    :poll poll))))
 
+(defun file-octets (pathname)
+  "The contents of the file PATHNAME, an octet vector."
+  (with-open-file (in pathname :element-type '(unsigned-byte 8))
+    (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b)))
+
 (defun member-frame (bytes index)
   "BYTES preceded by its 16-byte bundle frame (FASL.md 11): \"LFB1\", length, index, CRC-32."
   (flet ((u32 (value) (mapcar (lambda (shift) (ldb (byte 8 shift) value)) '(0 8 16 24))))

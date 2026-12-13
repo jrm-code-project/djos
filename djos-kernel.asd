@@ -5,4 +5,5 @@
   :license "MIT"
   :depends-on ("lap" "sysraw" "djos-constants" "djos-let")
   :components ((:file "font")
-               (:file "kernel" :depends-on ("font"))))
+               (:file "kernel-sys")
+               (:file "kernel" :depends-on ("font" "kernel-sys"))))

@@ -245,9 +245,9 @@ PML4 is PML4, or 0; maps nothing.  The walk takes no lock, as the kernel's did b
 CPU may change the tables meanwhile, and the caller rechecks what it relies on."
   (if (>= address #.djos-constants:+user-limit+)
       0
-      (do ((table pml4) (shift 39 (- shift 9)))
-          ((< shift 12) table)
-        (let* ((entry (+ table (* 8 (ldb (byte 9 shift) address))))
+      (do ((table pml4) (shift #.djos-constants:+pml4-shift+ (- shift #.djos-constants:+pt-index-bits+)))
+          ((< shift #.djos-constants:+hw-page-shift+) table)
+        (let* ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ shift) address))))
                (low (%mem-ref32 entry)))
           (when (zerop (logand low 1)) (return 0))
           (setq table (logand (+ low (ash (%mem-ref32 (+ entry 4)) 32)) #.djos-constants:+pte-frame-mask+))))))
@@ -304,9 +304,10 @@ outside the lock, so that no handler or debugger runs while it is held."
 (defun %user-leaf (pml4 address)
   "The address of the entry for ADDRESS's page in its last table, or NIL and the first address past
 what a missing table on the way would map (D86)."
-  (do ((table pml4) (shift 39 (- shift 9)))
-      ((< shift 21) (values (+ table (* 8 (ldb (byte 9 12) address))) nil))
-    (let* ((entry (+ table (* 8 (ldb (byte 9 shift) address))))
+  (do ((table pml4) (shift #.djos-constants:+pml4-shift+ (- shift #.djos-constants:+pt-index-bits+)))
+      ((< shift #.djos-constants:+large-page-shift+)
+       (values (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ #.djos-constants:+hw-page-shift+) address))) nil))
+    (let* ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ shift) address))))
            (low (%mem-ref32 entry)))
       (unless (logbitp 0 low)
         (return (values nil (1+ (logior address (1- (ash 1 shift)))))))
@@ -314,19 +315,19 @@ what a missing table on the way would map (D86)."
 
 (defun %kernel-pml4 ()
   "The PML4 of the address space the running code is in (CR3's frame)."
-  (djos-system::%lap () (:rax :raw) (mov :rax :cr3) (and :rax -4096)))
+  (djos-system::%lap () (:rax :raw) (mov :rax :cr3) (and :rax #.(- djos-constants:+hw-page-bytes+))))
 
 (defun %user-page-p (address)
   "True when ADDRESS is a page-aligned address in ring 3's half."
-  (and (< -1 address #.djos-constants:+user-limit+) (zerop (logand address 4095))))
+  (and (< -1 address #.djos-constants:+user-limit+) (zerop (logand address #.djos-constants:+hw-page-mask+))))
 
 (defun %user-table (pml4 address levels)
   "The table LEVELS levels below PML4 on ADDRESS's way (4 gives the page's frame), each missing table
 made from a zeroed frame (present, writable, user); NIL when the pool is empty.  Under the kernel
 lock."
-  (do ((table pml4) (shift 39 (- shift 9)) (level 0 (1+ level)))
+  (do ((table pml4) (shift #.djos-constants:+pml4-shift+ (- shift #.djos-constants:+pt-index-bits+)) (level 0 (1+ level)))
       ((= level levels) table)
-    (let* ((entry (+ table (* 8 (ldb (byte 9 shift) address))))
+    (let* ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ shift) address))))
            (value (%page-entry entry)))
       (if (logbitp 0 value)
           (setq table (logand value #.djos-constants:+pte-frame-mask+))
@@ -341,7 +342,8 @@ the entry area, shared with the kernel's (D85); 0 when the pool is empty."
   (%with-kernel-lock
     (let ((pml4 (%frame-allocate)))
       (unless (zerop pml4)
-        (%page-entry-set (+ pml4 (* 8 511)) (%page-entry (+ (%kernel-pml4) (* 8 511)))))
+        (%page-entry-set (+ pml4 (* 8 #.djos-constants:+entry-pml4-slot+))
+                         (%page-entry (+ (%kernel-pml4) (* 8 #.djos-constants:+entry-pml4-slot+)))))
       pml4)))
 
 (defun %user-map (pml4 address)
@@ -363,7 +365,7 @@ empty."
         (let ((table (%user-table pml4 address 3)))
           (if (null table)
               0
-              (let ((entry (+ table (* 8 (ldb (byte 9 12) address)))))
+              (let ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ #.djos-constants:+hw-page-shift+) address)))))
                 (cond ((logbitp 0 (%page-entry entry)) 0)
                       (t (%frame-retain frame)
                          (%page-entry-set entry (logior frame #.(logior 5 djos-constants:+pte-copy-on-write+)))
@@ -377,7 +379,7 @@ TLB flushed (another thread of the process may run in ring 3 elsewhere, D87), th
 cleared and the frames counted down.  Tables stay until %ADDRESS-SPACE-FREE.  Returns the pages
 unmapped."
   (%with-kernel-lock
-    (let ((end (+ start (* pages 4096))) (count 0))
+    (let ((end (+ start (* pages #.djos-constants:+hw-page-bytes+))) (count 0))
       (do ((address start)) ((>= address end))
         (multiple-value-bind (entry next) (%user-leaf pml4 address)
           (cond ((null entry) (setq address next))
@@ -385,7 +387,7 @@ unmapped."
                      (unless (and (zerop low) (zerop (%mem-ref32 (+ entry 4))))
                        (%mem-set32 entry (logand low #xFFFFFFFA))   ; neither present nor user
                        (incf count)))
-                   (incf address 4096)))))
+                   (incf address #.djos-constants:+hw-page-bytes+)))))
       (unless (zerop count)
         (%tlb-shootdown)
         (do ((address start)) ((>= address end))
@@ -395,7 +397,7 @@ unmapped."
                        (unless (and (zerop low) (zerop high))
                          (%page-entry-store entry 0 0)
                          (%frame-release (%entry-frame low high))))
-                     (incf address 4096))))))
+                     (incf address #.djos-constants:+hw-page-bytes+))))))
       count)))
 
 (defun %user-protect (pml4 start pages protection)
@@ -405,7 +407,7 @@ user unless PROTECTION is none; writable for write; execute-disable without exec
 on.  A copy-on-write page stays read-only and shared (D89; %USER-UNSHARE makes it writable).
 Returns the pages changed, after a TLB shootdown."
   (%with-kernel-lock
-    (let* ((end (+ start (* pages 4096)))
+    (let* ((end (+ start (* pages #.djos-constants:+hw-page-bytes+)))
            (low-bits (if (zerop protection) 1 (logior 5 (if (logbitp 1 protection) 2 0))))
            (high-bits (if (and (/= protection 0) (not (logbitp 2 protection))
                                (/= 0 (%interrupt-field #.(djos-constants:interrupt-offset :nx))))
@@ -422,7 +424,7 @@ Returns the pages changed, after a TLB shootdown."
                            (setq new-low (logior (logand new-low #xFFFFFFFD) #.djos-constants:+pte-copy-on-write+)))
                          (%page-entry-store entry new-low (logior (logand high %+frame-mask-high+) high-bits))
                          (incf count))))
-                   (incf address 4096)))))
+                   (incf address #.djos-constants:+hw-page-bytes+)))))
       (unless (zerop count) (%tlb-shootdown))   ; D87: another thread of the process may run elsewhere
       count)))
 
@@ -453,7 +455,7 @@ the page is not copy-on-write or the pool is empty."
                           (mov :rdx (@ (+ :rsi (* :rcx 8))))
                           (mov (@ (+ :rdi (* :rcx 8))) :rdx)
                           (add :ecx 1)
-                          (cmp :ecx 512)
+                          (cmp :ecx #.djos-constants:+hw-page-words+)
                           (jb :copy))
                         (%frame-release frame)
                         (%page-entry-store entry
@@ -476,7 +478,7 @@ lock, which every writer of such a counter holds."
 comes back as another address space's.  Under the kernel lock."
   (%interrupt-field-add #.(djos-constants:interrupt-offset :tlb-generation) 1))
 
-(defun %free-table (table level &optional (entries 512))
+(defun %free-table (table level &optional (entries #.djos-constants:+pt-entries+))
   "Gives back to the pool every frame the first ENTRIES entries of TABLE hold, the tables below
 first (D86).  LEVEL is TABLE's: 1 a page table, 2 a PD, 3 a PDPT, 4 a PML4.  Under the kernel lock."
   (do ((index 0 (1+ index))) ((= index entries))
@@ -492,7 +494,7 @@ first (D86).  LEVEL is TABLE's: 1 a page table, 2 a PD, 3 a PDPT, 4 a PML4.  Und
   "Gives back every frame of PML4's lower half, pages and tables, then PML4 itself (D86).  No thread
 may run in the address space any more."
   (%with-kernel-lock
-    (%free-table pml4 4 256)
+    (%free-table pml4 4 #.djos-constants:+user-pml4-entries+)
     (%frame-release pml4)
     (%tlb-generation-advance))
   nil)
@@ -503,7 +505,7 @@ PDPT): every page shared, read-only and copy-on-write in both, its frame counted
 the pool is empty, the copy so far given back.  Under the kernel lock."
   (let ((copy (%frame-allocate)))
     (unless (zerop copy)
-      (do ((index 0 (1+ index))) ((= index 512) copy)
+      (do ((index 0 (1+ index))) ((= index #.djos-constants:+pt-entries+) copy)
         (let* ((entry (+ table (* 8 index)))
                (low (%mem-ref32 entry)))
           (when (logbitp 0 low)
@@ -518,7 +520,7 @@ the pool is empty, the copy so far given back.  Under the kernel lock."
                       (%free-table copy level)
                       (%frame-release copy)
                       (return nil))
-                    (%page-entry-set (+ copy (* 8 index)) (logior below (logand low 4095))))))))))))
+                    (%page-entry-set (+ copy (* 8 index)) (logior below (logand low #.djos-constants:+hw-page-mask+))))))))))))
 
 (defun %address-space-fork (pml4)
   "A new address space mapping PML4's pages, every one shared copy-on-write by both (D89), PML4's
@@ -527,27 +529,27 @@ TLBs shot down since its threads may run elsewhere; 0 when the pool is empty."
     (let ((copy (%frame-allocate)))
       (if (zerop copy)
           0
-          (let ((kernel-entry (+ (%kernel-pml4) (* 8 511))))
-            (%page-entry-store (+ copy (* 8 511)) (%mem-ref32 kernel-entry) (%mem-ref32 (+ kernel-entry 4)))
-            (prog1 (do ((index 0 (1+ index))) ((= index 256) copy)
+          (let ((kernel-entry (+ (%kernel-pml4) (* 8 #.djos-constants:+entry-pml4-slot+))))
+            (%page-entry-store (+ copy (* 8 #.djos-constants:+entry-pml4-slot+)) (%mem-ref32 kernel-entry) (%mem-ref32 (+ kernel-entry 4)))
+            (prog1 (do ((index 0 (1+ index))) ((= index #.djos-constants:+user-pml4-entries+) copy)
                      (let ((low (%mem-ref32 (+ pml4 (* 8 index)))))
                        (when (logbitp 0 low)
                          (let ((below (%fork-table (%entry-frame low (%mem-ref32 (+ pml4 (* 8 index) 4))) 3)))
                            (when (null below)
                              (%address-space-free copy)
                              (return 0))
-                           (%page-entry-set (+ copy (* 8 index)) (logior below (logand low 4095)))))))
+                           (%page-entry-set (+ copy (* 8 index)) (logior below (logand low #.djos-constants:+hw-page-mask+)))))))
               (%tlb-shootdown)))))))
 
 (defun %user-frame (pml4 address write)
   "The identity address of the frame behind ring 3's page at ADDRESS, when every level maps it present
 and user and, for WRITE, the page is writable; NIL otherwise.  Under the kernel lock."
-  (do ((table pml4) (shift 39 (- shift 9)))
-      ((< shift 12) table)
-    (let* ((entry (+ table (* 8 (ldb (byte 9 shift) address))))
+  (do ((table pml4) (shift #.djos-constants:+pml4-shift+ (- shift #.djos-constants:+pt-index-bits+)))
+      ((< shift #.djos-constants:+hw-page-shift+) table)
+    (let* ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ shift) address))))
            (low (%mem-ref32 entry)))
       (unless (= 5 (logand low 5)) (return nil))            ; present and user
-      (when (and write (= shift 12) (not (logbitp 1 low))) (return nil))
+      (when (and write (= shift #.djos-constants:+hw-page-shift+) (not (logbitp 1 low))) (return nil))
       (setq table (%entry-frame low (%mem-ref32 (+ entry 4)))))))
 
 (defun %user-copy (octets pml4 address count write)
@@ -564,8 +566,8 @@ is held.  Returns the bytes copied: fewer than COUNT when a page is not mapped f
         (unless (< -1 at #.djos-constants:+user-limit+) (return done))
         (let ((frame (%user-frame pml4 at write)))
           (unless frame (return done))
-          (let* ((offset (logand at 4095))
-                 (length (min (- 4096 offset) (- count done))))
+          (let* ((offset (logand at #.djos-constants:+hw-page-mask+))
+                 (length (min (- #.djos-constants:+hw-page-bytes+ offset) (- count done))))
             (djos-system::%lap ((:rsi (+ frame offset) :raw) (:rdi octets) (:rcx length :raw)
                                 (:rdx done :raw) (:rax (if write 1 0) :raw))
                 nil
@@ -615,15 +617,15 @@ copied."
 
 (defun %frame-count-end (base limit alignment)
   "First aligned address after four bytes per 4 KiB page in [BASE,LIMIT)."
-  (+ base (logand (+ (ash (- limit base) -10) (1- alignment)) (- alignment))))
+  (+ base (logand (+ (ash (- limit base) #.djos-constants:+frame-count-shift+) (1- alignment)) (- alignment))))
 
 (defun %ensure-frame-counts ()
   "Reserve the boot heap's counts before taking the first frame from any source."
   (or (not (zerop (%interrupt-field #.(djos-constants:interrupt-offset :frame-counts))))
       (let* ((next (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next)))
-             (base (logand (+ (%word next) 4095) -4096))
+             (base (logand (+ (%word next) #.djos-constants:+hw-page-mask+) #.(- djos-constants:+hw-page-bytes+)))
              (limit (%interrupt-field #.(djos-constants:interrupt-offset :heap-limit)))
-             (end (%frame-count-end base limit 4096)))
+             (end (%frame-count-end base limit #.djos-constants:+hw-page-bytes+)))
         (when (<= base end limit)
           (%words-fill base (ash (- end base) -3) 0)
           (%word-set next end)
@@ -636,22 +638,24 @@ copied."
              (left (%interrupt-field #.(djos-constants:interrupt-offset :high-count))))
     (if (zerop left)
         (let* ((next (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next)))
-               (start (logand (+ (%word next) #x1fffff) (- #x200000)))
-               (end (+ start #x200000)))
+               (start (logand (+ (%word next) #.djos-constants:+large-page-mask+) (- #.djos-constants:+large-page-bytes+)))
+               (end (+ start #.djos-constants:+large-page-bytes+)))
           (when (<= end (%interrupt-field #.(djos-constants:interrupt-offset :heap-limit)))
             (%word-set next end)
             start))
-        (let* ((base (%word entry)) (limit (%word (+ entry 8)))
-               (new (zerop (%word (+ entry 16))))
-               (start (if new (%frame-count-end base limit #x200000) (%word (+ entry 24))))
-               (end (+ start #x200000)))
+        (let* ((base (%word entry)) (limit (%word (+ entry #.djos-constants:+region-end+)))
+               (new (zerop (%word (+ entry #.djos-constants:+region-counts+))))
+               (start (if new
+                          (%frame-count-end base limit #.djos-constants:+large-page-bytes+)
+                          (%word (+ entry #.djos-constants:+region-next+))))
+               (end (+ start #.djos-constants:+large-page-bytes+)))
           (if (> end limit)
-              (scan (+ entry 32) (1- left))
+              (scan (+ entry #.djos-constants:+region-entry-bytes+) (1- left))
               (progn
                 (when new
                   (%words-fill base (ash (- start base) -3) 0)
-                  (%word-set (+ entry 16) base))
-                (%word-set (+ entry 24) end)
+                  (%word-set (+ entry #.djos-constants:+region-counts+) base))
+                (%word-set (+ entry #.djos-constants:+region-next+) end)
                 start))))))
 
 (defun %frame-count-address (frame)
@@ -660,10 +664,11 @@ copied."
              (left (%interrupt-field #.(djos-constants:interrupt-offset :high-count))))
     (cond ((zerop left)
            (+ (%interrupt-field #.(djos-constants:interrupt-offset :frame-counts))
-              (ash (- frame (%interrupt-field #.(djos-constants:interrupt-offset :frame-counts-base))) -10)))
-          ((and (<= (%word entry) frame) (< frame (%word (+ entry 8))))
-           (+ (%word (+ entry 16)) (ash (- frame (%word entry)) -10)))
-          (t (scan (+ entry 32) (1- left))))))
+              (ash (- frame (%interrupt-field #.(djos-constants:interrupt-offset :frame-counts-base)))
+                   #.djos-constants:+frame-count-shift+)))
+          ((and (<= (%word entry) frame) (< frame (%word (+ entry #.djos-constants:+region-end+))))
+           (+ (%word (+ entry #.djos-constants:+region-counts+)) (ash (- frame (%word entry)) #.djos-constants:+frame-count-shift+)))
+          (t (scan (+ entry #.djos-constants:+region-entry-bytes+) (1- left))))))
 
 (defun %frame-allocate ()
   "Under the kernel lock, return a zeroed page with one reference, or 0."
@@ -676,11 +681,11 @@ copied."
                       (t (let ((start (if (< (%word next) (%word limit)) (%word next)
                                           (let ((chunk (%frame-chunk)))
                                             (unless chunk (return-from %frame-allocate 0))
-                                            (%word-set limit (+ chunk #x200000))
+                                            (%word-set limit (+ chunk #.djos-constants:+large-page-bytes+))
                                             chunk))))
-                           (%word-set next (+ start 4096))
+                           (%word-set next (+ start #.djos-constants:+hw-page-bytes+))
                            start)))))
-    (%words-fill frame 512 0)
+    (%words-fill frame #.djos-constants:+hw-page-words+ 0)
     (%mem-set32 (%frame-count-address frame) 1)
     (%interrupt-field-add #.(djos-constants:interrupt-offset :frames-used) 1)
     frame))
@@ -711,8 +716,10 @@ the kernel lock."
   (let ((free (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-areas)))))
     (if (/= free 0)
         (progn (%word-set (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-areas)) (%word free)) free)
-        (let* ((start (logand (+ (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next))) #x1FFFFF) (lognot #x1FFFFF)))
-               (block (+ start #x200000 #.djos-constants:+thread-stack-bytes+))
+        (let* ((start (logand (+ (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next)))
+                                 #.djos-constants:+large-page-mask+)
+                              (lognot #.djos-constants:+large-page-mask+)))
+               (block (+ start #.djos-constants:+large-page-bytes+ #.djos-constants:+thread-stack-bytes+))
                (end (+ block #.djos-constants:+thread-block-bytes+)))
           (cond ((> end (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-limit))))
                  (%region-thread-area))
@@ -721,8 +728,9 @@ the kernel lock."
                    block))))))
 
 (defconstant %+region-area-bytes+
-  (logand (+ #x200000 #.djos-constants:+thread-stack-bytes+ #.djos-constants:+thread-block-bytes+ #x1FFFFF)
-          (lognot #x1FFFFF))
+  (logand (+ #.djos-constants:+large-page-bytes+ #.djos-constants:+thread-stack-bytes+
+             #.djos-constants:+thread-block-bytes+ #.djos-constants:+large-page-mask+)
+          (lognot #.djos-constants:+large-page-mask+))
   "D118: a thread area carved from a region, in whole 2 MiB pages: guard, stack, block.")
 
 (defun %region-thread-area ()
@@ -732,15 +740,15 @@ it, so the frame pool, which takes chunks upwards from the next chunk, never rea
 region has room.  Under the kernel lock."
   (let ((table (+ (%interrupt-state) #.(djos-constants:interrupt-offset :high-regions))))
     (dotimes (k (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :high-count))) 0)
-      (let* ((entry (+ table (* 32 k)))
-             (start (- (%word (+ entry 8)) %+region-area-bytes+)))
+      (let* ((entry (+ table (* #.djos-constants:+region-entry-bytes+ k)))
+             (start (- (%word (+ entry #.djos-constants:+region-end+)) %+region-area-bytes+)))
         ;; a region whose counts are not made yet keeps room for them below the area
-        (when (>= start (if (zerop (%word (+ entry 16)))
-                            (%frame-count-end (%word entry) (%word (+ entry 8)) #x200000)
-                            (%word (+ entry 24))))
-          (%word-set (+ entry 8) start)
+        (when (>= start (if (zerop (%word (+ entry #.djos-constants:+region-counts+)))
+                            (%frame-count-end (%word entry) (%word (+ entry #.djos-constants:+region-end+)) #.djos-constants:+large-page-bytes+)
+                            (%word (+ entry #.djos-constants:+region-next+))))
+          (%word-set (+ entry #.djos-constants:+region-end+) start)
           (%unmap-2m start)
-          (return (+ start #x200000 #.djos-constants:+thread-stack-bytes+)))))))
+          (return (+ start #.djos-constants:+large-page-bytes+ #.djos-constants:+thread-stack-bytes+)))))))
 
 (defun %current-thread-block ()
   "The running thread's block (R13)."
@@ -768,7 +776,7 @@ until the thread is in the ring, where collections find them."
             (%word-set (+ block #.(djos-constants:thread-offset :stack-limit))
                        (- block #.(- djos-constants:+thread-stack-bytes+ djos-constants:+stack-soft-limit-bytes+)))
             (%word-set (+ block #.(djos-constants:thread-offset :control-stack-guard))
-                       (- block #.(+ djos-constants:+thread-stack-bytes+ #x200000)))
+                       (- block #.(+ djos-constants:+thread-stack-bytes+ djos-constants:+large-page-bytes+)))
             (let ((id (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :next-thread-id)))))
               (%interrupt-field-add #.(djos-constants:interrupt-offset :next-thread-id) 1)
               (%word-set (+ block #.(djos-constants:thread-offset :thread-id))

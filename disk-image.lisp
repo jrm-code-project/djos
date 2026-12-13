@@ -12,6 +12,11 @@
   (:use "COMMON-LISP")
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
+  (:import-from "DJOS-CONSTANTS"
+                "+FAT-RESERVED-SECTORS+" "+FAT-COUNT+"
+                "+SECTOR-BYTES+" "+FAT32-MINIMUM-CLUSTERS+" "+FAT32-MASK+" "+FAT32-EOC-MIN+" "+FAT32-EOC+"
+                "+FAT-DIRENT-BYTES+" "+FAT-NAME-BYTES+" "+FAT-ATTR-OFFSET+" "+FAT-DELETED+"
+                "+LFN-UNITS+" "+LFN-ATTR+" "+LFN-CHECKSUM-OFFSET+")
   (:export "MAKE-DISK-IMAGE" "WRITE-DISK-IMAGE" "READ-DISK-FILE" "GPT-VALID?" "ESP-GEOMETRY"
            "+SECTOR-BYTES+" "+ESP-FIRST-LBA+"
            "MAKE-VHDX" "WRITE-VHDX" "READ-VHDX" "CRC32C" "+VHDX-BLOCK-BYTES+"
@@ -20,15 +25,10 @@
 
 (in-package "DJOS-DISK-IMAGE")
 
-(defconstant +sector-bytes+ 512)
 (defconstant +esp-first-lba+ 2048 "1 MiB-aligned start of the ESP.")
 (defconstant +gpt-entries+ 128)
 (defconstant +gpt-entry-bytes+ 128)
 (defconstant +gpt-entry-sectors+ (/ (* +gpt-entries+ +gpt-entry-bytes+) +sector-bytes+))
-(defconstant +reserved-sectors+ 32)
-(defconstant +fat-count+ 2)
-(defconstant +fat32-minimum-clusters+ 65525
-  "Below this many clusters a FAT volume is FAT12/16 by definition (Microsoft FAT specification).")
 
 (defparameter *esp-type-guid* "C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
 (defparameter *disk-guid* "5D4A4F53-0000-4000-8000-444A4F530001")
@@ -118,20 +118,20 @@
 
 (defun lfn-entries (name name11)
   "The 32-byte long-name entries for NAME, in the order they precede the 8.3 entry NAME11 on disk."
-  (let* ((count (ceiling (length name) 13))
+  (let* ((count (ceiling (length name) +lfn-units+))
          (units (append (map 'list #'char-code name)
-                        (when (plusp (mod (length name) 13)) (list 0))
-                        (make-list (* 13 count) :initial-element #xFFFF)))
+                        (when (plusp (mod (length name) +lfn-units+)) (list 0))
+                        (make-list (* +lfn-units+ count) :initial-element #xFFFF)))
          (sum (lfn-checksum name11)))
     (let ((entries '()))
       (do ((ordinal count (1- ordinal))) ((< ordinal 1) (nreverse entries))
-        (let ((e (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))
+        (let ((e (make-array +fat-dirent-bytes+ :element-type '(unsigned-byte 8) :initial-element 0)))
           (setf (aref e 0) (if (= ordinal count) (logior ordinal #x40) ordinal)
-                (aref e 11) #x0F
-                (aref e 13) sum)
+                (aref e +fat-attr-offset+) +lfn-attr+
+                (aref e +lfn-checksum-offset+) sum)
           (mapc (lambda (position unit) (put-integer e position unit 2))
                 '(1 3 5 7 9 14 16 18 20 22 24 28 30)
-                (nthcdr (* 13 (1- ordinal)) units))
+                (nthcdr (* +lfn-units+ (1- ordinal)) units))
           (push e entries))))))
 
 (defun fat-date (year month day) (logior (ash (- year 1980) 9) (ash month 5) day))
@@ -200,8 +200,8 @@ volume label in the root or the . and .. entries elsewhere."
          (sectors (1+ (- last-usable +esp-first-lba+)))
          ;; Microsoft FAT specification, FAT32 FATSz computation with one sector per cluster
          (divisor (/ (+ (* 256 1) +fat-count+) 2))
-         (fat-sectors (ceiling (- sectors +reserved-sectors+) divisor))
-         (data-sector (+ +reserved-sectors+ (* +fat-count+ fat-sectors)))
+         (fat-sectors (ceiling (- sectors +fat-reserved-sectors+) divisor))
+         (data-sector (+ +fat-reserved-sectors+ (* +fat-count+ fat-sectors)))
          (clusters (- sectors data-sector)))
     (when (< clusters +fat32-minimum-clusters+)
       (error "A ~D-sector disk is too small for FAT32 (~D clusters)." total-sectors clusters))
@@ -232,13 +232,13 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
                        (node-clusters node) count)
                  (do ((c next-cluster (1+ c))) ((>= c (+ next-cluster count -1)))
                    (setf (aref fat c) (1+ c)))
-                 (setf (aref fat (+ next-cluster count -1)) #x0FFFFFFF)
+                 (setf (aref fat (+ next-cluster count -1)) +fat32-eoc+)
                  (incf next-cluster count)
                  (when (> next-cluster (+ cluster-count 2))
                    (error "The files do not fit in a ~D MiB image." size-mib))))
              (allocate-tree (node root?)
                ;; breadth first: a directory's clusters, then its files', then its subdirectories
-               (allocate node (* 32 (directory-entries node root?)))
+               (allocate node (* +fat-dirent-bytes+ (directory-entries node root?)))
                (dolist (child (node-children node))
                  (unless (node-directory? child)
                    (allocate child (length (node-contents child)))))
@@ -248,7 +248,7 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
                (+ base (* (+ data-sector (- cluster 2)) +sector-bytes+)))
              (put-entry (offset name attributes cluster size)
                (put-ascii disk offset name)
-               (setf (aref disk (+ offset 11)) attributes)
+               (setf (aref disk (+ offset +fat-attr-offset+)) attributes)
                (destructuring-bind (year month day hour minute second) *timestamp*
                  (dolist (field '(14 22)) (put-integer disk (+ offset field) (fat-time hour minute second) 2))
                  (dolist (field '(16 18 24)) (put-integer disk (+ offset field) (fat-date year month day) 2)))
@@ -259,21 +259,21 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
                (let ((offset (cluster-offset (node-cluster node))))
                  (if root?
                      (progn (put-entry offset (format nil "~11A" label) #x08 0 0)
-                            (incf offset 32))
+                            (incf offset +fat-dirent-bytes+))
                      (progn (put-entry offset ".          " #x10 (node-cluster node) 0)
-                            (put-entry (+ offset 32) "..         " #x10 parent-cluster 0)
+                            (put-entry (+ offset +fat-dirent-bytes+) "..         " #x10 parent-cluster 0)
                             (incf offset 64)))
                  (do ((children (node-children node) (cdr children))
                       (names (child-names node) (cdr names)))
                      ((or (endp children) (endp names)))
                    (let ((child (car children)) (name11 (car (car names))) (long (cdr (car names))))
-                     (dolist (entry long) (put-octets disk offset entry) (incf offset 32))
+                     (dolist (entry long) (put-octets disk offset entry) (incf offset +fat-dirent-bytes+))
                      (if (node-directory? child)
                          (put-entry offset name11 #x10 (node-cluster child) 0)
                          (progn (put-entry offset name11 #x20 (node-cluster child)
                                            (length (node-contents child)))
                                 (put-octets disk (cluster-offset (node-cluster child)) (node-contents child))))
-                     (incf offset 32)))
+                     (incf offset +fat-dirent-bytes+)))
                  (dolist (child (node-children node))
                    (when (node-directory? child)
                      ;; ".." of a directory in the root names cluster 0
@@ -281,9 +281,9 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
       (allocate-tree root t)
       (write-tree root 0 t)
       ;; the FATs
-      (setf (aref fat 0) #x0FFFFFF8 (aref fat 1) #x0FFFFFFF)
+      (setf (aref fat 0) #x0FFFFFF8 (aref fat 1) +fat32-eoc+)
       (dotimes (copy +fat-count+)
-        (let ((start (+ base (* (+ +reserved-sectors+ (* copy fat-sectors)) +sector-bytes+))))
+        (let ((start (+ base (* (+ +fat-reserved-sectors+ (* copy fat-sectors)) +sector-bytes+))))
           (dotimes (i next-cluster)
             (put-integer disk (+ start (* 4 i)) (aref fat i) 4))))
       ;; boot sector and FSInfo, each with its backup at sector 6 / 7
@@ -293,7 +293,7 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
           (put-ascii disk (+ o 3) "DJOS    ")
           (put-integer disk (+ o 11) +sector-bytes+ 2)
           (setf (aref disk (+ o 13)) 1)                        ; sectors per cluster
-          (put-integer disk (+ o 14) +reserved-sectors+ 2)
+          (put-integer disk (+ o 14) +fat-reserved-sectors+ 2)
           (setf (aref disk (+ o 16)) +fat-count+)
           (setf (aref disk (+ o 21)) #xF8)                     ; fixed disk
           (put-integer disk (+ o 24) 63 2)
@@ -401,9 +401,9 @@ DISK, or NIL if it is absent."
          (cluster-bytes (* bytes-per-sector sectors-per-cluster)))
     (labels ((chain (cluster)
                (let ((clusters '()))
-                 (do () ((not (< 1 cluster #x0FFFFFF8)) (nreverse clusters))
+                 (do () ((not (< 1 cluster +fat32-eoc-min+)) (nreverse clusters))
                    (push cluster clusters)
-                   (setf cluster (logand (get-integer disk (+ fat-start (* 4 cluster)) 4) #x0FFFFFFF)))))
+                   (setf cluster (logand (get-integer disk (+ fat-start (* 4 cluster)) 4) +fat32-mask+)))))
              (contents (cluster)
                (let ((out (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
                  (dolist (c (chain cluster) out)
@@ -414,26 +414,26 @@ DISK, or NIL if it is absent."
                ;; the 13 characters of long-name entry O, up to a terminating NUL
                (let ((units (mapcar (lambda (p) (get-integer directory (+ o p) 2))
                                     '(1 3 5 7 9 14 16 18 20 22 24 28 30))))
-                 (map 'string #'code-char (subseq units 0 (or (position 0 units) 13)))))
+                 (map 'string #'code-char (subseq units 0 (or (position 0 units) +lfn-units+)))))
              (find-entry (directory name)
                ;; NAME is an 8.3 name compared with the stored one, or a long name compared without
                ;; case with the long-name entries before an entry
                (let ((long ""))
-                 (do ((o 0 (+ o 32)))
+                 (do ((o 0 (+ o +fat-dirent-bytes+)))
                      ((or (>= o (length directory)) (zerop (aref directory o))) nil)
-                   (cond ((and (/= (aref directory o) #xE5) (= (aref directory (+ o 11)) #x0F))
+                   (cond ((and (/= (aref directory o) +fat-deleted+) (= (aref directory (+ o +fat-attr-offset+)) +lfn-attr+))
                           (setf long (concatenate 'string (long-name-part directory o)
                                                   (if (logtest (aref directory o) #x40) "" long))))
-                         ((and (/= (aref directory o) #xE5)
-                               (not (logtest (aref directory (+ o 11)) #x08))
+                         ((and (/= (aref directory o) +fat-deleted+)
+                               (not (logtest (aref directory (+ o +fat-attr-offset+)) #x08))
                                ;; without regard to case, as FAT matches names (DATA-DISK.md 6.2)
                                (or (string= (if (short-name? (string-upcase name)) (short-name (string-upcase name)) "")
-                                            (map 'string #'code-char (subseq directory o (+ o 11))))
+                                            (map 'string #'code-char (subseq directory o (+ o +fat-name-bytes+))))
                                    (and (plusp (length long)) (string-equal name long))))
                           (return (values (logior (ash (get-integer directory (+ o 20) 2) 16)
                                                   (get-integer directory (+ o 26) 2))
                                           (get-integer directory (+ o 28) 4)
-                                          (logtest (aref directory (+ o 11)) #x10))))
+                                          (logtest (aref directory (+ o +fat-attr-offset+)) #x10))))
                          (t (setf long "")))))))
       (let ((directory (contents (get-integer disk (+ base 44) 4)))
             (parts (split-path path)))

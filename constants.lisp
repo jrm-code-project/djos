@@ -16,6 +16,19 @@
            "+WIDETAG-MASK+" "WIDETAGS" "WIDETAG"
            "+PAGE-BYTES+" "+CARD-BYTES+" "+CARD-SHIFT+"
            "+CARD-DIRTY+" "+CARD-CLEAN+"
+           "+GC-COUNT-OFFSET+" "+STATIC-ROOT-COUNT+" "+FRAME-COUNT-SHIFT+"
+           "+REGION-ENTRY-SHIFT+" "+REGION-ENTRY-BYTES+" "+REGION-END+" "+REGION-COUNTS+" "+REGION-NEXT+"
+           "+ENTRY-PML4-SLOT+" "+VKBD-RING-PAGES+" "+VKBD-DATA-BYTES+"
+           "+LFB-MAGIC+" "+LFB-LENGTH+" "+LFB-INDEX+" "+LFB-CRC+" "+LFB-HEADER-BYTES+"
+           "+SNAPSHOT-HEADER-BYTES+" "+IMAGE-HEADER-BYTES+" "+IMAGE-MEMBER-BYTES+"
+           "+BOOT-MEMBER-BYTES+" "+UNIT-RECORD-BYTES+" "+INITIAL-UNIT-TABLE-BYTES+"
+           "+SECTOR-BYTES+" "+FAT32-MINIMUM-CLUSTERS+" "+FAT32-MASK+" "+FAT32-EOC-MIN+" "+FAT32-EOC+"
+           "+FAT-RESERVED-SECTORS+" "+FAT-COUNT+"
+           "+FAT-DIRENT-BYTES+" "+FAT-NAME-BYTES+" "+FAT-ATTR-OFFSET+" "+FAT-DELETED+"
+           "+LFN-UNITS+" "+LFN-ATTR+" "+LFN-CHECKSUM-OFFSET+"
+           "+HW-PAGE-SHIFT+" "+HW-PAGE-BYTES+" "+HW-PAGE-MASK+" "+HW-PAGE-WORDS+"
+           "+PT-INDEX-BITS+" "+PT-ENTRIES+" "+PT-INDEX-MASK+" "+USER-PML4-ENTRIES+"
+           "+LARGE-PAGE-SHIFT+" "+LARGE-PAGE-BYTES+" "+LARGE-PAGE-MASK+" "+PDPT-SHIFT+" "+PML4-SHIFT+"
            "+GENERATION-COUNT+" "+GEN-IMMOBILE+" "+GEN-SCRATCH+" "+GEN-PSEUDO-STATIC+"
            "+SAVED-HEAP-GENERATION+"
            "+ARENA-BASE+" "+STATIC-BASE+" "+NIL-ADDRESS+" "+NIL-DESCRIPTOR+" "+T-ADDRESS+" "+T-DESCRIPTOR+" "+STATIC-SIZE+" "+IMMOBILE-SIZE+" "+PHYS-MAP-BASE+"
@@ -43,6 +56,35 @@
 
 ;;; OBJECT-LAYOUT.md 1, 2
 (defconstant +word-bytes+ 8)
+
+;;; x86-64 translation, not GC.md's +PAGE-BYTES+. Each level indexes
+;;; one page of 64-bit entries; a large mapping stops at the directory.
+(defconstant +hw-page-shift+ 12)
+(defconstant +hw-page-bytes+ (ash 1 +hw-page-shift+))
+(defconstant +hw-page-mask+ (1- +hw-page-bytes+))
+(defconstant +hw-page-words+ (/ +hw-page-bytes+ +word-bytes+))
+(defconstant +frame-count-shift+ (- 2 +hw-page-shift+)
+  "Shift a byte distance to its offset in the array of 32-bit frame reference counts.")
+;;; :HIGH-REGIONS records start with the physical base, then these fields.
+(defconstant +region-entry-shift+ 5)
+(defconstant +region-entry-bytes+ (ash 1 +region-entry-shift+))
+(defconstant +region-end+ 8)
+(defconstant +region-counts+ 16)
+(defconstant +region-next+ 24)
+(defconstant +pt-entries+ +hw-page-words+)
+(defconstant +pt-index-mask+ (1- +pt-entries+))
+(defconstant +pt-index-bits+ (integer-length +pt-index-mask+))
+(defconstant +large-page-shift+ (+ +hw-page-shift+ +pt-index-bits+))
+(defconstant +large-page-bytes+ (ash 1 +large-page-shift+))
+(defconstant +large-page-mask+ (1- +large-page-bytes+))
+(defconstant +pdpt-shift+ (+ +large-page-shift+ +pt-index-bits+))
+(defconstant +pml4-shift+ (+ +pdpt-shift+ +pt-index-bits+))
+(defconstant +user-pml4-entries+ (/ +pt-entries+ 2))
+(defconstant +entry-pml4-slot+ (1- +pt-entries+) "Kernel entry area shared by all address spaces.")
+
+(defconstant +vkbd-ring-pages+ 17 "Hyper-V keyboard: one control page and sixteen data pages per direction.")
+(defconstant +vkbd-data-bytes+ (* (1- +vkbd-ring-pages+) +hw-page-bytes+))
+
 (defconstant +object-alignment+ 16)
 (defconstant +fixnum-tag-bits+ 1)
 (defconstant +lowtag-bits+ 4)
@@ -80,8 +122,8 @@
 
 ;;; GC.md 2.1, 4.2, 5.1, 12; BOOT.md 4.1, 5.2
 (defconstant +page-bytes+ 32768)
-(defconstant +card-bytes+ 512)
 (defconstant +card-shift+ 9)
+(defconstant +card-bytes+ (ash 1 +card-shift+))
 (defconstant +card-dirty+ 0)
 (defconstant +card-clean+ 1)
 (defconstant +generation-count+ 6)
@@ -204,6 +246,42 @@ registers in between.")
 (defun static-address (field)
   "The address in static space of FIELD of *STATIC-FIELDS*."
   (+ +static-base+ (static-offset field)))
+
+(defconstant +gc-count-offset+ 56 "Fixnum collection count within :GC-STATE, saved with the heap.")
+(defconstant +static-root-count+ 16 "Root words scanned by the collector and saved in an image.")
+
+;;; FASL.md 11: little-endian LFB1 frame header, then the payload.
+(defconstant +lfb-magic+ #x3142464C)
+(defconstant +lfb-length+ 4)
+(defconstant +lfb-index+ 8)
+(defconstant +lfb-crc+ 12)
+(defconstant +lfb-header-bytes+ 16)
+
+;;; SAVE-RESTORE.md 9: the image prepends four words to the snapshot's
+;;; four extent words and static roots. Its member records follow those roots.
+(defconstant +snapshot-header-bytes+ (* +word-bytes+ (+ 4 +static-root-count+)))
+(defconstant +image-header-bytes+ (+ (* 4 +word-bytes+) +snapshot-header-bytes+))
+(defconstant +image-member-bytes+ (* 4 +word-bytes+) "Saved code, size, CRC and relocated code.")
+(defconstant +boot-member-bytes+ (* 2 +word-bytes+) "Object and text addresses in :MEMBER-TABLE.")
+(defconstant +unit-record-bytes+ (* 4 +word-bytes+) "Code, size, object and length in :UNIT-TABLE.")
+(defconstant +initial-unit-table-bytes+ (* 64 1024) "The first record holds count and capacity.")
+
+;;; DATA-DISK.md 6: the disk builders and mounted volumes use the same
+;;; directory entries. A long name spans entries of 13 UTF-16 code units.
+(defconstant +sector-bytes+ 512)
+(defconstant +fat-reserved-sectors+ 32 "Default reserved area when formatting a FAT32 volume.")
+(defconstant +fat-count+ 2 "Number of FAT copies written by the formatters.")
+(defconstant +fat32-minimum-clusters+ 65525 "Below this count a FAT volume is FAT12 or FAT16.")
+(defconstant +fat32-mask+ #x0FFFFFFF "Only the low 28 bits of a FAT32 entry belong to the chain.")
+(defconstant +fat32-eoc-min+ #x0FFFFFF8 "First value accepted as end-of-chain.")
+(defconstant +fat32-eoc+ #x0FFFFFFF "End-of-chain marker written by DJOS.")
+(defconstant +fat-dirent-bytes+ 32)
+(defconstant +fat-name-bytes+ 11)
+(defconstant +fat-attr-offset+ +fat-name-bytes+)
+(defconstant +fat-deleted+ #xE5)
+(defconstant +lfn-units+ 13)
+(defconstant +lfn-attr+ #x0F)
+(defconstant +lfn-checksum-offset+ 13)
 
 (defparameter *static-roots*
   '(:packages 0 :current-package 1 :gensym-counter 2 :keyword 3 :common-lisp 4 ; an image's roots

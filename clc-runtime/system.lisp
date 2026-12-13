@@ -233,24 +233,26 @@ its code again (D65)."
   "The (start . length) of each member of the bundle BYTES, checked."
   (let ((i 0) (n (length bytes)) (index 0) (frames '()))
     (do () ((>= i n) (nreverse frames))
-      (unless (and (<= (+ i 16) n) (= (%u32 bytes i) #x3142464C)) (error "FASL: bad frame at ~D" i))
-      (let ((length (%u32 bytes (+ i 4))))
-        (unless (<= (+ i 16 length) n) (error "FASL: truncated member ~D" index))
-        (unless (= (%u32 bytes (+ i 8)) index) (error "FASL: member ~D out of order" index))
-        (unless (= (%crc32 bytes (+ i 16) (+ i 16 length)) (%u32 bytes (+ i 12)))
+      (unless (and (<= (+ i #.djos-constants:+lfb-header-bytes+) n) (= (%u32 bytes i) #.djos-constants:+lfb-magic+))
+        (error "FASL: bad frame at ~D" i))
+      (let ((length (%u32 bytes (+ i #.djos-constants:+lfb-length+))))
+        (unless (<= (+ i #.djos-constants:+lfb-header-bytes+ length) n) (error "FASL: truncated member ~D" index))
+        (unless (= (%u32 bytes (+ i #.djos-constants:+lfb-index+)) index) (error "FASL: member ~D out of order" index))
+        (unless (= (%crc32 bytes (+ i #.djos-constants:+lfb-header-bytes+) (+ i #.djos-constants:+lfb-header-bytes+ length))
+                   (%u32 bytes (+ i #.djos-constants:+lfb-crc+)))
           (error "FASL: member ~D fails its CRC-32" index))
-        (push (cons (+ i 16) length) frames)
-        (setq i (+ i 16 length) index (+ index 1))))))
+        (push (cons (+ i #.djos-constants:+lfb-header-bytes+) length) frames)
+        (setq i (+ i #.djos-constants:+lfb-header-bytes+ length) index (+ index 1))))))
 
 (defun fasl-bundle-bytes (members)
   "The bundle (FASL.md 11) of the MEMBERS, byte vectors."
-  (let* ((total (reduce #'+ members :key (lambda (m) (+ 16 (length m)))))
+  (let* ((total (reduce #'+ members :key (lambda (m) (+ #.djos-constants:+lfb-header-bytes+ (length m)))))
          (out (make-array total :element-type '(unsigned-byte 8)))
          (i 0))
     (flet ((u32 (v) (dotimes (k 4) (setf (aref out i) (ldb (byte 8 (* 8 k)) v)) (setq i (+ i 1)))))
       (let ((index 0))
         (dolist (m members out)
-          (u32 #x3142464C) (u32 (length m)) (u32 index) (u32 (%crc32 m))
+          (u32 #.djos-constants:+lfb-magic+) (u32 (length m)) (u32 index) (u32 (%crc32 m))
           (replace out m :start1 i)
           (setq i (+ i (length m)) index (+ index 1)))))))
 
@@ -314,9 +316,9 @@ the interface class GUID as its 16 bytes.")
 (defun %hv-code-page ()
   "A page of code memory (D108: read-only and executable), for the hypercall page the hypervisor fills
 with its own code: DMA pages are no-execute."
-  (let ((a (%code-allocate 8192)))
+  (let ((a (%code-allocate #.(* 2 djos-constants:+hw-page-bytes+))))
     (when (zerop a) (error "The DMA pool has no room for the hypercall page."))
-    (logand (+ a 4095) (lognot 4095))))
+    (logand (+ a #.djos-constants:+hw-page-mask+) (lognot #.djos-constants:+hw-page-mask+))))
 
 (defun %hyperv-p ()
   "True on a Microsoft hypervisor with the SynIC and hypercall MSRs."
@@ -330,9 +332,12 @@ with its own code: DMA pages are no-execute."
 (defun %hv-hardware ()
   "The guest OS ID, the hypercall page and the SynIC (SINT2 unmasked, polled); true if the hypercall
 page is enabled."
-  (setq %*hv-hypercall* (%hv-code-page) %*hv-input* (%hv-page 4096) %*hv-simp* (%hv-page 4096)
-        %*hv-message* (%hv-page 4096) %*hv-monitor* (%hv-page 8192))
-  (let ((siefp (%hv-page 4096)))
+  (setq %*hv-hypercall* (%hv-code-page)
+        %*hv-input* (%hv-page #.djos-constants:+hw-page-bytes+)
+        %*hv-simp* (%hv-page #.djos-constants:+hw-page-bytes+)
+        %*hv-message* (%hv-page #.djos-constants:+hw-page-bytes+)
+        %*hv-monitor* (%hv-page #.(* 2 djos-constants:+hw-page-bytes+)))
+  (let ((siefp (%hv-page #.djos-constants:+hw-page-bytes+)))
     (setq %*hv-siefp* siefp)
     (%wrmsr (%hv-msr 1) 0 0)
     (%wrmsr (%hv-msr 0) #xC4000000 1)                 ; open source, OS type #x44 ("D")
@@ -395,7 +400,7 @@ message for SECONDS)."
     (%mem-set32 (+ p 8) version)
     (%mem-set8 (+ p 16) 2)                                 ; message SINT
     (%mem-set64 (+ p 24) %*hv-monitor*)
-    (%mem-set64 (+ p 32) (+ %*hv-monitor* 4096))
+    (%mem-set64 (+ p 32) (+ %*hv-monitor* #.djos-constants:+hw-page-bytes+))
     (cond ((/= (%hv-post 4 40) 0) :none)
           ((not (%hv-expect 15)) :none)
           ((zerop (%mem-ref8 (+ %*hv-message* 8))) nil)
@@ -423,7 +428,7 @@ stops at the first message the host does not take: a GPADL missing a body never 
     (%mem-set32 (+ p 12) handle)
     (%mem-set16 (+ p 16) (+ 8 (* 8 pages)))
     (%mem-set16 (+ p 18) 1)
-    (%mem-set32 (+ p 20) (* pages 4096))
+    (%mem-set32 (+ p 20) (* pages #.djos-constants:+hw-page-bytes+))
     (do () ((>= k first)) (%mem-set64 (+ p 28 (* 8 k)) (+ (ash address -12) k)) (incf k))
     (let ((status (%hv-post %*hv-connection* (+ 28 (* 8 first)))))
       (do () ((not (and (zerop status) (< k pages))))
@@ -450,20 +455,23 @@ stops at the first message the host does not take: a GPADL missing a body never 
 
 (defun %hv-open (relid)
   "Opens channel RELID with rings of 1 + 16 pages each way: the address of the rings, or NIL."
-  (let* ((rings (%hv-page (* 34 4096))) (handle (%hv-gpadl relid rings 34)))
+  (let* ((rings (%hv-page (* #.(* 2 djos-constants:+vkbd-ring-pages+) #.djos-constants:+hw-page-bytes+)))
+         (handle (%hv-gpadl relid rings #.(* 2 djos-constants:+vkbd-ring-pages+))))
     (unless (zerop handle)
       (let ((p (%hv-message-start 5)))
         (%mem-set32 (+ p 8) relid)
         (%mem-set32 (+ p 12) relid)
         (%mem-set32 (+ p 16) handle)
-        (%mem-set32 (+ p 24) 17)                            ; the inbound ring's page offset
-        (%mem-set32 (+ rings (* 17 4096) 8) 1)              ; inbound interrupt mask: polled
+        (%mem-set32 (+ p 24) #.djos-constants:+vkbd-ring-pages+)                            ; the inbound ring's page offset
+        ;; Inbound interrupt mask: polled until the keyboard is attached.
+        (%mem-set32 (+ rings (* #.djos-constants:+vkbd-ring-pages+ #.djos-constants:+hw-page-bytes+) 8) 1)
         (%hv-post %*hv-connection* 148)
         (and (%hv-expect 6) (zerop (%mem-ref32 (+ %*hv-message* 16))) rings)))))
 
 (defun %vkbd-negotiate (rings connection)
   "Sends the synth-kbd protocol request for version 1.0 and waits for the response: T if accepted."
-  (let* ((out rings) (data (+ out 4096)) (w (%mem-ref32 out)) (in (+ rings (* 17 4096))))
+  (let* ((out rings) (data (+ out #.djos-constants:+hw-page-bytes+)) (w (%mem-ref32 out))
+         (in (+ rings (* #.djos-constants:+vkbd-ring-pages+ #.djos-constants:+hw-page-bytes+))))
     (unless (zerop w) (return-from %vkbd-negotiate nil))   ; a fresh ring: the packet cannot wrap
     ;; in-band data, payload at 16, 24 bytes, completion requested, transaction 1; then the trailer
     (%mem-set16 data 6) (%mem-set16 (+ data 2) 2) (%mem-set16 (+ data 4) 3) (%mem-set16 (+ data 6) 1)
@@ -479,10 +487,10 @@ stops at the first message the host does not take: a GPADL missing a body never 
       (let poll ()
         (let ((read (%mem-ref32 (+ in 4))))
           (cond ((/= read (%mem-ref32 in))
-                 (let* ((packet (+ in 4096 read))
+                 (let* ((packet (+ in #.djos-constants:+hw-page-bytes+ read))
                         (message (+ packet (* 8 (%mem-ref16 (+ packet 2)))))
-                        (next (logand (+ read (* 8 (%mem-ref16 (+ packet 4))) 8) 65535))
-                        (response (and (<= (+ read 64) 65536)  ; early packets lie in one piece
+                        (next (logand (+ read (* 8 (%mem-ref16 (+ packet 4))) 8) #.(1- djos-constants:+vkbd-data-bytes+)))
+                        (response (and (<= (+ read 64) #.djos-constants:+vkbd-data-bytes+)  ; early packets lie in one piece
                                        (= (%mem-ref16 packet) 6) (= (%mem-ref32 message) 2))))
                    (%mem-set32 (+ in 4) next)
                    (if response (logbitp 0 (%mem-ref32 (+ message 4))) (poll))))
@@ -517,7 +525,8 @@ Never signals: the listener goes on with COM1 whatever happens."
                 ((null rings) (write-line "DJOS: VMBus: the keyboard channel did not open"))
                 ((not (%vkbd-negotiate rings (cdr %*hv-keyboard*)))
                  (write-line "DJOS: VMBus keyboard: protocol 1.0 was refused"))
-                (t (%vkbd-attach (+ rings (* 17 4096)) 65535)
+                (t (%vkbd-attach (+ rings (* #.djos-constants:+vkbd-ring-pages+ #.djos-constants:+hw-page-bytes+))
+                                 #.(1- djos-constants:+vkbd-data-bytes+))
                    (setq %*hv-keyboard-rings* rings)
                    (write-line "DJOS: VMBus keyboard ready")))))
     (error (e) (format t "~&DJOS: VMBus keyboard: ~A~%" e))))
@@ -532,7 +541,7 @@ I/O APIC is taken to be at #xFEC00000 with IRQ 4 on its pin 4, as on QEMU's q35 
       (when (and (plusp vector)
                  (if (madt)
                      (%route-isa-irq 4 vector)
-                     (let* ((ioapic (%map-mmio #xFEC00000 4096))
+                     (let* ((ioapic (%map-mmio #xFEC00000 #.djos-constants:+hw-page-bytes+))
                             (version (progn (%mem-set32 ioapic 1) (%mem-ref32 (+ ioapic 16)))))
                        (when (and (/= version #xFFFFFFFF) (> (logand (ash version -16) #xFF) 4))
                          (%mem-set32 ioapic #x19)
@@ -564,7 +573,7 @@ interrupt bit of its command byte is set.  Without COM1's vector, or a keyboard,
     ;; the keyboard channel's event flag in SINT2's flags (the SIEFP page, 256 bytes per SINT)
     (let ((relid (car %*hv-keyboard*)))
       (setq %*console-event-flag* (cons (+ %*hv-siefp* 512 (* 4 (floor relid 32))) (ash 1 (mod relid 32)))))
-    (%mem-set32 (+ %*hv-keyboard-rings* (* 17 4096) 8) 0)  ; inbound interrupt mask: signal us
+    (%mem-set32 (+ %*hv-keyboard-rings* (* #.djos-constants:+vkbd-ring-pages+ #.djos-constants:+hw-page-bytes+) 8) 0)
     (%mfence)
     (%wrmsr (%hv-msr 146) 0 (logior %*console-vector* (ash 1 17)))   ; SINT2: the vector, auto-EOI
     (setq %*keyboard-routed* :vmbus))
@@ -679,8 +688,11 @@ that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
 
 (defun %frame-header (index length crc)
   "The 16 bytes before a frame's payload (FASL.md 11)."
-  (let ((h (make-array 16 :element-type '(unsigned-byte 8))))
-    (%put-u32 h 0 #x3142464C) (%put-u32 h 4 length) (%put-u32 h 8 index) (%put-u32 h 12 crc)
+  (let ((h (make-array #.djos-constants:+lfb-header-bytes+ :element-type '(unsigned-byte 8))))
+    (%put-u32 h 0 #.djos-constants:+lfb-magic+)
+    (%put-u32 h #.djos-constants:+lfb-length+ length)
+    (%put-u32 h #.djos-constants:+lfb-index+ index)
+    (%put-u32 h #.djos-constants:+lfb-crc+ crc)
     h))
 
 (defun %image-units ()
@@ -688,7 +700,7 @@ that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
   (let ((table (%static-ref #.(djos-constants:static-root :unit-table))) (units '()))
     (when (plusp table)
       (dotimes (i (%memory-word table))
-        (let ((entry (+ table 32 (* 32 i))))
+        (let ((entry (+ table #.djos-constants:+unit-record-bytes+ (* #.djos-constants:+unit-record-bytes+ i))))
           (push (list (%memory-word entry) (%memory-word (+ entry 8))
                       (%memory-word (+ entry 16)) (%memory-word (+ entry 24)))
                 units))))
@@ -755,9 +767,9 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
          (static (%static-base))
          (boot (%memory-word (+ static #.(djos-constants:static-offset :boot-member-count))))
          (members (+ boot (length units)))
-         (extra (+ 192 (* 32 members)))
+         (extra (+ #.djos-constants:+image-header-bytes+ (* #.djos-constants:+image-member-bytes+ members)))
          (header (make-array (+ extra 16) :element-type '(unsigned-byte 8) :initial-element 0))
-         (heap-start 160)
+         (heap-start #.djos-constants:+snapshot-header-bytes+)
          (vectors (+ heap-start (%u64 heap 8)))
          (heap-end (+ vectors (%u64 heap 24)))
          (info (%boot-info))
@@ -770,9 +782,11 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
     ;; the heap's extents and the static root slots, as the snapshot recorded them
     (replace header heap :start1 32 :end2 heap-start)
     (dotimes (i boot)
-      (let ((object (%memory-word (+ static 2056 (* 16 i))))
-            (text (%memory-word (+ static 2064 (* 16 i))))
-            (entry (+ 192 (* 32 i))))
+      (let ((object (%memory-word (+ static #.(+ (djos-constants:static-offset :member-table) djos-constants:+word-bytes+)
+                                      (* #.djos-constants:+boot-member-bytes+ i))))
+            (text (%memory-word (+ static #.(+ (djos-constants:static-offset :member-table) (* 2 djos-constants:+word-bytes+))
+                                    (* #.djos-constants:+boot-member-bytes+ i))))
+            (entry (+ #.djos-constants:+image-header-bytes+ (* #.djos-constants:+image-member-bytes+ i))))
         (%put-u64 header entry text)
         (%put-u64 header (+ entry 8) (%mem-ref32 (+ object 36)))
         (%put-u64 header (+ entry 16) (%mem-ref32 (- object 4)))
@@ -780,18 +794,19 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
     (let ((i boot))
       (dolist (unit units)
         (destructuring-bind (code size object length) unit
-          (let ((entry (+ 192 (* 32 i))))
+          (let ((entry (+ #.djos-constants:+image-header-bytes+ (* #.djos-constants:+image-member-bytes+ i))))
             (%put-u64 header entry code)
             (%put-u64 header (+ entry 8) size)
             (%put-u64 header (+ entry 16) (%kernel-crc32 object length))
             (%put-u64 header (+ entry 24) code)))
         (setq i (+ i 1))))
     (%put-u64 header extra (%memory-word (+ static #.(djos-constants:static-offset :tls-next))))
-    (%put-u64 header (+ extra 8) (%memory-word (+ static #.(+ (djos-constants:static-offset :gc-state) 56)))) ; the collection count
+    (%put-u64 header (+ extra 8)
+              (%memory-word (+ static #.(+ (djos-constants:static-offset :gc-state) djos-constants:+gc-count-offset+))))
     (with-open-file (out pathname :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-      (let ((length (+ 48 (length header) (- heap-end heap-start)
-                       (let ((sum 0)) (dolist (unit units sum) (setq sum (+ sum 16 (fourth unit)))))
-                       (if (zerop kernel-length) 0 (+ 16 kernel-length)))))
+      (let ((length (+ #.(* 3 djos-constants:+lfb-header-bytes+) (length header) (- heap-end heap-start)
+                       (let ((sum 0)) (dolist (unit units sum) (setq sum (+ sum #.djos-constants:+lfb-header-bytes+ (fourth unit)))))
+                       (if (zerop kernel-length) 0 (+ #.djos-constants:+lfb-header-bytes+ kernel-length)))))
         (when executable
           (when (zerop kernel-length) (error "This kernel did not read its own EFI file at boot."))
           (let ((prefix (%executable-kernel (%memory-bytes kernel kernel-length) length)))

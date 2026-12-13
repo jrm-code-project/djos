@@ -20,9 +20,10 @@
   "The address of the page-table entry for ADDRESS, in the region window of the kernel's address
 space; missing tables are made (present and writable: the leaf decides) from the frame pool when
 MAKE, else NIL is returned for one, as it is when the pool is empty.  Under the kernel lock."
-  (do ((table (%kernel-pml4)) (shift 39 (- shift 9)))
-      ((< shift 21) (+ table (* 8 (ldb (byte 9 12) address))))
-    (let* ((entry (+ table (* 8 (ldb (byte 9 shift) address))))
+  (do ((table (%kernel-pml4)) (shift #.djos-constants:+pml4-shift+ (- shift #.djos-constants:+pt-index-bits+)))
+      ((< shift #.djos-constants:+large-page-shift+)
+       (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ #.djos-constants:+hw-page-shift+) address))))
+    (let* ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ shift) address))))
            (low (%mem-ref32 entry)))
       (cond ((logbitp 0 low) (setq table (%entry-frame low (%mem-ref32 (+ entry 4)))))
             ((not make) (return nil))
@@ -56,11 +57,11 @@ Entries that were not present are in no TLB, so nothing is flushed."
     (multiple-value-bind (low-bits high-bits) (%region-bits protection)
       (let ((cache (if (logbitp 3 protection) #x18 0)))   ; PCD and PWT: uncached
         (do ((index 0 (1+ index))) ((= index pages) index)
-          (let ((entry (%region-pte (+ address (* index 4096)) t)))
+          (let ((entry (%region-pte (+ address (* index #.djos-constants:+hw-page-bytes+)) t)))
             (when (or (null entry) (%region-entry-p entry)) (return index))
             (let ((frame (if (= physical -1)
                              (%frame-allocate)
-                             (logand (+ physical (* index 4096)) #.djos-constants:+pte-frame-mask+)))
+                             (logand (+ physical (* index #.djos-constants:+hw-page-bytes+)) #.djos-constants:+pte-frame-mask+)))
                   (owned 0))
               (when (= physical -1)
                 (when (zerop frame) (return index))
@@ -78,7 +79,7 @@ changed."
     (multiple-value-bind (low-bits high-bits) (%region-bits protection)
       (let ((count 0))
         (do ((index 0 (1+ index))) ((= index pages))
-          (let ((entry (%region-pte (+ address (* index 4096)) nil)))
+          (let ((entry (%region-pte (+ address (* index #.djos-constants:+hw-page-bytes+)) nil)))
             (when (%region-entry-p entry)
               (%page-entry-store entry
                                  (logior (logand (%mem-ref32 entry) #xFFFFFFFC) low-bits)
@@ -94,13 +95,13 @@ can still reach a frame that is reused.  Returns the pages unmapped."
   (%with-kernel-lock
     (let ((count 0))
       (do ((index 0 (1+ index))) ((= index pages))
-        (let ((entry (%region-pte (+ address (* index 4096)) nil)))
+        (let ((entry (%region-pte (+ address (* index #.djos-constants:+hw-page-bytes+)) nil)))
           (when (%region-entry-p entry)
             (%mem-set32 entry (logand (%mem-ref32 entry) #xFFFFFFFC))   ; not present, not writable
             (incf count))))
       (unless (zerop count) (%tlb-shootdown))
       (do ((index 0 (1+ index))) ((= index pages))
-        (let ((entry (%region-pte (+ address (* index 4096)) nil)))
+        (let ((entry (%region-pte (+ address (* index #.djos-constants:+hw-page-bytes+)) nil)))
           (when (%region-entry-p entry)
             (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
               (%page-entry-store entry 0 0)
@@ -124,7 +125,7 @@ a frame of the pool; -1 when no region maps it."
                     (if (logbitp 4 low) 8 0)
                     (if (logtest low #.djos-constants:+pte-owned+) 16 0)))))))
 
-(defconstant %+region-page+ 4096)
+(defconstant %+region-page+ #.djos-constants:+hw-page-bytes+)
 (defconstant %+region-chunk-pages+ 512
   "The most pages one kernel call maps, changes or unmaps: it holds the kernel lock meanwhile.")
 
@@ -328,7 +329,7 @@ uncached; NIL when it is not mapped."
   (let ((entry (%region-query (+ (memory-region-address region) (* %+region-page+ (floor offset %+region-page+))))))
     (if (minusp entry)
         nil
-        (values (logand entry (lognot 4095)) (%region-protection-name entry) (logbitp 3 entry)))))
+        (values (logand entry (lognot #.djos-constants:+hw-page-mask+)) (%region-protection-name entry) (logbitp 3 entry)))))
 
 (defun memory-region-protection (region &optional (offset 0))
   "The protection of the page of REGION that holds byte OFFSET (a page not mapped yet: the one it
@@ -381,7 +382,7 @@ then given that protection."
             (let ((done nil))
               (unwind-protect
                    (progn
-                     (funcall fill region (* page %+region-page+) (logand (%region-query address) (lognot 4095)))
+                     (funcall fill region (* page %+region-page+) (logand (%region-query address) (lognot #.djos-constants:+hw-page-mask+)))
                      (%region-protect address 1 bits)
                      (setq done t))
                 (unless done (%region-unmap address 1)))))

@@ -3,7 +3,7 @@
   :description "Host builders for DJOS's disks: GPT/FAT32 images, VHDX, the data disk, ELF files"
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
-  :depends-on ("djos-let")
+  :depends-on ("djos-let" "djos-constants")
   :components ((:file "disk-image")
                (:file "elf-image")
                (:file "data-disk" :depends-on ("disk-image"))

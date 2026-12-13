@@ -66,7 +66,8 @@
     (:thread-ref   (mov :rax (@ (+ :r13 #xD8))))
     (:cpu-ref      (mov :rax (@ :gs (+ 0 8))))
     ;; GC.md 4.3: card-marking barrier on the address in RAX, R12 = biased table
-    (:card-mark    (shr :rax 9) (mov :byte (@ (+ :r12 :rax)) 0))))
+    (:card-mark    (shr :rax #.djos-constants:+card-shift+)
+                   (mov :byte (@ (+ :r12 :rax)) #.djos-constants:+card-dirty+))))
 
 (defun intrinsic-names ()
   (mapcar #'first *intrinsic-templates*))

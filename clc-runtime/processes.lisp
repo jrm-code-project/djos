@@ -242,7 +242,8 @@ yet, where the mapping allows the access (WRITE or read); true when it filled an
   (let ((process %*demand-process*) (filled nil))
     (when process
       (call-with-mutex (process-memory-lock process) (lambda ()
-      (do ((page (logandc2 address 4095) (+ page 4096))) ((>= page (+ address count)))
+      (do ((page (logandc2 address #.djos-constants:+hw-page-mask+) (+ page #.djos-constants:+hw-page-bytes+)))
+          ((>= page (+ address count)))
         (let* ((v (%vma-at process page)) (protection (if v (%vma-protection v) 0)))
           (unless (if write (logbitp 1 protection) (/= protection 0)) (return))
           (cond ((eql 0 (%user-query (process-space process) page))
@@ -297,7 +298,7 @@ mapped, else T."
 not mapped or longer than LIMIT."
   (let ((out (make-string-output-stream)) (a address))
     (do () (nil)
-      (let* ((n (min (- 4096 (logand a 4095)) 256))
+      (let* ((n (min (- #.djos-constants:+hw-page-bytes+ (logand a #.djos-constants:+hw-page-mask+)) 256))
              (b (%user-read space a n)))
         (unless b (return nil))
         (let ((nul (position 0 b)))
@@ -310,7 +311,7 @@ not mapped or longer than LIMIT."
 
 (defun %map-user-range (space start end)
   "Maps zeroed pages for ring 3 over [START, END) where none is mapped; NIL when memory runs out."
-  (do ((page (logandc2 start 4095) (+ page 4096)))
+  (do ((page (logandc2 start #.djos-constants:+hw-page-mask+) (+ page #.djos-constants:+hw-page-bytes+)))
       ((>= page end) t)
     (when (= 0 (%user-map space page)) (return nil))))
 
@@ -323,7 +324,7 @@ not mapped or longer than LIMIT."
                                         ; vector of its bytes; NIL: zeros
   offset)                               ; the file offset of START in SOURCE
 
-(defun %page-up (n) (* 4096 (ceiling n 4096)))
+(defun %page-up (n) (* #.djos-constants:+hw-page-bytes+ (ceiling n #.djos-constants:+hw-page-bytes+)))
 
 (defun %vma-at (process address)
   (find-if (lambda (v) (and (<= (%vma-start v) address) (< address (%vma-end v)))) (process-maps process)))
@@ -358,7 +359,7 @@ reads it half filled; a page of an open file is shared through the page cache (D
           ((%open-file-p source) (%fill-shared-page space v page source))
           (t (let* ((from (+ (%vma-offset v) (- page (%vma-start v))))
                     (frame (%filled-frame (%octet-subseq source (min from (length source))
-                                                         (min (length source) (+ from 4096)))
+                                                         (min (length source) (+ from #.djos-constants:+hw-page-bytes+)))
                                           nil)))
                (%install-frame space v page frame))))))
 
@@ -466,8 +467,8 @@ file's bytes there, which the cache then keeps too; mapped read-only and copy-on
       (if (and frame (not (eql 0 (%user-map-frame space page frame))))
           (progn (incf %*page-cache-hits*) (%protect-filled space v page))
           (let ((filled (%filled-frame (or (if (> (%open-file-refs source) 0)
-                                               (%open-file-read source offset 4096)
-                                               (%file-read-range key offset 4096))
+                                               (%open-file-read source offset #.djos-constants:+hw-page-bytes+)
+                                               (%file-read-range key offset #.djos-constants:+hw-page-bytes+))
                                            (make-array 0 :element-type '(unsigned-byte 8)))
                                        t)))
             (when filled (%page-cache-add key offset filled generation))
@@ -475,12 +476,12 @@ file's bytes there, which the cache then keeps too; mapped read-only and copy-on
 
 (defun %protect-filled (space v page)
   (unless (= (%vma-protection v) 7)
-    (%protect-pages space page (+ page 4096) (%vma-protection v)))
+    (%protect-pages space page (+ page #.djos-constants:+hw-page-bytes+) (%vma-protection v)))
   t)
 
 (defun %protect-pages (space start end protection)
   (when (< start end)
-    (%user-protect space start (floor (- end start) 4096) protection)))
+    (%user-protect space start (floor (- end start) #.djos-constants:+hw-page-bytes+) protection)))
 
 (defconstant %+program-base+ #x555555554000 "Where an ET_DYN program's lowest page goes (D88).")
 (defconstant %+interpreter-base+ #x7FFFF7000000 "Where a program's interpreter's lowest page goes (D88).")
@@ -515,7 +516,7 @@ it is filled on first touch through the page cache (D93)."
     (dolist (h headers)
       (destructuring-bind (type flags offset vaddr filesz memsz) h
         (%constant-case type
-          (%+pt-load+ (setq low (min (or low vaddr) (logandc2 vaddr 4095))))
+          (%+pt-load+ (setq low (min (or low vaddr) (logandc2 vaddr #.djos-constants:+hw-page-mask+))))
           (%+pt-interp+
            (when (> (+ offset filesz) (length bytes))
              (error "The program's interpreter lies outside the file."))
@@ -543,11 +544,12 @@ it is filled on first touch through the page cache (D93)."
               ;; p_flags as a mapping's protection bits: read 1, write 2, execute 4
               (let ((protection (logior (if (logtest flags %+pf-r+) 1 0) (if (logtest flags %+pf-w+) 2 0)
                                         (if (logtest flags %+pf-x+) 4 0))))
-                (do ((page (logandc2 vaddr 4095) (+ page 4096))) ((>= page (+ vaddr memsz)))
+                (do ((page (logandc2 vaddr #.djos-constants:+hw-page-mask+) (+ page #.djos-constants:+hw-page-bytes+)))
+                    ((>= page (+ vaddr memsz)))
                   (setf (gethash page pages) (logior protection (gethash page pages 0)))
                   (setf (gethash page segments) (1+ (gethash page segments 0)))
-                  (when (and source (= (logand (- offset vaddr) 4095) 0)
-                             (<= vaddr page) (<= (+ page 4096) (+ vaddr filesz)))
+                  (when (and source (= (logand (- offset vaddr) #.djos-constants:+hw-page-mask+) 0)
+                             (<= vaddr page) (<= (+ page #.djos-constants:+hw-page-bytes+) (+ vaddr filesz)))
                     (setf (gethash page lazy) (+ offset (- page vaddr))))))))))
       (maphash (lambda (page n) (when (> n 1) (remhash page lazy))) segments)
       ;; the other pages now: zeroed, so the part beyond the file's bytes (.bss) reads 0
@@ -556,11 +558,12 @@ it is filled on first touch through the page cache (D93)."
           (declare (ignore flags))
           (when (= type %+pt-load+)
             (let ((vaddr (+ vaddr bias)))
-              (do ((page (logandc2 vaddr 4095) (+ page 4096))) ((>= page (+ vaddr memsz)))
+              (do ((page (logandc2 vaddr #.djos-constants:+hw-page-mask+) (+ page #.djos-constants:+hw-page-bytes+)))
+                  ((>= page (+ vaddr memsz)))
                 (unless (gethash page lazy)
                   (when (and (eql 0 (%user-query space page)) (eql 0 (%user-map space page)))
                     (error "No memory left for the program."))
-                  (let ((from (max vaddr page)) (to (min (+ vaddr filesz) (+ page 4096))))
+                  (let ((from (max vaddr page)) (to (min (+ vaddr filesz) (+ page #.djos-constants:+hw-page-bytes+))))
                     (when (and (< from to)
                                (not (%user-write space from bytes :start (+ offset (- from vaddr))
                                                                   :end (+ offset (- to vaddr)))))
@@ -570,10 +573,10 @@ it is filled on first touch through the page cache (D93)."
         (maphash (lambda (page protection)
                    (let ((at (gethash page lazy)))
                      (if at
-                         (push (%make-vma page (+ page 4096) protection source at) maps)
+                         (push (%make-vma page (+ page #.djos-constants:+hw-page-bytes+) protection source at) maps)
                          (progn
-                           (unless (= protection 7) (%protect-pages space page (+ page 4096) protection))
-                           (push (%make-vma page (+ page 4096) protection) maps)))))
+                           (unless (= protection 7) (%protect-pages space page (+ page #.djos-constants:+hw-page-bytes+) protection))
+                           (push (%make-vma page (+ page #.djos-constants:+hw-page-bytes+) protection) maps)))))
                  pages)
         (values (+ (%u64 bytes 24) bias) (if phdr (+ phdr bias) 0) phnum top maps interp exec-stack bias)))))
 
@@ -1294,12 +1297,12 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
                               (%+sys-munmap+ (%sys-munmap process a0 a1))
                               (t (%sys-brk process a0))))))
         (%+sys-madvise+
-         (if (and (member a2 '(4 8)) (= 0 (logand a0 4095)) (> a1 0))
+         (if (and (member a2 '(4 8)) (= 0 (logand a0 #.djos-constants:+hw-page-mask+)) (> a1 0))
              ;; MADV_DONTNEED (4), MADV_FREE (8): the pages go and come back zero on their next
              ;; touch, which the Go runtime counts on when it reuses memory it gave back
              (call-with-mutex (process-memory-lock process)
                               (lambda ()
-                                (%user-unmap (process-space process) a0 (floor (%page-up a1) 4096))
+                                (%user-unmap (process-space process) a0 (floor (%page-up a1) #.djos-constants:+hw-page-bytes+))
                                 0))
              0))
         (%+sys-prctl+ (if (= a0 %+pr-set-name+) 0 (- %+einval+)))                  ; PR_SET_NAME only
@@ -1568,7 +1571,7 @@ clear of other mappings; returns the break.  The heap's pages are filled on firs
                  (%vma-add process start new-end 3)
                  (setf (process-break process) address)))
               (t (when (< new-end old-end)
-                   (%user-unmap (process-space process) new-end (floor (- old-end new-end) 4096)))
+                   (%user-unmap (process-space process) new-end (floor (- old-end new-end) #.djos-constants:+hw-page-bytes+)))
                  (%vma-remove process new-end old-end)
                  (when (> new-end start) (%vma-add process start new-end 3))
                  (setf (process-break process) address)))))
@@ -1588,14 +1591,14 @@ was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last
     (cond ((<= length 0) (- %+einval+))
           ((and (not anonymous) (null d)) (- %+ebadf+))
           ((and d (not (eq (%fdes-kind d) :file))) (- %+enodev+))
-          ((and d (/= 0 (logand offset 4095))) (- %+einval+))
+          ((and d (/= 0 (logand offset #.djos-constants:+hw-page-mask+))) (- %+einval+))
           ((and d (= (logand flags %+map-type+) %+map-shared+) (logtest prot %+prot-write+)) (- %+enodev+))
           (t (let* ((size (%page-up length))
                     (start (if fixed
                                address
                                (prog1 (process-map-next process)
-                                 (incf (process-map-next process) (+ size 4096))))))
-               (cond ((or (/= 0 (logand start 4095)) (>= (+ start size) %+user-limit+)) (- %+einval+))
+                                 (incf (process-map-next process) (+ size #.djos-constants:+hw-page-bytes+))))))
+               (cond ((or (/= 0 (logand start #.djos-constants:+hw-page-mask+)) (>= (+ start size) %+user-limit+)) (- %+einval+))
                      ((and (logtest flags %+map-fixed-noreplace+)
                            (find-if (lambda (v) (and (< (%vma-start v) (+ start size)) (< start (%vma-end v))))
                                     (process-maps process)))
@@ -1606,17 +1609,17 @@ was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last
                         start)))))))
 
 (defun %sys-munmap (process address length)
-  (cond ((or (/= 0 (logand address 4095)) (<= length 0)) (- %+einval+))
+  (cond ((or (/= 0 (logand address #.djos-constants:+hw-page-mask+)) (<= length 0)) (- %+einval+))
         (t (let ((end (+ address (%page-up length))))
-             (%user-unmap (process-space process) address (floor (- end address) 4096))
+             (%user-unmap (process-space process) address (floor (- end address) #.djos-constants:+hw-page-bytes+))
              (%vma-remove process address end)
              0))))
 
 (defun %sys-mprotect (process address length prot)
   "Changes the protection of the mapped part of the range; -ENOMEM when part of it is unmapped."
   (let ((end (+ address (%page-up length))) (protection (%linux-protection prot)))
-    (cond ((/= 0 (logand address 4095)) (- %+einval+))
-          ((do ((a address (+ a 4096))) ((>= a end) nil) (unless (%vma-at process a) (return t)))
+    (cond ((/= 0 (logand address #.djos-constants:+hw-page-mask+)) (- %+einval+))
+          ((do ((a address (+ a #.djos-constants:+hw-page-bytes+))) ((>= a end) nil) (unless (%vma-at process a) (return t)))
            (- %+enomem+))
           (t ;; each piece keeps its source (D88)
              (let ((pieces '()))
@@ -1655,7 +1658,7 @@ else it ends the process (NIL)."
                  (let* ((v (%vma-at process address))
                         (protection (if v (%vma-protection v) 0))
                         (space (process-space process))
-                        (page (logandc2 address 4095)))
+                        (page (logandc2 address #.djos-constants:+hw-page-mask+)))
                    (cond ((and v (logbitp 0 code) (logbitp 1 code) (logbitp 1 protection))
                           ;; a write to a page shared since a fork (D89): a frame of its own
                           (eql 1 (%user-unshare space page)))
@@ -2210,8 +2213,8 @@ on.  A \"#!\" script runs its interpreter."
           (%frame-set frame #.(djos-constants:frame-offset :rip) start)
           (%frame-set frame #.(djos-constants:frame-offset :rflags) #x202)
           (%frame-set frame #.(djos-constants:frame-offset :rsp) rsp)
-          (let ((image (- block 512)))
-            (dotimes (i 128) (%mem-set32 (+ image (* 4 i)) 0))
+          (let ((image (- block #.djos-constants:+user-fxsave-bytes+)))
+            (dotimes (i #.(/ djos-constants:+user-fxsave-bytes+ 4)) (%mem-set32 (+ image (* 4 i)) 0))
             (%mem-set32 image #x37F)                        ; FCW
             (%mem-set32 (+ image 24) #x1F80))               ; MXCSR
           ;; the old address space, once no thread runs in it
@@ -2394,8 +2397,9 @@ before, which its sigreturn restores.  -EINTR, or -EFAULT when MASK could not be
 
 (defun %fxsave-image (block)
   "The 512 bytes of ring 3's x87/SSE state, saved at the top of the thread's kernel stack."
-  (let ((b (make-array 512 :element-type '(unsigned-byte 8))))
-    (dotimes (i 128 b) (%put-u32 b (* 4 i) (%mem-ref32 (+ (- block 512) (* 4 i)))))))
+  (let ((b (make-array #.djos-constants:+user-fxsave-bytes+ :element-type '(unsigned-byte 8))))
+    (dotimes (i #.(/ djos-constants:+user-fxsave-bytes+ 4) b)
+      (%put-u32 b (* 4 i) (%mem-ref32 (+ (- block #.djos-constants:+user-fxsave-bytes+) (* 4 i)))))))
 
 (defun %push-signal-frame (task frame block signal action code address)
   "Builds Linux's rt_sigframe for SIGNAL on TASK's stack (its alternate stack for SA_ONSTACK) and
@@ -2408,7 +2412,7 @@ take it."
            (alternate (and (logtest flags %+sa-onstack+) (/= (%task-altstack-flags task) %+ss-disable+)
                            (not (%on-altstack-p task rsp))))
            (top (if alternate (+ (%task-altstack-sp task) (%task-altstack-size task)) (- rsp 128)))
-           (fpstate (logandc2 (- top 512) 63))
+           (fpstate (logandc2 (- top #.djos-constants:+user-fxsave-bytes+) 63))
            (start (- (logandc2 (- fpstate 440) 15) 8))
            (b (make-array 440 :element-type '(unsigned-byte 8) :initial-element 0))
            (vector (%mem-ref32 (+ block #.(djos-constants:thread-offset :fault)))))
@@ -2504,13 +2508,14 @@ to keep RAX as restored."
     (%frame-set frame #.(djos-constants:frame-offset :rflags) (logior #x202 (logand (%u64 b (+ 40 (* 8 17))) #x40DD5)))
     (let ((fpstate (%u64 b (+ 40 184))))
       (unless (eql fpstate 0)
-        (let ((image (%user-read space fpstate 512)))
+        (let ((image (%user-read space fpstate #.djos-constants:+user-fxsave-bytes+)))
           (unless image
             (%process-end process nil %+sigsegv+)
             (return-from %sys-sigreturn nil))
           (%put-u32 image 24 (logand (%u32 image 24) #xFFFF))   ; MXCSR: no reserved bit, or FXRSTOR faults
           (%put-u32 image 28 0)
-          (dotimes (i 128) (%mem-set32 (+ (- block 512) (* 4 i)) (%u32 image (* 4 i)))))))
+          (dotimes (i #.(/ djos-constants:+user-fxsave-bytes+ 4))
+            (%mem-set32 (+ (- block #.djos-constants:+user-fxsave-bytes+) (* 4 i)) (%u32 image (* 4 i)))))))
     (call-with-mutex
      (process-lock process)
      (lambda ()
@@ -2966,7 +2971,7 @@ included."
             (values entry '() 0))
       (let ((rsp (%initial-stack
                   space (cons path arguments) environment
-                  (list %+at-phdr+ phdr %+at-phent+ 56 %+at-phnum+ phnum %+at-pagesz+ 4096
+                  (list %+at-phdr+ phdr %+at-phent+ 56 %+at-phnum+ phnum %+at-pagesz+ #.djos-constants:+hw-page-bytes+
                         %+at-base+ interp-base %+at-flags+ 0 %+at-entry+ entry %+at-uid+ 0 %+at-euid+ 0
                         %+at-gid+ 0 %+at-egid+ 0 %+at-secure+ 0 %+at-hwcap+ (%cpuid 1 0 3) %+at-clktck+ 100)
                   exe))

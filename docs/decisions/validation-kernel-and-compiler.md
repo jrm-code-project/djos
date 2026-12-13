@@ -5,6 +5,25 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Kernel generator pilot (2026-12-13). `DJOS-KERNEL-SYS` emits the shared
+  page-table walks and register saves/restores at image construction time.
+  With the same genesis member, the printed LAP sequences and EFI bytes
+  matched the pre-refactor versions for all three ESP variants below.
+  Both assembler comparisons passed (4 checks), as did `kernel-probes`,
+  `memory-regions-smp`, `threads-smp`, `ring3-thread` and `disk-fixed-point`
+  (68 checks), including compiling the generators on DJOS.
+
+- Named layout constants (2026-12-13). Against `2cbcfec`, the changed Lisp
+  sources have 777 fewer numeric literals net (decimal, hex and binary
+  tokens outside strings and comments, excluding `constants-test.lisp`).
+  The collector's state and generation fields are local to the kernel;
+  paging, card barriers, frame regions, image and FASL records, keyboard
+  rings and FAT32 layouts use `DJOS-CONSTANTS`. All runtime COFF units
+  and three ESP kernel variants (no console, console, console with image
+  search) matched the baseline byte for byte, 23,742,382 bytes in total.
+  `--selfhost`: 840 host, 1,001 QEMU and 61 self-host checks passed,
+  including the compiler, runtime and disk fixed points.
+
 - D125, boot linker and final comparison (2026-12-13). With the same
   genesis bundle, console, ESP and image search, `kernel-program` emits
   6,789 instruction forms against 7,510 at `413840f` (exclude `:global`,

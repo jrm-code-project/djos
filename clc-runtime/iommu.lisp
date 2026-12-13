@@ -75,26 +75,29 @@ device can reach the tables that confine it (D113)."
   "The last-level table of the second-level tables at ROOT (LEVELS deep) for ADDRESS, made if absent."
   (let ((table root))
     (do ((level levels (- level 1))) ((= level 1) table)
-      (let* ((entry (+ table (* 8 (ldb (byte 9 (+ 12 (* 9 (- level 1)))) address))))
+      (let* ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+
+                                            (+ #.djos-constants:+hw-page-shift+
+                                               (* #.djos-constants:+pt-index-bits+ (- level 1))))
+                                      address))))
              (value (+ (%mem-ref32 entry) (ash (%mem-ref32 (+ entry 4)) 32))))
         (when (zerop (logand value 3))
           (setq value (logior (%iommu-page) 3))                     ; read, write
           (%mem-set64 entry value))
-        (setq table (logand value #xFFFFFFFFFF000))))))
+        (setq table (logand value #.djos-constants:+pte-frame-mask+))))))
 
 (defun %iommu-map (root levels start end)
   "Maps [START, END), 4 KiB-aligned, at its own addresses, read and write; the pages mapped."
   (let ((pages 0))
     (do ((a start)) ((>= a end) pages)
       (let ((leaf (%iommu-leaf-table root levels a))
-            (span-end (min end (* (+ (floor a #x200000) 1) #x200000))))
+            (span-end (min end (* (+ (floor a #.djos-constants:+large-page-bytes+) 1) #.djos-constants:+large-page-bytes+))))
         (do () ((>= a span-end))
-          (%mem-set64 (+ leaf (* 8 (ldb (byte 9 12) a))) (logior a 3))
+          (%mem-set64 (+ leaf (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ #.djos-constants:+hw-page-shift+) a))) (logior a 3))
           (incf pages)
-          (incf a 4096))))))
+          (incf a #.djos-constants:+hw-page-bytes+))))))
 
 (defun %iommu-console (field-offset)
-  (let ((a (+ (%static-base) 4096 field-offset)))
+  (let ((a (+ (%static-base) #.(djos-constants:static-offset :console) field-offset)))
     (+ (%mem-ref32 a) (ash (%mem-ref32 (+ a 4)) 32))))
 
 (defun %iommu-flush-caches ()
@@ -103,7 +106,7 @@ device can reach the tables that confine it (D113)."
 
 (defun %iommu-enable (u start end)
   "Gives unit U the one domain (ID 1) mapping [START, END) for every requester, and turns translation on."
-  (setf (%iommu-unit-registers u) (%map-mmio (%iommu-unit-base u) 4096))
+  (setf (%iommu-unit-registers u) (%map-mmio (%iommu-unit-base u) #.djos-constants:+hw-page-bytes+))
   (setf (%iommu-unit-cap u) (%iommu-ref64 u 8) (%iommu-unit-ecap u) (%iommu-ref64 u #x10))
   (let* ((cap (%iommu-unit-cap u))
          (sagaw (ldb (byte 5 8) cap))
@@ -144,7 +147,7 @@ REPORT-ABSENT is false; the listener calls it so, D112); once started, it only r
                (when report-absent (format t "~&DJOS: IOMMU: no DMAR table or no remapping unit~%"))
                nil)
               (t (let ((start (%iommu-console #.(djos-constants:console-offset :dma-base)))
-                       (end (logand (%iommu-console #.(djos-constants:console-offset :dma-limit)) (lognot 4095))))
+                       (end (logand (%iommu-console #.(djos-constants:console-offset :dma-limit)) (lognot #.djos-constants:+hw-page-mask+))))
                    (when (zerop start) (error "IOMMU: there is no DMA pool."))
                    (dolist (u units) (%iommu-enable u start end))
                    (setq %*iommu* units)
@@ -176,7 +179,7 @@ REPORT-ABSENT is false; the listener calls it so, D112); once started, it only r
               (let ((sid (ldb (byte 16 0) high)))
                 (push (list :unit (%iommu-unit-base u)
                             :source (format nil "~D:~D.~D" (ldb (byte 8 8) sid) (ldb (byte 5 3) sid) (ldb (byte 3 0) sid))
-                            :address (logand (%iommu-ref64 u record) (lognot 4095))
+                            :address (logand (%iommu-ref64 u record) (lognot #.djos-constants:+hw-page-mask+))
                             :reason (ldb (byte 8 32) high)
                             :write (not (logbitp 62 high)))
                       faults))

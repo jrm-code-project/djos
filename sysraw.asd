@@ -4,7 +4,7 @@
   :description "Machine-code templates for the SYS-RAW intrinsics"
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
-  :depends-on ("lap" "djos-let")
+  :depends-on ("lap" "djos-let" "djos-constants")
   :components ((:file "sysraw")))
 
 (defsystem "sysraw/test"

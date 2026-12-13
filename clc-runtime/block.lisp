@@ -16,7 +16,7 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defconstant %+sector-bytes+ 512)
+(defconstant %+sector-bytes+ #.djos-constants:+sector-bytes+)
 (defconstant %+block-buffer+ (* 64 1024) "Bytes of data in one request: 128 sectors.")
 
 (defstruct (block-device (:constructor %make-block-device (name queue sectors read-only vector request buffer))
