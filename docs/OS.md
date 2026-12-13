@@ -294,8 +294,8 @@ guard is a limit checked in software at each compiled function's entry,
 256 KiB above the stack's end: below it the function signals
 `control-stack-exhausted` (a STORAGE-CONDITION) on the thread's own stack,
 with the limit lowered to 32 KiB above the end while the handlers run, and an
-unwind above the soft limit re-arms it. Running out again, or pushing APPLY's
-arguments into the guard, ends the thread (thread 0 halts). The kernel's own
+unwind above the soft limit re-arms it; APPLY checks it before each argument it
+pushes. Running out again ends the thread (thread 0 halts). The kernel's own
 work on a thread's stack never reaches the guard: a first kernel-lock
 acquisition within 16 KiB of the stack's end, or an interrupt within 20 KiB of
 it, is an overflow taken before that work starts, and an interrupt cut short

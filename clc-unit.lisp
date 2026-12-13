@@ -285,7 +285,8 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
                 (pop :rbp)
                 (ret)
                 ;; CLC-STACK-EXHAUSTED (D115) is jumped to from a function's entry, inside its frame,
-                ;; when RSP is below the thread's stack limit: RAX = the function.  The first time
+                ;; or from APPLY's loop that pushes the arguments, when RSP is below the thread's
+                ;; stack limit.  The first time
                 ;; it lowers the limit to +STACK-HANDLER-LIMIT-BYTES+ above the stack's end, so that
                 ;; the handlers have room; running out again while they run clears it, and the
                 ;; kernel's reserves and the guard end the thread (D114).  If the handler returns,

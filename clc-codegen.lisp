@@ -1568,6 +1568,10 @@ inlining and macros may emit one %LAP form more than once in a unit."
     (incf *depth*)
     (emit `(mov :qword ,(slot count) 0)
           `(:label ,loop) `(cmp :rcx ,+nil+) `(je ,done)
+          ;; D115: a list longer than the stack holds signals CONTROL-STACK-EXHAUSTED before its
+          ;; pushes reach the guard
+          `(cmp :rsp ,(thread-operand (djos-constants:thread-offset :stack-limit)))
+          '(jb :clc-stack-exhausted)
           '(mov :r8 (@ (+ :rcx -7))) '(push :r8)
           '(mov :rcx (@ (+ :rcx 1)))
           `(add :qword ,(slot count) 2) `(jmp ,loop)

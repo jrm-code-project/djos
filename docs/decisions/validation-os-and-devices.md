@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- APPLY checks the stack limit (D115, 2026-12-13): CLC-QEMU `stack-exhausted` (10 checks, WHPX, 15 s).
+  - `(apply #'list (make-list 2000000))` (16 MB of arguments) signals CONTROL-STACK-EXHAUSTED and is
+    caught on thread 0 and on another thread, and the limit is armed again afterwards.
+  - Before, the pushes ran into the guard: the thread ended, and thread 0 halted. 400,000 arguments
+    fit in thread 0's 8 MiB stack.
+  - Also passed: the whole run (`--selfhost`), with no failures in any suite. CLC-QEMU had 906 checks
+    in 5 shards, `genesis-disk-listener` and `image-save-and-boot` among them. CLC-SELFHOST
+    `disk-fixed-point`, `genesis-disk-fixed-point` and `runtime-build-fixed-point` 52 passed, and so
+    did the host suites.
 - Stack overflow signals CONTROL-STACK-EXHAUSTED (D115, 2026-12-13): CLC-QEMU `stack-exhausted` (10 checks, WHPX, 10 s, `-smp 2`).
   - On thread 0 and on another thread, the same sequence gave
     `(T (:CAUGHT "CONTROL-STACK-EXHAUSTED" 0) T (:CAUGHT ...) :CLEANED (:CAUGHT ...) :GLOBAL T)`:

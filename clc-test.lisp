@@ -668,6 +668,9 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
                        (car cleaned)
                        (se-catch (lambda () (se-deep-bound 0)))
                        *se-special*
+                       (se-limit-armed-p)
+                       ;; APPLY's pushes are checked too
+                       (se-catch (lambda () (length (apply #'list (make-list 2000000)))))
                        (se-limit-armed-p))))
              (format t "~&SE-MAIN ~S~%" (se-checks))
              (format t "~&SE-THREAD ~S~%" (djos-system::join-thread (djos-system::make-thread #'se-checks)))
@@ -687,8 +690,8 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
                      (djos-system::%gc-verify) (djos-system::%interrupt-field 88)))
            :timeout 300 :qemu-arguments '("-smp" "2"))))
     (let ((caught "(:CAUGHT \"CONTROL-STACK-EXHAUSTED\" 0)"))
-      (is (search (format nil "SE-MAIN (T ~A T ~A :CLEANED ~A :GLOBAL T)" caught caught caught) output) "~A" output)
-      (is (search (format nil "SE-THREAD (T ~A T ~A :CLEANED ~A :GLOBAL T)" caught caught caught) output) "~A" output)
+      (is (search (format nil "SE-MAIN (T ~A T ~A :CLEANED ~A :GLOBAL T ~A T)" caught caught caught caught) output) "~A" output)
+      (is (search (format nil "SE-THREAD (T ~A T ~A :CLEANED ~A :GLOBAL T ~A T)" caught caught caught caught) output) "~A" output)
       (is (search "SE-UNHANDLED :DIED" output) "~A" output)
       (is (search "failed: Control stack exhausted" output) "~A" output)
       (is (search "SE-AGAIN :DIED" output) "~A" output)

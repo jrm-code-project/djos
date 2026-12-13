@@ -2152,8 +2152,8 @@ pseudo-atomic section with a raw pointer in a register, where no Lisp code may r
   dispatcher (`%syscall`, giving -EFAULT). Until now both caught only ERROR, and an unhandled
   STORAGE-CONDITION would have reached `%unhandled-condition`'s `%halt`.
 
-APPLY's and MULTIPLE-VALUE-CALL's argument pushes are not checked: pushing more than the stack holds
-still reaches the guard and ends the thread (D114).
+APPLY's loop that pushes a list's elements as arguments checks the limit before each push, so a list
+longer than the stack holds signals too. MULTIPLE-VALUE-CALL pushes at most `+values-slots+` values.
 
 The debugger's table of code names (debug.lisp `%*code-names*`) is made again whenever the number of
 linked units has changed since it was made, and it is boot state. Before, a function linked after
