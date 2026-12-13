@@ -5,6 +5,27 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- NT drivers, N1: the bridge (D120, 2026-12-13).
+  - CLC `nt-bridge-golden-bytes`: the 9 stubs in nt.lisp equal their LAP source.
+  - CLC-QEMU `nt-bridge` (11 checks), with `-smp 2` and a driver LAP assembles:
+    - DriverEntry's DbgPrint, with five arguments (one on the stack), formats `%s %d %x %wZ` into
+      "DjosTest: entry N1 -5 beef \Registry\...\Services\DjosBridge".
+    - IoCreateDevice, with seven arguments, makes `\Device\DjosTest`.
+    - An IOCTL comes back completed with each byte plus 1. The pool block holds the input over its
+      #x5A fill.
+    - An unknown IOCTL gives STATUS_INVALID_DEVICE_REQUEST.
+    - A driver loop of 40 rounds (pool allocate and free, DbgPrint, a Lisp export that collects)
+      leaves the pool as it was, with at least 40 collections.
+    - KeBugCheckEx unwinds the caller as `nt-bugcheck` #xDEAD (1 2 3 4). The next IOCTL is served.
+    - Five full collections run, and `%gc-verify` finds nothing, while another thread spins in the
+      driver. That thread then returns 7.
+    - A driver writing its own `.text` ends only its thread. The byte stays #x48.
+    - DriverUnload frees the block and deletes the device: the pool is back to its count.
+  - `nt-driver-entry`, `page-faults`, `memory-regions`, `memory-regions-smp`, `mapped-files`,
+    `threads`, `threads-smp`, `stack-guards`, `kernel-stops`, `stack-exhausted`,
+    `completion-ports`, `driver-failures` and `assembler-matches-lap-for-the-kernel` pass.
+  - Full run with `--selfhost` (WHPX): no failures. CLC-QEMU 946 checks in 5 shards; CLC 274; the
+    self-host fixed points 2, 3 and 53 checks.
 - NT drivers, N0: the PE loader (D119, 2026-12-13). CLC-QEMU `nt-driver-entry` (11 checks)
   builds a driver with LAP. LAP gained the NATIVE subsystem: `write-pe-image :native`, with
   `build-import-section` for ntoskrnl.exe and a `.reloc` section with one DIR64 entry. The test

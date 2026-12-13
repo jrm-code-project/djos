@@ -1508,7 +1508,8 @@ Lisp code (not kernel text) while static root slot 14 holds a function, goes to 
 the faulting instruction runs again if it returns.  The stub leaves the IST stack: it writes the
 error code, the address and the fault's interrupt frame (RIP, CS, RFLAGS, RSP, SS) below the
 thread's RSP and continues the thread at :REGION-FAULT-ENTRY with its registers as they were.  Any
-other fault goes on with RAX and RCX pushed, as before."
+other fault goes on with RAX and RCX pushed, as before; so does one taken while the thread runs a
+Windows driver (thread field :FOREIGN-SP not 0, D120), which D79 then treats as any other fault."
   `((push :rax)
     (push :rcx)
     (push :rdx)
@@ -1527,6 +1528,13 @@ other fault goes on with RAX and RCX pushed, as before."
     (and :ecx 15)
     (cmp :ecx ,djos-constants:+fun-lowtag+)
     (jne :isr-14-not-region)
+    ;; nor in a Windows driver (D120): its R13 is its own, and Lisp must not run on its alien stack
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :isr-14-lisp)
+    (mov :rdx ,(cpu-field :current-thread))
+    (cmp :qword (@ (+ :rdx ,(thread-offset :foreign-sp))) 0)
+    (jne :isr-14-not-region)
+    (:label :isr-14-lisp)
     ;; the thread's stack, from its RSP down: SS, RSP, RFLAGS, CS, RIP, the address, the error code
     (mov :rcx (@ (+ :rsp 56)))
     (sub :rcx 56)
@@ -5803,6 +5811,11 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (sub :rcx ,+user-area-bytes+)
       (:label :gc-thread-stack-limit)
       (push :rcx)
+      ;; a thread running a Windows driver (D120) is scanned from the Lisp RSP it left, not from the
+      ;; frame its park saved on the alien stack: the driver's frames hold no Lisp references
+      (mov :rsi (@ (+ :rax ,(thread-offset :foreign-sp))))
+      (test :rsi :rsi)
+      (jne :gc-thread-stack-loop)
       (mov :rsi (@ (+ :rax ,(thread-offset :saved-context))))
       (:label :gc-thread-stack-loop)
       (cmp :rsi (@ :rsp))

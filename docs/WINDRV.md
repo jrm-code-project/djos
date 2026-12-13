@@ -182,6 +182,20 @@ Exports that are pure raw functions (`READ_REGISTER_ULONG`, `KeGetCurrentIrql`,
 leaf stubs with no state transition and no register save beyond what they
 clobber; this keeps hot paths cheap. A leaf stub is `define-leaf-export`.
 
+**As built (DECISIONS.md D120).** The stub does not call Lisp from the driver's
+side. A Lisp export's stub is `mov eax, index; jmp EXPORT-COMMON`, and EXPORT-COMMON:
+- saves the callee-saved registers and the FXSAVE image on the alien stack, with
+  the four register arguments below them (the export frame);
+- reloads R12, R13 and R15;
+- returns to the Lisp that entered the driver (the bridge call's own return),
+  with the frame.
+
+That Lisp calls the export's function, which reads its arguments with
+`nt-argument`, and a RESUME stub takes the result back into the driver. No
+dispatcher needs a fixed root, and the export's Lisp frames sit on the
+thread's stack exactly where the driver was entered. Leaf exports are byte
+lists checked against LAP source (12.2).
+
 ### 4.4 Stacks
 A driver runs on the thread's **alien stack** (THREADS.md 5), (1 MiB, so no
 enlargement is needed); NT calls are limited to an enforced budget of
@@ -199,6 +213,13 @@ the CPU's 16 KiB interrupt stack (OS.md 4.3), so ISRs must be shallow;
 deeper work belongs in the DPC, which runs on the alien stack.
 
 ### 4.5 Thread state
+**As built (DECISIONS.md D120)** there is no separate state. A thread inside a
+driver has thread field `:foreign-sp` set. Like any thread outside kernel text
+and pseudo-atomic sections, it is preempted and parked by a stop. The collector
+scans its stack from `:foreign-sp`. EXPORT-COMMON clears the field before any
+Lisp runs, so the steps below come down to that, and to parking at the next
+interrupt like any running Lisp. The design as first written:
+
 A thread inside a driver is `FOREIGN` (OS.md 6.1, THREADS.md 10) and counts as
 parked for the collector (OS.md 8). When the driver calls an export that
 needs Lisp (anything that allocates, takes a Lisp lock, or touches a heap

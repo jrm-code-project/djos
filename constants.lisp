@@ -406,7 +406,7 @@ exiting thread in the first 4 KiB, then the idle thread's 16 KiB stack (top at #
 (defparameter *thread-fields*
   '(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
     :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
-    :wake #x60 :signal #x64 :gc-inhibit #x68 :fault #x78 :kill #x7C :cons-start #x80 :fault-code #x88 :fault-address #x90 :stack-limit #x98
+    :wake #x60 :signal #x64 :foreign-sp #x68 :fault #x78 :kill #x7C :cons-start #x80 :fault-code #x88 :fault-address #x90 :stack-limit #x98
     :control-stack-high #xA0 :control-stack-guard #xA8 :cr3 #xB0 :fs-base #xB8 :cpu #xC0
     :wait-address #xC8 :wait-value #xD0 :wait-deadline #xD8 :saved-context #xE0 :thread-id #xE8 :state #xEC :runlight #x70
     :next-thread #xF0 :prev-thread #xF8)
@@ -420,7 +420,9 @@ code) and :FAULT-ADDRESS (CR2); :KILL (32 bits), once not 0, ends it at its next
 (D86).  :SIGNAL (32 bits), once not 0, sends its next return to ring 3 to the system-call function
 instead, to deliver a signal; :WAKE (32 bits) is the word its waits in Lisp block on (D87).  :STACK-LIMIT (D115) is the
 lowest RSP a compiled function may be entered with (0: no limit): +STACK-SOFT-LIMIT-BYTES+ above the
-stack's end, +STACK-HANDLER-LIMIT-BYTES+ while CONTROL-STACK-EXHAUSTED is handled.")
+stack's end, +STACK-HANDLER-LIMIT-BYTES+ while CONTROL-STACK-EXHAUSTED is handled.  :FOREIGN-SP
+(D120, WINDRV.md 4.4) is not 0 while the thread runs a Windows driver on its alien stack: the Lisp
+RSP it left, where a collection scans its stack from.")
 
 (defun thread-offset (field)
   (%field-offset *thread-fields* field "thread"))
