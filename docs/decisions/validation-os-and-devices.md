@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Server-side TCP (D102, 2026-12-13; M9): CLC-QEMU `tcp-server` (15 checks, WHPX, 41 s).
+  - QEMU forwards a free host port to the guest's port 7000, and a host thread connects.
+  - A line was echoed. The guest saw the peer as 10.0.2.2, a second `tcp-listen` on the port was
+    refused, and the connection ended `(:CLOSED NIL)`.
+  - 300,000 bytes went to the guest, ending with the host's FIN, and arrived with no bad byte. The
+    guest's 300,000 bytes reached the host intact.
+  - Three connections waited in the listener's queue before any was accepted.
+  - After `tcp-unlisten`, `tcp-accept` was refused and the host's next connection got no answer
+    but the reset.
+  - Also passed: `tcp-connections` 9 and CLC-SELFHOST `runtime-build-fixed-point` 49.
 - M8's exit (D101, 2026-12-13): CLC-QEMU `m8-exit` (18 checks, WHPX).
   - A listener session on 2 GiB saved a 24.7 MB executable image on the data disk.
   - Alone on a disk, it booted on 2 GiB: heap moved by -683,134,976 (conses) and -687,828,992

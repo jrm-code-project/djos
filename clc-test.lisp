@@ -2029,6 +2029,157 @@ itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt.
         (dolist (peer peers) (ignore-errors (funcall (sock "SOCKET-CLOSE") (tcp-peer-socket peer))))
         (funcall (sock "SOCKET-CLOSE") listener)))))
 
+;;; ---- server-side TCP (M9): the guest listens, a host thread connects through QEMU's port forwarding
+
+(defun host-tcp-exchange (port send &key half-close (timeout 60))
+  "Connects to PORT on 127.0.0.1, sends the bytes SEND (then shuts its side down when HALF-CLOSE),
+and reads until the peer closes or TIMEOUT seconds pass; the bytes received, or :ERROR."
+  (handler-case
+      (let ((socket (make-instance (sock "INET-SOCKET") :type :stream :protocol :tcp))
+            (all (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
+            (buffer (make-array 65536 :element-type '(unsigned-byte 8)))
+            (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
+        (unwind-protect
+             (progn
+               (funcall (sock "SOCKET-CONNECT") socket #(127 0 0 1) port)
+               (let next ((offset 0))
+                 (when (< offset (length send))
+                   (next (+ offset (funcall (sock "SOCKET-SEND") socket
+                                            (subseq send offset (min (length send) (+ offset 16384))) nil)))))
+               (when half-close (funcall (sock "SOCKET-SHUTDOWN") socket :direction :output))
+               (funcall (fdefinition (list 'setf (sock "NON-BLOCKING-MODE"))) t socket)
+               (do () ((> (get-internal-real-time) deadline) all)
+                 (multiple-value-bind (data length) (funcall (sock "SOCKET-RECEIVE") socket buffer 65536)
+                   (cond ((and data length (< 0 length 65537))
+                          (dotimes (i length) (vector-push-extend (aref buffer i) all)))
+                         ((and data (eql length 0)) (return all))
+                         (t (sleep 0.02))))))
+          (ignore-errors (funcall (sock "SOCKET-CLOSE") socket))))
+    (error () :error)))
+
+(defun octets-string (octets)
+  (if (vectorp octets) (map 'string #'code-char octets) (princ-to-string octets)))
+
+(defun pattern-octets (n multiplier addend)
+  (let ((v (make-array n :element-type '(unsigned-byte 8))))
+    (dotimes (i n v) (setf (aref v i) (mod (+ (* multiplier i) addend) 256)))))
+
+(defun tcp-server-client (port)
+  "The host's side of TCP-SERVER: a plist of what each exchange received."
+  (let ((results '()) (ascii (lambda (s) (map '(vector (unsigned-byte 8)) #'char-code s))))
+    ;; 1: a line echoed; tried again while the guest does not listen yet (its RST closes the connection)
+    (let ((deadline (+ (get-internal-real-time) (* 300 internal-time-units-per-second))))
+      (do ((answer (host-tcp-exchange port (funcall ascii (format nil "hello~%")))
+                   (host-tcp-exchange port (funcall ascii (format nil "hello~%")))))
+          ((or (and (vectorp answer) (plusp (length answer))) (> (get-internal-real-time) deadline))
+           (push (octets-string answer) results) (push :echo results))
+        (sleep 0.5)))
+    ;; 2: 300000 bytes to the guest, then the host's FIN
+    (push (octets-string (host-tcp-exchange port (pattern-octets 300000 13 5) :half-close t)) results)
+    (push :upload results)
+    ;; 3: 300000 bytes from the guest
+    (let ((data (host-tcp-exchange port #())))
+      (push (if (vectorp data) (list (length data) (count nil (map 'list #'= data (pattern-octets (length data) 7 3)))) data)
+            results)
+      (push :download results))
+    ;; 4: three connections waiting in the listener's queue at once
+    (let ((threads (mapcar (lambda (name)
+                             (sb-thread:make-thread
+                              (lambda () (octets-string (host-tcp-exchange port (funcall ascii (format nil "~A~%" name)))))))
+                           '("one" "two" "three"))))
+      (push (mapcar #'sb-thread:join-thread threads) results)
+      (push :queued results))
+    ;; 5: after TCP-UNLISTEN the port refuses
+    (push (let ((answer (host-tcp-exchange port (funcall ascii (format nil "late~%")) :timeout 20)))
+            (if (or (eq answer :error) (zerop (length answer))) :refused (octets-string answer)))
+          results)
+    (push :refused results)
+    results))                           ; pushed value then key: a plist
+
+(test tcp-server
+  "The guest listens on port 7000, which QEMU forwards from a host port, and a host thread connects:
+a line echoed (the peer's address and port, a second listen on the port refused); 300000 bytes to
+the guest ending with the host's FIN; 300000 bytes from it; three connections queued before the
+guest accepts any; after TCP-UNLISTEN, a connection refused."
+  (require :sb-bsd-sockets)
+  (let* ((port (unused-tcp-port))
+         (client (sb-thread:make-thread (lambda () (tcp-server-client port)) :name "tcp-server client"))
+         (output
+           (boot-split
+            '((in-package "DJOS-CL-USER")
+              (defun bytes-of (string) (map '(vector (unsigned-byte 8)) #'char-code string))
+              (defun read-line-bytes (s)
+                (let ((chars '()))
+                  (do ((b (read-byte s nil nil) (read-byte s nil nil)))
+                      ((or (null b) (= b 10)) (coerce (nreverse chars) 'string))
+                    (push (code-char b) chars))))
+              (djos-system::network-start)
+              (let ((l (djos-system::tcp-listen 7000)))
+                (format t "~&SLISTEN ~D~%" (djos-system::tcp-listener-port l))
+                (format t "~&SAGAIN ~A~%" (handler-case (progn (djos-system::tcp-listen 7000) "LISTENING")
+                                            (error () "REFUSED")))
+                ;; 1: echo
+                (let* ((c (djos-system::tcp-accept l :timeout 300))
+                       (s (djos-system::tcp-connection-stream c)))
+                  (format t "~&SPEER ~A~%" (djos-system::tcp-connection-peer c))
+                  (let ((line (read-line-bytes s)))
+                    (write-sequence (bytes-of (format nil "hello from djos: ~A~%" line)) s)
+                    (close s))
+                  (format t "~&SSTATE ~S~%" (multiple-value-list (djos-system::tcp-connection-state c))))
+                ;; 2: upload, to the host's FIN
+                (let ((c (djos-system::tcp-accept l :timeout 120))
+                      (buffer (make-array 65536 :element-type '(unsigned-byte 8))) (n 0) (bad 0))
+                  (do ((k (djos-system::tcp-read c buffer) (djos-system::tcp-read c buffer))) ((zerop k))
+                    (dotimes (i k) (unless (= (aref buffer i) (mod (+ (* 13 (+ n i)) 5) 256)) (incf bad)))
+                    (incf n k))
+                  (format t "~&SUPLOAD ~D ~D~%" n bad)
+                  (djos-system::tcp-write c (bytes-of (format nil "GOT ~D ~D~%" n bad)))
+                  (djos-system::tcp-close c))
+                ;; 3: download
+                (let ((c (djos-system::tcp-accept l :timeout 120))
+                      (data (make-array 300000 :element-type '(unsigned-byte 8))))
+                  (dotimes (i 300000) (setf (aref data i) (mod (+ (* 7 i) 3) 256)))
+                  (djos-system::tcp-write c data)
+                  (djos-system::tcp-close c :timeout 30)
+                  (format t "~&SDOWNLOAD ~S~%" (multiple-value-list (djos-system::tcp-connection-state c))))
+                ;; 4: three queued before any is accepted
+                (djos-system::%net-wait (lambda () (>= (length (djos-system::%listener-queue l)) 3)) 120000)
+                (format t "~&SQUEUED ~D~%" (length (djos-system::%listener-queue l)))
+                (let ((cs (list (djos-system::tcp-accept l :timeout 10) (djos-system::tcp-accept l :timeout 10)
+                                (djos-system::tcp-accept l :timeout 10))))
+                  (djos-system::tcp-unlisten l)
+                  (format t "~&SACCEPT-CLOSED ~A~%" (handler-case (progn (djos-system::tcp-accept l :timeout 1) "ACCEPTED")
+                                                      (error () "REFUSED")))
+                  (dolist (c cs)
+                    (let* ((s (djos-system::tcp-connection-stream c)) (line (read-line-bytes s)))
+                      (write-sequence (bytes-of (format nil "ACK ~A~%" line)) s)
+                      (close s))))
+                ;; 5: the host's late connection is refused while the network runs
+                (djos-system::%net-wait (lambda () nil) 15000)
+                (format t "~&SDONE~%")))
+            :timeout 600
+            :qemu-arguments (list "-netdev" (format nil "user,id=net0,hostfwd=tcp:127.0.0.1:~D-:7000" port)
+                                  "-device" "virtio-net-pci,netdev=net0,disable-legacy=on")))
+         (host (sb-thread:join-thread client :default :timeout)))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (has "SLISTEN 7000")
+      (has "SAGAIN REFUSED")
+      (has "SPEER 10.0.2.2")
+      (has "SSTATE (:CLOSED NIL)")
+      (has "SUPLOAD 300000 0")
+      (has "SDOWNLOAD (:CLOSED NIL)")
+      (has "SQUEUED 3")
+      (has "SACCEPT-CLOSED REFUSED")
+      (has "SDONE"))
+    (is (listp host) "the host's client: ~S" host)
+    (when (listp host)
+      (is (equal (getf host :echo) (format nil "hello from djos: hello~%")) "echo: ~S" (getf host :echo))
+      (is (equal (getf host :upload) (format nil "GOT 300000 0~%")) "upload: ~S" (getf host :upload))
+      (is (equal (getf host :download) '(300000 0)) "download: ~S" (getf host :download))
+      (is (equal (getf host :queued) (mapcar (lambda (n) (format nil "ACK ~A~%" n)) '("one" "two" "three")))
+          "queued: ~S" (getf host :queued))
+      (is (eq (getf host :refused) :refused) "after unlisten: ~S" (getf host :refused)))))
+
 ;;; ---- block devices (M6): virtio-blk on a raw disk file
 
 (defun test-disk-byte (sector offset) (mod (+ (* sector 7) offset) 251))

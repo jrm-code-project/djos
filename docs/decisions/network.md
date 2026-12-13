@@ -336,3 +336,38 @@ already there.
 **Amended (D68).** A GPADL body the host did not take was ignored, so a boot could lose its
 receive buffer for good. `%hv-post` now backs off on full message buffers, and `%hv-gpadl` reports
 why it failed (storage-and-images.md D68, "Also").
+
+## D102. Server-side TCP: listeners, a backlog, accept (STRATEGY.md M9; D44)
+**Problem.** M9's exit has the system serve a network request, but DJOS's TCP (D44) only opened
+connections. Any server (an HTTP responder, a remote listener) needs passive opens.
+
+**Decision.** net.lisp gains listeners on the same transmission control blocks as before.
+- `(tcp-listen port &key (backlog 16))` makes a `%listener` on the interface. A port already
+  listened on is an error, and ephemeral ports for `tcp-connect` skip listened ones.
+- **A SYN to a listened port** that belongs to no connection, without ACK or RST, makes a `%tcb` in
+  `:syn-received`: ISS from the TSC, RCV.NXT past the SYN, the peer's MSS and window. It answers
+  SYN-ACK with DJOS's MSS option, kept for retransmission like any SYN.
+  - A repeated SYN gets the SYN-ACK again.
+  - An ACK of anything but SND.NXT gets a RST with that sequence number.
+  - A RST forgets the connection, and the listener goes on.
+  - The acceptable ACK makes the connection established and appends it to the listener's queue.
+    The segment's data and FIN are then handled as in any synchronized state.
+  - An acknowledged SYN now counts as one sequence number when unacknowledged segments are
+    dropped.
+- **Backlog.** A connection belongs to its listener (`%tcb-listener`) until it is accepted. A SYN
+  arriving while `backlog` connections, half-open or queued, wait is dropped silently, and the peer
+  sends it again.
+- `(tcp-accept listener &key timeout)` returns the oldest queued connection, waiting through
+  `%net-wait` (which also runs the retransmission timers); NIL when the timeout (NIL: for ever)
+  passes. A connection the peer has since closed or reset is still returned, with what it sent.
+- `(tcp-unlisten listener)` closes the port again (a later SYN gets a RST) and resets the
+  connections not yet accepted. `tcp-accept` on a closed listener is an error.
+- `tcp-connection-stream` makes the binary stream of `open-tcp-stream` over any connection, and
+  `tcp-connection-peer` gives the other end's address and port.
+
+**Departures.** No TIME-WAIT (a closed connection is forgotten once both FINs are acknowledged), and
+no SYN cookies. The network is still driven by whichever thread waits on it, with no lock, so one
+thread at a time must use it: accepting on one thread and serving on others needs a lock around the
+interface first.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

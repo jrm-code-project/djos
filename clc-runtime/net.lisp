@@ -14,7 +14,7 @@
 ;;; interface's address, netmask, gateway and DNS server, unless it is given an address.
 ;;;
 ;;; Above IPv4: UDP (ports with receive queues), the DHCP client, a DNS resolver (A records) and TCP,
-;;; client side (connections opened by TCP-CONNECT).
+;;; connections opened by TCP-CONNECT and accepted from TCP-LISTEN's listeners.
 
 (in-package "DJOS-SYSTEM")
 
@@ -333,6 +333,7 @@ complement sum of its 16-bit words."
   (dns-cache (make-hash-table :test 'equal))   ; lower-case name -> (address expiry-time)
   (lease nil)                           ; the DHCP lease in seconds, or NIL for a static address
   (tcp '())                             ; the TCP connections (%TCB) not yet closed
+  (listeners '())                       ; the listening TCP ports (%LISTENER)
   (frames-in 0) (frames-out 0))
 
 (defvar %*interface* nil "The network interface once NETWORK-START has found one, else NIL.")
@@ -791,15 +792,18 @@ value) or no server answers (:NO-ANSWER)."
                        (return-from resolve-host (values (first addresses) addresses))))))))
         (udp-close local)))))
 
-;;; ---- TCP (RFC 9293), client side: connections that TCP-CONNECT opens
+;;; ---- TCP (RFC 9293): connections that TCP-CONNECT opens and that TCP-ACCEPT takes from a listener
 ;;;
 ;;; A connection is a transmission control block, a %TCB.  Segments are sent at once (no Nagle, no
 ;;; delayed ACK); every segment that takes sequence space waits in UNACKED until it is acknowledged,
 ;;; and the oldest is sent again when its retransmission timeout passes (doubling, from 1 s, at most
 ;;; 8 times).  Received data is taken in order only, into a buffer of %+TCP-BUFFER+ bytes whose free
 ;;; space is the advertised window; a segment out of order is dropped and acknowledged, which asks
-;;; for the missing data again.  There is no window scaling, SACK or timestamps, no TIME-WAIT (a
-;;; connection is forgotten once both FINs are acknowledged) and no listening.
+;;; for the missing data again.  There is no window scaling, SACK or timestamps, and no TIME-WAIT (a
+;;; connection is forgotten once both FINs are acknowledged).  A listener (TCP-LISTEN) answers a SYN
+;;; to its port with SYN-ACK; the connection, in SYN-RECEIVED, joins the listener's queue once its
+;;; SYN is acknowledged, and TCP-ACCEPT takes it from there.  At most BACKLOG connections wait,
+;;; half-open or queued; a SYN beyond that is dropped, and the peer sends it again.
 
 (defconstant %+ip-tcp+ 6)
 (defconstant %+tcp-buffer+ 65535 "Bytes a connection buffers for TCP-READ: the largest window.")
@@ -815,7 +819,8 @@ value) or no server answers (:NO-ANSWER)."
 
 (defstruct (%tcb (:constructor %make-tcb (interface local-port remote remote-port)))
   interface local-port remote remote-port
-  (state :closed)       ; :syn-sent :established :fin-wait :close-wait :closing :closed
+  (state :closed)       ; :syn-sent :syn-received :established :fin-wait :close-wait :closing :closed
+  (listener nil)        ; the %LISTENER of a connection not yet accepted, else NIL
   (snd-una 0)           ; the oldest sequence number not acknowledged
   (snd-nxt 0)           ; the next sequence number to send
   (snd-wnd 0)           ; the peer's window
@@ -908,9 +913,64 @@ of 4); it acknowledges RCV-NXT whenever FLAGS has ACK."
                                           (= (%tcb-remote-port c) source-port)))
                          (%interface-tcp interface))))
       (cond ((< header 20))
-            ((null tcb) (%tcp-reset-reply interface source destination segment flags seq ack length))
+            ((null tcb)
+             (let ((listener (and (= (logand flags (logior %+tcp-syn+ %+tcp-ack+ %+tcp-rst+)) %+tcp-syn+)
+                                  (find port (%interface-listeners interface) :key #'%listener-port))))
+               (if listener
+                   (%tcp-listener-syn listener source source-port seq window segment header)
+                   (%tcp-reset-reply interface source destination segment flags seq ack length))))
             ((eq (%tcb-state tcb) :syn-sent) (%tcp-syn-sent tcb flags seq ack window segment header))
+            ((eq (%tcb-state tcb) :syn-received) (%tcp-syn-received tcb flags seq ack window data))
             (t (%tcp-synchronized tcb flags seq ack window data))))))
+
+(defun %tcp-mss-octets ()
+  "The MSS option DJOS sends with SYN: 1460 bytes."
+  (let ((o (make-array 4 :element-type '(unsigned-byte 8))))
+    (setf (aref o 0) 2 (aref o 1) 4 (aref o 2) 5 (aref o 3) 180)
+    o))
+
+(defstruct (%listener (:constructor %make-listener (interface port backlog)))
+  interface port backlog
+  (queue '())           ; connections established and not yet accepted, oldest first
+  (open t))
+
+(defun %listener-waiting (listener)
+  "The connections of LISTENER not yet accepted: half-open, or queued."
+  (count listener (%interface-tcp (%listener-interface listener)) :key #'%tcb-listener))
+
+(defun %tcp-listener-syn (listener source source-port seq window segment header)
+  "A SYN to the port of LISTENER: a new connection in SYN-RECEIVED that answers SYN-ACK, unless
+BACKLOG connections already wait (then the SYN is dropped and the peer tries again)."
+  (when (< (%listener-waiting listener) (%listener-backlog listener))
+    (let* ((interface (%listener-interface listener))
+           (tcb (%make-tcb interface (%listener-port listener) source source-port))
+           (iss (logand (* 4 (%read-tsc)) #xFFFFFFFF)))
+      (setf (%tcb-listener tcb) listener
+            (%tcb-state tcb) :syn-received
+            (%tcb-snd-una tcb) iss (%tcb-snd-nxt tcb) iss
+            (%tcb-rcv-nxt tcb) (%seq+ seq 1)
+            (%tcb-snd-wnd tcb) window
+            (%tcb-mss tcb) (min 1460 (or (%tcp-mss-option segment header) 536)))
+      (push tcb (%interface-tcp interface))
+      (%tcp-transmit tcb (logior %+tcp-syn+ %+tcp-ack+) #() (%tcp-mss-octets)))))
+
+(defun %tcp-syn-received (tcb flags seq ack window data)
+  (cond ((logtest flags %+tcp-rst+)
+         ;; the peer gave up: forget the connection (the listener goes on)
+         (when (%seq<= (%tcb-rcv-nxt tcb) seq) (%tcp-end tcb nil)))
+        ((logtest flags %+tcp-syn+)
+         ;; the SYN again: our SYN-ACK was lost
+         (when (= (%seq+ seq 1) (%tcb-rcv-nxt tcb))
+           (%tcp-output tcb (logior %+tcp-syn+ %+tcp-ack+) (%tcb-snd-una tcb) #() (%tcp-mss-octets))))
+        ((not (logtest flags %+tcp-ack+)))
+        ((/= ack (%tcb-snd-nxt tcb))
+         (%tcp-output tcb %+tcp-rst+ ack #()))
+        (t
+         ;; established: queued for TCP-ACCEPT, then the segment's data and FIN as in any state
+         (let ((listener (%tcb-listener tcb)))
+           (setf (%tcb-state tcb) :established (%tcb-snd-wnd tcb) window)
+           (setf (%listener-queue listener) (append (%listener-queue listener) (list tcb)))
+           (%tcp-synchronized tcb flags seq ack window data)))))
 
 (defun %tcp-syn-sent (tcb flags seq ack window segment header)
   (let ((acceptable (and (logtest flags %+tcp-ack+) (= ack (%tcb-snd-nxt tcb)))))
@@ -946,6 +1006,7 @@ of 4); it acknowledges RCV-NXT whenever FLAGS has ACK."
                (%tcb-unacked tcb)
                (remove-if (lambda (u)
                             (let ((end (%seq+ (first u) (+ (length (third u))
+                                                            (if (logtest (second u) %+tcp-syn+) 1 0)
                                                             (if (logtest (second u) %+tcp-fin+) 1 0)))))
                               (%seq<= end ack)))
                           (%tcb-unacked tcb))))
@@ -995,7 +1056,8 @@ a connection after 8 tries."
 
 (defun %tcp-local-port (interface)
   (let ((port (+ 49152 (mod (%read-tsc) 16000))))
-    (do () ((not (find port (%interface-tcp interface) :key #'%tcb-local-port)))
+    (do () ((not (or (find port (%interface-tcp interface) :key #'%tcb-local-port)
+                     (find port (%interface-listeners interface) :key #'%listener-port))))
       (setq port (+ 49152 (mod (+ port 1) 16000))))
     port))
 
@@ -1014,7 +1076,7 @@ the connection, or an error if it is refused or not answered within TIMEOUT seco
          (iss (logand (* 4 (%read-tsc)) #xFFFFFFFF)))
     (setf (%tcb-snd-una tcb) iss (%tcb-snd-nxt tcb) iss (%tcb-state tcb) :syn-sent)
     (push tcb (%interface-tcp interface))
-    (%tcp-transmit tcb %+tcp-syn+ #() (coerce '(2 4 5 180) '(vector (unsigned-byte 8))))   ; MSS 1460
+    (%tcp-transmit tcb %+tcp-syn+ #() (%tcp-mss-octets))
     (%net-wait (lambda () (not (eq (%tcb-state tcb) :syn-sent))) (* 1000 timeout) interface)
     (when (eq (%tcb-state tcb) :syn-sent)
       (%tcp-end tcb :timed-out))
@@ -1099,6 +1161,53 @@ connection is reset.  Returns T."
   "The state of the connection TCB, a keyword, and why it ended, if it has."
   (values (%tcb-state tcb) (%tcb-error tcb)))
 
+(defun tcp-connection-peer (tcb)
+  "The address (a dotted-quad string) and port of the other end of the connection TCB."
+  (values (ip-address-string (%tcb-remote tcb)) (%tcb-remote-port tcb)))
+
+(defun tcp-listen (port &key (backlog 16))
+  "Listens for TCP connections to PORT on the interface; a listener for TCP-ACCEPT.  At most BACKLOG
+connections wait to be accepted (half-open ones included); TCP-UNLISTEN stops listening."
+  (let ((interface (%interface)))
+    (unless (and (integerp port) (< 0 port 65536)) (error "~S is not a TCP port." port))
+    (when (find port (%interface-listeners interface) :key #'%listener-port)
+      (error "TCP port ~D is already listened on." port))
+    (let ((listener (%make-listener interface port (max 1 backlog))))
+      (push listener (%interface-listeners interface))
+      listener)))
+
+(defun tcp-accept (listener &key timeout)
+  "The oldest connection to LISTENER not yet accepted, waiting for one up to TIMEOUT seconds (NIL:
+for ever); NIL when the time passes.  The peer may already have closed or reset the connection: what
+it sent can still be read."
+  (let ((interface (%listener-interface listener))
+        (deadline (and timeout (+ (get-internal-real-time) (* 1000 timeout)))))
+    (do () ((%listener-queue listener))
+      (unless (%listener-open listener) (error "The TCP listener on port ~D is closed." (%listener-port listener)))
+      (let ((left (if deadline (- deadline (get-internal-real-time)) 60000)))
+        (when (<= left 0) (return-from tcp-accept nil))
+        (%net-wait (lambda () (or (%listener-queue listener) (not (%listener-open listener))))
+                   (min left 60000) interface)))
+    (let ((tcb (pop (%listener-queue listener))))
+      (setf (%tcb-listener tcb) nil)
+      tcb)))
+
+(defun tcp-unlisten (listener)
+  "Stops LISTENER: its port refuses connections again, and those not yet accepted are reset.  T."
+  (let ((interface (%listener-interface listener)))
+    (setf (%listener-open listener) nil
+          (%interface-listeners interface) (remove listener (%interface-listeners interface))
+          (%listener-queue listener) '())
+    (dolist (tcb (%interface-tcp interface))
+      (when (eq (%tcb-listener tcb) listener)
+        (setf (%tcb-listener tcb) nil)
+        (tcp-abort tcb)))
+    t))
+
+(defun tcp-listener-port (listener)
+  "The port LISTENER listens on."
+  (%listener-port listener))
+
 ;;; ---- TCP streams: a binary stream ((UNSIGNED-BYTE 8)) over a connection, buffered both ways
 
 (defstruct (%tcp-stream (:include stream) (:constructor %make-tcp-stream (connection timeout)))
@@ -1123,10 +1232,15 @@ connection is reset.  Returns T."
       (tcp-write (%tcp-stream-connection s) (%tcp-stream-output s) :end fill))))
 
 (defun open-tcp-stream (host port &key (timeout 60) (connect-timeout 10))
-  "A bidirectional binary stream of (UNSIGNED-BYTE 8) over a new TCP connection to PORT on HOST.
+  "A bidirectional binary stream of (UNSIGNED-BYTE 8) over a new TCP connection to PORT on HOST
+(TCP-CONNECTION-STREAM)."
+  (tcp-connection-stream (tcp-connect host port :timeout connect-timeout) :timeout timeout))
+
+(defun tcp-connection-stream (connection &key (timeout 60))
+  "A bidirectional binary stream of (UNSIGNED-BYTE 8) over CONNECTION (from TCP-CONNECT or TCP-ACCEPT).
 Output is buffered until FINISH-OUTPUT or FORCE-OUTPUT (or a full buffer); a read waits up to TIMEOUT
 seconds.  CLOSE sends what is buffered and closes the connection."
-  (let ((s (%make-tcp-stream (tcp-connect host port :timeout connect-timeout) timeout)))
+  (let ((s (%make-tcp-stream connection timeout)))
     (setf (stream-etype s) '(unsigned-byte 8)
           (stream-in s) (lambda () (%tcps-next-byte s))
           (stream-out s) (lambda (byte)
@@ -1157,5 +1271,6 @@ seconds.  CLOSE sends what is buffered and closes the connection."
 
 (import '(network-start network-status ping arp-resolve resolve-host udp-open udp-close udp-send udp-receive
           tcp-connect tcp-write tcp-read tcp-close tcp-abort tcp-connection-state open-tcp-stream
+          tcp-listen tcp-accept tcp-unlisten tcp-listener-port tcp-connection-peer tcp-connection-stream
           ip-address-string parse-ip-address)
         "COMMON-LISP-USER")

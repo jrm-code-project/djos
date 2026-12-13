@@ -131,6 +131,7 @@ subject, or in a new file listed here.
 | D99 | Image-only disks (built): a FAT32 boot volume holding only the kernel a version 3 image carries, as `\EFI\BOOT\BOOTX64.EFI`, and the image as `\djos.core`; no initrd, no fallback; written by the host (`build-image-disk!`) or by the target onto a block device (`save-image-disk`, over `format-boot-disk`'s GPT and FAT32 ESP) | [storage-and-images.md](decisions/storage-and-images.md) |
 | D100 | Executable images (built): `save-lisp-and-die :executable t` writes the kernel's PE file with the image as a `.djcore` section, found through a descriptor in the kernel; it boots by itself as `BOOTX64.EFI`, and image-only disks hold only that file | [storage-and-images.md](decisions/storage-and-images.md) |
 | D101 | M8's exit (built): an executable image saved on 2 GiB boots on 2 GiB and on 1.5 GiB, where its heap and code land elsewhere (genesis reports the moves), and runs every corpus with EVAL against SBCL's results; ARENA_BASE stays a compiled-in constant; the interpreter's block-exit check now sees quoted MACROLET templates | [storage-and-images.md](decisions/storage-and-images.md) |
+| D102 | Server-side TCP (built): `tcp-listen`, `tcp-accept` (a backlog of half-open and queued connections), `tcp-unlisten`, `tcp-connection-stream`; one thread drives the network at a time | [network.md](decisions/network.md) |
 
 ## 3. Retained decisions
 
