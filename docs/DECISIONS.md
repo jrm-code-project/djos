@@ -147,6 +147,7 @@ subject, or in a new file listed here.
 | D115 | Stack overflow signals CONTROL-STACK-EXHAUSTED (built): each compiled function's entry checks RSP against thread field `:stack-limit` (256 KiB above the stack's end), lowered to 32 KiB for the handlers and re-armed by the unwind | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D116 | Every run-time unmap is a synchronous TLB shootdown: `:unmap-2m` (new thread areas' guards, lazy since D64) calls D70's `:tlb-shootdown`; nothing else unmapped lazily | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D117 | Kernel lock measured (interrupt fields 672-720: acquisitions, contended, wait/held/shootdown cycles; CLC-QEMU `kernel-lock-contention`), not split: the contention was `:tlb-shootdown` waiting a fixed 20000 pauses; it now polls, and waits outside collections are 3-6% of the CPUs' time | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D118 | The boot heap stays below its limit (DMA pool cut, halt otherwise); conventional regions below 4 GiB outside the boot heap's and the arena's are recorded for the frame pool and thread areas (Hyper-V: 61 MiB unused, thread 0's stack in static space, no room for processes) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

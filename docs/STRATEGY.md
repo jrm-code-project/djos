@@ -421,8 +421,11 @@ spec and DECISIONS.md, never silently.
    (D117, CLC-QEMU `kernel-lock-contention`): regions and processes did contend, because each TLB
    shootdown waited out a fixed millisecond. With that fixed, waits outside collections are 3-6% of
    the CPUs' time, so the lock stays whole.
-5. After M11: D90's PCID path on a CPU that offers it (a Hyper-V VM). Job control (D92) and
-   shared file pages (D93, programs' own segments included) are built.
+5. After M11: D90's PCID path on a CPU that offers it. Job control (D92) and shared file pages
+   (D93, programs' own segments included) are built. `test-hyperv-pcid.ps1` runs it in a 4-CPU
+   Hyper-V VM, but this repository's host (an AMD Ryzen) gets no PCID under Hyper-V either (WSL 2's
+   guest sees `invpcid` but not `pcid`). It still needs an Intel host's Hyper-V, or real hardware.
+   That VM found the boot heap overflowing into static space and no room for processes (D118, fixed).
 
 ---
 

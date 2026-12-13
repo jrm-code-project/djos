@@ -875,3 +875,95 @@ tables, the frame pool, shootdowns), and busybox processes (fork and exec in sh,
                          shootdowns (if (plusp shootdowns) (round shot shootdowns) 0))))))
       (ignore-errors (delete-file fat)))))
 
+;;; ---- D90's PCID path under Hyper-V (test-hyperv-pcid.ps1; STRATEGY.md section 11 item 5)
+
+(defparameter *hyperv-pcid-script*
+  "(cold-boot)
+(load-warm-modules)
+(defun pcid-run (program &rest arguments)
+  (let* ((status nil)
+         (text (with-output-to-string (s)
+                 (setq status (djos-system::run-program program :arguments arguments :output s :error-output s)))))
+    (values text status)))
+(handler-case
+    (progn
+      (format t \"~&CHECK PCID ~S ~S~%\" (logbitp 17 (djos-system::%cpuid 1 0 2)) (logbitp 17 (djos-system::%cr4)))
+      (format t \"~&CHECK CPUS ~D~%\" (count-if (lambda (c) (getf c :online)) (djos-system::machine-cpus)))
+      (format t \"~&CHECK ROOM ~D~%\"
+              (floor (- (djos-system::%interrupt-field (djos-constants:interrupt-offset :heap-limit))
+                        (djos-system::%interrupt-field (djos-constants:interrupt-offset :heap-next)))
+                     (* 4 1024 1024)))
+      ;; the memory layout: boot heap, DMA pool, thread 0's guard, frame pool, high regions, arena
+      (let ((sb (djos-system::%static-base)))
+        (flet ((i (k) (djos-system::%interrupt-field (djos-constants:interrupt-offset k)))
+               (c (k) (djos-system::%word (+ sb 4096 (djos-constants:console-offset k))))
+               (g (gen field) (djos-system::%word (+ sb 256 (* 64 gen) field))))
+          (format t \"~&CHECK LAYOUT heap-next ~X heap-limit ~X dma ~X-~X guard ~X frames ~X-~X high ~D~%\"
+                  (i :heap-next) (i :heap-limit) (c :dma-base) (c :dma-limit) (c :guard)
+                  (i :frame-next) (i :frame-limit) (i :high-count))
+          (format t \"~&CHECK ARENA ~{~X~^ ~}~%\" (list (g 0 0) (g 0 8) (g 4 0) (g 4 8) (g 4 16) (g 4 24)))
+          (dotimes (k (i :high-count))
+            (let ((at (+ (djos-system::%interrupt-state) (djos-constants:interrupt-offset :high-regions) (* 32 k))))
+              (format t \"~&CHECK REGION ~X ~X ~X~%\"
+                      (djos-system::%word at) (djos-system::%word (+ at 8)) (djos-system::%word (+ at 24)))))))
+      (let ((busybox (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes \"/extra/busybox\"))))
+        (dolist (name '(\"sh\" \"cat\" \"wc\" \"sort\" \"head\" \"tr\" \"sleep\" \"true\" \"sha256sum\"))
+          (djos-system::%write-file-bytes (format nil \"/bin/~A\" name) busybox)))
+      (djos-system::%write-file-bytes \"/bin/cost\" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes \"/extra/cost\")))
+      (djos-system::%write-file-bytes \"/work/big.bin\" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes \"/extra/big.bin\")))
+      (djos-system::%write-file-bytes \"/work/keep.txt\" (map '(vector (unsigned-byte 8)) #'char-code \"kept\"))
+      (format t \"~&CHECK COST-STATUS ~S~%\" (djos-system::run-program \"/bin/cost\"))
+      (let ((frames (- (djos-system::pool-frames-used) (djos-system::%page-cache-frames)))
+            (expected (djos-system::%file-bytes \"/extra/expected.txt\"))
+            (sum (string-right-trim '(#\\Newline) (djos-system::%file-bytes \"/extra/big.sha\"))))
+        ;; fork, copy-on-write, execve and wait4, one process after another, more address spaces
+        ;; than a CPU has PCID slots
+        (dotimes (k 6)
+          (multiple-value-bind (text status) (pcid-run \"/bin/sh\" \"/extra/test.sh\")
+            (format t \"~&CHECK SCRIPT ~D ~:[BAD~;OK~] ~S~%\" k (and (eql status 0) (string= text expected))
+                    (if (string= text expected) status text))))
+        ;; four processes at once, started without waiting (the boot heap of this disk has room
+        ;; for about ten thread areas): PCIDs on every CPU, shootdowns between them
+        (flet ((together (arguments test)
+                 (let* ((streams (list (make-string-output-stream) (make-string-output-stream)
+                                       (make-string-output-stream) (make-string-output-stream)))
+                        (processes (mapcar (lambda (s)
+                                             (djos-system::run-program (first arguments) :arguments (rest arguments)
+                                                                       :output s :error-output s :wait nil))
+                                           streams)))
+                   (mapcar (lambda (p s)
+                             (let ((status (djos-system::process-exit-code (djos-system::process-wait p))) (text (get-output-stream-string s)))
+                               (or (and (eql status 0) (funcall test text)) (list status text))))
+                           processes streams))))
+          (let ((results '()))
+            (dotimes (round 4)
+              (push (together '(\"/bin/sh\" \"-c\" \"i=0; while [ $i -lt 20 ]; do /bin/true; i=$((i+1)); done; echo $i\")
+                              (lambda (text) (search \"20\" text)))
+                    results)
+              (push (together (list \"/bin/sha256sum\" \"/work/big.bin\") (lambda (text) (search sum text))) results))
+            (format t \"~&CHECK PARALLEL ~S~%\"
+                    (if (every (lambda (r) (every (lambda (x) (not (consp x))) r)) results)
+                        '(t t t t)
+                        (reverse results)))))
+        (sleep 1/2)
+        (format t \"~&CHECK FRAMES ~D ~D~%\" frames (- (djos-system::pool-frames-used) (djos-system::%page-cache-frames))))
+      (format t \"~&CHECK SHOOTDOWNS ~D ~D~%\" (djos-system::%interrupt-field 304) (djos-system::%interrupt-field 720))
+      (format t \"~&CHECK DONE~%\"))
+  (serious-condition (e) (format t \"~&CHECK ERROR ~A~%\" e)))
+"
+  "The script of the Hyper-V PCID disk: whether CPUID offers PCID and CR4.PCIDE is on, the
+system-call cost program, busybox sh running *SHELL-SCRIPT* six times, then four threads starting
+processes at once (a loop of 20 `true`, sha256sum of 100 KB), and the frame pool before and after.")
+
+(defun build-hyperv-pcid-disk! (directory)
+  "Writes DIRECTORY/djos-hyperv-pcid.{img,vhdx}, a genesis disk that runs *HYPERV-PCID-SCRIPT* and
+ends the boot (test-hyperv-pcid.ps1)."
+  (let ((big (fat-test-pattern 100000)))
+    (build-genesis-disk! directory :name "djos-hyperv-pcid" :selfhost *hyperv-pcid-script*
+                         :extra-files (list (cons "/extra/busybox" (busybox-octets))
+                                            (cons "/extra/cost" (cost-elf))
+                                            (cons "/extra/test.sh" (map 'vector #'char-code *shell-script*))
+                                            (cons "/extra/expected.txt" (map 'vector #'char-code *shell-script-output*))
+                                            (cons "/extra/big.bin" big)
+                                            (cons "/extra/big.sha" (map 'vector #'char-code (sha256-hex big)))))))
+

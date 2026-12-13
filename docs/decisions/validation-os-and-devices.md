@@ -5,6 +5,27 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Boot heap layout and free regions (D118, 2026-12-13): `test-hyperv-pcid.ps1` (elevated), in a
+  Hyper-V generation 2 VM with 4 processors and 2 GiB.
+  - Before the change:
+    - the boot heap ran to #xF404000, past its limit #xF000000 (static space): thread 0's stack top
+      and the per-CPU page lay inside static space;
+    - no frames and no thread area were left: `run-program` failed with "No memory left for an
+      address space".
+  - The memory map (a temporary probe): conventional memory at #x72A000-#x4400000 (61 MiB), unused;
+    #x490B000-#x7D2C5000 holds the boot heap, then static space and the arena.
+  - After the change:
+    - the boot heap ends at #xEA04000, with a DMA pool of about 123 MiB;
+    - regions #x800000-#x4400000 and #x7EC00000-#x7EE00000 are recorded;
+    - busybox `sh` ran CLC-QEMU `shell-scripts`'s script 6 times, then 4 processes ran at once 4
+      times over (a loop of 20 `true`, then `sha256sum`), and the frame pool came back where it
+      started: 11 of 12 checks. The twelfth is PCID, which Hyper-V on this host does not offer (see
+      validation-kernel-and-compiler.md, D90).
+  - CLC-QEMU under WHPX: `high-frames`, `threads`, `threads-smp`, `tlb-generation-smp`,
+    `stack-guards`, `kernel-stops`, `memory-regions-smp`, `process-lifetime`, `shell-scripts`,
+    `busybox-on-volumes`, `kernel-lock-contention` and `shared-file-pages` passed (139 checks).
+  - Full run with `--selfhost` (WHPX): no failures. CLC-QEMU 924 checks in 5 shards, the 3 self-host
+    fixed points, CLC 265.
 - Kernel lock measured (D117, 2026-12-13): CLC-QEMU `kernel-lock-contention` (17 checks, WHPX, 19 s,
   `-smp 4`). Four threads ran each workload at once. Percentages are of four CPUs' time; "held" is
   of one CPU's.

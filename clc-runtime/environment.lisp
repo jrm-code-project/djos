@@ -611,18 +611,43 @@ copied."
     (rep (stos :qword))))
 
 (defun %thread-area ()
-  "A thread area's block, from a dead thread or carved from the boot heap with its guard unmapped;
-0 when the boot heap has no room.  Under the kernel lock."
+  "A thread area's block, from a dead thread or carved with its guard unmapped from the boot heap,
+else (D118) from the top of a region the frame pool takes chunks from; 0 when none has room.  Under
+the kernel lock."
   (let ((free (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-areas)))))
     (if (/= free 0)
         (progn (%word-set (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-areas)) (%word free)) free)
         (let* ((start (logand (+ (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next))) #x1FFFFF) (lognot #x1FFFFF)))
                (block (+ start #x200000 #.djos-constants:+thread-stack-bytes+))
                (end (+ block #.djos-constants:+thread-block-bytes+)))
-          (cond ((> end (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-limit)))) 0)
+          (cond ((> end (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-limit))))
+                 (%region-thread-area))
                 (t (%word-set (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next)) end)
                    (%unmap-2m start)
                    block))))))
+
+(defconstant %+region-area-bytes+
+  (logand (+ #x200000 #.djos-constants:+thread-stack-bytes+ #.djos-constants:+thread-block-bytes+ #x1FFFFF)
+          (lognot #x1FFFFF))
+  "D118: a thread area carved from a region, in whole 2 MiB pages: guard, stack, block.")
+
+(defun %region-thread-area ()
+  "A thread area's block from the top of a recorded region (D90, D118: interrupt fields :HIGH-COUNT
+and :HIGH-REGIONS, entries of start, end, count table, next chunk), the region's end lowered past
+it, so the frame pool, which takes chunks upwards from the next chunk, never reaches it; 0 when no
+region has room.  Under the kernel lock."
+  (let ((table (+ (%interrupt-state) #.(djos-constants:interrupt-offset :high-regions))))
+    (dotimes (k (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :high-count))) 0)
+      (let* ((entry (+ table (* 32 k)))
+             (start (- (%word (+ entry 8)) %+region-area-bytes+)))
+        ;; a region whose counts are not made yet keeps room for them below the area
+        (when (>= start (if (zerop (%word (+ entry 16)))
+                            (+ (%word (+ entry 24))
+                               (logand (+ (ash (- (%word (+ entry 8)) (%word entry)) -10) #x1FFFFF) (lognot #x1FFFFF)))
+                            (%word (+ entry 24))))
+          (%word-set (+ entry 8) start)
+          (%unmap-2m start)
+          (return (+ start #x200000 #.djos-constants:+thread-stack-bytes+)))))))
 
 (defun %current-thread-block ()
   "The running thread's block (R13)."

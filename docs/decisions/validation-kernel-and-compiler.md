@@ -390,6 +390,9 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
     `max,+pcid`, `host` and `Skylake-Client,+pcid`, and under TCG for `max` and `max,+pcid`.
     CR4.PGE is on everywhere. So the PCID path (CR4.PCIDE, the kernel CR3's bit 63, the slots
     in `:irq-return-user`) has not run yet; Hyper-V's own VMs are the next place to check it.
+  - 2026-12-13: not on this host. A 4-CPU Hyper-V VM (`test-hyperv-pcid.ps1`) reports CPUID.1:ECX
+    bit 17 clear too: Hyper-V on this AMD Ryzen AI 9 HX PRO 370 passes no PCID through, and WSL 2's
+    guest sees `invpcid` but not `pcid`. The path waits for an Intel host or real hardware.
 - Processes (D89, STRATEGY.md M11 step 8, 2026-12-12): CLC-QEMU `shell-scripts` (5 checks)
   passes under WHPX.
   - busybox `sh` (the pinned static busybox, under the names on its PATH) runs a script with

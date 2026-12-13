@@ -2223,3 +2223,38 @@ objects (chunk refills) and 0.04% with large vectors, whose waits are collection
 The lock stays whole: no workload shows contention that a split would remove.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D118. The boot heap stays below its limit, and the memory beside it is used: frames and thread areas from every free region (D90, D45)
+**Problem.** Under Hyper-V (generation 2, 2 GiB) no thread could be made and no address space
+created: `run-program` failed with "No memory left for an address space".
+
+Thread areas and the frame pool came only from the boot heap: the largest conventional region below
+4 GiB, up to static space (#xF000000). Under Hyper-V that region starts at #x490B000, so it holds
+167 MiB. About 31 MiB went before the DMA pool, and the pool took 128 MiB. The 10 MiB of thread 0's
+guard and stack then ran past the heap's limit, and so did the per-CPU page: the stack's top 2 MiB
+and the CPUs' blocks lay inside static space (heap next #xF404000). Nothing checked it, and static
+space's used fields sit far below that offset, so nothing visibly broke.
+
+Meanwhile 61 MiB of conventional memory at #x72A000-#x4400000, below the boot heap's region, went
+unused. Only regions above 4 GiB were recorded (D90).
+
+**Decision.**
+- **The boot heap stays below its limit.** The DMA pool is cut, with a COM1 line
+  ("DJOS: the boot heap is short: a DMA pool of N bytes"), so that thread 0's stack and
+  `+boot-heap-reserve-bytes+` (10 MiB: guard, per-CPU page, alignment) fit below the limit. If the
+  heap still ends past it after the per-CPU setup, the kernel halts with a message.
+- **Every free region is recorded.** `page-table-setup` records the conventional regions below
+  4 GiB that hold neither R15 (the boot heap's region) nor static space (the arena's) in the region
+  table of D90 (`:high-count`, `:high-regions`, at most 8). They are whole 2 MiB pages, recorded after
+  the regions above 4 GiB, which the frame pool still takes first. `:frame-count-address` finds a
+  frame's count by searching the table for the region that holds the frame, else in the boot heap's
+  table.
+- **Thread areas fall back to those regions.** When the boot heap has no room, `%thread-area`
+  (environment.lisp `%region-thread-area`) carves an area of 6 MiB (guard, stack, block, in whole
+  2 MiB pages) from a region's top and lowers the region's end past it. The frame pool takes chunks
+  upwards from the region's next chunk and so never reaches the area. A region whose counts are not
+  made yet keeps room for its count table.
+
+**Result.** Under Hyper-V the boot heap ends at #xEA04000 with a 123 MiB pool, and the 60 MiB region
+at #x800000 gives frames and thread areas. busybox runs there, four processes at once on four CPUs
+(`test-hyperv-pcid.ps1`). See validation-os-and-devices.md, 2026-12-13.
