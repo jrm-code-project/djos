@@ -5,6 +5,24 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D95 stage 2, unmapping, protection and copy-on-write in Lisp (2026-12-12).
+  - `%user-unmap`, `%user-protect` and `%user-unshare` (environment.lisp, under
+    `%with-kernel-lock`) replace `GENERIC-USER-UNMAP`, `GENERIC-USER-PROTECT` and
+    `GENERIC-USER-UNSHARE`.
+  - The kernel's `:user-leaf` walk is `%user-leaf`.
+  - New exports, both expecting the lock:
+    - `GENERIC-TLB-SHOOTDOWN` (CLC `%tlb-shootdown`);
+    - `GENERIC-FRAME-COUNT-ADDRESS` (CLC `%frame-count-address`).
+  - Entries are handled as 32-bit halves, so an execute-disable entry (bit 63) stays two fixnums.
+    Each entry is still stored in one 64-bit write (`%page-entry-store`).
+  - Unmapping keeps D87's order: entries not present, then the shootdown, then the frames counted
+    down.
+  - The first run failed in every program test: a shared constant was read at run time instead of
+    with `#.`.
+  - Tests:
+    - the same affected set as the first step;
+    - the full run with `--selfhost`, 2,030 checks.
+
 - D95 stage 2, the mapping routines in Lisp (2026-12-12).
   - `%address-space-create`, `%user-map` and `%user-map-frame` (environment.lisp) replace
     `GENERIC-ADDRESS-SPACE-CREATE`, `GENERIC-USER-MAP` and `GENERIC-USER-MAP-FRAME`.

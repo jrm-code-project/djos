@@ -278,16 +278,39 @@ outside the lock, so that no handler or debugger runs while it is held."
   "The page-table entry at ADDRESS, an integer (a bignum when its bit 63, XD, is set)."
   (+ (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
 
-(defun %page-entry-set (address entry)
-  "Writes the page-table entry ENTRY at ADDRESS in one 64-bit store."
-  (djos-system::%lap ((:rcx address :raw)
-                      (:rax (ldb (byte 32 0) entry) :raw)
-                      (:rdx (ldb (byte 32 32) entry) :raw))
+(defun %page-entry-store (address low high)
+  "Writes the page-table entry whose low and high 32-bit halves are LOW and HIGH at ADDRESS in one
+64-bit store.  Halves keep an entry with its bit 63 (XD) set a pair of fixnums."
+  (djos-system::%lap ((:rcx address :raw) (:rax low :raw) (:rdx high :raw))
       nil
     (shl :rdx 32)
     (or :rax :rdx)
-    (mov (@ :rcx) :rax))
+    (mov (@ :rcx) :rax)))
+
+(defun %page-entry-set (address entry)
+  "Writes the page-table entry ENTRY at ADDRESS in one 64-bit store."
+  (%page-entry-store address (ldb (byte 32 0) entry) (ldb (byte 32 32) entry))
   entry)
+
+(defconstant %+frame-mask-low+ #.(ldb (byte 32 0) djos-constants:+pte-frame-mask+)
+  "The frame bits of an entry's low half.")
+(defconstant %+frame-mask-high+ #.(ash djos-constants:+pte-frame-mask+ -32)
+  "The frame bits of an entry's high half.")
+
+(defun %entry-frame (low high)
+  "The frame an entry with halves LOW and HIGH holds."
+  (+ (logand low %+frame-mask-low+) (ash (logand high %+frame-mask-high+) 32)))
+
+(defun %user-leaf (pml4 address)
+  "The address of the entry for ADDRESS's page in its last table, or NIL and the first address past
+what a missing table on the way would map (D86)."
+  (do ((table pml4) (shift 39 (- shift 9)))
+      ((< shift 21) (values (+ table (* 8 (ldb (byte 9 12) address))) nil))
+    (let* ((entry (+ table (* 8 (ldb (byte 9 shift) address))))
+           (low (%mem-ref32 entry)))
+      (unless (logbitp 0 low)
+        (return (values nil (1+ (logior address (1- (ash 1 shift)))))))
+      (setq table (%entry-frame low (%mem-ref32 (+ entry 4)))))))
 
 (defun %kernel-pml4 ()
   "The PML4 of the address space the running code is in (CR3's frame)."
@@ -346,6 +369,98 @@ empty."
                          (%page-entry-set entry (logior frame #.(logior 5 djos-constants:+pte-copy-on-write+)))
                          frame))))))
       0))
+
+(defun %user-unmap (pml4 start pages)
+  "Unmaps every ring-3 page mapped in the PAGES pages from START and gives its frame back to the
+pool (D86): first each entry made neither present nor user, its frame still in it, then every CPU's
+TLB flushed (another thread of the process may run in ring 3 elsewhere, D87), then the entries
+cleared and the frames counted down.  Tables stay until %ADDRESS-SPACE-FREE.  Returns the pages
+unmapped."
+  (%with-kernel-lock
+    (let ((end (+ start (* pages 4096))) (count 0))
+      (do ((address start)) ((>= address end))
+        (multiple-value-bind (entry next) (%user-leaf pml4 address)
+          (cond ((null entry) (setq address next))
+                (t (let ((low (%mem-ref32 entry)))
+                     (unless (and (zerop low) (zerop (%mem-ref32 (+ entry 4))))
+                       (%mem-set32 entry (logand low #xFFFFFFFA))   ; neither present nor user
+                       (incf count)))
+                   (incf address 4096)))))
+      (unless (zerop count)
+        (%tlb-shootdown)
+        (do ((address start)) ((>= address end))
+          (multiple-value-bind (entry next) (%user-leaf pml4 address)
+            (cond ((null entry) (setq address next))
+                  (t (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
+                       (unless (and (zerop low) (zerop high))
+                         (%page-entry-store entry 0 0)
+                         (%frame-release (%entry-frame low high))))
+                     (incf address 4096))))))
+      count)))
+
+(defun %user-protect (pml4 start pages protection)
+  "Rewrites the entry of every ring-3 page mapped in the PAGES pages from START (D86) for
+PROTECTION (bit 0 read, 1 write, 2 execute; 0 none): present always, so its frame stays the page's;
+user unless PROTECTION is none; writable for write; execute-disable without execute when EFER.NXE is
+on.  A copy-on-write page stays read-only and shared (D89; %USER-UNSHARE makes it writable).
+Returns the pages changed, after a TLB shootdown."
+  (%with-kernel-lock
+    (let* ((end (+ start (* pages 4096)))
+           (low-bits (if (zerop protection) 1 (logior 5 (if (logbitp 1 protection) 2 0))))
+           (high-bits (if (and (/= protection 0) (not (logbitp 2 protection))
+                               (/= 0 (%interrupt-field #.(djos-constants:interrupt-offset :nx))))
+                          #x80000000                  ; execute-disable, bit 63
+                          0))
+           (count 0))
+      (do ((address start)) ((>= address end))
+        (multiple-value-bind (entry next) (%user-leaf pml4 address)
+          (cond ((null entry) (setq address next))
+                (t (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
+                     (unless (and (zerop low) (zerop high))
+                       (let ((new-low (logior (logand low %+frame-mask-low+) low-bits)))
+                         (when (logtest low #.djos-constants:+pte-copy-on-write+)
+                           (setq new-low (logior (logand new-low #xFFFFFFFD) #.djos-constants:+pte-copy-on-write+)))
+                         (%page-entry-store entry new-low (logior (logand high %+frame-mask-high+) high-bits))
+                         (incf count))))
+                   (incf address 4096)))))
+      (unless (zerop count) (%tlb-shootdown))   ; D87: another thread of the process may run elsewhere
+      count)))
+
+(defun %user-unshare (pml4 address)
+  "When the ring-3 page at ADDRESS is copy-on-write, makes it writable (D89): its own frame when no
+other entry holds it, else a copy in a new frame, the shared one counted down.  Returns 1, or 0 when
+the page is not copy-on-write or the pool is empty."
+  (%with-kernel-lock
+    (let ((entry (%user-leaf pml4 address)))
+      (if (null entry)
+          0
+          (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
+            (if (not (and (logbitp 0 low) (logtest low #.djos-constants:+pte-copy-on-write+)))
+                0
+                (let* ((frame (%entry-frame low high))
+                       (flags (logior (logand low #.(lognot (logior #xFFFFF000 djos-constants:+pte-copy-on-write+))
+                                                  #xFFFFFFFF)
+                                      2))           ; writable, no longer copy-on-write
+                       (high-flags (logand high #.(logand (lognot (ash djos-constants:+pte-frame-mask+ -32)) #xFFFFFFFF))))
+                  (if (= 1 (%mem-ref32 (%frame-count-address frame)))
+                      (%page-entry-store entry (logior (logand low %+frame-mask-low+) flags) high)
+                      (let ((copy (%frame-allocate)))
+                        (when (zerop copy) (return-from %user-unshare 0))
+                        (djos-system::%lap ((:rsi frame :raw) (:rdi copy :raw))
+                            nil
+                          (xor :ecx :ecx)
+                          (:label :copy)
+                          (mov :rdx (@ (+ :rsi (* :rcx 8))))
+                          (mov (@ (+ :rdi (* :rcx 8))) :rdx)
+                          (add :ecx 1)
+                          (cmp :ecx 512)
+                          (jb :copy))
+                        (%frame-release frame)
+                        (%page-entry-store entry
+                                           (logior (ldb (byte 32 0) copy) flags)
+                                           (logior (ash copy -32) high-flags))))
+                  (%tlb-shootdown)
+                  1)))))))
 
 (defun %interrupt-counter-address (vector)
   ;; the word the kernel's raw handler of device VECTOR counts its interrupts in (D47)

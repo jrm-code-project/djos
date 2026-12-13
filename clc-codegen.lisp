@@ -1944,20 +1944,6 @@ inlining and macros may emit one %LAP form more than once in a unit."
   ;; memory at ADDRESS; the bytes copied
   (user-copy-primitive 1 args ctx))
 
-(defprim djos-system::%user-unmap (3) (args ctx)
-  ;; (%user-unmap pml4 address pages): unmaps the ring-3 pages mapped in the range, their frames back
-  ;; to the pool (D86); the pages unmapped
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(call :generic-user-unmap) '(shl :rax 1))
-  (pa-end) (single ctx))
-
-(defprim djos-system::%user-protect (4) (args ctx)
-  ;; (%user-protect pml4 address pages protection): bit 0 read, 1 write, 2 execute, 0 none, for the
-  ;; pages mapped in the range (D86); the pages changed
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(sar :r10 1) '(call :generic-user-protect) '(shl :rax 1))
-  (pa-end) (single ctx))
-
 (defprim djos-system::%address-space-free (1) (args ctx)
   ;; (%address-space-free pml4): every frame of an address space no thread runs in, back to the pool
   ;; (D86)
@@ -1972,19 +1958,24 @@ inlining and macros may emit one %LAP form more than once in a unit."
   (emit '(sar :rax 1) '(call :generic-address-space-fork) '(shl :rax 1))
   (pa-end) (single ctx))
 
-(defprim djos-system::%user-unshare (2) (args ctx)
-  ;; (%user-unshare pml4 address): makes the copy-on-write page at ADDRESS writable, with a frame of
-  ;; its own when another address space still shares it (D89); 1, or 0 when the page is not
-  ;; copy-on-write or the pool is empty
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-user-unshare) '(shl :rax 1))
-  (pa-end) (single ctx))
-
 (defprim djos-system::%frame-allocate (0) (args ctx)
   ;; D95 stage 2: a zeroed 4 KiB frame of the pool (its identity address), or 0 when the pool is
   ;; empty.  Only inside %WITH-KERNEL-LOCK: kernel export GENERIC-FRAME-ALLOCATE expects the lock.
   (pa-begin)
   (emit '(call :generic-frame-allocate) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%tlb-shootdown (0) (args ctx)
+  ;; D95 stage 2: flushes every online CPU's TLB, returning once all have; only inside
+  ;; %WITH-KERNEL-LOCK (kernel export GENERIC-TLB-SHOOTDOWN expects the lock and keeps every register)
+  (emit '(call :generic-tlb-shootdown) `(mov :eax ,+nil+))
+  (single ctx))
+
+(defprim djos-system::%frame-count-address (1) (args ctx)
+  ;; D95 stage 2: the address of a pool frame's 32-bit reference count (D89, D90); only inside
+  ;; %WITH-KERNEL-LOCK
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(call :generic-frame-count-address) '(shl :rax 1))
   (pa-end) (single ctx))
 
 (defprim djos-system::%frame-retain (1) (args ctx)
