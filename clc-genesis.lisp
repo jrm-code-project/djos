@@ -780,6 +780,61 @@ not an image is reported and the initrd boots as usual."
              (has output "DJOS: listener done")))
       (ignore-errors (delete-file data)))))
 
+(test image-disk-on-target
+  "D99: a listener session writes an image-only disk of itself onto a blank disk (SAVE-IMAGE-DISK:
+FORMAT-BOOT-DISK's GPT and FAT32 ESP, its kernel's own file, its image).  The host finds a valid GPT,
+the listener disk's kernel as BOOTX64.EFI and as the image's last frame; booted alone, the disk starts
+from the image: no initrd, the session's definitions back, the compiler working."
+  (let* ((directory (merge-pathnames "djos-image-disk-target/" (uiop:temporary-directory)))
+         (listener-disk (build-genesis-disk! directory :name "djos-genesis-image-target"))
+         (blank (merge-pathnames (format nil "djos-blank-~D.img" (random 1000000 (make-random-state t))) directory))
+         (sectors (* 128 2048)))
+    (with-open-file (out blank :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
+      ;; SECTORS sectors of zeros, but for old bytes where the FATs will be
+      (file-position out (+ (* 512 2048) (* 512 40)))
+      (write-sequence (make-array 4096 :element-type '(unsigned-byte 8) :initial-element #xA5) out)
+      (file-position out (1- (* 512 sectors)))
+      (write-byte 0 out))
+    (flet ((octets (pathname)
+             (with-open-file (in pathname :element-type '(unsigned-byte 8))
+               (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b)))
+           (has (output s)
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
+           (lacks (output s)
+             (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (unwind-protect
+           (progn
+             (let ((output (listener-session listener-disk
+                                             (list "(defvar *made-on* (list :target (* 6 7)))"
+                                                   "(defun disk-greeting (name) (format nil \"~A from ~S\" name *made-on*))"
+                                                   (format nil "(save-image-disk (find ~D (djos-system::block-devices) :key #'djos-system::block-device-sectors))" sectors))
+                                             :port (djos-kernel::qemu-port 45958) :timeout 900
+                                             :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blank" (namestring blank))
+                                                                   "-device" "virtio-blk-pci,drive=blank,disable-legacy=on"))))
+               (has output "DJOS: genesis: initrd of")
+               (has output "at /image-disk/")
+               (has output "DJOS: saved image /image-disk/djos.core, "))
+             (let* ((disk (octets blank))
+                    (kernel (djos-disk-image:read-disk-file (octets listener-disk) "EFI/BOOT/BOOTX64.EFI"))
+                    (core (djos-disk-image:read-disk-file disk "djos.core")))
+               (is (= (length disk) (* 512 sectors)))
+               (is-true (djos-disk-image:gpt-valid? disk) "the target's GPT")
+               (is (equalp kernel (djos-disk-image:read-disk-file disk "EFI/BOOT/BOOTX64.EFI")))
+               (is-true core)
+               (when core (is (equalp kernel (image-kernel core)))))
+             (let ((output (listener-session blank '("(disk-greeting \"hello\")"
+                                                     "(funcall (compile nil '(lambda (x) (+ x 1))) 41)"
+                                                     "(quit)")
+                                             :port (djos-kernel::qemu-port 45960) :timeout 900)))
+               (has output "DJOS: image staged, ")
+               (lacks output "DJOS: warm bundle staged")
+               (has output "DJOS: genesis: image of ")
+               (lacks output "DJOS: genesis: initrd of")
+               (has output "\"hello from (:TARGET 42)\"")
+               (has output (format nil "41)~%42"))
+               (has output "DJOS: listener done")))
+        (ignore-errors (delete-file blank))))))
+
 ;;; ---- the self-host disk: no input at all
 
 (defun boot-disk-unattended (image &key (timeout 3600) (memory 2048) (expect "DJOS: compiled code returned"))

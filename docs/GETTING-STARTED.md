@@ -356,7 +356,8 @@ A saved session can also be a disk of its own, with no initrd: quit QEMU, then
                                # \djos.core on the data disk, then boot it
 ```
 
-The image-only disk holds just the kernel the image carries and the image.
+The image-only disk holds just the kernel the image carries and the image. A session can also
+write one onto a disk it sees, `(save-image-disk device)` (LOADING.md section 6).
 
 ### 4.6 Linux programs
 

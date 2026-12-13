@@ -664,8 +664,8 @@ files whole (D50), through the mount handlers.
 files the initrd loads (D98), with the image beside them or on the data disk. STRATEGY's first next
 action asked for a disk holding only `\EFI\BOOT\BOOTX64.EFI` and `\djos.core`.
 
-**Decision.** Such a disk is made on the host from a saved image. Neither the kernel nor genesis
-changes.
+**Decision.** Such a disk is made on the host from a saved image, or by the running system onto a
+block device (part 2). Neither the kernel nor genesis changes.
 - **The kernel.** A version 3 image's last frame is the kernel it was saved under (D68). That file
   becomes the disk's `\EFI\BOOT\BOOTX64.EFI`, so the kernel the disk starts is the image's own
   and no hand-over happens. A version 2 image is refused: it names no kernel.
@@ -674,6 +674,18 @@ changes.
   least 64 MiB holding the two files. `make-image-disk.lisp` takes `\djos.core` from the data disk's
   VHDX (or a file) and writes `build/image/djos-image.{img,vhdx}`. `run-qemu.ps1 -Image` and
   `run-qemu.sh --image` boot it.
+- **On the target (part 2).** `(save-image-disk device &key toplevel label)` (fat.lisp) needs a
+  kernel that read its own file (boot information version 3). It runs `format-boot-disk`, mounts the
+  new volume at `/image-disk/`, writes the kernel's file as `EFI/BOOT/BOOTX64.EFI`, then
+  `save-lisp-and-die` onto `/image-disk/djos.core`, which unmounts it clean and halts.
+  `format-boot-disk device &key label` writes a protective MBR, both GPT headers and entry arrays
+  with one EFI System Partition (sector 2048 to the last usable one, random disk and partition
+  GUIDs), and an empty FAT32 volume on it:
+  - 32 reserved sectors, two FATs, the backup boot sector at 6 and FSInfo at 1 and 7;
+  - the largest clusters Microsoft's table allows that still leave 65,600 clusters, and FATSz by its
+    formula;
+  - FAT entry 1 clean, and the label in the boot sector and the root directory.
+  It refuses a read-only device, a mounted partition, and a device under about 34 MiB.
 - **The boot.** The listener kernel's ESP stage finds no `\warm.bundle` and stages none (flags bit 0
   clear). It still reads its own file. Its image search finds `\djos.core` on its own volume, or
   the first such file on any volume, and genesis boots it (D67).
@@ -681,10 +693,12 @@ changes.
 **Limitations.**
 - No fallback: an image that cannot boot leaves genesis with `no initrd was staged`, after it says
   why it refused the image.
-- The image is still an LFB1 bundle beside the kernel, not SAVE-RESTORE.md 3's single PE file, and
-  the target cannot write such a disk yet.
+- The image is still an LFB1 bundle beside the kernel, not SAVE-RESTORE.md 3's single PE file.
+- `save-image-disk` keeps the image in memory while the file is written, as `save-lisp-and-die` does
+  on any volume.
 - Another FAT volume's `\djos.core` (the data disk's) may be found first. The search keeps the
   firmware's handle order.
 
-**Result.** See the validation bullet of 2026-12-13: CLC-QEMU `genesis-disk-image` boots the image
-it saved on the data disk from an image-only disk, with no data disk attached.
+**Result.** See the validation bullets of 2026-12-13: CLC-QEMU `genesis-disk-image` boots the image
+it saved on the data disk from an image-only disk, with no data disk attached; `image-disk-on-target`
+boots the disk a session wrote onto a blank virtio-blk disk.

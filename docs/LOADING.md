@@ -178,6 +178,18 @@ An image also makes a disk by itself. `make-image-disk.lisp` (on the host) takes
 no initrd, stages the image from its own volume and boots it (`run-qemu.ps1 -Image`). Such a
 disk cannot fall back: if its image cannot boot, genesis stops with `no initrd was staged`.
 
+A running system can write such a disk of itself onto a block device, and halt:
+
+```lisp
+* (disks)                              ; find the disk; whatever it holds is lost
+* (save-image-disk (find 262144 (djos-system::block-devices) :key #'djos-system::block-device-sectors))
+```
+
+`save-image-disk` (`&key toplevel label`) partitions the device with `format-boot-disk` (a GPT with
+one EFI System Partition and an empty FAT32 volume, at least about 34 MiB), mounts it at
+`/image-disk/`, writes the kernel it booted under and the image, and halts. The machine boots that
+disk as it is.
+
 The boot then calls `my-main`. Without `:toplevel`, the image starts the listener.
 Devices and mounts are found again at startup: mount volumes in your toplevel, as the
 listener does. `*init-hooks*` run before the toplevel, and `*save-hooks*` before the save.

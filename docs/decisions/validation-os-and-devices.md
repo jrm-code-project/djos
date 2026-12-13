@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Image-only disks written by the target (D99 part 2, 2026-12-13; M8). `format-boot-disk` and
+  `save-image-disk` (fat.lisp). CLC-QEMU `image-disk-on-target` (15 checks, WHPX): a listener
+  session on a fresh listener disk defines a variable and a function, then runs `save-image-disk` on
+  a blank 128 MiB virtio-blk disk with stale bytes where the FATs go. The host finds:
+  - the disk still 128 MiB, and `gpt-valid?` (MBR, both headers, entry CRCs);
+  - the listener disk's kernel as `EFI/BOOT/BOOTX64.EFI`, read by disk-image.lisp's reader, and as
+    the last frame of `djos.core`.
+  Booted alone, that disk stages the image without a warm bundle and boots it (`image of`, no
+  `initrd of`). The definitions answer, the compiler works and `(quit)` ends the listener.
+  CLC-SELFHOST `runtime-build-fixed-point` passed after the change to fat.lisp.
 - Image-only disks (D99, 2026-12-13; M8). `build-image-disk!` writes a disk holding only the
   kernel a version 3 image carries and the image; `make-image-disk.lisp` makes one from the data
   disk's `\djos.core`. CLC-QEMU `genesis-disk-image` (35 checks, 9 new, WHPX): after the save
