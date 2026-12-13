@@ -32,23 +32,28 @@
 (defconstant %+w-environ+ #x530 "_environ, a char **.")
 (defconstant %+w-tm+ #x540 "localtime's struct tm.")
 (defconstant %+w-strerror+ #x600 "strerror's buffer, 256 bytes.")
+(defconstant %+w-wargv+ #x700 "__wargv, a wchar_t ** (D123).")
+(defconstant %+w-wenviron+ #x708 "_wenviron, a wchar_t **.")
+(defconstant %+w-wcmdln+ #x710 "GetCommandLineW's string.")
 
 (defparameter %+w-ring3-code+
-  '(#x48 #x83 #xEC #x20 #x48 #xBB #x0 #x0 #x1 #x0 #xF0 #x7F #x0 #x0 #x48 #x8B #x3 #x48 #x85 #xC0 #x74
-    #x14 #x48 #x8B #x4B #x8 #x48 #x8B #x53 #x10 #x4C #x8B #x43 #x18 #x48 #x83 #xC3 #x20 #xFF #xD0 #xEB
-    #xE4 #x48 #x8B #x43 #x8 #x48 #x8B #x4B #x10 #xFF #xD0 #x89 #xC1 #x48 #x8B #x43 #x18 #xFF #xD0 #xEB
-    #xFE #x53 #x56 #x48 #x83 #xEC #x28 #x48 #x89 #xCB #x48 #x89 #xD6 #x48 #x39 #xF3 #x73 #x10 #x48 #x8B
-    #x3 #x48 #x85 #xC0 #x74 #x2 #xFF #xD0 #x48 #x83 #xC3 #x8 #xEB #xEB #x48 #x83 #xC4 #x28 #x5E #x5B
-    #xC3 #x53 #x56 #x57 #x41 #x54 #x41 #x55 #x41 #x56 #x41 #x57 #x48 #x83 #xEC #x20 #x49 #x89 #xCC #x49
-    #x89 #xD5 #x4D #x89 #xC6 #x4D #x89 #xCF #xBB #x1 #x0 #x0 #x0 #x4C #x39 #xEB #x73 #x50 #x48 #x89 #xDE
-    #x48 #x85 #xF6 #x74 #x42 #x48 #x89 #xF0 #x48 #x83 #xE8 #x1 #x49 #xF #xAF #xC6 #x49 #x8D #x3C #x4
-    #x48 #x89 #xF9 #x4A #x8D #x14 #x37 #x41 #xFF #xD7 #x85 #xC0 #x7E #x25 #x4E #x8D #x14 #x37 #x4D #x89
-    #xF3 #x8A #x7 #x41 #x8A #xA #x88 #xF #x41 #x88 #x2 #x48 #x83 #xC7 #x1 #x49 #x83 #xC2 #x1 #x49 #x83
-    #xEB #x1 #x75 #xE8 #x48 #x83 #xEE #x1 #xEB #xB9 #x48 #x83 #xC3 #x1 #xEB #xAB #x48 #x83 #xC4 #x20
-    #x41 #x5F #x41 #x5E #x41 #x5D #x41 #x5C #x5F #x5E #x5B #xC3)
+  '(#x48 #x83 #xEC #x20 #x48 #xBB #x0 #x0 #x1 #x0 #xF0 #x7F #x0 #x0 #x48 #x8B #x3 #x48 #x85 #xC0
+    #x74 #x14 #x48 #x8B #x4B #x8 #x48 #x8B #x53 #x10 #x4C #x8B #x43 #x18 #x48 #x83 #xC3 #x20 #xFF
+    #xD0 #xEB #xE4 #x48 #x8B #x43 #x8 #x48 #x8B #x4B #x10 #xFF #xD0 #x89 #xC1 #x48 #x8B #x43 #x18
+    #xFF #xD0 #xEB #xFE #x53 #x56 #x48 #x83 #xEC #x28 #x48 #x89 #xCB #x48 #x89 #xD6 #x48 #x39 #xF3
+    #x73 #x10 #x48 #x8B #x3 #x48 #x85 #xC0 #x74 #x2 #xFF #xD0 #x48 #x83 #xC3 #x8 #xEB #xEB #x48 #x83
+    #xC4 #x28 #x5E #x5B #xC3 #x53 #x56 #x57 #x41 #x54 #x41 #x55 #x41 #x56 #x41 #x57 #x48 #x83 #xEC
+    #x20 #x49 #x89 #xCC #x49 #x89 #xD5 #x4D #x89 #xC6 #x4D #x89 #xCF #xBB #x1 #x0 #x0 #x0 #x4C #x39
+    #xEB #x73 #x50 #x48 #x89 #xDE #x48 #x85 #xF6 #x74 #x42 #x48 #x89 #xF0 #x48 #x83 #xE8 #x1 #x49
+    #xF #xAF #xC6 #x49 #x8D #x3C #x4 #x48 #x89 #xF9 #x4A #x8D #x14 #x37 #x41 #xFF #xD7 #x85 #xC0
+    #x7E #x25 #x4E #x8D #x14 #x37 #x4D #x89 #xF3 #x8A #x7 #x41 #x8A #xA #x88 #xF #x41 #x88 #x2 #x48
+    #x83 #xC7 #x1 #x49 #x83 #xC2 #x1 #x49 #x83 #xEB #x1 #x75 #xE8 #x48 #x83 #xEE #x1 #xEB #xB9 #x48
+    #x83 #xC3 #x1 #xEB #xAB #x48 #x83 #xC4 #x20 #x41 #x5F #x41 #x5E #x41 #x5D #x41 #x5C #x5F #x5E
+    #x5B #xC3 #xF #x5 #x4D #x85 #xD2 #x74 #x16 #x48 #x83 #xEC #x28 #xFF #xD0 #x48 #x83 #xC4 #x28
+    #x49 #x89 #xC2 #xB8 #xFF #xFF #x0 #x0 #xF #x5 #xEB #xE5 #xC3)
   "WIN32-RING3-LAP (clc-programs.lisp) assembled at the system image's base.")
 
-(defparameter %+w-ring3-entries+ '((:start . 0) (:initterm . 62) (:qsort . 102))
+(defparameter %+w-ring3-entries+ '((:start . 0) (:initterm . 62) (:qsort . 102) (:callback-entry . 235))
   "The offsets of the ring-3 routines in %+W-RING3-CODE+.")
 
 ;;; ---- a program's state
@@ -63,7 +68,8 @@
   (tls nil)                             ; (template-start template-end index-address zero-fill)
   (callbacks '())                       ; the TLS callbacks' addresses
   (system nil)                          ; true for this file's DLLs
-  (dll nil))
+  (dll nil)
+  (image nil))                          ; its image as laid out (octets), for its resources
 
 (defstruct (%w-file (:constructor %make-w-file (key console)) (:copier nil))
   key                                   ; the DJOS path, or NIL for the console
@@ -85,11 +91,17 @@
   (descriptors (make-array 8 :initial-element nil :adjustable t :fill-pointer 0))
   (tls-values (make-array 8 :initial-element 0 :adjustable t :fill-pointer 0))
   (last-error 0)
-  (filter 0))                           ; SetUnhandledExceptionFilter's
+  (filter 0)                            ; SetUnhandledExceptionFilter's
+  (gui nil)                             ; windows, messages and GDI objects (win32-gui.lisp, D123)
+  (to-lisp (list nil))                  ; the mailboxes between the program's thread and its Lisp
+  (to-program (list nil))               ; thread, which runs the calls that call it back (D123)
+  (lisp-thread nil))
 
 (defvar %*w* nil "The running program's %WIN32, during one of its calls.")
 (defvar %*w-process* nil "The running program's PROCESS.")
-(defvar %*w-frame* nil "The frame of the call.")
+(defvar %*w-frame* nil "The frame of the call, or NIL in the program's Lisp thread (D123).")
+(defvar %*w-args* '() "The call's first 12 arguments, in the program's Lisp thread (D123).")
+(defvar %*w-block* 0 "The thread block of the program's thread, during one of its calls.")
 
 (defun %w-space () (process-space %*w-process*))
 
@@ -99,13 +111,15 @@
   "The K-th integer argument of the call, as a 64-bit word: R10 (RCX), RDX, R8, R9, then the stack
 above the return address and the shadow space."
   (let ((frame %*w-frame*))
+    (if (null frame)
+        (or (nth k %*w-args*) 0)
     (case k
       (0 (%frame-word frame #.(djos-constants:frame-offset :r10)))
       (1 (%frame-word frame #.(djos-constants:frame-offset :rdx)))
       (2 (%frame-word frame #.(djos-constants:frame-offset :r8)))
       (3 (%frame-word frame #.(djos-constants:frame-offset :r9)))
       (t (or (%user-u64 (%w-space) (+ (%frame-word frame #.(djos-constants:frame-offset :rsp)) 8 (* 8 k)))
-             0)))))
+             0))))))
 
 (defun %w-int (k)
   "The K-th argument as a C int (32 bits, signed)."
@@ -123,14 +137,23 @@ above the return address and the shadow space."
 (defun %win32-call (task frame block)
   "A Win32 program's SYSCALL: its function, by the index in RAX; the result goes to the frame's RAX
 whole (64 bits), which the kernel keeps."
-  (declare (ignore block))
   (let* ((process (%task-process task))
          (index (ldb (byte 32 0) (%frame-word frame #.(djos-constants:frame-offset :rax))))
          (entry (and (< index (length %*w-functions*)) (aref %*w-functions* index))))
+    ;; a call that may call the program back, or the result of such a callback (D123)
+    (cond ((= index #xFFFF)
+           (return-from %win32-call
+             (%w-resume process frame (list :result (%frame-word frame #.(djos-constants:frame-offset :r10))))))
+          ((and entry (eq (third entry) :callback))
+           (return-from %win32-call
+             (%w-resume process frame
+                        (list :invoke (fourth entry)
+                              (let ((%*w-frame* frame) (%*w-process* process))
+                                (loop for k from 0 below 12 collect (%w-arg k))))))))
     (let ((result
             (if (null entry)
                 (progn (format (process-error-output process) "~&DJOS: no Win32 function ~D~%" index) 0)
-                (let ((%*w* (process-win32 process)) (%*w-process* process) (%*w-frame* frame))
+                (let ((%*w* (process-win32 process)) (%*w-process* process) (%*w-frame* frame) (%*w-block* block))
                   (or (funcall (fourth entry)) 0)))))
       (%frame-set frame #.(djos-constants:frame-offset :rax) (ldb (byte 64 0) result))
       (%frame-set frame #.(djos-constants:frame-offset :vector) %+frame-sigreturn+)
@@ -148,6 +171,75 @@ anything else ends it, reported."
                  (%frame-word frame #.(djos-constants:frame-offset :rip))
                  (%frame-word block #.(djos-constants:thread-offset :fault-address))))
         nil)))
+
+;;; ---- calls that call the program back (D123): KeUserModeCallback's job, done by a Lisp thread
+;;; of the program's own.  The call runs there; to call a window procedure it hands the program's
+;;; thread (:CALL function a b c d), which CALLBACK-ENTRY calls and whose result comes back as
+;;; system call #xFFFF.  The two threads take turns through one-slot mailboxes.
+
+(defun %w-post (box message) (setf (car box) message))
+
+(defun %w-take (box process)
+  "The message in BOX once there is one; throws to %W-STOP once PROCESS has ended.  It yields for a
+while, then sleeps between looks (a program waiting for input leaves its Lisp thread here)."
+  (let ((looks 0))
+    (loop
+      (let ((m (car box)))
+        (when m (setf (car box) nil) (return m)))
+      (when (or (process-exit-code process) (process-signal process) (process-released process))
+        (throw '%w-stop nil))
+      (if (< (incf looks) 2000) (thread-yield) (sleep 1/500)))))
+
+(defun %w-run-invoke (message)
+  (let ((%*w-args* (third message)))
+    (handler-case (or (funcall (second message)) 0)
+      (error (c)
+        (ignore-errors (format (process-error-output %*w-process*) "~&DJOS: ~A failed: ~A~%" (second message) c))
+        0))))
+
+(defun %w-lisp-thread-loop (w process)
+  (let ((%*w* w) (%*w-process* process) (%*w-frame* nil) (%*demand-process* process))
+    (catch '%w-stop
+      (loop
+        (let ((m (%w-take (%win32-to-lisp w) process)))
+          (%w-post (%win32-to-program w) (list :return (%w-run-invoke m))))))
+    ;; the program has ended: its windows go (win32-gui.lisp)
+    (when (fboundp '%w-gui-process-ended) (funcall '%w-gui-process-ended w))))
+
+(defun %w-call-back (function &optional (a 0) (b 0) (c 0) (d 0))
+  "From the program's Lisp thread: calls FUNCTION (a ring-3 address) with A B C D on the program's
+thread, serving the calls it makes meanwhile; returns its result (a 64-bit word)."
+  (let ((w %*w*) (process %*w-process*))
+    (%w-post (%win32-to-program w) (list :call function a b c d))
+    (loop
+      (let ((m (%w-take (%win32-to-lisp w) process)))
+        (if (eq (first m) :result)
+            (return (second m))
+            (%w-post (%win32-to-program w) (list :return (%w-run-invoke m))))))))
+
+(defun %w-resume (process frame message)
+  "On the program's thread: passes MESSAGE to its Lisp thread (started the first time), waits for the
+answer and sets the frame for CALLBACK-ENTRY: a return (R10 = 0, RAX) or a callback (R10 = 1, RAX
+the function, RCX RDX R8 R9 its arguments)."
+  (let ((w (process-win32 process)))
+    (unless (%win32-lisp-thread w)
+      (setf (%win32-lisp-thread w)
+            (make-thread (lambda () (%w-lisp-thread-loop w process)) :name "win32 calls")))
+    (%w-post (%win32-to-lisp w) message)
+    (let ((answer (catch '%w-stop (%w-take (%win32-to-program w) process))))
+      (flet ((set (register value) (%frame-set frame register (ldb (byte 64 0) value))))
+        (if (and answer (eq (first answer) :call))
+            (destructuring-bind (function a b c d) (rest answer)
+              (set #.(djos-constants:frame-offset :rax) function)
+              (set #.(djos-constants:frame-offset :rcx) a)
+              (set #.(djos-constants:frame-offset :rdx) b)
+              (set #.(djos-constants:frame-offset :r8) c)
+              (set #.(djos-constants:frame-offset :r9) d)
+              (set #.(djos-constants:frame-offset :r10) 1))
+            (progn (set #.(djos-constants:frame-offset :rax) (if answer (second answer) 0))
+                   (set #.(djos-constants:frame-offset :r10) 0))))
+      (%frame-set frame #.(djos-constants:frame-offset :vector) %+frame-sigreturn+)
+      t)))
 
 ;;; ---- ring-3 memory
 
@@ -189,6 +281,30 @@ anything else ends it, reported."
 
 (defun %w-string (address)
   (if (eql address 0) nil (map 'string #'code-char (%w-cbytes address))))
+
+(defun %w-wstring (address &optional (limit (* 1024 1024)))
+  "The NUL-terminated UTF-16 string at ADDRESS (surrogates kept as two characters), or NIL for 0."
+  (if (eql address 0)
+      nil
+      (let ((out (make-string-output-stream)) (a address))
+        (loop
+          (let* ((n (min (- 4096 (logand a 4095)) 512))
+                 (b (%w-read a n)))
+            (do ((k 0 (+ k 2))) ((>= k n))
+              (let ((unit (logior (aref b k) (ash (aref b (1+ k)) 8))))
+                (when (= unit 0) (return-from %w-wstring (get-output-stream-string out)))
+                (write-char (code-char unit) out)))
+            (setq a (+ a n))
+            (when (> (- a address) limit) (error "A string at ~X has no end." address)))))))
+
+(defun %w-wide-octets (string)
+  "STRING in UTF-16 with a NUL."
+  (let ((v (make-array (* 2 (1+ (length string))) :element-type '(unsigned-byte 8) :initial-element 0)))
+    (dotimes (i (length string) v)
+      (let ((c (logand (char-code (char string i)) #xFFFF)))
+        (setf (aref v (* 2 i)) (ldb (byte 8 0) c) (aref v (1+ (* 2 i))) (ldb (byte 8 8) c))))))
+
+(defun %w-put-wstring (address string) (%w-write address (%w-wide-octets string)))
 
 (defun %w-octets (string)
   (let ((v (make-array (length string) :element-type '(unsigned-byte 8))))
@@ -584,9 +700,10 @@ characters below 256 (an initrd's file) is those bytes, not their UTF-8."
                                  (concatenate 'string (%w-trim-zeros (subseq s 0 epos)) (subseq s epos))
                                  (%w-trim-zeros s))))))))))))
 
-(defun %w-format (format next)
+(defun %w-format (format next &optional wide)
   "The bytes printf makes of FORMAT (an octet vector) with the arguments NEXT gives, one 64-bit word
-at each call."
+at each call.  With WIDE (wsprintfW and the like), %s is a UTF-16 string and %S a narrow one, as in
+Windows' wide functions; %ls and %hs choose for themselves.  Characters above 255 come out as ?."
   (let ((out (make-array 64 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
         (i 0) (n (length format)))
     (flet ((emit (s) (if (stringp s)
@@ -598,7 +715,7 @@ at each call."
           (if (/= ch 37)                  ; %
               (progn (vector-push-extend ch out) (incf i))
               (let ((left nil) (plus nil) (space nil) (alternate nil) (zero nil)
-                    (width nil) (precision nil) (size 4))
+                    (width nil) (precision nil) (size 4) (string-kind nil))
                 (incf i)
                 (loop while (< i n)
                       do (case (code-char (aref format i))
@@ -625,8 +742,9 @@ at each call."
                 ;; length: hh h l ll L I64 I32 I z j t q
                 (loop while (< i n)
                       do (let ((c (code-char (aref format i))))
-                           (cond ((char= c #\h) (setq size (if (= size 2) 1 2)) (incf i))
-                                 ((char= c #\l) (setq size (if (eql size 5) 8 5)) (incf i))
+                           (cond ((char= c #\h) (setq size (if (= size 2) 1 2) string-kind :narrow) (incf i))
+                                 ((char= c #\l) (setq size (if (eql size 5) 8 5) string-kind :wide) (incf i))
+                                 ((char= c #\w) (setq string-kind :wide) (incf i))
                                  ((member c '(#\L #\q #\j #\z #\t)) (setq size 8) (incf i))
                                  ((char= c #\I)
                                   (incf i)
@@ -657,8 +775,13 @@ at each call."
                     (#\p (setq body (format nil "~16,'0X" (ldb (byte 64 0) (funcall next)))))
                     (#\c (setq body (string (code-char (logand (funcall next) 255)))))
                     ((#\s #\S)
-                     (let ((address (funcall next)))
-                       (setq body (if (eql address 0) "(null)" (map 'string #'code-char (%w-cbytes address))))
+                     (let ((address (funcall next))
+                           (utf-16 (case string-kind (:wide t) (:narrow nil)
+                                     (t (if (char= conversion #\s) wide (not wide))))))
+                       (setq body (cond ((eql address 0) "(null)")
+                                        (utf-16 (map 'string (lambda (c) (if (< (char-code c) 256) c #\?))
+                                                     (%w-wstring address)))
+                                        (t (map 'string #'code-char (%w-cbytes address)))))
                        (when (and precision (> (length body) precision)) (setq body (subseq body 0 precision)))))
                     (#\n (%w-put-u32 (funcall next) (length out)) (setq body ""))
                     ((#\f #\F #\e #\E #\g #\G)
@@ -1029,7 +1152,18 @@ length modifiers; returns the count of fields assigned, or -1 when the input end
       (%w-put-u64 (+ %+w-data+ %+w-environ+) envp)
       (%w-put-u64 (+ %+w-data+ %+w-initenv+) envp))
     (%w-put-u64 (+ %+w-data+ %+w-acmdln+)
-                (%w-allocate-string (format nil "~{~A~^ ~}" (mapcar #'%w-quote-argument (%win32-arguments w)))))))
+                (%w-allocate-string (format nil "~{~A~^ ~}" (mapcar #'%w-quote-argument (%win32-arguments w)))))
+    ;; the wide ones (D123)
+    (flet ((wide (string) (let* ((o (%w-wide-octets string)) (a (%w-allocate (length o)))) (%w-write a o) a))
+           (wide-vector (strings)
+             (let ((v (%w-allocate (* 8 (1+ (length strings))))))
+               (loop for s in strings for k from 0 do (%w-put-u64 (+ v (* 8 k)) (let* ((o (%w-wide-octets s)) (a (%w-allocate (length o)))) (%w-write a o) a)))
+               (%w-put-u64 (+ v (* 8 (length strings))) 0)
+               v)))
+      (%w-put-u64 (+ %+w-data+ %+w-wargv+) (wide-vector (%win32-arguments w)))
+      (%w-put-u64 (+ %+w-data+ %+w-wenviron+) (wide-vector (%win32-environment w)))
+      (%w-put-u64 (+ %+w-data+ %+w-wcmdln+)
+                  (wide (format nil "~{~A~^ ~}" (mapcar #'%w-quote-argument (%win32-arguments w))))))))
 
 (defun %w-getmainargs ()
   ;; __getmainargs(&argc, &argv, &env, glob, &startinfo)
@@ -1336,6 +1470,12 @@ argument's bits) and an int; :CODE is ring-3 code (the function's name is its en
 
 (defun %w-stub-bytes (index kind)
   (let ((i (list (ldb (byte 8 0) index) (ldb (byte 8 8) index) (ldb (byte 8 16) index) (ldb (byte 8 24) index))))
+    (if (eq kind :callback)
+        ;; mov r10, rcx; mov eax, index; jmp CALLBACK-ENTRY (D123)
+        (let ((rel (ldb (byte 32 0) (- (+ %+w-system-base+ (cdr (assoc :callback-entry %+w-ring3-entries+)))
+                                       (+ %+w-stubs+ (* 32 index) 13)))))
+          (append '(#x4C #x8B #xD1 #xB8) i (list #xE9 (ldb (byte 8 0) rel) (ldb (byte 8 8) rel)
+                                                 (ldb (byte 8 16) rel) (ldb (byte 8 24) rel))))
     (append (if (eq kind :ldexp)
                 '(#x66 #x49 #x0F #x7E #xC2)      ; movq r10, xmm0
                 '(#x4C #x8B #xD1))               ; mov r10, rcx
@@ -1343,7 +1483,7 @@ argument's bits) and an int; :CODE is ring-3 code (the function's name is its en
             '(#x0F #x05)                         ; syscall
             (if (member kind '(:double :ldexp))
                 '(#x66 #x48 #x0F #x6E #xC0 #xC3) ; movq xmm0, rax; ret
-                '(#xC3)))))
+                '(#xC3))))))
 
 (defun %w-system-address (index)
   "The address a program binds the system function INDEX to."
@@ -1461,7 +1601,7 @@ its PE header."
                      b))
              (module (%make-w-module (string-downcase name) path base size))
              (missing '()))
-        (setf (%w-module-dll module) dll)
+        (setf (%w-module-dll module) dll (%w-module-image module) image)
         (%w-relocate image pe (- base preferred))
         (%w-exports image pe base module)
         ;; its imports, each DLL loaded first
@@ -1601,6 +1741,7 @@ PEB, TLS, heap, stack and start table.  Returns the first RIP and RSP."
         (%put-u64 teb #x60 %+w-peb+)
         (%w-write %+w-teb+ teb))
       (%w-put-u64 (+ %+w-peb+ #x10) (%w-module-base exe))
+      (%w-put-u64 (+ %+w-peb+ #x30) %+w-heap-base+)          ; ProcessHeap
       (values (+ %+w-system-base+ (cdr (assoc :start %+w-ring3-entries+)))
               (- %+stack-top+ 64)))))
 

@@ -2201,14 +2201,34 @@ cannot."
     (pop :rdi)
     (pop :rsi)
     (pop :rbx)
+    (ret)
+    ;; CALLBACK-ENTRY (D123): the stubs of the functions that may call the program back jump here
+    ;; with the call as it came (RAX the index, R10 RDX R8 R9 and the stack its arguments).  While
+    ;; the system call's answer has R10 = 1, it calls RAX with RCX RDX R8 R9 (a window procedure,
+    ;; say) and passes its result in R10 to system call #xFFFF, whose answer is the next step; R10 =
+    ;; 0 returns RAX to the caller.
+    (:label :callback-entry)
+    (syscall)
+    (:label :callback-check)
+    (test :r10 :r10)
+    (je :callback-done)
+    (sub :rsp 40)
+    (call :rax)
+    (add :rsp 40)
+    (mov :r10 :rax)
+    (mov :eax #xFFFF)
+    (syscall)
+    (jmp :callback-check)
+    (:label :callback-done)
     (ret)))
 
 (defun win32-ring3-bytes ()
-  "WIN32-RING3-LAP assembled: its octets as a list, and (label . offset) of START, INITTERM, QSORT."
+  "WIN32-RING3-LAP assembled: its octets as a list, and (label . offset) of START, INITTERM, QSORT
+and CALLBACK-ENTRY."
   (multiple-value-bind (octets labels) (lap:assemble (win32-ring3-lap) :origin 0)
     (values (coerce octets 'list)
             (mapcar (lambda (l) (cons l (let ((v (if (hash-table-p labels) (gethash l labels) (cdr (assoc l labels))))) v)))
-                    '(:start :initterm :qsort)))))
+                    '(:start :initterm :qsort :callback-entry)))))
 
 (test (win32-ring3-golden-bytes :suite clc)
   "D122: the Win32 personality's ring-3 code in clc-runtime/win32.lisp (%+W-RING3-CODE+, and its
@@ -2319,3 +2339,207 @@ it; tcc -o writes a PE executable to the volume, which DJOS then runs as a Win32
       (has "TCC-HELLO-EXE #P\"/w/hello.exe\"")
       (has "hello from tcc: argc 2, sorted 1 3 5 7 9, 0.667, again")
       (is (not (search "TCC-ERROR" output)) "~A" output))))
+
+(defparameter *wine*
+  '(:url "https://deb.debian.org/debian/pool/main/w/wine/libwine_8.0~repack-4_amd64.deb"
+    :sha256 "512b715f32fccf2ebec2b63f23d9d83394d30e27cc5570a8ef92c5d3627ef305"
+    :member "./usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winemine.exe"
+    :winemine-sha256 "21e69100b4be9df99b877a75609f0222954349a98d3f43368117ecabdb434a13")
+  "Debian's libwine 8.0~repack-4 for amd64, whose Windows half holds Wine's PE builds; D123's test
+runs its winemine.exe (Wine's Minesweeper, a GUI program) as a Win32 program.")
+
+(defun winemine-file ()
+  "winemine.exe out of *WINE*'s package: the package fetched into build/wine/8.0-repack-4/ with the
+host's curl, checked against its SHA-256, and the program taken out once with the host's tar (which
+reads the ar archive and the xz tarball inside); the program is checked against its SHA-256 too."
+  (let* ((dir (djos-build-file "build/wine/8.0-repack-4/"))
+         (deb (merge-pathnames "libwine.deb" dir))
+         (exe (merge-pathnames "winemine.exe" dir)))
+    (flet ((check (file sha)
+             (let ((actual (sha256-hex (read-octets-file file))))
+               (unless (string= actual sha)
+                 (delete-file file)
+                 (error "~A has SHA-256 ~A; the pin says ~A." file actual sha)))))
+      (unless (probe-file exe)
+        (unless (probe-file deb)
+          (ensure-directories-exist deb)
+          (uiop:run-program (list "curl" "-sSfL" "--max-time" "900" "-o" (uiop:native-namestring deb) (getf *wine* :url))
+                            :error-output t))
+        (check deb (getf *wine* :sha256))
+        (let ((work (merge-pathnames "extract/" dir)))
+          (ensure-directories-exist work)
+          (uiop:run-program (list "tar" "-xf" (uiop:native-namestring deb) "-C" (uiop:native-namestring work) "data.tar.xz")
+                            :error-output t)
+          (uiop:run-program (list "tar" "-xf" (uiop:native-namestring (merge-pathnames "data.tar.xz" work))
+                                  "-C" (uiop:native-namestring work) (getf *wine* :member))
+                            :error-output t)
+          (let ((bytes (read-octets-file (merge-pathnames (subseq (getf *wine* :member) 2) work))))
+            (with-open-file (out exe :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+              (write-sequence bytes out)))
+          (uiop:delete-directory-tree work :validate t)))
+      (check exe (getf *wine* :winemine-sha256))
+      exe)))
+
+(defparameter *winemine-forms*
+  '((in-package "DJOS-CL-USER")
+    (djos-system::load-warm-modules :verbose nil)
+    (djos-system::set-framebuffer-mode 640 480 (djos-system::framebuffer))
+    ;; where the window's client area goes: its title on the screen's 8x16 text grid
+    (djos-system::win32-registry-set "HKCU\\Software\\Microsoft\\WinMine" "Xpos" 248)
+    (djos-system::win32-registry-set "HKCU\\Software\\Microsoft\\WinMine" "Ypos" 148)
+    (defun winemine-client ()
+      (fourth (first (djos-system::win32-windows))))
+    (defun winemine-bitmap (process width height)
+      (let ((found nil))
+        (maphash (lambda (h object)
+                   (declare (ignore h))
+                   (when (and (djos-system::%w-bitmap-p object)
+                              (= (djos-system::%w-bitmap-width object) width)
+                              (= (djos-system::%w-bitmap-height object) height))
+                     (setq found object)))
+                 (djos-system::%w-gui-handles (djos-system::%win32-gui (djos-system::process-win32 process))))
+        found))
+    (defun winemine-tile (bitmap size x y)
+      ;; which SIZE x SIZE tile of BITMAP the screen shows at X, Y, or NIL
+      (let ((pixels (djos-system::canvas-pixels djos-system::%*w-screen*))
+            (width (djos-system::canvas-width djos-system::%*w-screen*))
+            (tiles (djos-system::%w-bitmap-pixels bitmap))
+            (bw (djos-system::%w-bitmap-width bitmap)))
+        (dotimes (tile (floor (djos-system::%w-bitmap-height bitmap) size) nil)
+          (when (dotimes (row size t)
+                  (unless (dotimes (i (* 4 bw) t)
+                            (unless (= (aref pixels (+ (* 4 (+ (* (+ y row) width) x)) i))
+                                       (aref tiles (+ (* 4 bw (+ (* tile size) row)) i)))
+                              (return nil)))
+                    (return nil)))
+            (return tile)))))
+    (defun winemine-board (process)
+      (let ((mines (winemine-bitmap process 16 256)) (client (winemine-client)))
+        (loop for row below 9
+              collect (coerce (loop for column below 9
+                                    collect (let ((tile (winemine-tile mines 16 (+ (first client) 5 (* 16 column))
+                                                                       (+ (second client) 33 (* 16 row)))))
+                                              (if tile (char ".12345678#F?*XMq" tile) #\~)))
+                              'string))))
+    (defun winemine-face (process)
+      (winemine-tile (winemine-bitmap process 24 120) 24 (+ (first (winemine-client)) 65) (+ (second (winemine-client)) 5)))
+    (defun winemine-cell (column row)
+      (list (+ (first (winemine-client)) 5 (* 16 column) 8) (+ (second (winemine-client)) 33 (* 16 row) 8)))
+    (defun winemine-sum ()
+      ;; the mine field's pixels as the host's screendump has them
+      (let ((client (winemine-client)) (sum 0))
+        (dotimes (y 144 sum)
+          (dotimes (x 144)
+            (let ((p (djos-system::canvas-pixel djos-system::%*w-screen* (+ (first client) 5 x) (+ (second client) 33 y))))
+              (setq sum (mod (+ (* sum 31) (logand p #xFFFFFF)) 4294967296)))))))
+    (defun winemine-show (label process)
+      (format t "~&~A FACE ~S~%" label (winemine-face process))
+      (dolist (line (winemine-board process)) (format t "~&~A |~A|~%" label line)))
+    (let ((p (handler-case (djos-system::run-windows-program "C:\\winemine.exe" :root "/w" :wait nil)
+               (error (c) (format t "~&WINEMINE-ERROR ~A~%" c) nil))))
+      (when p
+        (format t "~&IDLE ~S~%" (djos-system::win32-wait-idle p :timeout 60))
+        (format t "~&WINDOWS ~S~%" (djos-system::win32-windows))
+        (winemine-show "START" p)
+        ;; the first click never finds a mine
+        (apply #'djos-system::win32-click (winemine-cell 4 4))
+        (djos-system::win32-wait-idle p)
+        (winemine-show "CLICKED" p)
+        (sleep 0.3)
+        (format t "~&SUM ~D~%" (winemine-sum))
+        (format t "~&SHOT 1~%")
+        (sleep 3)
+        ;; a flag on the first covered cell
+        (let* ((board (winemine-board p))
+               (row (position-if (lambda (line) (find #\# line)) board))
+               (column (and row (position #\# (nth row board)))))
+          (when row
+            (apply #'djos-system::win32-click (append (winemine-cell column row) '(:button :right)))
+            (djos-system::win32-wait-idle p)
+            (format t "~&FLAGGED ~S~%" (char (nth row (winemine-board p)) column))))
+        ;; F2: the accelerator for a new game
+        (djos-system::win32-key #x71)
+        (djos-system::win32-wait-idle p)
+        (winemine-show "NEW" p)
+        ;; the close box
+        (let ((window (first (djos-system::win32-windows))))
+          (djos-system::win32-click (- (third (fourth window)) 10) (+ (second (third window)) 3 8)))
+        (djos-system::process-wait p)
+        (format t "~&EXIT ~S~%" (djos-system::process-exit-code p))
+        (format t "~&WINDOWS-AFTER ~S~%" (djos-system::win32-windows))
+        (format t "~&SAVED ~S ~S ~S~%"
+                (djos-system::win32-registry-value "HKCU\\Software\\Microsoft\\WinMine" "Xpos")
+                (djos-system::win32-registry-value "HKCU\\Software\\Microsoft\\WinMine" "Difficulty")
+                (djos-system::win32-registry-value "HKCU\\Software\\Microsoft\\WinMine" "Name1"))))))
+
+(test winemine-program
+  "D123: Wine's Minesweeper (winemine.exe 8.0, a GUI program built with MinGW against ucrtbase) runs in
+ring 3 on DJOS's Win32 personality: its window procedure is called back from CreateWindowExW,
+DispatchMessageW and the rest; it loads its bitmaps, strings, menu and accelerators from its own
+resources and draws the board with BitBlt on the screen.  A click opens cells, a right click
+flags one, F2 starts a new game through the accelerator, and the close box ends the program, which
+saves its settings in the registry.  The screendump shows the title and the same mine field."
+  (require :sb-bsd-sockets)
+  (let* ((port (djos-kernel::qemu-port 45971))
+         (ppm (merge-pathnames (format nil "djos-winemine-~D.ppm" port) (uiop:temporary-directory)))
+         (monitor nil) (shot nil))
+    (ignore-errors (delete-file ppm))
+    (let ((output (unwind-protect
+                       (boot-split *winemine-forms*
+                                   :extra-files (list (cons "/w/winemine.exe" (read-octets-file (winemine-file))))
+                                   :timeout 300
+                                   :qemu-arguments (list "-monitor" (format nil "tcp:127.0.0.1:~D,server=on,wait=off" port))
+                                   :poll (lambda ()
+                                           (unless monitor (ignore-errors (setq monitor (monitor-stream port))))
+                                           (when (and monitor (not shot)
+                                                      (search "SHOT 1" (or (ignore-errors (read-file-string *boot-serial*)) "")))
+                                             (setq shot t)
+                                             (format monitor "screendump ~A~%" (substitute #\/ #\\ (namestring ppm)))
+                                             (finish-output monitor))))
+                    (when monitor (ignore-errors (close monitor))))))
+      (with-input-from-string (in output)
+        (loop for line = (read-line in nil) while line
+              when (or (search "WINEMINE" line) (search "DJOS:" line) (search "|" line)
+                       (some (lambda (p) (eql 0 (search p line)))
+                             '("IDLE" "WINDOWS" "START" "CLICKED" "SUM" "FLAGGED" "NEW" "EXIT" "SAVED")))
+                do (format t "~&  ~A~%" line)))
+      (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
+             (board (label)
+               (with-input-from-string (in output)
+                 (loop for line = (read-line in nil) while line
+                       when (eql 0 (search (format nil "~A |" label) line))
+                         collect (subseq line (1+ (length label)))))))
+        (has "IDLE T")
+        (has "WINDOWS ((")
+        (has "\"WineMine\" (245 109 160 224) (248 148 402 330)")
+        (has "START FACE 4")
+        (is (equal (board "START") (make-list 9 :initial-element "|#########|")) "~S" (board "START"))
+        (has "CLICKED FACE 4")
+        (let ((clicked (board "CLICKED")))
+          (is (= 9 (length clicked)))
+          (when (= 9 (length clicked))
+            (is (char/= #\# (char (nth 4 clicked) 5)) "~S" clicked)
+            (is (every (lambda (line) (every (lambda (c) (find c "|#.12345678")) line)) clicked) "~S" clicked)))
+        (has "FLAGGED #\\F")
+        (is (equal (board "NEW") (make-list 9 :initial-element "|#########|")) "~S" (board "NEW"))
+        (has "EXIT 0")
+        (has "WINDOWS-AFTER NIL")
+        (has "SAVED 248 0 \"Nobody\"")
+        (is (not (search "WINEMINE-ERROR" output)))
+        (is (not (search "DJOS lacks" output)))
+        ;; the screen
+        (sleep 0.5)
+        (is (probe-file ppm) "no screendump")
+        (when (probe-file ppm)
+          (multiple-value-bind (width height rgb) (ppm-pixels ppm)
+            (is (= 640 width))
+            (is (= 480 height))
+            (when (and (= width 640) (= height 480))
+              (is (search "WineMine" (nth 7 (ppm-text-lines width height rgb))) "~S" (ppm-text-lines width height rgb))
+              (let ((sum 0))
+                (dotimes (y 144)
+                  (dotimes (x 144)
+                    (let ((i (* 3 (+ (* (+ 148 33 y) width) 248 5 x))))
+                      (setq sum (mod (+ (* sum 31) (* 65536 (aref rgb i)) (* 256 (aref rgb (+ i 1))) (aref rgb (+ i 2)))
+                                     4294967296)))))
+                (has (format nil "SUM ~D" sum))))))))))

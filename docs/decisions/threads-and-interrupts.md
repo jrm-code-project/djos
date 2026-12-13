@@ -2337,3 +2337,87 @@ program needs these pieces of Windows:
   program never looks at GS.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D123. Win32 GUI programs in ring 3: window procedures called back through a Lisp thread of the program's own, USER32 and GDI32 on a canvas (D122, D82)
+**Problem.** Run a Windows GUI program, Wine 8.0's Minesweeper (`winemine.exe`, PE32+ built with
+MinGW against ucrtbase; Wine's open-source build, since Microsoft's `winmine.exe` is not
+redistributable). Beyond D122 it needs:
+- 41 USER32, 6 GDI32, 5 ADVAPI32 and 23 ucrtbase functions, InitCommonControls, and wide
+  strings (`wsprintfW`, `__p___wargv`, `GetCommandLineW`);
+- its resources: bitmaps, a string table in many languages, a menu and an accelerator table;
+- calls into the program from inside a call: CreateWindowExW sends WM_NCCREATE and WM_CREATE, and
+  the window procedure, while handling them, calls MoveWindow and RedrawWindow, which send WM_MOVE,
+  WM_SIZE and WM_PAINT. NT does this with KeUserModeCallback.
+
+**Decision.**
+- **Calls that may call the program back are `:callback` functions** in the function table. Their
+  stub is `mov r10, rcx; mov eax, index; jmp CALLBACK-ENTRY`, ring-3 code
+  (`%+w-ring3-code+`, golden-bytes checked):
+  - CALLBACK-ENTRY makes the system call.
+  - When the answer has R10 = 0, it returns RAX.
+  - When R10 = 1, it calls RAX with RCX RDX R8 R9 (32 bytes of shadow space, the stack aligned) and
+    passes the result in R10 to system call #xFFFF. That call's answer is the next step.
+- **The Lisp of a callback function runs on a Lisp thread of the program's own** ("win32 calls",
+  started at the first such call). The program's thread and that thread take turns through two
+  one-slot mailboxes (`%win32-to-lisp`, `%win32-to-program`). Each message is one of:
+  - `(:invoke function arguments)`;
+  - `(:call function a b c d)`;
+  - `(:result value)`;
+  - `(:return value)`.
+- **In Lisp a callback is a plain call**: `(%w-call-back procedure hwnd message wparam lparam)`.
+  - While it waits, it serves the callback functions the procedure calls, which nest: DefWindowProcW
+    inside DispatchMessageW sends WM_CLOSE, then WM_DESTROY.
+  - A Lisp thread keeps the nesting in its own stack, so ring 3 needs no second stack and the kernel
+    no new mechanism.
+  - Every other call still runs on the program's thread with its frame. `%w-arg` reads the
+    arguments the program's thread copied (`%*w-args*`) when there is no frame.
+  - Both threads stop waiting once the process has ended. The Lisp thread then takes the program's
+    windows off the screen.
+- **USER32 and GDI32** (`clc-runtime/win32-gui.lisp`, the last warm module):
+  - **The screen.** Windows are drawn on one screen canvas (graphics.lisp, flushed at 30 Hz), the
+    desktop under them. A window has a frame drawn in Lisp: a border, a caption with its title on
+    the 8x16 font's grid, a close box, and a menu bar with the menu's top items.
+  - **Painting.** Each window keeps an invalid rectangle. RedrawWindow with RDW_UPDATENOW and
+    UpdateWindow send WM_PAINT at once; otherwise GetMessageW makes one.
+  - **Drawing.** BeginPaint erases with the class brush. DCs (a window's client area, or a memory DC
+    with a selected bitmap) are drawn on with BitBlt, which copies rows between the canvas and the
+    bitmaps, clipped on both sides.
+  - **Resources.** They are read from the module's laid-out image. A name's language is chosen in
+    this order: US English, neutral, any English, the first.
+  - **Bitmaps.** DIBs (1/4/8/16/24/32 bits, palettes, bottom-up or top-down) become pixels in the
+    screen's format.
+  - **Other resources.** LoadStringW reads string tables; menus are parsed into items (GetMenu,
+    CheckMenuItem); accelerators are virtual keys (TranslateAcceleratorW sends WM_COMMAND).
+  - **Messages.** GetMessageW waits on the program's thread, looking every 10 ms. In order it takes:
+    input, posted messages, WM_QUIT, WM_PAINT, then due timers (SetTimer).
+  - **Input.** Input is injected from Lisp: `win32-mouse`, `win32-click` and `win32-key`, routed to
+    the window under the point or the one holding the capture. A left click on the close box is
+    WM_SYSCOMMAND SC_CLOSE. `win32-wait-idle` waits until the program waits with nothing to do.
+  - **The registry.** It is a Lisp table (`%*w-registry*`, kept in images; `win32-registry-set`,
+    `win32-registry-value`), with RegOpenKeyExW, RegCreateKeyExW, RegQueryValueExW and
+    RegSetValueExW over it.
+- **ucrtbase.** Its names map onto D122's functions, plus `__stdio_common_vsprintf`, `rand`/`srand`
+  (MSVC's generator), `strcspn` and the wide startup functions (`__wargv`, `_wenviron` and
+  GetCommandLineW's string in the data page). `%w-format` takes `wide`: `%s` is then UTF-16, and
+  `%hs`/`%ls`/`%ws` choose for themselves. HeapAlloc and HeapReAlloc use the heap (PEB.ProcessHeap
+  is its base).
+
+**Not yet.**
+- Dialogs: DialogBoxParamW reports and returns IDCANCEL; MessageBoxW prints.
+- Menus are drawn but not opened by a click.
+- No window classes of the system's (buttons, edit controls), no fonts or text drawing for
+  programs.
+- No GDI beyond BitBlt's copy (every ROP copies), no regions.
+- No mouse or keyboard driver feeds the queue: QEMU's PS/2 or USB tablet is the next step.
+- One window procedure call at a time per program; no SendMessage between programs.
+
+**Alternatives.**
+- *Callbacks on the program's thread with a ring-3 continuation stack.* KeUserModeCallback's design:
+  the kernel saves the system call's state and runs the callback on the user stack. In Lisp the
+  state of a half-done USER32 function is a Lisp stack, which only a thread can keep.
+- *USER32 as ring-3 code.* Window management in machine code; Lisp is far shorter, and a paint is a
+  few dozen system calls.
+- *Microsoft's winmine.exe.* Not redistributable, so a test cannot fetch it. Wine's is LGPL and
+  pinned (Debian's package by SHA-256).
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

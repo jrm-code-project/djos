@@ -429,6 +429,9 @@ spec and DECISIONS.md, never silently.
 6. Win32 console programs run in ring 3 (D122): the Tiny C Compiler's official `tcc.exe` compiles C
    on DJOS, runs it in memory and writes executables that DJOS runs too (CLC-QEMU `tcc-program`).
    Next for them, perhaps: SEH (shared with M10's drivers), threads, console input.
+7. Win32 GUI programs run in ring 3 (D123): Wine's Minesweeper draws its window on the screen and
+   plays with injected clicks and keys (CLC-QEMU `winemine-program`). Next: a mouse driver (PS/2 or
+   QEMU's USB tablet) to feed the queue, dialogs and the system's controls, menus that open.
 
 ---
 

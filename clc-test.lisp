@@ -148,6 +148,7 @@ Returns the serial output."
 (defparameter *qemu* "C:/Program Files/qemu/qemu-system-x86_64.exe")
 (defparameter *firmware* "C:/Program Files/qemu/share/edk2-x86_64-code.fd")
 (defvar *boot-count* 0)
+(defvar *boot-serial* nil "The serial output file of the boot BOOT-BUNDLE is running, for POLL functions.")
 
 (defun read-file-string (pathname)
   ;; the console writes UTF-8; a sequence cut off by a read while QEMU writes becomes #\?
@@ -176,6 +177,7 @@ to QEMU's command line; POLL, a function, is called a few times a second while t
          (warm (merge-pathnames "esp/warm.bundle" root))
          (serial (merge-pathnames (format nil "serial-~D-~D.txt" (get-universal-time) (incf *boot-count*)) root)))
     (ensure-directories-exist boot)
+    (setq *boot-serial* serial)
     (if initrd
         (with-open-file (out warm :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
           (write-sequence initrd out))

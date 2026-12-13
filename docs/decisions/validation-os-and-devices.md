@@ -5,6 +5,24 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Win32 GUI programs in ring 3 (D123, 2026-12-13). CLC-QEMU `winemine-program` (21 checks): Wine
+  8.0's Minesweeper (`winemine.exe` from Debian's libwine 8.0~repack-4, both pinned by SHA-256;
+  MinGW-built against ucrtbase; 41 USER32, 6 GDI32, 5 ADVAPI32 functions) runs on a 640x480 Bochs
+  screen.
+  - CreateWindowExW calls its window procedure back (WM_NCCREATE, then WM_CREATE). Inside that it
+    loads its three bitmaps, string table (English chosen) and menu, then calls MoveWindow and
+    RedrawWindow, which call back again.
+  - The window stands at the registry's position: "WineMine" on the screen's text grid, the menu
+    bar "Game Help".
+  - The guest reads the board by matching screen tiles against the mines bitmap: 81 covered cells
+    and the smiling face. A click on cell (4,4) opens it; a right click flags a covered cell; F2
+    (the accelerator) starts a new game with all cells covered again.
+  - A click on the close box ends the program with exit code 0. Its windows leave the screen, and
+    the registry holds what SaveBoard wrote (Xpos 248, Difficulty 0, Name1 "Nobody").
+  - The host's screendump after the click has the title and the same mine field, pixel for pixel
+    (a checksum over 144x144 pixels).
+  - Full run with `--selfhost` (WHPX): exit 0, no failures. CLC 291; CLC-QEMU 34 + 303 + 212 + 219
+    + 215; self-host 2/3/55.
 - Win32 console programs in ring 3 (D122, 2026-12-13). CLC-QEMU `tcc-program` (6 checks): the Tiny C
   Compiler 0.9.27's official win64 build (`tcc.exe` and `libtcc.dll`, both MinGW-built with TLS
   directories; pinned by SHA-256, its include/ and lib/ in the initrd under `/w/tcc/`, which is
