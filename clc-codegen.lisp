@@ -1080,6 +1080,13 @@ unwind entries pushed there, and the value context CTX of the block."
   ;; the next input byte (COM1, and in a console kernel the PS/2 and Hyper-V keyboards), or -1
   (emit '(call :generic-input-poll) '(shl :rax 1))
   (single ctx))
+(defprim djos-system::%reset-system (1) (args ctx)
+  ;; (%reset-system kind): UEFI ResetSystem with KIND an EFI_RESET_TYPE (0 cold reboot, 1 warm, 2
+  ;; shutdown), else the i8042 reset pulse or ACPI S5 (export GENERIC-RESET-SYSTEM); never returns
+  (cg-args args)
+  (emit '(call :generic-reset-system))
+  (single ctx))
+
 (defprim djos-system::%vkbd-attach (2) (args ctx)
   ;; (%vkbd-attach ring mask): the console polls the synthetic keyboard's inbound RING from now on;
   ;; returns 0

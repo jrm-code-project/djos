@@ -119,6 +119,44 @@ key of djos-kernel::*keyboard-layouts*)."
         ((digit-char-p char) (string char))
         (t (error "No key for ~S" char))))
 
+(defun read-ppm (pathname)
+  "Width, height and RGB octets of a binary PPM (P6) with maxval 255."
+  (let* ((bytes (with-open-file (in pathname :element-type '(unsigned-byte 8))
+                  (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8))))
+                    (read-sequence b in)
+                    b)))
+         (position 0))
+    (flet ((token ()
+             (do () ((not (member (aref bytes position) '(9 10 13 32)))) (incf position))
+             (let ((start position))
+               (do () ((member (aref bytes position) '(9 10 13 32))) (incf position))
+               (map 'string #'code-char (subseq bytes start position)))))
+      (assert (string= (token) "P6"))
+      (let ((width (parse-integer (token))) (height (parse-integer (token))))
+        (assert (string= (token) "255"))
+        (values width height (subseq bytes (1+ position)))))))
+
+(defun screen-lines (pathname)
+  "The text on a screendump of the console: each 8x16 cell whose lit pixels match a glyph of the
+console font exactly (cells in inverse video, like the cursor, read as spaces)."
+  (multiple-value-bind (width height rgb) (read-ppm pathname)
+    (let ((glyphs (make-hash-table :test #'equalp)))
+      (do ((code djos-font:+first-glyph+ (1+ code))) ((> code djos-font:+last-glyph+))
+        (let ((start (* 16 (- code djos-font:+first-glyph+))))
+          (setf (gethash (subseq djos-font:*glyphs* start (+ start 16)) glyphs) (code-char code))))
+      (let ((lines '()))
+        (dotimes (row (floor height 16) (nreverse lines))
+          (let ((line (make-string (floor width 8))))
+            (dotimes (col (length line))
+              (setf (char line col)
+                    (let ((cell (make-array 16 :element-type '(unsigned-byte 8))))
+                      (dotimes (y 16)
+                        (dotimes (x 8)
+                          (when (> (aref rgb (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x))) 128)
+                            (setf (aref cell y) (logior (aref cell y) (ash #x80 (- x)))))))
+                      (gethash cell glyphs #\Space))))
+            (push (string-right-trim " " line) lines)))))))
+
 (defun listener-prompt-p (text)
   "Whether TEXT ends in a prompt: the listener's \"* \" or the debugger's \"N] \" (D81), on a line
 of its own."
@@ -129,10 +167,12 @@ of its own."
                (and start (< (1+ start) (- n 2))
                     (every #'digit-char-p (subseq text (1+ start) (- n 2)))))))))
 
-(defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 2048) qemu-arguments)
-  "Boots the raw disk IMAGE in QEMU and sends LINES, one each time the listener prompts \"* \": a
-string goes to COM1; (:KEYS string) is typed on the PS/2 keyboard through QEMU's monitor, then
-Return.  (:AFTER pattern send &optional delay) is sent instead once the output since the last thing
+(defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 2048) qemu-arguments
+                                       (format "raw") (machine "q35"))
+  "Boots the disk IMAGE (FORMAT raw or vhdx) in QEMU on MACHINE and sends LINES, one each time the
+listener prompts \"* \": a string goes to COM1; (:KEYS string) is typed on the PS/2 keyboard through
+QEMU's monitor, then Return; (:SCREEN pathname) writes a screendump of the console there (a binary
+PPM, read by SCREEN-LINES) before the next line is sent at the same prompt.  (:AFTER pattern send &optional delay) is sent instead once the output since the last thing
 sent contains PATTERN, DELAY seconds later: SEND a string (then Return) or a list of bytes, to COM1
 as they are (a program's terminal, D91).  Returns everything the guest wrote, up to the kernel's final message, the line that says an
 image was saved (the machine halts after it), or TIMEOUT seconds.  QEMU-ARGUMENTS are added to QEMU's
@@ -141,9 +181,9 @@ command line."
   (let* ((monitor-port (+ port 1))
          (process (sb-ext:run-program
                    *qemu*
-                   (list* "-machine" "q35" "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
+                   (list* "-machine" machine "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
                           "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
-                          "-drive" (format nil "file=~A,format=raw" (namestring image))
+                          "-drive" (format nil "file=~A,format=~A" (namestring image) format)
                           "-serial" (format nil "tcp:127.0.0.1:~D,server=on,wait=on" port)
                           "-monitor" (format nil "tcp:127.0.0.1:~D,server=on,wait=off" monitor-port)
                           (append qemu-arguments (djos-kernel:qemu-accelerator-arguments)))
@@ -181,6 +221,14 @@ command line."
                           (when (and (listener-prompt-p text) lines
                                      (not (and (consp (first lines)) (eq (first (first lines)) :after))))
                             (setq sent (length text))
+                            (do () ((not (and (consp (first lines)) (eq (first (first lines)) :screen))))
+                              (let ((m (or monitor (setq monitor (monitor-stream monitor-port))))
+                                    (ppm (second (pop lines))))
+                                (ignore-errors (delete-file ppm))
+                                (format m "screendump ~A~%" (substitute #\/ #\\ (namestring ppm)))
+                                (finish-output m)
+                                (dotimes (attempt 50) (when (probe-file ppm) (return)) (sleep 0.1))
+                                (sleep 0.5)))
                             (let ((line (pop lines)))
                               (if (stringp line)
                                   (progn (format stream "~A~C" line #\Return) (finish-output stream))
@@ -458,6 +506,72 @@ volume is clean again after QUIT."
       (let* ((base (* 2048 512)) (fat (+ base (* 512 (djos-disk-image::get-integer disk (+ base 14) 2)))))
         (is (logbitp 27 (djos-disk-image::get-integer disk (+ fat 4) 4)))))
     (ignore-errors (delete-file data))))
+
+(defparameter *vkbd-ring-form*
+  (concatenate
+   'string
+   "(let ((ring (djos-system::%dma-allocate (* 17 4096)))) "
+   "(flet ((put (w k v) (djos-system::%mem-set32 (+ ring 4096 (logand (+ w k) 65535)) v))) "
+   "(flet ((key (type code info) (let ((w (djos-system::%mem-ref32 ring))) "
+   "(put w 0 (+ type (ash 2 16))) (put w 4 4) (dolist (k '(8 12 28 32 36)) (put w k 0)) "
+   "(put w 16 3) (put w 20 code) (put w 24 info) (djos-system::%mem-set32 ring (logand (+ w 40) 65535))))) "
+   "(djos-system::%mem-set32 ring 65520) (djos-system::%mem-set32 (+ ring 4) 65520) "
+   "(key 6 #x2A 0) (key 6 #x23 0) (key 6 #x23 2) (key 6 #x2A 2) (key 11 0 0) (key 6 #x17 0) "
+   "(key 6 33 1) (key 6 33 3) (key 6 #x1D 4) (key 6 #x1D 6) (key 6 #x1C 4) "
+   "(djos-system::%vkbd-attach ring 65535) "
+   "(let ((line (read-line))) (when (string= line \"\") (setq line (read-line))) "
+   "(list :vkbd line (djos-system::%mem-ref32 (+ ring 4)))))))")
+  "A listener form that fabricates a Hyper-V synthetic keyboard's inbound ring (DRIVERS.md 7a: a
+header page, then 64 KiB of data, the indices 16 bytes before its end so the first packet wraps),
+attaches it to the console and reads a line from it.  The packets: left Shift down, h, h up, Shift
+up (H), a completion packet (skipped), i, a Unicode ! and its key-up (nothing), right Ctrl down and
+up (E0 1D), keypad Enter (E0 1C): 11 packets of 40 bytes from 65520, modulo 65536.")
+
+(test genesis-disk-console
+  "The console kernel of the listener disk, as the old OS session's tests checked it (D97 step 1).
+Keys typed on the PS/2 keyboard are echoed and answered on the framebuffer console, read back off a
+screendump; the console's :VKBD-POLL reads a line from a synthetic-keyboard ring %VKBD-ATTACH
+publishes (Shift, break codes, a skipped packet, a Unicode event, the E0 keys, packets that wrap
+around the ring's end); (REBOOT) resets the machine, which with -no-reboot ends QEMU.  The VHDX of
+the same disk, which qemu-img reads back as the raw disk, boots on a machine without an i8042 (as
+Hyper-V's generation 2) and answers on COM1."
+  (let ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory))))
+    (multiple-value-bind (image vhdx) (build-genesis-disk! directory)
+      ;; before either boots: a boot writes to its disk
+      (let ((qemu-img (merge-pathnames "qemu-img.exe" *qemu*)))
+        (flet ((read-file-octets (path)
+                 (with-open-file (in path :element-type '(unsigned-byte 8))
+                   (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
+        (when (probe-file qemu-img)
+          (let ((back (merge-pathnames "djos-genesis-back.img" directory)))
+            (unwind-protect
+                 (progn
+                   (sb-ext:run-program qemu-img (list "convert" "-f" "vhdx" "-O" "raw" (namestring vhdx) (namestring back))
+                                       :output nil :error nil)
+                   (is (equalp (read-file-octets image) (read-file-octets back)) "qemu-img reads the VHDX as the raw disk"))
+              (ignore-errors (delete-file back)))))))
+      (let* ((ppm (merge-pathnames (format nil "djos-screen-~D.ppm" (random 1000000 (make-random-state t))) directory))
+             (output (listener-session image
+                                       `((:keys "(list (+ 1 2) \"Hi\" 'sym)")
+                                         (:screen ,ppm)
+                                         ,*vkbd-ring-form*
+                                         "(reboot)")
+                                       :timeout 300)))
+        (unwind-protect
+             (let* ((lines (and (probe-file ppm) (screen-lines ppm)))
+                    (typed (position "* (list (+ 1 2) \"Hi\" 'sym)" lines :test #'string=)))
+               (is (find-if (lambda (line) (search "DJOS listener:" line)) lines) "~{~A~%~}" lines)
+               (is-true typed "~{~A~%~}" lines)
+               (when typed
+                 (is (string= "(3 \"Hi\" SYM)" (nth (1+ typed) lines)) "~{~A~%~}" lines)))
+          (ignore-errors (delete-file ppm)))
+        (is (search "(:VKBD \"Hi!\" 424)" output) "~A" output)
+        (is (search "DJOS: reset requested" output) "~A" output)
+        (is (not (search "DJOS: listener done" output))))
+      (let ((output (listener-session vhdx '("(list 1 \"two\" 'three)" "(quit)")
+                                      :format "vhdx" :machine "q35,i8042=off" :timeout 300)))
+        (is (search "(1 \"two\" THREE)" output) "~A" output)
+        (is (search "DJOS: listener done" output))))))
 
 (test genesis-disk-image
   "D67, D68: a session on listener disk A saves itself as /data/djos.core on the data disk.  Listener

@@ -574,6 +574,11 @@ interrupt bit of its command byte is set.  Without COM1's vector, or a keyboard,
   "Leaves the listener."
   (throw '%listener-quit nil))
 
+(defun reboot ()
+  "Restarts the machine at once (a cold reset: UEFI ResetSystem, else the i8042's reset pulse).
+Nothing is written back first: unmount volumes before."
+  (%reset-system 0))
+
 (defun listener ()
   "The read-eval-print loop on the console (COM1; streams.lisp): reads a form, evaluates it in
 COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An unhandled error enters the
@@ -767,7 +772,7 @@ values."
     (%mem-set32 (+ (%static-base) #.(djos-constants:static-offset :console) #.(djos-constants:console-offset :keymap)) index)
     layout))
 
-(import '(cold-boot load-warm-modules fasload fasl-binary-equal listener quit
+(import '(cold-boot load-warm-modules fasload fasl-binary-equal listener quit reboot
           save-lisp-and-die *save-hooks* *init-hooks* keyboard-layout set-keyboard-layout
           named-let fold-left fold-right)
         "COMMON-LISP-USER")

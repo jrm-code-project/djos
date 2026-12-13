@@ -5,6 +5,24 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D97 step 1, the console checks on the listener disk (2026-12-12).
+  - CLC-QEMU `genesis-disk-console` (9 checks) takes over OS-QEMU's `os-keyboard-and-framebuffer`,
+    `os-vmbus-keyboard-ring`, `os-vhdx-boots-without-ps2` and `os-reboot-resets-the-machine`:
+    - a form typed on PS/2 is echoed and answered on the framebuffer console, read off a screendump;
+    - a fabricated synthetic-keyboard ring attached with `%vkbd-attach` gives the console the line
+      "Hi!", every packet consumed (the read index at 424 after wrapping);
+    - `(reboot)` resets the machine;
+    - `qemu-img` reads the genesis VHDX back as the raw disk, and the VHDX boots on
+      `q35,i8042=off` and answers on COM1.
+  - The runtime gains `reboot` (system.lisp, imported into COMMON-LISP-USER), over the new CLC
+    primitive `%reset-system` (export `GENERIC-RESET-SYSTEM`).
+  - `listener-session` takes `:format` and `:machine`, and a `(:screen pathname)` item.
+  - `screen-lines`/`read-ppm` moved into clc-genesis.lisp.
+  - Tests:
+    - host CLC (265);
+    - CLC-QEMU `genesis-disk-console`, `genesis-disk-listener` (38);
+    - CLC-SELFHOST `runtime-build-fixed-point` (48).
+
 - D97 step 1, the kernel's collector and stop checks as CLC probes (2026-12-12).
   - CLC primitives over the collector's test exports: `%gc`, `%gc-verify`, `%generation-of`,
     `%generation-count`, `%generation-bytes`.
