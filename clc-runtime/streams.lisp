@@ -80,6 +80,10 @@ console's reader clears before it polls, since the host interrupts only when it 
 
 (defvar %*vkbd-mask* 0 "The data bytes of %*VKBD-RING* - 1 (a power of two - 1).")
 
+(defvar %*usb-input-poll* nil
+  "NIL, or a function of no arguments that returns the next character typed on a USB keyboard or -1
+(xhci.lisp's %USB-INPUT-POLL once USB-START has found a controller, D106).")
+
 (defparameter %*keymaps* #.(coerce (djos-constants:keymap-octets) 'simple-vector)
   "Every keyboard layout's unshifted then shifted table, 128 entries each, in the order of
 %*KEYBOARD-LAYOUTS* (constants.lisp KEYMAP-OCTETS): a scan-code set 1 make code to a character code,
@@ -177,13 +181,19 @@ code; its key-down event gives that character (Latin-1 only)."
                              (when (>= c 0) (return c)))))))))))))
 
 (defun %input-poll ()
-  "The next input byte from COM1, the PS/2 keyboard or the Hyper-V keyboard, or -1 at once when there is
-none.  The kernel only probes for the UART and the i8042 (console flags); the polling is Lisp since D97."
+  "The next input byte from COM1, the PS/2 keyboard, the Hyper-V keyboard or a USB keyboard, or -1 at
+once when there is none.  The kernel only probes for the UART and the i8042 (console flags); the
+polling is Lisp since D97."
   (let ((b (%uart-poll)))
     (if (>= b 0)
         b
         (let ((k (%ps2-poll)))
-          (if (>= k 0) k (%vkbd-poll))))))
+          (if (>= k 0)
+              k
+              (let ((v (%vkbd-poll)))
+                (cond ((>= v 0) v)
+                      (%*usb-input-poll* (funcall %*usb-input-poll*))
+                      (t -1))))))))
 
 (defun %console-read-byte ()
   ;; the input poll: COM1, and in a console kernel the keyboards.  Between bytes the

@@ -135,6 +135,7 @@ subject, or in a new file listed here.
 | D103 | A small HTTP server (built): `http-serve`, one request per connection, a handler returns the body (and status, headers), 404/500/400/408/431/413/501; `run-qemu -HttpPort` | [network.md](decisions/network.md) |
 | D104 | One lock per network interface (built): every entry point runs under it (`%call-with-net`, re-entrant), `%net-wait` lets it go while blocking; several threads serve one listener | [network.md](decisions/network.md) |
 | D105 | e1000 driver (built): Intel 8254x and 82574L as a `%nic` (`clc-runtime/e1000.lisp`), legacy descriptors, MSI else level INTx; `check-http-server` over NIC models | [network.md](decisions/network.md) |
+| D106 | USB keyboards (built): xHCI polled, root-port enumeration, boot keyboards whose reports become PS/2 scan codes for the shared decoder (`clc-runtime/xhci.lisp`, `usb-start`, `usb-devices`) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

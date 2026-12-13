@@ -299,6 +299,20 @@ Needed on hardware without PS/2; P1.
 - **Not in v1:** mass storage (BOT/UASP), isochronous, USB 3 hubs beyond
   basic, power management.
 
+Built (M9, `clc-runtime/xhci.lisp`, DECISIONS.md D106): a first step of the above.
+- Controller: the first one, taken from the firmware (USB Legacy Support), reset, then given the
+  DCBAA, scratchpads, a 64-TRB command ring and a 256-TRB event ring in the DMA pool, with 32- or
+  64-byte contexts.
+- Polled: no interrupter is enabled. The event ring is read while a command or transfer is
+  awaited, and by the console's input poll.
+- Enumeration at `usb-start`, root ports only: port reset, Enable Slot, Address Device, the device
+  descriptor (EP0's packet size corrected by Evaluate Context), the first configuration set.
+- HID: boot keyboards in the boot protocol with idle 0. The interrupt-IN endpoint is configured and
+  kept full of 8-byte transfers. Each report becomes scan-code set 1 make and break codes for the
+  PS/2 decoder, so layouts and modifiers are shared.
+- Not yet: hubs, mice (found, not used), report protocol, hot plug, interrupts, USB 3 link-state
+  handling beyond what the controller does itself.
+
 ---
 
 ## 9. virtio (common) and virtio-blk

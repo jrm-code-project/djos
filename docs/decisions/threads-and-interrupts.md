@@ -1885,3 +1885,35 @@ Keeping the whole runtime in the initrd and calling M6 done: the exit asks for t
 
 **Limitations.** A shared level line that a device without a waiting driver keeps asserted wakes the
 other drivers on it until that device's driver runs. Interrupts still go to the boot CPU only.
+
+## D106. USB keyboards through xHCI: a polled controller, root ports, boot reports as PS/2 scan codes (STRATEGY.md M9; DRIVERS.md 8; D84)
+**Problem.** Many real machines have no PS/2 keyboard; their keyboard is on USB. M9's exit boots on
+real machines, so the listener has to take a USB keyboard.
+
+**Decision.** A new warm module, **`clc-runtime/xhci.lisp`** (after `e1000`), drives the first xHCI
+controller. DRIVERS.md 8 has the built subset.
+- **The controller runs polled.** No interrupter is enabled. Commands and control transfers wait by
+  reading the event ring. Typing is read by the console, whose `%input-poll` already looks for a
+  byte at least every 10 ticks while a reader waits; it calls `%*usb-input-poll*` (streams.lisp,
+  NIL until `usb-start` sets it) after COM1, PS/2 and the Hyper-V keyboard. Interrupts can come
+  later: the poll costs one look at an event TRB.
+- **Enumeration** happens once, at `usb-start` (the listener calls it), on root ports only. Each
+  port with a device is reset unless already enabled. Then Enable Slot and Address Device; then the
+  device descriptor's first 8 bytes, which give EP0's packet size, corrected with Evaluate Context
+  if the default was wrong; then the whole device descriptor, and the first configuration, which
+  is set.
+- **Keyboards.** A boot keyboard interface (class 3, subclass 1, protocol 1) gets SET_PROTOCOL boot
+  and SET_IDLE 0. Its interrupt-IN endpoint is configured, and its ring is kept full of 8-byte
+  transfers, each with its own report slot.
+- **Reports become scan codes.** Each report is compared with the last. Modifier bits that changed,
+  and keys released, become set 1 break or make codes; then keys newly down become make codes
+  (`%*usb-scancodes*`). They go to streams.lisp's `%scancode-char`, the PS/2 and Hyper-V decoder,
+  so the layouts (D84), Shift, Ctrl and Caps Lock are shared, and so is the one modifier state.
+- `usb-devices` lists what was found (port, speed, vendor, product, interfaces, kind, reports
+  taken). `%*xhci*` and `%*usb-input-poll*` are boot state, so an image starts USB afresh.
+
+**Departures.** No hubs, so a keyboard behind a hub is not seen. Mice are recognized but not read.
+There is no report protocol, no hot plug (devices attached after `usb-start` are not seen), no key
+repeat, and no interrupts.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

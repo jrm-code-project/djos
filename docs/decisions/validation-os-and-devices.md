@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- USB keyboards (D106, 2026-12-13; M9): CLC-QEMU `usb-keyboard` (6 checks, WHPX, 16 s).
+  - The listener disk booted with `qemu-xhci`, `usb-kbd` and `usb-mouse`, and the listener said
+    "xHCI at 0:2.0, 8 ports, 2 devices; KEYBOARD; MOUSE".
+  - `(* 6 7)` and `(length "Hello, USB")`, typed with the monitor's `sendkey`, reached the listener
+    through the USB keyboard's boot reports, Shift included: 42 and 10.
+  - `usb-devices` gave `((:KEYBOARD :HIGH T) (:MOUSE :HIGH NIL))`: QEMU attaches both at high speed,
+    and the keyboard counted reports.
+  - The first run failed: a `defun %xhci-command` had replaced the accessor of the struct's `command`
+    slot, so `usb-start` signalled "Wrong number of arguments". The slot is now `command-ring`.
+  - Also passed: `genesis-disk-listener` 41 and CLC-SELFHOST `runtime-build-fixed-point` 51.
 - e1000 driver (D105, 2026-12-13; M9): CLC-QEMU `e1000-network` (52 checks, WHPX, 49 s).
   - `check-http-server` ran on `-device e1000`: "e1000 100e at 0:2.0 (INTx)", an 82540EM on its
     level-triggered line.

@@ -984,6 +984,30 @@ made again."
             (setf i (or (position-if (lambda (c) (or (digit-char-p c) (char= c #\-))) output :start (min (length output) (+ end 1)))
                         (length output)))))))))
 
+(test usb-keyboard
+  "D106: the listener disk with an xHCI controller (qemu-xhci) holding a USB keyboard and a mouse.  The
+listener starts USB and finds both; forms typed through QEMU's monitor (sendkey) reach the listener
+through the USB keyboard's boot reports, Shift included, and the keyboard counts its reports."
+  (let* ((directory (merge-pathnames "djos-usb-keyboard/" (uiop:temporary-directory)))
+         (image (build-genesis-disk! directory :name "djos-genesis-usb"))
+         (output (listener-session image
+                                   '((:keys "(* 6 7)")
+                                     (:keys "(length \"Hello, USB\")")
+                                     "(mapcar (lambda (d) (list (getf d :kind) (getf d :speed) (plusp (or (getf d :reports) 0)))) (usb-devices))"
+                                     "(quit)")
+                                   :port (djos-kernel::qemu-port 45970) :timeout 300
+                                   :qemu-arguments '("-device" "qemu-xhci,id=xhci"
+                                                     "-device" "usb-kbd,bus=xhci.0" "-device" "usb-mouse,bus=xhci.0"))))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000))))))
+      (has "DJOS: USB: xHCI at ")
+      (has "2 devices; KEYBOARD; MOUSE")
+      (has (format nil "~%42"))
+      (has (format nil "~%10"))
+      (has "((:KEYBOARD :HIGH T) (:MOUSE :HIGH NIL))")         ; QEMU attaches both at high speed
+      (has "listener done"))
+    (let ((p (search "DJOS: USB: " output)))
+      (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))))
+
 (test m8-exit
   "M8's exit (STRATEGY.md 3): save, reboot, restore, run the test suite, the image restored elsewhere.
 A listener session on 2 GiB saves an executable image (D100) on the data disk.  That one file, alone
