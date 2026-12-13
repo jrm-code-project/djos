@@ -5,6 +5,32 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Stack overflow signals CONTROL-STACK-EXHAUSTED (D115, 2026-12-13): CLC-QEMU `stack-exhausted` (10 checks, WHPX, 10 s, `-smp 2`).
+  - On thread 0 and on another thread, the same sequence gave
+    `(T (:CAUGHT "CONTROL-STACK-EXHAUSTED" 0) T (:CAUGHT ...) :CLEANED (:CAUGHT ...) :GLOBAL T)`:
+    - the limit was armed, and HANDLER-CASE caught the overflow;
+    - the limit was armed again after the unwind;
+    - an UNWIND-PROTECT cleanup ran;
+    - a recursion that binds a special at every level was caught, and the special was back to
+      `:GLOBAL`.
+  - Unhandled, the overflow ended its thread ("failed: Control stack exhausted"). A HANDLER-BIND
+    handler that recursed again ended its thread too (`:DIED`).
+  - Afterwards an overflow was still caught, a thread still ran, `%gc-verify` gave 0, and one
+    thread was left.
+  - `genesis-disk-listener` (45 checks): `(deep 0)` at the listener, with DEEP compiled from a file,
+    entered the debugger, and its backtrace named DEEP. `:a` returned to the listener, where a second
+    overflow was caught.
+  - The debugger's table of code names was made once and kept. Functions linked after the first
+    backtrace were named after older ones (DEEP showed as `%PROCLAIM-SPECIAL`). It is made again when
+    the number of linked units changes, and at an image's start (`%*boot-state*`).
+  - Also passed:
+    - `kernel-stops`: thread 0's unhandled overflow is reported.
+    - `threads`, `stack-guards` (its edge cases now switch the soft limit off) and
+      `image-save-and-boot` 34.
+    - The whole run (`--selfhost`): CLC 265, CLC-QEMU 906 checks with one failure (this test's
+      first backtrace check, fixed above), and CLC-SELFHOST `disk-fixed-point`,
+      `genesis-disk-fixed-point` and `runtime-build-fixed-point` 52, with every function's new
+      entry check.
 - Guard-page audit (D114, 2026-12-13; M9 hardening): CLC-QEMU `stack-guards` (11 checks, WHPX, 13 s, `-smp 2`).
   - Threads recursed to a set distance above their stack's end, then called `(%gc 0)`. 64 KiB above
     the end the collection ran (`:OK`). At 4096, 512, 128 and 32 bytes each thread ended alone.

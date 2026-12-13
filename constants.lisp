@@ -31,7 +31,7 @@
            "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*KEYBOARD-LAYOUTS*" "KEYMAP-BYTES" "KEYMAP-OCTETS" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
            "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
            "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+" "+FRAME-SIGRETURN+"
-           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-OWNED+" "+PTE-REGION+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+" "+THREAD-STACK-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+"
+           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-OWNED+" "+PTE-REGION+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+" "+THREAD-STACK-BYTES+" "+STACK-SOFT-LIMIT-BYTES+" "+STACK-HANDLER-LIMIT-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+"
            "+PE-CORE-MAGIC+"))
 
 (in-package "DJOS-CONSTANTS")
@@ -118,6 +118,15 @@
 (defconstant +thread-stack-bytes+ (* 2 1024 1024)
   "Control stack of a thread other than thread 0 (THREADS.md 5); thread 0 keeps the kernel's
 STACK-BYTES.")
+
+(defconstant +stack-soft-limit-bytes+ (* 256 1024)
+  "D115 (OS.md 4.6): a thread's :STACK-LIMIT lies this far above the end of its control stack (its
+guard's top).  A compiled function entered with RSP below the limit signals CONTROL-STACK-EXHAUSTED.")
+
+(defconstant +stack-handler-limit-bytes+ (* 32 1024)
+  "D115: where :STACK-LIMIT stands while CONTROL-STACK-EXHAUSTED is being handled, above the end of
+the stack; above the kernel's reserves (kernel.lisp +INTERRUPT-STACK-RESERVE-BYTES+).  An unwind to a
+frame above the soft limit puts it back.")
 
 (defconstant +thread-running+ 1 "THREADS.md 10: runnable or running.")
 (defconstant +thread-blocked+ 3
@@ -389,7 +398,7 @@ exiting thread in the first 4 KiB, then the idle thread's 16 KiB stack (top at #
 (defparameter *thread-fields*
   '(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
     :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
-    :wake #x60 :signal #x64 :gc-inhibit #x68 :fault #x78 :kill #x7C :cons-start #x80 :fault-code #x88 :fault-address #x90 :control-stack-low #x98
+    :wake #x60 :signal #x64 :gc-inhibit #x68 :fault #x78 :kill #x7C :cons-start #x80 :fault-code #x88 :fault-address #x90 :stack-limit #x98
     :control-stack-high #xA0 :control-stack-guard #xA8 :cr3 #xB0 :fs-base #xB8 :cpu #xC0
     :wait-address #xC8 :wait-value #xD0 :wait-deadline #xD8 :saved-context #xE0 :thread-id #xE8 :state #xEC :runlight #x70
     :next-thread #xF0 :prev-thread #xF8)
@@ -401,7 +410,9 @@ Lisp thread and the PML4 of a ring-3 thread's address space (D85), whose FS base
 A ring-3 thread's last exception is in :FAULT (its vector, a 32-bit word), :FAULT-CODE (the error
 code) and :FAULT-ADDRESS (CR2); :KILL (32 bits), once not 0, ends it at its next return to ring 3
 (D86).  :SIGNAL (32 bits), once not 0, sends its next return to ring 3 to the system-call function
-instead, to deliver a signal; :WAKE (32 bits) is the word its waits in Lisp block on (D87).")
+instead, to deliver a signal; :WAKE (32 bits) is the word its waits in Lisp block on (D87).  :STACK-LIMIT (D115) is the
+lowest RSP a compiled function may be entered with (0: no limit): +STACK-SOFT-LIMIT-BYTES+ above the
+stack's end, +STACK-HANDLER-LIMIT-BYTES+ while CONTROL-STACK-EXHAUSTED is handled.")
 
 (defun thread-offset (field)
   (%field-offset *thread-fields* field "thread"))

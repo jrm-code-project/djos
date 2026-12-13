@@ -590,6 +590,15 @@ volume is clean again after QUIT."
                     "1"
                     "(break \"pause ~D\" 7)"
                     "1"
+                    ;; D115: unbounded recursion signals CONTROL-STACK-EXHAUSTED; the debugger runs above
+                    ;; the soft limit, and after :A the limit is back for a second overflow.  DEEP is
+                    ;; compiled from a file, so that its frames are its own, not the interpreter's
+                    "(with-open-file (s \"/tmp/deep.lisp\" :direction :output) (write-string \"(defun deep (n) (1+ (deep n)))\" s))"
+                    "(fasload (compile-file \"/tmp/deep.lisp\" :output-file \"/tmp/deep.fasl\"))"
+                    "(deep 0)"
+                    ":b 6"                    ; the error's own frames, then DEEP's
+                    ":a"
+                    "(handler-case (deep 0) (storage-condition (c) (list :caught (type-of c))))"
                     "(* 6 7)"
                     "(with-open-file (s \"/tmp/g.lisp\" :direction :output) (write-string \"(defun cube (x) (* x x x))\" s))"
                     "(compile-file \"/tmp/g.lisp\" :output-file \"/tmp/g.fasl\")"
@@ -652,6 +661,12 @@ volume is clean again after QUIT."
       (has (format nil "~%1] 1~%99"))
       (has "pause 7")
       (has "[CONTINUE] Return from BREAK.")
+      (has "CONTROL-STACK-EXHAUSTED")
+      (has "Control stack exhausted")
+      (let ((b (search (format nil "~%1] :b 6") output)))
+        (is (and b (search " DEEP" output :start2 b)) "no DEEP in the overflow's backtrace:~%~A"
+            (and b (subseq output b (min (length output) (+ b 600))))))
+      (has "CONTROL-STACK-EXHAUSTED)")      ; (:CAUGHT ...CONTROL-STACK-EXHAUSTED)
       (has (format nil "(* 6 7)~%42"))
       (has (format nil "~%(27 T \"COMMON-LISP-USER\")"))
       (has "(:CONSOLE-INTERRUPTS T)")      ; typed bytes arrive by the I/O APIC (D47)

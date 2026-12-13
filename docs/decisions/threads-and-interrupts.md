@@ -2125,3 +2125,38 @@ entry, against a limit in the thread block that the handler lowers and the unwin
 guard pages of the per-CPU stacks stay out too: their use is bounded and they share one 2 MiB page.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D115. A stack overflow signals CONTROL-STACK-EXHAUSTED: a soft limit checked at each function's entry (OS.md 4.6; D114)
+**Problem.** After D114 an overflow ends its thread, and on thread 0, where the listener evaluates
+what is typed, it halts the machine. OS.md 4.6 asks for a soft guard that signals
+`control-stack-exhausted` on the thread's own stack, with headroom for the handlers, and is re-armed
+once the stack unwinds. A not-present soft-guard page would fault at any push, including inside a
+pseudo-atomic section with a raw pointer in a register, where no Lisp code may run.
+
+**Decision.** The soft guard is a limit checked in software, at a point where Lisp code may run.
+- Thread field `:stack-limit` (#x98, formerly `:control-stack-low`, which nothing read) is the
+  lowest RSP a compiled function may be entered with. It is `+stack-soft-limit-bytes+` (256 KiB)
+  above the stack's end (its guard's top). The kernel sets thread 0's at boot and
+  `%thread-create-any` sets each other thread's. 0 means no limit (idle threads).
+- Every compiled function, once its frame is built and its slots hold valid words, compares RSP with
+  the limit (`cmp rsp, [r13+#x98]; jb :clc-stack-exhausted`). The check costs two instructions per
+  call.
+- `:clc-stack-exhausted` (clc-unit.lisp) lowers the limit to `+stack-handler-limit-bytes+` (32 KiB)
+  above the end, which leaves the handlers about 224 KiB, and calls the error handler with code 8.
+  The runtime signals `control-stack-exhausted`, a STORAGE-CONDITION, with ERROR.
+- If the stack runs out again while that limit is lowered, the stub clears the limit and signals
+  again. Past that, D114's reserves and the guard end the thread.
+- `:clc-unwind` re-arms through `:clc-stack-rearm`: an unwind (a cleanup's frame or its target) that
+  lands `+stack-rearm-bytes+` (16 KiB) above the soft limit puts the limit back.
+- Threads record any SERIOUS-CONDITION as their failure (`%run-thread`), and so does the system-call
+  dispatcher (`%syscall`, giving -EFAULT). Until now both caught only ERROR, and an unhandled
+  STORAGE-CONDITION would have reached `%unhandled-condition`'s `%halt`.
+
+APPLY's and MULTIPLE-VALUE-CALL's argument pushes are not checked: pushing more than the stack holds
+still reaches the guard and ends the thread (D114).
+
+The debugger's table of code names (debug.lisp `%*code-names*`) is made again whenever the number of
+linked units has changed since it was made, and it is boot state. Before, a function linked after
+the first backtrace was named after the global function whose code came before it.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

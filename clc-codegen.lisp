@@ -848,6 +848,10 @@ unwind entries pushed there, and the value context CTX of the block."
         ,@(unless (fn-raw fn)
             `((mov :r8 (@ (+ :rax ,(fun-element-offset 1))))
               (mov ,(slot 2) :r8)))
+        ;; D115: entered below the thread's stack limit, with the frame's slots valid: signals
+        ;; CONTROL-STACK-EXHAUSTED (OS.md 4.6)
+        (cmp :rsp ,(thread-operand (djos-constants:thread-offset :stack-limit)))
+        (jb :clc-stack-exhausted)
         ,@(when (plusp nreq) `((cmp :rcx ,(fixnum-value nreq)) (jl :clc-arity-error)))
         ,@(unless (fn-rest-p fn) `((cmp :rcx ,(fixnum-value (+ nreq nopt))) (jg :clc-arity-error)))
         ,@body

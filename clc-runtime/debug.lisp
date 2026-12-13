@@ -31,6 +31,14 @@
   "A simple vector of (entry . name) for every global function, by entry address, made when a
 backtrace needs it.")
 
+(defvar %*code-names-units* -1
+  "The number of linked units when %*CODE-NAMES* was made: a unit linked since (a FASL loaded, a
+file compiled) makes it again, or the new unit's functions would be named after older ones.")
+
+(defun %linked-unit-count ()
+  (let ((table (%static-ref #.(djos-constants:static-root :unit-table))))
+    (if (and (integerp table) (plusp table)) (%stack-word table) 0)))
+
 (defun %stack-word (address)
   (logior (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
 
@@ -62,12 +70,15 @@ backtrace needs it.")
             (push (cons (+ code size) nil) entries)))))
     ;; the marks were pushed last, so they come first: REMOVE-DUPLICATES keeps the later entry,
     ;; and at one address a function's name wins over a unit's mark
+    (setq %*code-names-units* (%linked-unit-count))
     (setq %*code-names* (coerce (sort (remove-duplicates entries :key #'car) #'< :key #'car) 'vector))))
 
 (defun %code-name (address)
   "The name of the global function whose code holds ADDRESS (the nearest entry at or below it),
 :TOPLEVEL in a unit's code before its first global function, or NIL."
-  (let* ((names (or %*code-names* (%code-names)))
+  (let* ((names (if (and %*code-names* (eql %*code-names-units* (%linked-unit-count)))
+                    %*code-names*
+                    (%code-names)))
          (low 0) (high (length names)))
     ;; the last entry <= ADDRESS
     (do () ((>= low high))

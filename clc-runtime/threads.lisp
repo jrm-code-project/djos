@@ -50,7 +50,8 @@ its block is dead, or already another thread's."
 ends the thread when this returns."
   (handler-case
       (setf (thread-results thread) (multiple-value-list (apply (thread-function thread) arguments)))
-    (error (condition)
+    ;; a serious condition, not only an error: CONTROL-STACK-EXHAUSTED is a STORAGE-CONDITION (D115)
+    (serious-condition (condition)
       (setf (thread-failure thread) condition)
       (ignore-errors
        (format *error-output* "~&;; thread ~S failed: ~A~%" (thread-name thread) condition))))

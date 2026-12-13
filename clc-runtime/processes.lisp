@@ -1177,7 +1177,8 @@ to resume after an exception or signal, or NIL to end the thread."
                            (%+frame-system-call+ (%syscall-dispatch task frame block))
                            (%+frame-exception+ (%user-exception task frame block))
                            (t (%deliver-signal task frame block))))
-                     (error (condition)
+                     ;; a serious condition: CONTROL-STACK-EXHAUSTED is not an error (D115)
+                     (serious-condition (condition)
                        (ignore-errors
                         (format *error-output* "~&;; ~:[system call ~D~;~*an exception~] of ~A failed: ~A~%"
                                 (/= kind %+frame-system-call+) (%frame-word frame #.(djos-constants:frame-offset :rax)) (process-path process) condition))

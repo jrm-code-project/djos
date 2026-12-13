@@ -541,9 +541,9 @@ port I/O reads the q35 host bridge's vendor ID through PCI configuration space."
 
 (test kernel-stops
   "The ways the kernel stops the machine (D97 step 1, from the KERNEL suite): an exception thread 0
-takes is a panic naming its vector; unbounded recursion on thread 0 is a reported stack overflow, never
-the stack running into what lies below its guard page; and a vector bigger than the arena is
-\"arena exhausted\"."
+takes is a panic naming its vector; unbounded recursion on thread 0 signals CONTROL-STACK-EXHAUSTED
+(D115; unhandled here), never the stack running into what lies below its guard page; and a vector
+bigger than the arena is \"arena exhausted\"."
   (let ((panic (boot-split '((in-package "DJOS-CL-USER")
                              (format t "~&KS-BEFORE~%")
                              (djos-system::%lap () nil (:data :byte #x0F #x0B))
@@ -552,14 +552,15 @@ the stack running into what lies below its guard page; and a vector bigger than 
         (overflow (boot-split '((in-package "DJOS-CL-USER")
                                 (defun deep (n) (1+ (deep n)))
                                 (format t "~&KS-DEEP ~S~%" (deep 0)))
-                              :expect "stack overflow" :timeout 120))
+                              :expect "Control stack exhausted" :timeout 120))
         (exhausted (boot-split '((in-package "DJOS-CL-USER")
                                  (format t "~&KS-HUGE ~S~%" (length (make-array 30000000))))
                                :expect "arena exhausted" :timeout 120)))
     (is (search "KS-BEFORE" panic) "~A" panic)
     (is (search "DJOS: PANIC: exception 6" panic))
     (is (not (search "KS-AFTER" panic)))
-    (is (search "DJOS: stack overflow" overflow) "~A" overflow)
+    (is (search "CONTROL-STACK-EXHAUSTED: Control stack exhausted" overflow) "~A" overflow)
+    (is (not (search "DJOS: stack overflow" overflow)) "~A" overflow)
     (is (not (search "KS-DEEP" overflow)))
     (is (search "DJOS: arena exhausted" exhausted) "~A" exhausted)
     (is (not (search "KS-HUGE" exhausted)))))
@@ -577,7 +578,11 @@ Afterwards the timer still ticks, threads still run, the heap verifies and only 
            '((in-package "DJOS-CL-USER")
              (defun sg-low () (- (djos-system::%control-stack-high) #x200000))
              (defun sg-edge (margin f)
-               ;; recurses until the frame lies MARGIN bytes above the stack's end, then calls F
+               ;; recurses until the frame lies MARGIN bytes above the stack's end, then calls F; the
+               ;; thread's soft limit (D115) is off, or it would signal long before
+               (djos-system::%word-set (+ (djos-system::%current-thread-block)
+                                          #.(djos-constants:thread-offset :stack-limit))
+                                       0)
                (if (> (- (djos-system::%frame-pointer) (sg-low)) margin)
                    (let ((r (sg-edge margin f))) r)
                    (funcall f)))
@@ -630,6 +635,66 @@ Afterwards the timer still ticks, threads still run, the heap verifies and only 
     (is (search "SG-WORK (200000 200000 200000 200000)" output) "~A" output)
     (is (search "SG-VERIFY 0" output) "~A" output)
     (is (eql 1 (output-number "SG-THREADS" output)) "~A" output)
+    (is (not (search "DJOS: stack overflow" output)) "~A" output)
+    (is (search "DJOS: compiled code returned" output))))
+
+(test stack-exhausted
+  "D115 (OS.md 4.6): unbounded recursion signals CONTROL-STACK-EXHAUSTED, a STORAGE-CONDITION, on the
+thread's own stack, on thread 0 and on other threads.  HANDLER-CASE catches it, UNWIND-PROTECT
+cleanups run and special bindings are undone on the way out, and the unwind puts the soft limit back,
+so a second overflow signals again.  Unhandled, it ends its thread like an error; a handler that
+recurses again ends the thread through the kernel's reserves (D114).  The machine stays sound."
+  (let ((output
+          (boot-split
+           `((in-package "DJOS-CL-USER")
+             (defvar *se-special* :global)
+             (defun se-deep (n) (+ 1 (se-deep (+ n 1))))
+             (defun se-deep-bound (n) (let ((*se-special* n)) (+ 1 (se-deep-bound (+ n 1)))))
+             (defun se-catch (f)
+               (handler-case (funcall f)
+                 (storage-condition (c)
+                   (list :caught (string (type-of c)) (search "Control stack exhausted" (princ-to-string c))))))
+             (defun se-limit-armed-p ()
+               (let ((block (djos-system::%current-thread-block)))
+                 (= (djos-system::%word (+ block ,(djos-constants:thread-offset :stack-limit)))
+                    (+ (djos-system::%word (+ block ,(djos-constants:thread-offset :control-stack-guard)))
+                       #x200000 ,djos-constants:+stack-soft-limit-bytes+))))
+             (defun se-checks ()
+               (let ((cleaned (list nil)))
+                 (list (se-limit-armed-p)
+                       (se-catch (lambda () (se-deep 0)))
+                       (se-limit-armed-p)
+                       (se-catch (lambda () (unwind-protect (se-deep 0) (setf (car cleaned) :cleaned))))
+                       (car cleaned)
+                       (se-catch (lambda () (se-deep-bound 0)))
+                       *se-special*
+                       (se-limit-armed-p))))
+             (format t "~&SE-MAIN ~S~%" (se-checks))
+             (format t "~&SE-THREAD ~S~%" (djos-system::join-thread (djos-system::make-thread #'se-checks)))
+             (format t "~&SE-UNHANDLED ~S~%"
+                     (djos-system::join-thread (djos-system::make-thread (lambda () (se-deep 0))) :default :died))
+             (format t "~&SE-AGAIN ~S~%"
+                     (djos-system::join-thread
+                      (djos-system::make-thread
+                       (lambda () (handler-bind ((storage-condition (lambda (c) (declare (ignore c)) (se-deep 0))))
+                                    (se-deep 0))))
+                      :default :died))
+             (format t "~&SE-AFTER ~S ~S~%"
+                     (se-catch (lambda () (se-deep 0)))
+                     (djos-system::join-thread (djos-system::make-thread (lambda () (+ 1 2)))))
+             (djos-system::%gc 0)
+             (format t "~&SE-VERIFY ~S~%SE-THREADS ~D~%"
+                     (djos-system::%gc-verify) (djos-system::%interrupt-field 88)))
+           :timeout 300 :qemu-arguments '("-smp" "2"))))
+    (let ((caught "(:CAUGHT \"CONTROL-STACK-EXHAUSTED\" 0)"))
+      (is (search (format nil "SE-MAIN (T ~A T ~A :CLEANED ~A :GLOBAL T)" caught caught caught) output) "~A" output)
+      (is (search (format nil "SE-THREAD (T ~A T ~A :CLEANED ~A :GLOBAL T)" caught caught caught) output) "~A" output)
+      (is (search "SE-UNHANDLED :DIED" output) "~A" output)
+      (is (search "failed: Control stack exhausted" output) "~A" output)
+      (is (search "SE-AGAIN :DIED" output) "~A" output)
+      (is (search (format nil "SE-AFTER ~A 3" caught) output) "~A" output))
+    (is (search "SE-VERIFY 0" output) "~A" output)
+    (is (eql 1 (output-number "SE-THREADS" output)) "~A" output)
     (is (not (search "DJOS: stack overflow" output)) "~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
@@ -917,7 +982,7 @@ leaves the lock free.  A second boot yields inside a section, and the kernel sto
         "the threads' sums differ from the main thread's:~%~A" output)
     (is (< 3 (or (output-number "GCS" output) 0)) "too few collections to test anything")
     (is (search "FAILED (:FAILED :DIED)" output))
-    (is (search "a thread's stack overflowed" output))
+    (is (search "failed: Control stack exhausted" output) "~A" output)
     (is (< 10 (or (output-number "SWITCHES" output) 0)))
     (is (eql 1 (output-number "THREADS" output)) "threads left in the ring:~%~A" output)
     (is (search "DJOS: compiled code returned" output))))

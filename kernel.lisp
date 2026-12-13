@@ -5348,6 +5348,9 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov ,(thread-field :control-stack-high) :rsp)
       (mov :rcx ,(console :guard))
       (mov ,(thread-field :control-stack-guard) :rcx)
+      ;; D115: compiled functions signal CONTROL-STACK-EXHAUSTED below this
+      (add :rcx ,(+ #x200000 djos-constants:+stack-soft-limit-bytes+))
+      (mov ,(thread-field :stack-limit) :rcx)
       (mov :ecx ,+thread-running+)
       (shl :rcx 32)
       (mov ,(thread-field :thread-id) :rcx)

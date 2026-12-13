@@ -13,7 +13,11 @@
 
 (defparameter *error-codes*
   '((:type-error . 0) (:undefined-function . 1) (:unbound-variable . 2) (:arity-error . 3)
-    (:not-a-function . 4) (:no-catch . 5) (:dead-exit . 6) (:tls-exhausted . 7)))
+    (:not-a-function . 4) (:no-catch . 5) (:dead-exit . 6) (:tls-exhausted . 7)
+    (:stack-exhausted . 8)))
+
+(defconstant +stack-rearm-bytes+ (* 16 1024)
+  "D115: how far above a thread's soft stack limit an unwind must land to put the limit back.")
 
 (defun error-code (name) (cdr (assoc name *error-codes*)))
 
@@ -70,6 +74,8 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
                 (mov :r8 (@ (+ :r9 24)))
                 (call :clc-unbind-to)
                 (pop :r8)
+                (mov :r10 :r9)
+                (call :clc-stack-rearm)
                 (mov :rsp :r9)
                 (mov :rbp (@ (+ :r9 16)))
                 (jmp (@ (+ :r9 32)))
@@ -78,6 +84,8 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
                 (mov :r8 (@ (+ :r8 24)))
                 (call :clc-unbind-to)
                 (pop :r8)
+                (mov :r10 :r8)
+                (call :clc-stack-rearm)
                 (mov :rsp :r8)
                 (mov :rbp (@ (+ :r8 16)))
                 (jmp (@ (+ :r8 32)))
@@ -85,6 +93,22 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
                 (mov :rax :r8)
                 (mov :r8d ,+nil+)
                 ,@(call-error-handler (error-code :dead-exit) (message "CLC: exit to a block or tag that no longer exists"))
+                ;; CLC-STACK-REARM (D115): R10 = the RSP an unwind resumes at.  A thread whose stack
+                ;; limit was lowered (or cleared) to handle CONTROL-STACK-EXHAUSTED gets it back once
+                ;; the unwind lands +STACK-REARM-BYTES+ above it.  Clobbers R10 and R11.
+                (:label :clc-stack-rearm)
+                (mov :r11 ,(thread-operand (djos-constants:thread-offset :control-stack-guard)))
+                (test :r11 :r11)
+                (je :clc-stack-rearm-done)
+                (add :r11 ,(+ #x200000 djos-constants:+stack-soft-limit-bytes+))
+                (cmp :r11 ,(thread-operand (djos-constants:thread-offset :stack-limit)))
+                (je :clc-stack-rearm-done)
+                (sub :r10 :r11)
+                (cmp :r10 ,+stack-rearm-bytes+)
+                (jl :clc-stack-rearm-done)
+                (mov ,(thread-operand (djos-constants:thread-offset :stack-limit)) :r11)
+                (:label :clc-stack-rearm-done)
+                (ret)
                 ;; CLC-THROW: R8 = the catch tag, RAX/RCX the values
                 (:align 16)
                 (:global :clc-throw)
@@ -260,6 +284,34 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
                 (mov :rsp :rbp)
                 (pop :rbp)
                 (ret)
+                ;; CLC-STACK-EXHAUSTED (D115) is jumped to from a function's entry, inside its frame,
+                ;; when RSP is below the thread's stack limit: RAX = the function.  The first time
+                ;; it lowers the limit to +STACK-HANDLER-LIMIT-BYTES+ above the stack's end, so that
+                ;; the handlers have room; running out again while they run clears it, and the
+                ;; kernel's reserves and the guard end the thread (D114).  If the handler returns,
+                ;; so does the function, with its value.
+                (:align 16)
+                (:global :clc-stack-exhausted)
+                (:label :clc-stack-exhausted)
+                (mov :r8 ,(thread-operand (djos-constants:thread-offset :control-stack-guard)))
+                (add :r8 ,(+ #x200000 djos-constants:+stack-soft-limit-bytes+))
+                (cmp :r8 ,(thread-operand (djos-constants:thread-offset :stack-limit)))
+                (jne :clc-stack-exhausted-again)
+                (sub :r8 ,(- djos-constants:+stack-soft-limit-bytes+ djos-constants:+stack-handler-limit-bytes+))
+                (mov ,(thread-operand (djos-constants:thread-offset :stack-limit)) :r8)
+                (jmp :clc-stack-exhausted-signal)
+                (:label :clc-stack-exhausted-again)
+                (mov :qword ,(thread-operand (djos-constants:thread-offset :stack-limit)) 0)
+                (:label :clc-stack-exhausted-signal)
+                (mov :r8d ,+nil+)
+                (call :clc-stack-exhausted-handler)
+                (mov :rdx :rax)
+                (mov :ecx 2)
+                (mov :rsp :rbp)
+                (pop :rbp)
+                (ret)
+                (:label :clc-stack-exhausted-handler)
+                ,@(call-error-handler (error-code :stack-exhausted) (message "CLC: control stack exhausted"))
                 (:label :clc-arity-error-handler)
                 ,@(call-error-handler (error-code :arity-error) (message "CLC: wrong number of arguments")))))
         (values routines *unit-literals*)))))
