@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- The listener starts VT-d (D112, 2026-12-13; M9 hardening): CLC-QEMU `usb-keyboard` (15 checks, WHPX, 30 s).
+  - The hub session's machine has `intel-iommu`. The listener printed "DJOS: IOMMU: 1 VT-d unit ...",
+    typing came through the xHCI controller's translated DMA, and
+    `(list :faults (iommu-faults) (getf (iommu-status) :translating))` gave `(:FAULTS NIL T)`.
+  - The first session, without an IOMMU, printed no IOMMU message and gave `(:FAULTS NIL NIL)`.
+  - Also passed: `genesis-disk-listener` 41, `interactive-shell` 7, `genesis-disk-image` 37 and
+    CLC-SELFHOST `runtime-build-fixed-point` 52.
 - Virtio through the IOMMU (D111, 2026-12-13; M9 hardening): CLC-QEMU `iommu` (13 checks, WHPX, 17 s).
   - The test adds virtio-blk and virtio-net with `iommu_platform=on`.
   - The virtio-blk disk wrote 2 sectors and read them back through the domain.

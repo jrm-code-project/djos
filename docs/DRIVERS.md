@@ -588,7 +588,8 @@ after a restore (HAL.md 13, SAVE-RESTORE.md 4):
 
 ## 18. Non-Goals and Open Issues
 
-1. IOMMU: VT-d confines every device to the DMA pool once `iommu-start` runs (D110); without it,
+1. IOMMU: VT-d confines every device to the DMA pool once `iommu-start` runs, as the listener does
+   (D110, D112); without VT-d,
    or on AMD-Vi, a buggy device or driver can corrupt memory (HAL.md 17).
 2. Single queue per NIC; no RSS or offloads beyond checksums.
 3. No hot-plug of storage controllers; USB and virtio-over-PCI hot-plug only

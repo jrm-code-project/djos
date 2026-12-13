@@ -2047,3 +2047,15 @@ same addresses, and which are right with no IOMMU as well. A virtio device that 
 then confined to the pool once `iommu-start` has run. The graphics driver's Bochs VGA does no DMA.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D112. The listener turns DMA remapping on where the machine has VT-d (D110)
+**Problem.** D110's protection was opt-in. A machine that had VT-d ran with devices able to reach
+all of memory unless someone called `iommu-start`.
+
+**Decision.** The listener (system.lisp) calls `(iommu-start :report-absent nil)` after the Hyper-V
+keyboard and before USB, so the domain is in place before the xHCI controller starts its own DMA. It
+is silent when there is no DMAR table: QEMU without `intel-iommu`, and Hyper-V. An error is reported
+and the listener goes on without remapping. The boot-volume drivers attached earlier keep working,
+since their rings and buffers are already in the pool the domain maps.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

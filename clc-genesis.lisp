@@ -990,7 +990,8 @@ mouse.  The listener starts USB and finds both; forms typed through QEMU's monit
 listener through the USB keyboard's boot reports, Shift included, and the keyboard counts its reports.
 Then the same with both behind a hub on root port 1 (keyboard on its port 2, mouse on port 1): the hub
 is powered and its ports reset through hub class requests, the devices are addressed with their
-route strings, and typing still arrives."
+route strings, and typing still arrives.  That machine has intel-iommu, which the listener turns on
+(D112): the controller's DMA is translated, and no fault is recorded."
   (let* ((directory (merge-pathnames "djos-usb-keyboard/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory :name "djos-genesis-usb")))
     (flet ((session (port devices)
@@ -998,6 +999,7 @@ route strings, and typing still arrives."
                                '((:keys "(* 6 7)")
                                  (:keys "(length \"Hello, USB\")")
                                  "(mapcar (lambda (d) (list (getf d :kind) (getf d :speed) (getf d :route) (plusp (or (getf d :reports) 0)))) (usb-devices))"
+                                 "(list :faults (iommu-faults) (getf (iommu-status) :translating))"
                                  "(quit)")
                                :port (djos-kernel::qemu-port port) :timeout 300
                                :qemu-arguments (list* "-device" "qemu-xhci,id=xhci" devices)))
@@ -1011,14 +1013,19 @@ route strings, and typing still arrives."
         (has output (format nil "~%42"))
         (has output (format nil "~%10"))
         (has output "((:KEYBOARD :HIGH 0 T) (:MOUSE :HIGH 0 NIL))")         ; QEMU attaches both at high speed
+        (has output "(:FAULTS NIL NIL)")                                     ; no VT-d: no IOMMU, silently
+        (is (not (search "DJOS: IOMMU" output)))
         (has output "listener done")
         (report output))
-      (let ((output (session 45972 '("-device" "usb-hub,bus=xhci.0,port=1"
+      ;; D112: behind VT-d too, which the listener turns on, so the controller's DMA is translated
+      (let ((output (session 45972 '("-device" "intel-iommu,intremap=off" "-device" "usb-hub,bus=xhci.0,port=1"
                                "-device" "usb-mouse,bus=xhci.0,port=1.1" "-device" "usb-kbd,bus=xhci.0,port=1.2"))))
         (has output "3 devices; HUB; MOUSE; KEYBOARD")
         (has output (format nil "~%42"))
         (has output (format nil "~%10"))
         (has output "((:HUB :FULL 0 NIL) (:MOUSE :FULL 1 NIL) (:KEYBOARD :FULL 2 T))")
+        (has output "DJOS: IOMMU: 1 VT-d unit")
+        (has output "(:FAULTS NIL T)")
         (has output "listener done")
         (report output)))))
 

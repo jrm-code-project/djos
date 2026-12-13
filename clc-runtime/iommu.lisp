@@ -130,14 +130,16 @@ the status's persistent ones (VT-d 11.4.4)."
     (%iommu-command u 31)                                            ; TE
     u))
 
-(defun iommu-start ()
+(defun iommu-start (&key (report-absent t))
   "Turns on DMA remapping on every VT-d unit of the DMAR table: each PCI function may then reach the DMA
-pool's buffers only (D110).  Returns a plist (:units :levels :pages :start :end), or NIL without
-units; once started, it only returns that plist."
+pool's buffers only (D110).  Returns IOMMU-STATUS's plist, or NIL without units (said unless
+REPORT-ABSENT is false; the listener calls it so, D112); once started, it only returns the plist."
   (if %*iommu*
       (iommu-status)
       (let ((units (%dmar-units)))
-        (cond ((null units) (format t "~&DJOS: IOMMU: no DMAR table or no remapping unit~%") nil)
+        (cond ((null units)
+               (when report-absent (format t "~&DJOS: IOMMU: no DMAR table or no remapping unit~%"))
+               nil)
               (t (let ((start (%iommu-console #.(djos-constants:console-offset :dma-base)))
                        (end (logand (%iommu-console #.(djos-constants:console-offset :dma-limit)) (lognot 4095))))
                    (when (zerop start) (error "IOMMU: there is no DMA pool."))

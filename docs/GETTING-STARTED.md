@@ -528,8 +528,13 @@ mode), and boot the stick from the firmware's boot menu. You need:
 - RAM: the run scripts give the listener 2 GiB, and less is untested; conventional
   memory covering physical 240 MiB-256 MiB and beyond;
 - a 32-bit-per-pixel GOP display mode;
-- a PS/2 keyboard, a USB keyboard with the firmware's legacy (8042) emulation, or
-  COM1. There is no USB keyboard driver yet.
+- a keyboard: PS/2; USB on an xHCI controller, directly or behind USB 2.0 hubs
+  (`(usb-devices)` lists what was found); or COM1;
+- for the network, virtio-net or an Intel 8254x/82574L (e1000/e1000e) NIC.
+
+Where the firmware describes Intel VT-d (an ACPI DMAR table), the listener turns on
+DMA remapping at start (`DJOS: IOMMU: ...`): devices can then reach only the DMA
+pool. `(iommu-status)` shows it, and `(iommu-faults)` lists DMA the IOMMU blocked.
 
 ## 7. Running the tests
 

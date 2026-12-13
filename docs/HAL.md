@@ -549,7 +549,7 @@ the low dword is `0x00070106`.
 
 ## 17. Open Issues
 
-1. **IOMMU**: VT-d remapping to one domain, the DMA pool (D110), opt-in; no
+1. **IOMMU**: VT-d remapping to one domain, the DMA pool (D110), on in the listener (D112); no
    AMD-Vi, no per-device domains, no interrupt remapping (OS.md 15). VT-d support is the first hardening step; `hal:dma-allocate`
    already returns separate `phys` for that reason.
 2. **AML interpreter**: needed for ACPI power buttons, embedded-controller

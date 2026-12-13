@@ -594,6 +594,11 @@ COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An unhandl
 interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets *, ** and *** and
 +, ++ and +++."
   (%vmbus-keyboard-start)
+  ;; DMA remapping where the machine has VT-d (iommu.lisp, D110, D112): devices then reach only the
+  ;; DMA pool; silent without a DMAR table
+  (when (fboundp 'iommu-start)
+    (handler-case (funcall 'iommu-start :report-absent nil)
+      (error (e) (format t "~&DJOS: IOMMU: ~A~%" e))))
   ;; USB keyboards (xhci.lisp, D106)
   (when (fboundp 'usb-start)
     (handler-case (funcall 'usb-start)
