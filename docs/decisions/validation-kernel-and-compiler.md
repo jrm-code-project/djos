@@ -5,6 +5,22 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D95 stage 2, `user-copy` in Lisp (2026-12-12).
+  - `%user-copy-in`/`%user-copy-out` (environment.lisp `%user-copy`, `%user-frame`) replace
+    `GENERIC-USER-COPY` and its two CLC primitives.
+  - Under `%with-kernel-lock`, page by page through frames' identity addresses: present and user at
+    every level, writable for copies out.
+  - D87 still holds. The vector's data address is computed only inside the copy's `%lap`
+    (`rep movs`), under the lock, and the loop allocates nothing, so no collection moves it.
+  - Tests:
+    - host CLC (265);
+    - CLC-QEMU `ring3-thread`, `elf-program`, `process-lifetime`, `threads-and-signals`,
+      `high-frames`, `dynamic-programs`, `glibc-programs`, `shell-scripts`,
+      `shared-file-pages`, `mapped-files`, `go-program`, `busybox-on-volumes`, `job-control`,
+      `kernel-lock-sections`;
+    - CLC-SELFHOST `runtime-build-fixed-point` (48);
+    - no full run (full runs now come every few steps).
+
 - D95 stage 2, address-space free and fork in Lisp (2026-12-12).
   - `%address-space-free` and `%address-space-fork` (environment.lisp, under `%with-kernel-lock`,
     with `%free-table` and `%fork-table`) replace `GENERIC-ADDRESS-SPACE-FREE`,

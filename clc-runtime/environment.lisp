@@ -534,6 +534,57 @@ TLBs shot down since its threads may run elsewhere; 0 when the pool is empty."
                            (%page-entry-set (+ copy (* 8 index)) (logior below (logand low 4095)))))))
               (%tlb-shootdown)))))))
 
+(defun %user-frame (pml4 address write)
+  "The identity address of the frame behind ring 3's page at ADDRESS, when every level maps it present
+and user and, for WRITE, the page is writable; NIL otherwise.  Under the kernel lock."
+  (do ((table pml4) (shift 39 (- shift 9)))
+      ((< shift 12) table)
+    (let* ((entry (+ table (* 8 (ldb (byte 9 shift) address))))
+           (low (%mem-ref32 entry)))
+      (unless (= 5 (logand low 5)) (return nil))            ; present and user
+      (when (and write (= shift 12) (not (logbitp 1 low))) (return nil))
+      (setq table (%entry-frame low (%mem-ref32 (+ entry 4)))))))
+
+(defun %user-copy (octets pml4 address count write)
+  "Copies COUNT bytes between ring 3's memory at ADDRESS and OCTETS from index 0 (D85): into OCTETS,
+or out of them when WRITE.  Page by page under the kernel lock, through each frame's identity
+address, so the kernel never touches a ring-3 address and SMEP and SMAP can stay on.  OCTETS' data
+address is taken only inside the lock and inside the copy (D87: a collection may move the vector
+while the thread waits for the lock), and the loop allocates nothing, so no collection runs while it
+is held.  Returns the bytes copied: fewer than COUNT when a page is not mapped for ring 3."
+  (unless (%octets-p octets) (error 'type-error :datum octets :expected-type '(simple-array (unsigned-byte 8) (*))))
+  (%with-kernel-lock
+    (do ((done 0)) ((>= done count) done)
+      (let ((at (+ address done)))
+        (unless (< -1 at #.djos-constants:+user-limit+) (return done))
+        (let ((frame (%user-frame pml4 at write)))
+          (unless frame (return done))
+          (let* ((offset (logand at 4095))
+                 (length (min (- 4096 offset) (- count done))))
+            (djos-system::%lap ((:rsi (+ frame offset) :raw) (:rdi octets) (:rcx length :raw)
+                                (:rdx done :raw) (:rax (if write 1 0) :raw))
+                nil
+              (add :rdi #.(- 16 djos-constants:+other-lowtag+))   ; the data
+              (add :rdi :rdx)
+              (test :rax :rax)
+              (je :copy)
+              (mov :rax :rsi)                   ; out of the vector: the data is the source
+              (mov :rsi :rdi)
+              (mov :rdi :rax)
+              (:label :copy)
+              (rep (movs :byte)))
+            (incf done length)))))))
+
+(defun %user-copy-in (octets pml4 address count)
+  "COUNT bytes of ring 3's memory at ADDRESS into OCTETS from index 0 (the caller checks COUNT against
+its length); the bytes copied, fewer when a page is not mapped for ring 3."
+  (%user-copy octets pml4 address count nil))
+
+(defun %user-copy-out (octets pml4 address count)
+  "OCTETS' first COUNT bytes to ring 3's memory at ADDRESS, whose pages must be writable; the bytes
+copied."
+  (%user-copy octets pml4 address count t))
+
 (defun %interrupt-counter-address (vector)
   ;; the word the kernel's raw handler of device VECTOR counts its interrupts in (D47)
   (+ (%interrupt-state) #.djos-constants:+device-counters-offset+ (* 8 vector)))
