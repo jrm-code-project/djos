@@ -171,7 +171,8 @@ lambda idle).  A console kernel shows it from boot on the GOP framebuffer.  Retu
   framebuffer                           ; where FLUSH-CANVAS copies to, or NIL
   (dirty nil)                           ; NIL, or (x1 y1 x2 y2), exclusive of x2 and y2
   (mutex (make-mutex :name "canvas"))
-  (flusher nil))                        ; the flushing thread, while there is one
+  (flusher nil)                         ; the flushing thread, while there is one
+  (cursor nil))                         ; (x . y) of the mouse pointer drawn over it (D124), or NIL
 
 (defun make-canvas (&key (framebuffer (framebuffer))
                          (width (and framebuffer (framebuffer-width framebuffer)))
@@ -265,9 +266,50 @@ when nothing was dirty."
             (when (< x1 x2)
               (do ((y y1 (+ y 1))) ((>= y y2))
                 (%octets-to-memory (canvas-data canvas) (* 4 (+ (* y w) x1))
-                                   (+ memory (* y pitch) (* 4 x1)) (- x2 x1))))))
+                                   (+ memory (* y pitch) (* 4 x1)) (- x2 x1))))
+            ;; the pointer, when the copy went over it
+            (let ((c (canvas-cursor canvas)))
+              (when (and c (< x1 (+ (car c) 12)) (< (car c) x2) (< y1 (+ (cdr c) 19)) (< (cdr c) y2))
+                (%draw-cursor canvas fb (car c) (cdr c))))))
         (setf (canvas-dirty canvas) nil)
         dirty))))
+
+;;; The mouse pointer (D124): an arrow drawn on the framebuffer over the canvas, which it does not
+;;; change; moving it copies the canvas back where it was.
+
+(defparameter %+cursor-arrow+
+  '("X"            "XX"           "X.X"          "X..X"         "X...X"        "X....X"
+    "X.....X"      "X......X"     "X.......X"    "X........X"   "X.....XXXXX"  "X..X..X"
+    "X.X X..X"     "XX  X..X"     "X    X..X"    "     X..X"    "      X..X"   "       XX")
+  "The pointer, 12 x 19 at most: X black, . white, the rest the canvas.")
+
+(defun %draw-cursor (canvas fb x y)
+  (let ((memory (%framebuffer-memory fb)) (pitch (framebuffer-pitch fb))
+        (black (rgb 0 0 0 fb)) (white (rgb 255 255 255 fb))
+        (w (min (canvas-width canvas) (framebuffer-width fb))) (h (min (canvas-height canvas) (framebuffer-height fb))))
+    (loop for line in %+cursor-arrow+ for py from y
+          when (< -1 py h)
+            do (dotimes (i (length line))
+                 (let ((px (+ x i)) (c (char line i)))
+                   (when (and (< -1 px w) (char/= c #\Space))
+                     (%mem-set32 (+ memory (* py pitch) (* 4 px)) (if (char= c #\X) black white))))))))
+
+(defun %restore-under-cursor (canvas fb x y)
+  (let ((memory (%framebuffer-memory fb)) (pitch (framebuffer-pitch fb)) (w (canvas-width canvas))
+        (x1 (max 0 x)) (x2 (min (+ x 12) (canvas-width canvas) (framebuffer-width fb))))
+    (when (< x1 x2)
+      (do ((py (max 0 y) (1+ py))) ((>= py (min (+ y 19) (canvas-height canvas) (framebuffer-height fb))))
+        (%octets-to-memory (canvas-data canvas) (* 4 (+ (* py w) x1)) (+ memory (* py pitch) (* 4 x1)) (- x2 x1))))))
+
+(defun set-canvas-cursor (canvas x y)
+  "Shows the mouse pointer at X, Y over CANVAS on its framebuffer (NIL X: hides it)."
+  (let ((fb (canvas-framebuffer canvas)))
+    (%with-canvas (canvas)
+      (let ((old (canvas-cursor canvas)))
+        (when (and fb old) (%restore-under-cursor canvas fb (car old) (cdr old)))
+        (setf (canvas-cursor canvas) (and x (cons x y)))
+        (when (and fb x) (%draw-cursor canvas fb x y)))))
+  canvas)
 
 (defun start-canvas-flusher (canvas &key (interval 1/60))
   "A thread that flushes CANVAS every INTERVAL seconds while it is dirty, until
@@ -342,7 +384,7 @@ STOP-CANVAS-FLUSHER."
 (import '(runlight-on runlight-off runlight-on-p runlight-counts call-with-runlight
           framebuffer framebuffer-source framebuffer-address framebuffer-width framebuffer-height
           framebuffer-pitch framebuffer-format gop-framebuffer bochs-framebuffer set-framebuffer-mode rgb
-          canvas make-canvas canvas-width canvas-height canvas-dirty canvas-pixel fill-rectangle clear-canvas
+          canvas make-canvas canvas-width canvas-height canvas-dirty canvas-pixel fill-rectangle clear-canvas set-canvas-cursor
           draw-pixel draw-character draw-string flush-canvas start-canvas-flusher stop-canvas-flusher
           terminal make-terminal terminal-canvas terminal-write-char terminal-write-string terminal-line)
         "COMMON-LISP-USER")

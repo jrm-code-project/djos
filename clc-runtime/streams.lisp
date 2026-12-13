@@ -135,15 +135,37 @@ share it: Shift, Ctrl (right Ctrl too) and Caps Lock, keypad Enter as CR, the la
       (%io-in8 #x3F8)
       -1))
 
-(defun %ps2-poll ()
-  "The next character typed on the PS/2 keyboard, or -1 (also without an i8042; mouse bytes are dropped)."
-  (if (logtest (%console-flags) 4)
+(defvar %*ps2-aux-byte* nil
+  "A function given each byte the i8042's aux port (a PS/2 mouse, mouse.lisp) sends, or NIL: they are dropped.")
+(defvar %*ps2-keys* '() "Keyboard scan codes %I8042-DRAIN read, oldest first (at most 64).")
+(defvar %*i8042-busy* (list 0) "Its car is 1 while a thread reads the i8042 (%SWAP-CAR-FIXNUM).")
+
+(defun %i8042-drain ()
+  "Reads the bytes waiting in the i8042, when a console kernel found one or a mouse is started, and no
+other thread is reading it: the aux port's go to %*PS2-AUX-BYTE*, the keyboard's are queued for
+%PS2-POLL.  The mouse's thread and the console's reader both drain it, so neither loses the other's
+bytes (D124)."
+  (when (and (or %*ps2-aux-byte* (logtest (%console-flags) 4))
+             (eql (%swap-car-fixnum %*i8042-busy* 1) 0))
+    (dotimes (i 64)
       (let ((status (%io-in8 #x64)))
-        (if (logtest status 1)
-            (let ((byte (%io-in8 #x60)))
-              (if (logtest status #x20) -1 (%scancode-char byte)))
-            -1))
-      -1))
+        (unless (logtest status 1) (return))
+        (let ((byte (%io-in8 #x60)))
+          (cond ((logtest status #x20) (let ((f %*ps2-aux-byte*)) (when f (funcall f byte))))
+                ((< (length %*ps2-keys*) 64) (setq %*ps2-keys* (append %*ps2-keys* (list byte))))))))
+    (%swap-car-fixnum %*i8042-busy* 0))
+  nil)
+
+(defun %ps2-poll ()
+  "The next character typed on the PS/2 keyboard, or -1 (also without an i8042)."
+  (%i8042-drain)
+  (do () (nil)
+    (if (and %*ps2-keys* (eql (%swap-car-fixnum %*i8042-busy* 1) 0))
+        (let ((byte (pop %*ps2-keys*)))
+          (%swap-car-fixnum %*i8042-busy* 0)
+          (let ((c (%scancode-char byte)))
+            (when (>= c 0) (return c))))
+        (return -1))))
 
 (defun %vkbd-poll ()
   "The next character typed on the Hyper-V synthetic keyboard, or -1.  Consumes the packets of the

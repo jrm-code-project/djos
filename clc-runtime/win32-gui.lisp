@@ -96,7 +96,26 @@
         (setq %*w-screen* canvas)
         (when fb (start-canvas-flusher canvas :interval 1/30))
         (%w-recompose)
+        ;; the PS/2 mouse, when there is one, moves the pointer and clicks (D124)
+        (when (and fb (mouse-start :width (canvas-width canvas) :height (canvas-height canvas)))
+          (add-mouse-hook #'%w-mouse-hook)
+          (multiple-value-bind (x y) (mouse-position) (set-canvas-cursor canvas x y)))
         canvas)))
+
+(defvar %*w-mouse-buttons* 0 "The mouse's buttons at its last packet.")
+
+(defun %w-mouse-hook (x y buttons)
+  "The mouse's packet: the pointer moves; each button that changed is a press or a release at X, Y,
+else the move is a WM_MOUSEMOVE."
+  (let ((canvas %*w-screen*))
+    (when canvas (set-canvas-cursor canvas x y)))
+  (let ((old %*w-mouse-buttons*))
+    (setq %*w-mouse-buttons* buttons)
+    (if (= old buttons)
+        (win32-mouse x y)
+        (dolist (b '((1 . :left) (2 . :right) (4 . :middle)))
+          (unless (eq (logtest (car b) old) (logtest (car b) buttons))
+            (win32-mouse x y :button (cdr b) :down (logtest (car b) buttons)))))))
 
 (defun %w-color (red green blue) (rgb red green blue))
 

@@ -2445,6 +2445,8 @@ reads the ar archive and the xz tarball inside); the program is checked against 
         (apply #'djos-system::win32-click (winemine-cell 4 4))
         (djos-system::win32-wait-idle p)
         (winemine-show "CLICKED" p)
+        ;; the mouse's pointer out of the mine field (D124)
+        (djos-system::set-canvas-cursor djos-system::%*w-screen* 0 0)
         (sleep 0.3)
         (format t "~&SUM ~D~%" (winemine-sum))
         (format t "~&SHOT 1~%")
@@ -2543,3 +2545,139 @@ saves its settings in the registry.  The screendump shows the title and the same
                       (setq sum (mod (+ (* sum 31) (* 65536 (aref rgb i)) (* 256 (aref rgb (+ i 1))) (aref rgb (+ i 2)))
                                      4294967296)))))
                 (has (format nil "SUM ~D" sum))))))))))
+
+(defparameter *winemine-mouse-forms*
+  (append
+   (butlast *winemine-forms*)
+   '((defvar *winemine-request* 0)
+     (defun winemine-wait-mouse (test)
+       ;; until TEST of the pointer's x, y and buttons holds, 3 s at most
+       (let ((end (+ (get-internal-real-time) (* 3 internal-time-units-per-second))))
+         (loop (when (multiple-value-call test (djos-system::mouse-position)) (return t))
+               (when (> (get-internal-real-time) end) (return nil))
+               (sleep 1/50))))
+     (defun winemine-mouse-to (x y)
+       ;; asks the host to move QEMU's mouse until the pointer is at X, Y
+       (dotimes (try 20 nil)
+         (multiple-value-bind (mx my) (djos-system::mouse-position)
+           (when (and (= mx x) (= my y)) (return t))
+           (format t "~&MOVE ~D ~D ~D~%" (incf *winemine-request*) (- x mx) (- y my))
+           (winemine-wait-mouse (lambda (ax ay &rest r) (declare (ignore r)) (not (and (= ax mx) (= ay my))))))))
+     (defun winemine-buttons (qemu-mask bits process)
+       ;; asks the host for QEMU's buttons QEMU-MASK (1 left, 2 right, 4 middle), seen as BITS (the same)
+       (format t "~&BUTTON ~D ~D~%" (incf *winemine-request*) qemu-mask)
+       (winemine-wait-mouse (lambda (x y b &rest r) (declare (ignore x y r)) (= b bits)))
+       (djos-system::win32-wait-idle process))
+     (let ((p (handler-case (djos-system::run-windows-program "C:\\winemine.exe" :root "/w" :wait nil)
+                (error (c) (format t "~&WINEMINE-ERROR ~A~%" c) nil))))
+       (when p
+         (format t "~&IDLE ~S~%" (djos-system::win32-wait-idle p :timeout 60))
+         (format t "~&MOUSE-START ~S~%" (multiple-value-list (djos-system::mouse-position)))
+         (winemine-show "START" p)
+         ;; a left click on cell (4,4)
+         (format t "~&AT ~S~%" (apply #'winemine-mouse-to (winemine-cell 4 4)))
+         (winemine-buttons 1 1 p)
+         (winemine-buttons 0 0 p)
+         (winemine-show "CLICKED" p)
+         ;; a right click on the first covered cell
+         (let* ((board (winemine-board p))
+                (row (position-if (lambda (line) (find #\# line)) board))
+                (column (and row (position #\# (nth row board)))))
+           (when row
+             (apply #'winemine-mouse-to (winemine-cell column row))
+             (winemine-buttons 2 2 p)
+             (winemine-buttons 0 0 p)
+             (format t "~&FLAGGED ~S~%" (char (nth row (winemine-board p)) column))))
+         (multiple-value-bind (x y b packets) (djos-system::mouse-position)
+           (declare (ignore b))
+           (format t "~&POINTER ~D ~D~%" x y)
+           (format t "~&PACKETS ~S~%" (> packets 0)))
+         (sleep 0.3)
+         (format t "~&SHOT 1~%")
+         (sleep 2)
+         ;; the close box, clicked
+         (let ((window (first (djos-system::win32-windows))))
+           (winemine-mouse-to (- (third (fourth window)) 10) (+ (second (third window)) 3 8)))
+         (winemine-buttons 1 1 p)
+         (winemine-buttons 0 0 p)
+         (djos-system::process-wait p)
+         (format t "~&EXIT ~S~%" (djos-system::process-exit-code p))
+         (format t "~&WINDOWS-AFTER ~S~%" (djos-system::win32-windows)))))))
+
+(defun mouse-requests (serial done)
+  "The MOVE and BUTTON requests in the guest's SERIAL output numbered above DONE, in order:
+(n kind a [b])."
+  (with-input-from-string (in serial)
+    (loop for line = (read-line in nil) while line
+          for words = (and (or (eql 0 (search "MOVE " line)) (eql 0 (search "BUTTON " line)))
+                           (ignore-errors (read-from-string (format nil "(~A)" line))))
+          when (and words (integerp (second words)) (> (second words) done))
+            collect (cons (second words) (cons (first words) (cddr words))))))
+
+(test ps2-mouse-winemine
+  "D124: the PS/2 mouse plays Wine's Minesweeper.  QEMU's PS/2 mouse, moved and clicked through the
+monitor (mouse_move, mouse_button) as the guest asks, sends packets the driver (mouse.lisp) reads
+from the i8042's aux port; the pointer, drawn over the screen, goes where they say, and its button
+changes become winemine's messages: a left click opens a cell, a right click flags one, and a
+click on the close box ends the program.  The screendump shows the pointer."
+  (require :sb-bsd-sockets)
+  (let* ((port (djos-kernel::qemu-port 45973))
+         (ppm (merge-pathnames (format nil "djos-mouse-~D.ppm" port) (uiop:temporary-directory)))
+         (monitor nil) (done 0) (shot nil))
+    (ignore-errors (delete-file ppm))
+    (let ((output (unwind-protect
+                       (boot-split *winemine-mouse-forms*
+                                   :extra-files (list (cons "/w/winemine.exe" (read-octets-file (winemine-file))))
+                                   :timeout 300
+                                   :qemu-arguments (list "-monitor" (format nil "tcp:127.0.0.1:~D,server=on,wait=off" port))
+                                   :poll (lambda ()
+                                           (unless monitor (ignore-errors (setq monitor (monitor-stream port))))
+                                           (when monitor
+                                             (let ((serial (or (ignore-errors (read-file-string *boot-serial*)) "")))
+                                               (dolist (r (mouse-requests serial done))
+                                                 (destructuring-bind (n kind a &optional b) r
+                                                   (if (string= (symbol-name kind) "MOVE")
+                                                       (format monitor "mouse_move ~D ~D~%" a b)
+                                                       (format monitor "mouse_button ~D~%" a))
+                                                   (finish-output monitor)
+                                                   (setq done n)))
+                                               (when (and (not shot) (search "SHOT 1" serial))
+                                                 (setq shot t)
+                                                 (format monitor "screendump ~A~%" (substitute #\/ #\\ (namestring ppm)))
+                                                 (finish-output monitor))))))
+                    (when monitor (ignore-errors (close monitor))))))
+      (with-input-from-string (in output)
+        (loop for line = (read-line in nil) while line
+              when (or (search "WINEMINE" line) (search "DJOS:" line) (search "|" line)
+                       (some (lambda (p) (eql 0 (search p line)))
+                             '("IDLE" "MOUSE" "AT" "MOVE" "BUTTON" "FLAGGED" "POINTER" "PACKETS" "EXIT" "WINDOWS")))
+                do (format t "~&  ~A~%" line)))
+      (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
+             (board (label)
+               (with-input-from-string (in output)
+                 (loop for line = (read-line in nil) while line
+                       when (eql 0 (search (format nil "~A |" label) line))
+                         collect (subseq line (1+ (length label)))))))
+        (has "IDLE T")
+        (has "MOUSE-START (320 240 0 0)")
+        (has "AT T")
+        (let ((clicked (board "CLICKED")))
+          (is (= 9 (length clicked)) "~S" clicked)
+          (when (= 9 (length clicked))
+            (is (char/= #\# (char (nth 4 clicked) 5)) "~S" clicked)))
+        (has "FLAGGED #\\F")
+        (has "PACKETS T")
+        (has "EXIT 0")
+        (has "WINDOWS-AFTER NIL")
+        (is (not (search "WINEMINE-ERROR" output)))
+        ;; the pointer on the screen: its black tip and the white inside of its third row
+        (sleep 0.5)
+        (is (probe-file ppm) "no screendump")
+        (let ((at (search "POINTER " output)))
+          (when (and at (probe-file ppm))
+            (destructuring-bind (x y) (read-from-string (format nil "(~A)" (subseq output (+ at 8) (position #\Newline output :start at))))
+              (multiple-value-bind (width height rgb) (ppm-pixels ppm)
+                (declare (ignore height))
+                (flet ((pixel (px py) (let ((i (* 3 (+ (* py width) px)))) (list (aref rgb i) (aref rgb (+ i 1)) (aref rgb (+ i 2))))))
+                  (is (equal '(0 0 0) (pixel x y)) "tip ~S" (pixel x y))
+                  (is (equal '(255 255 255) (pixel (1+ x) (+ y 2))) "inside ~S" (pixel (1+ x) (+ y 2))))))))))))

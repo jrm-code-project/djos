@@ -662,7 +662,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (%*nt-exports*) (%*nt-images*) (%*nt-stub-addresses*) (%*nt-lisp-exports*) (%*nt-stub-regions*)
     (%*nt-alien-stacks*) (%*nt-pool-free*) (%*nt-pool-blocks*) (%*nt-pool-regions*) (%*nt-devices*)
     (%*nt-completed-irps*) (%*nt-messages*) (%*nt-data*) (%*nt-dpc-thread*) (%*nt-timers*) (%*nt-interrupts*)
-    (%*w-screen*) (%*w-windows*))
+    (%*w-screen*) (%*w-windows*) (%*ps2-aux-byte*) (%*ps2-keys*) (%*mouse*) (%*w-mouse-buttons* . 0))
   "The variables that describe the machine of one boot (its devices and their DMA memory, the VMBus,
 the console's interrupts, the mounted volumes), each with the value a boot starts with.  An image
 sets them back when it boots (%IMAGE-START).  A runtime file that keeps such state adds its

@@ -2421,3 +2421,49 @@ redistributable). Beyond D122 it needs:
   pinned (Debian's package by SHA-256).
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D124. A PS/2 mouse: the i8042's aux port polled, one drain shared with the keyboard, a pointer over the canvas, Win32 messages from its packets (DRIVERS.md 7; D82, D123)
+**Problem.** D123's Minesweeper takes input only from Lisp (`win32-click`). A person at QEMU's or a
+machine's screen needs a mouse. The i8042 is already the PS/2 keyboard's, and `%ps2-poll` dropped
+the aux port's bytes.
+
+**Decision.**
+- **One drain of the i8042** (streams.lisp `%i8042-drain`).
+  - It runs while a console kernel found the controller or a mouse is started.
+  - It is guarded by an atomic flag (`%*i8042-busy*`, `%swap-car-fixnum`), so only one thread reads
+    port 0x60 at a time.
+  - It reads every waiting byte: the aux port's (status bit 5) go to `%*ps2-aux-byte*`, the
+    keyboard's into a queue of at most 64 scan codes.
+  - `%ps2-poll` drains, then decodes the queue, so the console never takes a mouse byte and the mouse
+    never loses a key.
+- **The mouse** (`clc-runtime/mouse.lisp`, a warm module after `iommu`).
+  - **Starting.** `mouse-start` holds the i8042 while it enables the aux port (0xA8). In the command
+    byte it turns the aux clock on and leaves IRQ 12 off. It then sends the mouse 0xF6 and 0xF4
+    through 0xD4, each answered by ACK.
+  - **Polling.** A thread drains the i8042 a hundred times a second. Polling keeps the IRQ routing
+    of D51 out of it; a hundred packets a second is more than a mouse sends.
+  - **Packets.** 3-byte packets: a first byte without bit 3 is skipped to regain the frame, overflow
+    drops the motion, and PS/2's y goes up. Each moves an absolute pointer clamped to the screen, and
+    the hooks (`add-mouse-hook`) get x, y and the buttons. `mouse-position` also gives the number of
+    packets taken.
+- **The pointer** is an arrow written to the framebuffer over a canvas (graphics.lisp
+  `set-canvas-cursor`); the canvas itself is not changed. Moving the arrow copies the canvas back
+  where it was. `flush-canvas` draws it again after any copy that went over it.
+- **Win32** (win32-gui.lisp). The screen starts the mouse when there is a framebuffer. Its hook moves
+  the pointer and makes each changed button a press or a release at the pointer (`win32-mouse`), and
+  anything else a WM_MOUSEMOVE. Winemine then shows the pressed cell under a held button.
+
+**Not yet.**
+- No wheel (IntelliMouse's 4-byte packets); no IRQ 12.
+- No USB mouse or tablet (QEMU's absolute `usb-tablet`, which Hyper-V lacks anyway; Hyper-V's
+  synthetic mouse is a VMBus device).
+- No acceleration.
+
+**Alternatives.**
+- *IRQ 12 with `%wait-word`.* It needs the mouse's own vector (the keyboard's IRQ 1 shares the
+  console's) and the pin unmasked. Polling costs a few port reads every 10 ms and is simpler to get
+  right with two readers.
+- *Drawing the pointer into the canvas.* It would be painted over by every BitBlt and would need a
+  save-under kept in step with the programs' drawing.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

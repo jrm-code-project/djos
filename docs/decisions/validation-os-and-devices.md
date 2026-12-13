@@ -5,6 +5,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- A PS/2 mouse (D124, 2026-12-13). CLC-QEMU `ps2-mouse-winemine` (13 checks): QEMU's PS/2 mouse
+  plays Wine's Minesweeper.
+  - The guest asks for moves and buttons on its serial line. The host's poll sends them through the
+    monitor (`mouse_move`, `mouse_button`).
+  - The pointer starts at (320 240) and reaches each target exactly.
+  - A left click opens cell (4,4); a right click flags the first covered cell; a click on the close
+    box ends the program with exit code 0, its windows gone.
+  - The screendump has the pointer's black tip and white inside where the guest says it is.
+  - `winemine-program` parks the pointer outside the mine field before its checksum.
+  - The keyboards still work: `genesis-disk-console`, `usb-keyboard`, `interactive-shell` pass.
+  - Full run with `--selfhost` (WHPX): exit 0, no failures. CLC 291; CLC-QEMU 34 + 303 + 225 + 219
+    + 215; self-host 2/3/56.
 - Win32 GUI programs in ring 3 (D123, 2026-12-13). CLC-QEMU `winemine-program` (21 checks): Wine
   8.0's Minesweeper (`winemine.exe` from Debian's libwine 8.0~repack-4, both pinned by SHA-256;
   MinGW-built against ucrtbase; 41 USER32, 6 GDI32, 5 ADVAPI32 functions) runs on a 640x480 Bochs
