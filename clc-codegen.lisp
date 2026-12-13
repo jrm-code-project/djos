@@ -1076,10 +1076,6 @@ unwind entries pushed there, and the value context CTX of the block."
 (defprim djos-system::%mfence (0) (args ctx)
   (emit '(mfence) '(xor :eax :eax))
   (single ctx))
-(defprim djos-system::%input-poll (0) (args ctx)
-  ;; the next input byte (COM1, and in a console kernel the PS/2 and Hyper-V keyboards), or -1
-  (emit '(call :generic-input-poll) '(shl :rax 1))
-  (single ctx))
 (defprim djos-system::%reset-system (1) (args ctx)
   ;; (%reset-system kind): UEFI ResetSystem with KIND an EFI_RESET_TYPE (0 cold reboot, 1 warm, 2
   ;; shutdown), else the i8042 reset pulse or ACPI S5 (export GENERIC-RESET-SYSTEM); never returns
@@ -1087,12 +1083,6 @@ unwind entries pushed there, and the value context CTX of the block."
   (emit '(call :generic-reset-system))
   (single ctx))
 
-(defprim djos-system::%vkbd-attach (2) (args ctx)
-  ;; (%vkbd-attach ring mask): the console polls the synthetic keyboard's inbound RING from now on;
-  ;; returns 0
-  (cg-args args) (pa-begin)
-  (emit '(sar :rax 1) '(sar :rcx 1) '(call :generic-vkbd-attach) '(xor :eax :eax))
-  (pa-end) (single ctx))
 (defprim djos-system::%widetag (1) (args ctx)
   ;; the header's widetag for an other-pointer; the immediate's low byte otherwise
   (cg-args args)

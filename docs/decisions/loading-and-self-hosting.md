@@ -323,7 +323,10 @@ needed more than 2 GiB.
 
 ## D97. The old compiler's path retires: CLC and genesis are the only Lisp on the target (D41, D37, D95)
 
-**Status.** Accepted (2026-12-12); in progress: steps 1-3 done; step 4 has deleted the kernel routines only the old path used, and moving console input into the runtime is next.
+**Status.** Accepted (2026-12-12); steps 1-4 built (2026-12-12, validation-kernel-and-compiler.md). Beyond D95's list the kernel still holds what
+runs before any Lisp or must work when Lisp cannot: the boot-time linker (`:load-bundle`, which links
+the genesis unit; `%resolve-name` uses its symbol lookup), the console's output (UART, framebuffer
+grid, the i8042 probe), the runlight, `reset-system`, and `image-snapshot` beside `image-install`.
 
 **Context.** Two Lisp paths reach the target:
 - **CLC (D38):** the genesis unit, warm modules from the initrd, the listener disk, images

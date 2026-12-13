@@ -28,7 +28,7 @@
            "CARD-INDEX" "BIASED-CARD-TABLE-BASE"
            ;; the layouts the kernel, the compilers and the runtime share
            "*STATIC-FIELDS*" "STATIC-OFFSET" "STATIC-ADDRESS" "*STATIC-ROOTS*" "STATIC-ROOT" "STATIC-ROOT-ADDRESS"
-           "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
+           "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*KEYBOARD-LAYOUTS*" "KEYMAP-BYTES" "KEYMAP-OCTETS" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
            "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
            "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+" "+FRAME-SIGRETURN+"
            "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-OWNED+" "+PTE-REGION+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+" "+THREAD-STACK-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+"))
@@ -213,28 +213,57 @@ registers in between.")
 (defparameter *console-fields*
   '(:flags 0                             ; +console-uart+ | +console-framebuffer+ | +console-keyboard+
     :fb-base 8 :stride 16 :cols 24 :rows 32 :col 40 :row 48 :shadow 56 :width 64 :height 72
-    :keyboard 80                         ; 1 left shift, 2 right shift, 4 ctrl, 8 caps lock, 16 E0 prefix
-    :line-length 88 :line-position 96 :line-ready 104
     :last-output 112                     ; last byte sent to the UART (for LF -> CRLF)
-    :escape 120                          ; 0, 1 after ESC, 2 inside a CSI sequence
     :runtime 128                         ; EFI_RUNTIME_SERVICES, for ResetSystem
-    :last-input 136 :foreground 144 :background 152
+    :foreground 144 :background 152
     :guard 160                           ; the unmapped 2 MiB page below the Lisp stack (or 0)
     :dma-next 168 :dma-limit 176         ; the DMA pool (DATA-DISK.md 10.1): next free byte, end
     :map-extra 184                       ; page attribute bits :MAP-RANGE adds (#x18 = uncached)
-    :vkbd-ring 192 :vkbd-mask 200        ; the Hyper-V synthetic keyboard (VMBUS.LISP): inbound ring
-                                         ; header (0 when there is none), ring data bytes - 1
     :pixel-format 208                    ; the GOP mode's PixelFormat: 0 RGBX, 1 BGRX (D82)
     :keymap 216                          ; the keyboard layout: its index in *KEYBOARD-LAYOUTS* (D84)
     ;; the runlight (D83): on (0/1), the pill's top left pixel, the framebuffer's stride and pixel
     ;; format, the state shown (#xFF none), and how often each state 0-4 was painted
     :runlight-on 2048 :runlight-address 2056 :runlight-stride 2064 :runlight-format 2072
-    :runlight-state 2080 :runlight-counts 2088
-    :line 256)                           ; the line-edit buffer
-  "Byte offsets of the console block's fields.")
+    :runlight-state 2080 :runlight-counts 2088)
+  "Byte offsets of the console block's fields.  The gaps at 80-104, 120, 136, 192-200 and 256-1279
+held the kernel's line discipline and keyboard state, which the runtime keeps since D97 (streams.lisp).")
 
 (defun console-offset (field)
   (%field-offset *console-fields* field "console"))
+
+(defparameter *keyboard-layouts*
+  '((:qwerty                             ; US
+     ("1234567890-=" "!@#$%^&*()_+") ("qwertyuiop[]" "QWERTYUIOP{}")
+     ("asdfghjkl;'`" "ASDFGHJKL:\"~") ("\\zxcvbnm,./" "|ZXCVBNM<>?"))
+    (:lisp-dvorak                        ; US Dvorak with the parentheses unshifted (D84): ( ) and
+                                         ; [ ] on the keys right of L (Dvorak's / = and ? +), / = and
+                                         ; ? + on the top row's last two (its [ ] and { }), { } on
+                                         ; shift-9 and shift-0 (its ( ))
+     ("1234567890/=" "!@#$%^&*{}?+") ("',.pyfgcrl()" "\"<>PYFGCRL[]")
+     ("aoeuidhtns-`" "AOEUIDHTNS_~") ("\\;qjkxbmwvz" "|:QJKXBMWVZ")))
+  "Keyboard layouts: for each, the characters of the four rows of keys (scan codes #x02, #x10, #x1E
+and #x2B on), unshifted and shifted.  The runtime's console input (streams.lisp) carries all of
+them; the console field :KEYMAP selects one (its index here), which the kernel sets at boot.")
+
+(defun keymap-bytes (shifted &optional (layout :qwerty))
+  "The 128-byte table, as a list, from a scan-code set 1 make code to a character (0 = none) in
+LAYOUT, unshifted or SHIFTED."
+  (let ((table (make-array 128 :initial-element 0)))
+    (setf (aref table #x01) 27 (aref table #x0E) 8 (aref table #x0F) 9 (aref table #x1C) 13
+          (aref table #x37) (char-code #\*) (aref table #x39) 32)
+    (mapc (lambda (start row)            ; row = (normal shifted)
+            (let ((keys (if shifted (second row) (first row))))
+              (dotimes (i (length keys))
+                (setf (aref table (+ start i)) (char-code (aref keys i))))))
+          '(#x02 #x10 #x1E #x2B)
+          (rest (assoc layout *keyboard-layouts*)))
+    (coerce table 'list)))
+
+(defun keymap-octets ()
+  "Every layout's unshifted then shifted KEYMAP-BYTES, in the order of *KEYBOARD-LAYOUTS*: 256 bytes
+per layout."
+  (mapcan (lambda (layout) (append (keymap-bytes nil (first layout)) (keymap-bytes t (first layout))))
+          *keyboard-layouts*))
 
 (defparameter *interrupt-fields*
   '(:ticks 0                             ; timer interrupts taken

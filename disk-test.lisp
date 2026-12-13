@@ -104,8 +104,8 @@
     (signals error (djos-disk-image:make-vhdx (make-array 1000 :element-type '(unsigned-byte 8) :initial-element 0)))))
 
 (test keymap-tables
-  (let ((normal (djos-kernel::keymap-bytes nil))
-        (shifted (djos-kernel::keymap-bytes t)))
+  (let ((normal (djos-constants:keymap-bytes nil))
+        (shifted (djos-constants:keymap-bytes t)))
     (is (= 128 (length normal) (length shifted)))
     (dolist (key '((#x1E #\a #\A) (#x02 #\1 #\!) (#x0A #\9 #\() (#x0B #\0 #\))
                    (#x0D #\= #\+) (#x28 #\' #\") (#x2B #\\ #\|) (#x35 #\/ #\?)))
@@ -120,8 +120,8 @@
   "The modified Dvorak layout (D84): Dvorak's letters and punctuation, with ( ) unshifted and [ ]
 shifted on the two keys right of L, where Dvorak has / = and ? +; / = and ? + on the top row in
 place of Dvorak's [ ] and { }, and { } on shift-9 and shift-0."
-  (let ((normal (djos-kernel::keymap-bytes nil :lisp-dvorak))
-        (shifted (djos-kernel::keymap-bytes t :lisp-dvorak)))
+  (let ((normal (djos-constants:keymap-bytes nil :lisp-dvorak))
+        (shifted (djos-constants:keymap-bytes t :lisp-dvorak)))
     (is (= 128 (length normal) (length shifted)))
     (dolist (key '((#x0A #\9 #\{) (#x0B #\0 #\}) (#x0C #\/ #\?) (#x0D #\= #\+)
                    (#x1A #\( #\[) (#x1B #\) #\]) (#x10 #\' #\") (#x13 #\p #\P)
@@ -131,11 +131,14 @@ place of Dvorak's [ ] and { }, and { } on shift-9 and shift-0."
         (is (= (char-code plain) (nth code normal)) "~X unshifted" code)
         (is (= (char-code shift) (nth code shifted)) "~X shifted" code)))
     ;; every character of the US layout is on some key, once
-    (let ((qwerty (append (djos-kernel::keymap-bytes nil) (djos-kernel::keymap-bytes t)))
+    (let ((qwerty (append (djos-constants:keymap-bytes nil) (djos-constants:keymap-bytes t)))
           (dvorak (append normal shifted)))
       (is (equal (sort (remove 0 (copy-list qwerty)) #'<) (sort (remove 0 (copy-list dvorak)) #'<))))
     (is (= 0 (djos-kernel::keyboard-layout-index :qwerty)))
-    (is (= 1 (djos-kernel::keyboard-layout-index :lisp-dvorak)))))
+    (is (= 1 (djos-kernel::keyboard-layout-index :lisp-dvorak)))
+    ;; the runtime's tables (streams.lisp %*KEYMAPS*): each layout's unshifted then shifted table
+    (is (equal (append (djos-constants:keymap-bytes nil) (djos-constants:keymap-bytes t) normal shifted)
+               (djos-constants:keymap-octets)))))
 
 (test font-covers-ascii
   (is (= (* 16 (1+ (- djos-font:+last-glyph+ djos-font:+first-glyph+))) (length djos-font:*glyphs*)))

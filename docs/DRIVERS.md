@@ -269,9 +269,9 @@ specification).
   Common Lisp (`%vmbus-keyboard-start`: SynIC, contact, offers, GPADL, open,
   protocol 1.0), using CLC primitives `%cpuid`, `%rdmsr-lo`, `%wrmsr`,
   `%hypercall`, `%hypercall-fast` and `%mfence`. It hands the ring to the
-  kernel through export `GENERIC-VKBD-ATTACH` (`%vkbd-attach`), and the
-  console reads keys through `GENERIC-INPUT-POLL` (`%input-poll`), so the
-  decoder is the kernel's. The listener disk's kernel is built with the
+  console with `%vkbd-attach`, and since D97 the decoder is Lisp too
+  (streams.lisp `%vkbd-poll` and `%scancode-char`, called from `%input-poll`);
+  the kernel's console only probes for the UART and the i8042. The listener disk's kernel is built with the
   console for this; where nothing answers on VMBus (QEMU with WHPX reports a
   Microsoft hypervisor) the listener starts at once with
   `DJOS: VMBus: no connection`.

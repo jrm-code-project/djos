@@ -637,6 +637,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (%*hv-connection* . 0) (%*hv-next-gpadl* . 1) (%*hv-keyboard*) (%*hv-offers*) (%*hv-siefp* . 0)
     (%*hv-keyboard-rings*) (%*vmbus-state* . :unknown) (%*keyboard-routed*)
     (%*console-line*) (%*console-after-cr*) (%*console-vector* . 0) (%*console-event-flag*)
+    (%*keyboard-state* . 0) (%*vkbd-ring* . 0) (%*vkbd-mask* . 0)
     (%*interface*) (%*netvsc-nic*) (%*block-devices* . :unknown) (%*volumes*) (%*lfs-mounts*) (%*ntfs-mounts*) (%*mounts*)
     (%*wake-words*) (%*regions*) (%*region-next* . :unknown) (%*region-free*) (%*mapped-files*) (%*framebuffer*) (%*processes*) (%*open-files*)
     (%*console-tty*) (%*page-cache*) (%*page-cache-count* . 0) (%*page-cache-hits* . 0) (%*fill-space*))

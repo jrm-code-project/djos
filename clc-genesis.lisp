@@ -99,9 +99,9 @@ besides letters and digits.")
 
 (defun layout-keys (string layout)
   "The characters that, typed on a QWERTY keyboard, press the keys that give STRING in LAYOUT (a
-key of djos-kernel::*keyboard-layouts*)."
-  (let ((qwerty (list (djos-kernel::keymap-bytes nil :qwerty) (djos-kernel::keymap-bytes t :qwerty)))
-        (other (list (djos-kernel::keymap-bytes nil layout) (djos-kernel::keymap-bytes t layout))))
+key of djos-constants:*keyboard-layouts*)."
+  (let ((qwerty (list (djos-constants:keymap-bytes nil :qwerty) (djos-constants:keymap-bytes t :qwerty)))
+        (other (list (djos-constants:keymap-bytes nil layout) (djos-constants:keymap-bytes t layout))))
     (map 'string (lambda (c)
                    (let next ((shift 0))
                      (if (< shift 2)
@@ -530,7 +530,7 @@ up (E0 1D), keypad Enter (E0 1C): 11 packets of 40 bytes from 65520, modulo 6553
 (test genesis-disk-console
   "The console kernel of the listener disk, as the old OS session's tests checked it (D97 step 1).
 Keys typed on the PS/2 keyboard are echoed and answered on the framebuffer console, read back off a
-screendump; the console's :VKBD-POLL reads a line from a synthetic-keyboard ring %VKBD-ATTACH
+screendump; the runtime's %VKBD-POLL reads a line from a synthetic-keyboard ring %VKBD-ATTACH
 publishes (Shift, break codes, a skipped packet, a Unicode event, the E0 keys, packets that wrap
 around the ring's end); (REBOOT) resets the machine, which with -no-reboot ends QEMU.  The VHDX of
 the same disk, which qemu-img reads back as the raw disk, boots on a machine without an i8042 (as

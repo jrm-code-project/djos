@@ -5,6 +5,26 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D97 step 4, part 2: console input moves into the runtime (2026-12-12).
+  - streams.lisp: `%input-poll` is Lisp (`%uart-poll`, `%ps2-poll`, `%vkbd-poll`, `%scancode-char`,
+    `%vkbd-attach`); the modifiers and the synthetic keyboard's ring are boot state
+    (`%*keyboard-state*`, `%*vkbd-ring*`, `%*vkbd-mask*`), the tables `%*keymaps*` come from
+    constants.lisp `keymap-octets` (`*keyboard-layouts*` and `keymap-bytes` moved there from
+    kernel.lisp).
+  - Kernel: the polling routines, the keymap tables and exports `GENERIC-INPUT-POLL` and
+    `GENERIC-VKBD-ATTACH` are gone (34 exports remain; CLC primitives `%input-poll` and
+    `%vkbd-attach` with them). The UART probe runs in every kernel, so the console flags say whether
+    COM1 exists; a console kernel still probes the i8042. The console block's line-discipline and
+    keyboard fields are gone (their offsets stay unused).
+  - Checks: DISK 127 (the runtime's tables), CONSTANTS 152, CLC 265; CLC-QEMU
+    `genesis-disk-console` 9 (PS/2 keys, the synthetic-keyboard ring with wrap, Unicode and E0
+    keys, the VHDX on a machine without an i8042), `genesis-disk-listener` 38, `interactive-shell` 7
+    (the terminal's input thread), `kernel-probes` 12, `image-save-and-boot` 34,
+    `genesis-disk-image` 26.
+  - The full suite with `--selfhost` passed (about 7.5 minutes), including the fixed points: the
+    target evaluates `keymap-octets` when it rebuilds streams.lisp (`runtime-build-fixed-point`
+    48).
+
 - D97 step 4, part 1: the kernel routines only the old path used, deleted (2026-12-12).
   - Exports gone (no CLC primitive or unit code calls them): the arith, type, arity and undefined
     traps, `ARITY-FIXUP`, `GC-COUNT`, `WRITE-FIXNUM`, `READ-CHAR`, `GET-TIME`, `LOAD-BUNDLE`,

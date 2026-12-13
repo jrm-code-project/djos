@@ -59,8 +59,8 @@
 ;;; ---- console input: lines typed on COM1, echoed.  Off until %CONSOLE-ENABLE-INPUT (the listener
 ;;; turns it on): until then the console reads as end of file, so a program that reads it without a
 ;;; terminal attached does not wait forever.  In a kernel with a console (the genesis disk's) the
-;;; PS/2 keyboard and the Hyper-V synthetic keyboard type too: the kernel polls them all
-;;; (GENERIC-INPUT-POLL).
+;;; PS/2 keyboard and the Hyper-V synthetic keyboard type too: %INPUT-POLL polls them all (Lisp since
+;;; D97; the kernel only probes for the UART and the i8042).
 
 (defvar %*console-line* nil "The characters of the input line not yet read, or :EOF.")
 (defvar %*console-after-cr* nil "True when the last byte that ended a line was a carriage return.")
@@ -72,8 +72,121 @@
   "NIL, or (address . mask): a SynIC event flag (the Hyper-V keyboard's channel, D54) that the
 console's reader clears before it polls, since the host interrupts only when it sets a clear flag.")
 
+(defvar %*keyboard-state* 0
+  "The keyboards' modifiers: 1 left Shift, 2 right Shift, 4 Ctrl, 8 Caps Lock, 16 after an E0 prefix.")
+
+(defvar %*vkbd-ring* 0
+  "The inbound ring header of the Hyper-V synthetic keyboard's channel (%VKBD-ATTACH), or 0.")
+
+(defvar %*vkbd-mask* 0 "The data bytes of %*VKBD-RING* - 1 (a power of two - 1).")
+
+(defparameter %*keymaps* #.(coerce (djos-constants:keymap-octets) 'simple-vector)
+  "Every keyboard layout's unshifted then shifted table, 128 entries each, in the order of
+%*KEYBOARD-LAYOUTS* (constants.lisp KEYMAP-OCTETS): a scan-code set 1 make code to a character code,
+0 for none.")
+
+(defun %console-flags ()
+  "The console block's flags (constants.lisp *CONSOLE-FIELDS*): 1 a UART, 2 a framebuffer, 4 an i8042."
+  (%mem-ref32 (+ (%static-base) #.(djos-constants:static-offset :console) #.(djos-constants:console-offset :flags))))
+
+(defun %vkbd-attach (ring mask)
+  "Has the console poll the Hyper-V synthetic keyboard's inbound RING (its header page, then MASK + 1
+data bytes) from now on; returns 0."
+  (setq %*vkbd-mask* mask %*vkbd-ring* ring)
+  0)
+
+(defun %letter-code-p (code)
+  (let ((lower (logior code 32))) (and (>= lower 97) (<= lower 122))))
+
+(defun %scancode-char (code)
+  "Feeds CODE, a byte of scan-code set 1 (#xE0 the extended prefix, bit 7 a break code), to the
+keyboards' state; returns the character code it completes, or -1.  The PS/2 and the Hyper-V keyboards
+share it: Shift, Ctrl (right Ctrl too) and Caps Lock, keypad Enter as CR, the layout the console field
+:KEYMAP names (D84); Ctrl with a letter gives a control character."
+  (let ((state %*keyboard-state*))
+    (cond ((= code #xE0) (setq %*keyboard-state* (logior state 16)) -1)
+          ((and (logtest state 16)
+                (progn (setq state (logand state (lognot 16)) %*keyboard-state* state)
+                       (/= (logand code #x7F) #x1D)))
+           (if (= code #x1C) 13 -1))
+          ((logtest code #x80)
+           (let ((bit (case (logand code #x7F) (#x2A 1) (#x36 2) (#x1D 4) (t 0))))
+             (setq %*keyboard-state* (logand state (lognot bit)))
+             -1))
+          ((= code #x2A) (setq %*keyboard-state* (logior state 1)) -1)
+          ((= code #x36) (setq %*keyboard-state* (logior state 2)) -1)
+          ((= code #x1D) (setq %*keyboard-state* (logior state 4)) -1)
+          ((= code #x3A) (setq %*keyboard-state* (logxor state 8)) -1)
+          ((> code #x3A) -1)               ; function keys and the keypad
+          (t (let* ((layout (%mem-ref32 (+ (%static-base) #.(djos-constants:static-offset :console)
+                                           #.(djos-constants:console-offset :keymap))))
+                    (c (svref %*keymaps* (+ (* 256 layout) (if (logtest state 3) 128 0) code))))
+               (cond ((= c 0) -1)
+                     (t (when (and (logtest state 8) (%letter-code-p c)) (setq c (logxor c 32)))
+                        (if (and (logtest state 4) (%letter-code-p c)) (logand c 31) c))))))))
+
+(defun %uart-poll ()
+  "The next byte received on COM1, or -1 (also without a UART)."
+  (if (and (logtest (%console-flags) 1) (logtest (%io-in8 #x3FD) 1))
+      (%io-in8 #x3F8)
+      -1))
+
+(defun %ps2-poll ()
+  "The next character typed on the PS/2 keyboard, or -1 (also without an i8042; mouse bytes are dropped)."
+  (if (logtest (%console-flags) 4)
+      (let ((status (%io-in8 #x64)))
+        (if (logtest status 1)
+            (let ((byte (%io-in8 #x60)))
+              (if (logtest status #x20) -1 (%scancode-char byte)))
+            -1))
+      -1))
+
+(defun %vkbd-poll ()
+  "The next character typed on the Hyper-V synthetic keyboard, or -1.  Consumes the packets of the
+inbound ring until one completes a character.  A packet: type (6 = in-band data) and payload offset / 8,
+then length / 8 and flags, a transaction ID; 8 trailer bytes follow it.  Every field read is a
+4-byte-aligned dword, so none straddles the end of the ring.  A keystroke payload (synth-kbd message
+3): type, make code (16 bits), reserved, info (1 Unicode, 2 break, 4 E0, 8 E1).  A Unicode event (text
+typed by the host, such as Msvm_Keyboard.TypeText or a paste) carries the character itself as its make
+code; its key-down event gives that character (Latin-1 only)."
+  (let ((ring %*vkbd-ring*) (mask %*vkbd-mask*))
+    (if (= ring 0)
+        -1
+        (let ((data (+ ring 4096)))
+          (flet ((field (offset) (%mem-ref32 (+ data (logand offset mask)))))
+            (do () (nil)
+              (let ((read (%mem-ref32 (+ ring 4))))
+                (when (= read (%mem-ref32 ring)) (return -1))
+                (let* ((head (field read))
+                       (bytes (* 8 (logand (field (+ read 4)) #xFFFF)))
+                       (code -1))
+                  (when (= (logand head #xFFFF) 6)
+                    (let ((payload (+ read (* 8 (ash head -16)))))
+                      (when (= (field payload) 3)
+                        (let ((make (logand (field (+ payload 4)) #xFFFF))
+                              (info (field (+ payload 8))))
+                          (setq code (cond ((logtest info 1)
+                                            (if (or (logtest info 2) (>= make 256)) -1 (logior make #x200)))
+                                           ((logtest info 8) -1)
+                                           (t (logior make (if (logtest info 2) #x80 0) (if (logtest info 4) #x100 0)))))))))
+                  (%mem-set32 (+ ring 4) (logand (+ read bytes 8) mask))
+                  (cond ((< code 0))
+                        ((logtest code #x200) (return (logand code #xFF)))
+                        (t (when (logtest code #x100) (%scancode-char #xE0))
+                           (let ((c (%scancode-char (logand code #xFF))))
+                             (when (>= c 0) (return c)))))))))))))
+
+(defun %input-poll ()
+  "The next input byte from COM1, the PS/2 keyboard or the Hyper-V keyboard, or -1 at once when there is
+none.  The kernel only probes for the UART and the i8042 (console flags); the polling is Lisp since D97."
+  (let ((b (%uart-poll)))
+    (if (>= b 0)
+        b
+        (let ((k (%ps2-poll)))
+          (if (>= k 0) k (%vkbd-poll))))))
+
 (defun %console-read-byte ()
-  ;; the kernel's input poll: COM1, and in a console kernel the keyboards.  Between bytes the
+  ;; the input poll: COM1, and in a console kernel the keyboards.  Between bytes the
   ;; thread blocks (D47) until the console's vector counts an interrupt (COM1, the i8042, the
   ;; Hyper-V keyboard's SINT2), or for 10 ticks, after which it polls again; without a scheduler it
   ;; polls

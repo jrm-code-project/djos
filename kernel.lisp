@@ -15,7 +15,8 @@
                 "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+"
                 "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+"
                 "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-OWNED+" "+PTE-REGION+"
-                "+THREAD-BLOCK-BYTES+" "+THREAD-STACK-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+")
+                "+THREAD-BLOCK-BYTES+" "+THREAD-STACK-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+"
+                "*KEYBOARD-LAYOUTS*")
   (:export "KERNEL-PROGRAM" "BUILD-KERNEL!"
            "*QEMU-ACCELERATOR*" "QEMU-ACCELERATOR-ARGUMENTS"))
 
@@ -445,20 +446,6 @@ RSP and R12-R15; the compiled caller saves the rest."
     (call :kunlock)
     (ret)))
 
-(defparameter *keyboard-layouts*
-  '((:qwerty                             ; US
-     ("1234567890-=" "!@#$%^&*()_+") ("qwertyuiop[]" "QWERTYUIOP{}")
-     ("asdfghjkl;'`" "ASDFGHJKL:\"~") ("\\zxcvbnm,./" "|ZXCVBNM<>?"))
-    (:lisp-dvorak                        ; US Dvorak with the parentheses unshifted (D84): ( ) and
-                                         ; [ ] on the keys right of L (Dvorak's / = and ? +), / = and
-                                         ; ? + on the top row's last two (its [ ] and { }), { } on
-                                         ; shift-9 and shift-0 (its ( ))
-     ("1234567890/=" "!@#$%^&*{}?+") ("',.pyfgcrl()" "\"<>PYFGCRL[]")
-     ("aoeuidhtns-`" "AOEUIDHTNS_~") ("\\;qjkxbmwvz" "|:QJKXBMWVZ")))
-  "Keyboard layouts: for each, the characters of the four rows of keys (scan codes #x02, #x10, #x1E
-and #x2B on), unshifted and shifted.  The kernel carries all of them; the console field :KEYMAP
-selects one (its index here).")
-
 (defvar *keyboard-layout* :qwerty
   "The layout a console kernel's keyboards start in (a key of *KEYBOARD-LAYOUTS*); build.lisp sets
 it for the disks it writes.  The runtime's SET-KEYBOARD-LAYOUT changes it at run time.")
@@ -466,28 +453,13 @@ it for the disks it writes.  The runtime's SET-KEYBOARD-LAYOUT changes it at run
 (defun keyboard-layout-index (layout)
   (or (position layout *keyboard-layouts* :key #'first) (error "No keyboard layout ~S." layout)))
 
-(defun keymap-bytes (shifted &optional (layout :qwerty))
-  "The 128-byte table from a scan-code set 1 make code to a character (0 = none) in LAYOUT."
-  (let ((table (make-array 128 :initial-element 0)))
-    (setf (aref table #x01) 27 (aref table #x0E) 8 (aref table #x0F) 9 (aref table #x1C) 13
-          (aref table #x37) (char-code #\*) (aref table #x39) 32)
-    (mapc (lambda (start row)            ; row = (normal shifted)
-            (let ((keys (if shifted (second row) (first row))))
-              (dotimes (i (length keys))
-                (setf (aref table (+ start i)) (char-code (aref keys i))))))
-          '(#x02 #x10 #x1E #x2B)
-          (rest (assoc layout *keyboard-layouts*)))
-    (coerce table 'list)))
-
 (defun console-routines ()
   "The console stack of a :CONSOLE kernel (DRIVERS.md 4-7, HAL.md 9).  Output: :CONSOLE-PUTC fans a
 byte out to the UART (when the probe found one; a bare LF gets a CR first) and to the framebuffer text
 grid.  The grid is drawn with the 8x16 font of FONT.LISP; a shadow copy of the cells in the boot heap
-lets scrolling redraw only the cells that change, without reading video memory.  Input: the UART and
-the PS/2 keyboard (scan-code set 1 as translated by the i8042, US layout) are polled, and so is the
-Hyper-V synthetic keyboard once the runtime has opened its channel (the same scan codes, read from the
-channel's inbound ring buffer; DRIVERS.md 7a).  :INPUT-POLL (export GENERIC-INPUT-POLL) hands out one
-raw byte or -1; the line discipline is the runtime's (streams.lisp, D97)."
+lets scrolling redraw only the cells that change, without reading video memory.  Input is the
+runtime's (streams.lisp %INPUT-POLL, D97): CONSOLE-SETUP only probes the i8042 and sets the
+keyboard flag, and the UART probe sets the UART flag in every kernel."
   (let ((flags (console :flags)))
     `(;; AL = character for every sink; keeps every register
       (:label :console-putc)
@@ -710,258 +682,7 @@ raw byte or -1; the line discipline is the runtime's (streams.lisp, D97)."
       (jne :fb-clear-row)
       (mov :qword ,(console :col) 0)
       (mov :qword ,(console :row) 0)
-      (ret)
-      ;; RAX = the next byte from the UART, or -1
-      (:label :uart-poll)
-      (push :rdx)
-      (mov :rax -1)
-      (test :byte ,flags ,+console-uart+)
-      (je :uart-poll-done)
-      (mov :dx ,(+ +com1+ 5))
-      ,@(djos-sysraw:intrinsic-template :inb)
-      (test :al 1)
-      (mov :rax -1)
-      (je :uart-poll-done)
-      (mov :dx ,+com1+)
-      ,@(djos-sysraw:intrinsic-template :inb)
-      (movzx :eax :al)
-      (:label :uart-poll-done)
-      (pop :rdx)
-      (ret)
-      ;; RAX = the next character typed on the PS/2 keyboard, or -1
-      (:label :ps2-poll)
-      (push :rdx)
-      (push :rcx)
-      (test :byte ,flags ,+console-keyboard+)
-      (je :ps2-poll-none)
-      (mov :dx #x64)
-      ,@(djos-sysraw:intrinsic-template :inb)
-      (test :al 1)
-      (je :ps2-poll-none)
-      (mov :cl :al)
-      (mov :dx #x60)
-      ,@(djos-sysraw:intrinsic-template :inb)
-      (test :cl #x20)                    ; a mouse byte
-      (jne :ps2-poll-none)
-      (movzx :eax :al)
-      (call :scancode-char)
-      (jmp :ps2-poll-done)
-      (:label :ps2-poll-none)
-      (mov :rax -1)
-      (:label :ps2-poll-done)
-      (pop :rcx)
-      (pop :rdx)
-      (ret)
-      ;; EAX = a byte of scan-code set 1 (#xE0 the extended prefix, bit 7 a break code): RAX = the
-      ;; character it completes, or -1.  Tracks the modifiers in the console's :KEYBOARD field; keeps
-      ;; every other register.  The PS/2 and the Hyper-V keyboards share it.
-      (:label :scancode-char)
-      (push :rdx)
-      (push :rcx)
-      (push :rsi)
-      (cmp :eax #xE0)
-      (jne :ps2-not-prefix)
-      (or :qword ,(console :keyboard) 16)
-      (jmp :ps2-none)
-      (:label :ps2-not-prefix)
-      (test :byte ,(console :keyboard) 16)
-      (je :ps2-plain)
-      (and :qword ,(console :keyboard) -17)
-      (mov :ecx :eax)                    ; extended: right Ctrl is Ctrl, keypad Enter is Enter
-      (and :ecx #x7F)
-      (cmp :ecx #x1D)
-      (je :ps2-plain)
-      (cmp :eax #x1C)
-      (jne :ps2-none)
-      (mov :eax 13)
-      (jmp :ps2-done)
-      (:label :ps2-plain)
-      (test :al #x80)
-      (je :ps2-make)
-      (and :eax #x7F)                    ; break codes only matter for the modifiers
-      ,@(mappend (lambda (code mask)
-                   (let ((next (intern (format nil "PS2-BREAK-~X" code) "KEYWORD")))
-                     `((cmp :eax ,code) (jne ,next) (and :qword ,(console :keyboard) ,mask)
-                       (jmp :ps2-none) (:label ,next))))
-                 '(#x2A #x36 #x1D) '(-2 -3 -5))
-      (jmp :ps2-none)
-      (:label :ps2-make)
-      ,@(mappend (lambda (code bit)
-                   (let ((next (intern (format nil "PS2-MAKE-~X" code) "KEYWORD")))
-                     `((cmp :eax ,code) (jne ,next) (or :qword ,(console :keyboard) ,bit)
-                       (jmp :ps2-none) (:label ,next))))
-                 '(#x2A #x36 #x1D) '(1 2 4))
-      (cmp :eax #x3A)
-      (jne :ps2-not-caps)
-      (xor :qword ,(console :keyboard) 8)
-      (jmp :ps2-none)
-      (:label :ps2-not-caps)
-      (jae :ps2-none)                    ; function keys and the keypad
-      (mov :rdx ,(console :keyboard))
-      (lea :rsi (@ :keymap-normal))
-      (test :edx 3)
-      (je :ps2-lookup)
-      (lea :rsi (@ :keymap-shifted))
-      (:label :ps2-lookup)
-      (mov :rcx ,(console :keymap))      ; the layout's tables, 256 bytes each (D84)
-      (shl :rcx 8)
-      (add :rsi :rcx)
-      (mov :cl (@ (+ :rsi :rax)))
-      (movzx :eax :cl)
-      (test :eax :eax)
-      (je :ps2-none)
-      (test :edx 8)                      ; Caps Lock swaps the case of letters
-      (je :ps2-caps-done)
-      (mov :ecx :eax)
-      (or :ecx 32)
-      (sub :ecx 97)
-      (cmp :ecx 26)
-      (jae :ps2-caps-done)
-      (xor :eax 32)
-      (:label :ps2-caps-done)
-      (test :edx 4)                      ; Ctrl + letter = control character
-      (je :ps2-done)
-      (mov :ecx :eax)
-      (or :ecx 32)
-      (sub :ecx 97)
-      (cmp :ecx 26)
-      (jae :ps2-done)
-      (and :eax 31)
-      (jmp :ps2-done)
-      (:label :ps2-none)
-      (mov :rax -1)
-      (:label :ps2-done)
-      (pop :rsi)
-      (pop :rcx)
-      (pop :rdx)
-      (ret)
-      ;; RAX = the next character typed on the Hyper-V synthetic keyboard, or -1.  Consumes the
-      ;; packets of the inbound ring at :VKBD-RING (header page, then the data area of :VKBD-MASK + 1
-      ;; bytes, a power of two) until one completes a character.  A packet: type (6 = in-band data),
-      ;; payload offset / 8, length / 8, flags, transaction ID; 8 trailer bytes follow it.  Every field
-      ;; read is a 4-byte-aligned dword, so none straddles the end of the ring.  A keystroke payload
-      ;; (synth-kbd message 3): type, make code (16 bits), reserved, info (1 Unicode, 2 break, 4 E0, 8 E1).
-      ;; A Unicode event (text typed by the host, such as Msvm_Keyboard.TypeText or a clipboard paste)
-      ;; carries the character itself as its make code; its key-down event gives that character.
-      (:label :vkbd-poll)
-      (push :rcx)
-      (push :rdx)
-      (push :rsi)
-      (push :rdi)
-      (push :r8)
-      (push :r9)
-      (push :r10)
-      (mov :rsi ,(console :vkbd-ring))
-      (test :rsi :rsi)
-      (je :vkbd-none)
-      (lea :rdi (@ (+ :rsi 4096)))       ; the data area
-      (mov :rdx ,(console :vkbd-mask))
-      (:label :vkbd-next)
-      (mov :eax (@ (+ :rsi 4)))          ; read index
-      (mov :ecx (@ :rsi))                ; write index
-      (cmp :eax :ecx)
-      (je :vkbd-none)
-      (mov :r8d (@ (+ :rdi :rax)))       ; type | payload offset / 8 << 16
-      (lea :rcx (@ (+ :rax 4)))
-      (and :ecx :edx)
-      (mov :r9d (@ (+ :rdi :rcx)))       ; length / 8 | flags << 16
-      (and :r9d #xFFFF)
-      (shl :r9d 3)
-      (mov :r10d -1)                     ; the scan code, or -1 for none
-      (mov :ecx :r8d)
-      (and :ecx #xFFFF)
-      (cmp :ecx 6)
-      (jne :vkbd-consume)
-      (shr :r8d 16)
-      (shl :r8d 3)
-      (add :r8d :eax)                    ; the payload's offset in the ring
-      (mov :ecx :r8d)
-      (and :ecx :edx)
-      (mov :ecx (@ (+ :rdi :rcx)))
-      (cmp :ecx 3)                       ; a keystroke
-      (jne :vkbd-consume)
-      (lea :rcx (@ (+ :r8 4)))
-      (and :ecx :edx)
-      (mov :r10d (@ (+ :rdi :rcx)))
-      (and :r10d #xFFFF)                 ; make code
-      (lea :rcx (@ (+ :r8 8)))
-      (and :ecx :edx)
-      (mov :ecx (@ (+ :rdi :rcx)))       ; info
-      (test :ecx 1)                      ; Unicode (typed text): the make code is the character
-      (je :vkbd-not-unicode)
-      (test :ecx 2)                      ; its key-up event carries nothing
-      (jne :vkbd-ignore)
-      (cmp :r10d 256)                    ; Latin-1 only
-      (jae :vkbd-ignore)
-      (or :r10d #x200)
-      (jmp :vkbd-consume)
-      (:label :vkbd-not-unicode)
-      (test :ecx 8)                      ; E1 (Pause) sequences are not keys the console uses
-      (je :vkbd-scancode)
-      (:label :vkbd-ignore)
-      (mov :r10d -1)
-      (jmp :vkbd-consume)
-      (:label :vkbd-scancode)
-      (test :ecx 2)
-      (je :vkbd-make)
-      (or :r10d #x80)
-      (:label :vkbd-make)
-      (test :ecx 4)
-      (je :vkbd-consume)
-      (or :r10d #x100)                   ; E0: fed as a prefix byte first
-      (:label :vkbd-consume)
-      (add :eax :r9d)                    ; read index after the packet and its trailer
-      (add :eax 8)
-      (and :eax :edx)
-      (mov (@ (+ :rsi 4)) :eax)
-      (cmp :r10d 0)
-      (jl :vkbd-next)
-      (test :r10d #x200)
-      (je :vkbd-not-character)
-      (mov :eax :r10d)
-      (and :eax #xFF)
-      (jmp :vkbd-done)
-      (:label :vkbd-not-character)
-      (test :r10d #x100)
-      (je :vkbd-translate)
-      (mov :eax #xE0)
-      (call :scancode-char)
-      (and :r10d #xFF)
-      (:label :vkbd-translate)
-      (mov :eax :r10d)
-      (call :scancode-char)
-      (cmp :rax 0)
-      (jl :vkbd-next)
-      (jmp :vkbd-done)
-      (:label :vkbd-none)
-      (mov :rax -1)
-      (:label :vkbd-done)
-      (pop :r10)
-      (pop :r9)
-      (pop :r8)
-      (pop :rdi)
-      (pop :rsi)
-      (pop :rdx)
-      (pop :rcx)
-      (ret)
-      ;; RAX = the next input byte from any source (COM1, PS/2, the Hyper-V keyboard), or -1 at once
-      ;; when there is none; keeps every other register.  Export GENERIC-INPUT-POLL: CLC's console
-      ;; (streams.lisp) reads its lines through it.
-      (:label :input-poll)
-      (call :uart-poll)
-      (cmp :rax 0)
-      (jge :input-poll-done)
-      (call :ps2-poll)
-      (cmp :rax 0)
-      (jge :input-poll-done)
-      (call :vkbd-poll)
-      (:label :input-poll-done)
-      (ret)
-      ;; each layout's unshifted then shifted table, in the order of *KEYBOARD-LAYOUTS*
-      (:label :keymap-normal) (:data :byte ,@(keymap-bytes nil :qwerty))
-      (:label :keymap-shifted) (:data :byte ,@(keymap-bytes t :qwerty))
-      ,@(mapcar (lambda (layout) `(:data :byte ,@(keymap-bytes nil layout) ,@(keymap-bytes t layout)))
-                (mapcar #'first (rest *keyboard-layouts*))))))
+      (ret))))
 
 (defun console-setup ()
   "Runs once the boot heap (R15) exists, before the arena is set up: the framebuffer text grid from
@@ -3660,8 +3381,6 @@ label unique.  Keeps every other register."
     ("GENERIC-GENERATION-BYTES" :generation-bytes)
     ("GENERIC-WRITE-STRING" :write-string)
     ("GENERIC-WRITE-CHAR" :write-char)
-    ("GENERIC-INPUT-POLL" :input-poll)
-    ("GENERIC-VKBD-ATTACH" :vkbd-attach)
     ("GENERIC-RESET-SYSTEM" :reset-system)
     ("GENERIC-DMA-ALLOCATE" :dma-allocate)
     ("GENERIC-MAP-MMIO" :map-mmio)
@@ -4789,8 +4508,8 @@ stage reads \\warm.bundle from the boot volume into loader-data pages before Exi
 records it in the boot information block (*BOOT-INFO*); the kernel calls no warm entry itself: the
 genesis unit loads it (D43).  With CONSOLE the kernel is the bootable OS image: before
 ExitBootServices it records the GOP framebuffer; afterwards the console stack of CONSOLE-ROUTINES
-(UART if present, framebuffer text grid, PS/2 and Hyper-V keyboard polling) replaces the bare serial
-port.  Lisp runs on a boot-heap stack of STACK-BYTES below an unmapped 2 MiB guard.  DMA-POOL-BYTES is the size of the DMA pool (where
+(UART if present, framebuffer text grid; the i8042 probe for the runtime's input) replaces the bare
+serial port.  Lisp runs on a boot-heap stack of STACK-BYTES below an unmapped 2 MiB guard.  DMA-POOL-BYTES is the size of the DMA pool (where
 DMA-ALLOCATE also places code linked at run time).  With INTERRUPTS (the default) the kernel enables
 the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp (:INTERRUPT-SETUP).
 With IMAGE-FILE (a path such as \"\\djos.core\") and WARM :ESP the UEFI stage also stages the first
@@ -4907,27 +4626,27 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov :qword ,(console :keymap) ,(keyboard-layout-index *keyboard-layout*))
       ;; the interrupt state block: zero until :INTERRUPT-SETUP fills it
       ,@(mapcar (lambda (offset) `(mov :qword (@ ,(+ *interrupt-state* offset)) 0)) (integer-range 0 256 8))
-      ,@(when console
-          ;; a 16550 keeps what is written to its scratch register; without one the port reads #xFF.
-          ;; Emulated UARTs need not have the scratch register, so a line status other than #xFF
-          ;; (which an absent port reads) also counts.
-          `((mov :dx ,(+ +com1+ 7))
-            ,@(mappend (lambda (pattern)
-                         `((mov :al ,pattern)
-                           ,@(djos-sysraw:intrinsic-template :outb)
-                           ,@(djos-sysraw:intrinsic-template :inb)
-                           (cmp :al ,pattern)
-                           (jne :uart-status-probe)))
-                       '(#xA5 #x5A))
-            (jmp :uart-found)
-            (:label :uart-status-probe)
-            (mov :dx ,(+ +com1+ 5))
-            ,@(djos-sysraw:intrinsic-template :inb)
-            (cmp :al #xFF)
-            (je :no-uart)
-            (:label :uart-found)
-            (or :qword ,(console :flags) ,+console-uart+)
-            (:label :no-uart)))
+      ;; the UART probe, in every kernel: a console kernel's output and the runtime's input poll
+      ;; (D97) use the UART only when the console block's flags have it.  A 16550 keeps what is written to its
+      ;; scratch register; without one the port reads #xFF.  Emulated UARTs need not have the scratch
+      ;; register, so a line status other than #xFF (which an absent port reads) also counts.
+      (mov :dx ,(+ +com1+ 7))
+      ,@(mappend (lambda (pattern)
+                   `((mov :al ,pattern)
+                     ,@(djos-sysraw:intrinsic-template :outb)
+                     ,@(djos-sysraw:intrinsic-template :inb)
+                     (cmp :al ,pattern)
+                     (jne :uart-status-probe)))
+                 '(#xA5 #x5A))
+      (jmp :uart-found)
+      (:label :uart-status-probe)
+      (mov :dx ,(+ +com1+ 5))
+      ,@(djos-sysraw:intrinsic-template :inb)
+      (cmp :al #xFF)
+      (je :no-uart)
+      (:label :uart-found)
+      (or :qword ,(console :flags) ,+console-uart+)
+      (:label :no-uart)
       (lea :rsi (@ :exited))
       (call :serial-puts)
       ,@(boot-info-setup)
@@ -6567,29 +6286,6 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (pop :rax)
       (pop :rsi)
       (pop :rdx)
-      (ret)
-      ,@(unless console
-          `(;; RAX = the next COM1 input byte, or -1 at once when there is none; keeps every other
-            ;; register (a CONSOLE kernel's :INPUT-POLL also polls the keyboards)
-            (:label :input-poll)
-            (push :rdx)
-            (mov :dx ,(+ +com1+ 5))
-            ,@(djos-sysraw:intrinsic-template :inb)
-            (test :al 1)
-            (mov :rax -1)
-            (je :input-poll-done)
-            (mov :dx ,+com1+)
-            ,@(djos-sysraw:intrinsic-template :inb)
-            (movzx :eax :al)
-            (:label :input-poll-done)
-            (pop :rdx)
-            (ret)))
-      ;; RAX = the inbound ring header of a Hyper-V synthetic keyboard channel, RCX = its data bytes - 1:
-      ;; the console polls it from now on (:VKBD-POLL; a kernel without CONSOLE has no poller).  Export
-      ;; GENERIC-VKBD-ATTACH, for code that opens the channel without knowing the console block.
-      (:label :vkbd-attach)
-      (mov ,(console :vkbd-mask) :rcx)
-      (mov ,(console :vkbd-ring) :rax)
       (ret)
       (:label :out-of-memory)
       (lea :rsi (@ :oom))
