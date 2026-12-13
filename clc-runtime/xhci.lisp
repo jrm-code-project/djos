@@ -52,7 +52,15 @@
   base (index 0) (cycle 1))
 
 (defstruct (%usb-device (:constructor %make-usb-device (port slot speed)))
-  port slot speed
+  port                  ; the root hub port the device is reached through
+  slot speed
+  (route 0)             ; the route string: a hub port number per tier below the root port (xHCI 8.9)
+  (depth 0)             ; hubs between the device and its root port
+  (parent nil) (hub-port 0)   ; the hub it is on and its port there (NIL on a root port)
+  (tt-slot 0) (tt-port 0)     ; for a low- or full-speed device behind a high-speed hub: that hub's slot and port
+  (hub-ports 0)         ; a hub's downstream ports (0: not a hub)
+  (ttt 0) (mtt nil)     ; a high-speed hub's TT think time and whether it has one TT per port
+  (protocol 0)          ; bDeviceProtocol
   (input 0) (output 0)  ; the input and device contexts
   (ep0 nil)             ; EP0's transfer ring
   (buffer 0)            ; a DMA page for control transfers
@@ -217,8 +225,13 @@ context is the input control context)."
 
 (defun %xhci-slot-context (x device input entries)
   (let ((slot (%xhci-context x input 0)))
-    (%mem-set32 slot (logior (ash (%usb-device-speed device) 20) (ash entries 27)))
-    (%mem-set32 (+ slot 4) (ash (%usb-device-port device) 16))))
+    (%mem-set32 slot (logior (%usb-device-route device) (ash (%usb-device-speed device) 20)
+                             (if (%usb-device-mtt device) (ash 1 25) 0)
+                             (if (plusp (%usb-device-hub-ports device)) (ash 1 26) 0)
+                             (ash entries 27)))
+    (%mem-set32 (+ slot 4) (logior (ash (%usb-device-port device) 16) (ash (%usb-device-hub-ports device) 24)))
+    (%mem-set32 (+ slot 8) (logior (%usb-device-tt-slot device) (ash (%usb-device-tt-port device) 8)
+                                   (ash (%usb-device-ttt device) 16)))))
 
 (defun %xhci-endpoint-context (x input dci type max-packet ring &key (interval 0) (average 8))
   (let ((ep (%xhci-context x input dci)))
@@ -246,12 +259,26 @@ context is the input control context)."
     (%mem-set32 register (logior (logand (%mem-ref32 register) #x0E00C3E0) #x00FE0000))
     (logbitp 1 (%mem-ref32 register))))
 
-(defun %usb-address (x port)
-  "Gives the device on PORT a slot and an address and reads its descriptors; the %USB-DEVICE."
-  (let ((speed (ldb (byte 4 10) (%mem-ref32 (%xhci-port-register x port)))))
+(defun %usb-address (x port &key parent hub-port speed)
+  "Gives the device on root port PORT, or on port HUB-PORT of the hub PARENT (at SPEED, from the hub's
+port status), a slot and an address and reads its descriptors; the %USB-DEVICE."
+  (let ((speed (or speed (ldb (byte 4 10) (%mem-ref32 (%xhci-port-register x port))))))
     (multiple-value-bind (code slot) (%xhci-command x 0 (ash %+trb-enable-slot+ 10))
       (unless (= code 1) (error "~A: Enable Slot failed (~D)." (%xhci-name x) code))
       (let ((device (%make-usb-device port slot speed)))
+        (when parent
+          (setf (%usb-device-parent device) parent
+                (%usb-device-hub-port device) hub-port
+                (%usb-device-route device) (logior (%usb-device-route parent)
+                                                   (ash (min hub-port 15) (* 4 (%usb-device-depth parent))))
+                (%usb-device-depth device) (+ (%usb-device-depth parent) 1))
+          ;; a low- or full-speed device is reached through the nearest high-speed hub's TT
+          (when (member speed '(1 2))
+            (if (= (%usb-device-speed parent) 3)
+                (setf (%usb-device-tt-slot device) (%usb-device-slot parent)
+                      (%usb-device-tt-port device) hub-port)
+                (setf (%usb-device-tt-slot device) (%usb-device-tt-slot parent)
+                      (%usb-device-tt-port device) (%usb-device-tt-port parent)))))
         (setf (%usb-device-input device) (%xhci-dma 4096)
               (%usb-device-output device) (%xhci-dma 4096)
               (%usb-device-ep0 device) (%xring-new)
@@ -274,6 +301,7 @@ context is the input control context)."
               (%xhci-command x input (logior (ash %+trb-evaluate-context+ 10) (ash slot 24))))))
         (let ((d (%usb-control x device #x80 6 #x100 0 18)))
           (setf (%usb-device-class device) (aref d 4)
+                (%usb-device-protocol device) (aref d 6)
                 (%usb-device-vendor device) (logior (aref d 8) (ash (aref d 9) 8))
                 (%usb-device-product device) (logior (aref d 10) (ash (aref d 11) 8))))
         device))))
@@ -317,6 +345,63 @@ context is the input control context)."
             ;; the ring kept full of 8-byte transfers
             (dotimes (k (- %+xhci-ring-trbs+ 2)) (%usb-keyboard-queue keyboard))
             (%xhci-ring-doorbell x (%usb-device-slot device) dci)))))
+    device))
+
+;;; ---- hubs (USB 2.0 11.24; xHCI 4.6.6)
+
+(defun %usb-wait (milliseconds)
+  (let ((deadline (+ (get-internal-real-time) milliseconds)))
+    (do () ((> (get-internal-real-time) deadline)) (thread-yield))))
+
+(defun %usb-hub-port-status (x hub port)
+  "PORT's wPortStatus, with wPortChange in bits 16-31."
+  (let ((b (%usb-control x hub #xA3 0 0 port 4)))
+    (logior (aref b 0) (ash (aref b 1) 8) (ash (aref b 2) 16) (ash (aref b 3) 24))))
+
+(defun %usb-hub-port-reset (x hub port)
+  "Resets the hub's PORT; the xHCI speed of the device there once it is enabled, else NIL."
+  (%usb-control x hub #x23 3 4 port 0)                    ; SET_FEATURE PORT_RESET
+  (let ((deadline (+ (get-internal-real-time) 500)) (status 0))
+    (do () ((or (logbitp 20 (setq status (%usb-hub-port-status x hub port)))   ; C_PORT_RESET
+                (> (get-internal-real-time) deadline)))
+      (%usb-wait 10))
+    (%usb-control x hub #x23 1 20 port 0)                 ; CLEAR_FEATURE C_PORT_RESET
+    (%usb-control x hub #x23 1 16 port 0)                 ; CLEAR_FEATURE C_PORT_CONNECTION
+    (%usb-wait 20)                                         ; reset recovery
+    (and (logbitp 1 status)                                ; enabled
+         (cond ((logbitp 9 status) 2) ((logbitp 10 status) 3) (t 1)))))
+
+(defun %usb-hub-start (x hub)
+  "Tells the controller HUB is a hub, powers its ports and enumerates the devices on them."
+  (let* ((d (%usb-control x hub #xA0 6 #x2900 0 9))      ; the hub descriptor
+         (ports (aref d 2))
+         (characteristics (logior (aref d 3) (ash (aref d 4) 8))))
+    (setf (%usb-device-hub-ports hub) ports
+          (%usb-device-ttt hub) (if (= (%usb-device-speed hub) 3) (ldb (byte 2 5) characteristics) 0)
+          (%usb-device-mtt hub) (and (= (%usb-device-speed hub) 3) (= (%usb-device-protocol hub) 2)))
+    (let ((input (%xhci-input-context x hub)))
+      (%mem-set32 (+ input 4) 1)                           ; the slot context only
+      (%xhci-slot-context x hub input 1)
+      (let ((code (%xhci-command x input (logior (ash %+trb-configure-endpoint+ 10) (ash (%usb-device-slot hub) 24)))))
+        (unless (= code 1) (error "~A: Configure Endpoint for a hub failed (~D)." (%xhci-name x) code))))
+    (do ((p 1 (+ p 1))) ((> p ports))
+      (%usb-control x hub #x23 3 8 p 0))                   ; SET_FEATURE PORT_POWER
+    (%usb-wait (+ (* 2 (aref d 5)) 100))                   ; bPwrOn2PwrGood, then connection debounce
+    (do ((p 1 (+ p 1))) ((> p ports))
+      (handler-case
+          (when (logbitp 0 (%usb-hub-port-status x hub p))  ; PORT_CONNECTION
+            (let ((speed (%usb-hub-port-reset x hub p)))
+              (when speed
+                (%usb-enumerate x (%usb-device-port hub) :parent hub :hub-port p :speed speed))))
+        (error (e) (format t "~&DJOS: USB hub at route ~X, port ~D: ~A~%" (%usb-device-route hub) p e))))
+    hub))
+
+(defun %usb-enumerate (x port &key parent hub-port speed)
+  "Addresses and configures the device on PORT (or on a hub's port), and, if it is a hub of at most
+four tiers, the devices on its ports; the %USB-DEVICE."
+  (let ((device (%usb-configure x (%usb-address x port :parent parent :hub-port hub-port :speed speed))))
+    (when (and (= (%usb-device-class device) 9) (< (%usb-device-depth device) 4))
+      (%usb-hub-start x device))
     device))
 
 ;;; ---- the keyboard
@@ -495,7 +580,7 @@ NIL without a controller.  Once a controller is started, it only returns the dev
             (when (logbitp 0 (%mem-ref32 (%xhci-port-register x port)))        ; CCS
               (handler-case
                   (when (%xhci-port-reset x port)
-                    (%usb-configure x (%usb-address x port)))
+                    (%usb-enumerate x port))
                 (error (e) (format t "~&DJOS: USB port ~D: ~A~%" port e)))))
           (setq %*usb-input-poll* '%usb-input-poll)
           (let ((devices (usb-devices)))
@@ -504,18 +589,20 @@ NIL without a controller.  Once a controller is started, it only returns the dev
             devices))))))
 
 (defun usb-devices ()
-  "A plist for each USB device: :port, :slot, :speed (:low :full :high :super), :vendor, :product,
-:interfaces ((class subclass protocol number) ...), :kind (:keyboard, :mouse or :other) and, for a
-keyboard, :reports (reports taken)."
+  "A plist for each USB device: :port (its root port), :route (the hub ports below it, xHCI 8.9: one
+per four bits), :slot, :speed (:low :full :high :super), :vendor, :product, :interfaces ((class
+subclass protocol number) ...), :kind (:hub, :keyboard, :mouse or :other) and, for a keyboard,
+:reports (reports taken)."
   (let ((x %*xhci*))
     (and x
          (mapcar (lambda (d)
                    (let ((k (%usb-device-keyboard d)))
-                     (list :port (%usb-device-port d) :slot (%usb-device-slot d)
+                     (list :port (%usb-device-port d) :route (%usb-device-route d) :slot (%usb-device-slot d)
                            :speed (case (%usb-device-speed d) (1 :full) (2 :low) (3 :high) (t :super))
                            :vendor (%usb-device-vendor d) :product (%usb-device-product d)
                            :interfaces (%usb-device-interfaces d)
-                           :kind (cond (k :keyboard)
+                           :kind (cond ((= (%usb-device-class d) 9) :hub)
+                                       (k :keyboard)
                                        ((find '(3 1 2) (%usb-device-interfaces d) :test (lambda (a b) (equal a (subseq b 0 3))))
                                         :mouse)
                                        (t :other))

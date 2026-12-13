@@ -985,28 +985,42 @@ made again."
                         (length output)))))))))
 
 (test usb-keyboard
-  "D106: the listener disk with an xHCI controller (qemu-xhci) holding a USB keyboard and a mouse.  The
-listener starts USB and finds both; forms typed through QEMU's monitor (sendkey) reach the listener
-through the USB keyboard's boot reports, Shift included, and the keyboard counts its reports."
+  "D106, D109: the listener disk with an xHCI controller (qemu-xhci) holding a USB keyboard and a
+mouse.  The listener starts USB and finds both; forms typed through QEMU's monitor (sendkey) reach the
+listener through the USB keyboard's boot reports, Shift included, and the keyboard counts its reports.
+Then the same with both behind a hub on root port 1 (keyboard on its port 2, mouse on port 1): the hub
+is powered and its ports reset through hub class requests, the devices are addressed with their
+route strings, and typing still arrives."
   (let* ((directory (merge-pathnames "djos-usb-keyboard/" (uiop:temporary-directory)))
-         (image (build-genesis-disk! directory :name "djos-genesis-usb"))
-         (output (listener-session image
-                                   '((:keys "(* 6 7)")
-                                     (:keys "(length \"Hello, USB\")")
-                                     "(mapcar (lambda (d) (list (getf d :kind) (getf d :speed) (plusp (or (getf d :reports) 0)))) (usb-devices))"
-                                     "(quit)")
-                                   :port (djos-kernel::qemu-port 45970) :timeout 300
-                                   :qemu-arguments '("-device" "qemu-xhci,id=xhci"
-                                                     "-device" "usb-kbd,bus=xhci.0" "-device" "usb-mouse,bus=xhci.0"))))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000))))))
-      (has "DJOS: USB: xHCI at ")
-      (has "2 devices; KEYBOARD; MOUSE")
-      (has (format nil "~%42"))
-      (has (format nil "~%10"))
-      (has "((:KEYBOARD :HIGH T) (:MOUSE :HIGH NIL))")         ; QEMU attaches both at high speed
-      (has "listener done"))
-    (let ((p (search "DJOS: USB: " output)))
-      (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))))
+         (image (build-genesis-disk! directory :name "djos-genesis-usb")))
+    (flet ((session (port devices)
+             (listener-session image
+                               '((:keys "(* 6 7)")
+                                 (:keys "(length \"Hello, USB\")")
+                                 "(mapcar (lambda (d) (list (getf d :kind) (getf d :speed) (getf d :route) (plusp (or (getf d :reports) 0)))) (usb-devices))"
+                                 "(quit)")
+                               :port (djos-kernel::qemu-port port) :timeout 300
+                               :qemu-arguments (list* "-device" "qemu-xhci,id=xhci" devices)))
+           (has (output s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
+           (report (output)
+             (let ((p (search "DJOS: USB: " output)))
+               (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))))
+      (let ((output (session 45970 '("-device" "usb-kbd,bus=xhci.0" "-device" "usb-mouse,bus=xhci.0"))))
+        (has output "DJOS: USB: xHCI at ")
+        (has output "2 devices; KEYBOARD; MOUSE")
+        (has output (format nil "~%42"))
+        (has output (format nil "~%10"))
+        (has output "((:KEYBOARD :HIGH 0 T) (:MOUSE :HIGH 0 NIL))")         ; QEMU attaches both at high speed
+        (has output "listener done")
+        (report output))
+      (let ((output (session 45972 '("-device" "usb-hub,bus=xhci.0,port=1"
+                               "-device" "usb-mouse,bus=xhci.0,port=1.1" "-device" "usb-kbd,bus=xhci.0,port=1.2"))))
+        (has output "3 devices; HUB; MOUSE; KEYBOARD")
+        (has output (format nil "~%42"))
+        (has output (format nil "~%10"))
+        (has output "((:HUB :FULL 0 NIL) (:MOUSE :FULL 1 NIL) (:KEYBOARD :FULL 2 T))")
+        (has output "listener done")
+        (report output)))))
 
 (test m8-exit
   "M8's exit (STRATEGY.md 3): save, reboot, restore, run the test suite, the image restored elsewhere.

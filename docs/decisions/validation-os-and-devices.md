@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- USB hubs (D109, 2026-12-13; M9): CLC-QEMU `usb-keyboard` (11 checks, WHPX, 31 s).
+  - The first session, keyboard and mouse on root ports, is as in D106.
+  - The second puts both behind `usb-hub` on root port 1 (mouse on its port 1, keyboard on port 2):
+    "3 devices; HUB; MOUSE; KEYBOARD", and `usb-devices` gave
+    `((:HUB :FULL 0 NIL) (:MOUSE :FULL 1 NIL) (:KEYBOARD :FULL 2 T))`.
+  - `(* 6 7)` and `(length "Hello, USB")` typed with `sendkey` gave 42 and 10 through the keyboard
+    behind the hub.
+  - QEMU's hub is full speed, so the TT fields stay 0 here: the high-speed hub path is untested.
+  - The hub session first printed nothing: both sessions used port 45970, and it now has 45972.
+  - Also passed: `genesis-disk-listener` 41 and CLC-SELFHOST `runtime-build-fixed-point` 51.
 - Code read-only and executable (D108, 2026-12-13; M9 hardening): CLC-QEMU `data-no-execute` (7 checks, WHPX).
   - A RET in code memory (`%code-allocate`, 16-byte-aligned), written through the alias, runs and
     returns; a write at the code's own address ends its thread with exception 14.

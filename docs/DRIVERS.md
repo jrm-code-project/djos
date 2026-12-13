@@ -310,7 +310,10 @@ Built (M9, `clc-runtime/xhci.lisp`, DECISIONS.md D106): a first step of the abov
 - HID: boot keyboards in the boot protocol with idle 0. The interrupt-IN endpoint is configured and
   kept full of 8-byte transfers. Each report becomes scan-code set 1 make and break codes for the
   PS/2 decoder, so layouts and modifiers are shared.
-- Not yet: hubs, mice (found, not used), report protocol, hot plug, interrupts, USB 3 link-state
+- Hubs (D109): USB 2.0 hubs, found at `usb-start` and enumerated recursively to four hubs below a
+  root port; devices behind them are addressed by route string, with TT fields behind a high-speed
+  hub.
+- Not yet: USB 3 hubs, mice (found, not used), report protocol, hot plug, interrupts, USB 3 link-state
   handling beyond what the controller does itself.
 
 ---

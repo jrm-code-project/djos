@@ -1973,3 +1973,30 @@ Code memory costs up to 2 MiB of the pool for the partial page at its top, and t
 middle is shared by code and buffers.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D109. USB hubs: enumerated once through hub class requests, devices addressed by route string (STRATEGY.md M9; DRIVERS.md 8; D106)
+**Problem.** D106 saw only devices on the controller's root ports. On real machines a keyboard is
+often behind a hub: a monitor's, a dock's, or one on the board.
+
+**Decision.** xhci.lisp enumerates USB 2.0 hubs (device class 9), recursively, up to four hubs below
+a root port.
+- **Telling the controller.** The hub's descriptor gives its port count and TT think time. A
+  Configure Endpoint command with only the slot context added sets the slot's Hub bit, Number of
+  Ports, TTT, and MTT (a high-speed hub whose bDeviceProtocol is 2). xHCI 4.6.6 has that command
+  evaluate those fields.
+- **Ports.** Every port gets SET_FEATURE PORT_POWER, then a wait of bPwrOn2PwrGood plus 100 ms. Each
+  port showing a connection gets SET_FEATURE PORT_RESET and is polled until C_PORT_RESET is set. Both
+  change bits are then cleared, and after 20 ms of recovery the device's speed is read from the port
+  status (low, high, else full).
+- **Addressing.** A device on a hub's port is addressed with the hub's root port, a route string
+  with that port number in the hub's tier (four bits per tier, xHCI 8.9), and its speed. A low- or
+  full-speed device takes the nearest high-speed hub's slot and port as its TT, inherited through
+  full-speed hubs. Every slot context the driver writes (Address Device, Configure Endpoint) carries
+  these fields (`%xhci-slot-context`).
+- `usb-devices` gives each device's `:route` and the kind `:hub`.
+
+**Departures.** The hub's status-change endpoint is not used, so there is still no hot plug: devices
+are found once, at `usb-start`. No USB 3 hubs: a SuperSpeed hub would need its depth set and
+SET_HUB_DEPTH. The polled waits use `thread-yield`.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.
