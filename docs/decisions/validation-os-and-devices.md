@@ -5,6 +5,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- e1000 driver (D105, 2026-12-13; M9): CLC-QEMU `e1000-network` (52 checks, WHPX, 49 s).
+  - `check-http-server` ran on `-device e1000`: "e1000 100e at 0:2.0 (INTx)", an 82540EM on its
+    level-triggered line.
+  - It ran on `-device e1000e`: "e1000 10d3 at 0:2.0 (MSI)", an 82574L.
+  - Each run: DHCP, the eight HTTP requests (100,000 bytes up, 200,000 down) and two pings, all
+    answered.
+  - `http-server` (virtio-net, 26) still passes.
+  - The ping now follows the serving. Put first, the host's first connection reached a guest not
+    yet listening; the reset did not close QEMU's end, and the host waited out its 60 s timeout.
+    With a 5 s timeout instead, an abandoned attempt was later accepted and took one of the eight
+    connections.
+  - CLC-SELFHOST `runtime-build-fixed-point` 50 (the new module adds a check).
 - Network lock (D104, 2026-12-13; M9): CLC-QEMU `network-threads` (4 checks, `-smp 2`, WHPX, 18 s).
   - Four guest threads accepted from one listener and served twelve host connections made at once.
     Each connection uploaded 50,000 bytes and got `GOT 50000 0` back, and each worker served 3.

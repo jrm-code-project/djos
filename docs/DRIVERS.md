@@ -477,6 +477,18 @@ Not yet: BIOS/OS handoff, NCQ, sector sizes other than 512, hot plug, port multi
 - **Link:** PHY auto-negotiation; status from `STATUS.LU`; link changes are
   reported to the stack.
 
+Built (M9, `clc-runtime/e1000.lisp`, DECISIONS.md D105): a first step of the above.
+- Devices: the 8254x family and the 82574L (`%*e1000-devices*`).
+- Setup: reset, then the MAC from RAL/RAH (else EERD, in the 8254x's or the 82574's layout).
+- Rings: 64 receive descriptors with 2 KiB buffers (CRC stripped, broadcast accepted) and 16
+  transmit descriptors, legacy format.
+- Interrupts: RXT0/RXO/RXDMT0/LSC by MSI where the function offers it (82574L), else on its INTx
+  line, level-triggered (D98). There is no raw handler. With the receive ring empty, the driver's
+  thread reads ICR and unmasks the line.
+- Transmit: one frame at a time, waiting for DD.
+- Not yet: link changes reported, more than one frame in flight, MSI-X, the newer PCH parts
+  (I217/I218/I219, which need more PHY and power setup).
+
 ---
 
 ## 14. Block-Layer Glue

@@ -434,3 +434,31 @@ happens under it. The data copied is small next to the wait for frames, and the 
 four connections at once.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D105. An e1000 driver: Intel's 8254x and 82574L behind net.lisp's NIC (STRATEGY.md M9; DRIVERS.md 13)
+**Problem.** The network ran on virtio-net (QEMU) and NetVSC (Hyper-V) only. M9 names e1000: it is
+the NIC QEMU and many hypervisors emulate by default, and the 8254x and 82574 are common real cards.
+
+**Decision.** A new warm module, **`clc-runtime/e1000.lisp`** (after `netvsc`), gives net.lisp's
+`%nic` a `receive-fn` and a `send-fn`, as NetVSC does (D66). `%nic-start` tries it after virtio-net
+and before NetVSC. DRIVERS.md 13 has the built subset:
+- legacy descriptors only;
+- 64 receive and 16 transmit descriptors in the DMA pool;
+- the MAC from receive address 0 (EERD as a fallback);
+- MSI where the function offers it, else its INTx line, level-triggered.
+
+INTx follows D98 without a raw handler. The kernel masks the pin at each interrupt. When the receive
+ring is empty, the driver's receive function reads ICR (the device stops asserting), unmasks the
+pin, and looks at the ring once more, so a frame that came in between is not left waiting. The
+wait word is the vector's counter, as for virtio-net.
+
+**Also.** The HTTP test is now `check-http-server` over a QEMU NIC model. CLC-QEMU `http-server`
+runs it on virtio-net, and `e1000-network` on `e1000` (an 82540EM: INTx) and `e1000e` (an 82574L:
+MSI). Each run serves the eight requests (100 KB up, 200 KB down), then pings the gateway. The
+ping comes after the serving: a host connection that reaches a guest not yet listening gets a
+reset, which QEMU's user network on Windows does not always pass on to the host's socket.
+
+**Departures.** One frame in flight on transmit, no link-change reporting, no MSI-X, and not the
+PCH parts (I217-I219).
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

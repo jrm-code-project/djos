@@ -2206,6 +2206,7 @@ NIL when they hold no complete head."
       ;; the first, again while the guest does not listen yet
       (let ((deadline (+ (get-internal-real-time) (* 300 internal-time-units-per-second))))
         (do ((answer nil)) ((or answer (> (get-internal-real-time) deadline)) (push (cons :root answer) results))
+          ;; the guest listens as soon as its network is up: an attempt made sooner waits for it
           (setq answer (parse-http-response
                         (host-tcp-exchange port (funcall ascii (format nil "GET / HTTP/1.1~C~CHost: djos~C~C~C~C"
                                                                        #\Return #\Newline #\Return #\Newline #\Return #\Newline)))))
@@ -2221,11 +2222,14 @@ NIL when they hold no complete head."
         (request :lambda (format nil "GET /lambda HTTP/1.1~A~A" crlf crlf))))
     results))
 
-(test http-server
-  "HTTP-SERVE on the guest's port 8080, which QEMU forwards from a host port, answers a host thread's
-eight requests, one per connection: the default page; a POST of 100000 bytes echoed with a status
-and a header of the handler's; a 200000-byte body; an error in the handler (500); a path the handler
-does not know (404); HEAD (the length, no body); a malformed request (400); a string body as UTF-8."
+(defun check-http-server (device name)
+  "HTTP-SERVE on the guest's port 8080, on QEMU's NIC model DEVICE (its driver's name starts with
+NAME), which QEMU forwards from a host port, answers a host thread's eight requests, one per
+connection: the default page; a POST of 100000 bytes echoed with a status and a header of the
+handler's; a 200000-byte body; an error in the handler (500); a path the handler does not know (404);
+HEAD (the length, no body); a malformed request (400); a string body as UTF-8.  The guest then pings
+the gateway (not before: the host's first connection may reach it before it listens, and a reset
+does not always close QEMU's end, so the host would wait out its timeout)."
   (require :sb-bsd-sockets)
   (let* ((port (unused-tcp-port))
          (client (sb-thread:make-thread (lambda () (http-server-client port)) :name "http-server client"))
@@ -2246,14 +2250,20 @@ does not know (404); HEAD (the length, no body); a malformed request (400); a st
                         (t nil))))
               (djos-system::network-start)
               (format t "~&HSERVED ~D~%"
-                      (djos-system::http-serve :handler #'handle :port 8080 :count 8 :log *standard-output*)))
+                      (djos-system::http-serve :handler #'handle :port 8080 :count 8 :log *standard-output*))
+              (format t "~&HPING ~D~%" (let ((*standard-output* (make-broadcast-stream)))
+                                         (djos-system::ping "10.0.2.2" :count 2))))
             :timeout 600
             :qemu-arguments (list "-netdev" (format nil "user,id=net0,hostfwd=tcp:127.0.0.1:~D-:8080" port)
-                                  "-device" "virtio-net-pci,netdev=net0,disable-legacy=on")))
+                                  "-device" (format nil "~A,netdev=net0" device))))
          (host (sb-thread:join-thread client :default :timeout)))
     (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
            (response (name) (cdr (assoc name (if (listp host) host '()))))
            (text (octets) (map 'string #'code-char octets)))
+      (has (format nil "DJOS: network: ~A" name))
+      (let ((p (search "DJOS: network: " output)))
+        (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))
+      (has "HPING 2")
       (has "HSERVED 8")
       (has "10.0.2.2 GET /boom 500")
       (has "10.0.2.2 - - 400")
@@ -2284,6 +2294,16 @@ does not know (404); HEAD (the length, no body); a malformed request (400); a st
         (is (plusp (parse-integer (or (cdr (assoc "content-length" headers :test #'string=)) "0")))))
       (is (eql (first (response :garbage)) 400) "garbage: ~S" (response :garbage))
       (is (equalp (third (response :lambda)) #(206 187 120)) "lambda: ~S" (third (response :lambda))))))
+
+(test http-server
+  "CHECK-HTTP-SERVER on virtio-net."
+  (check-http-server "virtio-net-pci,disable-legacy=on" "virtio-net"))
+
+(test e1000-network
+  "D105: CHECK-HTTP-SERVER on QEMU's e1000 (an 82540EM: INTx, level-triggered) and e1000e (an
+82574L: MSI): DHCP, ping, and bulk TCP both ways through the e1000 driver."
+  (check-http-server "e1000" "e1000 100e")
+  (check-http-server "e1000e" "e1000 10d3"))
 
 (test network-threads
   "D104: four guest threads (on two CPUs) accept from one listener and serve twelve host connections

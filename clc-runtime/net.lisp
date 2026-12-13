@@ -343,18 +343,20 @@ complement sum of its 16-bit words."
   (or %*interface* (error "The network is not started: call (network-start).")))
 
 (defun %nic-start ()
-  "The first network device started: the first virtio-net function, else (under Hyper-V) the first
-NetVSC adapter (netvsc.lisp); a %NIC, or a string saying why there is none."
+  "The first network device started: the first virtio-net function, else the first Intel e1000
+(e1000.lisp), else (under Hyper-V) the first NetVSC adapter (netvsc.lisp); a %NIC, or a string
+saying why there is none."
   (let ((functions (%virtio-net-functions)))
     (cond (functions
            (destructuring-bind (bus device function id) (first functions)
              (declare (ignore id))
              (%virtio-net-attach bus device function)))
+          ((and (fboundp '%e1000-start) (funcall '%e1000-start)))
           ((fboundp '%netvsc-start) (or (funcall '%netvsc-start) "no network device"))
           (t "no network device"))))
 
 (defun network-start (&key address (netmask "255.255.255.0") gateway dns (dhcp-timeout 10))
-  "Finds the first network device (virtio-net, or Hyper-V's NetVSC) and starts it.  With ADDRESS
+  "Finds the first network device (virtio-net, Intel's e1000, or Hyper-V's NetVSC) and starts it.  With ADDRESS
 (and NETMASK, GATEWAY and DNS, dotted-quad strings or integers) the configuration is static;
 without, DHCP provides it.  Returns the interface's address as a string, or NIL when there is no
 device or DHCP gets no answer within DHCP-TIMEOUT seconds."
