@@ -1731,3 +1731,50 @@ and three kernel exports.
   (`%page-cache-frames`: its pages and the fill space's four page-table frames).
 - Not covered: writable `MAP_SHARED` mappings (D72), and two spellings of one FAT name (two
   keys).
+
+## D95. The kernel's routines move into Lisp in stages, first those that hold no lock (proposed)
+
+**Status.** Proposed.
+
+**Context.** `kernel.lisp` is about 8,000 lines of LAP. With inline LAP (D94), CLC code can run the
+few instructions a routine needs, and clc-asm already assembles all of `kernel.lisp` (test
+`assembler-matches-lap-for-the-kernel`), so moving a routine needs no assembler work. Five things
+limit what can move:
+1. **Kernel text is never preempted or parked** (D45, D63). A collection's stop IPI parks threads
+   only outside it, and the collector takes `:klock` first. Lisp code that held `:klock` could be
+   parked while holding it, and the collection would wait forever. D63's allocation without the
+   lock relies on the same rule.
+2. **The old compiler's OS session and the cold image** call the console routines,
+   `GENERIC-LOAD-BUNDLE`, the image routines and the test exports (`GC-COUNT`, `GENERATION-*`,
+   `CRC32`, `MEMBER-TABLE`, `BOOT-INFO`, `RESOLVE-NAME`, `READ-CHAR`, `RESET-SYSTEM`).
+3. **`image-install` overwrites the heap** the running Lisp lives on.
+4. **The raw interrupt paths** (`:irq-common`, the runlight, the entry text) touch no heap and run
+   on the interrupted stack.
+5. **The collector, the allocation traps and the scheduler's switch** are what make Lisp safe to
+   run in the first place.
+
+**Decision.** The move goes in stages, each its own step with the full suite and byte checks.
+- **Stage 1 (built under this decision):** exports that take no lock, that only CLC code calls,
+  and that need nothing beyond static space and memory primitives. Each leaves `*kernel-exports*`
+  and the kernel text:
+  - `GENERIC-INTERRUPT-STATE`: `%interrupt-state` becomes the constant
+    `(static-address :interrupt-state)` in `DJOS-CONSTANTS`.
+  - `GENERIC-ALLOCATE-VECTOR`: `%allocate-vector` in the runtime, the interrupt field
+    `:scheduler` read, then a `%lap` `lock xadd` on `:next-vector`.
+  - `GENERIC-USER-QUERY`: `%user-query` in the runtime, the same four-level walk over
+    identity-mapped page-table frames with the memory primitives. It may now be preempted
+    mid-walk; no lock guarded it before either, and on SMP another CPU could already change the
+    tables during the walk.
+- **Stage 2 (its own decision):** a rule for Lisp code that holds kernel locks, such as a thread
+  block flag that the stop IPI treats as kernel text: the thread is parked only when it leaves the
+  section, as pseudo-atomic defers preemption. No allocation would be allowed inside. With that
+  rule, page tables, the DMA pool, the ring-3 memory exports and thread areas can move.
+- **Stage 3 (its own decision):** the old compiler's OS session and the cold image either retire,
+  move to CLC or keep their own copies; then the console, the loader and the test exports can
+  move.
+- **These stay in kernel text:** the UEFI stage, the entry text, `:irq-common`/`:isr-common`, the
+  scheduler's switch, `:klock` itself, the collector and allocation traps, and `image-install`.
+
+**Consequences.** Stage 1 is small and proves the pattern: a kernel export replaced by runtime
+code, the tests unchanged. The later stages depend on decisions not yet taken, so this decision
+makes no claim about the kernel's final size.
