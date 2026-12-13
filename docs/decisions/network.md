@@ -371,3 +371,39 @@ thread at a time must use it: accepting on one thread and serving on others need
 interface first.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D103. A small HTTP server over the listeners (STRATEGY.md M9; D102)
+**Problem.** M9's exit asks the system to serve a network request. A raw TCP exchange shows that
+the stack works, but a request any browser or `curl` can make is a clearer check, both under QEMU
+and on real machines.
+
+**Decision.** net.lisp gains `(http-serve &key handler port count timeout backlog log)`.
+- It listens on PORT (default 80) and serves one connection at a time. Each connection carries one
+  request and gets one response with `Content-Length` and `Connection: close` (no keep-alive, no
+  chunked bodies).
+- **The request.** Its head, up to 16 KiB, is read up to the blank line. The request line and the
+  header fields are split; names go to lower case and values are trimmed. A body is read by
+  `Content-Length` (up to 64 MiB).
+- **Refusals.**
+  - 400: a malformed head, a bad length, or a client that closes early.
+  - 408: a client that stops sending within TIMEOUT.
+  - 431: a head over the limit.
+  - 413: a body over 64 MiB.
+  - 501: `Transfer-Encoding` (chunked bodies).
+- **The handler** gets an `http-request` struct (method, target, version, headers, body, peer;
+  `http-request-path`, `http-request-query`, `http-header`). It returns the body: a string, sent
+  as UTF-8, or octets. Its second and third values may be the status and an alist of response
+  headers. `Content-Type` defaults to `text/plain; charset=utf-8`.
+  - A body of NIL is 404, and an error in the handler is 500 with the error's text.
+  - HEAD sends the head only, with the body's length.
+- The connection is closed after the response. An error on it (reset, timeout) aborts it, and
+  the server goes on. LOG, a stream, gets a line per request (`peer method target status`). After
+  COUNT connections (NIL: never) it stops listening and returns the count.
+- `http-default-handler` says "Hello from DJOS.", with the Lisp, the address and the target.
+- `run-qemu.ps1 -HttpPort N` (`run-qemu.sh --http-port N`) forwards the host's 127.0.0.1:N to
+  the guest's port 80.
+
+**Departures.** One thread serves the connections in turn, since the network has no lock yet
+(D102). There is no TLS, no persistent connections, and no file serving.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

@@ -18,6 +18,8 @@
 #                               kernel with the image inside; make-image-disk.lisp writes it (when missing, or
 #                               with -Build) from the djos.core that (save-lisp-and-die
 #                               "/data/djos.core") left on the data disk
+#   .\run-qemu.ps1 -HttpPort 8080   forward the host's 127.0.0.1:8080 to the guest's port 80: after
+#                               (network-start) and (http-serve), browse http://localhost:8080/ (D102)
 #   -Genesis                    still accepted: the listener disk is the default (D97)
 #
 # The window shows the framebuffer console and takes the keyboard (PS/2); the serial console is
@@ -40,6 +42,7 @@ param(
     [switch]$NoDataDisk,
     [int]$MemoryMB = 2048,
     [int]$Cpus = 1,
+    [int]$HttpPort = 0,
     [string]$Qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe',
     [string]$Firmware = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd',
     [string]$FirmwareVars = 'C:\Program Files\qemu\share\edk2-i386-vars.fd',
@@ -94,6 +97,7 @@ if (-not $NoDataDisk) {
     )
 }
 # a virtio-net NIC on QEMU's user network, for (network-start) and (ping "10.0.2.2") (D44)
-$arguments += @('-netdev', 'user,id=net0', '-device', 'virtio-net-pci,netdev=net0,disable-legacy=on')
+$netdev = if ($HttpPort -gt 0) { "user,id=net0,hostfwd=tcp:127.0.0.1:$HttpPort-:80" } else { 'user,id=net0' }
+$arguments += @('-netdev', $netdev, '-device', 'virtio-net-pci,netdev=net0,disable-legacy=on')
 if ($Headless) { $arguments += @('-display', 'none') }
 & $Qemu @arguments

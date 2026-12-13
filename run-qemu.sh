@@ -14,6 +14,8 @@
 #                                   (save-lisp-and-die "/data/djos.core") left on the data disk
 #   ./run-qemu.sh --data-disk PATH  use PATH as the data disk (default data/djos-data.vhdx)
 #   ./run-qemu.sh --no-data-disk    without the data disk
+#   ./run-qemu.sh --http-port 8080  forward the host's 127.0.0.1:8080 to the guest's port 80: after
+#                                   (network-start) and (http-serve), browse http://localhost:8080/
 #
 # MEMORY=4096 gives the machine 4 GiB (default 2048 MiB).
 # CPUS=4 gives the machine 4 CPUs (default 1); CLC's threads run on all of them (DECISIONS.md D45).
@@ -32,6 +34,7 @@ build=no
 image_only=no
 display=""
 data="$here/data/djos-data.vhdx"
+netdev="user,id=net0"
 while [ $# -gt 0 ]; do
     case "$1" in
         --build) build=yes ;;
@@ -41,7 +44,8 @@ while [ $# -gt 0 ]; do
         --genesis) ;;
         --data-disk) shift; data="$1" ;;
         --no-data-disk) data="" ;;
-        *) echo "usage: $0 [--build] [--headless] [--quicklisp | --image] [--data-disk PATH | --no-data-disk]" >&2; exit 2 ;;
+        --http-port) shift; netdev="user,id=net0,hostfwd=tcp:127.0.0.1:$1-:80" ;;
+        *) echo "usage: $0 [--build] [--headless] [--quicklisp | --image] [--data-disk PATH | --no-data-disk] [--http-port PORT]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -70,7 +74,7 @@ set -- -machine q35 -m "${MEMORY:-2048}" -smp "${CPUS:-1}" -no-reboot -rtc base=
     -drive "if=pflash,format=raw,readonly=on,file=$OVMF" \
     -drive "file=$image,format=raw" \
     -serial stdio -accel "${DJOS_QEMU_ACCEL:-tcg}" \
-    -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=on
+    -netdev "$netdev" -device virtio-net-pci,netdev=net0,disable-legacy=on
 if [ -n "$data" ]; then
     case "$data" in /*) ;; *) data="$(pwd)/$data" ;; esac
     if [ ! -f "$data" ]; then

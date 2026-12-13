@@ -2180,6 +2180,111 @@ guest accepts any; after TCP-UNLISTEN, a connection refused."
           "queued: ~S" (getf host :queued))
       (is (eq (getf host :refused) :refused) "after unlisten: ~S" (getf host :refused)))))
 
+(defun parse-http-response (octets)
+  "The status, the headers (an alist of lower-case names) and the body of the response OCTETS, or
+NIL when they hold no complete head."
+  (when (vectorp octets)
+    (let ((end (search #(13 10 13 10) octets)))
+      (when end
+        (let* ((lines (uiop:split-string (map 'string #'code-char (subseq octets 0 end)) :separator '(#\Newline)))
+               (lines (mapcar (lambda (l) (string-right-trim '(#\Return) l)) lines))
+               (status (parse-integer (second (uiop:split-string (first lines) :separator " ")) :junk-allowed t)))
+          (list status
+                (mapcar (lambda (l) (let ((c (position #\: l)))
+                                      (cons (string-downcase (subseq l 0 c)) (string-trim " " (subseq l (1+ c))))))
+                        (rest lines))
+                (subseq octets (+ end 4))))))))
+
+(defun http-server-client (port)
+  "The host's side of HTTP-SERVER: an alist from each request's name to its parsed response."
+  (let ((ascii (lambda (s) (map '(vector (unsigned-byte 8)) #'char-code s)))
+        (results '()))
+    (flet ((request (name text &optional (body #()))
+             (push (cons name (parse-http-response
+                               (host-tcp-exchange port (concatenate '(vector (unsigned-byte 8)) (funcall ascii text) body))))
+                   results)))
+      ;; the first, again while the guest does not listen yet
+      (let ((deadline (+ (get-internal-real-time) (* 300 internal-time-units-per-second))))
+        (do ((answer nil)) ((or answer (> (get-internal-real-time) deadline)) (push (cons :root answer) results))
+          (setq answer (parse-http-response
+                        (host-tcp-exchange port (funcall ascii (format nil "GET / HTTP/1.1~C~CHost: djos~C~C~C~C"
+                                                                       #\Return #\Newline #\Return #\Newline #\Return #\Newline)))))
+          (unless answer (sleep 0.5))))
+      (let ((crlf (format nil "~C~C" #\Return #\Newline)))
+        (request :echo (format nil "POST /echo?x=1 HTTP/1.1~AHost: djos~AContent-Length: 100000~A~A" crlf crlf crlf crlf)
+                 (pattern-octets 100000 13 5))
+        (request :big (format nil "GET /big HTTP/1.0~A~A" crlf crlf))
+        (request :boom (format nil "GET /boom HTTP/1.1~A~A" crlf crlf))
+        (request :missing (format nil "GET /nothing HTTP/1.1~A~A" crlf crlf))
+        (request :head (format nil "HEAD / HTTP/1.1~A~A" crlf crlf))
+        (request :garbage (format nil "garbage~A~A" crlf crlf))
+        (request :lambda (format nil "GET /lambda HTTP/1.1~A~A" crlf crlf))))
+    results))
+
+(test http-server
+  "HTTP-SERVE on the guest's port 8080, which QEMU forwards from a host port, answers a host thread's
+eight requests, one per connection: the default page; a POST of 100000 bytes echoed with a status
+and a header of the handler's; a 200000-byte body; an error in the handler (500); a path the handler
+does not know (404); HEAD (the length, no body); a malformed request (400); a string body as UTF-8."
+  (require :sb-bsd-sockets)
+  (let* ((port (unused-tcp-port))
+         (client (sb-thread:make-thread (lambda () (http-server-client port)) :name "http-server client"))
+         (output
+           (boot-split
+            '((in-package "DJOS-CL-USER")
+              (defun handle (r)
+                (let ((path (djos-system::http-request-path r)))
+                  (cond ((string= path "/") (djos-system::http-default-handler r))
+                        ((string= path "/echo")
+                         (values (djos-system::http-request-body r) 201
+                                 (list (cons "Content-Type" "application/octet-stream")
+                                       (cons "X-Query" (djos-system::http-request-query r))
+                                       (cons "X-Length" (djos-system::http-header r "content-LENGTH")))))
+                        ((string= path "/big") (make-string 200000 :initial-element #\z))
+                        ((string= path "/boom") (error "boom in the handler"))
+                        ((string= path "/lambda") (concatenate 'string (string (code-char 955)) "x"))
+                        (t nil))))
+              (djos-system::network-start)
+              (format t "~&HSERVED ~D~%"
+                      (djos-system::http-serve :handler #'handle :port 8080 :count 8 :log *standard-output*)))
+            :timeout 600
+            :qemu-arguments (list "-netdev" (format nil "user,id=net0,hostfwd=tcp:127.0.0.1:~D-:8080" port)
+                                  "-device" "virtio-net-pci,netdev=net0,disable-legacy=on")))
+         (host (sb-thread:join-thread client :default :timeout)))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
+           (response (name) (cdr (assoc name (if (listp host) host '()))))
+           (text (octets) (map 'string #'code-char octets)))
+      (has "HSERVED 8")
+      (has "10.0.2.2 GET /boom 500")
+      (has "10.0.2.2 - - 400")
+      (is (listp host) "the host's client: ~S" host)
+      (destructuring-bind (&optional status headers body) (response :root)
+        (is (eql status 200) "/: ~S" (response :root))
+        (is (search "Hello from DJOS." (text body)) "/: ~S" (text body))
+        (is (search "You asked for /" (text body)))
+        (is (equal (cdr (assoc "connection" headers :test #'string=)) "close")))
+      (destructuring-bind (&optional status headers body) (response :echo)
+        (is (eql status 201) "echo: ~S" status)
+        (is (equalp body (pattern-octets 100000 13 5)) "echo: ~D bytes" (length body))
+        (is (equal (cdr (assoc "x-query" headers :test #'string=)) "x=1"))
+        (is (equal (cdr (assoc "x-length" headers :test #'string=)) "100000"))
+        (is (equal (cdr (assoc "content-type" headers :test #'string=)) "application/octet-stream")))
+      (destructuring-bind (&optional status headers body) (response :big)
+        (is (eql status 200) "big: ~S" status)
+        (is (and (= (length body) 200000) (every (lambda (b) (= b (char-code #\z))) body)) "big: ~D bytes" (length body))
+        (is (equal (cdr (assoc "content-length" headers :test #'string=)) "200000")))
+      (destructuring-bind (&optional status headers body) (response :boom)
+        (declare (ignore headers))
+        (is (eql status 500) "boom: ~S" status)
+        (is (search "boom in the handler" (text body)) "boom: ~S" (text body)))
+      (is (eql (first (response :missing)) 404) "missing: ~S" (response :missing))
+      (destructuring-bind (&optional status headers body) (response :head)
+        (is (eql status 200) "head: ~S" status)
+        (is (zerop (length body)) "head: a body of ~D bytes" (length body))
+        (is (plusp (parse-integer (or (cdr (assoc "content-length" headers :test #'string=)) "0")))))
+      (is (eql (first (response :garbage)) 400) "garbage: ~S" (response :garbage))
+      (is (equalp (third (response :lambda)) #(206 187 120)) "lambda: ~S" (third (response :lambda))))))
+
 ;;; ---- block devices (M6): virtio-blk on a raw disk file
 
 (defun test-disk-byte (sector offset) (mod (+ (* sector 7) offset) 251))

@@ -158,6 +158,7 @@ Options of `run-qemu.ps1`:
 | `-DataDisk PATH` | Attach another data disk (`.vhdx` or raw) |
 | `-MemoryMB N` | Guest memory (default 2048) |
 | `-Cpus N` | Processors (default 1). The listener's threads use them all (section 4.3) |
+| `-HttpPort N` | Forward the host's 127.0.0.1:N to the guest's port 80, for `http-serve` (section 4.4) |
 | `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
 | `-Qemu PATH`, `-Firmware PATH`, `-FirmwareVars PATH` | Other QEMU or OVMF files |
 
@@ -297,6 +298,30 @@ Quicklisp's dist file:
 
 `(open-tcp-stream host port)` gives the same connection as a binary stream, for
 `read-sequence`, `write-sequence`, `finish-output` and `close`.
+
+DJOS can serve as well (D102, D103). `(tcp-listen port)` listens, and `(tcp-accept listener)`
+returns the next connection. `http-serve` is a small web server over them. Boot with
+`.\run-qemu.ps1 -HttpPort 8080` (`./run-qemu.sh --http-port 8080`), which forwards the host's
+port 8080 to the guest's port 80, then:
+
+```lisp
+(network-start)
+(http-serve :count 1 :log *standard-output*)
+```
+
+Opening http://localhost:8080/ on the host now shows `Hello from DJOS.`; with `:count 1` the server
+stops after that one connection. `:count nil` serves until you interrupt it. `:handler` takes a
+function of an `http-request` (`http-request-path`, `http-request-query`, `http-header`,
+`http-request-body`) that returns the body: a string or octets. Its second and third values may
+be the status and an alist of headers. NIL is 404 and an error is 500, for example:
+
+```lisp
+(http-serve :handler (lambda (r)
+                       (if (string= (http-request-path r) "/time")
+                           (format nil "~D~%" (get-universal-time))
+                           nil))
+            :count 3)
+```
 
 ### 4.4 Quicklisp
 

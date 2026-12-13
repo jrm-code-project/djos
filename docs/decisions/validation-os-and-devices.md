@@ -5,6 +5,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- HTTP server (D103, 2026-12-13; M9): CLC-QEMU `http-server` (24 checks, WHPX, 21 s).
+  - `http-serve` on the guest's port 8080, forwarded from a free host port, answered a host
+    thread's eight requests, one per connection.
+  - Its answers:
+    - the default page ("Hello from DJOS.", "You asked for /", `Connection: close`);
+    - a POST of 100,000 bytes echoed with the handler's 201, `Content-Type` and two headers of its
+      own (the query; the request's `Content-Length`, looked up in another case);
+    - a 200,000-byte body;
+    - an error in the handler as 500 with its text;
+    - an unknown path as 404;
+    - HEAD with the length and no body;
+    - a malformed request as 400;
+    - "λx" as the UTF-8 bytes 206 187 120.
+  - The guest's log had a line per request, then `HSERVED 8`.
+  - The first run answered every request 400, because the blank line ending the head was taken
+    for a header without a colon.
+  - Also passed: `tcp-server` 15 and CLC-SELFHOST `runtime-build-fixed-point` 49.
 - Server-side TCP (D102, 2026-12-13; M9): CLC-QEMU `tcp-server` (15 checks, WHPX, 41 s).
   - QEMU forwards a free host port to the guest's port 7000, and a host thread connects.
   - A line was echoed. The guest saw the peer as 10.0.2.2, a second `tcp-listen` on the port was

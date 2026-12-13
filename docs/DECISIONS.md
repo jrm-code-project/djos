@@ -132,6 +132,7 @@ subject, or in a new file listed here.
 | D100 | Executable images (built): `save-lisp-and-die :executable t` writes the kernel's PE file with the image as a `.djcore` section, found through a descriptor in the kernel; it boots by itself as `BOOTX64.EFI`, and image-only disks hold only that file | [storage-and-images.md](decisions/storage-and-images.md) |
 | D101 | M8's exit (built): an executable image saved on 2 GiB boots on 2 GiB and on 1.5 GiB, where its heap and code land elsewhere (genesis reports the moves), and runs every corpus with EVAL against SBCL's results; ARENA_BASE stays a compiled-in constant; the interpreter's block-exit check now sees quoted MACROLET templates | [storage-and-images.md](decisions/storage-and-images.md) |
 | D102 | Server-side TCP (built): `tcp-listen`, `tcp-accept` (a backlog of half-open and queued connections), `tcp-unlisten`, `tcp-connection-stream`; one thread drives the network at a time | [network.md](decisions/network.md) |
+| D103 | A small HTTP server (built): `http-serve`, one request per connection, a handler returns the body (and status, headers), 404/500/400/408/431/413/501; `run-qemu -HttpPort` | [network.md](decisions/network.md) |
 
 ## 3. Retained decisions
 
