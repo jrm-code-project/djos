@@ -1938,3 +1938,38 @@ temporary writable alias, needs code in pages of its own. That is the next step:
 from the DMA pool.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D108. Compiled code is read-only and executable, written through a no-execute alias; DMA buffers are no-execute (STRATEGY.md M9 hardening; OS.md 9; D107)
+**Problem.** After D107 the DMA pool held both compiled code and device buffers, all writable and
+executable. A stray write could change code; a jump into a buffer, which a device or the network
+fills, would run it.
+
+**Decision.** Code gets pages of its own at the top of the DMA pool.
+- **Code memory.** Kernel routine `:code-allocate` (export `GENERIC-CODE-ALLOCATE`, CLC primitive
+  `%code-allocate`), under the kernel lock, hands out 16-byte-aligned blocks from the top of the pool
+  down (console field `:code-next`). When a block needs more room it takes whole 2 MiB pages and
+  clears their writable and no-execute bits. The pool's limit (`:dma-limit`) comes down with them, so
+  `%dma-allocate` never reaches code. A synchronous `:tlb-shootdown` follows, so no CPU keeps the old
+  entry. That matters most for a stale no-execute entry on a CPU about to run the new code.
+- **The alias.** At boot, `:interrupt-setup` maps the whole pool a second time at
+  `+code-alias-base+` (PML4 slot 33, from constants.lisp) plus its address, writable and no-execute.
+  It also sets CR0.WP, so ring 0 obeys read-only pages (the APs copy CR0), and marks the pool's whole
+  2 MiB pages no-execute.
+- **The linkers write through the alias.** genesis.lisp `%genesis-link-unit` (so also
+  `%genesis-restore`) and system.lisp `%link-unit` copy code and apply relocations at
+  `address + +code-alias-base+`. They compute against the address the code runs at.
+- The rest of the pool (rings, buffers, unit objects, the unit table) stays writable and is
+  no-execute.
+- **The Hyper-V hypercall page** is page-aligned code memory (system.lisp `%hv-code-page`): the
+  hypervisor fills that page with its own code, and DMA pages no longer execute.
+- `:interrupt-setup` stores R15 in `:heap-next` once the alias's tables are made. Thread areas and the
+  frame pool begin there, and the first draft, which didn't, had threads' stacks overwrite the
+  alias's tables.
+
+**Departures.** The genesis unit the kernel links into the boot heap, the export thunks and the
+kernel's own image stay writable and executable. So do thread stacks (the boot heap mixes them with
+that code), and so do the identity pages at the pool's two ends that it shares with other memory.
+Code memory costs up to 2 MiB of the pool for the partial page at its top, and the pool's free
+middle is shared by code and buffers.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

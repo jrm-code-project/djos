@@ -5,6 +5,24 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Code read-only and executable (D108, 2026-12-13; M9 hardening): CLC-QEMU `data-no-execute` (7 checks, WHPX).
+  - A RET in code memory (`%code-allocate`, 16-byte-aligned), written through the alias, runs and
+    returns; a write at the code's own address ends its thread with exception 14.
+  - A RET in a DMA buffer, in a heap octet vector and in NIL's words each end their thread with
+    exception 14.
+  - The first full run failed in 7 tests, from two faults:
+    - The alias's tables were taken from the boot heap after `:heap-next` had been recorded, so thread
+      areas reused them. Listener and Quicklisp disks panicked writing through the alias at boot-volume
+      load.
+    - Under WHPX the guest sees Hyper-V's CPUID leaves, so StorVSC's probe made the hypercall page with
+      `%dma-allocate` and called it: a panic executing a page-aligned DMA address in `virtio-blk`,
+      `large-files`, `shared-file-pages` and the Quicklisp tests. It is now code memory
+      (`%hv-code-page`).
+  - A probe printing the pool's bounds (dma-next 1CF2000, limit 3000000, code from 30E8240 up) placed
+    the faulting page in the DMA buffers allocated while block devices attached.
+  - After both fixes the full suite with `--selfhost` passed, 0 failures: CONSTANTS 152, GC-SIM 28,
+    GC-GEN-SIM 192, SYSRAW 47, DISK 127, CLC 265; CLC-QEMU 34 + 209 + 242 + 189 + 181; CLC-SELFHOST
+    disk-fixed-point 2, genesis-disk-fixed-point 3, runtime-build-fixed-point 51.
 - Heap no-execute (D107, 2026-12-13; M9 hardening): CLC-QEMU `data-no-execute` (5 checks, WHPX, 14 s).
   - A RET in the DMA pool returns.
   - The same byte in a heap octet vector, called on another thread, and a call to NIL's words in static

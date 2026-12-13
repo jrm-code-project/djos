@@ -1791,6 +1791,13 @@ inlining and macros may emit one %LAP form more than once in a unit."
   (emit '(sar :rax 1) '(call :generic-dma-allocate) '(shl :rax 1))
   (pa-end) (single ctx))
 
+(defprim djos-system::%code-allocate (1) (args ctx)
+  ;; D108: a 16-byte-aligned block of read-only, executable code memory of at least N bytes, written at
+  ;; its address plus DJOS-CONSTANTS:+CODE-ALIAS-BASE+; 0 when the DMA pool has no room
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(call :generic-code-allocate) '(shl :rax 1))
+  (pa-end) (single ctx))
+
 (defprim djos-system::%map-mmio (2) (args ctx)
   ;; (%map-mmio address length): maps the physical window uncached at its own address (kernel export
   ;; GENERIC-MAP-MMIO); returns ADDRESS

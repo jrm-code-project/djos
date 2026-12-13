@@ -19,7 +19,7 @@
            "+GENERATION-COUNT+" "+GEN-IMMOBILE+" "+GEN-SCRATCH+" "+GEN-PSEUDO-STATIC+"
            "+SAVED-HEAP-GENERATION+"
            "+ARENA-BASE+" "+STATIC-BASE+" "+NIL-ADDRESS+" "+NIL-DESCRIPTOR+" "+T-ADDRESS+" "+T-DESCRIPTOR+" "+STATIC-SIZE+" "+IMMOBILE-SIZE+" "+PHYS-MAP-BASE+"
-           "+REGION-BASE+" "+REGION-WINDOW-BYTES+" "+ENTRY-AREA-BASE+"
+           "+REGION-BASE+" "+CODE-ALIAS-BASE+" "+REGION-WINDOW-BYTES+" "+ENTRY-AREA-BASE+"
            "+THREAD-BLOCK-BYTES+" "+THREAD-HEADER-BYTES+"
            "+PER-CPU-STRUCT-BYTES+" "+INTERRUPT-STACK-BYTES+" "+PER-CPU-BLOCK-BYTES+"
            "+ALIEN-STACK-BYTES+" "+DMA-POOL-DEFAULT+" "+NT-POOL-DEFAULT+"
@@ -105,6 +105,9 @@
 (defconstant +phys-map-base+ #x0000200000000000)
 ;;; OS.md 9.1 (D70): the window of memory regions, mapped in 4 KiB pages; PML4 slot 32
 (defconstant +region-base+ #x0000100000000000)
+;;; D108: the writable alias of the DMA pool, PML4 slot 33: compiled code is executed at its address in
+;;; the pool, which is read-only, and written at that address plus this
+(defconstant +code-alias-base+ #x0000108000000000)
 (defconstant +region-window-bytes+ (expt 2 39))
 ;;; D85 (STRATEGY.md M11 step 1): the entry area, PML4 slot 511 (canonical #xFFFFFF8000000000), which
 ;;; every address space will share: the per-CPU blocks and the IDT.  Negative, so it is a fixnum.
@@ -225,13 +228,14 @@ registers in between.")
     :guard 160                           ; the unmapped 2 MiB page below the Lisp stack (or 0)
     :dma-next 168 :dma-limit 176         ; the DMA pool (DATA-DISK.md 10.1): next free byte, end
     :map-extra 184                       ; page attribute bits :MAP-RANGE adds (#x18 = uncached)
+    :code-next 192                       ; D108: the lowest byte of code handed out (0 before the first)
     :pixel-format 208                    ; the GOP mode's PixelFormat: 0 RGBX, 1 BGRX (D82)
     :keymap 216                          ; the keyboard layout: its index in *KEYBOARD-LAYOUTS* (D84)
     ;; the runlight (D83): on (0/1), the pill's top left pixel, the framebuffer's stride and pixel
     ;; format, the state shown (#xFF none), and how often each state 0-4 was painted
     :runlight-on 2048 :runlight-address 2056 :runlight-stride 2064 :runlight-format 2072
     :runlight-state 2080 :runlight-counts 2088)
-  "Byte offsets of the console block's fields.  The gaps at 80-104, 120, 136, 192-200 and 256-1279
+  "Byte offsets of the console block's fields.  The gaps at 80-104, 120, 136, 200 and 256-1279
 held the kernel's line discipline and keyboard state, which the runtime keeps since D97 (streams.lisp).")
 
 (defun console-offset (field)

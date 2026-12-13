@@ -186,7 +186,8 @@ loaded."
 
 (defun %link-unit (bytes start &optional (length (- (length bytes) start)))
   "Links the COFF object of a CLC unit at START in BYTES, LENGTH bytes long: its code goes to the DMA
-pool; returns the address of its entry (its first external .text symbol).  The unit is recorded in
+pool's code memory (written through its alias, D108); returns the address of its entry (its first
+external .text symbol).  The unit is recorded in
 the unit table (genesis.lisp) with a copy of the object in the DMA pool, so that an image can link
 its code again (D65)."
   (unless (= (%u16 bytes start) #x8664) (error "FASL member is not an x86-64 COFF object."))
@@ -199,10 +200,11 @@ its code again (D65)."
          (raw (+ start (%u32 bytes (+ section 20))))
          (relocations (+ start (%u32 bytes (+ section 24))))
          (relocation-count (%u16 bytes (+ section 32)))
-         (code (%dma-allocate (+ size 16)))
+         (code (%code-allocate (+ size 16)))
+         (alias #.djos-constants:+code-alias-base+)
          (resolved (make-hash-table :test 'equal)))
     (when (zerop code) (error "The DMA pool is exhausted (~D bytes of code)." size))
-    (dotimes (i size) (%mem-set8 (+ code i) (aref bytes (+ raw i))))
+    (dotimes (i size) (%mem-set8 (+ alias code i) (aref bytes (+ raw i))))
     (dotimes (k relocation-count)
       (let* ((r (+ relocations (* 10 k)))
              (place (+ code (%u32 bytes r)))
@@ -217,7 +219,7 @@ its code again (D65)."
              (value (+ (%signed32 (%mem-ref32 place)) (- target (+ place 4)))))
         (unless (= (%u16 bytes (+ r 8)) 4) (error "FASL: unsupported relocation type ~D" (%u16 bytes (+ r 8))))
         (unless (<= (- (ash 1 31)) value (- (ash 1 31) 1)) (error "FASL: relocation out of range"))
-        (%mem-set32 place (logand value #xFFFFFFFF))))
+        (%mem-set32 (+ alias place) (logand value #xFFFFFFFF))))
     (let ((object (%dma-allocate length)))
       (when (zerop object) (error "The DMA pool is exhausted (~D bytes of a unit's object)." length))
       (dotimes (i length) (%mem-set8 (+ object i) (aref bytes (+ start i))))
@@ -309,6 +311,13 @@ the interface class GUID as its 16 bytes.")
     (when (zerop a) (error "The DMA pool is exhausted."))
     a))
 
+(defun %hv-code-page ()
+  "A page of code memory (D108: read-only and executable), for the hypercall page the hypervisor fills
+with its own code: DMA pages are no-execute."
+  (let ((a (%code-allocate 8192)))
+    (when (zerop a) (error "The DMA pool has no room for the hypercall page."))
+    (logand (+ a 4095) (lognot 4095))))
+
 (defun %hyperv-p ()
   "True on a Microsoft hypervisor with the SynIC and hypercall MSRs."
   (and (logbitp 31 (%cpuid 1 0 2))
@@ -321,7 +330,7 @@ the interface class GUID as its 16 bytes.")
 (defun %hv-hardware ()
   "The guest OS ID, the hypercall page and the SynIC (SINT2 unmasked, polled); true if the hypercall
 page is enabled."
-  (setq %*hv-hypercall* (%hv-page 4096) %*hv-input* (%hv-page 4096) %*hv-simp* (%hv-page 4096)
+  (setq %*hv-hypercall* (%hv-code-page) %*hv-input* (%hv-page 4096) %*hv-simp* (%hv-page 4096)
         %*hv-message* (%hv-page 4096) %*hv-monitor* (%hv-page 8192))
   (let ((siefp (%hv-page 4096)))
     (setq %*hv-siefp* siefp)

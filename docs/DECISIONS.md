@@ -137,6 +137,7 @@ subject, or in a new file listed here.
 | D105 | e1000 driver (built): Intel 8254x and 82574L as a `%nic` (`clc-runtime/e1000.lisp`), legacy descriptors, MSI else level INTx; `check-http-server` over NIC models | [network.md](decisions/network.md) |
 | D106 | USB keyboards (built): xHCI polled, root-port enumeration, boot keyboards whose reports become PS/2 scan codes for the shared decoder (`clc-runtime/xhci.lisp`, `usb-start`, `usb-devices`) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D107 | Static space and the arena no-execute (built): XD on their 2 MiB pages once NXE is on; code stays in the boot heap and DMA pool, still writable | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D108 | Code read-only and executable (built): `:code-allocate` takes 2 MiB pages from the top of the DMA pool, written through a no-execute alias at `+code-alias-base+`; CR0.WP; DMA buffers no-execute | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

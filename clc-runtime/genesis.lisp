@@ -37,6 +37,11 @@
   (let ((address (%dma-allocate bytes)))
     (if (%fx= address 0) (%genesis-fail "the DMA pool is exhausted") address)))
 
+(defun %genesis-code-allocate (bytes)
+  ;; D108: code memory, executed where it is and written at its address plus +CODE-ALIAS-BASE+
+  (let ((address (%code-allocate bytes)))
+    (if (%fx= address 0) (%genesis-fail "the DMA pool has no room for code") address)))
+
 (defun %genesis-bytes= (address string)
   ;; true when the bytes at ADDRESS are the characters of STRING
   (let ((n (%string-length string)) (i 0) (same t))
@@ -118,9 +123,9 @@
           address))))
 
 (defun %genesis-link-unit (start length scratch)
-  ;; links the COFF object at START, LENGTH bytes long: copies its code to the DMA pool, applies its
-  ;; REL32 relocations, records it in the unit table and returns the address of its entry (its first
-  ;; external symbol)
+  ;; links the COFF object at START, LENGTH bytes long: copies its code to code memory of the DMA pool
+  ;; (through its writable alias, D108), applies its REL32 relocations, records it in the unit table
+  ;; and returns the address of its entry (its first external symbol)
   (if (%fx= (%genesis-u16 start) #x8664) nil (%genesis-fail "a module member is not an x86-64 COFF object"))
   (if (%fx= (%genesis-u16 (%fx+ start 2)) 1) nil (%genesis-fail "a module member has more than one section"))
   (let* ((symbols (%fx+ start (%mem-ref32 (%fx+ start 8))))
@@ -131,16 +136,17 @@
          (raw (%fx+ start (%mem-ref32 (%fx+ section 20))))
          (relocations (%fx+ start (%mem-ref32 (%fx+ section 24))))
          (relocation-count (%genesis-u16 (%fx+ section 32)))
-         (code (%genesis-allocate (%fx+ size 16)))
+         (code (%genesis-code-allocate (%fx+ size 16)))
+         (alias #.djos-constants:+code-alias-base+)
          ;; the resolved address of each undefined symbol, by symbol index; 0 until looked up
          (cache (%genesis-allocate (%fx* 8 (%fx+ symbol-count 1))))
          (i 0)
          (entry 0))
-    ;; the code, four bytes at a time (the DMA block is page-aligned and rounded up to a page)
+    ;; the code, four bytes at a time (the block has 16 bytes to spare)
     (tagbody
      copy
        (if (%fx< i size)
-           (progn (%mem-set32 (%fx+ code i) (%mem-ref32 (%fx+ raw i))) (setq i (%fx+ i 4)) (go copy))))
+           (progn (%mem-set32 (%fx+ alias (%fx+ code i)) (%mem-ref32 (%fx+ raw i))) (setq i (%fx+ i 4)) (go copy))))
     (setq i 0)
     (tagbody
      relocate
@@ -164,7 +170,7 @@
              (if (if (%fx< value #x80000000) (%fx< (%fx- 0 #x80000001) value) nil)
                  nil
                  (%genesis-fail "relocation out of range"))
-             (%mem-set32 place (logand value #xFFFFFFFF))
+             (%mem-set32 (%fx+ alias place) (logand value #xFFFFFFFF))
              (setq i (%fx+ i 1))
              (go relocate))))
     (setq i 0)

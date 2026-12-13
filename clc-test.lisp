@@ -565,34 +565,40 @@ the stack running into what lies below its guard page; and a vector bigger than 
     (is (not (search "KS-HUGE" exhausted)))))
 
 (test data-no-execute
-  "D107: static space and the arena are no-execute.  A RET written into the DMA pool runs and returns;
-the same byte in an octet vector on the heap, called from another thread, is a page fault that ends
-that thread only (D79), and so is a jump into static space (NIL's words)."
+  "D107, D108: static space, the arena and the DMA pool's buffers are no-execute, and code memory is
+read-only.  A RET in code memory (%CODE-ALLOCATE), written through its alias, runs and returns; the
+same byte in a DMA buffer, in an octet vector on the heap and in NIL's words in static space, called
+from another thread, is a page fault that ends that thread only (D79), as is a write to code memory
+at its own address."
   (let ((output (boot-split '((in-package "DJOS-CL-USER")
                               (defun call-address (address)
                                 (djos-system::%lap ((:rax address :raw)) nil (call :rax)) :returned)
                               (defun call-octets (octets)
                                 (djos-system::%lap ((:rax octets)) nil (add :rax 1) (call :rax)) :returned)
+                              (defun on-thread (function)
+                                (djos-system::join-thread (djos-system::make-thread function) :default :died))
+                              (let ((code (djos-system::%code-allocate 16)))
+                                (djos-system::%mem-set8 (+ code #.djos-constants:+code-alias-base+) #xC3)
+                                (format t "~&NX-CODE ~S ~S ~S~%" (zerop (mod code 16)) (call-address code)
+                                        (on-thread (lambda () (djos-system::%mem-set8 code #x90) :written)))
+                                (format t "~&NX-CODE-BYTE ~X~%" (djos-system::%mem-ref8 code)))
                               (let ((a (djos-system::%dma-allocate 4096)))
                                 (djos-system::%mem-set8 a #xC3)
-                                (format t "~&NX-DMA ~S~%" (call-address a)))
+                                (format t "~&NX-DMA ~S~%" (on-thread (lambda () (call-address a)))))
                               (let ((octets (djos-system::%make-octets 16)))
                                 (dotimes (i 16) (djos-system::%octet-set octets i #xC3))
-                                (format t "~&NX-HEAP ~S ~S~%"
-                                        (djos-system::join-thread (djos-system::make-thread (lambda () (call-octets octets)))
-                                                                  :default :died)
+                                (format t "~&NX-HEAP ~S ~S~%" (on-thread (lambda () (call-octets octets)))
                                         (djos-system::%octet-ref octets 0)))
                               (format t "~&NX-STATIC ~S~%"
-                                      (djos-system::join-thread
-                                       (djos-system::make-thread (lambda () (call-address #.djos-constants:+nil-address+)))
-                                       :default :died))
+                                      (on-thread (lambda () (call-address #.djos-constants:+nil-address+))))
                               (format t "~&NX-AFTER ~S~%" (+ 1 2))))))
-    (is (search "NX-DMA :RETURNED" output) "~A" output)
+    (is (search "NX-CODE T :RETURNED :DIED" output) "~A" output)
+    (is (search "NX-CODE-BYTE C3" output) "~A" output)
+    (is (search "NX-DMA :DIED" output) "~A" output)
     (is (search "NX-HEAP :DIED 195" output) "~A" output)
     (is (search "NX-STATIC :DIED" output) "~A" output)
-    ;; both by a page fault at the call's target (without D107, the heap's RET returns and NIL's words
-    ;; are an invalid opcode)
-    (is (= 2 (let next ((p (search "DJOS: a thread took exception 14" output)) (n 0))
+    ;; each by a page fault (without D107, the heap's RET returns and NIL's words are an invalid opcode)
+    (is (= 4 (let next ((p (search "DJOS: a thread took exception 14" output)) (n 0))
                (if p (next (search "DJOS: a thread took exception 14" output :start2 (1+ p)) (1+ n)) n)))
         "~A" output)
     (is (search "NX-AFTER 3" output) "~A" output)))

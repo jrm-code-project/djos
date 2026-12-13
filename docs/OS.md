@@ -511,8 +511,11 @@ parked directly under the thread-list lock. NMI is never used for IPIs.
 - Code placement in immobile space is RWX during load and not remapped. A
   later hardening step may map immobile code R-X and use a temporary writable
   alias for the loader; this does not change any addresses in the specification.
-  Built so far (D107): static space and the arena, which never hold code, are
-  no-execute.
+  Built (D107, D108): static space and the arena, which never hold code, are
+  no-execute; code linked at run time is read-only and executable in pages at
+  the top of the DMA pool, written through a writable no-execute alias at
+  `+code-alias-base+` (PML4 slot 33), and CR0.WP is set. The genesis unit in the
+  boot heap and the boot heap's stacks are still writable and executable.
 - Guard pages (THREADS.md 5) are 4 KiB not-present mappings inside the 2 MiB
   physmap pages: the map splits that 2 MiB region into 512 4 KiB entries on
   first guard creation.
