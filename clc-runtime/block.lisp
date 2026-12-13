@@ -1,8 +1,10 @@
 ;;; -*- mode: lisp; -*-
 ;;; Block devices (DRIVERS.md 9.2, 14; M6): a virtio-blk driver in Common Lisp, on the virtio PCI
 ;;; transport of net.lisp.  Requests complete by MSI-X: the thread that made one blocks on its
-;;; queue's interrupt counter (D47) until the device has used it, or polls when the function has no
-;;; MSI-X capability.  One request is in flight per device, under the device's mutex.
+;;; queue's interrupt counter (D47) until the device has used it.  A function without MSI-X
+;;; interrupts on its INTx line, level-triggered (D98): the driver reads the ISR status to quiet it and
+;;; unmasks the line before it waits; without either it polls.  One request is in flight per device,
+;;; under the device's mutex.
 ;;;
 ;;; A request is a chain of three descriptors in the queue's page: the 16-byte header (type,
 ;;; reserved, first sector), the data (in the device's DMA buffer, at most %+BLOCK-BUFFER+ bytes per
@@ -23,13 +25,14 @@
   queue                                 ; its virtqueue (one)
   sectors                               ; capacity in 512-byte sectors
   read-only
-  vector                                ; the MSI-X interrupt vector of the queue, or 0 (polled)
+  vector                                ; the queue's MSI-X vector, its INTx line's vector, or 0 (polled)
   request                               ; DMA: the header at 0, the status byte at 16
   buffer                                ; DMA: %+BLOCK-BUFFER+ bytes of data
   (mutex (make-mutex :name "block device"))
   (reads 0) (writes 0)
   (request-fn nil)                      ; another driver's (lambda (d type sector bytes)), e.g. NVMe
-  (max-bytes %+block-buffer+))          ; data bytes in one request (at most %+BLOCK-BUFFER+)
+  (max-bytes %+block-buffer+)           ; data bytes in one request (at most %+BLOCK-BUFFER+)
+  (isr nil))                            ; virtio's ISR status (INTx, D98): reading it deasserts the line
 
 (defmethod print-object ((d block-device) stream)
   (print-unreadable-object (d stream :type t)
@@ -40,9 +43,20 @@
   "The virtio-blk functions: vendor 1AF4, device 1042 (modern) or 1001 (transitional)."
   (remove-if-not (lambda (f) (member (fourth f) '(#x10421AF4 #x10011AF4))) (%pci-functions)))
 
-(defun %block-queue-setup (common notify multiplier msix)
+(defun %virtio-isr (bus device function)
+  "The mapped ISR status byte of a modern virtio function (capability type 3), or NIL."
+  (let ((cap (if (logbitp 20 (%pci-read32 bus device function 4))
+                 (logand (%pci-read8 bus device function #x34) #xFC)
+                 0)))
+    (do () ((not (plusp cap)) nil)
+      (when (and (= (%pci-read8 bus device function cap) 9) (= (%pci-read8 bus device function (+ cap 3)) 3))
+        (let ((base (%pci-bar bus device function (%pci-read8 bus device function (+ cap 4)))))
+          (return (and (plusp base) (%map-mmio (+ base (%pci-read32 bus device function (+ cap 8))) 4096)))))
+      (setq cap (logand (%pci-read8 bus device function (+ cap 1)) #xFC)))))
+
+(defun %block-queue-setup (common notify multiplier msix &optional (interrupts (/= msix #xFFFF)))
   "Sets up queue 0 for requests of three descriptors, interrupting through MSI-X entry MSIX
-(#xFFFF: none); the queue (its BUFFERS slot unused)."
+(#xFFFF: none), or on INTx when INTERRUPTS without an entry; the queue (its BUFFERS slot unused)."
   (%mem-set16 (+ common 22) 0)
   (let ((size (min 64 (%mem-ref16 (+ common 24)))))
     (when (< size 3) (error "virtio-blk: queue 0 has ~D entries" size))
@@ -52,7 +66,7 @@
       (%mem-set64 (+ common 32) page)
       (%mem-set64 (+ common 40) (+ page 1024))
       (%mem-set64 (+ common 48) (+ page 2048))
-      (%mem-set16 (+ page 1024) (if (= msix #xFFFF) 1 0))     ; available ring: NO_INTERRUPT unless
+      (%mem-set16 (+ page 1024) (if interrupts 0 1))          ; available ring: NO_INTERRUPT unless
       (%mem-set16 (+ common 28) 1)                            ; enable
       (%make-virtqueue 0 size page 0 (+ notify (* multiplier (%mem-ref16 (+ common 30))))))))
 
@@ -80,18 +94,24 @@
           (status 11)                                           ; FEATURES_OK
           (unless (logbitp 3 (%mem-ref8 (+ common 20))) (return-from %virtio-blk-attach "features refused"))
           (%mem-set16 (+ common 16) #xFFFF)                     ; no MSI-X vector for configuration
-          (unless (and (plusp vector) (%pci-msix-enable bus device function vector))
-            (setq vector 0))
-          (let ((queue (%block-queue-setup common notify multiplier (if (plusp vector) 0 #xFFFF)))
-                (sectors (+ (%mem-ref32 config) (ash (%mem-ref32 (+ config 4)) 32))))
-            (status 15)                                         ; DRIVER_OK
-            (%mem-set16 (+ common 22) 0)
-            ;; the device answers #xFFFF if it could not take the MSI-X entry
-            (when (and (plusp vector) (= (%mem-ref16 (+ common 26)) #xFFFF))
-              (setq vector 0))
-            (%make-block-device (format nil "virtio-blk at ~D:~D.~D" bus device function)
-                                queue sectors (logbitp 5 low) vector
-                                (%net-dma 64) (%net-dma %+block-buffer+))))))))
+          (let* ((msix (and (plusp vector) (%pci-msix-enable bus device function vector)))
+                 (isr (and (not msix) (%virtio-isr bus device function)))
+                 (intx (if isr (%pci-intx-vector bus device function) 0)))
+            (unless msix (setq vector intx))
+            (when (plusp intx)                                  ; INTx on (D98)
+              (%pci-write32 bus device function 4 (logand (%pci-read32 bus device function 4) #xFBFF)))
+            (let ((queue (%block-queue-setup common notify multiplier (if msix 0 #xFFFF) (plusp vector)))
+                  (sectors (+ (%mem-ref32 config) (ash (%mem-ref32 (+ config 4)) 32))))
+              (status 15)                                       ; DRIVER_OK
+              (%mem-set16 (+ common 22) 0)
+              ;; the device answers #xFFFF if it could not take the MSI-X entry
+              (when (and msix (= (%mem-ref16 (+ common 26)) #xFFFF))
+                (setq vector 0))
+              (let ((d (%make-block-device (format nil "virtio-blk at ~D:~D.~D" bus device function)
+                                           queue sectors (logbitp 5 low) vector
+                                           (%net-dma 64) (%net-dma %+block-buffer+))))
+                (when (and (plusp vector) (not msix)) (setf (block-device-isr d) isr))
+                d))))))))
 
 (defvar %*block-devices* :unknown "The block devices once BLOCK-DEVICES has looked for them.")
 
@@ -109,10 +129,10 @@ storvsc.lisp), started the first time this is called."
                   (if (stringp d)
                       (format t "~&DJOS: block: ~D:~D.~D: ~A~%" bus device function d)
                       (progn
-                        (format t "~&DJOS: block: ~A, ~D sectors (~D MiB)~:[~;, read-only~], ~:[polled~;MSI-X vector ~:*~D~]~%"
+                        (format t "~&DJOS: block: ~A, ~D sectors (~D MiB)~:[~;, read-only~], ~:[polled~;~:[MSI-X~;INTx~] vector ~D~]~%"
                                 (block-device-name d) (block-device-sectors d)
                                 (floor (block-device-sectors d) 2048) (block-device-read-only d)
-                                (and (plusp (block-device-vector d)) (block-device-vector d)))
+                                (plusp (block-device-vector d)) (block-device-isr d) (block-device-vector d))
                         (push d devices)))))))
           (and (fboundp '%nvme-devices) (funcall '%nvme-devices))
           (and (fboundp '%storvsc-devices) (funcall '%storvsc-devices)))))
@@ -143,6 +163,7 @@ and waits for it; signals an error unless the device reports success.  The runli
                  (descriptor 1 (block-device-buffer d) bytes (if (= type 0) 3 1) 2)))
       (descriptor 2 (+ request 16) 1 2 0))
     (let ((seen (and (plusp vector) (%interrupt-count vector)))
+          (isr (block-device-isr d))
           (deadline (+ (get-internal-real-time) 30000)))
       (%virtqueue-publish q 0)
       (%virtqueue-kick q)
@@ -150,9 +171,11 @@ and waits for it; signals an error unless the device reports success.  The runli
         (when (> (get-internal-real-time) deadline)
           (error "~A: request ~D at sector ~D timed out" (block-device-name d) type sector))
         (if seen
-            (progn (%wait-word (%interrupt-counter-address vector) seen 100)
+            (progn (when isr (%mem-ref8 isr) (%level-unmask vector))   ; INTx: quiet, then unmask (D98)
+                   (%wait-word (%interrupt-counter-address vector) seen 100)
                    (setq seen (%interrupt-count vector)))
-            (thread-yield))))
+            (thread-yield)))
+      (when isr (%mem-ref8 isr) (%level-unmask vector)))
     (let ((status (%mem-ref8 (+ request 16))))
       (unless (zerop status)
         (error "~A: request ~D at sector ~D failed (status ~D)" (block-device-name d) type sector status)))))

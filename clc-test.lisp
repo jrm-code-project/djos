@@ -2033,10 +2033,11 @@ itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt.
 
 (defun test-disk-byte (sector offset) (mod (+ (* sector 7) offset) 251))
 
-(test virtio-blk
-  "The target finds a virtio-blk disk, reads sectors the host wrote (one, and 300 across request
-boundaries), writes sectors and flushes, all completing by MSI-X; the host then finds the writes in
-the disk file."
+(defun check-virtio-blk (device-options interrupts)
+  "Boots with a virtio-blk disk (-device virtio-blk-pci with DEVICE-OPTIONS added) and checks that the
+target reads sectors the host wrote (one, and 300 across request boundaries), writes sectors and
+flushes, its requests completing by INTERRUPTS (\"MSI-X\" or \"INTx\"); the host then finds the writes
+in the disk file."
   (let ((file (merge-pathnames (format nil "djos-blk-~D.img" (random 1000000 (make-random-state t)))
                                (uiop:temporary-directory)))
         (sectors 4096))
@@ -2066,10 +2067,13 @@ the disk file."
                             (format t "~&OUTSIDE ~S~%" (handler-case (djos-system::block-read d 4095 2) (error () :error)))
                             (let ((vector (djos-system::block-device-vector d)))
                               (format t "~&BLK-VECTOR ~:[NONE~;SOME~] BLK-INTERRUPTS ~:[NONE~;SOME~]~%" (plusp vector)
-                                      (and (plusp vector) (plusp (djos-system::%interrupt-count vector)))))))
+                                      (and (plusp vector) (plusp (djos-system::%interrupt-count vector))))
+                              (format t "~&LEVEL-ROUTE ~S UNEXPECTED ~D~%"
+                                      (and (plusp vector) (logbitp 31 (djos-system::%mem-ref32 (djos-system::%level-route-address vector))))
+                                      (djos-system::%interrupt-field #.(djos-constants:interrupt-offset :unexpected))))))
                         :timeout 300
                         :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
-                                              "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
+                                              "-device" (format nil "virtio-blk-pci,drive=blk0,disable-legacy=on~A" device-options)))))
            (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
              (has "DJOS: block: virtio-blk at ")
              (has "DEVICES 1 SECTORS 4096")
@@ -2080,6 +2084,8 @@ the disk file."
              (has "READ-BACK OK")
              (has "OUTSIDE :ERROR")
              (has "BLK-VECTOR SOME BLK-INTERRUPTS SOME")
+             (has (format nil "sectors (2 MiB), ~A vector" interrupts))
+             (has (if (equal interrupts "INTx") "LEVEL-ROUTE T UNEXPECTED 0" "LEVEL-ROUTE NIL UNEXPECTED 0"))
              (has "DJOS: compiled code returned"))
            ;; the writes reached the file; the sectors around them are untouched
            (with-open-file (in file :element-type '(unsigned-byte 8))
@@ -2092,6 +2098,16 @@ the disk file."
                                   (= (aref bytes (+ (* 1200 512) j)) (test-disk-byte 1200 j)))
                        (return nil)))))))
       (ignore-errors (delete-file file)))))
+
+(test virtio-blk
+  "virtio-blk by MSI-X (D49): see CHECK-VIRTIO-BLK."
+  (check-virtio-blk "" "MSI-X"))
+
+(test virtio-blk-intx
+  "virtio-blk without MSI-X (vectors=0) on its INTx line, level-triggered (D98): QEMU's q35 has OVMF set
+the line to ISA IRQ 11, which the MADT overrides to level, active high; the kernel masks the line at
+each interrupt and the driver unmasks it after reading the ISR status.  No interrupt goes unhandled."
+  (check-virtio-blk ",vectors=0" "INTx"))
 
 ;;; ---- GPT and FAT32 (M6): a disk written by disk-image.lisp, mounted, changed, checked again
 

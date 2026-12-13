@@ -313,8 +313,12 @@ per layout."
     :frame-counts-base 328               ; the first frame address it covers
     ;; D90: conventional memory above 4 GiB, identity-mapped like 0-4 GiB, for the frame pool
     :high-count 336                      ; regions recorded (at most +HIGH-REGIONS+)
-    :high-regions 344)                   ; 32 bytes each: start, end (2 MiB-aligned), the counts
+    :high-regions 344                    ; 32 bytes each: start, end (2 MiB-aligned), the counts
                                          ; table at its start (0 until made), the next 2 MiB chunk
+    ;; D98: level-triggered lines
+    :io-apic-lock 600                    ; raw spinlock over the I/O APICs' register select windows
+    :io-apics 608)                       ; 8 words: the mapped register windows of the I/O APICs
+                                         ; level routes name (an index here), 0 when unused
   "Byte offsets of the interrupt state block's fields.")
 
 (defun interrupt-offset (field)
@@ -339,7 +343,11 @@ it when the page is unmapped.")
 
 (defconstant +device-counters-offset+ 1024
   "Offset in the interrupt state block of the 256 event counters, one 8-byte word per vector (D47):
-the raw handler of a device vector adds 1 to the low 32 bits of its word.")
+the raw handler of a device vector adds 1 to the low 32 bits of its word.  The high 32 bits are the
+vector's level route (D98), 0 for an edge-triggered source: bit 31 set, bits 24-26 the I/O APIC's
+index in interrupt field :IO-APICS, bits 16-23 its pin, bit 13 the polarity (1 active low, as in a
+redirection entry).  The raw handler masks such a pin before it acknowledges the vector; the driver
+unmasks it once it has quieted its device.")
 
 (defparameter *cpu-fields*
   '(:self #x00 :cpu-id #x08 :apic-id #x10 :current-thread #x18 :idle-thread #x20

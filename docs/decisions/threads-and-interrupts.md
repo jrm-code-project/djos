@@ -1832,3 +1832,49 @@ areas, the ring-3 memory exports) can move into Lisp as `%with-kernel-lock` sect
 for their few privileged instructions. The rule holds for code that only the runtime calls: the
 old compiler's OS session keeps the kernel's routines until D95's stage 3.
 
+
+## D98. M6 finished: level-triggered lines, an AHCI driver, and the runtime read from the boot volume (D47, D51, D43, D97; M6)
+
+**Status.** Accepted (2026-12-12); in progress: part 1 built (validation-os-and-devices.md).
+
+**Context.** STRATEGY.md M6's exit asked to "boot from a disk image, read the cold-load FASLs from
+the boot volume instead of the loader's memory, mount LFS, read and write files", and DECISIONS.md
+section 4 listed level-triggered lines as M6's open item. Since D97 there is no cold load: the UEFI
+stage reads the whole initrd (genesis's warm modules, the compiler, the listener) into memory, and
+the runtime never reads its boot volume. QEMU's q35 attaches the boot disk to its AHCI controller
+(ICH9, PCI 0:31.2), for which DJOS has no driver; Hyper-V's is a StorVSC disk. D47 refused
+level-triggered GSIs because its raw handlers do not quiet the device: a level line still asserted
+after the EOI would interrupt again at once.
+
+Measured on QEMU's q35 with OVMF: the firmware sets a PCI function's Interrupt Line to ISA IRQ 10 or
+11 (virtio-blk at 0:2.0 has 11, AHCI 10), and the MADT overrides IRQs 5, 9, 10 and 11 to level,
+active high, on the GSIs of the same number. So a PCI function's INTx line is found without AML.
+
+**Decision.**
+1. **Level-triggered lines.** A vector's level route lives in the high half of its event counter
+   (`+device-counters-offset+`): the I/O APIC (an index into interrupt field `:io-apics`), the pin
+   and the polarity. The kernel's raw handler masks a routed pin before it acknowledges the vector
+   (`:irq-level-mask`), under a new raw spinlock `:io-apic-lock`; Lisp writes I/O APIC registers
+   only through `%io-apic-write` (acpi.lisp), which holds the kernel lock and that spinlock, since a
+   register is selected and written in two steps. `route-gsi :trigger :level` records the route
+   while the pin is still masked, then unmasks it; the driver calls `%level-unmask` once its device
+   no longer asserts the line, before each wait and after its request. `%pci-intx-vector` routes a
+   PCI function's INTx through its Interrupt Line and the MADT's ISA override (else level, active
+   low), one vector per GSI shared by every function on it (`%*intx-vectors*`, boot state).
+   virtio-blk falls back to INTx without MSI-X: it reads the ISR status to quiet the line.
+2. **AHCI.** A driver in the runtime (`ahci.lisp`, after `nvme`): every SATA disk a block device
+   behind the same interface as virtio-blk, NVMe and StorVSC, one command slot per port, completing
+   by MSI (else INTx, else polling). QEMU's default disks and real SATA disks mount like the others.
+3. **The runtime from the boot volume.** The initrd keeps genesis's modules up to the storage
+   drivers and FAT32; the modules after them, the compiler and the listener are files on the boot
+   volume, which the runtime finds (by an identifier the initrd records), mounts read-only and loads
+   them from. The exit test boots the listener disk on QEMU's default AHCI attachment.
+
+**Rejected.** Parsing the DSDT's `_PRT` for INTx routing: that needs an AML interpreter, and the
+Interrupt Line with the MADT's overrides gives the same answer on the machines DJOS runs on. Masking
+INTx through the PCI command register in the raw handler: PCI configuration cycles are also two-step
+(CF8/CFC) and would need the same lock, and the I/O APIC mask covers devices that share a line.
+Keeping the whole runtime in the initrd and calling M6 done: the exit asks for the boot volume.
+
+**Limitations.** A shared level line that a device without a waiting driver keeps asserted wakes the
+other drivers on it until that device's driver runs. Interrupts still go to the boot CPU only.

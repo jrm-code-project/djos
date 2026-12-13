@@ -148,11 +148,57 @@ any CPU online the MADT does not list."
 
 ;;; ---- routing interrupts (HAL.md 6.3)
 
+(defun %io-apic-write (window register value)
+  "Writes VALUE to register REGISTER of the I/O APIC whose mapped register window is WINDOW.  A
+register is chosen and then written, two steps, so the write holds the kernel lock (interrupts off)
+and interrupt field :IO-APIC-LOCK, which the kernel's raw handler takes to mask a level-triggered
+line (D98)."
+  (%with-kernel-lock
+    (djos-system::%lap ((:rcx window :raw) (:rdx register :raw) (:rsi value :raw)
+                        (:rdi (+ (%interrupt-state) #.(djos-constants:interrupt-offset :io-apic-lock)) :raw))
+        nil
+      (:label :spin)
+      (mov :eax 1)
+      (xchg (@ :rdi) :rax)
+      (test :rax :rax)
+      (je :locked)
+      (pause)
+      (jmp :spin)
+      (:label :locked)
+      (mov (@ :rcx) :edx)
+      (mov (@ (+ :rcx 16)) :esi)
+      (mov :qword (@ :rdi) 0)))
+  value)
+
+(defun %io-apic-index (window)
+  "The index of the I/O APIC register WINDOW in interrupt field :IO-APICS (D98), which the kernel's
+level mask reads; entered there the first time."
+  (let ((base (+ (%interrupt-state) #.(djos-constants:interrupt-offset :io-apics))))
+    (%with-kernel-lock
+      (dotimes (k 8 (error "More than 8 I/O APICs carry level-triggered lines"))
+        (let* ((slot (+ base (* 8 k)))
+               (w (+ (%mem-ref32 slot) (ash (%mem-ref32 (+ slot 4)) 32))))
+          (cond ((= w window) (return k))
+                ((zerop w)
+                 (%mem-set32 slot (logand window #xFFFFFFFF))
+                 (%mem-set32 (+ slot 4) (ash window -32))
+                 (return k))))))))
+
+(defun %level-route-address (vector)
+  "The address of VECTOR's level route: the high half of its event counter (D98)."
+  (+ (%interrupt-counter-address vector) 4))
+
+(defun %redirection-low (vector polarity trigger masked)
+  "The low word of an I/O APIC redirection entry: fixed delivery, physical destination."
+  (logior vector (if (eq polarity :low) (ash 1 13) 0) (if (eq trigger :level) (ash 1 15) 0)
+          (if masked (ash 1 16) 0)))
+
 (defun route-gsi (gsi vector &key apic-id (polarity :high) (trigger :edge))
   "Routes GSI to VECTOR on the CPU with APIC-ID (by default the boot CPU), fixed delivery,
 physical destination, unmasked, through the I/O APIC the MADT gives for it; T, or NIL when no I/O
-APIC owns GSI.  Level-triggered lines are refused: raw handlers do not quiet the device (D47)."
-  (when (eq trigger :level) (error "Level-triggered GSI ~D is not supported (D47)" gsi))
+APIC owns GSI.  A level-triggered GSI (D98) is recorded as VECTOR's level route before it is unmasked:
+the kernel's raw handler masks the pin each time it interrupts, and the driver's thread unmasks it
+with %LEVEL-UNMASK once it has quieted its device."
   (let* ((madt (madt))
          (io-apic (find-if (lambda (a) (destructuring-bind (id address base entries) a
                                          (declare (ignore id address))
@@ -164,10 +210,57 @@ APIC owns GSI.  Level-triggered lines are refused: raw handlers do not quiet the
         (let ((window (%map-mmio address 4096))
               (pin (- gsi base))
               (apic-id (or apic-id (%mem-ref32 (+ (%interrupt-field #.(djos-constants:interrupt-offset :cpu-base)) #.(djos-constants:cpu-offset :apic-id))))))
-          (%mem-set32 window (+ #x11 (* 2 pin))) (%mem-set32 (+ window 16) (ash apic-id 24))
-          (%mem-set32 window (+ #x10 (* 2 pin)))
-          (%mem-set32 (+ window 16) (logior vector (if (eq polarity :low) (ash 1 13) 0)))
+          (%io-apic-write window (+ #x10 (* 2 pin)) (%redirection-low vector polarity trigger t))
+          (%io-apic-write window (+ #x11 (* 2 pin)) (ash apic-id 24))
+          (%mem-set32 (%level-route-address vector)
+                      (if (eq trigger :level)
+                          (logior (ash 1 31) (ash (%io-apic-index window) 24) (ash pin 16)
+                                  (if (eq polarity :low) (ash 1 13) 0))
+                          0))
+          (%io-apic-write window (+ #x10 (* 2 pin)) (%redirection-low vector polarity trigger nil))
           t)))))
+
+(defun %level-unmask (vector)
+  "Unmasks the I/O APIC pin of VECTOR's level route (D98), which the kernel masked when it interrupted;
+a driver calls it once its device no longer asserts the line (or before it waits again).  NIL for a
+vector without a level route."
+  (let ((route (%mem-ref32 (%level-route-address vector))))
+    (when (logbitp 31 route)
+      (let* ((slot (+ (%interrupt-state) #.(djos-constants:interrupt-offset :io-apics) (* 8 (ldb (byte 3 24) route))))
+             (window (+ (%mem-ref32 slot) (ash (%mem-ref32 (+ slot 4)) 32))))
+        (%io-apic-write window (+ #x10 (* 2 (ldb (byte 8 16) route)))
+                        (%redirection-low vector (if (logbitp 13 route) :low :high) :level nil))
+        t))))
+
+(defvar %*intx-vectors* '()
+  "The vectors of PCI INTx lines routed so far, ((gsi . vector) ...): every function on one line
+shares its vector (D98).")
+
+(defun %pci-intx-vector (bus device function)
+  "A vector on which PCI function BUS:DEVICE.FUNCTION's INTx line interrupts, level-triggered (D98),
+or 0 without one.  The line is the Interrupt Line register the firmware set: an ISA IRQ goes through
+the MADT's source override for it (QEMU's q35 marks 5, 9, 10 and 11 level, active high), otherwise
+level, active low, as PCI's lines are.  The function's own INTx stays as the caller leaves it in the
+command register."
+  (let ((line (%pci-read8 bus device function #x3C))
+        (pin (%pci-read8 bus device function #x3D)))
+    (if (or (zerop pin) (zerop line) (= line #xFF))
+        0
+        (multiple-value-bind (gsi polarity trigger)
+            (let ((override (and (< line 16) (madt) (assoc line (madt-overrides (madt))))))
+              (if override
+                  (destructuring-bind (gsi polarity trigger) (cdr override)
+                    (values gsi (or polarity :high) (or trigger :level)))
+                  (values line :low :level)))
+          (let ((known (assoc gsi %*intx-vectors*)))
+            (cond (known (cdr known))
+                  ((not (eq trigger :level)) 0)
+                  (t (let ((vector (%allocate-vector)))
+                       (cond ((zerop vector) 0)
+                             ((route-gsi gsi vector :polarity polarity :trigger :level)
+                              (push (cons gsi vector) %*intx-vectors*)
+                              vector)
+                             (t 0))))))))))
 
 (defun %route-isa-irq (irq vector)
   "Routes ISA IRQ to VECTOR through the MADT's source override for it (ISA's default: the GSI of

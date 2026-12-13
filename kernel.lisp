@@ -1260,6 +1260,9 @@ on.  Keeps RAX."
       (mov :ecx 256)
       (xor :eax :eax)
       ,@(djos-sysraw:intrinsic-template :fill-words)
+      (mov :rdi ,(interrupt-address :io-apic-lock))   ; D98: the lock and the I/O APIC windows
+      (mov :ecx 9)
+      ,@(djos-sysraw:intrinsic-template :fill-words)
       (mov :qword ,(interrupt-field :next-vector) ,(1+ +device-vector-start+))
       (mov :qword ,(interrupt-field :scheduler) 1)
       (pop :rax))))
@@ -2053,6 +2056,11 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :rdx ,(+ *interrupt-state* +device-counters-offset+))
     (add :rcx :rdx)
     (lock (add :dword (@ :rcx) 1))
+    (mov :edx (@ (+ :rcx 4)))            ; the vector's level route (D98), or 0
+    (cmp :edx 0)
+    (jge :irq-device-edge)               ; bit 31 clear: edge-triggered
+    (call :irq-level-mask)
+    (:label :irq-device-edge)
     (mov :ecx :eax)
     (shr :ecx 5)
     (shl :ecx 4)
@@ -2073,6 +2081,43 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (cmp :rax ,(cpu-field :idle-thread))
     (jne :irq-return)
     (jmp :irq-switch)
+    ;; IRQ-LEVEL-MASK (D98): EAX = a device vector, EDX = its level route (+DEVICE-COUNTERS-OFFSET+):
+    ;; masks the route's I/O APIC pin (trigger level, the route's polarity, this vector), so the line,
+    ;; which stays asserted until the driver quiets the device, does not interrupt again once the
+    ;; vector is acknowledged.  The driver's thread unmasks it (acpi.lisp %LEVEL-UNMASK).  Under
+    ;; :IO-APIC-LOCK, which Lisp takes with interrupts off.  Keeps RAX.
+    (:label :irq-level-mask)
+    (push :rax)
+    (mov :ebx :eax)
+    (and :ebx #xFF)
+    (or :ebx #x18000)                    ; bit 15 level, bit 16 masked
+    (mov :ecx :edx)
+    (and :ecx #x2000)
+    (or :ebx :ecx)
+    (mov :ecx :edx)
+    (shr :ecx 24)
+    (and :ecx 7)
+    (shl :ecx 3)
+    (mov :r8 ,(interrupt-address :io-apics))
+    (add :r8 :rcx)
+    (mov :r8 (@ :r8))                    ; the I/O APIC's register window
+    (shr :edx 16)
+    (and :edx #xFF)
+    (shl :edx 1)
+    (add :edx #x10)                      ; the redirection entry's low register
+    (:label :irq-level-lock)
+    (mov :eax 1)
+    (xchg ,(interrupt-field :io-apic-lock) :rax)
+    (test :rax :rax)
+    (je :irq-level-locked)
+    (pause)
+    (jmp :irq-level-lock)
+    (:label :irq-level-locked)
+    (mov (@ :r8) :edx)
+    (mov (@ (+ :r8 16)) :ebx)
+    (mov :qword ,(interrupt-field :io-apic-lock) 0)
+    (pop :rax)
+    (ret)
     (:label :irq-unexpected)
     (add :qword ,(interrupt-field :unexpected) 1)
     (mov ,(interrupt-field :last-vector) :rax)

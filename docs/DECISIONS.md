@@ -127,6 +127,7 @@ subject, or in a new file listed here.
 | D95 | The kernel's routines move into Lisp in stages (stage 1 built): first the lock-free exports only CLC calls (`INTERRUPT-STATE`, `ALLOCATE-VECTOR` by `%lap`, `USER-QUERY`); a rule for Lisp that holds kernel locks, and the old OS's retirement, are later decisions | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D96 | Lisp code may hold the kernel lock in `%with-kernel-lock` sections (interrupts off, never parked) that may allocate but not block: the kernel stops the system if a holder yields or waits, defers pseudo-atomic yields, and releases the lock when a holder's thread ends; serious conditions are signalled again outside | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D97 | The old compiler's path retires (built): the kernel's own KERNEL-suite checks become CLC-QEMU probes, the listener disk becomes the default boot, then the old compiler, OS session, subset storage stack, cold image, warm bundle, library FASLs and D37 images are deleted; then D95 stage 3 drops the kernel routines only they used and moves console input into the runtime | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
+| D98 | M6 finished (in progress): level-triggered lines masked by the raw handler and unmasked by the driver, PCI INTx through the Interrupt Line and the MADT's overrides; an AHCI driver; the runtime's later modules read from the boot volume | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

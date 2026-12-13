@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Level-triggered lines (D98 part 1, 2026-12-12). The kernel's raw handler masks a vector's I/O
+  APIC pin when the vector has a level route (the high half of its event counter), under the new
+  `:io-apic-lock`; `route-gsi :trigger :level` records the route, `%level-unmask` unmasks it, and
+  `%pci-intx-vector` routes a PCI function's INTx through its Interrupt Line and the MADT's ISA
+  overrides. Measured on q35 under OVMF: virtio-blk's line is IRQ 11 and AHCI's 10, both overridden
+  to level, active high. virtio-blk falls back to INTx without MSI-X. New CLC-QEMU
+  `virtio-blk-intx` (14 checks, `vectors=0`): reads, writes and flushes complete on the INTx vector,
+  no unexpected interrupt. Also passed: `virtio-blk` 14, `kernel-probes` 12, `threads-smp` 14,
+  `acpi-madt` 9, `nvme-volume` 11, `genesis-disk-listener` 38, `genesis-disk-console` 9, CLC 265,
+  CONSTANTS 152, DISK 127.
 - The runlight's idle state is a dim λ on grey (D83, 2026-12-11). The blank dark grey pill could
   not be seen on Hyper-V. CLC-QEMU `graphics-bochs` (25 checks) passes under WHPX and finds the dim
   λ (or S) in the screendump. A Hyper-V thumbnail of the genesis listener shows the dim λ at
