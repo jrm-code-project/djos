@@ -280,11 +280,11 @@ mapped, else T."
 (defun %user-u64 (space address)
   "The unsigned 64-bit word at ADDRESS in ring 3, or NIL."
   (let ((b (%user-read space address 8)))
-    (and b (%le b 0 8))))
+    (and b (%u64 b 0))))
 
 (defun %user-u32 (space address)
   (let ((b (%user-read space address 4)))
-    (and b (+ (aref b 0) (ash (aref b 1) 8) (ash (aref b 2) 16) (ash (aref b 3) 24)))))
+    (and b (%u32 b 0))))
 
 (defun %user-write-u32 (space address value)
   (let ((b (make-array 4 :element-type '(unsigned-byte 8))))
@@ -306,12 +306,6 @@ not mapped or longer than LIMIT."
         (when (> (- a address) limit) (return nil))))))
 
 ;;; Loading
-
-(defun %le (bytes start count)
-  "The little-endian unsigned integer of COUNT bytes of BYTES from START."
-  (let ((value 0))
-    (dotimes (k count value)
-      (setq value (logior value (ash (aref bytes (+ start k)) (* 8 k)))))))
 
 (defun %map-user-range (space start end)
   "Maps zeroed pages for ring 3 over [START, END) where none is mapped; NIL when memory runs out."
@@ -498,23 +492,23 @@ the mappings made, the path its PT_INTERP names (or NIL), whether PT_GNU_STACK a
 executable stack, and the bias added to its addresses.  With KEY, the file's real path, a page that
 lies wholly in one segment's file bytes is not written now: its mapping's source is the file, and
 it is filled on first touch through the page cache (D93)."
-  (unless (and (>= (length bytes) 64) (= (%le bytes 0 4) %+elf-magic+)
+  (unless (and (>= (length bytes) 64) (= (%u32 bytes 0) %+elf-magic+)
                (= (aref bytes 4) %+elfclass64+) (= (aref bytes 5) %+elfdata2lsb+))
     (error "Not a 64-bit little-endian ELF file."))
-  (unless (= (%le bytes 18 2) %+em-x86-64+)
+  (unless (= (%u16 bytes 18) %+em-x86-64+)
     (error "Not an x86-64 ELF file."))
-  (unless (member (%le bytes 16 2) '(2 3))
+  (unless (member (%u16 bytes 16) '(2 3))
     (error "Not an executable: neither ET_EXEC nor ET_DYN."))
-  (let* ((dynamic (= (%le bytes 16 2) %+et-dyn+))
-         (phoff (%le bytes 32 8)) (phentsize (%le bytes 54 2)) (phnum (%le bytes 56 2))
+  (let* ((dynamic (= (%u16 bytes 16) %+et-dyn+))
+         (phoff (%u64 bytes 32)) (phentsize (%u16 bytes 54)) (phnum (%u16 bytes 56))
          (headers '()) (low nil) (phdr nil) (top 0) (interp nil) (exec-stack t)
          (pages (make-hash-table)))      ; page -> the union of its segments' protections
     (when (> (+ phoff (* phnum phentsize)) (length bytes))
       (error "The program headers lie outside the file."))
     (dotimes (i phnum)
       (let ((h (+ phoff (* i phentsize))))
-        (push (list (%le bytes h 4) (%le bytes (+ h 4) 4) (%le bytes (+ h 8) 8) (%le bytes (+ h 16) 8)
-                    (%le bytes (+ h 32) 8) (%le bytes (+ h 40) 8))
+        (push (list (%u32 bytes h) (%u32 bytes (+ h 4)) (%u64 bytes (+ h 8)) (%u64 bytes (+ h 16))
+                    (%u64 bytes (+ h 32)) (%u64 bytes (+ h 40)))
               headers)))
     (setq headers (nreverse headers))
     (dolist (h headers)
@@ -580,7 +574,7 @@ it is filled on first touch through the page cache (D93)."
                            (unless (= protection 7) (%protect-pages space page (+ page 4096) protection))
                            (push (%make-vma page (+ page 4096) protection) maps)))))
                  pages)
-        (values (+ (%le bytes 24 8) bias) (if phdr (+ phdr bias) 0) phnum top maps interp exec-stack bias)))))
+        (values (+ (%u64 bytes 24) bias) (if phdr (+ phdr bias) 0) phnum top maps interp exec-stack bias)))))
 
 (defconstant %+stack-top+ #x7FFFFFFFF000 "The top of a program's stack (ring 3).")
 (defconstant %+stack-bytes+ (* 8 1024 1024) "The size of a program's stack mapping (RLIMIT_STACK's usual).")
@@ -1200,13 +1194,13 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
   "Linux's struct statx (256 bytes) for the struct stat bytes STAT (D88)."
   (let ((b (make-array 256 :element-type '(unsigned-byte 8) :initial-element 0)))
     (%put-u32 b 0 %+statx-basic-stats+)                      ; stx_mask
-    (%put-u32 b 4 (%le stat 56 4))                           ; stx_blksize
-    (%put-u32 b 16 (%le stat 16 4))                          ; stx_nlink
-    (%put-u32 b 28 (%le stat 24 2))                          ; stx_mode (16 bits; the next field 0)
-    (%put-u64 b 32 (%le stat 8 8))                           ; stx_ino
-    (%put-u64 b 40 (%le stat 48 8))                          ; stx_size
-    (%put-u64 b 48 (%le stat 64 8))                          ; stx_blocks
-    (dolist (o '(64 80 96 112)) (%put-u64 b o (%le stat 88 8))) ; atime, btime, ctime, mtime: st_mtime
+    (%put-u32 b 4 (%u32 stat 56))                           ; stx_blksize
+    (%put-u32 b 16 (%u32 stat 16))                          ; stx_nlink
+    (%put-u32 b 28 (%u16 stat 24))                          ; stx_mode (16 bits; the next field 0)
+    (%put-u64 b 32 (%u64 stat 8))                           ; stx_ino
+    (%put-u64 b 40 (%u64 stat 48))                          ; stx_size
+    (%put-u64 b 48 (%u64 stat 64))                          ; stx_blocks
+    (dolist (o '(64 80 96 112)) (%put-u64 b o (%u64 stat 88))) ; atime, btime, ctime, mtime: st_mtime
     (%put-u32 b 140 1)                                       ; stx_dev_minor, as st_dev
     b))
 
@@ -2299,7 +2293,7 @@ continued (D92); 0 with WNOHANG while none has; -ECHILD without one."
                (when (/= new 0)
                  (let ((b (%user-read space new 32)))
                    (unless b (return-from %sys-sigaction (- %+efault+)))
-                   (let ((action (list (%le b 0 8) (%le b 8 8) (%le b 16 8) (logandc2 (%le b 24 8) %+unblockable+))))
+                   (let ((action (list (%u64 b 0) (%u64 b 8) (%u64 b 16) (logandc2 (%u64 b 24) %+unblockable+))))
                      (call-with-mutex
                       (process-lock process)
                       (lambda ()
@@ -2372,12 +2366,12 @@ before, which its sigreturn restores.  -EINTR, or -EFAULT when MASK could not be
         (let ((b (%user-read space new 24)))
           (cond ((null b) (- %+efault+))
                 ((%on-altstack-p task sp) (- %+eperm+))
-                ((logtest (%le b 8 4) %+ss-disable+)
+                ((logtest (%u32 b 8) %+ss-disable+)
                  (setf (%task-altstack-flags task) %+ss-disable+ (%task-altstack-sp task) 0 (%task-altstack-size task) 0)
                  0)
-                ((< (%le b 16 8) 2048) (- %+enomem+))
-                (t (setf (%task-altstack-sp task) (%le b 0 8)
-                         (%task-altstack-size task) (%le b 16 8)
+                ((< (%u64 b 16) 2048) (- %+enomem+))
+                (t (setf (%task-altstack-sp task) (%u64 b 0)
+                         (%task-altstack-size task) (%u64 b 16)
                          (%task-altstack-flags task) 0)
                    0))))))
 
@@ -2491,29 +2485,29 @@ to keep RAX as restored."
     (let ((i 0))
       (dolist (offset %*sigcontext-registers*)
         (unless (= offset 152)
-          (%frame-set frame offset (%le b (+ 40 (* 8 i)) 8)))
+          (%frame-set frame offset (%u64 b (+ 40 (* 8 i)))))
         (incf i)))
     ;; RFLAGS: the bits a program may change (CF PF AF ZF SF TF DF OF AC), IF on
-    (%frame-set frame 152 (logior #x202 (logand (%le b (+ 40 (* 8 17)) 8) #x40DD5)))
-    (let ((fpstate (%le b (+ 40 184) 8)))
+    (%frame-set frame 152 (logior #x202 (logand (%u64 b (+ 40 (* 8 17))) #x40DD5)))
+    (let ((fpstate (%u64 b (+ 40 184))))
       (unless (eql fpstate 0)
         (let ((image (%user-read space fpstate 512)))
           (unless image
             (%process-end process nil %+sigsegv+)
             (return-from %sys-sigreturn nil))
-          (%put-u32 image 24 (logand (%le image 24 4) #xFFFF))   ; MXCSR: no reserved bit, or FXRSTOR faults
+          (%put-u32 image 24 (logand (%u32 image 24) #xFFFF))   ; MXCSR: no reserved bit, or FXRSTOR faults
           (%put-u32 image 28 0)
-          (dotimes (i 128) (%mem-set32 (+ (- block 512) (* 4 i)) (%le image (* 4 i) 4))))))
+          (dotimes (i 128) (%mem-set32 (+ (- block 512) (* 4 i)) (%u32 image (* 4 i)))))))
     (call-with-mutex
      (process-lock process)
      (lambda ()
-       (setf (%task-mask task) (logandc2 (%le b 296 8) %+unblockable+))
+       (setf (%task-mask task) (logandc2 (%u64 b 296) %+unblockable+))
        (%signal-update-locked task)))
     (unless (%on-altstack-p task (%frame-word frame 160))
-      (if (logtest (%le b 24 4) %+ss-disable+)
+      (if (logtest (%u32 b 24) %+ss-disable+)
           (setf (%task-altstack-flags task) %+ss-disable+)
-          (when (>= (%le b 32 8) 2048)
-            (setf (%task-altstack-sp task) (%le b 16 8) (%task-altstack-size task) (%le b 32 8)
+          (when (>= (%u64 b 32) 2048)
+            (setf (%task-altstack-sp task) (%u64 b 16) (%task-altstack-size task) (%u64 b 32)
                   (%task-altstack-flags task) 0))))
     (%frame-set frame 128 %+frame-sigreturn+)
     t))
@@ -2736,13 +2730,13 @@ or the group is orphaned (D92)."
 line being edited goes to readers when canonical mode ends."
   (call-with-mutex (%tty-lock terminal)
                    (lambda ()
-                     (setf (%tty-iflag terminal) (%le b 0 4)
-                           (%tty-oflag terminal) (%le b 4 4)
-                           (%tty-cflag terminal) (%le b 8 4)
-                           (%tty-lflag terminal) (%le b 12 4)
+                     (setf (%tty-iflag terminal) (%u32 b 0)
+                           (%tty-oflag terminal) (%u32 b 4)
+                           (%tty-cflag terminal) (%u32 b 8)
+                           (%tty-lflag terminal) (%u32 b 12)
                            (%tty-cc terminal) (%octet-subseq b 17 36))
                      (cond (flush (setf (%tty-queue terminal) '() (%tty-line terminal) '()))
-                           ((and (not (logtest (%le b 12 4) %+icanon+)) (%tty-line terminal))
+                           ((and (not (logtest (%u32 b 12) %+icanon+)) (%tty-line terminal))
                             (setf (%tty-queue terminal)
                                   (append (%tty-queue terminal)
                                           (list (coerce (reverse (%tty-line terminal))
@@ -2766,7 +2760,7 @@ line being edited goes to readers when canonical mode ends."
                          (put b)))
         (%+tiocswinsz+ (let ((b (%user-read space argument 8)))
                          (if b
-                             (progn (setf (%tty-rows terminal) (%le b 0 2) (%tty-columns terminal) (%le b 2 2)) 0)
+                             (progn (setf (%tty-rows terminal) (%u16 b 0) (%tty-columns terminal) (%u16 b 2)) 0)
                              (- %+efault+))))
         (%+tiocgpgrp+ (if (%user-write-u32 space argument (%tty-pgrp terminal)) 0 (- %+efault+)))
         (%+tiocspgrp+ (let ((pgrp (%user-u32 space argument)))
@@ -2807,8 +2801,8 @@ NANOSECONDS (NIL: without a limit) for one, in slices of 10 ms; -EINTR when a si
         (flet ((look ()
                  (let ((ready 0))
                    (dotimes (k count ready)
-                     (let* ((fd (%int32 (%le b (* 8 k) 4)))
-                            (events (%le b (+ (* 8 k) 4) 2))
+                     (let* ((fd (%int32 (%u32 b (* 8 k))))
+                            (events (%u16 b (+ (* 8 k) 4)))
                             (d (and (>= fd 0) (%process-fd process fd)))
                             (state (cond ((< fd 0) 0) ((null d) %+pollnval+) (t (%fd-poll-state d))))
                             (revents (logand state (logior events %+poll-always+))))
@@ -2856,7 +2850,7 @@ NANOSECONDS (NIL: without a limit) for one, in slices of 10 ms; -EINTR when a si
 (defun %eventfd-write (process descriptor bytes)
   (if (< (length bytes) 8)
       (- %+einval+)
-      (let ((value (%le bytes 0 8)))
+      (let ((value (%u64 bytes 0)))
         (if (= value #xFFFFFFFFFFFFFFFF)
             (- %+einval+)
             (progn (call-with-mutex (process-lock process)
@@ -2873,10 +2867,10 @@ NANOSECONDS (NIL: without a limit) for one, in slices of 10 ms; -EINTR when a si
                (cond ((and (/= op %+epoll-ctl-del+) (null b)) (- %+efault+))
                      ((= op %+epoll-ctl-add+) (if entry
                                                   (- %+eexist+)
-                                                  (progn (push (list fd (%le b 0 4) (%le b 4 8) 0) (%fdes-interest epoll)) 0)))
+                                                  (progn (push (list fd (%u32 b 0) (%u64 b 4) 0) (%fdes-interest epoll)) 0)))
                      ((null entry) (- %+enoent+))
                      ((= op %+epoll-ctl-del+) (setf (%fdes-interest epoll) (remove entry (%fdes-interest epoll))) 0)
-                     ((= op %+epoll-ctl-mod+) (setf (second entry) (%le b 0 4) (third entry) (%le b 4 8) (fourth entry) 0) 0)
+                     ((= op %+epoll-ctl-mod+) (setf (second entry) (%u32 b 0) (third entry) (%u64 b 4) (fourth entry) 0) 0)
                      (t (- %+einval+))))))))
 
 (defun %epoll-ready (process epoll)
