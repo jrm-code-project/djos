@@ -1736,7 +1736,7 @@ and three kernel exports.
 
 **Status.** Accepted; stage 1 built (2026-12-12, validation-kernel-and-compiler.md). Stage 2's
 rule is D96, and stage 2 is under way: address-space creation, `user-map` and `user-map-frame`
-are Lisp, then `user-unmap`, `user-protect` and `user-unshare`, then `address-space-free` and `address-space-fork`, then `user-copy`, then the region exports (`regions.lisp`), then thread areas (`%thread-create-any`) (2026-12-12). What stays in the kernel from stage 2's list: the frame pool, `dma-allocate` (the genesis unit calls it) and `map-mmio` (it shares `:map-range` with the boot page tables). Stage 3 waits on a decision of its own.
+are Lisp, then `user-unmap`, `user-protect` and `user-unshare`, then `address-space-free` and `address-space-fork`, then `user-copy`, then the region exports (`regions.lisp`), then thread areas (`%thread-create-any`) (2026-12-12). What stays in the kernel from stage 2's list: the frame pool, `dma-allocate` (the genesis unit calls it) and `map-mmio` (it shares `:map-range` with the boot page tables). Stage 3's decision is D97 (loading-and-self-hosting.md): the old compiler's path retires first.
 
 **Context.** `kernel.lisp` is about 8,000 lines of LAP. With inline LAP (D94), CLC code can run the
 few instructions a routine needs, and clc-asm already assembles all of `kernel.lisp` (test

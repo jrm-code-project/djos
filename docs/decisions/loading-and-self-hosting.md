@@ -320,3 +320,99 @@ needed more than 2 GiB.
 - Linked code must stay within 2 GiB of the bottom of the boot heap. Its code and the DMA pool
   are carved from the bottom up, so this holds.
 - The loaders still do not check that a REL32 fits.
+
+## D97. The old compiler's path retires: CLC and genesis are the only Lisp on the target (D41, D37, D95)
+
+**Status.** Accepted (2026-12-12); in progress.
+
+**Context.** Two Lisp paths reach the target:
+- **CLC (D38):** the genesis unit, warm modules from the initrd, the listener disk, images
+  (D65-D68), self-hosting (D42, D48).
+- **The old cross-compiler** (`compiler.lisp`, a Lisp subset, with `packages.lisp` for its reader,
+  printer and evaluator). It drives:
+  - the OS session on `djos.img`, with its storage stack in the subset (`storage.lisp`,
+    `vmbus.lisp`, `pathnames.lisp`, `fasl-loader.lisp`);
+  - the cold image and the warm bundle (D41: `cold.lisp`, `cold/`, `warm/`, `fasl-writer.lisp`,
+    `cold-fasload.lisp`);
+  - library FASLs (`lib/`);
+  - D37's interim images;
+  - the KERNEL suite's probes.
+
+Nothing in CLC's build needs the old path:
+- `djos-clc` depends only on `djos-constants` and `djos-let`;
+- the only call into the old compiler from the kernel's build is `fasl-bytes`, which embeds a test
+  function that genesis kernels do not have.
+
+Every user-facing piece has a CLC successor:
+- the listener disk replaces the session;
+- genesis and the initrd replace the cold and warm load;
+- `save-lisp-and-die` replaces D37's images;
+- the runtime's drivers replace the subset's storage stack.
+
+The old path costs every kernel change:
+- about 5,000 lines of host code;
+- two disk builds;
+- the KERNEL (108 tests), OS-QEMU (15) and COMPILER (7) suites.
+
+It also holds D95 stage 3 back. The console's line discipline, the COFF/FASL loader and the test
+exports exist mostly for it, so while it lives they must stay in kernel text, or be kept twice.
+
+**Options.**
+1. **Retire the old path.**
+2. **Move it to CLC.** That would rebuild the listener, which exists.
+3. **Freeze it with its own copies.** The kernel keeps every routine it uses, and each change keeps
+   it working.
+
+**Decision.** Option 1, in this order, each step its own commit with the affected tests:
+1. **Port the kernel's own coverage to CLC-QEMU probes** before anything is removed. Of the KERNEL
+   suite's tests, those that test the kernel rather than the old compiler:
+   - `exception-panics`, `stack-overflow-without-console`, `heap-exhaustion-is-reported`;
+   - `on-target-collection`, `gc-count`, `gc-scans-past-strings`, `generation-promotion`,
+     `old-to-young-roots`, `large-vectors-go-old`, `generational-counters`,
+     `first-object-table`;
+   - `crc32-and-string-address`, `boot-info-and-resolve-name`, `driver-primitives`;
+   - the card mark of `mutation-has-card-mark` (COMPILER).
+
+   A check CLC-QEMU already makes is cited, not duplicated. The console kernel's input and
+   framebuffer checks (`os-keyboard-and-framebuffer`, `os-vmbus-keyboard-ring`,
+   `os-vhdx-boots-without-ps2`, `os-reboot-resets-the-machine`) move to the listener disk.
+2. **The listener disk becomes the default boot.**
+   - `build.lisp` stops writing `djos.img`/`djos.vhdx` and `build/cold/`.
+   - `run-qemu.ps1`/`run-qemu.sh` and `run-hyperv.ps1` boot the genesis disks by default and lose
+     `-Cold`.
+   - `test-hyperv.ps1` is replaced by `test-hyperv-genesis.ps1`.
+   - `docs/GETTING-STARTED.md` and `docs/LOADING.md` describe only the genesis path.
+3. **Delete the old path:**
+   - the compiler, `packages.lisp` and the COMPILER suite;
+   - `os.lisp`'s session;
+   - the subset's storage stack, `fasl-loader.lisp`, `lib/` and `build/lib.fasl`;
+   - `cold.lisp`, `cold/`, `warm/`, `fasl-writer.lisp`, `cold-fasload.lisp`;
+   - the KERNEL and OS-QEMU tests that tested them.
+
+   Host-side builders that CLC's disks use stay, with their tests moved to a host suite:
+   - `disk-image.lisp`, `vhdx.lisp`, `data-disk.lisp`, `elf-image.lisp`;
+   - the keymap tables, the font;
+   - `sysraw.lisp`, whose templates the kernel uses.
+4. **D95 stage 3 proper:**
+   - The kernel routines only the old path used are deleted: the line discipline, `:load-fasl`
+     and `:load-bundle`'s FASL path if genesis does not use it, D37's image routines, and exports
+     no CLC primitive names.
+   - What remains that Lisp can run (console input, the parts of the loader the genesis unit
+     needs) moves into the runtime as stage 2 moved the page tables.
+   - The kernel keeps D95's list: the UEFI stage, the entry text, `:irq-common`/`:isr-common`,
+     the scheduler's switch, `:klock`, the collector and allocation traps, `image-install`,
+     the frame pool, `dma-allocate` and `map-mmio`.
+
+The old compiler is not kept frozen: the git history holds it (the last commit before step 3).
+
+**Consequences.**
+- One Lisp on the target, one boot path to document and test, and a smaller kernel.
+- D37 and D41 become history. Their sections stay, and their index rows say "superseded by D97"
+  once step 3 lands.
+- The KERNEL suite shrinks to the kernel's own host checks (image layout, exports) or goes. Its
+  target checks live in CLC-QEMU.
+- The full run gets shorter.
+- Lost: a second, independent compiler that cross-checked the kernel apart from CLC. Step 1's
+  probes are meant to keep what that check was worth.
+- The specs that describe the old path need passes, as the steps land: COLD.md, FASL.md,
+  SAVE-RESTORE.md 8, DATA-DISK.md's REPL commands, and README's dependency table.
