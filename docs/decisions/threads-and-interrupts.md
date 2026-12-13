@@ -1917,3 +1917,24 @@ There is no report protocol, no hot plug (devices attached after `usb-start` are
 repeat, and no interrupts.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D107. Static space and the arena are no-execute (STRATEGY.md M9 hardening; OS.md 9; D70)
+**Problem.** Every page the kernel maps for itself was writable and executable. A wild jump into the
+heap, or a jump to data an attacker had written there, would execute it.
+
+**Decision.** The Lisp heap never holds code. Compiled code is linked into the boot heap (the genesis
+unit) and the DMA pool (`fasload`); closures and functions point there. So once `:interrupt-setup`
+has turned EFER.NXE on, it sets XD on every 2 MiB page from static space's start to the end of
+generation 4 (rounded down), then reloads CR3.
+- Only present 2 MiB leaves are marked; a 1 GiB page would be left alone.
+- The physmap aliases the same tables, so the heap is no-execute there too.
+- Without NX (CPUID.80000001h:EDX[20] clear) nothing changes.
+- A jump into the heap or static space is now a page fault (#PF with the I/D bit). On a thread other
+  than thread 0 it ends that thread (D79); on thread 0 it is a panic, as any exception there is.
+
+**Not yet.** Code is still writable: the DMA pool holds both code and device buffers. The boot heap
+holds both code and stacks, so stacks stay executable. OS.md 9's R-X code, written through a
+temporary writable alias, needs code in pages of its own. That is the next step: a code area separate
+from the DMA pool.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.

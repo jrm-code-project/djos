@@ -511,6 +511,8 @@ parked directly under the thread-list lock. NMI is never used for IPIs.
 - Code placement in immobile space is RWX during load and not remapped. A
   later hardening step may map immobile code R-X and use a temporary writable
   alias for the loader; this does not change any addresses in the specification.
+  Built so far (D107): static space and the arena, which never hold code, are
+  no-execute.
 - Guard pages (THREADS.md 5) are 4 KiB not-present mappings inside the 2 MiB
   physmap pages: the map splits that 2 MiB region into 512 4 KiB entries on
   first guard creation.

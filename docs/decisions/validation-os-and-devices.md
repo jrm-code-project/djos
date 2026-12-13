@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Heap no-execute (D107, 2026-12-13; M9 hardening): CLC-QEMU `data-no-execute` (5 checks, WHPX, 14 s).
+  - A RET in the DMA pool returns.
+  - The same byte in a heap octet vector, called on another thread, and a call to NIL's words in static
+    space each end their thread with exception 14; thread 0 goes on.
+  - Against the kernel before D107 the test fails as it should: the heap's RET returns, and NIL's words
+    are exception 6.
+  - The first draft jumped into `make-array`'s array header rather than its octet vector.
+  - Full suite with `--selfhost` passed, 0 failures: CONSTANTS 152, GC-SIM 28, GC-GEN-SIM 192,
+    SYSRAW 47, DISK 127, CLC 265; CLC-QEMU 34 + 209 + 242 + 187 + 181; CLC-SELFHOST
+    disk-fixed-point 2, genesis-disk-fixed-point 3, runtime-build-fixed-point 51.
 - USB keyboards (D106, 2026-12-13; M9): CLC-QEMU `usb-keyboard` (6 checks, WHPX, 16 s).
   - The listener disk booted with `qemu-xhci`, `usb-kbd` and `usb-mouse`, and the listener said
     "xHCI at 0:2.0, 8 ports, 2 devices; KEYBOARD; MOUSE".

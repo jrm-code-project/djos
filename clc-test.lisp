@@ -564,6 +564,39 @@ the stack running into what lies below its guard page; and a vector bigger than 
     (is (search "DJOS: arena exhausted" exhausted) "~A" exhausted)
     (is (not (search "KS-HUGE" exhausted)))))
 
+(test data-no-execute
+  "D107: static space and the arena are no-execute.  A RET written into the DMA pool runs and returns;
+the same byte in an octet vector on the heap, called from another thread, is a page fault that ends
+that thread only (D79), and so is a jump into static space (NIL's words)."
+  (let ((output (boot-split '((in-package "DJOS-CL-USER")
+                              (defun call-address (address)
+                                (djos-system::%lap ((:rax address :raw)) nil (call :rax)) :returned)
+                              (defun call-octets (octets)
+                                (djos-system::%lap ((:rax octets)) nil (add :rax 1) (call :rax)) :returned)
+                              (let ((a (djos-system::%dma-allocate 4096)))
+                                (djos-system::%mem-set8 a #xC3)
+                                (format t "~&NX-DMA ~S~%" (call-address a)))
+                              (let ((octets (djos-system::%make-octets 16)))
+                                (dotimes (i 16) (djos-system::%octet-set octets i #xC3))
+                                (format t "~&NX-HEAP ~S ~S~%"
+                                        (djos-system::join-thread (djos-system::make-thread (lambda () (call-octets octets)))
+                                                                  :default :died)
+                                        (djos-system::%octet-ref octets 0)))
+                              (format t "~&NX-STATIC ~S~%"
+                                      (djos-system::join-thread
+                                       (djos-system::make-thread (lambda () (call-address #.djos-constants:+nil-address+)))
+                                       :default :died))
+                              (format t "~&NX-AFTER ~S~%" (+ 1 2))))))
+    (is (search "NX-DMA :RETURNED" output) "~A" output)
+    (is (search "NX-HEAP :DIED 195" output) "~A" output)
+    (is (search "NX-STATIC :DIED" output) "~A" output)
+    ;; both by a page fault at the call's target (without D107, the heap's RET returns and NIL's words
+    ;; are an invalid opcode)
+    (is (= 2 (let next ((p (search "DJOS: a thread took exception 14" output)) (n 0))
+               (if p (next (search "DJOS: a thread took exception 14" output :start2 (1+ p)) (1+ n)) n)))
+        "~A" output)
+    (is (search "NX-AFTER 3" output) "~A" output)))
+
 (test kernel-lock-sections
   "Lisp code holding the kernel lock (D96), on four CPUs: interrupts are off inside a section and
 back on after it, nested or not; an error inside is signalled again outside, a THROW leaves the
