@@ -892,6 +892,16 @@ come from running off the end of the stack (OS.md 4.6), so the handler cannot us
 
 (defconstant +ist-bytes+ 16384)
 
+(defconstant +lock-stack-reserve-bytes+ (* 16 1024)
+  "OS.md 4.6: the last bytes of a thread's control stack that a first :KLOCK refuses to start in
+(the thread has overflowed): the deepest path under the kernel lock, a collection from the
+allocation trap, needs well under a kilobyte.")
+
+(defconstant +interrupt-stack-reserve-bytes+ (* 20 1024)
+  "OS.md 4.6: the last bytes of a thread's control stack in which :IRQ-COMMON ends the thread instead
+of handling the interrupt there.  More than +LOCK-STACK-RESERVE-BYTES+, so that a handler that takes
+the kernel lock is never refused it.")
+
 (defun descriptor-table-setup ()
   "Installs a GDT (null, 64-bit code #x08, data #x10, TSS #x18), a TSS whose IST 1 is a stack of
 +IST-BYTES+, and an IDT whose first 32 vectors push their number and jump to :ISR-COMMON, which
@@ -1019,25 +1029,88 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
                          (jae :isr-14-panic)
                          (pop :rcx)
                          (pop :rax)
-                         (lea :rsi (@ :stack-overflow))
-                         ;; another thread's overflow ends that thread only (:TRAP-RECOVER)
-                         (push :rax)
-                         (cmp :qword ,(interrupt-field :scheduler) 0)
-                         (je :isr-14-message)
-                         (mov :rax ,(cpu-field :current-thread))
-                         (cmp :rax ,(interrupt-field :thread-zero))
-                         (je :isr-14-message)
-                         (lea :rsi (@ :thread-stack-overflow))
-                         (:label :isr-14-message)
-                         (pop :rax)
-                         (call :serial-puts)
-                         (jmp :trap-recover)
+                         (jmp :stack-overflow-end)
                          (:label :isr-14-panic)
                          (pop :rcx)
                          (pop :rax)
                          (:label :isr-14-user)))
                    (push ,vector) (jmp :isr-common)))
                (integer-range 0 *exception-vectors*))
+    ;; STACK-OVERFLOW-END: the running thread ran out of stack (a page fault in its guard, or
+    ;; :STACK-RESERVE-CHECK at a first :KLOCK or in :IRQ-COMMON); it holds no lock of the kernel's.
+    ;; An interrupt whose delivery or handling it cut short is acknowledged first (no Lisp code
+    ;; runs with a vector in service, so any in-service vector is that one), then the thread ends,
+    ;; or thread 0 resumes at its guard (:TRAP-RECOVER).  Interrupts are off.
+    (:label :stack-overflow-end)
+    (call :eoi-in-service)
+    (lea :rsi (@ :stack-overflow))
+    ;; another thread's overflow ends that thread only (:TRAP-RECOVER)
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :stack-overflow-message)
+    (mov :rax ,(cpu-field :current-thread))
+    (cmp :rax ,(interrupt-field :thread-zero))
+    (je :stack-overflow-message)
+    (lea :rsi (@ :thread-stack-overflow))
+    (:label :stack-overflow-message)
+    (call :serial-puts)
+    (jmp :trap-recover)
+    ;; STACK-RESERVE-CHECK (OS.md 4.6): RAX = a reserve in bytes: RAX = 1 when the caller's RSP lies
+    ;; in that many last bytes of the running thread's control stack (thread 0's before the
+    ;; scheduler starts), else 0; RSP anywhere else (another stack, a thread without a guard) gives
+    ;; 0.  The kernel's own paths on a thread's stack (an interrupt's frame and handler, everything
+    ;; under the kernel lock, the collector included) need much less than the reserves, so a thread
+    ;; that enters them inside one is ended before they start, never in the middle of them.
+    ;; Clobbers RCX.
+    (:label :stack-reserve-check)
+    (push :rax)
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :stack-reserve-thread-zero)
+    (mov :rcx ,(cpu-field :current-thread))
+    (mov :rcx (@ (+ :rcx ,(thread-offset :control-stack-guard))))
+    (jmp :stack-reserve-guard)
+    (:label :stack-reserve-thread-zero)
+    (mov :rcx ,(console :guard))
+    (:label :stack-reserve-guard)
+    (test :rcx :rcx)
+    (je :stack-reserve-none)
+    (add :rcx #x200000)                  ; the stack's end, just above its guard
+    (lea :rax (@ (+ :rsp 16)))           ; the caller's RSP
+    (sub :rax :rcx)
+    (cmp :rax (@ :rsp))                  ; unsigned: below the stack's end is not in the reserve
+    (pop :rax)
+    (mov :eax 0)
+    (jae :stack-reserve-done)
+    (mov :eax 1)
+    (:label :stack-reserve-done)
+    (ret)
+    (:label :stack-reserve-none)
+    (pop :rax)
+    (xor :eax :eax)
+    (ret)
+    ;; EOI-IN-SERVICE: an EOI for each vector in service in this CPU's local APIC (at most 16).
+    ;; Clobbers RAX, RCX and RDX.
+    (:label :eoi-in-service)
+    (cmp :qword ,(interrupt-field :lapic-mode) 0)
+    (je :eoi-in-service-done)
+    (mov :edx 16)
+    (:label :eoi-in-service-scan)
+    (mov :ecx #x100)                     ; ISR, 8 registers of 32 vectors
+    (:label :eoi-in-service-register)
+    (call :lapic-read)
+    (test :eax :eax)
+    (jne :eoi-in-service-eoi)
+    (add :ecx #x10)
+    (cmp :ecx #x180)
+    (jb :eoi-in-service-register)
+    (jmp :eoi-in-service-done)
+    (:label :eoi-in-service-eoi)
+    (mov :ecx #xB0)
+    (xor :eax :eax)
+    (call :lapic-write)
+    (sub :edx 1)
+    (jne :eoi-in-service-scan)
+    (:label :eoi-in-service-done)
+    (ret)
     (:label :stack-overflow) (:data :asciz ,(crlf "DJOS: stack overflow"))
     (:label :thread-stack-overflow) (:data :asciz ,(crlf "DJOS: a thread's stack overflowed; the thread ends"))
     ;; [RSP] = vector, then the error code for the vectors that have one, then RIP: reports the
@@ -2128,6 +2201,12 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (push 0)
     ,@(mapcar (lambda (register) `(push ,register)) '(:rbx :rdx :rcx :rax))
     (cld)
+    ;; OS.md 4.6: an interrupt taken in the last +INTERRUPT-STACK-RESERVE-BYTES+ of a thread's stack
+    ;; ends the thread (its vector acknowledged) before the handler uses more of it
+    (mov :eax ,+interrupt-stack-reserve-bytes+)
+    (call :stack-reserve-check)
+    (test :eax :eax)
+    (jne :stack-overflow-end)
     (mov :eax 1)                         ; the runlight shows S (D83)
     (call :runlight-show)
     (mov :rax (@ (+ :rsp ,(frame-offset :vector))))
@@ -2723,6 +2802,13 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :rcx ,(cpu-field :self))
     (cmp :rcx ,(interrupt-field :kernel-lock))
     (je :klock-again)
+    ;; OS.md 4.6: a first acquisition inside the stack's reserve is a stack overflow, taken before
+    ;; anything is held, so that no collection or allocation runs into the guard halfway
+    (mov :eax ,+lock-stack-reserve-bytes+)
+    (call :stack-reserve-check)
+    (test :eax :eax)
+    (jne :stack-overflow-end)
+    (mov :rcx ,(cpu-field :self))
     (:label :klock-try)
     (xor :eax :eax)
     (lock (cmpxchg ,(interrupt-field :kernel-lock) :rcx))

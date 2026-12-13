@@ -564,6 +564,75 @@ the stack running into what lies below its guard page; and a vector bigger than 
     (is (search "DJOS: arena exhausted" exhausted) "~A" exhausted)
     (is (not (search "KS-HUGE" exhausted)))))
 
+(test stack-guards
+  "The guard-page audit (OS.md 4.6, D114), on two CPUs.  A thread whose stack runs out ends alone,
+wherever it runs out: in Lisp code (recursion, with and without consing, and APPLY of a list longer
+than the stack), entering a collection or the allocation trap within +LOCK-STACK-RESERVE-BYTES+ of the
+stack's end (the kernel lock refuses to start there, so no collection runs into the guard halfway and
+leaves the world stopped), or taking an interrupt within +INTERRUPT-STACK-RESERVE-BYTES+ of it (the
+handler ends the thread and acknowledges the vector).  A collection well above the reserve runs.
+Afterwards the timer still ticks, threads still run, the heap verifies and only thread 0 is left."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (defun sg-low () (- (djos-system::%control-stack-high) #x200000))
+             (defun sg-edge (margin f)
+               ;; recurses until the frame lies MARGIN bytes above the stack's end, then calls F
+               (if (> (- (djos-system::%frame-pointer) (sg-low)) margin)
+                   (let ((r (sg-edge margin f))) r)
+                   (funcall f)))
+             (defun sg-run (f)
+               (djos-system::join-thread (djos-system::make-thread f) :default :died))
+             (defun sg-deep (n) (+ 1 (sg-deep (+ n 1))))
+             (defun sg-cons-deep (n) (cons (make-array 3) (sg-cons-deep (+ n 1))))
+             (format t "~&SG-GC ~S~%"
+                     (mapcar (lambda (margin)
+                               (sg-run (lambda () (sg-edge margin (lambda () (djos-system::%gc 0) :ok)))))
+                             '(65536 4096 512 128 32)))
+             (format t "~&SG-CONS ~S~%"
+                     (mapcar (lambda (margin)
+                               (sg-run (lambda () (sg-edge margin (lambda () (length (make-list 300000)))))))
+                             '(65536 4096 128)))
+             ;; between the two reserves: no lock is taken, only the timer's interrupts arrive
+             (format t "~&SG-INTERRUPT ~S~%"
+                     (sg-run (lambda () (sg-edge 18432 (lambda () (let ((s 0)) (dotimes (i 20000000) (setq s (logxor s i))) :ok))))))
+             (format t "~&SG-LISP ~S~%"
+                     (list (sg-run (lambda () (sg-deep 0)))
+                           (sg-run (lambda () (sg-cons-deep 0)))
+                           (sg-run (lambda () (length (apply #'list (make-list 400000)))))))
+             (format t "~&SG-ROUNDS ~S~%"
+                     (let ((died 0))
+                       (dotimes (round 10 died)
+                         (dolist (thread (list (djos-system::make-thread (lambda () (sg-deep 0)))
+                                               (djos-system::make-thread (lambda () (sg-cons-deep 0)))
+                                               (djos-system::make-thread (lambda () (sg-deep 0)))))
+                           (when (eq (djos-system::join-thread thread :default :died) :died)
+                             (incf died))))))
+             (let ((t0 (djos-system::%timer-ticks)))
+               (sleep 1/5)
+               (format t "~&SG-TICKS ~D~%" (- (djos-system::%timer-ticks) t0)))
+             (format t "~&SG-WORK ~S~%"
+                     (mapcar #'djos-system::join-thread
+                             (mapcar (lambda (i)
+                                       (djos-system::make-thread
+                                        (lambda () (let ((s 0)) (dotimes (j 100000 s) (incf s (length (list i j))))))))
+                                     '(1 2 3 4))))
+             (djos-system::%gc 0)
+             (format t "~&SG-VERIFY ~S~%SG-THREADS ~D~%"
+                     (djos-system::%gc-verify) (djos-system::%interrupt-field 88)))
+           :timeout 300 :qemu-arguments '("-smp" "2"))))
+    (is (search "SG-GC (:OK :DIED :DIED :DIED :DIED)" output) "~A" output)
+    (is (search "SG-CONS (300000 :DIED :DIED)" output) "~A" output)
+    (is (search "SG-INTERRUPT :DIED" output) "~A" output)
+    (is (search "SG-LISP (:DIED :DIED :DIED)" output) "~A" output)
+    (is (search "SG-ROUNDS 30" output) "~A" output)
+    (is (< 100 (or (output-number "SG-TICKS" output) 0)) "~A" output)
+    (is (search "SG-WORK (200000 200000 200000 200000)" output) "~A" output)
+    (is (search "SG-VERIFY 0" output) "~A" output)
+    (is (eql 1 (output-number "SG-THREADS" output)) "~A" output)
+    (is (not (search "DJOS: stack overflow" output)) "~A" output)
+    (is (search "DJOS: compiled code returned" output))))
+
 (test data-no-execute
   "D107, D108: static space, the arena and the DMA pool's buffers are no-execute, and code memory is
 read-only.  A RET in code memory (%CODE-ALLOCATE), written through its alias, runs and returns; the

@@ -288,6 +288,14 @@ Page faults at addresses within a thread's guard pages (THREADS.md 5):
 GC.md does **not** use page protection for write barriers (it uses the card
 table), so page faults on heap addresses are always errors.
 
+Implementation (D114, the guard-page audit): each control stack has one 2 MiB
+unmapped guard below it; there is no binding or alien stack. A fault in it
+ends the thread (thread 0 halts: no soft guard, no `control-stack-exhausted`
+yet). The kernel's own work on a thread's stack never reaches the guard: a
+first kernel-lock acquisition within 16 KiB of the stack's end, or an
+interrupt within 20 KiB of it, is an overflow taken before that work starts,
+and an interrupt cut short is acknowledged.
+
 ---
 
 ## 5. Interrupt Discipline and the Garbage Collector

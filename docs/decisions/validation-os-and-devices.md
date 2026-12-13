@@ -5,6 +5,21 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Guard-page audit (D114, 2026-12-13; M9 hardening): CLC-QEMU `stack-guards` (11 checks, WHPX, 13 s, `-smp 2`).
+  - Threads recursed to a set distance above their stack's end, then called `(%gc 0)`. 64 KiB above
+    the end the collection ran (`:OK`). At 4096, 512, 128 and 32 bytes each thread ended alone.
+    Before the change, a collection 192 bytes above the end faulted in the guard inside the collector
+    and the machine hung with the world stopped.
+  - `make-list` of 300,000 conses near the end gives `(300000 :DIED :DIED)`.
+  - A thread that spins 18 KiB above the end (between the two reserves, so only the timer's
+    interrupts arrive) ends: `:DIED`. The unchanged kernel let it finish (`:OK`).
+  - Lisp overflows end the thread too: plain recursion, consing recursion, and APPLY of a
+    400,000-element list.
+  - 30 overflows in 10 rounds all ended their threads. Afterwards the timer ticked, four threads
+    worked, `%gc-verify` gave 0 and one thread was left.
+  - Also passed: the whole run (`--selfhost`), CLC-QEMU 891 checks in 5 shards with no failures,
+    `kernel-stops`, `threads`, `threads-smp`, `threads-and-signals` and `network-threads` among them,
+    and CLC-SELFHOST `disk-fixed-point`, `genesis-disk-fixed-point` and `runtime-build-fixed-point`.
 - VT-d tables outside the domain (D113, 2026-12-13; M9 hardening): CLC-QEMU `iommu` (16 checks, WHPX, 17 s).
   - The root table lies outside the DMA pool (`TABLES-OUTSIDE T`).
   - An AHCI read with the root table as its buffer left the table as it was, and gave one fault

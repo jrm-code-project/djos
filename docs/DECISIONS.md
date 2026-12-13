@@ -143,6 +143,7 @@ subject, or in a new file listed here.
 | D111 | virtio-net and virtio-blk accept VIRTIO_F_ACCESS_PLATFORM when offered, so their DMA goes through D110's domain | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D112 | The listener calls `iommu-start` (silent without a DMAR table) before starting USB | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D113 | The VT-d tables are frames of the frame pool, which the domain does not map | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D114 | Guard-page audit (built): the kernel lock (16 KiB) and `:irq-common` (20 KiB) refuse to start within a reserve above a thread's guard, so an overflow ends the thread before kernel work starts, with any in-service vector acknowledged; an overflow is not yet a Lisp condition | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

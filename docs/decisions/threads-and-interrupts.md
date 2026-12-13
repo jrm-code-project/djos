@@ -2069,3 +2069,59 @@ lock): identity-mapped memory that the domain does not map. `iommu-status` gives
 address (`:root`).
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D114. Guard-page audit: a thread that runs out of stack inside the kernel ends before the kernel starts, not halfway (STRATEGY.md M9 hardening; OS.md 4.6; THREADS.md 5; D45, D79)
+**Problem.** The audit went through every stack and the memory around it:
+
+| Stack | Size | Below it | On overflow |
+|---|---|---|---|
+| thread 0 (the listener's) | the kernel's `stack-bytes` | a 2 MiB unmapped page (console field `:guard`) | page fault on IST 1; "DJOS: stack overflow"; `:trap-recover` halts, since nothing arms the REPL guard (static root slots 6-8) any more |
+| other threads, ring-3 threads' kernel stacks | 2 MiB (`+thread-stack-bytes+`) | a 2 MiB unmapped page (thread field `:control-stack-guard`) | page fault on IST 1; the thread ends (D79) |
+| per-CPU IST 1 (`#DF`, `#PF`), idle and exit stacks | 16 KiB, 16 KiB, and the rest of the block's first 4 KiB | each other, in the per-CPU block (entry area) | none; their use is bounded and small |
+| per-CPU entry stack (TSS.RSP0, D85) | 4 KiB | the entry area | none; holds one frame while the entry code moves it |
+| ring 3 programs' stacks (D86) | 8 MiB mapping | unmapped or another mapping, 4 KiB apart (`process-map-next`) | the program's SIGSEGV |
+
+No Lisp code can jump the 2 MiB guard. A function's frame is a few hundred bytes and is written from
+the top. APPLY and MULTIPLE-VALUE-CALL push arguments one at a time, and the tail-call copy writes
+only where arguments already lay. The binding chain and catch blocks live in frames, and the values
+buffer is bounded (`+values-slots+`). OS.md 4.6's binding-stack and alien-stack guards have no
+counterpart.
+
+The guard page is correct only where the overflow happens in Lisp code. The kernel runs on the
+thread's stack too: an interrupt's frame and `:irq-common`, the allocation trap and the collection it
+starts under the kernel lock, and every kernel service. A thread whose stack ran out in there was
+ended in the middle, like a Lisp overflow. Recursing to 192 bytes above a thread's stack end and
+calling `(%gc 0)` faulted in the guard inside the collector. The thread ended with the world
+stopped, and the machine hung. An interrupt whose frame or handler ran into the guard ended the
+thread with its vector still in service in the local APIC, which blocks that vector and every
+vector of a lower priority on that CPU.
+
+**Decision.** The kernel refuses to start its work in the last part of a thread's stack, instead of
+running into the guard partway through.
+- `:stack-reserve-check` (RAX = a reserve in bytes) tells whether RSP lies within that many bytes
+  above the running thread's guard. Thread 0's guard is console field `:guard` before the scheduler
+  starts.
+- A first `:klock` (not a recursive one) checks `+lock-stack-reserve-bytes+` (16 KiB) before it
+  takes the lock. Every collection and every allocation slow path starts under the lock, and the
+  deepest of them uses well under 1 KiB.
+- `:irq-common` checks `+interrupt-stack-reserve-bytes+` (20 KiB) right after it pushes its frame.
+  This reserve is the larger, so that a handler that takes the kernel lock is never refused it.
+- A failed check is a stack overflow, taken while the thread holds nothing. So is a fault in the
+  guard. Both go through `:stack-overflow-end`, which acknowledges every in-service vector
+  (`:eoi-in-service`; no Lisp code runs with one in service), reports, and goes to `:trap-recover`:
+  another thread ends, thread 0 resumes at an armed guard or halts.
+
+The last 16-20 KiB of a stack are therefore Lisp's only while no interrupt arrives and no lock is
+taken. A thread that reaches them is out of stack, whichever of the three ways notices first. An
+interrupt cut short this way is consumed: a timer tick or an edge-triggered device event is lost, and
+a level-triggered line interrupts again. Drivers wait with deadlines.
+
+**Not done (the next step of OS.md 4.6).** An overflow still ends a thread, and on thread 0, where
+the listener runs its forms, halts the machine. OS.md 4.6 has the soft guard signal
+`control-stack-exhausted` (a STORAGE-CONDITION) on the thread's own stack, with headroom, and re-arm
+once the stack unwinds. That needs a limit Lisp code reaches before the reserve: a not-present
+4 KiB page above it, from splitting the stack's last 2 MiB page, or a check in each function's
+entry, against a limit in the thread block that the handler lowers and the unwind restores. The
+guard pages of the per-CPU stacks stay out too: their use is bounded and they share one 2 MiB page.
+
+**Result.** See validation-os-and-devices.md, 2026-12-13.
