@@ -658,3 +658,33 @@ files whole (D50), through the mount handlers.
   synced, and two shared mappings of one file overwrite each other's bytes at sync.
 - The file's other changes in between are kept only outside the mapped bytes.
 - No executable mappings yet (`protect-memory-region` on the region can make them).
+
+## D99. Image-only disks: a boot volume holding only the kernel an image carries and the image (SAVE-RESTORE.md 9.6; D65, D67, D68; M8)
+**Problem.** Booting an image still took a genesis disk: its kernel, its initrd and the boot-volume
+files the initrd loads (D98), with the image beside them or on the data disk. STRATEGY's first next
+action asked for a disk holding only `\EFI\BOOT\BOOTX64.EFI` and `\djos.core`.
+
+**Decision.** Such a disk is made on the host from a saved image. Neither the kernel nor genesis
+changes.
+- **The kernel.** A version 3 image's last frame is the kernel it was saved under (D68). That file
+  becomes the disk's `\EFI\BOOT\BOOTX64.EFI`, so the kernel the disk starts is the image's own
+  and no hand-over happens. A version 2 image is refused: it names no kernel.
+- **The builder.** `build-image-disk!` (clc-genesis.lisp) checks the image's frames (`image-frames`:
+  magic, order, CRC-32, `DJOSCORE`) and writes a GPT disk, raw and VHDX, with one FAT32 ESP of at
+  least 64 MiB holding the two files. `make-image-disk.lisp` takes `\djos.core` from the data disk's
+  VHDX (or a file) and writes `build/image/djos-image.{img,vhdx}`. `run-qemu.ps1 -Image` and
+  `run-qemu.sh --image` boot it.
+- **The boot.** The listener kernel's ESP stage finds no `\warm.bundle` and stages none (flags bit 0
+  clear). It still reads its own file. Its image search finds `\djos.core` on its own volume, or
+  the first such file on any volume, and genesis boots it (D67).
+
+**Limitations.**
+- No fallback: an image that cannot boot leaves genesis with `no initrd was staged`, after it says
+  why it refused the image.
+- The image is still an LFB1 bundle beside the kernel, not SAVE-RESTORE.md 3's single PE file, and
+  the target cannot write such a disk yet.
+- Another FAT volume's `\djos.core` (the data disk's) may be found first. The search keeps the
+  firmware's handle order.
+
+**Result.** See the validation bullet of 2026-12-13: CLC-QEMU `genesis-disk-image` boots the image
+it saved on the data disk from an image-only disk, with no data disk attached.

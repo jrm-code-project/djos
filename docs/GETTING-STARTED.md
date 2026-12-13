@@ -349,6 +349,15 @@ disk, even one rebuilt since: the image carries its kernel and starts it.
 `(delete-file "/data/djos.core")` goes back to the initrd. [LOADING.md](LOADING.md)
 section 6 has more.
 
+A saved session can also be a disk of its own, with no initrd: quit QEMU, then
+
+```powershell
+.\run-qemu.ps1 -Image -Build   # make-image-disk.lisp: build\image\djos-image.{img,vhdx} from
+                               # \djos.core on the data disk, then boot it
+```
+
+The image-only disk holds just the kernel the image carries and the image.
+
 ### 4.6 Linux programs
 
 The listener runs static or dynamically linked x86-64 Linux programs in ring 3

@@ -8,6 +8,10 @@
 #   ./run-qemu.sh --headless        no window: the console is the serial port in this terminal
 #   ./run-qemu.sh --quicklisp       boot build/genesis/djos-genesis-quicklisp.img instead (ASDF, UIOP
 #                                   and the Quicklisp client loaded before the listener starts)
+#   ./run-qemu.sh --image           boot build/image/djos-image.img, the image-only disk (M8): the
+#                                   kernel and \djos.core, no initrd; make-image-disk.lisp writes it
+#                                   (when missing, or with --build) from the djos.core that
+#                                   (save-lisp-and-die "/data/djos.core") left on the data disk
 #   ./run-qemu.sh --data-disk PATH  use PATH as the data disk (default data/djos-data.vhdx)
 #   ./run-qemu.sh --no-data-disk    without the data disk
 #
@@ -25,6 +29,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 image="$here/build/genesis/djos-genesis.img"
 build=no
+image_only=no
 display=""
 data="$here/data/djos-data.vhdx"
 while [ $# -gt 0 ]; do
@@ -32,15 +37,20 @@ while [ $# -gt 0 ]; do
         --build) build=yes ;;
         --headless) display="-display none" ;;
         --quicklisp) image="$here/build/genesis/djos-genesis-quicklisp.img" ;;
+        --image) image="$here/build/image/djos-image.img"; image_only=yes ;;
         --genesis) ;;
         --data-disk) shift; data="$1" ;;
         --no-data-disk) data="" ;;
-        *) echo "usage: $0 [--build] [--headless] [--quicklisp] [--data-disk PATH | --no-data-disk]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--build] [--headless] [--quicklisp | --image] [--data-disk PATH | --no-data-disk]" >&2; exit 2 ;;
     esac
     shift
 done
 
-if [ "$build" = yes ] || [ ! -f "$image" ]; then
+if [ "$image_only" = yes ]; then
+    if [ "$build" = yes ] || [ ! -f "$image" ]; then
+        sbcl --dynamic-space-size 4096 --noinform --non-interactive --load "$here/make-image-disk.lisp"
+    fi
+elif [ "$build" = yes ] || [ ! -f "$image" ]; then
     sbcl --noinform --non-interactive --load "$here/build.lisp"
 fi
 

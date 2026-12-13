@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard.
 
+- Image-only disks (D99, 2026-12-13; M8). `build-image-disk!` writes a disk holding only the
+  kernel a version 3 image carries and the image; `make-image-disk.lisp` makes one from the data
+  disk's `\djos.core`. CLC-QEMU `genesis-disk-image` (35 checks, 9 new, WHPX): after the save
+  under the handed-over kernel, the host reads `djos.core` off the data disk, finds disk A's kernel
+  as its last frame, and boots an image-only disk with no data disk. There is no
+  `warm bundle staged`, hand-over or `initrd of`. `image of` appears, the session's definitions are
+  back, the compiler works and `(quit)` ends the listener. The script's VHDX path ran against the
+  repository's data disk, which holds no image, and stopped with its message.
 - The runtime from the boot volume (D98 part 3, 2026-12-13): M6's exit. A listener disk's initrd
   holds genesis's modules through `fat`, then `/boot/zz-volume.fasl` and the listener unit; the later
   modules, the stage-0 compiler, its source and (Quicklisp disk) ASDF, UIOP and the client are files

@@ -171,6 +171,13 @@ outlives the disk that made it (DECISIONS.md D68). A damaged image is reported a
 initrd loads instead. You can also put an image on a disk's boot volume as
 `\warm.bundle`, in place of the initrd.
 
+An image also makes a disk by itself. `make-image-disk.lisp` (on the host) takes
+`\djos.core` from the data disk, or the file `cl-user::*image*` names, and writes
+`build/image/djos-image.img` and `.vhdx`: a FAT32 boot volume holding only
+`\EFI\BOOT\BOOTX64.EFI`, the kernel the image carries, and `\djos.core`. The kernel finds
+no initrd, stages the image from its own volume and boots it (`run-qemu.ps1 -Image`). Such a
+disk cannot fall back: if its image cannot boot, genesis stops with `no initrd was staged`.
+
 The boot then calls `my-main`. Without `:toplevel`, the image starts the listener.
 Devices and mounts are found again at startup: mount volumes in your toplevel, as the
 listener does. `*init-hooks*` run before the toplevel, and `*save-hooks*` before the save.

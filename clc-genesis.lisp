@@ -127,6 +127,68 @@ in its initrd."
       (djos-disk-image:write-vhdx vhdx disk)
       (values image vhdx))))
 
+;;; ---- image-only disks (M8): the kernel and an image, nothing else
+
+(defun image-frames (image)
+  "The frames of the LFB1 image octets IMAGE, a list of (start . size) of each frame's data, after
+checking each frame's magic, index and CRC-32 and that IMAGE is a DJOSCORE image."
+  (flet ((u32 (o) (djos-disk-image::get-integer image o 4)))
+    (let ((frames '()))
+      (do ((p 0) (index 0 (1+ index)))
+          ((>= p (length image)))
+        (let ((size (u32 (+ p 4))))
+          (unless (and (<= (+ p 16) (length image)) (= (u32 p) #x3142464C))
+            (error "Frame ~D of the image has no LFB1 magic." index))
+          (unless (<= (+ p 16 size) (length image)) (error "Frame ~D of the image is truncated." index))
+          (unless (= (u32 (+ p 8)) index) (error "The image's frames are out of order at ~D." index))
+          (unless (= (djos-disk-image::crc32 image (+ p 16) (+ p 16 size)) (u32 (+ p 12)))
+            (error "Frame ~D of the image fails its CRC-32." index))
+          (push (cons (+ p 16) size) frames)
+          (setf p (+ p 16 size))))
+      (setf frames (nreverse frames))
+      (unless (and frames (string= "DJOSCORE" (map 'string #'code-char (subseq image (car (first frames)) (+ (car (first frames)) 8)))))
+        (error "Not a DJOS image."))
+      frames)))
+
+(defun image-kernel (image)
+  "The EFI file of the kernel the image octets IMAGE carries: the last frame of a version 3 image
+(D68).  A version 2 image carries none: an error."
+  (let* ((frames (image-frames image))
+         (header (car (first frames)))
+         (version (djos-disk-image::get-integer image (+ header 8) 8)))
+    (unless (= version 3)
+      (error "A version ~D image carries no kernel; save it again under a listener kernel." version))
+    (let ((kernel (subseq image (car (car (last frames))) (+ (car (car (last frames))) (cdr (car (last frames)))))))
+      (unless (and (= (aref kernel 0) (char-code #\M)) (= (aref kernel 1) (char-code #\Z)))
+        (error "The image's last frame is not an EFI file."))
+      kernel)))
+
+(defun build-image-disk! (image directory &key (name "djos-image"))
+  "Writes DIRECTORY/NAME.img and DIRECTORY/NAME.vhdx, an image-only disk: its FAT32 volume holds only
+the kernel IMAGE carries, as \\EFI\\BOOT\\BOOTX64.EFI, and IMAGE as \\djos.core (*IMAGE-FILE*).  The
+kernel finds no initrd, stages the image from its own volume and boots it under itself (D67, D68).
+IMAGE is the image's octets or a pathname; returns the two pathnames."
+  (let* ((image (if (typep image '(vector (unsigned-byte 8)))
+                    image
+                    (with-open-file (in image :element-type '(unsigned-byte 8))
+                      (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8))))
+                        (read-sequence b in)
+                        b))))
+         (kernel (image-kernel image))
+         (directory (uiop:ensure-directory-pathname directory))
+         (raw (merge-pathnames (format nil "~A.img" name) directory))
+         (vhdx (merge-pathnames (format nil "~A.vhdx" name) directory))
+         ;; the files, their directories and FAT32's overhead, and at least FAT32's smallest volume
+         (size-mib (max 64 (+ 16 (ceiling (* 11/10 (+ (length image) (length kernel))) (* 1024 1024)))))
+         (disk (djos-disk-image:make-disk-image (list (cons "EFI/BOOT/BOOTX64.EFI" kernel)
+                                                      (cons (string-left-trim "\\" *image-file*) image))
+                                                :size-mib size-mib)))
+    (ensure-directories-exist raw)
+    (with-open-file (out raw :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
+      (write-sequence disk out))
+    (djos-disk-image:write-vhdx vhdx disk)
+    (values raw vhdx)))
+
 ;;; ---- talking to the listener over QEMU's serial port (TCP: file character devices take no input
 ;;; on Windows)
 
@@ -625,7 +687,8 @@ Hyper-V's generation 2) and answers on COM1."
 disk B, whose kernel differs, finds the image there (the UEFI stage searches every volume), starts the
 kernel the image carries (A's) and hands it the image, which genesis boots instead of the initrd: what
 the session defined is there, the compiler works and the listener mounts /data/ again.  Saved again
-there, the image still carries A's kernel, so A boots it without a hand-over.  A \\djos.core that is
+there, the image still carries A's kernel, so A boots it without a hand-over; so does an image-only
+disk (BUILD-IMAGE-DISK!: that kernel and that image, nothing else; M8).  A \\djos.core that is
 not an image is reported and the initrd boots as usual."
   (let* ((directory (merge-pathnames "djos-genesis-image-disk/" (uiop:temporary-directory)))
          (disk-a (build-genesis-disk! directory :name "djos-genesis-image-a"))
@@ -673,6 +736,29 @@ not an image is reported and the initrd boots as usual."
              (has output "at /data/")
              (has output "\"djos\")")                 ; OVMF may have written NvVars there too
              (has output "DJOS: saved image /data/djos.core, "))
+           ;; 2b. an image-only disk (M8): that image and the kernel it carries, no initrd, no data disk
+           (let* ((core (djos-disk-image:read-disk-file
+                         (with-open-file (in data :element-type '(unsigned-byte 8))
+                           (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))
+                         "djos.core"))
+                  (only (build-image-disk! core directory :name "djos-genesis-image-only"))
+                  (output (listener-session only '("(list (image-greeting \"only\") *second-boot* (gethash \"key\" *table*))"
+                                                   "(funcall (compile nil '(lambda (x) (* x 3))) 14)"
+                                                   "(quit)")
+                                            :port (djos-kernel::qemu-port 45956) :timeout 900)))
+             (is (equalp (image-kernel core) (djos-disk-image:read-disk-file
+                                              (with-open-file (in disk-a :element-type '(unsigned-byte 8))
+                                                (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))
+                                              "EFI/BOOT/BOOTX64.EFI"))
+                 "the image saved under the started kernel carries disk A's kernel")
+             (has output "DJOS: image staged, ")
+             (lacks output "DJOS: warm bundle staged")
+             (lacks output handover)
+             (has output "DJOS: genesis: image of ")
+             (lacks output "DJOS: genesis: initrd of")
+             (has output "(\"hello only from (:SAVED 42)\" :YES VALUE)")
+             (has output (format nil "14)~%42"))
+             (has output "DJOS: listener done"))
            ;; 3. disk A: the image saved under the started kernel carries A's kernel, so A boots it
            ;; itself
            (let ((output (session disk-a 45948 '("(list (image-greeting \"A\") *second-boot*)"

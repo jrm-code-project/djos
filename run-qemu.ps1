@@ -14,6 +14,10 @@
 #                               (DECISIONS.md D45)
 #   .\run-qemu.ps1 -Accel tcg   run on QEMU's emulator instead of the Windows Hypervisor Platform
 #                               (the default is $env:DJOS_QEMU_ACCEL, else whpx)
+#   .\run-qemu.ps1 -Image       boot build\image\djos-image.img, the image-only disk (M8): the kernel and
+#                               \djos.core, no initrd; make-image-disk.lisp writes it (when missing, or
+#                               with -Build) from the djos.core that (save-lisp-and-die
+#                               "/data/djos.core") left on the data disk
 #   -Genesis                    still accepted: the listener disk is the default (D97)
 #
 # The window shows the framebuffer console and takes the keyboard (PS/2); the serial console is
@@ -31,6 +35,7 @@ param(
     [switch]$Headless,
     [switch]$Genesis,
     [switch]$Quicklisp,
+    [switch]$Image,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
     [int]$MemoryMB = 2048,
@@ -41,9 +46,15 @@ param(
     [string]$Accel = $(if ($env:DJOS_QEMU_ACCEL) { $env:DJOS_QEMU_ACCEL } else { 'whpx' })
 )
 $ErrorActionPreference = 'Stop'
-$image = Join-Path $PSScriptRoot $(if ($Quicklisp) { 'build\genesis\djos-genesis-quicklisp.img' } else { 'build\genesis\djos-genesis.img' })
+$image = Join-Path $PSScriptRoot $(if ($Image) { 'build\image\djos-image.img' } elseif ($Quicklisp) { 'build\genesis\djos-genesis-quicklisp.img' } else { 'build\genesis\djos-genesis.img' })
 
-if ($Build -or -not (Test-Path $image)) {
+if ($Image) {
+    if ($Build -or -not (Test-Path $image)) {
+        # the image comes from the data disk, so it must not be in use
+        sbcl --dynamic-space-size 4096 --noinform --non-interactive --load (Join-Path $PSScriptRoot 'make-image-disk.lisp')
+        if ($LASTEXITCODE -ne 0) { throw "building the image disk failed ($LASTEXITCODE)" }
+    }
+} elseif ($Build -or -not (Test-Path $image)) {
     sbcl --noinform --non-interactive --load (Join-Path $PSScriptRoot 'build.lisp')
     if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 }
