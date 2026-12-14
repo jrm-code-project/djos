@@ -662,7 +662,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   '((%*madt* . :unknown) (%*genesis-modules* . 0) (%*name-scratch*)
     (%*hv-hypercall* . 0) (%*hv-input* . 0) (%*hv-simp* . 0) (%*hv-message* . 0) (%*hv-monitor* . 0)
     (%*hv-connection* . 0) (%*hv-next-gpadl* . 1) (%*hv-keyboard*) (%*hv-offers*) (%*hv-siefp* . 0)
-    (%*hv-keyboard-rings*) (%*vmbus-state* . :unknown) (%*keyboard-routed*)
+    (%*hv-keyboard-rings*) (%*vmouse-channel*) (%*vmbus-state* . :unknown) (%*keyboard-routed*)
     (%*console-line*) (%*console-after-cr*) (%*console-vector* . 0) (%*console-event-flag*)
     (%*keyboard-state* . 0) (%*vkbd-ring* . 0) (%*vkbd-mask* . 0) (%*usb-input-poll*) (%*xhci*) (%*iommu*) (%*intx-vectors*)
     (%*interface*) (%*netvsc-nic*) (%*block-devices* . :unknown) (%*volumes*) (%*lfs-mounts*) (%*ntfs-mounts*) (%*mounts*)

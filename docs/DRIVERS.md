@@ -285,6 +285,18 @@ specification).
 
 ---
 
+## 7b. Hyper-V synthetic mouse (VMBus) — implemented
+
+`mouse-start` opens class `CFA8B69E-5B4A-4CC0-B98B-8BA1A1F3F95A` on demand.
+Over in-band pipe data it requests SynthHID 2.0, waits for approval and
+acknowledges the initial device information. The fixed seven-byte report has
+a button byte, absolute little-endian X and Y (0..32767) and a wheel delta.
+`mouse.lisp` scales the axes to the requested screen size and delivers left,
+right and middle buttons through the same hooks as PS/2. Wheel and extra
+buttons are ignored. See D127 and `test-hyperv-genesis.ps1`.
+
+---
+
 ## 8. xHCI and USB HID
 
 Needed on hardware without PS/2; P1.

@@ -5,7 +5,7 @@
 #   .\run-hyperv.ps1              build the disks if missing, create or refresh the VM, start it and
 #                                 attach this terminal to its serial console; (quit) ends the listener
 #                                 and the VM is turned off
-#   .\run-hyperv.ps1 -Window      also open the VM window (vmconnect): the screen and the keyboard
+#   .\run-hyperv.ps1 -Window      also open the VM window (vmconnect): screen, keyboard and mouse
 #   .\run-hyperv.ps1 -Build       rebuild first
 #   .\run-hyperv.ps1 -Quicklisp -Network   boot the Quicklisp disk instead
 #                                 (djos-genesis-quicklisp.vhdx): the listener with ASDF and Quicklisp
@@ -75,7 +75,7 @@ if ($SelfHost -and -not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB 
 $vmDirectory = Join-Path $PSScriptRoot 'build\hyperv'
 $disk = Join-Path $vmDirectory "$Name.vhdx"
 $pipeName = "$Name-com1"
-$DataDisk = [IO.Path]::GetFullPath($DataDisk)
+$DataDisk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDisk)
 $useData = -not ($NoDataDisk -or $Remove -or $Attach)
 $dataOnly = $MountData -or $DismountData -or $ResetDataDisk
 

@@ -107,7 +107,7 @@ try {
         Check ($c -match 'found no problems') 'chkdsk finds no problems' $c
     }
 
-    Write-Host 'The listener under Hyper-V: the synthetic keyboard and /data/'
+    Write-Host 'The listener under Hyper-V: synthetic keyboard, mouse and /data/'
     Remove-VM -Name $Name -Force
     $null = New-VM -Name $Name -Generation 2 -MemoryStartupBytes 2048MB -NoVHD
     Get-VMNetworkAdapter -VMName $Name | Remove-VMNetworkAdapter
@@ -164,6 +164,31 @@ try {
         $p3 = Read-Until "`n* " $p2 60
         $r = $text.ToString().Substring([Math]::Max(0, $p2))
         Check ($p3 -ge 0 -and $r -match '\(([1-9][0-9]*) :VMBUS\)') 'the VMBus keyboard interrupts on the console vector' $r
+        function Listener-Result([string]$form) {
+            $from = $text.Length
+            Send-Com $form
+            if ((Read-Until "`n* " $from 10) -lt 0) { throw "No prompt: $($text.ToString().Substring($from))" }
+            $text.ToString().Substring($from)
+        }
+        $mouse = Get-CimAssociatedInstance -InputObject $vmc -ResultClassName Msvm_SyntheticMouse
+        $r = Listener-Result '(and (mouse-start :width 1024 :height 768) (not (null djos-system::%*vmouse-channel*)))'
+        Check ($r -match '(?m)^T\r?$') 'the synthetic mouse negotiates SynthHID' $r
+        if ($r -match '(?m)^T\r?$') {
+            $null = Listener-Result '(defvar *events* nil)'
+            $null = Listener-Result '(progn (add-mouse-hook (lambda (x y b) (push (list x y b) *events*))) t)'
+            $null = Invoke-CimMethod -InputObject $mouse -MethodName SetAbsolutePosition -Arguments @{ HorizontalPosition = 256; VerticalPosition = 384 }
+            $null = Invoke-CimMethod -InputObject $mouse -MethodName ClickButton -Arguments @{ ButtonIndex = [uint32]1 }
+            $null = Invoke-CimMethod -InputObject $mouse -MethodName ClickButton -Arguments @{ ButtonIndex = [uint32]2 }
+            $r = Listener-Result '(reverse *events*)'
+            Check ($r -match '\(256 384 1\) \(256 384 0\) \(256 384 2\) \(256 384 0\)') 'absolute mouse position and left/right clicks reach hooks' $r
+            $r = Listener-Result '(and (mouse-stop) (null (mouse-position)))'
+            Check ($r -match '(?m)^T\r?$') 'the mouse stops' $r
+            $null = Invoke-CimMethod -InputObject $mouse -MethodName ClickButton -Arguments @{ ButtonIndex = [uint32]1 }
+            $null = Listener-Result '(mouse-start :width 512 :height 384)'
+            $null = Invoke-CimMethod -InputObject $mouse -MethodName SetAbsolutePosition -Arguments @{ HorizontalPosition = 512; VerticalPosition = 192 }
+            $r = Listener-Result '(multiple-value-list (mouse-position))'
+            Check ($r -match '\(256 96 0 1\)') 'restart scales to new bounds without replaying clicks' $r
+        }
         $start = $text.Length
         foreach ($b in $latin1.GetBytes("(quit)`r")) { $pipe.Write([byte[]]@($b), 0, 1); $pipe.Flush(); Start-Sleep -Milliseconds 2 }
         $null = Read-Until 'compiled code returned' $start 60

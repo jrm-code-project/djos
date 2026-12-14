@@ -73,7 +73,7 @@ $arguments = @(
     '-accel', $Accel
 )
 if (-not $NoDataDisk) {
-    $DataDisk = [IO.Path]::GetFullPath($DataDisk)
+    $DataDisk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDisk)
     if (-not (Test-Path $DataDisk)) {
         $lispPath = $DataDisk -replace '\\', '/'
         sbcl --noinform --non-interactive --eval "(defparameter cl-user::*data-disk* `"$lispPath`")" `

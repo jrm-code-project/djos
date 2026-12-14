@@ -3,7 +3,18 @@
 Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules. Each entry is one verified implementation step, newest first and dated.
 
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
-the cold and warm loads, and the synthetic keyboard.
+the cold and warm loads, and the synthetic keyboard and mouse.
+
+- Data disk paths (2026-12-13). With the process directory different from
+  PowerShell's location, both launchers resolved relative `-DataDisk` paths
+  in the latter, including a nonexistent file, and preserved absolute paths.
+  A read-only Windows mount confirmed the WineMine executable's pinned hash.
+
+- Hyper-V mouse (D127, 2026-12-13). `test-hyperv-genesis.ps1` passed 22 checks.
+  `Msvm_SyntheticMouse` moved the pointer and clicked left and right; guest
+  hooks saw the coordinates, presses and releases. After stop and restart at
+  half size, the next move scaled correctly without replaying a stopped click.
+  CLC-QEMU `ps2-mouse-winemine` passed all 13 checks.
 
 - A PS/2 mouse (D124, 2026-12-13). CLC-QEMU `ps2-mouse-winemine` (13 checks): QEMU's PS/2 mouse
   plays Wine's Minesweeper.

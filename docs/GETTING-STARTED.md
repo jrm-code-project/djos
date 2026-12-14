@@ -449,6 +449,10 @@ VMBus keyboard instead ([DRIVERS.md](DRIVERS.md) section 7a). The boot prints
 `DJOS: VMBus keyboard ready` once it is set up. The window's *Clipboard > Type
 clipboard text* works too. Section 4.1 describes the keyboard layout.
 
+The VM window also supplies the synthetic mouse. Win32 GUI programs start
+it automatically. At the listener, use `(mouse-start)` and `(mouse-position)`
+to read the pointer coordinates, button mask and report count.
+
 - **Ctrl+]** detaches the terminal; the VM keeps running. `.\run-hyperv.ps1 -Attach`
   reattaches it.
 - **`(quit)`** ends the listener. When the boot ends (`(quit)`, a saved image, or an
@@ -485,7 +489,7 @@ Options of `run-hyperv.ps1`:
 | Option | Effect |
 |--------|--------|
 | `-Build` | Rebuild before booting |
-| `-Window` | Also open the VM window (vmconnect): the screen and the keyboard |
+| `-Window` | Also open the VM window (vmconnect): screen, keyboard and mouse |
 | `-NoConsole` | Don't attach the terminal |
 | `-Attach` | Only attach the terminal to the running VM |
 | `-Remove` | Turn the VM off and delete it |
@@ -551,7 +555,7 @@ another).
 `--lap`, `--selfhost`) and how to run a single suite.
 
 Two scripts test DJOS under Hyper-V, each in its own VM, from an elevated PowerShell:
-- `.\test-hyperv-genesis.ps1` tests StorVSC, the synthetic keyboard, the `/data/` volume
+- `.\test-hyperv-genesis.ps1` tests StorVSC, the synthetic keyboard and mouse, the `/data/` volume
   shared with Windows and its check by `chkdsk`;
 - `.\test-hyperv-network.ps1` (needs the internet) tests NetVSC: DHCP, DNS and HTTP, then
   a quickload onto the StorVSC disk and a saved image booted from it.

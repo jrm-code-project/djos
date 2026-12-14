@@ -96,7 +96,7 @@
         (setq %*w-screen* canvas)
         (when fb (start-canvas-flusher canvas :interval 1/30))
         (%w-recompose)
-        ;; the PS/2 mouse, when there is one, moves the pointer and clicks (D124)
+        ;; The PS/2 or Hyper-V mouse moves the pointer and clicks (D124, D127).
         (when (and fb (mouse-start :width (canvas-width canvas) :height (canvas-height canvas)))
           (add-mouse-hook #'%w-mouse-hook)
           (multiple-value-bind (x y) (mouse-position) (set-canvas-cursor canvas x y)))

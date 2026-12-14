@@ -2499,6 +2499,17 @@ for boot, collection or preemption.
   `%boot-info` is a constant like `%interrupt-state`. Later units still link
   at run time, and the disk and image formats are unchanged.
 
+## D127. The Hyper-V synthetic mouse (D124, DRIVERS.md 7b)
+
+`mouse-start` prefers the synthetic channel when offered, falling back to the
+i8042. The channel uses the existing VMBus packet transport with its inbound
+interrupt masked. A thread waits on the write index, leaving the console's
+keyboard interrupt routing alone. Both transports feed `%mouse-update`, so
+Win32 and other hook clients need no device-specific input path.
+
+Keep the negotiated channel for the boot, not in saved images. `mouse-stop`
+joins the reader; a restart skips reports accumulated while stopped.
+
 ## D128. Console output in Lisp (D95, D96, D97)
 
 The kernel probes COM1 and the i8042, records GOP geometry, clears the screen
