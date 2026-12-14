@@ -261,7 +261,7 @@ static rings, with deferred handlers after them.
   (state 3), with `wait_address`, `wait_value` and `wait_deadline` in its block (+#xC8, +#xD0,
   +#xD8), and switches away by `VEC_IPI_RESCHED`.
 - **Waking.** There are no wait queues: the scheduler wakes lazily. When a CPU looks for a thread
-  (`:sched-runnable`, under the scheduler lock), a blocked thread whose word changed or whose
+  (`runnable?` since D130, under the scheduler lock), a blocked thread whose word changed or whose
   deadline passed becomes running. A CPU whose only thread blocks runs its idle thread, and idle
   CPUs look on every tick. A wait may end early (a stop for a collection), so callers check again.
 - **Device vectors.** Vectors 49-239 are handed out by `:allocate-vector` (export
@@ -2498,3 +2498,17 @@ for boot, collection or preemption.
   shared scratch; `:boot-symbols` reuses the old resolver flag at static +3376.
   `%boot-info` is a constant like `%interrupt-state`. Later units still link
   at run time, and the disk and image formats are unchanged.
+
+## D128. Console output in Lisp (D95, D96, D97)
+
+The kernel probes COM1 and the i8042, records GOP geometry, clears the screen
+and reserves the shadow grid. Its own boot and panic diagnostics use only
+bounded polled COM1, not Lisp or the framebuffer. `boot.lisp` writes serial
+diagnostics independently of the warm modules. Console flag 8 distinguishes
+text output (CR before a bare LF) from byte-exact serial test output, even
+without GOP or after a graphics mode change.
+
+Once `environment.lisp` loads, streams, keyboard echo and terminal bytes use
+`%console-byte` under D96. The renderer reads the shadow rather than video
+memory, redraws only changed cells on scroll and inverts the cursor cell.
+The interrupt-time runlight is independent of this path.

@@ -446,3 +446,44 @@ the forms. The target reads them in `LAP` directly.
 This replaces D42's subset and D48's duplicate instruction work. LAP's branch
 relaxation decides instruction lengths; the fixed point is between LAP on the
 host and LAP on the target, not the retired encoder. See validation-clc.md.
+
+## D129. Restricted CLC units (D95, D115, COMPILER.md 11)
+
+`compile-unit-to-lap :restricted-stack-bytes N` accepts a closed set of
+fixed-arity DEFUNs. It emits only raw entries, not the ordinary unit loader,
+constant builder or runtime. Check expanded, analyzed IR without optimizing
+away dead branches. Admit immediate values, lexical state, local control
+flow, selected non-signalling primitives and direct calls within the unit.
+No allocation, blocking, dynamic binding, unwinding, indirect dispatch,
+generic arithmetic fallback, `%raw-call` in source or `%lap`. Unknown IR
+and instructions fail closed.
+
+The compiler checks call arity and follows emitted branches, requiring
+equal stack depths at joins. Direct calls include the callee's peak at the
+actual call-site depth. Reject recursive call cycles and any entry over
+budget. The caller supplies valid operands, sufficient stack, and exclusion
+from preemption and collection. Only under this contract may these entries
+omit D115's signalling checks and D45's pseudo-atomic yield paths. This is
+not a proof of memory safety, termination or interrupt-stack requirements.
+
+## D130. Compile kernel policy with restricted CLC (D45, D47, D65, D129)
+
+`restricted-kernel-code` in `kernel.lisp` builds one closed unit inside
+kernel text on both the host and DJOS. No warm module, heap constant,
+runtime call or inline LAP is needed. Each entry has a 1,024-byte budget;
+the calling LAP separately accounts for live registers and interrupt space.
+`restricted-call` tags word arguments and takes a tagged result in RDX.
+
+- Under the scheduler lock, `pick-thread` searches the ring and `runnable?`
+  checks wait words and unsigned deadlines. LAP still saves and switches
+  contexts, including the choice of the CPU's idle context on a zero result.
+- With the world stopped, `finish-generation` finalizes cards, resets
+  allocation regions, updates generation counts and extents, swaps old and
+  spare spaces and decides whether to cascade. `verify-heap` checks object
+  extents, references and remembered sets. Root scanning and evacuation
+  remain in LAP. `record-object` maintains the first-object table during
+  allocation, evacuation and image installation.
+- After LAP checks capacity and copies the image, `relocate-image` adjusts
+  descriptors, closure entries and versioned roots. The walkers inspect
+  tags before converting words to fixnums; arbitrary immediates retain
+  their full width. Byte payloads are never scanned as descriptors.

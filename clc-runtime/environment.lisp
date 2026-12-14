@@ -612,6 +612,74 @@ copied."
   (djos-system::%lap ((:rdi address :raw) (:rcx count :raw) (:rax value :raw)) nil
     (rep (stos :qword))))
 
+;;; Text console. Only the shadow is read during scrolling, never video memory.
+
+(defun %console-cell (column row code inverse)
+  (let* ((block (%console-block))
+         (pitch (%mem-ref32 (+ block #.(djos-constants:console-offset :stride))))
+         (base (+ (%word (+ block #.(djos-constants:console-offset :fb-base)))
+                  (* row 16 pitch) (* column 32)))
+         (glyph (+ (%console-font) (* 16 (- code 32))))
+         (fg (%mem-ref32 (+ block #.(djos-constants:console-offset :foreground))))
+         (bg (%mem-ref32 (+ block #.(djos-constants:console-offset :background))))
+         (ink (if inverse bg fg)) (paper (if inverse fg bg)))
+    (let scan ((y 0) (line base))
+      (when (< y 16)
+        (let pixels ((x 0) (bits (%mem-ref8 (+ glyph y))))
+          (when (< x 8)
+            (%mem-set32 (+ line (* x 4)) (if (= (logand bits 128) 0) paper ink))
+            (pixels (+ x 1) (+ bits bits))))
+        (scan (+ y 1) (+ line pitch))))))
+
+(defun %console-scroll (shadow cols rows clear)
+  (let next ((x 0) (y 0) (cell shadow))
+    (when (< y rows)
+      (let ((code (if (or clear (= (+ y 1) rows)) 32 (%mem-ref8 (+ cell cols)))))
+        (unless (= code (%mem-ref8 cell))
+          (%mem-set8 cell code)
+          (%console-cell x y code nil)))
+      (if (= (+ x 1) cols)
+          (next 0 (+ y 1) (+ cell 1))
+          (next (+ x 1) y (+ cell 1))))))
+
+(defun %console-grid-byte (byte)
+  (let* ((block (%console-block))
+         (shadow (%word (+ block #.(djos-constants:console-offset :shadow))))
+         (cols (%mem-ref32 (+ block #.(djos-constants:console-offset :cols))))
+         (rows (%mem-ref32 (+ block #.(djos-constants:console-offset :rows))))
+         (col (+ block #.(djos-constants:console-offset :col)))
+         (row (+ block #.(djos-constants:console-offset :row)))
+         (x (%mem-ref32 col)) (y (%mem-ref32 row))
+         (cell (+ shadow (* y cols) x)))
+    (cond ((>= byte 32)
+           (let ((code (if (> byte 126) 63 byte)))
+             (%mem-set8 cell code)
+             (%console-cell x y code nil)
+             (incf x)))
+          (t
+           (%console-cell x y (%mem-ref8 cell) nil)
+           (case byte
+             (8 (when (> x 0) (decf x)))
+             (9 (setq x (logand (+ x 8) -8)))
+             (10 (setq x cols))
+             (12 (%console-scroll shadow cols rows t) (setq x 0 y 0))
+             (13 (setq x 0)))))
+    (when (>= x cols)
+      (setq x 0)
+      (if (= (+ y 1) rows)
+          (%console-scroll shadow cols rows nil)
+          (incf y)))
+    (%word-set col x)
+    (%word-set row y)
+    (%console-cell x y (%mem-ref8 (+ shadow (* y cols) x)) t)))
+
+(defun %console-byte (byte)
+  "Keep the cursor, shadow and UART newline state consistent across writers."
+  (%with-kernel-lock
+    (let ((flags (%console-flags)))
+      (%console-serial byte flags)
+      (when (logtest flags 2) (%console-grid-byte byte)))))
+
 ;;; Physical frame pool (D89, D90, D118). All changes, including the thread
 ;;; allocator's claims at the other end of a region, hold the kernel lock.
 

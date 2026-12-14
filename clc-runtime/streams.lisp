@@ -34,13 +34,18 @@
 
 (defun synonym-stream-symbol* (s) (synonym-stream-symbol s))
 
-;;; ---- the console: output to the kernel's character device, no input yet
+;;; ---- the console: raw serial until environment.lisp installs the text renderer
+
+(defun %console-output-byte (byte)
+  (if (and (logtest (%console-flags) 8) (%symbol-ref '%console-byte 1))
+      (%console-byte byte)
+      (%write-char (code-char byte))))
 
 (defun %write-utf-8 (c)
   ;; the device takes bytes: a character from 128 up goes as its UTF-8 sequence
   (let ((code (char-code c)))
-    (flet ((out (byte) (%write-char (code-char byte))))
-      (cond ((< code #x80) (%write-char c))
+    (flet ((out (byte) (%console-output-byte byte)))
+      (cond ((< code #x80) (out code))
             ((< code #x800) (out (logior #xC0 (ash code -6))) (out (logior #x80 (logand code #x3F))))
             ((< code #x10000) (out (logior #xE0 (ash code -12))) (out (logior #x80 (logand (ash code -6) #x3F)))
              (out (logior #x80 (logand code #x3F))))
@@ -88,10 +93,6 @@ console's reader clears before it polls, since the host interrupts only when it 
   "Every keyboard layout's unshifted then shifted table, 128 entries each, in the order of
 %*KEYBOARD-LAYOUTS* (constants.lisp KEYMAP-OCTETS): a scan-code set 1 make code to a character code,
 0 for none.")
-
-(defun %console-flags ()
-  "The console block's flags (constants.lisp *CONSOLE-FIELDS*): 1 a UART, 2 a framebuffer, 4 an i8042."
-  (%mem-ref32 (+ (%static-base) #.(djos-constants:static-offset :console) #.(djos-constants:console-offset :flags))))
 
 (defun %vkbd-attach (ring mask)
   "Has the console poll the Hyper-V synthetic keyboard's inbound RING (its header page, then MASK + 1
@@ -244,9 +245,9 @@ empty line is end of file.  Returns the line's characters ending in a newline, o
                (%write-utf-8 #\Newline) (return (nreverse (cons #\Newline chars))))
               (t (setq %*console-after-cr* nil)
                  (cond ((or (= b 8) (= b 127))
-                        (when chars (pop chars) (%write-char (code-char 8)) (%write-char #\Space) (%write-char (code-char 8))))
+                        (when chars (pop chars) (%console-output-byte 8) (%console-output-byte 32) (%console-output-byte 8)))
                        ((= b 4) (when (null chars) (return :eof)))
-                       ((>= b 32) (let ((c (code-char b))) (push c chars) (%write-char c))))))))))
+                       ((>= b 32) (push (code-char b) chars) (%console-output-byte b)))))))))
 
 (defun %console-enable-input ()
   "Makes the console read typed lines (COM1, and the keyboards of a console kernel)."

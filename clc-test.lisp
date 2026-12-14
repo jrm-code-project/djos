@@ -177,16 +177,17 @@ Returns the serial output."
   "Boots a kernel carrying BUNDLE in QEMU; returns the serial output.  INITRD (bytes) goes on the boot
 volume as \warm.bundle, which the UEFI stage stages for the runtime (D42).  QEMU-ARGUMENTS are added
 to QEMU's command line; POLL, a function, is called a few times a second while the guest runs."
-  (let* ((root (merge-pathnames "djos-clc-qemu/" (uiop:temporary-directory)))
+  ;; A bare boot must not have to delete a previous boot's still-open warm.bundle on Windows.
+  (let* ((root (merge-pathnames (if initrd "djos-clc-qemu/" "djos-clc-bare/")
+                                (uiop:temporary-directory)))
          (boot (merge-pathnames "esp/EFI/BOOT/" root))
          (warm (merge-pathnames "esp/warm.bundle" root))
          (serial (merge-pathnames (format nil "serial-~D-~D.txt" (get-universal-time) (incf *boot-count*)) root)))
     (ensure-directories-exist boot)
     (setq *boot-serial* serial)
-    (if initrd
-        (with-open-file (out warm :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-          (write-sequence initrd out))
-        (when (probe-file warm) (delete-file warm)))
+    (when initrd
+      (with-open-file (out warm :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+        (write-sequence initrd out)))
     (djos-kernel::build-kernel! (merge-pathnames "BOOTX64.EFI" boot) :bundle bundle
                                 :warm (and initrd :esp) :dma-pool-bytes dma-pool-bytes)
     (let ((process (sb-ext:run-program
@@ -479,6 +480,26 @@ and a string-table name. The original member CRC still guards the copy."
     (signals error (djos-kernel::kernel-program :bundle (fasl-bundle (list last))))
     (setf (aref bundle 12) (logxor 1 (aref bundle 12)))
     (is (search "bundle member CRC mismatch" (boot-bundle bundle :expect "bundle member CRC mismatch")))))
+
+(defparameter *restricted-probe*
+  '((defun restricted-entry () (djos-system::%fx+ 2 (twice 20)))
+    (defun twice (n) (if (djos-system::%fx< n 0) 0 (djos-system::%fx* n 2)))))
+
+(test restricted-entry
+  "A restricted unit runs directly as the embedded payload, without any CLC runtime."
+  (let* ((bytes (djos-clc::unit-object-bytes *restricted-probe* :restricted-stack-bytes 112))
+         (output (boot-bundle (member-frame bytes 0) :expect "DJOS: compiled code returned 42")))
+    (is (search "DJOS: compiled code returned 42" output) "~A" output)))
+
+(test restricted-iteration
+  "The back edge reuses the frame and swaps the two values in parallel."
+  (let* ((forms '((defun swap-many ()
+                    (cl:let next ((n 100000) (left 42) (right 7))
+                      (if (djos-system::%fx= n 0) left
+                          (next (djos-system::%fx- n 1) right left))))))
+         (bytes (djos-clc::unit-object-bytes forms :restricted-stack-bytes 192))
+         (output (boot-bundle (member-frame bytes 0) :expect "DJOS: compiled code returned 42")))
+    (is (search "DJOS: compiled code returned 42" output) "~A" output)))
 
 (test kernel-probes
   "The kernel's own checks that the KERNEL suite made through the old compiler (D97 step 1), as CLC
@@ -3735,6 +3756,40 @@ and collections go on."
 ;;; The IR (D74): conversion, analysis and the verifier, on the host
 
 (in-suite clc)
+
+(test restricted-stack
+  "The caller has a live operand and an argument below its frame at the nested call."
+  (multiple-value-bind (code bounds)
+      (djos-clc:compile-unit-to-lap *restricted-probe* :restricted-stack-bytes 112)
+    (is (equal '((restricted-entry . 112) (twice . 64)) bounds))
+    (is (plusp (length (djos-clc::asm-object-bytes code)))))
+  (signals error (djos-clc:compile-unit-to-lap *restricted-probe* :restricted-stack-bytes 111))
+  (signals error (djos-clc:compile-unit-to-lap *restricted-probe* :restricted-stack-bytes nil))
+  (signals error (djos-clc:compile-unit-to-lap *restricted-probe* :runtime t :restricted-stack-bytes 512))
+  (is (plusp (length (djos-clc::unit-object-bytes
+                      '((defun copy-byte (dst src)
+                          (djos-system::%mem-set8 dst (djos-system::%mem-ref8 src))))
+                      :restricted-stack-bytes 128)))))
+
+(test restricted-effects
+  "No unchecked call, implicit runtime fallback, dynamic state or escape into inline code."
+  (dolist (body '((cons n nil) (if nil (cons n n) n) (+ n 1) (lambda () n)
+                  (djos-system::%wait-word n 0 1) (djos-system::%thread-yield)
+                  (unwind-protect n n) (catch n (throw n 0))
+                  (let ((*s* n)) (declare (special *s*)) *s*)
+                  (funcall n) (unknown n) (djos-system::%raw-call unknown n)
+                  (djos-system::%lap () nil (nop)) (djos-system::%arg 1)
+                  (cl:let next ((i n)) (djos-system::%fx+ (next i) 1))
+                  (cl:let next ((i n)) (next i i))
+                  (cl:let next ((i n)) (function next))
+                  (cl:let next ((i n (cons n n))) i)
+                  (probe) (probe n)))
+    (signals error
+      (djos-clc:compile-unit-to-lap `((defun probe (n) ,body)) :restricted-stack-bytes 1024)))
+  (signals error
+    (djos-clc:compile-unit-to-lap '((defun a () (b)) (defun b () (a))) :restricted-stack-bytes 1024))
+  (signals error
+    (djos-clc:compile-unit-to-lap '((defun a () (b)) (defun b () (cons nil nil))) :restricted-stack-bytes 1024)))
 
 (defun analyzed-ir (form)
   "The root function whose body is FORM, converted in the null lexical environment, verified,

@@ -616,6 +616,38 @@ absolute operands (OS.md 2.1).
 
 ---
 
+### 11.1 Restricted kernel code (D129, D130)
+
+```lisp
+(djos-clc:compile-unit-to-lap
+ '((defun checked () (double-it 21))
+   (defun double-it (x) (djos-system::%fx* x 2)))
+ :restricted-stack-bytes 104)
+```
+
+Returns standalone LAP and `((checked . 104) (double-it . 64))`. Each
+bound starts **before pushing the entry's arguments** and includes return
+PCs, saved frame pointers, fixed slots, temporaries and nested calls.
+`compile-unit-to-object` accepts the same keyword. These are not loadable
+Lisp definitions: enter `CLC-RAW-<name>` with arguments pushed left to
+right, RAX zero and RCX the tagged argument count. The single result is
+in RDX; the caller reclaims the arguments. Reserve interrupt space separately.
+
+Use only with preemption and collection excluded. Supply fixnums in range,
+valid shift counts and resident, correctly owned memory for `%mem-ref8/16/32`
+and `%mem-set8/16/32`. `%mem-ref-word` and `%mem-set-word` require a
+machine word representable as a signed fixnum. `%mem-u64<` compares the
+full unsigned words at two addresses without tagging their contents.
+Allowed operations include `%fx+`, `%fx-`, `%fx*`, `%fx-and`,
+`%fx<`, `%fx=`, `%fx-ash`, `%fixnump`, `eq`, `null` and `not`. Ordinary
+`+` can call the numeric runtime and is rejected. Local branches may loop;
+the call graph must be acyclic. Restricted `(let next ((i init) ...) body)`
+lowers tail calls of `next` to a local branch, evaluating all arguments
+left to right before replacing any variable. The stack checker requires
+the same depth on every trip. Non-tail recursion is rejected.
+
+---
+
 ## 12. Testing and Verification
 
 1. **VOP tests**: each VOP is checked against a generic reference function over

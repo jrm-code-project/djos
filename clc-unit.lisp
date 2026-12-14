@@ -469,11 +469,154 @@ external test suites.")
           (closure-node-fn (convert-lambda lambda-list body nil name :raw t))))
       (progn (process-toplevel form nil nil) nil)))
 
-(defun compile-unit-to-lap (forms &key (name "U") runtime)
+;;; Restricted units have no load-time code, closure table or runtime dependencies.
+
+(defun check-restricted-function (fn functions)
+  "Check the expanded IR, including dead code, before any optimization can hide an effect."
+  (labels ((reject (what)
+             (error "Restricted CLC ~S: disallowed ~S" (fn-name fn) what))
+           (walk (node)
+             (case (node-kind node)
+               ((:if :seq :ref :set :block :tagbody))
+               (:go (when (go-node-id node) (reject :nonlocal-go)))
+               (:return (when (return-node-id node) (reject :nonlocal-return)))
+               (:bind
+                (dolist (var (bind-node-vars node))
+                  (when (or (var-special var) (var-boxed? var)) (reject (var-name var)))))
+               (:const
+                (let ((x (const-node-value node)))
+                  (unless (and (immediate-constant? x) (not (stringp x))) (reject x))))
+               (:prim
+                (let ((name (prim-node-name node)))
+                  (cond ((eq name 'djos-system::%arg)
+                         (let ((index (first (prim-node-args node))))
+                           (unless (and (const-node? index) (integerp (const-node-value index))
+                                        (<= 0 (const-node-value index)) (< (const-node-value index) (fn-nreq fn)))
+                             (reject name))))
+                        ((not (member name '(eq null not djos-system::%fixnump
+                                             djos-system::%fx+ djos-system::%fx- djos-system::%fx*
+                                             djos-system::%fx< djos-system::%fx= djos-system::%fx-ash djos-system::%fx-and
+                                             djos-system::%mem-ref-word djos-system::%mem-set-word djos-system::%mem-u64<
+                                             djos-system::%mem-ref8 djos-system::%mem-ref16 djos-system::%mem-ref32
+                                             djos-system::%mem-set8 djos-system::%mem-set16 djos-system::%mem-set32)))
+                         (reject name)))))
+               (:gcall
+                (let* ((name (gcall-node-name node)) (callee (gethash name functions)))
+                  (unless callee (reject name))
+                  (unless (= (fn-nreq callee) (length (gcall-node-args node)))
+                    (error "Restricted CLC ~S: wrong argument count for ~S" (fn-name fn) name))))
+               (otherwise (reject (node-kind node))))
+             (map-children #'walk node)))
+    (walk (fn-body fn))))
+
+(defun restricted-frame-depth (instruction depth)
+  "Only the fixed prologue, epilogue and RESOLVE-PSEUDO's frame-relative resets may move the frame."
+  (destructuring-bind (op dst src) instruction
+    (cond ((and (equal instruction '(mov :rbp :rsp)) (= depth 16)) depth)
+          ((equal instruction '(mov :rsp :rbp)) 16)
+          ((and (eq op 'sub) (eq dst :rsp) (typep src '(integer 0 *))) (+ depth src))
+          ((and (eq op 'lea) (eq dst :rsp))
+           (destructuring-bind (at (plus base offset)) src
+             (unless (and (eq at '@) (eq plus '+) (eq base :rbp) (integerp offset)
+                          (<= (- 16 depth) offset 0))
+               (error "Restricted CLC: invalid stack reset ~S" instruction))
+             (- 16 offset)))
+          (t (error "Restricted CLC: unexpected frame operation ~S" instruction)))))
+
+(defun restricted-stack-use (code callee-use)
+  "Walk the emitted control flow. Depth is bytes below the caller's RSP just before CALL.
+Each join (including a loop header) must have one depth. CALLEE-USE includes its return PC
+but not arguments, which have already been pushed here."
+  (let ((labels (make-hash-table :test #'eq)) (seen (make-hash-table :test #'eq))
+        (pending nil) (peak 0))
+    (mapl (lambda (tail)
+            (when (eq (caar tail) :label)
+              (setf (gethash (cadar tail) labels) tail)))
+          code)
+    (flet ((enqueue (tail depth)
+             (unless (and tail (>= depth 8)) (error "Restricted CLC: invalid stack or missing RET"))
+             (let ((old (gethash tail seen)))
+               (cond ((not old) (setf (gethash tail seen) depth) (push tail pending))
+                     ((/= old depth) (error "Restricted CLC: unequal stack depths at ~S" (car tail)))))))
+      (enqueue code 8)
+      (let next ()
+        (when pending
+          (let* ((tail (pop pending)) (depth (gethash tail seen))
+                 (instruction (car tail)) (op (first instruction)) (dst (second instruction)))
+            (setf peak (max peak depth))
+            (case op
+              ((:label :align :global cmp test))
+              (push (incf depth 8))
+              (pop (unless (member dst '(:rbp :rax :rcx :r9 :r10)) (error "Restricted POP: ~S" instruction))
+                   (decf depth 8))
+              (call (setf peak (max peak (+ depth (funcall callee-use dst)))))
+              ((jmp je jne jl jg jb)
+               (enqueue (gethash dst labels) depth))
+              (ret (unless (= depth 8) (error "Restricted CLC: unbalanced RET")))
+              ((mov movzx xor and or shl sar imul add sub lea)
+               (when (member dst '(:rsp :esp :sp :spl :rbp :ebp :bp :bpl))
+                 (setq depth (restricted-frame-depth instruction depth))))
+              (otherwise (error "Restricted CLC: unexpected instruction ~S" instruction)))
+            (unless (member op '(jmp ret)) (enqueue (cdr tail) depth)))
+          (next))))
+    peak))
+
+(defun compile-restricted-unit (forms budget)
+  "Compile fixed-arity DEFUNs to a closed set of raw entries. Return LAP and (name . bytes)
+pairs including each entry's arguments. The external caller must supply the stated arity,
+the verified stack space, valid memory operands and exclusion from preemption and GC."
+  (unless (and (integerp budget) (plusp budget) (consp forms))
+    (error "Restricted CLC needs DEFUNs and a positive byte budget"))
+  (let ((*restricted-conversion* t) (*current-fn* nil) (*ltv-forms* nil) (*ltv-cells* nil) (*toplevel-nodes* nil)
+        (functions (make-hash-table :test #'eq)) (entries (make-hash-table :test #'eq))
+        (bounds (make-hash-table :test #'eq)) (ordered nil))
+    (dolist (form forms)
+      (destructuring-bind (operator name parameters &rest body) form
+        (unless (and (eq operator 'defun) (symbolp name) name (not (eq name t))
+                     (not (keywordp name)) (listp parameters)
+                     (every (lambda (p) (and (symbolp p) (not (member p lambda-list-keywords)))) parameters)
+                     (not (gethash (raw-label name) entries)))
+          (error "Restricted CLC: expected a unique fixed-arity DEFUN, got ~S" form))
+        (let ((fn (closure-node-fn (convert-lambda parameters (local-function-body name body) nil name :raw t))))
+          (setf (gethash name functions) fn (gethash (raw-label name) entries) fn)
+          (push fn ordered))))
+    (when (or *ltv-forms* *ltv-cells* *toplevel-nodes*)
+      (error "Restricted CLC: load-time code is not allowed"))
+    (setq ordered (nreverse ordered))
+    (dolist (fn ordered)
+      (analyze-function fn)
+      (verify-ir fn :analyzed t)
+      (check-restricted-function fn functions)
+      (setf (gethash (fn-entry-label fn) entries) (cg-function fn t)))
+    (labels ((bound (label)
+               (let ((known (gethash label bounds)) (code (gethash label entries)))
+                 (unless code (error "Restricted CLC: unchecked call ~S" label))
+                 (when (eq known :active) (error "Restricted CLC: recursive call ~S" label))
+                 (or known
+                     (progn
+                       (setf (gethash label bounds) :active)
+                       (setf (gethash label bounds) (restricted-stack-use code #'bound)))))))
+      (let ((report
+              (mapcar (lambda (fn)
+                        (let ((bytes (+ (* 8 (fn-nreq fn)) (bound (fn-entry-label fn)))))
+                          (when (> bytes budget)
+                            (error "Restricted CLC ~S needs ~D stack bytes, budget ~D" (fn-name fn) bytes budget))
+                          (cons (fn-name fn) bytes)))
+                      ordered)))
+        (values (reduce #'append ordered :from-end t
+                        :key (lambda (fn) (gethash (fn-entry-label fn) entries)))
+                report)))))
+
+(defun compile-unit-to-lap (forms &key (name "U") runtime (restricted-stack-bytes nil restricted?))
   "LAP for the toplevel FORMS: a list of forms already read, or a function that returns the next
 form, or a second value true when there are no more (COMPILE-FILE reads each form after processing
 the one before it, which may change *PACKAGE*).  With RUNTIME, the unit also holds the runtime
-routines and initialises the unwind and binding chains."
+routines and initialises the unwind and binding chains. With RESTRICTED-STACK-BYTES, compile
+only standalone raw entries, returning their verified byte bounds as a second value."
+  (when restricted?
+    (when runtime (error "Restricted CLC cannot include the ordinary runtime"))
+    (let ((*unit-name* name) (*label-counter* 0))
+      (return-from compile-unit-to-lap (compile-restricted-unit forms restricted-stack-bytes))))
   (let* ((*package* *package*)
          (*toplevel-mode* :normal) (*dump-macros* *dump-macros*)
          (*unit-name* name) (*label-counter* 0)

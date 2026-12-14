@@ -56,6 +56,8 @@
 
 (defvar *code*)
 (defvar *fn*)
+(defvar *restricted-code* nil
+  "Only while emitting a checked raw function whose caller excludes preemption and collection.")
 (defvar *depth*)
 (defvar *base*)
 (defvar *unwind-entries* '()
@@ -181,13 +183,15 @@
 ;;; set.  Leaving clears PA_ACTIVE; a result of zero means no preemption was deferred meanwhile.
 
 (defun pa-begin ()
-  (emit `(or :qword ,(thread-operand +pa-offset+) 1)))
+  (unless *restricted-code*
+    (emit `(or :qword ,(thread-operand +pa-offset+) 1))))
 
 (defun pa-end ()
   "Clobbers the flags only."
-  (let ((done (new-label "PA")))
-    (emit `(and :qword ,(thread-operand +pa-offset+) -2) `(je ,done)
-          '(call :generic-pa-yield) `(:label ,done))))
+  (unless *restricted-code*
+    (let ((done (new-label "PA")))
+      (emit `(and :qword ,(thread-operand +pa-offset+) -2) `(je ,done)
+            '(call :generic-pa-yield) `(:label ,done)))))
 
 (defun barriered-store (store register offset)
   "STORE (one instruction, to REGISTER + OFFSET), then the card mark, in one pseudo-atomic section."
@@ -394,7 +398,10 @@ the entries it leaves off the chain."
     (:mvbind (cg-bind (mvbind-node-vars node) nil (mvbind-node-form node) (mvbind-node-body node) ctx tail))
     (:closure (cg-closure (closure-node-fn node)) (single ctx))
     (:call (cg-call (call-node-callee node) (call-node-args node) tail))
-    (:gcall (cg-gcall (gcall-node-name node) (gcall-node-args node) tail))
+    (:gcall (if *restricted-code*
+                (cg-prim (sys "%RAW-CALL")
+                         (cons (const (gcall-node-name node)) (gcall-node-args node)) ctx)
+                (cg-gcall (gcall-node-name node) (gcall-node-args node) tail)))
     (:gfun (cg-gfun (gfun-node-name node)) (single ctx))
     (:prim (if (and tail (eq (prim-node-name node) 'djos-system::%apply))
                (cg-apply (prim-node-args node) ctx t)
@@ -824,7 +831,7 @@ unwind entries pushed there, and the value context CTX of the block."
 ;;; ------------------------------------------------------------------------------------------
 ;;; Functions
 
-(defun cg-function (fn)
+(defun cg-function (fn &optional (*restricted-code* nil))
   "The LAP for FN."
   (let* ((*fn* fn) (*code* '()) (*depth* 0) (*base* nil) (*unwind-entries* '()) (*nslots* 3)
          (body-start (new-label "BODY")))
@@ -850,10 +857,11 @@ unwind entries pushed there, and the value context CTX of the block."
               (mov ,(slot 2) :r8)))
         ;; D115: entered below the thread's stack limit, with the frame's slots valid: signals
         ;; CONTROL-STACK-EXHAUSTED (OS.md 4.6)
-        (cmp :rsp ,(thread-operand (djos-constants:thread-offset :stack-limit)))
-        (jb :clc-stack-exhausted)
-        ,@(when (plusp nreq) `((cmp :rcx ,(fixnum-value nreq)) (jl :clc-arity-error)))
-        ,@(unless (fn-rest-p fn) `((cmp :rcx ,(fixnum-value (+ nreq nopt))) (jg :clc-arity-error)))
+        ,@(unless *restricted-code*
+            `((cmp :rsp ,(thread-operand (djos-constants:thread-offset :stack-limit)))
+              (jb :clc-stack-exhausted)
+              ,@(when (plusp nreq) `((cmp :rcx ,(fixnum-value nreq)) (jl :clc-arity-error)))
+              ,@(unless (fn-rest-p fn) `((cmp :rcx ,(fixnum-value (+ nreq nopt))) (jg :clc-arity-error)))))
         ,@body
         (mov :rdx :rax)
         (mov :rsp :rbp)
@@ -1149,6 +1157,7 @@ unwind entries pushed there, and the value context CTX of the block."
   (cg-args args) (emit-list instructions) (single ctx))
 (defprim djos-system::%fx+ (2) (args ctx) (cg-fixnum-op args ctx '((add :rax :rcx))))
 (defprim djos-system::%fx- (2) (args ctx) (cg-fixnum-op args ctx '((sub :rax :rcx))))
+(defprim djos-system::%fx-and (2) (args ctx) (cg-fixnum-op args ctx '((and :rax :rcx))))
 (defprim djos-system::%fx* (2) (args ctx)
   (cg-args args) (pa-begin) (emit '(sar :rax 1) '(imul :rax :rcx)) (pa-end) (single ctx))
 (defprim djos-system::%fx< (2) (args ctx) (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'jl) (single ctx))
@@ -1419,11 +1428,6 @@ unwind entries pushed there, and the value context CTX of the block."
     (emit `(cmp :rax ,(fixnum-value #x110000)) `(jae ,none)
           '(shl :rax 7) `(or :eax ,(djos-constants:widetag :character)) `(jmp ,done)
           `(:label ,none) `(mov :eax ,+nil+) `(:label ,done)))
-  (single ctx))
-
-(defprim djos-system::%write-char (1) (args ctx)
-  (cg-args args)
-  (emit '(push :rax) '(shr :rax 7) '(and :eax -2) '(call :generic-write-char) '(pop :rax))
   (single ctx))
 
 ;;; static roots and markers
@@ -1781,6 +1785,23 @@ inlining and macros may emit one %LAP form more than once in a unit."
   (cg-args args) (pa-begin)
   (emit '(sar :rax 1) '(mov :rdx :rcx) '(sar :rdx 1) '(mov (@ :rax) :dx) '(mov :rax :rcx))
   (pa-end) (single ctx))
+
+(defprim djos-system::%mem-ref-word (1) (args ctx)
+  ;; A machine word known to fit a fixnum (including canonical addresses and signed deltas).
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(mov :rax (@ :rax)) '(shl :rax 1))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%mem-set-word (2) (args ctx)
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(mov :r8 :rcx) '(sar :r8 1) '(mov (@ :rax) :r8) '(mov :rax :rcx))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%mem-u64< (2) (args ctx)
+  ;; Compare two unsigned words in place, including deadlines outside the fixnum range.
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(mov :rax (@ :rax)) '(cmp :rax (@ :rcx)))
+  (boolean-result 'jb) (pa-end) (single ctx))
 
 (defprim djos-system::%mem-ref32 (1) (args ctx)
   ;; the unsigned 32-bit word at the address

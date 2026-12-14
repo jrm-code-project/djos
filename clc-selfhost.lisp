@@ -256,6 +256,11 @@ result; loading the FASL defines the file's macros."
   (let ((output (selfhost-boot "(cold-boot)
 (load-warm-modules)
 (format t \"~&LAP-ENCODING ~S~%\" (coerce (lap:assemble '((vaddps :zmm0 :zmm1 :zmm2))) 'list))
+(multiple-value-bind (code bounds)
+    (djos-clc:compile-unit-to-lap
+     '((defun checked () (double-it 21)) (defun double-it (x) (djos-system::%fx* x 2)))
+     :restricted-stack-bytes 104)
+  (format t \"~&RESTRICTED ~D ~S~%\" (cdar bounds) (plusp (length (djos-clc::asm-object-bytes code)))))
 (with-open-file (s \"/tmp/small.lisp\" :direction :output)
   (write-string \"(defun sq (x) (* x x)) (defmacro twice (f) `(progn ,f ,f)) (defvar *hits* 0)
 (defun hit () (twice (incf *hits*)) *hits*) (defstruct pt x y) (defun pt-sum (p) (+ (pt-x p) (pt-y p)))
@@ -269,6 +274,7 @@ result; loading the FASL defines the file's macros."
 " :timeout 900)))
     (is (search "DJOS: fasloaded /warm/compiler.fasl" output))
     (is (search "LAP-ENCODING (98 241 116 72 88 194)" output))
+    (is (search "RESTRICTED 104 T" output) "~A" (subseq output (max 0 (- (length output) 1500))))
     (is (search "LAP-SWAP 78563412" output))
     (is (search "RESULTS 144 2 7 (0 1 4 9 16) 2" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
 

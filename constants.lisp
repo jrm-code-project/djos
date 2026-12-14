@@ -305,7 +305,7 @@ registers in between.")
   (+ (static-address :roots) (* +word-bytes+ (static-root name))))
 
 (defparameter *console-fields*
-  '(:flags 0                             ; +console-uart+ | +console-framebuffer+ | +console-keyboard+
+  '(:flags 0                             ; UART 1, framebuffer 2, keyboard 4, text console 8
     :fb-base 8 :stride 16 :cols 24 :rows 32 :col 40 :row 48 :shadow 56 :width 64 :height 72
     :last-output 112                     ; last byte sent to the UART (for LF -> CRLF)
     :runtime 128                         ; EFI_RUNTIME_SERVICES, for ResetSystem

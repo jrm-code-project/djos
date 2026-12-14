@@ -747,10 +747,18 @@ Hyper-V's generation 2) and answers on COM1."
         (is (search "(:VKBD \"Hi!\" 424)" output) "~A" output)
         (is (search "DJOS: reset requested" output) "~A" output)
         (is (not (search "DJOS: listener done" output))))
-      (let ((output (listener-session vhdx '("(list 1 \"two\" 'three)" "(quit)")
-                                      :format "vhdx" :machine "q35,i8042=off" :timeout 300)))
-        (is (search "(1 \"two\" THREE)" output) "~A" output)
-        (is (search "DJOS: listener done" output))))))
+      (let ((ppm (merge-pathnames "console-scroll.ppm" directory)))
+        (unwind-protect
+             (let* ((output (listener-session
+                             vhdx `("(list 1 \"two\" 'three)"
+                                    "(progn (write-char (code-char 12)) (dotimes (i 100) (terpri)) (format t \"A~CB~CC~%\" (code-char 9) (code-char 8)) (values))"
+                                    (:screen ,ppm) "(quit)")
+                             :format "vhdx" :machine "q35,i8042=off" :timeout 300))
+                    (lines (and (probe-file ppm) (screen-lines ppm))))
+               (is (search "(1 \"two\" THREE)" output) "~A" output)
+               (is (search "DJOS: listener done" output))
+               (is (member "A       C" lines :test #'string=) "~{~A~%~}" lines))
+          (ignore-errors (delete-file ppm)))))))
 
 (test genesis-disk-image
   "D67, D68: a session on listener disk A saves itself as /data/djos.core on the data disk.  Listener

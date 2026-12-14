@@ -160,7 +160,33 @@
                          (%symbol-set s 5 (logior (%symbol-ref s 5) 6))
                          s)))
 
-;;; ---- the error handler of the runtime routines (until the condition system replaces it)
+;;; ---- serial output for genesis and diagnostics, independent of the warm modules
+
+(defun %uart-byte (byte)
+  "Bound the wait for COM1 just as the kernel's emergency writer does."
+  (let wait ((left 100000))
+    (if (or (= left 0) (> (logand (%io-in8 #x3FD) #x20) 0))
+        (%io-out8 #x3F8 byte)
+        (wait (- left 1)))))
+
+(defun %console-block () (+ (%static-base) #.(djos-constants:static-offset :console)))
+
+(defun %console-flags ()
+  "Bits 0-2: UART, framebuffer, i8042. Bit 3 selects the text console rather than raw serial."
+  (%mem-ref32 (+ (%console-block) #.(djos-constants:console-offset :flags))))
+
+(defun %console-serial (byte flags)
+  (when (= (logand flags 1) 1)
+    (let ((last (+ (%console-block) #.(djos-constants:console-offset :last-output))))
+      (when (and (= byte 10) (not (= (%mem-ref8 last) 13))) (%uart-byte 13))
+      (%mem-set8 last byte)
+      (%uart-byte byte))))
+
+(defun %write-char (character)
+  "Emit one diagnostic byte without allocating, even during image installation."
+  (let ((byte (logand (char-code character) 255)) (flags (%console-flags)))
+    (if (= (logand flags 8) 0) (%uart-byte byte) (%console-serial byte flags)))
+  character)
 
 (defun %write-string (s)
   (let ((n (%string-length s)) (i 0))
@@ -168,6 +194,8 @@
      next
        (if (%fx< i n) (progn (%write-char (schar s i)) (setq i (%fx+ i 1)) (go next))))
     s))
+
+;;; ---- the error handler of the runtime routines (until the condition system replaces it)
 
 (defun %runtime-error (code datum extra)
   (%write-string "CLC error ")

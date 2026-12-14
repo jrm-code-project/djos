@@ -4,6 +4,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- D129, restricted compilation (2026-12-13). `restricted-stack` accepts
+  112 bytes and rejects 111 for a nested call with a live operand.
+  `restricted-effects` rejects forbidden effects and unchecked calls.
+  `restricted-entry` returned 42 in QEMU without the runtime, and
+  `native-compile-file` compiled and assembled a 104-byte-bound unit on DJOS.
+  `genesis-disk-fixed-point` passed all three checks: the host, stage 1
+  and stage 2 compiler FASLs were byte-identical.
 - D126, compiler fixed point (2026-12-13). The host reader and compile-time
   `IN-PACKAGE` now use the same package mapping, so `DEFSTRUCT` interns
   LAP's generated names in the package that references them. The host,

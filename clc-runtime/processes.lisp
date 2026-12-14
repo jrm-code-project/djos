@@ -1045,7 +1045,7 @@ closes (D89), and a file's open file counts one description less (D90)."
   (if (%fdes-terminal descriptor)
       ;; the terminal's bytes are already UTF-8: to the console as they are (D91); the console
       ;; itself makes LF CR LF, which is ONLCR
-      (call-with-mutex %*output-lock* (lambda () (dotimes (i (length bytes)) (%write-char (code-char (aref bytes i))))))
+      (call-with-mutex %*output-lock* (lambda () (dotimes (i (length bytes)) (%console-output-byte (aref bytes i)))))
       (%console-write-stream process descriptor bytes)))
 
 (defun %console-write-stream (process descriptor bytes)
@@ -2566,7 +2566,7 @@ VSTOP ^S, VSUSP ^Z, VREPRINT ^R, VDISCARD ^O, VWERASE ^W, VLNEXT ^V."
 (defun %tty-echo (bytes)
   "Writes BYTES (a list of octets) on the console, as the terminal's echo."
   (when bytes
-    (call-with-mutex %*output-lock* (lambda () (dolist (b bytes) (%write-char (code-char b)))))))
+    (call-with-mutex %*output-lock* (lambda () (dolist (b bytes) (%console-output-byte b))))))
 
 (defun %tty-signal (terminal signal)
   "Sends SIGNAL to every live process of the terminal's foreground process group."

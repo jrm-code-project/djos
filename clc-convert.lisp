@@ -230,9 +230,49 @@ names, which needs no gensym."
           (inits (mapcar (lambda (b) (if (consp b) (second b) nil)) bindings)))
       `((lambda ,vars (labels ((,name ,vars ,@body)) (,name ,@vars))) ,@inits))))
 
+(defvar *restricted-conversion* nil)
+
+(defun restricted-iteration (form env)
+  "Lower a named LET to a local back edge. Only tail calls of the lexical name can
+become jumps. Stage every new value before replacing any iteration variable."
+  (destructuring-bind (name bindings &rest body) (rest form)
+    (unless (and (every (lambda (b) (and (consp b) (= (length b) 2)
+                                         (symbolp (first b)) (first b)
+                                         (not (eq (first b) t)) (not (keywordp (first b)))))
+                        bindings)
+                 (= (length bindings) (length (remove-duplicates bindings :key #'first))))
+      (error "Restricted CLC: expected distinct (variable init) bindings in ~S" form))
+    (let* ((fn (make-var name nil *current-fn*))
+           (vars (mapcar (lambda (b) (new-var (first b) nil)) bindings))
+           (inits (convert-arguments (mapcar #'second bindings) env))
+           (inner (bind-environment vars (cons (list :fun name fn) env) nil))
+           (exit (make-blk :name name :owner *current-fn*))
+           (tb (make-tb :owner *current-fn*))
+           (tag (make-tag :name name :tb tb :index 0)))
+      (setf (tb-tags tb) (list tag))
+      (labels ((tail (node)
+                 (case (node-kind node)
+                   (:if (make-if-node (if-node-test node) (tail (if-node-then node)) (tail (if-node-else node))))
+                   (:bind (make-bind-node (bind-node-vars node) (bind-node-inits node) (tail (bind-node-body node))))
+                   (:seq (let ((nodes (seq-node-nodes node)))
+                           (make-seq-node (append (butlast nodes) (list (tail (car (last nodes))))))))
+                   (:call
+                    (let ((callee (call-node-callee node)) (args (call-node-args node)))
+                      (unless (and (ref-node? callee) (eq (ref-node-var callee) fn) (= (length args) (length vars)))
+                        (error "Restricted CLC: invalid iteration call in ~S" name))
+                      (let ((temps (mapcar (lambda (v) (make-var (var-name v) nil *current-fn*)) vars)))
+                        (make-bind-node temps args
+                          (make-seq-node
+                           (append (mapcar (lambda (v tmp) (make-set-node v (make-ref-node tmp))) vars temps)
+                                   (list (make-go-node tag))))))))
+                   (otherwise node))))
+        (let ((result (tail (convert-body body (cons (list :block name exit) inner)))))
+          (make-bind-node vars inits
+            (make-block-node exit (make-tagbody-node tb (list tag (make-return-node exit result))))))))))
+
 (define-special cl:let (form env)
   (if (and (second form) (symbolp (second form)))
-      (convert (named-let-form form) env)
+      (if *restricted-conversion* (restricted-iteration form env) (convert (named-let-form form) env))
       (convert-plain-let form env)))
 
 (defun convert-plain-let (form env)

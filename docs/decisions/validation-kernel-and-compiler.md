@@ -5,6 +5,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- D130, self-host and bare boots (2026-12-13). All three self-host
+  fixed points passed, including the disk built with the target's own
+  restricted compiler. The only two QEMU failures were Windows locks on
+  `warm.bundle` before bare boots. With separate ESPs, `named-let`,
+  `restricted-iteration`, `kernel-probes`, `restricted-entry` passed
+  in that order (24 checks).
+- D130, restricted kernel Lisp (2026-12-13). Verified stack bounds in
+  bytes: `pick-thread` 176, `finish-generation` 360, `record-object` 120,
+  `relocate-image` 480 and `verify-heap` 696 (the maximum). `kernel-probes`,
+  `image-save-and-boot`, `stack-guards` and `threads-smp` passed 71 checks.
+  `restricted-iteration` swapped two values 100,000 times without the
+  runtime; `restricted-effects` rejects non-tail calls, wrong arity,
+  escaping iteration functions and malformed bindings.
+- D128, compiled text console (2026-12-13). `genesis-disk-console` reads
+  back keyboard echo and a scrolled line with tab and backspace after a
+  form feed. Together with `interactive-shell`, `genesis-disk-image`,
+  `kernel-probes` and `graphics-bochs`, 91 QEMU checks passed.
 - Kernel generator pilot (2026-12-13). `DJOS-KERNEL-SYS` emits the shared
   page-table walks and register saves/restores at image construction time.
   With the same genesis member, the printed LAP sequences and EFI bytes
