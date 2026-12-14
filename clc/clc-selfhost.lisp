@@ -12,6 +12,8 @@
 ;;; Read LAP as the target does, without the host LAP package's SERIES
 ;;; shadows. The writer's LAP:ASSEMBLE must still be the very same symbol.
 (defpackage "DJOS-LAP"
+  (:documentation "Host namespace for reading the target LAP sources without the host
+assembler's SERIES shadows.  Share ASSEMBLE with LAP so the writer uses the same symbol.")
   (:use "COMMON-LISP")
   (:import-from "LAP" "ASSEMBLE")
   (:export "ASSEMBLE" "ASSEMBLY-ERROR"))
@@ -22,10 +24,13 @@
   '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-optimize.lisp" "clc-codegen.lisp"
     "lap.lisp" "lap-assembler-core.lisp" "lap-assembler.lisp" "lap-target.lisp"
     "clc-asm.lisp" "clc-unit.lisp" "clc-build.lisp" "clc-target.lisp")
-  "The compiler's source, in load order: what /src/compiler.lisp concatenates.")
+  "Source names in bootstrap order for /src/compiler.lisp.  The host supplies
+constants and LAP alongside the CLC phases, build code and target adapters.")
 
 (defparameter *target-features* '(:common-lisp :ansi-cl :djos :x86-64 :64-bit :ieee-floating-point :little-endian)
-  "The target's *FEATURES* (clc-runtime/reader.lisp).")
+  "Target feature keywords used when reading compiler and library sources
+on the host.  Match the runtime reader so stage 0 selects the same conditional
+forms as native COMPILE-FILE, not SBCL's host-specific branches.")
 
 (defun lap-template-data ()
   "Freeze LAP's disassembler-derived tables, preserving candidate order.
@@ -50,6 +55,9 @@ Sort the groups so hash iteration order cannot change the compiler source."
         (dolist (group (sort groups #'string<)) (write-line group out))))))
 
 (defun compiler-source-text ()
+  "Return the combined source used for both stage 0 and native recompilation.
+Concatenate *COMPILER-SOURCE-FILES* without carriage returns, inserting the
+target LAP package and frozen instruction templates before their first use."
   (with-output-to-string (out)
     (format out ";;; -*- mode: lisp; -*-~%;;; /src/compiler.lisp: CLC, the DJOS Common Lisp compiler (~{~A~^, ~}).~%"
             *compiler-source-files*)
@@ -59,9 +67,12 @@ Sort the groups so hash iteration order cannot change the compiler source."
         (write-line "(defpackage \"LAP\" (:use \"COMMON-LISP\") (:export \"ASSEMBLE\" \"ASSEMBLY-ERROR\"))" out))
       (when (string= file "lap-target.lisp")
         (format out "(defparameter *template-data* ~S)~%" (lap-template-data)))
-      (let ((system (if (member file '("lap.lisp" "lap-assembler-core.lisp" "lap-assembler.lisp") :test #'string=)
-                        "lap" "djos-clc")))
-        (write-string (remove #\Return (uiop:read-file-string (asdf:system-relative-pathname system file))) out)))))
+      (let ((path (cond ((member file '("lap.lisp" "lap-assembler-core.lisp" "lap-assembler.lisp") :test #'string=)
+                         (asdf:system-relative-pathname "lap" file))
+                        ((string= file "constants.lisp")
+                         (asdf:system-relative-pathname "djos-constants" file))
+                        (t (asdf:system-relative-pathname "djos-clc" (format nil "clc/~A" file))))))
+        (write-string (remove #\Return (uiop:read-file-string path)) out)))))
 
 (defun read-target-source (text)
   "The forms of TEXT read as the target reads a file it compiles: its features, starting in
@@ -80,26 +91,29 @@ COMMON-LISP-USER (DJOS-CL-USER on the host), IN-PACKAGE forms changing the packa
     (nreverse forms)))
 
 (defun host-compiler-unit ()
-  "The stage-0 compiler: the COFF object of /src/compiler.lisp compiled by CLC on the host (the
-runtime is compiled first, which gives CLC the runtime's macros)."
+  "Return the stage-0 compiler as COFF bytes compiled on the host.  Callers
+must first compile the runtime to install its macros.  Start gensym numbering
+at zero, alias DJOS-LAP to LAP and emit macro definitions for target loading."
   (let ((*gensym-counter* 0)
         (djos-clc:*host-to-target-packages* (acons "DJOS-LAP" "LAP" djos-clc:*host-to-target-packages*)))
     ;; as the target's COMPILE-FILE does: a DEFMACRO also installs the macro at load time
-    (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t)
+    (djos-clc::unit-object-bytes (cons '(djos-system::compile-mode :normal :dump-macros t)
                                        (read-target-source (compiler-source-text)))
                                  :name "COMPILER")))
 
 (defun run-initrd-script-form (name)
   "The runtime's last form: reads and evaluates the initrd file NAME, form by form, on the target."
   `(progn (in-package "DJOS-CL-USER")
-          (djos-system::%run-initrd-script ,name)))
+          (djos-system::run-initrd-script ,name)))
 
 (defparameter *selfhost-dma-pool-bytes* (* 128 1024 1024)
   "The DMA pool of the kernel SELFHOST-BOOT boots on the genesis path.")
 
 (defun selfhost-boot (script &key (timeout 3600) extra-files (expect "DJOS: compiled code returned"))
-  "Boots the runtime with an initrd holding the compiler source, the stage-0 compiler, EXTRA-FILES
-and SCRIPT (text, run as /src/script.lisp); returns the serial output."
+  "Boot a 2 GiB guest with the compiler source, stage-0 FASL, EXTRA-FILES
+and SCRIPT text as /src/script.lisp.  Use warm modules when *GENESIS-BOOT*
+is true and a single runtime unit otherwise.  Return serial output from the
+boot harness, passing EXPECT as its marker and TIMEOUT in seconds."
   (when *genesis-boot*
     ;; genesis (D43) loads the warm runtime modules, then the stage-0 compiler, then the script's unit
     (split-runtime)                     ; the runtime's macros first: the compiler's unit uses them
@@ -133,7 +147,8 @@ and SCRIPT (text, run as /src/script.lisp); returns the serial output."
 (assert (fasl-binary-equal \"/tmp/c1.fasl\" \"/tmp/c2.fasl\"))
 (format t \"~%*** DJOS IS FULLY SELF-HOSTING ***~%\")
 "
-  "The definition of done of the self-hosting goal, run on the target as typed.")
+  "Target script that compiles CLC, loads that first native compiler and uses
+it to compile CLC again.  Announce success only if the two FASLs compare equal.")
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Host tests
@@ -141,8 +156,11 @@ and SCRIPT (text, run as /src/script.lisp); returns the serial output."
 (in-suite clc)
 
 (defun sbcl-symbols-in (x)
+  "Return distinct symbols in the cons tree X whose home package starts with
+SB-.  Visit each cons once so shared or circular source need not be copied."
   (let ((found '()) (seen (make-hash-table :test #'eq)))
     (labels ((walk (y)
+               "Accumulate host-only names reachable through either half of Y."
                (cond ((gethash y seen))
                      ((consp y) (setf (gethash y seen) t) (walk (car y)) (walk (cdr y)))
                      ((and (symbolp y) (symbol-package y)
@@ -170,10 +188,13 @@ own backquote)."
 (defun rsp-raised-then-lowered (items)
   "Pairs of consecutive instructions in ITEMS (any tree of instruction lists) where the first sets RSP
 and the second lowers it from there: between them RSP is above words still in use."
-  (flet ((op? (x name) (and (consp x) (symbolp (first x)) (string= (symbol-name (first x)) name)
-                            (eq (second x) :rsp))))
+  (flet ((op? (x name)
+           "Match an instruction named NAME with RSP as its first operand."
+           (and (consp x) (symbolp (first x)) (string= (symbol-name (first x)) name)
+                (eq (second x) :rsp))))
     (let ((found '()))
       (labels ((walk (x)
+                 "Inspect adjacent instructions in X and descend into nested instruction lists."
                  (when (consp x)
                    (do ((tail x (cdr tail)))
                        ((atom tail))
@@ -221,7 +242,9 @@ fits the block."
   (is (<= (+ djos-clc::+values-offset+ (* 8 djos-clc::+values-limit+)) djos-kernel::+thread-block-bytes+)))
 
 (test assembler-relocations
-  "References to labels a unit does not define become REL32 relocations against undefined symbols."
+  "Check external calls, jumps and RIP-relative operands in a small COFF
+unit, including the addend for a trailing immediate and a short local branch.
+A section-relative reference to an undefined label must instead signal an error."
   (signals error (djos-clc::asm-object-bytes '((:data :dword (:secrel32 :outside)))))
   (let* ((bytes (djos-clc::asm-object-bytes '((:global :e) (:label :e) (call :outside) (jmp :outside) (je :e)
                                                (lea :rax (@ :outside)) (mov :qword (@ :outside) 5) (ret))))
@@ -237,6 +260,9 @@ fits the block."
                          #xC3))))))
 
 (test initrd-layout
+  "Check a two-file initrd against the genesis reader's binary layout: magic,
+file count, name and payload lengths, byte order, and eight-byte alignment.
+Use text followed by binary data to expose padding between entries."
   (let ((initrd (initrd-bytes (list (cons "/a" "xyz") (cons "/b.fasl" (coerce #(1 2 3 4 5 6 7 8 9) '(vector (unsigned-byte 8))))))))
     (is (string= "DJOSINRD" (map 'string #'code-char (subseq initrd 0 8))))
     (is (= 2 (aref initrd 12)))
@@ -251,8 +277,9 @@ fits the block."
 (in-suite clc-qemu)
 
 (test native-compile-file
-  "Stage 0 loads from the initrd, COMPILE-FILE compiles natively on the target and FASLOAD links the
-result; loading the FASL defines the file's macros."
+  "Boot stage 0 and exercise native COMPILE-FILE and FASLOAD on the guest.
+Check LAP encoding, restricted stack accounting, inline byte swapping and
+the functions, structures and macros installed by loading the resulting FASL."
   (let ((output (selfhost-boot "(cold-boot)
 (load-warm-modules)
 (format t \"~&LAP-ENCODING ~S~%\" (coerce (lap:assemble '((vaddps :zmm0 :zmm1 :zmm2))) 'list))
@@ -278,11 +305,14 @@ result; loading the FASL defines the file's macros."
     (is (search "LAP-SWAP 78563412" output))
     (is (search "RESULTS 144 2 7 (0 1 4 9 16) 2" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
 
-(def-suite clc-selfhost :description "The target compiles CLC with itself to a fixed point (D42; long)")
+(def-suite clc-selfhost
+  :description "Opt-in bootstrap checks: the target rebuilds CLC, the runtime and initrd,
+and its boot disk, comparing the results with the host build and successive native builds.")
 (in-suite clc-selfhost)
 
 (defun runtime-source-files (names)
-  "Initrd entries /src/runtime/NAME.lisp for the runtime files NAMES."
+  "Return initrd entries for NAMES in order, pairing /src/runtime/NAME.lisp
+with its source from clc-runtime after stripping carriage returns."
   (mapcar (lambda (name)
             (cons (format nil "/src/runtime/~A.lisp" name)
                   (remove #\Return (uiop:read-file-string
@@ -293,7 +323,7 @@ result; loading the FASL defines the file's macros."
   "(cold-boot)
 (load-warm-modules)
 (defun booted-file (name)
-  (let ((f (find name (djos-system::%initrd-files) :key #'first :test #'string=)))
+  (let ((f (find name (djos-system::initrd-files) :key #'first :test #'string=)))
     (djos-system::%memory-bytes (second f) (third f))))
 (defun compare (what booted built)
   (let ((m (mismatch booted built)))
@@ -314,7 +344,7 @@ result; loading the FASL defines the file's macros."
                       (djos-clc:read-source-file (format nil \"/src/runtime/~A.lisp\" name))))))))
 ;; the initrd written again from the files it holds, compared piece by piece with the staged one
 (format t \"~&RUNTIME-BUILD writing the initrd~%\")
-(multiple-value-bind (base length) (djos-system::%staged-bundle)
+(multiple-value-bind (base length) (djos-system::staged-bundle)
   ;; each piece written is checked whole: a 32-bit integer against the word at its position, an octet
   ;; vector by its CRC against the CRC of the staged bytes it covers (both the kernel's native routine;
   ;; byte by byte, the check of 19 MB took more than 5 minutes).  A difference is reported at the start
@@ -328,12 +358,12 @@ result; loading the FASL defines the file's macros."
        (mapcar (lambda (file)
                  (let ((name (first file)) (address (second file)) (size (third file)))
                    (cons name (lambda () (djos-system::%memory-bytes address size)))))
-               (djos-system::%initrd-files))
+               (djos-system::initrd-files))
        (lambda (x)
          (if (integerp x)
              (check (and (<= (+ position 4) length) (= x (djos-system::%mem-ref32 (+ base position)))) 4)
              (check (and (<= (+ position (length x)) length)
-                         (= (djos-system::%crc32 x) (djos-system::%memory-crc32 (+ base position) (length x))))
+                         (= (djos-system::crc32 x) (djos-system::%memory-crc32 (+ base position) (length x))))
                     (length x))))))
     (when (/= position length) (setq first-difference (or first-difference (min position length))))
     (format t \"~&RUNTIME-BUILD initrd ~:[EQUAL~;DIFFER~] ~D ~D ~S~%\" first-difference length position first-difference)))

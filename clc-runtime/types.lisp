@@ -4,18 +4,22 @@
 (in-package "DJOS-SYSTEM")
 
 
-(defun %type-expander (name) (and (symbolp name) name (not (eq name t)) (%plist-get (%symbol-ref name 2) '%deftype)))
+(defun type-expander (name)
+  "Look up NAME's DEFTYPE expander on its symbol plist, returning NIL if absent."
+  (and (symbolp name) name (not (eq name t)) (plist-get (%symbol-ref name 2) '%deftype)))
 
 (defun typep (object type &optional environment)
+  "Test OBJECT against a named type, compound specifier or class, ignoring ENVIRONMENT."
   (declare (ignore environment))
   (cond ((eq type t) t)
         ((null type) nil)
-        ((symbolp type) (%typep-symbol object type))
-        ((consp type) (%typep-compound object (car type) (cdr type)))
-        ((and (fboundp '%classp) (%classp type)) (%instance-of-class-p object type))
+        ((symbolp type) (typep-symbol object type))
+        ((consp type) (typep-compound object (car type) (cdr type)))
+        ((and (fboundp 'classp) (classp type)) (instance-of-class-p object type))
         (t (error 'type-error :datum type :expected-type '(or symbol cons)))))
 
-(defun %typep-symbol (x type)
+(defun typep-symbol (x type)
+  "Check X against a built-in name, DEFTYPE expansion, structure layout or class."
   (case type
     ((null) (null x))
     ((symbol) (symbolp x))
@@ -25,18 +29,18 @@
     ((cons) (consp x))
     ((list) (listp x))
     ((atom) (not (consp x)))
-    ((fixnum) (%fixnump x))
+    ((fixnum) (fixnump x))
     ((integer) (integerp x))
     ((signed-byte) (integerp x))
     ((unsigned-byte) (and (integerp x) (>= x 0)))
-    ((bignum) (and (integerp x) (not (%fixnump x))))
+    ((bignum) (and (integerp x) (not (fixnump x))))
     ((bit) (or (eql x 0) (eql x 1)))
     ((rational) (rationalp x))
     ((ratio) (and (rationalp x) (not (integerp x))))
     ((real) (realp x))
     ((float) (floatp x))
-    ((single-float short-float) (%single-float-p x))
-    ((double-float long-float) (%double-p x))
+    ((single-float short-float) (single-float-p x))
+    ((double-float long-float) (double-p x))
     ((number) (numberp x))
     ((complex) (complexp x))
     ((character) (characterp x))
@@ -50,7 +54,7 @@
     ((simple-vector) (simple-vector-p x))
     ((vector) (vectorp x))
     ((array) (arrayp x))
-    ((simple-array) (and (arrayp x) (or (not (%array-p x)) (%array-simple-p x))))
+    ((simple-array) (and (arrayp x) (or (not (array-header-p x)) (array-simple-p x))))
     ((bit-vector) (bit-vector-p x))
     ((simple-bit-vector) (simple-bit-vector-p x))
     ((sequence) (or (listp x) (vectorp x)))
@@ -63,27 +67,29 @@
     ((readtable) (readtablep x))
     ((restart) (restart-p x))
     ;; conditions and pathnames are structures underneath, but not STRUCTURE-OBJECTs
-    ((structure-object) (and (%instancep x) (not (%standard-object-p x)) (not (%array-p x)) (not (packagep x))
+    ((structure-object) (and (instancep x) (not (standard-object-p x)) (not (array-header-p x)) (not (packagep x))
                              (let ((layout (%object-ref x 0)))
                                (not (and (simple-vector-p layout)
                                          (member (svref (svref (svref layout 1) 0) 0) '(condition pathname)))))))
     ;; standard instances and funcallable instances (generic functions)
-    ((standard-object) (%standard-object-p x))
-    (t (let ((expander (%type-expander type)))
+    ((standard-object) (standard-object-p x))
+    (t (let ((expander (type-expander type)))
          (if expander
              (typep x (funcall expander))
-             (let ((layout (%find-layout type nil)))
+             (let ((layout (find-layout type nil)))
                (if layout
-                   (%structure-typep x layout)
+                   (structure-typep x layout)
                    (let ((class (and (fboundp 'find-class) (find-class type nil))))
-                     (if class (%instance-of-class-p x class)
+                     (if class (instance-of-class-p x class)
                          (error "Unknown type specifier ~S" type))))))))))
 
-(defun %range-ok (x low high)
+(defun range-ok (x low high)
+  "Test X against numeric bounds, with * unbounded and list bounds exclusive."
   (and (or (eq low '*) (if (consp low) (> x (car low)) (>= x low)))
        (or (eq high '*) (if (consp high) (< x (car high)) (<= x high)))))
 
-(defun %typep-compound (x head args)
+(defun typep-compound (x head args)
+  "Test X against (HEAD . ARGS), rejecting compound FUNCTION and VALUES specifiers."
   (case head
     ;; not types for TYPEP (CLHS 4.2.3)
     ((values function)
@@ -94,11 +100,11 @@
     ((member) (if (member x args) t nil))
     ((eql) (eql x (first args)))
     ((satisfies) (if (funcall (first args) x) t nil))
-    ((integer) (and (integerp x) (%range-ok x (if args (first args) '*) (if (cdr args) (second args) '*))))
-    ((rational) (and (rationalp x) (%range-ok x (if args (first args) '*) (if (cdr args) (second args) '*))))
-    ((real) (and (realp x) (%range-ok x (if args (first args) '*) (if (cdr args) (second args) '*))))
+    ((integer) (and (integerp x) (range-ok x (if args (first args) '*) (if (cdr args) (second args) '*))))
+    ((rational) (and (rationalp x) (range-ok x (if args (first args) '*) (if (cdr args) (second args) '*))))
+    ((real) (and (realp x) (range-ok x (if args (first args) '*) (if (cdr args) (second args) '*))))
     ((float single-float double-float short-float long-float)
-     (and (typep x head) (%range-ok x (if args (first args) '*) (if (cdr args) (second args) '*))))
+     (and (typep x head) (range-ok x (if args (first args) '*) (if (cdr args) (second args) '*))))
     ((mod) (and (integerp x) (>= x 0) (< x (first args))))
     ((unsigned-byte) (and (integerp x) (>= x 0) (or (null args) (eq (first args) '*) (< x (expt 2 (first args))))))
     ((signed-byte) (and (integerp x) (or (null args) (eq (first args) '*)
@@ -113,7 +119,7 @@
      ;; (vector element-type size)
      (and (typep x 'vector)
           (or (null args) (eq (first args) '*)
-              (equal (%upgrade-element-type (first args)) (array-element-type x)))
+              (equal (upgrade-element-type (first args)) (array-element-type x)))
           (or (null (cdr args)) (eq (second args) '*) (= (array-dimension x 0) (second args)))))
     ((simple-vector bit-vector simple-bit-vector)
      ;; (simple-vector size)
@@ -122,7 +128,7 @@
     ((array simple-array)
      (and (typep x head)
           (or (null args) (eq (first args) '*)
-              (equal (%upgrade-element-type (first args)) (array-element-type x)))
+              (equal (upgrade-element-type (first args)) (array-element-type x)))
           (or (null (cdr args)) (eq (second args) '*)
               (let ((dims (second args)))
                 (if (integerp dims)
@@ -131,64 +137,75 @@
                          (every (lambda (d e) (or (eq d '*) (= d e))) dims (array-dimensions x))))))))
     ((function) (functionp x))
     ((values) (typep x (first args)))
-    (t (let ((expander (%type-expander head)))
+    (t (let ((expander (type-expander head)))
          (if expander
              (typep x (apply expander args))
              (error "Unknown type specifier ~S" (cons head args)))))))
 
-(defun %set-type-expander (name function) (%put name '%deftype function) name)
+(defun set-type-expander (name function)
+  "Register FUNCTION as the DEFTYPE expander for NAME and return NAME."
+  (put-symbol-property name '%deftype function) name)
 
 (defun type-of (x)
+  "Describe X by a runtime type specifier, including array sizes and numeric refinements."
   (cond ((null x) 'null)
         ((eq x t) 'boolean)
         ;; non-negative integers as ranges, so that TYPE-OF is a subtype of UNSIGNED-BYTE too
-        ((%fixnump x) (cond ((or (eql x 0) (eql x 1)) 'bit) ((> x 0) (list 'integer 0 most-positive-fixnum)) (t 'fixnum)))
+        ((fixnump x) (cond ((or (eql x 0) (eql x 1)) 'bit) ((> x 0) (list 'integer 0 most-positive-fixnum)) (t 'fixnum)))
         ;; the most specific of the standard character types: TYPE-OF is a subtype of every one
         ;; the character belongs to
         ((characterp x) (cond ((standard-char-p x) 'standard-char) ((< (char-code x) 256) 'base-char) (t 'character)))
         ((symbolp x) (if (keywordp x) 'keyword 'symbol))
         ((consp x) 'cons)
-        ((%simple-base-string-p x) (list 'simple-base-string (length x)))
-        ((%simple-character-string-p x) (list 'simple-array 'character (list (length x))))
+        ((simple-base-string-p x) (list 'simple-base-string (length x)))
+        ((simple-character-string-p x) (list 'simple-array 'character (list (length x))))
         ((simple-vector-p x) (list 'simple-vector (length x)))
-        ((functionp x) (if (%funcallable-instance-p x) (%type-of-instance x) 'compiled-function))
+        ((functionp x) (if (funcallable-instance-p x) (type-of-instance x) 'compiled-function))
         ((packagep x) 'package)
-        ((vectorp x) (%vector-type-of x))
-        ((arrayp x) (%array-type-of x))
-        ((%instancep x) (%type-of-instance x))
+        ((vectorp x) (vector-type-of x))
+        ((arrayp x) (array-type-of x))
+        ((instancep x) (type-of-instance x))
         ((integerp x) (if (> x 0) (list 'integer (+ most-positive-fixnum 1)) 'bignum))
-        ((floatp x) (%float-type-of x))
+        ((floatp x) (float-type-of x))
         ((rationalp x) 'ratio)
         ((complexp x) 'complex)
         (t t)))
 
-(defun %function-generic-function-p (f)
+(defun function-generic-function-p (f)
+  "Test whether F resolves to a generic function once CLOS support is available."
   ;; the generic function table exists once clos.lisp is loaded
-  (and (fboundp '%function-generic-function) (%function-generic-function f) t))
+  (and (fboundp 'function-generic-function) (function-generic-function f) t))
 
-(defun %type-of-instance (x)
+(defun type-of-instance (x)
+  "Return X's layout or class name, using the class itself when not properly named."
   ;; (a funcallable instance's element 0 is its entry)
-  (let ((layout (if (%funcallable-instance-p x) nil (%object-ref x 0))))
+  (let ((layout (if (funcallable-instance-p x) nil (%object-ref x 0))))
     (if (simple-vector-p layout)
         (svref layout 0)
         ;; a class without a proper name is its own type
-        (let ((name (%class-name-of x)))
+        (let ((name (class-name-of x)))
           (if (and name (symbolp name) (fboundp 'class-of) (not (eq (find-class name nil) (class-of x))))
               (class-of x)
               (or name (class-of x)))))))
 
-(defun %float-type-of (x) (if (%double-p x) 'double-float 'single-float))
-(defun %vector-type-of (x)
+(defun float-type-of (x)
+  "Distinguish the single and double representations of a float."
+  (if (double-p x) 'double-float 'single-float))
+(defun vector-type-of (x)
+  "Describe X by element type, simplicity and full dimension, ignoring its fill pointer."
   ;; the vector's whole size, whatever its fill pointer
-  (let ((type (array-element-type x)) (simple (or (not (%array-p x)) (%array-simple-p x))) (n (array-dimension x 0)))
+  (let ((type (array-element-type x)) (simple (or (not (array-header-p x)) (array-simple-p x))) (n (array-dimension x 0)))
     (cond ((eq type 'character) (if simple (list 'simple-array 'character (list n)) (list 'vector 'character n)))
           ((eq type 'base-char) (if simple (list 'simple-base-string n) (list 'base-string n)))
           ((eq type 'bit) (list (if simple 'simple-bit-vector 'bit-vector) n))
           ((eq type t) (if simple (list 'simple-vector n) (list 'vector t n)))
           (t (if simple (list 'simple-array type (list n)) (list 'vector type n))))))
-(defun %array-type-of (x) (list (if (%array-simple-p x) 'simple-array 'array) (array-element-type x) (array-dimensions x)))
+(defun array-type-of (x)
+  "Build an ARRAY or SIMPLE-ARRAY type specifier with X's element type and dimensions."
+  (list (if (array-simple-p x) 'simple-array 'array) (array-element-type x) (array-dimensions x)))
 
 (defun coerce (object type)
+  "Convert OBJECT to the requested character, numeric, function or sequence type when supported."
   ;; a class stands for its name
   (when (and type (not (symbolp type)) (not (consp type))) (setq type (%class-name type)))
   (let ((head (if (consp type) (car type) type)))
@@ -202,8 +219,8 @@
                       :format-control "Cannot coerce ~S to ~S." :format-arguments (list object type)))
              c))
           ((member head '(float)) (if (floatp object) object (float object)))
-          ((member head '(single-float short-float)) (%to-single object))
-          ((member head '(double-float long-float)) (%to-double object))
+          ((member head '(single-float short-float)) (to-single object))
+          ((member head '(double-float long-float)) (to-double object))
           ((eq head 'complex)
            (cond ((complexp object)
                   (if (and (consp type) (cdr type) (not (eq (second type) '*)))
@@ -221,8 +238,8 @@
           ((or (listp object) (vectorp object))
            (let ((result (if (and (consp type) (eq head 'or))
                              ;; the alternatives' element types must agree (as for MAP)
-                             (%sequence-result type (%seq-list object))
-                             (%make-sequence-of-type type (%seq-list object)))))
+                             (sequence-result type (seq-list object))
+                             (make-sequence-of-type type (seq-list object)))))
              (unless (typep result type)
                (error 'simple-type-error :datum object :expected-type type
                       :format-control "Cannot coerce ~S to ~S." :format-arguments (list object type)))

@@ -24,6 +24,8 @@
 bundle-template.lisp, beside its own source, when it loads.")
 
 (defun quicklisp-cache-directory ()
+  "Return the build/quicklisp/ directory pathname relative to the djos-clc
+system source.  Fetches create the directories only when files are needed."
   (merge-pathnames "build/quicklisp/" (asdf:system-source-directory "djos-clc")))
 
 (defun host-fetch (url file)
@@ -33,11 +35,15 @@ bundle-template.lisp, beside its own source, when it loads.")
   file)
 
 (defun read-sexp-file (file)
+  "Read the first form in FILE as Quicklisp metadata.  Use the KEYWORD
+package for unqualified symbols and disable evaluation by the reader."
   (with-open-file (in file)
     (let ((*read-eval* nil) (*package* (find-package "KEYWORD")))
       (read in))))
 
 (defun md5-hex (file)
+  "Return the MD5 digest of FILE's bytes as 32 lowercase hexadecimal digits
+for comparison with the checksum published in the client metadata."
   (require :sb-md5)
   (format nil "~(~{~2,'0X~}~)" (coerce (funcall (find-symbol "MD5SUM-FILE" "SB-MD5") file) 'list)))
 
@@ -113,6 +119,9 @@ DJOS's form."
 each; OLD must occur exactly once.")
 
 (defun patch-text (text patches)
+  "Apply PATCHES to TEXT in order without modifying the original string.
+Each (old new reason) replaces one literal occurrence in the current text;
+signal an error if a pattern is absent or ambiguous in this ASDF version."
   (dolist (patch patches text)
     (destructuring-bind (old new why) patch
       (declare (ignore why))
@@ -122,8 +131,9 @@ each; OLD must occur exactly once.")
         (setq text (concatenate 'string (subseq text 0 at) new (subseq text (+ at (length old)))))))))
 
 (defun quicklisp-asdf-source ()
-  "The text of the asdf.lisp the Quicklisp client's client-info names (ASDF and UIOP in one file),
-from the cache under ASDF's version, fetched and checked when missing."
+  "Return ASDF and UIOP source from the version named by Quicklisp's metadata.
+Fetch and verify a missing cache entry, decode UTF-8, remove carriage returns
+and apply *ASDF-PATCHES* in memory, leaving the cached file unchanged."
   (let* ((spec (getf (quicklisp-client-info) :asdf))
          (version (let ((url (getf spec :url))) ; .../asdf/3.2.1/asdf.lisp
                     (subseq url (+ 1 (position #\/ url :end (position #\/ url :from-end t) :from-end t))
@@ -135,9 +145,11 @@ from the cache under ASDF's version, fetched and checked when missing."
 (defun tar-members (bytes)
   "The regular files of the tar BYTES (ustar or old format): a list of (name . bytes)."
   (flet ((field (start length)
+           "Decode a header field of at most LENGTH bytes at START, stopping at NUL."
            (let ((end (or (position 0 bytes :start start :end (+ start length)) (+ start length))))
              (map 'string #'code-char (subseq bytes start end))))
          (octal (start length)
+           "Parse a space- or NUL-padded octal header field, treating blanks as zero."
            (let ((text (string-trim '(#\Space #\Nul) (map 'string #'code-char (subseq bytes start (+ start length))))))
              (if (string= text "") 0 (parse-integer text :radix 8)))))
     (let next ((offset 0) (members '()))
@@ -200,8 +212,9 @@ which must not replace the running host's."
         (member "ASDF" (package-nicknames package) :test #'string=))))
 
 (defun call-with-host-quicklisp-aside (thunk)
-  "Calls THUNK with the host's Quicklisp packages renamed (%HOST-name, no nicknames); afterwards
-deletes every package made meanwhile and gives the host's their names back."
+  "Call THUNK with host Quicklisp, ASDF and UIOP packages renamed to %HOST-
+names without nicknames.  On exit, delete packages created during the call
+and restore the originals.  This changes the process-wide package registry."
   (let ((before (list-all-packages)) (saved '()))
     (dolist (p before)
       (when (quicklisp-host-package-p p)
@@ -260,7 +273,9 @@ its *VERSION*, the client's version, goes in the User-Agent of Quicklisp's HTTP 
                (defvar ql-info:*version* ~S)~%"
           (getf (quicklisp-client-info) :version)))
 
-(defvar *quicklisp-units* nil "QUICKLISP-UNITS' result, once per session.")
+(defvar *quicklisp-units* nil
+  "Session cache of (unit-name . COFF-octets) pairs in target load order.
+NIL tells QUICKLISP-UNITS to rebuild the client and its dependencies.")
 
 (defun quicklisp-units ()
   "QL-INFO, ASDF (and UIOP) in sections, the client's files and the DJOS port (ql-djos-setup.lisp
@@ -269,6 +284,10 @@ after package.lisp, ql-djos.lisp last), cross-compiled: a list of (name . COFF b
       (setq *quicklisp-units* (compile-quicklisp-units))))
 
 (defun compile-quicklisp-units ()
+  "Build a fresh list of (name . COFF bytes) pairs for the target, in load
+order.  Prepare runtime macros, then isolate the host packages while compiling
+QL-INFO, ASDF/UIOP sections, the Quicklisp client and the DJOS port.  Load the
+setup adapter immediately after the client's package definitions."
   (split-runtime)                       ; the runtime's macros, for the compiler
   (let ((sources (quicklisp-client-sources))
         (asdf (asdf-sections (quicklisp-asdf-source)))
@@ -290,6 +309,8 @@ after package.lisp, ql-djos.lisp last), cross-compiled: a list of (name . COFF b
                 (list (list "ql-djos" port t))))))))
 
 (defun port-source (name)
+  "Read the DJOS Quicklisp adapter named NAME from the djos-clc source
+directory.  Supply the basename without its .lisp extension."
   (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" (format nil "~A.lisp" name))))
 
 (defvar *quicklisp-compiler-fasl* nil
@@ -348,7 +369,9 @@ package, then a macro and a function using it) into native FASLs under its outpu
                      (format t "~&AGAIN ~S~%" (asdf "LOAD-SYSTEM" "hello"))))
                  :timeout 600 :memory 2048 :dma-pool-bytes *selfhost-dma-pool-bytes*
                  :extra-files (quicklisp-initrd-files (quicklisp-units)))))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (flet ((has (s)
+             "Check for S in the ASDF load transcript and show its tail on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "ASDF 3.2.1 :OS-UNIX djos-0.1-djos-x64")
       (has "FOUND hello")
       (has "LOADED T")
@@ -359,8 +382,10 @@ package, then a macro and a function using it) into native FASLs under its outpu
       (has "DJOS: compiled code returned"))))
 
 (defun quicklisp-volume-boot (disk forms &key network)
-  "Boots the Quicklisp units with DISK (an LFS image file) as a virtio-blk disk, mounts it, runs
-FORMS (in DJOS-CL-USER, with the function QL as in QUICKLISP-SETUP) and unmounts; the serial output."
+  "Boot with DISK attached as a writable virtio-blk LFS volume and a NIC
+only when NETWORK is true.  Run FORMS in DJOS-CL-USER with a local QL helper,
+quickload Alexandria twice, report cache statistics and unmount.  Return
+the serial transcript; changes to DISK persist across boots."
   (boot-split `((in-package "DJOS-CL-USER")
                 (flet ((ql (name package &rest arguments)
                          (apply (find-symbol name package) arguments))
@@ -417,7 +442,9 @@ quickloads it from the volume without compiling anything.  Needs the host to rea
                                (and p (with-input-from-string (s output :start (+ p 6))
                                         (list (read s) (read s) (read s))))))))
                (dolist (output (list first second))
-                 (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+                 (flet ((has (s)
+                          "Require S in the current boot's Quicklisp volume report."
+                          (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
                    (has "(LFS \"data\", 128 MiB")
                    (has "HOME /data/quicklisp/")
                    (has "QUICKLOAD (\"alexandria\")")
@@ -433,7 +460,7 @@ quickloads it from the volume without compiling anything.  Needs the host to rea
           (delete-file-patiently disk)))))
 
 (test quicklisp-genesis-disk
-  "The Quicklisp disk (build.lisp, run-qemu.ps1 -Genesis -Quicklisp): the genesis listener disk with
+  "The Quicklisp disk (build.lisp, run-qemu.ps1 -Quicklisp): the genesis listener disk with
 ASDF, UIOP and the Quicklisp client loaded before the listener.  Typed at the listener: ASDF finds a
 system on the data disk (FAT32, mounted at /data/), compiles it natively and loads it.  When the host
 can resolve beta.quicklisp.org, also the user's steps: NETWORK-START, QL:USE-VOLUME on /data/, then
@@ -464,7 +491,9 @@ QL:QUICKLOAD of alexandria, onto the FAT32 volume."
                         :qemu-arguments (append (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
                                                       "-device" "virtio-blk-pci,drive=data,disable-legacy=on")
                                                 *qemu-network-arguments*))))
-           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+           (flet ((has (s)
+                    "Check the disk listener's response for S and report the tail on failure."
+                    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
              (has "DJOS: fasloaded /boot-volume/warm/compiler.fasl")   ; from the boot volume (D98)
              (has "DJOS: fasloaded /boot-volume/boot/ql-")
              (has "DJOS listener:")

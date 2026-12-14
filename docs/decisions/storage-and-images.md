@@ -168,7 +168,7 @@ from the initrd.
   submission queue. All queues have 16 entries, each queue in a DMA page.
 - **Namespaces.** Every active namespace (IDENTIFY, CNS 2) whose LBA format
   has 512-byte blocks becomes a `block-device`. The `request-fn` slot that
-  block.lisp gained calls `%nvme-request`, so `block-read`, `block-write`,
+  block.lisp gained calls `nvme-request`, so `block-read`, `block-write`,
   `block-flush`, GPT, FAT32 and `mount-disks` work unchanged. Namespaces
   share their controller's mutex: one command at a time.
 - **Requests.** Data moves through one 64 KiB DMA buffer: PRP1, then PRP2
@@ -199,9 +199,9 @@ synthetic SCSI controller on VMBus. The CLC listener could mount virtio-blk
 and NVMe volumes (D49-D52), but not the data disk under Hyper-V. The old
 compiler's StorVSC driver (`vmbus.lisp`) worked, but in the old session only.
 **Decision.**
-- **One VMBus connection.** `%vmbus-start` (system.lisp) connects once:
+- **One VMBus connection.** `vmbus-start` (system.lisp) connects once:
   hypercall page, SynIC, INITIATE_CONTACT 5.3 down to 5.0, then
-  REQUESTOFFERS. It records every offer in `%*hv-offers*`. The synthetic
+  REQUESTOFFERS. It records every offer in `*hv-offers*`. The synthetic
   keyboard and StorVSC both use it.
 - **Runtime file `clc-runtime/storvsc.lisp`**, a warm module after `nvme`,
   ports the old driver. It opens each SCSI controller's primary channel
@@ -259,7 +259,7 @@ repair, and it checks nothing it reads.
   forms (`clc-lfs.lisp`, package DJOS-LFS) to make images, to read what the
   target wrote and to replay crashes.
 - **Mounting.** `clc-runtime/lfs-mount.lisp` adapts a partition of a block
-  device (D49, D52, D53) and mounts the volume through `%*mounts*` (D50).
+  device (D49, D52, D53) and mounts the volume through `*mounts*` (D50).
   CL's file functions work on it, and `mount`, `mount-disks` and `unmount`
   dispatch on the volume's magic. Each volume has a mutex, so changes are
   serial. `format-lfs` and `lfs-check` are user functions.
@@ -290,17 +290,17 @@ operation. Loading alexandria offline from the volume took 10 s, and the first `
 
 **Decision.**
 - An LFS volume keeps the tree of its last commit (`lfs-volume` slot `root-node`,
-  `%lfs-root-node`). Its directories are read once each, as they are reached.
+  `lfs-root-node`). Its directories are read once each, as they are reached.
   - `lfs-file`, `lfs-directory-p` and `lfs-files` start from it.
-  - A change (`%lfs-change`) edits it, and after the commit it is the committed tree: copy-on-write
+  - A change (`lfs-change`) edits it, and after the commit it is the committed tree: copy-on-write
     gives the dirty nodes their new references, and the clean ones keep theirs.
   - A change that fails drops it, and the next operation reads the tree from disk again.
   - The cache is right only while the volume object is its disk's one writer, which the mount table
-    ensures (`%lfs-mounted-p`).
+    ensures (`lfs-mounted-p`).
 - A mount handler answers `:date`, the write date of a file or NIL, from the directory entry:
-  `lfs-file-date` on LFS, `%vol-date` on FAT32.
-  - `%file-date` (pathnames.lisp) uses it, and so do `probe-file` and `file-write-date`.
-- `load` fetches a file's entry once. A native FASL's octets go straight to `%fasload-octets`
+  `lfs-file-date` on LFS, `vol-date` on FAT32.
+  - `file-date` (pathnames.lisp) uses it, and so do `probe-file` and `file-write-date`.
+- `load` fetches a file's entry once. A native FASL's octets go straight to `fasload-octets`
   (system.lisp, split out of `fasload`). Text still loads through a file stream, which decodes
   UTF-8.
 
@@ -331,7 +331,7 @@ at the same addresses. CLC had no image at all.
 
   The header's members are the boot members (the genesis unit, inside the kernel), then those units.
   After the members come the TLS index counter and the collection count.
-- **The unit table.** Genesis and `%link-unit` record every unit they link: code address and size,
+- **The unit table.** Genesis and `link-unit` record every unit they link: code address and size,
   and the address and length of its object, which stays in memory. It's in the initrd or the staged
   image; a unit linked at run time gets a copy in the DMA pool. The table's address is static root
   slot 12.
@@ -348,7 +348,7 @@ at the same addresses. CLC had no image at all.
     trampoline) by that member's move. A version 2 image also installs roots 10, 11 and 13.
   - Genesis then sets the TLS counter, and a collection count above the saved one, so address-hashed
     tables rehash.
-  - Last it calls root 13. `%image-start` sets the variables of `%*boot-state*` (devices, DMA memory,
+  - Last it calls root 13. `%image-start` sets the variables of `*boot-state*` (devices, DMA memory,
     VMBus, console interrupts, mounts) back to their boot values, runs `*init-hooks*` and calls the
     toplevel.
 - **Kernel changes.** `image-snapshot` and `image-install` now hold the kernel lock (SMP). Genesis
@@ -370,7 +370,7 @@ at the same addresses. CLC had no image at all.
 - The image is booted by putting it on the ESP as `\warm.bundle`; there is no boot menu.
 - A unit linked at run time keeps a copy of its object in the DMA pool.
 - Fixnums holding addresses from the saving boot are stale unless their variable is listed in
-  `%*boot-state*`.
+  `*boot-state*`.
 
 ## D67. The listener disks boot `\djos.core` from any FAT volume the firmware sees; an image that doesn't fit falls back to the initrd (SAVE-RESTORE.md 9.5; D65, D43; M8)
 **Problem.** A D65 image booted only as `\warm.bundle` on the boot volume, so using one meant
@@ -390,7 +390,7 @@ boot it.
   volume is not.
 - **Boot information, version 2.** +56 the image's address, +64 its length, +72 its CRC-32, flags
   bit 1. The kernel prints `DJOS: image staged, N bytes`.
-- **Genesis.** `%genesis-image-problem` runs D65's checks (frames and their CRCs, version, frame
+- **Genesis.** `genesis-image-problem` runs D65's checks (frames and their CRCs, version, frame
   count, boot members) and returns a reason instead of halting. With flag bit 1 and no problem,
   `%genesis-load` boots the image. Otherwise it prints `DJOS: genesis: not booting the image staged
   from a volume: REASON` and loads the initrd, which the kernel staged as before.
@@ -421,7 +421,7 @@ That needs the heap and the units as the kernel's own sections, and a loader tha
 - **The kernel's own file.** A listener kernel (`:image-file`) also reads `\EFI\BOOT\BOOTX64.EFI`
   from its boot volume, beside `\warm.bundle`. Boot information version 3 records it: +80 address,
   +88 length.
-- **Version 3 images.** `save-lisp-and-die` (`%write-image`) appends that file as the image's last
+- **Version 3 images.** `save-lisp-and-die` (`write-image`) appends that file as the image's last
   frame and writes version 3. Without the file it writes version 2, as before. Genesis accepts both;
   a version 3 image has one frame more than its header's units.
 - **The hand-over.** After the search, `image-kernel-routine` takes the last frame of a version 3
@@ -444,12 +444,12 @@ That needs the heap and the units as the kernel's own sections, and a loader tha
 
 **Also (Hyper-V, D66).** During validation, one boot's `network-start` failed:
 `the receive buffer's GPADL was refused`, and every later try in that boot failed too.
-- **Diagnosis.** `%hv-gpadl` ignored the status of the bodies it posted. A 2 MiB GPADL takes 19
-  messages, and `%hv-post` retried a full message buffer (status 19) only 100 times back to back.
+- **Diagnosis.** `hv-gpadl` ignored the status of the bodies it posted. A 2 MiB GPADL takes 19
+  messages, and `hv-post` retried a full message buffer (status 19) only 100 times back to back.
   A lost body leaves the GPADL incomplete on the host.
-- **Fix.** `%hv-post` now retries status 19 a clock tick apart for up to 2 s, as Linux's
-  `vmbus_post_msg` backs off. `%hv-gpadl` stops at the first message not taken and waits 5 s for
-  GPADL_CREATED. It says why it failed in `%*hv-gpadl-problem*`, which `network-start` prints.
+- **Fix.** `hv-post` now retries status 19 a clock tick apart for up to 2 s, as Linux's
+  `vmbus_post_msg` backs off. `hv-gpadl` stops at the first message not taken and waits 5 s for
+  GPADL_CREATED. It says why it failed in `*hv-gpadl-problem*`, which `network-start` prints.
 
 **Result.** See the validation bullets of 2026-12-09: CLC-QEMU `genesis-disk-image` (two disks with
 different kernels, five boots) and `test-hyperv-network.ps1` part 4 (the hand-over under Hyper-V's
@@ -492,9 +492,9 @@ it could not read them.
   - Write dates, from `$STANDARD_INFORMATION`.
   - `$Volume`'s label, version and dirty flag.
 - **Mounting.** `clc-runtime/ntfs-mount.lisp` adapts a partition (D49, D52, D53) and mounts the
-  volume through `%*mounts*` (D50) at `/label/`. fat.lisp's `%volume-kind` recognises NTFS by the
+  volume through `*mounts*` (D50) at `/label/`. fat.lisp's `volume-kind` recognises NTFS by the
   `NTFS    ` OEM ID of the boot sector, in a GPT partition, an MBR partition of type 07h or a
-  whole disk. `mount`, `mount-disks` and `unmount` dispatch to it, and `%*ntfs-mounts*` is boot
+  whole disk. `mount`, `mount-disks` and `unmount` dispatch to it, and `*ntfs-mounts*` is boot
   state (D65).
 - **The test volume is Windows' own.** `tools/make-ntfs-fixture.ps1` (elevated, Hyper-V module)
   formats a 32 MiB VHD with Windows and fills it. The volume holds:
@@ -621,7 +621,7 @@ files whole (D50), through the mount handlers.
   dirty pages).
 - **Written back** by `sync-mapped-file` (whole, or `:start`/`:end`) and by `unmap-file`
   (unless `:sync nil`). The file is read again, its mapped bytes replaced, and the file stored
-  through `%store-file`. A sync whose bytes equal the file's changes nothing and returns NIL, so
+  through `store-file`. A sync whose bytes equal the file's changes nothing and returns NIL, so
   an unchanged mapping costs no write. Writing back checks that the volume is still the one
   mounted when the file was mapped.
 - **Unmapping** destroys the region, so a later access is a `memory-fault-error`, or an error from
@@ -633,7 +633,7 @@ files whole (D50), through the mount handlers.
   `:write`). There are also `mapped-file-octets`, `replace-mapped-file`, and
   `mapped-file-address` for raw access (`%mem-ref8`...).
 - A mutex per mapping orders sync and unmap. Stores from several threads need no lock, as with
-  any memory. `mapped-files` lists the live mappings. Images boot with none (`%*boot-state*`), as
+  any memory. `mapped-files` lists the live mappings. Images boot with none (`*boot-state*`), as
   with regions.
 
 **Result.**
@@ -715,7 +715,7 @@ section, and the kernel looks in itself first.
   section table in the loaded kernel, so no PE parsing happens in the UEFI stage.
 - **The file.** The kernel's own file (boot information +80/+88) gets a `.djcore` section at its end,
   marked initialized data, readable. That section holds the version 3 image unchanged. The runtime's
-  `%executable-kernel` and the host's `executable-image` (clc-genesis.lisp) write the same bytes.
+  `executable-kernel` and the host's `executable-image` (clc-genesis.lisp) write the same bytes.
 - **The boot.** `pe-core-routine` runs before the ESP stage. With the descriptor filled in, it stages
   the section as the image and sets `[RSP+#xD8]` to -1, so `image-kernel-routine` adopts the image's
   kernel frame as the kernel's own file. It skips `\warm.bundle` and the volume search.
@@ -761,7 +761,7 @@ the target for each test, so "run the test suite" in a restored image needs read
   4. The host compares the reports with SBCL's, computed in a fresh SBCL, since earlier tests have
      already evaluated the corpora in the test process's DJOS-CL-USER. It decodes the serial output
      as UTF-8.
-- **A bug it found.** The interpreter's `%block-exit-possible-p` skipped quoted data. A MACROLET
+- **A bug it found.** The interpreter's `block-exit-possible-p` skipped quoted data. A MACROLET
   expander's template such as `'(return-from #:block nil)` (PPRINT-LOGICAL-BLOCK's
   `pprint-exit-if-list-exhausted`) left its block unestablished, and the exit threw to no tag. For
   a named block, quoted data that mentions the name now counts. Two forms in the `eval` corpus

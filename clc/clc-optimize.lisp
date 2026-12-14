@@ -40,7 +40,10 @@
 
 (defvar *optimizer-changed* nil "True when a rewrite of the current round changed the tree.")
 
-(defun optimizer-changed () (setf *optimizer-changed* t))
+(defun optimizer-changed ()
+  "Mark the current rewrite round as productive so the optimizer performs another pass before
+final analysis."
+  (setf *optimizer-changed* t))
 
 (defvar *simplify-fn* nil "The function whose body SIMPLIFY is rewriting: the owner of inlined code.")
 
@@ -66,7 +69,7 @@ used."
     (t nil)))
 
 (defun exit-node? (node)
-  "True if control never leaves NODE normally."
+  "Recognize unconditional RETURN, GO and THROW nodes so a sequence can drop unreachable successors."
   (member (node-kind node) '(:return :go :throw)))
 
 (defun make-seq* (nodes)
@@ -91,11 +94,15 @@ without effect other than the last dropped, and so are the statements after an e
 ;;; Simplification
 
 (defun propagatable? (var init)
+  "Test whether references to an unassigned lexical VAR can safely be replaced with INIT, either
+a literal or a reference to another unassigned variable."
   (and (not (var-special var)) (not (var-assigned var))
        (or (const-node? init)
            (and (ref-node? init) (not (var-assigned (ref-node-var init)))))))
 
 (defun simplify (node)
+  "Rewrite NODE in the current function, propagating stable values, folding conditionals and
+inlining eligible calls while preserving evaluation order."
   (case (node-kind node)
     ((:ref)
      (let ((substitute (var-substitute (ref-node-var node))))
@@ -146,7 +153,8 @@ without effect other than the last dropped, and so are the statements after an e
     (t (map-node #'simplify node))))
 
 (defun simplify-if (test then else)
-  "IF of the simplified TEST, THEN and ELSE (not simplified yet)."
+  "Given an already simplified TEST, remove NOT or NULL by exchanging branches and
+fold a constant test before simplifying THEN or ELSE, avoiding work on dead code."
   (do () (nil)
     (cond ((const-node? test)
            (optimizer-changed)
@@ -284,6 +292,8 @@ bound to ARGS."
   (map-children #'count-uses node))
 
 (defun prune (node)
+  "Use recorded reference counts to drop unused bindings and blocks while retaining initializer
+effects and reachable local functions."
   (case (node-kind node)
     ((:bind)
      ;; a LABELS function only assigned is never called

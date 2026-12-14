@@ -60,19 +60,24 @@
           (djos-system::runlight-on fb)
           (format t "~&PILL ~A ~A~%" (pill) (djos-system::call-with-runlight 2 #'pill))
           (format t "~&LAMBDA ~S~%" (glyph))
-          (let ((before (counts)) (collections (djos-system::%gc-count)))
+          (let ((before (counts)) (collections (djos-system::gc-count)))
             (dotimes (i 300000) (make-list 8))
             (sleep 1/5)
             (let ((after (counts)))
               (format t "~&RUNLIGHT ~S~%"
-                      (list (> (djos-system::%gc-count) collections)
+                      (list (> (djos-system::gc-count) collections)
                             (mapcar (lambda (state) (> (getf after state) (getf before state)))
                                     '(:system :io :gc :idle)))))))
         (format t "~&DRAWN~%")
-        (sleep 4)))))
+        (sleep 4))))
+  "Guest program for GRAPHICS-BOCHS.  Exercise canvas updates, terminal
+scrolling and the runlight, then print DRAWN and hold the display steady
+while the host requests a QEMU screendump.")
 
 (defun ppm-pixels (pathname)
-  "Width, height and RGB octets of a binary PPM (P6, maxval 255), as QEMU's screendump writes."
+  "Return width, height and packed RGB octets as three values from PATHNAME.
+Assume QEMU's binary PPM layout: four comment-free header fields, maxval 255
+and one whitespace byte separating the header from the raster."
   (let* ((bytes (with-open-file (in pathname :element-type '(unsigned-byte 8))
                   (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence v in) v)))
          (position 0) (fields '()))
@@ -86,7 +91,9 @@
       (values (parse-integer width) (parse-integer height) (subseq bytes (1+ position))))))
 
 (defun ppm-text-lines (width height rgb &key (columns (floor width 8)))
-  "The text on the screen: each 8x16 cell whose lit pixels match a glyph of the console font."
+  "Decode COLUMNS of 8x16 cells per complete row of a WIDTH by HEIGHT RGB
+raster.  A channel above 128 lights a pixel.  Map unknown glyphs to spaces
+and return the lines in screen order with trailing spaces stripped."
   (let ((glyphs (make-hash-table :test #'equalp)))
     (do ((code djos-font:+first-glyph+ (1+ code))) ((> code djos-font:+last-glyph+))
       (let ((start (* 16 (- code djos-font:+first-glyph+))))
@@ -130,7 +137,9 @@ background flusher; the screendump shows the mode, the red rectangle and the tex
                                                 (format m "screendump ~A~%" (substitute #\/ #\\ (namestring ppm)))
                                                 (finish-output m))))))
                     (when monitor (ignore-errors (close monitor))))))
-      (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (flet ((has (s)
+               "Require S in the guest's serial report before inspecting the screendump."
+               (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
         (has "FB :BOCHS :BGRX")
         (has "MODE 640 480 2560")
         (has "DIRTY (0 0 640 480)")
@@ -151,7 +160,9 @@ background flusher; the screendump shows the mode, the red rectangle and the tex
           (is (= 640 width))
           (is (= 480 height))
           (when (and (= width 640) (= height 480))
-            (flet ((pixel (x y) (coerce (subseq rgb (* 3 (+ (* y width) x)) (+ 3 (* 3 (+ (* y width) x)))) 'list)))
+            (flet ((pixel (x y)
+                     "Read an RGB triple as a list at zero-based screen coordinates X and Y."
+                     (coerce (subseq rgb (* 3 (+ (* y width) x)) (+ 3 (* 3 (+ (* y width) x)))) 'list)))
               (is (equal '(255 0 0) (pixel 500 350)))
               (is (equal '(0 0 0) (pixel 300 350)))
               (is (equal '(0 0 255) (pixel 5 470)))

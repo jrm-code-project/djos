@@ -20,12 +20,17 @@ then (at the end of the runtime) for the target only.")
 (defparameter *genesis-files* '("boot" "genesis")
   "The runtime files of the genesis unit, besides the macro files (compiled for the host only).")
 
-(defvar *trace-load* nil "Whether the runtime reports each file as it finishes loading.")
+(defvar *trace-load* nil
+  "NIL disables load tracing. T reports completed files; a file name also traces its top-level forms.")
 
 (defun trace-marker (text)
-  `(progn ,@(map 'list (lambda (c) `(djos-system::%write-char ,c)) (format nil "~A~%" text))))
+  "Generate a target form that writes TEXT and a newline one character at a time, without relying
+on the warm printer or streams."
+  `(progn ,@(map 'list (lambda (c) `(djos-system::bootstrap-write-char ,c)) (format nil "~A~%" text))))
 
 (defun traced-file-forms (name forms)
+  "Add load progress markers to FORMS according to *TRACE-LOAD*. A matching file name requests
+per-form tracing rather than just file completion."
   ;; *TRACE-LOAD* naming a file reports each of its toplevel forms; T reports each file
   (append (if (equal *trace-load* name)
               (let ((i -1))
@@ -38,6 +43,8 @@ then (at the end of the runtime) for the target only.")
           (when *trace-load* (list (trace-marker (format nil "CLC-LOADED ~A" name))))))
 
 (defun defined-function-names (forms)
+  "Collect DEFUN names in FORMS, including definitions inside PROGN and EVAL-WHEN, to avoid
+generating duplicate primitive wrappers."
   (let ((names '()))
     (labels ((walk (f)
                (when (consp f)
@@ -75,9 +82,9 @@ genesis.lisp, then the call that loads the warm modules from the initrd."
      ;; the host's compiler learns the runtime's macros from their files.  The target's compiler has
      ;; them already, from the runtime it runs: evaluating the files again would replace the running
      ;; system's macros and their helpers.
-     #-djos '((djos-system::%compile-mode :host-only))
+     #-djos '((djos-system::compile-mode :host-only))
      #-djos (reduce #'append (mapcar read-file *macro-files*) :from-end t)
-     '((djos-system::%compile-mode :normal :dump-macros t))
+     '((djos-system::compile-mode :normal :dump-macros t))
      (reduce #'append
              (mapcar (lambda (name)
                        (append (traced-file-forms name (funcall read-file name))
@@ -98,10 +105,10 @@ genesis.lisp, then the call that loads the warm modules from the initrd."
   "The forms of the warm module NAME: a macro file for the target only, any other with its macros
 installed at load time."
   (if (member name *macro-files* :test #'string=)
-      (append '((djos-system::%compile-mode :target-only))
+      (append '((djos-system::compile-mode :target-only))
               (traced-file-forms name (funcall read-file name))
-              '((djos-system::%compile-mode :normal)))
-      (append '((djos-system::%compile-mode :normal :dump-macros t))
+              '((djos-system::compile-mode :normal)))
+      (append '((djos-system::compile-mode :normal :dump-macros t))
               (traced-file-forms name (funcall read-file name)))))
 
 (defun warm-module-forms (read-file)
@@ -122,6 +129,8 @@ installed at load time."
     (logxor crc #xFFFFFFFF)))
 
 (defun string-octets (string)
+  "Copy character codes into an octet vector for the initrd. Reject codes above 255 rather than
+silently truncating them."
   (map '(simple-array (unsigned-byte 8) (*))
        (lambda (c) (let ((code (char-code c))) (assert (< code 256)) code))
        string))

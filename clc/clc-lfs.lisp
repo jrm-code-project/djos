@@ -5,6 +5,9 @@
 ;;; anywhere leaves the old tree or the new one.
 
 (defpackage "DJOS-LFS" (:use "COMMON-LISP")
+  (:documentation "Host copy of the portable LFS and byte-access routines.  The
+tests use these definitions to build disk images, inspect guest changes and
+check recovery without booting the target.")
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
 
@@ -25,10 +28,16 @@
 ;;; ---- a disk in memory, which can record its writes
 
 (defstruct (memory-disk (:constructor make-memory-disk (blocks &aux (bytes (make-array (* blocks 4096) :element-type '(unsigned-byte 8) :initial-element 0)))))
+  "Zero-filled disk of BLOCKS 4 KiB blocks backed by the octet vector BYTES.
+A list in LOG records writes and flushes newest first for crash replay;
+set LOG to :OFF to disable recording without changing the contents."
   blocks bytes
   (log nil))                            ; when a list: (block . octets) and :FLUSH, newest first
 
 (defun memory-disk-functions (disk)
+  "Return the four arguments for the LFS device interface: a reader taking
+block and count, a writer taking block and octets, a zero-argument flush
+function and the capacity in blocks.  Reads and logged writes copy the data."
   (values (lambda (block count)
             (subseq (memory-disk-bytes disk) (* block 4096) (* (+ block count) 4096)))
           (lambda (block octets)
@@ -39,39 +48,49 @@
           (memory-disk-blocks disk)))
 
 (defun memory-disk-copy (disk)
+  "Snapshot DISK into an independent memory disk with logging disabled.
+The copy includes every block but none of the source's write history."
   (let ((copy (make-memory-disk (memory-disk-blocks disk))))
     (replace (memory-disk-bytes copy) (memory-disk-bytes disk))
     (setf (memory-disk-log copy) :off)
     copy))
 
 (defun lfs-format-memory (disk &key (label "lfs"))
+  "Initialize DISK in place as a fresh LFS volume named LABEL and return
+the open filesystem.  Formatting uses the same logged callbacks as later writes."
   (multiple-value-bind (read write flush blocks) (memory-disk-functions disk)
     (djos-lfs::lfs-format read write flush blocks :label label)))
 
 (defun lfs-open-memory (disk &key read-only)
+  "Open the existing LFS volume on DISK through its block callbacks.
+Pass READ-ONLY through to the filesystem rather than formatting a new volume."
   (multiple-value-bind (read write flush blocks) (memory-disk-functions disk)
     (djos-lfs::lfs-open read write flush blocks :read-only read-only)))
 
-(defun octets (string) (map '(vector (unsigned-byte 8)) #'char-code string))
+(defun octets (string)
+  "Return a fresh vector of character codes for STRING, one octet per
+character.  Fixture strings must contain only characters with codes below 256."
+  (map '(vector (unsigned-byte 8)) #'char-code string))
 
 (defun lfs-tree (fs)
   "Everything on the volume FS, comparable with EQUAL: the directories and (path . contents) of
 each file, sorted."
   (let ((directories '()) (files '()))
     (labels ((walk (rest)
+               "Collect directory REST, its immediate files and every nested directory."
                (push rest directories)
                (dolist (f (djos-lfs::lfs-files fs rest nil))
                  (push (cons f (coerce (car (djos-lfs::lfs-file fs f)) 'list)) files))
-               (dolist (e (djos-lfs::%lfs-node-entries (djos-lfs::%lfs-load-node fs (djos-lfs::lfs-volume-root-ref fs rest))))
-                 (when (= (djos-lfs::%lfs-entry-kind e) 2)
-                   (walk (concatenate 'string rest (djos-lfs::%lfs-entry-name e) "/"))))))
+               (dolist (e (djos-lfs::lfs-node-entries (djos-lfs::lfs-load-node fs (djos-lfs::lfs-volume-root-ref fs rest))))
+                 (when (= (djos-lfs::lfs-entry-kind e) 2)
+                   (walk (concatenate 'string rest (djos-lfs::lfs-entry-name e) "/"))))))
       (walk ""))
     (list (sort directories #'string<) (sort files #'string< :key #'car))))
 
 (defun djos-lfs::lfs-volume-root-ref (fs rest)
   "The reference of the directory REST of FS (host helper)."
-  (let ((nodes (djos-lfs::%lfs-walk fs (djos-lfs::%lfs-load-node fs (djos-lfs::%lv-root fs)) (djos-lfs::%lfs-split rest))))
-    (djos-lfs::%lfs-node-ref (car (last nodes)))))
+  (let ((nodes (djos-lfs::lfs-walk fs (djos-lfs::lfs-load-node fs (djos-lfs::lv-root fs)) (djos-lfs::lfs-split rest))))
+    (djos-lfs::lfs-node-ref (car (last nodes)))))
 
 (defun lfs-image-bytes (blocks files &key (label "lfs") directories)
   "An LFS volume of BLOCKS blocks as octets, holding DIRECTORIES (\"a/\", \"a/b/\") and FILES
@@ -113,13 +132,13 @@ volume reopened from its bytes holds the same tree and passes LFS-VERIFY."
     (djos-lfs::lfs-delete fs "deeper" t)
     (is (djos-lfs::lfs-directory-p fs "src/"))
     (is (not (djos-lfs::lfs-directory-p fs "deeper/")))
-    (let ((tree (lfs-tree fs)) (live (djos-lfs::%lv-live fs)))
+    (let ((tree (lfs-tree fs)) (live (djos-lfs::lv-live fs)))
       (multiple-value-bind (files directories verified-live) (djos-lfs::lfs-verify fs)
         (is (= files 3)) (is (= directories 2)) (is (= verified-live live)))
       (let ((again (lfs-open-memory disk)))
-        (is (null (djos-lfs::%lv-read-only again)))
-        (is (equal (djos-lfs::%lv-label again) "test"))
-        (is (= (djos-lfs::%lv-live again) live))
+        (is (null (djos-lfs::lv-read-only again)))
+        (is (equal (djos-lfs::lv-label again) "test"))
+        (is (= (djos-lfs::lv-live again) live))
         (is (equal (lfs-tree again) tree))))))
 
 (test lfs-space-is-reused
@@ -130,9 +149,9 @@ come back; a file too large for the free space is refused and leaves the volume 
       (fill data (mod round 256))
       (djos-lfs::lfs-store fs (format nil "f~D" (mod round 3)) data))
     (is (equalp (car (djos-lfs::lfs-file fs "f0")) (fill data (mod 99 256))))
-    (let ((tree (lfs-tree fs)) (live (djos-lfs::%lv-live fs)))
+    (let ((tree (lfs-tree fs)) (live (djos-lfs::lv-live fs)))
       (signals djos-lfs::lfs-error (djos-lfs::lfs-store fs "huge" (make-array (* 60 4096) :element-type '(unsigned-byte 8))))
-      (is (= (djos-lfs::%lv-live fs) live))
+      (is (= (djos-lfs::lv-live fs) live))
       (is (equal (lfs-tree fs) tree))
       (djos-lfs::lfs-store fs "small" (octets "still writable"))
       (is (equal (lfs-tree (lfs-open-memory disk)) (lfs-tree fs))))))
@@ -143,14 +162,14 @@ it mounts the volume read-only; with both superblocks gone the volume does not o
   (let* ((disk (make-memory-disk 128)) (fs (lfs-format-memory disk)))
     (djos-lfs::lfs-make-directory fs "d/")
     (djos-lfs::lfs-store fs "d/file" (octets "precious"))
-    (let* ((parent (djos-lfs::%lfs-load-node fs (djos-lfs::lfs-volume-root-ref fs "d/")))
-           (block (first (first (cdr (djos-lfs::%lfs-entry-ref (first (djos-lfs::%lfs-node-entries parent))))))))
+    (let* ((parent (djos-lfs::lfs-load-node fs (djos-lfs::lfs-volume-root-ref fs "d/")))
+           (block (first (first (cdr (djos-lfs::lfs-entry-ref (first (djos-lfs::lfs-node-entries parent))))))))
       (setf (aref (memory-disk-bytes disk) (+ (* block 4096) 3)) 0)
       (signals djos-lfs::lfs-error (djos-lfs::lfs-file (lfs-open-memory disk) "d/file"))
       (let ((dblock (first (first (cdr (djos-lfs::lfs-volume-root-ref fs "d/"))))))
         (setf (aref (memory-disk-bytes disk) (+ (* dblock 4096) 9)) 255)
         (let ((damaged (lfs-open-memory disk)))
-          (is (search "damaged" (djos-lfs::%lv-read-only damaged)))
+          (is (search "damaged" (djos-lfs::lv-read-only damaged)))
           (signals djos-lfs::lfs-error (djos-lfs::lfs-store damaged "x" (octets "y"))))))
     (fill (memory-disk-bytes disk) 0 :end 8192)
     (signals djos-lfs::lfs-error (lfs-open-memory disk))))
@@ -191,7 +210,7 @@ tree after it; nothing written before the final flush shows without the superblo
           (dolist (image (crash-images before log))
             (incf points)
             (let* ((v (lfs-open-memory image)) (tree (lfs-tree v)))
-              (unless (and (null (djos-lfs::%lv-read-only v))
+              (unless (and (null (djos-lfs::lv-read-only v))
                            (or (equal tree old) (equal tree new))
                            (ignore-errors (djos-lfs::lfs-verify v)))
                 (incf bad)))))))
@@ -201,15 +220,21 @@ tree after it; nothing written before the final flush shows without the superblo
 (in-suite clc-qemu)
 
 (defun write-octets-file (path octets)
+  "Write OCTETS verbatim to a binary file at PATH, replacing any previous
+contents.  Return PATH after closing the file so QEMU can open the image."
   (with-open-file (out path :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
     (write-sequence octets out))
   path)
 
 (defun read-octets-file (path)
+  "Read the complete binary file at PATH into a fresh unsigned-byte-8 vector.
+The returned data remains available after the image file is removed."
   (with-open-file (in path :element-type '(unsigned-byte 8))
     (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence v in) v)))
 
 (defun memory-disk-from (octets)
+  "Copy the complete 4 KiB blocks of OCTETS into a memory disk for inspection.
+Ignore any trailing partial block and disable write logging on the new disk."
   (let ((disk (make-memory-disk (floor (length octets) 4096))))
     (replace (memory-disk-bytes disk) octets)
     (setf (memory-disk-log disk) :off)
@@ -262,7 +287,9 @@ every CRC holds."
                                               "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"
                                               "-drive" (format nil "file=~A,if=none,format=raw,id=blk1" (namestring b))
                                               "-device" "virtio-blk-pci,drive=blk1,disable-legacy=on"))))
-           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+           (flet ((has (s)
+                    "Require S in the guest's LFS transcript and show its tail on failure."
+                    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
              (has "DEVICES 3")                           ; and the ESP, AHCI port 0
              (has "DJOS: mounted virtio-blk at ")
              (has "(LFS \"lfsdata\", 16 MiB, commit 4) at /lfsdata/")
@@ -279,14 +306,14 @@ every CRC holds."
              (has "DJOS: compiled code returned"))
            (let* ((fs (lfs-open-memory (memory-disk-from (read-octets-file a))))
                   (files (djos-lfs::lfs-files fs "" t)))
-             (is (null (djos-lfs::%lv-read-only fs)))
+             (is (null (djos-lfs::lv-read-only fs)))
              (is (equal files '("notes.txt" "out/Result File.txt" "out/deeper/data.bin" "out/readme-moved.txt")))
              (is (equal (map 'string #'code-char (car (djos-lfs::lfs-file fs "notes.txt"))) (format nil "replaced~%")))
              (let ((data (car (djos-lfs::lfs-file fs "out/deeper/data.bin"))))
                (is (and (= (length data) 70000) (dotimes (i 70000 t) (unless (= (aref data i) (mod i 251)) (return nil))))))
-             (is (equal (multiple-value-list (djos-lfs::lfs-verify fs)) (list 4 4 (djos-lfs::%lv-live fs)))))
+             (is (equal (multiple-value-list (djos-lfs::lfs-verify fs)) (list 4 4 (djos-lfs::lv-live fs)))))
            (let ((fs (lfs-open-memory (memory-disk-from (read-octets-file b)))))
-             (is (equal (djos-lfs::%lv-label fs) "fresh"))
+             (is (equal (djos-lfs::lv-label fs) "fresh"))
              (is (equal (map 'string #'code-char (car (djos-lfs::lfs-file fs "a.txt"))) (format nil "on a fresh volume~%")))))
       (ignore-errors (delete-file a))
       (ignore-errors (delete-file b)))))

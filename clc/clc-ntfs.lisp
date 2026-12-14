@@ -5,6 +5,9 @@
 ;;; ntfs-volume mounts the same disk on the target.
 
 (defpackage "DJOS-NTFS" (:use "COMMON-LISP")
+  (:documentation "Host namespace for portable NTFS readers, writers and byte
+helpers.  Tests use the runtime implementation directly on in-memory copies
+of a Windows fixture and on disks modified by the guest.")
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
 
@@ -30,30 +33,38 @@ IN-PACKAGE skipped)."
 ;;; Windows wrote: the $LogFile past its two restart pages is zeroed (the reader never reads it, and
 ;;; its records were most of the fixture's size).
 
-(defparameter *ntfs-fixture* (asdf:system-relative-pathname "djos-clc" "clc-tests/ntfs-fixture.bin"))
+(defparameter *ntfs-fixture* (asdf:system-relative-pathname "djos-clc" "clc-tests/ntfs-fixture.bin")
+  "Default pathname of the packed Windows test disk, not a mountable image.
+UNPACK-NTFS-FIXTURE expands it into fresh disk bytes for each test.")
 
 (defun pack-ntfs-fixture (image &optional (out *ntfs-fixture*))
-  "Packs the raw disk IMAGE (tools/make-ntfs-fixture.ps1's output) into OUT; OUT's size in bytes."
+  "Pack the raw IMAGE made by tools/make-ntfs-fixture.ps1 into OUT and return
+its packed size in bytes.  Zero the journal beyond its two restart pages in
+memory and encode zero runs separately from literals in DJOSNTF1 format."
   (let* ((disk (read-octets-file image)) (n (length disk)) (pieces '()) (i 0))
-    (let* ((first (djos-ntfs::%u64 disk (+ 1024 32)))
+    (let* ((first (djos-ntfs::u64 disk (+ 1024 32)))
            (fs (fixture-volume disk))
-           (log (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs 2) #x80)))
+           (log (djos-ntfs::ntfs-find (djos-ntfs::ntfs-attributes fs 2) #x80)))
       (map nil (lambda (run)
                  (destructuring-bind (vcn count lcn) run
                    (when lcn
                      (do ((k (max vcn 2) (1+ k))) ((>= k (+ vcn count)))
                        (let ((o (+ (* 512 first) (* 4096 (+ lcn (- k vcn))))))
                          (fill disk 0 :start o :end (+ o 4096)))))))
-           (djos-ntfs::%ntfs-attr-runs log)))
-    (flet ((zero-run (j) (do ((k j (1+ k))) ((not (and (< k n) (zerop (aref disk k)))) (- k j)))))
+           (djos-ntfs::ntfs-attr-runs log)))
+    (flet ((zero-run (j)
+             "Count consecutive zero bytes beginning at J, stopping at the disk's end."
+             (do ((k j (1+ k))) ((not (and (< k n) (zerop (aref disk k)))) (- k j)))))
       (do () ((>= i n))
         (let* ((zeros (zero-run i)) (start (+ i zeros)) (j start))
-          ;; the literal ends where 64 zeros (or the disk) begin
+          ;; the literal ends where 16 zeros (or the disk) begin
           (do () ((not (and (< j n) (or (plusp (aref disk j)) (< (zero-run j) 16))))) (incf j))
           (push (list zeros start j) pieces)
           (setq i j))))
     (with-open-file (s out :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-      (flet ((u (x bytes) (dotimes (k bytes) (write-byte (ldb (byte 8 (* 8 k)) x) s))))
+      (flet ((u (x bytes)
+               "Emit the low BYTES of X least significant byte first to the fixture stream."
+               (dotimes (k bytes) (write-byte (ldb (byte 8 (* 8 k)) x) s))))
         (write-sequence (map 'vector #'char-code "DJOSNTF1") s)
         (u n 8)
         (dolist (piece (nreverse pieces))
@@ -62,9 +73,11 @@ IN-PACKAGE skipped)."
       (file-length s))))
 
 (defun unpack-ntfs-fixture (&optional (packed *ntfs-fixture*))
-  "The disk packed in PACKED, an octet vector."
+  "Expand the DJOSNTF1 file at PACKED into a fresh disk octet vector.
+Check the signature and assert that zero runs and literals fill the declared size."
   (let* ((p (read-octets-file packed)) (i 16))
     (flet ((u (at bytes)
+             "Read a little-endian unsigned field of BYTES octets at packed offset AT."
              (let ((sum 0)) (dotimes (k bytes sum) (incf sum (ash (aref p (+ at k)) (* 8 k)))))))
       (assert (equal (map 'string #'code-char (subseq p 0 8)) "DJOSNTF1"))
       (let ((disk (make-array (u 8 8) :element-type '(unsigned-byte 8) :initial-element 0)) (o 0))
@@ -79,7 +92,7 @@ IN-PACKAGE skipped)."
 
 (defun fixture-volume (disk)
   "Opens the NTFS volume of the first GPT partition of DISK (octets)."
-  (let* ((entry 1024) (first (djos-ntfs::%u64 disk (+ entry 32))) (last (djos-ntfs::%u64 disk (+ entry 40))))
+  (let* ((entry 1024) (first (djos-ntfs::u64 disk (+ entry 32))) (last (djos-ntfs::u64 disk (+ entry 40))))
     (djos-ntfs::ntfs-open (lambda (sector count)
                             (subseq disk (* 512 (+ first sector)) (* 512 (+ first sector count))))
                           (+ (- last first) 1))))
@@ -92,9 +105,14 @@ then zeros."
          (not (position-if-not #'zerop octets :start (+ o (length name)) :end (+ o 4096))))))
 
 (defun compressed-fixture-text ()
+  "Reconstruct the expected uncompressed fixture text independently of NTFS:
+6,000 newline-terminated records numbered from zero."
   (with-output-to-string (s) (dotimes (i 6000) (format s "line ~D of the compressed file~%" i))))
 
-(defun ntfs-string (octets) (map 'string #'code-char octets))
+(defun ntfs-string (octets)
+  "Interpret each fixture byte in OCTETS as a character code, not as part
+of a multibyte encoding, and return the resulting string."
+  (map 'string #'code-char octets))
 
 (in-suite clc)
 
@@ -124,21 +142,21 @@ file, Unicode names, lookups without regard to case and by 8.3 name, and write d
         "$UpCase folds beyond ASCII")
     (is (equalp (car (djos-ntfs::ntfs-file fs "empty.dat")) #()))
     (is (ntfs-block-p (car (djos-ntfs::ntfs-file fs "many/file0399.bin")) 399 0))
-    (let* ((n (djos-ntfs::%ntfs-resolve fs "fragmented.bin"))
-           (data (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs n) #x80))
+    (let* ((n (djos-ntfs::ntfs-resolve fs "fragmented.bin"))
+           (data (djos-ntfs::ntfs-find (djos-ntfs::ntfs-attributes fs n) #x80))
            (octets (car (djos-ntfs::ntfs-file fs "fragmented.bin"))))
-      (is (find #x20 (djos-ntfs::%ntfs-record-attributes (djos-ntfs::%ntfs-record fs n)) :key #'djos-ntfs::%ntfs-attr-type)
+      (is (find #x20 (djos-ntfs::ntfs-record-attributes (djos-ntfs::ntfs-record fs n)) :key #'djos-ntfs::ntfs-attr-type)
           "fragmented.bin has an attribute list")
-      (is (> (length (djos-ntfs::%ntfs-attr-runs data)) 200))
+      (is (> (length (djos-ntfs::ntfs-attr-runs data)) 200))
       (is (= (length octets) (* 1500 4096)))
       (is-true (dotimes (k 1500 t) (unless (ntfs-block-p octets k) (return nil)))))
-    (let* ((n (djos-ntfs::%ntfs-resolve fs "packed/compressed.txt"))
-           (data (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs n) #x80))
+    (let* ((n (djos-ntfs::ntfs-resolve fs "packed/compressed.txt"))
+           (data (djos-ntfs::ntfs-find (djos-ntfs::ntfs-attributes fs n) #x80))
            (octets (car (djos-ntfs::ntfs-file fs "packed/compressed.txt")))
            (text (map '(vector (unsigned-byte 8)) #'char-code (compressed-fixture-text)))
            (noise (car (djos-ntfs::ntfs-file fs "noise.bin"))))
-      (is (and (logtest (djos-ntfs::%ntfs-attr-flags data) 1) (= (djos-ntfs::%ntfs-attr-compression-unit data) 4)))
-      (is (some (lambda (r) (null (third r))) (djos-ntfs::%ntfs-attr-runs data)) "some units are compressed")
+      (is (and (logtest (djos-ntfs::ntfs-attr-flags data) 1) (= (djos-ntfs::ntfs-attr-compression-unit data) 4)))
+      (is (some (lambda (r) (null (third r))) (djos-ntfs::ntfs-attr-runs data)) "some units are compressed")
       (is (= (length noise) 70000))
       (is (equalp octets (concatenate '(vector (unsigned-byte 8)) text noise text))))
     (let ((octets (car (djos-ntfs::ntfs-file fs "sparse.bin"))))
@@ -157,11 +175,11 @@ file, Unicode names, lookups without regard to case and by 8.3 name, and write d
   "A record whose update sequence does not match (a torn write) is an error when it is read, never
 data; a volume without an NTFS boot sector does not open."
   (let* ((disk (unpack-ntfs-fixture)) (fs (fixture-volume disk))
-         (n (djos-ntfs::%ntfs-resolve fs "readme.txt"))
-         (first (djos-ntfs::%u64 disk (+ 1024 32)))
-         (mft (djos-ntfs::%nv-mft fs))
+         (n (djos-ntfs::ntfs-resolve fs "readme.txt"))
+         (first (djos-ntfs::u64 disk (+ 1024 32)))
+         (mft (djos-ntfs::nv-mft fs))
          (vcn (floor (* n 1024) 4096))
-         (lcn (djos-ntfs::%ntfs-lcn-at mft vcn))
+         (lcn (djos-ntfs::ntfs-lcn-at mft vcn))
          (at (+ (* 512 first) (* lcn 4096) (mod (* n 1024) 4096) 510)))
     (incf (aref disk at))
     (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-file (fixture-volume disk) "readme.txt"))
@@ -174,7 +192,7 @@ data; a volume without an NTFS boot sector does not open."
 
 (defun writable-fixture-volume (disk)
   "Opens the NTFS volume of the first GPT partition of DISK (octets) for changes, written into DISK."
-  (let* ((entry 1024) (first (djos-ntfs::%u64 disk (+ entry 32))) (last (djos-ntfs::%u64 disk (+ entry 40))))
+  (let* ((entry 1024) (first (djos-ntfs::u64 disk (+ entry 32))) (last (djos-ntfs::u64 disk (+ entry 40))))
     (djos-ntfs::ntfs-open (lambda (sector count)
                             (subseq disk (* 512 (+ first sector)) (* 512 (+ first sector count))))
                           (+ (- last first) 1)
@@ -183,7 +201,10 @@ data; a volume without an NTFS boot sector does not open."
                                    (replace disk octets :start1 (* 512 (+ first sector))))
                           :flush (lambda () t))))
 
-(defun ntfs-octets (string) (map '(vector (unsigned-byte 8)) #'char-code string))
+(defun ntfs-octets (string)
+  "Encode STRING as fixture bytes by taking one character code per octet.
+Each code must fit in eight bits; embedded NULs are preserved."
+  (map '(vector (unsigned-byte 8)) #'char-code string))
 
 (defun ntfs-tree (fs)
   "Every file of the volume but those of System Volume Information: a hash table, path -> octets."
@@ -193,22 +214,31 @@ data; a volume without an NTFS boot sector does not open."
         (setf (gethash path tree) (car (djos-ntfs::ntfs-file fs path)))))))
 
 (defun ntfs-log-octets (disk)
+  "Read the $LogFile data stream from record 2 of DISK's fixture partition.
+Return the journal bytes so tests can compare them before and after writes."
   (let ((fs (fixture-volume disk)))
-    (djos-ntfs::%ntfs-attr-octets fs (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs 2) #x80))))
+    (djos-ntfs::ntfs-attr-octets fs (djos-ntfs::ntfs-find (djos-ntfs::ntfs-attributes fs 2) #x80))))
 
 (defun ntfs-free-clusters (fs)
+  "Count unallocated clusters in FS by checking each logical cluster number
+against the volume bitmap, independently of the files visible in directories."
   (let ((free 0))
-    (dotimes (lcn (djos-ntfs::%ntfs-total-clusters fs) free)
-      (unless (djos-ntfs::%ntfs-cluster-used-p fs lcn) (incf free)))))
+    (dotimes (lcn (djos-ntfs::ntfs-total-clusters fs) free)
+      (unless (djos-ntfs::ntfs-cluster-used-p fs lcn) (incf free)))))
 
 (defun change-ntfs-fixture (disk)
   "Changes the fixture volume of DISK as a user would, then closes it: the tree of files expected,
 a hash table path -> octets."
   (let* ((fs (writable-fixture-volume disk))
          (tree (ntfs-tree fs)))
-    (labels ((store (path octets) (djos-ntfs::ntfs-store fs path octets) (setf (gethash path tree) octets))
-             (remove-file (path) (djos-ntfs::ntfs-delete fs path) (remhash path tree))
+    (labels ((store (path octets)
+               "Write OCTETS at PATH and record the same contents in the expected tree."
+               (djos-ntfs::ntfs-store fs path octets) (setf (gethash path tree) octets))
+             (remove-file (path)
+               "Delete PATH from both the fixture and the expected tree."
+               (djos-ntfs::ntfs-delete fs path) (remhash path tree))
              (move (from to)
+               "Rename FROM to TO and update all descendant paths in the expected tree."
                (djos-ntfs::ntfs-rename fs from to)
                (let ((moved '()))
                  (maphash (lambda (path octets)
@@ -243,6 +273,8 @@ a hash table path -> octets."
     tree))
 
 (defun ntfs-trees-equal-p (expected actual)
+  "Return true if EXPECTED and ACTUAL contain exactly the same file paths
+and equal octet contents, irrespective of hash table traversal order."
   (and (= (hash-table-count expected) (hash-table-count actual))
        (block compare
          (maphash (lambda (path octets)
@@ -262,7 +294,7 @@ expected tree, its $LogFile is as Windows left it (clean), its dirty flag clear,
 what was deleted are free again."
   (let* ((disk (unpack-ntfs-fixture))
          (log (ntfs-log-octets disk))
-         (records (floor (djos-ntfs::%ntfs-attr-data-size (djos-ntfs::%nv-mft (fixture-volume disk))) 1024))
+         (records (floor (djos-ntfs::ntfs-attr-data-size (djos-ntfs::nv-mft (fixture-volume disk))) 1024))
          (expected (change-ntfs-fixture disk))
          (fs (fixture-volume disk)))
     (is (ntfs-trees-equal-p expected (ntfs-tree fs)))
@@ -277,10 +309,10 @@ what was deleted are free again."
     (is (djos-ntfs::ntfs-directory-p fs "empty-dir/"))
     (is (null (djos-ntfs::ntfs-directory fs "empty-dir/")))
     (is (not (djos-ntfs::ntfs-directory-p fs "gone-dir/")))
-    (is (> (floor (djos-ntfs::%ntfs-attr-data-size (djos-ntfs::%nv-mft fs)) 1024) records) "the MFT grew")
-    (let ((many (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs (djos-ntfs::%ntfs-resolve fs "many/")) #xA0 "$I30")))
-      (is (> (djos-ntfs::%ntfs-attr-data-size many) (* 10 4096)) "many/ is an index of INDX records"))
-    (is (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs (djos-ntfs::%ntfs-resolve fs "readme.txt")) #x80 "extra")
+    (is (> (floor (djos-ntfs::ntfs-attr-data-size (djos-ntfs::nv-mft fs)) 1024) records) "the MFT grew")
+    (let ((many (djos-ntfs::ntfs-find (djos-ntfs::ntfs-attributes fs (djos-ntfs::ntfs-resolve fs "many/")) #xA0 "$I30")))
+      (is (> (djos-ntfs::ntfs-attr-data-size many) (* 10 4096)) "many/ is an index of INDX records"))
+    (is (djos-ntfs::ntfs-find (djos-ntfs::ntfs-attributes fs (djos-ntfs::ntfs-resolve fs "readme.txt")) #x80 "extra")
         "readme.txt keeps its alternate data stream")
     (is (not (djos-ntfs::ntfs-volume-dirty-p fs)))
     (is (equalp log (ntfs-log-octets disk)) "the $LogFile is untouched")
@@ -303,19 +335,19 @@ as it was."
     (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-store (fixture-volume disk) "x.txt" (ntfs-octets "x")))
     ;; dirty: $VOLUME_INFORMATION's flag set by hand
     (let* ((d (copy-seq disk)) (fs (writable-fixture-volume d)))
-      (djos-ntfs::%ntfs-set-volume-dirty fs t)
+      (djos-ntfs::ntfs-set-volume-dirty fs t)
       (let ((fs (writable-fixture-volume d)))
         (is (search "dirty" (djos-ntfs::ntfs-write-problem fs)))
         (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-store fs "x.txt" (ntfs-octets "x")))))
     ;; an unclean $LogFile: the restart areas' clean flag cleared
     (let* ((d (copy-seq disk)) (fs (writable-fixture-volume d))
-           (log (djos-ntfs::%ntfs-find (djos-ntfs::%ntfs-attributes fs 2) #x80)))
+           (log (djos-ntfs::ntfs-find (djos-ntfs::ntfs-attributes fs 2) #x80)))
       (dolist (o '(0 4096))
-        (let ((page (djos-ntfs::%ntfs-read-range fs log o 4096)))
-          (when (djos-ntfs::%ntfs-magic-p page 0 "RSTR")
-            (let ((area (djos-ntfs::%u16 page 24)))
-              (djos-ntfs::%put-u16 page (+ area 14) 0)
-              (djos-ntfs::%ntfs-attr-write fs log o page)))))
+        (let ((page (djos-ntfs::ntfs-read-range fs log o 4096)))
+          (when (djos-ntfs::ntfs-magic-p page 0 "RSTR")
+            (let ((area (djos-ntfs::u16 page 24)))
+              (djos-ntfs::put-u16 page (+ area 14) 0)
+              (djos-ntfs::ntfs-attr-write fs log o page)))))
       (is (search "shut it down" (djos-ntfs::ntfs-write-problem (writable-fixture-volume d)))))
     (let ((fs (writable-fixture-volume disk)))
       (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-store fs "a/b/c.txt" (ntfs-octets "x")))
@@ -361,6 +393,9 @@ a hash table path -> (md5 . length), and the whole output."
       (ignore-errors (delete-file file)))))
 
 (defun check-windows-sees (expected disk)
+  "Assert that Windows chkdsk accepts DISK and that the mounted file inventory
+matches EXPECTED, a path-to-octets table, by count, name, length and MD5.
+Requires the elevated Windows environment used by the CLC-WINDOWS suite."
   (multiple-value-bind (code files output) (windows-check-ntfs disk)
     (is (eql code 0) "chkdsk found problems:~%~A" output)
     (is (= (hash-table-count files) (hash-table-count expected)) "Windows sees ~D files, not ~D:~%~A"
@@ -405,7 +440,7 @@ every file as DJOS wrote it."
                         (unless (= (aref f (+ (* k 4096) j)) (char-code (char name j)))
                           (return-from blocks nil))))))))
       (let ((c (octets "/ntfsdata/packed/compressed.txt")))
-        (format t "~&COMPRESSED ~D ~D~%" (length c) (djos-system::%crc32 c 0 (length c))))
+        (format t "~&COMPRESSED ~D ~D~%" (length c) (djos-system::crc32 c 0 (length c))))
       (let ((s (octets "/ntfsdata/sparse.bin")))
         (format t "~&SPARSE ~D ~D~%" (length s) (count 0 s)))
       (format t "~&PROBE ~S ~S ~S~%" (and (probe-file "/ntfsdata/noise.bin") t) (probe-file "/ntfsdata/none.txt")
@@ -434,7 +469,9 @@ every file as DJOS wrote it."
         (setf (djos-system::mapped-file-ref8 m 19) 33))
       (format t "~&MAPPED-NTFS~{ ~D~}~%" (coerce (octets "/ntfsdata/new.txt") 'list))
       (djos-system::unmount)))
-  "The program of CLC-QEMU NTFS-VOLUME: reads, then changes, the fixture volume.")
+  "Guest program shared by the QEMU and Windows NTFS checks.  Mount the
+fixture, report file contents, change its directory tree and extend a file
+through a writable mapping before unmounting for host inspection.")
 
 (defun ntfs-target-session ()
   "Boots *NTFS-TARGET-FORMS* with the fixture disk attached: the serial output and the disk after."
@@ -471,7 +508,9 @@ unmount the volume is marked clean, and the host reads back exactly the expected
   (multiple-value-bind (output disk) (ntfs-target-session)
     (let* ((fs (fixture-volume (unpack-ntfs-fixture)))
            (compressed (car (djos-ntfs::ntfs-file fs "packed/compressed.txt"))))
-      (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (flet ((has (s)
+               "Require S in the NTFS session log and report recent output on failure."
+               (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
         (has "(NTFS 3.1 \"ntfsdata\", 31 MiB) at /ntfsdata/")
         (is (not (search "read-only" output)))
         (has "MOUNTED (\"/ntfsdata/\")")

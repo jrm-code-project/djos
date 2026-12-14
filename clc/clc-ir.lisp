@@ -30,6 +30,8 @@
 ;;; Binding objects
 
 (defstruct (var (:constructor make-var (name &optional special owner)) (:copier nil))
+  "Binding identity shared by references and assignments. Conversion records the owner; analysis
+decides capture and boxing before code generation assigns storage."
   ;; conversion: the name (for messages and special bindings), whether the binding is special, and
   ;; the function whose frame holds the binding
   name special owner
@@ -47,6 +49,8 @@
   (and (var-captured var) (var-assigned var) (not (var-special var))))
 
 (defstruct (fn (:copier nil))
+  "One function in the compilation unit, from its source lambda list and lexical parent through
+its IR body, free-variable ordering and generated entry."
   ;; conversion: the function's name (a symbol, a (SETF F) list or NIL), the function its closure is
   ;; made in (NIL for a unit's roots), its lambda list, the arity the entry checks, whether it is a
   ;; raw function (called by label, no closure, no constants), and its body (a node)
@@ -58,6 +62,8 @@
   (label nil) (compiled nil))
 
 (defstruct (blk (:copier nil))
+  "Lexically scoped BLOCK exit shared by its RETURN-FROM nodes. A nonlocal exit requires a
+runtime identity in addition to the local continuation."
   ;; conversion: the BLOCK's name and the function it is in
   name owner
   ;; analysis: exited from another function or across a dynamic-state boundary; the variable that
@@ -69,6 +75,8 @@
   (exit nil))
 
 (defstruct (tb (:copier nil))
+  "TAGBODY scope owning an ordered set of jumps. Analysis records whether any GO must unwind
+across a function or dynamic boundary."
   ;; conversion: the function the TAGBODY is in and its tags (TAG objects, in order)
   owner (tags '())
   ;; analysis: as for BLK
@@ -77,12 +85,16 @@
   (exit nil))
 
 (defstruct (tag (:copier nil))
+  "Distinct GO target in a particular TAGBODY, with source name, ordinal for nonlocal dispatch
+and eventual machine label."
   ;; conversion: the go tag (a symbol or an integer), its tagbody and its index there
   name tb index
   ;; code generation: its label
   (label nil))
 
 (defstruct (ltv-cell (:copier nil))
+  "Shared identity of a LOAD-TIME-VALUE initializer and its uses. The unit assigns its
+constant-vector index before code generation."
   ;; the constant slot of a LOAD-TIME-VALUE, assigned by the unit before code generation
   (index nil))
 
@@ -98,6 +110,8 @@
 ;;; A field marked :analysis is not given to the constructor: the analysis phase sets it.
 
 (defstruct (node (:constructor nil) (:copier nil) (:predicate node?))
+  "Common immutable kind discriminator for compiler IR nodes. DEFINE-NODE supplies each concrete
+layout and the metadata used by traversal and verification."
   (kind nil :read-only t))
 
 (defvar *node-kinds* (make-hash-table :test #'eq)
@@ -133,7 +147,7 @@ the predicate KIND-NODE?."
              (gethash ,kind *node-constructors*) (function ,constructor))
        ',type)))
 
-(define-node :const "The literal VALUE."
+(define-node :const "A literal VALUE, represented by an immediate or an entry in the unit constant vector."
   (value :datum))
 (define-node :ltv-ref "The value of a LOAD-TIME-VALUE: the unit's constant slot CELL."
   (cell :cell))
@@ -147,9 +161,9 @@ the predicate KIND-NODE?."
   (name :symbol))
 (define-node :gset "Assigns VALUE to the dynamic value of the symbol NAME."
   (name :symbol) (value :node))
-(define-node :if "IF."
+(define-node :if "Evaluate TEST for its primary value and execute only THEN or ELSE, preserving the selected branch's values."
   (test :node) (then :node) (else :node))
-(define-node :seq "PROGN of at least two nodes."
+(define-node :seq "Evaluate NODES in order for effect, retaining only the values of the final expression."
   (nodes :nodes))
 (define-node :bind "Binds VARS, in parallel, to the values of INITS around BODY."
   (vars :vars) (inits :nodes) (body :node))
@@ -161,11 +175,11 @@ the predicate KIND-NODE?."
   (callee :node) (args :nodes))
 (define-node :gcall "Calls the global function NAME with ARGS."
   (name :symbol) (args :nodes))
-(define-node :gfun "The global function NAME."
+(define-node :gfun "Look up the current function binding of NAME as a value, without calling it."
   (name :symbol))
 (define-node :prim "The primitive NAME (clc-codegen.lisp DEFPRIM) on ARGS."
   (name :symbol) (args :nodes))
-(define-node :block "BLOCK."
+(define-node :block "Evaluate BODY with BLK as a lexical exit, accepting either normal results or a matching RETURN-FROM."
   (blk :blk) (body :node))
 (define-node :return "RETURN-FROM BLK with VALUE; ID, if any, designates the exit (a non-local exit)."
   (blk :blk) (id :node? :analysis) (value :node))
@@ -173,27 +187,32 @@ the predicate KIND-NODE?."
   (tb :tb) (items :items))
 (define-node :go "GO to TAG; ID, if any, designates the exit (a non-local exit)."
   (tag :tag) (id :node? :analysis))
-(define-node :catch "CATCH."
+(define-node :catch "Evaluate TAG and establish a dynamic destination for matching throws during BODY."
   (tag :node) (body :node))
-(define-node :throw "THROW."
+(define-node :throw "Transfer all results of VALUE to the innermost active catch matching the evaluated TAG."
   (tag :node) (value :node))
-(define-node :uwp "UNWIND-PROTECT."
+(define-node :uwp "Run CLEANUP on normal or nonlocal exit from PROTECTED, preserving the original results or pending transfer."
   (protected :node) (cleanup :node))
-(define-node :mvcall "MULTIPLE-VALUE-CALL."
+(define-node :mvcall "Call CALLEE with the concatenated values of the argument producers in ARGS, in source order."
   (callee :node) (args :nodes))
 (define-node :mvprog1 "MULTIPLE-VALUE-PROG1: FORM's values, after BODY."
   (form :node) (body :node))
-(define-node :progv "PROGV."
+(define-node :progv "Dynamically bind the computed list of SYMBOLS to the values in VALS for the extent of BODY."
   (symbols :node) (vals :node) (body :node))
 
-(defparameter +nil-node+ (make-const-node nil))
+(defparameter +nil-node+ (make-const-node nil)
+  "Shared constant IR node for NIL, used for empty bodies and missing alternatives without
+allocating a fresh node for each occurrence.")
 
 (defun node-fields (node)
+  "Return the field descriptors registered for NODE's kind, in declaration order. Reject unknown
+kinds instead of silently skipping children."
   (or (gethash (node-kind node) *node-kinds*)
       (error "~S is not an IR node." node)))
 
 (defun map-children (function node)
-  "Calls FUNCTION on each child of NODE, in evaluation order."
+  "Visit direct child expressions in evaluation order, skipping absent children and TAGBODY
+labels. FUNCTION's results are ignored; use MAP-NODE to rebuild the parent."
   (dolist (field (node-fields node))
     (let ((value (funcall (third field) node)))
       (case (second field)
@@ -247,6 +266,8 @@ body), blocks, tagbodies and tags by name; for reading, not for compiling."
 ;;; Verification
 
 (defun ir-error (format-control &rest arguments)
+  "Signal a formatted compiler invariant violation with the CLC IR prefix so malformed nodes are
+distinguishable from source errors."
   (error "CLC IR: ~?" format-control arguments))
 
 (defun verify-ir (fn &key analyzed)

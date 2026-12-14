@@ -28,9 +28,11 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defvar %*framebuffer* nil "The framebuffer FRAMEBUFFER found, once it looked.")
+(defvar *framebuffer* nil "The framebuffer FRAMEBUFFER found, once it looked.")
 
-(defstruct (framebuffer (:constructor %make-framebuffer (source address width height pitch format)) (:copier nil))
+(defstruct (framebuffer (:constructor make-framebuffer (source address width height pitch format)) (:copier nil))
+  "A Bochs or GOP display mode and its pixel memory. Width and height count visible pixels;
+pitch is the byte distance between successive scan lines, including any padding."
   source                                ; :BOCHS or :GOP
   address                               ; its physical (and virtual) address
   width height                          ; pixels
@@ -39,49 +41,59 @@
   (pci nil))                            ; (bus device function) of the Bochs device
 
 (defmethod print-object ((fb framebuffer) stream)
+  "Print the display source, pixel dimensions, pixel format and hexadecimal framebuffer address."
   (print-unreadable-object (fb stream :type t)
     (format stream "~S ~Dx~D ~S at #x~X" (framebuffer-source fb) (framebuffer-width fb) (framebuffer-height fb)
             (framebuffer-format fb) (framebuffer-address fb))))
 
-(defun %word64 (address) (logior (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
+(defun word64 (address)
+  "Read an unsigned little-endian 64-bit word at ADDRESS using two 32-bit memory reads."
+  (logior (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
 
 (defun gop-framebuffer ()
   "The GOP mode the UEFI stage recorded (a console kernel), as a framebuffer, or NIL."
-  (let ((c (%console-block)))
-    (when (logtest (%word64 c) 2)
-      (%make-framebuffer :gop (%word64 (+ c 8)) (%word64 (+ c 64)) (%word64 (+ c 72)) (%word64 (+ c 16))
-                         (if (= (%word64 (+ c 208)) 1) :bgrx :rgbx)))))
+  (let ((c (console-block)))
+    (when (logtest (word64 c) 2)
+      (make-framebuffer :gop (word64 (+ c 8)) (word64 (+ c 64)) (word64 (+ c 72)) (word64 (+ c 16))
+                         (if (= (word64 (+ c 208)) 1) :bgrx :rgbx)))))
 
 ;;; Bochs DISPI
 
-(defun %dispi-read (index) (%io-out16 #x1CE index) (%io-in16 #x1CF))
-(defun %dispi-write (index value) (%io-out16 #x1CE index) (%io-out16 #x1CF value))
+(defun dispi-read (index)
+  "Select Bochs DISPI register INDEX and read its 16-bit data port."
+  (%io-out16 #x1CE index) (%io-in16 #x1CF))
+(defun dispi-write (index value)
+  "Select Bochs DISPI register INDEX and write VALUE through its 16-bit data port."
+  (%io-out16 #x1CE index) (%io-out16 #x1CF value))
 
-(defun %bochs-device ()
-  (find-if (lambda (f) (= (fourth f) #x11111234)) (%pci-functions)))
+(defun bochs-device ()
+  "Find the PCI function for Bochs VGA (1234:1111), or return NIL."
+  (find-if (lambda (f) (= (fourth f) #x11111234)) (pci-functions)))
 
 (defun bochs-framebuffer ()
   "QEMU's Bochs VGA device as a framebuffer in its current mode, or NIL without one."
-  (let ((device (%bochs-device)))
-    (when (and device (<= #xB0C0 (%dispi-read 0) #xB0CF))
+  (let ((device (bochs-device)))
+    (when (and device (<= #xB0C0 (dispi-read 0) #xB0CF))
       (destructuring-bind (bus dev function id) device
         (declare (ignore id))
-        (let ((fb (%make-framebuffer :bochs (%pci-bar bus dev function 0) (%dispi-read 1) (%dispi-read 2)
-                                     (* (%dispi-read 6) (floor (max 8 (%dispi-read 3)) 8)) :bgrx)))
+        (let ((fb (make-framebuffer :bochs (pci-bar bus dev function 0) (dispi-read 1) (dispi-read 2)
+                                     (* (dispi-read 6) (floor (max 8 (dispi-read 3)) 8)) :bgrx)))
           (setf (framebuffer-pci fb) (list bus dev function))
           fb)))))
 
 (defun framebuffer (&key refresh)
   "The display's framebuffer: the Bochs device's under QEMU, else the GOP mode a console kernel
 recorded; NIL when there is neither.  Found once (REFRESH looks again)."
-  (when (or refresh (null %*framebuffer*))
-    (setq %*framebuffer* (or (bochs-framebuffer) (gop-framebuffer))))
-  %*framebuffer*)
+  (when (or refresh (null *framebuffer*))
+    (setq *framebuffer* (or (bochs-framebuffer) (gop-framebuffer))))
+  *framebuffer*)
 
-(defun %bochs-video-memory (fb)
+(defun bochs-video-memory (fb)
+  "Return video memory size in bytes from DISPI's 64 KiB unit count, assuming 16 MiB on older
+versions."
   ;; bytes of video memory: DISPI's VIDEO_MEMORY_64K (#xA) from version #xB0C5, else 16 MiB
   (declare (ignore fb))
-  (if (>= (%dispi-read 0) #xB0C5) (* 65536 (%dispi-read #xA)) (* 16 1024 1024)))
+  (if (>= (dispi-read 0) #xB0C5) (* 65536 (dispi-read #xA)) (* 16 1024 1024)))
 
 (defun set-framebuffer-mode (width height &optional (fb (framebuffer)))
   "Changes the Bochs framebuffer FB to WIDTH x HEIGHT at 32 bits a pixel.  The kernel's text
@@ -91,27 +103,29 @@ console stops drawing on it.  Returns FB, updated."
   (unless (and (integerp width) (integerp height) (<= 64 width 4096) (<= 64 height 4096)
                (zerop (mod width 8)))
     (error "Unsupported mode ~Sx~S: 64-4096 each way, the width a multiple of 8." width height))
-  (when (> (* width height 4) (%bochs-video-memory fb))
-    (error "~Dx~D needs ~D bytes; the device has ~D." width height (* width height 4) (%bochs-video-memory fb)))
+  (when (> (* width height 4) (bochs-video-memory fb))
+    (error "~Dx~D needs ~D bytes; the device has ~D." width height (* width height 4) (bochs-video-memory fb)))
   ;; the kernel's console grid was laid out for the old mode: it stops drawing
-  (let ((c (%console-block)))
+  (let ((c (console-block)))
     (%mem-set32 c (logand (%mem-ref32 c) (lognot 2))))
-  (%dispi-write 4 0)                    ; disabled
-  (%dispi-write 1 width)
-  (%dispi-write 2 height)
-  (%dispi-write 3 32)
-  (%dispi-write 6 width)                ; virtual width
-  (%dispi-write 7 height)
-  (%dispi-write 8 0)
-  (%dispi-write 9 0)
-  (%dispi-write 4 #x41)                 ; enabled, linear framebuffer
-  (setf (framebuffer-width fb) (%dispi-read 1)
-        (framebuffer-height fb) (%dispi-read 2)
-        (framebuffer-pitch fb) (* 4 (%dispi-read 6)))
+  (dispi-write 4 0)                    ; disabled
+  (dispi-write 1 width)
+  (dispi-write 2 height)
+  (dispi-write 3 32)
+  (dispi-write 6 width)                ; virtual width
+  (dispi-write 7 height)
+  (dispi-write 8 0)
+  (dispi-write 9 0)
+  (dispi-write 4 #x41)                 ; enabled, linear framebuffer
+  (setf (framebuffer-width fb) (dispi-read 1)
+        (framebuffer-height fb) (dispi-read 2)
+        (framebuffer-pitch fb) (* 4 (dispi-read 6)))
   (when (runlight-on-p) (runlight-on fb))
   fb)
 
-(defun %framebuffer-memory (fb)
+(defun framebuffer-memory (fb)
+  "Return a writable address for FB's pixels, mapping the framebuffer as MMIO if it extends
+beyond the low 4 GiB."
   ;; the address code writes through: identity-mapped below 4 GiB, else mapped uncached
   (let ((address (framebuffer-address fb)) (bytes (* (framebuffer-pitch fb) (framebuffer-height fb))))
     (if (<= (+ address bytes) #x100000000) address (%map-mmio address bytes))))
@@ -125,13 +139,14 @@ console stops drawing on it.  Returns FB, updated."
 ;;; The runlight (D83): the kernel paints it (runlight-routines); this places it
 
 (defun %console-set64 (offset value)
-  (let ((c (%console-block)))
+  "Store VALUE as two little-endian doublewords at byte OFFSET in the kernel console block."
+  (let ((c (console-block)))
     (%mem-set32 (+ c offset) (ldb (byte 32 0) value))
     (%mem-set32 (+ c offset 4) (ldb (byte 32 32) value))))
 
 (defun runlight-on-p ()
   "True when the runlight is shown."
-  (/= 0 (%word64 (+ (%console-block) 2048))))
+  (/= 0 (word64 (+ (console-block) 2048))))
 
 (defun runlight-on (&optional (fb (framebuffer)))
   "Shows the runlight in FB's bottom right corner: a 12x20 pill whose letter says what the machine
@@ -140,7 +155,7 @@ lambda idle).  A console kernel shows it from boot on the GOP framebuffer.  Retu
   (unless (and fb (>= (framebuffer-width fb) 16) (>= (framebuffer-height fb) 24))
     (error "No framebuffer to show the runlight on: ~S" fb))
   (%console-set64 2048 0)
-  (%console-set64 2056 (+ (%framebuffer-memory fb) (* (- (framebuffer-height fb) 20) (framebuffer-pitch fb))
+  (%console-set64 2056 (+ (framebuffer-memory fb) (* (- (framebuffer-height fb) 20) (framebuffer-pitch fb))
                           (* 4 (- (framebuffer-width fb) 12))))
   (%console-set64 2064 (framebuffer-pitch fb))
   (%console-set64 2072 (if (eq (framebuffer-format fb) :bgrx) 1 0))
@@ -156,13 +171,15 @@ lambda idle).  A console kernel shows it from boot on the GOP framebuffer.  Retu
 
 (defun runlight-counts ()
   "How many times the runlight has painted each state since it was turned on: a plist."
-  (let ((base (+ (%console-block) 2088)))
-    (mapcan (lambda (state i) (list state (%word64 (+ base (* 8 i)))))
+  (let ((base (+ (console-block) 2088)))
+    (mapcan (lambda (state i) (list state (word64 (+ base (* 8 i)))))
             '(:user :system :io :gc :idle) '(0 1 2 3 4))))
 
 ;;; Canvases
 
-(defstruct (canvas (:constructor %make-canvas (width height pixels data framebuffer)) (:copier nil))
+(defstruct (canvas (:constructor build-canvas (width height pixels data framebuffer)) (:copier nil))
+  "A row-major drawing surface with four bytes per pixel. A dirty rectangle bounds the changes
+to copy to the optional framebuffer on the next flush."
   width height
   pixels                                ; an (UNSIGNED-BYTE 8) array, 4 a pixel, row after row
   data                                  ; its octet vector, which the pixel primitives take
@@ -180,43 +197,50 @@ cleared to black."
   (unless (and (integerp width) (integerp height) (plusp width) (plusp height))
     (error "A canvas needs a size: ~S x ~S" width height))
   (let ((pixels (make-array (* width height 4) :element-type '(unsigned-byte 8) :initial-element 0)))
-    (%make-canvas width height pixels (%array-data pixels) framebuffer)))
+    (build-canvas width height pixels (array-header-data pixels) framebuffer)))
 
-(defun %mark-dirty (canvas x1 y1 x2 y2)
+(defun mark-dirty (canvas x1 y1 x2 y2)
+  "Expand CANVAS's dirty bounds to include the rectangle from X1,Y1 to X2,Y2 exclusive."
   (let ((d (canvas-dirty canvas)))
     (setf (canvas-dirty canvas)
           (if d
               (list (min x1 (first d)) (min y1 (second d)) (max x2 (third d)) (max y2 (fourth d)))
               (list x1 y1 x2 y2)))))
 
-(defun %clip (canvas x y width height)
+(defun clip (canvas x y width height)
+  "Intersect the requested rectangle with CANVAS. Return (left top right bottom) with exclusive
+upper bounds, or NIL for an empty intersection."
   ;; the part of the rectangle on CANVAS: X1 Y1 X2 Y2, or NIL
   (let ((x1 (max 0 x)) (y1 (max 0 y))
         (x2 (min (canvas-width canvas) (+ x width))) (y2 (min (canvas-height canvas) (+ y height))))
     (and (< x1 x2) (< y1 y2) (list x1 y1 x2 y2))))
 
-(defmacro %with-canvas ((canvas) &body body)
+(defmacro with-canvas ((canvas) &body body)
+  "Run BODY with CANVAS's mutex held to serialize back-buffer and dirty-region changes."
   `(call-with-mutex (canvas-mutex ,canvas) (lambda () ,@body)))
 
-(defun %fill (canvas x1 y1 x2 y2 color)
+(defun fill-pixels (canvas x1 y1 x2 y2 color)
+  "Paint the already clipped rectangle [X1,X2) by [Y1,Y2) in COLOR and mark it dirty."
   (let ((pixels (canvas-data canvas)) (w (canvas-width canvas)))
     (do ((y y1 (+ y 1))) ((>= y y2))
       (%octets-fill32 pixels (* 4 (+ (* y w) x1)) (- x2 x1) color))
-    (%mark-dirty canvas x1 y1 x2 y2)))
+    (mark-dirty canvas x1 y1 x2 y2)))
 
 (defun fill-rectangle (canvas x y width height color)
   "Fills the rectangle at X, Y (clipped to CANVAS) with the pixel COLOR."
-  (let ((clip (%clip canvas x y width height)))
+  (let ((clip (clip canvas x y width height)))
     (when clip
-      (%with-canvas (canvas) (apply #'%fill canvas (append clip (list color))))))
+      (with-canvas (canvas) (apply #'fill-pixels canvas (append clip (list color))))))
   canvas)
 
 (defun clear-canvas (canvas &optional (color 0))
+  "Fill all of CANVAS with COLOR (black by default) and return CANVAS."
   (fill-rectangle canvas 0 0 (canvas-width canvas) (canvas-height canvas) color))
 
 (defun draw-pixel (canvas x y color)
+  "Paint COLOR at X,Y if inside the back buffer and return CANVAS."
   (when (and (< -1 x (canvas-width canvas)) (< -1 y (canvas-height canvas)))
-    (%with-canvas (canvas) (%fill canvas x y (1+ x) (1+ y) color)))
+    (with-canvas (canvas) (fill-pixels canvas x y (1+ x) (1+ y) color)))
   canvas)
 
 (defun canvas-pixel (canvas x y)
@@ -224,10 +248,12 @@ cleared to black."
   (let ((pixels (canvas-pixels canvas)) (i (* 4 (+ (* y (canvas-width canvas)) x))))
     (logior (aref pixels i) (ash (aref pixels (+ i 1)) 8) (ash (aref pixels (+ i 2)) 16) (ash (aref pixels (+ i 3)) 24))))
 
-(defun %draw-glyph (canvas x y code foreground background)
+(defun draw-glyph (canvas x y code foreground background)
+  "Rasterize the 8 by 16 console glyph for CODE in the two supplied colors, clipping to CANVAS
+and marking the visible part dirty."
   ;; one 8x16 cell, clipped; bit 7 of a row's byte is its leftmost pixel.  The font holds codes
   ;; 32-126; others draw as ?, as on the kernel's console.
-  (let ((font (%console-font)) (pixels (canvas-data canvas)) (w (canvas-width canvas)) (h (canvas-height canvas)))
+  (let ((font (console-font-address)) (pixels (canvas-data canvas)) (w (canvas-width canvas)) (h (canvas-height canvas)))
     (dotimes (row 16)
       (let ((py (+ y row)))
         (when (< -1 py h)
@@ -237,30 +263,30 @@ cleared to black."
                 (when (< -1 px w)
                   (%octets-fill32 pixels (* 4 (+ (* py w) px)) 1
                                   (if (logbitp (- 7 column) bits) foreground background)))))))))
-    (let ((clip (%clip canvas x y 8 16)))
-      (when clip (apply #'%mark-dirty canvas clip)))))
+    (let ((clip (clip canvas x y 8 16)))
+      (when clip (apply #'mark-dirty canvas clip)))))
 
 (defun draw-character (canvas x y character &key (foreground #xE0E0E0) (background 0))
   "Draws CHARACTER in the 8x16 font (codes 32-126; others as ?) with its top left corner at X, Y."
-  (%with-canvas (canvas) (%draw-glyph canvas x y (char-code character) foreground background))
+  (with-canvas (canvas) (draw-glyph canvas x y (char-code character) foreground background))
   canvas)
 
 (defun draw-string (canvas x y string &key (foreground #xE0E0E0) (background 0))
   "Draws STRING on one line from X, Y, 8 pixels a character."
-  (%with-canvas (canvas)
+  (with-canvas (canvas)
     (dotimes (i (length string))
-      (%draw-glyph canvas (+ x (* 8 i)) y (char-code (aref string i)) foreground background)))
+      (draw-glyph canvas (+ x (* 8 i)) y (char-code (aref string i)) foreground background)))
   canvas)
 
 (defun flush-canvas (canvas)
-  "Copies CANVAS's dirty rectangle to its framebuffer and clears it; returns the rectangle, or NIL
-when nothing was dirty."
-  (%with-canvas (canvas)
+  "Copy the dirty rectangle to the framebuffer, redraw any overlapping pointer and clear the
+dirty bounds. Return the rectangle, or NIL if CANVAS is clean or has no framebuffer."
+  (with-canvas (canvas)
     (let ((dirty (canvas-dirty canvas)) (fb (canvas-framebuffer canvas)))
       (when (and dirty fb)
         (destructuring-bind (x1 y1 x2 y2) dirty
           (let ((x2 (min x2 (framebuffer-width fb))) (y2 (min y2 (framebuffer-height fb)))
-                (memory (%framebuffer-memory fb)) (pitch (framebuffer-pitch fb)) (w (canvas-width canvas)))
+                (memory (framebuffer-memory fb)) (pitch (framebuffer-pitch fb)) (w (canvas-width canvas)))
             (when (< x1 x2)
               (do ((y y1 (+ y 1))) ((>= y y2))
                 (%octets-to-memory (canvas-data canvas) (* 4 (+ (* y w) x1))
@@ -268,32 +294,35 @@ when nothing was dirty."
             ;; the pointer, when the copy went over it
             (let ((c (canvas-cursor canvas)))
               (when (and c (< x1 (+ (car c) 12)) (< (car c) x2) (< y1 (+ (cdr c) 19)) (< (cdr c) y2))
-                (%draw-cursor canvas fb (car c) (cdr c))))))
+                (draw-cursor canvas fb (car c) (cdr c))))))
         (setf (canvas-dirty canvas) nil)
         dirty))))
 
 ;;; The mouse pointer (D124): an arrow drawn on the framebuffer over the canvas, which it does not
 ;;; change; moving it copies the canvas back where it was.
 
-(defparameter %+cursor-arrow+
+(defparameter +cursor-arrow+
   '("X"            "XX"           "X.X"          "X..X"         "X...X"        "X....X"
     "X.....X"      "X......X"     "X.......X"    "X........X"   "X.....XXXXX"  "X..X..X"
     "X.X X..X"     "XX  X..X"     "X    X..X"    "     X..X"    "      X..X"   "       XX")
   "The pointer, 12 x 19 at most: X black, . white, the rest the canvas.")
 
-(defun %draw-cursor (canvas fb x y)
-  (let ((memory (%framebuffer-memory fb)) (pitch (framebuffer-pitch fb))
+(defun draw-cursor (canvas fb x y)
+  "Overlay the arrow at X,Y directly on FB within the shared bounds of FB and CANVAS, leaving the
+back buffer untouched."
+  (let ((memory (framebuffer-memory fb)) (pitch (framebuffer-pitch fb))
         (black (rgb 0 0 0 fb)) (white (rgb 255 255 255 fb))
         (w (min (canvas-width canvas) (framebuffer-width fb))) (h (min (canvas-height canvas) (framebuffer-height fb))))
-    (loop for line in %+cursor-arrow+ for py from y
+    (loop for line in +cursor-arrow+ for py from y
           when (< -1 py h)
             do (dotimes (i (length line))
                  (let ((px (+ x i)) (c (char line i)))
                    (when (and (< -1 px w) (char/= c #\Space))
                      (%mem-set32 (+ memory (* py pitch) (* 4 px)) (if (char= c #\X) black white))))))))
 
-(defun %restore-under-cursor (canvas fb x y)
-  (let ((memory (%framebuffer-memory fb)) (pitch (framebuffer-pitch fb)) (w (canvas-width canvas))
+(defun restore-under-cursor (canvas fb x y)
+  "Erase the arrow at X,Y by copying its clipped bounding box from CANVAS's back buffer to FB."
+  (let ((memory (framebuffer-memory fb)) (pitch (framebuffer-pitch fb)) (w (canvas-width canvas))
         (x1 (max 0 x)) (x2 (min (+ x 12) (canvas-width canvas) (framebuffer-width fb))))
     (when (< x1 x2)
       (do ((py (max 0 y) (1+ py))) ((>= py (min (+ y 19) (canvas-height canvas) (framebuffer-height fb))))
@@ -302,16 +331,16 @@ when nothing was dirty."
 (defun set-canvas-cursor (canvas x y)
   "Shows the mouse pointer at X, Y over CANVAS on its framebuffer (NIL X: hides it)."
   (let ((fb (canvas-framebuffer canvas)))
-    (%with-canvas (canvas)
+    (with-canvas (canvas)
       (let ((old (canvas-cursor canvas)))
-        (when (and fb old) (%restore-under-cursor canvas fb (car old) (cdr old)))
+        (when (and fb old) (restore-under-cursor canvas fb (car old) (cdr old)))
         (setf (canvas-cursor canvas) (and x (cons x y)))
-        (when (and fb x) (%draw-cursor canvas fb x y)))))
+        (when (and fb x) (draw-cursor canvas fb x y)))))
   canvas)
 
 (defun start-canvas-flusher (canvas &key (interval 1/60))
-  "A thread that flushes CANVAS every INTERVAL seconds while it is dirty, until
-STOP-CANVAS-FLUSHER."
+  "Start a thread to flush CANVAS every INTERVAL seconds until STOP-CANVAS-FLUSHER, unless
+one is already running. Return CANVAS."
   (unless (canvas-flusher canvas)
     (let ((run (list t)))
       (setf (canvas-flusher canvas)
@@ -320,6 +349,7 @@ STOP-CANVAS-FLUSHER."
   canvas)
 
 (defun stop-canvas-flusher (canvas)
+  "Stop and join the active flusher, if any, and flush its remaining changes. Return CANVAS."
   (let ((flusher (canvas-flusher canvas)))
     (when flusher
       (setf (car (car flusher)) nil)
@@ -330,7 +360,9 @@ STOP-CANVAS-FLUSHER."
 
 ;;; The terminal
 
-(defstruct (terminal (:constructor %make-terminal (canvas columns rows cells)) (:copier nil))
+(defstruct (terminal (:constructor build-terminal (canvas columns rows cells)) (:copier nil))
+  "A text grid rendered on a canvas, retaining the characters in row order, the cursor's cell
+and the foreground and background colors for drawing."
   canvas columns rows
   cells                                 ; a string, ROWS x COLUMNS characters
   (column 0) (row 0)
@@ -339,31 +371,35 @@ STOP-CANVAS-FLUSHER."
 (defun make-terminal (&optional (canvas (make-canvas)))
   "A text terminal filling CANVAS with 8x16 cells."
   (let ((columns (floor (canvas-width canvas) 8)) (rows (floor (canvas-height canvas) 16)))
-    (%make-terminal canvas columns rows (make-string (* columns rows) :initial-element #\Space))))
+    (build-terminal canvas columns rows (make-string (* columns rows) :initial-element #\Space))))
 
 (defun terminal-line (terminal row)
   "The characters of ROW of TERMINAL's grid, trailing spaces removed."
   (string-right-trim " " (subseq (terminal-cells terminal) (* row (terminal-columns terminal))
                                  (* (1+ row) (terminal-columns terminal)))))
 
-(defun %terminal-scroll (terminal)
+(defun terminal-scroll (terminal)
+  "Shift both the cell grid and its pixels up one row, blank the last row and mark the terminal
+area dirty."
   (let* ((canvas (terminal-canvas terminal)) (columns (terminal-columns terminal)) (rows (terminal-rows terminal))
          (cells (terminal-cells terminal)) (pixels (canvas-pixels canvas))
          (row-bytes (* 16 4 (canvas-width canvas))))
     (replace cells cells :start2 columns)
     (fill cells #\Space :start (* columns (1- rows)))
-    (%with-canvas (canvas)
+    (with-canvas (canvas)
       (replace pixels pixels :start2 row-bytes :end2 (* rows row-bytes))
-      (%fill canvas 0 (* 16 (1- rows)) (* 8 columns) (* 16 rows) (terminal-background terminal))
-      (%mark-dirty canvas 0 0 (* 8 columns) (* 16 rows)))))
+      (fill-pixels canvas 0 (* 16 (1- rows)) (* 8 columns) (* 16 rows) (terminal-background terminal))
+      (mark-dirty canvas 0 0 (* 8 columns) (* 16 rows)))))
 
 (defun terminal-write-char (terminal char)
+  "Write CHAR to the grid and canvas, interpreting newline and return and wrapping or scrolling
+as needed. Return CHAR."
   (let ((columns (terminal-columns terminal)))
     (flet ((newline ()
              (setf (terminal-column terminal) 0)
              (if (< (1+ (terminal-row terminal)) (terminal-rows terminal))
                  (incf (terminal-row terminal))
-                 (%terminal-scroll terminal))))
+                 (terminal-scroll terminal))))
       (cond ((char= char #\Newline) (newline))
             ((char= char #\Return) (setf (terminal-column terminal) 0))
             (t (when (>= (terminal-column terminal) columns) (newline))
@@ -376,6 +412,7 @@ STOP-CANVAS-FLUSHER."
   char)
 
 (defun terminal-write-string (terminal string)
+  "Write STRING through TERMINAL-WRITE-CHAR in order and return STRING."
   (map nil (lambda (c) (terminal-write-char terminal c)) string)
   string)
 

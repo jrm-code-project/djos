@@ -8,66 +8,80 @@
 
 ;;; ---- lexical environments
 
-(defstruct (%env (:constructor %make-env (vars funs blocks tags)) (:copier nil) (:predicate %env-p))
+(defstruct (eval-env (:constructor make-env (vars funs blocks tags)) (:copier nil) (:predicate eval-env-p))
+  "Interpreter environment mapping names to variable, function, block and tag bindings."
   vars     ; alist: name -> (value) | :special | (:symbol-macro . expansion)
   funs     ; alist: name -> function | (:macro . expander)
   blocks   ; alist: name -> catch tag
   tags)    ; alist: go tag -> (catch tag . forms after the go tag)
 
-(defun %env-extend (env &key vars funs blocks tags)
+(defun env-extend (env &key vars funs blocks tags)
+  "Extend ENV with the supplied lexical bindings, preserving the enclosing scopes."
   (if env
-      (%make-env (append vars (%env-vars env)) (append funs (%env-funs env))
-                 (append blocks (%env-blocks env)) (append tags (%env-tags env)))
-      (%make-env vars funs blocks tags)))
+      (make-env (append vars (eval-env-vars env)) (append funs (eval-env-funs env))
+                 (append blocks (eval-env-blocks env)) (append tags (eval-env-tags env)))
+      (make-env vars funs blocks tags)))
 
-(defun %env-var (env name) (and env (assoc name (%env-vars env) :test #'eq)))
-(defun %env-fun (env name) (and env (assoc name (%env-funs env) :test #'equal)))
+(defun lookup-environment-variable (env name)
+  "Find the innermost variable or symbol-macro entry for NAME in ENV, or NIL."
+  (and env (assoc name (eval-env-vars env) :test #'eq)))
+(defun env-fun (env name)
+  "Find the innermost function or macro binding in ENV, comparing names with EQUAL."
+  (and env (assoc name (eval-env-funs env) :test #'equal)))
 
 ;;; A lexical environment that is a list is the compiler's (CLC running on the target, D42): the
 ;;; runtime's macros get it as &ENVIRONMENT when CLC expands them, and look things up in it through
 ;;; these functions, which the compiler sets when it is loaded.
-(defvar %*foreign-environment-macro* nil
+(defvar *foreign-environment-macro* nil
   "(lambda (environment symbol)): the macro expander of SYMBOL in a compiler environment, :SHADOWED
 for a local function, NIL to use the global definition.")
-(defvar %*foreign-environment-symbol-macro* nil
+(defvar *foreign-environment-symbol-macro* nil
   "(lambda (environment symbol)): (expansion) for a symbol macro, :SHADOWED for a variable, NIL to
 use the global definition.")
 
-(defun %environment-macro (environment symbol)
+(defun environment-macro (environment symbol)
+  "Return the local macro expander, :SHADOWED for a function binding, or NIL if absent."
   ;; a local macro's expander, :SHADOWED for a local function, NIL when not local
   (if (listp environment)
-      (and %*foreign-environment-macro* (funcall %*foreign-environment-macro* environment symbol))
-      (let ((entry (%env-fun environment symbol)))
+      (and *foreign-environment-macro* (funcall *foreign-environment-macro* environment symbol))
+      (let ((entry (env-fun environment symbol)))
         (cond ((null entry) nil)
               ((and (consp (cdr entry)) (eq (cadr entry) :macro)) (cddr entry))
               (t :shadowed)))))
 
-(defun %symbol-macro-expansion (symbol environment)
+(defun symbol-macro-expansion (symbol environment)
+  "Return the visible symbol-macro expansion wrapped in a list, or NIL if none applies."
   ;; (expansion) for a symbol macro, else NIL
   (if (and environment (listp environment))
-      (let ((local (and %*foreign-environment-symbol-macro*
-                        (funcall %*foreign-environment-symbol-macro* environment symbol))))
+      (let ((local (and *foreign-environment-symbol-macro*
+                        (funcall *foreign-environment-symbol-macro* environment symbol))))
         (cond ((eq local :shadowed) nil)
               (local local)
               (t (get symbol '%symbol-macro))))
-      (let ((entry (%env-var environment symbol)))
+      (let ((entry (lookup-environment-variable environment symbol)))
         (cond ((null entry) (get symbol '%symbol-macro))
               ((and (consp (cdr entry)) (eq (cadr entry) :symbol-macro)) (list (cddr entry)))
               (t nil)))))
 
-(defun %globally-special-p (symbol) (logtest (%symbol-flags symbol) 2))
-(defun %constant-symbol-p (symbol) (logtest (%symbol-flags symbol) 4))
+(defun globally-special-p (symbol)
+  "Test the special proclamation bit in the symbol flags."
+  (logtest (%symbol-flags symbol) 2))
+(defun constant-symbol-p (symbol)
+  "Test the constant bit in the symbol flags."
+  (logtest (%symbol-flags symbol) 4))
 
 ;;; ---- declarations and bodies
 
-(defun %declared-specials (decls)
+(defun eval-declared-specials (decls)
+  "Collect the names declared SPECIAL in the leading declarations."
   (let ((names '()))
     (dolist (d decls names)
       (dolist (spec (cdr d))
         (when (and (consp spec) (eq (car spec) 'special))
           (setq names (append (cdr spec) names)))))))
 
-(defun %body-parts (body &optional doc-allowed)
+(defun body-parts (body &optional doc-allowed)
+  "Return declarations and executable forms separately, skipping an allowed documentation string."
   ;; (values declarations forms)
   (let ((decls '()))
     (do () (nil)
@@ -75,218 +89,258 @@ use the global definition.")
             ((and doc-allowed (stringp (first body)) (rest body)) (pop body) (setq doc-allowed nil))
             (t (return (values (nreverse decls) body)))))))
 
-(defun %special-binding-p (name specials)
-  (or (member name specials) (%globally-special-p name)))
+(defun special-binding-p (name specials)
+  "Test whether NAME is special globally or in the current declarations."
+  (or (member name specials) (globally-special-p name)))
 
-(defun %free-special-env (env specials bound)
+(defun free-special-env (env specials bound)
+  "Mark declared specials not bound here as dynamic references in the body environment."
   ;; references to names declared special (and not bound here) are dynamic in the body
   (let ((free (remove-if (lambda (n) (member n bound)) specials)))
-    (if free (%env-extend env :vars (mapcar (lambda (n) (cons n :special)) free)) env)))
+    (if free (env-extend env :vars (mapcar (lambda (n) (cons n :special)) free)) env)))
 
 ;;; ---- the evaluator
 
-(defun eval (form) (%eval form nil))
+(defun eval (form)
+  "Evaluate FORM in the null lexical environment with the current dynamic bindings."
+  (eval-in-environment form nil))
 
-(defun %eval-body (forms env)
+(defun eval-body (forms env)
+  "Evaluate FORMS in order in ENV, preserving all values of the last form."
   ;; the last form is evaluated as a tail call, so interpreted code keeps its tail calls (D46)
   (cond ((null forms) nil)
-        ((null (cdr forms)) (%eval (car forms) env))
-        (t (%eval (car forms) env) (%eval-body (cdr forms) env))))
+        ((null (cdr forms)) (eval-in-environment (car forms) env))
+        (t (eval-in-environment (car forms) env) (eval-body (cdr forms) env))))
 
-(defun %eval (form env)
-  (cond ((symbolp form) (%eval-symbol form env))
+(defun eval-in-environment (form env)
+  "Interpret FORM in ENV, distinguishing variable references, compound forms and literals."
+  (cond ((symbolp form) (eval-symbol form env))
         ((atom form) form)
-        ((symbolp (car form)) (%eval-compound form env))
+        ((symbolp (car form)) (eval-compound form env))
         ((and (consp (car form)) (eq (caar form) 'lambda))
-         (apply (%make-function (car form) env nil) (%eval-arguments (cdr form) env)))
+         (apply (make-function (car form) env nil) (eval-arguments (cdr form) env)))
         (t (error 'simple-program-error :format-control "Illegal function call: ~S" :format-arguments (list form)))))
 
-(defun %eval-symbol (symbol env)
+(defun eval-symbol (symbol env)
+  "Resolve a symbol macro or read the lexical or dynamic value of SYMBOL in ENV."
   (cond ((or (null symbol) (eq symbol t) (keywordp symbol)) symbol)
-        (t (let ((entry (%env-var env symbol)))
+        (t (let ((entry (lookup-environment-variable env symbol)))
              (cond ((null entry)
                     (let ((expansion (get symbol '%symbol-macro)))
-                      (if expansion (%eval (car expansion) env) (symbol-value symbol))))
+                      (if expansion (eval-in-environment (car expansion) env) (symbol-value symbol))))
                    ((eq (cdr entry) :special) (symbol-value symbol))
-                   ((eq (cadr entry) :symbol-macro) (%eval (cddr entry) env))
+                   ((eq (cadr entry) :symbol-macro) (eval-in-environment (cddr entry) env))
                    (t (cadr entry)))))))
 
-(defun %eval-arguments (forms env)
+(defun eval-arguments (forms env)
+  "Evaluate argument forms left to right and collect their primary values."
   (let ((values '()))
-    (dolist (f forms (nreverse values)) (push (%eval f env) values))))
+    (dolist (f forms (nreverse values)) (push (eval-in-environment f env) values))))
 
-(defun %eval-compound (form env)
+(defun eval-compound (form env)
+  "Dispatch a compound form to its special operator, macro expander or function."
   (let* ((head (car form))
          (handler (get head '%special-form)))
     (cond (handler (funcall handler form env))
-          (t (let ((local (%env-fun env head)))
+          (t (let ((local (env-fun env head)))
                (cond ((and local (consp (cdr local)) (eq (cadr local) :macro))
-                      (%eval (funcall *macroexpand-hook* (cddr local) form env) env))
-                     (local (apply (cdr local) (%eval-arguments (cdr form) env)))
+                      (eval-in-environment (funcall *macroexpand-hook* (cddr local) form env) env))
+                     (local (apply (cdr local) (eval-arguments (cdr form) env)))
                      ((macro-function head)
-                      (%eval (funcall *macroexpand-hook* (macro-function head) form env) env))
+                      (eval-in-environment (funcall *macroexpand-hook* (macro-function head) form env) env))
                      (t (let ((function (fdefinition head)))
-                          (apply function (%eval-arguments (cdr form) env))))))))))
+                          (apply function (eval-arguments (cdr form) env))))))))))
 
-(defmacro %define-evaluator (name (form env) &body body)
+(defmacro define-evaluator (name (form env) &body body)
+  "Install BODY as the interpreter for special operator NAME, given the whole form and environment."
   `(setf (get ',name '%special-form)
-         (named-lambda ,(%symbolicate "EVAL-" name) (,form ,env)
+         (named-lambda ,(symbolicate "EVAL-" name) (,form ,env)
            (declare (ignorable ,env))
            ,@body)))
 
 ;;; ---- simple special forms
 
-(%define-evaluator quote (form env) (second form))
+(define-evaluator quote (form env)
+  "Return the quoted object without interpreting it in ENV."
+  (second form))
 
-(%define-evaluator if (form env)
-  (if (%eval (second form) env) (%eval (third form) env) (%eval (fourth form) env)))
+(define-evaluator if (form env)
+  "Evaluate only the branch chosen by the primary value of the test."
+  (if (eval-in-environment (second form) env) (eval-in-environment (third form) env) (eval-in-environment (fourth form) env)))
 
-(%define-evaluator progn (form env) (%eval-body (cdr form) env))
+(define-evaluator progn (form env)
+  "Evaluate the body in order with its last form in tail position."
+  (eval-body (cdr form) env))
 
-(%define-evaluator the (form env) (%eval (third form) env))
+(define-evaluator the (form env)
+  "Evaluate the value form without enforcing the declared result type."
+  (eval-in-environment (third form) env))
 
-(%define-evaluator eval-when (form env)
+(define-evaluator eval-when (form env)
+  "Run the body only when the situations include :EXECUTE or EVAL."
   (if (or (member :execute (second form)) (member 'eval (second form)))
-      (%eval-body (cddr form) env)
+      (eval-body (cddr form) env)
       nil))
 
-(%define-evaluator load-time-value (form env) (%eval (second form) nil))
+(define-evaluator load-time-value (form env)
+  "Compute the value immediately in the null lexical environment."
+  (eval-in-environment (second form) nil))
 
-(%define-evaluator locally (form env)
-  (multiple-value-bind (decls body) (%body-parts (cdr form))
-    (%eval-body body (%free-special-env env (%declared-specials decls) '()))))
+(define-evaluator locally (form env)
+  "Interpret the body with its local special declarations in effect."
+  (multiple-value-bind (decls body) (body-parts (cdr form))
+    (eval-body body (free-special-env env (eval-declared-specials decls) '()))))
 
-(%define-evaluator setq (form env)
+(define-evaluator setq (form env)
+  "Process assignments from left to right and return the last assigned value."
   (let ((pairs (cdr form)) (value nil))
     (when (oddp (length pairs)) (error "Odd number of arguments to SETQ: ~S" form))
     (do () ((null pairs) value)
-      (setq value (%eval-assign (first pairs) (second pairs) env))
+      (setq value (eval-assign (first pairs) (second pairs) env))
       (setq pairs (cddr pairs)))))
 
-(defun %eval-assign (symbol value-form env)
+(defun eval-assign (symbol value-form env)
+  "Assign VALUE-FORM to a symbol macro place, lexical cell or special variable in ENV."
   (unless (symbolp symbol) (error "~S is not a variable." symbol))
-  (let ((entry (%env-var env symbol)))
+  (let ((entry (lookup-environment-variable env symbol)))
     (cond ((and entry (consp (cdr entry)) (eq (cadr entry) :symbol-macro))
-           (%eval `(setf ,(cddr entry) ,value-form) env))
+           (eval-in-environment `(setf ,(cddr entry) ,value-form) env))
           ((and (null entry) (get symbol '%symbol-macro))
-           (%eval `(setf ,(car (get symbol '%symbol-macro)) ,value-form) env))
+           (eval-in-environment `(setf ,(car (get symbol '%symbol-macro)) ,value-form) env))
           ((or (null entry) (eq (cdr entry) :special))
-           (when (%constant-symbol-p symbol) (error "~S is a constant." symbol))
-           (set symbol (%eval value-form env)))
-          (t (let ((value (%eval value-form env))) (rplaca (cdr entry) value) value)))))
+           (when (constant-symbol-p symbol) (error "~S is a constant." symbol))
+           (set symbol (eval-in-environment value-form env)))
+          (t (let ((value (eval-in-environment value-form env))) (rplaca (cdr entry) value) value)))))
 
-(%define-evaluator multiple-value-call (form env)
-  (let ((function (%function-designator (%eval (second form) env)))
+(define-evaluator multiple-value-call (form env)
+  "Pass all values of each argument form in order to the designated function."
+  (let ((function (function-designator (eval-in-environment (second form) env)))
         (arguments '()))
     (dolist (f (cddr form))
-      (setq arguments (append arguments (multiple-value-list (%eval f env)))))
+      (setq arguments (append arguments (multiple-value-list (eval-in-environment f env)))))
     (apply function arguments)))
 
-(%define-evaluator multiple-value-prog1 (form env)
-  (multiple-value-prog1 (%eval (second form) env)
-    (%eval-body (cddr form) env)))
+(define-evaluator multiple-value-prog1 (form env)
+  "Preserve all values of the first form while evaluating the rest for effect."
+  (multiple-value-prog1 (eval-in-environment (second form) env)
+    (eval-body (cddr form) env)))
 
-(%define-evaluator multiple-value-bind (form env)
+(define-evaluator multiple-value-bind (form env)
+  "Interpret the body with successive results bound to the supplied variables."
   (destructuring-bind (vars values-form &body body) (cdr form)
-    (let ((values (multiple-value-list (%eval values-form env))))
-      (%eval-let (mapcar (lambda (v) (list v (list 'quote (pop values)))) vars) body env nil))))
+    (let ((values (multiple-value-list (eval-in-environment values-form env))))
+      (eval-let (mapcar (lambda (v) (list v (list 'quote (pop values)))) vars) body env nil))))
 
-(%define-evaluator funcall (form env)
+(define-evaluator funcall (form env)
+  "Invoke the evaluated function designator with the primary argument values."
   (unless (cdr form)
     (error 'simple-program-error :format-control "FUNCALL needs a function." :format-arguments '()))
-  (apply (%function-designator (%eval (second form) env)) (%eval-arguments (cddr form) env)))
+  (apply (function-designator (eval-in-environment (second form) env)) (eval-arguments (cddr form) env)))
 
-(%define-evaluator values (form env)
-  (values-list (%eval-arguments (cdr form) env)))
+(define-evaluator values (form env)
+  "Return the primary results of the argument forms as separate values."
+  (values-list (eval-arguments (cdr form) env)))
 
-(defun %function-designator (f)
+(defun function-designator (f)
+  "Return F if already a function, otherwise look up its global definition."
   (if (functionp f) f (fdefinition f)))
 
 ;;; ---- bindings
 
-(defun %eval-let (bindings body env sequential)
-  (multiple-value-bind (decls forms) (%body-parts body)
-    (let* ((specials (%declared-specials decls))
+(defun eval-let (bindings body env sequential)
+  "Evaluate the bindings and body of LET, or LET* when SEQUENTIAL is true."
+  (multiple-value-bind (decls forms) (body-parts body)
+    (let* ((specials (eval-declared-specials decls))
            (names (mapcar (lambda (b) (if (consp b) (car b) b)) bindings)))
       (if sequential
-          (%bind-sequentially bindings forms env specials names)
+          (bind-sequentially bindings forms env specials names)
           (let ((lexical '()) (special-names '()) (special-values '()))
             (dolist (b bindings)
               (let ((name (if (consp b) (car b) b))
-                    (value (if (and (consp b) (cdr b)) (%eval (second b) env) nil)))
-                (if (%special-binding-p name specials)
+                    (value (if (and (consp b) (cdr b)) (eval-in-environment (second b) env) nil)))
+                (if (special-binding-p name specials)
                     (progn (push name special-names) (push value special-values)
                            (push (cons name :special) lexical))
                     (push (list name value) lexical))))
-            (let ((inner (%free-special-env (%env-extend env :vars lexical) specials names)))
+            (let ((inner (free-special-env (env-extend env :vars lexical) specials names)))
               (if special-names
-                  (progv special-names special-values (%eval-body forms inner))
-                  (%eval-body forms inner))))))))
+                  (progv special-names special-values (eval-body forms inner))
+                  (eval-body forms inner))))))))
 
-(defun %bind-sequentially (bindings forms env specials names)
+(defun bind-sequentially (bindings forms env specials names)
+  "Establish LET* bindings in order so each initializer sees earlier bindings."
   (if (null bindings)
-      (%eval-body forms (%free-special-env env specials names))
+      (eval-body forms (free-special-env env specials names))
       (let* ((b (car bindings))
              (name (if (consp b) (car b) b))
-             (value (if (and (consp b) (cdr b)) (%eval (second b) env) nil)))
-        (if (%special-binding-p name specials)
+             (value (if (and (consp b) (cdr b)) (eval-in-environment (second b) env) nil)))
+        (if (special-binding-p name specials)
             (progv (list name) (list value)
-              (%bind-sequentially (cdr bindings) forms (%env-extend env :vars (list (cons name :special)))
+              (bind-sequentially (cdr bindings) forms (env-extend env :vars (list (cons name :special)))
                                   specials names))
-            (%bind-sequentially (cdr bindings) forms (%env-extend env :vars (list (list name value)))
+            (bind-sequentially (cdr bindings) forms (env-extend env :vars (list (list name value)))
                                 specials names)))))
 
-(defun %named-let-form (form)
+(defun expand-named-let (form)
   "The plain form of a named LET, (LET NAME ((VAR INIT) ...) . BODY): as CLC's NAMED-LET-FORM."
   (destructuring-bind (name bindings &rest body) (rest form)
     (let ((vars (mapcar (lambda (b) (if (consp b) (first b) b)) bindings))
           (inits (mapcar (lambda (b) (if (consp b) (second b) nil)) bindings)))
       `((lambda ,vars (labels ((,name ,vars ,@body)) (,name ,@vars))) ,@inits))))
 
-(%define-evaluator let (form env)
+(define-evaluator let (form env)
+  "Evaluate parallel bindings or rewrite a named LET into a local recursive function."
   (if (and (second form) (symbolp (second form)))
-      (%eval (%named-let-form form) env)
-      (%eval-let (second form) (cddr form) env nil)))
-(%define-evaluator let* (form env) (%eval-let (second form) (cddr form) env t))
+      (eval-in-environment (expand-named-let form) env)
+      (eval-let (second form) (cddr form) env nil)))
+(define-evaluator let* (form env)
+  "Evaluate each initializer in the environment extended by earlier bindings."
+  (eval-let (second form) (cddr form) env t))
 
-(%define-evaluator %lap (form env)
+(define-evaluator %lap (form env)
+  "Reject inline machine instructions outside compiled code."
   (error "~S is for compiled code only (D94): ~S" '%lap (progn env form)))
 
-(%define-evaluator progv (form env)
-  (progv (%eval (second form) env) (%eval (third form) env)
-    (%eval-body (cdddr form) env)))
+(define-evaluator progv (form env)
+  "Interpret the body under dynamic bindings computed from symbol and value lists."
+  (progv (eval-in-environment (second form) env) (eval-in-environment (third form) env)
+    (eval-body (cdddr form) env)))
 
 ;;; ---- functions
 
-(defun %make-function (lambda-expression env name)
+(defun make-function (lambda-expression env name)
+  "Close LAMBDA-EXPRESSION over ENV, using NAME for the implicit block when supplied."
   ;; (lambda lambda-list . body) as a closure over ENV; NAME, when given, also names a block
   (let* ((lambda-list (second lambda-expression))
          (body (cddr lambda-expression)))
-    (multiple-value-bind (decls forms) (%body-parts body t)
-      (let ((specials (%declared-specials decls))
+    (multiple-value-bind (decls forms) (body-parts body t)
+      (let ((specials (eval-declared-specials decls))
             (forms (if name `((block ,(if (consp name) (second name) name) ,@forms)) forms)))
-        (%check-lambda-list lambda-list)
+        (check-lambda-list lambda-list)
         (lambda (&rest arguments)
-          (%bind-lambda-list lambda-list arguments env specials forms))))))
+          (bind-lambda-list lambda-list arguments env specials forms))))))
 
-(defun %check-lambda-list (lambda-list)
+(defun check-lambda-list (lambda-list)
+  "Reject a lambda list that is neither NIL nor a cons."
   (unless (listp lambda-list) (error "Malformed lambda list ~S." lambda-list)))
 
-(defun %bind-variable (name value env specials k)
+(defun bind-variable (name value env specials k)
+  "Call K with the extended environment while NAME is bound lexically or dynamically to VALUE."
   ;; calls K with ENV extended by NAME, bound dynamically if special
-  (if (%special-binding-p name specials)
-      (progv (list name) (list value) (funcall k (%env-extend env :vars (list (cons name :special)))))
-      (funcall k (%env-extend env :vars (list (list name value))))))
+  (if (special-binding-p name specials)
+      (progv (list name) (list value) (funcall k (env-extend env :vars (list (cons name :special)))))
+      (funcall k (env-extend env :vars (list (list name value))))))
 
-(defun %bind-lambda-list (lambda-list arguments env specials forms)
-  (let ((names (%lambda-list-names lambda-list)))
-    (labels ((finish (env) (%eval-body forms (%free-special-env env specials names)))
+(defun bind-lambda-list (lambda-list arguments env specials forms)
+  "Bind interpreted function parameters to ARGUMENTS and evaluate FORMS in their scope."
+  (let ((names (lambda-list-names lambda-list)))
+    (labels ((finish (env) (eval-body forms (free-special-env env specials names)))
              (required (ll args env)
                (cond ((or (null ll) (member (car ll) lambda-list-keywords))
                       (optional ll args env))
                      ((null args) (error 'simple-program-error :format-control "Too few arguments: ~S needs more than ~D."
                                                                 :format-arguments (list lambda-list (length arguments))))
-                     (t (%bind-variable (car ll) (car args) env specials
+                     (t (bind-variable (car ll) (car args) env specials
                                         (lambda (env) (required (cdr ll) (cdr args) env))))))
              (optional (ll args env)
                (if (eq (car ll) '&optional)
@@ -300,15 +354,15 @@ use the global definition.")
                           (init (if (consp item) (second item) nil))
                           (supplied (and (consp item) (third item)))
                           (present (not (null args))))
-                     (%bind-variable name (if present (car args) (%eval init env)) env specials
+                     (bind-variable name (if present (car args) (eval-in-environment init env)) env specials
                                      (lambda (env)
                                        (if supplied
-                                           (%bind-variable supplied present env specials
+                                           (bind-variable supplied present env specials
                                                            (lambda (env) (optional-items (cdr ll) (cdr args) env)))
                                            (optional-items (cdr ll) (cdr args) env)))))))
              (rest-part (ll args env)
                (if (member (car ll) '(&rest &body))
-                   (%bind-variable (second ll) args env specials (lambda (env) (keys (cddr ll) args env t)))
+                   (bind-variable (second ll) args env specials (lambda (env) (keys (cddr ll) args env t)))
                    (keys ll args env nil)))
              (keys (ll args env rest-p)
                (cond ((eq (car ll) '&key)
@@ -318,7 +372,7 @@ use the global definition.")
                       (let* ((after (member-if (lambda (x) (member x lambda-list-keywords)) (cdr ll)))
                              (specs (ldiff (cdr ll) after)))
                         (unless (or (eq (car after) '&allow-other-keys) (getf args :allow-other-keys))
-                          (%check-keywords args specs))
+                          (check-keywords args specs))
                         (key-items specs args env (if (eq (car after) '&allow-other-keys) (cdr after) after))))
                      ((and args (not rest-p) (not (eq (car ll) '&aux)))
                       (error 'simple-program-error :format-control "Too many arguments for ~S: ~S"
@@ -333,11 +387,11 @@ use the global definition.")
                           (keyword (if (consp spec) (first spec) (intern (symbol-name spec) "KEYWORD")))
                           (init (if (consp item) (second item) nil))
                           (supplied (and (consp item) (third item)))
-                          (cell (%key-cell args keyword)))
-                     (%bind-variable name (if cell (cadr cell) (%eval init env)) env specials
+                          (cell (key-cell args keyword)))
+                     (bind-variable name (if cell (cadr cell) (eval-in-environment init env)) env specials
                                      (lambda (env)
                                        (if supplied
-                                           (%bind-variable supplied (not (null cell)) env specials
+                                           (bind-variable supplied (not (null cell)) env specials
                                                            (lambda (env) (key-items (cdr specs) args env after)))
                                            (key-items (cdr specs) args env after)))))))
              (aux (ll env)
@@ -348,12 +402,13 @@ use the global definition.")
                (if (null ll)
                    (finish env)
                    (let ((item (car ll)))
-                     (%bind-variable (if (consp item) (first item) item)
-                                     (if (consp item) (%eval (second item) env) nil)
+                     (bind-variable (if (consp item) (first item) item)
+                                     (if (consp item) (eval-in-environment (second item) env) nil)
                                      env specials (lambda (env) (aux-items (cdr ll) env)))))))
       (required lambda-list arguments env))))
 
-(defun %check-keywords (args specs)
+(defun check-keywords (args specs)
+  "Check the supplied keyword arguments against the accepted parameter specifications."
   (let ((allowed (mapcar (lambda (item)
                            (let ((spec (if (consp item) (first item) item)))
                              (if (consp spec) (first spec) (intern (symbol-name spec) "KEYWORD"))))
@@ -363,7 +418,8 @@ use the global definition.")
         (error 'simple-program-error :format-control "Unknown keyword argument ~S; expected one of ~S."
                                      :format-arguments (list (car tail) allowed))))))
 
-(defun %lambda-list-names (lambda-list)
+(defun lambda-list-names (lambda-list)
+  "Collect parameter names for distinguishing bound and free special declarations."
   (let ((names '()))
     (dolist (item lambda-list names)
       (unless (member item lambda-list-keywords)
@@ -371,12 +427,13 @@ use the global definition.")
           (push (if (consp spec) (second spec) spec) names)
           (when (and (consp item) (third item)) (push (third item) names)))))))
 
-(%define-evaluator function (form env)
+(define-evaluator function (form env)
+  "Resolve a lexical or global function name, or close a lambda expression over ENV."
   (let ((name (second form)))
-    (cond ((and (consp name) (eq (car name) 'lambda)) (%make-function name env nil))
+    (cond ((and (consp name) (eq (car name) 'lambda)) (make-function name env nil))
           ((and (consp name) (eq (car name) 'named-lambda))
-           (%make-function (cons 'lambda (cddr name)) env (second name)))
-          (t (let ((local (%env-fun env name)))
+           (make-function (cons 'lambda (cddr name)) env (second name)))
+          (t (let ((local (env-fun env name)))
                (cond ((and local (consp (cdr local)) (eq (cadr local) :macro))
                       (error "~S names a local macro." name))
                      (local (cdr local))
@@ -384,71 +441,80 @@ use the global definition.")
                      ((and (symbolp name) (special-operator-p name)) (error "~S names a special operator." name))
                      (t (fdefinition name))))))))
 
-(%define-evaluator lambda (form env) (%make-function form env nil))
+(define-evaluator lambda (form env)
+  "Construct an anonymous interpreted closure capturing ENV."
+  (make-function form env nil))
 
-(%define-evaluator named-lambda (form env) (%make-function (cons 'lambda (cddr form)) env (second form)))
+(define-evaluator named-lambda (form env)
+  "Capture ENV and establish the named function's implicit block on invocation."
+  (make-function (cons 'lambda (cddr form)) env (second form)))
 
-(%define-evaluator flet (form env)
-  (let ((functions (mapcar (lambda (d) (cons (first d) (%make-function (cons 'lambda (cdr d)) env (first d))))
+(define-evaluator flet (form env)
+  "Bind local functions for the body only, closing their definitions over the outer environment."
+  (let ((functions (mapcar (lambda (d) (cons (first d) (make-function (cons 'lambda (cdr d)) env (first d))))
                            (second form))))
-    (multiple-value-bind (decls body) (%body-parts (cddr form))
-      (%eval-body body (%free-special-env (%env-extend env :funs functions) (%declared-specials decls) '())))))
+    (multiple-value-bind (decls body) (body-parts (cddr form))
+      (eval-body body (free-special-env (env-extend env :funs functions) (eval-declared-specials decls) '())))))
 
-(%define-evaluator labels (form env)
+(define-evaluator labels (form env)
+  "Bind mutually recursive functions in a shared lexical environment."
   ;; the functions see each other: their environment is the one they are added to
   (let* ((cells (mapcar (lambda (d) (cons (first d) nil)) (second form)))
-         (inner (%env-extend env :funs cells)))
-    (mapc (lambda (d cell) (rplacd cell (%make-function (cons 'lambda (cdr d)) inner (first d))))
+         (inner (env-extend env :funs cells)))
+    (mapc (lambda (d cell) (rplacd cell (make-function (cons 'lambda (cdr d)) inner (first d))))
           (second form) cells)
-    (multiple-value-bind (decls body) (%body-parts (cddr form))
-      (%eval-body body (%free-special-env inner (%declared-specials decls) '())))))
+    (multiple-value-bind (decls body) (body-parts (cddr form))
+      (eval-body body (free-special-env inner (eval-declared-specials decls) '())))))
 
-(%define-evaluator macrolet (form env)
+(define-evaluator macrolet (form env)
+  "Install local macro expanders while interpreting the body."
   (let ((macros (mapcar (lambda (d)
-                          (cons (first d) (cons :macro (%make-macro-expander (first d) (second d) (cddr d) env))))
+                          (cons (first d) (cons :macro (make-macro-expander (first d) (second d) (cddr d) env))))
                         (second form))))
-    (multiple-value-bind (decls body) (%body-parts (cddr form))
-      (%eval-body body (%free-special-env (%env-extend env :funs macros) (%declared-specials decls) '())))))
+    (multiple-value-bind (decls body) (body-parts (cddr form))
+      (eval-body body (free-special-env (env-extend env :funs macros) (eval-declared-specials decls) '())))))
 
-(%define-evaluator symbol-macrolet (form env)
+(define-evaluator symbol-macrolet (form env)
+  "Interpret the body with lexical expansions for the specified variable names."
   (let ((macros (mapcar (lambda (d) (cons (first d) (cons :symbol-macro (second d)))) (second form))))
-    (multiple-value-bind (decls body) (%body-parts (cddr form))
+    (multiple-value-bind (decls body) (body-parts (cddr form))
       ;; a special variable or a constant cannot be a symbol macro (CLHS SYMBOL-MACROLET)
       (dolist (m macros)
         (let ((name (car m)))
-          (when (or (not (symbolp name)) (constantp name) (%globally-special-p name)
-                    (member name (%declared-specials decls)))
+          (when (or (not (symbolp name)) (constantp name) (globally-special-p name)
+                    (member name (eval-declared-specials decls)))
             (error 'simple-program-error :format-control "~S cannot be a symbol macro." :format-arguments (list name)))))
-      (%eval-body body (%free-special-env (%env-extend env :vars macros) (%declared-specials decls) '())))))
+      (eval-body body (free-special-env (env-extend env :vars macros) (eval-declared-specials decls) '())))))
 
 ;;; ---- control
 
-(%define-evaluator block (form env)
+(define-evaluator block (form env)
+  "Establish a named exit only if the body might use it, retaining tail calls otherwise."
   ;; a block nothing in its body can leave needs no catch, and its last form stays a tail call (D46)
   (let* ((tag (list (second form)))
-         (inner (%env-extend env :blocks (list (cons (second form) tag)))))
-    (if (%block-exit-possible-p (second form) (cddr form) env)
-        (catch tag (%eval-body (cddr form) inner))
-        (%eval-body (cddr form) inner))))
+         (inner (env-extend env :blocks (list (cons (second form) tag)))))
+    (if (block-exit-possible-p (second form) (cddr form) env)
+        (catch tag (eval-body (cddr form) inner))
+        (eval-body (cddr form) inner))))
 
-(defun %block-exit-possible-p (name body env)
+(defun block-exit-possible-p (name body env)
   "Whether BODY might leave the block NAME: it says RETURN-FROM NAME, or mentions NAME other than as
 an operator (a macro may build the RETURN-FROM), quoted data included (a MACROLET's template), or, for
 NIL, says RETURN or uses a macro that is not standard, which might expand into RETURN."
   (let ((seen 0))
     (labels ((walk (x)
                (when (consp x)
-                 (when (> (setq seen (+ seen 1)) 100000) (return-from %block-exit-possible-p t))
+                 (when (> (setq seen (+ seen 1)) 100000) (return-from block-exit-possible-p t))
                  (let ((head (car x)))
                    (cond ((and (eq head 'return-from) (consp (cdr x)) (eq (cadr x) name))
-                          (return-from %block-exit-possible-p t))
-                         ((and (null name) (eq head 'return)) (return-from %block-exit-possible-p t))
+                          (return-from block-exit-possible-p t))
+                         ((and (null name) (eq head 'return)) (return-from block-exit-possible-p t))
                          ((and (null name) (symbolp head) head
                                (or (eq head 'macrolet)
-                                   (%env-fun env head)
+                                   (env-fun env head)
                                    (and (macro-function head)
                                         (not (eq (symbol-package head) (find-package "COMMON-LISP"))))))
-                          (return-from %block-exit-possible-p t))
+                          (return-from block-exit-possible-p t))
                          ;; #'NAME cannot leave a block, so a function naming itself keeps its tail
                          ;; calls; only a lambda expression's body is looked into
                          ((eq head 'function)
@@ -462,58 +528,65 @@ NIL, says RETURN or uses a macro that is not standard, which might expand into R
                           (when (and name (consp (cdr x))) (mentions (cadr x))))
                          (t (walk head) (walk-arguments (cdr x)))))))
              (mentions (x)
-               (cond ((eq x name) (return-from %block-exit-possible-p t))
+               (cond ((eq x name) (return-from block-exit-possible-p t))
                      ((consp x)
-                      (when (> (setq seen (+ seen 1)) 100000) (return-from %block-exit-possible-p t))
+                      (when (> (setq seen (+ seen 1)) 100000) (return-from block-exit-possible-p t))
                       (mentions (car x))
                       (mentions (cdr x)))))
              (walk-arguments (list)
                (do ((tail list (cdr tail))) ((atom tail))
                  (let ((x (car tail)))
                    (if (and name (eq x name))
-                       (return-from %block-exit-possible-p t)
+                       (return-from block-exit-possible-p t)
                        (walk x))))))
       (walk-arguments body)
       nil)))
 
-(%define-evaluator return-from (form env)
-  (let ((entry (and env (assoc (second form) (%env-blocks env) :test #'eq))))
+(define-evaluator return-from (form env)
+  "Transfer the result values to the lexically visible block of the given name."
+  (let ((entry (and env (assoc (second form) (eval-env-blocks env) :test #'eq))))
     (unless entry (error 'simple-program-error :format-control "No block named ~S." :format-arguments (list (second form))))
-    (throw (cdr entry) (%eval (third form) env))))
+    (throw (cdr entry) (eval-in-environment (third form) env))))
 
-(%define-evaluator tagbody (form env)
+(define-evaluator tagbody (form env)
+  "Interpret statements with lexical GO targets and return NIL on fallthrough."
   (let* ((id (list 'tagbody))
          (body (cdr form))
          (tags (mapcon (lambda (tail)
                          (when (or (symbolp (car tail)) (integerp (car tail)))
                            (list (cons (car tail) (cons id (cdr tail))))))
                        body))
-         (inner (%env-extend env :tags tags)))
+         (inner (env-extend env :tags tags)))
     (block run
       (do () (nil)
         (setq body (catch id
                      (dolist (f body)
-                       (unless (or (symbolp f) (integerp f)) (%eval f inner)))
+                       (unless (or (symbolp f) (integerp f)) (eval-in-environment f inner)))
                      (return-from run nil)))))))
 
-(%define-evaluator go (form env)
-  (let ((entry (and env (assoc (second form) (%env-tags env) :test #'eql))))
+(define-evaluator go (form env)
+  "Resume the enclosing TAGBODY at the lexically resolved tag."
+  (let ((entry (and env (assoc (second form) (eval-env-tags env) :test #'eql))))
     (unless entry (error 'simple-program-error :format-control "No tag ~S." :format-arguments (list (second form))))
     (throw (cadr entry) (cddr entry))))
 
-(%define-evaluator catch (form env)
-  (catch (%eval (second form) env) (%eval-body (cddr form) env)))
+(define-evaluator catch (form env)
+  "Establish a dynamic exit using the evaluated tag while interpreting the body."
+  (catch (eval-in-environment (second form) env) (eval-body (cddr form) env)))
 
-(%define-evaluator throw (form env)
-  (throw (%eval (second form) env) (%eval (third form) env)))
+(define-evaluator throw (form env)
+  "Transfer all result values to the nearest active catch with the evaluated tag."
+  (throw (eval-in-environment (second form) env) (eval-in-environment (third form) env)))
 
-(%define-evaluator unwind-protect (form env)
-  (unwind-protect (%eval (second form) env)
-    (%eval-body (cddr form) env)))
+(define-evaluator unwind-protect (form env)
+  "Run the cleanup forms on both normal and nonlocal exits from the protected form."
+  (unwind-protect (eval-in-environment (second form) env)
+    (eval-body (cddr form) env)))
 
 ;;; ---- macros
 
-(defun %split-environment-parameter (lambda-list)
+(defun extract-environment-parameter (lambda-list)
+  "Return the macro lambda list without &ENVIRONMENT and the removed parameter name."
   (let ((items '()) (env nil))
     (do () (nil)
       (cond ((atom lambda-list) (return (values (append (nreverse items) lambda-list) env)))
@@ -521,13 +594,14 @@ NIL, says RETURN or uses a macro that is not standard, which might expand into R
              (setq env (second lambda-list) lambda-list (cddr lambda-list)))
             (t (push (pop lambda-list) items))))))
 
-(defun %macro-lambda-expression (name lambda-list body)
+(defun macro-lambda-expression (name lambda-list body)
+  "Build a named expander lambda that destructures a macro call and binds its environment."
   ;; (named-lambda name (form env) ...) destructuring FORM by the macro lambda list
-  (multiple-value-bind (lambda-list env-var) (%split-environment-parameter lambda-list)
+  (multiple-value-bind (lambda-list env-var) (extract-environment-parameter lambda-list)
     (let ((whole nil) (form (gensym "FORM")) (env (gensym "ENV")))
       (when (and (consp lambda-list) (eq (car lambda-list) '&whole))
         (setq whole (second lambda-list) lambda-list (cddr lambda-list)))
-      (multiple-value-bind (decls forms) (%body-parts body t)
+      (multiple-value-bind (decls forms) (body-parts body t)
         `(named-lambda ,name (,form ,env)
            (declare (ignorable ,env))
            (let* (,@(when whole `((,whole ,form))) ,@(when env-var `((,env-var ,env))))
@@ -535,83 +609,103 @@ NIL, says RETURN or uses a macro that is not standard, which might expand into R
                ,@decls
                (block ,name ,@forms))))))))
 
-(defun %make-macro-expander (name lambda-list body env)
-  (%eval `(function ,(%macro-lambda-expression name lambda-list body)) env))
+(defun make-macro-expander (name lambda-list body env)
+  "Create a macro expander closed over the interpreter environment ENV."
+  (eval-in-environment `(function ,(macro-lambda-expression name lambda-list body)) env))
 
 ;;; ---- the defining macros for evaluated code (compiled code has the compiler's own)
 
-(%define-target-macro defmacro (name lambda-list &body body)
+(define-target-macro defmacro (name lambda-list &body body)
+  "Install a target macro expander at compile time, load time and evaluation time."
   `(progn (eval-when (:compile-toplevel :load-toplevel :execute)
-            (%set-macro-function ',name (function ,(%macro-lambda-expression name lambda-list body))))
+            (set-macro-function ',name (function ,(macro-lambda-expression name lambda-list body))))
           ',name))
 
-(%define-target-macro defun (name lambda-list &body body)
-  (multiple-value-bind (decls forms) (%body-parts body t)
+(define-target-macro defun (name lambda-list &body body)
+  "Install a named closure as the global function definition and return its name."
+  (multiple-value-bind (decls forms) (body-parts body t)
     `(progn (setf (fdefinition ',name)
                   (function (named-lambda ,name ,lambda-list ,@decls ,@forms)))
             ',name)))
 
-(%define-target-macro named-lambda (name lambda-list &body body)
+(define-target-macro named-lambda (name lambda-list &body body)
+  "Wrap a named lambda expression in FUNCTION, retaining its implicit block name."
   `(function (named-lambda ,name ,lambda-list ,@body)))
 
-(%define-target-macro lambda (lambda-list &body body)
+(define-target-macro lambda (lambda-list &body body)
+  "Treat a lambda expression in value position as a function literal."
   `(function (lambda ,lambda-list ,@body)))
 
-(%define-target-macro defvar (name &optional (value nil value-p) documentation)
+(define-target-macro defvar (name &optional (value nil value-p) documentation)
+  "Proclaim NAME special and evaluate the supplied initializer only if NAME is unbound."
   (declare (ignore documentation))
-  `(progn (%proclaim-special ',name)
+  `(progn (proclaim-special ',name)
           ,@(when value-p `((unless (boundp ',name) (set ',name ,value))))
           ',name))
 
-(%define-target-macro defparameter (name value &optional documentation)
+(define-target-macro defparameter (name value &optional documentation)
+  "Proclaim NAME special and assign the evaluated VALUE even if NAME was already bound."
   (declare (ignore documentation))
-  `(progn (%proclaim-special ',name) (set ',name ,value) ',name))
+  `(progn (proclaim-special ',name) (set ',name ,value) ',name))
 
-(%define-target-macro defconstant (name value &optional documentation)
+(define-target-macro defconstant (name value &optional documentation)
+  "Initialize the global value cell and mark NAME as a constant."
   (declare (ignore documentation))
-  `(progn (%symbol-set ',name 0 ,value) (%proclaim-constant ',name) ',name))
+  `(progn (%symbol-set ',name 0 ,value) (proclaim-constant ',name) ',name))
 
-(%define-target-macro define-symbol-macro (name expansion)
+(define-target-macro define-symbol-macro (name expansion)
+  "Record the unevaluated expansion for global references to NAME."
   `(progn (setf (get ',name '%symbol-macro) (list ',expansion)) ',name))
 
-(%define-target-macro declaim (&rest specs)
+(define-target-macro declaim (&rest specs)
+  "Apply each declaration specifier as a global proclamation."
   `(progn ,@(mapcar (lambda (s) `(proclaim ',s)) specs) nil))
 
-(%define-target-macro in-package (name)
-  `(setq *package* (%find-package-or-die ,(string name))))
+(define-target-macro in-package (name)
+  "Select the existing package designated by the literal NAME for subsequent input."
+  `(setq *package* (find-package-or-die ,(string name))))
 
-(defun %find-package-or-die (name)
+(defun find-package-or-die (name)
+  "Resolve a package designator or signal an error if it names no package."
   (or (find-package name) (error 'simple-package-error :package name :format-control "No package named ~S."
                                                        :format-arguments (list name))))
 
-(defun %proper-list-p (x)
+(defun proper-list-p (x)
+  "Test whether a finite CDR chain ends in NIL rather than a dotted tail."
   (do ((x x (cdr x))) ((atom x) (null x))))
 
 (defun proclaim (spec)
+  "Validate a global declaration specifier and mark proclaimed special variables."
   ;; a declaration specifier is a proper list headed by a symbol (or a type specifier)
-  (unless (and (consp spec) (%proper-list-p spec)
+  (unless (and (consp spec) (proper-list-p spec)
                (or (not (member (car spec) '(type ftype))) (consp (cdr spec))))
     (error 'type-error :datum spec :expected-type '(cons t list)))
   (when (and (consp spec) (eq (car spec) 'special))
-    (dolist (name (cdr spec)) (%proclaim-special name)))
+    (dolist (name (cdr spec)) (proclaim-special name)))
   nil)
 
 ;;; ---- COMPILE
 
 (defun compile (name &optional definition)
+  "Resolve or create a function, install a named definition, and return the name or function and two NIL flags."
   (let ((function (cond ((null definition)
                          (if (and (symbolp name) (macro-function name)) (macro-function name) (fdefinition name)))
                         ((functionp definition) definition)
-                        (t (%eval (list 'function definition) nil)))))
+                        (t (eval-in-environment (list 'function definition) nil)))))
     (when (and name definition)
       (if (and (symbolp name) (macro-function name))
           (setf (macro-function name) function)
           (setf (fdefinition name) function)))
     (values (or name function) nil nil)))
 
-(defun compiled-function-p (x) (functionp x))
+(defun compiled-function-p (x)
+  "Treat every function object as compiled, including closures produced by the interpreter."
+  (functionp x))
 
-(defun %macroexpand-1 (form env) (macroexpand-1 form env))
+(defun expand-once-in-environment (form env)
+  "Request a single macro expansion in ENV and return the expansion and success flag."
+  (macroexpand-1 form env))
 
 (defconstant lambda-list-keywords
-  '(&optional &rest &body &key &allow-other-keys &aux &whole &environment))
+  '(&optional &rest &body &key &allow-other-keys &aux &whole &environment)
+  "Markers recognized when separating parameter groups in Lisp lambda lists.")

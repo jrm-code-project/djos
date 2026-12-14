@@ -5,6 +5,9 @@
 ;;; attenuation that never escalates.
 
 (defpackage "DJOS-SECURITY" (:use "COMMON-LISP")
+  (:documentation "Host namespace for the portable security and byte-access
+routines.  Test descriptor encodings, access decisions and capabilities
+without importing the target's API into the host user package.")
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
 
@@ -26,6 +29,8 @@ IN-PACKAGE, and the IMPORT into COMMON-LISP-USER that serves the target, skipped
 (in-suite clc)
 
 (defun hex-octets (hex)
+  "Decode consecutive pairs of hexadecimal digits in HEX as an octet vector
+in printed order.  A final unpaired digit does not contribute a byte."
   (let ((v (make-array (floor (length hex) 2) :element-type '(unsigned-byte 8))))
     (dotimes (i (length v) v) (setf (aref v i) (parse-integer hex :start (* 2 i) :end (+ 2 (* 2 i)) :radix 16)))))
 
@@ -35,16 +40,25 @@ IN-PACKAGE, and the IMPORT into COMMON-LISP-USER that serves the target, skipped
      "0100048014000000200000000000000030000000010100000000000512000000010200000000000520000000200200000200340002000000000014000000001001010000000000051200000000001800a900120001020000000000052000000021020000")
     ("O:BAG:SYD:(D;OICI;0x10000;;;WD)(A;ID;0x1f01ff;;;S-1-5-21-1-2-3-1001)S:(AU;FA;0x10000;;;WD)"
      "010014801400000024000000300000004c0000000102000000000005200000002002000001010000000000051200000002001c000100000002801400000001000101000000000001000000000200400002000000010314000000010001010000000000010000000000102400ff011f00010500000000000515000000010000000200000003000000e9030000")
-    ("O:SYD:NO_ACCESS_CONTROL" "0100048014000000000000000000000000000000010100000000000512000000")))
+    ("O:SYD:NO_ACCESS_CONTROL" "0100048014000000000000000000000000000000010100000000000512000000"))
+  "Pairs of SDDL text and hexadecimal self-relative descriptors produced by
+Windows 11's RawSecurityDescriptor.GetBinaryForm.  These independent fixtures
+cover allow, deny and audit entries as well as a null DACL.")
 
 (defun sd-summary (sd)
-  (flet ((sid (s) (and s (djos-security::sid-string s)))
-         (acl (a) (if (djos-security::acl-p a)
-                      (mapcar (lambda (ace) (list (djos-security::ace-type ace) (djos-security::ace-mask ace)
-                                                  (djos-security::sid-string (djos-security::ace-sid ace))
-                                                  (djos-security::ace-flags ace)))
-                              (djos-security::acl-aces a))
-                      a)))
+  "Return a structural description of SD for EQUAL comparisons: owner and group
+SID strings followed by DACL and SACL entries in their original order."
+  (flet ((sid (s)
+           "Render SID S if present, preserving NIL for an absent owner or group."
+           (and s (djos-security::sid-string s)))
+         (acl (a)
+           "Project each ACE to type, mask, SID and flags, preserving non-ACL markers."
+           (if (djos-security::acl-p a)
+               (mapcar (lambda (ace) (list (djos-security::ace-type ace) (djos-security::ace-mask ace)
+                                           (djos-security::sid-string (djos-security::ace-sid ace))
+                                           (djos-security::ace-flags ace)))
+                       (djos-security::acl-aces a))
+               a)))
     (list (sid (djos-security::security-descriptor-owner sd)) (sid (djos-security::security-descriptor-group sd))
           (acl (djos-security::security-descriptor-dacl sd)) (acl (djos-security::security-descriptor-sacl sd)))))
 
@@ -81,6 +95,8 @@ encodes as Windows encodes the same SDDL."
                             (djos-security::make-ace :allow #x1200A9 "BU")))))))
 
 (defun check (sd context desired)
+  "Collect both ACCESS-CHECK results for descriptor SD and security CONTEXT
+as a list: the granted mask and whether the request for DESIRED succeeded."
   (multiple-value-list (djos-security::access-check sd context desired)))
 
 (test security-access-check
@@ -146,7 +162,9 @@ empty DACLs, the default DACL, generic mapping, MAXIMUM-ALLOWED, the SACL's priv
     (signals error (djos-security::make-acl (list (djos-security::make-ace :allow 1 "WD")) :kind :sacl))))
 
 (defun random-model-case (random)
-  ;; a random DACL over a few SIDs, a context holding some of them, and a desired mask
+  "Advance random state RANDOM to generate four values for MODEL-ACCESS:
+zero to five allow or deny ACEs, an owner SID, a user and group context,
+and a desired mask drawn from the same rights as the ACEs."
   (let* ((sids (mapcar #'djos-security::parse-sid '("S-1-5-21-7-1" "S-1-5-21-7-2" "S-1-5-21-7-3" "WD")))
          (rights '(1 2 4 8 #x10000 #x20000 #x40000 #x80000))
          (pick-mask (lambda ()
@@ -299,14 +317,18 @@ capability's rights, and an owner can always restore its DACL."
                 (progn (djos-system::revoke-capability reader)
                        (handler-case (djos-system::capability-object inner :read-data)
                          (djos-system::access-denied () :revoked)))))))
-  "The program of CLC-QEMU SECURITY-ON-TARGET.")
+  "Guest forms for SECURITY-ON-TARGET.  Round-trip the Windows descriptor
+bytes, report access decisions and exercise capability derivation and
+revocation through the target's compiled security functions.")
 
 (test security-on-target
   "The security module compiled by CLC and run on the target (D80): Windows' descriptors written
 back byte for byte, the deny-first access check, MAXIMUM-ALLOWED, attenuation refused beyond the
 parent's rights, and revocation reaching a derived capability."
   (let ((output (boot-split *security-forms* :timeout 300)))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (flet ((has (s)
+             "Check the guest's security results for S, showing recent output on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "BINARY (T T T)")
       (has (format nil "CHECK ((~D T) (0 NIL) (~D T) (~D T))" #x120089 #x1F01FD #x120116))
       (has "CAPS :DISK :REFUSED :REVOKED")

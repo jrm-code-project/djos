@@ -21,16 +21,18 @@
 
 ;;; ---- octets, CRC-32 and UTF-8 (fields: bytes.lisp)
 
-(defun %octets (n) (make-array n :element-type '(unsigned-byte 8) :initial-element 0))
+(defun zero-octets (n)
+  "Return a fresh vector of N zero octets."
+  (make-array n :element-type '(unsigned-byte 8) :initial-element 0))
 
-(defun %utf-8-octets (string)
+(defun utf-8-octets (string)
   "STRING encoded in UTF-8, an octet vector."
   (let ((n 0))
     (map nil (lambda (c)
                (let ((code (char-code c)))
                  (incf n (cond ((< code #x80) 1) ((< code #x800) 2) ((< code #x10000) 3) (t 4)))))
          string)
-    (let ((out (%octets n)) (i 0))
+    (let ((out (zero-octets n)) (i 0))
       (flet ((put (b) (setf (aref out i) b) (incf i)))
         (map nil (lambda (c)
                    (let ((code (char-code c)))
@@ -45,8 +47,10 @@
 
 ;;; ---- partitions
 
-(defstruct (partition (:constructor %make-partition (device index first sectors name type backup))
+(defstruct (partition (:constructor make-partition (device index first sectors name type backup))
                       (:copier nil))
+  "A GPT or MBR partition, or a whole disk treated as one. FIRST and SECTORS give its start
+and length in 512-byte sectors; BACKUP records recovery from the secondary GPT header."
   device index
   first sectors                         ; in 512-byte sectors of the device
   name                                  ; the GPT partition name, or NIL
@@ -54,92 +58,99 @@
   backup)                               ; true when the GPT was read from its backup header
 
 (defmethod print-object ((p partition) stream)
+  "Print the disk name, partition index, inclusive sector range and optional GPT name."
   (print-unreadable-object (p stream :type t)
     (format stream "~A ~D: sectors ~D-~D~@[ ~S~]" (block-device-name (partition-device p)) (partition-index p)
             (partition-first p) (+ (partition-first p) (partition-sectors p) -1) (partition-name p))))
 
-(defun %guid-string (v i)
-  (format nil "~8,'0X-~4,'0X-~4,'0X-~{~2,'0X~}-~{~2,'0X~}" (%u32 v i) (%u16 v (+ i 4)) (%u16 v (+ i 6))
+(defun guid-string (v i)
+  "Format the 16 bytes at offset I in V as a GUID, decoding GPT's mixed byte order."
+  (format nil "~8,'0X-~4,'0X-~4,'0X-~{~2,'0X~}-~{~2,'0X~}" (little-endian-u32 v i) (u16 v (+ i 4)) (u16 v (+ i 6))
           (mapcar (lambda (k) (aref v (+ i k))) '(8 9))
           (mapcar (lambda (k) (aref v (+ i k))) '(10 11 12 13 14 15))))
 
-(defun %gpt-header (d lba)
+(defun gpt-header (d lba)
   "The GPT header at LBA of D if its signature and CRC hold, else NIL."
   (let ((h (block-read d lba 1)))
     (when (and (equal (map 'string #'code-char (subseq h 0 8)) "EFI PART")
-               (<= 92 (%u32 h 12) %+sector-bytes+))
-      (let* ((size (%u32 h 12)) (copy (subseq h 0 size)))
-        (%put-u32 copy 16 0)
-        (and (= (%crc32 copy) (%u32 h 16)) h)))))
+               (<= 92 (little-endian-u32 h 12) +block-sector-bytes+))
+      (let* ((size (little-endian-u32 h 12)) (copy (subseq h 0 size)))
+        (put-u32 copy 16 0)
+        (and (= (crc32 copy) (little-endian-u32 h 16)) h)))))
 
-(defun %gpt-partitions (d header backup)
-  (let* ((entries-lba (%u64 header 72)) (count (%u32 header 80)) (size (%u32 header 84))
+(defun gpt-partitions (d header backup)
+  "Read the occupied GPT entries on D in table order, tagging each with BACKUP. Return NIL for
+invalid entry sizes, an oversized table or a bad array CRC."
+  (let* ((entries-lba (u64 header 72)) (count (little-endian-u32 header 80)) (size (little-endian-u32 header 84))
          (bytes (* count size)))
-    (when (or (< size 128) (> bytes (* 1024 1024))) (return-from %gpt-partitions nil))
-    (let ((entries (block-read d entries-lba (ceiling bytes %+sector-bytes+))))
-      (unless (= (%crc32 entries 0 bytes) (%u32 header 88)) (return-from %gpt-partitions nil))
+    (when (or (< size 128) (> bytes (* 1024 1024))) (return-from gpt-partitions nil))
+    (let ((entries (block-read d entries-lba (ceiling bytes +block-sector-bytes+))))
+      (unless (= (crc32 entries 0 bytes) (little-endian-u32 header 88)) (return-from gpt-partitions nil))
       (let ((partitions '()))
         (dotimes (k count (nreverse partitions))
           (let ((o (* k size)))
             (when (find-if #'plusp entries :start o :end (+ o 16))        ; an entry in use
-              (push (let ((first (%u64 entries (+ o 32))) (last (%u64 entries (+ o 40))))
-                      (%make-partition d k first (+ (- last first) 1)
+              (push (let ((first (u64 entries (+ o 32))) (last (u64 entries (+ o 40))))
+                      (make-partition d k first (+ (- last first) 1)
                                        (let next ((j 56) (units '()))     ; the name, to its first 0
-                                         (let ((u (if (< j 128) (%u16 entries (+ o j)) 0)))
+                                         (let ((u (if (< j 128) (u16 entries (+ o j)) 0)))
                                            (if (zerop u)
                                                (map 'string #'code-char (nreverse units))
                                                (next (+ j 2) (cons u units)))))
-                                       (%guid-string entries o) backup))
+                                       (guid-string entries o) backup))
                     partitions))))))))
 
-(defun %fat32-boot-sector-p (sector)
+(defun fat32-boot-sector-p (sector)
+  "Test SECTOR for both the boot signature and the FAT32 type string."
   (and (= (aref sector 510) #x55) (= (aref sector 511) #xAA)
        (equal (map 'string #'code-char (subseq sector 82 90)) "FAT32   ")))
 
-(defun %lfs-at-p (d first)
+(defun lfs-at-p (d first)
   "True if an LFS superblock's magic is in either slot (blocks 0 and 1, sectors FIRST and FIRST + 8)
 of device D: a commit may have left the other slot empty or torn (docs/LFS.md 2).  lfs.lisp, a
 later module, knows the magic."
-  (and (fboundp '%lfs-magic-p)
+  (and (fboundp 'lfs-magic-p)
        (<= (+ first 16) (block-device-sectors d))
-       (or (funcall '%lfs-magic-p (block-read d first 1))
-           (funcall '%lfs-magic-p (block-read d (+ first 8) 1)))))
+       (or (funcall 'lfs-magic-p (block-read d first 1))
+           (funcall 'lfs-magic-p (block-read d (+ first 8) 1)))))
 
-(defun %ntfs-boot-sector-p (sector)
+(defun looks-like-ntfs-p (sector)
   "True if SECTOR is an NTFS boot sector (ntfs.lisp, a later module, reads the volume)."
   (and (= (aref sector 510) #x55) (= (aref sector 511) #xAA)
        (equal (map 'string #'code-char (subseq sector 3 11)) "NTFS    ")))
 
-(defun %volume-kind (p)
+(defun volume-kind (p)
   "What the partition P holds: :FAT32, :LFS, :NTFS or NIL."
   (let* ((d (partition-device p)) (first (partition-first p)) (boot (block-read d first 1)))
-    (cond ((%fat32-boot-sector-p boot) :fat32)
-          ((%ntfs-boot-sector-p boot) :ntfs)
-          ((%lfs-at-p d first) :lfs))))
+    (cond ((fat32-boot-sector-p boot) :fat32)
+          ((looks-like-ntfs-p boot) :ntfs)
+          ((lfs-at-p d first) :lfs))))
 
 (defun disk-partitions (device)
   "The partitions of DEVICE (a block device or its index): the GPT's, else the MBR's FAT32 and NTFS
 ones, else the whole disk when it holds a FAT32, an NTFS or an LFS volume."
-  (let* ((d (%block-device device))
-         (primary (%gpt-header d 1))
-         (backup (and (not primary) (%gpt-header d (- (block-device-sectors d) 1)))))
-    (or (and primary (%gpt-partitions d primary nil))
-        (and backup (%gpt-partitions d backup t))
+  (let* ((d (resolve-block-device device))
+         (primary (gpt-header d 1))
+         (backup (and (not primary) (gpt-header d (- (block-device-sectors d) 1)))))
+    (or (and primary (gpt-partitions d primary nil))
+        (and backup (gpt-partitions d backup t))
         (let ((mbr (block-read d 0 1)))
-          (cond ((or (%fat32-boot-sector-p mbr) (%ntfs-boot-sector-p mbr) (%lfs-at-p d 0))
-                 (list (%make-partition d 0 0 (block-device-sectors d) nil :whole-disk nil)))
+          (cond ((or (fat32-boot-sector-p mbr) (looks-like-ntfs-p mbr) (lfs-at-p d 0))
+                 (list (make-partition d 0 0 (block-device-sectors d) nil :whole-disk nil)))
                 ((and (= (aref mbr 510) #x55) (= (aref mbr 511) #xAA))
                  (let ((partitions '()))
                    (dotimes (k 4 (nreverse partitions))
                      (let ((o (+ 446 (* 16 k))))
                        (when (member (aref mbr (+ o 4)) '(#x0B #x0C #x07))
-                         (push (%make-partition d k (%u32 mbr (+ o 8)) (%u32 mbr (+ o 12)) nil
+                         (push (make-partition d k (little-endian-u32 mbr (+ o 8)) (little-endian-u32 mbr (+ o 12)) nil
                                                 (if (= (aref mbr (+ o 4)) #x07) :mbr-ntfs :mbr-fat32) nil)
                                partitions)))))))))))
 
 ;;; ---- volumes
 
-(defstruct (%volume (:constructor %make-volume))
+(defstruct (fat-volume (:constructor make-volume))
+  "FAT32 geometry and mount state for one partition. The sector cache tracks pending FAT
+writes; a change to the FAT invalidates the cached cluster chains."
   partition device first label read-only
   sectors-per-cluster reserved fats fat-sectors root clusters data-sector fsinfo
   (fat-cache (make-hash-table))         ; FAT sector (from the first FAT) -> its 512 bytes
@@ -150,82 +161,101 @@ ones, else the whole disk when it holds a FAT32, an NTFS or an LFS volume."
   mount-point
   (mutex (make-mutex :name "volume")))
 
-(defmethod print-object ((v %volume) stream)
+(defmethod print-object ((v fat-volume) stream)
+  "Print the FAT32 label and mount point, indicating when the volume is read-only."
   (print-unreadable-object (v stream :type t)
-    (format stream "~S at ~A~:[~; read-only~]" (%volume-label v) (%volume-mount-point v) (%volume-read-only v))))
+    (format stream "~S at ~A~:[~; read-only~]" (fat-volume-label v) (fat-volume-mount-point v) (fat-volume-read-only v))))
 
-(defun %cluster-bytes (v) (* %+sector-bytes+ (%volume-sectors-per-cluster v)))
-(defun %cluster-sector (v c) (+ (%volume-data-sector v) (* (- c 2) (%volume-sectors-per-cluster v))))
-(defun %vread (v sector count) (block-read (%volume-device v) (+ (%volume-first v) sector) count))
-(defun %vwrite (v sector octets) (block-write (%volume-device v) (+ (%volume-first v) sector) octets))
-(defun %vflush (v) (block-flush (%volume-device v)))
+(defun cluster-bytes (v)
+  "Return the size in bytes of one cluster on V."
+  (* +block-sector-bytes+ (fat-volume-sectors-per-cluster v)))
+(defun cluster-sector (v c)
+  "Return the volume-relative first sector of data cluster C, numbered from 2."
+  (+ (fat-volume-data-sector v) (* (- c 2) (fat-volume-sectors-per-cluster v))))
+(defun vread (v sector count)
+  "Read COUNT sectors starting at volume-relative SECTOR on V into an octet vector."
+  (block-read (fat-volume-device v) (+ (fat-volume-first v) sector) count))
+(defun vwrite (v sector octets)
+  "Write OCTETS at volume-relative SECTOR on V and return the sector count."
+  (block-write (fat-volume-device v) (+ (fat-volume-first v) sector) octets))
+(defun vflush (v)
+  "Flush pending writes on the block device backing V."
+  (block-flush (fat-volume-device v)))
 
-(defun %volume-error (v format &rest arguments)
-  (error 'simple-file-error :pathname (%volume-mount-point v)
-                            :format-control "~A: ~?" :format-arguments (list (%volume-mount-point v) format arguments)))
+(defun volume-error (v format &rest arguments)
+  "Signal a SIMPLE-FILE-ERROR naming V's mount point and formatting the supplied message."
+  (error 'simple-file-error :pathname (fat-volume-mount-point v)
+                            :format-control "~A: ~?" :format-arguments (list (fat-volume-mount-point v) format arguments)))
 
-(defun %check-writable (v)
-  (when (%volume-read-only v) (%volume-error v "the volume is read-only")))
+(defun check-writable (v)
+  "Signal a file error if V is mounted read-only."
+  (when (fat-volume-read-only v) (volume-error v "the volume is read-only")))
 
-;;; The FAT, through a cache of its sectors; changes are written to every FAT by %FAT-WRITE.
+;;; The FAT, through a cache of its sectors; changes are written to every FAT by FAT-WRITE.
 
-(defun %fat-sector (v s)
-  (or (gethash s (%volume-fat-cache v))
-      (setf (gethash s (%volume-fat-cache v)) (%vread v (+ (%volume-reserved v) s) 1))))
+(defun fat-sector (v s)
+  "Return sector S of V's first FAT, caching the mutable octets on first read."
+  (or (gethash s (fat-volume-fat-cache v))
+      (setf (gethash s (fat-volume-fat-cache v)) (vread v (+ (fat-volume-reserved v) s) 1))))
 
-(defun %fat-ref (v c)
-  (logand (%u32 (%fat-sector v (floor (* c 4) %+sector-bytes+)) (mod (* c 4) %+sector-bytes+)) #.djos-constants:+fat32-mask+))
+(defun fat-ref (v c)
+  "Read the low 28 bits of cluster C's cached FAT entry on V."
+  (logand (little-endian-u32 (fat-sector v (floor (* c 4) +block-sector-bytes+)) (mod (* c 4) +block-sector-bytes+)) #.djos-constants:+fat32-mask+))
 
-(defun %fat-set (v c value)
-  (let* ((s (floor (* c 4) %+sector-bytes+)) (sector (%fat-sector v s)) (o (mod (* c 4) %+sector-bytes+)))
-    (%put-u32 sector o (logior (logand (%u32 sector o) #xF0000000) (logand value #.djos-constants:+fat32-mask+)))
-    (when (plusp (hash-table-count (%volume-chains v))) (clrhash (%volume-chains v)))
-    (pushnew s (%volume-fat-dirty v))))
+(defun fat-set (v c value)
+  "Set C's cached FAT entry to VALUE, preserving the reserved bits. Invalidate cached chains and
+mark the FAT sector for writeback."
+  (let* ((s (floor (* c 4) +block-sector-bytes+)) (sector (fat-sector v s)) (o (mod (* c 4) +block-sector-bytes+)))
+    (put-u32 sector o (logior (logand (little-endian-u32 sector o) #xF0000000) (logand value #.djos-constants:+fat32-mask+)))
+    (when (plusp (hash-table-count (fat-volume-chains v))) (clrhash (fat-volume-chains v)))
+    (pushnew s (fat-volume-fat-dirty v))))
 
-(defun %fat-write (v)
+(defun fat-write (v)
   "Writes the changed FAT sectors to every FAT."
-  (dolist (s (sort (%volume-fat-dirty v) #'<))
-    (dotimes (k (%volume-fats v))
-      (%vwrite v (+ (%volume-reserved v) (* k (%volume-fat-sectors v)) s) (%fat-sector v s))))
-  (setf (%volume-fat-dirty v) '()))
+  (dolist (s (sort (fat-volume-fat-dirty v) #'<))
+    (dotimes (k (fat-volume-fats v))
+      (vwrite v (+ (fat-volume-reserved v) (* k (fat-volume-fat-sectors v)) s) (fat-sector v s))))
+  (setf (fat-volume-fat-dirty v) '()))
 
-(defun %chain (v first)
+(defun fat-cluster-chain (v first)
   "The clusters of the chain starting at FIRST (NIL for 0); a broken chain makes the volume
 read-only and is an error."
   (if (zerop first)
       '()
       (let ((chain '()) (c first) (n 0))
         (do () (nil)
-          (when (or (< c 2) (>= c (+ (%volume-clusters v) 2)) (> (incf n) (%volume-clusters v)))
-            (setf (%volume-read-only v) t)
-            (%volume-error v "broken cluster chain from ~D" first))
+          (when (or (< c 2) (>= c (+ (fat-volume-clusters v) 2)) (> (incf n) (fat-volume-clusters v)))
+            (setf (fat-volume-read-only v) t)
+            (volume-error v "broken cluster chain from ~D" first))
           (push c chain)
-          (let ((next (%fat-ref v c)))
+          (let ((next (fat-ref v c)))
             (cond ((>= next #.djos-constants:+fat32-eoc-min+) (return (nreverse chain)))
                   ((or (= next 0) (= next #x0FFFFFF7))
-                   (setf (%volume-read-only v) t)
-                   (%volume-error v "broken cluster chain from ~D" first))
+                   (setf (fat-volume-read-only v) t)
+                   (volume-error v "broken cluster chain from ~D" first))
                   (t (setq c next))))))))
 
-(defun %allocate (v n)
+(defun allocate-fat-clusters (v n)
   "N free clusters, searched from the next-free hint (not yet marked in the FAT)."
-  (let ((found '()) (count 0) (total (%volume-clusters v)) (c (%volume-next-free v)))
+  (let ((found '()) (count 0) (total (fat-volume-clusters v)) (c (fat-volume-next-free v)))
     (when (or (< c 2) (>= c (+ total 2))) (setq c 2))
     (dotimes (k total)
       (when (= count n) (return))
-      (when (zerop (%fat-ref v c)) (push c found) (incf count))
+      (when (zerop (fat-ref v c)) (push c found) (incf count))
       (setq c (if (>= (+ c 1) (+ total 2)) 2 (+ c 1))))
-    (when (< count n) (%volume-error v "the volume is full"))
-    (setf (%volume-next-free v) c)
+    (when (< count n) (volume-error v "the volume is full"))
+    (setf (fat-volume-next-free v) c)
     (nreverse found)))
 
-(defun %link-chain (v chain)
-  (do ((cs chain (cdr cs))) ((null cs)) (%fat-set v (car cs) (or (cadr cs) #.djos-constants:+fat32-eoc+))))
+(defun link-chain (v chain)
+  "Link the clusters in CHAIN in order in V's cached FAT and mark the last as end of chain."
+  (do ((cs chain (cdr cs))) ((null cs)) (fat-set v (car cs) (or (cadr cs) #.djos-constants:+fat32-eoc+))))
 
-(defun %free-chain (v chain)
-  (dolist (c chain) (%fat-set v c 0)))
+(defun free-chain (v chain)
+  "Mark every cluster of CHAIN free in V's cached FAT."
+  (dolist (c chain) (fat-set v c 0)))
 
-(defun %runs (chain limit)
+(defun runs (chain limit)
   "CHAIN split into runs of consecutive clusters, at most LIMIT long: a list of (first . count)."
   (let ((runs '()))
     (do () ((null chain))
@@ -234,35 +264,37 @@ read-only and is an error."
         (push (cons first n) runs)))
     (nreverse runs)))
 
-(defun %read-chain (v chain size)
+(defun read-chain (v chain size)
   "The first SIZE bytes of the clusters of CHAIN."
-  (let ((out (%octets size)) (position 0) (spc (%volume-sectors-per-cluster v)))
-    (dolist (run (%runs chain (max 1 (floor 4096 spc))) out)
+  (let ((out (zero-octets size)) (position 0) (spc (fat-volume-sectors-per-cluster v)))
+    (dolist (run (runs chain (max 1 (floor 4096 spc))) out)
       (when (>= position size) (return out))
-      (let* ((bytes (%vread v (%cluster-sector v (car run)) (* (cdr run) spc)))
+      (let* ((bytes (vread v (cluster-sector v (car run)) (* (cdr run) spc)))
              (take (min (length bytes) (- size position))))
         (replace out bytes :start1 position :end2 take)
         (incf position take)))))
 
-(defun %write-chain (v chain octets)
+(defun write-chain (v chain octets)
   "Writes OCTETS over the clusters of CHAIN, the last one padded with zeros."
-  (let ((position 0) (spc (%volume-sectors-per-cluster v)) (cb (%cluster-bytes v)))
-    (dolist (run (%runs chain (max 1 (floor 4096 spc))))
-      (let ((buffer (%octets (* (cdr run) cb))))
+  (let ((position 0) (spc (fat-volume-sectors-per-cluster v)) (cb (cluster-bytes v)))
+    (dolist (run (runs chain (max 1 (floor 4096 spc))))
+      (let ((buffer (zero-octets (* (cdr run) cb))))
         (replace buffer octets :start2 position :end2 (min (length octets) (+ position (length buffer))))
-        (%vwrite v (%cluster-sector v (car run)) buffer)
+        (vwrite v (cluster-sector v (car run)) buffer)
         (incf position (length buffer))))))
 
 ;;; ---- times (FAT dates and times; the RTC, taken as UTC)
 
-(defun %fat-now ()
+(defun fat-now ()
   "The FAT date and time of now: two values."
   (multiple-value-bind (second minute hour day month year)
       (decode-universal-time (or (ignore-errors (get-universal-time)) 3976214400) 0)
     (values (logior (ash (max 0 (- year 1980)) 9) (ash month 5) day)
             (logior (ash hour 11) (ash minute 5) (floor second 2)))))
 
-(defun %fat-universal-time (date time)
+(defun fat-universal-time (date time)
+  "Decode the packed FAT DATE and TIME as UTC, treating zero month or day as one and returning zero
+on conversion failure."
   (or (ignore-errors
        (encode-universal-time (* 2 (logand time 31)) (logand (ash time -5) 63) (ash time -11)
                               (max 1 (logand date 31)) (max 1 (logand (ash date -5) 15)) (+ 1980 (ash date -9)) 0))
@@ -270,23 +302,31 @@ read-only and is an error."
 
 ;;; ---- directories
 
-(defstruct (%dirent (:constructor %make-dirent (name short attr cluster size date time offset first-offset)))
+(defstruct (dirent (:constructor make-dirent (name short attr cluster size date time offset first-offset)))
+  "A decoded FAT directory entry with its 8.3 alias and optional long name. FIRST-OFFSET and
+OFFSET locate the first and last 32-byte slots of the entry in the directory, in bytes."
   name                                  ; the long name, or the short one with its case bits
   short                                 ; the 11 bytes of the short name, a string
   attr cluster size date time
   offset                                ; of the short entry in the directory
   first-offset)                         ; of its first long-name entry (or the short entry)
 
-(defun %dirent-directory-p (e) (logtest (%dirent-attr e) #x10))
+(defun dirent-directory-p (e)
+  "Test the directory attribute bit in FAT entry E."
+  (logtest (dirent-attr e) #x10))
 
-(defun %lfn-checksum (bytes o)
+(defun lfn-checksum (bytes o)
+  "Compute the VFAT long-name checksum of the eleven short-name bytes at offset O in BYTES."
   (let ((sum 0))
     (dotimes (k #.djos-constants:+fat-name-bytes+ sum)
       (setq sum (logand (+ (ash (logand sum 1) 7) (ash sum -1) (aref bytes (+ o k))) 255)))))
 
-(defparameter %*lfn-positions* '(1 3 5 7 9 14 16 18 20 22 24 28 30))
+(defparameter *lfn-positions* '(1 3 5 7 9 14 16 18 20 22 24 28 30)
+  "Byte offsets of the thirteen UTF-16 code units in a VFAT long-name entry, in name order.")
 
-(defun %short-display-name (bytes o)
+(defun short-display-name (bytes o)
+  "Decode the padded 8.3 entry at offset O in BYTES, restoring an escaped first byte and applying
+the base and extension case bits."
   (let* ((raw (map 'string #'code-char (subseq bytes o (+ o #.djos-constants:+fat-name-bytes+))))
          (base (string-right-trim " " (subseq raw 0 8)))
          (ext (string-right-trim " " (subseq raw 8 #.djos-constants:+fat-name-bytes+)))
@@ -297,8 +337,8 @@ read-only and is an error."
     (when (logtest case-bits 16) (setq ext (string-downcase ext)))
     (if (plusp (length ext)) (concatenate 'string base "." ext) base)))
 
-(defun %parse-directory (bytes)
-  "The entries of the directory BYTES (no volume label, . or ..): a list of %DIRENT."
+(defun parse-directory (bytes)
+  "The entries of the directory BYTES (no volume label, . or ..): a list of DIRENT."
   (let ((entries '()) (parts nil) (count 0) (sum 0) (start 0))
     (do ((o 0 (+ o #.djos-constants:+fat-dirent-bytes+))) ((>= o (length bytes)))
       (let ((b0 (aref bytes o)) (attr (aref bytes (+ o #.djos-constants:+fat-attr-offset+))))
@@ -311,12 +351,12 @@ read-only and is an error."
                          sum (aref bytes (+ o #.djos-constants:+lfn-checksum-offset+)) start o))
                  (if (and parts (<= 1 ordinal count) (= sum (aref bytes (+ o #.djos-constants:+lfn-checksum-offset+))))
                      (setf (aref parts (- ordinal 1))
-                           (mapcar (lambda (p) (%u16 bytes (+ o p))) %*lfn-positions*))
+                           (mapcar (lambda (p) (u16 bytes (+ o p))) *lfn-positions*))
                      (setq parts nil))))
               ((logtest attr 8) (setq parts nil))            ; the volume label
               (t
                (let* ((short (map 'string #'code-char (subseq bytes o (+ o #.djos-constants:+fat-name-bytes+))))
-                      (long (and parts (= sum (%lfn-checksum bytes o)) (every #'identity parts)
+                      (long (and parts (= sum (lfn-checksum bytes o)) (every #'identity parts)
                                  (let ((name '()))                ; each part's units, to a 0 or #xFFFF
                                    (map nil (lambda (units)
                                               (dolist (u units)
@@ -325,28 +365,28 @@ read-only and is an error."
                                         parts)
                                    (map 'string #'code-char (nreverse name))))))
                  (unless (or (string= short ".          ") (string= short "..         "))
-                   (push (%make-dirent (or long (%short-display-name bytes o)) short attr
-                                       (logior (ash (%u16 bytes (+ o 20)) 16) (%u16 bytes (+ o 26)))
-                                       (%u32 bytes (+ o 28)) (%u16 bytes (+ o 24)) (%u16 bytes (+ o 22))
+                   (push (make-dirent (or long (short-display-name bytes o)) short attr
+                                       (logior (ash (u16 bytes (+ o 20)) 16) (u16 bytes (+ o 26)))
+                                       (little-endian-u32 bytes (+ o 28)) (u16 bytes (+ o 24)) (u16 bytes (+ o 22))
                                        o (if long start o))
                          entries))
                  (setq parts nil))))))
     (nreverse entries)))
 
-(defun %read-directory (v cluster)
+(defun read-directory (v cluster)
   "The bytes of the directory at CLUSTER and its chain: two values."
-  (let ((chain (%chain v cluster)))
-    (values (%read-chain v chain (* (length chain) (%cluster-bytes v))) chain)))
+  (let ((chain (fat-cluster-chain v cluster)))
+    (values (read-chain v chain (* (length chain) (cluster-bytes v))) chain)))
 
-(defun %write-directory-range (v bytes chain start end)
-  "Writes the sectors of the directory BYTES (on CHAIN) that hold bytes START to END."
-  (let ((cb (%cluster-bytes v)) (last (floor (- end 1) %+sector-bytes+)))
-    (do ((k (floor start %+sector-bytes+) (+ k 1))) ((> k last))
-      (let ((cluster (nth (floor (* k %+sector-bytes+) cb) chain)))
-        (%vwrite v (+ (%cluster-sector v cluster) (floor (mod (* k %+sector-bytes+) cb) %+sector-bytes+))
-                 (subseq bytes (* k %+sector-bytes+) (* (+ k 1) %+sector-bytes+)))))))
+(defun write-directory-range (v bytes chain start end)
+  "Write the sectors of directory BYTES on CHAIN that overlap bytes START through END exclusive."
+  (let ((cb (cluster-bytes v)) (last (floor (- end 1) +block-sector-bytes+)))
+    (do ((k (floor start +block-sector-bytes+) (+ k 1))) ((> k last))
+      (let ((cluster (nth (floor (* k +block-sector-bytes+) cb) chain)))
+        (vwrite v (+ (cluster-sector v cluster) (floor (mod (* k +block-sector-bytes+) cb) +block-sector-bytes+))
+                 (subseq bytes (* k +block-sector-bytes+) (* (+ k 1) +block-sector-bytes+)))))))
 
-(defun %split-rest (rest)
+(defun split-rest (rest)
   "The components of REST (\"a/b/c.txt\"), without empty ones."
   (let ((parts '()))
     (let next ((start 0))
@@ -355,46 +395,49 @@ read-only and is an error."
           (when (plusp (length part)) (push part parts)))
         (if slash (next (+ slash 1)) (nreverse parts))))))
 
-(defun %find-dirent (v cluster name)
+(defun find-dirent (v cluster name)
   "The entry named NAME (without regard to case) in the directory at CLUSTER, or NIL; then the
 directory's bytes and chain."
-  (multiple-value-bind (bytes chain) (%read-directory v cluster)
-    (values (find-if (lambda (e) (or (string-equal (%dirent-name e) name)
-                                     (string-equal (%short-display-name bytes (%dirent-offset e)) name)))
-                     (%parse-directory bytes))
+  (multiple-value-bind (bytes chain) (read-directory v cluster)
+    (values (find-if (lambda (e) (or (string-equal (dirent-name e) name)
+                                     (string-equal (short-display-name bytes (dirent-offset e)) name)))
+                     (parse-directory bytes))
             bytes chain)))
 
-(defun %resolve-directory (v parts)
+(defun resolve-directory (v parts)
   "The cluster of the directory named by the components PARTS, or NIL."
-  (let ((cluster (%volume-root v)))
+  (let ((cluster (fat-volume-root v)))
     (dolist (part parts cluster)
-      (let ((e (%find-dirent v cluster part)))
-        (unless (and e (%dirent-directory-p e)) (return nil))
-        (setq cluster (if (zerop (%dirent-cluster e)) (%volume-root v) (%dirent-cluster e)))))))
+      (let ((e (find-dirent v cluster part)))
+        (unless (and e (dirent-directory-p e)) (return nil))
+        (setq cluster (if (zerop (dirent-cluster e)) (fat-volume-root v) (dirent-cluster e)))))))
 
-(defun %resolve (v rest)
+(defun resolve-fat-entry (v rest)
   "For the file REST: its directory's cluster (NIL when it does not exist), its name, and its entry
 or NIL, the directory's bytes and chain."
-  (let* ((parts (%split-rest rest))
-         (directory (and parts (%resolve-directory v (butlast parts))))
+  (let* ((parts (split-rest rest))
+         (directory (and parts (resolve-directory v (butlast parts))))
          (name (car (last parts))))
     (if directory
-        (multiple-value-bind (e bytes chain) (%find-dirent v directory name)
+        (multiple-value-bind (e bytes chain) (find-dirent v directory name)
           (values directory name e bytes chain))
         (values nil name nil nil nil))))
 
 ;;; ---- names written (DATA-DISK.md 6.3)
 
-(defun %valid-long-name-p (name)
+(defun valid-long-name-p (name)
+  "Test whether NAME meets the FAT writer's length, character and trailing-dot or space
+restrictions and is not a dot entry."
   (and (<= 1 (length name) 255)
        (not (member name '("." "..") :test #'string=))
        (every (lambda (c) (and (>= (char-code c) 32) (< (char-code c) #x10000) (not (find c "\"*/:<>?\\|")))) name)
        (not (find (char name (- (length name) 1)) " ."))))
 
-(defun %short-char-p (c)
+(defun short-char-p (c)
+  "Test whether C is accepted in the base or extension of an 8.3 name."
   (or (char<= #\A (char-upcase c) #\Z) (digit-char-p c) (find c "$%'-_@~`!(){}^#&")))
 
-(defun %single-case-8.3 (name)
+(defun single-case-8.3 (name)
   "For a name that is a valid 8.3 name with each part in one case: its 11-byte short name and its
 NTRes case bits; else NIL."
   (let* ((dot (position #\. name))
@@ -404,15 +447,15 @@ NTRes case bits; else NIL."
            (lower (s) (and (some #'alpha-char-p s) (string= s (string-downcase s)))))
       (when (and (<= 1 (length base) 8) (<= (length ext) 3)
                  (or (null dot) (plusp (length ext)))
-                 (every #'%short-char-p base) (every #'%short-char-p ext)
+                 (every #'short-char-p base) (every #'short-char-p ext)
                  (one-case base) (one-case ext))
         (values (format nil "~8A~3A" (string-upcase base) (string-upcase ext))
                 (logior (if (lower base) 8 0) (if (lower ext) 16 0)))))))
 
-(defun %alias-short-name (name taken)
+(defun alias-short-name (name taken)
   "The numeric-tail alias BASIS~N of NAME, unique among the short names TAKEN."
   (flet ((clean (s limit)
-           (let ((kept (map 'string (lambda (c) (if (%short-char-p c) (char-upcase c) #\_))
+           (let ((kept (map 'string (lambda (c) (if (short-char-p c) (char-upcase c) #\_))
                             (remove-if (lambda (c) (or (char= c #\Space) (char= c #\.))) s))))
              (subseq kept 0 (min limit (length kept))))))
     (let* ((dot (position #\. name :from-end t))
@@ -426,41 +469,41 @@ NTRes case bits; else NIL."
                               ext)))
           (if (member short taken :test #'string=) (next (+ n 1)) short))))))
 
-(defun %name-entries (name taken attr cluster size)
+(defun name-entries (name taken attr cluster size)
   "The 32-byte entries for a new entry NAME (LFN entries, then the short entry): a list of octet
 vectors."
-  (unless (%valid-long-name-p name) (error 'simple-file-error :pathname name :format-control "~S is not a valid FAT name" :format-arguments (list name)))
-  (multiple-value-bind (direct case-bits) (%single-case-8.3 name)
+  (unless (valid-long-name-p name) (error 'simple-file-error :pathname name :format-control "~S is not a valid FAT name" :format-arguments (list name)))
+  (multiple-value-bind (direct case-bits) (single-case-8.3 name)
     (when (and direct (member direct taken :test #'string=)) (setq direct nil))
-    (let* ((short (or direct (%alias-short-name name taken)))
-           (entry (%octets #.djos-constants:+fat-dirent-bytes+)))
-      (multiple-value-bind (date time) (%fat-now)
+    (let* ((short (or direct (alias-short-name name taken)))
+           (entry (zero-octets #.djos-constants:+fat-dirent-bytes+)))
+      (multiple-value-bind (date time) (fat-now)
         (dotimes (k #.djos-constants:+fat-name-bytes+) (setf (aref entry k) (char-code (char short k))))
         (setf (aref entry #.djos-constants:+fat-attr-offset+) attr (aref entry 12) (if direct case-bits 0))
-        (%put-u16 entry 14 time) (%put-u16 entry 16 date) (%put-u16 entry 18 date)
-        (%put-u16 entry 20 (ash cluster -16)) (%put-u16 entry 22 time) (%put-u16 entry 24 date)
-        (%put-u16 entry 26 (logand cluster #xFFFF)) (%put-u32 entry 28 size))
+        (put-u16 entry 14 time) (put-u16 entry 16 date) (put-u16 entry 18 date)
+        (put-u16 entry 20 (ash cluster -16)) (put-u16 entry 22 time) (put-u16 entry 24 date)
+        (put-u16 entry 26 (logand cluster #xFFFF)) (put-u32 entry 28 size))
       (if direct
           (list entry)
           (let* ((count (ceiling (length name) #.djos-constants:+lfn-units+))
                  (units (append (map 'list #'char-code name)
                                 (when (plusp (mod (length name) #.djos-constants:+lfn-units+)) (list 0))
                                 (make-list (* #.djos-constants:+lfn-units+ count) :initial-element #xFFFF)))
-                 (sum (%lfn-checksum entry 0)))
+                 (sum (lfn-checksum entry 0)))
             ;; the LFN entries from the last ordinal down to 1, then the short entry
             (let ((lfns '()))
               (dotimes (k count (append lfns (list entry)))
-                (let ((ordinal (+ k 1)) (e (%octets #.djos-constants:+fat-dirent-bytes+)))
+                (let ((ordinal (+ k 1)) (e (zero-octets #.djos-constants:+fat-dirent-bytes+)))
                   (setf (aref e 0) (if (= ordinal count) (logior ordinal #x40) ordinal)
                         (aref e #.djos-constants:+fat-attr-offset+) #.djos-constants:+lfn-attr+
                         (aref e #.djos-constants:+lfn-checksum-offset+) sum)
-                  (mapc (lambda (p u) (%put-u16 e p u)) %*lfn-positions* (nthcdr (* #.djos-constants:+lfn-units+ (- ordinal 1)) units))
+                  (mapc (lambda (p u) (put-u16 e p u)) *lfn-positions* (nthcdr (* #.djos-constants:+lfn-units+ (- ordinal 1)) units))
                   (push e lfns)))))))))
 
-(defun %insert-entries (v directory entries)
+(defun insert-entries (v directory entries)
   "Writes ENTRIES (32-byte vectors) into free slots of the directory at DIRECTORY, growing it by a
 zeroed cluster when there is no room; the offset of the last one."
-  (multiple-value-bind (bytes chain) (%read-directory v directory)
+  (multiple-value-bind (bytes chain) (read-directory v directory)
     (let* ((k (length entries))
            (slot (let ((run 0))               ; the first K free entries in a row
                    (do ((o 0 (+ o #.djos-constants:+fat-dirent-bytes+))) ((>= o (length bytes)) nil)
@@ -468,27 +511,28 @@ zeroed cluster when there is no room; the offset of the last one."
                      (when (= run k) (return (- o (* #.djos-constants:+fat-dirent-bytes+ (- k 1)))))))))
       (unless slot
         ;; one more cluster: zeroed and flushed before the FAT links it
-        (let ((new (first (%allocate v 1))))
-          (%write-chain v (list new) (%octets 0))
-          (%vflush v)
-          (%fat-set v new #.djos-constants:+fat32-eoc+)
-          (%fat-set v (car (last chain)) new)
-          (%fat-write v)
-          (%vflush v)
-          (return-from %insert-entries (%insert-entries v directory entries))))
+        (let ((new (first (allocate-fat-clusters v 1))))
+          (write-chain v (list new) (zero-octets 0))
+          (vflush v)
+          (fat-set v new #.djos-constants:+fat32-eoc+)
+          (fat-set v (car (last chain)) new)
+          (fat-write v)
+          (vflush v)
+          (return-from insert-entries (insert-entries v directory entries))))
       (let ((o slot)) (dolist (e entries) (replace bytes e :start1 o) (incf o #.djos-constants:+fat-dirent-bytes+)))
-      (%write-directory-range v bytes chain slot (+ slot (* #.djos-constants:+fat-dirent-bytes+ k)))
+      (write-directory-range v bytes chain slot (+ slot (* #.djos-constants:+fat-dirent-bytes+ k)))
       (+ slot (* #.djos-constants:+fat-dirent-bytes+ (- k 1))))))
 
-(defun %mark-deleted (v directory e)
+(defun mark-deleted (v directory e)
   "Marks the entries of E in the directory at DIRECTORY deleted."
-  (multiple-value-bind (bytes chain) (%read-directory v directory)
-    (do ((o (%dirent-first-offset e) (+ o #.djos-constants:+fat-dirent-bytes+))) ((> o (%dirent-offset e)))
+  (multiple-value-bind (bytes chain) (read-directory v directory)
+    (do ((o (dirent-first-offset e) (+ o #.djos-constants:+fat-dirent-bytes+))) ((> o (dirent-offset e)))
       (setf (aref bytes o) #.djos-constants:+fat-deleted+))
-    (%write-directory-range v bytes chain (%dirent-first-offset e) (+ (%dirent-offset e) #.djos-constants:+fat-dirent-bytes+))))
+    (write-directory-range v bytes chain (dirent-first-offset e) (+ (dirent-offset e) #.djos-constants:+fat-dirent-bytes+))))
 
-(defun %taken-short-names (v directory)
-  (multiple-value-bind (bytes) (%read-directory v directory)
+(defun taken-short-names (v directory)
+  "List the raw, space-padded short names in DIRECTORY on V for alias collision checks."
+  (multiple-value-bind (bytes) (read-directory v directory)
     (let ((names '()))
       (do ((o 0 (+ o #.djos-constants:+fat-dirent-bytes+))) ((or (>= o (length bytes)) (zerop (aref bytes o))) (nreverse names))
         (unless (or (= (aref bytes o) #.djos-constants:+fat-deleted+)
@@ -497,191 +541,201 @@ zeroed cluster when there is no room; the offset of the last one."
 
 ;;; ---- the operations of a mounted volume (pathnames.lisp's mount table)
 
-(defun %file-error (rest format &rest arguments)
+(defun signal-file-error (rest format &rest arguments)
+  "Signal a SIMPLE-FILE-ERROR for pathname REST using FORMAT and ARGUMENTS."
   (error 'simple-file-error :pathname rest :format-control format :format-arguments arguments))
 
-(defun %vol-entry (v rest)
-  (multiple-value-bind (directory name e) (%resolve v rest)
+(defun vol-entry (v rest)
+  "Return (octets . write-date) for file REST on V, or NIL for a directory or missing file."
+  (multiple-value-bind (directory name e) (resolve-fat-entry v rest)
     (declare (ignore name))
-    (and directory e (not (%dirent-directory-p e))
-         (cons (%read-chain v (%chain v (%dirent-cluster e)) (%dirent-size e))
-               (%fat-universal-time (%dirent-date e) (%dirent-time e))))))
+    (and directory e (not (dirent-directory-p e))
+         (cons (read-chain v (fat-cluster-chain v (dirent-cluster e)) (dirent-size e))
+               (fat-universal-time (dirent-date e) (dirent-time e))))))
 
-(defun %vol-date (v rest)
+(defun vol-date (v rest)
+  "Return file REST's universal write time from its directory entry without reading file data, or
+NIL if no file matches."
   ;; the write date of the file REST, from its directory entry; NIL if there is no such file
-  (multiple-value-bind (directory name e) (%resolve v rest)
+  (multiple-value-bind (directory name e) (resolve-fat-entry v rest)
     (declare (ignore name))
-    (and directory e (not (%dirent-directory-p e))
-         (%fat-universal-time (%dirent-date e) (%dirent-time e)))))
+    (and directory e (not (dirent-directory-p e))
+         (fat-universal-time (dirent-date e) (dirent-time e)))))
 
-(defun %contents-octets (contents)
-  (cond ((stringp contents) (%utf-8-octets contents))
+(defun contents-octets (contents)
+  "Encode strings as UTF-8, reuse octet arrays and copy other vectors, replacing characters with
+their codes."
+  (cond ((stringp contents) (utf-8-octets contents))
         ((%octet-data contents) contents)     ; bytes already (stored at once, so not copied)
-        (t (let ((out (%octets (length contents))))
+        (t (let ((out (zero-octets (length contents))))
              (dotimes (i (length contents) out)
                (let ((x (aref contents i)))
                  (setf (aref out i) (if (characterp x) (char-code x) x))))))))
 
-(defun %vol-store (v rest contents)
+(defun vol-store (v rest contents)
   "Creates or replaces the file REST (DATA-DISK.md 6.5): data, flush; FAT, flush; entry, flush; the
 old chain freed, flush."
-  (%check-writable v)
-  (let ((octets (%contents-octets contents)))
-    (multiple-value-bind (directory name e bytes chain) (%resolve v rest)
-      (unless directory (%file-error rest "no directory for ~A" rest))
-      (when (and e (%dirent-directory-p e)) (%file-error rest "~A is a directory" rest))
-      (let* ((n (ceiling (length octets) (%cluster-bytes v)))
-             (new (%allocate v n))
-             (old (and e (%chain v (%dirent-cluster e))))
+  (check-writable v)
+  (let ((octets (contents-octets contents)))
+    (multiple-value-bind (directory name e bytes chain) (resolve-fat-entry v rest)
+      (unless directory (signal-file-error rest "no directory for ~A" rest))
+      (when (and e (dirent-directory-p e)) (signal-file-error rest "~A is a directory" rest))
+      (let* ((n (ceiling (length octets) (cluster-bytes v)))
+             (new (allocate-fat-clusters v n))
+             (old (and e (fat-cluster-chain v (dirent-cluster e))))
              (cluster (if new (first new) 0)))
-        (%write-chain v new octets)
-        (%vflush v)
-        (%link-chain v new)
-        (%fat-write v)
-        (%vflush v)
+        (write-chain v new octets)
+        (vflush v)
+        (link-chain v new)
+        (fat-write v)
+        (vflush v)
         (if e
-            (multiple-value-bind (date time) (%fat-now)
-              (let ((o (%dirent-offset e)))
-                (%put-u16 bytes (+ o 20) (ash cluster -16)) (%put-u16 bytes (+ o 26) (logand cluster #xFFFF))
-                (%put-u32 bytes (+ o 28) (length octets))
-                (%put-u16 bytes (+ o 22) time) (%put-u16 bytes (+ o 24) date)
-                (%write-directory-range v bytes chain o (+ o #.djos-constants:+fat-dirent-bytes+))))
-            (%insert-entries v directory (%name-entries name (%taken-short-names v directory) #x20 cluster (length octets))))
-        (%vflush v)
+            (multiple-value-bind (date time) (fat-now)
+              (let ((o (dirent-offset e)))
+                (put-u16 bytes (+ o 20) (ash cluster -16)) (put-u16 bytes (+ o 26) (logand cluster #xFFFF))
+                (put-u32 bytes (+ o 28) (length octets))
+                (put-u16 bytes (+ o 22) time) (put-u16 bytes (+ o 24) date)
+                (write-directory-range v bytes chain o (+ o #.djos-constants:+fat-dirent-bytes+))))
+            (insert-entries v directory (name-entries name (taken-short-names v directory) #x20 cluster (length octets))))
+        (vflush v)
         (when old
-          (%free-chain v old)
-          (%fat-write v)
-          (%vflush v))
+          (free-chain v old)
+          (fat-write v)
+          (vflush v))
         t))))
 
-(defun %vol-delete (v rest &optional directory-wanted)
-  (%check-writable v)
-  (multiple-value-bind (directory name e) (%resolve v (string-right-trim "/" rest))
+(defun vol-delete (v rest &optional directory-wanted)
+  "Delete file REST or, with DIRECTORY-WANTED, an empty directory. Flush the deletion before
+freeing its chain; return NIL if the entry is missing or of the wrong kind."
+  (check-writable v)
+  (multiple-value-bind (directory name e) (resolve-fat-entry v (string-right-trim "/" rest))
     (declare (ignore name))
-    (when (and directory e (eq (and (%dirent-directory-p e) t) (and directory-wanted t)))
-      (when (and directory-wanted (%parse-directory (%read-directory v (%dirent-cluster e))))
-        (%file-error rest "the directory ~A is not empty" rest))
-      (let ((chain (%chain v (%dirent-cluster e))))
-        (%mark-deleted v directory e)
-        (%vflush v)
-        (%free-chain v chain)
-        (%fat-write v)
-        (%vflush v)
+    (when (and directory e (eq (and (dirent-directory-p e) t) (and directory-wanted t)))
+      (when (and directory-wanted (parse-directory (read-directory v (dirent-cluster e))))
+        (signal-file-error rest "the directory ~A is not empty" rest))
+      (let ((chain (fat-cluster-chain v (dirent-cluster e))))
+        (mark-deleted v directory e)
+        (vflush v)
+        (free-chain v chain)
+        (fat-write v)
+        (vflush v)
         t))))
 
-(defun %vol-directory-p (v rest)
-  (let ((parts (%split-rest rest)))
-    (and (%resolve-directory v parts) t)))
+(defun vol-directory-p (v rest)
+  "Return true if REST resolves to a directory on V."
+  (let ((parts (split-rest rest)))
+    (and (resolve-directory v parts) t)))
 
-(defun %vol-make-directory (v rest)
+(defun vol-make-directory (v rest)
   "Makes the directory REST (\"a/b/\") in its existing parent: its cluster with . and .., flush;
 FAT, flush; the entry, flush."
-  (%check-writable v)
-  (let* ((parts (%split-rest rest))
-         (parent (%resolve-directory v (butlast parts)))
+  (check-writable v)
+  (let* ((parts (split-rest rest))
+         (parent (resolve-directory v (butlast parts)))
          (name (car (last parts))))
-    (unless (and parent name) (%file-error rest "no directory for ~A" rest))
-    (unless (%find-dirent v parent name)
-      (let* ((cluster (first (%allocate v 1)))
-             (dots (%octets 64)))
-        (multiple-value-bind (date time) (%fat-now)
+    (unless (and parent name) (signal-file-error rest "no directory for ~A" rest))
+    (unless (find-dirent v parent name)
+      (let* ((cluster (first (allocate-fat-clusters v 1)))
+             (dots (zero-octets 64)))
+        (multiple-value-bind (date time) (fat-now)
           (mapc (lambda (o c dot)
                   (dotimes (k #.djos-constants:+fat-name-bytes+) (setf (aref dots (+ o k)) (char-code (char dot k))))
                   (setf (aref dots (+ o #.djos-constants:+fat-attr-offset+)) #x10)
-                  (%put-u16 dots (+ o 14) time) (%put-u16 dots (+ o 16) date)
-                  (%put-u16 dots (+ o 22) time) (%put-u16 dots (+ o 24) date)
-                  (%put-u16 dots (+ o 20) (ash c -16)) (%put-u16 dots (+ o 26) (logand c #xFFFF)))
-                '(0 #.djos-constants:+fat-dirent-bytes+) (list cluster (if (= parent (%volume-root v)) 0 parent))
+                  (put-u16 dots (+ o 14) time) (put-u16 dots (+ o 16) date)
+                  (put-u16 dots (+ o 22) time) (put-u16 dots (+ o 24) date)
+                  (put-u16 dots (+ o 20) (ash c -16)) (put-u16 dots (+ o 26) (logand c #xFFFF)))
+                '(0 #.djos-constants:+fat-dirent-bytes+) (list cluster (if (= parent (fat-volume-root v)) 0 parent))
                 '(".          " "..         ")))
-        (%write-chain v (list cluster) dots)
-        (%vflush v)
-        (%fat-set v cluster #.djos-constants:+fat32-eoc+)
-        (%fat-write v)
-        (%vflush v)
-        (%insert-entries v parent (%name-entries name (%taken-short-names v parent) #x10 cluster 0))
-        (%vflush v)))
+        (write-chain v (list cluster) dots)
+        (vflush v)
+        (fat-set v cluster #.djos-constants:+fat32-eoc+)
+        (fat-write v)
+        (vflush v)
+        (insert-entries v parent (name-entries name (taken-short-names v parent) #x10 cluster 0))
+        (vflush v)))
     t))
 
-(defun %vol-rename (v rest new-rest)
+(defun vol-rename (v rest new-rest)
   "Moves the file or directory REST to NEW-REST (replacing a file there): the new entry, flush; the
 old one deleted, flush."
-  (%check-writable v)
-  (multiple-value-bind (directory name e) (%resolve v (string-right-trim "/" rest))
+  (check-writable v)
+  (multiple-value-bind (directory name e) (resolve-fat-entry v (string-right-trim "/" rest))
     (declare (ignore name))
-    (unless (and directory e) (%file-error rest "no file ~A" rest))
-    (multiple-value-bind (to new-name target) (%resolve v (string-right-trim "/" new-rest))
-      (unless to (%file-error new-rest "no directory for ~A" new-rest))
-      (when (and target (not (eq (%dirent-offset target) (%dirent-offset e))))
-        (if (%dirent-directory-p target)
-            (%file-error new-rest "~A is a directory" new-rest)
-            (%vol-delete v (string-right-trim "/" new-rest))))
-      (multiple-value-bind (bytes) (%read-directory v directory)
-        (let* ((o (%dirent-offset e))
-               (entries (%name-entries new-name (%taken-short-names v to) (%dirent-attr e)
-                                       (%dirent-cluster e) (%dirent-size e)))
+    (unless (and directory e) (signal-file-error rest "no file ~A" rest))
+    (multiple-value-bind (to new-name target) (resolve-fat-entry v (string-right-trim "/" new-rest))
+      (unless to (signal-file-error new-rest "no directory for ~A" new-rest))
+      (when (and target (not (eq (dirent-offset target) (dirent-offset e))))
+        (if (dirent-directory-p target)
+            (signal-file-error new-rest "~A is a directory" new-rest)
+            (vol-delete v (string-right-trim "/" new-rest))))
+      (multiple-value-bind (bytes) (read-directory v directory)
+        (let* ((o (dirent-offset e))
+               (entries (name-entries new-name (taken-short-names v to) (dirent-attr e)
+                                       (dirent-cluster e) (dirent-size e)))
                (short (car (last entries))))
           ;; the new short entry keeps the old one's attributes, times and first cluster
           (replace short bytes :start1 13 :start2 (+ o 13) :end2 (+ o #.djos-constants:+fat-dirent-bytes+))
           ;; E's offsets stay valid: insertions only take free slots or grow the directory
-          (%insert-entries v to entries)
-          (%vflush v)
-          (%mark-deleted v directory e)
-          (%vflush v)
+          (insert-entries v to entries)
+          (vflush v)
+          (mark-deleted v directory e)
+          (vflush v)
           ;; a directory moved elsewhere: its .. names the new parent
-          (when (and (%dirent-directory-p e) (/= to directory))
-            (let ((dots (%read-chain v (list (%dirent-cluster e)) (%cluster-bytes v)))
-                  (c (if (= to (%volume-root v)) 0 to)))
-              (%put-u16 dots (+ #.djos-constants:+fat-dirent-bytes+ 20) (ash c -16))
-              (%put-u16 dots (+ #.djos-constants:+fat-dirent-bytes+ 26) (logand c #xFFFF))
-              (%write-chain v (list (%dirent-cluster e)) dots)
-              (%vflush v)))
+          (when (and (dirent-directory-p e) (/= to directory))
+            (let ((dots (read-chain v (list (dirent-cluster e)) (cluster-bytes v)))
+                  (c (if (= to (fat-volume-root v)) 0 to)))
+              (put-u16 dots (+ #.djos-constants:+fat-dirent-bytes+ 20) (ash c -16))
+              (put-u16 dots (+ #.djos-constants:+fat-dirent-bytes+ 26) (logand c #xFFFF))
+              (write-chain v (list (dirent-cluster e)) dots)
+              (vflush v)))
           t)))))
 
-(defun %vol-files (v rest recursive)
+(defun vol-files (v rest recursive)
   "The rests of the files in the directory REST, and in its subdirectories when RECURSIVE."
-  (let ((cluster (%resolve-directory v (%split-rest rest)))
+  (let ((cluster (resolve-directory v (split-rest rest)))
         (prefix (if (or (string= rest "") (char= (char rest (- (length rest) 1)) #\/)) rest (concatenate 'string rest "/"))))
     (when cluster
-      ;; every list spliced is fresh: %VOL-FILES's result, or a LIST
+      ;; every list spliced is fresh: VOL-FILES's result, or a LIST
       (mapcan (lambda (e)
-                (if (%dirent-directory-p e)
-                    (and recursive (%vol-files v (concatenate 'string prefix (%dirent-name e) "/") t))
-                    (list (concatenate 'string prefix (%dirent-name e)))))
-              (%parse-directory (%read-directory v cluster))))))
+                (if (dirent-directory-p e)
+                    (and recursive (vol-files v (concatenate 'string prefix (dirent-name e) "/") t))
+                    (list (concatenate 'string prefix (dirent-name e)))))
+              (parse-directory (read-directory v cluster))))))
 
 ;;; Files by range (D90): reads of the clusters that hold the range, writes in place, new clusters
 ;;; linked to the tail, then the directory entry
 
-(defun %file-clusters (v first)
+(defun file-clusters (v first)
   "The chain from cluster FIRST as a vector with a fill pointer (empty for 0), cached until the FAT
 changes; a write that makes the file longer pushes its new clusters onto it."
-  (or (and (plusp first) (gethash first (%volume-chains v)))
-      (let* ((chain (%chain v first))
+  (or (and (plusp first) (gethash first (fat-volume-chains v)))
+      (let* ((chain (fat-cluster-chain v first))
              (clusters (make-array (length chain) :adjustable t :fill-pointer (length chain))))
         ;; by index: :INITIAL-CONTENTS copies a long list through more memory than the heap has
         (do ((k 0 (+ k 1)) (c chain (cdr c))) ((null c)) (setf (aref clusters k) (car c)))
-        (when (plusp first) (setf (gethash first (%volume-chains v)) clusters))
+        (when (plusp first) (setf (gethash first (fat-volume-chains v)) clusters))
         clusters)))
 
-(defun %vol-file (v rest)
+(defun vol-file (v rest)
   "The directory entry of the file REST, or NIL; then its directory's bytes and chain."
-  (multiple-value-bind (directory name e bytes chain) (%resolve v rest)
+  (multiple-value-bind (directory name e bytes chain) (resolve-fat-entry v rest)
     (declare (ignore name))
-    (if (and directory e (not (%dirent-directory-p e)))
+    (if (and directory e (not (dirent-directory-p e)))
         (values e bytes chain)
         nil)))
 
-(defun %vol-size (v rest)
-  (let ((e (%vol-file v rest))) (and e (%dirent-size e))))
+(defun vol-size (v rest)
+  "Return the byte size of file REST on V, or NIL when no file matches."
+  (let ((e (vol-file v rest))) (and e (dirent-size e))))
 
-(defun %clusters-span (v clusters start end function)
+(defun clusters-span (v clusters start end function)
   "Calls FUNCTION for each run of consecutive clusters of CLUSTERS that holds bytes of [START, END)
 of the file: with the run's first sector, the run's part of the range, as a first and an end byte
 of the file, and the file byte at that first sector."
-  (let* ((cb (%cluster-bytes v)) (last (floor (- end 1) cb)) (k (floor start cb)))
+  (let* ((cb (cluster-bytes v)) (last (floor (- end 1) cb)) (k (floor start cb)))
     (when (>= last (length clusters))
-      (setf (%volume-read-only v) t)
-      (%volume-error v "a cluster chain from ~D is shorter than its file"
+      (setf (fat-volume-read-only v) t)
+      (volume-error v "a cluster chain from ~D is shorter than its file"
                      (if (plusp (length clusters)) (aref clusters 0) 0)))
     (do () ((> k last))
       (let ((n 1))
@@ -689,227 +743,231 @@ of the file, and the file byte at that first sector."
           (incf n))
         (let* ((run-start (* k cb))
                (a (max start run-start)) (b (min end (* (+ k n) cb)))
-               (s0 (floor (- a run-start) %+sector-bytes+)))
-          (funcall function (+ (%cluster-sector v (aref clusters k)) s0) a b (+ run-start (* %+sector-bytes+ s0))))
+               (s0 (floor (- a run-start) +block-sector-bytes+)))
+          (funcall function (+ (cluster-sector v (aref clusters k)) s0) a b (+ run-start (* +block-sector-bytes+ s0))))
         (incf k n)))))
 
-(defun %vol-read-range (v rest offset count)
+(defun vol-read-range (v rest offset count)
   "The COUNT bytes of the file REST from OFFSET (fewer at its end), read from the clusters that hold
 them; NIL when there is no such file."
-  (let ((e (%vol-file v rest)))
+  (let ((e (vol-file v rest)))
     (when e
-      (let* ((size (%dirent-size e))
+      (let* ((size (dirent-size e))
              (start (min offset size)) (end (min size (+ offset (max count 0))))
-             (out (%octets (max 0 (- end start)))))
+             (out (zero-octets (max 0 (- end start)))))
         (when (< start end)
-          (%clusters-span v (%file-clusters v (%dirent-cluster e)) start end
+          (clusters-span v (file-clusters v (dirent-cluster e)) start end
                           (lambda (sector a b at)
-                            (let ((bytes (%vread v sector (ceiling (- b at) %+sector-bytes+))))
+                            (let ((bytes (vread v sector (ceiling (- b at) +block-sector-bytes+))))
                               (replace out bytes :start1 (- a start) :start2 (- a at) :end2 (- b at))))))
         out))))
 
-(defun %vol-patch-dirent (v bytes chain e cluster size)
+(defun vol-patch-dirent (v bytes chain e cluster size)
   "Writes E's first CLUSTER, SIZE and the time now into its directory (BYTES on CHAIN), then flushes."
-  (multiple-value-bind (date time) (%fat-now)
-    (let ((o (%dirent-offset e)))
-      (%put-u16 bytes (+ o 20) (ash cluster -16)) (%put-u16 bytes (+ o 26) (logand cluster #xFFFF))
-      (%put-u32 bytes (+ o 28) size)
-      (%put-u16 bytes (+ o 22) time) (%put-u16 bytes (+ o 24) date)
-      (%write-directory-range v bytes chain o (+ o #.djos-constants:+fat-dirent-bytes+))))
-  (%vflush v))
+  (multiple-value-bind (date time) (fat-now)
+    (let ((o (dirent-offset e)))
+      (put-u16 bytes (+ o 20) (ash cluster -16)) (put-u16 bytes (+ o 26) (logand cluster #xFFFF))
+      (put-u32 bytes (+ o 28) size)
+      (put-u16 bytes (+ o 22) time) (put-u16 bytes (+ o 24) date)
+      (write-directory-range v bytes chain o (+ o #.djos-constants:+fat-dirent-bytes+))))
+  (vflush v))
 
-(defun %vol-write-range (v rest offset octets)
+(defun vol-write-range (v rest offset octets)
   "Writes OCTETS into the file REST at OFFSET (D90), creating it when there is none: the bytes in
 place, and in new clusters (zeros in a gap), flush; the new clusters linked to the tail, flush; the
 directory entry's size, flush."
-  (%check-writable v)
-  (unless (%vol-file v rest)
-    (multiple-value-bind (directory name e) (%resolve v rest)
+  (check-writable v)
+  (unless (vol-file v rest)
+    (multiple-value-bind (directory name e) (resolve-fat-entry v rest)
       (declare (ignore name))
-      (unless directory (%file-error rest "no directory for ~A" rest))
-      (when e (%file-error rest "~A is a directory" rest)))
-    (%vol-store v rest (%octets 0)))
-  (multiple-value-bind (e bytes chain) (%vol-file v rest)
-    (let* ((size (%dirent-size e))
+      (unless directory (signal-file-error rest "no directory for ~A" rest))
+      (when e (signal-file-error rest "~A is a directory" rest)))
+    (vol-store v rest (zero-octets 0)))
+  (multiple-value-bind (e bytes chain) (vol-file v rest)
+    (let* ((size (dirent-size e))
            (end (+ offset (length octets))) (new-size (max size end))
            (from (min offset size))
-           (clusters (%file-clusters v (%dirent-cluster e)))
+           (clusters (file-clusters v (dirent-cluster e)))
            (old-count (length clusters))
-           (needed (ceiling new-size (%cluster-bytes v)))
+           (needed (ceiling new-size (cluster-bytes v)))
            (new '())
            (linked nil))
-      (when (> new-size #xFFFFFFFF) (%file-error rest "~A: a FAT32 file holds less than 4 GiB" rest))
-      (when (> needed old-count) (setq new (%allocate v (- needed old-count))))
+      (when (> new-size #xFFFFFFFF) (signal-file-error rest "~A: a FAT32 file holds less than 4 GiB" rest))
+      (when (> needed old-count) (setq new (allocate-fat-clusters v (- needed old-count))))
       ;; the new clusters on the cached chain, taken off again unless they are linked
       (dolist (c new) (vector-push-extend c clusters))
       (unwind-protect
            (progn
              (when (< from end)
-               (%clusters-span v clusters from end
+               (clusters-span v clusters from end
                                (lambda (sector a b at)
                                  ;; whole sectors; a partial first or last one with old bytes is read first
-                                 (let* ((count (ceiling (- b at) %+sector-bytes+)) (buffer (%octets (* %+sector-bytes+ count))))
+                                 (let* ((count (ceiling (- b at) +block-sector-bytes+)) (buffer (zero-octets (* +block-sector-bytes+ count))))
                                    (when (and (/= a at) (< at size))
-                                     (replace buffer (%vread v sector 1)))
-                                   (when (and (/= 0 (mod (- b at) %+sector-bytes+)) (< b size) (or (> count 1) (= a at)))
-                                     (replace buffer (%vread v (+ sector count -1) 1) :start1 (* %+sector-bytes+ (- count 1))))
+                                     (replace buffer (vread v sector 1)))
+                                   (when (and (/= 0 (mod (- b at) +block-sector-bytes+)) (< b size) (or (> count 1) (= a at)))
+                                     (replace buffer (vread v (+ sector count -1) 1) :start1 (* +block-sector-bytes+ (- count 1))))
                                    ;; zeros from the old end to OFFSET, then the octets
                                    (when (< (max a size) (min b offset))
                                      (fill buffer 0 :start (- (max a size) at) :end (- (min b offset) at)))
                                    (when (< (max a offset) b)
                                      (replace buffer octets :start1 (- (max a offset) at)
                                                             :start2 (- (max a offset) offset) :end2 (- b offset)))
-                                   (%vwrite v sector buffer)))))
-             (%vflush v)
+                                   (vwrite v sector buffer)))))
+             (vflush v)
              (when new
-               (%link-chain v new)
-               (when (plusp old-count) (%fat-set v (aref clusters (- old-count 1)) (first new)))
-               (%fat-write v)
-               (%vflush v)
-               (setf (gethash (aref clusters 0) (%volume-chains v)) clusters))
+               (link-chain v new)
+               (when (plusp old-count) (fat-set v (aref clusters (- old-count 1)) (first new)))
+               (fat-write v)
+               (vflush v)
+               (setf (gethash (aref clusters 0) (fat-volume-chains v)) clusters))
              (setq linked t))
         (unless linked (setf (fill-pointer clusters) old-count)))
-      (%vol-patch-dirent v bytes chain e (if (plusp (length clusters)) (aref clusters 0) 0) new-size)
+      (vol-patch-dirent v bytes chain e (if (plusp (length clusters)) (aref clusters 0) 0) new-size)
       t)))
 
-(defun %vol-truncate (v rest size)
+(defun vol-truncate (v rest size)
   "Makes the file REST SIZE bytes long (D90): zeros written past its end, or the directory entry's
 size, flush, then the clusters past SIZE freed, flush.  NIL when there is no such file."
-  (%check-writable v)
-  (multiple-value-bind (e bytes chain) (%vol-file v rest)
+  (check-writable v)
+  (multiple-value-bind (e bytes chain) (vol-file v rest)
     (cond ((null e) nil)
-          ((> size (%dirent-size e))
-           (do ((at (%dirent-size e) (+ at 1048576))) ((>= at size) t)
-             (%vol-write-range v rest at (%octets (min 1048576 (- size at))))))
-          (t (let* ((clusters (%file-clusters v (%dirent-cluster e)))
-                    (keep (ceiling size (%cluster-bytes v))))
-               (%vol-patch-dirent v bytes chain e (if (plusp keep) (aref clusters 0) 0) size)
+          ((> size (dirent-size e))
+           (do ((at (dirent-size e) (+ at 1048576))) ((>= at size) t)
+             (vol-write-range v rest at (zero-octets (min 1048576 (- size at))))))
+          (t (let* ((clusters (file-clusters v (dirent-cluster e)))
+                    (keep (ceiling size (cluster-bytes v))))
+               (vol-patch-dirent v bytes chain e (if (plusp keep) (aref clusters 0) 0) size)
                (when (< keep (length clusters))
-                 (when (plusp keep) (%fat-set v (aref clusters (- keep 1)) #.djos-constants:+fat32-eoc+))
-                 (do ((k keep (+ k 1))) ((>= k (length clusters))) (%fat-set v (aref clusters k) 0))
-                 (%fat-write v)
-                 (%vflush v))
+                 (when (plusp keep) (fat-set v (aref clusters (- keep 1)) #.djos-constants:+fat32-eoc+))
+                 (do ((k keep (+ k 1))) ((>= k (length clusters))) (fat-set v (aref clusters k) 0))
+                 (fat-write v)
+                 (vflush v))
                t)))))
 
-(defun %volume-handler (v)
+(defun volume-handler (v)
+  "Return a mount handler that serializes pathname operations, including range I/O, under V's
+mutex."
   (lambda (operation rest &rest arguments)
-    (call-with-mutex (%volume-mutex v)
+    (call-with-mutex (fat-volume-mutex v)
       (lambda ()
         (ecase operation
-          (:entry (%vol-entry v rest))
-          (:date (%vol-date v rest))
-          (:store (%vol-store v rest (first arguments)))
-          (:delete (%vol-delete v rest))
-          (:delete-directory (%vol-delete v rest t))
-          (:rename (%vol-rename v rest (first arguments)))
-          (:directory-p (%vol-directory-p v rest))
-          (:make-directory (%vol-make-directory v rest))
-          (:files (%vol-files v rest (first arguments)))
+          (:entry (vol-entry v rest))
+          (:date (vol-date v rest))
+          (:store (vol-store v rest (first arguments)))
+          (:delete (vol-delete v rest))
+          (:delete-directory (vol-delete v rest t))
+          (:rename (vol-rename v rest (first arguments)))
+          (:directory-p (vol-directory-p v rest))
+          (:make-directory (vol-make-directory v rest))
+          (:files (vol-files v rest (first arguments)))
           (:operations '(:size :read-range :write-range :truncate))
-          (:size (%vol-size v rest))
-          (:read-range (%vol-read-range v rest (first arguments) (second arguments)))
-          (:write-range (%vol-write-range v rest (first arguments) (second arguments)))
-          (:truncate (%vol-truncate v rest (first arguments))))))))
+          (:size (vol-size v rest))
+          (:read-range (vol-read-range v rest (first arguments) (second arguments)))
+          (:write-range (vol-write-range v rest (first arguments) (second arguments)))
+          (:truncate (vol-truncate v rest (first arguments))))))))
 
 ;;; ---- mounting
 
-(defvar %*volumes* '() "The mounted volumes.")
+(defvar *volumes* '() "The mounted FAT32 volumes, separate from the LFS and NTFS mount lists.")
 
-(defun %mount-point-for (label)
+(defun mount-point-for (label)
+  "Choose an unused mount point from the lowercase LABEL, using volume for an absent or blank label
+or NO NAME, and numeric suffixes for collisions."
   (let* ((base (string-downcase (string-trim " " (or label ""))))
          (base (if (or (string= base "") (string= base "no name")) "volume" base)))
     (let next ((n 1))
       (let ((point (if (= n 1) (format nil "/~A/" base) (format nil "/~A-~D/" base n))))
-        (if (find point %*mounts* :key #'car :test #'string-equal)
+        (if (find point *mounts* :key #'car :test #'string-equal)
             (next (+ n 1))
             point)))))
 
-(defun %set-dirty (v dirty)
+(defun set-dirty (v dirty)
   "Marks the volume dirty (mounted) or clean, in FAT entry 1 and the boot sector (DATA-DISK.md
 6.6), and writes the FSInfo next-free hint when it is marked clean."
-  (let ((entry (%fat-ref v 1)))
-    (%fat-set v 1 (if dirty (logand entry (lognot #x08000000)) (logior entry #x08000000)))
-    (%fat-write v))
+  (let ((entry (fat-ref v 1)))
+    (fat-set v 1 (if dirty (logand entry (lognot #x08000000)) (logior entry #x08000000)))
+    (fat-write v))
   (dolist (s '(0 6))
-    (let ((boot (%vread v s 1)))
+    (let ((boot (vread v s 1)))
       (setf (aref boot #x41) (if dirty (logior (aref boot #x41) 1) (logand (aref boot #x41) #xFE)))
-      (%vwrite v s boot)))
-  (let ((fsinfo (%vread v (%volume-fsinfo v) 1)))
-    (%put-u32 fsinfo 488 #xFFFFFFFF)
-    (%put-u32 fsinfo 492 (%volume-next-free v))
-    (%vwrite v (%volume-fsinfo v) fsinfo))
-  (%vflush v))
+      (vwrite v s boot)))
+  (let ((fsinfo (vread v (fat-volume-fsinfo v) 1)))
+    (put-u32 fsinfo 488 #xFFFFFFFF)
+    (put-u32 fsinfo 492 (fat-volume-next-free v))
+    (vwrite v (fat-volume-fsinfo v) fsinfo))
+  (vflush v))
 
 (defun mount (device &key partition at read-only)
   "Mounts the FAT32, LFS or NTFS volume of PARTITION (an index into DISK-PARTITIONS; by default the
 first that holds one) of DEVICE (a block device or its index) at the directory AT (by default
 /LABEL/, the volume label in lower case); returns the mount point.  LFS volumes go to
 lfs-mount.lisp, NTFS volumes to ntfs-mount.lisp."
-  (let* ((d (%block-device device))
+  (let* ((d (resolve-block-device device))
          (partitions (disk-partitions d))
          (p (cond ((integerp partition)
                    (or (find partition partitions :key #'partition-index)
                        (error "~A has no partition ~D" (block-device-name d) partition)))
                   (partition partition)
-                  (t (or (find-if #'%volume-kind partitions)
+                  (t (or (find-if #'volume-kind partitions)
                          (error "~A holds no FAT32, LFS or NTFS volume" (block-device-name d))))))
          (boot (block-read d (partition-first p) 1)))
-    (when (eq (%volume-kind p) :lfs)
-      (return-from mount (funcall '%lfs-mount d p at read-only)))
-    (when (eq (%volume-kind p) :ntfs)
-      (return-from mount (funcall '%ntfs-mount d p at read-only)))
-    (when (find-if (lambda (v) (and (eq (%volume-device v) d) (= (%volume-first v) (partition-first p)))) %*volumes*)
+    (when (eq (volume-kind p) :lfs)
+      (return-from mount (funcall 'mount-lfs-volume d p at read-only)))
+    (when (eq (volume-kind p) :ntfs)
+      (return-from mount (funcall 'mount-ntfs-volume d p at read-only)))
+    (when (find-if (lambda (v) (and (eq (fat-volume-device v) d) (= (fat-volume-first v) (partition-first p)))) *volumes*)
       (error "~A is mounted already" p))
-    (unless (and (%fat32-boot-sector-p boot) (= (%u16 boot 11) %+sector-bytes+) (= (%u16 boot 22) 0) (= (%u16 boot 17) 0)
-                 (plusp (%u32 boot 36)) (member (aref boot 16) '(1 2)) (= (%u16 boot 42) 0)
+    (unless (and (fat32-boot-sector-p boot) (= (u16 boot 11) +block-sector-bytes+) (= (u16 boot 22) 0) (= (u16 boot 17) 0)
+                 (plusp (little-endian-u32 boot 36)) (member (aref boot 16) '(1 2)) (= (u16 boot 42) 0)
                  (member (aref boot 13) '(1 2 4 8 16 32 64)))
       (error "~A does not hold a FAT32 volume DJOS can mount (512-byte sectors only)" p))
-    (let* ((spc (aref boot 13)) (reserved (%u16 boot 14)) (fats (aref boot 16)) (fat-sectors (%u32 boot 36))
-           (total (if (zerop (%u16 boot 19)) (%u32 boot 32) (%u16 boot 19)))
+    (let* ((spc (aref boot 13)) (reserved (u16 boot 14)) (fats (aref boot 16)) (fat-sectors (little-endian-u32 boot 36))
+           (total (if (zerop (u16 boot 19)) (little-endian-u32 boot 32) (u16 boot 19)))
            (data (+ reserved (* fats fat-sectors)))
            (clusters (floor (- total data) spc))
-           (v (%make-volume :partition p :device d :first (partition-first p)
+           (v (make-volume :partition p :device d :first (partition-first p)
                             :label (string-right-trim " " (map 'string #'code-char (subseq boot 71 82)))
                             :sectors-per-cluster spc :reserved reserved :fats fats :fat-sectors fat-sectors
-                            :root (%u32 boot 44) :clusters clusters :data-sector data :fsinfo (%u16 boot 48))))
+                            :root (little-endian-u32 boot 44) :clusters clusters :data-sector data :fsinfo (u16 boot 48))))
       (when (< clusters #.djos-constants:+fat32-minimum-clusters+) (error "~A is FAT12 or FAT16, not FAT32" p))
-      (let ((fsinfo (%vread v (%volume-fsinfo v) 1)))
-        (when (and (= (%u32 fsinfo 0) #x41615252) (= (%u32 fsinfo 484) #x61417272))
-          (setf (%volume-next-free v) (%u32 fsinfo 492))))
+      (let ((fsinfo (vread v (fat-volume-fsinfo v) 1)))
+        (when (and (= (little-endian-u32 fsinfo 0) #x41615252) (= (little-endian-u32 fsinfo 484) #x61417272))
+          (setf (fat-volume-next-free v) (little-endian-u32 fsinfo 492))))
       (let ((why (cond (read-only "asked")
                        ((block-device-read-only d) "the device is read-only")
                        ((partition-backup p) "the GPT was read from its backup")
-                       ((logtest (%u16 boot 40) #x80) "only one FAT is active")
-                       ((or (not (logtest (%fat-ref v 1) #x08000000)) (logtest (aref boot #x41) 1))
+                       ((logtest (u16 boot 40) #x80) "only one FAT is active")
+                       ((or (not (logtest (fat-ref v 1) #x08000000)) (logtest (aref boot #x41) 1))
                         "the volume is dirty: run chkdsk on it"))))
-        (setf (%volume-read-only v) (and why t)
-              (%volume-mount-point v) (if at
+        (setf (fat-volume-read-only v) (and why t)
+              (fat-volume-mount-point v) (if at
                                           (let ((s (namestring (pathname at))))
                                             (if (char= (char s (- (length s) 1)) #\/) s (concatenate 'string s "/")))
-                                          (%mount-point-for (%volume-label v))))
-        (unless (%volume-read-only v) (%set-dirty v t))
-        (push v %*volumes*)
-        (setq %*mounts* (sort (cons (cons (%volume-mount-point v) (%volume-handler v)) %*mounts*) #'>
+                                          (mount-point-for (fat-volume-label v))))
+        (unless (fat-volume-read-only v) (set-dirty v t))
+        (push v *volumes*)
+        (setq *mounts* (sort (cons (cons (fat-volume-mount-point v) (volume-handler v)) *mounts*) #'>
                               :key (lambda (m) (length (car m)))))
         (format t "~&DJOS: mounted ~A (~S, ~D MiB) at ~A~@[, read-only: ~A~]~%"
-                (block-device-name d) (%volume-label v) (floor (* clusters spc) 2048) (%volume-mount-point v) why)
-        (%volume-mount-point v)))))
+                (block-device-name d) (fat-volume-label v) (floor (* clusters spc) 2048) (fat-volume-mount-point v) why)
+        (fat-volume-mount-point v)))))
 
 (defun unmount (&optional mount-point)
   "Unmounts the volume at MOUNT-POINT (by default every volume), marking a FAT32 volume clean; T."
   (let* ((point (and mount-point (namestring (pathname mount-point))))
-         (lfs (and (fboundp '%lfs-unmount) (funcall '%lfs-unmount point)))
-         (ntfs (and (fboundp '%ntfs-unmount) (funcall '%ntfs-unmount point))))
+         (lfs (and (fboundp 'lfs-unmount) (funcall 'lfs-unmount point)))
+         (ntfs (and (fboundp 'ntfs-unmount) (funcall 'ntfs-unmount point))))
     (when (and (or lfs ntfs) mount-point) (return-from unmount t)))
   (dolist (v (if mount-point
-                 (list (or (find (namestring (pathname mount-point)) %*volumes* :key #'%volume-mount-point :test #'string-equal)
+                 (list (or (find (namestring (pathname mount-point)) *volumes* :key #'fat-volume-mount-point :test #'string-equal)
                            (error "Nothing is mounted at ~A" mount-point)))
-                 %*volumes*))
-    (call-with-mutex (%volume-mutex v)
-      (lambda () (unless (%volume-read-only v) (%set-dirty v nil))))
-    (setq %*volumes* (remove v %*volumes*)
-          %*mounts* (remove (%volume-mount-point v) %*mounts* :key #'car :test #'string=))
-    (format t "~&DJOS: unmounted ~A~%" (%volume-mount-point v)))
+                 *volumes*))
+    (call-with-mutex (fat-volume-mutex v)
+      (lambda () (unless (fat-volume-read-only v) (set-dirty v nil))))
+    (setq *volumes* (remove v *volumes*)
+          *mounts* (remove (fat-volume-mount-point v) *mounts* :key #'car :test #'string=))
+    (format t "~&DJOS: unmounted ~A~%" (fat-volume-mount-point v)))
   t)
 
 (defun mount-disks ()
@@ -917,33 +975,33 @@ lfs-mount.lisp, NTFS volumes to ntfs-mount.lisp."
 partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
   (let ((points '()))
     (dolist (d (block-devices) (nreverse points))
-      (let ((p (ignore-errors (find-if #'%volume-kind (disk-partitions d)))))
-        (when (and p (not (find-if (lambda (v) (and (eq (%volume-device v) d) (= (%volume-first v) (partition-first p))))
-                                   %*volumes*))
-                   (not (and (fboundp '%lfs-mounted-p) (funcall '%lfs-mounted-p d (partition-first p))))
-                   (not (and (fboundp '%ntfs-mounted-p) (funcall '%ntfs-mounted-p d (partition-first p)))))
+      (let ((p (ignore-errors (find-if #'volume-kind (disk-partitions d)))))
+        (when (and p (not (find-if (lambda (v) (and (eq (fat-volume-device v) d) (= (fat-volume-first v) (partition-first p))))
+                                   *volumes*))
+                   (not (and (fboundp 'lfs-mounted-p) (funcall 'lfs-mounted-p d (partition-first p))))
+                   (not (and (fboundp 'ntfs-mounted-p) (funcall 'ntfs-mounted-p d (partition-first p)))))
           (push (mount d :partition p
                          :at (and (equal (partition-name p) "DJOS-DATA")
-                                  (not (find "/data/" %*volumes* :key #'%volume-mount-point :test #'string-equal))
+                                  (not (find "/data/" *volumes* :key #'fat-volume-mount-point :test #'string-equal))
                                   "/data/"))
                 points))))))
 
 (defun delete-directory (pathspec)
   "Deletes the empty directory PATHSPEC, on a mounted volume or on the volume in memory; T."
-  (let* ((key (namestring (merge-pathnames pathspec))) (mount (%mount-of key)))
+  (let* ((key (namestring (merge-pathnames pathspec))) (mount (mount-of key)))
     (unless (if mount
-                (%mount-call mount :delete-directory key)
+                (mount-call mount :delete-directory key)
                 ;; in memory: a directory made, and no file or directory under it
-                (and (gethash key %*directories*)
+                (and (gethash key *directories*)
                      (not (block under
                             (flet ((check (k v)
                                      (declare (ignore v))
                                      (when (and (> (length k) (length key)) (string= key k :end2 (length key)))
                                        (return-from under t))))
-                              (maphash #'check %*files*)
-                              (maphash #'check %*directories*))
+                              (maphash #'check *files*)
+                              (maphash #'check *directories*))
                             nil))
-                     (remhash key %*directories*)))
+                     (remhash key *directories*)))
       (error 'simple-file-error :pathname pathspec :format-control "Cannot delete the directory ~A"
                                 :format-arguments (list pathspec)))
     t))
@@ -955,42 +1013,42 @@ partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
       (format t "~&~A: ~D sectors (~D MiB)~:[~;, read-only~]~%" (block-device-name d) (block-device-sectors d)
               (floor (block-device-sectors d) 2048) (block-device-read-only d))
       (dolist (p (ignore-errors (disk-partitions d)))
-        (let ((v (find-if (lambda (v) (and (eq (%volume-device v) d) (= (%volume-first v) (partition-first p)))) %*volumes*)))
+        (let ((v (find-if (lambda (v) (and (eq (fat-volume-device v) d) (= (fat-volume-first v) (partition-first p)))) *volumes*)))
           (format t "~&  ~D: sectors ~D-~D~@[ ~S~]~@[, mounted at ~A~]~:[~;, read-only~]~%" (partition-index p)
                   (partition-first p) (+ (partition-first p) (partition-sectors p) -1) (partition-name p)
-                  (and v (%volume-mount-point v)) (and v (%volume-read-only v))))))))
+                  (and v (fat-volume-mount-point v)) (and v (fat-volume-read-only v))))))))
 
 ;;; ---- the runtime's later modules from the boot volume (D98)
 
-(defun %boot-volume-matches-p (point file)
+(defun boot-volume-matches-p (point file)
   "True when the volume mounted at POINT holds FILE, (name length crc), as the initrd expects it."
   (destructuring-bind (name length crc) file
     (let ((key (concatenate 'string (string-right-trim "/" point) name)))
-      (and (eql (ignore-errors (%file-size key)) length)
-           (let ((bytes (%file-read-range key 0 length)))
-             (and bytes (= (length bytes) length) (= (%crc32 bytes) crc)))))))
+      (and (eql (ignore-errors (file-size key)) length)
+           (let ((bytes (file-read-range key 0 length)))
+             (and bytes (= (length bytes) length) (= (crc32 bytes) crc)))))))
 
-(defun %boot-volume-find (file)
+(defun boot-volume-find (file)
   "Mounts, read-only at /boot-volume/, the FAT32 volume that holds FILE as the initrd expects it (the
 boot volume); its mount point, or NIL.  Volumes that do not hold it are unmounted again."
   (dolist (d (block-devices) nil)
     (dolist (p (ignore-errors (disk-partitions d)))
-      (when (eq (ignore-errors (%volume-kind p)) :fat32)
+      (when (eq (ignore-errors (volume-kind p)) :fat32)
         (let ((point (handler-case (mount d :partition p :read-only t :at "/boot-volume/")
                        (error (e) (format t "~&DJOS: boot volume: ~A: ~A~%" (block-device-name d) e) nil))))
           (when point
-            (if (%boot-volume-matches-p point file)
-                (return-from %boot-volume-find point)
+            (if (boot-volume-matches-p point file)
+                (return-from boot-volume-find point)
                 (unmount point))))))))
 
-(defun %boot-volume-load (files)
+(defun boot-volume-load (files)
   "Loads the runtime's later modules from the boot volume (D98): FILES are the native FASLs that a
 listener disk keeps beside its initrd, ((name length crc) ...) in load order, NAME as the initrd
-would name it (/boot/lfs.fasl).  Finds the volume holding the first one (%BOOT-VOLUME-FIND), then
+would name it (/boot/lfs.fasl).  Finds the volume holding the first one (BOOT-VOLUME-FIND), then
 reads each, checks it and links and runs it as genesis does an initrd module (its code and object in
 the DMA pool, recorded in the unit table).  Returns the number of modules loaded; when the volume or
 a file is missing or damaged it says so and loads no more."
-  (let ((point (and files (%boot-volume-find (first files)))) (loaded 0))
+  (let ((point (and files (boot-volume-find (first files)))) (loaded 0))
     (cond ((null files) 0)
           ((null point)
            (format t "~&DJOS: boot volume: not found (no FAT32 volume holds ~A); ~D modules not loaded~%"
@@ -1000,8 +1058,8 @@ a file is missing or damaged it says so and loads no more."
              (dolist (file files loaded)
                (destructuring-bind (name length crc) file
                  (let* ((key (concatenate 'string (string-right-trim "/" point) name))
-                        (bytes (ignore-errors (%file-read-range key 0 length))))
-                   (unless (and bytes (= (length bytes) length) (= (%crc32 bytes) crc))
+                        (bytes (ignore-errors (file-read-range key 0 length))))
+                   (unless (and bytes (= (length bytes) length) (= (crc32 bytes) crc))
                      (format t "~&DJOS: boot volume: ~A is missing or damaged; ~D modules not loaded~%"
                              key (- (length files) loaded))
                      (return loaded))
@@ -1011,18 +1069,19 @@ a file is missing or damaged it says so and loads no more."
                      (when (or (zerop data) (zerop scratch)) (error "The DMA pool is exhausted."))
                      (%octets-to-memory (or (%octet-data bytes) bytes) 0 data words)
                      (setq bytes nil)
-                     (%genesis-load-module data length scratch))
+                     (genesis-load-module data length scratch))
                    (format t "~&DJOS: fasloaded ~A, ~D bytes~%" key length)
                    (setq loaded (+ loaded 1)))))))))
 
 ;;; ---- boot disks (D99): a GPT with one EFI System Partition holding an empty FAT32 volume, and
 ;;; the image-only disk written on it
 
-(defparameter %*esp-type-guid* "C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
+(defparameter *esp-type-guid* "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+  "GPT partition type GUID used to identify an EFI System Partition.")
 
-(defun %guid-octets (string)
+(defun guid-octets (string)
   "The 16 octets of the GUID STRING as GPT stores it (its first three fields little-endian)."
-  (let ((hex (remove #\- string)) (out (%octets 16)))
+  (let ((hex (remove #\- string)) (out (zero-octets 16)))
     (dotimes (i 16) (setf (aref out i) (parse-integer hex :start (* 2 i) :end (+ 2 (* 2 i)) :radix 16)))
     (rotatef (aref out 0) (aref out 3))
     (rotatef (aref out 1) (aref out 2))
@@ -1030,32 +1089,34 @@ a file is missing or damaged it says so and loads no more."
     (rotatef (aref out 6) (aref out 7))
     out))
 
-(defun %random-guid-octets (state)
+(defun random-guid-octets (state)
   "A random (version 4) GUID's 16 octets as GPT stores it."
-  (let ((out (%octets 16)))
+  (let ((out (zero-octets 16)))
     (dotimes (i 16) (setf (aref out i) (random 256 state)))
     (setf (aref out 7) (logior #x40 (logand (aref out 7) #x0F))
           (aref out 8) (logior #x80 (logand (aref out 8) #x3F)))
     out))
 
-(defun %gpt-header-octets (my alternate first-usable last-usable disk-guid entries-lba entries-crc)
-  (let ((h (%octets %+sector-bytes+)))
+(defun gpt-header-octets (my alternate first-usable last-usable disk-guid entries-lba entries-crc)
+  "Build a GPT header sector at logical address MY for 128 entries of 128 bytes, including the
+supplied array CRC and a fresh header CRC."
+  (let ((h (zero-octets +block-sector-bytes+)))
     (dotimes (i 8) (setf (aref h i) (char-code (char "EFI PART" i))))
-    (%put-u32 h 8 #x00010000)
-    (%put-u32 h 12 92)
-    (%put-u64 h 24 my)
-    (%put-u64 h 32 alternate)
-    (%put-u64 h 40 first-usable)
-    (%put-u64 h 48 last-usable)
+    (put-u32 h 8 #x00010000)
+    (put-u32 h 12 92)
+    (put-u64 h 24 my)
+    (put-u64 h 32 alternate)
+    (put-u64 h 40 first-usable)
+    (put-u64 h 48 last-usable)
     (replace h disk-guid :start1 56)
-    (%put-u64 h 72 entries-lba)
-    (%put-u32 h 80 128)
-    (%put-u32 h 84 128)
-    (%put-u32 h 88 entries-crc)
-    (%put-u32 h 16 (%crc32 h 0 92))
+    (put-u64 h 72 entries-lba)
+    (put-u32 h 80 128)
+    (put-u32 h 84 128)
+    (put-u32 h 88 entries-crc)
+    (put-u32 h 16 (crc32 h 0 92))
     h))
 
-(defun %fat32-geometry (sectors)
+(defun fat32-geometry (sectors)
   "Sectors per cluster, sectors per FAT and the cluster count of a FAT32 volume of SECTORS with 32
 reserved sectors and two FATs: the largest clusters Microsoft's table allows (4 KiB up to 8 GiB) that
 still leave the volume FAT32 (65525 clusters, with a margin), and FATSz by its formula."
@@ -1069,53 +1130,54 @@ still leave the volume FAT32 (65525 clusters, with a margin), and FATSz by its f
             ((> spc 1) (next (floor spc 2)))
             (t (error "~D sectors are too few for a FAT32 volume (about 34 MiB at least)" sectors))))))
 
-(defun %write-zeros (d first count)
-  (let ((chunk (%octets (* %+sector-bytes+ 128))))
+(defun write-zeros (d first count)
+  "Zero COUNT sectors of D starting at FIRST in writes of at most 128 sectors."
+  (let ((chunk (zero-octets (* +block-sector-bytes+ 128))))
     (do ((done 0 (+ done 128))) ((>= done count))
-      (block-write d (+ first done) (if (<= (- count done) 128) (subseq chunk 0 (* %+sector-bytes+ (- count done))) chunk)))))
+      (block-write d (+ first done) (if (<= (- count done) 128) (subseq chunk 0 (* +block-sector-bytes+ (- count done))) chunk)))))
 
-(defun %format-fat32 (d first sectors label serial)
+(defun format-fat32 (d first sectors label serial)
   "Writes an empty FAT32 volume of SECTORS on device D from sector FIRST, labelled LABEL."
-  (multiple-value-bind (spc fat-sectors clusters) (%fat32-geometry sectors)
-    (let ((boot (%octets %+sector-bytes+)) (fsinfo (%octets %+sector-bytes+))
-          (fat (%octets %+sector-bytes+)) (root (%octets (* %+sector-bytes+ spc)))
+  (multiple-value-bind (spc fat-sectors clusters) (fat32-geometry sectors)
+    (let ((boot (zero-octets +block-sector-bytes+)) (fsinfo (zero-octets +block-sector-bytes+))
+          (fat (zero-octets +block-sector-bytes+)) (root (zero-octets (* +block-sector-bytes+ spc)))
           (label11 (let ((s (make-string #.djos-constants:+fat-name-bytes+ :initial-element #\Space)) (name (string-upcase label)))
                      (replace s name :end2 (min #.djos-constants:+fat-name-bytes+ (length name)))))
           (data (+ #.djos-constants:+fat-reserved-sectors+ (* #.djos-constants:+fat-count+ fat-sectors))))
       ;; the boot sector (DATA-DISK.md 6.1; the fields MOUNT checks)
       (replace boot '(#xEB #x58 #x90))
       (dotimes (i 8) (setf (aref boot (+ 3 i)) (char-code (char "DJOS    " i))))
-      (%put-u16 boot 11 %+sector-bytes+)
+      (put-u16 boot 11 +block-sector-bytes+)
       (setf (aref boot 13) spc)
-      (%put-u16 boot 14 #.djos-constants:+fat-reserved-sectors+)
+      (put-u16 boot 14 #.djos-constants:+fat-reserved-sectors+)
       (setf (aref boot 16) #.djos-constants:+fat-count+ (aref boot 21) #xF8)
-      (%put-u16 boot 24 63)
-      (%put-u16 boot 26 255)
-      (%put-u32 boot 28 first)
-      (%put-u32 boot 32 sectors)
-      (%put-u32 boot 36 fat-sectors)
-      (%put-u32 boot 44 2)                ; the root directory's cluster
-      (%put-u16 boot 48 1)                ; FSInfo
-      (%put-u16 boot 50 6)                ; the backup boot sector
+      (put-u16 boot 24 63)
+      (put-u16 boot 26 255)
+      (put-u32 boot 28 first)
+      (put-u32 boot 32 sectors)
+      (put-u32 boot 36 fat-sectors)
+      (put-u32 boot 44 2)                ; the root directory's cluster
+      (put-u16 boot 48 1)                ; FSInfo
+      (put-u16 boot 50 6)                ; the backup boot sector
       (setf (aref boot 64) #x80 (aref boot 66) #x29)
-      (%put-u32 boot 67 serial)
+      (put-u32 boot 67 serial)
       (dotimes (i #.djos-constants:+fat-name-bytes+) (setf (aref boot (+ 71 i)) (char-code (char label11 i))))
       (dotimes (i 8) (setf (aref boot (+ 82 i)) (char-code (char "FAT32   " i))))
       (setf (aref boot 510) #x55 (aref boot 511) #xAA)
-      (%put-u32 fsinfo 0 #x41615252)
-      (%put-u32 fsinfo 484 #x61417272)
-      (%put-u32 fsinfo 488 (- clusters 1))
-      (%put-u32 fsinfo 492 3)
-      (%put-u32 fsinfo 508 #xAA550000)
+      (put-u32 fsinfo 0 #x41615252)
+      (put-u32 fsinfo 484 #x61417272)
+      (put-u32 fsinfo 488 (- clusters 1))
+      (put-u32 fsinfo 492 3)
+      (put-u32 fsinfo 508 #xAA550000)
       ;; FAT entries 0 (the media byte), 1 (clean, no error: bits 27 and 26) and 2 (the root, one cluster)
-      (%put-u32 fat 0 #x0FFFFFF8)
-      (%put-u32 fat 4 #.djos-constants:+fat32-eoc+)
-      (%put-u32 fat 8 #.djos-constants:+fat32-eoc+)
+      (put-u32 fat 0 #x0FFFFFF8)
+      (put-u32 fat 4 #.djos-constants:+fat32-eoc+)
+      (put-u32 fat 8 #.djos-constants:+fat32-eoc+)
       ;; the root directory: the volume label's entry
       (dotimes (i #.djos-constants:+fat-name-bytes+) (setf (aref root i) (char-code (char label11 i))))
       (setf (aref root #.djos-constants:+fat-attr-offset+) #x08)
       ;; zeros over the reserved sectors, the FATs and the root, then their contents
-      (%write-zeros d first (+ data spc))
+      (write-zeros d first (+ data spc))
       (dotimes (k #.djos-constants:+fat-count+) (block-write d (+ first #.djos-constants:+fat-reserved-sectors+ (* k fat-sectors)) fat))
       (block-write d (+ first data) root)
       (block-write d (+ first 1) fsinfo)
@@ -1131,39 +1193,39 @@ still leave the volume FAT32 (65525 clusters, with a margin), and FATSz by its f
 entry arrays) with one EFI System Partition from sector 2048 to the end, holding an empty FAT32
 volume labelled LABEL, which the firmware can boot from once it has \\EFI\\BOOT\\BOOTX64.EFI.
 Whatever the device held is lost.  Returns the partition."
-  (let* ((d (%block-device device))
+  (let* ((d (resolve-block-device device))
          (total (block-device-sectors d))
          (first 2048)
          (last-usable (- total 34))
          (sectors (+ (- last-usable first) 1))
          (state (make-random-state t))
-         (disk-guid (%random-guid-octets state))
-         (entries (%octets (* 128 128)))
-         (mbr (%octets %+sector-bytes+)))
+         (disk-guid (random-guid-octets state))
+         (entries (zero-octets (* 128 128)))
+         (mbr (zero-octets +block-sector-bytes+)))
     (when (block-device-read-only d) (error "~A is read-only" (block-device-name d)))
     (dolist (p (ignore-errors (disk-partitions d)))
-      (when (or (find-if (lambda (v) (and (eq (%volume-device v) d) (= (%volume-first v) (partition-first p)))) %*volumes*)
-                (and (fboundp '%lfs-mounted-p) (funcall '%lfs-mounted-p d (partition-first p)))
-                (and (fboundp '%ntfs-mounted-p) (funcall '%ntfs-mounted-p d (partition-first p))))
+      (when (or (find-if (lambda (v) (and (eq (fat-volume-device v) d) (= (fat-volume-first v) (partition-first p)))) *volumes*)
+                (and (fboundp 'lfs-mounted-p) (funcall 'lfs-mounted-p d (partition-first p)))
+                (and (fboundp 'ntfs-mounted-p) (funcall 'ntfs-mounted-p d (partition-first p))))
         (error "~A is mounted; unmount it first" p)))
-    (%fat32-geometry sectors)           ; too small: an error before anything is written
-    (%format-fat32 d first sectors label (random #x100000000 state))
+    (fat32-geometry sectors)           ; too small: an error before anything is written
+    (format-fat32 d first sectors label (random #x100000000 state))
     ;; the partition entry: the ESP type, a GUID of its own, its sectors, its name
-    (replace entries (%guid-octets %*esp-type-guid*))
-    (replace entries (%random-guid-octets state) :start1 16)
-    (%put-u64 entries 32 first)
-    (%put-u64 entries 40 last-usable)
+    (replace entries (guid-octets *esp-type-guid*))
+    (replace entries (random-guid-octets state) :start1 16)
+    (put-u64 entries 32 first)
+    (put-u64 entries 40 last-usable)
     (let ((name "EFI system partition"))
-      (dotimes (i (length name)) (%put-u16 entries (+ 56 (* 2 i)) (char-code (char name i)))))
-    (let ((crc (%crc32 entries)))
+      (dotimes (i (length name)) (put-u16 entries (+ 56 (* 2 i)) (char-code (char name i)))))
+    (let ((crc (crc32 entries)))
       (block-write d 2 entries)
       (block-write d (- total 33) entries)
-      (block-write d (- total 1) (%gpt-header-octets (- total 1) 1 34 last-usable disk-guid (- total 33) crc))
-      (block-write d 1 (%gpt-header-octets 1 (- total 1) 34 last-usable disk-guid 2 crc)))
+      (block-write d (- total 1) (gpt-header-octets (- total 1) 1 34 last-usable disk-guid (- total 33) crc))
+      (block-write d 1 (gpt-header-octets 1 (- total 1) 34 last-usable disk-guid 2 crc)))
     ;; the protective MBR: one partition of type EEh over the disk
     (replace mbr '(0 0 2 0 #xEE #xFF #xFF #xFF) :start1 446)
-    (%put-u32 mbr 454 1)
-    (%put-u32 mbr 458 (min (- total 1) #xFFFFFFFF))
+    (put-u32 mbr 454 1)
+    (put-u32 mbr 458 (min (- total 1) #xFFFFFFFF))
     (setf (aref mbr 510) #x55 (aref mbr 511) #xAA)
     (block-write d 0 mbr)
     (block-flush d)
@@ -1175,7 +1237,7 @@ Whatever the device held is lost.  Returns the partition."
 executable image SAVE-LISP-AND-DIE writes (with TOPLEVEL), the kernel's PE file with the image as a
 section of its own, as \\EFI\\BOOT\\BOOTX64.EFI, the disk's only file.  Booted, that kernel finds
 the image in itself.  Needs a kernel that read its own file at boot (a listener kernel)."
-  (let ((info (%boot-info)))
+  (let ((info (boot-info-address)))
     (when (or (< (%memory-word (+ info 8)) 3) (zerop (%memory-word (+ info 88))))
       (error "This kernel did not read its own EFI file at boot (a listener kernel does): the disk would have no kernel.")))
   (let* ((p (format-boot-disk device :label label))

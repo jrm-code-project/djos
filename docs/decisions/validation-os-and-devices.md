@@ -61,7 +61,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
   - Afterwards the frame pool is back to 0.
 
   The first boots found:
-  - the initrd's files were read as UTF-8 (`%w-file-octets` reads byte characters as bytes);
+  - the initrd's files were read as UTF-8 (`w-file-octets` reads byte characters as bytes);
   - tcc's own C runtime imports msvcrt's `__argc`, `__argv` and `_environ` as data.
 
   CLC `win32-ring3-golden-bytes`, `assembler-matches-lap-for-the-kernel`, `elf-program`,
@@ -106,7 +106,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     - A driver loop of 40 rounds (pool allocate and free, DbgPrint, a Lisp export that collects)
       leaves the pool as it was, with at least 40 collections.
     - KeBugCheckEx unwinds the caller as `nt-bugcheck` #xDEAD (1 2 3 4). The next IOCTL is served.
-    - Five full collections run, and `%gc-verify` finds nothing, while another thread spins in the
+    - Five full collections run, and `gc-verify` finds nothing, while another thread spins in the
       driver. That thread then returns 7.
     - A driver writing its own `.text` ends only its thread. The byte stays #x48.
     - DriverUnload frees the block and deletes the device: the pool is back to its count.
@@ -192,14 +192,14 @@ the cold and warm loads, and the synthetic keyboard and mouse.
       `:GLOBAL`.
   - Unhandled, the overflow ended its thread ("failed: Control stack exhausted"). A HANDLER-BIND
     handler that recursed again ended its thread too (`:DIED`).
-  - Afterwards an overflow was still caught, a thread still ran, `%gc-verify` gave 0, and one
+  - Afterwards an overflow was still caught, a thread still ran, `gc-verify` gave 0, and one
     thread was left.
   - `genesis-disk-listener` (45 checks): `(deep 0)` at the listener, with DEEP compiled from a file,
     entered the debugger, and its backtrace named DEEP. `:a` returned to the listener, where a second
     overflow was caught.
   - The debugger's table of code names was made once and kept. Functions linked after the first
-    backtrace were named after older ones (DEEP showed as `%PROCLAIM-SPECIAL`). It is made again when
-    the number of linked units changes, and at an image's start (`%*boot-state*`).
+    backtrace were named after older ones (DEEP showed as `PROCLAIM-SPECIAL`). It is made again when
+    the number of linked units changes, and at an image's start (`*boot-state*`).
   - Also passed:
     - `kernel-stops`: thread 0's unhandled overflow is reported.
     - `threads`, `stack-guards` (its edge cases now switch the soft limit off) and
@@ -219,7 +219,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
   - Lisp overflows end the thread too: plain recursion, consing recursion, and APPLY of a
     400,000-element list.
   - 30 overflows in 10 rounds all ended their threads. Afterwards the timer ticked, four threads
-    worked, `%gc-verify` gave 0 and one thread was left.
+    worked, `gc-verify` gave 0 and one thread was left.
   - Also passed: the whole run (`--selfhost`), CLC-QEMU 891 checks in 5 shards with no failures,
     `kernel-stops`, `threads`, `threads-smp`, `threads-and-signals` and `network-threads` among them,
     and CLC-SELFHOST `disk-fixed-point`, `genesis-disk-fixed-point` and `runtime-build-fixed-point`.
@@ -279,7 +279,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     - Under WHPX the guest sees Hyper-V's CPUID leaves, so StorVSC's probe made the hypercall page with
       `%dma-allocate` and called it: a panic executing a page-aligned DMA address in `virtio-blk`,
       `large-files`, `shared-file-pages` and the Quicklisp tests. It is now code memory
-      (`%hv-code-page`).
+      (`hv-code-page`).
   - A probe printing the pool's bounds (dma-next 1CF2000, limit 3000000, code from 30E8240 up) placed
     the faulting page in the DMA buffers allocated while block devices attached.
   - After both fixes the full suite with `--selfhost` passed, 0 failures: CONSTANTS 152, GC-SIM 28,
@@ -302,7 +302,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     through the USB keyboard's boot reports, Shift included: 42 and 10.
   - `usb-devices` gave `((:KEYBOARD :HIGH T) (:MOUSE :HIGH NIL))`: QEMU attaches both at high speed,
     and the keyboard counted reports.
-  - The first run failed: a `defun %xhci-command` had replaced the accessor of the struct's `command`
+  - The first run failed: a `defun xhci-command` had replaced the accessor of the struct's `command`
     slot, so `usb-start` signalled "Wrong number of arguments". The slot is now `command-ring`.
   - Also passed: `genesis-disk-listener` 41 and CLC-SELFHOST `runtime-build-fixed-point` 51.
 - e1000 driver (D105, 2026-12-13; M9): CLC-QEMU `e1000-network` (52 checks, WHPX, 49 s).
@@ -417,7 +417,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
 - AHCI (D98 part 2, 2026-12-12; M6). `clc-runtime/ahci.lisp`: q35's ICH9 AHCI controller (0:31.2) is reset
   and put in AHCI mode, and every ATA disk on its ports becomes a `block-device` (one command
   slot, LBA48 READ/WRITE DMA EXT, FLUSH CACHE EXT, completions by MSI through the new
-  `%pci-msi-enable`). CLC-QEMU `ahci-volume` (16 checks, WHPX), a 64 MiB data disk on `ide.1`:
+  `pci-msi-enable`). CLC-QEMU `ahci-volume` (16 checks, WHPX), a 64 MiB data disk on `ide.1`:
   - two AHCI disks found, the ESP QEMU boots from on port 0 and the data disk on port 1 (QEMU
     HARDDISK, 131072 sectors, MSI vector);
   - one sector and 300 sectors (three requests) of the host's pattern read; 300 sectors written,
@@ -433,8 +433,8 @@ the cold and warm loads, and the synthetic keyboard and mouse.
   its own ESP from AHCI port 0 at `/djos/` and lists `/djos/EFI/BOOT/BOOTX64.EFI`.
 - Level-triggered lines (D98 part 1, 2026-12-12). The kernel's raw handler masks a vector's I/O
   APIC pin when the vector has a level route (the high half of its event counter), under the new
-  `:io-apic-lock`; `route-gsi :trigger :level` records the route, `%level-unmask` unmasks it, and
-  `%pci-intx-vector` routes a PCI function's INTx through its Interrupt Line and the MADT's ISA
+  `:io-apic-lock`; `route-gsi :trigger :level` records the route, `level-unmask` unmasks it, and
+  `pci-intx-vector` routes a PCI function's INTx through its Interrupt Line and the MADT's ISA
   overrides. Measured on q35 under OVMF: virtio-blk's line is IRQ 11 and AHCI's 10, both overridden
   to level, active high. virtio-blk falls back to INTx without MSI-X. New CLC-QEMU
   `virtio-blk-intx` (14 checks, `vectors=0`): reads, writes and flushes complete on the INTx vector,
@@ -538,8 +538,8 @@ the cold and warm loads, and the synthetic keyboard and mouse.
   `network-start` works. The listener prompted 5-6 s after the VM started, as for a direct image
   boot.
   - **First run: 23 of 29.** Part 1's `network-start` failed (`the receive buffer's GPADL was
-    refused`) and kept failing in that boot, while parts 2-4 passed. `%hv-gpadl` ignored the status
-    of its 19 posts, and `%hv-post` retried full message buffers back to back.
+    refused`) and kept failing in that boot, while parts 2-4 passed. `hv-gpadl` ignored the status
+    of its 19 posts, and `hv-post` retried full message buffers back to back.
   - **After the fix (D68, "Also"): 29 of 29**, with the full suite running on the same host.
 
 - An image on the StorVSC disk boots under Hyper-V (2026-12-09, D67). `test-hyperv-network.ps1`,
@@ -615,7 +615,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
 
 - The Hyper-V keyboard by interrupt (2026-12-09, D54; M6). `test-hyperv-genesis.ps1` passes 18 of 18:
   - a line typed through Msvm_Keyboard raises the console vector's count, and
-    `%*keyboard-routed*` is `:VMBUS`.
+    `*keyboard-routed*` is `:VMBUS`.
 
   The first run failed with a count of 0. A debug VM then showed SINT2 on vector 49 and the
   ring unmasked, but only one interrupt per boot: the SIEFP event flag was never cleared, and
@@ -630,7 +630,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
   - DJOS reads the file Windows wrote first and writes its own;
   - Windows finds the volume clean, reads DJOS's file, and `chkdsk` finds no problems.
   - the listener disk with the data disk: the VMBus keyboard connects (now through the shared
-    `%vmbus-start`), the listener mounts `/data/`, `(+ 40 2)` typed through Msvm_Keyboard gives 42,
+    `vmbus-start`), the listener mounts `/data/`, `(+ 40 2)` typed through Msvm_Keyboard gives 42,
     and `(quit)` unmounts it.
 
   It passed on its first run. In QEMU the module is inert (no Hyper-V): virtio-blk, `nvme-volume`
@@ -648,7 +648,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
 - PS/2 keyboard interrupts (2026-12-09, D51; M6). `genesis-disk-listener`:
   - `listener-session` now types a line on QEMU's PS/2 keyboard (`sendkey` on a monitor socket);
   - the console vector's counter rises, so IRQ 1, routed through the MADT, wakes the reader;
-  - `%*keyboard-routed*` is T, and the line evaluates.
+  - `*keyboard-routed*` is T, and the line evaluates.
 
   CLC-QEMU passes 179/179 under WHPX. The full run's one KERNEL failure, `shared-mutable-captures`,
   was output cut off after "returned"; it passes alone.
@@ -698,7 +698,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
   CPU picks a thread. Device vectors 49-239 are handed out (`GENERIC-ALLOCATE-VECTOR`). The raw
   handler of vectors 48-239 counts the interrupt at interrupt state + 1024 + 8 × vector, then
   sends the EOI if the vector is in service. virtio-net's receive queue interrupts by MSI-X, and
-  `%net-wait` blocks between frames. COM1 is routed through the I/O APIC, and the console reader
+  `net-wait` blocks between frames. COM1 is routed through the I/O APIC, and the console reader
   blocks between bytes. `sleep` blocks. CLC-QEMU passes: `blocking-waits` (6),
   `virtio-net-ping` (10, now with vector 49 and its interrupt count), `udp-dhcp-dns`,
   `tcp-connections`, `quicklisp-http-fetch`, `genesis-disk-listener` (13, with

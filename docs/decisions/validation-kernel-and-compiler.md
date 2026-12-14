@@ -61,14 +61,14 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   shared pages, frames above 4 GiB and return to the initial live count.
 
 - D97 step 4, part 2: console input moves into the runtime (2026-12-12).
-  - streams.lisp: `%input-poll` is Lisp (`%uart-poll`, `%ps2-poll`, `%vkbd-poll`, `%scancode-char`,
-    `%vkbd-attach`); the modifiers and the synthetic keyboard's ring are boot state
-    (`%*keyboard-state*`, `%*vkbd-ring*`, `%*vkbd-mask*`), the tables `%*keymaps*` come from
+  - streams.lisp: `input-poll` is Lisp (`uart-poll`, `ps2-poll`, `vkbd-poll`, `scancode-char`,
+    `vkbd-attach`); the modifiers and the synthetic keyboard's ring are boot state
+    (`*keyboard-state*`, `*vkbd-ring*`, `*vkbd-mask*`), the tables `*keymaps*` come from
     constants.lisp `keymap-octets` (`*keyboard-layouts*` and `keymap-bytes` moved there from
     kernel.lisp).
   - Kernel: the polling routines, the keymap tables and exports `GENERIC-INPUT-POLL` and
-    `GENERIC-VKBD-ATTACH` are gone (34 exports remain; CLC primitives `%input-poll` and
-    `%vkbd-attach` with them). The UART probe runs in every kernel, so the console flags say whether
+    `GENERIC-VKBD-ATTACH` are gone (34 exports remain; CLC primitives `input-poll` and
+    `vkbd-attach` with them). The UART probe runs in every kernel, so the console flags say whether
     COM1 exists; a console kernel still probes the i8042. The console block's line-discipline and
     keyboard fields are gone (their offsets stay unused).
   - Checks: DISK 127 (the runtime's tables), CONSTANTS 152, CLC 265; CLC-QEMU
@@ -92,7 +92,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
     `:semispace-limit` and `:warm-argument` are gone; the entry is called with 0, as genesis always
     was. About 400 lines fewer.
   - Kept: the boot-time linker (`:load-bundle`, `:load-fasl`, `:resolve-symbol`), which links the
-    embedded genesis unit and serves `%resolve-name`; the image routines (`save-lisp-and-die`).
+    embedded genesis unit and serves `genesis-resolve-name`; the image routines (`save-lisp-and-die`).
   - Checks: CLC 265 (with `assembler-matches-lap-for-the-kernel`); CLC-QEMU `kernel-probes` 12,
     `kernel-stops` 7, `image-save-and-boot` 34, `genesis-disk-console` 9, `genesis-disk-listener`
     38, `genesis-disk-image` 26, `threads-smp` 14; CLC-SELFHOST `disk-fixed-point`.
@@ -117,7 +117,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
     CLC-QEMU in five shards.
   - CLAUDE.md, README.md, and notes in COLD.md and DATA-DISK.md updated.
   - The full suite with `--selfhost` found one defect, from step 1 (fixed in its own commit):
-    `%genesis-restore` added 1 to the kernel's tagged collection count. The old doubling `%gc-count`
+    `%genesis-restore` added 1 to the kernel's tagged collection count. The old doubling `gc-count`
     had hidden the odd word; once that was fixed, it read as a non-fixnum after an image boot.
     - CLC-QEMU `image-save-and-boot` (34) and `genesis-disk-image` (26) failed on it, and pass with
       the fix, as does `runtime-build-fixed-point` (48).
@@ -147,7 +147,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   - CLC-QEMU `genesis-disk-console` (9 checks) takes over OS-QEMU's `os-keyboard-and-framebuffer`,
     `os-vmbus-keyboard-ring`, `os-vhdx-boots-without-ps2` and `os-reboot-resets-the-machine`:
     - a form typed on PS/2 is echoed and answered on the framebuffer console, read off a screendump;
-    - a fabricated synthetic-keyboard ring attached with `%vkbd-attach` gives the console the line
+    - a fabricated synthetic-keyboard ring attached with `vkbd-attach` gives the console the line
       "Hi!", every packet consumed (the read index at 424 after wrapping);
     - `(reboot)` resets the machine;
     - `qemu-img` reads the genesis VHDX back as the raw disk, and the VHDX boots on
@@ -162,19 +162,19 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
     - CLC-SELFHOST `runtime-build-fixed-point` (48).
 
 - D97 step 1, the kernel's collector and stop checks as CLC probes (2026-12-12).
-  - CLC primitives over the collector's test exports: `%gc`, `%gc-verify`, `%generation-of`,
+  - CLC primitives over the collector's test exports: `%gc`, `gc-verify`, `generation-of`,
     `%generation-count`, `%generation-bytes`.
   - CLC-QEMU `kernel-probes` (12 checks), on one boot:
     - collection counting, promotion through generations 1-3, immediates;
     - old-to-young stores through dirty cards;
     - a vector bigger than half the nursery allocated in generation 3, with deep dirty cards;
     - strings among vectors, and ageing while minor collections dominate;
-    - a clean `%gc-verify` after each;
+    - a clean `gc-verify` after each;
     - the kernel's CRC-32 check value, `resolve-name`, the boot information block, and PCI port I/O.
   - CLC-QEMU `kernel-stops` (7 checks): thread 0's exception panic, thread 0's stack overflow, and
     arena exhaustion.
   - Two defects found and fixed:
-    - `%gc-count` shifted the kernel's already-tagged count again, so it reported twice the
+    - `gc-count` shifted the kernel's already-tagged count again, so it reported twice the
       collections. Every caller compared deltas, so nothing had broken.
     - `:gc-verify` knew only six widetags and stopped at any other with an inconsistency, so it
       could not walk a CLC heap. It now takes any well-formed header as header, length and
@@ -188,7 +188,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
       `on-target-collection`.
 
 - D95 stage 2, thread areas in Lisp (2026-12-12).
-  - `%thread-create`, `%user-thread-create` and `%user-thread-clone` (environment.lisp
+  - `create-thread-block`, `%user-thread-create` and `%user-thread-clone` (environment.lisp
     `%thread-create-any`, `%thread-area`) replace `GENERIC-THREAD-CREATE`,
     `GENERIC-USER-THREAD-CREATE`, `GENERIC-USER-THREAD-CLONE` and the kernel's `:thread-create-any`.
   - Under `%with-kernel-lock`, the code:
@@ -215,7 +215,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
 
 - D95 stage 2, the region exports in Lisp (2026-12-12).
   - `%region-map`, `%region-protect`, `%region-unmap` and `%region-query` (regions.lisp, with
-    `%region-pte` and `%region-bits`) replace the four `GENERIC-REGION-*` exports and the kernel's
+    `%region-pte` and `region-bits`) replace the four `GENERIC-REGION-*` exports and the kernel's
     `:region-pte`/`:region-bits`.
   - They run under `%with-kernel-lock`.
   - Unmapping keeps D70's order: not present, then the shootdown, then the entries cleared and
@@ -284,7 +284,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
     - the full run with `--selfhost`, 2,030 checks.
 
 - D95 stage 2, the mapping routines in Lisp (2026-12-12).
-  - `%address-space-create`, `%user-map` and `%user-map-frame` (environment.lisp) replace
+  - `address-space-create`, `%user-map` and `%user-map-frame` (environment.lisp) replace
     `GENERIC-ADDRESS-SPACE-CREATE`, `GENERIC-USER-MAP` and `GENERIC-USER-MAP-FRAME`.
   - They run under `%with-kernel-lock` (D96) and allocate tables through the new export
     `GENERIC-FRAME-ALLOCATE`.
@@ -311,8 +311,8 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   - The full run with `--selfhost`, 2,030 checks.
 
 - D95 stage 1, three kernel exports become runtime code (2026-12-12).
-  - `GENERIC-INTERRUPT-STATE`: `%interrupt-state` now loads the address as a constant.
-  - `GENERIC-ALLOCATE-VECTOR`: `%allocate-vector` (environment.lisp) is a `%lap` `lock xadd` on
+  - `GENERIC-INTERRUPT-STATE`: `interrupt-state-address` now loads the address as a constant.
+  - `GENERIC-ALLOCATE-VECTOR`: `allocate-vector` (environment.lisp) is a `%lap` `lock xadd` on
     interrupt field `:next-vector`.
   - `GENERIC-USER-QUERY`: `%user-query` (environment.lisp) walks the four page-table levels with
     `%mem-ref32`.
@@ -339,7 +339,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   - Byte identity, against the previous commit:
     - kernel images (no options, `:console t`, `:interrupts nil`, and the listener's `:console t
       :image-file`), the old OS's EFI, the 46 runtime units and the single-unit runtime.
-    - On a first try only `system` differed (186 bytes): a rewrite had folded `(+ (%static-base)
+    - On a first try only `system` differed (186 bytes): a rewrite had folded `(+ (static-space-base)
       4096 216)`'s three arguments into two, which CLC compiles differently.
   - Tests:
     - the constants test `layouts` (16 checks: no two fields share a name or an offset, each
@@ -361,7 +361,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
     thread could read zeros meanwhile; the loader used to write a program's pages before it
     ran, which hid the window D88's file mappings always had. `GENERIC-USER-MAP-FRAME` had a
     window of its own (it mapped a zeroed frame, then swapped). Now every page with bytes is
-    filled in `%*fill-space*` and mapped by one entry write; `GENERIC-USER-SHARE` gave way to
+    filled in `*fill-space*` and mapped by one entry write; `GENERIC-USER-SHARE` gave way to
     `GENERIC-FRAME-RETAIN`. `go-program` then passed four times, three of them beside other
     QEMU suites.
   - Full run with `--selfhost` under WHPX: 2001 checks, all passed.
@@ -380,7 +380,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
 - Job control (D92, 2026-12-12): CLC-QEMU `job-control` (8 checks) passes under WHPX. In busybox
   `sh -i` on the listener (`shell-session`, shared with `interactive-shell`):
   - `sleep 1000`, Ctrl-Z: `^Z[1]+  Stopped                    sleep 1000`; `jobs` lists it;
-  - `fg` prints `sleep 1000`, and the sleep goes on (taken in place in `%task-wait`, not -EINTR)
+  - `fg` prints `sleep 1000`, and the sleep goes on (taken in place in `task-wait`, not -EINTR)
     until Ctrl-C three seconds later, with no prompt in between;
   - `cat &` stops at its first read: `jobs` shows `Stopped (tty input)`; `fg`, `meow` typed,
     cat writes it back; Ctrl-D ends it;
@@ -398,9 +398,9 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   - `exit` returns 0 to the listener, which reads `(+ 1 2)` and answers 3.
   - ash asks the terminal for its cursor position (`ESC[6n`) before each line; with no answer
     on the test's serial line it waits briefly and goes on.
-  - Found by the full run: the first `%terminal` structure's constructor `%make-terminal`
+  - Found by the full run: the first `%terminal` structure's constructor `build-terminal`
     replaced graphics.lisp's terminal's (D82), and `graphics-bochs` failed 13 checks with a
-    wrong argument count; the structure is `%tty` now. And the test sat before clc-genesis.lisp's
+    wrong argument count; the structure is `tty` now. And the test sat before clc-genesis.lisp's
     `(in-suite clc-qemu)`, outside every suite the runner runs; it is in CLC-QEMU now.
   - Full run with `--selfhost` under WHPX: 1979 checks, all passed, `interactive-shell` in it:
     every step of M11 passes in one run of the suite.
@@ -460,7 +460,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
     `wait4` (they now close as it ends); and ash's `wait` uses `rt_sigsuspend`.
   - Full run with `--selfhost` under WHPX: 1955 checks; every one passed but CLC-SELFHOST
     `runtime-build-fixed-point`, whose `processes.fasl` differed by 90 bytes. The dispatcher used
-    the constant `%+unblockable+` before its definition: the host, which knows its value,
+    the constant `+unblockable+` before its definition: the host, which knows its value,
     inlined it, while the target compiled a variable reference. With the code moved after the
     constant, `runtime-build-fixed-point` (47 checks) and `shell-scripts` pass again.
 - Position-independent and dynamically linked programs (D88, STRATEGY.md M11 step 7,
@@ -557,7 +557,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   - Their two `write`s first interleaved character by character on COM1; a `write` now appears
     whole (a mutex around the stream), as on a terminal.
   - The kernel stays byte-identical between LAP and CLC's assembler with the SYSCALL entry.
-  - The first full run failed `ntfs-volume`: processes.lisp defined a one-argument `%file-octets`,
+  - The first full run failed `ntfs-volume`: processes.lisp defined a one-argument `file-octets`,
     which replaced mapped-files.lisp's two-argument one in DJOS-SYSTEM, so `map-file` failed.
     `run-program` now reads through the existing function.
   - Not done yet: XMM/x87 state of ring-3 threads (also across their system calls), user memory
@@ -592,7 +592,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
     included, loads its own block's GDT and TSS (IST 1 = its block's stack) through
     `:cpu-tables-load`, and all load the entry area's IDTR.
   - The first run failed two CLC-QEMU tests that read the CPU blocks from Lisp, `acpi-madt`
-    (CPU 1 shown offline) and `tlb-generation-smp` (no flushes seen). `%interrupt-field`
+    (CPU 1 shown offline) and `tlb-generation-smp` (no flushes seen). `interrupt-field`
     (environment.lisp) built 64-bit fields unsigned, so the upper-half `:cpu-base` became a
     bignum that `%mem-ref32` cannot use. It now sign-extends, so an upper-half address is a
     negative fixnum, as `+entry-area-base+` is.
@@ -630,10 +630,10 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
     - 135 s for the 25 warm modules (clos 23 s, macros 10 s, streams 9 s, net 8 s);
     - 330 s for its check of the rewritten 19 MB initrd, which called a closure for every byte.
   - The check now compares each piece whole: an integer with `%mem-ref32`, an octet vector by
-    `%crc32` against `%memory-crc32` of the staged bytes (both the kernel's routine). It takes
+    `crc32` against `%memory-crc32` of the staged bytes (both the kernel's routine). It takes
     4.4 s, and the boot 186 s.
   - `disk-fixed-point` computes each MiB's CRC of the disk it builds with the runtime's
-    `%crc32` (native) instead of disk-image.lisp's portable loop: 69 s alone, from 93.
+    `crc32` (native) instead of disk-image.lisp's portable loop: 69 s alone, from 93.
   - The whole run with `--selfhost` now takes 6 min 12 s, all 844 QEMU checks passing.
     `runtime-build-fixed-point` takes 330 s with the other 9 children running; CLC-QEMU's second
     shard 295 s.
@@ -760,7 +760,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   binding chain heads and its values buffer. Every kernel now runs Lisp on a boot-heap stack above
   an unmapped guard page: a non-console kernel's firmware stack had grown over the IDT, which the
   timer then jumped through (new kernel test `stack-overflow-without-console`). The self-host
-  regression behind it, the host's `%defpackage` replacing the target's, is fixed, and target
+  regression behind it, the host's `apply-package-options` replacing the target's, is fixed, and target
   `compile-file` honours `:print`. Every suite passes, self-hosting included: CONSTANTS 132,
   GC-SIM 28, GC-GEN-SIM 192, SYSRAW 47, COMPILER 17, OS 103, CLC 15, KERNEL 332, OS-QEMU 157,
   CLC-QEMU 82, CLC-SELFHOST 3 (fixed point in about a minute under WHPX).
@@ -772,7 +772,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   CLC, KERNEL 331, OS-QEMU 157, CLC-QEMU 82 under WHPX). The new CLC-QEMU test `timer-interrupts`
   counts about 500 ticks in a half-second `sleep` under WHPX, but 333 under TCG, which drops ticks.
   Two bugs were found on the way: LAP's `(push imm8)` sign-extends vectors 128-255, and
-  `%read-tsc` counts a quarter of the TSC, which the kernel's rate must be scaled to. Under QEMU on
+  `read-tsc` counts a quarter of the TSC, which the kernel's rate must be scaled to. Under QEMU on
   WHPX the Hyper-V frequency MSRs disagree with the emulated APIC timer, so the PIT comes first.
 - Every `X.md N.M` citation was checked against the actual headings of the
   target document by script.

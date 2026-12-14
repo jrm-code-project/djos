@@ -84,10 +84,15 @@ the last, so FUNCTION may return constant or backquoted structure."
 (defparameter *console* (static-address :console)
   "Address of the console block.")
 
-(defconstant +console-uart+ 1)
-(defconstant +console-framebuffer+ 2)
-(defconstant +console-keyboard+ 4)
-(defconstant +console-text+ 8)
+(defconstant +console-uart+ 1
+  "Console flag set when the COM1 probe finds a UART usable for serial input and output.")
+(defconstant +console-framebuffer+ 2
+  "Console flag indicating that the GOP framebuffer address and pixel geometry are available.")
+(defconstant +console-keyboard+ 4
+  "Console flag indicating that the i8042 probe succeeded and the runtime can poll PS/2 input.")
+(defconstant +console-text+ 8
+  "Select text-console output rather than raw serial output. Test +CONSOLE-FRAMEBUFFER+
+separately before drawing glyphs.")
 
 (defun console (field)
   "Absolute memory operand for FIELD of the console block."
@@ -729,7 +734,9 @@ PM1a_CNT ports for S5 (q35 #x604, i440FX #xB004).  Never returns."
   "Exceptions taken on the interrupt stack (IST 1): a double fault, and a page fault, which may
 come from running off the end of the stack (OS.md 4.6), so the handler cannot use the faulting stack.")
 
-(defconstant +ist-bytes+ 16384)
+(defconstant +ist-bytes+ 16384
+  "Bytes reserved for the bootstrap interrupt stack used by IST 1 so double and page faults
+can be handled even when the interrupted stack is exhausted.")
 
 (defconstant +lock-stack-reserve-bytes+ (* 16 1024)
   "OS.md 4.6: the last bytes of a thread's control stack that a first :KLOCK refuses to start in
@@ -1056,7 +1063,8 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
 (defparameter *interrupt-state* (static-address :interrupt-state)
   "Address of the interrupt state block.")
 
-(defconstant +timer-vector+ #xF8 "VEC_TIMER (OS.md 4.1).")
+(defconstant +timer-vector+ #xF8
+  "Local APIC timer vector that advances the tick counter and charges the running thread's time slice.")
 
 (defconstant +resched-vector+ #xF1
   "VEC_IPI_RESCHED (OS.md 4.1).  On one CPU a thread raises it itself (INT) to yield.")
@@ -1071,7 +1079,8 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
 closures in, without the kernel lock, before it takes another (D63).")
 (defconstant +vector-region-max+ 16384
   "The largest object allocated in a thread's vector region; larger ones take the kernel lock.")
-(defconstant +spurious-vector+ #xFF "VEC_SPURIOUS (OS.md 4.1).")
+(defconstant +spurious-vector+ #xFF
+  "Local APIC vector reserved for spurious interrupts, which require no end-of-interrupt write.")
 (defconstant +tick-hz+ 1000 "Timer interrupts per second (OS.md 6.4, TICK_US = 1000).")
 
 (defconstant +tlb-vector+ #xF2
@@ -1940,7 +1949,7 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     ;; IRQ-LEVEL-MASK (D98): EAX = a device vector, EDX = its level route (+DEVICE-COUNTERS-OFFSET+):
     ;; masks the route's I/O APIC pin (trigger level, the route's polarity, this vector), so the line,
     ;; which stays asserted until the driver quiets the device, does not interrupt again once the
-    ;; vector is acknowledged.  The driver's thread unmasks it (acpi.lisp %LEVEL-UNMASK).  Under
+    ;; vector is acknowledged.  The driver's thread unmasks it (acpi.lisp LEVEL-UNMASK).  Under
     ;; :IO-APIC-LOCK, which Lisp takes with interrupts off.  Keeps RAX.
     (:label :irq-level-mask)
     (push :rax)
@@ -3386,32 +3395,60 @@ label unique.  Keeps every other register."
   "Address of the GC state block; the generation table follows at +128.")
 
 ;;; Offsets from *GC-STATE* (RBX during collection).
-(defconstant +gc-unit+ 8)
-(defconstant +gc-first-object-table+ 16)
-(defconstant +gc-stack-top+ 24)
-(defconstant +gc-vector-scan+ 40)
-(defconstant +gc-vector-free+ 48)
-(defconstant +gc-generation+ 80)
-(defconstant +gc-source+ 88)
-(defconstant +gc-destination+ 96)
-(defconstant +gc-force-until+ 104)
-(defconstant +gc-scan-generation+ 120)
-(defconstant +gc-table+ 128)
+(defconstant +gc-unit+ 8
+  "GC state offset of the page-aligned nursery size in bytes, the unit used to size all generations.")
+(defconstant +gc-first-object-table+ 16
+  "GC state offset of the biased table base. Index by absolute card number to find the
+vector-area object covering the start of that card.")
+(defconstant +gc-stack-top+ 24
+  "GC state offset of the saved upper stack boundary for the bootstrap root scan.")
+(defconstant +gc-vector-scan+ 40
+  "GC state offset of the next copied vector-area object whose references need scanning.")
+(defconstant +gc-vector-free+ 48
+  "GC state offset of the next free byte in the destination vector half during evacuation.
+The scanner catches up to this moving boundary as it traces copied objects.")
+(defconstant +gc-generation+ 80
+  "GC state offset of the untagged generation number currently being evacuated in a cascade.")
+(defconstant +gc-source+ 88
+  "GC state offset of the address of the generation table entry being emptied.")
+(defconstant +gc-destination+ 96
+  "GC state offset of the entry address receiving survivors: the next generation or the
+spare space when collecting the oldest generation.")
+(defconstant +gc-force-until+ 104
+  "GC state offset of the highest generation a collection request requires the cascade to
+visit, even if earlier promotions do not exceed their triggers.")
+(defconstant +gc-scan-generation+ 120
+  "GC state scratch offset holding the older generation whose dirty cards are being scanned.")
+(defconstant +gc-table+ 128
+  "Byte offset from GC state to the first generation entry, followed by older entries and the spare.")
 
 ;;; Offsets within one entry, used both by GC-ENTRY and by dynamic walks.
-(defconstant +gen-shift+ 6)
-(defconstant +gen-bytes+ (ash 1 +gen-shift+))
-(defconstant +gen-base+ 0)
-(defconstant +gen-size+ 8)
-(defconstant +gen-cons-free+ 16)
-(defconstant +gen-vector-free+ 24)
-(defconstant +gen-trigger+ 32)
-(defconstant +gen-collections+ 40)
-(defconstant +nursery+ 0)
-(defconstant +old-generation+ 3)
-(defconstant +spare-generation+ (1+ +old-generation+))
-(defconstant +card-pending-clean+ 2 "Scanned, no younger reference found so far.")
-(defconstant +card-pending-dirty+ 3 "Scanned, still contains a younger reference.")
+(defconstant +gen-shift+ 6
+  "Left shift converting an untagged generation number to a byte displacement within the table.")
+(defconstant +gen-bytes+ (ash 1 +gen-shift+)
+  "Stride in bytes between successive generation entries, including reserved space.")
+(defconstant +gen-base+ 0
+  "Entry offset of the generation's first byte, also the start of its cons half.")
+(defconstant +gen-size+ 8
+  "Entry offset of the generation's total byte capacity, split equally between conses and vectors.")
+(defconstant +gen-cons-free+ 16
+  "Entry offset of the first unreserved byte in the cons half, including all thread reservations below it.")
+(defconstant +gen-vector-free+ 24
+  "Entry offset of the upper bound of allocated or reserved vector space, including region fillers.")
+(defconstant +gen-trigger+ 32
+  "Entry offset of the byte threshold applied independently to each half when deciding whether to collect.")
+(defconstant +gen-collections+ 40
+  "Entry offset of the tagged fixnum counting completed evacuations of this generation.")
+(defconstant +nursery+ 0
+  "Generation supplying new thread allocation regions and the first source of every collection cascade.")
+(defconstant +old-generation+ 3
+  "Last live generation. A major collection copies its survivors to the spare instead of promoting them.")
+(defconstant +spare-generation+ (1+ +old-generation+)
+  "Table index of the inactive major-collection space, which exchanges storage with the old generation.")
+(defconstant +card-pending-clean+ 2
+  "Temporary card state after scanning finds no younger reference so far. Finalize as clean after evacuation.")
+(defconstant +card-pending-dirty+ 3
+  "Temporary card state recording a surviving younger reference. Keep the card dirty for the next collection.")
 
 (defun gc-entry (generation field)
   "Offset from the GC state block of FIELD in the table entry of GENERATION (0-4)."
@@ -3449,7 +3486,8 @@ label unique.  Keeps every other register."
 
 (defparameter *member-table* (static-address :member-table)
   "Loaded bundle members: a count, then (object address, text address) pairs (COLD.md 6.3).")
-(defconstant +member-limit+ 64)
+(defconstant +member-limit+ 64
+  "Maximum number of COFF members the boot linker can record in the fixed-size static member table.")
 (defparameter *boot-member-count* (static-address :boot-member-count)
   "The number of members the kernel linked at boot, just below the member table.  Since D97 the kernel
 links only at boot (the runtime's FASLOAD links later units itself), so it equals the member count.")
@@ -3457,7 +3495,7 @@ links only at boot (the runtime's FASLOAD links later units itself), so it equal
   "Twelve words of scratch for :IMAGE-SNAPSHOT and :IMAGE-INSTALL (SAVE-RESTORE.md 8).")
 (defparameter *export-thunks* (static-address :export-thunks)
   "The address of the export thunks (D58): one 16-byte `jmp [rip+0]; dq address' per kernel export, in
-the order of *KERNEL-EXPORTS*, immediately before the boot code.  %RESOLVE-NAME returns a thunk, not the
+the order of *KERNEL-EXPORTS*, immediately before the boot code.  GENESIS-RESOLVE-NAME returns a thunk, not the
 routine: linked code lives in the boot heap and reaches it with REL32, but UEFI may load the kernel
 image more than 2 GiB above the boot heap (any machine with more than about 2 GiB below 4 GiB).")
 (defparameter *boot-info* (static-address :boot-info)
@@ -3653,7 +3691,7 @@ is needed for a REL32. Return startup instructions and immutable link data."
     (ret)))
 
 (defun image-routines ()
-  "Snapshot the live heap for %WRITE-IMAGE; install a checked DJOSCORE image (SAVE-RESTORE.md 9)."
+  "Snapshot the live heap for WRITE-IMAGE; install a checked DJOSCORE image (SAVE-RESTORE.md 9)."
   `(;; (image-snapshot): a full collection, then a new octet vector in generation 3 holding the image of
       ;; what it kept, or NIL if generation 3 has no room for it.  Preserves RDX/RDI/RSI, which are
       ;; roots while the collection runs, like :GC-FORCED, and holds the kernel lock throughout.
@@ -3796,6 +3834,8 @@ is needed for a REL32. Return startup instructions and immutable link data."
   "With the scheduler lock held, choose an unclaimed thread, the current
 thread if it can continue, or zero for idle. An idle CPU starts at thread 0."
   `((defun runnable? (thread)
+      "With the scheduler lock held, test THREAD's state and wake a blocked thread if its
+wait word changed or its tick deadline has arrived. Leave other states unchanged."
       (let* ((address (%fx+ thread ,(thread-offset :state)))
              (state (%mem-ref32 address)))
         (if (%fx= state ,+thread-running+) t
@@ -3808,6 +3848,8 @@ thread if it can continue, or zero for idle. An idle CPU starts at thread 0."
                     (progn (%mem-set32 address ,+thread-running+) t))
                 nil))))
     (defun pick-thread (current)
+      "Walk the locked thread ring once, preferring an unclaimed runnable successor over
+CURRENT. Zero denotes an idle caller or a result with no runnable thread."
       (cl:let next ((thread (if (%fx= current 0)
                                 (%mem-ref-word ,(interrupt-address :thread-zero))
                                 (%mem-ref-word (%fx+ current ,(thread-offset :next-thread)))))
@@ -3822,15 +3864,20 @@ thread if it can continue, or zero for idle. An idle CPU starts at thread 0."
   "After evacuation, finalize the cards and allocation state while the world
 is stopped. Return 1 to cascade, 0 to resume, or -1 for exhausted old space."
   `((defun generation-entry (g)
+      "Return the address of generation G's table entry. G is an untagged index including the spare."
       (%fx+ ,(+ *gc-state* +gc-table+) (%fx-ash g ,+gen-shift+)))
     (defun vector-base (entry)
+      "Return the midpoint of the generation described by ENTRY, where its vector half begins."
       (%fx+ (%mem-ref-word entry) (%fx-ash (%mem-ref-word (%fx+ entry ,+gen-size+)) -1)))
     (defun over-trigger? (entry)
+      "Test whether either half of ENTRY has used strictly more bytes than its collection trigger."
       (let ((limit (%mem-ref-word (%fx+ entry ,+gen-trigger+))))
         (if (%fx< limit (%fx- (%mem-ref-word (%fx+ entry ,+gen-cons-free+)) (%mem-ref-word entry)))
             t
             (%fx< limit (%fx- (%mem-ref-word (%fx+ entry ,+gen-vector-free+)) (vector-base entry))))))
     (defun clean-range (cards start end)
+      "Finalize pending states in the biased CARDS table for all cards intersecting [START, END).
+Leave unscanned cards alone and do nothing for an empty interval."
       (if (%fx< start end)
           (let ((last (%fx+ cards (%fx-ash (%fx- end 1) ,(- +card-shift+)))))
             (cl:let next ((p (%fx+ cards (%fx-ash start ,(- +card-shift+)))))
@@ -3841,6 +3888,8 @@ is stopped. Return 1 to cascade, 0 to resume, or -1 for exhausted old space."
                         (if (%fx= card ,+card-pending-dirty+) (%mem-set8 p ,djos-constants:+card-dirty+)))
                     (next (%fx+ p 1))))))))
     (defun clean-older-cards (cards first)
+      "Finalize scanned cards in the used cons and vector ranges of each live generation
+from FIRST through the oldest, excluding the spare."
       (cl:let next ((g first))
         (if (%fx< g ,+spare-generation+)
             (let ((entry (generation-entry g)))
@@ -3848,6 +3897,8 @@ is stopped. Return 1 to cascade, 0 to resume, or -1 for exhausted old space."
               (clean-range cards (vector-base entry) (%mem-ref-word (%fx+ entry ,+gen-vector-free+)))
               (next (%fx+ g 1))))))
     (defun empty-regions (current)
+      "Invalidate both nursery allocation regions on every stopped thread, starting at
+CURRENT. Before the scheduler is active only the bootstrap thread needs resetting."
       (cl:let next ((thread current))
         ,@(mapcar (lambda (field) `(%mem-set-word (%fx+ thread ,(thread-offset field)) 0))
                   '(:cons-free :cons-end :boxed-free :boxed-end))
@@ -3855,10 +3906,14 @@ is stopped. Return 1 to cascade, 0 to resume, or -1 for exhausted old space."
             (let ((other (%mem-ref-word (%fx+ thread ,(thread-offset :next-thread)))))
               (if (%fx= current other) nil (next other))))))
     (defun swap-generation-field (a b)
+      "Exchange the machine words at field addresses A and B during the old-space swap."
       (let ((saved (%mem-ref-word a)))
         (%mem-set-word a (%mem-ref-word b))
         (%mem-set-word b saved)))
     (defun finish-generation (cons-free cards current)
+      "Commit the evacuation frontiers and collection counts while the world is stopped.
+Reset nursery regions or swap old and spare storage as needed. Return 1 to collect the
+next generation, 0 to resume execution, or -1 if old space exceeds its trigger."
       (let* ((generation (%mem-ref-word ,(+ *gc-state* +gc-generation+)))
              (older (%fx+ generation 1))
              (source (%mem-ref-word ,(+ *gc-state* +gc-source+)))
@@ -3889,18 +3944,25 @@ is stopped. Return 1 to cascade, 0 to resume, or -1 for exhausted old space."
   "Shared object layout for verification and image relocation. Arbitrary
 descriptor words are not fixnums: inspect the tag before reading an address."
   `((defun pointer-slot? (slot)
+      "Test the tag and high bits at SLOT before reading the word as a possible descriptor.
+This excludes full-width immediates but does not establish heap membership."
       (if (%fx= (%fx-and (%mem-ref8 slot) 3) 3)
           (%fx< (%mem-ref32 (%fx+ slot 4)) #x40000000)))
     (defun byte-object? (object)
+      "Recognize the exact base-string and octet-vector headers whose payload is unboxed bytes."
       (let ((header (%mem-ref32 object)))
         (if (if (%fx= header ,(djos-constants:widetag :simple-base-string)) t
                 (%fx= header ,(djos-constants:widetag :simple-array-unsigned-byte-8)))
             (%fx= (%mem-ref32 (%fx+ object 4)) 0))))
     (defun object-end (object length bytes?)
+      "Return the next aligned object address from the header address and untagged LENGTH.
+Count payload words unless BYTES? selects bytes with space for a trailing zero."
       (%fx+ object (if bytes?
                        (%fx+ 16 (%fx-and (%fx+ length 16) -16))
                        (%fx-ash (%fx-and (%fx+ length 3) -2) 3))))
     (defun containing-generation (word)
+      "Return the generation whose reserved extent contains WORD, including the spare,
+or -1 outside the arena's generation ranges. Do not test allocation frontiers here."
       (cl:let next ((g 0))
         (if (%fx< ,+spare-generation+ g) -1
             (let* ((entry (generation-entry g))
@@ -3911,11 +3973,15 @@ descriptor words are not fixnums: inspect the tag before reading an address."
 (defun heap-verification ()
   "Check used extents, headers and older-to-younger edges with the world stopped."
   `((defun used-pointer? (entry word)
+      "Given WORD already known to lie in ENTRY, check its tag against the used cons or
+vector range. This tests the allocation extent, not individual object boundaries."
       (if (%fx= (%fx-and word ,djos-constants:+lowtag-mask+) ,djos-constants:+list-lowtag+)
           (%fx< (%fx- word ,djos-constants:+list-lowtag+) (%mem-ref-word (%fx+ entry ,+gen-cons-free+)))
           (if (%fx< word (vector-base entry)) nil
               (%fx< word (%mem-ref-word (%fx+ entry ,+gen-vector-free+))))))
     (defun slot-errors (slot g cards)
+      "Return one for a reference into spare or unused space, or a younger reference from
+generation G without a dirty source card. Ignore immediates and non-arena addresses."
       (if (pointer-slot? slot)
           (let* ((word (%mem-ref-word slot)) (target (containing-generation word)))
             (if (%fx< target 0) 0
@@ -3928,15 +3994,19 @@ descriptor words are not fixnums: inspect the tag before reading an address."
                         1))))
           0))
     (defun verify-slots (start end g cards)
+      "Count bad references in the word-aligned descriptor range [START, END) of generation G."
       (cl:let next ((slot start) (errors 0))
         (if (%fx< slot end)
             (next (%fx+ slot 8) (%fx+ errors (slot-errors slot g cards)))
             errors)))
     (defun valid-header? (tag)
+      "Check the header tag pattern and upper bound, rejecting forwarding markers in a live heap."
       (if (%fx= tag ,(djos-constants:widetag :forwarding-marker)) nil
           (if (%fx= (%fx-and tag 3) 1)
               (not (%fx< ,(djos-constants:widetag :layout) tag)))))
     (defun verify-objects (start limit g cards)
+      "Walk vector-area objects up to LIMIT, skipping byte payloads and raw closure entries.
+Count reference errors and stop at the first header or extent that prevents a safe next step."
       (cl:let next ((p start) (errors 0))
         (if (%fx< p limit)
             (let ((tag (%mem-ref8 p)))
@@ -3952,6 +4022,8 @@ descriptor words are not fixnums: inspect the tag before reading an address."
                   (%fx+ errors 1)))
             errors)))
     (defun verify-heap (cards)
+      "With mutators stopped, sum cons-slot and vector-object errors over all live generations
+using the biased CARDS table to check references to younger objects."
       (cl:let next ((g 0) (errors 0))
         (if (%fx< g ,+spare-generation+)
             (let* ((entry (generation-entry g))
@@ -3964,6 +4036,8 @@ descriptor words are not fixnums: inspect the tag before reading an address."
   "Relocate copied descriptors in place. Leave non-pointers untouched, including
 full-width immediates. Restore only the root slots owned by the image version."
   `((defun record-object (start size)
+      "Record START for each card whose first byte lies in this SIZE-byte object. Preserve
+the preceding object's entry if START lies partway through an existing card."
       (let ((table (%mem-ref-word ,(+ *gc-state* +gc-first-object-table+)))
             (last (%fx-ash (%fx- (%fx+ start size) 1) ,(- +card-shift+))))
         (cl:let next ((card (%fx-ash (%fx+ start ,(1- +card-bytes+)) ,(- +card-shift+))))
@@ -3971,6 +4045,8 @@ full-width immediates. Restore only the root slots owned by the image version."
               (progn (%mem-set-word (%fx+ table (%fx-ash card 3)) start)
                      (next (%fx+ card 1)))))))
     (defun relocate-text (address)
+      "Translate ADDRESS by its offset in the saved code member that contains it.
+Leave addresses outside all saved text ranges unchanged."
       (cl:let next ((entry (%mem-ref-word ,(image-cell 10))) (left (%mem-ref-word ,(image-cell 4))))
         (if (%fx= left 0) address
             (let ((offset (%fx- address (%mem-ref-word entry))))
@@ -3978,8 +4054,11 @@ full-width immediates. Restore only the root slots owned by the image version."
                   (%fx+ (%mem-ref-word (%fx+ entry 24)) offset)
                   (next (%fx+ entry ,+image-member-bytes+) (%fx- left 1)))))))
     (defun in-half? (base start bytes)
+      "Test whether the untagged object BASE lies in the saved half-open range [START, START + BYTES)."
       (if (%fx< base start) nil (%fx< (%fx- base start) bytes)))
     (defun relocate-descriptor (word)
+      "Select the saved cons or vector range using WORD's untagged base and add its relocation
+delta without losing the lowtag. Otherwise try the saved text mappings."
       (let ((base (%fx-and word -16)))
         (if (in-half? base (%mem-ref-word ,(image-cell 0)) (%mem-ref-word ,(image-cell 1)))
             (%fx+ word (%mem-ref-word ,(image-cell 8)))
@@ -3987,12 +4066,15 @@ full-width immediates. Restore only the root slots owned by the image version."
                 (%fx+ word (%mem-ref-word ,(image-cell 9)))
                 (relocate-text word)))))
     (defun relocate-slots (start end)
+      "Rewrite candidate descriptors in place in [START, END), leaving immediate words untouched."
       (cl:let next ((slot start))
         (if (%fx< slot end)
             (progn
               (if (pointer-slot? slot) (%mem-set-word slot (relocate-descriptor (%mem-ref-word slot))))
               (next (%fx+ slot 8))))))
     (defun relocate-objects (start limit)
+      "Rebuild first-object entries for the copied vector half and relocate its pointer fields.
+Translate closure entry addresses as code and skip byte payloads and alignment padding."
       (cl:let next ((p start))
         (if (%fx< p limit)
             (let* ((length (%fx-ash (%mem-ref-word (%fx+ p 8)) -1))
@@ -4009,6 +4091,8 @@ full-width immediates. Restore only the root slots owned by the image version."
                         (relocate-slots data stop))))
               (next end)))))
     (defun restore-root (header index)
+      "Install saved root INDEX from HEADER into static space, relocating pointers and
+copying both halves of any full-width immediate without fixnum conversion."
       (let* ((offset (%fx-ash index 3))
              (source (%fx+ (%fx+ header 64) offset))
              (target (%fx+ ,(static-address :roots) offset)))
@@ -4017,6 +4101,8 @@ full-width immediates. Restore only the root slots owned by the image version."
             (progn (%mem-set32 target (%mem-ref32 source))
                    (%mem-set32 (%fx+ target 4) (%mem-ref32 (%fx+ source 4)))))))
     (defun relocate-image ()
+      "Relocate the copied old-generation ranges described by image scratch, advance both
+allocation frontiers and restore only the static roots defined by the saved image version."
       (let* ((header (%mem-ref-word ,(image-cell 6)))
              (conses ,(+ *gc-state* (gc-entry +old-generation+ +gen-cons-free+)))
              (vectors ,(+ *gc-state* (gc-entry +old-generation+ +gen-vector-free+)))

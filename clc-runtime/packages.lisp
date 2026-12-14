@@ -4,43 +4,64 @@
 (in-package "DJOS-SYSTEM")
 
 (defun packagep (x)
-  (and (%instancep x) (%fixnump (%object-ref x 0)) (= (%object-length x) 9)))
+  "Test whether X has the runtime's nine-word package representation."
+  (and (instancep x) (fixnump (%object-ref x 0)) (= (%object-length x) 9)))
 
-(defun %package-tables (p) (values (%object-ref p 5) (%object-ref p 6)))
+(defun %package-tables (p)
+  "Return P's internal and external symbol tables as two values."
+  (values (%object-ref p 5) (%object-ref p 6)))
 
-(defun package-name (p) (%object-ref (%find-package-or-lose p) 1))
-(defun package-nicknames (p) (%object-ref (%find-package-or-lose p) 2))
-(defun package-use-list (p) (%object-ref (%find-package-or-lose p) 3))
-(defun package-used-by-list (p) (%object-ref (%find-package-or-lose p) 4))
-(defun package-shadowing-symbols (p) (%object-ref (%find-package-or-lose p) 7))
-(defun list-all-packages () (copy-list (%raw-call %registry)))
+(defun package-name (p)
+  "Return the primary name of the designated package, NIL for a deleted package object."
+  (%object-ref (find-package-or-lose p) 1))
+(defun package-nicknames (p)
+  "Return the alternate names of the package designated by P."
+  (%object-ref (find-package-or-lose p) 2))
+(defun package-use-list (p)
+  "List the packages from which P directly inherits external symbols."
+  (%object-ref (find-package-or-lose p) 3))
+(defun package-used-by-list (p)
+  "List the packages that directly use P."
+  (%object-ref (find-package-or-lose p) 4))
+(defun package-shadowing-symbols (p)
+  "Return the symbols designated to shadow inherited names in P."
+  (%object-ref (find-package-or-lose p) 7))
+(defun list-all-packages ()
+  "Return a fresh list of the packages in the runtime registry."
+  (copy-list (%raw-call %registry)))
 
-(defun %simple-string-of (s)
+(defun simple-string-of (s)
+  "Return S if simple; otherwise copy its characters into a simple string."
   ;; the package tables hash and compare simple strings only
-  (if (%simple-string-p s)
+  (if (simple-string-representation-p s)
       s
-      (let* ((n (length s)) (r (%new-string n (array-element-type s))))
+      (let* ((n (length s)) (r (new-string n (array-element-type s))))
         (dotimes (i n r) (%set-schar r i (char s i))))))
 
-(defun %name-string (name)
+(defun name-string (name)
+  "Require a string and normalize it for package table lookup."
   ;; FIND-SYMBOL and INTERN take a string, not a string designator
   (unless (stringp name) (error 'type-error :datum name :expected-type 'string))
-  (%simple-string-of name))
+  (simple-string-of name))
 
 (defun find-package (name)
+  "Accept a package directly or look it up by name or nickname, returning NIL on failure."
   (if (packagep name)
       name
-      (%raw-call %package-named (%simple-string-of (string name)))))
+      (%raw-call %package-named (simple-string-of (string name)))))
 
-(defun %find-package-or-lose (designator)
+(defun find-package-or-lose (designator)
+  "Resolve DESIGNATOR or signal a package error naming it."
   (or (find-package designator)
       (error 'simple-package-error :package designator
              :format-control "The package ~S does not exist." :format-arguments (list designator))))
 
-(defvar *package* (find-package "COMMON-LISP-USER"))
+(defvar *package* (find-package "COMMON-LISP-USER")
+  "Current package for reading, interning and package operations that omit a package.")
 
 (defun make-package (name &key nicknames (use nil))
-  (let ((name (%simple-string-of (string name))))
+  "Create a package with NICKNAMES and USE dependencies, offering restarts for name clashes."
+  (let ((name (simple-string-of (string name))))
     (when (find-package name)
       ;; a correctable error (CLHS MAKE-PACKAGE): CONTINUE returns the existing package
       (restart-case (error 'simple-package-error :package name
@@ -57,24 +78,25 @@
               :report (lambda (s) (format s "Leave out the nickname ~S." n))
               (setq nicknames (remove n nicknames :test #'string=)))))))
     (let ((p (%raw-call %raw-make-package (copy-seq name))))
-      (%object-set p 2 (mapcar (lambda (n) (copy-seq (%simple-string-of (string n)))) nicknames))
+      (%object-set p 2 (mapcar (lambda (n) (copy-seq (simple-string-of (string n)))) nicknames))
       (use-package use p)
       p)))
 
-(defun %package-find-own (name p)
+(defun package-find-own (name p)
   "The symbol named NAME present in P and :EXTERNAL or :INTERNAL, or NIL NIL."
   (let ((s (%raw-call %table-find (%object-ref p 6) name)))
     ;; the symbol NIL is found as NIL: tell it apart from no symbol
     (when (and (null s) (string= name "NIL") (eq p (find-package "COMMON-LISP")))
-      (return-from %package-find-own (values nil :external)))
+      (return-from package-find-own (values nil :external)))
     (if s
         (values s :external)
         (let ((s (%raw-call %table-find (%object-ref p 5) name)))
           (if s (values s :internal) (values nil nil))))))
 
 (defun find-symbol (name &optional (package *package*))
-  (let ((p (%find-package-or-lose package)) (name (%name-string name)))
-    (multiple-value-bind (s status) (%package-find-own name p)
+  "Return the accessible symbol and its status, or two NILs when NAME is inaccessible."
+  (let ((p (find-package-or-lose package)) (name (name-string name)))
+    (multiple-value-bind (s status) (package-find-own name p)
       (cond
         (status (values s status))
         ;; NIL is static, in no table: it is external in COMMON-LISP
@@ -87,7 +109,8 @@
                 (return (values nil :inherited))))))))))
 
 (defun intern (name &optional (package *package*))
-  (let ((p (%find-package-or-lose package)) (name (%name-string name)))
+  "Return the accessible symbol and status or create a new symbol and return it with NIL."
+  (let ((p (find-package-or-lose package)) (name (name-string name)))
     (multiple-value-bind (s status) (find-symbol name p)
       (if status
           (values s status)
@@ -100,25 +123,36 @@
             (values s nil))))))
 
 (defun make-symbol (name)
+  "Create an uninterned symbol from the string NAME."
   (unless (stringp name) (error 'type-error :datum name :expected-type 'string))
   (%raw-call %raw-make-symbol name))
 
-(defun symbol-name (s) (%raw-call %raw-symbol-name (%check-symbol s)))
+(defun symbol-name (s)
+  "Return the name string of symbol S."
+  (%raw-call %raw-symbol-name (check-symbol s)))
 (defun symbol-package (s)
-  (%check-symbol s)
+  "Return S's home package, or NIL if S has none."
+  (check-symbol s)
   (if (or (eq s nil) (eq s t)) (find-package "COMMON-LISP") (%symbol-ref s 4)))
-(defun %check-symbol (s) (if (symbolp s) s (error 'type-error :datum s :expected-type 'symbol)))
+(defun check-symbol (s)
+  "Return S if it is a symbol, otherwise signal TYPE-ERROR."
+  (if (symbolp s) s (error 'type-error :datum s :expected-type 'symbol)))
 (defun keywordp (x)
+  "Test whether X is a symbol marked as a keyword."
   (and (symbolp x) (not (eq x nil)) (not (eq x t)) (= (logand (%symbol-ref x 5) 1) 1)))
 
-(defun %package-list (designator)
-  (mapcar #'%find-package-or-lose (if (listp designator) designator (list designator))))
+(defun package-list (designator)
+  "Resolve one package designator or a list of them to a list of package objects."
+  (mapcar #'find-package-or-lose (if (listp designator) designator (list designator))))
 
-(defun %symbol-list (designator) (if (listp designator) designator (list designator)))
+(defun symbol-list (designator)
+  "Leave lists unchanged and wrap a single non-list designator in a list."
+  (if (listp designator) designator (list designator)))
 
 (defun export (symbols &optional (package *package*))
-  (let ((p (%find-package-or-lose package)))
-    (dolist (s (%symbol-list symbols) t)
+  "Make accessible SYMBOLS external, checking for conflicts in packages using PACKAGE."
+  (let ((p (find-package-or-lose package)))
+    (dolist (s (symbol-list symbols) t)
       (multiple-value-bind (found status) (find-symbol (symbol-name s) p)
         (unless (eq found s) (setq status nil))
         ;; exporting must not make a package that uses P see two symbols of one name (CLHS 11.1.1.2.5)
@@ -140,8 +174,9 @@
                         :format-arguments (list s (package-name p)))))))))
 
 (defun unexport (symbols &optional (package *package*))
-  (let ((p (%find-package-or-lose package)))
-    (dolist (s (%symbol-list symbols) t)
+  "Make external SYMBOLS internal and reject symbols inaccessible in PACKAGE."
+  (let ((p (find-package-or-lose package)))
+    (dolist (s (symbol-list symbols) t)
       (multiple-value-bind (found status) (find-symbol (symbol-name s) p)
         (unless (and status (eq found s))
           (error 'simple-package-error :package p
@@ -152,8 +187,9 @@
         (%raw-call %table-add (%object-ref p 5) s)))))
 
 (defun import (symbols &optional (package *package*))
-  (let ((p (%find-package-or-lose package)))
-    (dolist (s (%symbol-list symbols) t)
+  "Make SYMBOLS present, offering skip or shadowing restarts for conflicting present names."
+  (let ((p (find-package-or-lose package)))
+    (dolist (s (symbol-list symbols) t)
       (multiple-value-bind (found status) (find-symbol (symbol-name s) p)
         (cond ((and status (not (eq found s)) (not (eq status :inherited)))
                ;; correctable (CLHS IMPORT): skip the symbol, or replace the one present
@@ -170,10 +206,11 @@
                  (when (null (symbol-package s)) (%symbol-set s 4 p))))))))
 
 (defun shadow (names &optional (package *package*))
-  (let ((p (%find-package-or-lose package)))
-    (dolist (name (%symbol-list names) t)
-      (let ((name (%simple-string-of (string name))))
-        (multiple-value-bind (s status) (%package-find-own name p)
+  "Ensure each name has a present shadowing symbol, creating one if needed."
+  (let ((p (find-package-or-lose package)))
+    (dolist (name (symbol-list names) t)
+      (let ((name (simple-string-of (string name))))
+        (multiple-value-bind (s status) (package-find-own name p)
           (unless status
             (setq s (make-symbol (copy-seq name)))
             (%symbol-set s 4 p)
@@ -181,21 +218,23 @@
           (%object-set p 7 (adjoin s (%object-ref p 7))))))))
 
 (defun shadowing-import (symbols &optional (package *package*))
-  (let ((p (%find-package-or-lose package)))
-    (dolist (s (%symbol-list symbols) t)
-      (multiple-value-bind (found status) (%package-find-own (symbol-name s) p)
+  "Install SYMBOLS as shadowing symbols, replacing conflicting present symbols."
+  (let ((p (find-package-or-lose package)))
+    (dolist (s (symbol-list symbols) t)
+      (multiple-value-bind (found status) (package-find-own (symbol-name s) p)
         (when (and status (not (eq found s)))
           (%raw-call %table-remove (%object-ref p (if (eq status :external) 6 5)) found)))
-      (unless (eq (nth-value 0 (%package-find-own (symbol-name s) p)) s)
+      (unless (eq (nth-value 0 (package-find-own (symbol-name s) p)) s)
         (%raw-call %table-add (%object-ref p 5) s))
       (%object-set p 7 (adjoin s (%object-ref p 7))))))
 
 (defun use-package (packages &optional (package *package*))
-  (let ((p (%find-package-or-lose package)))
-    (dolist (used (%package-list packages) t)
+  "Check name conflicts before linking each used package to PACKAGE for inheritance."
+  (let ((p (find-package-or-lose package)))
+    (dolist (used (package-list packages) t)
       (unless (or (member used (%object-ref p 3)) (eq used p))
         ;; a symbol USED exports must not clash with one accessible in P (CLHS 11.1.1.2.5)
-        (dolist (s (%table-symbols (%object-ref used 6)))
+        (dolist (s (table-symbols (%object-ref used 6)))
           (multiple-value-bind (other status) (find-symbol (symbol-name s) p)
             (when (and status (not (eq other s)) (not (member other (%object-ref p 7))))
               (error 'simple-package-error :package p
@@ -205,14 +244,16 @@
         (%object-set used 4 (cons p (%object-ref used 4)))))))
 
 (defun unuse-package (packages &optional (package *package*))
-  (let ((p (%find-package-or-lose package)))
-    (dolist (used (%package-list packages) t)
+  "Remove use relationships with PACKAGES in both directions."
+  (let ((p (find-package-or-lose package)))
+    (dolist (used (package-list packages) t)
       (%object-set p 3 (remove used (%object-ref p 3)))
       (%object-set used 4 (remove p (%object-ref used 4))))))
 
 (defun unintern (symbol &optional (package *package*))
-  (let ((p (%find-package-or-lose package)))
-    (multiple-value-bind (s status) (%package-find-own (symbol-name symbol) p)
+  "Remove a present SYMBOL, checking for exposed conflicts, and report success."
+  (let ((p (find-package-or-lose package)))
+    (multiple-value-bind (s status) (package-find-own (symbol-name symbol) p)
       (when (and status (eq s symbol) (member s (%object-ref p 7)))
         ;; removing a shadowing symbol must not expose two inherited symbols of its name
         (let ((seen '()))
@@ -231,12 +272,14 @@
           nil))))
 
 (defun rename-package (package new-name &optional new-nicknames)
-  (let ((p (%find-package-or-lose package)))
-    (%object-set p 1 (copy-seq (%simple-string-of (if (packagep new-name) (package-name new-name) (string new-name)))))
-    (%object-set p 2 (mapcar (lambda (n) (copy-seq (%simple-string-of (string n)))) new-nicknames))
+  "Replace the package's name and nicknames with copies and return the package."
+  (let ((p (find-package-or-lose package)))
+    (%object-set p 1 (copy-seq (simple-string-of (if (packagep new-name) (package-name new-name) (string new-name)))))
+    (%object-set p 2 (mapcar (lambda (n) (copy-seq (simple-string-of (string n)))) new-nicknames))
     p))
 
 (defun delete-package (package)
+  "Unlink and unregister PACKAGE, clearing its name and its symbols' home references."
   (let ((p (if (packagep package) package (find-package package))))
     (cond
       ((null p)
@@ -255,62 +298,70 @@
        (unuse-package (%object-ref p 3) p)
        ;; its symbols lose their home package
        (dolist (table (list (%object-ref p 5) (%object-ref p 6)))
-         (dolist (s (%table-symbols table))
+         (dolist (s (table-symbols table))
            (when (eq (%symbol-ref s 4) p) (%symbol-set s 4 nil))))
        (%static-set #.(djos-constants:static-root :runtime-registry) (remove p (%raw-call %registry)))
        (%object-set p 1 nil)
        t))))
 
-(defun %table-symbols (table)
+(defun table-symbols (table)
+  "Collect the symbols in all buckets of a package table."
   (let ((result nil))
     (dotimes (i (%vector-length table) result)
       (dolist (s (svref table i)) (push s result)))))
 
-(defun %package-symbols (p kinds)
+(defun package-symbols (p kinds)
+  "Collect (symbol . status) pairs for the requested accessibility kinds in P."
   ;; a list of (symbol . status) for the symbols of P of the KINDS (:internal :external :inherited)
   (let ((result nil))
     (when (member :external kinds)
-      (dolist (s (%table-symbols (%object-ref p 6))) (push (cons s :external) result)))
+      (dolist (s (table-symbols (%object-ref p 6))) (push (cons s :external) result)))
     (when (member :internal kinds)
-      (dolist (s (%table-symbols (%object-ref p 5))) (push (cons s :internal) result)))
+      (dolist (s (table-symbols (%object-ref p 5))) (push (cons s :internal) result)))
     (when (member :inherited kinds)
       (dolist (used (%object-ref p 3))
-        (dolist (s (%table-symbols (%object-ref used 6)))
+        (dolist (s (table-symbols (%object-ref used 6)))
           (when (eq (find-symbol (symbol-name s) p) s) (push (cons s :inherited) result)))))
     result))
 
 (defun find-all-symbols (name)
-  (let ((name (%simple-string-of (string name))) (result nil))
+  "List distinct symbols named NAME present in any registered package."
+  (let ((name (simple-string-of (string name))) (result nil))
     (dolist (p (list-all-packages) result)
-      (multiple-value-bind (s status) (%package-find-own name p)
+      (multiple-value-bind (s status) (package-find-own name p)
         (when status (pushnew s result))))))
 
 (defun gensym (&optional (x "G"))
+  "Make an uninterned symbol using a prefix and counter or G and an explicit integer."
   (unless (or (stringp x) (and (integerp x) (>= x 0)))
     (error 'type-error :datum x :expected-type '(or string unsigned-byte)))
   (unless (or (integerp x) (and (integerp *gensym-counter*) (>= *gensym-counter* 0)))
     (error 'type-error :datum *gensym-counter* :expected-type 'unsigned-byte))
   (if (integerp x)
-      (make-symbol (concatenate 'string "G" (%integer-to-string x 10)))
-      (prog1 (make-symbol (concatenate 'string (string x) (%integer-to-string *gensym-counter* 10)))
+      (make-symbol (concatenate 'string "G" (integer-to-string x 10)))
+      (prog1 (make-symbol (concatenate 'string (string x) (integer-to-string *gensym-counter* 10)))
         (setq *gensym-counter* (+ *gensym-counter* 1)))))
 
-(defvar *gensym-counter* 0)
+(defvar *gensym-counter* 0
+  "Next numeric suffix used by GENSYM when no integer is supplied.")
 
-(defvar *gentemp-counter* 0)
+(defvar *gentemp-counter* 0
+  "Last numeric suffix tried by GENTEMP, including unsuccessful attempts.")
 (defun gentemp (&optional (prefix "T") (package *package*))
+  "Intern a fresh name by trying numbered variants of PREFIX until one is inaccessible."
   (unless (stringp prefix) (error 'type-error :datum prefix :expected-type 'string))
-  (setq package (%find-package-or-lose package))
+  (setq package (find-package-or-lose package))
   (let next ()
     (setq *gentemp-counter* (+ *gentemp-counter* 1))
-    (let ((name (concatenate 'string (string prefix) (%integer-to-string *gentemp-counter* 10))))
+    (let ((name (concatenate 'string (string prefix) (integer-to-string *gentemp-counter* 10))))
       (if (nth-value 1 (find-symbol name package))
           (next)
           (values (intern name package))))))
 
 ;;; ---- the standard packages (the loader made them as it met their symbols)
 
-(defun %ensure-package (name nicknames use)
+(defun ensure-package (name nicknames use)
+  "Find or create the named package and add missing nicknames and use relationships."
   (let ((p (or (find-package name) (%raw-call %raw-make-package name))))
     (dolist (n nicknames)
       (unless (member n (%object-ref p 2) :test #'string=)
@@ -318,8 +369,8 @@
     (use-package use p)
     p))
 
-(%ensure-package "COMMON-LISP" '("CL") '())
-(%ensure-package "KEYWORD" '() '())
-(%ensure-package "COMMON-LISP-USER" '("CL-USER") '("COMMON-LISP"))
-(%ensure-package "DJOS-SYSTEM" '("SYS") '("COMMON-LISP"))
+(ensure-package "COMMON-LISP" '("CL") '())
+(ensure-package "KEYWORD" '() '())
+(ensure-package "COMMON-LISP-USER" '("CL-USER") '("COMMON-LISP"))
+(ensure-package "DJOS-SYSTEM" '("SYS") '("COMMON-LISP"))
 (setq *package* (find-package "COMMON-LISP-USER"))

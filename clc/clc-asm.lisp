@@ -4,12 +4,15 @@
 (in-package "DJOS-CLC")
 
 (defun asm-fail (control &rest arguments)
+  "Signal an object-writer error, formatting CONTROL and ARGUMENTS with a prefix that
+distinguishes layout failures from LAP diagnostics."
   (error "CLC object writer: ~A" (apply #'format nil control arguments)))
 
 ;;; COFF (COFF.md; the layout LAP's WRITE-OBJECT-IMAGE produces for one .text section)
 
 (defun asm-object-bytes (items)
-  "The COFF object for the LAP ITEMS, as an (UNSIGNED-BYTE 8) vector."
+  "Assemble ITEMS into a single-section x86-64 COFF object and return its octets.
+Only REL32 relocations are supported; reject objects exceeding the 16-bit relocation count."
   (multiple-value-bind (code labels relocations) (lap:assemble items :relocatable t)
     (dolist (record relocations)
       (unless (eq (third record) :rel32)
@@ -81,7 +84,10 @@
 ;;; the file.  The kernel is position-independent: its code has no absolute label references, so
 ;;; the code assembled at 0 is the code at #x1000.
 
-(defun asm-round-up (n alignment) (* alignment (ceiling n alignment)))
+(defun asm-round-up (n alignment)
+  "Return the smallest multiple of positive ALIGNMENT not below N, for aligned file offsets and
+section sizes."
+  (* alignment (ceiling n alignment)))
 
 (defun asm-pe-bytes (items &key (entry :main) (image-base #x140000000) (subsystem :efi-application))
   "The PE32+ image of the program ITEMS whose entry point is the label ENTRY, as an octet vector."

@@ -6,17 +6,20 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defstruct (pathname (:constructor %make-pathname (host device directory name type version))
-                     (:conc-name %pathname-) (:predicate pathnamep) (:copier nil) (:print-object %print-pathname))
+(defstruct (pathname (:constructor build-pathname (host device directory name type version))
+                     (:conc-name pathname-slot-) (:predicate pathnamep) (:copier nil) (:print-object print-pathname))
+  "Physical or logical file designator split into host, device, directory, name, type and version."
   host device directory name type version)
 
 (defstruct (logical-pathname (:include pathname)
-                             (:constructor %make-logical-pathname (host device directory name type version))
-                             (:copier nil) (:print-object %print-pathname)))
+                             (:constructor make-logical-pathname (host device directory name type version))
+                             (:copier nil) (:print-object print-pathname))
+  "Pathname whose logical host selects the translation rules for a physical pathname.")
 
-(defvar %*logical-hosts* (make-hash-table :test 'equal) "logical host name -> translations")
+(defvar *logical-hosts* (make-hash-table :test 'equal) "logical host name -> translations")
 
-(defun %print-pathname (pathname stream)
+(defun print-pathname (pathname stream)
+  "Print a plain namestring or an escaped #P literal, checking round-trip equality in readable mode."
   ;; readably only when the namestring parses back to an equal pathname (".txt" is a name; a
   ;; namestring has no version, and directory (:RELATIVE) reads back as NIL)
   (when (and *print-readably*
@@ -26,7 +29,8 @@
       (progn (write-string "#P" stream) (prin1 (namestring pathname) stream))
       (write-string (namestring pathname) stream)))
 
-(defun %pathname-equal (a b)
+(defun pathname-equal (a b)
+  "Compare all six pathname components and whether the pathnames are logical."
   (and (equal (pathname-host a) (pathname-host b))
        (equal (pathname-device a) (pathname-device b))
        (equal (pathname-directory a) (pathname-directory b))
@@ -35,11 +39,13 @@
        (equal (pathname-version a) (pathname-version b))
        (eq (logical-pathname-p a) (logical-pathname-p b))))
 
-(defvar *default-pathname-defaults* (%make-pathname nil nil '(:absolute) nil nil nil))
+(defvar *default-pathname-defaults* (build-pathname nil nil '(:absolute) nil nil nil)
+  "Default pathname for merging incomplete file specifications, initially the root directory.")
 
 ;;; ---- parsing
 
-(defun %split-string (string separator)
+(defun split-string (string separator)
+  "Split STRING at each occurrence of SEPARATOR, retaining empty fields."
   (let ((parts '()) (start 0))
     (dotimes (i (length string))
       (when (char= (char string i) separator)
@@ -48,23 +54,25 @@
     (push (subseq string start) parts)
     (nreverse parts)))
 
-(defun %wild-word (word &optional (inferiors-allowed nil))
+(defun wild-word (word &optional (inferiors-allowed nil))
+  "Convert a single star to :WILD and, when allowed, a double star to :WILD-INFERIORS."
   (cond ((string= word "*") :wild)
         ((and inferiors-allowed (string= word "**")) :wild-inferiors)
         (t word)))
 
-(defun %parse-physical-namestring (string)
+(defun parse-physical-namestring (string)
+  "Parse slash-separated directories, parent markers and a final name and optional extension."
   (if (string= string "")
-      (%make-pathname nil nil nil nil nil nil)
+      (build-pathname nil nil nil nil nil nil)
       (let* ((absolute (char= (char string 0) #\/))
-             (parts (%split-string (if absolute (subseq string 1) string) #\/))
+             (parts (split-string (if absolute (subseq string 1) string) #\/))
              (file (car (last parts)))
              (directories '()))
         (dolist (d (butlast parts))
           (cond ((string= d "") nil)
                 ((string= d ".") nil)
                 ((string= d "..") (push :up directories))
-                (t (push (%wild-word d t) directories))))
+                (t (push (wild-word d t) directories))))
         (let ((directory (cond (absolute (cons :absolute (nreverse directories)))
                                (directories (cons :relative (nreverse directories)))
                                (t nil)))
@@ -74,21 +82,23 @@
                 ((string= file ".") nil)
                 (t (let ((dot (position #\. file :from-end t)))
                      (if (and dot (> dot 0))
-                         (setq name (%wild-word (subseq file 0 dot)) type (%wild-word (subseq file (+ dot 1))))
-                         (setq name (%wild-word file))))))
-          (%make-pathname nil nil directory name type nil)))))
+                         (setq name (wild-word (subseq file 0 dot)) type (wild-word (subseq file (+ dot 1))))
+                         (setq name (wild-word file))))))
+          (build-pathname nil nil directory name type nil)))))
 
-(defun %logical-host-prefix (string)
+(defun logical-host-prefix (string)
+  "Return the uppercase host before a colon if it has registered translations."
   ;; the logical host named before a colon, if it is defined
   (let ((colon (position #\: string)))
     (and colon
          (let ((host (string-upcase (subseq string 0 colon))))
-           (and (nth-value 1 (gethash host %*logical-hosts*)) host)))))
+           (and (nth-value 1 (gethash host *logical-hosts*)) host)))))
 
-(defun %parse-logical-namestring (string host)
+(defun parse-logical-namestring (string host)
+  "Parse uppercase logical components for HOST, including semicolon directories and a version."
   (let* ((colon (position #\: string))
          (rest (string-upcase (if colon (subseq string (+ colon 1)) string)))
-         (parts (%split-string rest #\;))
+         (parts (split-string rest #\;))
          (file (car (last parts)))
          ;; no directory is the root, as for any directory without a leading ; (CLHS 19.3.1)
          (directory (list :absolute)))
@@ -96,18 +106,19 @@
       (setq directory (if (string= (first parts) "") (list :relative) (list :absolute)))
       (dolist (d (butlast parts))
         (unless (string= d "")
-          (setq directory (append directory (list (%wild-word d t)))))))
-    (let* ((fields (%split-string file #\.))
-           (name (if (string= (first fields) "") nil (%wild-word (first fields))))
-           (type (and (cdr fields) (%wild-word (second fields))))
+          (setq directory (append directory (list (wild-word d t)))))))
+    (let* ((fields (split-string file #\.))
+           (name (if (string= (first fields) "") nil (wild-word (first fields))))
+           (type (and (cdr fields) (wild-word (second fields))))
            (version (and (cddr fields)
                          (let ((v (third fields)))
                            (cond ((string= v "*") :wild)
                                  ((string-equal v "NEWEST") :newest)
                                  (t (parse-integer v)))))))
-      (%make-logical-pathname host nil directory name type version))))
+      (make-logical-pathname host nil directory name type version))))
 
 (defun parse-namestring (thing &optional host (defaults *default-pathname-defaults*) &key (start 0) end junk-allowed)
+  "Return the pathname designated by THING and the index following the parsed input."
   (declare (ignore defaults junk-allowed))
   (cond ((pathnamep thing) (values thing start))
         ((streamp thing) (values (pathname thing) start))
@@ -115,11 +126,12 @@
                   (end (or end (length string)))
                   (part (subseq string start end))
                   (logical (or (and host (stringp host) (string-upcase host))
-                               (%logical-host-prefix part))))
-             (values (if logical (%parse-logical-namestring part logical) (%parse-physical-namestring part))
+                               (logical-host-prefix part))))
+             (values (if logical (parse-logical-namestring part logical) (parse-physical-namestring part))
                      end)))))
 
 (defun pathname (designator)
+  "Resolve a pathname, namestring, file stream or synonym stream to a pathname."
   (cond ((pathnamep designator) designator)
         ((typep designator 'file-stream) (pathname (file-stream-pathname designator)))
         ((typep designator 'synonym-stream) (pathname (symbol-value (synonym-stream-symbol designator))))
@@ -127,51 +139,58 @@
         (t (error 'type-error :datum designator :expected-type '(or pathname string file-stream)))))
 
 (defun logical-pathname (designator)
+  "Parse a host-qualified logical name or require DESIGNATOR to denote a logical pathname."
   (let ((p (if (stringp designator)
                (let ((host (subseq designator 0 (or (position #\: designator)
                                                     ;; no host: not a logical pathname namestring
                                                     (error 'type-error :datum designator :expected-type 'logical-pathname)))))
-                 (%parse-logical-namestring designator (string-upcase host)))
+                 (parse-logical-namestring designator (string-upcase host)))
                (pathname designator))))
     (unless (logical-pathname-p p) (error 'type-error :datum designator :expected-type 'logical-pathname))
     p))
 
 ;;; ---- namestrings
 
-(defun %component-string (x)
+(defun component-string (x)
+  "Render wildcard and parent directory markers as namestring text, leaving strings unchanged."
   (cond ((eq x :wild) "*")
         ((eq x :wild-inferiors) "**")
         ((member x '(:up :back)) "..")
         (t x)))
 
 (defun namestring (pathname)
+  "Combine the directory and file namestrings, prefixing the host for a logical pathname."
   (let ((p (pathname pathname)))
     (if (logical-pathname-p p)
         (concatenate 'string (pathname-host p) ":" (directory-namestring p) (file-namestring p))
         (concatenate 'string (directory-namestring p) (file-namestring p)))))
 
 (defun directory-namestring (pathname)
+  "Render just the directory, using semicolons for logical and slashes for physical paths."
   (let* ((p (pathname pathname)) (d (pathname-directory p)) (logical (logical-pathname-p p))
          (separator (if logical ";" "/")))
     (with-output-to-string (s)
       (when d
         (when (eq (car d) (if logical :relative :absolute)) (write-string separator s))
-        (dolist (c (cdr d)) (write-string (%component-string c) s) (write-string separator s))))))
+        (dolist (c (cdr d)) (write-string (component-string c) s) (write-string separator s))))))
 
 (defun file-namestring (pathname)
+  "Render the name and type, including the version when present on a logical pathname."
   (let ((p (pathname pathname)))
     (with-output-to-string (s)
-      (when (pathname-name p) (write-string (%component-string (pathname-name p)) s))
-      (when (pathname-type p) (write-char #\. s) (write-string (%component-string (pathname-type p)) s))
+      (when (pathname-name p) (write-string (component-string (pathname-name p)) s))
+      (when (pathname-type p) (write-char #\. s) (write-string (component-string (pathname-type p)) s))
       (when (and (logical-pathname-p p) (pathname-version p))
         (write-char #\. s)
         (let ((v (pathname-version p)))
           (write-string (cond ((eq v :wild) "*") ((eq v :newest) "NEWEST") (t (princ-to-string v))) s))))))
 
 (defun host-namestring (pathname)
+  "Return the logical host name or an empty string for a physical pathname."
   (let ((p (pathname pathname))) (if (logical-pathname-p p) (pathname-host p) "")))
 
 (defun enough-namestring (pathname &optional (defaults *default-pathname-defaults*))
+  "Use a relative directory when DEFAULTS supplies a matching absolute prefix on the same host."
   (let* ((p (pathname pathname)) (d (pathname defaults))
          (pd (pathname-directory p)) (dd (pathname-directory d)))
     (if (and (eq (car pd) :absolute) (eq (car dd) :absolute)
@@ -182,51 +201,62 @@
 
 ;;; ---- construction and merging
 
-(defun %normalize-directory (d)
+(defun normalize-directory (d)
+  "Expand a string or :WILD directory shorthand into an absolute directory list."
   (cond ((stringp d) (list :absolute d))
         ((eq d :wild) (list :absolute :wild-inferiors))
         (t d)))
 
-(defun %case-convert (x case)
+(defun case-convert (x case)
+  "For :COMMON, swap uniform upper and lower case in pathname components and retain mixed case."
   ;; :COMMON: all-uppercase means the customary (lower) case of this file system, and conversely
   (cond ((not (eq case :common)) x)
         ((stringp x) (cond ((every (lambda (c) (not (lower-case-p c))) x) (string-downcase x))
                            ((every (lambda (c) (not (upper-case-p c))) x) (string-upcase x))
                            (t x)))
-        ((consp x) (mapcar (lambda (c) (%case-convert c case)) x))
+        ((consp x) (mapcar (lambda (c) (case-convert c case)) x))
         (t x)))
 
 (defun make-pathname (&key (host nil host-p) (device nil device-p) (directory nil directory-p)
                         (name nil name-p) (type nil type-p) (version nil version-p)
                         defaults (case :local))
+  "Construct a physical or logical pathname, taking unspecified components from DEFAULTS."
   (let* ((defaults (if defaults (pathname defaults) nil))
          (host (if host-p host (and defaults (pathname-host defaults))))
-         (logical (or (and (stringp host) (nth-value 1 (gethash (string-upcase host) %*logical-hosts*)))
+         (logical (or (and (stringp host) (nth-value 1 (gethash (string-upcase host) *logical-hosts*)))
                       (and (not host-p) defaults (logical-pathname-p defaults))))
-         (make (if logical #'%make-logical-pathname #'%make-pathname)))
+         (make (if logical #'make-logical-pathname #'build-pathname)))
     (funcall make
              (if (and logical (stringp host)) (string-upcase host) host)
              (if device-p device (and defaults (pathname-device defaults)))
-             (%case-convert (%normalize-directory (if directory-p directory (and defaults (pathname-directory defaults)))) case)
-             (%case-convert (if name-p name (and defaults (pathname-name defaults))) case)
-             (%case-convert (if type-p type (and defaults (pathname-type defaults))) case)
+             (case-convert (normalize-directory (if directory-p directory (and defaults (pathname-directory defaults)))) case)
+             (case-convert (if name-p name (and defaults (pathname-name defaults))) case)
+             (case-convert (if type-p type (and defaults (pathname-type defaults))) case)
              (if version-p version (and defaults (pathname-version defaults))))))
 
 (defun pathname-host (pathname &key (case :local))
-  (%case-convert (%pathname-host (pathname pathname)) case))
+  "Return the host component of a pathname designator in the requested case."
+  (case-convert (pathname-slot-host (pathname pathname)) case))
 (defun pathname-device (pathname &key (case :local))
+  "Return :UNSPECIFIC for a logical path or the physical device in the requested case."
   ;; a logical pathname has no device (CLHS 19.3.2.1)
   (let ((p (pathname pathname)))
-    (if (logical-pathname-p p) :unspecific (%case-convert (%pathname-device p) case))))
+    (if (logical-pathname-p p) :unspecific (case-convert (pathname-slot-device p) case))))
 (defun pathname-directory (pathname &key (case :local))
-  (%case-convert (%pathname-directory (pathname pathname)) case))
+  "Return the directory component with its strings converted to the requested case."
+  (case-convert (pathname-slot-directory (pathname pathname)) case))
 (defun pathname-name (pathname &key (case :local))
-  (%case-convert (%pathname-name (pathname pathname)) case))
+  "Return the file name component without its type, in the requested case."
+  (case-convert (pathname-slot-name (pathname pathname)) case))
 (defun pathname-type (pathname &key (case :local))
-  (%case-convert (%pathname-type (pathname pathname)) case))
-(defun pathname-version (pathname) (%pathname-version (pathname pathname)))
+  "Return the file type component in local or common case."
+  (case-convert (pathname-slot-type (pathname pathname)) case))
+(defun pathname-version (pathname)
+  "Return the version component of a pathname designator."
+  (pathname-slot-version (pathname pathname)))
 
-(defun %merge-directories (directory default)
+(defun merge-directories (directory default)
+  "Extend DEFAULT by a relative DIRECTORY, cancelling a preceding named directory for :BACK."
   (if (and (consp directory) (eq (car directory) :relative) (consp default))
       (let ((result (reverse default)))
         (dolist (c (cdr directory))
@@ -237,17 +267,18 @@
       (or directory default)))
 
 (defun merge-pathnames (pathname &optional (defaults *default-pathname-defaults*) (default-version :newest))
+  "Fill missing components from DEFAULTS, resolving relative directories and defaulting the version."
   (let* ((defaults (pathname defaults))
          (p (if (pathnamep pathname)
                 pathname
                 (parse-namestring pathname (and (logical-pathname-p defaults) (pathname-host defaults)) defaults)))
          (make (if (or (logical-pathname-p p) (and (null (pathname-host p)) (logical-pathname-p defaults)))
-                   #'%make-logical-pathname
-                   #'%make-pathname)))
+                   #'make-logical-pathname
+                   #'build-pathname)))
     (funcall make
              (or (pathname-host p) (pathname-host defaults))
              (or (pathname-device p) (pathname-device defaults))
-             (%merge-directories (pathname-directory p) (pathname-directory defaults))
+             (merge-directories (pathname-directory p) (pathname-directory defaults))
              (or (pathname-name p) (pathname-name defaults))
              (or (pathname-type p) (pathname-type defaults))
              ;; a pathname with a name keeps its own version; DEFAULT-VERSION fills a gap (CLHS)
@@ -258,6 +289,7 @@
 ;;; ---- wildcards
 
 (defun wild-pathname-p (pathname &optional field-key)
+  "Test the selected pathname field or the pathname as a whole for wildcard components."
   (let ((p (pathname pathname)))
     (flet ((wild (x) (or (member x '(:wild :wild-inferiors)) (and (stringp x) (find #\* x)))))
       (if field-key
@@ -269,7 +301,8 @@
           (or (wild-pathname-p p :name) (wild-pathname-p p :type) (wild-pathname-p p :directory)
               (wild-pathname-p p :version))))))
 
-(defun %glob-match (pattern string)
+(defun glob-match (pattern string)
+  "Match STRING case-insensitively and return success and the substrings captured by stars."
   ;; (values matched pieces): "*" in PATTERN matches any characters, the pieces are what it matched
   (labels ((walk (p-index si pieces)
              (cond ((= p-index (length pattern)) (if (= si (length string)) (values t (reverse pieces)) nil))
@@ -282,13 +315,15 @@
                    (t nil))))
     (walk 0 0 '())))
 
-(defun %component-match (component pattern)
+(defun component-match (component pattern)
+  "Match one component and return success and wildcard captures, treating NIL as unrestricted."
   ;; (values matched pieces)
   (cond ((or (null pattern) (eq pattern :wild)) (values t (if (null pattern) '() (list component))))
-        ((and (stringp pattern) (stringp component)) (%glob-match pattern component))
+        ((and (stringp pattern) (stringp component)) (glob-match pattern component))
         (t (values (equal component pattern) '()))))
 
-(defun %directory-match (directory pattern)
+(defun directory-match (directory pattern)
+  "Match directory lists and return captured components, including sequences for :WILD-INFERIORS."
   (cond ((null pattern) (values t '()))
         ((null directory) (values (equal pattern '(:absolute :wild-inferiors)) '()))
         ((not (eq (car directory) (car pattern))) nil)
@@ -300,20 +335,22 @@
                                    (walk (nthcdr k ds) (cdr ps) (cons (subseq ds 0 k) pieces))
                                  (when ok (return (values t found))))))
                             ((null ds) nil)
-                            (t (multiple-value-bind (ok found) (%component-match (car ds) (car ps))
+                            (t (multiple-value-bind (ok found) (component-match (car ds) (car ps))
                                  (and ok (walk (cdr ds) (cdr ps) (append (reverse found) pieces))))))))
              (walk (cdr directory) (cdr pattern) '())))))
 
 (defun pathname-match-p (pathname wildcard)
+  "Check directory, name, type and version against WILDCARD without comparing host or device."
   (let ((p (pathname pathname)) (w (pathname wildcard)))
-    (and (%directory-match (pathname-directory p) (pathname-directory w))
-         (%component-match (pathname-name p) (pathname-name w))
-         (%component-match (pathname-type p) (pathname-type w))
+    (and (directory-match (pathname-directory p) (pathname-directory w))
+         (component-match (pathname-name p) (pathname-name w))
+         (component-match (pathname-type p) (pathname-type w))
          (or (null (pathname-version w)) (member (pathname-version w) '(:wild :newest))
              (eql (pathname-version p) (pathname-version w)))
          t)))
 
-(defun %fill-wild (pattern pieces)
+(defun fill-wild (pattern pieces)
+  "Substitute successive PIECES into wildcard positions and return the result and unused pieces."
   ;; PATTERN with each * (or :WILD) replaced by the next of PIECES; (values result rest)
   (cond ((eq pattern :wild) (values (if pieces (car pieces) nil) (cdr pieces)))
         ((and (stringp pattern) (find #\* pattern))
@@ -326,11 +363,12 @@
         (t (values pattern pieces))))
 
 (defun translate-pathname (source from-wildcard to-wildcard &key)
+  "Transfer wildcard captures from matching SOURCE against FROM-WILDCARD into TO-WILDCARD."
   (let* ((s (pathname source)) (from (pathname from-wildcard)) (to (pathname to-wildcard)))
-    (multiple-value-bind (ok dir-pieces) (%directory-match (pathname-directory s) (pathname-directory from))
+    (multiple-value-bind (ok dir-pieces) (directory-match (pathname-directory s) (pathname-directory from))
       (unless ok (error "~S does not match ~S." source from-wildcard))
-      (multiple-value-bind (ok1 name-pieces) (%component-match (pathname-name s) (pathname-name from))
-        (multiple-value-bind (ok2 type-pieces) (%component-match (pathname-type s) (pathname-type from))
+      (multiple-value-bind (ok1 name-pieces) (component-match (pathname-name s) (pathname-name from))
+        (multiple-value-bind (ok2 type-pieces) (component-match (pathname-type s) (pathname-type from))
           (unless (and ok1 ok2) (error "~S does not match ~S." source from-wildcard))
           (let ((directory
                   (let ((to-dir (pathname-directory to)))
@@ -341,36 +379,40 @@
                                        (cond ((eq c :wild-inferiors)
                                               (let ((piece (pop pieces)))
                                                 (dolist (x (if (listp piece) piece (list piece))) (push x result))))
-                                             (t (multiple-value-bind (v rest) (%fill-wild c pieces)
+                                             (t (multiple-value-bind (v rest) (fill-wild c pieces)
                                                   (setq pieces rest) (push v result))))))))))))
-            (funcall (if (logical-pathname-p to) #'%make-logical-pathname #'%make-pathname)
+            (funcall (if (logical-pathname-p to) #'make-logical-pathname #'build-pathname)
                      (pathname-host to) (pathname-device to) directory
-                     (if (pathname-name to) (%fill-wild (pathname-name to) name-pieces) (pathname-name s))
-                     (if (pathname-type to) (%fill-wild (pathname-type to) type-pieces) (pathname-type s))
+                     (if (pathname-name to) (fill-wild (pathname-name to) name-pieces) (pathname-name s))
+                     (if (pathname-type to) (fill-wild (pathname-type to) type-pieces) (pathname-type s))
                      (let ((v (pathname-version to))) (if (member v '(nil :wild)) (pathname-version s) v)))))))))
 
 ;;; ---- logical pathname translations
 
 (defun logical-pathname-translations (host)
-  (multiple-value-bind (translations found) (gethash (string-upcase (string host)) %*logical-hosts*)
+  "Return the registered translation pairs for HOST or signal a type error for an unknown host."
+  (multiple-value-bind (translations found) (gethash (string-upcase (string host)) *logical-hosts*)
     (unless found (error 'type-error :datum host :expected-type 'logical-host))
     translations))
 
 (defun (setf logical-pathname-translations) (translations host)
+  "Register HOST and replace its translation rules with parsed source and target pathnames."
   (let ((host (string-upcase (string host))))
-    (setf (gethash host %*logical-hosts*) '())
-    (setf (gethash host %*logical-hosts*)
+    (setf (gethash host *logical-hosts*) '())
+    (setf (gethash host *logical-hosts*)
           (mapcar (lambda (entry)
-                    (list (if (stringp (first entry)) (%parse-logical-namestring (first entry) host) (first entry))
+                    (list (if (stringp (first entry)) (parse-logical-namestring (first entry) host) (first entry))
                           (pathname (second entry))))
                   translations))))
 
 (defun load-logical-pathname-translations (host)
-  (if (nth-value 1 (gethash (string-upcase host) %*logical-hosts*))
+  "Return NIL for an already registered host and signal an error if no translations are available."
+  (if (nth-value 1 (gethash (string-upcase host) *logical-hosts*))
       nil
       (error "No logical pathname translations for ~S." host)))
 
 (defun translate-logical-pathname (pathname &key)
+  "Apply the first matching host rule recursively and lowercase translated physical file components."
   (let ((p (pathname pathname)))
     (if (logical-pathname-p p)
         (let ((entry (find-if (lambda (e) (pathname-match-p p (first e)))
@@ -381,18 +423,20 @@
                 (translate-logical-pathname q)
                 ;; logical components are upper case; a physical file system's customary case is lower
                 (flet ((down (x) (if (stringp x) (string-downcase x) x)))
-                  (%make-pathname (%pathname-host q) (%pathname-device q)
-                                  (mapcar #'down (%pathname-directory q))
-                                  (down (%pathname-name q)) (down (%pathname-type q))
-                                  (%pathname-version q))))))
+                  (build-pathname (pathname-slot-host q) (pathname-slot-device q)
+                                  (mapcar #'down (pathname-slot-directory q))
+                                  (down (pathname-slot-name q)) (down (pathname-slot-type q))
+                                  (pathname-slot-version q))))))
         p)))
 
 ;;; ---- the volume in memory
 
-(defvar %*files* (make-hash-table :test 'equal) "namestring -> (contents . write-date)")
-(defvar %*file-clock* 3900000000)
+(defvar *files* (make-hash-table :test 'equal) "namestring -> (contents . write-date)")
+(defvar *file-clock* 3900000000
+  "Counter supplying successive write dates for files on the in-memory volume.")
 
-(defun %file-key (pathname)
+(defun file-key (pathname)
+  "Merge and translate PATHNAME into a physical namestring, rejecting wildcard paths."
   (let ((p (translate-logical-pathname (merge-pathnames pathname))))
     (when (wild-pathname-p p) (error 'file-error :pathname pathname))
     (namestring p)))
@@ -409,7 +453,7 @@
 ;;;   :FILES rest recursive  -> the rests of the files in a directory (and its subdirectories)
 ;;;   :OPERATIONS rest       -> the operations below the volume does itself (D90; REST is ignored)
 ;;; and, files by range (D90), done by the volume when :OPERATIONS names them, else here over :ENTRY
-;;; and :STORE (%FILE-SIZE and the functions after it), so that callers see one protocol:
+;;; and :STORE (FILE-SIZE and the functions after it), so that callers see one protocol:
 ;;;   :SIZE rest                      -> the file's length in bytes, or NIL when there is no such file
 ;;;   :READ-RANGE rest offset count   -> an octet vector of the COUNT bytes from OFFSET (fewer at the
 ;;;                                      end of the file, none past it), or NIL when there is no file
@@ -419,165 +463,176 @@
 ;;;                                      is no such file
 ;;; Everything else is the volume in memory.
 
-(defvar %*mounts* '() "The mounted volumes: (mount-point . handler), longest mount point first.")
+(defvar *mounts* '() "The mounted volumes: (mount-point . handler), longest mount point first.")
 
-(defun %mount-of (key)
+(defun mount-of (key)
   "The mount (mount-point . handler) KEY lies under, or NIL."
   (find-if (lambda (m) (let ((point (car m)))
                          (and (>= (length key) (length point)) (string= point key :end2 (length point)))))
-           %*mounts*))
+           *mounts*))
 
-(defvar %*file-change-hooks* '()
+(defvar *file-change-hooks* '()
   "Functions (or their names) of a file key, called before the file changes: written, truncated,
 replaced, deleted or renamed (D93: the page cache forgets its pages).")
 
-(defun %file-changing (key)
-  (dolist (hook %*file-change-hooks*) (funcall hook key)))
+(defun file-changing (key)
+  "Notify each registered pre-change hook with the full file key."
+  (dolist (hook *file-change-hooks*) (funcall hook key)))
 
-(defun %mount-call (mount operation key &rest arguments)
+(defun mount-call (mount operation key &rest arguments)
+  "Notify change hooks for mutating operations and call the volume handler with a mount-relative key."
   (when (member operation '(:store :write-range :truncate :delete :rename))
-    (%file-changing key)
+    (file-changing key)
     (when (and (eq operation :rename) (stringp (first arguments)))
-      (%file-changing (concatenate 'string (car mount) (first arguments)))))
+      (file-changing (concatenate 'string (car mount) (first arguments)))))
   (apply (cdr mount) operation (subseq key (length (car mount))) arguments))
 
-(defun %file-entry (pathname)
-  (let* ((key (%file-key pathname)) (mount (%mount-of key)))
-    (if mount (%mount-call mount :entry key) (gethash key %*files*))))
+(defun file-entry (pathname)
+  "Retrieve the contents and write-date pair for PATHNAME from its volume, or NIL if absent."
+  (let* ((key (file-key pathname)) (mount (mount-of key)))
+    (if mount (mount-call mount :entry key) (gethash key *files*))))
 
-(defun %file-date (pathname)
+(defun file-date (pathname)
   "The write date of the file PATHNAME, or NIL if there is none; a mounted volume does not read the
 file for it."
-  (let* ((key (%file-key pathname)) (mount (%mount-of key)))
-    (if mount (%mount-call mount :date key) (cdr (gethash key %*files*)))))
+  (let* ((key (file-key pathname)) (mount (mount-of key)))
+    (if mount (mount-call mount :date key) (cdr (gethash key *files*)))))
 
-(defun %store-file (key contents)
+(defun store-file (key contents)
   "Creates or replaces the file KEY with CONTENTS (a string, or a vector of bytes)."
-  (let ((mount (%mount-of key)))
+  (let ((mount (mount-of key)))
     (if mount
-        (%mount-call mount :store key contents)
-        (progn (%file-changing key)
-               (setf (gethash key %*files*) (cons contents (setq %*file-clock* (+ %*file-clock* 1))))))))
+        (mount-call mount :store key contents)
+        (progn (file-changing key)
+               (setf (gethash key *files*) (cons contents (setq *file-clock* (+ *file-clock* 1))))))))
 
 ;;; Files by range (D90): a volume's own operations, or the same done over :ENTRY and :STORE
 
-(defun %native-operation-p (mount operation)
+(defun native-operation-p (mount operation)
   "True when the volume of MOUNT does OPERATION (:SIZE, :READ-RANGE, ...) itself."
   (and mount (member operation (funcall (cdr mount) :operations "")) t))
 
-(defun %octet-subseq (octets start end)
+(defun octet-subseq (octets start end)
   "A fresh octet vector of the bytes of OCTETS from START to END (copied by REPLACE, not by SUBSEQ's
 list of the elements)."
   (replace (make-array (- end start) :element-type '(unsigned-byte 8)) octets :start2 start :end2 end))
 
-(defun %entry-octets (key mount)
+(defun entry-octets (key mount)
   "The bytes of the file KEY on MOUNT (NIL: the volume in memory), an octet vector, or NIL when there
 is no such file."
-  (let ((entry (if mount (%mount-call mount :entry key) (gethash key %*files*))))
-    (and entry (%contents-octets (car entry)))))
+  (let ((entry (if mount (mount-call mount :entry key) (gethash key *files*))))
+    (and entry (contents-octets (car entry)))))
 
-(defun %file-size (key)
+(defun file-size (key)
   "The length in bytes of the file KEY, or NIL when there is none."
-  (let ((mount (%mount-of key)))
-    (if (%native-operation-p mount :size)
-        (%mount-call mount :size key)
-        (let ((octets (%entry-octets key mount))) (and octets (length octets))))))
+  (let ((mount (mount-of key)))
+    (if (native-operation-p mount :size)
+        (mount-call mount :size key)
+        (let ((octets (entry-octets key mount))) (and octets (length octets))))))
 
-(defun %file-read-range (key offset count)
+(defun file-read-range (key offset count)
   "The COUNT bytes of the file KEY from OFFSET, an octet vector (shorter at the end of the file), or
 NIL when there is no such file."
-  (let ((mount (%mount-of key)))
-    (if (%native-operation-p mount :read-range)
-        (%mount-call mount :read-range key offset count)
-        (let ((octets (%entry-octets key mount)))
+  (let ((mount (mount-of key)))
+    (if (native-operation-p mount :read-range)
+        (mount-call mount :read-range key offset count)
+        (let ((octets (entry-octets key mount)))
           (and octets
                (let* ((start (min offset (length octets))) (end (min (length octets) (+ offset count))))
-                 (%octet-subseq octets start end)))))))
+                 (octet-subseq octets start end)))))))
 
-(defun %file-write-range (key offset octets)
+(defun file-write-range (key offset octets)
   "Writes the octet vector OCTETS into the file KEY at OFFSET, making the file longer when they reach
 past its end (zeros in a gap) and creating it when there is none."
-  (let ((mount (%mount-of key)))
-    (if (%native-operation-p mount :write-range)
-        (%mount-call mount :write-range key offset octets)
-        (let* ((old (or (%entry-octets key mount) (make-array 0 :element-type '(unsigned-byte 8))))
+  (let ((mount (mount-of key)))
+    (if (native-operation-p mount :write-range)
+        (mount-call mount :write-range key offset octets)
+        (let* ((old (or (entry-octets key mount) (make-array 0 :element-type '(unsigned-byte 8))))
                (end (+ offset (length octets)))
                (new (if (> end (length old))
                         (replace (make-array end :element-type '(unsigned-byte 8) :initial-element 0) old)
-                        (%octet-subseq old 0 (length old)))))
+                        (octet-subseq old 0 (length old)))))
           (replace new octets :start1 offset)
-          (%store-file key new)))
+          (store-file key new)))
     t))
 
-(defun %file-truncate (key size)
+(defun file-truncate (key size)
   "Makes the file KEY SIZE bytes long, cutting it or adding zeros; NIL when there is no such file."
-  (let ((mount (%mount-of key)))
-    (if (%native-operation-p mount :truncate)
-        (%mount-call mount :truncate key size)
-        (let ((old (%entry-octets key mount)))
+  (let ((mount (mount-of key)))
+    (if (native-operation-p mount :truncate)
+        (mount-call mount :truncate key size)
+        (let ((old (entry-octets key mount)))
           (when old
             (let ((new (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
               (replace new old)
-              (%store-file key new)
+              (store-file key new)
               t))))))
 
 (defun probe-file (pathspec)
+  "Return a resolved pathname for an existing file or directory, otherwise NIL."
   ;; a directory exists on the volume in memory once it is made or holds a file (Quicklisp's setup
   ;; asks whether its dists/ exists); a mounted volume knows its own
   (let ((p (translate-logical-pathname (merge-pathnames pathspec))))
-    (cond ((%file-date p) (parse-namestring (%file-key p)))
+    (cond ((file-date p) (parse-namestring (file-key p)))
           ((and (null (pathname-name p)) (null (pathname-type p)) (not (wild-pathname-p p)))
-           (if (%directory-exists-p (namestring p)) p nil))
+           (if (directory-exists-p (namestring p)) p nil))
           (t nil))))
 
 (defun truename (pathspec)
+  "Resolve an existing file or directory or signal FILE-ERROR if it cannot be found."
   (or (probe-file pathspec) (error 'file-error :pathname pathspec)))
 
 (defun file-write-date (pathspec)
-  (or (%file-date pathspec) (progn (truename pathspec) nil)))
+  "Return the recorded write date, checking existence if no date is available."
+  (or (file-date pathspec) (progn (truename pathspec) nil)))
 
 (defun file-author (pathspec)
+  "Check that PATHSPEC exists and return NIL because authorship is not recorded."
   (truename pathspec)
   nil)
 
 (defun delete-file (filespec)
-  (let* ((key (%file-key filespec)) (mount (%mount-of key)))
+  "Remove the designated file from its volume and return T, signaling FILE-ERROR if absent."
+  (let* ((key (file-key filespec)) (mount (mount-of key)))
     (if mount
-        (unless (%mount-call mount :delete key) (error 'file-error :pathname filespec))
-        (progn (unless (nth-value 1 (gethash key %*files*)) (error 'file-error :pathname filespec))
-               (remhash key %*files*)))
+        (unless (mount-call mount :delete key) (error 'file-error :pathname filespec))
+        (progn (unless (nth-value 1 (gethash key *files*)) (error 'file-error :pathname filespec))
+               (remhash key *files*)))
     t))
 
 (defun rename-file (filespec new-name)
-  (let* ((old (%file-key filespec))
-         (entry (gethash old %*files*))
+  "Move a file, copying across volumes, and return the merged destination and old and new physical paths."
+  (let* ((old (file-key filespec))
+         (entry (gethash old *files*))
          (new-pathname (merge-pathnames new-name (truename filespec)))
-         (new (%file-key new-pathname))
-         (from (%mount-of old)) (to (%mount-of new)))
-    (cond ((and from (eq from to)) (%mount-call from :rename old (subseq new (length (car to)))))
+         (new (file-key new-pathname))
+         (from (mount-of old)) (to (mount-of new)))
+    (cond ((and from (eq from to)) (mount-call from :rename old (subseq new (length (car to)))))
           ((or from to)                 ; between volumes: copied, then deleted
-           (%store-file new (car (%file-entry old)))
+           (store-file new (car (file-entry old)))
            (delete-file old))
-          (t (remhash old %*files*)
-             (setf (gethash new %*files*) entry)))
+          (t (remhash old *files*)
+             (setf (gethash new *files*) entry)))
     (values new-pathname (parse-namestring old) (parse-namestring new))))
 
-(defvar %*directories* (make-hash-table :test 'equal) "directory namestrings made by ENSURE-DIRECTORIES-EXIST")
+(defvar *directories* (make-hash-table :test 'equal) "directory namestrings made by ENSURE-DIRECTORIES-EXIST")
 
-(defun %directory-exists-p (key)
+(defun directory-exists-p (key)
+  "Ask the owning volume about KEY or check for an explicit or implicit in-memory directory."
   ;; the root, a directory made, or one that holds a file; a mounted volume knows its own
-  (let ((mount (%mount-of key)))
-    (when mount (return-from %directory-exists-p (%mount-call mount :directory-p key))))
-  (or (string= key "/") (gethash key %*directories*)
+  (let ((mount (mount-of key)))
+    (when mount (return-from directory-exists-p (mount-call mount :directory-p key))))
+  (or (string= key "/") (gethash key *directories*)
       (block found
         (maphash (lambda (file entry)
                    (declare (ignore entry))
                    (when (and (> (length file) (length key)) (string= key file :end2 (length key)))
                      (return-from found t)))
-                 %*files*)
+                 *files*)
         nil)))
 
 (defun ensure-directories-exist (pathspec &key verbose)
+  "Create missing parent directories and return PATHSPEC and whether any directory was made."
   (when (wild-pathname-p (pathname pathspec)) (error 'file-error :pathname pathspec))
   (let* ((p (translate-logical-pathname (merge-pathnames pathspec)))
          (directory (pathname-directory p))
@@ -587,16 +642,17 @@ past its end (zeros in a gap) and creating it when there is none."
         (let ((key (namestring (make-pathname :host (pathname-host p) :device (pathname-device p)
                                               :directory (subseq directory 0 end)
                                               :name nil :type nil :version nil))))
-          (unless (%directory-exists-p key)
-            (let ((mount (%mount-of key)))
+          (unless (directory-exists-p key)
+            (let ((mount (mount-of key)))
               (if mount
-                  (%mount-call mount :make-directory key)
-                  (setf (gethash key %*directories*) t)))
+                  (mount-call mount :make-directory key)
+                  (setf (gethash key *directories*) t)))
             (setq created t)
             (when verbose (format *standard-output* "~&Creating directory: ~A~%" key))))))
     (values pathspec created)))
 
 (defun directory (pathspec &key)
+  "List matching files from memory and mounted volumes in namestring order."
   ;; :UP or :BACK after :ABSOLUTE or :WILD-INFERIORS names no directory (CLHS 19.2.2.4.3)
   (let ((dir (pathname-directory (merge-pathnames pathspec))))
     (when (and (consp dir)
@@ -607,7 +663,7 @@ past its end (zeros in a gap) and creating it when there is none."
     (maphash (lambda (key entry)
                (declare (ignore entry))
                (when (pathname-match-p key pattern) (push (parse-namestring key) result)))
-             %*files*)
+             *files*)
     ;; a mounted volume lists the directory the pattern starts in (its subdirectories too, when a
     ;; directory component is wild); a pattern above the mount point lists the whole volume
     (let* ((directory (pathname-directory pattern))
@@ -618,10 +674,10 @@ past its end (zeros in a gap) and creating it when there is none."
                       '()))
            (start (format nil "/~{~A/~}" fixed))
            (recursive (and (consp directory) (< (length fixed) (length (cdr directory))))))
-      (dolist (mount %*mounts*)
+      (dolist (mount *mounts*)
         (let ((point (car mount)))
           (cond ((and (>= (length start) (length point)) (string= point start :end2 (length point)))
-                 (dolist (rest (%mount-call mount :files start recursive))
+                 (dolist (rest (mount-call mount :files start recursive))
                    (let ((key (concatenate 'string point rest)))
                      (when (pathname-match-p key pattern) (push (parse-namestring key) result)))))
                 ((and (> (length point) (length start)) (string= start point :end1 (length start)))
@@ -631,12 +687,13 @@ past its end (zeros in a gap) and creating it when there is none."
     (sort result #'string< :key #'namestring)))
 
 (defun user-homedir-pathname (&optional host)
+  "Return the absolute /home/ directory pathname regardless of HOST."
   (declare (ignore host))
-  (%make-pathname nil nil '(:absolute "home") nil nil nil))
+  (build-pathname nil nil '(:absolute "home") nil nil nil))
 
 ;;; ---- file streams
 
-(defun %utf-8-decode-at (data start end)
+(defun utf-8-decode-at (data start end)
   "The character whose UTF-8 encoding starts at START in DATA, a vector of bytes, and the number of
 bytes it takes; a byte that does not start a complete sequence is the character of its code."
   (let* ((b (aref data start))
@@ -651,12 +708,12 @@ bytes it takes; a byte that does not start a complete sequence is the character 
             (setq code (logior (ash code 6) (logand (aref data k) #x3F))))
           (values (code-char code) n)))))
 
-(defun %file-stream-contents (data)
+(defun file-stream-contents (data)
   "What closing a file stream stores of its DATA: a string if it holds characters only, an octet vector
 if bytes only (a mounted volume takes it as it is), else a simple vector."
   (cond ((%octet-data data)                ; a byte stream's data: its octets, copied
          (replace (make-array (length data) :element-type '(unsigned-byte 8)) data))
-        ((and (%array-p data) (eq (%array-element-type data) 'character)) ; a text stream's
+        ((and (array-header-p data) (eq (array-header-element-type data) 'character)) ; a text stream's
          (replace (make-string (length data)) data))
         ((every #'characterp data) (coerce (subseq data 0) 'simple-string))
         ((every (lambda (e) (and (integerp e) (<= 0 e 255))) data)
@@ -666,9 +723,10 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
 (defun open (filespec &key (direction :input) (element-type 'character)
                            (if-exists nil if-exists-p) (if-does-not-exist nil if-does-not-exist-p)
                            (external-format :default))
+  "Open a buffered file stream under the requested direction and existence policies, or NIL when specified."
   (let* ((pathname (merge-pathnames filespec))
-         (key (%file-key pathname))
-         (entry (%file-entry pathname))
+         (key (file-key pathname))
+         (entry (file-entry pathname))
          ;; the default for version :NEWEST is :NEW-VERSION (CLHS OPEN)
          (if-exists (cond (if-exists-p if-exists)
                           ;; as given: merging supplies :NEWEST to any name
@@ -704,7 +762,7 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
                                                    ((and (null contents) bytes) '(unsigned-byte 8))
                                                    ((and text (or (null contents) (stringp contents))) 'character)
                                                    (t t)))))
-           (s (%make-file-stream)))
+           (s (make-file-stream)))
       (when entry (replace data (car entry)))
       (setf (file-stream-pathname s) (if (logical-pathname-p pathname) (pathname filespec) (parse-namestring key)) ; as given
             (file-stream-data s) data
@@ -720,10 +778,10 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
           (setf (stream-in s)
                 (lambda ()
                   (let ((i (file-stream-position s)))
-                    (if (< i (%array-fill-pointer data))
+                    (if (< i (array-header-fill-pointer data))
                         (let ((e (aref data i)))
                           (cond ((and text (integerp e))
-                                 (multiple-value-bind (c n) (%utf-8-decode-at data i (%array-fill-pointer data))
+                                 (multiple-value-bind (c n) (utf-8-decode-at data i (array-header-fill-pointer data))
                                    (setf (file-stream-position s) (+ i n) last n)
                                    c))
                                 (t (setf (file-stream-position s) (+ i 1) last 1)
@@ -735,38 +793,47 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
         (setf (stream-out s)
               (lambda (c)
                 (let ((i (file-stream-position s)))
-                  (if (< i (%array-fill-pointer data))
+                  (if (< i (array-header-fill-pointer data))
                       (setf (aref data i) c)
                       (vector-push-extend c data))
                   (setf (file-stream-position s) (+ i 1)
                         (file-stream-dirty s) t))))
         ;; created (or emptied) when opened, written back when closed
-        (unless entry (%store-file key "")))
+        (unless entry (store-file key "")))
       ;; :IF-DOES-NOT-EXIST :CREATE makes an empty file for a probe as well
       (when (and (eq direction :probe) (null entry))
-        (%store-file key ""))
+        (store-file key ""))
       (when (eq direction :probe) (setf (stream-open s) nil))
       (setf (stream-close-fn s)
             (lambda ()
               (when (member direction '(:output :io))
-                (%store-file key (%file-stream-contents data)))))
+                (store-file key (file-stream-contents data)))))
       s)))
 
 ;;; ---- loading and compiling files
 
-(defvar *load-pathname* nil)
-(defvar *load-truename* nil)
-(defvar *load-verbose* nil)
-(defvar *load-print* nil)
-(defvar *compile-file-pathname* nil)
-(defvar *compile-file-truename* nil)
-(defvar *compile-verbose* nil)
-(defvar *compile-print* nil)
+(defvar *load-pathname* nil
+  "Merged pathname dynamically bound while loading a named file.")
+(defvar *load-truename* nil
+  "Resolved physical pathname of the file currently being loaded.")
+(defvar *load-verbose* nil
+  "Default for the LOAD option that announces each named file.")
+(defvar *load-print* nil
+  "Default for printing the values of evaluated source forms during LOAD.")
+(defvar *compile-file-pathname* nil
+  "Merged input pathname dynamically bound during file compilation.")
+(defvar *compile-file-truename* nil
+  "Physical truename of the source file being compiled.")
+(defvar *compile-verbose* nil
+  "Default for announcing the source pathname when COMPILE-FILE starts.")
+(defvar *compile-print* nil
+  "Default PRINT argument of COMPILE-FILE, ignored by the source-preserving compiler.")
 
 (defun load (filespec &key (verbose *load-verbose*) (print *load-print*) (if-does-not-exist t) external-format)
+  "Evaluate forms from a stream or file, or link and run a named native FASL."
   (declare (ignore external-format))
   (if (streamp filespec)
-      (%load-stream filespec print)
+      (load-stream filespec print)
       (let ((pathname (merge-pathnames filespec)))
         (unless (probe-file pathname)
           (when (and (null (pathname-type pathname)) (probe-file (make-pathname :type "lisp" :defaults pathname)))
@@ -775,21 +842,22 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
             (if if-does-not-exist (error 'file-error :pathname pathname) nil)
             (let ((*load-pathname* pathname) (*load-truename* (truename pathname)))
               (when verbose (format t "~&; loading ~A~%" (namestring *load-truename*)))
-              (let ((contents (car (%file-entry pathname))))
-                (if (%native-fasl-p contents)
+              (let ((contents (car (file-entry pathname))))
+                (if (native-fasl-p contents)
                     ;; a native FASL (the compiler's COMPILE-FILE writes one): linked and run
-                    (funcall '%fasload-octets contents)
+                    (funcall 'fasload-octets contents)
                     ;; text (bytes are decoded as UTF-8 by the file stream)
-                    (with-open-file (s pathname) (%load-stream s print)))))))))
+                    (with-open-file (s pathname) (load-stream s print)))))))))
 
-(defun %native-fasl-p (contents)
+(defun native-fasl-p (contents)
   "Whether a file's CONTENTS are a native FASL: bytes beginning with the bundle magic LFB1."
   (let ((octets (%octet-data contents)))
     (and octets (>= (length contents) 4)
          (= (%octet-ref octets 0) 76) (= (%octet-ref octets 1) 70)
          (= (%octet-ref octets 2) 66) (= (%octet-ref octets 3) 49))))
 
-(defun %load-stream (stream print)
+(defun load-stream (stream print)
+  "Read and evaluate successive forms with local package and readtable bindings, optionally printing values."
   (let ((*package* *package*) (*readtable* *readtable*) (eof (list nil)))
     (do () (nil)
       (let ((form (read stream nil eof)))
@@ -798,15 +866,20 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
           (when print (format t "~&~{~S~^ ~}~%" values)))))))
 
 (defun compile-file-pathname (input-file &key output-file &allow-other-keys)
+  "Derive the output pathname by merging OUTPUT-FILE or replacing the input type with fasl."
   (if output-file
       (merge-pathnames output-file (merge-pathnames input-file))
       (make-pathname :type "fasl" :defaults (merge-pathnames input-file))))
 
-(defvar %*load-refs* nil)        ; object -> its %LOAD-REF, for the file being compiled
-(defvar %*in-progress* '())      ; objects being created or initialized, innermost first
-(defvar %*deferred* nil)         ; a cell: initializations waiting for the innermost of those
+(defvar *load-refs* nil
+  "Per-compilation EQ table mapping literal objects to their shared load references.")        ; object -> its LOAD-REF, for the file being compiled
+(defvar *in-progress* '()
+  "Literal objects currently being created or initialized, innermost first.")      ; objects being created or initialized, innermost first
+(defvar *deferred* nil
+  "Cell holding initializations that must wait for the current literal object.")         ; a cell: initializations waiting for the innermost of those
 
 (defun compile-file (input-file &key output-file (verbose *compile-verbose*) (print *compile-print*) external-format)
+  "Process compile-time effects and write loadable source forms, returning the output truename and status flags."
   ;; the output keeps the source (evaluated when loaded); compiling reads every form and does its
   ;; compile-time work: EVAL-WHEN (:COMPILE-TOPLEVEL) bodies, macro, package and special definitions
   (declare (ignore print external-format))
@@ -817,7 +890,7 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
          (*package* *package*) (*readtable* *readtable*)
          (eof (list nil)) (failure nil)
          ;; each literal object is created once per file
-         (%*load-refs* (make-hash-table :test 'eq)))
+         (*load-refs* (make-hash-table :test 'eq)))
     (when verbose (format t "~&; compiling ~A~%" (namestring *compile-file-truename*)))
     (with-open-file (in input)
       (with-open-file (out output :direction :output :if-exists :supersede)
@@ -825,41 +898,50 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
         (do () (nil)
           (let ((form (read in nil eof)))
             (when (eq form eof) (return))
-            (handler-case (%compile-time-effects form)
+            (handler-case (compile-time-effects form)
               (error (e) (setq failure t) (warn "~A" e)))
-            (%write-compiled-form (%load-time-form form) out)))))
+            (write-compiled-form (load-time-form form) out)))))
     (values (truename output) failure failure)))
 
 ;;; ---- literal objects in compiled files (CLHS 3.2.4.4, MAKE-LOAD-FORM)
 ;;; An object MAKE-LOAD-FORM describes is written as its creation form, then its initialization
-;;; form; its uses read back as #.(%LOADED-OBJECT n), the object the creation form made.  Each
+;;; form; its uses read back as #.(LOADED-OBJECT n), the object the creation form made.  Each
 ;;; initialization form follows its creation form at once unless it refers to an object still being
 ;;; created or initialized: then it waits until that object is done.
 
-(defstruct (%load-ref (:constructor %make-load-ref (index))
+(defstruct (load-ref (:constructor make-load-ref (index))
                       (:print-function (lambda (r s d) (declare (ignore d))
-                                         (format s "#.(DJOS-SYSTEM::%LOADED-OBJECT ~D)" (%load-ref-index r)))))
+                                         (format s "#.(DJOS-SYSTEM::LOADED-OBJECT ~D)" (load-ref-index r)))))
+  "Index of a saved object printed as a read-time reference for the loader."
   index)
 
-(defvar %*loaded-objects* (make-hash-table))
-(defvar %*load-ref-counter* 0)
-(defun %load-object (index object) (setf (gethash index %*loaded-objects*) object))
-(defun %loaded-object (index) (gethash index %*loaded-objects*))
+(defvar *loaded-objects* (make-hash-table)
+  "Table mapping load reference indices to reconstructed literal objects.")
+(defvar *load-ref-counter* 0
+  "Counter used to assign distinct indices to serialized literal objects.")
+(defun load-object (index object)
+  "Register and return OBJECT under INDEX for subsequent references during loading."
+  (setf (gethash index *loaded-objects*) object))
+(defun loaded-object (index)
+  "Look up a reconstructed literal by INDEX and return it and its presence flag."
+  (gethash index *loaded-objects*))
 
-(defun %needs-load-form-p (x)
-  (and (%instancep x) (not (packagep x)) (not (%array-p x))
-       (or (%standard-object-p x)
-           (and (%structure-p x)
-                (not (typep x '(or hash-table random-state stream readtable restart pathname %load-ref)))))))
+(defun needs-load-form-p (x)
+  "Identify instances whose reconstruction requires MAKE-LOAD-FORM rather than ordinary printing."
+  (and (instancep x) (not (packagep x)) (not (array-header-p x))
+       (or (standard-object-p x)
+           (and (structure-p x)
+                (not (typep x '(or hash-table random-state stream readtable restart pathname load-ref)))))))
 
 
-(defun %write-compiled-form (form out)
-  (let ((%*load-refs* (or %*load-refs* (make-hash-table :test 'eq))))
+(defun write-compiled-form (form out)
+  "Emit FORM with shared literal references, scheduling creation and initialization in dependency order."
+  (let ((*load-refs* (or *load-refs* (make-hash-table :test 'eq))))
     (flet ((emit (x)
              (let ((*print-circle* t) (*print-readably* nil))
                (prin1 x out) (terpri out))))
       (labels ((walk (x seen)
-                 (cond ((%needs-load-form-p x) (externalize x))
+                 (cond ((needs-load-form-p x) (externalize x))
                        ((consp x)
                         (if (gethash x seen)
                             x
@@ -880,50 +962,52 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
                        ((simple-vector-p x) (some (lambda (e) (mentions-p e objects seen)) x))
                        (t nil)))
                (initialize (x init)
-                 (let ((%*deferred* (list '())))
-                   (let ((%*in-progress* (cons x %*in-progress*)))
+                 (let ((*deferred* (list '())))
+                   (let ((*in-progress* (cons x *in-progress*)))
                      (emit (walk-form init)))
-                   (dolist (d (reverse (car %*deferred*))) (initialize (car d) (cdr d)))))
+                   (dolist (d (reverse (car *deferred*))) (initialize (car d) (cdr d)))))
                (externalize (x)
-                 (or (gethash x %*load-refs*)
+                 (or (gethash x *load-refs*)
                      (progn
-                       (when (member x %*in-progress* :test #'eq)
+                       (when (member x *in-progress* :test #'eq)
                          (error "The creation form of ~S needs ~S itself." x x))
                        (multiple-value-bind (create init) (make-load-form x)
-                         (let ((ref (%make-load-ref (setq %*load-ref-counter* (+ %*load-ref-counter* 1))))
-                               (outer %*deferred*)
+                         (let ((ref (make-load-ref (setq *load-ref-counter* (+ *load-ref-counter* 1))))
+                               (outer *deferred*)
                                (mine (list '())))
                            ;; objects the creation form needs come first; their waiting
                            ;; initializations go on MINE
-                           (let ((%*in-progress* (cons x %*in-progress*)) (%*deferred* mine))
-                             (emit `(%load-object ,(%load-ref-index ref) ,(walk-form create))))
-                           (setf (gethash x %*load-refs*) ref)
+                           (let ((*in-progress* (cons x *in-progress*)) (*deferred* mine))
+                             (emit `(load-object ,(load-ref-index ref) ,(walk-form create))))
+                           (setf (gethash x *load-refs*) ref)
                            (cond ((null init))
-                                 ((and outer (mentions-p init %*in-progress* (make-hash-table :test 'eq)))
+                                 ((and outer (mentions-p init *in-progress* (make-hash-table :test 'eq)))
                                   ;; it refers to an object still in the making: after that one
                                   (push (cons x init) (car outer)))
                                  (t (initialize x init)))
                            ;; what waited for X runs now, unless it still waits for an object in the making
                            (dolist (d (reverse (car mine)))
-                             (if (and outer (mentions-p (cdr d) %*in-progress* (make-hash-table :test 'eq)))
+                             (if (and outer (mentions-p (cdr d) *in-progress* (make-hash-table :test 'eq)))
                                  (push d (car outer))
                                  (initialize (car d) (cdr d))))
                            ref))))))
         (emit (walk-form form))))))
 
 
-(defun %load-time-form (form)
+(defun load-time-form (form)
+  "Keep load-time EVAL-WHEN bodies and discard other ones in top-level PROGN and EVAL-WHEN forms."
   ;; what loading the compiled file evaluates of a top-level FORM: an EVAL-WHEN without
   ;; :LOAD-TOPLEVEL is gone, one with it is its body (CLHS 3.2.3.1)
   (cond ((and (consp form) (eq (car form) 'eval-when))
          (if (or (member :load-toplevel (second form)) (member 'load (second form)))
-             `(progn ,@(mapcar #'%load-time-form (cddr form)))
+             `(progn ,@(mapcar #'load-time-form (cddr form)))
              '(progn)))
         ((and (consp form) (eq (car form) 'progn))
-         `(progn ,@(mapcar #'%load-time-form (cdr form))))
+         `(progn ,@(mapcar #'load-time-form (cdr form))))
         (t form)))
 
-(defun %compile-time-effects (form)
+(defun compile-time-effects (form)
+  "Evaluate compile-time EVAL-WHEN bodies and definitions needed by subsequent source forms."
   (when (consp form)
     (case (car form)
       ((eval-when) (when (or (member :compile-toplevel (second form)) (member 'compile (second form)))
@@ -931,4 +1015,4 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
       ((in-package defpackage defmacro defvar defparameter defconstant deftype defstruct defclass
         define-condition defsetf define-setf-expander define-symbol-macro define-modify-macro declaim)
        (eval form))
-      ((progn locally) (dolist (f (cdr form)) (%compile-time-effects f))))))
+      ((progn locally) (dolist (f (cdr form)) (compile-time-effects f))))))

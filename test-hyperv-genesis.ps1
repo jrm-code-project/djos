@@ -155,11 +155,11 @@ try {
             foreach ($b in $latin1.GetBytes($line + "`r")) { $pipe.Write([byte[]]@($b), 0, 1); $pipe.Flush(); Start-Sleep -Milliseconds 2 }
         }
         $start = $text.Length
-        Send-Com '(defun kc () (djos-system::%interrupt-count djos-system::%*console-vector*))'
+        Send-Com '(defun kc () (djos-system::interrupt-count djos-system::*console-vector*))'
         $p1 = Read-Until "`n* " $start 60
         Send-Com '(defparameter *c0* (kc))'
         $p2 = Read-Until "`n* " $p1 60
-        $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeText -Arguments @{ asciiText = '(list (- (kc) *c0*) djos-system::%*keyboard-routed*)' }
+        $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeText -Arguments @{ asciiText = '(list (- (kc) *c0*) djos-system::*keyboard-routed*)' }
         $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeKey -Arguments @{ keyCode = 13 }
         $p3 = Read-Until "`n* " $p2 60
         $r = $text.ToString().Substring([Math]::Max(0, $p2))
@@ -171,7 +171,7 @@ try {
             $text.ToString().Substring($from)
         }
         $mouse = Get-CimAssociatedInstance -InputObject $vmc -ResultClassName Msvm_SyntheticMouse
-        $r = Listener-Result '(and (mouse-start :width 1024 :height 768) (not (null djos-system::%*vmouse-channel*)))'
+        $r = Listener-Result '(and (mouse-start :width 1024 :height 768) (not (null djos-system::*vmouse-channel*)))'
         Check ($r -match '(?m)^T\r?$') 'the synthetic mouse negotiates SynthHID' $r
         if ($r -match '(?m)^T\r?$') {
             $null = Listener-Result '(defvar *events* nil)'

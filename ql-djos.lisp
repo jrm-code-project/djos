@@ -44,7 +44,7 @@
                    (when (and (> (length (pathname-directory p)) depth)
                               (equal (subseq (pathname-directory p) 0 depth) (pathname-directory directory)))
                      (note p))))
-               djos-system::%*directories*))
+               djos-system::*directories*))
     (sort entries #'string< :key #'namestring)))
 
 (defimplementation (delete-directory :for ql-impl::djos) (entry)

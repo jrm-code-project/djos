@@ -1,11 +1,13 @@
 ;;; mouse.lisp - one pointer from PS/2 relative packets (D124) or Hyper-V absolute reports (D127)
 ;;;
 ;;; One thread waits on the VMBus channel or drains the i8042 a hundred times a second
-;;; (%I8042-DRAIN, streams.lisp, which the console's reader shares).
+;;; (I8042-DRAIN, streams.lisp, which the console's reader shares).
 
 (in-package "DJOS-SYSTEM")
 
-(defstruct (%mouse (:constructor %make-mouse (width height)) (:copier nil))
+(defstruct (mouse (:constructor make-mouse (width height)) (:copier nil))
+  "Pointer state shared by the mouse reader and its hooks: bounded pixel coordinates, a button
+mask and a packet count. The PS/2 decoder also keeps its partial three-byte packet here."
   width height
   (x 0) (y 0)
   (buttons 0)                           ; bit 0 left, 1 right, 2 middle
@@ -16,38 +18,41 @@
   (run (list t))                        ; its car goes NIL to stop the thread
   (thread nil))
 
-(defvar %*mouse* nil "The active mouse, once MOUSE-START found one.")
+(defvar *mouse* nil "The active mouse, once MOUSE-START found one.")
 
-(defun %mouse-update (m x y buttons)
-  (incf (%mouse-packets m))
-  (setf (%mouse-x m) (max 0 (min (1- (%mouse-width m)) x))
-        (%mouse-y m) (max 0 (min (1- (%mouse-height m)) y))
-        (%mouse-buttons m) (logand buttons 7))
-  (dolist (hook (%mouse-hooks m))
-    (ignore-errors (funcall hook (%mouse-x m) (%mouse-y m) (%mouse-buttons m)))))
+(defun mouse-update (m x y buttons)
+  "Count a report, clamp the pointer to the screen and notify each hook of X, Y and the three low
+button bits, ignoring hook errors."
+  (incf (mouse-packets m))
+  (setf (mouse-x m) (max 0 (min (1- (mouse-width m)) x))
+        (mouse-y m) (max 0 (min (1- (mouse-height m)) y))
+        (mouse-buttons m) (logand buttons 7))
+  (dolist (hook (mouse-hooks m))
+    (ignore-errors (funcall hook (mouse-x m) (mouse-y m) (mouse-buttons m)))))
 
 ;;; Hyper-V SynthHID 2.0 over the VMBus pipe
 
-(defparameter %+vmouse-class+ '(#x9E #xB6 #xA8 #xCF #x4A #x5B #xC0 #x4C #xB9 #x8B #x8B #xA1 #xA1 #xF3 #xF9 #x5A))
-(defvar %*vmouse-channel* nil "The negotiated channel, kept across MOUSE-STOP until the next boot.")
+(defparameter +vmouse-class+ '(#x9E #xB6 #xA8 #xCF #x4A #x5B #xC0 #x4C #xB9 #x8B #x8B #xA1 #xA1 #xF3 #xF9 #x5A)
+  "VMBus class GUID in wire byte order for the Hyper-V synthetic mouse offer.")
+(defvar *vmouse-channel* nil "The negotiated channel, kept across MOUSE-STOP until the next boot.")
 
-(defun %vmouse-send (ch type size value)
+(defun vmouse-send (ch type size value)
   "Send a version request (four bytes) or device-info acknowledgement (one byte)."
-  (let ((p (+ (%vmbus-channel-packet ch) 16)))
+  (let ((p (+ (vmbus-channel-packet ch) 16)))
     (%mem-set32 p 1)                       ; PIPE_MESSAGE_DATA
     (%mem-set32 (+ p 4) (+ 8 size))
     (%mem-set32 (+ p 8) type)
     (%mem-set32 (+ p 12) size)
     (%mem-set32 (+ p 16) value)
     (%mem-set32 (+ p 20) 0)
-    (%vmbus-send ch 6 16 (+ 16 size))))
+    (vmbus-send ch 6 16 (+ 16 size))))
 
-(defun %vmouse-read (ch)
+(defun vmouse-read (ch)
   "Return the next SynthHID type, body address and byte count, or NIL for an empty ring.
 The body is valid until the next read. Skip completions and incomplete pipe messages."
-  (let ((p (+ (%vmbus-channel-packet ch) #.djos-constants:+hw-page-bytes+)))
+  (let ((p (+ (vmbus-channel-packet ch) #.djos-constants:+hw-page-bytes+)))
     (let next ()
-      (case (%vmbus-read ch)
+      (case (vmbus-read ch)
         (0 nil)
         (6 (let* ((offset (* 8 (%mem-ref16 (+ p 2))))
                   (available (- (* 8 (%mem-ref16 (+ p 4))) offset))
@@ -58,56 +63,61 @@ The body is valid until the next read. Skip completions and incomplete pipe mess
                  (next))))
         (otherwise (next))))))
 
-(defun %vmouse-negotiate (ch)
+(defun vmouse-negotiate (ch)
+  "Request SynthHID 2.0 and acknowledge device information after approval. Return CH on success
+or NIL on failure or timeout."
   (let ((deadline (+ (get-internal-real-time) (* 2 internal-time-units-per-second)))
-        (in (%channel-in ch)))
-    (and (%vmouse-send ch 0 4 #x20000)
+        (in (channel-in ch)))
+    (and (vmouse-send ch 0 4 #x20000)
          (let poll ((approved nil))
            (when (< (get-internal-real-time) deadline)
              (let ((seen (%mem-ref32 in)))
-               (multiple-value-bind (type body size) (%vmouse-read ch)
+               (multiple-value-bind (type body size) (vmouse-read ch)
                  (case type
                    (1 (and (>= size 5) (= (%mem-ref32 body) #x20000)
                            (plusp (%mem-ref8 (+ body 4))) (poll t)))
-                   (2 (and approved (>= size 41) (%vmouse-send ch 3 1 0) ch))
+                   (2 (and approved (>= size 41) (vmouse-send ch 3 1 0) ch))
                    (otherwise (unless type (%wait-word in seen 10)) (poll approved))))))))))
 
-(defun %vmouse-open ()
-  (or (when %*vmouse-channel*
+(defun vmouse-open ()
+  "Discard stale input on the cached channel, or open and negotiate a synthetic mouse offer.
+Return the channel or NIL."
+  (or (when *vmouse-channel*
         ;; A stopped mouse still gets reports. Don't replay old clicks on restart.
-        (let ((in (%channel-in %*vmouse-channel*)))
+        (let ((in (channel-in *vmouse-channel*)))
           (%mem-set32 (+ in 4) (%mem-ref32 in))
-          (%mfence))
-        %*vmouse-channel*)
-      (when (%vmbus-start)
-        (let* ((offer (find-if (lambda (o) (and (equal (first o) %+vmouse-class+) (zerop (fourth o))))
-                               %*hv-offers*))
-               (rings (and offer (%hv-open (second offer)))))
+          (mfence))
+        *vmouse-channel*)
+      (when (vmbus-start)
+        (let* ((offer (find-if (lambda (o) (and (equal (first o) +vmouse-class+) (zerop (fourth o))))
+                               *hv-offers*))
+               (rings (and offer (hv-open (second offer)))))
           (when rings
-            (setq %*vmouse-channel*
-                  (%vmouse-negotiate (%make-vmbus-channel (second offer) (third offer) rings))))))))
+            (setq *vmouse-channel*
+                  (vmouse-negotiate (make-vmbus-channel (second offer) (third offer) rings))))))))
 
-(defun %vmouse-run (m ch)
-  "SynthHID reports: buttons, two absolute axes (0..32767), then a wheel delta."
-  (let ((in (%channel-in ch)))
+(defun vmouse-run (m ch)
+  "Read SynthHID reports from CH until stopped, scaling absolute axes (0..32767) to screen
+coordinates and updating buttons. Ignore the wheel delta."
+  (let ((in (channel-in ch)))
     (let next ()
-      (when (car (%mouse-run m))
+      (when (car (mouse-run m))
         (let ((seen (%mem-ref32 in)))
-          (multiple-value-bind (type body size) (%vmouse-read ch)
+          (multiple-value-bind (type body size) (vmouse-read ch)
             (cond ((null type) (%wait-word in seen 10))
                   ((and (= type 4) (= size 7))
-                   (%mouse-update m (ash (* (%mem-ref16 (+ body 1)) (%mouse-width m)) -15)
-                                    (ash (* (%mem-ref16 (+ body 3)) (%mouse-height m)) -15)
+                   (mouse-update m (ash (* (%mem-ref16 (+ body 1)) (mouse-width m)) -15)
+                                    (ash (* (%mem-ref16 (+ body 3)) (mouse-height m)) -15)
                                     (%mem-ref8 body))))))
         (next)))))
 
 ;;; PS/2
 
-(defun %i8042-write (port byte)
+(defun i8042-write (port byte)
   "Writes BYTE to PORT (#x64 a command, #x60 data) once the input buffer is empty; true if it was."
-  (when (%i8042-wait 1 nil) (%io-out8 port byte) t))
+  (when (i8042-wait 1 nil) (%io-out8 port byte) t))
 
-(defun %i8042-reply (aux)
+(defun i8042-reply (aux)
   "The next byte from the aux port (AUX) or the controller, or NIL after a while; keyboard bytes
 meanwhile are queued for the console."
   (dotimes (i 200000 nil)
@@ -116,89 +126,96 @@ meanwhile are queued for the console."
         (let ((byte (%io-in8 #x60)))
           (if (or (not aux) (logtest status #x20))
               (return byte)
-              (when (< (length %*ps2-keys*) 64) (setq %*ps2-keys* (append %*ps2-keys* (list byte))))))))))
+              (when (< (length *ps2-keys*) 64) (setq *ps2-keys* (append *ps2-keys* (list byte))))))))))
 
-(defun %mouse-command (byte)
+(defun mouse-command (byte)
   "Sends BYTE to the mouse; true when it answers ACK (#xFA)."
-  (and (%i8042-write #x64 #xD4) (%i8042-write #x60 byte) (eql (%i8042-reply t) #xFA)))
+  (and (i8042-write #x64 #xD4) (i8042-write #x60 byte) (eql (i8042-reply t) #xFA)))
 
-(defun %mouse-enable ()
+(defun mouse-enable ()
+  "Enable the i8042 auxiliary clock without IRQ 12, reset mouse defaults and enable reporting.
+Return true on success."
   ;; the aux port on, its clock on and its interrupt off in the command byte, then the mouse's
   ;; defaults and its reports.  The caller holds the i8042.
   (and (/= (%io-in8 #x64) #xFF)
-       (%i8042-write #x64 #xA8)
-       (%i8042-write #x64 #x20)
-       (let ((config (%i8042-reply nil)))
+       (i8042-write #x64 #xA8)
+       (i8042-write #x64 #x20)
+       (let ((config (i8042-reply nil)))
          (and config
-              (%i8042-write #x64 #x60)
-              (%i8042-write #x60 (logand config (lognot #x22)))))
-       (%mouse-command #xF6)
-       (%mouse-command #xF4)))
+              (i8042-write #x64 #x60)
+              (i8042-write #x60 (logand config (lognot #x22)))))
+       (mouse-command #xF6)
+       (mouse-command #xF4)))
 
-(defun %mouse-byte (byte)
+(defun mouse-byte (byte)
   "One byte from the aux port: a packet's, in order; a first byte without bit 3 is skipped (resync)."
-  (let ((m %*mouse*))
-    (when (and m (or (> (%mouse-count m) 0) (logbitp 3 byte)))
-      (setf (aref (%mouse-packet m) (%mouse-count m)) byte)
-      (when (= (incf (%mouse-count m)) 3)
-        (setf (%mouse-count m) 0)
-        (%mouse-packet-done m)))))
+  (let ((m *mouse*))
+    (when (and m (or (> (mouse-count m) 0) (logbitp 3 byte)))
+      (setf (aref (mouse-packet m) (mouse-count m)) byte)
+      (when (= (incf (mouse-count m)) 3)
+        (setf (mouse-count m) 0)
+        (mouse-packet-done m)))))
 
-(defun %mouse-packet-done (m)
-  (let* ((p (%mouse-packet m)) (flags (aref p 0))
+(defun mouse-packet-done (m)
+  "Apply the completed PS/2 packet's signed deltas and buttons to M, reversing Y and ignoring
+motion on each overflowing axis."
+  (let* ((p (mouse-packet m)) (flags (aref p 0))
          (dx (if (logbitp 6 flags) 0 (- (aref p 1) (if (logbitp 4 flags) 256 0))))
          (dy (if (logbitp 7 flags) 0 (- (aref p 2) (if (logbitp 5 flags) 256 0)))))
-    (%mouse-update m (+ (%mouse-x m) dx) (- (%mouse-y m) dy) flags)))   ; PS/2's y goes up
+    (mouse-update m (+ (mouse-x m) dx) (- (mouse-y m) dy) flags)))   ; PS/2's y goes up
 
-(defun %ps2-mouse-start ()
+(defun ps2-mouse-start ()
+  "Take exclusive access to a present i8042 while enabling the mouse, releasing it even on error."
   (when (/= (%io-in8 #x64) #xFF)
     ;; Hold the i8042 so the console's reader takes no reply.
     (let acquire ()
-      (unless (eql (%swap-car-fixnum %*i8042-busy* 1) 0) (thread-yield) (acquire)))
-    (unwind-protect (%mouse-enable) (%swap-car-fixnum %*i8042-busy* 0))))
+      (unless (eql (%swap-car-fixnum *i8042-busy* 1) 0) (thread-yield) (acquire)))
+    (unwind-protect (mouse-enable) (%swap-car-fixnum *i8042-busy* 0))))
 
 (defun mouse-start (&key (width (let ((fb (framebuffer))) (if fb (framebuffer-width fb) 640)))
                          (height (let ((fb (framebuffer))) (if fb (framebuffer-height fb) 480))))
   "Starts the Hyper-V or PS/2 mouse, its pointer at the middle of a WIDTH x HEIGHT screen (by default the
 framebuffer's): true if there is one (or it was started already)."
-  (or %*mouse*
-      (let ((ch (ignore-errors (%vmouse-open))))
-        (when (or ch (%ps2-mouse-start))
-          (let ((m (%make-mouse width height)))
-            (setf (%mouse-x m) (floor width 2) (%mouse-y m) (floor height 2))
-            (setq %*mouse* m)
-            (unless ch (setq %*ps2-aux-byte* #'%mouse-byte))
-            (setf (%mouse-thread m)
+  (or *mouse*
+      (let ((ch (ignore-errors (vmouse-open))))
+        (when (or ch (ps2-mouse-start))
+          (let ((m (make-mouse width height)))
+            (setf (mouse-x m) (floor width 2) (mouse-y m) (floor height 2))
+            (setq *mouse* m)
+            (unless ch (setq *ps2-aux-byte* #'mouse-byte))
+            (setf (mouse-thread m)
                   (if ch
-                      (make-thread (lambda () (%vmouse-run m ch)) :name "Hyper-V mouse")
+                      (make-thread (lambda () (vmouse-run m ch)) :name "Hyper-V mouse")
                       (make-thread (lambda ()
                                      (let poll ()
-                                       (when (car (%mouse-run m)) (%i8042-drain) (sleep 1/100) (poll))))
+                                       (when (car (mouse-run m)) (i8042-drain) (sleep 1/100) (poll))))
                                    :name "PS/2 mouse")))
             t)))))
 
 (defun mouse-stop ()
   "Stops the mouse's thread; the aux port's bytes are dropped again."
-  (let ((m %*mouse*))
+  (let ((m *mouse*))
     (when m
-      (setf (car (%mouse-run m)) nil)
-      (join-thread (%mouse-thread m) :default nil)
-      (setq %*mouse* nil %*ps2-aux-byte* nil)
+      (setf (car (mouse-run m)) nil)
+      (join-thread (mouse-thread m) :default nil)
+      (setq *mouse* nil *ps2-aux-byte* nil)
       t)))
 
 (defun mouse-position ()
   "The pointer's X and Y, the buttons down (bit 0 left, 1 right, 2 middle) and the packets taken; NIL
 without a mouse."
-  (let ((m %*mouse*))
-    (and m (values (%mouse-x m) (%mouse-y m) (%mouse-buttons m) (%mouse-packets m)))))
+  (let ((m *mouse*))
+    (and m (values (mouse-x m) (mouse-y m) (mouse-buttons m) (mouse-packets m)))))
 
 (defun add-mouse-hook (function)
   "Calls FUNCTION with the pointer's x, y and buttons at each of the mouse's packets."
-  (let ((m %*mouse*))
-    (when m (pushnew function (%mouse-hooks m)) function)))
+  (let ((m *mouse*))
+    (when m (pushnew function (mouse-hooks m)) function)))
 
 (defun remove-mouse-hook (function)
-  (let ((m %*mouse*))
-    (when m (setf (%mouse-hooks m) (remove function (%mouse-hooks m))) t)))
+  "Remove FUNCTION from the active mouse's report hooks. Return T if a mouse is active, NIL
+otherwise."
+  (let ((m *mouse*))
+    (when m (setf (mouse-hooks m) (remove function (mouse-hooks m))) t)))
 
 (import '(mouse-start mouse-stop mouse-position add-mouse-hook remove-mouse-hook) "COMMON-LISP-USER")

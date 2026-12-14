@@ -136,7 +136,7 @@ place of Dvorak's [ ] and { }, and { } on shift-9 and shift-0."
       (is (equal (sort (remove 0 (copy-list qwerty)) #'<) (sort (remove 0 (copy-list dvorak)) #'<))))
     (is (= 0 (djos-kernel::keyboard-layout-index :qwerty)))
     (is (= 1 (djos-kernel::keyboard-layout-index :lisp-dvorak)))
-    ;; the runtime's tables (streams.lisp %*KEYMAPS*): each layout's unshifted then shifted table
+    ;; the runtime's tables (streams.lisp *KEYMAPS*): each layout's unshifted then shifted table
     (is (equal (append (djos-constants:keymap-bytes nil) (djos-constants:keymap-bytes t) normal shifted)
                (djos-constants:keymap-octets)))))
 

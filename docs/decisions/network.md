@@ -18,7 +18,7 @@ which exists yet. STRATEGY.md puts networking at M9, after USB and hardening.
   imported into `COMMON-LISP-USER`.
 - **Polled.** The kernel still has no asynchronous interrupts, so the stack takes none, as with the
   Hyper-V keyboard (DRIVERS.md 7a). The device's INTx is disabled, no MSI-X vector is set, and the
-  available rings carry NO_INTERRUPT. Whatever waits for the network calls `%net-poll`, which takes
+  available rings carry NO_INTERRUPT. Whatever waits for the network calls `net-poll`, which takes
   every received frame and answers it (ARP requests, ICMP echo requests) or records it. Timeouts
   come from `get-internal-real-time`.
 - **Device access.** New CLC primitives give the driver the PCI configuration space and MMIO:
@@ -50,7 +50,7 @@ which exists yet. STRATEGY.md puts networking at M9, after USB and hardening.
   own answer. `ping` and `udp-send` take host names through it.
 - **TCP**, client side only. The API is `tcp-connect`, `tcp-write`, `tcp-read` (returns 0 at the end
   of the stream), `tcp-close`, `tcp-abort` and `tcp-connection-state`.
-  - A connection is a `%tcb` (named apart from the `%tcp-` functions, see the defstruct pitfall in
+  - A connection is a `tcb` (named apart from the `%tcp-` functions, see the defstruct pitfall in
     CLAUDE.md). The SYN carries MSS 1460, and segments are sent at once: no Nagle, no delayed ACK.
   - Every segment that takes sequence space waits in a retransmission list. When its timeout passes
     (1 s, doubling to 16 s) the oldest is sent again, and the connection ends after 8 tries.
@@ -220,11 +220,11 @@ an LFS commit with two host fsyncs, and its CRC. Everything was quadratic in the
     - `%octets-crc32` (octet vector, start, end), with the vector's data address taken inside one
       pseudo-atomic section.
   - Both save RDX, RSI and R8, which the routine clobbers.
-  - The runtime's `%crc32` uses `%octets-crc32` on the data of an `(unsigned-byte 8)` array that is
+  - The runtime's `crc32` uses `%octets-crc32` on the data of an `(unsigned-byte 8)` array that is
     not displaced, and keeps the table loop for any other vector.
-  - fat.lisp's bit-at-a-time duplicate of `%crc32`, which replaced the runtime's once `fat` loaded,
+  - fat.lisp's bit-at-a-time duplicate of `crc32`, which replaced the runtime's once `fat` loaded,
     is gone.
-  - lfs.lisp's `%lfs-crc32` calls `%crc32` when it is defined; on the host, where the LFS core
+  - lfs.lisp's `lfs-crc32` calls `crc32` when it is defined; on the host, where the LFS core
     loads into DJOS-LFS, it keeps its loop.
   - On the target, a megabyte now takes 26 ms, against 450 ms (table) and 580 ms (bitwise).
 **Result.** On an LFS volume, with WHPX:
@@ -250,7 +250,7 @@ when the compiler is loaded, and Quicklisp boots did not load it.
 
 **Decision.**
 - `load` recognises a native FASL (contents that are octets beginning with the bundle magic `LFB1`,
-  `%native-fasl-p`) and links it with `fasload`, with `*load-pathname*` and `*load-truename*` bound.
+  `native-fasl-p`) and links it with `fasload`, with `*load-pathname*` and `*load-truename*` bound.
   Any other file is still read as text, so source FASLs and `.lisp` files load as before.
 - The Quicklisp boots (`quicklisp-initrd-files`, clc-quicklisp.lisp) put the stage-0 compiler
   `/warm/compiler.fasl` before the client's units. Genesis loads it, `compile-file` becomes native,
@@ -280,13 +280,13 @@ already there.
 
 **Decision.**
 - **net.lisp's NIC is no longer virtio-net only.**
-  - A `%nic` may carry `receive-fn` and `send-fn`, which `%nic-receive` and `%nic-send` call.
-  - It also carries `wait-word`, the 32-bit word `%net-wait` blocks on (D47): virtio-net's MSI-X
+  - A `nic` may carry `receive-fn` and `send-fn`, which `nic-receive` and `nic-send` call.
+  - It also carries `wait-word`, the 32-bit word `net-wait` blocks on (D47): virtio-net's MSI-X
     counter, or a NetVSC channel's inbound write index.
-  - `network-start` takes the first virtio-net function, else `%netvsc-start` (through `fboundp`:
+  - `network-start` takes the first virtio-net function, else `netvsc-start` (through `fboundp`:
     netvsc.lisp loads after net.lisp).
 - **Runtime file `clc-runtime/netvsc.lisp`** is a warm module after `storvsc`, on its channel code.
-  `%vmbus-send` takes optional flags and a transaction ID.
+  `vmbus-send` takes optional flags and a transaction ID.
 - **NVSP**, in-band messages of 40 bytes:
   - INIT is offered with versions #x60000, #x40000, #x30002 and 2, newest first.
   - From #x30002 on, the NDIS configuration follows: MTU 1514, VLAN capability.
@@ -302,13 +302,13 @@ already there.
     channel's 64 KiB buffer), sent by a GPA-direct range with no send buffer. The host's completion
     frees the slot, and a send waits only when all 16 are in flight.
   - **Receiving.** The host sends transfer-page packets that name ranges of the receive buffer.
-    `%netvsc-drain` queues their frames and keeps their control completions. It acknowledges each
+    `netvsc-drain` queues their frames and keeps their control completions. It acknowledges each
     packet with NVSP 108 under the packet's own transaction ID, which gives its sections back, and
     signals the host once a drain has read anything.
   - The inbound interrupt stays masked, as StorVSC's.
-- **One start per boot.** `%*netvsc-nic*` keeps the started adapter and is part of `%*boot-state*`
+- **One start per boot.** `*netvsc-nic*` keeps the started adapter and is part of `*boot-state*`
   (D65). A start that fails closes the channel (CLOSECHANNEL), so a later call starts afresh.
-- **Debugging.** `%*netvsc-trace*` (a count) has the drain describe the packets it takes.
+- **Debugging.** `*netvsc-trace*` (a count) has the drain describe the packets it takes.
 - **Tooling.** `run-hyperv.ps1 -Network [-Switch NAME]` gives the VM an adapter (the Default Switch
   by default: NAT, DHCP and DNS). `test-hyperv-network.ps1` (elevated, opt-in) tests NetVSC.
 
@@ -334,7 +334,7 @@ already there.
   checked against one Windows 11 host.
 
 **Amended (D68).** A GPADL body the host did not take was ignored, so a boot could lose its
-receive buffer for good. `%hv-post` now backs off on full message buffers, and `%hv-gpadl` reports
+receive buffer for good. `hv-post` now backs off on full message buffers, and `hv-gpadl` reports
 why it failed (storage-and-images.md D68, "Also").
 
 ## D102. Server-side TCP: listeners, a backlog, accept (STRATEGY.md M9; D44)
@@ -342,9 +342,9 @@ why it failed (storage-and-images.md D68, "Also").
 connections. Any server (an HTTP responder, a remote listener) needs passive opens.
 
 **Decision.** net.lisp gains listeners on the same transmission control blocks as before.
-- `(tcp-listen port &key (backlog 16))` makes a `%listener` on the interface. A port already
+- `(tcp-listen port &key (backlog 16))` makes a `tcp-listener-state` on the interface. A port already
   listened on is an error, and ephemeral ports for `tcp-connect` skip listened ones.
-- **A SYN to a listened port** that belongs to no connection, without ACK or RST, makes a `%tcb` in
+- **A SYN to a listened port** that belongs to no connection, without ACK or RST, makes a `tcb` in
   `:syn-received`: ISS from the TSC, RCV.NXT past the SYN, the peer's MSS and window. It answers
   SYN-ACK with DJOS's MSS option, kept for retransmission like any SYN.
   - A repeated SYN gets the SYN-ACK again.
@@ -354,11 +354,11 @@ connections. Any server (an HTTP responder, a remote listener) needs passive ope
     The segment's data and FIN are then handled as in any synchronized state.
   - An acknowledged SYN now counts as one sequence number when unacknowledged segments are
     dropped.
-- **Backlog.** A connection belongs to its listener (`%tcb-listener`) until it is accepted. A SYN
+- **Backlog.** A connection belongs to its listener (`tcb-listener`) until it is accepted. A SYN
   arriving while `backlog` connections, half-open or queued, wait is dropped silently, and the peer
   sends it again.
 - `(tcp-accept listener &key timeout)` returns the oldest queued connection, waiting through
-  `%net-wait` (which also runs the retransmission timers); NIL when the timeout (NIL: for ever)
+  `net-wait` (which also runs the retransmission timers); NIL when the timeout (NIL: for ever)
   passes. A connection the peer has since closed or reset is still returned, with what it sent.
 - `(tcp-unlisten listener)` closes the port again (a later SYN gets a RST) and resets the
   connections not yet accepted. `tcp-accept` on a closed listener is an error.
@@ -412,14 +412,14 @@ changed by whichever thread called in, with nothing between them. Two threads at
 a segment from a connection's chunk list, or both take descriptors from the NIC's ring. A server
 that accepts on one thread and serves on others could not be written.
 
-**Decision.** Every `%interface` has a mutex (`lock`, threads.lisp's `make-mutex`).
-- `%call-with-net` runs a function holding it. A thread that already holds it just calls the
+**Decision.** Every `current-interface` has a mutex (`lock`, threads.lisp's `make-mutex`).
+- `call-with-net` runs a function holding it. A thread that already holds it just calls the
   function, so the entry points nest. The entry points that take it:
-  - `%net-poll`, `arp-resolve`, `ping`;
+  - `net-poll`, `arp-resolve`, `ping`;
   - `udp-open`, `udp-close`, `udp-send`, `udp-receive`, `resolve-host`;
   - `tcp-connect`, `tcp-write`, `tcp-read`, `tcp-close`, `tcp-abort`;
   - `tcp-listen`, `tcp-accept`, `tcp-unlisten`.
-- `%net-wait` polls, runs the timers and calls its predicate holding the lock. It lets the lock go
+- `net-wait` polls, runs the timers and calls its predicate holding the lock. It lets the lock go
   while the thread blocks on the NIC's wait word (or yields, without one), even when its caller
   held the lock, and returns with the lock as the caller had it. So a thread waiting on one
   connection never stops another's.
@@ -440,7 +440,7 @@ four connections at once.
 the NIC QEMU and many hypervisors emulate by default, and the 8254x and 82574 are common real cards.
 
 **Decision.** A new warm module, **`clc-runtime/e1000.lisp`** (after `netvsc`), gives net.lisp's
-`%nic` a `receive-fn` and a `send-fn`, as NetVSC does (D66). `%nic-start` tries it after virtio-net
+`nic` a `receive-fn` and a `send-fn`, as NetVSC does (D66). `nic-start` tries it after virtio-net
 and before NetVSC. DRIVERS.md 13 has the built subset:
 - legacy descriptors only;
 - 64 receive and 16 transmit descriptors in the DMA pool;

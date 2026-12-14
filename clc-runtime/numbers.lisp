@@ -10,27 +10,46 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defconstant most-positive-fixnum 4611686018427387903)
-(defconstant most-negative-fixnum -4611686018427387904)
-(defconstant +digit-bits+ 30)
-(defconstant +digit-base+ 1073741824)
-(defconstant +digit-mask+ 1073741823)
+(defconstant most-positive-fixnum 4611686018427387903
+  "Largest integer representable directly in a tagged fixnum without allocating a bignum.")
+(defconstant most-negative-fixnum -4611686018427387904
+  "Smallest signed integer representable directly in a tagged fixnum.")
+(defconstant +digit-bits+ 30
+  "Number of value bits in one bignum digit, leaving room for products and carries.")
+(defconstant +digit-base+ 1073741824
+  "Radix of the bignum magnitude; a carry to the next digit represents this factor.")
+(defconstant +digit-mask+ 1073741823
+  "Mask extracting the low bignum digit from a partial result.")
 
-(defun %bignump (x) (%widetag-is x #.(djos-constants:widetag :bignum)))
-(defun %ratiop (x) (%widetag-is x #.(djos-constants:widetag :ratio)))
-(defun integerp (x) (or (%fixnump x) (%bignump x)))
-(defun rationalp (x) (or (integerp x) (%ratiop x)))
-(defun realp (x) (or (rationalp x) (floatp x)))
-(defun numberp (x) (or (realp x) (complexp x)))
+(defun bignump (x)
+  "Test whether X is a boxed integer outside the fixnum range."
+  (widetag-is x #.(djos-constants:widetag :bignum)))
+(defun ratiop (x)
+  "Recognize a boxed ratio, excluding integers."
+  (widetag-is x #.(djos-constants:widetag :ratio)))
+(defun integerp (x)
+  "Recognize both immediate fixnums and boxed bignums."
+  (or (fixnump x) (bignump x)))
+(defun rationalp (x)
+  "Test whether X is an integer or a ratio."
+  (or (integerp x) (ratiop x)))
+(defun realp (x)
+  "Test whether X is rational or floating-point, excluding complex objects."
+  (or (rationalp x) (floatp x)))
+(defun numberp (x)
+  "Recognize the real and complex values of the numeric tower."
+  (or (realp x) (complexp x)))
 
 ;;; ---- magnitudes
 
-(defun %mag-length (m)
+(defun mag-length (m)
+  "Count significant base-2^30 digits of M, ignoring leading zeros."
   ;; digits without leading zeros
   (let ((n (%vector-length m)))
     (do () ((or (= n 0) (/= (svref m (- n 1)) 0)) n) (setq n (- n 1)))))
 
-(defun %fixnum-mag (n)
+(defun fixnum-mag (n)
+  "Split the magnitude of fixnum N into three low-first digits, handling MOST-NEGATIVE-FIXNUM specially."
   ;; magnitude of the fixnum N (|N| < 2^62: three digits)
   (let ((m (%make-vector 3)) (a (if (or (>= n 0) (eq n most-negative-fixnum)) n (- 0 n))))
     (if (< a 0)
@@ -42,18 +61,20 @@
                (%svset m 2 (%fx-ash a -60))))
     m))
 
-(defun %integer-mag (x)
-  (if (%fixnump x)
-      (%fixnum-mag x)
+(defun integer-mag (x)
+  "Copy the unsigned magnitude of integer X into a low-first vector of 30-bit digits."
+  (if (fixnump x)
+      (fixnum-mag x)
       (let* ((n (- (%object-length x) 1)) (m (%make-vector n)))
         (dotimes (i n m) (%svset m i (%object-ref x (+ i 1)))))))
 
-(defun %integer-sign (x)
-  (if (%fixnump x) (if (< x 0) -1 1) (%object-ref x 0)))
+(defun integer-sign (x)
+  "Return -1 for negative X and 1 otherwise, including for zero."
+  (if (fixnump x) (if (< x 0) -1 1) (%object-ref x 0)))
 
-(defun %make-integer (mag sign)
+(defun make-integer (mag sign)
   "The normalised integer of sign SIGN and magnitude MAG."
-  (let ((n (%mag-length mag)))
+  (let ((n (mag-length mag)))
     (cond ((= n 0) 0)
           ((and (<= n 2) t)
            (let ((v (+ (svref mag 0) (if (= n 2) (%fx-ash (svref mag 1) 30) 0))))
@@ -67,16 +88,18 @@
                (%object-set b 0 sign)
                (dotimes (i n b) (%object-set b (+ i 1) (svref mag i))))))))
 
-(defun %mag-compare (a b)
-  (let ((na (%mag-length a)) (nb (%mag-length b)))
+(defun mag-compare (a b)
+  "Compare unsigned magnitudes A and B, returning -1, 0 or 1 for less, equal or greater."
+  (let ((na (mag-length a)) (nb (mag-length b)))
     (cond ((< na nb) -1)
           ((> na nb) 1)
           (t (do ((i (- na 1) (- i 1))) ((< i 0) 0)
                (let ((x (svref a i)) (y (svref b i)))
                  (cond ((< x y) (return -1)) ((> x y) (return 1)))))))))
 
-(defun %mag-add (a b)
-  (let* ((na (%mag-length a)) (nb (%mag-length b)) (n (+ (max na nb) 1))
+(defun mag-add (a b)
+  "Add magnitudes A and B into a new vector with room for a final carry."
+  (let* ((na (mag-length a)) (nb (mag-length b)) (n (+ (max na nb) 1))
          (r (%make-vector n)) (carry 0))
     (dotimes (i n r)
       (let ((s (+ (if (< i na) (svref a i) 0) (if (< i nb) (svref b i) 0) carry)))
@@ -84,16 +107,18 @@
         (setq carry (%fx-ash s -30))))))
 
 (defun %mag-sub (a b)
+  "Subtract magnitude B from A with borrow, assuming A is at least B."
   ;; |A| >= |B|
-  (let* ((na (%mag-length a)) (nb (%mag-length b)) (r (%make-vector (max na 1))) (borrow 0))
+  (let* ((na (mag-length a)) (nb (mag-length b)) (r (%make-vector (max na 1))) (borrow 0))
     (dotimes (i na r)
       (let ((d (- (svref a i) (if (< i nb) (svref b i) 0) borrow)))
         (if (< d 0)
             (progn (%svset r i (+ d +digit-base+)) (setq borrow 1))
             (progn (%svset r i d) (setq borrow 0)))))))
 
-(defun %mag-mul (a b)
-  (let* ((na (%mag-length a)) (nb (%mag-length b)) (r (%make-vector (+ na nb 1))))
+(defun mag-mul (a b)
+  "Multiply magnitudes by accumulating digit products and carries in a new vector."
+  (let* ((na (mag-length a)) (nb (mag-length b)) (r (%make-vector (+ na nb 1))))
     (dotimes (i (+ na nb 1)) (%svset r i 0))
     (dotimes (i na r)
       (let ((carry 0) (x (svref a i)))
@@ -107,42 +132,45 @@
               (%svset r k (logand s +digit-mask+))
               (setq carry (%fx-ash s -30) k (+ k 1)))))))))
 
-(defun %mag-div-small (a d)
+(defun mag-div-small (a d)
+  "Divide magnitude A by a positive 30-bit digit D; return a quotient vector and a fixnum remainder."
   ;; quotient magnitude and remainder of A / D, 0 < D < 2^30
-  (let* ((n (%mag-length a)) (q (%make-vector (max n 1))) (r 0))
+  (let* ((n (mag-length a)) (q (%make-vector (max n 1))) (r 0))
     (do ((i (- n 1) (- i 1))) ((< i 0) (values q r))
       (let ((cur (+ (%fx-ash r 30) (svref a i))))
         (multiple-value-bind (qd rd) (%fx-truncate cur d)
           (%svset q i qd)
           (setq r rd))))))
 
-(defun %mag-shift-left (a bits)
+(defun mag-shift-left (a bits)
+  "Shift magnitude A left by 0 to 29 bits, saving the carry in an extra digit."
   ;; A * 2^BITS, 0 <= BITS < 30
-  (let* ((n (%mag-length a)) (r (%make-vector (+ n 1))) (carry 0))
+  (let* ((n (mag-length a)) (r (%make-vector (+ n 1))) (carry 0))
     (dotimes (i n) (let ((v (+ (%fx-ash (svref a i) bits) carry)))
                      (%svset r i (logand v +digit-mask+)) (setq carry (%fx-ash v -30))))
     (%svset r n carry)
     r))
 
-(defun %mag-shift-right (a bits)
-  (let* ((n (%mag-length a)) (r (%make-vector (max n 1))))
+(defun mag-shift-right (a bits)
+  "Shift magnitude A right by 0 to 29 bits, discarding low bits."
+  (let* ((n (mag-length a)) (r (%make-vector (max n 1))))
     (dotimes (i n r)
       (let ((v (%fx-ash (svref a i) (- 0 bits))))
         (when (< (+ i 1) n)
           (setq v (logior v (logand (%fx-ash (svref a (+ i 1)) (- 30 bits)) +digit-mask+))))
         (%svset r i v)))))
 
-(defun %mag-divmod (a b)
+(defun mag-divmod (a b)
   "Quotient and remainder magnitudes of A / B (Knuth, algorithm D)."
-  (let ((nb (%mag-length b)) (na (%mag-length a)))
+  (let ((nb (mag-length b)) (na (mag-length a)))
     (cond ((= nb 0) (error 'division-by-zero :operation 'truncate :operands (list a b)))
-          ((< (%mag-compare a b) 0) (values (vector 0) a))
-          ((= nb 1) (multiple-value-bind (q r) (%mag-div-small a (svref b 0)) (values q (vector r))))
+          ((< (mag-compare a b) 0) (values (vector 0) a))
+          ((= nb 1) (multiple-value-bind (q r) (mag-div-small a (svref b 0)) (values q (vector r))))
           (t
            (let* ((shift (let ((top (svref b (- nb 1))) (s 0))
                            (do () ((>= top 536870912) s) (setq top (%fx-ash top 1) s (+ s 1)))))
-                  (v (%mag-shift-left b shift))
-                  (u (%mag-shift-left a shift))
+                  (v (mag-shift-left b shift))
+                  (u (mag-shift-left a shift))
                   (n nb) (m (- na nb))
                   (q (%make-vector (+ m 1)))
                   (vtop (svref v (- n 1))) (vnext (svref v (- n 2))))
@@ -179,63 +207,74 @@
                              (%svset u (+ j n) (logand (+ (svref u (+ j n)) c) +digit-mask+))))
                          (%svset u (+ j n) t1))))
                  (%svset q j qhat)))
-             (values q (%mag-shift-right u shift)))))))
+             (values q (mag-shift-right u shift)))))))
 
 ;;; ---- integer arithmetic
 
-(defun %int-add (a b)
-  (if (and (%fixnump a) (%fixnump b) (< (abs-fixnum a) 2305843009213693952) (< (abs-fixnum b) 2305843009213693952))
+(defun int-add (a b)
+  "Add signed integers, combining or subtracting magnitudes outside the small fixnum path."
+  (if (and (fixnump a) (fixnump b) (< (abs-fixnum a) 2305843009213693952) (< (abs-fixnum b) 2305843009213693952))
       (%fx+ a b)
-      (let ((sa (%integer-sign a)) (sb (%integer-sign b)) (ma (%integer-mag a)) (mb (%integer-mag b)))
+      (let ((sa (integer-sign a)) (sb (integer-sign b)) (ma (integer-mag a)) (mb (integer-mag b)))
         (if (= sa sb)
-            (%make-integer (%mag-add ma mb) sa)
-            (if (>= (%mag-compare ma mb) 0)
-                (%make-integer (%mag-sub ma mb) sa)
-                (%make-integer (%mag-sub mb ma) sb))))))
+            (make-integer (mag-add ma mb) sa)
+            (if (>= (mag-compare ma mb) 0)
+                (make-integer (%mag-sub ma mb) sa)
+                (make-integer (%mag-sub mb ma) sb))))))
 
-(defun abs-fixnum (x) (if (< x 0) (- 0 x) x))
+(defun abs-fixnum (x)
+  "Return the nonnegative magnitude of fixnum X for arithmetic range checks."
+  (if (< x 0) (- 0 x) x))
 
-(defun %int-negate (a)
-  (if (and (%fixnump a) (/= a most-negative-fixnum))
+(defun int-negate (a)
+  "Negate integer A, promoting the most negative fixnum to a bignum."
+  (if (and (fixnump a) (/= a most-negative-fixnum))
       (- 0 a)
-      (%make-integer (%integer-mag a) (- 0 (%integer-sign a)))))
+      (make-integer (integer-mag a) (- 0 (integer-sign a)))))
 
-(defun %int-sub (a b) (%int-add a (%int-negate b)))
+(defun int-sub (a b)
+  "Subtract integer B from A by adding its negation."
+  (int-add a (int-negate b)))
 
-(defun %int-mul (a b)
-  (if (and (%fixnump a) (%fixnump b) (< (abs-fixnum a) 1073741824) (< (abs-fixnum b) 1073741824))
+(defun int-mul (a b)
+  "Multiply signed integers, using magnitude arithmetic when a small product is not assured."
+  (if (and (fixnump a) (fixnump b) (< (abs-fixnum a) 1073741824) (< (abs-fixnum b) 1073741824))
       (* a b)
-      (%make-integer (%mag-mul (%integer-mag a) (%integer-mag b)) (* (%integer-sign a) (%integer-sign b)))))
+      (make-integer (mag-mul (integer-mag a) (integer-mag b)) (* (integer-sign a) (integer-sign b)))))
 
-(defun %int-compare (a b)
-  (if (and (%fixnump a) (%fixnump b))
+(defun int-compare (a b)
+  "Return -1, 0 or 1 according as signed integer A is below, equal to or above B."
+  (if (and (fixnump a) (fixnump b))
       (cond ((< a b) -1) ((> a b) 1) (t 0))
-      (let ((sa (if (eql a 0) 0 (%integer-sign a))) (sb (if (eql b 0) 0 (%integer-sign b))))
+      (let ((sa (if (eql a 0) 0 (integer-sign a))) (sb (if (eql b 0) 0 (integer-sign b))))
         (cond ((< sa sb) -1)
               ((> sa sb) 1)
               ((= sa 0) 0)
-              (t (* sa (%mag-compare (%integer-mag a) (%integer-mag b))))))))
+              (t (* sa (mag-compare (integer-mag a) (integer-mag b))))))))
 
-(defun %int-truncate (a b)
+(defun int-truncate (a b)
+  "Divide integers toward zero and return the quotient and signed remainder."
   (when (eql b 0) (error 'division-by-zero :operation 'truncate :operands (list a b)))
-  (if (and (%fixnump a) (%fixnump b) (not (and (= a most-negative-fixnum) (= b -1))))
+  (if (and (fixnump a) (fixnump b) (not (and (= a most-negative-fixnum) (= b -1))))
       (%fx-truncate a b)
-      (multiple-value-bind (q r) (%mag-divmod (%integer-mag a) (%integer-mag b))
-        (values (%make-integer q (* (%integer-sign a) (%integer-sign b)))
-                (%make-integer r (%integer-sign a))))))
+      (multiple-value-bind (q r) (mag-divmod (integer-mag a) (integer-mag b))
+        (values (make-integer q (* (integer-sign a) (integer-sign b)))
+                (make-integer r (integer-sign a))))))
 
-(defun %int-gcd (a b)
+(defun int-gcd (a b)
+  "Compute the nonnegative greatest common divisor of two integers by Euclidean division."
   (let ((a (if (minusp a) (- a) a)) (b (if (minusp b) (- b) b)))
     (do () ((eql b 0) a)
-      (psetq a b b (nth-value 1 (%int-truncate a b))))))
+      (psetq a b b (nth-value 1 (int-truncate a b))))))
 
 ;;; ---- ratios
 
-(defun %make-ratio (n d)
+(defun make-ratio (n d)
+  "Reduce N/D with a positive denominator, returning an integer if the denominator becomes one."
   (when (eql d 0) (error 'division-by-zero :operation '/ :operands (list n d)))
   (when (minusp d) (setq n (- n) d (- d)))
-  (let ((g (%int-gcd n d)))
-    (unless (eql g 1) (setq n (%int-truncate n g) d (%int-truncate d g)))
+  (let ((g (int-gcd n d)))
+    (unless (eql g 1) (setq n (int-truncate n g) d (int-truncate d g)))
     (if (eql d 1)
         n
         (let ((r (%make-object #.(djos-constants:widetag :ratio) 2)))
@@ -243,85 +282,118 @@
           (%object-set r 1 d)
           r))))
 
-(defun numerator (q) (if (%ratiop q) (%object-ref q 0) (progn (%check-rational q) q)))
-(defun denominator (q) (if (%ratiop q) (%object-ref q 1) (progn (%check-rational q) 1)))
-(defun %check-rational (q) (unless (rationalp q) (error 'type-error :datum q :expected-type 'rational)))
+(defun numerator (q)
+  "Return the signed numerator of rational Q in lowest terms, or Q itself for an integer."
+  (if (ratiop q) (%object-ref q 0) (progn (check-rational q) q)))
+(defun denominator (q)
+  "Return the positive denominator of rational Q in lowest terms, or one for an integer."
+  (if (ratiop q) (%object-ref q 1) (progn (check-rational q) 1)))
+(defun check-rational (q)
+  "Signal a type error unless Q is an integer or ratio."
+  (unless (rationalp q) (error 'type-error :datum q :expected-type 'rational)))
 
 ;;; ---- generic two-argument operations (the slow paths of the compiled + - * and comparisons)
 
-(defun %number-type-error (x) (error 'type-error :datum x :expected-type 'number))
+(defun number-type-error (x)
+  "Signal a type error identifying X as an invalid numeric operand."
+  (error 'type-error :datum x :expected-type 'number))
 
-(defun %contagion (a b)
+(defun contagion (a b)
+  "Validate A and B and select their common arithmetic domain: :INTEGER, :RATIONAL, :FLOAT or :COMPLEX."
   ;; :integer :rational :float :complex
-  (flet ((kind (x) (cond ((integerp x) 0) ((%ratiop x) 1) ((floatp x) 2) ((complexp x) 3) (t (%number-type-error x)))))
+  (flet ((kind (x) (cond ((integerp x) 0) ((ratiop x) 1) ((floatp x) 2) ((complexp x) 3) (t (number-type-error x)))))
     (let ((k (max (kind a) (kind b))))
       (case k (0 :integer) (1 :rational) (2 :float) (t :complex)))))
 
-(defun %two-arg-+ (a b)
-  (case (%contagion a b)
-    (:integer (%int-add a b))
-    (:rational (%make-ratio (%int-add (%int-mul (numerator a) (denominator b)) (%int-mul (numerator b) (denominator a)))
-                            (%int-mul (denominator a) (denominator b))))
-    (:float (%float-op 0 a b))
-    (t (%complex-op '+ a b))))
+(defun two-arg-+ (a b)
+  "Add A and B in their common numeric domain, cross-multiplying rational operands as needed."
+  (case (contagion a b)
+    (:integer (int-add a b))
+    (:rational (make-ratio (int-add (int-mul (numerator a) (denominator b)) (int-mul (numerator b) (denominator a)))
+                            (int-mul (denominator a) (denominator b))))
+    (:float (float-op 0 a b))
+    (t (complex-op '+ a b))))
 
-(defun %two-arg-- (a b)
-  (case (%contagion a b)
-    (:integer (%int-sub a b))
-    (:rational (%make-ratio (%int-sub (%int-mul (numerator a) (denominator b)) (%int-mul (numerator b) (denominator a)))
-                            (%int-mul (denominator a) (denominator b))))
-    (:float (%float-op 1 a b))
-    (t (%complex-op '- a b))))
+(defun two-arg-- (a b)
+  "Subtract B from A using integer, reduced rational, floating-point or complex arithmetic."
+  (case (contagion a b)
+    (:integer (int-sub a b))
+    (:rational (make-ratio (int-sub (int-mul (numerator a) (denominator b)) (int-mul (numerator b) (denominator a)))
+                            (int-mul (denominator a) (denominator b))))
+    (:float (float-op 1 a b))
+    (t (complex-op '- a b))))
 
-(defun %two-arg-* (a b)
-  (case (%contagion a b)
-    (:integer (%int-mul a b))
-    (:rational (%make-ratio (%int-mul (numerator a) (numerator b)) (%int-mul (denominator a) (denominator b))))
-    (:float (%float-op 2 a b))
-    (t (%complex-op '* a b))))
+(defun two-arg-* (a b)
+  "Multiply A and B, reducing the product of rational numerators and denominators for exact reals."
+  (case (contagion a b)
+    (:integer (int-mul a b))
+    (:rational (make-ratio (int-mul (numerator a) (numerator b)) (int-mul (denominator a) (denominator b))))
+    (:float (float-op 2 a b))
+    (t (complex-op '* a b))))
 
-(defun %two-arg-/ (a b)
-  (case (%contagion a b)
+(defun two-arg-/ (a b)
+  "Divide A by B, retaining an exact quotient for rational operands."
+  (case (contagion a b)
     ((:integer :rational)
      (when (eql b 0) (error 'division-by-zero :operation '/ :operands (list a b)))
-     (%make-ratio (%int-mul (numerator a) (denominator b)) (%int-mul (denominator a) (numerator b))))
-    (:float (%float-op 3 a b))
-    (t (%complex-op '/ a b))))
+     (make-ratio (int-mul (numerator a) (denominator b)) (int-mul (denominator a) (numerator b))))
+    (:float (float-op 3 a b))
+    (t (complex-op '/ a b))))
 
-(defun %real-compare (a b)
-  (case (%contagion a b)
-    (:integer (%int-compare a b))
-    (:rational (%int-compare (%int-mul (numerator a) (denominator b)) (%int-mul (numerator b) (denominator a))))
-    (:float (%float-compare a b))
+(defun real-compare (a b)
+  "Compare two reals, returning -1, 0 or 1 and rejecting complex operands."
+  (case (contagion a b)
+    (:integer (int-compare a b))
+    (:rational (int-compare (int-mul (numerator a) (denominator b)) (int-mul (numerator b) (denominator a))))
+    (:float (float-compare a b))
     (t (error 'type-error :datum (if (realp a) b a) :expected-type 'real))))
 
-(defun %two-arg-< (a b) (< (%real-compare a b) 0))
-(defun %two-arg-> (a b) (> (%real-compare a b) 0))
-(defun %two-arg-<= (a b) (<= (%real-compare a b) 0))
-(defun %two-arg->= (a b) (>= (%real-compare a b) 0))
-(defun %two-arg-= (a b)
+(defun two-arg-< (a b)
+  "Test whether real A is strictly less than B."
+  (< (real-compare a b) 0))
+(defun two-arg-> (a b)
+  "Test whether real A is strictly greater than B."
+  (> (real-compare a b) 0))
+(defun two-arg-<= (a b)
+  "Test whether real A is less than or equal to B."
+  (<= (real-compare a b) 0))
+(defun two-arg->= (a b)
+  "Test whether real A is greater than or equal to B."
+  (>= (real-compare a b) 0))
+(defun two-arg-= (a b)
+  "Compare numbers by value, comparing both components if either operand is complex."
   (if (or (complexp a) (complexp b))
       (and (= (realpart a) (realpart b)) (= (imagpart a) (imagpart b)))
-      (= (%real-compare a b) 0)))
+      (= (real-compare a b) 0)))
 
 ;;; ---- the n-ary functions (compiled calls with two arguments use the primitives directly)
 
 (defun + (&rest numbers)
+  "Sum NUMBERS from left to right, returning zero for no arguments."
   (let ((acc 0)) (dolist (n numbers acc) (setq acc (+ acc n)))))
 (defun * (&rest numbers)
+  "Multiply NUMBERS from left to right, returning one for no arguments."
   (let ((acc 1)) (dolist (n numbers acc) (setq acc (* acc n)))))
 (defun - (number &rest more)
+  "Negate NUMBER alone, or subtract the remaining arguments from it in order."
   (if (null more)
-      (if (floatp number) (%float-negate number) (- 0 number))
+      (if (floatp number) (float-negate number) (- 0 number))
       (let ((acc number)) (dolist (n more acc) (setq acc (- acc n))))))
 (defun / (number &rest more)
+  "Return the reciprocal of NUMBER alone, or divide it successively by the remaining arguments."
   (if (null more)
-      (%two-arg-/ 1 number)
-      (let ((acc number)) (dolist (n more acc) (setq acc (%two-arg-/ acc n))))))
+      (two-arg-/ 1 number)
+      (let ((acc number)) (dolist (n more acc) (setq acc (two-arg-/ acc n))))))
 
 (macrolet ((define-comparison (name)
              `(defun ,name (number &rest more)
-                (unless (numberp number) (%number-type-error number))
+                ,(case name
+                   (< "Test whether the real arguments are strictly increasing.")
+                   (> "Test whether the real arguments are strictly decreasing.")
+                   (<= "Test whether the real arguments are in nondecreasing order.")
+                   (>= "Test whether the real arguments are in nonincreasing order.")
+                   (= "Test whether all arguments are numerically equal."))
+                (unless (numberp number) (number-type-error number))
                 (let ((ok t))
                   (dolist (n more ok)
                     (unless (,name number n) (setq ok nil))
@@ -333,57 +405,81 @@
   (define-comparison =))
 
 (defun /= (number &rest more)
-  (unless (numberp number) (%number-type-error number))
+  "Test whether all arguments are pairwise distinct under numeric equality."
+  (unless (numberp number) (number-type-error number))
   (let ((all (cons number more)))
     (do () ((null all) t)
       (dolist (n (cdr all)) (when (= (car all) n) (return-from /= nil)))
       (setq all (cdr all)))))
 
-(defun 1+ (n) (+ n 1))
-(defun 1- (n) (- n 1))
-(defun zerop (n) (= n 0))
-(defun plusp (n) (> n 0))
-(defun minusp (n) (< n 0))
-(defun evenp (n) (unless (integerp n) (error 'type-error :datum n :expected-type 'integer))
-  (if (%fixnump n) (= (logand n 1) 0) (= (logand (%object-ref n 1) 1) 0)))
-(defun oddp (n) (not (evenp n)))
-(defun abs (n) (cond ((complexp n) (%complex-abs n)) ((floatp n) (%float-abs n)) ((minusp n) (- n)) (t n)))
+(defun 1+ (n)
+  "Return N increased by one."
+  (+ n 1))
+(defun 1- (n)
+  "Return N decreased by one."
+  (- n 1))
+(defun zerop (n)
+  "Test whether N equals zero numerically, including complex zero."
+  (= n 0))
+(defun plusp (n)
+  "Test whether real N is strictly positive."
+  (> n 0))
+(defun minusp (n)
+  "Test whether real N is strictly negative."
+  (< n 0))
+(defun evenp (n)
+  "Test whether integer N has a clear low bit."
+  (unless (integerp n) (error 'type-error :datum n :expected-type 'integer))
+  (if (fixnump n) (= (logand n 1) 0) (= (logand (%object-ref n 1) 1) 0)))
+(defun oddp (n)
+  "Test whether integer N is not divisible by two."
+  (not (evenp n)))
+(defun abs (n)
+  "Return the absolute value of a real number or the magnitude of a complex number."
+  (cond ((complexp n) (complex-abs n)) ((floatp n) (float-abs n)) ((minusp n) (- n)) (t n)))
 (defun signum (n)
+  "Return zero for zero, otherwise the sign of a real N or the unit complex number in N's direction."
   (cond ((rationalp n) (cond ((plusp n) 1) ((minusp n) -1) (t 0)))
         ((floatp n) (cond ((plusp n) (float 1 n)) ((minusp n) (float -1 n)) (t n)))
         ((complexp n) (if (zerop n) n (/ n (abs n))))
-        (t (%number-type-error n))))
+        (t (number-type-error n))))
 (defun max (number &rest more)
+  "Return the greatest real argument, keeping the first in case of a tie."
   (unless (realp number) (error 'type-error :datum number :expected-type 'real))
   (dolist (n more number) (when (> n number) (setq number n))))
 (defun min (number &rest more)
+  "Return the least real argument, keeping the first in case of a tie."
   (unless (realp number) (error 'type-error :datum number :expected-type 'real))
   (dolist (n more number) (when (< n number) (setq number n))))
 
 ;;; ---- division
 
 (defun truncate (number &optional (divisor 1))
-  (cond ((and (integerp number) (integerp divisor)) (%int-truncate number divisor))
+  "Return the integer quotient of NUMBER by DIVISOR rounded toward zero and the corresponding remainder."
+  (cond ((and (integerp number) (integerp divisor)) (int-truncate number divisor))
         ((and (rationalp number) (rationalp divisor))
-         (let ((q (%int-truncate (* (numerator number) (denominator divisor))
+         (let ((q (int-truncate (* (numerator number) (denominator divisor))
                                  (* (denominator number) (numerator divisor)))))
            (values q (- number (* q divisor)))))
-        ((and (realp number) (realp divisor)) (%float-truncate number divisor))
+        ((and (realp number) (realp divisor)) (float-truncate number divisor))
         (t (error 'type-error :datum (if (realp number) divisor number) :expected-type 'real))))
 
 (defun floor (number &optional (divisor 1))
+  "Return the quotient rounded down to an integer and a remainder of DIVISOR's sign or zero."
   (multiple-value-bind (q r) (truncate number divisor)
     (if (and (not (zerop r)) (if (minusp divisor) (plusp r) (minusp r)))
         (values (- q 1) (+ r divisor))
         (values q r))))
 
 (defun ceiling (number &optional (divisor 1))
+  "Return the quotient rounded up to an integer and a remainder of opposite sign to DIVISOR or zero."
   (multiple-value-bind (q r) (truncate number divisor)
     (if (and (not (zerop r)) (if (minusp divisor) (minusp r) (plusp r)))
         (values (+ q 1) (- r divisor))
         (values q r))))
 
 (defun round (number &optional (divisor 1))
+  "Return the nearest integer quotient, breaking ties toward even, and the corresponding remainder."
   (multiple-value-bind (q r) (truncate number divisor)
     (let* ((twice (abs (* 2 r))) (d (abs divisor)))
       (cond ((or (> twice d) (and (= twice d) (oddp q)))
@@ -392,29 +488,40 @@
                  (values (- q 1) (+ r divisor))))
             (t (values q r))))))
 
-(defun mod (number divisor) (nth-value 1 (floor number divisor)))
-(defun rem (number divisor) (nth-value 1 (truncate number divisor)))
+(defun mod (number divisor)
+  "Return the remainder from FLOOR division, with the sign of DIVISOR when nonzero."
+  (nth-value 1 (floor number divisor)))
+(defun rem (number divisor)
+  "Return the remainder from TRUNCATE division, with the sign of NUMBER when nonzero."
+  (nth-value 1 (truncate number divisor)))
 
 (defun ffloor (number &optional (divisor 1))
+  "Return the FLOOR quotient as a float and its remainder unchanged."
   (multiple-value-bind (q r) (floor number divisor) (values (float q (if (floatp number) number 1.0)) r)))
 (defun fceiling (number &optional (divisor 1))
+  "Return the CEILING quotient as a float and its remainder unchanged."
   (multiple-value-bind (q r) (ceiling number divisor) (values (float q (if (floatp number) number 1.0)) r)))
 (defun ftruncate (number &optional (divisor 1))
+  "Return the quotient rounded toward zero as a float and the TRUNCATE remainder."
   (multiple-value-bind (q r) (truncate number divisor) (values (float q (if (floatp number) number 1.0)) r)))
 (defun fround (number &optional (divisor 1))
+  "Return the nearest ties-to-even quotient as a float and the ROUND remainder."
   (multiple-value-bind (q r) (round number divisor) (values (float q (if (floatp number) number 1.0)) r)))
 
 (defun gcd (&rest integers)
-  (let ((g 0)) (dolist (n integers g) (setq g (%int-gcd g (%check-integer n))))))
+  "Return the nonnegative greatest common divisor of INTEGERS, or zero for no arguments."
+  (let ((g 0)) (dolist (n integers g) (setq g (int-gcd g (check-integer n))))))
 (defun lcm (&rest integers)
-  (mapc #'%check-integer integers)
+  "Return the nonnegative least common multiple of INTEGERS, or one for no arguments."
+  (mapc #'check-integer integers)
   (if (null integers)
       1
       (let ((l (abs (car integers))))
         (dolist (n (cdr integers) l)
-          (setq l (if (or (zerop l) (zerop n)) 0 (truncate (abs (* l n)) (%int-gcd l n))))))))
+          (setq l (if (or (zerop l) (zerop n)) 0 (truncate (abs (* l n)) (int-gcd l n))))))))
 
 (defun expt (base power)
+  "Raise BASE to POWER, using repeated squaring for integer powers to preserve exact arithmetic."
   (cond ((integerp power)
          ;; repeated squaring; an exact base (rational, or complex rational) gives an exact result
          (cond ((minusp power) (/ 1 (expt base (- power))))
@@ -435,6 +542,7 @@
         (t (exp (* power (log base))))))
 
 (defun isqrt (n)
+  "Return the largest integer whose square does not exceed nonnegative integer N."
   (unless (and (integerp n) (>= n 0)) (error 'type-error :datum n :expected-type 'unsigned-byte))
   (if (< n 2)
       n
@@ -446,9 +554,9 @@
 
 ;;; ---- bits
 
-(defun %twos (x n)
+(defun twos (x n)
   "The N-digit two's complement digit vector of the integer X."
-  (let* ((mag (%integer-mag x)) (r (%make-vector n)) (len (%vector-length mag)))
+  (let* ((mag (integer-mag x)) (r (%make-vector n)) (len (%vector-length mag)))
     (dotimes (i n) (%svset r i (if (< i len) (svref mag i) 0)))
     (when (minusp x)
       (let ((carry 1))
@@ -458,7 +566,8 @@
             (setq carry (%fx-ash v -30))))))
     r))
 
-(defun %from-twos (r)
+(defun from-twos (r)
+  "Decode a low-first vector of 30-bit two's complement digits as a signed integer."
   (let* ((n (%vector-length r)) (negative (>= (svref r (- n 1)) 536870912)))
     (if negative
         (let ((m (%make-vector n)) (carry 1))
@@ -466,131 +575,216 @@
             (let ((v (+ (logxor (svref r i) +digit-mask+) carry)))
               (%svset m i (logand v +digit-mask+))
               (setq carry (%fx-ash v -30))))
-          (%make-integer m -1))
-        (%make-integer r 1))))
+          (make-integer m -1))
+        (make-integer r 1))))
 
-(defun %digits-needed (x) (if (%fixnump x) 3 (%object-length x)))
+(defun digits-needed (x)
+  "Estimate a sufficient number of 30-bit digits to represent X with its sign."
+  (if (fixnump x) 3 (%object-length x)))
 
-(defun %logop (op a b)
+(defun logop (op a b)
+  "Combine integers A and B by AND (0), inclusive OR (1) or XOR (2), sign-extending bignums."
   (unless (integerp a) (error 'type-error :datum a :expected-type 'integer))
   (unless (integerp b) (error 'type-error :datum b :expected-type 'integer))
-  (if (and (%fixnump a) (%fixnump b))
+  (if (and (fixnump a) (fixnump b))
       (case op (0 (logand a b)) (1 (logior a b)) (t (logxor a b)))
-      (let* ((n (+ (max (%digits-needed a) (%digits-needed b)) 1))
-             (x (%twos a n)) (y (%twos b n)) (r (%make-vector n)))
-        (dotimes (i n (%from-twos r))
+      (let* ((n (+ (max (digits-needed a) (digits-needed b)) 1))
+             (x (twos a n)) (y (twos b n)) (r (%make-vector n)))
+        (dotimes (i n (from-twos r))
           (%svset r i (case op (0 (logand (svref x i) (svref y i)))
                               (1 (logior (svref x i) (svref y i)))
                               (t (logxor (svref x i) (svref y i)))))))))
 
-(defun %two-arg-logand (a b) (%logop 0 a b))
-(defun %two-arg-logior (a b) (%logop 1 a b))
-(defun %two-arg-logxor (a b) (%logop 2 a b))
-(defun logand (&rest integers) (let ((acc -1)) (dolist (n integers acc) (setq acc (%logop 0 acc n)))))
-(defun logior (&rest integers) (let ((acc 0)) (dolist (n integers acc) (setq acc (%logop 1 acc n)))))
-(defun logxor (&rest integers) (let ((acc 0)) (dolist (n integers acc) (setq acc (%logop 2 acc n)))))
-(defun logeqv (&rest integers) (let ((acc -1)) (dolist (n integers acc) (setq acc (lognot (%logop 2 acc n))))))
-(defun %check-integer (n) (unless (integerp n) (error 'type-error :datum n :expected-type 'integer)) n)
-(defun lognot (n) (- -1 (%check-integer n)))
-(defun lognand (a b) (lognot (logand a b)))
-(defun lognor (a b) (lognot (logior a b)))
-(defun logandc1 (a b) (logand (lognot a) (%check-integer b)))
-(defun logandc2 (a b) (logand (%check-integer a) (lognot b)))
-(defun logorc1 (a b) (logior (lognot a) (%check-integer b)))
-(defun logorc2 (a b) (logior (%check-integer a) (lognot b)))
-(defun logtest (a b) (not (zerop (logand a b))))
+(defun two-arg-logand (a b)
+  "Return the bitwise intersection of integer operands A and B."
+  (logop 0 a b))
+(defun two-arg-logior (a b)
+  "Return the bitwise union of integer operands A and B."
+  (logop 1 a b))
+(defun two-arg-logxor (a b)
+  "Set each result bit where the corresponding bits of A and B differ."
+  (logop 2 a b))
+(defun logand (&rest integers)
+  "Retain bits set in every integer argument, returning -1 for no arguments."
+  (let ((acc -1)) (dolist (n integers acc) (setq acc (logop 0 acc n)))))
+(defun logior (&rest integers)
+  "Set bits present in any integer argument, returning zero for no arguments."
+  (let ((acc 0)) (dolist (n integers acc) (setq acc (logop 1 acc n)))))
+(defun logxor (&rest integers)
+  "Set bits present in an odd number of integer arguments, returning zero for no arguments."
+  (let ((acc 0)) (dolist (n integers acc) (setq acc (logop 2 acc n)))))
+(defun logeqv (&rest integers)
+  "Fold bitwise equivalence over INTEGERS starting with all bits set."
+  (let ((acc -1)) (dolist (n integers acc) (setq acc (lognot (logop 2 acc n))))))
+(defun check-integer (n)
+  "Return N if it is an integer, otherwise signal a type error."
+  (unless (integerp n) (error 'type-error :datum n :expected-type 'integer)) n)
+(defun lognot (n)
+  "Complement every bit of integer N, including its sign extension."
+  (- -1 (check-integer n)))
+(defun lognand (a b)
+  "Return the complement of the bitwise intersection of A and B."
+  (lognot (logand a b)))
+(defun lognor (a b)
+  "Return the complement of the bitwise union of A and B."
+  (lognot (logior a b)))
+(defun logandc1 (a b)
+  "Retain the bits of B that are clear in A."
+  (logand (lognot a) (check-integer b)))
+(defun logandc2 (a b)
+  "Retain the bits of A that are clear in B."
+  (logand (check-integer a) (lognot b)))
+(defun logorc1 (a b)
+  "Set bits that are clear in A or set in B."
+  (logior (lognot a) (check-integer b)))
+(defun logorc2 (a b)
+  "Set bits that are set in A or clear in B."
+  (logior (check-integer a) (lognot b)))
+(defun logtest (a b)
+  "Test whether integers A and B have any set bit in common."
+  (not (zerop (logand a b))))
 (defun logbitp (index n)
+  "Test bit INDEX of N, counting from zero at the low end and extending the sign indefinitely."
   ;; INDEX may be far beyond N's length (a bignum): bits there are N's sign
   (unless (and (integerp index) (>= index 0)) (error 'type-error :datum index :expected-type 'unsigned-byte))
   (unless (integerp n) (error 'type-error :datum n :expected-type 'integer))
   (if (>= index (integer-length n)) (minusp n) (oddp (ash n (- index)))))
 (defun boole (op a b)
+  "Apply the bitwise Boolean operation selected by a BOOLE constant to integers A and B."
   (unless (and (integerp op) (<= 0 op 15)) (error 'type-error :datum op :expected-type '(integer 0 15)))
-  (%check-integer a)
-  (%check-integer b)
+  (check-integer a)
+  (check-integer b)
   (case op
     (0 0) (1 -1) (2 a) (3 b) (4 (lognot a)) (5 (lognot b)) (6 (logand a b)) (7 (logior a b))
     (8 (logxor a b)) (9 (logeqv a b)) (10 (lognand a b)) (11 (lognor a b)) (12 (logandc1 a b))
     (13 (logandc2 a b)) (14 (logorc1 a b)) (15 (logorc2 a b))))
-(defconstant boole-clr 0) (defconstant boole-set 1) (defconstant boole-1 2) (defconstant boole-2 3)
-(defconstant boole-c1 4) (defconstant boole-c2 5) (defconstant boole-and 6) (defconstant boole-ior 7)
-(defconstant boole-xor 8) (defconstant boole-eqv 9) (defconstant boole-nand 10) (defconstant boole-nor 11)
-(defconstant boole-andc1 12) (defconstant boole-andc2 13) (defconstant boole-orc1 14) (defconstant boole-orc2 15)
+(defconstant boole-clr 0
+  "BOOLE operation clearing every bit, independent of the operands.")
+(defconstant boole-set 1
+  "BOOLE operation setting every bit, yielding -1 regardless of the operands.")
+(defconstant boole-1 2
+  "BOOLE operation returning the first integer unchanged.")
+(defconstant boole-2 3
+  "BOOLE operation returning the second integer unchanged.")
+(defconstant boole-c1 4
+  "BOOLE operation selecting NOT A bitwise for integer operands A and B.")
+(defconstant boole-c2 5
+  "BOOLE operation selecting NOT B bitwise for integer operands A and B.")
+(defconstant boole-and 6
+  "BOOLE operation selecting A AND B bitwise for integer operands A and B.")
+(defconstant boole-ior 7
+  "BOOLE operation selecting A OR B bitwise for integer operands A and B.")
+(defconstant boole-xor 8
+  "BOOLE operation selecting A XOR B bitwise for integer operands A and B.")
+(defconstant boole-eqv 9
+  "BOOLE operation selecting NOT (A XOR B) bitwise for integer operands A and B.")
+(defconstant boole-nand 10
+  "BOOLE operation selecting NOT (A AND B) bitwise for integer operands A and B.")
+(defconstant boole-nor 11
+  "BOOLE operation selecting NOT (A OR B) bitwise for integer operands A and B.")
+(defconstant boole-andc1 12
+  "BOOLE operation selecting (NOT A) AND B bitwise for integer operands A and B.")
+(defconstant boole-andc2 13
+  "BOOLE operation selecting A AND (NOT B) bitwise for integer operands A and B.")
+(defconstant boole-orc1 14
+  "BOOLE operation selecting (NOT A) OR B bitwise for integer operands A and B.")
+(defconstant boole-orc2 15
+  "BOOLE operation selecting A OR (NOT B) bitwise for integer operands A and B.")
 
 (defun integer-length (n)
+  "Count the significant bits of N if nonnegative, or of its complement if negative."
   (unless (integerp n) (error 'type-error :datum n :expected-type 'integer))
   (let ((n (if (minusp n) (lognot n) n)))
-    (if (%fixnump n)
+    (if (fixnump n)
         (let ((len 0)) (do () ((eql n 0) len) (setq n (%fx-ash n -1) len (+ len 1))))
         (let* ((digits (- (%object-length n) 1)) (top (%object-ref n digits)) (len 0))
           (do () ((eql top 0) (+ len (* 30 (- digits 1)))) (setq top (%fx-ash top -1) len (+ len 1)))))))
 
 (defun ash (n count)
+  "Shift integer N left by COUNT bits, shifting right with sign extension for negative counts."
   (unless (integerp n) (error 'type-error :datum n :expected-type 'integer))
   (unless (integerp count) (error 'type-error :datum count :expected-type 'integer))
   (cond ((eql n 0) 0)
         ((eql count 0) n)
-        ((and (%fixnump n) (< count 0) (> count -64)) (%fx-ash n count))
+        ((and (fixnump n) (< count 0) (> count -64)) (%fx-ash n count))
         ((< count 0)
          (if (<= count (- (integer-length n))) (if (minusp n) -1 0)
              (multiple-value-bind (digits bits) (floor (- count) 30)
                (let ((q (floor n (expt 2 (* digits 30))))) (floor q (%fx-ash 1 bits))))))
-        ((and (%fixnump n) (< (+ (integer-length n) count) 61)) (%fx-ash n count))
+        ((and (fixnump n) (< (+ (integer-length n) count) 61)) (%fx-ash n count))
         (t (multiple-value-bind (digits bits) (floor count 30)
-             (let* ((mag (%integer-mag n)) (len (%mag-length mag))
-                    (shifted (%mag-shift-left mag bits))
+             (let* ((mag (integer-mag n)) (len (mag-length mag))
+                    (shifted (mag-shift-left mag bits))
                     (r (%make-vector (+ len digits 1))))
                (dotimes (i (+ len digits 1)) (%svset r i 0))
                (dotimes (i (+ len 1)) (when (< i (%vector-length shifted)) (%svset r (+ i digits) (svref shifted i))))
-               (%make-integer r (%integer-sign n)))))))
+               (make-integer r (integer-sign n)))))))
 
 (defun logcount (n)
+  "Count one bits in a nonnegative integer or zero bits in a negative integer."
   (let ((n (if (minusp n) (lognot n) n)) (count 0))
     (do () ((zerop n) count)
       (when (oddp n) (setq count (+ count 1)))
       (setq n (ash n -1)))))
 
-(defun byte (size position) (cons size position))
-(defun byte-size (spec) (car spec))
-(defun byte-position (spec) (cdr spec))
-(defun ldb (spec n) (logand (ash n (- (byte-position spec))) (1- (ash 1 (byte-size spec)))))
-(defun ldb-test (spec n) (not (zerop (ldb spec n))))
-(defun mask-field (spec n) (logand n (ash (1- (ash 1 (byte-size spec))) (byte-position spec))))
+(defun byte (size position)
+  "Describe a field of SIZE bits starting POSITION bits above the least significant bit."
+  (cons size position))
+(defun byte-size (spec)
+  "Return the width in bits of the field described by SPEC."
+  (car spec))
+(defun byte-position (spec)
+  "Return the low bit index of the field described by SPEC."
+  (cdr spec))
+(defun ldb (spec n)
+  "Extract the field specified by SPEC from N as a right-aligned unsigned integer."
+  (logand (ash n (- (byte-position spec))) (1- (ash 1 (byte-size spec)))))
+(defun ldb-test (spec n)
+  "Test whether any bit in the specified field of N is set."
+  (not (zerop (ldb spec n))))
+(defun mask-field (spec n)
+  "Keep only the specified field of N, leaving its bits in their original positions."
+  (logand n (ash (1- (ash 1 (byte-size spec))) (byte-position spec))))
 (defun dpb (new spec n)
+  "Return N with the specified field replaced by the low bits of NEW."
   (let ((mask (ash (1- (ash 1 (byte-size spec))) (byte-position spec))))
     (logior (logand n (lognot mask)) (logand (ash new (byte-position spec)) mask))))
 (defun deposit-field (new spec n)
+  "Return N with the specified field replaced by the same bit positions from NEW."
   (let ((mask (ash (1- (ash 1 (byte-size spec))) (byte-position spec))))
     (logior (logand n (lognot mask)) (logand new mask))))
 
 ;;; ---- printing and parsing integers
 
-(defun %integer-to-string (n base)
+(defun integer-to-string (n base)
+  "Format N in BASE with uppercase digits and a leading minus sign for negative values."
   (if (eql n 0)
       "0"
       (let ((digits nil) (negative (minusp n)))
-        (if (%fixnump n)
+        (if (fixnump n)
             (let ((a (if (and negative (not (eq n most-negative-fixnum))) (- 0 n) n)))
               (if (< a 0)   ; most-negative-fixnum: no fixnum negation
-                  (return-from %integer-to-string (%integer-to-string-big n base))
+                  (return-from integer-to-string (integer-to-string-big n base))
                   (do () ((eql a 0))
                     (multiple-value-bind (q r) (%fx-truncate a base)
                       (push (schar "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" r) digits)
                       (setq a q)))))
-            (return-from %integer-to-string (%integer-to-string-big n base)))
+            (return-from integer-to-string (integer-to-string-big n base)))
         (when negative (push #\- digits))
-        (%sequence-like "" digits))))
+        (sequence-like "" digits))))
 
-(defun %integer-to-string-big (n base)
-  (let ((mag (%integer-mag n)) (digits nil))
-    (do () ((= (%mag-length mag) 0))
-      (multiple-value-bind (q r) (%mag-div-small mag base)
+(defun integer-to-string-big (n base)
+  "Format nonzero N by repeatedly dividing its magnitude by BASE, avoiding fixnum overflow."
+  (let ((mag (integer-mag n)) (digits nil))
+    (do () ((= (mag-length mag) 0))
+      (multiple-value-bind (q r) (mag-div-small mag base)
         (push (schar "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" r) digits)
         (setq mag q)))
-    (when (minusp (%integer-sign n)) (push #\- digits))
-    (%sequence-like "" digits)))
+    (when (minusp (integer-sign n)) (push #\- digits))
+    (sequence-like "" digits)))
 
 (defun parse-integer (string &key (start 0) end (radix 10) junk-allowed)
+  "Parse a signed integer in RADIX and return it and the stopping index. With JUNK-ALLOWED, no digits yields NIL."
   (let* ((end (or end (length string))) (i start) (sign 1) (value 0) (any nil))
     (do () ((or (>= i end) (not (whitespace-char-p (char string i))))) (setq i (+ i 1)))
     (when (and (< i end) (member (char string i) '(#\+ #\-)))

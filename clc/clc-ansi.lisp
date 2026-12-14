@@ -10,16 +10,22 @@
 
 (defparameter *ansi-root*
   (let ((env (sb-ext:posix-getenv "ANSI_TEST")))
-    (if env (pathname (if (find (char env (1- (length env))) "/\\") env (concatenate 'string env "/"))) nil)))
+    (if env (pathname (if (find (char env (1- (length env))) "/\\") env (concatenate 'string env "/"))) nil))
+  "Directory of the external ansi-test checkout.  Initialized from ANSI_TEST; if unset,
+bind this to a directory pathname before reading or running a chapter.")
 
 (defparameter *ansi-features* '(:common-lisp :ansi-cl :x86-64 :64-bit :little-endian :ieee-floating-point :djos)
-  "*FEATURES* while reading the suite, so that its #+ and #- choose no implementation's branch.")
+  "Feature list for reading the suite on the host.  Select DJOS and its architecture
+instead of SBCL when the tests use reader conditionals.")
 
 (defun ansi-file (&rest parts)
+  "Join PARTS in order as a slash-separated path relative to *ANSI-ROOT*.
+Return a pathname without checking that the corresponding suite file exists."
   (merge-pathnames (format nil "~{~A~^/~}" parts) *ansi-root*))
 
 (defun ensure-ansi-host-packages ()
-  ;; the host needs the suite's packages to read it; the target makes them as it meets their symbols
+  "Load the suite's REGRESSION-TEST and CL-TEST package definitions if missing.
+The host reader needs these packages before it can read qualified test symbols."
   (unless (find-package "REGRESSION-TEST")
     (load (ansi-file "rt-package.lsp")))
   (unless (find-package "CL-TEST")
@@ -27,7 +33,9 @@
       (load (ansi-file "cl-test-package.lsp")))))
 
 (defun read-ansi-forms (path)
-  "The toplevel forms of PATH, read as the suite would be, following its IN-PACKAGE forms."
+  "Read PATH under *ANSI-FEATURES*, beginning in CL-TEST.  Follow IN-PACKAGE
+and attempt DEFPACKAGE definitions so later qualified names can be read.
+Report a reader error and return the forms read before it, in source order."
   (let ((*package* (find-package "CL-TEST"))
         (*features* *ansi-features*)
         (*read-default-float-format* 'single-float)
@@ -47,10 +55,12 @@
     (nreverse forms)))
 
 (defun deftest-form? (form)
+  "Recognize a list headed by a symbol named DEFTEST, regardless of its package."
   (and (consp form) (symbolp (car form)) (string= (symbol-name (car form)) "DEFTEST")))
 
 (defun loader-form? (form)
-  ;; COMPILE-AND-LOAD, LOAD and friends: the driver gathers the files itself
+  "Recognize LOAD and the suite's two COMPILE-AND-LOAD operators by name.
+The chapter driver collects their files itself rather than emitting these calls."
   (and (consp form) (symbolp (car form))
        (member (symbol-name (car form)) '("COMPILE-AND-LOAD" "COMPILE-AND-LOAD*" "LOAD") :test #'string=)))
 
@@ -61,7 +71,8 @@ carry one are not run, as rt's DISABLE-NOTE does.  Arrays of element type NIL ar
 (so they are not strings), and floating-point underflow quietly gives zero or a denormal.")
 
 (defun ansi-test-call (form)
-  "The target call that runs the DEFTEST FORM, or NIL when one of its notes is disabled."
+  "Turn a DEFTEST FORM into a target registration call with a thunk and quoted
+expected values.  Return NIL if any :NOTES entry appears in *DISABLED-NOTES*."
   (destructuring-bind (name &rest body) (cdr form)
     (let ((notes '()))
       (do () ((not (keywordp (first body))))
@@ -69,7 +80,7 @@ carry one are not run, as rt's DISABLE-NOTE does.  Arrays of element type NIL ar
           (when (eq key :notes) (setf notes (if (listp value) value (list value))))))
       (unless (intersection notes *disabled-notes*)
         (let ((test (first body)) (expected (rest body)))
-          `(djos-system::%ansi-run ',name (lambda () ,test) ',expected))))))
+          `(djos-system::ansi-run ',name (lambda () ,test) ',expected))))))
 
 (defun test-forms (form)
   "The DEFTESTs FORM defines, if it is a call of one of the suite's own macros that expands into
@@ -98,11 +109,15 @@ with each DEFTEST replaced by its target call; NIL if it holds none."
         (and found `(progn ,@body))))))
 
 (defun ansi-unit-forms (forms)
-  ;; the suite's macros intern the names they make in *PACKAGE*, as when the suite loads
+  "Translate suite FORMS for one target unit, binding *PACKAGE* to CL-TEST
+so macros intern generated names where the suite would intern them at load time."
   (let ((*package* (find-package "CL-TEST")))
     (ansi-unit-forms-1 forms)))
 
 (defun ansi-unit-forms-1 (forms)
+  "Return target forms in source order, omitting loaders and disabled tests.
+Replace direct and macro-generated tests with registrations, including those
+inside load-time EVAL-WHENs, and expose definitions needed at compile time."
   (mapcan (lambda (form)
             (let* ((tests (test-forms form))
                    (expansion (and (null tests) (consp form) (symbolp (car form))
@@ -130,9 +145,11 @@ only as a top-level form."
       form))
 
 (defun chapter-files (chapter)
-  "(aux-files test-files) named by CHAPTER/load.lsp."
+  "Return two lists in one list: auxiliary files and test files named by
+CHAPTER/load.lsp, each in encounter order.  Scan the loader without running it."
   (let ((aux '()) (tests '()))
     (labels ((walk (form)
+               "Collect COMPILE-AND-LOAD* arguments and literal LOAD paths from FORM."
                (when (consp form)
                  (cond ((and (symbolp (car form)) (string= (symbol-name (car form)) "COMPILE-AND-LOAD*"))
                         (push (second form) aux))
@@ -144,23 +161,27 @@ only as a top-level form."
 
 (defparameter *ansi-prelude-text* "
 ((in-package \"DJOS-SYSTEM\")
- (defvar %*ansi-pass* 0)
- (defvar %*ansi-fail* 0)
- (defvar %*ansi-trace* nil)
- (defun %ansi-describe (values)
+ (defvar *ansi-pass* 0 \"Number of registered tests whose returned values matched the expected list.\")
+ (defvar *ansi-fail* 0 \"Number of tests that signalled a serious condition or returned unexpected values.\")
+ (defvar *ansi-trace* nil \"When true, print the test name before entering each thunk to identify a stalled test.\")
+ (defun ansi-describe (values)
+   \"Format VALUES with bounded depth and length, returning a placeholder if printing fails.\"
    (handler-case (let ((*print-length* 8) (*print-level* 4) (*print-readably* nil))
                    (prin1-to-string values))
      (error () \"<unprintable>\")))
  ;; as rt's DEFTEST and DO-TESTS: tests are registered as the files load and run, in order, once
  ;; they have all loaded (a test may use what a later top-level form defines)
- (defvar %*ansi-tests* '())
- (defun %ansi-run (name thunk expected)
-   (push (list name thunk expected) %*ansi-tests*))
- (defun %ansi-run-tests ()
-   (dolist (test (reverse %*ansi-tests*)) (apply '%ansi-run-now test)))
- (defun %ansi-run-now (name thunk expected)
+ (defvar *ansi-tests* '() \"Registered names, test thunks and expected results in reverse definition order.\")
+ (defun ansi-run (name thunk expected)
+   \"Queue THUNK under NAME for comparison with EXPECTED once all support definitions have loaded.\"
+   (push (list name thunk expected) *ansi-tests*))
+ (defun ansi-run-tests ()
+   \"Run the registered tests in definition order after the chapter has finished loading.\"
+   (dolist (test (reverse *ansi-tests*)) (apply 'ansi-run-now test)))
+ (defun ansi-run-now (name thunk expected)
+   \"Collect THUNK's values, compare them with EXPECTED and update the pass or failure count for NAME.\"
    ;; the name first: when a test crashes the machine, the log says which
-   (when %*ansi-trace* (format t \"~&ANSI-RUN ~A~%\" name))
+   (when *ansi-trace* (format t \"~&ANSI-RUN ~A~%\" name))
    (let* ((failure nil)
           (values (block run
                     (handler-bind ((serious-condition
@@ -170,9 +191,9 @@ only as a top-level form."
                                        (return-from run nil))))
                       (multiple-value-list (funcall thunk))))))
      (if (and (null failure) (funcall 'regression-test::equalp-with-case values expected))
-         (setq %*ansi-pass* (+ %*ansi-pass* 1))
-         (progn (setq %*ansi-fail* (+ %*ansi-fail* 1))
-                (format t \"~&ANSI-FAIL ~A ~A~%\" name (or failure (%ansi-describe values)))))))
+         (setq *ansi-pass* (+ *ansi-pass* 1))
+         (progn (setq *ansi-fail* (+ *ansi-fail* 1))
+                (format t \"~&ANSI-FAIL ~A ~A~%\" name (or failure (ansi-describe values)))))))
  ;; as cl-test-package.lsp: the unit made the packages as it met their symbols, using nothing
  (let ((rt (find-package \"REGRESSION-TEST\")) (cl-test (find-package \"CL-TEST\")))
    (when rt (use-package \"COMMON-LISP\" rt))
@@ -188,6 +209,8 @@ only as a top-level form."
 the suite's packages exist, since it names rt's EQUALP-WITH-CASE.")
 
 (defun ansi-prelude ()
+  "Read the target runner as a list of forms with DJOS-SYSTEM as the initial
+package.  The suite's packages must already exist for qualified names to resolve."
   (let ((*package* (find-package "DJOS-SYSTEM"))) (read-from-string *ansi-prelude-text*)))
 
 (defun host-load-forms (forms)
@@ -203,12 +226,13 @@ Errors are ignored; the target gets every form regardless."
                    (ignore-errors (eval form)))))))))
 
 (defun marked-forms (file forms)
-  ;; a progress line on the serial port as the target reaches FILE's forms
+  "Prepend a target FORMAT call announcing FILE on the serial log before FORMS run."
   (cons `(cl:format cl:t "~&ANSI-FILE ~A~%" ,file) forms))
 
 (defun ansi-chapter-forms (chapter &key (start 0) end)
-  "The unit for CHAPTER's test files START below END (all by default; a chapter can be too large
-for one unit)."
+  "Build the target runner, sandbox, support definitions and tests for CHAPTER.
+Select test files by zero-based START inclusive and END exclusive, clamped to
+the file count.  Load support forms on the host first for macro expansion."
   (ensure-ansi-host-packages)
   (destructuring-bind (aux all-tests) (chapter-files chapter)
     (let ((tests (subseq all-tests (min start (length all-tests)) (and end (min end (length all-tests))))))
@@ -232,12 +256,14 @@ for one unit)."
             '((cl:setf cl:*default-pathname-defaults* (cl:pathname "/sandbox/")))
             (mapcan (lambda (a) (marked-forms a (read-ansi-forms (ansi-file "auxiliary" a)))) aux)
             (mapcan (lambda (f) (marked-forms f (ansi-unit-forms (read-ansi-forms (ansi-file chapter f))))) tests)
-            '((djos-system::%ansi-run-tests)
-              (format t "~&ANSI-SUMMARY ~D passed, ~D failed~%" djos-system::%*ansi-pass* djos-system::%*ansi-fail*))))))
+            '((djos-system::ansi-run-tests)
+              (format t "~&ANSI-SUMMARY ~D passed, ~D failed~%" djos-system::*ansi-pass* djos-system::*ansi-fail*))))))
 
 ;;; the suite runs in its sandbox directory, whose files some tests read: the target gets them in
 ;;; its in-memory file system
 (defun sandbox-file-forms ()
+  "Generate target forms that recreate the suite's named sandbox files under
+/sandbox/ as text, dropping carriage returns and replacing existing contents."
   (mapcar (lambda (path)
             `(cl:with-open-file (djos-system::%s ,(concatenate 'string "/sandbox/" (file-namestring path))
                                                  :direction :output :if-exists :supersede)
@@ -247,7 +273,10 @@ for one unit)."
           (remove nil (directory (ansi-file "sandbox" "*.*")) :key #'pathname-name)))
 
 (defun run-ansi-chapter (chapter &key (timeout 1200) (start 0) end)
-  "Compiles and runs CHAPTER; returns (values passed failed failures skipped-forms)."
+  "Compile CHAPTER's test files from START up to but excluding END with the
+runtime, then boot with TIMEOUT in seconds.  Return five values: pass and fail
+counts (both NIL without a summary), ANSI-FAIL messages in order, forms skipped
+by the compiler, and serial output with carriage returns removed."
   (let* ((djos-clc::*skip-failing-forms* t)
          (djos-clc::*skipped-forms* '())
          (forms (append (runtime-forms) (ansi-chapter-forms chapter :start start :end end)))

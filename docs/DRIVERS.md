@@ -232,7 +232,7 @@ and rebinds the same sinks after a restore.
   *Implemented (D124, `clc-runtime/mouse.lisp`):* polled at 100 Hz (IRQ 12 is
   left off). The aux port is enabled (0xA8, clock on in the command byte), then
   the mouse gets 0xF6 (defaults) and 0xF4 (reporting). The keyboard and the mouse
-  share one drain of port 0x60 (`%i8042-drain`): aux bytes go to the mouse,
+  share one drain of port 0x60 (`i8042-drain`): aux bytes go to the mouse,
   keyboard bytes are queued for the console. Packets are 3-byte only, with no
   IntelliMouse wheel. They move an absolute pointer clamped to the screen and
   call hooks; the pointer is drawn over the canvas (`set-canvas-cursor`).
@@ -273,11 +273,11 @@ specification).
   wait in the 64 KiB ring until the next read; the host is never signalled that
   ring space was freed, which is harmless at keyboard rates. No LEDs.
 - **The genesis listener (CLC):** `system.lisp` has the same VMBus client in
-  Common Lisp (`%vmbus-keyboard-start`: SynIC, contact, offers, GPADL, open,
+  Common Lisp (`vmbus-keyboard-start`: SynIC, contact, offers, GPADL, open,
   protocol 1.0), using CLC primitives `%cpuid`, `%rdmsr-lo`, `%wrmsr`,
-  `%hypercall`, `%hypercall-fast` and `%mfence`. It hands the ring to the
-  console with `%vkbd-attach`, and since D97 the decoder is Lisp too
-  (streams.lisp `%vkbd-poll` and `%scancode-char`, called from `%input-poll`);
+  `%hypercall`, `%hypercall-fast` and `mfence`. It hands the ring to the
+  console with `vkbd-attach`, and since D97 the decoder is Lisp too
+  (streams.lisp `vkbd-poll` and `scancode-char`, called from `input-poll`);
   the kernel's console only probes for the UART and the i8042. The listener disk's kernel is built with the
   console for this; where nothing answers on VMBus (QEMU with WHPX reports a
   Microsoft hypervisor) the listener starts at once with
@@ -414,7 +414,7 @@ one command in flight per controller. There is no reset on `CSTS.CFS` and no
 form of this section:** `clc-runtime/net.lisp` drives devices 0x1041 and
 0x1000 (transitional) on the modern transport, negotiating VERSION_1 and MAC
 only. It has queues of at most 64 entries with 2 KiB buffers, no interrupts,
-receive drained by `%net-poll`, and transmit one frame at a time. Above it are
+receive drained by `net-poll`, and transmit one frame at a time. Above it are
 Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP, DNS and client-side TCP
 (`network-start`, `arp-resolve`, `ping`, `udp-open`/`udp-send`/`udp-receive`/
 `udp-close`, `resolve-host`, `tcp-connect`/`tcp-write`/`tcp-read`/`tcp-close`,
@@ -440,12 +440,12 @@ Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP, DNS and client-side TCP
 drives the synthetic network adapter (interface class
 `F8615163-DF3E-46C5-913F-F2D2F965ED0E`) on the VMBus connection of `system.lisp`
 and the channel code of `storvsc.lisp`. `network-start` uses it when there is no
-virtio-net function. It hands net.lisp a `%nic` whose `receive-fn` and `send-fn`
+virtio-net function. It hands net.lisp a `nic` whose `receive-fn` and `send-fn`
 are its own, and whose `wait-word` is the channel's inbound write index. The
 layouts follow Linux's `hv_netvsc` and FreeBSD's `hn`, as VMBus has no public
 specification.
 
-- **Channel:** rings of 1 + 16 pages each way (`%hv-open`), inbound interrupt
+- **Channel:** rings of 1 + 16 pages each way (`hv-open`), inbound interrupt
   masked.
 - **NVSP** (in-band, 32-bit message type first, 40-byte messages):
   - INIT (1) with minimum = maximum = the version tried: #x60000, #x40000,
@@ -514,7 +514,7 @@ Not yet: BIOS/OS handoff, NCQ, sector sizes other than 512, hot plug, port multi
   reported to the stack.
 
 Built (M9, `clc-runtime/e1000.lisp`, DECISIONS.md D105): a first step of the above.
-- Devices: the 8254x family and the 82574L (`%*e1000-devices*`).
+- Devices: the 8254x family and the 82574L (`*e1000-devices*`).
 - Setup: reset, then the MAC from RAL/RAH (else EERD, in the 8254x's or the 82574's layout).
 - Rings: 64 receive descriptors with 2 KiB buffers (CRC stripped, broadcast accepted) and 16
   transmit descriptors, legacy format.

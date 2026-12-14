@@ -4,6 +4,8 @@
 ;;; what the host prints for the same form.
 
 (defpackage "DJOS-CLC-TEST"
+  (:documentation "Host-side FiveAM suites and test harness for CLC.  RUN-TARGET compiles and boots
+forms under QEMU; COMPARE-ON-TARGET checks their printed results against host evaluation.")
   (:use "COMMON-LISP" "FIVEAM")
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
@@ -15,20 +17,27 @@
 
 (in-package "DJOS-CLC-TEST")
 
-(def-suite clc :description "CLC on the host")
-(def-suite clc-qemu :description "CLC-compiled code on the target, compared with the host")
+(def-suite clc :description "Host-only checks of CLC's IR, optimizer, assembler and build tools.")
+(def-suite clc-qemu :description "Boot CLC programs in QEMU to compare corpus results with SBCL and
+exercise the kernel, runtime, drivers and applications on the target.")
 
 ;;; The target's backquote on the host (M7): the target's reader (clc-runtime/reader.lisp) expands
 ;;; backquote as it reads, into APPEND, LIST and COPY-LIST; SBCL's reader leaves quasiquote
 ;;; structures that CLC expands into CONS and APPEND.  Reading the target's sources with this
 ;;; readtable makes the code the host compiles the code the target compiles.
 
-(defvar *target-backquote-depth* 0)
+(defvar *target-backquote-depth* 0
+  "Number of enclosing backquotes still in effect while reading target source.  Each comma
+temporarily removes one level while reading its operand; a comma at depth zero is an error.")
 
-(defun target-unquote? (x) (and (consp x) (member (car x) '(target-unquote target-unquote-splicing target-unquote-nsplicing))))
+(defun target-unquote? (x)
+  "Return true if X is a marker form for comma, comma-at or comma-dot in *TARGET-READTABLE*."
+  (and (consp x) (member (car x) '(target-unquote target-unquote-splicing target-unquote-nsplicing))))
 
 (defun target-backquote-expand (x)
-  ;; %BACKQUOTE-EXPAND, clc-runtime/reader.lisp
+  "Return the target reader's expansion of backquoted X.  Expand lists and simple vectors
+recursively, unwrap an ordinary comma and reject a splice directly under the backquote."
+  ;; BACKQUOTE-EXPAND, clc-runtime/reader.lisp
   (cond ((and (consp x) (eq (car x) 'target-unquote)) (second x))
         ((target-unquote? x) (error ",@ after backquote in ~S." x))
         ((consp x) (target-backquote-list x))
@@ -37,7 +46,10 @@
         (t x)))
 
 (defun target-backquote-list (x)
-  ;; %BACKQUOTE-LIST, clc-runtime/reader.lisp
+  "Build the target's list-construction form for X, including a dotted or unquoted tail.
+Ordinary elements become singleton lists; comma-at copies its splice and comma-dot uses it
+directly.  Omit APPEND for a single LIST form to match the target's generated code."
+  ;; BACKQUOTE-LIST, clc-runtime/reader.lisp
   (let ((pieces (let next ((x x) (pieces '()))
                   (cond ((null x) (nreverse pieces))
                         ((or (atom x) (eq (car x) 'target-unquote))
@@ -75,35 +87,48 @@
   "The host's readtable for the target's sources: backquote as the target's reader expands it.")
 
 (defun runtime-file-forms (name)
+  "Read the forms of clc-runtime/NAME.lisp with the target's backquote expansion so that
+host and self-hosted builds compile the same source forms."
   (let ((*readtable* *target-readtable*))
     (djos-clc:read-source-file (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" name)))))
 
 (defun runtime-forms ()
+  "Return the complete runtime as one compilation unit's forms.  Install macros on the host
+first, insert wrappers for primitives not defined by the runtime after boot.lisp, and emit
+the target's macro definitions last.  Restore normal compilation mode at the end."
   (let* ((files (mapcar (lambda (name) (cons name (runtime-file-forms name))) *runtime-files*))
          (defined (apply #'append (mapcar (lambda (file) (defined-function-names (cdr file))) files))))
-    (flet ((macro-file? (file) (member (car file) *macro-files* :test #'string=)))
+    (flet ((macro-file? (file)
+             "Identify a source entry compiled separately for host and target macro definitions."
+             (member (car file) *macro-files* :test #'string=)))
       (append
-       '((djos-system::%compile-mode :host-only))
+       '((djos-system::compile-mode :host-only))
        (apply #'append (mapcar (lambda (file) (and (macro-file? file) (cdr file))) files))
-       '((djos-system::%compile-mode :normal :dump-macros t))
+       '((djos-system::compile-mode :normal :dump-macros t))
        (apply #'append (mapcar (lambda (file)
                                  (append (and (not (macro-file? file)) (traced-file-forms (car file) (cdr file)))
                                          (and (string= (car file) "boot") (primitive-function-forms defined))))
                                files))
-       '((djos-system::%compile-mode :target-only))
+       '((djos-system::compile-mode :target-only))
        (apply #'append (mapcar (lambda (file) (and (macro-file? file) (traced-file-forms (car file) (cdr file))))
                                files))
-       '((djos-system::%compile-mode :normal))))))
+       '((djos-system::compile-mode :normal))))))
 
 ;;; ---- the split runtime (COLD.md 6.9, D43): a small genesis unit linked into the kernel, and the
 ;;; other runtime files as warm modules, native FASLs in the initrd that genesis loads in order
 
-(defun genesis-forms () (djos-clc::genesis-forms #'runtime-file-forms))
-(defun warm-module-forms () (djos-clc::warm-module-forms #'runtime-file-forms))
+(defun genesis-forms ()
+  "Return the forms linked into the kernel for a split boot, including host macro setup,
+primitive wrappers and the call that loads the remaining runtime from the initrd."
+  (djos-clc::genesis-forms #'runtime-file-forms))
+(defun warm-module-forms ()
+  "Return (name . forms) pairs for the runtime units loaded after genesis, in load order.
+Read each source with the same target readtable as the embedded unit."
+  (djos-clc::warm-module-forms #'runtime-file-forms))
 
 (defvar *split-runtime* nil
-  "(trace-load genesis-bytes . ((name . unit-bytes) ...)) of the last split runtime compiled: the
-runtime is compiled once per value of *TRACE-LOAD* in a session.")
+  "Last split runtime compiled, as (trace-load genesis-bytes . ((name . unit-bytes) ...)).
+SPLIT-RUNTIME reuses it while *TRACE-LOAD* is unchanged; clear it to force a rebuild.")
 
 (defun split-runtime ()
   "The genesis unit's COFF bytes and the warm modules, a list of (name . COFF bytes), compiled on the
@@ -124,7 +149,7 @@ Returns the serial output."
   (multiple-value-bind (genesis modules) (split-runtime)
     (let* ((unit (and unit-forms
                       ;; the forms run after the runtime, as in the single unit: their macros are dumped
-                      (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t) unit-forms)
+                      (djos-clc::unit-object-bytes (cons '(djos-system::compile-mode :normal :dump-macros t) unit-forms)
                                                    :name unit-name)))
            (initrd (initrd-bytes
                     (append (mapcar (lambda (module)
@@ -144,18 +169,25 @@ Returns the serial output."
 
 (defun member-frame (bytes index)
   "BYTES preceded by its 16-byte bundle frame (FASL.md 11): \"LFB1\", length, index, CRC-32."
-  (flet ((u32 (value) (mapcar (lambda (shift) (ldb (byte 8 shift) value)) '(0 8 16 24))))
+  (flet ((u32 (value)
+           "Encode the low 32 bits of VALUE as a list of four little-endian frame bytes."
+           (mapcar (lambda (shift) (ldb (byte 8 shift) value)) '(0 8 16 24))))
     (concatenate '(vector (unsigned-byte 8))
                  (map 'vector #'char-code "LFB1")
                  (u32 (length bytes)) (u32 index) (u32 (djos-disk-image::crc32 bytes))
                  bytes)))
 
-(defparameter *qemu* "C:/Program Files/qemu/qemu-system-x86_64.exe")
-(defparameter *firmware* "C:/Program Files/qemu/share/edk2-x86_64-code.fd")
-(defvar *boot-count* 0)
+(defparameter *qemu* "C:/Program Files/qemu/qemu-system-x86_64.exe"
+  "Host path of the x86-64 QEMU executable launched by the target test harness.")
+(defparameter *firmware* "C:/Program Files/qemu/share/edk2-x86_64-code.fd"
+  "UEFI firmware image attached as read-only flash so QEMU can boot the test kernel from the ESP.")
+(defvar *boot-count* 0
+  "Per-process sequence number appended to timestamps to distinguish serial logs of rapid boots.")
 (defvar *boot-serial* nil "The serial output file of the boot BOOT-BUNDLE is running, for POLL functions.")
 
 (defun read-file-string (pathname)
+  "Read PATHNAME as UTF-8, returning an empty string before QEMU creates the serial log.
+Replace invalid or incomplete sequences with question marks so polling can race with writes."
   ;; the console writes UTF-8; a sequence cut off by a read while QEMU writes becomes #\?
   (with-open-file (stream pathname :if-does-not-exist nil :external-format '(:utf-8 :replacement #\?))
     (if stream
@@ -174,9 +206,11 @@ Returns the serial output."
 
 (defun boot-bundle (bundle &key (timeout 120) (expect "DJOS: compiled code returned") initrd (memory 512)
                                 (dma-pool-bytes djos-kernel::+dma-pool-bytes+) qemu-arguments poll)
-  "Boots a kernel carrying BUNDLE in QEMU; returns the serial output.  INITRD (bytes) goes on the boot
-volume as \warm.bundle, which the UEFI stage stages for the runtime (D42).  QEMU-ARGUMENTS are added
-to QEMU's command line; POLL, a function, is called a few times a second while the guest runs."
+  "Build a kernel carrying BUNDLE and boot it in QEMU with MEMORY MiB and DMA-POOL-BYTES
+reserved for DMA.  Write optional INITRD bytes to the ESP as warm.bundle (D42).  Append
+QEMU-ARGUMENTS to the launch options and call POLL with no arguments between serial checks.
+Stop QEMU on EXPECT, a fatal diagnostic or expiry of the TIMEOUT polling budget in seconds.
+Return the serial log even if incomplete; the caller checks whether the boot succeeded."
   ;; A bare boot must not have to delete a previous boot's still-open warm.bundle on Windows.
   (let* ((root (merge-pathnames (if initrd "djos-clc-qemu/" "djos-clc-bare/")
                                 (uiop:temporary-directory)))
@@ -226,7 +260,9 @@ to QEMU's command line; POLL, a function, is called a few times a second while t
 false: one unit of the whole runtime and the test forms, linked into the kernel.")
 
 (defun run-target (test-forms &key (timeout 120))
-  "Serial output of the runtime plus TEST-FORMS (reported with %REPORT) run on the target."
+  "Compile TEST-FORMS in DJOS-CL-USER and return the serial log from a QEMU boot with a
+TIMEOUT in seconds.  Report definitions by name and other forms by their list of values,
+numbered from one.  *GENESIS-BOOT* selects split loading or a single embedded runtime unit."
   (let ((forms (append (list '(in-package "DJOS-CL-USER"))
                        (let next ((fs test-forms) (i 1) (reports '()))
                          (if (null fs)
@@ -234,8 +270,8 @@ false: one unit of the whole runtime and the test forms, linked into the kernel.
                              (let ((f (first fs)))
                                (next (rest fs) (1+ i)
                                      (cons (if (defining-form? f)
-                                               `(progn ,f (djos-system::%report ,i (list ',(let ((name (second f))) (if (consp name) (car name) name)))))
-                                               `(djos-system::%report-guarded ,i (lambda () (multiple-value-list ,f))))
+                                               `(progn ,f (djos-system::report-test-values ,i (list ',(let ((name (second f))) (if (consp name) (car name) name)))))
+                                               `(djos-system::report-guarded ,i (lambda () (multiple-value-list ,f))))
                                            reports))))))))
     (if *genesis-boot*
         (boot-split forms :timeout timeout)
@@ -259,9 +295,14 @@ needs more than SBCL's default 2 MiB.")
     result))
 
 (defun host-result (form)
+  "Return the host comparison string for FORM, evaluating it on a fresh thread with enough
+control stack for the recursive corpus tests."
   (call-with-host-stack (lambda () (host-result-1 form))))
 
 (defun host-result-1 (form)
+  "Evaluate FORM in DJOS-CL-USER and print its values as a list without pretty printing or
+truncation.  Mirror RUN-TARGET by reporting a definition's name instead of its values.
+Turn evaluation or printing errors into a diagnostic string for comparison."
   (let ((*package* (find-package "DJOS-CL-USER")) (*print-pretty* nil) (*print-circle* nil)
         (*print-length* nil) (*print-level* nil) (*print-lines* nil) (*print-right-margin* nil)
         (*print-miser-width* nil) (*print-pprint-dispatch* (copy-pprint-dispatch nil)))
@@ -273,11 +314,17 @@ needs more than SBCL's default 2 MiB.")
       (error (e) (format nil "ERROR ~A" e)))))
 
 (defun target-results (output)
+  "Index serial OUTPUT by the integer following each line-initial CLC-TEST marker.  Return
+a hash table of result strings, stripping carriage returns but retaining embedded newlines
+up to the next result or DJOS diagnostic."
   ;; a result runs from its "CLC-TEST n " to the next line that starts a result or a kernel message
   (let ((results (make-hash-table))
         (text (remove #\Return output)))
-    (flet ((line-start? (p) (or (= p 0) (char= (char text (1- p)) #\Newline)))
+    (flet ((line-start? (p)
+             "Reject marker matches inside a line of printed result text."
+             (or (= p 0) (char= (char text (1- p)) #\Newline)))
            (result-end (from)
+             "Find the exclusive end of the multiline result starting at FROM."
              (let next ((q (position #\Newline text :start from)))
                (if (or (null q)
                        (eql (search "CLC-TEST " text :start2 (1+ q)) (1+ q))
@@ -298,7 +345,9 @@ needs more than SBCL's default 2 MiB.")
     results))
 
 (defun compare-on-target (forms &key (timeout 120))
-  "Runs FORMS on the target; returns a list of (form host target) for those that differ."
+  "Run FORMS in one target boot with TIMEOUT in seconds, then evaluate them on the host.
+Return mismatches in source order as (form host-string target-string), with NIL for missing
+target results, and the full serial output as a second value."
   (let* ((output (run-target forms :timeout timeout))
          (results (target-results output)))
     (values (let next ((fs forms) (i 1) (diffs '()))
@@ -311,6 +360,8 @@ needs more than SBCL's default 2 MiB.")
             output)))
 
 (defun read-test-forms (name)
+  "Return all forms in clc-tests/NAME.lisp in source order, interning unqualified names
+in DJOS-CL-USER for both host evaluation and target compilation."
   (with-open-file (s (asdf:system-relative-pathname "djos-clc" (format nil "clc-tests/~A.lisp" name)))
     (let ((*package* (find-package "DJOS-CL-USER")))
       (let next ((forms '()))
@@ -335,7 +386,8 @@ the host."
   '("core" "library" "eval" "clos" "types" "files" "pprint" "combination" "environment" "conformance"
     "forms" "objects" "floats" "symbols" "clos2" "mop" "iteration" "tail-calls" "tail-calls-dispatch"
     "specials" "inlining")
-  "The corpora in clc-tests/, in the order they run.")
+  "File stems in clc-tests/ in evaluation order.  CHECK-CORPORA runs them in one boot and
+one shared host package, so definitions must be compatible across files.")
 
 (defun check-corpora (names &key (timeout 900))
   "Runs the forms of the corpora NAMES in one boot, in order, and checks every form against the host;
@@ -372,11 +424,11 @@ SLEEP (timed by the TSC, calibrated by the kernel) takes at most about 500 ticks
 drops periodic ticks the slow guest has not taken yet (about a third of them), so ticks measure
 scheduling slices, never time."
   (let* ((output (boot-split '((in-package "DJOS-CL-USER")
-                               (let ((ticks (djos-system::%timer-ticks)) (real (get-internal-real-time)))
+                               (let ((ticks (djos-system::timer-ticks)) (real (get-internal-real-time)))
                                  (sleep 1/2)
                                  (format t "~&TICKS ~D~%REAL ~D~%SOURCE ~D~%"
-                                         (- (djos-system::%timer-ticks) ticks) (- (get-internal-real-time) real)
-                                         (djos-system::%interrupt-field 64))))))
+                                         (- (djos-system::timer-ticks) ticks) (- (get-internal-real-time) real)
+                                         (djos-system::interrupt-field 64))))))
          (ticks (output-number "TICKS" output))
          (real (output-number "REAL" output)))
     (is (search "DJOS: interrupts on, 1000 Hz local APIC timer" output) "no timer:~%~A" output)
@@ -483,7 +535,9 @@ and a string-table name. The original member CRC still guards the copy."
 
 (defparameter *restricted-probe*
   '((defun restricted-entry () (djos-system::%fx+ 2 (twice 20)))
-    (defun twice (n) (if (djos-system::%fx< n 0) 0 (djos-system::%fx* n 2)))))
+    (defun twice (n) (if (djos-system::%fx< n 0) 0 (djos-system::%fx* n 2))))
+  "Runtime-free input shared by the restricted entry and stack tests.  The entry adds two
+to the result of TWICE, keeping one operand live across the nested call.")
 
 (test restricted-entry
   "A restricted unit runs directly as the embedded payload, without any CLC runtime."
@@ -492,7 +546,8 @@ and a string-table name. The original member CRC still guards the copy."
     (is (search "DJOS: compiled code returned 42" output) "~A" output)))
 
 (test restricted-iteration
-  "The back edge reuses the frame and swaps the two values in parallel."
+  "Run 100,000 named-LET iterations in a restricted unit with a 192-byte stack budget.
+Returning 42 checks that the back edge reuses the frame and swaps both values in parallel."
   (let* ((forms '((defun swap-many ()
                     (cl:let next ((n 100000) (left 42) (right 7))
                       (if (djos-system::%fx= n 0) left
@@ -508,20 +563,20 @@ through generations 1, 2 and 3 as (%gc n) collects 0..n; immediates are in no ge
 vector and cons keep young objects stored into them through minor collections (dirty cards); a
 vector bigger than half the nursery is allocated in generation 3, and young objects stored deep
 inside it survive; strings of every length among small vectors scan cleanly; retained data ages
-while minor collections outnumber major ones; and %GC-VERIFY finds no inconsistency after each.
+while minor collections outnumber major ones; and GC-VERIFY finds no inconsistency after each.
 The services: the kernel's CRC-32 of \"123456789\" is the standard check value, RESOLVE-NAME finds
 an export and returns 0 for an unknown name, the boot information block begins \"DJOSBOOT\", and
 port I/O reads the q35 host bridge's vendor ID through PCI configuration space."
   (let ((output (boot-split
                  '((in-package "DJOS-CL-USER")
-                   (defun gen (x) (djos-system::%generation-of x))
-                   (defun verify () (djos-system::%gc-verify))
+                   (defun gen (x) (djos-system::generation-of x))
+                   (defun verify () (djos-system::gc-verify))
                    (defun nursery-bytes ()
                      ;; generation 0's extent in the GC state block's generation table
-                     (djos-system::%mem-ref32 (+ (djos-system::%static-base) 128 128 8)))
-                   (let ((g (djos-system::%gc-count)))
-                     (format t "~&KP-COUNT ~S ~S~%" (= (djos-system::%gc 0) (djos-system::%gc-count))
-                             (- (djos-system::%gc-count) g)))
+                     (djos-system::%mem-ref32 (+ (djos-system::static-space-base) 128 128 8)))
+                   (let ((g (djos-system::gc-count)))
+                     (format t "~&KP-COUNT ~S ~S~%" (= (djos-system::%gc 0) (djos-system::gc-count))
+                             (- (djos-system::gc-count) g)))
                    (let ((l (list 1 2 3)) (gens '()))
                      (push (gen l) gens)
                      (dotimes (n 4) (djos-system::%gc n) (push (gen l) gens))
@@ -560,9 +615,9 @@ port I/O reads the q35 host bridge's vendor ID through PCI configuration space."
                      (flet ((resolve (name)
                               (dotimes (i (length name)) (djos-system::%mem-set8 (+ a i) (char-code (char name i))))
                               (djos-system::%mem-set8 (+ a (length name)) 0)
-                              (djos-system::%resolve-name a)))
+                              (djos-system::genesis-resolve-name a)))
                        (format t "~&KP-RESOLVE ~S ~S~%" (/= 0 (resolve "GENERIC-GC")) (resolve "NO-SUCH-NAME"))))
-                   (let ((b (djos-system::%boot-info)))
+                   (let ((b (djos-system::boot-info-address)))
                      (format t "~&KP-BOOT-INFO ~A~%"
                              (map 'string (lambda (i) (code-char (djos-system::%mem-ref8 (+ b i)))) '(0 1 2 3 4 5 6 7))))
                    (djos-system::%io-out32 #xCF8 #x80000000)
@@ -618,11 +673,11 @@ Afterwards the timer still ticks, threads still run, the heap verifies and only 
   (let ((output
           (boot-split
            '((in-package "DJOS-CL-USER")
-             (defun sg-low () (- (djos-system::%control-stack-high) #x200000))
+             (defun sg-low () (- (djos-system::control-stack-high) #x200000))
              (defun sg-edge (margin f)
                ;; recurses until the frame lies MARGIN bytes above the stack's end, then calls F; the
                ;; thread's soft limit (D115) is off, or it would signal long before
-               (djos-system::%word-set (+ (djos-system::%current-thread-block)
+               (djos-system::%word-set (+ (djos-system::current-thread-block)
                                           #.(djos-constants:thread-offset :stack-limit))
                                        0)
                (if (> (- (djos-system::%frame-pointer) (sg-low)) margin)
@@ -655,9 +710,9 @@ Afterwards the timer still ticks, threads still run, the heap verifies and only 
                                                (djos-system::make-thread (lambda () (sg-deep 0)))))
                            (when (eq (djos-system::join-thread thread :default :died) :died)
                              (incf died))))))
-             (let ((t0 (djos-system::%timer-ticks)))
+             (let ((t0 (djos-system::timer-ticks)))
                (sleep 1/5)
-               (format t "~&SG-TICKS ~D~%" (- (djos-system::%timer-ticks) t0)))
+               (format t "~&SG-TICKS ~D~%" (- (djos-system::timer-ticks) t0)))
              (format t "~&SG-WORK ~S~%"
                      (mapcar #'djos-system::join-thread
                              (mapcar (lambda (i)
@@ -666,7 +721,7 @@ Afterwards the timer still ticks, threads still run, the heap verifies and only 
                                      '(1 2 3 4))))
              (djos-system::%gc 0)
              (format t "~&SG-VERIFY ~S~%SG-THREADS ~D~%"
-                     (djos-system::%gc-verify) (djos-system::%interrupt-field 88)))
+                     (djos-system::gc-verify) (djos-system::interrupt-field 88)))
            :timeout 300 :qemu-arguments '("-smp" "2"))))
     (is (search "SG-GC (:OK :DIED :DIED :DIED :DIED)" output) "~A" output)
     (is (search "SG-CONS (300000 :DIED :DIED)" output) "~A" output)
@@ -697,7 +752,7 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
                  (storage-condition (c)
                    (list :caught (string (type-of c)) (search "Control stack exhausted" (princ-to-string c))))))
              (defun se-limit-armed-p ()
-               (let ((block (djos-system::%current-thread-block)))
+               (let ((block (djos-system::current-thread-block)))
                  (= (djos-system::%word (+ block ,(djos-constants:thread-offset :stack-limit)))
                     (+ (djos-system::%word (+ block ,(djos-constants:thread-offset :control-stack-guard)))
                        #x200000 ,djos-constants:+stack-soft-limit-bytes+))))
@@ -729,7 +784,7 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
                      (djos-system::join-thread (djos-system::make-thread (lambda () (+ 1 2)))))
              (djos-system::%gc 0)
              (format t "~&SE-VERIFY ~S~%SE-THREADS ~D~%"
-                     (djos-system::%gc-verify) (djos-system::%interrupt-field 88)))
+                     (djos-system::gc-verify) (djos-system::interrupt-field 88)))
            :timeout 300 :qemu-arguments '("-smp" "2"))))
     (let ((caught "(:CAUGHT \"CONTROL-STACK-EXHAUSTED\" 0)"))
       (is (search (format nil "SE-MAIN (T ~A T ~A :CLEANED ~A :GLOBAL T ~A T)" caught caught caught caught) output) "~A" output)
@@ -804,8 +859,8 @@ remapping tables are outside the DMA pool, and a read aimed at the root table is
                               (plusp (getf status :pages)))
                       ;; D113: the tables lie outside the DMA pool, which is all a device can reach
                       (let ((root (getf status :root))
-                            (base (djos-system::%iommu-console #.(djos-constants:console-offset :dma-base)))
-                            (limit (djos-system::%iommu-console #.(djos-constants:console-offset :dma-limit))))
+                            (base (djos-system::iommu-console #.(djos-constants:console-offset :dma-base)))
+                            (limit (djos-system::iommu-console #.(djos-constants:console-offset :dma-limit))))
                         (format t "~&TABLES-OUTSIDE ~S~%" (not (<= base root (- limit 1))))))
                     (defun outside (d set-buffer)
                       ;; a read into a frame outside the pool: the frame afterwards, and the faults
@@ -820,20 +875,20 @@ remapping tables are outside the DMA pool, and a read aimed at the root table is
                            (ahci (find-if (lambda (d) (search "AHCI" (djos-system::block-device-name d))) devices))
                            (blk (find-if (lambda (d) (search "virtio" (djos-system::block-device-name d))) devices)))
                       (format t "~&READ ~X~%" (aref (djos-system::block-read ahci 0 1) 510))
-                      (let* ((port (djos-system::block-device-queue ahci)) (saved (djos-system::%ahci-port-buffer port)))
+                      (let* ((port (djos-system::block-device-queue ahci)) (saved (djos-system::ahci-port-buffer port)))
                         (format t "~&AHCI-OUTSIDE ~X ~S~%"
-                                (first (outside ahci (lambda (f) (setf (djos-system::%ahci-port-buffer port) f))))
-                                (second (progn (setf (djos-system::%ahci-port-buffer port) saved) nil)))
-                        (setf (djos-system::%ahci-port-buffer port) saved))
+                                (first (outside ahci (lambda (f) (setf (djos-system::ahci-port-buffer port) f))))
+                                (second (progn (setf (djos-system::ahci-port-buffer port) saved) nil)))
+                        (setf (djos-system::ahci-port-buffer port) saved))
                       (format t "~&AGAIN ~X~%" (aref (djos-system::block-read ahci 0 1) 510))
                       (format t "~&FAULTS-CLEAR ~S~%" (djos-system::iommu-faults))
                       ;; a read aimed at the root table is blocked, and translation still works after it
-                      (let* ((port (djos-system::block-device-queue ahci)) (saved (djos-system::%ahci-port-buffer port))
+                      (let* ((port (djos-system::block-device-queue ahci)) (saved (djos-system::ahci-port-buffer port))
                              (root (getf (djos-system::iommu-status) :root))
                              (before (djos-system::%mem-ref32 root)))
-                        (setf (djos-system::%ahci-port-buffer port) root)
+                        (setf (djos-system::ahci-port-buffer port) root)
                         (handler-case (djos-system::block-read ahci 0 1) (error () nil))
-                        (setf (djos-system::%ahci-port-buffer port) saved)
+                        (setf (djos-system::ahci-port-buffer port) saved)
                         (format t "~&ROOT-KEPT ~S ~S~%" (= before (djos-system::%mem-ref32 root))
                                 (mapcar (lambda (f) (= (getf f :address) root)) (djos-system::iommu-faults)))
                         (format t "~&ROOT-AGAIN ~X~%" (aref (djos-system::block-read ahci 0 1) 510)))
@@ -860,7 +915,9 @@ remapping tables are outside the DMA pool, and a read aimed at the root table is
                         "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on,iommu_platform=on"
                         "-netdev" "user,id=net0"
                         "-device" "virtio-net-pci,netdev=net0,disable-legacy=on,iommu_platform=on"))))
-           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000))))))
+           (flet ((has (s)
+                    "Require S in the IOMMU probe log, showing the tail if absent."
+                    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000))))))
              (has "DJOS: IOMMU: 1 VT-d unit")
              (has "IOMMU 3 T T")
              (has "READ 55")
@@ -994,24 +1051,28 @@ leaves the lock free.  A second boot yields inside a section, and the kernel sto
                                                 (setf (car counter) (1+ v))))))))))))
       (mapc #'djos-system::join-thread threads)
       (format t "~&MUTEX ~D~%" (car counter)))
-    (let* ((gcs (djos-system::%gc-count))
+    (let* ((gcs (djos-system::gc-count))
            (threads (mapcar (lambda (seed) (djos-system::make-thread (lambda () (thread-stress seed))))
                             '(0 1 2 3)))
            (mine (thread-stress 9)))
       (format t "~&STRESS ~S ~S~%GCS ~D~%"
               (cons mine (mapcar #'djos-system::join-thread threads))
               (cons (thread-stress 9) (mapcar #'thread-stress '(0 1 2 3)))
-              (- (djos-system::%gc-count) gcs)))
+              (- (djos-system::gc-count) gcs)))
     (format t "~&FAILED ~S~%"
             (list (djos-system::join-thread (djos-system::make-thread (lambda () (error "boom")))
                                             :default :failed)
                   (djos-system::join-thread (djos-system::make-thread (lambda () (thread-deep 0)))
                                             :default :died)))
-    (format t "~&SWITCHES ~D~%THREADS ~D~%" (djos-system::%interrupt-field 128)
-            (djos-system::%interrupt-field 88)))
-  "The program of tests THREADS and THREADS-SMP.")
+    (format t "~&SWITCHES ~D~%THREADS ~D~%" (djos-system::interrupt-field 128)
+            (djos-system::interrupt-field 88)))
+  "Guest forms shared by THREADS and THREADS-SMP.  Exercise scheduling, special bindings,
+mutexes, allocation under GC and worker failure, printing markers for CHECK-THREADS-OUTPUT.")
 
 (defun check-threads-output (output)
+  "Check the common single- and multi-CPU thread results in serial OUTPUT.  Compare worker
+sums with the main thread's reference, require actual switches and collections, and verify
+that only the main thread remains after the failure cases."
   (let ((stress (search "STRESS " output)))
     (is (search "RESULTS ((0 :DONE) (1 :DONE) (4 :DONE) (9 :DONE))" output) "~A" output)
     (is (search "PREEMPTED BOTH" output))
@@ -1065,7 +1126,7 @@ safe point) and the results stay exact."
                                         (format t "~&CPUS-USED ~D~%CPUS-ONLINE ~D~%"
                                                 (length (remove-duplicates
                                                          (apply #'append (mapcar #'djos-system::join-thread threads))))
-                                                (djos-system::%interrupt-field 176)))))
+                                                (djos-system::interrupt-field 176)))))
                             :timeout 600 :qemu-arguments '("-smp" "4"))))
     (is (search "DJOS: 4 CPUs online" output) "the APs did not come up:~%~A" output)
     (is (eql 4 (output-number "CPUS-ONLINE" output)))
@@ -1078,7 +1139,7 @@ safe point) and the results stay exact."
 nursery collections, a large vector now and then on the locked path; every kept object stays exact."
   (let ((output (boot-split
                  '((in-package "DJOS-CL-USER")
-                   (let ((gc0 (djos-system::%gc-count)))
+                   (let ((gc0 (djos-system::gc-count)))
                      (let ((threads
                              (mapcar (lambda (k)
                                        (djos-system::make-thread
@@ -1109,7 +1170,7 @@ nursery collections, a large vector now and then on the locked path; every kept 
                                      '(1 2 3 4))))
                        (format t "~&REGIONS-BAD ~D~%REGIONS-GCS ~D~%"
                                (reduce #'+ (mapcar #'djos-system::join-thread threads))
-                               (- (djos-system::%gc-count) gc0)))))
+                               (- (djos-system::gc-count) gc0)))))
                  :timeout 600 :qemu-arguments '("-smp" "4"))))
     (is (search "DJOS: 4 CPUs online" output) "the APs did not come up:~%~A" output)
     (is (eql 0 (output-number "REGIONS-BAD" output)) "objects changed:~%~A" output)
@@ -1122,26 +1183,27 @@ the TLB generation moves once per new area, and every CPU has flushed when the u
 Reused areas unmap nothing."
   (let ((output (boot-split
                  '((in-package "DJOS-CL-USER")
-                   (let ((before (djos-system::%interrupt-field 256))
-                         (shootdowns (djos-system::%interrupt-field 304)))
+                   (let ((before (djos-system::interrupt-field 256))
+                         (shootdowns (djos-system::interrupt-field 304)))
                      (let ((threads (map-into (make-list 6)
                                               (lambda ()
                                                 (djos-system::make-thread
                                                  (lambda () (let ((x 0)) (dotimes (i 3000000) (setq x (+ x 1))) x)))))))
                        (format t "~&TLB-JOINED ~S~%" (mapcar #'djos-system::join-thread threads)))
-                     (let ((after-new (djos-system::%interrupt-field 256)))
+                     (let ((after-new (djos-system::interrupt-field 256)))
                        (mapc #'djos-system::join-thread
                              (map-into (make-list 6) (lambda () (djos-system::make-thread (lambda () 1)))))
                        (sleep 1/10)
-                       (let ((base (djos-system::%interrupt-field 192))
-                             (now (djos-system::%interrupt-field 256)))
-                         (format t "~&TLB-SHOOTDOWNS ~D~%" (- (djos-system::%interrupt-field 304) shootdowns))
+                       (let ((base (djos-system::interrupt-field 192))
+                             (now (djos-system::interrupt-field 256)))
+                         (format t "~&TLB-SHOOTDOWNS ~D~%" (- (djos-system::interrupt-field 304) shootdowns))
                          (format t "~&TLB-NEW ~D~%TLB-REUSED ~D~%TLB-CPUS ~S~%" (- after-new before) (- now after-new)
                                  (let ((behind '()))
-                                   (dotimes (i (djos-system::%interrupt-field 176) (nreverse behind))
+                                   (dotimes (i (djos-system::interrupt-field 176) (nreverse behind))
                                      (push (- now (djos-system::%mem-ref32 (+ base (* i #x9000) #x78))) behind))))))))
                  :timeout 600 :qemu-arguments '("-smp" "4"))))
     (flet ((list-after (label)
+             "Read the CPU lag list after LABEL, returning NIL if missing or unreadable."
              (let ((p (search label output)))
                (and p (ignore-errors (read-from-string output t nil :start (+ p (length label) 1)))))))
       (is (search "TLB-JOINED (3000000 3000000 3000000 3000000 3000000 3000000)" output) "~A" output)
@@ -1158,7 +1220,8 @@ Reused areas unmap nothing."
   (mapcar (lambda (register k) (list register (+ #x1000000 (* k #x10101))))
           '(:rax :rbx :rcx :rdx :rsi :rdi :rbp :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15)
           '(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15))
-  "The values the ring-3 test program keeps in its registers.")
+  "Pairs of general-purpose registers and distinct sentinel values that RING3-PAGE loads
+and checks while the guest scheduler switches between ring-3 and Lisp threads.")
 
 (defun ring3-page ()
   "The code page of the ring-3 test, at #x400000: from #x400000 a loop that keeps known values in its
@@ -1167,6 +1230,7 @@ the word at #x401008 is set, then executes HLT (a #GP in ring 3); a register fou
 #x401010 and does the same.  At #x400800 a load from an unmapped page (#PF), at #x400900 HLT (#GP)."
   (let ((page (make-array 4096 :element-type '(unsigned-byte 8) :initial-element #xCC)))
     (flet ((put (offset forms)
+             "Assemble FORMS at the guest address of OFFSET and insert their bytes into PAGE."
              (replace page (lap:assemble forms :origin (+ #x400000 offset) :enforce-pic nil) :start1 offset)))
       (put 0 `((mov :eax #x33)
                (mov :gs :ax)
@@ -1194,7 +1258,7 @@ finds its registers (GS's selector changed by itself) as it left them; a #PF and
 ring-3 threads end those threads only, and so does the loop's own HLT when told to stop."
   (let ((output (boot-split
                  `((in-package "DJOS-CL-USER")
-                   (let* ((space (djos-system::%address-space-create))
+                   (let* ((space (djos-system::address-space-create))
                           (code (djos-system::%user-map space #x400000))
                           (data (djos-system::%user-map space #x401000))
                           (stack (djos-system::%user-map space #x7FF000)))
@@ -1210,7 +1274,7 @@ ring-3 threads end those threads only, and so does the loop's own HLT when told 
                        (format t "~&RING3-FAULTS ~D ~D~%"
                                (djos-system::%mem-ref32 (+ pf #xEC)) (djos-system::%mem-ref32 (+ gp #xEC)))
                        (let ((start (djos-system::%mem-ref32 data))
-                             (gc0 (djos-system::%gc-count)))
+                             (gc0 (djos-system::gc-count)))
                          (mapc #'djos-system::join-thread
                                (mapcar (lambda (k)
                                          (declare (ignore k))
@@ -1224,7 +1288,7 @@ ring-3 threads end those threads only, and so does the loop's own HLT when told 
                          (sleep 1/5)
                          (format t "~&RING3-COUNTED ~S~%RING3-GCS ~D~%"
                                  (> (djos-system::%mem-ref32 data) start)
-                                 (- (djos-system::%gc-count) gc0))
+                                 (- (djos-system::gc-count) gc0))
                          (format t "~&RING3-STARTED ~S~%" (plusp start)))
                        (djos-system::%mem-set32 (+ data 8) 1)
                        (sleep 1/5)
@@ -1319,8 +1383,8 @@ descriptor and an unknown call, and RUN-PROGRAM returns its exit status; twice a
                  `((in-package "DJOS-CL-USER")
                    ;; the initrd's files onto the volume in memory, the program as a binary file
                    (djos-system::load-warm-modules :verbose nil)
-                   (djos-system::%write-file-bytes
-                    "/bin/hello" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/hello")))
+                   (djos-system::write-file-bytes
+                    "/bin/hello" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/hello")))
                    (format t "~&ELF-STATUS ~S~%" (djos-system::run-program "/bin/hello" :arguments '("ARG-FIRST")))
                    (let ((threads (mapcar (lambda (name)
                                             (djos-system::make-thread
@@ -1339,7 +1403,9 @@ descriptor and an unknown call, and RUN-PROGRAM returns its exit status; twice a
 
 ;;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4)
 
-(defun xmm-value (n) (* (+ n 1) #x0101010101))
+(defun xmm-value (n)
+  "Return the distinct five-byte repeated pattern STATE-ELF uses to detect changes to XMM register N."
+  (* (+ n 1) #x0101010101))
 
 (defun movq-xmm (direction n)
   "The bytes of MOVQ between RAX and XMMn: :to-xmm (66 REX.W 0F 6E) or :from-xmm (66 REX.W 0F 7E)."
@@ -1398,8 +1464,8 @@ preemption while Lisp threads compute with floats and collect on two CPUs (STRAT
   (let ((output (boot-split
                  `((in-package "DJOS-CL-USER")
                    (djos-system::load-warm-modules :verbose nil)
-                   (djos-system::%write-file-bytes
-                    "/bin/state" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/state")))
+                   (djos-system::write-file-bytes
+                    "/bin/state" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/state")))
                    (let* ((floats (mapcar (lambda (k)
                                             (declare (ignore k))
                                             (djos-system::make-thread
@@ -1449,6 +1515,7 @@ getpid call and a write to each of 128 pages, and writes the cycles of each on s
 \"CALL-CYCLES n\" and \"ROUND-CYCLES n\".  When every crossing flushes the TLB, each round misses on
 all 128 pages again."
   (flet ((timed (label count body)
+           "Emit a counted loop over BODY that prints average TSC cycles under LABEL."
            `((mov :r12d ,count)
              (:data :byte #x0F #x31)                ; rdtsc
              (shl :rdx 32)
@@ -1524,11 +1591,12 @@ all 128 pages again."
 CR4.PCIDE is on.  Where it is, the kernel's CR3 keeps the TLB on entry and a process's PCID keeps
 it on exit, so the rounds of a call and 128 page writes no longer miss on every page."
   (flet ((measure (cpu)
+           "Boot the cost probe on CPU or the default model and return PCID and cycle readings."
            (let ((output (boot-split
                           `((in-package "DJOS-CL-USER")
                             (djos-system::load-warm-modules :verbose nil)
-                            (djos-system::%write-file-bytes
-                             "/bin/cost" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/cost")))
+                            (djos-system::write-file-bytes
+                             "/bin/cost" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/cost")))
                             (format t "~&PCID ~S ~S~%" (logbitp 17 (djos-system::%cpuid 1 0 2)) (logbitp 17 (djos-system::%cr4)))
                             (format t "~&COST-STATUS ~S~%" (djos-system::run-program "/bin/cost")))
                           :extra-files (list (cons "/extra/cost" (cost-elf)))
@@ -1557,17 +1625,17 @@ addresses; busybox sh forks and pipes on such frames; and the pool ends where it
   (let ((output (boot-split
                  `((in-package "DJOS-CL-USER")
                    (djos-system::load-warm-modules :verbose nil)
-                   (let ((bytes (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/busybox"))))
+                   (let ((bytes (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/busybox"))))
                      (dolist (name '("sh" "cat" "wc" "tr"))
-                       (djos-system::%write-file-bytes (format nil "/bin/~A" name) bytes)))
-                   (let ((count (djos-system::%interrupt-field 336)) (regions '()))
+                       (djos-system::write-file-bytes (format nil "/bin/~A" name) bytes)))
+                   (let ((count (djos-system::interrupt-field 336)) (regions '()))
                      (dotimes (k count)
-                       (push (list (djos-system::%interrupt-field (+ 344 (* 32 k)))
-                                   (djos-system::%interrupt-field (+ 352 (* 32 k))))
+                       (push (list (djos-system::interrupt-field (+ 344 (* 32 k)))
+                                   (djos-system::interrupt-field (+ 352 (* 32 k))))
                              regions))
                      (format t "~&HIGH-REGIONS ~D ~S~%" count (reverse regions)))
-                   (defparameter *frames-before* (- (djos-system::pool-frames-used) (djos-system::%page-cache-frames)))
-                   (let* ((space (djos-system::%address-space-create))
+                   (defparameter *frames-before* (- (djos-system::pool-frames-used) (djos-system::page-cache-frames)))
+                   (let* ((space (djos-system::address-space-create))
                           (frames (let ((l '()))
                                     (dotimes (k 600 (nreverse l))
                                       (push (djos-system::%user-map space (* (+ 16 k) 4096)) l)))))
@@ -1586,7 +1654,7 @@ addresses; busybox sh forks and pipes on such frames; and the pool ends where it
                                                           :output s :error-output s)))))
                      (format t "~&HIGH-SH ~S ~S~%" status text))
                    (sleep 1/2)
-                   (format t "~&HIGH-FRAMES ~D ~D~%" *frames-before* (- (djos-system::pool-frames-used) (djos-system::%page-cache-frames))))
+                   (format t "~&HIGH-FRAMES ~D ~D~%" *frames-before* (- (djos-system::pool-frames-used) (djos-system::page-cache-frames))))
                  :extra-files (list (cons "/extra/busybox" (busybox-octets)))
                  :memory 3072 :timeout 600)))
     (let ((regions (search "HIGH-REGIONS " output)))
@@ -1607,8 +1675,12 @@ writes each page (faults that fill them), unmaps the second half, grows its brk 
 writes both ends, makes its first mmap page read-only and reads it, exits 0.  w and u: the same,
 then writes the read-only page (w) or the unmapped half (u).  s: loads from address #x10.  i:
 UD2.  d: divides by zero.  f: loops forever."
-  (flet ((sys (n) `((mov :eax ,n) (:data :byte #x0F #x05)))
-         (exit (n) `((mov :edi ,n) (mov :eax 231) (:data :byte #x0F #x05))))
+  (flet ((sys (n)
+           "Emit a Linux system call numbered N with arguments already in registers."
+           `((mov :eax ,n) (:data :byte #x0F #x05)))
+         (exit (n)
+           "Emit exit_group with status N to report the selected lifetime probe's result."
+           `((mov :edi ,n) (mov :eax 231) (:data :byte #x0F #x05))))
     (let ((code (lap:assemble
                  `((mov :rax (@ (+ :rsp 16)))
                    (mov :rax (@ :rax))
@@ -1686,8 +1758,8 @@ ended by PROCESS-KILL.  Afterwards the frame pool holds exactly as many frames i
   (let ((output (boot-split
                  `((in-package "DJOS-CL-USER")
                    (djos-system::load-warm-modules :verbose nil)
-                   (djos-system::%write-file-bytes
-                    "/bin/life" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/life")))
+                   (djos-system::write-file-bytes
+                    "/bin/life" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/life")))
                    ;; one run first, so that whatever a first run sets up once is counted before
                    (djos-system::run-program "/bin/life" :arguments '("o"))
                    (let ((before (djos-system::pool-frames-used)) (wrong '()) (counts (make-hash-table :test 'equal))
@@ -1710,7 +1782,9 @@ ended by PROCESS-KILL.  Afterwards the frame pool holds exactly as many frames i
                      (format t "~&LIFE-FRAMES ~D ~D~%" before (djos-system::pool-frames-used))))
                  :extra-files (list (cons "/extra/life" (lifetime-elf)))
                  :qemu-arguments '("-smp" "2" "-cpu" "max") :timeout 900)))
-    (flet ((tail () (subseq output (max 0 (- (length output) 3000)))))
+    (flet ((tail ()
+             "Return up to 3000 trailing characters of the process lifetime log for diagnostics."
+             (subseq output (max 0 (- (length output) 3000)))))
       (is (search "LIFE-WRONG NIL" output) "~A" (tail))
       ;; a running program holds frames, so the count of frames in use moves
       (is (search "LIFE-RUNNING :RUNNING T" output) "~A" (tail))
@@ -1741,10 +1815,17 @@ s: a SIGUSR1 handler on an alternate stack (SA_ONSTACK) runs for tgkill to itsel
 e: a thread sleeps in epoll_wait on an eventfd until the first writes it, after a 30 ms nanosleep
    measured by CLOCK_MONOTONIC.
 c: sched_getaffinity."
-  (labels ((sys (n) `((mov :eax ,n) (:data :byte #x0F #x05)))
-           (exit (n) `((mov :edi ,n) (mov :eax 231) (:data :byte #x0F #x05)))
-           (failure (n) `(,(intern (format nil "FAIL-~D" n) "KEYWORD")))
+  (labels ((sys (n)
+             "Emit Linux system call N, leaving setup of the argument registers to the caller."
+             `((mov :eax ,n) (:data :byte #x0F #x05)))
+           (exit (n)
+             "Emit exit_group so status N ends the whole thread group."
+             `((mov :edi ,n) (mov :eax 231) (:data :byte #x0F #x05)))
+           (failure (n)
+             "Return the one-element branch target list for numbered failure N."
+             `(,(intern (format nil "FAIL-~D" n) "KEYWORD")))
            (clone (child stack tid)
+             "Emit a clone that branches to CHILD with STACK and TID offsets relative to R15."
              `((mov :edi #x350F00)      ; VM FS FILES SIGHAND THREAD SYSVSEM PARENT_SETTID CHILD_CLEARTID
                (lea :rsi (@ (+ :r15 ,stack)))
                (lea :rdx (@ (+ :r15 ,tid)))
@@ -1756,6 +1837,7 @@ c: sched_getaffinity."
                (cmp :rax 0)
                (jl :fail-1)))
            (wait-tid (tid name)
+             "Emit a futex wait until TID clears, using NAME to distinguish loop labels."
              (let ((again (intern (format nil "WAIT-~A" name) "KEYWORD"))
                    (done (intern (format nil "WAITED-~A" name) "KEYWORD")))
                `((:label ,again)
@@ -1769,9 +1851,11 @@ c: sched_getaffinity."
                  (jmp ,again)
                  (:label ,done))))
            (self-usr1 ()
+             "Emit getpid, gettid and tgkill to deliver SIGUSR1 to the calling thread."
              `(,@(sys 39) (mov :rbx :rax) ,@(sys 186)
                (mov :rsi :rax) (mov :rdi :rbx) (mov :edx 10) ,@(sys 234)))
            (sleep-ms (ms)
+             "Emit a nanosleep for MS milliseconds using the probe's shared timespec."
              `((mov :qword (@ (+ :r15 352)) 0)
                (mov :qword (@ (+ :r15 360)) ,(* ms 1000000))
                (lea :rdi (@ (+ :r15 352)))
@@ -1950,8 +2034,8 @@ CLOCK_MONOTONIC, eventfd and epoll_wait; sched_getaffinity.  The frame pool is b
   (let ((output (boot-split
                  `((in-package "DJOS-CL-USER")
                    (djos-system::load-warm-modules :verbose nil)
-                   (djos-system::%write-file-bytes
-                    "/bin/threads" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/threads")))
+                   (djos-system::write-file-bytes
+                    "/bin/threads" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/threads")))
                    (djos-system::run-program "/bin/threads" :arguments '("c"))
                    (let ((before (djos-system::pool-frames-used)))
                      (dolist (mode '("c" "t" "s" "e"))
@@ -1966,7 +2050,9 @@ CLOCK_MONOTONIC, eventfd and epoll_wait; sched_getaffinity.  The frame pool is b
                      (format t "~&THREADS-FRAMES ~D ~D~%" before (djos-system::pool-frames-used))))
                  :extra-files (list (cons "/extra/threads" (threads-elf)))
                  :qemu-arguments '("-smp" "4" "-cpu" "max") :timeout 600)))
-    (flet ((tail () (subseq output (max 0 (- (length output) 3000)))))
+    (flet ((tail ()
+             "Return up to 3000 trailing characters of the thread and signal test log."
+             (subseq output (max 0 (- (length output) 3000)))))
       (is (search "THREADS-c (15 NIL)" output) "~A" (tail))
       (is (search "THREADS-t (0 NIL)" output) "~A" (tail))
       (is (search "THREADS-s (0 NIL)" output) "~A" (tail))
@@ -1999,9 +2085,9 @@ CPU meanwhile; device vectors are handed out from 49."
                      (djos-system::%mem-set32 word 7)
                      (djos-system::join-thread waiter)
                      (format t "~&WOKEN ~S~%" (car woken))
-                     (let ((start (djos-system::%timer-ticks)))
+                     (let ((start (djos-system::timer-ticks)))
                        (djos-system::%wait-word word 7 50)
-                       (format t "~&TIMEOUT ~D~%" (- (djos-system::%timer-ticks) start))))
+                       (format t "~&TIMEOUT ~D~%" (- (djos-system::timer-ticks) start))))
                    (let* ((stop (list nil)) (count (list 0))
                           (spinner (djos-system::make-thread
                                     (lambda () (do () ((car stop)) (incf (car count)))))))
@@ -2010,7 +2096,7 @@ CPU meanwhile; device vectors are handed out from 49."
                      (djos-system::join-thread spinner)
                      (format t "~&SPUN ~A~%" (if (> (car count) 1000) "YES" "NO")))
                    (format t "~&VECTORS ~D ~D~%"
-                           (djos-system::%allocate-vector) (djos-system::%allocate-vector)))
+                           (djos-system::allocate-vector) (djos-system::allocate-vector)))
                  :timeout 300)))
     (is (search "BEFORE NIL" output) "the waiter did not block:~%~A" output)
     (is (search "WOKEN 7" output) "~A" output)
@@ -2040,11 +2126,13 @@ address with ARP and gets replies to ICMP echo requests from it; received frames
                               (format t "~&REPLIES ~D~%" (djos-system::ping "10.0.2.2" :count 3))
                               (format t "~&STATUS ~S~%" (djos-system::network-status))
                               (let ((vector (djos-system::%nic-vector
-                                             (djos-system::%interface-nic (djos-system::%interface)))))
+                                             (djos-system::network-interface-nic (djos-system::current-interface)))))
                                 (format t "~&NIC-VECTOR ~D~%NIC-INTERRUPTS ~A~%" vector
-                                        (if (plusp (djos-system::%interrupt-count vector)) "SOME" "NONE"))))
+                                        (if (plusp (djos-system::interrupt-count vector)) "SOME" "NONE"))))
                             :timeout 300 :qemu-arguments *qemu-network-arguments*)))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (flet ((has (s)
+             "Check for S in the virtio-net ping transcript, showing its tail on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "CHECKSUM 220D")
       (has "DJOS: network: virtio-net at ")
       (has "MAC 52:54:00:12:34:56")
@@ -2100,8 +2188,12 @@ records name their owner by compression pointers); any other name does not exist
                           4))
          (name (dns-name-at query 12))
          (out (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
-    (flet ((u8 (b) (vector-push-extend b out))
-           (u16 (v) (vector-push-extend (ldb (byte 8 8) v) out) (vector-push-extend (ldb (byte 8 0) v) out)))
+    (flet ((u8 (b)
+             "Append one DNS record byte B to the response buffer."
+             (vector-push-extend b out))
+           (u16 (v)
+             "Append a 16-bit DNS field V in network byte order."
+             (vector-push-extend (ldb (byte 8 8) v) out) (vector-push-extend (ldb (byte 8 0) v) out)))
       (u16 (+ (* 256 (aref query 0)) (aref query 1)))
       (let ((found (string-equal name "test.djos.example")))
         (u16 (if found #x8180 #x8183))
@@ -2118,6 +2210,8 @@ records name their owner by compression pointers); any other name does not exist
     (coerce out '(simple-array (unsigned-byte 8) (*)))))
 
 (defun host-resolves? (name)
+  "Return true if the host resolver can look up NAME.  Treat lookup errors as unavailable
+DNS so the guest test can distinguish external connectivity from its local DNS checks."
   (handler-case (progn (funcall (find-symbol "GET-HOST-BY-NAME" "SB-BSD-SOCKETS") name) t)
     (error () nil)))
 
@@ -2158,7 +2252,9 @@ it, beta.quicklisp.org resolves through QEMU's DNS forwarder."
                      :poll (lambda ()
                              (udp-serve echo (lambda (data) (concatenate '(vector (unsigned-byte 8)) (map 'vector #'char-code "echo: ") data)))
                              (udp-serve dns #'fake-dns-reply)))))
-             (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+             (flet ((has (s)
+                      "Require S in the DHCP, UDP and DNS transcript, showing its tail on failure."
+                      (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
                (has "address 10.0.2.15 (DHCP), netmask 255.255.255.0, gateway 10.0.2.2, DNS 10.0.2.3")
                (has ":LEASE 86400")
                (has (format nil "ECHO \"echo: hello, djos\" 10.0.2.2 ~D" echo-port))
@@ -2179,9 +2275,15 @@ it, beta.quicklisp.org resolves through QEMU's DNS forwarder."
 ;;;   SEND n         -> n bytes, byte i being (7i + 3) mod 256
 ;;;   RECV n         -> reads n more bytes, then answers "GOT n s" (s: bytes not (13i + 5) mod 256)
 
-(defun sock (name) (find-symbol name "SB-BSD-SOCKETS"))
+(defun sock (name)
+  "Look up NAME in SB-BSD-SOCKETS at run time, returning the symbol and its accessibility
+status without interning socket names in the test package."
+  (find-symbol name "SB-BSD-SOCKETS"))
 
 (defstruct tcp-peer
+  "One nonblocking connection to the host test server.  INPUT collects the command line;
+MODE selects command parsing, payload verification or completion.  REMAINING, INDEX and BAD
+track an upload, while OUTPUT and OFFSET retain a partial reply between QEMU polls."
   socket (input (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
   (output nil) (offset 0) (mode :command) (remaining 0) (index 0) (bad 0))
 
@@ -2195,11 +2297,16 @@ it, beta.quicklisp.org resolves through QEMU's DNS forwarder."
     (values socket (nth-value 1 (funcall (sock "SOCKET-NAME") socket)))))
 
 (defun unused-tcp-port ()
+  "Return the loopback port assigned to a temporary listening socket after closing it.
+The port is a candidate for the closed-port probe, not a reservation."
   (multiple-value-bind (socket port) (tcp-server-socket)
     (funcall (sock "SOCKET-CLOSE") socket)
     port))
 
 (defun tcp-peer-command (peer line)
+  "Process PEER's command LINE without its newline.  Queue an echo or a patterned SEND
+reply, switch to receive mode for the requested RECV byte count, or queue BAD for an
+unknown command.  TCP-SERVE performs the actual writes."
   (let* ((space (position #\Space line))
          (verb (subseq line 0 space))
          (argument (if space (subseq line (1+ space)) "")))
@@ -2214,7 +2321,9 @@ it, beta.quicklisp.org resolves through QEMU's DNS forwarder."
           (t (setf (tcp-peer-output peer) (map '(vector (unsigned-byte 8)) #'char-code (format nil "BAD~%")))))))
 
 (defun tcp-peer-take (peer bytes)
-  "Handles input BYTES of PEER."
+  "Consume BYTES in PEER's current state, even when a command and payload share a read.
+Check each RECV byte against the expected pattern and queue the total and mismatch counts
+when the advertised length has arrived."
   (map nil (lambda (b)
              (ecase (tcp-peer-mode peer)
                (:command
@@ -2233,7 +2342,9 @@ it, beta.quicklisp.org resolves through QEMU's DNS forwarder."
        bytes))
 
 (defun tcp-serve (listener peers)
-  "Accepts, reads, answers and closes; returns the peers still open."
+  "Service LISTENER and PEERS for one nonblocking poll.  Accept pending connections,
+drain available input and advance partial writes.  Close peers on EOF or after sending
+their reply and return the list to pass to the next poll."
   (let next ()
     (let ((socket (handler-case (funcall (sock "SOCKET-ACCEPT") listener) (error () nil))))
       (when socket
@@ -2334,7 +2445,9 @@ itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt.
                               (djos-system::tcp-close c)))))
                     :timeout 600 :qemu-arguments *qemu-network-arguments*
                     :poll (lambda () (setq peers (tcp-serve listener peers))))))
-             (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+             (flet ((has (s)
+                      "Require S in the guest TCP client's log, showing the tail on failure."
+                      (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
                (has (format nil "TECHO \"hello over tcp~%\""))
                (has "TSTATE (:CLOSED NIL)")
                (has "TSEND 300000 0 ")
@@ -2379,14 +2492,20 @@ and reads until the peer closes or TIMEOUT seconds pass; the bytes received, or 
     (error () :error)))
 
 (defun octets-string (octets)
+  "Map each byte of a TCP reply to the character with that code.  For a non-vector
+diagnostic returned instead of bytes, use its PRINC representation."
   (if (vectorp octets) (map 'string #'code-char octets) (princ-to-string octets)))
 
 (defun pattern-octets (n multiplier addend)
+  "Return N bytes with byte I equal to MULTIPLIER times I plus ADDEND modulo 256.
+The host and guest generate this pattern independently to check large transfers."
   (let ((v (make-array n :element-type '(unsigned-byte 8))))
     (dotimes (i n v) (setf (aref v i) (mod (+ (* multiplier i) addend) 256)))))
 
 (defun tcp-server-client (port)
-  "The host's side of TCP-SERVER: a plist of what each exchange received."
+  "Drive TCP-SERVER through the forwarded host PORT, retrying the initial echo until the
+guest listens or the deadline expires.  Return a plist of replies for checking transfers,
+half-close handling and concurrent connections."
   (let ((results '()) (ascii (lambda (s) (map '(vector (unsigned-byte 8)) #'char-code s))))
     ;; 1: a line echoed; tried again while the guest does not listen yet (its RST closes the connection)
     (let ((deadline (+ (get-internal-real-time) (* 300 internal-time-units-per-second))))
@@ -2464,8 +2583,8 @@ guest accepts any; after TCP-UNLISTEN, a connection refused."
                   (djos-system::tcp-close c :timeout 30)
                   (format t "~&SDOWNLOAD ~S~%" (multiple-value-list (djos-system::tcp-connection-state c))))
                 ;; 4: three queued before any is accepted
-                (djos-system::%net-wait (lambda () (>= (length (djos-system::%listener-queue l)) 3)) 120000)
-                (format t "~&SQUEUED ~D~%" (length (djos-system::%listener-queue l)))
+                (djos-system::net-wait (lambda () (>= (length (djos-system::tcp-listener-state-queue l)) 3)) 120000)
+                (format t "~&SQUEUED ~D~%" (length (djos-system::tcp-listener-state-queue l)))
                 (let ((cs (list (djos-system::tcp-accept l :timeout 10) (djos-system::tcp-accept l :timeout 10)
                                 (djos-system::tcp-accept l :timeout 10))))
                   (djos-system::tcp-unlisten l)
@@ -2476,13 +2595,15 @@ guest accepts any; after TCP-UNLISTEN, a connection refused."
                       (write-sequence (bytes-of (format nil "ACK ~A~%" line)) s)
                       (close s))))
                 ;; 5: the host's late connection is refused while the network runs
-                (djos-system::%net-wait (lambda () nil) 15000)
+                (djos-system::net-wait (lambda () nil) 15000)
                 (format t "~&SDONE~%")))
             :timeout 600
             :qemu-arguments (list "-netdev" (format nil "user,id=net0,hostfwd=tcp:127.0.0.1:~D-:7000" port)
                                   "-device" "virtio-net-pci,netdev=net0,disable-legacy=on")))
          (host (sb-thread:join-thread client :default :timeout)))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (flet ((has (s)
+             "Check for S in the guest TCP server's log, showing the tail on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "SLISTEN 7000")
       (has "SAGAIN REFUSED")
       (has "SPEER 10.0.2.2")
@@ -2521,6 +2642,7 @@ NIL when they hold no complete head."
   (let ((ascii (lambda (s) (map '(vector (unsigned-byte 8)) #'char-code s)))
         (results '()))
     (flet ((request (name text &optional (body #()))
+             "Send TEXT and binary BODY over a fresh connection and save the parsed reply under NAME."
              (push (cons name (parse-http-response
                                (host-tcp-exchange port (concatenate '(vector (unsigned-byte 8)) (funcall ascii text) body))))
                    results)))
@@ -2578,9 +2700,15 @@ does not always close QEMU's end, so the host would wait out its timeout)."
             :qemu-arguments (list "-netdev" (format nil "user,id=net0,hostfwd=tcp:127.0.0.1:~D-:8080" port)
                                   "-device" (format nil "~A,netdev=net0" device))))
          (host (sb-thread:join-thread client :default :timeout)))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
-           (response (name) (cdr (assoc name (if (listp host) host '()))))
-           (text (octets) (map 'string #'code-char octets)))
+    (flet ((has (s)
+             "Require S in the HTTP server log, showing the tail on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
+           (response (name)
+             "Look up the parsed HTTP response for NAME, or NIL if the host client failed."
+             (cdr (assoc name (if (listp host) host '()))))
+           (text (octets)
+             "Interpret ASCII response bytes as characters for the default-page checks."
+             (map 'string #'code-char octets)))
       (has (format nil "DJOS: network: ~A" name))
       (let ((p (search "DJOS: network: " output)))
         (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))
@@ -2617,7 +2745,8 @@ does not always close QEMU's end, so the host would wait out its timeout)."
       (is (equalp (third (response :lambda)) #(206 187 120)) "lambda: ~S" (third (response :lambda))))))
 
 (test http-server
-  "CHECK-HTTP-SERVER on virtio-net."
+  "Exercise the guest HTTP server over virtio-net.  Check the host's eight responses,
+including binary bodies and error statuses, and verify the guest can ping the gateway."
   (check-http-server "virtio-net-pci,disable-legacy=on" "virtio-net"))
 
 (test e1000-network
@@ -2685,7 +2814,9 @@ thread pings the gateway: the interface's lock keeps the stack whole."
                                   "-netdev" (format nil "user,id=net0,hostfwd=tcp:127.0.0.1:~D-:7000" port)
                                   "-device" "virtio-net-pci,netdev=net0,disable-legacy=on")))
          (answers (mapcar (lambda (c) (sb-thread:join-thread c :default :timeout)) clients)))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (flet ((has (s)
+             "Check for S in the concurrent network workers' log, showing its tail on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "NWORKERS (3 3 3 3)")
       (let ((pings (output-number "NPINGS" output)) (most (output-number "NMOST" output)))
         (is (and pings (>= pings 6)) "~A of 8 pings answered" pings)
@@ -2695,7 +2826,10 @@ thread pings the gateway: the interface's lock keeps the stack whole."
 
 ;;; ---- block devices (M6): virtio-blk on a raw disk file
 
-(defun test-disk-byte (sector offset) (mod (+ (* sector 7) offset) 251))
+(defun test-disk-byte (sector offset)
+  "Return the expected byte at OFFSET in SECTOR of a test disk.  Vary both coordinates
+so the guest can detect shifted reads as well as wrong data within a sector."
+  (mod (+ (* sector 7) offset) 251))
 
 (defun check-virtio-blk (device-options interrupts)
   "Boots with a virtio-blk disk (-device virtio-blk-pci with DEVICE-OPTIONS added) and checks that the
@@ -2731,14 +2865,16 @@ in the disk file."
                             (format t "~&OUTSIDE ~S~%" (handler-case (djos-system::block-read d 4095 2) (error () :error)))
                             (let ((vector (djos-system::block-device-vector d)))
                               (format t "~&BLK-VECTOR ~:[NONE~;SOME~] BLK-INTERRUPTS ~:[NONE~;SOME~]~%" (plusp vector)
-                                      (and (plusp vector) (plusp (djos-system::%interrupt-count vector))))
+                                      (and (plusp vector) (plusp (djos-system::interrupt-count vector))))
                               (format t "~&LEVEL-ROUTE ~S UNEXPECTED ~D~%"
-                                      (and (plusp vector) (logbitp 31 (djos-system::%mem-ref32 (djos-system::%level-route-address vector))))
-                                      (djos-system::%interrupt-field #.(djos-constants:interrupt-offset :unexpected))))))
+                                      (and (plusp vector) (logbitp 31 (djos-system::%mem-ref32 (djos-system::level-route-address vector))))
+                                      (djos-system::interrupt-field #.(djos-constants:interrupt-offset :unexpected))))))
                         :timeout 300
                         :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
                                               "-device" (format nil "virtio-blk-pci,drive=blk0,disable-legacy=on~A" device-options)))))
-           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+           (flet ((has (s)
+                    "Require S in the virtio block transfer log, showing the tail on failure."
+                    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
              (has "DJOS: block: virtio-blk at ")
              (has "DEVICES 2 SECTORS 4096")              ; and the ESP, AHCI port 0
              (has "READ-1 OK")
@@ -2764,7 +2900,8 @@ in the disk file."
       (ignore-errors (delete-file file)))))
 
 (test virtio-blk
-  "virtio-blk by MSI-X (D49): see CHECK-VIRTIO-BLK."
+  "Check virtio-blk transfers with MSI-X completion (D49).  Read host patterns across
+request boundaries, then verify the guest's flushed writes in the backing file."
   (check-virtio-blk "" "MSI-X"))
 
 (test virtio-blk-intx
@@ -2775,7 +2912,10 @@ each interrupt and the driver unmasks it after reading the ISR status.  No inter
 
 ;;; ---- GPT and FAT32 (M6): a disk written by disk-image.lisp, mounted, changed, checked again
 
-(defun fat-test-pattern (n) (let ((v (make-array n :element-type '(unsigned-byte 8)))) (dotimes (i n v) (setf (aref v i) (mod (* i 13) 256)))))
+(defun fat-test-pattern (n)
+  "Return an N-byte test file whose byte at index I is 13 times I modulo 256, for
+byte-for-byte checks after the file passes through a volume or guest program."
+  (let ((v (make-array n :element-type '(unsigned-byte 8)))) (dotimes (i n v) (setf (aref v i) (mod (* i 13) 256)))))
 
 (test fat32-volume
   "The target finds the GPT of a disk the host wrote, mounts its FAT32 volume at /djos/ and through
@@ -2827,7 +2967,9 @@ equal and the volume marked clean."
                         :timeout 300
                         :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
                                               "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
-           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+           (flet ((has (s)
+                    "Require S in the guest FAT32 test log, showing the tail on failure."
+                    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
              (has "DJOS: mounted virtio-blk at ")
              (has "MOUNTED /djos/")
              (has "TOP (\"/djos/A Long File Name.text\" \"/djos/BIG.BIN\" \"/djos/README.TXT\")")
@@ -2845,7 +2987,9 @@ equal and the volume marked clean."
              (has "DJOS: compiled code returned"))
            (let ((disk (with-open-file (in file :element-type '(unsigned-byte 8))
                          (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
-             (flet ((text (path) (let ((b (djos-disk-image:read-disk-file disk path))) (and b (map 'string #'code-char b)))))
+             (flet ((text (path)
+                      "Read PATH from the guest-modified disk as text, or NIL when absent."
+                      (let ((b (djos-disk-image:read-disk-file disk path))) (and b (map 'string #'code-char b)))))
                (is (djos-disk-image:gpt-valid? disk))
                (is (equal (text "out/Result File.txt")
                           (format nil "written on DJOS~%~A~%" (make-string 3000 :initial-element #\x))))
@@ -2882,9 +3026,9 @@ equal and the volume marked clean."
       (format t "~&~A-EVAL ~S~%" tag (eval '(let ((x 3)) (* x x))))
       (format t "~&~A-INTERN ~S~%" tag (eq (intern "IMAGE-REPORT" (symbol-package 'image-report)) 'image-report))
       ;; a few collections: the restored heap is the collector's like any other
-      (let ((before (djos-system::%gc-count)) (keep '()))
+      (let ((before (djos-system::gc-count)) (keep '()))
         (dotimes (i 5000) (push (make-array 2000 :initial-element i) keep) (when (> (length keep) 20) (setq keep (subseq keep 0 10))))
-        (format t "~&~A-GC ~:[NONE~;SOME~] ~S ~S ~S~%" tag (> (djos-system::%gc-count) before)
+        (format t "~&~A-GC ~:[NONE~;SOME~] ~S ~S ~S~%" tag (> (djos-system::gc-count) before)
                 (gethash *image-key* *image-table*) (image-describe *image-point*) *image-list*)))
     (defun image-special () *image-special*)
     (defun image-main ()
@@ -2895,7 +3039,9 @@ equal and the volume marked clean."
     (defun image-main-2 ()
       (image-report "SECOND")
       :second-done))
-  "Run by the booted images of IMAGE-SAVE-AND-BOOT.")
+  "Guest entry points for two successive image restores.  Report preserved data, closures,
+methods and linked functions across GC; the first restore remounts the disk and saves the
+second image with a different toplevel.")
 
 (test image-save-and-boot
   "An image (D65): a genesis boot saves its heap and the code of every unit it linked, then a boot from
@@ -2908,22 +3054,29 @@ again, and that image boots too."
                                    :name "LATER")))))
     (djos-disk-image:write-disk-image file (list (cons "README.TXT" (map 'vector #'char-code "images"))) :size-mib 256)
     (unwind-protect
-         (labels ((disk-args () (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
-                                      "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))
+         (labels ((disk-args ()
+                    "Attach the same writable virtio disk on each image boot."
+                    (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
+                          "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))
                   (disk-file (name)
+                    "Read a saved image by NAME from the latest disk contents, or NIL if absent."
                     (let ((disk (with-open-file (in file :element-type '(unsigned-byte 8))
                                   (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
                       (let ((b (djos-disk-image:read-disk-file disk name)))
                         (and b (coerce b '(simple-array (unsigned-byte 8) (*)))))))
                   (boot-image (image expect)
+                    "Restore IMAGE with the original DMA pool size; return serial output and elapsed seconds."
                     (let ((start (get-internal-real-time)))
                       (values (boot-bundle (member-frame (split-runtime) 0) :initrd image :memory 1024 :timeout 600
                                            ;; the kernel BOOT-SPLIT built: the same DMA pool
                                            :dma-pool-bytes (* 32 1024 1024)
                                            :expect expect :qemu-arguments (disk-args))
                               (/ (- (get-internal-real-time) start) internal-time-units-per-second 1.0))))
-                  (has (output s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
+                  (has (output s)
+                    "Require S in the selected image boot's OUTPUT, showing the log tail on failure."
+                    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
                   (report (output tag)
+                    "Check the restored data and runtime operations reported under TAG in OUTPUT."
                     (has output (format nil "~A-LIST (1 2 3 \"three\" #\\x 1.5d0 1267650600228229401496703205376 3/4)" tag))
                     (has output (format nil "~A-TABLE :FOUND :SYMBOL 2" tag))
                     (has output (format nil "~A-GF (:POINT 1) (:INTEGER 7)" tag))
@@ -2949,10 +3102,10 @@ again, and that image boots too."
                              (defmethod image-describe ((x image-point)) (list :point (image-point-x x)))
                              (defvar *image-closure* (let ((n 0)) (lambda () (setq n (+ n 1)))))
                              (defvar *image-special* 10)
-                             ;; a unit linked at run time (system.lisp %LINK-UNIT), not by genesis
+                             ;; a unit linked at run time (system.lisp LINK-UNIT), not by genesis
                              (djos-system::load-warm-modules :verbose nil)
-                             (djos-system::%fasload-octets
-                              (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/later.lfb"))))
+                             (djos-system::fasload-octets
+                              (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/later.lfb"))))
                            *image-main-forms*
                            '((format t "~&FIRST-CLOSURE ~S~%" (funcall *image-closure*))
                              (format t "~&FIRST-LATER ~S~%" (linked-later 4))
@@ -3008,9 +3161,11 @@ it."
                                                                     (djos-system::madt-io-apics m)))
                                 (format t "~&IRQ0 ~S~%" (second (assoc 0 (djos-system::madt-overrides m))))
                                 (format t "~&NMI-LINT ~S~%" (mapcar #'second (djos-system::madt-nmis m)))
-                                (format t "~&COM1-VECTOR ~:[NONE~;SOME~]~%" (plusp (djos-system::%console-interrupts-start)))))
+                                (format t "~&COM1-VECTOR ~:[NONE~;SOME~]~%" (plusp (djos-system::console-interrupts-start)))))
                             :timeout 300 :qemu-arguments '("-smp" "2"))))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (flet ((has (s)
+             "Check for S in the ACPI discovery log, showing its tail on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "DJOS: 2 CPUs online")
       (has "TABLES FACP APIC")
       (has "LAPIC FEE00000 PCAT T")
@@ -3052,11 +3207,13 @@ FAT32 data volume on it at /data/, reads the host's file and writes one, which t
                             (djos-system::unmount "/data/")
                             (let ((vector (djos-system::block-device-vector d)))
                               (format t "~&NVME-VECTOR ~:[NONE~;SOME~] NVME-INTERRUPTS ~:[NONE~;SOME~]~%" (plusp vector)
-                                      (and (plusp vector) (plusp (djos-system::%interrupt-count vector)))))))
+                                      (and (plusp vector) (plusp (djos-system::interrupt-count vector)))))))
                         :timeout 300
                         :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=nvm0" (namestring file))
                                               "-device" "nvme,serial=djos0001,drive=nvm0"))))
-           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+           (flet ((has (s)
+                    "Require S in the NVMe test transcript, showing the tail on failure."
+                    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
              (has "DJOS: block: NVMe at ")
              (has "DEVICES 2 SECTORS 131072")            ; and the ESP, AHCI port 0
              (has "PROTECTIVE OK")
@@ -3123,11 +3280,13 @@ with the target's sectors."
                             (djos-system::unmount "/data/")
                             (let ((vector (djos-system::block-device-vector d)))
                               (format t "~&AHCI-VECTOR ~:[NONE~;SOME~] AHCI-INTERRUPTS ~:[NONE~;SOME~]~%" (plusp vector)
-                                      (and (plusp vector) (plusp (djos-system::%interrupt-count vector)))))))
+                                      (and (plusp vector) (plusp (djos-system::interrupt-count vector)))))))
                         :timeout 300
                         :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=sata0" (namestring file))
                                               "-device" "ide-hd,drive=sata0,bus=ide.1"))))
-           (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+           (flet ((has (s)
+                    "Require S in the AHCI test transcript, showing the tail on failure."
+                    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
              (has "DJOS: block: AHCI at 0:31.2 port 1 (QEMU HARDDISK), 131072 sectors (64 MiB), MSI vector ")
              (has "AHCI-DEVICES 2 DISK FOUND")
              (has "READ-1 OK")
@@ -3165,11 +3324,11 @@ with the target's sectors."
         (djos-system::memory-fault-error (e)
           (list (djos-system::memory-fault-error-access e)
                 (if (djos-system::memory-fault-error-region e) :region :no-region)))))
-    (defun region-frames () (djos-system::%interrupt-field 264))
+    (defun region-frames () (djos-system::interrupt-field 264))
     (let* ((frames (region-frames))
            (r (djos-system::make-memory-region 10000))
            (address (djos-system::memory-region-address r)))
-      (format t "~&WINDOW ~:[NO~;YES~]~%" (= address (djos-system::%region-base)))
+      (format t "~&WINDOW ~:[NO~;YES~]~%" (= address (djos-system::region-window-base)))
       (format t "~&FRAMES ~D~%" (- (region-frames) frames))
       (format t "~&PROTECTION ~S~%" (djos-system::memory-region-protection r))
       (format t "~&ZERO ~D~%" (let ((sum 0))
@@ -3201,7 +3360,7 @@ with the target's sectors."
       (format t "~&GUARD ~S~%" (region-fault (lambda () (djos-system::%mem-ref8 (+ address 12288)))))
       ;; no-execute: mov rdx, 84 (fixnum 42); ret
       (djos-system::replace-memory-region r (coerce '(#x48 #xC7 #xC2 84 0 0 0 #xC3) '(vector (unsigned-byte 8))))
-      (format t "~&NX ~D ~S~%" (djos-system::%interrupt-field 296)
+      (format t "~&NX ~D ~S~%" (djos-system::interrupt-field 296)
               (region-fault (lambda () (djos-system::%call-unit-entry address))))
       (djos-system::protect-memory-region r :read-execute :end 4096)
       (format t "~&EXECUTE ~D~%" (djos-system::%call-unit-entry address))
@@ -3244,10 +3403,15 @@ with the target's sectors."
                                  :default :ended))
       (djos-system::destroy-memory-region r))
     (format t "~&REGIONS ~D~%" (length (djos-system::memory-regions))))
-  "The program of CLC-QEMU MEMORY-REGIONS.")
+  "Guest probes shared by both memory-region tests.  Exercise allocation, access faults,
+page protections, physical mappings and frame reuse, printing results for the host.")
 
 (defun check-memory-region-output (output)
-  (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+  "Assert the common memory-region markers in serial OUTPUT, including fault types,
+successful retries, shared physical contents and zero live regions after cleanup."
+  (flet ((has (s)
+           "Require S in the region probe's serial output, showing the tail on failure."
+           (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
     (has "WINDOW YES")
     (has "FRAMES 3")
     (has "PROTECTION :READ-WRITE")
@@ -3289,7 +3453,7 @@ region in a loop, holding its translation, while thread 0 takes the read permiss
 while it destroys another region: every thread faults on its next read, none goes on reading."
   (let ((output (boot-split
                  (append *memory-region-forms*
-                         '((let ((before (djos-system::%interrupt-field 304)))
+                         '((let ((before (djos-system::interrupt-field 304)))
                              (dolist (action (list (lambda (r) (djos-system::protect-memory-region r :none))
                                                    (lambda (r) (djos-system::destroy-memory-region r))))
                                (let* ((r (djos-system::make-memory-region 4096))
@@ -3310,8 +3474,8 @@ while it destroys another region: every thread faults on its next read, none goe
                                  (funcall action r)
                                  (format t "~&SHOT ~S~%" (mapcar #'djos-system::join-thread threads))
                                  (when (djos-system::memory-region-live r) (djos-system::destroy-memory-region r))))
-                             (format t "~&SHOOTDOWNS ~:[NONE~;SOME~]~%" (> (djos-system::%interrupt-field 304) before))
-                             (format t "~&CPUS-ONLINE ~D~%" (djos-system::%interrupt-field 176)))))
+                             (format t "~&SHOOTDOWNS ~:[NONE~;SOME~]~%" (> (djos-system::interrupt-field 304) before))
+                             (format t "~&CPUS-ONLINE ~D~%" (djos-system::interrupt-field 176)))))
                  :timeout 600 :qemu-arguments '("-smp" "4"))))
     (check-memory-region-output output)
     (is (eql 4 (output-number "CPUS-ONLINE" output)))
@@ -3339,7 +3503,7 @@ while it destroys another region: every thread faults on its next read, none goe
       (let ((m (djos-system::map-file "/maps/a.bin")))
         (format t "~&INPUT ~D ~D ~X ~:[NO~;YES~] ~S~%" (djos-system::mapped-file-length m)
                 (djos-system::mapped-file-ref8 m 5000) (djos-system::mapped-file-ref32 m 0)
-                (<= (djos-system::%region-base) (djos-system::mapped-file-address m))
+                (<= (djos-system::region-window-base) (djos-system::mapped-file-address m))
                 (djos-system::memory-region-protection (djos-system::mapped-file-region m)))
         (format t "~&RAW ~D~%" (djos-system::%mem-ref8 (+ (djos-system::mapped-file-address m) 9999)))
         (format t "~&READ-ONLY ~S ~S~%" (outcome (lambda () (setf (djos-system::mapped-file-ref8 m 0) 1)))
@@ -3375,14 +3539,14 @@ while it destroys another region: every thread faults on its next read, none goe
           (format t "~&THREADS ~D ~D ~D~%" (count 7 after :end 4096) (count 8 after :start 4096 :end 8192)
                   (aref after 8192)))))
     ;; demand paged (D73): pages filled when touched, written pages dirty until synced
-    (let* ((frames (djos-system::%interrupt-field 264))
+    (let* ((frames (djos-system::interrupt-field 264))
            (m (djos-system::map-file "/maps/a.bin" :direction :io)))
-      (format t "~&PAGED ~D ~D ~D ~S~%" (- (djos-system::%interrupt-field 264) frames)
-              (djos-system::mapped-file-ref8 m 9000) (- (djos-system::%interrupt-field 264) frames)
+      (format t "~&PAGED ~D ~D ~D ~S~%" (- (djos-system::interrupt-field 264) frames)
+              (djos-system::mapped-file-ref8 m 9000) (- (djos-system::interrupt-field 264) frames)
               (djos-system::mapped-file-dirty-pages m))
       (setf (djos-system::mapped-file-ref8 m 5000) 1)
       (setf (djos-system::mapped-file-ref8 m 5001) 2)
-      (format t "~&DIRTY ~S ~D~%" (djos-system::mapped-file-dirty-pages m) (- (djos-system::%interrupt-field 264) frames))
+      (format t "~&DIRTY ~S ~D~%" (djos-system::mapped-file-dirty-pages m) (- (djos-system::interrupt-field 264) frames))
       (format t "~&RESYNC ~S ~S ~S" (djos-system::sync-mapped-file m) (djos-system::mapped-file-dirty-pages m)
               (djos-system::sync-mapped-file m))
       (setf (djos-system::mapped-file-ref8 m 5002) 3)
@@ -3410,7 +3574,8 @@ while it destroys another region: every thread faults on its next read, none goe
                                                      (error "leaving")))))
     (with-open-file (s "/maps/t.txt") (format t "~&KEPT ~S~%" (read-line s)))
     (format t "~&LEFT ~D ~D~%" (length (djos-system::mapped-files)) (length (djos-system::memory-regions))))
-  "The program of CLC-QEMU MAPPED-FILES.")
+  "Guest forms for MAPPED-FILES.  Create files on the in-memory volume and report how
+mapping protections, concurrent updates and writeback affect the bytes read through files.")
 
 (test mapped-files
   "Memory-mapped files (D72) on the volume in memory: a read-only mapping read through its accessors
@@ -3420,7 +3585,9 @@ text file mapped past its end grows when written back; a file created by mapping
 and bad arguments; WITH-MAPPED-FILE left by an error still writes back and unmaps; no mapping or
 region is left."
   (let ((output (boot-split *mapped-file-forms* :timeout 300)))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (flet ((has (s)
+             "Check for S in the file mapping log, showing the tail on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "INPUT 10000 231 3020100 YES :READ")
       (has "RAW 210")
       (has "READ-ONLY (:FAULT :WRITE) NIL")
@@ -3447,7 +3614,7 @@ region is left."
 
 (defparameter *page-fault-forms*
   '((in-package "DJOS-CL-USER")
-    (defun region-frames () (djos-system::%interrupt-field 264))
+    (defun region-frames () (djos-system::interrupt-field 264))
     (defun fault-outcome (function)
       (handler-case (funcall function)
         (djos-system::memory-fault-error (e) (list :fault (djos-system::memory-fault-error-access e)))
@@ -3489,7 +3656,7 @@ region is left."
       (format t "~&ONCE ~D ~S~%" fills (fault-outcome (lambda () (setf (djos-system::memory-region-ref8 r 0) 1))))
       (djos-system::destroy-memory-region r))
     ;; a collection while a fault is being answered: what the faulting code holds survives it
-    (let* ((before (djos-system::%gc-count))
+    (let* ((before (djos-system::gc-count))
            (r (djos-system::make-memory-region 4096 :fill (lambda (region offset address)
                                                             (declare (ignore region offset))
                                                             (let ((junk nil))
@@ -3499,7 +3666,7 @@ region is left."
                    (dotimes (i 1000 (nreverse strings))
                      (push (make-string 3 :initial-element (code-char (+ 65 (mod i 26)))) strings)))))
       (let ((value (djos-system::memory-region-ref8 r 0)))
-        (format t "~&COLLECTED ~:[NO~;YES~] ~D ~D ~S~%" (> (djos-system::%gc-count) before) value (length keep)
+        (format t "~&COLLECTED ~:[NO~;YES~] ~D ~D ~S~%" (> (djos-system::gc-count) before) value (length keep)
                 (list (first keep) (nth 999 keep))))
       (djos-system::destroy-memory-region r))
     ;; a fault handler: writes to a read-only region opened page by page
@@ -3541,7 +3708,8 @@ region is left."
               (remove-duplicates (coerce fills 'list)))
       (djos-system::destroy-memory-region r))
     (format t "~&REGIONS ~D~%" (length (djos-system::memory-regions))))
-  "The program of CLC-QEMU PAGE-FAULTS.")
+  "Guest forms for PAGE-FAULTS.  Report frame use and access outcomes as deferred pages
+are populated, including faults raised concurrently by several worker threads.")
 
 (test page-faults
   "Resumable page faults (D73), on four CPUs: regions populated on demand, zeroed or filled by a
@@ -3551,7 +3719,9 @@ inside a fault leaves what the faulting code holds intact; a fault handler opens
 and the writes go on; one that answers without changing anything makes the fault an error; four
 threads touching one region fill each page once."
   (let ((output (boot-split *page-fault-forms* :timeout 300 :qemu-arguments '("-smp" "4"))))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (flet ((has (s)
+             "Require S in the page fault probe's log, showing the tail on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "LAZY 0 NIL :READ-WRITE")
       (has "TOUCH 0 1 T NIL")
       (has "RAW 77 2")
@@ -3666,7 +3836,8 @@ threads touching one region fill each page once."
       (mapc #'djos-system::join-thread workers)
       (format t "~&STRESS ~D ~D ~D ~D~%" count sum (djos-system::completion-port-queued-count port)
               (djos-system::completion-port-waiting-count port))))
-  "The program of CLC-QEMU COMPLETION-PORTS.")
+  "Guest forms for COMPLETION-PORTS.  Report packet order, wait timeouts and the results
+of dispatching queued I/O completions to workers on multiple CPUs.")
 
 (test completion-ports
   "I/O completion ports (D78), on four CPUs: packets come out in order; a timeout returns NIL; the
@@ -3675,7 +3846,9 @@ two packets at once; a worker's thread that ends frees its slot; ISSUE-IO return
 once, and its packets arrive in order with the operation's values, an error, and a continuation; 2000
 packets against workers with 1 ms timeouts arrive once each."
   (let ((output (boot-split *completion-port-forms* :timeout 300 :qemu-arguments '("-smp" "4"))))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (flet ((has (s)
+             "Require S in the completion port transcript, showing the tail on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "QUEUED 20")
       (has "FIFO T")
       (has "RUNNING 1")
@@ -3731,7 +3904,8 @@ packets against workers with 1 ms timeouts arrive once each."
                               (djos-system::make-thread
                                (lambda () (length (map-into (make-list (* 20000 (1+ i))) (lambda () (list i)))))))
                             '(0 1 2)))))
-  "The program of CLC-QEMU DRIVER-FAILURES.")
+  "Guest forms for DRIVER-FAILURES.  Trigger processor faults in workers and report their
+termination, mutex recovery and the ability of other threads to allocate afterward.")
 
 (test driver-failures
   "Driver failures are contained in software (D79), on two CPUs: a general-protection fault and a
@@ -3740,7 +3914,9 @@ over; a completion port whose I/O thread crashes fails the request it was runnin
 DRIVER-FAILURE, keeps the order of the packets and runs the later requests on a new thread; threads
 and collections go on."
   (let ((output (boot-split *driver-failure-forms* :timeout 300 :qemu-arguments '("-smp" "2"))))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (flet ((has (s)
+             "Require S in the driver fault log, showing the tail on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "DJOS: a thread took exception 13 at RIP ")
       (has "DJOS: a thread took exception 14 at RIP ")
       (has "EXCEPTIONS (:DIED :DIED 3)")
@@ -3758,7 +3934,8 @@ and collections go on."
 (in-suite clc)
 
 (test restricted-stack
-  "The caller has a live operand and an argument below its frame at the nested call."
+  "Check that the restricted stack bound includes the caller's live operand and argument
+at a nested call.  Reject an undersized or missing bound and incompatible runtime mode."
   (multiple-value-bind (code bounds)
       (djos-clc:compile-unit-to-lap *restricted-probe* :restricted-stack-bytes 112)
     (is (equal '((restricted-entry . 112) (twice . 64)) bounds))
@@ -3802,9 +3979,11 @@ analyzed and verified again."
     (djos-clc::verify-ir root :analyzed t)))
 
 (defun ir-nodes (fn kind)
-  "The nodes of KIND in FN's body and the bodies of its closures, in evaluation order."
+  "Return nodes of KIND in depth-first preorder through FN's body, descending into
+each closure's function body when its closure node is visited."
   (let ((found '()))
     (labels ((walk (node)
+               "Collect matching NODE before traversing nested functions and ordinary children."
                (when (eq (djos-clc::node-kind node) kind) (push node found))
                (when (djos-clc::closure-node? node)
                  (walk (djos-clc::fn-body (djos-clc::closure-node-fn node))))
@@ -3813,6 +3992,8 @@ analyzed and verified again."
     (nreverse found)))
 
 (test ir-closure-analysis
+  "Check that analysis boxes an assigned capture but not a read-only one.  Nested closures
+must list free variables in first-reference order, including variables carried for an inner closure."
   (let* ((root (analyzed-ir '(let ((n 0) (m 1) (k 2))
                               (lambda () (setq n (cons m n)) (lambda () (cons k m))))))
          (closures (mapcar #'djos-clc::closure-node-fn (ir-nodes root :closure)))
@@ -3826,7 +4007,10 @@ analyzed and verified again."
       (is (equal (list k m) (djos-clc::fn-free (second closures)))))))
 
 (test ir-exit-analysis
+  "Distinguish local RETURN-FROM and GO nodes from exits that require unwinding across
+closures, special bindings, protected forms or CATCH.  Check both node IDs and TAGBODY state."
   (flet ((return-ids (form)
+           "Map FORM's analyzed RETURN nodes to booleans indicating nonlocal exit IDs."
            (mapcar (lambda (node) (and (djos-clc::return-node-id node) t))
                    (ir-nodes (analyzed-ir form) :return))))
     ;; local, from a closure, across a special binding, across UNWIND-PROTECT's protected form only
@@ -3841,13 +4025,18 @@ analyzed and verified again."
       (is (equal '(t nil) (mapcar (lambda (node) (and (djos-clc::go-node-id node) t)) (ir-nodes root :go)))))))
 
 (test ir-sexp-shape
+  "Check the exact IR-SEXP representation of a lexical binding, conditional and global
+call, and of a local block exit whose return node needs no nonlocal ID."
   (is (equal '(:bind ((:var x)) ((:const 1)) (:if (:ref (:var x)) (:gcall foo ((:const "a"))) (:const nil)))
              (djos-clc::ir-sexp (djos-clc::fn-body (analyzed-ir '(let ((x 1)) (if x (foo "a") nil)))))))
   (is (equal '(:block b (:return b nil (:const 1)))
              (djos-clc::ir-sexp (djos-clc::fn-body (analyzed-ir '(block b (return-from b 1))))))))
 
 (test ir-verifier-rejects
+  "Require the verifier to reject out-of-scope references and returns, malformed fields,
+duplicate bindings and missing free variables after analysis, but accept a valid binding."
   (flet ((rejects? (body &rest keys)
+           "Build a fresh function with BODY and return true if VERIFY-IR signals with KEYS."
            (let ((root (djos-clc::make-fn :name 'root)))
              (setf (djos-clc::fn-body root) (funcall body root))
              (handler-case (progn (apply #'djos-clc::verify-ir root keys) nil)
@@ -3880,12 +4069,13 @@ analyzed and verified again."
                            (djos-clc::make-bind-node (list x) (list djos-clc::+nil-node+) (djos-clc::make-ref-node x)))))))))
 
 (test ir-verifies-runtime
-  ;; every function of the runtime (one unit) and of the corpora, before and after analysis
+  "Compile the entire runtime as one unit and each corpus separately with IR verification
+enabled before and after analysis.  Require every compilation to emit a nonempty object."
   (let ((djos-clc::*verify-ir* t))
     (split-runtime)                     ; the runtime's macros, for the corpora
     (is (plusp (length (djos-clc::unit-object-bytes (runtime-forms) :name "RT" :runtime t))))
     (dolist (corpus *corpora*)
-      (is (plusp (length (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t)
+      (is (plusp (length (djos-clc::unit-object-bytes (cons '(djos-system::compile-mode :normal :dump-macros t)
                                                              (read-test-forms corpus))
                                                        :name "TEST")))))))
 
@@ -3921,6 +4111,8 @@ SBCL (a million steps through a tail call), and CLC compiles both of its forms e
   (is (equal "DJOS-SYSTEM" (djos-clc::target-package-name 'fold-left))))
 
 (test optimizer-rewrites
+  "Check the optimized trees for constant and copy propagation, branch simplification,
+sequence flattening and removal of unused bindings and functions.  Calls must stay ordered."
   ;; constant propagation, IF on a constant, NOT folded into the branches, the binding dropped
   (is (equal '(:gcall g ()) (optimized-sexp '(let ((x 1)) (if (not x) (f) (g))))))
   (is (equal '(:if (:gcall p ()) (:gcall b ()) (:gcall a ()))
@@ -3940,6 +4132,8 @@ SBCL (a million steps through a tail call), and CLC compiles both of its forms e
     (is (equal '(:closure (:fn nil () (:ref (:var a)))) body))))
 
 (test optimizer-keeps
+  "Verify optimization retains assigned and special bindings, effectful initializers
+and reachable block exits.  A variable assigned by a closure must remain boxed."
   ;; an assigned variable, a special variable, an effect, a calling init and a block exited
   (is (equal '(:bind ((:var x)) ((:const 1)) (:seq ((:set (:var x) (:const 2)) (:ref (:var x)))))
              (optimized-sexp '(let ((x 1)) (setq x 2) x))))
@@ -3961,9 +4155,13 @@ SBCL (a million steps through a tail call), and CLC compiles both of its forms e
         (t sexp)))
 
 (defun ir-contains? (sexp kind)
+  "Return true if KIND occurs by EQ anywhere in the cons tree SEXP.  This checks for
+surviving IR markers without depending on generated names or surrounding tree shape."
   (or (eq sexp kind) (and (consp sexp) (or (ir-contains? (car sexp) kind) (ir-contains? (cdr sexp) kind)))))
 
 (test optimizer-inlines
+  "Check argument evaluation, optional defaults, rest lists and local exits after inlining
+immediate lambdas and single-use FLET functions.  Keep bad-arity calls and reused closures."
   ;; a lambda called in place: its parameter becomes the argument's variable
   (is (equal '(:bind ((:var "ARG")) ((:gcall g ())) (:gcall f ((:ref (:var "ARG")))))
              (plain-names (optimized-sexp '((lambda (x) (f x)) (g))))))
@@ -3984,6 +4182,8 @@ SBCL (a million steps through a tail call), and CLC compiles both of its forms e
              (optimized-sexp '(block b ((lambda () (f) (return-from b 1))) 2)))))
 
 (test optimizer-inlines-labels
+  "Check that optimization inlines chains of single-use LABELS functions and drops dead
+chains, but retains recursive, mutually recursive, multiply called and escaping functions."
   ;; a LABELS function called once
   (is (equal '(:gcall g ((:const 1))) (optimized-sexp '(labels ((f (x) (g x))) (f 1)))))
   ;; a chain: G (called once, from F) first, then F, which no longer refers to G

@@ -1,5 +1,11 @@
 # Compiler and ABI
 
+The [clc](../clc/) directory contains the compiler, the target-only
+LAP adapter and the host test harness. `djos-clc.asd` stays at the
+repository root beside `clc-runtime/` (runtime sources) and `clc-tests/`
+(test inputs). The self-host build still presents the compiler to DJOS
+as a single `/src/compiler.lisp`.
+
 This document specifies the compiler that produces every byte of machine code
 in the system (including the runtime core, OS.md 1.1), the application binary
 interface it targets, and the **continuation-passing service ABI** used by
@@ -639,7 +645,7 @@ and `%mem-set8/16/32`. `%mem-ref-word` and `%mem-set-word` require a
 machine word representable as a signed fixnum. `%mem-u64<` compares the
 full unsigned words at two addresses without tagging their contents.
 Allowed operations include `%fx+`, `%fx-`, `%fx*`, `%fx-and`,
-`%fx<`, `%fx=`, `%fx-ash`, `%fixnump`, `eq`, `null` and `not`. Ordinary
+`%fx<`, `%fx=`, `%fx-ash`, `fixnump`, `eq`, `null` and `not`. Ordinary
 `+` can call the numeric runtime and is rejected. Local branches may loop;
 the call graph must be acyclic. Restricted `(let next ((i init) ...) body)`
 lowers tail calls of `next` to a local branch, evaluating all arguments

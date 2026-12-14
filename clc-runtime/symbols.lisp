@@ -10,48 +10,65 @@
 (in-package "DJOS-SYSTEM")
 
 (defun boundp (symbol)
+  "Test whether SYMBOL has a value in the current dynamic environment."
   ;; NIL and T are static: their values are themselves
-  (if (or (null symbol) (eq symbol t)) t (not (eq (%symbol-dynamic-value (%check-symbol symbol)) (%unbound-marker)))))
-(defun %check-symbol* (s)
-  (cond ((null s) nil) ((eq s t) t) (t (%check-symbol s))))
+  (if (or (null symbol) (eq symbol t)) t (not (eq (%symbol-dynamic-value (check-symbol symbol)) (unbound-marker)))))
+(defun check-symbol* (s)
+  "Accept NIL and T directly and check that any other S is a symbol."
+  (cond ((null s) nil) ((eq s t) t) (t (check-symbol s))))
 
 (defun set (symbol value)
-  (%check-symbol symbol)
+  "Store VALUE in SYMBOL's current binding, rejecting constants."
+  (check-symbol symbol)
   (when (logtest (%symbol-flags symbol) 4)
     (error "~S is a constant and cannot be set." symbol))
   (%set-symbol-dynamic-value symbol value))
-(defun (setf symbol-value) (value symbol) (set symbol value))
+(defun (setf symbol-value) (value symbol)
+  "Set SYMBOL's dynamic value and return VALUE."
+  (set symbol value))
 (defun makunbound (symbol)
-  (%check-symbol symbol)
+  "Mark SYMBOL's current binding unbound and return SYMBOL; reject NIL and T."
+  (check-symbol symbol)
   (when (or (null symbol) (eq symbol t)) (error 'simple-error :format-control "~S is a constant." :format-arguments (list symbol)))
-  (%set-symbol-dynamic-value symbol (%unbound-marker))
+  (%set-symbol-dynamic-value symbol (unbound-marker))
   symbol)
 
-(defun %symbol-flags (symbol) (if (or (null symbol) (eq symbol t)) 4 (%symbol-ref symbol 5)))
+(defun %symbol-flags (symbol)
+  "Read the symbol flag bits, supplying the constant bit for NIL and T."
+  (if (or (null symbol) (eq symbol t)) 4 (%symbol-ref symbol 5)))
 
-(defvar %*static-plists* (list nil nil))  ; NIL's, then T's
-(defun symbol-plist (symbol) (if (or (null symbol) (eq symbol t)) (%static-plist symbol) (%symbol-ref (%check-symbol symbol) 2)))
+(defvar *static-plists* (list nil nil)
+  "Property lists for the two slotless symbols, NIL followed by T.")  ; NIL's, then T's
+(defun symbol-plist (symbol)
+  "Return the property list associated with SYMBOL."
+  (if (or (null symbol) (eq symbol t)) (static-plist symbol) (%symbol-ref (check-symbol symbol) 2)))
 (defun (setf symbol-plist) (plist symbol)
-  (%check-symbol symbol)
+  "Replace SYMBOL's entire property list and return PLIST."
+  (check-symbol symbol)
   ;; the static NIL and T have no slots: their plists are kept aside
   (if (or (null symbol) (eq symbol t))
-      (setq %*static-plists* (if symbol (list (car %*static-plists*) plist) (list plist (cadr %*static-plists*))))
+      (setq *static-plists* (if symbol (list (car *static-plists*) plist) (list plist (cadr *static-plists*))))
       (%symbol-set symbol 2 plist))
   plist)
-(defun %static-plist (symbol) (if symbol (cadr %*static-plists*) (car %*static-plists*)))
+(defun static-plist (symbol)
+  "Fetch the separate property list for the static symbol NIL or T."
+  (if symbol (cadr *static-plists*) (car *static-plists*)))
 
 (defun get (symbol indicator &optional default)
+  "Return the first property with an indicator EQ to INDICATOR, or DEFAULT."
   (let ((plist (symbol-plist symbol)))
     (do () ((null plist) default)
       (when (eq (car plist) indicator) (return (cadr plist)))
       (setq plist (cddr plist)))))
 (defun (setf get) (value symbol indicator &optional default)
+  "Store and return VALUE under INDICATOR on SYMBOL, ignoring DEFAULT."
   (declare (ignore default))
-  (%check-symbol symbol)
+  (check-symbol symbol)
   (if (or (null symbol) (eq symbol t))
-      (progn (setf (symbol-plist symbol) (%putf (symbol-plist symbol) indicator value)) value)
-      (%put symbol indicator value)))
+      (progn (setf (symbol-plist symbol) (putf (symbol-plist symbol) indicator value)) value)
+      (put-symbol-property symbol indicator value)))
 (defun remprop (symbol indicator)
+  "Remove the first property matching INDICATOR by EQ and report whether it existed."
   (let ((plist (symbol-plist symbol)) (previous nil))
     (do () ((null plist) nil)
       (when (eq (car plist) indicator)
@@ -60,6 +77,7 @@
       (setq previous plist plist (cddr plist)))))
 
 (defun copy-symbol (symbol &optional copy-properties)
+  "Make an uninterned namesake, optionally copying bindings and the plist spine."
   (let ((new (make-symbol (symbol-name symbol))))
     (when copy-properties
       (when (boundp symbol) (%symbol-set new 0 (symbol-value symbol)))
@@ -69,7 +87,8 @@
 
 ;;; ---- function names
 
-(defun %setf-function-symbol (name)
+(defun setter-function-symbol (name)
+  "Intern the compiler's spelling of the SETF function for NAME in DJOS-SYSTEM."
   (let* ((package (symbol-package name))
          (package-name (and package (package-name package))))
     (intern (if (or (null package) (equal package-name "COMMON-LISP") (equal package-name "DJOS-SYSTEM"))
@@ -77,38 +96,51 @@
                 (concatenate 'string "(SETF " package-name "::" (symbol-name name) ")"))
             "DJOS-SYSTEM")))
 
-(defun %function-name-symbol (name)
+(defun function-name-symbol (name)
+  "Resolve a symbol or (SETF symbol) name to its function-cell symbol."
   (cond ((symbolp name) name)
         ((and (consp name) (eq (car name) 'setf) (consp (cdr name)) (symbolp (cadr name)) (null (cddr name)))
-         (%setf-function-symbol (cadr name)))
+         (setter-function-symbol (cadr name)))
         (t (error 'type-error :datum name :expected-type '(or symbol (cons (eql setf) (cons symbol null)))))))
 
 (defun fboundp (name)
-  (let ((s (%function-name-symbol name)))
+  "Test for a global function, macro or special operator named NAME."
+  (let ((s (function-name-symbol name)))
     (and s (not (eq s t)) (or (%symbol-ref s 1) (special-operator-p s)) t)))
 
 (defun fdefinition (name)
-  (let* ((s (%function-name-symbol name)) (f (and s (not (eq s t)) (%symbol-ref s 1))))
+  "Return NAME's global definition; macro and special operator stand-ins fail when called."
+  (let* ((s (function-name-symbol name)) (f (and s (not (eq s t)) (%symbol-ref s 1))))
     (cond ((and f (not (logtest (%symbol-flags s) 8))) f)
           (f (lambda (&rest arguments) (declare (ignore arguments)) (error (quote undefined-function) :name name)))
           ((and (symbolp name) (special-operator-p name))
            (lambda (&rest arguments) (declare (ignore arguments)) (error (quote undefined-function) :name name)))
           (t (error 'undefined-function :name name)))))
 
-(defun symbol-function (symbol) (fdefinition (%check-symbol symbol)))
+(defun symbol-function (symbol)
+  "Read SYMBOL's global function definition, signaling UNDEFINED-FUNCTION if absent."
+  (fdefinition (check-symbol symbol)))
 
 (defun (setf fdefinition) (function name)
-  (let ((s (%function-name-symbol name)))
+  "Install FUNCTION under NAME, clearing any macro flag, and return FUNCTION."
+  (let ((s (function-name-symbol name)))
     (%symbol-set s 5 (logand (%symbol-flags s) (lognot 8)))
     (%symbol-set s 1 function)
     function))
-(defun (setf symbol-function) (function symbol) (setf (fdefinition symbol) function))
+(defun (setf symbol-function) (function symbol)
+  "Replace SYMBOL's global definition with FUNCTION and return it."
+  (setf (fdefinition symbol) function))
 ;; the setters SETF expands to (macros.lisp)
-(defun %set-fdefinition (name function) (funcall #'(setf fdefinition) function name))
-(defun %set-symbol-function (symbol function) (funcall #'(setf fdefinition) function (%check-symbol symbol)))
+(defun set-fdefinition (name function)
+  "Set NAME's definition with the argument order used by SETF expansions."
+  (funcall #'(setf fdefinition) function name))
+(defun set-symbol-function (symbol function)
+  "Check SYMBOL and install FUNCTION using SETF expansion argument order."
+  (funcall #'(setf fdefinition) function (check-symbol symbol)))
 
 (defun fmakunbound (name)
-  (let ((s (%function-name-symbol name)))
+  "Clear NAME's function cell and macro flag and return NAME."
+  (let ((s (function-name-symbol name)))
     (%symbol-set s 1 nil)
     (%symbol-set s 5 (logand (%symbol-flags s) (lognot 8)))
     name))
@@ -118,58 +150,71 @@
 (defparameter *special-operators*
   '(block catch eval-when flet function go if labels let let* load-time-value locally macrolet
     multiple-value-call multiple-value-prog1 progn progv quote return-from setq symbol-macrolet
-    tagbody the throw unwind-protect))
+    tagbody the throw unwind-protect)
+  "Symbols recognized as Common Lisp special operators.")
 
 (defun special-operator-p (symbol)
-  (and (member (%check-symbol* symbol) *special-operators*) t))
+  "Test whether SYMBOL names a special operator."
+  (and (member (check-symbol* symbol) *special-operators*) t))
 
 (defun macro-function (symbol &optional environment)
-  (let ((local (and environment (%environment-macro environment symbol))))
+  "Look up SYMBOL's macro expander, respecting lexical shadowing in ENVIRONMENT."
+  (let ((local (and environment (environment-macro environment symbol))))
     (cond (local (if (eq local :shadowed) nil local))
-          ((and symbol (not (eq symbol t)) (logtest (%symbol-flags (%check-symbol symbol)) 8)) (%symbol-ref symbol 1))
+          ((and symbol (not (eq symbol t)) (logtest (%symbol-flags (check-symbol symbol)) 8)) (%symbol-ref symbol 1))
           (t nil))))
 
-;; %ENVIRONMENT-MACRO and %SYMBOL-MACRO-EXPANSION are in eval.lisp, with the environments
+;; ENVIRONMENT-MACRO and SYMBOL-MACRO-EXPANSION are in eval.lisp, with the environments
 
-(defun %set-macro-function (symbol function)
+(defun set-macro-function (symbol function)
+  "Install FUNCTION as a global macro expander and return SYMBOL."
   (%symbol-set symbol 1 function)
   (%symbol-set symbol 5 (logior (%symbol-flags symbol) 8))
   symbol)
 
 (defun (setf macro-function) (function symbol &optional environment)
+  "Set the global macro expander for SYMBOL and return FUNCTION."
   (declare (ignore environment))
-  (%set-macro-function symbol function)
+  (set-macro-function symbol function)
   function)
 
-(defvar %*compiler-macros* nil)
+(defvar *compiler-macros* nil
+  "Association list of global function names and their compiler macro expanders.")
 (defun compiler-macro-function (name &optional environment)
+  "Return NAME's global compiler macro expander or NIL, ignoring ENVIRONMENT."
   (declare (ignore environment))
-  (cdr (assoc name %*compiler-macros* :test #'equal)))
+  (cdr (assoc name *compiler-macros* :test #'equal)))
 (defun (setf compiler-macro-function) (function name &optional environment)
+  "Replace NAME's global compiler macro entry and return FUNCTION."
   (declare (ignore environment))
-  (setq %*compiler-macros* (cons (cons name function) (remove name %*compiler-macros* :key #'car :test #'equal)))
+  (setq *compiler-macros* (cons (cons name function) (remove name *compiler-macros* :key #'car :test #'equal)))
   function)
 
 (defun function-lambda-expression (function)
+  "Validate FUNCTION and return NIL, T, NIL because no source or name is retained here."
   (unless (functionp function) (error 'type-error :datum function :expected-type 'function))
   (values nil t nil))
 
 (defun constantp (form &optional environment)
+  "Recognize constant symbols, quoted objects and self-evaluating atoms."
   (declare (ignore environment))
   (cond ((symbolp form) (or (null form) (eq form t) (keywordp form) (logtest (%symbol-flags form) 4)))
         ((consp form) (and (eq (car form) 'quote) (consp (cdr form)) (null (cddr form))))
         (t t)))
 
-(defvar *macroexpand-hook* 'funcall)
+(defvar *macroexpand-hook* 'funcall
+  "Function designator called with a macro expander, its form and environment.")
 
 (defun macroexpand-1 (form &optional environment)
+  "Expand one outer macro or symbol macro and report expansion as a second value."
   (cond ((and (consp form) (symbolp (car form)) (macro-function (car form) environment))
          (values (funcall *macroexpand-hook* (macro-function (car form) environment) form environment) t))
-        ((and (symbolp form) form (%symbol-macro-expansion form environment))
-         (values (car (%symbol-macro-expansion form environment)) t))
+        ((and (symbolp form) form (symbol-macro-expansion form environment))
+         (values (car (symbol-macro-expansion form environment)) t))
         (t (values form nil))))
 
 (defun macroexpand (form &optional environment)
+  "Repeat outermost expansion and return the result and whether any expansion occurred."
   (let next ((form form) (expanded-any nil))
     (multiple-value-bind (new expanded) (macroexpand-1 form environment)
       (if expanded (next new t) (values form expanded-any)))))

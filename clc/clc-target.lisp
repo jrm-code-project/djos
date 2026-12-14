@@ -9,14 +9,14 @@
 
 ;;; The runtime's macros receive CLC's environments as &ENVIRONMENT (eval.lisp, foreign
 ;;; environments): CLC answers for its local macros and symbol macros, and for the macros it noted.
-(setq djos-system::%*foreign-environment-macro*
+(setq djos-system::*foreign-environment-macro*
       (lambda (environment symbol)
         (let ((entry (lookup :macro symbol environment)))
           (cond ((and entry (eq (first entry) :macro)) (third entry))
                 (entry :shadowed)
                 (t (gethash symbol *macros*))))))
 
-(setq djos-system::%*foreign-environment-symbol-macro*
+(setq djos-system::*foreign-environment-symbol-macro*
       (lambda (environment symbol)
         (let ((entry (lookup :symbol-macro symbol environment)))
           (cond ((and entry (eq (first entry) :symbol-macro)) (list (third entry)))
@@ -50,7 +50,7 @@ Gensym names start from 0, so compiling the same file twice gives the same bytes
                                             (finish-output))
                                           (if (eq form eof) (values nil t) (values form nil))))
                                       :name (string-upcase (pathname-name input))))))
-      (djos-system::%write-file-bytes output (djos-system::fasl-bundle-bytes (list bytes)))
+      (djos-system::write-file-bytes output (djos-system::fasl-bundle-bytes (list bytes)))
       (when verbose (format t "~&; wrote ~A, ~D bytes~%" (namestring output) (+ 16 (length bytes))))
       (values (truename output) nil nil))))
 

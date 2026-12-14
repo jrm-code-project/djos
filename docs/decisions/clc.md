@@ -68,7 +68,7 @@ bodies, `eval-when`) calls CLC's `macroexpand`, `macroexpand-1` and
 `get-setf-expansion` in place of SBCL's, since the environments it receives
 are CLC's. Time comes from the CMOS real-time clock (taken as UTC) and the
 time-stamp counter, calibrated against the clock on first use (new
-primitives `%read-tsc`, `%cmos-read`).
+primitives `read-tsc`, `%cmos-read`).
 **Limitation.** Files do not reach the data volume yet; `eval` is an interpreter
 (`compile` returns its closures); `in-package` in compiled code acts only at
 compile time.
@@ -135,7 +135,7 @@ Metaobject Protocol* (chapters 5 and 6), as SBCL provides it in `SB-MOP`.
   the class of `EQL` specializers.
 - Funcallable instances use the `CLC-FIN-TRAMPOLINE` routine of clc-unit.lisp
   and the primitives `%MAKE-FUNCALLABLE-INSTANCE` and
-  `%FUNCALLABLE-INSTANCE-P`.
+  `FUNCALLABLE-INSTANCE-P`.
 - `DEFCLASS` expands into `ENSURE-CLASS`, with the canonical slot
   specifications and options of AMOP 5.4.2.
 - Accessor methods are made when a class is initialized.
@@ -157,15 +157,15 @@ Metaobject Protocol* (chapters 5 and 6), as SBCL provides it in `SB-MOP`.
   UNWIND-PROTECT, a special binding, a non-local BLOCK, MULTIPLE-VALUE-PROG1.
 - `%apply` (and so APPLY and FUNCALL, runtime functions that end in it) and MULTIPLE-VALUE-CALL in
   tail position use `emit-tail-call-counted`, the same with a count known only at run time.
-- **Generic functions** need no change of their own. The discriminating function, `%dispatch`, the
-  effective method, `%call-method`, the method function and its APPLY are a chain of tail calls,
+- **Generic functions** need no change of their own. The discriminating function, `dispatch-generic-function`, the
+  effective method, `invoke-method`, the method function and its APPLY are a chain of tail calls,
   CALL-NEXT-METHOD and :AROUND methods included. Method combination keeps the last call a tail call
   where the combination allows: the primary method when no :AFTER methods follow it, and the last
-  method of PROGN, AND and OR (`%combine-progn`, `%combine-and`, `%combine-or`; these now return all
+  method of PROGN, AND and OR (`combine-progn`, `combine-and`, `combine-or`; these now return all
   of its values, as CLHS 7.6.6.4 wants, where they used to return one).
-- **The CLC interpreter** evaluates a body's last form as a tail call (`%eval-body` is a recursion,
+- **The CLC interpreter** evaluates a body's last form as a tail call (`eval-body` is a recursion,
   not a loop), and a BLOCK establishes its CATCH only when its body might leave it
-  (`%block-exit-possible-p`): it says RETURN-FROM the name or mentions the name other than as an
+  (`block-exit-possible-p`): it says RETURN-FROM the name or mentions the name other than as an
   operator or in `#'name` (a lambda expression's body is searched), or, for NIL, says RETURN, MACROLET, or uses a local function or a non-standard macro.
   Every interpreted DEFUN body is a BLOCK, and a self-call names the function only as an operator.
 - **The old compiler** already turned tail calls, FUNCALL included (closures too), into jumps. It
@@ -185,7 +185,7 @@ function F, without F's name appearing in the call, leaves the block without a c
 ## D60. Bulk bytes and text: one-subscript AREF, REPLACE by index, file streams over octets and strings (D59; RUNTIME.md)
 **Problem.** Measured on the target, a megabyte through any byte or text path cost 1.5-2.5 s. Each
 element went through general code:
-- `aref` with one subscript on an `%array` (every `(unsigned-byte 8)` array, every adjustable or
+- `aref` with one subscript on an `array-header` (every `(unsigned-byte 8)` array, every adjustable or
   fill-pointered vector) consed its `&rest` subscripts, applied `array-row-major-index` (which copies
   the dimensions) and dispatched in `row-major-aref`; `(setf aref)` also checked the element type with
   `typep`.
@@ -197,7 +197,7 @@ element went through general code:
 
 **Decision.**
 - **`aref` / `(setf aref)`**: one subscript into a simple vector, a simple string, or a non-displaced
-  rank-1 `%array` in range goes straight to its data: `%octet-ref`/`%octet-set` (which checks the
+  rank-1 `array-header` in range goes straight to its data: `%octet-ref`/`%octet-set` (which checks the
   value is a byte), `svref`/`%svset` for element type T, and `schar`/`%set-schar` for characters.
   Everything else, including element types like `fixnum`, takes the general path with its checks and
   errors.
@@ -216,7 +216,7 @@ element went through general code:
     `(unsigned-byte 8)`) or for reading a file whose contents are octets (a text stream decodes
     them as UTF-8). It is a character string for a text stream over a string or a new file, and a
     general vector otherwise.
-  - `close` stores octets or a string as they are, and `%contents-octets` passes octets through.
+  - `close` stores octets or a string as they are, and `contents-octets` passes octets through.
   - `read-sequence`/`write-sequence` on a byte file stream copy in one call.
   - `read-line` on a character file stream scans the data for the newline and copies the line. Over
     octets this holds while the line is ASCII, and a byte of 128 or more falls back to the decoding
@@ -230,14 +230,14 @@ element went through general code:
 |---|---|---|
 | `write-sequence` | 2292 ms | 163 ms |
 | `read-sequence` | 1601 ms | 15 ms |
-| `%store-file` on LFS | 1997 ms | 201 ms |
+| `store-file` on LFS | 1997 ms | 201 ms |
 | `lfs-file` | 1445 ms | 195 ms |
 
 600 KB of text written and read back by line: 2256 ms before, 382 ms after.
 
 **Limitation.**
 - Byte-at-a-time `write-byte`/`read-byte` still go through the stream closure, and `write-byte`
-  calls `subtypep` through `%binary-stream-p`.
+  calls `subtypep` through `binary-stream-p`.
 - `read-char` and the reader take a character at a time.
 - Copies stay element loops over the primitives, not a native block move.
 
@@ -470,8 +470,8 @@ level (or halted), `break` only printed, and the listener caught every error wit
 so no handler ever saw the stack of the error.
 
 **Decision.** Runtime file **`clc-runtime/debug.lisp`** (a warm module after `system`).
-- **When it runs.** `invoke-debugger` calls `%debugger` after `*debugger-hook*`, but only where
-  `%*debugger-interactive*` is true. The listener binds it around each form, which now runs under
+- **When it runs.** `invoke-debugger` calls `run-debugger` after `*debugger-hook*`, but only where
+  `*debugger-interactive*` is true. The listener binds it around each form, which now runs under
   an `abort` restart ("Return to the listener.") instead of a `handler-case`. Everywhere else
   (tests, threads, boot scripts) an unhandled condition is reported and unwound as before.
 - **BREAK.** It enters the debugger with a `continue` restart ("Return from BREAK.") where the
@@ -485,7 +485,7 @@ so no handler ever saw the stack of the error.
   printed. End of input returns, and `invoke-debugger` then reports as before.
 - **Backtrace.** It walks the RBP chain. Every CLC function opens its frame with `push rbp; mov
   rbp, rsp`, so the walk stays below the thread's `control_stack_high` and reads only stack words.
-  New primitives give it the pointers: `%frame-pointer`, `%control-stack-high` and `%stack-object`.
+  New primitives give it the pointers: `%frame-pointer`, `control-stack-high` and `%stack-object`.
   - Each frame is named by its return address, the function it lies in: the nearest entry at or
     below the address in a table of every global function's entry (symbols and SETF functions,
     read from `[closure+5]`, re-read if a collection intervenes).
@@ -502,7 +502,7 @@ so no handler ever saw the stack of the error.
 - Lambdas are named after the global function whose code precedes theirs, and frames replaced by
   tail calls (D46) do not appear.
 - Code the listener evaluates is interpreted (`compile` is the identity), so its frames are the
-  interpreter's (`%eval-compound`, ...); code from `compile-file` has frames of its own.
+  interpreter's (`eval-compound`, ...); code from `compile-file` has frames of its own.
 
 **Result.** CLC-QEMU `genesis-disk-listener` (34 checks) passes under WHPX. In the listener:
 - an error two calls deep in code compiled from a file shows its backtrace, F1 then F2 then

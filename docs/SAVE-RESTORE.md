@@ -707,7 +707,7 @@ with.
 `%image-snapshot` returns an octet vector, or NIL if generation 3 has no room
 under its trigger. Under the kernel lock it collects through generation 3 and
 copies the cons base and byte count, vector base and byte count, and 16 static
-roots (160 bytes in all), followed by the two live extents. `%write-image`
+roots (160 bytes in all), followed by the two live extents. `write-image`
 copies those first 160 bytes to header offset 32 and frames and checksums the
 two extents in Lisp. The snapshot itself is outside the recorded extents.
 
@@ -729,7 +729,7 @@ An LFB1 bundle (FASL.md 11):
   the startup closure.
 
 Every unit linked into the DMA pool is recorded in the unit table. Genesis records the initrd's
-modules, and `%link-unit` the units linked at run time (`fasload`, `load` of a native FASL, ASDF).
+modules, and `link-unit` the units linked at run time (`fasload`, `load` of a native FASL, ASDF).
 Each record holds the unit's code address and size and where its COFF object is. An image needs the
 objects so that their code can be linked again wherever the DMA pool is.
 
@@ -749,7 +749,7 @@ objects so that their code can be linked again wherever the DMA pool is.
    and 13.
 4. It restores the TLS counter, so symbols keep their TLS indexes. It sets the collection count
    above the saved one, so tables hashed by address rehash on first use.
-5. It calls root 13. `%image-start` sets each variable of `%*boot-state*` back to its boot value:
+5. It calls root 13. `%image-start` sets each variable of `*boot-state*` back to its boot value:
    devices, their DMA memory, the VMBus connection, the console's interrupts, mounted volumes. Then
    it runs `*init-hooks*` and calls `toplevel`. Its value is the boot's result.
 
@@ -759,7 +759,7 @@ objects so that their code can be linked again wherever the DMA pool is.
   pool size. A version 3 image carries that kernel and starts it when another kernel finds the image
   (section 9.6). The arena and the DMA pool may lie elsewhere.
 - Not saved: other threads, dynamic bindings (only global values), and what describes the boot's
-  machine. A runtime file that keeps such state adds its variables to `%*boot-state*`.
+  machine. A runtime file that keeps such state adds its variables to `*boot-state*`.
 - Code is relinked, not mapped. A unit linked at run time keeps a copy of its object in the DMA pool.
 
 ### 9.5 Images found on a volume
@@ -778,7 +778,7 @@ have one, the self-host disk does not) also looks for that file before ExitBootS
 Before that, a version 3 image whose kernel is not this one is handed to its own kernel (section
 9.6).
 
-Genesis boots the staged image if it can. `%genesis-image-problem` checks the CRC, every frame, the
+Genesis boots the staged image if it can. `genesis-image-problem` checks the CRC, every frame, the
 version, the frame count and the boot members without halting. If any check fails it prints
 `DJOS: genesis: not booting the image staged from a volume: REASON` and loads the initrd as usual.
 So an image saved by another build of the kernel, or a damaged one, costs only the message.
@@ -824,7 +824,7 @@ it boots by itself.
 1. **The descriptor.** A listener kernel carries 16 bytes of data after the magic
    `DJOS-PE-CORE-V1.` (`djos-constants:+pe-core-magic+`): the distance from those bytes to the
    image, then the image's length. Both are 0 in a plain kernel.
-2. **At save.** `%executable-kernel` copies the kernel's own file and adds the section header
+2. **At save.** `executable-kernel` copies the kernel's own file and adds the section header
    (VirtualSize the image's length, at the next section-aligned RVA, raw data at the file's end). It
    updates NumberOfSections, SizeOfImage and SizeOfInitializedData and fills in the descriptor. The
    image follows, padded to the file alignment. A kernel whose own file is already an executable

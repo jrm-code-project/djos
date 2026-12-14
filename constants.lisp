@@ -220,7 +220,7 @@ registers in between.")
 ;;; them (clc-codegen.lisp), and the runtime reads them at read time, #.(djos-constants:...), so its
 ;;; code holds the same immediates it would with the numbers written out.
 
-(defun %field-offset (table field what)
+(defun field-offset (table field what)
   (or (getf table field) (error "No ~A field ~S." what field)))
 
 (defparameter *static-fields*
@@ -241,7 +241,7 @@ registers in between.")
 
 (defun static-offset (field)
   "The offset from +STATIC-BASE+ of FIELD of *STATIC-FIELDS*."
-  (%field-offset *static-fields* field "static-space"))
+  (field-offset *static-fields* field "static-space"))
 
 (defun static-address (field)
   "The address in static space of FIELD of *STATIC-FIELDS*."
@@ -298,7 +298,7 @@ registers in between.")
 
 (defun static-root (name)
   "The index of the static root slot NAME."
-  (%field-offset *static-roots* name "static root"))
+  (field-offset *static-roots* name "static root"))
 
 (defun static-root-address (name)
   "The address of the static root slot NAME."
@@ -325,7 +325,7 @@ registers in between.")
 held the kernel's line discipline and keyboard state, which the runtime keeps since D97 (streams.lisp).")
 
 (defun console-offset (field)
-  (%field-offset *console-fields* field "console"))
+  (field-offset *console-fields* field "console"))
 
 (defparameter *keyboard-layouts*
   '((:qwerty                             ; US
@@ -426,7 +426,7 @@ per layout."
   "Byte offsets of the interrupt state block's fields.")
 
 (defun interrupt-offset (field)
-  (%field-offset *interrupt-fields* field "interrupt"))
+  (field-offset *interrupt-fields* field "interrupt"))
 
 (defconstant +device-vector-start+ 48
   "The first device vector (OS.md 4.1).  #x30 itself is Hyper-V's SINT2 (vmbus.lisp, system.lisp),
@@ -472,7 +472,7 @@ alias in the entry area.  D90: :PCID-ON 1 when CR4.PCIDE is on, :PCID-SLOTS 8 sl
 :PCID-NEXT the slot taken last.")
 
 (defun cpu-offset (field)
-  (%field-offset *cpu-fields* field "per-CPU"))
+  (field-offset *cpu-fields* field "per-CPU"))
 
 (defconstant +cpu-block-bytes+ #x9000
   "A per-CPU block (OS.md 3.2): its fields, GDT, TSS, idle thread block and a small stack for an
@@ -501,7 +501,7 @@ stack's end, +STACK-HANDLER-LIMIT-BYTES+ while CONTROL-STACK-EXHAUSTED is handle
 RSP it left, where a collection scans its stack from.")
 
 (defun thread-offset (field)
-  (%field-offset *thread-fields* field "thread"))
+  (field-offset *thread-fields* field "thread"))
 
 (defconstant +values-offset+ #x7800
   "Offset of CLC's values buffer (256 words) in the thread block: the top 2 KiB of the TLS area.")
@@ -530,7 +530,7 @@ sets it (processes.lisp %FRAME-WORD).")
 below it the user frame), which no collection scans.")
 
 (defun frame-offset (field)
-  (%field-offset *frame-fields* field "frame"))
+  (field-offset *frame-fields* field "frame"))
 
 ;;; What a ring-3 thread's entry to the runtime's system-call function (static root :SYSCALL) has
 ;;; in its frame's :VECTOR slot (D85-D87; processes.lisp %SYSCALL)

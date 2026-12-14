@@ -49,7 +49,7 @@ Step 1, as built:
 - The timer state lives in an interrupt state block at static
   base + 12288 (`*interrupt-fields*`: tick count, APIC mode and base, counts per millisecond,
   calibration source, unexpected-vector count). It is exported as `GENERIC-INTERRUPT-STATE` and read
-  by the CLC primitive `%interrupt-state`. The CLC runtime takes its TSC rate from this block, not
+  by the CLC primitive `interrupt-state-address`. The CLC runtime takes its TSC rate from this block, not
   from one second of the RTC. Ticks are for scheduling slices, not time: QEMU under TCG drops
   periodic ticks the slow guest has not taken yet. Time comes from the TSC.
 
@@ -78,9 +78,9 @@ Step 2, as built:
   showed. Overflow is now the guard's page fault: `DJOS: stack overflow` (kernel test
   `stack-overflow-without-console`).
 - The recursion was a self-hosting regression from the Quicklisp work, not from M5:
-  `djos-system::%defpackage`, the host's compile-time effect of DEFPACKAGE in clc.lisp, was
-  compiled into the target's compiler too. There it replaced the runtime's own `%defpackage` with
-  one that evaluates DEFPACKAGE, which calls `%defpackage` again. It is now `#+sbcl`.
+  `djos-system::apply-package-options`, the host's compile-time effect of DEFPACKAGE in clc.lisp, was
+  compiled into the target's compiler too. There it replaced the runtime's own `apply-package-options` with
+  one that evaluates DEFPACKAGE, which calls `apply-package-options` again. It is now `#+sbcl`.
   `compile-file` on the target now honours `:print`: it names each toplevel form as it reaches it,
   which is how the form was found.
 
@@ -124,7 +124,7 @@ Step 4, as built (one CPU; CLC's runtime file `threads.lisp`):
   holds an untagged or derived pointer (`%object-ref`, `%mem-ref*`, ...). Deviation: the kernel's
   own text (`:kernel-text-start` to `:kernel-text-end`) is never preempted, which makes the
   allocator, the collector and the loaders implicitly pseudo-atomic without marking them.
-- **Threads.** `:thread-create` (export `GENERIC-THREAD-CREATE`; CLC `%thread-create`) carves a
+- **Threads.** `:thread-create` (export `GENERIC-THREAD-CREATE`; CLC `create-thread-block`) carves a
   thread area from the boot heap above thread 0's stack, up to static space (`heap-next`,
   `heap-limit`): a 2 MiB unmapped guard, a 2 MiB stack, then the 32 KiB block. A dead thread's area
   goes on a free list for reuse. The first context returns to `:thread-start`, which calls the
@@ -248,8 +248,8 @@ Step 5, as built (SMP):
 each context switch, which works on one CPU only.
 
 ## D47. Device interrupts wake blocked threads; drivers keep their device work in thread context (STRATEGY.md M6; OS.md 4.1, 5.1, 6.5; HAL.md 6.3-6.6; DRIVERS.md 2.6-2.7)
-**Problem.** M6 asks for interrupt-driven drivers. Every CLC driver polled: `%net-wait` spun
-through the network, and the console spun on `%input-poll`. A thread that waits for a device
+**Problem.** M6 asks for interrupt-driven drivers. Every CLC driver polled: `net-wait` spun
+through the network, and the console spun on `input-poll`. A thread that waits for a device
 therefore kept a CPU busy, and no thread could wait without running. OS.md 6.5 specifies
 `block`/`wake` on wait queues. DRIVERS.md 2.6 specifies raw handlers that copy descriptors into
 static rings, with deferred handlers after them.
@@ -265,10 +265,10 @@ static rings, with deferred handlers after them.
   deadline passed becomes running. A CPU whose only thread blocks runs its idle thread, and idle
   CPUs look on every tick. A wait may end early (a stop for a collection), so callers check again.
 - **Device vectors.** Vectors 49-239 are handed out by `:allocate-vector` (export
-  `GENERIC-ALLOCATE-VECTOR`, CLC `%allocate-vector`) and never given back. Vector 48 is Hyper-V's
+  `GENERIC-ALLOCATE-VECTOR`, CLC `allocate-vector`) and never given back. Vector 48 is Hyper-V's
   SINT2. The raw handler of every vector in 48-239 does three things:
   1. It adds 1 to that vector's counter, a word at interrupt state + 1024 + 8 × vector
-     (`%interrupt-counter-address`, `%interrupt-count`).
+     (`interrupt-counter-address`, `interrupt-count`).
   2. It acknowledges the vector if it is in service. SINT2 is auto-EOI and must not be
      acknowledged twice.
   3. On an idle CPU, it looks for a thread to run at once.
@@ -280,12 +280,12 @@ static rings, with deferred handlers after them.
   or the UART's FIFO. With edge-triggered sources (MSI-X, ISA) nothing needs masking, and no
   driver code runs at interrupt time. Level-triggered lines are not supported yet.
 - **virtio-net.** It takes a vector and points MSI-X table entry 0 at the boot CPU
-  (`%pci-msix-enable`; HAL.md 6.6). Its receive queue interrupts through entry 0, and the transmit
-  queue keeps NO_INTERRUPT. `%net-wait` blocks between frames for at most 10 ticks, so TCP
+  (`pci-msix-enable`; HAL.md 6.6). Its receive queue interrupts through entry 0, and the transmit
+  queue keeps NO_INTERRUPT. `net-wait` blocks between frames for at most 10 ticks, so TCP
   retransmission still runs. Without MSI-X it polls as before.
-- **COM1.** `%console-interrupts-start`, called by the listener, routes ISA IRQ 4 through the I/O
+- **COM1.** `console-interrupts-start`, called by the listener, routes ISA IRQ 4 through the I/O
   APIC to a vector (physical, fixed, edge, active high), and sets the UART's IER and MCR.OUT2.
-  `%console-read-byte` blocks on that counter for at most 10 ticks at a time. Between waits it
+  `console-read-byte` blocks on that counter for at most 10 ticks at a time. Between waits it
   polls the keyboards. The i8042's IRQ 1 is routed since D51, and the Hyper-V
   keyboard's SINT2 since D54. Deviation (lifted by D51): the I/O APIC is assumed at #xFEC00000
   with IRQ 4 on pin 4, as on QEMU's q35 and Hyper-V. It is checked by reading its version, not
@@ -330,14 +330,14 @@ the MADT.
   overrides (GSI, polarity, trigger), NMI entries and the PC-AT flag.
 - **`(route-gsi gsi vector &key apic-id polarity trigger)`** programs the
   redirection entry of the I/O APIC that owns the GSI: fixed delivery,
-  physical destination, by default the boot CPU. `%route-isa-irq` applies
+  physical destination, by default the boot CPU. `route-isa-irq` applies
   the override for an ISA IRQ first. COM1's IRQ 4 is routed this way; the
   old fixed address is used only when there is no MADT.
-- **The PS/2 keyboard.** `%keyboard-interrupts-start`, called by the
+- **The PS/2 keyboard.** `keyboard-interrupts-start`, called by the
   listener after COM1, routes ISA IRQ 1 through the MADT to COM1's vector.
   It then sets bit 0 of the i8042's command byte (keyboard IRQ enable) and
   keeps the translation bit. A key now wakes the thread blocked in
-  `%console-read-byte`, which still reads the byte through the kernel's poll.
+  `console-read-byte`, which still reads the byte through the kernel's poll.
   Nothing happens without an i8042 (status port reads #xFF, as on Hyper-V
   generation 2).
 - **`(machine-cpus)`** lists the MADT's CPUs, each marked enabled and online
@@ -363,14 +363,14 @@ polling between 10-tick waits. The keyboard channel's inbound ring was masked,
 and SINT2, the VMBus SINT, interrupted on a vector of its own that nothing
 waited on.
 **Decision.**
-- **Routing.** `%keyboard-interrupts-start` (system.lisp), once COM1 has its
+- **Routing.** `keyboard-interrupts-start` (system.lisp), once COM1 has its
   vector, clears the keyboard ring's inbound interrupt mask, so the host
   signals when it adds a packet. It then writes SINT2 with the console's
-  vector (auto-EOI). A key now wakes the thread in `%console-read-byte` as
-  COM1 and the i8042 do, and `%*keyboard-routed*` is `:vmbus`.
+  vector (auto-EOI). A key now wakes the thread in `console-read-byte` as
+  COM1 and the i8042 do, and `*keyboard-routed*` is `:vmbus`.
 - **The event flag.** The host raises the SINT only when it sets a clear bit
   in the SIEFP event flags: the channel's relid bit in SINT2's 256 bytes.
-  So `%console-read-byte` clears that flag (`%*console-event-flag*`,
+  So `console-read-byte` clears that flag (`*console-event-flag*`,
   address and mask) before it samples the counter and polls. A key that
   arrives after the clear sets the bit again and interrupts. The raw handler
   still touches nothing (D47).
@@ -498,7 +498,7 @@ pages (D64), and had no way to make another CPU forget a translation before the 
   present, so it flushes nothing. Protecting flushes on every CPU before it returns. Unmapping
   first makes the entries not present, then shoots down, and only then frees the frames, so no CPU
   can reach a frame that is reused. CLC primitives `%region-map`, `%region-protect`,
-  `%region-unmap`, `%region-query`, `%region-base`, `%region-window-bytes`.
+  `%region-unmap`, `%region-query`, `region-window-base`, `region-window-bytes`.
 - **NX.** `:interrupt-setup` sets EFER.NXE when CPUID 80000001h has it (`:nx` = 1); the APs copy
   the BSP's EFER. A page without execute permission has XD set.
 - **Synchronous shootdown** (`:tlb-shootdown`, `IPI_TLB` = #xF2). It bumps D64's generation and
@@ -523,7 +523,7 @@ pages (D64), and had no way to make another CPU forget a translation before the 
   `:execute`, region or NIL, pc). The window's address space is first fit over released ranges.
   Every region is followed by an unmapped guard page. Kernel calls cover at most 512 pages, so the
   kernel lock is not held for long. The fault handler is installed at load and by an init hook.
-  Images boot with no regions (`%*boot-state*`).
+  Images boot with no regions (`*boot-state*`).
 
 **Result.** Two CLC-QEMU tests:
 - `memory-regions` (25 checks) covers:
@@ -584,7 +584,7 @@ written back whole, with no way to tell which pages had changed.
     physical address, so no other thread sees it half filled. Then it gets its protection.
   - `:fault-handler` is called as `(handler region offset access)` for a fault on a mapped page;
     the access is retried when it returns true. It may not be called for the same address more
-    than 16 times in a row with nothing in the region changed (`%+region-fault-repeats+`): a
+    than 16 times in a row with nothing in the region changed (`+region-fault-repeats+`): a
     handler that answers without changing anything gets a `memory-fault-error`.
   - `release-memory-region-pages` unmaps a demand region's pages; the next touch zeroes or fills
     them again. `memory-region-populated-p` says whether a page is mapped.
@@ -644,7 +644,7 @@ packet's context can be a continuation, which the worker resumes directly.
   it takes the oldest packet; otherwise it pushes itself on the stack and blocks. A timeout is in
   seconds: NIL waits as long as it takes, and 0 does not wait.
 - **Blocking.** A waiter blocks in the kernel, through `%wait-word` (D47), on a wake word lent to it
-  from a pool of DMA words. The pool is `%*wake-words*`, which is per-boot state.
+  from a pool of DMA words. The pool is `*wake-words*`, which is per-boot state.
   - The poster sets the waiter's packet under the lock, and only then changes the word, so a woken
     worker already holds its packet.
   - `leave-completion-port` frees a slot, and so does a counted thread that ends: dispatch then
@@ -714,14 +714,14 @@ actually had was narrower:
   The serial line says `DJOS: a thread took exception N at RIP r, CR2 c; the thread ends`.
   Everything else still panics: thread 0, NMI, #DF, #MC, and any exception in kernel text, where
   the kernel lock or the scheduler lock may be held.
-- **Mutexes (threads.lisp).** A thread waiting for a mutex whose owner has ended (`%thread-done-p`)
+- **Mutexes (threads.lisp).** A thread waiting for a mutex whose owner has ended (`thread-done-p`)
   takes the hold over, under a separate `recovery` word that only one thread holds at a time. The
   mutex's word stays 1 throughout, so no other thread can have taken it meanwhile.
   `mutex-abandoned` counts these takeovers, so the new owner can tell that the data the mutex
   guards may be half changed.
 - **Completion ports (D78).**
   - An operation's `serious-condition` ends its request with `:error`.
-  - If the I/O thread itself ends (`%check-io-thread`, run when a thread next uses the port, and
+  - If the I/O thread itself ends (`check-io-thread`, run when a thread next uses the port, and
     every 10 ms by waiters), the request it was running fails with a `driver-failure` condition,
     posted before any later packet. A new I/O thread then runs the requests issued after it.
 
@@ -909,8 +909,8 @@ privilege level (D24) and no system calls.
   - the idle loop sets its state and paints it before `hlt`.
 - Lisp sets a thread's state with the CLC primitive `%runlight` (export `GENERIC-RUNLIGHT`).
   `call-with-runlight` (system.lisp) shows a state around a function and restores the old one.
-  The drivers' request paths call it with I: `%block-request`, which serves virtio-blk, NVMe and
-  StorVSC, then `%nic-send` and `%net-wait`.
+  The drivers' request paths call it with I: `block-request`, which serves virtio-blk, NVMe and
+  StorVSC, then `nic-send` and `net-wait`.
 - A console kernel shows the light from boot on its GOP framebuffer (`:runlight-start`, after
   thread 0 exists and before interrupts are on). `runlight-on` (graphics.lisp) places it on any
   framebuffer, `set-framebuffer-mode` moves it, and `runlight-off` and `runlight-counts` are there
@@ -965,7 +965,7 @@ is still on exactly one key.
 **Consequences.**
 - Caps Lock, Shift and Ctrl work as before. Ctrl acts on the character the layout gives, so
   Dvorak's Ctrl+C is the key labelled J on QWERTY.
-- A new layout is a new entry in `*keyboard-layouts*` and in the runtime's `%*keyboard-layouts*`,
+- A new layout is a new entry in `*keyboard-layouts*` and in the runtime's `*console-keyboard-layouts*`,
   in the same order.
 - Tests:
   - OS `keymap-lisp-dvorak` checks the exchanged keys and that the layout has every character of
@@ -1076,7 +1076,7 @@ ring 3, an address space of its own and system calls. The kernel is not ready fo
   - a thread parked from ring 3 (its saved context is the user frame) is not scanned at all.
 - **File descriptors.** A process's descriptors index a vector of CL streams:
   - 0, 1 and 2 are the console streams;
-  - `openat` is `open`, so it reaches the mounted volumes of `%*mounts*` (pathnames.lisp) and
+  - `openat` is `open`, so it reaches the mounted volumes of `*mounts*` (pathnames.lisp) and
     in-memory files;
   - `read` and `write` are `read-sequence` and `write-sequence` on an octet stream, through
     `GENERIC-USER-COPY`;
@@ -1135,7 +1135,7 @@ ring 3, an address space of its own and system calls. The kernel is not ready fo
   workload that starts many short programs (a shell) exhausted the frame pool.
 
 **Decision.**
-- **Mappings live in Lisp.** A process keeps a list of mappings (`%vma`: page-aligned start and
+- **Mappings live in Lisp.** A process keeps a list of mappings (`vma`: page-aligned start and
   end, protection bits read 1, write 2, execute 4). The kernel's page tables hold only the pages
   filled so far.
   - At load, the image's `PT_LOAD` pages are mapped and written, then given the union of the
@@ -1217,8 +1217,8 @@ ring 3, an address space of its own and system calls. The kernel is not ready fo
 D86's unmap and protect relied on one thread per process to need no TLB shootdown.
 
 **Decision.**
-- **Tasks.** A process has one task (`%task`) per ring-3 thread, with its tid, signal mask,
-  pending signals, alternate stack and clear-child-tid address. `%*processes*` maps each thread
+- **Tasks.** A process has one task (`process-task`) per ring-3 thread, with its tid, signal mask,
+  pending signals, alternate stack and clear-child-tid address. `*processes*` maps each thread
   to its task.
   - `clone` with `CLONE_VM` and `CLONE_THREAD` calls `GENERIC-USER-THREAD-CLONE` (CLC
     `%user-thread-clone`). The new thread copies the caller's whole user area: the frame of its
@@ -1583,7 +1583,7 @@ everything but the process-group calls. An interactive shell needs:
 - Ctrl-C to interrupt the foreground job (a `sleep`, which never reads), and Ctrl-\.
 
 **Decision.**
-- **A terminal, `%tty`**, for the console: Linux's termios fields (`c_iflag`, `c_oflag`,
+- **A terminal, `tty`**, for the console: Linux's termios fields (`c_iflag`, `c_oflag`,
   `c_cflag`, `c_lflag`, `c_cc`, with Linux's defaults), a window size (24 × 80, or the
   framebuffer terminal's), the foreground process group and the session.
 - **Attached by `run-program :terminal t`.** The program's descriptors 0, 1 and 2 are the
@@ -1591,7 +1591,7 @@ everything but the process-group calls. An interactive shell needs:
   nothing changes: descriptors on the console read end of file and are not terminals, as the
   tests' programs expect.
 - **An input thread while the program holds the console.** It reads the console's bytes
-  (`%console-read-byte`) and does what Linux's line discipline does as each byte arrives:
+  (`console-read-byte`) and does what Linux's line discipline does as each byte arrives:
   - `ICRNL` turns CR into LF;
   - with `ISIG`, VINTR (Ctrl-C), VQUIT (Ctrl-\) and VSUSP (Ctrl-Z) signal the foreground
     process group (SIGINT, SIGQUIT, SIGTSTP) and drop the line being edited;
@@ -1600,7 +1600,7 @@ everything but the process-group calls. An interactive shell needs:
   - without `ICANON`, every byte goes to readers as it comes;
   - with `ECHO`, what is typed is echoed (control characters as `^C` with `ECHOCTL`).
 
-  The thread polls the console as `%console-read-byte` does, but waits at most 10 ticks at a
+  The thread polls the console as `console-read-byte` does, but waits at most 10 ticks at a
   time, so it notices within 10 ms that the program ended and stops before the listener reads
   again; it never takes a byte meant for the listener.
 - **Reads** take one line (canonical) or what there is (raw: at least VMIN bytes) from the
@@ -1647,7 +1647,7 @@ brought back (`fg`).
   return to ring 3 or in the wait it is blocked in, waits on its wake word until SIGCONT or the
   end of the process. SIGKILL ends a stopped process; other signals stay pending until it runs.
 - **In place.** A thread blocked in a system call (sleep, read, wait4, futex, poll) takes a
-  default stop inside `%task-wait` and goes on waiting after SIGCONT, as Linux restarts a call that
+  default stop inside `task-wait` and goes on waiting after SIGCONT, as Linux restarts a call that
   no handler interrupted, so `sleep 1000` stopped and continued still sleeps its time. A signal
   with a handler still interrupts the wait with -EINTR.
 - **SIGCONT** continues a stopped process whatever its action (then it is delivered like any
@@ -1689,18 +1689,18 @@ through reference counts, and files are read by range (D90), so a page cache nee
 and three kernel exports.
 
 **Decision.**
-- **A page cache in Lisp**, `%*page-cache*`: (file key, page offset) to a frame of the pool that
-  the cache holds one reference to. It is per boot (`%*boot-state*`), and bounded: when it holds
-  `%+page-cache-limit+` frames it lets go of all of them (the frames still mapped stay, by their
+- **A page cache in Lisp**, `*page-cache*`: (file key, page offset) to a frame of the pool that
+  the cache holds one reference to. It is per boot (`*boot-state*`), and bounded: when it holds
+  `+page-cache-limit+` frames it lets go of all of them (the frames still mapped stay, by their
   own counts).
-- **Filling a page of a file mapping** (`%fill-page`, a source that is an open file): a cached
+- **Filling a page of a file mapping** (`fill-page`, a source that is an open file): a cached
   frame is mapped read-only and copy-on-write (`GENERIC-USER-MAP-FRAME`, counted up); else a frame
   is filled with the file's bytes there and kept by the cache too (`GENERIC-FRAME-RETAIN`), then
   mapped the same way. A write to such a page faults and gets a frame of its own
   (`GENERIC-USER-UNSHARE`, D89), whatever the mapping's protection, since `GENERIC-USER-PROTECT`
   never makes a copy-on-write page writable.
 - **Filled before it is mapped.** Every page with bytes, cached or not, is filled in
-  `%*fill-space*`, an address space no thread runs in, and only then mapped in the process, by
+  `*fill-space*`, an address space no thread runs in, and only then mapped in the process, by
   one write of its page-table entry: another thread of the process never reads a page half
   filled. (Mapping a zeroed page and then copying into it, as D88 did, let a thread that touched
   the page meanwhile read zeros; with programs' pages filled on first touch, Go's runtime crashed
@@ -1710,9 +1710,9 @@ and three kernel exports.
   load: its mapping's source is the file, and it is filled on first touch through the cache. A
   page with `.bss` zeros or of two segments is written at load as before. A program given as
   octets, not a file, is loaded as before.
-- **Writes forget.** Every change of a file (`%mount-call`'s `:store`, `:write-range`,
-  `:truncate`, `:delete`, `:rename`, and the volume in memory's `%store-file`) runs
-  `%*file-change-hooks*` first; the cache's forgets the file's frames and moves a generation, so
+- **Writes forget.** Every change of a file (`mount-call`'s `:store`, `:write-range`,
+  `:truncate`, `:delete`, `:rename`, and the volume in memory's `store-file`) runs
+  `*file-change-hooks*` first; the cache's forgets the file's frames and moves a generation, so
   a fill that read the old bytes does not add them. A page already mapped keeps the bytes it was
   filled with, as Linux leaves unspecified for `MAP_PRIVATE`.
 - **`GENERIC-FRAME-RELEASE`** counts down a frame the cache lets go of.
@@ -1729,7 +1729,7 @@ and three kernel exports.
   private pages only (CLC-QEMU `shared-file-pages` counts `:frames-used`).
 - Every busybox a shell starts shares busybox's pages, and loads only the pages it touches.
 - Tests that check the frame pool ends where it began leave the cache's frames aside
-  (`%page-cache-frames`: its pages and the fill space's four page-table frames).
+  (`page-cache-frames`: its pages and the fill space's four page-table frames).
 - Not covered: writable `MAP_SHARED` mappings (D72), and two spellings of one FAT name (two
   keys).
 
@@ -1760,9 +1760,9 @@ limit what can move:
 - **Stage 1 (built under this decision):** exports that take no lock, that only CLC code calls,
   and that need nothing beyond static space and memory primitives. Each leaves `*kernel-exports*`
   and the kernel text:
-  - `GENERIC-INTERRUPT-STATE`: `%interrupt-state` becomes the constant
+  - `GENERIC-INTERRUPT-STATE`: `interrupt-state-address` becomes the constant
     `(static-address :interrupt-state)` in `DJOS-CONSTANTS`.
-  - `GENERIC-ALLOCATE-VECTOR`: `%allocate-vector` in the runtime, the interrupt field
+  - `GENERIC-ALLOCATE-VECTOR`: `allocate-vector` in the runtime, the interrupt field
     `:scheduler` read, then a `%lap` `lock xadd` on `:next-vector`.
   - `GENERIC-USER-QUERY`: `%user-query` in the runtime, the same four-level walk over
     identity-mapped page-table frames with the memory primitives. It may now be preempted
@@ -1858,10 +1858,10 @@ active high, on the GSIs of the same number. So a PCI function's INTx line is fo
    (`:irq-level-mask`), under a new raw spinlock `:io-apic-lock`; Lisp writes I/O APIC registers
    only through `%io-apic-write` (acpi.lisp), which holds the kernel lock and that spinlock, since a
    register is selected and written in two steps. `route-gsi :trigger :level` records the route
-   while the pin is still masked, then unmasks it; the driver calls `%level-unmask` once its device
-   no longer asserts the line, before each wait and after its request. `%pci-intx-vector` routes a
+   while the pin is still masked, then unmasks it; the driver calls `level-unmask` once its device
+   no longer asserts the line, before each wait and after its request. `pci-intx-vector` routes a
    PCI function's INTx through its Interrupt Line and the MADT's ISA override (else level, active
-   low), one vector per GSI shared by every function on it (`%*intx-vectors*`, boot state).
+   low), one vector per GSI shared by every function on it (`*intx-vectors*`, boot state).
    virtio-blk falls back to INTx without MSI-X: it reads the ISR status to quiet the line.
 2. **AHCI.** A driver in the runtime (`ahci.lisp`, after `nvme`): every SATA disk a block device
    behind the same interface as virtio-blk, NVMe and StorVSC, one command slot per port, completing
@@ -1869,10 +1869,10 @@ active high, on the GSIs of the same number. So a PCI function's INTx line is fo
 3. **The runtime from the boot volume.** The initrd keeps genesis's modules up to the storage
    drivers and FAT32; the modules after them, the compiler and the listener are files on the boot
    volume (`boot/`, `warm/`, `src/`, named as the initrd would name them). The initrd's
-   `/boot/zz-volume.fasl` calls `%boot-volume-load` (fat.lisp) with the FASLs' names, lengths and
+   `/boot/zz-volume.fasl` calls `boot-volume-load` (fat.lisp) with the FASLs' names, lengths and
    CRC-32s: the FAT32 volume holding the first as expected is the boot volume, mounted read-only at
    `/boot-volume/` (others are probed and unmounted), and each file, checked, is copied to the DMA
-   pool and linked by genesis's own `%genesis-load-module`, so the modules sit and are recorded
+   pool and linked by genesis's own `genesis-load-module`, so the modules sit and are recorded
    exactly as from the initrd. A missing or damaged boot volume is reported and the listener starts
    without the later modules. The self-host disk keeps everything in its initrd, since its
    fixed points compare initrds. The exit test is `genesis-disk-listener` on QEMU's default AHCI
@@ -1894,8 +1894,8 @@ real machines, so the listener has to take a USB keyboard.
 **Decision.** A new warm module, **`clc-runtime/xhci.lisp`** (after `e1000`), drives the first xHCI
 controller. DRIVERS.md 8 has the built subset.
 - **The controller runs polled.** No interrupter is enabled. Commands and control transfers wait by
-  reading the event ring. Typing is read by the console, whose `%input-poll` already looks for a
-  byte at least every 10 ticks while a reader waits; it calls `%*usb-input-poll*` (streams.lisp,
+  reading the event ring. Typing is read by the console, whose `input-poll` already looks for a
+  byte at least every 10 ticks while a reader waits; it calls `*usb-input-poll*` (streams.lisp,
   NIL until `usb-start` sets it) after COM1, PS/2 and the Hyper-V keyboard. Interrupts can come
   later: the poll costs one look at an event TRB.
 - **Enumeration** happens once, at `usb-start` (the listener calls it), on root ports only. Each
@@ -1908,10 +1908,10 @@ controller. DRIVERS.md 8 has the built subset.
   transfers, each with its own report slot.
 - **Reports become scan codes.** Each report is compared with the last. Modifier bits that changed,
   and keys released, become set 1 break or make codes; then keys newly down become make codes
-  (`%*usb-scancodes*`). They go to streams.lisp's `%scancode-char`, the PS/2 and Hyper-V decoder,
+  (`*usb-scancodes*`). They go to streams.lisp's `scancode-char`, the PS/2 and Hyper-V decoder,
   so the layouts (D84), Shift, Ctrl and Caps Lock are shared, and so is the one modifier state.
 - `usb-devices` lists what was found (port, speed, vendor, product, interfaces, kind, reports
-  taken). `%*xhci*` and `%*usb-input-poll*` are boot state, so an image starts USB afresh.
+  taken). `*xhci*` and `*usb-input-poll*` are boot state, so an image starts USB afresh.
 
 **Departures.** No hubs, so a keyboard behind a hub is not seen. Mice are recognized but not read.
 There is no report protocol, no hot plug (devices attached after `usb-start` are not seen), no key
@@ -1957,11 +1957,11 @@ fills, would run it.
   It also sets CR0.WP, so ring 0 obeys read-only pages (the APs copy CR0), and marks the pool's whole
   2 MiB pages no-execute.
 - **The linkers write through the alias.** genesis.lisp `%genesis-link-unit` (so also
-  `%genesis-restore`) and system.lisp `%link-unit` copy code and apply relocations at
+  `%genesis-restore`) and system.lisp `link-unit` copy code and apply relocations at
   `address + +code-alias-base+`. They compute against the address the code runs at.
 - The rest of the pool (rings, buffers, unit objects, the unit table) stays writable and is
   no-execute.
-- **The Hyper-V hypercall page** is page-aligned code memory (system.lisp `%hv-code-page`): the
+- **The Hyper-V hypercall page** is page-aligned code memory (system.lisp `hv-code-page`): the
   hypervisor fills that page with its own code, and DMA pages no longer execute.
 - `:interrupt-setup` stores R15 in `:heap-next` once the alias's tables are made. Thread areas and the
   frame pool begin there, and the first draft, which didn't, had threads' stacks overwrite the
@@ -1993,7 +1993,7 @@ a root port.
   with that port number in the hub's tier (four bits per tier, xHCI 8.9), and its speed. A low- or
   full-speed device takes the nearest high-speed hub's slot and port as its TT, inherited through
   full-speed hubs. Every slot context the driver writes (Address Device, Configure Endpoint) carries
-  these fields (`%xhci-slot-context`).
+  these fields (`xhci-slot-context`).
 - `usb-devices` gives each device's `:route` and the kind `:hub`.
 
 **Departures.** The hub's status-change endpoint is not used, so there is still no hot plug: devices
@@ -2023,7 +2023,7 @@ DMA remapping when `iommu-start` is called. That is opt-in for now; the test cal
 - **Faults** are polled: `iommu-faults` reads and clears the fault recording registers. Each fault
   gives the requester (bus:device.function), the page, the reason and whether it was a write.
   `iommu-status` reports the units, levels, pages and whether translation is on.
-- `%*iommu*` is boot state: an image starts with remapping off, as the hardware does.
+- `*iommu*` is boot state: an image starts with remapping off, as the hardware does.
 
 **Departures.**
 - The tables were in the pool, so a device could rewrite them (moved out by D113).
@@ -2041,8 +2041,8 @@ may use physical addresses and bypass the platform's IOMMU, which is what QEMU's
 device that offers the feature expects the driver to accept it, and may refuse `FEATURES_OK` if it
 doesn't. So the virtio drivers were outside D110's domain.
 
-**Decision.** virtio-net (net.lisp `%virtio-net-attach`) and virtio-blk (block.lisp
-`%virtio-blk-attach`) accept `VIRTIO_F_ACCESS_PLATFORM` whenever it is offered. The addresses they
+**Decision.** virtio-net (net.lisp `virtio-net-attach`) and virtio-blk (block.lisp
+`virtio-blk-attach`) accept `VIRTIO_F_ACCESS_PLATFORM` whenever it is offered. The addresses they
 give the device are unchanged: physical addresses of the DMA pool, which D110's domain maps at those
 same addresses, and which are right with no IOMMU as well. A virtio device that offers the feature is
 then confined to the pool once `iommu-start` has run. The graphics driver's Bochs VGA does no DMA.
@@ -2065,7 +2065,7 @@ since their rings and buffers are already in the pool the domain maps.
 **Problem.** D110 took the root, context and second-level tables from the DMA pool, which the domain
 maps. A device could rewrite the tables that confine it, giving itself the rest of memory.
 
-**Decision.** `%iommu-page` takes zeroed frames of the frame pool (`%frame-allocate` under the kernel
+**Decision.** `iommu-page` takes zeroed frames of the frame pool (`%frame-allocate` under the kernel
 lock): identity-mapped memory that the domain does not map. `iommu-status` gives the root table's
 address (`:root`).
 
@@ -2149,14 +2149,14 @@ pseudo-atomic section with a raw pointer in a register, where no Lisp code may r
   again. Past that, D114's reserves and the guard end the thread.
 - `:clc-unwind` re-arms through `:clc-stack-rearm`: an unwind (a cleanup's frame or its target) that
   lands `+stack-rearm-bytes+` (16 KiB) above the soft limit puts the limit back.
-- Threads record any SERIOUS-CONDITION as their failure (`%run-thread`), and so does the system-call
+- Threads record any SERIOUS-CONDITION as their failure (`run-thread`), and so does the system-call
   dispatcher (`%syscall`, giving -EFAULT). Until now both caught only ERROR, and an unhandled
-  STORAGE-CONDITION would have reached `%unhandled-condition`'s `%halt`.
+  STORAGE-CONDITION would have reached `unhandled-condition`'s `%halt`.
 
 APPLY's loop that pushes a list's elements as arguments checks the limit before each push, so a list
 longer than the stack holds signals too. MULTIPLE-VALUE-CALL pushes at most `+values-slots+` values.
 
-The debugger's table of code names (debug.lisp `%*code-names*`) is made again whenever the number of
+The debugger's table of code names (debug.lisp `*code-names*`) is made again whenever the number of
 linked units has changed since it was made, and it is boot state. Before, a function linked after
 the first backtrace was named after the global function whose code came before it.
 
@@ -2270,13 +2270,13 @@ program needs these pieces of Windows:
 - a TEB reached through GS: MinGW's startup reads `gs:[0x30]` before `main`.
 
 **Decision.**
-- **A Windows program is a `process` (processes.lisp) with a `win32` slot** (win32.lisp `%win32`).
-  It has an address space of its own, a ring-3 thread, mappings (`%vma`) filled on first touch,
+- **A Windows program is a `process` (processes.lisp) with a `win32` slot** (win32.lisp `win32`).
+  It has an address space of its own, a ring-3 thread, mappings (`vma`) filled on first touch,
   `process-wait` and `process-end`. `%syscall` sends its system calls to `%win32-call` and its
   exceptions to `%win32-exception`, which reports and ends the program unless a demand fault fills
   a page.
 - **The system DLLs are this system's.**
-  - Each function of `%+w-functions+` is a 32-byte stub in the system image at `#x7FF000000000`:
+  - Each function of `+w-functions+` is a 32-byte stub in the system image at `#x7FF000000000`:
     `mov r10, rcx; mov eax, index; syscall; ret`, R10 because SYSCALL takes RCX, as NT's own stubs
     do.
   - A function returning a double ends with `movq xmm0, rax`; `ldexp` begins with `movq r10, xmm0`.
@@ -2286,14 +2286,14 @@ program needs these pieces of Windows:
     kernel keeps RAX, since a 64-bit result need not be a fixnum.
   - Variables (`_fmode`, `_acmdln`, `__initenv`, `__argc`, `__argv`, `_environ`, `_iob`) are words in
     the system image's data page.
-  - What calls the program back is ring-3 machine code (`%+w-ring3-code+`, checked against
+  - What calls the program back is ring-3 machine code (`+w-ring3-code+`, checked against
     clc-programs.lisp `win32-ring3-lap` by CLC `win32-ring3-golden-bytes`):
     - `_initterm`;
     - `qsort`, an insertion sort;
     - START, the thread's first instruction. It calls each entry of a start table that Lisp writes:
       the TLS callbacks and DllMain (DLL_PROCESS_ATTACH) of each DLL, dependencies first; then the
       program's TLS callbacks and entry point (RCX the PEB); then ExitProcess.
-- **The loader** (`%w-load-module`):
+- **The loader** (`w-load-module`):
   - builds the image in Lisp at its RVAs;
   - applies base relocations when the preferred base is taken;
   - binds imports by name or ordinal, loading a PE DLL from beside the image when it is not this
@@ -2352,14 +2352,14 @@ redistributable). Beyond D122 it needs:
 **Decision.**
 - **Calls that may call the program back are `:callback` functions** in the function table. Their
   stub is `mov r10, rcx; mov eax, index; jmp CALLBACK-ENTRY`, ring-3 code
-  (`%+w-ring3-code+`, golden-bytes checked):
+  (`+w-ring3-code+`, golden-bytes checked):
   - CALLBACK-ENTRY makes the system call.
   - When the answer has R10 = 0, it returns RAX.
   - When R10 = 1, it calls RAX with RCX RDX R8 R9 (32 bytes of shadow space, the stack aligned) and
     passes the result in R10 to system call #xFFFF. That call's answer is the next step.
 - **The Lisp of a callback function runs on a Lisp thread of the program's own** ("win32 calls",
   started at the first such call). The program's thread and that thread take turns through two
-  one-slot mailboxes (`%win32-to-lisp`, `%win32-to-program`). Each message is one of:
+  one-slot mailboxes (`win32-to-lisp`, `win32-to-program`). Each message is one of:
   - `(:invoke function arguments)`;
   - `(:call function a b c d)`;
   - `(:result value)`;
@@ -2370,7 +2370,7 @@ redistributable). Beyond D122 it needs:
   - A Lisp thread keeps the nesting in its own stack, so ring 3 needs no second stack and the kernel
     no new mechanism.
   - Every other call still runs on the program's thread with its frame. `%w-arg` reads the
-    arguments the program's thread copied (`%*w-args*`) when there is no frame.
+    arguments the program's thread copied (`*w-args*`) when there is no frame.
   - Both threads stop waiting once the process has ended. The Lisp thread then takes the program's
     windows off the screen.
 - **USER32 and GDI32** (`clc-runtime/win32-gui.lisp`, the last warm module):
@@ -2393,12 +2393,12 @@ redistributable). Beyond D122 it needs:
   - **Input.** Input is injected from Lisp: `win32-mouse`, `win32-click` and `win32-key`, routed to
     the window under the point or the one holding the capture. A left click on the close box is
     WM_SYSCOMMAND SC_CLOSE. `win32-wait-idle` waits until the program waits with nothing to do.
-  - **The registry.** It is a Lisp table (`%*w-registry*`, kept in images; `win32-registry-set`,
+  - **The registry.** It is a Lisp table (`*w-registry*`, kept in images; `win32-registry-set`,
     `win32-registry-value`), with RegOpenKeyExW, RegCreateKeyExW, RegQueryValueExW and
     RegSetValueExW over it.
 - **ucrtbase.** Its names map onto D122's functions, plus `__stdio_common_vsprintf`, `rand`/`srand`
   (MSVC's generator), `strcspn` and the wide startup functions (`__wargv`, `_wenviron` and
-  GetCommandLineW's string in the data page). `%w-format` takes `wide`: `%s` is then UTF-16, and
+  GetCommandLineW's string in the data page). `w-format` takes `wide`: `%s` is then UTF-16, and
   `%hs`/`%ls`/`%ws` choose for themselves. HeapAlloc and HeapReAlloc use the heap (PEB.ProcessHeap
   is its base).
 
@@ -2424,17 +2424,17 @@ redistributable). Beyond D122 it needs:
 
 ## D124. A PS/2 mouse: the i8042's aux port polled, one drain shared with the keyboard, a pointer over the canvas, Win32 messages from its packets (DRIVERS.md 7; D82, D123)
 **Problem.** D123's Minesweeper takes input only from Lisp (`win32-click`). A person at QEMU's or a
-machine's screen needs a mouse. The i8042 is already the PS/2 keyboard's, and `%ps2-poll` dropped
+machine's screen needs a mouse. The i8042 is already the PS/2 keyboard's, and `ps2-poll` dropped
 the aux port's bytes.
 
 **Decision.**
-- **One drain of the i8042** (streams.lisp `%i8042-drain`).
+- **One drain of the i8042** (streams.lisp `i8042-drain`).
   - It runs while a console kernel found the controller or a mouse is started.
-  - It is guarded by an atomic flag (`%*i8042-busy*`, `%swap-car-fixnum`), so only one thread reads
+  - It is guarded by an atomic flag (`*i8042-busy*`, `%swap-car-fixnum`), so only one thread reads
     port 0x60 at a time.
-  - It reads every waiting byte: the aux port's (status bit 5) go to `%*ps2-aux-byte*`, the
+  - It reads every waiting byte: the aux port's (status bit 5) go to `*ps2-aux-byte*`, the
     keyboard's into a queue of at most 64 scan codes.
-  - `%ps2-poll` drains, then decodes the queue, so the console never takes a mouse byte and the mouse
+  - `ps2-poll` drains, then decodes the queue, so the console never takes a mouse byte and the mouse
     never loses a key.
 - **The mouse** (`clc-runtime/mouse.lisp`, a warm module after `iommu`).
   - **Starting.** `mouse-start` holds the i8042 while it enables the aux port (0xA8). In the command
@@ -2482,7 +2482,7 @@ for boot, collection or preemption.
   Thread areas and frame chunks share the calculation of space for a region's
   count table. D89, D90, D93 and D118 keep their layouts and allocation order.
 - The kernel still collects and copies a consistent snapshot under the lock. It
-  no longer builds a D37 image only to have `%write-image` discard the header.
+  no longer builds a D37 image only to have `write-image` discard the header.
   Lisp frames and checksums the two halves after unlocking (SAVE-RESTORE.md 9).
   Installation and relocation of the live heap stay in the kernel.
 - The embedded bundle is known at build time. `boot-link` reads its original
@@ -2494,9 +2494,9 @@ for boot, collection or preemption.
   and calls the last entry. The member table still describes the original objects
   and loaded texts for D65. The EFI image also contains a directory in lookup
   order (32-bit record length and thunk-relative offset, NUL-terminated name;
-  zero length ends it). Genesis `%resolve-name` reads it without consing or
+  zero length ends it). Genesis `genesis-resolve-name` reads it without consing or
   shared scratch; `:boot-symbols` reuses the old resolver flag at static +3376.
-  `%boot-info` is a constant like `%interrupt-state`. Later units still link
+  `boot-info-address` is a constant like `interrupt-state-address`. Later units still link
   at run time, and the disk and image formats are unchanged.
 
 ## D127. The Hyper-V synthetic mouse (D124, DRIVERS.md 7b)
@@ -2504,7 +2504,7 @@ for boot, collection or preemption.
 `mouse-start` prefers the synthetic channel when offered, falling back to the
 i8042. The channel uses the existing VMBus packet transport with its inbound
 interrupt masked. A thread waits on the write index, leaving the console's
-keyboard interrupt routing alone. Both transports feed `%mouse-update`, so
+keyboard interrupt routing alone. Both transports feed `mouse-update`, so
 Win32 and other hook clients need no device-specific input path.
 
 Keep the negotiated channel for the boot, not in saved images. `mouse-stop`
@@ -2520,6 +2520,6 @@ text output (CR before a bare LF) from byte-exact serial test output, even
 without GOP or after a graphics mode change.
 
 Once `environment.lisp` loads, streams, keyboard echo and terminal bytes use
-`%console-byte` under D96. The renderer reads the shadow rather than video
+`console-byte` under D96. The renderer reads the shadow rather than video
 memory, redraws only changed cells on scroll and inverts the cursor cell.
 The interrupt-time runlight is independent of this path.

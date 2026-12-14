@@ -13,6 +13,7 @@
 (in-package "DJOS-SYSTEM")
 
 (%defun-raw %raw-string= (a b)
+  "Compare bootstrap strings by length and character identity without calling the warm runtime."
   (let ((n (%string-length a)))
     (if (%fx= n (%string-length b))
         (let ((i 0) (same t))
@@ -26,6 +27,7 @@
         nil)))
 
 (%defun-raw %string-hash (s)
+  "Compute the 24-bit rolling hash used to choose a package symbol bucket."
   (let ((n (%string-length s)) (i 0) (h 5381))
     (tagbody
      next
@@ -36,6 +38,7 @@
     h))
 
 (%defun-raw %make-symbol-table ()
+  "Allocate a vector of 512 empty symbol chains."
   (let ((v (%make-vector 512)) (i 0))
     (tagbody
      next
@@ -43,6 +46,7 @@
     v))
 
 (%defun-raw %table-find (table name)
+  "Search the bucket for NAME and return the matching symbol or NIL."
   (let ((l (svref table (logand (%raw-call %string-hash name) 511))) (found nil))
     (tagbody
      next
@@ -53,11 +57,13 @@
     found))
 
 (%defun-raw %table-add (table symbol)
+  "Prepend SYMBOL to its hash bucket in TABLE and return SYMBOL."
   (let ((i (logand (%raw-call %string-hash (%raw-call %raw-symbol-name symbol)) 511)))
     (%svset table i (cons symbol (svref table i)))
     symbol))
 
 (%defun-raw %table-remove (table symbol)
+  "Remove all occurrences of SYMBOL from its bucket by identity and return SYMBOL."
   (let* ((i (logand (%raw-call %string-hash (%raw-call %raw-symbol-name symbol)) 511))
          (l (svref table i)) (result nil))
     (tagbody
@@ -70,12 +76,15 @@
     symbol))
 
 (%defun-raw %raw-symbol-name (s)
+  "Read the symbol name directly, handling NIL and T without accessing symbol slots."
   (if (eq s nil) "NIL" (if (eq s t) "T" (%symbol-ref s 3))))
 
 (%defun-raw %registry ()
-  (let ((r (%static-ref #.(djos-constants:static-root :runtime-registry)))) (if (%fixnump r) nil r)))
+  "Return the package list from its static root, treating the initial fixnum as an empty registry."
+  (let ((r (%static-ref #.(djos-constants:static-root :runtime-registry)))) (if (fixnump r) nil r)))
 
 (%defun-raw %package-named (name)
+  "Find a package by primary name or nickname in the bootstrap registry."
   (let ((l (%raw-call %registry)) (found nil))
     (tagbody
      next
@@ -94,6 +103,7 @@
     found))
 
 (%defun-raw %raw-make-package (name)
+  "Register a fresh package with separate internal and external tables; seed COMMON-LISP with NIL and T."
   (let ((p (%make-instance-object 9)))
     (%object-set p 0 0)
     (%object-set p 1 name)
@@ -111,12 +121,14 @@
     p))
 
 (%defun-raw %find-or-make-package (name)
+  "Resolve NAME in the bootstrap registry, creating a package only on a miss."
   (let ((p (%raw-call %package-named name)))
     (if p p (%raw-call %raw-make-package name))))
 
 (%defun-raw %raw-make-symbol (name)
+  "Allocate an uninterned symbol with no value, function, properties or flags."
   (let ((s (%make-object #.(djos-constants:widetag :symbol) 6)))
-    (%symbol-set s 0 (%unbound-marker))
+    (%symbol-set s 0 (unbound-marker))
     (%symbol-set s 1 nil)
     (%symbol-set s 2 nil)
     (%symbol-set s 3 name)
@@ -125,11 +137,13 @@
     s))
 
 (%defun-raw %make-symbol-for-load (name)
+  "Create a fresh uninterned symbol for a loader constant named NAME."
   (%raw-call %raw-make-symbol name))
 
 ;;; The symbol NAME of the package PACKAGE-NAME (made if need be), as the loader wants it: present
 ;;; in that package.  Keywords and symbols of COMMON-LISP are external.
 (%defun-raw %intern-for-load (name package-name)
+  "Ensure a symbol is present in the named package, creating the package when necessary."
   (let* ((p (%raw-call %find-or-make-package package-name))
          (found (%raw-call %table-find (%object-ref p 6) name)))
     (if found
@@ -150,108 +164,137 @@
 ;;; ------------------------------------------------------------------------------------------
 ;;; From here on, ordinary functions (constants allowed).
 
-(%symbol-set '%proclaim-special 1
-             (function (named-lambda %proclaim-special (s)
+(%symbol-set 'proclaim-special 1
+             (function (named-lambda proclaim-special (s)
                          (%symbol-set s 5 (logior (%symbol-ref s 5) 2))
                          s)))
 
-(%symbol-set '%proclaim-constant 1
-             (function (named-lambda %proclaim-constant (s)
+(%symbol-set 'proclaim-constant 1
+             (function (named-lambda proclaim-constant (s)
                          (%symbol-set s 5 (logior (%symbol-ref s 5) 6))
                          s)))
 
 ;;; ---- serial output for genesis and diagnostics, independent of the warm modules
 
-(defun %uart-byte (byte)
+(defun uart-byte (byte)
   "Bound the wait for COM1 just as the kernel's emergency writer does."
   (let wait ((left 100000))
     (if (or (= left 0) (> (logand (%io-in8 #x3FD) #x20) 0))
         (%io-out8 #x3F8 byte)
         (wait (- left 1)))))
 
-(defun %console-block () (+ (%static-base) #.(djos-constants:static-offset :console)))
+(defun console-block ()
+  "Return the address of the console state in static space."
+  (+ (static-space-base) #.(djos-constants:static-offset :console)))
 
-(defun %console-flags ()
+(defun console-flags ()
   "Bits 0-2: UART, framebuffer, i8042. Bit 3 selects the text console rather than raw serial."
-  (%mem-ref32 (+ (%console-block) #.(djos-constants:console-offset :flags))))
+  (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :flags))))
 
-(defun %console-serial (byte flags)
+(defun console-serial (byte flags)
+  "If FLAGS indicate a UART, send BYTE to COM1, inserting CR before a bare LF."
   (when (= (logand flags 1) 1)
-    (let ((last (+ (%console-block) #.(djos-constants:console-offset :last-output))))
-      (when (and (= byte 10) (not (= (%mem-ref8 last) 13))) (%uart-byte 13))
+    (let ((last (+ (console-block) #.(djos-constants:console-offset :last-output))))
+      (when (and (= byte 10) (not (= (%mem-ref8 last) 13))) (uart-byte 13))
       (%mem-set8 last byte)
-      (%uart-byte byte))))
+      (uart-byte byte))))
 
-(defun %write-char (character)
+(defun bootstrap-write-char (character)
   "Emit one diagnostic byte without allocating, even during image installation."
-  (let ((byte (logand (char-code character) 255)) (flags (%console-flags)))
-    (if (= (logand flags 8) 0) (%uart-byte byte) (%console-serial byte flags)))
+  (let ((byte (logand (char-code character) 255)) (flags (console-flags)))
+    (if (= (logand flags 8) 0) (uart-byte byte) (console-serial byte flags)))
   character)
 
-(defun %write-string (s)
+(defun bootstrap-write-string (s)
+  "Emit simple string S through the bootstrap character writer and return S."
   (let ((n (%string-length s)) (i 0))
     (tagbody
      next
-       (if (%fx< i n) (progn (%write-char (schar s i)) (setq i (%fx+ i 1)) (go next))))
+       (if (%fx< i n) (progn (bootstrap-write-char (schar s i)) (setq i (%fx+ i 1)) (go next))))
     s))
 
 ;;; ---- the error handler of the runtime routines (until the condition system replaces it)
 
-(defun %runtime-error (code datum extra)
-  (%write-string "CLC error ")
-  (%write-fixnum code)
-  (%write-string ": ")
-  (%early-print datum)
-  (%write-string " ")
-  (%early-print extra)
-  (%write-char #\Newline)
+(defun handle-runtime-error (code datum extra)
+  "Print the error code and operands before the condition system is available."
+  (bootstrap-write-string "CLC error ")
+  (write-fixnum code)
+  (bootstrap-write-string ": ")
+  (early-print datum)
+  (bootstrap-write-string " ")
+  (early-print extra)
+  (bootstrap-write-char #\Newline)
   (%halt))
 
-(defun %widetag-is (x widetag) (if (%other-pointer-p x) (= (%widetag x) widetag) nil))
+(defun widetag-is (x widetag)
+  "Test whether X is an other-pointer with the specified header tag."
+  (if (other-pointer-p x) (= (%widetag x) widetag) nil))
 
-(defun %early-print (x)
+(defun early-print (x)
+  "Write a diagnostic representation of X using only bootstrap primitives."
   ;; prints with primitives only: usable before the printer is loaded
-  (if (%fixnump x)
-      (%write-fixnum x)
+  (if (fixnump x)
+      (write-fixnum x)
       (if (eq x nil)
-          (%write-string "NIL")
+          (bootstrap-write-string "NIL")
           (if (eq x t)
-              (%write-string "T")
-              (if (%widetag-is x #.(djos-constants:widetag :symbol))
-                  (%write-string (%symbol-ref x 3))
-                  (if (%widetag-is x #.(djos-constants:widetag :simple-base-string))
-                      (progn (%write-char #\") (%write-string x) (%write-char #\"))
+              (bootstrap-write-string "T")
+              (if (widetag-is x #.(djos-constants:widetag :symbol))
+                  (bootstrap-write-string (%symbol-ref x 3))
+                  (if (widetag-is x #.(djos-constants:widetag :simple-base-string))
+                      (progn (bootstrap-write-char #\") (bootstrap-write-string x) (bootstrap-write-char #\"))
                       (if (consp x)
-                          (progn (%write-char #\() (%early-print (car x)) (%write-string " ...)"))
-                          (%write-string "#<object>"))))))))
+                          (progn (bootstrap-write-char #\() (early-print (car x)) (bootstrap-write-string " ...)"))
+                          (bootstrap-write-string "#<object>"))))))))
 
-(%static-set #.(djos-constants:static-root :runtime-error) #'%runtime-error)
+(%static-set #.(djos-constants:static-root :runtime-error) #'handle-runtime-error)
 
-(defun %write-fixnum (n)
+(defun write-fixnum (n)
+  "Print N in decimal, including a minus sign for negative fixnums."
   (if (< n 0)
-      (progn (%write-char #\-) (%write-digits (- 0 n)))
+      (progn (bootstrap-write-char #\-) (%write-digits (- 0 n)))
       (%write-digits n)))
 
 (defun %write-digits (n)
+  "Emit the decimal digits of nonnegative fixnum N, most significant first."
   (multiple-value-bind (q r) (%fx-truncate n 10)
     (if (%fx= q 0) nil (%write-digits q))
-    (%write-char (code-char (%fx+ 48 r)))))
+    (bootstrap-write-char (code-char (%fx+ 48 r)))))
 
 ;;; ---- generic arithmetic (fixnums only so far)
 
-(defun %two-arg-+ (a b) (%arith-error a b))
-(defun %two-arg-- (a b) (%arith-error a b))
-(defun %two-arg-* (a b) (%arith-error a b))
-(defun %two-arg-< (a b) (%arith-error a b))
-(defun %two-arg-> (a b) (%arith-error a b))
-(defun %two-arg-<= (a b) (%arith-error a b))
-(defun %two-arg->= (a b) (%arith-error a b))
-(defun %two-arg-= (a b) (%arith-error a b))
-(defun %arith-error (a b) (%runtime-error 100 a b))
+(defun two-arg-+ (a b)
+  "Report an unsupported + operation when the fixnum fast path fails during bootstrap."
+  (arith-error a b))
+(defun two-arg-- (a b)
+  "Report an unsupported - operation when the fixnum fast path fails during bootstrap."
+  (arith-error a b))
+(defun two-arg-* (a b)
+  "Report an unsupported * operation when the fixnum fast path fails during bootstrap."
+  (arith-error a b))
+(defun two-arg-< (a b)
+  "Report an unsupported < operation when the fixnum fast path fails during bootstrap."
+  (arith-error a b))
+(defun two-arg-> (a b)
+  "Report an unsupported > operation when the fixnum fast path fails during bootstrap."
+  (arith-error a b))
+(defun two-arg-<= (a b)
+  "Report an unsupported <= operation when the fixnum fast path fails during bootstrap."
+  (arith-error a b))
+(defun two-arg->= (a b)
+  "Report an unsupported >= operation when the fixnum fast path fails during bootstrap."
+  (arith-error a b))
+(defun two-arg-= (a b)
+  "Report an unsupported = operation when the fixnum fast path fails during bootstrap."
+  (arith-error a b))
+(defun arith-error (a b)
+  "Report bootstrap arithmetic error 100 with operands A and B."
+  (handle-runtime-error 100 a b))
 
 ;;; ---- lambda-list support
 
-(defun %key-cell (keys key)
+(defun key-cell (keys key)
+  "Return the tail of KEYS starting at the first occurrence of KEY, or NIL."
   (let ((found nil))
     (tagbody
      next
@@ -261,13 +304,14 @@
                (progn (setq keys (cdr (cdr keys))) (go next)))))
     found))
 
-(defun %check-keys (keys allowed allow-other-keys)
+(defun check-keys (keys allowed allow-other-keys)
+  "Validate keyword pairs against ALLOWED, honoring the first :ALLOW-OTHER-KEYS value."
   ;; only the first :ALLOW-OTHER-KEYS argument counts (CLHS 3.4.1.4)
   (let ((l keys) (allow allow-other-keys) (seen nil))
     (tagbody
      scan
        (if l
-           (progn (if (cdr l) nil (%runtime-error 101 keys nil))
+           (progn (if (cdr l) nil (handle-runtime-error 101 keys nil))
                   (if (if (eq (car l) :allow-other-keys) (not seen) nil)
                       (progn (setq seen t) (if (car (cdr l)) (setq allow t))))
                   (setq l (cdr (cdr l)))
@@ -278,32 +322,36 @@
           (tagbody
            next
              (if l
-                 (progn (if (if (eq (car l) :allow-other-keys) t (%memq (car l) allowed))
+                 (progn (if (if (eq (car l) :allow-other-keys) t (memq (car l) allowed))
                             nil
-                            (%runtime-error 102 (car l) allowed))
+                            (handle-runtime-error 102 (car l) allowed))
                         (setq l (cdr (cdr l)))
                         (go next))))
           nil))))
 
-(defun %memq (x l)
+(defun memq (x l)
+  "Return the first tail of L whose CAR is EQ to X, or NIL."
   (let ((found nil))
     (tagbody
      next
        (if l (if (eq (car l) x) (setq found l) (progn (setq l (cdr l)) (go next)))))
     found))
 
-(defun %destructure-pop (tail lambda-list)
-  (if (consp tail) tail (%runtime-error 103 tail lambda-list)))
+(defun destructure-pop (tail lambda-list)
+  "Require a cons in TAIL for the next binding of LAMBDA-LIST and return that cons."
+  (if (consp tail) tail (handle-runtime-error 103 tail lambda-list)))
 
-(defun %destructure-end (tail)
-  (if tail (%runtime-error 104 tail nil) nil))
+(defun destructure-end (tail)
+  "Report excess arguments if destructuring left a nonempty TAIL."
+  (if tail (handle-runtime-error 104 tail nil) nil))
 
 ;;; Equality predicates.  EQL compares numbers of the same representation by value: bignums,
 ;;; ratios and complexes element by element, double-floats by their bits (stored as fixnum halves).
 
 
-(defun %eql-number-p (x)
-  (if (%other-pointer-p x)
+(defun eql-number-p (x)
+  "Test for numeric representations requiring a value comparison after EQ fails."
+  (if (other-pointer-p x)
       (let ((w (%widetag x)))
         (if (= w #.(djos-constants:widetag :bignum)) t
             (if (= w #.(djos-constants:widetag :ratio)) t
@@ -312,10 +360,11 @@
       nil))
 
 (defun eql (x y)
+  "Test identity or equal numeric value in the same representation."
   (if (eq x y)
       t
-      (if (%eql-number-p x)
-          (if (%other-pointer-p y)
+      (if (eql-number-p x)
+          (if (other-pointer-p y)
               (if (= (%widetag x) (%widetag y))
                   (let ((n (%object-length x)))
                     (if (= n (%object-length y))
@@ -332,7 +381,8 @@
               nil)
           nil)))
 
-(defun %simple-string-equal (x y)
+(defun simple-string-equal (x y)
+  "Compare two simple strings by length and case-sensitive character content."
   (let ((n (%string-length x)))
     (if (= n (%string-length y))
         (let ((i 0) (same t))
@@ -346,49 +396,92 @@
         nil)))
 
 (defun equal (x y)
+  "Compare cons trees recursively, using EQL, string comparison and the runtime equality hook."
   (if (eql x y)
       t
       (if (consp x)
           (if (consp y)
               (if (equal (car x) (car y)) (equal (cdr x) (cdr y)) nil)
               nil)
-          (if (%widetag-is x #.(djos-constants:widetag :simple-base-string))
-              (if (%widetag-is y #.(djos-constants:widetag :simple-base-string))
-                  (%simple-string-equal x y)
-                  (%equal-hook x y))
-              (%equal-hook x y)))))
+          (if (widetag-is x #.(djos-constants:widetag :simple-base-string))
+              (if (widetag-is y #.(djos-constants:widetag :simple-base-string))
+                  (simple-string-equal x y)
+                  (equal-hook x y))
+              (equal-hook x y)))))
 
 ;;; Redefined once strings, bit-vectors and pathnames exist (non-simple strings and the rest).
-(defun %equal-hook (x y) (declare (ignore x y)) nil)
+(defun equal-hook (x y)
+  "Return NIL for additional EQUAL cases until the sequence and pathname code is loaded."
+  (declare (ignore x y)) nil)
 
 ;;; The test harness's report line, until the printer replaces it.
-(defun %report (id values)
-  (%write-string "CLC-TEST ")
-  (%write-fixnum id)
-  (%write-string " ")
-  (%early-print values)
-  (%write-char #\Newline))
+(defun report-test-values (id values)
+  "Write the test identifier and an early representation of its values to the diagnostic stream."
+  (bootstrap-write-string "CLC-TEST ")
+  (write-fixnum id)
+  (bootstrap-write-string " ")
+  (early-print values)
+  (bootstrap-write-char #\Newline))
 
 (defun symbolp (x)
-  (if (eq x nil) t (if (eq x t) t (%widetag-is x #.(djos-constants:widetag :symbol)))))
+  "Test whether X is a symbol, including NIL and T."
+  (if (eq x nil) t (if (eq x t) t (widetag-is x #.(djos-constants:widetag :symbol)))))
 
 ;;; Function objects for the operators the compiler open-codes (#'CAR, (APPLY #'CONS ...)).
-(defun car (list) (car list))
-(defun cdr (list) (cdr list))
-(defun cons (a b) (cons a b))
-(defun rplaca (cons object) (rplaca cons object))
-(defun rplacd (cons object) (rplacd cons object))
-(defun eq (a b) (eq a b))
-(defun null (x) (null x))
-(defun not (x) (not x))
-(defun characterp (x) (characterp x))
-(defun functionp (x) (functionp x))
-(defun consp (x) (consp x))
-(defun listp (x) (listp x))
-(defun svref (vector index) (svref vector index))
-(defun schar (string index) (schar string index))
-(defun char-code (character) (char-code character))
-(defun code-char (code) (code-char code))
-(defun symbol-value (symbol) (symbol-value symbol))
-(defun values (&rest values) (%values-list values))
-(defun values-list (list) (%values-list list))
+(defun car (list)
+  "Return the first element of LIST, or NIL for an empty list."
+  (car list))
+(defun cdr (list)
+  "Return the tail of LIST, or NIL for an empty list."
+  (cdr list))
+(defun cons (a b)
+  "Allocate a pair with A as its CAR and B as its CDR."
+  (cons a b))
+(defun rplaca (cons object)
+  "Replace the CAR of CONS with OBJECT and return the modified cons."
+  (rplaca cons object))
+(defun rplacd (cons object)
+  "Replace the CDR of CONS with OBJECT and return the modified cons."
+  (rplacd cons object))
+(defun eq (a b)
+  "Test whether A and B are the same Lisp object."
+  (eq a b))
+(defun null (x)
+  "Return T only when X is the empty list."
+  (null x))
+(defun not (x)
+  "Return T for NIL and NIL for every true value."
+  (not x))
+(defun characterp (x)
+  "Test whether X has the immediate character representation."
+  (characterp x))
+(defun functionp (x)
+  "Test whether X is a function object rather than a name designating one."
+  (functionp x))
+(defun consp (x)
+  "Test whether X is a cons cell, excluding NIL."
+  (consp x))
+(defun listp (x)
+  "Test whether X is NIL or a cons without traversing its tail."
+  (listp x))
+(defun svref (vector index)
+  "Read the zero-based element at INDEX in a simple vector."
+  (svref vector index))
+(defun schar (string index)
+  "Read the zero-based character at INDEX in a simple string."
+  (schar string index))
+(defun char-code (character)
+  "Return the integer code of CHARACTER."
+  (char-code character))
+(defun code-char (code)
+  "Return the character represented by CODE, or NIL for an unsupported code."
+  (code-char code))
+(defun symbol-value (symbol)
+  "Read the current dynamic value of SYMBOL, signaling an error if unbound."
+  (symbol-value symbol))
+(defun values (&rest values)
+  "Return the supplied arguments as multiple values, including zero values."
+  (%values-list values))
+(defun values-list (list)
+  "Return the elements of LIST as separate values in list order."
+  (%values-list list))

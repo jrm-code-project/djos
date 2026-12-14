@@ -38,7 +38,7 @@ closes over VAR."
       (setf (fn-free f) (append (fn-free f) (list var))))))
 
 (defun analyze-dynamic (node)
-  "Analyzes NODE, which lies inside a dynamic-state boundary."
+  "Analyze NODE one dynamic level deeper so exits that cross this boundary use the unwinder."
   (let ((*dynamic-level* (1+ *dynamic-level*)))
     (analyze node)))
 
@@ -56,12 +56,16 @@ identity variable."
     (make-ref-node var)))
 
 (defun nonlocal-exit? (thing)
+  "Test whether reaching the enclosing block or tagbody THING crosses a function or dynamic-state
+boundary and therefore needs unwinding."
   (let ((owner (if (blk-p thing) (blk-owner thing) (tb-owner thing)))
         (level (cdr (or (assoc thing *exit-levels*)
                         (error "CLC analysis: an exit from outside its BLOCK or TAGBODY.")))))
     (or (not (eq owner *analysis-fn*)) (> *dynamic-level* level))))
 
 (defun analyze (node)
+  "Walk NODE in the current function, marking captured and assigned variables and annotating
+exits that require a dynamic identity."
   (case (node-kind node)
     ((:ref) (note-reference (ref-node-var node)))
     ((:set)

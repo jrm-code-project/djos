@@ -6,44 +6,58 @@
 
 ;;; ---- limits
 
-(defconstant call-arguments-limit 65536)   ; APPLY verified with 300,000 arguments
-(defconstant lambda-parameters-limit 4096)
-(defconstant multiple-values-limit 256)
+(defconstant call-arguments-limit 65536
+  "Advertised exclusive bound on the number of arguments in a function call.")   ; APPLY verified with 300,000 arguments
+(defconstant lambda-parameters-limit 4096
+  "Advertised exclusive bound on the number of parameters in a lambda list.")
+(defconstant multiple-values-limit 256
+  "Advertised exclusive bound on the number of values a form can return.")
 
 ;;; ---- REPL variables (CLHS 25.1.1)
 
-(defvar * nil) (defvar ** nil) (defvar *** nil)
-(defvar + nil) (defvar ++ nil) (defvar +++ nil)
-(defvar - nil)
-(defvar / nil) (defvar // nil) (defvar /// nil)
+(defvar * nil "Primary value of the most recent REPL evaluation.")
+(defvar ** nil "Primary value of the second most recent REPL evaluation.")
+(defvar *** nil "Primary value of the third most recent REPL evaluation.")
+(defvar + nil "Most recent form evaluated by the REPL.")
+(defvar ++ nil "Second most recent form evaluated by the REPL.")
+(defvar +++ nil "Third most recent form evaluated by the REPL.")
+(defvar - nil "Form currently being evaluated by the REPL.")
+(defvar / nil "List of all values from the most recent REPL evaluation.")
+(defvar // nil "List of all values from the second most recent REPL evaluation.")
+(defvar /// nil "List of all values from the third most recent REPL evaluation.")
 
 ;;; ---- packages
 
-(defun %symbols-of-packages (packages kinds)
+(defun symbols-of-packages (packages kinds)
+  "Collect (symbol . status) pairs of the requested KINDS in PACKAGES order."
   (let ((result '()))
     (dolist (designator packages (nreverse result))
-      (dolist (entry (%package-symbols (%find-package-or-lose designator) kinds))
+      (dolist (entry (package-symbols (find-package-or-lose designator) kinds))
         (push entry result)))))
 
-(defun %package-iterator-entries (package-list symbol-types)
+(defun package-iterator-entries (package-list symbol-types)
+  "Snapshot matching symbols as (symbol status package) triples for package iteration."
   (let ((result '()))
     (dolist (designator (if (listp package-list) package-list (list package-list)) (nreverse result))
-      (let ((p (%find-package-or-lose designator)))
-        (dolist (entry (%package-symbols p symbol-types))
+      (let ((p (find-package-or-lose designator)))
+        (dolist (entry (package-symbols p symbol-types))
           (push (list (car entry) (cdr entry) p) result))))))
 
-(defun %hash-table-iterator-entries (table)
+(defun hash-table-iterator-entries (table)
+  "Snapshot TABLE as (key value) pairs in MAPHASH order."
   (let ((result '()))
     (maphash (lambda (k v) (push (list k v) result)) table)
     (nreverse result)))
 
-(defun %iterator-next (cell)
+(defun iterator-next (cell)
+  "Pop an entry from the list in CELL's car and return T followed by its fields, or NIL at end."
   (if (car cell)
       (let ((entry (pop (car cell))))
         (values-list (cons t entry)))
       nil))
 
-(defun %defpackage (name options)
+(defun apply-package-options (name options)
+  "Validate DEFPACKAGE options, create or update the named package and return it."
   (let ((nicknames '()) (use '("COMMON-LISP")) (use-given nil) (shadow '()) (shadowing-imports '())
         (imports '()) (exports '()) (interns '()))
     (dolist (option options)
@@ -104,7 +118,9 @@
 
 ;;; ---- places
 
-(defun %setf-function-fallback (symbol)
+(defun setf-function-fallback (symbol)
+  "Return a writer for an encoded SETF function name if its expander is available at run time,
+otherwise NIL."
   ;; code compiled before a DEFSETF or DEFINE-SETF-EXPANDER that was not at top level calls the
   ;; function |(SETF name)|; once the expander exists at run time, the call stores through it
   (let ((n (and (symbolp symbol) (symbol-name symbol))))
@@ -124,13 +140,17 @@
                        (setf (,name ,@variables) ',new))))))))))
 
 (defun get-setf-expansion (place &optional environment)
-  (%setf-expansion place environment))
+  "Return the temporaries, value forms, store variables, storing form and accessing form for PLACE
+in ENVIRONMENT."
+  (setf-expansion place environment))
 
 ;; COMPILER-MACRO-FUNCTION: symbols.lisp
 
 ;;; ---- bit arrays
 
-(defun %bit-array-op (operation array1 array2 result)
+(defun bit-array-op (operation array1 array2 result)
+  "Apply OPERATION in row-major order, using zero for absent ARRAY2.  Return the destination array:
+a fresh one for NIL, ARRAY1 for T, otherwise RESULT."
   (let ((result (cond ((null result) (make-array (array-dimensions array1) :element-type 'bit))
                       ((eq result t) array1)
                       (t result))))
@@ -138,36 +158,74 @@
       (setf (row-major-aref result i)
             (logand 1 (funcall operation (row-major-aref array1 i) (if array2 (row-major-aref array2 i) 0)))))))
 
-(defun bit-and (a b &optional result) (%bit-array-op #'logand a b result))
-(defun bit-ior (a b &optional result) (%bit-array-op #'logior a b result))
-(defun bit-xor (a b &optional result) (%bit-array-op #'logxor a b result))
-(defun bit-eqv (a b &optional result) (%bit-array-op #'logeqv a b result))
-(defun bit-nand (a b &optional result) (%bit-array-op #'lognand a b result))
-(defun bit-nor (a b &optional result) (%bit-array-op #'lognor a b result))
-(defun bit-andc1 (a b &optional result) (%bit-array-op #'logandc1 a b result))
-(defun bit-andc2 (a b &optional result) (%bit-array-op #'logandc2 a b result))
-(defun bit-orc1 (a b &optional result) (%bit-array-op #'logorc1 a b result))
-(defun bit-orc2 (a b &optional result) (%bit-array-op #'logorc2 a b result))
-(defun bit-not (a &optional result) (%bit-array-op (lambda (x y) (declare (ignore y)) (lognot x)) a nil result))
+(defun bit-and (a b &optional result)
+  "Set a bit only where both A and B have ones.  RESULT selects a new array (NIL), A (T) or
+the supplied destination array."
+  (bit-array-op #'logand a b result))
+(defun bit-ior (a b &optional result)
+  "Set a bit wherever either A or B has a one, including where both do.  Return a fresh array
+unless RESULT specifies A (T) or another destination."
+  (bit-array-op #'logior a b result))
+(defun bit-xor (a b &optional result)
+  "Return a bit array marking positions where A and B differ.  RESULT defaults to a fresh
+array; T stores the differences in A."
+  (bit-array-op #'logxor a b result))
+(defun bit-eqv (a b &optional result)
+  "Return a bit array marking positions where A and B agree.  RESULT defaults to a fresh array;
+T stores the matches in A."
+  (bit-array-op #'logeqv a b result))
+(defun bit-nand (a b &optional result)
+  "Return zeros only where both A and B have ones.  Store the bits in a new array for NIL,
+in A for T or in the given RESULT array."
+  (bit-array-op #'lognand a b result))
+(defun bit-nor (a b &optional result)
+  "Return ones only where both A and B have zeros.  Store the bits in a new array for NIL,
+in A for T or in the given RESULT array."
+  (bit-array-op #'lognor a b result))
+(defun bit-andc1 (a b &optional result)
+  "Keep only the bits of B that are clear in A.  Return a fresh array by default, A for T
+or the supplied RESULT array."
+  (bit-array-op #'logandc1 a b result))
+(defun bit-andc2 (a b &optional result)
+  "Keep only the bits of A that are clear in B.  Return a fresh array by default, A for T
+or the supplied RESULT array."
+  (bit-array-op #'logandc2 a b result))
+(defun bit-orc1 (a b &optional result)
+  "Combine the complement of A with B by inclusive OR.  RESULT selects a fresh array (NIL),
+A (T) or an explicit destination."
+  (bit-array-op #'logorc1 a b result))
+(defun bit-orc2 (a b &optional result)
+  "Combine A with the complement of B by inclusive OR.  RESULT selects a fresh array (NIL),
+A (T) or an explicit destination."
+  (bit-array-op #'logorc2 a b result))
+(defun bit-not (a &optional result)
+  "Invert each bit of A into a fresh array or the supplied RESULT array.  T inverts A in place."
+  (bit-array-op (lambda (x y) (declare (ignore y)) (lognot x)) a nil result))
 
 ;;; ---- time (CLHS 25.1.4): the CMOS real-time clock (taken as UTC) and the time-stamp counter
 
-(defconstant internal-time-units-per-second 1000)
+(defconstant internal-time-units-per-second 1000
+  "Scale factor for converting internal clock counts to seconds.")
 
-(defun %leap-year-p (year)
+(defun leap-year-p (year)
+  "Return true if YEAR is a Gregorian leap year."
   (and (zerop (mod year 4)) (or (not (zerop (mod year 100))) (zerop (mod year 400)))))
 
-(defun %days-before-year (year)
+(defun days-before-year (year)
+  "Count days from 1 January 1900 to the start of YEAR."
   ;; days from 1900-01-01 to YEAR-01-01
   (let ((y (- year 1)))
     (- (+ (* 365 (- year 1900)) (floor y 4) (- (floor y 100)) (floor y 400))
        (+ (floor 1899 4) (- (floor 1899 100)) (floor 1899 400)))))
 
-(defun %days-before-month (month year)
+(defun days-before-month (month year)
+  "Count days from the start of YEAR to the first day of MONTH, accounting for leap years."
   (+ (svref #(0 31 59 90 120 151 181 212 243 273 304 334) (- month 1))
-     (if (and (> month 2) (%leap-year-p year)) 1 0)))
+     (if (and (> month 2) (leap-year-p year)) 1 0)))
 
 (defun encode-universal-time (second minute hour date month year &optional time-zone)
+  "Convert a calendar time to seconds since 1900 UTC.  TIME-ZONE is hours west of UTC, default
+zero; a two-digit year is taken within 50 years of the current year."
   (let* ((year (if (< year 100)
                    ;; the year within 50 years of the current one
                    (let* ((current (nth-value 5 (decode-universal-time (get-universal-time) 0)))
@@ -177,63 +235,74 @@
                            (t candidate)))
                    year))
          (zone (or time-zone 0))
-         (days (+ (%days-before-year year) (%days-before-month month year) (- date 1))))
+         (days (+ (days-before-year year) (days-before-month month year) (- date 1))))
     (+ (* days 86400) (* hour 3600) (* minute 60) second (rational (* zone 3600)))))
 
 (defun decode-universal-time (universal-time &optional time-zone)
+  "Return second, minute, hour, date, month, year, weekday (Monday is zero), NIL for daylight
+saving and the zone in hours west of UTC (default zero)."
   (let* ((zone (or time-zone 0))
          (local (- universal-time (rational (* zone 3600)))))
     (multiple-value-bind (days seconds) (floor local 86400)
       (let ((year 1900))
         (do () (nil)
-          (let ((length (if (%leap-year-p year) 366 365)))
+          (let ((length (if (leap-year-p year) 366 365)))
             (if (< days length) (return) (setq days (- days length) year (+ year 1)))))
         (let ((month 1))
-          (do () ((or (= month 12) (< days (%days-before-month (+ month 1) year))))
+          (do () ((or (= month 12) (< days (days-before-month (+ month 1) year))))
             (setq month (+ month 1)))
           (multiple-value-bind (hour rest) (floor seconds 3600)
             (multiple-value-bind (minute second) (floor rest 60)
-              (values second minute hour (+ 1 (- days (%days-before-month month year))) month year
+              (values second minute hour (+ 1 (- days (days-before-month month year))) month year
                       (mod (+ (floor local 86400) 0) 7) nil zone))))))))
 
-(defun %bcd (byte binary) (if binary byte (+ (* 10 (ash byte -4)) (logand byte 15))))
+(defun bcd (byte binary)
+  "Decode a packed decimal RTC byte, or return BYTE unchanged in binary mode."
+  (if binary byte (+ (* 10 (ash byte -4)) (logand byte 15))))
 
-(defun %read-rtc ()
+(defun read-rtc ()
+  "Wait for two matching CMOS readings and return second, minute, hour, date, month and year,
+assuming the century starts in 2000."
   ;; (values second minute hour date month year), read twice until two readings agree
   (flet ((read-once ()
            (do () ((zerop (logand (%cmos-read #x0A) #x80))))
            (let* ((status (%cmos-read #x0B)) (binary (logbitp 2 status)) (hour (%cmos-read 4)))
-             (list (%bcd (%cmos-read 0) binary) (%bcd (%cmos-read 2) binary)
-                   (let ((h (%bcd (logand hour #x7F) binary)))
+             (list (bcd (%cmos-read 0) binary) (bcd (%cmos-read 2) binary)
+                   (let ((h (bcd (logand hour #x7F) binary)))
                      (if (or (logbitp 1 status) (not (logbitp 7 hour))) h (+ 12 (mod h 12))))
-                   (%bcd (%cmos-read 7) binary) (%bcd (%cmos-read 8) binary)
-                   (+ 2000 (%bcd (%cmos-read 9) binary))))))
+                   (bcd (%cmos-read 7) binary) (bcd (%cmos-read 8) binary)
+                   (+ 2000 (bcd (%cmos-read 9) binary))))))
     (do () (nil)
       (let ((a (read-once)) (b (read-once)))
         (when (equal a b) (return (values-list a)))))))
 
 (defun get-universal-time ()
-  (multiple-value-bind (second minute hour date month year) (%read-rtc)
+  "Return seconds since 1 January 1900 UTC, taking the CMOS clock as UTC."
+  (multiple-value-bind (second minute hour date month year) (read-rtc)
     (encode-universal-time second minute hour date month year 0)))
 
-(defun get-decoded-time () (decode-universal-time (get-universal-time)))
+(defun get-decoded-time ()
+  "Return the current UTC calendar fields as nine values like DECODE-UNIVERSAL-TIME."
+  (decode-universal-time (get-universal-time)))
 
-(defvar %*tsc-origin* nil)
-(defvar %*tsc-per-second* nil)
+(defvar *tsc-origin* nil "Reading of READ-TSC at internal time zero, or NIL before calibration.")
+(defvar *tsc-per-second* nil
+  "Calibrated READ-TSC units per second (one quarter of the hardware counter frequency).")
 
-(defun %interrupt-field (offset)
+(defun interrupt-field (offset)
+  "Read a signed 64-bit value at byte OFFSET in the kernel interrupt state block."
   ;; a 64-bit field of the kernel's interrupt state block (DJOS-CONSTANTS:*INTERRUPT-FIELDS*), signed: a
   ;; canonical address in the upper half, such as the entry area's (D85), is a negative fixnum
-  (let* ((address (+ (%interrupt-state) offset))
+  (let* ((address (+ (interrupt-state-address) offset))
          (high (%mem-ref32 (+ address 4))))
     (+ (%mem-ref32 address) (ash (if (logbitp 31 high) (- high #x100000000) high) 32))))
 
-(defun %allocate-vector ()
+(defun allocate-vector ()
   "A device interrupt vector of the caller's own (49-239), or 0 when there is none left or the kernel
 runs without interrupts.  Vectors are not given back (HAL.md 6.4; D95: once a kernel export)."
-  (if (zerop (%interrupt-field #.(djos-constants:interrupt-offset :scheduler)))
+  (if (zerop (interrupt-field #.(djos-constants:interrupt-offset :scheduler)))
       0
-      (let ((vector (djos-system::%lap ((:rcx (+ (%interrupt-state) #.(djos-constants:interrupt-offset :next-vector)) :raw))
+      (let ((vector (djos-system::%lap ((:rcx (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :next-vector)) :raw))
                         (:rax :raw)
                       (mov :eax 1)
                       (lock (xadd (@ :rcx) :rax)))))
@@ -292,14 +361,14 @@ outside the lock, so that no handler or debugger runs while it is held."
   (%page-entry-store address (ldb (byte 32 0) entry) (ldb (byte 32 32) entry))
   entry)
 
-(defconstant %+frame-mask-low+ #.(ldb (byte 32 0) djos-constants:+pte-frame-mask+)
+(defconstant +frame-mask-low+ #.(ldb (byte 32 0) djos-constants:+pte-frame-mask+)
   "The frame bits of an entry's low half.")
-(defconstant %+frame-mask-high+ #.(ash djos-constants:+pte-frame-mask+ -32)
+(defconstant +frame-mask-high+ #.(ash djos-constants:+pte-frame-mask+ -32)
   "The frame bits of an entry's high half.")
 
-(defun %entry-frame (low high)
+(defun entry-frame (low high)
   "The frame an entry with halves LOW and HIGH holds."
-  (+ (logand low %+frame-mask-low+) (ash (logand high %+frame-mask-high+) 32)))
+  (+ (logand low +frame-mask-low+) (ash (logand high +frame-mask-high+) 32)))
 
 (defun %user-leaf (pml4 address)
   "The address of the entry for ADDRESS's page in its last table, or NIL and the first address past
@@ -311,13 +380,13 @@ what a missing table on the way would map (D86)."
            (low (%mem-ref32 entry)))
       (unless (logbitp 0 low)
         (return (values nil (1+ (logior address (1- (ash 1 shift)))))))
-      (setq table (%entry-frame low (%mem-ref32 (+ entry 4)))))))
+      (setq table (entry-frame low (%mem-ref32 (+ entry 4)))))))
 
-(defun %kernel-pml4 ()
+(defun kernel-pml4 ()
   "The PML4 of the address space the running code is in (CR3's frame)."
   (djos-system::%lap () (:rax :raw) (mov :rax :cr3) (and :rax #.(- djos-constants:+hw-page-bytes+))))
 
-(defun %user-page-p (address)
+(defun user-page-p (address)
   "True when ADDRESS is a page-aligned address in ring 3's half."
   (and (< -1 address #.djos-constants:+user-limit+) (zerop (logand address #.djos-constants:+hw-page-mask+))))
 
@@ -336,14 +405,14 @@ lock."
             (%page-entry-set entry (logior frame 7))
             (setq table frame))))))
 
-(defun %address-space-create ()
+(defun address-space-create ()
   "A new address space: the address of its PML4, a frame of the pool whose only entry is slot 511,
 the entry area, shared with the kernel's (D85); 0 when the pool is empty."
   (%with-kernel-lock
     (let ((pml4 (%frame-allocate)))
       (unless (zerop pml4)
         (%page-entry-set (+ pml4 (* 8 #.djos-constants:+entry-pml4-slot+))
-                         (%page-entry (+ (%kernel-pml4) (* 8 #.djos-constants:+entry-pml4-slot+)))))
+                         (%page-entry (+ (kernel-pml4) (* 8 #.djos-constants:+entry-pml4-slot+)))))
       pml4)))
 
 (defun %user-map (pml4 address)
@@ -351,7 +420,7 @@ the entry area, shared with the kernel's (D85); 0 when the pool is empty."
 user, executable), making the tables on the way, unless a page is mapped there already.  Returns
 the page's frame (its identity address), or 0 when ADDRESS is not a lower-half page or the pool is
 empty."
-  (if (%user-page-p address)
+  (if (user-page-p address)
       (%with-kernel-lock (or (%user-table pml4 address 4) 0))
       0))
 
@@ -360,7 +429,7 @@ empty."
 counts it up (D93); the entry is written once, so no thread sees the page before its bytes.  Returns
 FRAME, or 0 when a page is mapped there already, ADDRESS is not a lower-half page or the pool is
 empty."
-  (if (%user-page-p address)
+  (if (user-page-p address)
       (%with-kernel-lock
         (let ((table (%user-table pml4 address 3)))
           (if (null table)
@@ -396,7 +465,7 @@ unmapped."
                   (t (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
                        (unless (and (zerop low) (zerop high))
                          (%page-entry-store entry 0 0)
-                         (%frame-release (%entry-frame low high))))
+                         (%frame-release (entry-frame low high))))
                      (incf address #.djos-constants:+hw-page-bytes+))))))
       count)))
 
@@ -410,7 +479,7 @@ Returns the pages changed, after a TLB shootdown."
     (let* ((end (+ start (* pages #.djos-constants:+hw-page-bytes+)))
            (low-bits (if (zerop protection) 1 (logior 5 (if (logbitp 1 protection) 2 0))))
            (high-bits (if (and (/= protection 0) (not (logbitp 2 protection))
-                               (/= 0 (%interrupt-field #.(djos-constants:interrupt-offset :nx))))
+                               (/= 0 (interrupt-field #.(djos-constants:interrupt-offset :nx))))
                           #x80000000                  ; execute-disable, bit 63
                           0))
            (count 0))
@@ -419,10 +488,10 @@ Returns the pages changed, after a TLB shootdown."
           (cond ((null entry) (setq address next))
                 (t (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
                      (unless (and (zerop low) (zerop high))
-                       (let ((new-low (logior (logand low %+frame-mask-low+) low-bits)))
+                       (let ((new-low (logior (logand low +frame-mask-low+) low-bits)))
                          (when (logtest low #.djos-constants:+pte-copy-on-write+)
                            (setq new-low (logior (logand new-low #xFFFFFFFD) #.djos-constants:+pte-copy-on-write+)))
-                         (%page-entry-store entry new-low (logior (logand high %+frame-mask-high+) high-bits))
+                         (%page-entry-store entry new-low (logior (logand high +frame-mask-high+) high-bits))
                          (incf count))))
                    (incf address #.djos-constants:+hw-page-bytes+)))))
       (unless (zerop count) (%tlb-shootdown))   ; D87: another thread of the process may run elsewhere
@@ -439,13 +508,13 @@ the page is not copy-on-write or the pool is empty."
           (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
             (if (not (and (logbitp 0 low) (logtest low #.djos-constants:+pte-copy-on-write+)))
                 0
-                (let* ((frame (%entry-frame low high))
+                (let* ((frame (entry-frame low high))
                        (flags (logior (logand low #.(lognot (logior #xFFFFF000 djos-constants:+pte-copy-on-write+))
                                                   #xFFFFFFFF)
                                       2))           ; writable, no longer copy-on-write
                        (high-flags (logand high #.(logand (lognot (ash djos-constants:+pte-frame-mask+ -32)) #xFFFFFFFF))))
                   (if (= 1 (%mem-ref32 (%frame-count-address frame)))
-                      (%page-entry-store entry (logior (logand low %+frame-mask-low+) flags) high)
+                      (%page-entry-store entry (logior (logand low +frame-mask-low+) flags) high)
                       (let ((copy (%frame-allocate)))
                         (when (zerop copy) (return-from %user-unshare 0))
                         (djos-system::%lap ((:rsi frame :raw) (:rdi copy :raw))
@@ -467,7 +536,7 @@ the page is not copy-on-write or the pool is empty."
 (defun %interrupt-field-add (offset delta)
   "Adds DELTA to the 64-bit field at OFFSET of the kernel's interrupt state block.  Under the kernel
 lock, which every writer of such a counter holds."
-  (djos-system::%lap ((:rcx (+ (%interrupt-state) offset) :raw) (:rax delta :raw))
+  (djos-system::%lap ((:rcx (+ (interrupt-state-address) offset) :raw) (:rax delta :raw))
       nil
     (mov :rdx (@ :rcx))
     (add :rdx :rax)
@@ -486,7 +555,7 @@ first (D86).  LEVEL is TABLE's: 1 a page table, 2 a PD, 3 a PDPT, 4 a PML4.  Und
            (low (%mem-ref32 entry))
            (high (%mem-ref32 (+ entry 4))))
       (unless (and (zerop low) (zerop high))
-        (let ((frame (%entry-frame low high)))
+        (let ((frame (entry-frame low high)))
           (when (> level 1) (%free-table frame (1- level)))
           (%frame-release frame))))))
 
@@ -514,8 +583,8 @@ the pool is empty, the copy so far given back.  Under the kernel lock."
                   (let ((shared (logior (logand low #xFFFFFFFD) #.djos-constants:+pte-copy-on-write+)))
                     (%page-entry-store entry shared high)
                     (%page-entry-store (+ copy (* 8 index)) shared high)
-                    (%frame-retain (%entry-frame low high)))
-                  (let ((below (%fork-table (%entry-frame low high) (1- level))))
+                    (%frame-retain (entry-frame low high)))
+                  (let ((below (%fork-table (entry-frame low high) (1- level))))
                     (when (null below)
                       (%free-table copy level)
                       (%frame-release copy)
@@ -529,12 +598,12 @@ TLBs shot down since its threads may run elsewhere; 0 when the pool is empty."
     (let ((copy (%frame-allocate)))
       (if (zerop copy)
           0
-          (let ((kernel-entry (+ (%kernel-pml4) (* 8 #.djos-constants:+entry-pml4-slot+))))
+          (let ((kernel-entry (+ (kernel-pml4) (* 8 #.djos-constants:+entry-pml4-slot+))))
             (%page-entry-store (+ copy (* 8 #.djos-constants:+entry-pml4-slot+)) (%mem-ref32 kernel-entry) (%mem-ref32 (+ kernel-entry 4)))
             (prog1 (do ((index 0 (1+ index))) ((= index #.djos-constants:+user-pml4-entries+) copy)
                      (let ((low (%mem-ref32 (+ pml4 (* 8 index)))))
                        (when (logbitp 0 low)
-                         (let ((below (%fork-table (%entry-frame low (%mem-ref32 (+ pml4 (* 8 index) 4))) 3)))
+                         (let ((below (%fork-table (entry-frame low (%mem-ref32 (+ pml4 (* 8 index) 4))) 3)))
                            (when (null below)
                              (%address-space-free copy)
                              (return 0))
@@ -550,7 +619,7 @@ and user and, for WRITE, the page is writable; NIL otherwise.  Under the kernel 
            (low (%mem-ref32 entry)))
       (unless (= 5 (logand low 5)) (return nil))            ; present and user
       (when (and write (= shift #.djos-constants:+hw-page-shift+) (not (logbitp 1 low))) (return nil))
-      (setq table (%entry-frame low (%mem-ref32 (+ entry 4)))))))
+      (setq table (entry-frame low (%mem-ref32 (+ entry 4)))))))
 
 (defun %user-copy (octets pml4 address count write)
   "Copies COUNT bytes between ring 3's memory at ADDRESS and OCTETS from index 0 (D85): into OCTETS,
@@ -559,7 +628,7 @@ address, so the kernel never touches a ring-3 address and SMEP and SMAP can stay
 address is taken only inside the lock and inside the copy (D87: a collection may move the vector
 while the thread waits for the lock), and the loop allocates nothing, so no collection runs while it
 is held.  Returns the bytes copied: fewer than COUNT when a page is not mapped for ring 3."
-  (unless (%octets-p octets) (error 'type-error :datum octets :expected-type '(simple-array (unsigned-byte 8) (*))))
+  (unless (octets-p octets) (error 'type-error :datum octets :expected-type '(simple-array (unsigned-byte 8) (*))))
   (%with-kernel-lock
     (do ((done 0)) ((>= done count) done)
       (let ((at (+ address done)))
@@ -615,11 +684,12 @@ copied."
 ;;; Text console. Only the shadow is read during scrolling, never video memory.
 
 (defun %console-cell (column row code inverse)
-  (let* ((block (%console-block))
+  "Draw the 8 by 16 glyph for CODE at COLUMN and ROW, swapping ink and background if INVERSE."
+  (let* ((block (console-block))
          (pitch (%mem-ref32 (+ block #.(djos-constants:console-offset :stride))))
          (base (+ (%word (+ block #.(djos-constants:console-offset :fb-base)))
                   (* row 16 pitch) (* column 32)))
-         (glyph (+ (%console-font) (* 16 (- code 32))))
+         (glyph (+ (console-font-address) (* 16 (- code 32))))
          (fg (%mem-ref32 (+ block #.(djos-constants:console-offset :foreground))))
          (bg (%mem-ref32 (+ block #.(djos-constants:console-offset :background))))
          (ink (if inverse bg fg)) (paper (if inverse fg bg)))
@@ -632,6 +702,7 @@ copied."
         (scan (+ y 1) (+ line pitch))))))
 
 (defun %console-scroll (shadow cols rows clear)
+  "Scroll the shadow grid up one row or blank it if CLEAR, repainting only changed cells."
   (let next ((x 0) (y 0) (cell shadow))
     (when (< y rows)
       (let ((code (if (or clear (= (+ y 1) rows)) 32 (%mem-ref8 (+ cell cols)))))
@@ -643,7 +714,8 @@ copied."
           (next (+ x 1) y (+ cell 1))))))
 
 (defun %console-grid-byte (byte)
-  (let* ((block (%console-block))
+  "Process a console byte on the text grid, updating the shadow, scrolling and drawing the cursor."
+  (let* ((block (console-block))
          (shadow (%word (+ block #.(djos-constants:console-offset :shadow))))
          (cols (%mem-ref32 (+ block #.(djos-constants:console-offset :cols))))
          (rows (%mem-ref32 (+ block #.(djos-constants:console-offset :rows))))
@@ -673,48 +745,48 @@ copied."
     (%word-set row y)
     (%console-cell x y (%mem-ref8 (+ shadow (* y cols) x)) t)))
 
-(defun %console-byte (byte)
+(defun console-byte (byte)
   "Keep the cursor, shadow and UART newline state consistent across writers."
   (%with-kernel-lock
-    (let ((flags (%console-flags)))
-      (%console-serial byte flags)
+    (let ((flags (console-flags)))
+      (console-serial byte flags)
       (when (logtest flags 2) (%console-grid-byte byte)))))
 
 ;;; Physical frame pool (D89, D90, D118). All changes, including the thread
 ;;; allocator's claims at the other end of a region, hold the kernel lock.
 
-(defun %frame-count-end (base limit alignment)
+(defun frame-count-end (base limit alignment)
   "First aligned address after four bytes per 4 KiB page in [BASE,LIMIT)."
   (+ base (logand (+ (ash (- limit base) #.djos-constants:+frame-count-shift+) (1- alignment)) (- alignment))))
 
 (defun %ensure-frame-counts ()
   "Reserve the boot heap's counts before taking the first frame from any source."
-  (or (not (zerop (%interrupt-field #.(djos-constants:interrupt-offset :frame-counts))))
-      (let* ((next (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next)))
+  (or (not (zerop (interrupt-field #.(djos-constants:interrupt-offset :frame-counts))))
+      (let* ((next (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :heap-next)))
              (base (logand (+ (%word next) #.djos-constants:+hw-page-mask+) #.(- djos-constants:+hw-page-bytes+)))
-             (limit (%interrupt-field #.(djos-constants:interrupt-offset :heap-limit)))
-             (end (%frame-count-end base limit #.djos-constants:+hw-page-bytes+)))
+             (limit (interrupt-field #.(djos-constants:interrupt-offset :heap-limit)))
+             (end (frame-count-end base limit #.djos-constants:+hw-page-bytes+)))
         (when (<= base end limit)
           (%words-fill base (ash (- end base) -3) 0)
           (%word-set next end)
-          (%word-set (+ (%interrupt-state) #.(djos-constants:interrupt-offset :frame-counts-base)) end)
-          (%word-set (+ (%interrupt-state) #.(djos-constants:interrupt-offset :frame-counts)) base)))))
+          (%word-set (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :frame-counts-base)) end)
+          (%word-set (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :frame-counts)) base)))))
 
 (defun %frame-chunk ()
   "Claim 2 MiB from a recorded region, then the boot heap, or return NIL."
-  (let scan ((entry (+ (%interrupt-state) #.(djos-constants:interrupt-offset :high-regions)))
-             (left (%interrupt-field #.(djos-constants:interrupt-offset :high-count))))
+  (let scan ((entry (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :high-regions)))
+             (left (interrupt-field #.(djos-constants:interrupt-offset :high-count))))
     (if (zerop left)
-        (let* ((next (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next)))
+        (let* ((next (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :heap-next)))
                (start (logand (+ (%word next) #.djos-constants:+large-page-mask+) (- #.djos-constants:+large-page-bytes+)))
                (end (+ start #.djos-constants:+large-page-bytes+)))
-          (when (<= end (%interrupt-field #.(djos-constants:interrupt-offset :heap-limit)))
+          (when (<= end (interrupt-field #.(djos-constants:interrupt-offset :heap-limit)))
             (%word-set next end)
             start))
         (let* ((base (%word entry)) (limit (%word (+ entry #.djos-constants:+region-end+)))
                (new (zerop (%word (+ entry #.djos-constants:+region-counts+))))
                (start (if new
-                          (%frame-count-end base limit #.djos-constants:+large-page-bytes+)
+                          (frame-count-end base limit #.djos-constants:+large-page-bytes+)
                           (%word (+ entry #.djos-constants:+region-next+))))
                (end (+ start #.djos-constants:+large-page-bytes+)))
           (if (> end limit)
@@ -728,11 +800,11 @@ copied."
 
 (defun %frame-count-address (frame)
   "Address of FRAME's 32-bit count under the kernel lock. Frames are page aligned."
-  (let scan ((entry (+ (%interrupt-state) #.(djos-constants:interrupt-offset :high-regions)))
-             (left (%interrupt-field #.(djos-constants:interrupt-offset :high-count))))
+  (let scan ((entry (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :high-regions)))
+             (left (interrupt-field #.(djos-constants:interrupt-offset :high-count))))
     (cond ((zerop left)
-           (+ (%interrupt-field #.(djos-constants:interrupt-offset :frame-counts))
-              (ash (- frame (%interrupt-field #.(djos-constants:interrupt-offset :frame-counts-base)))
+           (+ (interrupt-field #.(djos-constants:interrupt-offset :frame-counts))
+              (ash (- frame (interrupt-field #.(djos-constants:interrupt-offset :frame-counts-base)))
                    #.djos-constants:+frame-count-shift+)))
           ((and (<= (%word entry) frame) (< frame (%word (+ entry #.djos-constants:+region-end+))))
            (+ (%word (+ entry #.djos-constants:+region-counts+)) (ash (- frame (%word entry)) #.djos-constants:+frame-count-shift+)))
@@ -741,10 +813,10 @@ copied."
 (defun %frame-allocate ()
   "Under the kernel lock, return a zeroed page with one reference, or 0."
   (unless (%ensure-frame-counts) (return-from %frame-allocate 0))
-  (let* ((head (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-frames)))
+  (let* ((head (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :free-frames)))
          (free (%word head))
-         (next (+ (%interrupt-state) #.(djos-constants:interrupt-offset :frame-next)))
-         (limit (+ (%interrupt-state) #.(djos-constants:interrupt-offset :frame-limit)))
+         (next (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :frame-next)))
+         (limit (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :frame-limit)))
          (frame (cond ((not (zerop free)) (%word-set head (%word free)) free)
                       (t (let ((start (if (< (%word next) (%word limit)) (%word next)
                                           (let ((chunk (%frame-chunk)))
@@ -771,7 +843,7 @@ copied."
     (let* ((count (%frame-count-address frame)) (remaining (1- (%mem-ref32 count))))
       (%mem-set32 count remaining)
       (when (zerop remaining)
-        (let ((head (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-frames))))
+        (let ((head (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :free-frames))))
           (%word-set frame (%word head))
           (%word-set head frame))
         (%interrupt-field-add #.(djos-constants:interrupt-offset :frames-used) -1))))
@@ -781,21 +853,21 @@ copied."
   "A thread area's block, from a dead thread or carved with its guard unmapped from the boot heap,
 else (D118) from the top of a region the frame pool takes chunks from; 0 when none has room.  Under
 the kernel lock."
-  (let ((free (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-areas)))))
+  (let ((free (%word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :free-areas)))))
     (if (/= free 0)
-        (progn (%word-set (+ (%interrupt-state) #.(djos-constants:interrupt-offset :free-areas)) (%word free)) free)
-        (let* ((start (logand (+ (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next)))
+        (progn (%word-set (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :free-areas)) (%word free)) free)
+        (let* ((start (logand (+ (%word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :heap-next)))
                                  #.djos-constants:+large-page-mask+)
                               (lognot #.djos-constants:+large-page-mask+)))
                (block (+ start #.djos-constants:+large-page-bytes+ #.djos-constants:+thread-stack-bytes+))
                (end (+ block #.djos-constants:+thread-block-bytes+)))
-          (cond ((> end (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-limit))))
+          (cond ((> end (%word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :heap-limit))))
                  (%region-thread-area))
-                (t (%word-set (+ (%interrupt-state) #.(djos-constants:interrupt-offset :heap-next)) end)
+                (t (%word-set (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :heap-next)) end)
                    (%unmap-2m start)
                    block))))))
 
-(defconstant %+region-area-bytes+
+(defconstant +region-area-bytes+
   (logand (+ #.djos-constants:+large-page-bytes+ #.djos-constants:+thread-stack-bytes+
              #.djos-constants:+thread-block-bytes+ #.djos-constants:+large-page-mask+)
           (lognot #.djos-constants:+large-page-mask+))
@@ -806,19 +878,19 @@ the kernel lock."
 and :HIGH-REGIONS, entries of start, end, count table, next chunk), the region's end lowered past
 it, so the frame pool, which takes chunks upwards from the next chunk, never reaches it; 0 when no
 region has room.  Under the kernel lock."
-  (let ((table (+ (%interrupt-state) #.(djos-constants:interrupt-offset :high-regions))))
-    (dotimes (k (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :high-count))) 0)
+  (let ((table (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :high-regions))))
+    (dotimes (k (%word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :high-count))) 0)
       (let* ((entry (+ table (* #.djos-constants:+region-entry-bytes+ k)))
-             (start (- (%word (+ entry #.djos-constants:+region-end+)) %+region-area-bytes+)))
+             (start (- (%word (+ entry #.djos-constants:+region-end+)) +region-area-bytes+)))
         ;; a region whose counts are not made yet keeps room for them below the area
         (when (>= start (if (zerop (%word (+ entry #.djos-constants:+region-counts+)))
-                            (%frame-count-end (%word entry) (%word (+ entry #.djos-constants:+region-end+)) #.djos-constants:+large-page-bytes+)
+                            (frame-count-end (%word entry) (%word (+ entry #.djos-constants:+region-end+)) #.djos-constants:+large-page-bytes+)
                             (%word (+ entry #.djos-constants:+region-next+))))
           (%word-set (+ entry #.djos-constants:+region-end+) start)
           (%unmap-2m start)
           (return (+ start #.djos-constants:+large-page-bytes+ #.djos-constants:+thread-stack-bytes+)))))))
 
-(defun %current-thread-block ()
+(defun current-thread-block ()
   "The running thread's block (R13)."
   (djos-system::%lap () (:rax :raw) (mov :rax :r13)))
 
@@ -830,7 +902,7 @@ base FS-BASE; with PARENT-AREA too it is a clone (D87): the parent's user area (
 state, IRET frame) but RAX = 0 and, unless RSP is 0, RSP.  THREAD is its Lisp object (or 0).  The
 block is filled first; the heap pointers (FUNCTION, THREAD) are stored last, with nothing allocated
 until the thread is in the ring, where collections find them."
-  (if (zerop (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :scheduler))))
+  (if (zerop (%word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :scheduler))))
       0
       (%with-kernel-lock
         (let ((block (%thread-area)))
@@ -845,7 +917,7 @@ until the thread is in the ring, where collections find them."
                        (- block #.(- djos-constants:+thread-stack-bytes+ djos-constants:+stack-soft-limit-bytes+)))
             (%word-set (+ block #.(djos-constants:thread-offset :control-stack-guard))
                        (- block #.(+ djos-constants:+thread-stack-bytes+ djos-constants:+large-page-bytes+)))
-            (let ((id (%word (+ (%interrupt-state) #.(djos-constants:interrupt-offset :next-thread-id)))))
+            (let ((id (%word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :next-thread-id)))))
               (%interrupt-field-add #.(djos-constants:interrupt-offset :next-thread-id) 1)
               (%word-set (+ block #.(djos-constants:thread-offset :thread-id))
                          (logior id #.(ash djos-constants:+thread-running+ 32))))   ; the id and the state
@@ -861,7 +933,7 @@ until the thread is in the ring, where collections find them."
                        (mov (@ (+ :rcx #.(djos-constants:frame-offset :r12))) :r12)
                        (mov (@ (+ :rcx #.(djos-constants:frame-offset :r13))) :rdx)
                        (mov (@ (+ :rcx #.(djos-constants:frame-offset :r15))) :r15))
-                     (%word-set (+ frame #.(djos-constants:frame-offset :rip)) (%thread-start-address))
+                     (%word-set (+ frame #.(djos-constants:frame-offset :rip)) (thread-start-address))
                      (%word-set (+ frame #.(djos-constants:frame-offset :cs)) #x08)
                      (%word-set (+ frame #.(djos-constants:frame-offset :rflags)) #x202)   ; IF
                      (%word-set (+ frame #.(djos-constants:frame-offset :rsp)) block)
@@ -898,7 +970,7 @@ until the thread is in the ring, where collections find them."
             (%thread-enqueue block))
           block))))
 
-(defun %thread-create (function thread)
+(defun create-thread-block (function thread)
   "A new thread that calls FUNCTION with no arguments, whose Lisp object is THREAD; its block, or 0
 without a scheduler or without room."
   (%thread-create-any function thread nil 0 0 0 nil))
@@ -913,81 +985,113 @@ without a scheduler or without room."
 with the caller's registers and x87/SSE state but RAX = 0, RSP (0: the caller's) and FS-BASE; its
 block, or 0."
   (%thread-create-any nil thread pml4 0 rsp fs-base
-                      (- (%word (+ (%current-thread-block) #.(djos-constants:thread-offset :control-stack-high)))
+                      (- (%word (+ (current-thread-block) #.(djos-constants:thread-offset :control-stack-high)))
                          #.djos-constants:+user-area-bytes+)))
 
-(defun %interrupt-counter-address (vector)
+(defun interrupt-counter-address (vector)
+  "Return the address of the kernel interrupt counter for device VECTOR."
   ;; the word the kernel's raw handler of device VECTOR counts its interrupts in (D47)
-  (+ (%interrupt-state) #.djos-constants:+device-counters-offset+ (* 8 vector)))
+  (+ (interrupt-state-address) #.djos-constants:+device-counters-offset+ (* 8 vector)))
 
-(defun %interrupt-count (vector)
-  (%mem-ref32 (%interrupt-counter-address vector)))
+(defun interrupt-count (vector)
+  "Read the low 32 bits of the interrupt count for VECTOR."
+  (%mem-ref32 (interrupt-counter-address vector)))
 
-(defun %timer-ticks ()
+(defun timer-ticks ()
+  "Return timer interrupts since boot, or zero with interrupts disabled from boot."
   ;; timer interrupts taken since boot (1000 a second), 0 when the kernel runs without interrupts
-  (%interrupt-field #.(djos-constants:interrupt-offset :ticks)))
+  (interrupt-field #.(djos-constants:interrupt-offset :ticks)))
 
-(defun %calibrate-tsc ()
+(defun calibrate-tsc ()
+  "Set the internal time origin and counter rate using kernel calibration or one RTC second."
   ;; the kernel's calibration (PIT or Hyper-V) when it has one, otherwise the time-stamp counts
   ;; over one second of the real-time clock
-  (let ((per-ms (%interrupt-field #.(djos-constants:interrupt-offset :tsc-per-ms))))
+  (let ((per-ms (interrupt-field #.(djos-constants:interrupt-offset :tsc-per-ms))))
     (when (plusp per-ms)
-      (return-from %calibrate-tsc
-        ;; %READ-TSC counts a quarter of the time-stamp counter, to stay a fixnum
-        (setq %*tsc-per-second* (* per-ms 250) %*tsc-origin* (%read-tsc)))))
+      (return-from calibrate-tsc
+        ;; READ-TSC counts a quarter of the time-stamp counter, to stay a fixnum
+        (setq *tsc-per-second* (* per-ms 250) *tsc-origin* (read-tsc)))))
   (flet ((next-second ()
-           (let ((s (%read-rtc)))
-             (do () ((not (eql (%read-rtc) s)) (%read-tsc))))))
+           (let ((s (read-rtc)))
+             (do () ((not (eql (read-rtc) s)) (read-tsc))))))
     (let* ((a (next-second)) (b (next-second)))
-      (setq %*tsc-per-second* (max 1 (- b a)) %*tsc-origin* b))))
+      (setq *tsc-per-second* (max 1 (- b a)) *tsc-origin* b))))
 
 (defun get-internal-real-time ()
-  (unless %*tsc-per-second* (%calibrate-tsc))
-  (values (floor (* (- (%read-tsc) %*tsc-origin*) internal-time-units-per-second) %*tsc-per-second*)))
+  "Return elapsed milliseconds since counter calibration, calibrating on first use."
+  (unless *tsc-per-second* (calibrate-tsc))
+  (values (floor (* (- (read-tsc) *tsc-origin*) internal-time-units-per-second) *tsc-per-second*)))
 
-(defun get-internal-run-time () (get-internal-real-time))
+(defun get-internal-run-time ()
+  "Return internal real time in lieu of a separate CPU time measurement."
+  (get-internal-real-time))
 
 (defun sleep (seconds)
+  "Wait for SECONDS of real time, polling if there is no scheduler, then return NIL."
   (unless (and (realp seconds) (>= seconds 0)) (error 'type-error :datum seconds :expected-type '(real 0)))
   (let ((end (+ (get-internal-real-time) (ceiling (* seconds internal-time-units-per-second)))))
     ;; the thread blocks (D47): on the word of vector 0, which never counts, for at most 10 ticks at
     ;; a time, since ticks only approximate real time (under TCG QEMU drops some); without a
     ;; scheduler %WAIT-WORD returns at once and this polls
-    (let ((word (%interrupt-counter-address 0)))
+    (let ((word (interrupt-counter-address 0)))
       (do () (nil)
         (let ((left (- end (get-internal-real-time))))
           (when (<= left 0) (return nil))
           (%wait-word word (%mem-ref32 word)
                       (max 1 (min 10 (floor (* left 1000) internal-time-units-per-second)))))))))
 
-(defun %time (thunk)
+(defun time-thunk (thunk)
+  "Call THUNK, report elapsed time and collections to *TRACE-OUTPUT*, and return all its values."
   (let* ((start (get-internal-real-time))
-         (gcs (%gc-count-or-zero))
+         (gcs (gc-count-or-zero))
          (values (multiple-value-list (funcall thunk)))
          (elapsed (- (get-internal-real-time) start)))
     (format *trace-output* "~&Evaluation took:~%  ~,3F seconds of real time~%  ~D garbage collections~%"
-            (/ elapsed internal-time-units-per-second) (- (%gc-count-or-zero) gcs))
+            (/ elapsed internal-time-units-per-second) (- (gc-count-or-zero) gcs))
     (values-list values)))
 
-(defun %gc-count-or-zero () (if (fboundp 'gc-count) (funcall 'gc-count) 0))
+(defun gc-count-or-zero ()
+  "Return the collection count, or zero if GC-COUNT is not yet available."
+  (if (fboundp 'gc-count) (funcall 'gc-count) 0))
 
 ;;; ---- the implementation and the machine
 
-(defun lisp-implementation-type () "DJOS CLC")
-(defun lisp-implementation-version () "0.1")
-(defun machine-type () "X86-64")
-(defun machine-version () nil)
-(defun machine-instance () "djos")
-(defun software-type () "DJOS")
-(defun software-version () "0.1")
-(defun short-site-name () nil)
-(defun long-site-name () nil)
+(defun lisp-implementation-type ()
+  "Return the name of this Common Lisp implementation."
+  "DJOS CLC")
+(defun lisp-implementation-version ()
+  "Return the version string of the CLC implementation."
+  "0.1")
+(defun machine-type ()
+  "Return the target processor architecture name."
+  "X86-64")
+(defun machine-version ()
+  "Return NIL because the processor version is not reported."
+  nil)
+(defun machine-instance ()
+  "Return the fixed DJOS machine name rather than querying a network hostname."
+  "djos")
+(defun software-type ()
+  "Return the name of the operating system hosting this Lisp."
+  "DJOS")
+(defun software-version ()
+  "Return the DJOS operating system version string."
+  "0.1")
+(defun short-site-name ()
+  "Return NIL since no short site name is configured."
+  nil)
+(defun long-site-name ()
+  "Return NIL since no full site name is configured."
+  nil)
 
-(defvar *modules* '())
+(defvar *modules* '() "String names registered by PROVIDE and consulted by REQUIRE.")
 (defun provide (module-name)
+  "Register MODULE-NAME as a string in *MODULES* unless already present and return T."
   (pushnew (string module-name) *modules* :test #'string=)
   t)
 (defun require (module-name &optional pathnames)
+  "Unless MODULE-NAME has been provided, load the given pathname or list of pathnames in order,
+signaling an error if none was supplied.  Return NIL."
   (let ((name (string module-name)))
     (unless (member name *modules* :test #'string=)
       (if pathnames
@@ -998,6 +1102,8 @@ block, or 0."
 ;;; ---- debugging tools
 
 (defun apropos-list (string &optional package)
+  "Return distinct symbols whose names contain STRING ignoring case, sorted by name.  Search
+symbols accessible in PACKAGE or all packages if omitted."
   (let ((string (string string)) (result '()))
     (flet ((consider (s) (when (search string (symbol-name s) :test #'char-equal) (pushnew s result))))
       (if package
@@ -1006,6 +1112,7 @@ block, or 0."
     (sort result #'string< :key #'symbol-name)))
 
 (defun apropos (string &optional package)
+  "Print the symbols found by APROPOS-LIST with their function, macro and variable binding status."
   (dolist (s (apropos-list string package))
     (prin1 s)
     (when (fboundp s) (write-string (if (macro-function s) " (macro)" " (fbound)")))
@@ -1013,44 +1120,56 @@ block, or 0."
     (terpri))
   (values))
 
-(defvar %*traced* '() "(name original wrapper): traced functions")
-(defvar %*trace-depth* 0)
+(defvar *traced* '() "(name original wrapper): traced functions")
+(defvar *trace-depth* 0
+  "Dynamic nesting level used to indent calls and returns on *TRACE-OUTPUT*.")
 
-(defun %trace (names)
+(defun trace-functions (names)
+  "Wrap functions named in NAMES to print calls and return values, then list all traced names."
   (dolist (name names)
-    (unless (assoc name %*traced* :test #'equal)
+    (unless (assoc name *traced* :test #'equal)
       (let* ((original (fdefinition name))
              (wrapper (lambda (&rest arguments)
-                        (let ((%*trace-depth* (+ %*trace-depth* 1)))
-                          (format *trace-output* "~&~V@T~D: ~S~%" (* 2 (- %*trace-depth* 1)) %*trace-depth* (cons name arguments))
+                        (let ((*trace-depth* (+ *trace-depth* 1)))
+                          (format *trace-output* "~&~V@T~D: ~S~%" (* 2 (- *trace-depth* 1)) *trace-depth* (cons name arguments))
                           (let ((values (multiple-value-list (apply original arguments))))
-                            (format *trace-output* "~&~V@T~D: ~S returned~{ ~S~}~%" (* 2 (- %*trace-depth* 1)) %*trace-depth* name values)
+                            (format *trace-output* "~&~V@T~D: ~S returned~{ ~S~}~%" (* 2 (- *trace-depth* 1)) *trace-depth* name values)
                             (values-list values)))))
-             (gf (and (fboundp '%function-generic-function) (%function-generic-function original))))
-        (push (list name original wrapper) %*traced*)
+             (gf (and (fboundp 'function-generic-function) (function-generic-function original))))
+        (push (list name original wrapper) *traced*)
         ;; a traced generic function stays one: DEFMETHOD finds it through the wrapper (and keeps it)
-        (when gf (setf (gethash wrapper %*generic-functions*) gf))
+        (when gf (setf (gethash wrapper *generic-functions*) gf))
         (setf (fdefinition name) wrapper))))
-  (mapcar #'car %*traced*))
+  (mapcar #'car *traced*))
 
-(defun %untrace (names)
+(defun untrace-functions (names)
+  "Restore the original definitions for traced NAMES, or for every traced function if NAMES is NIL."
   (dolist (entry (if names
-                     (remove-if-not (lambda (e) (member (car e) names :test #'equal)) %*traced*)
-                     %*traced*))
-    (when (boundp '%*generic-functions*) (remhash (third entry) %*generic-functions*))
+                     (remove-if-not (lambda (e) (member (car e) names :test #'equal)) *traced*)
+                     *traced*))
+    (when (boundp '*generic-functions*) (remhash (third entry) *generic-functions*))
     (setf (fdefinition (first entry)) (second entry))
-    (setq %*traced* (remove entry %*traced*)))
+    (setq *traced* (remove entry *traced*)))
   t)
 
 (defun room (&optional (x :default))
+  "Print the collection count regardless of the requested detail level and return no values."
   (declare (ignore x))
-  (format t "~&~D garbage collections so far.~%" (%gc-count-or-zero))
+  (format t "~&~D garbage collections so far.~%" (gc-count-or-zero))
   (values))
 
-(defun ed (&optional x) (declare (ignore x)) (format t "~&There is no editor.~%") nil)
-(defun inspect (object) (describe object) (values))
-(defun dribble (&optional pathname) (declare (ignore pathname)) (values))
+(defun ed (&optional x)
+  "Report that there is no editor and return NIL."
+  (declare (ignore x)) (format t "~&There is no editor.~%") nil)
+(defun inspect (object)
+  "Describe OBJECT without entering an interactive inspector and return no values."
+  (describe object) (values))
+(defun dribble (&optional pathname)
+  "Do nothing and return no values; session transcripts are not supported."
+  (declare (ignore pathname)) (values))
 (defun disassemble (fn)
+  "Resolve FN, compiling a lambda expression if needed, and report that no disassembler is
+available."
   ;; a function, a function name, or a lambda expression (compiled first)
   (let ((f (cond ((functionp fn) fn)
                   ((and (consp fn) (eq (car fn) 'lambda)) (compile nil fn))
@@ -1061,6 +1180,8 @@ block, or 0."
 ;;; ---- miscellany
 
 (defun upgraded-complex-part-type (typespec &optional environment)
+  "Return the complex component type for TYPESPEC: NIL, SINGLE-FLOAT, DOUBLE-FLOAT, RATIONAL or
+REAL.  ENVIRONMENT is ignored."
   (declare (ignore environment))
   ;; NIL stays NIL: a subtype must upgrade to a subtype
   (cond ((subtypep typespec nil) nil)
@@ -1070,11 +1191,13 @@ block, or 0."
         (t 'real)))
 
 (defun make-load-form-saving-slots (object &key slot-names environment)
+  "Return allocation and initialization forms that restore the selected slots of OBJECT, including
+unbound slots.  NIL for SLOT-NAMES selects all slots."
   (declare (ignore environment))
   (let* ((class (class-of object))
          ;; a structure's slots are named in its layout
          (names (or slot-names
-                    (if (%structure-p object)
+                    (if (structure-p object)
                         (copy-list (svref (%object-ref object 0) 4))
                         (mapcar #'slot-definition-name (class-slots class))))))
     (values `(allocate-instance (find-class ',(%class-name class)))
@@ -1087,6 +1210,8 @@ block, or 0."
 ;;; External symbols of COMMON-LISP the runtime does not otherwise mention (declaration
 ;;; identifiers, optimize qualities, documentation types): a symbol of the package exists on the
 ;;; target once code refers to it.
-(defparameter %*declaration-symbols*
+(defparameter *declaration-symbols*
   '(compilation-speed compiler-macro debug declaration dynamic-extent ftype inline notinline
-    optimize safety space speed structure variable))
+    optimize safety space speed structure variable)
+  "References that make otherwise unused Common Lisp declaration, optimization and documentation
+symbols available on the target.")

@@ -85,8 +85,8 @@ DJOS could not compile its own compiler.
   after its own tables: specials (symbol flag 2), constants (flag 4), symbol
   macros (`%symbol-macro`) and macros (`macro-function`). The runtime's macro
   expanders then receive CLC's environments, which are lists. The runtime's
-  `%environment-macro` and `%symbol-macro-expansion` send a list environment
-  to `%*foreign-environment-macro*` and `%*foreign-environment-symbol-macro*`,
+  `environment-macro` and `symbol-macro-expansion` send a list environment
+  to `*foreign-environment-macro*` and `*foreign-environment-symbol-macro*`,
   which `clc-target.lisp` sets when the compiler loads.
 - **Native COMPILE-FILE.** `clc-target.lisp`, part of the compiler source only,
   replaces COMPILE-FILE with `native-compile-file`:
@@ -108,7 +108,7 @@ DJOS could not compile its own compiler.
   The kernel's loader looks a name up per relocation by scanning every
   member's whole symbol table, which is far too slow for a compiler-sized
   unit. New CLC primitives: `%mem-ref8`, `%mem-set8`, `%mem-ref32`,
-  `%mem-set32`, `%dma-allocate`, `%resolve-name`, `%boot-info` and
+  `%mem-set32`, `%dma-allocate`, `genesis-resolve-name`, `boot-info-address` and
   `%call-unit-entry`. A kernel option `:dma-pool-bytes` sizes the pool.
 - **Initrd and the warm load.** A `:warm :esp` kernel stages an initrd from the
   boot volume (D41's staging), in the format `DJOSINRD`, version, count, then
@@ -168,7 +168,7 @@ and the warm load could only add to a world that was already complete.
     table);
   - calls the unit's entry.
   Any failure prints `DJOS: genesis: <message>` and halts.
-- **Afterwards.** `%*genesis-modules*` holds the address of the table of
+- **Afterwards.** `*genesis-modules*` holds the address of the table of
   loaded modules. Each module is recorded before it runs, because a module's
   toplevel may itself call `load-warm-modules`. `load-warm-modules` neither
   installs nor loads those modules. It checks the initrd's CRC-32 in place:
@@ -180,7 +180,7 @@ and the warm load could only add to a world that was already complete.
   warm modules once per session. `boot-split` boots them, with extra initrd
   files and a final unit. `run-target` (CLC-QEMU) and `selfhost-boot` use it
   when `*genesis-boot*` is true, the default. The final unit starts with
-  `(%compile-mode :normal :dump-macros t)`, the mode it inherited in the single
+  `(compile-mode :normal :dump-macros t)`, the mode it inherited in the single
   unit. Without it, a test's `defmacro` defined no macro function on the
   target, so `macroexpand-1` returned the form unchanged. The single-unit runtime remains
   for the ANSI harness and the assembler test.
@@ -212,7 +212,7 @@ must come out of the target's compiler with the same bytes.
 - **One reader for target sources.** The host reads the compiler and the
   runtime (`read-target-source`, `runtime-file-forms`) with
   `*target-readtable*` (clc-test.lisp). Its backquote expands to the forms the
-  target's reader makes (`%backquote-expand` in reader.lisp, mirrored as
+  target's reader makes (`backquote-expand` in reader.lisp, mirrored as
   `target-backquote-expand`), so host and target compile the same forms. SBCL's
   quasiquote structures are no longer seen in target code.
 - **The same symbols.** The host's DJOS-SYSTEM imports SB-MOP's own symbols
@@ -225,10 +225,10 @@ must come out of the target's compiler with the same bytes.
   macro when the FASL is loaded. The host compiles stage 0 the same way. The
   runtime's warm modules already did, through `split-runtime`. Before this,
   a FASL made on the target lost its file's macros.
-- **CLC's `%macroexpand-1`** (clc.lisp) dispatches on the environment. A
-  list is CLC's own; anything else is the interpreter's `%env` and goes to
+- **CLC's `expand-once-in-environment`** (clc.lisp) dispatches on the environment. A
+  list is CLC's own; anything else is the interpreter's `eval-env` and goes to
   the runtime's `macroexpand-1`. Compiling `strings.lisp` on the target
-  reached the interpreter with an `%env`.
+  reached the interpreter with an `eval-env`.
 - **Generation 3 is 12U** (GC.md 13). The arena was `[U][2U][4U][8U][8U]` of
   32U, which left 9U unused and gave generation 3 a 2U trigger (113 MB in a
   2 GiB guest). Compiling `clos` (2.6 MB of FASL) on the target after the
@@ -330,7 +330,7 @@ needed more than 2 GiB.
 
 **Status.** Accepted (2026-12-12); steps 1-4 built (2026-12-12, validation-kernel-and-compiler.md). Beyond D95's list the kernel still holds what
 runs before any Lisp or must work when Lisp cannot: the boot-time linker (`:load-bundle`, which links
-the genesis unit; `%resolve-name` uses its symbol lookup), the console's output (UART, framebuffer
+the genesis unit; `genesis-resolve-name` uses its symbol lookup), the console's output (UART, framebuffer
 grid, the i8042 probe), the runlight, `reset-system`, and `image-snapshot` beside `image-install`.
 
 **Context.** Two Lisp paths reach the target:

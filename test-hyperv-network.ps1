@@ -117,7 +117,7 @@ try {
     $prompt = Read-Until "`n* " 0 $TimeoutSeconds
     Check ($prompt -ge 0) 'the listener prompts' (Tail $script:text.ToString())
     if ($prompt -ge 0) {
-        if ($Trace -gt 0) { $null = Eval "(setq djos-system::%*netvsc-trace* $Trace)" }
+        if ($Trace -gt 0) { $null = Eval "(setq djos-system::*netvsc-trace* $Trace)" }
         foreach ($line in $Before) { Write-Host (Eval $line 300) }
         $r = Eval '(network-start)'
         if ($Trace -gt 0) { Write-Host $r }
@@ -133,7 +133,7 @@ try {
         Check ($r -match 'NET SMALL \("HTTP/1.\d 200" (\d+)\) "/dist/') 'an HTTP request over a TCP stream' $r
         $r = Eval '(let ((t0 (get-internal-real-time)) (r (get-bytes *releases*))) (format t "~&NET LARGE ~S ~D ms~%" (list (first r) (second r)) (- (get-internal-real-time) t0)))' 300
         Check ($r -match 'NET LARGE \("HTTP/1.\d 200" (\d+)\)' -and [int]$Matches[1] -gt 500000) 'a download of over 500 KB' $r
-        $r = Eval '(format t "~&NET FRAMES ~S~%" (list (djos-system::%interface-frames-in djos-system::%*interface*) (djos-system::%interface-frames-out djos-system::%*interface*)))'
+        $r = Eval '(format t "~&NET FRAMES ~S~%" (list (djos-system::network-interface-frames-in djos-system::*interface*) (djos-system::network-interface-frames-out djos-system::*interface*)))'
         Quit-Listener
     }
     Stop-Session

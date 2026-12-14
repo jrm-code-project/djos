@@ -223,7 +223,7 @@ relocated slot is marked tagged.
 > relocations and one unit entry, not `.linit`. For the embedded bundle the Lisp builder
 > `boot-link` resolves symbols and computes the adjustments relative to the export thunks.
 > Boot checks each member's CRC, copies the text and applies the adjustments. The runtime's
-> genesis linker and `fasload` link later units in Lisp, using `%resolve-name` to search
+> genesis linker and `fasload` link later units in Lisp, using `genesis-resolve-name` to search
 > the builder's directory of kernel exports and boot definitions.
 
 ### 7.1 Overview

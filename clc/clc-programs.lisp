@@ -11,7 +11,8 @@
     :version "1.35.0-x86_64-linux-musl"
     :size 1131168
     :sha256 "6e123e7f3202a8c1e9b1f94d8941580a25135382b99e8d3e34fb858bba311348")
-  "The static busybox the tests run (STRATEGY.md M11: pinned, checksummed static binaries).")
+  "Download URL, cache version, byte count and SHA-256 of the static Linux x86-64 BusyBox
+binary used by the process and volume tests.  BUSYBOX-OCTETS checks the pin before use.")
 
 ;;; SHA-256 (FIPS 180-4), for the pin and for checking sha256sum's output
 
@@ -24,12 +25,18 @@
             #xa2bfe8a1 #xa81a664b #xc24b8b70 #xc76c51a3 #xd192e819 #xd6990624 #xf40e3585 #x106aa070
             #x19a4c116 #x1e376c08 #x2748774c #x34b0bcb5 #x391c0cb3 #x4ed8aa4a #x5b9cca4f #x682e6ff3
             #x748f82ee #x78a5636f #x84c87814 #x8cc70208 #x90befffa #xa4506ceb #xbef9a3f7 #xc67178f2)
-          'vector))
+          'vector)
+  "The 64 unsigned 32-bit round constants of FIPS 180-4, indexed from zero in the
+SHA256-HEX compression loop for each 512-bit message block.")
 
 (defun sha256-hex (octets)
   "The SHA-256 of OCTETS (a vector of bytes) as 64 lower-case hex digits."
-  (flet ((rotr (x n) (logand #xFFFFFFFF (logior (ash x (- n)) (ash x (- 32 n)))))
-         (add (&rest xs) (logand #xFFFFFFFF (apply #'+ xs))))
+  (flet ((rotr (x n)
+           "Rotate the unsigned 32-bit word X right by N bits, wrapping within the word."
+           (logand #xFFFFFFFF (logior (ash x (- n)) (ash x (- 32 n)))))
+         (add (&rest xs)
+           "Sum the SHA-256 words XS modulo two to the power of 32."
+           (logand #xFFFFFFFF (apply #'+ xs))))
     (let* ((length (length octets))
            (padded (make-array (* 64 (ceiling (+ length 9) 64)) :element-type '(unsigned-byte 8) :initial-element 0))
            (h (vector #x6a09e667 #xbb67ae85 #x3c6ef372 #xa54ff53a #x510e527f #x9b05688c #x1f83d9ab #x5be0cd19))
@@ -65,6 +72,8 @@
 ;;; The pinned binary
 
 (defun read-octets-file (path)
+  "Read the entire binary file at PATH into a fresh unsigned-byte 8 vector, preserving
+the exact bytes used for digest checks and guest executables."
   (with-open-file (in path :element-type '(unsigned-byte 8))
     (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8))))
       (read-sequence b in)
@@ -97,9 +106,12 @@ checked against its size and SHA-256 every time)."
     :version "go1.27.5"
     :size 79174232
     :sha256 "d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847")
-  "The Go toolchain that builds the test program, for the Windows host.")
+  "Pinned Windows Go distribution for building the Linux guest program.  The version
+selects the local cache, and the URL and digest identify the archive to install there.")
 
 (defun djos-build-file (name)
+  "Resolve NAME relative to the ASDF source directory of djos-clc, independent of the
+working directory from which the test suite was launched."
   (merge-pathnames name (asdf:system-source-directory "djos-clc")))
 
 (defun go-toolchain ()
@@ -150,7 +162,8 @@ source is newer."
 (in-suite clc)
 
 (test sha256-matches-fips
-  "SHA-256 of FIPS 180-4's examples."
+  "Check SHA256-HEX against known digests for the empty input, abc and the 56-byte
+FIPS example whose padding requires a second compression block."
   (is (string= (sha256-hex (map 'vector #'char-code "abc"))
                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
   (is (string= (sha256-hex #())
@@ -163,6 +176,8 @@ source is newer."
 (in-suite clc-qemu)
 
 (defun word-count (octets)
+  "Count runs of non-whitespace bytes in OCTETS as BusyBox wc does for the test files.
+Space and ASCII codes 9 through 13 delimit words; no final newline is required."
   (let ((n 0) (in nil))
     (map nil (lambda (b)
                (if (member b '(32 9 10 11 12 13))
@@ -176,6 +191,8 @@ source is newer."
   (format nil "~D ~D ~D ~A" (count 10 octets) (word-count octets) (length octets) name))
 
 (defun whitespace-fields (text)
+  "Split TEXT at runs of spaces, tabs or newlines, returning nonempty fields in order.
+Use this to compare wc output without depending on numeric column padding."
   (let ((fields '()) (start nil))
     (dotimes (i (1+ (length text)))     ; one past the end, to close the last field
       (let ((white (or (= i (length text)) (member (char text i) '(#\Space #\Tab #\Newline)))))
@@ -243,8 +260,11 @@ host computes, and `echo` writes a file that Lisp then reads."
                                               "-drive" (format nil "file=~A,if=none,format=raw,id=blk1" (namestring lfs))
                                               "-device" "virtio-blk-pci,drive=blk1,disable-legacy=on"))))
            (let ((results (busybox-results output)))
-             (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
+             (flet ((has (s)
+                      "Require marker S in the volume test log, showing the tail if absent."
+                      (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
                     (ran (arguments status text &key fields)
+                      "Check status and output for ARGUMENTS, ignoring field padding when FIELDS is true."
                       (let ((r (assoc arguments results :test #'equal)))
                         (is (and r (eql (second r) status)
                                  (if fields
@@ -285,13 +305,13 @@ goroutine's alternate stack, rt_sigreturn) all work, and its lines match what th
   (let ((output (boot-split
                  `((in-package "DJOS-CL-USER")
                    (djos-system::load-warm-modules :verbose nil)
-                   (let* ((text (djos-system::%file-bytes "/extra/go-test"))
+                   (let* ((text (djos-system::file-bytes "/extra/go-test"))
                           (bytes (make-array (length text) :element-type '(unsigned-byte 8))))
                      (dotimes (i (length text)) (setf (aref bytes i) (char-code (char text i))))
-                     (djos-system::%write-file-bytes "/bin/go-test" bytes))
+                     (djos-system::write-file-bytes "/bin/go-test" bytes))
                    (format t "~&GO-START~%")
                    (let* ((stop nil)
-                          (collections (djos-system::%gc-count))
+                          (collections (djos-system::gc-count))
                           (workers (let ((threads '()))
                                      (dotimes (i 2 (nreverse threads))
                                        (push (djos-system::make-thread
@@ -300,11 +320,13 @@ goroutine's alternate stack, rt_sigreturn) all work, and its lines match what th
                      (format t "~&GO-STATUS ~S~%" (multiple-value-list (djos-system::run-program "/bin/go-test")))
                      (setq stop t)
                      (mapc #'djos-system::join-thread workers)
-                     (format t "~&GO-LISP-COLLECTIONS ~S~%" (> (djos-system::%gc-count) collections))))
+                     (format t "~&GO-LISP-COLLECTIONS ~S~%" (> (djos-system::gc-count) collections))))
                  :extra-files (list (cons "/extra/go-test" (go-test-octets)))
                  :memory 2048 :qemu-arguments '("-smp" "4" "-cpu" "max") :timeout 900)))
     ;; what the program printed, from its start (a Go crash prints its goroutines' stacks)
-    (flet ((tail () (subseq output (or (search "GO-START" output) (max 0 (- (length output) 4000))))))
+    (flet ((tail ()
+             "Return the log from GO-START, or its last 4000 characters if startup failed."
+             (subseq output (or (search "GO-START" output) (max 0 (- (length output) 4000))))))
       (unless (search "GO-DONE" output) (format t "~&~A~%" (tail)))
       (dolist (line '("GO-CPUS 4" "GO-SIEVE 500 3571" "GO-CHURN 640000" "GO-MUTEX 160000"
                       "GO-TIMERS true true true" "GO-PREEMPT true" "GO-GC true" "GO-DONE"
@@ -363,6 +385,7 @@ tarball fetched with the host's curl, which is checked against its size and SHA-
 path without its leading \"./\" to (:file . bytes), (:link . target) or (:directory)."
   (let ((entries (make-hash-table :test #'equal)) (long-name nil) (long-link nil))
     (flet ((clean (name)
+             "Trim leading dots and slashes and trailing slashes from an archive key."
              (string-right-trim "/" (string-left-trim "./" name))))
       (do ((at 0)) ((or (> (+ at 512) (length octets)) (every #'zerop (subseq octets at (+ at 512)))))
         (let* ((size (parse-integer (string-trim '(#\Space #\Nul) (tar-string octets (+ at 124) (+ at 136)))
@@ -452,7 +475,7 @@ runs, the page cache's aside (D93): \"FRAMES before after\"."
                         `((in-package "DJOS-CL-USER")
                           (djos-system::mount-disks)
                           ,@prelude
-                          (defparameter *frames-before* (- (djos-system::pool-frames-used) (djos-system::%page-cache-frames)))
+                          (defparameter *frames-before* (- (djos-system::pool-frames-used) (djos-system::page-cache-frames)))
                           (dolist (run ',runs)
                             (destructuring-bind (directory program &rest arguments) run
                               (let* ((status nil)
@@ -465,7 +488,7 @@ runs, the page cache's aside (D93): \"FRAMES before after\"."
                                 (format t "~&BB ~S ~S ~S~%" (cons program arguments) status text))))
                           ;; orphans are released by threads of their own: a moment for them
                           (sleep 1/2)
-                          (format t "~&FRAMES ~D ~D~%" *frames-before* (- (djos-system::pool-frames-used) (djos-system::%page-cache-frames)))
+                          (format t "~&FRAMES ~D ~D~%" *frames-before* (- (djos-system::pool-frames-used) (djos-system::page-cache-frames)))
                           (djos-system::unmount))
                         :timeout 600 :memory memory
                         :qemu-arguments (list "-cpu" "max" "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
@@ -504,8 +527,8 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                      (djos-system::mount-disks)
                      (defun cached-keys ()
                        (let ((keys '()))
-                         (when djos-system::%*page-cache*
-                           (maphash (lambda (k v) (declare (ignore v)) (push k keys)) djos-system::%*page-cache*))
+                         (when djos-system::*page-cache*
+                           (maphash (lambda (k v) (declare (ignore v)) (push k keys)) djos-system::*page-cache*))
                          keys))
                      (defun bash (command)
                        (let* ((status nil)
@@ -514,7 +537,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                                                                                              :root "/djos" :output s :error-output s)))))
                          (sleep 1/2)
                          (format t "~&RUN ~S ~S ~S CACHE ~D HITS ~D FRAMES ~D TINFO ~:[NIL~;T~]~%"
-                                 command status text djos-system::%*page-cache-count* djos-system::%*page-cache-hits*
+                                 command status text djos-system::*page-cache-count* djos-system::*page-cache-hits*
                                  (djos-system::pool-frames-used)
                                  (find-if (lambda (k) (search "libtinfo" k)) (cached-keys)))))
                      (format t "~&START FRAMES ~D~%" (djos-system::pool-frames-used))
@@ -547,6 +570,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
              (destructuring-bind (one two three) runs
                ;; (RUN command status text CACHE n HITS n FRAMES n TINFO t-or-nil)
                (flet ((field (run name)
+                        "Read the value after the symbol named NAME in a guest cache report."
                         (second (member name run :test (lambda (a b) (and (symbolp b) (string= a (symbol-name b))))))))
                  (is (equal (list (third one) (fourth one)) (list 0 (format nil "one 42~%"))))
                  (is (equal (list (third two) (fourth two)) (list 0 (format nil "two 42~%"))))
@@ -653,10 +677,13 @@ sh -c 'exit 3'; echo \"status $?\"
 cat /work/missing.txt 2> /dev/null || echo 'cat failed quietly'
 echo done
 "
-  "The script CLC-QEMU shell-scripts runs; *SHELL-SCRIPT-OUTPUT* is what it writes.")
+  "BusyBox sh input for SHELL-SCRIPTS and the Hyper-V process stress test.  Exercise
+pipelines, subshells, redirection, background jobs and exit statuses in one script.")
 
 (defparameter *shell-script-output*
-  (format nil "start~%3~%a~%b~%redirected~%2~%subshell in /work~%/~%CAPTURED~%bg1~%bg2~%false failed~%status 3~%cat failed quietly~%done~%"))
+  (format nil "start~%3~%a~%b~%redirected~%2~%subshell in /work~%/~%CAPTURED~%bg1~%bg2~%false failed~%status 3~%cat failed quietly~%done~%")
+  "Exact expected output of *SHELL-SCRIPT*, including line endings and the ordering
+of the background job's redirected lines after the shell waits for it.")
 
 (test shell-scripts
   "busybox sh runs a script with pipelines, redirections, subshells, command substitution,
@@ -721,7 +748,9 @@ tr -d '\\000' < /work/gap; echo
 writing one file (one at a position, one appending), truncate, and a write past the end.")
 
 (defparameter *open-file-script-output*
-  (format nil "one~%two~%three~%four~%aaaa~%c~%~%aaa~%1001~%x~%"))
+  (format nil "one~%two~%three~%four~%aaaa~%c~%~%aaa~%1001~%x~%")
+  "Expected transcript of *OPEN-FILE-SCRIPT*, including the shortened file after truncation
+and the size and final byte observed after writing beyond the end of the file.")
 
 (test large-files
   "Files by range (D90, STRATEGY.md M11 step 9): busybox reads a file on the FAT32 volume that is
@@ -741,8 +770,8 @@ descriptors on one file, truncate and a gap that reads as zeros."
                              ("/" "/bin/sh" "/test.sh"))
                      :size-mib 400 :memory 512
                      ;; the arena's size: 32 U, U the nursery's (GC state block +8)
-                     :prelude '((let ((u (+ (djos-system::%mem-ref32 (+ (djos-system::%static-base) 136))
-                                            (ash (djos-system::%mem-ref32 (+ (djos-system::%static-base) 140)) 32))))
+                     :prelude '((let ((u (+ (djos-system::%mem-ref32 (+ (djos-system::static-space-base) 136))
+                                            (ash (djos-system::%mem-ref32 (+ (djos-system::static-space-base) 140)) 32))))
                                   (format t "~&ARENA ~D~%" (* 32 u)))))
       (check-runs output results
                   `((("/bin/md5sum" "/work/big.bin") 0 ,(format nil "~A  /work/big.bin~%" md5))
@@ -787,21 +816,21 @@ tables, the frame pool, shootdowns), and busybox processes (fork and exec in sh,
                   (boot-split
                    '((in-package "DJOS-CL-USER")
                      (djos-system::mount-disks)
-                     (defun klc-field (offset) (djos-system::%interrupt-field offset))
+                     (defun klc-field (offset) (djos-system::interrupt-field offset))
                      (defun klc-measure (name work)
                        ;; WORK runs on four threads at once; its results must all be T
                        (let ((acquired (klc-field 672)) (contended (klc-field 680)) (waited (klc-field 688))
-                             (gc-waited (klc-field 696)) (gcs (djos-system::%gc-count))
+                             (gc-waited (klc-field 696)) (gcs (djos-system::gc-count))
                              (held (klc-field 704)) (shot (klc-field 720)) (shootdowns (klc-field 304))
-                             (start (djos-system::%read-tsc)))
+                             (start (djos-system::read-tsc)))
                          (let ((results (mapcar #'djos-system::join-thread
                                                 (mapcar (lambda (k) (djos-system::make-thread (lambda () (funcall work k))))
                                                         '(0 1 2 3)))))
-                           ;; %READ-TSC is the TSC / 4: the cycles of four CPUs are 16 times its change
+                           ;; READ-TSC is the TSC / 4: the cycles of four CPUs are 16 times its change
                            (format t "~&KLC ~A ~D ~D ~D ~D ~D ~D ~D ~D ~D~%~A-OK ~S~%"
                                    name (- (klc-field 672) acquired) (- (klc-field 680) contended)
                                    (- (klc-field 688) waited) (- (klc-field 696) gc-waited)
-                                   (* 16 (- (djos-system::%read-tsc) start)) (- (djos-system::%gc-count) gcs)
+                                   (* 16 (- (djos-system::read-tsc) start)) (- (djos-system::gc-count) gcs)
                                    (- (klc-field 704) held) (- (klc-field 720) shot) (- (klc-field 304) shootdowns)
                                    name (every (lambda (r) (eq r t)) results)))))
                      (defun klc-busybox (&rest arguments)
@@ -890,12 +919,12 @@ tables, the frame pool, shootdowns), and busybox processes (fork and exec in sh,
       (format t \"~&CHECK PCID ~S ~S~%\" (logbitp 17 (djos-system::%cpuid 1 0 2)) (logbitp 17 (djos-system::%cr4)))
       (format t \"~&CHECK CPUS ~D~%\" (count-if (lambda (c) (getf c :online)) (djos-system::machine-cpus)))
       (format t \"~&CHECK ROOM ~D~%\"
-              (floor (- (djos-system::%interrupt-field (djos-constants:interrupt-offset :heap-limit))
-                        (djos-system::%interrupt-field (djos-constants:interrupt-offset :heap-next)))
+              (floor (- (djos-system::interrupt-field (djos-constants:interrupt-offset :heap-limit))
+                        (djos-system::interrupt-field (djos-constants:interrupt-offset :heap-next)))
                      (* 4 1024 1024)))
       ;; the memory layout: boot heap, DMA pool, thread 0's guard, frame pool, high regions, arena
-      (let ((sb (djos-system::%static-base)))
-        (flet ((i (k) (djos-system::%interrupt-field (djos-constants:interrupt-offset k)))
+      (let ((sb (djos-system::static-space-base)))
+        (flet ((i (k) (djos-system::interrupt-field (djos-constants:interrupt-offset k)))
                (c (k) (djos-system::%word (+ sb 4096 (djos-constants:console-offset k))))
                (g (gen field) (djos-system::%word (+ sb 256 (* 64 gen) field))))
           (format t \"~&CHECK LAYOUT heap-next ~X heap-limit ~X dma ~X-~X guard ~X frames ~X-~X high ~D~%\"
@@ -903,19 +932,19 @@ tables, the frame pool, shootdowns), and busybox processes (fork and exec in sh,
                   (i :frame-next) (i :frame-limit) (i :high-count))
           (format t \"~&CHECK ARENA ~{~X~^ ~}~%\" (list (g 0 0) (g 0 8) (g 4 0) (g 4 8) (g 4 16) (g 4 24)))
           (dotimes (k (i :high-count))
-            (let ((at (+ (djos-system::%interrupt-state) (djos-constants:interrupt-offset :high-regions) (* 32 k))))
+            (let ((at (+ (djos-system::interrupt-state-address) (djos-constants:interrupt-offset :high-regions) (* 32 k))))
               (format t \"~&CHECK REGION ~X ~X ~X~%\"
                       (djos-system::%word at) (djos-system::%word (+ at 8)) (djos-system::%word (+ at 24)))))))
-      (let ((busybox (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes \"/extra/busybox\"))))
+      (let ((busybox (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes \"/extra/busybox\"))))
         (dolist (name '(\"sh\" \"cat\" \"wc\" \"sort\" \"head\" \"tr\" \"sleep\" \"true\" \"sha256sum\"))
-          (djos-system::%write-file-bytes (format nil \"/bin/~A\" name) busybox)))
-      (djos-system::%write-file-bytes \"/bin/cost\" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes \"/extra/cost\")))
-      (djos-system::%write-file-bytes \"/work/big.bin\" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes \"/extra/big.bin\")))
-      (djos-system::%write-file-bytes \"/work/keep.txt\" (map '(vector (unsigned-byte 8)) #'char-code \"kept\"))
+          (djos-system::write-file-bytes (format nil \"/bin/~A\" name) busybox)))
+      (djos-system::write-file-bytes \"/bin/cost\" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes \"/extra/cost\")))
+      (djos-system::write-file-bytes \"/work/big.bin\" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes \"/extra/big.bin\")))
+      (djos-system::write-file-bytes \"/work/keep.txt\" (map '(vector (unsigned-byte 8)) #'char-code \"kept\"))
       (format t \"~&CHECK COST-STATUS ~S~%\" (djos-system::run-program \"/bin/cost\"))
-      (let ((frames (- (djos-system::pool-frames-used) (djos-system::%page-cache-frames)))
-            (expected (djos-system::%file-bytes \"/extra/expected.txt\"))
-            (sum (string-right-trim '(#\\Newline) (djos-system::%file-bytes \"/extra/big.sha\"))))
+      (let ((frames (- (djos-system::pool-frames-used) (djos-system::page-cache-frames)))
+            (expected (djos-system::file-bytes \"/extra/expected.txt\"))
+            (sum (string-right-trim '(#\\Newline) (djos-system::file-bytes \"/extra/big.sha\"))))
         ;; fork, copy-on-write, execve and wait4, one process after another, more address spaces
         ;; than a CPU has PCID slots
         (dotimes (k 6)
@@ -946,8 +975,8 @@ tables, the frame pool, shootdowns), and busybox processes (fork and exec in sh,
                         '(t t t t)
                         (reverse results)))))
         (sleep 1/2)
-        (format t \"~&CHECK FRAMES ~D ~D~%\" frames (- (djos-system::pool-frames-used) (djos-system::%page-cache-frames))))
-      (format t \"~&CHECK SHOOTDOWNS ~D ~D~%\" (djos-system::%interrupt-field 304) (djos-system::%interrupt-field 720))
+        (format t \"~&CHECK FRAMES ~D ~D~%\" frames (- (djos-system::pool-frames-used) (djos-system::page-cache-frames))))
+      (format t \"~&CHECK SHOOTDOWNS ~D ~D~%\" (djos-system::interrupt-field 304) (djos-system::interrupt-field 720))
       (format t \"~&CHECK DONE~%\"))
   (serious-condition (e) (format t \"~&CHECK ERROR ~A~%\" e)))
 "
@@ -971,7 +1000,8 @@ ends the boot (test-hyperv-pcid.ps1)."
 
 (defparameter *nt-test-imports*
   '(("DbgPrint" :iat-dbgprint) ("RtlInitUnicodeString" :iat-rtlinit) ("KeGetCurrentIrql" :iat-irql))
-  "The ntoskrnl.exe imports of the N0 test driver.")
+  "Pairs of ntoskrnl.exe export names and import address table labels used to assemble
+the N0 DriverEntry probe for printing, Unicode string initialization and IRQL queries.")
 
 (defun nt-driver-pe (program imports &key (image-base #x140000000) pointer)
   "A PE32+ driver (subsystem NATIVE) assembled with LAP, and the RVAs of its labels (an alist).
@@ -1079,7 +1109,7 @@ what the personality lacks is refused, naming it, and leaves no region behind."
              (boot-split
               `((in-package "DJOS-CL-USER")
                 (djos-system::load-warm-modules :verbose nil)
-                (flet ((octets (name) (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes name))))
+                (flet ((octets (name) (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes name))))
                   (let ((image (djos-system::nt-load-image (octets "/extra/test.sys") :name "DjosTest")))
                     (format t "~&NT-PROTECTION ~S~%"
                             (mapcar (lambda (rva) (djos-system::nt-image-protection image rva))
@@ -1108,7 +1138,9 @@ what the personality lacks is refused, naming it, and leaves no region behind."
                     (format t "~&NT-REGIONS ~D ~D~%" regions (length (djos-system::memory-regions))))))
               :extra-files (list (cons "/extra/test.sys" driver) (cons "/extra/missing.sys" missing))
               :timeout 300)))
-      (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (flet ((has (s)
+               "Require marker S in the DriverEntry log, showing its tail on failure."
+               (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
         (has "NT-PROTECTION (:READ :READ-EXECUTE :READ :READ-WRITE :READ-WRITE :READ)")
         (has "NT-STATUS 0")
         (has "NT-MESSAGES (\"DjosTest: DriverEntry\")")
@@ -1386,7 +1418,8 @@ returned, or the export frame's address plus 1 when the driver called a Lisp exp
     ("IoDeleteDevice" :iat-delete) ("IofCompleteRequest" :iat-complete)
     ("ExAllocatePoolWithTag" :iat-allocate) ("ExFreePoolWithTag" :iat-free) ("memset" :iat-memset)
     ("memcpy" :iat-memcpy) ("KeBugCheckEx" :iat-bugcheck) ("DjosTestCollect" :iat-collect))
-  "The ntoskrnl.exe imports of the N1 test driver; DjosTestCollect is the test's own export.")
+  "Export names and import address table labels for the N1 bridge driver.  Alongside
+the ntoskrnl.exe routines, DjosTestCollect calls a test export that forces a collection.")
 
 (defun nt-bridge-driver ()
   "N1's driver (NT-DRIVER-PE), and the RVAs of its labels.  DriverEntry prints with DbgPrint (five
@@ -1583,13 +1616,13 @@ the 32-bit word its argument points at is not 0 and returns 7; WRITE-TEXT writes
 
 (test (nt-bridge-golden-bytes :suite clc)
   "N1 (D120, WINDRV.md 12.2): the bridge's and the leaf exports' machine code in
-clc-runtime/nt.lisp (%+NT-STUB-CODE+) is what NT-BRIDGE-LAP assembles to."
+clc-runtime/nt.lisp (+NT-STUB-CODE+) is what NT-BRIDGE-LAP assembles to."
   (let ((table (with-open-file (in (merge-pathnames "clc-runtime/nt.lisp" (asdf:system-source-directory "djos-clc")))
                  (let ((*package* (find-package "DJOS-SYSTEM")))
                    (loop for form = (read in nil in)
                          until (eq form in)
                          when (and (consp form) (eq (first form) 'defparameter)
-                                   (string= (symbol-name (second form)) "%+NT-STUB-CODE+"))
+                                   (string= (symbol-name (second form)) "+NT-STUB-CODE+"))
                            return (second (third form)))))))
     (is (consp table))
     (dolist (entry (nt-bridge-bytes))
@@ -1612,7 +1645,7 @@ thread only.  DriverUnload frees the block and deletes the device."
                 (djos-system::load-warm-modules :verbose nil)
                 (djos-system::nt-define-export "ntoskrnl.exe" "DjosTestCollect"
                                                (lambda (frame) (declare (ignore frame)) (djos-system::%gc 1) 0))
-                (let* ((octets (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/bridge.sys")))
+                (let* ((octets (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/bridge.sys")))
                        (image (djos-system::nt-load-image octets :name "DjosBridge"))
                        (base (djos-system::nt-image-base image))
                        (blocks (length (djos-system::nt-pool-blocks))))
@@ -1627,14 +1660,14 @@ thread only.  DriverUnload frees the block and deletes the device."
                       (let ((block (djos-system::%word (djos-system::%word (+ device #x40)))))
                         (format t "~&NT-POOL ~S~%" (loop for k below 6 collect (djos-system::%mem-ref8 (+ block k)))))
                       (format t "~&NT-INVALID ~X~%" (djos-system::nt-device-control device #x222010 #()))
-                      (let ((before (djos-system::%gc-count))
+                      (let ((before (djos-system::gc-count))
                             (pool (length (djos-system::nt-pool-blocks))))
-                        (multiple-value-bind (status information) 
+                        (multiple-value-bind (status information)
                             (djos-system::nt-device-control device #x222008 (make-array 40 :element-type '(unsigned-byte 8)))
                           (let ((messages (djos-system::nt-debug-messages)))
                             (format t "~&NT-ROUNDS ~X ~D ~D ~S ~S ~S ~S~%" status information (length messages)
                                     (first messages) (car (last messages))
-                                    (>= (- (djos-system::%gc-count) before) 40) (= pool (length (djos-system::nt-pool-blocks)))))))
+                                    (>= (- (djos-system::gc-count) before) 40) (= pool (length (djos-system::nt-pool-blocks)))))))
                       (format t "~&NT-BUGCHECK ~A~%"
                               (handler-case (progn (djos-system::nt-device-control device #x222004 #()) :returned)
                                 (djos-system::nt-bugcheck (c)
@@ -1649,7 +1682,7 @@ thread only.  DriverUnload frees the block and deletes the device."
                              (thread (djos-system::make-thread (lambda () (djos-system::nt-call (+ base ,(funcall rva :spin)) word)))))
                         (sleep 0.05)
                         (dotimes (k 5) (djos-system::%gc 3))
-                        (let ((problems (djos-system::%gc-verify)))
+                        (let ((problems (djos-system::gc-verify)))
                           (djos-system::%mem-set32 word 1)
                           (format t "~&NT-PARALLEL ~S ~S~%" (djos-system::join-thread thread :default :ended) problems))
                         (djos-system::destroy-memory-region flag))
@@ -1662,7 +1695,9 @@ thread only.  DriverUnload frees the block and deletes the device."
               :extra-files (list (cons "/extra/bridge.sys" driver))
               :qemu-arguments '("-smp" "2")
               :timeout 300)))
-      (flet ((has (line) (is (search line output) "missing ~S in:~%~A" line output)))
+      (flet ((has (line)
+               "Check for LINE in the guest log of bridge calls and driver cleanup."
+               (is (search line output) "missing ~S in:~%~A" line output)))
         (has "NT-ENTRY 0 (\"DjosTest: entry N1 -5 beef \\\\Registry\\\\Machine\\\\System\\\\CurrentControlSet\\\\Services\\\\DjosBridge\")")
         (has "NT-DEVICES (\"\\\\Device\\\\DjosTest\")")
         (has "NT-IOCTL 0 5 (2 3 4 251 0) T (\"DjosTest: ioctl 222000 5\")")
@@ -1685,7 +1720,8 @@ thread only.  DriverUnload frees the block and deletes the device."
     ("KeAcquireSpinLockRaiseToDpc" :iat-spin-acquire) ("KeReleaseSpinLock" :iat-spin-release)
     ("MmMapIoSpace" :iat-map) ("MmUnmapIoSpace" :iat-unmap) ("IoConnectInterrupt" :iat-connect)
     ("IoDisconnectInterrupt" :iat-disconnect))
-  "The ntoskrnl.exe imports of the N2 test driver.")
+  "Pairs of ntoskrnl.exe names and import address table labels for the N2 edu driver,
+covering device setup, mapped I/O, interrupt handling, timers and synchronization.")
 
 (defun nt-edu-driver ()
   "N2's driver (NT-DRIVER-PE) for QEMU's edu device (PCI 1234:11E8), and the RVAs of its labels.
@@ -1704,6 +1740,7 @@ deletes the device."
   (nt-driver-pe
    (lambda (labels)
      (flet ((complete (status information-register)
+              "Emit IRP completion with STATUS and the byte count in INFORMATION-REGISTER."
               ;; IoStatus, IofCompleteRequest, return STATUS (an immediate)
               `((mov :rcx (@ (+ :rsp 152)))
                 (mov :eax ,status)
@@ -2025,21 +2062,21 @@ spins), while at PASSIVE_LEVEL it is.  Unload disconnects the interrupt."
                         (loop for k from 0 below (length octets) by 4
                               collect (logior (aref octets k) (ash (aref octets (+ k 1)) 8)
                                               (ash (aref octets (+ k 2)) 16) (ash (aref octets (+ k 3)) 24)))))
-                 (let* ((edu (find #x11E81234 (djos-system::%pci-functions) :key #'fourth))
+                 (let* ((edu (find #x11E81234 (djos-system::pci-functions) :key #'fourth))
                         (bus (first edu)) (dev (second edu)) (fn (third edu))
-                        (vector (djos-system::%allocate-vector))
+                        (vector (djos-system::allocate-vector))
                         (irql (ash vector -4)))
-                   (djos-system::%pci-write32 bus dev fn 4 (logior (djos-system::%pci-read32 bus dev fn 4) 6))
-                   (format t "~&NT-EDU-MSI ~S~%" (and (djos-system::%pci-msi-enable bus dev fn vector) t))
+                   (djos-system::pci-write32 bus dev fn 4 (logior (djos-system::pci-read32 bus dev fn 4) 6))
+                   (format t "~&NT-EDU-MSI ~S~%" (and (djos-system::pci-msi-enable bus dev fn vector) t))
                    (let* ((image (djos-system::nt-load-image
-                                  (map '(vector (unsigned-byte 8)) #'char-code (djos-system::%file-bytes "/extra/edu.sys"))
+                                  (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/edu.sys"))
                                   :name "DjosEdu"))
                           (object (nth-value 1 (djos-system::nt-start-driver image)))
                           (device (djos-system::nt-device-named "\\Device\\DjosEdu")))
                      (multiple-value-bind (status information output)
                          (djos-system::nt-device-control device #x222100
                                                          (concatenate '(vector (unsigned-byte 8))
-                                                                      (quad (djos-system::%pci-bar bus dev fn 0))
+                                                                      (quad (djos-system::pci-bar bus dev fn 0))
                                                                       (octets vector irql))
                                                          :output-length 16)
                        (declare (ignore information))
@@ -2075,11 +2112,13 @@ spins), while at PASSIVE_LEVEL it is.  Unload disconnects the interrupt."
                        (djos-system::join-thread counter :default nil)
                        (djos-system::destroy-memory-region region))
                      (format t "~&NT-EDU-UNLOAD ~S ~S ~S~%" (djos-system::nt-unload-driver object)
-                             (djos-system::nt-devices) djos-system::%*nt-interrupts*)))))
+                             (djos-system::nt-devices) djos-system::*nt-interrupts*)))))
              :extra-files (list (cons "/extra/edu.sys" driver))
              :qemu-arguments '("-device" "edu")
              :timeout 300)))
-      (flet ((has (line) (is (search line output) "missing ~S in:~%~A" line output)))
+      (flet ((has (line)
+               "Require LINE in the edu driver's serial transcript, reporting the log on failure."
+               (is (search line output) "missing ~S in:~%~A" line output)))
         (has "NT-EDU-MSI T")
         (has "NT-EDU-ATTACH 0 10000ED")
         (has "NT-EDU-FACTORIAL 5 0 120 ISR-IRQL 2 0")
@@ -2231,19 +2270,19 @@ and CALLBACK-ENTRY."
                     '(:start :initterm :qsort :callback-entry)))))
 
 (test (win32-ring3-golden-bytes :suite clc)
-  "D122: the Win32 personality's ring-3 code in clc-runtime/win32.lisp (%+W-RING3-CODE+, and its
+  "D122: the Win32 personality's ring-3 code in clc-runtime/win32.lisp (+W-RING3-CODE+, and its
 entries) is what WIN32-RING3-LAP assembles to."
   (let ((forms (with-open-file (in (merge-pathnames "clc-runtime/win32.lisp" (asdf:system-source-directory "djos-clc")))
                  (let ((*package* (find-package "DJOS-SYSTEM")))
                    (loop for form = (read in nil in)
                          until (eq form in)
                          when (and (consp form) (eq (first form) 'defparameter)
-                                   (member (symbol-name (second form)) '("%+W-RING3-CODE+" "%+W-RING3-ENTRIES+")
+                                   (member (symbol-name (second form)) '("+W-RING3-CODE+" "+W-RING3-ENTRIES+")
                                            :test #'string=))
                            collect (cons (symbol-name (second form)) (second (third form))))))))
     (multiple-value-bind (octets entries) (win32-ring3-bytes)
-      (is (equal (cdr (assoc "%+W-RING3-CODE+" forms :test #'string=)) octets))
-      (is (equal (cdr (assoc "%+W-RING3-ENTRIES+" forms :test #'string=)) entries)))))
+      (is (equal (cdr (assoc "+W-RING3-CODE+" forms :test #'string=)) octets))
+      (is (equal (cdr (assoc "+W-RING3-ENTRIES+" forms :test #'string=)) entries)))))
 
 (defparameter *tcc*
   '(:url "https://download.savannah.gnu.org/releases/tinycc/tcc-0.9.27-win64-bin.zip"
@@ -2301,7 +2340,8 @@ int main(int argc, char **argv) {
     return 42;
 }
 "
-  "The C program D122's test compiles with tcc.exe on DJOS.")
+  "C source supplied to the guest's Win32 tcc.exe by TCC-PROGRAM.  The test runs the
+resulting executable on DJOS as a separate check of the compiler's output.")
 
 (test tcc-program
   "D122: tcc.exe, the Tiny C Compiler's official Win32 x64 build (MinGW's CRT, TLS, libtcc.dll),
@@ -2313,7 +2353,7 @@ it; tcc -o writes a PE executable to the volume, which DJOS then runs as a Win32
           (boot-split
            `((in-package "DJOS-CL-USER")
              (djos-system::load-warm-modules :verbose nil)
-             (djos-system::%write-file-bytes "/w/hello.c" (map '(vector (unsigned-byte 8)) #'char-code ,*tcc-hello*))
+             (djos-system::write-file-bytes "/w/hello.c" (map '(vector (unsigned-byte 8)) #'char-code ,*tcc-hello*))
              (flet ((tcc (&rest arguments)
                       (let ((code (handler-case (djos-system::run-windows-program "C:\\tcc\\tcc.exe" :arguments arguments :root "/w")
                                     (error (c) (format t "~&TCC-ERROR ~A~%" c) :error))))
@@ -2332,7 +2372,9 @@ it; tcc -o writes a PE executable to the volume, which DJOS then runs as a Win32
     (with-input-from-string (in output)
       (loop for line = (read-line in nil) while line
             when (or (search "tcc" line) (search "TCC-" line)) do (format t "~&  ~A~%" line)))
-    (flet ((has (line) (is (search line output) "missing ~S in:~%~A" line output)))
+    (flet ((has (line)
+             "Require LINE in the log of compilation and guest executable runs."
+             (is (search line output) "missing ~S in:~%~A" line output)))
       (has "tcc version 0.9.27 (x86_64 Windows)")
       (has "hello from tcc: argc 2, sorted 1 3 5 7 9, 0.667, world")
       (has "TCC-EXIT 42")
@@ -2356,6 +2398,7 @@ reads the ar archive and the xz tarball inside); the program is checked against 
          (deb (merge-pathnames "libwine.deb" dir))
          (exe (merge-pathnames "winemine.exe" dir)))
     (flet ((check (file sha)
+             "Delete FILE and signal an error if its SHA-256 differs from the pinned SHA."
              (let ((actual (sha256-hex (read-octets-file file))))
                (unless (string= actual sha)
                  (delete-file file)
@@ -2393,19 +2436,19 @@ reads the ar archive and the xz tarball inside); the program is checked against 
       (let ((found nil))
         (maphash (lambda (h object)
                    (declare (ignore h))
-                   (when (and (djos-system::%w-bitmap-p object)
-                              (= (djos-system::%w-bitmap-width object) width)
-                              (= (djos-system::%w-bitmap-height object) height))
+                   (when (and (djos-system::w-bitmap-p object)
+                              (= (djos-system::w-bitmap-width object) width)
+                              (= (djos-system::w-bitmap-height object) height))
                      (setq found object)))
-                 (djos-system::%w-gui-handles (djos-system::%win32-gui (djos-system::process-win32 process))))
+                 (djos-system::w-gui-handles (djos-system::win32-gui (djos-system::process-win32 process))))
         found))
     (defun winemine-tile (bitmap size x y)
       ;; which SIZE x SIZE tile of BITMAP the screen shows at X, Y, or NIL
-      (let ((pixels (djos-system::canvas-pixels djos-system::%*w-screen*))
-            (width (djos-system::canvas-width djos-system::%*w-screen*))
-            (tiles (djos-system::%w-bitmap-pixels bitmap))
-            (bw (djos-system::%w-bitmap-width bitmap)))
-        (dotimes (tile (floor (djos-system::%w-bitmap-height bitmap) size) nil)
+      (let ((pixels (djos-system::canvas-pixels djos-system::*w-screen*))
+            (width (djos-system::canvas-width djos-system::*w-screen*))
+            (tiles (djos-system::w-bitmap-pixels bitmap))
+            (bw (djos-system::w-bitmap-width bitmap)))
+        (dotimes (tile (floor (djos-system::w-bitmap-height bitmap) size) nil)
           (when (dotimes (row size t)
                   (unless (dotimes (i (* 4 bw) t)
                             (unless (= (aref pixels (+ (* 4 (+ (* (+ y row) width) x)) i))
@@ -2430,7 +2473,7 @@ reads the ar archive and the xz tarball inside); the program is checked against 
       (let ((client (winemine-client)) (sum 0))
         (dotimes (y 144 sum)
           (dotimes (x 144)
-            (let ((p (djos-system::canvas-pixel djos-system::%*w-screen* (+ (first client) 5 x) (+ (second client) 33 y))))
+            (let ((p (djos-system::canvas-pixel djos-system::*w-screen* (+ (first client) 5 x) (+ (second client) 33 y))))
               (setq sum (mod (+ (* sum 31) (logand p #xFFFFFF)) 4294967296)))))))
     (defun winemine-show (label process)
       (format t "~&~A FACE ~S~%" label (winemine-face process))
@@ -2446,7 +2489,7 @@ reads the ar archive and the xz tarball inside); the program is checked against 
         (djos-system::win32-wait-idle p)
         (winemine-show "CLICKED" p)
         ;; the mouse's pointer out of the mine field (D124)
-        (djos-system::set-canvas-cursor djos-system::%*w-screen* 0 0)
+        (djos-system::set-canvas-cursor djos-system::*w-screen* 0 0)
         (sleep 0.3)
         (format t "~&SUM ~D~%" (winemine-sum))
         (format t "~&SHOT 1~%")
@@ -2472,7 +2515,9 @@ reads the ar archive and the xz tarball inside); the program is checked against 
         (format t "~&SAVED ~S ~S ~S~%"
                 (djos-system::win32-registry-value "HKCU\\Software\\Microsoft\\WinMine" "Xpos")
                 (djos-system::win32-registry-value "HKCU\\Software\\Microsoft\\WinMine" "Difficulty")
-                (djos-system::win32-registry-value "HKCU\\Software\\Microsoft\\WinMine" "Name1"))))))
+                (djos-system::win32-registry-value "HKCU\\Software\\Microsoft\\WinMine" "Name1")))))
+  "Guest forms for WINEMINE-PROGRAM.  Read the rendered board and face from the Win32
+client bitmap and report game state, window lifetime and registry values for host checks.")
 
 (test winemine-program
   "D123: Wine's Minesweeper (winemine.exe 8.0, a GUI program built with MinGW against ucrtbase) runs in
@@ -2505,8 +2550,11 @@ saves its settings in the registry.  The screendump shows the title and the same
                        (some (lambda (p) (eql 0 (search p line)))
                              '("IDLE" "WINDOWS" "START" "CLICKED" "SUM" "FLAGGED" "NEW" "EXIT" "SAVED")))
                 do (format t "~&  ~A~%" line)))
-      (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
+      (flet ((has (s)
+               "Check for S in the guest's Win32 log, showing the tail on failure."
+               (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
              (board (label)
+               "Collect board rows in display order, stripping the guest's LABEL prefix."
                (with-input-from-string (in output)
                  (loop for line = (read-line in nil) while line
                        when (eql 0 (search (format nil "~A |" label) line))
@@ -2602,7 +2650,9 @@ saves its settings in the registry.  The screendump shows the title and the same
          (winemine-buttons 0 0 p)
          (djos-system::process-wait p)
          (format t "~&EXIT ~S~%" (djos-system::process-exit-code p))
-         (format t "~&WINDOWS-AFTER ~S~%" (djos-system::win32-windows)))))))
+         (format t "~&WINDOWS-AFTER ~S~%" (djos-system::win32-windows))))))
+  "Guest forms for PS2-MOUSE-WINEMINE.  Coordinate numbered movement and button requests
+with the host's QEMU monitor and report cursor state, board changes and window cleanup.")
 
 (defun mouse-requests (serial done)
   "The MOVE and BUTTON requests in the guest's SERIAL output numbered above DONE, in order:
@@ -2652,8 +2702,11 @@ click on the close box ends the program.  The screendump shows the pointer."
                        (some (lambda (p) (eql 0 (search p line)))
                              '("IDLE" "MOUSE" "AT" "MOVE" "BUTTON" "FLAGGED" "POINTER" "PACKETS" "EXIT" "WINDOWS")))
                 do (format t "~&  ~A~%" line)))
-      (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
+      (flet ((has (s)
+               "Require S in the guest's mouse test log, showing the tail on failure."
+               (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
              (board (label)
+               "Collect the board rows marked LABEL after the corresponding mouse action."
                (with-input-from-string (in output)
                  (loop for line = (read-line in nil) while line
                        when (eql 0 (search (format nil "~A |" label) line))
@@ -2678,6 +2731,8 @@ click on the close box ends the program.  The screendump shows the pointer."
             (destructuring-bind (x y) (read-from-string (format nil "(~A)" (subseq output (+ at 8) (position #\Newline output :start at))))
               (multiple-value-bind (width height rgb) (ppm-pixels ppm)
                 (declare (ignore height))
-                (flet ((pixel (px py) (let ((i (* 3 (+ (* py width) px)))) (list (aref rgb i) (aref rgb (+ i 1)) (aref rgb (+ i 2))))))
+                (flet ((pixel (px py)
+                         "Return the red, green and blue sample values at screen coordinate PX,PY."
+                         (let ((i (* 3 (+ (* py width) px)))) (list (aref rgb i) (aref rgb (+ i 1)) (aref rgb (+ i 2))))))
                   (is (equal '(0 0 0) (pixel x y)) "tip ~S" (pixel x y))
                   (is (equal '(255 255 255) (pixel (1+ x) (+ y 2))) "inside ~S" (pixel (1+ x) (+ y 2))))))))))))

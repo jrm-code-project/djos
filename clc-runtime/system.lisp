@@ -14,28 +14,34 @@
 ;;; ---- raw memory
 
 (defun %memory-string (address count)
+  "Copy COUNT bytes starting at ADDRESS into a fresh string, using each byte as a character code."
   (let ((s (make-string count)))
     (dotimes (i count s) (setf (schar s i) (code-char (%mem-ref8 (+ address i)))))))
 
 (defun %memory-bytes (address count)
+  "Return an octet array containing a copy of COUNT bytes at ADDRESS."
   (let ((v (make-array count :element-type '(unsigned-byte 8))))
     (dotimes (i count v) (setf (aref v i) (%mem-ref8 (+ address i))))))
 
 (defun %memory-word (address)
+  "Combine two consecutive 32-bit reads at ADDRESS into an unsigned little-endian 64-bit word."
   (+ (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
 
 ;;; ---- CRC-32 (reflected, polynomial #xEDB88320: the frames' check, FASL.md 11)
 
-(defvar %*crc-table* nil)
+(defvar *crc-table* nil
+  "Lazily built lookup table for the byte-at-a-time CRC-32 fallback.")
 
-(defun %crc-table ()
-  (or %*crc-table*
+(defun crc-table ()
+  "Return the cached 256-entry CRC-32 table, computing it with the reflected polynomial
+#xEDB88320 on first use."
+  (or *crc-table*
       (let ((table (make-array 256)))
         (dotimes (n 256)
           (let ((c n))
             (dotimes (k 8) (setq c (if (logtest c 1) (logxor #xEDB88320 (ash c -1)) (ash c -1))))
             (setf (svref table n) c)))
-        (setq %*crc-table* table))))
+        (setq *crc-table* table))))
 
 (defun call-with-runlight (state function)
   "Calls FUNCTION with the running thread's runlight showing STATE (0 user, 2 I/O; D83), then
@@ -47,16 +53,16 @@ restores the thread's state.  Drivers call it around a request."
   "The CRC-32 of COUNT bytes of memory at ADDRESS, read in place (the kernel's routine)."
   (%kernel-crc32 address count))
 
-(defun %crc32 (bytes &optional (start 0) (end (length bytes)))
+(defun crc32 (bytes &optional (start 0) (end (length bytes)))
   "The CRC-32 of BYTES from START below END.  For an (UNSIGNED-BYTE 8) array that is not displaced, the
 kernel's routine over its data, the octet vector, in place (natively, much faster than this loop,
 which serves other vectors)."
   (unless (<= 0 start end (length bytes))
     (error "The bounds ~S and ~S are not within a vector of length ~D." start end (length bytes)))
-  (let ((data (and (%array-p bytes) (null (%array-displaced-to bytes)) (%array-data bytes))))
-    (if (and data (%octets-p data))
+  (let ((data (and (array-header-p bytes) (null (array-header-displaced-to bytes)) (array-header-data bytes))))
+    (if (and data (octets-p data))
         (%octets-crc32 data start end)
-        (let ((table (%crc-table)) (c #xFFFFFFFF))
+        (let ((table (crc-table)) (c #xFFFFFFFF))
           (do ((i start (+ i 1))) ((>= i end))
             (setq c (logxor (svref table (logand (logxor c (aref bytes i)) 255)) (ash c -8))))
           (logxor c #xFFFFFFFF)))))
@@ -64,13 +70,15 @@ which serves other vectors)."
 ;;; ---- the boot information block: +0 magic "DJOSBOOT", +8 version, +16 base and +24 length of the
 ;;; bundle staged from the boot volume, +32 its CRC-32, +40 flags (bit 0: present)
 
-(defun %boot-info-valid-p ()
-  (string= (%memory-string (%boot-info) 8) "DJOSBOOT"))
+(defun boot-info-valid-p ()
+  "Test whether the kernel's boot information block starts with the eight-byte DJOSBOOT
+signature."
+  (string= (%memory-string (boot-info-address) 8) "DJOSBOOT"))
 
-(defun %staged-bundle ()
+(defun staged-bundle ()
   "The address and length of the bundle the UEFI stage read from the boot volume, or NIL."
-  (let ((info (%boot-info)))
-    (and (%boot-info-valid-p)
+  (let ((info (boot-info-address)))
+    (and (boot-info-valid-p)
          (logtest (%memory-word (+ info 40)) 1)
          (plusp (%memory-word (+ info 24)))
          (values (%memory-word (+ info 16)) (%memory-word (+ info 24))))))
@@ -79,10 +87,10 @@ which serves other vectors)."
   "Reports the state the cold boot left (the boot information block and what it staged); T when the
 block is valid.  The cold boot itself (UEFI stage, kernel, the runtime's cold load) has run by the
 time any Lisp code does."
-  (cond ((not (%boot-info-valid-p))
+  (cond ((not (boot-info-valid-p))
          (format t "~&DJOS: cold boot: no boot information block~%")
          nil)
-        (t (multiple-value-bind (address length) (%staged-bundle)
+        (t (multiple-value-bind (address length) (staged-bundle)
              (if address
                  (format t "~&DJOS: cold boot complete; initrd of ~D bytes staged at #x~X~%" length address)
                  (format t "~&DJOS: cold boot complete; nothing staged~%")))
@@ -91,12 +99,12 @@ time any Lisp code does."
 ;;; ---- the initrd: "DJOSINRD", u32 version 1, u32 file count, then per file u32 name length,
 ;;; u32 data length, the name, the data, and zeros to a multiple of 8 bytes
 
-(defun %initrd-files ()
+(defun initrd-files ()
   "The files of the staged initrd: a list of (name address length)."
-  (multiple-value-bind (base length) (%staged-bundle)
+  (multiple-value-bind (base length) (staged-bundle)
     (unless base (error "No initrd was staged from the boot volume."))
     (unless (string= (%memory-string base 8) "DJOSINRD") (error "The staged bundle is not an initrd."))
-    (let ((info (%boot-info)))
+    (let ((info (boot-info-address)))
       (unless (= (%memory-crc32 base length) (%mem-ref32 (+ info 32)))
         (error "The initrd fails its CRC-32.")))
     (let ((count (%mem-ref32 (+ base 12))) (p (+ base 16)) (files '()))
@@ -108,36 +116,38 @@ time any Lisp code does."
           (push (list name data data-length) files)
           (setq p (+ base (* 8 (ceiling (- (+ data data-length) base) 8)))))))))
 
-(defun %run-initrd-script (name)
+(defun run-initrd-script (name)
   "Reads and evaluates, form by form in COMMON-LISP-USER, the initrd file NAME (the boot script)."
-  (let ((file (find name (%initrd-files) :key #'first :test #'string=)))
+  (let ((file (find name (initrd-files) :key #'first :test #'string=)))
     (unless file (error "The initrd holds no ~A." name))
     (with-input-from-string (in (%memory-string (second file) (third file)))
       (let ((*package* (find-package "COMMON-LISP-USER")) (eof (list nil)))
         (do ((form (read in nil eof) (read in nil eof))) ((eq form eof) t)
           (eval form))))))
 
-(defun %binary-file-name-p (name)
+(defun binary-file-name-p (name)
+  "Recognize a final .fasl extension in NAME without regard to case."
   (let ((dot (position #\. name :from-end t)))
     (and dot (string-equal (subseq name (+ dot 1)) "fasl"))))
 
-(defun %file-bytes (filespec)
-  "The contents of the binary file FILESPEC on the volume in memory."
-  (let ((entry (%file-entry filespec)))
+(defun file-bytes (filespec)
+  "Return the stored contents of FILESPEC, signalling FILE-ERROR if the file is absent."
+  (let ((entry (file-entry filespec)))
     (unless entry (error 'file-error :pathname filespec))
     (car entry)))
 
-(defun %write-file-bytes (filespec bytes)
-  (%store-file (%file-key filespec) bytes)
-  (parse-namestring (%file-key filespec)))
+(defun write-file-bytes (filespec bytes)
+  "Store BYTES under FILESPEC's file key and return the pathname parsed from that key."
+  (store-file (file-key filespec) bytes)
+  (parse-namestring (file-key filespec)))
 
-(defvar %*genesis-modules* 0
+(defvar *genesis-modules* 0
   "In a genesis boot (genesis.lisp), the address of the DMA table of the modules genesis loaded: word
 0 the count, then the data address of each; otherwise 0.")
 
-(defun %genesis-loaded-p (address)
+(defun genesis-loaded-p (address)
   "True when genesis loaded the initrd file whose data is at ADDRESS."
-  (let ((table %*genesis-modules*))
+  (let ((table *genesis-modules*))
     (and (plusp table)
          (dotimes (i (%mem-ref32 table) nil)
            (when (= (%memory-word (+ table (* 8 (+ i 1)))) address) (return t))))))
@@ -148,58 +158,62 @@ bytes, others as text), then FASLOADs each .fasl file, in order.  The .fasl file
 (genesis.lisp) are neither installed nor loaded again.  Returns the namestrings of the modules it
 loaded."
   (let ((modules '()))
-    (dolist (file (%initrd-files))
+    (dolist (file (initrd-files))
       (destructuring-bind (name address length) file
         ;; a module genesis loaded is not installed again: its code is in place already
-        (unless (and (%binary-file-name-p name) (%genesis-loaded-p address))
-          (setf (gethash (%file-key name) %*files*)
-                (cons (if (%binary-file-name-p name) (%memory-bytes address length) (%memory-string address length))
-                      (setq %*file-clock* (+ %*file-clock* 1))))
+        (unless (and (binary-file-name-p name) (genesis-loaded-p address))
+          (setf (gethash (file-key name) *files*)
+                (cons (if (binary-file-name-p name) (%memory-bytes address length) (%memory-string address length))
+                      (setq *file-clock* (+ *file-clock* 1))))
           (when verbose (format t "~&DJOS: initrd: ~A, ~D bytes~%" name length))
-          (when (%binary-file-name-p name) (push name modules)))))
+          (when (binary-file-name-p name) (push name modules)))))
     (dolist (module (reverse modules))
       (fasload module :verbose verbose))
     (reverse modules)))
 
 ;;; ---- the run-time linker
 
-(defun %signed32 (n) (if (>= n #x80000000) (- n #x100000000) n))
+(defun signed32 (n)
+  "Interpret the unsigned 32-bit word N as a signed two's-complement integer."
+  (if (>= n #x80000000) (- n #x100000000) n))
 
-(defun %coff-symbol-name (bytes symbol strings)
-  (if (= (%u32 bytes symbol) 0)
-      (let* ((start (+ strings (%u32 bytes (+ symbol 4))))
+(defun coff-symbol-name (bytes symbol strings)
+  "Decode the COFF name at SYMBOL in BYTES, either inline in eight bytes or via an offset from
+the string table at STRINGS."
+  (if (= (little-endian-u32 bytes symbol) 0)
+      (let* ((start (+ strings (little-endian-u32 bytes (+ symbol 4))))
              (end (position 0 bytes :start start)))
         (map 'string #'code-char (subseq bytes start end)))
       (let ((end (or (position 0 bytes :start symbol :end (+ symbol 8)) (+ symbol 8))))
         (map 'string #'code-char (subseq bytes symbol end)))))
 
-(defvar %*name-scratch* nil "A DMA page for passing names to the kernel's RESOLVE-NAME.")
+(defvar *name-scratch* nil "A DMA page for passing names to the kernel's RESOLVE-NAME.")
 
-(defun %kernel-resolve (name)
+(defun kernel-resolve (name)
   "The address of the kernel export or boot-linked function NAME, or 0."
-  (let ((scratch (or %*name-scratch* (setq %*name-scratch* (%dma-allocate 4096)))))
+  (let ((scratch (or *name-scratch* (setq *name-scratch* (%dma-allocate 4096)))))
     (when (zerop scratch) (error "The DMA pool is exhausted."))
     (when (>= (length name) 4095) (error "Symbol name too long: ~A" name))
     (dotimes (i (length name)) (%mem-set8 (+ scratch i) (char-code (char name i))))
     (%mem-set8 (+ scratch (length name)) 0)
-    (%resolve-name scratch)))
+    (genesis-resolve-name scratch)))
 
-(defun %link-unit (bytes start &optional (length (- (length bytes) start)))
+(defun link-unit (bytes start &optional (length (- (length bytes) start)))
   "Links the COFF object of a CLC unit at START in BYTES, LENGTH bytes long: its code goes to the DMA
 pool's code memory (written through its alias, D108); returns the address of its entry (its first
 external .text symbol).  The unit is recorded in
 the unit table (genesis.lisp) with a copy of the object in the DMA pool, so that an image can link
 its code again (D65)."
-  (unless (= (%u16 bytes start) #x8664) (error "FASL member is not an x86-64 COFF object."))
-  (unless (= (%u16 bytes (+ start 2)) 1) (error "FASL member has more than one section."))
-  (let* ((symbols (+ start (%u32 bytes (+ start 8))))
-         (symbol-count (%u32 bytes (+ start 12)))
+  (unless (= (u16 bytes start) #x8664) (error "FASL member is not an x86-64 COFF object."))
+  (unless (= (u16 bytes (+ start 2)) 1) (error "FASL member has more than one section."))
+  (let* ((symbols (+ start (little-endian-u32 bytes (+ start 8))))
+         (symbol-count (little-endian-u32 bytes (+ start 12)))
          (strings (+ symbols (* 18 symbol-count)))
          (section (+ start 20))
-         (size (%u32 bytes (+ section 16)))
-         (raw (+ start (%u32 bytes (+ section 20))))
-         (relocations (+ start (%u32 bytes (+ section 24))))
-         (relocation-count (%u16 bytes (+ section 32)))
+         (size (little-endian-u32 bytes (+ section 16)))
+         (raw (+ start (little-endian-u32 bytes (+ section 20))))
+         (relocations (+ start (little-endian-u32 bytes (+ section 24))))
+         (relocation-count (u16 bytes (+ section 32)))
          (code (%code-allocate (+ size 16)))
          (alias #.djos-constants:+code-alias-base+)
          (resolved (make-hash-table :test 'equal)))
@@ -207,39 +221,39 @@ its code again (D65)."
     (dotimes (i size) (%mem-set8 (+ alias code i) (aref bytes (+ raw i))))
     (dotimes (k relocation-count)
       (let* ((r (+ relocations (* 10 k)))
-             (place (+ code (%u32 bytes r)))
-             (symbol (+ symbols (* 18 (%u32 bytes (+ r 4)))))
-             (target (if (= (%u16 bytes (+ symbol 12)) 0)
-                         (let ((name (%coff-symbol-name bytes symbol strings)))
+             (place (+ code (little-endian-u32 bytes r)))
+             (symbol (+ symbols (* 18 (little-endian-u32 bytes (+ r 4)))))
+             (target (if (= (u16 bytes (+ symbol 12)) 0)
+                         (let ((name (coff-symbol-name bytes symbol strings)))
                            (or (gethash name resolved)
-                               (let ((address (%kernel-resolve name)))
+                               (let ((address (kernel-resolve name)))
                                  (when (zerop address) (error "FASL: unresolved symbol ~A" name))
                                  (setf (gethash name resolved) address))))
-                         (+ code (%u32 bytes (+ symbol 8)))))
-             (value (+ (%signed32 (%mem-ref32 place)) (- target (+ place 4)))))
-        (unless (= (%u16 bytes (+ r 8)) 4) (error "FASL: unsupported relocation type ~D" (%u16 bytes (+ r 8))))
+                         (+ code (little-endian-u32 bytes (+ symbol 8)))))
+             (value (+ (signed32 (%mem-ref32 place)) (- target (+ place 4)))))
+        (unless (= (u16 bytes (+ r 8)) 4) (error "FASL: unsupported relocation type ~D" (u16 bytes (+ r 8))))
         (unless (<= (- (ash 1 31)) value (- (ash 1 31) 1)) (error "FASL: relocation out of range"))
         (%mem-set32 (+ alias place) (logand value #xFFFFFFFF))))
     (let ((object (%dma-allocate length)))
       (when (zerop object) (error "The DMA pool is exhausted (~D bytes of a unit's object)." length))
       (dotimes (i length) (%mem-set8 (+ object i) (aref bytes (+ start i))))
-      (%genesis-record-unit code size object length))
+      (genesis-record-unit code size object length))
     (dotimes (k symbol-count (error "FASL member defines no external symbol."))
       (let ((symbol (+ symbols (* 18 k))))
-        (when (and (= (%u16 bytes (+ symbol 12)) 1) (= (aref bytes (+ symbol 16)) 2))
-          (return (+ code (%u32 bytes (+ symbol 8)))))))))
+        (when (and (= (u16 bytes (+ symbol 12)) 1) (= (aref bytes (+ symbol 16)) 2))
+          (return (+ code (little-endian-u32 bytes (+ symbol 8)))))))))
 
-(defun %fasl-frames (bytes)
+(defun fasl-frames (bytes)
   "The (start . length) of each member of the bundle BYTES, checked."
   (let ((i 0) (n (length bytes)) (index 0) (frames '()))
     (do () ((>= i n) (nreverse frames))
-      (unless (and (<= (+ i #.djos-constants:+lfb-header-bytes+) n) (= (%u32 bytes i) #.djos-constants:+lfb-magic+))
+      (unless (and (<= (+ i #.djos-constants:+lfb-header-bytes+) n) (= (little-endian-u32 bytes i) #.djos-constants:+lfb-magic+))
         (error "FASL: bad frame at ~D" i))
-      (let ((length (%u32 bytes (+ i #.djos-constants:+lfb-length+))))
+      (let ((length (little-endian-u32 bytes (+ i #.djos-constants:+lfb-length+))))
         (unless (<= (+ i #.djos-constants:+lfb-header-bytes+ length) n) (error "FASL: truncated member ~D" index))
-        (unless (= (%u32 bytes (+ i #.djos-constants:+lfb-index+)) index) (error "FASL: member ~D out of order" index))
-        (unless (= (%crc32 bytes (+ i #.djos-constants:+lfb-header-bytes+) (+ i #.djos-constants:+lfb-header-bytes+ length))
-                   (%u32 bytes (+ i #.djos-constants:+lfb-crc+)))
+        (unless (= (little-endian-u32 bytes (+ i #.djos-constants:+lfb-index+)) index) (error "FASL: member ~D out of order" index))
+        (unless (= (crc32 bytes (+ i #.djos-constants:+lfb-header-bytes+) (+ i #.djos-constants:+lfb-header-bytes+ length))
+                   (little-endian-u32 bytes (+ i #.djos-constants:+lfb-crc+)))
           (error "FASL: member ~D fails its CRC-32" index))
         (push (cons (+ i #.djos-constants:+lfb-header-bytes+) length) frames)
         (setq i (+ i #.djos-constants:+lfb-header-bytes+ length) index (+ index 1))))))
@@ -252,27 +266,26 @@ its code again (D65)."
     (flet ((u32 (v) (dotimes (k 4) (setf (aref out i) (ldb (byte 8 (* 8 k)) v)) (setq i (+ i 1)))))
       (let ((index 0))
         (dolist (m members out)
-          (u32 #.djos-constants:+lfb-magic+) (u32 (length m)) (u32 index) (u32 (%crc32 m))
+          (u32 #.djos-constants:+lfb-magic+) (u32 (length m)) (u32 index) (u32 (crc32 m))
           (replace out m :start1 i)
           (setq i (+ i (length m)) index (+ index 1)))))))
 
 (defun fasload (filespec &key (verbose t))
-  "Loads the native FASL FILESPEC from the volume in memory: links each member and runs its toplevel
-forms.  Returns T."
-  (let ((bytes (%file-bytes filespec)))
+  "Link each member of native FASL FILESPEC and run its toplevel forms. Return T."
+  (let ((bytes (file-bytes filespec)))
     (when (stringp bytes) (error "~A is not a native FASL." filespec))
-    (%fasload-octets bytes)
+    (fasload-octets bytes)
     (when verbose (format t "~&DJOS: fasloaded ~A, ~D bytes~%" filespec (length bytes)))
     t))
 
-(defun %fasload-octets (bytes)
+(defun fasload-octets (bytes)
   "Links each member of the native FASL BYTES and runs its toplevel forms."
-  (dolist (frame (%fasl-frames bytes))
-    (%call-unit-entry (%link-unit bytes (car frame) (cdr frame)))))
+  (dolist (frame (fasl-frames bytes))
+    (%call-unit-entry (link-unit bytes (car frame) (cdr frame)))))
 
 (defun fasl-binary-equal (a b)
-  "True when the files A and B on the volume in memory hold the same bytes."
-  (let ((x (%file-bytes a)) (y (%file-bytes b)))
+  "True when the binary files A and B have equal lengths and identical bytes."
+  (let ((x (file-bytes a)) (y (file-bytes b)))
     (and (= (length x) (length y))
          (dotimes (i (length x) t)
            (unless (= (aref x i) (aref y i)) (return nil))))))
@@ -283,44 +296,55 @@ forms.  Returns T."
 ;;; written in Common Lisp: the SynIC with message slot 2 polled, INITIATE_CONTACT, the offers, a GPADL
 ;;; for the rings, OPENCHANNEL, then synth-kbd protocol 1.0.
 
-(defvar %*hv-hypercall* 0 "The hypercall page.")
-(defvar %*hv-input* 0 "The hypercall input page: a posted message is built at +16.")
-(defvar %*hv-simp* 0 "The SynIC message page.")
-(defvar %*hv-message* 0 "A copy of the last message received.")
-(defvar %*hv-monitor* 0 "The two monitor pages.")
-(defvar %*hv-connection* 0 "The connection ID for messages to the host.")
-(defvar %*hv-next-gpadl* 1)
-(defvar %*hv-gpadl-problem* nil
-  "Why the last %HV-GPADL failed: a string, or NIL.")
-(defvar %*hv-keyboard* nil "The keyboard's offer, (child relid . connection ID), once seen.")
-(defvar %*hv-offers* '()
+(defvar *hv-hypercall* 0 "The hypercall page.")
+(defvar *hv-input* 0 "The hypercall input page: a posted message is built at +16.")
+(defvar *hv-simp* 0 "The SynIC message page.")
+(defvar *hv-message* 0 "A copy of the last message received.")
+(defvar *hv-monitor* 0 "The two monitor pages.")
+(defvar *hv-connection* 0 "The connection ID for messages to the host.")
+(defvar *hv-next-gpadl* 1
+  "Next handle to assign when registering a guest physical address descriptor list with VMBus.")
+(defvar *hv-gpadl-problem* nil
+  "Why the last HV-GPADL failed: a string, or NIL.")
+(defvar *hv-keyboard* nil "The keyboard's offer, (child relid . connection ID), once seen.")
+(defvar *hv-offers* '()
   "The VMBus offers, each (class-octets child-relid connection-id sub-channel-index); class-octets is
 the interface class GUID as its 16 bytes.")
-(defvar %*hv-siefp* 0 "The SynIC event flags page (SIEFP).")
-(defvar %*hv-keyboard-rings* nil "The synthetic keyboard's channel rings once it is attached.")
-(defvar %*vmbus-state* :unknown "T once %VMBUS-START has connected, NIL if it could not.")
+(defvar *hv-siefp* 0 "The SynIC event flags page (SIEFP).")
+(defvar *hv-keyboard-rings* nil "The synthetic keyboard's channel rings once it is attached.")
+(defvar *vmbus-state* :unknown "T once VMBUS-START has connected, NIL if it could not.")
 
-(defparameter %+vkbd-class+ '(#x6D #xAD #x12 #xF9 #x17 #x2B #xEA #x48 #xBD #x65 #xF9 #x27 #xA6 #x1C #x76 #x84)
+(defparameter +vkbd-class+ '(#x6D #xAD #x12 #xF9 #x17 #x2B #xEA #x48 #xBD #x65 #xF9 #x27 #xA6 #x1C #x76 #x84)
   "The keyboard's interface class F912AD6D-2B17-48EA-BD65-F927A61C7684, as bytes.")
 
-(defun %hv-msr (n) (+ #x40000000 n))
-(defun %mem-set64 (a v) (%mem-set32 a (logand v #xFFFFFFFF)) (%mem-set32 (+ a 4) (logand (ash v -32) #xFFFFFFFF)))
-(defun %mem-zero (a n) (dotimes (i n) (%mem-set8 (+ a i) 0)))
-(defun %mem-move (to from n) (dotimes (i n) (%mem-set8 (+ to i) (%mem-ref8 (+ from i)))))
+(defun hv-msr (n)
+  "Translate Hyper-V register offset N to its synthetic MSR number."
+  (+ #x40000000 n))
+(defun %mem-set64 (a v)
+  "Write the low 64 bits of V to memory at A as two 32-bit stores, low half first."
+  (%mem-set32 a (logand v #xFFFFFFFF)) (%mem-set32 (+ a 4) (logand (ash v -32) #xFFFFFFFF)))
+(defun %mem-zero (a n)
+  "Clear N consecutive bytes of memory starting at A."
+  (dotimes (i n) (%mem-set8 (+ a i) 0)))
+(defun %mem-move (to from n)
+  "Copy N bytes from FROM to TO in increasing address order, without compensating for overlap."
+  (dotimes (i n) (%mem-set8 (+ to i) (%mem-ref8 (+ from i)))))
 
-(defun %hv-page (bytes)
+(defun hv-page (bytes)
+  "Reserve BYTES of DMA memory for Hyper-V and return its address, signalling an error on
+exhaustion."
   (let ((a (%dma-allocate bytes)))
     (when (zerop a) (error "The DMA pool is exhausted."))
     a))
 
-(defun %hv-code-page ()
+(defun hv-code-page ()
   "A page of code memory (D108: read-only and executable), for the hypercall page the hypervisor fills
 with its own code: DMA pages are no-execute."
   (let ((a (%code-allocate #.(* 2 djos-constants:+hw-page-bytes+))))
     (when (zerop a) (error "The DMA pool has no room for the hypercall page."))
     (logand (+ a #.djos-constants:+hw-page-mask+) (lognot #.djos-constants:+hw-page-mask+))))
 
-(defun %hyperv-p ()
+(defun hyperv-p ()
   "True on a Microsoft hypervisor with the SynIC and hypercall MSRs."
   (and (logbitp 31 (%cpuid 1 0 2))
        (= (%cpuid #x40000000 0 1) #x7263694D)        ; "Micr"
@@ -329,160 +353,164 @@ with its own code: DMA pages are no-execute."
        (= (%cpuid #x40000001 0 0) #x31237648)        ; "Hv#1"
        (= (logand (%cpuid #x40000003 0 0) 36) 36)))
 
-(defun %hv-hardware ()
+(defun hv-hardware ()
   "The guest OS ID, the hypercall page and the SynIC (SINT2 unmasked, polled); true if the hypercall
 page is enabled."
-  (setq %*hv-hypercall* (%hv-code-page)
-        %*hv-input* (%hv-page #.djos-constants:+hw-page-bytes+)
-        %*hv-simp* (%hv-page #.djos-constants:+hw-page-bytes+)
-        %*hv-message* (%hv-page #.djos-constants:+hw-page-bytes+)
-        %*hv-monitor* (%hv-page #.(* 2 djos-constants:+hw-page-bytes+)))
-  (let ((siefp (%hv-page #.djos-constants:+hw-page-bytes+)))
-    (setq %*hv-siefp* siefp)
-    (%wrmsr (%hv-msr 1) 0 0)
-    (%wrmsr (%hv-msr 0) #xC4000000 1)                 ; open source, OS type #x44 ("D")
-    (%wrmsr (%hv-msr 1) 0 (logior %*hv-hypercall* 1))
-    (%wrmsr (%hv-msr 128) 0 0)                        ; SCONTROL off while set up
-    (%wrmsr (%hv-msr 131) 0 (logior %*hv-simp* 1))    ; SIMP
-    (%wrmsr (%hv-msr 130) 0 (logior siefp 1))         ; SIEFP
-    (%wrmsr (%hv-msr 146) 0 (logior 48 (ash 1 17)))   ; SINT2: vector #x30, auto-EOI
-    (%wrmsr (%hv-msr 128) 0 1)
-    (logbitp 0 (%rdmsr-lo (%hv-msr 1)))))
+  (setq *hv-hypercall* (hv-code-page)
+        *hv-input* (hv-page #.djos-constants:+hw-page-bytes+)
+        *hv-simp* (hv-page #.djos-constants:+hw-page-bytes+)
+        *hv-message* (hv-page #.djos-constants:+hw-page-bytes+)
+        *hv-monitor* (hv-page #.(* 2 djos-constants:+hw-page-bytes+)))
+  (let ((siefp (hv-page #.djos-constants:+hw-page-bytes+)))
+    (setq *hv-siefp* siefp)
+    (%wrmsr (hv-msr 1) 0 0)
+    (%wrmsr (hv-msr 0) #xC4000000 1)                 ; open source, OS type #x44 ("D")
+    (%wrmsr (hv-msr 1) 0 (logior *hv-hypercall* 1))
+    (%wrmsr (hv-msr 128) 0 0)                        ; SCONTROL off while set up
+    (%wrmsr (hv-msr 131) 0 (logior *hv-simp* 1))    ; SIMP
+    (%wrmsr (hv-msr 130) 0 (logior siefp 1))         ; SIEFP
+    (%wrmsr (hv-msr 146) 0 (logior 48 (ash 1 17)))   ; SINT2: vector #x30, auto-EOI
+    (%wrmsr (hv-msr 128) 0 1)
+    (logbitp 0 (%rdmsr-lo (hv-msr 1)))))
 
-(defun %hv-message-start (type)
-  (let ((p (+ %*hv-input* 16))) (%mem-zero p 240) (%mem-set32 p type) p))
+(defun hv-message-start (type)
+  "Clear the 240-byte message area in the hypercall input page, write TYPE and return the message
+address."
+  (let ((p (+ *hv-input* 16))) (%mem-zero p 240) (%mem-set32 p type) p))
 
-(defun %hv-post (connection size)
+(defun hv-post (connection size)
   "HvPostMessage of the message built at the input page + 16: its status (0 = success).  While the
 host's message buffers are full (HV_STATUS_INSUFFICIENT_BUFFERS, 19) it tries again, a clock tick
 apart, for up to two seconds, as Linux's vmbus_post_msg backs off: a burst of messages, such as a
 large GPADL's bodies, can fill them."
-  (let ((in %*hv-input*)
+  (let ((in *hv-input*)
         (deadline (+ (get-internal-real-time) (* 2 internal-time-units-per-second))))
     (%mem-set32 in connection) (%mem-set32 (+ in 4) 0) (%mem-set32 (+ in 8) 1) (%mem-set32 (+ in 12) size)
-    (do ((status (%hypercall %*hv-hypercall* 92 in 0) (%hypercall %*hv-hypercall* 92 in 0)))
+    (do ((status (%hypercall *hv-hypercall* 92 in 0) (%hypercall *hv-hypercall* 92 in 0)))
         ((not (and (= status 19) (< (get-internal-real-time) deadline))) status)
       (let ((now (get-internal-real-time)))
         (do () ((/= (get-internal-real-time) now)))))))
 
-(defun %hv-receive (&optional (seconds 1))
-  "The next VMBus message (SIMP slot 2) copied to %*HV-MESSAGE*: its type, or 0 after SECONDS."
-  (let ((slot (+ %*hv-simp* 512))
+(defun hv-receive (&optional (seconds 1))
+  "The next VMBus message (SIMP slot 2) copied to *HV-MESSAGE*: its type, or 0 after SECONDS."
+  (let ((slot (+ *hv-simp* 512))
         (deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
     (do () ((not (zerop (%mem-ref32 slot))))
-      (when (> (get-internal-real-time) deadline) (return-from %hv-receive 0)))
+      (when (> (get-internal-real-time) deadline) (return-from hv-receive 0)))
     (let ((pending (logand (%mem-ref8 (+ slot 5)) 1)))
-      (%mem-move %*hv-message* (+ slot 16) 240)
+      (%mem-move *hv-message* (+ slot 16) 240)
       (%mem-set32 slot 0)
-      (%mfence)
-      (when (= pending 1) (%wrmsr (%hv-msr 132) 0 0))  ; EOM: deliver the next one
-      (%mem-ref32 %*hv-message*))))
+      (mfence)
+      (when (= pending 1) (%wrmsr (hv-msr 132) 0 0))  ; EOM: deliver the next one
+      (%mem-ref32 *hv-message*))))
 
-(defun %hv-expect (type &optional (seconds 1))
-  "Waits for a message of TYPE, noting the keyboard's offer if one arrives meanwhile; T or NIL (no
+(defun hv-expect (type &optional (seconds 1))
+  "Waits for a message of TYPE, recording channel offers that arrive meanwhile; T or NIL (no
 message for SECONDS)."
-  (do ((got (%hv-receive seconds) (%hv-receive seconds))) ((= got type) t)
+  (do ((got (hv-receive seconds) (hv-receive seconds))) ((= got type) t)
     (cond ((= got 0) (return nil))
           ((= got 1)                                       ; OFFERCHANNEL
-           (let ((m %*hv-message*))
+           (let ((m *hv-message*))
              (push (list (let ((class '()))
                            (dotimes (i 16 (nreverse class)) (push (%mem-ref8 (+ m 8 i)) class)))
                          (%mem-ref32 (+ m 184)) (%mem-ref32 (+ m 192)) (%mem-ref16 (+ m 180)))
-                   %*hv-offers*)
-             (when (and (do ((bs %+vkbd-class+ (cdr bs)) (i 8 (+ i 1))) ((endp bs) t)
+                   *hv-offers*)
+             (when (and (do ((bs +vkbd-class+ (cdr bs)) (i 8 (+ i 1))) ((endp bs) t)
                           (unless (= (%mem-ref8 (+ m i)) (car bs)) (return nil)))
                         (zerop (%mem-ref16 (+ m 180))))
-               (setq %*hv-keyboard* (cons (%mem-ref32 (+ m 184)) (%mem-ref32 (+ m 192))))))))))
+               (setq *hv-keyboard* (cons (%mem-ref32 (+ m 184)) (%mem-ref32 (+ m 192))))))))))
 
-(defun %hv-contact (version)
+(defun hv-contact (version)
   "INITIATE_CONTACT for VERSION: T if accepted, NIL if refused, :NONE if nothing answers."
-  (let ((p (%hv-message-start 14)))
+  (let ((p (hv-message-start 14)))
     (%mem-set32 (+ p 8) version)
     (%mem-set8 (+ p 16) 2)                                 ; message SINT
-    (%mem-set64 (+ p 24) %*hv-monitor*)
-    (%mem-set64 (+ p 32) (+ %*hv-monitor* #.djos-constants:+hw-page-bytes+))
-    (cond ((/= (%hv-post 4 40) 0) :none)
-          ((not (%hv-expect 15)) :none)
-          ((zerop (%mem-ref8 (+ %*hv-message* 8))) nil)
-          (t (setq %*hv-connection* (%mem-ref32 (+ %*hv-message* 12))) t))))
+    (%mem-set64 (+ p 24) *hv-monitor*)
+    (%mem-set64 (+ p 32) (+ *hv-monitor* #.djos-constants:+hw-page-bytes+))
+    (cond ((/= (hv-post 4 40) 0) :none)
+          ((not (hv-expect 15)) :none)
+          ((zerop (%mem-ref8 (+ *hv-message* 8))) nil)
+          (t (setq *hv-connection* (%mem-ref32 (+ *hv-message* 12))) t))))
 
-(defun %hv-connect ()
+(defun hv-connect ()
+  "Try VMBus versions 5.3 through 5.0 in descending order. Retry once after UNLOAD if all are
+refused. Return true on acceptance."
   (let ((versions '(#x50003 #x50002 #x50001 #x50000)))
     (flet ((try () (dolist (v versions nil)
-                     (let ((r (%hv-contact v)))
+                     (let ((r (hv-contact v)))
                        (when (eq r :none) (return :none))
                        (when r (return t))))))
       (let ((r (try)))
         (cond ((eq r t) t)
               ((eq r :none) nil)
-              (t (%hv-message-start 16) (%hv-post 4 8) (%hv-expect 17)   ; UNLOAD, then again
+              (t (hv-message-start 16) (hv-post 4 8) (hv-expect 17)   ; UNLOAD, then again
                  (eq (try) t)))))))
 
-(defun %hv-gpadl (relid address pages)
-  "A GPADL for PAGES pages at ADDRESS: its handle, or 0, and then %*HV-GPADL-PROBLEM* says why.  It
+(defun hv-gpadl (relid address pages)
+  "A GPADL for PAGES pages at ADDRESS: its handle, or 0, and then *HV-GPADL-PROBLEM* says why.  It
 stops at the first message the host does not take: a GPADL missing a body never completes."
-  (let ((handle %*hv-next-gpadl*) (p (%hv-message-start 8)) (first (min pages 26)) (k 0) (number 0))
-    (incf %*hv-next-gpadl*)
-    (setq %*hv-gpadl-problem* nil)
+  (let ((handle *hv-next-gpadl*) (p (hv-message-start 8)) (first (min pages 26)) (k 0) (number 0))
+    (incf *hv-next-gpadl*)
+    (setq *hv-gpadl-problem* nil)
     (%mem-set32 (+ p 8) relid)
     (%mem-set32 (+ p 12) handle)
     (%mem-set16 (+ p 16) (+ 8 (* 8 pages)))
     (%mem-set16 (+ p 18) 1)
     (%mem-set32 (+ p 20) (* pages #.djos-constants:+hw-page-bytes+))
     (do () ((>= k first)) (%mem-set64 (+ p 28 (* 8 k)) (+ (ash address -12) k)) (incf k))
-    (let ((status (%hv-post %*hv-connection* (+ 28 (* 8 first)))))
+    (let ((status (hv-post *hv-connection* (+ 28 (* 8 first)))))
       (do () ((not (and (zerop status) (< k pages))))
-        (let ((b (%hv-message-start 9)) (j 0))
+        (let ((b (hv-message-start 9)) (j 0))
           (%mem-set32 (+ b 8) number)
           (%mem-set32 (+ b 12) handle)
           (do () ((not (and (< j 28) (< k pages))))
             (%mem-set64 (+ b 16 (* 8 j)) (+ (ash address -12) k)) (incf j) (incf k))
-          (setq status (%hv-post %*hv-connection* (+ 16 (* 8 j))))
+          (setq status (hv-post *hv-connection* (+ 16 (* 8 j))))
           (incf number)))
       (cond ((/= status 0)
-             (setq %*hv-gpadl-problem* (format nil "the host did not take message ~D of ~D pages (status ~D)" number pages status))
+             (setq *hv-gpadl-problem* (format nil "the host did not take message ~D of ~D pages (status ~D)" number pages status))
              0)
-            ((not (%hv-expect 10 5))
-             (setq %*hv-gpadl-problem* (format nil "no GPADL_CREATED for ~D pages within 5 s" pages))
+            ((not (hv-expect 10 5))
+             (setq *hv-gpadl-problem* (format nil "no GPADL_CREATED for ~D pages within 5 s" pages))
              0)
-            ((/= (%mem-ref32 (+ %*hv-message* 12)) handle)
-             (setq %*hv-gpadl-problem* "GPADL_CREATED for another GPADL")
+            ((/= (%mem-ref32 (+ *hv-message* 12)) handle)
+             (setq *hv-gpadl-problem* "GPADL_CREATED for another GPADL")
              0)
-            ((/= (%mem-ref32 (+ %*hv-message* 16)) 0)
-             (setq %*hv-gpadl-problem* (format nil "GPADL refused, status ~D" (%mem-ref32 (+ %*hv-message* 16))))
+            ((/= (%mem-ref32 (+ *hv-message* 16)) 0)
+             (setq *hv-gpadl-problem* (format nil "GPADL refused, status ~D" (%mem-ref32 (+ *hv-message* 16))))
              0)
             (t handle)))))
 
-(defun %hv-open (relid)
+(defun hv-open (relid)
   "Opens channel RELID with rings of 1 + 16 pages each way: the address of the rings, or NIL."
-  (let* ((rings (%hv-page (* #.(* 2 djos-constants:+vkbd-ring-pages+) #.djos-constants:+hw-page-bytes+)))
-         (handle (%hv-gpadl relid rings #.(* 2 djos-constants:+vkbd-ring-pages+))))
+  (let* ((rings (hv-page (* #.(* 2 djos-constants:+vkbd-ring-pages+) #.djos-constants:+hw-page-bytes+)))
+         (handle (hv-gpadl relid rings #.(* 2 djos-constants:+vkbd-ring-pages+))))
     (unless (zerop handle)
-      (let ((p (%hv-message-start 5)))
+      (let ((p (hv-message-start 5)))
         (%mem-set32 (+ p 8) relid)
         (%mem-set32 (+ p 12) relid)
         (%mem-set32 (+ p 16) handle)
         (%mem-set32 (+ p 24) #.djos-constants:+vkbd-ring-pages+)                            ; the inbound ring's page offset
         ;; Inbound interrupt mask: polled until the keyboard is attached.
         (%mem-set32 (+ rings (* #.djos-constants:+vkbd-ring-pages+ #.djos-constants:+hw-page-bytes+) 8) 1)
-        (%hv-post %*hv-connection* 148)
-        (and (%hv-expect 6) (zerop (%mem-ref32 (+ %*hv-message* 16))) rings)))))
+        (hv-post *hv-connection* 148)
+        (and (hv-expect 6) (zerop (%mem-ref32 (+ *hv-message* 16))) rings)))))
 
-(defun %vkbd-negotiate (rings connection)
+(defun vkbd-negotiate (rings connection)
   "Sends the synth-kbd protocol request for version 1.0 and waits for the response: T if accepted."
   (let* ((out rings) (data (+ out #.djos-constants:+hw-page-bytes+)) (w (%mem-ref32 out))
          (in (+ rings (* #.djos-constants:+vkbd-ring-pages+ #.djos-constants:+hw-page-bytes+))))
-    (unless (zerop w) (return-from %vkbd-negotiate nil))   ; a fresh ring: the packet cannot wrap
+    (unless (zerop w) (return-from vkbd-negotiate nil))   ; a fresh ring: the packet cannot wrap
     ;; in-band data, payload at 16, 24 bytes, completion requested, transaction 1; then the trailer
     (%mem-set16 data 6) (%mem-set16 (+ data 2) 2) (%mem-set16 (+ data 4) 3) (%mem-set16 (+ data 6) 1)
     (%mem-set64 (+ data 8) 1)
     (%mem-set32 (+ data 16) 1)                              ; protocol request
     (%mem-set32 (+ data 20) #x10000)                        ; version 1.0
     (%mem-set64 (+ data 24) 0)
-    (%mfence)
+    (mfence)
     (%mem-set32 out 32)
-    (%mfence)
-    (%hypercall-fast %*hv-hypercall* (+ 93 (ash 1 16)) connection)   ; HvSignalEvent
+    (mfence)
+    (%hypercall-fast *hv-hypercall* (+ 93 (ash 1 16)) connection)   ; HvSignalEvent
     (let ((deadline (+ (get-internal-real-time) (* 2 internal-time-units-per-second))))
       (let poll ()
         (let ((read (%mem-ref32 (+ in 4))))
@@ -497,100 +525,100 @@ stops at the first message the host does not take: a GPADL missing a body never 
                 ((> (get-internal-real-time) deadline) nil)
                 (t (poll))))))))
 
-(defun %vmbus-start ()
+(defun vmbus-start ()
   "Under Hyper-V, connects to the VMBus once (the hypercall page, the SynIC, INITIATE_CONTACT) and
-collects the offers in %*HV-OFFERS*; T if connected.  Elsewhere, or when it fails, NIL."
-  (when (eq %*vmbus-state* :unknown)
-    (setq %*vmbus-state*
+collects the offers in *HV-OFFERS*; T if connected.  Elsewhere, or when it fails, NIL."
+  (when (eq *vmbus-state* :unknown)
+    (setq *vmbus-state*
           (handler-case
-              (and (%hyperv-p)
-                   (cond ((not (%hv-hardware)) (write-line "DJOS: VMBus: the hypercall page was not enabled") nil)
-                         ((not (%hv-connect)) (write-line "DJOS: VMBus: no connection") nil)
-                         (t (setq %*hv-keyboard* nil %*hv-offers* '())
-                            (%hv-message-start 3)                ; REQUESTOFFERS, then ALLOFFERS_DELIVERED
-                            (%hv-post %*hv-connection* 8)
-                            (%hv-expect 4)
-                            (setq %*hv-offers* (nreverse %*hv-offers*))
+              (and (hyperv-p)
+                   (cond ((not (hv-hardware)) (write-line "DJOS: VMBus: the hypercall page was not enabled") nil)
+                         ((not (hv-connect)) (write-line "DJOS: VMBus: no connection") nil)
+                         (t (setq *hv-keyboard* nil *hv-offers* '())
+                            (hv-message-start 3)                ; REQUESTOFFERS, then ALLOFFERS_DELIVERED
+                            (hv-post *hv-connection* 8)
+                            (hv-expect 4)
+                            (setq *hv-offers* (nreverse *hv-offers*))
                             t)))
             (error (e) (format t "~&DJOS: VMBus: ~A~%" e) nil))))
-  %*vmbus-state*)
+  *vmbus-state*)
 
-(defun %vmbus-keyboard-start ()
+(defun vmbus-keyboard-start ()
   "Under Hyper-V, opens the synthetic keyboard and hands it to the console; a no-op elsewhere.
 Never signals: the listener goes on with COM1 whatever happens."
   (handler-case
-      (when (%vmbus-start)
-        (let ((rings (and %*hv-keyboard* (%hv-open (car %*hv-keyboard*)))))
-          (cond ((null %*hv-keyboard*) (write-line "DJOS: VMBus: no keyboard offered"))
+      (when (vmbus-start)
+        (let ((rings (and *hv-keyboard* (hv-open (car *hv-keyboard*)))))
+          (cond ((null *hv-keyboard*) (write-line "DJOS: VMBus: no keyboard offered"))
                 ((null rings) (write-line "DJOS: VMBus: the keyboard channel did not open"))
-                ((not (%vkbd-negotiate rings (cdr %*hv-keyboard*)))
+                ((not (vkbd-negotiate rings (cdr *hv-keyboard*)))
                  (write-line "DJOS: VMBus keyboard: protocol 1.0 was refused"))
-                (t (%vkbd-attach (+ rings (* #.djos-constants:+vkbd-ring-pages+ #.djos-constants:+hw-page-bytes+))
+                (t (vkbd-attach (+ rings (* #.djos-constants:+vkbd-ring-pages+ #.djos-constants:+hw-page-bytes+))
                                  #.(1- djos-constants:+vkbd-data-bytes+))
-                   (setq %*hv-keyboard-rings* rings)
+                   (setq *hv-keyboard-rings* rings)
                    (write-line "DJOS: VMBus keyboard ready")))))
     (error (e) (format t "~&DJOS: VMBus keyboard: ~A~%" e))))
 
-(defun %console-interrupts-start ()
+(defun console-interrupts-start ()
   "Routes COM1's interrupt (ISA IRQ 4) through the I/O APIC to a vector of its own and has the UART
 interrupt when a byte arrives (D47; HAL.md 6.3, DRIVERS.md 5); the vector, or 0 without a scheduler
 or an I/O APIC.  The I/O APIC and IRQ 4's GSI come from the MADT (acpi.lisp, D51); without one, the
 I/O APIC is taken to be at #xFEC00000 with IRQ 4 on its pin 4, as on QEMU's q35 and Hyper-V."
-  (when (and (zerop %*console-vector*) (plusp (%interrupt-field #.(djos-constants:interrupt-offset :scheduler))))
-    (let ((vector (%allocate-vector)))
+  (when (and (zerop *console-vector*) (plusp (interrupt-field #.(djos-constants:interrupt-offset :scheduler))))
+    (let ((vector (allocate-vector)))
       (when (and (plusp vector)
                  (if (madt)
-                     (%route-isa-irq 4 vector)
+                     (route-isa-irq 4 vector)
                      (let* ((ioapic (%map-mmio #xFEC00000 #.djos-constants:+hw-page-bytes+))
                             (version (progn (%mem-set32 ioapic 1) (%mem-ref32 (+ ioapic 16)))))
                        (when (and (/= version #xFFFFFFFF) (> (logand (ash version -16) #xFF) 4))
                          (%mem-set32 ioapic #x19)
-                         (%mem-set32 (+ ioapic 16) (ash (%mem-ref32 (+ (%interrupt-field #.(djos-constants:interrupt-offset :cpu-base)) #.(djos-constants:cpu-offset :apic-id))) 24))
+                         (%mem-set32 (+ ioapic 16) (ash (%mem-ref32 (+ (interrupt-field #.(djos-constants:interrupt-offset :cpu-base)) #.(djos-constants:cpu-offset :apic-id))) 24))
                          ;; fixed, physical, active high, edge, unmasked
                          (%mem-set32 ioapic #x18) (%mem-set32 (+ ioapic 16) vector)
                          t))))
         (%io-out8 #x3FC (logior (%io-in8 #x3FC) 8))          ; MCR.OUT2 gates the UART's IRQ line
         (%io-out8 #x3F9 1)                                   ; IER: received data available
-        (setq %*console-vector* vector))))
-  %*console-vector*)
+        (setq *console-vector* vector))))
+  *console-vector*)
 
-(defvar %*keyboard-routed* nil
-  "True once the i8042's IRQ 1 counts on the console's vector (%KEYBOARD-INTERRUPTS-START).")
+(defvar *keyboard-routed* nil
+  "True once the i8042's IRQ 1 counts on the console's vector (KEYBOARD-INTERRUPTS-START).")
 
-(defun %i8042-wait (bit set)
+(defun i8042-wait (bit set)
   "Waits (bounded) until bit BIT of the i8042's status register is SET (T) or clear (NIL); true if it was."
   (dotimes (i 100000 nil)
     (when (eq (logbitp bit (%io-in8 #x64)) set) (return t))))
 
-(defun %keyboard-interrupts-start ()
+(defun keyboard-interrupts-start ()
   "Has the keyboards interrupt on the console's vector, so a key wakes the thread reading the
 console as COM1 does (D47; DRIVERS.md 5, 7a).  The Hyper-V synthetic keyboard: its channel's inbound
 ring is unmasked, so the host signals SINT2 when it adds a packet, and SINT2 is delivered on the
 console's vector; the reader clears the channel's event flag before each poll (D54).  The i8042: ISA IRQ 1 is routed through the MADT (D51) and the keyboard
 interrupt bit of its command byte is set.  Without COM1's vector, or a keyboard, nothing happens.
 :VMBUS or T if routed."
-  (when (and (not %*keyboard-routed*) (plusp %*console-vector*) %*hv-keyboard-rings*)
+  (when (and (not *keyboard-routed*) (plusp *console-vector*) *hv-keyboard-rings*)
     ;; the keyboard channel's event flag in SINT2's flags (the SIEFP page, 256 bytes per SINT)
-    (let ((relid (car %*hv-keyboard*)))
-      (setq %*console-event-flag* (cons (+ %*hv-siefp* 512 (* 4 (floor relid 32))) (ash 1 (mod relid 32)))))
-    (%mem-set32 (+ %*hv-keyboard-rings* (* #.djos-constants:+vkbd-ring-pages+ #.djos-constants:+hw-page-bytes+) 8) 0)
-    (%mfence)
-    (%wrmsr (%hv-msr 146) 0 (logior %*console-vector* (ash 1 17)))   ; SINT2: the vector, auto-EOI
-    (setq %*keyboard-routed* :vmbus))
-  (when (and (not %*keyboard-routed*) (plusp %*console-vector*) (madt) (/= (%io-in8 #x64) #xFF))
+    (let ((relid (car *hv-keyboard*)))
+      (setq *console-event-flag* (cons (+ *hv-siefp* 512 (* 4 (floor relid 32))) (ash 1 (mod relid 32)))))
+    (%mem-set32 (+ *hv-keyboard-rings* (* #.djos-constants:+vkbd-ring-pages+ #.djos-constants:+hw-page-bytes+) 8) 0)
+    (mfence)
+    (%wrmsr (hv-msr 146) 0 (logior *console-vector* (ash 1 17)))   ; SINT2: the vector, auto-EOI
+    (setq *keyboard-routed* :vmbus))
+  (when (and (not *keyboard-routed*) (plusp *console-vector*) (madt) (/= (%io-in8 #x64) #xFF))
     (dotimes (i 16) (unless (logbitp 0 (%io-in8 #x64)) (return)) (%io-in8 #x60))   ; pending bytes
-    (when (and (%i8042-wait 1 nil) (progn (%io-out8 #x64 #x20) (%i8042-wait 0 t)))
+    (when (and (i8042-wait 1 nil) (progn (%io-out8 #x64 #x20) (i8042-wait 0 t)))
       (let ((config (%io-in8 #x60)))
-        (when (and (%route-isa-irq 1 %*console-vector*) (%i8042-wait 1 nil))
+        (when (and (route-isa-irq 1 *console-vector*) (i8042-wait 1 nil))
           (%io-out8 #x64 #x60)
-          (when (%i8042-wait 1 nil)
+          (when (i8042-wait 1 nil)
             (%io-out8 #x60 (logior config 1))        ; bit 0: IRQ 1 on keyboard data; translation kept
-            (setq %*keyboard-routed* t))))))
-  %*keyboard-routed*)
+            (setq *keyboard-routed* t))))))
+  *keyboard-routed*)
 
 (defun quit ()
   "Leaves the listener."
-  (throw '%listener-quit nil))
+  (throw 'tcp-listener-state-quit nil))
 
 (defun reboot ()
   "Restarts the machine at once (a cold reset: UEFI ResetSystem, else the i8042's reset pulse).
@@ -598,11 +626,11 @@ Nothing is written back first: unmount volumes before."
   (%reset-system 0))
 
 (defun listener ()
-  "The read-eval-print loop on the console (COM1; streams.lisp): reads a form, evaluates it in
+  "The read-eval-print loop on the console (streams.lisp): reads a form, evaluates it in
 COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An unhandled error enters the
 interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets *, ** and *** and
 +, ++ and +++."
-  (%vmbus-keyboard-start)
+  (vmbus-keyboard-start)
   ;; DMA remapping where the machine has VT-d (iommu.lisp, D110, D112): devices then reach only the
   ;; DMA pool; silent without a DMAR table
   (when (fboundp 'iommu-start)
@@ -612,22 +640,22 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   (when (fboundp 'usb-start)
     (handler-case (funcall 'usb-start)
       (error (e) (format t "~&DJOS: USB: ~A~%" e))))
-  (%console-enable-input)
-  (%console-interrupts-start)
-  (%keyboard-interrupts-start)
+  (console-enable-input)
+  (console-interrupts-start)
+  (keyboard-interrupts-start)
   ;; the disks' FAT32 volumes (fat.lisp, D50), unmounted again when the listener ends
   (when (fboundp 'mount-disks)
     (handler-case (funcall 'mount-disks)
       (error (e) (format t "~&DJOS: mounting the disks: ~A~%" e))))
   (format t "~&DJOS listener: ~A ~A; (quit) leaves.~%" (lisp-implementation-type) (lisp-implementation-version))
   (let ((*package* (find-package "COMMON-LISP-USER")) (eof (list nil)))
-    (catch '%listener-quit
+    (catch 'tcp-listener-state-quit
       (block nil                        ; end of file returns
         (let next ()
           (fresh-line)
           (write-string "* ")
           (restart-case
-              (let ((%*debugger-interactive* t))
+              (let ((*debugger-interactive* t))
                 (let ((form (read *standard-input* nil eof)))
                   (when (eq form eof) (return))
                   (let ((values (multiple-value-list (eval form))))
@@ -637,7 +665,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
                         (progn (fresh-line) (write-string ";; No values"))))))
             (abort ()
               :report "Return to the listener."
-              (setq %*console-line* nil)
+              (setq *console-line* nil)
               (fresh-line)
               (write-string ";; back in the listener")))
           (next))))
@@ -658,20 +686,20 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
 (defvar *init-hooks* '()
   "Functions an image calls, in order, when it boots, before its toplevel function.")
 
-(defparameter %*boot-state*
-  '((%*madt* . :unknown) (%*genesis-modules* . 0) (%*name-scratch*)
-    (%*hv-hypercall* . 0) (%*hv-input* . 0) (%*hv-simp* . 0) (%*hv-message* . 0) (%*hv-monitor* . 0)
-    (%*hv-connection* . 0) (%*hv-next-gpadl* . 1) (%*hv-keyboard*) (%*hv-offers*) (%*hv-siefp* . 0)
-    (%*hv-keyboard-rings*) (%*vmouse-channel*) (%*vmbus-state* . :unknown) (%*keyboard-routed*)
-    (%*console-line*) (%*console-after-cr*) (%*console-vector* . 0) (%*console-event-flag*)
-    (%*keyboard-state* . 0) (%*vkbd-ring* . 0) (%*vkbd-mask* . 0) (%*usb-input-poll*) (%*xhci*) (%*iommu*) (%*intx-vectors*)
-    (%*interface*) (%*netvsc-nic*) (%*block-devices* . :unknown) (%*volumes*) (%*lfs-mounts*) (%*ntfs-mounts*) (%*mounts*)
-    (%*wake-words*) (%*regions*) (%*region-next* . :unknown) (%*region-free*) (%*mapped-files*) (%*framebuffer*) (%*processes*) (%*open-files*) (%*code-names*)
-    (%*console-tty*) (%*page-cache*) (%*page-cache-count* . 0) (%*page-cache-hits* . 0) (%*fill-space*)
-    (%*nt-exports*) (%*nt-images*) (%*nt-stub-addresses*) (%*nt-lisp-exports*) (%*nt-stub-regions*)
-    (%*nt-alien-stacks*) (%*nt-pool-free*) (%*nt-pool-blocks*) (%*nt-pool-regions*) (%*nt-devices*)
-    (%*nt-completed-irps*) (%*nt-messages*) (%*nt-data*) (%*nt-dpc-thread*) (%*nt-timers*) (%*nt-interrupts*)
-    (%*w-screen*) (%*w-windows*) (%*ps2-aux-byte*) (%*ps2-keys*) (%*mouse*) (%*w-mouse-buttons* . 0))
+(defparameter *boot-state*
+  '((*madt* . :unknown) (*genesis-modules* . 0) (*name-scratch*)
+    (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)
+    (*hv-connection* . 0) (*hv-next-gpadl* . 1) (*hv-keyboard*) (*hv-offers*) (*hv-siefp* . 0)
+    (*hv-keyboard-rings*) (*vmouse-channel*) (*vmbus-state* . :unknown) (*keyboard-routed*)
+    (*console-line*) (*console-after-cr*) (*console-vector* . 0) (*console-event-flag*)
+    (*keyboard-state* . 0) (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*iommu*) (*intx-vectors*)
+    (*interface*) (*netvsc-nic*) (*block-devices* . :unknown) (*volumes*) (*lfs-mounts*) (*ntfs-mounts*) (*mounts*)
+    (*wake-words*) (*regions*) (*region-next* . :unknown) (*region-free*) (*mapped-files*) (*framebuffer*) (*processes*) (*open-files*) (*code-names*)
+    (*console-tty*) (*page-cache*) (*page-cache-count* . 0) (*page-cache-hits* . 0) (*fill-space*)
+    (*nt-exports*) (*nt-images*) (*nt-stub-addresses*) (*nt-lisp-exports*) (*nt-stub-regions*)
+    (*nt-alien-stacks*) (*nt-pool-free*) (*nt-pool-blocks*) (*nt-pool-regions*) (*nt-devices*)
+    (*nt-completed-irps*) (*nt-messages*) (*nt-data*) (*nt-dpc-thread*) (*nt-timers*) (*nt-interrupts*)
+    (*w-screen*) (*w-windows*) (*ps2-aux-byte*) (*ps2-keys*) (*mouse*) (*w-mouse-buttons* . 0))
   "The variables that describe the machine of one boot (its devices and their DMA memory, the VMBus,
 the console's interrupts, the mounted volumes), each with the value a boot starts with.  An image
 sets them back when it boots (%IMAGE-START).  A runtime file that keeps such state adds its
@@ -680,22 +708,22 @@ variables here.")
 (defun %image-start (toplevel)
   "The startup of an image (static root slot 13, called by genesis): forgets the machine of the boot
 that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
-  (dolist (entry %*boot-state*)
+  (dolist (entry *boot-state*)
     (when (boundp (car entry)) (set (car entry) (cdr entry))))
   (format t "~&DJOS: image started~%")
   (dolist (hook *init-hooks*) (funcall hook))
   (funcall toplevel))
 
-(defun %frame-header (index length crc)
+(defun frame-header (index length crc)
   "The 16 bytes before a frame's payload (FASL.md 11)."
   (let ((h (make-array #.djos-constants:+lfb-header-bytes+ :element-type '(unsigned-byte 8))))
-    (%put-u32 h 0 #.djos-constants:+lfb-magic+)
-    (%put-u32 h #.djos-constants:+lfb-length+ length)
-    (%put-u32 h #.djos-constants:+lfb-index+ index)
-    (%put-u32 h #.djos-constants:+lfb-crc+ crc)
+    (put-u32 h 0 #.djos-constants:+lfb-magic+)
+    (put-u32 h #.djos-constants:+lfb-length+ length)
+    (put-u32 h #.djos-constants:+lfb-index+ index)
+    (put-u32 h #.djos-constants:+lfb-crc+ crc)
     h))
 
-(defun %image-units ()
+(defun image-units ()
   "(code size object length) of each unit in the unit table, in link order."
   (let ((table (%static-ref #.(djos-constants:static-root :unit-table))) (units '()))
     (when (plusp table)
@@ -706,79 +734,81 @@ that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
                 units))))
     (nreverse units)))
 
-(defun %round-up (n alignment) (* alignment (ceiling n alignment)))
+(defun round-up (n alignment)
+  "Return the smallest multiple of positive ALIGNMENT not less than N."
+  (* alignment (ceiling n alignment)))
 
-(defun %executable-kernel (kernel image-length)
+(defun executable-kernel (kernel image-length)
   "KERNEL, the octets of this kernel's own PE file, made the start of an executable image (D100): one
 more section, .djcore, of IMAGE-LENGTH bytes at the file's end (which the caller writes after these
 octets, padded to the file alignment), and the kernel's :PE-CORE descriptor filled in with the
 distance from it to that section and its length.  The kernel then boots that section as its image."
   (let ((magic (map '(vector (unsigned-byte 8)) #'char-code #.djos-constants:+pe-core-magic+)))
-    (unless (and (> (length kernel) #x200) (= (%u16 kernel 0) #x5A4D))
+    (unless (and (> (length kernel) #x200) (= (u16 kernel 0) #x5A4D))
       (error "The kernel's own file is not a PE file."))
-    (let* ((pe (%u32 kernel #x3C))
-           (sections (%u16 kernel (+ pe 6)))
+    (let* ((pe (little-endian-u32 kernel #x3C))
+           (sections (u16 kernel (+ pe 6)))
            (optional (+ pe 24))
-           (table (+ optional (%u16 kernel (+ pe 20))))
+           (table (+ optional (u16 kernel (+ pe 20))))
            (header (+ table (* 40 sections)))
-           (section-alignment (%u32 kernel (+ optional 32)))
-           (file-alignment (%u32 kernel (+ optional 36)))
-           (core-rva (%round-up (%u32 kernel (+ optional 56)) section-alignment))
-           (raw-size (%round-up image-length file-alignment))
+           (section-alignment (little-endian-u32 kernel (+ optional 32)))
+           (file-alignment (little-endian-u32 kernel (+ optional 36)))
+           (core-rva (round-up (little-endian-u32 kernel (+ optional 56)) section-alignment))
+           (raw-size (round-up image-length file-alignment))
            (at (search magic kernel))
            (descriptor (and at (+ at 16)))
            (out (copy-seq kernel)))
-      (unless (= (%u32 kernel pe) #x4550) (error "The kernel's own file has no PE header."))
+      (unless (= (little-endian-u32 kernel pe) #x4550) (error "The kernel's own file has no PE header."))
       (unless descriptor (error "This kernel has no image section descriptor (only listener kernels do)."))
-      (unless (and (zerop (%u64 kernel descriptor)) (zerop (%u64 kernel (+ descriptor 8))))
+      (unless (and (zerop (u64 kernel descriptor)) (zerop (u64 kernel (+ descriptor 8))))
         (error "The kernel's own file is an executable image already."))
-      (unless (<= (+ header 40) (%u32 kernel (+ optional 60)))
+      (unless (<= (+ header 40) (little-endian-u32 kernel (+ optional 60)))
         (error "The kernel's PE headers have no room for another section."))
       (unless (zerop (mod (length kernel) file-alignment))
         (error "The kernel's file does not end at its file alignment."))
       (let ((descriptor-rva
               (dotimes (i sections (error "The image section descriptor is in no section."))
-                (let* ((h (+ table (* 40 i))) (va (%u32 kernel (+ h 12))) (raw (%u32 kernel (+ h 20))))
-                  (when (and (<= raw descriptor) (< descriptor (+ raw (%u32 kernel (+ h 16)))))
+                (let* ((h (+ table (* 40 i))) (va (little-endian-u32 kernel (+ h 12))) (raw (little-endian-u32 kernel (+ h 20))))
+                  (when (and (<= raw descriptor) (< descriptor (+ raw (little-endian-u32 kernel (+ h 16)))))
                     (return (+ va (- descriptor raw))))))))
-        (%put-u64 out descriptor (- core-rva descriptor-rva))
-        (%put-u64 out (+ descriptor 8) image-length))
+        (put-u64 out descriptor (- core-rva descriptor-rva))
+        (put-u64 out (+ descriptor 8) image-length))
       ;; the section header: .djcore, initialized data, readable
       (dotimes (i 7) (setf (aref out (+ header i)) (char-code (char ".djcore" i))))
-      (%put-u32 out (+ header 8) image-length)
-      (%put-u32 out (+ header 12) core-rva)
-      (%put-u32 out (+ header 16) raw-size)
-      (%put-u32 out (+ header 20) (length kernel))
-      (%put-u32 out (+ header 36) #x40000040)
-      (%put-u16 out (+ pe 6) (+ sections 1))
-      (%put-u32 out (+ optional 8) (+ (%u32 kernel (+ optional 8)) raw-size))
-      (%put-u32 out (+ optional 56) (+ core-rva (%round-up image-length section-alignment)))
+      (put-u32 out (+ header 8) image-length)
+      (put-u32 out (+ header 12) core-rva)
+      (put-u32 out (+ header 16) raw-size)
+      (put-u32 out (+ header 20) (length kernel))
+      (put-u32 out (+ header 36) #x40000040)
+      (put-u16 out (+ pe 6) (+ sections 1))
+      (put-u32 out (+ optional 8) (+ (little-endian-u32 kernel (+ optional 8)) raw-size))
+      (put-u32 out (+ optional 56) (+ core-rva (round-up image-length section-alignment)))
       out)))
 
-(defun %write-image (pathname heap &optional executable)
+(defun write-image (pathname heap &optional executable)
   "Writes the raw snapshot to PATHNAME: a header, a frame per heap half, then the object of
 each unit.  When the kernel read its own EFI
 file at boot (boot information version 3, +80 and +88), the image is of version 3 and that file is
 its last frame, so the image boots under the kernel it was saved with (D68); otherwise version 2.
 With EXECUTABLE the file is that kernel's PE file with the image as its last section
-(%EXECUTABLE-KERNEL, D100), bootable by itself.  Returns the file's length."
-  (let* ((heap (%make-array-header heap (list (%string-length heap)) nil '(unsigned-byte 8) nil nil 0))
-         (units (%image-units))
-         (static (%static-base))
+(EXECUTABLE-KERNEL, D100), bootable by itself.  Returns the file's length."
+  (let* ((heap (make-array-header heap (list (%string-length heap)) nil '(unsigned-byte 8) nil nil 0))
+         (units (image-units))
+         (static (static-space-base))
          (boot (%memory-word (+ static #.(djos-constants:static-offset :boot-member-count))))
          (members (+ boot (length units)))
          (extra (+ #.djos-constants:+image-header-bytes+ (* #.djos-constants:+image-member-bytes+ members)))
          (header (make-array (+ extra 16) :element-type '(unsigned-byte 8) :initial-element 0))
          (heap-start #.djos-constants:+snapshot-header-bytes+)
-         (vectors (+ heap-start (%u64 heap 8)))
-         (heap-end (+ vectors (%u64 heap 24)))
-         (info (%boot-info))
+         (vectors (+ heap-start (u64 heap 8)))
+         (heap-end (+ vectors (u64 heap 24)))
+         (info (boot-info-address))
          (kernel (if (>= (%memory-word (+ info 8)) 3) (%memory-word (+ info 80)) 0))
          (kernel-length (if (zerop kernel) 0 (%memory-word (+ info 88)))))
     (dotimes (i 8) (setf (aref header i) (char-code (char "DJOSCORE" i))))
-    (%put-u64 header 8 (if (zerop kernel-length) 2 3))
-    (%put-u64 header 16 boot)
-    (%put-u64 header 24 members)
+    (put-u64 header 8 (if (zerop kernel-length) 2 3))
+    (put-u64 header 16 boot)
+    (put-u64 header 24 members)
     ;; the heap's extents and the static root slots, as the snapshot recorded them
     (replace header heap :start1 32 :end2 heap-start)
     (dotimes (i boot)
@@ -787,21 +817,21 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
             (text (%memory-word (+ static #.(+ (djos-constants:static-offset :member-table) (* 2 djos-constants:+word-bytes+))
                                     (* #.djos-constants:+boot-member-bytes+ i))))
             (entry (+ #.djos-constants:+image-header-bytes+ (* #.djos-constants:+image-member-bytes+ i))))
-        (%put-u64 header entry text)
-        (%put-u64 header (+ entry 8) (%mem-ref32 (+ object 36)))
-        (%put-u64 header (+ entry 16) (%mem-ref32 (- object 4)))
-        (%put-u64 header (+ entry 24) text)))
+        (put-u64 header entry text)
+        (put-u64 header (+ entry 8) (%mem-ref32 (+ object 36)))
+        (put-u64 header (+ entry 16) (%mem-ref32 (- object 4)))
+        (put-u64 header (+ entry 24) text)))
     (let ((i boot))
       (dolist (unit units)
         (destructuring-bind (code size object length) unit
           (let ((entry (+ #.djos-constants:+image-header-bytes+ (* #.djos-constants:+image-member-bytes+ i))))
-            (%put-u64 header entry code)
-            (%put-u64 header (+ entry 8) size)
-            (%put-u64 header (+ entry 16) (%kernel-crc32 object length))
-            (%put-u64 header (+ entry 24) code)))
+            (put-u64 header entry code)
+            (put-u64 header (+ entry 8) size)
+            (put-u64 header (+ entry 16) (%kernel-crc32 object length))
+            (put-u64 header (+ entry 24) code)))
         (setq i (+ i 1))))
-    (%put-u64 header extra (%memory-word (+ static #.(djos-constants:static-offset :tls-next))))
-    (%put-u64 header (+ extra 8)
+    (put-u64 header extra (%memory-word (+ static #.(djos-constants:static-offset :tls-next))))
+    (put-u64 header (+ extra 8)
               (%memory-word (+ static #.(+ (djos-constants:static-offset :gc-state) djos-constants:+gc-count-offset+))))
     (with-open-file (out pathname :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
       (let ((length (+ #.(* 3 djos-constants:+lfb-header-bytes+) (length header) (- heap-end heap-start)
@@ -809,13 +839,13 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
                        (if (zerop kernel-length) 0 (+ #.djos-constants:+lfb-header-bytes+ kernel-length)))))
         (when executable
           (when (zerop kernel-length) (error "This kernel did not read its own EFI file at boot."))
-          (let ((prefix (%executable-kernel (%memory-bytes kernel kernel-length) length)))
+          (let ((prefix (executable-kernel (%memory-bytes kernel kernel-length) length)))
             (write-sequence prefix out)
-            (setq executable (- (%round-up length (%u32 prefix (+ (%u32 prefix #x3C) 24 36))) length)))))
-      (write-sequence (%frame-header 0 (length header) (%crc32 header)) out)
+            (setq executable (- (round-up length (little-endian-u32 prefix (+ (little-endian-u32 prefix #x3C) 24 36))) length)))))
+      (write-sequence (frame-header 0 (length header) (crc32 header)) out)
       (write-sequence header out)
       (flet ((write-half (index start end)
-               (write-sequence (%frame-header index (- end start) (%crc32 heap start end)) out)
+               (write-sequence (frame-header index (- end start) (crc32 heap start end)) out)
                (write-sequence heap out :start start :end end)))
         (write-half 1 heap-start vectors)
         (write-half 2 vectors heap-end))
@@ -823,11 +853,11 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
         (dolist (unit units)
           (destructuring-bind (code size object length) unit
             (declare (ignore code size))
-            (write-sequence (%frame-header index length (%kernel-crc32 object length)) out)
+            (write-sequence (frame-header index length (%kernel-crc32 object length)) out)
             (write-sequence (%memory-bytes object length) out)
             (setq index (+ index 1))))
         (unless (zerop kernel-length)
-          (write-sequence (%frame-header index kernel-length (%kernel-crc32 kernel kernel-length)) out)
+          (write-sequence (frame-header index kernel-length (%kernel-crc32 kernel kernel-length)) out)
           (write-sequence (%memory-bytes kernel kernel-length) out)))
       ;; an executable's section padded to the file alignment
       (when executable
@@ -841,18 +871,18 @@ djos.core at the root of a FAT volume (or \\warm.bundle on a boot volume), the i
 loading any module, under its own kernel (D67, D68): genesis links its units' code again,
 installs its heap and calls TOPLEVEL, a function of no arguments, after *INIT-HOOKS* (D65).
 *SAVE-HOOKS* run first; the mounted volumes are unmounted after the write.  Other threads are not saved, nor what describes this boot's machine
-(%*BOOT-STATE*: devices, mounts); the dynamic bindings in effect are not saved either, only global
+(*BOOT-STATE*: devices, mounts); the dynamic bindings in effect are not saved either, only global
 values.  With EXECUTABLE the file is one PE file, the kernel with the image as a section of its own
 (D100): as \\EFI\\BOOT\\BOOTX64.EFI it boots by itself, with no initrd and no other file."
   (when (and executable
-             (let ((info (%boot-info))) (or (< (%memory-word (+ info 8)) 3) (zerop (%memory-word (+ info 88))))))
+             (let ((info (boot-info-address))) (or (< (%memory-word (+ info 8)) 3) (zerop (%memory-word (+ info 88))))))
     (error "This kernel did not read its own EFI file at boot (a listener kernel does): no executable image."))
   (dolist (hook *save-hooks*) (funcall hook))
   (let ((toplevel (if (functionp toplevel) toplevel (fdefinition toplevel))))
     (%static-set #.(djos-constants:static-root :image-start) (lambda () (%image-start toplevel))))
   (let ((heap (%image-snapshot)))
     (unless heap (error "Generation 3 has no room for the image."))
-    (let ((length (%write-image pathname heap executable)))
+    (let ((length (write-image pathname heap executable)))
       ;; the volumes left clean (a FAT32 volume left dirty mounts read-only)
       (when (fboundp 'unmount)
         (handler-case (funcall 'unmount)
@@ -864,19 +894,20 @@ values.  With EXECUTABLE the file is one PE file, the kernel with the image as a
 ;;; The keyboard layout (D84): the console field :KEYMAP (console block +216) picks the kernel's
 ;;; scan-code tables for the PS/2 and Hyper-V keyboards; COM1 input is characters already.
 
-(defparameter %*keyboard-layouts* '(:qwerty :lisp-dvorak)
+(defparameter *console-keyboard-layouts* '(:qwerty :lisp-dvorak)
   "The kernel's keyboard layouts, in the order of its *KEYBOARD-LAYOUTS*.")
 
 (defun keyboard-layout ()
-  "The layout the PS/2 and Hyper-V keyboards are read in: :QWERTY or :LISP-DVORAK (Dvorak with
+  "The layout for PS/2, USB boot and Hyper-V keyboards: :QWERTY or :LISP-DVORAK (Dvorak with
 ( ) unshifted where Dvorak has [ ], [ ] shifted there, { } on shift-9 and shift-0)."
-  (nth (%mem-ref32 (+ (%static-base) #.(djos-constants:static-offset :console) #.(djos-constants:console-offset :keymap))) %*keyboard-layouts*))
+  (nth (%mem-ref32 (+ (static-space-base) #.(djos-constants:static-offset :console) #.(djos-constants:console-offset :keymap))) *console-keyboard-layouts*))
 
 (defun set-keyboard-layout (layout)
-  "Reads the PS/2 and Hyper-V keyboards in LAYOUT (see KEYBOARD-LAYOUT) from now on; returns it."
-  (let ((index (position layout %*keyboard-layouts*)))
-    (unless index (error "No keyboard layout ~S; there are ~{~S~^, ~}." layout %*keyboard-layouts*))
-    (%mem-set32 (+ (%static-base) #.(djos-constants:static-offset :console) #.(djos-constants:console-offset :keymap)) index)
+  "Use LAYOUT for PS/2, USB boot and Hyper-V keyboards from now on (see KEYBOARD-LAYOUT).
+Return the selected layout."
+  (let ((index (position layout *console-keyboard-layouts*)))
+    (unless index (error "No keyboard layout ~S; there are ~{~S~^, ~}." layout *console-keyboard-layouts*))
+    (%mem-set32 (+ (static-space-base) #.(djos-constants:static-offset :console) #.(djos-constants:console-offset :keymap)) index)
     layout))
 
 (import '(cold-boot load-warm-modules fasload fasl-binary-equal listener quit reboot

@@ -5,27 +5,31 @@
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
   :depends-on ("djos-constants" "djos-let" "lap")
-  :components ((:file "clc")
-               (:file "clc-ir" :depends-on ("clc"))
-               (:file "clc-convert" :depends-on ("clc-ir"))
-               (:file "clc-analyze" :depends-on ("clc-ir"))
-               (:file "clc-optimize" :depends-on ("clc-analyze"))
-               (:file "clc-codegen" :depends-on ("clc-convert"))
-               (:file "clc-asm" :depends-on ("clc"))
-               (:file "clc-unit" :depends-on ("clc-optimize" "clc-codegen" "clc-asm"))
-               (:file "clc-build" :depends-on ("clc-unit"))))
+  :components
+  ((:module "clc"
+    :components ((:file "clc")
+                 (:file "clc-ir" :depends-on ("clc"))
+                 (:file "clc-convert" :depends-on ("clc-ir"))
+                 (:file "clc-analyze" :depends-on ("clc-ir"))
+                 (:file "clc-optimize" :depends-on ("clc-analyze"))
+                 (:file "clc-codegen" :depends-on ("clc-convert"))
+                 (:file "clc-asm" :depends-on ("clc"))
+                 (:file "clc-unit" :depends-on ("clc-optimize" "clc-codegen" "clc-asm"))
+                 (:file "clc-build" :depends-on ("clc-unit"))))))
 
 (defsystem "djos-clc/test"
   :description "CLC tests: host-side, and on the target in QEMU against the host's results"
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
   :depends-on ("djos-clc" "djos-kernel" "djos-disk" "fiveam")
-  :components ((:file "clc-test")
-               (:file "clc-selfhost" :depends-on ("clc-test"))
-               (:file "clc-genesis" :depends-on ("clc-selfhost"))
-               (:file "clc-quicklisp" :depends-on ("clc-selfhost" "clc-lfs"))
-               (:file "clc-lfs" :depends-on ("clc-genesis"))
-               (:file "clc-ntfs" :depends-on ("clc-lfs"))
-               (:file "clc-security" :depends-on ("clc-lfs"))
-               (:file "clc-graphics" :depends-on ("clc-genesis"))
-               (:file "clc-programs" :depends-on ("clc-lfs"))))
+  :components
+  ((:module "clc"
+    :components ((:file "clc-test")
+                 (:file "clc-selfhost" :depends-on ("clc-test"))
+                 (:file "clc-genesis" :depends-on ("clc-selfhost"))
+                 (:file "clc-quicklisp" :depends-on ("clc-selfhost" "clc-lfs"))
+                 (:file "clc-lfs" :depends-on ("clc-genesis"))
+                 (:file "clc-ntfs" :depends-on ("clc-lfs"))
+                 (:file "clc-security" :depends-on ("clc-lfs"))
+                 (:file "clc-graphics" :depends-on ("clc-genesis"))
+                 (:file "clc-programs" :depends-on ("clc-lfs"))))))

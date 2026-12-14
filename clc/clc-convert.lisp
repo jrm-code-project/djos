@@ -12,9 +12,12 @@
 (defvar *current-fn* nil "The function whose body is being converted: the owner of new bindings.")
 (defvar *ltv-forms* nil
   "Load-time-value forms of the toplevel form being converted, newest first: (cell . form).")
-(defvar *ltv-cells* nil "The unit's load-time-value cells, newest first.")
+(defvar *ltv-cells* nil
+  "LOAD-TIME-VALUE cells accumulated newest first; the unit assigns their slots in source order.")
 
 (defun const (x)
+  "Construct IR for literal X. Rebuild pathnames, named classes and nontrivial arrays on the
+target rather than embedding host objects in the unit."
   ;; a literal pathname is rebuilt from its namestring when evaluated (pathnames are not dumpable)
   (cond ((pathnamep x)
          (make-gcall-node 'parse-namestring (list (make-const-node (namestring x)))))
@@ -54,26 +57,40 @@ other than a simple vector or a string)."
                      (t nil))))
       (walk x))))
 
-(defvar *special-operators* (make-hash-table :test #'eq))
+(defvar *special-operators* (make-hash-table :test #'eq)
+  "Table of source operators with dedicated conversion rules. Each handler receives the entire
+form and its lexical environment and returns IR.")
 
 (defmacro define-special (name (form env) &body body)
+  "Register the converter for NAME, binding FORM to the original expression and ENV to its
+lexical scope. BODY must return a node."
   `(setf (gethash ',name *special-operators*) (lambda (,form ,env) ,@body)))
 
-(defvar *primitives* (make-hash-table :test #'eq) "symbol -> (min-args max-args emitter)")
+(defvar *primitives* (make-hash-table :test #'eq)
+  "Map a primitive name to (minimum-arity maximum-arity emitter). A NIL maximum accepts
+any number of operands above the minimum, including the minimum itself.")
 
 (defun primitive? (symbol nargs)
+  "Check whether SYMBOL has a registered emitter accepting NARGS, treating a missing upper arity
+bound as unlimited."
   (let ((p (gethash symbol *primitives*)))
     (and p (<= (first p) nargs) (or (null (second p)) (<= nargs (second p))))))
 
 (defun convert-body (forms env)
+  "Convert FORMS in order in ENV. Return the shared NIL node for an empty body and avoid a
+sequence wrapper for a single form."
   (cond ((null forms) +nil-node+)
         ((null (rest forms)) (convert (first forms) env))
         (t (make-seq-node (mapcar (lambda (f) (convert f env)) forms)))))
 
 (defun convert-arguments (forms env)
+  "Convert each argument in source order in the same lexical environment, returning the argument
+nodes for the call."
   (mapcar (lambda (a) (convert a env)) forms))
 
 (defun convert (form env)
+  "Translate one source expression into IR in ENV, distinguishing literals, variables, immediate
+lambda applications and operator forms."
   (cond ((null form) +nil-node+)
         ((eq form t) (const t))
         ((keywordp form) (const form))
@@ -89,6 +106,8 @@ other than a simple vector or a string)."
         (t (convert-compound form env))))
 
 (defun convert-symbol (symbol env)
+  "Resolve SYMBOL in value position. Prefer lexical bindings and local symbol macros before
+consulting global expansions, constants and dynamic values."
   (let ((entry (lookup :var symbol env)))
     (cond ((and entry (eq (first entry) :var))
            (let ((var (third entry)))
@@ -106,6 +125,8 @@ other than a simple vector or a string)."
           (t (make-gref-node symbol)))))
 
 (defun convert-compound (form env)
+  "Resolve the operator in a nonempty call. Lexical functions and macros take precedence over
+special converters, global macros, primitives and global calls."
   (let* ((op (car form))
          (entry (lookup :fun op env)))
     (cond ((and entry (eq (first entry) :fun))
@@ -123,6 +144,8 @@ other than a simple vector or a string)."
 ;;; ---- the special operators
 
 (define-special quote (form env)
+  "Convert a literal without evaluating it, reconstructing host-only objects such as named
+functions, packages and macro expanders for the target."
   (cond ((host-global-function-name (second form)) (convert-global-function-literal (second form) env))
         ((packagep (second form)) (convert-package-literal (second form) env))
         ((and (functionp (second form)) (gethash (second form) *expander-sources*))
@@ -133,6 +156,8 @@ other than a simple vector or a string)."
 ;;; definition of a name on the host (#.(SYMBOL-FUNCTION 'F) read while the unit's forms are also
 ;;; evaluated on the host) stands for that name's definition on the target, fetched where it is used
 (defun host-global-function-name (x)
+  "Return X's name only when its current global function definition is exactly X. Exclude macros
+and special operators that cannot be reconstructed as ordinary function values."
   (and (functionp x)
        (let ((name (nth-value 2 (function-lambda-expression x))))
          (and (or (and (symbolp name) name) (and (consp name) (eq (car name) 'setf) (symbolp (second name))))
@@ -141,11 +166,14 @@ other than a simple vector or a string)."
               name))))
 
 (defun convert-global-function-literal (x env)
+  "Replace a known host function object with a target FDEFINITION lookup by its global name."
   (convert `(fdefinition ',(host-global-function-name x)) env))
 
 ;;; A literal package (a macro may splice one into its expansion, as ansi-test's DEF-PPRINT-TEST
 ;;; does): the target package of that name, looked up when the code runs
 (defun convert-package-literal (x env)
+  "Generate a target FIND-PACKAGE lookup for X, translating the host package name before
+embedding the name as a constant."
   (let ((name (package-name x)))
     (convert `(find-package ,(or (cdr (assoc name *host-to-target-packages* :test #'string=)) name)) env)))
 
@@ -155,10 +183,14 @@ other than a simple vector or a string)."
 ;;; MACROLET), so only those come along; one closure per evaluation, as a function literal is one
 ;;; object per evaluation of its code
 (defun convert-expander-literal (x)
+  "Recompile a quoted host macro expander from its recorded lambda source and captured macro
+environment."
   (destructuring-bind (source macros) (gethash x *expander-sources*)
     (convert `(function ,source) macros)))
 
 (defun contains-quasiquote? (x)
+  "Search conses and simple vectors for SBCL backquote or comma syntax, visiting shared or cyclic
+containers at most once."
   (let ((seen (make-hash-table :test #'eq)))
     (labels ((walk (x)
                (cond ((or (comma? x) (quasiquote-form? x)) t)
@@ -184,12 +216,17 @@ the target reader expands backquote (code quoted for EVAL on the target)."
       x))
 
 (define-special if (form env)
+  "Build a conditional node with separately converted branches; an omitted alternative converts
+to NIL."
   (make-if-node (convert (second form) env) (convert (third form) env) (convert (fourth form) env)))
 
 (define-special progn (form env)
+  "Convert the body as a sequence whose last expression supplies the result values."
   (convert-body (cdr form) env))
 
 (define-special setq (form env)
+  "Convert successive name and value pairs into assignments in source order, retaining the final
+assignment's value."
   (let ((pairs (cdr form)) (nodes '()))
     (do () ((null pairs))
       (let ((name (pop pairs)) (value (pop pairs)))
@@ -199,6 +236,8 @@ the target reader expands backquote (code quoted for EVAL on the target)."
           (t (make-seq-node (nreverse nodes))))))
 
 (defun convert-setq (name value env)
+  "Resolve NAME as a lexical store, a SETF of a symbol-macro expansion, or a dynamic value-cell
+store. VALUE is still a source form."
   (let ((entry (lookup :var name env)))
     (cond ((and entry (eq (first entry) :var) (not (var-special (third entry))))
            (make-set-node (third entry) (convert value env)))
@@ -217,6 +256,8 @@ the target reader expands backquote (code quoted for EVAL on the target)."
     env))
 
 (defun new-var (name specials)
+  "Allocate a binding owned by the function under conversion, recording whether local
+declarations or proclamations make NAME special."
   (make-var name (and (special-binding? name specials) t) *current-fn*))
 
 (defun named-let-form (form)
@@ -230,7 +271,9 @@ names, which needs no gensym."
           (inits (mapcar (lambda (b) (if (consp b) (second b) nil)) bindings)))
       `((lambda ,vars (labels ((,name ,vars ,@body)) (,name ,@vars))) ,@inits))))
 
-(defvar *restricted-conversion* nil)
+(defvar *restricted-conversion* nil
+  "When true, lower named LET iteration to local IR branches so checked units need neither a
+recursive call nor a closure.")
 
 (defun restricted-iteration (form env)
   "Lower a named LET to a local back edge. Only tail calls of the lexical name can
@@ -271,11 +314,15 @@ become jumps. Stage every new value before replacing any iteration variable."
             (make-block-node exit (make-tagbody-node tb (list tag (make-return-node exit result))))))))))
 
 (define-special cl:let (form env)
+  "Distinguish parallel bindings from named iteration. In restricted units convert the latter
+directly to a checked local back edge."
   (if (and (second form) (symbolp (second form)))
       (if *restricted-conversion* (restricted-iteration form env) (convert (named-let-form form) env))
       (convert-plain-let form env)))
 
 (defun convert-plain-let (form env)
+  "Convert all initializer forms in the outer environment, then extend the body scope with the
+parallel bindings and SPECIAL declarations."
   (multiple-value-bind (decls body) (parse-body (cddr form))
     (let* ((specials (declared-specials decls))
            (bindings (second form))
@@ -285,10 +332,13 @@ become jumps. Stage every new value before replacing any iteration variable."
       (make-bind-node vars inits (convert-body body (bind-environment vars env specials))))))
 
 (define-special let* (form env)
+  "Separate declarations from the body and convert each binding in the scope of its predecessors."
   (multiple-value-bind (decls body) (parse-body (cddr form))
     (convert-let* (second form) body (declared-specials decls) env)))
 
 (defun convert-let* (bindings body specials env)
+  "Nest one binding node per initializer so later bindings see earlier values. Apply free SPECIAL
+declarations in the body scope."
   (if (null bindings)
       (convert-body body (bind-environment '() env specials))
       (let* ((b (first bindings))
@@ -298,33 +348,46 @@ become jumps. Stage every new value before replacing any iteration variable."
              (inner (bind-environment (list var) env '())))
         (make-bind-node (list var) (list init) (convert-let* (rest bindings) body specials inner)))))
 
-(define-special djos-system::%target-code (form env)
+(define-special djos-system::target-code (form env)
+  "Convert target-only expressions as a sequence. Top-level processing suppresses host evaluation
+even in compile-time-too mode."
   ;; like PROGN, but at toplevel never evaluated by the host, even in compile-time-too mode
   (convert-body (cdr form) env))
 
 (define-special locally (form env)
+  "Convert the body in ENV extended by its local special declarations without introducing new
+variable bindings."
   (multiple-value-bind (decls body) (parse-body (cdr form))
     (convert-body body (bind-environment '() env (declared-specials decls)))))
 
 (define-special the (form env)
+  "Convert only the value expression; this compiler does not insert a runtime check for the
+asserted type."
   (convert (third form) env))
 
 (define-special eval-when (form env)
+  "Outside top-level processing, retain only bodies whose situations include :EXECUTE or EVAL."
   (if (intersection (second form) '(:execute eval))
       (convert-body (cddr form) env)
       +nil-node+))
 
 (define-special block (form env)
+  "Create a distinct exit binding owned by the current function and make it visible to
+RETURN-FROM in the body."
   (let* ((blk (make-blk :name (second form) :owner *current-fn*))
          (body (convert-body (cddr form) (cons (list :block (second form) blk) env))))
     (make-block-node blk body)))
 
 (define-special return-from (form env)
+  "Resolve the lexical block and convert its result expression, rejecting a reference to an
+unknown block before analysis."
   (let ((entry (lookup :block (second form) env)))
     (unless entry (error "RETURN-FROM unknown block ~S" (second form)))
     (make-return-node (third entry) (convert (third form) env))))
 
 (define-special tagbody (form env)
+  "Bind all tags before converting statements so forward and backward jumps refer to the same
+ordered tag objects."
   (let* ((tb (make-tb :owner *current-fn*))
          (index -1)
          (tags (mapcan (lambda (item)
@@ -341,30 +404,46 @@ become jumps. Stage every new value before replacing any iteration variable."
                                (cdr form)))))
 
 (define-special go (form env)
+  "Resolve a lexical jump target by tag identity, including integer tags. Leave the local versus
+nonlocal decision to analysis."
   ;; tags are compared with EQL: integers are tags too
   (let ((entry (lookup :tag (second form) env)))
     (unless entry (error "GO to unknown tag ~S" (second form)))
     (make-go-node (third entry))))
 
 (define-special catch (form env)
+  "Convert the dynamically evaluated tag and the sequence protected by the corresponding catch
+point."
   (make-catch-node (convert (second form) env) (convert-body (cddr form) env)))
 
 (define-special throw (form env)
+  "Build an exit node from the computed catch tag and the expression supplying the values to
+transfer."
   (make-throw-node (convert (second form) env) (convert (third form) env)))
 
 (define-special unwind-protect (form env)
+  "Separate the protected expression from the cleanup sequence that must run on both normal and
+nonlocal exits."
   (make-uwp-node (convert (second form) env) (convert-body (cddr form) env)))
 
 (define-special multiple-value-call (form env)
+  "Convert the function and each producer separately so code generation can pass every value
+delivered by every producer."
   (make-mvcall-node (convert (second form) env) (convert-arguments (cddr form) env)))
 
 (define-special multiple-value-prog1 (form env)
+  "Keep the first expression's complete result distinct from the sequence evaluated afterward for
+effect."
   (make-mvprog1-node (convert (second form) env) (convert-body (cddr form) env)))
 
 (define-special progv (form env)
+  "Convert the symbol list, value list and body for a dynamic binding whose variable names are
+not known until execution."
   (make-progv-node (convert (second form) env) (convert (third form) env) (convert-body (cdddr form) env)))
 
 (define-special load-time-value (form env)
+  "Allocate a unit constant slot and queue its initializer for the enclosing top-level form,
+outside the current lexical scope."
   (declare (ignore env))
   ;; a constant slot of the unit, set when the toplevel form containing this one is loaded
   (let ((cell (make-ltv-cell)))
@@ -382,6 +461,8 @@ become jumps. Stage every new value before replacing any iteration variable."
     (push node *toplevel-nodes*)))
 
 (define-special function (form env)
+  "Resolve lexical and global function names, including SETF names, or construct a closure node
+for a lambda expression."
   (let ((name (second form)))
     (cond ((and (consp name) (eq (car name) 'lambda))
            (convert-lambda (second name) (cddr name) env nil))
@@ -398,7 +479,7 @@ become jumps. Stage every new value before replacing any iteration variable."
   "The symbol whose function cell holds #'(SETF NAME): |(SETF name)| in the name's package."
   (or (gethash name *setf-functions*)
       (setf (gethash name *setf-functions*)
-            ;; the same name %SETF-FUNCTION-SYMBOL computes on the target
+            ;; the same name SETTER-FUNCTION-SYMBOL computes on the target
             (let ((package (target-package-name name)))
               (intern (if (member package '(nil "COMMON-LISP" "DJOS-SYSTEM") :test #'equal)
                           (format nil "(SETF ~A)" (symbol-name name))
@@ -412,6 +493,8 @@ become jumps. Stage every new value before replacing any iteration variable."
     `(,@(when decls `((declare ,@decls))) (block ,(if (consp name) (second name) name) ,@forms))))
 
 (define-special flet (form env)
+  "Convert local definitions in the outer environment and bind the resulting functions only while
+converting the body."
   (multiple-value-bind (decls body) (parse-body (cddr form))
     (let* ((definitions (second form))
            (vars (mapcar (lambda (d) (make-var (first d) nil *current-fn*)) definitions))
@@ -421,6 +504,8 @@ become jumps. Stage every new value before replacing any iteration variable."
                       (convert-body body (bind-environment '() inner (declared-specials decls)))))))
 
 (define-special labels (form env)
+  "Establish local function bindings before converting any definition so self and mutual
+references resolve lexically."
   (multiple-value-bind (decls body) (parse-body (cddr form))
     (let* ((definitions (second form))
            (vars (mapcar (lambda (d) (make-var (first d) nil *current-fn*)) definitions))
@@ -432,6 +517,8 @@ become jumps. Stage every new value before replacing any iteration variable."
                                              (list (convert-body body (bind-environment '() inner (declared-specials decls))))))))))
 
 (define-special macrolet (form env)
+  "Build lexical macro expanders using the surrounding environment and convert the body with
+those expanders in scope."
   (multiple-value-bind (decls body) (parse-body (cddr form))
     (let ((inner (append (mapcar (lambda (d) (list :macro (first d) (macro-lambda (second d) (cddr d) (first d) env)))
                                  (second form))
@@ -439,6 +526,8 @@ become jumps. Stage every new value before replacing any iteration variable."
       (convert-body body (bind-environment '() inner (declared-specials decls))))))
 
 (define-special symbol-macrolet (form env)
+  "Extend the body scope with unevaluated symbol expansions, rejecting conflicts with constants
+or special bindings."
   (multiple-value-bind (decls body) (parse-body (cddr form))
     ;; a special variable or constant cannot be a symbol macro, nor declared special in one
     (let ((bad (find-if (lambda (name) (or (special-variable? name) (nth-value 1 (global-constant name))
@@ -455,6 +544,8 @@ become jumps. Stage every new value before replacing any iteration variable."
 ;;; Not special operators in CL, but special to CLC.
 
 (define-special funcall (form env)
+  "Recover a direct call for an unshadowed global function literal; otherwise convert the
+computed callee and arguments separately."
   (let ((f (second form)))
     (cond ((null (cdr form))
            ;; (FUNCALL) is a call with too few arguments
@@ -465,9 +556,13 @@ become jumps. Stage every new value before replacing any iteration variable."
           (t (make-call-node (convert f env) (convert-arguments (cddr form) env))))))
 
 (define-special lambda (form env)
+  "Handle a lambda in expression position as a FUNCTION form, preserving its enclosing lexical
+environment."
   (convert `(function ,form) env))
 
 (define-special multiple-value-bind (form env)
+  "Build bindings that receive successive results from one producer and convert the body under
+its declarations."
   ;; (multiple-value-bind (var...) values-form decl* form*)
   (multiple-value-bind (decls body) (parse-body (cdddr form))
     (let* ((specials (declared-specials decls))
@@ -476,9 +571,12 @@ become jumps. Stage every new value before replacing any iteration variable."
                         (convert-body body (bind-environment vars env specials))))))
 
 (define-special values (form env)
+  "Preserve the ordered result expressions in a primitive node, including the zero-value case."
   (make-prim-node 'values (convert-arguments (cdr form) env)))
 
 (define-special djos-system::%raw-call (form env)
+  "Record the raw entry name as a constant operand and convert the remaining expressions as
+arguments, bypassing closure lookup."
   (make-prim-node (sys "%RAW-CALL") (cons (const (second form)) (convert-arguments (cddr form) env))))
 
 ;;; ---- %lap: inline LAP (D94)
@@ -500,7 +598,7 @@ walk RBP), the card table's base, the thread block, R14 (reserved) and the boot-
 occurrence of a label's keyword.")
 
 (defun lap-inner (instruction)
-  "INSTRUCTION through its LOCK or REP prefix form."
+  "Strip nested LOCK or REP prefixes so validation inspects the operation they modify."
   (if (and (consp instruction) (symbolp (car instruction)) (not (keywordp (car instruction)))
            (member (symbol-name (car instruction)) '("LOCK" "REP") :test #'string=)
            (consp (second instruction)))
@@ -585,6 +683,8 @@ runs pseudo-atomic, and the instructions."
       (list (nreverse input-spec) out raw pa instructions))))
 
 (define-special djos-system::%lap (form env)
+  "Validate an inline LAP specification and separate its constant register and instruction data
+from the input expressions evaluated at runtime."
   ;; (%lap ((register expression [:raw]) ...) output instruction ...): the checked spec is a
   ;; constant the code generator reads, the expressions are the prim's arguments (D94)
   (unless (and (consp (cdr form)) (consp (cddr form)))
@@ -625,7 +725,9 @@ allow-other-keys, aux ((name init)...)."
     (values (nreverse required) (nreverse optional) rest key-p (nreverse keys) allow (nreverse aux))))
 
 (defun convert-lambda (lambda-list body env name &key raw)
-  "A CLOSURE node for (lambda LAMBDA-LIST . BODY) in ENV."
+  "Return a closure node for NAME in ENV. Record the entry arity and lower parameter
+bindings into the body of a new function. RAW marks an entry called by label rather
+than through a heap closure; capture and exit analysis happens after conversion."
   (let* ((fn (make-fn :name name :parent *current-fn* :raw raw :lambda-list lambda-list))
          (*current-fn* fn))
     (multiple-value-bind (required optional rest key-p keys allow aux) (parse-lambda-list lambda-list)
@@ -647,13 +749,13 @@ allow-other-keys, aux ((name init)...)."
                           optional)
                   (when (or rest key-p) `((,(or rest keys-var) (,(sys "%REST-LIST") ,(incf index)))))
                   (when key-p
-                    `((,(gensym "CHECK") (,(sys "%CHECK-KEYS") ,keys-var
+                    `((,(gensym "CHECK") (,(sys "CHECK-KEYS") ,keys-var
                                            ',(mapcar #'caar keys) ,(if allow 't 'nil)))))
                   (mapcan (lambda (spec)
                             (let ((keyword (first (first spec))) (name (second (first spec)))
                                   (init (second spec)) (supplied (third spec))
                                   (cell (gensym "CELL")))
-                              (list* `(,cell (,(sys "%KEY-CELL") ,keys-var ',keyword))
+                              (list* `(,cell (,(sys "KEY-CELL") ,keys-var ',keyword))
                                      `(,name (if ,cell (car (cdr ,cell)) ,init))
                                      (when supplied `((,supplied (if ,cell t nil)))))))
                           keys)

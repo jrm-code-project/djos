@@ -14,12 +14,17 @@
 (defparameter *error-codes*
   '((:type-error . 0) (:undefined-function . 1) (:unbound-variable . 2) (:arity-error . 3)
     (:not-a-function . 4) (:no-catch . 5) (:dead-exit . 6) (:tls-exhausted . 7)
-    (:stack-exhausted . 8)))
+    (:stack-exhausted . 8))
+  "Map compiler error keywords to the numeric codes passed to the target Lisp error handler. Keep
+these values in sync with the runtime's dispatch.")
 
 (defconstant +stack-rearm-bytes+ (* 16 1024)
   "D115: how far above a thread's soft stack limit an unwind must land to put the limit back.")
 
-(defun error-code (name) (cdr (assoc name *error-codes*)))
+(defun error-code (name)
+  "Return the target error handler's numeric code for NAME, or NIL if no such compiler error is
+registered."
+  (cdr (assoc name *error-codes*)))
 
 (defun call-error-handler (code message-label)
   "LAP: calls the Lisp error handler with CODE, RAX (datum) and R8 (extra); RAX = what it returns.
@@ -48,6 +53,8 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
       (jmp :generic-abort))))
 
 (defun runtime-routines ()
+  "Generate the shared LAP support code for runtime units, including error dispatch, dynamic
+binding, multiple values and nonlocal transfers."
   (let ((*unit-literals* *unit-literals*))
     (flet ((message (string) (literal-label string)))
       (let ((routines
@@ -321,6 +328,8 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
 ;;; Constant building
 
 (defun uninterned-symbols-in (x &optional acc (seen (make-hash-table :test #'eq)))
+  "Collect distinct uninterned symbols reachable from X into ACC. Track visited objects by
+identity to terminate on circular literals."
   (cond ((gethash x seen) acc)
         ((and (symbolp x) x (not (eq x t)) (null (symbol-package x)))
          (setf (gethash x seen) t) (adjoin x acc))
@@ -453,16 +462,21 @@ verifying its IR after each phase when *VERIFY-IR*.  Returns FN."
   "When true, a toplevel form that fails to compile is left out (and pushed on *SKIPPED-FORMS*)
 instead of aborting the unit, and a constant that cannot be dumped becomes NIL.  For running large
 external test suites.")
-(defvar *skipped-forms* '())
+(defvar *skipped-forms* '()
+  "Failed top-level forms paired with their printed diagnostics, newest first, when
+*SKIP-FAILING-FORMS* allows compilation to continue.")
 
 (defun process-unit-form (form)
-  "Toplevel processing, plus the raw-function definitions."
+  "Process an ordinary or raw definition in the current unit. Normally errors propagate;
+in skip mode record the failing form and diagnostic in *SKIPPED-FORMS* and return NIL."
   (if *skip-failing-forms*
       (handler-case (let ((*skip-failing-forms* nil)) (process-unit-form form))
         (error (e) (push (cons form (princ-to-string e)) *skipped-forms*) nil))
       (process-unit-form-1 form)))
 
 (defun process-unit-form-1 (form)
+  "Convert a raw definition directly to a root function; otherwise process FORM for its
+compile-time effects and unit initialization code."
   (if (and (consp form) (eq (car form) (sys "%DEFUN-RAW")))
       (destructuring-bind (name lambda-list &rest body) (rest form)
         (let ((*current-fn* nil))
@@ -493,7 +507,7 @@ external test suites.")
                            (unless (and (const-node? index) (integerp (const-node-value index))
                                         (<= 0 (const-node-value index)) (< (const-node-value index) (fn-nreq fn)))
                              (reject name))))
-                        ((not (member name '(eq null not djos-system::%fixnump
+                        ((not (member name '(eq null not djos-system::fixnump
                                              djos-system::%fx+ djos-system::%fx- djos-system::%fx*
                                              djos-system::%fx< djos-system::%fx= djos-system::%fx-ash djos-system::%fx-and
                                              djos-system::%mem-ref-word djos-system::%mem-set-word djos-system::%mem-u64<
@@ -697,6 +711,8 @@ only standalone raw entries, returning their verified byte bounds as a second va
            (literal-data)))))))
 
 (defun compile-unit-to-object (forms pathname &rest keys)
+  "Compile FORMS using the options of COMPILE-UNIT-TO-LAP, replace PATHNAME with the resulting
+COFF bytes, and return PATHNAME."
   (let ((bytes (apply #'unit-object-bytes forms keys)))
     (with-open-file (stream pathname :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
       (write-sequence bytes stream))

@@ -12,72 +12,72 @@
 
 ;;; ---- little-endian
 
-(defun %u16 (v i)
+(defun u16 (v i)
   "The little-endian 16-bit unsigned integer at I of V."
   (+ (aref v i) (ash (aref v (+ i 1)) 8)))
 
-(defun %u32 (v i)
+(defun little-endian-u32 (v i)
   "The little-endian 32-bit unsigned integer at I of V."
-  (+ (%u16 v i) (ash (%u16 v (+ i 2)) 16)))
+  (+ (u16 v i) (ash (u16 v (+ i 2)) 16)))
 
-(defun %u48 (v i)
+(defun u48 (v i)
   "The little-endian 48-bit unsigned integer at I of V."
-  (+ (%u32 v i) (ash (%u16 v (+ i 4)) 32)))
+  (+ (little-endian-u32 v i) (ash (u16 v (+ i 4)) 32)))
 
-(defun %u64 (v i)
+(defun u64 (v i)
   "The little-endian 64-bit unsigned integer at I of V."
-  (+ (%u32 v i) (ash (%u32 v (+ i 4)) 32)))
+  (+ (little-endian-u32 v i) (ash (little-endian-u32 v (+ i 4)) 32)))
 
-(defun %put-u16 (v i n)
+(defun put-u16 (v i n)
   "Stores the low 16 bits of N little-endian at I of V; returns N."
   (setf (aref v i) (ldb (byte 8 0) n) (aref v (+ i 1)) (ldb (byte 8 8) n))
   n)
 
-(defun %put-u32 (v i n)
+(defun put-u32 (v i n)
   "Stores the low 32 bits of N little-endian at I of V; returns N."
-  (%put-u16 v i (ldb (byte 16 0) n))
-  (%put-u16 v (+ i 2) (ldb (byte 16 16) n))
+  (put-u16 v i (ldb (byte 16 0) n))
+  (put-u16 v (+ i 2) (ldb (byte 16 16) n))
   n)
 
-(defun %put-u48 (v i n)
+(defun put-u48 (v i n)
   "Stores the low 48 bits of N little-endian at I of V; returns N."
-  (%put-u32 v i (ldb (byte 32 0) n))
-  (%put-u16 v (+ i 4) (ldb (byte 16 32) n))
+  (put-u32 v i (ldb (byte 32 0) n))
+  (put-u16 v (+ i 4) (ldb (byte 16 32) n))
   n)
 
-(defun %put-u64 (v i n)
+(defun put-u64 (v i n)
   "Stores the low 64 bits of N little-endian at I of V; returns N."
-  (%put-u32 v i (ldb (byte 32 0) n))
-  (%put-u32 v (+ i 4) (ldb (byte 32 32) n))
+  (put-u32 v i (ldb (byte 32 0) n))
+  (put-u32 v (+ i 4) (ldb (byte 32 32) n))
   n)
 
 ;;; ---- big-endian (network order)
 
-(defun %be16 (v i)
+(defun be16 (v i)
   "The big-endian 16-bit unsigned integer at I of V."
   (+ (ash (aref v i) 8) (aref v (+ i 1))))
 
-(defun %be32 (v i)
+(defun be32 (v i)
   "The big-endian 32-bit unsigned integer at I of V."
-  (+ (ash (%be16 v i) 16) (%be16 v (+ i 2))))
+  (+ (ash (be16 v i) 16) (be16 v (+ i 2))))
 
-(defun %be48 (v i)
+(defun be48 (v i)
   "The big-endian 48-bit unsigned integer at I of V."
-  (+ (ash (%be16 v i) 32) (%be32 v (+ i 2))))
+  (+ (ash (be16 v i) 32) (be32 v (+ i 2))))
 
-(defun %put-be16 (v i n)
+(defun put-be16 (v i n)
   "Stores the low 16 bits of N big-endian at I of V; returns N."
   (setf (aref v i) (ldb (byte 8 8) n) (aref v (+ i 1)) (ldb (byte 8 0) n))
   n)
 
-(defun %put-be32 (v i n)
+(defun put-be32 (v i n)
   "Stores the low 32 bits of N big-endian at I of V; returns N."
-  (%put-be16 v i (ldb (byte 16 16) n))
-  (%put-be16 v (+ i 2) (ldb (byte 16 0) n))
+  (put-be16 v i (ldb (byte 16 16) n))
+  (put-be16 v (+ i 2) (ldb (byte 16 0) n))
   n)
 
-(defun %put-be48 (v i n)
+(defun put-be48 (v i n)
   "Stores the low 48 bits of N big-endian at I of V; returns N."
-  (%put-be16 v i (ldb (byte 16 32) n))
-  (%put-be32 v (+ i 2) (ldb (byte 32 0) n))
+  (put-be16 v i (ldb (byte 16 32) n))
+  (put-be32 v (+ i 2) (ldb (byte 32 0) n))
   n)

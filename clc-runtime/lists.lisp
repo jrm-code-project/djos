@@ -6,13 +6,21 @@
 ;; special before any code binds them: HANDLER-CASE, RESTART-CASE and the reader bind these in
 ;; files compiled before the DEFVARs that give them values (conditions.lisp, reader.lisp); a binding
 ;; compiled first would otherwise be lexical in a fresh compiler and special in a later one
-(defvar *handler-clusters*)
-(defvar *restart-clusters*)
-(defvar *readtable*)
+(defvar *handler-clusters* (unbound-marker)
+  "Dynamically active groups of condition handlers, innermost first; initialized by the condition system.")
+(defvar *restart-clusters* (unbound-marker)
+  "Dynamically active groups of restarts, innermost first; initialized by the condition system.")
+(defvar *readtable* (unbound-marker)
+  "Readtable governing character syntax during input; initialized when the reader loads.")
 
-(defun endp (l) (cond ((null l) t) ((consp l) nil) (t (error 'type-error :datum l :expected-type 'list))))
-(defun list (&rest items) items)
+(defun endp (l)
+  "Test for the end of a list, signaling TYPE-ERROR for a non-NIL atom."
+  (cond ((null l) t) ((consp l) nil) (t (error 'type-error :datum l :expected-type 'list))))
+(defun list (&rest items)
+  "Return a proper list of the arguments in their original order."
+  items)
 (defun list* (item &rest more)
+  "Cons all but the last argument onto the last argument, which need not be a list."
   (if (null more)
       item
       (let* ((result (list item)) (tail result))
@@ -21,74 +29,164 @@
           (setq tail (cdr tail) more (cdr more)))
         (rplacd tail (car more))
         result)))
-(defun atom (x) (not (consp x)))
-(defun identity (x) x)
+(defun atom (x)
+  "Return true for any object other than a cons."
+  (not (consp x)))
+(defun identity (x)
+  "Return X unchanged as a single value."
+  x)
 
-(defun first (l) (car l))
-(defun second (l) (car (cdr l)))
-(defun third (l) (car (cddr l)))
-(defun fourth (l) (car (cdddr l)))
-(defun fifth (l) (car (cddddr l)))
-(defun sixth (l) (nth 5 l))
-(defun seventh (l) (nth 6 l))
-(defun eighth (l) (nth 7 l))
-(defun ninth (l) (nth 8 l))
-(defun tenth (l) (nth 9 l))
-(defun rest (l) (cdr l))
-(defun caar (l) (car (car l)))
-(defun cadr (l) (car (cdr l)))
-(defun cdar (l) (cdr (car l)))
-(defun cddr (l) (cdr (cdr l)))
-(defun caaar (l) (car (car (car l))))
-(defun caadr (l) (car (car (cdr l))))
-(defun cadar (l) (car (cdr (car l))))
-(defun caddr (l) (car (cdr (cdr l))))
-(defun cdaar (l) (cdr (car (car l))))
-(defun cdadr (l) (cdr (car (cdr l))))
-(defun cddar (l) (cdr (cdr (car l))))
-(defun cdddr (l) (cdr (cdr (cdr l))))
-(defun caaaar (l) (car (caaar l)))
-(defun caaadr (l) (car (caadr l)))
-(defun caadar (l) (car (cadar l)))
-(defun caaddr (l) (car (caddr l)))
-(defun cadaar (l) (car (cdaar l)))
-(defun cadadr (l) (car (cdadr l)))
-(defun caddar (l) (car (cddar l)))
-(defun cadddr (l) (car (cdddr l)))
-(defun cdaaar (l) (cdr (caaar l)))
-(defun cdaadr (l) (cdr (caadr l)))
-(defun cdadar (l) (cdr (cadar l)))
-(defun cdaddr (l) (cdr (caddr l)))
-(defun cddaar (l) (cdr (cdaar l)))
-(defun cddadr (l) (cdr (cdadr l)))
-(defun cdddar (l) (cdr (cddar l)))
-(defun cddddr (l) (cdr (cdddr l)))
+(defun first (l)
+  "Return the first element of L, or NIL if the list is shorter."
+  (car l))
+(defun second (l)
+  "Return the second element of L, or NIL if the list is shorter."
+  (car (cdr l)))
+(defun third (l)
+  "Return the third element of L, or NIL if the list is shorter."
+  (car (cddr l)))
+(defun fourth (l)
+  "Return the fourth element of L, or NIL if the list is shorter."
+  (car (cdddr l)))
+(defun fifth (l)
+  "Return the fifth element of L, or NIL if the list is shorter."
+  (car (cddddr l)))
+(defun sixth (l)
+  "Return the sixth element of L, or NIL if the list is shorter."
+  (nth 5 l))
+(defun seventh (l)
+  "Return the seventh element of L, or NIL if the list is shorter."
+  (nth 6 l))
+(defun eighth (l)
+  "Return the eighth element of L, or NIL if the list is shorter."
+  (nth 7 l))
+(defun ninth (l)
+  "Return the ninth element of L, or NIL if the list is shorter."
+  (nth 8 l))
+(defun tenth (l)
+  "Return the tenth element of L, or NIL if the list is shorter."
+  (nth 9 l))
+(defun rest (l)
+  "Return the tail after the first element of L, or NIL for an empty list."
+  (cdr l))
+(defun caar (l)
+  "Apply CAR, then CAR to L."
+  (car (car l)))
+(defun cadr (l)
+  "Apply CDR, then CAR to L."
+  (car (cdr l)))
+(defun cdar (l)
+  "Apply CAR, then CDR to L."
+  (cdr (car l)))
+(defun cddr (l)
+  "Apply CDR, then CDR to L."
+  (cdr (cdr l)))
+(defun caaar (l)
+  "Apply CAR, then CAR, then CAR to L."
+  (car (car (car l))))
+(defun caadr (l)
+  "Apply CDR, then CAR, then CAR to L."
+  (car (car (cdr l))))
+(defun cadar (l)
+  "Apply CAR, then CDR, then CAR to L."
+  (car (cdr (car l))))
+(defun caddr (l)
+  "Apply CDR, then CDR, then CAR to L."
+  (car (cdr (cdr l))))
+(defun cdaar (l)
+  "Apply CAR, then CAR, then CDR to L."
+  (cdr (car (car l))))
+(defun cdadr (l)
+  "Apply CDR, then CAR, then CDR to L."
+  (cdr (car (cdr l))))
+(defun cddar (l)
+  "Apply CAR, then CDR, then CDR to L."
+  (cdr (cdr (car l))))
+(defun cdddr (l)
+  "Apply CDR, then CDR, then CDR to L."
+  (cdr (cdr (cdr l))))
+(defun caaaar (l)
+  "Apply CAR, then CAR, then CAR, then CAR to L."
+  (car (caaar l)))
+(defun caaadr (l)
+  "Apply CDR, then CAR, then CAR, then CAR to L."
+  (car (caadr l)))
+(defun caadar (l)
+  "Apply CAR, then CDR, then CAR, then CAR to L."
+  (car (cadar l)))
+(defun caaddr (l)
+  "Apply CDR, then CDR, then CAR, then CAR to L."
+  (car (caddr l)))
+(defun cadaar (l)
+  "Apply CAR, then CAR, then CDR, then CAR to L."
+  (car (cdaar l)))
+(defun cadadr (l)
+  "Apply CDR, then CAR, then CDR, then CAR to L."
+  (car (cdadr l)))
+(defun caddar (l)
+  "Apply CAR, then CDR, then CDR, then CAR to L."
+  (car (cddar l)))
+(defun cadddr (l)
+  "Apply CDR, then CDR, then CDR, then CAR to L."
+  (car (cdddr l)))
+(defun cdaaar (l)
+  "Apply CAR, then CAR, then CAR, then CDR to L."
+  (cdr (caaar l)))
+(defun cdaadr (l)
+  "Apply CDR, then CAR, then CAR, then CDR to L."
+  (cdr (caadr l)))
+(defun cdadar (l)
+  "Apply CAR, then CDR, then CAR, then CDR to L."
+  (cdr (cadar l)))
+(defun cdaddr (l)
+  "Apply CDR, then CDR, then CAR, then CDR to L."
+  (cdr (caddr l)))
+(defun cddaar (l)
+  "Apply CAR, then CAR, then CDR, then CDR to L."
+  (cdr (cdaar l)))
+(defun cddadr (l)
+  "Apply CDR, then CAR, then CDR, then CDR to L."
+  (cdr (cdadr l)))
+(defun cdddar (l)
+  "Apply CAR, then CDR, then CDR, then CDR to L."
+  (cdr (cddar l)))
+(defun cddddr (l)
+  "Apply CDR, then CDR, then CDR, then CDR to L."
+  (cdr (cdddr l)))
 
-(defun %check-count (n)
+(defun check-count (n)
+  "Signal TYPE-ERROR unless N is a nonnegative integer."
   (unless (and (integerp n) (>= n 0)) (error 'type-error :datum n :expected-type 'unsigned-byte)))
 
-(defun %check-list (l)
+(defun check-list (l)
+  "Reject a non-NIL atom without examining the rest of a list."
   (unless (listp l) (error 'type-error :datum l :expected-type 'list)))
 
 (defun nthcdr (n l)
-  (%check-count n)
+  "Follow N successive CDRs from L, stopping at NIL for a short list."
+  (check-count n)
   ;; stops at the end of the list: N may be a bignum
   (do () ((or (eql n 0) (null l)) l)
     (setq l (cdr l) n (- n 1))))
-(defun nth (n l) (car (nthcdr n l)))
+(defun nth (n l)
+  "Return element N of L, counting from zero, or NIL beyond the end."
+  (car (nthcdr n l)))
 
 (defun list-length (l)
+  "Count the elements of L, returning NIL if the list is circular."
   (do ((n 0 (+ n 2)) (fast l (cddr fast)) (slow l (cdr slow)))
       (nil)
     (when (endp fast) (return n))
     (when (endp (cdr fast)) (return (+ n 1)))
     (when (and (eq fast slow) (> n 0)) (return nil))))
 
-(defun %list-length (l)
+(defun cons-prefix-length (l)
+  "Count cons cells up to the first atom in a finite, possibly dotted list."
   (let ((n 0))
     (do () ((atom l) n) (setq n (+ n 1) l (cdr l)))))
 
 (defun copy-list (l)
+  "Copy the spine of L, sharing its elements and any dotted tail."
   (if (atom l)
       l
       (let* ((result (cons (car l) nil)) (tail result))
@@ -98,36 +196,42 @@
           (setq tail (cdr tail) l (cdr l))))))
 
 (defun copy-alist (alist)
+  "Copy the list spine and each association pair, sharing keys and values."
   (mapcar (lambda (x) (if (consp x) (cons (car x) (cdr x)) x)) alist))
 
 (defun copy-tree (tree)
+  "Recursively copy the conses of TREE, sharing its leaves."
   (if (consp tree) (cons (copy-tree (car tree)) (copy-tree (cdr tree))) tree))
 
 (defun last (l &optional (n 1))
+  "Return the tail containing the last N conses of L, or all of L if shorter."
   ;; works on dotted lists: only conses are counted
-  (%check-list l)
-  (%check-count n)
+  (check-list l)
+  (check-count n)
   (let ((tail l) (lead l))
     (do () ((or (eql n 0) (atom lead))) (setq lead (cdr lead) n (- n 1)))
     (do () ((atom lead) tail) (setq lead (cdr lead) tail (cdr tail)))))
 
 (defun butlast (l &optional (n 1))
-  (%check-list l)
-  (%check-count n)
-  (let ((length (%list-length l)))
+  "Copy the prefix of L that excludes its last N conses."
+  (check-list l)
+  (check-count n)
+  (let ((length (cons-prefix-length l)))
     (if (<= length n)
         nil
         (let ((result '()))
           (dotimes (i (- length n) (nreverse result)) (push (car l) result) (setq l (cdr l)))))))
 
 (defun nbutlast (l &optional (n 1))
-  (%check-list l)
-  (%check-count n)
-  (let ((length (%list-length l)))
+  "Truncate L in place by N conses, returning NIL when no cons remains."
+  (check-list l)
+  (check-count n)
+  (let ((length (cons-prefix-length l)))
     (if (<= length n) nil (progn (rplacd (nthcdr (- length n 1) l) nil) l))))
 
 (defun ldiff (list object)
-  (%check-list list)
+  "Copy LIST up to but excluding the first tail EQL to OBJECT."
+  (check-list list)
   (let ((result nil))
     (do () ((or (eql list object) (atom list))
             (let ((r (nreverse result))) (when (and (not (eql list object)) list) (if r (rplacd (last r) list) (setq r list))) r))
@@ -135,13 +239,16 @@
       (setq list (cdr list)))))
 
 (defun tailp (object list)
+  "Test whether OBJECT is EQL to LIST or any of its successive CDRs."
   (do () ((eql object list) t) (when (atom list) (return nil)) (setq list (cdr list))))
 
 (defun make-list (size &key initial-element)
+  "Allocate SIZE list cells, each containing INITIAL-ELEMENT."
   (unless (and (integerp size) (>= size 0)) (error 'type-error :datum size :expected-type '(integer 0)))
   (let ((l nil)) (dotimes (i size l) (push initial-element l))))
 
 (defun append (&rest lists)
+  "Concatenate lists by copying all spines except the last argument, used as the tail."
   ;; copies every list but the last, front to back, and shares the last
   (let* ((head (list nil)) (end head))
     (do () ((null (cdr lists))
@@ -151,23 +258,34 @@
       (setq lists (cdr lists)))))
 
 (defun nconc (&rest lists)
+  "Destructively splice the argument lists together and return the resulting head."
   (let ((result nil) (end nil))
     (dolist (l lists result)
       (when l
         (if end (rplacd (last end) l) (setq result l))
         (setq end l)))))
 
-(defun revappend (l tail) (dolist (x l tail) (setq tail (cons x tail))))
-(defun nreconc (l tail) (revappend l tail))
+(defun revappend (l tail)
+  "Cons the elements of L in reverse order onto TAIL."
+  (dolist (x l tail) (setq tail (cons x tail))))
+(defun nreconc (l tail)
+  "Return reversed L followed by TAIL; DJOS uses the copying REVAPPEND implementation."
+  (revappend l tail))
 
-(defun %reverse-list (l) (let ((r nil)) (dolist (x l r) (setq r (cons x r)))))
+(defun reverse-list (l)
+  "Build a fresh spine containing the elements of L in reverse order."
+  (let ((r nil)) (dolist (x l r) (setq r (cons x r)))))
 
 (defun apply (function &rest arguments)
+  "Call FUNCTION with the final argument list spread after the preceding arguments."
   (if (null (cdr arguments))
       (%apply function (car arguments))
       (%apply function (apply #'list* arguments))))
-(defun funcall (function &rest arguments) (%apply function arguments))
+(defun funcall (function &rest arguments)
+  "Call the designated function with ARGUMENTS and return all its values."
+  (%apply function arguments))
 (defun values-list (list)
+  "Return each element of a proper LIST as a separate value, in order."
   ;; %VALUES-LIST takes a proper list on trust
   (let ((l list))
     (do () ((null l))
@@ -177,81 +295,113 @@
 
 ;;; test and key handling
 
-(defun %test-function (test test-not)
+(defun sequence-test-function (test test-not)
+  "Resolve TEST, complement TEST-NOT if supplied, or default to EQL."
   (cond (test-not (lambda (a b) (not (funcall test-not a b))))
         (test (if (functionp test) test (fdefinition test)))
         (t #'eql)))
 
-(defun %key-function (key) (cond ((null key) #'identity) ((functionp key) key) (t (fdefinition key))))
+(defun key-function (key)
+  "Resolve a key function designator, treating NIL as IDENTITY."
+  (cond ((null key) #'identity) ((functionp key) key) (t (fdefinition key))))
 
 (defun member (item list &key key test test-not)
-  (let ((test (%test-function test test-not)) (key (%key-function key)))
+  "Return the first tail whose keyed element matches ITEM, or NIL."
+  (let ((test (sequence-test-function test test-not)) (key (key-function key)))
     (do () ((endp list) nil)
       (when (funcall test item (funcall key (car list))) (return list))
       (setq list (cdr list)))))
 (defun member-if (predicate list &key key)
-  (let ((key (%key-function key)))
+  "Return the first tail whose keyed element satisfies PREDICATE, or NIL."
+  (let ((key (key-function key)))
     (do () ((endp list) nil)
       (when (funcall predicate (funcall key (car list))) (return list))
       (setq list (cdr list)))))
 (defun member-if-not (predicate list &key key)
+  "Return the first tail whose keyed element fails PREDICATE, or NIL."
   (member-if (complement predicate) list :key key))
 
 (defun assoc (item alist &key key test test-not)
-  (let ((test (%test-function test test-not)) (key (%key-function key)))
+  "Return the first association whose keyed CAR matches ITEM, or NIL."
+  (let ((test (sequence-test-function test test-not)) (key (key-function key)))
     (dolist (pair alist nil)
       (when (and pair (funcall test item (funcall key (car pair)))) (return pair)))))
 (defun assoc-if (predicate alist &key key)
-  (let ((key (%key-function key)))
+  "Find the first association whose keyed CAR satisfies PREDICATE."
+  (let ((key (key-function key)))
     (dolist (pair alist nil) (when (and pair (funcall predicate (funcall key (car pair)))) (return pair)))))
-(defun assoc-if-not (predicate alist &key key) (assoc-if (complement predicate) alist :key key))
+(defun assoc-if-not (predicate alist &key key)
+  "Find the first association whose keyed CAR fails PREDICATE."
+  (assoc-if (complement predicate) alist :key key))
 (defun rassoc (item alist &key key test test-not)
-  (let ((test (%test-function test test-not)) (key (%key-function key)))
+  "Return the first association whose keyed CDR matches ITEM, or NIL."
+  (let ((test (sequence-test-function test test-not)) (key (key-function key)))
     (dolist (pair alist nil)
       (when (and pair (funcall test item (funcall key (cdr pair)))) (return pair)))))
 (defun rassoc-if (predicate alist &key key)
-  (let ((key (%key-function key)))
+  "Find the first association whose keyed CDR satisfies PREDICATE."
+  (let ((key (key-function key)))
     (dolist (pair alist nil) (when (and pair (funcall predicate (funcall key (cdr pair)))) (return pair)))))
-(defun rassoc-if-not (predicate alist &key key) (rassoc-if (complement predicate) alist :key key))
-(defun acons (key datum alist) (cons (cons key datum) alist))
+(defun rassoc-if-not (predicate alist &key key)
+  "Find the first association whose keyed CDR fails PREDICATE."
+  (rassoc-if (complement predicate) alist :key key))
+(defun acons (key datum alist)
+  "Prepend a fresh (KEY . DATUM) pair to ALIST."
+  (cons (cons key datum) alist))
 (defun pairlis (keys data &optional alist)
+  "Pair corresponding KEYS and DATA and prepend the associations to ALIST."
   (dolist (k keys alist) (push (cons k (car data)) alist) (setq data (cdr data))))
 
 (defun adjoin (item list &key key test test-not)
-  (if (member (funcall (%key-function key) item) list :key key :test test :test-not test-not)
+  "Return LIST if it contains a match for ITEM; otherwise prepend ITEM."
+  (if (member (funcall (key-function key) item) list :key key :test test :test-not test-not)
       list
       (cons item list)))
 
 (defun union (l1 l2 &key key test test-not)
+  "Return elements represented in either list under the selected key and test."
   (let ((result l2))
     (dolist (x l1 result)
-      (unless (member (funcall (%key-function key) x) l2 :key key :test test :test-not test-not)
+      (unless (member (funcall (key-function key) x) l2 :key key :test test :test-not test-not)
         (push x result)))))
-(defun nunion (l1 l2 &rest keys) (apply #'union l1 l2 keys))
+(defun nunion (l1 l2 &rest keys)
+  "Return elements represented in either list under the selected key and test. DJOS delegates to UNION."
+  (apply #'union l1 l2 keys))
 (defun intersection (l1 l2 &key key test test-not)
+  "Return elements of L1 with matches in L2."
   (let ((result nil))
     (dolist (x l1 result)
-      (when (member (funcall (%key-function key) x) l2 :key key :test test :test-not test-not)
+      (when (member (funcall (key-function key) x) l2 :key key :test test :test-not test-not)
         (push x result)))))
-(defun nintersection (l1 l2 &rest keys) (apply #'intersection l1 l2 keys))
+(defun nintersection (l1 l2 &rest keys)
+  "Return elements of L1 with matches in L2. DJOS delegates to INTERSECTION."
+  (apply #'intersection l1 l2 keys))
 (defun set-difference (l1 l2 &key key test test-not)
+  "Return elements of L1 without matches in L2."
   (let ((result nil))
     (dolist (x l1 result)
-      (unless (member (funcall (%key-function key) x) l2 :key key :test test :test-not test-not)
+      (unless (member (funcall (key-function key) x) l2 :key key :test test :test-not test-not)
         (push x result)))))
-(defun nset-difference (l1 l2 &rest keys) (apply #'set-difference l1 l2 keys))
+(defun nset-difference (l1 l2 &rest keys)
+  "Return elements of L1 without matches in L2. DJOS delegates to SET-DIFFERENCE."
+  (apply #'set-difference l1 l2 keys))
 (defun set-exclusive-or (l1 l2 &key key test test-not)
+  "Return elements represented in exactly one of the two lists."
   (append (set-difference l1 l2 :key key :test test :test-not test-not)
           (set-difference l2 l1 :key key :test (if test (lambda (a b) (funcall test b a)) nil)
                                 :test-not (if test-not (lambda (a b) (funcall test-not b a)) nil))))
-(defun nset-exclusive-or (l1 l2 &rest keys) (apply #'set-exclusive-or l1 l2 keys))
+(defun nset-exclusive-or (l1 l2 &rest keys)
+  "Return elements represented in exactly one of the two lists. DJOS delegates to SET-EXCLUSIVE-OR."
+  (apply #'set-exclusive-or l1 l2 keys))
 (defun subsetp (l1 l2 &key key test test-not)
+  "Test whether every element of L1 has a match in L2."
   (dolist (x l1 t)
-    (unless (member (funcall (%key-function key) x) l2 :key key :test test :test-not test-not)
+    (unless (member (funcall (key-function key) x) l2 :key key :test test :test-not test-not)
       (return nil))))
 
 (defun subst (new old tree &key key test test-not)
-  (let ((test (%test-function test test-not)) (key (%key-function key)))
+  "Replace matching subtrees of TREE with NEW, comparing OLD to keyed nodes."
+  (let ((test (sequence-test-function test test-not)) (key (key-function key)))
     (labels ((walk (x)
                (cond ((funcall test old (funcall key x)) new)
                      ((atom x) x)
@@ -259,19 +409,29 @@
                           (if (and (eq a (car x)) (eq d (cdr x))) x (cons a d)))))))
       (walk tree))))
 (defun subst-if (new predicate tree &key key)
-  (let ((key (%key-function key)))
+  "Substitute NEW for subtrees whose keyed roots satisfy PREDICATE."
+  (let ((key (key-function key)))
     (labels ((walk (x)
                (cond ((funcall predicate (funcall key x)) new)
                      ((atom x) x)
                      (t (let ((a (walk (car x))) (d (walk (cdr x))))
                           (if (and (eq a (car x)) (eq d (cdr x))) x (cons a d)))))))
       (walk tree))))
-(defun subst-if-not (new predicate tree &key key) (subst-if new (complement predicate) tree :key key))
-(defun nsubst (new old tree &rest keys) (apply #'subst new old tree keys))
-(defun nsubst-if (new predicate tree &rest keys) (apply #'subst-if new predicate tree keys))
-(defun nsubst-if-not (new predicate tree &rest keys) (apply #'subst-if-not new predicate tree keys))
+(defun subst-if-not (new predicate tree &key key)
+  "Substitute NEW for subtrees whose keyed roots fail PREDICATE."
+  (subst-if new (complement predicate) tree :key key))
+(defun nsubst (new old tree &rest keys)
+  "Replace matching subtrees of TREE with NEW, comparing OLD to keyed nodes. DJOS delegates to SUBST."
+  (apply #'subst new old tree keys))
+(defun nsubst-if (new predicate tree &rest keys)
+  "Substitute NEW for subtrees whose keyed roots satisfy PREDICATE. DJOS delegates to SUBST-IF."
+  (apply #'subst-if new predicate tree keys))
+(defun nsubst-if-not (new predicate tree &rest keys)
+  "Substitute NEW for subtrees whose keyed roots fail PREDICATE. DJOS delegates to SUBST-IF-NOT."
+  (apply #'subst-if-not new predicate tree keys))
 (defun sublis (alist tree &key key test test-not)
-  (let ((key (%key-function key)))
+  "Substitute association values for matching subtrees of TREE."
+  (let ((key (key-function key)))
     (labels ((walk (x)
                (let ((pair (assoc (funcall key x) alist :test test :test-not test-not)))
                  (cond (pair (cdr pair))
@@ -279,38 +439,46 @@
                        (t (let ((a (walk (car x))) (d (walk (cdr x))))
                             (if (and (eq a (car x)) (eq d (cdr x))) x (cons a d))))))))
       (walk tree))))
-(defun nsublis (alist tree &rest keys) (apply #'sublis alist tree keys))
+(defun nsublis (alist tree &rest keys)
+  "Substitute association values for matching subtrees of TREE. DJOS delegates to SUBLIS."
+  (apply #'sublis alist tree keys))
 
 (defun tree-equal (a b &key test test-not)
-  (let ((test (%test-function test test-not)))
+  "Compare the cons structure of A and B and test corresponding leaves."
+  (let ((test (sequence-test-function test test-not)))
     (labels ((walk (a b)
                (cond ((and (consp a) (consp b)) (and (walk (car a) (car b)) (walk (cdr a) (cdr b))))
                      ((or (consp a) (consp b)) nil)
                      (t (if (funcall test a b) t nil)))))
       (walk a b))))
 
-(defun %plist-end (plist)
+(defun plist-end (plist)
+  "Reject a dotted property list when traversal reaches a non-NIL atom."
   (unless (null plist) (error 'type-error :datum plist :expected-type 'list)))
 
 (defun getf (plist indicator &optional default)
-  (do () ((atom plist) (%plist-end plist) default)
+  "Return the value of the first property EQ to INDICATOR, or DEFAULT."
+  (do () ((atom plist) (plist-end plist) default)
     (unless (consp (cdr plist)) (error 'type-error :datum (cdr plist) :expected-type 'cons))
     (when (eq (car plist) indicator) (return (cadr plist)))
     (setq plist (cddr plist))))
 
 (defun get-properties (plist indicators)
-  (do () ((atom plist) (%plist-end plist) (values nil nil nil))
+  "Return the first matching indicator, its value and the tail beginning at that indicator."
+  (do () ((atom plist) (plist-end plist) (values nil nil nil))
     (unless (consp (cdr plist)) (error 'type-error :datum (cdr plist) :expected-type 'cons))
     (when (member (car plist) indicators :test #'eq) (return (values (car plist) (cadr plist) plist)))
     (setq plist (cddr plist))))
 
-(defun %putf (plist indicator value)
+(defun putf (plist indicator value)
+  "Update the first matching property or prepend a pair; return the new list head."
   (let ((tail plist))
     (do () ((atom tail) (list* indicator value plist))
       (when (eq (car tail) indicator) (rplaca (cdr tail) value) (return plist))
       (setq tail (cddr tail)))))
 
-(defun %remf (plist indicator)
+(defun remove-property (plist indicator)
+  "Remove the first matching property and return the new plist and a success flag."
   ;; the new plist and whether something was removed
   (cond ((atom plist) (values plist nil))
         ((eq (car plist) indicator) (values (cddr plist) t))
@@ -322,6 +490,7 @@
                (setq tail (cddr tail)))))))
 
 (defun mapcar (function list &rest more)
+  "Collect the primary results of calling FUNCTION on corresponding elements up to the shortest list."
   (if (null more)
       (let ((result nil))
         (dolist (x list (nreverse result)) (push (funcall function x) result)))
@@ -331,27 +500,35 @@
           (setq lists (mapcar #'cdr lists))))))
 
 (defun maplist (function list &rest more)
+  "Collect results of calling FUNCTION on successive tails of the input lists."
   (let ((lists (cons list more)) (result nil))
     (do () ((some #'endp lists) (nreverse result))
       (push (apply function lists) result)
       (setq lists (mapcar #'cdr lists)))))
 
 (defun mapc (function list &rest more)
+  "Call FUNCTION for effect on corresponding elements and return the first list."
   (let ((lists (cons list more)))
     (do () ((some #'endp lists) list)
       (apply function (mapcar #'car lists))
       (setq lists (mapcar #'cdr lists)))))
 
 (defun mapl (function list &rest more)
+  "Call FUNCTION for effect on successive tails and return the first list."
   (let ((lists (cons list more)))
     (do () ((some #'endp lists) list)
       (apply function lists)
       (setq lists (mapcar #'cdr lists)))))
 
-(defun mapcan (function list &rest more) (apply #'nconc (apply #'mapcar function list more)))
-(defun mapcon (function list &rest more) (apply #'nconc (apply #'maplist function list more)))
+(defun mapcan (function list &rest more)
+  "Destructively concatenate the lists returned by mapping FUNCTION over corresponding elements."
+  (apply #'nconc (apply #'mapcar function list more)))
+(defun mapcon (function list &rest more)
+  "Destructively concatenate the lists returned by mapping FUNCTION over successive tails."
+  (apply #'nconc (apply #'maplist function list more)))
 
-(defun %some-list (predicate list)
+(defun some-list (predicate list)
+  "Return the first true primary value of PREDICATE on a list element, or NIL."
   (dolist (x list nil) (let ((v (funcall predicate x))) (when v (return v)))))
 
 ;;; ---- folds (a DJOS extension; the host has the same in named-let.lisp)

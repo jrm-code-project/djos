@@ -12,34 +12,55 @@
 (in-package "DJOS-SYSTEM")
 
 (eval-when (:compile-toplevel)
-  (defvar *loop-tokens*)
-  (defvar *loop-name*)
-  (defvar *loop-vars*)          ; list of (var init) in order
-  (defvar *loop-prologue*)      ; forms
-  (defvar *loop-initially*)     ; INITIALLY forms, in order (before the prologue)
-  (defvar *loop-body*)
-  (defvar *loop-steps*)
-  (defvar *loop-epilogue*)
-  (defvar *loop-result*)        ; form returned at normal end
-  (defvar *loop-accumulators*)  ; alist name -> (kind var tail-var)
-  (defvar *loop-end-tag*)
-  (defvar *loop-terminating* nil)  ; ALWAYS, NEVER or THEREIS, when used
-  (defvar *loop-user-vars*)     ; variables the clauses name: each only once (CLHS 6.1.1.7)
+  (defvar *loop-tokens* nil
+    "Unconsumed clauses of the current extended LOOP, in source order.")
+  (defvar *loop-name* nil
+    "Block name targeted by RETURN clauses, or NIL for an unnamed loop.")
+  (defvar *loop-vars* nil
+    "Ordered variable and initializer pairs for the expansion's enclosing LET*.")
+  (defvar *loop-prologue* nil
+    "Forms that establish and test iteration variables before the first pass.")
+  (defvar *loop-initially* nil
+    "INITIALLY forms to run before the first iteration values are established.")
+  (defvar *loop-body* nil
+    "Main clause forms to execute once per successful iteration.")
+  (defvar *loop-steps* nil
+    "Forms that advance iteration variables and test for termination after the body.")
+  (defvar *loop-epilogue* nil
+    "FINALLY forms to run on normal loop termination.")
+  (defvar *loop-result* nil
+    "Form yielding the implicit result after the epilogue.")
+  (defvar *loop-accumulators* nil
+    "Alist mapping each accumulation name to its kind, value variable and optional tail variable.")
+  (defvar *loop-end-tag* nil
+    "Fresh tag targeted by LOOP-FINISH and normal termination tests.")
+  (defvar *loop-terminating* nil
+    "ALWAYS, NEVER or THEREIS clause to check for conflicts with implicit accumulation.")
+  (defvar *loop-user-vars* nil
+    "Explicitly bound names already seen, used to reject duplicate iteration variables (CLHS 6.1.1.7).")
 
   (defun loop-error (control &rest arguments)
+    "Report malformed LOOP syntax as a program error when the condition class is available."
     ;; a malformed LOOP is a PROGRAM-ERROR (on the host, where expansion errors become one anyway,
     ;; any error)
     (if (find-class 'simple-program-error nil)
         (error 'simple-program-error :format-control control :format-arguments arguments)
         (apply #'error control arguments)))
   (defun loop-kw? (token &rest names)
+    "Test a clause symbol against keyword names without regard to its package."
     (and (symbolp token) token (member (symbol-name token) names :test #'string=)))
-  (defun loop-peek () (first *loop-tokens*))
-  (defun loop-pop () (pop *loop-tokens*))
+  (defun loop-peek ()
+    "Return the next clause token without consuming it, or NIL at end of input."
+    (first *loop-tokens*))
+  (defun loop-pop ()
+    "Consume and return the next token from the current LOOP expansion."
+    (pop *loop-tokens*))
   (defun loop-pop-kw (&rest names)
+    "Consume a token matching one of NAMES or report the unexpected clause token."
     (if (apply #'loop-kw? (loop-peek) names) (loop-pop) (loop-error "LOOP: expected one of ~S, got ~S" names (loop-peek))))
 
   (defun loop-add-var (var &optional init)
+    "Register a variable and its initializer once, recursively handling destructuring patterns."
     (cond ((null var))
           ((consp var)
            (loop-add-var (car var))
@@ -90,21 +111,25 @@
            (loop-pop))))
 
   (defun loop-zero (type)
+    "Choose an integer or floating-point zero appropriate for TYPE."
     ;; the initial value of a numeric accumulator or variable of TYPE
     (case type ((float single-float short-float) 0.0) ((double-float long-float) 0d0) (t 0)))
 
   (defun loop-main-clause-start? (token)
+    "Recognize a token that can end a preceding clause and begin a new LOOP clause."
     (loop-kw? token "DO" "DOING" "RETURN" "COLLECT" "COLLECTING" "APPEND" "APPENDING" "NCONC" "NCONCING"
               "COUNT" "COUNTING" "SUM" "SUMMING" "MAXIMIZE" "MAXIMIZING" "MINIMIZE" "MINIMIZING"
               "WHEN" "IF" "UNLESS" "WHILE" "UNTIL" "ALWAYS" "NEVER" "THEREIS" "REPEAT"
               "INITIALLY" "FINALLY" "FOR" "AS" "WITH" "NAMED" "AND" "ELSE" "END"))
 
   (defun loop-compound-forms ()
+    "Consume consecutive compound forms in source order, stopping before the next clause."
     (let ((forms '()))
       (loop while (and *loop-tokens* (consp (loop-peek))) do (push (loop-pop) forms))
       (nreverse forms)))
 
   (defun loop-accumulator (kind into &optional type)
+    "Find or allocate the accumulator state for INTO or the default result."
     (let ((name (or into '%loop-default)))
       (or (cdr (assoc name *loop-accumulators*))
           (let* ((var (or into (gensym "ACC")))
@@ -118,6 +143,7 @@
             entry))))
 
   (defun loop-parse-for ()
+    "Parse an iteration specification and prepare its bindings, initial tests and step forms."
     (let ((var (loop-pop)))
       (loop-declare var)
       (loop-skip-type)
@@ -175,7 +201,7 @@
                     (loop-add-var entries) (loop-add-var var) (when other (loop-declare other) (loop-add-var other))
                     (let ((set (append (loop-destructure-setq var (if keys? `(caar ,entries) `(cdar ,entries)))
                                        (when other (loop-destructure-setq other (if keys? `(cdar ,entries) `(caar ,entries)))))))
-                      (setf *loop-prologue* (append *loop-prologue* `((setq ,entries (%hash-table-alist ,source))
+                      (setf *loop-prologue* (append *loop-prologue* `((setq ,entries (hash-table-alist ,source))
                                                                       (when (endp ,entries) (go ,*loop-end-tag*)) ,@set)))
                       (setf *loop-steps* (append *loop-steps* `((setq ,entries (cdr ,entries))
                                                                 (when (endp ,entries) (go ,*loop-end-tag*)) ,@set))))))
@@ -185,7 +211,7 @@
                                      ((loop-kw? what "PRESENT-SYMBOL" "PRESENT-SYMBOLS") ''(:internal :external))
                                      (t ''(:external)))))
                     (loop-add-var entries) (loop-add-var var)
-                    (setf *loop-prologue* (append *loop-prologue* `((setq ,entries (%package-symbols (%find-package-or-lose ,source) ,kinds))
+                    (setf *loop-prologue* (append *loop-prologue* `((setq ,entries (package-symbols (find-package-or-lose ,source) ,kinds))
                                                                     (when (endp ,entries) (go ,*loop-end-tag*))
                                                                     (setq ,var (caar ,entries)))))
                     (setf *loop-steps* (append *loop-steps* `((setq ,entries (cdr ,entries))
@@ -228,6 +254,7 @@
           (t (loop-error "LOOP: unknown FOR clause ~S ~S" var kw))))))
 
   (defun loop-parse-conditional (kind)
+    "Expand a conditional clause and its optional ELSE, binding the test value once."
     (let* ((test (loop-pop))
            (it (gensym "IT"))
            (then (loop-parse-clause-group it))
@@ -239,6 +266,7 @@
            (progn ,@else))))
 
   (defun loop-parse-clause-group (it)
+    "Read AND-linked selectable clauses, making IT available only in the first."
     ;; IT names the test's value in the first clause only
     (let ((forms (list (loop-parse-selectable it))))
       (loop while (loop-kw? (loop-peek) "AND")
@@ -246,9 +274,11 @@
       forms))
 
   (defun loop-value-form (it)
+    "Consume a value form, substituting the conditional test variable for IT when in scope."
     (if (and it (loop-kw? (loop-peek) "IT")) (progn (loop-pop) it) (loop-pop)))
 
   (defun loop-parse-selectable (&optional it)
+    "Expand a clause permitted inside a conditional branch, optionally using IT."
     (let ((kw (loop-pop)))
       (cond
         ((loop-kw? kw "DO" "DOING") `(progn ,@(loop-compound-forms)))
@@ -284,6 +314,7 @@
         (t (loop-error "LOOP: unexpected ~S" kw)))))
 
   (defun loop-parse-clause ()
+    "Consume one extended LOOP clause and update the current expansion state."
     (let ((kw (loop-peek)))
       (cond
         ((loop-kw? kw "NAMED") (loop-pop) (setf *loop-name* (loop-pop)))
@@ -349,7 +380,8 @@
          (setf *loop-body* (append *loop-body* `((let ((v ,(loop-pop))) (when v (return-from ,*loop-name* v)))))))
         (t (setf *loop-body* (append *loop-body* (list (loop-parse-selectable))))))))
 
-  (defun %loop-expand (forms)
+  (defun loop-expand (forms)
+    "Generate a simple indefinite loop or parse extended clauses into a block and iteration body."
     (if (or (null forms) (consp (first forms)))
         (let ((top (gensym "LOOP")))
           `(block nil (tagbody ,top (progn ,@forms) (go ,top))))
@@ -374,4 +406,6 @@
                       ,@*loop-epilogue*
                       (return-from ,*loop-name* ,*loop-result*))))))))))
 
-(defmacro loop (&rest forms) (%loop-expand forms))
+(defmacro loop (&rest forms)
+  "Repeat a body indefinitely or use extended clauses for iteration, accumulation and termination."
+  (loop-expand forms))

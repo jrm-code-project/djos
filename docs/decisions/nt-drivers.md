@@ -22,7 +22,7 @@ no-execute.
   characteristics with `protect-memory-region`: `MEM_EXECUTE` read and execute, `MEM_WRITE` read
   and write, else read-only. So code is never writable, and data never executable.
 - **Strict imports (WINDRV.md 3.4).** An import, by name or by ordinal, resolves against
-  `%*nt-exports*` (module names compared without case, export names with it). If any import is
+  `*nt-exports*` (module names compared without case, export names with it). If any import is
   missing, the image is not loaded: `nt-load-error` names every missing `module!name`, and the
   region is destroyed.
 - **N0's exports are leaf stubs (WINDRV.md 4.3) written as machine code.** They sit in one region,
@@ -107,7 +107,7 @@ only machine-code exports.
   Lisp side. The export runs as ordinary Lisp on the thread's own stack, where the driver was
   entered, so it may allocate, collect, take locks and signal.
   - A driver that Lisp calls meanwhile (`nt-call` inside an export, as IoCallDriver will) runs
-    on the alien stack below the frame (`%*nt-frame*`, bound per thread).
+    on the alien stack below the frame (`*nt-frame*`, bound per thread).
   - A condition that unwinds past the driver abandons its frames. The alien stack is simply
     reused.
 - **Faults in driver code.** A page fault in the region window taken while `:foreign-sp` is not
@@ -132,7 +132,7 @@ only machine-code exports.
 
   On the Lisp side: `nt-device-control` sends an IRP_MJ_DEVICE_CONTROL IRP (METHOD_BUFFERED), and
   `nt-unload-driver` calls DriverUnload. `nt-define-export` adds an export written in Lisp.
-- The personality's per-boot state is in `%*boot-state*`.
+- The personality's per-boot state is in `*boot-state*`.
 
 **Not yet.**
 - The SEH dispatcher, which WINDRV.md 12.1 puts in N1, is left for its own step: it needs

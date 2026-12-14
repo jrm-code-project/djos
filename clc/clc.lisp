@@ -29,6 +29,8 @@
 ;;; variable and temporary slots, all tagged (zeroed at entry, so the collector's stack scan is safe).
 
 (defpackage "DJOS-CLC"
+  (:documentation "Common Lisp compiler shared by the host and DJOS. Its public entry points read sources and
+emit LAP or a relocatable COFF unit.")
   (:use "COMMON-LISP")
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
@@ -37,6 +39,8 @@
 ;;; Target internals: the runtime's own functions and the compiler's primitives live in DJOS-SYSTEM,
 ;;; on the host and on the target alike.
 (defpackage "DJOS-SYSTEM"
+  (:documentation "Home of runtime internals and primitive names. Sharing these symbols lets CLC recognize
+operations in both host-read and target-read sources.")
   (:use "COMMON-LISP")
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
@@ -50,6 +54,8 @@
 
 ;;; Host package of user code; its symbols are COMMON-LISP-USER's on the target.
 (defpackage "DJOS-CL-USER"
+  (:documentation "Host reading environment for programs destined for COMMON-LISP-USER, isolated from extensions
+in the host's own user package.")
   (:use "COMMON-LISP"))
 
 (in-package "DJOS-CLC")
@@ -67,10 +73,12 @@ target, one way only.  DJOS-LET:LET, the host's LET with the named form (named-l
 there; the folds, DJOS-LET:FOLD-LEFT and FOLD-RIGHT, are the runtime's (lists.lisp), whose home is
 DJOS-SYSTEM (the target's DJOS-LET exports them), so CLC built on the host names them as CLC built
 on the target does.  Unlike
-*HOST-TO-TARGET-PACKAGES*, never mapped back (%DEFPACKAGE would make a target COMMON-LISP the
+*HOST-TO-TARGET-PACKAGES*, never mapped back (APPLY-PACKAGE-OPTIONS would make a target COMMON-LISP the
 host's DJOS-LET).")
 
 (defun target-package-name (symbol)
+  "Return the package name to emit for SYMBOL, applying whole-package mappings before individual
+aliases. Uninterned symbols have no target package."
   (let ((package (symbol-package symbol)))
     (and package
          (let ((name (package-name package)))
@@ -92,12 +100,16 @@ it, so DJOS-LET:LET and CL:LET are one constant as they are one symbol on the ta
                               *host-symbol-aliases*))))
     (or (and alias (find-symbol (symbol-name symbol) (cddr alias))) symbol)))
 
-(defun sys (name) (intern name "DJOS-SYSTEM"))
+(defun sys (name)
+  "Intern NAME in DJOS-SYSTEM so generated forms refer to the same primitive or runtime symbol as
+the target source."
+  (intern name "DJOS-SYSTEM"))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Global compile-time environment
 
-(defvar *macros* (make-hash-table :test #'eq) "symbol -> expander (lambda (form env)).")
+(defvar *macros* (make-hash-table :test #'eq)
+  "Map global macro names to expanders taking the whole source form and its CLC lexical environment.")
 
 ;;; Host packages shadow LET with DJOS-LET:LET (named-let.lisp), which takes Scheme's named form as
 ;;; CLC's own LET does: CLC compiles it as CL:LET, so forms written in those packages compile for
@@ -106,21 +118,30 @@ it, so DJOS-LET:LET and CL:LET are one constant as they are one symbol on the ta
 (let ((host-let (and (find-package "DJOS-LET") (find-symbol "LET" "DJOS-LET"))))
   (when (and host-let (not (eq host-let 'cl:let)))
     (setf (gethash host-let *macros*) (lambda (form env) (declare (ignore env)) (cons 'cl:let (rest form))))))
-(defvar *symbol-macros* (make-hash-table :test #'eq))
-(defvar *specials* (make-hash-table :test #'eq) "Symbols proclaimed special.")
-(defvar *constants* (make-hash-table :test #'eq) "symbol -> value of DEFCONSTANT.")
-(defvar *setf-functions* (make-hash-table :test #'equal))
+(defvar *symbol-macros* (make-hash-table :test #'eq)
+  "Global symbol-macro expansions recorded during compilation. A present entry can expand to NIL;
+lexical variable bindings take precedence.")
+(defvar *specials* (make-hash-table :test #'eq)
+  "Set of globally special names known to CLC, including proclamations from earlier compilation units.")
+(defvar *constants* (make-hash-table :test #'eq)
+  "Map DEFCONSTANT names to their compile-time values. Test for presence independently of a NIL value.")
+(defvar *setf-functions* (make-hash-table :test #'equal)
+  "Cache the target function-cell symbol for each accessor whose (SETF name) definition or
+reference has been compiled.")
 
 ;;; On the target the compiler also sees the running image: its global specials, constants, symbol
 ;;; macros and macros are those of the image (CLC compiled them, or the runtime's own definitions
 ;;; made them), besides the ones noted while compiling.
 
 (defun special-variable? (symbol)
+  "Test whether SYMBOL has been proclaimed special in the compile-time environment or, when
+compiling on DJOS, in the running image."
   (or (gethash symbol *specials*)
-      #-sbcl (and (symbolp symbol) (djos-system::%globally-special-p symbol))))
+      #-sbcl (and (symbolp symbol) (djos-system::globally-special-p symbol))))
 
 (defun global-constant (symbol)
-  "The value of the global constant SYMBOL, and whether it is one."
+  "Return the constant value and a presence flag. A compiler definition takes precedence
+over a constant already bound in the target image."
   (multiple-value-bind (value found) (gethash symbol *constants*)
     (cond (found (values value t))
           #-sbcl
@@ -139,6 +160,8 @@ it, so DJOS-LET:LET and CL:LET are one constant as they are one symbol on the ta
           (t (values nil nil)))))
 
 (defun global-macro-function (symbol)
+  "Return the compiler's registered macro expander for SYMBOL, falling back on DJOS to the
+running image's macro definition."
   (or (gethash symbol *macros*)
       #-sbcl (macro-function symbol)))
 
@@ -165,7 +188,9 @@ it, so DJOS-LET:LET and CL:LET are one constant as they are one symbol on the ta
 ;;; Bodies and declarations
 
 (defun parse-body (body &optional documentation-allowed)
-  "Declarations, forms and documentation string of BODY."
+  "Return declaration specifiers, executable forms and the optional documentation string.
+When DOCUMENTATION-ALLOWED is true, recognize a leading string among the declarations
+only if another form follows, so a function returning a literal string keeps its value."
   (let ((decls '()) (doc nil))
     (do () (nil)
       (cond ((and (consp (first body)) (eq (car (first body)) 'declare))
@@ -175,15 +200,21 @@ it, so DJOS-LET:LET and CL:LET are one constant as they are one symbol on the ta
             (t (return (values decls body doc)))))))
 
 (defun declared-specials (decls)
+  "Collect variable names from SPECIAL declaration specifiers in DECLS without modifying their
+source lists."
   (mapcan (lambda (d) (when (and (consp d) (eq (car d) 'special)) (copy-list (cdr d)))) decls))
 
 (defun special-binding? (name specials)
+  "Decide whether a binding of NAME needs dynamic storage, combining local SPECIAL declarations
+with global proclamations."
   (or (member name specials) (special-variable? name)))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Macroexpansion
 
 (defun macro-function-in (symbol env)
+  "Resolve SYMBOL as a macro in ENV. A local function binding hides any outer or global macro of
+the same name."
   (multiple-value-bind (entry) (lookup :macro symbol env)
     (cond ((and entry (eq (first entry) :macro)) (third entry))
           (entry nil)
@@ -199,6 +230,8 @@ PROGRAM-ERROR when it runs instead, as a compiler does for a form it cannot comp
         `(error ',(sys "SIMPLE-PROGRAM-ERROR") :format-control "~A" :format-arguments '(,message))))))
 
 (defun clc-macroexpand-1 (form env)
+  "Expand one outer macro or symbol macro in ENV. Return the replacement and a success flag, or
+the original form and NIL."
   (cond ((symbolp form)
          (multiple-value-bind (entry) (lookup :symbol-macro form env)
            (cond ((and entry (eq (first entry) :symbol-macro)) (values (third entry) t))
@@ -214,6 +247,8 @@ PROGRAM-ERROR when it runs instead, as a compiler does for a form it cannot comp
         (t (values form nil))))
 
 (defun clc-macroexpand (form env)
+  "Expand the outermost form repeatedly in ENV until stable, returning the final form and whether
+any expansion occurred."
   (do ((expanded nil t)) (nil)
     (multiple-value-bind (new more) (clc-macroexpand-1 form env)
       (unless more (return (values form expanded)))
@@ -269,6 +304,8 @@ macros are visible to the expander (CLHS MACROLET)."
         expander))))
 
 (defun define-host-macro (name lambda-list body)
+  "Build and register a compile-time expander from LAMBDA-LIST and BODY for subsequent forms, and
+return NAME."
   (setf (gethash name *macros*) (macro-lambda lambda-list body name))
   name)
 
@@ -276,13 +313,30 @@ macros are visible to the expander (CLHS MACROLET)."
 ;;; Quasiquote (the host reader's: SBCL reads `x as (SB-INT:QUASIQUOTE x) with comma structures;
 ;;; the target's reader expands backquote as it reads, so on the target there are none)
 
-(defun comma? (x) #+sbcl (typep x 'sb-impl::comma) #-sbcl (progn x nil))
-(defun comma-kind (x) #+sbcl (sb-impl::comma-kind x) #-sbcl (progn x 0))
-(defun comma-expr (x) #+sbcl (sb-impl::comma-expr x) #-sbcl x)
-(defun make-comma (expr kind) #+sbcl (sb-impl::unquote expr kind) #-sbcl (progn kind expr))
-(defun quasiquote-form? (x) (and (consp x) #+sbcl (eq (car x) 'sb-int:quasiquote) #-sbcl nil))
+(defun comma? (x)
+  "Recognize SBCL's reader representation of an unquote. DJOS expands backquotes while reading
+and never produces this object."
+  #+sbcl (typep x 'sb-impl::comma) #-sbcl (progn x nil))
+(defun comma-kind (x)
+  "Read the SBCL unquote discriminator that distinguishes ordinary commas from splicing forms.
+Return zero on the target."
+  #+sbcl (sb-impl::comma-kind x) #-sbcl (progn x 0))
+(defun comma-expr (x)
+  "Extract the expression inside an SBCL comma object. On DJOS the reader has already exposed the
+expression."
+  #+sbcl (sb-impl::comma-expr x) #-sbcl x)
+(defun make-comma (expr kind)
+  "Rebuild an SBCL unquote around EXPR while preserving its splicing kind. On DJOS return EXPR
+directly."
+  #+sbcl (sb-impl::unquote expr kind) #-sbcl (progn kind expr))
+(defun quasiquote-form? (x)
+  "Recognize a list headed by SBCL's internal quasiquote operator, which is absent from target
+reader output."
+  (and (consp x) #+sbcl (eq (car x) 'sb-int:quasiquote) #-sbcl nil))
 
 (defun qq-expand (x)
+  "Translate the contents of a host backquote into constructor calls and unquoted expressions.
+Reject splicing outside a list."
   (cond ((comma? x)
          (if (zerop (comma-kind x))
              (comma-expr x)
@@ -315,30 +369,60 @@ macros are visible to the expander (CLHS MACROLET)."
 ;;; ------------------------------------------------------------------------------------------
 ;;; Toplevel forms (CLHS 3.2.3.1)
 
-(defvar *toplevel-nodes* nil)
-(defvar *toplevel-fn* nil)
+(defvar *toplevel-nodes* nil
+  "Initialization nodes collected for the current compilation unit, in reverse order until the
+unit assembles its executable body.")
+(defvar *toplevel-fn* nil
+  "Reserved binding for the unit's top-level function. Conversion currently binds
+*CURRENT-FN* directly to the initialization function.")
 
 (defun host-eval (form)
+  "Evaluate a compile-time form after adapting its constants and environment-sensitive calls to
+the compiler's host representation."
   (eval (host-form form)))
 
-(defun host-macroexpand-1 (form &optional env) (clc-macroexpand-1 form env))
+(defun host-macroexpand-1 (form &optional env)
+  "Perform a single expansion for a host macro helper using CLC's lexical ENV rather than SBCL's
+environment format."
+  (clc-macroexpand-1 form env))
 (defun host-macroexpand (form &optional env)
+  "Repeatedly expand the outer macro in CLC's optional ENV for host-evaluated code. Return the
+result and whether any step expanded it."
   (do ((expanded-any nil t)) (nil)
     (multiple-value-bind (new expanded) (clc-macroexpand-1 form env)
       (unless expanded (return (values form expanded-any)))
       (setf form new))))
 (defun host-get-setf-expansion (place &optional env)
-  (funcall (find-symbol "%SETF-EXPANSION" "DJOS-SYSTEM") place env))
+  "Ask the runtime's place expander for the five SETF expansion values using the compiler's
+lexical ENV."
+  (funcall (find-symbol "SETF-EXPANSION" "DJOS-SYSTEM") place env))
 
-(defun host-macro-function (symbol &optional env) (macro-function-in symbol env))
+(defun host-macro-function (symbol &optional env)
+  "Return the expander visible to host-evaluated code in CLC's ENV, respecting local macro and
+function shadowing."
+  (macro-function-in symbol env))
 (defun host-upgraded-array-element-type (type &optional env)
+  "Return the host's storage element type for TYPE without passing it a CLC lexical environment."
   (declare (ignore env)) (upgraded-array-element-type type))
 (defun host-upgraded-complex-part-type (type &optional env)
+  "Ask the host for the upgraded complex component type, ignoring the incompatible compiler ENV."
   (declare (ignore env)) (upgraded-complex-part-type type))
-(defun host-typep (object type &optional env) (declare (ignore env)) (typep object type))
-(defun host-subtypep (a b &optional env) (declare (ignore env)) (subtypep a b))
-(defun host-constantp (form &optional env) (declare (ignore env)) (constantp form))
-(defun host-compiler-macro-function (name &optional env) (declare (ignore env)) (compiler-macro-function name))
+(defun host-typep (object type &optional env)
+  "Test OBJECT against TYPE on the host; the optional CLC environment is not a host type
+environment."
+  (declare (ignore env)) (typep object type))
+(defun host-subtypep (a b &optional env)
+  "Return the host's subtype answer and certainty flag for A and B without forwarding CLC's
+environment."
+  (declare (ignore env)) (subtypep a b))
+(defun host-constantp (form &optional env)
+  "Use the host's global constant test for FORM when a compile-time helper supplies a CLC
+environment."
+  (declare (ignore env)) (constantp form))
+(defun host-compiler-macro-function (name &optional env)
+  "Look up NAME's global compiler macro on the host, ignoring the optional CLC lexical
+environment."
+  (declare (ignore env)) (compiler-macro-function name))
 
 (defparameter *host-environment-functions*
   '((macroexpand . host-macroexpand) (macroexpand-1 . host-macroexpand-1)
@@ -388,14 +472,18 @@ expressions under commas."
 which defines their macros for the compiler).  :TARGET-ONLY keeps only the code, and turns
 compile-time-only forms into load-time code (the second pass over the macro files, at the end of
 the runtime, which gives the target the expanders and their helpers); the compiler's own notes
-(%NOTE-...) still act on the host there.")
+(NOTE-...) still act on the host there.")
 
 (defun note-form? (form)
+  "Recognize a DJOS-SYSTEM NOTE- call that updates the compiler environment even when the
+enclosing expansion is target-only."
   (and (consp form) (symbolp (car form))
        (eq (symbol-package (car form)) (find-package "DJOS-SYSTEM"))
-       (eql 0 (search "%NOTE-" (symbol-name (car form))))))
+       (eql 0 (search "NOTE-" (symbol-name (car form))))))
 
 (defun add-code-node (form env)
+  "Convert FORM in ENV and enqueue its initialization code unless the current pass is processing
+host-only definitions."
   (unless (eq *toplevel-mode* :host-only)
     (add-toplevel-node (convert form env))))
 
@@ -408,11 +496,14 @@ the runtime, which gives the target the expanders and their helpers); the compil
        t))
 
 (defun process-toplevel (form env compile-time-too)
+  "Process FORM in its lexical environment, separating host evaluation from emitted target
+initialization. COMPILE-TIME-TOO carries the enclosing EVAL-WHEN requirement into nested
+forms."
   ;; a form of a standard macro (DEFUN, DEFMACRO, DEFTYPE, DEFCONSTANT, WHEN, ...) the compiler also
   ;; evaluates (in an EVAL-WHEN with :COMPILE-TOPLEVEL): the host evaluates it as written, with its
   ;; own macro (CLC's expansion is target code, and a function defined so may use a macro or type
-  ;; defined so), and the target gets the expansion compiled; the expansion's notes (%NOTE-MACRO,
-  ;; %NOTE-CONSTANT, ...) still act on the host
+  ;; defined so), and the target gets the expansion compiled; the expansion's notes (NOTE-MACRO,
+  ;; NOTE-CONSTANT, ...) still act on the host
   (when (and compile-time-too (standard-macro-form? form) (not (eq *toplevel-mode* :target-only)))
     (host-eval form)
     (setq compile-time-too nil))
@@ -422,7 +513,7 @@ the runtime, which gives the target the expanders and their helpers); the compil
            (dolist (f (cdr form)) (process-toplevel f env compile-time-too)))
           ((eq (car form) 'locally)
            (add-code-node form env))
-          ((eq (car form) (sys "%TARGET-CODE"))
+          ((eq (car form) (sys "TARGET-CODE"))
            (add-code-node form env))
           ((eq (car form) 'macrolet)
            (let ((inner (append (mapcar (lambda (d) (list :macro (first d) (macro-lambda (second d) (cddr d) (first d) env)))
@@ -453,16 +544,24 @@ the runtime, which gives the target the expanders and their helpers); the compil
 ;;; Compile-time side effects of the defining macros: (djos-system::%compile-time kind ...) forms are
 ;;; executed by the host when they appear in (eval-when (:compile-toplevel) ...).
 
-(defun djos-system::%note-macro (name lambda-list body)
+(defun djos-system::note-macro (name lambda-list body)
+  "Install the macro expander used for later forms while processing a DEFMACRO expansion at
+compile time."
   (define-host-macro name lambda-list body))
 
-(defun djos-system::%note-special (name) (setf (gethash name *specials*) t) name)
+(defun djos-system::note-special (name)
+  "Record NAME as globally special for subsequent binding and reference conversion and return
+NAME."
+  (setf (gethash name *specials*) t) name)
 
-(defun djos-system::%note-constant (name value)
+(defun djos-system::note-constant (name value)
+  "Record VALUE for compile-time references to NAME, mark the symbol special and return its name."
   (setf (gethash name *constants*) value (gethash name *specials*) t)
   name)
 
-(defun djos-system::%note-symbol-macro (name expansion)
+(defun djos-system::note-symbol-macro (name expansion)
+  "Save the unevaluated EXPANSION of NAME in the global compiler environment, including NIL
+expansions."
   (setf (gethash name *symbol-macros*) expansion)
   name)
 
@@ -471,20 +570,27 @@ the runtime, which gives the target the expanders and their helpers); the compil
 ;;; clc-runtime/macros.lisp, whose DEFMACROs these make available to the compiler).
 
 (defmacro define-builtin-macro (name lambda-list &body body)
-  `(setf (gethash ',name *macros*)
-         (lambda (form env)
-           (declare (ignorable env))
-           (destructuring-bind ,lambda-list (cdr form) ,@body))))
+  "Register a core expander before the runtime macros are available. Its lambda list destructures
+the operands of the complete call in FORM, with ENV available for lexical lookup.
+An optional initial string documents the expander rather than the destructuring body."
+  (let ((doc (when (and (stringp (first body)) (rest body)) (pop body))))
+    `(setf (gethash ',name *macros*)
+           (lambda (form env)
+             ,@(when doc (list doc))
+             (declare (ignorable env))
+             (destructuring-bind ,lambda-list (cdr form) ,@body)))))
 
 (defvar *dump-macros* nil
   "Whether DEFMACRO also compiles the expander for the target (needs the runtime's DESTRUCTURING-BIND).")
 
 (define-builtin-macro defmacro (name lambda-list &rest body)
-  `(progn (eval-when (:compile-toplevel) (,(sys "%NOTE-MACRO") ',name ',lambda-list ',body))
+  "Register the expander during compilation and emit a target installation when dumping
+macros or building the target-only pass of a runtime macro file."
+  `(progn (eval-when (:compile-toplevel) (,(sys "NOTE-MACRO") ',name ',lambda-list ',body))
           ,@(when (or *dump-macros* (eq *toplevel-mode* :target-only))
               ;; never evaluated by the host, even in compile-time-too mode; run when the
               ;; DEFMACRO is not at toplevel too
-              `((,(sys "%TARGET-CODE") ,(target-macro-installation name lambda-list body))))
+              `((,(sys "TARGET-CODE") ,(target-macro-installation name lambda-list body))))
           ',name))
 
 (defun target-macro-installation (name lambda-list body)
@@ -494,7 +600,7 @@ runtime): the expander in the function cell and flag 8."
     `(progn (,(sys "%SYMBOL-SET") ',name 1
              (function (,(sys "NAMED-LAMBDA") ,name (,form ,env)
                         (declare (ignorable ,env))
-                        (,(sys "%DESTRUCTURE-MACRO-FORM") ,form ,env ,lambda-list
+                        (,(sys "DESTRUCTURE-MACRO-FORM") ,form ,env ,lambda-list
                          ;; declarations (around a documentation string) first, then the body in
                          ;; the block NAME
                          ,@(multiple-value-bind (decls forms) (parse-body body t)
@@ -502,8 +608,8 @@ runtime): the expander in the function cell and flag 8."
                                (block ,(function-block-name name) ,@forms)))))))
             (,(sys "%SYMBOL-SET") ',name 5 (logior (,(sys "%SYMBOL-REF") ',name 5) 8)))))
 
-(define-builtin-macro djos-system::%define-target-macro (name lambda-list &rest body)
-  ;; a macro only the target has (the target's versions of this file's builtin macros)
+(define-builtin-macro djos-system::define-target-macro (name lambda-list &rest body)
+  "Install a target expander without replacing the compiler's own bootstrap macro of the same name."
   `(progn ,(target-macro-installation name lambda-list body) ',name))
 
 (defun split-environment-parameter (lambda-list)
@@ -515,9 +621,9 @@ runtime): the expander in the function cell and flag 8."
              (setf env (second lambda-list) lambda-list (cddr lambda-list)))
             (t (push (pop lambda-list) items))))))
 
-(define-builtin-macro djos-system::%destructure-macro-form (form env lambda-list &rest body)
-  ;; FORM destructured by the macro lambda list LAMBDA-LIST around BODY, with the runtime's
-  ;; DESTRUCTURING-BIND
+(define-builtin-macro djos-system::destructure-macro-form (form env lambda-list &rest body)
+  "Bind the macro's whole-form and environment parameters separately, then destructure the
+operands of FORM around BODY using the runtime's DESTRUCTURING-BIND."
   (multiple-value-bind (lambda-list env-var) (split-environment-parameter lambda-list)
     (let ((whole nil))
       (when (and (consp lambda-list) (eq (car lambda-list) '&whole))
@@ -525,15 +631,21 @@ runtime): the expander in the function cell and flag 8."
       `(let* (,@(when whole `((,whole ,form))) ,@(when env-var `((,env-var ,env))))
          (destructuring-bind ,lambda-list (cdr ,form) ,@body)))))
 
-(define-builtin-macro djos-system::%compile-mode (mode &key (dump-macros nil dump-p))
-  ;; switches *TOPLEVEL-MODE* (and *DUMP-MACROS*) for the forms after it in the unit
+(define-builtin-macro djos-system::compile-mode (mode &key (dump-macros nil dump-p))
+  "Change top-level processing for subsequent forms of this unit. Leave the current macro
+dumping policy unchanged unless DUMP-MACROS is supplied."
   (setf *toplevel-mode* mode)
   (when dump-p (setf *dump-macros* dump-macros))
   '(progn))
 
-(defun function-block-name (name) (if (consp name) (second name) name))
+(defun function-block-name (name)
+  "Return the implicit block name of a function definition, using the accessor symbol for a (SETF
+accessor) name."
+  (if (consp name) (second name) name))
 
 (define-builtin-macro defun (name lambda-list &rest body)
+  "Install a named closure in the target function cell, mapping SETF names to their backing
+symbols while retaining the accessor name for the implicit block."
   (multiple-value-bind (decls forms doc) (parse-body body t)
     (declare (ignore doc))
     (let ((symbol (if (consp name) (setf-function-symbol (second name)) name)))
@@ -544,66 +656,76 @@ runtime): the expander in the function cell and flag 8."
               ',name))))
 
 (define-builtin-macro djos-system::named-lambda (name lambda-list &rest body)
+  "Produce a FUNCTION form that retains NAME for the closure and its implicit block."
   `(function (,(sys "NAMED-LAMBDA") ,name ,lambda-list ,@body)))
 
 (defun variable-documentation-form (name documentation)
   "Records DOCUMENTATION of the variable NAME, once the runtime's DOCUMENTATION table exists
-(%NOTE-DOCUMENTATION, clos.lisp; earlier runtime files keep none)."
+(NOTE-DOCUMENTATION, clos.lisp; earlier runtime files keep none)."
   (when documentation
-    `((if (,(sys "%SYMBOL-REF") ',(sys "%NOTE-DOCUMENTATION") 1)
-          (,(sys "%NOTE-DOCUMENTATION") ',name 'variable ,documentation)
+    `((if (,(sys "%SYMBOL-REF") ',(sys "NOTE-DOCUMENTATION") 1)
+          (,(sys "NOTE-DOCUMENTATION") ',name 'variable ,documentation)
           nil))))
 
 (define-builtin-macro defvar (name &optional (value nil value-p) documentation)
-  `(progn (eval-when (:compile-toplevel) (,(sys "%NOTE-SPECIAL") ',name))
+  "Mark NAME special during compilation and at load time. Run the initializer only if
+supplied and the current dynamic value is still unbound."
+  `(progn (eval-when (:compile-toplevel) (,(sys "NOTE-SPECIAL") ',name))
           ,@(when value-p
               ;; the value in this thread, as SBCL's BOUNDP and SET see it (THREADS.md 4)
-              `((if (eq (,(sys "%SYMBOL-DYNAMIC-VALUE") ',name) (,(sys "%UNBOUND-MARKER")))
+              `((if (eq (,(sys "%SYMBOL-DYNAMIC-VALUE") ',name) (,(sys "UNBOUND-MARKER")))
                     (,(sys "%SET-SYMBOL-DYNAMIC-VALUE") ',name ,value)
                     nil)))
-          (,(sys "%PROCLAIM-SPECIAL") ',name)
+          (,(sys "PROCLAIM-SPECIAL") ',name)
           ,@(variable-documentation-form name documentation)
           ',name))
 
 (define-builtin-macro defparameter (name value &optional documentation)
-  `(progn (eval-when (:compile-toplevel) (,(sys "%NOTE-SPECIAL") ',name))
+  "Register NAME as special and replace its dynamic value whenever this definition loads."
+  `(progn (eval-when (:compile-toplevel) (,(sys "NOTE-SPECIAL") ',name))
           (,(sys "%SET-SYMBOL-DYNAMIC-VALUE") ',name ,value)
-          (,(sys "%PROCLAIM-SPECIAL") ',name)
+          (,(sys "PROCLAIM-SPECIAL") ',name)
           ,@(variable-documentation-form name documentation)
           ',name))
 
 (define-builtin-macro defconstant (name value &optional documentation)
-  `(progn (eval-when (:compile-toplevel) (,(sys "%NOTE-CONSTANT") ',name ,value))
+  "Record the constant for subsequent compilation and initialize the target's global
+value cell and constant flag at load time."
+  `(progn (eval-when (:compile-toplevel) (,(sys "NOTE-CONSTANT") ',name ,value))
           (,(sys "%SYMBOL-SET") ',name 0 ,value)
-          (,(sys "%PROCLAIM-CONSTANT") ',name)
+          (,(sys "PROCLAIM-CONSTANT") ',name)
           ,@(variable-documentation-form name documentation)
           ',name))
 
 (define-builtin-macro define-symbol-macro (name expansion)
-  `(progn (eval-when (:compile-toplevel) (,(sys "%NOTE-SYMBOL-MACRO") ',name ',expansion))
+  "Record EXPANSION for compile-time substitution of NAME without evaluating the expansion."
+  `(progn (eval-when (:compile-toplevel) (,(sys "NOTE-SYMBOL-MACRO") ',name ',expansion))
           ',name))
 
 (define-builtin-macro declaim (&rest specs)
+  "Extract global SPECIAL declarations from SPECS for later name resolution during compilation."
   `(progn (eval-when (:compile-toplevel)
             ,@(mapcan (lambda (spec)
                         (when (and (consp spec) (eq (car spec) 'special))
-                          (mapcar (lambda (n) `(,(sys "%NOTE-SPECIAL") ',n)) (cdr spec))))
+                          (mapcar (lambda (n) `(,(sys "NOTE-SPECIAL") ',n)) (cdr spec))))
                       specs))
           ,@(mapcan (lambda (spec)
                       (when (and (consp spec) (eq (car spec) 'special))
-                        (mapcar (lambda (n) `(,(sys "%PROCLAIM-SPECIAL") ',n)) (cdr spec))))
+                        (mapcar (lambda (n) `(,(sys "PROCLAIM-SPECIAL") ',n)) (cdr spec))))
                     specs)
           nil))
 
 (define-builtin-macro in-package (name)
+  "Change the compiler's package for later top-level forms and arrange the corresponding
+package selection when evaluated on the target."
   ;; at compile time the host package changes (macros such as DEFSTRUCT intern their names in it);
   ;; the unit binds *PACKAGE*, so this lasts to the end of the unit or the next IN-PACKAGE
   ;; inside a function, as an ordinary form, it sets *PACKAGE* when evaluated (EVAL-WHEN
   ;; :EXECUTE runs only when not at toplevel)
   `(progn (eval-when (:compile-toplevel)
-            (,(sys "%NOTE-PACKAGE") ,(string name)))
+            (,(sys "NOTE-PACKAGE") ,(string name)))
           (eval-when (:execute)
-            (setq *package* (,(sys "%FIND-PACKAGE-OR-DIE") ,(string name))))))
+            (setq *package* (,(sys "FIND-PACKAGE-OR-DIE") ,(string name))))))
 
 #+sbcl
 (defun host-package-name (designator)
@@ -611,11 +733,11 @@ runtime): the expander in the function cell and flag 8."
   (let ((name (string designator)))
     (or (car (rassoc name *host-to-target-packages* :test #'string=)) name)))
 
-;;; Host only: on the target the runtime's own %DEFPACKAGE (environment.lisp) is the compile-time
+;;; Host only: on the target the runtime's own APPLY-PACKAGE-OPTIONS (environment.lisp) is the compile-time
 ;;; effect, and this definition, compiled into the target's compiler, would replace it with one that
-;;; evaluates DEFPACKAGE, which calls %DEFPACKAGE again: an endless recursion.
+;;; evaluates DEFPACKAGE, which calls APPLY-PACKAGE-OPTIONS again: an endless recursion.
 #+sbcl
-(defun djos-system::%defpackage (name options)
+(defun djos-system::apply-package-options (name options)
   "DEFPACKAGE's compile-time effect on the host (the runtime's DEFPACKAGE evaluates this at compile
 time, CLHS DEFPACKAGE): the host package NAME, made or brought in line with OPTIONS, so that later
 forms of the file can be read and compiled in it.  Target package names are the host's (the target's
@@ -630,12 +752,16 @@ COMMON-LISP-USER is DJOS-CL-USER)."
                            (t (cons key arguments)))))
                      options))))
 
-(defun djos-system::%note-package (name)
+(defun djos-system::note-package (name)
+  "Select NAME for compile-time interning, translating the target package to its host counterpart
+and rejecting unknown packages."
   (setf *package* (or (find-package #+sbcl (host-package-name name) #-sbcl name)
                       (error "No package ~A." name))))
 
 ;; The runtime's macros expand places through this.  On the target it replaces the runtime's own
-;; (eval.lisp), which the interpreter also calls, with its environments (%ENV structures): those
+;; (eval.lisp), which the interpreter also calls, with its environments (EVAL-ENV structures): those
 ;; go to the runtime's MACROEXPAND-1.
-(defun djos-system::%macroexpand-1 (form env)
+(defun djos-system::expand-once-in-environment (form env)
+  "Dispatch a single expansion to CLC for list environments or to the host macro expander for
+native environments."
   (if (listp env) (clc-macroexpand-1 form env) (macroexpand-1 form env)))

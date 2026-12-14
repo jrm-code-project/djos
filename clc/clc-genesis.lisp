@@ -14,14 +14,18 @@
 code, and room for code loaded at run time.")
 
 (defparameter *listener-forms* '((djos-system::listener))
-  "The last unit of the genesis disk: the listener on COM1.")
+  "Final forms for a normal genesis disk.  Enter the interactive listener
+after loading the runtime and compiler, using the console and COM1.")
 
-(defparameter *selfhost-forms* '((in-package "DJOS-CL-USER") (djos-system::%run-initrd-script "/src/selfhost.lisp"))
-  "The last unit of the self-host disk: runs /src/selfhost.lisp (*FIXED-POINT-SCRIPT*) from the initrd.")
+(defparameter *selfhost-forms* '((in-package "DJOS-CL-USER") (djos-system::run-initrd-script "/src/selfhost.lisp"))
+  "Final forms for an unattended disk.  Run /src/selfhost.lisp from the
+initrd in the target user package; BUILD-GENESIS-DISK! supplies either the
+default fixed-point script or the caller's script at that path.")
 
 (defparameter *image-file* "\\djos.core"
-  "The image a listener disk's kernel looks for on every volume at boot (D67): saved by
-(save-lisp-and-die \"/data/djos.core\"), it boots instead of the initrd when it fits the kernel.")
+  "Root-relative UEFI path checked on each volume by the listener kernel.
+A valid saved image takes precedence over the initrd and can supply its own
+kernel when the one on the boot disk differs (D67, D68).")
 
 (defparameter *initrd-last-module* "fat"
   "On a listener disk (D98) the last runtime module in the initrd: the storage drivers and FAT32,
@@ -36,13 +40,13 @@ framebuffer too, input from the PS/2 and Hyper-V keyboards as well as COM1.  Wit
 kernel also stages that file from the first volume holding it, an image genesis boots if it can.
 KERNEL-OPTIONS are more arguments to KERNEL-PROGRAM.
 With BOOT-VOLUME (D98) the initrd keeps only the modules up to *INITRD-LAST-MODULE*, then a unit
-that loads the rest from the boot volume (%BOOT-VOLUME-LOAD), then the final unit; the third value
+that loads the rest from the boot volume (BOOT-VOLUME-LOAD), then the final unit; the third value
 is the files for the boot volume, ((name . contents) ...), each named as the initrd would name it
 (without the leading slash): the later modules, the compiler's source and the stage-0 compiler, and
 EXTRA-FILES."
   (multiple-value-bind (genesis modules) (split-runtime)
     (let* ((compiler (host-compiler-unit))
-           (final (djos-clc::unit-object-bytes (cons '(djos-system::%compile-mode :normal :dump-macros t) final-forms)
+           (final (djos-clc::unit-object-bytes (cons '(djos-system::compile-mode :normal :dump-macros t) final-forms)
                                                :name final-name))
            (module-files (mapcar (lambda (module)
                                    (destructuring-bind (name . bytes) module
@@ -58,7 +62,7 @@ EXTRA-FILES."
                           extra-files))
            (volume-unit (and boot-volume
                              (djos-clc::unit-object-bytes
-                              `((djos-system::%boot-volume-load
+                              `((djos-system::boot-volume-load
                                  ',(mapcar (lambda (file)
                                              (destructuring-bind (name . bytes) file
                                                (list name (length bytes) (djos-disk-image::crc32 bytes))))
@@ -90,7 +94,8 @@ EXTRA-FILES."
                            later))))))
 
 (defun fasl-name? (name)
-  "True when NAME names a native FASL (ends in .fasl), as genesis decides."
+  "Return true for the exact lowercase suffix .fasl used by genesis.
+Only matching boot-volume entries go into the loader's checksum manifest."
   (let ((n (length name))) (and (>= n 5) (string= ".fasl" name :start2 (- n 5)))))
 
 (defun build-genesis-disk! (directory &key selfhost quicklisp (image-mib (if quicklisp 128 64)) (name "djos-genesis")
@@ -101,7 +106,8 @@ or SELFHOST itself when it is a string, as /src/selfhost.lisp), which runs with 
 the boot.  With QUICKLISP the listener disk also loads ASDF, UIOP and the Quicklisp client
 (QUICKLISP-GENESIS-FILES) before the listener starts.  A listener disk's kernel boots an image saved
 as \\djos.core on any volume (*IMAGE-FILE*, D67), under the kernel the image carries (D68).  The
-initrd also holds EXTRA-FILES ((name . contents) ...).  KERNEL-OPTIONS go to KERNEL-PROGRAM.
+disk also includes EXTRA-FILES ((name . contents) ...).  IMAGE-MIB sets the raw disk size in
+MiB; KERNEL-OPTIONS go to KERNEL-PROGRAM.
 A listener disk keeps only the runtime up to its storage drivers in the initrd (D98): the later
 modules, the compiler and EXTRA-FILES are files on the disk's FAT32 volume (boot/, warm/, src/),
 which the runtime finds, mounts read-only and loads them from.  The self-host disk keeps everything
@@ -132,7 +138,9 @@ in its initrd."
 (defun image-frames (image)
   "The frames of the LFB1 image octets IMAGE, a list of (start . size) of each frame's data, after
 checking each frame's magic, index and CRC-32 and that IMAGE is a DJOSCORE image."
-  (flet ((u32 (o) (djos-disk-image::get-integer image o 4)))
+  (flet ((u32 (o)
+           "Read a 32-bit unsigned frame field at byte offset O in IMAGE."
+           (djos-disk-image::get-integer image o 4)))
     (let ((frames '()))
       (do ((p 0) (index 0 (1+ index)))
           ((>= p (length image)))
@@ -169,10 +177,16 @@ checking each frame's magic, index and CRC-32 and that IMAGE is a DJOSCORE image
   "The executable image of the image octets IMAGE under KERNEL (a listener kernel's PE file, D100):
 KERNEL with one more section, .djcore, holding IMAGE at the file's end, and the kernel's image
 section descriptor (after djos-constants:+pe-core-magic+) filled in with the distance from it to
-that section and IMAGE's length.  The runtime's %EXECUTABLE-KERNEL does the same on the target."
-  (flet ((u16 (o) (djos-disk-image::get-integer kernel o 2))
-         (u32 (o) (djos-disk-image::get-integer kernel o 4))
-         (round-up (n a) (* a (ceiling n a))))
+that section and IMAGE's length.  The runtime's EXECUTABLE-KERNEL does the same on the target."
+  (flet ((u16 (o)
+           "Read an unsigned 16-bit PE field at kernel file offset O."
+           (djos-disk-image::get-integer kernel o 2))
+         (u32 (o)
+           "Read an unsigned 32-bit PE field at kernel file offset O."
+           (djos-disk-image::get-integer kernel o 4))
+         (round-up (n a)
+           "Round N up to the next multiple of alignment A, keeping aligned sizes unchanged."
+           (* a (ceiling n a))))
     (let* ((pe (u32 #x3C))
            (sections (u16 (+ pe 6)))
            (optional (+ pe 24))
@@ -190,7 +204,9 @@ that section and IMAGE's length.  The runtime's %EXECUTABLE-KERNEL does the same
                    (every #'zerop (subseq kernel descriptor (+ descriptor 16)))))
       (replace out kernel)
       (replace out image :start1 (length kernel))
-      (flet ((put (o value bytes) (djos-disk-image::put-integer out o value bytes)))
+      (flet ((put (o value bytes)
+               "Write VALUE as a BYTES-wide field at offset O of the output PE."
+               (djos-disk-image::put-integer out o value bytes)))
         (let ((descriptor-rva
                 (dotimes (i sections (error "The descriptor is in no section."))
                   (let* ((h (+ table (* 40 i))) (va (u32 (+ h 12))) (raw (u32 (+ h 20))))
@@ -210,9 +226,14 @@ that section and IMAGE's length.  The runtime's %EXECUTABLE-KERNEL does the same
       out)))
 
 (defun executable-image-core (pe)
-  "The image an executable image PE carries (its .djcore section), or NIL."
-  (flet ((u16 (o) (djos-disk-image::get-integer pe o 2))
-         (u32 (o) (djos-disk-image::get-integer pe o 4)))
+  "Return the core bytes embedded in PE's .djcore section, or NIL if absent.
+Use the section's virtual size to omit trailing file-alignment padding."
+  (flet ((u16 (o)
+           "Read a 16-bit count or size at PE file offset O."
+           (djos-disk-image::get-integer pe o 2))
+         (u32 (o)
+           "Read a 32-bit offset or size at PE file offset O."
+           (djos-disk-image::get-integer pe o 4)))
     (let* ((header (u32 #x3C)) (table (+ header 24 (u16 (+ header 20)))))
       (dotimes (i (u16 (+ header 6)) nil)
         (let ((h (+ table (* 40 i))))
@@ -273,6 +294,8 @@ key of djos-constants:*keyboard-layouts*)."
          string)))
 
 (defun sendkey-name (char)
+  "Translate CHAR into a QEMU monitor sendkey chord for the QWERTY layout.
+Use Shift for uppercase letters and signal an error for unsupported keys."
   (cond ((cdr (assoc char *sendkey-names*)))
         ((lower-case-p char) (string char))
         ((upper-case-p char) (format nil "shift-~(~C~)" char))
@@ -287,6 +310,7 @@ key of djos-constants:*keyboard-layouts*)."
                     b)))
          (position 0))
     (flet ((token ()
+             "Skip header whitespace and consume one PPM field, leaving its delimiter unread."
              (do () ((not (member (aref bytes position) '(9 10 13 32)))) (incf position))
              (let ((start position))
                (do () ((member (aref bytes position) '(9 10 13 32))) (incf position))
@@ -329,14 +353,15 @@ of its own."
 
 (defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 2048) qemu-arguments
                                        (format "raw") (machine "q35"))
-  "Boots the disk IMAGE (FORMAT raw or vhdx) in QEMU on MACHINE and sends LINES, one each time the
-listener prompts \"* \": a string goes to COM1; (:KEYS string) is typed on the PS/2 keyboard through
-QEMU's monitor, then Return; (:SCREEN pathname) writes a screendump of the console there (a binary
-PPM, read by SCREEN-LINES) before the next line is sent at the same prompt.  (:AFTER pattern send &optional delay) is sent instead once the output since the last thing
-sent contains PATTERN, DELAY seconds later: SEND a string (then Return) or a list of bytes, to COM1
-as they are (a program's terminal, D91).  Returns everything the guest wrote, up to the kernel's final message, the line that says an
-image was saved (the machine halts after it), or TIMEOUT seconds.  QEMU-ARGUMENTS are added to QEMU's
-command line."
+  "Boot IMAGE in QEMU on MACHINE with MEMORY MiB, disk FORMAT (raw or vhdx)
+and extra QEMU-ARGUMENTS.  COM1 uses localhost PORT and the monitor PORT+1.
+At each listener or debugger prompt, send a string to COM1 or type (:KEYS
+string) through the monitor, followed by Return.  A preceding (:SCREEN path)
+captures a binary PPM at that prompt without consuming another prompt.
+For (:AFTER pattern send &optional delay), wait instead for PATTERN in new
+output, delay that many seconds, then send a string plus Return or raw bytes
+to COM1.  Return the serial transcript without carriage returns, one character
+per remaining byte, on completion, image save, EOF or expiry of TIMEOUT seconds."
   (require :sb-bsd-sockets)
   (let* ((monitor-port (+ port 1))
          (process (sb-ext:run-program
@@ -416,7 +441,8 @@ command line."
 (defun shell-session (items)
   "The output of a genesis listener session on a disk whose volume (/djos/) holds busybox as
 bin/sh, bin/wc, bin/sleep and bin/cat, which first starts busybox sh -i with the console as its
-terminal (D91), prompt \"djos$ \", then sends ITEMS (LISTENER-SESSION's).  Prints the session."
+terminal (D91), prompt \"djos$ \", then sends ITEMS (LISTENER-SESSION's).  Print
+up to 2,500 characters starting at the echoed RUN-PROGRAM call for diagnosis."
   (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory))
          (disk (merge-pathnames (format nil "djos-shell-~D.img" (random 1000000 (make-random-state t))) directory))
@@ -601,7 +627,7 @@ volume is clean again after QUIT."
                     "(compile-file \"/tmp/g.lisp\" :output-file \"/tmp/g.fasl\")"
                     "(fasload \"/tmp/g.fasl\")"
                     "(list (cube 3) (compiled-function-p #'cube) (package-name *package*))"
-                    "(list :console-interrupts (plusp (djos-system::%interrupt-count djos-system::%*console-vector*)))"
+                    "(list :console-interrupts (plusp (djos-system::interrupt-count djos-system::*console-vector*)))"
                     "(mapcar #'namestring (directory \"/data/*.*\"))"
                     "(with-open-file (s \"/data/HELLO.TXT\") (read-line s))"
                     "(with-open-file (s \"/data/sq.lisp\" :direction :output) (write-string \"(defun sq3 (x) (* x x x))\" s))"
@@ -613,10 +639,10 @@ volume is clean again after QUIT."
                     ;; a console kernel's runlight (D83) is on from boot, and the listener has idled
                     "(list :runlight (runlight-on-p) (plusp (getf (runlight-counts) :idle)) (plusp (getf (runlight-counts) :system)))"
                     ;; typed on the PS/2 keyboard: its IRQ 1 counts on the console's vector (D51)
-                    "(defun kc () (djos-system::%interrupt-count djos-system::%*console-vector*))"
+                    "(defun kc () (djos-system::interrupt-count djos-system::*console-vector*))"
                     "(defparameter *c0* (kc))"
                     (:keys "(- (kc) *c0*)")
-                    "(list :ps2-interrupts (plusp *) djos-system::%*keyboard-routed*)"
+                    "(list :ps2-interrupts (plusp *) djos-system::*keyboard-routed*)"
                     ;; the modified Dvorak layout (D84): the keys typed are those that give this
                     ;; form in it, so on QWERTY they would spell something else
                     "(set-keyboard-layout :lisp-dvorak)"
@@ -625,7 +651,9 @@ volume is clean again after QUIT."
                     "(quit)")
                   :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
                                         "-device" "virtio-blk-pci,drive=data,disable-legacy=on")))))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+    (flet ((has (s)
+             "Check the listener transcript for S, including recent output on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (has "DJOS: genesis: initrd of")
       (has "DJOS: fasloaded /boot/packages.fasl")
       (has "DJOS: fasloaded /boot/reader.fasl")
@@ -697,7 +725,7 @@ volume is clean again after QUIT."
    "(djos-system::%mem-set32 ring 65520) (djos-system::%mem-set32 (+ ring 4) 65520) "
    "(key 6 #x2A 0) (key 6 #x23 0) (key 6 #x23 2) (key 6 #x2A 2) (key 11 0 0) (key 6 #x17 0) "
    "(key 6 33 1) (key 6 33 3) (key 6 #x1D 4) (key 6 #x1D 6) (key 6 #x1C 4) "
-   "(djos-system::%vkbd-attach ring 65535) "
+   "(djos-system::vkbd-attach ring 65535) "
    "(let ((line (read-line))) (when (string= line \"\") (setq line (read-line))) "
    "(list :vkbd line (djos-system::%mem-ref32 (+ ring 4)))))))")
   "A listener form that fabricates a Hyper-V synthetic keyboard's inbound ring (DRIVERS.md 7a: a
@@ -709,7 +737,7 @@ up (E0 1D), keypad Enter (E0 1C): 11 packets of 40 bytes from 65520, modulo 6553
 (test genesis-disk-console
   "The console kernel of the listener disk, as the old OS session's tests checked it (D97 step 1).
 Keys typed on the PS/2 keyboard are echoed and answered on the framebuffer console, read back off a
-screendump; the runtime's %VKBD-POLL reads a line from a synthetic-keyboard ring %VKBD-ATTACH
+screendump; the runtime's VKBD-POLL reads a line from a synthetic-keyboard ring VKBD-ATTACH
 publishes (Shift, break codes, a skipped packet, a Unicode event, the E0 keys, packets that wrap
 around the ring's end); (REBOOT) resets the machine, which with -no-reboot ends QEMU.  The VHDX of
 the same disk, which qemu-img reads back as the raw disk, boots on a machine without an i8042 (as
@@ -719,6 +747,7 @@ Hyper-V's generation 2) and answers on COM1."
       ;; before either boots: a boot writes to its disk
       (let ((qemu-img (merge-pathnames "qemu-img.exe" *qemu*)))
         (flet ((read-file-octets (path)
+                "Read a complete disk image for comparison before either guest can modify it."
                  (with-open-file (in path :element-type '(unsigned-byte 8))
                    (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
         (when (probe-file qemu-img)
@@ -780,12 +809,17 @@ not an image is reported and the initrd boots as usual."
     (djos-disk-image:write-data-disk data :size-mib 256 :cluster-bytes 2048)
     (unwind-protect
          ;; each boot on ports of its own: Windows may still hold the last one's for a while
-         (flet ((session (disk port lines) (listener-session disk lines :port (djos-kernel::qemu-port port) :timeout 900 :qemu-arguments drive))
+         (flet ((session (disk port lines)
+                  "Run LINES on DISK with the shared image-bearing data drive attached."
+                  (listener-session disk lines :port (djos-kernel::qemu-port port) :timeout 900 :qemu-arguments drive))
                 (has (output s)
+                  "Require marker S in this boot's transcript, reporting the tail on failure."
                   (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
                 (lacks (output s)
+                  "Reject marker S when this boot should not take the indicated path."
                   (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
            (flet ((bytes (pathname)
+                    "Read PATHNAME as octets to distinguish the two kernel disks."
                     (with-open-file (in pathname :element-type '(unsigned-byte 8))
                       (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
              (is (not (equalp (bytes disk-a) (bytes disk-b))) "the two disks' kernels are the same"))
@@ -881,10 +915,14 @@ That boot saves an executable image over its own file, and the next boot starts 
       (file-position out (1- (* 512 sectors)))
       (write-byte 0 out))
     (flet ((has (output s)
+             "Require S in the image-disk transcript and show recent output on failure."
              (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
            (lacks (output s)
+             "Reject S in the transcript to check that the wrong boot path was not taken."
              (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
-           (boot (port lines) (listener-session blank lines :port (djos-kernel::qemu-port port) :timeout 900)))
+           (boot (port lines)
+             "Boot the guest-written disk alone and run LINES through the listener."
+             (listener-session blank lines :port (djos-kernel::qemu-port port) :timeout 900)))
       (unwind-protect
            (let ((kernel (djos-disk-image:read-disk-file (file-octets listener-disk) "EFI/BOOT/BOOTX64.EFI")))
              ;; 1. the listener disk writes the boot disk onto the blank one
@@ -949,10 +987,10 @@ That boot saves an executable image over its own file, and the next boot starts 
         (do ((form (read s nil eof) (read s nil eof))) ((eq form eof))
           (let ((f form) (n i))
             (if (m8-defining-form-p f)
-                (djos-system::%report-guarded n (lambda () (eval f) (list (let ((d (second f))) (if (consp d) (car d) d)))))
-                (djos-system::%report-guarded n (lambda () (multiple-value-list (eval f))))))
+                (djos-system::report-guarded n (lambda () (eval f) (list (let ((d (second f))) (if (consp d) (car d) d)))))
+                (djos-system::report-guarded n (lambda () (multiple-value-list (eval f))))))
           (setq i (+ i 1)))))
-    (format t \"DJOS: corpora done, ~D forms~%\" (- i 1))  ; %REPORT's newline ends the last line
+    (format t \"DJOS: corpora done, ~D forms~%\" (- i 1))  ; REPORT-TEST-VALUES's newline ends the last line
     (- i 1)))
 "
   "Loaded by the restored image in M8-EXIT: reads each corpus from the data disk and reports every
@@ -960,7 +998,8 @@ form's values as RUN-TARGET's forms do (CLC-TEST n ...), evaluated with EVAL as 
 host's side (HOST-RESULT) evaluate them.")
 
 (defun write-corpora-host-results (names file)
-  "Writes to FILE the list of HOST-RESULT strings of every form of the corpora NAMES, in order."
+  "Write the ordered HOST-RESULT strings for corpora NAMES as a readable
+UTF-8 list in FILE, replacing any previous contents.  Return the form count."
   (let ((results (mapcar #'host-result (apply #'append (mapcar #'read-test-forms names)))))
     (with-open-file (out file :direction :output :if-exists :supersede :external-format :utf-8)
       (with-standard-io-syntax (prin1 results out)))
@@ -1015,6 +1054,7 @@ route strings, and typing still arrives.  That machine has intel-iommu, which th
   (let* ((directory (merge-pathnames "djos-usb-keyboard/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory :name "djos-genesis-usb")))
     (flet ((session (port devices)
+             "Boot with DEVICES and exercise keyboard input before querying the USB topology."
              (listener-session image
                                '((:keys "(* 6 7)")
                                  (:keys "(length \"Hello, USB\")")
@@ -1023,8 +1063,11 @@ route strings, and typing still arrives.  That machine has intel-iommu, which th
                                  "(quit)")
                                :port (djos-kernel::qemu-port port) :timeout 300
                                :qemu-arguments (list* "-device" "qemu-xhci,id=xhci" devices)))
-           (has (output s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
+           (has (output s)
+             "Require S in the USB session transcript and show recent output on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
            (report (output)
+             "Print the first USB discovery line from OUTPUT when one was reported."
              (let ((p (search "DJOS: USB: " output)))
                (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))))
       (let ((output (session 45970 '("-device" "usb-kbd,bus=xhci.0" "-device" "usb-mouse,bus=xhci.0"))))
@@ -1073,8 +1116,10 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
                                        (file-octets (asdf:system-relative-pathname "djos-clc" (format nil "clc-tests/~A.lisp" name)))))
                                *corpora*)))
     (flet ((has (output s)
+             "Require marker S in the saved-image session transcript."
              (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
            (lacks (output s)
+             "Fail if S appears in the transcript, including the last output for diagnosis."
              (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
       (unwind-protect
            (progn
@@ -1168,9 +1213,9 @@ a file; returns the serial output once EXPECT (or a fatal message) shows up or T
   "(cold-boot)
 (load-warm-modules)
 (compile-file \"/src/compiler.lisp\" :output-file \"/tmp/c1.fasl\")
-(let* ((f (find \"/warm/compiler.fasl\" (djos-system::%initrd-files) :key #'first :test #'string=))
+(let* ((f (find \"/warm/compiler.fasl\" (djos-system::initrd-files) :key #'first :test #'string=))
        (booted (djos-system::%memory-bytes (second f) (third f)))
-       (m (mismatch booted (djos-system::%file-bytes \"/tmp/c1.fasl\"))))
+       (m (mismatch booted (djos-system::file-bytes \"/tmp/c1.fasl\"))))
   (format t \"~&STAGE 1 ~:[EQUALS~;DIFFERS FROM~] THE HOST'S COMPILER FASL ~S~%\" m m))
 (fasload \"/tmp/c1.fasl\")
 (compile-file \"/src/compiler.lisp\" :output-file \"/tmp/c2.fasl\")
@@ -1203,7 +1248,7 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
   (format nil "(cold-boot)
 (load-warm-modules)
 (defun booted-file (name)
-  (let ((f (find name (djos-system::%initrd-files) :key #'first :test #'string=)))
+  (let ((f (find name (djos-system::initrd-files) :key #'first :test #'string=)))
     (djos-system::%memory-bytes (second f) (third f))))
 (dolist (file '~S)
   (format t \"~~&DISK-BUILD compiling ~~A~~%\" file)
@@ -1219,14 +1264,14 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
    :entry :efi-main :subsystem :efi-application))
 (format t \"~~&DISK-BUILD kernel ~~D bytes~~%DISK-BUILD writing the initrd~~%\" (length *kernel*))
 (defvar *initrd*
-  (multiple-value-bind (base length) (djos-system::%staged-bundle)
+  (multiple-value-bind (base length) (djos-system::staged-bundle)
     (declare (ignore base))
     (multiple-value-bind (out put) (djos-clc::octet-writer length)
       (djos-clc::write-initrd
        (mapcar (lambda (file)
                  (let ((address (second file)) (size (third file)))
                    (cons (first file) (lambda () (djos-system::%memory-bytes address size)))))
-               (djos-system::%initrd-files))
+               (djos-system::initrd-files))
        put)
       out)))
 (format t \"~~&DISK-BUILD initrd ~~D bytes~~%DISK-BUILD compiling disk-image.lisp~~%\" (length *initrd*))
@@ -1243,7 +1288,7 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
     ;; the runtime's CRC-32 (the kernel's routine, native on an octet vector), the same function as
     ;; disk-image.lisp's portable one, which the host's side uses
     (format t \"~~&DISK-BUILD crc ~~D ~~D~~%\" index
-            (djos-system::%crc32 disk start (min (length disk) (+ start (* 1024 1024)))))))
+            (djos-system::crc32 disk start (min (length disk) (+ start (* 1024 1024)))))))
 (format t \"~~&DISK-BUILD DONE~~%\")
 " *kernel-source-files* *genesis-dma-pool-bytes* 64)
   "Builds, on the target, the self-host disk it booted from: the kernel compiled and assembled there,
@@ -1251,9 +1296,12 @@ the initrd written again from its files, and the GPT/FAT32 image by disk-image.l
 CRC-32 of each MiB.")
 
 (test disk-fixed-point
-  "The bootstrap fixpoint (M7, D48): booted from a disk, with no input, the target compiles the
-kernel's source and the disk writer and writes the disk it booted from, byte for byte."
-  (flet ((source (file) (remove #\Return (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" file)))))
+  "Check the bootstrap fixed point (M7, D48).  The unattended guest compiles
+the kernel and disk writer and rebuilds its boot disk in memory.  Compare
+the length and CRC-32 of each MiB with the host disk as it was before boot."
+  (flet ((source (file)
+           "Read a system-relative source FILE for the initrd, removing carriage returns."
+           (remove #\Return (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" file)))))
     (let* ((image (build-genesis-disk!
                    (merge-pathnames "djos-disk-fixed-point/" (uiop:temporary-directory))
                    :name "djos-disk-fixed-point" :image-mib 64 :selfhost *disk-build-script*

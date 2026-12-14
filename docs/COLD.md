@@ -509,7 +509,7 @@ fasloaded NAME, N bytes` per module. A failure prints `DJOS: genesis:
 member fails its CRC-32`. Once the runtime is loaded, `load-warm-modules`
 installs the initrd's other files in the volume in memory and loads the
 remaining `.fasl` files. The modules genesis has loaded are neither installed
-nor loaded again (`%*genesis-modules*`; each module is recorded before it
+nor loaded again (`*genesis-modules*`; each module is recorded before it
 runs).
 
 **The genesis disk.** `build.lisp` writes `build/genesis/djos-genesis.img`
@@ -527,9 +527,9 @@ links the runtime and the compiler from the disk, and `listener`
 (`system.lisp`) reads typed forms and evaluates them in COMMON-LISP-USER.
 The disk's kernel has the console stack (`:console`), so output also goes to
 the framebuffer, and input comes from COM1, the PS/2 keyboard or the Hyper-V
-synthetic keyboard: the console reads bytes through `%input-poll` (streams.lisp; a kernel export
+synthetic keyboard: the console reads bytes through `input-poll` (streams.lisp; a kernel export
 until D97; a kernel without the console has no i8042 probe, so COM1 only), and under Hyper-V the listener first opens the
-synthetic keyboard (`%vmbus-keyboard-start`, DRIVERS.md 7a). Lines are echoed
+synthetic keyboard (`vmbus-keyboard-start`, DRIVERS.md 7a). Lines are echoed
 and edited, and the console turns input on only for the listener. The listener prints the values, reports an error
 and goes on, and `(quit)` ends it. `compile-file` compiles natively and
 `fasload` loads the result.
