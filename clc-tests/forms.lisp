@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Special forms, binding, multiple values, the reader and printer variables.
 
 (let ((x 1)) (symbol-macrolet ((y (car z)) (z (list x 2))) (list y z)))

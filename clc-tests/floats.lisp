@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Float printing and reading, irrational and complex functions, sequences on non-simple arrays.
 
 (list 1.0 0.1 (/ 1 3.0) 100.0 1e7 1.234e7 1e-3 1.5e-7 123.456 -0.0 3.4028235e38 1.17549435e-38)

@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; xhci.lisp: USB through an xHCI controller, and boot-protocol HID keyboards on it (DECISIONS.md
 ;;; D106; DRIVERS.md 8; STRATEGY.md M9).
 ;;;

@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Types: TYPEP and SUBTYPEP.
 
 (multiple-value-list (subtypep 'fixnum 'integer))

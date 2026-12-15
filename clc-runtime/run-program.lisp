@@ -1,0 +1,167 @@
+;;; -*- mode: lisp; -*-
+;;;; Foreign programs: RUN-PROGRAM and the program loader entry points.
+;;;; Part of the foreign-program runtime begun in processes.lisp.
+
+(in-package "DJOS-SYSTEM")
+
+;;; Running a program
+
+(defun program-octets (pathname)
+  "The bytes of the file PATHNAME, through mapped-files.lisp's FILE-OCTETS (a mounted volume, or
+the volume in memory, where a file may be text)."
+  (let* ((key (file-key pathname))
+         (bytes (file-octets key (mount-of key))))
+    (unless bytes (error 'file-error :pathname pathname))
+    bytes))
+
+(defun prepare-image (space root bytes path exe arguments environment &optional key)
+  "Loads the executable BYTES into SPACE, with the dynamic loader it names, read from ROOT (D88),
+and writes its initial stack: ARGUMENTS are argv (PATH first), EXE its own path; KEY is the real
+path BYTES were read from, when they were (D93: its pages are then shared).  Returns the
+first RIP, the first RSP, the end of its image (where brk starts) and its mappings, the stack's
+included."
+  (multiple-value-bind (entry phdr phnum top maps interp exec-stack) (elf-load space bytes +program-base+ key)
+    ;; a dynamically linked program starts in its interpreter, loaded beside it (D88)
+    (multiple-value-bind (start interp-maps interp-base)
+        (if interp
+            (let* ((interp-key (real-path root (normalize-path interp "/")))
+                   (interp-bytes (path-file-octets interp-key)))
+              (unless interp-bytes (error "The program's interpreter ~A is not there." interp))
+              (multiple-value-bind (i-entry i-phdr i-phnum i-top i-maps i-interp i-exec bias)
+                  (elf-load space interp-bytes +interpreter-base+ interp-key)
+                (declare (ignore i-phdr i-phnum i-top i-interp i-exec))
+                (values i-entry i-maps bias)))
+            (values entry '() 0))
+      (let ((rsp (initial-stack
+                  space (cons path arguments) environment
+                  (list +at-phdr+ phdr +at-phent+ 56 +at-phnum+ phnum +at-pagesz+ #.djos-constants:+hw-page-bytes+
+                        +at-base+ interp-base +at-flags+ 0 +at-entry+ entry +at-uid+ 0 +at-euid+ 0
+                        +at-gid+ 0 +at-egid+ 0 +at-secure+ 0 +at-hwcap+ (%cpuid 1 0 3) +at-clktck+ 100)
+                  exe))
+            (stack-protection (if exec-stack 7 3)))
+        ;; PT_GNU_STACK: the stack's pages mapped so far get its protection too
+        (unless exec-stack
+          (protect-pages space (- +stack-top+ +stack-bytes+) +stack-top+ stack-protection))
+        (values start rsp top
+                (cons (make-vma (- +stack-top+ +stack-bytes+) +stack-top+ stack-protection)
+                      (append maps interp-maps)))))))
+
+(defun run-program (program &key arguments environment (directory "/") root (wait t) terminal
+                                 (output *standard-output*) (error-output *error-output*))
+  "Runs PROGRAM, a Linux x86-64 executable (its pathname, or its bytes), in ring 3 with ARGUMENTS
+after argv[0] and ENVIRONMENT (strings \"NAME=value\"), in the working DIRECTORY; what it writes on
+descriptors 1 and 2 goes to OUTPUT and ERROR-OUTPUT.  ROOT, a directory, is the program's \"/\"
+(D88): PROGRAM, DIRECTORY, the dynamic loader it names and every path it gives are found under it.
+With WAIT (the default), waits for it and returns its exit status, or NIL and the signal when a
+signal ended it; without, returns the PROCESS, for PROCESS-WAIT, PROCESS-KILL and PROCESS-STATUS.
+With TERMINAL, the program holds the console as its terminal (D91): descriptors 0, 1 and 2 are the
+terminal, which it reads what is typed from, and its group is the terminal's foreground."
+  (let* ((path (if (typep program '(or string pathname)) (namestring program) "program"))
+         (root (and root (let ((r (normalize-path (namestring root) "/"))) (and (string/= r "/") r))))
+         (exe (if (typep program '(or string pathname)) (normalize-path path "/") path))
+         (bytes (cond ((not (typep program '(or string pathname))) program)
+                      ((null root) (program-octets program))
+                      (t (or (path-file-octets (real-path root exe))
+                             (error 'file-error :pathname program)))))
+         (space (address-space-create)))
+    (when (eql space 0) (error "No memory left for an address space."))
+    (let ((thread (build-thread path nil)) (process nil) (started nil) (input nil))
+      (unwind-protect
+           (multiple-value-bind (start rsp top maps)
+               (prepare-image space root bytes path exe arguments environment
+                               (cond ((not (typep program '(or string pathname))) nil)
+                                     ((null root) (file-key program))
+                                     (t (real-path root exe))))
+             (setq process (make-process space path thread output error-output))
+             (let ((pid (call-with-mutex *process-lock* (lambda () (prog1 *next-pid* (incf *next-pid*))))))
+               (setf (process-pid process) pid
+                     (process-pgid process) pid
+                     (process-sid process) pid
+                     (process-root process) root
+                     (process-exe process) exe
+                     (process-cwd process) (normalize-path directory "/")
+                     (process-break-start process) (page-up top)
+                     (process-break process) (page-up top)
+                     (process-maps process) maps))
+             (let ((terminal (and terminal (console-tty))))
+               (when terminal (setf (process-terminal process) terminal))
+               (dotimes (fd 3)
+                 (fd-install process (make-file-descriptor :kind :console :writable (/= fd 0) :terminal terminal
+                                                             :direction (case fd (0 :input) (1 :output) (t :error))))))
+             ;; registered before the thread runs: its first system call looks for it
+             (let ((task (make-task process thread (process-pid process))))
+               (setf (process-tasks process) (list task))
+               (call-with-mutex *process-lock* (lambda () (push (cons thread task) *processes*)))
+               (let ((block (%user-thread-create space start rsp thread)))
+                 (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
+                 (setf (thread-block thread) block
+                       (thread-id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))
+                       (process-task-block task) block
+                       started t))))
+        (when (and started (process-terminal process))
+          (setq input (tty-attach (process-terminal process) process)))
+        (unless started
+          (when process
+            (call-with-mutex *process-lock*
+                             (lambda () (setq *processes* (remove thread *processes* :key #'car)))))
+          (%address-space-free space)))
+      (if wait
+          (progn (process-wait process)
+                 ;; the input thread ends within 10 ticks of the program: then the listener reads
+                 (when input (join-thread input))
+                 (values (process-exit-code process) (process-signal process)))
+          process))))
+
+(defun process-done-p (process)
+  "Whether every thread of PROCESS has left its CPU for good (its block dead or reused)."
+  (every (lambda (task) (thread-gone-p (process-task-thread task))) (process-tasks process)))
+
+(defun process-wait (process)
+  "Waits until every thread of PROCESS has ended, then gives its address space back (D86); returns
+PROCESS.  Its children become orphans, each released by a thread of its own when it ends (D89)."
+  (do () ((process-done-p process)) (sleep 1/100))
+  (let ((orphans '()))
+    (call-with-mutex
+     *process-lock*
+     (lambda ()
+       (unless (process-released process)
+         (unless (or (process-exit-code process) (process-signal process))
+           ;; the kernel ended it without Lisp knowing why (an exception Lisp did not see)
+           (setf (process-signal process) +sigkill+))
+         (process-close-all process)
+         (%address-space-free (process-space process))
+         (setf (process-released process) t
+               orphans (process-children process)
+               (process-children process) '())
+         (setq *processes* (remove-if (lambda (entry) (eq (process-task-process (cdr entry)) process)) *processes*)))))
+    (dolist (child orphans)
+      (setf (process-parent child) nil)
+      (let ((child child))
+        (make-thread (lambda () (process-wait child)) :name "orphan"))))
+  process)
+
+(defun process-kill (process &optional (signal +sigkill+))
+  "Sends SIGNAL (SIGKILL by default) to PROCESS, as kill(2) would.  SIGKILL ends every thread of it
+at its next return to ring 3, within a timer tick if it runs there."
+  (unless (process-done-p process)
+    (sys-kill process (process-pid process) signal))
+  process)
+
+(defun process-status (process)
+  ":RUNNING, :EXITED or :SIGNALED, as SBCL's SB-EXT:PROCESS-STATUS."
+  (cond ((not (process-done-p process)) :running)
+        ((process-exit-code process) :exited)
+        (t :signaled)))
+
+(defun process-alive-p (process)
+  "Return true while PROCESS has :RUNNING status, including a job-control stop."
+  (eq (process-status process) :running))
+
+(defun pool-frames-used ()
+  "Frames of the kernel's frame pool in use: page tables and pages of address spaces, and of memory
+regions (D70, D86)."
+  (interrupt-field #.(djos-constants:interrupt-offset :frames-used)))
+
+(import '(run-program process process-p process-status process-exit-code process-signal process-path
+          process-pid process-wait process-kill process-alive-p pool-frames-used)
+        "COMMON-LISP-USER")

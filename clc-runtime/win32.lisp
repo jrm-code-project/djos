@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;;; win32.lisp -- Win32 console programs in ring 3 (D122): PE images (an .exe and the DLLs it
 ;;;; names) loaded into an address space of their own, run by a ring-3 thread whose GS base is its
 ;;;; TEB, as on Windows x64.  KERNEL32.dll, msvcrt.dll and USER32.dll are this file's: each of their

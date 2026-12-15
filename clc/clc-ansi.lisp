@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Runs chapters of the ANSI Common Lisp test suite (ansi-test, gitlab.common-lisp.net/ansi-test)
 ;;; on the target, compiled by CLC.  The suite is not part of this repository: point ANSI_TEST (or
 ;;; *ANSI-ROOT*) at a checkout.  Load after the djos-clc/test system, then

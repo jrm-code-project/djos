@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;;; The interactive debugger (D81; CLHS 9.1.5, INVOKE-DEBUGGER).  Where the listener binds
 ;;;; *DEBUGGER-INTERACTIVE*, an unhandled condition (and BREAK) enters RUN-DEBUGGER instead of being
 ;;;; reported and unwound.  The debugger shows the condition and the restarts, and reads commands

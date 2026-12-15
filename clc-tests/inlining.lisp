@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Inlining (D75): LAMBDAs called in place and local functions called once, which CLC's optimizer
 ;;; replaces by their bodies.  Each form's values are compared with SBCL's.
 

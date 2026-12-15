@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;;; Security descriptors and capabilities (D80).  Two faces of one model:
 ;;;; - The policy face, in the manner of Windows NT: SIDs name principals; a security descriptor
 ;;;;   holds an owner, a group, a DACL (who gets in) and a SACL (what is audited); ACCESS-CHECK

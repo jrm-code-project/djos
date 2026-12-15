@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;;; iommu.lisp: Intel VT-d DMA remapping (D110; HAL.md 17, OS.md 15).
 ;;;;
 ;;;; IOMMU-START finds the remapping units in ACPI's DMAR table and puts every PCI function behind

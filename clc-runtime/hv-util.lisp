@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 (in-package "DJOS-SYSTEM")
 
 ;;; Hyper-V integration services (D134): the shutdown and heartbeat channels of the VMBus, so that

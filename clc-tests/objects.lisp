@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; DEFSTRUCT options, stream types, PRINT-OBJECT and the remaining standard macros.
 
 (defstruct (ob-point (:constructor make-ob-point (x y)) (:copier copy-pt) (:predicate is-pt)) x (y 0 :type integer))

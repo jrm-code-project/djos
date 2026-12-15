@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Packages, iteration macros, places and the environment.
 
 (defpackage "ENV-TEST-PKG" (:use "COMMON-LISP") (:nicknames "ETP") (:export "ALPHA" "BETA") (:intern "GAMMA"))

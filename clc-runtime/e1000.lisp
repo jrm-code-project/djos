@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; e1000.lisp: Intel's 8254x gigabit NICs (QEMU's e1000) and the 82574L (QEMU's e1000e) behind
 ;;; net.lisp's NIC (DECISIONS.md D105; DRIVERS.md 11; STRATEGY.md M9).
 ;;;

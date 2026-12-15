@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; EVAL and COMPILE: each form evaluates code at run time, so the target's evaluator runs it.
 
 (eval '(+ 1 2))

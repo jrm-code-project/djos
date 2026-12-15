@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; The pretty printer: layouts at several margins, compared with SBCL's.
 
 (defun margins (form &rest margins)

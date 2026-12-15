@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;;; I/O completion ports (D78): completed work goes to a port, and worker threads take it from
 ;;;; there, in the manner of Windows NT's completion ports (KQUEUE).  A port keeps
 ;;;; - a FIFO queue of completion packets, taken in the order they arrived;

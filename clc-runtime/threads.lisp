@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;;; Threads (D45 steps 4-5; THREADS.md 11; OS.md 6-7): Lisp threads on the kernel's preemptive
 ;;;; scheduler, on every CPU.  The names follow SBCL's SB-THREAD.  A thread's Lisp object is a
 ;;;; THREAD structure; its block (THREADS.md 2) holds the object in LISP_THREAD, so the collector

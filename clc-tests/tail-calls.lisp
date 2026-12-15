@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Proper tail calls (D46): each loop below runs a million calls deep, past what the stack holds
 ;;; unless every call in tail position replaces its caller's frame.
 

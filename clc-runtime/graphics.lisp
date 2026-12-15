@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;;; Graphics (D82): the linear framebuffer, Bochs DISPI mode setting, a back buffer with dirty
 ;;;; rectangle flushing, and a text terminal drawn with the kernel's 8x16 font.
 ;;;;

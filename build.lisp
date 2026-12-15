@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Usage: sbcl --non-interactive --load build.lisp
 ;;; Builds DJOS's disks into build/genesis/, each a GPT disk with a FAT32 EFI System Partition, raw
 ;;; (.img, QEMU) and as VHDX (Hyper-V generation 2): djos-genesis, the listener disk that

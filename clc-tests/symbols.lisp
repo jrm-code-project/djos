@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Package operations, symbol printing and reader syntax.
 
 (progn (make-package "SY-A" :use '()) (make-package "SY-B" :use '("SY-A")) :made)

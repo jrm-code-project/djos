@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Named call advice (D131). Publish whole closures: callers never acquire the registry lock.
 (in-package "DJOS-SYSTEM")
 

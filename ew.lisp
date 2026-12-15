@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 (EVAL-WHEN (:EXECUTE) (PUSH :EX *EWC*))
 (EVAL-WHEN (:LOAD-TOPLEVEL) (PUSH :LT *EWC*))
 (EVAL-WHEN (:COMPILE-TOPLEVEL) (PUSH :CT *EWC*))

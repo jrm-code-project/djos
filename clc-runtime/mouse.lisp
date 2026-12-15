@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; mouse.lisp - one pointer from PS/2 relative packets (D124) or Hyper-V absolute reports (D127)
 ;;;
 ;;; One thread waits on the VMBus channel or drains the i8042 a hundred times a second

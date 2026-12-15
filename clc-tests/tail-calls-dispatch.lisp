@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Proper tail calls through generic function dispatch, method combination and the interpreter
 ;;; (D46): each loop runs 300,000 calls deep.  A generic function call takes two frames or more, so
 ;;; without proper tail calls even 16-byte frames would overflow thread 0's 8 MiB stack.

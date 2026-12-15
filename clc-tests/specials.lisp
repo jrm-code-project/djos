@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Special variables in thread-local storage (THREADS.md 4, D45 step 3): bindings, assignment
 ;;; under a binding, MAKUNBOUND and BOUNDP of a binding, PROGV with missing values, non-local exits
 ;;; out of bindings, and a binding that only the TLS area keeps alive through collections.

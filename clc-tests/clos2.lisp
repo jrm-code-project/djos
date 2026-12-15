@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; CLOS protocols beyond the basics, and DEFINE-CONDITION.
 
 (defclass c2-base () ((a :initarg :a :initform 1 :accessor c2-a) (log :initform '() :accessor c2-log)))

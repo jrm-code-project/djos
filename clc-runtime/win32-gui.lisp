@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; win32-gui.lisp - Win32 GUI programs (D123): USER32 and GDI32 on a canvas, resources, a registry
 ;;;
 ;;; A Win32 program's windows are drawn on one screen canvas (graphics.lisp), the desktop under them.
