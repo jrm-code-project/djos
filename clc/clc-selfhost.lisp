@@ -21,7 +21,7 @@ assembler's SERIES shadows. Share CLC's LAP entry points with the host package."
 (in-package "DJOS-CLC-TEST")
 
 (defparameter *compiler-source-files*
-  '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-optimize.lisp" "clc-codegen.lisp"
+  '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-optimize.lisp" "clc-codegen.lisp" "clc-codegen-nodes.lisp" "clc-prims.lisp" "clc-prims-data.lisp" "clc-prims-system.lisp"
     "lap.lisp" "lap-assembler-core.lisp" "lap-target.lisp" "lap-assembler.lisp"
     "clc-asm.lisp" "clc-unit.lisp" "clc-build.lisp" "clc-target.lisp")
   "Source names in bootstrap order for /src/compiler.lisp.  The host supplies

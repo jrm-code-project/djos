@@ -1,0 +1,543 @@
+;;; -*- mode: lisp; -*-
+;;; CLC primitives (DEFPRIM): the machinery, type codes, port I/O, Hyper-V, arithmetic and objects.
+;;; Part of the code generator begun in clc-codegen.lisp.
+
+(in-package "DJOS-CLC")
+
+;;; ------------------------------------------------------------------------------------------
+;;; Primitives
+
+(defmacro defprim (name (min &optional (max min)) (args ctx) &body body)
+  "Register NAME with its accepted arity and a LAP emitter. MAX defaults to MIN; NIL allows any
+number above the minimum. BODY is the emitter's lambda body, including optional documentation
+and declarations. ARGS holds unevaluated IR nodes and CTX specifies the required results."
+  `(setf (gethash ',name *primitives*)
+         (list ,min ,max (lambda (,args ,ctx) (declare (ignorable ,args ,ctx)) ,@body))))
+
+(defun cg-prim (name args ctx)
+  "Invoke NAME's registered emitter on ARGS in CTX. Conversion has already selected the primitive
+and checked that the argument count is within its declared bounds."
+  (funcall (third (gethash name *primitives*)) args ctx))
+
+(defun cg-args (args)
+  "Evaluate up to four primitive arguments left to right. Save intermediate primary values on
+the stack, then arrange the descriptors in RAX, RCX, R9 and R10 in argument order."
+  (let ((registers '(:rax :rcx :r9 :r10)))
+    (when (> (length args) 4) (error "Too many primitive arguments"))
+    (do ((rest args (cdr rest)))
+        ((atom rest))
+      (cg (car rest) :value)
+      (when (cdr rest) (push-rax)))
+    (when args
+      (let ((n (length args)))
+        (unless (= n 1)
+          (emit `(mov ,(nth (1- n) registers) :rax))
+          (do ((k (- n 2) (1- k))) ((< k 0)) (pop-reg (nth k registers))))))))
+
+(defun boolean-result (jump-if-true)
+  "RAX = T if the flags satisfy JUMP-IF-TRUE, else NIL."
+  (let ((yes (new-label "T")) (done (new-label "BOOL")))
+    (emit `(,jump-if-true ,yes) `(mov :eax ,+nil+) `(jmp ,done)
+          `(:label ,yes) `(mov :eax ,+t+) `(:label ,done))))
+
+(defun type-error-trap (code)
+  "Calls the type-error handler with the datum in RAX and the expected type CODE."
+  (emit `(mov :r8d ,(fixnum-value code)) '(call :clc-type-error)))
+
+(defparameter *type-codes*
+  '((:list . 0) (:cons . 1) (:fixnum . 2) (:symbol . 3) (:simple-vector . 4) (:simple-string . 5)
+    (:character . 6) (:function . 7) (:index . 8) (:other . 9) (:base-char . 10) (:octets . 11)
+    (:octet . 12))
+  "Expected-type keywords and their untagged runtime error codes. TYPE-ERROR-TRAP tags the code
+before passing it to the unit's type-error handler.")
+
+(defun check-type-code (name)
+  "Look up the numeric expected-type code for NAME, returning NIL for an unknown keyword."
+  (cdr (assoc name *type-codes*)))
+
+(defun check-lowtag (lowtag type &optional (register :rax))
+  "Compare the lowtag of RAX or RCX with LOWTAG. On mismatch pass the offending descriptor and
+the code for TYPE to the runtime; on success leave the descriptor in place."
+  (let ((ok (new-label "TYPEOK")))
+    (emit `(mov :r8d ,(if (eq register :rax) :eax :ecx)) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,lowtag) `(je ,ok))
+    (unless (eq register :rax) (emit `(mov :rax ,register)))
+    (type-error-trap (check-type-code type))
+    (emit `(:label ,ok))))
+
+(defun check-fixnum (register)
+  "Test bit zero of RAX or RCX and emit a fixnum type error if it is set. Preserve the tagged
+operand on success so it can be used in a scaled address or arithmetic instruction."
+  (let ((ok (new-label "FIXOK")))
+    (emit `(test ,(if (eq register :rax) :al :cl) 1) `(je ,ok))
+    (unless (eq register :rax) (emit `(mov :rax ,register)))
+    (type-error-trap (check-type-code :fixnum))
+    (emit `(:label ,ok))))
+
+(defun check-widetag (widetag type &optional (register :rax))
+  "Check the other-pointer lowtag before reading the header byte of REGISTER (RAX, RCX or R9).
+Signal a TYPE error for a bad pointer tag or a header byte other than WIDETAG."
+  (let ((bad (new-label "TYPEBAD")) (ok (new-label "TYPEOK")))
+    (emit `(mov :r8d ,(if (eq register :rax) :eax (ecase register (:rcx :ecx) (:r9 :r9d)))) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,bad)
+          `(cmp :byte (@ (+ ,register ,(- djos-constants:+other-lowtag+))) ,widetag) `(je ,ok)
+          `(:label ,bad))
+    (unless (eq register :rax) (emit `(mov :rax ,register)))
+    (type-error-trap (check-type-code type))
+    (emit `(:label ,ok))))
+
+(defprim cons (2) (args ctx)
+  "Evaluate the CAR and CDR in order and allocate a fresh cons, returning its list descriptor."
+  (cg-args args) (emit-cons) (single ctx))
+
+(defun cg-car-cdr (args ctx offset checked)
+  "Read the cons field at byte OFFSET from the list descriptor. CHECKED preserves NIL and rejects
+non-lists; unchecked callers must supply a cons."
+  (cg-args args)
+  (if checked
+      (let ((done (new-label "CXR")))
+        (emit `(cmp :rax ,+nil+) `(je ,done))
+        (check-lowtag djos-constants:+list-lowtag+ :list)
+        (emit `(mov :rax (@ (+ :rax ,offset))) `(:label ,done)))
+      (emit `(mov :rax (@ (+ :rax ,offset)))))
+  (single ctx))
+
+(defprim car (1) (args ctx)
+  "Return the first word of a cons or NIL for the empty list; reject non-lists."
+  (cg-car-cdr args ctx -7 t))
+(defprim cdr (1) (args ctx)
+  "Return the second word of a cons or NIL for the empty list; reject non-lists."
+  (cg-car-cdr args ctx 1 t))
+(defprim djos-system::%car (1) (args ctx)
+  "Read the CAR directly from a known cons without testing for NIL or checking its tag."
+  (cg-car-cdr args ctx -7 nil))
+(defprim djos-system::%cdr (1) (args ctx)
+  "Read the CDR directly from a known cons without testing for NIL or checking its tag."
+  (cg-car-cdr args ctx 1 nil))
+
+(defun cg-rplac (args ctx offset)
+  "Require a non-NIL cons, store the second argument at byte OFFSET with a card mark, and
+return the original cons rather than the value stored."
+  (cg-args args)
+  (check-lowtag djos-constants:+list-lowtag+ :cons)
+  (let ((ok (new-label "RPLOK")))
+    (emit `(cmp :rax ,+nil+) `(jne ,ok))
+    (type-error-trap (check-type-code :cons))
+    (emit `(:label ,ok)))
+  (barriered-store `(@ (+ :rax ,offset)) :rcx)
+  (single ctx))
+
+(defprim rplaca (2) (args ctx)
+  "Replace a cons's CAR, marking the modified card and returning the cons."
+  (cg-rplac args ctx -7))
+(defprim rplacd (2) (args ctx)
+  "Replace a cons's CDR, marking the modified card and returning the cons."
+  (cg-rplac args ctx 1))
+
+(defprim eq (2) (args ctx)
+  "Compare the complete descriptor words for identity, without dereferencing either argument."
+  (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'je) (single ctx))
+
+(defun cg-predicate (args ctx test)
+  "TEST emits code on RAX that leaves the flags for JE meaning true."
+  (cg-args args) (funcall test) (boolean-result 'je) (single ctx))
+
+(defprim null (1) (args ctx)
+  "Test for the empty list by comparing the complete argument descriptor with NIL."
+  (cg-predicate args ctx (lambda ()
+                           "Set ZF exactly when the argument is the empty list."
+                           (emit `(cmp :rax ,+nil+)))))
+(defprim not (1) (args ctx)
+  "Return T for NIL and NIL for every other descriptor, including fixnum zero."
+  (cg-predicate args ctx (lambda ()
+                           "Set ZF exactly when the argument is false."
+                           (emit `(cmp :rax ,+nil+)))))
+(defprim djos-system::fixnump (1) (args ctx)
+  "Recognize a fixnum by its clear low bit, irrespective of the remaining lowtag bits."
+  (cg-predicate args ctx (lambda ()
+                           "Test the low bit without changing the descriptor in RAX."
+                           (emit '(test :al 1)))))
+(defprim characterp (1) (args ctx)
+  "Recognize a character immediate by comparing its low byte with the character widetag."
+  (cg-predicate args ctx (lambda ()
+                           "Compare AL alone, ignoring the character code in higher bits."
+                           (emit `(cmp :al ,(djos-constants:widetag :character))))))
+(defprim functionp (1) (args ctx)
+  "Test the function lowtag shared by ordinary closures and funcallable instances."
+  (cg-predicate args ctx (lambda ()
+                           "Discard the address bits and set ZF for a function descriptor."
+                           (emit `(and :eax ,djos-constants:+lowtag-mask+)
+                                 `(cmp :eax ,djos-constants:+fun-lowtag+)))))
+(defprim consp (1) (args ctx)
+  "Recognize conses by their list lowtag, explicitly excluding the empty list."
+  (cg-args args)
+  (let ((no (new-label "NOTCONS")) (done (new-label "CONSP")))
+    (emit `(cmp :rax ,+nil+) `(je ,no)
+          `(and :eax ,djos-constants:+lowtag-mask+) `(cmp :eax ,djos-constants:+list-lowtag+) `(jne ,no)
+          `(mov :eax ,+t+) `(jmp ,done)
+          `(:label ,no) `(mov :eax ,+nil+) `(:label ,done)))
+  (single ctx))
+(defprim listp (1) (args ctx)
+  "Recognize NIL or any cons by the list lowtag without traversing the tail."
+  (cg-predicate args ctx (lambda ()
+                           "Compare the masked lowtag in EAX with the tag shared by NIL and conses."
+                           (emit `(and :eax ,djos-constants:+lowtag-mask+)
+                                 `(cmp :eax ,djos-constants:+list-lowtag+)))))
+(defprim djos-system::lowtag (1) (args ctx)
+  "Mask the descriptor to its lowtag bits and return their unsigned value as a fixnum."
+  (cg-args args) (emit `(and :eax ,djos-constants:+lowtag-mask+) '(shl :eax 1)) (single ctx))
+(defprim djos-system::other-pointer-p (1) (args ctx)
+  "Test for the other-pointer lowtag without inspecting the pointed-to object's header."
+  (cg-predicate args ctx (lambda ()
+                           "Mask EAX to the pointer tag and set ZF for an other-pointer."
+                           (emit `(and :eax ,djos-constants:+lowtag-mask+)
+                                 `(cmp :eax ,djos-constants:+other-lowtag+)))))
+(defprim djos-system::instancep (1) (args ctx)
+  "Recognize an instance by checking the other-pointer lowtag followed by the instance widetag."
+  ;; instances are other-pointers with the INSTANCE widetag (the collector moves no other lowtag)
+  (cg-args args)
+  (let ((no (new-label "NOTINST")))
+    (emit '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,no)
+          `(cmp :byte (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :instance))
+          `(:label ,no)))
+  (boolean-result 'je)
+  (single ctx))
+(defprim djos-system::read-tsc (0) (args ctx)
+  "Combine the two halves of RDTSC and return the unsigned counter divided by four as a fixnum."
+  (pa-begin)
+  (emit '(rdtsc) '(shl :rdx 32) '(or :rax :rdx) '(shr :rax 2) '(shl :rax 1))
+  (pa-end) (single ctx))
+(defprim djos-system::%cmos-read (1) (args ctx)
+  "Select the requested CMOS register and read its unsigned byte from the real-time clock data port."
+  (cg-args args) (pa-begin)
+  (emit '(shr :eax 1) '(out #x70 :al) '(in :al #x71) '(movzx :eax :al) '(shl :eax 1))
+  (pa-end) (single ctx))
+(defprim djos-system::%io-in8 (1) (args ctx)
+  "Read one unsigned byte from the supplied 16-bit I/O port and return a fixnum."
+  (cg-args args) (pa-begin)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(xor :eax :eax) '(in :al :dx) '(shl :eax 1))
+  (pa-end) (single ctx))
+(defprim djos-system::%io-out8 (2) (args ctx)
+  "Write the low byte of the second argument to the specified I/O port and return the original value."
+  (cg-args args) (pa-begin)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :eax 1) '(out :dx :al) '(mov :rax :r8))
+  (pa-end) (single ctx))
+;;; 16- and 32-bit port I/O (PCI configuration space through ports CF8/CFC, net.lisp)
+(defprim djos-system::%io-in16 (1) (args ctx)
+  "Read an unsigned 16-bit word from an I/O port in one IN instruction and tag it as a fixnum."
+  (cg-args args) (pa-begin)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(xor :eax :eax) '(in :ax :dx) '(shl :eax 1))
+  (pa-end) (single ctx))
+(defprim djos-system::%io-out16 (2) (args ctx)
+  "Write the low 16 bits of the supplied fixnum to an I/O port and return the original fixnum."
+  (cg-args args) (pa-begin)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :eax 1) '(out :dx :ax) '(mov :rax :r8))
+  (pa-end) (single ctx))
+(defprim djos-system::%io-in32 (1) (args ctx)
+  "Read a 32-bit I/O port value, zero-extending it before conversion to a target fixnum."
+  (cg-args args) (pa-begin)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(in :eax :dx) '(shl :rax 1))
+  (pa-end) (single ctx))
+(defprim djos-system::%io-out32 (2) (args ctx)
+  "Write the low 32 bits of the supplied fixnum to an I/O port and return the original fixnum."
+  (cg-args args) (pa-begin)
+  (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :rax 1) '(out :dx :eax) '(mov :rax :r8))
+  (pa-end) (single ctx))
+;;; Hyper-V and the console keyboards (system.lisp, DRIVERS.md 7a).  Values are fixnums: an MSR as two
+;;; 32-bit halves, a hypercall's result its 16-bit status.
+(defprim djos-system::%cr4 (0) (args ctx)
+  "Read this CPU's CR4 control flags as a fixnum, including SMEP at bit 20 and SMAP at bit 21."
+  (declare (ignore args))
+  (emit '(mov :rax :cr4) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::%cpuid (3) (args ctx)
+  "Query CPUID for a leaf and subleaf. The third argument selects the unsigned result register:
+0 for EAX, 1 for EBX, 2 for ECX or 3 for EDX."
+  (cg-args args) (pa-begin)
+  (let ((not-1 (new-label "CPUID")) (not-2 (new-label "CPUID")) (not-3 (new-label "CPUID")))
+    (emit '(sar :rax 1) '(sar :rcx 1) '(mov :r8 :r9) '(sar :r8 1) '(cpuid)
+          '(cmp :r8 1) `(jne ,not-1) '(mov :eax :ebx) `(:label ,not-1)
+          '(cmp :r8 2) `(jne ,not-2) '(mov :eax :ecx) `(:label ,not-2)
+          '(cmp :r8 3) `(jne ,not-3) '(mov :eax :edx) `(:label ,not-3)
+          '(mov :eax :eax) '(shl :rax 1)))
+  (pa-end) (single ctx))
+(defprim djos-system::%rdmsr-lo (1) (args ctx)
+  "Read the named model-specific register and return its low 32 bits as an unsigned fixnum."
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(mov :rcx :rax) '(rdmsr) '(mov :eax :eax) '(shl :rax 1))
+  (pa-end) (single ctx))
+(defprim djos-system::%wrmsr (3) (args ctx)
+  "Write a model-specific register from its index, high 32 bits and low 32 bits, in that order.
+Return fixnum zero after the write."
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(mov :rdx :rcx) '(mov :rcx :rax) '(mov :eax :r9d) '(wrmsr)
+        '(xor :eax :eax))
+  (pa-end) (single ctx))
+(defprim djos-system::%hypercall (4) (args ctx)
+  "Issue a slow Hyper-V hypercall through PAGE using CONTROL and the input and output pages'
+physical addresses. Return only the low 16 status bits."
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(sar :r10 1) '(mov :r11 :rax) '(mov :rdx :r9) '(mov :r8 :r10)
+        '(call :r11) '(and :eax #xFFFF) '(shl :eax 1))
+  (pa-end) (single ctx))
+(defprim djos-system::%hypercall-fast (3) (args ctx)
+  "Call the Hyper-V hypercall page with a control word and one register parameter. Return the
+low 16 status bits as a fixnum."
+  (cg-args args) (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(mov :r11 :rax) '(mov :rdx :r9) '(call :r11)
+        '(and :eax #xFFFF) '(shl :eax 1))
+  (pa-end) (single ctx))
+(defprim djos-system::mfence (0) (args ctx)
+  "Emit a full memory fence ordering loads and stores across the call site, then return fixnum zero."
+  (emit '(mfence) '(xor :eax :eax))
+  (single ctx))
+(defprim djos-system::%reset-system (1) (args ctx)
+  "Request a cold reset (0), warm reset (1) or shutdown (2) through the kernel's UEFI or hardware
+fallback path. Control does not return to Lisp."
+  (cg-args args)
+  (emit '(call :generic-reset-system))
+  (single ctx))
+
+(defprim djos-system::%widetag (1) (args ctx)
+  "Return the header's low byte for an other-pointer, or the descriptor's low byte for any other
+argument. The result is an unsigned fixnum."
+  (cg-args args)
+  (let ((imm (new-label "IMM")) (done (new-label "WT")))
+    (emit '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,imm)
+          `(mov :al (@ (+ :rax ,(- djos-constants:+other-lowtag+)))) '(movzx :eax :al) `(jmp ,done)
+          `(:label ,imm) '(movzx :eax :al) `(:label ,done) '(shl :eax 1)))
+  (single ctx))
+
+;;; fixnum arithmetic: a fast path, else the generic function in the runtime
+
+(defun cg-arith (args ctx op slow)
+  "Inline binary fixnum OP (+, - or *). Preserve both operands for a call to SLOW if either is
+not a fixnum or if the tagged result overflows."
+  (cg-args args)
+  (let ((slow-label (new-label "SLOW")) (done (new-label "ARITH")))
+    (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow-label))
+    (ecase op
+      (+ (emit '(mov :r8 :rax) '(add :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8)))
+      (- (emit '(mov :r8 :rax) '(sub :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8)))
+      (* (let ((overflow (new-label "OVERFLOW")) (product (new-label "PRODUCT")))
+           (pa-begin)
+           (emit '(mov :r8 :rax) '(sar :r8 1) '(imul :r8 :rcx) `(jo ,overflow) '(mov :rax :r8) `(jmp ,product)
+                 `(:label ,overflow))
+           (pa-end)
+           (emit `(jmp ,slow-label) `(:label ,product))
+           (pa-end))))
+    (emit `(jmp ,done) `(:label ,slow-label)
+          '(push :rax) '(push :rcx))
+    (load-global-function slow)
+    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+    (set-rsp *base* *depth*)
+    (emit `(:label ,done))
+    (single ctx)))
+
+(defprim + (2) (args ctx)
+  "Add two tagged fixnums directly, falling back to generic addition on overflow or other types."
+  (cg-arith args ctx '+ (sys "TWO-ARG-+")))
+(defprim - (2) (args ctx)
+  "Subtract two tagged fixnums directly, using generic subtraction for overflow or non-fixnums."
+  (cg-arith args ctx '- (sys "TWO-ARG--")))
+(defprim * (2) (args ctx)
+  "Multiply fixnums after untagging one factor, calling generic multiplication for overflow or other types."
+  (cg-arith args ctx '* (sys "TWO-ARG-*")))
+
+(defun cg-compare (args ctx jump slow)
+  "Compare two tagged fixnums and convert the condition selected by JUMP to a Lisp boolean.
+For other operands invoke the named runtime comparison SLOW."
+  (cg-args args)
+  (let ((slow-label (new-label "SLOW")) (done (new-label "CMP")))
+    (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow-label)
+          '(cmp :rax :rcx))
+    (boolean-result jump)
+    (emit `(jmp ,done) `(:label ,slow-label) '(push :rax) '(push :rcx))
+    (load-global-function slow)
+    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+    (set-rsp *base* *depth*)
+    (emit `(:label ,done))
+    (single ctx)))
+
+(defprim < (2) (args ctx)
+  "Test strict ascending order by signed fixnum comparison or the runtime's numeric predicate."
+  (cg-compare args ctx 'jl (sys "TWO-ARG-<")))
+(defprim > (2) (args ctx)
+  "Test strict descending order by signed fixnum comparison or the runtime's numeric predicate."
+  (cg-compare args ctx 'jg (sys "TWO-ARG->")))
+(defprim <= (2) (args ctx)
+  "Test nondecreasing order inline for fixnums and delegate other operands to generic comparison."
+  (cg-compare args ctx 'jle (sys "TWO-ARG-<=")))
+(defprim >= (2) (args ctx)
+  "Test nonincreasing order inline for fixnums and delegate other operands to generic comparison."
+  (cg-compare args ctx 'jge (sys "TWO-ARG->=")))
+(defprim = (2) (args ctx)
+  "Test numeric equality by descriptor comparison only for two fixnums; use generic equality otherwise."
+  (cg-compare args ctx 'je (sys "TWO-ARG-=")))
+
+;;; unchecked fixnum operations for the runtime
+(defun cg-fixnum-op (args ctx instructions)
+  "Evaluate primitive arguments and emit INSTRUCTIONS on their tagged values without type or
+overflow checks. The sequence must leave one tagged result in RAX."
+  (cg-args args) (emit-list instructions) (single ctx))
+(defprim djos-system::%fx+ (2) (args ctx)
+  "Add known fixnums without checking that their sum fits the target fixnum range."
+  (cg-fixnum-op args ctx '((add :rax :rcx))))
+(defprim djos-system::%fx- (2) (args ctx)
+  "Subtract known fixnums without promoting an overflowing difference to a bignum."
+  (cg-fixnum-op args ctx '((sub :rax :rcx))))
+(defprim djos-system::%fx-and (2) (args ctx)
+  "Compute bitwise intersection directly on two known fixnums, preserving the zero tag bit."
+  (cg-fixnum-op args ctx '((and :rax :rcx))))
+(defprim djos-system::%fx* (2) (args ctx)
+  "Multiply known fixnums without overflow checks, untagging one factor to leave a tagged product."
+  (cg-args args) (pa-begin) (emit '(sar :rax 1) '(imul :rax :rcx)) (pa-end) (single ctx))
+(defprim djos-system::%fx< (2) (args ctx)
+  "Compare two known fixnums as signed words and return T if the first is smaller."
+  (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'jl) (single ctx))
+(defprim djos-system::%fx= (2) (args ctx)
+  "Compare two known fixnums for equality without invoking generic numeric dispatch."
+  (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'je) (single ctx))
+(defprim djos-system::%fx-truncate (2) (args ctx)
+  "Divide known fixnums toward zero and supply the signed remainder as a second value in :MV.
+The caller must ensure a nonzero divisor and a representable quotient."
+  (cg-args args)
+  (pa-begin)
+  (emit '(sar :rax 1) '(sar :rcx 1) '(cqo) '(idiv :rcx) '(shl :rax 1) '(shl :rdx 1))
+  (pa-end)
+  (if (eq ctx :mv)
+      (emit `(mov ,(buffer-operand 0) :rax) `(mov ,(buffer-operand 1) :rdx) '(mov :ecx 4))
+      nil))
+
+(defun cg-logical (args ctx instruction slow)
+  "Apply the binary bitwise INSTRUCTION directly to tagged fixnums. Delegate bignums and type
+errors to the generic function named by SLOW."
+  (cg-args args)
+  (let ((slow-label (new-label "SLOW")) (done (new-label "LOGICAL")))
+    (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow-label)
+          `(,instruction :rax :rcx) `(jmp ,done)
+          `(:label ,slow-label) '(push :rax) '(push :rcx))
+    (load-global-function slow)
+    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+    (set-rsp *base* *depth*)
+    (emit `(:label ,done)))
+  (single ctx))
+(defprim logand (2) (args ctx)
+  "Intersect bits of two fixnums inline or call the runtime's binary LOGAND for other operands."
+  (cg-logical args ctx 'and (sys "TWO-ARG-LOGAND")))
+(defprim logior (2) (args ctx)
+  "Combine bits of two fixnums with inclusive OR, delegating other operands to the runtime."
+  (cg-logical args ctx 'or (sys "TWO-ARG-LOGIOR")))
+(defprim logxor (2) (args ctx)
+  "Combine bits of two fixnums with exclusive OR, delegating other operands to the runtime."
+  (cg-logical args ctx 'xor (sys "TWO-ARG-LOGXOR")))
+(defprim lognot (1) (args ctx)
+  "Invert every bit except the fixnum tag bit, or call the runtime's LOGNOT for non-fixnums."
+  (cg-args args)
+  (let ((slow-label (new-label "SLOW")) (done (new-label "LOGNOT")))
+    (emit '(test :al 1) `(jne ,slow-label) '(xor :rax -2) `(jmp ,done)
+          `(:label ,slow-label) '(push :rax))
+    (load-global-function 'lognot)
+    (emit `(mov :ecx 2) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+    (set-rsp *base* *depth*)
+    (emit `(:label ,done)))
+  (single ctx))
+(defprim djos-system::%fx-ash (2) (args ctx)
+  "Shift a fixnum by a signed count from -63 to 63 without overflow checks. Negative counts
+select an arithmetic right shift followed by clearing the tag bit."
+  (cg-args args) (pa-begin)
+  (let ((right (new-label "ASHR")) (done (new-label "ASH")))
+    (emit '(sar :rcx 1) '(test :rcx :rcx) `(jl ,right)
+          '(shl :rax :cl) `(jmp ,done)
+          `(:label ,right) '(mov :r8 :rcx) '(xor :ecx :ecx) '(sub :rcx :r8) '(sar :rax :cl) '(and :rax -2)
+          `(:label ,done)))
+  (pa-end) (single ctx))
+
+;;; objects
+
+(defun cg-index-check (object-register index-register)
+  "Check that INDEX-REGISTER holds a nonnegative fixnum strictly below the length stored in
+the vector-shaped object in OBJECT-REGISTER. An unsigned comparison also rejects negative indices."
+  (let ((ok (new-label "IDXOK")))
+    (check-fixnum index-register)
+    (emit `(cmp ,index-register (@ (+ ,object-register ,(- 8 djos-constants:+other-lowtag+)))) `(jb ,ok))
+    (emit `(mov :rax ,index-register))
+    (type-error-trap (check-type-code :index))
+    (emit `(:label ,ok))))
+
+(defprim svref (2) (args ctx)
+  "Check the simple-vector tag and index bounds before reading the selected descriptor."
+  (cg-args args)
+  (check-widetag (djos-constants:widetag :simple-vector) :simple-vector)
+  (cg-index-check :rax :rcx)
+  (emit `(mov :rax (@ (+ :rax (* :rcx 4) ,(element-offset 0)))))
+  (single ctx))
+
+(defprim djos-system::%svset (3) (args ctx)
+  "Check the simple vector and index, store the new descriptor and dirty its card in one
+pseudo-atomic section. Return the stored value."
+  (cg-args args)
+  (check-widetag (djos-constants:widetag :simple-vector) :simple-vector)
+  (cg-index-check :rax :rcx)
+  (pa-begin)
+  (emit `(lea :r8 (@ (+ :rax (* :rcx 4) ,(element-offset 0))))
+        '(mov (@ :r8) :r9)
+        '(clc-mark-card :r8)
+        '(mov :rax :r9))
+  (pa-end)
+  (single ctx))
+
+(defprim djos-system::%make-vector (1) (args ctx)
+  "Require a fixnum length and invoke the kernel's simple-vector allocator for that many elements."
+  (cg-args args) (check-fixnum :rax) (emit '(call :generic-vector-alloc)) (single ctx))
+
+(defprim djos-system::%vector-length (1) (args ctx)
+  "Read the tagged length word of a known vector through its other-pointer descriptor."
+  (cg-args args) (emit `(mov :rax (@ (+ :rax ,(- 8 djos-constants:+other-lowtag+))))) (single ctx))
+
+(defprim djos-system::%object-ref (2) (args ctx)
+  "Strip the pointer lowtag and read a zero-based payload word after the two header words.
+The caller supplies a vector-shaped object and a valid fixnum index."
+  (cg-args args) (pa-begin)
+  (emit '(and :rax -16) `(mov :rax (@ (+ :rax (* :rcx 4) 16))))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%object-set (3) (args ctx)
+  "Store and return the third argument in an unchecked vector-shaped object slot. Keep the
+untagged address and card update within a single pseudo-atomic section."
+  (cg-args args) (pa-begin)
+  (emit '(and :rax -16) `(lea :r8 (@ (+ :rax (* :rcx 4) 16)))
+        '(mov (@ :r8) :r9)
+        '(clc-mark-card :r8)
+        '(mov :rax :r9))
+  (pa-end) (single ctx))
+
+(defprim djos-system::%object-length (1) (args ctx)
+  "Strip any pointer lowtag before loading the tagged length word of a vector-shaped object."
+  (cg-args args) (pa-begin) (emit '(and :rax -16) '(mov :rax (@ (+ :rax 8)))) (pa-end) (single ctx))
+
+(defprim djos-system::%make-object (2) (args ctx)
+  "Allocate a vector of the requested length and replace its header with the first argument's
+widetag. Return the original other-pointer descriptor."
+  (cg-args args)
+  (emit '(push :rax) '(mov :rax :rcx) '(call :generic-vector-alloc)
+        '(pop :rcx) '(sar :rcx 1)
+        `(mov (@ (+ :rax ,(- djos-constants:+other-lowtag+))) :rcx))
+  (single ctx))
+
+(defprim djos-system::%make-instance-object (1) (args ctx)
+  "Allocate an instance payload of the requested word count and install the instance widetag
+without changing the allocator's other-pointer lowtag."
+  (cg-args args)
+  (emit '(call :generic-vector-alloc)
+        `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :instance)))
+  (single ctx))
+
+(defprim djos-system::%set-widetag (2) (args ctx)
+  "Replace only the header's low byte with the supplied widetag, returning the original descriptor."
+  (cg-args args) (pa-begin)
+  (emit '(sar :rcx 1) '(mov :r8 :rax) '(and :r8 -16) '(mov (@ :r8) :cl))
+  (pa-end) (single ctx))
