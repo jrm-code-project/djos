@@ -373,6 +373,12 @@ page is enabled."
     (%wrmsr (hv-msr 128) 0 1)
     (logbitp 0 (%rdmsr-lo (hv-msr 1)))))
 
+(defvar *hv-ready* nil "True once HV-HARDWARE has enabled the hypercall page.")
+
+(defun hv-hardware-ready? ()
+  "HV-HARDWARE, once: true when the hypercall page is enabled."
+  (or *hv-ready* (setq *hv-ready* (hv-hardware))))
+
 (defun hv-message-start (type)
   "Clear the 240-byte message area in the hypercall input page, write TYPE and return the message
 address."
@@ -532,7 +538,7 @@ collects the offers in *HV-OFFERS*; T if connected.  Elsewhere, or when it fails
     (setq *vmbus-state*
           (handler-case
               (and (hyperv-p)
-                   (cond ((not (hv-hardware)) (write-line "DJOS: VMBus: the hypercall page was not enabled") nil)
+                   (cond ((not (hv-hardware-ready?)) (write-line "DJOS: VMBus: the hypercall page was not enabled") nil)
                          ((not (hv-connect)) (write-line "DJOS: VMBus: no connection") nil)
                          (t (setq *hv-keyboard* nil *hv-offers* '())
                             (hv-message-start 3)                ; REQUESTOFFERS, then ALLOFFERS_DELIVERED
@@ -630,6 +636,7 @@ Nothing is written back first: unmount volumes before."
 COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An unhandled error enters the
 interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets *, ** and *** and
 +, ++ and +++."
+  (when (fboundp 'hypervisor-start) (funcall 'hypervisor-start))
   (vmbus-keyboard-start)
   ;; Hyper-V's shutdown and heartbeat services (hv-util.lisp, D134)
   (when (fboundp 'hv-util-start) (funcall 'hv-util-start))
@@ -690,7 +697,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
 
 (defparameter *boot-state*
   '((*madt* . :unknown) (*genesis-modules* . 0) (*name-scratch*)
-    (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)
+    (*hv-ready*) (*hypervisor-type* . :bare-metal) (*hypervisor-signature*) (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)
     (*hv-connection* . 0) (*hv-next-gpadl* . 1) (*hv-keyboard*) (*hv-offers*) (*hv-siefp* . 0)
     (*hv-keyboard-rings*) (*vmouse-channel*) (*hv-util-started*) (*vmbus-state* . :unknown) (*keyboard-routed*)
     (*console-line*) (*console-after-cr*) (*console-vector* . 0) (*console-event-flag*)
