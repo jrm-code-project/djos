@@ -631,6 +631,8 @@ COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An unhandl
 interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets *, ** and *** and
 +, ++ and +++."
   (vmbus-keyboard-start)
+  ;; Hyper-V's shutdown and heartbeat services (hv-util.lisp, D134)
+  (when (fboundp 'hv-util-start) (funcall 'hv-util-start))
   ;; DMA remapping where the machine has VT-d (iommu.lisp, D110, D112): devices then reach only the
   ;; DMA pool; silent without a DMAR table
   (when (fboundp 'iommu-start)
@@ -690,7 +692,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   '((*madt* . :unknown) (*genesis-modules* . 0) (*name-scratch*)
     (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)
     (*hv-connection* . 0) (*hv-next-gpadl* . 1) (*hv-keyboard*) (*hv-offers*) (*hv-siefp* . 0)
-    (*hv-keyboard-rings*) (*vmouse-channel*) (*vmbus-state* . :unknown) (*keyboard-routed*)
+    (*hv-keyboard-rings*) (*vmouse-channel*) (*hv-util-started*) (*vmbus-state* . :unknown) (*keyboard-routed*)
     (*console-line*) (*console-after-cr*) (*console-vector* . 0) (*console-event-flag*)
     (*keystate*) (*scancode-prefix* . 0) (*kernel-input-event-queue*) (*input-bytes*)
     (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*iommu*) (*intx-vectors*)
