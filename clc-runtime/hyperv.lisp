@@ -1,16 +1,15 @@
 ;;; -*- mode: lisp; -*-
-;;;; Hypervisor detection and the Hyper-V enlightenments (TLFS): which hypervisor the machine runs
-;;;; under (CPUID leaves 1 and #x40000000), the Hyper-V interface and feature check, the guest OS ID
-;;;; and hypercall page (set up by system.lisp's HV-HARDWARE, which VMBus shares), and the guest crash
-;;;; MSRs the kernel's fatal-exception path also writes (kernel.lisp :HV-CRASH-REPORT).
+;;;; The Hyper-V backend of the hypervisor abstraction (hypervisor.lisp), after the TLFS: the interface
+;;;; and feature check, the guest OS ID and hypercall page (set up by system.lisp's HV-HARDWARE, which
+;;;; VMBus shares), hypercalls, and the guest crash MSRs the kernel's fatal-exception path also writes
+;;;; (kernel.lisp :HV-CRASH-REPORT).  It serves real Hyper-V and QEMU with Hyper-V enlightenments
+;;;; (-cpu ...,hv-*) alike: both present "Microsoft Hv".
 ;;;;
 ;;;; The feature bits are the ones Linux and system.lisp use: CPUID #x40000003 EAX bit 5 hypercall
 ;;;; MSRs, EAX bit 9 reference TSC page, EDX bit 10 guest crash MSRs.
 
 (in-package "DJOS-SYSTEM")
 
-(defconstant +cpuid-feature-info+ #x00000001 "CPUID leaf with the hypervisor-present bit (ECX bit 31).")
-(defconstant +cpuid-hv-vendor-base+ #x40000000 "CPUID leaf of the hypervisor vendor signature.")
 (defconstant +cpuid-hv-interface+ #x40000001 "CPUID leaf of the hypervisor interface signature.")
 (defconstant +cpuid-hv-system-identity+ #x40000002 "CPUID leaf of the hypervisor's system identity.")
 (defconstant +cpuid-hv-features+ #x40000003 "CPUID leaf of the Hyper-V partition features.")
@@ -24,38 +23,6 @@
 (defconstant +hv-x64-msr-crash-p3+ #x40000103 "HV_X64_MSR_CRASH_P3.")
 (defconstant +hv-x64-msr-crash-p4+ #x40000104 "HV_X64_MSR_CRASH_P4.")
 (defconstant +hv-x64-msr-crash-ctl+ #x40000105 "HV_X64_MSR_CRASH_CTL.")
-
-(defvar *hypervisor-type* :bare-metal
-  "The detected hypervisor: :BARE-METAL, :HYPER-V, :KVM or :UNKNOWN (DETECT-HYPERVISOR).")
-
-(defvar *hypervisor-signature* nil
-  "The 12-character vendor signature of CPUID leaf #x40000000, or NIL when no hypervisor is present.")
-
-(defun cpuid-signature (leaf)
-  "The 12 characters CPUID LEAF returns in EBX, ECX and EDX, low byte first."
-  (let ((s (make-string 12)) (i 0))
-    (dolist (register '(1 2 3))
-      (let ((word (%cpuid leaf 0 register)))
-        (dotimes (k 4)
-          (setf (char s i) (code-char (logand (ash word (* -8 k)) 255)))
-          (setq i (1+ i)))))
-    s))
-
-(defun detect-hypervisor ()
-  "Sets and returns *HYPERVISOR-TYPE* from CPUID: bare metal when leaf 1's ECX bit 31 is clear, else
-by the vendor signature of leaf #x40000000 (\"Microsoft Hv\" is :HYPER-V, \"KVMKVMKVM\" :KVM)."
-  (cond ((not (logbitp 31 (%cpuid +cpuid-feature-info+ 0 2)))
-         (setq *hypervisor-signature* nil
-               *hypervisor-type* :bare-metal))
-        (t (let ((signature (cpuid-signature +cpuid-hv-vendor-base+)))
-             (setq *hypervisor-signature* signature
-                   *hypervisor-type*
-                   (cond ((string= signature "Microsoft Hv") :hyper-v)
-                         ((string= signature (concatenate 'string "KVMKVMKVM" (string (code-char 0))
-                                                          (string (code-char 0)) (string (code-char 0))))
-                          :kvm)
-                         (t :unknown))))))
-  *hypervisor-type*)
 
 (defun hyperv-interface? ()
   "True when the hypervisor's interface signature (CPUID #x40000001) is \"Hv#1\", the TLFS."
@@ -82,17 +49,27 @@ page must be set up (INITIALIZE-HYPERV-ENLIGHTENMENTS)."
   (%hypercall *hv-hypercall* call-code input-gpa output-gpa))
 
 (defun initialize-hyperv-enlightenments ()
-  "Under Hyper-V, registers the guest OS ID, enables the hypercall page and sets up the SynIC (all in
-system.lisp's HV-HARDWARE, which VMBUS-START then finds done); true when the hypercall page is
-enabled.  Elsewhere, or when the interface is not the TLFS's, NIL."
+  "Registers the guest OS ID, enables the hypercall page and sets up the SynIC (all in system.lisp's
+HV-HARDWARE, which VMBUS-START then finds done); true when the hypercall page is enabled.  When the
+interface is not the TLFS's, NIL."
   (and (hyperv-interface?)
        (member :hypercall (hyperv-features))
        (hv-hardware-ready?)))
 
-(defun hyperv-report-crash (error-code &key (param1 0) (param2 0) (param3 0) (param4 0))
-  "Under Hyper-V with the guest crash MSRs, writes the five crash parameters and asserts the crash
-notification (CRASH_CTL bit 63), for the host to log; true when it did."
-  (when (and (eq *hypervisor-type* :hyper-v) (member :crash (hyperv-features)))
+(defun hyperv-start ()
+  "The Hyper-V backend's initialize: INITIALIZE-HYPERV-ENLIGHTENMENTS, saying what happened."
+  (cond ((initialize-hyperv-enlightenments)
+         (format t "~&[DJOS-HAL] Hyper-V Guest OS ID registered.~%")
+         (format t "~&[DJOS-HAL] Hypercall page established at PA 0x~X / VA 0x~X (features ~S)~%"
+                 *hv-hypercall* *hv-hypercall* (hyperv-features))
+         t)
+        (t (format t "~&[DJOS-HAL] Hyper-V enlightenments unavailable~%")
+           nil)))
+
+(defun hyperv-report-crash (error-code param1 param2 param3 param4)
+  "With the guest crash MSRs, writes the five crash parameters and asserts the crash notification
+(CRASH_CTL bit 63), for the host to log; true when it did."
+  (when (member :crash (hyperv-features))
     (hv-wrmsr +hv-x64-msr-crash-p0+ error-code)
     (hv-wrmsr +hv-x64-msr-crash-p1+ param1)
     (hv-wrmsr +hv-x64-msr-crash-p2+ param2)
@@ -101,20 +78,4 @@ notification (CRASH_CTL bit 63), for the host to log; true when it did."
     (%wrmsr +hv-x64-msr-crash-ctl+ #x80000000 0)
     t))
 
-(defun hypervisor-start ()
-  "Detects the hypervisor, says what it found and, under Hyper-V, sets up the enlightenments.  The
-listener calls it first.  Never signals."
-  (handler-case
-      (progn
-        (detect-hypervisor)
-        (if *hypervisor-signature*
-            (format t "~&[DJOS-HAL] Hypervisor detected: ~S (Signature: ~S)~%"
-                    *hypervisor-type* *hypervisor-signature*)
-            (format t "~&[DJOS-HAL] Hypervisor detected: ~S~%" *hypervisor-type*))
-        (when (eq *hypervisor-type* :hyper-v)
-          (cond ((initialize-hyperv-enlightenments)
-                 (format t "~&[DJOS-HAL] Hyper-V Guest OS ID registered.~%")
-                 (format t "~&[DJOS-HAL] Hypercall page established at PA 0x~X / VA 0x~X (features ~S)~%"
-                         *hv-hypercall* *hv-hypercall* (hyperv-features)))
-                (t (format t "~&[DJOS-HAL] Hyper-V enlightenments unavailable~%")))))
-    (error (e) (format t "~&[DJOS-HAL] hypervisor setup: ~A~%" e))))
+(register-hypervisor-backend :hyper-v "Microsoft Hv" 'hyperv-features 'hyperv-start 'hyperv-report-crash)

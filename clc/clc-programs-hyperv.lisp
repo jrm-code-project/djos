@@ -216,3 +216,27 @@ ends the boot (test-hyperv-pcid.ps1)."
                                             (cons "/extra/expected.txt" (map 'vector #'char-code *shell-script-output*))
                                             (cons "/extra/big.bin" big)
                                             (cons "/extra/big.sha" (map 'vector #'char-code (sha256-hex big)))))))
+
+;;; ---- the hypervisor abstraction (clc-runtime/hypervisor.lisp)
+
+(defun hypervisor-probe-output (accelerator)
+  "Serial output of a boot under ACCELERATOR that prints what the hypervisor interface answers."
+  (let ((djos-kernel:*qemu-accelerator* accelerator))
+    (boot-split
+     '((in-package "DJOS-CL-USER")
+       (djos-system::hypervisor-start)
+       (format t "~&HVP ~S ~S ~S~%" djos-system::*hypervisor-type* (djos-system::hypervisor-features)
+               (djos-system::hypervisor-report-crash 0))
+       (djos-system::quit))
+     :timeout 180 :expect "HVP ")))
+
+(test hypervisor-agnostic
+  "Detection and the hypervisor operations work under whatever QEMU runs on: TCG presents its own
+signature (a backend with no enlightenments: every operation answers NIL), and the default
+accelerator (WHPX under Hyper-V, KVM, ...) is named and answers without failing."
+  (let ((tcg (hypervisor-probe-output :tcg)))
+    (is (search "[DJOS-HAL] Hypervisor detected: :QEMU-TCG" tcg))
+    (is (search "HVP :QEMU-TCG NIL NIL" tcg)))
+  (let ((default (hypervisor-probe-output djos-kernel:*qemu-accelerator*)))
+    (is (search "[DJOS-HAL] Hypervisor detected: " default))
+    (is (search "HVP :" default))))
