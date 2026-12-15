@@ -10,7 +10,7 @@
 (defparameter *runtime-files*
   '("macros" "loop" "boot" "genesis" "lists" "struct" "sequences" "arrays" "numbers" "floats" "strings" "types"
     "packages" "symbols" "conditions" "hashtables" "keyboard-events" "keystate" "ps2-keyboard" "vmbus-keyboard" "streams" "reader" "print" "format" "pprint" "eval" "clos" "subtypep" "pathnames" "environment"
-    "bytes" "acpi" "system" "debug" "threads" "advice" "completion-ports" "security" "regions" "net" "graphics" "block" "nvme" "ahci" "storvsc" "netvsc" "e1000" "xhci" "iommu" "mouse" "hv-util" "hypervisor" "hyperv" "hypervisor-qemu" "fat" "lfs" "lfs-mount" "ntfs" "ntfs-write" "ntfs-mount" "mapped-files" "processes" "process-memory" "process-files" "syscalls" "process-signals" "process-fork" "process-terminal" "process-epoll" "run-program" "nt" "win32" "win32-gui")
+    "bytes" "acpi" "system" "debug" "threads" "advice" "completion-ports" "security" "regions" "net" "graphics" "block" "nvme" "ahci" "storvsc" "netvsc" "e1000" "xhci" "iommu" "mouse" "hv-util" "hypervisor" "hyperv" "hypervisor-qemu" "fat" "lfs" "lfs-mount" "ntfs" "ntfs-write" "ntfs-mount" "mapped-files" "processes" "process-memory" "process-files" "syscalls" "process-signals" "process-fork" "process-terminal" "process-epoll" "run-program" "nt" "win32" "win32-files" "win32-printf" "win32-libc" "win32-functions" "win32-run" "win32-gui")
   "The runtime's files (clc-runtime/NAME.lisp) in load order.")
 
 (defparameter *macro-files* '("macros" "loop")
