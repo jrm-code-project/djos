@@ -116,6 +116,7 @@ a constant's name compiles to its value and the code is CASE's."
 (defconstant +enotty+ 25 "Linux errno: ioctl request inappropriate for this device.")
 (defconstant +erange+ 34 "Linux errno: result out of range or destination buffer too small.")
 (defconstant +enosys+ 38 "Linux errno: system call not implemented.")
+(defconstant +eoverflow+ 75 "Linux errno: the result does not fit the destination type.")
 (defconstant +enodev+ 19 "Linux errno: no such device or the file does not support the requested mapping.")
 (defconstant +at-fdcwd+ -100 "Directory descriptor sentinel for paths relative to the current working directory.")
 (defconstant +eperm+ 1 "Linux errno: operation not permitted.")
@@ -241,7 +242,7 @@ a constant's name compiles to its value and the code is CASE's."
 (defconstant +process-frame-system-call+ #.djos-constants:+frame-system-call+ "A SYSCALL instruction.")
 (defconstant +process-frame-exception+ #.djos-constants:+frame-exception+ "An exception in ring 3; its vector is in the thread block (D86).")
 (defconstant +process-frame-signal+ #.djos-constants:+frame-signal+ "A signal to deliver before the thread returns to ring 3 (D87).")
-(defconstant +process-frame-sigreturn+ #.djos-constants:+frame-sigreturn+ "Set by rt_sigreturn: the kernel keeps RAX as restored (D87).")
+(defconstant +process-frame-sigreturn+ #.djos-constants:+frame-sigreturn+ "Keep the RAX supplied by Lisp for rt_sigreturn or a full-width result.")
 (defconstant +process-user-limit+ #.djos-constants:+user-limit+ "The end of ring 3's addresses: the lower half's canonical limit.")
 
 ;; open and fcntl
@@ -1384,10 +1385,16 @@ used for the 64-bit fields of a thread block."
   (%mem-set32 (+ frame offset) (ldb (byte 32 0) value))
   (%mem-set32 (+ frame offset 4) (ldb (byte 32 32) value)))
 
+(defun %frame-result (frame result)
+  "Write the low 64 bits of RESULT into a live system-call FRAME and tell the kernel to keep RAX."
+  (%frame-set frame #.(djos-constants:frame-offset :rax) result)
+  (%frame-set frame #.(djos-constants:frame-offset :vector) +process-frame-sigreturn+)
+  t)
+
 (defun %syscall (frame block)
   "Static root slot 15: a ring-3 thread's SYSCALL (vector slot 0), exception (#x100, D86) or signal
-to deliver (#x101, D87), with its frame's address and its block.  Returns a system call's result, T
-to resume after an exception or signal, or NIL to end the thread."
+to deliver (#x101, D87), with its frame's address and its block. Returns a fixnum result, T to
+resume with the frame's RAX (including bignum results), or NIL to end the thread."
   (let* ((task (task-of-thread (current-thread-object)))
          (process (and task (process-task-process task)))
          (kind (%frame-word frame #.(djos-constants:frame-offset :vector))))
@@ -1405,9 +1412,11 @@ to resume after an exception or signal, or NIL to end the thread."
                    (handler-case
                        (let ((*demand-process* process))
                          (constant-case kind
-                           (+process-frame-system-call+ (if (process-win32 process)
-                                                     (%win32-call task frame block)
-                                                     (%syscall-dispatch task frame block)))
+                           (+process-frame-system-call+
+                            (if (process-win32 process)
+                                (%win32-call task frame block)
+                                (let ((value (%syscall-dispatch task frame block)))
+                                  (if (bignump value) (%frame-result frame value) value))))
                            (+process-frame-exception+ (if (process-win32 process)
                                                    (%win32-exception task frame block)
                                                    (%user-exception task frame block)))
@@ -1516,7 +1525,9 @@ negative errno, or NIL to end the thread."
                                  (+seek-cur+ (+ (fdes-position d) a1))
                                  (+seek-end+ (+ (fdes-size d) a1))
                                  (t -1))))
-                      (if (< new 0) (- +einval+) (setf (fdes-position d) new)))))))
+                      (cond ((< new 0) (- +einval+))
+                            ((> new #x7FFFFFFFFFFFFFFF) (- +eoverflow+))
+                            (t (setf (fdes-position d) new))))))))
         ((+sys-mmap+ +sys-mprotect+ +sys-munmap+ +sys-brk+)
          (call-with-mutex (process-memory-lock process)
                           (lambda ()

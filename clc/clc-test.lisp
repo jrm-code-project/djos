@@ -437,6 +437,193 @@ scheduling slices, never time."
     (is (member (output-number "SOURCE" output) '(1 2)) "the timer was not calibrated:~%~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
+(test named-advice
+  "Exercise runtime-dispatched calls from compiled and interpreted code, including
+definition changes, independent tracing, generic dispatch and concurrent publication."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (defvar *events* nil)
+             (defun observed (&optional (x 0))
+               (push x *events*)
+               (case x (:escape (throw 'escape :escaped)) (:none (values)) (:nil nil)
+                     (otherwise (values x (1+ x)))))
+             (defvar *saved-observed* #'observed)
+             (defun observe-call (x) (observed x))
+             (djos-system::add-advice 'observed :entry 'a (lambda (args) (push (list :a args) *events*)))
+             (djos-system::add-advice 'observed :entry 'b (lambda (args) (declare (ignore args)) (push :b *events*)))
+             (djos-system::add-advice 'observed :exit 'a (lambda (args results) (push (list :x args results) *events*)))
+             (djos-system::add-advice 'observed :exit 'b (lambda (a r) (declare (ignore a r)) (push :y *events*)))
+             (djos-system::add-advice 'observed :around 'inner
+                                      (lambda (next args) (declare (ignore args)) (push :inner *events*) (funcall next)))
+             (djos-system::add-advice 'observed :around 'outer
+                                      (lambda (next args)
+                                        (push :outer *events*)
+                                        (if (eq (car args) :skip) (values 7 8)
+                                            (progn (funcall next nil) (funcall next args)))))
+             (format t "~&ORDER ~S~%"
+                     (and (equal (multiple-value-list (observe-call 5)) '(5 6))
+                          (equal (reverse *events*)
+                                 '(:outer :inner (:a nil) :b 0 :y (:x nil (0 1))
+                                   :inner (:a (5)) :b 5 :y (:x (5) (5 6))))))
+             (setq *events* nil)
+             (format t "~&SKIP ~S~%" (list (multiple-value-list (observed :skip)) *events*))
+             (djos-system::remove-advice 'observed :around 'outer)
+             (djos-system::remove-advice 'observed :around 'inner)
+             (setq *events* nil)
+             (format t "~&ESCAPE ~S~%" (list (catch 'escape (observed :escape)) (reverse *events*)))
+             (format t "~&RESULTS ~S~%" (list (multiple-value-list (observed :none))
+                                               (multiple-value-list (observed :nil))))
+             (djos-system::add-advice 'observed :entry 'a (lambda (args) (declare (ignore args)) (push :new *events*)))
+             (setf (caar (djos-system::list-advice 'observed)) :changed)
+             (setq *events* nil)
+             (funcall *saved-observed* 1)
+             (eval '(observed 2))
+             (format t "~&REPLACE ~S~%" (list (mapcar #'first (djos-system::list-advice 'observed))
+                                               (reverse *events*)))
+             (defun (setf advice-place) (value x) (+ value x))
+             (djos-system::add-advice '(setf advice-place) :around 'replace
+                                      (lambda (next args) (funcall next (cons 10 (cdr args)))))
+             (format t "~&SETTER ~S~%" (list (funcall #'(setf advice-place) 1 2)
+                                              (djos-system::remove-advice '(setf advice-place) :around 'replace)
+                                              (funcall #'(setf advice-place) 1 2)))
+             (defun changing () 1)
+             (djos-system::add-advice 'changing :around 'increment
+                                      (lambda (next args) (declare (ignore args)) (1+ (funcall next))))
+             (defun changing () 2)
+             (format t "~&REDEFINE ~S~%"
+                     (list (changing) (progn (eval '(defun changing () 3)) (changing))
+                           (progn (compile 'changing '(lambda () 4)) (changing))
+                           (progn (setf (symbol-function 'changing) (lambda () 5)) (changing))
+                           (progn (setf (fdefinition 'changing) (lambda () 6)) (changing))
+                           (djos-system::remove-advice 'changing :around 'increment) (changing)))
+             (djos-system::add-advice 'changing :entry 'fail (lambda (args) (error "hook ~S" args)))
+             (format t "~&ERRORS ~S~%"
+                     (list (handler-case (changing) (error () :caught))
+                           (progn (fmakunbound 'changing) (djos-system::list-advice 'changing))
+                           (every (lambda (name)
+                                    (handler-case (progn (djos-system::add-advice name :entry 'bad #'identity) nil)
+                                      (error () t))) '(changing if when (not setf)))))
+             (defclass watched-gf (standard-generic-function) () (:metaclass sb-mop:funcallable-standard-class))
+             (defmethod sb-mop:compute-discriminating-function ((gf watched-gf))
+               (let ((base (call-next-method)))
+                 (lambda (&rest args) (push :dispatch *events*) (apply base args))))
+             (defgeneric watched (x) (:generic-function-class watched-gf))
+             (defmethod watched (x) :default)
+             (defvar *saved-gf* #'watched)
+             (setf (fdefinition 'watched-alias) *saved-gf*)
+             (djos-system::add-advice 'watched :entry 'log (lambda (args) (push (car args) *events*)))
+             (defmethod watched ((x integer)) :integer)
+             (defmethod watched :around ((x integer)) (list :method (call-next-method)))
+             (setq *events* nil)
+             (let ((*trace-output* (make-string-output-stream)))
+               (trace watched)
+               (trace watched)
+               (format t "~&GENERIC ~S~%"
+                       (list (eq *saved-gf* (fdefinition 'watched)) (funcall *saved-gf* 1)
+                             (apply #'watched-alias '(2)) (length (djos-system::list-advice 'watched))
+                             (handler-case (djos-system::add-advice 'watched-alias :entry 'x #'identity)
+                               (error () :conflict))))
+               (untrace watched)
+               (remove-method *saved-gf* (find-method *saved-gf* nil (list (find-class 'integer))))
+               (format t "~&REFRESH ~S~%" (list (watched 3) (reverse *events*)
+                                                 (not (null (search "returned" (get-output-stream-string *trace-output*)))))))
+             (djos-system::remove-advice 'watched :entry 'log)
+             (defun switch-target (x) x)
+             (let ((*trace-output* (make-string-output-stream)))
+               (trace switch-target)
+               (djos-system::add-advice 'switch-target :around :user
+                                        (lambda (next args) (declare (ignore args)) (list :user (funcall next))))
+               (setf (fdefinition 'switch-target) *saved-gf*)
+               (let ((gf-result (switch-target :first)))
+                 (setf (fdefinition 'switch-target) #'identity)
+                 (djos-system::remove-advice 'switch-target :around :user)
+                 (format t "~&SWITCH ~S~%" (list gf-result (watched :second) (switch-target :third)
+                                                 (not (null (member 'switch-target (trace)))))))
+               (untrace))
+             (djos-system::add-advice 'switch-target :entry :user #'identity)
+             (setf (macro-function 'switch-target) (lambda (form env) (declare (ignore form env)) 1))
+             (format t "~&MACRO ~S~%" (djos-system::list-advice 'switch-target))
+             (defun observe-keys (x &rest args &key y) (values x y args))
+             (djos-system::add-advice 'observe-keys :around :change
+                                      (lambda (next args) (funcall next (list (car args) :y 9))))
+             (format t "~&KEYS ~S~%" (multiple-value-list (observe-keys 4 :y 3)))
+             (djos-system::add-advice 'observe-keys :around :bad
+                                      (lambda (next args) (declare (ignore args)) (funcall next '(1 . 2))))
+             (format t "~&INVALID ~S~%" (handler-case (observe-keys 4) (type-error () :rejected)))
+             (defvar *list-visits* 0)
+             (djos-system::add-advice 'list :exit 'count
+                                      (lambda (a r) (declare (ignore a r)) (incf *list-visits*)))
+             (let ((before *list-visits*))
+               (funcall (symbol-function 'list) 42)
+               (let ((after *list-visits*))
+                 (djos-system::remove-advice 'list :exit 'count)
+                 (format t "~&HELPER ~S~%" (> after before))))
+             (defun snapshot () :original)
+             (djos-system::add-advice 'snapshot :entry 'once
+                                      (lambda (a) (declare (ignore a))
+                                        (djos-system::remove-advice 'snapshot :exit 'finish)))
+             (djos-system::add-advice 'snapshot :exit 'finish
+                                      (lambda (a r) (declare (ignore a r)) (push :done *events*)))
+             (setq *events* nil)
+             (snapshot) (snapshot)
+             (format t "~&SNAPSHOT ~S~%" *events*)
+             (defun concurrent-target (x) x)
+             (let ((reader (djos-system::make-thread
+                            (lambda () (dotimes (i 10000 :ok) (assert (= i (concurrent-target i))))))))
+               (dotimes (i 100)
+                 (djos-system::add-advice 'concurrent-target :entry :watch #'identity)
+                 (djos-system::remove-advice 'concurrent-target :entry :watch))
+               (format t "~&CONCURRENT ~S~%" (djos-system::join-thread reader))))
+           :qemu-arguments '("-smp" "2"))))
+    (dolist (expected '("ORDER T" "SKIP ((7 8) (:OUTER))" "ESCAPE (:ESCAPED ((:A (:ESCAPE)) :B :ESCAPE))"
+                        "RESULTS (NIL (NIL))" "REPLACE ((:ENTRY :ENTRY :EXIT :EXIT) (1 :NEW :B 2 :Y (:X (2) (2 3))))"
+                        "SETTER (12 T 3)" "REDEFINE (3 4 5 6 7 T 6)" "ERRORS (:CAUGHT NIL T)"
+                        "GENERIC (T (:METHOD :INTEGER) (:METHOD :INTEGER) 1 :CONFLICT)"
+                        "REFRESH ((:METHOD :DEFAULT) (1 :DISPATCH 2 :DISPATCH 3 :DISPATCH) T)"
+                        "SWITCH ((:USER :DEFAULT) :DEFAULT :THIRD T)" "MACRO NIL"
+                        "KEYS (4 9 (:Y 9))" "INVALID :REJECTED" "HELPER T"
+                        "SNAPSHOT (:DONE)" "CONCURRENT :OK"))
+      (is (search expected output) "Missing ~A in ~A" expected output))))
+
+(test advice-tail-calls
+  "D46: compare RBP within the same hook, not just the final answer. Around advice
+must tail-forward through both NEXT forms and the refreshed GF discriminator."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (defvar *visits* 0)
+             (defvar *anchor* nil)
+             (defun sample-depth (args)
+               (incf *visits*)
+               (when (evenp (car args))
+                 (let ((p (djos-system::%frame-pointer)))
+                   (if *anchor* (assert (= p *anchor*)) (setq *anchor* p)))))
+             (defun alternate-a (n) (if (zerop n) (values :done nil) (alternate-b (1- n) t)))
+             (defun alternate-b (n flag) (declare (ignore flag)) (apply #'alternate-a (list (1- n))))
+             (defgeneric advised-gf (n))
+             (defmethod advised-gf (n) (if (zerop n) (values :done nil) (advised-gf (1- n))))
+             (eval '(defun interpreted-loop (n) (if (zerop n) (values :done nil) (interpreted-loop (1- n)))))
+             (defun measure-advice (name depth)
+               (setq *anchor* nil *visits* 0)
+               (let ((result (multiple-value-list (funcall name depth))))
+                 (format t "~&DEPTH ~S ~D~%" result *visits*)))
+             (dolist (name '(alternate-a alternate-b advised-gf interpreted-loop))
+               (djos-system::add-advice name :entry :count #'sample-depth))
+             (measure-advice 'alternate-a 1000000)
+             (dolist (name '(advised-gf interpreted-loop))
+               (djos-system::add-advice name :around :inner (lambda (next args) (funcall next args)))
+               (djos-system::add-advice name :around :outer
+                                        (lambda (next args) (declare (ignore args)) (funcall next)))
+               (djos-system::add-advice name :exit :temporary (lambda (a r) (declare (ignore a r)) nil))
+               (djos-system::remove-advice name :exit :temporary))
+             (defmethod advised-gf ((n integer)) (call-next-method))
+             (measure-advice 'advised-gf 300000)
+             (measure-advice 'interpreted-loop 300002))
+           :timeout 600)))
+    (dolist (count '(1000001 300001 300003))
+      (is (search (format nil "DEPTH (:DONE NIL) ~D" count) output) "~A" output))))
+
 (test named-let
   "Scheme's named LET, a DJOS extension: (LET NAME ((VAR INIT) ...) ...) and the macro NAMED-LET
 (in COMMON-LISP-USER), compiled and interpreted.  A call in tail position loops a million times in
@@ -1315,7 +1502,8 @@ ring-3 threads end those threads only, and so does the loop's own HLT when told 
 (defun hello-elf ()
   "A static Linux x86-64 executable: writes argv[1] and a newline, then \"hello from ring 3\" on
 standard output, checks its .bss page reads 0 and that write returned the count, writes to an
-unopened descriptor (expecting -EBADF) and makes an unknown call (expecting -ENOSYS), then exits
+unopened descriptor (expecting -EBADF), makes an unknown call (expecting -ENOSYS), and seeks
+past the fixnum range on its own executable without extending it, then exits
 with status 42, or 1 if a check failed."
   (let* ((message (map '(vector (unsigned-byte 8)) #'char-code (format nil "hello from ring 3~%")))
          (code (lap:assemble
@@ -1357,6 +1545,29 @@ with status 42, or 1 if a check failed."
                   (mov :eax 999)
                   (:data :byte #x0F #x05)
                   (cmp :rax -38)
+                  (jne :bad)
+                  (mov :rdi (@ (+ :rsp 8)))      ; open(argv[0], O_RDONLY)
+                  (xor :esi :esi)
+                  (mov :eax 2)
+                  (:data :byte #x0F #x05)
+                  (mov :rdi :rax)
+                  (mov :rsi #x7FFFFFFFFFFFFFFF)  ; lseek(fd, INT64_MAX, SEEK_SET)
+                  (xor :edx :edx)
+                  (mov :eax 8)
+                  (:data :byte #x0F #x05)
+                  (cmp :rax :rsi)
+                  (jne :bad)
+                  (mov :esi 1)                  ; overflow must not move the file position
+                  (mov :edx 1)                  ; SEEK_CUR
+                  (mov :eax 8)
+                  (:data :byte #x0F #x05)
+                  (cmp :rax -75)                ; -EOVERFLOW
+                  (jne :bad)
+                  (mov :rsi -4611686018427387905)
+                  (mov :eax 8)
+                  (:data :byte #x0F #x05)
+                  (mov :rsi #x3FFFFFFFFFFFFFFE)
+                  (cmp :rax :rsi)
                   (jne :bad)
                   (mov :edi 42)
                   (mov :eax 231)                 ; exit_group

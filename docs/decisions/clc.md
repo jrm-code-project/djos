@@ -558,3 +558,25 @@ privileged register) gets a one-off `defprim` in `clc-codegen.lisp` or lives as 
 - One-off primitives can be written where they are used. Moving existing `defprim`s to `%lap`
   changes the runtime's bytes and is a step of its own.
 - Without a use of `%lap`, the runtime, corpora and Quicklisp units compile to the same bytes.
+
+## D131. Named function advice without call-site instrumentation (D40, D46, D81)
+
+**Problem.** TRACE saved and replaced a function cell, then restored the old
+definition on UNTRACE. This could discard a redefinition, and generic dispatch
+needed a separate map back from tracing closures to generic functions.
+
+**Decision.** Publish a complete chain per named definition. The bootstrap
+definition writer in `boot.lisp` handles compiled DEFUN and macro installation
+before the warm runtime exists. After `threads`, `advice.lisp` installs the
+writer that also handles changes through FDEFINITION. A mutex serializes
+registry changes, never invocation. Already running calls retain their
+snapshot. TRACE is a private around hook. Ordinary functions use the same
+function cell as before; generic functions keep their identity and install
+the chain in their funcallable slot, rebuilding it on discriminator changes.
+
+**Consequences.** No extra check on unadvised calls. With no exit hooks the
+core tail-applies its target; a tail call to NEXT is a tail call through
+every adapter. Only a normal-return observer needs to collect and replay
+values. A previously captured ordinary function does not follow its name,
+but a captured generic function follows changes to its discriminator.
+RUNTIME.md section 5 specifies ordering, replacement and removal.

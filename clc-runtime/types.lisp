@@ -173,7 +173,6 @@
 
 (defun function-generic-function-p (f)
   "Test whether F resolves to a generic function once CLOS support is available."
-  ;; the generic function table exists once clos.lisp is loaded
   (and (fboundp 'function-generic-function) (function-generic-function f) t))
 
 (defun type-of-instance (x)

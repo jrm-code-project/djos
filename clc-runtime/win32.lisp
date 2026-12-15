@@ -165,9 +165,7 @@ whole (64 bits), which the kernel keeps."
                 (progn (format (process-error-output process) "~&DJOS: no Win32 function ~D~%" index) 0)
                 (let ((*w* (process-win32 process)) (*w-process* process) (*w-frame* frame) (*w-block* block))
                   (or (funcall (fourth entry)) 0)))))
-      (%frame-set frame #.(djos-constants:frame-offset :rax) (ldb (byte 64 0) result))
-      (%frame-set frame #.(djos-constants:frame-offset :vector) +process-frame-sigreturn+)
-      t)))
+      (%frame-result frame result))))
 
 (defun %win32-exception (task frame block)
   "An exception of a Win32 program's thread: a page of its mappings is filled, as for any program;

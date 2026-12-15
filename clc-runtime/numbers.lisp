@@ -151,14 +151,17 @@
     (%svset r n carry)
     r))
 
-(defun mag-shift-right (a bits)
-  "Shift magnitude A right by 0 to 29 bits, discarding low bits."
-  (let* ((n (mag-length a)) (r (%make-vector (max n 1))))
-    (dotimes (i n r)
-      (let ((v (%fx-ash (svref a i) (- 0 bits))))
-        (when (< (+ i 1) n)
-          (setq v (logior v (logand (%fx-ash (svref a (+ i 1)) (- 30 bits)) +digit-mask+))))
-        (%svset r i v)))))
+(defun mag-shift-right (a bits &optional (digits 0))
+  "Discard DIGITS low digits of magnitude A, then shift right by another 0 to 29 bits."
+  (let* ((n (mag-length a)) (r (%make-vector (max 0 (- n digits)))))
+    (let next ((i digits))
+      (when (< i n)
+        (let ((low (%fx-ash (svref a i) (- bits)))
+              (high (if (or (zerop bits) (= (1+ i) n)) 0
+                        (logand (%fx-ash (svref a (1+ i)) (- +digit-bits+ bits)) +digit-mask+))))
+          (%svset r (- i digits) (logior low high)))
+        (next (1+ i))))
+    r))
 
 (defun mag-divmod (a b)
   "Quotient and remainder magnitudes of A / B (Knuth, algorithm D)."
@@ -708,9 +711,11 @@
         ((eql count 0) n)
         ((and (fixnump n) (< count 0) (> count -64)) (%fx-ash n count))
         ((< count 0)
-         (if (<= count (- (integer-length n))) (if (minusp n) -1 0)
-             (multiple-value-bind (digits bits) (floor (- count) 30)
-               (let ((q (floor n (expt 2 (* digits 30))))) (floor q (%fx-ash 1 bits))))))
+         ;; Arithmetic right shift commutes with complement, even across digit boundaries.
+         (cond ((minusp n) (lognot (ash (lognot n) count)))
+               ((<= count (- (integer-length n))) 0)
+               (t (multiple-value-bind (digits bits) (floor (- count) +digit-bits+)
+                    (make-integer (mag-shift-right (integer-mag n) bits digits) 1)))))
         ((and (fixnump n) (< (+ (integer-length n) count) 61)) (%fx-ash n count))
         (t (multiple-value-bind (digits bits) (floor count 30)
              (let* ((mag (integer-mag n)) (len (mag-length mag))

@@ -7,6 +7,33 @@
 
 (in-package "DJOS-CLC")
 
+;;; Shared by generated functions and the runtime routines. Keep label allocation
+;;; in CLC so expanding a unit twice produces the same branches and symbols.
+(lap:deflapconstant clc-pa-active 1)
+(lap:deflapconstant clc-card-shift (symbol-value djos-constants:+card-shift+))
+(lap:deflapconstant clc-card-dirty (symbol-value djos-constants:+card-dirty+))
+
+(lap:deflapmacro clc-pa-enter ()
+  '(or :qword clc-pa-flags clc-pa-active))
+
+(lap:deflapmacro clc-pa-clear ()
+  '(and :qword clc-pa-flags (lognot clc-pa-active)))
+
+(lap:deflapmacro clc-pa-leave (done)
+  `((clc-pa-clear)
+    (je ,done)
+    (call :generic-pa-yield)
+    (:label ,done)))
+
+(lap:deflapmacro clc-mark-card (address-register)
+  `((shr ,address-register clc-card-shift)
+    (mov :byte (@ (+ :r12 ,address-register)) clc-card-dirty)))
+
+(lap:deflapmacro clc-store-and-mark (address value scratch)
+  `((mov ,address ,value)
+    (lea ,scratch ,address)
+    (clc-mark-card ,scratch)))
+
 (defconstant +error-handler-slot+ 11
   "Static root slot of the Lisp function the runtime routines call on an error:
 (handler code datum extra); codes in *ERROR-CODES*.")
@@ -164,15 +191,9 @@ binding, multiple values and nonlocal transfers."
                 (mov (@ (+ :r13 :r8)) :rcx)
                 (ret)
                 (:label :clc-special-set-global)
-                (or :qword (@ (+ :r13 ,+pa-offset+)) 1)        ; the store and its card mark
-                (mov (@ (+ :rax ,(element-offset 0))) :rcx)
-                (lea :r8 (@ (+ :rax ,(element-offset 0))))
-                (shr :r8 #.djos-constants:+card-shift+)
-                (mov :byte (@ (+ :r12 :r8)) #.djos-constants:+card-dirty+)
-                (and :qword (@ (+ :r13 ,+pa-offset+)) -2)
-                (je :clc-special-set-done)
-                (call :generic-pa-yield)
-                (:label :clc-special-set-done)
+                (clc-pa-enter)
+                (clc-store-and-mark (@ (+ :rax ,(element-offset 0))) :rcx :r8)
+                (clc-pa-leave :clc-special-set-done)
                 (ret)
                 ;; CLC-TLS-INDEX: RAX = a heap symbol; R8 = its TLS index, which it is given now if
                 ;; it has none (THREADS.md 4).  Preserves every other register.
@@ -184,7 +205,7 @@ binding, multiple values and nonlocal transfers."
                 (jne :clc-tls-index-done)
                 ;; one pseudo-atomic section holding the TLS lock (D45 step 5): no other thread, on
                 ;; this CPU or another, takes an index meanwhile, and the holder is never preempted
-                (or :qword (@ (+ :r13 ,+pa-offset+)) 1)
+                (clc-pa-enter)
                 (push :r9)
                 (push :r10)
                 (mov :r10 ,+tls-lock-address+)
@@ -208,16 +229,13 @@ binding, multiple values and nonlocal transfers."
                 (mov :qword (@ :r10) 0)
                 (pop :r10)
                 (pop :r9)
-                (and :qword (@ (+ :r13 ,+pa-offset+)) -2)
-                (je :clc-tls-index-done)
-                (call :generic-pa-yield)
-                (:label :clc-tls-index-done)
+                (clc-pa-leave :clc-tls-index-done)
                 (ret)
                 (:label :clc-tls-exhausted)
                 (mov :qword (@ :r10) 0)
                 (pop :r10)
                 (pop :r9)
-                (and :qword (@ (+ :r13 ,+pa-offset+)) -2)
+                (clc-pa-clear)
                 (mov :r8d ,+nil+)
                 ,@(call-error-handler (error-code :tls-exhausted) (message "CLC: no TLS index is left"))
                 ;; CLC-UNBIND-TO: undoes bindings until the binding chain is R8.  Preserves RAX, RCX,
@@ -677,7 +695,8 @@ only standalone raw entries, returning their verified byte bounds as a second va
         (multiple-value-bind (routines literals) (if runtime (runtime-routines) (values nil *unit-literals*))
           (setf *unit-literals* literals)
           (append
-           `((:align 16)
+           `((:alias clc-pa-flags (@ (+ :r13 (symbol-value +pa-offset+))))
+             (:align 16)
              (:global ,entry)
              (:label ,entry)
              (push :rbp)

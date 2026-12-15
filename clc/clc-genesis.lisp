@@ -627,6 +627,10 @@ volume is clean again after QUIT."
                     "(compile-file \"/tmp/g.lisp\" :output-file \"/tmp/g.fasl\")"
                     "(fasload \"/tmp/g.fasl\")"
                     "(list (cube 3) (compiled-function-p #'cube) (package-name *package*))"
+                    "(add-advice 'cube :around 'extra (lambda (next args) (declare (ignore args)) (1+ (funcall next))))"
+                    "(defun cube (x) x)"
+                    "(fasload \"/tmp/g.fasl\")"
+                    "(list :advised (cube 3) (length (list-advice 'cube)) (remove-advice 'cube :around 'extra) (cube 3))"
                     "(list :console-interrupts (plusp (djos-system::interrupt-count djos-system::*console-vector*)))"
                     "(mapcar #'namestring (directory \"/data/*.*\"))"
                     "(with-open-file (s \"/data/HELLO.TXT\") (read-line s))"
@@ -694,6 +698,7 @@ volume is clean again after QUIT."
       (has "CONTROL-STACK-EXHAUSTED)")      ; (:CAUGHT ...CONTROL-STACK-EXHAUSTED)
       (has (format nil "(* 6 7)~%42"))
       (has (format nil "~%(27 T \"COMMON-LISP-USER\")"))
+      (has "(:ADVISED 28 1 T 27)")
       (has "(:CONSOLE-INTERRUPTS T)")      ; typed bytes arrive by the I/O APIC (D47)
       (has "DJOS: mounted virtio-blk at ")
       (has "at /data/")

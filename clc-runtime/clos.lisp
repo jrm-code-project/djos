@@ -53,7 +53,9 @@
   "Install FUNCTION as INSTANCE's call target and return the funcallable instance."
   (unless (funcallable-instance-p instance)
     (error 'type-error :datum instance :expected-type 'funcallable-standard-object))
-  (%object-set instance 2 function)
+  (if (%symbol-ref 'install-advised-dispatch 1)
+      (install-advised-dispatch instance function)
+      (%object-set instance 2 function))
   instance)
 
 (defun standard-instance-access (instance location)
@@ -163,8 +165,6 @@
 ;;; ---- the standard metaobject classes, made by hand (AMOP 5.3.1)
 
 (defvar *dispatch-epoch* 0 "Changes when any method or class changes: caches made before are stale.")
-(defvar *generic-functions* (make-hash-table :test 'eq)
-  "Map TRACE wrappers to their underlying generic functions for method lookup.")
 (defvar *classes* (make-hash-table :test 'eq)
   "Class metaobjects indexed by name, including unresolved forward references.")
 (defvar *mop-ready* nil "True once the protocol generic functions exist: classes made after use them.")
@@ -325,10 +325,8 @@
   (and (funcallable-instance-p x) (subclassp (%object-ref x 3) (gethash 'generic-function *classes*))))
 
 (defun function-generic-function (f)
-  "Return F's generic function, looking through registered trace wrappers, or NIL."
-  (cond ((gf-object-p f) f)
-        ((functionp f) (values (gethash f *generic-functions*)))
-        (t nil)))
+  "Return F itself if it is a generic function, including when advised or traced."
+  (and (gf-object-p f) f))
 
 (defun methodp (x)
   "Test whether X is a standard instance belonging to the METHOD hierarchy."
@@ -1121,10 +1119,9 @@
     (apply #'ensure-generic-function-definition name options)))
 
 (defun resolve-generic-function (designator)
-  "Resolve a generic function designator, including a function wrapped by tracing."
+  "Resolve a generic function or its name without exposing its discriminating function."
   (cond ((gf-object-p designator) designator)
-        ((functionp designator) (or (function-generic-function designator)
-                                    (error "~S is not a generic function." designator)))
+        ((functionp designator) (error "~S is not a generic function." designator))
         (t (function-generic-function (fdefinition designator)))))
 
 (defmacro defgeneric (name lambda-list &rest options)

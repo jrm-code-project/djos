@@ -76,13 +76,12 @@ endpoint zero's transfer ring and the interfaces found during enumeration."
 
 (defstruct (usb-keyboard (:constructor make-usb-keyboard (device endpoint ring reports)))
   "A boot-protocol keyboard's interrupt-IN ring and eight-byte report buffers. The previous
-report identifies key transitions; pending character codes wait for console input polling."
+report identifies key transitions, which go to the keyboards' decoder as scan codes (SCANCODE-FEED)."
   device
   endpoint              ; the interrupt-IN endpoint's DCI
   ring                  ; its transfer ring
   reports               ; a DMA page: 8 bytes per TRB of the ring
   (last (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0))
-  (pending '())         ; character codes typed and not yet read
   (keys 0))             ; reports taken
 
 (defun xhci-dma (bytes)
@@ -452,12 +451,11 @@ four tiers, the devices on its ports; the USB-DEVICE."
   "The make codes of the boot report's modifier bits: left Ctrl, Shift, Alt, GUI, then the right ones.")
 
 (defun usb-keyboard-feed (keyboard make break)
-  "Feeds a make code (BREAK false) or its break code to SCANCODE-CHAR, keeping any character."
+  "Feeds a make code (BREAK false) or its break code to SCANCODE-FEED, which queues the key event."
+  (declare (ignore keyboard))
   (unless (zerop make)
-    (when (logtest make #x100) (scancode-char #xE0))
-    (let ((c (scancode-char (logior (logand make #xFF) (if break #x80 0)))))
-      (when (>= c 0)
-        (setf (usb-keyboard-pending keyboard) (append (usb-keyboard-pending keyboard) (list c)))))))
+    (when (logtest make #x100) (scancode-feed #xE0))
+    (scancode-feed (logior (logand make #xFF) (if break #x80 0)))))
 
 (defun usb-keyboard-report (x keyboard trb code remaining)
   "Takes the report of the transfer at TRB (its 8 bytes are in the report slot of the TRB's index):
@@ -488,16 +486,11 @@ transfer again."
   (%xhci-ring-doorbell x (usb-device-slot (usb-keyboard-device keyboard)) (usb-keyboard-endpoint keyboard)))
 
 (defun usb-input-poll ()
-  "The next character typed on a USB keyboard, or -1 (streams.lisp INPUT-POLL)."
+  "Polls the controller's events, which have the USB keyboards' reports feed their keys to
+SCANCODE-FEED (streams.lisp INPUT-PUMP); returns -1."
   (let ((x *xhci*))
-    (if (null x)
-        -1
-        (progn
-          (xhci-poll-events x)
-          (dolist (d (xhci-devices x) -1)
-            (let ((k (usb-device-keyboard d)))
-              (when (and k (usb-keyboard-pending k))
-                (return (pop (usb-keyboard-pending k))))))))))
+    (when x (xhci-poll-events x))
+    -1))
 
 ;;; ---- the controller
 

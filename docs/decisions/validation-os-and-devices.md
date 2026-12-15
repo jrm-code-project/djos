@@ -5,6 +5,7 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Structured keyboard events (D132). Host CLC tests (clc-keyboard.lisp) cover the chorded events, the set-1 decoder with E0/E1 keys, the VT100 transcoder and a golden check of every layout against the keymap tables; CLC-QEMU `interactive-shell`, `genesis-disk-listener` and `usb-keyboard` pass. Hyper-V is untested.
 - Data disk paths (2026-12-13). With the process directory different from
   PowerShell's location, both launchers resolved relative `-DataDisk` paths
   in the latter, including a nonexistent file, and preserved absolute paths.

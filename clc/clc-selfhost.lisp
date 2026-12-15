@@ -10,19 +10,19 @@
 ;;; (stage 2) and compares the two FASLs byte for byte.
 
 ;;; Read LAP as the target does, without the host LAP package's SERIES
-;;; shadows. The writer's LAP:ASSEMBLE must still be the very same symbol.
+;;; shadows. Share the symbols referenced by CLC's LAP definitions and writer.
 (defpackage "DJOS-LAP"
   (:documentation "Host namespace for reading the target LAP sources without the host
-assembler's SERIES shadows.  Share ASSEMBLE with LAP so the writer uses the same symbol.")
+assembler's SERIES shadows. Share CLC's LAP entry points with the host package.")
   (:use "COMMON-LISP")
-  (:import-from "LAP" "ASSEMBLE")
-  (:export "ASSEMBLE" "ASSEMBLY-ERROR"))
+  (:import-from "LAP" "ASSEMBLE" "DEFLAPCONSTANT" "DEFLAPMACRO")
+  (:export "ASSEMBLE" "ASSEMBLY-ERROR" "DEFLAPCONSTANT" "DEFLAPMACRO"))
 
 (in-package "DJOS-CLC-TEST")
 
 (defparameter *compiler-source-files*
   '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-optimize.lisp" "clc-codegen.lisp"
-    "lap.lisp" "lap-assembler-core.lisp" "lap-assembler.lisp" "lap-target.lisp"
+    "lap.lisp" "lap-assembler-core.lisp" "lap-target.lisp" "lap-assembler.lisp"
     "clc-asm.lisp" "clc-unit.lisp" "clc-build.lisp" "clc-target.lisp")
   "Source names in bootstrap order for /src/compiler.lisp.  The host supplies
 constants and LAP alongside the CLC phases, build code and target adapters.")
@@ -64,7 +64,8 @@ target LAP package and frozen instruction templates before their first use."
     (dolist (file *compiler-source-files*)
       (format out "~%;;; ---- ~A~%~%" file)
       (when (string= file "lap.lisp")
-        (write-line "(defpackage \"LAP\" (:use \"COMMON-LISP\") (:export \"ASSEMBLE\" \"ASSEMBLY-ERROR\"))" out))
+        (write-line "(defpackage \"LAP\" (:use \"COMMON-LISP\")
+  (:export \"ASSEMBLE\" \"ASSEMBLY-ERROR\" \"DEFLAPCONSTANT\" \"DEFLAPMACRO\"))" out))
       (when (string= file "lap-target.lisp")
         (format out "(defparameter *template-data* ~S)~%" (lap-template-data)))
       (let ((path (cond ((member file '("lap.lisp" "lap-assembler-core.lisp" "lap-assembler.lisp") :test #'string=)
@@ -292,9 +293,11 @@ the functions, structures and macros installed by loading the resulting FASL."
   (write-string \"(defun sq (x) (* x x)) (defmacro twice (f) `(progn ,f ,f)) (defvar *hits* 0)
 (defun hit () (twice (incf *hits*)) *hits*) (defstruct pt x y) (defun pt-sum (p) (+ (pt-x p) (pt-y p)))
 (defun lp (n) (loop for i below n collect (* i i)))
+(defun update-pair (pair) (rplaca pair 11) (rplacd pair 22) pair)
 (defun swap32 (x) (djos-system::%lap ((:rax x :raw)) (:rax :raw) (bswap :eax)))\" s))
 (compile-file \"/tmp/small.lisp\" :output-file \"/tmp/small.fasl\")
 (fasload \"/tmp/small.fasl\")
+(format t \"~&LAP-STORES ~S~%\" (update-pair (cons nil nil)))
 (format t \"~&LAP-SWAP ~X~%\" (swap32 #x12345678))
 (format t \"~&RESULTS ~S ~S ~S ~S ~S~%\" (sq 12) (hit) (pt-sum (make-pt :x 3 :y 4)) (lp 5)
         (and (macro-function 'twice) (eval '(let ((n 0)) (twice (incf n)) n))))
@@ -303,6 +306,7 @@ the functions, structures and macros installed by loading the resulting FASL."
     (is (search "LAP-ENCODING (98 241 116 72 88 194)" output))
     (is (search "RESTRICTED 104 T" output) "~A" (subseq output (max 0 (- (length output) 1500))))
     (is (search "LAP-SWAP 78563412" output))
+    (is (search "LAP-STORES (11 . 22)" output))
     (is (search "RESULTS 144 2 7 (0 1 4 9 16) 2" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
 
 (def-suite clc-selfhost

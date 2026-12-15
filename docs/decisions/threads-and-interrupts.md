@@ -2523,3 +2523,7 @@ Once `environment.lisp` loads, streams, keyboard echo and terminal bytes use
 `console-byte` under D96. The renderer reads the shadow rather than video
 memory, redraws only changed cells on scroll and inverts the cursor cell.
 The interrupt-time runlight is independent of this path.
+
+## D132. Structured keyboard events
+
+Keyboard input is structured. A keystate tracker (`clc-runtime/keystate.lisp`) turns key transitions from PS/2 (`ps2-keyboard.lisp`, set 1 with E0/E1 prefixes), the Hyper-V synthetic keyboard (`vmbus-keyboard.lisp`) and USB (xhci.lisp feeds set-1 codes to `scancode-feed`) into events `(:key :code C :ctrl :meta :super :hyper :shift :state :down|:up)`. Meta is Left Alt, Super the Windows keys, Hyper Right Alt or Menu, so AltGr is not a character modifier. Characters still come from the layout tables (`*keymaps*`, console field `:keymap`). Events go through `*kernel-input-event-queue*` (256 entries, spin lock). Lisp reads them with `read-key-event` and `listen-key-event`. `input-poll` keeps its byte contract by transcoding key-down events with `key-event->vt100-bytes` (Ctrl letters, ESC prefix for Meta, ESC [ sequences with xterm modifier parameters); the console's line editor skips escape sequences. `scancode-char` is gone. Enter now sends LF; the keypad follows Num Lock (off at boot). Dead keys and compose are out.

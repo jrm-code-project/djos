@@ -249,28 +249,19 @@ includes its header, fixnum length, character bytes and at least one trailing ze
   "Emit entry to a non-nestable pseudo-atomic region unless the restricted caller already excludes
 preemption. Pair each generated path with PA-END before transferring control elsewhere."
   (unless *restricted-code*
-    (emit `(or :qword ,(thread-operand +pa-offset+) 1))))
+    (emit '(clc-pa-enter))))
 
 (defun pa-end ()
   "Clear the active bit and yield if preemption was deferred, preserving registers but not flags.
 Like PA-BEGIN, emit nothing in restricted code."
   (unless *restricted-code*
-    (let ((done (new-label "PA")))
-      (emit `(and :qword ,(thread-operand +pa-offset+) -2) `(je ,done)
-            '(call :generic-pa-yield) `(:label ,done)))))
+    (emit `(clc-pa-leave ,(new-label "PA")))))
 
-(defun barriered-store (store register offset)
-  "STORE (one instruction, to REGISTER + OFFSET), then the card mark, in one pseudo-atomic section."
+(defun barriered-store (address value)
+  "Store VALUE and mark the same ADDRESS in one pseudo-atomic section, clobbering R11."
   (pa-begin)
-  (emit store)
-  (card-mark register offset)
+  (emit `(clc-store-and-mark ,address ,value :r11))
   (pa-end))
-
-(defun card-mark (register &optional (offset 0))
-  "Marks the card of the address REGISTER + OFFSET (clobbers R11)."
-  (emit `(lea :r11 (@ (+ ,register ,offset)))
-        '(shr :r11 #.djos-constants:+card-shift+)
-        '(mov :byte (@ (+ :r12 :r11)) #.djos-constants:+card-dirty+)))
 
 (defun store-var (var)
   "Stores RAX into VAR; RAX and RCX are preserved."
@@ -281,7 +272,7 @@ Like PA-BEGIN, emit nothing in restricted code."
              (emit `(mov :r8 ,(slot (var-slot var))))
              (emit `(mov :r8 ,(slot 0))
                    `(mov :r8 (@ (+ :r8 ,(fun-element-offset (+ 2 (free-index var))))))))
-         (barriered-store '(mov (@ (+ :r8 -7)) :rax) :r8 -7))
+         (barriered-store '(@ (+ :r8 -7)) :rax))
         (t (error "Assignment to the closed-over variable ~S, which is not boxed" (var-name var)))))
 
 ;;; ------------------------------------------------------------------------------------------
@@ -466,7 +457,7 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
     (:ltv-init (cg (ltv-init-node-value node) :value)
      (emit `(mov :r8 ,(slot 2)))
      (let ((offset (ltv-cell-offset (ltv-init-node-cell node))))
-       (barriered-store `(mov (@ (+ :r8 ,offset)) :rax) :r8 offset))
+       (barriered-store `(@ (+ :r8 ,offset)) :rax))
      (single ctx))
     (:ref (load-var (ref-node-var node)) (single ctx))
     (:set (cg (set-node-value node) :value) (store-var (set-node-var node)) (single ctx))
@@ -1122,7 +1113,7 @@ return the original cons rather than the value stored."
     (emit `(cmp :rax ,+nil+) `(jne ,ok))
     (type-error-trap (check-type-code :cons))
     (emit `(:label ,ok)))
-  (barriered-store `(mov (@ (+ :rax ,offset)) :rcx) :rax offset)
+  (barriered-store `(@ (+ :rax ,offset)) :rcx)
   (single ctx))
 
 (defprim rplaca (2) (args ctx)
@@ -1483,7 +1474,7 @@ pseudo-atomic section. Return the stored value."
   (pa-begin)
   (emit `(lea :r8 (@ (+ :rax (* :rcx 4) ,(element-offset 0))))
         '(mov (@ :r8) :r9)
-        '(shr :r8 #.djos-constants:+card-shift+) '(mov :byte (@ (+ :r12 :r8)) #.djos-constants:+card-dirty+)
+        '(clc-mark-card :r8)
         '(mov :rax :r9))
   (pa-end)
   (single ctx))
@@ -1509,7 +1500,7 @@ untagged address and card update within a single pseudo-atomic section."
   (cg-args args) (pa-begin)
   (emit '(and :rax -16) `(lea :r8 (@ (+ :rax (* :rcx 4) 16)))
         '(mov (@ :r8) :r9)
-        '(shr :r8 #.djos-constants:+card-shift+) '(mov :byte (@ (+ :r12 :r8)) #.djos-constants:+card-dirty+)
+        '(clc-mark-card :r8)
         '(mov :rax :r9))
   (pa-end) (single ctx))
 
@@ -1929,7 +1920,7 @@ signalling an unbound-variable error for an unbound cell."
 Return the stored value without consulting the thread's dynamic bindings."
   (cg-args args) (pa-begin)
   (emit '(lea :r8 (@ (+ :rax (* :rcx 4) 1))) '(mov (@ :r8) :r9)
-        '(shr :r8 #.djos-constants:+card-shift+) '(mov :byte (@ (+ :r12 :r8)) #.djos-constants:+card-dirty+) '(mov :rax :r9))
+        '(clc-mark-card :r8) '(mov :rax :r9))
   (pa-end) (single ctx))
 
 (defprim djos-system::%halt (0) (args ctx)

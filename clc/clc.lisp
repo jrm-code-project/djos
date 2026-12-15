@@ -594,10 +594,9 @@ macros or building the target-only pass of a runtime macro file."
           ',name))
 
 (defun target-macro-installation (name lambda-list body)
-  "A form that makes NAME a macro on the target, with primitives only (it may run early in the
-runtime): the expander in the function cell and flag 8."
+  "Install the target expander and macro flag through the bootstrap-aware definition writer."
   (let ((form (gensym "FORM")) (env (gensym "ENV")))
-    `(progn (,(sys "%SYMBOL-SET") ',name 1
+    `(,(sys "INSTALL-DEFINITION") ',name
              (function (,(sys "NAMED-LAMBDA") ,name (,form ,env)
                         (declare (ignorable ,env))
                         (,(sys "DESTRUCTURE-MACRO-FORM") ,form ,env ,lambda-list
@@ -605,8 +604,8 @@ runtime): the expander in the function cell and flag 8."
                          ;; the block NAME
                          ,@(multiple-value-bind (decls forms) (parse-body body t)
                              `(,@(when decls `((declare ,@decls)))
-                               (block ,(function-block-name name) ,@forms)))))))
-            (,(sys "%SYMBOL-SET") ',name 5 (logior (,(sys "%SYMBOL-REF") ',name 5) 8)))))
+                               (block ,(function-block-name name) ,@forms))))))
+      t)))
 
 (define-builtin-macro djos-system::define-target-macro (name lambda-list &rest body)
   "Install a target expander without replacing the compiler's own bootstrap macro of the same name."
@@ -649,10 +648,10 @@ symbols while retaining the accessor name for the implicit block."
   (multiple-value-bind (decls forms doc) (parse-body body t)
     (declare (ignore doc))
     (let ((symbol (if (consp name) (setf-function-symbol (second name)) name)))
-      `(progn (,(sys "%SYMBOL-SET") ',symbol 1
+      `(progn (,(sys "INSTALL-DEFINITION") ',symbol
                (function (,(sys "NAMED-LAMBDA") ,name ,lambda-list
                           (declare ,@decls)
-                          (block ,(function-block-name name) ,@forms))))
+                          (block ,(function-block-name name) ,@forms))) nil)
               ',name))))
 
 (define-builtin-macro djos-system::named-lambda (name lambda-list &rest body)

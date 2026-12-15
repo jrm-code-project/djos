@@ -3,6 +3,26 @@
 ;;; probes; the target uses the same assembler with the resulting templates.
 (in-package "LAP")
 
+;;; LAP normally imports these helpers from Alexandria, which is not part of genesis.
+(defun proper-list-p (items)
+  "Recognize proper lists in LAP directives and integer expressions."
+  (djos-system::proper-list-p items))
+
+(defun rcurry (function last)
+  "Bind the final argument of a binary LAP tree walker."
+  (lambda (item) (funcall function item last)))
+
+(defun copy-hash-table (source)
+  "Make a shallow copy for one assembly's local constants or aliases."
+  (let ((copy (make-hash-table :test (hash-table-test source))))
+    (maphash (lambda (key value) (setf (gethash key copy) value)) source)
+    copy))
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defmacro with-gensyms (names &body body)
+    "Bind the private parameters of a DEFLAPMACRO expander."
+    `(let ,(mapcar (lambda (name) `(,name (gensym))) names) ,@body)))
+
 (defun restore-template (key fields)
   "Reconstitute one candidate from LAP-TEMPLATE-DATA."
   (destructuring-bind (kind lead map opcode w l mode reg rm roles vvvv? vsib disp8) fields

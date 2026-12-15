@@ -123,10 +123,7 @@
 
 (defun (setf fdefinition) (function name)
   "Install FUNCTION under NAME, clearing any macro flag, and return FUNCTION."
-  (let ((s (function-name-symbol name)))
-    (%symbol-set s 5 (logand (%symbol-flags s) (lognot 8)))
-    (%symbol-set s 1 function)
-    function))
+  (install-definition (function-name-symbol name) function nil))
 (defun (setf symbol-function) (function symbol)
   "Replace SYMBOL's global definition with FUNCTION and return it."
   (setf (fdefinition symbol) function))
@@ -140,10 +137,8 @@
 
 (defun fmakunbound (name)
   "Clear NAME's function cell and macro flag and return NAME."
-  (let ((s (function-name-symbol name)))
-    (%symbol-set s 1 nil)
-    (%symbol-set s 5 (logand (%symbol-flags s) (lognot 8)))
-    name))
+  (install-definition (function-name-symbol name) nil nil)
+  name)
 
 ;;; ---- macros and special operators
 
@@ -168,8 +163,7 @@
 
 (defun set-macro-function (symbol function)
   "Install FUNCTION as a global macro expander and return SYMBOL."
-  (%symbol-set symbol 1 function)
-  (%symbol-set symbol 5 (logior (%symbol-flags symbol) 8))
+  (install-definition symbol function t)
   symbol)
 
 (defun (setf macro-function) (function symbol &optional environment)

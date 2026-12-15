@@ -4,6 +4,29 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Bignum shifts and full-width syscall results (2026-12-14). `corpora`
+  matched SBCL for fixnum promotion and demotion, signed shifts across
+  30-bit digit boundaries (one value, not FLOOR's two), multiword division
+  and hexadecimal round trips. A negative bignum survived a major GC.
+  `elf-program` sought to INT64_MAX, got -EOVERFLOW without moving the
+  position, then sought back by a negative bignum. Together with
+  `threads-and-signals`, `tcc-program`, `system-call-cost` and
+  `runtime-build-fixed-point`, all 107 checks passed.
+
+- CLC LAP macros (2026-12-14). Generated code and runtime routines share
+  pseudo-atomic and card-mark macros, a unit-local flags operand and LAP
+  constants. The 119 host-built runtime, corpus and Quicklisp objects were
+  byte-identical before and after. CLC passed 320 checks; `native-compile-file`
+  (including two stores to the same cons), `genesis-disk-fixed-point` and
+  `runtime-build-fixed-point` passed all 66 checks.
+
+- D131, named advice (2026-12-14). CLC, `named-advice`, `advice-tail-calls`,
+  `corpora` and `genesis-disk-listener` passed 408 checks. The entry hook
+  observed a constant frame address across a million mutually recursive
+  calls and through stacked tail-forwarding around hooks on generic and
+  interpreted functions. The listener retained advice across a native FASL
+  reload. `genesis-disk-fixed-point` and `runtime-build-fixed-point` passed
+  all 60 checks, including the new `advice` module.
 - Compiler and runtime naming and documentation (2026-12-14). The host reader
   found documentation on every compiler definition checked. All 51 kernel
   constants and 28 embedded restricted functions have docstrings; compiling

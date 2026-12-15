@@ -94,59 +94,55 @@
   "NIL, or (address . mask): a SynIC event flag (the Hyper-V keyboard's channel, D54) that the
 console's reader clears before it polls, since the host interrupts only when it sets a clear flag.")
 
-(defvar *keyboard-state* 0
-  "The keyboards' modifiers: 1 left Shift, 2 right Shift, 4 Ctrl, 8 Caps Lock, 16 after an E0 prefix.")
-
-(defvar *vkbd-ring* 0
-  "The inbound ring header of the Hyper-V synthetic keyboard's channel (VKBD-ATTACH), or 0.")
-
-(defvar *vkbd-mask* 0 "The data bytes of *VKBD-RING* - 1 (a power of two - 1).")
-
 (defvar *usb-input-poll* nil
-  "NIL, or a function of no arguments that returns the next character typed on a USB keyboard or -1
-(xhci.lisp's USB-INPUT-POLL once USB-START has found a controller, D106).")
+  "NIL, or a function of no arguments that polls the USB keyboards, which feed their keys to
+SCANCODE-FEED (xhci.lisp's USB-INPUT-POLL once USB-START has found a controller, D106).")
 
-(defparameter *keymaps* #.(coerce (djos-constants:keymap-octets) 'simple-vector)
-  "Every keyboard layout's unshifted then shifted table, 128 entries each, in the order of
-*CONSOLE-KEYBOARD-LAYOUTS* (constants.lisp KEYMAP-OCTETS): a scan-code set 1 make code to a character code,
-0 for none.")
+;;; ---- keyboard events (D125).  The drivers feed scan-code set 1 bytes to SCANCODE-FEED, the keystate
+;;; (keystate.lisp) makes key events of them and they wait in *KERNEL-INPUT-EVENT-QUEUE*: READ-KEY-EVENT
+;;; gives them to a Lisp program as they are, INPUT-POLL as the bytes a terminal sends.  Both read the
+;;; one queue, so a program that reads events should be the only reader of the console's input.
 
-(defun vkbd-attach (ring mask)
-  "Has the console poll the Hyper-V synthetic keyboard's inbound RING (its header page, then MASK + 1
-data bytes) from now on; returns 0."
-  (setq *vkbd-mask* mask *vkbd-ring* ring)
-  0)
+(defvar *kernel-input-event-queue* '()
+  "The key events not yet read, oldest first (at most +KEY-EVENT-QUEUE-LIMIT+; boot state).")
 
-(defun letter-code-p (code)
-  "Test whether CODE represents an ASCII letter in either case."
-  (let ((lower (logior code 32))) (and (>= lower 97) (<= lower 122))))
+(defconstant +key-event-queue-limit+ 256
+  "The most key events kept; the keyboards' later events are dropped until some are read.")
 
-(defun scancode-char (code)
+(defvar *input-event-lock* (list 0)
+  "Its car is 1 while a thread changes the event queue (%SWAP-CAR-FIXNUM).")
+
+(defvar *input-bytes* '()
+  "The bytes of the key event INPUT-POLL has begun to give, an escape sequence's rest (boot state).")
+
+(defun key-event-enqueue (event)
+  "Adds the key event EVENT to the queue; true unless it is full."
+  (do () ((eql (%swap-car-fixnum *input-event-lock* 1) 0)))
+  (let ((room (< (length *kernel-input-event-queue*) +key-event-queue-limit+)))
+    (when room (setq *kernel-input-event-queue* (append *kernel-input-event-queue* (list event))))
+    (%swap-car-fixnum *input-event-lock* 0)
+    room))
+
+(defun key-event-dequeue ()
+  "Removes and returns the oldest queued key event, or NIL."
+  (do () ((eql (%swap-car-fixnum *input-event-lock* 1) 0)))
+  (let ((event (pop *kernel-input-event-queue*)))
+    (%swap-car-fixnum *input-event-lock* 0)
+    event))
+
+(defun keyboard-layout-index ()
+  "The index of the keyboard layout in *KEYMAPS*, the console field :KEYMAP (D84)."
+  (%mem-ref32 (+ (static-space-base) #.(djos-constants:static-offset :console)
+                 #.(djos-constants:console-offset :keymap))))
+
+(defun scancode-feed (code)
   "Feeds CODE, a byte of scan-code set 1 (#xE0 the extended prefix, bit 7 a break code), to the
-keyboards' state; returns the character code it completes, or -1.  The PS/2 and the Hyper-V keyboards
-share it: Shift, Ctrl (right Ctrl too) and Caps Lock, keypad Enter as CR, the layout the console field
-:KEYMAP names (D84); Ctrl with a letter gives a control character."
-  (let ((state *keyboard-state*))
-    (cond ((= code #xE0) (setq *keyboard-state* (logior state 16)) -1)
-          ((and (logtest state 16)
-                (progn (setq state (logand state (lognot 16)) *keyboard-state* state)
-                       (/= (logand code #x7F) #x1D)))
-           (if (= code #x1C) 13 -1))
-          ((logtest code #x80)
-           (let ((bit (case (logand code #x7F) (#x2A 1) (#x36 2) (#x1D 4) (t 0))))
-             (setq *keyboard-state* (logand state (lognot bit)))
-             -1))
-          ((= code #x2A) (setq *keyboard-state* (logior state 1)) -1)
-          ((= code #x36) (setq *keyboard-state* (logior state 2)) -1)
-          ((= code #x1D) (setq *keyboard-state* (logior state 4)) -1)
-          ((= code #x3A) (setq *keyboard-state* (logxor state 8)) -1)
-          ((> code #x3A) -1)               ; function keys and the keypad
-          (t (let* ((layout (%mem-ref32 (+ (static-space-base) #.(djos-constants:static-offset :console)
-                                           #.(djos-constants:console-offset :keymap))))
-                    (c (svref *keymaps* (+ (* 256 layout) (if (logtest state 3) 128 0) code))))
-               (cond ((= c 0) -1)
-                     (t (when (and (logtest state 8) (letter-code-p c)) (setq c (logxor c 32)))
-                        (if (and (logtest state 4) (letter-code-p c)) (logand c 31) c))))))))
+keystate; a key event it completes is queued.  The PS/2, the Hyper-V and the USB keyboards share it."
+  (let ((ks (current-keystate)))
+    (setf (keystate-layout ks) (keyboard-layout-index))
+    (let ((event (scancode-decode ks code)))
+      (when event (key-event-enqueue event)))
+    nil))
 
 (defun uart-poll ()
   "The next byte received on COM1, or -1 (also without a UART)."
@@ -175,66 +171,65 @@ bytes (D124)."
     (%swap-car-fixnum *i8042-busy* 0))
   nil)
 
-(defun ps2-poll ()
-  "The next character typed on the PS/2 keyboard, or -1 (also without an i8042)."
+(defun ps2-pump ()
+  "Feeds the scan codes the PS/2 keyboard sent (also none without an i8042) to SCANCODE-FEED."
   (i8042-drain)
   (do () (nil)
     (if (and *ps2-keys* (eql (%swap-car-fixnum *i8042-busy* 1) 0))
         (let ((byte (pop *ps2-keys*)))
           (%swap-car-fixnum *i8042-busy* 0)
-          (let ((c (scancode-char byte)))
-            (when (>= c 0) (return c))))
-        (return -1))))
+          (scancode-feed byte))
+        (return nil))))
 
-(defun vkbd-poll ()
-  "The next character typed on the Hyper-V synthetic keyboard, or -1.  Consumes the packets of the
-inbound ring until one completes a character.  A packet: type (6 = in-band data) and payload offset / 8,
-then length / 8 and flags, a transaction ID; 8 trailer bytes follow it.  Every field read is a
-4-byte-aligned dword, so none straddles the end of the ring.  A keystroke payload (synth-kbd message
-3): type, make code (16 bits), reserved, info (1 Unicode, 2 break, 4 E0, 8 E1).  A Unicode event (text
-typed by the host, such as Msvm_Keyboard.TypeText or a paste) carries the character itself as its make
-code; its key-down event gives that character (Latin-1 only)."
-  (let ((ring *vkbd-ring*) (mask *vkbd-mask*))
-    (if (= ring 0)
-        -1
-        (let ((data (+ ring 4096)))
-          (flet ((field (offset) (%mem-ref32 (+ data (logand offset mask)))))
-            (do () (nil)
-              (let ((read (%mem-ref32 (+ ring 4))))
-                (when (= read (%mem-ref32 ring)) (return -1))
-                (let* ((head (field read))
-                       (bytes (* 8 (logand (field (+ read 4)) #xFFFF)))
-                       (code -1))
-                  (when (= (logand head #xFFFF) 6)
-                    (let ((payload (+ read (* 8 (ash head -16)))))
-                      (when (= (field payload) 3)
-                        (let ((make (logand (field (+ payload 4)) #xFFFF))
-                              (info (field (+ payload 8))))
-                          (setq code (cond ((logtest info 1)
-                                            (if (or (logtest info 2) (>= make 256)) -1 (logior make #x200)))
-                                           ((logtest info 8) -1)
-                                           (t (logior make (if (logtest info 2) #x80 0) (if (logtest info 4) #x100 0)))))))))
-                  (%mem-set32 (+ ring 4) (logand (+ read bytes 8) mask))
-                  (cond ((< code 0))
-                        ((logtest code #x200) (return (logand code #xFF)))
-                        (t (when (logtest code #x100) (scancode-char #xE0))
-                           (let ((c (scancode-char (logand code #xFF))))
-                             (when (>= c 0) (return c)))))))))))))
+(defun input-pump ()
+  "Polls the PS/2, the Hyper-V and the USB keyboards, which queue the key events they complete."
+  (ps2-pump)
+  (vkbd-pump)
+  (when *usb-input-poll* (funcall *usb-input-poll*))
+  nil)
+
+(defun next-key-event ()
+  "The oldest queued key event (key-up events too), polling the keyboards if there is none; or NIL."
+  (or (key-event-dequeue)
+      (progn (input-pump) (key-event-dequeue))))
 
 (defun input-poll ()
-  "The next input byte from COM1, the PS/2 keyboard, the Hyper-V keyboard or a USB keyboard, or -1 at
-once when there is none.  The kernel only probes for the UART and the i8042 (console flags); the
-polling is Lisp since D97."
-  (let ((b (uart-poll)))
-    (if (>= b 0)
-        b
-        (let ((k (ps2-poll)))
-          (if (>= k 0)
-              k
-              (let ((v (vkbd-poll)))
-                (cond ((>= v 0) v)
-                      (*usb-input-poll* (funcall *usb-input-poll*))
-                      (t -1))))))))
+  "The next input byte from COM1 or a keyboard (PS/2, Hyper-V, USB: the bytes a terminal sends for
+the key events, KEY-EVENT->VT100-BYTES), or -1 at once when there is none.  The kernel only probes for
+the UART and the i8042 (console flags); the polling is Lisp since D97."
+  (if *input-bytes*
+      (pop *input-bytes*)
+      (let ((b (uart-poll)))
+        (if (>= b 0)
+            b
+            (do () (nil)
+              (let ((event (next-key-event)))
+                (unless event (return -1))
+                (let ((bytes (key-event->vt100-bytes event)))
+                  (when bytes
+                    (setq *input-bytes* (cdr bytes))
+                    (return (car bytes))))))))))
+
+(defun read-key-event (&key timeout (states '(:down)))
+  "The next key event from the keyboards (see keyboard-events.lisp) whose :STATE is in STATES,
+waiting for it; NIL after TIMEOUT seconds when TIMEOUT is given.  Events that are not wanted are
+dropped.  The console's byte reading (INPUT-POLL) takes events from the same queue."
+  (let ((deadline (and timeout (+ (timer-ticks) (round (* timeout 1000))))))
+    (do () (nil)
+      (let ((flag *console-event-flag*))
+        (when flag (%mem-set32 (car flag) (logand (%mem-ref32 (car flag)) (lognot (cdr flag))))))
+      (let* ((word (interrupt-counter-address *console-vector*))
+             (seen (%mem-ref32 word))
+             (event (next-key-event)))
+        (cond ((and event (member (key-event-state event) states)) (return event))
+              (event)
+              ((and deadline (>= (timer-ticks) deadline)) (return nil))
+              (t (%wait-word word seen 10)))))))
+
+(defun listen-key-event ()
+  "True when a key-down event is waiting, polling the keyboards first."
+  (input-pump)
+  (and (member :down *kernel-input-event-queue* :key #'key-event-state) t))
 
 (defun console-read-byte ()
   "Wait for a byte from the console devices, polling again on an interrupt or timeout."
@@ -253,20 +248,24 @@ polling is Lisp since D97."
 
 (defun console-read-line-chars ()
   "Reads a line from the console's input (COM1, the keyboards), echoing it: backspace or DEL erases, CR, LF or CR LF ends it, Ctrl-D on an
-empty line is end of file.  Returns the line's characters ending in a newline, or :EOF."
-  (let ((chars '()))
+empty line is end of file; the escape sequences of the cursor and function keys (ESC [ ... and ESC O x) are skipped.  Returns the line's characters ending in a newline, or :EOF."
+  (let ((chars '()) (escape 0))              ; escape: 1 after ESC, 2 in ESC [, 3 after ESC O
     (do () (nil)
       (let ((b (console-read-byte)))
-        (cond ((= b 10) (if *console-after-cr*
-                            (setq *console-after-cr* nil)
-                            (progn (write-utf-8 #\Newline) (return (nreverse (cons #\Newline chars))))))
-              ((= b 13) (setq *console-after-cr* t)
-               (write-utf-8 #\Newline) (return (nreverse (cons #\Newline chars))))
-              (t (setq *console-after-cr* nil)
-                 (cond ((or (= b 8) (= b 127))
-                        (when chars (pop chars) (console-output-byte 8) (console-output-byte 32) (console-output-byte 8)))
-                       ((= b 4) (when (null chars) (return :eof)))
-                       ((>= b 32) (push (code-char b) chars) (console-output-byte b)))))))))
+        (cond ((= escape 2) (when (and (>= b 64) (<= b 126)) (setq escape 0)))
+              ((= escape 3) (setq escape 0))
+              ((and (= escape 1) (or (= b 91) (= b 79))) (setq escape (if (= b 91) 2 3)))
+              (t (setq escape (if (= b 27) 1 0))
+                 (cond ((= b 10) (if *console-after-cr*
+                                     (setq *console-after-cr* nil)
+                                     (progn (write-utf-8 #\Newline) (return (nreverse (cons #\Newline chars))))))
+                       ((= b 13) (setq *console-after-cr* t)
+                        (write-utf-8 #\Newline) (return (nreverse (cons #\Newline chars))))
+                       (t (setq *console-after-cr* nil)
+                          (cond ((or (= b 8) (= b 127))
+                                 (when chars (pop chars) (console-output-byte 8) (console-output-byte 32) (console-output-byte 8)))
+                                ((= b 4) (when (null chars) (return :eof)))
+                                ((>= b 32) (push (code-char b) chars) (console-output-byte b)))))))))))
 
 (defun console-enable-input ()
   "Makes the console read typed lines (COM1, and the keyboards of a console kernel)."

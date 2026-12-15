@@ -164,6 +164,17 @@
 ;;; ------------------------------------------------------------------------------------------
 ;;; From here on, ordinary functions (constants allowed).
 
+;; Before the first DEFUN, install the primitive-only definition writer. Advice replaces
+;; INSTALL-DEFINITION once the runtime has locks, without changing compiled call sites.
+(%symbol-set 'publish-definition 1
+             (function (named-lambda publish-definition (symbol function macro)
+                         "Write the definition and macro flag directly, even during genesis."
+                         (%symbol-set symbol 5 (if macro (logior (%symbol-ref symbol 5) 8)
+                                                   (%fx-and (%symbol-ref symbol 5) -9)))
+                         (%symbol-set symbol 1 function)
+                         function)))
+(%symbol-set 'install-definition 1 (%symbol-ref 'publish-definition 1))
+
 (%symbol-set 'proclaim-special 1
              (function (named-lambda proclaim-special (s)
                          (%symbol-set s 5 (logior (%symbol-ref s 5) 2))

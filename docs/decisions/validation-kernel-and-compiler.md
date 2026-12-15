@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Kernel LAP readability (2026-12-14). Named UART ports, UEFI service
+  aliases and macros for checked calls and serial messages left five PE
+  images byte-identical (bare, interrupts off, ESP, ESP with console,
+  and console with image search). `assembler-matches-lap-for-the-kernel`,
+  `kernel-probes`, `genesis-disk-image` and `disk-fixed-point` passed
+  all 54 checks.
 - D130, self-host and bare boots (2026-12-13). All three self-host
   fixed points passed, including the disk built with the target's own
   restricted compiler. The only two QEMU failures were Windows locks on

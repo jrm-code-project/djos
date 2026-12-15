@@ -1120,38 +1120,6 @@ symbols accessible in PACKAGE or all packages if omitted."
     (terpri))
   (values))
 
-(defvar *traced* '() "(name original wrapper): traced functions")
-(defvar *trace-depth* 0
-  "Dynamic nesting level used to indent calls and returns on *TRACE-OUTPUT*.")
-
-(defun trace-functions (names)
-  "Wrap functions named in NAMES to print calls and return values, then list all traced names."
-  (dolist (name names)
-    (unless (assoc name *traced* :test #'equal)
-      (let* ((original (fdefinition name))
-             (wrapper (lambda (&rest arguments)
-                        (let ((*trace-depth* (+ *trace-depth* 1)))
-                          (format *trace-output* "~&~V@T~D: ~S~%" (* 2 (- *trace-depth* 1)) *trace-depth* (cons name arguments))
-                          (let ((values (multiple-value-list (apply original arguments))))
-                            (format *trace-output* "~&~V@T~D: ~S returned~{ ~S~}~%" (* 2 (- *trace-depth* 1)) *trace-depth* name values)
-                            (values-list values)))))
-             (gf (and (fboundp 'function-generic-function) (function-generic-function original))))
-        (push (list name original wrapper) *traced*)
-        ;; a traced generic function stays one: DEFMETHOD finds it through the wrapper (and keeps it)
-        (when gf (setf (gethash wrapper *generic-functions*) gf))
-        (setf (fdefinition name) wrapper))))
-  (mapcar #'car *traced*))
-
-(defun untrace-functions (names)
-  "Restore the original definitions for traced NAMES, or for every traced function if NAMES is NIL."
-  (dolist (entry (if names
-                     (remove-if-not (lambda (e) (member (car e) names :test #'equal)) *traced*)
-                     *traced*))
-    (when (boundp '*generic-functions*) (remhash (third entry) *generic-functions*))
-    (setf (fdefinition (first entry)) (second entry))
-    (setq *traced* (remove entry *traced*)))
-  t)
-
 (defun room (&optional (x :default))
   "Print the collection count regardless of the requested detail level and return no values."
   (declare (ignore x))

@@ -180,6 +180,59 @@ The debugger (`INVOKE-DEBUGGER`) runs on the REPL console (DRIVERS.md 2.1,
 2.2) or a remote stream; a `*DEBUGGER-HOOK*` is honoured. In the absence of a
 console it prints the backtrace to the emergency UART.
 
+### Named function advice (D131)
+
+At the DJOS listener, use `add-advice`, `list-advice` and `remove-advice` with
+a global function name, including a `(setf accessor)` name. Registrations
+apply to all threads. For example:
+
+```lisp
+(defun divide-parts (n d) (floor n d))
+(add-advice 'divide-parts :entry 'inputs
+  (lambda (args) (format t "~&Dividing ~S~%" args)))
+(add-advice 'divide-parts :exit 'outputs
+  (lambda (args results) (format t "~&~S gave ~S~%" args results)))
+(add-advice 'divide-parts :around 'guard
+  (lambda (next args)
+    (if (zerop (second args)) (values :undefined nil) (funcall next))))
+(divide-parts 17 5)                   ; prints both events; returns 3 and 2
+(divide-parts 17 0)                   ; skips both events; returns :UNDEFINED and NIL
+(list-advice 'divide-parts)
+(remove-advice 'divide-parts :around 'guard)
+```
+
+`(add-advice name kind id function)` returns the symbolic ID. Reusing an ID
+within one kind replaces the hook in place. `list-advice` returns fresh
+`(kind id function)` lists in registration order; `remove-advice` returns
+true only when it removed a hook. `trace` uses a private around hook, so
+`untrace` leaves user advice in place and vice versa.
+
+The newest around hook runs first. `(funcall next)` passes the current
+arguments inward; `(funcall next new-args)` substitutes a proper list,
+including NIL for no arguments. Use NEXT only during the hook. Calling it
+twice invokes the remaining chain twice. Each call that reaches the target
+runs entry hooks oldest first and, **only on normal return**, exit hooks
+newest first. Treat argument and result lists as read-only. No values
+means NIL in the result list position; one NIL means `(nil)`. Entry and exit
+return values are ignored. Around hooks determine their caller's values.
+Errors and nonlocal transfers propagate normally.
+
+The call uses the chain installed when it started. Changing advice from a
+hook affects subsequent calls, including recursive calls by name. Redefining
+the function retains advice; `fmakunbound` and conversion to a macro clear it.
+Methods can be added to or removed from an advised generic function without
+changing its identity. Existing references and aliases to that generic
+function see the same advice; register and manage it through one owning name.
+Ordinary closures captured before installation still call the original.
+
+Advice intercepts runtime dispatch, not lexical bindings, inline code,
+open-coded operations or raw kernel entries. Special operators, macros,
+undefined functions and the definition/locking machinery itself cannot be
+advised. A hook calling its own target by name enters the advice again.
+Entry-only advice and around hooks forwarding NEXT in tail position preserve
+proper tail recursion (D46). Exit advice, TRACE's return printing and around
+hooks with work pending after NEXT may retain a frame per call.
+
 ## 6. Packages, Systems and Versioning
 
 - A **system definition** facility (ASDF-compatible subset) is part of L4 and

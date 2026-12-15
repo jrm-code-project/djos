@@ -160,6 +160,8 @@ subject, or in a new file listed here.
 | D128 | Normal text output runs in compiled Lisp; boot and panic use polled COM1. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D129 | Restricted CLC compiles closed raw units with checked effects and a verified stack budget. | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D130 | Restricted Lisp in kernel text selects threads, finishes collections, verifies the heap and relocates images. | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
+| D131 | Named advice wraps ordinary function cells and generic discriminators, preserving tail calls without pending exit work. | [clc.md](decisions/clc.md) |
+| D132 | Keyboards produce structured key events from a keystate tracker; byte consumers get a VT100 transcoding. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 
