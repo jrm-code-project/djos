@@ -1346,6 +1346,43 @@ safe point) and the results stay exact."
     (is (<= 3 (or (output-number "CPUS-USED" output) 0)) "threads ran on too few CPUs:~%~A" output)
     (check-threads-output output)))
 
+(test hash-tables-smp
+  "Hash tables are thread safe: four threads on four CPUs insert disjoint keys into one EQL table and
+one EQUAL table, remove half and read them back, with garbage enough for collections and address
+rehashes; the counts and every surviving value stay exact."
+  (let ((output (boot-split (append *threads-forms*
+                                    '((let* ((eql-table (make-hash-table))
+                                             (equal-table (make-hash-table :test 'equal))
+                                             (threads
+                                               (let ((index -1))
+                                                 (map-into (make-list 4)
+                                                           (lambda ()
+                                                             (let ((base (* 10000 (incf index))))
+                                                               (djos-system::make-thread
+                                                                (lambda ()
+                                                                  (dotimes (i 1500)
+                                                                    (setf (gethash (+ base i) eql-table) i)
+                                                                    (setf (gethash (list base i) equal-table) i)
+                                                                    (make-list 20))
+                                                                  (dotimes (i 750)
+                                                                    (remhash (+ base i) eql-table)
+                                                                    (remhash (list base i) equal-table))
+                                                                  (let ((bad 0))
+                                                                    (dotimes (i 1500 bad)
+                                                                      (let ((a (gethash (+ base i) eql-table))
+                                                                            (b (gethash (list base i) equal-table)))
+                                                                        (unless (if (< i 750)
+                                                                                    (and (null a) (null b))
+                                                                                    (and (eql a i) (eql b i)))
+                                                                          (incf bad)))))))))))))
+                                        (format t "~&BAD ~D~%COUNTS ~D ~D~%"
+                                                (apply #'+ (mapcar #'djos-system::join-thread threads))
+                                                (hash-table-count eql-table)
+                                                (hash-table-count equal-table)))))
+                            :timeout 600 :qemu-arguments '("-smp" "4"))))
+    (is (eql 0 (output-number "BAD" output)) "~A" output)
+    (is (search "COUNTS 3000 3000" output) "~A" output)))
+
 (test vector-regions-smp
   "Small vectors, strings and closures come from each thread's vector region without the kernel lock
 (D63): four threads on four CPUs keep objects with known contents while making enough garbage for

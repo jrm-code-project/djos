@@ -20,7 +20,7 @@
   (weakness nil))
 
 (defun make-hash-table (&key (test 'eql) (size 16) (rehash-size 1.5) (rehash-threshold 1.0) weakness synchronized)
-  "Allocate an empty EQ, EQL, EQUAL or EQUALP table with at least SIZE buckets. SYNCHRONIZED is ignored."
+  "Allocate an empty EQ, EQL, EQUAL or EQUALP table with at least SIZE buckets. Every table is synchronized, so SYNCHRONIZED changes nothing."
   (declare (ignore synchronized))
   (let* ((name (cond ((or (eq test 'eq) (eq test #'eq)) 'eq)
                      ((or (eq test 'eql) (eq test #'eql)) 'eql)
@@ -113,6 +113,15 @@
 
 ;;; ---- the table operations
 
+(defmacro with-table-lock ((table) &body body)
+  "Run BODY with the kernel lock held, so that no other thread sees TABLE half updated (the
+lock is recursive, holds interrupts off and parks no thread).  TABLE is checked first: nothing
+inside may signal a condition or wait, and the equality tests are the built-in ones."
+  `(progn
+     (unless (hash-table-p ,table) (error 'type-error :datum ,table :expected-type 'hash-table))
+     (%kernel-lock)
+     (unwind-protect (progn ,@body) (%kernel-unlock))))
+
 (defun check-table (table)
   "Validate TABLE and rebuild stale address-based buckets until the GC stamp is current."
   (unless (hash-table-p table) (error 'type-error :datum table :expected-type 'hash-table))
@@ -167,27 +176,29 @@
 
 (defun gethash (key table &optional default)
   "Return the value for KEY and T if present, otherwise DEFAULT and NIL."
-  (let ((entry (lookup-hash-entry table key)))
-    (if entry (values (cdr entry) t) (values default nil))))
+  (with-table-lock (table)
+    (let ((entry (lookup-hash-entry table key)))
+      (if entry (values (cdr entry) t) (values default nil)))))
 
 (defun puthash (key table value)
   "Insert or update KEY, growing the buckets or repairing address hashes as needed. Return VALUE."
   ;; (COUNT is read before the lookup: a collection anywhere from there on may have moved KEY)
-  (let* ((count (gc-count)) (entry (lookup-hash-entry table key)))
-    (if entry
-        (rplacd entry value)
-        (progn
-          (when (> (+ (hash-table-count table) 1) (* (hash-table-size table) 2))
-            (rehash table (* 2 (hash-table-size table))))
-          (let ((index (bucket-index table key)) (buckets (hash-table-buckets table)))
-            (%svset buckets index (cons (cons key value) (svref buckets index))))
-          (setf (hash-table-count table) (+ (hash-table-count table) 1))
-          (when (and (hash-table-stamp table) (/= count (gc-count)))
-            ;; a collection during the insertion may have invalidated the new key's hash
-            (setf (hash-table-stamp table) -1))
-          (when (eql (hash-table-stamp table) -1)
-            (rehash table (hash-table-size table)))))
-    value))
+  (with-table-lock (table)
+    (let* ((count (gc-count)) (entry (lookup-hash-entry table key)))
+      (if entry
+          (rplacd entry value)
+          (progn
+            (when (> (+ (hash-table-count table) 1) (* (hash-table-size table) 2))
+              (rehash table (* 2 (hash-table-size table))))
+            (let ((index (bucket-index table key)) (buckets (hash-table-buckets table)))
+              (%svset buckets index (cons (cons key value) (svref buckets index))))
+            (setf (hash-table-count table) (+ (hash-table-count table) 1))
+            (when (and (hash-table-stamp table) (/= count (gc-count)))
+              ;; a collection during the insertion may have invalidated the new key's hash
+              (setf (hash-table-stamp table) -1))
+            (when (eql (hash-table-stamp table) -1)
+              (rehash table (hash-table-size table)))))
+      value)))
 
 (defun (setf gethash) (value key table &optional default)
   "Associate KEY with VALUE in TABLE and return VALUE; DEFAULT does not affect assignment."
@@ -196,28 +207,31 @@
 
 (defun remhash (key table)
   "Remove the entry for KEY and return true if it was present."
-  (let ((entry (lookup-hash-entry table key)))
-    (when entry
-      ;; (the entry's bucket, found without allocating after the lookup)
-      (let ((index (bucket-index table key)) (buckets (hash-table-buckets table)))
-        (%svset buckets index (delete entry (svref buckets index) :test #'eq)))
-      (setf (hash-table-count table) (- (hash-table-count table) 1))
-      t)))
+  (with-table-lock (table)
+    (let ((entry (lookup-hash-entry table key)))
+      (when entry
+        ;; (the entry's bucket, found without allocating after the lookup)
+        (let ((index (bucket-index table key)) (buckets (hash-table-buckets table)))
+          (%svset buckets index (delete entry (svref buckets index) :test #'eq)))
+        (setf (hash-table-count table) (- (hash-table-count table) 1))
+        t))))
 
 (defun clrhash (table)
   "Remove all entries without shrinking the buckets and return TABLE."
-  (check-table table)
-  (let ((buckets (hash-table-buckets table)))
-    (dotimes (i (%vector-length buckets)) (%svset buckets i nil)))
-  (setf (hash-table-count table) 0)
-  table)
+  (with-table-lock (table)
+    (check-table table)
+    (let ((buckets (hash-table-buckets table)))
+      (dotimes (i (%vector-length buckets)) (%svset buckets i nil)))
+    (setf (hash-table-count table) 0)
+    table))
 
 (defun hash-table-alist (table)
   "Snapshot TABLE as a list of fresh key-value conses."
-  (check-table table)
-  (let ((result nil) (buckets (hash-table-buckets table)))
-    (dotimes (i (%vector-length buckets) result)
-      (dolist (entry (svref buckets i)) (push (cons (car entry) (cdr entry)) result)))))
+  (with-table-lock (table)
+    (check-table table)
+    (let ((result nil) (buckets (hash-table-buckets table)))
+      (dotimes (i (%vector-length buckets) result)
+        (dolist (entry (svref buckets i)) (push (cons (car entry) (cdr entry)) result))))))
 
 (defun maphash (function table)
   "Call FUNCTION with each key and value from a snapshot of TABLE, then return NIL."
