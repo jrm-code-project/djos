@@ -1612,6 +1612,68 @@ descriptor and an unknown call, and RUN-PROGRAM returns its exit status; twice a
                (let ((p (search "hello from ring 3" output :start2 start)))
                  (if p (next (1+ p) (1+ n)) n)))))))
 
+(defun fb0-elf ()
+  "A static executable that opens /dev/fb0, reads both screen-information structures, maps the
+framebuffer shared and writable, stores a pixel and reads it back, checks that an unknown ioctl gives
+-ENOTTY and that an unaligned map offset is refused, then unmaps; exits 42, or the number of the first
+failed step."
+  (let ((code (lap:assemble
+               `((mov :edi #x500000) (mov :esi 2) (mov :eax 2)               ; open("/dev/fb0", O_RDWR)
+                 (:data :byte #x0F #x05)
+                 (test :rax :rax) (js :bad1)
+                 (mov :r12 :rax)
+                 (mov :rdi :r12) (mov :esi #x4600) (mov :edx #x600000) (mov :eax 16)
+                 (:data :byte #x0F #x05)
+                 (test :rax :rax) (jne :bad2)
+                 (mov :ecx (@ #x600000)) (test :ecx :ecx) (je :bad3)           ; xres
+                 (cmp :dword (@ #x600018) 32) (jne :bad4)                      ; bits_per_pixel
+                 (mov :rdi :r12) (mov :esi #x4602) (mov :edx #x600100) (mov :eax 16)
+                 (:data :byte #x0F #x05)
+                 (test :rax :rax) (jne :bad5)
+                 (cmp :byte (@ #x600100) 100) (jne :bad6)                      ; "d"
+                 (mov :rdi :r12) (mov :esi #x1234) (mov :edx #x600200) (mov :eax 16)
+                 (:data :byte #x0F #x05)
+                 (cmp :rax -25) (jne :bad7)                                    ; -ENOTTY
+                 (xor :edi :edi) (mov :esi (@ #x600118)) (mov :edx 3) (mov :r10d 1) (mov :r8 :r12) (xor :r9d :r9d)
+                 (mov :eax 9)                                                  ; mmap the whole screen
+                 (:data :byte #x0F #x05)
+                 (cmp :rax -4096) (ja :bad8)
+                 (mov :r13 :rax)
+                 (mov :dword (@ :r13) #x00BBCCDD)
+                 (cmp :dword (@ :r13) #x00BBCCDD) (jne :bad9)
+                 (mov :ecx (@ #x600118)) (sub :ecx 4)
+                 (mov :dword (@ :r13 :rcx) #x00112233)                         ; the last pixel
+                 (cmp :dword (@ :r13 :rcx) #x00112233) (jne :bad9)
+                 (mov :rdi :r13) (mov :esi (@ #x600118)) (mov :eax 11)         ; munmap
+                 (:data :byte #x0F #x05)
+                 (test :rax :rax) (jne :bad10)
+                 (mov :edi 42)
+                 (mov :eax 231)
+                 (:data :byte #x0F #x05)
+                 ,@(loop for n from 1 to 10
+                         append `((:label ,(intern (format nil "BAD~D" n) :keyword))
+                                  (mov :edi ,n) (mov :eax 231) (:data :byte #x0F #x05)))
+                 (hlt))
+               :origin #x401000 :enforce-pic nil)))
+    (djos-elf-image:elf-executable
+     (list (djos-elf-image:elf-segment #x401000 code)
+           (djos-elf-image:elf-segment #x500000 (map 'vector #'char-code (format nil "/dev/fb0~C" (code-char 0))) :flags 4)
+           (djos-elf-image:elf-segment #x600000 #() :memory-size 4096 :flags 6))
+     #x401000)))
+
+(test fb0-device
+  "A ring-3 program uses /dev/fb0 (D133): open, both screen-information ioctls, a shared writable mmap
+of the framebuffer's physical pages, -ENOTTY for another request."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (djos-system::write-file-bytes
+                    "/bin/fb0" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/fb0")))
+                   (format t "~&FB0-STATUS ~S~%" (djos-system::run-program "/bin/fb0")))
+                 :extra-files (list (cons "/extra/fb0" (fb0-elf)))
+                 :timeout 300)))
+    (is (search "FB0-STATUS 42" output) "~A" output)))
+
 ;;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4)
 
 (defun xmm-value (n)

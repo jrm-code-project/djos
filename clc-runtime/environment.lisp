@@ -441,6 +441,25 @@ empty."
                          frame))))))
       0))
 
+(defun %user-map-device (pml4 address physical)
+  "Maps the device page at PHYSICAL, page aligned and not in the frame pool, at ADDRESS for ring 3,
+writable and never executable, marked +PTE-DEVICE+ so that nothing counts or frees it (D133).
+Returns PHYSICAL, or 0 when a page is mapped there already, an address is not page aligned or the
+pool cannot make the tables."
+  (if (and (user-page-p address) (> physical 0) (zerop (logand physical #.djos-constants:+hw-page-mask+)))
+      (%with-kernel-lock
+        (let ((table (%user-table pml4 address 3)))
+          (if (null table)
+              0
+              (let ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ #.djos-constants:+hw-page-shift+) address)))))
+                (cond ((logbitp 0 (%page-entry entry)) 0)
+                      (t (%page-entry-store entry
+                                            (logior (ldb (byte 32 0) physical) 7 #.djos-constants:+pte-device+)
+                                            (logior (ash physical -32)
+                                                    (if (/= 0 (interrupt-field #.(djos-constants:interrupt-offset :nx))) #x80000000 0)))
+                         physical))))))
+      0))
+
 (defun %user-unmap (pml4 start pages)
   "Unmaps every ring-3 page mapped in the PAGES pages from START and gives its frame back to the
 pool (D86): first each entry made neither present nor user, its frame still in it, then every CPU's
@@ -465,7 +484,8 @@ unmapped."
                   (t (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
                        (unless (and (zerop low) (zerop high))
                          (%page-entry-store entry 0 0)
-                         (%frame-release (entry-frame low high))))
+                         (unless (logtest low #.djos-constants:+pte-device+)
+                           (%frame-release (entry-frame low high)))))
                      (incf address #.djos-constants:+hw-page-bytes+))))))
       count)))
 
@@ -488,7 +508,8 @@ Returns the pages changed, after a TLB shootdown."
           (cond ((null entry) (setq address next))
                 (t (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
                      (unless (and (zerop low) (zerop high))
-                       (let ((new-low (logior (logand low +frame-mask-low+) low-bits)))
+                       (let ((new-low (logior (logand low +frame-mask-low+) low-bits
+                                              (logand low #.djos-constants:+pte-device+))))
                          (when (logtest low #.djos-constants:+pte-copy-on-write+)
                            (setq new-low (logior (logand new-low #xFFFFFFFD) #.djos-constants:+pte-copy-on-write+)))
                          (%page-entry-store entry new-low (logior (logand high +frame-mask-high+) high-bits))
@@ -555,9 +576,10 @@ first (D86).  LEVEL is TABLE's: 1 a page table, 2 a PD, 3 a PDPT, 4 a PML4.  Und
            (low (%mem-ref32 entry))
            (high (%mem-ref32 (+ entry 4))))
       (unless (and (zerop low) (zerop high))
-        (let ((frame (entry-frame low high)))
-          (when (> level 1) (%free-table frame (1- level)))
-          (%frame-release frame))))))
+        (unless (and (= level 1) (logtest low #.djos-constants:+pte-device+))
+          (let ((frame (entry-frame low high)))
+            (when (> level 1) (%free-table frame (1- level)))
+            (%frame-release frame)))))))
 
 (defun %address-space-free (pml4)
   "Gives back every frame of PML4's lower half, pages and tables, then PML4 itself (D86).  No thread
@@ -580,10 +602,12 @@ the pool is empty, the copy so far given back.  Under the kernel lock."
           (when (logbitp 0 low)
             (let ((high (%mem-ref32 (+ entry 4))))
               (if (= level 1)
-                  (let ((shared (logior (logand low #xFFFFFFFD) #.djos-constants:+pte-copy-on-write+)))
-                    (%page-entry-store entry shared high)
-                    (%page-entry-store (+ copy (* 8 index)) shared high)
-                    (%frame-retain (entry-frame low high)))
+                  (if (logtest low #.djos-constants:+pte-device+)
+                      (%page-entry-store (+ copy (* 8 index)) low high)   ; device memory stays shared and writable
+                      (let ((shared (logior (logand low #xFFFFFFFD) #.djos-constants:+pte-copy-on-write+)))
+                        (%page-entry-store entry shared high)
+                        (%page-entry-store (+ copy (* 8 index)) shared high)
+                        (%frame-retain (entry-frame low high))))
                   (let ((below (%fork-table (entry-frame low high) (1- level))))
                     (when (null below)
                       (%free-table copy level)

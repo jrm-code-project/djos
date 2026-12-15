@@ -242,7 +242,7 @@ dropped.  The console's byte reading (INPUT-POLL) takes events from the same que
       (when flag (%mem-set32 (car flag) (logand (%mem-ref32 (car flag)) (lognot (cdr flag))))))
     (let* ((word (interrupt-counter-address *console-vector*))
            (seen (%mem-ref32 word))
-           (b (input-poll)))
+           (b (if (and (fboundp 'console-held?) (funcall 'console-held?)) -1 (input-poll))))
       (when (>= b 0) (return b))
       (%wait-word word seen 10))))
 

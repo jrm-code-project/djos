@@ -162,6 +162,7 @@ subject, or in a new file listed here.
 | D130 | Restricted Lisp in kernel text selects threads, finishes collections, verifies the heap and relocates images. | [loading-and-self-hosting.md](decisions/loading-and-self-hosting.md) |
 | D131 | Named advice wraps ordinary function cells and generic discriminators, preserving tail calls without pending exit work. | [clc.md](decisions/clc.md) |
 | D132 | Keyboards produce structured key events from a keystate tracker; byte consumers get a VT100 transcoding. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D133 | `/dev/fb0` for ring-3 programs: open, FBIOGET_VSCREENINFO/FSCREENINFO, and a shared writable mmap of the framebuffer's physical pages, kept out of the frame pool by a device bit. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

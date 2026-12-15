@@ -118,6 +118,8 @@ a constant's name compiles to its value and the code is CASE's."
 (defconstant +enosys+ 38 "Linux errno: system call not implemented.")
 (defconstant +eoverflow+ 75 "Linux errno: the result does not fit the destination type.")
 (defconstant +enodev+ 19 "Linux errno: no such device or the file does not support the requested mapping.")
+(defconstant +fbioget-vscreeninfo+ #x4600 "Linux ioctl FBIOGET_VSCREENINFO: the variable screen information.")
+(defconstant +fbioget-fscreeninfo+ #x4602 "Linux ioctl FBIOGET_FSCREENINFO: the fixed screen information.")
 (defconstant +at-fdcwd+ -100 "Directory descriptor sentinel for paths relative to the current working directory.")
 (defconstant +eperm+ 1 "Linux errno: operation not permitted.")
 (defconstant +esrch+ 3 "Linux errno: no matching process or thread.")
@@ -554,7 +556,8 @@ the file's end, D88), then V's protection.  NIL when memory runs out.  The calle
 process's memory lock.  A page with bytes is filled before it is mapped, so another thread never
 reads it half filled; a page of an open file is shared through the page cache (D93)."
   (let ((source (vma-source v)))
-    (cond ((null source)
+    (cond ((eq source :framebuffer) (fill-framebuffer-page space v page))
+          ((null source)
            (and (not (eql 0 (%user-map space page))) (protect-filled space v page)))
           ((open-file-state-p source) (fill-shared-page space v page source))
           (t (let* ((from (+ (vma-offset v) (- page (vma-start v))))
@@ -562,6 +565,23 @@ reads it half filled; a page of an open file is shared through the page cache (D
                                                          (min (length source) (+ from #.djos-constants:+hw-page-bytes+)))
                                           nil)))
                (install-frame space v page frame))))))
+
+(defun fill-framebuffer-page (space v page)
+  "Maps the framebuffer's physical page for PAGE of the /dev/fb0 mapping V, then V's protection (D133);
+NIL when there is no framebuffer or the tables cannot be made.  The caller holds the process's memory lock."
+  (let ((fb (framebuffer)))
+    (and fb
+         (not (eql 0 (%user-map-device space page
+                                       (+ (framebuffer-address fb) (vma-offset v) (- page (vma-start v))))))
+         (protect-filled space v page))))
+
+(defun framebuffer-mapping-valid? (offset length)
+  "True when there is a framebuffer, page aligned, and [OFFSET, OFFSET + LENGTH) lies within its pages."
+  (let ((fb (framebuffer)))
+    (and fb
+         (zerop (logand (framebuffer-address fb) #.djos-constants:+hw-page-mask+))
+         (<= 0 offset)
+         (<= (+ offset length) (page-up (* (framebuffer-height fb) (framebuffer-pitch fb)))))))
 
 ;;; Shared file pages (D93)
 
@@ -947,6 +967,10 @@ neither."
                (dotimes (fd (length table)) (when (aref table fd) (push (format nil "~D" fd) names)))
                (fd-install process (make-file-descriptor :kind :directory :path view
                                                            :names (coerce (list* "." ".." (nreverse names)) 'vector)))))
+            ((string= view "/dev/fb0")
+             (if (framebuffer)
+                 (fd-install process (make-file-descriptor :kind :framebuffer :path view :writable t))
+                 (- +enoent+)))
             ((string= view "/proc/self/maps") (text (maps-text process)))
             ((string= view "/proc/self/exe") (open-path process (real-path (process-root process) (process-exe process)) 0))
             (t nil)))))
@@ -954,6 +978,7 @@ neither."
 (defun special-stat (process view)
   "The stat bytes of a device or of /proc/self (D89), or NIL when VIEW is neither."
   (cond ((member view '("/dev/null" "/dev/tty") :test #'string=) (stat-bytes :console nil 0))
+        ((and (string= view "/dev/fb0") (framebuffer)) (stat-bytes :console nil 0))
         ((member view '("/dev/stdin" "/dev/stdout" "/dev/stderr") :test #'string=)
          (let ((d (process-fd process (position view '("/dev/stdin" "/dev/stdout" "/dev/stderr") :test #'string=))))
            (and d (fd-stat d))))
@@ -1297,6 +1322,7 @@ errno."
           ((eq (fdes-kind descriptor) :eventfd) (eventfd-write process descriptor bytes))
           ((eq (fdes-kind descriptor) :epoll) (- +einval+))
           ((eq (fdes-kind descriptor) :directory) (- +eisdir+))
+          ((eq (fdes-kind descriptor) :framebuffer) (- +einval+))   ; pixels are written through the mapping
           ((not (fdes-writable descriptor)) (- +ebadf+))
           ((fdes-file descriptor)          ; through to the volume (D90)
            (handler-case
@@ -1590,6 +1616,7 @@ negative errno, or NIL to end the thread."
         (+sys-ioctl+
          (let ((d (fd a0)))
            (cond ((null d) (- +ebadf+))
+                 ((eq (fdes-kind d) :framebuffer) (fb-ioctl process a1 a2))
                  ((not (eq (fdes-kind d) :console)) (- +enotty+))
                  ((fdes-terminal d) (tty-ioctl process (fdes-terminal d) a1 a2))
                  ((= a1 +tiocgpgrp+) (if (user-write-u32 space a2 (process-pgid process)) 0 (- +efault+)))
@@ -1821,6 +1848,42 @@ clear of other mappings; returns the break.  The heap's pages are filled on firs
   "PROT_READ 1, PROT_WRITE 2, PROT_EXEC 4: the same bits as a mapping's."
   (logand prot 7))
 
+(defun fb-var-screeninfo (fb)
+  "Linux's 160-byte struct fb_var_screeninfo for FB: 32 bits per pixel, no virtual screen beyond it,
+the colour fields in FB's byte order (:RGBX has red in the lowest byte)."
+  (let ((b (make-array 160 :element-type '(unsigned-byte 8) :initial-element 0))
+        (red (if (eq (framebuffer-format fb) :rgbx) 0 16)))
+    (put-u32 b 0 (framebuffer-width fb))                      ; xres
+    (put-u32 b 4 (framebuffer-height fb))                     ; yres
+    (put-u32 b 8 (framebuffer-width fb))                      ; xres_virtual
+    (put-u32 b 12 (framebuffer-height fb))                    ; yres_virtual
+    (put-u32 b 24 32)                                         ; bits_per_pixel
+    (put-u32 b 32 red) (put-u32 b 36 8)                       ; red: offset, length
+    (put-u32 b 44 8) (put-u32 b 48 8)                         ; green
+    (put-u32 b 56 (- 16 red)) (put-u32 b 60 8)                ; blue
+    b))
+
+(defun fb-fix-screeninfo (fb)
+  "Linux's 80-byte struct fb_fix_screeninfo for FB: packed pixels, true colour."
+  (let ((b (make-array 80 :element-type '(unsigned-byte 8) :initial-element 0))
+        (id "djos-fb"))
+    (dotimes (i (length id)) (setf (aref b i) (char-code (char id i))))
+    (put-u64 b 16 (framebuffer-address fb))                   ; smem_start
+    (put-u32 b 24 (* (framebuffer-height fb) (framebuffer-pitch fb))) ; smem_len
+    (put-u32 b 28 0)                                          ; type: FB_TYPE_PACKED_PIXELS
+    (put-u32 b 36 2)                                          ; visual: FB_VISUAL_TRUECOLOR
+    (put-u32 b 48 (framebuffer-pitch fb))                     ; line_length
+    b))
+
+(defun fb-ioctl (process request address)
+  "ioctl REQUEST on /dev/fb0 (D133): the screen information structures are written at ADDRESS in
+PROCESS; anything else is -ENOTTY."
+  (let ((fb (framebuffer)) (space (process-space process)))
+    (cond ((null fb) (- +enodev+))
+          ((= request +fbioget-vscreeninfo+) (if (user-write space address (fb-var-screeninfo fb)) 0 (- +efault+)))
+          ((= request +fbioget-fscreeninfo+) (if (user-write space address (fb-fix-screeninfo fb)) 0 (- +efault+)))
+          (t (- +enotty+)))))
+
 (defun sys-mmap (process address length prot flags fd offset)
   "Anonymous memory, filled with zeros on first touch, or a file's (D88): a private copy of the
 bytes of descriptor FD from OFFSET, filled on first touch too.  At ADDRESS with MAP_FIXED (whatever
@@ -1830,9 +1893,10 @@ was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last
          (fixed (logtest flags +map-fixed-any+)))
     (cond ((<= length 0) (- +einval+))
           ((and (not anonymous) (null d)) (- +ebadf+))
-          ((and d (not (eq (fdes-kind d) :file))) (- +enodev+))
+          ((and d (not (member (fdes-kind d) '(:file :framebuffer)))) (- +enodev+))
           ((and d (/= 0 (logand offset #.djos-constants:+hw-page-mask+))) (- +einval+))
-          ((and d (= (logand flags +map-type+) +map-shared+) (logtest prot +prot-write+)) (- +enodev+))
+          ((and d (eq (fdes-kind d) :framebuffer) (not (framebuffer-mapping-valid? offset length))) (- +einval+))
+          ((and d (eq (fdes-kind d) :file) (= (logand flags +map-type+) +map-shared+) (logtest prot +prot-write+)) (- +enodev+))
           (t (let* ((size (page-up length))
                     (start (if fixed
                                address
@@ -1845,8 +1909,16 @@ was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last
                       (- +eexist+))
                      (t (when fixed (sys-munmap process start size))
                         (vma-add process start (+ start size) (linux-protection prot)
-                                  (and d (or (fdes-file d) (fdes-data d))) (if d offset 0))
-                        start)))))))
+                                  (and d (if (eq (fdes-kind d) :framebuffer) :framebuffer (or (fdes-file d) (fdes-data d))))
+                                  (if d offset 0))
+                        (cond ((and d (eq (fdes-kind d) :framebuffer)
+                                    (not (do ((page start (+ page #.djos-constants:+hw-page-bytes+)))
+                                             ((>= page (+ start size)) t)
+                                           (unless (fill-page (process-space process) (vma-at process page) page)
+                                             (return nil)))))
+                               (sys-munmap process start size)
+                               (- +enomem+))
+                              (t start)))))))))
 
 (defun sys-munmap (process address length)
   "Unmap LENGTH bytes rounded up to pages and remove their mapping records.  Return -EINVAL for an
@@ -1922,7 +1994,10 @@ else it ends the process (NIL)."
                               ;; si_code: the page fault's, else the kernel's
                               (if (= vector 14) (if (logbitp 0 code) +segv-accerr+ +segv-maperr+) +si-kernel+)
                               (if (= vector 14) address (%frame-word frame #.(djos-constants:frame-offset :rip))))
-          (progn (process-end process nil signal) nil)))))
+          (progn (format *error-output* "~&DJOS: ~A ends on exception ~D (code ~X) at RIP ~X, address ~X, signal ~D~%"
+                         (process-path process) vector code
+                         (%frame-word frame #.(djos-constants:frame-offset :rip)) address signal)
+                 (process-end process nil signal) nil)))))
 
 (defun process-end (process exit-code signal)
   "Records how PROCESS ended, the first of several endings, and ends each of its threads at its
@@ -2834,6 +2909,11 @@ VSTOP ^S, VSUSP ^Z, VREPRINT ^R, VDISCARD ^O, VWERASE ^W, VLNEXT ^V."
   "Return the shared console terminal, creating it on first use."
   (or *console-tty* (setq *console-tty* (make-tty))))
 
+(defun console-held? ()
+  "True while a program holds the console's terminal: its input thread then owns the keyboards,
+and the listener's reader must not take bytes meant for the program."
+  (let ((leader (and *console-tty* (tty-leader *console-tty*))))
+    (and leader (not (process-ended-p leader)))))
 (defun tty-wake (terminal)
   "Wake all tasks on TERMINAL's waiter list so they can recheck input availability."
   (dolist (task (call-with-mutex (tty-lock terminal) (lambda () (tty-waiters terminal))))

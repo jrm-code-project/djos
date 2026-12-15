@@ -5,6 +5,7 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- `/dev/fb0` (D133). CLC-QEMU `fb0-device` (clc-test.lisp, `fb0-elf`) runs a ring-3 program that opens it, reads both screen structures, maps the framebuffer shared and writable, stores and reads back a pixel, gets -ENOTTY for another ioctl and unmaps; `elf-program`, `process-lifetime`, `threads-and-signals` and `busybox-on-volumes` still pass.
 - Structured keyboard events (D132). Host CLC tests (clc-keyboard.lisp) cover the chorded events, the set-1 decoder with E0/E1 keys, the VT100 transcoder and a golden check of every layout against the keymap tables; CLC-QEMU `interactive-shell`, `genesis-disk-listener` and `usb-keyboard` pass. Hyper-V is untested.
 - Data disk paths (2026-12-13). With the process directory different from
   PowerShell's location, both launchers resolved relative `-DataDisk` paths
