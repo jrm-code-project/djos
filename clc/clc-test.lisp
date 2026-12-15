@@ -3403,7 +3403,7 @@ again, and that image boots too."
                   (boot-image (image expect)
                     "Restore IMAGE with the original DMA pool size; return serial output and elapsed seconds."
                     (let ((start (get-internal-real-time)))
-                      (values (boot-bundle (member-frame (split-runtime) 0) :initrd image :memory 1024 :timeout 600
+                      (values (boot-bundle (member-frame (split-runtime) 0) :initrd image :memory 1536 :timeout 600
                                            ;; the kernel BOOT-SPLIT built: the same DMA pool
                                            :dma-pool-bytes (* 32 1024 1024)
                                            :expect expect :qemu-arguments (disk-args))

@@ -670,15 +670,16 @@
   "Default mutable xorshift state advanced by RANDOM when no explicit state is supplied.")
 
 (defun make-random-state (&optional state)
-  "Copy STATE or the default state for NIL. T creates a new state from the current fixed clock stub."
+  "Copy STATE or the default state for NIL. T creates a new state seeded from the strong generator."
   (cond ((null state) (build-random-state (random-state-seed *random-state*)))
         ((eq state t) (build-random-state (+ 1 (logand (random-seed-clock) 4611686018427387903))))
         ((random-state-p state) (build-random-state (random-state-seed state)))
         (t (error 'type-error :datum state :expected-type '(or random-state null (eql t))))))
 
 (defun random-seed-clock ()
-  "Return the fixed placeholder value used to seed a fresh random state."
-  12345)
+  "Return a seed for a fresh random state: 62 random bits from the strong generator of random.lisp
+once it is loaded, else a fixed placeholder."
+  (if (fboundp (quote secure-random-bits)) (funcall (quote secure-random-bits) 62) 12345))
 
 (defun next-random (state)
   "Advance STATE by one xorshift step and return the updated seed."

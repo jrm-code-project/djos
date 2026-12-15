@@ -637,6 +637,7 @@ COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An unhandl
 interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets *, ** and *** and
 +, ++ and +++."
   (when (fboundp 'hypervisor-start) (funcall 'hypervisor-start))
+  (when (fboundp 'random-initialize) (funcall 'random-initialize))
   (vmbus-keyboard-start)
   ;; Hyper-V's shutdown and heartbeat services (hv-util.lisp, D134)
   (when (fboundp 'hv-util-start) (funcall 'hv-util-start))
@@ -709,6 +710,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*nt-exports*) (*nt-images*) (*nt-stub-addresses*) (*nt-lisp-exports*) (*nt-stub-regions*)
     (*nt-alien-stacks*) (*nt-pool-free*) (*nt-pool-blocks*) (*nt-pool-regions*) (*nt-devices*)
     (*nt-completed-irps*) (*nt-messages*) (*nt-data*) (*nt-dpc-thread*) (*nt-timers*) (*nt-interrupts*)
+    (*random-key*) (*random-pool*) (*random-pool-position* . 0) (*random-since-reseed* . 0) (*random-entropy-source* . :none)
     (*w-screen*) (*w-windows*) (*ps2-aux-byte*) (*ps2-keys*) (*mouse*) (*w-mouse-buttons* . 0))
   "The variables that describe the machine of one boot (its devices and their DMA memory, the VMBus,
 the console's interrupts, the mounted volumes), each with the value a boot starts with.  An image

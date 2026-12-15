@@ -240,3 +240,45 @@ accelerator (WHPX under Hyper-V, KVM, ...) is named and answers without failing.
   (let ((default (hypervisor-probe-output djos-kernel:*qemu-accelerator*)))
     (is (search "[DJOS-HAL] Hypervisor detected: " default))
     (is (search "HVP :" default))))
+
+
+;;; ---- cryptographically strong random numbers (clc-runtime/random.lisp)
+
+(defun random-probe-output (accelerator)
+  "Serial output of a boot under ACCELERATOR that prints what the strong generator answers."
+  (let ((djos-kernel:*qemu-accelerator* accelerator))
+    (boot-split
+     '((in-package "DJOS-CL-USER")
+       (format t "~&RKAT ~X ~X~%" (svref (djos-system::chacha20-block (make-array 8 :initial-element 0) 0) 0)
+               (svref (djos-system::chacha20-block (make-array 8 :initial-element 0) 0) 1))
+       (let* ((a (djos-system::secure-random-octets 100))
+              (b (djos-system::secure-random-octets 100))
+              (limit 1000)
+              (counts (make-array 10 :initial-element 0))
+              (in-range t))
+         (dotimes (i 2000)
+           (let ((v (djos-system::secure-random-integer limit)))
+             (unless (and (>= v 0) (< v limit)) (setq in-range nil))
+             (setf (aref counts (floor v 100)) (+ 1 (aref counts (floor v 100))))))
+         (format t "~&RLEN ~D ~D~%RDIFF ~S~%RRANGE ~S~%RSPREAD ~S~%RSOURCE ~S~%"
+                 (length a) (length b) (not (equalp a b)) in-range
+                 (null (find-if (lambda (c) (< c 100)) counts))
+                 (djos-system::random-entropy-source)))
+       (let ((state (make-random-state t)))
+         (format t "~&RSTATE ~S~%" (not (eql (random 1000000000 state) (random 1000000000 (make-random-state t))))))
+       (djos-system::quit))
+     :timeout 180 :expect "RSTATE ")))
+
+(test secure-random
+  "ChaCha20's block matches the published all-zero test vector; the generator seeds itself under TCG
+and the default accelerator, makes distinct vectors and unbiased in-range integers, and
+MAKE-RANDOM-STATE T takes its seed from it."
+  (dolist (accelerator (list :tcg djos-kernel:*qemu-accelerator*))
+    (let ((output (random-probe-output accelerator)))
+      (is (search "RKAT ADE0B876 903DF1A0" output) "~A" output)
+      (is (search "RLEN 100 100" output))
+      (is (search "RDIFF T" output))
+      (is (search "RRANGE T" output))
+      (is (search "RSPREAD T" output))
+      (is (or (search "RSOURCE :JITTER" output) (search "RSOURCE :HARDWARE" output)))
+      (is (search "RSTATE T" output)))))
