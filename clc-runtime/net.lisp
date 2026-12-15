@@ -323,23 +323,32 @@ complement sum of its 16-bit words."
         (when (and (< k 3) (>= start (length string))) (error "Bad IPv4 address: ~A" string))))))
 
 (defun ip-address-string (address)
-  "Format the low 32 bits of ADDRESS as four decimal IPv4 octets, most significant first."
-  (format nil "~D.~D.~D.~D" (ldb (byte 8 24) address) (ldb (byte 8 16) address)
-          (ldb (byte 8 8) address) (ldb (byte 8 0) address)))
+  "Format an IPv6 ADDRESS (net6.lisp) in its compressed form, else the low 32 bits of ADDRESS as four
+decimal IPv4 octets, most significant first."
+  (if (ipv6-address? address)
+      (ipv6-address-string address)
+      (format nil "~D.~D.~D.~D" (ldb (byte 8 24) address) (ldb (byte 8 16) address)
+              (ldb (byte 8 8) address) (ldb (byte 8 0) address))))
 
 (defun mac-address-string (mac)
   "Render the 48-bit MAC as six colon-separated lowercase hexadecimal octets."
   (string-downcase (format nil "~{~2,'0X~^:~}" (mapcar (lambda (shift) (ldb (byte 8 shift) mac)) '(40 32 24 16 8 0)))))
 
 (defun ip-designator (x)
-  "Parse a dotted IPv4 string or pass a non-string address through unchanged."
-  (if (stringp x) (parse-ip-address x) x))
+  "Parse a dotted IPv4 or a colon-separated IPv6 string, or pass a non-string address through unchanged."
+  (cond ((not (stringp x)) x)
+        ((find #\: x) (parse-ipv6-address x))
+        (t (parse-ip-address x))))
 
 (defun host-address (host)
-  "The IPv4 address of HOST: an integer, a dotted quad or a host name (resolved by DNS)."
-  (if (integerp host)
-      host
-      (or (resolve-host host) (error "Unknown host: ~A" host))))
+  "The address of HOST: an integer (IPv4, or IPv6 as net6.lisp represents it), an IPv4 dotted quad or
+IPv6 literal, or a host name, resolved by DNS to an A record, else to an AAAA record when this
+interface has an IPv6 address."
+  (cond ((integerp host) host)
+        ((find #\: host) (parse-ipv6-address host))
+        (t (or (resolve-host host)
+               (and (ipv6-configured? (current-interface)) (resolve-host host :type 28))
+               (error "Unknown host: ~A" host)))))
 
 ;;; ---- the interface: the NIC and its addresses
 
@@ -347,6 +356,13 @@ complement sum of its 16-bit words."
   "IPv4 configuration and protocol state for one adapter. The interface lock protects the
 ARP cache, pending replies, UDP queues, TCP connections and listeners."
   nic mac address netmask gateway dns
+  (ip6-link-local 0)                    ; the fe80::/64 address (net6.lisp), or 0 while IPv6 is off
+  (ip6-global 0)                        ; the address SLAAC made from a router's prefix, or 0
+  (ip6-prefix 0)                        ; that prefix (a /64) as an IPv6 address
+  (ip6-router 0)                        ; the default router's link-local address, or 0
+  (ip6-dns 0)                           ; the first recursive DNS server a router advertised, or 0
+  (ip6-neighbors (make-hash-table))     ; IPv6 address -> MAC address (the neighbor cache)
+  (ip6-dad-failed nil)                  ; true when another node answered our duplicate address detection
   (arp (make-hash-table))               ; IPv4 address -> MAC address
   (echo-replies '())                    ; (identifier sequence time) of echo replies not yet claimed
   (ip-id 0)
@@ -379,11 +395,13 @@ saying why there is none."
           ((fboundp 'netvsc-start) (or (funcall 'netvsc-start) "no network device"))
           (t "no network device"))))
 
-(defun network-start (&key address (netmask "255.255.255.0") gateway dns (dhcp-timeout 10))
+(defun network-start (&key address (netmask "255.255.255.0") gateway dns (dhcp-timeout 10) (ipv6 t))
   "Finds the first network device (virtio-net, Intel's e1000, or Hyper-V's NetVSC) and starts it.  With ADDRESS
-(and NETMASK, GATEWAY and DNS, dotted-quad strings or integers) the configuration is static;
-without, DHCP provides it.  Returns the interface's address as a string, or NIL when there is no
-device or DHCP gets no answer within DHCP-TIMEOUT seconds."
+(and NETMASK, GATEWAY and DNS, dotted-quad strings or integers) the IPv4 configuration is static;
+without, DHCP provides it.  Unless IPV6 is NIL the interface also gets an IPv6 link-local address
+and, from a router's advertisement, a global one (IPV6-START, net6.lisp).  Returns the interface's
+IPv4 address as a string (its IPv6 address when it has no IPv4 one), or NIL when there is no
+device or no address could be configured within DHCP-TIMEOUT seconds."
   (let ((nic (nic-start)))
     (when (stringp nic)
       (format t "~&DJOS: network: ~A~%" nic)
@@ -391,19 +409,25 @@ device or DHCP gets no answer within DHCP-TIMEOUT seconds."
     (let ((interface (make-interface nic (nic-mac nic) 0 0 0 0)))
       (setq *interface* interface)
       (format t "~&DJOS: network: ~A, MAC ~A~%" (nic-name nic) (mac-address-string (nic-mac nic)))
+      (when ipv6 (ipv6-start interface))
       (cond (address
              (setf (network-interface-address interface) (ip-designator address)
                    (network-interface-netmask interface) (ip-designator netmask)
                    (network-interface-gateway interface) (if gateway (ip-designator gateway) 0)
                    (network-interface-dns interface) (if dns (ip-designator dns) 0)))
             ((not (dhcp interface dhcp-timeout))
-             (write-line "DJOS: network: no answer from DHCP")
-             (return-from network-start nil)))
-      (format t "~&DJOS: network: address ~A~A, netmask ~A, gateway ~A, DNS ~A~%"
-              (ip-address-string (network-interface-address interface)) (if address "" " (DHCP)")
-              (ip-address-string (network-interface-netmask interface)) (ip-address-string (network-interface-gateway interface))
-              (ip-address-string (network-interface-dns interface)))
-      (ip-address-string (network-interface-address interface)))))
+             (cond ((plusp (network-interface-ip6-global interface))
+                    (write-line "DJOS: network: no answer from DHCP: IPv6 only"))
+                   (t (write-line "DJOS: network: no answer from DHCP")
+                      (return-from network-start nil)))))
+      (when (plusp (network-interface-address interface))
+        (format t "~&DJOS: network: address ~A~A, netmask ~A, gateway ~A, DNS ~A~%"
+                (ip-address-string (network-interface-address interface)) (if address "" " (DHCP)")
+                (ip-address-string (network-interface-netmask interface)) (ip-address-string (network-interface-gateway interface))
+                (ip-address-string (network-interface-dns interface))))
+      (if (plusp (network-interface-address interface))
+          (ip-address-string (network-interface-address interface))
+          (ip-address-string (network-interface-ip6-global interface))))))
 
 ;;; ---- Ethernet
 
@@ -432,10 +456,12 @@ outgoing frame and transmit it to DESTINATION."
         (incf (network-interface-frames-in interface))
         (when (>= (length frame) 14)
           (let ((destination (be48 frame 0)))
-            (when (or (= destination (network-interface-mac interface)) (= destination +broadcast-mac+))
+            (when (or (= destination (network-interface-mac interface)) (= destination +broadcast-mac+)
+                      (= (ash destination -32) #x3333))         ; IPv6 multicast (net6.lisp)
               (case (be16 frame 12)
                 (#x0806 (%arp-receive interface frame))
-                (#x0800 (%ip-receive interface frame)))))))))))
+                (#x0800 (%ip-receive interface frame))
+                (#x86DD (%ip6-receive interface frame)))))))))))
 
 (defun call-with-net (interface function)
   "Calls FUNCTION holding the lock of INTERFACE (D104), which this thread may hold already.  Every
@@ -519,6 +545,8 @@ requests directly."
 ;;; ---- IPv4 (RFC 791): no options, no fragments
 
 (defconstant +ip-icmp+ 1 "IPv4 protocol number for ICMP, including echo requests and replies.")
+(defconstant +ip6-icmp+ 58 "IPv6 next header value for ICMPv6: echo and Neighbor Discovery (net6.lisp).")
+(defconstant +ethertype-ip6+ #x86DD "Ethernet type field for an IPv6 packet.")
 
 (defun ip-next-hop (interface destination)
   "Return DESTINATION for a host on the local subnet or the interface gateway for an off-link
@@ -528,9 +556,19 @@ host."
         destination
         (network-interface-gateway interface))))
 
+(defun ip-source-address (interface destination)
+  "The address of INTERFACE to send from when talking to DESTINATION: the IPv4 address, or for an
+IPv6 destination the link-local or global address that fits its scope (net6.lisp)."
+  (if (ipv6-address? destination)
+      (ip6-source-address interface destination)
+      (network-interface-address interface)))
+
 (defun %ip-send (interface destination protocol payload)
-  "Sends PAYLOAD to DESTINATION in one IPv4 datagram; T, or NIL when the next hop does not answer ARP.
+  "Sends PAYLOAD to DESTINATION in one IP datagram (IPv6, net6.lisp, when DESTINATION is an IPv6
+address, else IPv4); T, or NIL when the next hop does not answer ARP or neighbor discovery.
 The limited broadcast address 255.255.255.255 goes to every host on the link."
+  (when (ipv6-address? destination)
+    (return-from %ip-send (%ip6-send interface destination protocol payload)))
   (let ((mac (if (= destination #xFFFFFFFF)
                  +broadcast-mac+
                  (arp-resolve (ip-next-hop interface destination)))))
@@ -592,7 +630,7 @@ identifier, sequence and arrival time."
                (network-interface-echo-replies interface))))))
 
 (defun ping (host &key (count 3) (timeout 2))
-  "Sends COUNT ICMP echo requests to HOST (a host name, or an IPv4 address as a string or an integer), a second
+  "Sends COUNT ICMP (ICMPv6 for an IPv6 destination) echo requests to HOST (a host name, or an IPv4 or IPv6 address as a string or an integer), a second
 apart, each waiting up to TIMEOUT seconds for its reply; prints each reply and returns the number
 received."
   (call-with-net (current-interface) (lambda ()
@@ -601,13 +639,16 @@ received."
       (do ((sequence 1 (+ sequence 1))) ((> sequence count))
         (let ((request (make-array 40 :element-type '(unsigned-byte 8) :initial-element 0))
               (sent (get-internal-real-time)))
-          (setf (aref request 0) 8)
+          (setf (aref request 0) (if (ipv6-address? destination) 128 8))   ; echo request
           (put-be16 request 4 identifier)
           (put-be16 request 6 sequence)
           (dotimes (i 32) (setf (aref request (+ 8 i)) (+ 97 (mod i 23))))
-          (put-be16 request 2 (internet-checksum request))
-          (if (not (%ip-send interface destination +ip-icmp+ request))
-              (format t "~&ping ~A: no route (ARP got no answer)~%" (ip-address-string destination))
+          (put-be16 request 2 (if (ipv6-address? destination)
+                                  (pseudo-checksum (ip-source-address interface destination) destination
+                                                   +ip6-icmp+ request)
+                                  (internet-checksum request)))
+          (if (not (%ip-send interface destination (if (ipv6-address? destination) +ip6-icmp+ +ip-icmp+) request))
+              (format t "~&ping ~A: no route (no answer from the next hop)~%" (ip-address-string destination))
               (let ((reply (net-wait (lambda ()
                                         (find-if (lambda (r) (and (= (first r) destination) (= (second r) identifier)
                                                                   (= (third r) sequence)))
@@ -630,13 +671,22 @@ received."
 (defun pseudo-checksum (source destination protocol segment &optional (length (length segment)))
   "The Internet checksum over the IPv4 pseudo-header (SOURCE, DESTINATION, PROTOCOL, LENGTH) and the
 first LENGTH bytes of SEGMENT: what UDP and TCP put in their checksum fields (0 if they are right)."
-  (let ((bytes (make-array (+ 12 length (logand length 1)) :element-type '(unsigned-byte 8) :initial-element 0)))
-    (put-be32 bytes 0 source)
-    (put-be32 bytes 4 destination)
-    (setf (aref bytes 9) protocol)
-    (put-be16 bytes 10 length)
-    (replace bytes segment :start1 12 :end2 length)
-    (internet-checksum bytes)))
+  (if (ipv6-address? source)
+      ;; the IPv6 pseudo-header (RFC 8200, 8.1): both addresses, a 32-bit length, the next header
+      (let ((bytes (make-array (+ 40 length (logand length 1)) :element-type '(unsigned-byte 8) :initial-element 0)))
+        (put-be128 bytes 0 source)
+        (put-be128 bytes 16 destination)
+        (put-be32 bytes 32 length)
+        (setf (aref bytes 39) protocol)
+        (replace bytes segment :start1 40 :end2 length)
+        (internet-checksum bytes))
+      (let ((bytes (make-array (+ 12 length (logand length 1)) :element-type '(unsigned-byte 8) :initial-element 0)))
+        (put-be32 bytes 0 source)
+        (put-be32 bytes 4 destination)
+        (setf (aref bytes 9) protocol)
+        (put-be16 bytes 10 length)
+        (replace bytes segment :start1 12 :end2 length)
+        (internet-checksum bytes))))
 
 (defun udp-checksum (source destination segment)
   "The UDP checksum of SEGMENT (header and data) between SOURCE and DESTINATION; 0 becomes #xFFFF."
@@ -674,12 +724,12 @@ when the next hop does not answer ARP."
     (let* ((interface (current-interface)) (destination (host-address destination))
            (length (+ 8 (length data)))
            (segment (make-array length :element-type '(unsigned-byte 8) :initial-element 0)))
-      (when (> length 1480) (error "UDP datagram of ~D bytes is too long." (length data)))
+      (when (> length (if (ipv6-address? destination) 1452 1480)) (error "UDP datagram of ~D bytes is too long." (length data)))
       (put-be16 segment 0 (or source-port (+ 49152 (mod (get-internal-real-time) 16384))))
       (put-be16 segment 2 destination-port)
       (put-be16 segment 4 length)
       (replace segment data :start1 8)
-      (put-be16 segment 6 (udp-checksum (network-interface-address interface) destination segment))
+      (put-be16 segment 6 (udp-checksum (ip-source-address interface destination) destination segment))
       (%ip-send interface destination +ip-udp+ segment)))))
 
 (defun %udp-receive (interface source destination segment)
@@ -784,9 +834,9 @@ absent or too short."
 
 ;;; ---- DNS (RFC 1035): A records, over UDP to the interface's DNS server
 
-(defun dns-query (id name)
-  "Encode a recursive DNS A query for NAME with transaction ID, rejecting labels longer than 63
-characters."
+(defun dns-query (id name &optional (type 1))
+  "Encode a recursive DNS query of TYPE (1 = A, 28 = AAAA) for NAME with transaction ID, rejecting
+labels longer than 63 characters."
   (let ((labels '()))
     (let next ((start 0))
       (let ((dot (position #\. name :start start)))
@@ -805,7 +855,7 @@ characters."
         (dotimes (k (length l)) (setf (aref q (+ i 1 k)) (logand (char-code (char l k)) #x7F)))
         (setq i (+ i 1 (length l))))
       (setf (aref q i) 0)
-      (put-be16 q (+ i 1) 1)                                ; type A
+      (put-be16 q (+ i 1) type)
       (put-be16 q (+ i 3) 1)                                ; class IN
       q)))
 
@@ -818,8 +868,8 @@ characters."
             ((= (logand n #xC0) #xC0) (+ i 2))                ; a pointer ends the name
             (t (next (+ i 1 n)))))))
 
-(defun dns-answer (m id)
-  "The A records in reply M to query ID: (values addresses minimum-ttl rcode), or NIL if M is not that reply."
+(defun dns-answer (m id &optional (type 1))
+  "The A (TYPE 1) or AAAA (TYPE 28) records in reply M to query ID: (values addresses minimum-ttl rcode), or NIL if M is not that reply."
   (when (and (>= (length m) 12) (= (be16 m 0) id) (logbitp 15 (be16 m 2)))
     (let ((rcode (logand (be16 m 2) 15))
           (questions (be16 m 4)) (answers (be16 m 6))
@@ -828,41 +878,47 @@ characters."
       (dotimes (k answers)
         (setq i (dns-skip-name m i))
         (when (> (+ i 10) (length m)) (return))
-        (let ((type (be16 m i)) (class (be16 m (+ i 2))) (record-ttl (be32 m (+ i 4)))
+        (let ((rtype (be16 m i)) (class (be16 m (+ i 2))) (record-ttl (be32 m (+ i 4)))
               (length (be16 m (+ i 8))))
           (when (> (+ i 10 length) (length m)) (return))
-          (when (and (= type 1) (= class 1) (= length 4))
-            (push (be32 m (+ i 10)) addresses)
+          (when (and (= class 1) (= rtype type) (= length (if (= type 28) 16 4)))
+            (push (if (= type 28) (make-ipv6-address (be128 m (+ i 10))) (be32 m (+ i 10))) addresses)
             (setq ttl (min ttl record-ttl)))
           (setq i (+ i 10 length))))
       (values (nreverse addresses) ttl rcode))))
 
-(defun resolve-host (name &key server (port 53) (timeout 2) (attempts 3))
+(defun resolve-host (name &key server (port 53) (timeout 2) (attempts 3) (type 1))
   "The IPv4 address of host NAME, as an integer: NAME itself when it is a dotted quad, else asked of
-the DNS SERVER (by default the interface's, from DHCP) and cached for the answer's TTL.  The second
+the DNS SERVER (by default the interface's, from DHCP, or the IPv6 server of a router advertisement
+when there is no IPv4 one) and cached for the answer's TTL.  TYPE 28 asks for AAAA records and
+gives IPv6 addresses (net6.lisp), TYPE 1 for A records.  The second
 value is the list of all the addresses.  NIL when the name has no address (:NOT-FOUND as the second
 value) or no server answers (:NO-ANSWER)."
   (call-with-net (current-interface) (lambda ()
-    (when (and (plusp (length name)) (every (lambda (c) (or (digit-char-p c) (char= c #\.))) name)
+    (when (and (= type 1) (plusp (length name)) (every (lambda (c) (or (digit-char-p c) (char= c #\.))) name)
                (= 3 (count #\. name)))
       (let ((address (parse-ip-address name))) (return-from resolve-host (values address (list address)))))
     (let* ((interface (current-interface))
-           (key (string-downcase (string-right-trim "." name)))
+           (host (string-downcase (string-right-trim "." name)))
+           (key (if (= type 28) (format nil "6:~A" host) host))
            (cached (and (null server) (gethash key (network-interface-dns-cache interface)))))
       (when (and cached (< (get-internal-real-time) (second cached)))
         (return-from resolve-host (values (first (first cached)) (first cached))))
-      (let ((server (if server (ip-designator server) (network-interface-dns interface)))
+      (let ((server (cond (server (ip-designator server))
+                          ((and (zerop (network-interface-dns interface)) (plusp (network-interface-ip6-dns interface)))
+                           (network-interface-ip6-dns interface))
+                          (t (network-interface-dns interface))))
             (local (udp-open)))
         (when (zerop server) (udp-close local) (error "No DNS server is configured."))
         (unwind-protect
              (dotimes (attempt attempts (values nil :no-answer))
-               (let* ((id (logand (+ (read-tsc) attempt) #xFFFF)) (query (dns-query id key))
+               (let* ((id (logand (+ (read-tsc) attempt) #xFFFF)) (query (dns-query id host type))
                       (deadline (+ (get-internal-real-time) (* 1000 timeout))))
                  (udp-send server port query :source-port local)
                  (do () (nil)
                    (let ((m (udp-receive local :timeout (/ (max 0 (- deadline (get-internal-real-time))) 1000))))
                      (unless m (return))
-                     (multiple-value-bind (addresses ttl rcode) (dns-answer m id)
+                     (multiple-value-bind (addresses ttl rcode) (dns-answer m id type)
                        (when rcode                        ; the reply to this query
                          (when (or (/= rcode 0) (null addresses))
                            (return-from resolve-host (values nil :not-found)))
@@ -907,6 +963,7 @@ the 32-bit range."
   "Control block for a TCP connection between a local port and a remote IPv4 address and port.
 It tracks sequence numbers, windows, unread bytes and segments awaiting acknowledgment or retransmission."
   interface local-port remote remote-port
+  (local 0)             ; our address on this connection (the one the peer sent to, or the one we chose)
   (state :closed)       ; :syn-sent :syn-received :established :fin-wait :close-wait :closing :closed
   (listener nil)        ; the TCP-LISTENER-STATE of a connection not yet accepted, else NIL
   (snd-una 0)           ; the oldest sequence number not acknowledged
@@ -941,7 +998,7 @@ of 4); it acknowledges RCV-NXT whenever FLAGS has ACK."
     (put-be16 segment 14 window)
     (replace segment options :start1 20)
     (replace segment data :start1 header)
-    (put-be16 segment 16 (pseudo-checksum (network-interface-address interface) (tcb-remote tcb) +ip-tcp+ segment))
+    (put-be16 segment 16 (pseudo-checksum (tcb-local tcb) (tcb-remote tcb) +ip-tcp+ segment))
     (setf (tcb-advertised tcb) window)
     (%ip-send interface (tcb-remote tcb) +ip-tcp+ segment)))
 
@@ -1008,16 +1065,20 @@ an initial SYN to its listener or apply the reset reply rules."
              (let ((listener (and (= (logand flags (logior +tcp-syn+ +tcp-ack+ +tcp-rst+)) +tcp-syn+)
                                   (find port (network-interface-listeners interface) :key #'tcp-listener-state-port))))
                (if listener
-                   (%tcp-listener-syn listener source source-port seq window segment header)
+                   (%tcp-listener-syn listener source source-port seq destination segment)
                    (%tcp-reset-reply interface source destination segment flags seq ack length))))
             ((eq (tcb-state tcb) :syn-sent) (%tcp-syn-sent tcb flags seq ack window segment header))
             ((eq (tcb-state tcb) :syn-received) (%tcp-syn-received tcb flags seq ack window data))
             (t (%tcp-synchronized tcb flags seq ack window data))))))
 
-(defun tcp-mss-octets ()
-  "The MSS option DJOS sends with SYN: 1460 bytes."
-  (let ((o (make-array 4 :element-type '(unsigned-byte 8))))
-    (setf (aref o 0) 2 (aref o 1) 4 (aref o 2) 5 (aref o 3) 180)
+(defun tcp-max-mss (remote)
+  "The largest segment DJOS sends to or accepts from REMOTE: 1460 bytes over IPv4, 1440 over IPv6."
+  (if (ipv6-address? remote) 1440 1460))
+
+(defun tcp-mss-octets (remote)
+  "The MSS option DJOS sends with SYN to REMOTE."
+  (let ((o (make-array 4 :element-type '(unsigned-byte 8))) (mss (tcp-max-mss remote)))
+    (setf (aref o 0) 2 (aref o 1) 4 (aref o 2) (ash mss -8) (aref o 3) (logand mss 255))
     o))
 
 (defstruct (tcp-listener-state (:constructor make-listener (interface port backlog)))
@@ -1031,21 +1092,23 @@ waiting for TCP-ACCEPT; only the latter enter the FIFO queue."
   "The connections of LISTENER not yet accepted: half-open, or queued."
   (count listener (network-interface-tcp (tcp-listener-state-interface listener)) :key #'tcb-listener))
 
-(defun %tcp-listener-syn (listener source source-port seq window segment header)
-  "A SYN to the port of LISTENER: a new connection in SYN-RECEIVED that answers SYN-ACK, unless
+(defun %tcp-listener-syn (listener source source-port seq destination segment)
+  "A SYN from SOURCE to DESTINATION (our address) at the port of LISTENER: a new connection in SYN-RECEIVED that answers SYN-ACK, unless
 BACKLOG connections already wait (then the SYN is dropped and the peer tries again)."
   (when (< (listener-waiting listener) (tcp-listener-state-backlog listener))
     (let* ((interface (tcp-listener-state-interface listener))
            (tcb (make-tcb interface (tcp-listener-state-port listener) source source-port))
+           (header (* 4 (ash (aref segment 12) -4)))
            (iss (logand (* 4 (read-tsc)) #xFFFFFFFF)))
       (setf (tcb-listener tcb) listener
+            (tcb-local tcb) destination
             (tcb-state tcb) :syn-received
             (tcb-snd-una tcb) iss (tcb-snd-nxt tcb) iss
             (tcb-rcv-nxt tcb) (seq+ seq 1)
-            (tcb-snd-wnd tcb) window
-            (tcb-mss tcb) (min 1460 (or (tcp-mss-option segment header) 536)))
+            (tcb-snd-wnd tcb) (be16 segment 14)
+            (tcb-mss tcb) (min (tcp-max-mss source) (or (tcp-mss-option segment header) 536)))
       (push tcb (network-interface-tcp interface))
-      (%tcp-transmit tcb (logior +tcp-syn+ +tcp-ack+) #() (tcp-mss-octets)))))
+      (%tcp-transmit tcb (logior +tcp-syn+ +tcp-ack+) #() (tcp-mss-octets source)))))
 
 (defun %tcp-syn-received (tcb flags seq ack window data)
   "Handle a passive open's reset, repeated SYN or final ACK. Queue the established connection for
@@ -1056,7 +1119,7 @@ acceptance and process any accompanying data."
         ((logtest flags +tcp-syn+)
          ;; the SYN again: our SYN-ACK was lost
          (when (= (seq+ seq 1) (tcb-rcv-nxt tcb))
-           (%tcp-output tcb (logior +tcp-syn+ +tcp-ack+) (tcb-snd-una tcb) #() (tcp-mss-octets))))
+           (%tcp-output tcb (logior +tcp-syn+ +tcp-ack+) (tcb-snd-una tcb) #() (tcp-mss-octets (tcb-remote tcb)))))
         ((not (logtest flags +tcp-ack+)))
         ((/= ack (tcb-snd-nxt tcb))
          (%tcp-output tcb +tcp-rst+ ack #()))
@@ -1081,7 +1144,7 @@ completing the handshake with the peer's window and MSS."
                  (tcb-snd-una tcb) ack
                  (tcb-unacked tcb) '()
                  (tcb-snd-wnd tcb) window
-                 (tcb-mss tcb) (min 1460 (or (tcp-mss-option segment header) 536))
+                 (tcb-mss tcb) (min (tcp-max-mss (tcb-remote tcb)) (or (tcp-mss-option segment header) 536))
                  (tcb-rto tcb) 1000
                  (tcb-state tcb) :established)
            (%tcp-ack tcb)))))
@@ -1173,15 +1236,16 @@ a connection after 8 tries."
                (t (string-downcase (string error))))))))
 
 (defun tcp-connect (host port &key (timeout 10))
-  "Opens a TCP connection to PORT on HOST (a host name, or an IPv4 address as a string or an integer);
+  "Opens a TCP connection to PORT on HOST (a host name, or an IPv4 or IPv6 address as a string or an integer);
 the connection, or an error if it is refused or not answered within TIMEOUT seconds."
   (call-with-net (current-interface) (lambda ()
     (let* ((interface (current-interface)) (remote (host-address host))
            (tcb (make-tcb interface (%tcp-local-port interface) remote port))
            (iss (logand (* 4 (read-tsc)) #xFFFFFFFF)))
-      (setf (tcb-snd-una tcb) iss (tcb-snd-nxt tcb) iss (tcb-state tcb) :syn-sent)
+      (setf (tcb-snd-una tcb) iss (tcb-snd-nxt tcb) iss (tcb-state tcb) :syn-sent
+            (tcb-local tcb) (ip-source-address interface remote))
       (push tcb (network-interface-tcp interface))
-      (%tcp-transmit tcb +tcp-syn+ #() (tcp-mss-octets))
+      (%tcp-transmit tcb +tcp-syn+ #() (tcp-mss-octets remote))
       (net-wait (lambda () (not (eq (tcb-state tcb) :syn-sent))) (* 1000 timeout) interface)
       (when (eq (tcb-state tcb) :syn-sent)
         (%tcp-end tcb :timed-out))
@@ -1548,6 +1612,10 @@ connections served."
   "A plist describing the interface, or NIL when the network is not started."
   (let ((i *interface*))
     (and i (list :device (nic-name (network-interface-nic i)) :mac (mac-address-string (network-interface-mac i))
+                 :ipv6 (list :link-local (ipv6-slot-string (network-interface-ip6-link-local i))
+                             :address (ipv6-slot-string (network-interface-ip6-global i))
+                             :router (ipv6-slot-string (network-interface-ip6-router i))
+                             :dns (ipv6-slot-string (network-interface-ip6-dns i)))
                  :address (ip-address-string (network-interface-address i))
                  :netmask (ip-address-string (network-interface-netmask i))
                  :gateway (ip-address-string (network-interface-gateway i))
@@ -1561,5 +1629,5 @@ connections served."
           http-serve http-default-handler http-request http-request-p http-request-method http-request-target
           http-request-version http-request-headers http-request-body http-request-peer http-request-path
           http-request-query http-header
-          ip-address-string parse-ip-address)
+          ip-address-string parse-ip-address parse-ipv6-address ipv6-address-string ipv6-address?)
         "COMMON-LISP-USER")

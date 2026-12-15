@@ -134,8 +134,8 @@ and program receive address 0, returning NIL if any EEPROM read fails."
           (%e1000-set e +e1000-rdh+ 0)
           (%e1000-set e +e1000-rdt+ (- +e1000-rx-count+ 1))
           (%e1000-set e +e1000-rdtr+ 0))
-        ;; RCTL: enable, broadcast accept, 2048-byte buffers, strip the CRC
-        (%e1000-set e +e1000-rctl+ (logior (ash 1 1) (ash 1 15) (ash 1 26)))
+        ;; RCTL: enable, all multicast (IPv6 neighbor discovery), broadcast accept, 2048-byte buffers, strip the CRC
+        (%e1000-set e +e1000-rctl+ (logior (ash 1 1) (ash 1 4) (ash 1 15) (ash 1 26)))
         ;; transmit
         (let ((ring (e1000-tx-ring e)))
           (dotimes (i +e1000-tx-count+)

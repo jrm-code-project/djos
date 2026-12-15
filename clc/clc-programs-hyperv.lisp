@@ -282,3 +282,116 @@ MAKE-RANDOM-STATE T takes its seed from it."
       (is (search "RSPREAD T" output))
       (is (or (search "RSOURCE :JITTER" output) (search "RSOURCE :HARDWARE" output)))
       (is (search "RSTATE T" output)))))
+;;; ---- IPv6 (net6.lisp)
+
+(defun ipv6-udp-server-socket ()
+  "A non-blocking UDP socket bound to an ephemeral port of ::1; the socket and its port."
+  (let ((socket (make-instance (find-symbol "INET6-SOCKET" "SB-BSD-SOCKETS") :type :datagram :protocol :udp)))
+    (funcall (find-symbol "SOCKET-BIND" "SB-BSD-SOCKETS") socket #(0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1) 0)
+    (funcall (fdefinition (list 'setf (find-symbol "NON-BLOCKING-MODE" "SB-BSD-SOCKETS"))) t socket)
+    (values socket (nth-value 1 (funcall (find-symbol "SOCKET-NAME" "SB-BSD-SOCKETS") socket)))))
+
+(test ipv6-addresses
+  "IPv6 addresses parse and print as RFC 4291 and RFC 5952 say; EUI-64 identifiers, solicited-node
+addresses and their Ethernet multicast addresses come out right; the IPv6 pseudo-header checksum
+verifies; and a DNS reply holding an AAAA record is read."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (dolist (text '("::" "::1" "2001:db8::1" "1:0:0:2:0:0:0:3" "1:2:3:4:5:6:7:8" "2001:DB8:0:0:1:0:0:1"
+                             "::ffff:1.2.3.4" "1:0:2:3:4:5:6:7" "fe80::" "FF02:0:0:0:0:0:0:1"))
+               (format t "~&V6 ~A ~A~%" text (djos-system::ipv6-address-string (djos-system::parse-ipv6-address text))))
+             (dolist (text '("1::2::3" "12345::" "1:2:3" "g::" "1:2:3:4:5:6:7:8:9" "::1:"))
+               (format t "~&BAD ~A ~A~%" text (null (ignore-errors (djos-system::parse-ipv6-address text)))))
+             (let* ((mac #x525400123456)
+                    (link-local (djos-system::make-ipv6-address
+                                 (logior (ash #xFE80 112) (djos-system::eui64-identifier mac))))
+                    (solicited (djos-system::ipv6-solicited-node link-local)))
+               (format t "~&LL ~A~%" (djos-system::ipv6-address-string link-local))
+               (format t "~&SN ~A~%" (djos-system::ipv6-address-string solicited))
+               (format t "~&MC ~A~%" (djos-system::mac-address-string (djos-system::ipv6-multicast-mac solicited)))
+               (format t "~&KINDS ~S~%" (list (djos-system::ipv6-address? link-local) (djos-system::ipv6-address? #xC0A80001)
+                                              (djos-system::ip6-link-local-scope? link-local)
+                                              (djos-system::ipv6-multicast? solicited)))
+               (let ((message (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0))
+                     (destination (djos-system::parse-ipv6-address "fe80::1")))
+                 (setf (aref message 0) 128 (aref message 7) 9)
+                 (djos-system::put-be16 message 2 (djos-system::pseudo-checksum link-local destination 58 message))
+                 (format t "~&SUM ~A~%" (zerop (djos-system::pseudo-checksum link-local destination 58 message)))
+                 (setf (aref message 7) 8)
+                 (format t "~&SUM-BAD ~A~%" (zerop (djos-system::pseudo-checksum link-local destination 58 message)))))
+             (let ((reply (coerce (append '(#x12 #x34 #x81 #x80 0 1 0 1 0 0 0 0)
+                                          '(1 97 0 0 28 0 1)
+                                          '(#xC0 #x0C 0 28 0 1 0 0 1 #x2C 0 16)
+                                          '(#x20 #x01 #x0D #xB8 0 0 0 0 0 0 0 0 0 0 0 1))
+                                  '(vector (unsigned-byte 8)))))
+               (multiple-value-bind (addresses ttl rcode) (djos-system::dns-answer reply #x1234 28)
+                 (format t "~&AAAA ~S ~D ~D~%" (mapcar #'djos-system::ipv6-address-string addresses) ttl rcode))
+               (format t "~&A-ONLY ~S~%" (multiple-value-list (djos-system::dns-answer reply #x1234 1)))))
+           :timeout 120)))
+    (flet ((has (s)
+             "Require S in the IPv6 probe transcript, showing its tail on failure."
+             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+      (has "V6 :: ::")
+      (has "V6 ::1 ::1")
+      (has "V6 2001:db8::1 2001:db8::1")
+      (has "V6 1:0:0:2:0:0:0:3 1:0:0:2::3")
+      (has "V6 1:2:3:4:5:6:7:8 1:2:3:4:5:6:7:8")
+      (has "V6 2001:DB8:0:0:1:0:0:1 2001:db8::1:0:0:1")
+      (has "V6 ::ffff:1.2.3.4 ::ffff:102:304")
+      (has "V6 1:0:2:3:4:5:6:7 1:0:2:3:4:5:6:7")
+      (has "V6 fe80:: fe80::")
+      (has "V6 FF02:0:0:0:0:0:0:1 ff02::1")
+      (dolist (text '("1::2::3" "12345::" "1:2:3" "g::" "1:2:3:4:5:6:7:8:9" "::1:"))
+        (has (format nil "BAD ~A T" text)))
+      (has "LL fe80::5054:ff:fe12:3456")
+      (has "SN ff02::1:ff12:3456")
+      (has "MC 33:33:ff:12:34:56")
+      (has "KINDS (T NIL T T)")
+      (has "SUM T")
+      (has "SUM-BAD NIL")
+      (has "AAAA (\"2001:db8::1\") 300 0")
+      (has "A-ONLY (NIL 3600 0)"))))
+
+(test ipv6-network
+  "On QEMU's user network the guest makes a link-local address (after duplicate address detection)
+and, from the router advertisement, a global one in fec0::/64 with the router fe80::2; resolves the
+router by neighbor discovery and gets ICMPv6 echo replies from it; sends a UDP datagram over IPv6 to
+an echo server on the host's ::1 (QEMU maps fec0::2 to it) and gets the answer; and still has its
+IPv4 configuration."
+  (require :sb-bsd-sockets)
+  (multiple-value-bind (echo echo-port) (ipv6-udp-server-socket)
+    (unwind-protect
+         (let ((output
+                 (boot-split
+                  `((in-package "DJOS-CL-USER")
+                    (format t "~&START ~A~%" (djos-system::network-start))
+                    (let ((status (djos-system::network-status)))
+                      (format t "~&V6STATUS ~S~%" (getf status :ipv6)))
+                    (format t "~&NEIGHBOR ~A~%" (djos-system::mac-address-string
+                                                 (djos-system::ip6-neighbor-resolve
+                                                  (djos-system::current-interface)
+                                                  (djos-system::parse-ipv6-address "fec0::2") 3)))
+                    (format t "~&REPLIES ~D~%" (djos-system::ping "fec0::2" :count 3))
+                    (let ((port (djos-system::udp-open)))
+                      (djos-system::udp-send "fec0::2" ,echo-port
+                                             (map '(vector (unsigned-byte 8)) #'char-code "hello, ipv6")
+                                             :source-port port)
+                      (multiple-value-bind (data source source-port) (djos-system::udp-receive port :timeout 5)
+                        (format t "~&ECHO ~S ~A ~D~%" (and data (map 'string #'code-char data))
+                                (and source (djos-system::ip-address-string source)) source-port))
+                      (djos-system::udp-close port)))
+                  :timeout 300 :qemu-arguments *qemu-network-arguments*
+                  :poll (lambda ()
+                          (udp-serve echo (lambda (data)
+                                            (concatenate '(vector (unsigned-byte 8)) (map 'vector #'char-code "echo6: ") data)))))))
+           (flet ((has (s)
+                    "Require S in the IPv6 transcript, showing its tail on failure."
+                    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+             (has "DJOS: network: IPv6 link-local fe80::5054:ff:fe")
+             (has "router fe80::2")
+             (has "address 10.0.2.15 (DHCP)")
+             (has "START 10.0.2.15")
+             (has "REPLIES 3")
+             (has "ECHO \"echo6: hello, ipv6\" fec0::2")))
+      (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") echo))))
