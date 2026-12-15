@@ -218,12 +218,35 @@ is stopped. Return 1 to cascade, 0 to resume, or -1 for exhausted old space."
     (defun vector-base (entry)
       "Return the midpoint of the generation described by ENTRY, where its vector half begins."
       (%fx+ (%mem-ref-word entry) (%fx-ash (%mem-ref-word (%fx+ entry ,+gen-size+)) -1)))
+    (defun over-bytes? (entry limit)
+      "Test whether either half of ENTRY has used strictly more than LIMIT bytes."
+      (if (%fx< limit (%fx- (%mem-ref-word (%fx+ entry ,+gen-cons-free+)) (%mem-ref-word entry)))
+          t
+          (%fx< limit (%fx- (%mem-ref-word (%fx+ entry ,+gen-vector-free+)) (vector-base entry)))))
     (defun over-trigger? (entry)
       "Test whether either half of ENTRY has used strictly more bytes than its collection trigger."
-      (let ((limit (%mem-ref-word (%fx+ entry ,+gen-trigger+))))
-        (if (%fx< limit (%fx- (%mem-ref-word (%fx+ entry ,+gen-cons-free+)) (%mem-ref-word entry)))
-            t
-            (%fx< limit (%fx- (%mem-ref-word (%fx+ entry ,+gen-vector-free+)) (vector-base entry))))))
+      (over-bytes? entry (%mem-ref-word (%fx+ entry ,+gen-trigger+))))
+    (defun raise-heap-low (current)
+      "Start a heap-low episode unless one is under way: the running thread CURRENT's stack limit
+becomes -1, so its next compiled function entry signals HEAP-EXHAUSTED."
+      (if (%fx= (%mem-ref-word ,(interrupt-address :heap-low)) 0)
+          (progn
+            (%mem-set-word ,(interrupt-address :heap-low) 1)
+            (%mem-set-word (%fx+ current ,(thread-offset :stack-limit)) (%fx- 0 1)))))
+    (defun heap-pressure (entry current)
+      "After a major collection into ENTRY (a half is 6U, the trigger 2.5U): a half over the heap-low
+limit (4.125U) raises the heap-low signal (once per episode) and one under it ends the episode.  Over
+the hard limit (about 5.44U: a collection of the full nursery adds up to 0.5U) it raises it when no
+episode is under way and else returns -1, the arena is exhausted; the collections of an episode
+begin with a major one (:GC-CASCADE), so nothing is promoted beyond the hard limit."
+      (let ((half (%fx-ash (%mem-ref-word (%fx+ entry ,+gen-size+)) -1)))
+        (if (over-bytes? entry (%fx- half (%fx+ (%fx-ash half -4) (%fx-ash half -5))))
+            (if (%fx= (%mem-ref-word ,(interrupt-address :heap-low)) 0)
+                (progn (raise-heap-low current) 0)
+                -1)
+            (if (over-bytes? entry (%fx- half (%fx+ (%fx-ash half -2) (%fx-ash half -4))))
+                (progn (raise-heap-low current) 0)
+                (progn (%mem-set-word ,(interrupt-address :heap-low) 0) 0)))))
     (defun clean-range (cards start end)
       "Finalize pending states in the biased CARDS table for all cards intersecting [START, END).
 Leave unscanned cards alone and do nothing for an empty interval."
@@ -262,7 +285,7 @@ CURRENT. Before the scheduler is active only the bootstrap thread needs resettin
     (defun finish-generation (cons-free cards current)
       "Commit the evacuation frontiers and collection counts while the world is stopped.
 Reset nursery regions or swap old and spare storage as needed. Return 1 to collect the
-next generation, 0 to resume execution, or -1 if old space exceeds its trigger."
+next generation, 0 to resume execution, or -1 if the old generation is past its hard limit after a major collection (HEAP-PRESSURE)."
       (let* ((generation (%mem-ref-word ,(+ *gc-state* +gc-generation+)))
              (older (%fx+ generation 1))
              (source (%mem-ref-word ,(+ *gc-state* +gc-source+)))
@@ -281,12 +304,11 @@ next generation, 0 to resume execution, or -1 if old space exceeds its trigger."
               ,@(mapcar (lambda (offset)
                           `(swap-generation-field (%fx+ source ,offset) (%fx+ destination ,offset)))
                         (list +gen-base+ +gen-cons-free+ +gen-vector-free+))
-              (if (over-trigger? source) -1 0))
+              (heap-pressure source current))
             (progn
               (%mem-set-word ,(+ *gc-state* +gc-generation+) older)
               (if (%fx< (%mem-ref-word ,(+ *gc-state* +gc-force-until+)) older)
-                  (if (over-trigger? destination) 1
-                      (if (over-trigger? (generation-entry ,+old-generation+)) -1 0))
+                  (if (over-trigger? destination) 1 0)
                   1)))))))
 
 (defun heap-walkers ()

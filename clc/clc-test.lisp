@@ -888,7 +888,7 @@ Afterwards the timer still ticks, threads still run, the heap verifies and only 
              (format t "~&SG-LISP ~S~%"
                      (list (sg-run (lambda () (sg-deep 0)))
                            (sg-run (lambda () (sg-cons-deep 0)))
-                           (sg-run (lambda () (length (apply #'list (make-list 400000)))))))
+                           (sg-run (lambda () (length (apply #'list (make-list 1500000)))))))
              (format t "~&SG-ROUNDS ~S~%"
                      (let ((died 0))
                        (dotimes (round 10 died)
@@ -954,7 +954,7 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
                        *se-special*
                        (se-limit-armed-p)
                        ;; APPLY's pushes are checked too
-                       (se-catch (lambda () (length (apply #'list (make-list 2000000)))))
+                       (se-catch (lambda () (length (apply #'list (make-list 1500000)))))
                        (se-limit-armed-p))))
              (format t "~&SE-MAIN ~S~%" (se-checks))
              (format t "~&SE-THREAD ~S~%" (djos-system::join-thread (djos-system::make-thread #'se-checks)))
@@ -984,6 +984,32 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
     (is (eql 1 (output-number "SE-THREADS" output)) "~A" output)
     (is (not (search "DJOS: stack overflow" output)) "~A" output)
     (is (search "DJOS: compiled code returned" output))))
+
+(test heap-exhausted
+  "Filling the heap with live data signals HEAP-EXHAUSTED, a STORAGE-CONDITION, in the allocating
+thread instead of halting the kernel; HANDLER-CASE recovers it, the data becomes garbage, a
+following collection ends the episode, and the heap can be filled and recovered a second time."
+  (let ((output
+          (boot-split
+           `((in-package "DJOS-CL-USER")
+             (defun he-fill ()
+               (let ((live '()) (count 0))
+                 (handler-case
+                     (loop (push (make-array 20000 :initial-element count) live) (incf count))
+                   (storage-condition (c)
+                     (list :caught (string (type-of c)) (> count 10))))))
+             (format t "~&HE-ONE ~S~%" (he-fill))
+             (djos-system::%gc 3)
+             (format t "~&HE-TWO ~S~%" (he-fill))
+             (djos-system::%gc 3)
+             (format t "~&HE-AFTER ~S~%" (length (make-array 1000)))
+             (format t "~&HE-VERIFY ~S~%" (djos-system::gc-verify)))
+           :timeout 600)))
+    (is (search "HE-ONE (:CAUGHT \"HEAP-EXHAUSTED\" T)" output) "~A" output)
+    (is (search "HE-TWO (:CAUGHT \"HEAP-EXHAUSTED\" T)" output) "~A" output)
+    (is (search "HE-AFTER 1000" output) "~A" output)
+    (is (search "HE-VERIFY 0" output) "~A" output)
+    (is (not (search "DJOS: arena exhausted" output)) "~A" output)))
 
 (test data-no-execute
   "D107, D108: static space, the arena and the DMA pool's buffers are no-execute, and code memory is

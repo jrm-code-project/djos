@@ -67,8 +67,8 @@
        :regions (vector (region-at 0 1 0)
                         (region-at 1 2 (floor unit 2))
                         (region-at 3 4 unit)
-                        (region-at 7 12 (* 4 unit))
-                        (region-at 19 12 (* 4 unit)))
+                        (region-at 7 12 (floor (* 5 unit) 2))
+                        (region-at 19 12 (floor (* 5 unit) 2)))
        :counts (make-array 5 :initial-element 0)
        :roots (make-array root-count :initial-element +nil-descriptor+)))))
 

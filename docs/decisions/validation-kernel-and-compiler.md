@@ -5,6 +5,7 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Heap exhaustion (2026-12-15). The old generation's trigger is 2.5U per half (was 4U). After a major collection the heap is checked against a soft limit (4.125U: `heap-low` raised, `HEAP-EXHAUSTED` signalled at the next function entry via `:stack-limit` -1, error code 9) and a hard limit (5.44U: `arena exhausted` with old-generation byte counts, trigger and collection count). While `heap-low` is set every collection is full; large allocations may use the reserve above the trigger. CLC-QEMU `heap-exhausted`, `kernel-stops`, `stack-exhausted` (apply list 1.5M) pass; `m8-exit` fails here only on the environment's socket `Access is denied`.
 - Kernel LAP readability (2026-12-14). Named UART ports, UEFI service
   aliases and macros for checked calls and serial messages left five PE
   images byte-identical (bare, interrupts off, ESP, ESP with console,

@@ -422,7 +422,9 @@ per layout."
     :klock-wait-gc-cycles 696            ; the part of them taken by waits a collection ran in
     :klock-held-cycles 704               ; TSC cycles it was held, outermost acquisition to release
     :klock-taken-at 712                  ; the TSC when the holder took it
-    :tlb-shootdown-cycles 720)           ; TSC cycles TLB-SHOOTDOWN took (under the kernel lock)
+    :tlb-shootdown-cycles 720            ; TSC cycles TLB-SHOOTDOWN took (under the kernel lock)
+    :heap-low 728)                       ; 1 while a heap-low signal (HEAP-EXHAUSTED) has been raised and
+                                         ; the old generation has not yet ended under its trigger
   "Byte offsets of the interrupt state block's fields.")
 
 (defun interrupt-offset (field)

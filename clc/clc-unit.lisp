@@ -41,7 +41,7 @@
 (defparameter *error-codes*
   '((:type-error . 0) (:undefined-function . 1) (:unbound-variable . 2) (:arity-error . 3)
     (:not-a-function . 4) (:no-catch . 5) (:dead-exit . 6) (:tls-exhausted . 7)
-    (:stack-exhausted . 8))
+    (:stack-exhausted . 8) (:heap-exhausted . 9))
   "Map compiler error keywords to the numeric codes passed to the target Lisp error handler. Keep
 these values in sync with the runtime's dispatch.")
 
@@ -319,6 +319,26 @@ binding, multiple values and nonlocal transfers."
                 (:align 16)
                 (:global :clc-stack-exhausted)
                 (:label :clc-stack-exhausted)
+                ;; a stack limit of -1 is the kernel's heap-low signal (the heap's reserve is in use),
+                ;; not a stack overflow: the limit goes back to what it was and HEAP-EXHAUSTED is signalled
+                (cmp :qword ,(thread-operand (djos-constants:thread-offset :stack-limit)) -1)
+                (jne :clc-stack-exhausted-stack)
+                (mov :r8 ,(thread-operand (djos-constants:thread-offset :control-stack-guard)))
+                (test :r8 :r8)
+                (je :clc-heap-low-limit)
+                (add :r8 ,(+ djos-constants:+large-page-bytes+ djos-constants:+stack-soft-limit-bytes+))
+                (:label :clc-heap-low-limit)
+                (mov ,(thread-operand (djos-constants:thread-offset :stack-limit)) :r8)
+                (mov :r8d ,+nil+)
+                (call :clc-heap-low-handler)
+                (mov :rdx :rax)
+                (mov :ecx 2)
+                (mov :rsp :rbp)
+                (pop :rbp)
+                (ret)
+                (:label :clc-heap-low-handler)
+                ,@(call-error-handler (error-code :heap-exhausted) (message "CLC: heap exhausted"))
+                (:label :clc-stack-exhausted-stack)
                 (mov :r8 ,(thread-operand (djos-constants:thread-offset :control-stack-guard)))
                 (add :r8 ,(+ djos-constants:+large-page-bytes+ djos-constants:+stack-soft-limit-bytes+))
                 (cmp :r8 ,(thread-operand (djos-constants:thread-offset :stack-limit)))
