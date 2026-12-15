@@ -393,5 +393,7 @@ byte, and its initrd writer reproduces the staged initrd."
                           (if p (subseq output p (or (position #\Newline output :start p) (length output)))
                               (subseq output (max 0 (- (length output) 2000)))))))))
 
-(defparameter *kernel-source-files* '("sysraw.lisp" "font.lisp" "kernel-sys.lisp" "kernel.lisp")
+(defparameter *kernel-source-files* '("sysraw.lisp" "font.lisp" "kernel-sys.lisp" "kernel.lisp"
+                                       "kernel-tables.lisp" "kernel-cpu.lisp" "kernel-interrupts.lisp"
+                                       "kernel-exports.lisp" "kernel-image.lisp" "kernel-program.lisp")
   "The kernel's source after constants.lisp (which the compiler holds), in load order.")
