@@ -9,7 +9,7 @@
 ;;;   - a variable that is the target of a SET is assigned (captured and assigned means boxed);
 ;;;   - a RETURN or GO is non-local when it leaves its function, or when it crosses a dynamic-state
 ;;;     boundary of its own function (the body of a BIND or MVBIND of a special variable, of a CATCH
-;;;     or a PROGV, or the protected form of an UNWIND-PROTECT), which the code generator cannot
+;;;     or a PROGV, or either arm of an UNWIND-PROTECT), which the code generator cannot
 ;;;     undo with a jump: its block or tagbody is then non-local, gets an identity variable, and the
 ;;;     exit refers to it (its ID).
 
@@ -107,7 +107,7 @@ exits that require a dynamic identity."
      (analyze-dynamic (catch-node-body node)))
     ((:uwp)
      (analyze-dynamic (uwp-node-protected node))
-     (analyze (uwp-node-cleanup node)))
+     (analyze-dynamic (uwp-node-cleanup node)))
     ((:progv)
      (analyze (progv-node-symbols node))
      (analyze (progv-node-vals node))

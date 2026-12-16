@@ -96,7 +96,7 @@
       (mov :ecx 4)
       (rep (movs :qword))
       (mov :rsi ,(static-address :roots))
-      (mov :ecx ,+static-root-count+)
+      (mov :ecx ,djos-constants:+snapshot-root-count+)
       (rep (movs :qword))
       ,@(mappend (lambda (cell)
                    `((mov :rsi (@ ,(image-cell cell)))
@@ -189,10 +189,14 @@ wait word changed or its tick deadline has arrived. Leave other states unchanged
              (state (%mem-ref32 address)))
         (if (%fx= state ,+thread-running+) t
             (if (%fx= state ,+thread-blocked+)
-                (if (if (%fx= (%mem-ref32 (%mem-ref-word (%fx+ thread ,(thread-offset :wait-address))))
-                               (%mem-ref32 (%fx+ thread ,(thread-offset :wait-value))))
-                        (%mem-u64< ,(interrupt-address :ticks) (%fx+ thread ,(thread-offset :wait-deadline)))
-                        nil)
+                (if (if (if (%fx= (%mem-ref-word (%fx+ thread ,(thread-offset :interrupt-pending))) 0)
+                            nil
+                            (%fx= (%mem-ref32 (%fx+ thread ,(thread-offset :interrupt-mask))) 0))
+                        (progn (%mem-set-word (%fx+ thread ,(thread-offset :interrupted-state)) 1) nil)
+                        (if (%fx= (%mem-ref32 (%mem-ref-word (%fx+ thread ,(thread-offset :wait-address))))
+                                  (%mem-ref32 (%fx+ thread ,(thread-offset :wait-value))))
+                            (%mem-u64< ,(interrupt-address :ticks) (%fx+ thread ,(thread-offset :wait-deadline)))
+                            nil))
                     nil
                     (progn (%mem-set32 address ,+thread-running+) t))
                 nil))))
@@ -236,14 +240,11 @@ becomes -1, so its next compiled function entry signals HEAP-EXHAUSTED."
     (defun heap-pressure (entry current)
       "After a major collection into ENTRY (a half is 6U, the trigger 2.5U): a half over the heap-low
 limit (4.125U) raises the heap-low signal (once per episode) and one under it ends the episode.  Over
-the hard limit (about 5.44U: a collection of the full nursery adds up to 0.5U) it raises it when no
-episode is under way and else returns -1, the arena is exhausted; the collections of an episode
-begin with a major one (:GC-CASCADE), so nothing is promoted beyond the hard limit."
+the hard limit (about 5.44U) return -1: the next full nursery might not fit. Above the
+trigger every collection is full, so the aging generations start empty."
       (let ((half (%fx-ash (%mem-ref-word (%fx+ entry ,+gen-size+)) -1)))
         (if (over-bytes? entry (%fx- half (%fx+ (%fx-ash half -4) (%fx-ash half -5))))
-            (if (%fx= (%mem-ref-word ,(interrupt-address :heap-low)) 0)
-                (progn (raise-heap-low current) 0)
-                -1)
+            -1
             (if (over-bytes? entry (%fx- half (%fx+ (%fx-ash half -2) (%fx-ash half -4))))
                 (progn (raise-heap-low current) 0)
                 (progn (%mem-set-word ,(interrupt-address :heap-low) 0) 0)))))
@@ -307,6 +308,9 @@ next generation, 0 to resume execution, or -1 if the old generation is past its 
               (heap-pressure source current))
             (progn
               (%mem-set-word ,(+ *gc-state* +gc-generation+) older)
+              (if (%fx= generation ,+nursery+)
+                  (if (over-trigger? (generation-entry ,+old-generation+))
+                      (%mem-set-word ,(+ *gc-state* +gc-force-until+) ,+old-generation+)))
               (if (%fx< (%mem-ref-word ,(+ *gc-state* +gc-force-until+)) older)
                   (if (over-trigger? destination) 1 0)
                   1)))))))

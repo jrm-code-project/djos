@@ -39,7 +39,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --build) build=yes ;;
         --headless) display="-display none" ;;
-        --quicklisp) image="$here/build/genesis/djos-genesis-quicklisp.img" ;;
+        --quicklisp) ;; # accepted, a no-op: the listener disk has ASDF and Quicklisp
         --image) image="$here/build/image/djos-image.img"; image_only=yes ;;
         --genesis) ;;
         --data-disk) shift; data="$1" ;;

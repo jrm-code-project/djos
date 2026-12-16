@@ -936,6 +936,8 @@ until the thread is in the ring, where collections find them."
             (%words-fill (+ block #.djos-constants:+tls-start+) #.djos-constants:+tls-slots+
                          #.(djos-constants:widetag :no-tls-value-marker))
             (%word-set (+ block #.(djos-constants:thread-offset :self)) block)
+            (%word-set (+ block #.(djos-constants:thread-offset :interrupt-queue))
+                       #.djos-constants:+nil-descriptor+)
             (%word-set (+ block #.(djos-constants:thread-offset :control-stack-high)) block)
             (%word-set (+ block #.(djos-constants:thread-offset :stack-limit))
                        (- block #.(- djos-constants:+thread-stack-bytes+ djos-constants:+stack-soft-limit-bytes+)))
@@ -949,7 +951,14 @@ until the thread is in the ring, where collections find them."
                              (- block #.djos-constants:+user-area-bytes+)
                              (- block #.djos-constants:+frame-bytes+))))
               (%word-set (+ block #.(djos-constants:thread-offset :saved-context)) frame)
+              ;; First switch-in restores the same private x87/SSE state as later switches.
+              (let ((fx (- frame #.djos-constants:+user-fxsave-bytes+)))
+                (%words-fill fx #.(/ djos-constants:+user-fxsave-bytes+ 8) 0)
+                (%mem-set32 fx #x37F)
+                (%mem-set32 (+ fx 24) #x1F80))
               (cond ((null pml4)
+                     ;; RUN-THREAD enables delivery after installing the destruction catch.
+                     (%mem-set32 (+ block #.(djos-constants:thread-offset :interrupt-mask)) 1)
                      ;; a frame like :IRQ-COMMON's at the top of the stack, which returns to the
                      ;; kernel's THREAD-START with RAX = the function, R12/R15 as now and R13 = the block
                      (%words-fill frame #.(/ djos-constants:+frame-bytes+ 8) 0)
@@ -1084,8 +1093,8 @@ block, or 0."
   "Return the name of this Common Lisp implementation."
   "DJOS CLC")
 (defun lisp-implementation-version ()
-  "Return the version string of the CLC implementation."
-  "0.1")
+  "The ASDF cache key must distinguish code embedding different thread offsets."
+  "0.2")
 (defun machine-type ()
   "Return the target processor architecture name."
   "X86-64")

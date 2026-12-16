@@ -50,6 +50,7 @@
 (prog1 1 2 3)
 (prog2 1 2 3)
 (read-from-string "(a . (b c))")
+(read-from-string "(.known-threads. .5 . tail)")
 (read-from-string "#(1 #\\a \"s\" |Mixed Case| :key)")
 (read-from-string "#.(+ 1 2)")
 (read-from-string "#+(or) :yes #-(or) :no")

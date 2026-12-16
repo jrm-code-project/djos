@@ -330,7 +330,7 @@ For thread 0 allocate, from the boot heap with guard pages around each:
 
 | Stack          | Default size | Notes                                              |
 |----------------|--------------|----------------------------------------------------|
-| Control stack  | 2 MiB        | grows downward; scanned conservatively by the GC (GC.md 6.2) from the saved RSP to `stack_high` |
+| Control stack | 16 MiB for thread 0, 4 MiB otherwise | grows downward; scanned conservatively by the GC (GC.md 6.2) from the saved RSP to `stack_high` |
 | Binding stack  | 1 MiB        | grows upward; precisely scanned as (value, TLS-index) pairs |
 | Alien stack    | 1 MiB        | foreign-call temporaries                           |
 
@@ -557,7 +557,7 @@ Taken from the command line in the boot information block (defaults in brackets)
 | `--dynamic-space-size N`  | dynamic space bytes [all remaining usable memory]    |
 | `--static-size N`         | static space bytes [16 MiB]                          |
 | `--immobile-size N`       | immobile space bytes [256 MiB]                       |
-| `--control-stack-size N`  | thread control stack [2 MiB]                         |
+| `--control-stack-size N` | thread control stack [4 MiB; thread 0 defaults to 16 MiB] |
 | `--card-bytes N`          | write-barrier card size [512]; fixed at build time unless the compiler agrees (abi hash) |
 | `--dma-pool-size N`       | unmovable, physically contiguous DMA pool (boot heap, outside the arena) for device buffers (OS.md 10.2) [16 MiB] |
 | `--nt-drivers`            | enable Windows driver support (WINDRV.md 11) [off]   |

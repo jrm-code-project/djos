@@ -62,7 +62,7 @@ output lock."
                     (process-error-output *w-process*)
                     (process-output *w-process*)))
         (text (map 'string #'code-char octets)))
-    (call-with-mutex *output-lock* (lambda () (write-string text stream) (force-output stream)))))
+    (call-with-masked-mutex *output-lock* (lambda () (write-string text stream) (force-output stream)))))
 
 (defun w-file-write (file octets)
   "Writes OCTETS at FILE's position; returns their count, or -1."

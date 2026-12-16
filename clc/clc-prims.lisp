@@ -492,7 +492,9 @@ pseudo-atomic section. Return the stored value."
 
 (defprim djos-system::%make-vector (1) (args ctx)
   "Require a fixnum length and invoke the kernel's simple-vector allocator for that many elements."
-  (cg-args args) (check-fixnum :rax) (emit '(call :generic-vector-alloc)) (single ctx))
+  (cg-args args) (check-fixnum :rax)
+  (with-pseudo-atomic (emit '(call :generic-vector-alloc)))
+  (single ctx))
 
 (defprim djos-system::%vector-length (1) (args ctx)
   "Read the tagged length word of a known vector through its other-pointer descriptor."
@@ -523,17 +525,19 @@ untagged address and card update within a single pseudo-atomic section."
   "Allocate a vector of the requested length and replace its header with the first argument's
 widetag. Return the original other-pointer descriptor."
   (cg-args args)
-  (emit '(push :rax) '(mov :rax :rcx) '(call :generic-vector-alloc)
-        '(pop :rcx) '(sar :rcx 1)
-        `(mov (@ (+ :rax ,(- djos-constants:+other-lowtag+))) :rcx))
+  (with-pseudo-atomic
+    (emit '(push :rax) '(mov :rax :rcx) '(call :generic-vector-alloc)
+          '(pop :rcx) '(sar :rcx 1)
+          `(mov (@ (+ :rax ,(- djos-constants:+other-lowtag+))) :rcx)))
   (single ctx))
 
 (defprim djos-system::%make-instance-object (1) (args ctx)
   "Allocate an instance payload of the requested word count and install the instance widetag
 without changing the allocator's other-pointer lowtag."
   (cg-args args)
-  (emit '(call :generic-vector-alloc)
-        `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :instance)))
+  (with-pseudo-atomic
+    (emit '(call :generic-vector-alloc)
+          `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :instance))))
   (single ctx))
 
 (defprim djos-system::%set-widetag (2) (args ctx)

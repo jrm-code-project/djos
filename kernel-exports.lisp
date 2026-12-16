@@ -32,6 +32,8 @@ label unique.  Keeps every other register."
 vector-area object covering the start of that card.")
 (defconstant +gc-stack-top+ 24
   "GC state offset of the saved upper stack boundary for the bootstrap root scan.")
+(defconstant +gc-weak-head+ 32
+  "GC state offset of the raw chain of copied weak pointers awaiting forwarding decisions.")
 (defconstant +gc-vector-scan+ 40
   "GC state offset of the next copied vector-area object whose references need scanning.")
 (defconstant +gc-vector-free+ 48
@@ -110,6 +112,7 @@ visit, even if earlier promotions do not exceed their triggers.")
     ("GENERIC-KERNEL-LOCK" :klock)
     ("GENERIC-KERNEL-UNLOCK" :kunlock)
     ("GENERIC-TLB-SHOOTDOWN" :tlb-shootdown)
+    ("GENERIC-INTERRUPT-KICK" :interrupt-kick)
     ("GENERIC-THREAD-ENQUEUE" :thread-enqueue)
     ("GENERIC-UNMAP-2M" :unmap-2m-export)
     ("GENERIC-THREAD-START" :thread-start)))

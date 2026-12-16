@@ -239,7 +239,7 @@ both read it from DJOS-CONSTANTS (the compiler's own first source file), and the
 fits the block."
   (is (eq 'djos-constants:thread-offset 'djos-kernel::thread-offset))
   (is (= djos-clc::+chain-offset+ (djos-kernel::thread-offset :catch-block)))
-  (is (= djos-clc::+pa-offset+ (djos-kernel::thread-offset :pseudo-atomic)))
+  (is (= djos-clc::+pa-offset+ (djos-kernel::thread-offset :pseudo-atomic-depth)))
   (is (<= (+ djos-clc::+values-offset+ (* 8 djos-clc::+values-limit+)) djos-kernel::+thread-block-bytes+)))
 
 (test assembler-relocations
@@ -276,6 +276,65 @@ Use text followed by binary data to expose padding between entries."
 ;;; On the target
 
 (in-suite clc-qemu)
+
+(test weak-pointers
+  "Compile the actual trivial-garbage override. Drop the last strong roots
+by exiting the producer thread, avoiding conservative roots on its stack."
+  (let* ((source (asdf:system-relative-pathname "djos-clc" "ql-overrides/trivial-garbage/trivial-garbage.lisp"))
+         (output
+           (selfhost-boot
+            "(cold-boot)
+(load-warm-modules)
+(compile-file \"/src/tg.lisp\" :output-file \"/tmp/tg.fasl\")
+(fasload \"/tmp/tg.fasl\")
+(compile-file \"/src/weak.lisp\" :output-file \"/tmp/weak.fasl\")
+(fasload \"/tmp/weak.fasl\")"
+            :timeout 180
+            :extra-files
+            (list (cons "/src/tg.lisp" (read-file-string source))
+                  (cons "/src/weak.lisp"
+                        "(in-package \"COMMON-LISP-USER\")
+(defvar *hits* 0)
+(defun finish-weak () (tg:gc) (incf *hits*))
+(defun weak-nursery ()
+  (tg:gc :full t)
+  (let* ((n (list 17)) (closure (lambda () (car n))))
+    (list (tg:make-weak-pointer (vector 9)) (tg:make-weak-pointer closure)
+          (vector (vector closure)))))
+(let ((roots (join-thread (make-thread #'weak-nursery))))
+  (tg:gc)
+  (format t \"~&WEAK-YOUNG ~S ~S ~S~%\"
+          (multiple-value-list (tg:weak-pointer-value (first roots)))
+          (eq (aref (aref (third roots) 0) 0) (tg:weak-pointer-value (second roots)))
+          (funcall (tg:weak-pointer-value (second roots)))))
+(defun produce-weak ()
+  (let* ((object (list 42)) (cancelled (vector 3))
+         (pointer (tg:make-weak-pointer object)))
+    (setf (cdr object) object)
+    (tg:finalize object #'finish-weak)
+    (tg:finalize object (lambda () (error \"ignored\")))
+    (tg:finalize object #'finish-weak)
+    (tg:finalize cancelled (lambda () (incf *hits* 10)))
+    (tg:cancel-finalization cancelled)
+    (tg:gc)
+    (tg:gc :full t)
+    (format t \"~&WEAK-LIVE ~S ~S ~S ~S~%\" (tg:weak-pointer-p pointer)
+            (eq object (tg:weak-pointer-value pointer)) *hits*
+            (multiple-value-list (tg:weak-pointer-value (tg:make-weak-pointer nil))))
+    (list pointer (tg:make-weak-pointer cancelled))))
+(let ((cells (join-thread (make-thread #'produce-weak))))
+  (tg:gc)
+  (format t \"~&WEAK-OLD ~S~%\" (nth-value 1 (tg:weak-pointer-value (first cells))))
+  (tg:gc :full t)
+  (dotimes (i 1000) (when (>= *hits* 2) (return)) (thread-yield))
+  (tg:gc :full t)
+  (thread-yield)
+  (format t \"~&WEAK-DEAD ~S ~S ~S~%\"
+          (mapcar (lambda (p) (multiple-value-list (tg:weak-pointer-value p))) cells)
+          *hits* (djos-system::gc-verify)))")))))
+    (dolist (marker '("WEAK-YOUNG (NIL NIL) T 17" "WEAK-LIVE T T 0 (NIL T)"
+                      "WEAK-OLD T" "WEAK-DEAD ((NIL NIL) (NIL NIL)) 2 0"))
+      (is (search marker output) "~A" (subseq output (max 0 (- (length output) 1800)))))))
 
 (test native-compile-file
   "Boot stage 0 and exercise native COMPILE-FILE and FASLOAD on the guest.

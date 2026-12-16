@@ -26,6 +26,40 @@
           same)
         nil)))
 
+(%defun-raw %packed-word (bytes start)
+  "Read four big-endian bytes at a valid offset in a packed constant."
+  (do ((i start (%fx+ i 1))
+       (word 0 (%fx+ (%fx* word 256) (char-code (schar bytes i)))))
+      ((%fx= i (%fx+ start 4)) word)))
+
+(%defun-raw %packed-integer (high low)
+  "Reconstruct an unsigned integer from two 32-bit halves using 30-bit bignum digits."
+  (if (%fx< high #x40000000)
+      (%fx+ (%fx-ash high 32) low)
+      (let ((n (%make-object #.(djos-constants:widetag :bignum) 4)))
+        (%object-set n 0 1)
+        (%object-set n 1 (%fx-and low #x3fffffff))
+        (%object-set n 2 (%fx+ (%fx-ash low -30) (%fx* (%fx-and high #xfffffff) 4)))
+        (%object-set n 3 (%fx-ash high -28))
+        n)))
+
+(%defun-raw %unpack-integer-tree (bytes)
+  "Decode a well-formed reverse-prefix stream from CLC's PACKED-INTEGER-TREE.
+Each cons consumes its car and cdr, in that order, from the value stack."
+  (do ((i 0) (stack nil))
+      ((%fx= i (%string-length bytes)) (%car stack))
+    (let ((tag (char-code (schar bytes i))))
+      (setq stack
+            (if (%fx= tag 0)
+                (cons nil stack)
+                (if (%fx= tag 1)
+                    (cons (cons (%car stack) (%car (%cdr stack))) (%cdr (%cdr stack)))
+                    (cons (%raw-call %packed-integer
+                                     (%raw-call %packed-word bytes (%fx+ i 1))
+                                     (%raw-call %packed-word bytes (%fx+ i 5)))
+                          stack))))
+      (setq i (%fx+ i (if (%fx< tag 2) 1 9))))))
+
 (%defun-raw %string-hash (s)
   "Compute the 24-bit rolling hash used to choose a package symbol bucket."
   (let ((n (%string-length s)) (i 0) (h 5381))

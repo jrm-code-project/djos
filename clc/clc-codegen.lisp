@@ -13,7 +13,8 @@
 ;;; 3, D45): the unwind chain (CATCH_BLOCK), the binding chain (BINDING_SP) and the values buffer
 ;;; (the top 2 KiB of the TLS area).
 ;;;   unwind entry (6 words, on the control stack): link, catch tag, RBP, binding chain, resume
-;;;     address, kind (fixnum 0 catch, 1 block/tagbody, 2 unwind-protect)
+;;;     address, kind (low dword: fixnum 0 catch, 1 block/tagbody, 2 unwind-protect)
+;;;     and interrupt mask (high dword)
 ;;;   binding record (3 words): old value, symbol, link
 
 (in-package "DJOS-CLC")
@@ -22,14 +23,16 @@
   "Head of the unwind chain (a stack address or 0): the thread block's CATCH_BLOCK.")
 (defconstant +binding-offset+ (djos-constants:thread-offset :binding-sp)
   "Head of the binding chain (a stack address or 0): the thread block's BINDING_SP.")
+(defconstant +interrupt-mask-offset+ (djos-constants:thread-offset :interrupt-mask)
+  "Depth of asynchronous interrupt inhibition, restored on non-local transfer.")
 (defconstant +values-offset+ djos-constants:+values-offset+
   "Byte offset from R13 of the first descriptor in the thread's multiple-value buffer.")
 (defconstant +values-limit+ djos-constants:+values-slots+
   "Number of descriptors the thread's values buffer can hold, including the primary value.")
 (defconstant +tls-start+ djos-constants:+tls-start+
   "First assignable TLS index, measured in bytes from the start of a thread block.")
-(defconstant +pa-offset+ (djos-constants:thread-offset :pseudo-atomic)
-  "Offset from R13 of the pseudo-atomic flags: bit 0 active, bit 1 preemption deferred.")
+(defconstant +pa-offset+ (djos-constants:thread-offset :pseudo-atomic-depth)
+  "Offset from R13 of the unsigned pseudo-atomic nesting count.")
 (defconstant +lisp-thread-offset+ (djos-constants:thread-offset :lisp-thread)
   "Offset from R13 of the running thread's Lisp descriptor, initially NIL.")
 (defconstant +cons-end-offset+ (djos-constants:thread-offset :cons-end)
@@ -242,26 +245,28 @@ includes its header, fixnum length, character bytes and at least one trailing ze
 ;;; So a section must enclose every instruction sequence that keeps in a register a raw heap address
 ;;; (a cons being made, an element's address), a raw integer that might look like a descriptor, a
 ;;; float in an XMM register (a switch does not save them), or a store whose card is not marked yet.
-;;; No section may contain a type-error trap or a call that does not return, or the flag would stay
-;;; set.  Leaving clears PA_ACTIVE; a result of zero means no preemption was deferred meanwhile.
+;;; Every path must leave before a trap or non-local transfer.
 
 (defun pa-begin ()
-  "Emit entry to a non-nestable pseudo-atomic region unless the restricted caller already excludes
+  "Emit entry to a nested pseudo-atomic region unless the restricted caller already excludes
 preemption. Pair each generated path with PA-END before transferring control elsewhere."
   (unless *restricted-code*
     (emit '(clc-pa-enter))))
 
 (defun pa-end ()
-  "Clear the active bit and yield if preemption was deferred, preserving registers but not flags.
+  "At depth zero service deferred work, preserving registers but not flags.
 Like PA-BEGIN, emit nothing in restricted code."
   (unless *restricted-code*
-    (emit `(clc-pa-leave ,(new-label "PA")))))
+    (emit `(clc-pa-leave ,(new-label "PASLOW") ,(new-label "PA")))))
+
+(defmacro with-pseudo-atomic (&body body)
+  "Bracket straight-line LAP emission. BODY must not branch out of the region."
+  `(progn (pa-begin) ,@body (pa-end)))
 
 (defun barriered-store (address value)
   "Store VALUE and mark the same ADDRESS in one pseudo-atomic section, clobbering R11."
-  (pa-begin)
-  (emit `(clc-store-and-mark ,address ,value :r11))
-  (pa-end))
+  (with-pseudo-atomic
+    (emit `(clc-store-and-mark ,address ,value :r11))))
 
 (defun store-var (var)
   "Stores RAX into VAR; RAX and RCX are preserved."
@@ -283,8 +288,8 @@ Like PA-BEGIN, emit nothing in restricted code."
 If the thread's region is full, save both roots on the stack across the allocation trap and retry."
   (let ((retry (new-label "CONS")) (ok (new-label "CONSOK")))
     ;; the cons region is the thread block's CONS_FREE/CONS_END (THREADS.md 3)
-    (pa-begin)
-    (emit `(:label ,retry)
+    (with-pseudo-atomic
+      (emit `(:label ,retry)
           '(mov :r8 (@ :r13))
           '(add :r8 16)
           `(cmp :r8 (@ (+ :r13 ,+cons-end-offset+)))
@@ -299,8 +304,7 @@ If the thread's region is full, save both roots on the stack across the allocati
           '(mov (@ :r13) :r8)
           '(mov (@ (+ :r8 -16)) :rax)
           '(mov (@ (+ :r8 -8)) :rcx)
-          `(lea :rax (@ (+ :r8 ,(- djos-constants:+list-lowtag+ 16)))))
-    (pa-end)))
+          `(lea :rax (@ (+ :r8 ,(- djos-constants:+list-lowtag+ 16))))))))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Stack bases
@@ -392,11 +396,14 @@ Leave the tagged count in RCX; the variable number of pushes is not tracked in *
 (defun push-unwind-entry (kind resume &optional tag-in-rax)
   "Pushes an unwind entry (the catch tag is RAX if TAG-IN-RAX) and makes it the chain's head."
   (emit `(push ,(fixnum-value kind))
+        `(mov :r8d ,(thread-operand +interrupt-mask-offset+))
+        '(mov (@ (+ :rsp 4)) :r8d)
         `(lea :r8 (@ ,resume)) '(push :r8)
         `(mov :r8 ,(thread-operand +binding-offset+)) '(push :r8)
         '(push :rbp)
         (if tag-in-rax '(push :rax) '(push 0))
         `(mov :r8 ,(thread-operand +chain-offset+)) '(push :r8)
+        ;; Only the final store publishes the fully initialized record.
         `(mov ,(thread-operand +chain-offset+) :rsp))
   (incf *depth* 6)
   (push (cons *base* *depth*) *unwind-entries*))
@@ -417,6 +424,9 @@ the entries it leaves off the chain."
   (let ((extra (- (length *unwind-entries*) entries)))
     (when (plusp extra)
       (let ((outermost (nth (1- extra) *unwind-entries*)))
+        ;; Do not let an interrupt reuse the discarded stack before unlinking it.
+        (emit `(add :dword ,(thread-operand +interrupt-mask-offset+) 1))
         (set-rsp (car outermost) (cdr outermost))
-        (emit '(mov :r8 (@ :rsp)) `(mov ,(thread-operand +chain-offset+) :r8))))
+        (emit '(mov :r8 (@ :rsp)) `(mov ,(thread-operand +chain-offset+) :r8)
+              `(sub :dword ,(thread-operand +interrupt-mask-offset+) 1))))
     (set-rsp base depth)))

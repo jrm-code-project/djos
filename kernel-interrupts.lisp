@@ -4,6 +4,51 @@
 
 (in-package "DJOS-KERNEL")
 
+(defun interrupt-delivery (failure)
+  "D135: code for a CPU's timer tick or VEC_IPI_INTERRUPT with the :IRQ-COMMON frame at RSP.  If the
+running thread has an interrupt posted (thread field :INTERRUPT-PENDING) and is at a point where the
+scheduler could preempt it (a Lisp thread in CPL 0 outside kernel text, not pseudo-atomic, not at
+CR8 2 or above, not on a driver's alien stack) with its interrupt mask 0, a function for the
+dispatcher in static root :INTERRUPT and room on its stack, it diverts the thread: the interrupted
+RIP is saved in the thread block and the frame's RIP becomes :INTERRUPT-ENTRY, which runs the
+dispatcher and returns to the interrupted RIP. The stub or a non-local exit restores the mask.
+Goes to :IRQ-RETURN once it has diverted the thread, else to FAILURE. Clobbers RAX, RCX, RDX."
+  `((mov :rax ,(cpu-field :current-thread))
+    (cmp :rax ,(cpu-field :idle-thread))
+    (je ,failure)
+    (cmp :qword (@ (+ :rax ,(thread-offset :interrupt-pending))) 0)
+    (je ,failure)
+    (cmp :dword (@ (+ :rax ,(thread-offset :interrupt-mask))) 0)
+    (jne ,failure)
+    (test :byte (@ (+ :rsp ,(frame-offset :cs))) 3)
+    (jne ,failure)
+    (cmp :qword (@ (+ :rax ,(thread-offset :foreign-sp))) 0)
+    (jne ,failure)
+    (cmp :qword (@ (+ :rax ,(thread-offset :cr3))) 0)
+    (jne ,failure)
+    (cmp :qword (@ (+ :rax ,(thread-offset :pseudo-atomic-depth))) 0)
+    (jne ,failure)
+    (mov :rcx (@ (+ :rsp ,(frame-offset :rip))))
+    ,@(jump-if-in-range :rcx :kernel-text-start :kernel-text-end failure :rdx)
+    (mov :rdx :cr8)
+    (cmp :edx 2)
+    (jae ,failure)
+    (mov :rdx (@ ,*interrupt-slot*))
+    (mov :ecx :edx)
+    (and :ecx 15)
+    (cmp :ecx ,djos-constants:+fun-lowtag+)
+    (jne ,failure)
+    (mov :rcx (@ (+ :rsp ,(frame-offset :rsp))))
+    (lea :rdx (@ (+ :rcx ,(- +interrupt-stack-margin-bytes+))))
+    (cmp :rdx (@ (+ :rax ,(thread-offset :stack-limit))))
+    (jbe ,failure)
+    (add :dword (@ (+ :rax ,(thread-offset :interrupt-mask))) 1)
+    (mov :rdx (@ (+ :rsp ,(frame-offset :rip))))
+    (mov (@ (+ :rax ,(thread-offset :interrupt-rip))) :rdx)
+    (lea :rdx (@ :interrupt-entry))
+    (mov (@ (+ :rsp ,(frame-offset :rip))) :rdx)
+    (jmp :irq-return)))
+
 (defun interrupt-routines ()
   "The common interrupt entry, local APIC access and :INTERRUPT-SETUP, which enables the local APIC,
 masks the 8259s, calibrates the APIC timer (and the TSC) against Hyper-V's frequency MSRs or PIT
@@ -34,6 +79,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (je :irq-stop)
     (cmp :eax ,+tlb-vector+)
     (je :irq-tlb)
+    (cmp :eax ,+interrupt-vector+)
+    (je :irq-interrupt)
     (cmp :eax ,+spurious-vector+)
     (je :irq-return)                     ; a spurious interrupt is not acknowledged
     (cmp :eax ,+device-vector-start+)
@@ -141,6 +188,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (je :irq-return)
     (cmp :qword ,(interrupt-field :stop-requested) 0)
     (jne :irq-stop-check)
+    ,@(interrupt-delivery :irq-timer-slice)
+    (:label :irq-timer-slice)
     ;; preemption (OS.md 6.4): once the running thread's slice is used up, switch, unless it is in a
     ;; pseudo-atomic section (it then yields at the section's end, THREADS.md 6) or in the kernel's
     ;; own code, a runtime-core critical section that the next tick tries again after.  The idle
@@ -158,10 +207,22 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :rdx :cr8)
     (cmp :edx 2)
     (jae :irq-return)
-    (test :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 1)
+    (cmp :qword (@ (+ :rax ,(thread-offset :pseudo-atomic-depth))) 0)
     (je :irq-switch)
-    (or :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 2)
+    (mov :qword (@ (+ :rax ,(thread-offset :preemption-pending))) 1)
     (jmp :irq-return)
+    ;; VEC_IPI_INTERRUPT (D135): another CPU posted an interrupt to the thread this CPU runs;
+    ;; deliver it now if the thread is at a point where it could be preempted, else the timer's tick
+    ;; tries again
+    (:label :irq-interrupt)
+    (mov :ecx #xB0)
+    (xor :eax :eax)
+    (call :lapic-write)
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :irq-return)
+    (cmp :qword ,(interrupt-field :stop-requested) 0)
+    (jne :irq-stop-check)
+    ,@(interrupt-delivery :irq-return)
     ;; VEC_IPI_TLB (D70): flush, then report the generation read before the flush (a later one has
     ;; its own IPI)
     (:label :irq-tlb)
@@ -197,9 +258,9 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (jne :irq-park)
     (mov :rcx (@ (+ :rsp ,(frame-offset :rip))))
     ,@(jump-if-in-range :rcx :klock-spin-start :klock-spin-end :irq-park :rdx)
-    (test :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 1)
+    (cmp :qword (@ (+ :rax ,(thread-offset :pseudo-atomic-depth))) 0)
     (je :irq-stop-not-pa)
-    (or :qword (@ (+ :rax ,(thread-offset :pseudo-atomic))) 2)
+    (mov :qword (@ (+ :rax ,(thread-offset :preemption-pending))) 1)
     (jmp :irq-return)
     (:label :irq-stop-not-pa)
     ,@(jump-if-in-range :rcx :kernel-text-start :kernel-text-end :irq-return :rdx)
@@ -243,6 +304,7 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (jmp :irq-switch-keep)
     ;; nothing else can run: a thread that blocked keeps waiting on the idle thread
     (:label :irq-switch-busy)
+    (:data :byte #x48 #x0F #xAE #x84 #x24 #x00 #xFE #xFF #xFF) ; fxsave64 [rsp-512]
     (mov (@ (+ :rax ,(thread-offset :saved-context))) :rsp)
     (mov :qword (@ (+ :rax ,(thread-offset :cpu))) 0)
     (mov :rcx ,(cpu-field :idle-thread))
@@ -256,6 +318,9 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov (@ (+ :rax ,(thread-offset :saved-context))) :rsp)
     (cmp :rax ,(cpu-field :idle-thread))
     (je :irq-switch-claim)
+    ;; The aligned IRQ frame is the GC scan floor. Save below it only after the
+    ;; last call on this stack, while SCHED-LOCK still owns both contexts.
+    (:data :byte #x48 #x0F #xAE #x84 #x24 #x00 #xFE #xFF #xFF) ; fxsave64 [rsp-512]
     (mov :qword (@ (+ :rax ,(thread-offset :cpu))) 0)
     (:label :irq-switch-claim)
     (mov :rdx ,(cpu-field :self))
@@ -271,6 +336,7 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :cr3 :rdx)
     (:label :irq-switch-tlb-current)
     (mov :rsp (@ (+ :rcx ,(thread-offset :saved-context))))
+    (:data :byte #x48 #x0F #xAE #x8C #x24 #x00 #xFE #xFF #xFF) ; fxrstor64 [rsp-512]
     (call :sched-unlock)
     (jmp :irq-return)
     (:label :irq-switch-stop)
@@ -456,6 +522,85 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (:label :syscall-resume)
     (mov :qword (@ (+ :rsp ,(frame-offset :vector))) ,+frame-system-call+)
     (jmp :irq-return)
+    ;; INTERRUPT-ENTRY (D135): where a diverted Lisp thread resumes, on its own stack with the
+    ;; interrupted RIP on top, every register and the flags as interrupted.  Saves what compiled code
+    ;; may clobber (RBP, RSP and R12-R15 it keeps; XMM registers hold nothing outside a
+    ;; pseudo-atomic section), calls the Lisp function of static root :INTERRUPT, which runs the
+    ;; posted functions, then restores the thread's interrupt mask and returns to the
+    ;; interrupted RIP.  RBP's chain goes through the interrupted frame, so a backtrace shows the
+    ;; interrupted function below the dispatcher.  A function that exits non-locally abandons this
+    ;; frame; the interrupted code's own unwinding restores everything the stub saved.
+    (:label :interrupt-entry)
+    (push (@ (+ :r13 ,(thread-offset :interrupt-rip))))
+    (:label :interrupt-trampoline)
+    (pushfq)
+    (mov :qword ,(thread-field :interrupt-pending) 0)
+    (push :rax)
+    (push :rcx)
+    (push :rdx)
+    (push :rbx)
+    (push :rsi)
+    (push :rdi)
+    (push :r8)
+    (push :r9)
+    (push :r10)
+    (push :r11)
+    (push :rbp)
+    (mov :rbp :rsp)
+    (sub :rsp ,(* 8 +values-slots+))
+    (cld)
+    ;; the handler's own multiple values must not overwrite the ones the interrupted code is about
+    ;; to read
+    (lea :rsi (@ (+ :r13 ,+values-offset+)))
+    (mov :rdi :rsp)
+    (mov :ecx ,+values-slots+)
+    (rep (movs :qword))
+    (and :rsp -16)
+    ;; The GC rewrites ambiguous stack roots. Expand the aligned FXSAVE64 image
+    ;; backwards into fixnums so arbitrary XMM bits cannot look like pointers.
+    (sub :rsp ,(* 2 +user-fxsave-bytes+))
+    (:data :byte #x48 #x0F #xAE #x04 #x24) ; fxsave64 [rsp]
+    (mov :ecx ,(/ +user-fxsave-bytes+ 4))
+    (:label :interrupt-pack-fx)
+    (sub :ecx 1)
+    (mov :eax (@ (+ :rsp (* :rcx 4))))
+    (shl :rax 1)
+    (mov (@ (+ :rsp (* :rcx 8))) :rax)
+    (test :ecx :ecx)
+    (jne :interrupt-pack-fx)
+    (mov :rax (@ ,*interrupt-slot*))
+    (xor :ecx :ecx)                      ; no arguments
+    (call (@ (+ :rax 5)))
+    (lea :rsp (@ (+ :rbp ,(- (+ (* 8 +values-slots+) (* 2 +user-fxsave-bytes+))))))
+    (and :rsp -16)
+    (xor :ecx :ecx)
+    (:label :interrupt-unpack-fx)
+    (mov :rax (@ (+ :rsp (* :rcx 8))))
+    (shr :rax 1)
+    (mov (@ (+ :rsp (* :rcx 4))) :eax)
+    (add :ecx 1)
+    (cmp :ecx ,(/ +user-fxsave-bytes+ 4))
+    (jb :interrupt-unpack-fx)
+    (:data :byte #x48 #x0F #xAE #x0C #x24) ; fxrstor64 [rsp]
+    (lea :rsi (@ (+ :rbp ,(- (* 8 +values-slots+)))))
+    (lea :rdi (@ (+ :r13 ,+values-offset+)))
+    (mov :ecx ,+values-slots+)
+    (rep (movs :qword))
+    (mov :rsp :rbp)
+    (pop :rbp)
+    (pop :r11)
+    (pop :r10)
+    (pop :r9)
+    (pop :r8)
+    (pop :rdi)
+    (pop :rsi)
+    (pop :rbx)
+    (pop :rdx)
+    (pop :rcx)
+    (pop :rax)
+    (sub :dword (@ (+ :r13 ,(thread-offset :interrupt-mask))) 1)
+    (popfq)
+    (ret)
     ;; The entry text (D85; OS.md 4.2): what an interrupt or exception runs before the kernel's own
     ;; stubs, at its alias in the entry area, which every address space maps.  The IDT's gates point
     ;; at the ENTRY-STUBS' aliases.  From CPL 3, ENTRY-COMMON does SWAPGS, loads the kernel's CR3 and

@@ -60,14 +60,14 @@ register (R13):
   Reading a special variable: load TLS slot; if it holds the `no-tls-value`
   marker, load the symbol's global value instead.
 - Per-thread fields also include the pending-interrupt state
-  (pseudo-atomic flags), the stack bounds, and GC-related info.
+  (pseudo-atomic depth and pending flags), the stack bounds, and GC-related info.
 
 ### 2.1 Pseudo-atomic allocation
 
 Inline allocation is bracketed by a pseudo-atomic section so that asynchronous
-interrupts and GC cannot observe a half-initialized object. Entering sets a
-flag in the thread structure; leaving clears it and, if an interrupt was
-deferred meanwhile, traps to process it.
+interrupts and GC cannot observe a half-initialized object. Entry increments
+the thread's depth. The outermost exit checks both pending words and calls
+`GENERIC-PA-YIELD` for deferred work (THREADS.md 6).
 
 ## 3. Stack Frame Layout
 

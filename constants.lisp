@@ -20,7 +20,7 @@
            "+REGION-ENTRY-SHIFT+" "+REGION-ENTRY-BYTES+" "+REGION-END+" "+REGION-COUNTS+" "+REGION-NEXT+"
            "+ENTRY-PML4-SLOT+" "+VKBD-RING-PAGES+" "+VKBD-DATA-BYTES+"
            "+LFB-MAGIC+" "+LFB-LENGTH+" "+LFB-INDEX+" "+LFB-CRC+" "+LFB-HEADER-BYTES+"
-           "+SNAPSHOT-HEADER-BYTES+" "+IMAGE-HEADER-BYTES+" "+IMAGE-MEMBER-BYTES+"
+           "+SNAPSHOT-ROOT-COUNT+" "+SNAPSHOT-HEADER-BYTES+" "+IMAGE-HEADER-BYTES+" "+IMAGE-MEMBER-BYTES+"
            "+BOOT-MEMBER-BYTES+" "+UNIT-RECORD-BYTES+" "+INITIAL-UNIT-TABLE-BYTES+"
            "+SECTOR-BYTES+" "+FAT32-MINIMUM-CLUSTERS+" "+FAT32-MASK+" "+FAT32-EOC-MIN+" "+FAT32-EOC+"
            "+FAT-RESERVED-SECTORS+" "+FAT-COUNT+"
@@ -34,6 +34,8 @@
            "+ARENA-BASE+" "+STATIC-BASE+" "+NIL-ADDRESS+" "+NIL-DESCRIPTOR+" "+T-ADDRESS+" "+T-DESCRIPTOR+" "+STATIC-SIZE+" "+IMMOBILE-SIZE+" "+PHYS-MAP-BASE+"
            "+REGION-BASE+" "+CODE-ALIAS-BASE+" "+REGION-WINDOW-BYTES+" "+ENTRY-AREA-BASE+"
            "+THREAD-BLOCK-BYTES+" "+THREAD-HEADER-BYTES+"
+           "+TCB-PSEUDO-ATOMIC-DEPTH-OFFSET+" "+TCB-INTERRUPT-PENDING-OFFSET+"
+           "+TCB-INTERRUPT-QUEUE-OFFSET+" "+TCB-INTERRUPTED-STATE-OFFSET+"
            "+PER-CPU-STRUCT-BYTES+" "+INTERRUPT-STACK-BYTES+" "+PER-CPU-BLOCK-BYTES+"
            "+ALIEN-STACK-BYTES+" "+DMA-POOL-DEFAULT+" "+NT-POOL-DEFAULT+"
            "+RESERVE-PAGES+" "+SECTION-NAME-MAX+"
@@ -157,7 +159,7 @@
 
 ;;; THREADS.md 2-5; OS.md 3.2
 (defconstant +thread-block-bytes+ (* 32 1024))
-(defconstant +thread-stack-bytes+ (* 2 1024 1024)
+(defconstant +thread-stack-bytes+ (* 4 1024 1024)
   "Control stack of a thread other than thread 0 (THREADS.md 5); thread 0 keeps the kernel's
 STACK-BYTES.")
 
@@ -179,7 +181,11 @@ frame above the soft limit puts it back.")
 ring-3 thread's kernel stack, above its user frame.  Saved at every entry from ring 3 and restored
 at every exit to it, so Lisp, which keeps no float in XMM across a preemption, may use the
 registers in between.")
-(defconstant +thread-header-bytes+ #x100)
+(defconstant +tcb-pseudo-atomic-depth-offset+ #x100)
+(defconstant +tcb-interrupt-pending-offset+ #x108)
+(defconstant +tcb-interrupt-queue-offset+ #x110)
+(defconstant +tcb-interrupted-state-offset+ #x118)
+(defconstant +thread-header-bytes+ #x130)
 (defconstant +per-cpu-struct-bytes+ 4096)
 (defconstant +interrupt-stack-bytes+ (* 16 1024))
 (defconstant +per-cpu-block-bytes+ (+ +per-cpu-struct-bytes+ +interrupt-stack-bytes+))
@@ -225,7 +231,7 @@ registers in between.")
 
 (defparameter *static-fields*
   '(:gc-state 128                        ; the GC state block, then the generation table (kernel.lisp)
-    :roots 1024                          ; the 16 static root slots, 8 bytes each (*STATIC-ROOTS*)
+    :roots 1024                          ; the 17 static root slots, 8 bytes each (*STATIC-ROOTS*)
     :boot-member-count 2040              ; members the kernel linked at boot (COLD.md 6.3)
     :member-table 2048                   ; loaded members: a count, then (object, text) address pairs
     :runtime-load-heap 3264              ; R15 while LOAD-BUNDLE runs for compiled code, else 0
@@ -248,7 +254,7 @@ registers in between.")
   (+ +static-base+ (static-offset field)))
 
 (defconstant +gc-count-offset+ 56 "Fixnum collection count within :GC-STATE, saved with the heap.")
-(defconstant +static-root-count+ 16 "Root words scanned by the collector and saved in an image.")
+(defconstant +static-root-count+ 17 "Root words scanned by the collector.")
 
 ;;; FASL.md 11: little-endian LFB1 frame header, then the payload.
 (defconstant +lfb-magic+ #x3142464C)
@@ -259,7 +265,9 @@ registers in between.")
 
 ;;; SAVE-RESTORE.md 9: the image prepends four words to the snapshot's
 ;;; four extent words and static roots. Its member records follow those roots.
-(defconstant +snapshot-header-bytes+ (* +word-bytes+ (+ 4 +static-root-count+)))
+(defconstant +snapshot-root-count+ 16
+  "Image versions 2 and 3 omit the per-boot interrupt dispatcher, reinstalled by an init hook.")
+(defconstant +snapshot-header-bytes+ (* +word-bytes+ (+ 4 +snapshot-root-count+)))
 (defconstant +image-header-bytes+ (+ (* 4 +word-bytes+) +snapshot-header-bytes+))
 (defconstant +image-member-bytes+ (* 4 +word-bytes+) "Saved code, size, CRC and relocated code.")
 (defconstant +boot-member-bytes+ (* 2 +word-bytes+) "Object and text addresses in :MEMBER-TABLE.")
@@ -293,7 +301,8 @@ registers in between.")
     :unit-table 12                       ; CLC: the units linked (D65)
     :image-start 13                      ; CLC: what a saved image runs first (D65)
     :region-fault 14                     ; the function a page fault in the region window calls (D70)
-    :syscall 15)                         ; the function a ring-3 thread's entries call (D85)
+    :syscall 15                          ; the function a ring-3 thread's entries call (D85)
+    :interrupt 16)                       ; the function that runs a Lisp thread's interrupts (D135)
   "The static root slots (GC roots at STATIC-ADDRESS :ROOTS), by name.")
 
 (defun static-root (name)
@@ -485,12 +494,17 @@ exiting thread in the first 4 KiB, then the idle thread's 16 KiB stack (top at #
 16 KiB IST stack (top at #x9000).")
 
 (defparameter *thread-fields*
-  '(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
-    :pseudo-atomic #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
+  `(:cons-free #x00 :cons-end #x08 :boxed-free #x10 :boxed-end #x18 :unboxed-free #x20 :unboxed-end #x28
+    :preemption-pending #x30 :binding-sp #x38 :self #x40 :lisp-thread #x48 :catch-block #x50 :unwind-block #x58
     :wake #x60 :signal #x64 :foreign-sp #x68 :fault #x78 :kill #x7C :cons-start #x80 :fault-code #x88 :fault-address #x90 :stack-limit #x98
     :control-stack-high #xA0 :control-stack-guard #xA8 :cr3 #xB0 :fs-base #xB8 :cpu #xC0
     :wait-address #xC8 :wait-value #xD0 :wait-deadline #xD8 :saved-context #xE0 :thread-id #xE8 :state #xEC :runlight #x70
-    :next-thread #xF0 :prev-thread #xF8)
+    :next-thread #xF0 :prev-thread #xF8
+    :pseudo-atomic-depth ,+tcb-pseudo-atomic-depth-offset+
+    :interrupt-pending ,+tcb-interrupt-pending-offset+
+    :interrupt-queue ,+tcb-interrupt-queue-offset+
+    :interrupted-state ,+tcb-interrupted-state-offset+
+    :interrupt-mask #x120 :interrupt-rip #x128)
   "Byte offsets of the thread block's header fields (THREADS.md 3).  R13 holds the running thread's
 block.  The kernel and the compilers use :CONS-FREE/:CONS-END (the cons region; the nursery's cons
 half for thread 0), :SELF and :LISP-THREAD; CLC also keeps its unwind chain in :CATCH-BLOCK and its
@@ -503,7 +517,11 @@ instead, to deliver a signal; :WAKE (32 bits) is the word its waits in Lisp bloc
 lowest RSP a compiled function may be entered with (0: no limit): +STACK-SOFT-LIMIT-BYTES+ above the
 stack's end, +STACK-HANDLER-LIMIT-BYTES+ while CONTROL-STACK-EXHAUSTED is handled.  :FOREIGN-SP
 (D120, WINDRV.md 4.4) is not 0 while the thread runs a Windows driver on its alien stack: the Lisp
-RSP it left, where a collection scans its stack from.")
+RSP it left, where a collection scans its stack from.  :INTERRUPT-PENDING (D135) is 1 while a function posted
+by INTERRUPT-THREAD waits for the thread; :INTERRUPT-MASK (32 bits) counts the reasons not to run it
+now (WITHOUT-INTERRUPTS, a running interrupt); :INTERRUPT-RIP is the RIP a diverted thread was
+interrupted at, which :INTERRUPT-ENTRY pushes (the interrupted stack's top cannot take it while the
+interrupt frame, aligned down, may be right below it).")
 
 (defun thread-offset (field)
   (field-offset *thread-fields* field "thread"))
@@ -513,7 +531,7 @@ RSP it left, where a collection scans its stack from.")
 
 (defconstant +tls-start+ +thread-header-bytes+ "The TLS area's first cell (THREADS.md 4).")
 (defconstant +values-slots+ 256 "Words in the values buffer.")
-(defconstant +tls-slots+ (/ (- +values-offset+ +tls-start+) 8) "TLS cells: 3808.")
+(defconstant +tls-slots+ (/ (- +values-offset+ +tls-start+) 8) "TLS cells: 3802.")
 
 (defparameter *frame-fields*
   '(:rax 0 :rcx 8 :rdx 16 :rbx 24

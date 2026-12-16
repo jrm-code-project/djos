@@ -322,11 +322,9 @@ This section integrates interrupts with pseudo-atomic allocation
 
 ### 5.2 Interrupted pseudo-atomic sections
 If a raw handler finds the interrupted thread inside pseudo-atomic
-(`PA_ACTIVE` set in `[R13+0x30]`), it **must not** return into a path that
-could start a GC or deferred handler. It sets `PA_INTERRUPTED`, records the
-work, and returns. The `int3` at the end of the section (THREADS.md 6) then
-traps into `int3_trap` code 0, which drains deferred work and, if needed,
-starts a GC.
+(nonzero depth in `[R13+0x100]`), it defers a switch or stop in `[R13+0x30]`
+and leaves posted callbacks pending in `[R13+0x108]`. The outermost exit
+calls `GENERIC-PA-YIELD` for deferred work (THREADS.md 6).
 
 ### 5.3 A raw handler never moves objects
 Raw handlers may see descriptors in the saved frame. Since the GC runs only

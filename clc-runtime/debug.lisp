@@ -131,8 +131,12 @@ address."
   (terpri))
 
 (defun debugger-restarts (condition)
-  "Print the numbered restarts applicable to CONDITION and return them in display order."
-  (let ((restarts (compute-restarts condition)))
+  "Print the numbered restarts applicable to CONDITION and return them in display order.  Only the
+outermost ABORT (the listener's) is offered: the other aborts are the debugger levels' and libraries'
+own, and each leads to the same prompt or deeper."
+  (let* ((all (compute-restarts condition))
+         (last-abort (find 'abort all :key #'restart-name :from-end t))
+         (restarts (remove-if (lambda (r) (and (eq (restart-name r) 'abort) (not (eq r last-abort)))) all)))
     (format t "~&~%restarts (invoke with the number):~%")
     (do ((tail restarts (cdr tail)) (i 0 (+ i 1))) ((endp tail))
       (let ((r (car tail)))
@@ -160,12 +164,15 @@ address."
       (catch tag
         (restart-bind ((abort (lambda () (throw tag nil))
                               :report-function (lambda (s) (format s "Return to debugger level ~D." level))))
-          (let ((own (find-restart 'abort))
-                (restarts (debugger-restarts condition)))
+          (let ((restarts (debugger-restarts condition)) (first t))
             (do () (nil)
               (format t "~&~D] " level)
               (finish-output)
               (let ((line (read-line *standard-input* nil eof)))
+                ;; the rest of the line that raised the error is still pending: its end is no input
+                (when (and first (stringp line) (zerop (length (string-trim '(#\Space #\Tab #\Return) line))))
+                  (setq line (read-line *standard-input* nil eof)))
+                (setq first nil)
                 (when (eq line eof) (return-from run-debugger nil))
                 (multiple-value-bind (form end)
                     (handler-case (read-from-string line nil eof)
@@ -196,8 +203,7 @@ address."
                               (format t "~&No frames.~%")))
                          ((:e :error) (debugger-describe condition))
                          ((:a :abort)
-                          (let ((outer (find-if (lambda (r) (and (eq (restart-name r) 'abort) (not (eq r own))))
-                                                (compute-restarts condition))))
+                          (let ((outer (find 'abort (compute-restarts condition) :key #'restart-name :from-end t)))
                             (if outer (invoke-restart outer) (format t "~&No ABORT restart leaves this level.~%"))))
                          ((:r :v)
                           (format t "~&Compiled code keeps no variable names: no local variables, no return from a frame.~%"))

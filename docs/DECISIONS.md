@@ -164,6 +164,8 @@ subject, or in a new file listed here.
 | D132 | Keyboards produce structured key events from a keystate tracker; byte consumers get a VT100 transcoding. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D133 | `/dev/fb0` for ring-3 programs: open, FBIOGET_VSCREENINFO/FSCREENINFO, and a shared writable mmap of the framebuffer's physical pages, kept out of the frame pool by a device bit. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D134 | Graceful shutdown under Hyper-V: the VMBus shutdown and heartbeat integration services, so Stop-VM unmounts and powers off through UEFI ResetSystem. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D135 | Asynchronous thread interrupts: timer/IPI and outermost pseudo-atomic exit, a rooted FIFO, an interrupt mask, `destroy-thread`; TLS area 3802 slots from #x130. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D136 | Immutable weak cells and cancellable zero-argument finalizers on a Lisp worker. | [core-runtime.md](decisions/core-runtime.md) |
 
 ## 3. Retained decisions
 
@@ -240,7 +242,7 @@ subject, or in a new file listed here.
   NVMe (D52) and StorVSC (D53) sit behind the block interface, and LFS
   volumes (D55) mount beside FAT32 ones. Not yet done: level-triggered
   lines. The old
-  compiler's storage drivers stay polled. The TLS area is 3808
+  compiler's storage drivers stay polled. The TLS area is (since D135, 3802)
   slots, not 4064, because CLC's values buffer takes its top 2 KiB.
 
 ## 5. Validation record

@@ -329,10 +329,58 @@ directory.  Supply the basename without its .lisp extension."
                           (fasl-bundle (list (cdr unit)))))
                   units))))
 
+(defun quicklisp-dist-files ()
+  "The current Quicklisp dist's index files as boot-volume files, laid out as an installed dist under
+the default home: /quicklisp/dists/quicklisp/{distinfo,releases,systems}.txt and an empty enabled.txt.
+Fetched into build/quicklisp/dist/ with the host's Quicklisp when missing (the dist's archives are
+downloaded on demand)."
+  (let* ((directory (merge-pathnames "dist/" (quicklisp-cache-directory)))
+         (subscription (host-fetch "http://beta.quicklisp.org/dist/quicklisp.txt"
+                                   (merge-pathnames "subscription.txt" directory)))
+         (distinfo (with-open-file (in subscription)
+                     (loop for line = (read-line in nil) while line
+                           for colon = (position #\: line)
+                           when colon
+                             collect (cons (string-trim " " (subseq line 0 colon))
+                                           (string-trim '(#\Space #\Return) (subseq line (1+ colon)))))))
+         (version (cdr (assoc "version" distinfo :test #'string=)))
+         (cache (merge-pathnames (format nil "~A/" version) directory)))
+    (flet ((url (key) (cdr (assoc key distinfo :test #'string=)))
+           (octets (file) (read-octets-file file)))
+      (list (cons "/quicklisp/dists/quicklisp/distinfo.txt"
+                  (octets (host-fetch (url "canonical-distinfo-url") (merge-pathnames "distinfo.txt" cache))))
+            (cons "/quicklisp/dists/quicklisp/releases.txt"
+                  (octets (host-fetch (url "release-index-url") (merge-pathnames "releases.txt" cache))))
+            (cons "/quicklisp/dists/quicklisp/systems.txt"
+                  (octets (host-fetch (url "system-index-url") (merge-pathnames "systems.txt" cache))))
+            (cons "/quicklisp/dists/quicklisp/enabled.txt"
+                  (make-array 1 :element-type '(unsigned-byte 8) :initial-element 10))))))
+
+(defun quicklisp-override-files ()
+  "The DJOS ports of systems the dist's own copies cannot load (ql-overrides/: bordeaux-threads,
+trivial-features, trivial-garbage) as boot-volume files under /quicklisp/local-projects/, with a
+MANIFEST listing them, which QUICKLISP-CLIENT::SEED-LOCAL-PROJECTS copies to the home at boot."
+  (let* ((root (asdf:system-relative-pathname "djos-clc" "ql-overrides/"))
+         (names (sort (mapcar (lambda (file) (substitute #\/ #\\ (enough-namestring file root)))
+                              (remove-if-not #'pathname-name (directory (merge-pathnames "**/*.*" root))))
+                      #'string<))
+         (files (mapcar (lambda (name)
+                          (cons (concatenate 'string "/quicklisp/local-projects/" name)
+                                (read-octets-file (merge-pathnames name root))))
+                        names)))
+    (cons (cons "/quicklisp/local-projects/MANIFEST"
+                (map '(vector (unsigned-byte 8)) #'char-code
+                     (format nil "~{~A~%~}" names)))
+          files)))
+
 (defun quicklisp-genesis-files ()
   "The Quicklisp units (ASDF and UIOP, the client, the DJOS port) as initrd files of a genesis disk,
-which carries the stage-0 compiler already: genesis loads them after it, before the listener."
-  (rest (quicklisp-initrd-files (quicklisp-units))))
+which carries the stage-0 compiler already: genesis loads them after it, before the listener; and the
+dist's index files, which the listener copies to Quicklisp's home at boot (QUICKLISP-CLIENT::BOOT-SETUP); and the
+DJOS ports of bordeaux-threads and its dependencies (QUICKLISP-OVERRIDE-FILES)."
+  (append (rest (quicklisp-initrd-files (quicklisp-units)))
+          (quicklisp-dist-files)
+          (quicklisp-override-files)))
 
 (in-suite clc-qemu)
 
@@ -372,11 +420,11 @@ package, then a macro and a function using it) into native FASLs under its outpu
     (flet ((has (s)
              "Check for S in the ASDF load transcript and show its tail on failure."
              (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-      (has "ASDF 3.2.1 :OS-UNIX djos-0.1-djos-x64")
+      (has "ASDF 3.2.1 :OS-UNIX djos-0.2-djos-x64")
       (has "FOUND hello")
       (has "LOADED T")
       (has "GREET (:HELLO :HELLO)")
-      (has "OUTPUT (\"/home/.cache/common-lisp/djos-0.1-djos-x64/src/hello/hello.fasl\" \"/home/.cache/common-lisp/djos-0.1-djos-x64/src/hello/package.fasl\")")
+      (has "OUTPUT (\"/home/.cache/common-lisp/djos-0.2-djos-x64/src/hello/hello.fasl\" \"/home/.cache/common-lisp/djos-0.2-djos-x64/src/hello/package.fasl\")")
       (has "NATIVE (\"LFB1\" \"LFB1\")")
       (has "AGAIN T")
       (has "DJOS: compiled code returned"))))

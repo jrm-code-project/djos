@@ -44,7 +44,10 @@
   (let ((object (current-thread-object)))
     (if (thread-p object)
         object
-        (let ((main (build-thread "main thread" nil)))
+        (let ((main (build-thread "main thread" nil))
+              (block (current-thread-block)))
+          (setf (thread-block main) block
+                (thread-id main) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id))))
           (%set-current-thread-object main)
           main))))
 
@@ -52,7 +55,10 @@
   "The body of every thread but thread 0: calls its function and records how that ended.  The kernel
 ends the thread when this returns."
   (handler-case
-      (setf (thread-results thread) (multiple-value-list (apply (thread-function thread) arguments)))
+      (setf (thread-results thread)
+            (catch '%thread-destroyed
+              (call-with-interrupts
+               (lambda () (multiple-value-list (apply (thread-function thread) arguments))))))
     ;; a serious condition, not only an error: CONTROL-STACK-EXHAUSTED is a STORAGE-CONDITION (D115)
     (serious-condition (condition)
       (setf (thread-failure thread) condition)
@@ -65,12 +71,15 @@ ends the thread when this returns."
   "A new thread that applies FUNCTION to ARGUMENTS (a list, or one argument); it starts at once."
   (let* ((thread (build-thread name function))
          (arguments (if (listp arguments) arguments (list arguments)))
-         (block (create-thread-block (lambda () (run-thread thread arguments)) thread)))
+         (block (%with-kernel-lock
+                  (let ((block (create-thread-block (lambda () (run-thread thread arguments)) thread)))
+                    (unless (zerop block)
+                      (setf (thread-block thread) block
+                            (thread-id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))))
+                    block))))
     (when (eql block 0)
       (error "Cannot make another thread: ~:[the kernel has no scheduler~;no room left for its stack~]"
              (thread-create-possible-p)))
-    (setf (thread-block thread) block
-          (thread-id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id))))
     thread))
 
 (defun thread-create-possible-p ()
@@ -85,6 +94,92 @@ ends the thread when this returns."
 (defun thread-alive-p (thread)
   "Return true until THREAD finishes or the kernel ends it."
   (not (thread-done-p thread)))
+
+;;; Interrupts (D135).  INTERRUPT-THREAD queues a function for the target and posts the target's
+;;; block field INTERRUPT-PENDING, then kicks its CPU with an IPI.  The kernel (kernel-interrupts.lisp,
+;;; INTERRUPT-DELIVERY) diverts the target, at a timer tick or the IPI, only where it would also
+;;; preempt it (outside kernel text, not pseudo-atomic, CR8 < 2, ring 0, no driver code), and only
+;;; while the block's INTERRUPT-MASK is 0.  The diversion raises the mask and calls %RUN-INTERRUPTS
+;;; (static root :interrupt) on the target's own stack; the stub or the unwinder restores the mask.
+;;; Code that must not be abandoned
+;;; halfway (mutex and table internals) runs under WITHOUT-INTERRUPTS.
+
+(defun call-without-interrupts (function)
+  "Call FUNCTION with interrupts for this thread held back until it returns or leaves."
+  (%interrupt-mask-up)
+  (unwind-protect (funcall function)
+    (%interrupt-mask-down)))
+
+(defmacro without-interrupts (&body body)
+  "Run BODY with interrupts for this thread held back."
+  `(call-without-interrupts (lambda () ,@body)))
+
+(defun call-with-interrupts (function)
+  "Call FUNCTION with the interrupt mask cleared (also inside WITHOUT-INTERRUPTS), then restore it."
+  (let ((mask (%interrupt-mask)))
+    (unwind-protect (progn (%interrupt-mask-set 0) (funcall function))
+      ;; CLC removes one level of cleanup inhibition on normal fall-through.
+      (%interrupt-mask-set (1+ mask)))))
+
+(defmacro with-interrupts (&body body)
+  "Run BODY with interrupts enabled, even inside WITHOUT-INTERRUPTS."
+  `(call-with-interrupts (lambda () ,@body)))
+
+(defun %interrupt-queue (block)
+  "Read the live block's tagged FIFO root with the kernel lock held."
+  (%lap ((:rax block :raw)) (:rax)
+        (mov :rax (@ (+ :rax #.(djos-constants:thread-offset :interrupt-queue))))))
+
+(defun %set-interrupt-queue (block queue)
+  "Publish the live block's tagged FIFO and its pending flag under the kernel lock."
+  (%lap ((:rax block :raw) (:rcx queue)) nil
+        (mov (@ (+ :rax #.(djos-constants:thread-offset :interrupt-queue))) :rcx))
+  (%mem-set-word (+ block #.(djos-constants:thread-offset :interrupt-pending)) (if queue 1 0)))
+
+(defun %run-interrupts ()
+  "Called only by the interrupt stub with delivery masked. Re-arm before calling out so that
+a non-local exit cannot strand the rest of the queue."
+  (let ((block (current-thread-block)))
+    (let dispatch ()
+      (let ((function
+              (%with-kernel-lock
+                (let ((queue (%interrupt-queue block)))
+                  (%set-interrupt-queue block (cdr queue))
+                  (car queue)))))
+        (when function
+          (funcall function)
+          (dispatch))))))
+
+(defun interrupt-install ()
+  "Put %RUN-INTERRUPTS where the kernel's delivery code finds it."
+  (%static-set #.(djos-constants:static-root :interrupt) #'%run-interrupts))
+(interrupt-install)
+(push 'interrupt-install *init-hooks*)
+
+(defun interrupt-thread (thread function)
+  "Run FUNCTION (no arguments) in THREAD asynchronously, as soon as the thread is outside code that
+masks interrupts. Return NIL for a finished or foreign thread. Self-delivery also respects the mask."
+  (declare (type thread thread) (type function function))
+  (let ((entry (list function)))
+    ;; The same lock serializes dequeue and block recycling. Never wait for
+    ;; another lock while posting to ourselves in a nested kernel section.
+    (%with-kernel-lock
+      (let ((block (thread-block thread)))
+        (unless (or (zerop block) (thread-done-p thread)
+                    (not (zerop (%mem-ref-word (+ block #.(djos-constants:thread-offset :cr3))))))
+          (%set-interrupt-queue block (nconc (%interrupt-queue block) entry))
+          (%interrupt-kick block)
+          t)))))
+
+(defun destroy-thread (thread)
+  "Ends THREAD asynchronously: an interrupt throws out of its function, running its cleanup forms,
+once it is outside WITHOUT-INTERRUPTS.  Returns true, or NIL when THREAD has finished."
+  (and (thread-function thread)
+       (interrupt-thread thread (lambda () (throw '%thread-destroyed nil)))))
+
+(defun check-interrupts ()
+  "Obsolete since interrupts are asynchronous; kept so callers still link.  Returns NIL."
+  nil)
 
 (defun join-thread (thread &key (default nil default-p))
   "Waits for THREAD to finish and returns its function's values.  If an error ended it, returns
@@ -125,43 +220,71 @@ DEFAULT when one is given, else signals an error."
 instead of waiting.  A mutex whose owner's thread has ended is taken over (MUTEX-ABANDONED counts
 those)."
   (do () (nil)
-    (when (eql (%swap-car-fixnum (mutex-word mutex) 1) 0)
-      (setf (mutex-owner mutex) (current-thread))
-      (return t))
+    (%interrupt-mask-up)
+    (let ((taken (eql (%swap-car-fixnum (mutex-word mutex) 1) 0)))
+      (when taken (setf (mutex-owner mutex) (current-thread)))
+      (%interrupt-mask-down)
+      (when taken (return t)))
     (let ((owner (mutex-owner mutex)))
       (when (and (thread-p owner) (not (eq owner (current-thread))) (thread-done-p owner)
-                 (%take-abandoned-mutex mutex owner))
+                 (without-interrupts (%take-abandoned-mutex mutex owner)))
         (return t)))
     (unless waitp (return nil))
     (thread-yield)))
 
 (defun release-mutex (mutex)
   "Clear the owner of MUTEX and make it available to other threads.  Return NIL."
+  (%interrupt-mask-up)
   (setf (mutex-owner mutex) nil)
   (%swap-car-fixnum (mutex-word mutex) 0)
+  (%interrupt-mask-down)
   nil)
 
 (defun holding-mutex-p (mutex)
   "Return true if the calling thread owns MUTEX."
   (eq (mutex-owner mutex) (current-thread)))
 
-(defun call-with-mutex (mutex function)
-  "Call FUNCTION with no arguments while holding MUTEX and release it even on a nonlocal exit."
-  (grab-mutex mutex)
-  (unwind-protect (funcall function) (release-mutex mutex)))
+(defun call-with-lock-attempts (lock try-acquire release deadline thunk)
+  "Try without blocking under the mask; wait outside it. Only reopen delivery after
+the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
+  (let retry ()
+    (%interrupt-mask-up)
+    (if (funcall try-acquire lock)
+        (unwind-protect (progn (%interrupt-mask-down) (funcall thunk))
+          (funcall release lock))
+        (progn
+          (%interrupt-mask-down)
+          (unless (and deadline (>= (get-internal-real-time) deadline))
+            (thread-yield)
+            (retry))))))
+
+(defun call-with-mutex (mutex function &optional deadline)
+  "Call FUNCTION holding MUTEX, releasing it even on an asynchronous non-local exit."
+  (call-with-lock-attempts mutex (lambda (m) (grab-mutex m :waitp nil))
+                           #'release-mutex deadline function))
+
+(defun call-with-masked-mutex (mutex thunk)
+  "Defer async callbacks from acquisition through release, including any non-local exit."
+  (without-interrupts (call-with-mutex mutex thunk)))
+
+(setq *link-lock* (make-mutex :name "FASL linker"))
 
 (defstruct (waitqueue (:constructor make-waitqueue (&key name)) (:copier nil))
   "Condition wait set whose generation counter changes when a notification is issued."
   name
   (generation 0))                       ; counts notifications
 
-(defun condition-wait (queue mutex)
-  "Releases MUTEX, waits until QUEUE is notified, then takes MUTEX again."
+(defun condition-wait (queue mutex &optional deadline)
+  "Release MUTEX until notification or an absolute internal-time DEADLINE. Always retake it."
   (let ((generation (waitqueue-generation queue)))
-    (release-mutex mutex)
-    (do () ((not (eql generation (waitqueue-generation queue)))) (thread-yield))
-    (grab-mutex mutex)
-    t))
+    (unwind-protect
+         (progn
+           (release-mutex mutex)
+           (let wait ()
+             (cond ((/= generation (waitqueue-generation queue)) t)
+                   ((and deadline (>= (get-internal-real-time) deadline)) nil)
+                   (t (thread-yield) (wait)))))
+      (unless (holding-mutex-p mutex) (grab-mutex mutex)))))
 
 (defun condition-notify (queue)
   "Advance QUEUE's generation so that all threads waiting on the old generation can proceed."
@@ -173,6 +296,7 @@ those)."
   (condition-notify queue))
 
 (import '(thread current-thread make-thread join-thread thread-yield thread-alive-p thread-name
+          interrupt-thread destroy-thread check-interrupts without-interrupts with-interrupts
           mutex make-mutex grab-mutex release-mutex holding-mutex-p call-with-mutex mutex-abandoned
           waitqueue make-waitqueue condition-wait condition-notify condition-broadcast)
         "COMMON-LISP-USER")

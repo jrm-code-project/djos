@@ -68,7 +68,6 @@ $ErrorActionPreference = 'Stop'
 # fixed-point script and no data disk; 2 GiB, or 2.5 GiB for -SelfHost (writing its disk holds the
 # compiled kernel, the initrd and the 64 MiB image at once)
 $image = Join-Path $PSScriptRoot $(if ($SelfHost) { 'build\genesis\djos-genesis-selfhost.vhdx' }
-                                   elseif ($Quicklisp) { 'build\genesis\djos-genesis-quicklisp.vhdx' }
                                    else { 'build\genesis\djos-genesis.vhdx' })
 if ($SelfHost) { $NoDataDisk = $true }
 if ($SelfHost -and -not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = 2560 }

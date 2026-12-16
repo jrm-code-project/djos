@@ -38,14 +38,14 @@ The block is a single contiguous, **page-aligned**, 32 KiB (`THREAD_BLOCK_BYTES`
 region. R13 points at its first byte.
 
 ```
-R13 + 0x000 .. 0x0FF   fixed header (section 3)
-R13 + 0x100 .. 0x77FF  TLS area (section 4): 3808 eight-byte slots
+R13 + 0x000 .. 0x12F   fixed header (section 3)
+R13 + 0x130 .. 0x77FF  TLS area (section 4): 3802 eight-byte slots
 R13 + 0x7800 .. 0x7FFF values buffer: 256 eight-byte slots (D45)
 ```
 
 The **values buffer** holds the values of a multiple-value return beyond what fits in
 registers (`MULTIPLE-VALUES-LIMIT` is 256). Its words are descriptors only while a
-multiple-value transfer is in flight, and they are never live across an interruptible point.
+multiple-value transfer is in flight. D135 saves them on the scanned stack during a callback.
 
 Because R13-relative displacements are below 32 KiB, every header field and
 TLS slot is reachable with a `disp32`; the hot fields (offsets below `0x80`)
@@ -65,7 +65,7 @@ struct thread {                      /* offsets from R13 */
   uint64_t boxed_end;                /* 0x18 raw: boxed region end                  */
   uint64_t unboxed_free;             /* 0x20 raw: unboxed region free pointer       */
   uint64_t unboxed_end;              /* 0x28 raw: unboxed region end                */
-  uint64_t pseudo_atomic;            /* 0x30 raw: PA flags (section 6)              */
+  uint64_t preemption_pending;       /* 0x30 raw: deferred switch or stop */
   uint64_t binding_sp;               /* 0x38 raw: binding stack pointer (grows up)  */
   uint64_t self;                     /* 0x40 raw: address of this block == R13      */
   uint64_t lisp_thread;              /* 0x48 desc: the Lisp `thread` instance or NIL*/
@@ -92,13 +92,19 @@ struct thread {                      /* offsets from R13 */
   uint32_t state;                    /* 0xEC raw: lifecycle state (section 10)      */
   uint64_t next_thread;              /* 0xF0 raw: thread-list link (section 8)      */
   uint64_t prev_thread;              /* 0xF8 raw                                    */
-};                                   /* sizeof == 0x100 */
+  uint64_t pseudo_atomic_depth;      /* 0x100 raw: nesting count */
+  uint64_t interrupt_pending;        /* 0x108 raw: 0 or 1 */
+  lispobj  interrupt_queue;          /* 0x110 precise root: FIFO of thunks or NIL */
+  uint64_t interrupted_state;        /* 0x118 raw: last wait interrupted (0 or 1) */
+  uint32_t interrupt_mask;           /* 0x120 raw: deferred delivery depth */
+  uint32_t reserved;                 /* 0x124 padding */
+  uint64_t interrupt_rip;            /* 0x128 raw: interrupted PC until stub entry */
+};                                   /* sizeof == 0x130 */
 ```
 
 Rules:
 
-1. **Hot fields come first** so the allocation fast path, the write of
-   `pseudo_atomic`, and special-variable access need only `disp8`.
+1. **Hot fields come first** so allocation pointers need only `disp8`.
 2. `cons_*`, `boxed_*` and `unboxed_*` are the three allocation regions of
    GC.md 3.1. Region fields are `(free, end)` for the fast path and `start`
    for closing the region. There is **no code region**: code and all other
@@ -108,16 +114,16 @@ Rules:
 3. An empty region has `free == end == start == 0`; the first allocation takes
    the slow path (BOOT.md 7.2).
 4. `self` lets runtime code recover the block address from any register copy.
-5. Only `lisp_thread` is a descriptor. Everything else is raw, so the header
-   needs no layout bitmap.
+5. The collector visits `lisp_thread` and `interrupt_queue` precisely, including
+   on the running thread. All other header fields are raw.
 6. Adding, moving or resizing a field changes `abi_hash`.
 
 ## 4. The TLS Area
 
-Bytes `0x100 .. 0x77FF` of the block are **thread-local symbol value cells**.
+Bytes `0x130 .. 0x77FF` of the block are **thread-local symbol value cells**.
 
 - A **TLS index** is the *byte offset from R13* of a cell: a multiple of 8 in
-  `[0x100, 0x77F8]`. It is stored in the high 32 bits of the symbol header
+  `[0x130, 0x77F8]`. It is stored in the high 32 bits of the symbol header
   (OBJECT-LAYOUT.md 7; mirrored by COFF.md 5.4 `tls_index`). Index 0 means "no
   index assigned".
 - Reading special variable `S`: `mov rax,[R13 + idx]; cmp rax,NO_TLS_VALUE;
@@ -132,7 +138,7 @@ Bytes `0x100 .. 0x77FF` of the block are **thread-local symbol value cells**.
 - When the immobile sweep (GC.md 6.9) frees a symbol that has an index, the
   index returns to the free list; before it is reused, every live thread's
   cell for that index is reset to `no-tls-value`.
-- **Exhaustion**: after 3808 indexes are in use, binding a new symbol signals
+- **Exhaustion**: after 3802 indexes are in use, binding a new symbol signals
   `tls-exhausted`. `THREAD_BLOCK_BYTES` and hence the capacity are a build
   parameter; changing it changes `abi_hash` and the core's recorded TLS size.
 - The whole TLS area is scanned **precisely** as tagged words (every cell is
@@ -152,7 +158,7 @@ arena), each bracketed by unmapped **guard pages** (BOOT.md 7.3).
 
 | Stack | Default | Growth | Contents | GC treatment |
 |-------|---------|--------|----------|--------------|
-| Control | 2 MiB | down | frames, return addresses, spills, DX objects, catch/unwind blocks | **conservative**, from the saved RSP to `control_stack_high` (GC.md 6.2) |
+| Control | 16 MiB for thread 0, 4 MiB otherwise | down | frames, return addresses, spills, DX objects, catch/unwind blocks | **conservative**, from the saved RSP to `control_stack_high` (GC.md 6.2) |
 | Binding | 1 MiB | **up** | 16-byte `(old value, TLS index)` pairs (REGISTERS.md 7) | **precise**: the old-value word is a descriptor; the index word is raw and skipped |
 | Alien | 1 MiB | down | foreign-call temporaries | not scanned |
 
@@ -167,39 +173,34 @@ so the GC scans the control stack from there; it is 0 while executing Lisp
 
 ## 6. Pseudo-Atomic State
 
-`pseudo_atomic` (0x30) encodes the protocol of REGISTERS.md 2.1:
-
-| Bit | Name | Meaning |
-|-----|------|---------|
-| 0 | `PA_ACTIVE` | thread is inside an allocation/initialisation sequence |
-| 1 | `PA_INTERRUPTED` | an interrupt (stop request or other) arrived while `PA_ACTIVE` |
-
-Sequence (inline, per allocation):
+CLC brackets allocation, initialization, store/card updates and Lisp kernel-lock
+sections with a thread-local nesting count. Only the owner writes the count.
 
 ```
-or   qword [R13+0x30], 1       ; enter: sets PA_ACTIVE (one instruction, interrupt-safe)
+add  qword [R13+0x100], 1
 ...bump pointer, initialise header and slots...
-and  qword [R13+0x30], -2      ; leave: clear PA_ACTIVE only, preserving PA_INTERRUPTED
-test qword [R13+0x30], 2       ; was an interrupt deferred?
-jz   done
-int3                           ; PA trap: the handler runs the deferred stop (section 7) and clears bit 1
+sub  qword [R13+0x100], 1
+jnz  done
+cmp  qword [R13+0x30], 0
+jne  slow
+cmp  qword [R13+0x108], 0
+je   done
+slow: call GENERIC-PA-YIELD
 done:
 ```
 
-A thread parked or interrupted with `PA_ACTIVE` set is *never* parked at that
-point: the interrupt handler sets `PA_INTERRUPTED` and resumes it
-(GC.md 9.1 step 2).
+The slow path services a deferred stop or switch first. If delivery is
+permitted, it enters `:interrupt-trampoline` with the CALL return address
+already on the stack, without waiting for another tick. The timer/IPI path
+instead redirects RIP to `:interrupt-entry`, which pushes the saved PC first.
 
 ## 7. Interrupt and Stop-the-World State
 
-`interrupt_flags` (0x60) bits:
-
-| Bit | Name | Meaning |
-|-----|------|---------|
-| 0 | `STOP_REQUESTED` | a GC initiator wants this thread parked |
-| 1 | `PARKED` | thread has parked and its context is saved |
-| 2 | `INTERRUPTS_DISABLED` | Lisp-level `without-interrupts`, and every `unwind-protect` cleanup (OS.md 5.5) |
-| 3 | `PENDING_USER` | a deferred user interruption is queued on the Lisp thread object |
+The kernel lock serializes FIFO updates and block reuse. The dispatcher
+removes one thunk and rearms the flag for the rest before calling it outside
+the lock, with delivery masked. A blocked unmasked target becomes runnable;
+the scheduler sets `interrupted_state` and `wait-word` dispatches on return.
+The next wait resets that word. A wait must still recheck its predicate.
 
 Protocol (extends GC.md 9.1):
 
@@ -209,7 +210,7 @@ Protocol (extends GC.md 9.1):
 2. The IPI handler runs on the per-CPU interrupt stack and writes the
    interrupted context into the running thread's context record (section 9)
    and sets `valid`.
-3. If `PA_ACTIVE` is set, the handler sets `PA_INTERRUPTED` and resumes the
+3. If the depth is nonzero, the handler sets `preemption_pending` and resumes the
    thread; it parks at PA exit (section 6). Otherwise the handler marks the
    thread `PARKED` and the CPU idles until the collector resumes it.
 4. A thread that is **not running** (descheduled, blocked, or in a foreign
@@ -357,9 +358,9 @@ A `thread` instance whose `thread_id` no longer matches its block's is *dead*.
 | Constant | Value |
 |----------|-------|
 | `THREAD_BLOCK_BYTES` | 32 KiB, page aligned |
-| Header size / TLS start | `0x100` |
-| TLS slots | 3808 (indexes `0x100`..`0x77F8`, step 8) |
+| Header size / TLS start | `0x130` (D135; see section 3) |
+| TLS slots | 3802 (indexes `0x130`..`0x77F8`, step 8) |
 | Values buffer | `0x7800`..`0x7FFF` (256 slots) |
 | `no-tls-value` | immediate marker (OBJECT-LAYOUT.md 3.3) |
-| Hot-field offsets | cons `0x00/0x08`, boxed `0x10/0x18`, unboxed `0x20/0x28`, `pseudo_atomic 0x30`, `binding_sp 0x38`, `self 0x40`, `lisp_thread 0x48`, `catch_block 0x50`, `unwind_block 0x58`, `interrupt_flags 0x60`, `gc_inhibit 0x68` |
-| Default stacks | control 2 MiB, binding 1 MiB, alien 1 MiB |
+| Hot-field offsets | cons `0x00/0x08`, boxed `0x10/0x18`, unboxed `0x20/0x28`, `preemption_pending 0x30`, `binding_sp 0x38`, `self 0x40`, `lisp_thread 0x48`, `catch_block 0x50`, `unwind_block 0x58` |
+| Default stacks | control 16 MiB for thread 0, 4 MiB otherwise; binding 1 MiB, alien 1 MiB |

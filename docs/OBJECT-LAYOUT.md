@@ -396,7 +396,8 @@ Element access goes through the `data` vector plus `displacement`.
 
 - **value-cell**: `header`, `value`. Holds a closed-over variable that is
   mutated after capture.
-- **weak-pointer**: `header`, `value`, `next` (GC chain).
+- **weak-pointer** (D136): `header`, tagged length 2, `value`, broken flag
+  (fixnum 0 live, 1 broken; temporary raw GC link during strong tracing).
 - **hash table**: an ordinary instance (section 6) whose slots include the
   key/value storage vector, index vector, next vector, hash vector, test,
   weakness, free-list pointer, and rehash/size parameters.

@@ -5,8 +5,8 @@
 #   .\run-qemu.ps1              build the disks if missing, then boot the listener disk in a window
 #   .\run-qemu.ps1 -Build       rebuild first
 #   .\run-qemu.ps1 -Headless    no window: the console is the serial port in this terminal
-#   .\run-qemu.ps1 -Quicklisp   boot build\genesis\djos-genesis-quicklisp.img instead: the same, with
-#                               ASDF, UIOP and the Quicklisp client loaded before the listener starts:
+#   .\run-qemu.ps1 -Quicklisp   accepted, a no-op: the listener disk has ASDF, UIOP and the Quicklisp
+#                               client loaded before the listener starts:
 #                               (network-start), (ql:use-volume "/data/"), then
 #                               (ql:quickload "alexandria") (DECISIONS.md D59, D61)
 #   .\run-qemu.ps1 -NoDataDisk  without the data disk
@@ -49,15 +49,15 @@ param(
     [string]$Accel = $(if ($env:DJOS_QEMU_ACCEL) { $env:DJOS_QEMU_ACCEL } else { 'whpx' })
 )
 $ErrorActionPreference = 'Stop'
-$image = Join-Path $PSScriptRoot $(if ($Image) { 'build\image\djos-image.img' } elseif ($Quicklisp) { 'build\genesis\djos-genesis-quicklisp.img' } else { 'build\genesis\djos-genesis.img' })
+$disk = Join-Path $PSScriptRoot $(if ($Image) { 'build\image\djos-image.img' } else { 'build\genesis\djos-genesis.img' })
 
 if ($Image) {
-    if ($Build -or -not (Test-Path $image)) {
+    if ($Build -or -not (Test-Path $disk)) {
         # the image comes from the data disk, so it must not be in use
         sbcl --dynamic-space-size 4096 --noinform --non-interactive --load (Join-Path $PSScriptRoot 'make-image-disk.lisp')
         if ($LASTEXITCODE -ne 0) { throw "building the image disk failed ($LASTEXITCODE)" }
     }
-} elseif ($Build -or -not (Test-Path $image)) {
+} elseif ($Build -or -not (Test-Path $disk)) {
     sbcl --noinform --non-interactive --load (Join-Path $PSScriptRoot 'build.lisp')
     if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 }
@@ -68,7 +68,7 @@ foreach ($file in @($Qemu, $Firmware)) {
 $arguments = @(
     '-machine', 'q35', '-m', "$MemoryMB", '-smp', "$Cpus", '-no-reboot', '-rtc', 'base=localtime',
     '-drive', "if=pflash,format=raw,readonly=on,file=$Firmware",
-    '-drive', "file=$image,format=raw",
+    '-drive', "file=$disk,format=raw",
     '-serial', 'stdio',
     '-accel', $Accel
 )

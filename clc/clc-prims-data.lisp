@@ -14,6 +14,7 @@
 (defprim djos-system::%make-funcallable-instance (0) (args ctx)
   "Construct a closure with the funcallable-instance trampoline and current unit constants.
 Initialize the instance function, class and both slot vectors to NIL."
+  (pa-begin)
   (emit `(mov :eax ,(fixnum-value +fin-length+))
         '(call :generic-vector-alloc)
         `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,+closure-widetag+)
@@ -24,6 +25,7 @@ Initialize the instance function, class and both slot vectors to NIL."
   (do ((k 2 (1+ k))) ((>= k +fin-length+))
     (emit `(mov :qword (@ (+ :rax ,(element-offset k))) ,+nil+)))
   (emit `(sub :rax ,(- djos-constants:+other-lowtag+ djos-constants:+fun-lowtag+)))
+  (pa-end)
   (single ctx))
 
 (defprim djos-system::funcallable-instance-p (1) (args ctx)
@@ -43,18 +45,22 @@ Initialize the instance function, class and both slot vectors to NIL."
   "Allocate a closure of the supplied payload length, copying only the entry and constants
 from the template closure. The length must include these first two words."
   (cg-args args)
+  (pa-begin)
   (emit '(push :rax) '(mov :rax :rcx) '(call :generic-vector-alloc) '(pop :rcx)
         `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,+closure-widetag+)
         `(mov :r8 (@ (+ :rcx ,(fun-element-offset 0)))) `(mov (@ (+ :rax ,(element-offset 0))) :r8)
         `(mov :r8 (@ (+ :rcx ,(fun-element-offset 1)))) `(mov (@ (+ :rax ,(element-offset 1))) :r8)
         `(sub :rax ,(- djos-constants:+other-lowtag+ djos-constants:+fun-lowtag+)))
+  (pa-end)
   (single ctx))
 
 ;;; strings and characters (simple-base-string: header, length, bytes)
 
 (defprim djos-system::%make-string (1) (args ctx)
   "Check that the requested length is a fixnum and allocate a simple base string of that many bytes."
-  (cg-args args) (check-fixnum :rax) (emit '(call :generic-string-alloc)) (single ctx))
+  (cg-args args) (check-fixnum :rax)
+  (with-pseudo-atomic (emit '(call :generic-string-alloc)))
+  (single ctx))
 
 (defprim djos-system::%string-length (1) (args ctx)
   "Read the tagged character count shared by the byte and word layouts of simple strings."
@@ -129,9 +135,11 @@ the backing vector's representation, not any index or range supplied by the call
 (defprim djos-system::%make-octets (1) (args ctx)
   "Allocate the requested number of zeroed bytes with the string allocator, then install the
 octet-vector widetag. The collector sizes both byte layouts identically."
-  (cg-args args) (check-fixnum :rax) (emit '(call :generic-string-alloc)
-                                           `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+)))
-                                                 ,(djos-constants:widetag :simple-array-unsigned-byte-8)))
+  (cg-args args) (check-fixnum :rax)
+  (with-pseudo-atomic
+    (emit '(call :generic-string-alloc)
+          `(mov :qword (@ (+ :rax ,(- djos-constants:+other-lowtag+)))
+                ,(djos-constants:widetag :simple-array-unsigned-byte-8))))
   (single ctx))
 
 (defprim djos-system::%octet-ref (2) (args ctx)

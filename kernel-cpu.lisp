@@ -239,6 +239,16 @@ on.  Keeps RAX."
   "Static root slot 15 (D85, STRATEGY.md M11 step 3): the Lisp function a ring-3 thread's SYSCALL
 calls, with the address of its frame and the thread's block.")
 
+(defparameter *interrupt-slot* (static-root-address :interrupt)
+  "Static root slot 16 (D135): the function (no arguments) that runs the interrupts posted to the
+running Lisp thread.")
+
+(defconstant +interrupt-vector+ #xF3
+  "VEC_IPI_INTERRUPT (D135): the target CPU delivers an interrupt posted to its running thread.")
+
+(defconstant +interrupt-stack-margin-bytes+ 16384
+  "D135: an interrupt is delivered only to a thread whose RSP is this far above its :STACK-LIMIT.")
+
 (defparameter *region-fault-slot* (static-root-address :region-fault)
   "Static root slot 14 (D70): the Lisp function a page fault in the region window calls.")
 
@@ -303,7 +313,28 @@ Windows driver (thread field :FOREIGN-SP not 0, D120), which D79 then treats as 
 PML4 slot 32), backed by frames of the boot heap or by given physical memory; their protection;
 the synchronous TLB shootdown that changing a present entry needs; and the entry a fault in the
 window continues at.  The exports may clobber every register but RBP, RSP and R12-R15."
-  `(;; TLB-SHOOTDOWN (D70; OS.md 8, IPI_TLB): flushes this CPU's TLB and returns once every other
+  `(;; INTERRUPT-KICK (D135): RAX = the address of a thread block.  If a CPU other than this one
+    ;; runs that thread, sends it VEC_IPI_INTERRUPT, so that it delivers the thread's pending
+    ;; interrupt at once; else nothing (a thread that is not running notices it when it is
+    ;; scheduled).  Keeps every register.
+    (:label :interrupt-kick)
+    (push :rax)
+    (push :rcx)
+    (pushfq)
+    (cli)
+    (mov :rcx (@ (+ :rax ,(thread-offset :cpu))))
+    (test :rcx :rcx)
+    (je :interrupt-kick-done)
+    (cmp :rcx ,(cpu-field :self))
+    (je :interrupt-kick-done)
+    (mov :eax ,+interrupt-vector+)
+    (call :send-ipi)
+    (:label :interrupt-kick-done)
+    (popfq)
+    (pop :rcx)
+    (pop :rax)
+    (ret)
+    ;; TLB-SHOOTDOWN (D70; OS.md 8, IPI_TLB): flushes this CPU's TLB and returns once every other
     ;; online CPU has flushed its own: a new TLB generation, IPI_TLB to each CPU behind it, again
     ;; every round until each has reported it (its :IRQ-TLB, or :KLOCK's spin loop when it waits for
     ;; the lock with interrupts off; a stop IPI cannot park anyone meanwhile, as collections take the
@@ -425,9 +456,9 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     ;; a region access, which is a pseudo-atomic section of its own.
     (:label :region-fault-entry)
     ,@(save-frame-registers *fault-saved-registers*)
-    (mov :rax (@ (+ :r13 ,(thread-offset :pseudo-atomic))))
+    (mov :rax ,(thread-field :pseudo-atomic-depth))
     (push :rax)
-    (mov :qword (@ (+ :r13 ,(thread-offset :pseudo-atomic))) 0)
+    (mov :qword ,(thread-field :pseudo-atomic-depth) 0)
     (cld)
     (mov :rbp :rsp)
     ,@(mappend (lambda (offset)
@@ -440,7 +471,7 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (call (@ (+ :rax 5)))
     (mov :rsp :rbp)
     (pop :rax)
-    (mov (@ (+ :r13 ,(thread-offset :pseudo-atomic))) :rax)
+    (mov ,(thread-field :pseudo-atomic-depth) :rax)
     ,@(restore-frame-registers *fault-saved-registers*)
     (add :rsp 16)                        ; the error code and the address
     (iretq)))
@@ -551,6 +582,7 @@ on thread 0 alone."
       (mov ,(cpu-field :current-thread) :rcx)
       (mov :qword ,(cpu-field :slice) ,+slice-ticks+)
       (add :qword ,(interrupt-field :switches) 1)
+      (jmp :irq-switch-tlb-current)
       (:label :thread-exit-go)
       (mov :rsp (@ (+ :rcx ,(thread-offset :saved-context))))
       (call :sched-unlock)
@@ -566,22 +598,44 @@ on thread 0 alone."
       (int ,+resched-vector+)
       (:label :thread-yield-done)
       (ret)
-      ;; PA-YIELD (export GENERIC-PA-YIELD): called at the end of a pseudo-atomic section that a
-      ;; preemption or a stop was deferred from (THREADS.md 6): clears PA_INTERRUPTED and yields,
-      ;; which parks the thread if a collection waits.  Keeps every register.
-      ;; D96: inside a kernel-lock section (Lisp holding :KLOCK) the switch waits: the bit stays set,
-      ;; and the first section's end after the lock is released yields.
+      ;; A compiled CALL already supplied the return RIP. Service a stop first,
+      ;; then enter the same trampoline as an IRQ without waiting for a tick.
       (:label :pa-yield)
       (cmp :qword ,(interrupt-field :scheduler) 0)
-      (je :pa-yield-now)
+      (je :pa-yield-done)
+      (cmp :qword ,(thread-field :pseudo-atomic-depth) 0)
+      (jne :pa-yield-done)
       (push :rax)
       ,@(kernel-lock-held-jump :pa-yield-held :rax)
+      (cmp :qword ,(thread-field :preemption-pending) 0)
+      (je :pa-check-interrupt)
+      (mov :qword ,(thread-field :preemption-pending) 0)
+      (int ,+resched-vector+)
+      (:label :pa-check-interrupt)
+      (cmp :qword ,(thread-field :interrupt-pending) 0)
+      (je :pa-yield-held)
+      (cmp :dword ,(thread-field :interrupt-mask) 0)
+      (jne :pa-yield-held)
+      (cmp :qword ,(thread-field :foreign-sp) 0)
+      (jne :pa-yield-held)
+      (cmp :qword ,(thread-field :cr3) 0)
+      (jne :pa-yield-held)
+      (mov :rax :cr8)
+      (cmp :eax 2)
+      (jae :pa-yield-held)
+      (mov :rax (@ ,*interrupt-slot*))
+      (and :eax 15)
+      (cmp :eax ,djos-constants:+fun-lowtag+)
+      (jne :pa-yield-held)
+      (lea :rax (@ (+ :rsp ,(- +interrupt-stack-margin-bytes+))))
+      (cmp :rax ,(thread-field :stack-limit))
+      (jbe :pa-yield-held)
+      (add :dword ,(thread-field :interrupt-mask) 1)
       (pop :rax)
-      (:label :pa-yield-now)
-      (and :qword ,(thread-field :pseudo-atomic) -3)
-      (jmp :thread-yield)
+      (jmp :interrupt-trampoline)
       (:label :pa-yield-held)
       (pop :rax)
+      (:label :pa-yield-done)
       (ret)
       ;; D96: a thread that yields or waits while its CPU holds the kernel lock would hand the lock
       ;; to whichever thread runs next on the CPU (the lock is the CPU's, and recursive): the
@@ -603,6 +657,7 @@ on thread 0 alone."
       ,@(kernel-lock-held-jump :kernel-lock-blocked :rdx)
       (pushfq)
       (cli)
+      (mov :qword ,(thread-field :interrupted-state) 0)
       (cmp (@ :rax) :ecx)
       (jne :wait-word-woken)
       (mov ,(thread-field :wait-address) :rax)
@@ -620,6 +675,8 @@ on thread 0 alone."
       (mov :dword (@ (+ :r13 ,(thread-offset :state))) ,+thread-running+)
       (:label :wait-word-woken)
       (popfq)
+      (cmp :qword ,(thread-field :interrupted-state) 0)
+      (jne :pa-yield)
       (:label :wait-word-done)
       (ret)
       ;; a CPU's idle thread (OS.md 6.7): halts until an interrupt; the timer then looks for work

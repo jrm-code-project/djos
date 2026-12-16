@@ -19,7 +19,7 @@ dynamic VHDX (`.vhdx`, for Hyper-V).
 | Disk | Files | What it runs | Input |
 |------|-------|--------------|-------|
 | **DJOS** (the listener disk) | `build/genesis/djos-genesis.img`, `.vhdx` | The CLC runtime (full Common Lisp) and its compiler, loaded from the disk, then a listener | Keyboard (QEMU or Hyper-V window) or COM1 |
-| **Quicklisp disk** | `build/genesis/djos-genesis-quicklisp.img`, `.vhdx` | The same, with ASDF, UIOP and the Quicklisp client loaded before the listener starts (section 4.4) | Keyboard or COM1 |
+| **Listener disk** | `build/genesis/djos-genesis.img`, `.vhdx` | With ASDF, UIOP and the Quicklisp client loaded before the listener starts (section 4.4) | Keyboard or COM1 |
 | **Self-host disk** | `build/genesis/djos-genesis-selfhost.img`, `.vhdx` | The target compiles the CLC compiler with itself twice and compares the results, then stops | None |
 
 Most people start with the listener disk; the run scripts boot it by default.
@@ -60,7 +60,7 @@ This writes the three disks of section 1 under `build/genesis/`:
 | Output | Contents |
 |--------|----------|
 | `build/genesis/djos-genesis.img`, `.vhdx` | The listener disk |
-| `build/genesis/djos-genesis-quicklisp.img`, `.vhdx` | The Quicklisp disk |
+| `build/genesis/djos-genesis.img`, `.vhdx` | The listener disk, with ASDF and Quicklisp |
 | `build/genesis/djos-genesis-selfhost.img`, `.vhdx` | The self-host disk |
 
 The first build downloads the Quicklisp client named by `quicklisp.sexp` into
@@ -153,7 +153,7 @@ Options of `run-qemu.ps1`:
 |--------|--------|
 | `-Build` | Rebuild before booting |
 | `-Headless` | No window; COM1 in this terminal only |
-| `-Quicklisp` | Boot the Quicklisp disk instead (section 4.4) |
+| `-Quicklisp` | Accepted, a no-op: the listener disk has Quicklisp (section 4.4) |
 | `-NoDataDisk` | Boot without the data disk |
 | `-DataDisk PATH` | Attach another data disk (`.vhdx` or raw) |
 | `-MemoryMB N` | Guest memory (default 2048) |
@@ -215,8 +215,8 @@ The test suites follow the same rule. `run-tests.lisp --accel NAME` or
 
 **Errors and the debugger.** An unhandled error enters the debugger (DECISIONS.md D81). It shows
 the condition and numbered restarts, and prompts with `1] `; a nested error raises the number.
-- Type a restart's number to invoke it; the last restart, `[ABORT] Return to the listener.`,
-  goes back to `* `.
+- Type a restart's number to invoke it. Only one `ABORT` is listed, `[ABORT] Return to the listener.`
+  (it also leaves nested debugger levels), and it goes back to `* `.
 - `:a` leaves the current level, and `:b` shows the backtrace.
 - `:e` shows the condition again, and `:help` lists the commands.
 - Any other form is evaluated in the debugger.
@@ -325,11 +325,16 @@ be the status and an alist of headers. NIL is 404 and an error is 500, for examp
 
 ### 4.4 Quicklisp
 
-The Quicklisp disk is the listener disk with ASDF 3.2.1, UIOP and the Quicklisp client
-loaded before the listener starts (DECISIONS.md D57-D62):
+The listener disk has ASDF 3.2.1, UIOP and the Quicklisp client
+loaded before the listener starts (DECISIONS.md D57-D62). When `/data/` is mounted at boot,
+`ql:*quicklisp-home*` is already `#P"/data/quicklisp/"` (and ASDF's cache is on `/data/cache/common-lisp/<build>/`, one directory per boot-volume build so a
+rebuilt disk never loads FASLs another build compiled);
+the beta Quicklisp dist's index files (`distinfo.txt`, `releases.txt`, `systems.txt`) are on the
+boot volume and are copied into the home at boot, so `ql-dist` knows the dist offline and the first
+`quickload` fetches only the archives (that needs the network):
 
 ```powershell
-.\run-qemu.ps1 -Quicklisp
+.\run-qemu.ps1
 ```
 
 ```
@@ -495,7 +500,7 @@ Options of `run-hyperv.ps1`:
 | `-Remove` | Turn the VM off and delete it |
 | `-Name NAME` | Use another VM name (default `DJOS`); the COM1 pipe is `\\.\pipe\NAME-com1` |
 | `-MemoryMB N` | Memory (default 2048; 2560 with `-SelfHost`) |
-| `-Quicklisp` | Boot the Quicklisp disk |
+| `-Quicklisp` | Accepted, a no-op: the disk has Quicklisp |
 | `-SelfHost` | Boot the self-host disk |
 | `-Network [-Switch NAME]` | Give the VM a network adapter on the Default Switch (or NAME) |
 | `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |

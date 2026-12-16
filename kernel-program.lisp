@@ -8,7 +8,7 @@
   "The bytes of STRING as UEFI CHAR16 (UCS-2 little-endian), without the terminator."
   (mappend (lambda (c) (list (char-code c) 0)) (coerce string 'list)))
 
-(defun kernel-program (&key bundle warm console (stack-bytes (* 8 1024 1024))
+(defun kernel-program (&key bundle warm console (stack-bytes (* 16 1024 1024))
                          (dma-pool-bytes +dma-pool-bytes+) (interrupts t) image-file)
   "The LAP program for the kernel.  BUNDLE (bytes in the format of FASL.md 11) is required: the
 bundle embedded in the kernel, whose members are linked in order and the entry of the last one
@@ -18,7 +18,7 @@ records it in the boot information block (*BOOT-INFO*); the kernel calls no warm
 genesis unit loads it (D43).  With CONSOLE the kernel is the bootable OS image: before
 ExitBootServices it records the GOP framebuffer; afterwards the console stack of CONSOLE-ROUTINES
 (UART if present, framebuffer text grid; the i8042 probe for the runtime's input) replaces the bare
-serial port.  Lisp runs on a boot-heap stack of STACK-BYTES below an unmapped 2 MiB guard.  DMA-POOL-BYTES is the size of the DMA pool (where
+serial port.  Lisp runs on a boot-heap stack of STACK-BYTES above an unmapped 2 MiB guard.  DMA-POOL-BYTES is the size of the DMA pool (where
 DMA-ALLOCATE also places code linked at run time).  With INTERRUPTS (the default) the kernel enables
 the local APIC and its 1000 Hz timer and sets RFLAGS.IF before calling into Lisp (:INTERRUPT-SETUP).
 With IMAGE-FILE (a path such as \"\\djos.core\") and WARM :ESP the UEFI stage also stages the first
@@ -386,6 +386,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov (@ (+ :r15 ,(thread-offset :self))) :r15)
       (mov :rax ,djos-constants:+nil-descriptor+)
       (mov (@ (+ :r15 ,(thread-offset :lisp-thread))) :rax)
+      (mov (@ (+ :r15 ,(thread-offset :interrupt-queue))) :rax)
       (mov :r13 :r15)
       (add :r15 ,+thread-block-bytes+)
       (xor :r14d :r14d)
@@ -655,16 +656,9 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov :rbx ,*gc-state*)
       (cmp :qword (@ ,(interrupt-address :heap-low)) 0)
       (je :gc-cascade-start)
-      ;; during a heap-low episode a major collection comes first, so that what the nursery
-      ;; promotes afterwards finds room (HEAP-PRESSURE's hard limit leaves 0.5U for it)
-      (mov :qword (@ (+ :rbx ,+gc-generation+)) ,+old-generation+)
-      (mov :rsi (@ (+ :rsp 8)))
-      (mov :rcx (@ :rsp))
-      (call :gc-collect-gen)
-      ,@(restricted-call 'finish-generation :r9 :r12 :r13)
-      (mov :rbx ,*gc-state*)
-      (test :rdx :rdx)
-      (jl :out-of-memory)
+      ;; Even under pressure, evacuate young objects first: their references to old
+      ;; space are not recorded on cards. This includes explicit minor requests.
+      (mov :qword (@ (+ :rbx ,+gc-force-until+)) ,+old-generation+)
       (:label :gc-cascade-start)
       (mov :qword (@ (+ :rbx ,+gc-generation+)) ,+nursery+)
       (:label :gc-cascade-loop)
@@ -686,6 +680,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ;; roots too.  R10/R11 = from-range, R9 = destination cons free pointer, [rbx+40]/[rbx+48]
       ;; = destination vector scan/free pointers, [rbx+88]/[rbx+96] = source/destination entries.
       (:label :gc-collect-gen)
+      (mov :qword (@ (+ :rbx ,+gc-weak-head+)) 0)
       (mov :rax (@ (+ :rbx ,+gc-generation+)))
       (shl :rax ,+gen-shift+)
       (lea :rdx (@ (+ :rbx :rax ,+gc-table+)))
@@ -759,6 +754,11 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (je :gc-cards)
       (mov :rax :r13)
       (push :rax)
+      (lea :rsi (@ (+ :rax ,(thread-offset :interrupt-queue))))
+      (mov :rax (@ :rsi))
+      (call :gc-evacuate)
+      (mov (@ :rsi) :rax)
+      (mov :rax (@ :rsp))
       (lea :rsi (@ (+ :rax ,(thread-offset :lisp-thread))))
       (mov :rax (@ :rsi))
       (call :gc-evacuate)
@@ -769,6 +769,11 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (cmp :rax (@ :rsp))
       (je :gc-threads-done)
       (push :rax)
+      (lea :rsi (@ (+ :rax ,(thread-offset :interrupt-queue))))
+      (mov :rax (@ :rsi))
+      (call :gc-evacuate)
+      (mov (@ :rsi) :rax)
+      (mov :rax (@ :rsp))
       (lea :rsi (@ (+ :rax ,(thread-offset :lisp-thread))))
       (mov :rax (@ :rsi))
       (call :gc-evacuate)
@@ -846,7 +851,9 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (:label :gc-scan-vectors)
       (mov :rsi (@ (+ :rbx ,+gc-vector-scan+)))
       (cmp :rsi (@ (+ :rbx ,+gc-vector-free+)))
-      (jae :gc-done)
+      (jae :gc-resolve-weak)
+      (cmp :qword (@ :rsi) ,(djos-constants:widetag :weak-pointer))
+      (je :gc-queue-weak)
       ;; raw objects (strings and octet vectors: header, length, bytes) hold no descriptors
       (cmp :qword (@ :rsi) ,(djos-constants:widetag :simple-base-string))
       (je :gc-string-done)
@@ -884,6 +891,45 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (add :rsi :rax)
       (mov (@ (+ :rbx ,+gc-vector-scan+)) :rsi)
       (jmp :gc-scan)
+      ;; Live weak cells use their unbroken flag (zero) as a raw link until
+      ;; the strong closure is complete. Broken cells have no edges.
+      (:label :gc-queue-weak)
+      (cmp :qword (@ (+ :rsi 24)) 0)
+      (jne :gc-vector-done)
+      (mov :rax (@ (+ :rbx ,+gc-weak-head+)))
+      (mov (@ (+ :rsi 24)) :rax)
+      (mov (@ (+ :rbx ,+gc-weak-head+)) :rsi)
+      (jmp :gc-vector-done)
+      (:label :gc-resolve-weak)
+      (mov :rsi (@ (+ :rbx ,+gc-weak-head+)))
+      (test :rsi :rsi)
+      (je :gc-done)
+      (mov :rax (@ (+ :rsi 24)))
+      (mov (@ (+ :rbx ,+gc-weak-head+)) :rax)
+      (mov :qword (@ (+ :rsi 24)) 0)
+      (mov :rax (@ (+ :rsi 16)))
+      (mov :ecx :eax)
+      (and :ecx 3)
+      (cmp :ecx 3)
+      (jne :gc-resolve-weak)
+      (cmp :rax :r10)
+      (jb :gc-resolve-weak)
+      (cmp :rax :r11)
+      (jae :gc-resolve-weak)
+      (mov :rdx :rax)
+      (and :rdx -16)
+      (cmp :qword (@ :rdx) ,(djos-constants:widetag :forwarding-marker))
+      (jne :gc-break-weak)
+      (and :eax ,djos-constants:+lowtag-mask+)
+      (mov :rdx (@ (+ :rdx 8)))
+      (and :rdx -16)
+      (or :rax :rdx)
+      (mov (@ (+ :rsi 16)) :rax)
+      (jmp :gc-resolve-weak)
+      (:label :gc-break-weak)
+      (mov :qword (@ (+ :rsi 16)) 0)
+      (mov :qword (@ (+ :rsi 24)) 2)    ; fixnum 1
+      (jmp :gc-resolve-weak)
       (:label :gc-done)
       (ret)
       ;; Dirty cards of generations above the one being collected are roots (GC.md 4.6).  Each
@@ -981,6 +1027,10 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (je :gc-card-string)
       (cmp :qword (@ :rax) ,(djos-constants:widetag :simple-array-unsigned-byte-8))
       (je :gc-card-string)
+      ;; Immutable weak cells are never older than their referents. A
+      ;; neighboring write may dirty the card, but adds no strong edge here.
+      (cmp :qword (@ :rax) ,(djos-constants:widetag :weak-pointer))
+      (je :gc-card-next-object)
       (mov :rdx (@ (+ :rax 8)))
       (shr :rdx 1)
       (add :rdx 3)
@@ -1006,6 +1056,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (jmp :gc-card-slot)
       (:label :gc-card-slots-done)
       (add :rsp 8)
+      (:label :gc-card-next-object)
       (mov :rax (@ :rsp))
       (mov :rdx (@ (+ :rax 8)))
       (shr :rdx 1)
@@ -1487,6 +1538,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (:label :alloc-large-reserve)
       (mov :r8 :r9)
       (sub :r8 (@ (+ :rbx ,(gc-entry +old-generation+ +gen-base+))))   ; the half's size H
+      (add :r9 :r8)                        ; reserve limits count back from the vector half's end
       (mov :r10 :r8)
       (shr :r10 4)                         ; H/16
       (mov :r11 :r9)

@@ -671,11 +671,11 @@ entries to empty and thread them into the free list).
 
 ### 8.3 Finalizers
 
-Objects with finalizers are registered in a finalizer table with weak
-references to the object. After weak processing, objects found dead are
-**resurrected for one cycle**: copied (so the finalizer function can receive
-them) and their finalizers queued to run after GC in the mutator context
-(never inside the collector).
+Objects with finalizers are registered through weak pointers (D136).
+After weak processing a Lisp worker detaches broken registrations and
+calls their zero-argument functions outside the registry lock. Objects are
+not resurrected. A callback that captures its referent keeps it alive.
+The weak hash tables in section 8.2 remain a design, not an implementation.
 
 ### 8.4 Address-sensitive (EQ/EQL) hash tables
 

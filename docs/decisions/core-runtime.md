@@ -142,8 +142,25 @@ a code allocation region although code is now allocated only in immobile space.
 **Decision.** THREADS.md fixes a 32 KiB page-aligned block at R13: 0x100-byte
 header (hot allocation/PA/binding fields below 0x80 for `disp8`), then a
 4064-slot TLS area whose indexes are byte offsets from R13 (global across
-threads; D45 gives the top 2 KiB to the values buffer, leaving 3808 slots). Stacks, context record and the Lisp `thread` instance are specified;
+threads; D45 gives the top 2 KiB to the values buffer, leaving 3808 slots, 3802 since D135). Stacks, context record and the Lisp `thread` instance are specified;
 the thread block is outside the arena and never moves. The code region is
 removed. Offsets are `abi_hash` inputs.
 **Rejected.** Indexing TLS from a separate base (needs another register);
 variable-size blocks (offset no longer a constant).
+
+## D136. Weak pointers and finalizers (GC.md 8)
+
+A weak pointer is a four-word vector-area object: widetag, tagged length 2,
+referent, broken flag. It is immutable to Lisp and allocated no earlier than
+its referent. The collector chains copied live cells through the flag slot
+until strong tracing finishes, then follows forwarding markers or breaks
+unforwarded references in the collected generation. A live NIL is distinct
+from a broken cell. Dirty-card scans skip weak payloads.
+
+`clc-runtime/weak-pointers.lisp` keeps registrations under a masked mutex.
+A worker waits for changes of the collection count, detaches broken entries
+and runs zero-argument callbacks outside the collector and the lock. This is
+the trivial-garbage contract, not resurrection: a callback must not capture
+its referent. Cancellation removes live registrations. An image creates a
+fresh lock and restarts the worker when needed. Conservative roots can delay
+collection. Weak hash tables are not implemented.

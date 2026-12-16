@@ -860,7 +860,7 @@ Afterwards the timer still ticks, threads still run, the heap verifies and only 
   (let ((output
           (boot-split
            '((in-package "DJOS-CL-USER")
-             (defun sg-low () (- (djos-system::control-stack-high) #x200000))
+             (defun sg-low () (- (djos-system::control-stack-high) #.djos-constants:+thread-stack-bytes+))
              (defun sg-edge (margin f)
                ;; recurses until the frame lies MARGIN bytes above the stack's end, then calls F; the
                ;; thread's soft limit (D115) is off, or it would signal long before
@@ -938,11 +938,14 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
                (handler-case (funcall f)
                  (storage-condition (c)
                    (list :caught (string (type-of c)) (search "Control stack exhausted" (princ-to-string c))))))
+             (defun se-low ()
+               (+ (djos-system::%word (+ (djos-system::current-thread-block)
+                                         ,(djos-constants:thread-offset :control-stack-guard)))
+                  ,djos-constants:+large-page-bytes+))
              (defun se-limit-armed-p ()
                (let ((block (djos-system::current-thread-block)))
                  (= (djos-system::%word (+ block ,(djos-constants:thread-offset :stack-limit)))
-                    (+ (djos-system::%word (+ block ,(djos-constants:thread-offset :control-stack-guard)))
-                       #x200000 ,djos-constants:+stack-soft-limit-bytes+))))
+                    (+ (se-low) ,djos-constants:+stack-soft-limit-bytes+))))
              (defun se-checks ()
                (let ((cleaned (list nil)))
                  (list (se-limit-armed-p)
@@ -954,7 +957,9 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
                        *se-special*
                        (se-limit-armed-p)
                        ;; APPLY's pushes are checked too
-                       (se-catch (lambda () (length (apply #'list (make-list 1500000)))))
+                       (se-catch (lambda ()
+                                   (let ((words (ash (- (djos-system::control-stack-high) (se-low)) -3)))
+                                     (length (apply #'list (make-list words))))))
                        (se-limit-armed-p))))
              (format t "~&SE-MAIN ~S~%" (se-checks))
              (format t "~&SE-THREAD ~S~%" (djos-system::join-thread (djos-system::make-thread #'se-checks)))
@@ -985,6 +990,17 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
     (is (not (search "DJOS: stack overflow" output)) "~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
+(test packed-integer-tree
+  "Large literal tables preserve order, nesting and the fixnum/bignum boundary."
+  (let* ((row '(0 1 #x3fffffffffffffff #x4000000000000000 #xabcdef0123456789 #xffffffffffffffff))
+         (table (make-list 4096 :initial-element row))
+         (output (boot-split
+                  `((in-package "DJOS-CL-USER")
+                    (defvar *packed-table* ',table)
+                    (format t "~&TABLE ~S ~S~%" (length *packed-table*)
+                            (every (lambda (r) (equal r ',row)) *packed-table*))))))
+    (is (search "TABLE 4096 T" output) "~A" output)))
+
 (test heap-exhausted
   "Filling the heap with live data signals HEAP-EXHAUSTED, a STORAGE-CONDITION, in the allocating
 thread instead of halting the kernel; HANDLER-CASE recovers it, the data becomes garbage, a
@@ -998,14 +1014,19 @@ following collection ends the episode, and the heap can be filled and recovered 
                      (loop (push (make-array 20000 :initial-element count) live) (incf count))
                    (storage-condition (c)
                      (list :caught (string (type-of c)) (> count 10))))))
-             (format t "~&HE-ONE ~S~%" (he-fill))
+             (defvar *he-root* (vector nil))
              (djos-system::%gc 3)
+             (format t "~&HE-ONE ~S~%" (he-fill))
+             (setf (svref *he-root* 0) (list :young))
+             (djos-system::%gc 3)
+             (format t "~&HE-YOUNG ~S~%" (djos-system::generation-of (svref *he-root* 0)))
              (format t "~&HE-TWO ~S~%" (he-fill))
              (djos-system::%gc 3)
              (format t "~&HE-AFTER ~S~%" (length (make-array 1000)))
              (format t "~&HE-VERIFY ~S~%" (djos-system::gc-verify)))
            :timeout 600)))
     (is (search "HE-ONE (:CAUGHT \"HEAP-EXHAUSTED\" T)" output) "~A" output)
+    (is (search "HE-YOUNG 3" output) "~A" output)
     (is (search "HE-TWO (:CAUGHT \"HEAP-EXHAUSTED\" T)" output) "~A" output)
     (is (search "HE-AFTER 1000" output) "~A" output)
     (is (search "HE-VERIFY 0" output) "~A" output)
@@ -1314,6 +1335,164 @@ own; a mutex keeps 4 x 3000 increments exact although the holder yields inside; 
 lists, vectors and boxed doubles through many collections while the others are preempted at
 arbitrary points, and every sum comes out right; an error or a stack overflow ends only its thread."
   (check-threads-output (boot-split *threads-forms* :timeout 600)))
+
+(test thread-interrupts
+  "INTERRUPT-THREAD is asynchronous (D135): the target runs the function wherever it is outside
+WITHOUT-INTERRUPTS.  A thread sleeping in a loop is stopped by an interrupt that signals an error
+(HANDLER-CASE catches it there); a thread in CONDITION-WAIT leaves by THROW and still holds its mutex;
+interrupts queued to a thread run in order; a finished thread is not interrupted; WITHOUT-INTERRUPTS
+holds one back; a thread in a consing loop that never waits is stopped; DESTROY-THREAD ends a thread
+and runs its cleanup forms."
+  (let ((output (boot-split
+                 '((let ((th (djos-system::make-thread
+                              (lambda () (handler-case (loop (sleep 0.02)) (error () :got))))))
+                     (sleep 0.1)
+                     (djos-system::interrupt-thread th (lambda () (error "stop")))
+                     (format t "~&INT-SLEEP ~S~%" (djos-system::join-thread th)))
+                   (let* ((mutex (djos-system::make-mutex))
+                          (queue (djos-system::make-waitqueue))
+                          (th (djos-system::make-thread
+                               (lambda ()
+                                 (djos-system::grab-mutex mutex)
+                                 (catch :out (djos-system::condition-wait queue mutex))
+                                 (prog1 (djos-system::holding-mutex-p mutex)
+                                   (djos-system::release-mutex mutex))))))
+                     (sleep 0.1)
+                     (djos-system::interrupt-thread th (lambda () (throw :out nil)))
+                     (format t "~&INT-WAIT ~S~%" (djos-system::join-thread th)))
+                   (let* ((log '())
+                          (gate nil)
+                          (th (djos-system::make-thread
+                               (lambda ()
+                                 (djos-system::without-interrupts
+                                   (do () (gate) (djos-system::thread-yield)))
+                                 (sleep 0.1)
+                                 (reverse log)))))
+                     (djos-system::interrupt-thread th (lambda () (push 1 log)))
+                     (djos-system::interrupt-thread th (lambda () (push 2 log)))
+                     (setf gate t)
+                     (format t "~&INT-ORDER ~S~%" (djos-system::join-thread th)))
+                   (let ((th (djos-system::make-thread (lambda () 1))))
+                     (djos-system::join-thread th)
+                     (format t "~&INT-DEAD ~S~%" (djos-system::interrupt-thread th (lambda () nil))))
+                   (let* ((n 0)
+                          (th (djos-system::make-thread
+                               (lambda () (catch :out (loop (incf n) (cons n n)))))))
+                     (sleep 0.1)
+                     (djos-system::interrupt-thread th (lambda () (throw :out :stopped)))
+                     (format t "~&INT-LOOP ~S ~S~%" (djos-system::join-thread th) (> n 0))
+                     (format t "~&INT-MASK ~S~%"
+                             (djos-system::join-thread
+                              (djos-system::make-thread (lambda () (djos-system::%interrupt-mask))))))
+                   (let* ((cleaned nil)
+                          (th (djos-system::make-thread
+                               (lambda () (unwind-protect (loop (cons 1 2)) (setf cleaned t))))))
+                     (sleep 0.1)
+                     (djos-system::destroy-thread th)
+                     (djos-system::join-thread th)
+                     (format t "~&INT-DESTROY ~S ~S~%" cleaned (djos-system::thread-alive-p th))))
+                 :timeout 300)))
+     (is (search "INT-LOOP :STOPPED T" output) "~A" output)
+     (is (search "INT-MASK 0" output) "~A" output)
+     (is (search "INT-DESTROY T NIL" output) "~A" output)
+    (is (search "INT-SLEEP :GOT" output) "~A" output)
+    (is (search "INT-WAIT T" output) "~A" output)
+    (is (search "INT-ORDER (1 2)" output) "~A" output)
+    (is (search "INT-DEAD NIL" output) "~A" output)))
+(test interrupt-state
+  "D135: exercise the real interrupt stub, including a moving collection, an exit across
+cleanup and PROGV, a second queued interrupt, and a switch to another XMM user."
+  (let ((output
+          (boot-split
+           '((defvar *interrupt-binding* :outer)
+             (let* ((gate (djos-system::%dma-allocate 4096))
+                    (worker
+                      (progn
+                        (djos-system::%mem-set32 gate 0)
+                        (djos-system::make-thread
+                         (lambda ()
+                           (djos-system::%lap ((:rdi gate :raw)) (:rax :raw :pa nil)
+                             (mov :eax 314159)
+                             (movq :xmm0 :rax)
+                             (mov :dword (@ :rdi) 1)
+                             (:label :waiting)
+                             (cmp :dword (@ :rdi) 2)
+                             (jne :waiting)
+                             (movq :rax :xmm0)))))))
+               (do () ((= 1 (djos-system::%mem-ref32 gate))) (djos-system::thread-yield))
+               (djos-system::%lap () nil (xor :eax :eax) (movq :xmm0 :rax))
+               (djos-system::interrupt-thread
+                worker (lambda ()
+                         (djos-system::%gc 3)
+                         (djos-system::%lap () nil (xor :eax :eax) (movq :xmm0 :rax))
+                         (djos-system::%mem-set32 gate 2)))
+               (format t "~&INT-FX ~S~%" (djos-system::join-thread worker)))
+             (let ((seen nil) (self (djos-system::current-thread)))
+               (catch :first
+                 (progv '(*interrupt-binding*) '(:inner)
+                   (unwind-protect
+                        (progn
+                          (djos-system::without-interrupts
+                            (djos-system::interrupt-thread self (lambda () (throw :first nil)))
+                            (djos-system::interrupt-thread self (lambda () (push *interrupt-binding* seen))))
+                          (sleep 0.1))
+                     (push (list *interrupt-binding* (plusp (djos-system::%interrupt-mask))) seen))))
+               (sleep 0.05)
+               (format t "~&INT-NLX ~S ~S ~S~%" seen *interrupt-binding* (djos-system::%interrupt-mask)))
+             (format t "~&INT-CLEANUP ~S ~S~%"
+                     (block out (unwind-protect :ignored (return-from out :cleanup)))
+                     (djos-system::%interrupt-mask))
+             (let ((seen nil))
+               (djos-system::call-with-masked-mutex
+                djos-system::*output-lock*
+                (lambda ()
+                  (djos-system::interrupt-thread
+                   (djos-system::current-thread)
+                   (lambda () (setq seen (if (djos-system::holding-mutex-p djos-system::*output-lock*)
+                                              :held :free))))
+                  (sleep 0.02)))
+               (sleep 0.05)
+               (format t "~&INT-OUTPUT ~S~%" seen)))
+           :timeout 120)))
+    (is (search "INT-FX 314159" output) "~A" output)
+    (is (search "INT-NLX (:OUTER (:INNER T)) :OUTER 0" output) "~A" output)
+    (is (search "INT-CLEANUP :CLEANUP 0" output) "~A" output)
+    (is (search "INT-OUTPUT :FREE" output) "~A" output)))
+
+(test thread-interrupts-smp
+  "Interrupts on four CPUs (D135): the main thread interrupts three consing workers 300 times each
+with handlers that cons too, through many collections, while a worker that masks interrupts defers
+its own; every handler ran exactly once, the workers' sums stay exact and the heap verifies."
+  (let ((output (boot-split
+                 '((let* ((hits (list 0 0 0))
+                          (sums (list 0 0 0))
+                          (stop (list nil))
+                          (workers
+                            (let ((index -1))
+                              (map-into (make-list 3)
+                                        (lambda ()
+                                          (let ((i (incf index)))
+                                            (djos-system::make-thread
+                                             (lambda ()
+                                               (let ((sum 0))
+                                                 (do () ((car stop))
+                                                   (let ((list (make-list 50 :initial-element 1)))
+                                                     (setq sum (+ sum (length list)))))
+                                                 (setf (nth i sums) sum)
+                                                 sum)))))))))
+                     (dotimes (round 300)
+                       (dolist (w workers)
+                         (let ((i (position w workers)))
+                           (djos-system::interrupt-thread
+                            w (lambda () (make-list 30) (incf (nth i hits)))))))
+                     (sleep 0.3)
+                     (setf (car stop) t)
+                     (let ((totals (mapcar #'djos-system::join-thread workers)))
+                       (format t "~&SMPINT ~S ~S ~S~%" hits (every (lambda (s) (zerop (mod s 50))) totals)
+                               (djos-system::gc-verify))))
+                   (format t "~&SMPINT-GC ~S~%" (> (djos-system::gc-count) 1)))
+                 :timeout 600 :qemu-arguments '("-smp" "4"))))
+    (is (search "SMPINT (300 300 300) T 0" output) "~A" output)))
 
 (test threads-smp
   "The same threads on four CPUs (D45 step 5): the APs come up from the BSP's INIT-SIPI-SIPI, threads
@@ -4354,7 +4533,9 @@ closures, special bindings, protected forms or CATCH.  Check both node IDs and T
     (is (equal '(t) (return-ids '(block b (lambda () (return-from b 1))))))
     (is (equal '(t nil) (return-ids '(block b (let ((x 1)) (declare (special x)) (return-from b x))
                                       (block c (let ((y 1)) (return-from c y)))))))
-    (is (equal '(t nil) (return-ids '(block b (unwind-protect (return-from b 1) (return-from b 2))))))
+    ;; Exiting the cleanup must also restore the destination's interrupt mask.
+    (is (equal '(t t) (return-ids '(block b (unwind-protect (return-from b 1) (return-from b 2))))))
+    (is (equal '(nil) (return-ids '(unwind-protect nil (block b (return-from b 2))))))
     (let* ((root (analyzed-ir '(tagbody top (catch 'x (go top)) (go top))))
            (tb (djos-clc::tagbody-node-tb (first (ir-nodes root :tagbody)))))
       (is (djos-clc::tb-nonlocal tb))

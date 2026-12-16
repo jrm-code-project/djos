@@ -159,7 +159,7 @@ system, and leaves `getenv`, `getcwd` and the like unimplemented.
     - `quit`: the listener's;
     - `raw-command-line-arguments`: NIL.
 
-  `implementation-identifier` is `djos-0.1-djos-x64`.
+  `implementation-identifier` is `djos-0.2-djos-x64` since the D135 layout change.
 - **In sections.** One unit for the whole file needs more than a COFF section's 65535
   relocations. `asdf-sections` cuts it at its `;;;; -----` lines, between the files it
   concatenates: 39 units, each prefixed with the last `in-package` before it. The units are not
@@ -182,7 +182,7 @@ system, and leaves `getenv`, `getcwd` and the like unimplemented.
   - `directory-write-date`: the latest entry's write date, 0 for an empty directory;
   - `delete-directory`.
 **Result.** On the target, ASDF loads a system from `*central-registry*`: `compile-file` writes
-its FASLs under `/home/.cache/common-lisp/djos-0.1-djos-x64/`, and `load` loads them.
+its FASLs under `/home/.cache/common-lisp/djos-0.2-djos-x64/`, and `load` loads them.
 `(ql:quickload "alexandria")` installs the release, then compiles and loads it, and its functions
 work.
 **Limitation.**

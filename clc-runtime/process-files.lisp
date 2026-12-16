@@ -455,7 +455,7 @@ EOF or a negative errno."
   (if (fdes-terminal descriptor)
       ;; the terminal's bytes are already UTF-8: to the console as they are (D91); the console
       ;; itself makes LF CR LF, which is ONLCR
-      (call-with-mutex *output-lock* (lambda () (dotimes (i (length bytes)) (console-output-byte (aref bytes i)))))
+      (call-with-masked-mutex *output-lock* (lambda () (dotimes (i (length bytes)) (console-output-byte (aref bytes i)))))
       (console-write-stream process descriptor bytes)))
 
 (defun console-write-stream (process descriptor bytes)
@@ -466,7 +466,7 @@ lock."
                     (process-output process)))
         (text (map 'string #'code-char bytes)))
     ;; one write appears whole, as on a terminal, even with other programs writing
-    (call-with-mutex *output-lock* (lambda () (write-string text stream) (force-output stream)))))
+    (call-with-masked-mutex *output-lock* (lambda () (write-string text stream) (force-output stream)))))
 
 (defun fd-write (process descriptor address count)
   "Copy COUNT bytes from ADDRESS in PROCESS to DESCRIPTOR, returning a byte count or negative

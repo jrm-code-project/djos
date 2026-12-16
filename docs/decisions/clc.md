@@ -97,12 +97,10 @@ interrupts deferred and the `unwind-protect` already established
 `without-interrupts`: every cleanup would need it, and a missed one leaks in
 rare timing windows that are hard to reproduce. Masking IF during cleanups:
 raw handlers must be able to run at any time (D24).
-**Status.** Not implemented yet. The kernel has no asynchronous interrupts today
-(the IDT holds only the 32 exception vectors, devices are polled), so nothing
-can interrupt a cleanup. CLC's `cg-uwp` (`clc-codegen.lisp`) runs cleanups with
-nothing deferred, and must set and restore the bit on both paths when deferred
-handlers arrive. The same goes for the session compiler's non-local exits and
-for thread exit (THREADS.md 10.2).
+**Status.** Implemented for CLC (D135). The thread's interrupt mask is a depth,
+not a bit. `cg-uwp` masks before unlinking the cleanup on fall-through; the
+unwinder runs each cleanup at its saved depth plus one, restoring the target's
+depth on arrival. `with-interrupts` explicitly reopens delivery.
 
 ## D40. The full metaobject protocol (RUNTIME.md 2.1; supersedes D35's rejection, closes RUNTIME.md 9)
 **Problem.** D35 left the MOP at a subset and deferred the full protocol to
@@ -478,10 +476,11 @@ so no handler ever saw the stack of the error.
   debugger is interactive, and only reports elsewhere.
 - **Levels.** The debugger prints the condition and the numbered restarts, then reads lines at
   the prompt `N] `, N being the nesting level. Each level adds an `abort` restart ("Return to
-  debugger level N."), and an error in a form typed there enters level N+1.
+  debugger level N."), and an error in a form typed there enters level N+1. The display lists
+  only the outermost `abort` (the listener's), since the others lead to the same prompt or deeper.
 - **Commands.** A number invokes that restart interactively. `:b [n]` is the backtrace,
   `:up`/`:down`/`:frame [n]` move or show the current frame, `:e` shows the condition again, and
-  `:a` invokes the nearest `abort` that leaves the level. Anything else is evaluated and its values
+  `:a` invokes the outermost `abort`. Anything else is evaluated and its values
   printed. End of input returns, and `invoke-debugger` then reports as before.
 - **Backtrace.** It walks the RBP chain. Every CLC function opens its frame with `push rbp; mov
   rbp, rsp`, so the walk stays below the thread's `control_stack_high` and reads only stack words.

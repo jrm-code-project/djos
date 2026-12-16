@@ -66,10 +66,10 @@ Step 2, as built:
   chain head moves from static base + 8200 to `binding_sp` (+#x38). The records are still linked
   on the control stack, not on the separate binding stack of D19, and step 3 revisits them.
 - CLC's values buffer (256 words) moves from static base + 8448 to the top 2 KiB of the TLS area,
-  +#x7800. That leaves the TLS area 3808 slots (#x100-#x77F8) instead of the 4064 of THREADS.md 4.
+  +#x7800. That leaves the TLS area 3808 slots (#x100-#x77F8; 3802 from #x130 since D135) instead of the original 4064.
   A host test (`thread-block-offsets`) checks that CLC's constants match the kernel's, since CLC's
   portable sources cannot name the kernel's.
-- Every kernel now runs Lisp on its own stack: `stack-bytes` (8 MiB) of boot heap above an unmapped
+- Every kernel now runs Lisp on its own stack: `stack-bytes` (16 MiB default) of boot heap above an unmapped
   2 MiB guard page, as console kernels already did. Kernels without a console used to keep the
   firmware's stack. That stack lies in memory the boot heap reuses after ExitBootServices: it sat
   just above the GDT, IDT and IST stack. A runaway recursion grew it over the IDT, and with the
@@ -115,8 +115,7 @@ Step 4, as built (one CPU; CLC's runtime file `threads.lisp`):
   switch saves the interrupted RSP in `saved_context` and loads the next thread's: the
   `:irq-common` frame is the context record of THREADS.md 9. A voluntary yield (`:thread-yield`,
   export `GENERIC-THREAD-YIELD`) is `int #xF1` (`VEC_IPI_RESCHED`), so both kinds of switch save the
-  same frame. XMM registers are not saved, so CLC keeps every float in XMM inside one pseudo-atomic
-  primitive.
+  same frame. D135 adds a private FXSAVE64 area below the saved frame.
 - **Pseudo-atomic** (THREADS.md 6) is bit 0 of the block's word at +#x30. The timer sets bit 1
   instead of switching. Leaving clears bit 0, and if the word is then non-zero it calls
   `GENERIC-PA-YIELD`. CLC brackets every inline cons, every store with its card mark (a minor
@@ -126,7 +125,7 @@ Step 4, as built (one CPU; CLC's runtime file `threads.lisp`):
   allocator, the collector and the loaders implicitly pseudo-atomic without marking them.
 - **Threads.** `:thread-create` (export `GENERIC-THREAD-CREATE`; CLC `create-thread-block`) carves a
   thread area from the boot heap above thread 0's stack, up to static space (`heap-next`,
-  `heap-limit`): a 2 MiB unmapped guard, a 2 MiB stack, then the 32 KiB block. A dead thread's area
+  `heap-limit`): a 2 MiB unmapped guard, a 4 MiB stack, then the 32 KiB block. A dead thread's area
   goes on a free list for reuse. The first context returns to `:thread-start`, which calls the
   function. `:thread-exit` unlinks the thread, marks it dead (state 5) and switches away. A trap
   in a thread other than thread 0 recovers by ending the thread. A stack overflow there prints
@@ -2077,7 +2076,7 @@ address (`:root`).
 | Stack | Size | Below it | On overflow |
 |---|---|---|---|
 | thread 0 (the listener's) | the kernel's `stack-bytes` | a 2 MiB unmapped page (console field `:guard`) | page fault on IST 1; "DJOS: stack overflow"; `:trap-recover` halts, since nothing arms the REPL guard (static root slots 6-8) any more |
-| other threads, ring-3 threads' kernel stacks | 2 MiB (`+thread-stack-bytes+`) | a 2 MiB unmapped page (thread field `:control-stack-guard`) | page fault on IST 1; the thread ends (D79) |
+| other threads, ring-3 threads' kernel stacks | 4 MiB (`+thread-stack-bytes+`) | a 2 MiB unmapped page (thread field `:control-stack-guard`) | page fault on IST 1; the thread ends (D79) |
 | per-CPU IST 1 (`#DF`, `#PF`), idle and exit stacks | 16 KiB, 16 KiB, and the rest of the block's first 4 KiB | each other, in the per-CPU block (entry area) | none; their use is bounded and small |
 | per-CPU entry stack (TSS.RSP0, D85) | 4 KiB | the entry area | none; holds one frame while the entry code moves it |
 | ring 3 programs' stacks (D86) | 8 MiB mapping | unmapped or another mapping, 4 KiB apart (`process-map-next`) | the program's SIGSEGV |
@@ -2536,3 +2535,19 @@ Keyboard input is structured. A keystate tracker (`clc-runtime/keystate.lisp`) t
 ## D134. Graceful shutdown under Hyper-V
 
 **clc-runtime/hv-util.lisp** serves the VMBus shutdown (0E0B6031-5213-4934-818B-38D90CED39DB) and heartbeat (57164F39-9115-4E78-AB55-382F3BD5422D) integration channels, one thread each (\hv-util-start\, called by the listener after the keyboard). A packet is a pipe header, an ICMSG header (message type at +12 of the ICMSG, size +18, status +20, transaction and flags +24/+25) and the message; a reply is the same packet with the status set and the flags changed to transaction|response (1|4: the host's request carries 1|2, and a reply that keeps 2 makes the host mark the service No Contact). Negotiation answers the highest framework and message versions; a heartbeat's sequence number is incremented; a shutdown request (flags 0 or 1: Stop-VM sends 1) is answered, then \hv-util-power-off\ unmounts the volumes and calls \%reset-system 2\ (UEFI ResetSystem, shutdown). Other flags get status 0x80004005. Channels are polled; \*hv-shutdown-hook*\ lets a test take over the power-off. Under QEMU there is no VMBus, so the module is Hyper-V-only and checked there: Heartbeat and Shutdown show OK in \Get-VMIntegrationService\, and \Stop-VM\ (no \-TurnOff\) ends the VM cleanly. Key-Value Pair Exchange, Time Synchronization and VSS are not served.
+
+## D135. Asynchronous thread interrupts
+
+`interrupt-thread` appends a thunk to the target's `interrupt-queue` (+#x110, a precise GC root) and sets `interrupt-pending` (+#x108) under the kernel lock. The same lock protects dequeue and block reuse. A remote CPU gets VEC_IPI_INTERRUPT (#xF3, export `GENERIC-INTERRUPT-KICK`, primitive `%interrupt-kick`). A timer tick retries every millisecond.
+
+**Delivery** (kernel-interrupts.lisp `interrupt-delivery`, from the tick before its slice countdown and from the IPI) diverts a thread only where the scheduler could preempt it: ring 0, RIP outside kernel text, not pseudo-atomic, CR8 below 2, no alien stack or ring-3 address space, `interrupt-mask` (+#x120, 32 bits) 0, a function in static root 16 (`:interrupt`) and `+interrupt-stack-margin-bytes+` of stack. It adds 1 to the mask, saves the interrupted RIP in `interrupt-rip` (+#x128) and sets the frame's RIP to `:interrupt-entry`. The RIP cannot go on the interrupted stack: the CPU pushes the interrupt frame at the 16-aligned RSP, so the word below RSP may be the frame's SS slot. A blocked unmasked target becomes runnable with `interrupted-state` (+#x118) set; `wait-word` checks it before returning.
+
+**Nesting.** The 64-bit `pseudo-atomic-depth` (+#x100) is separate from `preemption-pending` (+#x30). CLC increments it around allocation and initialization, stores with their barriers and Lisp-held kernel locks. On the transition to zero `GENERIC-PA-YIELD` handles any deferred switch or stop, then delivers eligible callbacks directly through `:interrupt-trampoline` using the call's return PC. This also handles self-posts. The trampoline clears the pending flag; the dispatcher publishes the remaining queue before calling each thunk outside the lock.
+
+The stub pushes `interrupt-rip`, the flags and volatile registers, saves the 2 KiB values buffer and x87/SSE state, calls static root 16 (`%run-interrupts`) and restores the interrupted state on return. During Lisp calls each FXSAVE64 dword is a fixnum so the moving collector cannot mistake arbitrary bits for a descriptor. Scheduler switches instead keep the raw 512 bytes below the aligned saved frame, outside the GC scan. Root 16 is reinstalled at boot, not written into the 16-root image header.
+
+**Masking.** The return stub lowers the mask. A non-local exit instead restores the destination's depth from the upper dword of its unwind entry's kind word (D39). CLC publishes only complete catch entries, protects binding changes and stack unlinking, and defers interrupts through cleanups. New workers start masked until the destruction catch exists. There are 17 static roots and 3802 TLS slots from #x130. CLC 0.2 uses a new ASDF cache because compiled code embeds these offsets.
+
+**Users.** `destroy-thread` throws to the worker's catch in `run-thread`, so cleanup forms run. Mutex acquisition stays masked until release is protected; condition waits install the retake before release. FASL linking (not user toplevel execution), program output and finalizer registry edits use masked mutexes. The Bordeaux-Threads ports use asynchronous delivery; `check-interrupts` is a compatibility no-op.
+
+Checked by CLC-QEMU `thread-interrupts` (sleep, condition wait, order, a finished thread, a consing loop, mask, `destroy-thread` cleanup) and `thread-interrupts-smp` (four CPUs, 900 interrupts with consing handlers through collections, `gc-verify`).

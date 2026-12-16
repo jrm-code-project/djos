@@ -426,7 +426,7 @@ negative errno, or NIL to end the thread."
              (push number (process-unknown process))
              ;; once per program and call, whole, as the program's own writes are
              (ignore-errors
-              (call-with-mutex *output-lock*
+              (call-with-masked-mutex *output-lock*
                                (lambda ()
                                  (format *error-output* "~&;; DJOS lacks system call ~D (~A)~%" number (process-path process))
                                  (force-output *error-output*)))))

@@ -48,7 +48,7 @@ and the listener's reader must not take bytes meant for the program."
 (defun tty-echo (bytes)
   "Writes BYTES (a list of octets) on the console, as the terminal's echo."
   (when bytes
-    (call-with-mutex *output-lock* (lambda () (dolist (b bytes) (console-output-byte b))))))
+    (call-with-masked-mutex *output-lock* (lambda () (dolist (b bytes) (console-output-byte b))))))
 
 (defun tty-signal (terminal signal)
   "Sends SIGNAL to every live process of the terminal's foreground process group."

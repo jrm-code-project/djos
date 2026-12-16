@@ -4,6 +4,48 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Nested pseudo-atomic delivery (2026-12-15, D135): CLC-QEMU
+  `pseudo-atomic-interrupts` woke a sleeper, threw out of a non-cooperating
+  loop, ran 100 handlers during consing with a full GC and zero verification
+  errors, and deferred a self-post through nested kernel locks. `interrupt-state`,
+  `thread-interrupts`, `thread-interrupts-smp`, `kernel-lock-sections`,
+  `threads-smp`, `page-faults` and `asdf-load-system` passed. The larger
+  image exposed a large-allocation reserve measured from the vector half's
+  start instead of its end; after correction `heap-exhausted` and
+  `image-save-and-boot` passed, including a second save and restore.
+
+- Larger Lisp control stacks (2026-12-15): 16 MiB for thread 0 by default and
+  4 MiB for workers, retaining the 2 MiB guard and existing overflow reserves.
+  CLC-QEMU `stack-guards`, `stack-exhausted`, `threads-smp` and
+  `thread-interrupts-smp` passed. The APPLY overflow probe now sizes its
+  argument list from the actual stack bounds.
+
+- Thread interrupt hardening, D39/D135/D136 (2026-12-15). `interrupt-state` preserves
+  XMM0 through an interrupt and a full GC, restores PROGV and mask state across a
+  queued THROW, honors a cleanup exit and defers a callback through output unlock.
+  `thread-interrupts`, `thread-interrupts-smp`, `threads`, `threads-smp`, `hash-tables-smp`
+  and `weak-pointers` passed. The latter compiled the trivial-garbage override and
+  checked live NIL, young and old referents, cancellation and callbacks that collect
+  or signal. `ring3-state-preserved`, `stack-exhausted`, `kernel-lock-sections`,
+  `image-save-and-boot` (two restores), `asdf-load-system` and `corpora` passed.
+  The image header retains 16 serialized roots and the writer reserves its buffer
+  once. A COM1 listener boot of the rebuilt disk loaded Alexandria and Bordeaux-Threads:
+  BT2 create/join returned `:THREAD-OK` and `with-timeout` stopped a busy loop.
+  Reading a list starting with `.known-threads.` now pushes back only the lookahead
+  rather than backing up over the opening parenthesis (corpus `forms`).
+
+- Asynchronous thread interrupts, D135 (2026-12-15). CLC-QEMU `thread-interrupts` (7 checks:
+  sleep, condition wait, order, a finished thread, a consing loop, mask, `destroy-thread`),
+  `thread-interrupts-smp` (-smp 4, 900 interrupts with consing handlers, `gc-verify`), and `threads`,
+  `threads-smp`, `kernel-lock-sections`, `stack-guards`, `stack-exhausted`, `ring3-thread` and
+  `hash-tables-smp` still pass. The first design pushed the interrupted RIP at RSP-8 and failed with
+  #GP in `iretq` whenever RSP was 16-aligned (it overwrote the frame's SS slot); the RIP now goes
+  through the thread block's `interrupt-rip`.
+- Quicklisp dist on the boot disk (2026-12-14). `quicklisp-genesis-files` bundles
+  the beta dist's index files under `quicklisp/dists/quicklisp/`; the listener's boot hook
+  (`boot-setup`) homes Quicklisp on `/data/` and seeds the dist from `/boot-volume/`. Booted
+  with a fresh data disk, offline: `ql:*quicklisp-home*` = `/data/quicklisp/`, `ql-dist:version`
+  "2026-11-29", 6401 provided systems, `find-system "alexandria"` found.
 - Bignum shifts and full-width syscall results (2026-12-14). `corpora`
   matched SBCL for fixnum promotion and demotion, signed shifts across
   30-bit digit boundaries (one value, not FLOOR's two), multiword division

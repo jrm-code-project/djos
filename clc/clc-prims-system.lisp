@@ -353,16 +353,58 @@ all CPUs have acknowledged the flush."
   (emit '(call :generic-tlb-shootdown) `(mov :eax ,+nil+))
   (single ctx))
 
+(defprim djos-system::%interrupt-kick (1) (args ctx)
+  "Send VEC_IPI_INTERRUPT to the CPU that runs the thread whose block has the given address, if
+another CPU does. Return NIL; no lock is needed."
+  (cg-args args)
+  (emit '(sar :rax 1) '(call :generic-interrupt-kick) `(mov :eax ,+nil+))
+  (single ctx))
+
+(defprim djos-system::%interrupt-mask-up (0) (args ctx)
+  "Add one to the running thread's interrupt mask (D135): while it is not 0, no interrupt posted to
+the thread is delivered. One instruction, so no interrupt of this CPU can split it. Return NIL."
+  (emit `(add :dword ,(thread-operand (djos-constants:thread-offset :interrupt-mask)) 1)
+        `(mov :eax ,+nil+))
+  (single ctx))
+
+(defprim djos-system::%interrupt-mask-down (0) (args ctx)
+  "Subtract one from the running thread's interrupt mask; the caller balances an earlier
+%INTERRUPT-MASK-UP. Return NIL."
+  (let ((done (new-label "UNMASK")))
+    (emit `(sub :dword ,(thread-operand +interrupt-mask-offset+) 1)
+          `(jne ,done)
+          '(cmp :qword clc-interrupt-pending 0)
+          `(je ,done)
+          '(call :generic-pa-yield)
+          `(:label ,done)
+          `(mov :eax ,+nil+)))
+  (single ctx))
+
+(defprim djos-system::%interrupt-mask (0) (args ctx)
+  "Return the running thread's interrupt mask as a fixnum."
+  (emit `(mov :eax ,(thread-operand (djos-constants:thread-offset :interrupt-mask))) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::%interrupt-mask-set (1) (args ctx)
+  "Set the running thread's interrupt mask to the fixnum argument and return NIL."
+  (cg-args args)
+  (emit '(sar :rax 1)
+        `(mov ,(thread-operand (djos-constants:thread-offset :interrupt-mask)) :eax)
+        `(mov :eax ,+nil+))
+  (single ctx))
+
 (defprim djos-system::%kernel-lock (0) (args ctx)
   "Acquire one level of the recursive kernel lock with interrupts disabled and return NIL.
 Use %WITH-KERNEL-LOCK to ensure release on every exit."
   (emit '(call :generic-kernel-lock) `(mov :eax ,+nil+))
+  (pa-begin)
   (single ctx))
 
 (defprim djos-system::%kernel-unlock (0) (args ctx)
   "Release one level of the recursive kernel lock and return NIL. The outermost release restores
 the saved interrupt flag."
   (emit '(call :generic-kernel-unlock) `(mov :eax ,+nil+))
+  (pa-end)
   (single ctx))
 
 (defprim djos-system::%thread-yield (0) (args ctx)
@@ -401,6 +443,11 @@ kernel lock: the kernel cannot park a thread that owns it."
 ensure the word holds an object rather than an untagged address."
   (cg-args args)
   (emit '(sar :rax 1) '(mov :rax (@ :rax)))
+  (single ctx))
+
+(defprim djos-system::%thread-block-address (0) (args ctx)
+  "Return the address of the running thread's block as a fixnum."
+  (emit '(mov :rax :r13) '(shl :rax 1))
   (single ctx))
 
 (defprim djos-system::%set-current-thread-object (1) (args ctx)

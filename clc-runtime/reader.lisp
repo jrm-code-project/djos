@@ -253,11 +253,13 @@
                          eof-value)))
             (found (return object))))))
 
-(defun read-1 (stream)
-  "(values object T), (values NIL NIL) if a macro returned no values, or the EOF marker."
+(defun read-1 (stream &optional first)
+  "Read one token or macro starting with FIRST if already consumed. Return the object and
+T, NIL and NIL if a macro returned no values, or the EOF marker."
   (let ((rt *readtable*))
     (do () (nil)
-      (let ((c (stream-read-char stream)))
+      (let ((c (or first (stream-read-char stream))))
+        (setq first nil)
         (when (null c) (return (values *eof-marker* t)))
         (let ((syntax (syntax c rt)))
           (case syntax
@@ -485,8 +487,7 @@
                  (let ((close (skip-whitespace-and-macros stream)))
                    (unless (and close (char= close end)) (signal-reader-error stream "More than one object after . in list."))
                    (return result))))
-              (t (stream-unread-char stream c)
-                 (multiple-value-bind (object found) (read-1 stream)
+              (t (multiple-value-bind (object found) (read-1 stream c)
                    (when (eq object *eof-marker*) (error 'end-of-file :stream stream))
                    (when found
                      (let ((cell (list object)))
@@ -505,11 +506,11 @@
       (when values (signal-reader-error stream "More than one object after . in list.")))))
 
 (defun dot-alone-p (stream)
-  "Test whether the just-read dot ends a token, restoring it if the token continues."
+  "Test whether the just-read dot ends a token. Only unread the lookahead, never the dot."
   (let ((next (stream-read-char stream)))
     (cond ((null next) t)
           ((member (syntax next *readtable*) '(:whitespace :terminating)) (stream-unread-char stream next) t)
-          (t (stream-unread-char stream next) (stream-unread-char stream #\.) nil))))
+          (t (stream-unread-char stream next) nil))))
 
 (defun read-delimited-list (char &optional stream recursive-p)
   "Read objects into a list through the delimiter CHAR without dotted-tail syntax."

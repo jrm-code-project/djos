@@ -198,12 +198,20 @@ the string table at STRINGS."
     (%mem-set8 (+ scratch (length name)) 0)
     (genesis-resolve-name scratch)))
 
+(defvar *link-lock* nil "Installed by threads.lisp before asynchronous loads are possible.")
+
 (defun link-unit (bytes start &optional (length (- (length bytes) start)))
+  "Serialize shared name scratch and unit publication, but not the unit's user toplevel forms."
+  (if *link-lock*
+      (call-with-masked-mutex *link-lock* (lambda () (%link-unit bytes start length)))
+      (%link-unit bytes start length)))
+
+(defun %link-unit (bytes start length)
   "Links the COFF object of a CLC unit at START in BYTES, LENGTH bytes long: its code goes to the DMA
 pool's code memory (written through its alias, D108); returns the address of its entry (its first
 external .text symbol).  The unit is recorded in
 the unit table (genesis.lisp) with a copy of the object in the DMA pool, so that an image can link
-its code again (D65)."
+its code again (D65). Requires exclusive access to the linker."
   (unless (= (u16 bytes start) #x8664) (error "FASL member is not an x86-64 COFF object."))
   (unless (= (u16 bytes (+ start 2)) 1) (error "FASL member has more than one section."))
   (let* ((symbols (+ start (little-endian-u32 bytes (+ start 8))))
@@ -657,6 +665,11 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   (when (fboundp 'mount-disks)
     (handler-case (funcall 'mount-disks)
       (error (e) (format t "~&DJOS: mounting the disks: ~A~%" e))))
+  ;; Quicklisp, when linked (the listener disk), gets its home and the boot volume's dist indexes
+  (let ((boot-setup (and (find-package "QUICKLISP-CLIENT") (find-symbol "BOOT-SETUP" "QUICKLISP-CLIENT"))))
+    (when (and boot-setup (fboundp boot-setup))
+      (handler-case (funcall boot-setup)
+        (error (e) (format t "~&DJOS: Quicklisp setup: ~A~%" e)))))
   (format t "~&DJOS listener: ~A ~A; (quit) leaves.~%" (lisp-implementation-type) (lisp-implementation-version))
   (let ((*package* (find-package "COMMON-LISP-USER")) (eof (list nil)))
     (catch 'tcp-listener-state-quit
@@ -849,11 +862,16 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
       (let ((length (+ #.(* 3 djos-constants:+lfb-header-bytes+) (length header) (- heap-end heap-start)
                        (let ((sum 0)) (dolist (unit units sum) (setq sum (+ sum #.djos-constants:+lfb-header-bytes+ (fourth unit)))))
                        (if (zerop kernel-length) 0 (+ #.djos-constants:+lfb-header-bytes+ kernel-length)))))
-        (when executable
-          (when (zerop kernel-length) (error "This kernel did not read its own EFI file at boot."))
-          (let ((prefix (executable-kernel (%memory-bytes kernel kernel-length) length)))
-            (write-sequence prefix out)
-            (setq executable (- (round-up length (little-endian-u32 prefix (+ (little-endian-u32 prefix #x3C) 24 36))) length)))))
+        ;; Reserve the known size once. Doubling a nearly complete image can exhaust
+        ;; old space while the snapshot and the previous buffer are still live.
+        (if executable
+            (progn
+              (when (zerop kernel-length) (error "This kernel did not read its own EFI file at boot."))
+              (let ((prefix (executable-kernel (%memory-bytes kernel kernel-length) length)))
+                (setq executable (- (round-up length (little-endian-u32 prefix (+ (little-endian-u32 prefix #x3C) 24 36))) length))
+                (adjust-array (file-stream-data out) (+ (length prefix) length executable))
+                (write-sequence prefix out)))
+            (adjust-array (file-stream-data out) length)))
       (write-sequence (frame-header 0 (length header) (crc32 header)) out)
       (write-sequence header out)
       (flet ((write-half (index start end)

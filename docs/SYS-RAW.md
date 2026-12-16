@@ -511,7 +511,7 @@ frame pointer (OS.md 4.2, 4.4).
 ```
 Rules (summary of OS.md 5):
 - never allocate, never take a Lisp mutex, never bind specials;
-- if `PA_ACTIVE`, set `PA_INTERRUPTED` instead of doing work that could start
+- if the pseudo-atomic depth is nonzero, set `preemption_pending` instead of doing work that could start
   a collection (OS.md 5.2);
 - queue deferred work by writing to a static ring (`defstatic`), then set
   `PENDING_USER` in the target thread (THREADS.md 7).

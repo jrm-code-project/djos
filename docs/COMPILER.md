@@ -173,17 +173,21 @@ inserted. Generators may use **temporaries** (`:temporary`) and can request
 Inline allocation (THREADS.md 3, 6; GC.md 3.1):
 
 ```
-  or   qword [r13+PA], 1          ; enter pseudo-atomic
+  add  qword [r13+0x100], 1       ; enter pseudo-atomic
   mov  r11, [r13+FREE]            ; boxed region free pointer
   lea  r11', [r11 + size]
   cmp  r11', [r13+END]
   ja   slow                       ; -> alloc_slow via runtime_vector
   mov  [r13+FREE], r11'
   ... initialize header and slots, tag the pointer ...
-  and  qword [r13+PA], -2         ; exit; test PA_INTERRUPTED, int3 if set
-  test qword [r13+PA], 2
+  sub  qword [r13+0x100], 1
+  jnz  done
+  cmp  qword [r13+0x30], 0
+  jne  pending
+  cmp  qword [r13+0x108], 0
   jz   done
-  int3 ; .byte 0
+pending: call GENERIC-PA-YIELD
+done:
 ```
 Slots are written before pseudo-atomic ends; no safepoint intervenes. Cons
 cells use the cons region at `[r13+0x00]`. Floating or unboxed allocations use
