@@ -166,6 +166,9 @@ subject, or in a new file listed here.
 | D134 | Graceful shutdown under Hyper-V: the VMBus shutdown and heartbeat integration services, so Stop-VM unmounts and powers off through UEFI ResetSystem. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D135 | Asynchronous thread interrupts: timer/IPI and outermost pseudo-atomic exit, a rooted FIFO, an interrupt mask, `destroy-thread`; TLS area 3802 slots from #x130. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D136 | Immutable weak cells and cancellable zero-argument finalizers on a Lisp worker. | [core-runtime.md](decisions/core-runtime.md) |
+| D137 | Single-level store: persistent named segments at stable virtual addresses, demand-paged directly from a block device. | [storage-and-images.md](decisions/storage-and-images.md#d137-single-level-store) |
+| D138 | Orthogonal arena pager: vacant identity-map slots, journaled pages and cold listener checkpoints. | [storage-and-images.md](decisions/storage-and-images.md#d138-orthogonal-arena-pager) |
+| D139 | Reserve 640 MiB of contiguous DMA space before the nursery on genesis disks. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d139-large-dma-pool) |
 
 ## 3. Retained decisions
 

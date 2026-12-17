@@ -44,7 +44,8 @@ You load your own code in the listener: `compile-file` and `fasload` for native 
   from the boot volume into memory. It records the file's address, length and CRC-32 in
   the **boot information block** (static base + 3392), where the genesis loader finds
   it. A listener disk's kernel also looks for a saved image, `\djos.core`, on every
-  volume the firmware can read (section 6).
+  volume the firmware can read (section 6). If none is staged it checks
+  EFI block devices for a [listener checkpoint](ORTHOGONAL-PERSISTENCE.md#cold-boot-checkpoint-and-resume).
 - **Image**: the heap and the code of every loaded unit, saved by
   `save-lisp-and-die` (section 6).
 
@@ -76,9 +77,14 @@ You load your own code in the listener: `compile-file` and `fasload` for native 
    `DJOS: genesis: <message>` and halts. If the boot volume can't be found or a file on
    it is damaged, the boot says so and the listener starts without the later modules.
 4. **The listener.** It opens the keyboard, mounts the other disks (the data disk at
-   `/data/`) and prompts with `* `.
-5. **The end.** `(quit)` unmounts the disks and prints `DJOS: listener done`; the kernel
-   prints `DJOS: compiled code returned N` and halts.
+   `/data/`), discovers an optional [single-level store](GETTING-STARTED.md#47-persistent-segments-single-level-store)
+   (`DJOS: store: DEVICE, N segments`) and checks for an
+   [orthogonal arena](ORTHOGONAL-PERSISTENCE.md) (`DJOS: SLS: DEVICE, START to END (exclusive)`).
+   It resumes a saved listener evaluation if present, otherwise it prompts
+   with `* `. Store pages are read on first access.
+5. **The end.** `(quit)` syncs the store, unmounts the disks and prints `DJOS: listener done`.
+   Under QEMU it requests firmware shutdown. Otherwise the kernel prints
+   `DJOS: compiled code returned N` and halts.
 
 When an image is staged instead, genesis relinks the image's units and installs its heap
 (`DJOS: genesis: image of N bytes, M units`), and no module is loaded (section 6).
@@ -220,7 +226,7 @@ differently.
 |---------|---------|
 | `DJOS: warm bundle staged from the boot volume, N bytes` | The UEFI stage found `\warm.bundle` (the initrd) |
 | `DJOS: the image is a section of this kernel's own file` | An executable image: the kernel boots the image inside it |
-| `DJOS: image staged, N bytes` | The UEFI stage found `\djos.core` on a volume, or in the kernel's own file |
+| `DJOS: image staged, N bytes` | The UEFI stage found a filesystem image, an embedded image or an arena listener checkpoint |
 | `DJOS: starting the image's own kernel` | The image was saved under another kernel; this one starts it, and it boots the image |
 | `DJOS: the image's kernel did not start` | The firmware refused it; this kernel goes on |
 | `DJOS: genesis: initrd of N bytes, M files` | The genesis loader found the initrd |
@@ -234,6 +240,7 @@ differently.
 | `DJOS: genesis: image of N bytes, M units` | The staged bundle is an image; genesis relinks its units and installs its heap |
 | `DJOS: genesis: heap moved by C (conses) and V (vectors) bytes, code by K` | How far the installed heap's two halves and the first unit's code lie from where they were saved |
 | `DJOS: image started` | The image's heap is installed; its toplevel runs next |
+| `DJOS: checkpoint restored` | The saved listener stack is running again. The Hyper-V launcher reports elapsed time since `Start-VM` on the serial console. |
 | `DJOS: mounted DEVICE (LABEL, N MiB) at PATH` | The listener mounted a volume; `, read-only: REASON` says why it can't write |
 | `DJOS: mounting the disks: <message>` | Mounting failed; the listener starts without the volume |
 | `DJOS listener: ...; (quit) leaves.` | The listener is ready |

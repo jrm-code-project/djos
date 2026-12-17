@@ -167,6 +167,7 @@ no live region maps (a destroyed region, a guard page).  SBCL's name.")
             (memory-region-live r))))
 
 (defvar *regions* '() "The live regions.")
+(defvar *store-base* nil "When mounted, the single-level store owns the window from here up.")
 (defvar *region-next* :unknown "The window's first address no region has used yet.")
 (defvar *region-free* '() "Released ranges of the window, (address . pages), by address.")
 (defvar *regions-mutex* (make-mutex :name "memory regions")
@@ -199,7 +200,8 @@ no live region maps (a destroyed region, a guard page).  SBCL's name.")
                  (setf (car free) (+ address (* pages +region-page+))
                        (cdr free) (- (cdr free) pages)))
              address))
-          ((<= (+ *region-next* (* pages +region-page+)) (+ (region-window-base) (region-window-bytes)))
+          ((<= (+ *region-next* (* pages +region-page+))
+               (or *store-base* (+ (region-window-base) (region-window-bytes))))
            (prog1 *region-next* (setq *region-next* (+ *region-next* (* pages +region-page+)))))
           (t nil))))
 
@@ -446,6 +448,10 @@ then given that protection."
   "Called by the kernel, in the faulting thread, for a page fault in the region window (static root
 slot 14; D73): returns when the fault is answered, and the access runs again; else signals the
 MEMORY-FAULT-ERROR.  CODE is the page fault's error code."
+  (when (and (< address (region-window-base)) (handle-sls-page-fault address code))
+    (return-from %region-fault nil))
+  (when (and *store-base* (>= address *store-base*) (store-fault address code))
+    (return-from %region-fault nil))
   (let* ((region (find-if (lambda (r) (and (memory-region-live r)
                                            (<= (memory-region-address r) address)
                                            (< address (+ (memory-region-address r)

@@ -27,7 +27,8 @@
   :license "MIT"
   :depends-on ("djos-clc" "djos-kernel" "djos-disk" "fiveam")
   :components
-  ((:module "clc"
+  ((:module "clc-runtime" :components ((:file "sha256")))
+   (:module "clc" :depends-on ("clc-runtime")
     :components ((:file "clc-test")
                  (:file "thread-tests" :depends-on ("clc-test"))
                  (:file "clc-selfhost" :depends-on ("clc-test"))

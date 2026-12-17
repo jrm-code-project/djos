@@ -107,7 +107,7 @@ at zero, alias DJOS-LAP to LAP and emit macro definitions for target loading."
   `(progn (in-package "DJOS-CL-USER")
           (djos-system::run-initrd-script ,name)))
 
-(defparameter *selfhost-dma-pool-bytes* (* 128 1024 1024)
+(defparameter *selfhost-dma-pool-bytes* djos-kernel::+dma-pool-bytes+
   "The DMA pool of the kernel SELFHOST-BOOT boots on the genesis path.")
 
 (defun selfhost-boot (script &key (timeout 3600) extra-files (expect "DJOS: compiled code returned"))

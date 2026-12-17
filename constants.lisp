@@ -33,6 +33,11 @@
            "+SAVED-HEAP-GENERATION+"
            "+ARENA-BASE+" "+STATIC-BASE+" "+NIL-ADDRESS+" "+NIL-DESCRIPTOR+" "+T-ADDRESS+" "+T-DESCRIPTOR+" "+STATIC-SIZE+" "+IMMOBILE-SIZE+" "+PHYS-MAP-BASE+"
            "+REGION-BASE+" "+CODE-ALIAS-BASE+" "+REGION-WINDOW-BYTES+" "+ENTRY-AREA-BASE+"
+           "+SLS-BASE+" "+SLS-TOTAL-BYTES+" "+SLS-SUPERBLOCK-BYTES+" "+SLS-TRACKED+"
+           "+SLS-SB-MAGIC+" "+SLS-SB-GEN+" "+SLS-SB-PAGES+" "+SLS-SB-RSP+"
+           "+SLS-SB-CR3+" "+SLS-SB-STATIC+" "+SLS-SB-IMMOBILE+" "+SLS-SB-CARDS+"
+           "+SLS-SB-LOG+" "+SLS-SB-HASH+" "SLS-INITIAL-HEADER" "SLS-PAGE-LBA"
+           "+SLS-RESUME-SECTOR+" "+SLS-RESUME-MAGIC+" "+SLS-IMAGE-LBA+" "+SLS-IMAGE-SECTORS+"
            "+THREAD-BLOCK-BYTES+" "+THREAD-HEADER-BYTES+"
            "+TCB-PSEUDO-ATOMIC-DEPTH-OFFSET+" "+TCB-INTERRUPT-PENDING-OFFSET+"
            "+TCB-INTERRUPT-QUEUE-OFFSET+" "+TCB-INTERRUPTED-STATE-OFFSET+"
@@ -44,6 +49,7 @@
            ;; the layouts the kernel, the compilers and the runtime share
            "*STATIC-FIELDS*" "STATIC-OFFSET" "STATIC-ADDRESS" "*STATIC-ROOTS*" "STATIC-ROOT" "STATIC-ROOT-ADDRESS"
            "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*KEYBOARD-LAYOUTS*" "KEYMAP-BYTES" "KEYMAP-OCTETS" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
+           "*BOOT-PHASES*" "BOOT-STAMP-ADDRESS"
            "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
            "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+" "+FRAME-SIGRETURN+"
            "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-DEVICE+" "+PTE-OWNED+" "+PTE-REGION+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+" "+THREAD-STACK-BYTES+" "+STACK-SOFT-LIMIT-BYTES+" "+STACK-HANDLER-LIMIT-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+"
@@ -134,6 +140,43 @@
 (defconstant +gen-pseudo-static+ #xFF)
 (defconstant +saved-heap-generation+ 5)
 (defconstant +arena-base+ #x10000000)
+(defconstant +sls-base+ +arena-base+)
+(defconstant +sls-total-bytes+ (* 500 1024 1024 1024))
+(defconstant +sls-superblock-bytes+ +page-bytes+)
+(defconstant +sls-tracked+ #x200 "Bit 9 on a non-present SLS leaf without a resident frame.")
+(defconstant +sls-sb-magic+ 0)
+(defconstant +sls-sb-gen+ #x10)
+(defconstant +sls-sb-pages+ #x18)
+(defconstant +sls-sb-rsp+ #x20)
+(defconstant +sls-sb-cr3+ #x28)
+(defconstant +sls-sb-static+ #x30)
+(defconstant +sls-sb-immobile+ #x38)
+(defconstant +sls-sb-cards+ #x40)
+(defconstant +sls-sb-log+ #x48)
+(defconstant +sls-sb-hash+ #x50)
+(defconstant +sls-resume-sector+ 8)
+(defconstant +sls-resume-magic+ #x314D5352534F4A44) ; DJOSRSM1
+(defconstant +sls-image-lba+ (* 320 2048))
+(defconstant +sls-image-sectors+ (* 192 2048))
+
+(defun sls-page-lba (address)
+  "First 512-byte sector of the hardware page containing ADDRESS, excluding the anchor."
+  (unless (<= +sls-base+ address (1- (+ +sls-base+ +sls-total-bytes+)))
+    (error "Outside the SLS arena: ~S" address))
+  (ash (+ +sls-superblock-bytes+ (logandc2 (- address +sls-base+) +hw-page-mask+)) -9))
+
+(defun sls-initial-header (bytes)
+  "Generation zero for a BYTES-byte whole disk. No saved CPU or commit hash yet."
+  (unless (and (<= (+ +sls-superblock-bytes+ +hw-page-bytes+) bytes +sls-total-bytes+)
+               (zerop (mod bytes +hw-page-bytes+)))
+    (error "Invalid SLS disk capacity: ~S" bytes))
+  (let ((header (make-array +sls-superblock-bytes+ :element-type '(unsigned-byte 8) :initial-element 0))
+        (pages (ash (- bytes +sls-superblock-bytes+) (- +hw-page-shift+))))
+    ;; The proposed ASCII signature is 18 bytes; keep the generation at #x10.
+    (replace header (map 'vector #'char-code "DJOS-ORTHOGONAL-") :start1 +sls-sb-magic+)
+    (replace header (map 'vector #'char-code "V1") :start1 (+ +sls-sb-hash+ 32))
+    (dotimes (i 8 header)
+      (setf (aref header (+ +sls-sb-pages+ i)) (ldb (byte 8 (* 8 i)) pages)))))
 (defconstant +static-size+ (* 16 1024 1024))
 ;;; Interim static space (BOOT.md 4): the 16 MiB just below the arena.  NIL's cons-shaped words start at
 ;;; B = base + 16 (a pad word precedes the symbol at B - 8, OBJECT-LAYOUT.md 5); D = B + 7.
@@ -432,12 +475,28 @@ per layout."
     :klock-held-cycles 704               ; TSC cycles it was held, outermost acquisition to release
     :klock-taken-at 712                  ; the TSC when the holder took it
     :tlb-shootdown-cycles 720            ; TSC cycles TLB-SHOOTDOWN took (under the kernel lock)
+    :sls-start 736 :sls-end 744          ; vacant arena interval reserved for SLS faults, else zero
+    :boot-stamps 752                     ; quarter-TSC samples, before interrupt counts at 1024
     :heap-low 728)                       ; 1 while a heap-low signal (HEAP-EXHAUSTED) has been raised and
                                          ; the old generation has not yet ended under its trigger
   "Byte offsets of the interrupt state block's fields.")
 
 (defun interrupt-offset (field)
   (field-offset *interrupt-fields* field "interrupt"))
+
+(defparameter *boot-phases*
+  '(:entry :firmware-setup :stage-initrd :find-file-image :find-checkpoint :read-checkpoint
+    :check-checkpoint :exit-boot-services :boot-info :bundle-crc :image-crc :memory-and-tables :kernel-startup :genesis
+    :verify-image-crc :check-staged-image :check-bundle :initrd-modules :find-boot-volume :volume-modules
+    :check-image-frames :relink-units :install-heap :reset-boot-state
+    :listener-start :hypervisor :vmbus :console :mount-disks :mount-stores :quicklisp :listener-ready :restore-stack)
+  "Ordered boot milestones. Zero samples denote skipped stages. The first eight start on the EFI stack.")
+
+(defun boot-stamp-address (phase)
+  "Address of PHASE's per-boot sample outside the restored heap."
+  (let ((offset (+ (interrupt-offset :boot-stamps) (* 8 (position phase *boot-phases*)))))
+    (unless (< offset 1024) (error "Boot timestamps overlap interrupt counters"))
+    (+ (static-address :interrupt-state) offset)))
 
 (defconstant +device-vector-start+ 48
   "The first device vector (OS.md 4.1).  #x30 itself is Hyper-V's SINT2 (vmbus.lisp, system.lisp),

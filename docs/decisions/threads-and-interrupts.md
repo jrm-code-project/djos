@@ -2551,3 +2551,15 @@ The stub pushes `interrupt-rip`, the flags and volatile registers, saves the 2 K
 **Users.** `destroy-thread` throws to the worker's catch in `run-thread`, so cleanup forms run. Mutex acquisition stays masked until release is protected; condition waits install the retake before release. FASL linking (not user toplevel execution), program output and finalizer registry edits use masked mutexes. The Bordeaux-Threads ports use asynchronous delivery; `check-interrupts` is a compatibility no-op.
 
 Checked by CLC-QEMU `thread-interrupts` (sleep, condition wait, order, a finished thread, a consing loop, mask, `destroy-thread` cleanup) and `thread-interrupts-smp` (four CPUs, 900 interrupts with consing handlers through collections, `gc-verify`).
+
+## D139. Large DMA pool
+
+The low boot heap ends at static space (240 MiB). A pool that cannot fit
+even in that entire interval instead starts at `+arena-base+` (256 MiB),
+rounded in size to whole 2 MiB pages. The default is 640 MiB, leaving
+headroom for linked code and boot allocations above the 500 MiB target.
+The nursery starts at 896 MiB; the generation sizes and both card-table
+biases use that start. Static addresses and the SLS base do not move.
+Code stays within REL32 reach of the boot thunks. Insufficient contiguous
+RAM stops boot rather than reducing this reservation. Small test kernels
+with explicit smaller pools retain D118's boot-heap allocation.

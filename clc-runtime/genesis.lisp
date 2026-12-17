@@ -253,6 +253,7 @@ skips them).  Returns the number of modules.  When the staged bundle is an image
 (%GENESIS-RESTORE) and returns what its startup returns.  When the kernel also staged an image found
 on a volume (flags bit 1, D67), boots that if it can (GENESIS-IMAGE-PROBLEM); otherwise says why
 and loads the initrd."
+  (%genesis-set-word #.(djos-constants:boot-stamp-address :genesis) (read-tsc))
   (let ((info (boot-info-address)))
     (if (%genesis-bytes= info "DJOSBOOT") nil (genesis-fail "no boot information block"))
     (let ((flags (%genesis-word (%fx+ info 40)))
@@ -266,6 +267,7 @@ and loads the initrd."
               (if (%fx= (%kernel-crc32 base length) (%mem-ref32 (%fx+ info 32)))
                   nil
                   (genesis-fail "the staged bundle fails its CRC-32"))
+              (%genesis-set-word #.(djos-constants:boot-stamp-address :check-bundle) (read-tsc))
               (if (if (%genesis-bytes= base "LFB1") (%genesis-bytes= (%fx+ base #.djos-constants:+lfb-header-bytes+) "DJOSCORE") nil)
                   (%genesis-restore base length scratch)
                   (%genesis-load-initrd base length scratch))))))))
@@ -276,9 +278,13 @@ and loads the initrd."
   ;; +72 CRC-32) can boot; otherwise says why not
   (let* ((base (%genesis-word (%fx+ info 56)))
          (length (%genesis-word (%fx+ info 64)))
-         (problem (if (%fx= (%kernel-crc32 base length) (%mem-ref32 (%fx+ info 72)))
+         (crc (%kernel-crc32 base length))
+         (problem (progn
+                    (%genesis-set-word #.(djos-constants:boot-stamp-address :verify-image-crc) (read-tsc))
+                    (if (%fx= crc (%mem-ref32 (%fx+ info 72)))
                       (genesis-image-problem base length)
-                      "it fails its CRC-32")))
+                      "it fails its CRC-32"))))
+    (%genesis-set-word #.(djos-constants:boot-stamp-address :check-staged-image) (read-tsc))
     (if problem
         (progn (bootstrap-write-string "DJOS: genesis: not booting the image staged from a volume: ")
                (bootstrap-write-string problem)
@@ -397,6 +403,7 @@ its heap (relocated: by each heap half's move, and by each member's for pointers
 up its TLS counter and makes the collection count larger than any the image saw (address-hashed tables
 rehash), then calls its startup function, static root slot 13, and returns its value."
   (let ((header (%fx+ base #.djos-constants:+lfb-header-bytes+)) (p base) (problem (genesis-image-problem base length)))
+    (%genesis-set-word #.(djos-constants:boot-stamp-address :check-image-frames) (read-tsc))
     (if problem
         (progn (bootstrap-write-string "DJOS: genesis: the image cannot boot: ")
                (bootstrap-write-string problem)
@@ -446,6 +453,7 @@ rehash), then calls its startup function, static root slot 13, and returns its v
                (setq p (%fx+ (%fx+ p #.djos-constants:+lfb-header-bytes+) size))
                (setq i (%fx+ i 1))
                (go unit))))
+      (%genesis-set-word #.(djos-constants:boot-stamp-address :relink-units) (read-tsc))
       (bootstrap-write-string "DJOS: genesis: image of ")
       (write-fixnum length)
       (bootstrap-write-string " bytes, ")
@@ -453,6 +461,7 @@ rehash), then calls its startup function, static root slot 13, and returns its v
       (bootstrap-write-string " units")
       (bootstrap-write-char #\Newline)
       (if (%fx= (%image-install base) 0) nil (genesis-fail "generation 3 has no room for the image"))
+      (%genesis-set-word #.(djos-constants:boot-stamp-address :install-heap) (read-tsc))
       ;; how far the heap's halves moved (the kernel's image cells 8 and 9) and the first unit's code
       (bootstrap-write-string "DJOS: genesis: heap moved by ")
       (write-fixnum (%genesis-word (%fx+ static #.(+ (djos-constants:static-offset :image-scratch) 64))))

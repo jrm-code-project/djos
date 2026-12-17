@@ -25,8 +25,8 @@
 # OVMF_VARS=/path/to/OVMF_VARS.fd for its variable store), and QEMU=... for another
 # qemu-system-x86_64.  The data disk (DATA-DISK.md) is created when missing and attached as a
 # virtio-blk device; the listener mounts its FAT32 volume at /data/.  A virtio-net NIC on QEMU's
-# user network is attached, for (network-start).  (quit) ends the listener and the machine halts:
-# close the window; (reboot) resets it, which ends QEMU (-no-reboot).
+# user network is attached, for (network-start).  (quit) unmounts the disks and powers off QEMU;
+# (reboot) resets it, which ends QEMU (-no-reboot).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 image="$here/build/genesis/djos-genesis.img"

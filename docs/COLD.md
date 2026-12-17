@@ -514,7 +514,7 @@ runs).
 
 **The genesis disk.** `build.lisp` writes `build/genesis/djos-genesis.img`
 and `djos-genesis.vhdx` (`build-genesis-disk!`, `clc-genesis.lisp`), a
-GPT/FAT32 disk. Its ESP holds the genesis kernel (128 MiB DMA pool) and
+GPT/FAT32 disk. Its ESP holds the genesis kernel (640 MiB DMA pool, D139) and
 `\warm.bundle`, an initrd of:
 
 - the runtime modules;

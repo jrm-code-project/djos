@@ -395,13 +395,28 @@ the base and extension case bits."
           (when (plusp (length part)) (push part parts)))
         (if slash (next (+ slash 1)) (nreverse parts))))))
 
+(defvar *boot-directories* nil
+  "Read-only directory snapshots shared only while loading the boot volume's modules.")
+
+(defun directory-for-lookup (v cluster)
+  "Return directory bytes, chain and parsed entries. During boot, read and decode
+each immutable directory once rather than once per module."
+  (let* ((key (and *boot-directories* (fat-volume-read-only v) (cons v cluster)))
+         (cached (and key (gethash key *boot-directories*))))
+    (if cached
+        (values-list cached)
+        (multiple-value-bind (bytes chain) (read-directory v cluster)
+          (let ((entries (parse-directory bytes)))
+            (when key (setf (gethash key *boot-directories*) (list bytes chain entries)))
+            (values bytes chain entries))))))
+
 (defun find-dirent (v cluster name)
   "The entry named NAME (without regard to case) in the directory at CLUSTER, or NIL; then the
 directory's bytes and chain."
-  (multiple-value-bind (bytes chain) (read-directory v cluster)
+  (multiple-value-bind (bytes chain entries) (directory-for-lookup v cluster)
     (values (find-if (lambda (e) (or (string-equal (dirent-name e) name)
                                      (string-equal (short-display-name bytes (dirent-offset e)) name)))
-                     (parse-directory bytes))
+                     entries)
             bytes chain)))
 
 (defun resolve-directory (v parts)
@@ -1048,14 +1063,18 @@ would name it (/boot/lfs.fasl).  Finds the volume holding the first one (BOOT-VO
 reads each, checks it and links and runs it as genesis does an initrd module (its code and object in
 the DMA pool, recorded in the unit table).  Returns the number of modules loaded; when the volume or
 a file is missing or damaged it says so and loads no more."
-  (let ((point (and files (boot-volume-find (first files)))) (loaded 0))
+  (%mem-set64 #.(djos-constants:boot-stamp-address :initrd-modules) (read-tsc))
+  (let* ((*boot-directories* (make-hash-table :test 'equal))
+         (point (and files (boot-volume-find (first files))))
+         (loaded 0))
+    (%mem-set64 #.(djos-constants:boot-stamp-address :find-boot-volume) (read-tsc))
     (cond ((null files) 0)
           ((null point)
            (format t "~&DJOS: boot volume: not found (no FAT32 volume holds ~A); ~D modules not loaded~%"
                    (first (first files)) (length files))
            0)
           (t (format t "~&DJOS: boot volume at ~A~%" point)
-             (dolist (file files loaded)
+             (dolist (file files)
                (destructuring-bind (name length crc) file
                  (let* ((key (concatenate 'string (string-right-trim "/" point) name))
                         (bytes (ignore-errors (file-read-range key 0 length))))
@@ -1071,7 +1090,9 @@ a file is missing or damaged it says so and loads no more."
                      (setq bytes nil)
                      (genesis-load-module data length scratch))
                    (format t "~&DJOS: fasloaded ~A, ~D bytes~%" key length)
-                   (setq loaded (+ loaded 1)))))))))
+                   (setq loaded (+ loaded 1)))))
+             (%mem-set64 #.(djos-constants:boot-stamp-address :volume-modules) (read-tsc))
+             loaded))))
 
 ;;; ---- boot disks (D99): a GPT with one EFI System Partition holding an empty FAT32 volume, and
 ;;; the image-only disk written on it

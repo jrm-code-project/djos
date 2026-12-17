@@ -618,9 +618,10 @@ result is a fixnum or NIL. Addresses are physical, which the identity map below
 
 `kernel-test.lisp` (`driver-primitives`) tests them in QEMU. Values are
 fixnums (62 bits of magnitude); a 64-bit register whose bit 63 matters is
-handled as two 32-bit halves. The DMA pool is reserved from the boot heap at
-boot in every kernel, unless it would overlap static space or the arena
-region; a resumed guard restores the stack but not argument registers, so
+handled as two 32-bit halves. Genesis disks reserve 640 MiB of contiguous
+DMA space between static space and the nursery (D139). Small test kernels
+can instead reserve a smaller pool in the boot heap (D118).
+A resumed guard restores the stack but not argument registers, so
 code after a `guard-set` must keep its state on the stack.
 
 ## 11. Steps

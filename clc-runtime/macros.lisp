@@ -464,7 +464,7 @@ the accessing form."
                      (body (rest more)))
                 ;; a full setf expansion: one store variable per STORE-VARS (CLHS DEFSETF); the body
                 ;; is in an implicit block named ACCESS-FN
-                (multiple-value-bind (decls forms) (split-body body)
+                (multiple-value-bind (decls forms) (split-body body t)
                   `(define-setf-expansion-function
                     ',access-fn
                     (lambda (place ,env-var)

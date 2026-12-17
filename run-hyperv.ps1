@@ -7,6 +7,9 @@
 #                                 and the VM is turned off
 #   .\run-hyperv.ps1 -Window      also open the VM window (vmconnect): screen, keyboard and mouse
 #   .\run-hyperv.ps1 -Build       rebuild first
+#   .\run-hyperv.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store
+#   .\run-hyperv.ps1 -Suspend     save the running VM, including CPU, RAM and virtual devices
+#   .\run-hyperv.ps1 -Resume      continue a saved VM without replacing or reattaching any disks
 #   .\run-hyperv.ps1 -Quicklisp -Network   boot the Quicklisp disk instead
 #                                 (djos-genesis-quicklisp.vhdx): the listener with ASDF and Quicklisp
 #                                 loaded; with -Network, (network-start) then (ql:quickload ...)
@@ -45,7 +48,7 @@
 # build\hyperv\ on every start.
 param(
     [string]$Name = 'DJOS',
-    [int]$MemoryMB = 2048,
+    [int]$MemoryMB = 8192,
     [switch]$Build,
     [switch]$Genesis,
     [switch]$SelfHost,
@@ -53,12 +56,15 @@ param(
     [switch]$Network,
     [string]$Switch = 'Default Switch',
     [switch]$Attach,
+    [switch]$Suspend,
+    [switch]$Resume,
     [switch]$Remove,
     [switch]$Window,
     [switch]$NoWindow,      # the default now; still accepted
     [switch]$NoConsole,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
+    [string]$StoreDisk,
     [switch]$MountData,
     [switch]$DismountData,
     [switch]$ResetDataDisk
@@ -77,6 +83,14 @@ $pipeName = "$Name-com1"
 $DataDisk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDisk)
 $useData = -not ($NoDataDisk -or $Remove -or $Attach)
 $dataOnly = $MountData -or $DismountData -or $ResetDataDisk
+$savedState = $Suspend -or $Resume
+if ($savedState) {
+    $allowed = if ($Suspend) { 'Name','Suspend' } else { 'Name','Resume','Window','NoWindow','NoConsole' }
+    foreach ($key in $PSBoundParameters.Keys) {
+        if ($key -notin $allowed) { throw "Saved-state operations cannot be combined with -$key" }
+    }
+    $useData = $false
+}
 
 function New-DataDisk {
     $lispPath = $DataDisk -replace '\\', '/'
@@ -107,10 +121,11 @@ function Dismount-DataDisk([switch]$Quiet) {
     return $false
 }
 
-function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [string]$EndPattern = '') {
+function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [string]$EndPattern = '',
+                               [Diagnostics.Stopwatch]$BootTimer) {
     # Relays this console to the VM's COM1 pipe until the VM goes away or Ctrl+] is pressed.  With
     # redirected input (scripts, tests), each input line is sent followed by CR once the output ends
-    # in a prompt ("> "), since the firmware reads and drops what arrives while it boots; the relay
+    # in a prompt ("* "), since the firmware reads and drops what arrives while it boots; the relay
     # then ends when the pipe does.  With EndPattern, a regex, the relay also ends once the output
     # has matched it and then stayed quiet for a second; it returns $true then, $false otherwise.
     $pipe = [System.IO.Pipes.NamedPipeClientStream]::new('.', $PipeName,
@@ -135,7 +150,7 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
         foreach ($byte in $bytes) {
             $pipe.Write([byte[]]@($byte), 0, 1)
             $pipe.Flush()
-            if ($bytes.Length -gt 1) { Start-Sleep -Milliseconds 2 }
+            if ($bytes.Length -gt 1) { Start-Sleep -Milliseconds 10 }
         }
     }
     try {
@@ -149,14 +164,32 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
                 $text = [System.Text.Encoding]::GetEncoding(28591).GetString($buffer, 0, $count)
                 $tail = ($tail + $text)
                 if ($tail.Length -gt 16) { $tail = $tail.Substring($tail.Length - 16) }
-                # form feed (the OS's clear) becomes the terminal's clear-screen sequence
-                [Console]::Out.Write(($text -replace "`f", "$([char]27)[2J$([char]27)[H"))
                 $read = $pipe.ReadAsync($buffer, 0, $buffer.Length)
                 if ($EndPattern) {
                     $log = $log + $text
                     if ($log.Length -gt 4096) { $log = $log.Substring($log.Length - 4096) }
                     if ($ended -or $log -match $EndPattern) { $ended = [DateTime]::Now }
+                    if ($BootTimer) {
+                        if ($log -match 'DJOS: checkpoint restored\r?\n') {
+                            $BootTimer.Stop()
+                            $after = $log.LastIndexOf($Matches[0]) + $Matches[0].Length
+                            $message = "Boot to checkpoint restore: {0:F3} s`r`n" -f $BootTimer.Elapsed.TotalSeconds
+                            $text = $text.Insert($text.Length - ($log.Length - $after), $message)
+                            $BootTimer = $null
+                        } elseif ($log.Contains('DJOS listener:')) {
+                            $BootTimer = $null
+                        } elseif ($tail.EndsWith("`n* ") -and $log.Contains('DJOS: image started') -and $log.Contains('DJOS: SLS:')) {
+                            # Older checkpoints contain their own runtime with no restore marker.
+                            $BootTimer.Stop()
+                            $message = "Boot to restored REPL: {0:F3} s`r`n" -f $BootTimer.Elapsed.TotalSeconds
+                            if ($text.Length -ge 2) { $text = $text.Insert($text.Length - 2, $message) }
+                            else { $text = "`r`n$message* " }
+                            $BootTimer = $null
+                        }
+                    }
                 }
+                # form feed (the OS's clear) becomes the terminal's clear-screen sequence
+                [Console]::Out.Write(($text -replace "`f", "$([char]27)[2J$([char]27)[H"))
             }
             if ($ended -and ([DateTime]::Now - $ended).TotalSeconds -ge 1) { return $true }
             if ($redirected) {
@@ -164,7 +197,11 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
                 if ($tail.EndsWith('] ') -or $tail.EndsWith("`n* ")) {
                     $tail = ''
                     $text = [Console]::In.ReadLine()
-                    if ($null -ne $text) { & $send ([System.Text.Encoding]::GetEncoding(28591).GetBytes($text + "`r")) }
+                    if ($null -ne $text) {
+                        # The prompt can reach COM1 before the guest starts polling input.
+                        Start-Sleep -Milliseconds 300
+                        & $send ([System.Text.Encoding]::GetEncoding(28591).GetBytes($text + "`r"))
+                    }
                 }
             } elseif ([Console]::KeyAvailable) {
                 $busy = $true
@@ -186,13 +223,25 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
     return $false
 }
 
+function Connect-Listener([Diagnostics.Stopwatch]$BootTimer) {
+    if ($Window -and -not $NoWindow) { Start-Process vmconnect.exe -ArgumentList 'localhost', $Name }
+    if (-not $NoConsole) {
+        # Wait for a complete genesis line: COM1 can split a progress message right after the prefix.
+        $end = 'compiled code returned -?\d+\r?\n|PANIC|DJOS: genesis: (?!initrd of|image of|heap moved by|not booting)[^\r\n]+\r?\n|saved image .*\r?\n|CLC error|UEFI call failed|arena exhausted|no conventional memory region'
+        if (Connect-SerialConsole $pipeName -EndPattern $end -BootTimer $BootTimer) {
+            Stop-VM -Name $Name -TurnOff -Force
+            Write-Host "The boot has finished; VM $Name turned off." -ForegroundColor DarkGray
+        }
+    }
+}
+
 if ($Attach) {
     $null = Connect-SerialConsole $pipeName
     return
 }
 
 # Build as the invoking user (SBCL and Quicklisp are theirs), before any elevation.
-if (-not $Remove -and -not $dataOnly -and ($Build -or -not (Test-Path $image))) {
+if (-not $savedState -and -not $Remove -and -not $dataOnly -and ($Build -or -not (Test-Path $image))) {
     sbcl --noinform --non-interactive --load (Join-Path $PSScriptRoot 'build.lisp')
     if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 }
@@ -218,6 +267,26 @@ catch {
 }
 
 $vm = Get-VM -Name $Name -ErrorAction SilentlyContinue
+if ($savedState) {
+    if (-not $vm -or @($vm).Count -ne 1 -or $vm.Name -ne $Name -or
+        -not (Get-VMHardDiskDrive -VM $vm | Where-Object { $_.Path -eq $disk })) {
+        throw "No DJOS launcher VM named $Name with boot disk $disk"
+    }
+    if ($Suspend) {
+        if ($vm.State -ne 'Running') { throw "VM $Name is not running" }
+        Save-VM -VM $vm
+        Write-Host "Saved VM $Name. Keep all its disks unchanged until -Resume."
+        return
+    }
+    if ($vm.State -ne 'Saved') { throw "VM $Name has no saved state" }
+    Start-VM -VM $vm
+    Write-Host "Resumed VM $Name."
+    Connect-Listener
+    return
+}
+if ($vm -and $vm.State -eq 'Saved' -and -not $Remove) {
+    throw "VM $Name has saved state. Use -Resume, or -Remove to discard it."
+}
 
 # The data disk on Windows (DATA-DISK.md 3)
 $vmUsesData = $vm -and $vm.State -ne 'Off' -and
@@ -269,24 +338,23 @@ if (-not $vm) {
 Get-VMNetworkAdapter -VMName $Name | Remove-VMNetworkAdapter
 if ($Network) { Add-VMNetworkAdapter -VMName $Name -SwitchName $Switch }
 # DJOS uses one processor and fixed physical addresses (static space at 240 MiB): static memory
-Set-VM -Name $Name -ProcessorCount 1 -StaticMemory -MemoryStartupBytes ($MemoryMB * 1MB) -AutomaticStopAction TurnOff
+Set-VM -Name $Name -ProcessorCount 4 -StaticMemory -MemoryStartupBytes ($MemoryMB * 1MB) -AutomaticStopAction TurnOff
 Set-VMComPort -VMName $Name -Number 1 -Path "\\.\pipe\$pipeName"
 $drive = Add-VMHardDiskDrive -VMName $Name -Path $disk -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 0 -Passthru
 Set-VMFirmware -VMName $Name -EnableSecureBoot Off -FirstBootDevice $drive
 if ($useData) {
     # in place, never copied (DATA-DISK.md 3.2), and never while Windows has it mounted
     $null = Dismount-DataDisk
-    Add-VMHardDiskDrive -VMName $Name -Path $DataDisk -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 1
+    $dataLocation = if ($StoreDisk) { 2 } else { 1 }
+    Add-VMHardDiskDrive -VMName $Name -Path $DataDisk -ControllerType SCSI -ControllerNumber 0 -ControllerLocation $dataLocation
 }
 
+if ($StoreDisk) {
+    $store = Get-VHD -Path $StoreDisk
+    if ($store.Attached) { throw "$StoreDisk is already in use" }
+    Add-VMHardDiskDrive -VMName $Name -Path $store.Path -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 1
+}
+$bootTimer = [Diagnostics.Stopwatch]::StartNew()
 Start-VM -Name $Name
 Write-Host "Started VM $Name ($MemoryMB MiB) from $disk$(if ($useData) { ", data disk $DataDisk" })$(if ($Network) { ", network adapter on '$Switch'" })"
-if ($Window -and -not $NoWindow) { Start-Process vmconnect.exe -ArgumentList 'localhost', $Name }
-if (-not $NoConsole) {
-    # the kernel halts once the listener (or the self-host script) has returned, or on an error
-    $end = 'compiled code returned -?\d+\r?\n|PANIC|genesis: (?!initrd of|image of|not booting)|saved image .*\r?\n|CLC error|UEFI call failed|arena exhausted|no conventional memory region'
-    if (Connect-SerialConsole $pipeName -EndPattern $end) {
-        Stop-VM -Name $Name -TurnOff -Force
-        Write-Host "The boot has finished; VM $Name turned off." -ForegroundColor DarkGray
-    }
-}
+Connect-Listener -BootTimer $bootTimer

@@ -10,6 +10,7 @@
 #                               (network-start), (ql:use-volume "/data/"), then
 #                               (ql:quickload "alexandria") (DECISIONS.md D59, D61)
 #   .\run-qemu.ps1 -NoDataDisk  without the data disk
+#   .\run-qemu.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store
 #   .\run-qemu.ps1 -Cpus 4      give the machine 4 CPUs (default 1): CLC's threads run on all of them
 #                               (DECISIONS.md D45)
 #   .\run-qemu.ps1 -Accel tcg   run on QEMU's emulator instead of the Windows Hypervisor Platform
@@ -25,7 +26,7 @@
 # The window shows the framebuffer console and takes the keyboard (PS/2); the serial console is
 # this terminal in either case, and the listener reads both.  A virtio-net NIC on QEMU's user
 # network is attached, for (network-start) and (ping "10.0.2.2") (D44).  (quit) ends the listener,
-# which unmounts /data/; the machine then halts: close the window.  (reboot) resets it, which ends
+# which unmounts /data/ and powers off QEMU.  (reboot) resets it, which ends
 # QEMU (-no-reboot).
 #
 # The data disk (DATA-DISK.md), data\djos-data.vhdx unless -DataDisk names another, is created when
@@ -40,6 +41,7 @@ param(
     [switch]$Image,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
+    [string]$StoreDisk,
     [int]$MemoryMB = 2048,
     [int]$Cpus = 1,
     [int]$HttpPort = 0,
@@ -95,6 +97,11 @@ if (-not $NoDataDisk) {
         '-drive', "file=$DataDisk,format=$format,if=none,id=data",
         '-device', 'virtio-blk-pci,drive=data,disable-legacy=on'
     )
+}
+if ($StoreDisk) {
+    $StoreDisk = (Get-Item -LiteralPath $StoreDisk).FullName
+    $arguments += @('-drive', "file=$($StoreDisk.Replace(',', ',,')),format=vhdx,if=none,id=store",
+                    '-device', 'virtio-blk-pci,drive=store,disable-legacy=on')
 }
 # a virtio-net NIC on QEMU's user network, for (network-start) and (ping "10.0.2.2") (D44)
 $netdev = if ($HttpPort -gt 0) { "user,id=net0,hostfwd=tcp:127.0.0.1:$HttpPort-:80" } else { 'user,id=net0' }

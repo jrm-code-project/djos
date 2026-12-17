@@ -559,7 +559,7 @@ Taken from the command line in the boot information block (defaults in brackets)
 | `--immobile-size N`       | immobile space bytes [256 MiB]                       |
 | `--control-stack-size N` | thread control stack [4 MiB; thread 0 defaults to 16 MiB] |
 | `--card-bytes N`          | write-barrier card size [512]; fixed at build time unless the compiler agrees (abi hash) |
-| `--dma-pool-size N`       | unmovable, physically contiguous DMA pool (boot heap, outside the arena) for device buffers (OS.md 10.2) [16 MiB] |
+| `--dma-pool-size N`       | unmovable, physically contiguous DMA pool for device buffers and linked code (D139) [640 MiB on genesis disks] |
 | `--nt-drivers`            | enable Windows driver support (WINDRV.md 11) [off]   |
 | `--nt-image-size N`       | foreign region for NT driver images [64 MiB]         |
 | `--nt-pool-size N`        | NT driver pool in static space [32 MiB]              |

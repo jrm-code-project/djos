@@ -45,6 +45,7 @@ restarts (:RESTART) through the firmware.  Does not return, unless a test hook t
   (if *hv-shutdown-hook*
       (funcall *hv-shutdown-hook* kind)
       (progn
+        (when (fboundp 'sync-store!) (funcall 'sync-store!))
         (when (fboundp 'unmount)
           (handler-case (funcall 'unmount)
             (error (e) (format t "~&DJOS: unmounting: ~A~%" e))))

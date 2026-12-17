@@ -5,6 +5,60 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The FAT32 data disk shared with Windows, images as LFB1 bundles restored into a running session,
 and the block devices and FAT32 volumes of the CLC runtime.
 
+## D138. Orthogonal arena pager
+
+The [orthogonal persistence proposal](../ORTHOGONAL-PERSISTENCE.md) starts at
+the live arena base. Preserve the boot identity map: enable D73 faults only
+in vacant GiB slots checked under the kernel lock. Keep the disk separate
+from D137. Its 32 KiB anchor takes 64 sectors; the 16-byte signature prefix
+is at zero and the revision follows the SHA-256 digest. Lazily install
+LBA-bearing non-present leaves and reuse D137's bounded pager. Evictions
+stage into a redo log below the first possible mapping. Flush the log,
+publish the alternate anchor (sector 32), replay to home locations, flush,
+then write clean anchors (sector 0 first). Recovery repeats interrupted
+replay. This is not a machine checkpoint. Hyper-V assigns
+the optional store SCSI 0:1 and moves the data disk to 0:2 when both are present.
+
+`checkpoint!` separately publishes a D65 image in alternating banks via
+sector 8. EFI Block I/O stages it only in the absence of another image.
+Keep the listener's TLS and frames in a scanned vector, frame links relative
+to the listener boundary and return addresses relative to linked units.
+CLC saves dynamic stack bases relative to RBP. After device initialization,
+install the relocated stack and return true to the checkpoint caller.
+This restores one evaluation, not other threads or an atomic page/image pair.
+
+## D137. Single-level store
+
+**Problem.** D72 mappings have transient addresses and read whole files.
+A pointer saved in one segment needs to identify a byte in another after a
+cold boot, without reloading a heap image or mapping files in a particular order.
+
+**Decision.** One dedicated disk per mounted address space. While mounted,
+reserve the top 500 GiB of D70's 512 GiB region window. The lower 12 GiB
+remain available to ordinary regions. Refuse to mount if those allocations
+have already crossed the boundary. Virtual address = window base + 12 GiB +
+logical disk byte offset. Allocate page-aligned extents monotonically with
+one inaccessible page between them; no deletion, resizing or address reuse.
+The disk's identity matters: pointers are not portable between stores.
+
+The first 1024 sectors are metadata. Each 512-byte record holds `DJOSSLS1`
+at 0, its sector number (u32) at 8, address and byte count (u64) at 12 and 20,
+UTF-8 length (u16) at 28, name at 30 and CRC-32 of bytes 0 through 507 at
+508, little-endian. Sector zero describes the whole disk (`store`, reservation
+base and capacity). Up to 1023 append-only records follow; unused sectors and
+unallocated payload start zero. Flush a record before publishing its address.
+Reject invalid checksums, discontinuities and duplicate names at mount.
+
+`clc-runtime/store.lisp` answers D73 data faults under a single pager mutex.
+Only resident pages have bookkeeping. Fill hidden frames from eight sectors,
+track first writes by protection, and revoke write permission with a synchronous
+shootdown before write-back. A FIFO bounds data frames (1024 by default).
+All Lisp threads see the same mapping. `sync-store!` also flushes prior
+evictions; quit, image save and graceful Hyper-V shutdown call it. Rebuild
+the mapping from the disk on listener startup, not from saved page tables.
+This is byte-addressed storage, not a persistent GC heap, an access-control
+boundary, or crash-atomic multi-page updates.
+
 ## D36. A FAT32 data disk shared with Windows (DATA-DISK.md; OS 11, DRIVERS 1/14/15, HAL 11, STRATEGY 3)
 **Problem.** Nothing persists between boots: DJOS has no storage driver, and
 the planned file systems (OS.md 11) are LFS, which Windows cannot read, and a

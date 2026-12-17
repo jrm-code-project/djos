@@ -639,16 +639,40 @@ interrupt bit of its command byte is set.  Without COM1's vector, or a keyboard,
 Nothing is written back first: unmount volumes before."
   (%reset-system 0))
 
+(defvar *listener-frame* nil "The current listener's frame boundary and thread block.")
+(defvar *listener-continuation* nil "A saved listener stack to reinstall after device startup.")
+
+(defun boot-timings ()
+  "Print stage and cumulative times from EFI entry, skipping phases not reached this boot."
+  (let* ((rate (%memory-word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :tsc-per-ms))))
+         (start (%memory-word #.(djos-constants:boot-stamp-address :entry)))
+         (address #.(djos-constants:boot-stamp-address :entry))
+         (previous 0)
+         (*print-base* 10) (*print-radix* nil))
+    (format t "~&DJOS: boot timings (stage / elapsed ~A from EFI entry)~%" (if (zerop rate) "cycles" "us"))
+    (dolist (phase '#.djos-constants:*boot-phases*)
+      (let ((stamp (%memory-word address)))
+        (unless (zerop stamp)
+          (let* ((cycles (* 4 (- stamp start)))
+                 (elapsed (if (zerop rate) cycles (truncate (* cycles 1000) rate))))
+            (format t "~A ~D / ~D~%" phase (- elapsed previous) elapsed)
+            (setq previous elapsed))))
+      (incf address 8))
+    (values)))
+
 (defun listener ()
   "The read-eval-print loop on the console (streams.lisp): reads a form, evaluates it in
 COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An unhandled error enters the
 interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets *, ** and *** and
 +, ++ and +++."
+  (%mem-set64 #.(djos-constants:boot-stamp-address :listener-start) (read-tsc))
   (when (fboundp 'hypervisor-start) (funcall 'hypervisor-start))
   (when (fboundp 'random-initialize) (funcall 'random-initialize))
+  (%mem-set64 #.(djos-constants:boot-stamp-address :hypervisor) (read-tsc))
   (vmbus-keyboard-start)
   ;; Hyper-V's shutdown and heartbeat services (hv-util.lisp, D134)
   (when (fboundp 'hv-util-start) (funcall 'hv-util-start))
+  (%mem-set64 #.(djos-constants:boot-stamp-address :vmbus) (read-tsc))
   ;; DMA remapping where the machine has VT-d (iommu.lisp, D110, D112): devices then reach only the
   ;; DMA pool; silent without a DMAR table
   (when (fboundp 'iommu-start)
@@ -661,15 +685,28 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   (console-enable-input)
   (console-interrupts-start)
   (keyboard-interrupts-start)
+  (%mem-set64 #.(djos-constants:boot-stamp-address :console) (read-tsc))
   ;; the disks' FAT32 volumes (fat.lisp, D50), unmounted again when the listener ends
   (when (fboundp 'mount-disks)
     (handler-case (funcall 'mount-disks)
       (error (e) (format t "~&DJOS: mounting the disks: ~A~%" e))))
+  (%mem-set64 #.(djos-constants:boot-stamp-address :mount-disks) (read-tsc))
+  (when (fboundp 'mount-store)
+    (handler-case (funcall 'mount-store)
+      (error (e) (format t "~&DJOS: mounting the store: ~A~%" e))))
+  (when (fboundp 'discover-sls)
+    (handler-case (funcall 'discover-sls)
+      (error (e) (format t "~&DJOS: mounting SLS: ~A~%" e))))
+  (%mem-set64 #.(djos-constants:boot-stamp-address :mount-stores) (read-tsc))
   ;; Quicklisp, when linked (the listener disk), gets its home and the boot volume's dist indexes
   (let ((boot-setup (and (find-package "QUICKLISP-CLIENT") (find-symbol "BOOT-SETUP" "QUICKLISP-CLIENT"))))
     (when (and boot-setup (fboundp boot-setup))
       (handler-case (funcall boot-setup)
-        (error (e) (format t "~&DJOS: Quicklisp setup: ~A~%" e)))))
+        (error (e) (format t "~&DJOS: Quicklisp setup: ~A~%" e)))
+      (%mem-set64 #.(djos-constants:boot-stamp-address :quicklisp) (read-tsc))))
+  (setq *listener-frame* (cons (%frame-pointer) (%thread-block-address)))
+  (%mem-set64 #.(djos-constants:boot-stamp-address :listener-ready) (read-tsc))
+  (when *listener-continuation* (funcall 'resume-listener))
   (format t "~&DJOS listener: ~A ~A; (quit) leaves.~%" (lisp-implementation-type) (lisp-implementation-version))
   (let ((*package* (find-package "COMMON-LISP-USER")) (eof (list nil)))
     (catch 'tcp-listener-state-quit
@@ -692,11 +729,19 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
               (fresh-line)
               (write-string ";; back in the listener")))
           (next))))
+    (setq *listener-frame* nil)
     (fresh-line)
+    (cond ((fboundp 'store-shutdown!) (funcall 'store-shutdown!))
+          ((fboundp 'sync-store!) (funcall 'sync-store!)))
     (when (fboundp 'unmount)
       (handler-case (funcall 'unmount)
         (error (e) (format t "~&DJOS: unmounting: ~A~%" e))))
     (write-line "DJOS: listener done")
+    ;; WHPX can report the same CPUID signature as Hyper-V. Identify QEMU by its ACPI OEM fields.
+    (let ((fadt (and (fboundp 'acpi-table) (acpi-table "FACP"))))
+      (when (and fadt (string= (%acpi-string (+ fadt 10) 14) "BOCHS BXPC    "))
+        (finish-output)
+        (%reset-system 2)))
     t))
 
 
@@ -710,7 +755,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   "Functions an image calls, in order, when it boots, before its toplevel function.")
 
 (defparameter *boot-state*
-  '((*madt* . :unknown) (*genesis-modules* . 0) (*name-scratch*)
+  '((*madt* . :unknown) (*genesis-modules* . 0) (*name-scratch*) (*listener-frame*)
     (*hv-ready*) (*hypervisor-type* . :bare-metal) (*hypervisor-signature*) (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)
     (*hv-connection* . 0) (*hv-next-gpadl* . 1) (*hv-keyboard*) (*hv-offers*) (*hv-siefp* . 0)
     (*hv-keyboard-rings*) (*vmouse-channel*) (*hv-util-started*) (*vmbus-state* . :unknown) (*keyboard-routed*)
@@ -718,7 +763,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*keystate*) (*scancode-prefix* . 0) (*kernel-input-event-queue*) (*input-bytes*)
     (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*iommu*) (*intx-vectors*)
     (*interface*) (*netvsc-nic*) (*block-devices* . :unknown) (*volumes*) (*lfs-mounts*) (*ntfs-mounts*) (*mounts*)
-    (*wake-words*) (*regions*) (*region-next* . :unknown) (*region-free*) (*mapped-files*) (*framebuffer*) (*processes*) (*open-files*) (*code-names*)
+    (*wake-words*) (*regions*) (*region-next* . :unknown) (*region-free*) (*mapped-files*) (*store-base*) (*store*) (*sls*) (*framebuffer*) (*processes*) (*open-files*) (*code-names*)
     (*console-tty*) (*page-cache*) (*page-cache-count* . 0) (*page-cache-hits* . 0) (*fill-space*)
     (*nt-exports*) (*nt-images*) (*nt-stub-addresses*) (*nt-lisp-exports*) (*nt-stub-regions*)
     (*nt-alien-stacks*) (*nt-pool-free*) (*nt-pool-blocks*) (*nt-pool-regions*) (*nt-devices*)
@@ -737,6 +782,7 @@ that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
     (when (boundp (car entry)) (set (car entry) (cdr entry))))
   (format t "~&DJOS: image started~%")
   (dolist (hook *init-hooks*) (funcall hook))
+  (%mem-set64 #.(djos-constants:boot-stamp-address :reset-boot-state) (read-tsc))
   (funcall toplevel))
 
 (defun frame-header (index length crc)
@@ -810,13 +856,51 @@ distance from it to that section and its length.  The kernel then boots that sec
       (put-u32 out (+ optional 56) (+ core-rva (round-up image-length section-alignment)))
       out)))
 
+(defun image-buffer ()
+  "A binary output buffer for a checkpoint written straight to a block device."
+  (let ((s (make-file-stream)))
+    (setf (file-stream-data s) (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)
+          (file-stream-direction s) :output
+          (stream-etype s) '(unsigned-byte 8)
+          (stream-out s) (lambda (byte) (vector-push-extend byte (file-stream-data s))))
+    s))
+
+(defun %append-image-payload (out source start count)
+  "Append COUNT bytes to the preallocated binary image stream OUT. START is
+an offset in SOURCE's octet data, or a stable non-heap address for NIL.
+Recompute heap pointers inside each bounded pseudo-atomic copy."
+  (let* ((buffer (file-stream-data out))
+         (position (file-stream-position out))
+         (end (+ position count))
+         (target (%octet-data buffer))
+         (data (and source (%octet-data source))))
+    (unless (and target (<= end (array-dimension buffer 0))
+                 (or (null source) (and data (<= 0 start (+ start count) (length source)))))
+      (error "Invalid image payload range"))
+    (let copy ((done 0))
+      (when (< done count)
+        (let ((n (min (- count done) 1048576)))
+          (%lap ((:rdi target) (:rdx (+ position done) :raw) (:rcx n :raw)
+                 (:rsi (+ start done) :raw) (:rax data))
+              nil
+            (add :rdi #.(- 16 djos-constants:+other-lowtag+))
+            (add :rdi :rdx)
+            (cmp :rax #.djos-constants:+nil-descriptor+)
+            (je :copy)
+            (add :rsi :rax)
+            (add :rsi #.(- 16 djos-constants:+other-lowtag+))
+            (:label :copy)
+            (rep (movs :byte)))
+          (copy (+ done n)))))
+    (setf (fill-pointer buffer) end (file-stream-position out) end (file-stream-dirty out) t)))
+
 (defun write-image (pathname heap &optional executable)
   "Writes the raw snapshot to PATHNAME: a header, a frame per heap half, then the object of
 each unit.  When the kernel read its own EFI
 file at boot (boot information version 3, +80 and +88), the image is of version 3 and that file is
 its last frame, so the image boots under the kernel it was saved with (D68); otherwise version 2.
 With EXECUTABLE the file is that kernel's PE file with the image as its last section
-(EXECUTABLE-KERNEL, D100), bootable by itself.  Returns the file's length."
+(EXECUTABLE-KERNEL, D100), bootable by itself. Return the file's length, or the image bytes for NIL."
   (let* ((heap (make-array-header heap (list (%string-length heap)) nil '(unsigned-byte 8) nil nil 0))
          (units (image-units))
          (static (static-space-base))
@@ -858,7 +942,9 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
     (put-u64 header extra (%memory-word (+ static #.(djos-constants:static-offset :tls-next))))
     (put-u64 header (+ extra 8)
               (%memory-word (+ static #.(+ (djos-constants:static-offset :gc-state) djos-constants:+gc-count-offset+))))
-    (with-open-file (out pathname :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+    (with-open-stream (out (if pathname
+                               (open pathname :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+                               (image-buffer)))
       (let ((length (+ #.(* 3 djos-constants:+lfb-header-bytes+) (length header) (- heap-end heap-start)
                        (let ((sum 0)) (dolist (unit units sum) (setq sum (+ sum #.djos-constants:+lfb-header-bytes+ (fourth unit)))))
                        (if (zerop kernel-length) 0 (+ #.djos-constants:+lfb-header-bytes+ kernel-length)))))
@@ -871,28 +957,31 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
                 (setq executable (- (round-up length (little-endian-u32 prefix (+ (little-endian-u32 prefix #x3C) 24 36))) length))
                 (adjust-array (file-stream-data out) (+ (length prefix) length executable))
                 (write-sequence prefix out)))
-            (adjust-array (file-stream-data out) length)))
+            (adjust-array (file-stream-data out) (if pathname length (round-up length 512))
+                          :initial-element 0)))
       (write-sequence (frame-header 0 (length header) (crc32 header)) out)
       (write-sequence header out)
       (flet ((write-half (index start end)
                (write-sequence (frame-header index (- end start) (crc32 heap start end)) out)
-               (write-sequence heap out :start start :end end)))
+               (%append-image-payload out heap start (- end start))))
         (write-half 1 heap-start vectors)
         (write-half 2 vectors heap-end))
       (let ((index 3))
         (dolist (unit units)
           (destructuring-bind (code size object length) unit
             (declare (ignore code size))
-            (write-sequence (frame-header index length (%kernel-crc32 object length)) out)
-            (write-sequence (%memory-bytes object length) out)
+            (let ((entry (+ #.djos-constants:+image-header-bytes+
+                            (* #.djos-constants:+image-member-bytes+ (+ boot (- index 3))))))
+              (write-sequence (frame-header index length (little-endian-u32 header (+ entry 16))) out))
+            (%append-image-payload out nil object length)
             (setq index (+ index 1))))
         (unless (zerop kernel-length)
           (write-sequence (frame-header index kernel-length (%kernel-crc32 kernel kernel-length)) out)
-          (write-sequence (%memory-bytes kernel kernel-length) out)))
+          (%append-image-payload out nil kernel kernel-length)))
       ;; an executable's section padded to the file alignment
       (when executable
         (write-sequence (make-array executable :element-type '(unsigned-byte 8) :initial-element 0) out))
-      (file-length out))))
+      (if pathname (file-length out) (file-stream-data out)))))
 
 (defun save-lisp-and-die (pathname &key (toplevel #'listener) executable)
   "Saves the system as an image at PATHNAME (on a mounted volume) and halts: the heap that survives a
@@ -940,7 +1029,7 @@ Return the selected layout."
     (%mem-set32 (+ (static-space-base) #.(djos-constants:static-offset :console) #.(djos-constants:console-offset :keymap)) index)
     layout))
 
-(import '(cold-boot load-warm-modules fasload fasl-binary-equal listener quit reboot
+(import '(cold-boot boot-timings load-warm-modules fasload fasl-binary-equal listener quit reboot
           save-lisp-and-die *save-hooks* *init-hooks* keyboard-layout set-keyboard-layout
           named-let fold-left fold-right)
         "COMMON-LISP-USER")

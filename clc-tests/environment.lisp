@@ -25,7 +25,10 @@
 (let ((v (vector 1 2 3)) (i 0)) (multf (aref v (incf i)) 10) (list v i))
 (defvar *store* (list 0 0 0))
 (defun store-ref (i) (nth i *store*))
-(defsetf store-ref (i) (value) `(setf (nth ,i *store*) ,value))
+(defsetf store-ref (i) (value)
+  "Set the element at I."
+  (declare (ignorable i value))
+  `(setf (nth ,i *store*) ,value))
 (progn (setf (store-ref 1) 'b) (incf (store-ref 0) 5) *store*)
 (define-setf-expander first-of (x &environment env)
   (multiple-value-bind (temps vals stores setter getter) (get-setf-expansion x env)

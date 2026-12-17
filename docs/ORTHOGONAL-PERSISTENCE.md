@@ -1,0 +1,261 @@
+# Orthogonal persistence in DJOS
+
+**Design:** Joseph Roger Marshall & V. **Target:** x86-64 UEFI, Hyper-V,
+500 GiB fixed VHDX or NVMe. **Status:** experimental arena pager and listener checkpoints
+([D138](decisions/storage-and-images.md#d138-orthogonal-arena-pager)).
+
+The goal is to make RAM a cache for the running Lisp system. A checkpoint
+should preserve the computation, not just its inputs. For example, a thread
+inside a lexical binding should continue after the checkpoint call with that
+binding intact, even after a power cycle.
+
+**`(checkpoint!)` saves the current listener evaluation.** The next cold
+boot can return from that call. `(store-checkpoint!)` saves only store
+pages and metadata. Neither captures other threads or device state. For a
+whole running VM use Hyper-V saved state. The [D137 segment store](SINGLE-LEVEL-STORE.md)
+is a separate disk format.
+
+## Trying the pager
+
+Use an elevated PowerShell with Hyper-V, SBCL and QEMU's `qemu-io.exe`.
+The formatter creates a **new** fixed VHDX and refuses an existing path.
+The optional size is in MiB; omitting it reserves 500 GiB. Use a separate
+disk, not the existing `E:\djos-store.vhdx` if it contains named segments.
+
+```powershell
+sbcl --script .\tools\format-sls.lisp E:\djos-arena.vhdx 8192
+.\run-hyperv.ps1 -Build -NoDataDisk -StoreDisk E:\djos-arena.vhdx
+```
+
+`-NoDataDisk` prevents a saved `/data/djos.core` from supplying an older
+runtime. The boot disk occupies SCSI 0:0 and the store 0:1. If attached
+as well, the data disk occupies 0:2. Only one VM may own the store.
+
+The listener prints hexadecimal bounds, for example on a 2 GiB VM:
+
+```text
+DJOS: SLS: Hyper-V SCSI 13, LUN 1, 100000000 to 20FFF8000 (exclusive)
+```
+
+On a disposable disk **only if the printed range includes this address**,
+write the last byte, discard the resident frames and read it back:
+
+```lisp
+(djos-system::%mem-set8 #x20fff7fff 185)
+(store-checkpoint!)                      ; => 1 on the first commit
+(store-generation)                       ; => 1
+(sync-store! :evict t)
+(djos-system::%mem-ref8 #x20fff7fff) ; => 185
+(quit)
+```
+
+Boot again with the same command without `-Build`. Check the bounds again
+before repeating the read. These are raw memory primitives, not checked
+accessors. An address outside the interval may be live kernel memory.
+The range can shrink if the VM has more physical RAM on the next boot.
+
+## Cold boot, checkpoint and resume
+
+1. **Cold boot.** Use the command above with a newly formatted arena disk.
+   Keep the VM memory size and disk attachments the same on subsequent
+   boots. Attach only one arena disk, and only one you trust: a checkpoint
+   contains executable code. An embedded image or `\djos.core` takes
+   precedence over the arena.
+2. **Checkpoint.** At the listener, evaluate:
+
+   ```lisp
+   (let ((x (list 73)) (*print-base* 16))
+     (if (checkpoint!)
+         (format t "Resumed: ~D~%" (+ (car x) *print-base*))
+         (write-line "Saved")))
+   ```
+
+   Wait for `Saved` before powering off or entering `(quit)`. The call
+   returns `NIL` on the original run. Quitting syncs pages but does not
+   replace the saved evaluation.
+3. **Boot the latest checkpoint.** Start a new VM session normally:
+
+   ```powershell
+   .\run-hyperv.ps1 -NoDataDisk -StoreDisk E:\djos-arena.vhdx
+   ```
+
+   The firmware and kernel run again. After device startup, `checkpoint!`
+   returns `T` in the saved evaluation, which prints `Resumed: 89`. Do not
+   use `-Resume` for this. Each cold boot repeats the saved continuation
+   until another `(checkpoint!)` replaces it or `(discard-checkpoint!)`
+   clears the resume record. Discarding does not erase the image bytes or
+   the arena pages. To bypass recovery without modifying the disk, detach it.
+
+The Hyper-V serial console reports `Boot to checkpoint restore: 9.704 s`
+(example). Timing starts immediately before `Start-VM` and ends when the
+host receives `DJOS: checkpoint restored` from the restored Lisp stack,
+before the saved expression continues. This includes firmware and device
+startup, not building or copying the disk. Older checkpoints carry their
+own runtime without that message. For those, `Boot to restored REPL`
+measures through the first prompt, including any intervening Lisp work.
+
+At the REPL, run **`(boot-timings)`** after a fresh boot, a saved-image
+boot, or a checkpoint restore. Each row gives the time spent since the
+previous row and the cumulative time since entry to the running EFI
+kernel, in microseconds (raw TSC cycles if calibration was unavailable).
+The kernel records timestamps in memory, outside the restored heap.
+Printing the report later does not count towards boot time. Skipped
+stages are omitted. VM startup and firmware before EFI entry are excluded;
+if an image starts its own kernel, timing starts again at that entry.
+Older checkpoints run their own code: use a fresh boot and save a new
+checkpoint to get this command.
+
+| Stages | What they measure |
+| --- | --- |
+| `STAGE-INITRD`, `FIND-FILE-IMAGE`, `FIND-CHECKPOINT`, `READ-CHECKPOINT` | EFI bundle staging, file-image search, store discovery and the actual checkpoint read |
+| `CHECK-CHECKPOINT`, `IMAGE-CRC`, `VERIFY-IMAGE-CRC` | Checking the bank, computing the boot-info checksum and verifying it in genesis |
+| `CHECK-STAGED-IMAGE`, `CHECK-IMAGE-FRAMES` | Image and frame checks at selection and again at restore |
+| `BUNDLE-CRC`, `CHECK-BUNDLE`, `INITRD-MODULES` | Computing the bundle checksum, verifying it and loading initial modules on the cold path |
+| `FIND-BOOT-VOLUME`, `VOLUME-MODULES` | Locating the FAT volume, then reading, checking, linking and running the remaining warm modules |
+| `RELINK-UNITS`, `INSTALL-HEAP`, `RESET-BOOT-STATE` | Relinking saved code, installing and relocating the heap, resetting machine state and running init hooks |
+| `LISTENER-START` through `LISTENER-READY`, `RESTORE-STACK` | Device setup, mounts and Quicklisp, then transfer to the saved evaluation if present |
+
+This is a [Lisp image](SAVE-RESTORE.md) plus one listener stack, not a
+snapshot of RAM. Use it at a quiet point in ordinary Lisp code, outside
+locks, cleanup handlers and foreign calls. Do not depend on open devices,
+other threads, raw stack pointers or nonlocal exits captured by closures.
+Side effects after the checkpoint can run again. Page commits and listener
+image publication are separate: the recovered pages can be newer than the
+saved computation. A power failure does not capture intervening work.
+
+On Hyper-V, a forced VM power-off **after** `checkpoint!` returned and
+during a later `sleep` recovered the checkpoint, not the sleep. This
+checks cold recovery from the fixed VHDX, not a failure during publication
+or a physical host power loss.
+
+The writer runs the save hooks, snapshots the heap and code, writes the
+inactive 192 MiB bank (disk offset 320 or 512 MiB), then flushes before
+publishing and flushing sector 8. This sector contains `DJOSRSM1`, the
+bank index, image byte length and CRC-32 at offsets 8, 12 and 16, and
+the CRC-32 of the first 508 bytes at offset 508. These banks lie above
+the redo log and below the first possible mapped page. A torn descriptor
+or invalid image CRC skips recovery rather than selecting an older bank.
+The checksums detect damage, not forgery.
+
+## Continuing a running computation on Hyper-V
+
+From a second PowerShell, or after detaching the serial terminal with
+Ctrl+], save the running VM. Resume it on the same host:
+
+```powershell
+.\run-hyperv.ps1 -Suspend
+.\run-hyperv.ps1 -Resume
+```
+
+Use the same `-Name` for both if the VM has a nondefault name. Do not
+pass boot options, replace the disks, or attach them elsewhere. Hyper-V
+saves RAM, CPU and virtual device state in **host-managed saved state**,
+not in the arena VHDX. Resume does not run the boot loader or recreate
+the listener. A normal launch refuses to overwrite a saved VM. `-Remove`
+discards it. A saved state is consumed on resume, not a recovery point
+for later power failures. Checkpoint the arena separately for cold recovery.
+
+## Address translation and the anchor
+
+The disk uses 512-byte logical sectors. The first 32 KiB occupy **LBAs 0-63**,
+not 0-7. For address `a`, the first sector of its 4 KiB page is
+`64 + 8 * floor((a - #x10000000) / 4096)`. Capacity includes the anchor.
+For a 500 GiB disk the payload has 131,071,992 pages. The last page ends
+at LBA 1,048,575,999 inclusive.
+
+`constants.lisp` defines these little-endian fields. Sector 0 is the
+primary anchor and sector 32 is the alternate. Generation zero is the
+formatter's initial state, without a digest or alternate. Unused bytes
+must be zero. The proposed 18-byte signature cannot fit before
+the generation at offset 16, so the two revision bytes follow the hash.
+
+| Byte offset | Field |
+|---|---|
+| `00` | 16 ASCII bytes `DJOS-ORTHOGONAL-` |
+| `10` | u64 checkpoint generation |
+| `18` | u64 payload page count |
+| `20`, `28` | reserved u64 saved stack pointer and CR3 |
+| `30`, `38` | reserved u64 static and immobile roots |
+| `40` | reserved u64 card epoch |
+| `48` | u64 redo-log LBA, zero for a clean anchor |
+| `50` | 32-byte SHA-256 of this sector with the digest field zeroed |
+| `70` | ASCII `V1` |
+| `78` | u64 redo record count |
+
+The formatter uses `New-VHD -Fixed` because a fixed-format container can
+still be an NTFS sparse file, which Hyper-V refuses. It writes the anchor
+through the virtual disk, not over the VHDX metadata.
+
+## Faults and write-back
+
+The boot kernel already maps physical memory, firmware, the framebuffer
+and stacks in PML4 slot 0. Static space is **below** `+arena-base+`. Replacing
+all these mappings with non-present entries would also remove memory the
+pager needs to run. `mount-sls` checks the PDPT under the kernel lock and
+publishes only the contiguous unused suffix. An explicit
+`(mount-sls device start end limit)` selects a narrower interval when
+automatic discovery cannot choose a disk. Start is GiB-aligned, end is
+page-aligned and exclusive; limit defaults to 1024 resident pages.
+
+1. Vector 14 in `kernel-tables.lisp` uses `region-fault-check` in
+   `kernel-cpu.lisp`. Only the published interval joins the existing D73
+   dispatch. Stack guards, ring-3 exceptions and kernel faults retain their
+   normal handling.
+2. `handle-sls-page-fault` in `clc-runtime/store.lisp` handles supervisor
+   data accesses. It creates a non-present leaf lazily, with bit 9 set and
+   the first LBA shifted left 12. It checks that coordinate against the
+   address before reading eight sectors through the block driver.
+3. The pager fills a hidden frame before making it readable. A write fault
+   marks it dirty and permits writes. The interrupted instruction retries.
+4. FIFO eviction revokes writes across CPUs, stages dirty data in the redo
+   log, drops the frame and reinstalls the LBA. Reads in the current epoch
+   use staged data when available, not the older home copy.
+
+## Atomic page checkpoints
+
+On an arena disk `store-checkpoint!` and `sync-store!` commit changed pages.
+An unchanged epoch does not advance. A clean quit also syncs. D137's
+named-segment disk uses its own protocol, not this journal. If both disks
+are present, sync covers both but the commits are independent and
+`store-generation` reports D137's generation.
+
+The low disk range corresponding to occupied boot mappings holds the redo
+log at sector 64. Each first write reserves one of 65,536 records (256 MiB
+of changed pages); sync before exceeding this bound. Each record has a
+metadata sector (home LBA, generation, index and CRC-32 of the record with
+its checksum zeroed) and eight data sectors.
+
+1. Under the pager mutex, revoke write permissions and stage remaining
+   dirty frames. Further writes fault and wait. Flush the log.
+2. Write and flush the alternate anchor with the new generation and count.
+   Before publication a reset loses staged changes, not the old home pages.
+3. Replay records to their home LBAs, flush, then write and flush the clean
+   primary and finally the clean alternate. Only then reuse log space.
+4. Mount validates the anchors and finishes interrupted replay before
+   publishing mappings. A damaged committed record stops recovery. After
+   an I/O error during publication, reboot before attempting another commit.
+
+This assumes the device honors flushes. The journal provides recovery,
+not a history of older snapshots or atomicity for arbitrary Lisp code.
+
+## Remaining requirements for a whole-machine checkpoint
+
+The proposed system must move the physical map away from the persistent
+arena and keep the fault path, page tables, emergency stacks and block I/O
+buffers resident. It must then cover static, immobile and dynamic space,
+thread blocks and stacks without making the pager depend on faulting pages.
+
+GC cards alone miss stack writes, raw byte stores and DMA. A checkpoint
+needs independent dirty tracking across GC cycles. Stop mutators at safe
+points, drain I/O, capture every thread's continuation and save CPU extended
+state (`FXSAVE64` alone omits upper AVX lanes). Keep the previous generation's
+pages intact with copy-on-write or a recoverable log, flush, then publish
+and flush an alternate checksummed anchor. Two headers alone cannot undo
+in-place writes. A power cut can recover only a committed epoch.
+
+Cold recovery must validate the selected epoch, rebuild physical translations
+and reinitialize devices before restoring continuations. Saved CR3 values,
+DMA addresses and outstanding hardware requests cannot simply be reused on
+another boot. The acceptance test is a power cycle during a multi-threaded
+computation, with recovery of the last complete epoch even when interrupted
+between commit steps. The current page round-trip test does not prove that.

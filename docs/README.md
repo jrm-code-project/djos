@@ -61,6 +61,8 @@ For Hyper-V, the data disk, real hardware and troubleshooting, see
 |----------|--------|
 | [GETTING-STARTED.md](GETTING-STARTED.md) | Prerequisites, the build, the bootable disks, QEMU (TCG, WHPX, KVM, HVF), Hyper-V, the data disk, tests, troubleshooting |
 | [LOADING.md](LOADING.md) | How the listener disk loads (genesis, warm modules), `compile-file` and `fasload`, the self-host check, saving an image |
+| [SINGLE-LEVEL-STORE.md](SINGLE-LEVEL-STORE.md) | The persistent, demand-paged single-level store: address space, disk format, paging, interface, limits |
+| [ORTHOGONAL-PERSISTENCE.md](ORTHOGONAL-PERSISTENCE.md) | Experimental arena paging, fixed VHDX setup, and what remains for machine resumption |
 
 ### Specification
 

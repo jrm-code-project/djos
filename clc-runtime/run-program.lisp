@@ -46,8 +46,10 @@ included."
                 (cons (make-vma (- +stack-top+ +stack-bytes+) +stack-top+ stack-protection)
                       (append maps interp-maps)))))))
 
-(defun run-program (program &key arguments environment (directory "/") root (wait t) terminal
-                                 (output *standard-output*) (error-output *error-output*))
+(defun run-program (program &key arguments environment (directory "/") root (wait t)
+                                 (terminal nil terminal-supplied?)
+                                 (output *standard-output* output-supplied?)
+                                 (error-output *error-output* error-output-supplied?))
   "Runs PROGRAM, a Linux x86-64 executable (its pathname, or its bytes), in ring 3 with ARGUMENTS
 after argv[0] and ENVIRONMENT (strings \"NAME=value\"), in the working DIRECTORY; what it writes on
 descriptors 1 and 2 goes to OUTPUT and ERROR-OUTPUT.  ROOT, a directory, is the program's \"/\"
@@ -55,8 +57,15 @@ descriptors 1 and 2 goes to OUTPUT and ERROR-OUTPUT.  ROOT, a directory, is the 
 With WAIT (the default), waits for it and returns its exit status, or NIL and the signal when a
 signal ended it; without, returns the PROCESS, for PROCESS-WAIT, PROCESS-KILL and PROCESS-STATUS.
 With TERMINAL, the program holds the console as its terminal (D91): descriptors 0, 1 and 2 are the
-terminal, which it reads what is typed from, and its group is the terminal's foreground."
-  (let* ((path (if (typep program '(or string pathname)) (namestring program) "program"))
+terminal, which it reads what is typed from, and its group is the terminal's foreground.
+TERMINAL defaults to true when the listener calls this (it binds `*debugger-interactive*`), the
+call waits and OUTPUT and ERROR-OUTPUT are not given: Ctrl-C then reaches the program as SIGINT,
+so a program that never reads cannot hold the listener."
+  (let* ((terminal (if terminal-supplied?
+                       terminal
+                       (and *debugger-interactive* wait
+                            (not output-supplied?) (not error-output-supplied?))))
+         (path (if (typep program '(or string pathname)) (namestring program) "program"))
          (root (and root (let ((r (normalize-path (namestring root) "/"))) (and (string/= r "/") r))))
          (exe (if (typep program '(or string pathname)) (normalize-path path "/") path))
          (bytes (cond ((not (typep program '(or string pathname))) program)

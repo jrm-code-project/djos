@@ -134,9 +134,9 @@ DJOS: compiled code returned ...
 The listener evaluates full Common Lisp in `COMMON-LISP-USER`. [LOADING.md](LOADING.md)
 section 4 shows how to compile files there.
 
-`(quit)` ends the listener: it unmounts `/data/` and the machine halts. QEMU keeps
-running after the halt, so close its window (or press Ctrl+C in the terminal when
-headless). `(reboot)` restarts the machine at once, without unmounting the data disk
+`(quit)` syncs the store, unmounts `/data/` and powers off QEMU. The window
+closes or, in headless mode, control returns to the terminal.
+`(reboot)` restarts the machine at once, without unmounting the data disk
 first; the run scripts start QEMU with `-no-reboot`, so under QEMU it ends QEMU.
 
 **Keyboard layout.** QEMU's window and the Hyper-V VM window send key positions, not
@@ -413,6 +413,52 @@ Job control works as in a Linux shell: Ctrl-Z, `jobs`, `fg`, `bg`, `kill %1`.
 program needs for its loader and libraries. Without `:terminal` a program's output goes to
 `*standard-output*` and its input is at end of file. DECISIONS.md D85-D91 have the details.
 
+### 4.7 Persistent segments (single-level store)
+
+This section covers the `DJOSSLS1` named-segment format. For the separate
+experimental arena format on SCSI 0:1, see [Orthogonal persistence](ORTHOGONAL-PERSISTENCE.md).
+Only the arena format supports `(checkpoint!)` to resume a listener evaluation.
+
+Run `(boot-timings)` at the listener to see [stage and cumulative times](ORTHOGONAL-PERSISTENCE.md)
+for this boot, including warm module loading or image and checkpoint restoration.
+
+The Windows launchers can attach a **dedicated** store VHDX alongside the data
+disk. Use one VM at a time. Do not mount it on Windows or pass it as `-DataDisk`.
+Rebuild once after upgrading DJOS.
+
+```powershell
+.\run-qemu.ps1 -StoreDisk E:\djos-store.vhdx
+# or, from an elevated terminal:
+.\run-hyperv.ps1 -StoreDisk E:\djos-store.vhdx
+```
+
+The listener recognizes `DJOSSLS1` and prints `DJOS: store: ...`. No launcher
+creates or formats a disk. Only for a **new, verified all-zero** disk with
+512-byte sectors, identify its index `n` with `(block-devices)`, then run
+`(initialize-store! n)` and `(mount-store n)` once. Initialization checks the
+directory and last sector, not the payload. Never initialize a data disk.
+
+`(store-segments)` lists names, addresses and byte sizes. A name is a
+case-sensitive string; `>` is a naming convention, not a directory operation.
+Supply a positive multiple of 4096 to create a segment or check its existing
+size. The address is shared across Lisp threads. For example, on a new store:
+
+```lisp
+(defparameter *root* (segment-address ">root" 4096))
+(defparameter *scratch* (segment-address ">scratch" 8192))
+(setf (store-pointer *root*) (+ *scratch* 4121))
+(setf (store-byte (store-pointer *root*)) 93)
+(sync-store! :evict t)
+;; After a cold boot with the same disk, without reopening the target segment:
+(store-byte (store-pointer (segment-address ">root"))) ; => 93
+```
+
+Pointer slots are eight-byte aligned; zero means null. Store bytes and store
+addresses, **not Lisp heap pointers**. Segment creation is permanent. Dirty
+pages can reach disk on eviction; `(sync-store!)` flushes them all. `(quit)`
+also syncs. Sync before `(reboot)` or stopping a VM; a forced reset can lose
+writes. Sync is not a transaction. See [D137](decisions/storage-and-images.md#d137-single-level-store).
+
 ## 5. Booting under Hyper-V
 
 ### 5.1 Setup
@@ -497,6 +543,8 @@ Options of `run-hyperv.ps1`:
 | `-Window` | Also open the VM window (vmconnect): screen, keyboard and mouse |
 | `-NoConsole` | Don't attach the terminal |
 | `-Attach` | Only attach the terminal to the running VM |
+| `-Suspend` | Save the running VM on the Hyper-V host. Leave its disks untouched. |
+| `-Resume` | Continue the saved VM without a fresh boot. [Saved state vs. arena checkpoints](ORTHOGONAL-PERSISTENCE.md#continuing-a-running-computation-on-hyper-v) |
 | `-Remove` | Turn the VM off and delete it |
 | `-Name NAME` | Use another VM name (default `DJOS`); the COM1 pipe is `\\.\pipe\NAME-com1` |
 | `-MemoryMB N` | Memory (default 2048; 2560 with `-SelfHost`) |

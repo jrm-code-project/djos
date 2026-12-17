@@ -3,6 +3,7 @@
 Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules. Each entry is one verified implementation step, newest first and dated.
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
+- Long-form `defsetf` (2026-12-17). Recognize the documentation string before collecting declarations. UIOP's `getenv` no longer evaluates `declare` as a function during `build.lisp`. Both genesis disks built, and `check-test-file` on `environment` matched SBCL with the documented setter used by `setf` and `incf`.
 
 - Nested pseudo-atomic delivery (2026-12-15, D135): CLC-QEMU
   `pseudo-atomic-interrupts` woke a sleeper, threw out of a non-cooperating

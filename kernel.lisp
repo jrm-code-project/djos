@@ -498,8 +498,8 @@ map at +#x100).  R8 = PML4."
     (pop :rax)
     (ret)))
 
-(defconstant +dma-pool-bytes+ (* 4 1024 1024)
-  "The DMA pool reserved from the boot heap at boot (DATA-DISK.md 10.1).")
+(defconstant +dma-pool-bytes+ (* 640 1024 1024)
+  "Default contiguous DMA reservation, including space for linked code and boot objects.")
 
 (defun driver-service-routines ()
   "Kernel services for the runtime's drivers (DATA-DISK.md 10), reached through the exports

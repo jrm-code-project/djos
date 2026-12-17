@@ -8,8 +8,46 @@
   "The bytes of STRING as UEFI CHAR16 (UCS-2 little-endian), without the terminator."
   (mappend (lambda (c) (list (char-code c) 0)) (coerce string 'list)))
 
+(defun boot-heap-dma-pool (dma-pool-bytes stack-bytes)
+  "D118: small kernels take DMA from the boot heap, leaving room for
+thread 0's stack and guard and the per-CPU page. Report any reduction."
+  `((add :r15 ,+hw-page-mask+)
+    (and :r15 ,(- +hw-page-bytes+))
+    (mov :rcx :r15)
+    (lea :rdx (@ (+ :r15 ,dma-pool-bytes)))
+    (mov :rbx ,(interrupt-field :heap-limit))
+    (sub :rbx ,(+ (* 16 (ceiling stack-bytes 16)) +boot-heap-reserve-bytes+))
+    (jb :dma-pool-done)
+    (and :rbx ,(- +hw-page-bytes+))
+    (cmp :rdx :rbx)
+    (jbe :dma-pool-ok)
+    (mov :rdx :rbx)
+    (cmp :rdx :rcx)
+    (jbe :dma-pool-done)
+    (push :rax)
+    (push :rcx)
+    (push :rdx)
+    (push :r8)
+    (serial-message :dma-pool-cut-message)
+    (mov :rax (@ (+ :rsp 8)))
+    (sub :rax (@ (+ :rsp 16)))
+    (serial-decimal :dma-pool-cut-bytes)
+    (pop :r8)
+    (pop :rdx)
+    (pop :rcx)
+    (pop :rax)
+    (:label :dma-pool-ok)
+    (mov ,(console :dma-base) :rcx)
+    (mov ,(console :dma-next) :rcx)
+    (mov ,(console :dma-limit) :rdx)
+    (mov :r15 :rdx)
+    (:label :dma-pool-done)))
+
 (defun kernel-program (&key bundle warm console (stack-bytes (* 16 1024 1024))
-                         (dma-pool-bytes +dma-pool-bytes+) (interrupts t) image-file)
+                         (dma-pool-bytes +dma-pool-bytes+) (interrupts t) image-file
+                         &aux (large-pool (>= dma-pool-bytes djos-constants:+static-base+))
+                              (nursery-base (+ djos-constants:+arena-base+
+                                               (if large-pool (* +large-page-bytes+ (ceiling dma-pool-bytes +large-page-bytes+)) 0))))
   "The LAP program for the kernel.  BUNDLE (bytes in the format of FASL.md 11) is required: the
 bundle embedded in the kernel, whose members are linked in order and the entry of the last one
 called with the fixnum 0 (CLC's genesis unit, or a test's runtime unit).  With WARM :ESP the UEFI
@@ -29,6 +67,8 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
     (error "WARM must be NIL or :ESP, not ~S." warm))
   (when (and image-file (not (eq warm :esp)))
     (error "An IMAGE-FILE is staged beside an :ESP warm bundle; WARM is ~S." warm))
+  (when (>= nursery-base (ash 1 31))
+    (error "DMA pool exceeds the boot linker's REL32 range."))
   (multiple-value-bind (link-code link-data) (boot-link bundle)
     `((:label :kernel-text-start)
       (:global :efi-main)
@@ -37,6 +77,8 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (sub :rsp #x8048)
       (mov :r13 :rcx)                    ; ImageHandle
       (mov :r15 :rdx)                    ; EFI_SYSTEM_TABLE
+      ,@(boot-stamp :entry)
+      ,@(mapcar (lambda (offset) `(mov :qword (@ (+ :rsp ,offset)) 0)) (integer-range #x8008 #x8040 8))
       (call :serial-init)
       (uart-message :banner)
       (mov :r14 (@ (+ :r15 #x60)))       ; EFI_BOOT_SERVICES
@@ -112,9 +154,12 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ;; [RSP+#xB8] / [RSP+#xC0]: length and address of the staged image (0 if none, D67)
       (mov :qword (@ (+ :rsp #xB8)) 0)
       (mov :qword (@ (+ :rsp #xC0)) 0)
+      ,@(boot-stamp :firmware-setup)
       ,@(when image-file (pe-core-routine))
-      ,@(when (eq warm :esp) (esp-stage-routine image-file))
+      ,@(when (eq warm :esp) (append (esp-stage-routine image-file) (boot-stamp :stage-initrd)))
       ,@(when image-file (image-search-routine))
+      ,@(when image-file (boot-stamp :find-file-image))
+      ,@(when image-file (sls-image-routine))
       ,@(when image-file '((:label :pe-core-found)))
       ,@(when image-file (image-kernel-routine))
       ;; GetMemoryMap(&size, map, &key, &descriptor-size, &version) then ExitBootServices.  The
@@ -140,6 +185,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (jmp :uefi-failure)
       (:label :boot-services-exited)
       (cli)
+      ,@(boot-stamp :exit-boot-services)
       ;; the console block: zeroed, then the runtime-services pointer and (CONSOLE) the UART probe
       (mov :rdi ,*console*)
       (mov :ecx 32)
@@ -151,6 +197,14 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov :qword ,(console :keymap) ,(keyboard-layout-index *keyboard-layout*))
       ;; the interrupt state block: zero until :INTERRUPT-SETUP fills it
       ,@(mapcar (lambda (offset) `(mov :qword (@ ,(+ *interrupt-state* offset)) 0)) (integer-range 0 256 8))
+      (mov :qword ,(interrupt-field :sls-start) 0)
+      (mov :qword ,(interrupt-field :sls-end) 0)
+      ,@(mappend (lambda (offset)
+                   `((mov :rax (@ (+ :rsp ,(+ #x8000 offset))))
+                     (mov (@ ,(+ (djos-constants:boot-stamp-address :entry) offset)) :rax)))
+                 (integer-range 0 64 8))
+      ,@(mapcar (lambda (phase) `(mov :qword (@ ,(djos-constants:boot-stamp-address phase)) 0))
+                (nthcdr 8 djos-constants:*boot-phases*))
       ;; the UART probe, in every kernel: a console kernel's output and the runtime's input poll
       ;; (D97) use the UART only when the console block's flags have it.  A 16550 keeps what is written to its
       ;; scratch register; without one the port reads #xFF.  Emulated UARTs need not have the scratch
@@ -173,6 +227,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (or :qword ,(console :flags) ,+console-uart+)
       (:label :no-uart)
       (serial-message :exited)
+      ,@(boot-stamp :boot-info)
       ,@(boot-info-setup)
       ;; sum the pages of EfiConventionalMemory (type 7) descriptors
       (lea :rsi (@ (+ :rsp #x100)))
@@ -284,14 +339,22 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (jbe :arena-below-4g)
       (mov :r14 :rax)
       (:label :arena-below-4g)
-      (mov :r13 ,djos-constants:+arena-base+)
+      ;; A pool larger than the entire low boot heap goes immediately above
+      ;; static space. Keep code within REL32 reach of the boot thunks.
+      ,@(when large-pool
+          `((cmp :r14 ,(+ nursery-base (* 32 +hw-page-bytes+)))
+            (jb :dma-pool-short)
+            (mov :qword ,(console :dma-base) ,djos-constants:+arena-base+)
+            (mov :qword ,(console :dma-next) ,djos-constants:+arena-base+)
+            (mov :qword ,(console :dma-limit) ,nursery-base)))
+      (mov :r13 ,nursery-base)
       ;; card table: one byte per card, all clean; R12 = base biased by the arena's first card
       (mov :rcx :r14)
       (sub :rcx :r13)
       (shr :rcx ,djos-constants:+card-shift+)   ; bytes = cards
       (mov :r12 :r15)
       (mov :rax :r12)
-      (sub :r12 ,(ash djos-constants:+arena-base+ (- djos-constants:+card-shift+)))
+      (sub :r12 ,(ash nursery-base (- djos-constants:+card-shift+)))
       (lea :r15 (@ (+ :r15 :rcx ,+hw-page-mask+)))
       (and :r15 ,(- +hw-page-bytes+))
       (mov :rdi :rax)
@@ -303,7 +366,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (sub :rcx :r13)
       (shr :rcx 6)
       (mov :rax :r15)
-      (sub :rax ,(* 8 (ash djos-constants:+arena-base+ (- djos-constants:+card-shift+))))
+      (sub :rax ,(* 8 (ash nursery-base (- djos-constants:+card-shift+))))
       (mov :r8 ,*gc-state*)
       (mov (@ (+ :r8 ,+gc-first-object-table+)) :rax)
       (lea :r15 (@ (+ :r15 :rcx ,+hw-page-mask+)))
@@ -330,7 +393,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ;; 16 static root slots at static base + 1024 (zero = uninitialised fixnum)
       (mov :rcx ,(static-address :roots))
       ,@(mapcar (lambda (k) `(mov :qword (@ (+ :rcx ,(* 8 k))) 0)) (integer-range 0 +static-root-count+))
-      ;; Generations (GC.md 5): the arena [ARENA_BASE, R14) is divided into the nursery
+      ;; Generations (GC.md 5): the arena [R13, R14) is divided into the nursery
       ;; (generation 0, U bytes), generations 1 and 2 (2U and 4U), and two 12U spaces for
       ;; generation 3 (the second is the spare to-space of a major collection): 31U of 32.  Every region
       ;; has a cons half and a vector half.  GC state block in static space: +8 U, +24 stack
@@ -461,6 +524,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (serial-decimal :gc-live-message)
       ,@(descriptor-table-setup)
       (serial-message :idt-ok)
+      ,@(boot-stamp :memory-and-tables)
       ,@(export-thunks-setup)
       ,@link-code
       (lea :rsi (@ :loaded))
@@ -473,41 +537,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov :rax (@ (+ :rsp #x98)))       ; [RSP+#x90]
       (mov ,(interrupt-field :trampoline) :rax)
       (pop :rax)
-      ;; the DMA pool (DATA-DISK.md 10.1): the next DMA-POOL-BYTES of boot heap.  D118: thread 0's
-      ;; guard and stack and the per-CPU page come after it, below the heap's limit (which is at
-      ;; most static space's start), so a boot heap too short for all of them gets a smaller pool,
-      ;; said on COM1; with no room, no pool, and DMA-ALLOCATE returns 0
-      (add :r15 ,+hw-page-mask+)
-      (and :r15 ,(- +hw-page-bytes+))
-      (mov :rcx :r15)
-      (lea :rdx (@ (+ :r15 ,dma-pool-bytes)))
-      (mov :rbx ,(interrupt-field :heap-limit))
-      (sub :rbx ,(+ (* 16 (ceiling stack-bytes 16)) +boot-heap-reserve-bytes+))
-      (jb :dma-pool-done)
-      (and :rbx ,(- +hw-page-bytes+))
-      (cmp :rdx :rbx)
-      (jbe :dma-pool-ok)
-      (mov :rdx :rbx)
-      (cmp :rdx :rcx)
-      (jbe :dma-pool-done)
-      (push :rax)
-      (push :rcx)
-      (push :rdx)
-      (push :r8)
-      (serial-message :dma-pool-cut-message)
-      (mov :rax (@ (+ :rsp 8)))
-      (sub :rax (@ (+ :rsp 16)))
-      (serial-decimal :dma-pool-cut-bytes)
-      (pop :r8)
-      (pop :rdx)
-      (pop :rcx)
-      (pop :rax)
-      (:label :dma-pool-ok)
-      (mov ,(console :dma-base) :rcx)
-      (mov ,(console :dma-next) :rcx)
-      (mov ,(console :dma-limit) :rdx)
-      (mov :r15 :rdx)
-      (:label :dma-pool-done)
+      ,@(unless large-pool (boot-heap-dma-pool dma-pool-bytes stack-bytes))
       ;; the Lisp stack (BOOT.md 7.3): STACK-BYTES of boot heap above a 2 MiB page that is
       ;; unmapped, so running off the end is a page fault instead of a corrupted boot heap.  Every
       ;; kernel has one: the firmware's stack lies in memory the boot heap reuses after
@@ -554,6 +584,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
             (call :smp-start)
             (pop :rbx)
             (pop :rax)))
+      ,@(boot-stamp :kernel-startup)
       (xor :edx :edx)                    ; the entry's argument, the fixnum 0
       (mov :rcx ,(static-address :gc-state))
       (mov (@ (+ :rcx ,+gc-stack-top+)) :rsp)         ; stack top for the allocation trap's root scan
@@ -568,6 +599,9 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (serial-decimal :done)
       (:label :halt)
       (hlt)
+      (jmp :halt)
+      (:label :dma-pool-short)
+      (serial-message :dma-pool-short-message)
       (jmp :halt)
       (:label :no-arena)
       (serial-message :no-arena-message)
@@ -1091,7 +1125,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (and :ecx 3)
       (cmp :ecx 3)
       (jne :gc-slot-old)
-      (cmp :rax ,djos-constants:+arena-base+)
+      (cmp :rax ,nursery-base)
       (jb :gc-slot-old)
       (cmp :rax :r8)
       (jae :gc-slot-old)
@@ -1652,6 +1686,8 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ;; EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID 964E5B22-6459-11D2-8E39-00A0C969723B
       (:label :simple-fs-guid)
       (:data :byte #x22 #x5B #x4E #x96 #x59 #x64 #xD2 #x11 #x8E #x39 #x00 #xA0 #xC9 #x69 #x72 #x3B)
+      (:label :block-io-guid)
+      (:data :byte #x21 #x5B #x4E #x96 #x59 #x64 #xD2 #x11 #x8E #x39 #x00 #xA0 #xC9 #x69 #x72 #x3B)
       ;; L"\\warm.bundle", UTF-16LE with its terminating NUL
       (:align 8)                         ; UEFI asserts that CHAR16 strings are aligned
       (:label :warm-file-name)
@@ -1744,6 +1780,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (:label :exited) (:data :asciz ,(crlf "DJOS: boot services exited"))
       (:label :mib) (:data :asciz ,(crlf " MiB conventional memory"))
       (:label :no-arena-message) (:data :asciz ,(crlf "DJOS: no conventional memory region holds static space and ARENA_BASE"))
+      (:label :dma-pool-short-message) (:data :asciz ,(crlf "DJOS: insufficient contiguous RAM for DMA pool and Lisp arena"))
       (:label :boot-heap-short-message) (:data :asciz ,(crlf "DJOS: the boot heap is too short for the Lisp stack and the CPUs' blocks"))
       (:label :dma-pool-cut-message) (:data :asciz "DJOS: the boot heap is short: a DMA pool of ")
       (:label :dma-pool-cut-bytes) (:data :asciz ,(crlf " bytes"))

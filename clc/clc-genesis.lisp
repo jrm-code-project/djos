@@ -9,7 +9,7 @@
 
 (in-package "DJOS-CLC-TEST")
 
-(defparameter *genesis-dma-pool-bytes* (* 128 1024 1024)
+(defparameter *genesis-dma-pool-bytes* djos-kernel::+dma-pool-bytes+
   "The DMA pool of a genesis kernel that also loads the compiler: the runtime's and the compiler's
 code, and room for code loaded at run time.")
 
@@ -352,7 +352,7 @@ of its own."
                     (every #'digit-char-p (subseq text (1+ start) (- n 2)))))))))
 
 (defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 2048) qemu-arguments
-                                       (format "raw") (machine "q35"))
+                                       (format "raw") (machine "q35") expect-power-off)
   "Boot IMAGE in QEMU on MACHINE with MEMORY MiB, disk FORMAT (raw or vhdx)
 and extra QEMU-ARGUMENTS.  COM1 uses localhost PORT and the monitor PORT+1.
 At each listener or debugger prompt, send a string to COM1 or type (:KEYS
@@ -361,7 +361,8 @@ captures a binary PPM at that prompt without consuming another prompt.
 For (:AFTER pattern send &optional delay), wait instead for PATTERN in new
 output, delay that many seconds, then send a string plus Return or raw bytes
 to COM1.  Return the serial transcript without carriage returns, one character
-per remaining byte, on completion, image save, EOF or expiry of TIMEOUT seconds."
+per remaining byte, on completion, image save, EOF or expiry of TIMEOUT seconds.
+With EXPECT-POWER-OFF require QEMU to exit successfully without host intervention."
   (require :sb-bsd-sockets)
   (let* ((monitor-port (+ port 1))
          (process (sb-ext:run-program
@@ -430,18 +431,25 @@ per remaining byte, on completion, image save, EOF or expiry of TIMEOUT seconds.
                             (when (and k (position #\Newline text :start k)) (return)))))))
              (ignore-errors (close stream))
              (when monitor (ignore-errors (close monitor)))))
-      (sb-ext:process-kill process 9)
+      (when expect-power-off
+        (let wait ((attempts 50))
+          (when (and (plusp attempts) (sb-ext:process-alive-p process))
+            (sleep 0.1)
+            (wait (1- attempts)))))
+      (when (sb-ext:process-alive-p process) (sb-ext:process-kill process 9))
       (sb-ext:process-wait process))
+    (when expect-power-off
+      (is (eql 0 (sb-ext:process-exit-code process)) "QEMU did not power off cleanly after QUIT"))
     (remove #\Return (coerce text 'simple-string))))
 
 ;;; ---- busybox sh interactive on the listener's console (D91, STRATEGY.md M11's exit)
 
 (in-suite clc-qemu)
 
-(defun shell-session (items)
+(defun shell-session (items &key (form "(run-program \"/bin/sh\" :root \"/djos\" :terminal t :arguments '(\"-i\") :environment '(\"PS1=djos$ \" \"PATH=/bin\" \"HOME=/\" \"TERM=vt100\"))"))
   "The output of a genesis listener session on a disk whose volume (/djos/) holds busybox as
-bin/sh, bin/wc, bin/sleep and bin/cat, which first starts busybox sh -i with the console as its
-terminal (D91), prompt \"djos$ \", then sends ITEMS (LISTENER-SESSION's).  Print
+bin/sh, bin/wc, bin/sleep and bin/cat, which first evaluates FORM (by default: starts busybox sh -i
+with the console as its terminal (D91), prompt \"djos$ \"), then sends ITEMS (LISTENER-SESSION's).  Print
 up to 2,500 characters starting at the echoed RUN-PROGRAM call for diagnosis."
   (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory))
@@ -454,8 +462,7 @@ up to 2,500 characters starting at the echoed RUN-PROGRAM call for diagnosis."
                    (unwind-protect
                         (listener-session
                          image
-                         (cons "(run-program \"/bin/sh\" :root \"/djos\" :terminal t :arguments '(\"-i\") :environment '(\"PS1=djos$ \" \"PATH=/bin\" \"HOME=/\" \"TERM=vt100\"))"
-                               items)
+                         (cons form items)
                          :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
                                                "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))
                      (ignore-errors (delete-file disk))))))
@@ -529,6 +536,17 @@ stopped job in the background, and kill ends it."
                         "[1]+  Terminated                 sleep 1000"
                         (format nil "(+ 1 2)~%3"))))
 
+(test ctrl-c-spinning-program
+  "A ring-3 program that never yields or reads, started by the listener without :TERMINAL, is
+ended by Ctrl-C (RUN-PROGRAM attaches the console's terminal on the listener): sh's tight loop
+returns NIL and SIGINT (2), and the listener reads Lisp again."
+  (let ((output (shell-session
+                 `((:after "done\"))" (3) 3)                                     ; Ctrl-C
+                   "(+ 1 2)"
+                   "(quit)")
+                 :form "(multiple-value-list (run-program \"/bin/sh\" :root \"/djos\" :arguments '(\"-c\" \"while :; do :; done\")))")))
+    (check-shell-output output (format nil "(NIL 2)") (format nil "(+ 1 2)~%3"))))
+
 ;;; ---- a genesis disk that checks StorVSC under Hyper-V (test-hyperv-genesis.ps1; D53)
 
 (defparameter *hyperv-check-script*
@@ -580,6 +598,45 @@ ends the boot (test-hyperv-genesis.ps1)."
 
 (in-suite clc-qemu)
 
+(test sls-listener-checkpoint
+  "Resume inside an evaluation in a fresh QEMU process, then discard the checkpoint."
+  (let* ((directory (merge-pathnames "djos-sls-listener/" (uiop:temporary-directory)))
+         (disk (build-genesis-disk! directory :quicklisp t))
+         (size (ash 8 30))
+         (file (merge-pathnames (format nil "arena-~D.vhdx" (random 1000000000 (make-random-state t))) directory))
+         (block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0))
+         (drive (list "-drive" (format nil "file=~A,if=none,format=vhdx,id=sls" file)
+                      "-device" "virtio-blk-pci,drive=sls,disable-legacy=on")))
+    (replace block (djos-constants:sls-initial-header size))
+    (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :error)
+      (write-sequence (djos-disk-image::make-vhdx-from-blocks size (lambda (b) (when (zerop b) block))) out))
+    (unwind-protect
+         (flet ((session (port lines expected &optional restored)
+                  (let ((log (listener-session disk
+                                               (list* "(boot-timings)"
+                                                      (format nil "(format t \"DMA-FREE ~~D~~%\" (- (djos-system::iommu-console ~D) (djos-system::iommu-console ~D)))"
+                                                              (djos-constants:console-offset :dma-limit)
+                                                              (djos-constants:console-offset :dma-next))
+                                                      lines)
+                                               :port (djos-kernel::qemu-port port)
+                                               :timeout 600 :qemu-arguments drive)))
+                    (is (>= (output-number (format nil "~%DMA-FREE") log) (* 500 1024 1024)))
+                    (is (search "DJOS: boot timings" log))
+                    (is (search (if restored "RESTORE-STACK " "VOLUME-MODULES ") log))
+                    (is (not (search (if restored "VOLUME-MODULES " "RESTORE-STACK ") log)))
+                    (is (not (search "Unhandled " log)) "~A" (subseq log (max 0 (- (length log) 1000))))
+                    (let ((marker (search "DJOS: checkpoint restored" log)))
+                      (is (if restored (and marker (< marker (or (search expected log) 0))) (null marker))))
+                    (is (search expected log) "~A" (subseq log (max 0 (- (length log) 1600)))))))
+           (session 45961 '("(let ((x 73) (*print-base* 16)) (format t \"~A ~D\" (if (checkpoint!) :resumed :saved) (+ x *print-base*)))"
+                            "(quit)") "SAVED 89")
+           (session 45963 '("(let ((x (list 101))) (when (checkpoint!) (format t \"latest ~D\" (car x))))"
+                            "(quit)") "RESUMED 89" t)
+           (session 45965 '("(discard-checkpoint!)" "(quit)") "latest 101" t)
+           (session 45967 '("(quit)") "DJOS listener:"))
+      #+win32 (sleep 0.4) ; Windows can hold the VHDX briefly after QEMU exits.
+      (delete-file file))))
+
 (test genesis-disk-listener
   "The genesis disk boots on its own: genesis links the runtime and the compiler from the initrd on
 the disk, and the listener reads, compiles (natively) and runs what is typed on COM1, which
@@ -610,7 +667,7 @@ volume is clean again after QUIT."
                     ":a"
                     ":a"
                     "(restart-case (error \"oops\") (use-value (v) :report \"Use a value.\" :interactive (lambda () (list 99)) v))"
-                    "1"
+                    "0"
                     "(break \"pause ~D\" 7)"
                     "1"
                     ;; D115: unbounded recursion signals CONTROL-STACK-EXHAUSTED; the debugger runs above
@@ -653,6 +710,7 @@ volume is clean again after QUIT."
                     (:keys ,(layout-keys "(list :dvorak (+ 1 2))" :lisp-dvorak))
                     "(list :layout (keyboard-layout))"
                     "(quit)")
+                  :expect-power-off t
                   :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
                                         "-device" "virtio-blk-pci,drive=data,disable-legacy=on")))))
     (flet ((has (s)
@@ -686,7 +744,7 @@ volume is clean again after QUIT."
       (has (format nil "~%2] "))
       (has ";; back in the listener")
       (has "[USE-VALUE] Use a value.")
-      (has (format nil "~%1] 1~%99"))
+      (has (format nil "~%1] 0~%99"))
       (has "pause 7")
       (has "[CONTINUE] Return from BREAK.")
       (has "CONTROL-STACK-EXHAUSTED")
@@ -707,7 +765,7 @@ volume is clean again after QUIT."
       (has "(:PS2-INTERRUPTS T T)")
       (has "DJOS: unmounted /data/")
       (has "DJOS: listener done")
-      (has "DJOS: compiled code returned"))
+      (has "DJOS: reset requested"))
     ;; the host finds the source and its FASL on the data disk, and the volume clean
     (let ((disk (with-open-file (in data :element-type '(unsigned-byte 8))
                   (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
@@ -835,7 +893,8 @@ not an image is reported and the initrd boots as usual."
              (has output "DJOS: genesis: initrd of")
              (has output "DJOS: saved image /data/djos.core, "))
            ;; 2. disk B: its kernel starts the image's (A's), which boots the image; saved again there
-           (let ((output (session disk-b 45944 '("(image-greeting \"you\")"
+           (let ((output (session disk-b 45944 '("(boot-timings)"
+                                                 "(image-greeting \"you\")"
                                                  "(gethash \"key\" *table*)"
                                                  "(funcall (compile nil '(lambda (x) (* x 2))) 21)"
                                                  "(mapcar #'pathname-name (directory \"/data/*.*\"))"
@@ -845,6 +904,9 @@ not an image is reported and the initrd boots as usual."
              (has output "DJOS: image staged, ")
              (has output "DJOS: genesis: image of ")
              (has output "DJOS: image started")
+             (has output "INSTALL-HEAP ")
+             (has output "LISTENER-READY ")
+             (lacks output "RESTORE-STACK ")
              (lacks output "DJOS: genesis: initrd of")
              (has output "\"hello you from (:SAVED 42)\"")
              (has output (format nil "VALUE~%T"))

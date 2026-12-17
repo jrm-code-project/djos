@@ -433,6 +433,28 @@ kernel lock: the kernel cannot park a thread that owns it."
   (emit '(mov :rax :rbp) '(shl :rax 1))
   (single ctx))
 
+(defprim djos-system::%resume-listener (4) (args ctx)
+  "Only on the listener thread at its restart boundary. The checked simple vector holds
+the TLS cells followed by relocated frames starting at the checkpoint function's RBP.
+Install them atomically and return true directly to the checkpoint caller."
+  (cg-args args)
+  (pa-begin)
+  (emit '(sar :rcx 1) '(sar :r9 1) '(sar :r10 1)
+        '(mov :r8 (@ (+ :rax -7))) '(sar :r8 1)
+        `(sub :r8 ,djos-constants:+tls-slots+)
+        '(shl :r8 3) '(sub :rcx :r8) '(mov :r11 :rcx)
+        '(lea :rsi (@ (+ :rax 1)))
+        `(lea :rdi (@ (+ :r13 ,djos-constants:+tls-start+)))
+        `(mov :ecx ,djos-constants:+tls-slots+)
+        '(cld) '(rep (movs :qword))
+        '(mov :rsp :r11) '(mov :rdi :r11) '(mov :rcx :r8) '(shr :rcx 3)
+        '(rep (movs :qword))
+        `(mov ,(thread-operand +binding-offset+) :r9)
+        `(mov ,(thread-operand +chain-offset+) :r10)
+        '(pop :rbp))
+  (pa-end)
+  (emit `(mov :rax ,djos-constants:+t-descriptor+) '(mov :rdx :rax) '(mov :ecx 2) '(ret)))
+
 (defprim djos-system::control-stack-high (0) (args ctx)
   "Return the high address of the running thread's control stack as a fixnum for bounding a backtrace."
   (emit `(mov :rax ,(thread-operand #xA0)) '(shl :rax 1))

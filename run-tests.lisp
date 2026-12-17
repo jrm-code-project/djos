@@ -75,7 +75,7 @@ naming it LABEL (else SUITE)."
                                      (fiveam:get-test (find-symbol suite package)))))))
 
 (defparameter *shard-together*
-  '(("CLC-QEMU" "QUICKLISP-VOLUME" "QUICKLISP-GENESIS-DISK" "ASDF-LOAD-SYSTEM"))
+  '(("CLC-QEMU" "QUICKLISP-VOLUME" "QUICKLISP-GENESIS-DISK" "ASDF-LOAD-SYSTEM" "SLS-LISTENER-CHECKPOINT"))
   "(suite test ...): tests that share a costly once-per-process setup (here QUICKLISP-UNITS, which
 cross-compiles ASDF, UIOP and the Quicklisp client), so a sharded suite runs them in its first shard,
 and nothing else there (they are a shard's worth).")

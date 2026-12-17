@@ -323,16 +323,21 @@ address before changing RSP so an interrupt cannot overwrite live words during r
             "Return the replacement instructions for I, wrapping unchanged instructions in a list."
             (if (and (consp i) (eq (first i) :set-rsp))
                 (destructuring-bind (base depth) (rest i)
-                  (cond ((null base) (list `(lea :rsp (@ (+ :rbp ,(* -8 (+ nslots depth)))))))
-                        ((plusp depth) (list `(mov :r11 ,(slot base)) `(lea :rsp (@ (+ :r11 ,(* -8 depth))))))
-                        (t (list `(mov :rsp ,(slot base))))))
+                  (if base
+                      (list `(mov :r11 ,(slot base))
+                            `(lea :rsp (@ (+ :rbp :r11 ,(* -8 depth)))))
+                      (list `(lea :rsp (@ (+ :rbp ,(* -8 (+ nslots depth))))))))
                 (list i)))
           instructions))
+
+(defun save-dynamic-base (slot)
+  "Save RSP relative to RBP so a listener checkpoint can move the frame."
+  (emit '(mov :r11 :rsp) '(sub :r11 :rbp) `(mov ,(slot slot) :r11)))
 
 (defmacro with-dynamic-base ((slot-var) &body body)
   "Runs BODY (which emits code) with the stack base moved to the current RSP, saved in a new slot."
   `(let ((,slot-var (new-slot)))
-     (emit `(mov ,(slot ,slot-var) :rsp))
+     (save-dynamic-base ,slot-var)
      (let ((*base* ,slot-var) (*depth* 0))
        ,@body)))
 
