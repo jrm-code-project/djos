@@ -22,7 +22,10 @@ sbcl --dynamic-space-size 4096 --non-interactive --load make-linux-library-disk.
 The second command builds a separate 128 MiB FAT32 volume labelled `LINUX`
 from the pinned Alpine minirootfs and SQLite package. It verifies the
 downloads and builds `programs/cffi-linux.S` against Alpine's own libc.
-It leaves an existing VHDX alone. The volume mounts at `/linux/` **instead
+It leaves an existing VHDX alone. For concurrent calls, preserve an older
+VHDX under another name and rebuild the disk with the command above. The
+older `/bin/djos-cffi` supports only one active caller per library.
+The volume mounts at `/linux/` **instead
 of the usual data disk**. Boot the new listener, not an older saved image.
 These pinned binaries are compatibility fixtures, not a source of current
 security updates.
@@ -110,17 +113,33 @@ upstream APIs.
   Use one spelling per file; FAT aliases and independent Lisp access do
   not coordinate locks. `fsync` and `fdatasync` flush the FAT32 device.
   WAL, writable shared file mappings and power-loss recovery are not verified.
-* The Linux worker calls `dlopen` with immediate binding, resolves symbols
-  with `dlsym` and keeps the same thread, TLS, handles and globals between
-  calls. Close database connections and free library resources before
-  closing the library. Normal close exits through libc. Faults terminate
-  the worker; recycling resets library state and preserves the root and
+* The Linux helper calls `dlopen` with immediate binding, resolves symbols
+  with `dlsym` and shares handles and globals across its worker threads.
+  Close database connections and free library resources before
+  closing the library. Normal close exits through libc. A terminal fault
+  ends the whole Linux process; recycling resets library state and preserves the root and
   write grant. Close libraries before checkpointing and reopen on restore.
 * DJOS supplies `getrandom` and `AT_RANDOM` from its ChaCha20 generator.
   The syscall set is restricted: no process creation, device aliases or
   sockets. A successful `SSL_CTX_new` is not an end-to-end TLS connection.
   DJOS does not supply a trust store or automatically translate Linux
   sockets into Lisp streams.
+
+### Concurrent calls in one library
+
+Each call leases one of up to 32 slots. A slot has a 2 MiB stack with an
+unmapped guard page below it and a private mailbox. The pool grows on
+demand, keeps stacks until close and signals an error if all slots are busy.
+The library must be thread-safe: the stacks and transfer buffers are separate
+ranges in **one address space**, not protection boundaries between callers.
+
+In Linux mode each slot uses a persistent pthread with its own libc TLS.
+Nested calls inside `with-foreign-pointer` or `with-shared-foreign-buffer`
+use the same slot until the outer scope exits. Use one scope for operations
+that depend on thread-local state, such as an OpenSSL call and its
+`SSL_get_error` check. Separate top-level calls can use different pthreads;
+TLS belongs to the worker and is not cleared when a lease ends.
+The helper can create workers, but a DSO cannot spawn arbitrary threads.
 
 ## Try a freestanding library
 
@@ -167,7 +186,11 @@ occupy dedicated, zeroed, non-executable pages. A non-displaced octet vector
 is copied in once and copied back on normal exit from a healthy cage. Multiple
 calls inside the scope use the same pages. This is **not zero-copy**: a moving
 Lisp heap page can also hold unrelated objects. Both buffer forms unmap on
-unwind. Do not retain numeric pointers; a later scope can reuse an address.
+unwind. Each scope reserves its own page range. Nested scopes and scopes on
+different threads can finish in any order. Mapping and cleanup defer thread
+interrupts, but the Lisp body runs without the cage lock. Close refuses a
+live range and recycling waits for the last release. Do not retain numeric
+pointers; a later scope can reuse an address.
 `mem-ref` offsets are in bytes. Strings are NUL-terminated UTF-8; input strings
 live on the user stack for one call. Returned strings are copied, not freed.
 
@@ -203,7 +226,7 @@ side effects. Kernel faults and double faults are not recoverable CFFI errors.
   eight SSE register slots are independent; excess arguments go on the
   aligned user stack. The return stub saves RAX in RDI before loading
   syscall `0xCF01`; floating results come from the saved XMM0.
-* Calls serialize per library. Both modes require NX and use the existing
+* Both modes require NX and use the existing
   split-CR3 entry path, not a mapping of the Lisp heap. Freestanding workers
   do not have Linux syscalls. The caller requests termination after 30 seconds and
   waits for exit. Isolation is not a guarantee against resource exhaustion.

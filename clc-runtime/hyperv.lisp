@@ -78,4 +78,5 @@ interface is not the TLFS's, NIL."
     (%wrmsr +hv-x64-msr-crash-ctl+ #x80000000 0)
     t))
 
-(register-hypervisor-backend :hyper-v "Microsoft Hv" 'hyperv-features 'hyperv-start 'hyperv-report-crash)
+(register-hypervisor-backend :hyper-v "Microsoft Hv" 'hyperv-features 'hyperv-start 'hyperv-report-crash
+                             'request-serial-checkpoint)

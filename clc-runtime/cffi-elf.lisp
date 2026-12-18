@@ -4,8 +4,17 @@
 (defconstant +cage-library+ #x400000000)
 (defconstant +cage-stubs+ #x600000000000)
 (defconstant +cage-window+ #x700000000000)
-(defconstant +cage-stack+ #x7FFFFFFF0000)
+(defconstant +cage-stack+ #x7FFF00000000)
+(defconstant +cage-stack-bytes+ #x200000)
+(defconstant +cage-stack-stride+ #x201000)
+(defconstant +cage-slot-count+ 32)
 (defconstant +cage-window-size+ #x4000000)
+
+(defstruct (cffi-thread-slot (:conc-name cffi-thread-slot/) (:predicate cffi-thread-slot?) (:copier nil))
+  "A guarded user stack and its persistent Linux mailbox, leased for one dynamic extent."
+  (stack-top 0 :read-only t)
+  (rpc nil :read-only t)
+  (owner nil))
 
 (defstruct (cffi-cage (:conc-name cffi-cage/) (:predicate cffi-cage?) (:copier nil))
   "One library instance. Only the owning boot's registry can authorize use of its PML4."
@@ -13,12 +22,12 @@
   (library-name "" :read-only t)
   (linux-process nil :read-only t)
   (entry-table (make-hash-table :test 'equal) :read-only t)
-  (user-stack-top +cage-stack+ :read-only t)
+  (slots nil)
   (shared-buffer-base +cage-window+ :read-only t)
   (shared-buffer-size +cage-window-size+ :read-only t)
   (trampoline-rip +cage-stubs+ :read-only t)
   (lock (make-mutex :name "foreign call") :read-only t)
-  (cursor +cage-window+)
+  (transfers nil)                       ; live [start,end) ranges sorted by start
   (allocations nil)
   (recycle nil)
   (failed nil))
@@ -196,5 +205,4 @@
           (unless (eql (gethash 20 tags) 7) (error "Expected DT_RELA for PLT"))
           (cage-relocate cage bias symbols (gethash 23 tags) (gethash 2 tags)))))
     (cage-install-stubs cage)
-    (cage-map cage (- (cffi-cage/user-stack-top cage) #x40000) #x40000)
     cage))

@@ -25,12 +25,26 @@ main:
     test %rax,%rax
     jz failed
     mov %rax,handle(%rip)
-    mov %rsp,original_stack(%rip)
+    sub $16,%rsp
+    xor %edx,%edx
+factory:
+    mov $0xcf13,%eax
+    syscall
+    test %eax,%eax
+    jz finish
+    mov %rsp,%rdi
+    xor %esi,%esi
+    lea worker(%rip),%rdx
+    xor %ecx,%ecx
+    call pthread_create@PLT
+    mov %eax,%edx
+    jmp factory
+worker:
     lea lookup(%rip),%rdi
     lea returned(%rip),%rsi
     mov $0xcf11,%eax
     syscall
-    jmp finish
+    ud2
 failed:
     call dlerror@PLT
     mov %rax,%rdi
@@ -49,13 +63,12 @@ returned:
     mov %rax,%rdi
     mov $0xcf10,%eax
     syscall
+    ud2
 finish:
-    mov original_stack(%rip),%rsp
     xor %edi,%edi
     call exit@PLT
     ud2
 .bss
 .balign 8
 handle: .quad 0
-original_stack: .quad 0
 .section .note.GNU-stack,"",@progbits

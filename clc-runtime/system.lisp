@@ -857,61 +857,93 @@ distance from it to that section and its length.  The kernel then boots that sec
       (put-u32 out (+ optional 56) (+ core-rva (round-up image-length section-alignment)))
       out)))
 
-(defun image-buffer ()
-  "A binary output buffer for a checkpoint written straight to a block device."
-  (let ((s (make-file-stream)))
-    (setf (file-stream/data s) (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)
-          (file-stream/direction s) :output
-          (stream/etype s) '(unsigned-byte 8)
-          (stream/out s) (lambda (byte) (vector-push-extend byte (file-stream/data s))))
-    s))
+(defun call-with-image-chunks (buffer capacity consume producer)
+  "Pack into the device's leased DMA buffer, or the whole-file backend's raw octets.
+CONSUME runs synchronously with the valid byte count, excluding final sector padding."
+  (let ((used 0))
+    (funcall producer
+      (lambda (source &optional (start 0) (count (length source)))
+        (let* ((frozen (eq source :snapshot))
+               (data (and source (not frozen) (%octet-data source))))
+          (unless (or frozen (null source) (and data (<= 0 start (+ start count) (length source))))
+            (error "Invalid image payload range"))
+          (let copy ((done 0))
+            (when (< done count)
+              (let* ((address (+ start done))
+                     (room (min (- count done) (- capacity used)))
+                     (n (if frozen
+                            (min room (- #.djos-constants:+large-page-bytes+
+                                         (logand address #.djos-constants:+large-page-mask+)))
+                            room)))
+                (if frozen
+                    (unless (%image-read buffer used address n)
+                      (error "Major collection reclaimed the image snapshot"))
+                    (%lap ((:rdi buffer) (:rdx used :raw) (:rcx n :raw)
+                           (:rsi address :raw) (:rax data))
+                        nil
+                      (test :edi 1)
+                      (jne :octets)
+                      (sar :rdi 1)
+                      (jmp :ready)
+                      (:label :octets)
+                      (add :rdi #.(- 16 djos-constants:+other-lowtag+))
+                      (:label :ready)
+                      (add :rdi :rdx)
+                      (cmp :rax #.djos-constants:+nil-descriptor+)
+                      (je :copy)
+                      (add :rsi :rax)
+                      (add :rsi #.(- 16 djos-constants:+other-lowtag+))
+                      (:label :copy)
+                      (rep (movs :byte))))
+                (incf used n)
+                (when (= used capacity)
+                  (funcall consume buffer used)
+                  (setq used 0))
+                (copy (+ done n))))))))
+    (when (plusp used)
+      (when (integerp buffer)
+        (%mem-zero (+ buffer used) (- (round-up used 512) used)))
+      (funcall consume buffer used))))
 
-(defun %append-image-payload (out source start count)
-  "Append COUNT bytes to the preallocated binary image stream OUT. START is
-an offset in SOURCE's octet data, or a stable non-heap address for NIL.
-Recompute heap pointers inside each bounded pseudo-atomic copy."
-  (let* ((buffer (file-stream/data out))
-         (position (file-stream/position out))
-         (end (+ position count))
-         (target (%octet-data buffer))
-         (data (and source (%octet-data source))))
-    (unless (and target (<= end (array-dimension buffer 0))
-                 (or (null source) (and data (<= 0 start (+ start count) (length source)))))
-      (error "Invalid image payload range"))
-    (let copy ((done 0))
-      (when (< done count)
-        (let ((n (min (- count done) 1048576)))
-          (%lap ((:rdi target) (:rdx (+ position done) :raw) (:rcx n :raw)
-                 (:rsi (+ start done) :raw) (:rax data))
-              nil
-            (add :rdi #.(- 16 djos-constants:+other-lowtag+))
-            (add :rdi :rdx)
-            (cmp :rax #.djos-constants:+nil-descriptor+)
-            (je :copy)
-            (add :rsi :rax)
-            (add :rsi #.(- 16 djos-constants:+other-lowtag+))
-            (:label :copy)
-            (rep (movs :byte)))
-          (copy (+ done n)))))
-    (setf (fill-pointer buffer) end (file-stream/position out) end (file-stream/dirty out) t)))
+(defun store-image (destination size producer)
+  "Send SIZE bytes to a checkpoint sink or a mounted file. Whole-file-only volumes and
+the in-memory filesystem require a single exact-size vector."
+  (if (functionp destination)
+      (funcall destination size producer)
+      (let* ((key (file-key destination)) (mount (mount-of key)))
+        (if (native-operation? mount :store-chunks)
+            (mount-call mount :store-chunks key size producer)
+            (let ((bytes (make-array size :element-type '(unsigned-byte 8))))
+              (funcall producer (%octet-data bytes) size
+                       (lambda (chunk count)
+                         (declare (ignore chunk))
+                         (unless (= count size) (error "Incomplete image"))))
+              (store-file key bytes)))))
+  size)
 
-(defun write-image (pathname heap &optional executable)
-  "Writes the raw snapshot to PATHNAME: a header, a frame per heap half, then the object of
+(defun write-image (pathname &optional executable)
+  "Lease the stopped-world snapshot through the final synchronous write, even on error."
+  (call-without-interrupts
+    (lambda ()
+      (let ((snapshot (%image-snapshot)))
+        (unless snapshot (error "Another image snapshot is in progress"))
+        (unwind-protect (%write-image pathname snapshot executable)
+          (%image-release))))))
+
+(defun %write-image (pathname snapshot executable)
+  "With SNAPSHOT leased, write to PATHNAME: a header, a frame per heap half, then the object of
 each unit.  When the kernel read its own EFI
 file at boot (boot information version 3, +80 and +88), the image is of version 3 and that file is
 its last frame, so the image boots under the kernel it was saved with (D68); otherwise version 2.
 With EXECUTABLE the file is that kernel's PE file with the image as its last section
-(EXECUTABLE-KERNEL, D100), bootable by itself. Return the file's length, or the image bytes for NIL."
-  (let* ((heap (make-array-header heap (list (%string-length heap)) nil '(unsigned-byte 8) nil nil 0))
+(EXECUTABLE-KERNEL, D100), bootable by itself. PATHNAME may also be a checkpoint sink. Return the length."
+  (let* ((heap (%memory-bytes snapshot #.djos-constants:+snapshot-header-bytes+))
          (units (image-units))
          (static (static-space-base))
          (boot (%memory-word (+ static #.(djos-constants:static-offset :boot-member-count))))
          (members (+ boot (length units)))
          (extra (+ #.djos-constants:+image-header-bytes+ (* #.djos-constants:+image-member-bytes+ members)))
          (header (make-array (+ extra 16) :element-type '(unsigned-byte 8) :initial-element 0))
-         (heap-start #.djos-constants:+snapshot-header-bytes+)
-         (vectors (+ heap-start (u64 heap 8)))
-         (heap-end (+ vectors (u64 heap 24)))
          (info (boot-info-address))
          (kernel (if (>= (%memory-word (+ info 8)) 3) (%memory-word (+ info 80)) 0))
          (kernel-length (if (zerop kernel) 0 (%memory-word (+ info 88)))))
@@ -920,7 +952,7 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
     (put-u64 header 16 boot)
     (put-u64 header 24 members)
     ;; the heap's extents and the static root slots, as the snapshot recorded them
-    (replace header heap :start1 32 :end2 heap-start)
+    (replace header heap :start1 32)
     (dotimes (i boot)
       (let ((object (%memory-word (+ static #.(+ (djos-constants:static-offset :member-table) djos-constants:+word-bytes+)
                                       (* #.djos-constants:+boot-member-bytes+ i))))
@@ -943,46 +975,42 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
     (put-u64 header extra (%memory-word (+ static #.(djos-constants:static-offset :tls-next))))
     (put-u64 header (+ extra 8)
               (%memory-word (+ static #.(+ (djos-constants:static-offset :gc-state) djos-constants:+gc-count-offset+))))
-    (with-open-stream (out (if pathname
-                               (open pathname :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-                               (image-buffer)))
-      (let ((length (+ #.(* 3 djos-constants:+lfb-header-bytes+) (length header) (- heap-end heap-start)
+    (let* ((length (+ #.(* 3 djos-constants:+lfb-header-bytes+) (length header) (u64 heap 8) (u64 heap 24)
                        (let ((sum 0)) (dolist (unit units sum) (setq sum (+ sum #.djos-constants:+lfb-header-bytes+ (fourth unit)))))
-                       (if (zerop kernel-length) 0 (+ #.djos-constants:+lfb-header-bytes+ kernel-length)))))
-        ;; Reserve the known size once. Doubling a nearly complete image can exhaust
-        ;; old space while the snapshot and the previous buffer are still live.
-        (if executable
-            (progn
-              (when (zerop kernel-length) (error "This kernel did not read its own EFI file at boot."))
-              (let ((prefix (executable-kernel (%memory-bytes kernel kernel-length) length)))
-                (setq executable (- (round-up length (little-endian-u32 prefix (+ (little-endian-u32 prefix #x3C) 24 36))) length))
-                (adjust-array (file-stream/data out) (+ (length prefix) length executable))
-                (write-sequence prefix out)))
-            (adjust-array (file-stream/data out) (if pathname length (round-up length 512))
-                          :initial-element 0)))
-      (write-sequence (frame-header 0 (length header) (crc32 header)) out)
-      (write-sequence header out)
-      (flet ((write-half (index start end)
-               (write-sequence (frame-header index (- end start) (crc32 heap start end)) out)
-               (%append-image-payload out heap start (- end start))))
-        (write-half 1 heap-start vectors)
-        (write-half 2 vectors heap-end))
-      (let ((index 3))
-        (dolist (unit units)
-          (destructuring-bind (code size object length) unit
-            (declare (ignore code size))
-            (let ((entry (+ #.djos-constants:+image-header-bytes+
-                            (* #.djos-constants:+image-member-bytes+ (+ boot (- index 3))))))
-              (write-sequence (frame-header index length (little-endian-u32 header (+ entry 16))) out))
-            (%append-image-payload out nil object length)
-            (setq index (+ index 1))))
-        (unless (zerop kernel-length)
-          (write-sequence (frame-header index kernel-length (%kernel-crc32 kernel kernel-length)) out)
-          (%append-image-payload out nil kernel kernel-length)))
-      ;; an executable's section padded to the file alignment
-      (when executable
-        (write-sequence (make-array executable :element-type '(unsigned-byte 8) :initial-element 0) out))
-      (if pathname (file-length out) (file-stream/data out)))))
+                       (if (zerop kernel-length) 0 (+ #.djos-constants:+lfb-header-bytes+ kernel-length))))
+           (prefix (when executable
+                     (when (zerop kernel-length) (error "This kernel did not read its own EFI file at boot."))
+                     (executable-kernel (%memory-bytes kernel kernel-length) length)))
+           (padding (if prefix
+                        (- (round-up length (little-endian-u32 prefix (+ (little-endian-u32 prefix #x3C) 24 36))) length)
+                        0)))
+      (store-image pathname (+ (length prefix) length padding)
+        (lambda (buffer capacity consume)
+          (call-with-image-chunks buffer capacity consume
+            (lambda (emit)
+              (when prefix (funcall emit prefix))
+              (funcall emit (frame-header 0 (length header) (crc32 header)))
+              (funcall emit header)
+              (flet ((write-half (index offset crc-offset)
+                       (let ((size (u64 heap (+ offset 8))))
+                         (funcall emit (frame-header index size (%mem-ref32 (+ snapshot crc-offset))))
+                         (funcall emit :snapshot (u64 heap offset) size))))
+                (write-half 1 0 160)
+                (write-half 2 16 168))
+              (let ((index 3))
+                (dolist (unit units)
+                  (destructuring-bind (code size object length) unit
+                    (declare (ignore code size))
+                    (let ((entry (+ #.djos-constants:+image-header-bytes+
+                                    (* #.djos-constants:+image-member-bytes+ (+ boot (- index 3))))))
+                      (funcall emit (frame-header index length (little-endian-u32 header (+ entry 16)))))
+                    (funcall emit nil object length)
+                    (incf index)))
+                (unless (zerop kernel-length)
+                  (funcall emit (frame-header index kernel-length (%kernel-crc32 kernel kernel-length)))
+                  (funcall emit nil kernel kernel-length)))
+              (when (plusp padding)
+                (funcall emit (make-array padding :element-type '(unsigned-byte 8) :initial-element 0))))))))))
 
 (defun save-lisp-and-die (pathname &key (toplevel #'listener) executable)
   "Saves the system as an image at PATHNAME (on a mounted volume) and halts: the heap that survives a
@@ -1000,16 +1028,14 @@ values.  With EXECUTABLE the file is one PE file, the kernel with the image as a
   (dolist (hook *save-hooks*) (funcall hook))
   (let ((toplevel (if (functionp toplevel) toplevel (fdefinition toplevel))))
     (%static-set #.(djos-constants:static-root :image-start) (lambda () (%image-start toplevel))))
-  (let ((heap (%image-snapshot)))
-    (unless heap (error "Generation 3 has no room for the image."))
-    (let ((length (write-image pathname heap executable)))
-      ;; the volumes left clean (a FAT32 volume left dirty mounts read-only)
-      (when (fboundp 'unmount)
-        (handler-case (funcall 'unmount)
-          (error (e) (format t "~&DJOS: unmounting: ~A~%" e))))
-      (format t "~&DJOS: saved image ~A, ~D bytes~%" pathname length)
-      (finish-output)
-      (%halt))))
+  (let ((length (write-image pathname executable)))
+    ;; the volumes left clean (a FAT32 volume left dirty mounts read-only)
+    (when (fboundp 'unmount)
+      (handler-case (funcall 'unmount)
+        (error (e) (format t "~&DJOS: unmounting: ~A~%" e))))
+    (format t "~&DJOS: saved image ~A, ~D bytes~%" pathname length)
+    (finish-output)
+    (%halt)))
 
 ;;; The keyboard layout (D84): the console field :KEYMAP (console block +216) picks the kernel's
 ;;; scan-code tables for the PS/2 and Hyper-V keyboards; COM1 input is characters already.

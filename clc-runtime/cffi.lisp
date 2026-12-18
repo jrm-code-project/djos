@@ -3,6 +3,7 @@
 
 (defvar *foreign-cages* nil)
 (defvar *foreign-library* nil)
+(defvar *foreign-slot* nil)
 (defvar *foreign-definitions* (make-hash-table))
 (defvar *cage-registry-lock* (make-mutex :name "foreign libraries"))
 
@@ -73,6 +74,8 @@
     (call-with-masked-mutex
      (cffi-cage/lock cage)
      (lambda ()
+       (when (some #'cffi-thread-slot/owner (cffi-cage/slots cage))
+         (error "Foreign calls or buffers still in use"))
        (call-with-masked-mutex
         *cage-registry-lock*
         (lambda ()
@@ -90,21 +93,46 @@
   (load-foreign-library (cffi-cage/library-name cage) :linux-root (cage-linux-root cage)
                         :writable-data (cage-writable-data? cage)))
 
+(defun %new-foreign-slot (cage)
+  "With the cage locked and interrupts deferred, map a stack leaving one page below it unmapped."
+  (let* ((index (length (cffi-cage/slots cage)))
+         (top (- +cage-stack+ (* index +cage-stack-stride+)))
+         (base (- top +cage-stack-bytes+))
+         (slot nil))
+    (when (>= index +cage-slot-count+) (error "All foreign stacks are in use"))
+    (cage-map cage base +cage-stack-bytes+)
+    (unwind-protect
+         (progn
+           (setq slot (make-cffi-thread-slot :stack-top top
+                        :rpc (when (cffi-cage/linux-process cage) (%linux-slot-worker cage))))
+           (push slot (cffi-cage/slots cage))
+           slot)
+      (unless slot (%user-unmap (cffi-cage/pml4-root cage) base (ash +cage-stack-bytes+ -12))))))
+
 (defun call-with-cage (cage thunk)
-  "Serialize mappings and execution while allowing nested buffer scopes on the caller."
-  (flet ((run ()
-           (foreign-cage cage)
-           (when (cffi-cage/failed cage) (error "Faulted foreign library; recycle it before reuse"))
-           (let ((*foreign-library* cage)) (funcall thunk))))
-    (if (holding-mutex? (cffi-cage/lock cage)) (run)
-        (let ((reload nil))
-          (unwind-protect
-               (call-with-mutex (cffi-cage/lock cage)
-                 (lambda ()
-                   (unwind-protect (run)
-                     (when (cffi-cage/recycle cage)
-                       (setf reload t (cffi-cage/recycle cage) nil)))))
-            (when reload (reload-foreign-cage cage)))))))
+  "Lease a stack and mailbox without serializing execution. Nested scopes on this thread
+share a lease, keeping a sequence such as SSL_read and SSL_get_error on one pthread."
+  (let ((slot nil) (release nil) (reload nil) (thread (current-thread)))
+    (unwind-protect
+         (progn
+           (call-with-masked-mutex (cffi-cage/lock cage)
+             (lambda ()
+               (foreign-cage cage)
+               (when (cffi-cage/failed cage) (error "Faulted foreign library; recycle it before reuse"))
+               (setq slot (find thread (cffi-cage/slots cage) :key #'cffi-thread-slot/owner))
+               (unless slot
+                 (setq slot (or (find nil (cffi-cage/slots cage) :key #'cffi-thread-slot/owner)
+                                (%new-foreign-slot cage)))
+                 (setf (cffi-thread-slot/owner slot) thread release t))))
+           (let ((*foreign-library* cage) (*foreign-slot* slot)) (funcall thunk)))
+      (when release
+        (call-with-masked-mutex (cffi-cage/lock cage)
+          (lambda ()
+            (setf (cffi-thread-slot/owner slot) nil)
+            (when (and (cffi-cage/recycle cage)
+                       (not (some #'cffi-thread-slot/owner (cffi-cage/slots cage))))
+              (setf reload t (cffi-cage/recycle cage) nil))))
+        (when reload (reload-foreign-cage cage))))))
 
 (defun cage-allocate (cage size)
   "Allocate a zeroed, page-granular user heap block. Return zero on exhaustion."
@@ -152,11 +180,13 @@ No user register selects a Lisp object or a kernel address."
            (setf (cage-call/result call)
                  (cons arg (%frame-word (- block #.djos-constants:+user-fxsave-bytes+) 160)))
            nil)
-          ((= number #xcf02) (if (minusp arg) 0 (cage-allocate cage arg)))
-          ((= number #xcf03) (cage-free cage arg))
+          ((= number #xcf02)
+           (if (minusp arg) 0 (call-with-mutex (cffi-cage/lock cage) (lambda () (cage-allocate cage arg)))))
+          ((= number #xcf03) (call-with-mutex (cffi-cage/lock cage) (lambda () (cage-free cage arg))))
           ((= number #xcf04)
            (let ((size (%frame-word frame #.(djos-constants:frame-offset :rsi))))
-             (if (or (minusp size) (minusp arg)) 0 (cage-allocate cage (* size arg)))))
+             (if (or (minusp size) (minusp arg)) 0
+                 (call-with-mutex (cffi-cage/lock cage) (lambda () (cage-allocate cage (* size arg)))))))
           (t (setf (cage-call/fault call) (list -1 rip 0 number)) nil))))
 
 (defun signal-cage-fault (cage fault)
@@ -173,7 +203,7 @@ No user register selects a Lisp object or a kernel address."
 (defun cage-run (cage rip rsp registers)
   "Run to RET, fault or timeout. Wait for actual thread exit before reusing its address space."
   (when (cffi-cage/linux-process cage)
-    (return-from cage-run (run-linux-call cage rip rsp registers)))
+    (return-from cage-run (run-linux-call cage (cffi-thread-slot/rpc *foreign-slot*) rip rsp registers)))
   (let* ((call (make-cage-call :cage cage)) (worker (build-thread "CFFI" nil))
          (deadline (+ (get-internal-real-time) (* 30 internal-time-units-per-second))))
     (setf (thread/foreign-call worker) call)
@@ -278,25 +308,40 @@ No user register selects a Lisp object or a kernel address."
                   (write-char ch out)
                   (decode (+ i length)))))))))))
 
+(defun %transfer-range (cage bytes)
+  "With the cage locked, find the first free page-aligned interval of BYTES in its window."
+  (let ((base (cffi-cage/shared-buffer-base cage)))
+    (let next ((at base) (ranges (cffi-cage/transfers cage)))
+      (let ((end (+ at bytes)))
+        (cond ((> end (+ base (cffi-cage/shared-buffer-size cage))) (error "Transfer window full"))
+              ((and ranges (> end (caar ranges))) (next (cdar ranges) (cdr ranges)))
+              (t (cons at end)))))))
+
 (defun call-with-foreign-buffer (size vector thunk)
-  "Lend dedicated user pages for a dynamic extent. Never map a moving GC page."
-  (let ((cage (foreign-cage)))
+  "Lend an independent range until THUNK exits. Mask interrupts during ownership changes
+only. A live range pins the cage even when other callers finish out of order."
+  (unless (and (integerp size) (>= size 0) (or (null vector) (= (length vector) size)))
+    (error "Invalid transfer window size"))
+  (let ((cage (foreign-cage)) (bytes (page-up (max 1 size))) (range nil))
     (call-with-cage cage
       (lambda ()
-        (let* ((base (cffi-cage/cursor cage)) (bytes (page-up (max 1 size))) (end (+ base bytes)))
-          (unless (and (integerp size) (>= size 0)
-                       (<= end (+ (cffi-cage/shared-buffer-base cage) (cffi-cage/shared-buffer-size cage))))
-            (error "Invalid transfer window size"))
-          (unwind-protect
-               (progn
-                 (cage-map cage base bytes)
-                 (setf (cffi-cage/cursor cage) end)
-                 (when vector (cage-write cage base vector))
-                 (multiple-value-prog1 (funcall thunk base)
-                   (when (and vector (not (cffi-cage/failed cage)))
-                     (replace vector (cage-read cage base size)))))
-            (setf (cffi-cage/cursor cage) base)
-            (%user-unmap (cffi-cage/pml4-root cage) base (ash bytes -12))))))))
+        (unwind-protect
+             (progn
+               (call-with-masked-mutex (cffi-cage/lock cage)
+                 (lambda ()
+                   (let* ((slot (%transfer-range cage bytes))
+                          (ranges (merge 'list (list slot) (copy-list (cffi-cage/transfers cage)) #'< :key #'car)))
+                     (cage-map cage (car slot) bytes)
+                     (setf (cffi-cage/transfers cage) ranges range slot))))
+               (when vector (cage-write cage (car range) vector))
+               (multiple-value-prog1 (funcall thunk (car range))
+                 (when (and vector (not (cffi-cage/failed cage)))
+                   (replace vector (cage-read cage (car range) size)))))
+          (when range
+            (call-with-masked-mutex (cffi-cage/lock cage)
+              (lambda ()
+                (%user-unmap (cffi-cage/pml4-root cage) (car range) (ash bytes -12))
+                (setf (cffi-cage/transfers cage) (delete range (cffi-cage/transfers cage)))))))))))
 
 (defun cage-invoke-at (cage rip args result)
   "Place scalar arguments in independent GP and SSE banks and overflow slots in source order."
@@ -304,14 +349,16 @@ No user register selects a Lisp object or a kernel address."
   (let ((gp '(#.(djos-constants:frame-offset :rdi) #.(djos-constants:frame-offset :rsi)
               #.(djos-constants:frame-offset :rdx) #.(djos-constants:frame-offset :rcx)
               #.(djos-constants:frame-offset :r8) #.(djos-constants:frame-offset :r9)))
-        (xmm 0) (registers nil) (overflow nil) (top (cffi-cage/user-stack-top cage)))
+        (xmm 0) (registers nil) (overflow nil) (top (cffi-thread-slot/stack-top *foreign-slot*))
+        (rpc (cffi-thread-slot/rpc *foreign-slot*)))
     (let next ((rest args))
       (when rest
         (let* ((type (first rest)) (value (second rest))
                (bits (if (eq type :string)
                          (let ((bytes (utf-8-octets (concatenate 'string value (string #\Null)))))
                            (decf top (length bytes))
-                           (when (< top (- +cage-stack+ #x20000)) (error "Foreign strings too long"))
+                           (when (< top (- (cffi-thread-slot/stack-top *foreign-slot*) #x20000))
+                             (error "Foreign strings too long"))
                            (cage-write cage top bytes)
                            top)
                          (foreign-bits type value)))
@@ -323,8 +370,8 @@ No user register selects a Lisp object or a kernel address."
     (push (cons #.(djos-constants:frame-offset :rax) xmm) registers)
     (let* ((size (* 8 (length overflow))) (rsp (- (logandc2 (- top size) 15) 8))
            (stack (zero-octets (+ size 8))))
-      (when (< rsp (- +cage-stack+ #x20000)) (error "Too many foreign arguments"))
-      (put-u64 stack 0 (cffi-cage/trampoline-rip cage))
+      (when (< rsp (- (cffi-thread-slot/stack-top *foreign-slot*) #x20000)) (error "Too many foreign arguments"))
+      (put-u64 stack 0 (if rpc (linux-rpc/trampoline rpc) (cffi-cage/trampoline-rip cage)))
       (let next ((words (reverse overflow)) (i 8))
         (when words (put-u64 stack i (car words)) (next (cdr words) (+ i 8))))
       (cage-write cage rsp stack)
@@ -336,7 +383,7 @@ No user register selects a Lisp object or a kernel address."
   (let ((table (cffi-cage/entry-table cage)) (process (cffi-cage/linux-process cage)))
     (unless (and (stringp name) (not (find #\Null name))) (error "Invalid foreign name"))
     (when (and process (not (gethash name table)))
-      (let ((address (cage-invoke-at cage (linux-rpc/lookup (process/library-rpc process))
+      (let ((address (cage-invoke-at cage (linux-rpc/lookup (cffi-thread-slot/rpc *foreign-slot*))
                                      (list :string name) :pointer)))
         (unless (zerop address) (setf (gethash (copy-seq name) table) address))))
     (cage-invoke-at cage (or (gethash name table) (error "No foreign function ~A" name)) args result)))
@@ -344,13 +391,17 @@ No user register selects a Lisp object or a kernel address."
 (defun call-foreign-function (library name args result)
   "Enter the cage and offer caller-side recovery without retrying side effects."
   (let ((cage (foreign-cage (or library *foreign-library*))))
-    (restart-case (call-with-cage cage (lambda () (cage-invoke cage name args result)))
+    (restart-case (call-with-cage cage (lambda () (without-interrupts (cage-invoke cage name args result))))
       (abort-call () :report "Abort foreign call and return NIL" nil)
       (recycle-cage () :report "Purge and reload the foreign library"
         ;; An enclosing buffer scope still needs the old page tables for cleanup.
-        (if (holding-mutex? (cffi-cage/lock cage))
-            (setf (cffi-cage/failed cage) t (cffi-cage/recycle cage) t)
-            (reload-foreign-cage cage))
+        (without-interrupts
+          (when (call-with-mutex (cffi-cage/lock cage)
+                  (lambda ()
+                    (setf (cffi-cage/failed cage) t (cffi-cage/recycle cage)
+                          (not (null (some #'cffi-thread-slot/owner (cffi-cage/slots cage)))))
+                    (not (cffi-cage/recycle cage))))
+            (reload-foreign-cage cage)))
         nil))))
 
 (defmacro define-foreign-library (name &rest clauses)

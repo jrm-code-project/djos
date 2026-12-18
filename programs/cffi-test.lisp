@@ -11,6 +11,10 @@
 (cffi:defcfun ("tick" original-tick :library fixture) :int)
 (format t "CAGE-SEPARATE ~D ~D~%" (tick) (original-tick))
 (cffi:close-foreign-library 'second-fixture)
+(let ((peer (djos-system::make-thread
+             (lambda () (cffi:foreign-funcall "rendezvous" :int 0 :string "A" :int)))))
+  (format t "CAGE-OVERLAP ~D ~D~%" (cffi:foreign-funcall "rendezvous" :int 1 :string "B" :int)
+          (djos-system::join-thread peer)))
 (format t "CAGE-SUM ~D~%" (cffi:foreign-funcall "sum" :long 1 :long 2 :long 3 :long 4
                                                :long 5 :long 6 :long 7 :long 8 :long))
 (format t "CAGE-SSE ~S ~S~%"
@@ -20,6 +24,9 @@
                                      :double 8d0 :double 9d0 :double)))
 (cffi:with-foreign-pointer (p 16 count)
   (assert (= count 16))
+  (let ((base (- (djos-system::cffi-thread-slot/stack-top djos-system::*foreign-slot*) #x200000)))
+    (assert (integerp (cffi:mem-ref base :uint8)))
+    (assert (null (ignore-errors (cffi:mem-ref (1- base) :uint8)))))
   (setf (cffi:mem-ref p :long) -45)
   (format t "CAGE-MEM ~D ~D ~A~%" (cffi:mem-ref p :long)
           (cffi:foreign-funcall "copy_string" :pointer p :string "hello" :int)
@@ -30,6 +37,24 @@
     (format t "CAGE-IN ~D~%" (cffi:foreign-funcall "peek" :pointer p :int))
     (cffi:foreign-funcall "copy_string" :pointer p :string "abc" :int))
   (format t "CAGE-OUT ~D ~S~%" (aref v 2) (null (ignore-errors (cffi:mem-ref saved :int)))))
+(let* ((first nil)
+       (worker (djos-system::make-thread
+                (lambda ()
+                  (cffi:with-foreign-pointer (p 4097)
+                    (setq first p)
+                    (sleep 10))))))
+  (unwind-protect
+       (progn
+         (do () (first) (djos-system::thread-yield))
+         (cffi:with-foreign-pointer (second 8)
+           (setf (cffi:mem-ref second :int) 77)
+           (assert (>= second (+ first 8192)))
+           (assert (handler-case (progn (cffi:close-foreign-library 'fixture) nil) (error () t)))
+           (djos-system::destroy-thread worker)
+           (djos-system::join-thread worker :default nil)
+           (cffi:with-foreign-pointer (third 8192)
+             (format t "CAGE-RANGES ~S ~D~%" (= first third) (cffi:mem-ref second :int)))))
+    (djos-system::destroy-thread worker)))
 (cffi:with-foreign-pointer (p 16)
   (setf (cffi:mem-ref p :pointer) (cffi:null-pointer))
   (handler-bind ((cffi:cffi-access-violation

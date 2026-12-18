@@ -500,9 +500,30 @@ static roots, boot members and the TLS counter are relative to this address."
   (single ctx))
 
 (defprim djos-system::%image-snapshot (0) (args ctx)
-  "Run a full collection and capture the surviving heap as an octet vector. Return NIL when
-generation 3 has insufficient room for the snapshot (SAVE-RESTORE.md 9)."
+  "Lease the static snapshot descriptor after full GC, or NIL if busy. Release on unwind."
   (emit '(call :generic-image-snapshot))
+  (single ctx))
+
+(defprim djos-system::%image-release (0) (args ctx)
+  "End the caller's successful snapshot lease, including one invalidated by a major GC."
+  (emit '(call :generic-image-release) `(mov :eax ,+nil+))
+  (single ctx))
+
+(defprim djos-system::%image-read (4) (args ctx)
+  "Copy one frozen leaf fragment into raw octets or a pinned DMA address. Caller checks bounds and
+supplies a saved address and byte count within one 2 MiB leaf. NIL means lease lost."
+  (cg-args args)
+  (pa-begin)
+  (let ((octets (new-label "OCTETS")) (ready (new-label "READY")))
+    (emit '(push :rdx) '(push :rdi) '(push :rsi)
+          '(sar :rcx 1) '(sar :r9 1) '(sar :r10 1)
+          '(test :al 1) `(jne ,octets)
+          '(sar :rax 1) `(jmp ,ready)
+          `(:label ,octets) `(add :rax ,(- 16 djos-constants:+other-lowtag+))
+          `(:label ,ready) '(lea :rdi (@ (+ :rax :rcx)))
+          '(call :generic-image-read)
+          '(pop :rsi) '(pop :rdi) '(pop :rdx)))
+  (pa-end)
   (single ctx))
 
 (defprim djos-system::%image-install (1) (args ctx)

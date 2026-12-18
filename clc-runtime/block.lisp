@@ -227,6 +227,30 @@ an octet vector."
         (setf (block-device/reads d) (+ (block-device/reads d) count))))
     out))
 
+(defun call-with-block-output (device producer consume)
+  "Lease DEVICE's pinned request buffer to PRODUCER. CONSUME must submit each
+filled buffer synchronously without reentering the block layer on this controller."
+  (when (block-device/read-only device) (error "~A is read-only" (block-device/name device)))
+  (call-with-mutex (block-device/mutex device)
+    (lambda ()
+      (funcall producer (block-device/buffer device) (block-device/max-bytes device) consume))))
+
+(defun %block-write-buffer! (device first offset bytes)
+  "Submit a sector-aligned slice under CALL-WITH-BLOCK-OUTPUT. Submit slices
+in increasing order: fragmented writes slide the next run down to the DMA base."
+  (unless (and (<= 0 offset (+ offset bytes) (block-device/max-bytes device))
+               (plusp bytes) (zerop (mod bytes +block-sector-bytes+)))
+    (error "Invalid block output range"))
+  (let ((count (floor bytes +block-sector-bytes+)))
+    (check-sectors device first count)
+    (when (plusp offset)
+      (let ((base (block-device/buffer device)))
+        (%lap ((:rdi base :raw) (:rsi (+ base offset) :raw) (:rcx bytes :raw))
+            nil (rep (movs :byte)))))
+    (block-request device 1 first bytes)
+    (setf (block-device/writes device) (+ (block-device/writes device) count))
+    count))
+
 (defun block-write (device first octets)
   "Writes OCTETS, a whole number of sectors, to DEVICE from sector FIRST; returns the sector count."
   (let* ((d (resolve-block-device device))

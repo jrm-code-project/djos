@@ -358,7 +358,7 @@ connections. Any server (an HTTP responder, a remote listener) needs passive ope
   arriving while `backlog` connections, half-open or queued, wait is dropped silently, and the peer
   sends it again.
 - `(tcp-accept listener &key timeout)` returns the oldest queued connection, waiting through
-  `net-wait` (which also runs the retransmission timers); NIL when the timeout (NIL: for ever)
+  `net-wait`; NIL when the timeout (NIL: for ever)
   passes. A connection the peer has since closed or reset is still returned, with what it sent.
 - `(tcp-unlisten listener)` closes the port again (a later SYN gets a RST) and resets the
   connections not yet accepted. `tcp-accept` on a closed listener is an error.
@@ -406,7 +406,7 @@ and on real machines.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
 
-## D104. One lock per interface: the network from several threads (STRATEGY.md M9; D102, D103)
+## D104. Interface and connection locks: the network from several threads (STRATEGY.md M9; D102, D103)
 **Problem.** The stack's state (the NIC's queues, ARP, UDP ports, connections, listeners) was
 changed by whichever thread called in, with nothing between them. Two threads at once could lose
 a segment from a connection's chunk list, or both take descriptors from the NIC's ring. A server
@@ -417,21 +417,28 @@ that accepts on one thread and serves on others could not be written.
   function, so the entry points nest. The entry points that take it:
   - `net-poll`, `arp-resolve`, `ping`;
   - `udp-open`, `udp-close`, `udp-send`, `udp-receive`, `resolve-host`;
-  - `tcp-connect`, `tcp-write`, `tcp-read`, `tcp-close`, `tcp-abort`;
+  - TCP registration, closing, packet transmission and receive dispatch;
   - `tcp-listen`, `tcp-accept`, `tcp-unlisten`.
-- `net-wait` polls, runs the timers and calls its predicate holding the lock. It lets the lock go
+- `net-wait` polls and calls its predicate holding the lock. It lets the lock go
   while the thread blocks on the NIC's wait word (or yields, without one), even when its caller
   held the lock, and returns with the lock as the caller had it. So a thread waiting on one
   connection never stops another's.
   - Callers already expect the state to change across a wait: polling changes it.
   - The wait word is sampled under the lock before the poll. A frame another thread takes later
     still moves the word, so no wakeup is lost.
-- `http-serve` calls its handler without the lock. Each `tcp-` call inside takes it for itself.
+- `http-serve` calls its handler without the lock.
 - `tcp-accept` from several threads on one listener hands each connection to exactly one of them.
 
-**Departures.** The lock is coarse: every packet, ARP lookup and copy into a connection's buffer
-happens under it. The data copied is small next to the wait for frames, and the test below served
-four connections at once.
+**Revision.** Each TCB owns a mutex for sequence numbers, windows, unacknowledged segments
+and received chunks. A buffered read or construction of a segment needs only that mutex.
+When both locks are needed take the interface first. `call-with-tcp` queues completed
+segments, releases the TCB and drains the queue under the interface lock. Never enter IP
+holding a TCB: ARP and neighbor discovery can wait and reenter packet dispatch.
+
+The first registered connection starts a worker that sleeps 20 ms between passes. It polls
+up to 64 frames for ACKs before checking retransmissions, skips busy TCBs and retires when
+the registry empties. Registration and retirement use the same interface lock. Only kernels
+without a scheduler still run timers from `net-wait`.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
 

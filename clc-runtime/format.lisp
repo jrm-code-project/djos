@@ -129,7 +129,7 @@
   "Apply a formatter function or parse and interpret a control string on STREAM."
   (if (functionp control)
       (apply control stream arguments)
-      (let ((*format-control* control))
+      (let ((*format-control* control) (*circle-scratch* t))
         (format-items stream (parse-format control) arguments))))
 
 (defun format-items (stream items arguments)
@@ -223,13 +223,15 @@
 
 (defun format-write (stream d object escape)
   "Render OBJECT for ~A or ~S with optional padding and special handling of NIL."
-  (let ((string (if (and (null object) (format-directive/colon d))
-                    "()"
-                    (if escape (prin1-to-string object) (princ-to-string object)))))
-    (if (format-directive/parameters d)
-        (pad stream string (format-parameter-value d 0 0) (format-parameter-value d 1 1) (format-parameter-value d 2 0) (format-parameter-value d 3 #\Space)
-              (format-directive/at d))
-        (write-string string stream))))
+  (let ((empty (and (null object) (format-directive/colon d))))
+    (cond ((format-directive/parameters d)
+           (pad stream (cond (empty "()") (escape (prin1-to-string object)) (t (princ-to-string object)))
+                (format-parameter-value d 0 0) (format-parameter-value d 1 1)
+                (format-parameter-value d 2 0) (format-parameter-value d 3 #\Space)
+                (format-directive/at d)))
+          (empty (write-string "()" stream))
+          (escape (prin1 object stream))
+          (t (princ object stream)))))
 
 (defun format-integer (stream d base)
   "Print the next argument in BASE with optional sign, digit grouping and left padding."

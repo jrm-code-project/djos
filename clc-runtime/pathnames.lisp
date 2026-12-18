@@ -447,6 +447,7 @@
 ;;; key ("src/a.lisp"; a directory ends in "/", the root is ""):
 ;;;   :ENTRY rest            -> (contents . write-date) of a file, or NIL
 ;;;   :STORE rest contents   -> creates or replaces the file (contents a string or a vector of bytes)
+;;;   :STORE-CHUNKS rest size producer -> replaces the file from sector-padded chunks (octets, count)
 ;;;   :DELETE rest           -> T, or NIL when there is no such file
 ;;;   :RENAME rest new-rest  -> moves a file within the volume
 ;;;   :DIRECTORY-P rest      -> true when the directory exists
@@ -482,7 +483,7 @@ replaced, deleted or renamed (D93: the page cache forgets its pages).")
 
 (defun mount-call (mount operation key &rest arguments)
   "Notify change hooks for mutating operations and call the volume handler with a mount-relative key."
-  (when (member operation '(:store :write-range :truncate :delete :rename))
+  (when (member operation '(:store :store-chunks :write-range :truncate :delete :rename))
     (file-changing key)
     (when (and (eq operation :rename) (stringp (first arguments)))
       (file-changing (concatenate 'string (car mount) (first arguments)))))

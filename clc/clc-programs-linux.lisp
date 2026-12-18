@@ -131,7 +131,7 @@ image, each under the path a program names it by."
   "The files of Alpine's root the test puts on its volume: musl's loader (its C library too),
 the dynamically linked busybox, and apk with the libraries it links.")
 
-(defun run-in-root (files runs &key (size-mib 64) (memory 1024) prelude)
+(defun run-in-root (files runs &key (size-mib 64) (memory 1024) prelude (cpus 1))
   "Boots with FILES ((path . bytes)) on a FAT32 volume of SIZE-MIB MiB, mounted at /djos/, and runs
 each of RUNS, (directory program argument ...), with /djos as the program's root (D88), after the
 forms PRELUDE.  Returns the boot's output and the (program-and-arguments status text) of each run,
@@ -161,7 +161,8 @@ runs, the page cache's aside (D93): \"FRAMES before after\"."
                           (format t "~&FRAMES ~D ~D~%" *frames-before* (- (djos-system::pool-frames-used) (djos-system::page-cache-frames)))
                           (djos-system::unmount))
                         :timeout 600 :memory memory
-                        :qemu-arguments (list "-cpu" "max" "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
+                        :qemu-arguments (list "-cpu" "max" "-smp" (princ-to-string cpus)
+                                              "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
                                               "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
            (values output (busybox-results output)))
       (ignore-errors (delete-file disk)))))
@@ -301,7 +302,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
 
 (defun library-script-output (files script)
   "Read the script in the guest where CFFI is defined, not in the host's packages."
-  (run-in-root files nil :memory 2048
+  (run-in-root files nil :memory 2048 :cpus 2
                :prelude `((handler-case
                               (with-input-from-string (in ,script)
                                 (let next ()
@@ -316,7 +317,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
          (output (library-script-output files script)))
     (dolist (line '("DSO MISSING T" "DSO HANDLE #<" "DSO ZLIB 3421780262" "DSO SQL 42"
                     "DSO DENIED T" "DSO DISK 73" "DSO BUSY 5"
-                    "DSO SHA T" "DSO RANDOM T"
+                    "DSO OVERLAP 11 10" "DSO TLS T" "DSO SHA T" "DSO RANDOM T"
                     "DSO SSL T" "DSO FAULT 6" "DSO END 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 850)))))))
 

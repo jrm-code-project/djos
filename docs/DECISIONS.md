@@ -133,7 +133,7 @@ subject, or in a new file listed here.
 | D101 | M8's exit (built): an executable image saved on 2 GiB boots on 2 GiB and on 1.5 GiB, where its heap and code land elsewhere (genesis reports the moves), and runs every corpus with EVAL against SBCL's results; ARENA_BASE stays a compiled-in constant; the interpreter's block-exit check now sees quoted MACROLET templates | [storage-and-images.md](decisions/storage-and-images.md) |
 | D102 | Server-side TCP (built): `tcp-listen`, `tcp-accept` (a backlog of half-open and queued connections), `tcp-unlisten`, `tcp-connection-stream` | [network.md](decisions/network.md) |
 | D103 | A small HTTP server (built): `http-serve`, one request per connection, a handler returns the body (and status, headers), 404/500/400/408/431/413/501; `run-qemu -HttpPort` | [network.md](decisions/network.md) |
-| D104 | One lock per network interface (built): every entry point runs under it (`call-with-net`, re-entrant), `net-wait` lets it go while blocking; several threads serve one listener | [network.md](decisions/network.md) |
+| D104 | Network locking (built): shared NIC and routing state under `call-with-net`, a mutex per TCP connection, independent retransmission worker | [network.md](decisions/network.md) |
 | D105 | e1000 driver (built): Intel 8254x and 82574L as a `nic` (`clc-runtime/e1000.lisp`), legacy descriptors, MSI else level INTx; `check-http-server` over NIC models | [network.md](decisions/network.md) |
 | D106 | USB keyboards (built): xHCI polled, root-port enumeration, boot keyboards whose reports become PS/2 scan codes for the shared decoder (`clc-runtime/xhci.lisp`, `usb-start`, `usb-devices`) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D107 | Static space and the arena no-execute (built): XD on their 2 MiB pages once NXE is on; code stays in the boot heap and DMA pool, still writable | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
@@ -170,7 +170,8 @@ subject, or in a new file listed here.
 | D138 | Orthogonal arena pager: vacant identity-map slots, journaled pages and cold listener checkpoints. | [storage-and-images.md](decisions/storage-and-images.md#d138-orthogonal-arena-pager) |
 | D139 | Reserve 640 MiB of contiguous DMA space before the nursery on genesis disks. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d139-large-dma-pool) |
 | D140 | Isolated CFFI: one ring-3 address space per library, a worker per call and scoped transfer pages. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d140-isolated-cffi) |
-| D141 | Linux CFFI: persistent restricted task per DSO, distribution loader and libc, optional writable data. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d141-linux-library-workers) |
+| D141 | Linux CFFI: one restricted process per DSO, leased pthreads with private TLS and mailboxes, optional writable data. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d141-linux-library-workers) |
+| D142 | Freeze old-space pages on write and stream full images through the block device's DMA buffer. | [storage-and-images.md](decisions/storage-and-images.md#d142-streaming-heap-snapshots) |
 
 ## 3. Retained decisions
 

@@ -588,23 +588,44 @@ identify stack links so ordinary fixnums equal to a stack address are not rebase
       (%resume-listener words high (if binding-distance (- high binding-distance) 0)
                         (if exit-distance (- high exit-distance) 0)))))
 
-(defun write-listener-checkpoint! (disk bytes)
+(defun %extend-image-crc (crc chunk count)
+  "Extend the finalized CRC over COUNT bytes at the leased DMA address CHUNK. The reflected
+CRC mixes its initial state into the first little-endian word by XOR, so we can reuse
+the fast kernel routine with its fixed seed. Handle a short final tail bytewise."
+  (if (>= count 4)
+      (let ((word (%mem-ref32 chunk)))
+        (unwind-protect
+             (progn (%mem-set32 chunk (logxor word crc)) (%kernel-crc32 chunk count))
+          (%mem-set32 chunk word)))
+      (let ((table (crc-table)))
+        (let next ((i 0) (c (logxor crc #xFFFFFFFF)))
+          (if (= i count) (logxor c #xFFFFFFFF)
+              (next (1+ i) (logxor (svref table (logand (logxor c (%mem-ref8 (+ chunk i))) 255)) (ash c -8))))))))
+
+(defun write-listener-checkpoint! (disk length producer)
   "Write the inactive image bank, flush, and switch the UEFI resume descriptor."
   (let* ((sector #.djos-constants:+sls-resume-sector+)
          (old (block-read disk sector 1)) (record (lfs-octets 512))
          (bank (if (and (= (u64 old 0) #.djos-constants:+sls-resume-magic+)
                         (zerop (little-endian-u32 old 8))) 1 0))
-         (length (length bytes)))
+         (lba (+ #.djos-constants:+sls-image-lba+ (* bank #.djos-constants:+sls-image-sectors+)))
+         (written 0) (crc 0))
     (unless (<= length #.(* 512 djos-constants:+sls-image-sectors+))
       (error "Listener image exceeds its reserved bank"))
     (put-u64 record 0 #.djos-constants:+sls-resume-magic+)
     (put-u32 record 8 bank)
     (put-u32 record 12 length)
-    (put-u32 record 16 (crc32 bytes))
+    (call-with-block-output disk producer
+      (lambda (chunk count)
+        (unless (and (<= (+ written count) length)
+                     (or (zerop (mod count 512)) (= (+ written count) length)))
+          (error "Invalid checkpoint chunk"))
+        (setq crc (%extend-image-crc crc chunk count))
+        (incf lba (%block-write-buffer! disk lba 0 (round-up count 512)))
+        (incf written count)))
+    (unless (= written length) (error "Incomplete checkpoint"))
+    (put-u32 record 16 crc)
     (put-u32 record 508 (crc32 record 0 508))
-    ;; WRITE-IMAGE reserved zero padding outside the checksummed length.
-    (setf (fill-pointer bytes) (round-up length 512))
-    (block-write disk (+ #.djos-constants:+sls-image-lba+ (* bank #.djos-constants:+sls-image-sectors+)) bytes)
     (block-flush disk)
     (block-write disk sector record)
     (block-flush disk)))
@@ -619,9 +640,8 @@ identify stack links so ordinary fixnums equal to a stack address are not rebase
   (unwind-protect
        (progn
          (%static-set #.(djos-constants:static-root :image-start) (lambda () (%image-start #'listener)))
-         (let ((heap (%image-snapshot)))
-           (unless heap (error "No room for the listener snapshot"))
-           (write-listener-checkpoint! (page-store/device *sls*) (write-image nil heap))))
+         (write-image (lambda (size producer)
+                        (write-listener-checkpoint! (page-store/device *sls*) size producer))))
     (setq *listener-continuation* nil))
   nil)
 
@@ -639,7 +659,21 @@ identify stack links so ordinary fixnums equal to a stack address are not rebase
     (block-write disk #.djos-constants:+sls-resume-sector+ (lfs-octets 512))
     (block-flush disk)))
 
+(defvar *checkpoint-lock* (make-mutex :name "system checkpoint"))
+
+(defun checkpoint-system ()
+  "Run cooperative save hooks before requesting a VM snapshot or committing dirty pages.
+Return :REQUESTED for a host request, :FLUSHED for durable storage, or NIL without a store."
+  (call-with-masked-mutex *checkpoint-lock*
+    (lambda ()
+      (detect-hypervisor)
+      (dolist (hook *save-hooks*)
+        (unless (eq hook 'sync-store!) (funcall hook)))
+      (finish-output)
+      (cond ((hypervisor-request-checkpoint) :requested)
+            ((sync-store!) :flushed)))))
+
 (push 'sync-store! *save-hooks*)
 (import '(mount-store mount-sls initialize-store! segment-address store-segments store-byte store-pointer sync-store!
-          store-root store-generation store-checkpoint! store-shutdown! checkpoint! discard-checkpoint!)
+          store-root store-generation store-checkpoint! store-shutdown! checkpoint! discard-checkpoint! checkpoint-system)
         "COMMON-LISP-USER")

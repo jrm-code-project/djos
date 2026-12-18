@@ -21,6 +21,36 @@ referent first so it becomes a strong root before checking the flag."
   (let ((value (%object-ref cell 0)))
     (if (zerop (%object-ref cell 1)) (values value t) (values nil nil))))
 
+(defvar *identities* (make-hash-table :test 'eql)
+  "Current EQ hash to weak cell and printer number. Keys are integers, not GC roots.")
+(defvar *identity-stamp* -1)
+(defvar *identity-lock* (make-mutex :name "Printer identities"))
+
+(defun weak-object-identity (object)
+  "Keep display numbers stable for live objects. Reindex moved referents and discard
+broken cells on the first lookup after GC. Retry if allocation itself moved the keys."
+  (call-with-masked-mutex *identity-lock*
+    (lambda ()
+      (let retry ()
+        (let ((stamp (gc-count)))
+          (unless (= stamp *identity-stamp*)
+            (let ((fresh (make-hash-table :test 'eql)))
+              (maphash (lambda (key bucket)
+                         (declare (ignore key))
+                         (dolist (entry bucket)
+                           (multiple-value-bind (value live) (weak-pointer-value (car entry))
+                             (when live (push entry (gethash (eq-hash value) fresh))))))
+                       *identities*)
+              (setq *identities* fresh *identity-stamp* stamp)))
+          (let* ((key (eq-hash object))
+                 (entry (find object (gethash key *identities*) :key (lambda (pair) (weak-pointer-value (car pair)))
+                              :test #'eq)))
+            (cond ((/= stamp (gc-count)) (retry))
+                  (entry (cdr entry))
+                  (t (let ((id (incf *identity-counter* 16)))
+                       (push (cons (make-weak-pointer object) id) (gethash key *identities*))
+                       id)))))))))
+
 (defvar *finalizers* nil "Pairs of weak cells and strongly held callbacks.")
 (defvar *finalizer-lock* (make-mutex :name "Finalizers"))
 (defvar *finalizer-thread* nil)

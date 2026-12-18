@@ -704,12 +704,27 @@ with.
 
 ### 9.2 What is in an image
 
-`%image-snapshot` returns an octet vector, or NIL if generation 3 has no room
-under its trigger. Under the kernel lock it collects through generation 3 and
-copies the cons base and byte count, vector base and byte count, and 16 static
-roots (160 bytes in all), followed by the two live extents. `write-image`
-copies those first 160 bytes to header offset 32 and frames and checksums the
-two extents in Lisp. The snapshot itself is outside the recorded extents.
+`%image-snapshot` returns a leased descriptor address, or NIL if another
+writer holds it (D142). Before restarting mutators after a full collection,
+the kernel records both base/count pairs and 16 static roots (160 bytes at
+static base + 640), then the two CRCs, the displacement to the collector's
+spare and the lease state. `write-image` copies only the first 160 bytes to
+header offset 32. It releases the lease on normal return or unwind.
+
+The kernel walks the identity map down to its 2 MiB leaves. It copies partial
+edges to the spare immediately and write-protects complete leaves. The first
+writer claims the leaf, saves its original bytes at the same offset in the
+spare, then restores write permission. `%image-read` copies at most one leaf
+fragment per pseudo-atomic section. If the protection marker disappears during
+the copy, the reader repeats it from the spare. A minor collection can run;
+a major collection revokes the lease before reusing the spare. If more heap
+bytes are needed the save fails and the previous file or bank remains current.
+
+FAT32 and SLS pack frames into the controller's pinned buffer (at most 64 KiB,
+or less for smaller requests). There is no additional heap-sized capture or
+output vector. This is one copy into DMA memory, not direct device access to
+movable objects. Headers, filesystem metadata and executable prefixes still
+use Lisp memory. Whole-file-only backends still allocate the output file.
 
 An LFB1 bundle (FASL.md 11):
 

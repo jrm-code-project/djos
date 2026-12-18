@@ -1,7 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;;; Backends for QEMU's own signatures (hypervisor.lisp): KVM ("KVMKVMKVM") and TCG ("TCGTCGTCGTCG").
-;;;; Neither has enlightenments the runtime uses, so each offers no features and sets nothing up; the
-;;;; point is that detection names them and every hypervisor operation answers NIL instead of failing.
+;;;; Neither has enlightenments the runtime uses, so each offers no features and sets nothing up.
+;;;; TCG supports the serial checkpoint request, KVM uses the storage fallback.
 ;;;; QEMU with Hyper-V enlightenments (-cpu ...,hv-*) presents "Microsoft Hv" and is hyperv.lisp's.
 
 (in-package "DJOS-SYSTEM")
@@ -13,4 +13,4 @@
 (register-hypervisor-backend :kvm "KVMKVMKVM" 'no-hypervisor-features
                              'no-hypervisor-initialize 'no-hypervisor-crash-report)
 (register-hypervisor-backend :qemu-tcg "TCGTCGTCGTCG" 'no-hypervisor-features
-                             'no-hypervisor-initialize 'no-hypervisor-crash-report)
+                             'no-hypervisor-initialize 'no-hypervisor-crash-report 'request-serial-checkpoint)

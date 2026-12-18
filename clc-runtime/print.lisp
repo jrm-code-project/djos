@@ -45,6 +45,8 @@
   "EQ table mapping objects to NIL on first sight, T if shared, then a label number.")   ; object -> NIL (seen once), T (shared, unlabelled) or label number
 (defvar *circle-counter* 0
   "Last label number assigned in the current circularity scan and print operation.")
+(defvar *circle-scratch* nil
+  "When formatting, reuse a private bucket array between independent printer directives.")
 
 ;;; ---- entry points
 
@@ -100,8 +102,14 @@
 
 (defun write-top (object stream)
   "Print OBJECT, establishing a fresh sharing scan only for an outer circularity-aware write."
-  (if (and *print-circle* (null *circle-table*) (circle-candidate? object))
-      (let ((*circle-table* (make-hash-table :test 'eq)) (*circle-counter* 0))
+  (if (and *print-circle* (null *circle-table*) (circle-candidate? object)
+           (or (consp object) (and (arrayp object) (not (stringp object)) (not (bit-vector-p object)))
+               (and (instance? object) (structure? object))))
+      (let ((*circle-table* (if (hash-table-p *circle-scratch*)
+                                (clrhash *circle-scratch*)
+                                (make-hash-table :test 'eq)))
+            (*circle-counter* 0))
+        (when *circle-scratch* (setq *circle-scratch* *circle-table*))
         (circle-scan object)
         (output-object object stream))
       (output-object object stream)))
@@ -142,7 +150,8 @@
                     ((and (vectorp x) (not (stringp x)) (not (bit-vector-p x)))
                      (dotimes (i (if (and limits *print-length*) (min *print-length* (length x)) (length x)))
                        (circle-scan (aref x i) (+ depth 1))))
-                    ((arrayp x) (dotimes (i (array-total-size x)) (circle-scan (row-major-aref x i) (+ depth 1))))
+                    ((and (arrayp x) (not (vectorp x)))
+                     (dotimes (i (array-total-size x)) (circle-scan (row-major-aref x i) (+ depth 1))))
                     ((and (instance? x) (structure? x))
                      (dotimes (i (- (%object-length x) 1)) (circle-scan (%object-ref x (+ i 1)) (+ depth 1)))))))))))
 
@@ -234,19 +243,13 @@
   "Return the leading type name of the type specifier reported for OBJECT."
   (let ((type (type-of object))) (if (consp type) (car type) type)))
 
-(defvar *identities* nil
-  "EQ association list retaining assigned printer identities across object moves.")
 (defvar *identity-counter* 4096
   "Counter advanced by sixteen for each new unreadable-object identity.")
 (defun object-identity (object)
-  "Return a stable display number for OBJECT, assigning one on first use."
-  ;; objects move, so identities are handed out on demand and remembered (weakly, eventually)
-  (let ((entry (assoc object *identities* :test #'eq)))
-    (if entry
-        (cdr entry)
-        (progn (setq *identity-counter* (+ *identity-counter* 16))
-               (push (cons object *identity-counter*) *identities*)
-               *identity-counter*))))
+  "Return a stable display number once weak cells are available during boot."
+  (if (fboundp 'weak-object-identity)
+      (weak-object-identity object)
+      (incf *identity-counter* 16)))
 
 ;;; ---- numbers
 

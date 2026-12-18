@@ -1748,7 +1748,7 @@ the word at #x401008 is set, then executes HLT (a #GP in ring 3); a register fou
            :memory 1024 :qemu-arguments '("-smp" "2"))))
     (dolist (line '("CAGE-INVALID T" "CAGE-STATE 41 42" "CAGE-SEPARATE 41 43" "CAGE-SUM 36"
                     "CAGE-SSE T T" "CAGE-MEM -45 5 hello" "CAGE-IN 77" "CAGE-OUT 99 T"
-                    "CAGE-PF 14 0 T" "CAGE-NEW 41" "CAGE-UD 6" "CAGE-END 0 0"))
+                    "CAGE-OVERLAP 11 10" "CAGE-RANGES T 77" "CAGE-PF 14 0 T" "CAGE-NEW 41" "CAGE-UD 6" "CAGE-END 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 650)))))))
 
 (test ring3-thread
@@ -3342,6 +3342,59 @@ including binary bodies and error statuses, and verify the guest can ping the ga
   (check-http-server "e1000" "e1000 100e")
   (check-http-server "e1000e" "e1000 10d3"))
 
+(test printer-identity-lifetime
+  "Printer IDs survive moves without keeping transient objects alive or sharing circle labels."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (let* ((x (list 1)) (id (djos-system::object-identity x))
+                    (weak (djos-system::join-thread
+                           (djos-system::make-thread
+                            (lambda ()
+                              (let ((temp (vector 1)))
+                                (djos-system::object-identity temp)
+                                (dotimes (i 2000) (djos-system::object-identity (list i)))
+                                (djos-system::make-weak-pointer temp)))))))
+               (djos-system::%gc 3)
+               (format t "~&IDENTITIES ~S ~S~%" (= id (djos-system::object-identity x))
+                       (null (djos-system::weak-pointer-value weak)))
+               (setf (cdr x) x)
+               (let ((*print-circle* t) (*print-pretty* nil))
+                 (format t "~&CIRCLES ~A ~S~%" x x)))))))
+    (is (search "IDENTITIES T T" output) "~A" output)
+    (is (search "CIRCLES #1=(1 . #1#) #1=(1 . #1#)" output) "~A" output)))
+
+(test tcp-background-timers
+  "A silent fake NIC never ACKs. No NET-WAIT runs and another connection stays locked."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (let* ((nic (djos-system::make-nic "silent" 1 nil nil 0))
+                    (net (djos-system::make-interface nic 1 1 #xffffffff 0 0))
+                    (c (djos-system::make-tcb net 1234 2 80))
+                    (busy (djos-system::make-tcb net 1235 2 80))
+                    (sent 0))
+               (setq djos-system::*interface* net)
+               (setf (djos-system::nic/receive-fn nic) (lambda (n) (declare (ignore n)) nil)
+                     (djos-system::nic/send-fn nic) (lambda (n frame) (declare (ignore n frame)) (incf sent))
+                     (gethash 2 (djos-system::network-interface/arp net)) 2
+                     (djos-system::tcb/local c) 1 (djos-system::tcb/state c) :established
+                     (djos-system::tcb/snd-wnd c) 4096 (djos-system::tcb/rto c) 50)
+               (djos-system::call-with-net net
+                 (lambda () (djos-system::%tcp-register c) (djos-system::%tcp-register busy)))
+               (djos-system::tcp-write c #(42))
+               (djos-system::call-with-mutex (djos-system::tcb/lock busy) (lambda () (sleep 1/2)))
+               (djos-system::call-with-net net
+                 (lambda ()
+                   (format t "~&TIMER-RETRY ~S~%" (> sent 1))
+                   (djos-system::call-with-tcp busy (lambda () (djos-system::%tcp-end busy nil)))))
+               (djos-system::tcp-abort c)
+               (sleep 1/5)
+               (format t "~&TIMER-IDLE ~S~%" (null (djos-system::network-interface/timer net)))))
+           :qemu-arguments '("-smp" "2"))))
+    (is (search "TIMER-RETRY T" output) "~A" output)
+    (is (search "TIMER-IDLE T" output) "~A" output)))
+
 (test network-threads
   "D104: four guest threads (on two CPUs) accept from one listener and serve twelve host connections
 made at once, each uploading 50000 bytes to its FIN and getting the count back, while a fifth
@@ -3602,6 +3655,7 @@ equal and the volume marked clean."
 
 (defparameter *image-main-forms*
   '((defun image-report (tag)
+      (format t "~&~A-PRESSURE ~D~%" tag (aref *image-pressure* (1- (length *image-pressure*))))
       (format t "~&~A-LIST ~S~%" tag *image-list*)
       (format t "~&~A-TABLE ~S ~S ~S~%" tag (gethash *image-key* *image-table*) (gethash 'image-symbol *image-table*)
               (hash-table-count *image-table*))
@@ -3629,6 +3683,41 @@ equal and the volume marked clean."
   "Guest entry points for two successive image restores.  Report preserved data, closures,
 methods and linked functions across GC; the first restore remounts the disk and saves the
 second image with a different toplevel.")
+
+(test image-snapshot-lease
+  "Dirty a protected vector after capture. The frozen bytes survive a minor GC;
+an intervening major invalidates the lease instead of exposing recycled pages."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (defvar *payload* (make-array 8388608 :element-type '(unsigned-byte 8) :initial-element 37))
+             (defvar *chunk* (djos-system::net-dma 65536))
+             (let* ((s (djos-system::%image-snapshot))
+                    (base (djos-system::%memory-word (+ s 16)))
+                    (size (djos-system::%memory-word (+ s 24))))
+               (unwind-protect
+                    (progn
+                      (setf (aref *payload* 4194304) 99)
+                      (djos-system::%gc 0)
+                      (let next ((at base) (crc 0))
+                        (if (= at (+ base size))
+                            (format t "~&FROZEN ~S ~D~%" (= crc (djos-system::%mem-ref32 (+ s 168)))
+                                    (aref *payload* 4194304))
+                            (let ((n (min 65536 (- (+ base size) at)
+                                          (- 2097152 (mod at 2097152)))))
+                              (assert (djos-system::%image-read *chunk* 0 at n))
+                              (next (+ at n) (djos-system::%extend-image-crc crc *chunk* n)))))
+                      (djos-system::%gc 3)
+                      (format t "~&INVALID ~S ~S~%" (djos-system::%image-snapshot)
+                              (djos-system::%image-read *chunk* 0 base 1)))
+                 (djos-system::%image-release)))
+             (let ((again (djos-system::%image-snapshot)))
+               (djos-system::%image-release)
+               (format t "~&RELEASED ~S ~D~%" (integerp again) (djos-system::gc-verify))))
+           :memory 1024 :qemu-arguments '("-smp" "2"))))
+    (is (search "FROZEN T 99" output) "~A" output)
+    (is (search "INVALID NIL NIL" output) "~A" output)
+    (is (search "RELEASED T 0" output) "~A" output)))
 
 (test image-save-and-boot
   "An image (D65): a genesis boot saves its heap and the code of every unit it linked, then a boot from
@@ -3664,6 +3753,7 @@ again, and that image boots too."
                     (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
                   (report (output tag)
                     "Check the restored data and runtime operations reported under TAG in OUTPUT."
+                    (has output (format nil "~A-PRESSURE 73" tag))
                     (has output (format nil "~A-LIST (1 2 3 \"three\" #\\x 1.5d0 1267650600228229401496703205376 3/4)" tag))
                     (has output (format nil "~A-TABLE :FOUND :SYMBOL 2" tag))
                     (has output (format nil "~A-GF (:POINT 1) (:INTEGER 7)" tag))
@@ -3694,7 +3784,12 @@ again, and that image boots too."
                              (djos-system::fasload-octets
                               (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/later.lfb"))))
                            *image-main-forms*
-                           '((format t "~&FIRST-CLOSURE ~S~%" (funcall *image-closure*))
+                           '((defvar *image-pressure*
+                               ;; 1.3U alone cannot fit twice below the 2.5U trigger.
+                               (make-array (floor (* 13 (djos-system::%mem-ref32
+                                                         (+ (djos-system::static-space-base) 128 128 8))) 10)
+                                           :element-type '(unsigned-byte 8) :initial-element 73))
+                             (format t "~&FIRST-CLOSURE ~S~%" (funcall *image-closure*))
                              (format t "~&FIRST-LATER ~S~%" (linked-later 4))
                              (djos-system::save-lisp-and-die "/djos/test.core" :toplevel 'image-main)))
                           :extra-files (list (cons "/extra/later.lfb" later))
@@ -4195,6 +4290,8 @@ mapping protections, concurrent updates and writeback affect the bytes read thro
                    (djos-system::%mem-set8 #x1bfffffff 55)
                    (assert (minusp (djos-system::%region-query #x180000000)))
                    (assert (= 91 (djos-system::%mem-ref8 #x180000011)))
+                   (let ((djos-system::*hypervisor-backends* nil))
+                     (assert (eq :flushed (djos-system::checkpoint-system))))
                    (djos-system::sync-store! :evict t)
                    (assert (= 1 (djos-system::store-generation)))
                    ;; Evictions after commit, with no new anchor, must not alter home pages.

@@ -5,6 +5,26 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Streaming heap snapshots (D142, 2026-12-18). `image-save-and-boot` saved
+  and restored twice with a live 1.3U octet array, too large to duplicate
+  below the 2.5U trigger. `image-snapshot-lease` checked a post-capture
+  mutation against the original vector CRC, minor GC, major revocation and
+  reacquisition on two CPUs. `sls-listener-checkpoint` and `image-disk-on-target`
+  booted the streamed checkpoint and executable. The full `--selfhost` run
+  passed 2,645 checks (1,558 host, 992 QEMU, 95 self-host), none skipped.
+  The target reproduced the disk, runtime and compiler, including a second
+  byte-identical native compiler build.
+- TCP locking and timers (D104, 2026-12-18). `tcp-background-timers` retransmitted
+  on a silent NIC while a second TCB was locked and no thread called `net-wait`;
+  the worker retired after deregistration. `network-threads` served four connections
+  concurrently. The TCP client, server and IPv6 network tests passed.
+- Streaming snapshots and checkpoint dispatch (2026-12-18). `sls-listener-checkpoint`
+  resumed a Quicklisp listener from a VHDX written in 64 KiB chunks. The FAT32
+  `image-save-and-boot`, `genesis-disk-image` and executable `m8-exit` boots passed.
+  `hypervisor-agnostic` observed the TCG serial request after a save hook;
+  `orthogonal-sls-pages` forced the unregistered-backend path and verified a durable
+  generation. This tests the guest signal, not host VM snapshot creation.
+
 - Default HTTPS trust (2026-12-17). The rebuilt listener booted with the
   Linux VHDX read-only. Its Alpine CA bundle was 222,597 bytes. With no CA
   override, `cl+ssl:make-ssl-client-stream` verified `example.org` and the

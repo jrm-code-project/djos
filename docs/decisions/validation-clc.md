@@ -4,6 +4,26 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Concurrent CFFI leases (D140, D141, 2026-12-18). On two CPUs, `cffi-cages`
+  and `linux-library-cages` passed a two-caller barrier inside one DSO with
+  distinct live stack addresses, string arguments and results. The freestanding
+  stack's bottom byte was mapped and the byte below it was not. Alpine OpenSSL
+  returned distinct `ERR_get_state` pointers for simultaneous leases and the
+  original pointer within a lease. Both fixtures recovered their frames after
+  close. Together with `glibc-library-cage`, `threads-and-signals`,
+  `process-lifetime` and `ir-verifies-runtime`: 65 checks passed, none skipped.
+
+- Printer identity lifetime and CFFI transfer ranges (2026-12-18). CLC-QEMU
+  `printer-identity-lifetime` assigned 2,000 temporary identities on a worker,
+  collected the unreferenced test object, retained a live object's number across
+  full GC and printed independent cycle labels for `~A` and `~S`. `cffi-cages`
+  passed 13 checks on two CPUs, including cancellation of an older transfer,
+  reuse of its pages while a newer buffer remained intact, refusal to close
+  with live buffers, fault recycling and zero net frames left allocated.
+  `run-tests.lisp --selfhost` passed 2,639 checks, including both compiler
+  stages and the runtime, initrd and disk fixed points. Separate `ipv6-network`,
+  `linux-library-cages` and `hypervisor-agnostic` runs passed 24 checks.
+
 - Predicate names, unit updates and heap validation (2026-12-18). DJOS
   predicates use `?`, including generated structure predicates; CL and
   library interfaces retain their required names. Replaced 32 unit increments

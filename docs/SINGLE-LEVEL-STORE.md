@@ -125,6 +125,30 @@ Example, on a new store:
 (store-byte (store-pointer (segment-address ">root")))   ; => 93
 ```
 
+### Choosing a checkpoint backend
+
+`(checkpoint-system)` runs application save hooks, then dispatches by CPUID.
+Quiescence is cooperative: hooks must finish outstanding work and pause writers.
+This call does not suspend other Lisp threads.
+
+* Hyper-V and QEMU TCG: DJOS emits `[DJOS-HAL] SNAPSHOT-REQUEST` on the
+  console and returns `:requested`. A host controller must receive the serial
+  record and take a VM snapshot including memory and disks. The return value
+  is **not** confirmation. The standard launchers do not take a snapshot just
+  because the line was printed. WHPX can also identify as Hyper-V.
+* Bare metal, KVM or unknown: DJOS calls `sync-store!`, returning `:flushed`
+  when a store was mounted, otherwise `nil`. This persists dirty pages, not
+  the current Lisp evaluation.
+
+For cold listener resumption use `(checkpoint!)` on an SLS arena. The image
+writer streams 64 KiB chunks to the inactive bank, checksums only the valid
+bytes, and flushes before switching the resume descriptor. FAT32 image saves
+likewise fill a new cluster chain before publishing the file. Both use the
+controller's existing DMA buffer and the collector's spare for changed pages,
+not a generation-3 snapshot vector. If a major collection reclaims the spare
+before the last heap read, the write fails without replacing the previous
+checkpoint. Retry after reducing allocation pressure. See [SAVE-RESTORE 9.2](SAVE-RESTORE.md#92-what-is-in-an-image).
+
 ## 6. Attaching a disk
 
 The store disk is a **dedicated** device, not the FAT32 data disk and not mounted on

@@ -25,4 +25,16 @@ int copy_string(char *out, const char *in) {
     return n;
 }
 int peek(const unsigned char *p) { return *p; }
+/* A serialized call cannot reach the barrier. Check both stacks while they are live. */
+static unsigned long stacks[2];
+static int arrived;
+int rendezvous(int id, const char *text) {
+    volatile int local = id;
+    stacks[id] = (unsigned long)&local;
+    __atomic_add_fetch(&arrived, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&arrived, __ATOMIC_SEQ_CST) < 2)
+        __asm__ volatile("pause");
+    if (stacks[0] == stacks[1] || local != id || text[0] != 'A' + id) return -1;
+    return id + 10;
+}
 void illegal(void) { __builtin_trap(); }

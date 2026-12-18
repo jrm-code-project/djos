@@ -825,3 +825,21 @@ the target for each test, so "run the test suite" in a restored image needs read
 The suite run inside the image is the corpora, not the host's suites.
 
 **Result.** See the validation bullet of 2026-12-13.
+
+## D142. Streaming heap snapshots
+
+Replace D125's generation-3 snapshot vector, not D65's image format. A standalone
+image needs every live byte, even on a clean page: there is no base image to
+apply deltas to. DJOS's heap mappings terminate at 2 MiB directory entries.
+Static roots are saved explicitly, and code is reconstructed from unit objects.
+
+Freeze the two live extents before restarting the world. Reserve the collector's
+existing spare as backing for partial leaves and for whole leaves on their first
+write. A major collection takes precedence over the writer: it revokes the
+snapshot before evacuation. A read after revocation fails rather than publishing
+a mixture of generations. See [SAVE-RESTORE 9.2](../SAVE-RESTORE.md#92-what-is-in-an-image).
+
+FAT32 and SLS use the controller's existing DMA buffer. Do not put arbitrary
+heap addresses in PRPs or PRDs: the IOMMU domain covers DMA memory, and neither
+a page's contents nor its ownership can be assumed stable until I/O completion.
+No kernel lock or stopped world spans a device wait.

@@ -65,6 +65,13 @@
 (cffi:close-foreign-library 'sqlite)
 
 (cffi:load-foreign-library "libssl.so.3" :linux-root "/djos")
+(cffi:with-foreign-pointer (p 8)
+  (let* ((state (cffi:foreign-funcall "ERR_get_state" :pointer))
+         (peer (djos-system::make-thread (lambda () (cffi:foreign-funcall "ERR_get_state" :pointer))))
+         (other (djos-system::join-thread peer)))
+    (setf (cffi:mem-ref p :pointer) state)
+    (format t "DSO TLS ~S~%" (and (plusp state) (plusp other) (/= state other)
+                                   (= (cffi:mem-ref p :pointer) (cffi:foreign-funcall "ERR_get_state" :pointer))))))
 (let ((bytes (make-array 32 :element-type '(unsigned-byte 8))))
   (cffi:with-shared-foreign-buffer (p bytes)
     (assert (= p (cffi:foreign-funcall "SHA256" :string "abc" :size 3 :pointer p :pointer))))
@@ -80,6 +87,10 @@
 (cffi:close-foreign-library "libssl.so.3")
 
 (cffi:load-foreign-library "fixture.so" :linux-root "/djos")
+(let ((peer (djos-system::make-thread
+             (lambda () (cffi:foreign-funcall "rendezvous" :int 0 :string "A" :int)))))
+  (format t "DSO OVERLAP ~D ~D~%" (cffi:foreign-funcall "rendezvous" :int 1 :string "B" :int)
+          (djos-system::join-thread peer)))
 (handler-case (cffi:foreign-funcall "illegal" :void)
   (cffi:cffi-illegal-instruction (e) (format t "DSO FAULT ~D~%" (cffi:fault-vector e))))
 (cffi:close-foreign-library "fixture.so")

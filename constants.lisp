@@ -274,6 +274,7 @@ registers in between.")
 
 (defparameter *static-fields*
   '(:gc-state 128                        ; the GC state block, then the generation table (kernel.lisp)
+    :snapshot 640                        ; frozen extents, roots, CRCs and page lease (through +191)
     :roots 1024                          ; the 17 static root slots, 8 bytes each (*STATIC-ROOTS*)
     :boot-member-count 2040              ; members the kernel linked at boot (COLD.md 6.3)
     :member-table 2048                   ; loaded members: a count, then (object, text) address pairs

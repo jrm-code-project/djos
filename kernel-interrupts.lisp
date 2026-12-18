@@ -273,6 +273,14 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (pause)
     (cmp :qword ,(interrupt-field :stop-requested) 0)
     (jne :irq-park-wait)
+    ;; A stopped-world snapshot can change old-space permissions while we are parked.
+    (mov :rdx ,(interrupt-field :tlb-generation))
+    (cmp :rdx ,(cpu-field :tlb-generation))
+    (je :irq-park-current)
+    (mov ,(cpu-field :tlb-generation) :rdx)
+    (mov :rdx :cr3)
+    (mov :cr3 :rdx)
+    (:label :irq-park-current)
     (mov :qword ,(cpu-field :parked) 0)
     (jmp :irq-return)
     ;; RAX = the running thread (or the idle thread), whose context is this frame: switch to the

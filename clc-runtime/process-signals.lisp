@@ -47,7 +47,9 @@ else it ends the process (NIL)."
           (:none (process-end process nil +sigkill+)      ; no memory: as Linux's OOM killer
                  (return-from %user-exception nil)))))
     (when (process/library-rpc process)
-      (record-library-fault (process/library-rpc process) vector frame address code)
+      (record-library-fault (or (process-task/library-rpc task) (process/library-rpc process))
+                            vector frame address code)
+      (process-end process nil (exception-signal vector))
       (return-from %user-exception nil))
     (let* ((signal (exception-signal vector))
            (action (aref (process/actions process) signal)))
@@ -164,7 +166,7 @@ resources.  Return zero or -EFAULT."
 
 ;;; Threads (D87)
 
-(defun sys-clone (task block flags stack parent-tid child-tid tls)
+(defun sys-clone (task block flags stack parent-tid child-tid tls &optional library-rpc)
   "clone: a thread with CLONE_VM and CLONE_THREAD; a child process without CLONE_VM (D89)."
   (unless (logtest flags +clone-vm+)
     (return-from sys-clone (sys-fork task block flags child-tid)))
@@ -175,7 +177,8 @@ resources.  Return zero or -EFAULT."
          (tid (call-with-mutex *process-lock* (lambda () (prog1 *next-pid* (incf *next-pid*)))))
          (thread (build-thread (format nil "~A ~D" (process/path process) tid) nil))
          (child (make-task process thread tid)))
-    (setf (process-task/mask child) (process-task/mask task))
+    (setf (process-task/mask child) (process-task/mask task)
+          (process-task/library-rpc child) library-rpc)
     (when (logtest flags +clone-child-cleartid+) (setf (process-task/clear-tid child) child-tid))
     (when (logtest flags +clone-parent-settid+) (user-write-u32 space parent-tid tid))
     (when (logtest flags +clone-child-settid+) (user-write-u32 space child-tid tid))

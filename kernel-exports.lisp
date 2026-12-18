@@ -103,6 +103,8 @@ visit, even if earlier promotions do not exceed their triggers.")
     ("GENERIC-ABORT" :trap-recover)
     ("GENERIC-CRC32" :crc32)
     ("GENERIC-IMAGE-SNAPSHOT" :image-snapshot)
+    ("GENERIC-IMAGE-READ" :image-read)
+    ("GENERIC-IMAGE-RELEASE" :image-release)
     ("GENERIC-IMAGE-INSTALL" :image-install)
     ("GENERIC-CONSOLE-FONT" :console-font-address)
     ("GENERIC-RUNLIGHT" :runlight-set)
@@ -144,6 +146,10 @@ saved by this kernel carries (0 if unknown).")
     (dotimes (k (length name) word)
       (incf word (ash (char-code (char name k)) (* 8 k)))))
   "\"DJOSBOOT\" as a little-endian 64-bit word.")
+
+(defun snapshot-cell (offset)
+  "Byte offset in the static snapshot descriptor. The first 160 bytes are the on-disk layout."
+  (+ (static-address :snapshot) offset))
 
 (defun image-cell (k)
   "Scratch word K of the image routines: 0/1 saved cons base/bytes, 2/3 saved vector base/bytes,

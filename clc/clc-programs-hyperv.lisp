@@ -225,6 +225,9 @@ ends the boot (test-hyperv-pcid.ps1)."
     (boot-split
      '((in-package "DJOS-CL-USER")
        (djos-system::hypervisor-start)
+       (let ((ready nil))
+         (let ((djos-system::*save-hooks* (list (lambda () (setq ready t)))))
+           (format t "~&CHECKPOINT ~S ~S~%" (djos-system::checkpoint-system) ready)))
        (format t "~&HVP ~S ~S ~S~%" djos-system::*hypervisor-type* (djos-system::hypervisor-features)
                (djos-system::hypervisor-report-crash 0))
        (djos-system::quit))
@@ -236,6 +239,8 @@ signature (a backend with no enlightenments: every operation answers NIL), and t
 accelerator (WHPX under Hyper-V, KVM, ...) is named and answers without failing."
   (let ((tcg (hypervisor-probe-output :tcg)))
     (is (search "[DJOS-HAL] Hypervisor detected: :QEMU-TCG" tcg))
+    (is (search "[DJOS-HAL] SNAPSHOT-REQUEST" tcg))
+    (is (search "CHECKPOINT :REQUESTED T" tcg))
     (is (search "HVP :QEMU-TCG NIL NIL" tcg)))
   (let ((default (hypervisor-probe-output djos-kernel:*qemu-accelerator*)))
     (is (search "[DJOS-HAL] Hypervisor detected: " default))

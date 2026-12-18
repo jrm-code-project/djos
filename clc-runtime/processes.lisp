@@ -79,6 +79,7 @@
                          (:constructor make-task (process thread tid)) (:copier nil))
   "One ring-3 thread of a process, with its Linux TID, signal masks, alternate stack and blocking state."
   (process nil :read-only t) (thread nil :read-only t) (tid nil :read-only t)
+  (library-rpc nil)                     ; private mailbox of a CFFI pthread
   (block 0)                             ; its thread block, once it has one
   (mask 0)                              ; blocked signals: bit N-1 for signal N
   (pending 0)                           ; signals sent and not delivered

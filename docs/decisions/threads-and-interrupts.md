@@ -2480,9 +2480,9 @@ for boot, collection or preemption.
   take it themselves because the page cache also calls them outside the lock.
   Thread areas and frame chunks share the calculation of space for a region's
   count table. D89, D90, D93 and D118 keep their layouts and allocation order.
-- The kernel still collects and copies a consistent snapshot under the lock. It
-  no longer builds a D37 image only to have `write-image` discard the header.
-  Lisp frames and checksums the two halves after unlocking (SAVE-RESTORE.md 9).
+- The kernel collects under the lock. D142 supersedes the initial copy:
+  the kernel freezes and checksums both halves before resuming mutators.
+  Lisp frames and writes them after unlocking (SAVE-RESTORE.md 9).
   Installation and relocation of the live heap stay in the kernel.
 - The embedded bundle is known at build time. `boot-link` reads its original
   LFB1/COFF bytes and resolves REL32 references against D58's thunks and earlier
@@ -2577,19 +2577,29 @@ an octet vector's heap pages directly would expose unrelated objects and
 leave stale mappings after collection. Lend dedicated pages instead, copying
 at the boundaries of the buffer scope, not at every call. See [CFFI](../CFFI.md).
 
+`call-with-cage` leases one of 32 lazily mapped 2 MiB stacks, each above
+an unmapped page. The cage mutex protects leases, transfer ranges and heap
+allocation, not foreign execution. A nested call by the owner uses the same
+slot. Close refuses active leases and recycling waits for the last release.
+
 ## D141. Linux library workers
 
 With `:linux-root`, use the D88 process loader instead of extending D140's
 freestanding relocator. One persistent process runs `/bin/djos-cffi` with
 the distribution's interpreter. Its `dlopen` handles dependencies, symbol
-versions, TLS and constructors. The helper publishes its `dlsym` wrapper
+versions, TLS and constructors. The initial task parks at `0xCF13` and runs
+`pthread_create` once per new slot. Only that task may clone, once per
+request, with `CLONE_VM`, `CLONE_THREAD` and `CLONE_SETTLS`. D87 installs
+libc's FS base. The child gets its own mailbox before becoming runnable,
+then publishes its `dlsym` wrapper
 and return stub by syscall `0xCF11` (`0xCF12` reports a loader error).
 The worker parks in `task-wait` until the caller publishes a request.
 Only the worker writes its saved user frame. `0xCF10` returns RDI (the
-saved RAX) and XMM0 and parks again. Close resumes into libc exit. Demand
-faults still use D86; terminal faults go to the caller's CFFI restarts.
+saved RAX) and XMM0 and parks again. Close resumes the initial task into
+libc exit. Demand faults still use D86; terminal faults end the shared
+process and reach the caller's CFFI restarts through its own mailbox.
 
-The task's syscall allowlist excludes device aliases, other tasks and
+The worker's syscall allowlist excludes device aliases, process creation and
 networking. Write access is opt-in, confined to files directly under the
 root's `/data` on a flush-capable mount. FAT32 exposes `:flush` through
 the mount protocol. Linux `F_GETLK` and nonblocking `F_SETLK` for absolute,
