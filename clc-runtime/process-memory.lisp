@@ -390,16 +390,16 @@ it is filled on first touch through the page cache (D93)."
 (defconstant +stack-top+ #x7FFFFFFFF000 "The top of a program's stack (ring 3).")
 (defconstant +stack-bytes+ (* 8 1024 1024) "The size of a program's stack mapping (RLIMIT_STACK's usual).")
 
-(defun initial-stack (space arguments environment auxiliary execfn)
+(defun initial-stack (space arguments environment auxiliary execfn &optional (stack-top +stack-top+))
   "Maps the stack of SPACE and writes the System V initial stack: argc, the argv and envp pointers
 (each list ends in 0), the auxiliary vector (AUXILIARY, a list of type and value, then AT_RANDOM,
 AT_PLATFORM and AT_EXECFN, the string EXECFN), and above them the strings and 16 random bytes.
 Returns the stack pointer, 16-byte aligned."
   ;; the pages the initial stack takes are mapped now, the rest of the stack on first touch
   (let ((bytes (+ 4096 (reduce #'+ (mapcar (lambda (s) (+ 9 (length s))) (append arguments environment))))))
-    (unless (map-user-range space (- +stack-top+ (page-up (* 2 bytes))) +stack-top+)
+    (unless (map-user-range space (- stack-top (page-up (* 2 bytes))) stack-top)
       (error "No memory left for the program's stack.")))
-  (let ((top +stack-top+))
+  (let ((top stack-top))
     (flet ((put-string (string)
              (let ((b (make-array (1+ (length string)) :element-type '(unsigned-byte 8) :initial-element 0)))
                (dotimes (k (length string)) (setf (aref b k) (logand (char-code (char string k)) 255)))

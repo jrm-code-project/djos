@@ -133,71 +133,29 @@ are dropped smallest-first with a warning).
 
 ### 3.3 Virtual mapping of raw blocks
 
-The kernel establishes its **virtual address layout** and builds page tables
-so that all memory used by Lisp is contiguous in virtual address space even if
-the physical blocks are scattered:
-
-- A single **Lisp arena** is reserved in the virtual address space (see 4.1).
-- Each chosen physical block is mapped, in order, at consecutive virtual
-  addresses inside the arena using 2 MiB pages where alignment allows and 4 KiB
-  pages otherwise (large pages reduce TLB pressure for the GC's linear
-  scans). Gaps between physical blocks are invisible to Lisp.
-- Memory is mapped read/write, no-execute, except the immobile space's code
-  area (read/write/execute at first; may be tightened to RX after loading,
-  FASL.md 7.4 step 5).
-- The mapping is **write-back cacheable**; the card table and thread
-  structures live in ordinary RAM (no special attributes).
-- The kernel also builds the **physmap** (OS.md 9, D33): every raw block and
-  every other RAM range is mapped linearly at `PHYS_MAP_BASE`
-  (`0x0000_2000_0000_0000`). The loader's identity map is dropped when
-  the kernel's tables are loaded into CR3 (only the first 1 MiB and the UEFI
-  runtime-services regions stay identity-mapped); after that, physical != virtual
-  and non-arena memory (boot heap, DMA pool, thread areas) is addressed via
-  the physmap. `ARENA_BASE` therefore no longer collides with physical RAM.
-- If the platform provides an MMU-less or identity-mapped-only environment, the
-  arena is the largest raw block (or a set of blocks used as separate spaces,
-  see 4.4), and GC page-table indexes are computed per space.
+`page-table-setup` installs a kernel root with identity mappings for the low
+4 GiB, conventional high RAM, firmware and device ranges. The physmap at
+`0x0000_2080_0000_0000` shares the identity PDPT. `map-lisp-heap` then maps
+the dynamic arena, its metadata, the static alias and the running kernel
+([D143](decisions/storage-and-images.md#d143-canonical-heap)).
 
 ## 4. Phase 2: Carving the Address-Space Map
 
 ### 4.1 Arena layout
 
-Let `total_usable` be the sum of the raw block lengths. The kernel chooses sizes:
-
-| Region                  | Size                                                      |
-|-------------------------|-----------------------------------------------------------|
-| Boot-kernel tables      | fixed (page table + card table + structures; see below)   |
-| Static space            | `--static-size` or default 16 MiB (NIL, T, early symbols, trampolines, cold `.ldata`/`.lrodata`) |
-| Immobile space          | `--immobile-size` or default 256 MiB (all code, symbols, fdefns, layouts); static + immobile must be < 2 GiB so 32-bit relative/absolute references work (OBJECT-LAYOUT.md 12, FASL.md 6) |
-| Thread areas            | per thread: control stack, binding stack, alien stack, TLS area, thread structure; allocated outside the arena (section 7) |
-| **Dynamic space**       | all remaining usable memory, rounded down to a multiple of `PAGE_BYTES` (32 KiB), or `--dynamic-space-size` if given and available |
-
-The boot-kernel tables (page table, card table, thread areas) are *not* arena
-rows: they come from the boot heap (7.1) outside the arena.
-
-Virtual layout, increasing addresses, inside one contiguous arena whose base
-`A = ARENA_BASE` (default `0x1000_0000`, a low address so static and immobile
-objects are reachable by 32-bit ADDR32/REL32; GC.md 2.1). `A` need only be
-`PAGE_BYTES`-aligned (the card index is `addr >> card_shift` with the bias
-folded into R12, GC.md 4.2):
-
-```
-A + 0                : static space
-A + static_size      : immobile space
-A + ...              : dynamic space  (page-aligned to PAGE_BYTES)
-```
-
-Thread areas and the boot-kernel tables are allocated from the **boot
-heap** (7.1) outside the arena so that the GC never sees them as objects.
-Static and immobile spaces precede dynamic space and lie below 2 GiB, so
-32-bit absolute addressing of static objects works (ADDR32 relocations,
-FASL.md 6).
+`ARENA_BASE` is the low physical boundary immediately above 16 MiB of
+static space. Low DMA reservations do not displace the virtual nursery.
+Immobile code uses the first 2 GiB of slot 32. The dynamic arena starts
+at `A = 0x0000_2000_0000_0000` in slot 64, backed by the larger of the
+low fallback and a reservation from a high conventional extent (D143).
+The generation table describes only the backed capacity, not the entire
+128 GiB window. Hardware tables, stacks and GC metadata are outside it.
 
 ### 4.2 Sizing the structures
 
 ```
 arena_pages        = arena_bytes / PAGE_BYTES          ; page table covers the WHOLE arena
-arena_bytes        = static_size + immobile_size + dynamic_space_bytes
+arena_bytes        = dynamic_space_bytes
 card_count         = arena_bytes / CARD_BYTES          ; exact: one byte per card
 card_table_bytes   = card_count                        ; GC.md 4.2
 card_shift         = log2(CARD_BYTES)                  ; 9 for 512-byte cards
@@ -205,13 +163,9 @@ card_bias          = A >> card_shift
 page_table_bytes   = arena_pages * sizeof(struct page) ; GC.md 2.2
 ```
 
-Example: 8 GiB dynamic + 256 MiB immobile + 16 MiB static = about 8.27 GiB ->
-`card_count ~= 16.9 M` (about 16.1 MiB table); no power-of-two rounding and no
-masking.
-
-The card table, page table, and boot-time bookkeeping come from the first raw
-blocks via the **boot heap allocator** (7.1), a trivial bump allocator over
-raw blocks that is never freed.
+An 8 GiB arena needs 16 MiB of cards and 128 MiB of first-object entries.
+Their backing follows the high extent or comes from the boot heap on a
+small guest. They are mapped separately in slot 96.
 
 ### 4.3 Reserved GC pages
 
@@ -248,11 +202,8 @@ support.
 
 ### 5.2 Card table
 
-1. The card table is `card_table_bytes` of zero-initialized memory from the
-   boot heap. Because **`0` means dirty** (GC.md 4.2), a freshly zeroed table
-   already marks every card dirty, which is the required initial
-   state: nothing about the contents of loaded static data is known, so the
-   first collection must treat all of it as possibly containing young pointers.
+1. Initialize `card_table_bytes` at `0x0000_3000_0000_0000` to clean (`1`).
+   Static roots are scanned independently of the dynamic cards.
 2. Compute `R12 = card_table_base - card_bias` (`card_bias = A >> card_shift`)
    and store it in the boot kernel's `card_table_r12` variable. This is the
    value loaded into **R12** for the lifetime of the system (REGISTERS.md 1,

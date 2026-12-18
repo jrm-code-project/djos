@@ -498,19 +498,12 @@ parked directly under the thread-list lock. NMI is never used for IPIs.
 
 ## 9. Paging
 
-- **Physmap**: all physical RAM seen at boot is mapped linearly at
-  `PHYS_MAP_BASE` (`0x0000_2000_0000_0000`), so physical address `p` is the
-  virtual address `PHYS_MAP_BASE + p` (D33). It uses 2 MiB pages (1 GiB where
-  available), writable, supervisor-only, NX. Physical is **not** virtual: the
-  Lisp arena (BOOT.md 3.3, 4.1) is a separate mapping of scattered blocks at
-  `ARENA_BASE`, and all non-arena kernel memory (boot heap, thread areas,
-  DMA pool, NT pool) is reached through the physmap. MMIO is mapped
-  separately (section below). The kernel keeps a small identity mapping only for the first 1 MiB
-  (trampoline) and the UEFI runtime-services regions (HAL.md 4.4); the
-  loader's broader identity map is dropped when the kernel's CR3 is loaded
-  (BOOT.md 3.3).
-- **Region window** (9.1, D70): `REGION_BASE` (`0x0000_1000_0000_0000`,
-  PML4 slot 32, 512 GiB) holds memory regions in 4 KiB pages: zeroed frames
+- **Physmap**: slot 65 (`0x0000_2080_0000_0000`) aliases the identity
+  mappings of slot zero. Dynamic space occupies slot 64 instead. Its
+  first-touch reservations and card metadata are described in
+  [D143](decisions/storage-and-images.md#d143-canonical-heap).
+- **Region window** (9.1, D70): `REGION_BASE` (`0x0000_1000_8000_0000`,
+  PML4 slot 32, 510 GiB) holds memory regions in 4 KiB pages: zeroed frames
   of the boot heap or given physical memory, each page readable, writable,
   executable (XD otherwise, when the CPU has NX) or not present, and
   optionally uncached. Changing or removing a present entry ends with a
@@ -519,13 +512,10 @@ parked directly under the thread-list lock. NMI is never used for IPIs.
   thread's stack, and the access runs again when it returns (D73): regions
   can be populated on demand, by a pager; an unanswered fault is a
   `memory-fault-error`.
-- Code placement in immobile space is RWX during load and not remapped. A
-  later hardening step may map immobile code R-X and use a temporary writable
-  alias for the loader; this does not change any addresses in the specification.
-  Built (D107, D108): static space and the arena, which never hold code, are
-  no-execute; code linked at run time is read-only and executable in pages at
-  the top of the DMA pool, written through a writable no-execute alias at
-  `+code-alias-base+` (PML4 slot 33), and CR0.WP is set. The genesis unit in the
+- **Code** (D107, D108, D143): static space and the dynamic arena are NX.
+  Runtime code executes read-only in slot 32, backed by pages removed from
+  the DMA pool. Its writable NX alias is at the execution address plus
+  `+code-alias-base+` (slot 33), and CR0.WP is set. The genesis unit in the
   boot heap and the boot heap's stacks are still writable and executable.
 - Guard pages (THREADS.md 5) are 4 KiB not-present mappings inside the 2 MiB
   physmap pages: the map splits that 2 MiB region into 512 4 KiB entries on

@@ -125,20 +125,12 @@ OS layer (OS, THREADS, GC) -> HAL and drivers (HAL, DRIVERS, optional WINDRV)
 other loaders (Multiboot2, BIOS) must supply the same boot-info fields:
 memory map, RSDP, framebuffer, runtime-services pointer.
 
-**Physical vs. virtual memory.** Not identity-mapped. The kernel maps all RAM
-linearly at `PHYS_MAP_BASE` (the *physmap*, OS.md 9) and the Lisp arena as a
-separate virtual mapping of scattered physical blocks. Boot heap, thread
-areas, DMA pool and NT pool are outside the arena and reached via the physmap;
-drivers always program devices with the physical address returned by
-`hal:dma-allocate` (D33).
-
-**Address space.** One contiguous *arena* at `ARENA_BASE` (default
-`0x1000_0000`) holding, in increasing order: **static space** (NIL, T, cold
-data; never moved or swept), **immobile space** (all code, symbols, fdefns,
-layouts; never moved, mark-swept in place on full GCs), and **dynamic space**
-(everything else; generational copying GC). Static + immobile stay below
-2 GiB so code uses 32-bit absolute/relative addressing. Thread stacks, the page
-table, the card table and per-CPU blocks live outside the arena in the boot heap.
+**Address space.** [D143](docs/decisions/storage-and-images.md#d143-canonical-heap)
+separates immobile code, dynamic Lisp objects and GC metadata. Code stays
+within REL32 reach of the export thunks. The heap uses high RAM when available,
+with 2 MiB pages committed on first touch. NIL and T retain their low addresses.
+The boot heap, thread stacks and DMA pool are outside the collector. Drivers
+use physical DMA addresses, never Lisp virtual addresses.
 
 **Write barrier.** One byte store per pointer store:
 `lea tmp,[addr]; shr tmp,9; mov byte [R12+tmp],0`, where R12 is the *biased*
@@ -170,16 +162,19 @@ Each value is defined in one place; other documents must agree with it.
 | Binding stack | grows upward; (old value, TLS index) pairs | REGISTERS 2, 7 |
 | Thread block | 32 KiB at R13: 0x100-byte header + TLS area; TLS index = byte offset from R13 | THREADS 2-4 |
 | `PAGE_BYTES` / `CARD_BYTES` | 32 KiB / 512 B | GC 2.1 |
-| Card index / R12 | `addr >> 9`; `R12 = card_table - (arena_base >> 9)` | GC 4.2, BOOT 5.2 |
+| Card index / R12 | `addr >> 9`; `R12 = card_table - (dynamic_space_start >> 9)` | GC 4.2, BOOT 5.2 |
 | Card values | `0` = dirty, `1` = clean | GC 4.2 |
 | Generations | 0..5; `IMMOBILE` = `0xFD`; `SCRATCH` = `0xFE`; `PSEUDO_STATIC` = `0xFF` (static space) | GC 5.1, 2.2 |
 | Saved heap generation | 5 | SAVE-RESTORE 3.2 |
-| `PHYS_MAP_BASE` | `0x0000_2000_0000_0000` (all RAM linear map) | OS 9, BOOT 3.3 |
-| `REGION_BASE` | `0x0000_1000_0000_0000`, 512 GiB window of memory regions (4 KiB pages) | OS 9, D70 |
+| `IMMOBILE_SPACE_START` | `0x0000_1000_0000_0000`, 2 GiB | D143 |
+| `REGION_BASE` | `0x0000_1000_8000_0000`, 510 GiB window of memory regions (4 KiB pages) | OS 9, D143 |
+| `DYNAMIC_SPACE_START` | `0x0000_2000_0000_0000`, 128 GiB virtual reservation | D143 |
+| `PHYS_MAP_BASE` | `0x0000_2080_0000_0000` (physical map) | OS 9, BOOT 3.3 |
+| `CARD_TABLE_BASE` | `0x0000_3000_0000_0000` | D143 |
 | Per-CPU block | 20 KiB: 4 KiB structure at `gs:0` + 16 KiB interrupt stack | OS 3.2 |
 | `--dma-pool-size` / `--nt-pool-size` | 16 MiB / 32 MiB (boot heap, physically contiguous) | BOOT 12, WINDRV 6.1 |
 | `RESERVE_PAGES` | 64 pages (emergency heap-exhaustion reserve) | RUNTIME 4 |
-| `ARENA_BASE` / static / immobile defaults | `0x1000_0000` / 16 MiB / 256 MiB | GC 12, BOOT 4.1 |
+| `ARENA_BASE` / static size | `0x1000_0000` (low physical boundary) / 16 MiB | BOOT 4.1 |
 | Symbol-table kinds | `0x01` symbol .. `0x09` package | COFF 3.1 |
 | Aux record tags | `0x01`..`0x09` | COFF 5 |
 | Section names | at most 8 characters | COFF 1 |

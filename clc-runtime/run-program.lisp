@@ -14,13 +14,15 @@ the volume in memory, where a file may be text)."
     (unless bytes (error 'file-error :pathname pathname))
     bytes))
 
-(defun prepare-image (space root bytes path exe arguments environment &optional key)
+(defun prepare-image (space root bytes path exe arguments environment &optional key library-rpc
+                      &aux (stack-top (if library-rpc #xFFFFF000 +stack-top+)))
   "Loads the executable BYTES into SPACE, with the dynamic loader it names, read from ROOT (D88),
 and writes its initial stack: ARGUMENTS are argv (PATH first), EXE its own path; KEY is the real
 path BYTES were read from, when they were (D93: its pages are then shared).  Returns the
 first RIP, the first RSP, the end of its image (where brk starts) and its mappings, the stack's
 included."
-  (multiple-value-bind (entry phdr phnum top maps interp exec-stack) (elf-load space bytes +program-base+ key)
+  (multiple-value-bind (entry phdr phnum top maps interp exec-stack)
+      (elf-load space bytes (if library-rpc #x10000000 +program-base+) key)
     ;; a dynamically linked program starts in its interpreter, loaded beside it (D88)
     (multiple-value-bind (start interp-maps interp-base)
         (if interp
@@ -28,7 +30,7 @@ included."
                    (interp-bytes (path-file-octets interp-key)))
               (unless interp-bytes (error "The program's interpreter ~A is not there." interp))
               (multiple-value-bind (i-entry i-phdr i-phnum i-top i-maps i-interp i-exec bias)
-                  (elf-load space interp-bytes +interpreter-base+ interp-key)
+                  (elf-load space interp-bytes (if library-rpc #xF8000000 +interpreter-base+) interp-key)
                 (declare (ignore i-phdr i-phnum i-top i-interp i-exec))
                 (values i-entry i-maps bias)))
             (values entry '() 0))
@@ -37,13 +39,13 @@ included."
                   (list +at-phdr+ phdr +at-phent+ 56 +at-phnum+ phnum +at-pagesz+ #.djos-constants:+hw-page-bytes+
                         +at-base+ interp-base +at-flags+ 0 +at-entry+ entry +at-uid+ 0 +at-euid+ 0
                         +at-gid+ 0 +at-egid+ 0 +at-secure+ 0 +at-hwcap+ (%cpuid 1 0 3) +at-clktck+ 100)
-                  exe))
+                  exe stack-top))
             (stack-protection (if exec-stack 7 3)))
         ;; PT_GNU_STACK: the stack's pages mapped so far get its protection too
         (unless exec-stack
-          (protect-pages space (- +stack-top+ +stack-bytes+) +stack-top+ stack-protection))
+          (protect-pages space (- stack-top +stack-bytes+) stack-top stack-protection))
         (values start rsp top
-                (cons (make-vma (- +stack-top+ +stack-bytes+) +stack-top+ stack-protection)
+                (cons (make-vma (- stack-top +stack-bytes+) stack-top stack-protection)
                       (append maps interp-maps)))))))
 
 (defun run-program (program &key arguments environment (directory "/") root (wait t) library-rpc
@@ -80,8 +82,10 @@ so a program that never reads cannot hold the listener."
                (prepare-image space root bytes path exe arguments environment
                                (cond ((not (typep program '(or string pathname))) nil)
                                      ((null root) (file-key program))
-                                     (t (real-path root exe))))
+                                     (t (real-path root exe)))
+                               library-rpc)
              (setq process (make-process space path thread output error-output))
+             (when library-rpc (setf (process/map-next process) #x20000000))
              (let ((pid (call-with-mutex *process-lock* (lambda () (prog1 *next-pid* (incf *next-pid*))))))
                (setf (process/library-rpc process) library-rpc
                      (process/pid process) pid

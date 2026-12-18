@@ -55,23 +55,21 @@ for HTTP and HTTPS. For HTTPS, build the Linux disk as above and attach it
 **alongside** the normal writable Quicklisp cache:
 
 ```powershell
-.\run-qemu.ps1 -Build -MemoryMB 3584 -LinuxDisk .\data\djos-linux.vhdx
+.\run-qemu.ps1 -Build -LinuxDisk .\data\djos-linux.vhdx
 ```
 
-The first build of all dependencies in one session can exhaust the Lisp
-heap. On a fresh data disk, compile the first group, then shut down cleanly:
+The default 16 GiB guest uses high RAM for Lisp. On smaller guests where a
+single build would exhaust the heap, compile the first group separately:
 
 ```lisp
-(network-start)
 (ql:use-volume "/data/")
 (ql:quickload :fast-http)
 (quit)
 ```
 
-Rerun the same command **without** `-Build`. At the listener:
+After that optional step, restart **without** `-Build`. At the listener:
 
 ```lisp
-(network-start)
 (ql:use-volume "/data/")
 (ql:quickload :dexador)
 (dex:get "https://example.org/")

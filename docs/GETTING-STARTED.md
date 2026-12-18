@@ -107,7 +107,7 @@ On Linux or macOS:
 ./run-qemu.sh --headless    # no window: the console is this terminal
 ```
 
-The machine gets 2.5 GiB, the data disk and a virtio-net NIC on QEMU's user network. The
+The machine gets 16 GiB, the data disk and a virtio-net NIC on QEMU's user network. The
 window shows the framebuffer console and takes the keyboard (PS/2). The serial console
 (COM1, 115200 8N1) is this terminal either way, and the listener reads both, so you can
 type in either place. The kernel loads the CLC runtime module by module from the disk,
@@ -151,17 +151,25 @@ environment variable `DJOS_KEYBOARD=qwerty` for US QWERTY. In the listener,
 `(keyboard-layout)` names the layout and `(set-keyboard-layout :qwerty)` changes it. The
 COM1 terminal is unaffected: it sends the characters your own keyboard typed.
 
+On Windows, `.\go-qemu.ps1` starts a QEMU guest named `DJOS` with 16 GiB,
+a console window and user-mode networking. It attaches `data\djos-data.vhdx`
+read-write, `data\djos-linux.vhdx` read-only and `E:\djos-store.vhdx`
+read-write. Shut down Hyper-V's DJOS VM before sharing these disks with QEMU.
+The listener starts networking automatically.
+
 Options of `run-qemu.ps1`:
 
 | Option | Effect |
 |--------|--------|
 | `-Build` | Rebuild before booting |
 | `-Headless` | No window; COM1 in this terminal only |
+| `-Name NAME` | Set the QEMU guest name shown in the window |
 | `-Quicklisp` | Accepted, a no-op: the listener disk has Quicklisp (section 4.4) |
 | `-NoDataDisk` | Boot without the data disk |
 | `-DataDisk PATH` | Attach another data disk (`.vhdx` or raw) |
+| `-StoreDisk PATH` | Attach an existing single-level store VHDX |
 | `-LinuxDisk PATH` | Attach a separate read-only Linux library VHDX at `/linux/` for [Dexador HTTPS](CFFI.md#dexador-https) |
-| `-MemoryMB N` | Guest memory in MiB (default 2560) |
+| `-MemoryMB N` | Guest memory in MiB (default 16384) |
 | `-Cpus N` | Processors (default 1). The listener's threads use them all (section 4.3) |
 | `-HttpPort N` | Forward the host's 127.0.0.1:N to the guest's port 80, for `http-serve` (section 4.4) |
 | `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
@@ -170,7 +178,7 @@ Options of `run-qemu.ps1`:
 `-Genesis` is still accepted and changes nothing: the listener disk is the default.
 
 `run-qemu.sh` takes `--build`, `--headless`, `--quicklisp`, `--data-disk PATH` and
-`--no-data-disk`. Set `CPUS=N` for several processors, `MEMORY=MiB` for more or less than 2560 MiB, `OVMF=` (and `OVMF_VARS=`) if it
+`--no-data-disk`. Set `CPUS=N` for several processors, `MEMORY=MiB` for more or less than 16384 MiB, `OVMF=` (and `OVMF_VARS=`) if it
 can't find the firmware, and `QEMU=` for another `qemu-system-x86_64`.
 
 QEMU refuses to start while Windows has the data disk mounted. Run
@@ -282,8 +290,11 @@ for input, and the network waiting for frames block until a timer, a COM1 interr
 MSI-X interrupt from the NIC wakes them. A thread's error ends only that thread, and
 `join-thread` then returns its `:default`.
 
-**The network.** The machine has a virtio-net NIC on QEMU's user network. `(network-start)`
-finds it and gets its address by DHCP (10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3).
+**The network.** Before the first prompt or a saved checkpoint resumes, the listener
+calls `(network-start)` unless an init hook already started the interface. On QEMU's
+user network, virtio-net gets its address by DHCP (10.0.2.15, gateway 10.0.2.2,
+DNS 10.0.2.3). With no adapter or a setup failure the listener continues offline.
+Use `(network-status)` to inspect the interface or `(network-start)` to retry.
 `(resolve-host "beta.quicklisp.org")` looks a name up through QEMU's DNS forwarder,
 and `(ping "10.0.2.2")` pings the gateway. QEMU's user network answers pings only
 for its own addresses, not for outside hosts. UDP (`udp-open`, `udp-send`,
@@ -310,7 +321,6 @@ returns the next connection. `http-serve` is a small web server over them. Boot 
 port 8080 to the guest's port 80, then:
 
 ```lisp
-(network-start)
 (http-serve :count 1 :log *standard-output*)
 ```
 
@@ -343,9 +353,8 @@ boot volume and are copied into the home at boot, so `ql-dist` knows the dist of
 ```
 
 ```
-* (network-start)
 DJOS: network: address 10.0.2.15 (DHCP), netmask 255.255.255.0, gateway 10.0.2.2, DNS 10.0.2.3
-"10.0.2.15"
+...
 * (ql:use-volume "/data/")
 ; Fetching #<URL "http://beta.quicklisp.org/dist/quicklisp.txt">
 Installing dist "quicklisp" version "...".
@@ -486,13 +495,19 @@ writes. Sync is not a transaction. See [D137](decisions/storage-and-images.md#d1
 ### 5.2 Running DJOS
 
 ```powershell
+.\go-hyperv.ps1                          # DJOS with network, VM window, data, Linux and store disks
 .\run-hyperv.ps1                         # the listener: this terminal or the VM window
 .\run-hyperv.ps1 -Quicklisp -Network     # the listener with ASDF and Quicklisp, and a network
 .\run-hyperv.ps1 -SelfHost               # the unattended self-host run
 ```
 
-The script builds if needed and creates (or refreshes) a VM named `DJOS`:
-generation 2, Secure Boot off (DJOS is unsigned), 1 processor, 2 GiB static memory,
+`go-hyperv.ps1` runs the launcher with 8 GiB, the Default Switch and the VM
+window. It attaches `data\djos-data.vhdx` read-write, plus the existing
+`data\djos-linux.vhdx` and `E:\djos-store.vhdx`. The listener starts networking
+automatically.
+
+`run-hyperv.ps1` builds if needed and creates (or refreshes) a VM named `DJOS`:
+generation 2, Secure Boot off (DJOS is unsigned), 4 processors, 8 GiB static memory,
 no network adapter unless `-Network`, no checkpoints. Each start boots a fresh copy of
 `build/genesis/djos-genesis.vhdx` (kept in `build/hyperv/`) and attaches the data disk in
 place. The listener reaches the data disk through StorVSC (DECISIONS.md D53) and mounts it
@@ -517,8 +532,8 @@ to read the pointer coordinates, button mask and report count.
   but not the data disk.
 
 **The network.** `-Network` gives the VM a network adapter on the Default Switch, which
-provides NAT, DHCP and DNS (`-Switch NAME` picks another virtual switch). `(network-start)`
-then drives it through NetVSC (DECISIONS.md D66), so the Quicklisp disk downloads as it
+provides NAT, DHCP and DNS (`-Switch NAME` picks another virtual switch). The listener
+starts NetVSC automatically (DECISIONS.md D66), so the Quicklisp disk downloads as it
 does under QEMU (section 4.4). Without `-Network`, `(network-start)` says
 `no network device`, and `quickload` loads only what an earlier session installed on the
 data disk.
@@ -537,9 +552,6 @@ sends pasted text in a single write may lose all but its first character. Output
 still queued when the VM turns off is lost, so the last line or two of a session may
 not appear.
 
-The VM has one processor: DJOS's SMP start-up (DECISIONS.md D45) has been tested only under
-QEMU.
-
 Options of `run-hyperv.ps1`:
 
 | Option | Effect |
@@ -552,11 +564,13 @@ Options of `run-hyperv.ps1`:
 | `-Resume` | Continue the saved VM without a fresh boot. [Saved state vs. arena checkpoints](ORTHOGONAL-PERSISTENCE.md#continuing-a-running-computation-on-hyper-v) |
 | `-Remove` | Turn the VM off and delete it |
 | `-Name NAME` | Use another VM name (default `DJOS`); the COM1 pipe is `\\.\pipe\NAME-com1` |
-| `-MemoryMB N` | Memory (default 2048; 2560 with `-SelfHost`) |
+| `-MemoryMB N` | Memory (default 8192; 2560 with `-SelfHost`) |
 | `-Quicklisp` | Accepted, a no-op: the disk has Quicklisp |
 | `-SelfHost` | Boot the self-host disk |
 | `-Network [-Switch NAME]` | Give the VM a network adapter on the Default Switch (or NAME) |
 | `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |
+| `-LinuxDisk PATH` | Attach a separate Linux library disk at `/linux/` |
+| `-StoreDisk PATH` | Attach an existing single-level store in SCSI slot 1 |
 | `-MountData`, `-DismountData`, `-ResetDataDisk` | Manage the data disk (section 5.3) |
 
 `-Genesis` is still accepted and changes nothing: the listener disk is the default.
@@ -587,7 +601,7 @@ DJOS has not yet been tried on a physical machine. To try it, write
 mode), and boot the stick from the firmware's boot menu. You need:
 
 - x86-64 with UEFI boot and **Secure Boot off**;
-- RAM: the QEMU scripts give the listener 2.5 GiB by default; conventional
+- RAM: the QEMU scripts give the listener 16 GiB by default; conventional
   memory covering physical 240 MiB-256 MiB and beyond;
 - a 32-bit-per-pixel GOP display mode;
 - a keyboard: PS/2; USB on an xHCI controller, directly or behind USB 2.0 hubs
@@ -607,8 +621,9 @@ sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options -
 
 The QEMU suites boot QEMU many times; run only one test run at a time. Within a run the
 QEMU suites run side by side, each in its own SBCL with its own temporary directory, so
-the whole run takes about as long as its longest suite (`--serial` runs them one after
-another).
+the whole run takes about as long as its longest suite. Use `--serial` to run one
+shard at a time when the host cannot accommodate concurrent 16 GiB guests. Each
+shard still gets a fresh SBCL process.
 [CLAUDE.md](../CLAUDE.md) lists the suites, the options (`--accel`, `--windows`,
 `--lap`, `--selfhost`) and how to run a single suite.
 

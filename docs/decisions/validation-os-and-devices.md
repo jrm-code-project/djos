@@ -5,6 +5,51 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Serial regression (D143, 2026-12-18). `run-tests.lisp --serial` passed
+  1,560 host and 998 QEMU checks in one run, including weak pointers, SLS
+  recovery and both USB keyboard configurations. One fresh SBCL per shard
+  avoided the host immobile-page exhaustion seen in the single-process run.
+- Compiler bootstrap (D143, 2026-12-18). `genesis-disk-fixed-point`
+  passed all three checks under `-m 16384` in 2673 s. Stage 1 matched
+  the host's 6,336,769-byte compiler FASL byte for byte; after loading it,
+  Stage 2 reproduced Stage 1 exactly.
+- Disk bootstrap (D143, 2026-12-18). The isolated `disk-fixed-point`
+  rerun passed both checks in 118 s: the rebuilt disk matched the host's
+  length and every MiB CRC. The first guest exited with an empty transcript;
+  the unattended runner now stops polling when QEMU exits.
+- Cold Dexador build (D143, 2026-12-18). A 16 GiB QEMU listener using
+  a fresh ASDF cache on a data disk overlay quickloaded Dexador, fetched
+  `DJOS-OK` (HTTP 200) with `:read-timeout 5`, reported `gc-verify` zero
+  and unmounted cleanly. `runtime-build-fixed-point` passed all 90 checks.
+- SLS remount (D143, 2026-12-18). `orthogonal-sls-pages` passed all four
+  boots after correcting the test's stale slot-zero addresses on discovery.
+  Pages written through an explicit mount were readable in slot one, including
+  after replaying an interrupted commit with a torn primary anchor.
+- Canonical heap (D143, 2026-12-18). All 66 focused checks passed across
+  `canonical-heap`, `image-snapshot-lease`, `cffi-cages`, `linux-library-cages`,
+  `glibc-library-cage` and `sls-listener-checkpoint`. On two CPUs with 16 GiB,
+  the heap was backed above 4 GiB, first-touch faults occurred, and an 8 MiB
+  vector survived a full collection above heap offset 4 GiB with `gc-verify`
+  returning zero. Automatic SLS mounts no longer overlap the identity map.
+- QEMU memory and Dexador (2026-12-18). With `-m 16384`, `genesis-disk-listener`
+  and `quicklisp-genesis-disk` passed 58 checks, including replacing a stale
+  same-length USOCKET setter and round-tripping its receive timeout. The old
+  port reproduced undefined `(SETF TCP-STREAM-TIMEOUT)` on a data disk overlay.
+  A cold 8 GiB build exhausted the Lisp arena; after checking the private copy
+  with chkdsk, a 16 GiB boot reused the compiled dependencies, quickloaded
+  Dexador and got HTTP 200 and `DJOS-OK` from a local server with `:read-timeout 5`.
+- QEMU launcher (2026-12-18). Captured `go-qemu.ps1` arguments from another
+  working directory: DJOS, 8192 MiB, graphical console, user networking,
+  writable data and store disks and a read-only Linux disk. The plain headless
+  launcher retained its defaults. No guest was started.
+- Listener networking (2026-12-18). `sls-listener-checkpoint` saw DHCP before
+  the cold prompt and before the restored evaluation. Removing the NIC before
+  the next restore and cold boot left both usable offline. Together with
+  `quicklisp-genesis-disk` and `genesis-disk-listener`, 89 QEMU checks passed.
+- Hyper-V launcher (2026-12-18). From another working directory, `go-hyperv.ps1`
+  with mocked Hyper-V commands selected DJOS, 8 GiB static RAM, the Default
+  Switch and VMConnect, with boot, store, data and Linux in SCSI slots 0-3.
+  This checked the launch configuration, not a live boot.
 - Streaming heap snapshots (D142, 2026-12-18). `image-save-and-boot` saved
   and restored twice with a live 1.3U octet array, too large to duplicate
   below the 2.5U trigger. `image-snapshot-lease` checked a post-capture

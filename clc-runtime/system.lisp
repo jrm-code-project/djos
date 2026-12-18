@@ -704,6 +704,11 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
       (handler-case (funcall boot-setup)
         (error (e) (format t "~&DJOS: Quicklisp setup: ~A~%" e)))
       (%mem-set64 #.(djos-constants:boot-stamp-address :quicklisp) (read-tsc))))
+  (when (fboundp 'network-start)
+    (handler-case
+        (unless (and (fboundp 'network-status) (funcall 'network-status))
+          (funcall 'network-start))
+      (error (e) (format t "~&DJOS: network: ~A~%" e))))
   (setq *listener-frame* (cons (%frame-pointer) (%thread-block-address)))
   (%mem-set64 #.(djos-constants:boot-stamp-address :listener-ready) (read-tsc))
   (when *listener-continuation* (funcall 'resume-listener))

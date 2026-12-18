@@ -4,7 +4,7 @@
 (in-package "DJOS-SYSTEM")
 
 (defconstant +store-sectors+ 1024 "Header and append-only directory, in 512-byte sectors.")
-(defconstant +store-start+ #.(+ djos-constants:+region-base+ (* 12 1024 1024 1024))
+(defconstant +store-start+ #.(+ djos-constants:+immobile-space-start+ (* 12 1024 1024 1024))
   "The upper 500 GiB of the region window. Disk byte N lives at this base plus N.")
 
 (defstruct (store-segment (:conc-name store-segment/) (:predicate store-segment?) (:copier nil))
@@ -227,11 +227,14 @@ already be there: a crash keeps the old root and generation, not the old bytes. 
                               (and (<= base address) (< address (+ base (store-segment/size s))))))
                 (page-store/segments *store*))))
 
+(defconstant +sls-window+ #.(ash 1 djos-constants:+pml4-shift+)
+  "Slot 1 gives automatic mounts stable coordinates independent of physical RAM.")
+
 (defun store-sector (page)
   "Translate a page base of either pager to its first logical sector."
   (if (< page +store-start+)
       (+ #.(djos-constants:sls-page-lba djos-constants:+sls-base+)
-         (ash (- page #.djos-constants:+sls-base+) -9))
+         (ash (- (mod page +sls-window+) #.djos-constants:+sls-base+) -9))
       (ash (- page +store-start+) -9)))
 
 (defconstant +sls-log-sector+ #.(/ djos-constants:+sls-superblock-bytes+ 512))
@@ -345,7 +348,8 @@ Without START take only the contiguous vacant suffix above the last boot mapping
 
 (defun mount-sls (device &optional start end (limit 1024))
   "Reserve [START,END) of an arena disk. START must be GiB-aligned.
-By default use the vacant suffix of the arena, never replacing a live identity mapping."
+Automatic mounts use the dedicated slot above the identity map. Explicit
+intervals retain the original slot-zero addresses and overlap checks."
   (call-with-masked-mutex *store-lock*
     (lambda ()
       (let* ((disk (resolve-block-device device))
@@ -362,7 +366,9 @@ By default use the vacant suffix of the arena, never replacing a live identity m
                      (<= end (+ #.djos-constants:+sls-base+ (- bytes #.djos-constants:+sls-superblock-bytes+))))
           (error "Invalid or unavailable SLS interval"))
         (let ((pager (make-page-store :device disk :ring (make-array limit :initial-element nil))))
-          (setq start (%with-kernel-lock (%sls-window-start start end gib)))
+          (if start
+              (setq start (%with-kernel-lock (%sls-window-start start end gib)))
+              (setq start (+ +sls-window+ gib) end (+ +sls-window+ end)))
           (setf (page-store/generation pager) (%sls-recover disk))
           (%with-kernel-lock
             (setq *sls* pager)

@@ -228,7 +228,9 @@ members participate in undefined lookups; local references use this member."
   "Check the original frame CRC and copy its text to the next aligned boot address."
   `((lea :rsi (@ (+ :rbx ,object)))
     (mov (@ ,slot) :rsi)
-    (mov (@ ,(+ slot 8)) :r15)
+    (mov :rax ,djos-constants:+immobile-space-start+)
+    (add :rax :r15)
+    (mov (@ ,(+ slot 8)) :rax)
     (mov :ecx ,length)
     (call :crc32)
     (cmp :eax (@ (+ :rbx ,(+ (- object +lfb-header-bytes+) +lfb-crc+))))

@@ -80,6 +80,7 @@ You load your own code in the listener: `compile-file` and `fasload` for native 
    `/data/`), discovers an optional [single-level store](GETTING-STARTED.md#47-persistent-segments-single-level-store)
    (`DJOS: store: DEVICE, N segments`) and checks for an
    [orthogonal arena](ORTHOGONAL-PERSISTENCE.md) (`DJOS: SLS: DEVICE, START to END (exclusive)`).
+   It starts networking before returning control, continuing offline if setup fails.
    It resumes a saved listener evaluation if present, otherwise it prompts
    with `* `. Store pages are read on first access.
 5. **The end.** `(quit)` syncs the store, unmounts the disks and prints `DJOS: listener done`.

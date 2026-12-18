@@ -121,7 +121,7 @@ boot harness, passing EXPECT as its marker and TIMEOUT in seconds."
     (let ((compiler (host-compiler-unit)))
       (return-from selfhost-boot
         (boot-split (list (run-initrd-script-form "/src/script.lisp"))
-                    :unit-name "SCRIPT" :timeout timeout :expect expect :memory 2048
+                    :unit-name "SCRIPT" :timeout timeout :expect expect :memory 16384
                     :dma-pool-bytes *selfhost-dma-pool-bytes*
                     :extra-files (append (list (cons "/src/script.lisp" script)
                                                (cons "/src/compiler.lisp" (compiler-source-text))

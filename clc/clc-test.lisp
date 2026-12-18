@@ -2203,6 +2203,27 @@ it on exit, so the rounds of a call and 128 page writes no longer miss on every 
 
 ;;; ---- frames above 4 GiB (D90, STRATEGY.md M11 step 9)
 
+(test canonical-heap
+  "Exercise first touch and copying past the 32-bit offset boundary with a low DMA pool."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (defvar *high-data* (make-array 8388608 :element-type '(unsigned-byte 8) :initial-element 93))
+             (djos-system::%gc 3)
+             (let ((code (djos-system::%code-allocate 16))
+                   (dma (djos-system::%dma-allocate 4096))
+                   (address (djos-system::%lap ((:rax *high-data*)) (:rax :raw) (and :rax -16))))
+               (format t "~&HIGH-HEAP ~S ~S ~S ~S ~S ~D ~D~%"
+                       (<= #.djos-constants:+immobile-space-start+ code
+                           #.(1- (+ djos-constants:+immobile-space-start+ djos-constants:+immobile-space-size+)))
+                       (< 0 dma #x100000000)
+                       (> address #.(+ djos-constants:+dynamic-space-start+ #x100000000))
+                       (>= (djos-system::%word #.(djos-constants:static-address :heap-physical)) #x100000000)
+                       (plusp (djos-system::%word #.(djos-constants:static-address :heap-faults)))
+                       (aref *high-data* 8388607) (djos-system::gc-verify))))
+           :memory 16384 :qemu-arguments '("-smp" "2"))))
+    (is (search "HIGH-HEAP T T T T T 93 0" output) "~A" (subseq output (max 0 (- (length output) 900))))))
+
 (test high-frames
   "With 3 GiB, of which QEMU's q35 puts 1 GiB above 4 GiB, the UEFI stage records that region and
 identity-maps it, and the frame pool takes its chunks from it first (D90, STRATEGY.md M11 step 9):
@@ -4260,7 +4281,7 @@ while it destroys another region: every thread faults on its next read, none goe
 mapping protections, concurrent updates and writeback affect the bytes read through files.")
 
 (test orthogonal-sls-pages
-  "Use a vacant GiB of slot zero. The first data page must not overlap the anchor."
+  "Write through an explicit slot-zero mount, then rediscover the same pages in slot one."
   (let* ((size (ash 8 30))
          (file (merge-pathnames (format nil "sls-~D.vhdx" (random 1000000000 (make-random-state t)))
                                 (uiop:temporary-directory)))
@@ -4302,16 +4323,19 @@ mapping protections, concurrent updates and writeback affect the bytes read thro
                    (write-line "SLS WRITTEN"))
                  "SLS WRITTEN")
            (boot '((assert (djos-system::discover-sls))
-                   (format t "~&SLS READ ~D ~D ~D~%" (djos-system::%mem-ref8 #x180000011)
-                           (djos-system::%mem-ref8 #x180001000) (djos-system::%mem-ref8 #x1bfffffff)))
+                   (let ((base (+ djos-system::+sls-window+ #x180000000)))
+                     (format t "~&SLS READ ~D ~D ~D~%" (djos-system::%mem-ref8 (+ base 17))
+                             (djos-system::%mem-ref8 (+ base 4096))
+                             (djos-system::%mem-ref8 (+ base #x3fffffff)))))
                  "SLS READ 91 42 55")
            (boot '((djos-system::discover-sls)
-                   (djos-system::%mem-set8 #x180000011 111)
-                   (djos-system::%mem-set8 #x180001000 112)
+                   (defvar *sls-page* (+ djos-system::+sls-window+ #x180000000))
+                   (djos-system::%mem-set8 (+ *sls-page* 17) 111)
+                   (djos-system::%mem-set8 (+ *sls-page* 4096) 112)
                    (djos-system::call-with-masked-mutex djos-system::*store-lock*
                      (lambda ()
-                       (djos-system::%store-write-page djos-system::*sls* #x180000000)
-                       (djos-system::%store-write-page djos-system::*sls* #x180001000)
+                       (djos-system::%store-write-page djos-system::*sls* *sls-page*)
+                       (djos-system::%store-write-page djos-system::*sls* (+ *sls-page* 4096))
                        (djos-system::%sls-publish djos-system::*sls*)
                        (multiple-value-bind (data lba)
                            (djos-system::sls-record (first (djos-system::block-devices)) 2 0)
@@ -4323,9 +4347,10 @@ mapping protections, concurrent updates and writeback affect the bytes read thro
                  "SLS INTERRUPTED")
            (boot '((djos-system::discover-sls)
                    (assert (= 2 (djos-system::store-generation)))
-                   (assert (= 111 (djos-system::%mem-ref8 #x180000011)))
-                   (assert (= 112 (djos-system::%mem-ref8 #x180001000)))
-                   (djos-system::%mem-set8 #x180000011 113)
+                   (let ((base (+ djos-system::+sls-window+ #x180000000)))
+                     (assert (= 111 (djos-system::%mem-ref8 (+ base 17))))
+                     (assert (= 112 (djos-system::%mem-ref8 (+ base 4096))))
+                     (djos-system::%mem-set8 (+ base 17) 113))
                    (assert (= 3 (djos-system::store-checkpoint!)))
                    (write-line "SLS RECOVERED"))
                  "SLS RECOVERED"))

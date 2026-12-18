@@ -113,7 +113,8 @@ the first QUICKLOAD needs no dist installation, only the archives of what it loa
   "Copies the DJOS ports of systems the dist's own copies cannot load
 from the boot volume (/boot-volume/quicklisp/local-projects/, listed
 in its MANIFEST, one relative path per line) into the home's local-projects/, where they shadow the
-dist's.  A file is rewritten when its length differs.  Returns true when something was written."
+dist's.  Replace stale copies even for same-length edits such as an accessor rename.
+Returns true when something was written."
   (let ((manifest (probe-file "/boot-volume/quicklisp/local-projects/MANIFEST"))
         (target (merge-pathnames "local-projects/" ql-setup::*quicklisp-home*))
         (written nil))
@@ -126,9 +127,7 @@ dist's.  A file is rewritten when its length differs.  Returns true when somethi
                      (let* ((octets (read-octets (concatenate 'string "/boot-volume/quicklisp/local-projects/" name)))
                             (destination (merge-pathnames name target))
                             (existing (probe-file destination)))
-                       (unless (and existing
-                                    (with-open-file (old existing :element-type '(unsigned-byte 8))
-                                      (= (file-length old) (length octets))))
+                       (unless (and existing (equalp octets (read-octets existing)))
                          (ensure-directories-exist destination)
                          (with-open-file (out destination :direction :output :if-exists :supersede
                                                           :element-type '(unsigned-byte 8))

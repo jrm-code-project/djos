@@ -172,6 +172,7 @@ subject, or in a new file listed here.
 | D140 | Isolated CFFI: one ring-3 address space per library, a worker per call and scoped transfer pages. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d140-isolated-cffi) |
 | D141 | Linux CFFI: one restricted process per DSO, leased pthreads with private TLS and mailboxes, optional writable data. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d141-linux-library-workers) |
 | D142 | Freeze old-space pages on write and stream full images through the block device's DMA buffer. | [storage-and-images.md](decisions/storage-and-images.md#d142-streaming-heap-snapshots) |
+| D143 | Separate immobile code, first-touch dynamic memory and GC metadata from physical addresses. | [storage-and-images.md](decisions/storage-and-images.md#d143-canonical-heap) |
 
 ## 3. Retained decisions
 

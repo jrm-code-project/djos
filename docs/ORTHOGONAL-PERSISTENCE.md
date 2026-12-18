@@ -31,28 +31,28 @@ sbcl --script .\tools\format-sls.lisp E:\djos-arena.vhdx 8192
 runtime. The boot disk occupies SCSI 0:0 and the store 0:1. If attached
 as well, the data disk occupies 0:2. Only one VM may own the store.
 
-The listener prints hexadecimal bounds, for example on a 2 GiB VM:
+The listener prints hexadecimal bounds, for example with an 8 GiB store:
 
 ```text
-DJOS: SLS: Hyper-V SCSI 13, LUN 1, 100000000 to 20FFF8000 (exclusive)
+DJOS: SLS: Hyper-V SCSI 13, LUN 1, 8040000000 to 820FFF8000 (exclusive)
 ```
 
 On a disposable disk **only if the printed range includes this address**,
 write the last byte, discard the resident frames and read it back:
 
 ```lisp
-(djos-system::%mem-set8 #x20fff7fff 185)
+(djos-system::%mem-set8 #x820fff7fff 185)
 (store-checkpoint!)                      ; => 1 on the first commit
 (store-generation)                       ; => 1
 (sync-store! :evict t)
-(djos-system::%mem-ref8 #x20fff7fff) ; => 185
+(djos-system::%mem-ref8 #x820fff7fff) ; => 185
 (quit)
 ```
 
 Boot again with the same command without `-Build`. Check the bounds again
 before repeating the read. These are raw memory primitives, not checked
 accessors. An address outside the interval may be live kernel memory.
-The range can shrink if the VM has more physical RAM on the next boot.
+Automatic mounts occupy a separate slot and do not shrink as guest RAM grows.
 
 ## Cold boot, checkpoint and resume
 
@@ -158,7 +158,8 @@ for later power failures. Checkpoint the arena separately for cold recovery.
 ## Address translation and the anchor
 
 The disk uses 512-byte logical sectors. The first 32 KiB occupy **LBAs 0-63**,
-not 0-7. For address `a`, the first sector of its 4 KiB page is
+not 0-7. Let `a` be the address within its 512 GiB PML4 slot (subtract
+`#x8000000000` for automatic mounts). The first sector of its 4 KiB page is
 `64 + 8 * floor((a - #x10000000) / 4096)`. Capacity includes the anchor.
 For a 500 GiB disk the payload has 131,071,992 pages. The last page ends
 at LBA 1,048,575,999 inclusive.
@@ -191,10 +192,10 @@ through the virtual disk, not over the VHDX metadata.
 The boot kernel already maps physical memory, firmware, the framebuffer
 and stacks in PML4 slot 0. Static space is **below** `+arena-base+`. Replacing
 all these mappings with non-present entries would also remove memory the
-pager needs to run. `mount-sls` checks the PDPT under the kernel lock and
-publishes only the contiguous unused suffix. An explicit
+pager needs to run. Automatic discovery uses slot 1 (D143). An explicit
 `(mount-sls device start end limit)` selects a narrower interval when
-automatic discovery cannot choose a disk. Start is GiB-aligned, end is
+automatic discovery cannot choose a disk. It checks the original slot-zero
+interval against the PDPT under the kernel lock. Start is GiB-aligned, end is
 page-aligned and exclusive; limit defaults to 1024 resident pages.
 
 1. Vector 14 in `kernel-tables.lisp` uses `region-fault-check` in

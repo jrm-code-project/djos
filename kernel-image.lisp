@@ -159,7 +159,7 @@ for one byte followed by K zero bytes, without initial or final inversion."
       (pop :rsi)
       (pop :rdi)
       (ret)
-      ;; Walk exactly the live ranges. Only whole identity leaves can be protected;
+      ;; Walk exactly the live ranges. Only whole large leaves can be protected;
       ;; save unaligned edges at the corresponding spare offsets immediately.
       (:label :snapshot-half)
       (test :r8 :r8)
@@ -183,6 +183,12 @@ for one byte followed by K zero bytes, without initial or final inversion."
       (jne :snapshot-unprotect)
       (test :byte (@ :rax) 2)
       (je :snapshot-edge)
+      ;; A COW fault cannot itself fault on its IST stack. Commit both ends
+      ;; of the spare copy now (its alignment can differ from the source).
+      (mov :rdi :rsi)
+      (add :rdi (@ ,(snapshot-cell 176)))
+      (mov :dl (@ :rdi))
+      (mov :dl (@ (+ :rdi ,+large-page-mask+)))
       (and :qword (@ :rax) -3)
       (or :qword (@ :rax) #x200)
       (jmp :snapshot-next)
@@ -276,6 +282,7 @@ for one byte followed by K zero bytes, without initial or final inversion."
       (sub :rax (@ ,(image-cell 2)))
       (mov (@ ,(image-cell 9)) :rax)
       ;; copy the conses (frame 1) and the vectors (frame 2)
+      (:label :image-copy-start)
       (mov :rsi (@ ,(image-cell 6)))
       (mov :eax (@ (+ :rsi ,(- +lfb-length+ +lfb-header-bytes+))))
       (add :rsi :rax)
@@ -288,6 +295,7 @@ for one byte followed by K zero bytes, without initial or final inversion."
       (mov :rdi (@ (+ :rbx ,(gc-entry +old-generation+ +gen-vector-free+))))
       (mov :rcx (@ ,(image-cell 3)))
       (rep (movs :byte))
+      (:label :image-copy-end)
       ,@(restricted-call 'relocate-image)
       (xor :eax :eax)
       (ret)

@@ -32,6 +32,8 @@
            "+GENERATION-COUNT+" "+GEN-IMMOBILE+" "+GEN-SCRATCH+" "+GEN-PSEUDO-STATIC+"
            "+SAVED-HEAP-GENERATION+"
            "+ARENA-BASE+" "+STATIC-BASE+" "+NIL-ADDRESS+" "+NIL-DESCRIPTOR+" "+T-ADDRESS+" "+T-DESCRIPTOR+" "+STATIC-SIZE+" "+IMMOBILE-SIZE+" "+PHYS-MAP-BASE+"
+           "+IMMOBILE-SPACE-START+" "+IMMOBILE-SPACE-SIZE+" "+DYNAMIC-SPACE-START+"
+           "+DYNAMIC-SPACE-SIZE+" "+CARD-TABLE-BASE+" "+FIRST-OBJECT-BASE+"
            "+REGION-BASE+" "+CODE-ALIAS-BASE+" "+REGION-WINDOW-BYTES+" "+ENTRY-AREA-BASE+"
            "+SLS-BASE+" "+SLS-TOTAL-BYTES+" "+SLS-SUPERBLOCK-BYTES+" "+SLS-TRACKED+"
            "+SLS-SB-MAGIC+" "+SLS-SB-GEN+" "+SLS-SB-PAGES+" "+SLS-SB-RSP+"
@@ -188,14 +190,17 @@
 (defconstant +t-descriptor+ (+ +t-address+ +other-lowtag+))
 (defconstant +immobile-size+ (* 256 1024 1024))
 
-;;; OS.md 9 (D33)
-(defconstant +phys-map-base+ #x0000200000000000)
-;;; OS.md 9.1 (D70): the window of memory regions, mapped in 4 KiB pages; PML4 slot 32
-(defconstant +region-base+ #x0000100000000000)
-;;; D108: the writable alias of the DMA pool, PML4 slot 33: compiled code is executed at its address in
-;;; the pool, which is read-only, and written at that address plus this
-(defconstant +code-alias-base+ #x0000108000000000)
-(defconstant +region-window-bytes+ (expt 2 39))
+;;; D143: each window owns a PML4 slot. The D108 write alias is an offset from RX.
+(defconstant +immobile-space-start+ (ash 32 +pml4-shift+))
+(defconstant +immobile-space-size+ (ash 1 31))
+(defconstant +code-alias-base+ (ash 1 +pml4-shift+))
+(defconstant +region-base+ (+ +immobile-space-start+ +immobile-space-size+))
+(defconstant +dynamic-space-start+ (ash 64 +pml4-shift+))
+(defconstant +dynamic-space-size+ (ash 1 37))
+(defconstant +phys-map-base+ (ash 65 +pml4-shift+))
+(defconstant +card-table-base+ (ash 96 +pml4-shift+))
+(defconstant +first-object-base+ (+ +card-table-base+ (ash +dynamic-space-size+ (- +card-shift+))))
+(defconstant +region-window-bytes+ (- (ash 1 +pml4-shift+) +immobile-space-size+))
 ;;; D85 (STRATEGY.md M11 step 1): the entry area, PML4 slot 511 (canonical #xFFFFFF8000000000), which
 ;;; every address space will share: the per-CPU blocks and the IDT.  Negative, so it is a fixnum.
 (defconstant +entry-area-base+ (- (expt 2 39)))
@@ -275,6 +280,7 @@ registers in between.")
 (defparameter *static-fields*
   '(:gc-state 128                        ; the GC state block, then the generation table (kernel.lisp)
     :snapshot 640                        ; frozen extents, roots, CRCs and page lease (through +191)
+    :heap-physical 832 :dynamic-end 840 :metadata-end 848 :heap-faults 856
     :roots 1024                          ; the 17 static root slots, 8 bytes each (*STATIC-ROOTS*)
     :boot-member-count 2040              ; members the kernel linked at boot (COLD.md 6.3)
     :member-table 2048                   ; loaded members: a count, then (object, text) address pairs

@@ -1,10 +1,10 @@
 ;;; ELF64 shared objects for the isolated foreign-call personality.
 (in-package "DJOS-SYSTEM")
 
-(defconstant +cage-library+ #x400000000)
-(defconstant +cage-stubs+ #x600000000000)
-(defconstant +cage-window+ #x700000000000)
-(defconstant +cage-stack+ #x7FFF00000000)
+(defconstant +cage-library+ #x10000000)
+(defconstant +cage-stubs+ #xC0000000)
+(defconstant +cage-window+ #xD0000000)
+(defconstant +cage-stack+ #xF0000000)
 (defconstant +cage-stack-bytes+ #x200000)
 (defconstant +cage-stack-stride+ #x201000)
 (defconstant +cage-slot-count+ 32)

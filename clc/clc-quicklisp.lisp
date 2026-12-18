@@ -529,11 +529,14 @@ QL:QUICKLOAD of alexandria, onto the FAT32 volume."
                            "(asdf:load-system \"hello\")"
                            "(hello:greet)")
                          (when online
-                           '("(network-start)"
-                             "(ql:use-volume \"/data/\")"
+                           '("(ql:use-volume \"/data/\")"
                              "(ql:quickload \"alexandria\" :silent t)"
                              "(alexandria:flatten '((1 (2)) 3))"))
-                         '("(ql:quickload '(:trivial-gray-streams :flexi-streams :usocket) :silent t)"
+                         '(;; Simulate the same-size USOCKET source left by the old TCP accessors.
+                           "(let* ((p \"/data/quicklisp/local-projects/usocket/usocket.lisp\") (b (ql::read-octets p))) (setf (aref b (+ (search (map 'vector #'char-code \"tcp-stream/timeout\") b :from-end t) 10)) 45) (with-open-file (s p :direction :output :if-exists :supersede :element-type '(unsigned-byte 8)) (write-sequence b s) nil))"
+                           "(ql:use-volume \"/data/\" :install nil)"
+                           "(ql:quickload '(:trivial-gray-streams :flexi-streams :usocket) :silent t)"
+                           "(let ((s (djos-system::make-tcp-stream nil 60))) (setf (usocket:socket-option s :receive-timeout) 17) (list :receive-timeout (usocket:socket-option s :receive-timeout)))"
                            "(with-open-stream (s (flex:make-in-memory-input-stream #(1 0 255 2) :start 1 :end 3)) (list :octets (read-byte s) (read-byte s) (read-byte s nil :end) (open-stream-p s)))"
                            "(quit)"))
                         :timeout 1200
@@ -549,6 +552,7 @@ QL:QUICKLOAD of alexandria, onto the FAT32 volume."
              (has "(\"QUICKLISP-CLIENT\" \"3.2.1\")")
              (has (format nil "(asdf:load-system \"hello\")~%T"))
              (has "(:HELLO :FROM :FAT32)")
+             (has "(:RECEIVE-TIMEOUT 17)")
              (has "(:OCTETS 0 255 :END T)")
              (when online
                (has "/data/quicklisp/")

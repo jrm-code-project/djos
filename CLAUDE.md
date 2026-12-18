@@ -34,7 +34,7 @@ sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options [
 # --no-qemu skips the QEMU suites; --windows runs CLC-WINDOWS (elevated, Mount-VHD, chkdsk); --lap runs LAP's suite;
 # --selfhost adds CLC-SELFHOST (the target compiles CLC, its runtime, kernel and disk to fixed points;
 #   its longest test, runtime-build-fixed-point, about 3 min alone under WHPX); --serial runs the QEMU
-#   suites in this process, one after another.  The whole run with --selfhost takes about 6 minutes.
+#   shards in separate child processes, one after another.
 # --accel NAME picks QEMU's accelerator (djos-kernel:*qemu-accelerator*, env DJOS_QEMU_ACCEL): whpx is the
 #   default on Windows (CLC-QEMU 77 s against ~25 min under tcg), tcg elsewhere
 # filter noise: | ? { $_ -notmatch '^\[GC' } | ? { $_ -match 'Did |Fail:|rror|Unexp' }

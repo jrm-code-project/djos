@@ -1,7 +1,7 @@
 # Tests the CLC runtime's NetVSC driver under Hyper-V (DECISIONS.md D66), in a VM with a network
 # adapter on a virtual switch (the Default Switch: NAT, DHCP and DNS).  Needs the internet.
 #
-# 1. The genesis listener disk.  Typed at the listener over COM1: NETWORK-START (NetVSC, then DHCP),
+# 1. The genesis listener starts NetVSC and DHCP. Typed at the listener over COM1:
 #    RESOLVE-HOST, an HTTP request over a TCP stream, and a download of about 600 KB, which goes
 #    through the receive buffer many times over.
 # 2. The Quicklisp disk with a fresh data disk (StorVSC, mounted at /data/): NETWORK-START,
@@ -119,7 +119,7 @@ try {
     if ($prompt -ge 0) {
         if ($Trace -gt 0) { $null = Eval "(setq djos-system::*netvsc-trace* $Trace)" }
         foreach ($line in $Before) { Write-Host (Eval $line 300) }
-        $r = Eval '(network-start)'
+        $r = $script:text.ToString().Substring(0, $prompt)
         if ($Trace -gt 0) { Write-Host $r }
         $mac = ((Get-VMNetworkAdapter -VMName $Name).MacAddress -replace '(..)(?!$)', '$1:').ToLower()
         Check ($r -match 'DJOS: network: Hyper-V NetVSC') 'NETWORK-START finds the NetVSC adapter' $r
@@ -150,8 +150,7 @@ try {
         Check ($boot -match 'fasloaded /boot/ql-\d+-ql-djos.fasl') 'genesis loaded the Quicklisp client' (Tail $boot)
         Check ($boot -match 'DJOS: mounted .*/data/') 'the data disk is mounted at /data/' (Tail $boot)
         if ($prompt -ge 0) {
-            $r = Eval '(network-start)'
-            Check ($r -match 'DJOS: network: address \d+\.\d+\.\d+\.\d+ \(DHCP\)') 'NETWORK-START' $r
+            Check ($boot -match 'DJOS: network: address \d+\.\d+\.\d+\.\d+ \(DHCP\)') 'NETWORK-START' $boot
             $r = Eval '(ql:use-volume "/data/")' 300
             Check ($r -match 'Installing dist "quicklisp"' -and $r -match '#P"/data/quicklisp/"') '(ql:use-volume "/data/") installs the dist on the data disk' $r
             $r = Eval '(let ((t0 (get-internal-real-time))) (prog1 (ql:quickload "alexandria") (format t "~&NET QUICKLOAD ~D ms~%" (- (get-internal-real-time) t0))))' 900
@@ -180,8 +179,7 @@ try {
         if ($prompt -ge 0) {
             $r = Eval "(alexandria:flatten '((1 (2)) 3))"
             Check ($r -match '\(1 2 3\)') 'alexandria is there without loading anything' $r
-            $r = Eval '(network-start)'
-            Check ($r -match 'DJOS: network: address \d+\.\d+\.\d+\.\d+ \(DHCP\)') 'NETWORK-START again, on a fresh channel' $r
+            Check ($boot -match 'DJOS: network: address \d+\.\d+\.\d+\.\d+ \(DHCP\)') 'NETWORK-START again, on a fresh channel' $boot
             Quit-Listener
             Check ($script:text.ToString() -match 'unmounted /data/') '(quit) unmounts /data/' (Tail $script:text.ToString())
         }
@@ -198,8 +196,7 @@ try {
         if ($prompt -ge 0) {
             $r = Eval "(alexandria:flatten '((1 (2)) 3))"
             Check ($r -match '\(1 2 3\)') 'alexandria is there' $r
-            $r = Eval '(network-start)'
-            Check ($r -match 'DJOS: network: address \d+\.\d+\.\d+\.\d+ \(DHCP\)') 'NETWORK-START under the handed-over kernel' $r
+            Check ($boot -match 'DJOS: network: address \d+\.\d+\.\d+\.\d+ \(DHCP\)') 'NETWORK-START under the handed-over kernel' $boot
             Quit-Listener
         }
         Stop-Session

@@ -7,7 +7,7 @@
 ;;; directory of its own (TEMP, TMP and TMPDIR), so the files the suites build in it cannot collide,
 ;;; and its own fixed QEMU ports (DJOS_QEMU_PORT_OFFSET, djos-kernel:qemu-port); its output comes
 ;;; prefixed with its group.
-;;; --serial runs the QEMU suites one after another in this process instead.
+;;; --serial runs the same child groups one at a time.
 ;;; (--suites A,B, used for the children, runs just those suites.)
 
 ;; The suites share one process, and SBCL's default 1 GiB heap runs out (data-disk-default-size
@@ -184,16 +184,14 @@ line by line with the group's first suite as prefix.  Records a group that fails
 ;; the QEMU suites: CLC-QEMU in five shards; --selfhost adds CLC compiling itself
 ;; on the target to fixed points (D42, D48), each of those long tests in a child of its own
 (let ((groups (append (and (not (option? "--no-qemu"))
-                           (if (option? "--serial")
-                               '(("CLC-QEMU"))
-                               (shards "CLC-QEMU" 5)))
+                           (shards "CLC-QEMU" 5))
                       (and (option? "--selfhost")
-                           (if (option? "--serial")
-                               '(("CLC-SELFHOST"))
-                               (mapcar (lambda (test) (list (format nil "CLC-SELFHOST/~A" test)))
-                                       (suite-test-names "CLC-SELFHOST" "DJOS-CLC-TEST")))))))
+                           (mapcar (lambda (test) (list (format nil "CLC-SELFHOST/~A" test)))
+                                   (suite-test-names "CLC-SELFHOST" "DJOS-CLC-TEST"))))))
+  ;; A single host process can exhaust SBCL's immobile pages compiling Quicklisp
+  ;; after the compiler and guest tests, even with ample dynamic space.
   (if (option? "--serial")
-      (run-named-suites (reduce #'append groups))
+      (dolist (group groups) (run-suite-groups (list group)))
       (when groups (run-suite-groups groups))))
 
 ;; NTFS volumes DJOS changed, checked by chkdsk (D71): needs an elevated shell and Hyper-V's

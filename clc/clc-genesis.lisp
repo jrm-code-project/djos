@@ -351,7 +351,7 @@ of its own."
                (and start (< (1+ start) (- n 2))
                     (every #'digit-char-p (subseq text (1+ start) (- n 2)))))))))
 
-(defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 2048) qemu-arguments
+(defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 16384) qemu-arguments
                                        (format "raw") (machine "q35") expect-power-off)
   "Boot IMAGE in QEMU on MACHINE with MEMORY MiB, disk FORMAT (raw or vhdx)
 and extra QEMU-ARGUMENTS.  COM1 uses localhost PORT and the monitor PORT+1.
@@ -611,7 +611,7 @@ ends the boot (test-hyperv-genesis.ps1)."
     (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :error)
       (write-sequence (djos-disk-image::make-vhdx-from-blocks size (lambda (b) (when (zerop b) block))) out))
     (unwind-protect
-         (flet ((session (port lines expected &optional restored)
+         (flet ((session (port lines expected &key restored network)
                   (let ((log (listener-session disk
                                                (list* "(boot-timings)"
                                                       (format nil "(format t \"DMA-FREE ~~D~~%\" (- (djos-system::iommu-console ~D) (djos-system::iommu-console ~D)))"
@@ -619,7 +619,12 @@ ends the boot (test-hyperv-genesis.ps1)."
                                                               (djos-constants:console-offset :dma-next))
                                                       lines)
                                                :port (djos-kernel::qemu-port port)
-                                               :timeout 600 :qemu-arguments drive)))
+                                               :timeout 600 :qemu-arguments
+                                               (append drive (when network *qemu-network-arguments*)))))
+                    (let ((startup (search (if network "DJOS: network: address 10.0.2.15 (DHCP)"
+                                               "DJOS: network: no network device") log))
+                          (ready (search (if restored "DJOS: checkpoint restored" "DJOS listener:") log)))
+                      (is (and startup ready (< startup ready)) "~A" (subseq log (max 0 (- (length log) 1600)))))
                     (is (>= (output-number (format nil "~%DMA-FREE") log) (* 500 1024 1024)))
                     (is (search "DJOS: boot timings" log))
                     (is (search (if restored "RESTORE-STACK " "VOLUME-MODULES ") log))
@@ -629,10 +634,10 @@ ends the boot (test-hyperv-genesis.ps1)."
                       (is (if restored (and marker (< marker (or (search expected log) 0))) (null marker))))
                     (is (search expected log) "~A" (subseq log (max 0 (- (length log) 1600)))))))
            (session 45961 '("(let ((x 73) (*print-base* 16)) (format t \"~A ~D\" (if (checkpoint!) :resumed :saved) (+ x *print-base*)))"
-                            "(quit)") "SAVED 89")
+                            "(quit)") "SAVED 89" :network t)
            (session 45963 '("(let ((x (list 101))) (when (checkpoint!) (format t \"latest ~D\" (car x))))"
-                            "(quit)") "RESUMED 89" t)
-           (session 45965 '("(discard-checkpoint!)" "(quit)") "latest 101" t)
+                            "(quit)") "RESUMED 89" :restored t :network t)
+           (session 45965 '("(discard-checkpoint!)" "(quit)") "latest 101" :restored t)
            (session 45967 '("(quit)") "DJOS listener:"))
       #+win32 (sleep 0.4) ; Windows can hold the VHDX briefly after QEMU exits.
       (delete-file file))))
@@ -1245,15 +1250,13 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
 
 ;;; ---- the self-host disk: no input at all
 
-(defun boot-disk-unattended (image &key (timeout 3600) (memory 3328) (expect "DJOS: compiled code returned"))
+(defun boot-disk-unattended (image &key (timeout 3600) (memory 16384) (expect "DJOS: compiled code returned"))
   "Boots the raw disk IMAGE in QEMU with nothing attached but the disk and the serial port, written to
 a file; returns the serial output once EXPECT (or a fatal message) shows up or TIMEOUT seconds pass."
   (let* ((serial (merge-pathnames (format nil "djos-unattended-~D.txt" (get-universal-time)) (uiop:temporary-directory)))
          (process (sb-ext:run-program
                    *qemu*
-                   ;; q35 splits RAM at 2 GiB for guests >= 2816 MiB. The compiler needs
-                   ;; contiguous low RAM for the Lisp arena, not extra high page frames.
-                   (list* "-machine" (if (>= memory 2816) "pc" "q35") "-m" (princ-to-string memory)
+                   (list* "-machine" "q35" "-m" (princ-to-string memory)
                           "-display" "none" "-no-reboot" "-nic" "none"
                           "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
                           "-drive" (format nil "file=~A,format=raw" (namestring image))
@@ -1270,8 +1273,10 @@ a file; returns the serial output once EXPECT (or a fatal message) shows up or T
                        (search "Unhandled " s)
                        (search "arena exhausted" s) (search "halted" s) (search "CLC error" s)))
              (return))
+           (unless (sb-ext:process-alive-p process)
+             (return))
            (sleep 0.25))
-      (sb-ext:process-kill process 9)
+      (when (sb-ext:process-alive-p process) (sb-ext:process-kill process 9))
       (sb-ext:process-wait process))
     (sleep 0.3)
     (prog1 (remove #\Return (read-file-string serial))
@@ -1383,9 +1388,7 @@ the length and CRC-32 of each MiB with the host disk as it was before boot."
                    (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
                      (read-sequence bytes in)
                      bytes)))
-           ;; 2.5 GiB, all below 4 GiB on q35: the arena must hold the compiler, the compiled kernel,
-           ;; the initrd and the 64 MiB image (2 GiB stopped being enough as the runtime grew)
-           (output (boot-disk-unattended image :timeout 5400 :expect "DISK-BUILD DONE" :memory 2560)))
+           (output (boot-disk-unattended image :timeout 5400 :expect "DISK-BUILD DONE")))
       (is (search (format nil "DISK-BUILD disk ~D bytes" (length disk)) output)
           "~A" (subseq output (max 0 (- (length output) 3000))))
       (let ((differing (let next ((crcs (disk-chunk-crcs disk)) (index 0) (differing '()))

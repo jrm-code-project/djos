@@ -7,7 +7,7 @@
 #   .\run-qemu.ps1 -Headless    no window: the console is the serial port in this terminal
 #   .\run-qemu.ps1 -Quicklisp   accepted, a no-op: the listener disk has ASDF, UIOP and the Quicklisp
 #                               client loaded before the listener starts:
-#                               (network-start), (ql:use-volume "/data/"), then
+#                               (ql:use-volume "/data/"), then
 #                               (ql:quickload "alexandria") (DECISIONS.md D59, D61)
 #   .\run-qemu.ps1 -NoDataDisk  without the data disk
 #   .\run-qemu.ps1 -LinuxDisk .\data\djos-linux.vhdx  attach OpenSSL alongside /data/
@@ -21,7 +21,7 @@
 #                               with -Build) from the djos.core that (save-lisp-and-die
 #                               "/data/djos.core") left on the data disk
 #   .\run-qemu.ps1 -HttpPort 8080   forward the host's 127.0.0.1:8080 to the guest's port 80: after
-#                               (network-start) and (http-serve), browse http://localhost:8080/ (D102)
+#                               (http-serve), browse http://localhost:8080/ (D102)
 #   -Genesis                    still accepted: the listener disk is the default (D97)
 #
 # The window shows the framebuffer console and takes the keyboard (PS/2); the serial console is
@@ -43,14 +43,15 @@ param(
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
     [string]$StoreDisk,
-    [int]$MemoryMB = 2560,
+    [int]$MemoryMB = 16384,
     [int]$Cpus = 1,
     [int]$HttpPort = 0,
     [string]$Qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe',
     [string]$Firmware = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd',
     [string]$FirmwareVars = 'C:\Program Files\qemu\share\edk2-i386-vars.fd',
     [string]$Accel = $(if ($env:DJOS_QEMU_ACCEL) { $env:DJOS_QEMU_ACCEL } else { 'whpx' }),
-    [string]$LinuxDisk
+    [string]$LinuxDisk,
+    [string]$Name
 )
 $ErrorActionPreference = 'Stop'
 $disk = Join-Path $PSScriptRoot $(if ($Image) { 'build\image\djos-image.img' } else { 'build\genesis\djos-genesis.img' })
@@ -69,15 +70,14 @@ foreach ($file in @($Qemu, $Firmware)) {
     if (-not (Test-Path $file)) { throw "not found: $file (pass -Qemu / -Firmware)" }
 }
 
-# The Lisp arena is below 4 GiB. Keep the extra RAM there for the first Dexador build.
-$machine = if ($LinuxDisk -and $MemoryMB -eq 3584) { 'q35,max-ram-below-4g=3584M' } else { 'q35' }
 $arguments = @(
-    '-machine', $machine, '-m', "$MemoryMB", '-smp', "$Cpus", '-no-reboot', '-rtc', 'base=localtime',
+    '-machine', 'q35', '-m', "$MemoryMB", '-smp', "$Cpus", '-no-reboot', '-rtc', 'base=localtime',
     '-drive', "if=pflash,format=raw,readonly=on,file=$Firmware",
     '-drive', "file=$disk,format=raw",
     '-serial', 'stdio',
     '-accel', $Accel
 )
+if ($Name) { $arguments += @('-name', $Name) }
 if (-not $NoDataDisk) {
     $DataDisk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDisk)
     if (-not (Test-Path $DataDisk)) {

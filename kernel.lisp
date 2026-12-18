@@ -236,7 +236,7 @@ separately before drawing glyphs.")
 page (2 MiB and a little) and the alignment of each to 2 MiB.")
 
 (defconstant +high-map-limit+ #x8000000000
-  "D90: memory is identity-mapped below this (PML4 slot 0, 512 GiB, which slot 64 aliases).")
+  "D90: memory is identity-mapped below this (PML4 slot 0, 512 GiB, which slot 65 aliases).")
 
 (defun page-table-setup ()
   "Builds DJOS's own page tables in the boot heap and loads CR3.  Everything is identity-mapped with
@@ -398,7 +398,22 @@ map at +#x100).  R8 = PML4."
 
 (defun mapping-routines ()
   "Page-table helpers for PAGE-TABLE-SETUP and the boot stack guard."
-  `(;; RAX = start, RCX = end: identity-maps every 2 MiB page that meets [start, end) in the
+  `(;; R8 = root, RAX = aligned physical base, RCX = aligned VA, R9 = bytes.
+    ;; Advance both addresses past the last leaf; RDX and RSI are scratch.
+    (:label :map-alias)
+    (add :r9 :rcx)
+    (:label :map-alias-next)
+    (cmp :rcx :r9)
+    (jae :map-alias-done)
+    ,@(ensure-page-directory-entry :rcx)
+    (lea :rdx (@ (+ :rax #x83)))
+    (mov (@ :rsi) :rdx)
+    (add :rax ,+large-page-bytes+)
+    (add :rcx ,+large-page-bytes+)
+    (jmp :map-alias-next)
+    (:label :map-alias-done)
+    (ret)
+    ;; RAX = start, RCX = end: identity-maps every 2 MiB page that meets [start, end) in the
     ;; tables rooted at R8, taking zeroed table pages from the boot heap (R15).  Keeps registers.
     (:label :map-range)
     (push :rax)
@@ -427,6 +442,15 @@ map at +#x100).  R8 = PML4."
     ;; RCX = an address: RAX = the address of the present 2 MiB page entry mapping it in the current
     ;; tables, else 0 (not mapped, a 1 GiB page or 4 KiB pages).  Clobbers RDX.
     (:label :identity-pde)
+    (call :large-page-slot)
+    (test :rax :rax)
+    (je :identity-pde-none)
+    (mov :rdx (@ :rax))
+    (and :edx #x81)
+    (cmp :edx #x81)
+    (jne :identity-pde-none)
+    (ret)
+    (:label :large-page-slot)
     (mov :rax :cr3)
     (and :rax ,(- +hw-page-bytes+))
     ,@(map-page-table-levels
@@ -443,10 +467,6 @@ map at +#x100).  R8 = PML4."
                  (shl :rax 12)               ; the address bits only (no XD, no software bits)
                  (shr :rax 12)))))
        :rcx)
-    (mov :rdx (@ :rax))
-    (and :edx #x81)
-    (cmp :edx #x81)
-    (jne :identity-pde-none)
     (ret)
     (:label :identity-pde-none)
     (xor :eax :eax)
@@ -576,9 +596,15 @@ RSP and R12-R15; the compiled caller saves the rest."
     (call :identity-pde)
     (test :rax :rax)
     (je :code-page-next)
-    (mov :rdx (@ :rax))
-    (and :rdx :r11)
-    (mov (@ :rax) :rdx)
+    (and :qword (@ :rax) -3)
+    (push :rcx)
+    (mov :rax ,djos-constants:+immobile-space-start+)
+    (add :rcx :rax)
+    (call :identity-pde)
+    (pop :rcx)
+    (test :rax :rax)
+    (je :code-page-next)
+    (and (@ :rax) :r11)
     (:label :code-page-next)
     (add :rcx ,+large-page-bytes+)
     (jmp :code-page)
@@ -588,7 +614,8 @@ RSP and R12-R15; the compiled caller saves the rest."
     (pop :rcx)
     (:label :code-take)
     (mov ,(console :code-next) :rcx)
-    (mov :rax :rcx)
+    (mov :rax ,djos-constants:+immobile-space-start+)
+    (add :rax :rcx)
     (ret)
     (:label :code-none)
     (xor :eax :eax)

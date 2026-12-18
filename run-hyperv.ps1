@@ -8,11 +8,12 @@
 #   .\run-hyperv.ps1 -Window      also open the VM window (vmconnect): screen, keyboard and mouse
 #   .\run-hyperv.ps1 -Build       rebuild first
 #   .\run-hyperv.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store
+#   .\run-hyperv.ps1 -LinuxDisk .\data\djos-linux.vhdx  attach Linux libraries alongside /data/
 #   .\run-hyperv.ps1 -Suspend     save the running VM, including CPU, RAM and virtual devices
 #   .\run-hyperv.ps1 -Resume      continue a saved VM without replacing or reattaching any disks
 #   .\run-hyperv.ps1 -Quicklisp -Network   boot the Quicklisp disk instead
 #                                 (djos-genesis-quicklisp.vhdx): the listener with ASDF and Quicklisp
-#                                 loaded; with -Network, (network-start) then (ql:quickload ...)
+#                                 loaded; with -Network, networking starts before the prompt
 #   -Network [-Switch NAME]       give the VM a network adapter on a virtual switch (the Default Switch:
 #                                 NAT, DHCP and DNS), which the listener's (network-start) drives
 #                                 through NetVSC (DECISIONS.md D66)
@@ -67,7 +68,8 @@ param(
     [string]$StoreDisk,
     [switch]$MountData,
     [switch]$DismountData,
-    [switch]$ResetDataDisk
+    [switch]$ResetDataDisk,
+    [string]$LinuxDisk
 )
 $ErrorActionPreference = 'Stop'
 # the listener on COM1 with the data disk (StorVSC, D53; mounted at /data/), or with -SelfHost the
@@ -353,6 +355,11 @@ if ($StoreDisk) {
     $store = Get-VHD -Path $StoreDisk
     if ($store.Attached) { throw "$StoreDisk is already in use" }
     Add-VMHardDiskDrive -VMName $Name -Path $store.Path -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 1
+}
+if ($LinuxDisk) {
+    $linux = Get-VHD -Path $LinuxDisk
+    if ($linux.Attached) { throw "$LinuxDisk is already in use" }
+    Add-VMHardDiskDrive -VMName $Name -Path $linux.Path -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 3
 }
 $bootTimer = [Diagnostics.Stopwatch]::StartNew()
 Start-VM -Name $Name

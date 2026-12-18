@@ -843,3 +843,47 @@ FAT32 and SLS use the controller's existing DMA buffer. Do not put arbitrary
 heap addresses in PRPs or PRDs: the IOMMU domain covers DMA memory, and neither
 a page's contents nor its ownership can be assumed stable until I/O completion.
 No kernel lock or stopped world spans a device wait.
+
+## D143. Canonical heap
+
+Use the four-level PML4 slot numbers as the ABI. This supersedes the
+addresses in D33, D70 and D108, not the REL32 or write-barrier protocols.
+
+| Slot | Use |
+|---|---|
+| 0 | Identity mappings, including low DMA and UEFI runtime services |
+| 1 | Automatic orthogonal store mounts, with slot-relative disk offsets |
+| 32 | First 2 GiB: kernel, thunks, genesis, runtime code and static alias. Remaining 510 GiB: D70 regions, including the original D137 store at offset 12 GiB |
+| 33 | Writable NX alias of runtime code, one slot above its RX address |
+| 64 | First 128 GiB reserved for the dynamic heap |
+| 65 | Physical map, sharing slot zero's PDPT |
+| 96 | Cards (256 MiB maximum), followed by 64-bit first-object entries (2 GiB maximum) |
+
+The low static mapping remains authoritative for NIL, T and absolute boot
+operands. Kernel text switches to its high alias after CR3 is loaded. The
+ring-3 entry area maps the underlying physical text, not its high PC.
+Ring-3 page tables never inherit these slots. CFFI workers use their own
+low virtual addresses; ordinary Linux processes retain their 64-bit layout.
+
+Reserve three quarters of the largest suitable high conventional extent,
+rounded down to 64 MiB and capped at 128 GiB, if larger than the low fallback.
+Carve metadata immediately after it. Advance both frame-pool cursors before
+any frame or thread allocation. Small guests use the low extent after DMA
+and boot-heap metadata at the same virtual addresses. This is a reservation,
+not overcommit: fragmented RAM is not combined across extents.
+
+After the bootstrap collection, untouched 2 MiB leaves become non-present
+reservations (software bit 11). Vector 14 checks supervisor data access,
+the backed range and the generation frontiers. GC, image installation and
+snapshot copies publish their destination frontiers after copying, so their
+bounded copy sites are admitted separately. A CPU claims bit 10 atomically,
+zeros through the physical alias, publishes the writable leaf and invalidates
+its local translation. No allocator or kernel lock is needed on the fault path.
+
+D142 walks the current CR3 at the live virtual addresses. A frozen leaf's
+spare destination must be resident before write protection: a second fault
+on the same IST stack would destroy the first frame. Checkpoints persist
+live generation ranges, selected roots and unit objects, not a raw PML4
+dump. Code is relinked, not copied from the DMA pool. Boot tables, DMA
+buffers and foreign address spaces remain per-boot. Cold boot after changing
+the address ABI; a saved runtime is not upgraded by rebuilding the launcher.
