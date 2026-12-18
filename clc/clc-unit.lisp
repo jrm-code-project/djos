@@ -444,7 +444,7 @@ Reverse prefix order lets the loader rebuild even long lists without recursion."
          (*current-fn* builder)
          (constants (reverse *unit-constant-list*))
          (uninterned (let ((acc '())) (dolist (c constants acc) (setf acc (uninterned-symbols-in c acc))))))
-    (setf (var-owner vector-var) builder)   ; made before BUILDER, which it belongs to
+    (setf (var/owner vector-var) builder)   ; made before BUILDER, which it belongs to
     (dolist (u uninterned) (unless (gethash u *unit-constants*)
                              (push u *unit-constant-list*)
                              (setf (gethash u *unit-constants*) (hash-table-count *unit-constants*))))
@@ -504,7 +504,7 @@ Reverse prefix order lets the loader rebuild even long lists without recursion."
                                                                                       (list (make-ref-node tmp) (const i) (ref e))))
                                                                     elements))
                                                           (list (make-ref-node tmp))))))))
-        (setf (fn-body builder)
+        (setf (fn/body builder)
               (make-bind-node (list vector-var)
                               (list (make-prim-node (sys "%MAKE-VECTOR") (list (const n))))
                               (make-seq-node
@@ -551,7 +551,7 @@ compile-time effects and unit initialization code."
   (if (and (consp form) (eq (car form) (sys "%DEFUN-RAW")))
       (destructuring-bind (name lambda-list &rest body) (rest form)
         (let ((*current-fn* nil))
-          (closure-node-fn (convert-lambda lambda-list body nil name :raw t))))
+          (closure-node/fn (convert-lambda lambda-list body nil name :raw t))))
       (progn (process-toplevel form nil nil) nil)))
 
 ;;; Restricted units have no load-time code, closure table or runtime dependencies.
@@ -559,26 +559,26 @@ compile-time effects and unit initialization code."
 (defun check-restricted-function (fn functions)
   "Check the expanded IR, including dead code, before any optimization can hide an effect."
   (labels ((reject (what)
-             (error "Restricted CLC ~S: disallowed ~S" (fn-name fn) what))
+             (error "Restricted CLC ~S: disallowed ~S" (fn/name fn) what))
            (walk (node)
-             (case (node-kind node)
+             (case (node/kind node)
                ((:if :seq :ref :set :block :tagbody))
-               (:go (when (go-node-id node) (reject :nonlocal-go)))
-               (:return (when (return-node-id node) (reject :nonlocal-return)))
+               (:go (when (go-node/id node) (reject :nonlocal-go)))
+               (:return (when (return-node/id node) (reject :nonlocal-return)))
                (:bind
-                (dolist (var (bind-node-vars node))
-                  (when (or (var-special var) (var-boxed? var)) (reject (var-name var)))))
+                (dolist (var (bind-node/vars node))
+                  (when (or (var/special var) (var-boxed? var)) (reject (var/name var)))))
                (:const
-                (let ((x (const-node-value node)))
+                (let ((x (const-node/value node)))
                   (unless (and (immediate-constant? x) (not (stringp x))) (reject x))))
                (:prim
-                (let ((name (prim-node-name node)))
+                (let ((name (prim-node/name node)))
                   (cond ((eq name 'djos-system::%arg)
-                         (let ((index (first (prim-node-args node))))
-                           (unless (and (const-node? index) (integerp (const-node-value index))
-                                        (<= 0 (const-node-value index)) (< (const-node-value index) (fn-nreq fn)))
+                         (let ((index (first (prim-node/args node))))
+                           (unless (and (const-node? index) (integerp (const-node/value index))
+                                        (<= 0 (const-node/value index)) (< (const-node/value index) (fn/nreq fn)))
                              (reject name))))
-                        ((not (member name '(eq null not djos-system::fixnump
+                        ((not (member name '(eq null not djos-system::fixnum?
                                              djos-system::%fx+ djos-system::%fx- djos-system::%fx*
                                              djos-system::%fx< djos-system::%fx= djos-system::%fx-ash djos-system::%fx-and
                                              djos-system::%mem-ref-word djos-system::%mem-set-word djos-system::%mem-u64<
@@ -586,13 +586,13 @@ compile-time effects and unit initialization code."
                                              djos-system::%mem-set8 djos-system::%mem-set16 djos-system::%mem-set32)))
                          (reject name)))))
                (:gcall
-                (let* ((name (gcall-node-name node)) (callee (gethash name functions)))
+                (let* ((name (gcall-node/name node)) (callee (gethash name functions)))
                   (unless callee (reject name))
-                  (unless (= (fn-nreq callee) (length (gcall-node-args node)))
-                    (error "Restricted CLC ~S: wrong argument count for ~S" (fn-name fn) name))))
-               (otherwise (reject (node-kind node))))
+                  (unless (= (fn/nreq callee) (length (gcall-node/args node)))
+                    (error "Restricted CLC ~S: wrong argument count for ~S" (fn/name fn) name))))
+               (otherwise (reject (node/kind node))))
              (map-children #'walk node)))
-    (walk (fn-body fn))))
+    (walk (fn/body fn))))
 
 (defun restricted-frame-depth (instruction depth)
   "Only the fixed prologue, epilogue and RESOLVE-PSEUDO's frame-relative resets may move the frame."
@@ -652,7 +652,7 @@ pairs including each entry's arguments. The external caller must supply the stat
 the verified stack space, valid memory operands and exclusion from preemption and GC."
   (unless (and (integerp budget) (plusp budget) (consp forms))
     (error "Restricted CLC needs DEFUNs and a positive byte budget"))
-  (let ((*restricted-conversion* t) (*current-fn* nil) (*ltv-forms* nil) (*ltv-cells* nil) (*toplevel-nodes* nil)
+  (let ((*restricted-conversion* t) (*current-fn* nil) (*ltv-forms* nil) (*ltv-cells* nil) (*literal-tables* nil) (*toplevel-nodes* nil)
         (functions (make-hash-table :test #'eq)) (entries (make-hash-table :test #'eq))
         (bounds (make-hash-table :test #'eq)) (ordered nil))
     (dolist (form forms)
@@ -662,7 +662,7 @@ the verified stack space, valid memory operands and exclusion from preemption an
                      (every (lambda (p) (and (symbolp p) (not (member p lambda-list-keywords)))) parameters)
                      (not (gethash (raw-label name) entries)))
           (error "Restricted CLC: expected a unique fixed-arity DEFUN, got ~S" form))
-        (let ((fn (closure-node-fn (convert-lambda parameters (local-function-body name body) nil name :raw t))))
+        (let ((fn (closure-node/fn (convert-lambda parameters (local-function-body name body) nil name :raw t))))
           (setf (gethash name functions) fn (gethash (raw-label name) entries) fn)
           (push fn ordered))))
     (when (or *ltv-forms* *ltv-cells* *toplevel-nodes*)
@@ -683,10 +683,10 @@ the verified stack space, valid memory operands and exclusion from preemption an
                        (setf (gethash label bounds) (restricted-stack-use code #'bound)))))))
       (let ((report
               (mapcar (lambda (fn)
-                        (let ((bytes (+ (* 8 (fn-nreq fn)) (bound (fn-entry-label fn)))))
+                        (let ((bytes (+ (* 8 (fn/nreq fn)) (bound (fn-entry-label fn)))))
                           (when (> bytes budget)
-                            (error "Restricted CLC ~S needs ~D stack bytes, budget ~D" (fn-name fn) bytes budget))
-                          (cons (fn-name fn) bytes)))
+                            (error "Restricted CLC ~S needs ~D stack bytes, budget ~D" (fn/name fn) bytes budget))
+                          (cons (fn/name fn) bytes)))
                       ordered)))
         (values (reduce #'append ordered :from-end t
                         :key (lambda (fn) (gethash (fn-entry-label fn) entries)))
@@ -705,7 +705,7 @@ only standalone raw entries, returning their verified byte bounds as a second va
   (let* ((*package* *package*)
          (*toplevel-mode* :normal) (*dump-macros* *dump-macros*)
          (*unit-name* name) (*label-counter* 0)
-         (*toplevel-nodes* '()) (*ltv-forms* '()) (*ltv-cells* '())
+         (*toplevel-nodes* '()) (*ltv-forms* '()) (*ltv-cells* '()) (*literal-tables* nil)
          (*pending-fns* '())
          (*unit-constants* (make-hash-table :test #'eql))
          (*unit-constant-list* '())
@@ -722,12 +722,12 @@ only standalone raw entries, returning their verified byte bounds as a second va
                 (when done (return))
                 (process form)))
             (dolist (form forms) (process form)))))
-    (setf (fn-body top) (make-seq-node (append (reverse *toplevel-nodes*) (list +nil-node+))))
+    (setf (fn/body top) (make-seq-node (append (reverse *toplevel-nodes*) (list +nil-node+))))
     ;; the load-time-value cells' constant slots come first, in the order of their forms
     (dolist (cell (reverse *ltv-cells*))
       (let ((placeholder (list :ltv)))
         (push placeholder *unit-constant-list*)
-        (setf (ltv-cell-index cell)
+        (setf (ltv-cell/index cell)
               (setf (gethash placeholder *unit-constants*) (hash-table-count *unit-constants*)))))
     (prepare-function top)
     (dolist (raw raw-fns) (prepare-function raw))
@@ -735,8 +735,8 @@ only standalone raw entries, returning their verified byte bounds as a second va
            (top-code (cg-function top)))  ; to the whole would be quadratic)
       (do () ((null *pending-fns*))
         (let ((fn (pop *pending-fns*)))
-          (unless (fn-compiled fn)
-            (setf (fn-compiled fn) t)
+          (unless (fn/compiled fn)
+            (setf (fn/compiled fn) t)
             (push (cg-function fn) chunks))))
       (dolist (raw (reverse raw-fns))
         (push (cg-function raw) chunks))
@@ -798,14 +798,17 @@ COFF bytes, and return PATHNAME."
   "The LAP-assembled COFF object of FORMS, as an (UNSIGNED-BYTE 8) vector."
   (asm-object-bytes (apply #'compile-unit-to-lap forms keys)))
 
-(defun read-source-file (pathname &optional (package "DJOS-SYSTEM"))
-  "The forms of the file at PATHNAME, read with the host reader in PACKAGE; IN-PACKAGE forms change
-the package for the rest of the file."
+(defun read-source-stream (stream package)
+  "Read forms starting in PACKAGE, following IN-PACKAGE for subsequent forms."
   (let ((*package* (find-package package)) (forms '()))
-    (with-open-file (stream pathname)
-      (do ((form (read stream nil stream) (read stream nil stream)))
-          ((eq form stream))
-        (when (and (consp form) (eq (car form) 'in-package))
-          (setf *package* (find-package (second form))))
-        (push form forms)))
+    (do ((form (read stream nil stream) (read stream nil stream)))
+        ((eq form stream))
+      (when (and (consp form) (eq (car form) 'in-package))
+        (setf *package* (find-package (second form))))
+      (push form forms))
     (nreverse forms)))
+
+(defun read-source-file (pathname &optional (package "DJOS-SYSTEM"))
+  "Read the forms at PATHNAME starting in PACKAGE."
+  (with-open-file (stream pathname)
+    (read-source-stream stream package)))

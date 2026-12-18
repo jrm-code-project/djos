@@ -26,14 +26,14 @@
     (djos-system::call-with-mutex
      *registry-lock*
      (lambda ()
-       (setf *registry* (cons thread (remove-if-not #'djos-system::thread-alive-p *registry*)))))
+       (setf *registry* (cons thread (remove-if-not #'djos-system::thread-alive? *registry*)))))
     thread))
 
 (defun %current-thread ()
   (djos-system::current-thread))
 
 (defun %thread-name (thread)
-  (djos-system::thread-name thread))
+  (djos-system::thread/name thread))
 
 (defun %join-thread (thread)
   (djos-system::join-thread thread :default nil))
@@ -48,7 +48,7 @@
     (djos-system::call-with-mutex
      *registry-lock*
      (lambda ()
-       (let ((live (remove-if-not #'djos-system::thread-alive-p *registry*)))
+       (let ((live (remove-if-not #'djos-system::thread-alive? *registry*)))
          (if (member main live) live (cons main live)))))))
 
 (defun %interrupt-thread (thread function)
@@ -58,7 +58,7 @@
   (djos-system::destroy-thread thread))
 
 (defun %thread-alive-p (thread)
-  (djos-system::thread-alive-p thread))
+  (djos-system::thread-alive? thread))
 
 ;;; Non-recursive locks
 
@@ -89,27 +89,27 @@
 
 ;;; Recursive locks
 
-(defstruct (native-recursive-lock
+(defstruct (native-recursive-lock (:conc-name native-recursive-lock/)
             (:constructor %make-recursive-lock (name &aux (mutex (djos-system::make-mutex :name name))))
             (:predicate nil)
             (:copier nil))
-  name
+  (name nil :read-only t)
   (mutex nil :read-only t)
   (count 0))
 
 (defun %acquire-recursive-lock (lock waitp timeout)
   (cond
-    ((djos-system::holding-mutex-p (native-recursive-lock-mutex lock))
-     (incf (native-recursive-lock-count lock))
+    ((djos-system::holding-mutex? (native-recursive-lock/mutex lock))
+     (incf (native-recursive-lock/count lock))
      t)
-    ((%acquire-lock (native-recursive-lock-mutex lock) waitp timeout)
-     (setf (native-recursive-lock-count lock) 1)
+    ((%acquire-lock (native-recursive-lock/mutex lock) waitp timeout)
+     (setf (native-recursive-lock/count lock) 1)
      t)
     (t nil)))
 
 (defun %release-recursive-lock (lock)
-  (when (zerop (decf (native-recursive-lock-count lock)))
-    (djos-system::release-mutex (native-recursive-lock-mutex lock))))
+  (when (zerop (decf (native-recursive-lock/count lock)))
+    (djos-system::release-mutex (native-recursive-lock/mutex lock))))
 
 (defmacro %with-recursive-lock ((lock timeout) &body body)
   `(djos-system::call-with-lock-attempts

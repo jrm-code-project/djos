@@ -24,37 +24,37 @@
 
 ;;; ---- instances
 
-(defun std-instance-p (x)
+(defun std-instance? (x)
   "Recognize an ordinary standard instance by its class object in word zero."
   ;; element 0 is the class (an instance), where a structure has its layout (a simple-vector)
-  (and (instancep x) (instancep (%object-ref x 0))))
+  (and (instance? x) (instance? (%object-ref x 0))))
 
-(defun standard-object-p (x)
+(defun standard-object? (x)
   "Test for either an ordinary or a funcallable standard instance."
-  (or (std-instance-p x) (funcallable-instance-p x)))
+  (or (std-instance? x) (funcallable-instance? x)))
 
 (defun %instance-class (x)
   "Read the class field of either representation of a standard object."
-  (if (funcallable-instance-p x) (%object-ref x 3) (%object-ref x 0)))
+  (if (funcallable-instance? x) (%object-ref x 3) (%object-ref x 0)))
 (defun %instance-slots (x)
   "Return X's slot vector without bringing obsolete instances up to date."
-  (if (funcallable-instance-p x) (%object-ref x 4) (%object-ref x 1)))
+  (if (funcallable-instance? x) (%object-ref x 4) (%object-ref x 1)))
 (defun %instance-wrapper (x)
   "Read the slot-name vector identifying the layout used when X's slots were allocated."
-  (if (funcallable-instance-p x) (%object-ref x 5) (%object-ref x 2)))
+  (if (funcallable-instance? x) (%object-ref x 5) (%object-ref x 2)))
 (defun %set-instance-class (x class)
   "Replace the class field of an ordinary or funcallable instance."
-  (if (funcallable-instance-p x) (%object-set x 3 class) (%object-set x 0 class)))
+  (if (funcallable-instance? x) (%object-set x 3 class) (%object-set x 0 class)))
 (defun %set-instance-slots (x slots)
   "Install SLOTS as X's slot vector without changing its wrapper."
-  (if (funcallable-instance-p x) (%object-set x 4 slots) (%object-set x 1 slots)))
+  (if (funcallable-instance? x) (%object-set x 4 slots) (%object-set x 1 slots)))
 (defun %set-instance-wrapper (x wrapper)
   "Record WRAPPER as the layout corresponding to X's current slots."
-  (if (funcallable-instance-p x) (%object-set x 5 wrapper) (%object-set x 2 wrapper)))
+  (if (funcallable-instance? x) (%object-set x 5 wrapper) (%object-set x 2 wrapper)))
 
 (defun set-funcallable-instance-function (instance function)
   "Install FUNCTION as INSTANCE's call target and return the funcallable instance."
-  (unless (funcallable-instance-p instance)
+  (unless (funcallable-instance? instance)
     (error 'type-error :datum instance :expected-type 'funcallable-standard-object))
   (if (%symbol-ref 'install-advised-dispatch 1)
       (install-advised-dispatch instance function)
@@ -108,7 +108,7 @@
   (%wrapper %class-wrapper nil nil)
   (%direct-default-initargs %class-direct-default-initargs nil nil)
   (%default-initargs %class-default-initargs nil nil)
-  (%finalized-p %class-finalized-p nil nil)
+  (%finalized-p %class-finalized? nil nil)
   (%documentation %class-documentation nil nil)
   (%prototype %class-prototype-cell nil nil)
   (%dependents %class-dependents nil nil)
@@ -279,64 +279,64 @@
 
 ;;; ---- class objects
 
-(defun subclassp (class other)
+(defun subclass? (class other)
   "Test whether OTHER occurs in CLASS's precedence list, including CLASS itself."
   (and (member other (provisional-class-precedence-list class) :test #'eq) t))
 
-(defun metaclass-is-p (class name)
+(defun metaclass-is? (class name)
   "Check whether CLASS's metaclass is the named class or one of its subclasses."
   (let ((meta (%object-ref class 0)) (target (gethash name *classes*)))
-    (or (eq meta target) (subclassp meta target))))
+    (or (eq meta target) (subclass? meta target))))
 
-(defun classp (x)
+(defun class? (x)
   "Recognize a class metaobject, including instances of user-defined metaclasses."
-  (and (std-instance-p x)
+  (and (std-instance? x)
        (let ((meta (%object-ref x 0)))
          (or (eq meta (gethash 'standard-class *classes*))
              (eq meta (gethash 'built-in-class *classes*))
              (eq meta (gethash 'structure-class *classes*))
-             (and (std-instance-p meta) (subclassp meta (gethash 'class *classes*)))))))
+             (and (std-instance? meta) (subclass? meta (gethash 'class *classes*)))))))
 
-(defun standard-class-p (x)
+(defun standard-class? (x)
   "Test for classes with standard or funcallable standard metaclasses or their subclasses."
   ;; a class DEFCLASS can define: its metaclass is STANDARD-CLASS, FUNCALLABLE-STANDARD-CLASS or below
-  (and (classp x) (or (metaclass-is-p x 'standard-class) (metaclass-is-p x 'funcallable-standard-class))))
-(defun built-in-class-p (x)
+  (and (class? x) (or (metaclass-is? x 'standard-class) (metaclass-is? x 'funcallable-standard-class))))
+(defun built-in-class? (x)
   "Recognize class objects whose metaclass is or inherits from BUILT-IN-CLASS."
-  (and (classp x) (metaclass-is-p x 'built-in-class)))
-(defun structure-class-p (x)
+  (and (class? x) (metaclass-is? x 'built-in-class)))
+(defun structure-class? (x)
   "Test whether X is a class governed by STRUCTURE-CLASS or a subclass."
-  (and (classp x) (metaclass-is-p x 'structure-class)))
-(defun condition-class-p (x)
+  (and (class? x) (metaclass-is? x 'structure-class)))
+(defun condition-class? (x)
   "Test whether X is a class governed by CONDITION-CLASS or a subclass."
-  (and (classp x) (metaclass-is-p x 'condition-class)))
-(defun forward-referenced-class-p (x)
+  (and (class? x) (metaclass-is? x 'condition-class)))
+(defun forward-referenced-class? (x)
   "Recognize a placeholder whose exact metaclass is FORWARD-REFERENCED-CLASS."
-  (and (std-instance-p x) (eq (%object-ref x 0) (gethash 'forward-referenced-class *classes*))))
-(defun funcallable-class-p (class)
+  (and (std-instance? x) (eq (%object-ref x 0) (gethash 'forward-referenced-class *classes*))))
+(defun funcallable-class? (class)
   "Check whether CLASS uses a funcallable standard metaclass."
-  (metaclass-is-p class 'funcallable-standard-class))
+  (metaclass-is? class 'funcallable-standard-class))
 
-(defun standard-metaclass-p (class)
+(defun standard-metaclass? (class)
   "Test for an exact standard metaclass permitting direct slot access without MOP dispatch."
   ;; the slots of CLASS's instances are read without the slot access protocol
   (let ((meta (%instance-class class)))
     (or (eq meta (gethash 'standard-class *classes*)) (eq meta (gethash 'funcallable-standard-class *classes*)))))
 
-(defun gf-object-p (x)
+(defun gf-object? (x)
   "Recognize a funcallable instance of GENERIC-FUNCTION or one of its subclasses."
-  (and (funcallable-instance-p x) (subclassp (%object-ref x 3) (gethash 'generic-function *classes*))))
+  (and (funcallable-instance? x) (subclass? (%object-ref x 3) (gethash 'generic-function *classes*))))
 
 (defun function-generic-function (f)
   "Return F itself if it is a generic function, including when advised or traced."
-  (and (gf-object-p f) f))
+  (and (gf-object? f) f))
 
-(defun methodp (x)
+(defun method? (x)
   "Test whether X is a standard instance belonging to the METHOD hierarchy."
-  (and (std-instance-p x) (subclassp (%object-ref x 0) (gethash 'method *classes*))))
-(defun eql-specializer-p (x)
+  (and (std-instance? x) (subclass? (%object-ref x 0) (gethash 'method *classes*))))
+(defun eql-specializer? (x)
   "Recognize an instance of EQL-SPECIALIZER or a subclass."
-  (and (std-instance-p x) (subclassp (%object-ref x 0) (gethash 'eql-specializer *classes*))))
+  (and (std-instance? x) (subclass? (%object-ref x 0) (gethash 'eql-specializer *classes*))))
 
 ;;; ---- the class table
 
@@ -344,7 +344,7 @@
   "Resolve NAME to a defined class; suppress missing or forward-reference errors with NIL ERRORP."
   (declare (ignore environment))
   (let ((class (and (symbolp name) (or (gethash name *classes*) (structure-class-named name)))))
-    (cond ((and class (not (forward-referenced-class-p class))) class)
+    (cond ((and class (not (forward-referenced-class? class))) class)
           (errorp (error 'simple-error :format-control "There is no class named ~S." :format-arguments (list name)))
           (t nil))))
 
@@ -415,7 +415,7 @@
         ((symbolp x) 'symbol)
         ((characterp x) 'character)
         ((integerp x) 'integer)
-        ((floatp x) (if (double-p x) 'double-float 'single-float))
+        ((floatp x) (if (double? x) 'double-float 'single-float))
         ((rationalp x) 'ratio)
         ((complexp x) 'complex)
         ((functionp x) 'function)
@@ -428,27 +428,27 @@
 
 (defun class-of (x)
   "Return X's class, resolving layouts and built-in representations as needed."
-  (cond ((std-instance-p x) (%object-ref x 0))
-        ((funcallable-instance-p x) (%object-ref x 3))
+  (cond ((std-instance? x) (%object-ref x 0))
+        ((funcallable-instance? x) (%object-ref x 3))
         ;; a package's slot 0 is reserved, not a layout
         ((packagep x) (find-class 'package))
         ;; a non-simple array is an ARRAY-HEADER header: its class is an array class
-        ((array-header-p x) (find-class (built-in-class-name x)))
-        ((and (instancep x) (simple-vector-p (%object-ref x 0))) (layout-class (%object-ref x 0)))
+        ((array-header? x) (find-class (built-in-class-name x)))
+        ((and (instance? x) (simple-vector-p (%object-ref x 0))) (layout-class (%object-ref x 0)))
         (t (find-class (built-in-class-name x)))))
 
 (defun class-name-of (x)
   "Return the name recorded on X's class."
   (%class-name (class-of x)))
 
-(defun instance-of-class-p (x class)
+(defun instance-of-class? (x class)
   "Test whether X's direct class is CLASS or a subclass of it."
-  (subclassp (class-of x) class))
+  (subclass? (class-of x) class))
 
 (defun provisional-class-precedence-list (class)
   "Return CLASS's precedence list, computing a provisional order for unresolved ancestry."
-  (cond ((%class-finalized-p class) (%class-cpl class))
+  (cond ((%class-finalized? class) (%class-cpl class))
         ;; a class below a forward-referenced one cannot be finalized yet: its order so far
-        ((some #'forward-referenced-class-p (all-superclasses class)) (standard-class-precedence-order class))
+        ((some #'forward-referenced-class? (all-superclasses class)) (standard-class-precedence-order class))
         (t (finalize-class class) (%class-cpl class))))
 

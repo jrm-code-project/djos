@@ -15,16 +15,16 @@ not yet filled fills it, as the program's own touch would (D86).")
 yet, where the mapping allows the access (WRITE or read); true when it filled any."
   (let ((process *demand-process*) (filled nil))
     (when process
-      (call-with-mutex (process-memory-lock process) (lambda ()
+      (call-with-mutex (process/memory-lock process) (lambda ()
       (do ((page (logandc2 address #.djos-constants:+hw-page-mask+) (+ page #.djos-constants:+hw-page-bytes+)))
           ((>= page (+ address count)))
-        (let* ((v (vma-at process page)) (protection (if v (vma-protection v) 0)))
+        (let* ((v (vma-at process page)) (protection (if v (vma/protection v) 0)))
           (unless (if write (logbitp 1 protection) (/= protection 0)) (return))
-          (cond ((eql 0 (%user-query (process-space process) page))
-                 (unless (fill-page (process-space process) v page) (return))
+          (cond ((eql 0 (%user-query (process/space process) page))
+                 (unless (fill-page (process/space process) v page) (return))
                  (setq filled t))
                 ;; a page shared since a fork gets a frame of its own (D89)
-                ((and write (eql 1 (%user-unshare (process-space process) page)))
+                ((and write (eql 1 (%user-unshare (process/space process) page)))
                  (setq filled t))))))))
     filled))
 
@@ -94,14 +94,15 @@ not mapped or a chunk ends beyond LIMIT without finding a terminator."
 
 ;;; Mappings (D86)
 
-(defstruct (vma (:constructor make-vma (start end protection &optional source (offset 0))) (:copier nil))
+(defstruct (vma (:conc-name vma/) (:predicate vma?)
+                (:constructor make-vma (start end protection &optional source (offset 0))) (:copier nil))
   "A page-aligned virtual address interval [START, END) with common access rights. Pages draw
 from SOURCE starting at byte OFFSET, or start zero-filled when SOURCE is NIL."
-  start end                             ; page-aligned: [start, end)
-  protection                            ; bit 0 read, 1 write, 2 execute; 0 none
-  source                                ; a file mapping's (D88): its OPEN-FILE-STATE (D90) or an octet
+  (start nil :read-only t) (end nil :read-only t)                             ; page-aligned: [start, end)
+  (protection nil :read-only t)                            ; bit 0 read, 1 write, 2 execute; 0 none
+  (source nil :read-only t)                                ; a file mapping's (D88): its OPEN-FILE-STATE (D90) or an octet
                                         ; vector of its bytes; NIL: zeros
-  offset)                               ; the file offset of START in SOURCE
+  (offset nil :read-only t))                               ; the file offset of START in SOURCE
 
 (defun page-up (n)
   "Round N up to a multiple of the hardware page size."
@@ -109,40 +110,40 @@ from SOURCE starting at byte OFFSET, or start zero-filled when SOURCE is NIL."
 
 (defun vma-at (process address)
   "Return the mapping in PROCESS containing ADDRESS, or NIL for a gap."
-  (find-if (lambda (v) (and (<= (vma-start v) address) (< address (vma-end v)))) (process-maps process)))
+  (find-if (lambda (v) (and (<= (vma/start v) address) (< address (vma/end v)))) (process/maps process)))
 
 (defun vma-remove (process start end)
   "Takes [START, END) out of PROCESS's mappings, splitting those that straddle it."
   (let ((kept '()))
-    (dolist (v (process-maps process))
-      (let ((a (vma-start v)) (b (vma-end v)))
+    (dolist (v (process/maps process))
+      (let ((a (vma/start v)) (b (vma/end v)))
         (if (or (<= b start) (<= end a))
             (push v kept)
-            (progn (when (< a start) (push (vma-piece v a start (vma-protection v)) kept))
-                   (when (< end b) (push (vma-piece v end b (vma-protection v)) kept))))))
-    (setf (process-maps process) kept)))
+            (progn (when (< a start) (push (vma-piece v a start (vma/protection v)) kept))
+                   (when (< end b) (push (vma-piece v end b (vma/protection v)) kept))))))
+    (setf (process/maps process) kept)))
 
 (defun vma-piece (v start end protection)
   "The part [START, END) of the mapping V with PROTECTION, its source kept and offset adjusted for START (D88)."
-  (make-vma start end protection (vma-source v) (+ (vma-offset v) (- start (vma-start v)))))
+  (make-vma start end protection (vma/source v) (+ (vma/offset v) (- start (vma/start v)))))
 
 (defun vma-add (process start end protection &optional source (offset 0))
   "Replace the mapping records over [START, END) with one using PROTECTION and the given SOURCE and
 OFFSET, without touching page tables."
   (vma-remove process start end)
-  (push (make-vma start end protection source offset) (process-maps process)))
+  (setf (process/maps process) (cons (make-vma start end protection source offset) (process/maps process))))
 
 (defun fill-page (space v page)
   "Maps a page of ring 3 at PAGE for the mapping V: zeros, or its file's bytes there (zeros past
 the file's end, D88), then V's protection.  NIL when memory runs out.  The caller holds the
 process's memory lock.  A page with bytes is filled before it is mapped, so another thread never
 reads it half filled; a page of an open file is shared through the page cache (D93)."
-  (let ((source (vma-source v)))
+  (let ((source (vma/source v)))
     (cond ((eq source :framebuffer) (fill-framebuffer-page space v page))
           ((null source)
            (and (not (eql 0 (%user-map space page))) (protect-filled space v page)))
-          ((open-file-state-p source) (fill-shared-page space v page source))
-          (t (let* ((from (+ (vma-offset v) (- page (vma-start v))))
+          ((open-file-state? source) (fill-shared-page space v page source))
+          (t (let* ((from (+ (vma/offset v) (- page (vma/start v))))
                     (frame (filled-frame (octet-subseq source (min from (length source))
                                                          (min (length source) (+ from #.djos-constants:+hw-page-bytes+)))
                                           nil)))
@@ -154,16 +155,16 @@ NIL when there is no framebuffer or the tables cannot be made.  The caller holds
   (let ((fb (framebuffer)))
     (and fb
          (not (eql 0 (%user-map-device space page
-                                       (+ (framebuffer-address fb) (vma-offset v) (- page (vma-start v))))))
+                                       (+ (framebuffer/address fb) (vma/offset v) (- page (vma/start v))))))
          (protect-filled space v page))))
 
 (defun framebuffer-mapping-valid? (offset length)
   "True when there is a framebuffer, page aligned, and [OFFSET, OFFSET + LENGTH) lies within its pages."
   (let ((fb (framebuffer)))
     (and fb
-         (zerop (logand (framebuffer-address fb) #.djos-constants:+hw-page-mask+))
+         (zerop (logand (framebuffer/address fb) #.djos-constants:+hw-page-mask+))
          (<= 0 offset)
-         (<= (+ offset length) (page-up (* (framebuffer-height fb) (framebuffer-pitch fb)))))))
+         (<= (+ offset length) (page-up (* (framebuffer/height fb) (framebuffer/pitch fb)))))))
 
 ;;; Shared file pages (D93)
 
@@ -265,12 +266,12 @@ file changed since GENERATION or the page is there already: then the count goes 
 (defun fill-shared-page (space v page source)
   "FILL-PAGE for a page of the open file SOURCE: its cached frame, else a frame filled with the
 file's bytes there, which the cache then keeps too; mapped read-only and copy-on-write."
-  (let* ((key (open-file-state-path source))
-         (offset (+ (vma-offset v) (- page (vma-start v)))))
+  (let* ((key (open-file-state/path source))
+         (offset (+ (vma/offset v) (- page (vma/start v)))))
     (multiple-value-bind (frame generation) (page-cache-lookup key offset)
       (if (and frame (not (eql 0 (%user-map-frame space page frame))))
           (progn (incf *page-cache-hits*) (protect-filled space v page))
-          (let ((filled (filled-frame (or (if (> (open-file-state-refs source) 0)
+          (let ((filled (filled-frame (or (if (> (open-file-state/refs source) 0)
                                                (open-file-read source offset #.djos-constants:+hw-page-bytes+)
                                                (file-read-range key offset #.djos-constants:+hw-page-bytes+))
                                            (make-array 0 :element-type '(unsigned-byte 8)))
@@ -280,8 +281,8 @@ file's bytes there, which the cache then keeps too; mapped read-only and copy-on
 
 (defun protect-filled (space v page)
   "Apply V's permissions to the newly filled PAGE in SPACE unless unrestricted, then return T."
-  (unless (= (vma-protection v) 7)
-    (protect-pages space page (+ page #.djos-constants:+hw-page-bytes+) (vma-protection v)))
+  (unless (= (vma/protection v) 7)
+    (protect-pages space page (+ page #.djos-constants:+hw-page-bytes+) (vma/protection v)))
   t)
 
 (defun protect-pages (space start end protection)
@@ -353,7 +354,7 @@ it is filled on first touch through the page cache (D93)."
                 (do ((page (logandc2 vaddr #.djos-constants:+hw-page-mask+) (+ page #.djos-constants:+hw-page-bytes+)))
                     ((>= page (+ vaddr memsz)))
                   (setf (gethash page pages) (logior protection (gethash page pages 0)))
-                  (setf (gethash page segments) (1+ (gethash page segments 0)))
+                  (incf (gethash page segments 0))
                   (when (and source (= (logand (- offset vaddr) #.djos-constants:+hw-page-mask+) 0)
                              (<= vaddr page) (<= (+ page #.djos-constants:+hw-page-bytes+) (+ vaddr filesz)))
                     (setf (gethash page lazy) (+ offset (- page vaddr))))))))))
@@ -409,8 +410,7 @@ Returns the stack pointer, 16-byte aligned."
              (argv (mapcar #'put-string arguments))
              (envp (mapcar #'put-string environment))
              (platform (put-string "x86_64"))
-             (random (let ((b (make-array 16 :element-type '(unsigned-byte 8))))
-                       (dotimes (k 16) (setf (aref b k) (random 256)))
+             (random (let ((b (secure-random-octets 16)))
                        (setq top (logandc2 (- top 16) 15))
                        (user-write space top b)
                        top))

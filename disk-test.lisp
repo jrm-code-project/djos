@@ -18,7 +18,7 @@
   (let ((sum 0))
     (dotimes (i bytes sum) (incf sum (ash (aref octets (+ offset i)) (* 8 i))))))
 
-(defun sparse-blocks (disk) (djos-disk-image::sparse-disk-blocks disk))
+(defun sparse-blocks (disk) (djos-disk-image::sparse-disk/blocks disk))
 
 (in-suite disk)
 

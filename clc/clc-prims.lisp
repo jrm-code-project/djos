@@ -152,7 +152,7 @@ return the original cons rather than the value stored."
   (cg-predicate args ctx (lambda ()
                            "Set ZF exactly when the argument is false."
                            (emit `(cmp :rax ,+nil+)))))
-(defprim djos-system::fixnump (1) (args ctx)
+(defprim djos-system::fixnum? (1) (args ctx)
   "Recognize a fixnum by its clear low bit, irrespective of the remaining lowtag bits."
   (cg-predicate args ctx (lambda ()
                            "Test the low bit without changing the descriptor in RAX."
@@ -186,13 +186,13 @@ return the original cons rather than the value stored."
 (defprim djos-system::lowtag (1) (args ctx)
   "Mask the descriptor to its lowtag bits and return their unsigned value as a fixnum."
   (cg-args args) (emit `(and :eax ,djos-constants:+lowtag-mask+) '(shl :eax 1)) (single ctx))
-(defprim djos-system::other-pointer-p (1) (args ctx)
+(defprim djos-system::other-pointer? (1) (args ctx)
   "Test for the other-pointer lowtag without inspecting the pointed-to object's header."
   (cg-predicate args ctx (lambda ()
                            "Mask EAX to the pointer tag and set ZF for an other-pointer."
                            (emit `(and :eax ,djos-constants:+lowtag-mask+)
                                  `(cmp :eax ,djos-constants:+other-lowtag+)))))
-(defprim djos-system::instancep (1) (args ctx)
+(defprim djos-system::instance? (1) (args ctx)
   "Recognize an instance by checking the other-pointer lowtag followed by the instance widetag."
   ;; instances are other-pointers with the INSTANCE widetag (the collector moves no other lowtag)
   (cg-args args)

@@ -115,7 +115,7 @@ Each cons consumes its car and cdr, in that order, from the value stack."
 
 (%defun-raw %registry ()
   "Return the package list from its static root, treating the initial fixnum as an empty registry."
-  (let ((r (%static-ref #.(djos-constants:static-root :runtime-registry)))) (if (fixnump r) nil r)))
+  (let ((r (%static-ref #.(djos-constants:static-root :runtime-registry)))) (if (fixnum? r) nil r)))
 
 (%defun-raw %package-named (name)
   "Find a package by primary name or nickname in the bootstrap registry."
@@ -273,12 +273,12 @@ Each cons consumes its car and cdr, in that order, from the value stack."
 
 (defun widetag-is (x widetag)
   "Test whether X is an other-pointer with the specified header tag."
-  (if (other-pointer-p x) (= (%widetag x) widetag) nil))
+  (if (other-pointer? x) (= (%widetag x) widetag) nil))
 
 (defun early-print (x)
   "Write a diagnostic representation of X using only bootstrap primitives."
   ;; prints with primitives only: usable before the printer is loaded
-  (if (fixnump x)
+  (if (fixnum? x)
       (write-fixnum x)
       (if (eq x nil)
           (bootstrap-write-string "NIL")
@@ -394,9 +394,9 @@ Each cons consumes its car and cdr, in that order, from the value stack."
 ;;; ratios and complexes element by element, double-floats by their bits (stored as fixnum halves).
 
 
-(defun eql-number-p (x)
+(defun eql-number? (x)
   "Test for numeric representations requiring a value comparison after EQ fails."
-  (if (other-pointer-p x)
+  (if (other-pointer? x)
       (let ((w (%widetag x)))
         (if (= w #.(djos-constants:widetag :bignum)) t
             (if (= w #.(djos-constants:widetag :ratio)) t
@@ -408,8 +408,8 @@ Each cons consumes its car and cdr, in that order, from the value stack."
   "Test identity or equal numeric value in the same representation."
   (if (eq x y)
       t
-      (if (eql-number-p x)
-          (if (other-pointer-p y)
+      (if (eql-number? x)
+          (if (other-pointer? y)
               (if (= (%widetag x) (%widetag y))
                   (let ((n (%object-length x)))
                     (if (= n (%object-length y))

@@ -123,7 +123,7 @@ what the personality lacks is refused, naming it, and leaves no region behind."
                             (mapcar (lambda (rva) (djos-system::nt-image-protection image rva))
                                     '(0 #x1000 #x2000 #x3000 #x4000 #x5000)))
                     (multiple-value-bind (status object) (djos-system::nt-start-driver image)
-                      (let ((base (djos-system::nt-image-base image)))
+                      (let ((base (djos-system::nt-image/base image)))
                         (format t "~&NT-STATUS ~X~%" status)
                         (format t "~&NT-MESSAGES ~S~%" (djos-system::nt-debug-messages))
                         (format t "~&NT-UNICODE ~D ~D ~S~%"
@@ -136,7 +136,7 @@ what the personality lacks is refused, naming it, and leaves no region behind."
                         (format t "~&NT-DISPATCH ~X~%"
                                 (djos-system::nt-call (djos-system::%word (+ object #x70)) 0 0))))
                     (format t "~&NT-TEXT-WRITE ~S~%"
-                            (handler-case (progn (setf (djos-system::memory-region-ref8 (djos-system::nt-image-region image) #x1000) 0)
+                            (handler-case (progn (setf (djos-system::memory-region-ref8 (djos-system::nt-image/region image) #x1000) 0)
                                                  :written)
                               (djos-system::memory-fault-error () :fault))))
                   (let ((regions (length (djos-system::memory-regions))))
@@ -655,7 +655,7 @@ thread only.  DriverUnload frees the block and deletes the device."
                                                (lambda (frame) (declare (ignore frame)) (djos-system::%gc 1) 0))
                 (let* ((octets (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/bridge.sys")))
                        (image (djos-system::nt-load-image octets :name "DjosBridge"))
-                       (base (djos-system::nt-image-base image))
+                       (base (djos-system::nt-image/base image))
                        (blocks (length (djos-system::nt-pool-blocks))))
                   (multiple-value-bind (status object) (djos-system::nt-start-driver image)
                     (format t "~&NT-ENTRY ~X ~S~%" status (djos-system::nt-debug-messages))
@@ -686,7 +686,7 @@ thread only.  DriverUnload frees the block and deletes the device."
                       (djos-system::nt-debug-messages)
                       ;; a collection while another thread runs in the driver
                       (let* ((flag (djos-system::make-memory-region 4096))
-                             (word (djos-system::memory-region-address flag))
+                             (word (djos-system::memory-region/address flag))
                              (thread (djos-system::make-thread (lambda () (djos-system::nt-call (+ base ,(funcall rva :spin)) word)))))
                         (sleep 0.05)
                         (dotimes (k 5) (djos-system::%gc 3))

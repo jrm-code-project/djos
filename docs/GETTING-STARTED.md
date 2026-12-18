@@ -73,6 +73,10 @@ change any source: the scripts don't check whether a disk is stale.
 
 ### The data disk
 
+For stock Linux SQLite, OpenSSL and zlib, [CFFI.md](CFFI.md) describes the
+optional `make-linux-library-disk.lisp` build and how to attach its `/linux/`
+volume in place of the normal data disk.
+
 The listener uses a second disk, the **data disk** `data/djos-data.vhdx`: 1 GiB with
 one FAT32 volume labelled `DJOSDATA`. The listener mounts it at `/data/` (section 4.3).
 The run scripts create it on first use. To create it yourself:
@@ -103,7 +107,7 @@ On Linux or macOS:
 ./run-qemu.sh --headless    # no window: the console is this terminal
 ```
 
-The machine gets 2 GiB, the data disk and a virtio-net NIC on QEMU's user network. The
+The machine gets 2.5 GiB, the data disk and a virtio-net NIC on QEMU's user network. The
 window shows the framebuffer console and takes the keyboard (PS/2). The serial console
 (COM1, 115200 8N1) is this terminal either way, and the listener reads both, so you can
 type in either place. The kernel loads the CLC runtime module by module from the disk,
@@ -156,7 +160,8 @@ Options of `run-qemu.ps1`:
 | `-Quicklisp` | Accepted, a no-op: the listener disk has Quicklisp (section 4.4) |
 | `-NoDataDisk` | Boot without the data disk |
 | `-DataDisk PATH` | Attach another data disk (`.vhdx` or raw) |
-| `-MemoryMB N` | Guest memory (default 2048) |
+| `-LinuxDisk PATH` | Attach a separate read-only Linux library VHDX at `/linux/` for [Dexador HTTPS](CFFI.md#dexador-https) |
+| `-MemoryMB N` | Guest memory in MiB (default 2560) |
 | `-Cpus N` | Processors (default 1). The listener's threads use them all (section 4.3) |
 | `-HttpPort N` | Forward the host's 127.0.0.1:N to the guest's port 80, for `http-serve` (section 4.4) |
 | `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
@@ -165,7 +170,7 @@ Options of `run-qemu.ps1`:
 `-Genesis` is still accepted and changes nothing: the listener disk is the default.
 
 `run-qemu.sh` takes `--build`, `--headless`, `--quicklisp`, `--data-disk PATH` and
-`--no-data-disk`. Set `CPUS=N` for several processors, `MEMORY=MiB` for more or less than 2048 MiB, `OVMF=` (and `OVMF_VARS=`) if it
+`--no-data-disk`. Set `CPUS=N` for several processors, `MEMORY=MiB` for more or less than 2560 MiB, `OVMF=` (and `OVMF_VARS=`) if it
 can't find the firmware, and `QEMU=` for another `qemu-system-x86_64`.
 
 QEMU refuses to start while Windows has the data disk mounted. Run
@@ -312,7 +317,7 @@ port 8080 to the guest's port 80, then:
 Opening http://localhost:8080/ on the host now shows `Hello from DJOS.`; with `:count 1` the server
 stops after that one connection. `:count nil` serves until you interrupt it. `:handler` takes a
 function of an `http-request` (`http-request-path`, `http-request-query`, `http-header`,
-`http-request-body`) that returns the body: a string or octets. Its second and third values may
+`http-request/body`) that returns the body: a string or octets. Its second and third values may
 be the status and an alist of headers. NIL is 404 and an error is 500, for example:
 
 ```lisp
@@ -582,7 +587,7 @@ DJOS has not yet been tried on a physical machine. To try it, write
 mode), and boot the stick from the firmware's boot menu. You need:
 
 - x86-64 with UEFI boot and **Secure Boot off**;
-- RAM: the run scripts give the listener 2 GiB, and less is untested; conventional
+- RAM: the QEMU scripts give the listener 2.5 GiB by default; conventional
   memory covering physical 240 MiB-256 MiB and beyond;
 - a 32-bit-per-pixel GOP display mode;
 - a keyboard: PS/2; USB on an xHCI controller, directly or behind USB 2.0 hubs

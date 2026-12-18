@@ -165,9 +165,9 @@ need not exist as one vector, so this also writes disks larger than the Lisp hea
 (defun write-vhdx (pathname disk)
   "Writes MAKE-VHDX of the raw DISK octets to PATHNAME; returns PATHNAME.  DISK may also be a
 SPARSE-DISK (DATA-DISK.LISP's MAKE-DATA-DISK)."
-  (let ((file (if (sparse-disk-p disk)
-                  (make-vhdx-from-blocks (sparse-disk-size disk)
-                                         (lambda (b) (gethash b (sparse-disk-blocks disk))))
+  (let ((file (if (sparse-disk? disk)
+                  (make-vhdx-from-blocks (sparse-disk/size disk)
+                                         (lambda (b) (gethash b (sparse-disk/blocks disk))))
                   (make-vhdx disk))))
     (ensure-directories-exist pathname)
     (with-open-file (stream pathname :direction :output :if-exists :supersede

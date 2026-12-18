@@ -59,47 +59,50 @@
 
 ;;; ---- a program's state
 
-(defstruct (w-module (:constructor make-w-module (name path base size)) (:copier nil))
+(defstruct (w-module (:conc-name w-module/)
+                     (:predicate w-module?) (:constructor make-w-module (name path base size)) (:copier nil))
   "A program's executable or DLL, with its address range, exports, TLS initialization data and resource image."
-  name                                  ; its file name, lower case ("libtcc.dll")
-  path                                  ; its Windows path
-  base size
+  (name nil :read-only t)                                  ; its file name, lower case ("libtcc.dll")
+  (path nil :read-only t)                                  ; its Windows path
+  (base nil :read-only t) (size nil :read-only t)
   (entry 0)                             ; its entry point's address, or 0
-  (exports (make-hash-table :test 'equal)) ; name -> address
-  (ordinals (make-hash-table))          ; ordinal -> address
+  (exports (make-hash-table :test 'equal) :read-only t) ; name -> address
+  (ordinals (make-hash-table) :read-only t)          ; ordinal -> address
   (tls nil)                             ; (template-start template-end index-address zero-fill)
   (callbacks '())                       ; the TLS callbacks' addresses
   (system nil)                          ; true for this file's DLLs
   (dll nil)
   (image nil))                          ; its image as laid out (octets), for its resources
 
-(defstruct (w-file (:constructor make-w-file (key console)) (:copier nil))
+(defstruct (w-file (:conc-name w-file/)
+                   (:predicate w-file?) (:constructor make-w-file (key console)) (:copier nil))
   "An open CRT file or console stream. For a disk file, POSITION is a byte offset in the buffered data
 and DIRTY marks changes that still need writing to the volume."
-  key                                   ; the DJOS path, or NIL for the console
-  console                               ; :INPUT, :OUTPUT, :ERROR or NIL
+  (key nil :read-only t)                                   ; the DJOS path, or NIL for the console
+  (console nil :read-only t)                               ; :INPUT, :OUTPUT, :ERROR or NIL
   (data nil)                            ; the file's bytes, an adjustable octet vector
   (position 0)
   (writable nil) (dirty nil) (append nil) (eof nil))
 
-(defstruct (win32 (:constructor make-win32 (root cwd arguments environment)) (:copier nil))
+(defstruct (win32 (:conc-name win32/) (:predicate win32?)
+                  (:constructor make-win32 (root cwd arguments environment)) (:copier nil))
   "Per-process Windows state, including the drive mapping, loaded modules, heap, files and callback mailboxes."
-  root                                  ; the DJOS directory that is C:\ ("/" or "/w")
-  cwd                                   ; the working directory in the drive's terms ("/tcc")
-  arguments                             ; argv, argv[0] first
-  environment                           ; strings "NAME=value"
+  (root nil :read-only t)                                  ; the DJOS directory that is C:\ ("/" or "/w")
+  (cwd nil :read-only t)                                   ; the working directory in the drive's terms ("/tcc")
+  (arguments nil :read-only t)                             ; argv, argv[0] first
+  (environment nil :read-only t)                           ; strings "NAME=value"
   (modules '())                         ; the PE images and system DLLs, in load order
   (heap-next +w-heap-base+)
-  (blocks (make-hash-table))            ; address -> size of a block in use
-  (free (make-hash-table))              ; size -> addresses of free blocks of that size
-  (files (make-hash-table))             ; FILE address -> W-FILE
-  (descriptors (make-array 8 :initial-element nil :adjustable t :fill-pointer 0))
-  (tls-values (make-array 8 :initial-element 0 :adjustable t :fill-pointer 0))
+  (blocks (make-hash-table) :read-only t)            ; address -> size of a block in use
+  (free (make-hash-table) :read-only t)              ; size -> addresses of free blocks of that size
+  (files (make-hash-table) :read-only t)             ; FILE address -> W-FILE
+  (descriptors (make-array 8 :initial-element nil :adjustable t :fill-pointer 0) :read-only t)
+  (tls-values (make-array 8 :initial-element 0 :adjustable t :fill-pointer 0) :read-only t)
   (last-error 0)
   (filter 0)                            ; SetUnhandledExceptionFilter's
   (gui nil)                             ; windows, messages and GDI objects (win32-gui.lisp, D123)
-  (to-lisp (list nil))                  ; the mailboxes between the program's thread and its Lisp
-  (to-program (list nil))               ; thread, which runs the calls that call it back (D123)
+  (to-lisp (list nil) :read-only t)                  ; the mailboxes between the program's thread and its Lisp
+  (to-program (list nil) :read-only t)               ; thread, which runs the calls that call it back (D123)
   (lisp-thread nil))
 
 (defvar *w* nil "The running program's WIN32, during one of its calls.")
@@ -110,7 +113,7 @@ and DIRTY marks changes that still need writing to the volume."
 
 (defun %w-space ()
   "Return the current Windows process's address space for user memory operations."
-  (process-space *w-process*))
+  (process/space *w-process*))
 
 ;;; ---- the calls
 
@@ -148,7 +151,7 @@ above the return address and the shadow space. On the Lisp thread use the saved 
 (defun %win32-call (task frame block)
   "A Win32 program's SYSCALL: its function, by the index in RAX; the result goes to the frame's RAX
 whole (64 bits), which the kernel keeps."
-  (let* ((process (process-task-process task))
+  (let* ((process (process-task/process task))
          (index (ldb (byte 32 0) (%frame-word frame #.(djos-constants:frame-offset :rax))))
          (entry (and (< index (length *w-functions*)) (aref *w-functions* index))))
     ;; a call that may call the program back, or the result of such a callback (D123)
@@ -163,8 +166,8 @@ whole (64 bits), which the kernel keeps."
                                 (loop for k from 0 below 12 collect (%w-arg k))))))))
     (let ((result
             (if (null entry)
-                (progn (format (process-error-output process) "~&DJOS: no Win32 function ~D~%" index) 0)
-                (let ((*w* (process-win32 process)) (*w-process* process) (*w-frame* frame) (*w-block* block))
+                (progn (format (process/error-output process) "~&DJOS: no Win32 function ~D~%" index) 0)
+                (let ((*w* (process/win32 process)) (*w-process* process) (*w-frame* frame) (*w-block* block))
                   (or (funcall (fourth entry)) 0)))))
       (%frame-result frame result))))
 
@@ -172,11 +175,11 @@ whole (64 bits), which the kernel keeps."
   "An exception of a Win32 program's thread: a page of its mappings is filled, as for any program;
 anything else ends it, reported."
   (or (%user-exception task frame block)
-      (let ((process (process-task-process task)))
+      (let ((process (process-task/process task)))
         (ignore-errors
-         (format (process-error-output process)
+         (format (process/error-output process)
                  "~&DJOS: ~A took exception ~D at RIP ~X (address ~X); the program ends~%"
-                 (process-path process) (%mem-ref32 (+ block #.(djos-constants:thread-offset :fault)))
+                 (process/path process) (%mem-ref32 (+ block #.(djos-constants:thread-offset :fault)))
                  (%frame-word frame #.(djos-constants:frame-offset :rip))
                  (%frame-word block #.(djos-constants:thread-offset :fault-address))))
         nil)))
@@ -197,7 +200,7 @@ while, then sleeps between looks (a program waiting for input leaves its Lisp th
     (loop
       (let ((m (car box)))
         (when m (setf (car box) nil) (return m)))
-      (when (or (process-exit-code process) (process-signal process) (process-released process))
+      (when (or (process/exit-code process) (process/signal process) (process/released process))
         (throw '%w-stop nil))
       (if (< (incf looks) 2000) (thread-yield) (sleep 1/500)))))
 
@@ -207,7 +210,7 @@ returning zero on failure."
   (let ((*w-args* (third message)))
     (handler-case (or (funcall (second message)) 0)
       (error (c)
-        (ignore-errors (format (process-error-output *w-process*) "~&DJOS: ~A failed: ~A~%" (second message) c))
+        (ignore-errors (format (process/error-output *w-process*) "~&DJOS: ~A failed: ~A~%" (second message) c))
         0))))
 
 (defun w-lisp-thread-loop (w process)
@@ -216,8 +219,8 @@ ends."
   (let ((*w* w) (*w-process* process) (*w-frame* nil) (*demand-process* process))
     (catch '%w-stop
       (loop
-        (let ((m (w-take (win32-to-lisp w) process)))
-          (w-post (win32-to-program w) (list :return (%w-run-invoke m))))))
+        (let ((m (w-take (win32/to-lisp w) process)))
+          (w-post (win32/to-program w) (list :return (%w-run-invoke m))))))
     ;; the program has ended: its windows go (win32-gui.lisp)
     (when (fboundp 'w-gui-process-ended) (funcall 'w-gui-process-ended w))))
 
@@ -225,23 +228,23 @@ ends."
   "From the program's Lisp thread: calls FUNCTION (a ring-3 address) with A B C D on the program's
 thread, serving the calls it makes meanwhile; returns its result (a 64-bit word)."
   (let ((w *w*) (process *w-process*))
-    (w-post (win32-to-program w) (list :call function a b c d))
+    (w-post (win32/to-program w) (list :call function a b c d))
     (loop
-      (let ((m (w-take (win32-to-lisp w) process)))
+      (let ((m (w-take (win32/to-lisp w) process)))
         (if (eq (first m) :result)
             (return (second m))
-            (w-post (win32-to-program w) (list :return (%w-run-invoke m))))))))
+            (w-post (win32/to-program w) (list :return (%w-run-invoke m))))))))
 
 (defun %w-resume (process frame message)
   "On the program's thread: passes MESSAGE to its Lisp thread (started the first time), waits for the
 answer and sets the frame for CALLBACK-ENTRY: a return (R10 = 0, RAX) or a callback (R10 = 1, RAX
 the function, RCX RDX R8 R9 its arguments)."
-  (let ((w (process-win32 process)))
-    (unless (win32-lisp-thread w)
-      (setf (win32-lisp-thread w)
+  (let ((w (process/win32 process)))
+    (unless (win32/lisp-thread w)
+      (setf (win32/lisp-thread w)
             (make-thread (lambda () (w-lisp-thread-loop w process)) :name "win32 calls")))
-    (w-post (win32-to-lisp w) message)
-    (let ((answer (catch '%w-stop (w-take (win32-to-program w) process))))
+    (w-post (win32/to-lisp w) message)
+    (let ((answer (catch '%w-stop (w-take (win32/to-program w) process))))
       (flet ((set (register value) (%frame-set frame register (ldb (byte 64 0) value))))
         (if (and answer (eq (first answer) :call))
             (destructuring-bind (function a b c d) (rest answer)
@@ -354,24 +357,24 @@ terminator."
 are 0 (a fresh block's are)."
   (let* ((w *w*)
          (size (max 16 (* 16 (ceiling n 16))))
-         (free (gethash size (win32-free w))))
+         (free (gethash size (win32/free w))))
     (cond (free
-           (setf (gethash size (win32-free w)) (cdr free))
-           (setf (gethash (car free) (win32-blocks w)) size)
+           (setf (gethash size (win32/free w)) (cdr free))
+           (setf (gethash (car free) (win32/blocks w)) size)
            (when zero (w-write (car free) (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
            (car free))
-          ((> (+ (win32-heap-next w) size) (+ +w-heap-base+ +w-heap-bytes+)) 0)
-          (t (let ((a (win32-heap-next w)))
-               (setf (win32-heap-next w) (+ a size))
-               (setf (gethash a (win32-blocks w)) size)
+          ((> (+ (win32/heap-next w) size) (+ +w-heap-base+ +w-heap-bytes+)) 0)
+          (t (let ((a (win32/heap-next w)))
+               (setf (win32/heap-next w) (+ a size))
+               (setf (gethash a (win32/blocks w)) size)
                a)))))
 
 (defun w-free (address)
   "Return a live block at ADDRESS to its heap size class; ignore unknown addresses and return zero."
-  (let* ((w *w*) (size (gethash address (win32-blocks w))))
+  (let* ((w *w*) (size (gethash address (win32/blocks w))))
     (when size
-      (remhash address (win32-blocks w))
-      (push address (gethash size (win32-free w))))
+      (remhash address (win32/blocks w))
+      (push address (gethash size (win32/free w))))
     0))
 
 (defun w-allocate-string (string)
@@ -394,7 +397,7 @@ are 0 (a fresh block's are)."
   "Resize a CRT allocation, allocating for NULL and freeing a non-null block for size zero. Failed
 growth leaves the old block intact."
   (let* ((old (%w-arg 0)) (n (%w-arg 1))
-         (size (and (/= old 0) (gethash old (win32-blocks *w*)))))
+         (size (and (/= old 0) (gethash old (win32/blocks *w*)))))
     (cond ((eql old 0) (w-allocate n))
           ((eql n 0) (w-free old) 0)
           ((null size) 0)
@@ -413,11 +416,11 @@ growth leaves the old block intact."
          (name (if (and (>= (length name) 2) (char= (char name 1) #\:) (alpha-char-p (char name 0)))
                    (subseq name 2)
                    name)))
-    (normalize-path name (win32-cwd *w*))))
+    (normalize-path name (win32/cwd *w*))))
 
 (defun w-real-path (drive-path)
   "Resolve DRIVE-PATH under the current program's DJOS drive root."
-  (real-path (let ((root (win32-root *w*))) (if (string= root "/") nil root)) drive-path))
+  (real-path (let ((root (win32/root *w*))) (if (string= root "/") nil root)) drive-path))
 
 (defun w-windows-path (drive-path)
   "Render a normalized drive path with a C: prefix and Windows backslashes."

@@ -211,7 +211,7 @@ and the second lowers it from there: between them RSP is above words still in us
   "A stack restore after a call (:SET-RSP) sets RSP in one instruction, through R11: an interrupt
 taken between two writes of RSP would push its frame over the words below the base (a special
 binding's record, pushed arguments).  Found when corpus specials saw a binding not undone."
-  (is (equal "((MOV :R11 (@ (+ :RBP -24))) (LEA :RSP (@ (+ :R11 -24))))"
+  (is (equal "((MOV :R11 (@ (+ :RBP -24))) (LEA :RSP (@ (+ :RBP :R11 -24))))"
              (let ((*package* (find-package "DJOS-CLC"))) (prin1-to-string (djos-clc::resolve-pseudo '((:set-rsp 2 3)) 5)))))
   (is (rsp-raised-then-lowered '((mov :rsp (@ (+ :rbp -8))) (lea :rsp (@ (+ :rsp -16)))))
       "the check finds the old two-step restore")
@@ -377,9 +377,7 @@ and its boot disk, comparing the results with the host build and successive nati
   "Return initrd entries for NAMES in order, pairing /src/runtime/NAME.lisp
 with its source from clc-runtime after stripping carriage returns."
   (mapcar (lambda (name)
-            (cons (format nil "/src/runtime/~A.lisp" name)
-                  (remove #\Return (uiop:read-file-string
-                                    (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" name))))))
+            (cons (format nil "/src/runtime/~A.lisp" name) (runtime-source-text name)))
           names))
 
 (defparameter *runtime-build-script*

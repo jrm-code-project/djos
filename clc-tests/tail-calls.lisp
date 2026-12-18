@@ -4,9 +4,9 @@
 
 (defun tail-count (n acc) (if (= n 0) acc (tail-count (- n 1) (+ acc 1))))
 (tail-count 1000000 0)
-(defun tail-even-p (n) (if (= n 0) t (tail-odd-p (- n 1))))
-(defun tail-odd-p (n) (if (= n 0) nil (tail-even-p (- n 1))))
-(list (tail-even-p 1000000) (tail-odd-p 1000001) (tail-even-p 999999))
+(defun tail-even? (n) (if (= n 0) t (tail-odd? (- n 1))))
+(defun tail-odd? (n) (if (= n 0) nil (tail-even? (- n 1))))
+(list (tail-even? 1000000) (tail-odd? 1000001) (tail-even? 999999))
 (labels ((down (n) (if (zerop n) 'done (down (1- n))))) (down 1000000))
 (labels ((ping (n) (if (zerop n) :ping (pong (1- n))))
          (pong (n) (if (zerop n) :pong (ping (1- n)))))

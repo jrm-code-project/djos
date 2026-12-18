@@ -10,14 +10,14 @@ owns the second slot: zero until the reference breaks, then fixnum one."
     (%object-set cell 0 object)
     cell))
 
-(defun weak-pointer-p (object)
+(defun weak-pointer? (object)
   "Recognize a weak cell, including a broken one."
   (widetag-is object #.(djos-constants:widetag :weak-pointer)))
 
 (defun weak-pointer-value (cell)
   "Return the referent and T, or NIL and NIL after collection. Load the
 referent first so it becomes a strong root before checking the flag."
-  (unless (weak-pointer-p cell) (error "Not a weak pointer: ~S" cell))
+  (unless (weak-pointer? cell) (error "Not a weak pointer: ~S" cell))
   (let ((value (%object-ref cell 0)))
     (if (zerop (%object-ref cell 1)) (values value t) (values nil nil))))
 
@@ -54,7 +54,7 @@ prevents a collection during the scan or a callback from being missed."
 
 (defun ensure-finalizer-thread ()
   "Start the worker once, serialized by the registry mutex or during image startup."
-  (unless (and *finalizer-thread* (thread-alive-p *finalizer-thread*))
+  (unless (and *finalizer-thread* (thread-alive? *finalizer-thread*))
     (setq *finalizer-thread* (make-thread #'run-finalizers :name "Finalizers"))))
 
 (defun finalize (object function)

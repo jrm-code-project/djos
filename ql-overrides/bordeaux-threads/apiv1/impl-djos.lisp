@@ -16,7 +16,7 @@
     (djos-system::call-with-mutex
      *registry-lock*
      (lambda ()
-       (setf *registry* (cons thread (remove-if-not #'djos-system::thread-alive-p *registry*)))))
+       (setf *registry* (cons thread (remove-if-not #'djos-system::thread-alive? *registry*)))))
     thread))
 
 (defun current-thread ()
@@ -26,16 +26,16 @@
   (typep object 'djos-system::thread))
 
 (defun thread-name (thread)
-  (djos-system::thread-name thread))
+  (djos-system::thread/name thread))
 
 ;;; Locks
 
 (deftype lock () 'djos-system::mutex)
 
-(defstruct (recursive-lock
+(defstruct (recursive-lock (:conc-name recursive-lock/)
             (:constructor make-recursive-lock (&optional name &aux (mutex (djos-system::make-mutex :name name))))
             (:copier nil))
-  name
+  (name nil :read-only t)
   (mutex nil :read-only t)
   (count 0))
 
@@ -61,16 +61,16 @@
 
 (defun acquire-recursive-lock (lock &optional (wait-p t))
   (cond
-    ((djos-system::holding-mutex-p (recursive-lock-mutex lock))
-     (incf (recursive-lock-count lock)))
-    ((djos-system::grab-mutex (recursive-lock-mutex lock) :waitp wait-p)
-     (setf (recursive-lock-count lock) 1))
+    ((djos-system::holding-mutex? (recursive-lock/mutex lock))
+     (incf (recursive-lock/count lock)))
+    ((djos-system::grab-mutex (recursive-lock/mutex lock) :waitp wait-p)
+     (setf (recursive-lock/count lock) 1))
     (t (return-from acquire-recursive-lock nil)))
   t)
 
 (defun release-recursive-lock (lock)
-  (when (zerop (decf (recursive-lock-count lock)))
-    (djos-system::release-mutex (recursive-lock-mutex lock))))
+  (when (zerop (decf (recursive-lock/count lock)))
+    (djos-system::release-mutex (recursive-lock/mutex lock))))
 
 (defmacro with-recursive-lock-held ((place &key timeout) &body body)
   (declare (ignore timeout))
@@ -101,7 +101,7 @@
     (djos-system::call-with-mutex
      *registry-lock*
      (lambda ()
-       (let ((live (remove-if-not #'djos-system::thread-alive-p *registry*)))
+       (let ((live (remove-if-not #'djos-system::thread-alive? *registry*)))
          (if (member main live) live (cons main live)))))))
 
 (defun interrupt-thread (thread function &rest args)
@@ -113,7 +113,7 @@
   thread)
 
 (defun thread-alive-p (thread)
-  (djos-system::thread-alive-p thread))
+  (djos-system::thread-alive? thread))
 
 (defun join-thread (thread)
   (djos-system::join-thread thread))

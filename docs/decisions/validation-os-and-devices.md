@@ -5,6 +5,26 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Default HTTPS trust (2026-12-17). The rebuilt listener booted with the
+  Linux VHDX read-only. Its Alpine CA bundle was 222,597 bytes. With no CA
+  override, `cl+ssl:make-ssl-client-stream` verified `example.org` and the
+  guest received `HTTP/1.1 200 OK` for `GET /`.
+
+- Dexador HTTPS (D44, D141, 2026-12-17). On QEMU q35 with 3584 MiB,
+  Quicklisp compiled `fast-http` on FAT32 and `dexador` after a clean reboot
+  (one cold compilation exhausted the heap). HTTP GET and POST returned 200.
+  The DJOS `cl+ssl` adapter drove Alpine OpenSSL 3 memory BIOs over DJOS TCP.
+  With the test CA, the loopback server recorded TLS 1.3 GET and POST; Dexador
+  returned 200 and `ok:` / `ok:hello`. A cached boot echoed 40,000 bytes
+  across multiple records with the expected header and all 40,003 response
+  bytes. An untrusted certificate and a wrong hostname failed verification
+  (18 and 62). `quicklisp-genesis-disk`, `tcp-connections` and
+  `linux-library-cages` passed 32 checks.
+
+- Linux CFFI services (D141, 2026-12-17). `linux-library-cages` on Alpine musl returned zlib CRC 3421780262, SQL sum 42, denied a write without a grant, reported `SQLITE_BUSY` to a second writer and read 73 after closing and reopening the database in a fresh process. Stock OpenSSL matched SHA-256 of `abc`, returned random bytes and created a TLS context. A missing DSO, missing symbol and #UD left no pool-frame or GC verification delta. `glibc-library-cage` loaded Ubuntu libssl. The focused run including freestanding CFFI, Linux programs, large files, FAT32, RNG, ring 3 and runtime IR passed 134 checks. The normal QEMU listener mounted `data/djos-linux.vhdx` at `/linux/`, printed SQLite 3.48.0 and OpenSSL 3.3.3 and powered off. The self-host build reproduced all changed modules; only the same four D140 baseline differences remained.
+
+- Isolated CFFI (D140, 2026-12-17). `cffi-cages` passed 12 checks on two QEMU CPUs with Clang/LLD DSOs using GNU and SysV hashes: invalid input, separate globals, integer and SSE overflow arguments, strings, allocation, scoped buffers, #PF/recycle inside a buffer and #UD/abort. After close, `gc-verify` and the change in pool frames were both zero. `ring3-thread`, `elf-program` and `ir-verifies-runtime` passed. `runtime-build-fixed-point` reproduced both CFFI modules and the initrd; the four differences in keystate, ps2-keyboard, hv-util and hypervisor also occurred on unmodified `cb2e9b4`.
+
 - Large DMA reservation (D139, 2026-12-17). A 2 GiB Hyper-V listener had 603,279,360 bytes free after startup, allocated 500 MiB in one request and returned 0 from `gc-verify`. QEMU `sls-listener-checkpoint` measured 603,922,432 bytes free cold and 638,074,880 after both restores. `kernel-probes`, `assembler-matches-lap-for-the-kernel`, `m8-exit` (2 and 1.5 GiB) and `disk-fixed-point` passed.
 
 - Checkpoint creation (D138, 2026-12-17). On the same disposable 8 GiB arena and 2 GiB Hyper-V VM, two `(checkpoint!)` calls took 34.456 and 34.096 s before, 1.000 and 0.993 s after. The writer copies heap and object payloads directly into the reserved image buffer in bounded pseudo-atomic sections, reuses unit CRCs, reserves sector padding up front and copies whole words to DMA. Both bank and descriptor flushes remain. A fresh boot restored the second checkpoint and its benchmark function. CLC-QEMU `virtio-blk`, `sls-listener-checkpoint`, `image-save-and-boot`, `genesis-disk-image` and `image-disk-on-target` passed 136 checks.

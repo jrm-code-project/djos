@@ -16,9 +16,9 @@
                            (setq n (+ n 1) s (cdr s))
                            (error 'type-error :datum s :expected-type 'list)))))
         ((simple-vector-p s) (%vector-length s))
-        ((simple-string-representation-p s) (%string-length s))
-        ((and (array-header-p s) (rank-one-p s))
-         (or (array-header-fill-pointer s) (car (array-header-dimensions s))))
+        ((simple-string-representation? s) (%string-length s))
+        ((and (array-header? s) (rank-one? s))
+         (or (array-header/fill-pointer s) (car (array-header/dimensions s))))
         (t (error 'type-error :datum s :expected-type 'sequence))))
 
 (defun elt (s i)
@@ -95,15 +95,15 @@
            (let* ((element (if (eq head 'simple-vector) t (and (consp type) (cdr type) (second type))))
                   (upgraded (if (or (null (cdr-safe type)) (eq element '*)) t (upgrade-element-type element))))
              (cond ((eq upgraded t) (sequence-like #() list))
-                   ((character-type-p upgraded) (string-from-list list upgraded))
+                   ((character-type? upgraded) (string-from-list list upgraded))
                    (t (make-array (length list) :element-type upgraded :initial-contents list)))))
           ((eq head 'sequence) list)
           (t (let ((expander (type-expander head)))
                (if expander
                    (make-sequence-of-type (apply expander (if (consp type) (cdr type) nil)) list)
-                   (error 'type-error :datum type :expected-type '(satisfies sequence-type-p))))))))
+                   (error 'type-error :datum type :expected-type '(satisfies sequence-type?))))))))
 
-(defun sequence-type-p (type)
+(defun sequence-type? (type)
   "Ask whether TYPE is a subtype of SEQUENCE."
   (subtypep type 'sequence))
 
@@ -161,7 +161,7 @@
         (let ((result nil) (tail (nthcdr start s)))
           (dotimes (i (- end start) (nreverse result)) (push (car tail) result) (setq tail (cdr tail)))))
       (let ((elements (seq-list s start end)))
-        (if (array-header-p s)
+        (if (array-header? s)
             ;; a fresh simple vector of the same element type
             (make-array (length elements) :element-type (array-element-type s) :initial-contents elements)
             (sequence-like s elements)))))
@@ -228,16 +228,16 @@
 (defun some (predicate sequence &rest more)
   "Return the first non-NIL primary result of PREDICATE on corresponding elements, or NIL."
   (let ((lists (mapcar #'seq-list (cons sequence more))))
-    (do () ((some-endp lists) nil)
+    (do () ((some-end? lists) nil)
       (let ((v (apply predicate (mapcar #'car lists)))) (when v (return v)))
       (setq lists (mapcar #'cdr lists)))))
-(defun some-endp (lists)
+(defun some-end? (lists)
   "Test whether any of the parallel input lists has been exhausted."
   (dolist (l lists nil) (when (endp l) (return t))))
 (defun every (predicate sequence &rest more)
   "Test whether PREDICATE holds for every tuple of corresponding elements through the shortest input."
   (let ((lists (mapcar #'seq-list (cons sequence more))))
-    (do () ((some-endp lists) t)
+    (do () ((some-end? lists) t)
       (unless (apply predicate (mapcar #'car lists)) (return nil))
       (setq lists (mapcar #'cdr lists)))))
 (defun notany (predicate sequence &rest more)
@@ -403,7 +403,7 @@
                  ;; strings: through their character data, when every character fits the target's
                  (to-chars (and (not to) (%string-data target)))
                  (from-chars (and to-chars (%string-data source)))
-                 (chars (and from-chars (or (simple-character-string-p to-chars) (simple-base-string-p from-chars)))))
+                 (chars (and from-chars (or (simple-character-string? to-chars) (simple-base-string? from-chars)))))
             (cond ((and chars backward)
                    (do ((k (- n 1) (- k 1))) ((< k 0)) (%set-schar to-chars (+ start1 k) (schar from-chars (+ start2 k)))))
                   (chars

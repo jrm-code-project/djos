@@ -5,7 +5,7 @@
 
 (defun packagep (x)
   "Test whether X has the runtime's nine-word package representation."
-  (and (instancep x) (fixnump (%object-ref x 0)) (= (%object-length x) 9)))
+  (and (instance? x) (fixnum? (%object-ref x 0)) (= (%object-length x) 9)))
 
 (defun %package-tables (p)
   "Return P's internal and external symbol tables as two values."
@@ -33,7 +33,7 @@
 (defun simple-string-of (s)
   "Return S if simple; otherwise copy its characters into a simple string."
   ;; the package tables hash and compare simple strings only
-  (if (simple-string-representation-p s)
+  (if (simple-string-representation? s)
       s
       (let* ((n (length s)) (r (new-string n (array-element-type s))))
         (dotimes (i n r) (%set-schar r i (char s i))))))

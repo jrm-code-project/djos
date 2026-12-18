@@ -390,7 +390,7 @@ spins), while at PASSIVE_LEVEL it is.  Unload disconnects the interrupt."
                              (first (words (nth-value 2 (djos-system::nt-device-control device #x222110 (octets #x12345678))))))
                      ;; another thread counts in a word while the driver spins, at each IRQL
                      (let* ((region (djos-system::make-memory-region 4096))
-                            (word (djos-system::memory-region-address region))
+                            (word (djos-system::memory-region/address region))
                             (stop nil)
                             (counter (djos-system::make-thread
                                       (lambda ()

@@ -14,12 +14,39 @@
   "Load-time-value forms of the toplevel form being converted, newest first: (cell . form).")
 (defvar *ltv-cells* nil
   "LOAD-TIME-VALUE cells accumulated newest first; the unit assigns their slots in source order.")
+(defvar *literal-tables* nil
+  "Hash table objects and their load-time cells in the current unit.")
+
+(defun hash-table-literal (table)
+  "Rebuild TABLE once on the target, never dumping host buckets or function pointers.
+Register the empty table before visiting entries so shared and recursive references
+use the same load-time cell."
+  (let ((cell (cdr (assoc table *literal-tables* :test #'eq))))
+    (unless cell
+      (setf cell (make-ltv-cell))
+      (push (cons table cell) *literal-tables*)
+      (push cell *ltv-cells*)
+      (push (make-ltv-init-node
+             cell (make-gcall-node 'make-hash-table
+                                   (mapcar #'const
+                                           (list :test (hash-table-test table)
+                                                 :size (hash-table-count table)
+                                                 :rehash-size (hash-table-rehash-size table)
+                                                 :rehash-threshold (hash-table-rehash-threshold table)))))
+            *toplevel-nodes*)
+      (maphash (lambda (key value)
+                 (push (make-gcall-node (sys "PUTHASH")
+                                        (list (const key) (make-ltv-ref-node cell) (const value)))
+                       *toplevel-nodes*))
+               table))
+    (make-ltv-ref-node cell)))
 
 (defun const (x)
-  "Construct IR for literal X. Rebuild pathnames, named classes and nontrivial arrays on the
+  "Construct IR for literal X. Rebuild hash tables, pathnames, named classes and nontrivial arrays on the
 target rather than embedding host objects in the unit."
   ;; a literal pathname is rebuilt from its namestring when evaluated (pathnames are not dumpable)
-  (cond ((pathnamep x)
+  (cond ((hash-table-p x) (hash-table-literal x))
+        ((pathnamep x)
          (make-gcall-node 'parse-namestring (list (make-const-node (namestring x)))))
         ((and (typep x 'class) (class-name x) (eq (find-class (class-name x) nil) x))
          ;; a literal class (from #. in the source) is looked up by name
@@ -45,11 +72,10 @@ target rather than embedding host objects in the unit."
         (t (make-const-node x))))
 
 (defun rebuilt-literal-inside? (x)
-  "True if the list or vector X holds a literal CONST rebuilds with code (a pathname, or an array
-other than a simple vector or a string)."
+  "True if the list or vector X holds a literal CONST rebuilds with code."
   (let ((seen (make-hash-table :test #'eq)))
     (labels ((walk (y)
-               (cond ((or (pathnamep y) (typep y 'class)) t)
+               (cond ((or (hash-table-p y) (pathnamep y) (typep y 'class)) t)
                      ((and (arrayp y) (not (simple-vector-p y)) (not (stringp y))) t)
                      ((gethash y seen) nil)
                      ((consp y) (setf (gethash y seen) t) (or (walk (car y)) (walk (cdr y))))
@@ -111,7 +137,7 @@ consulting global expansions, constants and dynamic values."
   (let ((entry (lookup :var symbol env)))
     (cond ((and entry (eq (first entry) :var))
            (let ((var (third entry)))
-             (if (var-special var)
+             (if (var/special var)
                  (make-gref-node symbol)
                  (make-ref-node var))))
           ((and entry (eq (first entry) :symbol-macro)) (convert (third entry) env))
@@ -239,7 +265,7 @@ assignment's value."
   "Resolve NAME as a lexical store, a SETF of a symbol-macro expansion, or a dynamic value-cell
 store. VALUE is still a source form."
   (let ((entry (lookup :var name env)))
-    (cond ((and entry (eq (first entry) :var) (not (var-special (third entry))))
+    (cond ((and entry (eq (first entry) :var) (not (var/special (third entry))))
            (make-set-node (third entry) (convert value env)))
           ((and entry (eq (first entry) :symbol-macro))
            (convert `(setf ,(third entry) ,value) env))
@@ -250,9 +276,9 @@ store. VALUE is still a source form."
 (defun bind-environment (vars env specials)
   "ENV extended with VARS and the free special declarations SPECIALS."
   (let ((env env))
-    (dolist (v vars) (push (list :var (var-name v) v) env))
+    (dolist (v vars) (push (list :var (var/name v) v) env))
     (dolist (s specials)
-      (unless (find s vars :key #'var-name) (push (list :special s) env)))
+      (unless (find s vars :key #'var/name) (push (list :special s) env)))
     env))
 
 (defun new-var (name specials)
@@ -292,18 +318,18 @@ become jumps. Stage every new value before replacing any iteration variable."
            (exit (make-blk :name name :owner *current-fn*))
            (tb (make-tb :owner *current-fn*))
            (tag (make-tag :name name :tb tb :index 0)))
-      (setf (tb-tags tb) (list tag))
+      (setf (tb/tags tb) (list tag))
       (labels ((tail (node)
-                 (case (node-kind node)
-                   (:if (make-if-node (if-node-test node) (tail (if-node-then node)) (tail (if-node-else node))))
-                   (:bind (make-bind-node (bind-node-vars node) (bind-node-inits node) (tail (bind-node-body node))))
-                   (:seq (let ((nodes (seq-node-nodes node)))
+                 (case (node/kind node)
+                   (:if (make-if-node (if-node/test node) (tail (if-node/then node)) (tail (if-node/else node))))
+                   (:bind (make-bind-node (bind-node/vars node) (bind-node/inits node) (tail (bind-node/body node))))
+                   (:seq (let ((nodes (seq-node/nodes node)))
                            (make-seq-node (append (butlast nodes) (list (tail (car (last nodes))))))))
                    (:call
-                    (let ((callee (call-node-callee node)) (args (call-node-args node)))
-                      (unless (and (ref-node? callee) (eq (ref-node-var callee) fn) (= (length args) (length vars)))
+                    (let ((callee (call-node/callee node)) (args (call-node/args node)))
+                      (unless (and (ref-node? callee) (eq (ref-node/var callee) fn) (= (length args) (length vars)))
                         (error "Restricted CLC: invalid iteration call in ~S" name))
-                      (let ((temps (mapcar (lambda (v) (make-var (var-name v) nil *current-fn*)) vars)))
+                      (let ((temps (mapcar (lambda (v) (make-var (var/name v) nil *current-fn*)) vars)))
                         (make-bind-node temps args
                           (make-seq-node
                            (append (mapcar (lambda (v tmp) (make-set-node v (make-ref-node tmp))) vars temps)
@@ -394,12 +420,12 @@ ordered tag objects."
                          (when (or (symbolp item) (integerp item))
                            (list (make-tag :name item :tb tb :index (incf index)))))
                        (cdr form)))
-         (env (append (mapcar (lambda (tag) (list :tag (tag-name tag) tag)) tags) env)))
-    (setf (tb-tags tb) tags)
+         (env (append (mapcar (lambda (tag) (list :tag (tag/name tag) tag)) tags) env)))
+    (setf (tb/tags tb) tags)
     (make-tagbody-node tb
                        (mapcar (lambda (item)
                                  (if (or (symbolp item) (integerp item))
-                                     (find item tags :key #'tag-name)
+                                     (find item tags :key #'tag/name)
                                      (convert item env)))
                                (cdr form)))))
 
@@ -499,7 +525,7 @@ converting the body."
     (let* ((definitions (second form))
            (vars (mapcar (lambda (d) (make-var (first d) nil *current-fn*)) definitions))
            (closures (mapcar (lambda (d) (convert-lambda (second d) (local-function-body (first d) (cddr d)) env (first d))) definitions))
-           (inner (append (mapcar (lambda (v) (list :fun (var-name v) v)) vars) env)))
+           (inner (append (mapcar (lambda (v) (list :fun (var/name v) v)) vars) env)))
       (make-bind-node vars closures
                       (convert-body body (bind-environment '() inner (declared-specials decls)))))))
 
@@ -509,7 +535,7 @@ references resolve lexically."
   (multiple-value-bind (decls body) (parse-body (cddr form))
     (let* ((definitions (second form))
            (vars (mapcar (lambda (d) (make-var (first d) nil *current-fn*)) definitions))
-           (inner (append (mapcar (lambda (v) (list :fun (var-name v) v)) vars) env))
+           (inner (append (mapcar (lambda (v) (list :fun (var/name v) v)) vars) env))
            (closures (mapcar (lambda (d) (convert-lambda (second d) (local-function-body (first d) (cddr d)) inner (first d))) definitions)))
       ;; each function is created in the scope of all of them; the variables are assigned once
       (make-bind-node vars (mapcar (lambda (v) (declare (ignore v)) +nil-node+) vars)
@@ -733,9 +759,9 @@ than through a heap closure; capture and exit analysis happens after conversion.
     (multiple-value-bind (required optional rest key-p keys allow aux) (parse-lambda-list lambda-list)
       (multiple-value-bind (decls forms doc) (parse-body body t)
         (declare (ignore doc))
-        (setf (fn-nreq fn) (length required)
-              (fn-nopt fn) (length optional)
-              (fn-rest-p fn) (or (and rest t) key-p))
+        (setf (fn/nreq fn) (length required)
+              (fn/nopt fn) (length optional)
+              (fn/rest? fn) (or (and rest t) key-p))
         (let* ((index -1)
                (keys-var (and key-p (or rest (gensym "KEYS"))))
                (bindings
@@ -744,8 +770,8 @@ than through a heap closure; capture and exit analysis happens after conversion.
                   (mapcan (lambda (spec)
                             (let ((o (first spec)) (init (second spec)) (supplied (third spec))
                                   (i (incf index)))
-                              (list* `(,o (if (,(sys "%ARG-SUPPLIED-P") ,i) (,(sys "%ARG") ,i) ,init))
-                                     (when supplied `((,supplied (,(sys "%ARG-SUPPLIED-P") ,i)))))))
+                              (list* `(,o (if (,(sys "%ARG-SUPPLIED?") ,i) (,(sys "%ARG") ,i) ,init))
+                                     (when supplied `((,supplied (,(sys "%ARG-SUPPLIED?") ,i)))))))
                           optional)
                   (when (or rest key-p) `((,(or rest keys-var) (,(sys "%REST-LIST") ,(incf index)))))
                   (when key-p
@@ -760,6 +786,6 @@ than through a heap closure; capture and exit analysis happens after conversion.
                                      (when supplied `((,supplied (if ,cell t nil)))))))
                           keys)
                   aux)))
-          (setf (fn-body fn)
+          (setf (fn/body fn)
                 (convert `(let* ,bindings (declare ,@decls) ,@forms) env)))))
     (make-closure-node fn)))

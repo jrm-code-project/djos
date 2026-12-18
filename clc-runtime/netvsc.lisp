@@ -34,14 +34,15 @@
   "The NVSP protocol versions NETVSC-OPEN offers, newest first.  Not 6.1 (#x60001): Hyper-V accepts it,
 then leaves RNDIS INITIALIZE unanswered (Linux sends 6.1's capabilities, RSC, which DJOS lacks).")
 
-(defstruct (netvsc (:constructor make-netvsc (channel receive)) (:copier nil))
+(defstruct (netvsc (:conc-name netvsc/)
+                   (:predicate netvsc?) (:constructor make-netvsc (channel receive)) (:copier nil))
   "A Hyper-V network channel with a shared receive buffer and send slots in the channel buffer.
 Incoming Ethernet frames and RNDIS control replies wait in separate queues."
-  channel                               ; the VMBUS-CHANNEL; its BUFFER holds the send slots
-  receive                               ; the receive buffer's address
+  (channel nil :read-only t)                               ; the VMBUS-CHANNEL; its BUFFER holds the send slots
+  (receive nil :read-only t)                               ; the receive buffer's address
   (frames '()) (last nil)               ; frames received and not yet taken: a queue and its last cons
   (control '())                         ; RNDIS control completions received, as octet vectors
-  (pending (make-array 16 :initial-element nil))   ; per send slot, the transaction it awaits, or NIL
+  (pending (make-array 16 :initial-element nil) :read-only t)   ; per send slot, the transaction it awaits, or NIL
   (next 0)                              ; the next send slot
   (request 1))                          ; the next RNDIS request ID
 
@@ -56,14 +57,14 @@ Incoming Ethernet frames and RNDIS control replies wait in separate queues."
 
 (defun signal-host (ch)
   "Notify the host of activity on CH with a fast HvSignalEvent hypercall using its connection ID."
-  (%hypercall-fast *hv-hypercall* (+ 93 (ash 1 16)) (vmbus-channel-connection ch)))   ; HvSignalEvent
+  (%hypercall-fast *hv-hypercall* (+ 93 (ash 1 16)) (vmbus-channel/connection ch)))   ; HvSignalEvent
 
 ;;; ---- NVSP messages: a 32-bit type, then the message, sent as 40 bytes of in-band payload
 
 (defun nvsp-start (ch type)
   "Clear the 40-byte NVSP message area after CH's packet header, set TYPE and return the message
 address."
-  (let ((p (+ (vmbus-channel-packet ch) 16)))
+  (let ((p (+ (vmbus-channel/packet ch) 16)))
     (%mem-zero p 40) (%mem-set32 p type)
     p))
 
@@ -84,20 +85,21 @@ completion's message, or NIL if the ring was full."
   (let ((type (%mem-ref32 m)))
     (cond ((= type 1)                                       ; PACKET_MSG
            (let ((cell (list (%memory-octets (+ m 8 (%mem-ref32 (+ m 8))) (%mem-ref32 (+ m 12))))))
-             (if (netvsc-frames nv)
-                 (setf (cdr (netvsc-last nv)) cell)
-                 (setf (netvsc-frames nv) cell))
-             (setf (netvsc-last nv) cell)))
+             (if (netvsc/frames nv)
+                 (setf (cdr (netvsc/last nv)) cell)
+                 (setf (netvsc/frames nv) cell))
+             (setf (netvsc/last nv) cell)))
           ((member type '(#x80000002 #x80000004 #x80000005))  ; INITIALIZE, QUERY, SET completions
-           (push (%memory-octets m (min 4096 (%mem-ref32 (+ m 4)))) (netvsc-control nv))))))
+           (setf (netvsc/control nv)
+                 (cons (%memory-octets m (min 4096 (%mem-ref32 (+ m 4)))) (netvsc/control nv)))))))
 
 (defun netvsc-ack (nv transaction)
   "Completes the host's transfer page packet TRANSACTION (NVSP 108, success), so the host reuses its
 sections of the receive buffer."
-  (let ((ch (netvsc-channel nv))
+  (let ((ch (netvsc/channel nv))
         (deadline (+ (get-internal-real-time) internal-time-units-per-second)))
     (do () (nil)
-      (let ((p (+ (vmbus-channel-packet ch) 16)))
+      (let ((p (+ (vmbus-channel/packet ch) 16)))
         (%mem-set32 p 108) (%mem-set32 (+ p 4) 1)
         (when (vmbus-send ch 11 16 8 0 transaction) (return)))
       (when (> (get-internal-real-time) deadline)
@@ -106,7 +108,7 @@ sections of the receive buffer."
 (defun netvsc-drain (nv)
   "Takes every packet the host has sent: frames are queued, RNDIS control completions kept, send
 completions free their slots, and each transfer page packet is acknowledged.  The number of packets."
-  (let* ((ch (netvsc-channel nv)) (to (+ (vmbus-channel-packet ch) 4096)) (count 0))
+  (let* ((ch (netvsc/channel nv)) (to (+ (vmbus-channel/packet ch) 4096)) (count 0))
     (do ((type (vmbus-read ch) (vmbus-read ch)))
         ((zerop type))
       (incf count)
@@ -117,12 +119,12 @@ completions free their slots, and each transfer page packet is acknowledged.  Th
                 (packet-transaction to) (%mem-ref32 (+ to (* 8 (%mem-ref16 (+ to 2))))))
         (when (= type 7)
           (dotimes (i (min 4 (%mem-ref32 (+ to 20))))
-            (let* ((range (+ to 24 (* 8 i))) (m (+ (netvsc-receive nv) (%mem-ref32 (+ range 4)))))
+            (let* ((range (+ to 24 (* 8 i))) (m (+ (netvsc/receive nv) (%mem-ref32 (+ range 4)))))
               (format t "~&NETVSC   range ~D bytes at ~D: message #x~X, ~D bytes, ~D ~D~%"
                       (%mem-ref32 range) (%mem-ref32 (+ range 4)) (%mem-ref32 m) (%mem-ref32 (+ m 4))
                       (%mem-ref32 (+ m 8)) (%mem-ref32 (+ m 12)))))))
       (case type
-        (11 (let ((transaction (packet-transaction to)) (pending (netvsc-pending nv)))
+        (11 (let ((transaction (packet-transaction to)) (pending (netvsc/pending nv)))
               (dotimes (i +netvsc-slots+)
                 (when (eql (aref pending i) transaction) (setf (aref pending i) nil)))))
         (7 (let ((transaction (packet-transaction to)))
@@ -130,14 +132,14 @@ completions free their slots, and each transfer page packet is acknowledged.  Th
                ;; the ranges: byte count and offset in the receive buffer, from +24
                (dotimes (i (%mem-ref32 (+ to 20)))
                  (let ((range (+ to 24 (* 8 i))))
-                   (netvsc-message nv (+ (netvsc-receive nv) (%mem-ref32 (+ range 4)))))))
+                   (netvsc-message nv (+ (netvsc/receive nv) (%mem-ref32 (+ range 4)))))))
              (netvsc-ack nv transaction)))))
     (when (plusp count) (signal-host ch))                  ; room in the inbound ring again
     count))
 
 (defun netvsc-wait (nv predicate seconds)
   "Drains NV until PREDICATE returns true (its value) or SECONDS pass (NIL), blocking between packets."
-  (let ((in (channel-in (netvsc-channel nv)))
+  (let ((in (channel-in (netvsc/channel nv)))
         (deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
     (do () (nil)
       (let ((seen (%mem-ref32 in)))
@@ -149,17 +151,17 @@ completions free their slots, and each transfer page packet is acknowledged.  Th
 
 (defun netvsc-slot (nv)
   "The address of the next send slot, once the host has completed its last send."
-  (let ((slot (netvsc-next nv)) (pending (netvsc-pending nv)))
+  (let ((slot (netvsc/next nv)) (pending (netvsc/pending nv)))
     (unless (or (null (aref pending slot))
                 (netvsc-wait nv (lambda () (null (aref pending slot))) 5))
       (error "NetVSC: the host did not complete a send"))
-    (+ (vmbus-channel-buffer (netvsc-channel nv)) (* 4096 slot))))
+    (+ (vmbus-channel/buffer (netvsc/channel nv)) (* 4096 slot))))
 
 (defun netvsc-post (nv length channel-type)
   "Sends the RNDIS message of LENGTH bytes in the next send slot (CHANNEL-TYPE 0 data, 1 control):
 NVSP 107 with a GPA direct range for the slot, completion requested."
-  (let* ((ch (netvsc-channel nv)) (slot (netvsc-next nv))
-         (page (+ (vmbus-channel-buffer ch) (* 4096 slot))) (packet (vmbus-channel-packet ch))
+  (let* ((ch (netvsc/channel nv)) (slot (netvsc/next nv))
+         (page (+ (vmbus-channel/buffer ch) (* 4096 slot))) (packet (vmbus-channel/packet ch))
          (deadline (+ (get-internal-real-time) internal-time-units-per-second)))
     (do () (nil)
       (%mem-set32 (+ packet 16) 0)                          ; reserved, one range
@@ -174,15 +176,15 @@ NVSP 107 with a GPA direct range for the slot, completion requested."
         (%mem-set32 (+ n 8) #xFFFFFFFF))                    ; no send buffer section
       (let ((transaction (vmbus-send ch 9 40 32)))
         (when transaction
-          (setf (aref (netvsc-pending nv) slot) transaction
-                (netvsc-next nv) (mod (+ slot 1) +netvsc-slots+))
+          (setf (aref (netvsc/pending nv) slot) transaction
+                (netvsc/next nv) (mod (+ slot 1) +netvsc-slots+))
           (return t)))
       (when (> (get-internal-real-time) deadline) (error "NetVSC: the ring stays full"))
       (netvsc-drain nv))))
 
 (defun netvsc-send-frame (nic frame)
   "NIC-SEND for a NetVSC adapter: FRAME as an RNDIS PACKET_MSG; T."
-  (let* ((nv (nic-rx nic)) (page (netvsc-slot nv)) (n (length frame)))
+  (let* ((nv (nic/rx nic)) (page (netvsc-slot nv)) (n (length frame)))
     (when (> n 1514) (error "Frame of ~D bytes is too long." n))
     (%mem-zero page +rndis-packet-header+)
     (%mem-set32 page 1)                                     ; PACKET_MSG
@@ -194,32 +196,34 @@ NVSP 107 with a GPA direct range for the slot, completion requested."
 
 (defun netvsc-receive-frame (nic)
   "NIC-RECEIVE for a NetVSC adapter: the next frame received, or NIL."
-  (let ((nv (nic-rx nic)))
-    (unless (netvsc-frames nv) (netvsc-drain nv))
-    (pop (netvsc-frames nv))))
+  (let ((nv (nic/rx nic)))
+    (unless (netvsc/frames nv) (netvsc-drain nv))
+    (let ((items (netvsc/frames nv)))
+      (setf (netvsc/frames nv) (cdr items))
+      (car items))))
 
 ;;; ---- RNDIS control
 
 (defun rndis-request (nv type words)
   "Sends RNDIS control message TYPE whose fields after the request ID are WORDS (32-bit each) and
 waits for its completion: the completion, an octet vector whose status (at 12) was 0."
-  (let* ((id (netvsc-request nv)) (page (netvsc-slot nv)) (length (+ 12 (* 4 (length words)))))
-    (setf (netvsc-request nv) (+ id 1))
+  (let* ((id (netvsc/request nv)) (page (netvsc-slot nv)) (length (+ 12 (* 4 (length words)))))
+    (setf (netvsc/request nv) (+ id 1))
     (%mem-set32 page type)
     (%mem-set32 (+ page 4) length)
     (%mem-set32 (+ page 8) id)
     (do ((ws words (cdr ws)) (i 12 (+ i 4))) ((null ws)) (%mem-set32 (+ page i) (car ws)))
     (netvsc-post nv length 1)
-    (let ((reply (netvsc-wait nv (lambda () (find id (netvsc-control nv) :key (lambda (r) (little-endian-u32 r 8))))
+    (let ((reply (netvsc-wait nv (lambda () (find id (netvsc/control nv) :key (lambda (r) (little-endian-u32 r 8))))
                                5)))
       (cond ((null reply)
-             (let ((ch (netvsc-channel nv)))
+             (let ((ch (netvsc/channel nv)))
                (error "no answer to RNDIS message ~D (outbound ring write ~D read ~D, inbound write ~D read ~D)"
-                      type (%mem-ref32 (vmbus-channel-rings ch)) (%mem-ref32 (+ (vmbus-channel-rings ch) 4))
+                      type (%mem-ref32 (vmbus-channel/rings ch)) (%mem-ref32 (+ (vmbus-channel/rings ch) 4))
                       (%mem-ref32 (channel-in ch)) (%mem-ref32 (+ (channel-in ch) 4)))))
             ((/= (little-endian-u32 reply 12) 0)
              (error "RNDIS message ~D failed, status #x~X" type (little-endian-u32 reply 12)))
-            (t (setf (netvsc-control nv) (remove reply (netvsc-control nv)))
+            (t (setf (netvsc/control nv) (remove reply (netvsc/control nv)))
                reply)))))
 
 ;;; ---- starting the adapter
@@ -270,9 +274,9 @@ waits for its completion: the completion, an octet vector whose status (at 12) w
             ;; SET OID_GEN_CURRENT_PACKET_FILTER: directed, multicast, broadcast
             (rndis-request nv 5 '(#x0001010E 4 20 0 #x0B))
             (let ((nic (make-nic (format nil "Hyper-V NetVSC ~D (NVSP #x~X)" relid version) mac nv nil 0)))
-              (setf (nic-wait-word nic) (channel-in ch)
-                    (nic-receive-fn nic) #'netvsc-receive-frame
-                    (nic-send-fn nic) #'netvsc-send-frame)
+              (setf (nic/wait-word nic) (channel-in ch)
+                    (nic/receive-fn nic) #'netvsc-receive-frame
+                    (nic/send-fn nic) #'netvsc-send-frame)
               nic)))))))
 
 (defun hv-close (relid)

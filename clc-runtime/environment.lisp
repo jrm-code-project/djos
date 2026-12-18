@@ -207,7 +207,7 @@ A (T) or an explicit destination."
 (defconstant internal-time-units-per-second 1000
   "Scale factor for converting internal clock counts to seconds.")
 
-(defun leap-year-p (year)
+(defun leap-year? (year)
   "Return true if YEAR is a Gregorian leap year."
   (and (zerop (mod year 4)) (or (not (zerop (mod year 100))) (zerop (mod year 400)))))
 
@@ -221,7 +221,7 @@ A (T) or an explicit destination."
 (defun days-before-month (month year)
   "Count days from the start of YEAR to the first day of MONTH, accounting for leap years."
   (+ (svref #(0 31 59 90 120 151 181 212 243 273 304 334) (- month 1))
-     (if (and (> month 2) (leap-year-p year)) 1 0)))
+     (if (and (> month 2) (leap-year? year)) 1 0)))
 
 (defun encode-universal-time (second minute hour date month year &optional time-zone)
   "Convert a calendar time to seconds since 1900 UTC.  TIME-ZONE is hours west of UTC, default
@@ -246,7 +246,7 @@ saving and the zone in hours west of UTC (default zero)."
     (multiple-value-bind (days seconds) (floor local 86400)
       (let ((year 1900))
         (do () (nil)
-          (let ((length (if (leap-year-p year) 366 365)))
+          (let ((length (if (leap-year? year) 366 365)))
             (if (< days length) (return) (setq days (- days length) year (+ year 1)))))
         (let ((month 1))
           (do () ((or (= month 12) (< days (days-before-month (+ month 1) year))))
@@ -386,7 +386,7 @@ what a missing table on the way would map (D86)."
   "The PML4 of the address space the running code is in (CR3's frame)."
   (djos-system::%lap () (:rax :raw) (mov :rax :cr3) (and :rax #.(- djos-constants:+hw-page-bytes+))))
 
-(defun user-page-p (address)
+(defun user-page? (address)
   "True when ADDRESS is a page-aligned address in ring 3's half."
   (and (< -1 address #.djos-constants:+user-limit+) (zerop (logand address #.djos-constants:+hw-page-mask+))))
 
@@ -420,7 +420,7 @@ the entry area, shared with the kernel's (D85); 0 when the pool is empty."
 user, executable), making the tables on the way, unless a page is mapped there already.  Returns
 the page's frame (its identity address), or 0 when ADDRESS is not a lower-half page or the pool is
 empty."
-  (if (user-page-p address)
+  (if (user-page? address)
       (%with-kernel-lock (or (%user-table pml4 address 4) 0))
       0))
 
@@ -429,7 +429,7 @@ empty."
 counts it up (D93); the entry is written once, so no thread sees the page before its bytes.  Returns
 FRAME, or 0 when a page is mapped there already, ADDRESS is not a lower-half page or the pool is
 empty."
-  (if (user-page-p address)
+  (if (user-page? address)
       (%with-kernel-lock
         (let ((table (%user-table pml4 address 3)))
           (if (null table)
@@ -446,7 +446,7 @@ empty."
 writable and never executable, marked +PTE-DEVICE+ so that nothing counts or frees it (D133).
 Returns PHYSICAL, or 0 when a page is mapped there already, an address is not page aligned or the
 pool cannot make the tables."
-  (if (and (user-page-p address) (> physical 0) (zerop (logand physical #.djos-constants:+hw-page-mask+)))
+  (if (and (user-page? address) (> physical 0) (zerop (logand physical #.djos-constants:+hw-page-mask+)))
       (%with-kernel-lock
         (let ((table (%user-table pml4 address 3)))
           (if (null table)
@@ -652,7 +652,7 @@ address, so the kernel never touches a ring-3 address and SMEP and SMAP can stay
 address is taken only inside the lock and inside the copy (D87: a collection may move the vector
 while the thread waits for the lock), and the loop allocates nothing, so no collection runs while it
 is held.  Returns the bytes copied: fewer than COUNT when a page is not mapped for ring 3."
-  (unless (octets-p octets) (error 'type-error :datum octets :expected-type '(simple-array (unsigned-byte 8) (*))))
+  (unless (octets? octets) (error 'type-error :datum octets :expected-type '(simple-array (unsigned-byte 8) (*))))
   (%with-kernel-lock
     (do ((done 0)) ((>= done count) done)
       (let ((at (+ address done)))
@@ -918,13 +918,14 @@ region has room.  Under the kernel lock."
   "The running thread's block (R13)."
   (djos-system::%lap () (:rax :raw) (mov :rax :r13)))
 
-(defun %thread-create-any (function thread pml4 rip rsp fs-base parent-area)
+(defun %thread-create-any (function thread pml4 rip rsp fs-base parent-area &optional initialize-user)
   "A new thread's block, or 0 without a scheduler or without room.  Without PML4 the thread runs
 (funcall FUNCTION) and exits when it returns.  With PML4 it runs in ring 3 in that address space
 (D85), at RIP with RSP, every register 0, x87/SSE state FNINIT's and MXCSR's power-on value, and FS
 base FS-BASE; with PARENT-AREA too it is a clone (D87): the parent's user area (registers, x87/SSE
-state, IRET frame) but RAX = 0 and, unless RSP is 0, RSP.  THREAD is its Lisp object (or 0).  The
-block is filled first; the heap pointers (FUNCTION, THREAD) are stored last, with nothing allocated
+state, IRET frame) but RAX = 0 and, unless RSP is 0, RSP.  THREAD is its Lisp object (or 0).
+INITIALIZE-USER, if given, fills argument registers in the private user frame under the kernel lock.
+The block is filled first; the heap pointers (FUNCTION, THREAD) are stored last, with nothing allocated
 until the thread is in the ring, where collections find them."
   (if (zerop (%word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :scheduler))))
       0
@@ -983,6 +984,7 @@ until the thread is in the ring, where collections find them."
                      (%word-set (+ frame #.(djos-constants:frame-offset :rsp)) rsp)
                      (%word-set (+ frame #.(djos-constants:frame-offset :ss)) #x33)   ; user data, RPL 3
                      (%word-set (+ block #.(djos-constants:thread-offset :fs-base)) fs-base)
+                     (when initialize-user (funcall initialize-user frame))
                      (when parent-area
                        (djos-system::%lap ((:rsi parent-area :raw) (:rdi frame :raw)
                                            (:rcx #.(/ djos-constants:+user-area-bytes+ 8) :raw))
@@ -1198,7 +1200,7 @@ unbound slots.  NIL for SLOT-NAMES selects all slots."
   (let* ((class (class-of object))
          ;; a structure's slots are named in its layout
          (names (or slot-names
-                    (if (structure-p object)
+                    (if (structure? object)
                         (copy-list (svref (%object-ref object 0) 4))
                         (mapcar #'slot-definition-name (class-slots class))))))
     (values `(allocate-instance (find-class ',(%class-name class)))

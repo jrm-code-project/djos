@@ -724,7 +724,7 @@ the accessing form."
                         `(and ,(if (eq vector-type 'list) `(consp ,object) `(vectorp ,object))
                               (> (length ,object) ,name-index)
                               (eq (elt ,object ,name-index) ',name))
-                        `(structure-typep ,object ,layout)))))
+                        `(structure-type? ,object ,layout)))))
            ,@(when copier
                `((defun ,copier (,object)
                    "Make a shallow copy, sharing the original slot values."
@@ -977,9 +977,9 @@ the accessing form."
   "Associate RESTARTS with CONDITION during the dynamic extent of BODY."
   (let ((c (gensym "CONDITION")) (rs (gensym "RESTARTS")))
     `(let ((,c ,condition) (,rs ,restarts))
-       (dolist (r ,rs) (setf (restart-conditions r) (cons ,c (restart-conditions r))))
+       (dolist (r ,rs) (setf (restart/conditions r) (cons ,c (restart/conditions r))))
        (unwind-protect (progn ,@body)
-         (dolist (r ,rs) (setf (restart-conditions r) (remove ,c (restart-conditions r) :count 1)))))))
+         (dolist (r ,rs) (setf (restart/conditions r) (remove ,c (restart/conditions r) :count 1)))))))
 ;;; ---- streams and printing
 
 (defmacro with-output-to-string ((var &optional string &key (element-type nil element-type-p)) &body body)
@@ -1000,7 +1000,7 @@ the accessing form."
     `(let ((,var (make-string-input-stream ,string ,start ,end)))
        ,@decls
        (multiple-value-prog1 (unwind-protect (progn ,@body) (close ,var))
-         ,@(when index `((setf ,index (string-input-buffer-index ,var))))))))
+         ,@(when index `((setf ,index (string-input-buffer/index ,var))))))))
 
 (defmacro with-open-stream ((var stream) &body body)
   "Bind VAR to STREAM and close it on normal or nonlocal exit from BODY."
@@ -1033,7 +1033,7 @@ the accessing form."
                                   (macrolet ((pprint-exit-if-list-exhausted ()
                                                '(when (null ,list) (return-from ,exit nil)))
                                              (pprint-pop ()
-                                               '(progn (when (pprint-pop-stop-p ,list ,count ,var) (return-from ,exit nil))
+                                               '(progn (when (pprint-pop-stop? ,list ,count ,var) (return-from ,exit nil))
                                                        (setq ,count (+ ,count 1))
                                                        (pop ,list))))
                                     ,@body)))))))

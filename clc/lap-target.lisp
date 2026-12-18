@@ -6,7 +6,7 @@
 ;;; LAP normally imports these helpers from Alexandria, which is not part of genesis.
 (defun proper-list-p (items)
   "Recognize proper lists in LAP directives and integer expressions."
-  (djos-system::proper-list-p items))
+  (djos-system::proper-list? items))
 
 (defun rcurry (function last)
   "Bind the final argument of a binary LAP tree walker."

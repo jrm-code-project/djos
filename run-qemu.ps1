@@ -10,6 +10,7 @@
 #                               (network-start), (ql:use-volume "/data/"), then
 #                               (ql:quickload "alexandria") (DECISIONS.md D59, D61)
 #   .\run-qemu.ps1 -NoDataDisk  without the data disk
+#   .\run-qemu.ps1 -LinuxDisk .\data\djos-linux.vhdx  attach OpenSSL alongside /data/
 #   .\run-qemu.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store
 #   .\run-qemu.ps1 -Cpus 4      give the machine 4 CPUs (default 1): CLC's threads run on all of them
 #                               (DECISIONS.md D45)
@@ -42,13 +43,14 @@ param(
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
     [string]$StoreDisk,
-    [int]$MemoryMB = 2048,
+    [int]$MemoryMB = 2560,
     [int]$Cpus = 1,
     [int]$HttpPort = 0,
     [string]$Qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe',
     [string]$Firmware = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd',
     [string]$FirmwareVars = 'C:\Program Files\qemu\share\edk2-i386-vars.fd',
-    [string]$Accel = $(if ($env:DJOS_QEMU_ACCEL) { $env:DJOS_QEMU_ACCEL } else { 'whpx' })
+    [string]$Accel = $(if ($env:DJOS_QEMU_ACCEL) { $env:DJOS_QEMU_ACCEL } else { 'whpx' }),
+    [string]$LinuxDisk
 )
 $ErrorActionPreference = 'Stop'
 $disk = Join-Path $PSScriptRoot $(if ($Image) { 'build\image\djos-image.img' } else { 'build\genesis\djos-genesis.img' })
@@ -67,8 +69,10 @@ foreach ($file in @($Qemu, $Firmware)) {
     if (-not (Test-Path $file)) { throw "not found: $file (pass -Qemu / -Firmware)" }
 }
 
+# The Lisp arena is below 4 GiB. Keep the extra RAM there for the first Dexador build.
+$machine = if ($LinuxDisk -and $MemoryMB -eq 3584) { 'q35,max-ram-below-4g=3584M' } else { 'q35' }
 $arguments = @(
-    '-machine', 'q35', '-m', "$MemoryMB", '-smp', "$Cpus", '-no-reboot', '-rtc', 'base=localtime',
+    '-machine', $machine, '-m', "$MemoryMB", '-smp', "$Cpus", '-no-reboot', '-rtc', 'base=localtime',
     '-drive', "if=pflash,format=raw,readonly=on,file=$Firmware",
     '-drive', "file=$disk,format=raw",
     '-serial', 'stdio',
@@ -97,6 +101,11 @@ if (-not $NoDataDisk) {
         '-drive', "file=$DataDisk,format=$format,if=none,id=data",
         '-device', 'virtio-blk-pci,drive=data,disable-legacy=on'
     )
+}
+if ($LinuxDisk) {
+    $LinuxDisk = (Get-Item -LiteralPath $LinuxDisk).FullName
+    $arguments += @('-drive', "file=$($LinuxDisk.Replace(',', ',,')),format=vhdx,if=none,id=linux,readonly=on",
+                    '-device', 'virtio-blk-pci,drive=linux,disable-legacy=on')
 }
 if ($StoreDisk) {
     $StoreDisk = (Get-Item -LiteralPath $StoreDisk).FullName

@@ -60,7 +60,7 @@ file compiled) makes it again, or the new unit's functions would be named after 
     (flet ((note (name)
              (when (fboundp name)
                (let ((f (fdefinition name)))
-                 (when (and (functionp f) (not (funcallable-instance-p f)))
+                 (when (and (functionp f) (not (funcallable-instance? f)))
                    (push (cons (%function-entry f) name) entries))))))
       (do-all-symbols (s)
         (unless (or (macro-function s) (special-operator-p s)) (note s))
@@ -125,7 +125,7 @@ address."
 (defun debugger-describe (condition)
   "Report CONDITION and the current thread, falling back if condition printing fails."
   (format t "~&~%debugger invoked on a ~S~@[ in thread ~S~]:~%  " (type-of condition)
-          (let ((thread (current-thread-object))) (and thread (thread-name thread))))
+          (let ((thread (current-thread-object))) (and thread (thread/name thread))))
   (handler-case (format t "~A" condition)
     (error () (format t "#<~S, whose report failed>" (type-of condition))))
   (terpri))

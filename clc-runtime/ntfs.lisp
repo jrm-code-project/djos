@@ -35,7 +35,7 @@
     (do ((k (- n 1) (- k 1))) ((< k 0)) (setq x (+ (ash x 8) (aref v (+ i k)))))
     (if (and (plusp n) (logbitp 7 (aref v (+ i n -1)))) (- x (ash 1 (* 8 n))) x)))
 
-(defun ntfs-magic-p (v i magic)
+(defun ntfs-magic? (v i magic)
   "Test whether the four bytes of V at I match the first four characters of MAGIC."
   (dotimes (k 4 t)
     (unless (= (aref v (+ i k)) (char-code (char magic k))) (return nil))))
@@ -73,22 +73,23 @@
 
 ;;; ---- the volume
 
-(defstruct (ntfs-volume (:conc-name nv-) (:constructor make-ntfs-volume) (:copier nil))
+(defstruct (ntfs-volume (:conc-name ntfs-volume/)
+                        (:predicate ntfs-volume?) (:constructor make-ntfs-volume) (:copier nil))
   "An NTFS volume over 512-byte sector I/O, with its geometry, $MFT mapping and cache of fixed-up
 records. A writable session also tracks allocation bitmaps and whether changes have begun."
-  read                                  ; (READ sector count) -> octets, 512-byte sectors
-  sectors                               ; the volume's size in 512-byte sectors
-  cluster-bytes record-bytes index-bytes
+  (read nil :read-only t)                                  ; (READ sector count) -> octets, 512-byte sectors
+  (sectors nil :read-only t)                               ; the volume's size in 512-byte sectors
+  (cluster-bytes nil :read-only t) (record-bytes nil :read-only t) (index-bytes nil :read-only t)
   mft                                   ; the $MFT's $DATA attribute
   upcase                                ; $UpCase's 65536 code units, an octet vector, or NIL
-  label version dirty serial
-  (records (make-hash-table))           ; record number -> its octets, fixups applied
+  label version dirty (serial nil :read-only t)
+  (records (make-hash-table) :read-only t)           ; record number -> its octets, fixups applied
   ;; writing (ntfs-write.lisp)
   (write nil)                           ; (WRITE sector octets), or NIL: read-only
-  (flush nil)                           ; (FLUSH): makes the writes durable
+  (flush nil :read-only t)                           ; (FLUSH): makes the writes durable
   (changing nil)                        ; true once the first change began (dirty flag set)
   (bitmap nil)                          ; $Bitmap's $DATA attribute
-  (bitmap-blocks (make-hash-table))     ; its clusters read so far: index -> octets
+  (bitmap-blocks (make-hash-table) :read-only t)     ; its clusters read so far: index -> octets
   (dirty-bitmap '())                    ; the indexes of those changed
   (mft-bitmap nil)                      ; the $MFT's $BITMAP, octets
   (mft-bitmap-dirty nil)
@@ -96,14 +97,14 @@ records. A writable session also tracks allocation bitmaps and whether changes h
 
 (defun ntfs-read-bytes (fs sector count)
   "Read COUNT sectors from SECTOR on FS, requiring exactly 512 bytes per sector."
-  (let ((bytes (funcall (nv-read fs) sector count)))
+  (let ((bytes (funcall (ntfs-volume/read fs) sector count)))
     (unless (= (length bytes) (* 512 count)) (signal-ntfs-error "short read at sector ~D" sector))
     bytes))
 
 (defun ntfs-fixup (v start size magic)
   "Checks the magic and the update sequence of the multi-sector record of SIZE bytes at START of V,
 then puts back the bytes the sequence number stands in for, at the end of each 512-byte stride."
-  (unless (ntfs-magic-p v start magic) (signal-ntfs-error "no ~A record" magic))
+  (unless (ntfs-magic? v start magic) (signal-ntfs-error "no ~A record" magic))
   (let* ((usa (+ start (u16 v (+ start 4)))) (count (u16 v (+ start 6)))
          (usn (u16 v usa)))
     (unless (= (- count 1) (floor size 512)) (signal-ntfs-error "~A record with ~D update sequence entries" magic count))
@@ -115,17 +116,17 @@ then puts back the bytes the sequence number stands in for, at the end of each 5
 
 ;;; ---- attributes
 
-(defstruct (ntfs-attr (:copier nil))
+(defstruct (ntfs-attr (:conc-name ntfs-attr/) (:predicate ntfs-attr?) (:copier nil))
   "An NTFS attribute with resident value octets or nonresident runs. Each run gives a virtual
 cluster number, cluster count and logical cluster number (NIL for a sparse run). Sizes are bytes."
-  type name flags id
+  (type nil :read-only t) (name nil :read-only t) (flags nil :read-only t) (id nil :read-only t)
   value                                 ; a resident attribute's octets
   runs                                  ; a non-resident one's: a vector of (vcn count lcn), LCN NIL when sparse
   (start-vcn 0) data-size initialized-size (compression-unit 0))
 
-(defun ntfs-attr-resident-p (a)
+(defun ntfs-attr-resident? (a)
   "Test whether attribute A is represented without an external run list."
-  (null (ntfs-attr-runs a)))
+  (null (ntfs-attr/runs a)))
 
 (defun ntfs-decode-runs (v i start-vcn)
   "The runs of the runlist at I of V, starting at START-VCN: a list of (vcn count lcn)."
@@ -154,36 +155,36 @@ cluster number, cluster count and logical cluster number (NIL for a sparse run).
           (when (or (< length 24) (> (+ i length) (length v))) (signal-ntfs-error "bad attribute length ~D" length))
           (if (zerop (aref v (+ i 8)))
               (let ((o (+ i (u16 v (+ i 20)))))
-                (setf (ntfs-attr-value a) (subseq v o (+ o (little-endian-u32 v (+ i 16))))))
+                (setf (ntfs-attr/value a) (subseq v o (+ o (little-endian-u32 v (+ i 16))))))
               (let ((start (u64 v (+ i 16))))
-                (setf (ntfs-attr-start-vcn a) start
-                      (ntfs-attr-runs a) (ntfs-decode-runs v (+ i (u16 v (+ i 32))) start)
-                      (ntfs-attr-compression-unit a) (u16 v (+ i 34))
-                      (ntfs-attr-data-size a) (u64 v (+ i 48))
-                      (ntfs-attr-initialized-size a) (u64 v (+ i 56)))))
+                (setf (ntfs-attr/start-vcn a) start
+                      (ntfs-attr/runs a) (ntfs-decode-runs v (+ i (u16 v (+ i 32))) start)
+                      (ntfs-attr/compression-unit a) (u16 v (+ i 34))
+                      (ntfs-attr/data-size a) (u64 v (+ i 48))
+                      (ntfs-attr/initialized-size a) (u64 v (+ i 56)))))
           (push a attributes)
           (setq i (+ i length)))))))
 
 (defun ntfs-merge (pieces)
   "One attribute from the PIECES (same type and name) an attribute list spread over records: the
 runs of all in VCN order, the sizes of the first."
-  (let* ((pieces (sort (copy-list pieces) #'< :key #'ntfs-attr-start-vcn))
+  (let* ((pieces (sort (copy-list pieces) #'< :key #'ntfs-attr/start-vcn))
          (first (first pieces)))
-    (if (ntfs-attr-resident-p first)
+    (if (ntfs-attr-resident? first)
         first
-        (make-ntfs-attr :type (ntfs-attr-type first) :name (ntfs-attr-name first) :flags (ntfs-attr-flags first)
-                         :id (ntfs-attr-id first)
-                         :runs (coerce (fold-right (lambda (p runs) (append (ntfs-attr-runs p) runs)) pieces '())
+        (make-ntfs-attr :type (ntfs-attr/type first) :name (ntfs-attr/name first) :flags (ntfs-attr/flags first)
+                         :id (ntfs-attr/id first)
+                         :runs (coerce (fold-right (lambda (p runs) (append (ntfs-attr/runs p) runs)) pieces '())
                                        'vector)
-                         :data-size (ntfs-attr-data-size first) :initialized-size (ntfs-attr-initialized-size first)
-                         :compression-unit (ntfs-attr-compression-unit first)))))
+                         :data-size (ntfs-attr/data-size first) :initialized-size (ntfs-attr/initialized-size first)
+                         :compression-unit (ntfs-attr/compression-unit first)))))
 
 (defun ntfs-group (attributes)
   "ATTRIBUTES with the pieces of each (type . name) merged."
   (let ((groups '()))
     (dolist (a attributes)
-      (let ((g (find-if (lambda (g) (and (= (ntfs-attr-type (first g)) (ntfs-attr-type a))
-                                         (string= (ntfs-attr-name (first g)) (ntfs-attr-name a))))
+      (let ((g (find-if (lambda (g) (and (= (ntfs-attr/type (first g)) (ntfs-attr/type a))
+                                         (string= (ntfs-attr/name (first g)) (ntfs-attr/name a))))
                         groups)))
         (if g (nconc g (list a)) (push (list a) groups))))
     (mapcar #'ntfs-merge (nreverse groups))))
@@ -193,7 +194,7 @@ runs of all in VCN order, the sizes of the first."
 (defun ntfs-lcn-at (a vcn)
   "The LCN of cluster VCN of the non-resident A (NIL when sparse), and how many clusters from there
 the run goes on."
-  (let* ((runs (ntfs-attr-runs a)) (low 0) (high (- (length runs) 1)))
+  (let* ((runs (ntfs-attr/runs a)) (low 0) (high (- (length runs) 1)))
     (do () ((> low high))
       (let* ((mid (floor (+ low high) 2)) (r (aref runs mid)))
         (cond ((< vcn (first r)) (setq high (- mid 1)))
@@ -205,7 +206,7 @@ the run goes on."
 (defun ntfs-read-clusters (fs a vcn count out start)
   "Reads COUNT clusters of A from VCN into OUT at START, as much of them as OUT holds (sparse ones are
 left as they are: zeros), at most 256 clusters a device read."
-  (let ((cb (nv-cluster-bytes fs)))
+  (let ((cb (ntfs-volume/cluster-bytes fs)))
     (do () ((not (and (plusp count) (< start (length out)))))
       (multiple-value-bind (lcn run) (ntfs-lcn-at a vcn)
         (let ((n (min run count 256)))
@@ -216,10 +217,10 @@ left as they are: zeros), at most 256 clusters a device read."
 (defun ntfs-read-range (fs a start count)
   "COUNT bytes of the uncompressed attribute A from byte START, zeros past its initialized size."
   (let ((out (ntfs-octets count)))
-    (if (ntfs-attr-resident-p a)
-        (let ((v (ntfs-attr-value a)))
+    (if (ntfs-attr-resident? a)
+        (let ((v (ntfs-attr/value a)))
           (replace out v :start2 (min start (length v))))
-        (let* ((cb (nv-cluster-bytes fs))
+        (let* ((cb (ntfs-volume/cluster-bytes fs))
                (offset (mod start cb))
                (clusters (ceiling (+ offset count) cb)))
           (when (plusp count)
@@ -228,7 +229,7 @@ left as they are: zeros), at most 256 clusters a device read."
                 (let ((buffer (ntfs-octets (* clusters cb))))
                   (ntfs-read-clusters fs a (floor start cb) clusters buffer 0)
                   (replace out buffer :start2 offset))))
-          (let ((valid (- (ntfs-attr-initialized-size a) start)))
+          (let ((valid (- (ntfs-attr/initialized-size a) start)))
             (when (< valid count) (fill out 0 :start (max 0 valid))))
           out))))
 
@@ -267,11 +268,11 @@ left as they are: zeros), at most 256 clusters a device read."
 
 (defun ntfs-attr-octets (fs a)
   "The whole value of the attribute A, decompressed."
-  (cond ((ntfs-attr-resident-p a) (copy-seq (ntfs-attr-value a)))
-        ((logtest (ntfs-attr-flags a) #x4000) (signal-ntfs-error "the file is encrypted"))
-        ((and (logtest (ntfs-attr-flags a) #x0001) (plusp (ntfs-attr-compression-unit a)))
-         (let* ((cb (nv-cluster-bytes fs)) (size (ntfs-attr-data-size a))
-                (unit (ash 1 (ntfs-attr-compression-unit a))) (unit-bytes (* unit cb))
+  (cond ((ntfs-attr-resident? a) (copy-seq (ntfs-attr/value a)))
+        ((logtest (ntfs-attr/flags a) #x4000) (signal-ntfs-error "the file is encrypted"))
+        ((and (logtest (ntfs-attr/flags a) #x0001) (plusp (ntfs-attr/compression-unit a)))
+         (let* ((cb (ntfs-volume/cluster-bytes fs)) (size (ntfs-attr/data-size a))
+                (unit (ash 1 (ntfs-attr/compression-unit a))) (unit-bytes (* unit cb))
                 (out (ntfs-octets (* unit-bytes (ceiling size unit-bytes)))))
            (let ((clusters (floor (length out) cb)))
              (do ((vcn 0 (+ vcn unit))) ((>= vcn clusters))
@@ -283,19 +284,19 @@ left as they are: zeros), at most 256 clusters a device read."
                         (let ((in (ntfs-octets (* allocated cb))))
                           (ntfs-read-clusters fs a vcn allocated in 0)
                           (ntfs-lznt1 in (length in) out start (+ start unit-bytes))))))))
-           (let ((valid (ntfs-attr-initialized-size a)))
+           (let ((valid (ntfs-attr/initialized-size a)))
              (when (< valid size) (fill out 0 :start valid)))
            (subseq out 0 size)))
-        (t (ntfs-read-range fs a 0 (ntfs-attr-data-size a)))))
+        (t (ntfs-read-range fs a 0 (ntfs-attr/data-size a)))))
 
 ;;; ---- MFT records
 
 (defun ntfs-record (fs n)
   "MFT record N's octets, fixups applied; an error unless it is in use."
-  (let ((cache (nv-records fs)))
+  (let ((cache (ntfs-volume/records fs)))
     (or (gethash n cache)
-        (let* ((size (nv-record-bytes fs))
-               (v (ntfs-fixup (ntfs-read-range fs (nv-mft fs) (* n size) size) 0 size "FILE")))
+        (let* ((size (ntfs-volume/record-bytes fs))
+               (v (ntfs-fixup (ntfs-read-range fs (ntfs-volume/mft fs) (* n size) size) 0 size "FILE")))
           (unless (logtest (u16 v #x16) 1) (signal-ntfs-error "MFT record ~D is not in use" n))
           (when (>= (hash-table-count cache) 4096) (clrhash cache))
           (setf (gethash n cache) v)))))
@@ -304,7 +305,7 @@ left as they are: zeros), at most 256 clusters a device read."
   "The attributes of file N, from its base record and the records its attribute list names."
   (let* ((v (ntfs-record fs n))
          (own (ntfs-record-attributes v))
-         (list (find #x20 own :key #'ntfs-attr-type)))
+         (list (find #x20 own :key #'ntfs-attr/type)))
     (if (null list)
         (ntfs-group own)
         (let* ((entries (ntfs-attr-octets fs list))
@@ -319,14 +320,14 @@ left as they are: zeros), at most 256 clusters a device read."
           (ntfs-group (append (remove list own)
                                (mapcan (lambda (r)
                                          (remove #x20 (ntfs-record-attributes (ntfs-record fs r))
-                                                 :key #'ntfs-attr-type))
+                                                 :key #'ntfs-attr/type))
                                        records)))))))
 
 (defun ntfs-find (attributes type &optional (name ""))
   "Return the first attribute matching TYPE and NAME, defaulting to the unnamed stream, or NIL."
-  (find-if (lambda (a) (and (= (ntfs-attr-type a) type) (string= (ntfs-attr-name a) name))) attributes))
+  (find-if (lambda (a) (and (= (ntfs-attr/type a) type) (string= (ntfs-attr/name a) name))) attributes))
 
-(defun ntfs-directory-record-p (fs n)
+(defun ntfs-directory-record? (fs n)
   "Test the directory flag in the header of MFT record N on FS."
   (logtest (u16 (ntfs-record fs n) #x16) 2))
 
@@ -353,12 +354,12 @@ bits, and the last entry has no key."
 attribute or NIL, and the index record size."
   (let* ((attributes (ntfs-attributes fs n))
          (root (or (ntfs-find attributes #x90 "$I30") (signal-ntfs-error "file ~D is not a directory" n))))
-    (values (ntfs-attr-value root) 16 (ntfs-find attributes #xA0 "$I30") (little-endian-u32 (ntfs-attr-value root) 8))))
+    (values (ntfs-attr/value root) 16 (ntfs-find attributes #xA0 "$I30") (little-endian-u32 (ntfs-attr/value root) 8))))
 
 (defun ntfs-index-node (fs allocation size vcn)
   "The INDX record at VCN of ALLOCATION: its octets, fixups applied, and its node header's offset."
   (unless allocation (signal-ntfs-error "index entry points below a node without allocation"))
-  (let* ((unit (if (< size (nv-cluster-bytes fs)) 512 (nv-cluster-bytes fs)))
+  (let* ((unit (if (< size (ntfs-volume/cluster-bytes fs)) 512 (ntfs-volume/cluster-bytes fs)))
          (v (ntfs-fixup (ntfs-read-range fs allocation (* vcn unit) size) 0 size "INDX")))
     (values v 24)))
 
@@ -385,13 +386,13 @@ attribute or NIL, and the index record size."
 (defun ntfs-key-name (v key)
   "Decode the UTF-16LE file name in the directory key at KEY in V."
   (ntfs-utf16 v (+ key #x42) (aref v (+ key #x40))))
-(defun ntfs-key-directory-p (v key)
+(defun ntfs-key-directory? (v key)
   "Test the directory bit in the file attributes of the index key at KEY in V."
   (logtest (little-endian-u32 v (+ key #x38)) #x10000000))
 
 (defun ntfs-upcase-unit (fs u)
   "Map UTF-16 unit U through FS's $UpCase table, falling back to ASCII uppercasing without it."
-  (let ((table (nv-upcase fs)))
+  (let ((table (ntfs-volume/upcase fs)))
     (cond (table (u16 table (* 2 u)))
           ((<= 97 u 122) (- u 32))
           (t u))))
@@ -418,7 +419,7 @@ key's directory flag, or NIL."
           (dolist (e (ntfs-node-entries v header))
             (destructuring-bind (key key-length flags subnode reference) e
               (let ((order (if (or (logtest flags 2) (zerop key-length)) -1 (ntfs-compare-key fs units v key))))
-                (when (zerop order) (return-from ntfs-lookup (values reference (ntfs-key-directory-p v key))))
+                (when (zerop order) (return-from ntfs-lookup (values reference (ntfs-key-directory? v key))))
                 (when (minusp order)
                   (unless subnode (return-from ntfs-lookup nil))
                   (setq next subnode)
@@ -438,7 +439,7 @@ key's directory flag, or NIL."
   "The record number of the file or directory REST (\"a/b.txt\", \"a/\", \"\" for the root), or NIL."
   (let ((n 5))
     (dolist (part (ntfs-split rest) n)
-      (unless (ntfs-directory-record-p fs n) (return nil))
+      (unless (ntfs-directory-record? fs n) (return nil))
       (setq n (ntfs-lookup fs n part))
       (unless n (return nil)))))
 
@@ -448,7 +449,7 @@ key's directory flag, or NIL."
   "A size field of the boot sector: clusters when positive, else 2^-BYTE bytes."
   (if (< byte 128) (* byte cluster-bytes) (ash 1 (- 256 byte))))
 
-(defun ntfs-boot-sector-p (sector)
+(defun ntfs-boot-sector? (sector)
   "True if SECTOR (octets) is an NTFS boot sector."
   (and (>= (length sector) 512) (= (aref sector 510) #x55) (= (aref sector 511) #xAA)
        (equal (map 'string #'code-char (subseq sector 3 11)) "NTFS    ")))
@@ -457,7 +458,7 @@ key's directory flag, or NIL."
   "Opens the NTFS volume of SECTORS 512-byte sectors that READ reads: (READ sector count) -> octets.
 With WRITE, (WRITE sector octets), and FLUSH, ntfs-write.lisp may change it."
   (let ((boot (funcall read 0 1)))
-    (unless (ntfs-boot-sector-p boot) (signal-ntfs-error "no NTFS boot sector"))
+    (unless (ntfs-boot-sector? boot) (signal-ntfs-error "no NTFS boot sector"))
     (let* ((bps (u16 boot 11))
            (spc (let ((s (aref boot 13))) (if (> s 128) (ash 1 (- 256 s)) s)))
            (cb (* bps spc)))
@@ -474,56 +475,56 @@ With WRITE, (WRITE sector octets), and FLUSH, ntfs-write.lisp may change it."
         (let* ((first (ntfs-fixup (ntfs-read-bytes fs (* mft-lcn (floor cb 512)) (ceiling record-bytes 512))
                                    0 record-bytes "FILE"))
                (own (ntfs-record-attributes (subseq first 0 record-bytes)))
-               (data (or (ntfs-merge (or (remove-if-not (lambda (a) (and (= (ntfs-attr-type a) #x80)
-                                                                          (string= (ntfs-attr-name a) "")))
+               (data (or (ntfs-merge (or (remove-if-not (lambda (a) (and (= (ntfs-attr/type a) #x80)
+                                                                          (string= (ntfs-attr/name a) "")))
                                                          own)
                                           (signal-ntfs-error "the $MFT has no $DATA")))
                          nil)))
-          (setf (nv-mft fs) data)
+          (setf (ntfs-volume/mft fs) data)
           ;; an attribute list may spread the $MFT's runs over extension records: read them with
           ;; the runs known so far
-          (when (find #x20 own :key #'ntfs-attr-type)
-            (setf (nv-mft fs) (or (ntfs-find (ntfs-attributes fs 0) #x80) (signal-ntfs-error "the $MFT has no $DATA")))
-            (clrhash (nv-records fs))))
+          (when (find #x20 own :key #'ntfs-attr/type)
+            (setf (ntfs-volume/mft fs) (or (ntfs-find (ntfs-attributes fs 0) #x80) (signal-ntfs-error "the $MFT has no $DATA")))
+            (clrhash (ntfs-volume/records fs))))
         (let ((upcase (ntfs-find (ntfs-attributes fs 10) #x80)))
-          (when (and upcase (= (ntfs-attr-data-size upcase) 131072))
-            (setf (nv-upcase fs) (ntfs-attr-octets fs upcase))))
+          (when (and upcase (= (ntfs-attr/data-size upcase) 131072))
+            (setf (ntfs-volume/upcase fs) (ntfs-attr-octets fs upcase))))
         (let ((volume (ntfs-attributes fs 3)))
           (let ((name (ntfs-find volume #x60)))
-            (setf (nv-label fs) (if name (ntfs-utf16 (ntfs-attr-value name) 0 (floor (length (ntfs-attr-value name)) 2)) "")))
+            (setf (ntfs-volume/label fs) (if name (ntfs-utf16 (ntfs-attr/value name) 0 (floor (length (ntfs-attr/value name)) 2)) "")))
           (let ((info (ntfs-find volume #x70)))
             (when info
-              (let ((v (ntfs-attr-value info)))
-                (setf (nv-version fs) (format nil "~D.~D" (aref v 8) (aref v 9))
-                      (nv-dirty fs) (logtest (u16 v 10) 1))))))
-        (unless (ntfs-directory-record-p fs 5) (signal-ntfs-error "the root directory is not a directory"))
+              (let ((v (ntfs-attr/value info)))
+                (setf (ntfs-volume/version fs) (format nil "~D.~D" (aref v 8) (aref v 9))
+                      (ntfs-volume/dirty fs) (logtest (u16 v 10) 1))))))
+        (unless (ntfs-directory-record? fs 5) (signal-ntfs-error "the root directory is not a directory"))
         fs))))
 
 ;;; ---- the operations of a mount handler
 
 (defun ntfs-volume-label (fs)
   "Return the volume label read when FS was opened."
-  (nv-label fs))
-(defun ntfs-volume-dirty-p (fs)
+  (ntfs-volume/label fs))
+(defun ntfs-volume-dirty? (fs)
   "Report the dirty flag read at open time, not the state of the current write session."
-  (nv-dirty fs))
+  (ntfs-volume/dirty fs))
 (defun ntfs-volume-version (fs)
   "Return the NTFS major.minor version string read from FS's volume information."
-  (nv-version fs))
+  (ntfs-volume/version fs))
 (defun ntfs-volume-bytes (fs)
   "Return FS's sector count expressed in bytes."
-  (* 512 (nv-sectors fs)))
+  (* 512 (ntfs-volume/sectors fs)))
 
 (defun ntfs-file-record (fs rest)
   "Resolve REST to a non-directory MFT record number on FS, or return NIL."
   (let ((n (ntfs-resolve fs rest)))
-    (and n (not (ntfs-directory-record-p fs n)) n)))
+    (and n (not (ntfs-directory-record? fs n)) n)))
 
 (defun ntfs-write-time (fs n)
   "Read record N's last write time from $STANDARD_INFORMATION as universal time, or NIL if that
 attribute is absent."
   (let ((si (ntfs-find (ntfs-attributes fs n) #x10)))
-    (and si (ntfs-universal-time (u64 (ntfs-attr-value si) 8)))))
+    (and si (ntfs-universal-time (u64 (ntfs-attr/value si) 8)))))
 
 (defun ntfs-file-date (fs rest)
   "The write date (universal time) of the file REST, or NIL when there is none."
@@ -539,27 +540,27 @@ attribute is absent."
                        (signal-ntfs-error "~A has no data stream (a reparse point?)" rest))))
         (cons (ntfs-attr-octets fs data) (ntfs-write-time fs n))))))
 
-(defun ntfs-directory-p (fs rest)
+(defun ntfs-directory? (fs rest)
   "Test whether REST resolves to a directory record on FS."
   (let ((n (ntfs-resolve fs rest)))
-    (and n (ntfs-directory-record-p fs n))))
+    (and n (ntfs-directory-record? fs n))))
 
 (defun ntfs-directory (fs rest)
   "The entries of the directory REST: (name directory-p record) in index order, without the DOS
 names of files that have long ones, nor the metadata files ($MFT ... $Extend) of the root."
   (let ((n (ntfs-resolve fs rest)) (entries '()))
-    (unless (and n (ntfs-directory-record-p fs n)) (signal-ntfs-error "no directory ~A" rest))
+    (unless (and n (ntfs-directory-record? fs n)) (signal-ntfs-error "no directory ~A" rest))
     (ntfs-map-directory fs n
                          (lambda (v key)
                            (let ((record (ntfs-key-record v key)))
                              (unless (or (= (ntfs-key-namespace v key) 2) (and (= n 5) (< record 16)))
-                               (push (list (ntfs-key-name v key) (ntfs-key-directory-p v key) record) entries)))))
+                               (push (list (ntfs-key-name v key) (ntfs-key-directory? v key) record) entries)))))
     (nreverse entries)))
 
 (defun ntfs-files (fs rest recursive)
   "The rests of the files in the directory REST, and in its subdirectories when RECURSIVE."
   (let ((prefix (if (or (string= rest "") (char= (char rest (- (length rest) 1)) #\/)) rest (concatenate 'string rest "/"))))
-    (when (ntfs-directory-p fs prefix)
+    (when (ntfs-directory? fs prefix)
       ;; the lists spliced are fresh: a subdirectory's files, or a new one-element list
       (mapcan (lambda (entry)
                 (let ((name (first entry)) (directory-p (second entry)))

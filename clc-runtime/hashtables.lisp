@@ -7,17 +7,26 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defstruct (hash-table (:constructor build-hash-table) (:copier nil) (:predicate hash-table-p))
+(defstruct (hash-table (:conc-name hash-table/)
+                       (:constructor build-hash-table) (:copier nil) (:predicate hash-table-p))
   "Mutable key-to-value mapping with a fixed equality test and storage that grows on rehash."
   (test 'eql :read-only t)
   (test-function #'eql :read-only t)
   (hash-function nil :read-only t)
   (buckets (%make-vector 16))
   (count 0)
-  (rehash-size 1.5)
-  (rehash-threshold 1.0)
+  (rehash-size 1.5 :read-only t)
+  (rehash-threshold 1.0 :read-only t)
   (stamp -1)            ; GC count when hashed, or NIL if no key is hashed by address
-  (weakness nil))
+  (weakness nil :read-only t))
+
+(defun hash-table-count (object) (hash-table/count object))
+
+(defun hash-table-rehash-size (object) (hash-table/rehash-size object))
+
+(defun hash-table-rehash-threshold (object) (hash-table/rehash-threshold object))
+
+(defun hash-table-test (object) (hash-table/test object))
 
 (defun make-hash-table (&key (test 'eql) (size 16) (rehash-size 1.5) (rehash-threshold 1.0) weakness synchronized)
   "Allocate an empty EQ, EQL, EQUAL or EQUALP table with at least SIZE buckets. Every table is synchronized, so SYNCHRONIZED changes nothing."
@@ -40,13 +49,13 @@
 
 (defun hash-table-size (table)
   "Return the current number of buckets, not the number of entries."
-  (%vector-length (hash-table-buckets table)))
+  (%vector-length (hash-table/buckets table)))
 
 ;;; ---- hash functions: (values hash address-based-p)
 
 (defun eq-hash (x)
   "Hash X for EQ and return a second value indicating whether the hash depends on its address."
-  (cond ((fixnump x) (values (logand x 4611686018427387903) nil))
+  (cond ((fixnum? x) (values (logand x 4611686018427387903) nil))
         ((characterp x) (values (char-code x) nil))
         ((null x) (values 17 nil))
         (t (values (%fx-ash (%address x) -4) t))))
@@ -57,7 +66,7 @@
 
 (defun equal-hash (x)
   "Use SXHASH for structural EQUAL keys and EQL hashing otherwise, reporting address dependence."
-  (cond ((or (consp x) (stringp x) (bit-vector-p x) (pathname-object-p x)) (values (sxhash x) nil))
+  (cond ((or (consp x) (stringp x) (bit-vector-p x) (pathname-object? x)) (values (sxhash x) nil))
         (t (eql-hash x))))
 
 (defun equalp-hash (x)
@@ -74,20 +83,20 @@
 
 (defun compute-sxhash (x depth)
   "Compute a value hash, using DEPTH to bound recursion into conses."
-  (cond ((fixnump x) (logand x 1073741823))
+  (cond ((fixnum? x) (logand x 1073741823))
         ((characterp x) (char-code x))
         ((symbolp x) (string-sxhash (symbol-name x)))
         ((stringp x) (string-sxhash x))
         ((consp x) (if (<= depth 0) 13 (mix-hash (compute-sxhash (car x) (- depth 1)) (compute-sxhash (cdr x) (- depth 1)))))
         ((integerp x) (logand x 1073741823))
-        ((ratiop x) (mix-hash (compute-sxhash (numerator x) 1) (compute-sxhash (denominator x) 1)))
+        ((ratio? x) (mix-hash (compute-sxhash (numerator x) 1) (compute-sxhash (denominator x) 1)))
         ((floatp x) (multiple-value-bind (negative biased mantissa) (float-fields x)
                       (if (and (= biased 0) (= mantissa 0))
                           (if negative 7 5)
-                          (mix-hash (mix-hash biased (logand mantissa 1073741823)) (if (double-p x) 3 1)))))
+                          (mix-hash (mix-hash biased (logand mantissa 1073741823)) (if (double? x) 3 1)))))
         ((complexp x) (mix-hash (compute-sxhash (realpart x) 1) (compute-sxhash (imagpart x) 1)))
         ((bit-vector-p x) (let ((h (length x))) (dotimes (i (min 64 (length x)) h) (setq h (mix-hash h (aref x i))))))
-        ((pathname-object-p x) (string-sxhash (namestring x)))
+        ((pathname-object? x) (string-sxhash (namestring x)))
         (t 42)))
 
 (defun string-sxhash (s)
@@ -102,13 +111,13 @@
         ((and (complexp x) (zerop (imagpart x))) (equalp-sxhash (realpart x) depth))
         ((numberp x) (if (complexp x)
                          (mix-hash (equalp-sxhash (realpart x) 1) (equalp-sxhash (imagpart x) 1))
-                         (if (and (floatp x) (not (float-finite-p x))) 99 (compute-sxhash (rational x) 2))))
+                         (if (and (floatp x) (not (float-finite? x))) 99 (compute-sxhash (rational x) 2))))
         ((stringp x) (let ((h (length x))) (dotimes (i (length x) h) (setq h (mix-hash h (char-code (char-upcase (char x i))))))))
         ((consp x) (if (<= depth 0) 13 (mix-hash (equalp-sxhash (car x) (- depth 1)) (equalp-sxhash (cdr x) (- depth 1)))))
         ((arrayp x) (let ((h (array-rank x))) (dotimes (i (min 16 (array-total-size x)) h)
                                                 (setq h (mix-hash h (if (<= depth 0) 1 (equalp-sxhash (row-major-aref x i) (- depth 1))))))))
-        ((structure-p x) (mix-hash 77 (compute-sxhash (structure-name x) 1)))
-        ((hash-table-p x) (mix-hash 88 (hash-table-count x)))
+        ((structure? x) (mix-hash 77 (compute-sxhash (structure-name x) 1)))
+        ((hash-table-p x) (mix-hash 88 (hash-table/count x)))
         (t (compute-sxhash x depth))))
 
 ;;; ---- the table operations
@@ -127,37 +136,37 @@ inside may signal a condition or wait, and the equality tests are the built-in o
   (unless (hash-table-p table) (error 'type-error :datum table :expected-type 'hash-table))
   ;; an address-hashed table rehashes after a collection, again if one happens during the
   ;; rehash (it allocates)
-  (do ((stamp (hash-table-stamp table) (hash-table-stamp table)))
+  (do ((stamp (hash-table/stamp table) (hash-table/stamp table)))
       ((not (and stamp (/= stamp (gc-count)))))
     (rehash table (hash-table-size table)))
   table)
 
 (defun bucket-index (table key)
   "Mask the hash of KEY to a bucket index and flag TABLE if the hash uses an address."
-  (multiple-value-bind (hash by-address) (funcall (hash-table-hash-function table) key)
-    (when by-address (unless (hash-table-stamp table) (setf (hash-table-stamp table) -1)))
+  (multiple-value-bind (hash by-address) (funcall (hash-table/hash-function table) key)
+    (when by-address (unless (hash-table/stamp table) (setf (hash-table/stamp table) -1)))
     (logand hash (- (hash-table-size table) 1))))
 
 (defun rehash (table size)
   "Redistribute existing entries into SIZE buckets and record whether GC invalidated the result."
-  (let ((old (hash-table-buckets table))
+  (let ((old (hash-table/buckets table))
         (new (%make-vector size)))
     (dotimes (i size) (%svset new i nil))
-    (setf (hash-table-buckets table) new)
-    (setf (hash-table-stamp table) nil)
+    (setf (hash-table/buckets table) new)
+    (setf (hash-table/stamp table) nil)
     (let ((count (gc-count)))
       (dotimes (i (%vector-length old))
         (dolist (entry (svref old i))
           (let ((index (bucket-index table (car entry))))
             (%svset new index (cons entry (svref new index))))))
       ;; NIL: no address-hashed key; otherwise the count the hashing is valid for
-      (when (hash-table-stamp table)
-        (setf (hash-table-stamp table) (if (= count (gc-count)) count -1))))))
+      (when (hash-table/stamp table)
+        (setf (hash-table/stamp table) (if (= count (gc-count)) count -1))))))
 
 (defun find-entry (table key)
   "Search the current bucket for KEY and return its entry cons or NIL, without checking the GC stamp."
-  (let ((test (hash-table-test-function table)))
-    (dolist (entry (svref (hash-table-buckets table) (bucket-index table key)) nil)
+  (let ((test (hash-table/test-function table)))
+    (dolist (entry (svref (hash-table/buckets table) (bucket-index table key)) nil)
       (when (funcall test key (car entry)) (return entry)))))
 
 (defun lookup-hash-entry (table key)
@@ -166,7 +175,7 @@ inside may signal a condition or wait, and the equality tests are the built-in o
   ;; the search is made again when a collection happened between the two: it may have moved KEY
   ;; or the table's keys away from their buckets
   (unless (hash-table-p table) (error 'type-error :datum table :expected-type 'hash-table))
-  (do ((count (gc-count) (gc-count)) (stamp (hash-table-stamp table) (hash-table-stamp table)))
+  (do ((count (gc-count) (gc-count)) (stamp (hash-table/stamp table) (hash-table/stamp table)))
       (nil)
     (if (and stamp (/= stamp count))
         (rehash table (hash-table-size table))
@@ -188,15 +197,15 @@ inside may signal a condition or wait, and the equality tests are the built-in o
       (if entry
           (rplacd entry value)
           (progn
-            (when (> (+ (hash-table-count table) 1) (* (hash-table-size table) 2))
+            (when (> (+ (hash-table/count table) 1) (* (hash-table-size table) 2))
               (rehash table (* 2 (hash-table-size table))))
-            (let ((index (bucket-index table key)) (buckets (hash-table-buckets table)))
+            (let ((index (bucket-index table key)) (buckets (hash-table/buckets table)))
               (%svset buckets index (cons (cons key value) (svref buckets index))))
-            (setf (hash-table-count table) (+ (hash-table-count table) 1))
-            (when (and (hash-table-stamp table) (/= count (gc-count)))
+            (setf (hash-table/count table) (+ (hash-table/count table) 1))
+            (when (and (hash-table/stamp table) (/= count (gc-count)))
               ;; a collection during the insertion may have invalidated the new key's hash
-              (setf (hash-table-stamp table) -1))
-            (when (eql (hash-table-stamp table) -1)
+              (setf (hash-table/stamp table) -1))
+            (when (eql (hash-table/stamp table) -1)
               (rehash table (hash-table-size table)))))
       value)))
 
@@ -211,25 +220,25 @@ inside may signal a condition or wait, and the equality tests are the built-in o
     (let ((entry (lookup-hash-entry table key)))
       (when entry
         ;; (the entry's bucket, found without allocating after the lookup)
-        (let ((index (bucket-index table key)) (buckets (hash-table-buckets table)))
+        (let ((index (bucket-index table key)) (buckets (hash-table/buckets table)))
           (%svset buckets index (delete entry (svref buckets index) :test #'eq)))
-        (setf (hash-table-count table) (- (hash-table-count table) 1))
+        (setf (hash-table/count table) (- (hash-table/count table) 1))
         t))))
 
 (defun clrhash (table)
   "Remove all entries without shrinking the buckets and return TABLE."
   (with-table-lock (table)
     (check-table table)
-    (let ((buckets (hash-table-buckets table)))
+    (let ((buckets (hash-table/buckets table)))
       (dotimes (i (%vector-length buckets)) (%svset buckets i nil)))
-    (setf (hash-table-count table) 0)
+    (setf (hash-table/count table) 0)
     table))
 
 (defun hash-table-alist (table)
   "Snapshot TABLE as a list of fresh key-value conses."
   (with-table-lock (table)
     (check-table table)
-    (let ((result nil) (buckets (hash-table-buckets table)))
+    (let ((result nil) (buckets (hash-table/buckets table)))
       (dotimes (i (%vector-length buckets) result)
         (dolist (entry (svref buckets i)) (push (cons (car entry) (cdr entry)) result))))))
 
@@ -264,18 +273,18 @@ inside may signal a condition or wait, and the equality tests are the built-in o
                          (unless (equalp (row-major-aref x i) (row-major-aref y i)) (return nil)))))))
         ((hash-table-p x)
          (and (hash-table-p y)
-              (= (hash-table-count x) (hash-table-count y))
-              (eq (hash-table-test x) (hash-table-test y))
+              (= (hash-table/count x) (hash-table/count y))
+              (eq (hash-table/test x) (hash-table/test y))
               (block compare
                 (maphash (lambda (k v)
                            (multiple-value-bind (v2 found) (gethash k y)
                              (unless (and found (equalp v v2)) (return-from compare nil))))
                          x)
                 t)))
-        ((structure-p x)
-         (and (structure-p y)
+        ((structure? x)
+         (and (structure? y)
               (eq (%object-ref x 0) (%object-ref y 0))
               (dotimes (i (- (%object-length x) 1) t)
                 (unless (equalp (%object-ref x (+ i 1)) (%object-ref y (+ i 1))) (return nil)))))
-        ((pathname-object-p x) (equal x y))
+        ((pathname-object? x) (equal x y))
         (t nil)))

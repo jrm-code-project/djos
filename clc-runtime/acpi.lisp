@@ -27,11 +27,11 @@
   (let ((s (make-string n)))
     (dotimes (i n s) (setf (char s i) (code-char (%mem-ref8 (+ a i)))))))
 
-(defun %acpi-checksum-p (a n)
+(defun %acpi-checksum? (a n)
   "Return true if the N bytes at A sum to zero modulo 256."
   (zerop (logand (let ((sum 0)) (dotimes (i n sum) (setq sum (+ sum (%mem-ref8 (+ a i)))))) 255)))
 
-(defun acpi-mapped-p (a n)
+(defun acpi-mapped? (a n)
   "Test that A is positive and its N-byte range fits in the low 4 GiB identity mapping."
   ;; the identity map covers 0-4 GiB (kernel.lisp)
   (and (plusp a) (<= (+ a n) #x100000000)))
@@ -41,9 +41,9 @@
   (let ((info (boot-info-address)))
     (when (= (%acpi-u64 info) #x544F4F42534F4A44)            ; "DJOSBOOT"
       (let ((rsdp (%acpi-u64 (+ info 48))))
-        (and (acpi-mapped-p rsdp 36)
+        (and (acpi-mapped? rsdp 36)
              (string= (%acpi-string rsdp 8) "RSD PTR ")
-             (%acpi-checksum-p rsdp 20)
+             (%acpi-checksum? rsdp 20)
              rsdp)))))
 
 (defun acpi-table-addresses ()
@@ -54,12 +54,12 @@
           (if (and (>= (%acpi-u8 (+ rsdp 15)) 2) (plusp (%acpi-u64 (+ rsdp 24))))
               (values (%acpi-u64 (+ rsdp 24)) 8)
               (values (%acpi-u32 (+ rsdp 16)) 4))
-        (when (and (acpi-mapped-p root 36) (%acpi-checksum-p root (%acpi-u32 (+ root 4))))
+        (when (and (acpi-mapped? root 36) (%acpi-checksum? root (%acpi-u32 (+ root 4))))
           (let ((end (+ root (%acpi-u32 (+ root 4)))) (tables '()))
             (do ((p (+ root 36) (+ p width))) ((>= p end) (nreverse tables))
               (let ((table (if (= width 8) (%acpi-u64 p) (%acpi-u32 p))))
-                (when (and (acpi-mapped-p table 36) (acpi-mapped-p table (%acpi-u32 (+ table 4)))
-                           (%acpi-checksum-p table (%acpi-u32 (+ table 4))))
+                (when (and (acpi-mapped? table 36) (acpi-mapped? table (%acpi-u32 (+ table 4)))
+                           (%acpi-checksum? table (%acpi-u32 (+ table 4))))
                   (push table tables))))))))))
 
 (defun acpi-tables ()
@@ -72,15 +72,15 @@
 
 ;;; ---- the MADT (ACPI 6.5, 5.2.12)
 
-(defstruct (madt (:constructor make-madt) (:copier nil))
+(defstruct (madt (:conc-name madt/) (:predicate madt?) (:constructor make-madt) (:copier nil))
   "Interrupt topology decoded from ACPI's Multiple APIC Description Table, with each I/O APIC's
 pin count read from hardware. ISA overrides map legacy IRQs to global system interrupts."
-  local-apic-address
-  pc-at-compatible                      ; true when 8259 PICs are present (the kernel masks them)
-  cpus                                  ; (apic-id :acpi-id N :enabled T/NIL :online-capable T/NIL)
-  io-apics                              ; (id address gsi-base entries)
-  overrides                             ; (isa-irq gsi polarity trigger): :high/:low/NIL, :edge/:level/NIL
-  nmis)                                 ; (acpi-id-or-:all lint polarity trigger)
+  (local-apic-address nil :read-only t)
+  (pc-at-compatible nil :read-only t)                      ; true when 8259 PICs are present (the kernel masks them)
+  (cpus nil :read-only t)                                  ; (apic-id :acpi-id N :enabled T/NIL :online-capable T/NIL)
+  (io-apics nil :read-only t)                              ; (id address gsi-base entries)
+  (overrides nil :read-only t)                             ; (isa-irq gsi polarity trigger): :high/:low/NIL, :edge/:level/NIL
+  (nmis nil :read-only t))                                 ; (acpi-id-or-:all lint polarity trigger)
 
 (defun mps-flags (flags)
   "The polarity and trigger of MPS INTI FLAGS: NIL where the bus's default applies."
@@ -159,9 +159,9 @@ any CPU online the MADT does not list."
                       (let ((id (car cpu)) (properties (cdr cpu)))
                         (list :apic-id id :enabled (getf properties :enabled)
                               :online (and (member id online) t))))
-                    (and madt (madt-cpus madt)))
+                    (and madt (madt/cpus madt)))
             (mapcar (lambda (id) (list :apic-id id :enabled t :online t))
-                    (remove-if (lambda (id) (and madt (assoc id (madt-cpus madt)))) online)))))
+                    (remove-if (lambda (id) (and madt (assoc id (madt/cpus madt)))) online)))))
 
 ;;; ---- routing interrupts (HAL.md 6.3)
 
@@ -220,7 +220,7 @@ with LEVEL-UNMASK once it has quieted its device."
          (io-apic (find-if (lambda (a) (destructuring-bind (id address base entries) a
                                          (declare (ignore id address))
                                          (and (<= base gsi) (< gsi (+ base entries)))))
-                           (and madt (madt-io-apics madt)))))
+                           (and madt (madt/io-apics madt)))))
     (when io-apic
       (destructuring-bind (id address base entries) io-apic
         (declare (ignore id entries))
@@ -264,7 +264,7 @@ command register."
     (if (or (zerop pin) (zerop line) (= line #xFF))
         0
         (multiple-value-bind (gsi polarity trigger)
-            (let ((override (and (< line 16) (madt) (assoc line (madt-overrides (madt))))))
+            (let ((override (and (< line 16) (madt) (assoc line (madt/overrides (madt))))))
               (if override
                   (destructuring-bind (gsi polarity trigger) (cdr override)
                     (values gsi (or polarity :high) (or trigger :level)))
@@ -282,11 +282,11 @@ command register."
 (defun route-isa-irq (irq vector)
   "Routes ISA IRQ to VECTOR through the MADT's source override for it (ISA's default: the GSI of
 the same number, active high, edge); T, or NIL."
-  (let ((override (and (madt) (assoc irq (madt-overrides (madt))))))
+  (let ((override (and (madt) (assoc irq (madt/overrides (madt))))))
     (if override
         (destructuring-bind (gsi polarity trigger) (cdr override)
           (route-gsi gsi vector :polarity (or polarity :high) :trigger (or trigger :edge)))
         (route-gsi irq vector))))
 
-(import '(acpi-tables madt madt-p madt-cpus madt-io-apics madt-overrides madt-nmis machine-cpus route-gsi)
+(import '(acpi-tables madt madt? madt/cpus madt/io-apics madt/overrides madt/nmis machine-cpus route-gsi)
         "COMMON-LISP-USER")

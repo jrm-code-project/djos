@@ -5,9 +5,11 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defstruct (format-directive (:constructor make-directive (char parameters colon at start end)))
+(defstruct (format-directive (:conc-name format-directive/) (:predicate format-directive?)
+                             (:constructor make-directive (char parameters colon at start end)))
   "Parsed FORMAT directive with parameters, modifiers, source bounds and any nested clauses."
-  char parameters colon at start end
+  (char nil :read-only t) (parameters nil :read-only t) (colon nil :read-only t)
+  (at nil :read-only t) (start nil :read-only t) (end nil :read-only t)
   (clauses nil) (separators nil) (close nil))
 
 (defvar *format-control* ""
@@ -72,7 +74,7 @@
           (let ((close (position #\/ string :start (+ i 1))))
             (unless close (signal-format-error i "Unterminated ~~/."))
             (let ((d (make-directive #\/ parameters colon at start (+ close 1))))
-              (setf (format-directive-clauses d) (subseq string (+ i 1) close))
+              (setf (format-directive/clauses d) (subseq string (+ i 1) close))
               (values d (+ close 1))))
           (values (make-directive (char-upcase char) parameters colon at start (+ i 1)) (+ i 1))))))
 
@@ -82,25 +84,25 @@
   (let ((stack (list (list :top nil))))   ; each frame: (opening-directive clauses-in-reverse current-clause-in-reverse)
     (setq stack (list (list nil '() '())))
     (dolist (item items)
-      (if (and (format-directive-p item) (member (format-directive-char item) '(#\[ #\( #\{ #\<)))
+      (if (and (format-directive? item) (member (format-directive/char item) '(#\[ #\( #\{ #\<)))
           (push (list item '() '()) stack)
-          (if (and (format-directive-p item) (member (format-directive-char item) '(#\] #\) #\} #\>)))
+          (if (and (format-directive? item) (member (format-directive/char item) '(#\] #\) #\} #\>)))
               (let* ((frame (pop stack)) (open (first frame)))
-                (unless (and open (char= (format-directive-char item)
-                                         (case (format-directive-char open) (#\[ #\]) (#\( #\)) (#\{ #\}) (t #\>))))
-                  (signal-format-error (format-directive-start item) "Unmatched ~~~A." (format-directive-char item)))
-                (setf (format-directive-clauses open) (nreverse (cons (nreverse (third frame)) (second frame))))
-                (setf (format-directive-close open) item)
+                (unless (and open (char= (format-directive/char item)
+                                         (case (format-directive/char open) (#\[ #\]) (#\( #\)) (#\{ #\}) (t #\>))))
+                  (signal-format-error (format-directive/start item) "Unmatched ~~~A." (format-directive/char item)))
+                (setf (format-directive/clauses open) (nreverse (cons (nreverse (third frame)) (second frame))))
+                (setf (format-directive/close open) item)
                 (push open (third (first stack))))
-              (if (and (format-directive-p item) (char= (format-directive-char item) #\;) (first (first stack)))
+              (if (and (format-directive? item) (char= (format-directive/char item) #\;) (first (first stack)))
                   (let ((frame (first stack)))
                     (setf (second frame) (cons (nreverse (third frame)) (second frame)))
                     (setf (third frame) '())
-                    (setf (format-directive-separators (first frame))
-                          (append (format-directive-separators (first frame)) (list item))))
+                    (setf (format-directive/separators (first frame))
+                          (append (format-directive/separators (first frame)) (list item))))
                   (push item (third (first stack)))))))
     (when (cdr stack)
-      (signal-format-error (format-directive-start (first (first stack))) "Unterminated ~~~A." (format-directive-char (first (first stack)))))
+      (signal-format-error (format-directive/start (first (first stack))) "Unterminated ~~~A." (format-directive/char (first (first stack)))))
     (nreverse (third (first stack)))))
 
 ;;; ---- entry points
@@ -120,7 +122,7 @@
 (defun make-fill-pointer-output-stream (string)
   "Make a character sink that extends STRING at its fill pointer."
   (let ((s (make-string-output-stream)))
-    (setf (stream-out s) (lambda (c) (vector-push-extend c string)))
+    (setf (stream/out s) (lambda (c) (vector-push-extend c string)))
     s))
 
 (defun format-to (stream control arguments)
@@ -148,12 +150,12 @@
   "Pop the next argument after logical block checks, reporting exhaustion at DIRECTIVE."
   (when *format-pprint-stream* (format-pprint-pop))
   (when (null *format-arguments*)
-    (signal-format-error (format-directive-start directive) "No more arguments."))
+    (signal-format-error (format-directive/start directive) "No more arguments."))
   (pop *format-arguments*))
 
 (defun format-parameter-value (directive index default)
   "Resolve a directive parameter by index, including V, remaining count and omitted values."
-  (let ((p (nth index (format-directive-parameters directive))))
+  (let ((p (nth index (format-directive/parameters directive))))
     (cond ((eq p :v) (let ((v (next-argument directive))) (if (null v) default v)))
           ((eq p :count) (length *format-arguments*))
           ((null p) default)
@@ -170,13 +172,13 @@
 
 (defun interpret-directive (stream d)
   "Dispatch one parsed directive by its control character and modifiers."
-  (case (format-directive-char d)
+  (case (format-directive/char d)
     (#\A (format-write stream d (next-argument d) nil))
     (#\S (format-write stream d (next-argument d) t))
     (#\W (let ((x (next-argument d)))
-           (let ((*print-pretty* (or (format-directive-colon d) *print-pretty*))
-                 (*print-level* (if (format-directive-at d) nil *print-level*))
-                 (*print-length* (if (format-directive-at d) nil *print-length*)))
+           (let ((*print-pretty* (or (format-directive/colon d) *print-pretty*))
+                 (*print-level* (if (format-directive/at d) nil *print-level*))
+                 (*print-length* (if (format-directive/at d) nil *print-length*)))
              (write x :stream stream))))
     (#\D (format-integer stream d 10))
     (#\B (format-integer stream d 2))
@@ -194,7 +196,7 @@
            (when (> n 0) (fresh-line stream) (dotimes (i (- n 1)) (terpri stream)))))
     (#\| (dotimes (i (format-parameter-value d 0 1)) (write-char (code-char 12) stream)))
     (#\~ (dotimes (i (format-parameter-value d 0 1)) (write-char #\~ stream)))
-    (#\Newline (cond ((format-directive-at d) (terpri stream))
+    (#\Newline (cond ((format-directive/at d) (terpri stream))
                      (t nil)))
     (#\T (format-tabulate stream d))
     (#\* (format-goto d))
@@ -207,8 +209,8 @@
     (#\_ (format-newline stream d))
     (#\I (format-indent stream d))
     (#\/ (format-call stream d))
-    (#\; (signal-format-error (format-directive-start d) "~~; outside a construct."))
-    (t (signal-format-error (format-directive-start d) "Unknown directive ~~~A." (format-directive-char d)))))
+    (#\; (signal-format-error (format-directive/start d) "~~; outside a construct."))
+    (t (signal-format-error (format-directive/start d) "Unknown directive ~~~A." (format-directive/char d)))))
 
 (defun pad (stream string mincol colinc minpad padchar left)
   "Write STRING with at least MINPAD padding and add COLINC multiples to reach MINCOL."
@@ -221,12 +223,12 @@
 
 (defun format-write (stream d object escape)
   "Render OBJECT for ~A or ~S with optional padding and special handling of NIL."
-  (let ((string (if (and (null object) (format-directive-colon d))
+  (let ((string (if (and (null object) (format-directive/colon d))
                     "()"
                     (if escape (prin1-to-string object) (princ-to-string object)))))
-    (if (format-directive-parameters d)
+    (if (format-directive/parameters d)
         (pad stream string (format-parameter-value d 0 0) (format-parameter-value d 1 1) (format-parameter-value d 2 0) (format-parameter-value d 3 #\Space)
-              (format-directive-at d))
+              (format-directive/at d))
         (write-string string stream))))
 
 (defun format-integer (stream d base)
@@ -236,9 +238,9 @@
         (commachar (format-parameter-value d 2 #\,)) (interval (format-parameter-value d 3 3)))
     (if (integerp x)
         (let* ((digits (integer-to-string (abs x) base))
-               (digits (if (format-directive-colon d) (group-digits digits commachar interval) digits))
+               (digits (if (format-directive/colon d) (group-digits digits commachar interval) digits))
                (string (cond ((minusp x) (concatenate 'string "-" digits))
-                             ((format-directive-at d) (concatenate 'string "+" digits))
+                             ((format-directive/at d) (concatenate 'string "+" digits))
                              (t digits))))
           (pad stream string mincol 1 0 padchar t))
         (let ((*print-base* base) (*print-radix* nil))
@@ -255,13 +257,13 @@
 
 (defun format-radix (stream d)
   "Implement ~R using an explicit base, English words or Roman numerals."
-  (if (format-directive-parameters d)
+  (if (format-directive/parameters d)
       (let* ((base (format-parameter-value d 0 10))
-             (d2 (make-directive #\D (cdr (format-directive-parameters d)) (format-directive-colon d) (format-directive-at d) (format-directive-start d) (format-directive-end d))))
+             (d2 (make-directive #\D (cdr (format-directive/parameters d)) (format-directive/colon d) (format-directive/at d) (format-directive/start d) (format-directive/end d))))
         (format-integer stream d2 base))
       (let ((n (next-argument d)))
-        (cond ((format-directive-at d) (write-string (roman n (format-directive-colon d)) stream))
-              ((format-directive-colon d) (write-string (english-ordinal n) stream))
+        (cond ((format-directive/at d) (write-string (roman n (format-directive/colon d)) stream))
+              ((format-directive/colon d) (write-string (english-ordinal n) stream))
               (t (write-string (english-cardinal n) stream))))))
 
 (defun roman (n old)
@@ -341,11 +343,11 @@
 
 (defun format-plural (stream d)
   "Write the ~P suffix for the next or previous argument, treating only integer one as singular."
-  (when (format-directive-colon d)
+  (when (format-directive/colon d)
     ;; back up one argument
     (format-back-up 1))
   (let ((x (next-argument d)))
-    (if (format-directive-at d)
+    (if (format-directive/at d)
         (write-string (if (eql x 1) "y" "ies") stream)
         (unless (eql x 1) (write-char #\s stream)))))
 
@@ -358,10 +360,10 @@
   "Write a character literally, by name or in reader syntax according to the ~C modifiers."
   (let ((c (next-argument d)))
     (unless (characterp c) (error 'type-error :datum c :expected-type 'character))
-    (cond ((and (format-directive-colon d) (format-directive-at d)) (write-string (or (char-name c) (string c)) stream))
-          ((format-directive-colon d)
+    (cond ((and (format-directive/colon d) (format-directive/at d)) (write-string (or (char-name c) (string c)) stream))
+          ((format-directive/colon d)
            (if (and (graphic-char-p c) (char/= c #\Space)) (write-char c stream) (write-string (char-name c) stream)))
-          ((format-directive-at d) (prin1 c stream))
+          ((format-directive/at d) (prin1 c stream))
           (t (write-char c stream)))))
 
 ;;; ---- floating point directives
@@ -390,7 +392,7 @@
     (if (not (realp x))
         (format-write stream (make-directive #\D (list w) nil nil 0 0) x nil)
         (let ((x (if (floatp x) x (to-single x))))
-          (write-string (fixed-string x w digits k overflow pad (format-directive-at d)) stream)))))
+          (write-string (fixed-string x w digits k overflow pad (format-directive/at d)) stream)))))
 
 (defun decimal-rational (x)
   "The rational of a float's shortest printed digits (the value format rounds), else X."
@@ -431,7 +433,7 @@
     (if (not (realp x))
         (format-write stream (make-directive #\D (list w) nil nil 0 0) x nil)
         (let ((x (if (floatp x) x (to-single x))))
-          (write-string (exponential-string x w digits e k overflow pad marker (format-directive-at d)) stream)))))
+          (write-string (exponential-string x w digits e k overflow pad marker (format-directive/at d)) stream)))))
 
 (defun exponential-string (x w d e k overflow pad marker plus)
   "Build a scaled mantissa and exponent string with the specified marker and field constraints."
@@ -478,9 +480,9 @@
                (dd (or digits (max (length (float-digits-or-zero x)) (min n 7))))
                (dd2 (- dd n)))
           (if (<= 0 dd2 dd)
-              (progn (write-string (fixed-string x ww dd2 0 overflow pad (format-directive-at d)) stream)
+              (progn (write-string (fixed-string x ww dd2 0 overflow pad (format-directive/at d)) stream)
                      (dotimes (i ee) (write-char #\Space stream)))
-              (write-string (exponential-string x w digits e k overflow pad marker (format-directive-at d)) stream))))))
+              (write-string (exponential-string x w digits e k overflow pad marker (format-directive/at d)) stream))))))
 
 (defun float-digits-or-zero (x)
   "Return a single zero digit for zero or the shortest digits and decimal position of the magnitude."
@@ -492,12 +494,12 @@
          (digits (format-parameter-value d 0 2)) (n (format-parameter-value d 1 1)) (w (format-parameter-value d 2 0)) (pad (format-parameter-value d 3 #\Space)))
     (if (not (realp x))
         (format-write stream (make-directive #\D (list w) nil nil 0 0) x nil)
-        (let* ((sign (cond ((minusp x) "-") ((format-directive-at d) "+") (t "")))
+        (let* ((sign (cond ((minusp x) "-") ((format-directive/at d) "+") (t "")))
                (body (fixed-digits (rational (abs x)) digits))
                (point (position #\. body))
                (body (if (< point n) (concatenate 'string (make-string (- n point) :initial-element #\0) body) body))
                (total (+ (length sign) (length body))))
-          (if (format-directive-colon d)
+          (if (format-directive/colon d)
               (progn (write-string sign stream) (dotimes (i (- w total)) (write-char pad stream)))
               (progn (dotimes (i (- w total)) (write-char pad stream)) (write-string sign stream)))
           (write-string body stream)))))
@@ -506,11 +508,11 @@
 
 (defun format-tabulate (stream d)
   "Handle ~T by emitting spaces or requesting a pretty-print tab."
-  (if (or (format-directive-colon d) (pretty-stream-p (resolve-output-stream stream)))
+  (if (or (format-directive/colon d) (pretty-stream? (resolve-output-stream stream)))
       (pprint-tab-directive stream d)
       (let ((colnum (format-parameter-value d 0 1)) (colinc (format-parameter-value d 1 1))
             (column (current-stream-column (resolve-output-stream stream))))
-        (if (format-directive-at d)
+        (if (format-directive/at d)
             (let* ((spaces (+ column colnum))
                    (spaces (if (> colinc 0) (* colinc (ceiling spaces colinc)) spaces)))
               (dotimes (i (- spaces column)) (write-char #\Space stream)))
@@ -522,18 +524,18 @@
 
 (defun format-goto (d)
   "Reposition the argument cursor relatively or absolutely according to the ~* modifiers."
-  (cond ((format-directive-at d)
+  (cond ((format-directive/at d)
          (let ((n (format-parameter-value d 0 0)))
            (when (or (< n 0) (> n (length *format-all-arguments*)))
-             (signal-format-error (format-directive-start d) "Argument index ~D out of range." n))
+             (signal-format-error (format-directive/start d) "Argument index ~D out of range." n))
            (setq *format-arguments* (nthcdr n *format-all-arguments*))))
-        ((format-directive-colon d) (format-back-up (format-parameter-value d 0 1)))
+        ((format-directive/colon d) (format-back-up (format-parameter-value d 0 1)))
         (t (dotimes (i (format-parameter-value d 0 1)) (next-argument d)))))
 
 (defun format-indirect (stream d)
   "Interpret an indirect control with a separate argument list or the remaining arguments."
   (let ((control (next-argument d)))
-    (if (format-directive-at d)
+    (if (format-directive/at d)
         (let ((*format-control* control))
           (if (functionp control)
               (setq *format-arguments* (apply control stream *format-arguments*))
@@ -544,10 +546,10 @@
 (defun format-case (stream d)
   "Capture a clause and convert its letter case according to the opening modifiers."
   (let* ((text (with-output-to-string (s)
-                 (interpret-format s (first (format-directive-clauses d)))))
-         (result (cond ((and (format-directive-colon d) (format-directive-at d)) (string-upcase text))
-                       ((format-directive-colon d) (string-capitalize text))
-                       ((format-directive-at d) (let ((s (string-downcase text)))
+                 (interpret-format s (first (format-directive/clauses d)))))
+         (result (cond ((and (format-directive/colon d) (format-directive/at d)) (string-upcase text))
+                       ((format-directive/colon d) (string-capitalize text))
+                       ((format-directive/at d) (let ((s (string-downcase text)))
                                             (let ((i (position-if #'alpha-char-p s)))
                                               (when i (setf (char s i) (char-upcase (char s i)))))
                                             s))
@@ -556,18 +558,18 @@
 
 (defun format-conditional (stream d)
   "Choose a clause by numeric index, truth value or the presence of a non-NIL argument."
-  (let ((clauses (format-directive-clauses d)))
-    (cond ((format-directive-colon d)
+  (let ((clauses (format-directive/clauses d)))
+    (cond ((format-directive/colon d)
            (let ((x (next-argument d)))
              (interpret-format stream (if x (second clauses) (first clauses)))))
-          ((format-directive-at d)
+          ((format-directive/at d)
            (let ((x (next-argument d)))
              (when x
                (format-back-up 1)
                (interpret-format stream (first clauses)))))
-          (t (let* ((n (if (format-directive-parameters d) (format-parameter-value d 0 nil) (next-argument d)))
-                    (default (let ((last (car (last (format-directive-separators d)))))
-                               (and last (format-directive-colon last))))
+          (t (let* ((n (if (format-directive/parameters d) (format-parameter-value d 0 nil) (next-argument d)))
+                    (default (let ((last (car (last (format-directive/separators d)))))
+                               (and last (format-directive/colon last))))
                     (clause (cond ((and (integerp n) (>= n 0) (< n (length clauses))
                                         (not (and default (= n (- (length clauses) 1)))))
                                    (nth n clauses))
@@ -577,10 +579,10 @@
 
 (defun format-iteration (stream d)
   "Repeat a clause over arguments or sublists, observing the iteration bound and escape directives."
-  (let* ((body (first (format-directive-clauses d)))
+  (let* ((body (first (format-directive/clauses d)))
          (body (if (and (null body) t) (let ((control (next-argument d))) (parse-format control)) body))
          (limit (format-parameter-value d 0 nil))
-         (at-least-once (format-directive-colon (format-directive-close d)))
+         (at-least-once (format-directive/colon (format-directive/close d)))
          (count 0))
     (flet ((run-body (arguments)
              ;; returns the unused arguments; ~^ ends this pass
@@ -589,11 +591,11 @@
                (catch 'format-up (interpret-format stream body))
                *format-arguments*)))
       (block iteration
-        (if (format-directive-at d)
+        (if (format-directive/at d)
             ;; the remaining arguments
             (do () ((or (and limit (>= count limit))
                         (and (null *format-arguments*) (not (and at-least-once (= count 0))))))
-              (if (format-directive-colon d)
+              (if (format-directive/colon d)
                   (let ((sublist (next-argument d)))
                     (when (eq (catch '%format-colon-up (run-body sublist) nil) :stop) (return-from iteration)))
                   (setq *format-arguments*
@@ -604,7 +606,7 @@
             (let ((arguments (next-argument d)))
               (do () ((or (and limit (>= count limit))
                           (and (null arguments) (not (and at-least-once (= count 0))))))
-                (if (format-directive-colon d)
+                (if (format-directive/colon d)
                     (let ((sublist (pop arguments)))
                       (when (eq (catch '%format-colon-up (run-body sublist) nil) :stop) (return-from iteration)))
                     (setq arguments (run-body arguments)))
@@ -612,24 +614,24 @@
 
 (defun format-up (d)
   "Test the ~^ escape condition and leave the corresponding formatting or iteration context."
-  (let* ((parameters (format-directive-parameters d))
+  (let* ((parameters (format-directive/parameters d))
          (stop (case (length parameters)
                  (0 (null *format-arguments*))
                  (1 (eql (format-parameter-value d 0 nil) 0))
                  (2 (eql (format-parameter-value d 0 nil) (format-parameter-value d 1 nil)))
                  (t (<= (format-parameter-value d 0 nil) (format-parameter-value d 1 nil) (format-parameter-value d 2 nil))))))
     (when stop
-      (if (format-directive-colon d)
+      (if (format-directive/colon d)
           (throw '%format-colon-up :stop)
           (throw 'format-up nil)))))
 
 (defun format-justification (stream d)
   "Distribute padding among rendered clauses or delegate a ~:> ending to logical block layout."
-  (if (format-directive-colon (format-directive-close d))
+  (if (format-directive/colon (format-directive/close d))
       (format-logical-block stream d)
-      (let* ((clauses (format-directive-clauses d))
-             (first-separator (first (format-directive-separators d)))
-             (overflow-clause (and first-separator (format-directive-colon first-separator)))
+      (let* ((clauses (format-directive/clauses d))
+             (first-separator (first (format-directive/separators d)))
+             (overflow-clause (and first-separator (format-directive/colon first-separator)))
              (texts nil))
         (catch 'format-up
           (dolist (clause clauses)
@@ -638,7 +640,7 @@
         (let* ((prefix (when overflow-clause (pop texts)))
                (mincol (format-parameter-value d 0 0)) (colinc (format-parameter-value d 1 1))
                (minpad (format-parameter-value d 2 0)) (padchar (format-parameter-value d 3 #\Space))
-               (pad-before (format-directive-colon d)) (pad-after (format-directive-at d))
+               (pad-before (format-directive/colon d)) (pad-after (format-directive/at d))
                (segments (if (and (null (cdr texts)) (not pad-before) (not pad-after)) texts texts))
                (gaps (+ (- (length segments) 1) (if pad-before 1 0) (if pad-after 1 0)))
                (gaps (if (and (= gaps 0) (not pad-after)) 1 gaps))
@@ -666,7 +668,7 @@
 
 (defun format-call (stream d)
   "Invoke a named formatter with STREAM, the next argument, modifiers and resolved parameters."
-  (let* ((name (format-directive-clauses d))
+  (let* ((name (format-directive/clauses d))
          (colon (position #\: name))
          (symbol (if colon
                      (intern (string-upcase (subseq name (if (and (< (+ colon 1) (length name)) (char= (char name (+ colon 1)) #\:)) (+ colon 2) (+ colon 1))))
@@ -674,26 +676,26 @@
                      (intern (string-upcase name) "COMMON-LISP-USER")))
          (argument (next-argument d))
          (parameters (mapcar (lambda (p) (cond ((eq p :v) (next-argument d)) ((eq p :count) (length *format-arguments*)) (t p)))
-                             (format-directive-parameters d))))
-    (apply (fdefinition symbol) stream argument (format-directive-colon d) (format-directive-at d) parameters)))
+                             (format-directive/parameters d))))
+    (apply (fdefinition symbol) stream argument (format-directive/colon d) (format-directive/at d) parameters)))
 
 ;;; the pretty-printing directives (pprint.lisp does the work)
 (defun format-newline (stream d)
   "Translate ~_ modifiers into a pretty-print break kind."
-  (pprint-newline (cond ((and (format-directive-colon d) (format-directive-at d)) :mandatory)
-                        ((format-directive-colon d) :fill)
-                        ((format-directive-at d) :miser)
+  (pprint-newline (cond ((and (format-directive/colon d) (format-directive/at d)) :mandatory)
+                        ((format-directive/colon d) :fill)
+                        ((format-directive/at d) :miser)
                         (t :linear))
                   stream))
 (defun format-indent (stream d)
   "Request ~I indentation relative to the current column or the logical block start."
-  (pprint-indent (if (format-directive-colon d) :current :block) (format-parameter-value d 0 0) stream))
+  (pprint-indent (if (format-directive/colon d) :current :block) (format-parameter-value d 0 0) stream))
 (defun pprint-tab-directive (stream d)
   "Translate ~T modifiers and parameters into a line or section tab request."
-  (pprint-tab (if (format-directive-colon d)
-                  (if (format-directive-at d) :section-relative :section)
-                  (if (format-directive-at d) :line-relative :line))
-              (format-parameter-value d 0 (if (format-directive-at d) 1 1)) (format-parameter-value d 1 1) stream))
+  (pprint-tab (if (format-directive/colon d)
+                  (if (format-directive/at d) :section-relative :section)
+                  (if (format-directive/at d) :line-relative :line))
+              (format-parameter-value d 0 (if (format-directive/at d) 1 1)) (format-parameter-value d 1 1) stream))
 (defun format-logical-block (stream d)
   "Pass a parsed logical block to the pretty printer for interpretation."
   (format-pprint-block stream d))

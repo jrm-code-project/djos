@@ -90,10 +90,12 @@ virtio function, each mapped; NIL if a capability is missing."
 (defconstant +net-buffer+ 2048 "Bytes in each receive and transmit buffer: a frame and its header.")
 (defconstant +net-header+ 12 "The virtio-net header before each frame (struct virtio_net_hdr, VERSION_1).")
 
-(defstruct (virtqueue (:constructor make-virtqueue (index size page buffers notify)))
+(defstruct (virtqueue (:conc-name virtqueue/)
+                      (:predicate virtqueue?) (:constructor make-virtqueue (index size page buffers notify)))
   "A split virtio queue with descriptors and both rings in one DMA page. AVAIL and USED track
 the driver's progress publishing buffers and consuming completions, respectively."
-  index size page buffers notify
+  (index nil :read-only t) (size nil :read-only t) (page nil :read-only t)
+  (buffers nil :read-only t) (notify nil :read-only t)
   (avail 0)                             ; the next available index the driver will publish
   (used 0))                             ; the used index the driver has seen
 
@@ -179,33 +181,33 @@ error if exhausted."
 
 (defun %virtqueue-publish (q descriptor)
   "Makes DESCRIPTOR available to the device (it is notified separately)."
-  (let ((page (virtqueue-page q)) (avail (virtqueue-avail q)))
-    (%mem-set16 (+ page 1024 4 (* 2 (mod avail (virtqueue-size q)))) descriptor)
+  (let ((page (virtqueue/page q)) (avail (virtqueue/avail q)))
+    (%mem-set16 (+ page 1024 4 (* 2 (mod avail (virtqueue/size q)))) descriptor)
     (mfence)
     (setq avail (logand (+ avail 1) #xFFFF))
     (%mem-set16 (+ page 1024 2) avail)
-    (setf (virtqueue-avail q) avail)))
+    (setf (virtqueue/avail q) avail)))
 
 (defun %virtqueue-kick (q)
   "Tells the device that queue Q has new available buffers."
   (mfence)
-  (%mem-set16 (virtqueue-notify q) (virtqueue-index q)))
+  (%mem-set16 (virtqueue/notify q) (virtqueue/index q)))
 
 (defun %virtqueue-next-used (q)
   "The next element the device has used, as (descriptor . length), or NIL."
-  (let ((page (virtqueue-page q)) (used (virtqueue-used q)))
+  (let ((page (virtqueue/page q)) (used (virtqueue/used q)))
     (unless (= used (%mem-ref16 (+ page 2048 2)))
-      (let ((element (+ page 2048 4 (* 8 (mod used (virtqueue-size q))))))
-        (setf (virtqueue-used q) (logand (+ used 1) #xFFFF))
+      (let ((element (+ page 2048 4 (* 8 (mod used (virtqueue/size q))))))
+        (setf (virtqueue/used q) (logand (+ used 1) #xFFFF))
         (cons (%mem-ref32 element) (%mem-ref32 (+ element 4)))))))
 
 ;;; ---- virtio-net (virtio 1.x, 5.1)
 
-(defstruct (nic (:constructor make-nic (name mac rx tx vector)))
+(defstruct (nic (:conc-name nic/) (:predicate nic?) (:constructor make-nic (name mac rx tx vector)))
   "An Ethernet adapter using virtio queues or driver-supplied receive and send functions.
 WAIT-WORD is the address to watch for incoming frames, or zero for polling."
-  name mac rx tx
-  vector                                ; the interrupt vector of its receive queue, or 0 (polled)
+  (name nil :read-only t) (mac nil :read-only t) (rx nil :read-only t) (tx nil :read-only t)
+  (vector nil :read-only t)                                ; the interrupt vector of its receive queue, or 0 (polled)
   (wait-word 0)                         ; a 32-bit word that changes when a frame may have arrived, or 0
   (receive-fn nil)                      ; for another kind of device (Hyper-V's NetVSC, netvsc.lisp):
   (send-fn nil))                        ; functions of the NIC (and the frame) for NIC-RECEIVE, NIC-SEND
@@ -249,8 +251,8 @@ WAIT-WORD is the address to watch for incoming frames, or zero for polling."
                           (let ((m 0)) (dotimes (i 6 m) (setq m (+ (ash m 8) (%mem-ref8 (+ config i))))))
                           #x525400DA05EE)))
             ;; receive buffers are device-writable, and all of them are the device's
-            (dotimes (i (virtqueue-size receive))
-              (%mem-set16 (+ (virtqueue-page receive) (* 16 i) 12) 2)
+            (dotimes (i (virtqueue/size receive))
+              (%mem-set16 (+ (virtqueue/page receive) (* 16 i) 12) 2)
               (%virtqueue-publish receive i))
             (status 15)                                         ; DRIVER_OK
             (%virtqueue-kick receive)
@@ -260,17 +262,17 @@ WAIT-WORD is the address to watch for incoming frames, or zero for polling."
               (setq vector 0))
             (let ((nic (make-nic (format nil "virtio-net at ~D:~D.~D" bus device function) mac receive transmit
                                   vector)))
-              (when (plusp vector) (setf (nic-wait-word nic) (interrupt-counter-address vector)))
+              (when (plusp vector) (setf (nic/wait-word nic) (interrupt-counter-address vector)))
               nic)))))))
 
 (defun nic-receive (nic)
   "The next frame NIC has received (a byte vector, without the virtio header), or NIL."
-  (when (nic-receive-fn nic) (return-from nic-receive (funcall (nic-receive-fn nic) nic)))
-  (let* ((q (nic-rx nic)) (element (%virtqueue-next-used q)))
+  (when (nic/receive-fn nic) (return-from nic-receive (funcall (nic/receive-fn nic) nic)))
+  (let* ((q (nic/rx nic)) (element (%virtqueue-next-used q)))
     (when element
       (let* ((descriptor (car element))
              (length (max 0 (- (cdr element) +net-header+)))
-             (start (+ (virtqueue-buffers q) (* descriptor +net-buffer+) +net-header+))
+             (start (+ (virtqueue/buffers q) (* descriptor +net-buffer+) +net-header+))
              (frame (make-array length :element-type '(unsigned-byte 8))))
         (dotimes (i length) (setf (aref frame i) (%mem-ref8 (+ start i))))
         (%virtqueue-publish q descriptor)                       ; the buffer goes back to the device
@@ -285,15 +287,15 @@ send result; the virtio path returns T on completion or NIL after a second."
 (defun %nic-send-1 (nic frame)
   "Delegate FRAME to NIC's send function if present. Otherwise prepend a zeroed virtio header,
 publish the transmit descriptor and poll for completion for up to a second."
-  (when (nic-send-fn nic) (return-from %nic-send-1 (funcall (nic-send-fn nic) nic frame)))
-  (let* ((q (nic-tx nic))
-         (descriptor (mod (virtqueue-avail q) (virtqueue-size q)))
-         (buffer (+ (virtqueue-buffers q) (* descriptor +net-buffer+)))
+  (when (nic/send-fn nic) (return-from %nic-send-1 (funcall (nic/send-fn nic) nic frame)))
+  (let* ((q (nic/tx nic))
+         (descriptor (mod (virtqueue/avail q) (virtqueue/size q)))
+         (buffer (+ (virtqueue/buffers q) (* descriptor +net-buffer+)))
          (length (length frame)))
     (when (> length (- +net-buffer+ +net-header+)) (error "Frame of ~D bytes is too long." length))
     (dotimes (i +net-header+) (%mem-set8 (+ buffer i) 0))
     (dotimes (i length) (%mem-set8 (+ buffer +net-header+ i) (aref frame i)))
-    (%mem-set32 (+ (virtqueue-page q) (* 16 descriptor) 8) (+ +net-header+ length))
+    (%mem-set32 (+ (virtqueue/page q) (* 16 descriptor) 8) (+ +net-header+ length))
     (%virtqueue-publish q descriptor)
     (%virtqueue-kick q)
     (let ((deadline (+ (get-internal-real-time) 1000)))
@@ -352,28 +354,29 @@ interface has an IPv6 address."
 
 ;;; ---- the interface: the NIC and its addresses
 
-(defstruct (network-interface (:constructor make-interface (nic mac address netmask gateway dns)))
+(defstruct (network-interface (:conc-name network-interface/) (:predicate network-interface?)
+                              (:constructor make-interface (nic mac address netmask gateway dns)))
   "IPv4 configuration and protocol state for one adapter. The interface lock protects the
 ARP cache, pending replies, UDP queues, TCP connections and listeners."
-  nic mac address netmask gateway dns
+  (nic nil :read-only t) (mac nil :read-only t) address netmask gateway dns
   (ip6-link-local 0)                    ; the fe80::/64 address (net6.lisp), or 0 while IPv6 is off
   (ip6-global 0)                        ; the address SLAAC made from a router's prefix, or 0
   (ip6-prefix 0)                        ; that prefix (a /64) as an IPv6 address
   (ip6-router 0)                        ; the default router's link-local address, or 0
   (ip6-dns 0)                           ; the first recursive DNS server a router advertised, or 0
-  (ip6-neighbors (make-hash-table))     ; IPv6 address -> MAC address (the neighbor cache)
+  (ip6-neighbors (make-hash-table) :read-only t)     ; IPv6 address -> MAC address (the neighbor cache)
   (ip6-dad-failed nil)                  ; true when another node answered our duplicate address detection
-  (arp (make-hash-table))               ; IPv4 address -> MAC address
+  (arp (make-hash-table) :read-only t)               ; IPv4 address -> MAC address
   (echo-replies '())                    ; (identifier sequence time) of echo replies not yet claimed
   (ip-id 0)
-  (udp (make-hash-table))               ; local UDP port -> datagrams queued, (data source port) each
+  (udp (make-hash-table) :read-only t)               ; local UDP port -> datagrams queued, (data source port) each
   (next-port 0)                         ; the last ephemeral port given out
-  (dns-cache (make-hash-table :test 'equal))   ; lower-case name -> (address expiry-time)
+  (dns-cache (make-hash-table :test 'equal) :read-only t)   ; lower-case name -> (address expiry-time)
   (lease nil)                           ; the DHCP lease in seconds, or NIL for a static address
   (tcp '())                             ; the TCP connections (TCB) not yet closed
   (listeners '())                       ; the listening TCP ports (TCP-LISTENER-STATE)
   (frames-in 0) (frames-out 0)
-  (lock (make-mutex :name "network")))  ; held by whoever changes the stack's state (CALL-WITH-NET)
+  (lock (make-mutex :name "network") :read-only t))  ; held by whoever changes the stack's state (CALL-WITH-NET)
 
 (defvar *interface* nil "The network interface once NETWORK-START has found one, else NIL.")
 
@@ -406,28 +409,28 @@ device or no address could be configured within DHCP-TIMEOUT seconds."
     (when (stringp nic)
       (format t "~&DJOS: network: ~A~%" nic)
       (return-from network-start nil))
-    (let ((interface (make-interface nic (nic-mac nic) 0 0 0 0)))
+    (let ((interface (make-interface nic (nic/mac nic) 0 0 0 0)))
       (setq *interface* interface)
-      (format t "~&DJOS: network: ~A, MAC ~A~%" (nic-name nic) (mac-address-string (nic-mac nic)))
+      (format t "~&DJOS: network: ~A, MAC ~A~%" (nic/name nic) (mac-address-string (nic/mac nic)))
       (when ipv6 (ipv6-start interface))
       (cond (address
-             (setf (network-interface-address interface) (ip-designator address)
-                   (network-interface-netmask interface) (ip-designator netmask)
-                   (network-interface-gateway interface) (if gateway (ip-designator gateway) 0)
-                   (network-interface-dns interface) (if dns (ip-designator dns) 0)))
+             (setf (network-interface/address interface) (ip-designator address)
+                   (network-interface/netmask interface) (ip-designator netmask)
+                   (network-interface/gateway interface) (if gateway (ip-designator gateway) 0)
+                   (network-interface/dns interface) (if dns (ip-designator dns) 0)))
             ((not (dhcp interface dhcp-timeout))
-             (cond ((plusp (network-interface-ip6-global interface))
+             (cond ((plusp (network-interface/ip6-global interface))
                     (write-line "DJOS: network: no answer from DHCP: IPv6 only"))
                    (t (write-line "DJOS: network: no answer from DHCP")
                       (return-from network-start nil)))))
-      (when (plusp (network-interface-address interface))
+      (when (plusp (network-interface/address interface))
         (format t "~&DJOS: network: address ~A~A, netmask ~A, gateway ~A, DNS ~A~%"
-                (ip-address-string (network-interface-address interface)) (if address "" " (DHCP)")
-                (ip-address-string (network-interface-netmask interface)) (ip-address-string (network-interface-gateway interface))
-                (ip-address-string (network-interface-dns interface))))
-      (if (plusp (network-interface-address interface))
-          (ip-address-string (network-interface-address interface))
-          (ip-address-string (network-interface-ip6-global interface))))))
+                (ip-address-string (network-interface/address interface)) (if address "" " (DHCP)")
+                (ip-address-string (network-interface/netmask interface)) (ip-address-string (network-interface/gateway interface))
+                (ip-address-string (network-interface/dns interface))))
+      (if (plusp (network-interface/address interface))
+          (ip-address-string (network-interface/address interface))
+          (ip-address-string (network-interface/ip6-global interface))))))
 
 ;;; ---- Ethernet
 
@@ -440,23 +443,23 @@ device or no address could be configured within DHCP-TIMEOUT seconds."
 outgoing frame and transmit it to DESTINATION."
   (let ((frame (make-array (max 60 (+ 14 (length payload))) :element-type '(unsigned-byte 8) :initial-element 0)))
     (put-be48 frame 0 destination)
-    (put-be48 frame 6 (network-interface-mac interface))
+    (put-be48 frame 6 (network-interface/mac interface))
     (put-be16 frame 12 type)
     (replace frame payload :start1 14)
-    (incf (network-interface-frames-out interface))
-    (nic-send (network-interface-nic interface) frame)))
+    (incf (network-interface/frames-out interface))
+    (nic-send (network-interface/nic interface) frame)))
 
 (defun net-poll (&optional (interface (current-interface)))
   "Takes every frame the device has received and handles it; the number of frames."
   (call-with-net interface (lambda ()
     (let ((count 0))
-      (do ((frame (nic-receive (network-interface-nic interface)) (nic-receive (network-interface-nic interface))))
+      (do ((frame (nic-receive (network-interface/nic interface)) (nic-receive (network-interface/nic interface))))
           ((null frame) count)
         (incf count)
-        (incf (network-interface-frames-in interface))
+        (incf (network-interface/frames-in interface))
         (when (>= (length frame) 14)
           (let ((destination (be48 frame 0)))
-            (when (or (= destination (network-interface-mac interface)) (= destination +broadcast-mac+)
+            (when (or (= destination (network-interface/mac interface)) (= destination +broadcast-mac+)
                       (= (ash destination -32) #x3333))         ; IPv6 multicast (net6.lisp)
               (case (be16 frame 12)
                 (#x0806 (%arp-receive interface frame))
@@ -467,8 +470,8 @@ outgoing frame and transmit it to DESTINATION."
   "Calls FUNCTION holding the lock of INTERFACE (D104), which this thread may hold already.  Every
 function that reads or changes the stack's state (the NIC's queues, ARP, UDP ports, connections,
 listeners) runs under it; NET-WAIT lets it go while the thread blocks."
-  (let ((lock (network-interface-lock interface)))
-    (if (holding-mutex-p lock)
+  (let ((lock (network-interface/lock interface)))
+    (if (holding-mutex? lock)
         (funcall function)
         (progn (grab-mutex lock)
                (unwind-protect (funcall function) (release-mutex lock))))))
@@ -481,9 +484,9 @@ the interface's lock, and lets the lock go while it blocks (even when the caller
 other threads' connections go on meanwhile); it returns with the lock as the caller had it.  The
 runlight shows I."
   (let* ((deadline (+ (get-internal-real-time) timeout-ms))
-         (word (nic-wait-word (network-interface-nic interface)))
-         (lock (network-interface-lock interface))
-         (held (holding-mutex-p lock))
+         (word (nic/wait-word (network-interface/nic interface)))
+         (lock (network-interface/lock interface))
+         (held (holding-mutex? lock))
          (have held))
     (call-with-runlight
      2 (lambda ()
@@ -514,7 +517,7 @@ Ethernet address DESTINATION."
   (let ((p (make-array 28 :element-type '(unsigned-byte 8))))
     (put-be16 p 0 1) (put-be16 p 2 +ethertype-ip+) (setf (aref p 4) 6 (aref p 5) 4)
     (put-be16 p 6 operation)
-    (put-be48 p 8 (network-interface-mac interface)) (put-be32 p 14 (network-interface-address interface))
+    (put-be48 p 8 (network-interface/mac interface)) (put-be32 p 14 (network-interface/address interface))
     (put-be48 p 18 target-mac) (put-be32 p 24 target-ip)
     (%ethernet-send interface destination +ethertype-arp+ p)))
 
@@ -524,15 +527,15 @@ requests directly."
   (when (and (>= (length frame) 42) (= (be16 frame 14) 1) (= (be16 frame 16) +ethertype-ip+))
     (let ((operation (be16 frame 20))
           (sender-mac (be48 frame 22)) (sender-ip (be32 frame 28)) (target-ip (be32 frame 38)))
-      (when (= target-ip (network-interface-address interface))
-        (setf (gethash sender-ip (network-interface-arp interface)) sender-mac)
+      (when (= target-ip (network-interface/address interface))
+        (setf (gethash sender-ip (network-interface/arp interface)) sender-mac)
         (when (= operation 1)                                   ; a request for our address: reply
           (%arp-send interface 2 sender-mac sender-ip sender-mac))))))
 
 (defun arp-resolve (ip &key (timeout 3))
   "The MAC address of the host at IP on the local network (an integer), or NIL after TIMEOUT seconds."
   (call-with-net (current-interface) (lambda ()
-    (let* ((interface (current-interface)) (ip (ip-designator ip)) (table (network-interface-arp interface)))
+    (let* ((interface (current-interface)) (ip (ip-designator ip)) (table (network-interface/arp interface)))
       (or (gethash ip table)
           (let ((deadline (+ (get-internal-real-time) (* 1000 timeout))))
             (do () (nil)
@@ -551,17 +554,17 @@ requests directly."
 (defun ip-next-hop (interface destination)
   "Return DESTINATION for a host on the local subnet or the interface gateway for an off-link
 host."
-  (let ((mask (network-interface-netmask interface)))
-    (if (= (logand destination mask) (logand (network-interface-address interface) mask))
+  (let ((mask (network-interface/netmask interface)))
+    (if (= (logand destination mask) (logand (network-interface/address interface) mask))
         destination
-        (network-interface-gateway interface))))
+        (network-interface/gateway interface))))
 
 (defun ip-source-address (interface destination)
   "The address of INTERFACE to send from when talking to DESTINATION: the IPv4 address, or for an
 IPv6 destination the link-local or global address that fits its scope (net6.lisp)."
   (if (ipv6-address? destination)
       (ip6-source-address interface destination)
-      (network-interface-address interface)))
+      (network-interface/address interface)))
 
 (defun %ip-send (interface destination protocol payload)
   "Sends PAYLOAD to DESTINATION in one IP datagram (IPv6, net6.lisp, when DESTINATION is an IPv6
@@ -577,10 +580,10 @@ The limited broadcast address 255.255.255.255 goes to every host on the link."
              (p (make-array length :element-type '(unsigned-byte 8) :initial-element 0)))
         (setf (aref p 0) #x45)
         (put-be16 p 2 length)
-        (put-be16 p 4 (setf (network-interface-ip-id interface) (logand (+ (network-interface-ip-id interface) 1) #xFFFF)))
+        (put-be16 p 4 (setf (network-interface/ip-id interface) (logand (+ (network-interface/ip-id interface) 1) #xFFFF)))
         (put-be16 p 6 #x4000)                                     ; don't fragment
         (setf (aref p 8) 64 (aref p 9) protocol)
-        (put-be32 p 12 (network-interface-address interface))
+        (put-be32 p 12 (network-interface/address interface))
         (put-be32 p 16 destination)
         (put-be16 p 10 (internet-checksum p 0 20))
         (replace p payload :start1 20)
@@ -597,7 +600,7 @@ to ICMP, TCP or UDP."
                  (>= total header-length)
                  (zerop (internet-checksum frame 14 (+ 14 header-length)))
                  (zerop (logand (be16 frame 20) #x3FFF))      ; not a fragment
-                 (ip-for-us-p interface destination))
+                 (ip-for-us? interface destination))
         (let ((source (be32 frame 26))
               (data (subseq frame (+ 14 header-length) (+ 14 total))))
           (case (aref frame 23)
@@ -605,10 +608,10 @@ to ICMP, TCP or UDP."
             (6 (%tcp-receive interface source destination data))
             (17 (%udp-receive interface source destination data))))))))
 
-(defun ip-for-us-p (interface destination)
+(defun ip-for-us? (interface destination)
   "True when a datagram to DESTINATION is ours: our address, a broadcast, or anything while we have no
 address yet (DHCP)."
-  (let ((address (network-interface-address interface)) (mask (network-interface-netmask interface)))
+  (let ((address (network-interface/address interface)) (mask (network-interface/netmask interface)))
     (or (zerop address)
         (= destination address)
         (= destination #xFFFFFFFF)
@@ -626,8 +629,9 @@ identifier, sequence and arrival time."
            (put-be16 reply 2 0)
            (put-be16 reply 2 (internet-checksum reply))
            (%ip-send interface source +ip-icmp+ reply)))
-      (0 (push (list source (be16 data 4) (be16 data 6) (get-internal-real-time))   ; echo reply
-               (network-interface-echo-replies interface))))))
+      (0 (setf (network-interface/echo-replies interface)
+               (cons (list source (be16 data 4) (be16 data 6) (get-internal-real-time))
+                     (network-interface/echo-replies interface)))))))
 
 (defun ping (host &key (count 3) (timeout 2))
   "Sends COUNT ICMP (ICMPv6 for an IPv6 destination) echo requests to HOST (a host name, or an IPv4 or IPv6 address as a string or an integer), a second
@@ -652,10 +656,10 @@ received."
               (let ((reply (net-wait (lambda ()
                                         (find-if (lambda (r) (and (= (first r) destination) (= (second r) identifier)
                                                                   (= (third r) sequence)))
-                                                 (network-interface-echo-replies interface)))
+                                                 (network-interface/echo-replies interface)))
                                       (* 1000 timeout) interface)))
                 (cond (reply
-                       (setf (network-interface-echo-replies interface) (remove reply (network-interface-echo-replies interface)))
+                       (setf (network-interface/echo-replies interface) (remove reply (network-interface/echo-replies interface)))
                        (incf received)
                        (format t "~&~D bytes from ~A: icmp_seq=~D time=~D ms~%" (length request)
                                (ip-address-string destination) sequence (- (fourth reply) sent)))
@@ -696,14 +700,14 @@ first LENGTH bytes of SEGMENT: what UDP and TCP put in their checksum fields (0 
 (defun udp-open (&optional port)
   "Opens the local UDP PORT, or else a free ephemeral port, for UDP-RECEIVE; returns the port."
   (call-with-net (current-interface) (lambda ()
-    (let* ((interface (current-interface)) (table (network-interface-udp interface)))
+    (let* ((interface (current-interface)) (table (network-interface/udp interface)))
       (unless port
         (do () (nil)
-          (let ((next (network-interface-next-port interface)))
+          (let ((next (network-interface/next-port interface)))
             (setq next (if (or (< next 49152) (>= next 65535))
                            (+ 49152 (mod (get-internal-real-time) 1000))
                            (+ next 1)))
-            (setf (network-interface-next-port interface) next)
+            (setf (network-interface/next-port interface) next)
             (unless (nth-value 1 (gethash next table))
               (return (setq port next))))))
       (when (nth-value 1 (gethash port table)) (error "UDP port ~D is already open." port))
@@ -713,7 +717,7 @@ first LENGTH bytes of SEGMENT: what UDP and TCP put in their checksum fields (0 
 (defun udp-close (port)
   "Closes the local UDP PORT; datagrams still queued for it are dropped."
   (call-with-net (current-interface) (lambda ()
-    (remhash port (network-interface-udp (current-interface)))
+    (remhash port (network-interface/udp (current-interface)))
     nil)))
 
 (defun udp-send (destination destination-port data &key source-port)
@@ -740,7 +744,7 @@ the destination port is open."
       (when (and (<= 8 length (length segment))
                  (or (zerop checksum)                  ; the sender computed none
                      (zerop (pseudo-checksum source destination +ip-udp+ segment length))))
-        (let* ((table (network-interface-udp interface)) (port (be16 segment 2)))
+        (let* ((table (network-interface/udp interface)) (port (be16 segment 2)))
           (multiple-value-bind (queue open) (gethash port table)
             (when open                                  ; datagrams to closed ports are dropped
               (setf (gethash port table)
@@ -750,7 +754,7 @@ the destination port is open."
   "The next datagram received on the open local PORT, waiting up to TIMEOUT seconds: its data (a
 byte vector), source address and source port as three values, or NIL on timeout."
   (call-with-net (current-interface) (lambda ()
-    (let* ((interface (current-interface)) (table (network-interface-udp interface)))
+    (let* ((interface (current-interface)) (table (network-interface/udp interface)))
       (unless (nth-value 1 (gethash port table)) (error "UDP port ~D is not open." port))
       (if (net-wait (lambda () (gethash port table)) (round (* 1000 timeout)) interface)
           (let ((datagram (pop (gethash port table))))
@@ -771,7 +775,7 @@ optional requested address and server identifier."
     (setf (aref m 0) 1 (aref m 1) 1 (aref m 2) 6)        ; BOOTREQUEST, Ethernet
     (put-be32 m 4 xid)
     (put-be16 m 10 #x8000)                                  ; broadcast the reply: we have no address
-    (put-be48 m 28 (network-interface-mac interface))
+    (put-be48 m 28 (network-interface/mac interface))
     (put-be32 m 236 #x63825363)                             ; the magic cookie
     (replace m options :start1 240)
     m))
@@ -809,10 +813,10 @@ absent or too short."
 
 (defun dhcp (interface timeout)
   "Configures INTERFACE by DHCP within TIMEOUT seconds; true on success."
-  (setf (network-interface-address interface) 0)
+  (setf (network-interface/address interface) 0)
   (let ((port (progn (udp-close 68) (udp-open 68)))
         (deadline (+ (get-internal-real-time) (* 1000 timeout)))
-        (xid (logand (+ (read-tsc) (network-interface-mac interface)) #xFFFFFFFF)))
+        (xid (logand (+ (read-tsc) (network-interface/mac interface)) #xFFFFFFFF)))
     (unwind-protect
          (do () (nil)
            (when (>= (get-internal-real-time) deadline) (return nil))
@@ -823,11 +827,11 @@ absent or too short."
                         (ack (dhcp-exchange interface port xid 3 address server 2000))
                         (ack-options (second ack)))
                    (when (and ack (eql (aref (or (cdr (assoc 53 ack-options)) #(0)) 0) 5))
-                     (setf (network-interface-address interface) (first ack)
-                           (network-interface-netmask interface) (or (dhcp-option32 ack-options 1) #xFFFFFF00)
-                           (network-interface-gateway interface) (or (dhcp-option32 ack-options 3) 0)
-                           (network-interface-dns interface) (or (dhcp-option32 ack-options 6) 0)
-                           (network-interface-lease interface) (dhcp-option32 ack-options 51))
+                     (setf (network-interface/address interface) (first ack)
+                           (network-interface/netmask interface) (or (dhcp-option32 ack-options 1) #xFFFFFF00)
+                           (network-interface/gateway interface) (or (dhcp-option32 ack-options 3) 0)
+                           (network-interface/dns interface) (or (dhcp-option32 ack-options 6) 0)
+                           (network-interface/lease interface) (dhcp-option32 ack-options 51))
                      (return t)))))
              (setq xid (logand (+ xid 1) #xFFFFFFFF))))
       (udp-close port))))
@@ -901,13 +905,13 @@ value) or no server answers (:NO-ANSWER)."
     (let* ((interface (current-interface))
            (host (string-downcase (string-right-trim "." name)))
            (key (if (= type 28) (format nil "6:~A" host) host))
-           (cached (and (null server) (gethash key (network-interface-dns-cache interface)))))
+           (cached (and (null server) (gethash key (network-interface/dns-cache interface)))))
       (when (and cached (< (get-internal-real-time) (second cached)))
         (return-from resolve-host (values (first (first cached)) (first cached))))
       (let ((server (cond (server (ip-designator server))
-                          ((and (zerop (network-interface-dns interface)) (plusp (network-interface-ip6-dns interface)))
-                           (network-interface-ip6-dns interface))
-                          (t (network-interface-dns interface))))
+                          ((and (zerop (network-interface/dns interface)) (plusp (network-interface/ip6-dns interface)))
+                           (network-interface/ip6-dns interface))
+                          (t (network-interface/dns interface))))
             (local (udp-open)))
         (when (zerop server) (udp-close local) (error "No DNS server is configured."))
         (unwind-protect
@@ -922,7 +926,7 @@ value) or no server answers (:NO-ANSWER)."
                        (when rcode                        ; the reply to this query
                          (when (or (/= rcode 0) (null addresses))
                            (return-from resolve-host (values nil :not-found)))
-                         (setf (gethash key (network-interface-dns-cache interface))
+                         (setf (gethash key (network-interface/dns-cache interface))
                                (list addresses (+ (get-internal-real-time) (* 1000 (max 1 ttl)))))
                          (return-from resolve-host (values (first addresses) addresses))))))))
           (udp-close local)))))))
@@ -959,10 +963,12 @@ the 32-bit range."
   "Return true for equal TCP sequence numbers or when A precedes B in wraparound order."
   (or (= a b) (seq< a b)))
 
-(defstruct (tcb (:constructor make-tcb (interface local-port remote remote-port)))
+(defstruct (tcb (:conc-name tcb/)
+                (:predicate tcb?) (:constructor make-tcb (interface local-port remote remote-port)))
   "Control block for a TCP connection between a local port and a remote IPv4 address and port.
 It tracks sequence numbers, windows, unread bytes and segments awaiting acknowledgment or retransmission."
-  interface local-port remote remote-port
+  (interface nil :read-only t) (local-port nil :read-only t) (remote nil :read-only t)
+  (remote-port nil :read-only t)
   (local 0)             ; our address on this connection (the one the peer sent to, or the one we chose)
   (state :closed)       ; :syn-sent :syn-received :established :fin-wait :close-wait :closing :closed
   (listener nil)        ; the TCP-LISTENER-STATE of a connection not yet accepted, else NIL
@@ -981,46 +987,46 @@ It tracks sequence numbers, windows, unread bytes and segments awaiting acknowle
 
 (defun tcp-window (tcb)
   "Return the remaining receive buffer capacity in bytes for TCB, bounded below by zero."
-  (max 0 (- +tcp-buffer+ (tcb-buffered tcb))))
+  (max 0 (- +tcp-buffer+ (tcb/buffered tcb))))
 
 (defun %tcp-output (tcb flags seq data &optional options)
   "Sends one segment of TCB: FLAGS, sequence number SEQ, DATA (bytes) and OPTIONS (bytes, a multiple
 of 4); it acknowledges RCV-NXT whenever FLAGS has ACK."
-  (let* ((interface (tcb-interface tcb))
+  (let* ((interface (tcb/interface tcb))
          (header (+ 20 (length options)))
          (segment (make-array (+ header (length data)) :element-type '(unsigned-byte 8) :initial-element 0))
          (window (tcp-window tcb)))
-    (put-be16 segment 0 (tcb-local-port tcb))
-    (put-be16 segment 2 (tcb-remote-port tcb))
+    (put-be16 segment 0 (tcb/local-port tcb))
+    (put-be16 segment 2 (tcb/remote-port tcb))
     (put-be32 segment 4 seq)
-    (when (logtest flags +tcp-ack+) (put-be32 segment 8 (tcb-rcv-nxt tcb)))
+    (when (logtest flags +tcp-ack+) (put-be32 segment 8 (tcb/rcv-nxt tcb)))
     (put-be16 segment 12 (logior (ash (/ header 4) 12) flags))
     (put-be16 segment 14 window)
     (replace segment options :start1 20)
     (replace segment data :start1 header)
-    (put-be16 segment 16 (pseudo-checksum (tcb-local tcb) (tcb-remote tcb) +ip-tcp+ segment))
-    (setf (tcb-advertised tcb) window)
-    (%ip-send interface (tcb-remote tcb) +ip-tcp+ segment)))
+    (put-be16 segment 16 (pseudo-checksum (tcb/local tcb) (tcb/remote tcb) +ip-tcp+ segment))
+    (setf (tcb/advertised tcb) window)
+    (%ip-send interface (tcb/remote tcb) +ip-tcp+ segment)))
 
 (defun %tcp-transmit (tcb flags data &optional options)
   "Sends a segment of new data (or SYN or FIN) at SND-NXT, keeping it for retransmission."
-  (let* ((seq (tcb-snd-nxt tcb))
+  (let* ((seq (tcb/snd-nxt tcb))
          (length (+ (length data) (if (logtest flags +tcp-syn+) 1 0) (if (logtest flags +tcp-fin+) 1 0))))
-    (setf (tcb-unacked tcb)
-          (append (tcb-unacked tcb) (list (list seq flags data options (get-internal-real-time) 0))))
-    (setf (tcb-snd-nxt tcb) (seq+ seq length))
+    (setf (tcb/unacked tcb)
+          (append (tcb/unacked tcb) (list (list seq flags data options (get-internal-real-time) 0))))
+    (setf (tcb/snd-nxt tcb) (seq+ seq length))
     (%tcp-output tcb flags seq data options)))
 
 (defun %tcp-ack (tcb)
   "Sends a bare acknowledgment: RCV-NXT and the window."
-  (%tcp-output tcb +tcp-ack+ (tcb-snd-nxt tcb) #()))
+  (%tcp-output tcb +tcp-ack+ (tcb/snd-nxt tcb) #()))
 
 (defun %tcp-end (tcb error)
   "Ends TCB: forgets it, and records ERROR (NIL for an orderly close)."
-  (setf (tcb-state tcb) :closed)
-  (when error (setf (tcb-error tcb) error))
-  (let ((interface (tcb-interface tcb)))
-    (setf (network-interface-tcp interface) (remove tcb (network-interface-tcp interface)))))
+  (setf (tcb/state tcb) :closed)
+  (when error (setf (tcb/error tcb) error))
+  (let ((interface (tcb/interface tcb)))
+    (setf (network-interface/tcp interface) (remove tcb (network-interface/tcp interface)))))
 
 (defun %tcp-reset-reply (interface source destination segment flags seq ack length)
   "Answers a segment that belongs to no connection with RST (unless it is itself a RST)."
@@ -1057,18 +1063,18 @@ an initial SYN to its listener or apply the reset reply rules."
            (window (be16 segment 14))
            (data (if (<= 20 header (length segment)) (subseq segment header) #()))
            (length (+ (length data) (if (logtest flags +tcp-syn+) 1 0) (if (logtest flags +tcp-fin+) 1 0)))
-           (tcb (find-if (lambda (c) (and (= (tcb-local-port c) port) (= (tcb-remote c) source)
-                                          (= (tcb-remote-port c) source-port)))
-                         (network-interface-tcp interface))))
+           (tcb (find-if (lambda (c) (and (= (tcb/local-port c) port) (= (tcb/remote c) source)
+                                          (= (tcb/remote-port c) source-port)))
+                         (network-interface/tcp interface))))
       (cond ((< header 20))
             ((null tcb)
              (let ((listener (and (= (logand flags (logior +tcp-syn+ +tcp-ack+ +tcp-rst+)) +tcp-syn+)
-                                  (find port (network-interface-listeners interface) :key #'tcp-listener-state-port))))
+                                  (find port (network-interface/listeners interface) :key #'tcp-listener-state/port))))
                (if listener
                    (%tcp-listener-syn listener source source-port seq destination segment)
                    (%tcp-reset-reply interface source destination segment flags seq ack length))))
-            ((eq (tcb-state tcb) :syn-sent) (%tcp-syn-sent tcb flags seq ack window segment header))
-            ((eq (tcb-state tcb) :syn-received) (%tcp-syn-received tcb flags seq ack window data))
+            ((eq (tcb/state tcb) :syn-sent) (%tcp-syn-sent tcb flags seq ack window segment header))
+            ((eq (tcb/state tcb) :syn-received) (%tcp-syn-received tcb flags seq ack window data))
             (t (%tcp-synchronized tcb flags seq ack window data))))))
 
 (defun tcp-max-mss (remote)
@@ -1081,33 +1087,34 @@ an initial SYN to its listener or apply the reset reply rules."
     (setf (aref o 0) 2 (aref o 1) 4 (aref o 2) (ash mss -8) (aref o 3) (logand mss 255))
     o))
 
-(defstruct (tcp-listener-state (:constructor make-listener (interface port backlog)))
+(defstruct (tcp-listener-state (:conc-name tcp-listener-state/) (:predicate tcp-listener-state?)
+                               (:constructor make-listener (interface port backlog)))
   "A listening TCP port. BACKLOG limits the combined number of half-open connections and established connections
 waiting for TCP-ACCEPT; only the latter enter the FIFO queue."
-  interface port backlog
+  (interface nil :read-only t) (port nil :read-only t) (backlog nil :read-only t)
   (queue '())           ; connections established and not yet accepted, oldest first
   (open t))
 
 (defun listener-waiting (listener)
   "The connections of LISTENER not yet accepted: half-open, or queued."
-  (count listener (network-interface-tcp (tcp-listener-state-interface listener)) :key #'tcb-listener))
+  (count listener (network-interface/tcp (tcp-listener-state/interface listener)) :key #'tcb/listener))
 
 (defun %tcp-listener-syn (listener source source-port seq destination segment)
   "A SYN from SOURCE to DESTINATION (our address) at the port of LISTENER: a new connection in SYN-RECEIVED that answers SYN-ACK, unless
 BACKLOG connections already wait (then the SYN is dropped and the peer tries again)."
-  (when (< (listener-waiting listener) (tcp-listener-state-backlog listener))
-    (let* ((interface (tcp-listener-state-interface listener))
-           (tcb (make-tcb interface (tcp-listener-state-port listener) source source-port))
+  (when (< (listener-waiting listener) (tcp-listener-state/backlog listener))
+    (let* ((interface (tcp-listener-state/interface listener))
+           (tcb (make-tcb interface (tcp-listener-state/port listener) source source-port))
            (header (* 4 (ash (aref segment 12) -4)))
            (iss (logand (* 4 (read-tsc)) #xFFFFFFFF)))
-      (setf (tcb-listener tcb) listener
-            (tcb-local tcb) destination
-            (tcb-state tcb) :syn-received
-            (tcb-snd-una tcb) iss (tcb-snd-nxt tcb) iss
-            (tcb-rcv-nxt tcb) (seq+ seq 1)
-            (tcb-snd-wnd tcb) (be16 segment 14)
-            (tcb-mss tcb) (min (tcp-max-mss source) (or (tcp-mss-option segment header) 536)))
-      (push tcb (network-interface-tcp interface))
+      (setf (tcb/listener tcb) listener
+            (tcb/local tcb) destination
+            (tcb/state tcb) :syn-received
+            (tcb/snd-una tcb) iss (tcb/snd-nxt tcb) iss
+            (tcb/rcv-nxt tcb) (seq+ seq 1)
+            (tcb/snd-wnd tcb) (be16 segment 14)
+            (tcb/mss tcb) (min (tcp-max-mss source) (or (tcp-mss-option segment header) 536)))
+      (setf (network-interface/tcp interface) (cons tcb (network-interface/tcp interface)))
       (%tcp-transmit tcb (logior +tcp-syn+ +tcp-ack+) #() (tcp-mss-octets source)))))
 
 (defun %tcp-syn-received (tcb flags seq ack window data)
@@ -1115,38 +1122,38 @@ BACKLOG connections already wait (then the SYN is dropped and the peer tries aga
 acceptance and process any accompanying data."
   (cond ((logtest flags +tcp-rst+)
          ;; the peer gave up: forget the connection (the listener goes on)
-         (when (seq<= (tcb-rcv-nxt tcb) seq) (%tcp-end tcb nil)))
+         (when (seq<= (tcb/rcv-nxt tcb) seq) (%tcp-end tcb nil)))
         ((logtest flags +tcp-syn+)
          ;; the SYN again: our SYN-ACK was lost
-         (when (= (seq+ seq 1) (tcb-rcv-nxt tcb))
-           (%tcp-output tcb (logior +tcp-syn+ +tcp-ack+) (tcb-snd-una tcb) #() (tcp-mss-octets (tcb-remote tcb)))))
+         (when (= (seq+ seq 1) (tcb/rcv-nxt tcb))
+           (%tcp-output tcb (logior +tcp-syn+ +tcp-ack+) (tcb/snd-una tcb) #() (tcp-mss-octets (tcb/remote tcb)))))
         ((not (logtest flags +tcp-ack+)))
-        ((/= ack (tcb-snd-nxt tcb))
+        ((/= ack (tcb/snd-nxt tcb))
          (%tcp-output tcb +tcp-rst+ ack #()))
         (t
          ;; established: queued for TCP-ACCEPT, then the segment's data and FIN as in any state
-         (let ((listener (tcb-listener tcb)))
-           (setf (tcb-state tcb) :established (tcb-snd-wnd tcb) window)
-           (setf (tcp-listener-state-queue listener) (append (tcp-listener-state-queue listener) (list tcb)))
+         (let ((listener (tcb/listener tcb)))
+           (setf (tcb/state tcb) :established (tcb/snd-wnd tcb) window)
+           (setf (tcp-listener-state/queue listener) (append (tcp-listener-state/queue listener) (list tcb)))
            (%tcp-synchronized tcb flags seq ack window data)))))
 
 (defun %tcp-syn-sent (tcb flags seq ack window segment header)
   "Process the reply to an active open, checking the acknowledgment and handling refusal or
 completing the handshake with the peer's window and MSS."
-  (let ((acceptable (and (logtest flags +tcp-ack+) (= ack (tcb-snd-nxt tcb)))))
+  (let ((acceptable (and (logtest flags +tcp-ack+) (= ack (tcb/snd-nxt tcb)))))
     (cond ((and (logtest flags +tcp-ack+) (not acceptable))
            (unless (logtest flags +tcp-rst+)
              (%tcp-output tcb +tcp-rst+ ack #())))
           ((logtest flags +tcp-rst+)
            (when acceptable (%tcp-end tcb :refused)))
           ((and (logtest flags +tcp-syn+) acceptable)
-           (setf (tcb-rcv-nxt tcb) (seq+ seq 1)
-                 (tcb-snd-una tcb) ack
-                 (tcb-unacked tcb) '()
-                 (tcb-snd-wnd tcb) window
-                 (tcb-mss tcb) (min (tcp-max-mss (tcb-remote tcb)) (or (tcp-mss-option segment header) 536))
-                 (tcb-rto tcb) 1000
-                 (tcb-state tcb) :established)
+           (setf (tcb/rcv-nxt tcb) (seq+ seq 1)
+                 (tcb/snd-una tcb) ack
+                 (tcb/unacked tcb) '()
+                 (tcb/snd-wnd tcb) window
+                 (tcb/mss tcb) (min (tcp-max-mss (tcb/remote tcb)) (or (tcp-mss-option segment header) 536))
+                 (tcb/rto tcb) 1000
+                 (tcb/state tcb) :established)
            (%tcp-ack tcb)))))
 
 (defun %tcp-synchronized (tcb flags seq ack window data)
@@ -1155,83 +1162,83 @@ incoming data and FIN before updating the connection state."
   (cond
     ((logtest flags +tcp-rst+)
      ;; a reset counts if it lies in the window
-     (when (seq<= (tcb-rcv-nxt tcb) seq) (%tcp-end tcb :reset)))
+     (when (seq<= (tcb/rcv-nxt tcb) seq) (%tcp-end tcb :reset)))
     ((logtest flags +tcp-syn+)
      (%tcp-ack tcb))                     ; a SYN-ACK again: our ACK was lost
     ((not (logtest flags +tcp-ack+)))
     (t
      ;; the acknowledgment
-     (when (and (seq<= (tcb-snd-una tcb) ack) (seq<= ack (tcb-snd-nxt tcb)))
-       (when (seq< (tcb-snd-una tcb) ack)
-         (setf (tcb-snd-una tcb) ack
-               (tcb-rto tcb) 1000
-               (tcb-unacked tcb)
+     (when (and (seq<= (tcb/snd-una tcb) ack) (seq<= ack (tcb/snd-nxt tcb)))
+       (when (seq< (tcb/snd-una tcb) ack)
+         (setf (tcb/snd-una tcb) ack
+               (tcb/rto tcb) 1000
+               (tcb/unacked tcb)
                (remove-if (lambda (u)
                             (let ((end (seq+ (first u) (+ (length (third u))
                                                             (if (logtest (second u) +tcp-syn+) 1 0)
                                                             (if (logtest (second u) +tcp-fin+) 1 0)))))
                               (seq<= end ack)))
-                          (tcb-unacked tcb))))
-       (setf (tcb-snd-wnd tcb) window))
+                          (tcb/unacked tcb))))
+       (setf (tcb/snd-wnd tcb) window))
      ;; the data, and the peer's FIN, taken in order
      (let ((fin (logtest flags +tcp-fin+)))
        (when (or (plusp (length data)) fin)
-         (let* ((rcv-nxt (tcb-rcv-nxt tcb))
+         (let* ((rcv-nxt (tcb/rcv-nxt tcb))
                 (skip (logand (- rcv-nxt seq) #xFFFFFFFF)))   ; bytes already received
-           (when (and (not (tcb-fin-received tcb)) (<= skip (length data)) (seq<= seq rcv-nxt))
+           (when (and (not (tcb/fin-received tcb)) (<= skip (length data)) (seq<= seq rcv-nxt))
              (let* ((room (tcp-window tcb))
                     (take (min room (- (length data) skip))))
                (when (plusp take)
-                 (setf (tcb-chunks tcb) (append (tcb-chunks tcb) (list (cons (subseq data skip (+ skip take)) 0)))
-                       (tcb-buffered tcb) (+ (tcb-buffered tcb) take)
-                       (tcb-rcv-nxt tcb) (seq+ rcv-nxt take)))
+                 (setf (tcb/chunks tcb) (append (tcb/chunks tcb) (list (cons (subseq data skip (+ skip take)) 0)))
+                       (tcb/buffered tcb) (+ (tcb/buffered tcb) take)
+                       (tcb/rcv-nxt tcb) (seq+ rcv-nxt take)))
                (when (and fin (= (+ skip take) (length data)))
-                 (setf (tcb-rcv-nxt tcb) (seq+ (tcb-rcv-nxt tcb) 1)
-                       (tcb-fin-received tcb) t))))
+                 (setf (tcb/rcv-nxt tcb) (seq+ (tcb/rcv-nxt tcb) 1)
+                       (tcb/fin-received tcb) t))))
            (%tcp-ack tcb))))
      (%tcp-update-state tcb))))
 
 (defun %tcp-update-state (tcb)
   "Recompute TCB's state from the close handshake unless it is already closed."
-  (unless (eq (tcb-state tcb) :closed)
+  (unless (eq (tcb/state tcb) :closed)
     (%tcp-update-open-state tcb)))
 
 (defun %tcp-update-open-state (tcb)
   "Select the established or closing state from the FINs sent, acknowledged and received, ending
 TCB once both sides have finished."
-  (let ((fin-acked (and (tcb-fin-sent tcb) (= (tcb-snd-una tcb) (tcb-snd-nxt tcb)))))
-    (cond ((and fin-acked (tcb-fin-received tcb)) (%tcp-end tcb nil))
-          ((tcb-fin-sent tcb) (setf (tcb-state tcb) (if (tcb-fin-received tcb) :closing :fin-wait)))
-          ((tcb-fin-received tcb) (setf (tcb-state tcb) :close-wait))
-          (t (setf (tcb-state tcb) :established)))))
+  (let ((fin-acked (and (tcb/fin-sent tcb) (= (tcb/snd-una tcb) (tcb/snd-nxt tcb)))))
+    (cond ((and fin-acked (tcb/fin-received tcb)) (%tcp-end tcb nil))
+          ((tcb/fin-sent tcb) (setf (tcb/state tcb) (if (tcb/fin-received tcb) :closing :fin-wait)))
+          ((tcb/fin-received tcb) (setf (tcb/state tcb) :close-wait))
+          (t (setf (tcb/state tcb) :established)))))
 
 (defun %tcp-timers (interface)
   "Sends again the oldest unacknowledged segment of each connection whose timeout has passed; ends
 a connection after 8 tries."
-  (dolist (tcb (network-interface-tcp interface))
-    (let ((oldest (first (tcb-unacked tcb))))
-      (when (and oldest (> (- (get-internal-real-time) (fifth oldest)) (tcb-rto tcb)))
+  (dolist (tcb (network-interface/tcp interface))
+    (let ((oldest (first (tcb/unacked tcb))))
+      (when (and oldest (> (- (get-internal-real-time) (fifth oldest)) (tcb/rto tcb)))
         (if (>= (sixth oldest) 8)
             (%tcp-end tcb :timed-out)
             (destructuring-bind (seq flags data options sent tries) oldest
               (declare (ignore sent))
-              (setf (first (tcb-unacked tcb)) (list seq flags data options (get-internal-real-time) (+ tries 1))
-                    (tcb-rto tcb) (min 16000 (* 2 (tcb-rto tcb))))
+              (setf (first (tcb/unacked tcb)) (list seq flags data options (get-internal-real-time) (+ tries 1))
+                    (tcb/rto tcb) (min 16000 (* 2 (tcb/rto tcb))))
               (%tcp-output tcb flags seq data options)))))))
 
 (defun %tcp-local-port (interface)
   "Find an ephemeral local TCP port used by neither a connection nor a listener on INTERFACE."
   (let ((port (+ 49152 (mod (read-tsc) 16000))))
-    (do () ((not (or (find port (network-interface-tcp interface) :key #'tcb-local-port)
-                     (find port (network-interface-listeners interface) :key #'tcp-listener-state-port))))
+    (do () ((not (or (find port (network-interface/tcp interface) :key #'tcb/local-port)
+                     (find port (network-interface/listeners interface) :key #'tcp-listener-state/port))))
       (setq port (+ 49152 (mod (+ port 1) 16000))))
     port))
 
 (defun tcp-check (tcb)
   "Signal any recorded connection failure on TCB with the remote address, port and reason."
-  (let ((error (tcb-error tcb)))
+  (let ((error (tcb/error tcb)))
     (when error
-      (error "TCP connection to ~A:~D ~A." (ip-address-string (tcb-remote tcb)) (tcb-remote-port tcb)
+      (error "TCP connection to ~A:~D ~A." (ip-address-string (tcb/remote tcb)) (tcb/remote-port tcb)
              (case error (:refused "refused") (:reset "reset by the peer") (:timed-out "timed out")
                (t (string-downcase (string error))))))))
 
@@ -1242,12 +1249,12 @@ the connection, or an error if it is refused or not answered within TIMEOUT seco
     (let* ((interface (current-interface)) (remote (host-address host))
            (tcb (make-tcb interface (%tcp-local-port interface) remote port))
            (iss (logand (* 4 (read-tsc)) #xFFFFFFFF)))
-      (setf (tcb-snd-una tcb) iss (tcb-snd-nxt tcb) iss (tcb-state tcb) :syn-sent
-            (tcb-local tcb) (ip-source-address interface remote))
-      (push tcb (network-interface-tcp interface))
+      (setf (tcb/snd-una tcb) iss (tcb/snd-nxt tcb) iss (tcb/state tcb) :syn-sent
+            (tcb/local tcb) (ip-source-address interface remote))
+      (setf (network-interface/tcp interface) (cons tcb (network-interface/tcp interface)))
       (%tcp-transmit tcb +tcp-syn+ #() (tcp-mss-octets remote))
-      (net-wait (lambda () (not (eq (tcb-state tcb) :syn-sent))) (* 1000 timeout) interface)
-      (when (eq (tcb-state tcb) :syn-sent)
+      (net-wait (lambda () (not (eq (tcb/state tcb) :syn-sent))) (* 1000 timeout) interface)
+      (when (eq (tcb/state tcb) :syn-sent)
         (%tcp-end tcb :timed-out))
       (tcp-check tcb)
       tcb))))
@@ -1255,55 +1262,55 @@ the connection, or an error if it is refused or not answered within TIMEOUT seco
 (defun tcp-write (tcb data &key (start 0) (end (length data)) (timeout 30))
   "Sends the bytes of DATA from START to END on the connection TCB, as the peer's window allows;
 returns the number of bytes, once all of them are sent (not necessarily acknowledged)."
-  (call-with-net (tcb-interface tcb) (lambda ()
+  (call-with-net (tcb/interface tcb) (lambda ()
     (let ((i start))
       (do () ((>= i end))
         (tcp-check tcb)
-        (unless (member (tcb-state tcb) '(:established :close-wait))
+        (unless (member (tcb/state tcb) '(:established :close-wait))
           (error "TCP connection is closing: no more data can be sent."))
-        (let* ((in-flight (logand (- (tcb-snd-nxt tcb) (tcb-snd-una tcb)) #xFFFFFFFF))
-               (room (- (tcb-snd-wnd tcb) in-flight))
-               (n (min (tcb-mss tcb) (- end i) room)))
-          (if (and (plusp n) (< (length (tcb-unacked tcb)) 32))
+        (let* ((in-flight (logand (- (tcb/snd-nxt tcb) (tcb/snd-una tcb)) #xFFFFFFFF))
+               (room (- (tcb/snd-wnd tcb) in-flight))
+               (n (min (tcb/mss tcb) (- end i) room)))
+          (if (and (plusp n) (< (length (tcb/unacked tcb)) 32))
               (progn (%tcp-transmit tcb (logior +tcp-ack+ (if (= (+ i n) end) +tcp-psh+ 0))
                                     (subseq data i (+ i n)))
                      (setq i (+ i n))
-                     (net-poll (tcb-interface tcb)))
+                     (net-poll (tcb/interface tcb)))
               (unless (net-wait (lambda ()
-                                   (or (tcb-error tcb)
-                                       (and (< (length (tcb-unacked tcb)) 32)
-                                            (> (tcb-snd-wnd tcb)
-                                               (logand (- (tcb-snd-nxt tcb) (tcb-snd-una tcb)) #xFFFFFFFF)))))
-                                 (* 1000 timeout) (tcb-interface tcb))
+                                   (or (tcb/error tcb)
+                                       (and (< (length (tcb/unacked tcb)) 32)
+                                            (> (tcb/snd-wnd tcb)
+                                               (logand (- (tcb/snd-nxt tcb) (tcb/snd-una tcb)) #xFFFFFFFF)))))
+                                 (* 1000 timeout) (tcb/interface tcb))
                 (error "TCP connection to ~A:~D: the peer's window stayed closed."
-                       (ip-address-string (tcb-remote tcb)) (tcb-remote-port tcb))))))
+                       (ip-address-string (tcb/remote tcb)) (tcb/remote-port tcb))))))
       (- end start)))))
 
 (defun tcp-read (tcb buffer &key (start 0) (end (length buffer)) (timeout 30))
   "Reads into BUFFER from START to END what the connection TCB has received, waiting up to TIMEOUT
 seconds for the first byte; returns the number of bytes read, 0 at the end of the stream.
 Signals an error on timeout or a connection failure after buffered data has been consumed."
-  (call-with-net (tcb-interface tcb) (lambda ()
-    (when (and (zerop (tcb-buffered tcb)) (not (tcb-fin-received tcb)))
-      (unless (net-wait (lambda () (or (plusp (tcb-buffered tcb)) (tcb-fin-received tcb) (tcb-error tcb)))
-                         (* 1000 timeout) (tcb-interface tcb))
+  (call-with-net (tcb/interface tcb) (lambda ()
+    (when (and (zerop (tcb/buffered tcb)) (not (tcb/fin-received tcb)))
+      (unless (net-wait (lambda () (or (plusp (tcb/buffered tcb)) (tcb/fin-received tcb) (tcb/error tcb)))
+                         (* 1000 timeout) (tcb/interface tcb))
         (error "TCP connection to ~A:~D: nothing received in ~D seconds."
-               (ip-address-string (tcb-remote tcb)) (tcb-remote-port tcb) timeout)))
-    (when (zerop (tcb-buffered tcb)) (tcp-check tcb))
+               (ip-address-string (tcb/remote tcb)) (tcb/remote-port tcb) timeout)))
+    (when (zerop (tcb/buffered tcb)) (tcp-check tcb))
     (let ((i start))
-      (do () ((not (and (< i end) (tcb-chunks tcb))))
-        (let* ((chunk (first (tcb-chunks tcb)))
+      (do () ((not (and (< i end) (tcb/chunks tcb))))
+        (let* ((chunk (first (tcb/chunks tcb)))
                (bytes (car chunk)) (from (cdr chunk))
                (n (min (- end i) (- (length bytes) from))))
           (replace buffer bytes :start1 i :end1 (+ i n) :start2 from)
           (setq i (+ i n))
           (if (= (+ from n) (length bytes))
-              (pop (tcb-chunks tcb))
+              (setf (tcb/chunks tcb) (rest (tcb/chunks tcb)))
               (setf (cdr chunk) (+ from n)))))
-      (setf (tcb-buffered tcb) (- (tcb-buffered tcb) (- i start)))
+      (setf (tcb/buffered tcb) (- (tcb/buffered tcb) (- i start)))
       ;; a window that was nearly shut and has opened again is announced
-      (when (and (< (tcb-advertised tcb) (* 2 (tcb-mss tcb))) (>= (tcp-window tcb) (* 2 (tcb-mss tcb)))
-                 (not (eq (tcb-state tcb) :closed)))
+      (when (and (< (tcb/advertised tcb) (* 2 (tcb/mss tcb))) (>= (tcp-window tcb) (* 2 (tcb/mss tcb)))
+                 (not (eq (tcb/state tcb) :closed)))
         (%tcp-ack tcb))
       (- i start)))))
 
@@ -1311,33 +1318,33 @@ Signals an error on timeout or a connection failure after buffered data has been
   "Closes the connection TCB: sends FIN after the data already sent and waits up to TIMEOUT seconds for
 the peer to acknowledge it and close too (data still arriving meanwhile is dropped); after that the
 connection is reset.  Returns T."
-  (call-with-net (tcb-interface tcb) (lambda ()
-    (when (member (tcb-state tcb) '(:established :close-wait))
-      (setf (tcb-fin-sent tcb) t)
+  (call-with-net (tcb/interface tcb) (lambda ()
+    (when (member (tcb/state tcb) '(:established :close-wait))
+      (setf (tcb/fin-sent tcb) t)
       (%tcp-transmit tcb (logior +tcp-fin+ +tcp-ack+) #())
       (%tcp-update-state tcb))
     (net-wait (lambda ()
-                 (setf (tcb-chunks tcb) '() (tcb-buffered tcb) 0)
-                 (eq (tcb-state tcb) :closed))
-               (* 1000 timeout) (tcb-interface tcb))
-    (unless (eq (tcb-state tcb) :closed) (tcp-abort tcb))
+                 (setf (tcb/chunks tcb) '() (tcb/buffered tcb) 0)
+                 (eq (tcb/state tcb) :closed))
+               (* 1000 timeout) (tcb/interface tcb))
+    (unless (eq (tcb/state tcb) :closed) (tcp-abort tcb))
     t)))
 
 (defun tcp-abort (tcb)
   "Resets the connection TCB at once."
-  (call-with-net (tcb-interface tcb) (lambda ()
-    (unless (eq (tcb-state tcb) :closed)
-      (%tcp-output tcb +tcp-rst+ (tcb-snd-nxt tcb) #())
+  (call-with-net (tcb/interface tcb) (lambda ()
+    (unless (eq (tcb/state tcb) :closed)
+      (%tcp-output tcb +tcp-rst+ (tcb/snd-nxt tcb) #())
       (%tcp-end tcb nil))
     t)))
 
 (defun tcp-connection-state (tcb)
   "The state of the connection TCB, a keyword, and why it ended, if it has."
-  (values (tcb-state tcb) (tcb-error tcb)))
+  (values (tcb/state tcb) (tcb/error tcb)))
 
 (defun tcp-connection-peer (tcb)
   "The address (a dotted-quad string) and port of the other end of the connection TCB."
-  (values (ip-address-string (tcb-remote tcb)) (tcb-remote-port tcb)))
+  (values (ip-address-string (tcb/remote tcb)) (tcb/remote-port tcb)))
 
 (defun tcp-listen (port &key (backlog 16))
   "Listens for TCP connections to PORT on the interface; a listener for TCP-ACCEPT.  At most BACKLOG
@@ -1345,72 +1352,76 @@ connections wait to be accepted (half-open ones included); TCP-UNLISTEN stops li
   (call-with-net (current-interface) (lambda ()
     (let ((interface (current-interface)))
       (unless (and (integerp port) (< 0 port 65536)) (error "~S is not a TCP port." port))
-      (when (find port (network-interface-listeners interface) :key #'tcp-listener-state-port)
+      (when (find port (network-interface/listeners interface) :key #'tcp-listener-state/port)
         (error "TCP port ~D is already listened on." port))
       (let ((listener (make-listener interface port (max 1 backlog))))
-        (push listener (network-interface-listeners interface))
+        (setf (network-interface/listeners interface) (cons listener (network-interface/listeners interface)))
         listener)))))
 
 (defun tcp-accept (listener &key timeout)
   "The oldest connection to LISTENER not yet accepted, waiting for one up to TIMEOUT seconds (NIL:
 for ever); NIL when the time passes.  The peer may already have closed or reset the connection: what
 it sent can still be read."
-  (call-with-net (tcp-listener-state-interface listener) (lambda ()
-    (let ((interface (tcp-listener-state-interface listener))
+  (call-with-net (tcp-listener-state/interface listener) (lambda ()
+    (let ((interface (tcp-listener-state/interface listener))
           (deadline (and timeout (+ (get-internal-real-time) (* 1000 timeout)))))
-      (do () ((tcp-listener-state-queue listener))
-        (unless (tcp-listener-state-open listener) (error "The TCP listener on port ~D is closed." (tcp-listener-state-port listener)))
+      (do () ((tcp-listener-state/queue listener))
+        (unless (tcp-listener-state/open listener) (error "The TCP listener on port ~D is closed." (tcp-listener-state/port listener)))
         (let ((left (if deadline (- deadline (get-internal-real-time)) 60000)))
           (when (<= left 0) (return-from tcp-accept nil))
-          (net-wait (lambda () (or (tcp-listener-state-queue listener) (not (tcp-listener-state-open listener))))
+          (net-wait (lambda () (or (tcp-listener-state/queue listener) (not (tcp-listener-state/open listener))))
                      (min left 60000) interface)))
-      (let ((tcb (pop (tcp-listener-state-queue listener))))
-        (setf (tcb-listener tcb) nil)
+      (let* ((queue (tcp-listener-state/queue listener))
+             (tcb (first queue)))
+        (setf (tcp-listener-state/queue listener) (rest queue))
+        (setf (tcb/listener tcb) nil)
         tcb)))))
 
 (defun tcp-unlisten (listener)
   "Stops LISTENER: its port refuses connections again, and those not yet accepted are reset.  T."
-  (call-with-net (tcp-listener-state-interface listener) (lambda ()
-    (let ((interface (tcp-listener-state-interface listener)))
-      (setf (tcp-listener-state-open listener) nil
-            (network-interface-listeners interface) (remove listener (network-interface-listeners interface))
-            (tcp-listener-state-queue listener) '())
-      (dolist (tcb (network-interface-tcp interface))
-        (when (eq (tcb-listener tcb) listener)
-          (setf (tcb-listener tcb) nil)
+  (call-with-net (tcp-listener-state/interface listener) (lambda ()
+    (let ((interface (tcp-listener-state/interface listener)))
+      (setf (tcp-listener-state/open listener) nil
+            (network-interface/listeners interface) (remove listener (network-interface/listeners interface))
+            (tcp-listener-state/queue listener) '())
+      (dolist (tcb (network-interface/tcp interface))
+        (when (eq (tcb/listener tcb) listener)
+          (setf (tcb/listener tcb) nil)
           (tcp-abort tcb)))
       t))))
 
 (defun tcp-listener-port (listener)
   "The port LISTENER listens on."
-  (tcp-listener-state-port listener))
+  (tcp-listener-state/port listener))
 
 ;;; ---- TCP streams: a binary stream ((UNSIGNED-BYTE 8)) over a connection, buffered both ways
 
-(defstruct (tcp-stream (:include stream) (:constructor make-tcp-stream (connection timeout)))
+(defstruct (tcp-stream (:conc-name tcp-stream/) (:predicate tcp-stream?)
+                       (:include stream) (:constructor make-tcp-stream (connection timeout)))
   "A bidirectional binary stream over one TCP connection, with separate input and output
 buffers and a read timeout in seconds."
-  connection timeout
-  (input (make-array 65536 :element-type '(unsigned-byte 8))) (input-index 0) (input-end 0)
-  (output (make-array 16384 :element-type '(unsigned-byte 8))) (output-fill 0))
+  (connection nil :read-only t) timeout
+  (input (make-array 65536 :element-type '(unsigned-byte 8)) :read-only t) (input-index 0)
+  (input-end 0)
+  (output (make-array 16384 :element-type '(unsigned-byte 8)) :read-only t) (output-fill 0))
 
 (defun tcps-next-byte (s)
   "The next byte received on the TCP stream S, or NIL at the end of the stream."
-  (when (>= (tcp-stream-input-index s) (tcp-stream-input-end s))
-    (let ((n (tcp-read (tcp-stream-connection s) (tcp-stream-input s) :timeout (tcp-stream-timeout s))))
-      (setf (tcp-stream-input-index s) 0 (tcp-stream-input-end s) n)))
-  (let ((i (tcp-stream-input-index s)))
-    (when (< i (tcp-stream-input-end s))
-      (setf (tcp-stream-input-index s) (+ i 1))
-      (aref (tcp-stream-input s) i))))
+  (when (>= (tcp-stream/input-index s) (tcp-stream/input-end s))
+    (let ((n (tcp-read (tcp-stream/connection s) (tcp-stream/input s) :timeout (tcp-stream/timeout s))))
+      (setf (tcp-stream/input-index s) 0 (tcp-stream/input-end s) n)))
+  (let ((i (tcp-stream/input-index s)))
+    (when (< i (tcp-stream/input-end s))
+      (setf (tcp-stream/input-index s) (+ i 1))
+      (aref (tcp-stream/input s) i))))
 
 (defun tcps-send (s)
   "Flush pending TCP stream output by resetting the fill count and writing the occupied prefix to
 the connection."
-  (let ((fill (tcp-stream-output-fill s)))
+  (let ((fill (tcp-stream/output-fill s)))
     (when (plusp fill)
-      (setf (tcp-stream-output-fill s) 0)
-      (tcp-write (tcp-stream-connection s) (tcp-stream-output s) :end fill))))
+      (setf (tcp-stream/output-fill s) 0)
+      (tcp-write (tcp-stream/connection s) (tcp-stream/output s) :end fill))))
 
 (defun open-tcp-stream (host port &key (timeout 60) (connect-timeout 10))
   "A bidirectional binary stream of (UNSIGNED-BYTE 8) over a new TCP connection to PORT on HOST
@@ -1422,21 +1433,21 @@ the connection."
 Output is buffered until FINISH-OUTPUT or FORCE-OUTPUT (or a full buffer); a read waits up to TIMEOUT
 seconds.  CLOSE sends what is buffered and closes the connection."
   (let ((s (make-tcp-stream connection timeout)))
-    (setf (stream-etype s) '(unsigned-byte 8)
-          (stream-in s) (lambda () (tcps-next-byte s))
-          (stream-out s) (lambda (byte)
-                           (when (= (tcp-stream-output-fill s) (length (tcp-stream-output s))) (tcps-send s))
-                           (setf (aref (tcp-stream-output s) (tcp-stream-output-fill s)) byte)
-                           (incf (tcp-stream-output-fill s))
+    (setf (stream/etype s) '(unsigned-byte 8)
+          (stream/in s) (lambda () (tcps-next-byte s))
+          (stream/out s) (lambda (byte)
+                           (when (= (tcp-stream/output-fill s) (length (tcp-stream/output s))) (tcps-send s))
+                           (setf (aref (tcp-stream/output s) (tcp-stream/output-fill s)) byte)
+                           (incf (tcp-stream/output-fill s))
                            byte)
-          (stream-flush-fn s) (lambda () (tcps-send s))
-          (stream-listen-fn s) (lambda ()
-                                 (or (< (tcp-stream-input-index s) (tcp-stream-input-end s))
-                                     (progn (net-poll (tcb-interface (tcp-stream-connection s)))
-                                            (plusp (tcb-buffered (tcp-stream-connection s))))))
-          (stream-close-fn s) (lambda ()
+          (stream/flush-fn s) (lambda () (tcps-send s))
+          (stream/listen-fn s) (lambda ()
+                                 (or (< (tcp-stream/input-index s) (tcp-stream/input-end s))
+                                     (progn (net-poll (tcb/interface (tcp-stream/connection s)))
+                                            (plusp (tcb/buffered (tcp-stream/connection s))))))
+          (stream/close-fn s) (lambda ()
                                 (unwind-protect (ignore-errors (tcps-send s))
-                                  (tcp-close (tcp-stream-connection s)))))
+                                  (tcp-close (tcp-stream/connection s)))))
     s))
 
 ;;; ---- HTTP (RFC 9110, 9112): a small server over TCP-LISTEN, one request per connection
@@ -1449,29 +1460,30 @@ seconds.  CLOSE sends what is buffered and closes the connection."
 
 (defconstant +http-head-limit+ 16384 "The largest request head HTTP-SERVE reads.")
 
-(defstruct (http-request (:constructor make-http-request (method target version headers body peer)))
+(defstruct (http-request (:conc-name http-request/) (:predicate http-request?)
+                         (:constructor make-http-request (method target version headers body peer)))
   "A parsed request for an HTTP-SERVE handler. TARGET includes the query, headers retain wire
 order with lower-case names, BODY holds octets and PEER is the client's dotted IPv4 address."
-  method                ; a string, "GET" ...
-  target                ; the request target as sent: "/path?query"
-  version               ; "HTTP/1.1" ...
-  headers               ; an alist of (lower-case name . value), in the order received
-  body                  ; octets
-  peer)                 ; the client's address, a dotted-quad string
+  (method nil :read-only t)                ; a string, "GET" ...
+  (target nil :read-only t)                ; the request target as sent: "/path?query"
+  (version nil :read-only t)               ; "HTTP/1.1" ...
+  (headers nil :read-only t)               ; an alist of (lower-case name . value), in the order received
+  (body nil :read-only t)                  ; octets
+  (peer nil :read-only t))                 ; the client's address, a dotted-quad string
 
 (defun http-request-path (request)
   "The path of REQUEST's target, without its query."
-  (let ((target (http-request-target request)))
+  (let ((target (http-request/target request)))
     (subseq target 0 (or (position #\? target) (length target)))))
 
 (defun http-request-query (request)
   "The query of REQUEST's target (after ?), or NIL."
-  (let* ((target (http-request-target request)) (q (position #\? target)))
+  (let* ((target (http-request/target request)) (q (position #\? target)))
     (and q (subseq target (+ q 1)))))
 
 (defun http-header (request name)
   "The value of REQUEST's header NAME (any case), or NIL."
-  (cdr (assoc (string-downcase name) (http-request-headers request) :test #'string=)))
+  (cdr (assoc (string-downcase name) (http-request/headers request) :test #'string=)))
 
 (defun http-reason (status)
   "Return the HTTP reason phrase for STATUS, falling back to the word Status for an unknown code."
@@ -1576,11 +1588,11 @@ none, Content-Length, Connection: close, then BODY unless HEAD-ONLY."
                  (error (e) (values (format nil "500 Internal Server Error~%~A~%" e) 500)))
              (setq status (or code (if body 200 404)))
              (http-respond tcb status headers (or body (format nil "~D ~A~%" status (http-reason status)))
-                            (string= (http-request-method request) "HEAD")))))
+                            (string= (http-request/method request) "HEAD")))))
     (when (and log status)
       (format log "~&~A ~A ~A ~D~%" (values (tcp-connection-peer tcb))
-              (if (http-request-p request) (http-request-method request) "-")
-              (if (http-request-p request) (http-request-target request) "-") status)
+              (if (http-request? request) (http-request/method request) "-")
+              (if (http-request? request) (http-request/target request) "-") status)
       (force-output log))
     (tcp-close tcb)
     status))
@@ -1590,7 +1602,7 @@ none, Content-Length, Connection: close, then BODY unless HEAD-ONLY."
   (let ((status (network-status)))
     (format nil "Hello from DJOS.~%~A ~A, at ~A~%You asked for ~A~%"
             (lisp-implementation-type) (lisp-implementation-version) (getf status :address)
-            (http-request-target request))))
+            (http-request/target request))))
 
 (defun http-serve (&key (handler #'http-default-handler) (port 80) count (timeout 10) (backlog 16) log)
   "Serves HTTP on PORT: each connection gets one request, which HANDLER answers (see
@@ -1611,23 +1623,23 @@ connections served."
 (defun network-status ()
   "A plist describing the interface, or NIL when the network is not started."
   (let ((i *interface*))
-    (and i (list :device (nic-name (network-interface-nic i)) :mac (mac-address-string (network-interface-mac i))
-                 :ipv6 (list :link-local (ipv6-slot-string (network-interface-ip6-link-local i))
-                             :address (ipv6-slot-string (network-interface-ip6-global i))
-                             :router (ipv6-slot-string (network-interface-ip6-router i))
-                             :dns (ipv6-slot-string (network-interface-ip6-dns i)))
-                 :address (ip-address-string (network-interface-address i))
-                 :netmask (ip-address-string (network-interface-netmask i))
-                 :gateway (ip-address-string (network-interface-gateway i))
-                 :dns (ip-address-string (network-interface-dns i))
-                 :lease (network-interface-lease i)
-                 :frames-in (network-interface-frames-in i) :frames-out (network-interface-frames-out i)))))
+    (and i (list :device (nic/name (network-interface/nic i)) :mac (mac-address-string (network-interface/mac i))
+                 :ipv6 (list :link-local (ipv6-slot-string (network-interface/ip6-link-local i))
+                             :address (ipv6-slot-string (network-interface/ip6-global i))
+                             :router (ipv6-slot-string (network-interface/ip6-router i))
+                             :dns (ipv6-slot-string (network-interface/ip6-dns i)))
+                 :address (ip-address-string (network-interface/address i))
+                 :netmask (ip-address-string (network-interface/netmask i))
+                 :gateway (ip-address-string (network-interface/gateway i))
+                 :dns (ip-address-string (network-interface/dns i))
+                 :lease (network-interface/lease i)
+                 :frames-in (network-interface/frames-in i) :frames-out (network-interface/frames-out i)))))
 
 (import '(network-start network-status ping arp-resolve resolve-host udp-open udp-close udp-send udp-receive
           tcp-connect tcp-write tcp-read tcp-close tcp-abort tcp-connection-state open-tcp-stream
           tcp-listen tcp-accept tcp-unlisten tcp-listener-port tcp-connection-peer tcp-connection-stream
-          http-serve http-default-handler http-request http-request-p http-request-method http-request-target
-          http-request-version http-request-headers http-request-body http-request-peer http-request-path
+          http-serve http-default-handler http-request http-request? http-request/method http-request/target
+          http-request/version http-request/headers http-request/body http-request/peer http-request-path
           http-request-query http-header
           ip-address-string parse-ip-address parse-ipv6-address ipv6-address-string ipv6-address?)
         "COMMON-LISP-USER")

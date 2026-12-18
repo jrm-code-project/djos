@@ -41,11 +41,11 @@
 (defmethod mc-checks-reversed ((x t)) (push 't *mc-trace*) t)
 (progn (setq *mc-trace* '()) (list (mc-checks-reversed 5) (reverse *mc-trace*)))
 
-(defun positive-integer-qualifier-p (method-qualifiers)
+(defun positive-integer-qualifier? (method-qualifiers)
   (and (= (length method-qualifiers) 1)
        (typep (first method-qualifiers) '(integer 0 *))))
 (define-method-combination example-method-combination ()
-        ((methods positive-integer-qualifier-p))
+        ((methods positive-integer-qualifier?))
   `(progn ,@(mapcar #'(lambda (method) `(call-method ,method))
                     (stable-sort methods #'< :key #'(lambda (method) (first (method-qualifiers method)))))))
 (defgeneric mc-ordered (x) (:method-combination example-method-combination))

@@ -59,8 +59,8 @@ kernel's routine over its data, the octet vector, in place (natively, much faste
 which serves other vectors)."
   (unless (<= 0 start end (length bytes))
     (error "The bounds ~S and ~S are not within a vector of length ~D." start end (length bytes)))
-  (let ((data (and (array-header-p bytes) (null (array-header-displaced-to bytes)) (array-header-data bytes))))
-    (if (and data (octets-p data))
+  (let ((data (and (array-header? bytes) (null (array-header/displaced-to bytes)) (array-header/data bytes))))
+    (if (and data (octets? data))
         (%octets-crc32 data start end)
         (let ((table (crc-table)) (c #xFFFFFFFF))
           (do ((i start (+ i 1))) ((>= i end))
@@ -70,7 +70,7 @@ which serves other vectors)."
 ;;; ---- the boot information block: +0 magic "DJOSBOOT", +8 version, +16 base and +24 length of the
 ;;; bundle staged from the boot volume, +32 its CRC-32, +40 flags (bit 0: present)
 
-(defun boot-info-valid-p ()
+(defun boot-info-valid? ()
   "Test whether the kernel's boot information block starts with the eight-byte DJOSBOOT
 signature."
   (string= (%memory-string (boot-info-address) 8) "DJOSBOOT"))
@@ -78,7 +78,7 @@ signature."
 (defun staged-bundle ()
   "The address and length of the bundle the UEFI stage read from the boot volume, or NIL."
   (let ((info (boot-info-address)))
-    (and (boot-info-valid-p)
+    (and (boot-info-valid?)
          (logtest (%memory-word (+ info 40)) 1)
          (plusp (%memory-word (+ info 24)))
          (values (%memory-word (+ info 16)) (%memory-word (+ info 24))))))
@@ -87,7 +87,7 @@ signature."
   "Reports the state the cold boot left (the boot information block and what it staged); T when the
 block is valid.  The cold boot itself (UEFI stage, kernel, the runtime's cold load) has run by the
 time any Lisp code does."
-  (cond ((not (boot-info-valid-p))
+  (cond ((not (boot-info-valid?))
          (format t "~&DJOS: cold boot: no boot information block~%")
          nil)
         (t (multiple-value-bind (address length) (staged-bundle)
@@ -125,7 +125,7 @@ time any Lisp code does."
         (do ((form (read in nil eof) (read in nil eof))) ((eq form eof) t)
           (eval form))))))
 
-(defun binary-file-name-p (name)
+(defun binary-file-name? (name)
   "Recognize a final .fasl extension in NAME without regard to case."
   (let ((dot (position #\. name :from-end t)))
     (and dot (string-equal (subseq name (+ dot 1)) "fasl"))))
@@ -145,7 +145,7 @@ time any Lisp code does."
   "In a genesis boot (genesis.lisp), the address of the DMA table of the modules genesis loaded: word
 0 the count, then the data address of each; otherwise 0.")
 
-(defun genesis-loaded-p (address)
+(defun genesis-loaded? (address)
   "True when genesis loaded the initrd file whose data is at ADDRESS."
   (let ((table *genesis-modules*))
     (and (plusp table)
@@ -161,12 +161,12 @@ loaded."
     (dolist (file (initrd-files))
       (destructuring-bind (name address length) file
         ;; a module genesis loaded is not installed again: its code is in place already
-        (unless (and (binary-file-name-p name) (genesis-loaded-p address))
+        (unless (and (binary-file-name? name) (genesis-loaded? address))
           (setf (gethash (file-key name) *files*)
-                (cons (if (binary-file-name-p name) (%memory-bytes address length) (%memory-string address length))
+                (cons (if (binary-file-name? name) (%memory-bytes address length) (%memory-string address length))
                       (setq *file-clock* (+ *file-clock* 1))))
           (when verbose (format t "~&DJOS: initrd: ~A, ~D bytes~%" name length))
-          (when (binary-file-name-p name) (push name modules)))))
+          (when (binary-file-name? name) (push name modules)))))
     (dolist (module (reverse modules))
       (fasload module :verbose verbose))
     (reverse modules)))
@@ -352,7 +352,7 @@ with its own code: DMA pages are no-execute."
     (when (zerop a) (error "The DMA pool has no room for the hypercall page."))
     (logand (+ a #.djos-constants:+hw-page-mask+) (lognot #.djos-constants:+hw-page-mask+))))
 
-(defun hyperv-p ()
+(defun hyperv? ()
   "True on a Microsoft hypervisor with the SynIC and hypercall MSRs."
   (and (logbitp 31 (%cpuid 1 0 2))
        (= (%cpuid #x40000000 0 1) #x7263694D)        ; "Micr"
@@ -545,7 +545,7 @@ collects the offers in *HV-OFFERS*; T if connected.  Elsewhere, or when it fails
   (when (eq *vmbus-state* :unknown)
     (setq *vmbus-state*
           (handler-case
-              (and (hyperv-p)
+              (and (hyperv?)
                    (cond ((not (hv-hardware-ready?)) (write-line "DJOS: VMBus: the hypercall page was not enabled") nil)
                          ((not (hv-connect)) (write-line "DJOS: VMBus: no connection") nil)
                          (t (setq *hv-keyboard* nil *hv-offers* '())
@@ -756,6 +756,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
 
 (defparameter *boot-state*
   '((*madt* . :unknown) (*genesis-modules* . 0) (*name-scratch*) (*listener-frame*)
+    (*foreign-cages*) (*foreign-library*)
     (*hv-ready*) (*hypervisor-type* . :bare-metal) (*hypervisor-signature*) (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)
     (*hv-connection* . 0) (*hv-next-gpadl* . 1) (*hv-keyboard*) (*hv-offers*) (*hv-siefp* . 0)
     (*hv-keyboard-rings*) (*vmouse-channel*) (*hv-util-started*) (*vmbus-state* . :unknown) (*keyboard-routed*)
@@ -859,18 +860,18 @@ distance from it to that section and its length.  The kernel then boots that sec
 (defun image-buffer ()
   "A binary output buffer for a checkpoint written straight to a block device."
   (let ((s (make-file-stream)))
-    (setf (file-stream-data s) (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)
-          (file-stream-direction s) :output
-          (stream-etype s) '(unsigned-byte 8)
-          (stream-out s) (lambda (byte) (vector-push-extend byte (file-stream-data s))))
+    (setf (file-stream/data s) (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)
+          (file-stream/direction s) :output
+          (stream/etype s) '(unsigned-byte 8)
+          (stream/out s) (lambda (byte) (vector-push-extend byte (file-stream/data s))))
     s))
 
 (defun %append-image-payload (out source start count)
   "Append COUNT bytes to the preallocated binary image stream OUT. START is
 an offset in SOURCE's octet data, or a stable non-heap address for NIL.
 Recompute heap pointers inside each bounded pseudo-atomic copy."
-  (let* ((buffer (file-stream-data out))
-         (position (file-stream-position out))
+  (let* ((buffer (file-stream/data out))
+         (position (file-stream/position out))
          (end (+ position count))
          (target (%octet-data buffer))
          (data (and source (%octet-data source))))
@@ -892,7 +893,7 @@ Recompute heap pointers inside each bounded pseudo-atomic copy."
             (:label :copy)
             (rep (movs :byte)))
           (copy (+ done n)))))
-    (setf (fill-pointer buffer) end (file-stream-position out) end (file-stream-dirty out) t)))
+    (setf (fill-pointer buffer) end (file-stream/position out) end (file-stream/dirty out) t)))
 
 (defun write-image (pathname heap &optional executable)
   "Writes the raw snapshot to PATHNAME: a header, a frame per heap half, then the object of
@@ -955,9 +956,9 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
               (when (zerop kernel-length) (error "This kernel did not read its own EFI file at boot."))
               (let ((prefix (executable-kernel (%memory-bytes kernel kernel-length) length)))
                 (setq executable (- (round-up length (little-endian-u32 prefix (+ (little-endian-u32 prefix #x3C) 24 36))) length))
-                (adjust-array (file-stream-data out) (+ (length prefix) length executable))
+                (adjust-array (file-stream/data out) (+ (length prefix) length executable))
                 (write-sequence prefix out)))
-            (adjust-array (file-stream-data out) (if pathname length (round-up length 512))
+            (adjust-array (file-stream/data out) (if pathname length (round-up length 512))
                           :initial-element 0)))
       (write-sequence (frame-header 0 (length header) (crc32 header)) out)
       (write-sequence header out)
@@ -981,7 +982,7 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
       ;; an executable's section padded to the file alignment
       (when executable
         (write-sequence (make-array executable :element-type '(unsigned-byte 8) :initial-element 0) out))
-      (if pathname (file-length out) (file-stream-data out)))))
+      (if pathname (file-length out) (file-stream/data out)))))
 
 (defun save-lisp-and-die (pathname &key (toplevel #'listener) executable)
   "Saves the system as an image at PATHNAME (on a mounted volume) and halts: the heap that survives a

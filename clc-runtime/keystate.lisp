@@ -15,9 +15,10 @@
 *CONSOLE-KEYBOARD-LAYOUTS* (constants.lisp KEYMAP-OCTETS): a scan-code set 1 make code to a character code,
 0 for none.")
 
-(defstruct (keystate (:constructor make-keystate ()) (:copier nil) (:predicate keystate?))
+(defstruct (keystate (:conc-name keystate/)
+                     (:constructor make-keystate ()) (:copier nil) (:predicate keystate?))
   "What the keyboards have done so far."
-  (keys (make-array 256 :initial-element 0))   ; 1 = down; a set 1 make code, +128 after E0
+  (keys (make-array 256 :initial-element 0) :read-only t)   ; 1 = down; a set 1 make code, +128 after E0
   (lshift? nil) (rshift? nil) (lctrl? nil) (rctrl? nil)
   (lalt? nil)                                  ; Meta
   (ralt? nil)                                  ; Hyper
@@ -28,20 +29,20 @@
   (layout 0))                                  ; the index of the layout of *KEYMAPS*
 
 (defun keystate-shift? (ks)
-  (or (keystate-lshift? ks) (keystate-rshift? ks)))
+  (or (keystate/lshift? ks) (keystate/rshift? ks)))
 
 (defun keystate-ctrl? (ks)
-  (or (keystate-lctrl? ks) (keystate-rctrl? ks)
-      (and (keystate-remap-caps-as-ctrl? ks) (keystate-caps-lock? ks))))
+  (or (keystate/lctrl? ks) (keystate/rctrl? ks)
+      (and (keystate/remap-caps-as-ctrl? ks) (keystate/caps-lock? ks))))
 
 (defun keystate-meta? (ks)
-  (keystate-lalt? ks))
+  (keystate/lalt? ks))
 
 (defun keystate-hyper? (ks)
-  (or (keystate-ralt? ks) (keystate-menu? ks)))
+  (or (keystate/ralt? ks) (keystate/menu? ks)))
 
 (defun keystate-super? (ks)
-  (or (keystate-lgui? ks) (keystate-rgui? ks)))
+  (or (keystate/lgui? ks) (keystate/rgui? ks)))
 
 (defvar *keystate* nil "The keyboards' KEYSTATE, made at first use (boot state).")
 
@@ -50,11 +51,11 @@
 
 (defun keystate-key-down? (ks index)
   "True when the physical key at INDEX (a set 1 make code, plus 128 after an E0 prefix) is down."
-  (eql (svref (keystate-keys ks) index) 1))
+  (eql (svref (keystate/keys ks) index) 1))
 
 (defun keystate-note-key (ks index make?)
   "Records the physical key at INDEX (see KEYSTATE-KEY-DOWN?) as down or up."
-  (setf (svref (keystate-keys ks) index) (if make? 1 0))
+  (setf (svref (keystate/keys ks) index) (if make? 1 0))
   make?)
 
 ;;; ---- scan-code set 1 to logical key ids
@@ -146,24 +147,24 @@ character for the key."
 returns the key event it makes, or NIL when it only changed a modifier or a lock (or the key has
 no code in the layout)."
   (case key-id
-    (:lshift (setf (keystate-lshift? ks) make?) nil)
-    (:rshift (setf (keystate-rshift? ks) make?) nil)
-    (:lctrl (setf (keystate-lctrl? ks) make?) nil)
-    (:rctrl (setf (keystate-rctrl? ks) make?) nil)
-    (:lalt (setf (keystate-lalt? ks) make?) nil)
-    (:ralt (setf (keystate-ralt? ks) make?) nil)
-    (:lgui (setf (keystate-lgui? ks) make?) nil)
-    (:rgui (setf (keystate-rgui? ks) make?) nil)
-    (:menu (setf (keystate-menu? ks) make?) nil)
+    (:lshift (setf (keystate/lshift? ks) make?) nil)
+    (:rshift (setf (keystate/rshift? ks) make?) nil)
+    (:lctrl (setf (keystate/lctrl? ks) make?) nil)
+    (:rctrl (setf (keystate/rctrl? ks) make?) nil)
+    (:lalt (setf (keystate/lalt? ks) make?) nil)
+    (:ralt (setf (keystate/ralt? ks) make?) nil)
+    (:lgui (setf (keystate/lgui? ks) make?) nil)
+    (:rgui (setf (keystate/rgui? ks) make?) nil)
+    (:menu (setf (keystate/menu? ks) make?) nil)
     (:caps-lock
-     (when make? (setf (keystate-caps-lock? ks) (not (keystate-caps-lock? ks))))
+     (when make? (setf (keystate/caps-lock? ks) (not (keystate/caps-lock? ks))))
      nil)
     (t
      (when (and make? (eq key-id :num-lock))
-       (setf (keystate-num-lock? ks) (not (keystate-num-lock? ks))))
+       (setf (keystate/num-lock? ks) (not (keystate/num-lock? ks))))
      (let* ((shift (keystate-shift? ks))
-            (caps (and (keystate-caps-lock? ks) (not (keystate-remap-caps-as-ctrl? ks))))
-            (code (resolve-key-code key-id shift caps (keystate-layout ks) (keystate-num-lock? ks))))
+            (caps (and (keystate/caps-lock? ks) (not (keystate/remap-caps-as-ctrl? ks))))
+            (code (resolve-key-code key-id shift caps (keystate/layout ks) (keystate/num-lock? ks))))
        (and code
             (make-key-event code
                             :ctrl (keystate-ctrl? ks)

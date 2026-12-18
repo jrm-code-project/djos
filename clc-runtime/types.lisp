@@ -15,7 +15,7 @@
         ((null type) nil)
         ((symbolp type) (typep-symbol object type))
         ((consp type) (typep-compound object (car type) (cdr type)))
-        ((and (fboundp 'classp) (classp type)) (instance-of-class-p object type))
+        ((and (fboundp 'class?) (class? type)) (instance-of-class? object type))
         (t (error 'type-error :datum type :expected-type '(or symbol cons)))))
 
 (defun typep-symbol (x type)
@@ -29,18 +29,18 @@
     ((cons) (consp x))
     ((list) (listp x))
     ((atom) (not (consp x)))
-    ((fixnum) (fixnump x))
+    ((fixnum) (fixnum? x))
     ((integer) (integerp x))
     ((signed-byte) (integerp x))
     ((unsigned-byte) (and (integerp x) (>= x 0)))
-    ((bignum) (and (integerp x) (not (fixnump x))))
+    ((bignum) (and (integerp x) (not (fixnum? x))))
     ((bit) (or (eql x 0) (eql x 1)))
     ((rational) (rationalp x))
     ((ratio) (and (rationalp x) (not (integerp x))))
     ((real) (realp x))
     ((float) (floatp x))
-    ((single-float short-float) (single-float-p x))
-    ((double-float long-float) (double-p x))
+    ((single-float short-float) (single-float? x))
+    ((double-float long-float) (double? x))
     ((number) (numberp x))
     ((complex) (complexp x))
     ((character) (characterp x))
@@ -54,7 +54,7 @@
     ((simple-vector) (simple-vector-p x))
     ((vector) (vectorp x))
     ((array) (arrayp x))
-    ((simple-array) (and (arrayp x) (or (not (array-header-p x)) (array-simple-p x))))
+    ((simple-array) (and (arrayp x) (or (not (array-header? x)) (array-simple? x))))
     ((bit-vector) (bit-vector-p x))
     ((simple-bit-vector) (simple-bit-vector-p x))
     ((sequence) (or (listp x) (vectorp x)))
@@ -65,22 +65,22 @@
     ((random-state) (random-state-p x))
     ((pathname) (pathnamep x))
     ((readtable) (readtablep x))
-    ((restart) (restart-p x))
+    ((restart) (restart? x))
     ;; conditions and pathnames are structures underneath, but not STRUCTURE-OBJECTs
-    ((structure-object) (and (instancep x) (not (standard-object-p x)) (not (array-header-p x)) (not (packagep x))
+    ((structure-object) (and (instance? x) (not (standard-object? x)) (not (array-header? x)) (not (packagep x))
                              (let ((layout (%object-ref x 0)))
                                (not (and (simple-vector-p layout)
                                          (member (svref (svref (svref layout 1) 0) 0) '(condition pathname)))))))
     ;; standard instances and funcallable instances (generic functions)
-    ((standard-object) (standard-object-p x))
+    ((standard-object) (standard-object? x))
     (t (let ((expander (type-expander type)))
          (if expander
              (typep x (funcall expander))
              (let ((layout (find-layout type nil)))
                (if layout
-                   (structure-typep x layout)
+                   (structure-type? x layout)
                    (let ((class (and (fboundp 'find-class) (find-class type nil))))
-                     (if class (instance-of-class-p x class)
+                     (if class (instance-of-class? x class)
                          (error "Unknown type specifier ~S" type))))))))))
 
 (defun range-ok (x low high)
@@ -151,34 +151,34 @@
   (cond ((null x) 'null)
         ((eq x t) 'boolean)
         ;; non-negative integers as ranges, so that TYPE-OF is a subtype of UNSIGNED-BYTE too
-        ((fixnump x) (cond ((or (eql x 0) (eql x 1)) 'bit) ((> x 0) (list 'integer 0 most-positive-fixnum)) (t 'fixnum)))
+        ((fixnum? x) (cond ((or (eql x 0) (eql x 1)) 'bit) ((> x 0) (list 'integer 0 most-positive-fixnum)) (t 'fixnum)))
         ;; the most specific of the standard character types: TYPE-OF is a subtype of every one
         ;; the character belongs to
         ((characterp x) (cond ((standard-char-p x) 'standard-char) ((< (char-code x) 256) 'base-char) (t 'character)))
         ((symbolp x) (if (keywordp x) 'keyword 'symbol))
         ((consp x) 'cons)
-        ((simple-base-string-p x) (list 'simple-base-string (length x)))
-        ((simple-character-string-p x) (list 'simple-array 'character (list (length x))))
+        ((simple-base-string? x) (list 'simple-base-string (length x)))
+        ((simple-character-string? x) (list 'simple-array 'character (list (length x))))
         ((simple-vector-p x) (list 'simple-vector (length x)))
-        ((functionp x) (if (funcallable-instance-p x) (type-of-instance x) 'compiled-function))
+        ((functionp x) (if (funcallable-instance? x) (type-of-instance x) 'compiled-function))
         ((packagep x) 'package)
         ((vectorp x) (vector-type-of x))
         ((arrayp x) (array-type-of x))
-        ((instancep x) (type-of-instance x))
+        ((instance? x) (type-of-instance x))
         ((integerp x) (if (> x 0) (list 'integer (+ most-positive-fixnum 1)) 'bignum))
         ((floatp x) (float-type-of x))
         ((rationalp x) 'ratio)
         ((complexp x) 'complex)
         (t t)))
 
-(defun function-generic-function-p (f)
+(defun function-generic-function? (f)
   "Test whether F resolves to a generic function once CLOS support is available."
   (and (fboundp 'function-generic-function) (function-generic-function f) t))
 
 (defun type-of-instance (x)
   "Return X's layout or class name, using the class itself when not properly named."
   ;; (a funcallable instance's element 0 is its entry)
-  (let ((layout (if (funcallable-instance-p x) nil (%object-ref x 0))))
+  (let ((layout (if (funcallable-instance? x) nil (%object-ref x 0))))
     (if (simple-vector-p layout)
         (svref layout 0)
         ;; a class without a proper name is its own type
@@ -189,11 +189,11 @@
 
 (defun float-type-of (x)
   "Distinguish the single and double representations of a float."
-  (if (double-p x) 'double-float 'single-float))
+  (if (double? x) 'double-float 'single-float))
 (defun vector-type-of (x)
   "Describe X by element type, simplicity and full dimension, ignoring its fill pointer."
   ;; the vector's whole size, whatever its fill pointer
-  (let ((type (array-element-type x)) (simple (or (not (array-header-p x)) (array-simple-p x))) (n (array-dimension x 0)))
+  (let ((type (array-element-type x)) (simple (or (not (array-header? x)) (array-simple? x))) (n (array-dimension x 0)))
     (cond ((eq type 'character) (if simple (list 'simple-array 'character (list n)) (list 'vector 'character n)))
           ((eq type 'base-char) (if simple (list 'simple-base-string n) (list 'base-string n)))
           ((eq type 'bit) (list (if simple 'simple-bit-vector 'bit-vector) n))
@@ -201,7 +201,7 @@
           (t (if simple (list 'simple-array type (list n)) (list 'vector type n))))))
 (defun array-type-of (x)
   "Build an ARRAY or SIMPLE-ARRAY type specifier with X's element type and dimensions."
-  (list (if (array-simple-p x) 'simple-array 'array) (array-element-type x) (array-dimensions x)))
+  (list (if (array-simple? x) 'simple-array 'array) (array-element-type x) (array-dimensions x)))
 
 (defun coerce (object type)
   "Convert OBJECT to the requested character, numeric, function or sequence type when supported."

@@ -18,21 +18,22 @@
 
 (defconstant +ring-bytes+ 65536 "Data bytes of each ring (HV-OPEN: 16 pages after the header page).")
 
-(defstruct (vmbus-channel (:constructor make-vmbus-channel (relid connection rings)) (:copier nil))
+(defstruct (vmbus-channel (:conc-name vmbus-channel/) (:predicate vmbus-channel?)
+                          (:constructor make-vmbus-channel (relid connection rings)) (:copier nil))
   "An open Hyper-V channel with outbound and inbound rings, packet workspace and transaction
 counter. StorVSC serializes its LUNs' use of the shared data buffer with the channel mutex."
-  relid connection
-  rings                                 ; outbound ring header; the inbound one is 17 pages on
-  (packet (hv-page 8192))              ; the packet being built at 0, the last one read at 4096
-  (request (hv-page 4096))             ; the last reply's vstor packet at 0, scratch beyond
+  (relid nil :read-only t) (connection nil :read-only t)
+  (rings nil :read-only t)                                 ; outbound ring header; the inbound one is 17 pages on
+  (packet (hv-page 8192) :read-only t)              ; the packet being built at 0, the last one read at 4096
+  (request (hv-page 4096) :read-only t)             ; the last reply's vstor packet at 0, scratch beyond
   (transaction 1)
   (max-bytes +block-buffer+)
-  (buffer (hv-page +block-buffer+))   ; data, shared by the channel's LUNs
-  (mutex (make-mutex :name "StorVSC channel")))
+  (buffer (hv-page +block-buffer+) :read-only t)   ; data, shared by the channel's LUNs
+  (mutex (make-mutex :name "StorVSC channel") :read-only t))
 
 (defun channel-in (ch)
   "Return the address of CH's inbound ring header, immediately after the outbound ring."
-  (+ (vmbus-channel-rings ch) (* 17 4096)))
+  (+ (vmbus-channel/rings ch) (* 17 4096)))
 
 (defun ring-copy (header offset address n into-ring-p)
   "Copies N bytes between ADDRESS and the ring at HEADER from OFFSET, wrapping at its end; the
@@ -49,14 +50,14 @@ offset after them."
   "Sends the packet built in the channel's packet page (DESCRIPTOR bytes of header, then PAYLOAD
 bytes) with FLAGS (1: completion requested) and TRANSACTION, by default the channel's next
 transaction ID; the transaction ID, or NIL if the ring is full."
-  (let* ((packet (vmbus-channel-packet ch)) (out (vmbus-channel-rings ch))
+  (let* ((packet (vmbus-channel/packet ch)) (out (vmbus-channel/rings ch))
          (total (* 8 (ceiling (+ descriptor payload) 8)))
          (write (%mem-ref32 out)) (read (%mem-ref32 (+ out 4)))
          (free (if (>= write read) (- +ring-bytes+ (- write read)) (- read write))))
     (when (> free (+ total 8))
-      (let ((transaction (or transaction (vmbus-channel-transaction ch))))
-        (when (= transaction (vmbus-channel-transaction ch))
-          (setf (vmbus-channel-transaction ch) (+ transaction 1)))
+      (let ((transaction (or transaction (vmbus-channel/transaction ch))))
+        (when (= transaction (vmbus-channel/transaction ch))
+          (setf (vmbus-channel/transaction ch) (+ transaction 1)))
         (%mem-set16 packet type)
         (%mem-set16 (+ packet 2) (floor descriptor 8))
         (%mem-set16 (+ packet 4) (floor total 8))
@@ -68,12 +69,12 @@ transaction ID; the transaction ID, or NIL if the ring is full."
         (mfence)
         (%mem-set32 out (mod (+ write total 8) +ring-bytes+))
         (mfence)
-        (%hypercall-fast *hv-hypercall* (+ 93 (ash 1 16)) (vmbus-channel-connection ch))   ; HvSignalEvent
+        (%hypercall-fast *hv-hypercall* (+ 93 (ash 1 16)) (vmbus-channel/connection ch))   ; HvSignalEvent
         transaction))))
 
 (defun vmbus-read (ch)
   "The next inbound packet, copied to the packet page + 4096: its type, or 0 if the ring is empty."
-  (let* ((in (channel-in ch)) (to (+ (vmbus-channel-packet ch) 4096))
+  (let* ((in (channel-in ch)) (to (+ (vmbus-channel/packet ch) 4096))
          (write (%mem-ref32 in)) (read (%mem-ref32 (+ in 4))))
     (if (= write read)
         0
@@ -87,7 +88,7 @@ transaction ID; the transaction ID, or NIL if the ring is full."
 
 (defun vmbus-wait (ch transaction)
   "Waits for the completion of TRANSACTION, skipping other packets: the address of its payload."
-  (let ((in (channel-in ch)) (to (+ (vmbus-channel-packet ch) 4096))
+  (let ((in (channel-in ch)) (to (+ (vmbus-channel/packet ch) 4096))
         (deadline (+ (get-internal-real-time) (* 60 internal-time-units-per-second))))
     (do () (nil)
       (let* ((seen (%mem-ref32 in)) (type (vmbus-read ch)))
@@ -103,7 +104,7 @@ transaction ID; the transaction ID, or NIL if the ring is full."
 (defun vstor-start (ch operation)
   "Clear CH's outgoing vstor payload, set OPERATION and the completion request flag, and return the
 payload address."
-  (let ((v (+ (vmbus-channel-packet ch) 16)))
+  (let ((v (+ (vmbus-channel/packet ch) 16)))
     (%mem-zero v 64) (%mem-set32 v operation) (%mem-set32 (+ v 4) 1)
     v))
 
@@ -128,10 +129,10 @@ maximum when applicable."
     (error "StorVSC: no protocol version accepted"))
   (vstor-start ch 10)                                    ; QUERY_PROPERTIES: the maximum transfer
   (when (zerop (vstor-call ch))
-    (let* ((to (+ (vmbus-channel-packet ch) 4096))
+    (let* ((to (+ (vmbus-channel/packet ch) 4096))
            (max (%mem-ref32 (+ to (* 8 (%mem-ref16 (+ to 2))) 24))))
       (when (and (>= max 4096) (< max +block-buffer+))
-        (setf (vmbus-channel-max-bytes ch) (logand max (lognot 4095))))))
+        (setf (vmbus-channel/max-bytes ch) (logand max (lognot 4095))))))
   (vstor-start ch 8)
   (unless (zerop (vstor-call ch)) (error "StorVSC: END_INITIALIZATION refused")))
 
@@ -139,7 +140,7 @@ maximum when applicable."
   "One SCSI command (DATA-DISK.md 9.3): CDB a list of bytes, DIRECTION 0 write, 1 read, 2 none,
 COUNT bytes at ADDRESS.  Returns the SRB status (1 success) and keeps the reply at the channel's
 request page."
-  (let ((v (vstor-start ch 3)) (packet (vmbus-channel-packet ch)))
+  (let ((v (vstor-start ch 3)) (packet (vmbus-channel/packet ch)))
     (%mem-set16 (+ v 12) 52)                              ; length
     (%mem-set8 (+ v 19) lun)
     (%mem-set8 (+ v 20) (length cdb))
@@ -158,7 +159,7 @@ request page."
                 (let* ((offset (logand address 4095))
                        (pages (ceiling (+ offset count) 4096))
                        (descriptor (+ 32 (* 8 pages)))
-                       (scratch (+ (vmbus-channel-request ch) 512)))
+                       (scratch (+ (vmbus-channel/request ch) 512)))
                   (%mem-move scratch v 64)
                   (%mem-move (+ packet descriptor) scratch 64)
                   (%mem-set32 (+ packet 16) 0)
@@ -170,13 +171,13 @@ request page."
       (if (null transaction)
           0
           (let ((reply (vmbus-wait ch transaction)))
-            (%mem-move (vmbus-channel-request ch) reply 64)
+            (%mem-move (vmbus-channel/request ch) reply 64)
             (logand (%mem-ref8 (+ reply 14)) 63))))))
 
-(defun scsi-ok-p (ch lun cdb direction address count)
+(defun scsi-ok? (ch lun cdb direction address count)
   "SCSI, retried once after UNIT ATTENTION; true on success."
   (or (= (scsi ch lun cdb direction address count) 1)
-      (let ((r (vmbus-channel-request ch)))
+      (let ((r (vmbus-channel/request ch)))
         (and (= (%mem-ref8 (+ r 15)) 2)                   ; CHECK CONDITION
              (= (logand (%mem-ref8 (+ r 30)) 15) 6)       ; sense key UNIT ATTENTION
              (= (scsi ch lun cdb direction address count) 1)))))
@@ -193,37 +194,37 @@ request page."
 (defun storvsc-request (d lun type sector bytes)
   "Block layer request TYPE (0 read, 1 write, 4 flush) of BYTES in the buffer from SECTOR on LUN of
 D's channel (D's QUEUE slot)."
-  (let* ((ch (block-device-queue d)) (buffer (vmbus-channel-buffer ch)))
+  (let* ((ch (block-device/queue d)) (buffer (vmbus-channel/buffer ch)))
     (unless (case type
-              (4 (scsi-ok-p ch lun '(#x35 0 0 0 0 0 0 0 0 0) 2 0 0))          ; SYNCHRONIZE CACHE(10)
+              (4 (scsi-ok? ch lun '(#x35 0 0 0 0 0 0 0 0 0) 2 0 0))          ; SYNCHRONIZE CACHE(10)
               (t (let ((count (floor bytes +block-sector-bytes+)))                  ; READ(16), WRITE(16)
-                   (scsi-ok-p ch lun (append (list (if (= type 0) #x88 #x8A) 0) (be-bytes sector 8)
+                   (scsi-ok? ch lun (append (list (if (= type 0) #x88 #x8A) 0) (be-bytes sector 8)
                                               (be-bytes count 4) (list 0 0))
                                (if (= type 0) 1 0) buffer bytes))))
-      (error "~A: request ~D at sector ~D failed (SRB status ~D, SCSI status ~D)" (block-device-name d)
-             type sector (logand (%mem-ref8 (+ (vmbus-channel-request ch) 14)) 63)
-             (%mem-ref8 (+ (vmbus-channel-request ch) 15))))
+      (error "~A: request ~D at sector ~D failed (SRB status ~D, SCSI status ~D)" (block-device/name d)
+             type sector (logand (%mem-ref8 (+ (vmbus-channel/request ch) 14)) 63)
+             (%mem-ref8 (+ (vmbus-channel/request ch) 15))))
     nil))
 
 (defun storvsc-luns (ch relid)
   "The direct-access LUNs of target 0 with 512-byte sectors, as BLOCK-DEVICEs."
-  (let ((buffer (+ (vmbus-channel-request ch) 1024)) (devices '()))
+  (let ((buffer (+ (vmbus-channel/request ch) 1024)) (devices '()))
     (dotimes (lun 16 (nreverse devices))
       (let ((d (progn
                  (%mem-zero buffer 64)
-                 (when (and (scsi-ok-p ch lun '(18 0 0 0 36 0) 1 buffer 36)               ; INQUIRY
+                 (when (and (scsi-ok? ch lun '(18 0 0 0 36 0) 1 buffer 36)               ; INQUIRY
                             (zerop (%mem-ref8 buffer)))                                ; direct access
                    (%mem-zero buffer 64)
-                   (when (scsi-ok-p ch lun '(#x9E #x10 0 0 0 0 0 0 0 0 0 0 0 32 0 0) 1 buffer 32) ; READ CAPACITY(16)
+                   (when (scsi-ok? ch lun '(#x9E #x10 0 0 0 0 0 0 0 0 0 0 0 32 0 0) 1 buffer 32) ; READ CAPACITY(16)
                      (let ((last (+ (ash (mem-be32 buffer) 32) (mem-be32 (+ buffer 4))))
                            (block-bytes (mem-be32 (+ buffer 8))))
                        (if (/= block-bytes 512)
                            (format nil "LUN ~D has ~D-byte sectors (512 only)" lun block-bytes)
                            (let ((d (make-block-device (format nil "Hyper-V SCSI ~D, LUN ~D" relid lun)
-                                                        ch (+ last 1) nil 0 nil (vmbus-channel-buffer ch))))
-                             (setf (block-device-mutex d) (vmbus-channel-mutex ch)
-                                   (block-device-max-bytes d) (vmbus-channel-max-bytes ch)
-                                   (block-device-request-fn d)
+                                                        ch (+ last 1) nil 0 nil (vmbus-channel/buffer ch))))
+                             (setf (block-device/mutex d) (vmbus-channel/mutex ch)
+                                   (block-device/max-bytes d) (vmbus-channel/max-bytes ch)
+                                   (block-device/request-fn d)
                                    (let ((lun lun)) (lambda (d type sector bytes) (storvsc-request d lun type sector bytes))))
                              d))))))))
         (cond ((stringp d) (format t "~&DJOS: block: ~A~%" d))
@@ -248,6 +249,6 @@ calls this)."
                                       (storvsc-initialize ch)
                                       (let ((ds (storvsc-luns ch relid)))
                                         (dolist (d ds ds)
-                                          (format t "~&DJOS: block: ~A, ~D sectors (~D MiB)~%" (block-device-name d)
-                                                  (block-device-sectors d) (floor (block-device-sectors d) 2048)))))))
+                                          (format t "~&DJOS: block: ~A, ~D sectors (~D MiB)~%" (block-device/name d)
+                                                  (block-device/sectors d) (floor (block-device/sectors d) 2048)))))))
                             (error (e) (format t "~&DJOS: block: SCSI channel ~D: ~A~%" relid e) '()))))))))))

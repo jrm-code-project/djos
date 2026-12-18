@@ -28,14 +28,18 @@
 
 ;;; ---- the PE file
 
-(defstruct (nt-section (:constructor make-nt-section (name rva size raw-offset raw-size characteristics)))
+(defstruct (nt-section (:conc-name nt-section/) (:predicate nt-section?)
+                       (:constructor make-nt-section (name rva size raw-offset raw-size characteristics)))
   "A PE section's image-relative byte address and virtual size, file offset and raw size in bytes, and flags."
-  name rva size raw-offset raw-size characteristics)
+  (name nil :read-only t) (rva nil :read-only t) (size nil :read-only t)
+  (raw-offset nil :read-only t) (raw-size nil :read-only t) (characteristics nil :read-only t))
 
-(defstruct (nt-pe (:constructor make-nt-pe))
+(defstruct (nt-pe (:conc-name nt-pe/) (:predicate nt-pe?) (:constructor make-nt-pe))
   "Parsed PE headers, including the preferred load address, section table and data directory entries."
-  image-base image-size headers-size entry-rva subsystem characteristics sections
-  directories)                          ; a vector of 16 (rva . size)
+  (image-base nil :read-only t) (image-size nil :read-only t) (headers-size nil :read-only t)
+  (entry-rva nil :read-only t) (subsystem nil :read-only t) (characteristics nil :read-only t)
+  (sections nil :read-only t)
+  (directories nil :read-only t))                          ; a vector of 16 (rva . size)
 
 (defun nt-ascii (octets start &optional (end (length octets)))
   "The ASCII string at START of OCTETS, up to a zero byte or END."
@@ -81,7 +85,7 @@
 
 (defun nt-directory (pe index)
   "The (rva . size) of data directory INDEX of PE, or NIL when it is empty."
-  (let ((d (aref (nt-pe-directories pe) index)))
+  (let ((d (aref (nt-pe/directories pe) index)))
     (and d (plusp (car d)) (plusp (cdr d)) d)))
 
 ;;; ---- the stubs
@@ -173,13 +177,14 @@ through DpcListEntry), +8 the DPC thread's wake word.")
 
 ;;; ---- loading
 
-(defstruct (nt-image (:constructor make-nt-image))
+(defstruct (nt-image (:conc-name nt-image/) (:predicate nt-image?) (:constructor make-nt-image))
   "A loaded driver with its PE headers, backing region, actual base and entry addresses, and resolved imports."
-  name pe region base entry imports)    ; imports: ((module . name) . address)
+  (name nil :read-only t) (pe nil :read-only t) (region nil :read-only t) (base nil :read-only t)
+  (entry nil :read-only t) (imports nil :read-only t))    ; imports: ((module . name) . address)
 
 (defun nt-image-protection (image rva)
   "The protection of IMAGE's page holding RVA (:READ, :READ-WRITE, :READ-EXECUTE ...)."
-  (memory-region-protection (nt-image-region image) rva))
+  (memory-region-protection (nt-image/region image) rva))
 
 (defun nt-section-protection (characteristics)
   "Choose a readable region protection from PE section flags, preferring execution over writing."
@@ -189,7 +194,7 @@ through DpcListEntry), +8 the DPC thread's wake word.")
 
 (defun nt-relocate (name pe base)
   "Applies PE's base relocations for the image laid out at BASE."
-  (let ((delta (- base (nt-pe-image-base pe)))
+  (let ((delta (- base (nt-pe/image-base pe)))
         (directory (nt-directory pe 5)))
     (when directory
       (let ((at (car directory)) (end (+ (car directory) (cdr directory))))
@@ -241,30 +246,30 @@ Signals NT-LOAD-ERROR naming every import the personality lacks."
 sections at their RVAs, relocated, imports bound, sections protected; returns an NT-IMAGE."
   (nt-setup)
   (let* ((pe (nt-parse-pe octets name)))
-    (unless (= (nt-pe-subsystem pe) 1)
-      (nt-fail name "subsystem ~D, not NATIVE" (nt-pe-subsystem pe)))
-    (let* ((region (make-memory-region (nt-pe-image-size pe)))
-           (base (memory-region-address region)))
+    (unless (= (nt-pe/subsystem pe) 1)
+      (nt-fail name "subsystem ~D, not NATIVE" (nt-pe/subsystem pe)))
+    (let* ((region (make-memory-region (nt-pe/image-size pe)))
+           (base (memory-region/address region)))
       (handler-bind ((error (lambda (c) (declare (ignore c)) (destroy-memory-region region))))
-        (replace-memory-region region (subseq octets 0 (min (length octets) (nt-pe-headers-size pe))))
-        (dolist (section (nt-pe-sections pe))
-          (let ((size (min (nt-section-raw-size section) (nt-section-size section))))
-            (when (> (+ (nt-section-rva section) (max size (nt-section-size section))) (nt-pe-image-size pe))
-              (nt-fail name "section ~A lies past the image's end" (nt-section-name section)))
+        (replace-memory-region region (subseq octets 0 (min (length octets) (nt-pe/headers-size pe))))
+        (dolist (section (nt-pe/sections pe))
+          (let ((size (min (nt-section/raw-size section) (nt-section/size section))))
+            (when (> (+ (nt-section/rva section) (max size (nt-section/size section))) (nt-pe/image-size pe))
+              (nt-fail name "section ~A lies past the image's end" (nt-section/name section)))
             (when (plusp size)
-              (replace-memory-region region (subseq octets (nt-section-raw-offset section)
-                                                    (+ (nt-section-raw-offset section) size))
-                                     :start (nt-section-rva section)))))
+              (replace-memory-region region (subseq octets (nt-section/raw-offset section)
+                                                    (+ (nt-section/raw-offset section) size))
+                                     :start (nt-section/rva section)))))
         (nt-relocate name pe base)
         (let ((imports (nt-bind-imports name pe base)))
-          (protect-memory-region region :read :start 0 :end (nt-pe-headers-size pe))
-          (dolist (section (nt-pe-sections pe))
-            (when (plusp (nt-section-size section))
-              (protect-memory-region region (nt-section-protection (nt-section-characteristics section))
-                                     :start (nt-section-rva section)
-                                     :end (+ (nt-section-rva section) (nt-section-size section)))))
+          (protect-memory-region region :read :start 0 :end (nt-pe/headers-size pe))
+          (dolist (section (nt-pe/sections pe))
+            (when (plusp (nt-section/size section))
+              (protect-memory-region region (nt-section-protection (nt-section/characteristics section))
+                                     :start (nt-section/rva section)
+                                     :end (+ (nt-section/rva section) (nt-section/size section)))))
           (let ((image (make-nt-image :name name :pe pe :region region :base base
-                                       :entry (+ base (nt-pe-entry-rva pe)) :imports imports)))
+                                       :entry (+ base (nt-pe/entry-rva pe)) :imports imports)))
             (push image *nt-images*)
             image))))))
 
@@ -282,21 +287,21 @@ sections at their RVAs, relocated, imports bound, sections protected; returns an
 DriverEntry; returns the NTSTATUS and the DRIVER_OBJECT's address."
   (nt-setup)
   (let* ((objects (make-memory-region 4096))
-         (object (memory-region-address objects))
+         (object (memory-region/address objects))
          (extension (+ object #x150))
-         (name (format nil "\\Driver\\~A" (nt-image-name image)))
-         (path (format nil "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\~A" (nt-image-name image)))
+         (name (format nil "\\Driver\\~A" (nt-image/name image)))
+         (path (format nil "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\~A" (nt-image/name image)))
          (name-bytes (nt-utf16-into objects #x400 name))
          (path-bytes (nt-utf16-into objects #x800 path)))
     (setf (memory-region-ref16 objects 0) 4             ; IO_TYPE_DRIVER
           (memory-region-ref16 objects 2) #x150)
-    (%mem-set64 (+ object #x18) (nt-image-base image))  ; DriverStart
-    (%mem-set32 (+ object #x20) (nt-pe-image-size (nt-image-pe image)))
+    (%mem-set64 (+ object #x18) (nt-image/base image))  ; DriverStart
+    (%mem-set32 (+ object #x20) (nt-pe/image-size (nt-image/pe image)))
     (%mem-set64 (+ object #x30) extension)
     (setf (memory-region-ref16 objects #x38) name-bytes ; DriverName
           (memory-region-ref16 objects #x3A) (+ name-bytes 2))
     (%mem-set64 (+ object #x40) (+ object #x400))
-    (%mem-set64 (+ object #x58) (nt-image-entry image)) ; DriverInit
+    (%mem-set64 (+ object #x58) (nt-image/entry image)) ; DriverInit
     (dotimes (k 28)                                     ; MajorFunction
       (%mem-set64 (+ object #x70 (* 8 k)) (nt-stub :invalid-request)))
     (%mem-set64 extension object)                       ; DRIVER_EXTENSION.DriverObject
@@ -304,7 +309,7 @@ DriverEntry; returns the NTSTATUS and the DRIVER_OBJECT's address."
     (setf (memory-region-ref16 objects #x200) path-bytes
           (memory-region-ref16 objects #x202) (+ path-bytes 2))
     (%mem-set64 (+ object #x208) (+ object #x800))
-    (values (nt-call (nt-image-entry image) object (+ object #x200)) object)))
+    (values (nt-call (nt-image/entry image) object (+ object #x200)) object)))
 
 ;;; ---- calling a driver: the bridge (N1, D120; WINDRV.md 4)
 ;;;
@@ -341,7 +346,7 @@ meanwhile runs below it.")
               (unless region
                 (setq region (make-memory-region +nt-alien-stack-bytes+))
                 (push (cons thread region) *nt-alien-stacks*))
-              (+ (memory-region-address region) +nt-alien-stack-bytes+)))))))
+              (+ (memory-region/address region) +nt-alien-stack-bytes+)))))))
 
 (defun nt-signed (value)
   "VALUE, an integer of 64 bits signed or unsigned, as a signed one (what a register holds)."
@@ -562,7 +567,7 @@ o p c s S Z and %."
                       (unless free
                         (let ((region (make-memory-region (max +nt-pool-region-bytes+ size))))
                           (push region *nt-pool-regions*)
-                          (setq free (cons (memory-region-address region) (memory-region-size region)))
+                          (setq free (cons (memory-region/address region) (memory-region/size region)))
                           (setq *nt-pool-free* (merge 'list *nt-pool-free* (list free) #'< :key #'car))))
                       (let ((address (car free)))
                         (if (= (cdr free) size)
@@ -868,7 +873,7 @@ goes to RAX.")
 execute once written, and enters them in the export tables.  Under *NT-LOCK*."
   (when definitions
     (let* ((region (make-memory-region (* 16 (length definitions))))
-           (base (memory-region-address region)))
+           (base (memory-region/address region)))
       (do ((d definitions (cdr d)) (at 0 (+ at 16)))
           ((null d))
         (destructuring-bind (module name function) (car d)
@@ -890,7 +895,7 @@ execute once written, and enters them in the export tables.  Under *NT-LOCK*."
       (lambda ()
         (unless *nt-stub-addresses*
           (let* ((stubs (make-memory-region 4096))
-                 (base (memory-region-address stubs))
+                 (base (memory-region/address stubs))
                  (at 0)
                  (addresses '()))
             (setq *nt-data* (make-memory-region 4096))
@@ -898,7 +903,7 @@ execute once written, and enters them in the export tables.  Under *NT-LOCK*."
                      (when (eq name :dpc-insert)  ; MOV R10, the data page
                        (setq bytes (copy-list bytes))
                        (dotimes (k 8)
-                         (setf (nth (+ 2 k) bytes) (ldb (byte 8 (* 8 k)) (memory-region-address *nt-data*)))))
+                         (setf (nth (+ 2 k) bytes) (ldb (byte 8 (* 8 k)) (memory-region/address *nt-data*)))))
                      (replace-memory-region stubs (coerce bytes '(vector (unsigned-byte 8))) :start at)
                      (push (cons name (+ base at)) addresses)
                      (setq at (* 16 (ceiling (+ at (length bytes)) 16)))))
@@ -947,10 +952,12 @@ what they bound."
 ;;; IoConnectInterrupt is served by a thread of its own that waits on the vector's counter (D47)
 ;;; and calls the service routine at its IRQL under the KINTERRUPT's spin lock.
 
-(defstruct (nt-interrupt-state (:constructor make-nt-interrupt (object vector irql seen)))
+(defstruct (nt-interrupt-state (:conc-name nt-interrupt-state/) (:predicate nt-interrupt-state?)
+                               (:constructor make-nt-interrupt (object vector irql seen)))
   "A KINTERRUPT connection and its service thread. SEEN is the vector count at connection;
 CALLS counts invocations of the service routine, which may serve several interrupts at once."
-  object vector irql seen (stop nil) (thread nil) (calls 0))
+  (object nil :read-only t) (vector nil :read-only t) (irql nil :read-only t)
+  (seen nil :read-only t) (stop nil) (thread nil) (calls 0))
 
 (defun nt-cas32 (address old new)
   "Stores NEW in the 32-bit word at ADDRESS if it holds OLD, atomically; true if it did."
@@ -977,7 +984,7 @@ CALLS counts invocations of the service routine, which may serve several interru
 
 (defun nt-wake ()
   "Counts the DPC thread's wake word up, so it looks at its DPCs and timers again."
-  (djos-system::%lap ((:rcx (+ (memory-region-address *nt-data*) 8) :raw) (:rax 1 :raw)) nil
+  (djos-system::%lap ((:rcx (+ (memory-region/address *nt-data*) 8) :raw) (:rax 1 :raw)) nil
     (lock (xadd (@ :rcx) :eax))))
 
 (defun nt-now ()
@@ -1128,7 +1135,7 @@ true if it did."
 calling them."
   (let ((dpcs '()))
     ;; the list, oldest first; each DPC's fields read before its DpcData lets it be queued again
-    (do ((dpc (nt-swap64 (memory-region-address *nt-data*) 0) (%word (+ dpc 8))))
+    (do ((dpc (nt-swap64 (memory-region/address *nt-data*) 0) (%word (+ dpc 8))))
         ((zerop dpc))
       (push (list dpc (%word (+ dpc #x28)) (%word (+ dpc #x30))) dpcs))
     (dolist (entry dpcs)
@@ -1218,7 +1225,7 @@ deadlines."
 
 (defun nt-dpc-loop ()
   "Service DPCs and timers repeatedly, waiting on the wake word between passes."
-  (let ((wake (+ (memory-region-address *nt-data*) 8)))
+  (let ((wake (+ (memory-region/address *nt-data*) 8)))
     (loop
       (let ((seen (%mem-ref32 wake)))
         (nt-run-dpcs)
@@ -1232,17 +1239,17 @@ deadlines."
   "Run INTERRUPT's service routine at its IRQL when the vector count changes, until disconnected."
   ;; SEEN is the count when the interrupt was connected: one that arrives before this thread runs
   ;; is served too
-  (let* ((vector (nt-interrupt-state-vector interrupt))
-         (seen (nt-interrupt-state-seen interrupt)))
-    (do () ((nt-interrupt-state-stop interrupt))
+  (let* ((vector (nt-interrupt-state/vector interrupt))
+         (seen (nt-interrupt-state/seen interrupt)))
+    (do () ((nt-interrupt-state/stop interrupt))
       (let ((count (interrupt-count vector)))
         (if (= count seen)
             (%wait-word (interrupt-counter-address vector) (logand count #xFFFFFFFF) 10)
             (progn
               (setq seen count)
-              (incf (nt-interrupt-state-calls interrupt))
-              (handler-case (nt-call-at (nt-interrupt-state-irql interrupt) (nt-stub :isr-call)
-                                        (nt-interrupt-state-object interrupt))
+              (incf (nt-interrupt-state/calls interrupt))
+              (handler-case (nt-call-at (nt-interrupt-state/irql interrupt) (nt-stub :isr-call)
+                                        (nt-interrupt-state/object interrupt))
                 (error (c) (nt-message (format nil "DJOS: an interrupt service routine failed: ~A" c))))))))))
 
 (defun nt-io-connect-interrupt (frame)
@@ -1264,7 +1271,7 @@ NTSTATUS."
           (%mem-set64 (+ object #x28) vector)
           (%mem-set64 (+ object #x30) irql)
           (call-with-mutex *nt-lock* (lambda () (push (cons object interrupt) *nt-interrupts*)))
-          (setf (nt-interrupt-state-thread interrupt)
+          (setf (nt-interrupt-state/thread interrupt)
                 (make-thread #'nt-interrupt-loop :name "NT interrupt" :arguments (list interrupt)))
           (%mem-set64 (nt-argument frame 0) object)
           0))))
@@ -1278,15 +1285,15 @@ NTSTATUS."
                           (setq *nt-interrupts* (remove entry *nt-interrupts*))
                           (cdr entry))))))
     (when interrupt
-      (setf (nt-interrupt-state-stop interrupt) t)
-      (join-thread (nt-interrupt-state-thread interrupt) :default nil)
+      (setf (nt-interrupt-state/stop interrupt) t)
+      (join-thread (nt-interrupt-state/thread interrupt) :default nil)
       (nt-pool-free object))
     0))
 
 (defun nt-interrupt-calls (object)
   "How often the service routine of the KINTERRUPT at OBJECT was called."
   (let ((interrupt (cdr (assoc object (call-with-mutex *nt-lock* (lambda () (copy-list *nt-interrupts*)))))))
-    (and interrupt (nt-interrupt-state-calls interrupt))))
+    (and interrupt (nt-interrupt-state/calls interrupt))))
 
 (defun nt-mm-map-io-space (frame)
   "Map the requested physical device range uncached at its own address, ignoring the cache type."

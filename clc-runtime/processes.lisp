@@ -32,18 +32,19 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defstruct (process (:constructor make-process (space path thread output error-output)) (:copier nil))
+(defstruct (process (:conc-name process/) (:predicate process?)
+                    (:constructor make-process (space path thread output error-output)) (:copier nil))
   "A ring-3 program's address space and shared resources, tasks, process relationships and termination status."
   space                                 ; the PML4's address
   path                                  ; the program's name, argv[0]
-  thread                                ; the THREAD object of its first ring-3 thread
+  (thread nil :read-only t)                                ; the THREAD object of its first ring-3 thread
   (tasks '())                           ; its threads (PROCESS-TASK), the first last
   (actions (make-array 65 :initial-element nil)) ; per signal: NIL (default) or (handler flags restorer mask)
-  (lock (make-mutex :name "process"))   ; over tasks, signals and futexes
-  (memory-lock (make-mutex :name "process memory")) ; over the mappings and the filling of pages
-  (futexes (make-hash-table))           ; address -> the tasks waiting there, first first
+  (lock (make-mutex :name "process") :read-only t)   ; over tasks, signals and futexes
+  (memory-lock (make-mutex :name "process memory") :read-only t) ; over the mappings and the filling of pages
+  (futexes (make-hash-table) :read-only t)           ; address -> the tasks waiting there, first first
   (unknown '())                         ; system calls it made that DJOS lacks, reported once each
-  output error-output                   ; the streams of descriptors 1 and 2
+  (output nil :read-only t) (error-output nil :read-only t)                   ; the streams of descriptors 1 and 2
   (exit-code nil)                       ; its exit status, once it called exit
   (signal nil)                          ; the signal that ended it, if one did
   (released nil)                        ; true once its address space went back to the pool
@@ -60,9 +61,10 @@
   (terminal nil)                        ; its controlling terminal, a TTY (D91), or NIL
   (stopped nil)                         ; the stop signal it is stopped by (D92), or NIL
   (report nil)                          ; for its parent's wait4: (:STOPPED . signal), :CONTINUED or NIL
-  (cloexec (make-hash-table))           ; fd -> T for the descriptors closed at execve
+  (cloexec (make-hash-table) :read-only t)           ; fd -> T for the descriptors closed at execve
   (break-start 0) (break 0)             ; brk: the heap's first byte and its end
   (map-next #x100000000000)             ; where the next anonymous mmap goes
+  (library-rpc nil)                     ; persistent CFFI worker, not an ordinary program
   (win32 nil))                          ; a Win32 program's state (win32.lisp, D122), or NIL
 
 (defvar *processes* '() "The ring-3 threads of the running programs: (thread . task).")
@@ -73,9 +75,10 @@
 (defvar *next-pid* 2
   "Next process or thread ID to allocate under *PROCESS-LOCK*.")
 
-(defstruct (process-task (:constructor make-task (process thread tid)) (:copier nil))
+(defstruct (process-task (:conc-name process-task/) (:predicate process-task?)
+                         (:constructor make-task (process thread tid)) (:copier nil))
   "One ring-3 thread of a process, with its Linux TID, signal masks, alternate stack and blocking state."
-  process thread tid
+  (process nil :read-only t) (thread nil :read-only t) (tid nil :read-only t)
   (block 0)                             ; its thread block, once it has one
   (mask 0)                              ; blocked signals: bit N-1 for signal N
   (pending 0)                           ; signals sent and not delivered
@@ -92,7 +95,7 @@
 
 (defun process-of-thread (thread)
   "Return the process owning THREAD's registered task, or NIL if it has none."
-  (let ((task (task-of-thread thread))) (and task (process-task-process task))))
+  (let ((task (task-of-thread thread))) (and task (process-task/process task))))
 
 ;;; Linux's numbers
 
@@ -190,6 +193,7 @@ a constant's name compiles to its value and the code is CASE's."
 (defconstant +sys-ftruncate+ 77 "Linux x86-64 syscall number for setting a file's byte length by descriptor.")
 (defconstant +sys-getcwd+ 79 "Linux x86-64 syscall number for retrieving the working directory path.")
 (defconstant +sys-chdir+ 80 "Linux x86-64 syscall number for changing the working directory.")
+(defconstant +sys-unlink+ 87 "Remove a directory entry for a file.")
 (defconstant +sys-readlink+ 89 "Linux x86-64 syscall number for reading a symbolic link's target.")
 (defconstant +sys-umask+ 95 "Linux x86-64 syscall number for setting the file creation mask.")
 (defconstant +sys-gettimeofday+ 96 "Linux x86-64 syscall number for reading wall time in seconds and microseconds.")
@@ -269,6 +273,8 @@ a constant's name compiles to its value and the code is CASE's."
 (defconstant +f-setfd+ 2 "fcntl command to set flags on this descriptor alone.")
 (defconstant +f-getfl+ 3 "fcntl command to retrieve access mode and file status flags.")
 (defconstant +f-setfl+ 4 "fcntl command to change status flags shared by an open file description.")
+(defconstant +f-getlk+ 5 "Query a conflicting POSIX record lock.")
+(defconstant +f-setlk+ 6 "Set or release a POSIX record lock without waiting.")
 (defconstant +f-dupfd-cloexec+ 1030 "fcntl command like F_DUPFD but with close-on-exec set on the duplicate.")
 (defconstant +fd-cloexec+ 1 "Descriptor flag requesting closure on successful execve.")
 (defconstant +seek-set+ 0 "Seek origin: byte zero of the file.")

@@ -159,7 +159,7 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
   (let ((n (%object-length condition)) (found nil))
     (do ((i 1 (+ i 1))) ((or found (>= i n)) found)
       (let ((x (%object-ref condition i)))
-        (when (and x (or (symbolp x) (fixnump x) (simple-string-representation-p x))) (setq found x))))))
+        (when (and x (or (symbolp x) (fixnum? x) (simple-string-representation? x))) (setq found x))))))
 
 (defun break (&optional (format-control "Break") &rest arguments)
   "Enter the interactive debugger with CONTINUE, or just print a break message."
@@ -175,48 +175,52 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
 
 ;;; ---- restarts
 
-(defstruct (restart (:constructor make-restart (name function report-function interactive-function test-function)))
+(defstruct (restart (:conc-name restart/) (:predicate restart?)
+                    (:constructor make-restart (name function report-function interactive-function test-function)))
   "Dynamically available recovery action with reporting, argument collection and applicability functions."
-  name function report-function interactive-function test-function
+  (name nil :read-only t) (function nil :read-only t) (report-function nil :read-only t)
+  (interactive-function nil :read-only t) (test-function nil :read-only t)
   (conditions nil))                     ; the conditions WITH-CONDITION-RESTARTS associates it with
 
-(defun restart-visible-p (restart condition)
+(defun restart-name (restart) (restart/name restart))
+
+(defun restart-visible? (restart condition)
   "Check RESTART's condition associations and optional test function."
   ;; a restart associated with some conditions is visible for those only (CLHS 9.1.4.2.4)
-  (and (or (null condition) (null (restart-conditions restart))
-           (member condition (restart-conditions restart)))
-       (or (null (restart-test-function restart))
-           (funcall (restart-test-function restart) condition))))
+  (and (or (null condition) (null (restart/conditions restart))
+           (member condition (restart/conditions restart)))
+       (or (null (restart/test-function restart))
+           (funcall (restart/test-function restart) condition))))
 
 (defun compute-restarts (&optional condition)
   "List restarts visible for CONDITION in dynamic search order."
   (let ((result nil))
     (dolist (cluster *restart-clusters*)
       (dolist (restart cluster)
-        (when (restart-visible-p restart condition) (push restart result))))
+        (when (restart-visible? restart condition) (push restart result))))
     (nreverse result)))
 
 (defun find-restart (identifier &optional condition)
   "Accept a restart object directly or find the first visible restart of the given name."
-  (if (restart-p identifier)
+  (if (restart? identifier)
       identifier
       (dolist (cluster *restart-clusters* nil)
         (dolist (restart cluster)
-          (when (and (eq (restart-name restart) identifier) (restart-visible-p restart condition))
+          (when (and (eq (restart/name restart) identifier) (restart-visible? restart condition))
             (return-from find-restart restart))))))
 
 (defun invoke-restart (restart &rest arguments)
   "Apply the designated restart to ARGUMENTS, signaling a control error if missing."
   (let ((r (find-restart restart)))
     (unless r (error '%simple-control-error :format-control "No restart ~S is active." :format-arguments (list restart)))
-    (apply (restart-function r) arguments)))
+    (apply (restart/function r) arguments)))
 
 (defun invoke-restart-interactively (restart)
   "Invoke the restart with arguments from its interactive function or none by default."
   (let ((r (find-restart restart)))
     (unless r (error '%simple-control-error :format-control "No restart ~S is active." :format-arguments (list restart)))
-    (apply (restart-function r)
-           (if (restart-interactive-function r) (funcall (restart-interactive-function r)) nil))))
+    (apply (restart/function r)
+           (if (restart/interactive-function r) (funcall (restart/interactive-function r)) nil))))
 
 (defun abort (&optional condition)
   "Invoke the ABORT restart for CONDITION and signal a control error if it returns."
@@ -238,10 +242,10 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
 
 (defun print-restart (restart stream)
   "Write RESTART's report to STREAM, printing its name if no report is supplied."
-  (let ((report (restart-report-function restart)))
+  (let ((report (restart/report-function restart)))
     (cond ((stringp report) (write-string report stream))
           (report (funcall report stream))
-          (t (prin1 (restart-name restart) stream)))))
+          (t (prin1 (restart/name restart) stream)))))
 
 ;;; ---- the standard condition types
 
@@ -366,7 +370,7 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
   "Translate CODE and its operands to a condition or a recoverable lookup result."
   (case code
     (0 (error 'type-error :datum datum
-              :expected-type (if (fixnump extra) (svref *trap-types* extra) extra)))
+              :expected-type (if (fixnum? extra) (svref *trap-types* extra) extra)))
     (1 (or (setf-function-fallback datum)
            (restart-case (error 'undefined-function :name datum)
              (use-value (f) f))))

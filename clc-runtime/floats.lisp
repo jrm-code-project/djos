@@ -11,12 +11,12 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defun double-p (x)
+(defun double? (x)
   "Test whether X has the boxed double-float representation."
   (widetag-is x #.(djos-constants:widetag :double-float)))
 (defun floatp (x)
   "Recognize both immediate single floats and boxed double floats."
-  (or (single-float-p x) (double-p x)))
+  (or (single-float? x) (double? x)))
 (defun complexp (x)
   "Test whether X is a complex object with real and imaginary components."
   (widetag-is x #.(djos-constants:widetag :complex)))
@@ -32,7 +32,7 @@
 
 (defun float-fields (x)
   "Return the sign-bit flag, biased exponent and stored fraction bits of float X."
-  (if (double-p x)
+  (if (double? x)
       (let ((hi (%object-ref x 0)) (lo (%object-ref x 1)))
         (values (>= hi 2147483648)
                 (logand (%fx-ash hi -20) 2047)
@@ -51,23 +51,23 @@
 
 (defun float-max-biased (x)
   "Return the all-ones exponent field reserved for infinities and NaNs in X's format."
-  (if (double-p x) 2047 255))
+  (if (double? x) 2047 255))
 
-(defun float-infinity-p (x)
+(defun float-infinity? (x)
   "Test whether X is a floating-point infinity of either sign."
   (and (floatp x)
        (multiple-value-bind (negative biased mantissa) (float-fields x)
          (declare (ignore negative))
          (and (= biased (float-max-biased x)) (= mantissa 0)))))
 
-(defun float-nan-p (x)
+(defun float-nan? (x)
   "Test whether X is a float with an all-ones exponent and nonzero fraction."
   (and (floatp x)
        (multiple-value-bind (negative biased mantissa) (float-fields x)
          (declare (ignore negative))
          (and (= biased (float-max-biased x)) (/= mantissa 0)))))
 
-(defun float-finite-p (x)
+(defun float-finite? (x)
   "Test whether float X is neither an infinity nor a NaN."
   (multiple-value-bind (negative biased) (float-fields x)
     (declare (ignore negative))
@@ -108,32 +108,32 @@
 
 (defun to-double (x)
   "Convert real X to double precision, using exact rational rounding for large integers and ratios."
-  (cond ((double-p x) x)
-        ((single-float-p x) (%single-to-double x))
-        ((and (fixnump x) (< (abs x) 9007199254740992)) (%fixnum-to-double x))
+  (cond ((double? x) x)
+        ((single-float? x) (%single-to-double x))
+        ((and (fixnum? x) (< (abs x) 9007199254740992)) (%fixnum-to-double x))
         ((rationalp x) (rational-to-float x t))
         (t (error 'type-error :datum x :expected-type 'real))))
 
 (defun to-single (x)
   "Convert real X to single precision, rounding large integers and ratios directly to that format."
-  (cond ((single-float-p x) x)
-        ((double-p x) (%double-to-single x))
-        ((and (fixnump x) (< (abs x) 16777216)) (%double-to-single (%fixnum-to-double x)))
+  (cond ((single-float? x) x)
+        ((double? x) (%double-to-single x))
+        ((and (fixnum? x) (< (abs x) 16777216)) (%double-to-single (%fixnum-to-double x)))
         ((rationalp x) (rational-to-float x nil))
         (t (error 'type-error :datum x :expected-type 'real))))
 
 (defun float (number &optional (prototype nil prototype-p))
   "Convert NUMBER to the format of PROTOTYPE; without it, keep floats unchanged and convert rationals to singles."
   (cond (prototype-p
-         (cond ((double-p prototype) (to-double number))
-               ((single-float-p prototype) (to-single number))
+         (cond ((double? prototype) (to-double number))
+               ((single-float? prototype) (to-single number))
                (t (error 'type-error :datum prototype :expected-type 'float))))
         ((floatp number) number)
         (t (to-single number))))
 
 (defun float-like (x prototype)
   "Convert X to double precision for a double PROTOTYPE and to single precision otherwise."
-  (if (double-p prototype) (to-double x) (to-single x)))
+  (if (double? prototype) (to-double x) (to-single x)))
 
 ;;; ---- decoding
 
@@ -141,7 +141,7 @@
   "Return integers M, E and SIGN such that finite X equals SIGN times M times 2^E."
   (unless (floatp x) (error 'type-error :datum x :expected-type 'float))
   (multiple-value-bind (negative biased mantissa) (float-fields x)
-    (let ((double (double-p x)) (sign (if negative -1 1)))
+    (let ((double (double? x)) (sign (if negative -1 1)))
       (cond ((= biased (float-max-biased x)) (error 'arithmetic-error :operation 'integer-decode-float :operands (list x)))
             ((= biased 0)
              (if (= mantissa 0)
@@ -182,7 +182,7 @@
                ;; as X only when M is even (ties to even), so for odd M the bounds are left out
                (let* ((ulp (if (>= e 0) (ash 1 e) (/ 1 (ash 1 (- e)))))
                       (v (rational (abs x)))
-                      (lowest (and (= m (ash 1 (- (float-digits x) 1))) (> e (if (double-p x) -1074 -149))))
+                      (lowest (and (= m (ash 1 (- (float-digits x) 1))) (> e (if (double? x) -1074 -149))))
                       (below (if lowest (/ ulp 4) (/ ulp 2)))
                       (above (/ ulp 2))
                       (shrink (if (oddp m) (/ ulp (ash 1 20)) 0)))
@@ -194,7 +194,7 @@
   (unless (floatp x) (error 'type-error :datum x :expected-type 'float)) 2)
 (defun float-digits (x)
   "Return the significand width of X's format: 53 bits for double, 24 for single."
-  (unless (floatp x) (error 'type-error :datum x :expected-type 'float)) (if (double-p x) 53 24))
+  (unless (floatp x) (error 'type-error :datum x :expected-type 'float)) (if (double? x) 53 24))
 (defun float-precision (x)
   "Return the number of significant bits in finite X, reduced for subnormals and zero for zero."
   (multiple-value-bind (m) (integer-decode-float x)
@@ -216,25 +216,25 @@
 
 (defun scale-float (x k)
   "Multiply X by 2^K in its own format, preserving signed zeros, infinities and NaNs."
-  (cond ((or (float-infinity-p x) (float-nan-p x) (zerop x)) x)
+  (cond ((or (float-infinity? x) (float-nan? x) (zerop x)) x)
         (t (float-like (* (rational x) (expt 2 k)) x))))
 
 (defun float-negate (x)
   "Flip the sign bit of X without altering its exponent or fraction."
   (multiple-value-bind (negative biased mantissa) (float-fields x)
-    (make-float-from-fields (double-p x) (not negative) biased mantissa)))
+    (make-float-from-fields (double? x) (not negative) biased mantissa)))
 
 (defun float-abs (x)
   "Clear the sign bit of X, including for negative zero."
   (multiple-value-bind (negative biased mantissa) (float-fields x)
     (declare (ignore negative))
-    (make-float-from-fields (double-p x) nil biased mantissa)))
+    (make-float-from-fields (double? x) nil biased mantissa)))
 
 ;;; ---- arithmetic and comparison (called from the generic operations in numbers.lisp)
 
 (defun float-op (op a b)
   "Compute addition (0), subtraction (1), multiplication (2) or division (3) in double precision and narrow if needed."
-  (let* ((double (or (double-p a) (double-p b)))
+  (let* ((double (or (double? a) (double? b)))
          (x (if double (to-double a) (%single-to-double (to-single a))))
          (y (if double (to-double b) (%single-to-double (to-single b)))))
     (when (and (= op 3) (%d= y 0d0))
@@ -242,7 +242,7 @@
     ;; computed in doubles: a single result can overflow only when narrowed
     (let* ((r (case op (0 (%d+ x y)) (1 (%d- x y)) (2 (%d* x y)) (t (%d/ x y))))
            (result (if double r (%double-to-single r))))
-      (when (and (float-infinity-p result) (float-finite-p x) (float-finite-p y))
+      (when (and (float-infinity? result) (float-finite? x) (float-finite? y))
         (error 'floating-point-overflow :operation (svref #(+ - * /) op) :operands (list a b)))
       result)))
 
@@ -251,13 +251,13 @@
   (if (and (floatp a) (floatp b))
       (let ((x (to-double a)) (y (to-double b)))
         (cond ((%d< x y) -1) ((%d= x y) 0) (t 1)))
-      (cond ((and (floatp a) (not (float-finite-p a))) (if (float-fields a) -1 1))
-            ((and (floatp b) (not (float-finite-p b))) (if (float-fields b) 1 -1))
+      (cond ((and (floatp a) (not (float-finite? a))) (if (float-fields a) -1 1))
+            ((and (floatp b) (not (float-finite? b))) (if (float-fields b) 1 -1))
             (t (real-compare (rational a) (rational b))))))
 
 (defun float-truncate (number divisor)
   "Divide via exact rationals and return the integer quotient toward zero and a floating remainder."
-  (let ((prototype (if (or (double-p number) (double-p divisor)) 1d0 1.0)))
+  (let ((prototype (if (or (double? number) (double? divisor)) 1d0 1.0)))
     (when (zerop divisor) (error 'division-by-zero :operation 'truncate :operands (list number divisor)))
     (let* ((n (rational number)) (d (rational divisor))
            (q (truncate (/ n d))))
@@ -341,7 +341,7 @@
   (cond ((and (rationalp realpart) (eql imagpart 0)) realpart)
         (t (let ((c (%make-object #.(djos-constants:widetag :complex) 2)))
              (if (or (floatp realpart) (floatp imagpart))
-                 (let ((prototype (if (or (double-p realpart) (double-p imagpart)) 1d0 1.0)))
+                 (let ((prototype (if (or (double? realpart) (double? imagpart)) 1d0 1.0)))
                    (%object-set c 0 (float-like realpart prototype))
                    (%object-set c 1 (float-like imagpart prototype)))
                  (progn (%object-set c 0 realpart) (%object-set c 1 imagpart)))
@@ -410,7 +410,7 @@
 
 (defun result-float (x)
   "Return a unit float to select double precision for a double X and single precision otherwise."
-  (if (double-p x) 1d0 1.0))
+  (if (double? x) 1d0 1.0))
 
 (defun as-double (x)
   "Convert X to double precision for the transcendental kernels."
@@ -531,7 +531,7 @@
       (let ((m (exp (realpart z))) (a (imagpart z)))
         (complex (* m (cos a)) (* m (sin a))))
       (let ((r (with-real-result (x z) (dexp x))))
-        (when (and (float-infinity-p r) (or (rationalp z) (float-finite-p z)))
+        (when (and (float-infinity? r) (or (rationalp z) (float-finite? z)))
           (error 'floating-point-overflow :operation 'exp :operands (list z)))
         r)))
 
@@ -540,8 +540,8 @@
   (if base-p
       (cond ((zerop base) (if (zerop z) 0 (float 0 (result-float z))))
             ;; a double on either side computes both logs in double precision
-            ((or (double-p z) (double-p base)
-                 (and (complexp z) (double-p (realpart z))) (and (complexp base) (double-p (realpart base))))
+            ((or (double? z) (double? base)
+                 (and (complexp z) (double? (realpart z))) (and (complexp base) (double? (realpart base))))
              (/ (log (if (rationalp z) (to-double z) z)) (log (if (rationalp base) (to-double base) base))))
             (t (/ (log z) (log base))))
       (cond ((complexp z) (complex (log (abs z)) (phase z)))
@@ -594,12 +594,12 @@
   "Return the arctangent of Y or, with X supplied, the angle of the point (X,Y) in radians."
   (cond ((and x-p (floatp y) (zerop y) (realp x))
          ;; a signed zero Y: zero of Y's sign toward a positive X (or +0.0), else pi of Y's sign
-         (let ((prototype (if (or (double-p y) (double-p x)) 1d0 1.0)))
+         (let ((prototype (if (or (double? y) (double? x)) 1d0 1.0)))
            (if (or (plusp x) (and (zerop x) (or (rationalp x) (plusp (float-sign x)))))
                (float-sign y (float 0 prototype))
                (float-sign y (float pi prototype)))))
         (x-p
-         (let ((prototype (if (or (double-p y) (double-p x)) 1d0 1.0)))
+         (let ((prototype (if (or (double? y) (double? x)) 1d0 1.0)))
            (float-like (datan2 (as-double y) (as-double x)) prototype)))
         ((complexp y)
          ;; atan z = (log(1+iz) - log(1-iz)) / 2i
@@ -662,7 +662,8 @@
 
 ;;; ---- random numbers (a 62-bit xorshift; RANDOM-STATE objects hold the state)
 
-(defstruct (random-state (:constructor build-random-state (seed)) (:constructor random-state-from-slots) (:copier nil))
+(defstruct (random-state (:conc-name random-state/)
+                         (:constructor build-random-state (seed)) (:constructor random-state-from-slots) (:copier nil))
   "Mutable seed of the pseudorandom sequence advanced by RANDOM."
   seed)
 
@@ -671,9 +672,9 @@
 
 (defun make-random-state (&optional state)
   "Copy STATE or the default state for NIL. T creates a new state seeded from the strong generator."
-  (cond ((null state) (build-random-state (random-state-seed *random-state*)))
+  (cond ((null state) (build-random-state (random-state/seed *random-state*)))
         ((eq state t) (build-random-state (+ 1 (logand (random-seed-clock) 4611686018427387903))))
-        ((random-state-p state) (build-random-state (random-state-seed state)))
+        ((random-state-p state) (build-random-state (random-state/seed state)))
         (t (error 'type-error :datum state :expected-type '(or random-state null (eql t))))))
 
 (defun random-seed-clock ()
@@ -683,11 +684,11 @@ once it is loaded, else a fixed placeholder."
 
 (defun next-random (state)
   "Advance STATE by one xorshift step and return the updated seed."
-  (let ((x (random-state-seed state)))
+  (let ((x (random-state/seed state)))
     (setq x (logxor x (logand (ash x 13) 4611686018427387903)))
     (setq x (logxor x (ash x -7)))
     (setq x (logxor x (logand (ash x 17) 4611686018427387903)))
-    (setf (random-state-seed state) x)
+    (setf (random-state/seed state) x)
     x))
 
 (defun random (limit &optional (state *random-state*))

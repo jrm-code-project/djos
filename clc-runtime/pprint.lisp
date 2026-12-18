@@ -14,45 +14,47 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defstruct (pretty-stream (:include stream) (:constructor make-pretty-stream (target)))
+(defstruct (pretty-stream (:conc-name pretty-stream/) (:predicate pretty-stream?)
+                          (:include stream) (:constructor make-pretty-stream (target)))
   "Stream buffering text and layout operations until line breaks can be chosen for the target."
-  target (ops nil) (depth 0)
-  (text (make-array 32 :element-type 'character :fill-pointer 0 :adjustable t)))
+  (target nil :read-only t) (ops nil) (depth 0)
+  (text (make-array 32 :element-type 'character :fill-pointer 0 :adjustable t) :read-only t))
 
 (defun pp-flush-text (pp)
   "Record buffered characters as a text operation and reset the text buffer."
-  (let ((text (pretty-stream-text pp)))
+  (let ((text (pretty-stream/text pp)))
     (when (> (fill-pointer text) 0)
-      (push (list :text (coerce (subseq text 0) 'simple-string)) (pretty-stream-ops pp))
+      (setf (pretty-stream/ops pp)
+            (cons (list :text (coerce (subseq text 0) 'simple-string)) (pretty-stream/ops pp)))
       (setf (fill-pointer text) 0))))
 
 (defun pp-op (pp op)
   "Flush pending text before recording OP on the pretty stream."
   (pp-flush-text pp)
-  (push op (pretty-stream-ops pp)))
+  (setf (pretty-stream/ops pp) (cons op (pretty-stream/ops pp))))
 
 (defun pp-new (target)
   "Make a recording stream at the current column of TARGET, capturing literal newlines separately."
   (let ((pp (make-pretty-stream target)))
-    (setf (stream-column pp) (current-stream-column target))
-    (setf (stream-out pp)
+    (setf (stream/column pp) (current-stream-column target))
+    (setf (stream/out pp)
           (lambda (c)
             (if (char= c #\Newline)
-                (pp-op pp (list :newline :literal (pretty-stream-depth pp)))
-                (vector-push-extend c (pretty-stream-text pp)))))
+                (pp-op pp (list :newline :literal (pretty-stream/depth pp)))
+                (vector-push-extend c (pretty-stream/text pp)))))
     pp))
 
 (defun pp-start (pp prefix per-line-p suffix)
   "Record a logical block opening and advance the column and nesting depth."
-  (pp-op pp (list :start prefix per-line-p suffix (pretty-stream-depth pp)))
-  (setf (stream-column pp) (+ (stream-column pp) (length prefix)))
-  (setf (pretty-stream-depth pp) (+ (pretty-stream-depth pp) 1)))
+  (pp-op pp (list :start prefix per-line-p suffix (pretty-stream/depth pp)))
+  (setf (stream/column pp) (+ (stream/column pp) (length prefix)))
+  (setf (pretty-stream/depth pp) (+ (pretty-stream/depth pp) 1)))
 
 (defun pp-end (pp suffix)
   "Record the closing suffix, advance the column and leave one nesting level."
   (pp-op pp (list :end suffix))
-  (setf (stream-column pp) (+ (stream-column pp) (length suffix)))
-  (setf (pretty-stream-depth pp) (- (pretty-stream-depth pp) 1)))
+  (setf (stream/column pp) (+ (stream/column pp) (length suffix)))
+  (setf (pretty-stream/depth pp) (- (pretty-stream/depth pp) 1)))
 
 ;;; ---- layout
 
@@ -84,9 +86,9 @@
 (defun pp-layout (pp)
   "Resolve recorded breaks, tabs and indents with lookahead and write the result to the target."
   (pp-flush-text pp)
-  (let* ((ops (coerce (nreverse (pretty-stream-ops pp)) 'simple-vector))
+  (let* ((ops (coerce (nreverse (pretty-stream/ops pp)) 'simple-vector))
          (n (length ops))
-         (target (pretty-stream-target pp))
+         (target (pretty-stream/target pp))
          (margin (or *print-right-margin* 80))
          (section-end (make-array n :initial-element nil))
          (block-end (make-array n :initial-element nil))
@@ -204,7 +206,7 @@
           ((and *print-level* (not *print-readably*) (>= *current-level* *print-level*))
            (stream-write-char stream #\#))
           (t (let ((*current-level* (+ *current-level* 1)))
-               (if (pretty-stream-p stream)
+               (if (pretty-stream? stream)
                    (progn (pp-start stream prefix per-line-p suffix)
                           (funcall body stream object)
                           (pp-end stream suffix))
@@ -215,7 +217,7 @@
                      (pp-layout pp))))))
     nil))
 
-(defun pprint-pop-stop-p (list count stream)
+(defun pprint-pop-stop? (list count stream)
   "PPRINT-POP's checks: true (after printing the abbreviation) when the block should end."
   (cond ((and list (not (listp list)))
          (write-raw ". " stream) (output-object list stream) t)
@@ -230,9 +232,9 @@
   (unless (member kind '(:linear :fill :miser :mandatory))
     (error 'type-error :datum kind :expected-type '(member :linear :fill :miser :mandatory)))
   (let ((s (resolve-output-stream stream)))
-    (when (and *print-pretty* (pretty-stream-p s))
-      (pp-op s (list :newline kind (pretty-stream-depth s)))
-      (when (eq kind :mandatory) (setf (stream-column s) 0))))
+    (when (and *print-pretty* (pretty-stream? s))
+      (pp-op s (list :newline kind (pretty-stream/depth s)))
+      (when (eq kind :mandatory) (setf (stream/column s) 0))))
   nil)
 
 (defun pprint-indent (relative-to n &optional stream)
@@ -240,7 +242,7 @@
   (unless (member relative-to '(:block :current))
     (error 'type-error :datum relative-to :expected-type '(member :block :current)))
   (let ((s (resolve-output-stream stream)))
-    (when (and *print-pretty* (pretty-stream-p s))
+    (when (and *print-pretty* (pretty-stream? s))
       (pp-op s (list :indent relative-to n))))
   nil)
 
@@ -249,7 +251,7 @@
   (unless (member kind '(:line :section :line-relative :section-relative))
     (error 'type-error :datum kind :expected-type '(member :line :section :line-relative :section-relative)))
   (let ((s (resolve-output-stream stream)))
-    (when (and *print-pretty* (pretty-stream-p s))
+    (when (and *print-pretty* (pretty-stream? s))
       (pp-op s (list :tab kind colnum colinc))))
   nil)
 
@@ -292,7 +294,7 @@
 
 (defun format-pprint-pop ()
   "Check whether the FORMAT block must end before consuming another argument, then count the pop."
-  (when (pprint-pop-stop-p *format-arguments* *format-pprint-count* *format-pprint-stream*)
+  (when (pprint-pop-stop? *format-arguments* *format-pprint-count* *format-pprint-stream*)
     (throw '%pprint-exit nil))
   (setq *format-pprint-count* (+ *format-pprint-count* 1)))
 
@@ -319,17 +321,17 @@
 
 (defun format-pprint-block (stream d)
   "Interpret a FORMAT logical block with its own argument list, prefixes and abbreviation checks."
-  (let* ((clauses (format-directive-clauses d))
+  (let* ((clauses (format-directive/clauses d))
          (n (length clauses))
-         (colon (format-directive-colon d))
-         (close (format-directive-close d))
-         (per-line (and (> n 1) (format-directive-at (first (format-directive-separators d)))))
+         (colon (format-directive/colon d))
+         (close (format-directive/close d))
+         (per-line (and (> n 1) (format-directive/at (first (format-directive/separators d)))))
          (prefix (cond ((> n 1) (format-literal-clause (first clauses))) (colon "(") (t "")))
          (suffix (cond ((> n 2) (format-literal-clause (third clauses))) (colon ")") (t "")))
          (body (if (> n 1) (second clauses) (first clauses)))
-         (body (if (and (format-directive-colon close) (format-directive-at close)) (fill-style-items body) body))
-         (arguments (if (format-directive-at d) *format-arguments* (next-argument d))))
-    (when (format-directive-at d) (setq *format-arguments* nil))
+         (body (if (and (format-directive/colon close) (format-directive/at close)) (fill-style-items body) body))
+         (arguments (if (format-directive/at d) *format-arguments* (next-argument d))))
+    (when (format-directive/at d) (setq *format-arguments* nil))
     (call-with-logical-block stream arguments prefix per-line suffix
                            (lambda (s list)
                              (let ((*format-arguments* list) (*format-all-arguments* list)
@@ -339,11 +341,12 @@
 
 ;;; ---- pprint dispatch tables (CLHS 22.2.1.4)
 
-(defstruct (pprint-dispatch-table (:constructor make-pprint-dispatch-table (entries cons-entries))
+(defstruct (pprint-dispatch-table (:conc-name pprint-dispatch-table/) (:predicate pprint-dispatch-table?)
+                                  (:constructor make-pprint-dispatch-table (entries cons-entries))
                                   (:copier nil))
   "Priority-ordered type printers with a separate index for specialized cons patterns."
   entries        ; ((type-specifier function priority) ...), highest priority first
-  cons-entries)  ; symbol -> (function . priority), for (CONS (EQL symbol)) types
+  (cons-entries nil :read-only t))  ; symbol -> (function . priority), for (CONS (EQL symbol)) types
 
 (defvar *standard-pprint-dispatch* nil
   "Baseline pretty-print rules used when a NIL table designator is supplied.")
@@ -351,8 +354,8 @@
 (defun copy-dispatch-table (table)
   "Copy the ordered entries and operator index into a new dispatch table."
   (let ((h (make-hash-table :test 'eq)))
-    (maphash (lambda (k v) (setf (gethash k h) v)) (pprint-dispatch-table-cons-entries table))
-    (make-pprint-dispatch-table (copy-list (pprint-dispatch-table-entries table)) h)))
+    (maphash (lambda (k v) (setf (gethash k h) v)) (pprint-dispatch-table/cons-entries table))
+    (make-pprint-dispatch-table (copy-list (pprint-dispatch-table/entries table)) h)))
 
 (defun copy-pprint-dispatch (&optional (table *print-pprint-dispatch*))
   "Copy TABLE, defaulting to the active table and selecting the standard table for explicit NIL."
@@ -375,19 +378,19 @@
     (if symbols
         (dolist (s symbols)
           (if function
-              (setf (gethash s (pprint-dispatch-table-cons-entries table)) (cons function priority))
-              (remhash s (pprint-dispatch-table-cons-entries table))))
-        (let ((entries (remove type-specifier (pprint-dispatch-table-entries table) :key #'car :test #'equal)))
+              (setf (gethash s (pprint-dispatch-table/cons-entries table)) (cons function priority))
+              (remhash s (pprint-dispatch-table/cons-entries table))))
+        (let ((entries (remove type-specifier (pprint-dispatch-table/entries table) :key #'car :test #'equal)))
           (when function
             (setq entries (stable-sort (cons (list type-specifier function priority) entries) #'> :key #'third)))
-          (setf (pprint-dispatch-table-entries table) entries))))
+          (setf (pprint-dispatch-table/entries table) entries))))
   nil)
 
 (defun pprint-dispatch-entry (object table)
   "Return the highest-priority matching printer, favoring operator entries on ties."
   (let ((cons-entry (and (consp object) (symbolp (car object))
-                         (gethash (car object) (pprint-dispatch-table-cons-entries table)))))
-    (dolist (entry (pprint-dispatch-table-entries table) (and cons-entry (car cons-entry)))
+                         (gethash (car object) (pprint-dispatch-table/cons-entries table)))))
+    (dolist (entry (pprint-dispatch-table/entries table) (and cons-entry (car cons-entry)))
       (when (and cons-entry (>= (cdr cons-entry) (third entry))) (return (car cons-entry)))
       (when (typep object (first entry)) (return (second entry))))))
 
@@ -407,7 +410,7 @@
 (defun pprint-array (stream array)
   "Lay out array rows with fill breaks between elements and linear breaks between subarrays."
   (cond ((and (not *print-array*) (not *print-readably*)) (dispatch-print-object array stream))
-        ((and *print-readably* (or (not (eq (array-element-type array) t)) (dimensions-lost-p array)))
+        ((and *print-readably* (or (not (eq (array-element-type array) t)) (dimensions-lost? array)))
          (dispatch-print-object array stream))
         ((vectorp array)
          (pprint-logical-block (stream nil :prefix "#(" :suffix ")")
@@ -758,7 +761,7 @@
                      (pprint-destructuring-bind destructuring-bind)
                      (pprint-tagbody tagbody)))
       (dolist (s (cdr entry))
-        (setf (gethash s (pprint-dispatch-table-cons-entries table)) (cons (fdefinition (car entry)) 0))))
+        (setf (gethash s (pprint-dispatch-table/cons-entries table)) (cons (fdefinition (car entry)) 0))))
     table))
 
 (setq *standard-pprint-dispatch* (make-standard-pprint-dispatch))

@@ -46,14 +46,15 @@
     #x107C #x10D3)
   "The Intel device IDs the driver takes: the 8254x family, and the 82574L (10D3).")
 
-(defstruct (e1000 (:constructor make-e1000 (registers rx-ring rx-buffers tx-ring tx-buffers vector eerd-82574)))
+(defstruct (e1000 (:conc-name e1000/) (:predicate e1000?)
+                  (:constructor make-e1000 (registers rx-ring rx-buffers tx-ring tx-buffers vector eerd-82574)))
   "One Intel adapter's MMIO window, legacy descriptor rings and DMA buffers. RX-NEXT indexes
 the next frame to collect and TX-NEXT the next descriptor to fill."
-  registers             ; the mapped register window (BAR 0)
-  rx-ring rx-buffers (rx-next 0)
-  tx-ring tx-buffers (tx-next 0)
-  vector                ; the interrupt vector, or 0 (polled)
-  eerd-82574)           ; EERD's layout: the 82574's, or the 8254x's
+  (registers nil :read-only t)             ; the mapped register window (BAR 0)
+  (rx-ring nil :read-only t) (rx-buffers nil :read-only t) (rx-next 0)
+  (tx-ring nil :read-only t) (tx-buffers nil :read-only t) (tx-next 0)
+  (vector nil :read-only t)                ; the interrupt vector, or 0 (polled)
+  (eerd-82574 nil :read-only t))           ; EERD's layout: the 82574's, or the 8254x's
 
 (defun e1000-functions ()
   "List enumerated PCI functions with Intel's vendor ID and a supported e1000 device ID."
@@ -63,15 +64,15 @@ the next frame to collect and TX-NEXT the next descriptor to fill."
 
 (defun %e1000-ref (e register)
   "Read the 32-bit register at byte offset REGISTER in adapter E's MMIO window."
-  (%mem-ref32 (+ (e1000-registers e) register)))
+  (%mem-ref32 (+ (e1000/registers e) register)))
 (defun %e1000-set (e register value)
   "Store VALUE in adapter E's 32-bit MMIO register at byte offset REGISTER."
-  (%mem-set32 (+ (e1000-registers e) register) value))
+  (%mem-set32 (+ (e1000/registers e) register) value))
 
 (defun e1000-eeprom-word (e address)
   "Word ADDRESS of the EEPROM, read through EERD; NIL if the read does not finish."
   (multiple-value-bind (start done shift)
-      (if (e1000-eerd-82574 e) (values 1 2 2) (values 1 16 8))
+      (if (e1000/eerd-82574 e) (values 1 2 2) (values 1 16 8))
     (%e1000-set e +e1000-eerd+ (logior start (ash address shift)))
     (let ((deadline (+ (get-internal-real-time) 100)))
       (do () ((> (get-internal-real-time) deadline) nil)
@@ -123,10 +124,10 @@ and program receive address 0, returning NIL if any EEPROM read fails."
         (unless mac (return-from e1000-attach "no MAC address"))
         (dotimes (i 32) (%e1000-set e (+ +e1000-mta+ (* 4 i)) 0))
         ;; receive: every descriptor holds a buffer; the device owns all but one
-        (let ((ring (e1000-rx-ring e)))
+        (let ((ring (e1000/rx-ring e)))
           (dotimes (i +e1000-rx-count+)
             (let ((d (+ ring (* 16 i))))
-              (%mem-set64 d (+ (e1000-rx-buffers e) (* i +e1000-buffer+)))
+              (%mem-set64 d (+ (e1000/rx-buffers e) (* i +e1000-buffer+)))
               (%mem-set64 (+ d 8) 0)))
           (%e1000-set e +e1000-rdbal+ (logand ring #xFFFFFFFF))
           (%e1000-set e +e1000-rdbah+ (ash ring -32))
@@ -137,10 +138,10 @@ and program receive address 0, returning NIL if any EEPROM read fails."
         ;; RCTL: enable, all multicast (IPv6 neighbor discovery), broadcast accept, 2048-byte buffers, strip the CRC
         (%e1000-set e +e1000-rctl+ (logior (ash 1 1) (ash 1 4) (ash 1 15) (ash 1 26)))
         ;; transmit
-        (let ((ring (e1000-tx-ring e)))
+        (let ((ring (e1000/tx-ring e)))
           (dotimes (i +e1000-tx-count+)
             (let ((d (+ ring (* 16 i))))
-              (%mem-set64 d (+ (e1000-tx-buffers e) (* i +e1000-buffer+)))
+              (%mem-set64 d (+ (e1000/tx-buffers e) (* i +e1000-buffer+)))
               (%mem-set64 (+ d 8) (ash 1 32))))     ; status DD: free
           (%e1000-set e +e1000-tdbal+ (logand ring #xFFFFFFFF))
           (%e1000-set e +e1000-tdbah+ (ash ring -32))
@@ -156,46 +157,46 @@ and program receive address 0, returning NIL if any EEPROM read fails."
         (let ((nic (make-nic (format nil "e1000 ~(~4,'0X~) at ~D:~D.~D~:[~; (MSI)~]~:[~; (INTx)~]"
                                       id bus device function msi (plusp intx))
                               mac e nil vector)))
-          (setf (nic-receive-fn nic) #'e1000-receive
-                (nic-send-fn nic) #'e1000-send)
-          (when (plusp vector) (setf (nic-wait-word nic) (interrupt-counter-address vector)))
+          (setf (nic/receive-fn nic) #'e1000-receive
+                (nic/send-fn nic) #'e1000-send)
+          (when (plusp vector) (setf (nic/wait-word nic) (interrupt-counter-address vector)))
           nic)))))
 
 (defun e1000-next-frame (e)
   "The frame in the next receive descriptor, if the device has filled it (the descriptor goes back to
 the device), or NIL."
-  (let* ((i (e1000-rx-next e))
-         (d (+ (e1000-rx-ring e) (* 16 i)))
+  (let* ((i (e1000/rx-next e))
+         (d (+ (e1000/rx-ring e) (* 16 i)))
          (status (%mem-ref8 (+ d 12))))
     (when (logbitp 0 status)                    ; DD
       (let* ((length (%mem-ref16 (+ d 8)))
              (errors (%mem-ref8 (+ d 13)))
-             (start (+ (e1000-rx-buffers e) (* i +e1000-buffer+)))
+             (start (+ (e1000/rx-buffers e) (* i +e1000-buffer+)))
              (frame (if (or (plusp errors) (not (logbitp 1 status)))    ; an error, or not EOP: dropped
                         (make-array 0 :element-type '(unsigned-byte 8))
                         (let ((f (make-array length :element-type '(unsigned-byte 8))))
                           (dotimes (k length f) (setf (aref f k) (%mem-ref8 (+ start k))))))))
         (%mem-set64 (+ d 8) 0)
-        (setf (e1000-rx-next e) (mod (+ i 1) +e1000-rx-count+))
+        (setf (e1000/rx-next e) (mod (+ i 1) +e1000-rx-count+))
         (%e1000-set e +e1000-rdt+ i)
         frame))))
 
 (defun e1000-receive (nic)
   "The next frame NIC has received, or NIL.  With the ring empty, ICR is read (the device stops
 asserting its interrupt) and an INTx line unmasked, then the ring is looked at once more."
-  (let ((e (nic-rx nic)))
+  (let ((e (nic/rx nic)))
     (or (e1000-next-frame e)
         (progn (%e1000-ref e +e1000-icr+)
-               (when (plusp (e1000-vector e)) (level-unmask (e1000-vector e)))
+               (when (plusp (e1000/vector e)) (level-unmask (e1000/vector e)))
                (e1000-next-frame e)))))
 
 (defun e1000-send (nic frame)
   "Sends FRAME in the next transmit descriptor and waits until the device has sent it; T, or NIL after
 a second."
-  (let* ((e (nic-rx nic))
-         (i (e1000-tx-next e))
-         (d (+ (e1000-tx-ring e) (* 16 i)))
-         (buffer (+ (e1000-tx-buffers e) (* i +e1000-buffer+)))
+  (let* ((e (nic/rx nic))
+         (i (e1000/tx-next e))
+         (d (+ (e1000/tx-ring e) (* 16 i)))
+         (buffer (+ (e1000/tx-buffers e) (* i +e1000-buffer+)))
          (length (length frame)))
     (when (> length 1514) (error "Frame of ~D bytes is too long." length))
     (let ((deadline (+ (get-internal-real-time) 1000)))
@@ -205,8 +206,8 @@ a second."
     ;; length; command EOP, IFCS, RS; status cleared
     (%mem-set64 (+ d 8) (logior length (ash (logior 1 2 8) 24)))
     (mfence)
-    (setf (e1000-tx-next e) (mod (+ i 1) +e1000-tx-count+))
-    (%e1000-set e +e1000-tdt+ (e1000-tx-next e))
+    (setf (e1000/tx-next e) (mod (+ i 1) +e1000-tx-count+))
+    (%e1000-set e +e1000-tdt+ (e1000/tx-next e))
     (let ((deadline (+ (get-internal-real-time) 1000)))
       (do () ((logbitp 0 (%mem-ref8 (+ d 12))) t)
         (when (> (get-internal-real-time) deadline) (return nil))))))

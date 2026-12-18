@@ -27,10 +27,15 @@ used for the 64-bit fields of a thread block."
   "Static root slot 15: a ring-3 thread's SYSCALL (vector slot 0), exception (#x100, D86) or signal
 to deliver (#x101, D87), with its frame's address and its block. Returns a fixnum result, T to
 resume with the frame's RAX (including bignum results), or NIL to end the thread."
+  (let ((thread (current-thread-object)))
+    (when (and (thread? thread) (thread/foreign-call thread))
+      (return-from %syscall
+        (handler-case (cage-dispatch (thread/foreign-call thread) frame block)
+          (serious-condition () nil)))))
   (let* ((task (task-of-thread (current-thread-object)))
-         (process (and task (process-task-process task)))
+         (process (and task (process-task/process task)))
          (kind (%frame-word frame #.(djos-constants:frame-offset :vector))))
-    (when (and task (eql (process-task-block task) 0)) (setf (process-task-block task) block))
+    (when (and task (eql (process-task/block task) 0)) (setf (process-task/block task) block))
     (cond ((and (/= kind +process-frame-system-call+) (null process))
            ;; a ring-3 thread without a process (the kernel's tests): reported, and it ends
            (format *error-output* "~&DJOS: a thread took exception ~D at RIP ~X, CR2 ~X; the thread ends~%"
@@ -45,11 +50,13 @@ resume with the frame's RAX (including bignum results), or NIL to end the thread
                        (let ((*demand-process* process))
                          (constant-case kind
                            (+process-frame-system-call+
-                            (if (process-win32 process)
+                            (if (process/win32 process)
                                 (%win32-call task frame block)
-                                (let ((value (%syscall-dispatch task frame block)))
-                                  (if (bignump value) (%frame-result frame value) value))))
-                           (+process-frame-exception+ (if (process-win32 process)
+                                (let ((value (if (process/library-rpc process)
+                                                 (linux-library-syscall task frame block)
+                                                 (%syscall-dispatch task frame block))))
+                                  (if (bignum? value) (%frame-result frame value) value))))
+                           (+process-frame-exception+ (if (process/win32 process)
                                                    (%win32-exception task frame block)
                                                    (%user-exception task frame block)))
                            (t (deliver-signal task frame block))))
@@ -57,7 +64,7 @@ resume with the frame's RAX (including bignum results), or NIL to end the thread
                      (serious-condition (condition)
                        (ignore-errors
                         (format *error-output* "~&;; ~:[system call ~D~;~*an exception~] of ~A failed: ~A~%"
-                                (/= kind +process-frame-system-call+) (%frame-word frame #.(djos-constants:frame-offset :rax)) (process-path process) condition))
+                                (/= kind +process-frame-system-call+) (%frame-word frame #.(djos-constants:frame-offset :rax)) (process/path process) condition))
                        (if (= kind +process-frame-system-call+)
                            (- +efault+)
                            (progn (process-end process nil +sigsegv+) nil))))))
@@ -95,7 +102,7 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
 (defun %syscall-dispatch (task frame block)
   "Dispatch TASK's Linux system call using the number and arguments in FRAME.  Return the result or
 negative errno, or NIL to end the thread."
-  (let* ((process (process-task-process task))
+  (let* ((process (process-task/process task))
          (number (%frame-word frame #.(djos-constants:frame-offset :rax)))
          (a0 (%frame-word frame #.(djos-constants:frame-offset :rdi)))
          (a1 (%frame-word frame #.(djos-constants:frame-offset :rsi)))
@@ -103,8 +110,8 @@ negative errno, or NIL to end the thread."
          (a3 (%frame-word frame #.(djos-constants:frame-offset :r10)))
          (a4 (%frame-word frame #.(djos-constants:frame-offset :r8)))
          (a5 (%frame-word frame #.(djos-constants:frame-offset :r9)))
-         (space (process-space process))
-         (root (process-root process)))
+         (space (process/space process))
+         (root (process/root process)))
     (declare (ignorable a4 a5))
     (labels ((fd (n) (process-fd process (int32 n)))
              (view-at (dirfd address)
@@ -112,10 +119,10 @@ negative errno, or NIL to end the thread."
                (let ((name (user-string space address)) (dirfd (int32 dirfd)))
                  (cond ((null name) nil)
                        ((or (= dirfd +at-fdcwd+) (and (> (length name) 0) (char= (char name 0) #\/)))
-                        (normalize-path name (process-cwd process)))
+                        (normalize-path name (process/cwd process)))
                        (t (let ((d (process-fd process dirfd)))
-                            (and d (eq (fdes-kind d) :directory) (fdes-path d)
-                                 (normalize-path name (view-path root (fdes-path d)))))))))
+                            (and d (eq (file-descriptor/kind d) :directory) (file-descriptor/path d)
+                                 (normalize-path name (view-path root (file-descriptor/path d)))))))))
              (path-at (dirfd address)
                ;; found under the program's root
                (let ((view (view-at dirfd address))) (and view (real-path root view))))
@@ -124,7 +131,7 @@ negative errno, or NIL to end the thread."
                (let ((view (view-at dirfd address)))
                  (and view (or (special-stat process view) (path-stat (real-path root view))))))
              (cloexec (fd flag)
-               (if flag (setf (gethash fd (process-cloexec process)) t) (remhash fd (process-cloexec process)))
+               (if flag (setf (gethash fd (process/cloexec process)) t) (remhash fd (process/cloexec process)))
                fd)
              (put-bytes (address bytes) (if (user-write space address bytes) 0 (- +efault+))))
       (constant-case number
@@ -133,10 +140,13 @@ negative errno, or NIL to end the thread."
         ((+sys-open+ +sys-openat+)
          (let ((view (if (= number +sys-open+) (view-at +at-fdcwd+ a0) (view-at a0 a1)))
                (flags (if (= number +sys-open+) a1 a2)))
-           (if (null view)
-               (- +enoent+)
-               (let ((fd (or (open-special process view flags) (open-path process (real-path root view) flags))))
-                 (if (>= fd 0) (cloexec fd (logtest flags +o-cloexec+)) fd)))))
+           (cond ((null view) (- +enoent+))
+                 ((and (process/library-rpc process)
+                       (logtest (logior +o-accmode+ +o-creat+ +o-trunc+) flags)
+                       (not (library-writable-path? process view))) (- +eacces+))
+                 (t (let ((fd (or (unless (process/library-rpc process) (open-special process view flags))
+                                  (open-path process (real-path root view) flags))))
+                      (if (>= fd 0) (cloexec fd (logtest flags +o-cloexec+)) fd))))))
         (+sys-close+ (fd-close process (int32 a0)))
         ((+sys-stat+ +sys-lstat+)
          (let ((stat (stat-at +at-fdcwd+ a0)))
@@ -151,17 +161,17 @@ negative errno, or NIL to end the thread."
         (+sys-lseek+
          (let ((d (fd a0)))
            (cond ((null d) (- +ebadf+))
-                 ((not (eq (fdes-kind d) :file)) (- +einval+))
+                 ((not (eq (file-descriptor/kind d) :file)) (- +einval+))
                  (t (let ((new (constant-case a2
                                  (+seek-set+ a1)
-                                 (+seek-cur+ (+ (fdes-position d) a1))
+                                 (+seek-cur+ (+ (file-descriptor/position d) a1))
                                  (+seek-end+ (+ (fdes-size d) a1))
                                  (t -1))))
                       (cond ((< new 0) (- +einval+))
                             ((> new #x7FFFFFFFFFFFFFFF) (- +eoverflow+))
-                            (t (setf (fdes-position d) new))))))))
+                            (t (setf (file-descriptor/position d) new))))))))
         ((+sys-mmap+ +sys-mprotect+ +sys-munmap+ +sys-brk+)
-         (call-with-mutex (process-memory-lock process)
+         (call-with-mutex (process/memory-lock process)
                           (lambda ()
                             (constant-case number
                               (+sys-mmap+ (sys-mmap process a0 a1 a2 a3 a4 a5))
@@ -172,9 +182,9 @@ negative errno, or NIL to end the thread."
          (if (and (member a2 '(4 8)) (= 0 (logand a0 #.djos-constants:+hw-page-mask+)) (> a1 0))
              ;; MADV_DONTNEED (4), MADV_FREE (8): the pages go and come back zero on their next
              ;; touch, which the Go runtime counts on when it reuses memory it gave back
-             (call-with-mutex (process-memory-lock process)
+             (call-with-mutex (process/memory-lock process)
                               (lambda ()
-                                (%user-unmap (process-space process) a0 (floor (page-up a1) #.djos-constants:+hw-page-bytes+))
+                                (%user-unmap (process/space process) a0 (floor (page-up a1) #.djos-constants:+hw-page-bytes+))
                                 0))
              0))
         (+sys-prctl+ (if (= a0 +pr-set-name+) 0 (- +einval+)))                  ; PR_SET_NAME only
@@ -222,10 +232,10 @@ negative errno, or NIL to end the thread."
         (+sys-ioctl+
          (let ((d (fd a0)))
            (cond ((null d) (- +ebadf+))
-                 ((eq (fdes-kind d) :framebuffer) (fb-ioctl process a1 a2))
-                 ((not (eq (fdes-kind d) :console)) (- +enotty+))
-                 ((fdes-terminal d) (tty-ioctl process (fdes-terminal d) a1 a2))
-                 ((= a1 +tiocgpgrp+) (if (user-write-u32 space a2 (process-pgid process)) 0 (- +efault+)))
+                 ((eq (file-descriptor/kind d) :framebuffer) (fb-ioctl process a1 a2))
+                 ((not (eq (file-descriptor/kind d) :console)) (- +enotty+))
+                 ((file-descriptor/terminal d) (tty-ioctl process (file-descriptor/terminal d) a1 a2))
+                 ((= a1 +tiocgpgrp+) (if (user-write-u32 space a2 (process/pgid process)) 0 (- +efault+)))
                  ((= a1 +tiocspgrp+) 0)
                  (t (- +enotty+)))))                                      ; TCGETS: no terminal modes
         ((+sys-readv+ +sys-writev+)
@@ -278,15 +288,15 @@ negative errno, or NIL to end the thread."
         (+sys-setpgid+ (sys-setpgid process (int32 a0) (int32 a1)))
         (+sys-getpgid+
          (let ((target (if (= (int32 a0) 0) process (process-by-pid (int32 a0)))))
-           (if target (process-pgid target) (- +esrch+))))
+           (if target (process/pgid target) (- +esrch+))))
         (+sys-setsid+
-         (if (= (process-pgid process) (process-pid process))
+         (if (= (process/pgid process) (process/pid process))
              (- +eperm+)
-             (setf (process-sid process) (process-pid process) (process-pgid process) (process-pid process))))
+             (setf (process/sid process) (process/pid process) (process/pgid process) (process/pid process))))
         (+sys-getsid+
          (let ((target (if (= (int32 a0) 0) process (process-by-pid (int32 a0)))))
-           (if target (process-sid target) (- +esrch+))))
-        (+sys-getpid+ (process-pid process))
+           (if target (process/sid target) (- +esrch+))))
+        (+sys-getpid+ (process/pid process))
         (+sys-exit+ (task-exit task (logand a0 255)))
         (+sys-exit-group+ (process-end process (logand a0 255) nil) nil)
         (+sys-uname+
@@ -298,19 +308,20 @@ negative errno, or NIL to end the thread."
            (put-bytes a0 b)))
         (+sys-fcntl+
          (constant-case a1
+           ((+f-getlk+ +f-setlk+) (file-record-lock process (fd a0) a1 a2))
            ((+f-dupfd+ +f-dupfd-cloexec+)
             (if (fd a0) (cloexec (fd-install process (fd a0) (max a2 0)) (= a1 +f-dupfd-cloexec+)) (- +ebadf+)))
-           (+f-getfd+ (if (fd a0) (if (gethash (int32 a0) (process-cloexec process)) +fd-cloexec+ 0) (- +ebadf+)))
+           (+f-getfd+ (if (fd a0) (if (gethash (int32 a0) (process/cloexec process)) +fd-cloexec+ 0) (- +ebadf+)))
            (+f-setfd+ (if (fd a0) (progn (cloexec (int32 a0) (logtest a2 +fd-cloexec+)) 0) (- +ebadf+)))
            (+f-getfl+ (let ((d (fd a0)))
                          (if d
-                             (logior (if (fdes-writable d) +o-rdwr+ 0) (if (fdes-nonblock d) +o-nonblock+ 0))
+                             (logior (if (file-descriptor/writable d) +o-rdwr+ 0) (if (file-descriptor/nonblock d) +o-nonblock+ 0))
                              (- +ebadf+))))
            (+f-setfl+ (let ((d (fd a0)))
-                         (cond ((null d) (- +ebadf+)) (t (setf (fdes-nonblock d) (logtest a2 +o-nonblock+)) 0))))
+                         (cond ((null d) (- +ebadf+)) (t (setf (file-descriptor/nonblock d) (logtest a2 +o-nonblock+)) 0))))
            (t (if (fd a0) 0 (- +ebadf+)))))
         (+sys-getcwd+
-         (let* ((cwd (process-cwd process))
+         (let* ((cwd (process/cwd process))
                 (b (make-array (1+ (length cwd)) :element-type '(unsigned-byte 8) :initial-element 0)))
            (dotimes (k (length cwd)) (setf (aref b k) (char-code (char cwd k))))
            (cond ((> (length b) a1) (- +erange+))
@@ -319,40 +330,40 @@ negative errno, or NIL to end the thread."
         (+sys-chdir+
          (let ((path (path-at +at-fdcwd+ a0)))
            (cond ((null path) (- +enoent+))
-                 ((path-directory-p path) (setf (process-cwd process) (view-path root path)) 0)
+                 ((path-directory? path) (setf (process/cwd process) (view-path root path)) 0)
                  (t (- +enotdir+)))))
         ((+sys-readlink+ +sys-readlinkat+)
          (let ((name (user-string space (if (= number +sys-readlink+) a0 a1)))
                (buffer (if (= number +sys-readlink+) a1 a2)) (size (if (= number +sys-readlink+) a2 a3)))
            ;; no links but the program's own path (D88)
            (if (equal name "/proc/self/exe")
-               (let* ((exe (map '(vector (unsigned-byte 8)) #'char-code (process-exe process)))
+               (let* ((exe (map '(vector (unsigned-byte 8)) #'char-code (process/exe process)))
                       (n (max 0 (min size (length exe)))))
                  (if (user-write space buffer exe :end n) n (- +efault+)))
                (- +einval+))))
         ((+sys-pread64+ +sys-pwrite64+)
          (let ((d (fd a0)))
            (cond ((null d) (- +ebadf+))
-                 ((not (eq (fdes-kind d) :file)) (- +espipe+))
+                 ((not (eq (file-descriptor/kind d) :file)) (- +espipe+))
                  ((< a3 0) (- +einval+))
-                 (t (let ((position (fdes-position d)) (append (fdes-append d)))
-                      (setf (fdes-position d) a3 (fdes-append d) nil)
+                 (t (let ((position (file-descriptor/position d)) (append (file-descriptor/append d)))
+                      (setf (file-descriptor/position d) a3 (file-descriptor/append d) nil)
                       (unwind-protect (if (= number +sys-pread64+) (fd-read process d a1 a2) (fd-write process d a1 a2))
-                        (setf (fdes-position d) position (fdes-append d) append)))))))
+                        (setf (file-descriptor/position d) position (file-descriptor/append d) append)))))))
         (+sys-set-robust-list+ 0)
         (+sys-rt-sigsuspend+ (sys-sigsuspend task block (user-u64 space a0)))
         (+sys-sendfile+
          (let ((out (fd a0)) (in (fd a1)))
            (cond ((or (null out) (null in)) (- +ebadf+))
-                 ((not (eq (fdes-kind in) :file)) (- +einval+))
-                 (t (let* ((start (if (= a2 0) (fdes-position in) (user-u64 space a2)))
+                 ((not (eq (file-descriptor/kind in) :file)) (- +einval+))
+                 (t (let* ((start (if (= a2 0) (file-descriptor/position in) (user-u64 space a2)))
                            (data (and start (fdes-range in start (max a3 0)))))
                       (cond ((null start) (- +efault+))
                             ((= (length data) 0) 0)
                             (t (let ((n (fd-write-octets process out data)))
                                  (when (> n 0)
                                    (if (= a2 0)
-                                       (setf (fdes-position in) (+ start n))
+                                       (setf (file-descriptor/position in) (+ start n))
                                        (user-write-u64 space a2 (+ start n))))
                                  n))))))))
         (+sys-statx+
@@ -363,7 +374,7 @@ negative errno, or NIL to end the thread."
            (if stat (put-bytes a4 (statx-bytes stat)) (- +enoent+))))
         (+sys-statfs+
          (let ((path (path-at +at-fdcwd+ a0)))
-           (if (and path (or (path-directory-p path) (path-file-size path)))
+           (if (and path (or (path-directory? path) (path-file-size path)))
                (put-bytes a1 (statfs-bytes))
                (- +enoent+))))
         (+sys-fstatfs+ (if (fd a0) (put-bytes a1 (statfs-bytes)) (- +ebadf+)))
@@ -371,9 +382,9 @@ negative errno, or NIL to end the thread."
         (+sys-ftruncate+                                                          ; D90
          (let ((d (fd a0)))
            (cond ((null d) (- +ebadf+))
-                 ((or (not (fdes-file d)) (not (fdes-writable d))) (- +einval+))
+                 ((or (not (file-descriptor/file d)) (not (file-descriptor/writable d))) (- +einval+))
                  ((< a1 0) (- +einval+))
-                 (t (open-file-truncate (fdes-file d) a1) 0))))
+                 (t (open-file-truncate (file-descriptor/file d) a1) 0))))
         (+sys-truncate+                                                           ; D90
          (let ((path (path-at +at-fdcwd+ a0)))
            (cond ((or (null path) (null (path-file-size path))) (- +enoent+))
@@ -381,9 +392,15 @@ negative errno, or NIL to end the thread."
                  (t (let ((file (open-file-acquire path)))
                       (unwind-protect (open-file-truncate file a1) (open-file-release file)))
                     0))))
-        ((+sys-fsync+ +sys-fdatasync+) (if (fd a0) 0 (- +ebadf+)))              ; written through
-        (+sys-getpgrp+ (process-pgid process))
-        (+sys-umask+ (prog1 (process-umask process) (setf (process-umask process) (logand a0 #o777))))
+        ((+sys-fsync+ +sys-fdatasync+)
+         (let* ((d (fd a0)) (path (and d (file-descriptor/path d))) (mount (and path (mount-of path))))
+           (cond ((null d) (- +ebadf+))
+                 ((native-operation? mount :flush)
+                  (handler-case (progn (mount-call mount :flush path) 0) (error () (- +eio+))))
+                 ((process/library-rpc process) (- +eio+))
+                 (t 0))))
+        (+sys-getpgrp+ (process/pgid process))
+        (+sys-umask+ (prog1 (process/umask process) (setf (process/umask process) (logand a0 #o777))))
         (+sys-socket+ (- +eafnosupport+))
         ((+sys-getsockname+ +sys-getpeername+) (- +enotsock+))
         (+sys-rseq+ (- +enosys+))                                               ; the C library goes on without
@@ -394,7 +411,7 @@ negative errno, or NIL to end the thread."
            (put-u64 b 8 (floor (mod now 1000000000) 1000))
            (if (= a0 0) 0 (put-bytes a0 b))))
         ((+sys-getuid+ +sys-getgid+ +sys-geteuid+ +sys-getegid+) 0)
-        (+sys-getppid+ (let ((parent (process-parent process))) (if parent (process-pid parent) 1)))
+        (+sys-getppid+ (let ((parent (process/parent process))) (if parent (process/pid parent) 1)))
         (+sys-arch-prctl+
          (constant-case a0
            (+arch-set-fs+ (%mem-set32 (+ block #.(djos-constants:thread-offset :fs-base)) (ldb (byte 32 0) a1))
@@ -404,8 +421,8 @@ negative errno, or NIL to end the thread."
                                                             (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32)))
                                0 (- +efault+)))
            (t (- +einval+))))
-        (+sys-gettid+ (process-task-tid task))
-        (+sys-set-tid-address+ (setf (process-task-clear-tid task) a0) (process-task-tid task))
+        (+sys-gettid+ (process-task/tid task))
+        (+sys-set-tid-address+ (setf (process-task/clear-tid task) a0) (process-task/tid task))
         (+sys-time+
          (let ((now (- (get-universal-time) 2208988800)))
            (if (or (= a0 0) (user-write-u64 space a0 now)) now (- +efault+))))
@@ -419,36 +436,36 @@ negative errno, or NIL to end the thread."
            (put-u64 b 8 (mod ns 1000000000))
            (put-bytes a1 b)))
         (+sys-getrandom+
-         (let ((b (make-array (max a1 0) :element-type '(unsigned-byte 8))))
-           (dotimes (k (length b)) (setf (aref b k) (random 256)))
-           (if (user-write space a0 b) (length b) (- +efault+))))
-        (t (unless (member number (process-unknown process))
-             (push number (process-unknown process))
+         (cond ((or (minusp a1) (not (zerop (logandc2 a2 7)))) (- +einval+))
+               (t (let ((b (secure-random-octets (min a1 65536))))
+                    (if (user-write space a0 b) (length b) (- +efault+))))))
+        (t (unless (member number (process/unknown process))
+             (setf (process/unknown process) (cons number (process/unknown process)))
              ;; once per program and call, whole, as the program's own writes are
              (ignore-errors
               (call-with-masked-mutex *output-lock*
                                (lambda ()
-                                 (format *error-output* "~&;; DJOS lacks system call ~D (~A)~%" number (process-path process))
+                                 (format *error-output* "~&;; DJOS lacks system call ~D (~A)~%" number (process/path process))
                                  (force-output *error-output*)))))
            (- +enosys+))))))
 
 (defun sys-brk (process address)
   "brk: moves the break to ADDRESS when it lies above the heap's start, within a GiB of it, and
 clear of other mappings; returns the break.  The heap's pages are filled on first touch."
-  (let ((start (process-break-start process)) (old (process-break process)))
+  (let ((start (process/break-start process)) (old (process/break process)))
     (when (and (>= address start) (< address (+ start #x40000000)))
       (let ((old-end (page-up old)) (new-end (page-up address)))
         (cond ((> new-end old-end)
-               (unless (find-if (lambda (v) (and (< (vma-start v) new-end) (< old-end (vma-end v))))
-                                (process-maps process))
+               (unless (find-if (lambda (v) (and (< (vma/start v) new-end) (< old-end (vma/end v))))
+                                (process/maps process))
                  (vma-add process start new-end 3)
-                 (setf (process-break process) address)))
+                 (setf (process/break process) address)))
               (t (when (< new-end old-end)
-                   (%user-unmap (process-space process) new-end (floor (- old-end new-end) #.djos-constants:+hw-page-bytes+)))
+                   (%user-unmap (process/space process) new-end (floor (- old-end new-end) #.djos-constants:+hw-page-bytes+)))
                  (vma-remove process new-end old-end)
                  (when (> new-end start) (vma-add process start new-end 3))
-                 (setf (process-break process) address)))))
-    (process-break process)))
+                 (setf (process/break process) address)))))
+    (process/break process)))
 
 (defun linux-protection (prot)
   "PROT_READ 1, PROT_WRITE 2, PROT_EXEC 4: the same bits as a mapping's."
@@ -458,11 +475,11 @@ clear of other mappings; returns the break.  The heap's pages are filled on firs
   "Linux's 160-byte struct fb_var_screeninfo for FB: 32 bits per pixel, no virtual screen beyond it,
 the colour fields in FB's byte order (:RGBX has red in the lowest byte)."
   (let ((b (make-array 160 :element-type '(unsigned-byte 8) :initial-element 0))
-        (red (if (eq (framebuffer-format fb) :rgbx) 0 16)))
-    (put-u32 b 0 (framebuffer-width fb))                      ; xres
-    (put-u32 b 4 (framebuffer-height fb))                     ; yres
-    (put-u32 b 8 (framebuffer-width fb))                      ; xres_virtual
-    (put-u32 b 12 (framebuffer-height fb))                    ; yres_virtual
+        (red (if (eq (framebuffer/format fb) :rgbx) 0 16)))
+    (put-u32 b 0 (framebuffer/width fb))                      ; xres
+    (put-u32 b 4 (framebuffer/height fb))                     ; yres
+    (put-u32 b 8 (framebuffer/width fb))                      ; xres_virtual
+    (put-u32 b 12 (framebuffer/height fb))                    ; yres_virtual
     (put-u32 b 24 32)                                         ; bits_per_pixel
     (put-u32 b 32 red) (put-u32 b 36 8)                       ; red: offset, length
     (put-u32 b 44 8) (put-u32 b 48 8)                         ; green
@@ -474,17 +491,17 @@ the colour fields in FB's byte order (:RGBX has red in the lowest byte)."
   (let ((b (make-array 80 :element-type '(unsigned-byte 8) :initial-element 0))
         (id "djos-fb"))
     (dotimes (i (length id)) (setf (aref b i) (char-code (char id i))))
-    (put-u64 b 16 (framebuffer-address fb))                   ; smem_start
-    (put-u32 b 24 (* (framebuffer-height fb) (framebuffer-pitch fb))) ; smem_len
+    (put-u64 b 16 (framebuffer/address fb))                   ; smem_start
+    (put-u32 b 24 (* (framebuffer/height fb) (framebuffer/pitch fb))) ; smem_len
     (put-u32 b 28 0)                                          ; type: FB_TYPE_PACKED_PIXELS
     (put-u32 b 36 2)                                          ; visual: FB_VISUAL_TRUECOLOR
-    (put-u32 b 48 (framebuffer-pitch fb))                     ; line_length
+    (put-u32 b 48 (framebuffer/pitch fb))                     ; line_length
     b))
 
 (defun fb-ioctl (process request address)
   "ioctl REQUEST on /dev/fb0 (D133): the screen information structures are written at ADDRESS in
 PROCESS; anything else is -ENOTTY."
-  (let ((fb (framebuffer)) (space (process-space process)))
+  (let ((fb (framebuffer)) (space (process/space process)))
     (cond ((null fb) (- +enodev+))
           ((= request +fbioget-vscreeninfo+) (if (user-write space address (fb-var-screeninfo fb)) 0 (- +efault+)))
           ((= request +fbioget-fscreeninfo+) (if (user-write space address (fb-fix-screeninfo fb)) 0 (- +efault+)))
@@ -499,28 +516,29 @@ was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last
          (fixed (logtest flags +map-fixed-any+)))
     (cond ((<= length 0) (- +einval+))
           ((and (not anonymous) (null d)) (- +ebadf+))
-          ((and d (not (member (fdes-kind d) '(:file :framebuffer)))) (- +enodev+))
+          ((and d (not (member (file-descriptor/kind d) '(:file :framebuffer)))) (- +enodev+))
           ((and d (/= 0 (logand offset #.djos-constants:+hw-page-mask+))) (- +einval+))
-          ((and d (eq (fdes-kind d) :framebuffer) (not (framebuffer-mapping-valid? offset length))) (- +einval+))
-          ((and d (eq (fdes-kind d) :file) (= (logand flags +map-type+) +map-shared+) (logtest prot +prot-write+)) (- +enodev+))
+          ((and d (eq (file-descriptor/kind d) :framebuffer) (not (framebuffer-mapping-valid? offset length))) (- +einval+))
+          ((and d (eq (file-descriptor/kind d) :file) (= (logand flags +map-type+) +map-shared+) (logtest prot +prot-write+)) (- +enodev+))
           (t (let* ((size (page-up length))
                     (start (if fixed
                                address
-                               (prog1 (process-map-next process)
-                                 (incf (process-map-next process) (+ size #.djos-constants:+hw-page-bytes+))))))
+                               (prog1 (process/map-next process)
+                                 (setf (process/map-next process)
+                                       (+ (process/map-next process) (+ size #.djos-constants:+hw-page-bytes+)))))))
                (cond ((or (/= 0 (logand start #.djos-constants:+hw-page-mask+)) (>= (+ start size) +process-user-limit+)) (- +einval+))
                      ((and (logtest flags +map-fixed-noreplace+)
-                           (find-if (lambda (v) (and (< (vma-start v) (+ start size)) (< start (vma-end v))))
-                                    (process-maps process)))
+                           (find-if (lambda (v) (and (< (vma/start v) (+ start size)) (< start (vma/end v))))
+                                    (process/maps process)))
                       (- +eexist+))
                      (t (when fixed (sys-munmap process start size))
                         (vma-add process start (+ start size) (linux-protection prot)
-                                  (and d (if (eq (fdes-kind d) :framebuffer) :framebuffer (or (fdes-file d) (fdes-data d))))
+                                  (and d (if (eq (file-descriptor/kind d) :framebuffer) :framebuffer (or (file-descriptor/file d) (file-descriptor/data d))))
                                   (if d offset 0))
-                        (cond ((and d (eq (fdes-kind d) :framebuffer)
+                        (cond ((and d (eq (file-descriptor/kind d) :framebuffer)
                                     (not (do ((page start (+ page #.djos-constants:+hw-page-bytes+)))
                                              ((>= page (+ start size)) t)
-                                           (unless (fill-page (process-space process) (vma-at process page) page)
+                                           (unless (fill-page (process/space process) (vma-at process page) page)
                                              (return nil)))))
                                (sys-munmap process start size)
                                (- +enomem+))
@@ -531,7 +549,7 @@ was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last
 unaligned ADDRESS or nonpositive LENGTH, otherwise zero."
   (cond ((or (/= 0 (logand address #.djos-constants:+hw-page-mask+)) (<= length 0)) (- +einval+))
         (t (let ((end (+ address (page-up length))))
-             (%user-unmap (process-space process) address (floor (- end address) #.djos-constants:+hw-page-bytes+))
+             (%user-unmap (process/space process) address (floor (- end address) #.djos-constants:+hw-page-bytes+))
              (vma-remove process address end)
              0))))
 
@@ -543,10 +561,10 @@ unaligned ADDRESS or nonpositive LENGTH, otherwise zero."
            (- +enomem+))
           (t ;; each piece keeps its source (D88)
              (let ((pieces '()))
-               (dolist (v (process-maps process))
-                 (let ((a (max (vma-start v) address)) (b (min (vma-end v) end)))
+               (dolist (v (process/maps process))
+                 (let ((a (max (vma/start v) address)) (b (min (vma/end v) end)))
                    (when (< a b) (push (vma-piece v a b protection) pieces))))
                (vma-remove process address end)
-               (setf (process-maps process) (nconc pieces (process-maps process))))
-             (protect-pages (process-space process) address end protection)
+               (setf (process/maps process) (nconc pieces (process/maps process))))
+             (protect-pages (process/space process) address end protection)
              0))))

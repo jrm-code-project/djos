@@ -182,7 +182,7 @@ tables, the frame pool, shootdowns), and busybox processes (fork and exec in sh,
                                                                        :output s :error-output s :wait nil))
                                            streams)))
                    (mapcar (lambda (p s)
-                             (let ((status (djos-system::process-exit-code (djos-system::process-wait p))) (text (get-output-stream-string s)))
+                             (let ((status (djos-system::process/exit-code (djos-system::process-wait p))) (text (get-output-stream-string s)))
                                (or (and (eql status 0) (funcall test text)) (list status text))))
                            processes streams))))
           (let ((results '()))

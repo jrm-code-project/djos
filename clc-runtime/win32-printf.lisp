@@ -220,7 +220,7 @@ NUL."
   "Format a va_list with the CRT byte limit, omitting NUL if the output exactly fills the buffer."
   (w-bounded (%w-arg 0) (%w-arg 1) (w-format (w-cbytes (%w-arg 2)) (w-va-list (%w-arg 3)))))
 
-(defun w-space-p (c)
+(defun w-space? (c)
   "Test whether C is an ASCII space or one of the five whitespace control characters."
   (member c '(32 9 10 11 12 13)))
 
@@ -228,7 +228,7 @@ NUL."
   "C's strtol: from START in the octets B, skipping white space; the value (unbounded) and the index
 after it, or NIL and START when there is no number."
   (let ((i start) (n (length b)) (negative nil) (value 0) (any nil))
-    (loop while (and (< i n) (w-space-p (aref b i))) do (incf i))
+    (loop while (and (< i n) (w-space? (aref b i))) do (incf i))
     (when (and (< i n) (member (aref b i) '(43 45))) (setq negative (= (aref b i) 45)) (incf i))
     (when (and (member base '(0 16)) (< (1+ i) n) (= (aref b i) 48) (member (aref b (1+ i)) '(120 88))
                (< (+ i 2) n) (digit-char-p (code-char (aref b (+ i 2))) 16))
@@ -244,7 +244,7 @@ after it, or NIL and START when there is no number."
 (defun w-parse-float (b start)
   "C's strtod: a double from START in the octets B, and the index after it; NIL and START when none."
   (let ((i start) (n (length b)) (negative nil) (mantissa 0) (scale 0) (any nil))
-    (loop while (and (< i n) (w-space-p (aref b i))) do (incf i))
+    (loop while (and (< i n) (w-space? (aref b i))) do (incf i))
     (when (and (< i n) (member (aref b i) '(43 45))) (setq negative (= (aref b i) 45)) (incf i))
     (let ((rest (map 'string #'code-char (subseq b i (min n (+ i 8))))))
       (cond ((and (>= (length rest) 3) (string-equal rest "inf" :end1 3))
@@ -262,7 +262,7 @@ after it, or NIL and START when there is no number."
     (unless any (return-from w-parse-float (values nil start)))
     (when (and (< i n) (member (aref b i) '(101 69)))
       (multiple-value-bind (e next) (w-parse-integer b (1+ i) 10)
-        (when (and e (not (w-space-p (aref b (1+ i)))))
+        (when (and e (not (w-space? (aref b (1+ i)))))
           (setq scale (+ scale e) i next))))
     (let ((x (coerce (* mantissa (expt 10 scale)) 'double-float)))
       (values (if negative (- x) x) i))))
@@ -321,8 +321,8 @@ length modifiers; returns the count of fields assigned, or -1 when the input end
       (loop
         (when (>= j m) (return))
         (let ((f (aref format j)))
-          (cond ((w-space-p f)
-                 (loop while (and (< i n) (w-space-p (aref input i))) do (incf i))
+          (cond ((w-space? f)
+                 (loop while (and (< i n) (w-space? (aref input i))) do (incf i))
                  (incf j))
                 ((/= f 37)
                  (if (and (< i n) (= (aref input i) f)) (progn (incf i) (incf j)) (return)))
@@ -346,7 +346,7 @@ length modifiers; returns the count of fields assigned, or -1 when the input end
                    (let ((conversion (code-char (aref format j))))
                      (incf j)
                      (unless (member conversion '(#\c #\[ #\n))
-                       (loop while (and (< i n) (w-space-p (aref input i))) do (incf i)))
+                       (loop while (and (< i n) (w-space? (aref input i))) do (incf i)))
                      (when (and (>= i n) (not (eql conversion #\n)))
                        (return-from w-sscanf (if (= assigned 0) -1 assigned)))
                      (let ((limit (if width (min n (+ i width)) n)))
@@ -376,7 +376,7 @@ length modifiers; returns the count of fields assigned, or -1 when the input end
                               (incf assigned))
                             (setq i end)))
                          (#\s
-                          (let ((end (or (position-if #'w-space-p input :start i :end limit) limit)))
+                          (let ((end (or (position-if #'w-space? input :start i :end limit) limit)))
                             (unless suppress
                               (w-put-cstring (funcall next) (subseq input i end))
                               (incf assigned))

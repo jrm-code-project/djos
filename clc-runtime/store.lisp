@@ -7,13 +7,13 @@
 (defconstant +store-start+ #.(+ djos-constants:+region-base+ (* 12 1024 1024 1024))
   "The upper 500 GiB of the region window. Disk byte N lives at this base plus N.")
 
-(defstruct (store-segment (:conc-name store-segment/) (:copier nil))
+(defstruct (store-segment (:conc-name store-segment/) (:predicate store-segment?) (:copier nil))
   "An immutable, page-aligned extent. Names and addresses are never recycled."
   (name nil :read-only t)
   (address nil :read-only t)
   (size nil :read-only t))
 
-(defstruct (page-store (:conc-name page-store/) (:copier nil))
+(defstruct (page-store (:conc-name page-store/) (:predicate page-store?) (:copier nil))
   "A mounted directory and its bounded FIFO of resident virtual page addresses."
   (device nil :read-only t)
   (ring nil :read-only t)
@@ -63,7 +63,7 @@
 
 (defun store-capacity (device)
   "Check that the backing device fits the store's virtual range."
-  (let ((bytes (* 512 (block-device-sectors device))))
+  (let ((bytes (* 512 (block-device/sectors device))))
     (unless (and (<= (+ (* 512 +store-sectors+) +region-page+) bytes)
                  (<= (+ +store-start+ bytes) (+ (region-window-base) (region-window-bytes)))
                  (zerop (mod bytes +region-page+)))
@@ -77,7 +77,7 @@ The caller must verify the payload is blank; we also refuse nonzero directory or
     (lambda ()
       (let* ((disk (resolve-block-device device)) (size (store-capacity disk)))
         (unless (and (null *store*) (every #'zerop (block-read disk 0 +store-sectors+))
-                     (every #'zerop (block-read disk (1- (block-device-sectors disk)) 1)))
+                     (every #'zerop (block-read disk (1- (block-device/sectors disk)) 1)))
           (error "Store mounted or disk not blank"))
         (block-write disk 0 (store-header-record size 0 0 0))
         (block-flush disk)))))
@@ -95,14 +95,14 @@ The caller must verify the payload is blank; we also refuse nonzero directory or
 
 (defun store-publish (store name address size)
   "Install a durable segment, leaving one inaccessible page between extents."
-  (push (make-store-segment :name (copy-seq name) :address address :size size)
-        (page-store/segments store))
+  (setf (page-store/segments store)
+        (cons (make-store-segment :name (copy-seq name) :address address :size size) (page-store/segments store)))
   (setf (page-store/next store) (+ address size +region-page+))
   address)
 
 (defun read-store (disk limit)
   "Validate every directory sector before publishing any address. Reject holes and torn appends."
-  (when (block-device-read-only disk) (error "Store disk is read-only"))
+  (when (block-device/read-only disk) (error "Store disk is read-only"))
   (store-capacity disk)
   (let ((store (make-page-store :device disk :ring (make-array limit :initial-element nil)))
         (bytes (block-read disk 0 +store-sectors+)))
@@ -151,7 +151,7 @@ The caller must verify the payload is blank; we also refuse nonzero directory or
                 (when (and (integerp *region-next*) (> *region-next* +store-start+))
                   (error "Store window already used by ordinary regions"))
                 (setq *store* store *store-base* +store-start+)))
-            (format t "~&DJOS: store: ~A, ~D segments~%" (block-device-name disk)
+            (format t "~&DJOS: store: ~A, ~D segments~%" (block-device/name disk)
                     (length (page-store/segments store)))
             (when (logtest (page-store/flags store) +store-flag-open+)
               (format t "~&DJOS: store: not closed cleanly; generation ~D is the last checkpoint~%"
@@ -247,7 +247,7 @@ already be there: a crash keeps the old root and generation, not the old bytes. 
   (let ((bytes (lfs-octets 512)))
     (replace bytes (lfs-utf8 "DJOS-ORTHOGONAL-"))
     (replace bytes (lfs-utf8 "V1") :start1 #.(+ djos-constants:+sls-sb-hash+ 32))
-    (put-u64 bytes #.djos-constants:+sls-sb-pages+ (ash (- (block-device-sectors disk) +sls-log-sector+) -3))
+    (put-u64 bytes #.djos-constants:+sls-sb-pages+ (ash (- (block-device/sectors disk) +sls-log-sector+) -3))
     (put-u64 bytes #.djos-constants:+sls-sb-gen+ generation)
     (when (plusp count)
       (put-u64 bytes #.djos-constants:+sls-sb-log+ +sls-log-sector+)
@@ -285,7 +285,7 @@ already be there: a crash keeps the old root and generation, not the old bytes. 
     (unless (and (= crc (crc32 record)) (= generation (u64 record 8))
                  (= index (little-endian-u32 record 16))
                  (zerop (mod sector 8))
-                 (<= (store-sector #x40000000) sector (- (block-device-sectors disk) 8)))
+                 (<= (store-sector #x40000000) sector (- (block-device/sectors disk) 8)))
       (error "Damaged SLS redo record ~D" index))
     (values (subseq record 512) sector)))
 
@@ -349,10 +349,10 @@ By default use the vacant suffix of the arena, never replacing a live identity m
   (call-with-masked-mutex *store-lock*
     (lambda ()
       (let* ((disk (resolve-block-device device))
-             (bytes (* 512 (block-device-sectors disk)))
+             (bytes (* 512 (block-device/sectors disk)))
              (gib #.(ash 1 djos-constants:+pdpt-shift+))
              (end (or end (+ #.djos-constants:+sls-base+ (- bytes #.djos-constants:+sls-superblock-bytes+)))))
-        (unless (and (not *sls*) (not (block-device-read-only disk))
+        (unless (and (not *sls*) (not (block-device/read-only disk))
                      (integerp limit) (<= 2 limit 65536)
                      (<= bytes #.djos-constants:+sls-total-bytes+)
                      (zerop (mod bytes +region-page+))
@@ -374,7 +374,7 @@ By default use the vacant suffix of the arena, never replacing a live identity m
   "Attach one orthogonal disk on listener startup, never formatting or guessing between disks."
   (let ((disks (remove-if-not
                 (lambda (disk)
-                  (and (> (block-device-sectors disk) 32)
+                  (and (> (block-device/sectors disk) 32)
                        (some (lambda (sector)
                                (every (lambda (byte ch) (= byte (char-code ch)))
                                       (block-read disk sector 1) "DJOS-ORTHOGONAL-"))
@@ -383,7 +383,7 @@ By default use the vacant suffix of the arena, never replacing a live identity m
     (when (rest disks) (error "Multiple SLS disks; select one with MOUNT-SLS"))
     (when disks
       (let ((start (mount-sls (first disks))))
-        (format t "~&DJOS: SLS: ~A, ~X to ~X (exclusive)~%" (block-device-name (first disks))
+        (format t "~&DJOS: SLS: ~A, ~X to ~X (exclusive)~%" (block-device/name (first disks))
                 start (interrupt-field #.(djos-constants:interrupt-offset :sls-end)))
         start))))
 

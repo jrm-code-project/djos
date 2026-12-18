@@ -20,16 +20,17 @@
   "Bytes per logical sector, the unit of block device capacities and request addresses.")
 (defconstant +block-buffer+ (* 64 1024) "Bytes of data in one request: 128 sectors.")
 
-(defstruct (block-device (:constructor make-block-device (name queue sectors read-only vector request buffer))
+(defstruct (block-device (:conc-name block-device/) (:predicate block-device?)
+                         (:constructor make-block-device (name queue sectors read-only vector request buffer))
                          (:copier nil))
   "A disk addressed in 512-byte sectors. Requests use the device's virtqueue unless a driver
 supplies a request function for another transport."
-  name
-  queue                                 ; its virtqueue (one)
-  sectors                               ; capacity in 512-byte sectors
-  read-only
-  vector                                ; the queue's MSI-X vector, its INTx line's vector, or 0 (polled)
-  request                               ; DMA: the header at 0, the status byte at 16
+  (name nil :read-only t)
+  (queue nil :read-only t)                                 ; its virtqueue (one)
+  (sectors nil :read-only t)                               ; capacity in 512-byte sectors
+  (read-only nil :read-only t)
+  (vector nil :read-only t)                                ; the queue's MSI-X vector, its INTx line's vector, or 0 (polled)
+  (request nil :read-only t)                               ; DMA: the header at 0, the status byte at 16
   buffer                                ; DMA: +BLOCK-BUFFER+ bytes of data
   (mutex (make-mutex :name "block device"))
   (reads 0) (writes 0)
@@ -40,8 +41,8 @@ supplies a request function for another transport."
 (defmethod print-object ((d block-device) stream)
   "Print the device name and sector count, marking read-only disks."
   (print-unreadable-object (d stream :type t)
-    (format stream "~A, ~D sectors~:[~; read-only~]" (block-device-name d) (block-device-sectors d)
-            (block-device-read-only d))))
+    (format stream "~A, ~D sectors~:[~; read-only~]" (block-device/name d) (block-device/sectors d)
+            (block-device/read-only d))))
 
 (defun virtio-blk-functions ()
   "The virtio-blk functions: vendor 1AF4, device 1042 (modern) or 1001 (transitional)."
@@ -116,7 +117,7 @@ supplies a request function for another transport."
               (let ((d (make-block-device (format nil "virtio-blk at ~D:~D.~D" bus device function)
                                            queue sectors (logbitp 5 low) vector
                                            (net-dma 64) (net-dma +block-buffer+))))
-                (when (and (plusp vector) (not msix)) (setf (block-device-isr d) isr))
+                (when (and (plusp vector) (not msix)) (setf (block-device/isr d) isr))
                 d))))))))
 
 (defvar *block-devices* :unknown "The block devices once BLOCK-DEVICES has looked for them.")
@@ -136,9 +137,9 @@ then Hyper-V SCSI LUNs, storvsc.lisp), started the first time this is called."
                       (format t "~&DJOS: block: ~D:~D.~D: ~A~%" bus device function d)
                       (progn
                         (format t "~&DJOS: block: ~A, ~D sectors (~D MiB)~:[~;, read-only~], ~:[polled~;~:[MSI-X~;INTx~] vector ~D~]~%"
-                                (block-device-name d) (block-device-sectors d)
-                                (floor (block-device-sectors d) 2048) (block-device-read-only d)
-                                (plusp (block-device-vector d)) (block-device-isr d) (block-device-vector d))
+                                (block-device/name d) (block-device/sectors d)
+                                (floor (block-device/sectors d) 2048) (block-device/read-only d)
+                                (plusp (block-device/vector d)) (block-device/isr d) (block-device/vector d))
                         (push d devices)))))))
           (and (fboundp 'nvme-devices) (funcall 'nvme-devices))
           (and (fboundp 'ahci-devices) (funcall 'ahci-devices))
@@ -153,10 +154,10 @@ and waits for it; signals an error unless the device reports success.  The runli
 (defun block-request-1 (d type sector bytes)
   "Invoke D's request callback or submit a virtio descriptor chain and wait for completion,
 checking for timeout and device errors."
-  (when (block-device-request-fn d)
-    (return-from block-request-1 (funcall (block-device-request-fn d) d type sector bytes)))
-  (let* ((q (block-device-queue d)) (page (virtqueue-page q))
-         (request (block-device-request d)) (vector (block-device-vector d)))
+  (when (block-device/request-fn d)
+    (return-from block-request-1 (funcall (block-device/request-fn d) d type sector bytes)))
+  (let* ((q (block-device/queue d)) (page (virtqueue/page q))
+         (request (block-device/request d)) (vector (block-device/vector d)))
     (%mem-set32 request type)
     (%mem-set32 (+ request 4) 0)
     (%mem-set64 (+ request 8) sector)
@@ -169,16 +170,16 @@ checking for timeout and device errors."
       (if (= type 4)
           (descriptor 0 request 16 1 2)
           (progn (descriptor 0 request 16 1 1)
-                 (descriptor 1 (block-device-buffer d) bytes (if (= type 0) 3 1) 2)))
+                 (descriptor 1 (block-device/buffer d) bytes (if (= type 0) 3 1) 2)))
       (descriptor 2 (+ request 16) 1 2 0))
     (let ((seen (and (plusp vector) (interrupt-count vector)))
-          (isr (block-device-isr d))
+          (isr (block-device/isr d))
           (deadline (+ (get-internal-real-time) 30000)))
       (%virtqueue-publish q 0)
       (%virtqueue-kick q)
       (do () ((%virtqueue-next-used q))
         (when (> (get-internal-real-time) deadline)
-          (error "~A: request ~D at sector ~D timed out" (block-device-name d) type sector))
+          (error "~A: request ~D at sector ~D timed out" (block-device/name d) type sector))
         (if seen
             (progn (when isr (%mem-ref8 isr) (level-unmask vector))   ; INTx: quiet, then unmask (D98)
                    (%wait-word (interrupt-counter-address vector) seen 100)
@@ -187,19 +188,19 @@ checking for timeout and device errors."
       (when isr (%mem-ref8 isr) (level-unmask vector)))
     (let ((status (%mem-ref8 (+ request 16))))
       (unless (zerop status)
-        (error "~A: request ~D at sector ~D failed (status ~D)" (block-device-name d) type sector status)))))
+        (error "~A: request ~D at sector ~D failed (status ~D)" (block-device/name d) type sector status)))))
 
 (defun check-sectors (d first count)
   "Reject noninteger, negative or out-of-bounds ranges of COUNT sectors from FIRST on D."
   (unless (and (integerp first) (integerp count) (>= first 0) (>= count 0)
-               (<= (+ first count) (block-device-sectors d)))
-    (error "~A: sectors ~D to ~D are outside its ~D" (block-device-name d) first (+ first count)
-           (block-device-sectors d))))
+               (<= (+ first count) (block-device/sectors d)))
+    (error "~A: sectors ~D to ~D are outside its ~D" (block-device/name d) first (+ first count)
+           (block-device/sectors d))))
 
 (defun resolve-block-device (d)
   "Resolve D as a block device or a zero-based index into BLOCK-DEVICES, signaling an error
 otherwise."
-  (cond ((block-device-p d) d)
+  (cond ((block-device? d) d)
         ((and (integerp d) (< -1 d (length (block-devices)))) (nth d (block-devices)))
         (t (error "~S is not a block device" d))))
 
@@ -208,12 +209,12 @@ otherwise."
 an octet vector."
   (let* ((d (resolve-block-device device))
          (out (make-array (* count +block-sector-bytes+) :element-type '(unsigned-byte 8)))
-         (buffer (block-device-buffer d)))
+         (buffer (block-device/buffer d)))
     (check-sectors d first count)
-    (call-with-mutex (block-device-mutex d)
+    (call-with-mutex (block-device/mutex d)
       (lambda ()
         (do ((done 0)) ((>= done count))
-          (let* ((n (min (- count done) (floor (block-device-max-bytes d) +block-sector-bytes+)))
+          (let* ((n (min (- count done) (floor (block-device/max-bytes d) +block-sector-bytes+)))
                  (bytes (* n +block-sector-bytes+))
                  (base (* done +block-sector-bytes+)))
             (block-request d 0 (+ first done) bytes)
@@ -223,7 +224,7 @@ an octet vector."
               (add :rdi :rdx)
               (rep (movs :byte)))
             (incf done n)))
-        (incf (block-device-reads d) count)))
+        (setf (block-device/reads d) (+ (block-device/reads d) count))))
     out))
 
 (defun block-write (device first octets)
@@ -231,15 +232,15 @@ an octet vector."
   (let* ((d (resolve-block-device device))
          (length (length octets))
          (count (floor length +block-sector-bytes+))
-         (buffer (block-device-buffer d)))
+         (buffer (block-device/buffer d)))
     (unless (zerop (mod length +block-sector-bytes+))
       (error "~D bytes are not a whole number of sectors" length))
-    (when (block-device-read-only d) (error "~A is read-only" (block-device-name d)))
+    (when (block-device/read-only d) (error "~A is read-only" (block-device/name d)))
     (check-sectors d first count)
-    (call-with-mutex (block-device-mutex d)
+    (call-with-mutex (block-device/mutex d)
       (lambda ()
         (do ((done 0)) ((>= done count))
-          (let* ((n (min (- count done) (floor (block-device-max-bytes d) +block-sector-bytes+)))
+          (let* ((n (min (- count done) (floor (block-device/max-bytes d) +block-sector-bytes+)))
                  (bytes (* n +block-sector-bytes+))
                  (base (* done +block-sector-bytes+)))
             (let ((data (%octet-data octets)))
@@ -248,16 +249,16 @@ an octet vector."
                   (dotimes (i bytes) (%mem-set8 (+ buffer i) (aref octets (+ base i))))))
             (block-request d 1 (+ first done) bytes)
             (incf done n)))
-        (incf (block-device-writes d) count)))
+        (setf (block-device/writes d) (+ (block-device/writes d) count))))
     count))
 
 (defun block-flush (device)
   "Request a cache flush on DEVICE and return T after the driver completes it. The command is
 virtio-blk FLUSH, NVMe Flush, ATA FLUSH CACHE EXT or SCSI SYNCHRONIZE CACHE."
   (let ((d (resolve-block-device device)))
-    (call-with-mutex (block-device-mutex d) (lambda () (block-request d 4 0 0)))
+    (call-with-mutex (block-device/mutex d) (lambda () (block-request d 4 0 0)))
     t))
 
-(import '(block-devices block-device block-device-p block-device-name block-device-sectors
-          block-device-read-only block-read block-write block-flush)
+(import '(block-devices block-device block-device? block-device/name block-device/sectors
+          block-device/read-only block-read block-write block-flush)
         "COMMON-LISP-USER")

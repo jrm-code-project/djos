@@ -3,6 +3,37 @@
 Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and states the rules. Each entry is one verified implementation step, newest first and dated.
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
+
+- Predicate names, unit updates and heap validation (2026-12-18). DJOS
+  predicates use `?`, including generated structure predicates; CL and
+  library interfaces retain their required names. Replaced 32 unit increments
+  and 7 decrements with `incf` and `decf`. Ordinary test guests now get
+  768 MiB, QEMU launchers 2560 MiB, and the compiler fixed point 3328 MiB
+  on `pc` to keep RAM below 4 GiB. Both builds read LF-normalized runtime
+  sources, and the stack-restore check accounts for the RBP-relative base.
+  `run-tests.lisp --selfhost` passed all 2634 checks (1558 host, 981 QEMU,
+  95 self-host). The runtime, initrd and disk reproduced exactly, and the
+  host and both target compiler builds produced identical FASLs.
+
+- Structure accessors (2026-12-18). Audited 146 DJOS structures including
+  `define-node` expansions: 489 read-only slots and 443 writable slots.
+  Accessors use `type/slot`, writes use `setf`, and the standard CL readers
+  retain their names. The corpora, virtio ping, TCP, completion ports and
+  disk fixed point passed. `stack-exhausted`, `ntfs-volume` and
+  `single-level-store` exhausted the 512 MiB guest heap and passed all 40
+  checks at 768 MiB. The host stack-restore expectation still omits RBP;
+  the runtime fixed point differed in keystate, ps2-keyboard, hv-util and
+  hypervisor, and the genesis compiler fixed point exhausted the guest heap.
+
+- Hash-table literals (2026-12-17). CLC allocates a load-time cell per table
+  and inserts its entries on the target. `hash-table-literal` checked shared
+  and self references, nesting, an empty EQ table and EQUALP lookup. Together
+  with `packed-integer-tree` and `ir-verifies-runtime`, 24 checks passed.
+  Native `compile-file` on a quoted list containing a `#.` EQUAL table failed
+  before the fix and returned 42 on lookup after loading the rebuilt FASL.
+  On a copy of the Quicklisp volume, `fast-http` and then `dexador` loaded
+  across two boots of the rebuilt listener.
+
 - Long-form `defsetf` (2026-12-17). Recognize the documentation string before collecting declarations. UIOP's `getenv` no longer evaluates `declare` as a function during `build.lisp`. Both genesis disks built, and `check-test-file` on `environment` matched SBCL with the documented setter used by `setf` and `incf`.
 
 - Nested pseudo-atomic delivery (2026-12-15, D135): CLC-QEMU

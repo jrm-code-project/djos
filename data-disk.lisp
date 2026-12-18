@@ -10,15 +10,16 @@
 
 (in-package "DJOS-DISK-IMAGE")
 
-(defstruct (sparse-disk (:constructor make-sparse-disk (size)))
-  (size 0 :type integer)
-  (blocks (make-hash-table) :type hash-table))
+(defstruct (sparse-disk (:conc-name sparse-disk/)
+                        (:predicate sparse-disk?) (:constructor make-sparse-disk (size)))
+  (size 0 :type integer :read-only t)
+  (blocks (make-hash-table) :type hash-table :read-only t))
 
 (defconstant +block-bytes+ (* 1024 1024))
 
 (defun sparse-block (disk b)
-  (or (gethash b (sparse-disk-blocks disk))
-      (setf (gethash b (sparse-disk-blocks disk))
+  (or (gethash b (sparse-disk/blocks disk))
+      (setf (gethash b (sparse-disk/blocks disk))
             (make-array +block-bytes+ :element-type '(unsigned-byte 8) :initial-element 0))))
 
 (defun sparse-put-octets (disk offset octets)
@@ -33,8 +34,8 @@
 
 (defun sparse-octets (disk)
   "The whole disk as one octet vector (for small disks and the tests)."
-  (let ((v (make-array (sparse-disk-size disk) :element-type '(unsigned-byte 8) :initial-element 0)))
-    (maphash (lambda (b octets) (replace v octets :start1 (* b +block-bytes+))) (sparse-disk-blocks disk))
+  (let ((v (make-array (sparse-disk/size disk) :element-type '(unsigned-byte 8) :initial-element 0)))
+    (maphash (lambda (b octets) (replace v octets :start1 (* b +block-bytes+))) (sparse-disk/blocks disk))
     v))
 
 (defun write-sparse-raw (pathname disk)
@@ -42,8 +43,8 @@
   (ensure-directories-exist pathname)
   (with-open-file (stream pathname :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
     (let ((zeros (make-array +block-bytes+ :element-type '(unsigned-byte 8) :initial-element 0)))
-      (dotimes (b (ceiling (sparse-disk-size disk) +block-bytes+))
-        (write-sequence (or (gethash b (sparse-disk-blocks disk)) zeros) stream))))
+      (dotimes (b (ceiling (sparse-disk/size disk) +block-bytes+))
+        (write-sequence (or (gethash b (sparse-disk/blocks disk)) zeros) stream))))
   pathname)
 
 (defparameter *basic-data-type-guid* "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7")

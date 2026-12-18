@@ -21,18 +21,18 @@
 (defconstant +digit-mask+ 1073741823
   "Mask extracting the low bignum digit from a partial result.")
 
-(defun bignump (x)
+(defun bignum? (x)
   "Test whether X is a boxed integer outside the fixnum range."
   (widetag-is x #.(djos-constants:widetag :bignum)))
-(defun ratiop (x)
+(defun ratio? (x)
   "Recognize a boxed ratio, excluding integers."
   (widetag-is x #.(djos-constants:widetag :ratio)))
 (defun integerp (x)
   "Recognize both immediate fixnums and boxed bignums."
-  (or (fixnump x) (bignump x)))
+  (or (fixnum? x) (bignum? x)))
 (defun rationalp (x)
   "Test whether X is an integer or a ratio."
-  (or (integerp x) (ratiop x)))
+  (or (integerp x) (ratio? x)))
 (defun realp (x)
   "Test whether X is rational or floating-point, excluding complex objects."
   (or (rationalp x) (floatp x)))
@@ -63,14 +63,14 @@
 
 (defun integer-mag (x)
   "Copy the unsigned magnitude of integer X into a low-first vector of 30-bit digits."
-  (if (fixnump x)
+  (if (fixnum? x)
       (fixnum-mag x)
       (let* ((n (- (%object-length x) 1)) (m (%make-vector n)))
         (dotimes (i n m) (%svset m i (%object-ref x (+ i 1)))))))
 
 (defun integer-sign (x)
   "Return -1 for negative X and 1 otherwise, including for zero."
-  (if (fixnump x) (if (< x 0) -1 1) (%object-ref x 0)))
+  (if (fixnum? x) (if (< x 0) -1 1) (%object-ref x 0)))
 
 (defun make-integer (mag sign)
   "The normalised integer of sign SIGN and magnitude MAG."
@@ -216,7 +216,7 @@
 
 (defun int-add (a b)
   "Add signed integers, combining or subtracting magnitudes outside the small fixnum path."
-  (if (and (fixnump a) (fixnump b) (< (abs-fixnum a) 2305843009213693952) (< (abs-fixnum b) 2305843009213693952))
+  (if (and (fixnum? a) (fixnum? b) (< (abs-fixnum a) 2305843009213693952) (< (abs-fixnum b) 2305843009213693952))
       (%fx+ a b)
       (let ((sa (integer-sign a)) (sb (integer-sign b)) (ma (integer-mag a)) (mb (integer-mag b)))
         (if (= sa sb)
@@ -231,7 +231,7 @@
 
 (defun int-negate (a)
   "Negate integer A, promoting the most negative fixnum to a bignum."
-  (if (and (fixnump a) (/= a most-negative-fixnum))
+  (if (and (fixnum? a) (/= a most-negative-fixnum))
       (- 0 a)
       (make-integer (integer-mag a) (- 0 (integer-sign a)))))
 
@@ -241,13 +241,13 @@
 
 (defun int-mul (a b)
   "Multiply signed integers, using magnitude arithmetic when a small product is not assured."
-  (if (and (fixnump a) (fixnump b) (< (abs-fixnum a) 1073741824) (< (abs-fixnum b) 1073741824))
+  (if (and (fixnum? a) (fixnum? b) (< (abs-fixnum a) 1073741824) (< (abs-fixnum b) 1073741824))
       (* a b)
       (make-integer (mag-mul (integer-mag a) (integer-mag b)) (* (integer-sign a) (integer-sign b)))))
 
 (defun int-compare (a b)
   "Return -1, 0 or 1 according as signed integer A is below, equal to or above B."
-  (if (and (fixnump a) (fixnump b))
+  (if (and (fixnum? a) (fixnum? b))
       (cond ((< a b) -1) ((> a b) 1) (t 0))
       (let ((sa (if (eql a 0) 0 (integer-sign a))) (sb (if (eql b 0) 0 (integer-sign b))))
         (cond ((< sa sb) -1)
@@ -258,7 +258,7 @@
 (defun int-truncate (a b)
   "Divide integers toward zero and return the quotient and signed remainder."
   (when (eql b 0) (error 'division-by-zero :operation 'truncate :operands (list a b)))
-  (if (and (fixnump a) (fixnump b) (not (and (= a most-negative-fixnum) (= b -1))))
+  (if (and (fixnum? a) (fixnum? b) (not (and (= a most-negative-fixnum) (= b -1))))
       (%fx-truncate a b)
       (multiple-value-bind (q r) (mag-divmod (integer-mag a) (integer-mag b))
         (values (make-integer q (* (integer-sign a) (integer-sign b)))
@@ -287,10 +287,10 @@
 
 (defun numerator (q)
   "Return the signed numerator of rational Q in lowest terms, or Q itself for an integer."
-  (if (ratiop q) (%object-ref q 0) (progn (check-rational q) q)))
+  (if (ratio? q) (%object-ref q 0) (progn (check-rational q) q)))
 (defun denominator (q)
   "Return the positive denominator of rational Q in lowest terms, or one for an integer."
-  (if (ratiop q) (%object-ref q 1) (progn (check-rational q) 1)))
+  (if (ratio? q) (%object-ref q 1) (progn (check-rational q) 1)))
 (defun check-rational (q)
   "Signal a type error unless Q is an integer or ratio."
   (unless (rationalp q) (error 'type-error :datum q :expected-type 'rational)))
@@ -304,7 +304,7 @@
 (defun contagion (a b)
   "Validate A and B and select their common arithmetic domain: :INTEGER, :RATIONAL, :FLOAT or :COMPLEX."
   ;; :integer :rational :float :complex
-  (flet ((kind (x) (cond ((integerp x) 0) ((ratiop x) 1) ((floatp x) 2) ((complexp x) 3) (t (number-type-error x)))))
+  (flet ((kind (x) (cond ((integerp x) 0) ((ratio? x) 1) ((floatp x) 2) ((complexp x) 3) (t (number-type-error x)))))
     (let ((k (max (kind a) (kind b))))
       (case k (0 :integer) (1 :rational) (2 :float) (t :complex)))))
 
@@ -433,7 +433,7 @@
 (defun evenp (n)
   "Test whether integer N has a clear low bit."
   (unless (integerp n) (error 'type-error :datum n :expected-type 'integer))
-  (if (fixnump n) (= (logand n 1) 0) (= (logand (%object-ref n 1) 1) 0)))
+  (if (fixnum? n) (= (logand n 1) 0) (= (logand (%object-ref n 1) 1) 0)))
 (defun oddp (n)
   "Test whether integer N is not divisible by two."
   (not (evenp n)))
@@ -583,13 +583,13 @@
 
 (defun digits-needed (x)
   "Estimate a sufficient number of 30-bit digits to represent X with its sign."
-  (if (fixnump x) 3 (%object-length x)))
+  (if (fixnum? x) 3 (%object-length x)))
 
 (defun logop (op a b)
   "Combine integers A and B by AND (0), inclusive OR (1) or XOR (2), sign-extending bignums."
   (unless (integerp a) (error 'type-error :datum a :expected-type 'integer))
   (unless (integerp b) (error 'type-error :datum b :expected-type 'integer))
-  (if (and (fixnump a) (fixnump b))
+  (if (and (fixnum? a) (fixnum? b))
       (case op (0 (logand a b)) (1 (logior a b)) (t (logxor a b)))
       (let* ((n (+ (max (digits-needed a) (digits-needed b)) 1))
              (x (twos a n)) (y (twos b n)) (r (%make-vector n)))
@@ -698,7 +698,7 @@
   "Count the significant bits of N if nonnegative, or of its complement if negative."
   (unless (integerp n) (error 'type-error :datum n :expected-type 'integer))
   (let ((n (if (minusp n) (lognot n) n)))
-    (if (fixnump n)
+    (if (fixnum? n)
         (let ((len 0)) (do () ((eql n 0) len) (setq n (%fx-ash n -1) len (+ len 1))))
         (let* ((digits (- (%object-length n) 1)) (top (%object-ref n digits)) (len 0))
           (do () ((eql top 0) (+ len (* 30 (- digits 1)))) (setq top (%fx-ash top -1) len (+ len 1)))))))
@@ -709,14 +709,14 @@
   (unless (integerp count) (error 'type-error :datum count :expected-type 'integer))
   (cond ((eql n 0) 0)
         ((eql count 0) n)
-        ((and (fixnump n) (< count 0) (> count -64)) (%fx-ash n count))
+        ((and (fixnum? n) (< count 0) (> count -64)) (%fx-ash n count))
         ((< count 0)
          ;; Arithmetic right shift commutes with complement, even across digit boundaries.
          (cond ((minusp n) (lognot (ash (lognot n) count)))
                ((<= count (- (integer-length n))) 0)
                (t (multiple-value-bind (digits bits) (floor (- count) +digit-bits+)
                     (make-integer (mag-shift-right (integer-mag n) bits digits) 1)))))
-        ((and (fixnump n) (< (+ (integer-length n) count) 61)) (%fx-ash n count))
+        ((and (fixnum? n) (< (+ (integer-length n) count) 61)) (%fx-ash n count))
         (t (multiple-value-bind (digits bits) (floor count 30)
              (let* ((mag (integer-mag n)) (len (mag-length mag))
                     (shifted (mag-shift-left mag bits))
@@ -766,7 +766,7 @@
   (if (eql n 0)
       "0"
       (let ((digits nil) (negative (minusp n)))
-        (if (fixnump n)
+        (if (fixnum? n)
             (let ((a (if (and negative (not (eq n most-negative-fixnum))) (- 0 n) n)))
               (if (< a 0)   ; most-negative-fixnum: no fixnum negation
                   (return-from integer-to-string (integer-to-string-big n base))
@@ -791,7 +791,7 @@
 (defun parse-integer (string &key (start 0) end (radix 10) junk-allowed)
   "Parse a signed integer in RADIX and return it and the stopping index. With JUNK-ALLOWED, no digits yields NIL."
   (let* ((end (or end (length string))) (i start) (sign 1) (value 0) (any nil))
-    (do () ((or (>= i end) (not (whitespace-char-p (char string i))))) (setq i (+ i 1)))
+    (do () ((or (>= i end) (not (whitespace-char? (char string i))))) (setq i (+ i 1)))
     (when (and (< i end) (member (char string i) '(#\+ #\-)))
       (when (eql (char string i) #\-) (setq sign -1))
       (setq i (+ i 1)))
@@ -800,7 +800,7 @@
         (unless d (return))
         (setq value (+ (* value radix) d) any t i (+ i 1))))
     (let ((j i))
-      (do () ((or (>= j end) (not (whitespace-char-p (char string j))))) (setq j (+ j 1)))
+      (do () ((or (>= j end) (not (whitespace-char? (char string j))))) (setq j (+ j 1)))
       (cond ((and any (= j end)) (values (* sign value) j))
             (junk-allowed (values (if any (* sign value) nil) i))
             (t (error 'simple-parse-error :format-control "Junk in ~S" :format-arguments (list string)))))))

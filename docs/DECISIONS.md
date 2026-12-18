@@ -169,6 +169,8 @@ subject, or in a new file listed here.
 | D137 | Single-level store: persistent named segments at stable virtual addresses, demand-paged directly from a block device. | [storage-and-images.md](decisions/storage-and-images.md#d137-single-level-store) |
 | D138 | Orthogonal arena pager: vacant identity-map slots, journaled pages and cold listener checkpoints. | [storage-and-images.md](decisions/storage-and-images.md#d138-orthogonal-arena-pager) |
 | D139 | Reserve 640 MiB of contiguous DMA space before the nursery on genesis disks. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d139-large-dma-pool) |
+| D140 | Isolated CFFI: one ring-3 address space per library, a worker per call and scoped transfer pages. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d140-isolated-cffi) |
+| D141 | Linux CFFI: persistent restricted task per DSO, distribution loader and libc, optional writable data. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d141-linux-library-workers) |
 
 ## 3. Retained decisions
 

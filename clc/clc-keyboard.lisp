@@ -38,8 +38,8 @@ forms skipped)."
 
 (defun kb-make-state (&key (layout 0) remap-caps)
   (let ((ks (kb-call "make-keystate")))
-    (setf (djos-keyboard::keystate-layout ks) layout)
-    (when remap-caps (setf (djos-keyboard::keystate-remap-caps-as-ctrl? ks) t))
+    (setf (djos-keyboard::keystate/layout ks) layout)
+    (when remap-caps (setf (djos-keyboard::keystate/remap-caps-as-ctrl? ks) t))
     ks))
 
 (defun kb-feed (ks &rest bytes)
@@ -98,7 +98,7 @@ forms skipped)."
     ;; caps lock toggles on press only and shows no event; shift with it makes a letter lower case
     (is (null (djos-keyboard::process-key-transition ks :caps-lock t)))
     (is (null (djos-keyboard::process-key-transition ks :caps-lock nil)))
-    (is (djos-keyboard::keystate-caps-lock? ks))
+    (is (djos-keyboard::keystate/caps-lock? ks))
     (is (char= (kb-code (djos-keyboard::process-key-transition ks :key-a t)) #\A))
     (is (char= (kb-code (djos-keyboard::process-key-transition ks :key-1 t)) #\1))
     (djos-keyboard::process-key-transition ks :lshift t)

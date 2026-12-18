@@ -81,7 +81,7 @@
               ((< key code) (setq low (1+ mid)))
               (t (setq high (1- mid))))))))
 
-(defun in-ranges-p (table code)
+(defun in-ranges? (table code)
   "Test whether CODE lies in any of the sorted inclusive ranges stored in TABLE."
   (let ((low 0) (high (1- (floor (length table) 2))))
     (do () ((> low high) nil)
@@ -115,7 +115,7 @@
     flags)
   "Character codes in this string encode flags for BMP case and alphabetic lookup: upper 1, lower 2, alphabetic 4.")
 
-(defun bmp-flag-p (n bit)
+(defun bmp-flag? (n bit)
   "Test mask BIT in the cached character flags for code N from U+0100 through U+FFFF."
   ;; whether code N (256 <= N < #x10000) has flag BIT
   (/= 0 (logand (char-code (schar *bmp-flags* n)) bit)))
@@ -126,14 +126,14 @@
   (cond ((<= 97 n 122) (- n 32))
         ((and (<= 224 n 254) (/= n 247)) (- n 32))
         ((< n 255) nil)
-        ((and (< n 65536) (not (bmp-flag-p n 2))) nil)
+        ((and (< n 65536) (not (bmp-flag? n 2))) nil)
         (t (pair-partner *lower-to-upper* n))))
 (defun downcase-code (n)
   "Return the lowercase partner code of uppercase N, or NIL when there is no such mapping."
   (cond ((<= 65 n 90) (+ n 32))
         ((and (<= 192 n 222) (/= n 215)) (+ n 32))
         ((< n 256) nil)
-        ((and (< n 65536) (not (bmp-flag-p n 1))) nil)
+        ((and (< n 65536) (not (bmp-flag? n 1))) nil)
         (t (pair-partner *upper-to-lower* n))))
 
 (defun upper-case-p (c)
@@ -158,7 +158,7 @@
     (if (< n 256)
         (or (<= 65 n 90) (<= 97 n 122) (= n 170) (= n 181) (= n 186)
             (and (<= 192 n 255) (/= n 215) (/= n 247)))
-        (if (< n 65536) (bmp-flag-p n 4) (in-ranges-p *alphabetic-ranges* n)))))
+        (if (< n 65536) (bmp-flag? n 4) (in-ranges? *alphabetic-ranges* n)))))
 (defun alphanumericp (c)
   "Test whether C is alphabetic or an ASCII decimal digit."
   (or (alpha-char-p c) (<= 48 (char-code c) 57)))
@@ -169,7 +169,7 @@
 (defun standard-char-p (c)
   "Recognize printable ASCII including space, plus newline."
   (let ((n (char-code (check-char c)))) (or (<= 32 n 126) (= n 10))))
-(defun whitespace-char-p (c)
+(defun whitespace-char? (c)
   "Recognize space and ASCII control codes 9 through 13 as whitespace."
   (member (char-code c) '(9 10 11 12 13 32)))
 
@@ -384,10 +384,10 @@ first mismatch index in STRING1, or its range end when the ranges match."
   (cond ((and (stringp x) (stringp y)) (string= x y))
         ((and (bit-vector-p x) (bit-vector-p y))
          (and (= (length x) (length y)) (every #'eql x y)))
-        ((and (pathname-object-p x) (pathname-object-p y)) (pathname-equal x y))
+        ((and (pathname-object? x) (pathname-object? y)) (pathname-equal x y))
         (t nil)))
 
 ;; PATHNAMEP is defined by pathnames.lisp, which loads later
-(defun pathname-object-p (x)
+(defun pathname-object? (x)
   "Test for a pathname instance, returning NIL before PATHNAMEP has been loaded."
-  (and (instancep x) (fboundp 'pathnamep) (pathnamep x)))
+  (and (instance? x) (fboundp 'pathnamep) (pathnamep x)))

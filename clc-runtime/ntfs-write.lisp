@@ -52,13 +52,13 @@
 (defun ntfs-write-bytes (fs sector octets)
   "Write OCTETS starting at SECTOR through FS's callback, signaling NTFS-ERROR if none is
 installed."
-  (unless (nv-write fs) (signal-ntfs-error "the volume is read-only"))
-  (funcall (nv-write fs) sector octets))
+  (unless (ntfs-volume/write fs) (signal-ntfs-error "the volume is read-only"))
+  (funcall (ntfs-volume/write fs) sector octets))
 
 (defun ntfs-attr-write (fs a offset octets)
   "Writes OCTETS (whole sectors) into the non-resident attribute A from byte OFFSET (512-aligned),
 through its runs; every cluster written must be allocated."
-  (let ((cb (nv-cluster-bytes fs)) (done 0) (n (length octets)))
+  (let ((cb (ntfs-volume/cluster-bytes fs)) (done 0) (n (length octets)))
     (do () ((>= done n))
       (let* ((at (+ offset done)) (within (mod at cb)))
         (multiple-value-bind (lcn run) (ntfs-lcn-at a (floor at cb))
@@ -90,19 +90,19 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
 
 (defun ntfs-write-record (fs n v)
   "Writes V as MFT record N (and into $MFTMirr when the mirror holds N)."
-  (let* ((size (nv-record-bytes fs)) (disk (ntfs-unfix v size)))
-    (ntfs-attr-write fs (nv-mft fs) (* n size) disk)
+  (let* ((size (ntfs-volume/record-bytes fs)) (disk (ntfs-unfix v size)))
+    (ntfs-attr-write fs (ntfs-volume/mft fs) (* n size) disk)
     (when (< n 4)
       (let ((mirror (ntfs-mirror-attr fs)))
-        (when (and mirror (< (* n size) (ntfs-attr-data-size mirror)))
+        (when (and mirror (< (* n size) (ntfs-attr/data-size mirror)))
           (ntfs-attr-write fs mirror (* n size) disk))))
-    (setf (gethash n (nv-records fs)) v)))
+    (setf (gethash n (ntfs-volume/records fs)) v)))
 
 (defun ntfs-raw-record (fs n)
   "MFT record N as it is, fixups applied when it has them, in use or not; NIL when it is no record."
-  (let* ((size (nv-record-bytes fs))
-         (v (ntfs-read-range fs (nv-mft fs) (* n size) size)))
-    (and (ntfs-magic-p v 0 "FILE")
+  (let* ((size (ntfs-volume/record-bytes fs))
+         (v (ntfs-read-range fs (ntfs-volume/mft fs) (* n size) size)))
+    (and (ntfs-magic? v 0 "FILE")
          (handler-case (ntfs-fixup v 0 size "FILE") (ntfs-error () nil)))))
 
 (defun ntfs-sequence (v)
@@ -130,7 +130,7 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
 (defun ntfs-blob-name (b)
   "Decode blob B's attribute name, returning the empty string for an unnamed attribute."
   (let ((n (aref b 9))) (if (zerop n) "" (ntfs-utf16 b (u16 b 10) n))))
-(defun ntfs-blob-resident-p (b)
+(defun ntfs-blob-resident? (b)
   "Test whether blob B's attribute header marks its value as resident."
   (zerop (aref b 8)))
 (defun ntfs-blob-value (b)
@@ -204,7 +204,7 @@ indexed flag."
   "The runs of the non-resident blob B, a list of (vcn count lcn)."
   (ntfs-decode-runs b (u16 b #x20) (u64 b #x10)))
 
-(defun ntfs-blob-before-p (fs a b)
+(defun ntfs-blob-before? (fs a b)
   "True if attribute A goes before B in a record: by type, then by name (the unnamed first), upcased."
   (let ((ta (ntfs-blob-type a)) (tb (ntfs-blob-type b)))
     (if (/= ta tb)
@@ -220,10 +220,10 @@ indexed flag."
 (defun ntfs-build-record (fs v blobs)
   "Record V with its attributes replaced by BLOBS (sorted by type and name, kept in order otherwise; a blob
 whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do not fit."
-  (let* ((size (nv-record-bytes fs)) (start (u16 v #x14))
+  (let* ((size (ntfs-volume/record-bytes fs)) (start (u16 v #x14))
          (out (ntfs-octets size))
          (next-id (u16 v #x28))
-         (blobs (stable-sort (copy-list blobs) (lambda (a b) (ntfs-blob-before-p fs a b))))
+         (blobs (stable-sort (copy-list blobs) (lambda (a b) (ntfs-blob-before? fs a b))))
          (end (+ start (fold-left (lambda (sum b) (+ sum (length b))) 0 blobs))))
     (when (> (+ end 8) size) (return-from ntfs-build-record nil))
     (replace out v :end2 start)
@@ -252,55 +252,55 @@ whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do no
 
 (defun ntfs-total-clusters (fs)
   "Return the number of complete clusters covered by FS's sector count."
-  (floor (* 512 (nv-sectors fs)) (nv-cluster-bytes fs)))
+  (floor (* 512 (ntfs-volume/sectors fs)) (ntfs-volume/cluster-bytes fs)))
 
 (defun ntfs-bitmap-attr (fs)
   "Find and cache the unnamed $DATA attribute of $Bitmap, or signal NTFS-ERROR if absent."
-  (or (nv-bitmap fs)
-      (setf (nv-bitmap fs) (or (ntfs-find (ntfs-attributes fs 6) #x80) (signal-ntfs-error "no $Bitmap")))))
+  (or (ntfs-volume/bitmap fs)
+      (setf (ntfs-volume/bitmap fs) (or (ntfs-find (ntfs-attributes fs 6) #x80) (signal-ntfs-error "no $Bitmap")))))
 
 (defun ntfs-bitmap-block (fs k)
   "Return cached cluster-sized block K of $Bitmap, reading it on first use."
-  (let ((cb (nv-cluster-bytes fs)))
-    (or (gethash k (nv-bitmap-blocks fs))
-        (setf (gethash k (nv-bitmap-blocks fs)) (ntfs-read-range fs (ntfs-bitmap-attr fs) (* k cb) cb)))))
+  (let ((cb (ntfs-volume/cluster-bytes fs)))
+    (or (gethash k (ntfs-volume/bitmap-blocks fs))
+        (setf (gethash k (ntfs-volume/bitmap-blocks fs)) (ntfs-read-range fs (ntfs-bitmap-attr fs) (* k cb) cb)))))
 
-(defun ntfs-cluster-used-p (fs lcn)
+(defun ntfs-cluster-used? (fs lcn)
   "Test logical cluster LCN's allocation bit in FS's cached $Bitmap."
-  (let ((bits (* 8 (nv-cluster-bytes fs))))
+  (let ((bits (* 8 (ntfs-volume/cluster-bytes fs))))
     (logbitp (mod lcn 8) (aref (ntfs-bitmap-block fs (floor lcn bits)) (floor (mod lcn bits) 8)))))
 
 (defun ntfs-mark-clusters (fs lcn count used)
   "Set or clear COUNT allocation bits from LCN according to USED and queue affected bitmap blocks
 for writeback."
-  (let ((bits (* 8 (nv-cluster-bytes fs))))
+  (let ((bits (* 8 (ntfs-volume/cluster-bytes fs))))
     (do ((c lcn (+ c 1))) ((>= c (+ lcn count)))
       (let* ((k (floor c bits)) (block (ntfs-bitmap-block fs k)) (i (floor (mod c bits) 8)))
         (setf (aref block i) (if used (logior (aref block i) (ash 1 (mod c 8)))
                                  (logand (aref block i) (lognot (ash 1 (mod c 8))))))
-        (pushnew k (nv-dirty-bitmap fs))))))
+        (setf (ntfs-volume/dirty-bitmap fs) (adjoin k (ntfs-volume/dirty-bitmap fs)))))))
 
 (defun ntfs-allocate (fs count &optional hint)
   "COUNT free clusters, marked used: a list of (lcn count) runs, the first from HINT when it is free."
   (let ((total (ntfs-total-clusters fs)) (runs '()) (need count)
-        (lcn (if (and hint (< hint (ntfs-total-clusters fs))) hint (nv-next-lcn fs))) (scanned 0))
+        (lcn (if (and hint (< hint (ntfs-total-clusters fs))) hint (ntfs-volume/next-lcn fs))) (scanned 0))
     (do () ((not (and (plusp need) (< scanned total))))
       (when (>= lcn total) (setq lcn 0))
       (cond ((and (zerop (mod lcn 8)) (<= (+ lcn 8) total)
-                  (= (aref (ntfs-bitmap-block fs (floor lcn (* 8 (nv-cluster-bytes fs))))
-                           (floor (mod lcn (* 8 (nv-cluster-bytes fs))) 8))
+                  (= (aref (ntfs-bitmap-block fs (floor lcn (* 8 (ntfs-volume/cluster-bytes fs))))
+                           (floor (mod lcn (* 8 (ntfs-volume/cluster-bytes fs))) 8))
                      255))
              (setq lcn (+ lcn 8) scanned (+ scanned 8)))
-            ((ntfs-cluster-used-p fs lcn) (setq lcn (+ lcn 1) scanned (+ scanned 1)))
+            ((ntfs-cluster-used? fs lcn) (setq lcn (+ lcn 1) scanned (+ scanned 1)))
             (t (let ((start lcn))
-                 (do () ((not (and (plusp need) (< lcn total) (not (ntfs-cluster-used-p fs lcn)))))
+                 (do () ((not (and (plusp need) (< lcn total) (not (ntfs-cluster-used? fs lcn)))))
                    (setq lcn (+ lcn 1) need (- need 1) scanned (+ scanned 1)))
                  (ntfs-mark-clusters fs start (- lcn start) t)
                  (push (list start (- lcn start)) runs)))))
     (when (plusp need)
       (dolist (r runs) (ntfs-mark-clusters fs (first r) (second r) nil))
       (signal-ntfs-error "the volume is full"))
-    (setf (nv-next-lcn fs) lcn)
+    (setf (ntfs-volume/next-lcn fs) lcn)
     (nreverse runs)))
 
 (defun ntfs-free-runs (fs runs)
@@ -314,7 +314,7 @@ for writeback."
 
 (defun ntfs-write-clusters (fs runs octets)
   "Writes OCTETS into the clusters of RUNS, (vcn count lcn) lists, the last cluster padded with zeros."
-  (let* ((cb (nv-cluster-bytes fs))
+  (let* ((cb (ntfs-volume/cluster-bytes fs))
          (a (make-ntfs-attr :runs (coerce runs 'vector))))
     (dolist (r runs)
       (let* ((start (* (first r) cb)) (end (min (length octets) (+ start (* (second r) cb)))))
@@ -332,8 +332,8 @@ for writeback."
 
 (defun ntfs-mft-bitmap (fs)
   "Return the cached MFT record allocation bitmap, reading its contents on first use."
-  (or (nv-mft-bitmap fs)
-      (setf (nv-mft-bitmap fs) (ntfs-attr-octets fs (ntfs-blob-attr (ntfs-mft-bitmap-blob fs))))))
+  (or (ntfs-volume/mft-bitmap fs)
+      (setf (ntfs-volume/mft-bitmap fs) (ntfs-attr-octets fs (ntfs-blob-attr (ntfs-mft-bitmap-blob fs))))))
 
 (defun ntfs-mark-record (fs n used)
   "Mark MFT record N used or free in the cached bitmap and flag it for writeback, rejecting
@@ -342,16 +342,16 @@ out-of-range records."
     (when (>= (floor n 8) (length bits)) (signal-ntfs-error "record ~D is beyond the $MFT's $BITMAP" n))
     (setf (aref bits (floor n 8)) (if used (logior (aref bits (floor n 8)) (ash 1 (mod n 8)))
                                       (logand (aref bits (floor n 8)) (lognot (ash 1 (mod n 8))))))
-    (setf (nv-mft-bitmap-dirty fs) t)))
+    (setf (ntfs-volume/mft-bitmap-dirty fs) t)))
 
-(defun ntfs-record-free-p (fs n)
+(defun ntfs-record-free? (fs n)
   "Return true if record N is covered by the MFT bitmap and its allocation bit is clear."
   (let ((bits (ntfs-mft-bitmap fs)))
     (and (< (floor n 8) (length bits)) (not (logbitp (mod n 8) (aref bits (floor n 8)))))))
 
 (defun ntfs-empty-record (fs n sequence)
   "A record N not in use, of SEQUENCE."
-  (let ((v (ntfs-octets (nv-record-bytes fs))))
+  (let ((v (ntfs-octets (ntfs-volume/record-bytes fs))))
     (replace v (map 'vector #'char-code "FILE"))
     (put-u16 v 4 #x30) (put-u16 v 6 (+ 1 (floor (length v) 512)))
     (put-u16 v #x10 sequence) (put-u16 v #x14 #x38)
@@ -363,7 +363,7 @@ out-of-range records."
   "Adds 64 records to the $MFT, from clusters after its last run when they are free."
   (let* ((v (ntfs-record fs 0)) (blobs (ntfs-blobs v))
          (data (or (find-if (lambda (b) (ntfs-blob-is b #x80)) blobs) (signal-ntfs-error "the $MFT has no $DATA")))
-         (cb (nv-cluster-bytes fs)) (size (nv-record-bytes fs)))
+         (cb (ntfs-volume/cluster-bytes fs)) (size (ntfs-volume/record-bytes fs)))
     (when (find-if (lambda (b) (= (ntfs-blob-type b) #x20)) blobs)
       (signal-ntfs-error "the $MFT has an attribute list: DJOS does not grow it"))
     (let* ((runs (ntfs-blob-runs data))
@@ -391,14 +391,14 @@ out-of-range records."
         (let ((blob (ntfs-nonresident-blob #x80 "" joined bytes :cluster-bytes cb)))
           (put-u16 blob 14 (u16 data 14))
           (ntfs-rewrite-record fs 0 v (substitute blob data blobs))
-          (setf (nv-mft fs) (ntfs-blob-attr blob)))))))
+          (setf (ntfs-volume/mft fs) (ntfs-blob-attr blob)))))))
 
 (defun ntfs-allocate-record (fs)
   "A free MFT record from 24 on, marked used: its number and the sequence number it gets."
   (do () (nil)
-    (let ((records (floor (ntfs-attr-data-size (nv-mft fs)) (nv-record-bytes fs))))
+    (let ((records (floor (ntfs-attr/data-size (ntfs-volume/mft fs)) (ntfs-volume/record-bytes fs))))
       (do ((n 24 (+ n 1))) ((>= n records))
-        (when (ntfs-record-free-p fs n)
+        (when (ntfs-record-free? fs n)
           (let ((old (ntfs-raw-record fs n)))
             (unless (and old (logtest (u16 old #x16) 1))   ; in use after all: leave it
               (ntfs-mark-record fs n t)
@@ -412,21 +412,21 @@ out-of-range records."
     (put-u16 v #x16 0)
     (put-u16 v #x10 (let ((s (+ (ntfs-sequence v) 1))) (if (> s #xFFFF) 1 s)))
     (ntfs-write-record fs n v)
-    (remhash n (nv-records fs))
+    (remhash n (ntfs-volume/records fs))
     (ntfs-mark-record fs n nil)))
 
 ;;; ---- writing the bitmaps back
 
 (defun ntfs-commit (fs)
   "Writes the changed parts of $Bitmap and of the $MFT's $BITMAP, then flushes."
-  (let ((cb (nv-cluster-bytes fs)))
-    (dolist (k (sort (copy-list (nv-dirty-bitmap fs)) #'<))
-      (ntfs-attr-write fs (ntfs-bitmap-attr fs) (* k cb) (gethash k (nv-bitmap-blocks fs))))
-    (setf (nv-dirty-bitmap fs) '()))
-  (when (nv-mft-bitmap-dirty fs)
+  (let ((cb (ntfs-volume/cluster-bytes fs)))
+    (dolist (k (sort (copy-list (ntfs-volume/dirty-bitmap fs)) #'<))
+      (ntfs-attr-write fs (ntfs-bitmap-attr fs) (* k cb) (gethash k (ntfs-volume/bitmap-blocks fs))))
+    (setf (ntfs-volume/dirty-bitmap fs) '()))
+  (when (ntfs-volume/mft-bitmap-dirty fs)
     (let* ((v (ntfs-record fs 0)) (blobs (ntfs-blobs v)) (blob (ntfs-mft-bitmap-blob fs))
-           (bits (nv-mft-bitmap fs)))
-      (if (ntfs-blob-resident-p blob)
+           (bits (ntfs-volume/mft-bitmap fs)))
+      (if (ntfs-blob-resident? blob)
           (let ((new (copy-seq blob)))
             (replace new bits :start1 (u16 blob 20) :end2 (little-endian-u32 blob 16))
             (ntfs-rewrite-record fs 0 v (substitute new blob blobs :test #'equalp)))
@@ -434,40 +434,40 @@ out-of-range records."
             (ntfs-attr-write fs a 0 (let ((out (ntfs-octets (* 512 (ceiling (length bits) 512)))))
                                        (replace out bits)
                                        out)))))
-    (setf (nv-mft-bitmap-dirty fs) nil))
-  (when (nv-flush fs) (funcall (nv-flush fs))))
+    (setf (ntfs-volume/mft-bitmap-dirty fs) nil))
+  (when (ntfs-volume/flush fs) (funcall (ntfs-volume/flush fs))))
 
 (defun ntfs-forget (fs)
   "Drops what the volume caches, after a change failed part of the way."
-  (clrhash (nv-records fs)) (clrhash (nv-bitmap-blocks fs))
-  (setf (nv-dirty-bitmap fs) '() (nv-mft-bitmap fs) nil (nv-mft-bitmap-dirty fs) nil (nv-bitmap fs) nil))
+  (clrhash (ntfs-volume/records fs)) (clrhash (ntfs-volume/bitmap-blocks fs))
+  (setf (ntfs-volume/dirty-bitmap fs) '() (ntfs-volume/mft-bitmap fs) nil (ntfs-volume/mft-bitmap-dirty fs) nil (ntfs-volume/bitmap fs) nil))
 
 ;;; ---- the session: $LogFile and the dirty flag
 
-(defun ntfs-log-clean-p (fs)
+(defun ntfs-log-clean? (fs)
   "True if the newer restart area of the $LogFile says Windows left the volume clean."
   (let* ((log (ntfs-find (ntfs-attributes fs 2) #x80))
          (pages (mapcan (lambda (o)
                           (let ((v (ntfs-read-range fs log o 4096)))
-                            (when (ntfs-magic-p v 0 "RSTR")
+                            (when (ntfs-magic? v 0 "RSTR")
                               (let ((area (u16 v 24)))
                                 (list (cons (u64 v area) (logtest (u16 v (+ area 14)) 2)))))))
                         '(0 4096))))
     (or (null pages)                    ; emptied (all #xFF), as ntfs-3g leaves it
         (cdr (first (sort pages #'> :key #'car))))))
 
-(defun ntfs-log-empty-p (fs)
+(defun ntfs-log-empty? (fs)
   "Test whether the first sector of $LogFile consists entirely of #xFF bytes."
   (let ((v (ntfs-read-range fs (ntfs-find (ntfs-attributes fs 2) #x80) 0 512)))
     (every (lambda (x) (= x 255)) v)))
 
 (defun ntfs-write-problem (fs)
   "Why the volume cannot be changed, a string, or NIL when it can."
-  (cond ((null (nv-write fs)) "opened read-only")
-        ((nv-changing fs) nil)
-        ((not (member (nv-version fs) '("3.0" "3.1") :test #'equal)) (format nil "NTFS ~A" (nv-version fs)))
-        ((nv-dirty fs) "the volume is dirty: run chkdsk on it")
-        ((not (or (ntfs-log-empty-p fs) (ntfs-log-clean-p fs)))
+  (cond ((null (ntfs-volume/write fs)) "opened read-only")
+        ((ntfs-volume/changing fs) nil)
+        ((not (member (ntfs-volume/version fs) '("3.0" "3.1") :test #'equal)) (format nil "NTFS ~A" (ntfs-volume/version fs)))
+        ((ntfs-volume/dirty fs) "the volume is dirty: run chkdsk on it")
+        ((not (or (ntfs-log-empty? fs) (ntfs-log-clean? fs)))
          "Windows did not shut it down cleanly (or hibernates it: Fast Startup)")))
 
 (defun ntfs-set-volume-dirty (fs dirty)
@@ -482,20 +482,20 @@ out-of-range records."
 (defun ntfs-begin-changes (fs)
   "On the first change, check write eligibility, mark FS dirty and flush if supported before
 starting the session."
-  (unless (nv-changing fs)
+  (unless (ntfs-volume/changing fs)
     (let ((problem (ntfs-write-problem fs)))
       (when problem (signal-ntfs-error "the volume cannot be changed: ~A" problem)))
     (ntfs-set-volume-dirty fs t)
-    (when (nv-flush fs) (funcall (nv-flush fs)))
-    (setf (nv-changing fs) t)))
+    (when (ntfs-volume/flush fs) (funcall (ntfs-volume/flush fs)))
+    (setf (ntfs-volume/changing fs) t)))
 
 (defun ntfs-close (fs)
   "Ends the session of changes, if one began: everything written, the dirty flag cleared."
-  (when (nv-changing fs)
+  (when (ntfs-volume/changing fs)
     (ntfs-commit fs)
     (ntfs-set-volume-dirty fs nil)
-    (when (nv-flush fs) (funcall (nv-flush fs)))
-    (setf (nv-changing fs) nil))
+    (when (ntfs-volume/flush fs) (funcall (ntfs-volume/flush fs)))
+    (setf (ntfs-volume/changing fs) nil))
   t)
 
 (defun ntfs-change (fs function)
@@ -634,7 +634,7 @@ end-child), and the lifted entries, each pointing to the node before it."
 
 (defun ntfs-indx-block (fs node vcn vcn-of)
   "The INDX record of NODE, (items end-child), at VCN, fixups to be applied."
-  (let* ((size (nv-index-bytes fs)) (v (ntfs-octets size))
+  (let* ((size (ntfs-volume/index-bytes fs)) (v (ntfs-octets size))
          (count (+ 1 (floor size 512)))
          (header #x18) (entries-at (ntfs-align8 (+ #x28 (* 2 count))))
          (entries (ntfs-node-octets (first node) (second node) vcn-of)))
@@ -671,7 +671,7 @@ the directory's times to TIME."
          (others (remove-if (lambda (b) (member b (list root allocation bitmap))) blobs))
          (items (mapcar (lambda (i) (list (first i) (second i) nil))
                         (sort (copy-list items) (lambda (a b) (ntfs-collate fs (second a) (second b))))))
-         (size (nv-index-bytes fs)) (cb (nv-cluster-bytes fs))
+         (size (ntfs-volume/index-bytes fs)) (cb (ntfs-volume/cluster-bytes fs))
          (unit (if (< size cb) 512 cb)))
     (flet ((root-blob (items end-child vcn-of)
              (let ((b (ntfs-resident-blob #x90 "$I30" (ntfs-root-value root-head items end-child vcn-of))))
@@ -685,7 +685,7 @@ the directory's times to TIME."
           (when allocation (ntfs-free-runs fs (ntfs-blob-runs allocation)))
           (return-from ntfs-write-index n)))
       ;; a large one: levels of INDX records under a root that fits the record
-      (let* ((room (- (nv-record-bytes fs) 8 (u16 v #x14)
+      (let* ((room (- (ntfs-volume/record-bytes fs) 8 (u16 v #x14)
                       (fold-left (lambda (sum b) (+ sum (length b))) 0 others)
                       32 32               ; the root attribute's header and its index header
                       (+ #x48 64)          ; $INDEX_ALLOCATION with room for its runs
@@ -739,14 +739,14 @@ with ADD, (reference key) lists."
   "The record of the directory that holds REST, and REST's last name; an error when there is none."
   (let* ((parts (ntfs-split rest))
          (parent (ntfs-resolve fs (format nil "~{~A/~}" (butlast parts)))))
-    (unless (and parts parent (ntfs-directory-record-p fs parent)) (signal-ntfs-error "no directory for ~A" rest))
+    (unless (and parts parent (ntfs-directory-record? fs parent)) (signal-ntfs-error "no directory for ~A" rest))
     (values parent (car (last parts)))))
 
 ;;; ---- file data
 
 (defun ntfs-data-blobs (fs octets)
   "The unnamed $DATA attribute for OCTETS, resident first: a list of candidates, each (blob . runs)."
-  (let ((cb (nv-cluster-bytes fs)))
+  (let ((cb (ntfs-volume/cluster-bytes fs)))
     (append (when (<= (length octets) 700) (list (cons (ntfs-resident-blob #x80 "" octets) nil)))
             (list (lambda ()
                     (if (zerop (length octets))
@@ -770,21 +770,21 @@ with ADD, (reference key) lists."
   "The allocated and data sizes of file N's unnamed $DATA, as an index key gives them."
   (let ((data (ntfs-find (ntfs-attributes fs n) #x80)))
     (cond ((null data) (values 0 0))
-          ((ntfs-attr-resident-p data) (values (ntfs-align8 (length (ntfs-attr-value data))) (length (ntfs-attr-value data))))
-          (t (values (* (nv-cluster-bytes fs) (reduce #'+ (ntfs-attr-runs data) :key #'second))
-                     (ntfs-attr-data-size data))))))
+          ((ntfs-attr-resident? data) (values (ntfs-align8 (length (ntfs-attr/value data))) (length (ntfs-attr/value data))))
+          (t (values (* (ntfs-volume/cluster-bytes fs) (reduce #'+ (ntfs-attr/runs data) :key #'second))
+                     (ntfs-attr/data-size data))))))
 
 (defun ntfs-key-for (fs n fn-blob time)
   "The index key of file N under its name FN-BLOB, with N's sizes and TIME."
   (let ((key (copy-seq (ntfs-blob-value fn-blob)))
         (si (find-if (lambda (b) (ntfs-blob-is b #x10)) (ntfs-blobs (ntfs-record fs n)))))
     (multiple-value-bind (allocated size) (ntfs-data-sizes fs n)
-      (unless (ntfs-directory-record-p fs n)
+      (unless (ntfs-directory-record? fs n)
         (put-u64 key #x28 allocated) (put-u64 key #x30 size)))
     ;; the duplicated file attributes are $STANDARD_INFORMATION's, a directory's flagged as such
     (when si
       (put-u32 key #x38 (logior (little-endian-u32 (ntfs-blob-value si) 32)
-                                      (if (ntfs-directory-record-p fs n) #x10000000 0))))
+                                      (if (ntfs-directory-record? fs n) #x10000000 0))))
     (dolist (o '(16 24 32)) (put-u64 key o time))
     key))
 
@@ -803,12 +803,12 @@ or sparse."
          (if existing
              (let* ((n (ldb (byte 48 0) existing))
                     (v (ntfs-record fs n)) (blobs (ntfs-blobs v)))
-               (when (ntfs-directory-record-p fs n) (signal-ntfs-error "~A is a directory" rest))
+               (when (ntfs-directory-record? fs n) (signal-ntfs-error "~A is a directory" rest))
                (when (find-if (lambda (b) (= (ntfs-blob-type b) #x20)) blobs)
                  (signal-ntfs-error "~A has an attribute list: DJOS does not change such files" rest))
                (let ((data (find-if (lambda (b) (ntfs-blob-is b #x80)) blobs)))
                  (when (and data (logtest (u16 data 12) #x4000)) (signal-ntfs-error "~A is encrypted" rest))
-                 (when (and data (not (ntfs-blob-resident-p data))) (ntfs-free-runs fs (ntfs-blob-runs data)))
+                 (when (and data (not (ntfs-blob-resident? data))) (ntfs-free-runs fs (ntfs-blob-runs data)))
                  (ntfs-place-data fs n v (ntfs-update-si (remove data blobs) time #xA00) octets))
                (let ((names (remove-if-not (lambda (b) (= (ldb (byte 48 0) (u64 (ntfs-blob-value b) 0)) parent))
                                            (ntfs-fn-blobs fs n))))
@@ -838,10 +838,10 @@ or sparse."
        (ntfs-check-name name)
        (let ((existing (ntfs-lookup fs parent name)))
          (when existing
-           (unless (ntfs-directory-record-p fs (ldb (byte 48 0) existing)) (signal-ntfs-error "~A is a file" rest))
+           (unless (ntfs-directory-record? fs (ldb (byte 48 0) existing)) (signal-ntfs-error "~A is a file" rest))
            (return-from make t)))
        (multiple-value-bind (n sequence) (ntfs-allocate-record fs)
-         (let* ((time (ntfs-now)) (size (nv-index-bytes fs)) (cb (nv-cluster-bytes fs))
+         (let* ((time (ntfs-now)) (size (ntfs-volume/index-bytes fs)) (cb (ntfs-volume/cluster-bytes fs))
                 (head (ntfs-octets 16))
                 (v (ntfs-empty-record fs n sequence))
                 (fn (ntfs-resident-blob #x30 "" (ntfs-fn-value (ntfs-reference-of fs parent) name
@@ -863,11 +863,11 @@ or sparse."
          (list (find-if (lambda (b) (= (ntfs-blob-type b) #x20)) (ntfs-blobs v)))
          (extensions '()))
     (dolist (a (ntfs-attributes fs n))
-      (unless (ntfs-attr-resident-p a)
-        (ntfs-free-runs fs (coerce (ntfs-attr-runs a) 'list))))
+      (unless (ntfs-attr-resident? a)
+        (ntfs-free-runs fs (coerce (ntfs-attr/runs a) 'list))))
     (when list
       (let ((entries (ntfs-attr-octets fs (ntfs-blob-attr list))) (i 0))
-        (unless (ntfs-blob-resident-p list) (ntfs-free-runs fs (ntfs-blob-runs list)))
+        (unless (ntfs-blob-resident? list) (ntfs-free-runs fs (ntfs-blob-runs list)))
         (do () ((>= (+ i 26) (length entries)))
           (let ((length (u16 entries (+ i 4))) (r (u48 entries (+ i 16))))
             (when (zerop length) (return))
@@ -887,7 +887,7 @@ entry or a mismatch with DIRECTORY-WANTED."
        (let ((reference (ntfs-lookup fs parent name)))
          (unless reference (return-from deleting nil))
          (let ((n (ldb (byte 48 0) reference)))
-           (unless (eq (and (ntfs-directory-record-p fs n) t) (and directory-wanted t)) (return-from deleting nil))
+           (unless (eq (and (ntfs-directory-record? fs n) t) (and directory-wanted t)) (return-from deleting nil))
            (when (< n 24) (signal-ntfs-error "~A is a file of the file system" rest))
            (when (and directory-wanted (ntfs-index-items fs n)) (signal-ntfs-error "the directory ~A is not empty" rest))
            (let ((parents (remove-duplicates (mapcar (lambda (b) (ldb (byte 48 0) (u64 (ntfs-blob-value b) 0)))
@@ -901,7 +901,7 @@ entry or a mismatch with DIRECTORY-WANTED."
   "Deletes the empty directory REST: T, or NIL when there is none."
   (ntfs-delete-entry fs rest t))
 
-(defun ntfs-inside-p (fs n directory)
+(defun ntfs-inside? (fs n directory)
   "True if directory N is DIRECTORY or holds it, at any depth."
   ;; at most 64 levels up
   (do ((d directory (let ((fn (first (ntfs-fn-blobs fs d))))
@@ -922,12 +922,12 @@ entry or a mismatch with DIRECTORY-WANTED."
          (let ((reference (or (ntfs-lookup fs from name)
                               (signal-ntfs-error "no file ~A" rest))))
            (let* ((n (ldb (byte 48 0) reference))
-                  (directory-p (ntfs-directory-record-p fs n))
+                  (directory-p (ntfs-directory-record? fs n))
                   (target (ntfs-lookup fs to new-name)))
              (when (< n 24) (signal-ntfs-error "~A is a file of the file system" rest))
-             (when (and directory-p (ntfs-inside-p fs n to)) (signal-ntfs-error "~A would be inside itself" new-rest))
+             (when (and directory-p (ntfs-inside? fs n to)) (signal-ntfs-error "~A would be inside itself" new-rest))
              (when (and target (/= (ldb (byte 48 0) target) n))
-               (when (ntfs-directory-record-p fs (ldb (byte 48 0) target)) (signal-ntfs-error "~A is a directory" new-rest))
+               (when (ntfs-directory-record? fs (ldb (byte 48 0) target)) (signal-ntfs-error "~A is a directory" new-rest))
                (ntfs-free-file fs (ldb (byte 48 0) target))
                (ntfs-change-index fs to (list (ldb (byte 48 0) target))))
              (let* ((v (ntfs-record fs n)) (blobs (ntfs-blobs v)) (time (ntfs-now)))

@@ -46,7 +46,7 @@ included."
                 (cons (make-vma (- +stack-top+ +stack-bytes+) +stack-top+ stack-protection)
                       (append maps interp-maps)))))))
 
-(defun run-program (program &key arguments environment (directory "/") root (wait t)
+(defun run-program (program &key arguments environment (directory "/") root (wait t) library-rpc
                                  (terminal nil terminal-supplied?)
                                  (output *standard-output* output-supplied?)
                                  (error-output *error-output* error-output-supplied?))
@@ -83,32 +83,33 @@ so a program that never reads cannot hold the listener."
                                      (t (real-path root exe))))
              (setq process (make-process space path thread output error-output))
              (let ((pid (call-with-mutex *process-lock* (lambda () (prog1 *next-pid* (incf *next-pid*))))))
-               (setf (process-pid process) pid
-                     (process-pgid process) pid
-                     (process-sid process) pid
-                     (process-root process) root
-                     (process-exe process) exe
-                     (process-cwd process) (normalize-path directory "/")
-                     (process-break-start process) (page-up top)
-                     (process-break process) (page-up top)
-                     (process-maps process) maps))
+               (setf (process/library-rpc process) library-rpc
+                     (process/pid process) pid
+                     (process/pgid process) pid
+                     (process/sid process) pid
+                     (process/root process) root
+                     (process/exe process) exe
+                     (process/cwd process) (normalize-path directory "/")
+                     (process/break-start process) (page-up top)
+                     (process/break process) (page-up top)
+                     (process/maps process) maps))
              (let ((terminal (and terminal (console-tty))))
-               (when terminal (setf (process-terminal process) terminal))
+               (when terminal (setf (process/terminal process) terminal))
                (dotimes (fd 3)
                  (fd-install process (make-file-descriptor :kind :console :writable (/= fd 0) :terminal terminal
                                                              :direction (case fd (0 :input) (1 :output) (t :error))))))
              ;; registered before the thread runs: its first system call looks for it
-             (let ((task (make-task process thread (process-pid process))))
-               (setf (process-tasks process) (list task))
+             (let ((task (make-task process thread (process/pid process))))
+               (setf (process/tasks process) (list task))
                (call-with-mutex *process-lock* (lambda () (push (cons thread task) *processes*)))
                (let ((block (%user-thread-create space start rsp thread)))
                  (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
-                 (setf (thread-block thread) block
-                       (thread-id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))
-                       (process-task-block task) block
+                 (setf (thread/block thread) block
+                       (thread/id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))
+                       (process-task/block task) block
                        started t))))
-        (when (and started (process-terminal process))
-          (setq input (tty-attach (process-terminal process) process)))
+        (when (and started (process/terminal process))
+          (setq input (tty-attach (process/terminal process) process)))
         (unless started
           (when process
             (call-with-mutex *process-lock*
@@ -118,33 +119,33 @@ so a program that never reads cannot hold the listener."
           (progn (process-wait process)
                  ;; the input thread ends within 10 ticks of the program: then the listener reads
                  (when input (join-thread input))
-                 (values (process-exit-code process) (process-signal process)))
+                 (values (process/exit-code process) (process/signal process)))
           process))))
 
-(defun process-done-p (process)
+(defun process-done? (process)
   "Whether every thread of PROCESS has left its CPU for good (its block dead or reused)."
-  (every (lambda (task) (thread-gone-p (process-task-thread task))) (process-tasks process)))
+  (every (lambda (task) (thread-gone? (process-task/thread task))) (process/tasks process)))
 
 (defun process-wait (process)
   "Waits until every thread of PROCESS has ended, then gives its address space back (D86); returns
 PROCESS.  Its children become orphans, each released by a thread of its own when it ends (D89)."
-  (do () ((process-done-p process)) (sleep 1/100))
+  (do () ((process-done? process)) (sleep 1/100))
   (let ((orphans '()))
     (call-with-mutex
      *process-lock*
      (lambda ()
-       (unless (process-released process)
-         (unless (or (process-exit-code process) (process-signal process))
+       (unless (process/released process)
+         (unless (or (process/exit-code process) (process/signal process))
            ;; the kernel ended it without Lisp knowing why (an exception Lisp did not see)
-           (setf (process-signal process) +sigkill+))
+           (setf (process/signal process) +sigkill+))
          (process-close-all process)
-         (%address-space-free (process-space process))
-         (setf (process-released process) t
-               orphans (process-children process)
-               (process-children process) '())
-         (setq *processes* (remove-if (lambda (entry) (eq (process-task-process (cdr entry)) process)) *processes*)))))
+         (%address-space-free (process/space process))
+         (setf (process/released process) t
+               orphans (process/children process)
+               (process/children process) '())
+         (setq *processes* (remove-if (lambda (entry) (eq (process-task/process (cdr entry)) process)) *processes*)))))
     (dolist (child orphans)
-      (setf (process-parent child) nil)
+      (setf (process/parent child) nil)
       (let ((child child))
         (make-thread (lambda () (process-wait child)) :name "orphan"))))
   process)
@@ -152,17 +153,17 @@ PROCESS.  Its children become orphans, each released by a thread of its own when
 (defun process-kill (process &optional (signal +sigkill+))
   "Sends SIGNAL (SIGKILL by default) to PROCESS, as kill(2) would.  SIGKILL ends every thread of it
 at its next return to ring 3, within a timer tick if it runs there."
-  (unless (process-done-p process)
-    (sys-kill process (process-pid process) signal))
+  (unless (process-done? process)
+    (sys-kill process (process/pid process) signal))
   process)
 
 (defun process-status (process)
   ":RUNNING, :EXITED or :SIGNALED, as SBCL's SB-EXT:PROCESS-STATUS."
-  (cond ((not (process-done-p process)) :running)
-        ((process-exit-code process) :exited)
+  (cond ((not (process-done? process)) :running)
+        ((process/exit-code process) :exited)
         (t :signaled)))
 
-(defun process-alive-p (process)
+(defun process-alive? (process)
   "Return true while PROCESS has :RUNNING status, including a job-control stop."
   (eq (process-status process) :running))
 
@@ -171,6 +172,6 @@ at its next return to ring 3, within a timer tick if it runs there."
 regions (D70, D86)."
   (interrupt-field #.(djos-constants:interrupt-offset :frames-used)))
 
-(import '(run-program process process-p process-status process-exit-code process-signal process-path
-          process-pid process-wait process-kill process-alive-p pool-frames-used)
+(import '(run-program process process? process-status process/exit-code process/signal process/path
+          process/pid process-wait process-kill process-alive? pool-frames-used)
         "COMMON-LISP-USER")

@@ -7,45 +7,70 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defstruct (stream (:constructor nil) (:copier nil) (:predicate streamp))
+(defstruct (stream (:conc-name stream/)
+                   (:constructor make-callback-stream ()) (:copier nil) (:predicate streamp))
   "Common I/O state and callbacks for reading, writing, flushing and closing a stream."
   (open t) (column 0) (out nil) (in nil) (pending nil) (listen-fn nil) (close-fn nil)
   (column-fn nil) (etype 'character) (unread-fn nil) (line-number 0) (flush-fn nil))
 
-(defstruct (console-stream (:include stream) (:constructor make-console-stream ()))
+(defstruct (console-stream (:conc-name console-stream/) (:predicate console-stream?)
+                           (:include stream) (:constructor make-console-stream ()))
   "Runtime stream connecting character I/O to the system console.")
 
-(defstruct (string-stream (:include stream) (:constructor nil) (:copier nil))
+(defstruct (string-stream (:conc-name string-stream/)
+                          (:predicate string-stream?) (:include stream) (:constructor nil) (:copier nil))
   "Base type for streams reading from or writing to character strings.")
-(defstruct (string-output-buffer (:include string-stream) (:constructor build-string-output-stream ()))
+(defstruct (string-output-buffer (:conc-name string-output-buffer/) (:predicate string-output-buffer?)
+                                 (:include string-stream) (:constructor build-string-output-stream ()))
   "Output stream accumulating characters in an adjustable string with a fill pointer."
-  (buffer (make-array 64 :element-type 'character :fill-pointer 0 :adjustable t)))
-(defstruct (string-input-buffer (:include string-stream) (:constructor build-string-input-stream (string index end)))
+  (buffer (make-array 64 :element-type 'character :fill-pointer 0 :adjustable t) :read-only t))
+(defstruct (string-input-buffer (:conc-name string-input-buffer/) (:predicate string-input-buffer?)
+                                (:include string-stream) (:constructor build-string-input-stream (string index end)))
   "Input cursor over a string, bounded by an exclusive end index."
-  string index end)
+  (string nil :read-only t) index (end nil :read-only t))
 
-(defstruct (synonym-stream (:include stream) (:constructor build-synonym-stream (symbol)))
+(defstruct (synonym-stream (:conc-name synonym-stream/) (:predicate synonym-stream?)
+                           (:include stream) (:constructor build-synonym-stream (symbol)))
   "Stream that resolves its target through the current dynamic value of a symbol."
-  symbol)
-(defstruct (broadcast-stream (:include stream) (:constructor build-broadcast-stream (streams)))
+  (symbol nil :read-only t))
+
+(defstruct (broadcast-stream (:conc-name broadcast-stream/) (:predicate broadcast-stream?)
+                             (:include stream) (:constructor build-broadcast-stream (streams)))
   "Output stream that sends each write to all its component streams."
-  streams)
-(defstruct (concatenated-stream (:include stream) (:constructor build-concatenated-stream (streams)))
+  (streams nil :read-only t))
+
+(defstruct (concatenated-stream (:conc-name concatenated-stream/) (:predicate concatenated-stream?)
+                                (:include stream) (:constructor build-concatenated-stream (streams)))
   "Input stream that reads its components in sequence, advancing at end of file."
   streams)
-(defstruct (two-way-stream (:include stream) (:constructor build-two-way-stream (input-stream output-stream)))
+
+(defstruct (two-way-stream (:conc-name two-way-stream/) (:predicate two-way-stream?)
+                           (:include stream) (:constructor build-two-way-stream (input-stream output-stream)))
   "Bidirectional stream delegating reads and writes to independent component streams."
-  input-stream output-stream)
-(defstruct (echo-stream (:include stream) (:constructor build-echo-stream (input-stream output-stream)))
+  (input-stream nil :read-only t) (output-stream nil :read-only t))
+
+(defstruct (echo-stream (:conc-name echo-stream/) (:predicate echo-stream?)
+                        (:include stream) (:constructor build-echo-stream (input-stream output-stream)))
   "Bidirectional stream that also copies input to its output component as it is read."
-  input-stream output-stream)
-(defstruct (file-stream (:include stream) (:constructor make-file-stream ()))
+  (input-stream nil :read-only t) (output-stream nil :read-only t))
+
+(defstruct (file-stream (:conc-name file-stream/)
+                        (:predicate file-stream?) (:include stream) (:constructor make-file-stream ()))
   "Buffered file contents with a pathname, cursor, direction, external format and dirty flag."
-  pathname (position 0) data (length 0) (dirty nil) (direction :input) (external-format :default))
+  pathname (position 0) data (length 0 :read-only t) (dirty nil) (direction :input)
+  (external-format :default))
+
+(defun synonym-stream-symbol (stream) (synonym-stream/symbol stream))
+(defun broadcast-stream-streams (stream) (broadcast-stream/streams stream))
+(defun concatenated-stream-streams (stream) (concatenated-stream/streams stream))
+(defun two-way-stream-input-stream (stream) (two-way-stream/input-stream stream))
+(defun two-way-stream-output-stream (stream) (two-way-stream/output-stream stream))
+(defun echo-stream-input-stream (stream) (echo-stream/input-stream stream))
+(defun echo-stream-output-stream (stream) (echo-stream/output-stream stream))
 
 (defun synonym-stream-symbol* (s)
   "Return the symbol whose current value supplies the target of synonym stream S."
-  (synonym-stream-symbol s))
+  (synonym-stream/symbol s))
 
 ;;; ---- the console: raw serial until environment.lisp installs the text renderer
 
@@ -71,8 +96,8 @@
 (defun make-console ()
   "Create a UTF-8 console stream that reports end of input until reading is enabled."
   (let ((s (make-console-stream)))
-    (setf (stream-out s) #'write-utf-8)
-    (setf (stream-in s) (lambda () nil))
+    (setf (stream/out s) #'write-utf-8)
+    (setf (stream/in s) (lambda () nil))
     s))
 
 (defvar *console* (make-console)
@@ -139,7 +164,7 @@ SCANCODE-FEED (xhci.lisp's USB-INPUT-POLL once USB-START has found a controller,
   "Feeds CODE, a byte of scan-code set 1 (#xE0 the extended prefix, bit 7 a break code), to the
 keystate; a key event it completes is queued.  The PS/2, the Hyper-V and the USB keyboards share it."
   (let ((ks (current-keystate)))
-    (setf (keystate-layout ks) (keyboard-layout-index))
+    (setf (keystate/layout ks) (keyboard-layout-index))
     (let ((event (scancode-decode ks code)))
       (when event (key-event-enqueue event)))
     nil))
@@ -270,11 +295,11 @@ empty line is end of file; the escape sequences of the cursor and function keys 
 (defun console-enable-input ()
   "Makes the console read typed lines (COM1, and the keyboards of a console kernel)."
   (let ((s *console*))
-    (setf (stream-in s)
+    (setf (stream/in s)
           (lambda ()
             (unless *console-line*
               (setq *console-line* (console-read-line-chars))
-              (setf (stream-column s) 0))
+              (setf (stream/column s) 0))
             (if (eq *console-line* :eof)
                 (progn (setq *console-line* nil) nil)
                 (pop *console-line*))))
@@ -312,42 +337,42 @@ empty line is end of file; the escape sequences of the cursor and function keys 
 
 (defun check-open (s)
   "Return S if open or signal a stream error."
-  (unless (stream-open s) (error 'stream-error :stream s))
+  (unless (stream/open s) (error 'stream-error :stream s))
   s)
 
 ;;; ---- the primitive operations
 
 (defun stream-write-char (s c)
   "Pass C to the output function of S, update the column and return C."
-  (let ((out (stream-out s)))
+  (let ((out (stream/out s)))
     (unless out (error 'simple-stream-error :stream s :format-control "~S is not an output stream." :format-arguments (list s)))
     (funcall out c)
     (if (eql c #\Newline)
-        (setf (stream-column s) 0)
-        (setf (stream-column s) (+ (stream-column s) 1)))
+        (setf (stream/column s) 0)
+        (setf (stream/column s) (+ (stream/column s) 1)))
     c))
 
 (defun stream-read-char (s)
   "The next character of S, or NIL at end of file."
-  (let ((pending (stream-pending s)))
+  (let ((pending (stream/pending s)))
     (if pending
-        (progn (setf (stream-pending s) nil) pending)
-        (let ((in (stream-in s)))
+        (progn (setf (stream/pending s) nil) pending)
+        (let ((in (stream/in s)))
           (unless in (error 'simple-stream-error :stream s :format-control "~S is not an input stream." :format-arguments (list s)))
           (let ((c (funcall in)))
-            (when (eql c #\Newline) (setf (stream-line-number s) (+ (stream-line-number s) 1)))
+            (when (eql c #\Newline) (setf (stream/line-number s) (+ (stream/line-number s) 1)))
             c)))))
 
 (defun stream-unread-char (s c)
   "Push C back through the stream hook or save it in the pending slot."
-  (if (stream-unread-fn s)
-      (funcall (stream-unread-fn s) c)
-      (setf (stream-pending s) c))
+  (if (stream/unread-fn s)
+      (funcall (stream/unread-fn s) c)
+      (setf (stream/pending s) c))
   nil)
 
 (defun current-stream-column (s)
   "Return the delegated output column when available, otherwise the column tracked on S."
-  (if (stream-column-fn s) (funcall (stream-column-fn s)) (stream-column s)))
+  (if (stream/column-fn s) (funcall (stream/column-fn s)) (stream/column s)))
 
 ;;; ---- constructors
 
@@ -355,72 +380,72 @@ empty line is end of file; the escape sequences of the cursor and function keys 
   "Create a stream that accumulates characters for GET-OUTPUT-STREAM-STRING."
   (let ((s (build-string-output-stream)))
     ;; a BASE-CHAR stream's strings are base strings
-    (setf (stream-etype s) (if (eq (upgrade-element-type element-type) 'base-char) 'base-char 'character))
-    (setf (stream-out s) (lambda (c) (vector-push-extend c (string-output-buffer-buffer s))))
+    (setf (stream/etype s) (if (eq (upgrade-element-type element-type) 'base-char) 'base-char 'character))
+    (setf (stream/out s) (lambda (c) (vector-push-extend c (string-output-buffer/buffer s))))
     s))
 
 (defun get-output-stream-string (s)
   "Return the characters collected on S and reset its buffer and column."
-  (let* ((buffer (string-output-buffer-buffer s))
+  (let* ((buffer (string-output-buffer/buffer s))
          (result (subseq buffer 0)))
     (setf (fill-pointer buffer) 0)
-    (setf (stream-column s) 0)
-    (coerce result (if (eq (stream-etype s) 'base-char) 'simple-base-string 'simple-string))))
+    (setf (stream/column s) 0)
+    (coerce result (if (eq (stream/etype s) 'base-char) 'simple-base-string 'simple-string))))
 
 (defun make-string-input-stream (string &optional (start 0) end)
   "Read characters from STRING between START and the exclusive END through a new stream."
   (let* ((string (string string))
          (s (build-string-input-stream string start (or end (length string)))))
-    (setf (stream-in s)
+    (setf (stream/in s)
           (lambda ()
-            (let ((i (string-input-buffer-index s)))
-              (if (< i (string-input-buffer-end s))
-                  (progn (setf (string-input-buffer-index s) (+ i 1)) (char string i))
+            (let ((i (string-input-buffer/index s)))
+              (if (< i (string-input-buffer/end s))
+                  (progn (setf (string-input-buffer/index s) (+ i 1)) (char string i))
                   nil))))
-    (setf (stream-unread-fn s)
-          (lambda (c) (declare (ignore c)) (setf (string-input-buffer-index s) (- (string-input-buffer-index s) 1))))
-    (setf (stream-listen-fn s) (lambda () (< (string-input-buffer-index s) (string-input-buffer-end s))))
+    (setf (stream/unread-fn s)
+          (lambda (c) (declare (ignore c)) (setf (string-input-buffer/index s) (- (string-input-buffer/index s) 1))))
+    (setf (stream/listen-fn s) (lambda () (< (string-input-buffer/index s) (string-input-buffer/end s))))
     s))
 
 (defun make-synonym-stream (symbol)
   "Create a stream that delegates character operations to the current value of SYMBOL."
   (unless (symbolp symbol) (error 'type-error :datum symbol :expected-type 'symbol))
   (let ((s (build-synonym-stream symbol)))
-    (setf (stream-out s) (lambda (c) (stream-write-char (symbol-value symbol) c)))
-    (setf (stream-in s) (lambda () (stream-read-char (symbol-value symbol))))
-    (setf (stream-unread-fn s) (lambda (c) (stream-unread-char (symbol-value symbol) c)))
-    (setf (stream-listen-fn s) (lambda () (listen (symbol-value symbol))))
-    (setf (stream-column-fn s) (lambda () (current-stream-column (symbol-value symbol))))
+    (setf (stream/out s) (lambda (c) (stream-write-char (symbol-value symbol) c)))
+    (setf (stream/in s) (lambda () (stream-read-char (symbol-value symbol))))
+    (setf (stream/unread-fn s) (lambda (c) (stream-unread-char (symbol-value symbol) c)))
+    (setf (stream/listen-fn s) (lambda () (listen (symbol-value symbol))))
+    (setf (stream/column-fn s) (lambda () (current-stream-column (symbol-value symbol))))
     s))
 
 (defun make-broadcast-stream (&rest streams)
   "Send each written character to all supplied output streams in order."
   (dolist (x streams) (unless (output-stream-p x) (error 'type-error :datum x :expected-type 'output-stream)))
   (let ((s (build-broadcast-stream streams)))
-    (setf (stream-out s) (lambda (c) (dolist (x streams) (stream-write-char x c))))
-    (setf (stream-column-fn s) (lambda () (if streams (current-stream-column (car (last streams))) 0)))
+    (setf (stream/out s) (lambda (c) (dolist (x streams) (stream-write-char x c))))
+    (setf (stream/column-fn s) (lambda () (if streams (current-stream-column (car (last streams))) 0)))
     s))
 
 (defun make-concatenated-stream (&rest streams)
   "Read from successive input streams, dropping each component when it reaches EOF."
   (dolist (x streams) (unless (input-stream-p x) (error 'type-error :datum x :expected-type 'input-stream)))
   (let ((s (build-concatenated-stream streams)))
-    (setf (stream-in s)
+    (setf (stream/in s)
           (lambda ()
-            (do () ((null (concatenated-stream-streams s)) nil)
-              (let ((c (stream-read-char (car (concatenated-stream-streams s)))))
+            (do () ((null (concatenated-stream/streams s)) nil)
+              (let ((c (stream-read-char (car (concatenated-stream/streams s)))))
                 (when c (return c))
-                (setf (concatenated-stream-streams s) (cdr (concatenated-stream-streams s)))))))
-    (setf (stream-unread-fn s)
-          (lambda (c) (if (concatenated-stream-streams s)
-                          (stream-unread-char (car (concatenated-stream-streams s)) c)
-                          (setf (stream-pending s) c))))
+                (setf (concatenated-stream/streams s) (cdr (concatenated-stream/streams s)))))))
+    (setf (stream/unread-fn s)
+          (lambda (c) (if (concatenated-stream/streams s)
+                          (stream-unread-char (car (concatenated-stream/streams s)) c)
+                          (setf (stream/pending s) c))))
     ;; a character is ready if one is in the first component not yet at its end
-    (setf (stream-listen-fn s)
+    (setf (stream/listen-fn s)
           (lambda ()
-            (do () ((null (concatenated-stream-streams s)) nil)
-              (unless (eq (peek-char nil (car (concatenated-stream-streams s)) nil :eof) :eof) (return t))
-              (setf (concatenated-stream-streams s) (cdr (concatenated-stream-streams s))))))
+            (do () ((null (concatenated-stream/streams s)) nil)
+              (unless (eq (peek-char nil (car (concatenated-stream/streams s)) nil :eof) :eof) (return t))
+              (setf (concatenated-stream/streams s) (cdr (concatenated-stream/streams s))))))
     s))
 
 (defun make-two-way-stream (input output)
@@ -428,11 +453,11 @@ empty line is end of file; the escape sequences of the cursor and function keys 
   (unless (input-stream-p input) (error 'type-error :datum input :expected-type 'input-stream))
   (unless (output-stream-p output) (error 'type-error :datum output :expected-type 'output-stream))
   (let ((s (build-two-way-stream input output)))
-    (setf (stream-out s) (lambda (c) (stream-write-char output c)))
-    (setf (stream-in s) (lambda () (stream-read-char input)))
-    (setf (stream-unread-fn s) (lambda (c) (stream-unread-char input c)))
-    (setf (stream-listen-fn s) (lambda () (listen input)))
-    (setf (stream-column-fn s) (lambda () (current-stream-column output)))
+    (setf (stream/out s) (lambda (c) (stream-write-char output c)))
+    (setf (stream/in s) (lambda () (stream-read-char input)))
+    (setf (stream/unread-fn s) (lambda (c) (stream-unread-char input c)))
+    (setf (stream/listen-fn s) (lambda () (listen input)))
+    (setf (stream/column-fn s) (lambda () (current-stream-column output)))
     s))
 
 (defvar *peeking* nil "True while PEEK-CHAR reads: an echo stream echoes a character when it is consumed.")
@@ -441,8 +466,8 @@ empty line is end of file; the escape sequences of the cursor and function keys 
   "Create a stream that copies consumed input to OUTPUT without echoing a peek twice."
   ;; UNECHOED: a character PEEK-CHAR read and did not echo; echoed once something consumes it
   (let ((s (build-echo-stream input output)) (unread nil) (unechoed nil))
-    (setf (stream-out s) (lambda (c) (stream-write-char output c)))
-    (setf (stream-in s)
+    (setf (stream/out s) (lambda (c) (stream-write-char output c)))
+    (setf (stream/in s)
           (lambda ()
             (if unread
                 (let ((c unread))
@@ -456,9 +481,9 @@ empty line is end of file; the escape sequences of the cursor and function keys 
                   (let ((c (stream-read-char input)))
                     (when c (if *peeking* (setq unechoed c) (stream-write-char output c)))
                     c)))))
-    (setf (stream-unread-fn s) (lambda (c) (setq unread c)))
-    (setf (stream-listen-fn s) (lambda () (or unread (listen input))))
-    (setf (stream-column-fn s) (lambda () (current-stream-column output)))
+    (setf (stream/unread-fn s) (lambda (c) (setq unread c)))
+    (setf (stream/listen-fn s) (lambda () (or unread (listen input))))
+    (setf (stream/column-fn s) (lambda () (current-stream-column output)))
     s))
 
 ;;; ---- predicates and accessors
@@ -467,18 +492,18 @@ empty line is end of file; the escape sequences of the cursor and function keys 
   "Test whether S supports input, resolving the current target of a synonym stream."
   (unless (streamp s) (error 'type-error :datum s :expected-type 'stream))
   (if (typep s 'synonym-stream)
-      (input-stream-p (symbol-value (synonym-stream-symbol s)))
-      (and (stream-in s) (not (typep s 'broadcast-stream)) t)))
+      (input-stream-p (symbol-value (synonym-stream/symbol s)))
+      (and (stream/in s) (not (typep s 'broadcast-stream)) t)))
 (defun output-stream-p (s)
   "Test whether S supports output, following synonym streams to their targets."
   (unless (streamp s) (error 'type-error :datum s :expected-type 'stream))
   (if (typep s 'synonym-stream)
-      (output-stream-p (symbol-value (synonym-stream-symbol s)))
-      (and (stream-out s) (not (typep s 'concatenated-stream)) t)))
+      (output-stream-p (symbol-value (synonym-stream/symbol s)))
+      (and (stream/out s) (not (typep s 'concatenated-stream)) t)))
 (defun open-stream-p (s)
   "Return the open flag of S after checking that it is a stream."
   (unless (streamp s) (error 'type-error :datum s :expected-type 'stream))
-  (stream-open s))
+  (stream/open s))
 (defun interactive-stream-p (s)
   "Return true for console streams and false for other streams."
   (unless (streamp s) (error 'type-error :datum s :expected-type 'stream))
@@ -488,13 +513,13 @@ empty line is end of file; the escape sequences of the cursor and function keys 
   (unless (streamp s) (error 'type-error :datum s :expected-type 'stream))
   ;; a composite stream transfers what its components do
   (cond ((typep s 'broadcast-stream)
-         (let ((l (broadcast-stream-streams s))) (if l (stream-element-type (car (last l))) t)))
-        ((typep s 'synonym-stream) (stream-element-type (symbol-value (synonym-stream-symbol s))))
-        ((typep s 'two-way-stream) (stream-element-type (two-way-stream-input-stream s)))
-        ((typep s 'echo-stream) (stream-element-type (echo-stream-input-stream s)))
+         (let ((l (broadcast-stream/streams s))) (if l (stream-element-type (car (last l))) t)))
+        ((typep s 'synonym-stream) (stream-element-type (symbol-value (synonym-stream/symbol s))))
+        ((typep s 'two-way-stream) (stream-element-type (two-way-stream/input-stream s)))
+        ((typep s 'echo-stream) (stream-element-type (echo-stream/input-stream s)))
         ((typep s 'concatenated-stream)
-         (let ((l (concatenated-stream-streams s))) (if l (stream-element-type (car l)) t)))
-        (t (stream-etype s))))
+         (let ((l (concatenated-stream/streams s))) (if l (stream-element-type (car l)) t)))
+        (t (stream/etype s))))
 (defun stream-external-format (s)
   "Return :DEFAULT; this accessor does not distinguish external encodings."
   (declare (ignore s)) :default)
@@ -503,9 +528,9 @@ empty line is end of file; the escape sequences of the cursor and function keys 
   "Run the close hook once, mark STREAM closed and return T. ABORT is ignored."
   (declare (ignore abort))
   (unless (streamp stream) (error 'type-error :datum stream :expected-type 'stream))
-  (when (stream-open stream)
-    (when (stream-close-fn stream) (funcall (stream-close-fn stream)))
-    (setf (stream-open stream) nil))
+  (when (stream/open stream)
+    (when (stream/close-fn stream) (funcall (stream/close-fn stream)))
+    (setf (stream/open stream) nil))
   t)
 
 ;;; ---- character input (CLHS 21.2)
@@ -540,7 +565,7 @@ empty line is end of file; the escape sequences of the cursor and function keys 
                    (and (eq peek-type t)
                         (not (if (fboundp 'syntax)
                                  (eq (syntax c *readtable*) :whitespace)
-                                 (whitespace-char-p c))))
+                                 (whitespace-char? c))))
                    (and (characterp peek-type) (char= c peek-type)))
                (stream-unread-char s c)
                (return c)))))))
@@ -548,9 +573,9 @@ empty line is end of file; the escape sequences of the cursor and function keys 
 (defun listen (&optional stream)
   "Check for pending input, a positive readiness hook or unread file data."
   (let ((s (resolve-input-stream stream)))
-    (cond ((stream-pending s) t)
-          ((stream-listen-fn s) (funcall (stream-listen-fn s)))
-          ((typep s 'file-stream) (< (file-stream-position s) (fill-pointer (file-stream-data s))))
+    (cond ((stream/pending s) t)
+          ((stream/listen-fn s) (funcall (stream/listen-fn s)))
+          ((typep s 'file-stream) (< (file-stream/position s) (fill-pointer (file-stream/data s))))
           (t nil))))
 
 (defun clear-input (&optional stream)
@@ -561,22 +586,22 @@ empty line is end of file; the escape sequences of the cursor and function keys 
   "The data of S if S is a character file stream open for DIRECTION (:INPUT or :OUTPUT), with no
 character pending, whose data a line can be read from or written to by index: a string, or for input
 octets; else NIL."
-  (and (typep s 'file-stream) (stream-open s) (null (stream-pending s))
-       (member (stream-etype s) '(character base-char :default))
-       (let ((data (file-stream-data s)))
-         (and data (array-header-p data)
+  (and (typep s 'file-stream) (stream/open s) (null (stream/pending s))
+       (member (stream/etype s) '(character base-char :default))
+       (let ((data (file-stream/data s)))
+         (and data (array-header? data)
               (if (eq direction :input)
-                  (and (stream-in s) (member (file-stream-direction s) '(:input :io))
-                       (or (eq (array-header-element-type data) 'character) (%octet-data data)))
-                  (and (stream-out s) (member (file-stream-direction s) '(:output :io))
-                       (eq (array-header-element-type data) 'character)))
+                  (and (stream/in s) (member (file-stream/direction s) '(:input :io))
+                       (or (eq (array-header/element-type data) 'character) (%octet-data data)))
+                  (and (stream/out s) (member (file-stream/direction s) '(:output :io))
+                       (eq (array-header/element-type data) 'character)))
               data))))
 
 (defun file-stream-read-line (s data)
   "Read a line by index, returning :EOF at end or NIL to request general UTF-8 decoding."
   ;; READ-LINE from a file stream's data by index: :EOF at the end; NIL when the line holds a byte
   ;; of 128 or more (UTF-8: the general path decodes it); else the line and whether it lacked a newline
-  (let* ((start (file-stream-position s)) (fill (array-header-fill-pointer data))
+  (let* ((start (file-stream/position s)) (fill (array-header/fill-pointer data))
          (octets (%octet-data data)) (end start))
     (when (>= start fill) (return-from file-stream-read-line :eof))
     (if octets
@@ -585,15 +610,15 @@ octets; else NIL."
             (when (= b 10) (return))
             (when (>= b 128) (return-from file-stream-read-line nil)))
           (setq end (+ end 1)))
-        (let ((chars (array-header-data data)))
+        (let ((chars (array-header/data data)))
           (do () ((or (>= end fill) (char= (schar chars end) #\Newline)))
             (setq end (+ end 1)))))
     (let ((line (make-string (- end start))) (newline (< end fill)))
       (if octets
           (dotimes (k (- end start)) (setf (schar line k) (code-char (%octet-ref octets (+ start k)))))
           (replace line data :start2 start :end2 end))
-      (setf (file-stream-position s) (if newline (+ end 1) end))
-      (when newline (setf (stream-line-number s) (+ (stream-line-number s) 1)))
+      (setf (file-stream/position s) (if newline (+ end 1) end))
+      (when newline (setf (stream/line-number s) (+ (stream/line-number s) 1)))
       (values line (not newline)))))
 
 (defun read-line (&optional stream (eof-error-p t) eof-value recursive-p)
@@ -616,33 +641,33 @@ octets; else NIL."
               ((char= c #\Newline) (return (values (coerce buffer 'simple-string) nil)))
               (t (vector-push-extend c buffer)))))))
 
-(defun binary-stream-p (s)
+(defun binary-stream? (s)
   "Test whether S transfers integer elements rather than characters."
   ;; whether S transfers integers (bytes) rather than characters
   (let ((type (stream-element-type s)))
     (and type (not (eq type 'character)) (not (eq type t)) (subtypep type 'integer))))
 
-(defun file-stream-bulk-p (s direction)
+(defun file-stream-bulk? (s direction)
   "Whether a sequence transfer on S can go straight to its data: a binary file stream open for
 DIRECTION (:INPUT or :OUTPUT)."
-  (and (typep s 'file-stream) (stream-open s) (file-stream-data s)
+  (and (typep s 'file-stream) (stream/open s) (file-stream/data s)
        (if (eq direction :input)
-           (and (stream-in s) (member (file-stream-direction s) '(:input :io)))
-           (and (stream-out s) (member (file-stream-direction s) '(:output :io))))
-       (binary-stream-p s)))
+           (and (stream/in s) (member (file-stream/direction s) '(:input :io)))
+           (and (stream/out s) (member (file-stream/direction s) '(:output :io))))
+       (binary-stream? s)))
 
 (defun file-stream-read (s sequence start end)
   "Copy binary file data into SEQUENCE, advance the file position and return the next sequence index."
   ;; READ-SEQUENCE from a binary file stream: from its data by index (a character of a text file read
   ;; as bytes is its code, as READ-BYTE gives it)
-  (let* ((data (file-stream-data s)) (i (file-stream-position s))
+  (let* ((data (file-stream/data s)) (i (file-stream/position s))
          (n (max 0 (min (- end start) (- (fill-pointer data) i)))))
     (if (%octet-data data)
         (replace sequence data :start1 start :start2 i :end2 (+ i n))
         (dotimes (k n)
           (let ((e (aref data (+ i k))))
             (setf (aref sequence (+ start k)) (if (characterp e) (char-code e) e)))))
-    (setf (file-stream-position s) (+ i n))
+    (setf (file-stream/position s) (+ i n))
     (+ start n)))
 
 (defun file-stream-write (s sequence start end)
@@ -652,20 +677,20 @@ DIRECTION (:INPUT or :OUTPUT)."
   (dotimes (k (- end start))
     (let ((e (aref sequence (+ start k))))
       (unless (integerp e) (error 'type-error :datum e :expected-type 'integer))))
-  (let* ((data (file-stream-data s)) (i (file-stream-position s)) (new-end (+ i (- end start))))
+  (let* ((data (file-stream/data s)) (i (file-stream/position s)) (new-end (+ i (- end start))))
     (when (> new-end (fill-pointer data))
       (let ((dimension (array-dimension data 0)))
         (when (> new-end dimension)
           (adjust-array data (max new-end (* 2 dimension) 16))))
       (setf (fill-pointer data) new-end))
     (replace data sequence :start1 i :start2 start :end2 end)
-    (setf (file-stream-position s) new-end (file-stream-dirty s) t)))
+    (setf (file-stream/position s) new-end (file-stream/dirty s) t)))
 
 (defun read-sequence (sequence stream &key (start 0) end)
   "Fill the selected range of SEQUENCE until END or EOF and return the first unfilled index."
-  (let* ((s (resolve-input-stream stream)) (binary (binary-stream-p s)))
+  (let* ((s (resolve-input-stream stream)) (binary (binary-stream? s)))
     (multiple-value-bind (start end) (bounds sequence start end)
-      (when (and (vectorp sequence) (file-stream-bulk-p s :input))
+      (when (and (vectorp sequence) (file-stream-bulk? s :input))
         (return-from read-sequence (file-stream-read s sequence start end)))
       (do ((i start (+ i 1))) ((>= i end) i)
         (let ((c (stream-read-char s)))
@@ -687,16 +712,16 @@ DIRECTION (:INPUT or :OUTPUT)."
       (let ((data (and (stringp string) (file-stream-text-data s :output))))
         (if data
             ;; a character file stream: the range into its data at its position in one copy
-            (let* ((i (file-stream-position s)) (new-end (+ i (- end start))))
-              (when (> new-end (array-header-fill-pointer data))
-                (let ((dimension (car (array-header-dimensions data))))
+            (let* ((i (file-stream/position s)) (new-end (+ i (- end start))))
+              (when (> new-end (array-header/fill-pointer data))
+                (let ((dimension (car (array-header/dimensions data))))
                   (when (> new-end dimension)
                     (adjust-array data (max new-end (* 2 dimension) 16))))
-                (setf (array-header-fill-pointer data) new-end))
+                (setf (array-header/fill-pointer data) new-end))
               (replace data string :start1 i :start2 start :end2 end)
-              (setf (file-stream-position s) new-end (file-stream-dirty s) t)
+              (setf (file-stream/position s) new-end (file-stream/dirty s) t)
               (let ((newline (position #\Newline string :start start :end end :from-end t)))
-                (setf (stream-column s) (if newline (- end newline 1) (+ (stream-column s) (- end start))))))
+                (setf (stream/column s) (if newline (- end newline 1) (+ (stream/column s) (- end start))))))
             (do ((i start (+ i 1))) ((>= i end)) (stream-write-char s (char string i)))))))
   string)
 
@@ -721,13 +746,13 @@ DIRECTION (:INPUT or :OUTPUT)."
   "Commit an open dirty output file through its close hook without closing the stream."
   ;; a file stream's contents become the file's, if written to since they last did (CLOSE writes them
   ;; back in any case).  Writing back stores the whole file: on a mounted volume, a commit.
-  (when (and (typep s 'file-stream) (stream-open s) (member (file-stream-direction s) '(:output :io))
-             (stream-close-fn s) (file-stream-dirty s))
-    (funcall (stream-close-fn s))
-    (setf (file-stream-dirty s) nil)))
+  (when (and (typep s 'file-stream) (stream/open s) (member (file-stream/direction s) '(:output :io))
+             (stream/close-fn s) (file-stream/dirty s))
+    (funcall (stream/close-fn s))
+    (setf (file-stream/dirty s) nil)))
 (defun stream-flush (s)
   "Invoke the stream flush hook or write back a dirty file when no hook is installed."
-  (if (stream-flush-fn s) (funcall (stream-flush-fn s)) (file-write-back s)))
+  (if (stream/flush-fn s) (funcall (stream/flush-fn s)) (file-write-back s)))
 (defun finish-output (&optional stream)
   "Flush STREAM, including any pending file write-back, and return NIL."
   (stream-flush (resolve-output-stream stream)) nil)
@@ -737,7 +762,7 @@ DIRECTION (:INPUT or :OUTPUT)."
   ;; file stream's contents wait for FINISH-OUTPUT or CLOSE (Quicklisp's CDB writer forces output
   ;; after each of its thousands of records)
   (let ((s (resolve-output-stream stream)))
-    (when (stream-flush-fn s) (funcall (stream-flush-fn s))))
+    (when (stream/flush-fn s) (funcall (stream/flush-fn s))))
   nil)
 (defun clear-output (&optional stream)
   "Resolve the output designator and return NIL without discarding pending output."
@@ -747,8 +772,8 @@ DIRECTION (:INPUT or :OUTPUT)."
   "Write the specified range as bytes or characters according to STREAM and return SEQUENCE."
   (let ((s (resolve-output-stream stream)))
     (multiple-value-bind (start end) (bounds sequence start end)
-      (if (binary-stream-p s)
-          (if (and (vectorp sequence) (file-stream-bulk-p s :output))
+      (if (binary-stream? s)
+          (if (and (vectorp sequence) (file-stream-bulk? s :output))
               (file-stream-write s sequence start end)
               (do ((i start (+ i 1))) ((>= i end)) (write-byte (elt sequence i) s)))
           (do ((i start (+ i 1))) ((>= i end)) (stream-write-char s (check-character (elt sequence i)))))))
@@ -768,7 +793,7 @@ DIRECTION (:INPUT or :OUTPUT)."
 (defun write-byte (byte stream)
   "Write an integer directly to a file or binary stream, or as a character elsewhere, and return it."
   (unless (integerp byte) (error 'type-error :datum byte :expected-type 'integer))
-  (stream-write-char (check-stream stream) (if (or (typep stream 'file-stream) (binary-stream-p stream)) byte (code-char byte)))
+  (stream-write-char (check-stream stream) (if (or (typep stream 'file-stream) (binary-stream? stream)) byte (code-char byte)))
   byte)
 (deftype stream-designator ()
   "A stream or one of the shorthand designators NIL and T accepted by I/O functions."
@@ -781,37 +806,37 @@ DIRECTION (:INPUT or :OUTPUT)."
   "Query the stream position or attempt to set it, returning NIL for unsupported operations."
   (cond ((typep stream 'file-stream)
          (if position-p
-             (let ((p (case position (:start 0) (:end (fill-pointer (file-stream-data stream))) (t position))))
-               (if (<= 0 p (fill-pointer (file-stream-data stream)))
-                   (progn (setf (file-stream-position stream) p) t)
+             (let ((p (case position (:start 0) (:end (fill-pointer (file-stream/data stream))) (t position))))
+               (if (<= 0 p (fill-pointer (file-stream/data stream)))
+                   (progn (setf (file-stream/position stream) p) t)
                    nil))
-             (file-stream-position stream)))
+             (file-stream/position stream)))
         ((typep stream 'string-input-buffer)
          (if position-p
-             (progn (setf (string-input-buffer-index stream) (if (eq position :start) 0 position)) t)
-             (string-input-buffer-index stream)))
+             (progn (setf (string-input-buffer/index stream) (if (eq position :start) 0 position)) t)
+             (string-input-buffer/index stream)))
         ((typep stream 'string-output-buffer)
-         (if position-p nil (fill-pointer (string-output-buffer-buffer stream))))
+         (if position-p nil (fill-pointer (string-output-buffer/buffer stream))))
         ;; a broadcast stream answers for its last component, or 0 (CLHS BROADCAST-STREAM)
         ((typep stream 'broadcast-stream)
-         (let ((l (broadcast-stream-streams stream)))
+         (let ((l (broadcast-stream/streams stream)))
            (cond (l (if position-p (file-position (car (last l)) position) (file-position (car (last l)))))
                  (position-p nil)
                  (t 0))))
         (t nil)))
 (defun file-length (stream)
   "Return a file buffer's length, following synonyms and the last broadcast component."
-  (cond ((typep stream 'file-stream) (fill-pointer (file-stream-data stream)))
+  (cond ((typep stream 'file-stream) (fill-pointer (file-stream/data stream)))
         ;; a broadcast stream answers for its last component, or 0 (CLHS FILE-LENGTH)
         ((typep stream 'broadcast-stream)
-         (let ((l (broadcast-stream-streams stream))) (if l (file-length (car (last l))) 0)))
-        ((typep stream 'synonym-stream) (file-length (symbol-value (synonym-stream-symbol stream))))
+         (let ((l (broadcast-stream/streams stream))) (if l (file-length (car (last l))) 0)))
+        ((typep stream 'synonym-stream) (file-length (symbol-value (synonym-stream/symbol stream))))
         (t (error 'type-error :datum stream :expected-type '(or file-stream synonym-stream broadcast-stream)))))
 (defun file-string-length (stream object)
   "Count character positions for OBJECT, returning one for an empty broadcast stream."
   ;; an empty broadcast stream answers 1 (CLHS BROADCAST-STREAM)
-  (cond ((and (typep stream 'broadcast-stream) (null (broadcast-stream-streams stream))) 1)
-        ((typep stream 'broadcast-stream) (file-string-length (car (last (broadcast-stream-streams stream))) object))
+  (cond ((and (typep stream 'broadcast-stream) (null (broadcast-stream/streams stream))) 1)
+        ((typep stream 'broadcast-stream) (file-string-length (car (last (broadcast-stream/streams stream))) object))
         ((characterp object) 1)
         (t (length object))))
 

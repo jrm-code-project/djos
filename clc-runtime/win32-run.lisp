@@ -73,11 +73,11 @@ BASE."
             (name-table (little-endian-u32 image (+ rva 32))) (ordinal-table (little-endian-u32 image (+ rva 36))))
         (dotimes (k functions)
           (let ((f (little-endian-u32 image (+ function-table (* 4 k)))))
-            (unless (= f 0) (setf (gethash (+ ordinal-base k) (w-module-ordinals module)) (+ base f)))))
+            (unless (= f 0) (setf (gethash (+ ordinal-base k) (w-module/ordinals module)) (+ base f)))))
         (dotimes (k names)
           (let ((name (w-cstring-in image (little-endian-u32 image (+ name-table (* 4 k)))))
                 (index (u16 image (+ ordinal-table (* 2 k)))))
-            (setf (gethash name (w-module-exports module))
+            (setf (gethash name (w-module/exports module))
                   (+ base (little-endian-u32 image (+ function-table (* 4 index)))))))))))
 
 (defun w-section-protection (characteristics)
@@ -97,15 +97,15 @@ W-MODULE."
              (size (little-endian-u32 image (+ pe 24 56)))
              (dll (logtest (u16 image (+ pe 22)) #x2000))
              (base (let ((b preferred))
-                     (loop while (some (lambda (m) (and (not (w-module-system m))
-                                                        (< b (+ (w-module-base m) (w-module-size m)))
-                                                        (< (w-module-base m) (+ b size))))
-                                       (win32-modules w))
+                     (loop while (some (lambda (m) (and (not (w-module/system m))
+                                                        (< b (+ (w-module/base m) (w-module/size m)))
+                                                        (< (w-module/base m) (+ b size))))
+                                       (win32/modules w))
                            do (setq b (+ b #x10000000)))
                      b))
              (module (make-w-module (string-downcase name) path base size))
              (missing '()))
-        (setf (w-module-dll module) dll (w-module-image module) image)
+        (setf (w-module/dll module) dll (w-module/image module) image)
         (w-relocate image pe (- base preferred))
         (w-exports image pe base module)
         ;; its imports, each DLL loaded first
@@ -132,8 +132,8 @@ W-MODULE."
                                          (import (if by-ordinal (logand entry #xFFFF)
                                                      (w-cstring-in image (+ (logand entry #x7FFFFFFF) 2))))
                                          (address (if by-ordinal
-                                                      (gethash import (w-module-ordinals target))
-                                                      (gethash import (w-module-exports target)))))
+                                                      (gethash import (w-module/ordinals target))
+                                                      (gethash import (w-module/exports target)))))
                                     (if address
                                         (put-u64 image (+ iat (* 8 k)) address)
                                         (push (format nil "~A!~A" dll-name import) missing)))))))))
@@ -143,23 +143,24 @@ W-MODULE."
         (multiple-value-bind (rva tsize) (w-directory image pe 9)
           (declare (ignore tsize))
           (unless (= rva 0)
-            (setf (w-module-tls module)
+            (setf (w-module/tls module)
                   (list (u64 image rva) (u64 image (+ rva 8)) (u64 image (+ rva 16)) (little-endian-u32 image (+ rva 32))))
             (let ((callbacks (u64 image (+ rva 24))))
               (unless (= callbacks 0)
-                (setf (w-module-callbacks module)
+                (setf (w-module/callbacks module)
                       (loop for at from (- callbacks base) by 8
                             for c = (u64 image at)
                             until (= c 0) collect c))))))
         (let ((entry (little-endian-u32 image (+ pe 24 16))))
-          (unless (= entry 0) (setf (w-module-entry module) (+ base entry))))
+          (unless (= entry 0) (setf (w-module/entry module) (+ base entry))))
         ;; into ring 3: written, then each section's protection
-        (let ((space (process-space process)))
+        (let ((space (process/space process)))
           (unless (map-user-range space base (+ base (page-up size)))
             (error "No memory left for ~A." path))
           (w-write base image)
           (protect-pages space base (+ base (page-up (little-endian-u32 image (+ pe 24 60)))) 1)
-          (push (make-vma base (+ base (page-up (little-endian-u32 image (+ pe 24 60)))) 1) (process-maps process))
+          (setf (process/maps process)
+                (cons (make-vma base (+ base (page-up (little-endian-u32 image (+ pe 24 60)))) 1) (process/maps process)))
           (let ((table (+ pe 24 (u16 image (+ pe 20)))))
             (dotimes (k (u16 image (+ pe 6)))
               (let* ((s (+ table (* 40 k)))
@@ -168,8 +169,8 @@ W-MODULE."
                      (protection (w-section-protection (little-endian-u32 image (+ s 36)))))
                 (when (> end start)
                   (protect-pages space start end protection)
-                  (push (make-vma start end protection) (process-maps process)))))))
-        (setf (win32-modules w) (append (win32-modules w) (list module)))
+                  (setf (process/maps process) (cons (make-vma start end protection) (process/maps process))))))))
+        (setf (win32/modules w) (append (win32/modules w) (list module)))
         module))))
 
 ;;; ---- running a program
@@ -177,9 +178,9 @@ W-MODULE."
 (defun w-map (process start end protection)
   "Map the user range from START to END in PROCESS and record its PROTECTION, signalling an error if
 memory runs out."
-  (let ((space (process-space process)))
+  (let ((space (process/space process)))
     (unless (map-user-range space start end) (error "No memory left for the program."))
-    (push (make-vma start end protection) (process-maps process))))
+    (setf (process/maps process) (cons (make-vma start end protection) (process/maps process)))))
 
 (defun w-quote-argument (s)
   "Enclose S in double quotes for the command line if it is empty or contains a space."
@@ -189,7 +190,7 @@ memory runs out."
   "Lays out PROCESS's address space for the program EXE-KEY: the system image, its images, the TEB,
 PEB, TLS, heap, stack and start table.  Returns the first RIP and RSP."
   (let ((*w* w) (*w-process* process) (*demand-process* process))
-    (setf (win32-modules w) (w-system-modules))
+    (setf (win32/modules w) (w-system-modules))
     ;; the system image: the ring-3 code and the stubs, read and execute; the data page
     (let ((code (make-array #x10000 :element-type '(unsigned-byte 8) :initial-element #xCC)))
       (replace code +w-ring3-code+)
@@ -199,38 +200,40 @@ PEB, TLS, heap, stack and start table.  Returns the first RIP and RSP."
             (replace code (w-stub-bytes index kind) :start1 (+ #x1000 (* 32 index))))))
       (w-map process +w-system-base+ (+ +w-system-base+ #x10000) 5)
       (w-write +w-system-base+ code)
-      (protect-pages (process-space process) +w-system-base+ (+ +w-system-base+ #x10000) 5))
+      (protect-pages (process/space process) +w-system-base+ (+ +w-system-base+ #x10000) 5))
     (w-map process +w-data+ (+ +w-data+ #x1000) 3)
     (w-map process +w-teb+ (+ +w-peb+ #x1000) 3)
     ;; the heap and the stack: pages filled on first touch
-    (push (make-vma +w-heap-base+ (+ +w-heap-base+ +w-heap-bytes+) 3) (process-maps process))
-    (push (make-vma (- +stack-top+ +stack-bytes+) +stack-top+ 3) (process-maps process))
-    (map-user-range (process-space process) (- +stack-top+ #x10000) +stack-top+)
+    (setf (process/maps process)
+          (cons (make-vma +w-heap-base+ (+ +w-heap-base+ +w-heap-bytes+) 3) (process/maps process)))
+    (setf (process/maps process)
+          (cons (make-vma (- +stack-top+ +stack-bytes+) +stack-top+ 3) (process/maps process)))
+    (map-user-range (process/space process) (- +stack-top+ #x10000) +stack-top+)
     ;; the standard FILEs and descriptors 0-2
     (dotimes (k 3)
       (let ((file (make-w-file nil (case k (0 :input) (1 :output) (t :error)))))
-        (setf (gethash (+ +w-data+ +w-iob+ (* 48 k)) (win32-files w)) file)
-        (vector-push-extend file (win32-descriptors w))
+        (setf (gethash (+ +w-data+ +w-iob+ (* 48 k)) (win32/files w)) file)
+        (vector-push-extend file (win32/descriptors w))
         (w-put-u32 (+ +w-data+ +w-iob+ (* 48 k) 24) k)))
     (w-set-arguments)
     (let* ((exe (w-load-module process w (subseq exe-path (1+ (position #\\ exe-path :from-end t))) exe-path exe-key))
-           (images (remove-if #'w-module-system (win32-modules w)))
-           (with-tls (remove-if-not #'w-module-tls images))
+           (images (remove-if #'w-module/system (win32/modules w)))
+           (with-tls (remove-if-not #'w-module/tls images))
            (tls-array (w-allocate (* 8 (max 1 (length with-tls)))))
-           (table (list (list 0 (w-module-entry exe) +w-peb+ (w-system-address
+           (table (list (list 0 (w-module/entry exe) +w-peb+ (w-system-address
                                                                  (position "ExitProcess" *w-functions* :key #'second :test #'string=))))))
       ;; TLS: each image's block, its index written where the image says
       (loop for m in with-tls for index from 0
-            do (destructuring-bind (start end index-address zero-fill) (w-module-tls m)
+            do (destructuring-bind (start end index-address zero-fill) (w-module/tls m)
                  (let ((block (w-allocate (+ (- end start) zero-fill 16) t)))
                    (when (> end start) (w-write block (w-read start (- end start))))
                    (w-put-u64 (+ tls-array (* 8 index)) block)
                    (unless (= index-address 0) (w-put-u32 index-address index)))))
       ;; the start table: the DLLs (dependencies first), then the program's own TLS callbacks
       (dolist (m (reverse images))
-        (let ((entries (append (mapcar (lambda (c) (list c (w-module-base m) 1 0)) (w-module-callbacks m))
-                               (when (and (w-module-dll m) (/= (w-module-entry m) 0))
-                                 (list (list (w-module-entry m) (w-module-base m) 1 0))))))
+        (let ((entries (append (mapcar (lambda (c) (list c (w-module/base m) 1 0)) (w-module/callbacks m))
+                               (when (and (w-module/dll m) (/= (w-module/entry m) 0))
+                                 (list (list (w-module/entry m) (w-module/base m) 1 0))))))
           (setq table (append entries table))))
       (let ((b (make-array (* 32 (length table)) :element-type '(unsigned-byte 8) :initial-element 0)))
         (when (> (length b) #x400) (error "Too many modules to start."))
@@ -242,12 +245,12 @@ PEB, TLS, heap, stack and start table.  Returns the first RIP and RSP."
         (put-u64 teb #x08 +stack-top+)
         (put-u64 teb #x10 (- +stack-top+ +stack-bytes+))
         (put-u64 teb #x30 +w-teb+)
-        (put-u64 teb #x40 (process-pid process))
-        (put-u64 teb #x48 (process-pid process))
+        (put-u64 teb #x40 (process/pid process))
+        (put-u64 teb #x48 (process/pid process))
         (put-u64 teb #x58 tls-array)
         (put-u64 teb #x60 +w-peb+)
         (w-write +w-teb+ teb))
-      (w-put-u64 (+ +w-peb+ #x10) (w-module-base exe))
+      (w-put-u64 (+ +w-peb+ #x10) (w-module/base exe))
       (w-put-u64 (+ +w-peb+ #x30) +w-heap-base+)          ; ProcessHeap
       (values (+ +w-system-base+ (cdr (assoc :start +w-ring3-entries+)))
               (- +stack-top+ 64)))))
@@ -271,19 +274,19 @@ ended it); without, the PROCESS (D122)."
       (unwind-protect
            (progn
              (setq process (make-process space program thread output error-output))
-             (setf (process-win32 process) w
-                   (process-pid process) (call-with-mutex *process-lock* (lambda () (prog1 *next-pid* (incf *next-pid*)))))
-             (setf (process-pgid process) (process-pid process) (process-sid process) (process-pid process))
+             (setf (process/win32 process) w
+                   (process/pid process) (call-with-mutex *process-lock* (lambda () (prog1 *next-pid* (incf *next-pid*)))))
+             (setf (process/pgid process) (process/pid process) (process/sid process) (process/pid process))
              (multiple-value-bind (start rsp)
                  (w-prepare process w (w-windows-path (let ((*w* w)) (w-drive-path program))) exe-key)
-               (let ((task (make-task process thread (process-pid process))))
-                 (setf (process-tasks process) (list task))
+               (let ((task (make-task process thread (process/pid process))))
+                 (setf (process/tasks process) (list task))
                  (call-with-mutex *process-lock* (lambda () (push (cons thread task) *processes*)))
                  (let ((block (%thread-create-any nil thread space start rsp +w-teb+ nil)))
                    (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
-                   (setf (thread-block thread) block
-                         (thread-id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))
-                         (process-task-block task) block
+                   (setf (thread/block thread) block
+                         (thread/id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))
+                         (process-task/block task) block
                          started t)))))
         (unless started
           (when process
@@ -292,7 +295,7 @@ ended it); without, the PROCESS (D122)."
           (%address-space-free space)))
       (if wait
           (progn (process-wait process)
-                 (values (process-exit-code process) (process-signal process)))
+                 (values (process/exit-code process) (process/signal process)))
           process))))
 
 (import '(run-windows-program) "COMMON-LISP-USER")

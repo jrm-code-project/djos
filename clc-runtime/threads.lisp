@@ -6,48 +6,50 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defstruct (thread (:constructor build-thread (name function)) (:copier nil))
+(defstruct (thread (:conc-name thread/)
+                   (:predicate thread?) (:constructor build-thread (name function)) (:copier nil))
   "Lisp execution state, including the entry function and completion information used by JOIN-THREAD."
-  name
-  function
+  (name nil :read-only t)
+  (function nil :read-only t)
+  (foreign-call nil)                    ; only a dedicated ring-3 CFFI worker
   (results nil)                         ; the function's values, once it returns
   (finished nil)                        ; true once the function returned or failed
   (failure nil)                         ; the error that ended it, if one did
   (block 0)                             ; the kernel's thread block (a fixnum address)
   (id -1))                              ; its thread id there
 
-(defun thread-gone-p (thread)
+(defun thread-gone? (thread)
   "Test whether THREAD's kernel block is dead or has been reused, regardless of how THREAD ended."
-  (let ((block (thread-block thread)))
+  (let ((block (thread/block thread)))
     (and (/= block 0)
-         (or (/= (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id))) (thread-id thread))
+         (or (/= (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id))) (thread/id thread))
              (= (%mem-ref32 (+ block #.(djos-constants:thread-offset :state))) 5)))))
 
-(defun thread-done-p (thread)
+(defun thread-done? (thread)
   "Test whether THREAD finished, recording a failure if the kernel ended it unexpectedly."
   ;; A thread sets FINISHED before the kernel ends it, so a block found gone is a trap only if
   ;; FINISHED is still false afterwards: on another CPU the thread may finish between the reads.
-  (or (thread-finished thread)
-      (when (thread-gone-p thread)
-        (unless (thread-finished thread)
-          (setf (thread-failure thread) "the kernel ended it (a trap)"
-                (thread-finished thread) t))
+  (or (thread/finished thread)
+      (when (thread-gone? thread)
+        (unless (thread/finished thread)
+          (setf (thread/failure thread) "the kernel ended it (a trap)"
+                (thread/finished thread) t))
         t)))
 
 (defmethod print-object ((thread thread) stream)
   "Show the thread name and whether execution has finished."
   (print-unreadable-object (thread stream :type t :identity t)
-    (format stream "~S ~A" (thread-name thread) (if (thread-finished thread) "finished" "alive"))))
+    (format stream "~S ~A" (thread/name thread) (if (thread/finished thread) "finished" "alive"))))
 
 (defun current-thread ()
   "The running thread's THREAD object."
   (let ((object (current-thread-object)))
-    (if (thread-p object)
+    (if (thread? object)
         object
         (let ((main (build-thread "main thread" nil))
               (block (current-thread-block)))
-          (setf (thread-block main) block
-                (thread-id main) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id))))
+          (setf (thread/block main) block
+                (thread/id main) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id))))
           (%set-current-thread-object main)
           main))))
 
@@ -55,16 +57,16 @@
   "The body of every thread but thread 0: calls its function and records how that ended.  The kernel
 ends the thread when this returns."
   (handler-case
-      (setf (thread-results thread)
+      (setf (thread/results thread)
             (catch '%thread-destroyed
               (call-with-interrupts
-               (lambda () (multiple-value-list (apply (thread-function thread) arguments))))))
+               (lambda () (multiple-value-list (apply (thread/function thread) arguments))))))
     ;; a serious condition, not only an error: CONTROL-STACK-EXHAUSTED is a STORAGE-CONDITION (D115)
     (serious-condition (condition)
-      (setf (thread-failure thread) condition)
+      (setf (thread/failure thread) condition)
       (ignore-errors
-       (format *error-output* "~&;; thread ~S failed: ~A~%" (thread-name thread) condition))))
-  (setf (thread-finished thread) t)
+       (format *error-output* "~&;; thread ~S failed: ~A~%" (thread/name thread) condition))))
+  (setf (thread/finished thread) t)
   nil)
 
 (defun make-thread (function &key name arguments)
@@ -74,15 +76,15 @@ ends the thread when this returns."
          (block (%with-kernel-lock
                   (let ((block (create-thread-block (lambda () (run-thread thread arguments)) thread)))
                     (unless (zerop block)
-                      (setf (thread-block thread) block
-                            (thread-id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))))
+                      (setf (thread/block thread) block
+                            (thread/id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))))
                     block))))
     (when (eql block 0)
       (error "Cannot make another thread: ~:[the kernel has no scheduler~;no room left for its stack~]"
-             (thread-create-possible-p)))
+             (thread-create-possible?)))
     thread))
 
-(defun thread-create-possible-p ()
+(defun thread-create-possible? ()
   "Return true if the kernel scheduler is active, regardless of available stack space."
   ;; whether the kernel runs a scheduler at all (its running thread is in the interrupt state block)
   (/= (interrupt-field #.(djos-constants:interrupt-offset :scheduler)) 0))
@@ -91,9 +93,9 @@ ends the thread when this returns."
   "Lets the other runnable threads run before this one goes on."
   (%thread-yield))
 
-(defun thread-alive-p (thread)
+(defun thread-alive? (thread)
   "Return true until THREAD finishes or the kernel ends it."
-  (not (thread-done-p thread)))
+  (not (thread-done? thread)))
 
 ;;; Interrupts (D135).  INTERRUPT-THREAD queues a function for the target and posts the target's
 ;;; block field INTERRUPT-PENDING, then kicks its CPU with an IPI.  The kernel (kernel-interrupts.lisp,
@@ -164,8 +166,8 @@ masks interrupts. Return NIL for a finished or foreign thread. Self-delivery als
     ;; The same lock serializes dequeue and block recycling. Never wait for
     ;; another lock while posting to ourselves in a nested kernel section.
     (%with-kernel-lock
-      (let ((block (thread-block thread)))
-        (unless (or (zerop block) (thread-done-p thread)
+      (let ((block (thread/block thread)))
+        (unless (or (zerop block) (thread-done? thread)
                     (not (zerop (%mem-ref-word (+ block #.(djos-constants:thread-offset :cr3))))))
           (%set-interrupt-queue block (nconc (%interrupt-queue block) entry))
           (%interrupt-kick block)
@@ -174,7 +176,7 @@ masks interrupts. Return NIL for a finished or foreign thread. Self-delivery als
 (defun destroy-thread (thread)
   "Ends THREAD asynchronously: an interrupt throws out of its function, running its cleanup forms,
 once it is outside WITHOUT-INTERRUPTS.  Returns true, or NIL when THREAD has finished."
-  (and (thread-function thread)
+  (and (thread/function thread)
        (interrupt-thread thread (lambda () (throw '%thread-destroyed nil)))))
 
 (defun check-interrupts ()
@@ -184,20 +186,20 @@ once it is outside WITHOUT-INTERRUPTS.  Returns true, or NIL when THREAD has fin
 (defun join-thread (thread &key (default nil default-p))
   "Waits for THREAD to finish and returns its function's values.  If an error ended it, returns
 DEFAULT when one is given, else signals an error."
-  (do () ((thread-done-p thread)) (thread-yield))
-  (cond ((null (thread-failure thread)) (values-list (thread-results thread)))
+  (do () ((thread-done? thread)) (thread-yield))
+  (cond ((null (thread/failure thread)) (values-list (thread/results thread)))
         (default-p default)
-        (t (error "Thread ~S failed: ~A" (thread-name thread) (thread-failure thread)))))
+        (t (error "Thread ~S failed: ~A" (thread/name thread) (thread/failure thread)))))
 
 ;;; Mutexes and condition variables (OS.md 7, built in Lisp).  XCHG makes taking a mutex one
 ;;; indivisible step on any number of CPUs.
 
-(defstruct (mutex (:constructor make-mutex (&key name)) (:copier nil))
+(defstruct (mutex (:conc-name mutex/) (:predicate mutex?) (:constructor make-mutex (&key name)) (:copier nil))
   "Mutual exclusion lock recording its owner and tracking abandonment when the owner exits."
-  name
-  (word (list 0))                       ; car: 0 free, 1 held
+  (name nil :read-only t)
+  (word (list 0) :read-only t)                       ; car: 0 free, 1 held
   (owner nil)
-  (recovery (list 0))                   ; car: 1 while a thread takes the mutex over from a dead owner
+  (recovery (list 0) :read-only t)                   ; car: 1 while a thread takes the mutex over from a dead owner
   (abandoned 0))                        ; how many times a dead owner's hold was taken over
 
 (defun %take-abandoned-mutex (mutex owner)
@@ -207,26 +209,26 @@ DEFAULT when one is given, else signals an error."
   ;; still finds OWNER there takes the hold over.  The word stays 1 throughout, so nobody else can
   ;; have taken the mutex meanwhile.  What the mutex guarded may be half changed: the new owner
   ;; sees ABANDONED go up.
-  (when (eql (%swap-car-fixnum (mutex-recovery mutex) 1) 0)
-    (let ((taken (when (eq (mutex-owner mutex) owner)
-                   (setf (mutex-owner mutex) (current-thread)
-                         (mutex-abandoned mutex) (1+ (mutex-abandoned mutex)))
+  (when (eql (%swap-car-fixnum (mutex/recovery mutex) 1) 0)
+    (let ((taken (when (eq (mutex/owner mutex) owner)
+                   (setf (mutex/owner mutex) (current-thread))
+                   (incf (mutex/abandoned mutex))
                    t)))
-      (%swap-car-fixnum (mutex-recovery mutex) 0)
+      (%swap-car-fixnum (mutex/recovery mutex) 0)
       taken)))
 
 (defun grab-mutex (mutex &key (waitp t))
   "Takes MUTEX, waiting (yielding) while another thread holds it; with WAITP false, returns NIL
-instead of waiting.  A mutex whose owner's thread has ended is taken over (MUTEX-ABANDONED counts
+instead of waiting.  A mutex whose owner's thread has ended is taken over (MUTEX/ABANDONED counts
 those)."
   (do () (nil)
     (%interrupt-mask-up)
-    (let ((taken (eql (%swap-car-fixnum (mutex-word mutex) 1) 0)))
-      (when taken (setf (mutex-owner mutex) (current-thread)))
+    (let ((taken (eql (%swap-car-fixnum (mutex/word mutex) 1) 0)))
+      (when taken (setf (mutex/owner mutex) (current-thread)))
       (%interrupt-mask-down)
       (when taken (return t)))
-    (let ((owner (mutex-owner mutex)))
-      (when (and (thread-p owner) (not (eq owner (current-thread))) (thread-done-p owner)
+    (let ((owner (mutex/owner mutex)))
+      (when (and (thread? owner) (not (eq owner (current-thread))) (thread-done? owner)
                  (without-interrupts (%take-abandoned-mutex mutex owner)))
         (return t)))
     (unless waitp (return nil))
@@ -235,14 +237,14 @@ those)."
 (defun release-mutex (mutex)
   "Clear the owner of MUTEX and make it available to other threads.  Return NIL."
   (%interrupt-mask-up)
-  (setf (mutex-owner mutex) nil)
-  (%swap-car-fixnum (mutex-word mutex) 0)
+  (setf (mutex/owner mutex) nil)
+  (%swap-car-fixnum (mutex/word mutex) 0)
   (%interrupt-mask-down)
   nil)
 
-(defun holding-mutex-p (mutex)
+(defun holding-mutex? (mutex)
   "Return true if the calling thread owns MUTEX."
-  (eq (mutex-owner mutex) (current-thread)))
+  (eq (mutex/owner mutex) (current-thread)))
 
 (defun call-with-lock-attempts (lock try-acquire release deadline thunk)
   "Try without blocking under the mask; wait outside it. Only reopen delivery after
@@ -269,34 +271,35 @@ the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
 
 (setq *link-lock* (make-mutex :name "FASL linker"))
 
-(defstruct (waitqueue (:constructor make-waitqueue (&key name)) (:copier nil))
+(defstruct (waitqueue (:conc-name waitqueue/)
+                      (:predicate waitqueue?) (:constructor make-waitqueue (&key name)) (:copier nil))
   "Condition wait set whose generation counter changes when a notification is issued."
-  name
+  (name nil :read-only t)
   (generation 0))                       ; counts notifications
 
 (defun condition-wait (queue mutex &optional deadline)
   "Release MUTEX until notification or an absolute internal-time DEADLINE. Always retake it."
-  (let ((generation (waitqueue-generation queue)))
+  (let ((generation (waitqueue/generation queue)))
     (unwind-protect
          (progn
            (release-mutex mutex)
            (let wait ()
-             (cond ((/= generation (waitqueue-generation queue)) t)
+             (cond ((/= generation (waitqueue/generation queue)) t)
                    ((and deadline (>= (get-internal-real-time) deadline)) nil)
                    (t (thread-yield) (wait)))))
-      (unless (holding-mutex-p mutex) (grab-mutex mutex)))))
+      (unless (holding-mutex? mutex) (grab-mutex mutex)))))
 
 (defun condition-notify (queue)
   "Advance QUEUE's generation so that all threads waiting on the old generation can proceed."
-  (setf (waitqueue-generation queue) (1+ (waitqueue-generation queue)))
+  (incf (waitqueue/generation queue))
   nil)
 
 (defun condition-broadcast (queue)
   "Notify every waiter on QUEUE; CONDITION-NOTIFY has the same effect here."
   (condition-notify queue))
 
-(import '(thread current-thread make-thread join-thread thread-yield thread-alive-p thread-name
+(import '(thread current-thread make-thread join-thread thread-yield thread-alive? thread/name
           interrupt-thread destroy-thread check-interrupts without-interrupts with-interrupts
-          mutex make-mutex grab-mutex release-mutex holding-mutex-p call-with-mutex mutex-abandoned
+          mutex make-mutex grab-mutex release-mutex holding-mutex? call-with-mutex mutex/abandoned
           waitqueue make-waitqueue condition-wait condition-notify condition-broadcast)
         "COMMON-LISP-USER")

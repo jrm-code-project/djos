@@ -2563,3 +2563,36 @@ biases use that start. Static addresses and the SLS base do not move.
 Code stays within REL32 reach of the boot thunks. Insufficient contiguous
 RAM stops boot rather than reducing this reservation. Small test kernels
 with explicit smaller pools retain D118's boot-heap allocation.
+
+## D140. Isolated CFFI
+
+Reuse D85's address spaces and D86's exception dispatch, not the NT driver's
+ring-0 bridge. Each loaded DSO owns its mappings; each call starts a fresh
+ring-3 thread with a private mailbox. Only the return and allocation services
+are available to that thread. The caller waits for worker exit before reading
+the result, signalling a condition or reclaiming mappings.
+
+The collector moves objects and a page can contain several of them. Mapping
+an octet vector's heap pages directly would expose unrelated objects and
+leave stale mappings after collection. Lend dedicated pages instead, copying
+at the boundaries of the buffer scope, not at every call. See [CFFI](../CFFI.md).
+
+## D141. Linux library workers
+
+With `:linux-root`, use the D88 process loader instead of extending D140's
+freestanding relocator. One persistent process runs `/bin/djos-cffi` with
+the distribution's interpreter. Its `dlopen` handles dependencies, symbol
+versions, TLS and constructors. The helper publishes its `dlsym` wrapper
+and return stub by syscall `0xCF11` (`0xCF12` reports a loader error).
+The worker parks in `task-wait` until the caller publishes a request.
+Only the worker writes its saved user frame. `0xCF10` returns RDI (the
+saved RAX) and XMM0 and parks again. Close resumes into libc exit. Demand
+faults still use D86; terminal faults go to the caller's CFFI restarts.
+
+The task's syscall allowlist excludes device aliases, other tasks and
+networking. Write access is opt-in, confined to files directly under the
+root's `/data` on a flush-capable mount. FAT32 exposes `:flush` through
+the mount protocol. Linux `F_GETLK` and nonblocking `F_SETLK` for absolute,
+nonnegative ranges share process-owned locks on the open file; closing
+any descriptor for it releases that process's locks. Linux `AT_RANDOM`
+and `getrandom` use `secure-random-octets` rather than CL `random`.

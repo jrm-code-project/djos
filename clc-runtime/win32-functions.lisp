@@ -10,29 +10,29 @@
   "The module whose file name is NAME (any case, \".dll\" added without an extension), or NIL."
   (let* ((name (string-downcase (subseq name (1+ (or (position-if (lambda (c) (member c '(#\\ #\/))) name :from-end t) -1)))))
          (name (if (position #\. name) name (concatenate 'string name ".dll"))))
-    (find name (win32-modules *w*) :key #'w-module-name :test #'string=)))
+    (find name (win32/modules *w*) :key #'w-module/name :test #'string=)))
 
 (defun w-module-at (handle)
   "Find the loaded module whose base equals HANDLE, or return NIL."
-  (find handle (win32-modules *w*) :key #'w-module-base))
+  (find handle (win32/modules *w*) :key #'w-module/base))
 
 (defun w-exe ()
   "Return the executable module rather than one of the process's DLLs."
-  (find-if-not #'w-module-dll (win32-modules *w*)))
+  (find-if-not #'w-module/dll (win32/modules *w*)))
 
 (defun w-get-module-handle ()
   "Look up a module by narrow name, using the executable for NULL and setting error 126 on failure."
   (let ((name (%w-arg 0)))
     (if (eql name 0)
-        (w-module-base (w-exe))
+        (w-module/base (w-exe))
         (let ((m (w-module-named (w-string name))))
-          (if m (w-module-base m) (progn (setf (win32-last-error *w*) 126) 0))))))
+          (if m (w-module/base m) (progn (setf (win32/last-error *w*) 126) 0))))))
 
 (defun w-load-library ()
   "Return an already loaded library's base; set error 126 and return zero rather than loading an
 unknown DLL."
   (let ((m (w-module-named (w-string (%w-arg 0)))))
-    (if m (w-module-base m) (progn (setf (win32-last-error *w*) 126) 0))))
+    (if m (w-module/base m) (progn (setf (win32/last-error *w*) 126) 0))))
 
 (defun w-get-module-file-name ()
   "Copy a module's narrow path into the caller's buffer, reporting error 122 and the buffer size on
@@ -42,32 +42,32 @@ truncation."
          (size (w-uint 2)))
     (if (or (null m) (= size 0))
         0
-        (let ((path (w-octets (w-module-path m))))
+        (let ((path (w-octets (w-module/path m))))
           (if (< (length path) size)
               (progn (w-put-cstring (%w-arg 1) path) (length path))
-              (progn (w-put-cstring (%w-arg 1) (subseq path 0 (1- size))) (setf (win32-last-error *w*) 122) size))))))
+              (progn (w-put-cstring (%w-arg 1) (subseq path 0 (1- size))) (setf (win32/last-error *w*) 122) size))))))
 
 (defun w-get-proc-address ()
   "Resolve an export by name or ordinal, setting error 127 and returning zero if it cannot be
 found."
   (let* ((m (w-module-at (%w-arg 0))) (name (%w-arg 1)))
     (or (and m (if (< name #x10000)
-                   (gethash name (w-module-ordinals m))
-                   (gethash (w-string name) (w-module-exports m))))
-        (progn (setf (win32-last-error *w*) 127) 0))))
+                   (gethash name (w-module/ordinals m))
+                   (gethash (w-string name) (w-module/exports m))))
+        (progn (setf (win32/last-error *w*) 127) 0))))
 
 (defun w-get-last-error ()
   "Return the current program's saved Win32 error code."
-  (win32-last-error *w*))
+  (win32/last-error *w*))
 (defun w-set-last-error ()
   "Replace the saved Win32 error code with the caller's unsigned 32-bit value."
-  (setf (win32-last-error *w*) (w-uint 0)) 0)
+  (setf (win32/last-error *w*) (w-uint 0)) 0)
 (defun w-current-process ()
   "Return the all-ones pseudo-handle for the current Windows process."
   #xFFFFFFFFFFFFFFFF)
 (defun w-pid ()
   "Return the DJOS process identifier assigned to the running Windows program."
-  (process-pid *w-process*))
+  (process/pid *w-process*))
 
 (defun w-get-startup-info ()
   "Write a zeroed STARTUPINFO with its size field set to 104 bytes."
@@ -97,19 +97,19 @@ process handle."
   (w-close-all) (w-exit-with (w-uint 1)) 1)
 (defun w-set-unhandled-exception-filter ()
   "Replace the program's unhandled-exception filter and return its previous address."
-  (prog1 (win32-filter *w*) (setf (win32-filter *w*) (%w-arg 0))))
+  (prog1 (win32/filter *w*) (setf (win32/filter *w*) (%w-arg 0))))
 
 (defun w-tls-alloc ()
   "Append a zero-initialized TLS slot to the program's vector and return its index."
-  (vector-push-extend 0 (win32-tls-values *w*))
-  (1- (length (win32-tls-values *w*))))
+  (vector-push-extend 0 (win32/tls-values *w*))
+  (1- (length (win32/tls-values *w*))))
 (defun w-tls-get-value ()
   "Read the requested TLS slot, returning zero for an out-of-range index."
-  (let ((v (win32-tls-values *w*)) (i (w-uint 0)))
+  (let ((v (win32/tls-values *w*)) (i (w-uint 0)))
     (if (< i (length v)) (aref v i) 0)))
 (defun w-tls-set-value ()
   "Store a word in an existing TLS slot and return one, or zero for an invalid index."
-  (let ((v (win32-tls-values *w*)) (i (w-uint 0)))
+  (let ((v (win32/tls-values *w*)) (i (w-uint 0)))
     (if (< i (length v)) (progn (setf (aref v i) (%w-arg 1)) 1) 0)))
 
 (defun w-protection (page-protection)
@@ -128,12 +128,12 @@ previous protection."
          (end (page-up (+ (%w-arg 0) (%w-arg 1))))
          (protection (w-protection (w-uint 2)))
          (process *w-process*)
-         (old (let ((v (vma-at process start))) (if v (vma-protection v) 3))))
-    (call-with-mutex (process-memory-lock process)
+         (old (let ((v (vma-at process start))) (if v (vma/protection v) 3))))
+    (call-with-mutex (process/memory-lock process)
                      (lambda ()
                        (let ((v (vma-at process start)))
-                         (vma-add process start end protection (and v (vma-source v))))
-                       (protect-pages (process-space process) start end protection)))
+                         (vma-add process start end protection (and v (vma/source v))))
+                       (protect-pages (process/space process) start end protection)))
     (unless (eql (%w-arg 3) 0) (w-put-u32 (%w-arg 3) (w-page-protection old)))
     1))
 
@@ -145,11 +145,11 @@ free page."
          (b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
     (put-u64 b 0 page)
     (when v
-      (put-u64 b 8 (vma-start v))
-      (put-u32 b 16 (w-page-protection (vma-protection v))))
-    (put-u64 b 24 (if v (- (vma-end v) page) 4096))
+      (put-u64 b 8 (vma/start v))
+      (put-u32 b 16 (w-page-protection (vma/protection v))))
+    (put-u64 b 24 (if v (- (vma/end v) page) 4096))
     (put-u32 b 32 (if v #x1000 #x10000))
-    (put-u32 b 36 (if v (w-page-protection (vma-protection v)) 1))
+    (put-u32 b 36 (if v (w-page-protection (vma/protection v)) 1))
     (put-u32 b 40 (if v #x20000 0))
     (w-write (%w-arg 1) b)
     48))
@@ -162,7 +162,7 @@ NUL."
 
 (defun w-message-box ()
   "Print the narrow caption and message to stderr in lieu of a dialog and return IDOK."
-  (w-console-write (gethash (+ +w-data+ +w-iob+ 96) (win32-files *w*))
+  (w-console-write (gethash (+ +w-data+ +w-iob+ 96) (win32/files *w*))
                     (w-octets (format nil "~&~A: ~A~%" (or (w-string (%w-arg 2)) "Error") (or (w-string (%w-arg 1)) ""))))
   1)
 
@@ -171,7 +171,7 @@ NUL."
 written."
   ;; WriteFile / WriteConsoleA (handle, buffer, count, &written, ...) to a standard handle
   (let* ((handle (%w-arg 0)) (count (w-uint 2))
-         (file (gethash (+ +w-data+ +w-iob+ (if (eql handle #xFFFFFFFFFFFFFFF4) 96 48)) (win32-files *w*))))
+         (file (gethash (+ +w-data+ +w-iob+ (if (eql handle #xFFFFFFFFFFFFFFF4) 96 48)) (win32/files *w*))))
     (w-file-write file (w-read (%w-arg 1) count))
     (unless (eql (%w-arg 3) 0) (w-put-u32 (%w-arg 3) count))
     1))
@@ -367,12 +367,12 @@ KIND."
   (let ((modules '()) (k 0))
     (dotimes (index (length *w-functions*))
       (let ((dll (first (aref *w-functions* index))))
-        (let ((m (or (find dll modules :key #'w-module-name :test #'string=)
+        (let ((m (or (find dll modules :key #'w-module/name :test #'string=)
                      (let ((m (make-w-module dll (concatenate 'string "C:\\Windows\\System32\\" dll)
                                               (+ +w-system-base+ #x800 (* 16 (incf k))) 0)))
-                       (setf (w-module-system m) t (w-module-dll m) t)
+                       (setf (w-module/system m) t (w-module/dll m) t)
                        (push m modules)
                        m))))
-          (setf (gethash (second (aref *w-functions* index)) (w-module-exports m)) (w-system-address index)))))
+          (setf (gethash (second (aref *w-functions* index)) (w-module/exports m)) (w-system-address index)))))
     (nreverse modules)))
 

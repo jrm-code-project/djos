@@ -109,7 +109,7 @@ Run to a fixed point (bounded passes, default 4):
 1. **Type derivation.** Forward propagation of derived types through
    combinations using per-function *derive-type* methods; backward propagation
    of asserted types from `cast` nodes and `the`.
-2. **Constraint propagation.** Types refined by `if` tests (e.g. after `(if (fixnump x) ...)`)
+2. **Constraint propagation.** Types refined by `if` tests (e.g. after `(if (fixnum? x) ...)`)
    along dominated blocks.
 3. **Let-conversion and inlining.** Functions declared inline, or called once,
    or smaller than `INLINE_COST` (default 30 IR1 nodes). Syscalls declared
@@ -649,7 +649,7 @@ and `%mem-set8/16/32`. `%mem-ref-word` and `%mem-set-word` require a
 machine word representable as a signed fixnum. `%mem-u64<` compares the
 full unsigned words at two addresses without tagging their contents.
 Allowed operations include `%fx+`, `%fx-`, `%fx*`, `%fx-and`,
-`%fx<`, `%fx=`, `%fx-ash`, `fixnump`, `eq`, `null` and `not`. Ordinary
+`%fx<`, `%fx=`, `%fx-ash`, `fixnum?`, `eq`, `null` and `not`. Ordinary
 `+` can call the numeric runtime and is rejected. Local branches may loop;
 the call graph must be acyclic. Restricted `(let next ((i init) ...) body)`
 lowers tail calls of `next` to a local branch, evaluating all arguments

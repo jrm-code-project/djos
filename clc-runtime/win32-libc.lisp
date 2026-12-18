@@ -102,7 +102,7 @@ a full buffer."
 
 (defun w-isspace ()
   "Return the CRT whitespace flag 8 for ASCII whitespace and zero otherwise."
-  (if (w-space-p (w-int 0)) 8 0))
+  (if (w-space? (w-int 0)) 8 0))
 (defun w-islower ()
   "Return the CRT lowercase flag 2 for ASCII a through z and zero otherwise."
   (if (<= 97 (w-int 0) 122) 2 0))
@@ -173,18 +173,18 @@ its address."
 
 (defun w-close-all ()
   "Persist pending writes for all streams and descriptors before process exit."
-  (maphash (lambda (a file) (declare (ignore a)) (w-file-store file)) (win32-files *w*))
-  (loop for file across (win32-descriptors *w*) when file do (w-file-store file)))
+  (maphash (lambda (a file) (declare (ignore a)) (w-file-store file)) (win32/files *w*))
+  (loop for file across (win32/descriptors *w*) when file do (w-file-store file)))
 
 (defun w-abort ()
   "Report abnormal termination on stderr and end the program with status 3."
-  (w-console-write (gethash (+ +w-data+ +w-iob+ 96) (win32-files *w*))
+  (w-console-write (gethash (+ +w-data+ +w-iob+ 96) (win32/files *w*))
                     (w-octets (format nil "~%abnormal program termination~%")))
   (w-exit-with 3))
 
 (defun w-amsg-exit ()
   "Print the numbered CRT runtime error on stderr and exit with status 255."
-  (w-console-write (gethash (+ +w-data+ +w-iob+ 96) (win32-files *w*))
+  (w-console-write (gethash (+ +w-data+ +w-iob+ 96) (win32/files *w*))
                     (w-octets (format nil "~%runtime error R60~2,'0D~%" (w-int 0))))
   (w-exit-with 255))
 
@@ -199,13 +199,13 @@ its address."
   "Initialize the CRT argument count, narrow and wide argument and environment vectors, and both
 command lines."
   (let ((w *w*))
-    (w-put-u32 (+ +w-data+ +w-argc+) (length (win32-arguments w)))
-    (w-put-u64 (+ +w-data+ +w-argv+) (w-string-vector (win32-arguments w)))
-    (let ((envp (w-string-vector (win32-environment w))))
+    (w-put-u32 (+ +w-data+ +w-argc+) (length (win32/arguments w)))
+    (w-put-u64 (+ +w-data+ +w-argv+) (w-string-vector (win32/arguments w)))
+    (let ((envp (w-string-vector (win32/environment w))))
       (w-put-u64 (+ +w-data+ +w-environ+) envp)
       (w-put-u64 (+ +w-data+ +w-initenv+) envp))
     (w-put-u64 (+ +w-data+ +w-acmdln+)
-                (w-allocate-string (format nil "~{~A~^ ~}" (mapcar #'w-quote-argument (win32-arguments w)))))
+                (w-allocate-string (format nil "~{~A~^ ~}" (mapcar #'w-quote-argument (win32/arguments w)))))
     ;; the wide ones (D123)
     (flet ((wide (string) (let* ((o (w-wide-octets string)) (a (w-allocate (length o)))) (w-write a o) a))
            (wide-vector (strings)
@@ -213,10 +213,10 @@ command lines."
                (loop for s in strings for k from 0 do (w-put-u64 (+ v (* 8 k)) (let* ((o (w-wide-octets s)) (a (w-allocate (length o)))) (w-write a o) a)))
                (w-put-u64 (+ v (* 8 (length strings))) 0)
                v)))
-      (w-put-u64 (+ +w-data+ +w-wargv+) (wide-vector (win32-arguments w)))
-      (w-put-u64 (+ +w-data+ +w-wenviron+) (wide-vector (win32-environment w)))
+      (w-put-u64 (+ +w-data+ +w-wargv+) (wide-vector (win32/arguments w)))
+      (w-put-u64 (+ +w-data+ +w-wenviron+) (wide-vector (win32/environment w)))
       (w-put-u64 (+ +w-data+ +w-wcmdln+)
-                  (wide (format nil "~{~A~^ ~}" (mapcar #'w-quote-argument (win32-arguments w))))))))
+                  (wide (format nil "~{~A~^ ~}" (mapcar #'w-quote-argument (win32/arguments w))))))))
 
 (defun w-getmainargs ()
   "Store the startup argument count, narrow argument vector and environment at the three supplied
@@ -233,7 +233,7 @@ if absent."
   (let* ((name (w-string (%w-arg 0)))
          (entry (find-if (lambda (e) (and (> (length e) (length name)) (char= (char e (length name)) #\=)
                                           (string-equal name e :end2 (length name))))
-                         (win32-environment *w*))))
+                         (win32/environment *w*))))
     (if entry (w-allocate-string (subseq entry (1+ (length name)))) 0)))
 
 (defun w-errno-address ()

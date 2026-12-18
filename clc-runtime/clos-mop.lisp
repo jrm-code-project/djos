@@ -36,7 +36,7 @@
   (:documentation "Test whether inheritance information has been computed for CLASS."))
 (defmethod class-finalized-p ((class class))
   "Read the finalization flag without triggering finalization."
-  (%class-finalized-p class))
+  (%class-finalized? class))
 (defgeneric class-precedence-list (class)
   (:documentation "List CLASS and its ancestors from most to least specific."))
 (defmethod class-precedence-list ((class class))
@@ -211,12 +211,12 @@
         (standard (find-class 'standard-class)) (funcallable (find-class 'funcallable-standard-class)))
     (or (eq superclass (find-class t))
         (eq meta super-meta)
-        (forward-referenced-class-p superclass)
+        (forward-referenced-class? superclass)
         (and (eq meta standard) (eq super-meta funcallable))
         (and (eq meta funcallable) (eq super-meta standard))
         ;; a subclass of a standard metaclass may inherit from classes of the standard metaclasses
-        (and (subclassp meta standard) (eq super-meta standard))
-        (and (subclassp meta funcallable) (or (eq super-meta standard) (eq super-meta funcallable))))))
+        (and (subclass? meta standard) (eq super-meta standard))
+        (and (subclass? meta funcallable) (or (eq super-meta standard) (eq super-meta funcallable))))))
 (defgeneric add-direct-subclass (superclass subclass)
   (:documentation "Record SUBCLASS as an immediate descendant of SUPERCLASS."))
 (defmethod add-direct-subclass ((superclass class) (subclass class))
@@ -361,16 +361,16 @@
   (standard-set-slot-value new-value object slot))
 (defgeneric slot-boundp-using-class (class object slot)
   (:documentation "Test whether OBJECT's effective SLOT has a value without invoking SLOT-UNBOUND."))
-(defun standard-slot-boundp (object slot)
+(defun standard-slot-bound? (object slot)
   "Check SLOT's shared or local value against the unbound marker."
   (let ((location (slot-location-or-error object slot)))
     (not (eq (if (consp location) (cdr location) (svref (%instance-slots object) location)) (unbound-marker)))))
 (defmethod slot-boundp-using-class ((class standard-class) object (slot standard-effective-slot-definition))
   "Compare the local vector entry or class cell value with the unbound marker."
-  (standard-slot-boundp object slot))
+  (standard-slot-bound? object slot))
 (defmethod slot-boundp-using-class ((class funcallable-standard-class) object (slot standard-effective-slot-definition))
   "Test the callable instance's local or shared slot, counting NIL as a bound value."
-  (standard-slot-boundp object slot))
+  (standard-slot-bound? object slot))
 (defgeneric slot-makunbound-using-class (class object slot)
   (:documentation "Make OBJECT's effective SLOT unbound through the metaclass protocol and return OBJECT."))
 (defun standard-slot-makunbound (object slot)
@@ -399,7 +399,7 @@
 (defmethod ensure-generic-function-using-class ((gf null) name &rest options
                                                 &key (generic-function-class 'standard-generic-function) &allow-other-keys)
   "Reject macro names, construct the requested generic function and install it as NAME's definition."
-  (let* ((class (if (classp generic-function-class) generic-function-class (find-class generic-function-class)))
+  (let* ((class (if (class? generic-function-class) generic-function-class (find-class generic-function-class)))
          (gf (progn
                (when (and (symbolp name) (macro-function name)) (error "~S names a macro." name))
                (apply #'make-instance class :name name (remove-key options :generic-function-class)))))
@@ -410,7 +410,7 @@
   "Change GF's class only when requested, then reinitialize and return the existing function."
   (declare (ignore name))
   (when class-p
-    (let ((class (if (classp generic-function-class) generic-function-class (find-class generic-function-class))))
+    (let ((class (if (class? generic-function-class) generic-function-class (find-class generic-function-class))))
       (unless (eq class (class-of gf)) (change-class gf class))))
   (apply #'reinitialize-instance gf (remove-key options :generic-function-class))
   gf)

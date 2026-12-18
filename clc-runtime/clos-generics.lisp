@@ -14,7 +14,7 @@
   "Find NAME's generic function, including a traced one, or return NIL."
   (and (fboundp name) (function-generic-function (fdefinition name))))
 
-(defun standard-generic-function-p (gf)
+(defun standard-generic-function? (gf)
   "Test whether GF's exact class is STANDARD-GENERIC-FUNCTION."
   (eq (%instance-class gf) (gethash 'standard-generic-function *classes*)))
 
@@ -24,7 +24,7 @@
   ;; function, else by ENSURE-GENERIC-FUNCTION-USING-CLASS
   (let* ((existing (find-generic-function name))
          (standard (gethash 'standard-generic-function *classes*))
-         (class (cond (class-p (if (classp generic-function-class) generic-function-class (find-class generic-function-class)))
+         (class (cond (class-p (if (class? generic-function-class) generic-function-class (find-class generic-function-class)))
                       (existing (%instance-class existing))
                       (t standard))))
     (if (and (eq class standard) (or (null existing) (eq (%instance-class existing) standard)))
@@ -60,7 +60,7 @@
     (when (given :declarations) (setf (%gf-declarations gf) (getf options :declarations)))
     (when (given :method-class)
       (let ((mc (getf options :method-class)))
-        (setf (%gf-method-class gf) (if (classp mc) mc (find-class mc)))))
+        (setf (%gf-method-class gf) (if (class? mc) mc (find-class mc)))))
     (when (null (%gf-method-class gf)) (setf (%gf-method-class gf) (gethash 'standard-method *classes*)))
     (let ((mc (getf options :method-combination)))
       (cond ((consp mc) (setf (%gf-method-combination gf) (lookup-method-combination mc)))
@@ -81,7 +81,7 @@
 (defun install-discriminating-function (gf)
   "Set GF's call target to its standard or protocol-computed discriminating function."
   (set-funcallable-instance-function
-   gf (if (or (standard-generic-function-p gf) (not *mop-ready*))
+   gf (if (or (standard-generic-function? gf) (not *mop-ready*))
           (standard-discriminating-function gf)
           (compute-discriminating-function gf))))
 
@@ -110,7 +110,7 @@
 
 (defun resolve-generic-function (designator)
   "Resolve a generic function or its name without exposing its discriminating function."
-  (cond ((gf-object-p designator) designator)
+  (cond ((gf-object? designator) designator)
         ((functionp designator) (error "~S is not a generic function." designator))
         (t (function-generic-function (fdefinition designator)))))
 
@@ -203,20 +203,20 @@
 
 (defun resolve-specializer (designator)
   "Resolve a specializer designator to its class or interned EQL specializer."
-  (cond ((classp designator) designator)
-        ((eql-specializer-p designator) designator)
+  (cond ((class? designator) designator)
+        ((eql-specializer? designator) designator)
         ((and (consp designator) (eq (car designator) 'eql)) (intern-eql-specializer (second designator)))
         (t (find-class designator))))
 
-(defun specializer-matches-p (specializer arg)
+(defun specializer-matches? (specializer arg)
   "Test ARG against a specializer by EQL or class membership."
-  (if (eql-specializer-p specializer)
+  (if (eql-specializer? specializer)
       (eql arg (%eql-specializer-object specializer))
-      (instance-of-class-p arg specializer)))
+      (instance-of-class? arg specializer)))
 
 (defun specializer-name (s)
   "Express S as a class name or an (EQL object) list."
-  (if (eql-specializer-p s) (list 'eql (%eql-specializer-object s)) (%class-name s)))
+  (if (eql-specializer? s) (list 'eql (%eql-specializer-object s)) (%class-name s)))
 
 ;;; ---- methods
 
@@ -297,7 +297,7 @@
          ;; a method's lambda list is the unspecialized one (AMOP METHOD-LAMBDA-LIST)
          (initargs (list :qualifiers qualifiers :specializers (mapcar #'resolve-specializer specializers)
                          :lambda-list (values (method-lambda-list-parts lambda-list)) :documentation documentation)))
-    (when (and lambda-expression *mop-ready* (not (standard-generic-function-p gf)))
+    (when (and lambda-expression *mop-ready* (not (standard-generic-function? gf)))
       (let ((prototype (class-prototype method-class)))
         (unless (every (lambda (m) (getf (%method-plist m) :standard))
                        (applicable-methods-for-arguments (resolve-generic-function 'make-method-lambda)
@@ -311,14 +311,14 @@
       (add-method-to-gf gf method)
       method)))
 
-(defun standard-method-class-p (class)
+(defun standard-method-class? (class)
   "Recognize the standard method, reader and writer classes handled internally."
   (member class (list (gethash 'standard-method *classes*) (gethash 'standard-reader-method *classes*)
                       (gethash 'standard-writer-method *classes*))))
 
 (defun make-method-object (method-class initargs)
   "Build a method directly for standard classes or via MAKE-INSTANCE for custom classes."
-  (if (or (not *mop-ready*) (standard-method-class-p method-class))
+  (if (or (not *mop-ready*) (standard-method-class? method-class))
       (let ((m (new-metaobject method-class)))
         (setf (%method-qualifiers m) (getf initargs :qualifiers)
               (%method-specializers m) (getf initargs :specializers)
@@ -332,13 +332,13 @@
 (defun add-method-to-gf (gf method)
   "Attach METHOD to GF, bypassing ADD-METHOD for an entirely standard pair."
   ;; ADD-METHOD, internally for a standard generic function and method
-  (if (and (standard-generic-function-p gf) (standard-method-class-p (%instance-class method)))
+  (if (and (standard-generic-function? gf) (standard-method-class? (%instance-class method)))
       (install-method gf method)
       (add-method gf method)))
 
 (defun remove-method-from-gf (gf method)
   "Detach METHOD from GF using the internal or generic removal protocol as appropriate."
-  (if (and (standard-generic-function-p gf) (standard-method-class-p (%instance-class method)))
+  (if (and (standard-generic-function? gf) (standard-method-class? (%instance-class method)))
       (detach-method gf method)
       (remove-method gf method)))
 

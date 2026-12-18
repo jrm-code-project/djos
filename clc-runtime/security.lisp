@@ -66,7 +66,8 @@
 (defconstant +generic-read+ #x80000000
   "Generic access bit expanded to the object type's read rights.")
 
-(defstruct (generic-mapping (:constructor make-generic-mapping (&key read write execute all)) (:copier nil))
+(defstruct (generic-mapping (:conc-name generic-mapping/) (:predicate generic-mapping?)
+                            (:constructor make-generic-mapping (&key read write execute all)) (:copier nil))
   "Object-specific access masks substituted for generic read, write, execute and all rights."
   (read 0 :read-only t) (write 0 :read-only t) (execute 0 :read-only t) (all 0 :read-only t))
 
@@ -101,15 +102,16 @@
 (defun map-generic-rights (mask mapping)
   "MASK with its generic rights replaced by the rights MAPPING gives them."
   (let ((result (logand mask (lognot (logior +generic-all+ +generic-execute+ +generic-write+ +generic-read+)))))
-    (when (logtest mask +generic-read+) (setf result (logior result (generic-mapping-read mapping))))
-    (when (logtest mask +generic-write+) (setf result (logior result (generic-mapping-write mapping))))
-    (when (logtest mask +generic-execute+) (setf result (logior result (generic-mapping-execute mapping))))
-    (when (logtest mask +generic-all+) (setf result (logior result (generic-mapping-all mapping))))
+    (when (logtest mask +generic-read+) (setf result (logior result (generic-mapping/read mapping))))
+    (when (logtest mask +generic-write+) (setf result (logior result (generic-mapping/write mapping))))
+    (when (logtest mask +generic-execute+) (setf result (logior result (generic-mapping/execute mapping))))
+    (when (logtest mask +generic-all+) (setf result (logior result (generic-mapping/all mapping))))
     result))
 
 ;;; SIDs
 
-(defstruct (sid (:constructor build-sid (authority subauthorities)) (:copier nil))
+(defstruct (sid (:conc-name sid/)
+                (:predicate sid?) (:constructor build-sid (authority subauthorities)) (:copier nil))
   "Security identifier consisting of a 48-bit authority and up to fifteen 32-bit subauthorities."
   (authority 0 :read-only t)            ; the identifier authority, a 48-bit integer
   (subauthorities #() :read-only t))    ; a vector of at most 15 32-bit integers
@@ -124,11 +126,11 @@
 
 (defun sid= (a b)
   "Compare SIDs A and B by authority and ordered subauthorities."
-  (and (= (sid-authority a) (sid-authority b)) (equalp (sid-subauthorities a) (sid-subauthorities b))))
+  (and (= (sid/authority a) (sid/authority b)) (equalp (sid/subauthorities a) (sid/subauthorities b))))
 
 (defun sid-string (sid)
   "SID in NT's string form, such as S-1-5-18."
-  (format nil "S-1-~D~{-~D~}" (sid-authority sid) (coerce (sid-subauthorities sid) 'list)))
+  (format nil "S-1-~D~{-~D~}" (sid/authority sid) (coerce (sid/subauthorities sid) 'list)))
 
 (defun parse-sid (string)
   "The SID STRING names: NT's string form (S-1-5-32-544) or a well-known abbreviation (SY, BA, BU,
@@ -174,7 +176,7 @@ WD, CO, AU)."
     (:inherited . #x10) (:successful-access . #x40) (:failed-access . #x80))
   "Inheritance and audit flag keywords paired with their NT ACE header bits.")
 
-(defstruct (ace (:constructor build-ace (type mask sid flags)) (:copier nil))
+(defstruct (ace (:conc-name ace/) (:predicate ace?) (:constructor build-ace (type mask sid flags)) (:copier nil))
   "One allow, deny or audit rule associating a rights mask and flags with a SID."
   (type :allow :read-only t)            ; :ALLOW, :DENY or :AUDIT
   (mask 0 :read-only t)
@@ -188,7 +190,7 @@ string), FLAGS from *ACE-FLAGS*."
   (dolist (f flags) (unless (assoc f *ace-flags*) (error "Not an ACE flag: ~S" f)))
   (build-ace type (access-mask rights) (if (stringp sid) (parse-sid sid) sid) flags))
 
-(defstruct (acl (:constructor build-acl (aces)) (:copier nil))
+(defstruct (acl (:conc-name acl/) (:predicate acl?) (:constructor build-acl (aces)) (:copier nil))
   "Ordered sequence of access control entries consulted when checking or auditing access."
   (aces '() :read-only t))
 
@@ -196,23 +198,24 @@ string), FLAGS from *ACE-FLAGS*."
   "An ACL of ACES.  A DACL (KIND :DACL) holds allow and deny ACEs, stored denies first, each in the
 order given; a SACL (:SACL) holds audit ACEs."
   (dolist (ace aces)
-    (unless (ace-p ace) (error "Not an ACE: ~S" ace))
-    (unless (if (eq kind :sacl) (eq (ace-type ace) :audit) (member (ace-type ace) '(:allow :deny)))
-      (error "A ~A cannot hold an ~(~A~) ACE" kind (ace-type ace))))
+    (unless (ace? ace) (error "Not an ACE: ~S" ace))
+    (unless (if (eq kind :sacl) (eq (ace/type ace) :audit) (member (ace/type ace) '(:allow :deny)))
+      (error "A ~A cannot hold an ~(~A~) ACE" kind (ace/type ace))))
   (build-acl (if (eq kind :sacl)
                  (copy-list aces)
-                 (append (remove :allow aces :key #'ace-type) (remove :deny aces :key #'ace-type)))))
+                 (append (remove :allow aces :key #'ace/type) (remove :deny aces :key #'ace/type)))))
 
-(defstruct (security-descriptor (:constructor make-security-descriptor (owner group dacl sacl)) (:copier nil))
+(defstruct (security-descriptor (:conc-name security-descriptor/) (:predicate security-descriptor?)
+                                (:constructor make-security-descriptor (owner group dacl sacl)) (:copier nil))
   "Object ownership, group, discretionary access rules and system audit rules."
   (owner nil)                           ; a SID, or NIL
-  (group nil)                           ; a SID, or NIL
+  (group nil :read-only t)                           ; a SID, or NIL
   (dacl nil)                            ; an ACL, or :NULL for a NULL DACL (everything allowed)
-  (sacl nil))                           ; an ACL, or NIL
+  (sacl nil :read-only t))                           ; an ACL, or NIL
 
 (defun as-acl (value kind)
   "Return an existing ACL unchanged or build one of KIND from a list of ACEs."
-  (cond ((acl-p value) value)
+  (cond ((acl? value) value)
         ((listp value) (make-acl value :kind kind))
         (t (error "Not an ACL: ~S" value))))
 
@@ -241,7 +244,8 @@ Administrators, nothing for anyone else."
 
 ;;; Security contexts (the token of a thread or a session)
 
-(defstruct (security-context (:constructor build-security-context (user groups privileges)) (:copier nil))
+(defstruct (security-context (:conc-name security-context/) (:predicate security-context?)
+                             (:constructor build-security-context (user groups privileges)) (:copier nil))
   "User and group identities, privileges and handle state used for access checks."
   (user nil :read-only t)
   (groups '() :read-only t)             ; SIDs, Everyone included
@@ -256,10 +260,10 @@ always among its groups."
                             (if (find *everyone-sid* groups :test #'sid=) groups (cons *everyone-sid* groups))
                             privileges)))
 
-(defun context-has-sid-p (context sid)
+(defun context-has-sid? (context sid)
   "Return true if SID identifies CONTEXT's user or one of its groups."
-  (or (and (security-context-user context) (sid= sid (security-context-user context)))
-      (and (find sid (security-context-groups context) :test #'sid=) t)))
+  (or (and (security-context/user context) (sid= sid (security-context/user context)))
+      (and (find sid (security-context/groups context) :test #'sid=) t)))
 
 ;;; The access check
 
@@ -270,14 +274,14 @@ mask asked for, the mask granted, :SUCCESS or :FAILURE, and the object.")
 (defun audit (sd context desired granted ok object mapping)
   "Call *AUDIT-HOOK* for each applicable SACL entry matching CONTEXT, the requested rights and the
 access outcome."
-  (let ((sacl (security-descriptor-sacl sd)))
+  (let ((sacl (security-descriptor/sacl sd)))
     (when (and sacl *audit-hook*)
-      (dolist (ace (acl-aces sacl))
-        (when (and (not (member :inherit-only (ace-flags ace)))
-                   (context-has-sid-p context (ace-sid ace))
-                   (logtest desired (map-generic-rights (ace-mask ace) mapping))
-                   (member (if ok :successful-access :failed-access) (ace-flags ace)))
-          (funcall *audit-hook* (ace-sid ace) desired granted (if ok :success :failure) object))))))
+      (dolist (ace (acl/aces sacl))
+        (when (and (not (member :inherit-only (ace/flags ace)))
+                   (context-has-sid? context (ace/sid ace))
+                   (logtest desired (map-generic-rights (ace/mask ace) mapping))
+                   (member (if ok :successful-access :failed-access) (ace/flags ace)))
+          (funcall *audit-hook* (ace/sid ace) desired granted (if ok :success :failure) object))))))
 
 (defun access-check (sd context desired &key (mapping *file-generic-mapping*) object)
   "Whether CONTEXT may have the rights DESIRED (as ACCESS-MASK takes them) on an object protected
@@ -287,19 +291,19 @@ allowed.  The owner always has READ-CONTROL and WRITE-DAC."
   (let* ((desired (map-generic-rights (access-mask desired) mapping))
          (maximum (logtest desired +maximum-allowed+))
          (desired (logand desired (lognot +maximum-allowed+)))
-         (everything (logior (generic-mapping-all mapping) +standard-rights-all+))
-         (owner (security-descriptor-owner sd))
-         (dacl (security-descriptor-dacl sd))
+         (everything (logior (generic-mapping/all mapping) +standard-rights-all+))
+         (owner (security-descriptor/owner sd))
+         (dacl (security-descriptor/dacl sd))
          (granted 0)
          (ok
            (block check
              ;; the SACL is reached only through a privilege
              (when (logtest desired +access-system-security+)
-               (unless (member :security (security-context-privileges context)) (return-from check nil))
+               (unless (member :security (security-context/privileges context)) (return-from check nil))
                (setf granted +access-system-security+))
              (let ((wanted (logand desired (lognot +access-system-security+))))
                ;; the owner's rights, which no ACE takes away
-               (when (and owner (context-has-sid-p context owner))
+               (when (and owner (context-has-sid? context owner))
                  (setf granted (logior granted (if maximum
                                                    (logior +read-control+ +write-dac+)
                                                    (logand wanted (logior +read-control+ +write-dac+))))))
@@ -310,11 +314,11 @@ allowed.  The owner always has READ-CONTROL and WRITE-DAC."
                      (denied 0) (allowed 0))
                  ;; two passes: every deny ACE, then every allow ACE, whatever the list's order
                  (dolist (type '(:deny :allow))
-                   (dolist (ace (acl-aces dacl))
-                     (when (and (eq (ace-type ace) type)
-                                (not (member :inherit-only (ace-flags ace)))
-                                (context-has-sid-p context (ace-sid ace)))
-                       (let ((mask (map-generic-rights (ace-mask ace) mapping)))
+                   (dolist (ace (acl/aces dacl))
+                     (when (and (eq (ace/type ace) type)
+                                (not (member :inherit-only (ace/flags ace)))
+                                (context-has-sid? context (ace/sid ace)))
+                       (let ((mask (map-generic-rights (ace/mask ace) mapping)))
                          (if (eq type :deny)
                              (progn (when (and (not maximum) (logtest remaining mask)) (return-from check nil))
                                     (setf denied (logior denied mask)))
@@ -339,7 +343,7 @@ allowed.  The owner always has READ-CONTROL and WRITE-DAC."
 ;;; Capabilities
 
 (defstruct (capability (:constructor make-capability (target rights parent transferable))
-                       (:conc-name capability-slot-) (:copier nil))
+                       (:conc-name capability/) (:predicate capability?) (:copier nil))
   "Reference granting specific rights to a target, subject to revocation through its parent chain."
   (target nil :read-only t)             ; the object: reached only through CAPABILITY-OBJECT
   (rights 0 :read-only t)
@@ -349,21 +353,21 @@ allowed.  The owner always has READ-CONTROL and WRITE-DAC."
 
 (defun capability-rights (capability)
   "Return the granted rights mask without checking for revocation."
-  (capability-slot-rights capability))
+  (capability/rights capability))
 (defun capability-transferable (capability)
   "Return CAPABILITY's transfer flag without checking whether it is still valid."
-  (capability-slot-transferable capability))
+  (capability/transferable capability))
 
 (defmethod print-object ((capability capability) stream)
   "Show the rights mask and revocation status without printing the target object."
   (print-unreadable-object (capability stream :type t :identity t)
-    (format stream "#x~X~:[~; revoked~]" (capability-rights capability) (not (capability-valid-p capability)))))
+    (format stream "#x~X~:[~; revoked~]" (capability-rights capability) (not (capability-valid? capability)))))
 
-(defun capability-valid-p (capability)
+(defun capability-valid? (capability)
   "Whether neither CAPABILITY nor any capability it derives from has been revoked."
   (let next ((c capability))
     (or (null c)
-        (and (not (capability-slot-revoked c)) (next (capability-slot-parent c))))))
+        (and (not (capability/revoked c)) (next (capability/parent c))))))
 
 (defun open-object (object sd context desired &key (mapping *file-generic-mapping*) (transferable t))
   "A capability for OBJECT with the rights the access check grants CONTEXT for DESIRED; an
@@ -377,34 +381,34 @@ ACCESS-DENIED error if it grants none."
   "CAPABILITY's object, if CAPABILITY is valid and holds every right in RIGHTS; otherwise an
 ACCESS-DENIED error.  This is how code reaches an object it holds a capability for."
   (let ((mask (access-mask rights)))
-    (unless (capability-p capability)
+    (unless (capability? capability)
       (error 'access-denied :desired mask :reason "not a capability"))
-    (unless (capability-valid-p capability)
-      (error 'access-denied :object (capability-slot-target capability) :desired mask :reason "revoked"))
+    (unless (capability-valid? capability)
+      (error 'access-denied :object (capability/target capability) :desired mask :reason "revoked"))
     (unless (zerop (logand mask (lognot (capability-rights capability))))
-      (error 'access-denied :object (capability-slot-target capability) :desired mask
+      (error 'access-denied :object (capability/target capability) :desired mask
                             :reason (format nil "the capability holds #x~X" (capability-rights capability))))
-    (capability-slot-target capability)))
+    (capability/target capability)))
 
 (defun attenuate-capability (capability rights &key (transferable (capability-transferable capability)))
   "A capability derived from CAPABILITY, with RIGHTS, which must all be CAPABILITY's: asking for one
 it lacks is an ACCESS-DENIED error.  It cannot be transferable unless CAPABILITY is.  Revoking
 CAPABILITY revokes it too."
   (let ((mask (access-mask rights)))
-    (unless (capability-valid-p capability)
-      (error 'access-denied :object (capability-slot-target capability) :desired mask :reason "revoked"))
+    (unless (capability-valid? capability)
+      (error 'access-denied :object (capability/target capability) :desired mask :reason "revoked"))
     (unless (zerop (logand mask (lognot (capability-rights capability))))
-      (error 'access-denied :object (capability-slot-target capability) :desired mask
+      (error 'access-denied :object (capability/target capability) :desired mask
                             :reason "a derived capability cannot hold rights its parent lacks"))
     (when (and transferable (not (capability-transferable capability)))
-      (error 'access-denied :object (capability-slot-target capability) :desired mask
+      (error 'access-denied :object (capability/target capability) :desired mask
                             :reason "a derived capability cannot be transferable when its parent is not"))
-    (make-capability (capability-slot-target capability) (logand mask (capability-rights capability))
+    (make-capability (capability/target capability) (logand mask (capability-rights capability))
                       capability (and transferable t))))
 
 (defun revoke-capability (capability)
   "Revokes CAPABILITY and every capability derived from it."
-  (setf (capability-slot-revoked capability) t)
+  (setf (capability/revoked capability) t)
   nil)
 
 ;;; Handle tables
@@ -417,19 +421,19 @@ CAPABILITY revokes it too."
 without validating the generation."
   (let* ((index (logand handle (1- (ash 1 +handle-index-bits+))))
          (generation (ash handle (- +handle-index-bits+)))
-         (table (security-context-handles context))
+         (table (security-context/handles context))
          (entry (and (< index (length table)) (aref table index))))
     (values entry index generation)))
 
 (defun context-add-capability (context capability)
   "Puts CAPABILITY in CONTEXT's handle table; returns its handle."
-  (let* ((table (security-context-handles context))
+  (let* ((table (security-context/handles context))
          (index (or (position-if (lambda (e) (or (null e) (null (car e)))) table)
                     (let* ((n (length table))
                            (bigger (make-array (* 2 n) :initial-element nil)))
                       (replace bigger table)
                       (setf table bigger
-                            (security-context-handles context) table)
+                            (security-context/handles context) table)
                       n)))
          (generation (let ((old (aref table index))) (if old (1+ (cdr old)) 0))))
     (setf (aref table index) (cons capability generation))
@@ -460,7 +464,7 @@ or a slot since reused)."
 given), if that capability is transferable."
   (let ((capability (context-capability from handle)))
     (unless (capability-transferable capability)
-      (error 'access-denied :object (capability-slot-target capability) :desired 0 :reason "not transferable"))
+      (error 'access-denied :object (capability/target capability) :desired 0 :reason "not transferable"))
     (context-add-capability to (if rights (attenuate-capability capability rights) capability))))
 
 ;;; Changing a descriptor, through a capability for the object
@@ -468,7 +472,7 @@ given), if that capability is transferable."
 (defun set-dacl (capability sd dacl)
   "Replaces SD's DACL; CAPABILITY must hold WRITE-DAC."
   (capability-object capability +write-dac+)
-  (setf (security-descriptor-dacl sd) (if (eq dacl :null) :null (as-acl dacl :dacl)))
+  (setf (security-descriptor/dacl sd) (if (eq dacl :null) :null (as-acl dacl :dacl)))
   sd)
 
 (defun set-owner (capability sd context owner)
@@ -476,23 +480,23 @@ given), if that capability is transferable."
 CONTEXT's user or one of its groups unless CONTEXT has the :TAKE-OWNERSHIP privilege."
   (let ((owner (if (stringp owner) (parse-sid owner) owner)))
     (capability-object capability +write-owner+)
-    (unless (or (context-has-sid-p context owner) (member :take-ownership (security-context-privileges context)))
+    (unless (or (context-has-sid? context owner) (member :take-ownership (security-context/privileges context)))
       (error 'access-denied :desired +write-owner+ :reason (format nil "~A is not the caller" (sid-string owner))))
-    (setf (security-descriptor-owner sd) owner)
+    (setf (security-descriptor/owner sd) owner)
     sd))
 
 ;;; NT's self-relative binary form
 
 (defun sid-length (sid)
   "Return the byte count for SID's binary header and subauthorities."
-  (+ 8 (* 4 (length (sid-subauthorities sid)))))
+  (+ 8 (* 4 (length (sid/subauthorities sid)))))
 
 (defun put-sid (v i sid)
   "Write a revision-1 SID at byte I of V, with the authority big-endian and subauthorities
 little-endian."
-  (setf (aref v i) 1 (aref v (+ i 1)) (length (sid-subauthorities sid)))
-  (dotimes (k 6) (setf (aref v (+ i 2 k)) (ldb (byte 8 (* 8 (- 5 k))) (sid-authority sid))))
-  (let ((subauthorities (sid-subauthorities sid)))
+  (setf (aref v i) 1 (aref v (+ i 1)) (length (sid/subauthorities sid)))
+  (dotimes (k 6) (setf (aref v (+ i 2 k)) (ldb (byte 8 (* 8 (- 5 k))) (sid/authority sid))))
+  (let ((subauthorities (sid/subauthorities sid)))
     (dotimes (k (length subauthorities))
       (put-u32 v (+ i 8 (* 4 k)) (aref subauthorities k)))))
 
@@ -507,23 +511,23 @@ little-endian."
 
 (defun acl-length (acl)
   "Compute the encoded byte size of ACL including its header, ACEs and SIDs."
-  (fold-left (lambda (length ace) (+ length 8 (sid-length (ace-sid ace)))) 8 (acl-aces acl)))
+  (fold-left (lambda (length ace) (+ length 8 (sid-length (ace/sid ace)))) 8 (acl/aces acl)))
 
 (defun put-acl (v i acl)
   "Write ACL at byte I of V as a revision-2 NT ACL followed by its encoded entries."
   (setf (aref v i) 2 (aref v (+ i 1)) 0)
   (put-u16 v (+ i 2) (acl-length acl))
-  (put-u16 v (+ i 4) (length (acl-aces acl)))
+  (put-u16 v (+ i 4) (length (acl/aces acl)))
   (put-u16 v (+ i 6) 0)
   (let ((j (+ i 8)))
-    (dolist (ace (acl-aces acl))
-      (let ((size (+ 8 (sid-length (ace-sid ace)))))
-        (setf (aref v j) (ecase (ace-type ace) (:allow 0) (:deny 1) (:audit 2))
+    (dolist (ace (acl/aces acl))
+      (let ((size (+ 8 (sid-length (ace/sid ace)))))
+        (setf (aref v j) (ecase (ace/type ace) (:allow 0) (:deny 1) (:audit 2))
               (aref v (+ j 1)) (fold-left (lambda (bits f) (+ bits (cdr (assoc f *ace-flags*))))
-                                          0 (ace-flags ace)))
+                                          0 (ace/flags ace)))
         (put-u16 v (+ j 2) size)
-        (put-u32 v (+ j 4) (ace-mask ace))
-        (put-sid v (+ j 8) (ace-sid ace))
+        (put-u32 v (+ j 4) (ace/mask ace))
+        (put-sid v (+ j 8) (ace/sid ace))
         (incf j size)))))
 
 (defun get-acl (v i kind)
@@ -542,20 +546,20 @@ little-endian."
 (defun security-descriptor-bytes (sd)
   "SD in NT's self-relative binary form (owner, group, SACL, DACL after the header, as Windows
 writes them)."
-  (let* ((owner (security-descriptor-owner sd)) (group (security-descriptor-group sd))
-         (dacl (security-descriptor-dacl sd)) (sacl (security-descriptor-sacl sd))
+  (let* ((owner (security-descriptor/owner sd)) (group (security-descriptor/group sd))
+         (dacl (security-descriptor/dacl sd)) (sacl (security-descriptor/sacl sd))
          (o 20)
          (g (+ o (if owner (sid-length owner) 0)))
          (s (+ g (if group (sid-length group) 0)))
          (d (+ s (if sacl (acl-length sacl) 0)))
-         (end (+ d (if (acl-p dacl) (acl-length dacl) 0)))
+         (end (+ d (if (acl? dacl) (acl-length dacl) 0)))
          (v (make-array end :element-type '(unsigned-byte 8) :initial-element 0)))
     (setf (aref v 0) 1)
     (put-u16 v 2 (logior #x8000 (if dacl 4 0) (if sacl #x10 0)))
     (when owner (put-u32 v 4 o) (put-sid v o owner))
     (when group (put-u32 v 8 g) (put-sid v g group))
     (when sacl (put-u32 v 12 s) (put-acl v s sacl))
-    (when (acl-p dacl) (put-u32 v 16 d) (put-acl v d dacl))
+    (when (acl? dacl) (put-u32 v 16 d) (put-acl v d dacl))
     v))
 
 (defun parse-security-descriptor (octets &key (start 0))
@@ -577,9 +581,9 @@ writes them)."
           sid make-sid sid= sid-string parse-sid *everyone-sid* *local-system-sid* *administrators-sid* *users-sid*
           *authenticated-users-sid* *creator-owner-sid*
           ace make-ace acl make-acl security-descriptor create-security-descriptor device-security-descriptor
-          security-descriptor-owner security-descriptor-group security-descriptor-dacl security-descriptor-sacl
+          security-descriptor/owner security-descriptor/group security-descriptor/dacl security-descriptor/sacl
           security-context make-security-context access-check *audit-hook* access-denied
-          capability capability-object capability-rights capability-valid-p open-object attenuate-capability
+          capability capability-object capability-rights capability-valid? open-object attenuate-capability
           revoke-capability context-add-capability context-capability close-handle attenuate-handle
           transfer-handle set-dacl set-owner security-descriptor-bytes parse-security-descriptor)
         "COMMON-LISP-USER")

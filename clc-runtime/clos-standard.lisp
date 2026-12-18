@@ -150,7 +150,7 @@
         (when gf
           (dolist (m (%gf-methods gf))
             (let ((spec (first (%method-specializers m))))
-              (when (and (classp spec) (subclassp class spec))
+              (when (and (class? spec) (subclass? class spec))
                 (multiple-value-bind (keys key-p allow) (method-keyword-names (%method-lambda-list m))
                   (declare (ignore key-p))
                   (when allow (return-from valid-initargs t))
@@ -183,9 +183,9 @@
   ;; valid: slot initargs and keys of UPDATE-INSTANCE-FOR-DIFFERENT-CLASS and SHARED-INITIALIZE methods (CLHS 7.1.2)
   (check-initargs new-class initargs '(update-instance-for-different-class shared-initialize))
   (check-wrapper instance)            ; brings an obsolete instance up to date first
-  (unless (eq (and (funcallable-instance-p instance) t) (and (funcallable-class-p new-class) t))
+  (unless (eq (and (funcallable-instance? instance) t) (and (funcallable-class? new-class) t))
     (error "Cannot change ~S to the class ~S." instance new-class))
-  (let ((previous (if (funcallable-instance-p instance) (%make-funcallable-instance) (%make-instance-object 3)))
+  (let ((previous (if (funcallable-instance? instance) (%make-funcallable-instance) (%make-instance-object 3)))
         (new (allocate-instance new-class)))
     ;; PREVIOUS keeps the old class and slots, INSTANCE takes the new ones
     (%set-instance-class previous (%instance-class instance))
@@ -337,7 +337,7 @@
 (defmethod print-object ((object method) stream)
   "Show the owning function name if known, the qualifiers and the specializer names."
   (print-unreadable-object (object stream :type t)
-    (let ((gf (and (standard-method-p object) (%method-generic-function object))))
+    (let ((gf (and (standard-method? object) (%method-generic-function object))))
       (format stream "~S ~{~S ~}~S"
               (and gf (%gf-name gf))
               (method-qualifiers object)
@@ -359,24 +359,24 @@
     (prin1 (%mc-name object) stream))
   object)
 
-(defun standard-method-p (x)
+(defun standard-method? (x)
   "Test whether X belongs to STANDARD-METHOD or one of its subclasses."
-  (and (std-instance-p x) (subclassp (%object-ref x 0) (gethash 'standard-method *classes*))))
+  (and (std-instance? x) (subclass? (%object-ref x 0) (gethash 'standard-method *classes*))))
 
 (defun print-standard-object (x stream)
   "Delegate printing X on STREAM to the PRINT-OBJECT generic function."
   (print-object x stream))
 
-(defun print-object-method-p (x)
+(defun print-object-method? (x)
   "Look for a nondefault class-specialized printer for X without reentering default printing."
   ;; whether a PRINT-OBJECT method more specific than the defaults applies to the structure X
   (let ((gf (find-generic-function 'print-object)))
     (and gf (not (eq x *default-printing*))
          (some (lambda (m)
                  (let ((s (first (%method-specializers m))))
-                   (and (classp s)
+                   (and (class? s)
                         (not (member (%class-name s) '(t standard-object structure-object condition)))
-                        (instance-of-class-p x s))))
+                        (instance-of-class? x s))))
                (%gf-methods gf)))))
 
 ;;; ---- WITH-SLOTS, WITH-ACCESSORS

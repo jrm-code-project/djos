@@ -16,22 +16,24 @@
 (defconstant char-code-limit #x110000
   "One greater than the highest character code accepted by CODE-CHAR.")
 
-(defstruct (array-header (:constructor make-array-header (data dimensions fill-pointer element-type adjustable displaced-to displaced-offset)))
+(defstruct (array-header (:conc-name array-header/) (:predicate array-header?)
+                         (:constructor make-array-header (data dimensions fill-pointer element-type adjustable displaced-to displaced-offset)))
   "Array header describing backing storage, shape, element type, fill pointer and displacement."
-  data dimensions fill-pointer element-type adjustable displaced-to displaced-offset)
+  data dimensions fill-pointer (element-type nil :read-only t) (adjustable nil :read-only t)
+  displaced-to displaced-offset)
 
 (defun simple-vector-p (x)
   "Test for a native simple vector of element type T."
   (widetag-is x #.(djos-constants:widetag :simple-vector)))
-(defun simple-base-string-p (x)
+(defun simple-base-string? (x)
   "Test for a native string with one byte per character."
   (widetag-is x #.(djos-constants:widetag :simple-base-string)))
-(defun simple-character-string-p (x)
+(defun simple-character-string? (x)
   "Test for a native string with one word per character."
   (widetag-is x #.(djos-constants:widetag :simple-character-string)))
-(defun simple-string-representation-p (x)
+(defun simple-string-representation? (x)
   "Recognize either native string representation, excluding array headers."
-  (or (simple-base-string-p x) (simple-character-string-p x)))
+  (or (simple-base-string? x) (simple-character-string? x)))
 
 (defun make-character-string (n)
   "Allocate a full-width string of N characters initialized to character code zero."
@@ -43,34 +45,34 @@
   (if (eq element-type 'base-char) (%make-string n) (make-character-string n)))
 (defun arrayp (x)
   "Recognize native vectors, native strings and arrays represented by headers."
-  (or (simple-vector-p x) (simple-string-representation-p x) (array-header-p x)))
-(defun rank-one-p (x)
+  (or (simple-vector-p x) (simple-string-representation? x) (array-header? x)))
+(defun rank-one? (x)
   "Test whether the dimensions in array header X specify exactly one axis."
-  (let ((d (array-header-dimensions x))) (and (consp d) (null (cdr d)))))
+  (let ((d (array-header/dimensions x))) (and (consp d) (null (cdr d)))))
 (defun vectorp (x)
   "Test whether X is an array of rank one, including strings and bit vectors."
-  (or (simple-vector-p x) (simple-string-representation-p x) (and (array-header-p x) (rank-one-p x))))
+  (or (simple-vector-p x) (simple-string-representation? x) (and (array-header? x) (rank-one? x))))
 (defun stringp (x)
   "Test for a native string or a rank-one array with a character element type."
-  (or (simple-string-representation-p x)
-      (and (array-header-p x) (rank-one-p x) (character-type-p (array-header-element-type x)))))
+  (or (simple-string-representation? x)
+      (and (array-header? x) (rank-one? x) (character-type? (array-header/element-type x)))))
 (defun simple-string-p (x)
   "Test for a string without displacement, adjustability or a fill pointer."
-  (or (simple-string-representation-p x) (and (stringp x) (array-simple-p x))))
+  (or (simple-string-representation? x) (and (stringp x) (array-simple? x))))
 (defun bit-vector-p (x)
   "Test whether X is a vector with upgraded element type BIT."
   (and (vectorp x) (eq (array-element-type x) 'bit)))
 (defun simple-bit-vector-p (x)
   "Test for a bit vector without displacement, adjustability or a fill pointer."
-  (and (bit-vector-p x) (array-header-p x) (array-simple-p x)))
+  (and (bit-vector-p x) (array-header? x) (array-simple? x)))
 
-(defun character-type-p (type)
+(defun character-type? (type)
   "Recognize the character type names used for string elements."
   (member type '(character base-char standard-char extended-char)))
 
-(defun array-simple-p (a)
+(defun array-simple? (a)
   "Check header A for the absence of a fill pointer, adjustability and displacement."
-  (and (null (array-header-fill-pointer a)) (null (array-header-adjustable a)) (null (array-header-displaced-to a))))
+  (and (null (array-header/fill-pointer a)) (null (array-header/adjustable a)) (null (array-header/displaced-to a))))
 
 (defun upgrade-element-type (type)
   "Choose a storage element type for TYPE, even during bootstrap before SUBTYPEP is available."
@@ -115,22 +117,22 @@
         (dotimes (i n) (%svset v i initial-element))
         v))))
 
-(defun octets-p (x)
+(defun octets? (x)
   "Identify the packed byte storage underlying an octet array."
   (widetag-is x #.(djos-constants:widetag :simple-array-unsigned-byte-8)))
 
 (defun %string-data (v)
   "The simple string holding V's characters index for index, if V is a simple string or a character
 array that is not displaced; NIL otherwise."
-  (cond ((simple-string-representation-p v) v)
-        ((and (array-header-p v) (null (array-header-displaced-to v)) (simple-string-representation-p (array-header-data v))) (array-header-data v))
+  (cond ((simple-string-representation? v) v)
+        ((and (array-header? v) (null (array-header/displaced-to v)) (simple-string-representation? (array-header/data v))) (array-header/data v))
         (t nil)))
 
 (defun %octet-data (v)
   "The octet vector holding V's elements index for index, if V is an (UNSIGNED-BYTE 8) array that is not
 displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip AREF's general path."
-  (and (array-header-p v) (null (array-header-displaced-to v))
-       (let ((data (array-header-data v))) (and (octets-p data) data))))
+  (and (array-header? v) (null (array-header/displaced-to v))
+       (let ((data (array-header/data v))) (and (octets? data) data))))
 
 (defun default-array-element (type)
   "Choose character code zero, numeric zero or NIL for uninitialized elements of TYPE."
@@ -175,9 +177,9 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
 
 (defun array-dimensions (a)
   "Return a fresh list of axis sizes, ignoring any fill pointer."
-  (cond ((array-header-p a) (copy-list (array-header-dimensions a)))
+  (cond ((array-header? a) (copy-list (array-header/dimensions a)))
         ((simple-vector-p a) (list (%vector-length a)))
-        ((simple-string-representation-p a) (list (%string-length a)))
+        ((simple-string-representation? a) (list (%string-length a)))
         (t (check-array a))))
 (defun array-dimension (a axis)
   "Return the size of the zero-based AXIS of A."
@@ -190,32 +192,32 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
   (let ((n 1)) (dolist (d (array-dimensions a) n) (setq n (* n d)))))
 (defun array-element-type (a)
   "Return the upgraded element type represented by A."
-  (cond ((array-header-p a) (array-header-element-type a))
-        ((simple-base-string-p a) 'base-char)
-        ((simple-character-string-p a) 'character)
+  (cond ((array-header? a) (array-header/element-type a))
+        ((simple-base-string? a) 'base-char)
+        ((simple-character-string? a) 'character)
         ((simple-vector-p a) t)
         (t (check-array a))))
 (defun adjustable-array-p (a)
   "Test whether ADJUST-ARRAY can change A in place."
-  (check-array a) (and (array-header-p a) (array-header-adjustable a) t))
+  (check-array a) (and (array-header? a) (array-header/adjustable a) t))
 (defun array-has-fill-pointer-p (a)
   "Test whether A has a fill pointer, including one currently set to zero."
-  (check-array a) (and (array-header-p a) (array-header-fill-pointer a) t))
+  (check-array a) (and (array-header? a) (array-header/fill-pointer a) t))
 (defun array-displacement (a)
   "Return the immediate backing array and index offset, or NIL and zero for independent storage."
   (check-array a)
-  (if (and (array-header-p a) (array-header-displaced-to a))
-      (values (array-header-displaced-to a) (array-header-displaced-offset a))
+  (if (and (array-header? a) (array-header/displaced-to a))
+      (values (array-header/displaced-to a) (array-header/displaced-offset a))
       (values nil 0)))
 (defun fill-pointer (v)
   "Return the active length of V, signaling a type error if V lacks a fill pointer."
   (if (array-has-fill-pointer-p v)
-      (array-header-fill-pointer v)
+      (array-header/fill-pointer v)
       (error 'type-error :datum v :expected-type '(and vector (satisfies array-has-fill-pointer-p)))))
 (defun (setf fill-pointer) (value v)
   "Set the existing fill pointer of V to VALUE without resizing its storage."
   (fill-pointer v)
-  (setf (array-header-fill-pointer v) value))
+  (setf (array-header/fill-pointer v) value))
 
 (defun array-in-bounds-p (a &rest subscripts)
   "Test whether SUBSCRIPTS supply one in-range integer for each dimension of A."
@@ -238,24 +240,24 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
 (defun row-major-aref (a index)
   "Read A at the linear row-major INDEX, following any displacement offsets."
   (cond ((simple-vector-p a) (svref a index))
-        ((simple-string-representation-p a) (schar a index))
-        ((array-header-p a)
-         (if (array-header-displaced-to a)
-             (row-major-aref (array-header-displaced-to a) (+ index (array-header-displaced-offset a)))
-             (let ((data (array-header-data a)))
+        ((simple-string-representation? a) (schar a index))
+        ((array-header? a)
+         (if (array-header/displaced-to a)
+             (row-major-aref (array-header/displaced-to a) (+ index (array-header/displaced-offset a)))
+             (let ((data (array-header/data a)))
                (cond ((simple-vector-p data) (svref data index))
-                     ((octets-p data) (%octet-ref data index))
+                     ((octets? data) (%octet-ref data index))
                      (t (schar data index))))))
         (t (check-array a))))
 
 (defun check-element (a value)
   "Return VALUE if it satisfies the element type recorded in header A, or signal a type error."
-  (let ((type (array-header-element-type a)))
+  (let ((type (array-header/element-type a)))
     (unless (or (eq type t)
                 (case type
                   (character (characterp value))
                   (bit (or (eql value 0) (eql value 1)))
-                  (fixnum (fixnump value))
+                  (fixnum (fixnum? value))
                   (t (typep value type))))
       (error 'type-error :datum value :expected-type type))
     value))
@@ -263,14 +265,14 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
 (defun (setf row-major-aref) (value a index)
   "Store VALUE at linear INDEX through any displacement chain and return VALUE."
   (cond ((simple-vector-p a) (%svset a index value))
-        ((simple-string-representation-p a) (%set-schar a index value))
-        ((array-header-p a)
+        ((simple-string-representation? a) (%set-schar a index value))
+        ((array-header? a)
          (check-element a value)
-         (if (array-header-displaced-to a)
-             (setf (row-major-aref (array-header-displaced-to a) (+ index (array-header-displaced-offset a))) value)
-             (let ((data (array-header-data a)))
+         (if (array-header/displaced-to a)
+             (setf (row-major-aref (array-header/displaced-to a) (+ index (array-header/displaced-offset a))) value)
+             (let ((data (array-header/data a)))
                (cond ((simple-vector-p data) (%svset data index value))
-                     ((octets-p data) (%octet-set data index value))
+                     ((octets? data) (%octet-set data index value))
                      (t (%set-schar data index value))))))
         (t (check-array a)))
   value)
@@ -281,12 +283,12 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
   ;; (UNSIGNED-BYTE 8) array is an ARRAY-HEADER whose data is an octet vector); anything else, the general path
   (if (and i-p (null more))
       (cond ((simple-vector-p a) (svref a i))
-            ((simple-string-representation-p a) (schar a i))
-            ((and (array-header-p a) (null (array-header-displaced-to a)))
-             (let ((dims (array-header-dimensions a)))
+            ((simple-string-representation? a) (schar a i))
+            ((and (array-header? a) (null (array-header/displaced-to a)))
+             (let ((dims (array-header/dimensions a)))
                (if (and (consp dims) (null (cdr dims)) (integerp i) (>= i 0) (< i (car dims)))
-                   (let ((data (array-header-data a)))
-                     (cond ((octets-p data) (%octet-ref data i))
+                   (let ((data (array-header/data a)))
+                     (cond ((octets? data) (%octet-ref data i))
                            ((simple-vector-p data) (svref data i))
                            (t (schar data i))))
                    (row-major-aref a (array-row-major-index a i)))))
@@ -299,22 +301,22 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
   (let ((one (and i-p (null more))))
     (cond ((and one (simple-vector-p a) (integerp i) (>= i 0) (< i (%vector-length a)))
            (%svset a i value) value)
-          ((and one (simple-string-representation-p a) (integerp i) (>= i 0) (< i (%string-length a)))
+          ((and one (simple-string-representation? a) (integerp i) (>= i 0) (< i (%string-length a)))
            (%set-schar a i value) value)
-          ((and one (array-header-p a) (null (array-header-displaced-to a)))
-           (let ((dims (array-header-dimensions a)) (data (array-header-data a)))
+          ((and one (array-header? a) (null (array-header/displaced-to a)))
+           (let ((dims (array-header/dimensions a)) (data (array-header/data a)))
              (cond ((not (and (consp dims) (null (cdr dims)) (integerp i) (>= i 0) (< i (car dims))))
                     (setf (row-major-aref a (array-row-major-index a i)) value))
-                   ((octets-p data) (%octet-set data i value) value)
-                   ((and (eq (array-header-element-type a) t) (simple-vector-p data)) (%svset data i value) value)
-                   ((and (characterp value) (eq (array-header-element-type a) 'character) (simple-character-string-p data))
+                   ((octets? data) (%octet-set data i value) value)
+                   ((and (eq (array-header/element-type a) t) (simple-vector-p data)) (%svset data i value) value)
+                   ((and (characterp value) (eq (array-header/element-type a) 'character) (simple-character-string? data))
                     (%set-schar data i value) value)
                    (t (setf (row-major-aref a i) value)))))
           (t (setf (row-major-aref a (apply #'array-row-major-index a (if i-p (cons i more) '()))) value)))))
 
 (defun char (s i)
   "Read the character at zero-based index I of S, including beyond its active length."
-  (if (simple-string-representation-p s) (schar s i) (aref s i)))
+  (if (simple-string-representation? s) (schar s i) (aref s i)))
 (defun (setf char) (c s i)
   "Store C at character index I of S using array indexing."
   (setf (aref s i) c))
@@ -346,18 +348,18 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
   "Append X at the fill pointer and return its former index, or NIL if V is full."
   (let ((fp (fill-pointer v)))
     (if (< fp (array-dimension v 0))
-        (progn (setf (row-major-aref v fp) x) (setf (array-header-fill-pointer v) (+ fp 1)) fp)
+        (progn (setf (row-major-aref v fp) x) (setf (array-header/fill-pointer v) (+ fp 1)) fp)
         nil)))
 
 (defun vector-push-extend (x v &optional (extension 16))
   "Append X and return its index, growing a full adjustable V by at least EXTENSION slots."
-  (if (and (array-header-p v) (array-header-fill-pointer v) (null (array-header-displaced-to v)))
+  (if (and (array-header? v) (array-header/fill-pointer v) (null (array-header/displaced-to v)))
       ;; the usual case, read from the header's slots (FILL-POINTER and ARRAY-DIMENSION check and copy)
-      (let ((fp (array-header-fill-pointer v)) (dim (car (array-header-dimensions v))))
+      (let ((fp (array-header/fill-pointer v)) (dim (car (array-header/dimensions v))))
         (when (>= fp dim)
           (adjust-array v (+ dim (max extension dim 1))))
         (setf (aref v fp) x)
-        (setf (array-header-fill-pointer v) (+ fp 1))
+        (setf (array-header/fill-pointer v) (+ fp 1))
         fp)
       (vector-push-extend-general x v extension)))
 
@@ -367,14 +369,14 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
     (when (>= fp (array-dimension v 0))
       (adjust-array v (+ (array-dimension v 0) (max extension (array-dimension v 0) 1))))
     (setf (row-major-aref v fp) x)
-    (setf (array-header-fill-pointer v) (+ fp 1))
+    (setf (array-header/fill-pointer v) (+ fp 1))
     fp))
 
 (defun vector-pop (v)
   "Decrement the fill pointer and return the last active element, or signal an error if V is empty."
   (let ((fp (fill-pointer v)))
     (when (= fp 0) (error "Vector ~S has no elements to pop." v))
-    (setf (array-header-fill-pointer v) (- fp 1))
+    (setf (array-header/fill-pointer v) (- fp 1))
     (row-major-aref v (- fp 1))))
 
 (defun adjust-array (array dimensions &key (element-type (array-element-type array))
@@ -406,16 +408,16 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
                     ((array-has-fill-pointer-p array) (min (fill-pointer array) (first dims)))
                     (t nil))))
       ;; only an actually adjustable array changes in place; otherwise the result is new
-      (if (and (array-header-p array) (array-header-adjustable array))
+      (if (and (array-header? array) (array-header/adjustable array))
           (progn
-            (setf (array-header-data array) (if (array-header-p new) (array-header-data new) new)
-                  (array-header-dimensions array) dims
-                  (array-header-fill-pointer array) fp
-                  (array-header-displaced-to array) (and (array-header-p new) (array-header-displaced-to new))
-                  (array-header-displaced-offset array) (if (array-header-p new) (array-header-displaced-offset new) 0))
+            (setf (array-header/data array) (if (array-header? new) (array-header/data new) new)
+                  (array-header/dimensions array) dims
+                  (array-header/fill-pointer array) fp
+                  (array-header/displaced-to array) (and (array-header? new) (array-header/displaced-to new))
+                  (array-header/displaced-offset array) (if (array-header? new) (array-header/displaced-offset new) 0))
             array)
           (if fp
-              (make-array-header (if (array-header-p new) (array-header-data new) new) dims fp (upgrade-element-type element-type) nil
-                                  (and (array-header-p new) (array-header-displaced-to new))
-                                  (if (array-header-p new) (array-header-displaced-offset new) 0))
+              (make-array-header (if (array-header? new) (array-header/data new) new) dims fp (upgrade-element-type element-type) nil
+                                  (and (array-header? new) (array-header/displaced-to new))
+                                  (if (array-header? new) (array-header/displaced-offset new) 0))
               new)))))

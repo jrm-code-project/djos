@@ -6,12 +6,12 @@
 
 ;;; ---- dispatch
 
-(defun applicable-p (method arguments)
+(defun applicable? (method arguments)
   "Check that ARGUMENTS supplies a matching argument for every method specializer."
   (let ((args arguments))
     (dolist (s (%method-specializers method) t)
       (when (null args) (return nil))
-      (unless (specializer-matches-p s (pop args)) (return nil)))))
+      (unless (specializer-matches? s (pop args)) (return nil)))))
 
 (defun precedence-positions (gf a b)
   "Return GF's comparison order or the shared specializer positions from left to right."
@@ -21,7 +21,7 @@
                     (nreverse positions))
           (push i positions)))))
 
-(defun more-specific-p (gf a b classes)
+(defun more-specific? (gf a b classes)
   "Decide whether A precedes B using argument order, EQL priority and class precedence."
   ;; whether method A precedes method B for arguments of CLASSES: left to right, or in the
   ;; argument precedence order
@@ -29,18 +29,18 @@
     (dolist (i (precedence-positions gf a b) nil)
       (let ((sa (nth i sas)) (sb (nth i sbs)))
         (unless (eq sa sb)
-          (return (cond ((eql-specializer-p sa) t)
-                        ((eql-specializer-p sb) nil)
+          (return (cond ((eql-specializer? sa) t)
+                        ((eql-specializer? sb) nil)
                         (t (let ((cpl (provisional-class-precedence-list (nth i classes))))
                              (< (position sa cpl) (position sb cpl)))))))))))
 
 (defun sort-methods (gf methods classes)
   "Stably sort a copy of METHODS by specificity for CLASSES."
-  (stable-sort (copy-list methods) (lambda (a b) (more-specific-p gf a b classes))))
+  (stable-sort (copy-list methods) (lambda (a b) (more-specific? gf a b classes))))
 
 (defun applicable-methods-for-arguments (gf arguments)
   "Return GF's applicable methods for ARGUMENTS, most specific first."
-  (sort-methods gf (remove-if-not (lambda (m) (applicable-p m arguments)) (%gf-methods gf))
+  (sort-methods gf (remove-if-not (lambda (m) (applicable? m arguments)) (%gf-methods gf))
                  (mapcar #'class-of arguments)))
 
 (defun applicable-methods-for-classes (gf classes)
@@ -51,11 +51,11 @@
       (let ((applicable t))
         (do ((ss (%method-specializers m) (cdr ss)) (cs classes (cdr cs))) ((or (endp ss) (endp cs)))
           (let ((s (car ss)) (c (car cs)))
-            (cond ((eql-specializer-p s)
-                   (when (instance-of-class-p (%eql-specializer-object s) c)
+            (cond ((eql-specializer? s)
+                   (when (instance-of-class? (%eql-specializer-object s) c)
                      (return-from applicable-methods-for-classes (values '() nil)))
                    (setq applicable nil))
-                  ((not (subclassp c s)) (setq applicable nil)))))
+                  ((not (subclass? c s)) (setq applicable nil)))))
         (when applicable (push m methods))))
     (values (sort-methods gf (nreverse methods) classes) t)))
 
@@ -66,7 +66,7 @@
     (dotimes (i (gf-specialized-count gf) (nreverse key))
       (when (null args) (return (nreverse key)))
       (let ((arg (pop args)))
-        (push (if (eql-specialized-p gf i arg) (list arg) (class-of arg)) key)))))
+        (push (if (eql-specialized? gf i arg) (list arg) (class-of arg)) key)))))
 
 (defun gf-specialized-count (gf)
   "Return the largest specializer count among GF's methods, or zero for none."
@@ -74,11 +74,11 @@
     (dolist (m (%gf-methods gf) n)
       (setq n (max n (length (%method-specializers m)))))))
 
-(defun eql-specialized-p (gf position arg)
+(defun eql-specialized? (gf position arg)
   "Test whether GF has an EQL specializer matching ARG at zero-based POSITION."
   (dolist (m (%gf-methods gf) nil)
     (let ((s (nth position (%method-specializers m))))
-      (when (and (eql-specializer-p s) (eql (%eql-specializer-object s) arg)) (return t)))))
+      (when (and (eql-specializer? s) (eql (%eql-specializer-object s) arg)) (return t)))))
 
 (defun check-gf-arity (gf arguments)
   "Signal a program error for argument counts outside GF's lambda-list bounds."
@@ -105,7 +105,7 @@
   (let* ((key (dispatch-key gf arguments))
          (entry (assoc key (%gf-cache gf) :test #'equal)))
     (unless entry
-      (if (or (standard-generic-function-p gf) (not *mop-ready*))
+      (if (or (standard-generic-function? gf) (not *mop-ready*))
           (let ((methods (applicable-methods-for-arguments gf arguments)))
             (setq entry (list* key (build-effective-method gf methods) (accepted-keywords gf methods)))
             (push entry (%gf-cache gf)))
@@ -157,7 +157,7 @@
 (defun check-next-method-arguments (old new next)
   "Return NEW after checking that applicable methods are unchanged when GF can be recovered."
   ;; new arguments must select the same applicable methods as the old ones (CLHS CALL-NEXT-METHOD)
-  (let ((m (find-if #'methodp next)))
+  (let ((m (find-if #'method? next)))
     (when (and m (%method-generic-function m))
       (let ((gf (%method-generic-function m)))
         (unless (equal (applicable-methods-for-arguments gf old) (applicable-methods-for-arguments gf new))
@@ -324,13 +324,13 @@
                       *method-combinations*)
                 ',name))))
 
-(defun qualifier-pattern-match-p (pattern qualifiers)
+(defun qualifier-pattern-match? (pattern qualifiers)
   "Match method qualifiers, allowing * to stand for a single item or the remaining tail."
   (cond ((eq pattern '*) t)
         ((null pattern) (null qualifiers))
         ((and (consp pattern) (consp qualifiers))
          (and (or (eq (car pattern) '*) (equal (car pattern) (car qualifiers)))
-              (qualifier-pattern-match-p (cdr pattern) (cdr qualifiers))))
+              (qualifier-pattern-match? (cdr pattern) (cdr qualifiers))))
         (t nil)))
 
 (defun partition-methods (methods specs)
@@ -342,7 +342,7 @@ Signal an error for an unmatched method or an empty required group."
         (unless (dolist (spec specs nil)
                   (when (if (functionp (second spec))
                             (funcall (second spec) q)
-                            (some (lambda (p) (qualifier-pattern-match-p p q)) (second spec)))
+                            (some (lambda (p) (qualifier-pattern-match? p q)) (second spec)))
                     (push m (nth i groups))
                     (return t))
                   (setq i (+ i 1)))
@@ -517,6 +517,6 @@ Signal an error for an unmatched method or an empty required group."
 
 (defun update-dependents (metaobject &rest initargs)
   "Notify each registered class or generic function dependent of the supplied change."
-  (dolist (d (if (gf-object-p metaobject) (%gf-dependents metaobject) (%class-dependents metaobject)))
+  (dolist (d (if (gf-object? metaobject) (%gf-dependents metaobject) (%class-dependents metaobject)))
     (apply #'update-dependent metaobject d initargs)))
 

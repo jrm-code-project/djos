@@ -59,6 +59,32 @@
 
 (in-package "QUICKLISP-CLIENT")
 
+(defun quri-etld-input (source)
+  "Select QURI's load-time suffix table builder instead of compiling thousands
+of individual insertions. Keep the downloaded source intact and cache the port."
+  (let* ((text (uiop:read-file-string source))
+         (guard "(or abcl (and ecl win32 msvc))")
+         (positive (search (concatenate 'string "#+" guard) text))
+         (negative (search (concatenate 'string "#-" guard) text)))
+    (if (and positive negative (< positive negative))
+        (let ((copy (merge-pathnames "quri-etld.lisp" uiop::*user-cache*))
+              (port (concatenate 'string (subseq text 0 (+ positive 2)) "djos"
+                                 (subseq text (+ positive 2 (length guard)) (+ negative 2))
+                                 "djos" (subseq text (+ negative 2 (length guard))))))
+          (unless (and (probe-file copy) (string= port (uiop:read-file-string copy)))
+            (ensure-directories-exist copy)
+            (with-open-file (out copy :direction :output :if-exists :supersede)
+              (write-string port out)))
+          copy)
+        source)))
+
+(defmethod asdf:input-files :around ((operation asdf:compile-op) (file asdf:cl-source-file))
+  (let ((inputs (call-next-method)))
+    (if (and inputs (string= "etld" (asdf:component-name file))
+             (string= "quri" (asdf:component-name (asdf:component-system file))))
+        (cons (quri-etld-input (first inputs)) (rest inputs))
+        inputs)))
+
 (defun seed-dist ()
   "Copies the dist's index files from the boot volume (/boot-volume/quicklisp/dists/quicklisp/, put
 there by the disk build) into the home's dists/quicklisp/ unless the home has a dist already, so
@@ -84,8 +110,8 @@ the first QUICKLOAD needs no dist installation, only the archives of what it loa
       data)))
 
 (defun seed-local-projects ()
-  "Copies the DJOS ports of systems the dist's own copies cannot load (bordeaux-threads,
-trivial-features, trivial-garbage) from the boot volume (/boot-volume/quicklisp/local-projects/, listed
+  "Copies the DJOS ports of systems the dist's own copies cannot load
+from the boot volume (/boot-volume/quicklisp/local-projects/, listed
 in its MANIFEST, one relative path per line) into the home's local-projects/, where they shadow the
 dist's.  A file is rewritten when its length differs.  Returns true when something was written."
   (let ((manifest (probe-file "/boot-volume/quicklisp/local-projects/MANIFEST"))

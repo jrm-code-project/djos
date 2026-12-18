@@ -11,7 +11,8 @@
 
 (in-package "DJOS-ELF-IMAGE")
 
-(defstruct (elf-segment (:constructor elf-segment (address bytes &key (memory-size (length bytes))
+(defstruct (elf-segment (:conc-name elf-segment/) (:predicate elf-segment?)
+                        (:constructor elf-segment (address bytes &key (memory-size (length bytes))
                                                                        (flags 5))))
   "A PT_LOAD segment: BYTES at ring-3 ADDRESS, MEMORY-SIZE bytes in all (the rest zeroed, as .bss),
 with p_flags FLAGS (1 execute, 2 write, 4 read)."
@@ -30,12 +31,12 @@ segment's address, as p_offset = p_vaddr modulo the page size requires."
   (let* ((header-bytes (+ 64 (* 56 (length segments))))
          (offsets (let ((page (ceiling header-bytes 4096)))
                     (mapcar (lambda (s)
-                              (prog1 (+ (* 4096 page) (mod (elf-segment-address s) 4096))
-                                (incf page (ceiling (+ (mod (elf-segment-address s) 4096)
-                                                       (length (elf-segment-bytes s)))
+                              (prog1 (+ (* 4096 page) (mod (elf-segment/address s) 4096))
+                                (incf page (ceiling (+ (mod (elf-segment/address s) 4096)
+                                                       (length (elf-segment/bytes s)))
                                                     4096))))
                             segments)))
-         (size (reduce #'max (mapcar (lambda (s o) (+ o (length (elf-segment-bytes s)))) segments offsets)
+         (size (reduce #'max (mapcar (lambda (s o) (+ o (length (elf-segment/bytes s)))) segments offsets)
                        :initial-value header-bytes))
          (octets (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
     (replace octets #(#x7F #x45 #x4C #x46 2 1 1 0))   ; ELF, 64-bit, little-endian, version 1, System V
@@ -51,14 +52,14 @@ segment's address, as p_offset = p_vaddr modulo the page size requires."
     (let ((h 64))                                     ; each segment's program header
       (mapc (lambda (s o)
               (put-le octets h 1 4)                   ; PT_LOAD
-              (put-le octets (+ h 4) (elf-segment-flags s) 4)
+              (put-le octets (+ h 4) (elf-segment/flags s) 4)
               (put-le octets (+ h 8) o 8)
-              (put-le octets (+ h 16) (elf-segment-address s) 8)
-              (put-le octets (+ h 24) (elf-segment-address s) 8)
-              (put-le octets (+ h 32) (length (elf-segment-bytes s)) 8)
-              (put-le octets (+ h 40) (elf-segment-memory-size s) 8)
+              (put-le octets (+ h 16) (elf-segment/address s) 8)
+              (put-le octets (+ h 24) (elf-segment/address s) 8)
+              (put-le octets (+ h 32) (length (elf-segment/bytes s)) 8)
+              (put-le octets (+ h 40) (elf-segment/memory-size s) 8)
               (put-le octets (+ h 48) 4096 8)
-              (replace octets (elf-segment-bytes s) :start1 o)
+              (replace octets (elf-segment/bytes s) :start1 o)
               (incf h 56))
             segments offsets))
     octets))

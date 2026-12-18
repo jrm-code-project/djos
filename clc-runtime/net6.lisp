@@ -133,32 +133,32 @@ the universal/local bit inverted."
 
 (defun ipv6-configured? (interface)
   "True when INTERFACE has an IPv6 link-local address."
-  (plusp (network-interface-ip6-link-local interface)))
+  (plusp (network-interface/ip6-link-local interface)))
 
 (defun ip6-ours? (interface address)
   "True when ADDRESS is a unicast address of INTERFACE."
-  (or (= address (network-interface-ip6-link-local interface))
-      (and (plusp (network-interface-ip6-global interface)) (= address (network-interface-ip6-global interface)))))
+  (or (= address (network-interface/ip6-link-local interface))
+      (and (plusp (network-interface/ip6-global interface)) (= address (network-interface/ip6-global interface)))))
 
 (defun ip6-for-us? (interface destination)
   "True when a packet to DESTINATION is for INTERFACE: one of its addresses, all nodes, or the solicited-node
 multicast address of one of them."
-  (let ((global (network-interface-ip6-global interface)))
+  (let ((global (network-interface/ip6-global interface)))
     (or (ip6-ours? interface destination)
         (= destination (ipv6-all-nodes))
-        (= destination (ipv6-solicited-node (network-interface-ip6-link-local interface)))
+        (= destination (ipv6-solicited-node (network-interface/ip6-link-local interface)))
         (and (plusp global) (= destination (ipv6-solicited-node global))))))
 
 (defun ip6-on-link? (interface address)
   "True when ADDRESS is on the link of INTERFACE: link-local, or in the /64 of its global prefix."
-  (let ((prefix (network-interface-ip6-prefix interface)))
+  (let ((prefix (network-interface/ip6-prefix interface)))
     (or (ip6-link-local-scope? address)
         (and (plusp prefix) (= (ash (ipv6-bits address) -64) (ash (ipv6-bits prefix) -64))))))
 
 (defun ip6-source-address (interface destination)
   "The address of INTERFACE to send to DESTINATION from: the link-local address for a destination
 on the link by scope, else the global one when it has it."
-  (let ((link-local (network-interface-ip6-link-local interface)) (global (network-interface-ip6-global interface)))
+  (let ((link-local (network-interface/ip6-link-local interface)) (global (network-interface/ip6-global interface)))
     (when (zerop link-local) (error "IPv6 is not configured: this interface has no IPv6 address."))
     (if (or (zerop global) (ip6-link-local-scope? destination)) link-local global)))
 
@@ -167,13 +167,13 @@ on the link by scope, else the global one when it has it."
 (defun ip6-next-hop (interface destination)
   "DESTINATION when it is on the link, else the default router, else NIL."
   (cond ((ip6-on-link? interface destination) destination)
-        ((plusp (network-interface-ip6-router interface)) (network-interface-ip6-router interface))
+        ((plusp (network-interface/ip6-router interface)) (network-interface/ip6-router interface))
         (t nil)))
 
 (defun ip6-neighbor-resolve (interface address timeout)
   "The MAC address of the neighbor at ADDRESS: from the cache, else asked by neighbor solicitation
 for up to TIMEOUT seconds; NIL when it does not answer."
-  (let ((table (network-interface-ip6-neighbors interface)))
+  (let ((table (network-interface/ip6-neighbors interface)))
     (or (gethash address table)
         (let ((deadline (+ (get-internal-real-time) (* 1000 timeout))))
           (do () (nil)
@@ -220,7 +220,7 @@ to ICMPv6, TCP or UDP.  Fragments and other headers are dropped."
                       next following)))
             (when (<= start end)
               (when (and (plusp (ipv6-bits source)) (not (ipv6-multicast? source)) (ip6-on-link? interface source))
-                (setf (gethash source (network-interface-ip6-neighbors interface)) (be48 frame 6)))
+                (setf (gethash source (network-interface/ip6-neighbors interface)) (be48 frame 6)))
               (let ((data (subseq frame start end)))
                 (case next
                   (58 (%icmp6-receive interface source destination (be48 frame 6) (aref frame 21) data))
@@ -243,8 +243,8 @@ sender's Ethernet address."
                (put-be16 reply 2 (pseudo-checksum us source +ip6-icmp+ reply))
                (%ip6-send interface source +ip6-icmp+ reply 64 us)))
             ((= type 129)
-             (push (list source (be16 data 4) (be16 data 6) (get-internal-real-time))
-                   (network-interface-echo-replies interface)))
+             (setf (network-interface/echo-replies interface)
+                   (cons (list source (be16 data 4) (be16 data 6) (get-internal-real-time)) (network-interface/echo-replies interface))))
             ((/= hop-limit 255))
             ((= type 134) (%ndp-router-advertisement interface source mac data))
             ((= type 135) (%ndp-neighbor-solicitation interface source mac data))
@@ -283,7 +283,7 @@ address (duplicate address detection) it carries no link-layer address."
     (put-be128 message 8 target)
     (unless unspecified
       (setf (aref message 24) 1 (aref message 25) 1)
-      (put-be48 message 26 (network-interface-mac interface)))
+      (put-be48 message 26 (network-interface/mac interface)))
     (%ndp-send interface (ipv6-solicited-node target) source message)))
 
 (defun %ndp-advertise (interface target destination solicited)
@@ -293,15 +293,15 @@ address (duplicate address detection) it carries no link-layer address."
           (aref message 4) (if solicited #x60 #x20)                ; solicited and override, or override only
           (aref message 24) 2 (aref message 25) 1)
     (put-be128 message 8 target)
-    (put-be48 message 26 (network-interface-mac interface))
+    (put-be48 message 26 (network-interface/mac interface))
     (%ndp-send interface destination target message)))
 
 (defun %ndp-router-solicit (interface)
   "Asks the routers on the link to advertise themselves now."
   (let ((message (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))
     (setf (aref message 0) 133 (aref message 8) 1 (aref message 9) 1)
-    (put-be48 message 10 (network-interface-mac interface))
-    (%ndp-send interface (ipv6-all-routers) (network-interface-ip6-link-local interface) message)))
+    (put-be48 message 10 (network-interface/mac interface))
+    (%ndp-send interface (ipv6-all-routers) (network-interface/ip6-link-local interface) message)))
 
 (defun %ndp-neighbor-solicitation (interface source mac data)
   "Answers a neighbor solicitation for one of our addresses; remembers the sender's MAC address (the
@@ -312,7 +312,7 @@ node's duplicate address detection of an address we hold: the answer goes to all
       (when (ip6-ours? interface target)
         (if (zerop (ipv6-bits source))
             (%ndp-advertise interface target (ipv6-all-nodes) nil)
-            (progn (setf (gethash source (network-interface-ip6-neighbors interface))
+            (progn (setf (gethash source (network-interface/ip6-neighbors interface))
                          (or (ndp-link-address data 24 1) mac))
                    (%ndp-advertise interface target source t)))))))
 
@@ -322,8 +322,8 @@ address of ours means another node holds it (duplicate address detection failed)
   (when (>= (length data) 24)
     (let ((target (make-ipv6-address (be128 data 8))))
       (if (ip6-ours? interface target)
-          (setf (network-interface-ip6-dad-failed interface) t)
-          (setf (gethash target (network-interface-ip6-neighbors interface))
+          (setf (network-interface/ip6-dad-failed interface) t)
+          (setf (gethash target (network-interface/ip6-neighbors interface))
                 (or (ndp-link-address data 24 2) mac))))))
 
 (defun %ndp-router-advertisement (interface source mac data)
@@ -334,21 +334,21 @@ recursive DNS server option (RFC 8106)."
   (when (and (>= (length data) 16) (= (ash (ipv6-bits source) -118) #x3FA))
     (let ((router-mac (or (ndp-link-address data 16 1) mac)))
       (cond ((plusp (be16 data 6))
-             (setf (network-interface-ip6-router interface) source
-                   (gethash source (network-interface-ip6-neighbors interface)) router-mac))
-            ((= source (network-interface-ip6-router interface))
-             (setf (network-interface-ip6-router interface) 0)))
+             (setf (network-interface/ip6-router interface) source
+                   (gethash source (network-interface/ip6-neighbors interface)) router-mac))
+            ((= source (network-interface/ip6-router interface))
+             (setf (network-interface/ip6-router interface) 0)))
       (ndp-map-options
        (lambda (kind i size)
          (cond ((and (= kind 3) (= size 32) (= (aref data (+ i 2)) 64) (logtest (aref data (+ i 3)) #x40)
                      (plusp (be32 data (+ i 4))))
                 (let ((prefix (ash (ldb (byte 64 64) (be128 data (+ i 16))) 64)))
                   (unless (= (ash prefix -118) #x3FA)
-                    (setf (network-interface-ip6-prefix interface) (make-ipv6-address prefix)
-                          (network-interface-ip6-global interface)
-                          (make-ipv6-address (logior prefix (eui64-identifier (network-interface-mac interface))))))))
+                    (setf (network-interface/ip6-prefix interface) (make-ipv6-address prefix)
+                          (network-interface/ip6-global interface)
+                          (make-ipv6-address (logior prefix (eui64-identifier (network-interface/mac interface))))))))
                ((and (= kind 25) (>= size 24) (plusp (be32 data (+ i 4))))
-                (setf (network-interface-ip6-dns interface) (make-ipv6-address (be128 data (+ i 8)))))))
+                (setf (network-interface/ip6-dns interface) (make-ipv6-address (be128 data (+ i 8)))))))
        data 16))))
 
 ;;; ---- starting IPv6 on an interface
@@ -359,24 +359,24 @@ MAC) after duplicate address detection (RFC 4862: a solicitation from the unspec
 second of waiting for an answer), then up to two router solicitations a second apart for a prefix and
 a router.  Prints what it found; returns the global address, or NIL when there is none."
   (call-with-net interface (lambda ()
-    (let ((link-local (make-ipv6-address (logior (ash #xFE80 112) (eui64-identifier (network-interface-mac interface))))))
-      (setf (network-interface-ip6-dad-failed interface) nil
-            (network-interface-ip6-link-local interface) link-local)
+    (let ((link-local (make-ipv6-address (logior (ash #xFE80 112) (eui64-identifier (network-interface/mac interface))))))
+      (setf (network-interface/ip6-dad-failed interface) nil
+            (network-interface/ip6-link-local interface) link-local)
       (%ndp-solicit interface link-local (make-ipv6-address 0))
-      (net-wait (lambda () (network-interface-ip6-dad-failed interface)) 1000 interface)
-      (cond ((network-interface-ip6-dad-failed interface)
-             (setf (network-interface-ip6-link-local interface) 0)
+      (net-wait (lambda () (network-interface/ip6-dad-failed interface)) 1000 interface)
+      (cond ((network-interface/ip6-dad-failed interface)
+             (setf (network-interface/ip6-link-local interface) 0)
              (format t "~&DJOS: network: IPv6: ~A is in use by another node, IPv6 is off~%" (ip-address-string link-local))
              nil)
             (t
              (dotimes (try 2)
-               (unless (plusp (network-interface-ip6-router interface))
+               (unless (plusp (network-interface/ip6-router interface))
                  (%ndp-router-solicit interface)
-                 (net-wait (lambda () (plusp (network-interface-ip6-router interface))) 1000 interface)))
-             (if (plusp (network-interface-ip6-router interface))
+                 (net-wait (lambda () (plusp (network-interface/ip6-router interface))) 1000 interface)))
+             (if (plusp (network-interface/ip6-router interface))
                  (format t "~&DJOS: network: IPv6 link-local ~A, address ~A, router ~A, DNS ~A~%"
-                         (ip-address-string link-local) (ipv6-slot-string (network-interface-ip6-global interface))
-                         (ip-address-string (network-interface-ip6-router interface))
-                         (ipv6-slot-string (network-interface-ip6-dns interface)))
+                         (ip-address-string link-local) (ipv6-slot-string (network-interface/ip6-global interface))
+                         (ip-address-string (network-interface/ip6-router interface))
+                         (ipv6-slot-string (network-interface/ip6-dns interface)))
                  (format t "~&DJOS: network: IPv6 link-local ~A, no router~%" (ip-address-string link-local)))
-             (and (plusp (network-interface-ip6-global interface)) (network-interface-ip6-global interface))))))))
+             (and (plusp (network-interface/ip6-global interface)) (network-interface/ip6-global interface))))))))

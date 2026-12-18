@@ -43,12 +43,12 @@
     (put-symbol-property name '%layout layout)
     layout))
 
-(defun structure-typep (x layout)
+(defun structure-type? (x layout)
   "Test whether X is a structure with LAYOUT or one of its descendants."
   ;; a standard object's element 0 is its class, not a layout
-  (and (instancep x) (simple-vector-p (%object-ref x 0)) (layout-subtype-p (%object-ref x 0) layout)))
+  (and (instance? x) (simple-vector-p (%object-ref x 0)) (layout-subtype? (%object-ref x 0) layout)))
 
-(defun layout-subtype-p (l layout)
+(defun layout-subtype? (l layout)
   "Check whether L inherits LAYOUT, including additional condition parents."
   ;; the primary chain first (constant time), then the extra parents of condition types
   (or (eq l layout)
@@ -57,7 +57,7 @@
       (let ((inherits (svref l 1)) (found nil))
         (dotimes (i (%vector-length inherits) found)
           (dolist (parent (cdr (assoc :parents (svref (svref inherits i) 6))))
-            (when (layout-subtype-p (find-layout parent) layout) (setq found t) (return)))
+            (when (layout-subtype? (find-layout parent) layout) (setq found t) (return)))
           (when found (return t))))))
 
 (defun layout-extra (layout key)
@@ -77,7 +77,7 @@
 
 (defun check-structure (x layout)
   "Return X if it satisfies LAYOUT, otherwise report a type error."
-  (if (structure-typep x layout) x (handle-runtime-error 0 x (svref layout 0))))
+  (if (structure-type? x layout) x (handle-runtime-error 0 x (svref layout 0))))
 
 (defun make-structure (layout &rest slots)
   "Allocate an instance with LAYOUT in word zero and fill slots in argument order."

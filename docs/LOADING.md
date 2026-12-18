@@ -198,7 +198,7 @@ A running system can write such a disk of itself onto a block device, and halt:
 
 ```lisp
 * (disks)                              ; find the disk; whatever it holds is lost
-* (save-image-disk (find 262144 (djos-system::block-devices) :key #'djos-system::block-device-sectors))
+* (save-image-disk (find 262144 (djos-system::block-devices) :key #'djos-system::block-device/sectors))
 ```
 
 `save-image-disk` (`&key toplevel label`) partitions the device with `format-boot-disk` (a GPT with

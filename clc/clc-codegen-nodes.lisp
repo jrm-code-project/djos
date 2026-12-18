@@ -27,43 +27,43 @@ can inherit tail position; nested nodes must be explicitly selected to inherit i
 (defun ltv-cell-offset (cell)
   "Return the payload displacement for CELL in the unit constants vector, rejecting an unassigned
 LOAD-TIME-VALUE cell before emitting a load or store."
-  (element-offset (or (ltv-cell-index cell) (error "A load-time-value cell without a constant slot"))))
+  (element-offset (or (ltv-cell/index cell) (error "A load-time-value cell without a constant slot"))))
 
 (defun cg-node (node ctx tail)
   "Dispatch an analyzed IR node to its LAP emitter. CTX selects the required values; TAIL permits
 frame replacement where no cleanup is pending. Restricted global calls use raw entry labels."
-  (ecase (node-kind node)
-    (:const (cg-constant (const-node-value node)) (single ctx))
+  (ecase (node/kind node)
+    (:const (cg-constant (const-node/value node)) (single ctx))
     (:ltv-ref (emit `(mov :rax ,(slot 2))
-                    `(mov :rax (@ (+ :rax ,(ltv-cell-offset (ltv-ref-node-cell node))))))
+                    `(mov :rax (@ (+ :rax ,(ltv-cell-offset (ltv-ref-node/cell node))))))
      (single ctx))
-    (:ltv-init (cg (ltv-init-node-value node) :value)
+    (:ltv-init (cg (ltv-init-node/value node) :value)
      (emit `(mov :r8 ,(slot 2)))
-     (let ((offset (ltv-cell-offset (ltv-init-node-cell node))))
+     (let ((offset (ltv-cell-offset (ltv-init-node/cell node))))
        (barriered-store `(@ (+ :r8 ,offset)) :rax))
      (single ctx))
-    (:ref (load-var (ref-node-var node)) (single ctx))
-    (:set (cg (set-node-value node) :value) (store-var (set-node-var node)) (single ctx))
-    (:gref (cg-gref (gref-node-name node)) (single ctx))
-    (:gset (cg-gset (gset-node-name node) (gset-node-value node)) (single ctx))
+    (:ref (load-var (ref-node/var node)) (single ctx))
+    (:set (cg (set-node/value node) :value) (store-var (set-node/var node)) (single ctx))
+    (:gref (cg-gref (gref-node/name node)) (single ctx))
+    (:gset (cg-gset (gset-node/name node) (gset-node/value node)) (single ctx))
     (:if (cg-if node ctx tail))
-    (:seq (do ((nodes (seq-node-nodes node) (cdr nodes)))
+    (:seq (do ((nodes (seq-node/nodes node) (cdr nodes)))
               ((atom nodes))
             (if (cdr nodes)
                 (cg (car nodes) :effect)
                 (let ((*tail* tail)) (cg (car nodes) ctx)))))
-    (:bind (cg-bind (bind-node-vars node) (bind-node-inits node) nil (bind-node-body node) ctx tail))
-    (:mvbind (cg-bind (mvbind-node-vars node) nil (mvbind-node-form node) (mvbind-node-body node) ctx tail))
-    (:closure (cg-closure (closure-node-fn node)) (single ctx))
-    (:call (cg-call (call-node-callee node) (call-node-args node) tail))
+    (:bind (cg-bind (bind-node/vars node) (bind-node/inits node) nil (bind-node/body node) ctx tail))
+    (:mvbind (cg-bind (mvbind-node/vars node) nil (mvbind-node/form node) (mvbind-node/body node) ctx tail))
+    (:closure (cg-closure (closure-node/fn node)) (single ctx))
+    (:call (cg-call (call-node/callee node) (call-node/args node) tail))
     (:gcall (if *restricted-code*
                 (cg-prim (sys "%RAW-CALL")
-                         (cons (const (gcall-node-name node)) (gcall-node-args node)) ctx)
-                (cg-gcall (gcall-node-name node) (gcall-node-args node) tail)))
-    (:gfun (cg-gfun (gfun-node-name node)) (single ctx))
-    (:prim (if (and tail (eq (prim-node-name node) 'djos-system::%apply))
-               (cg-apply (prim-node-args node) ctx t)
-               (cg-prim (prim-node-name node) (prim-node-args node) ctx)))
+                         (cons (const (gcall-node/name node)) (gcall-node/args node)) ctx)
+                (cg-gcall (gcall-node/name node) (gcall-node/args node) tail)))
+    (:gfun (cg-gfun (gfun-node/name node)) (single ctx))
+    (:prim (if (and tail (eq (prim-node/name node) 'djos-system::%apply))
+               (cg-apply (prim-node/args node) ctx t)
+               (cg-prim (prim-node/name node) (prim-node/args node) ctx)))
     (:block (cg-block node ctx tail))
     (:return (cg-return node))
     (:tagbody (cg-tagbody node) (single ctx))
@@ -78,7 +78,7 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
 (defun cg-if (node ctx &optional tail)
   "Branch on the primary value of NODE's test, compiling both alternatives in CTX with the same
 tail position. Only the NIL descriptor selects the alternative branch."
-  (let ((test (if-node-test node)) (then (if-node-then node)) (else (if-node-else node)))
+  (let ((test (if-node/test node)) (then (if-node/then node)) (else (if-node/else node)))
     (let ((else-label (new-label "ELSE")) (end (new-label "ENDIF")))
       (cg test :value)
       (emit `(cmp :rax ,+nil+) `(je ,else-label))
@@ -175,15 +175,15 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
     (let ((specials 0))
       (mapc (lambda (var temp)
               "Install VAR from TEMP, sharing the slot directly when no box or TLS binding is needed."
-              (cond ((var-special var)
-                     (bind-special (var-name var) temp)
+              (cond ((var/special var)
+                     (bind-special (var/name var) temp)
                      (incf specials))
                     ((var-boxed? var)
                      (emit `(mov :rax ,(slot temp)) `(mov :ecx ,+nil+))
                      (emit-cons)
                      (emit `(mov ,(slot temp) :rax))
-                     (setf (var-slot var) temp))
-                    (t (setf (var-slot var) temp))))
+                     (setf (var/slot var) temp))
+                    (t (setf (var/slot var) temp))))
             vars temps)
       (let ((*tail* (and tail (zerop specials)))) (cg body ctx))
       (dotimes (k specials) (unbind-special)))))
@@ -191,9 +191,9 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
 (defun cg-closure (fn)
   "Queue FN for compilation and emit construction of its closure in RAX. Store the entry address,
 unit constants and captures in free-list order, sharing cells for boxed variables."
-  (when (fn-raw fn) (error "A raw function cannot be a closure: ~S" (fn-name fn)))
+  (when (fn/raw fn) (error "A raw function cannot be a closure: ~S" (fn/name fn)))
   (push fn *pending-fns*)
-  (let ((free (fn-free fn)))
+  (let ((free (fn/free fn)))
     (pa-begin)
     (emit `(mov :eax ,(fixnum-value (+ 2 (length free))))
           '(call :generic-vector-alloc)
@@ -311,31 +311,33 @@ the frame for a tail call; otherwise restore RSP from the caller's saved stack p
   "Emit a global FUNCTION reference, returning the checked definition of SYMBOL in RAX without calling it."
   (load-global-function symbol))
 
-(defstruct (exit-point (:constructor make-exit-point (label ctx)) (:copier nil))
+(defstruct (exit-point (:conc-name exit-point/)
+                       (:predicate exit-point?) (:constructor make-exit-point (label ctx)) (:copier nil))
   "Where a BLOCK or TAGBODY being generated is left to: LABEL (a block's end or resume point; unused
 for a tagbody, whose tags have their own), the stack position (BASE . DEPTH) and the number of
 unwind entries pushed there, and the value context CTX of the block."
-  label ctx (base *base*) (depth *depth*) (entries (length *unwind-entries*)))
+  (label nil :read-only t) (ctx nil :read-only t) (base *base* :read-only t)
+  (depth *depth* :read-only t) (entries (length *unwind-entries*) :read-only t))
 
 (defun note-exit-point (thing label ctx)
   "Records the current stack position as THING's (a blk's or tb's) exit point."
   (let ((exit (make-exit-point label ctx)))
-    (if (blk-p thing) (setf (blk-exit thing) exit) (setf (tb-exit thing) exit))))
+    (if (blk? thing) (setf (blk/exit thing) exit) (setf (tb/exit thing) exit))))
 
 (defun store-exit-identity (var)
   "VAR, the identity variable of the exit just pushed, gets a slot holding the entry's address."
   (emit '(mov :rax :rsp))
-  (setf (var-slot var) (new-slot))
+  (setf (var/slot var) (new-slot))
   (store-var var))
 
 (defun cg-block (node ctx &optional tail)
   "Record a BLOCK's exit location and value context for RETURN-FROM. A nonlocal target requires
 an unwind entry and resume label; only a purely local block can pass TAIL through to its body."
-  (let ((blk (block-node-blk node)) (body (block-node-body node)))
-    (if (blk-nonlocal blk)
+  (let ((blk (block-node/blk node)) (body (block-node/body node)))
+    (if (blk/nonlocal blk)
         (let ((resume (new-label "BLOCK")))
           (push-unwind-entry 1 resume)
-          (when (blk-idvar blk) (store-exit-identity (blk-idvar blk)))
+          (when (blk/idvar blk) (store-exit-identity (blk/idvar blk)))
           (note-exit-point blk resume ctx)
           (cg body ctx)
           (emit `(:label ,resume))
@@ -348,13 +350,13 @@ an unwind entry and resume label; only a purely local block can pass TAIL throug
 (defun cg-return (node)
   "Compile RETURN-FROM in the destination block's value context. Restore the stack and jump for
 a local exit, or pass the saved target identity in R8 and the result values to the unwinder."
-  (let* ((id (return-node-id node)) (value (return-node-value node))
-         (exit (blk-exit (return-node-blk node)))
-         (ctx (or (exit-point-ctx exit) :mv)))
+  (let* ((id (return-node/id node)) (value (return-node/value node))
+         (exit (blk/exit (return-node/blk node)))
+         (ctx (or (exit-point/ctx exit) :mv)))
       (if (null id)
           (progn (cg value ctx)
-                 (local-exit (exit-point-base exit) (exit-point-depth exit) (exit-point-entries exit))
-                 (emit `(jmp ,(exit-point-label exit))))
+                 (local-exit (exit-point/base exit) (exit-point/depth exit) (exit-point/entries exit))
+                 (emit `(jmp ,(exit-point/label exit))))
           (progn (cg id :value)
                  (push-rax)
                  (cg value (if (eq ctx :mv) :mv :value))
@@ -365,16 +367,16 @@ a local exit, or pass the saved target identity in R8 and the result values to t
 (defun cg-tagbody (node)
   "Assign labels to TAGBODY tags and emit its statements, returning NIL on fall-through. For
 nonlocal GO, install a resume point that dispatches on the tag index returned in RAX."
-  (let ((tb (tagbody-node-tb node)) (items (tagbody-node-items node)))
-    (dolist (tag (tb-tags tb)) (setf (tag-label tag) (new-label "TAG")))
-    (if (tb-nonlocal tb)
+  (let ((tb (tagbody-node/tb node)) (items (tagbody-node/items node)))
+    (dolist (tag (tb/tags tb)) (setf (tag/label tag) (new-label "TAG")))
+    (if (tb/nonlocal tb)
         (let ((resume (new-label "TBRESUME")) (start (new-label "TBSTART")))
           (push-unwind-entry 1 resume)
-          (when (tb-idvar tb) (store-exit-identity (tb-idvar tb)))
+          (when (tb/idvar tb) (store-exit-identity (tb/idvar tb)))
           (note-exit-point tb nil nil)
           (emit `(jmp ,start) `(:label ,resume))
-          (dolist (tag (tb-tags tb))
-            (emit `(cmp :rax ,(fixnum-value (tag-index tag))) `(je ,(tag-label tag))))
+          (dolist (tag (tb/tags tb))
+            (emit `(cmp :rax ,(fixnum-value (tag/index tag))) `(je ,(tag/label tag))))
           (emit `(:label ,start))
           (cg-tagbody-items items)
           (pop-unwind-entry))
@@ -385,21 +387,21 @@ nonlocal GO, install a resume point that dispatches on the tag index returned in
 (defun cg-tagbody-items (items)
   "Emit the labels already assigned to tags in ITEMS and evaluate intervening forms for effects."
   (dolist (item items)
-    (if (tag-p item)
-        (emit `(:label ,(tag-label item)))
+    (if (tag? item)
+        (emit `(:label ,(tag/label item)))
         (cg item :effect))))
 
 (defun cg-go (node)
   "Emit GO as a local stack adjustment and branch, or unwind to the target TAGBODY with the
 tag index as a single value so intervening cleanups can save and restore it."
-  (let ((tag (go-node-tag node)) (id (go-node-id node)))
-    (let ((exit (tb-exit (tag-tb tag))))
+  (let ((tag (go-node/tag node)) (id (go-node/id node)))
+    (let ((exit (tb/exit (tag/tb tag))))
       (if (null id)
-          (progn (local-exit (exit-point-base exit) (exit-point-depth exit) (exit-point-entries exit))
-                 (emit `(jmp ,(tag-label tag))))
+          (progn (local-exit (exit-point/base exit) (exit-point/depth exit) (exit-point/entries exit))
+                 (emit `(jmp ,(tag/label tag))))
           (progn (cg id :value)
                  (emit '(mov :r8 :rax)
-                       `(mov :eax ,(fixnum-value (tag-index tag)))
+                       `(mov :eax ,(fixnum-value (tag/index tag)))
                        ;; one value (the tag index): an UNWIND-PROTECT on the way saves RAX/RCX
                        '(mov :ecx 2)
                        '(jmp :clc-unwind)))))))
@@ -407,7 +409,7 @@ tag index as a single value so intervening cleanups can save and restore it."
 (defun cg-catch (node ctx)
   "Evaluate the catch tag and link an unwind entry around the body. Normal completion and a
 matching THROW share the entry removal code, preserving results unless only effects are wanted."
-  (let ((tag (catch-node-tag node)) (body (catch-node-body node)))
+  (let ((tag (catch-node/tag node)) (body (catch-node/body node)))
     (let ((resume (new-label "CATCH")) (ctx (if (eq ctx :effect) :effect :mv)))
       (cg tag :value)
       (push-unwind-entry 0 resume t)
@@ -418,7 +420,7 @@ matching THROW share the entry removal code, preserving results unless only effe
 (defun cg-throw (node)
   "Save the tag while compiling the result in multiple-value context, then jump to the runtime
 catch search with the tag in R8 and all result values available."
-  (let ((tag (throw-node-tag node)) (value (throw-node-value node)))
+  (let ((tag (throw-node/tag node)) (value (throw-node/value node)))
     (cg tag :value)
     (push-rax)
     (cg value :mv)
@@ -428,7 +430,7 @@ catch search with the tag in R8 and all result values available."
 (defun cg-uwp (node ctx)
   "Compile UNWIND-PROTECT with separate normal and unwinding cleanup paths. Both save all values
 across the cleanup; the latter also saves the ultimate target in order to resume unwinding."
-  (let ((protected (uwp-node-protected node)) (cleanup (uwp-node-cleanup node)))
+  (let ((protected (uwp-node/protected node)) (cleanup (uwp-node/cleanup node)))
     (let ((unwinding (new-label "UNWINDING")) (done (new-label "UWPDONE")))
       (push-unwind-entry 2 unwinding)
       (cg protected :mv)
@@ -464,7 +466,7 @@ across the cleanup; the latter also saves the ultimate target in order to resume
 (defun cg-mvcall (node &optional tail)
   "Compile MULTIPLE-VALUE-CALL, accumulating each argument form's values and a tagged total count.
 Save a new stack base before each form since earlier result counts are known only at run time."
-  (let ((fnode (mvcall-node-callee node)) (args (mvcall-node-args node)))
+  (let ((fnode (mvcall-node/callee node)) (args (mvcall-node/args node)))
     (let ((count (new-slot)) (outer-base *base*) (outer-depth *depth*))
       (cg fnode :value)
       (push-rax)
@@ -489,7 +491,7 @@ Save a new stack base before each form since earlier result counts are known onl
 (defun cg-mvprog1 (node ctx)
   "Preserve the first form's result across the remaining effects. Save the dynamic values and
 count for :MV, or just push the primary descriptor in other contexts."
-  (let ((first (mvprog1-node-form node)) (rest (mvprog1-node-body node)))
+  (let ((first (mvprog1-node/form node)) (rest (mvprog1-node/body node)))
     (case ctx
       (:mv (cg first :mv)
        (let ((outer-base *base*) (outer-depth *depth*))
@@ -509,7 +511,7 @@ count for :MV, or just push the primary descriptor in other contexts."
 (defun cg-progv (node ctx)
   "Emit dynamic bindings from PROGV's symbol and value lists, using the unbound marker for missing
 values. Compile the body relative to the resulting RSP, then restore the old chain and stack."
-  (let ((symbols (progv-node-symbols node)) (values (progv-node-vals node)) (body (progv-node-body node)))
+  (let ((symbols (progv-node/symbols node)) (values (progv-node/vals node)) (body (progv-node/body node)))
     (let ((saved (new-slot)) (loop (new-label "PROGV")) (done (new-label "PROGVDONE"))
           (save (new-label "PROGVSAVE")) (restore (new-label "PROGVRESTORE"))
           (unbound (new-label "PROGVUNBOUND")) (set (new-label "PROGVSET"))
@@ -571,13 +573,13 @@ omits stack and arity checks and relies on the caller to exclude preemption and 
   (let* ((*fn* fn) (*code* '()) (*depth* 0) (*base* nil) (*unwind-entries* '()) (*nslots* 3)
          (body-start (new-label "BODY")))
     (declare (ignorable body-start))
-    (let ((*tail* t)) (cg (fn-body fn) :mv))
+    (let ((*tail* t)) (cg (fn/body fn) :mv))
     (let* ((nslots *nslots*)
            (body (resolve-pseudo (reverse *code*) nslots))
            (label (fn-entry-label fn))
-           (nreq (fn-nreq fn)) (nopt (fn-nopt fn)))
+           (nreq (fn/nreq fn)) (nopt (fn/nopt fn)))
       `((:align 16)
-        ,@(when (fn-raw fn) `((:global ,label)))
+        ,@(when (fn/raw fn) `((:global ,label)))
         (:label ,label)
         (push :rbp)
         (mov :rbp :rsp)
@@ -587,7 +589,7 @@ omits stack and arity checks and relies on the caller to exclude preemption and 
         ,@(let ((stores '()))
             (do ((k 2 (1+ k))) ((>= k nslots) (nreverse stores))
               (push `(mov :qword ,(slot k) 0) stores)))
-        ,@(unless (fn-raw fn)
+        ,@(unless (fn/raw fn)
             `((mov :r8 (@ (+ :rax ,(fun-element-offset 1))))
               (mov ,(slot 2) :r8)))
         ;; D115: entered below the thread's stack limit, with the frame's slots valid: signals
@@ -596,7 +598,7 @@ omits stack and arity checks and relies on the caller to exclude preemption and 
             `((cmp :rsp ,(thread-operand (djos-constants:thread-offset :stack-limit)))
               (jb :clc-stack-exhausted)
               ,@(when (plusp nreq) `((cmp :rcx ,(fixnum-value nreq)) (jl :clc-arity-error)))
-              ,@(unless (fn-rest-p fn) `((cmp :rcx ,(fixnum-value (+ nreq nopt))) (jg :clc-arity-error)))))
+              ,@(unless (fn/rest? fn) `((cmp :rcx ,(fixnum-value (+ nreq nopt))) (jg :clc-arity-error)))))
         ,@body
         (mov :rdx :rax)
         (mov :rsp :rbp)

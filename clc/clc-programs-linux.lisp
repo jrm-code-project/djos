@@ -263,6 +263,77 @@ fills it again.  The frame pool's use comes back after each run but for the cach
            (is (not (search "DJOS lacks system call" output))))
       (ignore-errors (delete-file disk)))))
 
+(defun linux-library-helper (dir interpreter libc-bytes)
+  "Build the RPC executable against the pinned distribution's own libc, without host headers."
+  (let ((libc (merge-pathnames "cffi-libc.so" dir))
+        (obj (merge-pathnames "cffi-linux.o" dir))
+        (helper (merge-pathnames "djos-cffi" dir)))
+    (write-octets-file libc libc-bytes)
+    (uiop:run-program (list "clang" "--target=x86_64-linux-gnu" "-c"
+                            (uiop:native-namestring (asdf:system-relative-pathname "djos-clc" "programs/cffi-linux.S"))
+                            "-o" (uiop:native-namestring obj)) :error-output t)
+    (uiop:run-program (list #+win32 "ld.lld.exe" #-win32 "ld.lld" "-pie" "-z" "now"
+                            "--dynamic-linker" interpreter
+                            "-o" (uiop:native-namestring helper) (uiop:native-namestring obj)
+                            (uiop:native-namestring libc)) :error-output t)
+    (cons "bin/djos-cffi" (file-octets helper))))
+
+(defun linux-library-files ()
+  "The musl worker and stock distribution files, including the pinned v3.21 SQLite package."
+  (let* ((files (rootfs-files *alpine-rootfs* '("lib/ld-musl-x86_64.so.1" "usr/lib/libcrypto.so.3"
+                                                "usr/lib/libssl.so.3" "usr/lib/libz.so.1"
+                                                "etc/ssl/certs/ca-certificates.crt")))
+         (dir (djos-build-file "build/alpine/3.21.3/"))
+         (apk (merge-pathnames "sqlite-libs-3.48.0-r4.apk" dir))
+         (sql (merge-pathnames "usr/lib/libsqlite3.so.0.8.6" dir)))
+    (unless (probe-file apk)
+      (uiop:run-program (list "curl" "-fsSL" "--max-time" "120" "-o" (uiop:native-namestring apk)
+                              "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/sqlite-libs-3.48.0-r4.apk")
+                        :error-output t))
+    (unless (string= (sha256-hex (read-octets-file apk))
+                     "56b55029cce8d43a67f5076e07c96b68b80b26dc412b205b7f0b5c63704ab234")
+      (error "Unexpected Alpine SQLite package checksum"))
+    (uiop:run-program (list "tar" "-xf" (uiop:native-namestring apk) "-C" (uiop:native-namestring dir)
+                            "usr/lib/libsqlite3.so.0.8.6") :error-output t)
+    (list* (linux-library-helper dir "/lib/ld-musl-x86_64.so.1" (cdar files))
+           (cons "data/seed" #(0))
+           (cons "usr/lib/libsqlite3.so.0" (file-octets sql)) files)))
+
+(defun library-script-output (files script)
+  "Read the script in the guest where CFFI is defined, not in the host's packages."
+  (run-in-root files nil :memory 2048
+               :prelude `((handler-case
+                              (with-input-from-string (in ,script)
+                                (let next ()
+                                  (let ((form (read in nil nil)))
+                                    (when form (eval form) (next)))))
+                            (serious-condition (e) (format t "~&DSO ERROR ~A~%" e))))))
+
+(test linux-library-cages
+  "Use stock DSOs, not test doubles, through the public CFFI package in a Linux process."
+  (let* ((script (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" "programs/cffi-linux-test.lisp")))
+         (files (cons (cons "usr/lib/fixture.so" (cffi-test-library "gnu")) (linux-library-files)))
+         (output (library-script-output files script)))
+    (dolist (line '("DSO MISSING T" "DSO HANDLE #<" "DSO ZLIB 3421780262" "DSO SQL 42"
+                    "DSO DENIED T" "DSO DISK 73" "DSO BUSY 5"
+                    "DSO SHA T" "DSO RANDOM T"
+                    "DSO SSL T" "DSO FAULT 6" "DSO END 0 0"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 850)))))))
+
+(test glibc-library-cage
+  "Use the same RPC source with Ubuntu's versioned glibc and unmodified libssl."
+  (let* ((files (rootfs-files *ubuntu-rootfs* '("usr/lib/x86_64-linux-gnu/libc.so.6" "lib64/ld-linux-x86-64.so.2"
+                                                "usr/lib/x86_64-linux-gnu/libssl.so.3" "usr/lib/x86_64-linux-gnu/libcrypto.so.3")))
+         (helper (linux-library-helper (djos-build-file "build/ubuntu/24.04.3/")
+                                       "/lib64/ld-linux-x86-64.so.2" (cdar files)))
+         (output (library-script-output
+                  (cons helper files)
+                  "(cffi:load-foreign-library \"libssl.so.3\" :linux-root \"/djos\")
+                   (format t \"~&DSO VERSION ~A~%\" (cffi:foreign-funcall \"OpenSSL_version\" :int 0 :string))
+                   (cffi:close-foreign-library \"libssl.so.3\")")))
+    (is (search "DSO VERSION OpenSSL 3." output) "~A" (subseq output (max 0 (- (length output) 850))))
+    (is (search "FRAMES 0 0" output))))
+
 (test dynamic-programs
   "Programs of a distribution run from a volume that is their root (D88, STRATEGY.md M11 step 7):
 Alpine's busybox (ET_DYN, PT_INTERP /lib/ld-musl-x86_64.so.1) and apk, whose libraries musl's

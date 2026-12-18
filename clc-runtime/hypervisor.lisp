@@ -26,7 +26,8 @@
 (defvar *hypervisor-signature* nil
   "The 12-character vendor signature of CPUID leaf #x40000000, or NIL when no hypervisor is present.")
 
-(defstruct (hypervisor-backend (:constructor make-hypervisor-backend (type signature features initialize report-crash)))
+(defstruct (hypervisor-backend (:conc-name hypervisor-backend/) (:predicate hypervisor-backend?)
+                               (:constructor make-hypervisor-backend (type signature features initialize report-crash)))
   (type nil :read-only t)          ; the keyword *HYPERVISOR-TYPE* takes
   (signature nil :read-only t)     ; the leading characters of the CPUID signature that select it
   (features nil :read-only t)      ; symbol of a function of no arguments: the list of offered features
@@ -40,7 +41,7 @@
   "Registers the backend for TYPE, selected by a vendor SIGNATURE prefix, replacing an earlier one."
   (setq *hypervisor-backends*
         (cons (make-hypervisor-backend type signature features initialize report-crash)
-              (remove type *hypervisor-backends* :key #'hypervisor-backend-type)))
+              (remove type *hypervisor-backends* :key #'hypervisor-backend/type)))
   type)
 
 (defun cpuid-signature (leaf)
@@ -56,7 +57,7 @@
 (defun hypervisor-signature-backend (signature)
   "The registered backend whose signature prefix SIGNATURE starts with, or NIL."
   (dolist (backend *hypervisor-backends* nil)
-    (let ((prefix (hypervisor-backend-signature backend)))
+    (let ((prefix (hypervisor-backend/signature backend)))
       (when (and (<= (length prefix) (length signature))
                  (string= signature prefix :end1 (length prefix)))
         (return backend)))))
@@ -70,32 +71,32 @@ the type of the backend registered for the vendor signature of leaf #x40000000, 
         (t (let* ((signature (cpuid-signature +cpuid-hv-vendor-base+))
                   (backend (hypervisor-signature-backend signature)))
              (setq *hypervisor-signature* signature
-                   *hypervisor-type* (if backend (hypervisor-backend-type backend) :unknown)))))
+                   *hypervisor-type* (if backend (hypervisor-backend/type backend) :unknown)))))
   *hypervisor-type*)
 
 (defun current-hypervisor-backend ()
   "The backend of the detected hypervisor, or NIL (bare metal, unknown, or not detected yet)."
   (dolist (backend *hypervisor-backends* nil)
-    (when (eq (hypervisor-backend-type backend) *hypervisor-type*)
+    (when (eq (hypervisor-backend/type backend) *hypervisor-type*)
       (return backend))))
 
 (defun hypervisor-features ()
   "The enlightenments the detected hypervisor offers, a list of keywords (NIL when none)."
   (let ((backend (current-hypervisor-backend)))
-    (and backend (funcall (hypervisor-backend-features backend)))))
+    (and backend (funcall (hypervisor-backend/features backend)))))
 
 (defun hypervisor-initialize ()
   "Sets up the detected hypervisor's enlightenments; true when it did, NIL when there is nothing to
 set up or it is unavailable."
   (let ((backend (current-hypervisor-backend)))
-    (and backend (funcall (hypervisor-backend-initialize backend)))))
+    (and backend (funcall (hypervisor-backend/initialize backend)))))
 
 (defun hypervisor-report-crash (error-code &key (param1 0) (param2 0) (param3 0) (param4 0))
   "Tells the host about a crash through the detected hypervisor's channel; true when it did.  The
 kernel's fatal-exception path does the same from LAP (kernel.lisp :HV-CRASH-REPORT)."
   (let ((backend (current-hypervisor-backend)))
     (and backend
-         (funcall (hypervisor-backend-report-crash backend) error-code param1 param2 param3 param4))))
+         (funcall (hypervisor-backend/report-crash backend) error-code param1 param2 param3 param4))))
 
 (defun hypervisor-start ()
   "Detects the hypervisor, says what it found and sets up its enlightenments.  The listener calls it

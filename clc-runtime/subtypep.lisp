@@ -27,12 +27,13 @@
 (defparameter *number-kinds* '(:integer :ratio :single-float :double-float)
   "Real-number categories tracked with separate interval sets.")
 
-(defstruct (type-approximation (:constructor make-parts))
+(defstruct (type-approximation (:conc-name type-approximation/)
+                               (:predicate type-approximation?) (:constructor make-parts))
   "Type approximation combining leaves, numeric ranges, classes and objects with upper and lower bounds."
-  leaves     ; leaf kinds (EQUAL)
-  ranges     ; alist: number kind -> sorted disjoint intervals (lo . hi), a bound :INF or (value . open-p)
-  classes    ; non-built-in classes (each within :INSTANCE)
-  objects    ; single non-number objects
+  (leaves nil :read-only t)     ; leaf kinds (EQUAL)
+  (ranges nil :read-only t)     ; alist: number kind -> sorted disjoint intervals (lo . hi), a bound :INF or (value . open-p)
+  (classes nil :read-only t)    ; non-built-in classes (each within :INSTANCE)
+  (objects nil :read-only t)    ; single non-number objects
   (over t)   ; the description contains the type
   (under t)) ; the type contains the description
 
@@ -48,9 +49,9 @@
   "Return an exact set description with no members."
   (make-parts))
 
-(defun approximate (parts &key (over (type-approximation-over parts)) (under (type-approximation-under parts)))
+(defun approximate (parts &key (over (type-approximation/over parts)) (under (type-approximation/under parts)))
   "Set PARTS' upper and lower approximation guarantees and return PARTS."
-  (setf (type-approximation-over parts) over (type-approximation-under parts) under)
+  (setf (type-approximation/over parts) over (type-approximation/under parts) under)
   parts)
 
 ;;; ---- intervals
@@ -77,7 +78,7 @@
         ((< (car a) (car b)) nil)
         (t (or (not (cdr a)) (cdr b)))))
 
-(defun interval-empty-p (i)
+(defun interval-empty? (i)
   "Detect reversed bounds or coincident bounds with an excluded endpoint."
   (let ((lo (car i)) (hi (cdr i)))
     (and (not (eq lo :inf)) (not (eq hi :inf))
@@ -91,7 +92,7 @@
     (cons (if (eq lo :inf) :inf (cons (if (cdr lo) (+ (floor (car lo)) 1) (ceiling (car lo))) nil))
           (if (eq hi :inf) :inf (cons (if (cdr hi) (- (ceiling (car hi)) 1) (floor (car hi))) nil)))))
 
-(defun touching-p (a b integer)
+(defun touching? (a b integer)
   "Test whether ordered intervals overlap or adjoin, counting consecutive integers."
   ;; whether interval B (starting no earlier than A) overlaps or adjoins A
   (let ((hi (cdr a)) (lo (car b)))
@@ -104,12 +105,12 @@
 (defun normalize-intervals (intervals kind)
   "Sort and merge nonempty intervals, closing integer bounds for the integer kind."
   (let* ((integer (eq kind :integer))
-         (list (remove-if #'interval-empty-p
+         (list (remove-if #'interval-empty?
                           (if integer (mapcar #'integer-interval intervals) (copy-list intervals))))
          (sorted (sort list (lambda (a b) (and (lo<= (car a) (car b)) (not (equal (car a) (car b))))))))
     (let ((result '()))
       (dolist (i sorted (nreverse result))
-        (if (and result (touching-p (car result) i integer))
+        (if (and result (touching? (car result) i integer))
             (setf (car result) (cons (car (car result))
                                      (if (hi>= (cdr (car result)) (cdr i)) (cdr (car result)) (cdr i))))
             (push i result))))))
@@ -139,7 +140,7 @@
     (push (cons lo :inf) result)
     (normalize-intervals result kind)))
 
-(defun intervals-subset-p (as bs kind)
+(defun intervals-subset? (as bs kind)
   "Test whether the normalized ranges in AS are covered by those in BS."
   (let ((bs (normalize-intervals bs kind)))
     (every (lambda (a) (some (lambda (b) (and (lo<= (car b) (car a)) (hi>= (cdr b) (cdr a)))) bs))
@@ -147,7 +148,7 @@
 
 (defun range (parts kind)
   "Return the list of intervals for numeric KIND in PARTS."
-  (cdr (assoc kind (type-approximation-ranges parts))))
+  (cdr (assoc kind (type-approximation/ranges parts))))
 
 ;;; ---- set operations
 
@@ -162,75 +163,75 @@
         ((functionp x) :function)
         ((arrayp x)
          (list :array
-               (or (not (array-header-p x)) (array-simple-p x))
+               (or (not (array-header? x)) (array-simple? x))
                (= (array-rank x) 1)
                (let ((e (array-element-type x))) (if (member e *array-element-kinds* :test #'equal) e t))))
-        ((instancep x) :instance)
+        ((instance? x) :instance)
         (t :other)))
 
-(defun object-in-parts-p (x parts)
+(defun object-in-parts? (x parts)
   "Check X against PARTS' leaves, classes and individual objects, not numeric ranges."
-  (or (member (object-leaf x) (type-approximation-leaves parts) :test #'equal)
-      (and (instancep x) (some (lambda (c) (typep x c)) (type-approximation-classes parts)))
-      (member x (type-approximation-objects parts))))
+  (or (member (object-leaf x) (type-approximation/leaves parts) :test #'equal)
+      (and (instance? x) (some (lambda (c) (typep x c)) (type-approximation/classes parts)))
+      (member x (type-approximation/objects parts))))
 
-(defun class-in-parts-p (class parts)
+(defun class-in-parts? (class parts)
   "Check whether PARTS covers CLASS via the instance leaf or an included superclass."
-  (or (member :instance (type-approximation-leaves parts))
-      (some (lambda (d) (subclassp class d)) (type-approximation-classes parts))))
+  (or (member :instance (type-approximation/leaves parts))
+      (some (lambda (d) (subclass? class d)) (type-approximation/classes parts))))
 
 (defun parts-union (a b)
   "Unite set descriptions, merging numeric ranges and dropping redundant singletons."
-  (let* ((leaves (union (type-approximation-leaves a) (type-approximation-leaves b) :test #'equal))
+  (let* ((leaves (union (type-approximation/leaves a) (type-approximation/leaves b) :test #'equal))
          (instance (member :instance leaves)))
     (make-parts
      :leaves leaves
      :ranges (mapcar (lambda (k) (cons k (normalize-intervals (append (range a k) (range b k)) k))) *number-kinds*)
-     :classes (if instance '() (union (type-approximation-classes a) (type-approximation-classes b)))
+     :classes (if instance '() (union (type-approximation/classes a) (type-approximation/classes b)))
      :objects (remove-if (lambda (x) (member (object-leaf x) leaves :test #'equal))
-                         (union (type-approximation-objects a) (type-approximation-objects b)))
-     :over (and (type-approximation-over a) (type-approximation-over b))
-     :under (and (type-approximation-under a) (type-approximation-under b)))))
+                         (union (type-approximation/objects a) (type-approximation/objects b)))
+     :over (and (type-approximation/over a) (type-approximation/over b))
+     :under (and (type-approximation/under a) (type-approximation/under b)))))
 
 (defun parts-intersection (a b)
   "Intersect descriptions and flag possible loss of shared subclasses."
-  (let ((under (and (type-approximation-under a) (type-approximation-under b)))
+  (let ((under (and (type-approximation/under a) (type-approximation/under b)))
         (classes '()))
-    (dolist (c (type-approximation-classes a))
-      (if (class-in-parts-p c b) (pushnew c classes)
+    (dolist (c (type-approximation/classes a))
+      (if (class-in-parts? c b) (pushnew c classes)
           ;; unrelated classes may still share subclasses: dropped, so the result may be smaller
-          (when (type-approximation-classes b) (setq under nil))))
-    (dolist (c (type-approximation-classes b))
-      (when (class-in-parts-p c a) (pushnew c classes)))
+          (when (type-approximation/classes b) (setq under nil))))
+    (dolist (c (type-approximation/classes b))
+      (when (class-in-parts? c a) (pushnew c classes)))
     (make-parts
-     :leaves (intersection (type-approximation-leaves a) (type-approximation-leaves b) :test #'equal)
+     :leaves (intersection (type-approximation/leaves a) (type-approximation/leaves b) :test #'equal)
      :ranges (mapcar (lambda (k) (cons k (intersect-intervals (range a k) (range b k) k))) *number-kinds*)
      :classes classes
-     :objects (union (remove-if-not (lambda (x) (object-in-parts-p x b)) (type-approximation-objects a))
-                     (remove-if-not (lambda (x) (object-in-parts-p x a)) (type-approximation-objects b)))
-     :over (and (type-approximation-over a) (type-approximation-over b))
+     :objects (union (remove-if-not (lambda (x) (object-in-parts? x b)) (type-approximation/objects a))
+                     (remove-if-not (lambda (x) (object-in-parts? x a)) (type-approximation/objects b)))
+     :over (and (type-approximation/over a) (type-approximation/over b))
      :under under)))
 
 (defun parts-complement (a)
   "Complement leaves and ranges, allowing for excluded classes and singletons."
-  (let ((exact-sets (and (null (type-approximation-classes a)) (null (type-approximation-objects a)))))
+  (let ((exact-sets (and (null (type-approximation/classes a)) (null (type-approximation/objects a)))))
     (make-parts
-     :leaves (set-difference *leaf-universe* (type-approximation-leaves a) :test #'equal)
+     :leaves (set-difference *leaf-universe* (type-approximation/leaves a) :test #'equal)
      :ranges (mapcar (lambda (k) (cons k (complement-intervals (range a k) k))) *number-kinds*)
      ;; the leaves of excluded classes and objects stay whole: larger than the complement
-     :over (type-approximation-under a)
-     :under (and (type-approximation-over a) exact-sets))))
+     :over (type-approximation/under a)
+     :under (and (type-approximation/over a) exact-sets))))
 
-(defun parts-subset-p (a b)
+(defun parts-subset? (a b)
   "Return the subset result and whether the approximation guarantees support it."
   ;; (values result certain)
-  (let ((result (and (subsetp (type-approximation-leaves a) (type-approximation-leaves b) :test #'equal)
-                     (every (lambda (k) (intervals-subset-p (range a k) (range b k) k)) *number-kinds*)
-                     (every (lambda (c) (class-in-parts-p c b)) (type-approximation-classes a))
-                     (every (lambda (x) (object-in-parts-p x b)) (type-approximation-objects a)))))
+  (let ((result (and (subsetp (type-approximation/leaves a) (type-approximation/leaves b) :test #'equal)
+                     (every (lambda (k) (intervals-subset? (range a k) (range b k) k)) *number-kinds*)
+                     (every (lambda (c) (class-in-parts? c b)) (type-approximation/classes a))
+                     (every (lambda (x) (object-in-parts? x b)) (type-approximation/objects a)))))
     (if result
-        (values t (and (type-approximation-over a) (type-approximation-under b)))
-        (values nil (and (type-approximation-under a) (type-approximation-over b))))))
+        (values t (and (type-approximation/over a) (type-approximation/under b)))
+        (values nil (and (type-approximation/under a) (type-approximation/over b))))))
 
 ;;; ---- types to descriptions
 
@@ -287,14 +288,14 @@
   "Translate TYPE to a set description carrying approximation guarantees."
   (cond ((eq type t) (parts-universe))
         ((null type) (parts-empty))
-        ((classp type) (class-parts type))
+        ((class? type) (class-parts type))
         ((symbolp type) (or (symbol-type-parts type) (named-type-parts type)))
         ((consp type) (compound-type-parts (car type) (cdr type)))
         (t (error "Bad type specifier ~S." type))))
 
 (defun class-parts (class)
   "Describe CLASS by its built-in type when recognized, otherwise by the class itself."
-  (or (and (built-in-class-p class) (symbol-type-parts (%class-name class)))
+  (or (and (built-in-class? class) (symbol-type-parts (%class-name class)))
       (make-parts :classes (list class))))
 
 (defun symbol-type-parts (type)
@@ -349,7 +350,7 @@
         (type-parts (funcall expander))
         (let ((class (find-class type nil)))
           (cond ((null class) (approximate (parts-universe) :under nil)) ; unknown: anything
-                ((built-in-class-p class) (make-parts :classes (list class)))
+                ((built-in-class? class) (make-parts :classes (list class)))
                 (t (class-parts class)))))))
 
 (defun member-parts (objects)
@@ -358,7 +359,7 @@
     (dolist (x objects parts)
       (setq parts (parts-union parts (if (realp x)
                                           (number-parts (list (cond ((integerp x) :integer) ((rationalp x) :ratio)
-                                                                     ((double-p x) :double-float) (t :single-float)))
+                                                                     ((double? x) :double-float) (t :single-float)))
                                                          x x)
                                           (if (null x) (leaves-parts :null) (make-parts :objects (list x)))))))))
 
@@ -389,8 +390,8 @@
                          (number-parts '(:integer) '* '*)
                          (let ((limit (expt 2 (- (first args) 1)))) (number-parts '(:integer) (- limit) (- limit 1)))))
       ((cons) (let ((car-type (if args (first args) '*)) (cdr-type (if (cdr args) (second args) '*)))
-                (cond ((or (and (not (eq car-type '*)) (type-empty-p car-type))
-                           (and (not (eq cdr-type '*)) (type-empty-p cdr-type)))
+                (cond ((or (and (not (eq car-type '*)) (type-empty? car-type))
+                           (and (not (eq cdr-type '*)) (type-empty? cdr-type)))
                        (parts-empty))
                       ((and (member car-type '(* t)) (member cdr-type '(* t))) (leaves-parts :cons))
                       (t (inexact (leaves-parts :cons))))))
@@ -413,7 +414,7 @@
                (type-parts (apply expander args))
                (inexact (parts-universe))))))))
 
-(defun type-empty-p (type)
+(defun type-empty? (type)
   "Test whether TYPE is known with certainty to be a subtype of NIL."
   (multiple-value-bind (empty certain) (subtypep type nil)
     (and empty certain)))
@@ -466,7 +467,7 @@
               ((bit-vector) (spec :any 'bit (size args)))
               ((simple-bit-vector) (spec t 'bit (size args)))))))))
 
-(defun array-spec-subtypep (a b)
+(defun array-spec-subtype? (a b)
   "Check inclusion of normalized array specs, honoring wildcard dimensions and element types."
   (destructuring-bind (simple1 element1 dims1) a
     (destructuring-bind (simple2 element2 dims2) b
@@ -481,7 +482,7 @@
 (defun class-as-type (type)
   "Substitute a class name only when it still resolves to that class."
   ;; a class with a proper name is the type its name names
-  (if (classp type)
+  (if (class? type)
       (let ((name (%class-name type)))
         (if (and name (symbolp name) (eq (find-class name nil) type)) name type))
       type))
@@ -489,14 +490,14 @@
 (defun classes-as-types (type)
   "Normalize class references in a type tree without rewriting literal predicate or member data."
   ;; the classes anywhere in a compound type, by name where they have a proper one
-  (cond ((classp type) (class-as-type type))
+  (cond ((class? type) (class-as-type type))
         ((and (consp type) (member (car type) '(eql member satisfies))) type)
         ((consp type)
-         (let ((parts (mapcar (lambda (x) (if (or (classp x) (consp x)) (classes-as-types x) x)) (cdr type))))
+         (let ((parts (mapcar (lambda (x) (if (or (class? x) (consp x)) (classes-as-types x) x)) (cdr type))))
            (if (every #'eq parts (cdr type)) type (cons (car type) parts))))
         (t type)))
 
-(defun conflicting-and-p (type)
+(defun conflicting-and? (type)
   "Detect an AND containing a type and the negation of one of its supertypes."
   (and (consp type) (eq (car type) 'and)
        (let ((args (cdr type)))
@@ -507,12 +508,12 @@
                             args)))
                args))))
 
-(defun standard-class-names-subtypep (type1 type2)
+(defun standard-class-names-subtype? (type1 type2)
   "Compare named classes by precedence when one is standard, returning :YES, :NO or NIL."
   ;; :YES or :NO when both name classes and one is a standard class; NIL otherwise
-  (when (and (symbolp type1) (symbolp type2) (fboundp 'standard-class-p) (fboundp 'provisional-class-precedence-list))
+  (when (and (symbolp type1) (symbolp type2) (fboundp 'standard-class?) (fboundp 'provisional-class-precedence-list))
     (let ((c1 (find-class type1 nil)) (c2 (find-class type2 nil)))
-      (when (and c1 c2 (or (standard-class-p c1) (standard-class-p c2)))
+      (when (and c1 c2 (or (standard-class? c1) (standard-class? c2)))
         (if (member c2 (provisional-class-precedence-list c1)) :yes :no)))))
 
 ;;; Types built with AND, OR and NOT from user-defined standard classes (and T, NIL) are decided
@@ -520,12 +521,12 @@
 ;;; class whose instances are of TYPE1 has them of TYPE2 too.  Every subclass of a user class is a
 ;;; DEFCLASS, recorded in *CLASSES*.
 
-(defun complex-type-p (type)
+(defun complex-type? (type)
   "Recognize COMPLEX alone or with zero or one part-type argument."
   (or (eq type 'complex)
       (and (consp type) (eq (car type) 'complex) (listp (cdr type)) (null (cddr type)))))
 
-(defun complex-subtypep (type1 type2)
+(defun complex-subtype? (type1 type2)
   "Compare complex types by wildcard, upgraded part type and part-type inclusion."
   ;; (COMPLEX A) holds the complexes whose parts upgrade as A's do: a subtype of (COMPLEX B) when
   ;; the upgraded part types are the same or A is a subtype of B
@@ -537,43 +538,43 @@
           (t (or (equal (upgraded-complex-part-type a) (upgraded-complex-part-type b))
                  (and (subtypep a b) t))))))
 
-(defun class-combination-p (type)
+(defun class-combination? (type)
   "Recognize Boolean combinations of user standard classes, T and NIL."
   (cond ((member type '(t nil)) t)
         ((symbolp type)
          (let ((c (find-class type nil)))
-           (and c (standard-class-p c)
+           (and c (standard-class? c)
                 (not (member (symbol-package type) (list (find-package "COMMON-LISP") (find-package "DJOS-SYSTEM")))))))
         ((and (consp type) (member (car type) '(and or)) (listp (cdr type)))
-         (every #'class-combination-p (cdr type)))
+         (every #'class-combination? (cdr type)))
         ((and (consp type) (eq (car type) 'not) (consp (cdr type)) (null (cddr type)))
-         (class-combination-p (second type)))
+         (class-combination? (second type)))
         (t nil)))
 
-(defun class-in-type-p (precedence type)
+(defun class-in-type? (precedence type)
   "Evaluate a Boolean class type against a direct instance's class precedence list."
   ;; whether the direct instances of the class with PRECEDENCE list are of TYPE
   (cond ((eq type t) t)
         ((null type) nil)
         ((symbolp type) (and (member (find-class type) precedence) t))
-        ((eq (car type) 'and) (every (lambda (x) (class-in-type-p precedence x)) (cdr type)))
-        ((eq (car type) 'or) (some (lambda (x) (class-in-type-p precedence x)) (cdr type)))
-        (t (not (class-in-type-p precedence (second type))))))
+        ((eq (car type) 'and) (every (lambda (x) (class-in-type? precedence x)) (cdr type)))
+        ((eq (car type) 'or) (some (lambda (x) (class-in-type? precedence x)) (cdr type)))
+        (t (not (class-in-type? precedence (second type))))))
 
-(defun class-combination-subtypep (type1 type2)
+(defun class-combination-subtype? (type1 type2)
   "Decide supported class combinations over registered precedences, or return NIL if inapplicable."
   ;; :YES or :NO, or NIL when the types are not such combinations (or mention no class)
-  (when (and (fboundp 'standard-class-p) (boundp '*classes*)
+  (when (and (fboundp 'standard-class?) (boundp '*classes*)
              (or (consp type1) (consp type2))
-             (class-combination-p type1) (class-combination-p type2))
+             (class-combination? type1) (class-combination? type2))
     (let ((precedences '()))
       (maphash (lambda (name class)
                  (declare (ignore name))
-                 (when (standard-class-p class)
+                 (when (standard-class? class)
                    (let ((precedence (ignore-errors (provisional-class-precedence-list class))))
                      (when precedence (push precedence precedences)))))
                *classes*)
-      (if (every (lambda (p) (or (not (class-in-type-p p type1)) (class-in-type-p p type2))) precedences)
+      (if (every (lambda (p) (or (not (class-in-type? p type1)) (class-in-type? p type2))) precedences)
           :yes
           :no))))
 
@@ -584,19 +585,19 @@
   (cond ((type-tree-equal type1 type2) (values t t))
         ((or (null type1) (eq type2 t)) (values t t))
         ;; (AND .. A .. (NOT B) ..) with A a subtype of B is empty (classes have no exact complement)
-        ((conflicting-and-p type1) (values t t))
+        ((conflicting-and? type1) (values t t))
         ;; class names, one of them a standard class: precedence lists decide
-        ((standard-class-names-subtypep type1 type2)
-         (values (eq (standard-class-names-subtypep type1 type2) :yes) t))
+        ((standard-class-names-subtype? type1 type2)
+         (values (eq (standard-class-names-subtype? type1 type2) :yes) t))
         ;; two complex types: by their upgraded part types (CLHS 12.1.5.3)
-        ((and (complex-type-p type1) (complex-type-p type2))
-         (values (complex-subtypep type1 type2) t))
+        ((and (complex-type? type1) (complex-type? type2))
+         (values (complex-subtype? type1 type2) t))
         ;; AND, OR and NOT of user classes: decided over the classes there are
-        ((class-combination-subtypep type1 type2)
-         (values (eq (class-combination-subtypep type1 type2) :yes) t))
+        ((class-combination-subtype? type1 type2)
+         (values (eq (class-combination-subtype? type1 type2) :yes) t))
         ;; two array types compare exactly, dimensions included
         ((let ((a (array-spec type1)) (b (array-spec type2)))
            (and a b (progn (setq type1 a type2 b) t)))
-         (values (array-spec-subtypep type1 type2) t))
-        (t (multiple-value-bind (result certain) (parts-subset-p (type-parts type1) (type-parts type2))
+         (values (array-spec-subtype? type1 type2) t))
+        (t (multiple-value-bind (result certain) (parts-subset? (type-parts type1) (type-parts type2))
              (if certain (values result t) (values nil nil))))))

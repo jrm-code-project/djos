@@ -202,7 +202,7 @@ relocations.  Each section after the first begins with the last IN-PACKAGE befor
                       (concatenate 'string prefix (string #\Newline) (subseq text start end)))
                 sections))))))
 
-(defun quicklisp-host-package-p (package)
+(defun quicklisp-host-package? (package)
   "True for the host's Quicklisp packages, and for its ASDF and UIOP packages: the client's files read
 ASDF's names as the target's, and compiling asdf.lisp defines UIOP's functions at compile time,
 which must not replace the running host's."
@@ -217,7 +217,7 @@ names without nicknames.  On exit, delete packages created during the call
 and restore the originals.  This changes the process-wide package registry."
   (let ((before (list-all-packages)) (saved '()))
     (dolist (p before)
-      (when (quicklisp-host-package-p p)
+      (when (quicklisp-host-package? p)
         (push (list p (package-name p) (package-nicknames p)) saved)
         (rename-package p (format nil "%HOST-~A" (package-name p)) '())))
     (unwind-protect (funcall thunk)
@@ -357,8 +357,7 @@ downloaded on demand)."
                   (make-array 1 :element-type '(unsigned-byte 8) :initial-element 10))))))
 
 (defun quicklisp-override-files ()
-  "The DJOS ports of systems the dist's own copies cannot load (ql-overrides/: bordeaux-threads,
-trivial-features, trivial-garbage) as boot-volume files under /quicklisp/local-projects/, with a
+  "The DJOS ports in ql-overrides/ as boot-volume files under /quicklisp/local-projects/, with a
 MANIFEST listing them, which QUICKLISP-CLIENT::SEED-LOCAL-PROJECTS copies to the home at boot."
   (let* ((root (asdf:system-relative-pathname "djos-clc" "ql-overrides/"))
          (names (sort (mapcar (lambda (file) (substitute #\/ #\\ (enough-namestring file root)))
@@ -534,7 +533,9 @@ QL:QUICKLOAD of alexandria, onto the FAT32 volume."
                              "(ql:use-volume \"/data/\")"
                              "(ql:quickload \"alexandria\" :silent t)"
                              "(alexandria:flatten '((1 (2)) 3))"))
-                         '("(quit)"))
+                         '("(ql:quickload '(:trivial-gray-streams :flexi-streams :usocket) :silent t)"
+                           "(with-open-stream (s (flex:make-in-memory-input-stream #(1 0 255 2) :start 1 :end 3)) (list :octets (read-byte s) (read-byte s) (read-byte s nil :end) (open-stream-p s)))"
+                           "(quit)"))
                         :timeout 1200
                         :qemu-arguments (append (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
                                                       "-device" "virtio-blk-pci,drive=data,disable-legacy=on")
@@ -548,6 +549,7 @@ QL:QUICKLOAD of alexandria, onto the FAT32 volume."
              (has "(\"QUICKLISP-CLIENT\" \"3.2.1\")")
              (has (format nil "(asdf:load-system \"hello\")~%T"))
              (has "(:HELLO :FROM :FAT32)")
+             (has "(:OCTETS 0 255 :END T)")
              (when online
                (has "/data/quicklisp/")
                (has "(\"alexandria\")")

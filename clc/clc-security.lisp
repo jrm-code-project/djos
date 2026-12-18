@@ -53,14 +53,14 @@ SID strings followed by DACL and SACL entries in their original order."
            (and s (djos-security::sid-string s)))
          (acl (a)
            "Project each ACE to type, mask, SID and flags, preserving non-ACL markers."
-           (if (djos-security::acl-p a)
-               (mapcar (lambda (ace) (list (djos-security::ace-type ace) (djos-security::ace-mask ace)
-                                           (djos-security::sid-string (djos-security::ace-sid ace))
-                                           (djos-security::ace-flags ace)))
-                       (djos-security::acl-aces a))
+           (if (djos-security::acl? a)
+               (mapcar (lambda (ace) (list (djos-security::ace/type ace) (djos-security::ace/mask ace)
+                                           (djos-security::sid-string (djos-security::ace/sid ace))
+                                           (djos-security::ace/flags ace)))
+                       (djos-security::acl/aces a))
                a)))
-    (list (sid (djos-security::security-descriptor-owner sd)) (sid (djos-security::security-descriptor-group sd))
-          (acl (djos-security::security-descriptor-dacl sd)) (acl (djos-security::security-descriptor-sacl sd)))))
+    (list (sid (djos-security::security-descriptor/owner sd)) (sid (djos-security::security-descriptor/group sd))
+          (acl (djos-security::security-descriptor/dacl sd)) (acl (djos-security::security-descriptor/sacl sd)))))
 
 (test security-sids-and-binary-form
   "SIDs in string form; security descriptors in NT's self-relative form: Windows' bytes parse to
@@ -113,7 +113,7 @@ empty DACLs, the default DACL, generic mapping, MAXIMUM-ALLOWED, the SACL's priv
                :owner "S-1-5-21-9-9-9-1001"
                :dacl (list (djos-security::make-ace :allow :generic-all "BU")
                            (djos-security::make-ace :deny :write-data "S-1-5-21-9-9-9-1002")))))
-      (is (eq :deny (djos-security::ace-type (first (djos-security::acl-aces (djos-security::security-descriptor-dacl sd))))))
+      (is (eq :deny (djos-security::ace/type (first (djos-security::acl/aces (djos-security::security-descriptor/dacl sd))))))
       (is (equal (list read t) (check sd bob :generic-read)))
       (is (equal '(0 nil) (check sd bob :generic-write)) "a deny of one requested right refuses all")
       (is (equal (list write t) (check sd alice :generic-write)))
@@ -182,14 +182,14 @@ and a desired mask drawn from the same rights as the ACEs."
 (defun model-access (aces owner context desired)
   "The access check as sets: the owner's rights O; D and A the unions of the matching deny and allow
 masks; granted iff the rest of DESIRED meets no deny and lies within A."
-  (let* ((has (lambda (sid) (djos-security::context-has-sid-p context sid)))
+  (let* ((has (lambda (sid) (djos-security::context-has-sid? context sid)))
          (o (if (funcall has owner) (logand desired #x60000) 0))
          (rest (logand desired (lognot o)))
-         (d (reduce #'logior (mapcar #'djos-security::ace-mask
-                                     (remove-if-not (lambda (a) (and (eq (djos-security::ace-type a) :deny) (funcall has (djos-security::ace-sid a)))) aces))
+         (d (reduce #'logior (mapcar #'djos-security::ace/mask
+                                     (remove-if-not (lambda (a) (and (eq (djos-security::ace/type a) :deny) (funcall has (djos-security::ace/sid a)))) aces))
                     :initial-value 0))
-         (a (reduce #'logior (mapcar #'djos-security::ace-mask
-                                     (remove-if-not (lambda (a) (and (eq (djos-security::ace-type a) :allow) (funcall has (djos-security::ace-sid a)))) aces))
+         (a (reduce #'logior (mapcar #'djos-security::ace/mask
+                                     (remove-if-not (lambda (a) (and (eq (djos-security::ace/type a) :allow) (funcall has (djos-security::ace/sid a)))) aces))
                     :initial-value 0)))
     (and (zerop (logand rest d)) (zerop (logand rest (lognot a))))))
 
@@ -251,8 +251,8 @@ capability's rights, and an owner can always restore its DACL."
       (signals djos-security::access-denied (djos-security::attenuate-capability reader :read-data :transferable t))
       ;; revoking the middle of a chain
       (djos-security::revoke-capability reader)
-      (is (not (djos-security::capability-valid-p inner)))
-      (is (djos-security::capability-valid-p root))
+      (is (not (djos-security::capability-valid? inner)))
+      (is (djos-security::capability-valid? root))
       (signals djos-security::access-denied (djos-security::capability-object inner :read-data))
       (signals djos-security::access-denied (djos-security::attenuate-capability inner :read-data)))
     ;; handles
@@ -280,7 +280,7 @@ capability's rights, and an owner can always restore its DACL."
       (signals djos-security::access-denied (djos-security::set-owner root sd alice "S-1-5-21-9-9-9-1002"))
       (djos-security::set-owner root sd (djos-security::make-security-context :user "S-1-5-21-9-9-9-1001" :privileges '(:take-ownership))
                                 "S-1-5-21-9-9-9-1002")
-      (is (string= "S-1-5-21-9-9-9-1002" (djos-security::sid-string (djos-security::security-descriptor-owner sd)))))))
+      (is (string= "S-1-5-21-9-9-9-1002" (djos-security::sid-string (djos-security::security-descriptor/owner sd)))))))
 
 (in-suite clc-qemu)
 

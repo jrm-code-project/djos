@@ -2,7 +2,8 @@
 ;;; Named call advice (D131). Publish whole closures: callers never acquire the registry lock.
 (in-package "DJOS-SYSTEM")
 
-(defstruct (advised (:constructor make-advised (name symbol gf target hooks wrapper)) (:copier nil))
+(defstruct (advised (:conc-name advised/) (:predicate advised?)
+                    (:constructor make-advised (name symbol gf target hooks wrapper)) (:copier nil))
   "One installed chain. TARGET is the ordinary definition or GF's unwrapped discriminator.
 HOOKS are (kind id function) triples in registration order, never modified after publication."
   (name nil :read-only t) (symbol nil :read-only t) (gf nil :read-only t)
@@ -72,14 +73,14 @@ Neither forwarding call retains a frame when HOOK itself tail-calls NEXT."
 (defun publish-advice (previous name symbol gf target hooks)
   "Replace PREVIOUS under the registry lock. Build the new chain before touching either
 function cell, and restore a detached generic function's current discriminator."
-  (let* ((owner (and gf (find gf *advised-functions* :key #'advised-gf)))
+  (let* ((owner (and gf (find gf *advised-functions* :key #'advised/gf)))
          (wrapper (if hooks (advice-wrapper target hooks) target))
          (state (and hooks (make-advised name symbol gf target hooks wrapper)))
          (others (remove previous *advised-functions*)))
     (when (and owner (not (eq owner previous)))
-      (error "Generic function already advised as ~S." (advised-name owner)))
-    (when (and previous (advised-gf previous) (not (eq gf (advised-gf previous))))
-      (%object-set (advised-gf previous) 2 (advised-target previous)))
+      (error "Generic function already advised as ~S." (advised/name owner)))
+    (when (and previous (advised/gf previous) (not (eq gf (advised/gf previous))))
+      (%object-set (advised/gf previous) 2 (advised/target previous)))
     (when gf (%object-set gf 2 wrapper))
     (publish-definition symbol (or gf wrapper) nil)
     (setq *advised-functions* (if state (cons state others) others))))
@@ -88,10 +89,10 @@ function cell, and restore a detached generic function's current discriminator."
   "Refresh an advised discriminator after a method or class change without wrapping the GF."
   (call-with-advice-lock
    (lambda ()
-     (let ((old (find instance *advised-functions* :key #'advised-gf)))
+     (let ((old (find instance *advised-functions* :key #'advised/gf)))
        (if old
-           (publish-advice old (advised-name old) (advised-symbol old) instance
-                           function (advised-hooks old))
+           (publish-advice old (advised/name old) (advised/symbol old) instance
+                           function (advised/hooks old))
            (%object-set instance 2 function))))))
 
 (defun install-definition (symbol function macro)
@@ -99,16 +100,16 @@ function cell, and restore a detached generic function's current discriminator."
 when SYMBOL is unbound or becomes a macro. Return the definition, not its wrapper."
   (call-with-advice-lock
    (lambda ()
-     (let ((old (find symbol *advised-functions* :key #'advised-symbol)))
+     (let ((old (find symbol *advised-functions* :key #'advised/symbol)))
        (cond ((not old) (publish-definition symbol function macro))
              ((or macro (not function))
-              (when (advised-gf old) (%object-set (advised-gf old) 2 (advised-target old)))
+              (when (advised/gf old) (%object-set (advised/gf old) 2 (advised/target old)))
               (setq *advised-functions* (remove old *advised-functions*))
               (publish-definition symbol function macro))
-             ((eq function (or (advised-gf old) (advised-wrapper old))) function)
+             ((eq function (or (advised/gf old) (advised/wrapper old))) function)
              (t (let ((gf (function-generic-function function)))
-                  (publish-advice old (advised-name old) symbol gf
-                                  (if gf (%object-ref gf 2) function) (advised-hooks old))))))))
+                  (publish-advice old (advised/name old) symbol gf
+                                  (if gf (%object-ref gf 2) function) (advised/hooks old))))))))
   function)
 
 (defun change-advice (name kind id function)
@@ -117,16 +118,16 @@ The private :TRACE kind cannot collide with a user ID."
   (let ((symbol (function-name-symbol name)))
     (call-with-advice-lock
      (lambda ()
-       (let* ((old (find symbol *advised-functions* :key #'advised-symbol))
-              (hooks (and old (advised-hooks old)))
+       (let* ((old (find symbol *advised-functions* :key #'advised/symbol))
+              (hooks (and old (advised/hooks old)))
               (previous (find-if (lambda (h) (and (eq kind (first h)) (eq id (second h)))) hooks)))
          (when (or previous function)
            (when (or (special-operator-p symbol) (macro-function symbol)
                      (member symbol '(install-definition publish-definition install-advised-dispatch
                                       call-with-advice-lock)))
              (error "Cannot advise ~S." name))
-           (let* ((gf (if old (advised-gf old) (function-generic-function (fdefinition name))))
-                  (target (cond (old (advised-target old)) (gf (%object-ref gf 2))
+           (let* ((gf (if old (advised/gf old) (function-generic-function (fdefinition name))))
+                  (target (cond (old (advised/target old)) (gf (%object-ref gf 2))
                                 (t (fdefinition name))))
                   (hook (list kind id function))
                   (updated (cond ((not function) (remove previous hooks))
@@ -156,8 +157,8 @@ Removing the last hook restores the latest definition, not the original at regis
   (let ((symbol (function-name-symbol name)))
     (call-with-advice-lock
      (lambda ()
-       (let ((state (find symbol *advised-functions* :key #'advised-symbol)))
-         (when state (mapcar #'copy-list (remove :trace (advised-hooks state) :key #'first))))))))
+       (let ((state (find symbol *advised-functions* :key #'advised/symbol)))
+         (when state (mapcar #'copy-list (remove :trace (advised/hooks state) :key #'first))))))))
 
 (defvar *trace-depth* 0
   "Dynamic nesting level used to indent calls and returns on *TRACE-OUTPUT*.")
@@ -166,8 +167,8 @@ Removing the last hook restores the latest definition, not the original at regis
   "List names with a private TRACE registration, independent of all user hooks."
   (call-with-advice-lock
    (lambda ()
-     (mapcar #'advised-name
-             (remove-if-not (lambda (state) (assoc :trace (advised-hooks state))) *advised-functions*)))))
+     (mapcar #'advised/name
+             (remove-if-not (lambda (state) (assoc :trace (advised/hooks state))) *advised-functions*)))))
 
 (defun trace-functions (names)
   "Trace calls and normal returns using a private around hook and return all traced names."

@@ -8,26 +8,27 @@
 
 ;;; ---- lexical environments
 
-(defstruct (eval-env (:constructor make-env (vars funs blocks tags)) (:copier nil) (:predicate eval-env-p))
+(defstruct (eval-env (:conc-name eval-env/)
+                     (:constructor make-env (vars funs blocks tags)) (:copier nil) (:predicate eval-env?))
   "Interpreter environment mapping names to variable, function, block and tag bindings."
-  vars     ; alist: name -> (value) | :special | (:symbol-macro . expansion)
-  funs     ; alist: name -> function | (:macro . expander)
-  blocks   ; alist: name -> catch tag
-  tags)    ; alist: go tag -> (catch tag . forms after the go tag)
+  (vars nil :read-only t)     ; alist: name -> (value) | :special | (:symbol-macro . expansion)
+  (funs nil :read-only t)     ; alist: name -> function | (:macro . expander)
+  (blocks nil :read-only t)   ; alist: name -> catch tag
+  (tags nil :read-only t))    ; alist: go tag -> (catch tag . forms after the go tag)
 
 (defun env-extend (env &key vars funs blocks tags)
   "Extend ENV with the supplied lexical bindings, preserving the enclosing scopes."
   (if env
-      (make-env (append vars (eval-env-vars env)) (append funs (eval-env-funs env))
-                 (append blocks (eval-env-blocks env)) (append tags (eval-env-tags env)))
+      (make-env (append vars (eval-env/vars env)) (append funs (eval-env/funs env))
+                 (append blocks (eval-env/blocks env)) (append tags (eval-env/tags env)))
       (make-env vars funs blocks tags)))
 
 (defun lookup-environment-variable (env name)
   "Find the innermost variable or symbol-macro entry for NAME in ENV, or NIL."
-  (and env (assoc name (eval-env-vars env) :test #'eq)))
+  (and env (assoc name (eval-env/vars env) :test #'eq)))
 (defun env-fun (env name)
   "Find the innermost function or macro binding in ENV, comparing names with EQUAL."
-  (and env (assoc name (eval-env-funs env) :test #'equal)))
+  (and env (assoc name (eval-env/funs env) :test #'equal)))
 
 ;;; A lexical environment that is a list is the compiler's (CLC running on the target, D42): the
 ;;; runtime's macros get it as &ENVIRONMENT when CLC expands them, and look things up in it through
@@ -63,10 +64,10 @@ use the global definition.")
               ((and (consp (cdr entry)) (eq (cadr entry) :symbol-macro)) (list (cddr entry)))
               (t nil)))))
 
-(defun globally-special-p (symbol)
+(defun globally-special? (symbol)
   "Test the special proclamation bit in the symbol flags."
   (logtest (%symbol-flags symbol) 2))
-(defun constant-symbol-p (symbol)
+(defun constant-symbol? (symbol)
   "Test the constant bit in the symbol flags."
   (logtest (%symbol-flags symbol) 4))
 
@@ -89,9 +90,9 @@ use the global definition.")
             ((and doc-allowed (stringp (first body)) (rest body)) (pop body) (setq doc-allowed nil))
             (t (return (values (nreverse decls) body)))))))
 
-(defun special-binding-p (name specials)
+(defun special-binding? (name specials)
   "Test whether NAME is special globally or in the current declarations."
-  (or (member name specials) (globally-special-p name)))
+  (or (member name specials) (globally-special? name)))
 
 (defun free-special-env (env specials bound)
   "Mark declared specials not bound here as dynamic references in the body environment."
@@ -208,7 +209,7 @@ use the global definition.")
           ((and (null entry) (get symbol '%symbol-macro))
            (eval-in-environment `(setf ,(car (get symbol '%symbol-macro)) ,value-form) env))
           ((or (null entry) (eq (cdr entry) :special))
-           (when (constant-symbol-p symbol) (error "~S is a constant." symbol))
+           (when (constant-symbol? symbol) (error "~S is a constant." symbol))
            (set symbol (eval-in-environment value-form env)))
           (t (let ((value (eval-in-environment value-form env))) (rplaca (cdr entry) value) value)))))
 
@@ -258,7 +259,7 @@ use the global definition.")
             (dolist (b bindings)
               (let ((name (if (consp b) (car b) b))
                     (value (if (and (consp b) (cdr b)) (eval-in-environment (second b) env) nil)))
-                (if (special-binding-p name specials)
+                (if (special-binding? name specials)
                     (progn (push name special-names) (push value special-values)
                            (push (cons name :special) lexical))
                     (push (list name value) lexical))))
@@ -274,7 +275,7 @@ use the global definition.")
       (let* ((b (car bindings))
              (name (if (consp b) (car b) b))
              (value (if (and (consp b) (cdr b)) (eval-in-environment (second b) env) nil)))
-        (if (special-binding-p name specials)
+        (if (special-binding? name specials)
             (progv (list name) (list value)
               (bind-sequentially (cdr bindings) forms (env-extend env :vars (list (cons name :special)))
                                   specials names))
@@ -327,7 +328,7 @@ use the global definition.")
 (defun bind-variable (name value env specials k)
   "Call K with the extended environment while NAME is bound lexically or dynamically to VALUE."
   ;; calls K with ENV extended by NAME, bound dynamically if special
-  (if (special-binding-p name specials)
+  (if (special-binding? name specials)
       (progv (list name) (list value) (funcall k (env-extend env :vars (list (cons name :special)))))
       (funcall k (env-extend env :vars (list (list name value))))))
 
@@ -481,7 +482,7 @@ use the global definition.")
       ;; a special variable or a constant cannot be a symbol macro (CLHS SYMBOL-MACROLET)
       (dolist (m macros)
         (let ((name (car m)))
-          (when (or (not (symbolp name)) (constantp name) (globally-special-p name)
+          (when (or (not (symbolp name)) (constantp name) (globally-special? name)
                     (member name (eval-declared-specials decls)))
             (error 'simple-program-error :format-control "~S cannot be a symbol macro." :format-arguments (list name)))))
       (eval-body body (free-special-env (env-extend env :vars macros) (eval-declared-specials decls) '())))))
@@ -493,28 +494,28 @@ use the global definition.")
   ;; a block nothing in its body can leave needs no catch, and its last form stays a tail call (D46)
   (let* ((tag (list (second form)))
          (inner (env-extend env :blocks (list (cons (second form) tag)))))
-    (if (block-exit-possible-p (second form) (cddr form) env)
+    (if (block-exit-possible? (second form) (cddr form) env)
         (catch tag (eval-body (cddr form) inner))
         (eval-body (cddr form) inner))))
 
-(defun block-exit-possible-p (name body env)
+(defun block-exit-possible? (name body env)
   "Whether BODY might leave the block NAME: it says RETURN-FROM NAME, or mentions NAME other than as
 an operator (a macro may build the RETURN-FROM), quoted data included (a MACROLET's template), or, for
 NIL, says RETURN or uses a macro that is not standard, which might expand into RETURN."
   (let ((seen 0))
     (labels ((walk (x)
                (when (consp x)
-                 (when (> (setq seen (+ seen 1)) 100000) (return-from block-exit-possible-p t))
+                 (when (> (setq seen (+ seen 1)) 100000) (return-from block-exit-possible? t))
                  (let ((head (car x)))
                    (cond ((and (eq head 'return-from) (consp (cdr x)) (eq (cadr x) name))
-                          (return-from block-exit-possible-p t))
-                         ((and (null name) (eq head 'return)) (return-from block-exit-possible-p t))
+                          (return-from block-exit-possible? t))
+                         ((and (null name) (eq head 'return)) (return-from block-exit-possible? t))
                          ((and (null name) (symbolp head) head
                                (or (eq head 'macrolet)
                                    (env-fun env head)
                                    (and (macro-function head)
                                         (not (eq (symbol-package head) (find-package "COMMON-LISP"))))))
-                          (return-from block-exit-possible-p t))
+                          (return-from block-exit-possible? t))
                          ;; #'NAME cannot leave a block, so a function naming itself keeps its tail
                          ;; calls; only a lambda expression's body is looked into
                          ((eq head 'function)
@@ -528,23 +529,23 @@ NIL, says RETURN or uses a macro that is not standard, which might expand into R
                           (when (and name (consp (cdr x))) (mentions (cadr x))))
                          (t (walk head) (walk-arguments (cdr x)))))))
              (mentions (x)
-               (cond ((eq x name) (return-from block-exit-possible-p t))
+               (cond ((eq x name) (return-from block-exit-possible? t))
                      ((consp x)
-                      (when (> (setq seen (+ seen 1)) 100000) (return-from block-exit-possible-p t))
+                      (when (> (setq seen (+ seen 1)) 100000) (return-from block-exit-possible? t))
                       (mentions (car x))
                       (mentions (cdr x)))))
              (walk-arguments (list)
                (do ((tail list (cdr tail))) ((atom tail))
                  (let ((x (car tail)))
                    (if (and name (eq x name))
-                       (return-from block-exit-possible-p t)
+                       (return-from block-exit-possible? t)
                        (walk x))))))
       (walk-arguments body)
       nil)))
 
 (define-evaluator return-from (form env)
   "Transfer the result values to the lexically visible block of the given name."
-  (let ((entry (and env (assoc (second form) (eval-env-blocks env) :test #'eq))))
+  (let ((entry (and env (assoc (second form) (eval-env/blocks env) :test #'eq))))
     (unless entry (error 'simple-program-error :format-control "No block named ~S." :format-arguments (list (second form))))
     (throw (cdr entry) (eval-in-environment (third form) env))))
 
@@ -566,7 +567,7 @@ NIL, says RETURN or uses a macro that is not standard, which might expand into R
 
 (define-evaluator go (form env)
   "Resume the enclosing TAGBODY at the lexically resolved tag."
-  (let ((entry (and env (assoc (second form) (eval-env-tags env) :test #'eql))))
+  (let ((entry (and env (assoc (second form) (eval-env/tags env) :test #'eql))))
     (unless entry (error 'simple-program-error :format-control "No tag ~S." :format-arguments (list (second form))))
     (throw (cadr entry) (cddr entry))))
 
@@ -670,14 +671,14 @@ NIL, says RETURN or uses a macro that is not standard, which might expand into R
   (or (find-package name) (error 'simple-package-error :package name :format-control "No package named ~S."
                                                        :format-arguments (list name))))
 
-(defun proper-list-p (x)
+(defun proper-list? (x)
   "Test whether a finite CDR chain ends in NIL rather than a dotted tail."
   (do ((x x (cdr x))) ((atom x) (null x))))
 
 (defun proclaim (spec)
   "Validate a global declaration specifier and mark proclaimed special variables."
   ;; a declaration specifier is a proper list headed by a symbol (or a type specifier)
-  (unless (and (consp spec) (proper-list-p spec)
+  (unless (and (consp spec) (proper-list? spec)
                (or (not (member (car spec) '(type ftype))) (consp (cdr spec))))
     (error 'type-error :datum spec :expected-type '(cons t list)))
   (when (and (consp spec) (eq (car spec) 'special))

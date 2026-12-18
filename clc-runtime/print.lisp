@@ -100,7 +100,7 @@
 
 (defun write-top (object stream)
   "Print OBJECT, establishing a fresh sharing scan only for an outer circularity-aware write."
-  (if (and *print-circle* (null *circle-table*) (circle-candidate-p object))
+  (if (and *print-circle* (null *circle-table*) (circle-candidate? object))
       (let ((*circle-table* (make-hash-table :test 'eq)) (*circle-counter* 0))
         (circle-scan object)
         (output-object object stream))
@@ -108,9 +108,9 @@
 
 ;;; ---- *print-circle*
 
-(defun circle-candidate-p (x)
+(defun circle-candidate? (x)
   "Test whether X needs identity tracking for shared or circular output."
-  (not (or (null x) (eq x t) (fixnump x) (characterp x) (numberp x)
+  (not (or (null x) (eq x t) (fixnum? x) (characterp x) (numberp x)
            (and (symbolp x) (symbol-package x)))))
 
 (defun circle-scan (x &optional (depth 0))
@@ -118,7 +118,7 @@
   ;; marks the objects the printer will reach twice; it stops where the printer stops, at
   ;; *PRINT-LEVEL* and *PRINT-LENGTH*, so that only objects printed twice get labels
   (let ((limits (not *print-readably*)))
-    (when (and (circle-candidate-p x)
+    (when (and (circle-candidate? x)
                (not (and limits *print-level* (or (consp x) (and (arrayp x) (not (stringp x)) (not (bit-vector-p x))))
                          (>= depth *print-level*))))
       (multiple-value-bind (state seen) (gethash x *circle-table*)
@@ -143,12 +143,12 @@
                      (dotimes (i (if (and limits *print-length*) (min *print-length* (length x)) (length x)))
                        (circle-scan (aref x i) (+ depth 1))))
                     ((arrayp x) (dotimes (i (array-total-size x)) (circle-scan (row-major-aref x i) (+ depth 1))))
-                    ((and (instancep x) (structure-p x))
+                    ((and (instance? x) (structure? x))
                      (dotimes (i (- (%object-length x) 1)) (circle-scan (%object-ref x (+ i 1)) (+ depth 1)))))))))))
 
 (defun circle-check (x stream)
   "Prints a #n# reference and returns T, or prints the #n= label if X is shared and returns NIL."
-  (if (and *circle-table* (circle-candidate-p x))
+  (if (and *circle-table* (circle-candidate? x))
       (let ((state (gethash x *circle-table*)))
         (cond ((null state) nil)
               ((eq state t)
@@ -191,14 +191,14 @@
 
 (defun dispatch-print-object (x stream)
   "Select the built-in representation of X according to its runtime type."
-  (cond ((fixnump x) (print-integer x stream))
+  (cond ((fixnum? x) (print-integer x stream))
         ((characterp x) (print-character x stream))
         ((symbolp x) (print-symbol x stream))
         ((consp x) (print-list x stream))
-        ((simple-string-representation-p x) (print-string x stream))
+        ((simple-string-representation? x) (print-string x stream))
         ((functionp x) (print-function-object x stream))
         ((integerp x) (print-integer x stream))
-        ((ratiop x) (print-ratio x stream))
+        ((ratio? x) (print-ratio x stream))
         ((floatp x) (print-float x stream))
         ((complexp x) (print-complex x stream))
         ((stringp x) (print-string x stream))
@@ -207,7 +207,7 @@
         ((arrayp x) (print-array x stream))
         ((packagep x) (write-unreadable-object x stream nil nil
                                                  (lambda () (write-raw "PACKAGE " stream) (print-string (package-name x) stream))))
-        ((instancep x) (print-instance x stream))
+        ((instance? x) (print-instance x stream))
         (t (write-raw "#<unknown object>" stream))))
 
 (defun print-object (object stream)
@@ -294,7 +294,7 @@
       (let* ((scale (expt 10 (- n k)))
              (m (round (* r scale))))
         ;; a candidate past the format's range (rounding up the largest floats) does not read back
-        (when (or (and (< (/ m scale) (if (double-p x)   ; the largest float plus half an ulp
+        (when (or (and (< (/ m scale) (if (double? x)   ; the largest float plus half an ulp
                                                      (+ (rational most-positive-double-float) (expt 2 969))
                                                      (+ (rational most-positive-single-float) (expt 2 103))))
                        (= (float-like (/ m scale) x) x))
@@ -308,21 +308,21 @@
 
 (defun float-exponent-marker (x)
   "Return the precision marker for X, or NIL when the default float format suffices."
-  (if (if (double-p x)
+  (if (if (double? x)
           (member *read-default-float-format* '(double-float long-float))
           (member *read-default-float-format* '(single-float short-float)))
       nil
-      (if (double-p x) #\d #\f)))
+      (if (double? x) #\d #\f)))
 
 (defun print-float (x stream)
   "Write X with its sign and precision, handling infinities and NaNs separately."
   (let ((marker (float-exponent-marker x)))
-    (cond ((float-infinity-p x)
-           (write-raw (if (double-p x)
+    (cond ((float-infinity? x)
+           (write-raw (if (double? x)
                            (if (plusp x) "#.DOUBLE-FLOAT-POSITIVE-INFINITY" "#.DOUBLE-FLOAT-NEGATIVE-INFINITY")
                            (if (plusp x) "#.SINGLE-FLOAT-POSITIVE-INFINITY" "#.SINGLE-FLOAT-NEGATIVE-INFINITY"))
                        stream))
-          ((float-nan-p x) (write-raw "#<NaN>" stream))
+          ((float-nan? x) (write-raw "#<NaN>" stream))
           (t
            (when (float-fields x) (stream-write-char stream #\-))
            (if (zerop x)
@@ -377,7 +377,7 @@
 
 ;;; ---- symbols
 
-(defun symbol-accessible-p (symbol package)
+(defun symbol-accessible? (symbol package)
   "Test whether lookup by name in PACKAGE finds this exact symbol."
   (multiple-value-bind (found status) (find-symbol (symbol-name symbol) package)
     (and status (eq found symbol))))
@@ -389,7 +389,7 @@
       (cond ((null package)
              (when (or *print-gensym* *print-readably*) (write-raw "#:" stream)))
             ((eq package (find-package "KEYWORD")) (stream-write-char stream #\:))
-            ((symbol-accessible-p symbol *package*))
+            ((symbol-accessible? symbol *package*))
             (t (print-symbol-name (package-name package) stream)
                (if (eq (nth-value 1 (find-symbol name package)) :external)
                    (stream-write-char stream #\:)
@@ -405,7 +405,7 @@
   "Test whether syntax or case conversion could change C in an unescaped symbol name."
   ;; also a character the reader would change: lower case under :UPCASE, upper case under :DOWNCASE
   (or (member c '(#\( #\) #\' #\; #\" #\` #\, #\| #\\ #\:))
-      (whitespace-char-p c)
+      (whitespace-char? c)
       (not (graphic-char-p c))
       (case (readtable-case-now)
         (:upcase (lower-case-p c))
@@ -418,9 +418,9 @@
       (char= (char name 0) #\#)
       (dotimes (i (length name) nil) (when (symbol-char-needs-escape (char name i)) (return t)))
       (every (lambda (c) (char= c #\.)) name)
-      (potential-number-p name)))
+      (potential-number? name)))
 
-(defun potential-number-p (name)
+(defun potential-number? (name)
   "Recognize numeric and potentially numeric names in the printer base."
   ;; CLHS 2.3.1.1: a token that could be a number in some implementation must be escaped
   (or (let ((*read-base* *print-base*)) (nth-value 1 (parse-number-token name)))
@@ -521,7 +521,7 @@
              (dotimes (i (length v)) (stream-write-char stream (if (eql (aref v i) 0) #\0 #\1))))
       (write-unreadable-object v stream t t nil)))
 
-(defun dimensions-lost-p (a)
+(defun dimensions-lost? (a)
   "Test whether a positive dimension following a zero would be lost in #nA notation."
   ;; #nA syntax cannot show the dimensions after a zero one: (0 2) prints as #2A(), which is (0 0)
   (let ((tail (member 0 (array-dimensions a))))
@@ -530,7 +530,7 @@
 (defun print-array (a stream)
   "Write a rank-prefixed array in row-major order, rejecting lossy syntax in readable mode."
   (cond
-    ((and *print-readably* (or (not (eq (array-element-type a) t)) (dimensions-lost-p a)))
+    ((and *print-readably* (or (not (eq (array-element-type a) t)) (dimensions-lost? a)))
      ;; #( and #nA read back as element type T: not similar (CLHS 22.1.3.7); #2A() is 0 by 0
      (error 'print-not-readable :object a))
     ((and (not *print-array*) (not *print-readably*))
@@ -565,7 +565,7 @@
 (defun print-function-object (f stream)
   "Delegate funcallable instances to PRINT-OBJECT and describe other functions by name if known."
   ;; a funcallable instance (a generic function) is a standard object: PRINT-OBJECT prints it
-  (when (and (funcallable-instance-p f) (fboundp 'print-object))
+  (when (and (funcallable-instance? f) (fboundp 'print-object))
     (return-from print-function-object (print-object f stream)))
   (let ((name (printed-function-name f)))
     (write-unreadable-object f stream nil nil
@@ -577,14 +577,14 @@
   "Return NIL until function name lookup is available."
   (declare (ignore f)) nil)
 
-(defun structure-p (x)
+(defun structure? (x)
   "Recognize instances whose first slot holds a simple-vector structure layout."
-  (and (instancep x) (simple-vector-p (%object-ref x 0))))
+  (and (instance? x) (simple-vector-p (%object-ref x 0))))
 
 (defun print-instance (x stream)
   "Select a custom, condition, restart or default representation for an instance."
-  (cond ((not (structure-p x)) (print-standard-object x stream))
-        ((and (fboundp 'print-object-method-p) (print-object-method-p x)) (print-object x stream))
+  (cond ((not (structure? x)) (print-standard-object x stream))
+        ((and (fboundp 'print-object-method?) (print-object-method? x)) (print-object x stream))
         ((typep x 'condition)
          (if (or *print-escape* *print-readably*)
              (write-unreadable-object x stream t t nil)

@@ -11,9 +11,9 @@
 
 ;;; ---- state
 
-(defstruct (w-gui (:constructor make-w-gui ()) (:copier nil))
+(defstruct (w-gui (:conc-name w-gui/) (:predicate w-gui?) (:constructor make-w-gui ()) (:copier nil))
   "One Windows program's GUI state, including object handles, window classes, message queues, input and timers."
-  (handles (make-hash-table))           ; handle -> object (DCs, bitmaps, menus, accelerators, keys)
+  (handles (make-hash-table) :read-only t)           ; handle -> object (DCs, bitmaps, menus, accelerators, keys)
   (classes '())                         ; W-CLASS
   (posted '())                          ; posted messages, oldest first: (hwnd message wparam lparam)
   (input '())                           ; input messages, oldest first
@@ -22,38 +22,45 @@
   (capture 0)
   (buttons 0)                           ; the MK_ bits of the buttons down
   (point (cons 0 0))                    ; where the mouse is, on the screen
-  (lock (make-mutex :name "win32 input"))
+  (lock (make-mutex :name "win32 input") :read-only t)
   (idle nil)                            ; true while GetMessageW waits with nothing to do
   (paints 0)                            ; BeginPaint calls
   (seed 1))                             ; rand's
 
-(defstruct (w-class (:constructor make-w-class (name atom procedure brush menu instance)) (:copier nil))
+(defstruct (w-class (:conc-name w-class/) (:predicate w-class?)
+                    (:constructor make-w-class (name atom procedure brush menu instance)) (:copier nil))
   "A window class registered by name and atom, supplying the procedure, background brush and menu for new windows."
-  name atom procedure brush menu instance)
+  (name nil :read-only t) (atom nil :read-only t) (procedure nil :read-only t)
+  (brush nil :read-only t) (menu nil :read-only t) (instance nil :read-only t))
 
-(defstruct (w-window (:constructor make-w-window (handle gui class procedure style title x y width height menu))
+(defstruct (w-window (:conc-name w-window/) (:predicate w-window?)
+                     (:constructor make-w-window (handle gui class procedure style title x y width height menu))
                       (:copier nil))
   "A window's identity, owner, appearance and screen rectangle in pixels. INVALID bounds the part of
 the client area awaiting repaint, in client coordinates."
-  handle gui class procedure style title
+  (handle nil :read-only t) (gui nil :read-only t) (class nil :read-only t)
+  (procedure nil :read-only t) (style nil :read-only t) (title nil :read-only t)
   x y width height                      ; the window's rectangle on the screen
-  menu                                  ; its menu's handle, or 0
+  (menu nil :read-only t)                                  ; its menu's handle, or 0
   (visible nil)
   (invalid nil)                         ; the client area's region to paint, (x1 y1 x2 y2), or NIL
   (erase nil))
 
-(defstruct (w-bitmap (:constructor make-w-bitmap (width height pixels)) (:copier nil))
+(defstruct (w-bitmap (:conc-name w-bitmap/)
+                     (:predicate w-bitmap?) (:constructor make-w-bitmap (width height pixels)) (:copier nil))
   "A GDI bitmap with dimensions in pixels and pixel bytes in the screen canvas's format."
-  width height pixels)                  ; pixels: an (UNSIGNED-BYTE 8) array in the screen's format
+  (width nil :read-only t) (height nil :read-only t) (pixels nil :read-only t))                  ; pixels: an (UNSIGNED-BYTE 8) array in the screen's format
 
-(defstruct (w-dc (:constructor make-w-dc (window bitmap)) (:copier nil))
+(defstruct (w-dc (:conc-name w-dc/) (:predicate w-dc?) (:constructor make-w-dc (window bitmap)) (:copier nil))
   "A device context targeting a window's client area or, for a memory context, the selected bitmap."
-  window                                ; a window's client area, or NIL: a memory DC
+  (window nil :read-only t)                                ; a window's client area, or NIL: a memory DC
   bitmap)                               ; the selected bitmap's handle
 
-(defstruct (w-menu-item (:constructor make-w-menu-item (text id flags items)) (:copier nil))
+(defstruct (w-menu-item (:conc-name w-menu-item/) (:predicate w-menu-item?)
+                        (:constructor make-w-menu-item (text id flags items)) (:copier nil))
   "A menu entry with its label, command ID, flags, optional submenu entries and current check state."
-  text id flags items (checked nil))
+  (text nil :read-only t) (id nil :read-only t) (flags nil :read-only t) (items nil :read-only t)
+  (checked nil))
 
 (defvar *w-screen* nil "The canvas windows are drawn on, made when the first window is.")
 (defvar *w-windows* '() "The windows of every program, topmost first.")
@@ -72,21 +79,21 @@ the client area awaiting repaint, in client coordinates."
 
 (defun current-w-gui ()
   "Return the current program's GUI state, creating it on first use."
-  (or (win32-gui *w*) (setf (win32-gui *w*) (make-w-gui))))
+  (or (win32/gui *w*) (setf (win32/gui *w*) (make-w-gui))))
 
 (defun w-new-handle (object)
   "Assign OBJECT a fresh handle in this program's GUI table and return the handle."
   (let ((h (call-with-mutex *w-windows-lock* (lambda () (prog1 *w-next-handle* (incf *w-next-handle* 4))))))
-    (setf (gethash h (w-gui-handles (current-w-gui))) object)
+    (setf (gethash h (w-gui/handles (current-w-gui))) object)
     h))
 
 (defun w-object (handle)
   "Look up HANDLE in the current program's GUI table, returning NIL if it is absent."
-  (gethash handle (w-gui-handles (current-w-gui))))
+  (gethash handle (w-gui/handles (current-w-gui))))
 
 (defun lookup-w-window (handle)
   "Find the window with HANDLE in the shared window list, or return NIL."
-  (find handle *w-windows* :key #'w-window-handle))
+  (find handle *w-windows* :key #'w-window/handle))
 
 (defun w-s32 (value)
   "Interpret the low 32 bits of VALUE as a signed Windows LONG."
@@ -122,7 +129,7 @@ by 480 canvas without a framebuffer."
         (when fb (start-canvas-flusher canvas :interval 1/30))
         (w-recompose)
         ;; The PS/2 or Hyper-V mouse moves the pointer and clicks (D124, D127).
-        (when (and fb (mouse-start :width (canvas-width canvas) :height (canvas-height canvas)))
+        (when (and fb (mouse-start :width (canvas/width canvas) :height (canvas/height canvas)))
           (add-mouse-hook #'w-mouse-hook)
           (multiple-value-bind (x y) (mouse-position) (set-canvas-cursor canvas x y)))
         canvas)))
@@ -150,54 +157,54 @@ else the move is a WM_MOUSEMOVE."
   "Return the teal pixel used to fill the desktop behind the windows."
   (w-color 0 128 128))
 
-(defun w-has-caption-p (style)
+(defun w-has-caption? (style)
   "Test whether STYLE contains both bits of WS_CAPTION."
   (= (logand style #xC00000) #xC00000))
-(defun w-has-border-p (style)
+(defun w-has-border? (style)
   "Test whether STYLE calls for a border, dialog frame or sizing frame."
   (logtest style #xC40000))
 
 (defun w-nonclient (style menu-p)
   "The frame's widths: left, top, right, bottom."
-  (let ((b (if (w-has-border-p style) +w-border+ 0)))
-    (list b (+ b (if (w-has-caption-p style) +w-caption+ 0) (if menu-p +w-menu-bar+ 0)) b b)))
+  (let ((b (if (w-has-border? style) +w-border+ 0)))
+    (list b (+ b (if (w-has-caption? style) +w-caption+ 0) (if menu-p +w-menu-bar+ 0)) b b)))
 
 (defun w-client-rect (window)
   "The client area on the screen: x1 y1 x2 y2."
   (destructuring-bind (l top r bottom)
-      (w-nonclient (w-window-style window) (/= (w-window-menu window) 0))
-    (let ((x (w-window-x window)) (y (w-window-y window)))
+      (w-nonclient (w-window/style window) (/= (w-window/menu window) 0))
+    (let ((x (w-window/x window)) (y (w-window/y window)))
       (list (+ x l) (+ y top)
-            (max (+ x l) (- (+ x (w-window-width window)) r))
-            (max (+ y top) (- (+ y (w-window-height window)) bottom))))))
+            (max (+ x l) (- (+ x (w-window/width window)) r))
+            (max (+ y top) (- (+ y (w-window/height window)) bottom))))))
 
 (defun w-draw-frame (window)
   "Clear WINDOW to gray and draw its border, caption, close box and menu as applicable."
   (let* ((canvas (w-screen))
-         (x (w-window-x window)) (y (w-window-y window))
-         (w (w-window-width window)) (h (w-window-height window))
-         (style (w-window-style window))
+         (x (w-window/x window)) (y (w-window/y window))
+         (w (w-window/width window)) (h (w-window/height window))
+         (style (w-window/style window))
          (gray (w-color 192 192 192)) (white (w-color 255 255 255))
          (dark (w-color 64 64 64)) (shadow (w-color 128 128 128)) (black (w-color 0 0 0)))
     (fill-rectangle canvas x y w h gray)
-    (when (w-has-border-p style)
+    (when (w-has-border? style)
       (fill-rectangle canvas x y w 1 white)
       (fill-rectangle canvas x y 1 h white)
       (fill-rectangle canvas x (+ y h -1) w 1 dark)
       (fill-rectangle canvas (+ x w -1) y 1 h dark)
       (fill-rectangle canvas (+ x 1) (+ y h -2) (- w 2) 1 shadow)
       (fill-rectangle canvas (+ x w -2) (+ y 1) 1 (- h 2) shadow))
-    (let ((top (+ y (if (w-has-border-p style) +w-border+ 0)))
-          (left (+ x (if (w-has-border-p style) +w-border+ 0)))
-          (inner (- w (if (w-has-border-p style) (* 2 +w-border+) 0))))
-      (when (w-has-caption-p style)
+    (let ((top (+ y (if (w-has-border? style) +w-border+ 0)))
+          (left (+ x (if (w-has-border? style) +w-border+ 0)))
+          (inner (- w (if (w-has-border? style) (* 2 +w-border+) 0))))
+      (when (w-has-caption? style)
         (let ((navy (w-color 0 0 128))
               (close-x (- (+ left inner) 18)))
           (fill-rectangle canvas left top inner +w-caption+ navy)
           ;; the title, on 8-pixel columns
           (let* ((tx (* 8 (ceiling (+ left 3) 8)))
                  (room (max 0 (floor (- close-x 2 tx) 8)))
-                 (title (w-window-title window)))
+                 (title (w-window/title window)))
             (draw-string canvas tx top (subseq title 0 (min (length title) room)) :foreground white :background navy))
           ;; the close box
           (fill-rectangle canvas close-x (+ top 2) 16 14 gray)
@@ -207,20 +214,20 @@ else the move is a WM_MOUSEMOVE."
             (fill-rectangle canvas (+ close-x 4 i) (+ top 5 i) 2 1 black)
             (fill-rectangle canvas (+ close-x 10 (- i)) (+ top 5 i) 2 1 black)))
         (setq top (+ top +w-caption+)))
-      (let ((menu (and (/= (w-window-menu window) 0) (w-object (w-window-menu window)))))
+      (let ((menu (and (/= (w-window/menu window) 0) (w-object (w-window/menu window)))))
         (when menu
           (let ((mx (+ left 6)))
             (dolist (item menu)
-              (let ((text (remove #\& (w-menu-item-text item))))
+              (let ((text (remove #\& (w-menu-item/text item))))
                 (draw-string canvas mx (+ top 1) text :foreground black :background gray)
                 (incf mx (+ 16 (* 8 (length text))))))))))))
 
 (defun w-recompose ()
   "Draws the desktop and every visible window's frame again; their client areas are to be painted."
   (let ((canvas (w-screen)))
-    (fill-rectangle canvas 0 0 (canvas-width canvas) (canvas-height canvas) (w-desktop-color))
+    (fill-rectangle canvas 0 0 (canvas/width canvas) (canvas/height canvas) (w-desktop-color))
     (dolist (window (reverse *w-windows*))
-      (when (w-window-visible window)
+      (when (w-window/visible window)
         (w-draw-frame window)
         (w-invalidate window nil t)))))
 
@@ -228,20 +235,20 @@ else the move is a WM_MOUSEMOVE."
   "Adds RECT (client coordinates; NIL: all of it) to WINDOW's region to paint."
   (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
     (let ((r (or rect (list 0 0 (- x2 x1) (- y2 y1))))
-          (old (w-window-invalid window)))
-      (setf (w-window-invalid window)
+          (old (w-window/invalid window)))
+      (setf (w-window/invalid window)
             (if old
                 (list (min (first old) (first r)) (min (second old) (second r))
                       (max (third old) (third r)) (max (fourth old) (fourth r)))
                 r))
-      (when erase (setf (w-window-erase window) t)))))
+      (when erase (setf (w-window/erase window) t)))))
 
 (defun w-gui-process-ended (w)
   "Called when a program's Lisp thread ends: its windows go."
-  (let ((gui (win32-gui w)))
-    (when (and gui (find gui *w-windows* :key #'w-window-gui))
+  (let ((gui (win32/gui w)))
+    (when (and gui (find gui *w-windows* :key #'w-window/gui))
       (call-with-mutex *w-windows-lock*
-                       (lambda () (setq *w-windows* (remove gui *w-windows* :key #'w-window-gui))))
+                       (lambda () (setq *w-windows* (remove gui *w-windows* :key #'w-window/gui))))
       (w-recompose))))
 
 ;;; ---- drawing surfaces
@@ -260,15 +267,15 @@ else the move is a WM_MOUSEMOVE."
 
 (defun w-dc-surface (dc)
   "DC's pixels: the array, its width and height, the origin's position in it and the clip (x1 y1 x2 y2)."
-  (let ((window (w-dc-window dc)))
+  (let ((window (w-dc/window dc)))
     (if window
         (let ((canvas (w-screen)))
           (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
-            (values (canvas-pixels canvas) (canvas-width canvas) (canvas-height canvas) x1 y1
-                    (list (max 0 x1) (max 0 y1) (min (canvas-width canvas) x2) (min (canvas-height canvas) y2)))))
-        (let ((bitmap (or (w-object (w-dc-bitmap dc)) (make-w-bitmap 1 1 (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0)))))
-          (values (w-bitmap-pixels bitmap) (w-bitmap-width bitmap) (w-bitmap-height bitmap) 0 0
-                  (list 0 0 (w-bitmap-width bitmap) (w-bitmap-height bitmap)))))))
+            (values (canvas/pixels canvas) (canvas/width canvas) (canvas/height canvas) x1 y1
+                    (list (max 0 x1) (max 0 y1) (min (canvas/width canvas) x2) (min (canvas/height canvas) y2)))))
+        (let ((bitmap (or (w-object (w-dc/bitmap dc)) (make-w-bitmap 1 1 (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0)))))
+          (values (w-bitmap/pixels bitmap) (w-bitmap/width bitmap) (w-bitmap/height bitmap) 0 0
+                  (list 0 0 (w-bitmap/width bitmap) (w-bitmap/height bitmap)))))))
 
 (defun w-blit (destination dx dy width height source sx sy)
   "Copies WIDTH x HEIGHT pixels from SX, SY of the DC SOURCE to DX, DY of DESTINATION."
@@ -289,7 +296,7 @@ else the move is a WM_MOUSEMOVE."
                        (let ((d (* 4 (+ (* (+ y1 row) dw) x1 left)))
                              (s (* 4 (+ (* (+ v1 row) sw) u1 left))))
                          (replace dp sp :start1 d :end1 (+ d (* 4 (- right left))) :start2 s)))))
-              (if (w-dc-window destination)
+              (if (w-dc/window destination)
                   (let ((canvas (w-screen)))
                     (with-canvas (canvas)
                       (copy)
@@ -323,7 +330,7 @@ else the move is a WM_MOUSEMOVE."
 (defun w-resource (module type name)
   "The RVA and size of MODULE's resource TYPE NAME (integers or upper-case strings), any language;
 NIL when there is none."
-  (let* ((image (w-module-image module))
+  (let* ((image (w-module/image module))
          (pe (and image (w-pe-header image))))
     (when pe
       (let ((root (w-directory image pe 2)))
@@ -421,14 +428,14 @@ NIL when there is none."
   "Parse MODULE's menu resource NAME and return a new handle, or zero if absent."
   (multiple-value-bind (rva size) (w-resource module 4 name)
     (declare (ignore size))
-    (if rva (w-new-handle (w-parse-menu (w-module-image module) rva)) 0)))
+    (if rva (w-new-handle (w-parse-menu (w-module/image module) rva)) 0)))
 
 (defun w-menu-find (items id)
   "Search ITEMS and their submenus depth first for command ID, returning the item or NIL."
   (dolist (item items nil)
-    (if (w-menu-item-items item)
-        (let ((found (w-menu-find (w-menu-item-items item) id))) (when found (return found)))
-        (when (= (w-menu-item-id item) id) (return item)))))
+    (if (w-menu-item/items item)
+        (let ((found (w-menu-find (w-menu-item/items item) id))) (when found (return found)))
+        (when (= (w-menu-item/id item) id) (return item)))))
 
 ;;; ---- USER32: resources
 
@@ -437,7 +444,7 @@ NIL when there is none."
   (let* ((module (w-instance-module (%w-arg 0))))
     (multiple-value-bind (rva size) (w-resource module 2 (w-resource-key (%w-arg 1)))
       (declare (ignore size))
-      (if rva (w-new-handle (w-decode-dib (w-module-image module) rva)) 0))))
+      (if rva (w-new-handle (w-decode-dib (w-module/image module) rva)) 0))))
 
 (defun w-load-string ()
   "Copy a string resource into a bounded wide buffer or store its address for a zero limit. Return
@@ -448,11 +455,11 @@ the character count."
       (declare (ignore size))
       (if (null rva)
           (progn (when (> max 0) (w-put-u16 buffer 0)) 0)
-          (let ((image (w-module-image module)) (at rva))
+          (let ((image (w-module/image module)) (at rva))
             (dotimes (i (logand id 15)) (incf at (* 2 (1+ (u16 image at)))))
             (let ((len (u16 image at)))
               (if (= max 0)
-                  (progn (w-put-u64 buffer (+ (w-module-base module) at 2)) len)
+                  (progn (w-put-u64 buffer (+ (w-module/base module) at 2)) len)
                   (let ((n (min len (1- max))))
                     (w-write buffer image (+ at 2) (+ at 2 (* 2 n)))
                     (w-put-u16 (+ buffer (* 2 n)) 0)
@@ -466,7 +473,7 @@ absent."
       (declare (ignore size))
       (if (null rva)
           0
-          (let ((image (w-module-image module)) (entries '()))
+          (let ((image (w-module/image module)) (entries '()))
             (do ((at rva (+ at 8))) (nil)
               (let ((flags (u16 image at)))
                 (push (list flags (u16 image (+ at 2)) (u16 image (+ at 4))) entries)
@@ -479,7 +486,7 @@ absent."
 
 (defun w-get-menu ()
   "Return the window's menu handle, or zero for no menu or an unknown window."
-  (let ((window (lookup-w-window (%w-arg 0)))) (if window (w-window-menu window) 0)))
+  (let ((window (lookup-w-window (%w-arg 0)))) (if window (w-window/menu window) 0)))
 
 (defun w-check-menu-item ()
   "Set the check mark by command ID and return its previous flag (8 or 0), or #xFFFFFFFF if absent."
@@ -488,8 +495,8 @@ absent."
          (item (and (listp items) (w-menu-find items (w-uint 1)))))
     (if (null item)
         #xFFFFFFFF
-        (prog1 (if (w-menu-item-checked item) 8 0)
-          (setf (w-menu-item-checked item) (logtest (w-uint 2) 8))))))
+        (prog1 (if (w-menu-item/checked item) 8 0)
+          (setf (w-menu-item/checked item) (logtest (w-uint 2) 8))))))
 
 ;;; ---- USER32: classes and windows
 
@@ -500,23 +507,24 @@ absent."
          (name-arg (u64 b 64))
          (name (if (< name-arg #x10000) (format nil "#~D" name-arg) (string-upcase (w-wstring name-arg))))
          (menu-arg (u64 b 56))
-         (atom (+ #xC000 (length (w-gui-classes (current-w-gui))))))
-    (push (make-w-class name atom (u64 b 8) (u64 b 48)
-                         (cond ((= menu-arg 0) nil) ((< menu-arg #x10000) menu-arg) (t (string-upcase (w-wstring menu-arg))))
-                         (u64 b 24))
-          (w-gui-classes (current-w-gui)))
+         (gui (current-w-gui))
+         (atom (+ #xC000 (length (w-gui/classes gui))))
+         (menu (cond ((= menu-arg 0) nil) ((< menu-arg #x10000) menu-arg)
+                     (t (string-upcase (w-wstring menu-arg)))))
+         (class (make-w-class name atom (u64 b 8) (u64 b 48) menu (u64 b 24))))
+    (setf (w-gui/classes gui) (cons class (w-gui/classes gui)))
     atom))
 
 (defun w-find-class (argument)
   "Find a registered window class by atom or by the case-insensitive wide name at ARGUMENT."
-  (let ((classes (w-gui-classes (current-w-gui))))
+  (let ((classes (w-gui/classes (current-w-gui))))
     (if (< argument #x10000)
-        (find argument classes :key #'w-class-atom)
-        (find (string-upcase (w-wstring argument)) classes :key #'w-class-name :test #'string=))))
+        (find argument classes :key #'w-class/atom)
+        (find (string-upcase (w-wstring argument)) classes :key #'w-class/name :test #'string=))))
 
 (defun w-send (window message wparam lparam)
   "Calls WINDOW's procedure (from the program's Lisp thread)."
-  (%w-call-back (w-window-procedure window) (w-window-handle window) message wparam lparam))
+  (%w-call-back (w-window/procedure window) (w-window/handle window) message wparam lparam))
 
 (defun w-create-window ()
   "Create a window of the requested class, send WM_NCCREATE and WM_CREATE, and return its handle or
@@ -533,11 +541,11 @@ zero on failure."
                (height (if (= (w-uint 6) default) 240 (w-int 7)))
                (instance (%w-arg 10))
                (menu (cond ((/= (%w-arg 9) 0) (%w-arg 9))
-                           ((w-class-menu class) (w-load-menu (w-instance-module instance) (w-class-menu class)))
+                           ((w-class/menu class) (w-load-menu (w-instance-module instance) (w-class/menu class)))
                            (t 0)))
                (title (if (= (%w-arg 2) 0) "" (w-wstring (%w-arg 2))))
                (handle (w-new-handle :window))
-               (window (make-w-window handle (current-w-gui) class (w-class-procedure class) style title x y width height menu))
+               (window (make-w-window handle (current-w-gui) class (w-class/procedure class) style title x y width height menu))
                (create (w-allocate 80 t)))
           (w-screen)
           (call-with-mutex *w-windows-lock* (lambda () (push window *w-windows*)))
@@ -564,33 +572,33 @@ zero on failure."
 (defun w-destroy (window)
   "Send WINDOW's destruction messages, remove it and its timers, release its capture and redraw if
 visible."
-  (when (lookup-w-window (w-window-handle window))
+  (when (lookup-w-window (w-window/handle window))
     (w-send window #x2 0 0)            ; WM_DESTROY
     (w-send window #x82 0 0)           ; WM_NCDESTROY
     (call-with-mutex *w-windows-lock* (lambda () (setq *w-windows* (remove window *w-windows*))))
-    (let ((gui (w-window-gui window)))
-      (setf (w-gui-timers gui) (remove (w-window-handle window) (w-gui-timers gui) :key #'first))
-      (when (eql (w-gui-capture gui) (w-window-handle window)) (setf (w-gui-capture gui) 0)))
-    (when (w-window-visible window) (w-recompose))))
+    (let ((gui (w-window/gui window)))
+      (setf (w-gui/timers gui) (remove (w-window/handle window) (w-gui/timers gui) :key #'first))
+      (when (eql (w-gui/capture gui) (w-window/handle window)) (setf (w-gui/capture gui) 0)))
+    (when (w-window/visible window) (w-recompose))))
 
 (defun w-show (window show)
   "Set WINDOW's visibility from SHOW, recomposing the desktop only when visibility changes."
-  (unless (eq (not show) (not (w-window-visible window)))
-    (setf (w-window-visible window) show)
+  (unless (eq (not show) (not (w-window/visible window)))
+    (setf (w-window/visible window) show)
     (w-recompose)))
 
 (defun w-paint-now (window)
   "Send WM_PAINT for a visible invalid WINDOW and clear its pending paint and erase requests."
-  (when (and (w-window-visible window) (w-window-invalid window))
+  (when (and (w-window/visible window) (w-window/invalid window))
     (w-send window #xF 0 0)            ; WM_PAINT
     ;; a procedure that did not paint: the region counts as painted
-    (setf (w-window-invalid window) nil (w-window-erase window) nil)))
+    (setf (w-window/invalid window) nil (w-window/erase window) nil)))
 
 (defun w-show-window ()
   "Show or hide the requested window and return one if it was previously visible, zero otherwise."
   (let ((window (lookup-w-window (%w-arg 0))))
     (if window
-        (prog1 (if (w-window-visible window) 1 0)
+        (prog1 (if (w-window/visible window) 1 0)
           (w-show window (/= (w-int 1) 0)))
         0)))
 
@@ -605,12 +613,12 @@ visible."
     (if (null window)
         0
         (progn
-          (setf (w-window-x window) (w-int 1) (w-window-y window) (w-int 2)
-                (w-window-width window) (max 0 (w-int 3)) (w-window-height window) (max 0 (w-int 4)))
+          (setf (w-window/x window) (w-int 1) (w-window/y window) (w-int 2)
+                (w-window/width window) (max 0 (w-int 3)) (w-window/height window) (max 0 (w-int 4)))
           (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
             (w-send window #x3 0 (logior (ldb (byte 16 0) x1) (ash (ldb (byte 16 0) y1) 16)))         ; WM_MOVE
             (w-send window #x5 0 (logior (ldb (byte 16 0) (- x2 x1)) (ash (ldb (byte 16 0) (- y2 y1)) 16)))) ; WM_SIZE
-          (when (w-window-visible window) (w-recompose))
+          (when (w-window/visible window) (w-recompose))
           1))))
 
 (defun w-redraw-window ()
@@ -635,9 +643,9 @@ redraws the desktop."
           ((and (= message #x112) (= (logand (%w-arg 2) #xFFF0) #xF060)) ; WM_SYSCOMMAND SC_CLOSE
            (w-send window #x10 0 0) 0)
           ((= message #xF)                                          ; WM_PAINT
-           (when (w-window-erase window)
-             (w-fill-client window (w-window-invalid window) (w-brush-color (w-class-brush (w-window-class window)))))
-           (setf (w-window-invalid window) nil (w-window-erase window) nil)
+           (when (w-window/erase window)
+             (w-fill-client window (w-window/invalid window) (w-brush-color (w-class/brush (w-window/class window)))))
+           (setf (w-window/invalid window) nil (w-window/erase window) nil)
            0)
           (t 0))))
 
@@ -652,7 +660,7 @@ window."
 index."
   (let ((canvas (w-screen)))
     (case (w-int 0)
-      (0 (canvas-width canvas)) (1 (canvas-height canvas))
+      (0 (canvas/width canvas)) (1 (canvas/height canvas))
       (4 +w-caption+) (15 +w-menu-bar+) (7 +w-border+) (8 +w-border+)
       ((5 6) 1) ((11 12) 32) ((49 50) 16) ((13 14) 32)
       (t 0))))
@@ -672,8 +680,8 @@ index."
 (defun w-get-monitor-info ()
   "Report the entire canvas as both the primary monitor and its work area."
   (let ((canvas (w-screen)) (mi (%w-arg 1)))
-    (w-put-rect (+ mi 4) (list 0 0 (canvas-width canvas) (canvas-height canvas)))
-    (w-put-rect (+ mi 20) (list 0 0 (canvas-width canvas) (canvas-height canvas)))
+    (w-put-rect (+ mi 4) (list 0 0 (canvas/width canvas) (canvas/height canvas)))
+    (w-put-rect (+ mi 20) (list 0 0 (canvas/width canvas) (canvas/height canvas)))
     (w-put-u32 (+ mi 36) 1)
     1))
 
@@ -688,34 +696,34 @@ index."
 
 (defun w-set-capture ()
   "Give the requested window mouse capture and return this program's previous capture handle."
-  (let ((gui (current-w-gui))) (prog1 (w-gui-capture gui) (setf (w-gui-capture gui) (%w-arg 0)))))
+  (let ((gui (current-w-gui))) (prog1 (w-gui/capture gui) (setf (w-gui/capture gui) (%w-arg 0)))))
 (defun w-release-capture ()
   "Clear mouse capture for the current program and return one."
-  (setf (w-gui-capture (current-w-gui)) 0) 1)
+  (setf (w-gui/capture (current-w-gui)) 0) 1)
 
 (defun w-set-timer ()
   "Install or replace a repeating timer with a minimum interval of 10 ms and return its ID."
   ;; SetTimer (window, id, milliseconds, procedure)
   (let* ((gui (current-w-gui)) (window (%w-arg 0)) (id (if (= (%w-arg 0) 0) (w-new-handle :timer) (%w-arg 1)))
          (ms (max 10 (w-uint 2))))
-    (setf (w-gui-timers gui)
-          (append (remove-if (lambda (timer) (and (eql (first timer) window) (eql (second timer) id))) (w-gui-timers gui))
+    (setf (w-gui/timers gui)
+          (append (remove-if (lambda (timer) (and (eql (first timer) window) (eql (second timer) id))) (w-gui/timers gui))
                   (list (list window id ms (%w-arg 3) (+ (get-internal-real-time) (floor (* ms internal-time-units-per-second) 1000))))))
     id))
 
 (defun w-post-quit-message ()
   "Record the exit code for the program's message pump to deliver with WM_QUIT."
-  (setf (w-gui-quit (current-w-gui)) (w-int 0)) 0)
+  (setf (w-gui/quit (current-w-gui)) (w-int 0)) 0)
 
 (defun w-message-box-w ()
   "Print the wide caption and message to the program's error stream and report IDOK."
-  (format (process-error-output *w-process*) "~&~A: ~A~%"
+  (format (process/error-output *w-process*) "~&~A: ~A~%"
           (if (= (%w-arg 2) 0) "Error" (w-wstring (%w-arg 2))) (if (= (%w-arg 1) 0) "" (w-wstring (%w-arg 1))))
   1)
 
 (defun w-dialog-box ()
   "Report the unsupported dialog resource to the program's error stream and return IDCANCEL."
-  (format (process-error-output *w-process*) "~&DJOS: dialog ~A is not shown~%" (w-resource-key (%w-arg 1)))
+  (format (process/error-output *w-process*) "~&DJOS: dialog ~A is not shown~%" (w-resource-key (%w-arg 1)))
   2)                                    ; IDCANCEL
 
 (defun w-wsprintf ()
@@ -733,53 +741,57 @@ length."
   "EVENT (:mouse x y message buttons) or (:key vk down-p) as a message: (hwnd message wparam
 lparam), or NIL."
   (if (eq (first event) :key)
-      (let ((window (find-if (lambda (w) (and (eq (w-window-gui w) gui) (w-window-visible w))) *w-windows*)))
+      (let ((window (find-if (lambda (w) (and (eq (w-window/gui w) gui) (w-window/visible w))) *w-windows*)))
         (and window
-             (list (w-window-handle window) (if (third event) #x100 #x101) (second event)
+             (list (w-window/handle window) (if (third event) #x100 #x101) (second event)
                    (if (third event) 1 #xC0000001))))
       (destructuring-bind (x y message buttons) (rest event)
-        (let ((window (or (and (/= (w-gui-capture gui) 0) (lookup-w-window (w-gui-capture gui)))
+        (let ((window (or (and (/= (w-gui/capture gui) 0) (lookup-w-window (w-gui/capture gui)))
                           (w-window-at x y))))
-          (when (and window (eq (w-window-gui window) gui))
+          (when (and window (eq (w-window/gui window) gui))
             (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
-              (cond ((or (and (<= x1 x) (< x x2) (<= y1 y) (< y y2)) (/= (w-gui-capture gui) 0))
-                     (list (w-window-handle window) message buttons
+              (cond ((or (and (<= x1 x) (< x x2) (<= y1 y) (< y y2)) (/= (w-gui/capture gui) 0))
+                     (list (w-window/handle window) message buttons
                            (logior (ldb (byte 16 0) (- x x1)) (ash (ldb (byte 16 0) (- y y1)) 16))))
                     ;; a left click on the close box
-                    ((and (= message #x202) (w-has-caption-p (w-window-style window))
-                          (let ((cx (- x2 18)) (top (+ (w-window-y window) +w-border+)))
+                    ((and (= message #x202) (w-has-caption? (w-window/style window))
+                          (let ((cx (- x2 18)) (top (+ (w-window/y window) +w-border+)))
                             (and (<= cx x (+ cx 15)) (<= (+ top 2) y (+ top 15)))))
-                     (list (w-window-handle window) #x112 #xF060 0))
+                     (list (w-window/handle window) #x112 #xF060 0))
                     (t nil))))))))
 
 (defun w-window-at (x y)
   "Return the topmost visible window containing screen point X, Y, including its frame, or NIL."
-  (find-if (lambda (w) (and (w-window-visible w)
-                            (<= (w-window-x w) x) (< x (+ (w-window-x w) (w-window-width w)))
-                            (<= (w-window-y w) y) (< y (+ (w-window-y w) (w-window-height w)))))
+  (find-if (lambda (w) (and (w-window/visible w)
+                            (<= (w-window/x w) x) (< x (+ (w-window/x w) (w-window/width w)))
+                            (<= (w-window/y w) y) (< y (+ (w-window/y w) (w-window/height w)))))
            *w-windows*))
 
 (defun w-next-message (gui)
   "Select the next input, posted, quit, paint or timer message in that order. Mark GUI idle if none
 is ready."
   (call-with-mutex
-   (w-gui-lock gui)
+   (w-gui/lock gui)
    (lambda ()
      (let ((m
-     (or (loop while (w-gui-input gui)
-               do (let ((m (w-message-for-input gui (pop (w-gui-input gui)))))
-                    (when m (return m))))
-         (and (w-gui-posted gui) (pop (w-gui-posted gui)))
-         (and (w-gui-quit gui) (list 0 #x12 (ldb (byte 32 0) (w-gui-quit gui)) 0))
-         (let ((window (find-if (lambda (w) (and (eq (w-window-gui w) gui) (w-window-visible w) (w-window-invalid w)))
+     (or (loop while (w-gui/input gui)
+               do (let ((input (w-gui/input gui)))
+                    (setf (w-gui/input gui) (rest input))
+                    (let ((m (w-message-for-input gui (first input))))
+                      (when m (return m)))))
+         (and (w-gui/posted gui) (let ((items (w-gui/posted gui)))
+                                   (setf (w-gui/posted gui) (cdr items))
+                                   (car items)))
+         (and (w-gui/quit gui) (list 0 #x12 (ldb (byte 32 0) (w-gui/quit gui)) 0))
+         (let ((window (find-if (lambda (w) (and (eq (w-window/gui w) gui) (w-window/visible w) (w-window/invalid w)))
                                 *w-windows*)))
-           (and window (list (w-window-handle window) #xF 0 0)))
+           (and window (list (w-window/handle window) #xF 0 0)))
          (let* ((now (get-internal-real-time))
-                (timer (find-if (lambda (timer) (>= now (fifth timer))) (w-gui-timers gui))))
+                (timer (find-if (lambda (timer) (>= now (fifth timer))) (w-gui/timers gui))))
            (when timer
              (setf (fifth timer) (+ now (floor (* (third timer) internal-time-units-per-second) 1000)))
              (list (first timer) #x113 (second timer) (fourth timer)))))))
-       (setf (w-gui-idle gui) (null m))
+       (setf (w-gui/idle gui) (null m))
        m))))
 
 (defun w-get-message ()
@@ -796,11 +808,11 @@ one otherwise."
             (put-u64 b 16 (ldb (byte 64 0) (third m)))
             (put-u64 b 24 (ldb (byte 64 0) (fourth m)))
             (put-u32 b 32 (w-tick))
-            (put-u32 b 36 (ldb (byte 32 0) (car (w-gui-point gui))))
-            (put-u32 b 40 (ldb (byte 32 0) (cdr (w-gui-point gui))))
+            (put-u32 b 36 (ldb (byte 32 0) (car (w-gui/point gui))))
+            (put-u32 b 40 (ldb (byte 32 0) (cdr (w-gui/point gui))))
             (w-write address b))
           (return (if (= (second m) #x12) 0 1))))
-      (when (or (process-exit-code process) (process-signal process)
+      (when (or (process/exit-code process) (process/signal process)
                 (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
         (return 0))
       (sleep 1/100))))
@@ -816,7 +828,7 @@ WM_PAINT."
           (cond ((null window) 0)
                 ((= message #xF)
                  (prog1 (w-send window message wparam lparam)
-                   (setf (w-window-invalid window) nil (w-window-erase window) nil)))
+                   (setf (w-window/invalid window) nil (w-window/erase window) nil)))
                 (t (w-send window message wparam lparam)))))))
 
 (defun w-translate-accelerator ()
@@ -841,17 +853,17 @@ window."
   (if (lookup-w-window (%w-arg 0)) (w-new-handle (make-w-dc (lookup-w-window (%w-arg 0)) 0)) 0))
 (defun w-release-dc ()
   "Remove the window DC handle supplied as the second argument and report success."
-  (remhash (%w-arg 1) (w-gui-handles (current-w-gui))) 1)
+  (remhash (%w-arg 1) (w-gui/handles (current-w-gui))) 1)
 (defun w-create-compatible-dc ()
   "Create a memory DC with the default bitmap selected and return its handle."
   (w-new-handle (make-w-dc nil +w-default-bitmap+)))
 (defun w-delete-dc ()
   "Discard the specified device context handle and return one."
-  (remhash (%w-arg 0) (w-gui-handles (current-w-gui))) 1)
+  (remhash (%w-arg 0) (w-gui/handles (current-w-gui))) 1)
 
 (defun w-delete-object ()
   "Remove a bitmap handle; leave other GUI objects intact and report success."
-  (when (w-bitmap-p (w-object (%w-arg 0))) (remhash (%w-arg 0) (w-gui-handles (current-w-gui))))
+  (when (w-bitmap? (w-object (%w-arg 0))) (remhash (%w-arg 0) (w-gui/handles (current-w-gui))))
   1)
 
 (defun w-get-stock-object ()
@@ -862,9 +874,9 @@ window."
   "Select a bitmap into the DC and return its previous handle. Other selections report the white
 stock brush."
   (let ((dc (w-object (%w-arg 0))) (object (%w-arg 1)))
-    (cond ((not (w-dc-p dc)) 0)
-          ((or (w-bitmap-p (w-object object)) (= object +w-default-bitmap+))
-           (prog1 (w-dc-bitmap dc) (setf (w-dc-bitmap dc) object)))
+    (cond ((not (w-dc? dc)) 0)
+          ((or (w-bitmap? (w-object object)) (= object +w-default-bitmap+))
+           (prog1 (w-dc/bitmap dc) (setf (w-dc/bitmap dc) object)))
           (t (+ +w-stock-base+ (* 4 0))))))
 
 (defun w-begin-paint ()
@@ -875,13 +887,13 @@ rectangle."
     (if (null window)
         0
         (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
-          (let ((rect (or (w-window-invalid window) (list 0 0 (- x2 x1) (- y2 y1))))
+          (let ((rect (or (w-window/invalid window) (list 0 0 (- x2 x1) (- y2 y1))))
                 (b (make-array 72 :element-type '(unsigned-byte 8) :initial-element 0))
                 (dc (w-new-handle (make-w-dc window 0))))
-            (when (w-window-erase window)
-              (w-fill-client window rect (w-brush-color (w-class-brush (w-window-class window)))))
-            (setf (w-window-invalid window) nil (w-window-erase window) nil)
-            (incf (w-gui-paints (w-window-gui window)))
+            (when (w-window/erase window)
+              (w-fill-client window rect (w-brush-color (w-class/brush (w-window/class window)))))
+            (setf (w-window/invalid window) nil (w-window/erase window) nil)
+            (incf (w-gui/paints (w-window/gui window)))
             (put-u64 b 0 dc)
             (loop for v in rect for i from 12 by 4 do (put-u32 b i (ldb (byte 32 0) v)))
             (w-write (%w-arg 1) b)
@@ -889,7 +901,7 @@ rectangle."
 
 (defun w-end-paint ()
   "Release the device context recorded in the caller's PAINTSTRUCT and report success."
-  (remhash (w-u64 (%w-arg 1)) (w-gui-handles (current-w-gui)))
+  (remhash (w-u64 (%w-arg 1)) (w-gui/handles (current-w-gui)))
   1)
 
 (defun w-bit-blt ()
@@ -897,7 +909,7 @@ rectangle."
 contexts."
   ;; BitBlt (dc, x, y, width, height, source dc, sx, sy, rop): copies, whatever the rop
   (let ((destination (w-object (%w-arg 0))) (source (w-object (%w-arg 5))))
-    (if (and (w-dc-p destination) (w-dc-p source))
+    (if (and (w-dc? destination) (w-dc? source))
         (progn (w-blit destination (w-int 1) (w-int 2) (w-int 3) (w-int 4) source (w-int 6) (w-int 7)) 1)
         0)))
 
@@ -949,7 +961,7 @@ CREATE mode."
   (w-reg-open t))
 (defun w-reg-close-key ()
   "Drop the open registry handle without deleting the key or its values."
-  (remhash (%w-arg 0) (w-gui-handles (current-w-gui))) 0)
+  (remhash (%w-arg 0) (w-gui/handles (current-w-gui))) 0)
 
 (defun w-reg-query-value ()
   "Report a registry value's type and byte count, copying data on request or returning
@@ -1017,13 +1029,13 @@ when there is none.  Its type is the second value."
   "Resolve a wide module name to its base, returning the executable base for NULL or zero if not
 found."
   (if (= (%w-arg 0) 0)
-      (w-module-base (w-exe))
-      (let ((m (w-module-named (w-wstring (%w-arg 0))))) (if m (w-module-base m) 0))))
+      (w-module/base (w-exe))
+      (let ((m (w-module-named (w-wstring (%w-arg 0))))) (if m (w-module/base m) 0))))
 
 (defun w-reallocate (old n zero)
   "Ensure at least N bytes at OLD or a replacement, preserving contents and optionally zeroing new
 storage. Return zero on failure."
-  (let ((size (and (/= old 0) (gethash old (win32-blocks *w*)))))
+  (let ((size (and (/= old 0) (gethash old (win32/blocks *w*)))))
     (cond ((eql old 0) (w-allocate n zero))
           ((null size) 0)
           ((<= n size) old)
@@ -1058,12 +1070,12 @@ storage. Return zero on failure."
 
 (defun w-srand ()
   "Set the program's 32-bit seed for subsequent calls to rand."
-  (setf (w-gui-seed (current-w-gui)) (w-uint 0)) 0)
+  (setf (w-gui/seed (current-w-gui)) (w-uint 0)) 0)
 (defun w-rand ()
   "Advance the CRT linear congruential generator and return bits 16 through 30 of the new seed."
   (let ((gui (current-w-gui)))
-    (setf (w-gui-seed gui) (ldb (byte 32 0) (+ (* (w-gui-seed gui) 214013) 2531011)))
-    (ldb (byte 15 16) (w-gui-seed gui))))
+    (setf (w-gui/seed gui) (ldb (byte 32 0) (+ (* (w-gui/seed gui) 214013) 2531011)))
+    (ldb (byte 15 16) (w-gui/seed gui))))
 
 (defun w-strcspn ()
   "Count leading bytes of the first C string not present in the second."
@@ -1085,7 +1097,7 @@ storage. Return zero on failure."
 
 (defun w-unresolved ()
   "Warn on the program's error stream that a delay-loaded function was called and return zero."
-  (format (process-error-output *w-process*) "~&DJOS: a delay-loaded function was called~%")
+  (format (process/error-output *w-process*) "~&DJOS: a delay-loaded function was called~%")
   0)
 
 ;;; ---- the table
@@ -1196,28 +1208,28 @@ storage. Return zero on failure."
 
 (defun w-post-input (gui event)
   "Append EVENT to GUI's input queue under its lock and clear the idle flag."
-  (call-with-mutex (w-gui-lock gui)
+  (call-with-mutex (w-gui/lock gui)
                    (lambda ()
-                     (setf (w-gui-input gui) (append (w-gui-input gui) (list event))
-                           (w-gui-idle gui) nil))))
+                     (setf (w-gui/input gui) (append (w-gui/input gui) (list event))
+                           (w-gui/idle gui) nil))))
 
 (defun win32-mouse (x y &key button (down t))
   "Moves the mouse to X, Y on the screen and, with BUTTON (:left :right :middle), presses it (DOWN)
 or lets it go: the window under the point, or the one with the capture, gets the message."
   (let* ((window (w-window-at x y))
-         (gui (if window (w-window-gui window)
-                  (let ((w (find-if (lambda (w) (/= (w-gui-capture (w-window-gui w)) 0)) *w-windows*)))
-                    (and w (w-window-gui w))))))
+         (gui (if window (w-window/gui window)
+                  (let ((w (find-if (lambda (w) (/= (w-gui/capture (w-window/gui w)) 0)) *w-windows*)))
+                    (and w (w-window/gui w))))))
     (when gui
-      (setf (w-gui-point gui) (cons x y))
+      (setf (w-gui/point gui) (cons x y))
       (let* ((bit (case button (:left 1) (:right 2) (:middle #x10) (t 0)))
-             (buttons (if down (logior (w-gui-buttons gui) bit) (logand (w-gui-buttons gui) (lognot bit))))
+             (buttons (if down (logior (w-gui/buttons gui) bit) (logand (w-gui/buttons gui) (lognot bit))))
              (message (case button
                         (:left (if down #x201 #x202)) (:right (if down #x204 #x205)) (:middle (if down #x207 #x208))
                         (t #x200))))
-        (setf (w-gui-buttons gui) buttons)
+        (setf (w-gui/buttons gui) buttons)
         (w-post-input gui (list :mouse x y message buttons))))
-    (and window (w-window-handle window))))
+    (and window (w-window/handle window))))
 
 (defun win32-click (x y &key (button :left))
   "Presses BUTTON at X, Y on the screen and lets it go."
@@ -1227,18 +1239,18 @@ or lets it go: the window under the point, or the one with the capture, gets the
 (defun win32-key (vk &key (process nil))
   "Presses and lets go the virtual key VK in PROCESS's topmost window (by default the topmost window's)."
   (let ((window (if process
-                    (find (win32-gui (process-win32 process)) *w-windows* :key #'w-window-gui)
-                    (find-if #'w-window-visible *w-windows*))))
+                    (find (win32/gui (process/win32 process)) *w-windows* :key #'w-window/gui)
+                    (find-if #'w-window/visible *w-windows*))))
     (when window
-      (w-post-input (w-window-gui window) (list :key vk t))
-      (w-post-input (w-window-gui window) (list :key vk nil))
-      (w-window-handle window))))
+      (w-post-input (w-window/gui window) (list :key vk t))
+      (w-post-input (w-window/gui window) (list :key vk nil))
+      (w-window/handle window))))
 
 (defun win32-windows ()
   "The visible windows, topmost first: (handle title (x y width height) client-rectangle)."
-  (loop for w in *w-windows* when (w-window-visible w)
-        collect (list (w-window-handle w) (w-window-title w)
-                      (list (w-window-x w) (w-window-y w) (w-window-width w) (w-window-height w))
+  (loop for w in *w-windows* when (w-window/visible w)
+        collect (list (w-window/handle w) (w-window/title w)
+                      (list (w-window/x w) (w-window/y w) (w-window/width w) (w-window/height w))
                       (w-client-rect w))))
 
 (defun win32-wait-idle (process &key (timeout 30))
@@ -1246,9 +1258,9 @@ or lets it go: the window under the point, or the one with the capture, gets the
 passed first."
   (let ((end (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
     (loop
-      (let ((gui (and (process-win32 process) (win32-gui (process-win32 process)))))
-        (when (or (process-exit-code process) (process-signal process)
-                  (and gui (w-gui-idle gui) (null (w-gui-input gui))))
+      (let ((gui (and (process/win32 process) (win32/gui (process/win32 process)))))
+        (when (or (process/exit-code process) (process/signal process)
+                  (and gui (w-gui/idle gui) (null (w-gui/input gui))))
           (return t)))
       (when (> (get-internal-real-time) end) (return nil))
       (sleep 1/50))))

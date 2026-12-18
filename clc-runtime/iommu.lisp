@@ -11,10 +11,11 @@
 
 (defvar *iommu* nil "The list of IOMMU-UNIT records started by IOMMU-START, or NIL before startup.")
 
-(defstruct (iommu-unit (:constructor make-iommu-unit (base segment include-all)))
+(defstruct (iommu-unit (:conc-name iommu-unit/)
+                       (:predicate iommu-unit?) (:constructor make-iommu-unit (base segment include-all)))
   "One VT-d remapping unit from the ACPI DMAR table, with its PCI segment, register mapping
 and translation root. PAGES counts the 4 KiB pages mapped for DMA, not page-table storage."
-  base segment include-all
+  (base nil :read-only t) (segment nil :read-only t) (include-all nil :read-only t)
   (registers 0)         ; the mapped register page
   (cap 0) (ecap 0)
   (levels 0)            ; second-level paging levels: 3 (39-bit) or 4 (48-bit)
@@ -25,10 +26,10 @@ and translation root. PAGES counts the 4 KiB pages mapped for DMA, not page-tabl
 
 (defun %iommu-ref32 (u offset)
   "Read a 32-bit register at byte OFFSET in remapping unit U's mapped register bank."
-  (%mem-ref32 (+ (iommu-unit-registers u) offset)))
+  (%mem-ref32 (+ (iommu-unit/registers u) offset)))
 (defun %iommu-set32 (u offset value)
   "Write VALUE to the 32-bit VT-d register at byte OFFSET in U."
-  (%mem-set32 (+ (iommu-unit-registers u) offset) value))
+  (%mem-set32 (+ (iommu-unit/registers u) offset) value))
 (defun %iommu-ref64 (u offset)
   "Assemble a 64-bit register value from two successive 32-bit reads at OFFSET in U, low half
 first."
@@ -56,7 +57,7 @@ the status's persistent ones (VT-d 11.4.4)."
   "Global invalidations of the context cache, then the IOTLB, each waited for."
   (%iommu-set64 u #x28 (logior (ash 1 63) (ash 1 61)))            ; CCMD: ICC, global
   (iommu-wait "a context-cache invalidation" (lambda () (not (logbitp 31 (%iommu-ref32 u #x2C)))))
-  (let ((iotlb (+ (* 16 (ldb (byte 10 8) (iommu-unit-ecap u))) 8)))
+  (let ((iotlb (+ (* 16 (ldb (byte 10 8) (iommu-unit/ecap u))) 8)))
     (%iommu-set64 u iotlb (logior (ash 1 63) (ash 1 60)))         ; IVT, global
     (iommu-wait "an IOTLB invalidation" (lambda () (not (logbitp 31 (%iommu-ref32 u (+ iotlb 4))))))))
 
@@ -119,18 +120,18 @@ device can reach the tables that confine it (D113)."
 
 (defun iommu-enable (u start end)
   "Gives unit U the one domain (ID 1) mapping [START, END) for every requester, and turns translation on."
-  (setf (iommu-unit-registers u) (%map-mmio (iommu-unit-base u) #.djos-constants:+hw-page-bytes+))
-  (setf (iommu-unit-cap u) (%iommu-ref64 u 8) (iommu-unit-ecap u) (%iommu-ref64 u #x10))
-  (let* ((cap (iommu-unit-cap u))
+  (setf (iommu-unit/registers u) (%map-mmio (iommu-unit/base u) #.djos-constants:+hw-page-bytes+))
+  (setf (iommu-unit/cap u) (%iommu-ref64 u 8) (iommu-unit/ecap u) (%iommu-ref64 u #x10))
+  (let* ((cap (iommu-unit/cap u))
          (sagaw (ldb (byte 5 8) cap))
          (levels (cond ((logbitp 1 sagaw) 3) ((logbitp 2 sagaw) 4)
                        (t (error "IOMMU at ~X: no 39- or 48-bit second-level tables (SAGAW ~B)."
-                                 (iommu-unit-base u) sagaw))))
+                                 (iommu-unit/base u) sagaw))))
          (root (iommu-page)) (context (iommu-page)) (tables (iommu-page)))
     (when (logbitp 31 (%iommu-ref32 u #x1C))
-      (error "IOMMU at ~X: translation is already on." (iommu-unit-base u)))
-    (setf (iommu-unit-levels u) levels
-          (iommu-unit-pages u) (iommu-map tables levels start end))
+      (error "IOMMU at ~X: translation is already on." (iommu-unit/base u)))
+    (setf (iommu-unit/levels u) levels
+          (iommu-unit/pages u) (iommu-map tables levels start end))
     ;; every bus's root entry names the one context table; each of its 256 entries the domain:
     ;; translation type 0 (untranslated requests), AW 1 (39-bit) or 2 (48-bit), domain 1
     (dotimes (devfn 256)
@@ -139,8 +140,8 @@ device can reach the tables that confine it (D113)."
         (%mem-set64 (+ entry 8) (logior (if (= levels 3) 1 2) (ash 1 8)))))
     (dotimes (bus 256)
       (%mem-set64 (+ root (* 16 bus)) (logior context 1)))
-    (setf (iommu-unit-root u) root)
-    (unless (logbitp 0 (iommu-unit-ecap u)) (iommu-flush-caches))
+    (setf (iommu-unit/root u) root)
+    (unless (logbitp 0 (iommu-unit/ecap u)) (iommu-flush-caches))
     (when (logbitp 4 cap) (%iommu-set32 u #x18 (logior (logand (%iommu-ref32 u #x1C) #x96FFFFFF) (ash 1 27)))
           (iommu-wait "a write-buffer flush" (lambda () (not (logbitp 27 (%iommu-ref32 u #x1C))))))
     (%iommu-set64 u #x20 root)                                       ; RTADDR, legacy format
@@ -166,7 +167,7 @@ REPORT-ABSENT is false; the listener calls it so, D112); once started, it only r
                    (setq *iommu* units)
                    (let ((status (iommu-status)))
                      (format t "~&DJOS: IOMMU: ~D VT-d unit~:P (~{~X~^, ~}), ~D-level tables, ~D pages of DMA pool from ~X to ~X mapped; translation on~%"
-                             (length units) (mapcar #'iommu-unit-base units) (getf status :levels)
+                             (length units) (mapcar #'iommu-unit/base units) (getf status :levels)
                              (getf status :pages) start end)
                      status)))))))
 
@@ -174,9 +175,9 @@ REPORT-ABSENT is false; the listener calls it so, D112); once started, it only r
   "Return NIL before startup, otherwise a plist of unit bases, the first unit's table geometry
 and page count, and whether every unit has translation enabled."
   (let ((u (first *iommu*)))
-    (and u (list :units (mapcar #'iommu-unit-base *iommu*) :levels (iommu-unit-levels u)
-                 :root (iommu-unit-root u)
-                 :pages (iommu-unit-pages u)
+    (and u (list :units (mapcar #'iommu-unit/base *iommu*) :levels (iommu-unit/levels u)
+                 :root (iommu-unit/root u)
+                 :pages (iommu-unit/pages u)
                  :translating (every (lambda (u) (logbitp 31 (%iommu-ref32 u #x1C))) *iommu*)))))
 
 (defun iommu-faults ()
@@ -184,7 +185,7 @@ and page count, and whether every unit has translation enabled."
 :address :reason :write), the address being the page the request named."
   (let ((faults '()))
     (dolist (u *iommu* (nreverse faults))
-      (let* ((cap (iommu-unit-cap u))
+      (let* ((cap (iommu-unit/cap u))
              (first (* 16 (ldb (byte 10 24) cap)))
              (count (+ (ldb (byte 8 40) cap) 1)))
         (dotimes (i count)
@@ -192,7 +193,7 @@ and page count, and whether every unit has translation enabled."
                  (high (%iommu-ref64 u (+ record 8))))
             (when (logbitp 63 high)
               (let ((sid (ldb (byte 16 0) high)))
-                (push (list :unit (iommu-unit-base u)
+                (push (list :unit (iommu-unit/base u)
                             :source (format nil "~D:~D.~D" (ldb (byte 8 8) sid) (ldb (byte 5 3) sid) (ldb (byte 3 0) sid))
                             :address (logand (%iommu-ref64 u record) (lognot #.djos-constants:+hw-page-mask+))
                             :reason (ldb (byte 8 32) high)

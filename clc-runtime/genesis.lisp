@@ -242,7 +242,7 @@
 ;;; length, the name, the data, zeros to a multiple of 8 bytes) described by the boot information
 ;;; block (+16 base, +24 length, +32 CRC-32, +40 flags)
 
-(defun genesis-fasl-name-p (name length)
+(defun genesis-fasl-name? (name length)
   "Test the last five bytes of a length-delimited filename for the lowercase .fasl suffix."
   (if (%fx< length 5) nil (%genesis-bytes= (%fx+ name (%fx- length 5)) ".fasl")))
 
@@ -258,7 +258,7 @@ and loads the initrd."
     (if (%genesis-bytes= info "DJOSBOOT") nil (genesis-fail "no boot information block"))
     (let ((flags (%genesis-word (%fx+ info 40)))
           (scratch (%genesis-allocate 16)))
-      (if (if (%fx= (logand flags 2) 0) nil (genesis-staged-image-p info))
+      (if (if (%fx= (logand flags 2) 0) nil (genesis-staged-image? info))
           (%genesis-restore (%genesis-word (%fx+ info 56)) (%genesis-word (%fx+ info 64)) scratch)
           (progn
             (if (%fx= (logand flags 1) 0) (genesis-fail "no initrd was staged"))
@@ -272,7 +272,7 @@ and loads the initrd."
                   (%genesis-restore base length scratch)
                   (%genesis-load-initrd base length scratch))))))))
 
-(defun genesis-staged-image-p (info)
+(defun genesis-staged-image? (info)
   "Test the optional image in boot INFO and report why it cannot be used if invalid."
   ;; true if the image the kernel staged from a volume (boot information +56 address, +64 length,
   ;; +72 CRC-32) can boot; otherwise says why not
@@ -315,7 +315,7 @@ and loads the initrd."
                   (name (%fx+ p 8))
                   (data (%fx+ name name-length)))
              (if (%fx< (%fx+ base length) (%fx+ data data-length)) (genesis-fail "the initrd is truncated"))
-             (if (genesis-fasl-name-p name name-length)
+             (if (genesis-fasl-name? name name-length)
                  ;; recorded before it runs: a module's toplevel may call LOAD-WARM-MODULES
                  (progn (setq modules (%fx+ modules 1))
                         (%mem-set32 table modules)

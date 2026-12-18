@@ -28,7 +28,7 @@ Initialize the instance function, class and both slot vectors to NIL."
   (pa-end)
   (single ctx))
 
-(defprim djos-system::funcallable-instance-p (1) (args ctx)
+(defprim djos-system::funcallable-instance? (1) (args ctx)
   "Distinguish funcallable instances from other function descriptors by their trampoline entry address."
   (cg-args args)
   (let ((no (new-label "NOTFIN")) (done (new-label "FINP")))
@@ -209,14 +209,14 @@ octet-vector widetag. The collector sizes both byte layouts identically."
 (defprim djos-system::%arg (1) (args ctx)
   "Fetch the argument at a constant zero-based index, using the saved argument count to locate
 the first argument. The caller must ensure that the argument was supplied."
-  (let ((k (const-node-value (first args))))
+  (let ((k (const-node/value (first args))))
     (emit `(mov :rcx ,(slot 1))
           `(mov :rax (@ (+ :rbp (* :rcx 4) ,(- 8 (* 8 k)))))))
   (single ctx))
 
-(defprim djos-system::%arg-supplied-p (1) (args ctx)
+(defprim djos-system::%arg-supplied? (1) (args ctx)
   "Test whether the current function received an argument at the specified constant zero-based index."
-  (let ((k (const-node-value (first args))))
+  (let ((k (const-node/value (first args))))
     (emit `(cmp :qword ,(slot 1) ,(fixnum-value k)))
     (boolean-result 'jg))
   (single ctx))
@@ -224,7 +224,7 @@ the first argument. The caller must ensure that the argument was supplied."
 (defprim djos-system::%rest-list (1) (args ctx)
   "Build the rest list by consing arguments from the last down to the constant start index,
 producing a fresh list in argument order or NIL when no such arguments were supplied."
-  (let* ((start (const-node-value (first args)))
+  (let* ((start (const-node/value (first args)))
          (acc (new-slot)) (k (new-slot))
          (loop (new-label "REST")) (done (new-label "RESTDONE")))
     (emit `(mov :qword ,(slot acc) ,+nil+)
@@ -283,7 +283,7 @@ in RCX and the first element or NIL in RAX."
 (defprim djos-system::%raw-call (1 nil) (args ctx)
   "Call the raw entry named by the constant first argument with no closure, pushing the remaining
 arguments in order. Restore the stack and expose the primary result as a single value."
-  (let ((name (const-node-value (first args))) (n (length (rest args))))
+  (let ((name (const-node/value (first args))) (n (length (rest args))))
     (push-arguments (rest args))
     (emit '(xor :eax :eax) `(mov :ecx ,(fixnum-value n)) `(call ,(raw-label name)) '(mov :rax :rdx))
     (decf *depth* n)
@@ -310,7 +310,7 @@ inlining and macros may emit one %LAP form more than once in a unit."
   "Emit the validated inline LAP specification after evaluating inputs left to right. Rename
 local labels per expansion and perform requested raw conversions within the selected preemption
 policy. Return the designated output register or NIL when none is specified."
-  (destructuring-bind (inputs output raw pa instructions) (const-node-value (first args))
+  (destructuring-bind (inputs output raw pa instructions) (const-node/value (first args))
     ;; the inputs left to right, all but the last pushed; then each into its register
     (do ((rest (rest args) (cdr rest))) ((atom rest))
       (cg (car rest) :value)

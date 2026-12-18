@@ -6,12 +6,13 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defstruct (readtable (:constructor make-readtable) (:copier nil) (:predicate readtablep))
+(defstruct (readtable (:conc-name readtable/)
+                      (:constructor make-readtable) (:copier nil) (:predicate readtablep))
   "Reader syntax, macro character handlers and case conversion rules for parsing Lisp input."
   (%case :upcase)                 ; READTABLE-CASE, which checks its arguments
-  (syntax (%make-vector 256))     ; per character: :whitespace :constituent :terminating
+  (syntax (%make-vector 256) :read-only t)     ; per character: :whitespace :constituent :terminating
                                   ; :non-terminating :single-escape :multiple-escape :invalid
-  (macros (%make-vector 256))     ; reader macro function per character
+  (macros (%make-vector 256) :read-only t)     ; reader macro function per character
   (dispatch nil)                  ; alist (char . simple-vector 256 of sub-character functions)
   (wide nil))                     ; characters from code 256 up: alist (char syntax . macro), and
                                   ; ((disp-char . sub-char) . function) for their dispatch functions
@@ -20,32 +21,33 @@
 ;;; is a constituent with no macro function).
 (defun wide-entry (char readtable)
   "Find the syntax and macro entry for a character outside the byte range."
-  (assoc char (readtable-wide readtable)))
+  (assoc char (readtable/wide readtable)))
 
 (defun set-syntax (readtable char syntax)
   "Store the syntax class of CHAR, creating a wide-character entry if needed."
   (let ((code (char-code char)))
     (if (< code 256)
-        (%svset (readtable-syntax readtable) code syntax)
+        (%svset (readtable/syntax readtable) code syntax)
         (let ((entry (wide-entry char readtable)))
           (if entry
               (setf (car (cdr entry)) syntax)
-              (push (list* char syntax nil) (readtable-wide readtable)))))))
+              (setf (readtable/wide readtable) (cons (list* char syntax nil) (readtable/wide readtable))))))))
 
 (defun reader-macro-function (char readtable)
   "Look up the reader function for CHAR without consulting its syntax class."
   (let ((code (char-code char)))
-    (if (< code 256) (svref (readtable-macros readtable) code) (cddr (wide-entry char readtable)))))
+    (if (< code 256) (svref (readtable/macros readtable) code) (cddr (wide-entry char readtable)))))
 
 (defun set-reader-macro-function (readtable char function)
   "Store FUNCTION for CHAR without changing an existing syntax class."
   (let ((code (char-code char)))
     (if (< code 256)
-        (%svset (readtable-macros readtable) code function)
+        (%svset (readtable/macros readtable) code function)
         (let ((entry (wide-entry char readtable)))
           (if entry
               (setf (cdr (cdr entry)) function)
-              (push (list* char :constituent function) (readtable-wide readtable)))))))
+              (setf (readtable/wide readtable)
+                    (cons (list* char :constituent function) (readtable/wide readtable))))))))
 
 (defun sub-function (disp-char sub-char readtable)
   "Look up a dispatch handler using an already normalized subcharacter."
@@ -53,29 +55,30 @@
     (if (< code 256)
         (svref (dispatch-table disp-char readtable) code)
         (progn (dispatch-table disp-char readtable)
-               (cdr (assoc (cons disp-char sub-char) (readtable-wide readtable) :test #'equal))))))
+               (cdr (assoc (cons disp-char sub-char) (readtable/wide readtable) :test #'equal))))))
 
 (defun set-sub-function (disp-char sub-char readtable function)
   "Install FUNCTION in the byte table or wide dispatch alist for DISP-CHAR."
   (let ((code (char-code sub-char)) (table (dispatch-table disp-char readtable)))
     (if (< code 256)
         (%svset table code function)
-        (let ((entry (assoc (cons disp-char sub-char) (readtable-wide readtable) :test #'equal)))
+        (let ((entry (assoc (cons disp-char sub-char) (readtable/wide readtable) :test #'equal)))
           (if entry
               (setf (cdr entry) function)
-              (push (cons (cons disp-char sub-char) function) (readtable-wide readtable)))))))
+              (setf (readtable/wide readtable)
+                    (cons (cons (cons disp-char sub-char) function) (readtable/wide readtable))))))))
 
 (defun readtable-case (readtable)
   "Return the case conversion mode for unescaped token characters."
   (unless (readtablep readtable) (error 'type-error :datum readtable :expected-type 'readtable))
-  (readtable-%case readtable))
+  (readtable/%case readtable))
 
 (defun (setf readtable-case) (case readtable)
   "Set and return the validated case conversion mode of READTABLE."
   (unless (readtablep readtable) (error 'type-error :datum readtable :expected-type 'readtable))
   (unless (member case '(:upcase :downcase :preserve :invert))
     (error 'type-error :datum case :expected-type '(member :upcase :downcase :preserve :invert)))
-  (setf (readtable-%case readtable) case))
+  (setf (readtable/%case readtable) case))
 
 (defvar *read-base* 10
   "Default radix for integer and ratio tokens without a radix prefix.")
@@ -94,12 +97,12 @@
   "Return the syntax class of CHAR, treating unknown wide characters as constituents."
   (let ((code (char-code char)))
     (if (< code 256)
-        (svref (readtable-syntax readtable) code)
+        (svref (readtable/syntax readtable) code)
         (let ((entry (wide-entry char readtable))) (if entry (cadr entry) :constituent)))))
 
 (defun init-readtable (rt)
   "Populate RT with the standard character syntax, macros and dispatch handlers."
-  (let ((syntax (readtable-syntax rt)) (macros (readtable-macros rt)))
+  (let ((syntax (readtable/syntax rt)) (macros (readtable/macros rt)))
     (dotimes (i 256)
       (%svset syntax i (if (or (< i 32) (= i 127)) :invalid :constituent))
       (%svset macros i nil))
@@ -120,7 +123,7 @@
       (macro #\# #'read-dispatch nil))
     (let ((table (%make-vector 256)))
       (dotimes (i 256) (%svset table i nil))
-      (setf (readtable-dispatch rt) (list (cons #\# table)))
+      (setf (readtable/dispatch rt) (list (cons #\# table)))
       (flet ((sub (char function) (%svset table (char-code (char-upcase char)) function)))
         (sub #\\ #'read-sharp-backslash)
         (sub #\' #'read-sharp-quote)
@@ -155,13 +158,13 @@
          (to (or to (make-readtable))))
     (setf (readtable-case to) (readtable-case from))
     (dotimes (i 256)
-      (%svset (readtable-syntax to) i (svref (readtable-syntax from) i))
-      (%svset (readtable-macros to) i (svref (readtable-macros from) i)))
-    (setf (readtable-dispatch to)
-          (mapcar (lambda (entry) (cons (car entry) (copy-seq (cdr entry)))) (readtable-dispatch from)))
-    (setf (readtable-wide to)
+      (%svset (readtable/syntax to) i (svref (readtable/syntax from) i))
+      (%svset (readtable/macros to) i (svref (readtable/macros from) i)))
+    (setf (readtable/dispatch to)
+          (mapcar (lambda (entry) (cons (car entry) (copy-seq (cdr entry)))) (readtable/dispatch from)))
+    (setf (readtable/wide to)
           (mapcar (lambda (entry) (if (consp (car entry)) (cons (car entry) (cdr entry)) (list* (car entry) (cadr entry) (cddr entry))))
-                  (readtable-wide from)))
+                  (readtable/wide from)))
     to))
 
 (defun designated-readtable (rt)
@@ -173,9 +176,10 @@
   (let ((from (designated-readtable from-readtable)))
     (set-syntax to-readtable to-char (syntax from-char from))
     (set-reader-macro-function to-readtable to-char (reader-macro-function from-char from))
-    (let ((dispatch (assoc from-char (readtable-dispatch from))))
+    (let ((dispatch (assoc from-char (readtable/dispatch from))))
       (when dispatch
-        (push (cons to-char (copy-seq (cdr dispatch))) (readtable-dispatch to-readtable))))
+        (setf (readtable/dispatch to-readtable)
+              (cons (cons to-char (copy-seq (cdr dispatch))) (readtable/dispatch to-readtable)))))
     t))
 
 (defun set-macro-character (char function &optional non-terminating-p (readtable *readtable*))
@@ -195,12 +199,12 @@
   "Give CHAR a fresh dispatch vector and install the dispatch reader."
   (let ((table (%make-vector 256)))
     (dotimes (i 256) (%svset table i nil))
-    (push (cons char table) (readtable-dispatch readtable))
+    (setf (readtable/dispatch readtable) (cons (cons char table) (readtable/dispatch readtable)))
     (set-macro-character char #'read-dispatch non-terminating-p readtable)))
 
 (defun dispatch-table (char readtable)
   "Return the dispatch vector for CHAR or signal an error if none exists."
-  (or (cdr (assoc char (readtable-dispatch readtable)))
+  (or (cdr (assoc char (readtable/dispatch readtable)))
       (error "~S is not a dispatching macro character." char)))
 
 (defun set-dispatch-macro-character (disp-char sub-char function &optional (readtable *readtable*))
@@ -380,7 +384,7 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
   "Return the digit weight of C in BASE or NIL if C is not a digit in that base."
   (digit-char-p c base))
 
-(defun digits-p (token start end base)
+(defun digits? (token start end base)
   "True if the characters of TOKEN from START below END are all digits in BASE."
   (do ((k start (+ k 1))) ((>= k end) t)
     (unless (digit-value (char token k) base) (return nil))))
@@ -394,19 +398,19 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
     (when (>= i n) (return-from parse-integer-or-ratio nil))
     ;; decimal integer with a trailing point
     (when (and (char= (char token (- n 1)) #\.) (> (- n 1) i)
-               (digits-p token i (- n 1) 10))
+               (digits? token i (- n 1) 10))
       (return-from parse-integer-or-ratio
         (values (* sign (digits-value token i (- n 1) 10)) t)))
     (let ((slash (position #\/ token)))
       (if slash
           (when (and (> slash i) (< (+ slash 1) n)
-                     (digits-p token i slash base)
-                     (digits-p token (+ slash 1) n base))
+                     (digits? token i slash base)
+                     (digits? token (+ slash 1) n base))
             (let ((d (digits-value token (+ slash 1) n base)))
               (if (zerop d)
                   (values nil :zero-denominator)
                   (values (/ (* sign (digits-value token i slash base)) d) t))))
-          (when (digits-p token i n base)
+          (when (digits? token i n base)
             (values (* sign (digits-value token i n base)) t))))))
 
 (defun digits-value (token start end base)
@@ -480,7 +484,7 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
         (cond ((null c) (error 'end-of-file :stream stream))
               ;; with *READ-SUPPRESS* a list reads as NIL, dots and all (CLHS 2.4.1)
               ((char= c end) (return (if *read-suppress* nil result)))
-              ((and dotted-ok (not *read-suppress*) (char= c #\.) (dot-alone-p stream))
+              ((and dotted-ok (not *read-suppress*) (char= c #\.) (dot-alone? stream))
                (when (null result) (signal-reader-error stream "Nothing before . in list."))
                (let ((last (read-object stream t nil t)))
                  (rplacd tail last)
@@ -505,7 +509,7 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
     (let ((values (multiple-value-list (funcall (reader-macro-function c *readtable*) stream c))))
       (when values (signal-reader-error stream "More than one object after . in list.")))))
 
-(defun dot-alone-p (stream)
+(defun dot-alone? (stream)
   "Test whether the just-read dot ends a token. Only unread the lookahead, never the dot."
   (let ((next (stream-read-char stream)))
     (cond ((null next) t)
@@ -560,14 +564,14 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
                      (t (when next (stream-unread-char stream next)) '%unquote))))
     (list kind (let ((*backquote-depth* (- *backquote-depth* 1))) (read-object stream t nil t)))))
 
-(defun unquote-p (x)
+(defun unquote? (x)
   "Recognize the internal forms produced by comma, comma-at and comma-dot."
   (and (consp x) (member (car x) '(%unquote %unquote-splicing %unquote-nsplicing))))
 
 (defun backquote-expand (x)
   "Translate a backquoted object into code, rejecting top-level splicing."
   (cond ((and (consp x) (eq (car x) '%unquote)) (second x))
-        ((unquote-p x) (error 'simple-reader-error :format-control ",@ after backquote in ~S." :format-arguments (list x)))
+        ((unquote? x) (error 'simple-reader-error :format-control ",@ after backquote in ~S." :format-arguments (list x)))
         ((consp x) (backquote-list x))
         ((simple-vector-p x) (list 'apply '#'vector (backquote-list (coerce x 'list))))
         ((or (symbolp x) (consp x)) (list 'quote x))
@@ -747,14 +751,14 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
   (let ((namestring (read-object stream t nil t)))
     (if *read-suppress* nil (parse-namestring namestring))))
 
-(defun feature-true-p (expression)
+(defun feature-true? (expression)
   "Test a feature name or a nested AND, OR or NOT expression against *FEATURES*."
   (cond ((symbolp expression) (and (member expression *features*) t))
         ((consp expression)
          (let ((op (car expression)))
-           (cond ((string= (symbol-name op) "NOT") (not (feature-true-p (second expression))))
-                 ((string= (symbol-name op) "AND") (every #'feature-true-p (cdr expression)))
-                 ((string= (symbol-name op) "OR") (some #'feature-true-p (cdr expression)))
+           (cond ((string= (symbol-name op) "NOT") (not (feature-true? (second expression))))
+                 ((string= (symbol-name op) "AND") (every #'feature-true? (cdr expression)))
+                 ((string= (symbol-name op) "OR") (some #'feature-true? (cdr expression)))
                  (t (error "Bad feature expression ~S." expression)))))
         (t (error "Bad feature expression ~S." expression))))
 
@@ -766,14 +770,14 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
 (defun read-sharp-plus (stream sub parameter)
   "Read the next form if the feature expression holds, otherwise consume it without a value."
   (declare (ignore sub parameter))
-  (if (feature-true-p (read-feature stream))
+  (if (feature-true? (read-feature stream))
       (read-object stream t nil t)
       (let ((*read-suppress* t)) (read-object stream t nil t) (values))))
 
 (defun read-sharp-minus (stream sub parameter)
   "Read the next form only if the feature expression is false, skipping it otherwise."
   (declare (ignore sub parameter))
-  (if (feature-true-p (read-feature stream))
+  (if (feature-true? (read-feature stream))
       (let ((*read-suppress* t)) (read-object stream t nil t) (values))
       (read-object stream t nil t)))
 
@@ -822,7 +826,7 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
     (labels ((fix (x)
                (let ((entry (assoc x map :test #'eq))) (if entry (cdr entry) x)))
              (walk (x)
-               (unless (or (gethash x seen) (not (or (consp x) (and (arrayp x) (not (stringp x))) (structure-p x))))
+               (unless (or (gethash x seen) (not (or (consp x) (and (arrayp x) (not (stringp x))) (structure? x))))
                  (setf (gethash x seen) t)
                  (cond ((consp x) (rplaca x (fix (car x))) (rplacd x (fix (cdr x))) (walk (car x)) (walk (cdr x)))
                        ((arrayp x) (dotimes (i (array-total-size x))
@@ -841,7 +845,7 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
     (values (if preserve-whitespace
                 (read-preserving-whitespace s eof-error-p eof-value)
                 (read s eof-error-p eof-value))
-            (string-input-buffer-index s))))
+            (string-input-buffer/index s))))
 
 (defun readtable-case* (rt)
   "Return the case mode of RT through READTABLE-CASE."

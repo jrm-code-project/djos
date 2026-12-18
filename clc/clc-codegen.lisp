@@ -135,11 +135,11 @@
 
 (defun fn-entry-label (fn)
   "Return FN's cached entry label, assigning a stable raw name or a fresh local label on first use."
-  (or (fn-label fn)
-      (setf (fn-label fn)
-            (if (fn-raw fn)
-                (raw-label (fn-name fn))
-                (new-label (format nil "F-~A-" (let ((n (fn-name fn)))
+  (or (fn/label fn)
+      (setf (fn/label fn)
+            (if (fn/raw fn)
+                (raw-label (fn/name fn))
+                (new-label (format nil "F-~A-" (let ((n (fn/name fn)))
                                                  (if (symbolp n) (remove-if-not #'alphanumericp (symbol-name n)) "LAMBDA"))))))))
 
 (defun raw-label (name)
@@ -167,7 +167,7 @@
 identity. A raw function cannot introduce a new constant because it lacks a closure."
   (when (symbolp x) (setf x (target-symbol x)))   ; DJOS-LET:LET and CL:LET are one constant
   (or (gethash x *unit-constants*)
-      (progn (when (fn-raw *fn*) (error "Raw function ~S uses the constant ~S" (fn-name *fn*) x))
+      (progn (when (fn/raw *fn*) (error "Raw function ~S uses the constant ~S" (fn/name *fn*) x))
              (push x *unit-constant-list*)
              (setf (gethash x *unit-constants*) (hash-table-count *unit-constants*)))))
 
@@ -224,13 +224,13 @@ includes its header, fixnum length, character bytes and at least one trailing ze
 
 (defun free-index (var)
   "Find VAR's zero-based position among the current function's captures, or report a missing capture."
-  (or (position var (fn-free *fn*))
-      (error "Variable ~S is not available in ~S" (var-name var) (fn-name *fn*))))
+  (or (position var (fn/free *fn*))
+      (error "Variable ~S is not available in ~S" (var/name var) (fn/name *fn*))))
 
 (defun load-var-cell (var)
   "RAX = the slot contents of VAR as seen from the current function (the value, or its value cell)."
-  (if (eq (var-owner var) *fn*)
-      (emit `(mov :rax ,(slot (var-slot var))))
+  (if (eq (var/owner var) *fn*)
+      (emit `(mov :rax ,(slot (var/slot var))))
       (emit `(mov :rax ,(slot 0))
             `(mov :rax (@ (+ :rax ,(fun-element-offset (+ 2 (free-index var)))))))))
 
@@ -270,15 +270,15 @@ Like PA-BEGIN, emit nothing in restricted code."
 
 (defun store-var (var)
   "Stores RAX into VAR; RAX and RCX are preserved."
-  (cond ((and (eq (var-owner var) *fn*) (not (var-boxed? var)))
-         (emit `(mov ,(slot (var-slot var)) :rax)))
+  (cond ((and (eq (var/owner var) *fn*) (not (var-boxed? var)))
+         (emit `(mov ,(slot (var/slot var)) :rax)))
         ((var-boxed? var)
-         (if (eq (var-owner var) *fn*)
-             (emit `(mov :r8 ,(slot (var-slot var))))
+         (if (eq (var/owner var) *fn*)
+             (emit `(mov :r8 ,(slot (var/slot var))))
              (emit `(mov :r8 ,(slot 0))
                    `(mov :r8 (@ (+ :r8 ,(fun-element-offset (+ 2 (free-index var))))))))
          (barriered-store '(@ (+ :r8 -7)) :rax))
-        (t (error "Assignment to the closed-over variable ~S, which is not boxed" (var-name var)))))
+        (t (error "Assignment to the closed-over variable ~S, which is not boxed" (var/name var)))))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Allocation

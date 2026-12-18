@@ -49,6 +49,7 @@ For Hyper-V, the data disk, real hardware and troubleshooting, see
 | Build and boot under QEMU, QEMU with acceleration, or Hyper-V | [GETTING-STARTED.md](GETTING-STARTED.md) |
 | Understand the cold load and the warm load, or run them | [LOADING.md](LOADING.md) sections 2-3 |
 | Compile your own Lisp code and load it into DJOS | [LOADING.md](LOADING.md) sections 4-6 |
+| Call Linux or freestanding AMD64 libraries from Lisp, including SQLite and OpenSSL | [CFFI.md](CFFI.md) |
 | Know what is implemented today and what was verified | The validation record ([DECISIONS.md](DECISIONS.md) section 5 lists its files), [COLD.md](COLD.md) section 13 |
 | Understand the design as a whole | The [root README](../README.md): reading order, architecture in one page, shared constants |
 | Work on the code | [STRATEGY.md](STRATEGY.md), then the specification documents below; [CLAUDE.md](../CLAUDE.md) has the build, test and code conventions |

@@ -137,7 +137,7 @@ reference has been compiled.")
   "Test whether SYMBOL has been proclaimed special in the compile-time environment or, when
 compiling on DJOS, in the running image."
   (or (gethash symbol *specials*)
-      #-sbcl (and (symbolp symbol) (djos-system::globally-special-p symbol))))
+      #-sbcl (and (symbolp symbol) (djos-system::globally-special? symbol))))
 
 (defun global-constant (symbol)
   "Return the constant value and a presence flag. A compiler definition takes precedence
@@ -407,15 +407,15 @@ function shadowing."
 (defun host-upgraded-complex-part-type (type &optional env)
   "Ask the host for the upgraded complex component type, ignoring the incompatible compiler ENV."
   (declare (ignore env)) (upgraded-complex-part-type type))
-(defun host-typep (object type &optional env)
+(defun host-type? (object type &optional env)
   "Test OBJECT against TYPE on the host; the optional CLC environment is not a host type
 environment."
   (declare (ignore env)) (typep object type))
-(defun host-subtypep (a b &optional env)
+(defun host-subtype? (a b &optional env)
   "Return the host's subtype answer and certainty flag for A and B without forwarding CLC's
 environment."
   (declare (ignore env)) (subtypep a b))
-(defun host-constantp (form &optional env)
+(defun host-constant? (form &optional env)
   "Use the host's global constant test for FORM when a compile-time helper supplies a CLC
 environment."
   (declare (ignore env)) (constantp form))
@@ -429,7 +429,7 @@ environment."
     (get-setf-expansion . host-get-setf-expansion) (macro-function . host-macro-function)
     (upgraded-array-element-type . host-upgraded-array-element-type)
     (upgraded-complex-part-type . host-upgraded-complex-part-type)
-    (typep . host-typep) (subtypep . host-subtypep) (constantp . host-constantp)
+    (typep . host-type?) (subtypep . host-subtype?) (constantp . host-constant?)
     (compiler-macro-function . host-compiler-macro-function))
   "CL functions that take a lexical environment: code the host evaluates calls CLC's versions,
 since the environments it receives are CLC's.")

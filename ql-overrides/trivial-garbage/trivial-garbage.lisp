@@ -2,7 +2,7 @@
 
 (defpackage #:trivial-garbage
   (:use #:cl)
-  (:import-from "DJOS-SYSTEM" "MAKE-WEAK-POINTER" "WEAK-POINTER-VALUE" "WEAK-POINTER-P"
+  (:import-from "DJOS-SYSTEM" "MAKE-WEAK-POINTER" "WEAK-POINTER-VALUE"
                 "FINALIZE" "CANCEL-FINALIZATION")
   (:shadow #:make-hash-table)
   (:nicknames #:tg)
@@ -16,6 +16,10 @@
            #:cancel-finalization))
 
 (in-package #:trivial-garbage)
+
+(defun weak-pointer-p (object)
+  "Implement the Trivial Garbage predicate with DJOS's weak pointer test."
+  (djos-system::weak-pointer? object))
 
 (defun gc (&key full verbose)
   "Collect the nursery, or every generation with FULL. Finalizers run asynchronously."

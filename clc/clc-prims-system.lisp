@@ -101,7 +101,7 @@ unordered comparisons involving NaN."
   "Build a single-float immediate from a fixnum bit pattern without numeric conversion."
   (cg-args args) (pa-begin) (emit '(shr :rax 1) '(shl :rax 32) `(or :rax ,(djos-constants:widetag :single-float))) (pa-end) (single ctx))
 
-(defprim djos-system::single-float-p (1) (args ctx)
+(defprim djos-system::single-float? (1) (args ctx)
   "Test the immediate single-float widetag without interpreting the IEEE payload."
   (cg-predicate args ctx (lambda ()
                            "Compare AL with the single-float tag, ignoring the entire high word."

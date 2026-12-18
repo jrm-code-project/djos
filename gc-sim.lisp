@@ -18,7 +18,7 @@
 
 (define-condition sim-out-of-memory (error) ())
 
-(defstruct (sim-heap (:constructor %make-sim-heap))
+(defstruct (sim-heap (:conc-name sim-heap/) (:predicate sim-heap?) (:constructor %make-sim-heap))
   (memory nil :read-only t)
   (semispace-bytes 0 :read-only t)
   (roots nil :read-only t)
@@ -31,31 +31,31 @@
                :memory (make-array (* 2 semispace-bytes) :element-type '(unsigned-byte 8))
                :semispace-bytes semispace-bytes
                :roots (make-array root-count :initial-element +nil-descriptor+))))
-    (setf (sim-heap-from-base heap) +arena-base+
-          (sim-heap-free heap) +arena-base+)
+    (setf (sim-heap/from-base heap) +arena-base+
+          (sim-heap/free heap) +arena-base+)
     heap))
 
-(defun sim-collection-count (heap) (sim-heap-collection-count heap))
+(defun sim-collection-count (heap) (sim-heap/collection-count heap))
 
-(defun sim-root (heap index) (aref (sim-heap-roots heap) index))
+(defun sim-root (heap index) (aref (sim-heap/roots heap) index))
 
 (defun sim-set-root (heap index descriptor)
-  (setf (aref (sim-heap-roots heap) index) descriptor))
+  (setf (aref (sim-heap/roots heap) index) descriptor))
 
 (defun word (heap address)
   (let ((offset (- address +arena-base+))
-        (memory (sim-heap-memory heap)))
+        (memory (sim-heap/memory heap)))
     (let ((sum 0))
       (dotimes (i 8 sum) (incf sum (ash (aref memory (+ offset i)) (* 8 i)))))))
 
 (defun set-word! (heap address value)
   (let ((offset (- address +arena-base+))
-        (memory (sim-heap-memory heap)))
+        (memory (sim-heap/memory heap)))
     (dotimes (i 8)
       (setf (aref memory (+ offset i)) (ldb (byte 8 (* 8 i)) value)))))
 
 (defun in-arena? (heap address)
-  (<= +arena-base+ address (+ +arena-base+ (* 2 (sim-heap-semispace-bytes heap)) -1)))
+  (<= +arena-base+ address (+ +arena-base+ (* 2 (sim-heap/semispace-bytes heap)) -1)))
 
 (defun cons-descriptor? (heap descriptor)
   (and (= (logand descriptor +lowtag-mask+) +list-lowtag+)
@@ -68,22 +68,22 @@
 (defun sim-cdr (heap descriptor) (word heap (cdr-address descriptor)))
 
 (defun from-limit (heap)
-  (+ (sim-heap-from-base heap) (sim-heap-semispace-bytes heap)))
+  (+ (sim-heap/from-base heap) (sim-heap/semispace-bytes heap)))
 
 (defun to-base (heap)
-  (if (= (sim-heap-from-base heap) +arena-base+)
-      (+ +arena-base+ (sim-heap-semispace-bytes heap))
+  (if (= (sim-heap/from-base heap) +arena-base+)
+      (+ +arena-base+ (sim-heap/semispace-bytes heap))
       +arena-base+))
 
-(defun sim-used-bytes (heap) (- (sim-heap-free heap) (sim-heap-from-base heap)))
+(defun sim-used-bytes (heap) (- (sim-heap/free heap) (sim-heap/from-base heap)))
 
 (defun sim-allocate-cons (heap car cdr)
   "Bump-allocate a cons; signals SIM-OUT-OF-MEMORY when the semispace is full (the caller
 decides when to collect, as the target's allocation trap would)."
-  (let ((address (sim-heap-free heap)))
+  (let ((address (sim-heap/free heap)))
     (when (> (+ address 16) (from-limit heap))
       (error 'sim-out-of-memory))
-    (setf (sim-heap-free heap) (+ address 16))
+    (setf (sim-heap/free heap) (+ address 16))
     (set-word! heap address car)
     (set-word! heap (+ address 8) cdr)
     (+ address +list-lowtag+)))
@@ -117,7 +117,7 @@ roots.  Returns the number of bytes surviving."
   (let* ((start (to-base heap))
          (free start)
          (scan start))
-    (let ((roots (sim-heap-roots heap)))
+    (let ((roots (sim-heap/roots heap)))
       (dotimes (i (length roots))
         (multiple-value-bind (descriptor new-free) (evacuate heap (aref roots i) free)
           (setf (aref roots i) descriptor free new-free))))
@@ -127,9 +127,9 @@ roots.  Returns the number of bytes surviving."
           (set-word! heap slot descriptor)
           (setf free new-free)))
       (incf scan 16))
-    (setf (sim-heap-from-base heap) start
-          (sim-heap-free heap) free)
-    (incf (sim-heap-collection-count heap))
+    (setf (sim-heap/from-base heap) start
+          (sim-heap/free heap) free)
+    (incf (sim-heap/collection-count heap))
     (- free start)))
 
 (defun valid-slot? (heap descriptor)
@@ -138,8 +138,8 @@ roots.  Returns the number of bytes surviving."
       (= descriptor +t-descriptor+)
       (and (cons-descriptor? heap descriptor)
            (let ((address (car-address descriptor)))
-             (and (<= (sim-heap-from-base heap) address)
-                  (< address (sim-heap-free heap))
+             (and (<= (sim-heap/from-base heap) address)
+                  (< address (sim-heap/free heap))
                   (zerop (mod address 16)))))))
 
 (defun sim-verify (heap)
@@ -147,8 +147,8 @@ roots.  Returns the number of bytes surviving."
 markers, nothing pointing into the other semispace.  Returns T or signals an error."
   (let ((used (sim-used-bytes heap)))
     (unless (zerop (mod used 16)) (error "Used region does not parse into whole conses"))
-    (do ((address (sim-heap-from-base heap) (+ address 16))
-         (end (sim-heap-free heap)))
+    (do ((address (sim-heap/from-base heap) (+ address 16))
+         (end (sim-heap/free heap)))
         ((>= address end))
       (when (= (word heap address) (widetag :forwarding-marker))
         (error "Forwarding marker left at ~X" address))
@@ -156,5 +156,5 @@ markers, nothing pointing into the other semispace.  Returns T or signals an err
         (unless (valid-slot? heap (word heap slot))
           (error "Bad slot at ~X: ~X" slot (word heap slot)))))
     (map nil (lambda (descriptor) (unless (valid-slot? heap descriptor) (error "Bad root ~X" descriptor)))
-         (sim-heap-roots heap))
+         (sim-heap/roots heap))
     t))

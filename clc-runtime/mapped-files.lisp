@@ -13,25 +13,26 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defstruct (mapped-file (:constructor make-mapped-file) (:copier nil))
+(defstruct (mapped-file (:conc-name mapped-file/)
+                        (:predicate mapped-file?) (:constructor make-mapped-file) (:copier nil))
   "A byte range of a file backed by a demand-paged region. Pages fill from the file snapshot;
 only :IO mappings track dirty pages for write-back. REGION is NIL after unmapping."
   region                                ; the memory region holding the bytes
-  pathname                              ; as mapped
-  key                                   ; the file's namestring (pathnames.lisp FILE-KEY)
-  mount                                 ; the mount it lies on, or NIL for the volume in memory
-  offset                                ; the file's byte the mapping starts at
-  length                                ; bytes mapped
-  direction                             ; :INPUT, :IO or :PRIVATE
+  (pathname nil :read-only t)                              ; as mapped
+  (key nil :read-only t)                                   ; the file's namestring (pathnames.lisp FILE-KEY)
+  (mount nil :read-only t)                                 ; the mount it lies on, or NIL for the volume in memory
+  (offset nil :read-only t)                                ; the file's byte the mapping starts at
+  (length nil :read-only t)                                ; bytes mapped
+  (direction nil :read-only t)                             ; :INPUT, :IO or :PRIVATE
   data                                  ; the file's bytes as mapped or last synced: pages fill from them
-  dirty                                 ; :IO: a vector, T for each page written since the last sync
-  (mutex (make-mutex :name "mapped file")))
+  (dirty nil :read-only t)                                 ; :IO: a vector, T for each page written since the last sync
+  (mutex (make-mutex :name "mapped file") :read-only t))
 
 (defmethod print-object ((m mapped-file) stream)
   "Print the file key, mapping direction and byte range (end exclusive), noting an unmapped region."
   (print-unreadable-object (m stream :type t :identity nil)
-    (format stream "~A ~(~A~), bytes ~D to ~D~:[, unmapped~;~]" (mapped-file-key m) (mapped-file-direction m)
-            (mapped-file-offset m) (+ (mapped-file-offset m) (mapped-file-length m)) (mapped-file-region m))))
+    (format stream "~A ~(~A~), bytes ~D to ~D~:[, unmapped~;~]" (mapped-file/key m) (mapped-file/direction m)
+            (mapped-file/offset m) (+ (mapped-file/offset m) (mapped-file/length m)) (mapped-file/region m))))
 
 (defvar *mapped-files* '() "The live mappings.")
 (defvar *mapped-files-mutex* (make-mutex :name "mapped files")
@@ -85,14 +86,14 @@ A mapping of no bytes is an error, as with mmap."
                                                  (lambda (region byte access)
                                                    (declare (ignore region))
                                                    (mapped-write-fault m byte access))))))
-        (setf (mapped-file-region m) region)
+        (setf (mapped-file/region m) region)
         (call-with-mutex *mapped-files-mutex* (lambda () (push m *mapped-files*)))
         m))))
 
 (defun mapped-fill (m page-offset address)
   "Fills the page of M at PAGE-OFFSET, through ADDRESS, from the file's bytes (zeros past its end)."
-  (let* ((data (mapped-file-data m))
-         (from (+ (mapped-file-offset m) page-offset))
+  (let* ((data (mapped-file/data m))
+         (from (+ (mapped-file/offset m) page-offset))
          (to (min (+ from 4096) (length data))))
     (do ((i from (1+ i))
          (a address (1+ a)))
@@ -103,70 +104,70 @@ A mapping of no bytes is an error, as with mmap."
   "The fault handler of a shared mapping: a write to a read-only page makes it dirty and writable."
   (when (eq access :write)
     (let ((page (floor byte 4096)))
-      (call-with-mutex (mapped-file-mutex m)
+      (call-with-mutex (mapped-file/mutex m)
         (lambda ()
-          (setf (svref (mapped-file-dirty m) page) t)
-          (protect-memory-region (mapped-file-region m) :read-write
-                                 :start (* page 4096) :end (min (* (1+ page) 4096) (mapped-file-length m)))))
+          (setf (svref (mapped-file/dirty m) page) t)
+          (protect-memory-region (mapped-file/region m) :read-write
+                                 :start (* page 4096) :end (min (* (1+ page) 4096) (mapped-file/length m)))))
       t)))
 
 (defun check-mapped (m)
   "Return M's region, signaling an error if M is not a mapped file or has been unmapped."
-  (unless (mapped-file-p m) (error 'type-error :datum m :expected-type 'mapped-file))
-  (unless (mapped-file-region m) (error "~S has been unmapped" m))
-  (mapped-file-region m))
+  (unless (mapped-file? m) (error 'type-error :datum m :expected-type 'mapped-file))
+  (unless (mapped-file/region m) (error "~S has been unmapped" m))
+  (mapped-file/region m))
 
 (defun sync-mapped (m start end)
   "Writes the dirty pages of the shared mapping M that meet its bytes START below END back to its
 file, making them read-only again (a write meanwhile dirties a page anew); returns true when it
 wrote.  Under M's mutex."
-  (let* ((dirty (mapped-file-dirty m))
+  (let* ((dirty (mapped-file/dirty m))
          (pages (let ((limit (ceiling end 4096)) (found '()))
                   (do ((page (floor start 4096) (1+ page))) ((>= page limit) (nreverse found))
                     (when (svref dirty page) (push page found))))))
     (when pages
-      (let ((mount (mapped-file-mount m)) (key (mapped-file-key m)) (length (mapped-file-length m)))
+      (let ((mount (mapped-file/mount m)) (key (mapped-file/key m)) (length (mapped-file/length m)))
         (when (and mount (not (member mount *mounts*)))
           (error "~A is no longer mounted: ~S cannot be written back" (car mount) m))
         (let* ((octets (or (file-octets key mount)
                            (error "~A is gone: ~S cannot be written back" key m)))
-               (top (+ (mapped-file-offset m) (min length (* 4096 (1+ (reduce #'max pages))))))
+               (top (+ (mapped-file/offset m) (min length (* 4096 (1+ (reduce #'max pages))))))
                (new (make-array (max top (length octets)) :element-type '(unsigned-byte 8) :initial-element 0)))
           (replace new octets)
           (dolist (page pages)
             (let ((from (* page 4096)) (to (min length (* (1+ page) 4096))))
               ;; read-only first: a write from now on faults and dirties the page again
               (setf (svref dirty page) nil)
-              (protect-memory-region (mapped-file-region m) :read :start from :end to)
-              (replace new (memory-region-octets (mapped-file-region m) :start from :end to)
-                       :start1 (+ (mapped-file-offset m) from))))
+              (protect-memory-region (mapped-file/region m) :read :start from :end to)
+              (replace new (memory-region-octets (mapped-file/region m) :start from :end to)
+                       :start1 (+ (mapped-file/offset m) from))))
           (store-file key new)
-          (setf (mapped-file-data m) new)
+          (setf (mapped-file/data m) new)
           t)))))
 
-(defun sync-mapped-file (m &key (start 0) (end (mapped-file-length m)))
+(defun sync-mapped-file (m &key (start 0) (end (mapped-file/length m)))
   "Writes the pages of the :IO mapping M written since the last sync that meet its bytes START below
 END back to its file (none for :INPUT and :PRIVATE mappings).  Returns true when it wrote."
   (check-mapped m)
-  (unless (and (integerp start) (integerp end) (<= 0 start end (mapped-file-length m)))
+  (unless (and (integerp start) (integerp end) (<= 0 start end (mapped-file/length m)))
     (error "Bytes ~S to ~S are not in ~S" start end m))
-  (and (eq (mapped-file-direction m) :io)
+  (and (eq (mapped-file/direction m) :io)
        (< start end)
-       (call-with-mutex (mapped-file-mutex m) (lambda () (sync-mapped m start end)))))
+       (call-with-mutex (mapped-file/mutex m) (lambda () (sync-mapped m start end)))))
 
 (defun unmap-file (m &key (sync t))
   "Writes an :IO mapping back to its file (unless SYNC is false), then destroys its region: any later
 access to its memory is a MEMORY-FAULT-ERROR.  Returns T, or NIL when M was unmapped already."
-  (unless (mapped-file-p m) (error 'type-error :datum m :expected-type 'mapped-file))
-  (call-with-mutex (mapped-file-mutex m)
+  (unless (mapped-file? m) (error 'type-error :datum m :expected-type 'mapped-file))
+  (call-with-mutex (mapped-file/mutex m)
     (lambda ()
-      (let ((region (mapped-file-region m)))
+      (let ((region (mapped-file/region m)))
         (when region
           (unwind-protect
-               (when (and sync (eq (mapped-file-direction m) :io))
-                 (sync-mapped m 0 (mapped-file-length m)))
+               (when (and sync (eq (mapped-file/direction m) :io))
+                 (sync-mapped m 0 (mapped-file/length m)))
             ;; gone even when writing back failed: the error says what was lost
-            (setf (mapped-file-region m) nil)
+            (setf (mapped-file/region m) nil)
             (destroy-memory-region region)
             (call-with-mutex *mapped-files-mutex*
               (lambda () (setq *mapped-files* (remove m *mapped-files*)))))
@@ -185,7 +186,7 @@ mapping back), however BODY is left."
   "Return the byte offsets in M of dirty :IO pages in ascending order, or NIL for mappings
 that do not track writes."
   (check-mapped m)
-  (let ((dirty (mapped-file-dirty m)))
+  (let ((dirty (mapped-file/dirty m)))
     (and dirty (let ((offsets '()))
                  (dotimes (page (length dirty) (nreverse offsets))
                    (when (svref dirty page) (push (* page 4096) offsets)))))))
@@ -193,7 +194,7 @@ that do not track writes."
 (defun mapped-file-address (m)
   "The address of M's first byte, for raw memory access (%MEM-REF8 and the like): valid until M is
 unmapped."
-  (memory-region-address (check-mapped m)))
+  (memory-region/address (check-mapped m)))
 
 ;;; ---- access, through the region: bounds checked, protection by the page tables
 
@@ -216,7 +217,7 @@ unmapped."
   "Store VALUE as 32 bits at byte OFFSET in mapping M; writing an input-only mapping faults."
   (setf (memory-region-ref32 (check-mapped m) offset) value))
 
-(defun mapped-file-octets (m &key (start 0) (end (mapped-file-length m)))
+(defun mapped-file-octets (m &key (start 0) (end (mapped-file/length m)))
   "A new octet vector of M's bytes START below END."
   (memory-region-octets (check-mapped m) :start start :end end))
 
@@ -225,8 +226,8 @@ unmapped."
   (replace-memory-region (check-mapped m) octets :start start)
   m)
 
-(import '(mapped-file mapped-file-p map-file unmap-file sync-mapped-file with-mapped-file mapped-files
-          mapped-file-pathname mapped-file-offset mapped-file-length mapped-file-direction mapped-file-region
+(import '(mapped-file mapped-file? map-file unmap-file sync-mapped-file with-mapped-file mapped-files
+          mapped-file/pathname mapped-file/offset mapped-file/length mapped-file/direction mapped-file/region
           mapped-file-address mapped-file-dirty-pages mapped-file-ref8 mapped-file-ref16 mapped-file-ref32 mapped-file-octets
           replace-mapped-file)
         "COMMON-LISP-USER")

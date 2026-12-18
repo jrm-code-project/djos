@@ -50,34 +50,34 @@
 
 (defun ensure-finalized (class)
   "Finalize CLASS only if needed and return it."
-  (unless (%class-finalized-p class) (finalize-class class))
+  (unless (%class-finalized? class) (finalize-class class))
   class)
 
 (defun standard-finalize-inheritance (class)
   "Finalize superclasses and compute precedence, effective slots and applicable defaults."
   (dolist (s (%class-direct-superclasses class))
-    (when (forward-referenced-class-p s)
+    (when (forward-referenced-class? s)
       (error "The class ~S has the undefined superclass ~S." (%class-name class) (%class-name s)))
     (ensure-finalized s))
   (setf (%class-cpl class)
         (if *mop-ready* (compute-class-precedence-list class) (standard-class-precedence-order class)))
-  (when (slot-bearing-class-p class)
+  (when (slot-bearing-class? class)
     (let ((slots (if *mop-ready* (compute-slots class) (standard-compute-slots class))))
       (assign-slot-locations class slots)
       (setf (%class-slots class) slots))
     (setf (%class-default-initargs class)
           (if *mop-ready* (compute-default-initargs class) (standard-compute-default-initargs class))))
-  (setf (%class-finalized-p class) t)
+  (setf (%class-finalized? class) t)
   class)
 
-(defun slot-bearing-class-p (class)
+(defun slot-bearing-class? (class)
   "Identify classes needing slot computation without recursing into bootstrap metaclasses."
-  ;; STANDARD-CLASS-P, without asking the metaclass for its precedence list while the bootstrap
+  ;; STANDARD-CLASS?, without asking the metaclass for its precedence list while the bootstrap
   ;; classes are finalized (their metaclasses are the standard ones then)
   (let ((meta (%object-ref class 0)))
     (or (eq meta (gethash 'standard-class *classes*))
         (eq meta (gethash 'funcallable-standard-class *classes*))
-        (and (not *bootstrapping*) (standard-class-p class)))))
+        (and (not *bootstrapping*) (standard-class? class)))))
 
 (defun standard-compute-slots (class)
   "Merge direct slots by name, ordering names from general to specific classes."
@@ -158,7 +158,7 @@
         (setf (%class-wrapper class) new)))))
 
 ;;; A class slot's location is a cons: (name . value).
-(defun class-slot-value-cell-p (location)
+(defun class-slot-value-cell? (location)
   "Distinguish shared class slot cells from numeric instance slot locations."
   (consp location))
 
@@ -200,13 +200,13 @@
 
 (defun class-for-instance (class-designator)
   "Resolve a class or class name and ensure inheritance has been finalized."
-  (ensure-finalized (if (classp class-designator) class-designator (find-class class-designator))))
+  (ensure-finalized (if (class? class-designator) class-designator (find-class class-designator))))
 
 (defun check-wrapper (object)
   "Finalize OBJECT's class and migrate OBJECT if its wrapper is out of date."
   ;; brings an instance of a redefined class up to date
   (let ((class (%instance-class object)))
-    (unless (%class-finalized-p class) (finalize-class class))
+    (unless (%class-finalized? class) (finalize-class class))
     (unless (eq (%instance-wrapper object) (%class-wrapper class))
       (update-obsolete-instance object))))
 
@@ -257,8 +257,8 @@
 
 (defun slot-value (object slot-name)
   "Read a named slot, using direct access for standard metaclasses and the MOP for others."
-  (cond ((not (standard-object-p object)) (structure-slot-value object slot-name))
-        ((standard-metaclass-p (%instance-class object))
+  (cond ((not (standard-object? object)) (structure-slot-value object slot-name))
+        ((standard-metaclass? (%instance-class object))
          (let* ((location (slot-location object slot-name))
                 (value (cond ((integerp location) (svref (%instance-slots object) location))
                              ((consp location) (cdr location))
@@ -274,8 +274,8 @@
 
 (defun (setf slot-value) (new-value object slot-name)
   "Store NEW-VALUE in a named slot or invoke SLOT-MISSING, then return NEW-VALUE."
-  (cond ((not (standard-object-p object)) (set-structure-slot-value object slot-name new-value))
-        ((standard-metaclass-p (%instance-class object))
+  (cond ((not (standard-object? object)) (set-structure-slot-value object slot-name new-value))
+        ((standard-metaclass? (%instance-class object))
          (let ((location (slot-location object slot-name)))
            (cond ((integerp location) (setf (svref (%instance-slots object) location) new-value))
                  ((consp location) (rplacd location new-value))
@@ -290,7 +290,7 @@
 (defun structure-slot-position (object name)
   "Find NAME's zero-based position among structure slots, or NIL if unavailable."
   ;; the slot NAME of a structure; NIL for other objects (built-in ones have no slots)
-  (and (instancep object) (simple-vector-p (%object-ref object 0))
+  (and (instance? object) (simple-vector-p (%object-ref object 0))
        (let ((names (svref (%object-ref object 0) 4))) (and (listp names) (position name names)))))
 
 (defun structure-slot-value (object name)
@@ -306,12 +306,12 @@
 
 (defun slot-boundp (object slot-name)
   "Check whether the named slot is bound, treating present structure slots as bound."
-  (cond ((not (standard-object-p object))
+  (cond ((not (standard-object? object))
          ;; other objects have no slots by that name (structures keep theirs by name)
          (if (structure-slot-position object slot-name)
              t
              (values (slot-missing (class-of object) object slot-name 'slot-boundp))))
-        ((standard-metaclass-p (%instance-class object))
+        ((standard-metaclass? (%instance-class object))
          (let ((location (slot-location object slot-name)))
            (cond ((integerp location) (not (eq (svref (%instance-slots object) location) (unbound-marker))))
                  ((consp location) (not (eq (cdr location) (unbound-marker))))
@@ -323,10 +323,10 @@
 
 (defun slot-makunbound (object slot-name)
   "Unbind a standard object's named slot and return OBJECT; leave present structure slots alone."
-  (cond ((not (standard-object-p object))
+  (cond ((not (standard-object? object))
          (unless (structure-slot-position object slot-name)
            (slot-missing (class-of object) object slot-name 'slot-makunbound)))
-        ((standard-metaclass-p (%instance-class object))
+        ((standard-metaclass? (%instance-class object))
          (let ((location (slot-location object slot-name)))
            (cond ((integerp location) (setf (svref (%instance-slots object) location) (unbound-marker)))
                  ((consp location) (rplacd location (unbound-marker)))
@@ -339,7 +339,7 @@
 
 (defun slot-exists-p (object slot-name)
   "Test whether OBJECT has a slot named SLOT-NAME regardless of its value."
-  (if (standard-object-p object)
+  (if (standard-object? object)
       (and (find-slot (ensure-finalized (%instance-class object)) slot-name) t)
       (and (structure-slot-position object slot-name) t)))
 
@@ -468,7 +468,7 @@
 
 (defun coerce-metaclass (metaclass)
   "Accept a metaclass object or resolve its name with FIND-CLASS."
-  (if (classp metaclass) metaclass (find-class metaclass)))
+  (if (class? metaclass) metaclass (find-class metaclass)))
 
 (defun remove-key (plist key)
   "Copy PLIST without pairs whose indicator is EQ to KEY."
@@ -485,7 +485,7 @@
         (:metaclass)
         (:direct-superclasses
          (push :direct-superclasses result)
-         (push (mapcar (lambda (s) (if (classp s) s (find-class-or-forward s))) (cadr tail)) result))
+         (push (mapcar (lambda (s) (if (class? s) s (find-class-or-forward s))) (cadr tail)) result))
         (t (push (car tail) result) (push (cadr tail) result))))))
 
 (defun initialize-class (class initializing arguments)
@@ -498,7 +498,7 @@
         (documentation-p (get-properties arguments '(:documentation))))
     (when (or initializing supers-p)
       (let ((supers (or (getf arguments :direct-superclasses)
-                        (list (find-class (if (funcallable-class-p class) 'funcallable-standard-object 'standard-object))))))
+                        (list (find-class (if (funcallable-class? class) 'funcallable-standard-object 'standard-object))))))
         (dolist (s supers)
           (unless (validate-superclass class s)
             (error "~S cannot be a superclass of ~S." s class)))
@@ -526,11 +526,11 @@
   ;; after a (re)definition: the class and its subclasses are finalized again when next needed
   (setq *dispatch-epoch* (+ *dispatch-epoch* 1))
   (labels ((walk (c)
-             (when (%class-finalized-p c)
-               (setf (%class-finalized-p c) nil)
+             (when (%class-finalized? c)
+               (setf (%class-finalized? c) nil)
                (setf (%class-prototype-cell c) nil)
                (dolist (sub (%class-direct-subclasses c)) (walk sub)))))
-    (setf (%class-finalized-p class) t)
+    (setf (%class-finalized? class) t)
     (walk class)))
 
 (defun add-accessor-methods (class)

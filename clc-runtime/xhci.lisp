@@ -38,12 +38,14 @@
 (defconstant +xhci-ring-trbs+ 64 "TRBs in a command or transfer ring, its Link TRB included.")
 (defconstant +xhci-event-trbs+ 256 "TRBs in the event ring's one segment.")
 
-(defstruct (xhci (:constructor make-xhci (name registers operational runtime doorbells context-bytes max-ports)))
+(defstruct (xhci (:conc-name xhci/) (:predicate xhci?)
+                 (:constructor make-xhci (name registers operational runtime doorbells context-bytes max-ports)))
   "A polled USB controller with mapped register banks, device contexts and command and event
 rings. Unclaimed command and transfer results are kept separately for their callers."
-  name registers operational runtime doorbells
-  context-bytes         ; 32, or 64 when HCCPARAMS1.CSZ is set
-  max-ports
+  (name nil :read-only t) (registers nil :read-only t) (operational nil :read-only t)
+  (runtime nil :read-only t) (doorbells nil :read-only t)
+  (context-bytes nil :read-only t)         ; 32, or 64 when HCCPARAMS1.CSZ is set
+  (max-ports nil :read-only t)
   (dcbaa 0)
   (command-ring nil)    ; the command ring (XRING)
   (events 0) (event-index 0) (event-cycle 1)
@@ -51,16 +53,17 @@ rings. Unclaimed command and transfer results are kept separately for their call
   (transfers '())       ; transfer events not yet claimed: (trb-address code remaining slot endpoint)
   (devices '()))        ; USB devices assigned an address
 
-(defstruct (xring (:constructor make-xring (base)))
+(defstruct (xring (:conc-name xring/) (:predicate xring?) (:constructor make-xring (base)))
   "Producer state for an xHCI command or transfer ring: DMA base, next TRB index and cycle bit
 to publish, inverted on each wrap."
-  base (index 0) (cycle 1))
+  (base nil :read-only t) (index 0) (cycle 1))
 
-(defstruct (usb-device (:constructor make-usb-device (port slot speed)))
+(defstruct (usb-device (:conc-name usb-device/)
+                       (:predicate usb-device?) (:constructor make-usb-device (port slot speed)))
   "An xHCI device slot and its path from the root port through any hubs, with DMA contexts,
 endpoint zero's transfer ring and the interfaces found during enumeration."
-  port                  ; the root hub port the device is reached through
-  slot speed
+  (port nil :read-only t)                  ; the root hub port the device is reached through
+  (slot nil :read-only t) (speed nil :read-only t)
   (route 0)             ; the route string: a hub port number per tier below the root port (xHCI 8.9)
   (depth 0)             ; hubs between the device and its root port
   (parent nil) (hub-port 0)   ; the hub it is on and its port there (NIL on a root port)
@@ -75,13 +78,14 @@ endpoint zero's transfer ring and the interfaces found during enumeration."
   (interfaces '())      ; (class subclass protocol number) of each interface
   (keyboard nil))       ; a USB-KEYBOARD, if it is one
 
-(defstruct (usb-keyboard (:constructor make-usb-keyboard (device endpoint ring reports)))
+(defstruct (usb-keyboard (:conc-name usb-keyboard/) (:predicate usb-keyboard?)
+                         (:constructor make-usb-keyboard (device endpoint ring reports)))
   "A boot-protocol keyboard's interrupt-IN ring and eight-byte report buffers. The previous
 report identifies key transitions, which go to the keyboards' decoder as scan codes (SCANCODE-FEED)."
-  device
-  endpoint              ; the interrupt-IN endpoint's DCI
-  ring                  ; its transfer ring
-  reports               ; a DMA page: 8 bytes per TRB of the ring
+  (device nil :read-only t)
+  (endpoint nil :read-only t)              ; the interrupt-IN endpoint's DCI
+  (ring nil :read-only t)                  ; its transfer ring
+  (reports nil :read-only t)               ; a DMA page: 8 bytes per TRB of the ring
   (last (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0))
   (keys 0))             ; reports taken
 
@@ -109,26 +113,26 @@ low half first, as xHCI's 64-bit registers take)."
 
 (defun %xring-push (ring parameter status control)
   "Writes a TRB (CONTROL without its cycle bit) at RING's enqueue point; its address."
-  (let* ((index (xring-index ring))
-         (trb (+ (xring-base ring) (* 16 index))))
+  (let* ((index (xring/index ring))
+         (trb (+ (xring/base ring) (* 16 index))))
     (%mem-set64 trb parameter)
     (%mem-set32 (+ trb 8) status)
     (mfence)
-    (%mem-set32 (+ trb 12) (logior control (xring-cycle ring)))
+    (%mem-set32 (+ trb 12) (logior control (xring/cycle ring)))
     (let ((next (+ index 1)))
       (when (= next (- +xhci-ring-trbs+ 1))
         ;; the Link TRB goes to the HC with this cycle, and the cycle toggles
-        (let ((link (+ (xring-base ring) (* 16 next))))
-          (%mem-set32 (+ link 12) (logior (logand (%mem-ref32 (+ link 12)) (lognot 1)) (xring-cycle ring))))
-        (setf (xring-cycle ring) (logxor (xring-cycle ring) 1))
+        (let ((link (+ (xring/base ring) (* 16 next))))
+          (%mem-set32 (+ link 12) (logior (logand (%mem-ref32 (+ link 12)) (lognot 1)) (xring/cycle ring))))
+        (setf (xring/cycle ring) (logxor (xring/cycle ring) 1))
         (setq next 0))
-      (setf (xring-index ring) next))
+      (setf (xring/index ring) next))
     trb))
 
 (defun %xhci-ring-doorbell (x slot target)
   "Fence pending writes before notifying TARGET through SLOT's doorbell on controller X."
   (mfence)
-  (%mem-set32 (+ (xhci-doorbells x) (* 4 slot)) target))
+  (%mem-set32 (+ (xhci/doorbells x) (* 4 slot)) target))
 
 ;;; ---- events
 
@@ -137,34 +141,34 @@ low half first, as xHCI's 64-bit registers take)."
 for their waiters, a keyboard's reports are decoded at once, port changes are dropped."
   (let ((taken 0))
     (do () (nil)
-      (let* ((trb (+ (xhci-events x) (* 16 (xhci-event-index x))))
+      (let* ((trb (+ (xhci/events x) (* 16 (xhci/event-index x))))
              (control (%mem-ref32 (+ trb 12))))
-        (unless (= (logand control 1) (xhci-event-cycle x)) (return))
+        (unless (= (logand control 1) (xhci/event-cycle x)) (return))
         (let ((type (ldb (byte 6 10) control))
               (parameter (%xhci-ref64 trb))
               (status (%mem-ref32 (+ trb 8))))
           (cond ((= type +trb-command-completion+)
-                 (setf (xhci-completions x)
-                       (append (xhci-completions x) (list (list parameter (ldb (byte 8 24) status) (ldb (byte 8 24) control))))))
+                 (setf (xhci/completions x)
+                       (append (xhci/completions x) (list (list parameter (ldb (byte 8 24) status) (ldb (byte 8 24) control))))))
                 ((= type +trb-transfer-event+)
                  (let* ((slot (ldb (byte 8 24) control)) (endpoint (ldb (byte 5 16) control))
-                        (device (find slot (xhci-devices x) :key #'usb-device-slot))
-                        (keyboard (and device (usb-device-keyboard device))))
-                   (if (and keyboard (= endpoint (usb-keyboard-endpoint keyboard)))
+                        (device (find slot (xhci/devices x) :key #'usb-device/slot))
+                        (keyboard (and device (usb-device/keyboard device))))
+                   (if (and keyboard (= endpoint (usb-keyboard/endpoint keyboard)))
                        (usb-keyboard-report x keyboard parameter (ldb (byte 8 24) status) (ldb (byte 24 0) status))
-                       (setf (xhci-transfers x)
-                             (append (xhci-transfers x)
+                       (setf (xhci/transfers x)
+                             (append (xhci/transfers x)
                                      (list (list parameter (ldb (byte 8 24) status) (ldb (byte 24 0) status) slot endpoint)))))))))
         (incf taken)
-        (let ((next (+ (xhci-event-index x) 1)))
+        (let ((next (+ (xhci/event-index x) 1)))
           (when (= next +xhci-event-trbs+)
             (setq next 0)
-            (setf (xhci-event-cycle x) (logxor (xhci-event-cycle x) 1)))
-          (setf (xhci-event-index x) next))))
+            (setf (xhci/event-cycle x) (logxor (xhci/event-cycle x) 1)))
+          (setf (xhci/event-index x) next))))
     (when (plusp taken)
       ;; the dequeue pointer, Event Handler Busy cleared
-      (%mem-set64 (+ (xhci-runtime x) #x20 #x18)
-                   (logior (+ (xhci-events x) (* 16 (xhci-event-index x))) 8)))
+      (%mem-set64 (+ (xhci/runtime x) #x20 #x18)
+                   (logior (+ (xhci/events x) (* 16 (xhci/event-index x))) 8)))
     taken))
 
 (defun xhci-await (x what trb &key (timeout 2000))
@@ -173,22 +177,22 @@ address TRB; its entry, or NIL after TIMEOUT milliseconds."
   (let ((deadline (+ (get-internal-real-time) timeout)))
     (do () (nil)
       (xhci-poll-events x)
-      (let* ((place (if (eq what :command) (xhci-completions x) (xhci-transfers x)))
+      (let* ((place (if (eq what :command) (xhci/completions x) (xhci/transfers x)))
              (entry (find trb place :key #'first)))
         (when entry
           (if (eq what :command)
-              (setf (xhci-completions x) (remove entry (xhci-completions x)))
-              (setf (xhci-transfers x) (remove entry (xhci-transfers x))))
+              (setf (xhci/completions x) (remove entry (xhci/completions x)))
+              (setf (xhci/transfers x) (remove entry (xhci/transfers x))))
           (return entry)))
       (when (> (get-internal-real-time) deadline) (return nil))
       (thread-yield))))
 
 (defun xhci-command (x parameter control)
   "Runs a command TRB; its completion code and slot ID (values), or an error when it does not complete."
-  (let ((trb (%xring-push (xhci-command-ring x) parameter 0 control)))
+  (let ((trb (%xring-push (xhci/command-ring x) parameter 0 control)))
     (%xhci-ring-doorbell x 0 0)
     (let ((entry (xhci-await x :command trb)))
-      (unless entry (error "~A: command ~D did not complete." (xhci-name x) (ldb (byte 6 10) control)))
+      (unless entry (error "~A: command ~D did not complete." (xhci/name x) (ldb (byte 6 10) control)))
       (values (second entry) (third entry)))))
 
 ;;; ---- control transfers
@@ -197,9 +201,9 @@ address TRB; its entry, or NIL after TIMEOUT milliseconds."
   "A control transfer on DEVICE's EP0: the setup packet, a data stage of LENGTH bytes (in DEVICE's
 buffer; DATA, octets, sent for an OUT request), the status stage; the bytes received for an IN
 request (an octet vector), else T.  An error if it fails."
-  (let* ((ring (usb-device-ep0 device))
+  (let* ((ring (usb-device/ep0 device))
          (in (logbitp 7 request-type))
-         (buffer (usb-device-buffer device))
+         (buffer (usb-device/buffer device))
          (setup (logior request-type (ash request 8) (ash value 16) (ash index 32) (ash length 48))))
     (when (and data (not in))
       (dotimes (i length) (%mem-set8 (+ buffer i) (aref data i))))
@@ -211,11 +215,11 @@ request (an octet vector), else T.  An error if it fails."
     ;; Status: the other direction (IN when there is no data stage), IOC
     (let ((trb (%xring-push ring 0 0 (logior (ash +trb-status+ 10) (ash 1 5)
                                               (if (and in (plusp length)) 0 (ash 1 16))))))
-      (%xhci-ring-doorbell x (usb-device-slot device) 1)
+      (%xhci-ring-doorbell x (usb-device/slot device) 1)
       (let ((entry (xhci-await x :transfer trb)))
         (unless (and entry (member (second entry) '(1 13)))     ; Success, Short Packet
-          (error "~A: control request ~D on port ~D failed (~A)." (xhci-name x) request
-                 (usb-device-port device) (if entry (second entry) "no answer")))
+          (error "~A: control request ~D on port ~D failed (~A)." (xhci/name x) request
+                 (usb-device/port device) (if entry (second entry) "no answer")))
         (if (and in (plusp length))
             (let ((bytes (make-array length :element-type '(unsigned-byte 8))))
               (dotimes (i length bytes) (setf (aref bytes i) (%mem-ref8 (+ buffer i)))))
@@ -225,26 +229,26 @@ request (an octet vector), else T.  An error if it fails."
 
 (defun xhci-input-context (x device)
   "The address of the input control context of DEVICE's input context, cleared."
-  (let ((input (usb-device-input device)))
-    (dotimes (i (* 33 (floor (xhci-context-bytes x) 4))) (%mem-set32 (+ input (* 4 i)) 0))
+  (let ((input (usb-device/input device)))
+    (dotimes (i (* 33 (floor (xhci/context-bytes x) 4))) (%mem-set32 (+ input (* 4 i)) 0))
     input))
 
 (defun xhci-context (x base n)
   "The address of context N (0 the slot, DCI after it) of the input context at BASE (whose first
 context is the input control context)."
-  (+ base (* (xhci-context-bytes x) (+ n 1))))
+  (+ base (* (xhci/context-bytes x) (+ n 1))))
 
 (defun xhci-slot-context (x device input entries)
   "Fill INPUT's slot context with DEVICE's routing, speed, hub and transaction translator fields
 and the context entry count ENTRIES."
   (let ((slot (xhci-context x input 0)))
-    (%mem-set32 slot (logior (usb-device-route device) (ash (usb-device-speed device) 20)
-                             (if (usb-device-mtt device) (ash 1 25) 0)
-                             (if (plusp (usb-device-hub-ports device)) (ash 1 26) 0)
+    (%mem-set32 slot (logior (usb-device/route device) (ash (usb-device/speed device) 20)
+                             (if (usb-device/mtt device) (ash 1 25) 0)
+                             (if (plusp (usb-device/hub-ports device)) (ash 1 26) 0)
                              (ash entries 27)))
-    (%mem-set32 (+ slot 4) (logior (ash (usb-device-port device) 16) (ash (usb-device-hub-ports device) 24)))
-    (%mem-set32 (+ slot 8) (logior (usb-device-tt-slot device) (ash (usb-device-tt-port device) 8)
-                                   (ash (usb-device-ttt device) 16)))))
+    (%mem-set32 (+ slot 4) (logior (ash (usb-device/port device) 16) (ash (usb-device/hub-ports device) 24)))
+    (%mem-set32 (+ slot 8) (logior (usb-device/tt-slot device) (ash (usb-device/tt-port device) 8)
+                                   (ash (usb-device/ttt device) 16)))))
 
 (defun xhci-endpoint-context (x input dci type max-packet ring &key (interval 0) (average 8))
   "Initialize endpoint DCI in INPUT with the transfer type, packet limit, timing, transfer ring
@@ -252,7 +256,7 @@ and average TRB length."
   (let ((ep (xhci-context x input dci)))
     (%mem-set32 ep (ash interval 16))
     (%mem-set32 (+ ep 4) (logior (ash 3 1) (ash type 3) (ash max-packet 16)))  ; CErr 3
-    (%mem-set64 (+ ep 8) (logior (xring-base ring) 1))                         ; DCS 1
+    (%mem-set64 (+ ep 8) (logior (xring/base ring) 1))                         ; DCS 1
     (%mem-set32 (+ ep 16) (logior average (ash (if (= type 7) max-packet 0) 16)))))
 
 (defun usb-default-max-packet (speed)
@@ -264,7 +268,7 @@ the device descriptor."
 
 (defun xhci-port-register (x port)
   "Return the PORTSC register address for the one-based root port PORT on X."
-  (+ (xhci-operational x) #x400 (* 16 (- port 1))))
+  (+ (xhci/operational x) #x400 (* 16 (- port 1))))
 
 (defun xhci-port-reset (x port)
   "Resets PORT if it is not enabled yet; true once it is enabled."
@@ -283,46 +287,46 @@ the device descriptor."
 port status), a slot and an address and reads its descriptors; the USB-DEVICE."
   (let ((speed (or speed (ldb (byte 4 10) (%mem-ref32 (xhci-port-register x port))))))
     (multiple-value-bind (code slot) (xhci-command x 0 (ash +trb-enable-slot+ 10))
-      (unless (= code 1) (error "~A: Enable Slot failed (~D)." (xhci-name x) code))
+      (unless (= code 1) (error "~A: Enable Slot failed (~D)." (xhci/name x) code))
       (let ((device (make-usb-device port slot speed)))
         (when parent
-          (setf (usb-device-parent device) parent
-                (usb-device-hub-port device) hub-port
-                (usb-device-route device) (logior (usb-device-route parent)
-                                                   (ash (min hub-port 15) (* 4 (usb-device-depth parent))))
-                (usb-device-depth device) (+ (usb-device-depth parent) 1))
+          (setf (usb-device/parent device) parent
+                (usb-device/hub-port device) hub-port
+                (usb-device/route device) (logior (usb-device/route parent)
+                                                   (ash (min hub-port 15) (* 4 (usb-device/depth parent))))
+                (usb-device/depth device) (+ (usb-device/depth parent) 1))
           ;; a low- or full-speed device is reached through the nearest high-speed hub's TT
           (when (member speed '(1 2))
-            (if (= (usb-device-speed parent) 3)
-                (setf (usb-device-tt-slot device) (usb-device-slot parent)
-                      (usb-device-tt-port device) hub-port)
-                (setf (usb-device-tt-slot device) (usb-device-tt-slot parent)
-                      (usb-device-tt-port device) (usb-device-tt-port parent)))))
-        (setf (usb-device-input device) (xhci-dma 4096)
-              (usb-device-output device) (xhci-dma 4096)
-              (usb-device-ep0 device) (xring-new)
-              (usb-device-buffer device) (xhci-dma 4096))
-        (%mem-set64 (+ (xhci-dcbaa x) (* 8 slot)) (usb-device-output device))
+            (if (= (usb-device/speed parent) 3)
+                (setf (usb-device/tt-slot device) (usb-device/slot parent)
+                      (usb-device/tt-port device) hub-port)
+                (setf (usb-device/tt-slot device) (usb-device/tt-slot parent)
+                      (usb-device/tt-port device) (usb-device/tt-port parent)))))
+        (setf (usb-device/input device) (xhci-dma 4096)
+              (usb-device/output device) (xhci-dma 4096)
+              (usb-device/ep0 device) (xring-new)
+              (usb-device/buffer device) (xhci-dma 4096))
+        (%mem-set64 (+ (xhci/dcbaa x) (* 8 slot)) (usb-device/output device))
         (let ((input (xhci-input-context x device)))
           (%mem-set32 (+ input 4) 3)                     ; add the slot and EP0
           (xhci-slot-context x device input 1)
-          (xhci-endpoint-context x input 1 4 (usb-default-max-packet speed) (usb-device-ep0 device))
+          (xhci-endpoint-context x input 1 4 (usb-default-max-packet speed) (usb-device/ep0 device))
           (let ((code (xhci-command x input (logior (ash +trb-address-device+ 10) (ash slot 24)))))
-            (unless (= code 1) (error "~A: Address Device on port ~D failed (~D)." (xhci-name x) port code))))
-        (push device (xhci-devices x))
+            (unless (= code 1) (error "~A: Address Device on port ~D failed (~D)." (xhci/name x) port code))))
+        (setf (xhci/devices x) (cons device (xhci/devices x)))
         ;; EP0's packet size is the descriptor's; the first 8 bytes always fit
         (let* ((head (usb-control x device #x80 6 #x100 0 8))
                (size (if (>= speed 4) (ash 1 (aref head 7)) (aref head 7))))
           (unless (= size (usb-default-max-packet speed))
             (let ((input (xhci-input-context x device)))
               (%mem-set32 (+ input 4) 2)                 ; EP0
-              (xhci-endpoint-context x input 1 4 size (usb-device-ep0 device))
+              (xhci-endpoint-context x input 1 4 size (usb-device/ep0 device))
               (xhci-command x input (logior (ash +trb-evaluate-context+ 10) (ash slot 24))))))
         (let ((d (usb-control x device #x80 6 #x100 0 18)))
-          (setf (usb-device-class device) (aref d 4)
-                (usb-device-protocol device) (aref d 6)
-                (usb-device-vendor device) (logior (aref d 8) (ash (aref d 9) 8))
-                (usb-device-product device) (logior (aref d 10) (ash (aref d 11) 8))))
+          (setf (usb-device/class device) (aref d 4)
+                (usb-device/protocol device) (aref d 6)
+                (usb-device/vendor device) (logior (aref d 8) (ash (aref d 9) 8))
+                (usb-device/product device) (logior (aref d 10) (ash (aref d 11) 8))))
         device))))
 
 (defun usb-configure (x device)
@@ -335,7 +339,7 @@ port status), a slot and an address and reads its descriptors; the USB-DEVICE."
       (let ((type (aref c (+ i 1))))
         (cond ((and (= type 4) (<= (+ i 9) total))
                (setq interface (list (aref c (+ i 5)) (aref c (+ i 6)) (aref c (+ i 7)) (aref c (+ i 2))))
-               (setf (usb-device-interfaces device) (append (usb-device-interfaces device) (list interface))))
+               (setf (usb-device/interfaces device) (append (usb-device/interfaces device) (list interface))))
               ((and (= type 5) (<= (+ i 7) total) interface
                     (equal (subseq interface 0 3) '(3 1 1)) (null keyboard-endpoint)
                     (logbitp 7 (aref c (+ i 2))) (= (logand (aref c (+ i 3)) 3) 3))
@@ -350,20 +354,20 @@ port status), a slot and an address and reads its descriptors; the USB-DEVICE."
           (error () nil))
         (let* ((dci (+ (* 2 number) 1))
                (ring (xring-new))
-               (interval (if (>= (usb-device-speed device) 3)
+               (interval (if (>= (usb-device/speed device) 3)
                              (max 0 (min 15 (- binterval 1)))
                              (max 3 (min 10 (- (integer-length (* 8 (max 1 binterval))) 1)))))
                (input (xhci-input-context x device)))
           (%mem-set32 (+ input 4) (logior 1 (ash 1 dci)))
           (xhci-slot-context x device input dci)
           (xhci-endpoint-context x input dci 7 max-packet ring :interval interval :average max-packet)
-          (let ((code (xhci-command x input (logior (ash +trb-configure-endpoint+ 10) (ash (usb-device-slot device) 24)))))
-            (unless (= code 1) (error "~A: Configure Endpoint failed (~D)." (xhci-name x) code)))
+          (let ((code (xhci-command x input (logior (ash +trb-configure-endpoint+ 10) (ash (usb-device/slot device) 24)))))
+            (unless (= code 1) (error "~A: Configure Endpoint failed (~D)." (xhci/name x) code)))
           (let ((keyboard (make-usb-keyboard device dci ring (xhci-dma 4096))))
-            (setf (usb-device-keyboard device) keyboard)
+            (setf (usb-device/keyboard device) keyboard)
             ;; the ring kept full of 8-byte transfers
             (dotimes (k (- +xhci-ring-trbs+ 2)) (usb-keyboard-queue keyboard))
-            (%xhci-ring-doorbell x (usb-device-slot device) dci)))))
+            (%xhci-ring-doorbell x (usb-device/slot device) dci)))))
     device))
 
 ;;; ---- hubs (USB 2.0 11.24; xHCI 4.6.6)
@@ -396,14 +400,14 @@ port status), a slot and an address and reads its descriptors; the USB-DEVICE."
   (let* ((d (usb-control x hub #xA0 6 #x2900 0 9))      ; the hub descriptor
          (ports (aref d 2))
          (characteristics (logior (aref d 3) (ash (aref d 4) 8))))
-    (setf (usb-device-hub-ports hub) ports
-          (usb-device-ttt hub) (if (= (usb-device-speed hub) 3) (ldb (byte 2 5) characteristics) 0)
-          (usb-device-mtt hub) (and (= (usb-device-speed hub) 3) (= (usb-device-protocol hub) 2)))
+    (setf (usb-device/hub-ports hub) ports
+          (usb-device/ttt hub) (if (= (usb-device/speed hub) 3) (ldb (byte 2 5) characteristics) 0)
+          (usb-device/mtt hub) (and (= (usb-device/speed hub) 3) (= (usb-device/protocol hub) 2)))
     (let ((input (xhci-input-context x hub)))
       (%mem-set32 (+ input 4) 1)                           ; the slot context only
       (xhci-slot-context x hub input 1)
-      (let ((code (xhci-command x input (logior (ash +trb-configure-endpoint+ 10) (ash (usb-device-slot hub) 24)))))
-        (unless (= code 1) (error "~A: Configure Endpoint for a hub failed (~D)." (xhci-name x) code))))
+      (let ((code (xhci-command x input (logior (ash +trb-configure-endpoint+ 10) (ash (usb-device/slot hub) 24)))))
+        (unless (= code 1) (error "~A: Configure Endpoint for a hub failed (~D)." (xhci/name x) code))))
     (do ((p 1 (+ p 1))) ((> p ports))
       (usb-control x hub #x23 3 8 p 0))                   ; SET_FEATURE PORT_POWER
     (usb-wait (+ (* 2 (aref d 5)) 100))                   ; bPwrOn2PwrGood, then connection debounce
@@ -412,15 +416,15 @@ port status), a slot and an address and reads its descriptors; the USB-DEVICE."
           (when (logbitp 0 (usb-hub-port-status x hub p))  ; PORT_CONNECTION
             (let ((speed (usb-hub-port-reset x hub p)))
               (when speed
-                (usb-enumerate x (usb-device-port hub) :parent hub :hub-port p :speed speed))))
-        (error (e) (format t "~&DJOS: USB hub at route ~X, port ~D: ~A~%" (usb-device-route hub) p e))))
+                (usb-enumerate x (usb-device/port hub) :parent hub :hub-port p :speed speed))))
+        (error (e) (format t "~&DJOS: USB hub at route ~X, port ~D: ~A~%" (usb-device/route hub) p e))))
     hub))
 
 (defun usb-enumerate (x port &key parent hub-port speed)
   "Addresses and configures the device on PORT (or on a hub's port), and, if it is a hub of at most
 four tiers, the devices on its ports; the USB-DEVICE."
   (let ((device (usb-configure x (usb-address x port :parent parent :hub-port hub-port :speed speed))))
-    (when (and (= (usb-device-class device) 9) (< (usb-device-depth device) 4))
+    (when (and (= (usb-device/class device) 9) (< (usb-device/depth device) 4))
       (usb-hub-start x device))
     device))
 
@@ -428,8 +432,8 @@ four tiers, the devices on its ports; the USB-DEVICE."
 
 (defun usb-keyboard-queue (keyboard)
   "Queues an 8-byte interrupt-IN transfer on KEYBOARD's ring, into the report slot of its TRB."
-  (let* ((ring (usb-keyboard-ring keyboard))
-         (buffer (+ (usb-keyboard-reports keyboard) (* 8 (xring-index ring)))))
+  (let* ((ring (usb-keyboard/ring keyboard))
+         (buffer (+ (usb-keyboard/reports keyboard) (* 8 (xring/index ring)))))
     (%xring-push ring buffer 8 (logior (ash +trb-normal+ 10) (ash 1 5) (ash 1 2)))))   ; IOC, ISP
 
 (defparameter *usb-scancodes*
@@ -464,12 +468,12 @@ modifier changes and keys released, then keys pressed, as make and break codes; 
 transfer again."
   (declare (ignore remaining))
   (when (member code '(1 13))                           ; Success, Short Packet
-    (let* ((offset (* 8 (floor (- trb (xring-base (usb-keyboard-ring keyboard))) 16)))
+    (let* ((offset (* 8 (floor (- trb (xring/base (usb-keyboard/ring keyboard))) 16)))
            (now (make-array 8 :element-type '(unsigned-byte 8)))
-           (last (usb-keyboard-last keyboard)))
-      (dotimes (i 8) (setf (aref now i) (%mem-ref8 (+ (usb-keyboard-reports keyboard) offset i))))
+           (last (usb-keyboard/last keyboard)))
+      (dotimes (i 8) (setf (aref now i) (%mem-ref8 (+ (usb-keyboard/reports keyboard) offset i))))
       (unless (= (aref now 2) 1)                        ; ErrorRollOver: too many keys, ignored
-        (incf (usb-keyboard-keys keyboard))
+        (incf (usb-keyboard/keys keyboard))
         (dotimes (bit 8)
           (let ((was (logbitp bit (aref last 0))) (is (logbitp bit (aref now 0))))
             (unless (eq was is)
@@ -482,9 +486,9 @@ transfer again."
           (let ((key (aref now i)))
             (unless (or (zerop key) (find key last :start 2))
               (usb-keyboard-feed keyboard (svref *usb-scancodes* key) nil))))
-        (setf (usb-keyboard-last keyboard) now))))
+        (setf (usb-keyboard/last keyboard) now))))
   (usb-keyboard-queue keyboard)
-  (%xhci-ring-doorbell x (usb-device-slot (usb-keyboard-device keyboard)) (usb-keyboard-endpoint keyboard)))
+  (%xhci-ring-doorbell x (usb-device/slot (usb-keyboard/device keyboard)) (usb-keyboard/endpoint keyboard)))
 
 (defun usb-input-poll ()
   "Polls the controller's events, which have the USB keyboards' reports feed their keys to
@@ -532,7 +536,7 @@ semaphore, waits up to a second for the BIOS one to clear, and turns its SMIs of
                         (+ registers (logand (%mem-ref32 (+ registers #x14)) (lognot 3)))
                         (if (logbitp 2 hcc) 64 32)
                         (ldb (byte 8 24) params1)))
-         (op (xhci-operational x))
+         (op (xhci/operational x))
          (slots (ldb (byte 8 0) params1)))
     (xhci-take-ownership registers)
     ;; stop, then reset
@@ -553,16 +557,16 @@ semaphore, waits up to a second for the BIOS one to clear, and turns its SMIs of
         (let ((array (xhci-dma 4096)))
           (dotimes (i scratchpads) (%mem-set64 (+ array (* 8 i)) (xhci-dma 4096)))
           (%mem-set64 dcbaa array)))
-      (setf (xhci-dcbaa x) dcbaa)
+      (setf (xhci/dcbaa x) dcbaa)
       (%mem-set64 (+ op #x30) dcbaa))
     ;; the command ring
-    (setf (xhci-command-ring x) (xring-new))
-    (%mem-set64 (+ op #x18) (logior (xring-base (xhci-command-ring x)) 1))
+    (setf (xhci/command-ring x) (xring-new))
+    (%mem-set64 (+ op #x18) (logior (xring/base (xhci/command-ring x)) 1))
     ;; the event ring: one segment; interrupter 0, interrupts off
-    (let ((events (xhci-dma 4096)) (erst (xhci-dma 4096)) (ir (+ (xhci-runtime x) #x20)))
+    (let ((events (xhci-dma 4096)) (erst (xhci-dma 4096)) (ir (+ (xhci/runtime x) #x20)))
       (%mem-set64 erst events)
       (%mem-set32 (+ erst 8) +xhci-event-trbs+)
-      (setf (xhci-events x) events)
+      (setf (xhci/events x) events)
       (%mem-set32 (+ ir 8) 1)                            ; ERSTSZ
       (%mem-set64 (+ ir #x18) events)                   ; ERDP
       (%mem-set64 (+ ir #x10) erst)                     ; ERSTBA
@@ -590,7 +594,7 @@ NIL without a controller.  Once a controller is started, it only returns the dev
           (setq *xhci* x)
           (let ((deadline (+ (get-internal-real-time) settle)))
             (do () ((> (get-internal-real-time) deadline)) (thread-yield)))
-          (do ((port 1 (+ port 1))) ((> port (xhci-max-ports x)))
+          (do ((port 1 (+ port 1))) ((> port (xhci/max-ports x)))
             (when (logbitp 0 (%mem-ref32 (xhci-port-register x port)))        ; CCS
               (handler-case
                   (when (xhci-port-reset x port)
@@ -598,7 +602,7 @@ NIL without a controller.  Once a controller is started, it only returns the dev
                 (error (e) (format t "~&DJOS: USB port ~D: ~A~%" port e)))))
           (setq *usb-input-poll* 'usb-input-poll)
           (let ((devices (usb-devices)))
-            (format t "~&DJOS: USB: ~A, ~D port~:P, ~D device~:P~{; ~A~}~%" (xhci-name x) (xhci-max-ports x)
+            (format t "~&DJOS: USB: ~A, ~D port~:P, ~D device~:P~{; ~A~}~%" (xhci/name x) (xhci/max-ports x)
                     (length devices) (mapcar (lambda (d) (getf d :kind)) devices))
             devices))))))
 
@@ -610,17 +614,17 @@ subclass protocol number) ...), :kind (:hub, :keyboard, :mouse or :other) and, f
   (let ((x *xhci*))
     (and x
          (mapcar (lambda (d)
-                   (let ((k (usb-device-keyboard d)))
-                     (list :port (usb-device-port d) :route (usb-device-route d) :slot (usb-device-slot d)
-                           :speed (case (usb-device-speed d) (1 :full) (2 :low) (3 :high) (t :super))
-                           :vendor (usb-device-vendor d) :product (usb-device-product d)
-                           :interfaces (usb-device-interfaces d)
-                           :kind (cond ((= (usb-device-class d) 9) :hub)
+                   (let ((k (usb-device/keyboard d)))
+                     (list :port (usb-device/port d) :route (usb-device/route d) :slot (usb-device/slot d)
+                           :speed (case (usb-device/speed d) (1 :full) (2 :low) (3 :high) (t :super))
+                           :vendor (usb-device/vendor d) :product (usb-device/product d)
+                           :interfaces (usb-device/interfaces d)
+                           :kind (cond ((= (usb-device/class d) 9) :hub)
                                        (k :keyboard)
-                                       ((find '(3 1 2) (usb-device-interfaces d) :test (lambda (a b) (equal a (subseq b 0 3))))
+                                       ((find '(3 1 2) (usb-device/interfaces d) :test (lambda (a b) (equal a (subseq b 0 3))))
                                         :mouse)
                                        (t :other))
-                           :reports (and k (usb-keyboard-keys k)))))
-                 (reverse (xhci-devices x))))))
+                           :reports (and k (usb-keyboard/keys k)))))
+                 (reverse (xhci/devices x))))))
 
 (import '(usb-start usb-devices) "COMMON-LISP-USER")

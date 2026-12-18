@@ -61,39 +61,42 @@
 
 ;;; Ports, packets and waiters
 
-(defstruct (completion-port (:constructor build-completion-port (name concurrency)) (:copier nil))
+(defstruct (completion-port (:conc-name completion-port/) (:predicate completion-port?)
+                            (:constructor build-completion-port (name concurrency)) (:copier nil))
   "Queue of completion packets and waiting workers with a limit on concurrently running workers."
-  name
-  (concurrency 1)                       ; the most workers counted as running
+  (name nil :read-only t)
+  (concurrency 1 :read-only t)                       ; the most workers counted as running
   (running '())                         ; the threads counted as running
-  (lock (make-mutex :name "completion port"))
+  (lock (make-mutex :name "completion port") :read-only t)
   (head '())                            ; the queued packets, oldest first...
   (tail '())                            ; ...and the last cons of HEAD, for appending
   (waiters '())                         ; waiting workers, the latest first
   (io-thread nil)                       ; the thread ISSUE-IO runs operations on, once made
   (io-requests '())                     ; operations for it, oldest first
-  (io-lock (make-mutex :name "completion port requests"))
+  (io-lock (make-mutex :name "completion port requests") :read-only t)
   (io-word 0)                           ; the I/O thread's wake word, once made
   (io-current nil))                     ; the request the I/O thread is running
 
 (defmethod print-object ((port completion-port) stream)
   "Report the port name, worker utilization and queued and waiting counts."
   (print-unreadable-object (port stream :type t :identity t)
-    (format stream "~S ~D/~D running, ~D queued, ~D waiting" (completion-port-name port)
-            (length (completion-port-running port)) (completion-port-concurrency port)
-            (length (completion-port-head port)) (length (completion-port-waiters port)))))
+    (format stream "~S ~D/~D running, ~D queued, ~D waiting" (completion-port/name port)
+            (length (completion-port/running port)) (completion-port/concurrency port)
+            (length (completion-port/head port)) (length (completion-port/waiters port)))))
 
-(defstruct (completion (:constructor make-completion (key bytes context status)) (:copier nil))
+(defstruct (completion (:conc-name completion/) (:predicate completion?)
+                       (:constructor make-completion (key bytes context status)) (:copier nil))
   "Packet identifying a completed operation by key and context, with transferred byte count and status."
-  key                                   ; the completion key: which file or object it is about
-  bytes                                 ; how many bytes the operation transferred
-  context                               ; the caller's context: often a continuation
-  status)                               ; the IO-STATUS, when the packet completes a request
+  (key nil :read-only t)                                   ; the completion key: which file or object it is about
+  (bytes nil :read-only t)                                 ; how many bytes the operation transferred
+  (context nil :read-only t)                               ; the caller's context: often a continuation
+  (status nil :read-only t))                               ; the IO-STATUS, when the packet completes a request
 
-(defstruct (waiter (:constructor make-waiter (thread word)) (:copier nil))
+(defstruct (waiter (:conc-name waiter/)
+                   (:predicate waiter?) (:constructor make-waiter (thread word)) (:copier nil))
   "Thread waiting on a completion port and the word used to wake it."
-  thread
-  word                                  ; its wake word
+  (thread nil :read-only t)
+  (word nil :read-only t)                                  ; its wake word
   (packet nil))                         ; set, under the port's lock, by the poster that wakes it
 
 (defun make-completion-port (&key name (concurrency 1))
@@ -105,39 +108,41 @@
 (defun %port-enqueue (port packet)
   "Append PACKET to the FIFO while holding PORT's lock, without waking a worker."
   (let ((cell (list packet)))
-    (if (completion-port-head port)
-        (setf (cdr (completion-port-tail port)) cell)
-        (setf (completion-port-head port) cell))
-    (setf (completion-port-tail port) cell)))
+    (if (completion-port/head port)
+        (setf (cdr (completion-port/tail port)) cell)
+        (setf (completion-port/head port) cell))
+    (setf (completion-port/tail port) cell)))
 
 (defun %port-forget-dead (port)
   "Reclaim running slots on PORT from threads that have finished."
   ;; a thread that ended while counted no longer runs: free its slot
-  (setf (completion-port-running port)
-        (delete-if (lambda (thread) (and (not (eq thread (current-thread))) (thread-done-p thread)))
-                   (completion-port-running port))))
+  (setf (completion-port/running port)
+        (delete-if (lambda (thread) (and (not (eq thread (current-thread))) (thread-done? thread)))
+                   (completion-port/running port))))
 
 (defun %port-dispatch (port)
   "Under PORT's lock, wake the newest waiters with the oldest packets up to the concurrency limit."
   ;; under the lock: gives queued packets, oldest first, to waiting workers, latest first, while
   ;; the running count is below the ceiling
   (do ()
-      ((not (and (completion-port-head port) (completion-port-waiters port)
-                 (progn (when (>= (length (completion-port-running port)) (completion-port-concurrency port))
+      ((not (and (completion-port/head port) (completion-port/waiters port)
+                 (progn (when (>= (length (completion-port/running port)) (completion-port/concurrency port))
                           (%port-forget-dead port))
-                        (< (length (completion-port-running port)) (completion-port-concurrency port))))))
-    (let ((waiter (pop (completion-port-waiters port)))
-          (packet (pop (completion-port-head port))))
-      (push (waiter-thread waiter) (completion-port-running port))
-      (setf (waiter-packet waiter) packet)
-      (let ((word (waiter-word waiter)))
+                        (< (length (completion-port/running port)) (completion-port/concurrency port))))))
+    (let ((waiter (first (completion-port/waiters port)))
+          (packet (first (completion-port/head port))))
+      (setf (completion-port/waiters port) (rest (completion-port/waiters port))
+            (completion-port/head port) (rest (completion-port/head port)))
+      (setf (completion-port/running port) (cons (waiter/thread waiter) (completion-port/running port)))
+      (setf (waiter/packet waiter) packet)
+      (let ((word (waiter/word waiter)))
         (%mem-set32 word (logand (1+ (%mem-ref32 word)) #xFFFFFFFF))))))
 
 (defun post-completion (port key &key (bytes 0) context status)
   "Queues a completion packet on PORT, or hands it at once to the worker that waited last if the
 port's running count allows.  Returns the packet."
   (let ((packet (make-completion key bytes context status)))
-    (call-with-mutex (completion-port-lock port)
+    (call-with-mutex (completion-port/lock port)
       (lambda ()
         (%port-enqueue port packet)
         (%port-dispatch port)))
@@ -148,10 +153,10 @@ port's running count allows.  Returns the packet."
 thread failure periodically."
   ;; blocks until a poster sets the waiter's packet or DEADLINE (internal real time; NIL: none)
   ;; passes.  %WAIT-WORD may return early, so the loop checks again.
-  (let ((word (waiter-word waiter)))
+  (let ((word (waiter/word waiter)))
     (do () (nil)
       (let ((seen (%mem-ref32 word)))
-        (when (waiter-packet waiter) (return))
+        (when (waiter/packet waiter) (return))
         (check-io-thread port)
         (let ((ticks (if deadline
                          (let ((left (- deadline (get-internal-real-time))))
@@ -169,17 +174,18 @@ packet until its next call, the thread counts as one of the port's running worke
         (deadline (when timeout
                     (+ (get-internal-real-time) (ceiling (* timeout internal-time-units-per-second)))))
         (waiter nil)
-        (lock (completion-port-lock port)))
+        (lock (completion-port/lock port)))
     (check-io-thread port)
     (grab-mutex lock)
     ;; this thread stops running for the port: free its slot
-    (setf (completion-port-running port) (delete me (completion-port-running port)))
-    (when (>= (length (completion-port-running port)) (completion-port-concurrency port))
+    (setf (completion-port/running port) (delete me (completion-port/running port)))
+    (when (>= (length (completion-port/running port)) (completion-port/concurrency port))
       (%port-forget-dead port))
-    (when (and (completion-port-head port)
-               (< (length (completion-port-running port)) (completion-port-concurrency port)))
-      (let ((packet (pop (completion-port-head port))))
-        (push me (completion-port-running port))
+    (when (and (completion-port/head port)
+               (< (length (completion-port/running port)) (completion-port/concurrency port)))
+      (let ((packet (first (completion-port/head port))))
+        (setf (completion-port/head port) (rest (completion-port/head port)))
+        (setf (completion-port/running port) (cons me (completion-port/running port)))
         ;; the slot this thread gave up may also let a waiter take one
         (%port-dispatch port)
         (release-mutex lock)
@@ -190,39 +196,40 @@ packet until its next call, the thread counts as one of the port's running worke
       (release-mutex lock)
       (return-from get-completion nil))
     (setf waiter (make-waiter me (take-wake-word)))
-    (push waiter (completion-port-waiters port))
+    (setf (completion-port/waiters port) (cons waiter (completion-port/waiters port)))
     (release-mutex lock)
     (unwind-protect (wait-for-packet port waiter deadline)
       ;; a timeout, or an unwind out of the wait: a poster may have handed this waiter a packet in
       ;; between, so look under the lock; if none came, leave the stack
       (grab-mutex lock)
-      (unless (waiter-packet waiter)
-        (setf (completion-port-waiters port) (delete waiter (completion-port-waiters port))))
+      (unless (waiter/packet waiter)
+        (setf (completion-port/waiters port) (delete waiter (completion-port/waiters port))))
       (release-mutex lock)
-      (give-wake-word (waiter-word waiter)))
-    (waiter-packet waiter)))
+      (give-wake-word (waiter/word waiter)))
+    (waiter/packet waiter)))
 
 (defun leave-completion-port (port)
   "The running thread stops counting as one of PORT's workers; its slot may go to a waiting one."
-  (call-with-mutex (completion-port-lock port)
+  (call-with-mutex (completion-port/lock port)
     (lambda ()
-      (setf (completion-port-running port) (delete (current-thread) (completion-port-running port)))
+      (setf (completion-port/running port) (delete (current-thread) (completion-port/running port)))
       (%port-dispatch port)))
   nil)
 
 (defun completion-port-running-count (port)
   "Return the number of threads currently counted against PORT's concurrency limit."
-  (length (completion-port-running port)))
+  (length (completion-port/running port)))
 (defun completion-port-queued-count (port)
   "Count completion packets on PORT not yet assigned to a worker."
-  (length (completion-port-head port)))
+  (length (completion-port/head port)))
 (defun completion-port-waiting-count (port)
   "Count workers on PORT's wait stack, excluding those already handed a packet."
-  (length (completion-port-waiters port)))
+  (length (completion-port/waiters port)))
 
 ;;; Requests
 
-(defstruct (io-status (:constructor make-io-status ()) (:copier nil))
+(defstruct (io-status (:conc-name io-status/)
+                      (:predicate io-status?) (:constructor make-io-status ()) (:copier nil))
   "Shared request state, initially :PENDING, recording the final byte count or error."
   (state :pending)                      ; :PENDING, then :SUCCESS or :ERROR
   (information 0)                       ; the bytes transferred
@@ -230,9 +237,9 @@ packet until its next call, the thread counts as one of the port's running worke
 
 (defun complete-io (port key status &key (bytes 0) context values (state :success))
   "Ends a request: sets STATUS's result, then posts the packet to PORT (when there is one)."
-  (setf (io-status-values status) values
-        (io-status-information status) bytes
-        (io-status-state status) state)
+  (setf (io-status/values status) values
+        (io-status/information status) bytes
+        (io-status/state status) state)
   (when port (post-completion port key :bytes bytes :context context :status status))
   status)
 
@@ -248,17 +255,19 @@ packet until its next call, the thread counts as one of the port's running worke
 
 (defun io-thread-loop (port)
   "Run PORT's requests in order until :STOP, posting results or serious conditions as completions."
-  (let ((word (completion-port-io-word port))
-        (lock (completion-port-io-lock port)))
+  (let ((word (completion-port/io-word port))
+        (lock (completion-port/io-lock port)))
     (do () (nil)
       (let* ((seen (%mem-ref32 word))
              (request (call-with-mutex lock
                         (lambda ()
-                          (setf (completion-port-io-current port) (pop (completion-port-io-requests port)))))))
+                          (let ((requests (completion-port/io-requests port)))
+                            (setf (completion-port/io-requests port) (rest requests)
+                                  (completion-port/io-current port) (first requests)))))))
         (cond
           ((null request) (%wait-word word seen 10))
           ((eq request :stop)
-           (call-with-mutex lock (lambda () (setf (completion-port-io-current port) nil)))
+           (call-with-mutex lock (lambda () (setf (completion-port/io-current port) nil)))
            (return nil))
           (t
             (destructuring-bind (key operation context status) request
@@ -268,63 +277,63 @@ packet until its next call, the thread counts as one of the port's running worke
                     (complete-io port key status :bytes bytes :context context :values results))
                 (serious-condition (condition)
                   (complete-io port key status :context context :values (list condition) :state :error))))
-            (call-with-mutex lock (lambda () (setf (completion-port-io-current port) nil)))))))))
+            (call-with-mutex lock (lambda () (setf (completion-port/io-current port) nil)))))))))
 
 (defun start-io-thread (port)
   "Start and record PORT's request thread.  The caller holds the I/O lock."
   ;; under the I/O lock
-  (setf (completion-port-io-thread port)
+  (setf (completion-port/io-thread port)
         (make-thread (lambda () (io-thread-loop port))
-                     :name (format nil "I/O for ~A" (or (completion-port-name port) "a completion port")))))
+                     :name (format nil "I/O for ~A" (or (completion-port/name port) "a completion port")))))
 
 (defun check-io-thread (port)
   "If PORT's I/O thread died, fail its pending operation and restart processing if requests remain."
   ;; D79: if the I/O thread has ended without being stopped (a trap ended it), the request it was
   ;; running fails with a DRIVER-FAILURE, and a new thread runs the requests issued after it
-  (let ((thread (completion-port-io-thread port)))
-    (when (and thread (thread-done-p thread))
+  (let ((thread (completion-port/io-thread port)))
+    (when (and thread (thread-done? thread))
       (let ((failed nil))
-        (call-with-mutex (completion-port-io-lock port)
+        (call-with-mutex (completion-port/io-lock port)
           (lambda ()
-            (when (eq (completion-port-io-thread port) thread)
-              (setf failed (completion-port-io-current port)
-                    (completion-port-io-current port) nil
-                    (completion-port-io-thread port) nil))))
+            (when (eq (completion-port/io-thread port) thread)
+              (setf failed (completion-port/io-current port)
+                    (completion-port/io-current port) nil
+                    (completion-port/io-thread port) nil))))
         ;; the failure is posted first, so that packets keep the order of their requests
         (when (consp failed)
           (destructuring-bind (key operation context status) failed
             (declare (ignore operation))
-            (when (eq (io-status-state status) :pending)
+            (when (eq (io-status/state status) :pending)
               (complete-io port key status :context context :state :error
                            :values (list (make-condition 'driver-failure :port port :key key
-                                                         :reason (or (thread-failure thread) "its thread ended")))))))
-        (call-with-mutex (completion-port-io-lock port)
+                                                         :reason (or (thread/failure thread) "its thread ended")))))))
+        (call-with-mutex (completion-port/io-lock port)
           (lambda ()
-            (when (and (null (completion-port-io-thread port)) (completion-port-io-requests port))
+            (when (and (null (completion-port/io-thread port)) (completion-port/io-requests port))
               (start-io-thread port))))))))
 
 (defun io-request (port request)
   "Queue REQUEST on PORT and wake its I/O thread, creating the thread and wake word as needed."
   ;; appends REQUEST to the I/O thread's requests, making the thread first if needed
   (check-io-thread port)
-  (call-with-mutex (completion-port-io-lock port)
+  (call-with-mutex (completion-port/io-lock port)
     (lambda ()
-      (setf (completion-port-io-requests port) (append (completion-port-io-requests port) (list request)))
-      (when (eql (completion-port-io-word port) 0)
-        (setf (completion-port-io-word port) (take-wake-word)))
-      (unless (completion-port-io-thread port) (start-io-thread port))
-      (let ((word (completion-port-io-word port)))
+      (setf (completion-port/io-requests port) (append (completion-port/io-requests port) (list request)))
+      (when (eql (completion-port/io-word port) 0)
+        (setf (completion-port/io-word port) (take-wake-word)))
+      (unless (completion-port/io-thread port) (start-io-thread port))
+      (let ((word (completion-port/io-word port)))
         (%mem-set32 word (logand (1+ (%mem-ref32 word)) #xFFFFFFFF))))))
 
 (defun close-completion-port (port)
   "Stops PORT's I/O thread, once the operations issued before have run, and waits for it.  Packets
 still queued stay queued."
-  (let ((thread (completion-port-io-thread port)))
+  (let ((thread (completion-port/io-thread port)))
     (when thread
       (io-request port :stop)
       (join-thread thread :default nil)
-      (call-with-mutex (completion-port-io-lock port)
-        (lambda () (setf (completion-port-io-thread port) nil)))))
+      (call-with-mutex (completion-port/io-lock port)
+        (lambda () (setf (completion-port/io-thread port) nil)))))
   nil)
 
 (defun issue-io (port key operation &key context)
@@ -345,16 +354,16 @@ the packet (the continuation of the operation).  Returns when UNTIL, called with
 true; the thread then leaves the port."
   (do () (nil)
     (let ((packet (get-completion port)))
-      (when (functionp (completion-context packet))
-        (funcall (completion-context packet) packet))
+      (when (functionp (completion/context packet))
+        (funcall (completion/context packet) packet))
       (when (funcall until packet)
         (leave-completion-port port)
         (return packet)))))
 
 (import '(completion-port make-completion-port post-completion get-completion leave-completion-port
           completion-port-running-count completion-port-queued-count completion-port-waiting-count
-          completion completion-key completion-bytes completion-context completion-status
-          io-status io-status-state io-status-information io-status-values
+          completion completion/key completion/bytes completion/context completion/status
+          io-status io-status/state io-status/information io-status/values
           complete-io issue-io close-completion-port run-completion-worker
           driver-failure driver-failure-key driver-failure-reason)
         "COMMON-LISP-USER")

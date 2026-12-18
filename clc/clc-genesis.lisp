@@ -341,7 +341,7 @@ console font exactly (cells in inverse video, like the cursor, read as spaces)."
                       (gethash cell glyphs #\Space))))
             (push (string-right-trim " " line) lines)))))))
 
-(defun listener-prompt-p (text)
+(defun listener-prompt? (text)
   "Whether TEXT ends in a prompt: the listener's \"* \" or the debugger's \"N] \" (D81), on a line
 of its own."
   (let ((n (length text)))
@@ -404,7 +404,7 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
                                     (map nil (lambda (b) (write-char (code-char b) stream)) send))
                                 (finish-output stream)
                                 (setq sent (length text)))))
-                          (when (and (listener-prompt-p text) lines
+                          (when (and (listener-prompt? text) lines
                                      (not (and (consp (first lines)) (eq (first (first lines)) :after))))
                             (setq sent (length text))
                             (do () ((not (and (consp (first lines)) (eq (first (first lines)) :screen))))
@@ -556,9 +556,9 @@ returns NIL and SIGINT (2), and the listener reads Lisp again."
     (progn
       (let ((ds (block-devices)))
         (format t \"~&CHECK DEVICES ~D~%\" (length ds))
-        (dolist (d ds) (format t \"~&CHECK DEVICE ~A ~D~%\" (block-device-name d) (block-device-sectors d))))
+        (dolist (d ds) (format t \"~&CHECK DEVICE ~A ~D~%\" (block-device/name d) (block-device/sectors d))))
       ;; the scratch disk, 32 MiB: raw writes across request boundaries, a flush, reads
-      (let ((d (find 65536 (block-devices) :key #'block-device-sectors)))
+      (let ((d (find 65536 (block-devices) :key #'block-device/sectors)))
         (format t \"~&CHECK SCRATCH ~:[NONE~;FOUND~]~%\" d)
         (when d
           (let ((w (make-array (* 300 512) :element-type '(unsigned-byte 8))))
@@ -696,9 +696,9 @@ volume is clean again after QUIT."
                     "(fasload \"/data/sq.fasl\")"
                     "(sq3 4)"
                     ;; the GOP mode the console kernel recorded (D82), as graphics would use it under Hyper-V
-                    "(let ((fb (gop-framebuffer))) (list (framebuffer-source fb) (framebuffer-width fb) (framebuffer-height fb) (framebuffer-format fb)))"
+                    "(let ((fb (gop-framebuffer))) (list (framebuffer/source fb) (framebuffer/width fb) (framebuffer/height fb) (framebuffer/format fb)))"
                     ;; a console kernel's runlight (D83) is on from boot, and the listener has idled
-                    "(list :runlight (runlight-on-p) (plusp (getf (runlight-counts) :idle)) (plusp (getf (runlight-counts) :system)))"
+                    "(list :runlight (runlight-on?) (plusp (getf (runlight-counts) :idle)) (plusp (getf (runlight-counts) :system)))"
                     ;; typed on the PS/2 keyboard: its IRQ 1 counts on the console's vector (D51)
                     "(defun kc () (djos-system::interrupt-count djos-system::*console-vector*))"
                     "(defparameter *c0* (kc))"
@@ -995,7 +995,7 @@ That boot saves an executable image over its own file, and the next boot starts 
              (let ((output (listener-session listener-disk
                                              (list "(defvar *made-on* (list :target (* 6 7)))"
                                                    "(defun disk-greeting (name) (format nil \"~A from ~S\" name *made-on*))"
-                                                   (format nil "(save-image-disk (find ~D (djos-system::block-devices) :key #'djos-system::block-device-sectors))" sectors))
+                                                   (format nil "(save-image-disk (find ~D (djos-system::block-devices) :key #'djos-system::block-device/sectors))" sectors))
                                              :port (djos-kernel::qemu-port 45958) :timeout 900
                                              :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blank" (namestring blank))
                                                                    "-device" "virtio-blk-pci,drive=blank,disable-legacy=on"))))
@@ -1245,13 +1245,16 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
 
 ;;; ---- the self-host disk: no input at all
 
-(defun boot-disk-unattended (image &key (timeout 3600) (memory 2048) (expect "DJOS: compiled code returned"))
+(defun boot-disk-unattended (image &key (timeout 3600) (memory 3328) (expect "DJOS: compiled code returned"))
   "Boots the raw disk IMAGE in QEMU with nothing attached but the disk and the serial port, written to
 a file; returns the serial output once EXPECT (or a fatal message) shows up or TIMEOUT seconds pass."
   (let* ((serial (merge-pathnames (format nil "djos-unattended-~D.txt" (get-universal-time)) (uiop:temporary-directory)))
          (process (sb-ext:run-program
                    *qemu*
-                   (list* "-machine" "q35" "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
+                   ;; q35 splits RAM at 2 GiB for guests >= 2816 MiB. The compiler needs
+                   ;; contiguous low RAM for the Lisp arena, not extra high page frames.
+                   (list* "-machine" (if (>= memory 2816) "pc" "q35") "-m" (princ-to-string memory)
+                          "-display" "none" "-no-reboot" "-nic" "none"
                           "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
                           "-drive" (format nil "file=~A,format=raw" (namestring image))
                           "-serial" (format nil "file:~A" (namestring serial))
@@ -1264,6 +1267,7 @@ a file; returns the serial output once EXPECT (or a fatal message) shows up or T
                        ;; a genesis failure; "initrd of" is the line every boot prints
                        (let ((p (search "DJOS: genesis: " s :from-end t)))
                          (and p (not (eql (search "initrd of " s :start2 p) (+ p 15)))))
+                       (search "Unhandled " s)
                        (search "arena exhausted" s) (search "halted" s) (search "CLC error" s)))
              (return))
            (sleep 0.25))
