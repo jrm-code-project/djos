@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; SysV scalar calls on dedicated ring-3 threads, never on the Lisp stack.
 (in-package "DJOS-SYSTEM")
 

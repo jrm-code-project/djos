@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "COMMON-LISP-USER")
+
 ;;; Usage: sbcl --non-interactive --load make-data-disk.lisp [--eval '(defparameter cl-user::*data-disk* "path")']
 ;;; Writes a DJOS data disk (DATA-DISK.md 2): a 1 GiB dynamic VHDX with one FAT32 partition
 ;;; named DJOS-DATA, by default data/djos-data.vhdx, empty; the listener mounts it at /data/.  An

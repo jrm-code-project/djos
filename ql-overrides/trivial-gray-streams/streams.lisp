@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 (defpackage "TRIVIAL-GRAY-STREAMS"
   (:use "COMMON-LISP")
   (:export "FUNDAMENTAL-STREAM" "FUNDAMENTAL-INPUT-STREAM" "FUNDAMENTAL-OUTPUT-STREAM"

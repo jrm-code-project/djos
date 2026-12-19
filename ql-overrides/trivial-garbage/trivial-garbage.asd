@@ -1,3 +1,7 @@
+;;; -*- mode: lisp; -*-
+
+(in-package "ASDF-USER")
+
 ;;;; DJOS override of trivial-garbage (public domain API by Luis Oliveira).
 
 (defsystem trivial-garbage

@@ -1,3 +1,7 @@
+;;; -*- mode: lisp; -*-
+
+(in-package "COMMON-LISP-USER")
+
 (defun library-frames ()
   (- (djos-system::pool-frames-used) (djos-system::page-cache-frames)))
 (defparameter *library-frames* (library-frames))

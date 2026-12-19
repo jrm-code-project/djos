@@ -1,3 +1,7 @@
+;;; -*- mode: lisp; -*-
+
+(in-package "ASDF-USER")
+
 ;;;; -*- Mode: LISP; Syntax: ANSI-Common-lisp; Base: 10; Package: ASDF -*-
 ;;;; The above modeline is required for Genera. Do not change.
 

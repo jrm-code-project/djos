@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-SYSTEM")
+
 ;;;; I/O completion ports (D78): completed work goes to a port, and worker threads take it from
 ;;;; there, in the manner of Windows NT's completion ports (KQUEUE).  A port keeps
 ;;;; - a FIFO queue of completion packets, taken in the order they arrived;
@@ -35,8 +38,6 @@
 ;;;; A trap that ends the I/O thread itself (an exception in compiled code, a stack overflow) fails
 ;;;; the running request with a DRIVER-FAILURE, and a new I/O thread takes the requests after it.
 ;;;; Threads notice when they next use the port; waiters look every 10 ms.
-
-(in-package "DJOS-SYSTEM")
 
 ;;; Wake words: 32-bit words in DMA pages, each lent to one waiter at a time.  Pages are never
 ;;; returned to the DMA pool; their words are reused.

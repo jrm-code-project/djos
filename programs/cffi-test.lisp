@@ -1,3 +1,7 @@
+;;; -*- mode: lisp; -*-
+
+(in-package "COMMON-LISP-USER")
+
 (defparameter *frames-before* (djos-system::pool-frames-used))
 (format t "~&CAGE-INVALID ~S~%"
         (handler-case (progn (cffi:load-foreign-library "/cffi.lisp") nil)

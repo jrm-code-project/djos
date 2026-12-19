@@ -1,5 +1,7 @@
 ;;; -*- mode: lisp; -*-
 
+(in-package "ASDF-USER")
+
 (defsystem "sysraw"
   :description "Machine-code templates for the SYS-RAW intrinsics"
   :author "Joe Marshall <eval.apply@gmail.com>"

@@ -1057,6 +1057,9 @@ That boot saves an executable image over its own file, and the next boot starts 
   (let ((i 1) (eof (list :eof)))
     (dolist (name names)
       (with-open-file (s (format nil \"/data/m8-~A.lisp\" name) :external-format :utf-8)
+        ;; Skip the host package declaration, as READ-TEST-FORMS does.
+        (unless (equal (read s) '(in-package \"DJOS-CL-USER\"))
+          (error \"Unexpected package declaration in corpus ~A\" name))
         (do ((form (read s nil eof) (read s nil eof))) ((eq form eof))
           (let ((f form) (n i))
             (if (m8-defining-form-p f)

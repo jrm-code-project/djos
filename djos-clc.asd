@@ -1,5 +1,7 @@
 ;;; -*- mode: lisp; -*-
 
+(in-package "ASDF-USER")
+
 (defsystem "djos-clc"
   :description "CLC, the DJOS Common Lisp compiler (COMPILER.md, DECISIONS.md D38)"
   :author "Joe Marshall <eval.apply@gmail.com>"

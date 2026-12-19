@@ -1,5 +1,7 @@
 ;;; -*- mode: lisp; -*-
 
+(in-package "ASDF-USER")
+
 (defsystem "djos-gc-sim"
   :description "Host-side simulation of the DJOS copying collector (M4 step 1)"
   :author "Joe Marshall <eval.apply@gmail.com>"

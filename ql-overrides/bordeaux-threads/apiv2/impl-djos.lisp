@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;;; -*- indent-tabs-mode: nil -*-
 ;;;; Bordeaux-Threads 2 on DJOS: the runtime's threads, mutexes and wait queues (clc-runtime/threads.lisp).
 ;;;; Waiting yields and polls deadlines.  INTERRUPT-THREAD and DESTROY-THREAD are asynchronous (D135): the

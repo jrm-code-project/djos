@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-SYSTEM")
+
 ;;; NetVSC (DRIVERS.md 11a; DECISIONS.md D66): the Hyper-V synthetic network adapter in Common Lisp,
 ;;; below net.lisp's NIC interface, so that NETWORK-START, DHCP, DNS and TCP work in a Hyper-V
 ;;; generation 2 VM, which has no virtio-net.  Its message layouts follow the Linux (hv_netvsc) and
@@ -18,8 +21,6 @@
 ;;; The channel's inbound interrupt is masked, as StorVSC's: whatever waits for the network blocks on
 ;;; the inbound ring's write index (the NIC's WAIT-WORD, D47's %WAIT-WORD).  Frames are queued as they
 ;;; are drained, so a send that waits for a free slot loses none.
-
-(in-package "DJOS-SYSTEM")
 
 (defparameter +netvsc-class+ '(#x63 #x51 #x61 #xF8 #x3E #xDF #xC5 #x46 #x91 #x3F #xF2 #xD2 #xF9 #x65 #xED #x0E)
   "The network adapter's interface class F8615163-DF3E-46C5-913F-F2D2F965ED0E, as bytes.")

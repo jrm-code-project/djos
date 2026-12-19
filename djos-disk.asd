@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "ASDF-USER")
+
 (defsystem "djos-disk"
   :description "Host builders for DJOS's disks: GPT/FAT32 images, VHDX, the data disk, ELF files"
   :author "Joe Marshall <eval.apply@gmail.com>"

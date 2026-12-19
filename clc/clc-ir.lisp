@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CLC")
+
 ;;; CLC's intermediate representation (DECISIONS.md D74).
 ;;;
 ;;; The IR is a tree of nodes, one per evaluation, in the order the code evaluates them; nodes refer
@@ -23,8 +26,6 @@
 ;;; load-time-value cells their constant slots, then generates code.  VERIFY-IR checks a tree's
 ;;; well-formedness (and, after analysis, that the analysis is consistent with it); IR-SEXP prints
 ;;; one as a list.
-
-(in-package "DJOS-CLC")
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Binding objects

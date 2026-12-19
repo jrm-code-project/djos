@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-SYSTEM")
+
 ;;;; Cryptographically strong random numbers and their seeding.
 ;;;;
 ;;;; CL's RANDOM (floats.lisp) is a xorshift generator for simulations; it is not for secrets.  This
@@ -26,8 +29,6 @@
 ;;;;
 ;;;; The generator is thread safe (one mutex) and never seeded from an image: its state is per boot
 ;;;; (*BOOT-STATE*).
-
-(in-package "DJOS-SYSTEM")
 
 (defvar *random-lock* (make-mutex :name "random")
   "Serializes the generator and the pool.")

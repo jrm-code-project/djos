@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; sbcl --dynamic-space-size 4096 --non-interactive --load make-linux-library-disk.lisp
 ;;; Build an optional, separate Linux library volume. Never replace existing user data.
 (load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))

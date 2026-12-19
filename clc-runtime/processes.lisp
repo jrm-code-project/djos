@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-SYSTEM")
+
 ;;;; Foreign programs (D85, D86, D87; STRATEGY.md M11 steps 3-6): Linux x86-64 ELF executables, each run by
 ;;;; one ring-3 thread in an address space of its own.  RUN-PROGRAM maps an ET_EXEC file's PT_LOAD
 ;;;; segments, builds the initial stack (argc, argv, envp, the auxiliary vector) and waits for the
@@ -29,8 +32,6 @@
 ;;;; process-memory (ring-3 memory, loading, mappings), process-files (paths, pipes, descriptors),
 ;;;; syscalls (%SYSCALL), process-signals (exceptions, waits, threads, futexes, signals, job control),
 ;;;; process-fork (fork, execve, wait4), process-terminal, process-epoll and run-program.
-
-(in-package "DJOS-SYSTEM")
 
 (defstruct (process (:conc-name process/) (:predicate process?)
                     (:constructor make-process (space path thread output error-output)) (:copier nil))

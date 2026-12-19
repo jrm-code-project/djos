@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "ASDF-USER")
+
 (defsystem "djos-kernel"
   :description "The DJOS UEFI kernel image"
   :author "Joe Marshall <eval.apply@gmail.com>"

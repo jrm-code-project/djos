@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CL-USER")
+
 ;;; The metaobject protocol (AMOP chapters 5 and 6; D40), compared with SBCL's SB-MOP.
 
 ;; metaobjects are standard objects of the standard metaobject classes

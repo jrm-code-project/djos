@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-SYSTEM")
+
 ;;; CLOS (CLHS 7) and the metaobject protocol (AMOP chapters 5 and 6; RUNTIME.md 2.1, D40).
 ;;;
 ;;; Every metaobject is a standard instance.  A standard instance is an instance object of three
@@ -19,8 +22,6 @@
 ;;;
 ;;; The rest follows in clos-classes (finalization, slots, DEFCLASS), clos-generics, clos-dispatch (dispatch,
 ;;; method combination), clos-standard (CLHS 7.7's generic functions, printing) and clos-mop (AMOP 6).
-
-(in-package "DJOS-SYSTEM")
 
 ;;; ---- instances
 

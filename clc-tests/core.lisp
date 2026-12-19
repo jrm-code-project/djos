@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CL-USER")
+
 ;;; Special operators, lambda lists, multiple values, dynamic binding, non-local exits (CLC-QEMU).
 (let ((x 1) (y 2)) (list x y))
 (let* ((x 1) (y (+ x 1))) (list x y))

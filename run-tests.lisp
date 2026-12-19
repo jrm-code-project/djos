@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "COMMON-LISP-USER")
+
 ;;; Usage: sbcl --non-interactive --load run-tests.lisp [--no-qemu] [--windows] [--lap] [--selfhost]
 ;;;        [--accel tcg|whpx|kvm|hvf] [--serial]
 ;;; Loads LAP and DJOS from sibling directories and runs every test suite.  The host suites run first;

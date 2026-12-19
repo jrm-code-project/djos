@@ -1,5 +1,7 @@
 ;;; -*- mode: lisp; -*-
 
+(in-package "ASDF-USER")
+
 (defsystem "djos"
   :description "A Common Lisp operating system"
   :author "Joe Marshall <eval.apply@gmail.com>"

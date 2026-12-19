@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CL-USER")
+
 ;;; Library corpus: each form is compiled for the target and its printed values compared with SBCL's.
 
 ;; lists

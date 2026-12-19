@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-SYSTEM")
+
 ;;; xhci.lisp: USB through an xHCI controller, and boot-protocol HID keyboards on it (DECISIONS.md
 ;;; D106; DRIVERS.md 8; STRATEGY.md M9).
 ;;;
@@ -17,8 +20,6 @@
 ;;; turned into scan-code set 1 make and break codes for streams.lisp's SCANCODE-CHAR, so a USB
 ;;; keyboard types like the PS/2 one (same layouts, Shift, Ctrl, Caps Lock).  Not yet: hubs, mice,
 ;;; report protocol, hot plug, interrupts.
-
-(in-package "DJOS-SYSTEM")
 
 (defvar *xhci* nil "The started xHCI controller (XHCI), or NIL.")
 

@@ -1,5 +1,7 @@
 ;;; -*- mode: lisp; -*-
 
+(in-package "COMMON-LISP-USER")
+
 (defpackage "DJOS"
   (:shadowing-import-from "FUNCTION" "COMPOSE" "INVERSE")
   (:shadowing-import-from "NAMED-LET" "LET" "NAMED-LAMBDA")

@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CL-USER")
+
 ;;; Long-form DEFINE-METHOD-COMBINATION (CLHS 7.6.6.4 and its examples).
 
 (define-method-combination standard2 ()

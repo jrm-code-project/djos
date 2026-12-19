@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; One Linux process per DSO; libc creates a pthread and TLS for each leased stack.
 (in-package "DJOS-SYSTEM")
 

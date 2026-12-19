@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; ELF64 shared objects for the isolated foreign-call personality.
 (in-package "DJOS-SYSTEM")
 

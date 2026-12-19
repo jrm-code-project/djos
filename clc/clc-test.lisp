@@ -373,6 +373,8 @@ target results, and the full serial output as a second value."
 in DJOS-CL-USER for both host evaluation and target compilation."
   (with-open-file (s (asdf:system-relative-pathname "djos-clc" (format nil "clc-tests/~A.lisp" name)))
     (let ((*package* (find-package "DJOS-CL-USER")))
+      (unless (equal (read s) '(in-package "DJOS-CL-USER"))
+        (error "Expected DJOS-CL-USER package declaration in corpus ~A" name))
       (let next ((forms '()))
         (let ((f (read s nil s)))
           (if (eq f s) (nreverse forms) (next (cons f forms))))))))

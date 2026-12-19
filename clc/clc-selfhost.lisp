@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "COMMON-LISP-USER")
+
 ;;; Self-hosting CLC (DECISIONS.md D42): the target compiles the compiler's own source.
 ;;;
 ;;; The compiler source the target sees is /src/compiler.lisp, the concatenation of CLC's portable

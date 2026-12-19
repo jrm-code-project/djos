@@ -1,5 +1,7 @@
 ;;; -*- mode: lisp; -*-
 
+(in-package "COMMON-LISP-USER")
+
 ;;; M4 steps 2 and 3 (STRATEGY.md), host-side: the generational collector that kernel.lisp runs
 ;;; on target (GC.md 4-6 and 13), on a byte vector with the real descriptor, forwarding and
 ;;; card-table encodings.

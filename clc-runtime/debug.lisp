@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-SYSTEM")
+
 ;;;; The interactive debugger (D81; CLHS 9.1.5, INVOKE-DEBUGGER).  Where the listener binds
 ;;;; *DEBUGGER-INTERACTIVE*, an unhandled condition (and BREAK) enters RUN-DEBUGGER instead of being
 ;;;; reported and unwound.  The debugger shows the condition and the restarts, and reads commands
@@ -23,8 +26,6 @@
 ;;;; - A frame replaced by a tail call is gone (D46).
 ;;;; - Compiled code keeps no variable names, so the debugger shows no local variables, and it
 ;;;;   cannot return a value from a frame.
-
-(in-package "DJOS-SYSTEM")
 
 (defvar *debugger-level* 0
   "Current nesting depth of the interactive debugger, used in its prompt.")

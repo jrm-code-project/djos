@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 (defpackage "USOCKET"
   (:use "COMMON-LISP")
   (:export "SOCKET-CONNECT" "SOCKET-STREAM" "SOCKET-OPTION" "SOCKET-CLOSE"))

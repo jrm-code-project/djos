@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CL-USER")
+
 ;;; Types: TYPEP and SUBTYPEP.
 
 (multiple-value-list (subtypep 'fixnum 'integer))

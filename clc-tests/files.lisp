@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CL-USER")
+
 ;;; Pathnames and files.
 
 (let ((p (parse-namestring "/usr/local/lib/foo.lisp"))) (list (pathname-directory p) (pathname-name p) (pathname-type p)))

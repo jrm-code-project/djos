@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-SYSTEM")
+
 ;;; Writing NTFS (DECISIONS.md D71), in portable Common Lisp like the reader (ntfs.lisp), through the
 ;;; volume's (WRITE sector octets) and (FLUSH): the host loads these forms too, changes the test
 ;;; volume Windows made, and has Windows' chkdsk check the result.
@@ -20,8 +23,6 @@
 ;;; extension records (an $ATTRIBUTE_LIST; they can be deleted), encrypted files, alternate data
 ;;; streams (kept as they are), reparse points, the $UsnJrnl (Windows notices the gap), $Secure (a
 ;;; new file shares its directory's security descriptor).
-
-(in-package "DJOS-SYSTEM")
 
 ;;; ---- octets
 

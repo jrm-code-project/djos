@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;;; DJOS port of trivial-garbage's API. Weak tables remain ordinary hash tables.
 
 (defpackage #:trivial-garbage

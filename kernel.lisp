@@ -1,5 +1,7 @@
 ;;; -*- mode: lisp; -*-
 
+(in-package "COMMON-LISP-USER")
+
 ;;; First cut of the DJOS kernel image (STRATEGY.md M2): a UEFI application, built entirely by
 ;;; LAP from Lisp, that brings up COM1, prints a banner, calls a function compiled by the
 ;;; DJOS cross-compiler and prints the result.  It is position independent and needs no

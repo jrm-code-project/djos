@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CLC")
+
 ;;; CLC optimization (D75): IR -> IR, between analysis and code generation.
 ;;;
 ;;; It takes an analyzed root function (clc-analyze.lisp) and rewrites its tree and its closures'
@@ -33,8 +36,6 @@
 ;;;     bound (an unused FLET function, a propagated variable); a BIND left with none is its body;
 ;;;   - a LABELS function whose only use is its assignment is no longer bound;
 ;;;   - a BLOCK no RETURN exits is its body.
-
-(in-package "DJOS-CLC")
 
 (defvar *optimize* t "Whether the unit optimizes its functions (clc-unit.lisp PREPARE-FUNCTION).")
 

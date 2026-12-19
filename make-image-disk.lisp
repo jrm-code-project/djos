@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "COMMON-LISP-USER")
+
 ;;; Usage: sbcl --dynamic-space-size 4096 --non-interactive --load make-image-disk.lisp
 ;;;          [--eval '(defparameter cl-user::*image* "path")'] (before --load)
 ;;; Writes an image-only disk (M8), build/image/djos-image.img and .vhdx: a FAT32 EFI System

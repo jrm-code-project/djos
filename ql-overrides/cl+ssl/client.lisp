@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 (defpackage "CL+SSL"
   (:use "COMMON-LISP")
   (:export "ENSURE-INITIALIZED" "MAKE-CONTEXT" "WITH-GLOBAL-CONTEXT"

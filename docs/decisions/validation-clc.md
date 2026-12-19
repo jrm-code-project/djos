@@ -4,6 +4,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Lisp source conventions (2026-12-19). All 212 DJOS and 25 LAP `.lisp` and
+  `.asd` files start with the Lisp modeline, select a package within 20 lines
+  and use LF. Both corpus readers consume the package declaration without
+  numbering it as a test. The host suites including LAP passed 2,051 checks;
+  `corpora`, `cffi-cages` and `m8-exit` passed 54 guest checks.
+
 - LAP layout reuse (2026-12-19). LAP keeps fixed bytes on normalized entries and
   patches resolved direct branches per site, retrying selection when they outgrow
   their displacement. The 89-unit runtime build made 3,430,670 `build-instruction`

@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CL-USER")
+
 ;;; Advanced LOOP, DO forms, macros with environments, EVAL and COMPILE.
 
 (loop for (a (b c) . d) in '((1 (2 3) 4) (5 (6 7) 8 9)) collect (list a b c d))

@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "COMMON-LISP-USER")
+
 ;;; CLC: the Common Lisp compiler (COMPILER.md, DECISIONS.md D38).
 ;;;
 ;;; Unlike the M1 subset compiler (compiler.lisp), CLC compiles Common Lisp: every special operator

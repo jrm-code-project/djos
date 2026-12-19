@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; From the repository root: sbcl --dynamic-space-size 4096 --non-interactive --load tools\page-bench.lisp
 ;;; Report guest TSC ticks, excluding boot. Each key holds a reference to one shared frame (no disk I/O).
 (pushnew (truename ".") asdf:*central-registry* :test #'equal)

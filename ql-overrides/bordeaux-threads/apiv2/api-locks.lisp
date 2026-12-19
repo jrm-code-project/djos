@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;;; -*- Mode: LISP; Syntax: ANSI-Common-lisp; Base: 10; Package: BORDEAUX-THREADS-2 -*-
 ;;;; The above modeline is required for Genera. Do not change.
 

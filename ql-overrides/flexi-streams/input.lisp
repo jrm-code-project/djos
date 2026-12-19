@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 (defpackage "FLEXI-STREAMS"
   (:nicknames "FLEX")
   (:use "COMMON-LISP")

@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CL-USER")
+
 ;;; CLOS: classes, instances, generic functions, method combination.
 
 (defclass cpoint () ((x :initarg :x :accessor cpoint-x :initform 0) (y :initarg :y :accessor cpoint-y :initform 0)))

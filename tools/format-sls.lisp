@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; sbcl --script tools\format-sls.lisp NEW.vhdx [size-in-MiB]
 (require :asdf)
 (push (uiop:pathname-parent-directory-pathname (uiop:pathname-directory-pathname *load-truename*))

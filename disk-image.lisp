@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "COMMON-LISP-USER")
+
 ;;; Bootable disk images (STRATEGY.md 6, "image builder"; BOOT.md 2): a GPT disk whose only partition
 ;;; is an EFI System Partition formatted FAT32, holding the boot kernel at the removable-media path
 ;;; \EFI\BOOT\BOOTX64.EFI that UEFI firmware boots without any configuration.  Written with no

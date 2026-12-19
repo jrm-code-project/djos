@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-SYSTEM")
+
 ;;;; Graphics (D82): the linear framebuffer, Bochs DISPI mode setting, a back buffer with dirty
 ;;;; rectangle flushing, and a text terminal drawn with the kernel's 8x16 font.
 ;;;;
@@ -26,8 +29,6 @@
 ;;;; write-back is coherent and the fastest; write-combining (a PAT entry) matters for a real GPU's
 ;;;; aperture across PCIe, which DJOS does not drive.  A framebuffer above 4 GiB is mapped uncached
 ;;;; with %MAP-MMIO.
-
-(in-package "DJOS-SYSTEM")
 
 (defvar *framebuffer* nil "The framebuffer FRAMEBUFFER found, once it looked.")
 

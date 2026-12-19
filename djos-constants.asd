@@ -1,5 +1,7 @@
 ;;; -*- mode: lisp; -*-
 
+(in-package "ASDF-USER")
+
 (defsystem "djos-constants"
   :description "ABI constants shared by the compiler, runtime core and tests"
   :author "Joe Marshall <eval.apply@gmail.com>"

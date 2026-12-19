@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CL-USER")
+
 ;;; Assorted standard behaviour: sequence keywords, arrays, numbers, characters, restarts, FORMAT and LOOP edge cases.
 
 (remove 3 '(1 3 2 3 4 3) :count 2 :from-end t)

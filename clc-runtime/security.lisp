@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-SYSTEM")
+
 ;;;; Security descriptors and capabilities (D80).  Two faces of one model:
 ;;;; - The policy face, in the manner of Windows NT: SIDs name principals; a security descriptor
 ;;;;   holds an owner, a group, a DACL (who gets in) and a SACL (what is audited); ACCESS-CHECK
@@ -36,8 +39,6 @@
 ;;;; system's own code keeps, not a wall against hostile code: anything that may call the raw
 ;;;; memory primitives can reach any object.  It is portable Common Lisp; the host loads it into
 ;;;; DJOS-SECURITY to test it (clc-security.lisp), all but the final IMPORT.
-
-(in-package "DJOS-SYSTEM")
 
 ;;; Access masks
 

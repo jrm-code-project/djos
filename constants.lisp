@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "COMMON-LISP-USER")
+
 ;;; The constants module (STRATEGY.md M0): every ABI number lives here.
 ;;; Values come from README.md "Canonical shared constants" and the document
 ;;; named in each comment. Widetag numbers are not fixed by OBJECT-LAYOUT.md

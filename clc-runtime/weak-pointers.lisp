@@ -1,3 +1,4 @@
+;;; -*- mode: lisp; -*-
 ;;; Weak cells and deferred finalization. The collector only updates cells;
 ;;; callbacks run in an ordinary Lisp thread after the world has restarted.
 

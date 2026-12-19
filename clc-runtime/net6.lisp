@@ -1,4 +1,7 @@
 ;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-SYSTEM")
+
 ;;; IPv6 for the network stack of net.lisp: addresses, the IPv6 header (RFC 8200), ICMPv6 echo
 ;;; (RFC 4443), Neighbor Discovery (RFC 4861: neighbor and router solicitations and advertisements,
 ;;; in place of ARP) and stateless address autoconfiguration (RFC 4862: a link-local address, then a
