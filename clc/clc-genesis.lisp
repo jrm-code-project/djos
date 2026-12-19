@@ -635,9 +635,11 @@ ends the boot (test-hyperv-genesis.ps1)."
                     (is (search expected log) "~A" (subseq log (max 0 (- (length log) 1600)))))))
            (session 45961 '("(let ((x 73) (*print-base* 16)) (format t \"~A ~D\" (if (checkpoint!) :resumed :saved) (+ x *print-base*)))"
                             "(quit)") "SAVED 89" :network t)
-           (session 45963 '("(let ((x (list 101))) (when (checkpoint!) (format t \"latest ~D\" (car x))))"
+           (session 45963 '("(defvar *large* (make-array (* 200 1024 1024) :element-type '(unsigned-byte 8) :initial-element 0))"
+                            "(setf (aref *large* 17) 73 (aref *large* (1- (length *large*))) 91)"
+                            "(let ((x (list 101))) (when (checkpoint!) (format t \"latest ~D ~D ~D\" (car x) (aref *large* 17) (aref *large* (1- (length *large*))))))"
                             "(quit)") "RESUMED 89" :restored t :network t)
-           (session 45965 '("(discard-checkpoint!)" "(quit)") "latest 101" :restored t)
+           (session 45965 '("(discard-checkpoint!)" "(quit)") "latest 101 73 91" :restored t)
            (session 45967 '("(quit)") "DJOS listener:"))
       #+win32 (sleep 0.4) ; Windows can hold the VHDX briefly after QEMU exits.
       (delete-file file))))

@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Dexador checkpoint (D144, 2026-12-18). A fresh Quicklisp compilation
+  on a 16 GiB QEMU guest produced a 269,077,007-byte listener checkpoint
+  packed into 158,529,447 bytes on a temporary 8 GiB store. A new guest
+  resumed the saved evaluation with `dex:get` bound and `gc-verify` zero.
+- Packed checkpoints (D144, 2026-12-18). `sls-listener-checkpoint` passed
+  32 checks across four QEMU boots: save raw, restore and save with a
+  200 MiB vector, resume with both sentinel bytes intact, discard and
+  boot cold. The temporary store retained the original bank layout.
 - Serial regression (D143, 2026-12-18). `run-tests.lisp --serial` passed
   1,560 host and 998 QEMU checks in one run, including weak pointers, SLS
   recovery and both USB keyboard configurations. One fresh SBCL per shard

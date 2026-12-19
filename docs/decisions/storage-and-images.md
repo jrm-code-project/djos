@@ -887,3 +887,21 @@ live generation ranges, selected roots and unit objects, not a raw PML4
 dump. Code is relinked, not copied from the DMA pool. Boot tables, DMA
 buffers and foreign address spaces remain per-boot. Cold boot after changing
 the address ABI; a saved runtime is not upgraded by rebuilding the launcher.
+
+## D144. Packed listener checkpoints
+
+Keep both 192 MiB banks and the disk offsets of the redo log and mapped pages.
+The unused u32 at byte 20 of `DJOSRSM1` is the stored length for packed
+images, zero for existing raw images. Bytes 12 and 16 still describe the
+original image length and CRC. Only pack images larger than a bank, so
+older kernels reject them by length instead of parsing packed data.
+
+Each eight input bytes become one mask followed by the nonzero bytes in
+order, low bit first. Zero-pad the last group. Stream through the leased
+device buffer, carrying a partial sector across chunks. Check the bank
+boundary before each write. Publish the descriptor only after flushing
+the complete inactive bank.
+
+EFI bounds the stored length to a bank and the expanded length to 512 MiB.
+It stages the packed stream above the page-rounded output, requires exact
+input consumption and verifies the original image CRC before handoff.

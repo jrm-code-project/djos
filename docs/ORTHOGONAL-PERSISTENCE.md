@@ -131,11 +131,19 @@ or a physical host power loss.
 The writer runs the save hooks, snapshots the heap and code, writes the
 inactive 192 MiB bank (disk offset 320 or 512 MiB), then flushes before
 publishing and flushing sector 8. This sector contains `DJOSRSM1`, the
-bank index, image byte length and CRC-32 at offsets 8, 12 and 16, and
+bank index, original image byte length and CRC-32 at offsets 8, 12 and 16,
+the packed length at offset 20 (zero for an uncompressed image), and
 the CRC-32 of the first 508 bytes at offset 508. These banks lie above
 the redo log and below the first possible mapped page. A torn descriptor
 or invalid image CRC skips recovery rather than selecting an older bank.
 The checksums detect damage, not forgery.
+
+Images over 192 MiB are packed automatically (D144). The original image
+must be at most 512 MiB and the packed bytes must fit in 192 MiB. If either
+limit is exceeded, the last published checkpoint remains active. This
+does not require reformatting the store. Use an updated boot disk for
+restore, and cold boot the updated runtime to get the new writer; resuming
+an older checkpoint also resumes its old writer.
 
 ## Continuing a running computation on Hyper-V
 

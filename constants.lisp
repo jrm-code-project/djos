@@ -40,6 +40,7 @@
            "+SLS-SB-CR3+" "+SLS-SB-STATIC+" "+SLS-SB-IMMOBILE+" "+SLS-SB-CARDS+"
            "+SLS-SB-LOG+" "+SLS-SB-HASH+" "SLS-INITIAL-HEADER" "SLS-PAGE-LBA"
            "+SLS-RESUME-SECTOR+" "+SLS-RESUME-MAGIC+" "+SLS-IMAGE-LBA+" "+SLS-IMAGE-SECTORS+"
+           "+SLS-PACKED-LENGTH-OFFSET+" "+SLS-IMAGE-LIMIT+"
            "+THREAD-BLOCK-BYTES+" "+THREAD-HEADER-BYTES+"
            "+TCB-PSEUDO-ATOMIC-DEPTH-OFFSET+" "+TCB-INTERRUPT-PENDING-OFFSET+"
            "+TCB-INTERRUPT-QUEUE-OFFSET+" "+TCB-INTERRUPTED-STATE-OFFSET+"
@@ -160,6 +161,8 @@
 (defconstant +sls-resume-magic+ #x314D5352534F4A44) ; DJOSRSM1
 (defconstant +sls-image-lba+ (* 320 2048))
 (defconstant +sls-image-sectors+ (* 192 2048))
+(defconstant +sls-packed-length-offset+ 20 "Stored byte count, or zero for a raw checkpoint.")
+(defconstant +sls-image-limit+ (* 512 1024 1024) "Maximum expanded listener image staged by EFI.")
 
 (defun sls-page-lba (address)
   "First 512-byte sector of the hardware page containing ADDRESS, excluding the anchor."
