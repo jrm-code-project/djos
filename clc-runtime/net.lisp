@@ -977,6 +977,7 @@ It tracks sequence numbers, windows, unread bytes and segments awaiting acknowle
   (mss 536)             ; the largest segment the peer takes
   (rcv-nxt 0)           ; the next sequence number expected
   (chunks '())          ; received data not yet read: (vector . start) each, oldest first
+  (chunks-tail nil)     ; last cons of CHUNKS, or NIL when drained
   (buffered 0)          ; the bytes in CHUNKS
   (advertised 0)        ; the window last advertised
   (unacked '())         ; segments not yet acknowledged, oldest first: (seq flags data options sent tries)
@@ -1209,8 +1210,12 @@ incoming data and FIN before updating the connection state."
              (let* ((room (tcp-window tcb))
                     (take (min room (- (length data) skip))))
                (when (plusp take)
-                 (setf (tcb/chunks tcb) (append (tcb/chunks tcb) (list (cons (subseq data skip (+ skip take)) 0)))
-                       (tcb/buffered tcb) (+ (tcb/buffered tcb) take)
+                 (let ((cell (list (cons (subseq data skip (+ skip take)) 0))))
+                   (if (tcb/chunks-tail tcb)
+                       (setf (cdr (tcb/chunks-tail tcb)) cell)
+                       (setf (tcb/chunks tcb) cell))
+                   (setf (tcb/chunks-tail tcb) cell))
+                 (setf (tcb/buffered tcb) (+ (tcb/buffered tcb) take)
                        (tcb/rcv-nxt tcb) (seq+ rcv-nxt take)))
                (when (and fin (= (+ skip take) (length data)))
                  (setf (tcb/rcv-nxt tcb) (seq+ (tcb/rcv-nxt tcb) 1)
@@ -1360,7 +1365,8 @@ Signals an error on timeout or a connection failure after buffered data has been
           (replace buffer bytes :start1 i :end1 (+ i n) :start2 from)
           (setq i (+ i n))
           (if (= (+ from n) (length bytes))
-              (setf (tcb/chunks tcb) (rest (tcb/chunks tcb)))
+              (unless (setf (tcb/chunks tcb) (rest (tcb/chunks tcb)))
+                (setf (tcb/chunks-tail tcb) nil))
               (setf (cdr chunk) (+ from n)))))
       (setf (tcb/buffered tcb) (- (tcb/buffered tcb) (- i start)))
       ;; a window that was nearly shut and has opened again is announced
@@ -1383,7 +1389,7 @@ connection is reset.  Returns T."
     (net-wait (lambda ()
                  (call-with-mutex (tcb/lock tcb)
                    (lambda ()
-                     (setf (tcb/chunks tcb) '() (tcb/buffered tcb) 0)
+                     (setf (tcb/chunks tcb) nil (tcb/chunks-tail tcb) nil (tcb/buffered tcb) 0)
                      (eq (tcb/state tcb) :closed))))
                (* 1000 timeout) (tcb/interface tcb))
     (tcp-abort tcb))))

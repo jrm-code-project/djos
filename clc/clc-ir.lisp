@@ -213,9 +213,16 @@ kinds instead of silently skipping children."
   (or (gethash (node/kind node) *node-kinds*)
       (error "~S is not an IR node." node)))
 
+(defun immutable-leaf? (node)
+  "Can traversal skip this node's fields? Closure bodies belong to the nested FN, and
+GO is not a leaf here because it can carry an analysis-supplied identity reference."
+  (case (node/kind node)
+    ((:const :ltv-ref :ref :gref :gfun :closure) t)))
+
 (defun map-children (function node)
   "Visit direct child expressions in evaluation order, skipping absent children and TAGBODY
 labels. FUNCTION's results are ignored; use MAP-NODE to rebuild the parent."
+  (when (immutable-leaf? node) (return-from map-children nil))
   (dolist (field (node-fields node))
     (let ((value (funcall (third field) node)))
       (case (second field)
@@ -225,9 +232,10 @@ labels. FUNCTION's results are ignored; use MAP-NODE to rebuild the parent."
         ((:items) (dolist (item value) (when (node? item) (funcall function item))))))))
 
 (defun map-node (function node)
-  "A new node of NODE's kind whose children are FUNCTION's results on NODE's children, called in
+  "A node of NODE's kind whose children are FUNCTION's results on NODE's children, called in
 evaluation order (a tagbody's tags stay); its other fields are NODE's, and its analysis fields
-are empty."
+are empty. Immutable leaves can be shared."
+  (when (immutable-leaf? node) (return-from map-node node))
   (apply (gethash (node/kind node) *node-constructors*)
          (let ((arguments '()))
            (dolist (field (node-fields node) (nreverse arguments))

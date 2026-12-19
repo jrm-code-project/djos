@@ -374,17 +374,20 @@ binding, multiple values and nonlocal transfers."
 ;;; ------------------------------------------------------------------------------------------
 ;;; Constant building
 
-(defun uninterned-symbols-in (x &optional acc (seen (make-hash-table :test #'eq)))
-  "Collect distinct uninterned symbols reachable from X into ACC. Track visited objects by
-identity to terminate on circular literals."
-  (cond ((gethash x seen) acc)
-        ((and (symbolp x) x (not (eq x t)) (null (symbol-package x)))
-         (setf (gethash x seen) t) (adjoin x acc))
-        ((consp x) (setf (gethash x seen) t)
-         (uninterned-symbols-in (cdr x) (uninterned-symbols-in (car x) acc seen) seen))
-        ((simple-vector-p x) (setf (gethash x seen) t)
-         (let ((acc acc)) (map nil (lambda (e) (setf acc (uninterned-symbols-in e acc seen))) x) acc))
-        (t acc)))
+(defun uninterned-symbols-in (constants)
+  "Collect uninterned symbols in reverse discovery order, visiting shared subtrees only once
+across the entire unit. Interned symbols and other atomic constants need no table entries."
+  (let ((seen (make-hash-table :test #'eq)) (symbols nil))
+    (labels ((visit (x)
+               (when (and (or (consp x) (simple-vector-p x)
+                              (and (symbolp x) x (not (eq x t)) (null (symbol-package x))))
+                          (not (gethash x seen)))
+                 (setf (gethash x seen) t)
+                 (cond ((consp x) (visit (car x)) (visit (cdr x)))
+                       ((simple-vector-p x) (map nil #'visit x))
+                       (t (push x symbols))))))
+      (mapc #'visit constants))
+    symbols))
 
 (defun number-constant-layout (x)
   "The widetag and elements of the boxed number X on the target (numbers.lisp, D38)."
@@ -443,7 +446,7 @@ Reverse prefix order lets the loader rebuild even long lists without recursion."
   (let* ((builder (make-fn :name (intern (format nil "%BUILD-CONSTANTS-~A" *unit-name*) "DJOS-SYSTEM") :raw t))
          (*current-fn* builder)
          (constants (reverse *unit-constant-list*))
-         (uninterned (let ((acc '())) (dolist (c constants acc) (setf acc (uninterned-symbols-in c acc))))))
+         (uninterned (uninterned-symbols-in constants)))
     (setf (var/owner vector-var) builder)   ; made before BUILDER, which it belongs to
     (dolist (u uninterned) (unless (gethash u *unit-constants*)
                              (push u *unit-constant-list*)
@@ -595,7 +598,7 @@ compile-time effects and unit initialization code."
     (walk (fn/body fn))))
 
 (defun restricted-frame-depth (instruction depth)
-  "Only the fixed prologue, epilogue and RESOLVE-PSEUDO's frame-relative resets may move the frame."
+  "Only the fixed prologue, epilogue and %RESOLVE-PSEUDO's frame-relative resets may move the frame."
   (destructuring-bind (op dst src) instruction
     (cond ((and (equal instruction '(mov :rbp :rsp)) (= depth 16)) depth)
           ((equal instruction '(mov :rsp :rbp)) 16)
@@ -710,6 +713,7 @@ only standalone raw entries, returning their verified byte bounds as a second va
          (*unit-constants* (make-hash-table :test #'eql))
          (*unit-constant-list* '())
          (*unit-literals* '())
+         (*literal-labels* (make-hash-table :test #'equal))
          (top (make-fn :name (intern (format nil "TOPLEVEL-~A" name) "DJOS-SYSTEM")))
          (raw-fns '()))
     (let ((*current-fn* top))
@@ -722,7 +726,7 @@ only standalone raw entries, returning their verified byte bounds as a second va
                 (when done (return))
                 (process form)))
             (dolist (form forms) (process form)))))
-    (setf (fn/body top) (make-seq-node (append (reverse *toplevel-nodes*) (list +nil-node+))))
+    (setf (fn/body top) (make-seq-node (revappend *toplevel-nodes* (list +nil-node+))))
     ;; the load-time-value cells' constant slots come first, in the order of their forms
     (dolist (cell (reverse *ltv-cells*))
       (let ((placeholder (list :ltv)))
@@ -740,13 +744,16 @@ only standalone raw entries, returning their verified byte bounds as a second va
             (push (cg-function fn) chunks))))
       (dolist (raw (reverse raw-fns))
         (push (cg-function raw) chunks))
-      (let* ((code (reduce #'append (reverse chunks) :from-end t))
-             (vector-var (make-var (gensym "CONSTANTS")))
+      (let* ((vector-var (make-var (gensym "CONSTANTS")))
              (builder (constant-builder-fn vector-var))
              (builder-code (let ((*pending-fns* '())) (cg-function builder)))
              (entry (intern (format nil "CLC-UNIT-~A" name) "KEYWORD")))
         (multiple-value-bind (routines literals) (if runtime (runtime-routines) (values nil *unit-literals*))
           (setf *unit-literals* literals)
+          ;; Each CG-FUNCTION owns its spine. Prepend newest first, visiting each chunk once.
+          (let ((code (nconc builder-code (literal-data))))
+            (dolist (chunk chunks) (setf code (nconc chunk code)))
+            (setf top-code (nconc top-code code)))
           (append
            `((:alias clc-pa-depth (@ (+ :r13 (symbol-value +pa-offset+))))
              (:alias clc-preemption-pending (@ (+ :r13 ,(djos-constants:thread-offset :preemption-pending))))
@@ -781,10 +788,7 @@ only standalone raw entries, returning their verified byte bounds as a second va
              (pop :rbp)
              (ret))
            routines
-           top-code
-           code
-           builder-code
-           (literal-data)))))))
+           top-code))))))
 
 (defun compile-unit-to-object (forms pathname &rest keys)
   "Compile FORMS using the options of COMPILE-UNIT-TO-LAP, replace PATHNAME with the resulting

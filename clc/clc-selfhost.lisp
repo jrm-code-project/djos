@@ -211,8 +211,10 @@ and the second lowers it from there: between them RSP is above words still in us
   "A stack restore after a call (:SET-RSP) sets RSP in one instruction, through R11: an interrupt
 taken between two writes of RSP would push its frame over the words below the base (a special
 binding's record, pushed arguments).  Found when corpus specials saw a binding not undone."
-  (is (equal "((MOV :R11 (@ (+ :RBP -24))) (LEA :RSP (@ (+ :RBP :R11 -24))))"
-             (let ((*package* (find-package "DJOS-CLC"))) (prin1-to-string (djos-clc::resolve-pseudo '((:set-rsp 2 3)) 5)))))
+  (is (equal "((LEA :RSP (@ (+ :RBP -48))) (MOV :R11 (@ (+ :RBP -24))) (LEA :RSP (@ (+ :RBP :R11 -24))) (:LABEL :DONE))"
+             (let ((*package* (find-package "DJOS-CLC")) (*print-pretty* nil))
+               (prin1-to-string (djos-clc::%resolve-pseudo
+                                 (list '(:label :done) '(:set-rsp 2 3) '(:set-rsp nil 1)) 5)))))
   (is (rsp-raised-then-lowered '((mov :rsp (@ (+ :rbp -8))) (lea :rsp (@ (+ :rsp -16)))))
       "the check finds the old two-step restore")
   (let ((items (djos-clc:compile-unit-to-lap (append (runtime-forms) '((in-package "DJOS-CL-USER") (+ 1 2)))

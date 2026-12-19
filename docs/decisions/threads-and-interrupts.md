@@ -1688,8 +1688,10 @@ through reference counts, and files are read by range (D90), so a page cache nee
 and three kernel exports.
 
 **Decision.**
-- **A page cache in Lisp**, `*page-cache*`: (file key, page offset) to a frame of the pool that
-  the cache holds one reference to. It is per boot (`*boot-state*`), and bounded: when it holds
+- **A page cache in Lisp**, `*page-cache*`: (file key, file page number) to a frame of the pool that
+  the cache holds one reference to. Both the cache and the ELF loader hash page numbers, not
+  aligned byte addresses, because the bucket mask selects low bits. File I/O and VMA offsets
+  remain in bytes. The cache is per boot (`*boot-state*`), and bounded: when it holds
   `+page-cache-limit+` frames it lets go of all of them (the frames still mapped stay, by their
   own counts).
 - **Filling a page of a file mapping** (`fill-page`, a source that is an open file): a cached
@@ -1708,7 +1710,9 @@ and three kernel exports.
   file bytes (its file offset and address agree modulo 4096, as ELF requires) is not written at
   load: its mapping's source is the file, and it is filled on first touch through the cache. A
   page with `.bss` zeros or of two segments is written at load as before. A program given as
-  octets, not a file, is loaded as before.
+  octets, not a file, is loaded as before. Adjacent pages share one VMA when protections agree
+  and either both are already populated or both have the same file offset minus virtual address.
+  A page shared by segments takes the union of their permissions.
 - **Writes forget.** Every change of a file (`mount-call`'s `:store`, `:write-range`,
   `:truncate`, `:delete`, `:rename`, and the volume in memory's `store-file`) runs
   `*file-change-hooks*` first; the cache's forgets the file's frames and moves a generation, so

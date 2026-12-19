@@ -4,6 +4,43 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- LAP layout reuse (2026-12-19). LAP keeps fixed bytes on normalized entries and
+  patches resolved direct branches per site, retrying selection when they outgrow
+  their displacement. The 89-unit runtime build made 3,430,670 `build-instruction`
+  calls instead of 8,336,884. LAP passed 491 checks including cascading widening.
+  Single fresh SBCL runs with the same revised CLC, elapsed seconds and decimal GB
+  allocated before → after; all length-prefixed COFF streams byte-identical:
+  runtime 12.324 → 8.314 s (7.90 → 5.52 GB), 21 corpora 1.627 → 1.042 s
+  (1.08 → 0.67 GB), 62 Quicklisp units 8.429 → 6.039 s (4.85 → 3.32 GB),
+  string literals 1.249 → 1.024 s (0.67 → 0.51 GB). These are whole host
+  compilation times, not assembler-only timings. All 208 focused CLC checks
+  passed, including kernel and runtime byte comparisons, native compilation,
+  `genesis-disk-fixed-point` and `runtime-build-fixed-point`.
+
+- CLC allocation and literal lookup (2026-12-19). Indexed literal labels, reused
+  private instruction spines and immutable IR leaves, and streamed COFF symbols.
+  With LAP unchanged, single fresh SBCL builds of runtime, corpora and Quicklisp
+  allocated 8.25 → 7.90, 1.13 → 1.08 and 5.05 → 4.85 decimal GB respectively;
+  elapsed times were close to baseline. A vector of 6,000 distinct strings and
+  6,000 equal copies compiled in 1.607 → 1.249 s. All four object streams
+  matched the pre-change bytes with the gensym counter reset per workload.
+
+- Sequence scans and FIFO appends (2026-12-19). CLC-QEMU `corpora` (against SBCL),
+  `completion-ports`, `driver-failures`, `tcp-connections`, `tcp-server` and `network-threads`
+  passed 72 checks. Forward searches no longer copy their input; editing consumes ordered
+  match indices once. List writes advance a cursor. Vector `subseq` copies directly, and TCP
+  receive chunks and pending I/O requests use tail pointers under their existing locks.
+  Single-run microbenchmarks in a 2 GiB WHPX guest, guest TSC ticks before → after, with
+  a full GC before each timed section:
+  - 65,536 octets all equal to 7: 64 pairs of `(position 7 v)` and `(some #'plusp v)`
+    followed by `(find 7 v)`, 2,086,615,140 → 154,640 (four collections → zero).
+    `(count 7 v)` took 16,803,000 → 2,225,020; `(length (subseq v 1 65535))`
+    took 80,996,360 → 537,520.
+  - 4,096 ones in a list: removing the first 4,000 and taking the length took
+    229,216,540 → 277,840; filling with 42 and reading the last cell took 119,286,460 → 110,540.
+  - With a completion port's first operation waiting on a mutex, issuing 2,048 more requests
+    took 42,661,360 → 3,282,560 (one collection → zero). All 2,048 ran after release;
+    `gc-verify` returned zero on both boots.
 - Concurrent CFFI leases (D140, D141, 2026-12-18). On two CPUs, `cffi-cages`
   and `linux-library-cages` passed a two-caller barrier inside one DSO with
   distinct live stack addresses, string arguments and results. The freestanding

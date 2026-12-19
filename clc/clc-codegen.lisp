@@ -96,6 +96,8 @@
   "Constants collected for the unit's initialization code, newest slot first.")
 (defvar *unit-literals* nil
   "Alist of byte strings and LAP labels for literal data in this unit, newest entry first.")
+(defvar *literal-labels* nil
+  "Per-unit EQUAL index into *UNIT-LITERALS*, which retains first-use order for emission.")
 (defvar *label-counter* 0
   "Serial number incremented for each fresh LAP label, shared across the functions of a unit.")
 (defvar *unit-name* "U"
@@ -173,10 +175,10 @@ identity. A raw function cannot introduce a new constant because it lacks a clos
 
 (defun literal-label (string)
   "Return the data label for STRING, sharing one copy per unit among strings equal under STRING=."
-  (or (cdr (assoc string *unit-literals* :test #'string=))
+  (or (gethash string *literal-labels*)
       (let ((label (new-label "STR")))
         (push (cons string label) *unit-literals*)
-        label)))
+        (setf (gethash string *literal-labels*) label))))
 
 (defun cg-constant (x)
   "Emit a load of X's descriptor into RAX. Use an immediate, a tagged address for an embedded
@@ -310,25 +312,27 @@ If the thread's region is full, save both roots on the stack across the allocati
 ;;; Stack bases
 
 (defun set-rsp (base depth)
-  "Queue restoration of RSP to DEPTH words below BASE. RESOLVE-PSEUDO supplies the final frame size."
+  "Queue restoration of RSP to DEPTH words below BASE. %RESOLVE-PSEUDO supplies the final frame size."
   (emit `(:set-rsp ,base ,depth)))
 
-(defun resolve-pseudo (instructions nslots)
-  "Expand :SET-RSP forms using NSLOTS fixed frame words or a saved dynamic base. Compute the final
-address before changing RSP so an interrupt cannot overwrite live words during restoration."
+(defun %resolve-pseudo (reversed nslots)
+  "Expand :SET-RSP while restoring execution order. REVERSED must be EMIT's privately owned
+list in reverse order: its spine is consumed, but the instructions may be shared constants."
   ;; RSP moves in one instruction: never above the words pushed below the base, even for one
   ;; instruction, since an interrupt's frame lands right under RSP and would overwrite them
   ;; (binding records, pushed arguments).  R11 is never live across a :SET-RSP.
-  (mapcan (lambda (i)
-            "Return the replacement instructions for I, wrapping unchanged instructions in a list."
-            (if (and (consp i) (eq (first i) :set-rsp))
-                (destructuring-bind (base depth) (rest i)
-                  (if base
-                      (list `(mov :r11 ,(slot base))
-                            `(lea :rsp (@ (+ :rbp :r11 ,(* -8 depth)))))
-                      (list `(lea :rsp (@ (+ :rbp ,(* -8 (+ nslots depth))))))))
-                (list i)))
-          instructions))
+  (let next ((tail reversed) (code nil))
+    (if (endp tail)
+        code
+        (let ((instruction (car tail)) (remaining (cdr tail)))
+          (when (and (consp instruction) (eq (first instruction) :set-rsp))
+            (destructuring-bind (base depth) (rest instruction)
+              (if base
+                  (progn
+                    (push `(lea :rsp (@ (+ :rbp :r11 ,(* -8 depth)))) code)
+                    (rplaca tail `(mov :r11 ,(slot base))))
+                  (rplaca tail `(lea :rsp (@ (+ :rbp ,(* -8 (+ nslots depth)))))))))
+          (next remaining (rplacd tail code))))))
 
 (defun save-dynamic-base (slot)
   "Save RSP relative to RBP so a listener checkpoint can move the frame."

@@ -5,6 +5,25 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Page hashing and ELF mapping runs (D93, 2026-12-19). `tools/page-bench.lisp` on QEMU/WHPX,
+  2 GiB, three boots each of `e3130c0` and the optimized runtime. Medians in millions of guest
+  TSC ticks, before → after. Each phase starts after a full collection, outside the timing.
+  Cache fills retain the same frame for each key to exclude disk I/O; probes sample 1,024 hits.
+
+  | File span | Cache fill | Warm probes | Longest chain |
+  | --- | ---: | ---: | ---: |
+  | 4 MiB | 21.537 → 3.627 | 11.222 → 2.096 | 1,024 → 2 |
+  | 16 MiB | 318.183 → 14.112 | 47.350 → 2.065 | 4,096 → 2 |
+  | 32 MiB | 1,233.196 → 28.392 | 75.680 → 2.073 | 8,192 → 2 |
+  | 64 MiB | 3,128.981 → 57.453 | 77.047 → 2.184 | 8,192 → 2 |
+
+  Loading a 4 MiB demand-paged ELF segment took 68.267 → 3.112 and made 1,024 VMAs → 1.
+  For 4,096 successful lookups, 478.453 → 1.317 on that ELF and 246.366 → 111.419 with
+  1,024 disjoint VMAs on both versions. Both lookup batches went from two collections to none;
+  `gc-verify` returned zero on all six boots. CLC-QEMU `elf-mapping-runs`, `elf-program`,
+  `process-lifetime`, `shared-file-pages`, `cffi-cages`, `dynamic-programs`, `glibc-programs`
+  and `threads-and-signals` passed 80 checks, including split offsets, holes, overlapping
+  segments and cache invalidation.
 - Thread-safe hash tables (2026-12-15). `gethash`, `(setf gethash)`, `remhash`, `clrhash` and the `maphash` snapshot run under the recursive kernel lock (`with-table-lock` in hashtables.lisp; the table is type-checked first, since nothing may signal while the lock is held), so every table is synchronized and `:synchronized` is accepted and redundant. CLC-QEMU `hash-tables-smp` (four CPUs, one EQL and one EQUAL table) passes, as do `threads-smp`, `kernel-probes` and `corpora`.
 - Heap exhaustion (2026-12-15). The old generation's trigger is 2.5U per half (was 4U). After a major collection the heap is checked against a soft limit (4.125U: `heap-low` raised, `HEAP-EXHAUSTED` signalled at the next function entry via `:stack-limit` -1, error code 9) and a hard limit (5.44U: `arena exhausted` with old-generation byte counts, trigger and collection count). While `heap-low` is set every collection is full; large allocations may use the reserve above the trigger. CLC-QEMU `heap-exhausted`, `kernel-stops`, `stack-exhausted` (apply list 1.5M) pass; `m8-exit` fails here only on the environment's socket `Access is denied`.
 - Kernel LAP readability (2026-12-14). Named UART ports, UEFI service

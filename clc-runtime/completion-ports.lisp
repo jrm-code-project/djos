@@ -73,6 +73,7 @@
   (waiters '())                         ; waiting workers, the latest first
   (io-thread nil)                       ; the thread ISSUE-IO runs operations on, once made
   (io-requests '())                     ; operations for it, oldest first
+  (io-tail nil)                         ; last cons of IO-REQUESTS under IO-LOCK
   (io-lock (make-mutex :name "completion port requests") :read-only t)
   (io-word 0)                           ; the I/O thread's wake word, once made
   (io-current nil))                     ; the request the I/O thread is running
@@ -262,6 +263,7 @@ packet until its next call, the thread counts as one of the port's running worke
              (request (call-with-mutex lock
                         (lambda ()
                           (let ((requests (completion-port/io-requests port)))
+                            (unless (rest requests) (setf (completion-port/io-tail port) nil))
                             (setf (completion-port/io-requests port) (rest requests)
                                   (completion-port/io-current port) (first requests)))))))
         (cond
@@ -318,7 +320,11 @@ packet until its next call, the thread counts as one of the port's running worke
   (check-io-thread port)
   (call-with-mutex (completion-port/io-lock port)
     (lambda ()
-      (setf (completion-port/io-requests port) (append (completion-port/io-requests port) (list request)))
+      (let ((cell (list request)))
+        (if (completion-port/io-tail port)
+            (setf (cdr (completion-port/io-tail port)) cell)
+            (setf (completion-port/io-requests port) cell))
+        (setf (completion-port/io-tail port) cell))
       (when (eql (completion-port/io-word port) 0)
         (setf (completion-port/io-word port) (take-wake-word)))
       (unless (completion-port/io-thread port) (start-io-thread port))

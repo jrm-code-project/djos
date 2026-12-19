@@ -1,6 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Sequences (CLHS 17).  Most functions work on a list of the affected elements and rebuild a
-;;; sequence of the original kind; lists are handled directly where it matters.
+;;; Sequences (CLHS 17). Scan vectors by index and lists by their successive tails.
 
 (in-package "DJOS-SYSTEM")
 
@@ -157,14 +156,11 @@
 (defun subseq (s start &optional end)
   "Copy the elements of S from START up to but excluding END, defaulting to the active length."
   (if (listp s)
+      (seq-list s start end)
       (multiple-value-bind (start end) (bounds s start end)
-        (let ((result nil) (tail (nthcdr start s)))
-          (dotimes (i (- end start) (nreverse result)) (push (car tail) result) (setq tail (cdr tail)))))
-      (let ((elements (seq-list s start end)))
-        (if (array-header? s)
-            ;; a fresh simple vector of the same element type
-            (make-array (length elements) :element-type (array-element-type s) :initial-contents elements)
-            (sequence-like s elements)))))
+        (let ((n (- end start)) (type (array-element-type s)))
+          (replace (if (stringp s) (new-string n type) (make-array n :element-type type))
+                   s :start2 start :end2 end)))))
 
 (defun (setf subseq) (new s start &optional end)
   "Copy NEW into the selected range of S until either runs out, then return NEW."
@@ -198,11 +194,25 @@
                                    :format-control "~S is not a specific sequence type." :format-arguments (list type)))
   (sequence-result type (apply #'append (mapcar #'seq-list sequences))))
 
+(defun scan-one-sequence (function sequence mode)
+  "Walk a single sequence without building argument lists. SOME returns the first true
+primary value, EVERY stops on false, and MAP with result type NIL discards all values."
+  (let ((end (unless (listp sequence) (length sequence))))
+    (let next ((tail (unless end sequence)) (i 0))
+      (if (if end (= i end) (endp tail))
+          (eq mode :every)
+          (let ((value (funcall function (if end (row-major-aref sequence i) (car tail)))))
+            (cond ((and (eq mode :some) value) value)
+                  ((and (eq mode :every) (not value)) nil)
+                  (t (next (cdr tail) (1+ i)))))))))
+
 (defun map (type function sequence &rest more)
   "Apply FUNCTION to corresponding elements through the shortest input, collecting results as TYPE or discarding them for NIL."
-  (let* ((lists (mapcar #'seq-list (cons sequence more)))
-         (result (apply #'mapcar function lists)))
-    (if type (sequence-result type result) nil)))
+  (if (and (null type) (null more))
+      (scan-one-sequence function sequence :map)
+      (let* ((lists (mapcar #'seq-list (cons sequence more)))
+             (result (apply #'mapcar function lists)))
+        (if type (sequence-result type result) nil))))
 
 (defun map-into (target function &rest sequences)
   "Store successive results of FUNCTION up to TARGET's capacity or the shortest input and update any fill pointer."
@@ -210,10 +220,13 @@
          (n (if (and (vectorp target) (array-has-fill-pointer-p target))
                 (array-dimension target 0)
                 (length target))))
-    (let ((count 0))
+    (let ((count 0) (tail (and (listp target) target)))
       (dotimes (i n)
-        (when (some #'endp lists) (return))
-        (setelt-raw target i (apply function (mapcar #'car lists)))
+        (when (some-end? lists) (return))
+        (let ((value (apply function (mapcar #'car lists))))
+          (if tail
+              (progn (rplaca tail value) (setq tail (cdr tail)))
+              (setf (row-major-aref target i) value)))
         (setq count (+ count 1))
         (setq lists (mapcar #'cdr lists)))
       ;; a fill pointer ends up after the last element stored (CLHS MAP-INTO)
@@ -221,25 +234,25 @@
         (setf (fill-pointer target) count)))
     target))
 
-(defun setelt-raw (s i v)
-  "Store V at index I of S without restricting vector writes to the current active length."
-  (if (listp s) (rplaca (nthcdr i s) v) (setf (row-major-aref s i) v)))
-
 (defun some (predicate sequence &rest more)
   "Return the first non-NIL primary result of PREDICATE on corresponding elements, or NIL."
-  (let ((lists (mapcar #'seq-list (cons sequence more))))
-    (do () ((some-end? lists) nil)
-      (let ((v (apply predicate (mapcar #'car lists)))) (when v (return v)))
-      (setq lists (mapcar #'cdr lists)))))
+  (if (null more)
+      (scan-one-sequence predicate sequence :some)
+      (let ((lists (mapcar #'seq-list (cons sequence more))))
+        (do () ((some-end? lists) nil)
+          (let ((v (apply predicate (mapcar #'car lists)))) (when v (return v)))
+          (setq lists (mapcar #'cdr lists))))))
 (defun some-end? (lists)
   "Test whether any of the parallel input lists has been exhausted."
   (dolist (l lists nil) (when (endp l) (return t))))
 (defun every (predicate sequence &rest more)
   "Test whether PREDICATE holds for every tuple of corresponding elements through the shortest input."
-  (let ((lists (mapcar #'seq-list (cons sequence more))))
-    (do () ((some-end? lists) t)
-      (unless (apply predicate (mapcar #'car lists)) (return nil))
-      (setq lists (mapcar #'cdr lists)))))
+  (if (null more)
+      (scan-one-sequence predicate sequence :every)
+      (let ((lists (mapcar #'seq-list (cons sequence more))))
+        (do () ((some-end? lists) t)
+          (unless (apply predicate (mapcar #'car lists)) (return nil))
+          (setq lists (mapcar #'cdr lists))))))
 (defun notany (predicate sequence &rest more)
   "Test whether PREDICATE fails for every tuple of corresponding elements."
   (not (apply #'some predicate sequence more)))
@@ -257,31 +270,35 @@
                (dolist (x items acc)
                  (setq acc (if from-end (funcall function x acc) (funcall function acc x)))))))))
 
-;;; searching: the general engine returns the indices of the matching elements
+;;; Searching and selecting elements
 
-(defun matching-indices (predicate sequence start end key from-end count)
-  "Return matching indices in search order, stopping after COUNT successes when a limit is supplied."
-  (let* ((key (key-function key))
-         (elements (seq-list sequence start end))
-         (indices nil))
-    ;; the test sees the elements in the order the search goes: from the end with FROM-END
-    (if from-end
-        (let ((i (+ start (length elements) -1)))
-          (dolist (x (reverse elements))
-            (when (and count (>= (length indices) count)) (return))
-            (when (funcall predicate (funcall key x)) (push i indices))
-            (setq i (- i 1)))
-          (setq indices (nreverse indices)))
-        (let ((i start))
-          (dolist (x elements)
-            ;; the search stops at the COUNTth match: later elements are not seen
-            (when (and count (>= (length indices) count)) (return))
-            (when (funcall predicate (funcall key x)) (push i indices))
-            (setq i (+ i 1)))
-          (setq indices (nreverse indices))))
-    (when (and count (< count (length indices)))
-      (setq indices (subseq indices 0 (max count 0))))
-    indices))
+(defun scan-matches (predicate sequence start end key from-end mode &optional limit)
+  "Visit elements in predicate order. Return the first matching element or position, the
+count, or up to LIMIT matching indices in ascending order for a forward editing pass."
+  (let* ((key (and key (key-function key)))
+         (list? (listp sequence))
+         (octets (and (not list?) (%octet-data sequence)))
+         (end (unless (and list? (not from-end) (eql start 0) (null end))
+                (nth-value 1 (bounds sequence start end))))
+         (step (if from-end -1 1)))
+    (let next ((tail (and list? (if from-end
+                                    (nreverse (seq-list sequence start end))
+                                    (nthcdr start sequence))))
+               (i (if from-end (1- end) start)) (matches 0) (indices nil))
+      (if (or (and limit (>= matches limit))
+              (cond (from-end (< i start)) (end (>= i end)) (t (endp tail))))
+          (case mode
+            (:count matches)
+            (:indices (if from-end indices (nreverse indices))))
+          (let ((x (cond (list? (car tail))
+                         (octets (%octet-ref octets i))
+                         (t (row-major-aref sequence i)))))
+            (cond ((not (funcall predicate (if key (funcall key x) x)))
+                   (next (cdr tail) (+ i step) matches indices))
+                  ((eq mode :find) x)
+                  ((eq mode :position) i)
+                  (t (next (cdr tail) (+ i step) (1+ matches)
+                           (if (eq mode :indices) (cons i indices) indices)))))))))
 
 (defun item-predicate (item test test-not)
   "Build a unary predicate comparing ITEM with its argument using TEST or the complement of TEST-NOT."
@@ -289,8 +306,7 @@
 
 (defun find-if (predicate sequence &key key from-end (start 0) end)
   "Return the first element in search order whose key satisfies PREDICATE, or NIL."
-  (let ((indices (matching-indices predicate sequence start end key from-end 1)))
-    (if indices (elt sequence (car indices)) nil)))
+  (scan-matches predicate sequence start end key from-end :find))
 (defun find-if-not (predicate sequence &rest keys)
   "Return the first element in search order whose key fails PREDICATE, or NIL."
   (apply #'find-if (complement predicate) sequence keys))
@@ -300,7 +316,7 @@
 
 (defun position-if (predicate sequence &key key from-end (start 0) end)
   "Return the index of the first element in search order whose key satisfies PREDICATE, or NIL."
-  (car (matching-indices predicate sequence start end key from-end 1)))
+  (scan-matches predicate sequence start end key from-end :position))
 (defun position-if-not (predicate sequence &rest keys)
   "Return the index of the first element in search order whose key fails PREDICATE, or NIL."
   (apply #'position-if (complement predicate) sequence keys))
@@ -310,7 +326,7 @@
 
 (defun count-if (predicate sequence &key key from-end (start 0) end)
   "Count elements in the specified range whose keys satisfy PREDICATE."
-  (length (matching-indices predicate sequence start end key from-end nil)))
+  (scan-matches predicate sequence start end key from-end :count))
 (defun count-if-not (predicate sequence &rest keys)
   "Count elements in the specified range whose keys fail PREDICATE."
   (apply #'count-if (complement predicate) sequence keys))
@@ -320,12 +336,12 @@
 
 (defun remove-if (predicate sequence &key key from-end (start 0) end count)
   "Omit up to COUNT elements satisfying PREDICATE, choosing matches from the right with FROM-END."
-  (let ((indices (matching-indices predicate sequence start end key from-end count)) (i 0) (result nil))
+  (let ((indices (scan-matches predicate sequence start end key from-end :indices count)) (i 0) (result nil))
     (if (null indices)
         sequence
         (progn
-          (dolist (x (seq-list sequence))
-            (unless (member i indices) (push x result))
+          (dolist (x (if (listp sequence) sequence (seq-list sequence)))
+            (if (eql i (car indices)) (pop indices) (push x result))
             (setq i (+ i 1)))
           (sequence-like sequence (nreverse result))))))
 (defun remove-if-not (predicate sequence &rest keys)
@@ -346,9 +362,9 @@
 
 (defun substitute-if (new predicate sequence &key key from-end (start 0) end count)
   "Build a sequence with NEW in place of up to COUNT elements selected by PREDICATE."
-  (let ((indices (matching-indices predicate sequence start end key from-end count)) (i 0) (result nil))
-    (dolist (x (seq-list sequence))
-      (push (if (member i indices) new x) result)
+  (let ((indices (scan-matches predicate sequence start end key from-end :indices count)) (i 0) (result nil))
+    (dolist (x (if (listp sequence) sequence (seq-list sequence)))
+      (push (if (eql i (car indices)) (progn (pop indices) new) x) result)
       (setq i (+ i 1)))
     (sequence-like sequence (nreverse result))))
 (defun substitute-if-not (new predicate sequence &rest keys)
@@ -359,8 +375,15 @@
   (substitute-if new (item-predicate old test test-not) sequence :key key :from-end from-end :start start :end end :count count))
 (defun nsubstitute-if (new predicate sequence &key key from-end (start 0) end count)
   "Replace elements selected by PREDICATE with NEW in place and return SEQUENCE."
-  (dolist (i (matching-indices predicate sequence start end key from-end count) sequence)
-    (setelt-raw sequence i new)))
+  (let ((indices (scan-matches predicate sequence start end key from-end :indices count)))
+    (if (listp sequence)
+        (let next ((tail sequence) (at 0) (remaining indices))
+          (when remaining
+            (let ((cell (nthcdr (- (car remaining) at) tail)))
+              (rplaca cell new)
+              (next cell (car remaining) (cdr remaining)))))
+        (dolist (i indices) (setf (row-major-aref sequence i) new))))
+  sequence)
 (defun nsubstitute-if-not (new predicate sequence &rest keys)
   "Store NEW in place of selected elements failing PREDICATE and return SEQUENCE."
   (apply #'nsubstitute-if new (complement predicate) sequence keys))
@@ -374,7 +397,7 @@
          (all (seq-list sequence))
          (before (subseq all 0 start))
          (middle (seq-list sequence start end))
-         (after (nthcdr (length (append before middle)) all))
+         (after (nthcdr (+ start (length middle)) all))
          (kept nil))
     (if from-end
         (dolist (x middle) (unless (member (funcall key x) kept :key key :test test) (push x kept)))
@@ -388,7 +411,13 @@
 (defun fill (sequence item &key (start 0) end)
   "Set every element from START below END to ITEM and return SEQUENCE."
   (multiple-value-bind (start end) (bounds sequence start end)
-    (do ((i start (+ i 1))) ((>= i end) sequence) (setelt-raw sequence i item))))
+    (if (listp sequence)
+        (let next ((tail (nthcdr start sequence)) (i start))
+          (when (< i end)
+            (rplaca tail item)
+            (next (cdr tail) (1+ i))))
+        (dotimes (i (- end start)) (setf (row-major-aref sequence (+ start i)) item)))
+    sequence))
 
 (defun replace (target source &key (start1 0) end1 (start2 0) end2)
   "Copy between the selected ranges until either ends, preserving source values on self-overlap. Return TARGET."
@@ -417,9 +446,16 @@
                   (t (dotimes (k n) (setf (aref target (+ start1 k)) (aref source (+ start2 k))))))
             target)))
       (multiple-value-bind (start1 end1) (bounds target start1 end1)
-        (let ((items (seq-list source start2 end2)))
-          (do ((i start1 (+ i 1))) ((or (>= i end1) (null items)) target)
-            (setelt-raw target i (pop items)))))))
+        (multiple-value-bind (start2 end2) (bounds source start2 end2)
+          (let* ((n (min (- end1 start1) (- end2 start2)))
+                 (items (seq-list source start2 (+ start2 n))))
+            (if (listp target)
+                (let next ((tail (nthcdr start1 target)) (rest items))
+                  (when rest
+                    (rplaca tail (car rest))
+                    (next (cdr tail) (cdr rest))))
+                (dotimes (i n) (setf (row-major-aref target (+ start1 i)) (pop items))))
+            target)))))
 
 (defun mismatch (s1 s2 &key from-end test test-not key (start1 0) end1 (start2 0) end2)
   "Return the first differing index in S1, or the end of the unmatched prefix with FROM-END. Return NIL on equality."

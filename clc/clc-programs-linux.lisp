@@ -182,6 +182,41 @@ and that no system call failed."
     (is (not lacks) "~A" (and lacks (subseq output lacks (min (length output) (+ lacks 200))))))
   (is (search "DJOS: compiled code returned" output)))
 
+(test elf-mapping-runs
+  "Contiguous ELF file pages coalesce, but holes, file discontinuities, permissions and
+overlapping segments remain distinct. Splitting a run preserves the remaining file offsets."
+  (let* ((page (make-array 4096 :element-type '(unsigned-byte 8) :initial-element 0))
+         (elf (djos-elf-image:elf-executable
+               (list (djos-elf-image:elf-segment #x400000 (concatenate 'vector page page page))
+                     (djos-elf-image:elf-segment #x407000 page)
+                     (djos-elf-image:elf-segment #x403000 page)
+                     (djos-elf-image:elf-segment #x404000 page :flags 4)
+                     (djos-elf-image:elf-segment #x405000 page :flags 4)
+                     (djos-elf-image:elf-segment #x405100 #(1) :flags 6))
+               #x400000))
+         (output
+           (boot-split
+            '((in-package "DJOS-CL-USER")
+              (djos-system::load-warm-modules :verbose nil)
+              (let* ((bytes (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/runs")))
+                     (space (djos-system::address-space-create))
+                     (p (djos-system::make-process space "/runs" nil nil nil)))
+                (setf (djos-system::process/maps p) (nth-value 4 (djos-system::elf-load space bytes 0 "/runs")))
+                (format t "~&RUNS ~D~%" (length (djos-system::process/maps p)))
+                (format t "~&GAP ~S~%" (djos-system::sys-mprotect p #x400000 #x8000 1))
+                (format t "~&SPLIT ~S~%" (djos-system::sys-mprotect p #x401000 4096 1))
+                (dolist (a '(#x400fff #x401000 #x402000 #x403000 #x404000 #x405000 #x406000 #x407000))
+                  (let ((v (djos-system::vma-at p a)))
+                    (format t "~&PAGE ~D ~S ~S~%" (ash (- a #x400000) -12)
+                            (and v (djos-system::vma/protection v))
+                            (and v (djos-system::vma/source v) (djos-system::vma/offset v)))))
+                (djos-system::%address-space-free space)))
+            :extra-files (list (cons "/runs" elf)))))
+    (dolist (line '("RUNS 5" "GAP -12" "SPLIT 0" "PAGE 0 5 4096" "PAGE 1 1 8192"
+                    "PAGE 2 5 12288" "PAGE 3 5 20480" "PAGE 4 1 24576" "PAGE 5 3 NIL"
+                    "PAGE 6 NIL NIL" "PAGE 7 5 16384"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 650)))))))
+
 (test shared-file-pages
   "Processes share the pages of the files they map and of the programs they run (D93): Ubuntu's
 bash, whose loader maps libc and libtinfo from their files, runs three times.  The first run fills the page cache; the second

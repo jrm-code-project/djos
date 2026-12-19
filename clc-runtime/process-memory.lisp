@@ -108,9 +108,16 @@ from SOURCE starting at byte OFFSET, or start zero-filled when SOURCE is NIL."
   "Round N up to a multiple of the hardware page size."
   (* #.djos-constants:+hw-page-bytes+ (ceiling n #.djos-constants:+hw-page-bytes+)))
 
+(defun overlapping-mapping (maps start end)
+  "Return the first mapping intersecting [START, END) without copying the map list."
+  (let next ((tail maps))
+    (when tail
+      (let ((v (car tail)))
+        (if (and (< (vma/start v) end) (< start (vma/end v))) v (next (cdr tail)))))))
+
 (defun vma-at (process address)
   "Return the mapping in PROCESS containing ADDRESS, or NIL for a gap."
-  (find-if (lambda (v) (and (<= (vma/start v) address) (< address (vma/end v)))) (process/maps process)))
+  (overlapping-mapping (process/maps process) address (1+ address)))
 
 (defun vma-remove (process start end)
   "Takes [START, END) out of PROCESS's mappings, splitting those that straddle it."
@@ -208,19 +215,27 @@ where it began leave these aside."
   (+ *page-cache-count* (if *fill-space* 4 0)))
 
 (defconstant +page-cache-limit+ 16384 "The frames the page cache holds at most: 64 MiB.")
-(defvar *page-cache* nil "File key -> a hash table of page offset -> frame; NIL until first used.")
+(defvar *page-cache* nil "File key -> a hash table of file page number -> frame; NIL until first used.")
 (defvar *page-cache-count* 0 "The frames *PAGE-CACHE* holds.")
 (defvar *page-cache-hits* 0 "The pages filled from the cache.")
 (defvar *page-cache-generation* 0 "Moved by every change of a file: a fill that began before does not add.")
 (defvar *page-cache-lock* (make-mutex :name "page cache")
   "Mutex protecting cached frame references, cache counters and the file change generation.")
 
+(defun page-number (address)
+  "Index a page by number, not its byte address: hash buckets use the low bits."
+  (ash address #.(- djos-constants:+hw-page-shift+)))
+
+(defun file-page-key (offset)
+  "Use page numbers for aligned file offsets and keep any unaligned byte ranges distinct."
+  (if (zerop (logand offset #.djos-constants:+hw-page-mask+)) (page-number offset) (lognot offset)))
+
 (defun page-cache-lookup (key offset)
   "The cached frame of file KEY's page at OFFSET, or NIL; and the cache's generation."
   (call-with-mutex *page-cache-lock*
                    (lambda ()
                      (let ((pages (and *page-cache* (gethash key *page-cache*))))
-                       (values (and pages (gethash offset pages)) *page-cache-generation*)))))
+                       (values (and pages (gethash (file-page-key offset) pages)) *page-cache-generation*)))))
 
 (defun page-cache-add (key offset frame generation)
   "Records FRAME, of which the cache now holds a count, as file KEY's page at OFFSET, unless the
@@ -238,10 +253,11 @@ file changed since GENERATION or the page is there already: then the count goes 
          (clrhash *page-cache*)
          (setq *page-cache-count* 0))
        (when (= generation *page-cache-generation*)
-         (let ((pages (or (gethash key *page-cache*)
+         (let ((index (file-page-key offset))
+               (pages (or (gethash key *page-cache*)
                           (setf (gethash key *page-cache*) (make-hash-table)))))
-           (unless (gethash offset pages)
-             (setf (gethash offset pages) frame)
+           (unless (gethash index pages)
+             (setf (gethash index pages) frame)
              (incf *page-cache-count*)
              (setq keep t))))))
     (unless keep (push frame release))
@@ -293,6 +309,25 @@ file's bytes there, which the cache then keeps too; mapped read-only and copy-on
 (defconstant +program-base+ #x555555554000 "Where an ET_DYN program's lowest page goes (D88).")
 (defconstant +interpreter-base+ #x7FFFF7000000 "Where a program's interpreter's lowest page goes (D88).")
 
+(defun elf-mappings (space pages source)
+  "Emit each maximal run of equal (protection . file displacement) entries once, independent
+of hash iteration order. NIL displacement denotes pages already populated in SPACE."
+  (let ((maps nil))
+    (maphash
+     (lambda (index entry)
+       (unless (equal entry (gethash (1- index) pages))
+         (let* ((start (ash index #.djos-constants:+hw-page-shift+))
+                (end (let next ((i (1+ index)))
+                       (if (equal entry (gethash i pages))
+                           (next (1+ i))
+                           (ash i #.djos-constants:+hw-page-shift+))))
+                (protection (car entry)) (delta (cdr entry)))
+           (unless (or delta (= protection 7))
+             (protect-pages space start end protection))
+           (push (make-vma start end protection (and delta source) (if delta (+ start delta) 0)) maps))))
+     pages)
+    maps))
+
 (defun elf-load (space bytes &optional (base +program-base+) key)
   "Maps the PT_LOAD segments of the ELF executable BYTES into SPACE: an ET_EXEC file where it says,
 an ET_DYN file with its lowest page at BASE (D88).  Returns its entry point, the ring-3 address of
@@ -311,7 +346,7 @@ it is filled on first touch through the page cache (D93)."
   (let* ((dynamic (= (u16 bytes 16) +et-dyn+))
          (phoff (u64 bytes 32)) (phentsize (u16 bytes 54)) (phnum (u16 bytes 56))
          (headers '()) (low nil) (phdr nil) (top 0) (interp nil) (exec-stack t)
-         (pages (make-hash-table)))      ; page -> the union of its segments' protections
+         (pages (make-hash-table)))      ; page number -> (protection . file displacement or NIL)
     (when (> (+ phoff (* phnum phentsize)) (length bytes))
       (error "The program headers lie outside the file."))
     (dotimes (i phnum)
@@ -337,8 +372,6 @@ it is filled on first touch through the page cache (D93)."
         (when (> memsz (* 1024 1024 1024 64)) (error "A segment of the program is too large."))))
     (unless low (error "The program has no segment to load."))
     (let ((bias (if dynamic (- base low) 0))
-          (segments (make-hash-table))  ; page -> how many segments it is in
-          (lazy (make-hash-table))      ; page -> its file offset, for a page filled on first touch
           (source (and key (make-open-file key (length bytes)))))
       (dolist (h headers)
         (destructuring-bind (type flags offset vaddr filesz memsz) h
@@ -349,16 +382,20 @@ it is filled on first touch through the page cache (D93)."
                 (error "A segment of the program is malformed."))
               (setq top (max top (+ vaddr memsz)))
               ;; p_flags as a mapping's protection bits: read 1, write 2, execute 4
-              (let ((protection (logior (if (logtest flags +pf-r+) 1 0) (if (logtest flags +pf-w+) 2 0)
-                                        (if (logtest flags +pf-x+) 4 0))))
+              (let* ((protection (logior (if (logtest flags +pf-r+) 1 0) (if (logtest flags +pf-w+) 2 0)
+                                         (if (logtest flags +pf-x+) 4 0)))
+                     (eager (cons protection nil))
+                     (delta (- offset vaddr))
+                     (lazy (and source (zerop (logand delta #.djos-constants:+hw-page-mask+))
+                                (cons protection delta))))
                 (do ((page (logandc2 vaddr #.djos-constants:+hw-page-mask+) (+ page #.djos-constants:+hw-page-bytes+)))
                     ((>= page (+ vaddr memsz)))
-                  (setf (gethash page pages) (logior protection (gethash page pages 0)))
-                  (incf (gethash page segments 0))
-                  (when (and source (= (logand (- offset vaddr) #.djos-constants:+hw-page-mask+) 0)
-                             (<= vaddr page) (<= (+ page #.djos-constants:+hw-page-bytes+) (+ vaddr filesz)))
-                    (setf (gethash page lazy) (+ offset (- page vaddr))))))))))
-      (maphash (lambda (page n) (when (> n 1) (remhash page lazy))) segments)
+                  (let* ((index (page-number page)) (old (gethash index pages)))
+                    (setf (gethash index pages)
+                          (cond (old (cons (logior protection (car old)) nil))
+                                ((and lazy (<= vaddr page)
+                                      (<= (+ page #.djos-constants:+hw-page-bytes+) (+ vaddr filesz))) lazy)
+                                (t eager))))))))))
       ;; the other pages now: zeroed, so the part beyond the file's bytes (.bss) reads 0
       (dolist (h headers)
         (destructuring-bind (type flags offset vaddr filesz memsz) h
@@ -367,7 +404,7 @@ it is filled on first touch through the page cache (D93)."
             (let ((vaddr (+ vaddr bias)))
               (do ((page (logandc2 vaddr #.djos-constants:+hw-page-mask+) (+ page #.djos-constants:+hw-page-bytes+)))
                   ((>= page (+ vaddr memsz)))
-                (unless (gethash page lazy)
+                (unless (cdr (gethash (page-number page) pages))
                   (when (and (eql 0 (%user-query space page)) (eql 0 (%user-map space page)))
                     (error "No memory left for the program."))
                   (let ((from (max vaddr page)) (to (min (+ vaddr filesz) (+ page #.djos-constants:+hw-page-bytes+))))
@@ -375,17 +412,8 @@ it is filled on first touch through the page cache (D93)."
                                (not (user-write space from bytes :start (+ offset (- from vaddr))
                                                                   :end (+ offset (- to vaddr)))))
                       (error "A segment of the program cannot be written.")))))))))
-      ;; the protections once every segment is written; one mapping per page
-      (let ((maps '()))
-        (maphash (lambda (page protection)
-                   (let ((at (gethash page lazy)))
-                     (if at
-                         (push (make-vma page (+ page #.djos-constants:+hw-page-bytes+) protection source at) maps)
-                         (progn
-                           (unless (= protection 7) (protect-pages space page (+ page #.djos-constants:+hw-page-bytes+) protection))
-                           (push (make-vma page (+ page #.djos-constants:+hw-page-bytes+) protection) maps)))))
-                 pages)
-        (values (+ (u64 bytes 24) bias) (if phdr (+ phdr bias) 0) phnum top maps interp exec-stack bias)))))
+      (values (+ (u64 bytes 24) bias) (if phdr (+ phdr bias) 0) phnum top
+              (elf-mappings space pages source) interp exec-stack bias))))
 
 (defconstant +stack-top+ #x7FFFFFFFF000 "The top of a program's stack (ring 3).")
 (defconstant +stack-bytes+ (* 8 1024 1024) "The size of a program's stack mapping (RLIMIT_STACK's usual).")
