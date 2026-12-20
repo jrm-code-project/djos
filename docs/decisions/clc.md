@@ -501,10 +501,22 @@ so no handler ever saw the stack of the error.
     the last byte of the call to select the scope. It follows shared
     value cells, skips optimized-away locals and never guesses at the
     layout of raw code or older units.
+- **Frame transfers.** `:restart` re-enters the selected closure with the
+  original argument words. `:return form` (`:r form`) evaluates in the
+  debugger and returns all values directly to the selected call's caller.
+  The target must be on the listener thread inside the listener boundary.
+  `DBG1` kind 0, index 3 identifies the saved entry interrupt mask at
+  `[RBP-32]`; old kind-0 index-0 frames remain inspectable, not resumable.
+  Raw and restricted functions do not advertise a frame.
+  `%debug-frame-exit` passes the aligned frame pointer in R8 with bit 1
+  set (bit 2 requests restart). `clc-unwind` removes entries below that
+  boundary, running the same cleanups as for a throw. At the boundary it
+  unbinds younger special bindings, re-arms the stack limit and restores
+  the entry mask. Returning uses the normal multiple-value convention;
+  restarting reuses the original return address, closure and argument count.
+  Neither operation needs a catch record at each call.
 
 **Not done.**
-- Returning from a frame (`:r`) would need the frame's unwinding (special bindings,
-  `unwind-protect`) without a catch point. The debugger says so when asked.
 - Lambdas are named after the global function whose code precedes theirs, and frames replaced by
   tail calls (D46) do not appear.
 - Code the listener evaluates is interpreted (`compile` is the identity), so its frames are the
@@ -586,3 +598,29 @@ every adapter. Only a normal-return observer needs to collect and replay
 values. A previously captured ordinary function does not follow its name,
 but a captured generic function follows changes to its discriminator.
 RUNTIME.md section 5 specifies ordering, replacement and removal.
+
+## D146. Stack-copy continuations
+
+`call/cc` captures the caller by copying TLS and the live stack from the
+capture helper's frame pointer to the thread's stack top. A simple vector
+keeps the descriptors visible to the moving collector; the copy dirties
+every destination card. Invocation restores a fresh working copy at the
+same addresses, so frame links, binding records and exit targets need no
+relocation. Only the original thread can invoke it. Kernel-lock sections,
+alien stacks and ring-3 threads are excluded.
+
+`dynamic-wind` uses the unused tag word of a kind-2 `unwind-protect`
+record for an identity containing the entry thunk. Ordinary protections
+get an identity on first capture and have no entry action. Comparing the
+outermost records first distinguishes a shared extent from a later use of
+the same stack address. CLC unwinds to the last shared protection, running
+departing cleanups under D39, then installs the saved stack and TLS while
+pseudo-atomic. A replacement exit from a cleanup supersedes the transfer.
+
+On the working copy, suspend inner bindings by exchanging their saved
+values with their TLS cells. Expose only the outer exit and binding chains
+to each entry thunk, outermost first, with its saved interrupt mask. Thus
+an exit from a thunk cannot run the corresponding cleanup prematurely.
+Reverse the exchanges on the way back in, restore the capture mask and
+deliver the invocation's arguments as multiple values. The original copy
+remains available for subsequent invocations.

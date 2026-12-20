@@ -4,6 +4,49 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Parallel futures (2026-12-20, D147). `futures` and `futures-smp`
+  passed six checks each. Four workers entered before any touch, three
+  more jobs waited and drained, nested touches completed and six readers
+  shared one result across major GC. Covered interrupted evaluation,
+  worker failure and interpreted forms. `threads-smp`, `thread-interrupts-smp`,
+  `amb`, `image-save-and-boot` and all 93 comparisons in
+  `runtime-build-fixed-point` passed.
+
+- Deferred futures (2026-12-20). QEMU `futures` passed five checks:
+  lazy execution, repeated multiple values, condition identity, zero
+  values and recursive touch rejection.
+
+- McCarthy's `amb` (2026-12-20). Five QEMU checks covered depth-first
+  enumeration including NIL, scoped and thread-local choices, retry after
+  major GC, interpreted search and exhaustion. `genesis-disk-listener`
+  passed 81 checks, including retry across prompts: `(list :amb (+ 40
+  (amb 1 2)))` produced `(:AMB 41)` then `(:AMB 42)` after `(amb)`.
+  `eval-arguments` now preserves partial argument lists across retries.
+  `continuations`, `threads` and `corpora` passed 15, 11 and 22 checks.
+
+- Stack-copy continuations (2026-12-20, D146). QEMU `continuations`
+  passed 15 checks: repeated invocation across major GC, zero and multiple
+  values, nested specials, sibling and shared winds, cleanup and entry
+  overrides, mutex re-entry, interrupt masks, interpreted calls and
+  thread and kernel-lock restrictions. Stack, thread, interrupt and
+  listener regressions passed, including 32 listener checkpoint checks.
+  `corpora` passed 22 checks in a fresh SBCL after a Windows host GC
+  failure in a combined run. `runtime-build-fixed-point` passed all 93
+  comparisons.
+
+- Debugger frame transfers (2026-12-20, D81). `genesis-disk-listener`
+  passed 78 checks. Returning 35 to the caller produced 42; restarting
+  a closure retained its capture and argument. A forced two-value return
+  ran cleanup once, restored the outer special binding and preserved
+  the caller's interrupt mask until `without-interrupts` ended. An unmapped
+  frame was rejected. `corpora`, stack, interrupt, IR and assembler checks
+  passed, as did all 93 comparisons in `runtime-build-fixed-point`.
+
+- Debugger layout (2026-12-20). `genesis-disk-listener` passed 73 checks
+  in QEMU, including nested condition headers, aligned restart reports,
+  grouped help and the selected frame marker. Empty locals are omitted
+  in the backtrace but explicit in `:v`.
+
 - Runtime object stores (2026-12-20). 72 calls on 68 lines now use
   `(setf (%object-ref ...) ...)`. The simple setter expands directly to
   `%object-set` even in the bootstrap layer. `kernel-probes` and `corpora`

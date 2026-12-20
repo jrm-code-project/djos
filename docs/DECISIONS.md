@@ -175,6 +175,8 @@ subject, or in a new file listed here.
 | D143 | Separate immobile code, first-touch dynamic memory and GC metadata from physical addresses. | [storage-and-images.md](decisions/storage-and-images.md#d143-canonical-heap) |
 | D144 | Pack large listener checkpoints without moving store pages. | [storage-and-images.md](decisions/storage-and-images.md#d144-packed-listener-checkpoints) |
 | D145 | Compress repeated checkpoint data and read older byte masks. | [storage-and-images.md](decisions/storage-and-images.md#d145-listener-checkpoint-compression) |
+| D146 | Multi-shot continuations copy the Lisp stack and TLS; dynamic-wind shares the unwind chain. | [clc.md](decisions/clc.md#d146-stack-copy-continuations) |
+| D147 | Deferred and parallel futures share one result; touching threads can claim queued work. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d147-futures) |
 
 ## 3. Retained decisions
 

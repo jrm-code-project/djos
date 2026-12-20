@@ -258,12 +258,26 @@ The test suites follow the same rule. `run-tests.lisp --accel NAME` or
 ### 4.3 Using the listener
 
 **Errors and the debugger.** An unhandled error enters the debugger (DECISIONS.md D81). It shows
-the condition and numbered restarts, and prompts with `1] `; a nested error raises the number.
+the nesting level, condition type and thread above the error message. The number
+in the `1] ` prompt increases for nested errors.
 - Type a restart's number to invoke it. Only one `ABORT` is listed, `[ABORT] Return to the listener.`
   (it also leaves nested debugger levels), and it goes back to `CL-USER> `.
-- `:a` leaves the current level, and `:b` shows the backtrace.
+- `:a` leaves the current level. `:b` shows the backtrace, with `>` marking
+  the selected frame. Use `:frame n`, `:up` or `:down` to change frames and
+  `:v` to inspect arguments and locals, including empty bindings omitted from the trace.
+- `:restart` runs the selected call again with its original closure and arguments.
+  Side effects from the first attempt are not undone.
+- `:return form` (or `:r form`) evaluates the form in the debugger and sends
+  its values to the selected frame's caller. For example, after `:frame 3`,
+  `:return (values 42 t)` makes frame 3 return two values. The form does
+  not have access to the frame's lexical variables.
 - `:e` shows the condition again, and `:help` lists the commands.
 - Any other form is evaluated in the debugger.
+
+Both frame commands unwind through the selected call, running `unwind-protect`
+cleanups. They require a live compiled frame inside the listener. Raw frames
+and code built before frame transfers were supported can still appear in `:b`;
+recompile older functions to enable these commands.
 
 `(break)` enters the debugger with a `CONTINUE` restart.
 

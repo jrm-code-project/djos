@@ -134,9 +134,10 @@ use the global definition.")
                    (t (cadr entry)))))))
 
 (defun eval-arguments (forms env)
-  "Evaluate argument forms left to right and collect their primary values."
+  "Evaluate arguments left to right. A captured continuation can reuse
+the partial list, so reversing it must not change its links."
   (let ((values '()))
-    (dolist (f forms (nreverse values)) (push (eval-in-environment f env) values))))
+    (dolist (f forms (reverse values)) (push (eval-in-environment f env) values))))
 
 (defun eval-compound (form env)
   "Dispatch a compound form to its special operator, macro expander or function."

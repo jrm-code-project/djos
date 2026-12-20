@@ -123,6 +123,76 @@ chapters 5 and 6. The symbols are in the package `SB-MOP`, with SBCL's exports.
 | Finalizers and weak objects | GC.md 8; finalizers run in a dedicated system thread |
 | Profiling | statistical sampler over the timer interrupt, using the debug maps of section 5 |
 
+### Stack-copy continuations (D146)
+
+In `CL-USER`, `(call/cc receiver)` (also `call-with-current-continuation`)
+passes a function to `receiver`. If the receiver returns normally, its
+values are the result. Calling the function instead abandons the current
+computation and returns its arguments from the original `call/cc`, even
+if that call already returned. For example:
+
+```lisp
+(multiple-value-list
+ (call/cc (lambda (leave)
+            (funcall leave 17 25)
+            :unreachable)))             ; => (17 25)
+```
+
+The function can be called repeatedly on the capturing Lisp thread.
+Each invocation restores stack slots, special bindings and the interrupt
+mask, not global assignments or mutations to shared heap objects. Use
+`(dynamic-wind before body after)` with three zero-argument functions
+when a resource must be acquired again on re-entry. `after` runs from
+inner to outer on exit, `before` from outer to inner on entry. Neither
+runs for a shared extent. Ordinary `unwind-protect` runs cleanup on each
+exit but does not repeat setup on re-entry.
+
+### Nondeterministic choice
+
+`(amb value ...)` chooses the first value. `(amb)` rejects the current
+branch and resumes the most recent choice with an untried alternative.
+Search proceeds depth first, left to right. `nil` is an ordinary choice.
+When no alternatives remain, `(amb)` signals `amb-exhausted`.
+
+```lisp
+(with-amb
+  (let ((x (amb 1 2 3)) (y (amb 4 5)))
+    (unless (= (+ x y) 8) (amb))
+    (list x y)))                        ; => (3 5)
+```
+
+`with-amb` starts an independent search and discards its alternatives on
+exit. Without it, choices stay available on the same thread: enter
+`(+ 40 (amb 1 2))` at the listener for `41`, then `(amb)` for `42`.
+`amb` is a function, so arguments are evaluated before selection. To
+defer work, choose functions and call the selected one, for example
+`(funcall (amb (lambda () (amb)) (lambda () :ok)))`. Backtracking
+restores dynamic bindings but does not undo side effects.
+
+### Futures (D147)
+
+In `CL-USER`, `(future form ...)` schedules work immediately and returns
+a future. `(delay form ...)` waits for the first `touch` before starting.
+For an existing zero-argument function, use `(make-future thunk)` or
+`(make-future thunk :parallel nil)` respectively.
+
+```lisp
+(let ((left (future (values 17 25)))
+      (right (future (* 6 7))))
+  (multiple-value-bind (a b) (touch left)
+    (list (+ a b) (touch right))))       ; => (42 42)
+```
+
+`future?` recognizes a future. `future-ready?` reports completion without
+starting work. `touch` returns all the values, including zero values, or
+re-signals the saved condition. Repeated touches share the same result.
+Touching a non-future returns it unchanged.
+
+A worker or the first toucher can run the body. Capture inputs in lexical
+variables rather than relying on a particular thread's special bindings.
+A future cannot touch itself. Avoid cycles and do not wait for a future
+while holding a lock its body needs.
+
 ## 4. Errors, Out-of-Memory and Hardware Traps
 
 All hardware and runtime failures become conditions through one dispatch path:

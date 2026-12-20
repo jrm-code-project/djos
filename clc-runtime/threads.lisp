@@ -56,17 +56,20 @@
 (defvar *current-thread* (current-thread)
   "The initial thread globally, dynamically bound by each Lisp worker.")
 (defvar *main-thread* *current-thread*)
+(defvar *amb-failure* nil
+  "The current search's next alternative, or NIL when exhausted.")
 
 (defun initialize-main-thread ()
   "Replace the saved thread object after an image restore."
-  (setq *current-thread* (current-thread) *main-thread* *current-thread*))
+  (setq *current-thread* (current-thread) *main-thread* *current-thread*
+        *amb-failure* nil))
 (push 'initialize-main-thread *init-hooks*)
 
 (defun run-thread (thread arguments)
   "The body of every thread but thread 0: calls its function and records how that ended.  The kernel
 ends the thread when this returns."
   (handler-case
-      (let ((*current-thread* thread))
+      (let ((*current-thread* thread) (*amb-failure* nil))
         (setf (thread/results thread)
               (catch '%thread-destroyed
                 (call-with-interrupts
@@ -136,6 +139,165 @@ ends the thread when this returns."
 (defmacro with-interrupts (&body body)
   "Run BODY with interrupts enabled, even inside WITHOUT-INTERRUPTS."
   `(call-with-interrupts (lambda () ,@body)))
+
+;;; A protection entry's unused catch tag identifies one dynamic extent. Give
+;;; ordinary UNWIND-PROTECTs an identity lazily, only when capturing across them.
+(defun %mark-wind (entry before)
+  "Attach a fresh identity and entry thunk to the live protection record ENTRY."
+  (let ((marker (list before)))
+    (%lap ((:rax entry :raw) (:rcx marker)) nil (mov (@ (+ :rax 8)) :rcx))
+    marker))
+
+(defun %protect-with-entry (before)
+  "Register BEFORE for re-entry into the innermost active UNWIND-PROTECT.
+Call once, at the start of its protected form, before invoking user code."
+  (%mark-wind (%word (+ (%thread-block-address) #.(djos-constants:thread-offset :catch-block)))
+              before))
+
+(defun dynamic-wind (before body after)
+  "Run BEFORE on entry and AFTER on exit, including continuation transfers.
+Return all values of BODY. Neither hook is inside its own protected extent."
+  (funcall before)
+  (unwind-protect (progn (%protect-with-entry before) (funcall body))
+    (funcall after)))
+
+(defun %protection-chain (head capture)
+  "Walk this thread's live exit chain at HEAD, collecting protection entries
+as (address . identity) pairs outermost first. A reused address
+alone does not identify an extent, even when its cleanup code is identical."
+  (let next ((at head) (out nil))
+    (cond ((zerop at) out)
+          ((= (%mem-ref32 (+ at 40)) 4) ; CLC's tagged kind 2, excluding the mask
+           (let ((id (%stack-object (+ at 8))))
+             (next (%word at) (cons (cons at (if (and capture (eql id 0))
+                                                 (%mark-wind at nil) id)) out))))
+          (t (next (%word at) out)))))
+
+(defun wind-transition (source destination)
+  "Return the innermost common protection address and the new winds,
+innermost first. Ordinary cleanups have an identity but no entry hook."
+  (let split ((from source) (to destination) (common 0))
+    (if (and from to (eq (cdar from) (cdar to)) (= (caar from) (caar to)))
+        (split (cdr from) (cdr to) (caar to))
+        (values common (reverse (remove-if-not #'cadr to))))))
+
+(defun %swap-wind-binding (at)
+  "Exchange a live binding record's saved value with its TLS cell. The
+caller masks interrupts and crosses bindings in stack order, then in reverse."
+  (%lap ((:rax at :raw) (:rdx (%thread-block-address) :raw)) nil
+    (mov :rcx (@ (+ :rax 8)))
+    (mov :rcx (@ (+ :rcx #.(- djos-constants:+other-lowtag+))))
+    (shr :rcx 32)
+    (mov :r8 (@ (+ :rdx :rcx)))
+    (mov :r9 (@ :rax))
+    (mov (@ :rax) :r8)
+    (mov (@ (+ :rdx :rcx)) :r9)))
+
+(defun %enter-winds (winds)
+  "On the restored, masked stack, expose each BEFORE's outer dynamic
+environment. A throw from BEFORE must not run the unopened extent's AFTER."
+  (when winds
+    (let* ((at (caar winds)) (before (cadar winds))
+           (block (%thread-block-address))
+           (bp (+ block #.(djos-constants:thread-offset :binding-sp)))
+           (ep (+ block #.(djos-constants:thread-offset :catch-block)))
+           (bindings (%word bp)) (exits (%word ep)) (outer (%word (+ at 24))))
+      (let suspend ((p bindings) (pending nil))
+        (if (= p outer)
+            (progn
+              (%word-set bp outer)
+              (%word-set ep (%word at))
+              (%enter-winds (cdr winds))
+              (%interrupt-mask-set (%mem-ref32 (+ at 44)))
+              (funcall before)
+              (%interrupt-mask-up)
+              (dolist (record pending) (%swap-wind-binding record))
+              (%word-set bp bindings)
+              (%word-set ep exits))
+            (progn
+              (%swap-wind-binding p)
+              (suspend (%word (+ p 16)) (cons p pending))))))))
+
+(defun continuation-stack-available? (block)
+  "Do not copy native driver stacks, ring-3 state or a CPU's kernel-lock ownership."
+  (and (zerop (%word (+ block #.(djos-constants:thread-offset :foreign-sp))))
+       (zerop (%word (+ block #.(djos-constants:thread-offset :cr3))))
+       (zerop
+        (%lap ((:rcx block :raw) (:rdx (interrupt-state-address) :raw)) (:rax :raw)
+          (xor :eax :eax)
+          (mov :rdx (@ (+ :rdx #.(djos-constants:interrupt-offset :kernel-lock))))
+          (test :rdx :rdx) (je :available)
+          (cmp :rdx (@ (+ :rcx #.(djos-constants:thread-offset :cpu))))
+          (jne :available)
+          (mov :eax 1)
+          (:label :available)))))
+
+(defun continuation-site (receiver)
+  "Return a thunk for CALL/CC to invoke. Reinstalling this frame returns
+a different thunk to the same caller. The original snapshot is never mutated."
+  (unless (continuation-stack-available? (%thread-block-address))
+    (error "Cannot capture a continuation across a kernel or foreign boundary."))
+  (let* ((owner (current-thread)) (block (%thread-block-address))
+         (base (%frame-pointer)) (high (control-stack-high))
+         (bindings (%word (+ block #.(djos-constants:thread-offset :binding-sp))))
+         (exits (%word (+ block #.(djos-constants:thread-offset :catch-block))))
+         (winds (%protection-chain exits t)) (mask (%interrupt-mask))
+         (words (make-array (+ #.djos-constants:+tls-slots+ (ash (- high base) -3)))))
+    (%copy-continuation words base high)
+    (lambda ()
+      (funcall receiver
+               (lambda (&rest results)
+                 (unless (and (eq owner (current-thread)) (= high (control-stack-high)))
+                   (error "A continuation belongs to its capturing thread."))
+                 (unless (continuation-stack-available? block)
+                   (error "Cannot invoke a continuation across a kernel or foreign boundary."))
+                 (multiple-value-bind (common enter)
+                     (wind-transition
+                      (%protection-chain (%word (+ block #.(djos-constants:thread-offset :catch-block))) nil)
+                      winds)
+                   (%invoke-continuation
+                    (vector words high bindings exits
+                            (lambda ()
+                              (%enter-winds enter)
+                              (%interrupt-mask-set mask)
+                              (values-list results)))
+                    common)))))))
+
+(defun call-with-current-continuation (receiver)
+  "Pass RECEIVER a multi-shot continuation. Calling it on this thread
+returns its arguments as the values of this call, restoring dynamic bindings."
+  (funcall (continuation-site receiver)))
+
+(defun call/cc (receiver)
+  "Short name for CALL-WITH-CURRENT-CONTINUATION."
+  (call-with-current-continuation receiver))
+
+(define-condition amb-exhausted (error) ()
+  (:report (lambda (condition stream)
+             (declare (ignore condition))
+             (write-string "No more AMB choices." stream))))
+
+(defmacro with-amb (&body body)
+  "Search BODY independently, discarding untried choices on exit."
+  `(let ((*amb-failure* nil)) ,@body))
+
+(defun amb (&rest choices)
+  "Choose a value left to right. With no arguments resume the most recent
+untried alternative, or signal AMB-EXHAUSTED. Use WITH-AMB to bound a search."
+  (cond ((endp choices)
+         (if *amb-failure* (funcall *amb-failure*) (error 'amb-exhausted)))
+        ((endp (cdr choices)) (car choices))
+        (t
+         (let ((previous *amb-failure*))
+           ;; Pass the remaining choices through the continuation, not a
+           ;; stack cursor that would revert on each invocation.
+           (multiple-value-bind (resume remaining)
+               (call/cc (lambda (k) (values k choices)))
+             (setq *amb-failure*
+                   (if (cdr remaining)
+                       (lambda () (funcall resume resume (cdr remaining)))
+                       previous))
+             (car remaining))))))
 
 (defun %interrupt-queue (block)
   "Read the live block's tagged FIFO root with the kernel lock held."
@@ -262,7 +424,15 @@ the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
   (let retry ()
     (%interrupt-mask-up)
     (if (funcall try-acquire lock)
-        (unwind-protect (progn (%interrupt-mask-down) (funcall thunk))
+        (unwind-protect (progn
+                          (%protect-with-entry
+                           (lambda ()
+                             (let reacquire ()
+                               (unless (funcall try-acquire lock)
+                                 (thread-yield)
+                                 (reacquire)))))
+                          (%interrupt-mask-down)
+                          (funcall thunk))
           (funcall release lock))
         (progn
           (%interrupt-mask-down)
@@ -309,7 +479,105 @@ the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
   "Notify every waiter on QUEUE; CONDITION-NOTIFY has the same effect here."
   (condition-notify queue))
 
+(defstruct (future (:conc-name future/) (:predicate future?)
+                   (:constructor build-future (thunk)) (:copier nil))
+  "A single computation shared by all callers of TOUCH."
+  (mutex (make-mutex :name "Future") :read-only t)
+  (thunk nil)
+  (outcome nil))
+
+(defun future-ready? (future)
+  "True once FUTURE has finished, including failure."
+  (not (null (future/outcome future))))
+
+(defun %resolve-future (future)
+  "Run with FUTURE's mutex held. Never retry abandoned work or replace
+an already published result when a continuation re-enters the computation."
+  (or (future/outcome future)
+      (let ((result '(:aborted)))
+        (unwind-protect
+             (when (zerop (mutex/abandoned (future/mutex future)))
+               (setq result
+                     (handler-case
+                         (with-amb
+                           (cons :values (multiple-value-list (funcall (future/thunk future)))))
+                       (serious-condition (condition) (cons :error condition)))))
+          (setf (future/thunk future) nil)
+          (unless (future/outcome future)
+            (setf (future/outcome future) result)))
+        (future/outcome future))))
+
+(defun future-outcome (future &optional skip-busy)
+  "Compute once. Workers skip a queued job already claimed by a touching thread."
+  (let ((mutex (future/mutex future)))
+    (or (future/outcome future)
+        (when (and (not skip-busy) (holding-mutex? mutex))
+          (error "A future cannot touch itself."))
+        (call-with-mutex mutex (lambda () (%resolve-future future)) (and skip-busy 0)))))
+
+(defvar *future-lock* (make-mutex :name "Future dispatch"))
+(defvar *future-workers* nil)
+(defvar *future-incoming* nil)
+(defvar *future-pending* nil)
+
+(defun next-future ()
+  "Take the oldest job or retire atomically with respect to submissions."
+  (call-with-masked-mutex
+   *future-lock*
+   (lambda ()
+     (unless *future-pending*
+       (setq *future-pending* (nreverse *future-incoming*) *future-incoming* nil))
+     (or (pop *future-pending*)
+         (progn
+           (setq *future-workers* (delete (current-thread) *future-workers*))
+           nil)))))
+
+(defun run-futures ()
+  "Drain queued work without holding the dispatch mutex during evaluation."
+  (let next ()
+    (let ((job (next-future)))
+      (when job
+        (future-outcome job t)
+        (next)))))
+
+(defun make-future (thunk &key (parallel t))
+  "Schedule THUNK on a worker when possible. TOUCH can claim unstarted work
+itself, including nested dependencies when all workers are busy."
+  (let ((job (build-future thunk)))
+    (when (and parallel (thread-create-possible?))
+      (call-with-masked-mutex
+       *future-lock*
+       (lambda ()
+         (setq *future-workers* (delete-if #'thread-done? *future-workers*))
+         (when (< (length *future-workers*)
+                  (max 2 (interrupt-field #.(djos-constants:interrupt-offset :cpus-online))))
+           (let ((worker (ignore-errors (make-thread #'run-futures :name "Future worker"))))
+             (when worker (push worker *future-workers*))))
+         (when *future-workers* (push job *future-incoming*)))))
+    job))
+
+(defmacro future (&body body)
+  "Schedule BODY for parallel evaluation, retaining all its values."
+  `(make-future (lambda () ,@body)))
+
+(defmacro delay (&body body)
+  "Defer BODY until first touched, retaining all its values."
+  `(make-future (lambda () ,@body) :parallel nil))
+
+(defun touch (object)
+  "Return OBJECT unchanged unless it is a future; then return its values or re-signal its failure."
+  (if (future? object)
+      (destructuring-bind (status . result) (future-outcome object)
+        (case status
+          (:values (values-list result))
+          (:error (error result))
+          (:aborted (error "Future computation abandoned."))))
+      object))
+
 (import '(thread current-thread make-thread join-thread thread-yield thread-alive? thread/name
+          call-with-current-continuation call/cc dynamic-wind
+          amb with-amb amb-exhausted
+          future delay make-future future? future-ready? touch
           interrupt-thread destroy-thread check-interrupts without-interrupts with-interrupts
           mutex make-mutex grab-mutex release-mutex holding-mutex? call-with-mutex mutex/abandoned
           waitqueue make-waitqueue condition-wait condition-notify condition-broadcast)

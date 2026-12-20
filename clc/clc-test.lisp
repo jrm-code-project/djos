@@ -660,6 +660,174 @@ must tail-forward through both NEXT forms and the refreshed GF discriminator."
     (is (search "CLT (7 (42 8 7 NIL 99) 7)" output) "~A" output)
     (is (search "CLT-EVAL (T 17 99)" output) "~A" output)))
 
+(test continuations
+  "Copy live frames and TLS across collection and repeated invocation, crossing
+only distinct dynamic extents. Entry hooks see their own outer bindings."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (defvar *saved* nil)
+             (defvar *events* nil)
+             (defvar *scope* :global)
+             (defun note-wind (event) (push (list event *scope*) *events*))
+             (defun cc-inner ()
+               (let ((*scope* :middle))
+                 (djos-system::dynamic-wind
+                  (lambda () (note-wind :in))
+                  (lambda ()
+                    (let ((*scope* (list :local)))
+                      (unwind-protect
+                           (let ((args (multiple-value-list
+                                        (djos-system::call-with-current-continuation
+                                         (lambda (k) (setq *saved* k) (values :first nil))))))
+                             (format t "~&CC-VALUES ~S ~S~%" args *scope*)
+                             (setq *scope* :changed))
+                        (note-wind :plain))))
+                  (lambda () (note-wind :out)))))
+             (defvar *visits* 0)
+             (defun cc-outer ()
+               (let ((*scope* :outer))
+                 (djos-system::dynamic-wind
+                  (lambda () (note-wind :open)) #'cc-inner (lambda () (note-wind :close)))))
+             (cc-outer)
+             (format t "~&CC-WIND ~S~%" (reverse *events*))
+             (setq *events* nil)
+             (incf *visits*)
+             (when (< *visits* 3)
+               (djos-system::%gc 3)
+               (let ((*scope* :other))
+                 (unwind-protect
+                      (if (= *visits* 1) (funcall *saved* 17 25) (funcall *saved*))
+                   (note-wind :leave))))
+             (format t "~&CC-END ~S ~S ~S~%" *scope* (djos-system::%interrupt-mask)
+                     (djos-system::gc-verify))
+             (setq *events* nil)
+             (djos-system::dynamic-wind
+              (lambda () (note-wind :enter))
+              (lambda ()
+                (unwind-protect
+                     (format t "~&CC-ESCAPE ~S~%"
+                             (+ 1 (djos-system::call/cc (lambda (exit) (funcall exit 41) 0))))
+                  (note-wind :unwind)))
+              (lambda () (note-wind :exit)))
+             (format t "~&CC-COMMON ~S~%" (reverse *events*))
+             (format t "~&CC-THREAD ~S~%"
+                     (djos-system::join-thread
+                      (djos-system::make-thread
+                       (lambda () (handler-case (funcall *saved*) (error () :rejected))))))
+             (format t "~&CC-EVAL ~S~%"
+                     (eval (read-from-string "(call/cc (lambda (escape) (funcall escape :ok) :wrong))")))
+             (format t "~&CC-OVERRIDE ~S~%"
+                     (catch 'override
+                       (unwind-protect (funcall *saved* :wrong) (throw 'override :cleanup))))
+             (setq *events* nil *saved* nil)
+             (let ((answer
+                     (catch 'outside
+                       (djos-system::dynamic-wind
+                        (lambda () (note-wind :before) (when *saved* (throw 'outside :escaped)))
+                        (lambda ()
+                          (catch 'outside
+                            (djos-system::call/cc (lambda (k) (setq *saved* k) :initial))))
+                        (lambda () (note-wind :after))))))
+               (when (eq answer :initial) (funcall *saved* :wrong))
+               (format t "~&CC-HOOK ~S ~S~%" answer (reverse *events*)))
+             (format t "~&CC-KERNEL ~S~%"
+                     (handler-case
+                         (djos-system::%call-with-kernel-lock
+                          (lambda () (djos-system::call/cc (lambda (k) :wrong))))
+                       (error () :rejected)))
+             (setq *events* nil)
+             (defun cc-sibling (name)
+               (djos-system::dynamic-wind
+                (lambda () (push name *events*))
+                (lambda ()
+                  (if (eq name :left)
+                      (djos-system::call/cc (lambda (k) (setq *saved* k) :first))
+                      (funcall *saved* :again)))
+                (lambda () (push :out *events*))))
+             (djos-system::dynamic-wind
+              (lambda () (push :open *events*))
+              (lambda ()
+                (when (eq (cc-sibling :left) :first) (cc-sibling :right)))
+              (lambda () (push :close *events*)))
+             (format t "~&CC-SIBLING ~S~%" (reverse *events*))
+             (defvar *cc-lock* (djos-system::make-mutex))
+             (let ((answer
+                     (djos-system::call-with-mutex
+                      *cc-lock*
+                      (lambda ()
+                        (let ((value (djos-system::call/cc (lambda (k) (setq *saved* k) :first))))
+                          (list value (djos-system::holding-mutex? *cc-lock*)))))))
+               (when (eq (first answer) :first) (funcall *saved* :again))
+               (format t "~&CC-LOCK ~S ~S~%" answer (djos-system::holding-mutex? *cc-lock*)))
+             (format t "~&CC-MASK ~S ~S~%"
+                     (djos-system::without-interrupts
+                       (djos-system::call/cc
+                        (lambda (k) (djos-system::with-interrupts (funcall k))))
+                       (djos-system::%interrupt-mask))
+                     (djos-system::%interrupt-mask)))
+           :timeout 60)))
+    (flet ((has (text)
+             (is (search text output) "Missing ~S:~%~A" text (subseq output (max 0 (- (length output) 1500))))))
+      (has "CC-VALUES (:FIRST NIL) (:LOCAL)")
+      (has "CC-VALUES (17 25) (:LOCAL)")
+      (has "CC-VALUES NIL (:LOCAL)")
+      (has "CC-WIND ((:LEAVE :OTHER) (:OPEN :OUTER) (:IN :MIDDLE) (:PLAIN :CHANGED) (:OUT :MIDDLE) (:CLOSE :OUTER))")
+      (has "CC-END :GLOBAL 0 0")
+      (has "CC-ESCAPE 42")
+      (has "CC-COMMON ((:ENTER :GLOBAL) (:UNWIND :GLOBAL) (:EXIT :GLOBAL))")
+      (has "CC-THREAD :REJECTED")
+      (has "CC-EVAL :OK")
+      (has "CC-OVERRIDE :CLEANUP")
+      (has "CC-HOOK :ESCAPED ((:BEFORE :GLOBAL) (:AFTER :GLOBAL) (:BEFORE :GLOBAL))")
+      (has "CC-LOCK (:AGAIN T) NIL")
+      (has "CC-KERNEL :REJECTED")
+      (has "CC-SIBLING (:OPEN :LEFT :OUT :RIGHT :OUT :LEFT :OUT :CLOSE)")
+      (has "CC-MASK 1 0"))))
+
+(test amb
+  "Enumerate a search in depth-first order and retry across a GC, dynamic
+bindings and a nested search. Workers must not inherit the listener's choices."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (defvar *answers* nil)
+             (defvar *color* :outside)
+             (handler-case
+                 (djos-system::with-amb
+                   (let* ((*color* (apply #'djos-system::amb '(:red :blue)))
+                          (n (djos-system::amb nil 1 2)))
+                     (push (list *color* n) *answers*)
+                     (setq *color* :changed)
+                     (djos-system::amb)))
+               (djos-system::amb-exhausted ()
+                 (format t "~&AMB-ALL ~S ~S~%" (reverse *answers*) *color*)))
+             (let ((x (djos-system::amb 1 2)))
+               (when (= x 1)
+                 (djos-system::with-amb (djos-system::amb :unused :wrong))
+                 (format t "~&AMB-THREAD ~S~%"
+                         (djos-system::join-thread
+                          (djos-system::make-thread
+                           (lambda ()
+                             (handler-case (djos-system::amb)
+                               (djos-system::amb-exhausted () :empty))))))
+                 (djos-system::%gc 3)
+                 (djos-system::amb))
+               (format t "~&AMB-RETRY ~S~%" x))
+             (format t "~&AMB-EVAL ~S~%"
+                     (eval (read-from-string
+                            "(with-amb (let ((x (amb 1 2 3)) (y (amb 4 5)))
+                               (unless (= (+ x y) 8) (amb)) (list x y)))")))
+             (format t "~&AMB-END ~S~%"
+                     (handler-case (djos-system::amb)
+                       (djos-system::amb-exhausted () :empty))))
+           :timeout 60)))
+    (is (search "AMB-ALL ((:RED NIL) (:RED 1) (:RED 2) (:BLUE NIL) (:BLUE 1) (:BLUE 2)) :OUTSIDE" output))
+    (is (search "AMB-THREAD :EMPTY" output))
+    (is (search "AMB-RETRY 2" output))
+    (is (search "AMB-EVAL (3 5)" output))
+    (is (search "AMB-END :EMPTY" output))))
+
 (test named-let
   "Scheme's named LET, a DJOS extension: (LET NAME ((VAR INIT) ...) ...) and the macro NAMED-LET
 (in COMMON-LISP-USER), compiled and interpreted.  A call in tail position loops a million times in
@@ -1403,6 +1571,101 @@ own; a mutex keeps 4 x 3000 increments exact although the holder yields inside; 
 lists, vectors and boxed doubles through many collections while the others are preempted at
 arbitrary points, and every sum comes out right; an error or a stack overflow ends only its thread."
   (check-threads-output (boot-split *threads-forms* :timeout 600)))
+
+(test futures
+  "Deferred work runs once, retaining all values or the original condition."
+  (let ((output
+          (boot-split
+           '((let* ((calls 0)
+                    (f (djos-system::delay (incf calls) (values nil 42))))
+               (format t "~&F-DEFER ~S ~S~%" calls (djos-system::future-ready? f))
+               (format t "~&F-VALUES ~S ~S ~S ~S~%"
+                       (multiple-value-list (djos-system::touch f))
+                       (multiple-value-list (djos-system::touch f))
+                       calls (djos-system::future-ready? f)))
+             (let* ((problem (make-condition 'simple-error :format-control "future failure"))
+                    (f (djos-system::future (error problem))))
+               (flet ((failed? ()
+                        (handler-case (djos-system::touch f)
+                          (simple-error (c) (eq c problem)))))
+                 (format t "~&F-ERROR ~S ~S~%" (failed?) (failed?))))
+             (format t "~&F-EMPTY ~S ~S~%"
+                     (multiple-value-list (djos-system::touch (djos-system::future (values))))
+                     (djos-system::touch 17))
+             (let ((f nil))
+               (setq f (djos-system::delay (djos-system::touch f)))
+               (format t "~&F-SELF ~S~%"
+                       (handler-case (djos-system::touch f) (error () :rejected))))
+             (let ((f (djos-system::delay (throw 'escape :left))))
+               (format t "~&F-EXIT ~S ~S~%"
+                       (catch 'escape (djos-system::touch f))
+                       (handler-case (djos-system::touch f) (error () :aborted)))))
+           :timeout 60)))
+    (is (search "F-DEFER 0 NIL" output))
+    (is (search "F-VALUES (NIL 42) (NIL 42) 1 T" output))
+    (is (search "F-ERROR T T" output))
+    (is (search "F-EMPTY NIL 17" output))
+    (is (search "F-SELF :REJECTED" output))
+    (is (search "F-EXIT :LEFT :ABORTED" output))))
+
+(test futures-smp
+  "Four eager jobs must enter before any touch. Saturate the pool, touch nested
+work, and share a single computation between concurrent readers across GC."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (let* ((gate (djos-system::make-mutex))
+                    (entered nil)
+                    (release nil)
+                    (jobs (mapcar
+                           (lambda (n)
+                             (djos-system::future
+                               (djos-system::call-with-mutex
+                                gate (lambda () (push (djos-system::current-thread) entered)))
+                               (do () (release) (djos-system::thread-yield))
+                               (djos-system::touch (djos-system::future (* n n)))))
+                           '(1 2 3 4)))
+                    (backlog (mapcar (lambda (n) (djos-system::future (1+ n))) '(10 20 30))))
+               (do () ((= (length entered) 4)) (djos-system::thread-yield))
+               (format t "~&F-QUEUED ~S~%" (notany #'djos-system::future-ready? backlog))
+               (setq release t)
+               (do () ((every #'djos-system::future-ready? (append jobs backlog)))
+                 (djos-system::thread-yield))
+               (format t "~&F-DRAINED ~S~%" (mapcar #'djos-system::touch backlog))
+               (format t "~&F-WORKERS ~S ~S~%" (length (remove-duplicates entered))
+                       (mapcar #'djos-system::touch jobs)))
+             (let* ((calls 0)
+                    (release nil)
+                    (job (djos-system::future
+                           (incf calls)
+                           (do () (release) (djos-system::thread-yield))
+                           (values (list :shared) 42)))
+                    (readers (mapcar (lambda (n)
+                                       (djos-system::make-thread
+                                        (lambda ()
+                                          (multiple-value-bind (value answer) (djos-system::touch job)
+                                            (list value (+ n answer))))))
+                                     '(1 2 3 4 5 6))))
+               (djos-system::%gc 3)
+               (setq release t)
+               (let ((results (mapcar #'djos-system::join-thread readers)))
+                 (format t "~&F-SHARED ~S ~S ~S~%" calls
+                         (every (lambda (pair) (eq (first pair) (djos-system::touch job))) results)
+                         (mapcar #'second results))))
+             (let ((bad (djos-system::future (error "worker error"))))
+               (do () ((djos-system::future-ready? bad)) (djos-system::thread-yield))
+               (format t "~&F-FAILED ~S~%"
+                       (handler-case (djos-system::touch bad) (simple-error () :caught))))
+             (format t "~&F-EVAL ~S~%"
+                     (eval (read-from-string
+                            "(let ((f (future (+ 17 25)))) (list (future? f) (touch f) (touch (delay 7))))"))))
+           :timeout 60 :qemu-arguments '("-smp" "4"))))
+    (is (search "F-WORKERS 4 (1 4 9 16)" output))
+    (is (search "F-QUEUED T" output))
+    (is (search "F-DRAINED (11 21 31)" output))
+    (is (search "F-SHARED 1 T (43 44 45 46 47 48)" output))
+    (is (search "F-FAILED :CAUGHT" output))
+    (is (search "F-EVAL (T 42 7)" output))))
 
 (test thread-interrupts
   "INTERRUPT-THREAD is asynchronous (D135): the target runs the function wherever it is outside

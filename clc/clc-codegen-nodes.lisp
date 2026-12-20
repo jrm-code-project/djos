@@ -613,11 +613,13 @@ values. Compile the body relative to the resulting RSP, then restore the old cha
   "Return complete LAP for analyzed FN, resolving stack adjustments after the body has allocated
 its slots. Raw functions export their labels and need no constants vector. Restricted code also
 omits stack and arity checks and relies on the caller to exclude preemption and collection."
-  (let* ((*fn* fn) (*code* '()) (*depth* 0) (*base* nil) (*unwind-entries* '()) (*nslots* 3)
+  (let* ((*fn* fn) (*code* '()) (*depth* 0) (*base* nil) (*unwind-entries* '())
          (body-start (new-label "BODY"))
-         (end (unless (or *restricted-code* (fn/raw fn)) (new-label "FEND"))))
+         (end (unless (or *restricted-code* (fn/raw fn)) (new-label "FEND")))
+         (*nslots* (if end 4 3)))
     (when end
-      (frame-record body-start end 0 0 nil)
+      ;; A kind-0 record with index 3 advertises the saved entry mask in slot 3.
+      (frame-record body-start end 0 3 nil)
       (multiple-value-bind (required optional) (parse-lambda-list (fn/lambda-list fn))
         (let ((index -1))
           (dolist (name (append required (mapcar #'first optional)))
@@ -640,8 +642,11 @@ omits stack and arity checks and relies on the caller to exclude preemption and 
         (sub :rsp ,(* 8 nslots))
         (mov ,(slot 0) :rax)
         (mov ,(slot 1) :rcx)
+        ,@(when end
+            `((mov :r8d ,(thread-operand +interrupt-mask-offset+))
+              (mov ,(slot 3) :r8)))
         ,@(let ((stores '()))
-            (do ((k 2 (1+ k))) ((>= k nslots) (nreverse stores))
+            (do ((k (if end 4 2) (1+ k))) ((>= k nslots) (nreverse stores))
               (push `(mov :qword ,(slot k) 0) stores)))
         ,@(unless (fn/raw fn)
             `((mov :r8 (@ (+ :rax ,(fun-element-offset 1))))

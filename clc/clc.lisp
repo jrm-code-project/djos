@@ -28,7 +28,8 @@
 ;;;
 ;;; A function object is a closure: header, length, raw entry, the unit's constant vector, then the
 ;;; closed-over values (or value cells, for variables that are both closed over and assigned).
-;;; Frame: [RBP-8] the closure, [RBP-16] the argument count, [RBP-24] the constant vector, then
+;;; Frame: [RBP-8] the closure, [RBP-16] the argument count, [RBP-24] the constant vector,
+;;; [RBP-32] the entry interrupt mask for debuggable functions, then
 ;;; variable and temporary slots, all tagged (zeroed at entry, so the collector's stack scan is safe).
 
 (defpackage "DJOS-CLC"

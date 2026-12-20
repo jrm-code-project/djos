@@ -433,27 +433,52 @@ kernel lock: the kernel cannot park a thread that owns it."
   (emit '(mov :rax :rbp) '(shl :rax 1))
   (single ctx))
 
+(defprim djos-system::%debug-frame-exit (3) (args ctx)
+  "The caller must supply a live, verified CLC frame on this thread, a restart
+flag and a proper list of return values. Aligned unwind entries leave bits 1
+and 2 free for a frame target and a restart request respectively."
+  (cg (first args) :value)
+  (push-rax)
+  (cg (second args) :value)
+  (push-rax)
+  (cg-prim 'djos-system::%values-list (cddr args) :mv)
+  (pop-reg :r9)
+  (pop-reg :r8)
+  (let ((go-frame (new-label "FRAMEEXIT")))
+    (emit '(sar :r8 1) '(add :r8 2)
+          `(cmp :r9 ,+nil+) `(je ,go-frame)
+          '(add :r8 4)
+          `(:label ,go-frame) '(jmp :clc-unwind))))
+
 (defprim djos-system::%resume-listener (4) (args ctx)
   "Only on the listener thread at its restart boundary. The checked simple vector holds
 the TLS cells followed by relocated frames starting at the checkpoint function's RBP.
 Install them atomically and return true directly to the checkpoint caller."
   (cg-args args)
-  (pa-begin)
-  (emit '(sar :rcx 1) '(sar :r9 1) '(sar :r10 1)
-        '(mov :r8 (@ (+ :rax -7))) '(sar :r8 1)
-        `(sub :r8 ,djos-constants:+tls-slots+)
-        '(shl :r8 3) '(sub :rcx :r8) '(mov :r11 :rcx)
-        '(lea :rsi (@ (+ :rax 1)))
-        `(lea :rdi (@ (+ :r13 ,djos-constants:+tls-start+)))
-        `(mov :ecx ,djos-constants:+tls-slots+)
-        '(cld) '(rep (movs :qword))
-        '(mov :rsp :r11) '(mov :rdi :r11) '(mov :rcx :r8) '(shr :rcx 3)
-        '(rep (movs :qword))
-        `(mov ,(thread-operand +binding-offset+) :r9)
-        `(mov ,(thread-operand +chain-offset+) :r10)
-        '(pop :rbp))
-  (pa-end)
-  (emit `(mov :rax ,djos-constants:+t-descriptor+) '(mov :rdx :rax) '(mov :ecx 2) '(ret)))
+  (emit `(mov :edx ,+t+) '(jmp :clc-install-stack)))
+
+(defprim djos-system::%copy-continuation (3) (args ctx)
+  "Copy TLS and [BASE,HIGH) into a simple vector of exactly the combined size.
+Only for a suspended Lisp caller on this thread. Mark every destination card,
+since a large snapshot can be allocated directly in the oldest generation."
+  (cg-args args)
+  (let ((mark (new-label "STACKCARD")))
+    (with-pseudo-atomic
+      (emit '(sar :rcx 1) '(sar :r9 1) '(sub :r9 :rcx) '(shr :r9 3)
+            '(mov :r10 :rcx) '(lea :rdi (@ (+ :rax 1))) '(mov :r8 :rdi)
+            `(lea :rsi (@ (+ :r13 ,djos-constants:+tls-start+)))
+            `(mov :ecx ,djos-constants:+tls-slots+) '(cld) '(rep (movs :qword))
+            '(mov :rsi :r10) '(mov :rcx :r9) '(rep (movs :qword))
+            '(sub :rdi 1) '(shr :rdi clc-card-shift) '(shr :r8 clc-card-shift)
+            `(:label ,mark) '(mov :byte (@ (+ :r12 :r8)) clc-card-dirty)
+            '(add :r8 1) '(cmp :r8 :rdi) `(jbe ,mark))))
+  (single ctx))
+
+(defprim djos-system::%invoke-continuation (2) (args ctx)
+  "Unwind to an active common protection entry (or zero) and install the
+validated same-thread transfer packet in RAX. Bit 2 alone selects a stack copy."
+  (cg-args args)
+  (emit '(mov :r8 :rcx) '(sar :r8 1) '(add :r8 4) '(mov :ecx 2) '(jmp :clc-unwind)))
 
 (defprim djos-system::control-stack-high (0) (args ctx)
   "Return the high address of the running thread's control stack as a fixnum for bounding a backtrace."

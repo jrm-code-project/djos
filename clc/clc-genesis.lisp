@@ -707,6 +707,9 @@ volume is clean again after QUIT."
                     "(in-package \"PROMPT-TEST\")"
                     "(in-package \"CHATBOT\")"
                     "(in-package \"CL-USER\")"
+                    "(list :amb (+ 40 (amb 1 2)))"
+                    "(amb)"
+                    "(handler-case (amb) (amb-exhausted () :no-more-choices))"
                     "(let ((s (sb-ext:octets-to-string #(0 65 195 169 240 159 152 128 0) :start 1 :end 8 :external-format :utf-8))) (list :sb-ext (map 'list #'char-code s) (coerce (sb-ext:string-to-octets s :start 1 :null-terminate t) 'list) (sb-ext:posix-environ)))"
                     "(handler-case (sb-ext:octets-to-string #(195 169) :end 1) (error () :incomplete-utf8))"
                     "(defun sq (x) (* x x))"
@@ -722,7 +725,8 @@ volume is clean again after QUIT."
                     "(with-open-file (s \"/tmp/d.lisp\" :direction :output) (write-string \"(defun f1 (x) (car x)) (defun f2 (x) (let ((delta (+ x 2))) (+ delta (f1 x)))) (defun f3 (counter) (lambda (step) (incf counter step) (+ (f1 step) counter)))\" s))"
                     "(compile-file \"/tmp/d.lisp\" :output-file \"/tmp/d.fasl\")"
                     "(fasload \"/tmp/d.fasl\")"
-                    "(f2 5)"
+                    (:raw "(f2 5)")
+                    ":help"
                     ":b"
                     ":frame 2"
                     ":v"
@@ -730,27 +734,45 @@ volume is clean again after QUIT."
                     "(car 6)"
                     ":a"
                     ":a"
-                    "(funcall (f3 30) 12)"
+                    (:raw "(funcall (f3 30) 12)")
                     ":b 5"
                     ":a"
-                    "(f1 \"test\")"
+                    (:raw "(f1 \"test\")")
                     ":b 3"
                     ":a"
-                    "(open \"/data/missing-file.txt\")"
+                    (:raw "(f2 5)")
+                    ":frame 3"
+                    ":down"
+                    ":return (+ 30 5)"
+                    "(with-open-file (s \"/tmp/retry.lisp\" :direction :output) (write-string \"(defvar *scope* :outer) (defvar *cleanups* nil) (defun retry-me (seed) (lambda (x) (let ((*scope* :inner)) (unwind-protect (if *cleanups* (+ seed x) (f1 x)) (push *scope* *cleanups*)))))\" s))"
+                    "(fasload (compile-file \"/tmp/retry.lisp\" :output-file \"/tmp/retry.fasl\"))"
+                    (:raw "(funcall (retry-me 70) 9)")
+                    ":frame 2"
+                    ":up"
+                    ":restart"
+                    "(list :retried * *scope* *cleanups*)"
+                    "(setq *cleanups* nil)"
+                    (:raw "(without-interrupts (list :resumed (multiple-value-list (funcall (retry-me 30) 4)) (djos-system::%interrupt-mask)))")
+                    ":frame 1"
+                    ":return :invalid"
+                    ":frame 3"
+                    ":return (values :sent 17)"
+                    "(list :returned *scope* *cleanups* (djos-system::%interrupt-mask))"
+                    (:raw "(open \"/data/missing-file.txt\")")
                     ":a"
                     "(handler-case (delete-file \"/data/missing-file.txt\") (file-error (c) (princ-to-string c)))"
-                    "(error \"~:<~S ~S~:@_~S ~S~:>\" '(:name 'foo :accessor 'bar))"
+                    (:raw "(error \"~:<~S ~S~:@_~S ~S~:>\" '(:name 'foo :accessor 'bar))")
                     ":a"
-                    "(restart-case (error \"oops\") (use-value (v) :report \"Use a value.\" :interactive (lambda () (list 99)) v))"
+                    (:raw "(restart-case (error \"oops\") (use-value (v) :report \"Use a value.\" :interactive (lambda () (list 99)) v))")
                     "0"
-                    "(break \"pause ~D\" 7)"
+                    (:raw "(break \"pause ~D\" 7)")
                     "1"
                     ;; D115: unbounded recursion signals CONTROL-STACK-EXHAUSTED; the debugger runs above
                     ;; the soft limit, and after :A the limit is back for a second overflow.  DEEP is
                     ;; compiled from a file, so that its frames are its own, not the interpreter's
                     "(with-open-file (s \"/tmp/deep.lisp\" :direction :output) (write-string \"(defun deep (n) (1+ (deep n)))\" s))"
                     "(fasload (compile-file \"/tmp/deep.lisp\" :output-file \"/tmp/deep.fasl\"))"
-                    "(deep 0)"
+                    (:raw "(deep 0)")
                     ":b 6"                    ; the error's own frames, then DEEP's
                     ":a"
                     "(handler-case (deep 0) (storage-condition (c) (list :caught (type-of c))))"
@@ -800,6 +822,9 @@ volume is clean again after QUIT."
       (has "DJOS: fasloaded /boot-volume/boot/processes.fasl")
       (has "DJOS: fasloaded /boot-volume/warm/compiler.fasl")
       (has "DJOS listener:")
+      (has "(:AMB 41)")
+      (has "(:AMB 42)")
+      (has ":NO-MORE-CHOICES")
       (has (format nil "(+ 1 2)~%3"))
       (has "(:GOP 1280 800 :BGRX)")
       (has "(:RUNLIGHT T T T)")
@@ -816,11 +841,21 @@ volume is clean again after QUIT."
       (has (format nil "(sq 12)~%144"))
       (dolist (answer '(169 196 256 289 324))
         (has (format nil "~%~D~%CL-USER> " answer)))
-      (has "debugger invoked on a TYPE-ERROR")
+      (has "-- Debugger 1 -- TYPE-ERROR")
+      (has "-- Debugger 2 -- TYPE-ERROR")
+      (has ":b Backtrace    :e Condition    :a Abort    :help Commands")
+      (has (format nil "1] :help~%~%Recovery"))
+      (has (format nil "Backtrace  (> selected frame)~%> 0: "))
+      (has (format nil "(f1 5)~%  3: (f2 5)"))
       (has (format nil "(f2 5)~%     Locals: DELTA=7"))
       (has (format nil " 12)~%     Locals: COUNTER=42"))
       (has (format nil ": (f1 \"test\")~%"))
-      (has "Arguments: X=5")
+      (has (format nil "Arguments: X=5~%     Locals: (none)"))
+      (has (format nil ":return (+ 30 5)~%42~%CL-USER> "))
+      (has "(:RETRIED 79 :OUTER (:INNER :INNER))")
+      (has "Select a live compiled frame")
+      (has (format nil ":return (values :sent 17)~%(:RESUMED (:SENT 17) 1)~%CL-USER> "))
+      (has "(:RETURNED :OUTER (:INNER) 0)")
       (has "File error for #P\"/data/missing-file.txt\".")
       (has "File error for \\\"/data/missing-file.txt\\\".")
       (has "(:SB-EXT (65 233 128512) (195 169 240 159 152 128 0) NIL)")
@@ -837,7 +872,7 @@ volume is clean again after QUIT."
       (has (format nil "(+ 40 2)~%42"))
       (has (format nil "~%2] "))
       (has ";; back in the listener")
-      (has "[USE-VALUE] Use a value.")
+      (has (format nil "[USE-VALUE] Use a value.~%  1: [ABORT]     Return to the listener."))
       (has (format nil "~%1] 0~%99"))
       (has "pause 7")
       (has "[CONTINUE] Return from BREAK.")

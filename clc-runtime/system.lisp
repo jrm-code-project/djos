@@ -798,6 +798,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
 
 (defparameter *boot-state*
   '((*madt* . :unknown) (*genesis-modules* . 0) (*name-scratch*) (*listener-frame*)
+    (*future-workers*) (*future-incoming*) (*future-pending*)
     (*foreign-cages*) (*foreign-library*)
     (*hv-ready*) (*hypervisor-type* . :bare-metal) (*hypervisor-signature*) (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)
     (*hv-connection* . 0) (*hv-next-gpadl* . 1) (*hv-keyboard*) (*hv-offers*) (*hv-siefp* . 0)

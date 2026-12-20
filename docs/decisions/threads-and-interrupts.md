@@ -2634,3 +2634,23 @@ the mount protocol. Linux `F_GETLK` and nonblocking `F_SETLK` for absolute,
 nonnegative ranges share process-owned locks on the open file; closing
 any descriptor for it releases that process's locks. Linux `AT_RANDOM`
 and `getrandom` use `secure-random-octets` rather than CL `random`.
+
+## D147. Futures
+
+Each future owns a mutex, a thunk and a result slot. The thread that
+claims the mutex runs the thunk once, clears it and publishes one tagged
+outcome: a list of values, a serious condition, or abandonment. The
+outcome is never overwritten. A failed computation is reported in the
+touching thread, not by the worker's top-level error handler.
+
+`delay` needs no scheduler. `future` also submits the work to a FIFO
+implemented by two lists under a dispatch mutex. The worker limit is the
+online CPU count, with a minimum of two for overlap on a single CPU.
+Workers drain the queue and retire under the same lock used for submission;
+no idle thread keeps yielding. A worker skips any job already claimed by
+a toucher. User code runs outside the dispatch lock.
+
+`touch` can execute unclaimed work directly. This lets a saturated pool
+resolve nested dependencies without allocating more stacks, and works
+when no worker can be started. It does not resolve cyclic dependencies.
+Worker lists and queues are per-boot state, not persistent tasks.
