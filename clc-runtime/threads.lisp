@@ -145,7 +145,7 @@ ends the thread when this returns."
 (defun %mark-wind (entry before)
   "Attach a fresh identity and entry thunk to the live protection record ENTRY."
   (let ((marker (list before)))
-    (%lap ((:rax entry :raw) (:rcx marker)) nil (mov (@ (+ :rax 8)) :rcx))
+    (%lap ((:rax entry :raw) (:rcx marker)) nil (mov (@ (+ :rax #.(djos-constants:unwind-offset :tag))) :rcx))
     marker))
 
 (defun %protect-with-entry (before)
@@ -167,8 +167,8 @@ as (address . identity) pairs outermost first. A reused address
 alone does not identify an extent, even when its cleanup code is identical."
   (let next ((at head) (out nil))
     (cond ((zerop at) out)
-          ((= (%mem-ref32 (+ at 40)) 4) ; CLC's tagged kind 2, excluding the mask
-           (let ((id (%stack-object (+ at 8))))
+          ((= (%mem-ref32 (+ at #.(djos-constants:unwind-offset :kind))) #.(djos-constants:unwind-kind :protect))
+           (let ((id (%stack-object (+ at #.(djos-constants:unwind-offset :tag)))))
              (next (%word at) (cons (cons at (if (and capture (eql id 0))
                                                  (%mark-wind at nil) id)) out))))
           (t (next (%word at) out)))))
@@ -201,14 +201,14 @@ environment. A throw from BEFORE must not run the unopened extent's AFTER."
            (block (%thread-block-address))
            (bp (+ block #.(djos-constants:thread-offset :binding-sp)))
            (ep (+ block #.(djos-constants:thread-offset :catch-block)))
-           (bindings (%word bp)) (exits (%word ep)) (outer (%word (+ at 24))))
+           (bindings (%word bp)) (exits (%word ep)) (outer (%word (+ at #.(djos-constants:unwind-offset :bindings)))))
       (let suspend ((p bindings) (pending nil))
         (if (= p outer)
             (progn
               (%word-set bp outer)
               (%word-set ep (%word at))
               (%enter-winds (cdr winds))
-              (%interrupt-mask-set (%mem-ref32 (+ at 44)))
+              (%interrupt-mask-set (%mem-ref32 (+ at #.(djos-constants:unwind-offset :mask))))
               (funcall before)
               (%interrupt-mask-up)
               (dolist (record pending) (%swap-wind-binding record))
@@ -355,10 +355,27 @@ once it is outside WITHOUT-INTERRUPTS.  Returns true, or NIL when THREAD has fin
   "Obsolete since interrupts are asynchronous; kept so callers still link.  Returns NIL."
   nil)
 
+(defun wait-ticks (deadline)
+  "Cap sleeps so an abandoned lock or missed notification is checked again."
+  (if deadline
+      (max 1 (min 10 (ceiling (* 1000 (- deadline (get-internal-real-time)))
+                              internal-time-units-per-second)))
+      10))
+
+(defun await-thread (thread deadline)
+  "Sleep on the stable state word. Recheck identity after sampling in case the block was reused."
+  (let ((word (+ (thread/block thread) #.(djos-constants:thread-offset :state))))
+    (let wait ()
+      (cond ((thread-done? thread) t)
+            ((and deadline (>= (get-internal-real-time) deadline)) nil)
+            (t (let ((seen (%mem-ref32 word)))
+                 (unless (thread-done? thread) (%wait-word word seen (wait-ticks deadline))))
+               (wait))))))
+
 (defun join-thread (thread &key (default nil default-p))
   "Waits for THREAD to finish and returns its function's values.  If an error ended it, returns
 DEFAULT when one is given, else signals an error."
-  (do () ((thread-done? thread)) (thread-yield))
+  (await-thread thread nil)
   (cond ((null (thread/failure thread)) (values-list (thread/results thread)))
         (default-p default)
         (t (error "Thread ~S failed: ~A" (thread/name thread) (thread/failure thread)))))
@@ -371,6 +388,7 @@ DEFAULT when one is given, else signals an error."
   (name nil)
   (word (list 0) :read-only t)                       ; car: 0 free, 1 held
   (owner nil)
+  (wake-offset nil)
   (recovery (list 0) :read-only t)                   ; car: 1 while a thread takes the mutex over from a dead owner
   (abandoned 0))                        ; how many times a dead owner's hold was taken over
 
@@ -389,11 +407,50 @@ DEFAULT when one is given, else signals an error."
       (%swap-car-fixnum (mutex/recovery mutex) 0)
       taken)))
 
-(defun grab-mutex (mutex &key (waitp t))
-  "Takes MUTEX, waiting (yielding) while another thread holds it; with WAITP false, returns NIL
+(defstruct (waitqueue (:conc-name waitqueue/)
+                      (:predicate waitqueue?) (:constructor make-waitqueue (&key name)) (:copier nil))
+  "Condition wait set whose generation counter changes when a notification is issued."
+  (name nil :read-only t)
+  (generation 0)
+  (wake-offset nil)
+  (waiters nil))
+
+(defvar *park-page* nil
+  "One page of shared generation counters. Collisions cause only spurious wakeups.")
+
+(defun parking-word (source)
+  "Select a stable counter once per contended object. Only offsets survive image restore."
+  (let ((offset (if (mutex? source) (mutex/wake-offset source) (waitqueue/wake-offset source))))
+    (unless (and offset *park-page*)
+      (%with-kernel-lock
+        (unless *park-page* (setq *park-page* (%dma-allocate 4096)))
+        (let ((slot (logand (ash (%address source) -2) 4092)))
+          (setq offset (if (mutex? source)
+                           (or (mutex/wake-offset source) (setf (mutex/wake-offset source) slot))
+                           (or (waitqueue/wake-offset source) (setf (waitqueue/wake-offset source) slot)))))))
+    (unless (zerop *park-page*) (+ *park-page* offset))))
+
+(defun notify-parked (offset)
+  "Change a shared counter atomically after publishing the new predicate."
+  (when (and offset *park-page* (plusp *park-page*))
+    (%lap ((:rcx (+ *park-page* offset) :raw)) nil
+      (mov :eax 1)
+      (lock (xadd (@ :rcx) :eax)))))
+
+(defun park-on-mutex (mutex deadline)
+  "Recheck ownership after sampling the counter; a release before sleep cannot be lost."
+  (let ((word (and (mutex? mutex) (parking-word mutex))))
+    (if word
+        (let ((seen (%mem-ref32 word)))
+          (when (eql (car (mutex/word mutex)) 1)
+            (%wait-word word seen (wait-ticks deadline))))
+        (thread-yield))))
+
+(defun grab-mutex (mutex &key (waitp t) deadline)
+  "Takes MUTEX, parking while another thread holds it; with WAITP false, returns NIL
 instead of waiting.  A mutex whose owner's thread has ended is taken over (MUTEX/ABANDONED counts
 those)."
-  (do () (nil)
+  (do ((attempt 0 (1+ attempt))) (nil)
     (%interrupt-mask-up)
     (let ((taken (eql (%swap-car-fixnum (mutex/word mutex) 1) 0)))
       (when taken (setf (mutex/owner mutex) (current-thread)))
@@ -403,14 +460,15 @@ those)."
       (when (and (thread? owner) (not (eq owner (current-thread))) (thread-done? owner)
                  (without-interrupts (%take-abandoned-mutex mutex owner)))
         (return t)))
-    (unless waitp (return nil))
-    (thread-yield)))
+    (when (or (not waitp) (and deadline (>= (get-internal-real-time) deadline))) (return nil))
+    (if (< attempt 2) (thread-yield) (park-on-mutex mutex deadline))))
 
 (defun release-mutex (mutex)
   "Clear the owner of MUTEX and make it available to other threads.  Return NIL."
   (%interrupt-mask-up)
   (setf (mutex/owner mutex) nil)
   (%swap-car-fixnum (mutex/word mutex) 0)
+  (when (mutex/wake-offset mutex) (notify-parked (mutex/wake-offset mutex)))
   (%interrupt-mask-down)
   nil)
 
@@ -421,7 +479,7 @@ those)."
 (defun call-with-lock-attempts (lock try-acquire release deadline thunk)
   "Try without blocking under the mask; wait outside it. Only reopen delivery after
 the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
-  (let retry ()
+  (let retry ((attempt 0))
     (%interrupt-mask-up)
     (if (funcall try-acquire lock)
         (unwind-protect (progn
@@ -437,8 +495,8 @@ the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
         (progn
           (%interrupt-mask-down)
           (unless (and deadline (>= (get-internal-real-time) deadline))
-            (thread-yield)
-            (retry))))))
+            (if (< attempt 2) (thread-yield) (park-on-mutex lock deadline))
+            (retry (1+ attempt)))))))
 
 (defun call-with-mutex (mutex function &optional deadline)
   "Call FUNCTION holding MUTEX, releasing it even on an asynchronous non-local exit."
@@ -451,12 +509,15 @@ the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
 
 (setq *link-lock* (make-mutex :name "FASL linker"))
 
-(defstruct (waitqueue (:conc-name waitqueue/)
-                      (:predicate waitqueue?) (:constructor make-waitqueue (&key name)) (:copier nil))
-  "Condition wait set whose generation counter changes when a notification is issued."
-  (name nil :read-only t)
-  (generation 0)                        ; counts notifications
-  (waiters nil))                        ; individually addressable SB-THREAD waiters
+(defun await-notification (queue deadline ready?)
+  "Sample before checking READY? so a concurrent notification prevents sleeping."
+  (let ((word (parking-word queue)))
+    (let wait ()
+      (let ((seen (and word (%mem-ref32 word))))
+        (cond ((funcall ready?) t)
+              ((and deadline (>= (get-internal-real-time) deadline)) nil)
+              (t (if word (%wait-word word seen (wait-ticks deadline)) (thread-yield))
+                 (wait)))))))
 
 (defun condition-wait (queue mutex &optional deadline)
   "Release MUTEX until notification or an absolute internal-time DEADLINE. Always retake it."
@@ -464,15 +525,13 @@ the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
     (unwind-protect
          (progn
            (release-mutex mutex)
-           (let wait ()
-             (cond ((/= generation (waitqueue/generation queue)) t)
-                   ((and deadline (>= (get-internal-real-time) deadline)) nil)
-                   (t (thread-yield) (wait)))))
+           (await-notification queue deadline (lambda () (/= generation (waitqueue/generation queue)))))
       (unless (holding-mutex? mutex) (grab-mutex mutex)))))
 
 (defun condition-notify (queue)
   "Advance QUEUE's generation so that all threads waiting on the old generation can proceed."
   (incf (waitqueue/generation queue))
+  (notify-parked (waitqueue/wake-offset queue))
   nil)
 
 (defun condition-broadcast (queue)

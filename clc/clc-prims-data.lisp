@@ -88,7 +88,7 @@ so the caller can choose between byte and descriptor access."
 to an immediate or read the existing character descriptor from a wide string."
   (cg-args args)
   (check-simple-string)
-  (cg-index-check :rax :rcx)
+  (cg-index-check :rax :rcx (second args))
   (let ((wide (new-label "WIDECHAR")) (done (new-label "SCHAR")))
     (emit `(cmp :r8d ,(djos-constants:widetag :simple-character-string)) `(je ,wide)
           '(sar :rcx 1) `(mov :al (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+)))) '(movzx :eax :al)
@@ -102,7 +102,7 @@ to an immediate or read the existing character descriptor from a wide string."
 Write a byte or a full descriptor as appropriate and return the character."
   (cg-args args)
   (check-simple-string)
-  (cg-index-check :rax :rcx)
+  (cg-index-check :rax :rcx (second args))
   (let ((wide (new-label "WIDESET")) (done (new-label "SETSCHAR")) (ok (new-label "BASEOK")) (charok (new-label "CHAROK")))
     ;; the new value must be a character; a base string takes only codes below 256
     (emit `(cmp :r9b ,(djos-constants:widetag :character)) `(je ,charok) '(mov :rax :r9))
@@ -146,7 +146,7 @@ octet-vector widetag. The collector sizes both byte layouts identically."
   "Check the octet vector and index and return the selected byte as a nonnegative fixnum."
   (cg-args args)
   (check-octets)
-  (cg-index-check :rax :rcx)
+  (cg-index-check :rax :rcx (second args))
   (emit '(sar :rcx 1) `(mov :al (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+)))) '(movzx :eax :al) '(shl :eax 1))
   (single ctx))
 
@@ -154,7 +154,7 @@ octet-vector widetag. The collector sizes both byte layouts identically."
   "Check the vector, index and fixnum range 0 through 255, then store one byte and return its value."
   (cg-args args)
   (check-octets)
-  (cg-index-check :rax :rcx)
+  (cg-index-check :rax :rcx (second args))
   (let ((ok (new-label "OCTETOK")) (bad (new-label "OCTETBAD")))
     ;; the new value must be a fixnum from 0 to 255 (510 tagged; negative ones compare above)
     (emit '(test :r9b 1) `(jne ,bad) '(cmp :r9 510) `(jbe ,ok) `(:label ,bad) '(mov :rax :r9))

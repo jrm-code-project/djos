@@ -58,7 +58,7 @@
 (defstruct (file-stream (:conc-name file-stream/)
                         (:predicate file-stream?) (:include stream) (:constructor make-file-stream ()))
   "Buffered file contents with a pathname, cursor, direction, external format and dirty flag."
-  pathname (position 0) data (length 0 :read-only t) (dirty nil) (direction :input)
+  pathname (position 0) data (length nil) (dirty nil) (direction :input)
   (external-format :default))
 
 (defun synonym-stream-symbol (stream) (synonym-stream/symbol stream))
@@ -684,11 +684,11 @@ RIGHT starts at the cursor. Both lists may share tails with saved history positi
   (declare (ignore s)) :default)
 
 (defun close (stream &key abort)
-  "Run the close hook once, mark STREAM closed and return T. ABORT is ignored."
-  (declare (ignore abort))
+  "Discard uncommitted file output on ABORT. Always release non-file resources."
   (check-stream stream)
   (when (stream/open stream)
-    (when (stream/close-fn stream) (funcall (stream/close-fn stream)))
+    (cond ((file-stream? stream) (unless abort (file-write-back stream)))
+          ((stream/close-fn stream) (funcall (stream/close-fn stream))))
     (setf (stream/open stream) nil))
   t)
 
@@ -734,7 +734,7 @@ RIGHT starts at the cursor. Both lists may share tails with saved history positi
   (let ((s (resolve-input-stream stream)))
     (cond ((stream/pending s) t)
           ((stream/listen-fn s) (funcall (stream/listen-fn s)))
-          ((typep s 'file-stream) (< (file-stream/position s) (fill-pointer (file-stream/data s))))
+          ((typep s 'file-stream) (< (file-stream/position s) (file-length s)))
           (t nil))))
 
 (defun clear-input (&optional stream)
@@ -849,7 +849,7 @@ DIRECTION (:INPUT or :OUTPUT)."
   "Fill the selected range of SEQUENCE until END or EOF and return the first unfilled index."
   (let* ((s (resolve-input-stream stream)) (binary (binary-stream? s)))
     (multiple-value-bind (start end) (bounds sequence start end)
-      (when (and (stream/sequence-in s) (not (stream/pending s)))
+      (when (and (stream/open s) (stream/sequence-in s) (not (stream/pending s)))
         (return-from read-sequence (funcall (stream/sequence-in s) sequence start end)))
       (when (and (vectorp sequence) (file-stream-bulk? s :input))
         (return-from read-sequence (file-stream-read s sequence start end)))
@@ -913,8 +913,7 @@ DIRECTION (:INPUT or :OUTPUT)."
 
 (defun file-write-back (s)
   "Commit an open dirty output file through its close hook without closing the stream."
-  ;; a file stream's contents become the file's, if written to since they last did (CLOSE writes them
-  ;; back in any case).  Writing back stores the whole file: on a mounted volume, a commit.
+  ;; FINISH-OUTPUT and normal CLOSE share this commit point.
   (when (and (typep s 'file-stream) (stream/open s) (member (file-stream/direction s) '(:output :io))
              (stream/close-fn s) (file-stream/dirty s))
     (funcall (stream/close-fn s))
@@ -976,8 +975,8 @@ DIRECTION (:INPUT or :OUTPUT)."
   "Query the stream position or attempt to set it, returning NIL for unsupported operations."
   (cond ((typep stream 'file-stream)
          (if position-p
-             (let ((p (case position (:start 0) (:end (fill-pointer (file-stream/data stream))) (t position))))
-               (if (<= 0 p (fill-pointer (file-stream/data stream)))
+             (let ((p (case position (:start 0) (:end (file-length stream)) (t position))))
+               (if (<= 0 p (file-length stream))
                    (progn (setf (file-stream/position stream) p) t)
                    nil))
              (file-stream/position stream)))
@@ -996,7 +995,7 @@ DIRECTION (:INPUT or :OUTPUT)."
         (t nil)))
 (defun file-length (stream)
   "Return a file buffer's length, following synonyms and the last broadcast component."
-  (cond ((typep stream 'file-stream) (fill-pointer (file-stream/data stream)))
+  (cond ((typep stream 'file-stream) (or (file-stream/length stream) (fill-pointer (file-stream/data stream))))
         ;; a broadcast stream answers for its last component, or 0 (CLHS FILE-LENGTH)
         ((typep stream 'broadcast-stream)
          (let ((l (broadcast-stream/streams stream))) (if l (file-length (car (last l))) 0)))

@@ -4,6 +4,60 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Checked integer bounds (D148, 2026-12-20). Compared with the checked
+  compiler before specialization, summed COFF `.text` sizes for genesis
+  and all warm runtime modules fell from 15,698,368 to 15,204,336 bytes
+  (3.15%). The octet blend unit went from 2,184 to 1,400 bytes, a fixnum
+  comparison from 1,608 to 1,288 and an octet read plus one from 1,672
+  to 1,352. These are section sizes including unit setup, not timings.
+  `optimizer-integer-bounds` checked generated branches and object size;
+  `checked-integers` and `integer-specialization` passed 9 guest checks
+  including failed boxed assignment, unused assertions, secondary values,
+  overflow at both limits, mixed arithmetic and index errors. All 1,567
+  host checks passed. `corpora`, `genesis-disk-fixed-point` and
+  `runtime-build-fixed-point` passed 22, 3 and 93 checks respectively.
+
+- Test discovery, LAP boundaries and binding parity (2026-12-20).
+  From the original working directory, a second pair of DJOS/LAP clones
+  passed `--no-qemu` and `CLC-QEMU/BINARY-FILE-RANGES` with explicit
+  `DJOS_QEMU` and `DJOS_FIRMWARE`. After each of the evacuation and
+  world-stop extractions the serial, console and image-search EFI bytes
+  matched their baselines. `assembler-matches-lap-for-the-kernel` passed
+  3 checks, `binding-parity` 9, `named-let` 10, `corpora` 22 and
+  `runtime-build-fixed-point` 93. Rebuilt both local genesis disk pairs.
+
+- Mounted binary input (2026-12-20). `binary-file-ranges` passed 5 checks
+  including a cross-window read, rewind, EOF, seeking past end and append
+  commits. The prefix probe read 49 rather than 2,065 sectors. Sampled
+  heap growth after a major GC was 411,312 bytes for the prefix and
+  8,877,920 for buffered append (not peak measurements). `fat32-volume`,
+  `lfs-volume` and `ntfs-volume` passed 29, 21 and 24 checks.
+
+- Hash lookups and parked waits (2026-12-20). Four workers each summed
+  512 EQ lookups 20 times to 2,616,320 in all 16 configurations. On four
+  CPUs the shared fixnum run without forced GC took 7–12 kernel locks
+  rather than 40,978. Eight future readers sampled blocked on one and
+  four CPUs; wake time varied. `hash-tables-smp`, `futures-smp`,
+  `parked-waiters`, `driver-failures`, `blocking-waits`, `sb-thread`
+  and the interrupt tests passed, including a notification between the
+  counter sample and sleep and recovery without an owner notification.
+
+- Poll deadlines, link preflight, disk discovery and unwind layout
+  (2026-12-20). `threads-and-signals` passed with both poll calls checking
+  unreadable, invalid and zero deadlines. Nine failed links left code and
+  DMA cursors and unit count unchanged; `boot-link`, `image-save-and-boot`,
+  `disk-discovery` and `fat32-volume` passed. Sharing exit offsets and
+  tagged kinds preserved the runtime COFF bundle byte for byte (SHA-256
+  `DE388601AF0D4A569CD48C0448163BBF9D2B8467C2E1C8BC116A436FF0E378C2`);
+  `layouts`, `continuations`, `thread-interrupts` and `genesis-disk-listener`
+  passed 21, 15, 7 and 81 checks.
+
+- File commits and EQUALP keys (2026-12-20). `fat32-volume` passed
+  29 checks including aborted creation/replacement, explicit flush,
+  untouched close and empty supersede in memory and on FAT32.
+  `equalp-vector-keys` passed both lookup directions across growth and
+  major GC; `hash-tables-smp` passed both checks.
+
 - Parallel futures (2026-12-20, D147). `futures` and `futures-smp`
   passed six checks each. Four workers entered before any touch, three
   more jobs waited and drained, nested touches completed and six readers

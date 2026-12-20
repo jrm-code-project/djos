@@ -313,10 +313,30 @@ store. VALUE is still a source form."
       (unless (find s vars :key #'var/name) (push (list :special s) env)))
     env))
 
-(defun new-var (name specials)
-  "Allocate a binding owned by the function under conversion, recording whether local
-declarations or proclamations make NAME special."
-  (make-var name (and (special-binding? name specials) t) *current-fn*))
+(defvar *restricted-conversion* nil
+  "When true, lower named LET iteration to local IR branches so checked units need neither a
+recursive call nor a closure.")
+
+(defun integer-check (type)
+  "Return the runtime check for a supported type. Restricted units have no condition handler."
+  (unless *restricted-conversion*
+    (cond ((eq type 'fixnum) :fixnum)
+          ((equal type '(unsigned-byte 8)) :octet))))
+
+(defun binding-check (name decls)
+  "Recognize bound declarations only. An octet declaration implies FIXNUM, not conversely."
+  (let ((check nil))
+    (dolist (decl decls check)
+      (let* ((explicit (eq (first decl) 'type))
+             (kind (integer-check (if explicit (second decl) (first decl)))))
+        (when (and kind (member name (if explicit (cddr decl) (cdr decl))))
+          (when (eq kind :octet) (return :octet))
+          (setq check kind))))))
+
+(defun new-var (name specials &optional decls)
+  "Dynamic bindings can change outside lexical stores; never infer a type from their declarations."
+  (let ((special (and (special-binding? name specials) t)))
+    (make-var name special *current-fn* (unless special (binding-check name decls)))))
 
 (defun named-let-form (form)
   "The plain form of a named LET, (LET NAME ((VAR INIT) ...) . BODY), Scheme's: a DJOS extension,
@@ -328,10 +348,6 @@ names, which needs no gensym."
     (let ((vars (mapcar (lambda (b) (if (consp b) (first b) b)) bindings))
           (inits (mapcar (lambda (b) (if (consp b) (second b) nil)) bindings)))
       `((lambda ,vars (labels ((,name ,vars ,@body)) (,name ,@vars))) ,@inits))))
-
-(defvar *restricted-conversion* nil
-  "When true, lower named LET iteration to local IR branches so checked units need neither a
-recursive call nor a closure.")
 
 (defun restricted-iteration (form env)
   "Lower a named LET to a local back edge. Only tail calls of the lexical name can
@@ -386,7 +402,7 @@ parallel bindings and SPECIAL declarations."
            (bindings (second form))
            (names (mapcar (lambda (b) (if (consp b) (first b) b)) bindings))
            (inits (mapcar (lambda (b) (if (and (consp b) (rest b)) (convert (second b) env) +nil-node+)) bindings))
-           (vars (mapcar (lambda (n) (new-var n specials)) names)))
+           (vars (mapcar (lambda (n) (new-var n specials decls)) names)))
       (make-bind-node vars inits (convert-body body (bind-environment vars env decls))))))
 
 (define-special djos-let:compiler-let (form env)
@@ -406,7 +422,10 @@ declarations in the body scope."
       (let* ((b (first bindings))
              (name (if (consp b) (first b) b))
              (init (if (and (consp b) (rest b)) (convert (second b) env) +nil-node+))
-             (var (new-var name specials))
+             (var (new-var name specials
+                           (unless (and decls (find name (rest bindings)
+                                                    :key (lambda (item) (if (consp item) (first item) item))))
+                             decls)))
              (inner (bind-environment (list var) env '())))
         (make-bind-node (list var) (list init) (convert-let* (rest bindings) body specials inner decls)))))
 
@@ -423,9 +442,9 @@ variable bindings."
     (convert-body body (bind-environment '() env decls))))
 
 (define-special the (form env)
-  "Convert only the value expression; this compiler does not insert a runtime check for the
-asserted type."
-  (convert (third form) env))
+  "Retain supported primary-value assertions even in effect context."
+  (let ((check (integer-check (second form))) (value (convert (third form) env)))
+    (if check (make-checked-node check value) value)))
 
 (define-special eval-when (form env)
   "Outside top-level processing, retain only bodies whose situations include :EXECUTE or EVAL."
@@ -628,7 +647,7 @@ its declarations."
   ;; (multiple-value-bind (var...) values-form decl* form*)
   (multiple-value-bind (decls body) (parse-body (cdddr form))
     (let* ((specials (declared-specials decls))
-           (vars (mapcar (lambda (n) (new-var n specials)) (second form))))
+           (vars (mapcar (lambda (n) (new-var n specials decls)) (second form))))
       (make-mvbind-node vars (convert (third form) env)
                         (convert-body body (bind-environment vars env decls))))))
 

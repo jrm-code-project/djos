@@ -1025,12 +1025,28 @@ lfs-mount.lisp, NTFS volumes to ntfs-mount.lisp."
     (format t "~&DJOS: unmounted ~A~%" (fat-volume/mount-point v)))
   t)
 
+(defun discover-partitions (device)
+  "Keep enumerating other devices on I/O failure. An empty disk is not an error."
+  (handler-case (disk-partitions device)
+    (error (condition)
+      (format t "~&DJOS: ~A: reading partition table: ~A~%" (block-device/name device) condition)
+      nil)))
+
+(defun discover-volume-kind (partition)
+  "Report a failed probe with its location without skipping later partitions."
+  (handler-case (volume-kind partition)
+    (error (condition)
+      (format t "~&DJOS: ~A: partition ~D at sector ~D: ~A~%"
+              (block-device/name (partition/device partition))
+              (partition/index partition) (partition/first partition) condition)
+      nil)))
+
 (defun mount-disks ()
   "Mounts the first FAT32, LFS or NTFS volume of each block device that has one, the data volume (the
 partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
   (let ((points '()))
     (dolist (d (block-devices) (nreverse points))
-      (let ((p (ignore-errors (find-if #'volume-kind (disk-partitions d)))))
+      (let ((p (find-if #'discover-volume-kind (discover-partitions d))))
         (when (and p (not (find-if (lambda (v) (and (eq (fat-volume/device v) d) (= (fat-volume/first v) (partition/first p))))
                                    *volumes*))
                    (not (and (fboundp 'lfs-mounted?) (funcall 'lfs-mounted? d (partition/first p))))
@@ -1067,7 +1083,7 @@ partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
     (dolist (d devices (length devices))
       (format t "~&~A: ~D sectors (~D MiB)~:[~;, read-only~]~%" (block-device/name d) (block-device/sectors d)
               (floor (block-device/sectors d) 2048) (block-device/read-only d))
-      (dolist (p (ignore-errors (disk-partitions d)))
+      (dolist (p (discover-partitions d))
         (let ((v (find-if (lambda (v) (and (eq (fat-volume/device v) d) (= (fat-volume/first v) (partition/first p)))) *volumes*)))
           (format t "~&  ~D: sectors ~D-~D~@[ ~S~]~@[, mounted at ~A~]~:[~;, read-only~]~%" (partition/index p)
                   (partition/first p) (+ (partition/first p) (partition/sectors p) -1) (partition/name p)
@@ -1087,8 +1103,8 @@ partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
   "Mounts, read-only at /boot-volume/, the FAT32 volume that holds FILE as the initrd expects it (the
 boot volume); its mount point, or NIL.  Volumes that do not hold it are unmounted again."
   (dolist (d (block-devices) nil)
-    (dolist (p (ignore-errors (disk-partitions d)))
-      (when (eq (ignore-errors (volume-kind p)) :fat32)
+    (dolist (p (discover-partitions d))
+      (when (eq (discover-volume-kind p) :fat32)
         (let ((point (handler-case (mount d :partition p :read-only t :at "/boot-volume/")
                        (error (e) (format t "~&DJOS: boot volume: ~A: ~A~%" (block-device/name d) e) nil))))
           (when point
@@ -1263,7 +1279,7 @@ Whatever the device held is lost.  Returns the partition."
          (entries (zero-octets (* 128 128)))
          (mbr (zero-octets +block-sector-bytes+)))
     (when (block-device/read-only d) (error "~A is read-only" (block-device/name d)))
-    (dolist (p (ignore-errors (disk-partitions d)))
+    (dolist (p (disk-partitions d))
       (when (or (find-if (lambda (v) (and (eq (fat-volume/device v) d) (= (fat-volume/first v) (partition/first p)))) *volumes*)
                 (and (fboundp 'lfs-mounted?) (funcall 'lfs-mounted? d (partition/first p)))
                 (and (fboundp 'ntfs-mounted?) (funcall 'ntfs-mounted? d (partition/first p))))

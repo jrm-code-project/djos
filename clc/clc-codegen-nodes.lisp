@@ -18,6 +18,61 @@
 (defvar *tail* nil
   "True while generating a node in tail position of the function being compiled.")
 
+(defvar *optimize*)
+(defvar *guarded-fixnums* nil
+  "Immutable lexical bindings known to pass FIXNUM? in the current IF arm.")
+
+(defun check-bounds (check)
+  "Inclusive target fixnum bounds guaranteed by CHECK on normal return."
+  (case check
+    (:fixnum '(-4611686018427387904 . 4611686018427387903))
+    (:octet '(0 . 255))))
+
+(defun within-check? (bounds check)
+  "True only if every integer in BOUNDS satisfies CHECK."
+  (let ((limit (check-bounds check)))
+    (and bounds limit (<= (car limit) (car bounds) (cdr bounds) (cdr limit)))))
+
+(defun arithmetic-bounds (op left right)
+  "Bound the exact result, returning NIL if a bignum could be needed."
+  (when (and left right)
+    (let* ((a (car left)) (b (cdr left)) (c (car right)) (d (cdr right))
+           (bounds (ecase op
+                     (+ (cons (+ a c) (+ b d)))
+                     (- (cons (- a d) (- b c)))
+                     (* (let ((ac (* a c)) (ad (* a d)) (bc (* b c)) (bd (* b d)))
+                          (cons (min ac ad bc bd) (max ac ad bc bd)))))))
+      (and (within-check? bounds :fixnum) bounds))))
+
+(defun integer-bounds (node &optional (depth 6))
+  "Prove an inclusive fixnum interval for NODE's primary value. Never infer from global
+function names. Bound the lookahead so nested arithmetic takes linear compilation time."
+  (when (and *optimize* (not *restricted-code*) (plusp depth))
+    (case (node/kind node)
+      (:const (let ((n (const-node/value node)))
+                (when (and (integerp n) (immediate-constant? n)) (cons n n))))
+      (:ref (let ((var (ref-node/var node)))
+              (or (var/bounds var) (and (member var *guarded-fixnums*) (check-bounds :fixnum)))))
+      (:checked (check-bounds (checked-node/check node)))
+      (:prim
+       (let ((op (prim-node/name node)) (args (prim-node/args node)))
+         (case op
+           ((djos-system::%octet-ref djos-system::%mem-ref8) (check-bounds :octet))
+           (djos-system::%mem-ref16 '(0 . 65535))
+           (djos-system::%mem-ref32 '(0 . 4294967295))
+           (char-code '(0 . 2147483647))
+           ((+ - *) (arithmetic-bounds op (integer-bounds (first args) (1- depth))
+                                          (integer-bounds (second args) (1- depth))))))))))
+
+(defun cg-checked (value check ctx tail)
+  "Keep a proven assertion transparent, including for tail calls. Otherwise check even
+an unused primary value, without replacing a plural result with a single one."
+  (if (or (not check) (within-check? (integer-bounds value) check))
+      (let ((*tail* tail)) (cg value ctx))
+      (progn
+        (cg value (if (eq ctx :mv) :mv :value))
+        (check-integer-result check))))
+
 (defun cg (node ctx)
   "Emit NODE for effects (:EFFECT), its primary value (:VALUE), or all values (:MV). Only :MV
 can inherit tail position; nested nodes must be explicitly selected to inherit it again."
@@ -43,7 +98,12 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
        (barriered-store `(@ (+ :r8 ,offset)) :rax))
      (single ctx))
     (:ref (load-var (ref-node/var node)) (single ctx))
-    (:set (cg (set-node/value node) :value) (store-var (set-node/var node)) (single ctx))
+    (:checked (cg-checked (checked-node/value node) (checked-node/check node) ctx tail))
+    (:set
+     (let ((var (set-node/var node)))
+       (cg-checked (set-node/value node) (var/check var) :value nil)
+       (store-var var)
+       (single ctx)))
     (:gref (cg-gref (gref-node/name node)) (single ctx))
     (:gset (cg-gset (gset-node/name node) (gset-node/value node)) (single ctx))
     (:if (cg-if node ctx tail))
@@ -80,9 +140,17 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
 tail position. Only the NIL descriptor selects the alternative branch."
   (let ((test (if-node/test node)) (then (if-node/then node)) (else (if-node/else node)))
     (let ((else-label (new-label "ELSE")) (end (new-label "ENDIF")))
-      (cg test :value)
-      (emit `(cmp :rax ,+nil+) `(je ,else-label))
-      (let ((*tail* tail)) (cg then ctx))
+      (let* ((operand (and *optimize* (not *restricted-code*) (prim-node? test)
+                           (eq (prim-node/name test) 'djos-system::fixnum?)
+                           (first (prim-node/args test))))
+             (var (and operand (ref-node? operand) (ref-node/var operand))))
+        (if operand
+            (progn (cg operand :value) (emit '(test :al 1) `(jne ,else-label)))
+            (progn (cg test :value) (emit `(cmp :rax ,+nil+) `(je ,else-label))))
+        (let ((*tail* tail)
+              (*guarded-fixnums* (if (and var (not (var/assigned var)) (not (var/special var)))
+                                     (cons var *guarded-fixnums*) *guarded-fixnums*)))
+          (cg then ctx)))
       (emit `(jmp ,end) `(:label ,else-label))
       (let ((*tail* tail)) (cg else ctx))
       (emit `(:label ,end)))))
@@ -200,15 +268,24 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
                     `(mov :r8 ,(buffer-operand k))
                     `(:label ,skip)
                     `(mov ,(slot (car rest)) :r8))))
-          (emit `(:label ,done)))
-        (mapc (lambda (init temp)
+          (emit `(:label ,done))
+          (mapc (lambda (var temp)
+                  (when (var/check var)
+                    (emit `(mov :rax ,(slot temp)))
+                    (check-integer-result (var/check var))))
+                vars temps))
+        (mapc (lambda (var init temp)
                 "Save INIT's primary result in TEMP before any of the parallel bindings takes effect."
-                (cg init :value)
+                (cg-checked init (var/check var) :value nil)
                 (emit `(mov ,(slot temp) :rax)))
-              inits temps))
-    (let ((specials 0))
+              vars inits temps))
+    (let ((specials 0) (remaining inits))
       (mapc (lambda (var temp)
               "Install VAR from TEMP, sharing the slot directly when no box or TLS binding is needed."
+              (let ((init (pop remaining)))
+                (setf (var/bounds var)
+                      (or (check-bounds (var/check var))
+                          (and init (not (var/special var)) (not (var/assigned var)) (integer-bounds init)))))
               (cond ((var/special var)
                      (bind-special (var/name var) temp)
                      (incf specials))
@@ -379,7 +456,7 @@ an unwind entry and resume label; only a purely local block can pass TAIL throug
   (let ((blk (block-node/blk node)) (body (block-node/body node)))
     (if (blk/nonlocal blk)
         (let ((resume (new-label "BLOCK")))
-          (push-unwind-entry 1 resume)
+          (push-unwind-entry :lexical resume)
           (when (blk/idvar blk) (store-exit-identity (blk/idvar blk)))
           (note-exit-point blk resume ctx)
           (cg body ctx)
@@ -414,7 +491,7 @@ nonlocal GO, install a resume point that dispatches on the tag index returned in
     (dolist (tag (tb/tags tb)) (setf (tag/label tag) (new-label "TAG")))
     (if (tb/nonlocal tb)
         (let ((resume (new-label "TBRESUME")) (start (new-label "TBSTART")))
-          (push-unwind-entry 1 resume)
+          (push-unwind-entry :lexical resume)
           (when (tb/idvar tb) (store-exit-identity (tb/idvar tb)))
           (note-exit-point tb nil nil)
           (emit `(jmp ,start) `(:label ,resume))
@@ -455,7 +532,7 @@ matching THROW share the entry removal code, preserving results unless only effe
   (let ((tag (catch-node/tag node)) (body (catch-node/body node)))
     (let ((resume (new-label "CATCH")) (ctx (if (eq ctx :effect) :effect :mv)))
       (cg tag :value)
-      (push-unwind-entry 0 resume t)
+      (push-unwind-entry :catch resume t)
       (cg body ctx)
       (emit `(:label ,resume))
       (pop-unwind-entry))))
@@ -475,7 +552,7 @@ catch search with the tag in R8 and all result values available."
 across the cleanup; the latter also saves the ultimate target in order to resume unwinding."
   (let ((protected (uwp-node/protected node)) (cleanup (uwp-node/cleanup node)))
     (let ((unwinding (new-label "UNWINDING")) (done (new-label "UWPDONE")))
-      (push-unwind-entry 2 unwinding)
+      (push-unwind-entry :protect unwinding)
       (cg protected :mv)
       ;; Once the entry is unlinked no second exit may bypass its cleanup.
       (emit `(add :dword ,(thread-operand +interrupt-mask-offset+) 1))
@@ -494,7 +571,7 @@ across the cleanup; the latter also saves the ultimate target in order to resume
             '(call :generic-pa-yield)
             `(jmp ,done))
       ;; reached from CLC-UNWIND with RSP at the entry, R8 = the target, the values in RAX/RCX
-      (emit `(:label ,unwinding) '(add :rsp 48) '(push :r8))
+      (emit `(:label ,unwinding) `(add :rsp ,djos-constants:+unwind-bytes+) '(push :r8))
       (with-dynamic-base (s)
         (declare (ignorable s))
         (save-values)

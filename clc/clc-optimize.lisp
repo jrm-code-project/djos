@@ -97,7 +97,7 @@ without effect other than the last dropped, and so are the statements after an e
 (defun propagatable? (var init)
   "Test whether references to an unassigned lexical VAR can safely be replaced with INIT, either
 a literal or a reference to another unassigned variable."
-  (and (not (var/special var)) (not (var/assigned var))
+  (and (not (var/special var)) (not (var/assigned var)) (not (var/check var))
        (or (const-node? init)
            (and (ref-node? init) (not (var/assigned (ref-node/var init)))))))
 
@@ -122,7 +122,7 @@ inlining eligible calls while preserving evaluation order."
                       (setf (var/substitute var) init)
                       ;; a copy would be a second use of a local function
                       (when (ref-node? init) (setf (var/inline (ref-node/var init)) nil)))
-                     ((and (not (var/special var)) (not (var/assigned var)) (= (var/uses var) 1)
+                     ((and (not (var/special var)) (not (var/check var)) (not (var/assigned var)) (= (var/uses var) 1)
                            (closure-node? init) (not (fn/raw (closure-node/fn init))))
                       (setf (var/inline var) (closure-node/fn init)))))
              vars inits)
@@ -198,7 +198,7 @@ order, first thing in its body): a list of (var . closure-node).  Else NIL."
          (every (lambda (init) (and (const-node? init) (null (const-node/value init)))) (bind-node/inits node))
          (> (length (seq-node/nodes body)) (length vars))
          (every (lambda (var item)
-                  (and (not (var/special var)) (set-node? item) (eq (set-node/var item) var)
+                  (and (not (var/special var)) (not (var/check var)) (set-node? item) (eq (set-node/var item) var)
                        (closure-node? (set-node/value item))))
                 vars (seq-node/nodes body))
          (mapcar (lambda (var item) (cons var (set-node/value item))) vars (seq-node/nodes body)))))
@@ -305,7 +305,7 @@ effects and reachable local functions."
            (return-from prune (prune rest)))))
      (let ((vars '()) (inits '()))
        (mapc (lambda (var init)
-               (if (and (not (var/special var)) (zerop (var/uses var)) (pure-node? init))
+               (if (and (not (var/special var)) (not (var/check var)) (zerop (var/uses var)) (pure-node? init))
                    (optimizer-changed)
                    (progn (push var vars) (push (prune init) inits))))
              (bind-node/vars node) (bind-node/inits node))

@@ -186,9 +186,15 @@ Returns the serial output."
                  (u32 (length bytes)) (u32 index) (u32 (djos-disk-image::crc32 bytes))
                  bytes)))
 
-(defparameter *qemu* "C:/Program Files/qemu/qemu-system-x86_64.exe"
+(defparameter *qemu*
+  (or (uiop:getenvp "DJOS_QEMU") (uiop:getenvp "QEMU")
+      #+win32 "C:/Program Files/qemu/qemu-system-x86_64.exe"
+      #-win32 "/usr/bin/qemu-system-x86_64")
   "Host path of the x86-64 QEMU executable launched by the target test harness.")
-(defparameter *firmware* "C:/Program Files/qemu/share/edk2-x86_64-code.fd"
+(defparameter *firmware*
+  (or (uiop:getenvp "DJOS_FIRMWARE") (uiop:getenvp "OVMF")
+      #+win32 "C:/Program Files/qemu/share/edk2-x86_64-code.fd"
+      #-win32 "/usr/share/OVMF/OVMF_CODE.fd")
   "UEFI firmware image attached as read-only flash so QEMU can boot the test kernel from the ESP.")
 (defvar *boot-count* 0
   "Per-process sequence number appended to timestamps to distinguish serial logs of rapid boots.")
@@ -828,6 +834,112 @@ bindings and a nested search. Workers must not inherit the listener's choices."
     (is (search "AMB-EVAL (3 5)" output))
     (is (search "AMB-END :EMPTY" output))))
 
+(test integer-specialization
+  "Exercise both ends of the target range, guard scope, assignment and mixed numeric dispatch."
+  (let ((output
+          (boot-split
+           '((defun checked-product (x y)
+               (declare (type fixnum x y))
+               (* x y))
+             (defun checked-step (x delta)
+               (declare (fixnum x delta))
+               (values (+ x delta) (- x delta)))
+             (defun blend (x y)
+               (declare (type (unsigned-byte 8) x y))
+               (let ((difference (- x y)))
+                 (list (* difference difference) (+ (* x 3) (* y 5)) (< x y))))
+             (defun guarded (x)
+               (if (djos-system::fixnum? x) (< x 0) (+ x 1)))
+             (defun changed (x y)
+               (if (djos-system::fixnum? x) (setq x y))
+               (let ((z 1)) (setq z x) (+ z 1)))
+             (format t "~&LIMITS ~S~%"
+                     (list (checked-product -4611686018427387904 -1)
+                           (nth-value 0 (checked-step 4611686018427387903 1))
+                           (nth-value 1 (checked-step -4611686018427387904 1))))
+             (format t "~&BOUNDS ~S ~S~%" (blend 0 255) (blend 255 0))
+             (format t "~&GENERIC ~S~%"
+                     (list (guarded -1) (guarded 3) (guarded 1/2) (changed 1 1/2)
+                           (let* ((x :old) (x (if (eq x :old) 5 0))) (declare (fixnum x)) (+ x 1))))
+             (defun at-index (v i) (declare (fixnum i)) (svref v i))
+             (format t "~&INDEX ~S~%"
+                     (mapcar (lambda (i) (handler-case (at-index #(7) i) (type-error () :bad)))
+                             '(0 -1 1 :not-an-index)))))))
+    (is (search "LIMITS (4611686018427387904 4611686018427387904 -4611686018427387905)" output) "~A" output)
+    (is (search "BOUNDS (65025 1275 T) (65025 765 NIL)" output))
+    (is (search "GENERIC (T NIL 3/2 3/2 6)" output))
+    (is (search "INDEX (7 :BAD :BAD :BAD)" output))))
+
+(test checked-integers
+  "Check type failures before publication, including boxed stores, and preserve THE's values."
+  (let ((output
+          (boot-split
+           '((defun checked-add (x y)
+               (declare (fixnum x) (type (unsigned-byte 8) y))
+               (+ x y))
+             (defun rejection (thunk)
+               (handler-case (funcall thunk)
+                 (type-error (c) (list (type-error-datum c) (type-error-expected-type c)))))
+             (format t "~&CHECK ~S~%"
+                     (list (rejection (lambda () (checked-add :bad 2)))
+                           (rejection (lambda () (checked-add 2 -1)))
+                           (rejection (lambda () (checked-add 2 256)))
+                           (checked-add 3 255)))
+             (let ((x 5))
+               (declare (type fixnum x))
+               (format t "~&STORE ~S ~D~%" (rejection (lambda () (setq x :bad))) x))
+             (format t "~&UNUSED ~S ~S~%"
+                     (rejection (lambda () (let ((x :bad)) (declare (fixnum x)) :ignored)))
+                     (rejection (lambda () (the fixnum :bad) :ignored)))
+             (format t "~&MVB ~S~%"
+                     (rejection (lambda () (multiple-value-bind (x y) (values 1 :bad)
+                                             (declare (fixnum x y)) y))))
+             (let ((count 0))
+               (format t "~&CHECKED-VALUES ~S ~D~%"
+                       (multiple-value-list (the fixnum (values (incf count) :second))) count))))))
+    (is (search "CHECK ((:BAD FIXNUM) (-1 (UNSIGNED-BYTE 8)) (256 (UNSIGNED-BYTE 8)) 258)" output) "~A" output)
+    (is (search "STORE (:BAD FIXNUM) 5" output))
+    (is (search "UNUSED (:BAD FIXNUM) (:BAD FIXNUM)" output))
+    (is (search "MVB (:BAD FIXNUM)" output))
+    (is (search "CHECKED-VALUES (1 :SECOND) 1" output))))
+
+(test binding-parity
+  "Run identical binding forms through CLC and EVAL, checking both against explicit results."
+  (signals error (macroexpand-1 '(let again)))
+  (signals error (djos-clc::named-let-form '(cl:let again)))
+  (let* ((cases
+           '(((let ((x 7) (order 0))
+                (let again ((x (incf order)) (y (list x (incf order))))
+                  (list x y order)))
+              (1 (7 2) 2))
+             ((let ((x 9))
+                (declare (special x))
+                (flet ((current () (declare (special x)) x))
+                  (list (let again ((x (1+ (current)))) (declare (special x)) (current))
+                        (current))))
+              (10 9))
+             (((lambda (x &optional (y (1+ x) yp) &key (z (1+ y) zp))
+                 (list y yp z zp)) 3)
+              (4 nil 5 nil))
+             (((lambda (x &optional (y x yp) &key (z y zp)) (list y yp z zp))
+               3 nil :z 7 :z 8)
+              (nil t 7 t))
+             ((handler-case (funcall (lambda (&key x) x) :x)
+                (program-error () :odd)) :odd)
+             ((handler-case (funcall (lambda (&key x) x) :y 1)
+                (program-error () :unknown)) :unknown)))
+         (output (boot-split
+                  (cons '(format t "~&MISSING-BINDINGS ~S~%"
+                                 (handler-case (eval '(cl:let again)) (error () :rejected)))
+                        (mapcar (lambda (case index)
+                                  (destructuring-bind (form expected) case
+                                    `(format t "~&PARITY ~D ~S ~S~%" ,index
+                                             (equal ,form ',expected) (equal (eval ',form) ',expected))))
+                                cases '(0 1 2 3 4 5))))))
+    (is (search "MISSING-BINDINGS :REJECTED" output) "~A" output)
+    (dotimes (i (length cases))
+      (is (search (format nil "PARITY ~D T T" i) output) "~A" output))))
+
 (test named-let
   "Scheme's named LET, a DJOS extension: (LET NAME ((VAR INIT) ...) ...) and the macro NAMED-LET
 (in COMMON-LISP-USER), compiled and interpreted.  A call in tail position loops a million times in
@@ -909,6 +1021,38 @@ register survives the collections a loop's allocation causes; the interpreter re
     (is (search "LAP-GC 600000 299999" output) "~A" output)
     (is (search "is for compiled code only" output) "~A" output)
     (is (search "DJOS: compiled code returned" output))))
+
+(test failed-links
+  "A rejected COFF unit must not consume code, object space or an image unit."
+  (let* ((object (djos-clc::asm-object-bytes
+                  '((:global :entry) (:label :entry) (call :missing-import) (ret))))
+         (output
+           (boot-split
+            '((in-package "DJOS-CL-USER")
+              (djos-system::load-warm-modules :verbose nil)
+              (defun link-usage ()
+                (list (length (djos-system::image-units))
+                      (djos-system::iommu-console #.(djos-constants:console-offset :dma-next))
+                      (djos-system::iommu-console #.(djos-constants:console-offset :code-next))))
+              (let* ((bytes (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/bad")))
+                     (reloc (djos-system::little-endian-u32 bytes 44))
+                     (symbols (djos-system::little-endian-u32 bytes 8))
+                     (failures 0))
+                (djos-system::kernel-resolve "missing-import")
+                (let ((before (link-usage)))
+                  (flet ((reject ()
+                           (dotimes (i 3)
+                             (handler-case (djos-system::link-unit bytes 0)
+                               (error () (incf failures))))))
+                    (reject)
+                    (djos-system::put-u16 bytes (+ reloc 8) 0)
+                    (reject)
+                    (dotimes (i (djos-system::little-endian-u32 bytes 12))
+                      (setf (aref bytes (+ symbols (* 18 i) 16)) 0))
+                    (reject))
+                  (format t "~&LINK-FAILED ~D ~S~%" failures (equal before (link-usage))))))
+            :extra-files (list (cons "/extra/bad" object)))))
+    (is (search "LINK-FAILED 9 T" output))))
 
 (test boot-link
   "D125: the last member calls an earlier one by an eight-byte inline name
@@ -1608,6 +1752,37 @@ arbitrary points, and every sum comes out right; an error or a stack overflow en
     (is (search "F-SELF :REJECTED" output))
     (is (search "F-EXIT :LEFT :ABORTED" output))))
 
+(test parked-waiters
+  "A parked contender must recover even when an exiting owner never signals.
+Also exercise a notification between the wait-word sample and the kernel wait."
+  (let ((output
+          (boot-split
+           '((let* ((mutex (djos-system::make-mutex))
+                    (owner (djos-system::make-thread
+                            (lambda ()
+                              (djos-system::grab-mutex mutex)
+                              (let wait ()
+                                (unless (djos-system::mutex/wake-offset mutex)
+                                  (djos-system::thread-yield)
+                                  (wait)))))))
+               (let wait ()
+                 (unless (eq owner (djos-system::mutex/owner mutex))
+                   (djos-system::thread-yield)
+                   (wait)))
+               (djos-system::grab-mutex mutex)
+               (format t "~&RECOVERED ~D~%" (djos-system::mutex/abandoned mutex))
+               (djos-system::release-mutex mutex)
+               (djos-system::join-thread owner))
+             (let ((queue (djos-system::make-waitqueue)) (ready nil))
+               (format t "~&NOTIFIED ~S~%"
+                       (djos-system::await-notification
+                        queue nil (lambda ()
+                                    (or ready (progn (setf ready t)
+                                                     (djos-system::condition-notify queue) nil)))))))
+           :qemu-arguments '("-smp" "2"))))
+    (is (search "RECOVERED 1" output))
+    (is (search "NOTIFIED T" output))))
+
 (test futures-smp
   "Four eager jobs must enter before any touch. Saturate the pool, touch nested
 work, and share a single computation between concurrent readers across GC."
@@ -1646,6 +1821,14 @@ work, and share a single computation between concurrent readers across GC."
                                           (multiple-value-bind (value answer) (djos-system::touch job)
                                             (list value (+ n answer))))))
                                      '(1 2 3 4 5 6))))
+               (format t "~&F-PARKED ~S~%"
+                       (let wait ((remaining 100))
+                         (or (some (lambda (reader)
+                                     (= (djos-system::%mem-ref32
+                                         (+ (djos-system::thread/block reader) #.(djos-constants:thread-offset :state)))
+                                        #.djos-constants:+thread-blocked+))
+                                   readers)
+                             (and (plusp remaining) (progn (sleep 0.01) (wait (1- remaining)))))))
                (djos-system::%gc 3)
                (setq release t)
                (let ((results (mapcar #'djos-system::join-thread readers)))
@@ -1664,6 +1847,7 @@ work, and share a single computation between concurrent readers across GC."
     (is (search "F-QUEUED T" output))
     (is (search "F-DRAINED (11 21 31)" output))
     (is (search "F-SHARED 1 T (43 44 45 46 47 48)" output))
+    (is (search "F-PARKED T" output))
     (is (search "F-FAILED :CAUGHT" output))
     (is (search "F-EVAL (T 42 7)" output))))
 
@@ -1855,6 +2039,26 @@ safe point) and the results stay exact."
     (is (eql 4 (output-number "CPUS-ONLINE" output)))
     (is (<= 3 (or (output-number "CPUS-USED" output) 0)) "threads ran on too few CPUs:~%~A" output)
     (check-threads-output output)))
+
+(test equalp-vector-keys
+  (let ((output
+          (boot-split
+           '((defun equivalent-keys (x y)
+               (let ((table (make-hash-table :test 'equalp)))
+                 (setf (gethash x table) :first)
+                 (dotimes (i 80) (setf (gethash i table) i))
+                 (djos-system::%gc 3)
+                 (and (eq (gethash y table) :first)
+                      (eq (setf (gethash y table) :second) :second)
+                      (= 81 (hash-table-count table))
+                      (eq (gethash x table) :second))))
+             (let ((a (make-array 3 :fill-pointer 2 :initial-contents '(1 2 3)))
+                   (b (vector 1 2)) (c (vector #\a #\b)))
+               (format t "~&VECTOR-KEYS ~S~%"
+                       (and (equivalent-keys "AB" c) (equivalent-keys c "AB")
+                            (equivalent-keys a b) (progn (setf (aref a 2) 9)
+                                                        (equivalent-keys b a)))))))))
+    (is (search "VECTOR-KEYS T" output))))
 
 (test hash-table-insertion-order
   "Object encoders need stable traversal through collisions, growth, moving GC and updates."
@@ -2909,6 +3113,19 @@ c: sched_getaffinity."
                ,@(sys 291)
                (cmp :rax 0) (jl :fail-2)
                (mov :r13 :rax)
+               ;; Both poll variants: inaccessible, invalid and zero relative deadlines.
+               (mov :qword (@ (+ :r15 416)) 0)
+               ,@(apply #'append (mapcar
+                  (lambda (spec)
+                    (destructuring-bind ((op operand) nanos expected) spec
+                      `((mov :qword (@ (+ :r15 424)) ,nanos)
+                        (xor :edi :edi) (xor :esi :esi) (,op :rdx ,operand)
+                        ,@(sys 271) (cmp :rax ,expected) (jne :fail-2)
+                        (mov :rdi :r13) (lea :rsi (@ (+ :r15 320))) (mov :edx 1)
+                        (,op :r10 ,operand)
+                        ,@(sys 441) (cmp :rax ,expected) (jne :fail-2))))
+                  '(((mov 1) 0 -14) ((lea (@ (+ :r15 416))) 1000000000 -22)
+                    ((lea (@ (+ :r15 416))) 0 0))))
                (mov :dword (@ (+ :r15 32)) 1)
                (mov :qword (@ (+ :r15 36)) #x1234)
                (mov :rdi :r13) (mov :esi 1) (mov :rdx :r12) (lea :r10 (@ (+ :r15 32)))
@@ -3899,6 +4116,94 @@ each interrupt and the driver unmasks it after reading the ISR status.  No inter
 byte-for-byte checks after the file passes through a volume or guest program."
   (let ((v (make-array n :element-type '(unsigned-byte 8)))) (dotimes (i n v) (setf (aref v i) (mod (* i 13) 256)))))
 
+(test disk-discovery
+  "Unformatted media are quiet. Report failures and continue at the next partition."
+  (let ((output
+          (boot-split
+           '((let* ((buffer (djos-system::%dma-allocate 4096))
+                    (disk (djos-system::make-block-device "probe" nil 128 t 0 nil buffer))
+                    (bad nil))
+               (setf (djos-system::block-device/request-fn disk)
+                     (lambda (d type sector bytes)
+                       (declare (ignore d type))
+                       (when (eql sector bad) (error "read failed"))
+                       (dotimes (i bytes) (djos-system::%mem-set8 (+ buffer i) 0))
+                       (when (= sector 64)
+                         (djos-system::%mem-set8 (+ buffer 510) #x55)
+                         (djos-system::%mem-set8 (+ buffer 511) #xAA)
+                         (dotimes (i 8)
+                           (djos-system::%mem-set8 (+ buffer 82 i) (char-code (char "FAT32   " i)))))))
+               (format t "~&BLANK ~S~%" (with-output-to-string (*standard-output*)
+                                           (djos-system::discover-partitions disk)))
+               (setq bad 1)
+               (djos-system::discover-partitions disk)
+               (setq bad 32)
+               (let ((p (find-if #'djos-system::discover-volume-kind
+                                 (list (djos-system::make-partition disk 1 32 32 nil nil nil)
+                                       (djos-system::make-partition disk 2 64 32 nil nil nil)))))
+                 (format t "~&FOUND ~D~%" (djos-system::partition/index p))))))))
+    (is (search "BLANK \"\"" output))
+    (is (search "probe: reading partition table: read failed" output))
+    (is (search "probe: partition 1 at sector 32: read failed" output))
+    (is (search "FOUND 2" output))))
+
+(test binary-file-ranges
+  "Bound prefix reads and measure the cost of two buffered append commits."
+  (uiop:with-temporary-file (:pathname file :type "img")
+    (djos-disk-image:write-disk-image file (list (cons "BIG.BIN" (fat-test-pattern 1048576))) :size-mib 64)
+    (let ((output
+            (boot-split
+             '((djos-system::mount 0)
+               (defun used-bytes ()
+                 (+ (djos-system::%generation-bytes 0) (djos-system::%generation-bytes 1)
+                    (djos-system::%generation-bytes 2) (djos-system::%generation-bytes 3)))
+               (djos-system::%gc 3)
+               (let* ((disk (djos-system::resolve-block-device 0))
+                      (path "/djos/BIG.BIN")
+                      (buf (make-array 32 :element-type '(unsigned-byte 8)))
+                      (reads (djos-system::block-device/reads disk))
+                      (heap (used-bytes)))
+                 (with-open-file (s path :element-type '(unsigned-byte 8))
+                   (read-sequence buf s)
+                   (let ((sectors (- (djos-system::block-device/reads disk) reads)))
+                     (format t "~&PREFIX ~D ~D BOUNDED ~S~%" sectors (- (used-bytes) heap)
+                             (and (< sectors 128) (= (file-position s) 32) (listen s))))
+                   (file-position s 16380)
+                   (format t "~&WINDOW ~D ~D ~D " (read-sequence buf s :start 1 :end 10)
+                           (aref buf 1) (aref buf 9))
+                   (file-position s :end)
+                   (format t "~S~%" (read-byte s nil :end))
+                   (file-position s :start)
+                   (format t "~&REWIND ~S ~D ~D~%" (file-position s 1048577) (read-byte s) (read-byte s)))
+                 (djos-system::%gc 3)
+                 (let ((r (djos-system::block-device/reads disk))
+                       (w (djos-system::block-device/writes disk))
+                       (h (used-bytes)))
+                   (with-open-file (s path :direction :output :element-type '(unsigned-byte 8) :if-exists :append)
+                     (write-byte 42 s)
+                     (write-sequence #(43 44) s)
+                     (force-output s)
+                     (format t "~&UNCOMMITTED ~D~%" (djos-system::file-size path))
+                     (finish-output s)
+                     (write-byte 45 s))
+                   (format t "~&APPEND ~D ~D ~D~%" (- (djos-system::block-device/reads disk) r)
+                           (- (djos-system::block-device/writes disk) w) (- (used-bytes) h)))
+                 (with-open-file (s path :element-type '(unsigned-byte 8))
+                   (file-position s 1048575)
+                   (format t "~&TAIL ~D ~D ~S~%" (file-length s) (read-sequence buf s)
+                           (subseq buf 0 5))))
+               (djos-system::unmount))
+             :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
+                                   "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
+      (dolist (tag '("PREFIX " "APPEND "))
+        (let ((at (search tag output)))
+          (when at (write-line (subseq output at (position #\Newline output :start at))))))
+      (is (search "BOUNDED T" output))
+      (is (search "WINDOW 10 204 52 :END" output))
+      (is (search "REWIND NIL 0 13" output))
+      (is (search "UNCOMMITTED 1048576" output))
+      (is (search "TAIL 1048580 5 #(243 42 43 44 45)" output)))))
+
 (test fat32-volume
   "The target finds the GPT of a disk the host wrote, mounts its FAT32 volume at /djos/ and through
 the CL file functions lists, reads and loads files (long names too), writes files and directories,
@@ -3929,6 +4234,26 @@ equal and the volume marked clean."
                                          (not (probe-file "/djos/notes2.txt")))
                                     (- (djos-system::block-device/reads disk) before)))
                           (format t "~&LONG ~S~%" (with-open-file (s "/djos/a long file name.TEXT") (read-line s)))
+                          (dolist (path '("/commit.txt" "/djos/commit.txt"))
+                            (flet ((save-text (text action)
+                                     (catch 'abort-write
+                                       (with-open-file (s path :direction :output :if-exists :supersede)
+                                         (write-string text s)
+                                         (when (eq action :flush)
+                                           (finish-output s) (write-string "extra" s))
+                                         (when action (throw 'abort-write nil)))))
+                                   (contents () (with-open-file (s path) (read-line s nil :empty))))
+                              (save-text "partial" :abort)
+                              (let ((absent (null (probe-file path))))
+                                (save-text "original" nil)
+                                (save-text "partial" :abort)
+                                (let ((old (contents)))
+                                  (with-open-file (idle path :direction :io :if-exists :overwrite)
+                                    (save-text "new" :flush))
+                                  (let ((new (contents)))
+                                    (with-open-file (s path :direction :output :if-exists :supersede))
+                                    (format t "~&COMMIT ~A ~S ~S ~S ~S~%" path absent old new (contents)))))
+                              (delete-file path)))
                           (with-open-file (s "/djos/BIG.BIN" :element-type '(unsigned-byte 8))
                             (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
                               (read-sequence v s)
@@ -3967,6 +4292,8 @@ equal and the volume marked clean."
              (has "CACHED T 0")
              (has "LONG \"long\"")
              (has "BIG 100000 OK")
+             (has "COMMIT /commit.txt T \"original\" \"new\" :EMPTY")
+             (has "COMMIT /djos/commit.txt T \"original\" \"new\" :EMPTY")
              (has "LOADED (:HELLO 42)")
              (has "PROBE NIL T T")
              (has "DATE SOME")
@@ -5287,6 +5614,21 @@ SBCL (a million steps through a tail call), and CLC compiles both of its forms e
   (is (eql 500000500000 (fold-left #'+ 0 (do ((i 1000000 (1- i)) (integers '() (cons i integers)))
                                             ((< i 1) integers)))))
   (is (equal "DJOS-SYSTEM" (djos-clc::target-package-name 'fold-left))))
+
+(test optimizer-integer-bounds
+  "Proven results need neither overflow branches nor generic arithmetic. Unknowns retain both."
+  (flet ((code (decls optimize)
+           (let ((djos-clc::*optimize* optimize) (djos-clc::*verify-ir* t))
+             (djos-clc:compile-unit-to-lap
+              `((defun blend (x y) (declare ,@decls) (+ (* x 3) (* y 5))))))))
+    (let* ((decls '((type (unsigned-byte 8) x y)))
+           (small (code decls t))
+           (generic (code decls nil)))
+      (is (not (find 'djos-clc::jo small :key #'first)))
+      (is (find 'djos-clc::jo (code '((fixnum x y)) t) :key #'first))
+      (is (find 'djos-clc::jo (code nil t) :key #'first))
+      (is (< (length (djos-clc::asm-object-bytes small))
+             (length (djos-clc::asm-object-bytes generic)))))))
 
 (test optimizer-rewrites
   "Check the optimized trees for constant and copy propagation, branch simplification,

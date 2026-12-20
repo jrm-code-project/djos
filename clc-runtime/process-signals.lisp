@@ -137,6 +137,17 @@ deliver or the end of its process interrupts (:INTERRUPTED) or the monotonic clo
   (let ((seconds (user-u64 space address)) (nanoseconds (user-u64 space (+ address 8))))
     (and seconds nanoseconds (+ (* seconds 1000000000) nanoseconds))))
 
+(defun poll-timeout (space address)
+  "Decode one optional relative timespec. Only a null pointer means infinity.
+Return nanoseconds and a separate negative errno on failure."
+  (when (zerop address) (return-from poll-timeout (values nil nil)))
+  (let ((bytes (user-read space address 16)))
+    (unless bytes (return-from poll-timeout (values nil (- +efault+))))
+    (let ((seconds (u64 bytes 0)) (nanos (u64 bytes 8)))
+      (if (or (logbitp 63 seconds) (>= nanos 1000000000))
+          (values nil (- +einval+))
+          (values (+ (* seconds 1000000000) nanos) nil)))))
+
 (defun deadline-after (nanoseconds)
   "The monotonic clock's reading NANOSECONDS from now."
   (+ (monotonic-ns) (max 0 nanoseconds)))

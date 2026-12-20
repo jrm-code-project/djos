@@ -736,13 +736,51 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
          (replace (make-array (length data) :element-type '(unsigned-byte 8)) data))
         (t (coerce data 'simple-vector))))
 
+(defun range-input-stream (mount key pathname size element-type external-format)
+  "Keep one 16 KiB window on the original mount. SIZE bounds seeks and reads;
+an unexpected short read (e.g. concurrent truncation) is a file error."
+  (let ((s (make-file-stream)) (base 0) (window #()))
+    (flet ((window-index ()
+             (let ((i (file-stream/position s)))
+               (when (< i size)
+                 (unless (and (<= base i) (< i (+ base (length window))))
+                   (let* ((count (min 16384 (- size i)))
+                          (bytes (mount-call mount :read-range key i count)))
+                     (unless (= (length bytes) count) (error 'file-error :pathname pathname))
+                     (setf base i window bytes)))
+                 (- i base)))))
+      (setf (file-stream/pathname s) pathname
+            (file-stream/length s) size
+            (file-stream/external-format s) external-format
+            (stream/etype s) element-type
+            (stream/in s)
+            (lambda ()
+              (let ((index (window-index)))
+                (when index
+                  (incf (file-stream/position s))
+                  (aref window index))))
+            (stream/sequence-in s)
+            (lambda (sequence start end)
+              (let next ((at start))
+                (let ((index (and (< at end) (window-index))))
+                  (if index
+                      (let ((n (min (- end at) (- (length window) index))))
+                        (replace sequence window :start1 at :start2 index :end2 (+ index n))
+                        (incf (file-stream/position s) n)
+                        (next (+ at n)))
+                      at))))))
+    s))
+
 (defun open (filespec &key (direction :input) (element-type 'character)
                            (if-exists nil if-exists-p) (if-does-not-exist nil if-does-not-exist-p)
                            (external-format :default))
   "Open a buffered file stream under the requested direction and existence policies, or NIL when specified."
   (let* ((pathname (merge-pathnames filespec))
          (key (file-key pathname))
-         (entry (file-entry pathname))
+         (mount (and (eq direction :input) (equal element-type '(unsigned-byte 8)) (mount-of key)))
+         (ranges (and (native-operation? mount :size) (native-operation? mount :read-range)))
+         (size (and ranges (mount-call mount :size key)))
+         (entry (unless ranges (file-entry pathname)))
          ;; the default for version :NEWEST is :NEW-VERSION (CLHS OPEN)
          (if-exists (cond (if-exists-p if-exists)
                           ;; as given: merging supplies :NEWEST to any name
@@ -753,6 +791,10 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
                                   ((and (member direction '(:output :io)) (not (member if-exists '(:overwrite :append))))
                                    :create)
                                   (t :error))))
+    (when size
+      (return-from open
+        (range-input-stream mount key (if (logical-pathname? pathname) (pathname filespec) (parse-namestring key))
+                            size element-type external-format)))
     (when (and entry (member direction '(:output :io)))
       (case if-exists
         ((:error) (error 'file-error :pathname pathname))
@@ -814,8 +856,8 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
                       (vector-push-extend c data))
                   (setf (file-stream/position s) (+ i 1)
                         (file-stream/dirty s) t))))
-        ;; created (or emptied) when opened, written back when closed
-        (unless entry (store-file key "")))
+        ;; Creation and truncation are pending writes even with an empty body.
+        (unless entry (setf (file-stream/dirty s) t)))
       ;; :IF-DOES-NOT-EXIST :CREATE makes an empty file for a probe as well
       (when (and (eq direction :probe) (null entry))
         (store-file key ""))

@@ -81,20 +81,11 @@ lock prevents recycling the block; CMPXCHG avoids overwriting a concurrent unbin
     (check-type timeout (real 0 *))
     (+ (get-internal-real-time) (ceiling (* timeout internal-time-units-per-second)))))
 
-(defun thread-wait-until (deadline try)
-  "Yield between attempts. Even a zero timeout allows one nonblocking attempt."
-  (let retry ()
-    (or (funcall try)
-        (unless (and deadline (>= (get-internal-real-time) deadline))
-          (thread-yield)
-          (retry)))))
-
 (defun sb-join-thread (thread &key (default nil supplied?) timeout)
   "Return all thread results or distinguish timeout, abnormal exit and self-join."
   (when (eq thread (current-thread))
     (error 'join-thread-error :thread thread :problem :self-join))
-  (let ((problem (cond ((not (thread-wait-until (thread-deadline timeout)
-                                                 (lambda () (thread-done? thread)))) :timeout)
+  (let ((problem (cond ((not (await-thread thread (thread-deadline timeout))) :timeout)
                        ((thread/failure thread) :abort))))
     (cond ((not problem) (values-list (thread/results thread)))
           (supplied? (values default problem))
@@ -134,8 +125,7 @@ lock prevents recycling the block; CMPXCHG avoids overwriting a concurrent unbin
 (defun sb-grab-mutex (mutex &key (waitp t) timeout)
   "Acquire MUTEX, optionally limiting the wait in seconds."
   (when (holding-mutex? mutex) (error "Recursive acquisition of ~S." mutex))
-  (thread-wait-until (thread-deadline (if waitp timeout 0))
-                     (lambda () (grab-mutex mutex :waitp nil))))
+  (grab-mutex mutex :waitp waitp :deadline (thread-deadline timeout)))
 
 (defun sb-release-mutex (mutex &key (if-not-owner :punt))
   "Never drop another thread's mutex unless explicitly forced."
@@ -172,8 +162,8 @@ lock prevents recycling the block; CMPXCHG avoids overwriting a concurrent unbin
          (progn
            (%with-kernel-lock (push ticket (waitqueue/waiters queue)))
            (release-mutex mutex)
-           (and (thread-wait-until deadline (lambda () (car ticket)))
-                (thread-wait-until deadline (lambda () (grab-mutex mutex :waitp nil)))))
+           (and (await-notification queue deadline (lambda () (car ticket)))
+                (grab-mutex mutex :deadline deadline)))
       (unless (car ticket)
         (%with-kernel-lock
           (setf (waitqueue/waiters queue) (delete ticket (waitqueue/waiters queue))))))))
@@ -186,6 +176,7 @@ lock prevents recycling the block; CMPXCHG avoids overwriting a concurrent unbin
       (when (and (plusp left) (waitqueue/waiters queue))
         (setf (car (pop (waitqueue/waiters queue))) t)
         (wake (1- left)))))
+  (notify-parked (waitqueue/wake-offset queue))
   nil)
 
 (defun sb-condition-broadcast (queue)

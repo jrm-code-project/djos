@@ -118,7 +118,10 @@
         ((numberp x) (if (complexp x)
                          (mix-hash (equalp-sxhash (realpart x) 1) (equalp-sxhash (imagpart x) 1))
                          (if (and (floatp x) (not (float-finite? x))) 99 (compute-sxhash (rational x) 2))))
-        ((stringp x) (let ((h (length x))) (dotimes (i (length x) h) (setq h (mix-hash h (char-code (char-upcase (char x i))))))))
+        ((vectorp x)
+         (let ((h (length x)))
+           (dotimes (i (min 16 (length x)) h)
+             (setq h (mix-hash h (if (<= depth 0) 1 (equalp-sxhash (aref x i) (- depth 1))))))))
         ((consp x) (if (<= depth 0) 13 (mix-hash (equalp-sxhash (car x) (- depth 1)) (equalp-sxhash (cdr x) (- depth 1)))))
         ((arrayp x) (let ((h (array-rank x))) (dotimes (i (min 16 (array-total-size x)) h)
                                                 (setq h (mix-hash h (if (<= depth 0) 1 (equalp-sxhash (row-major-aref x i) (- depth 1))))))))
@@ -195,6 +198,21 @@ inside may signal a condition or wait, and the equality tests are the built-in o
 
 (defun gethash (key table &optional default)
   "Return the value for KEY and T if present, otherwise DEFAULT and NIL."
+  ;; EQ keys are immutable in their entries. On x86 a hit at the head
+  ;; needs only ordered word loads: recheck both publications after reading
+  ;; the value. Never follow a changing chain or infer absence without the
+  ;; lock. In particular, a moved key can miss until the GC stamp is fixed.
+  (when (and (hash-table-p table)
+             (or (eq (hash-table/test table) 'eq)
+                 (and (fixnum? key) (eq (hash-table/test table) 'eql))))
+    (let* ((buckets (hash-table/buckets table))
+           (index (logand (eq-hash key) (1- (%vector-length buckets))))
+           (entry (svref buckets index)))
+      (when (and entry (eq key (hash-entry/key entry)))
+        (let ((value (hash-entry/value entry)))
+          (when (and (eq entry (svref buckets index))
+                     (eq buckets (hash-table/buckets table)))
+            (return-from gethash (values value t)))))))
   (with-table-lock (table)
     (let ((entry (lookup-hash-entry table key)))
       (if entry (values (hash-entry/value entry) t) (values default nil)))))

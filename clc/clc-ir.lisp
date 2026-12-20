@@ -31,12 +31,14 @@
 ;;; Binding objects
 
 (defstruct (var (:conc-name var/)
-                (:predicate var?) (:constructor make-var (name &optional special owner)) (:copier nil))
+                (:predicate var?) (:constructor make-var (name &optional special owner check)) (:copier nil))
   "Binding identity shared by references and assignments. Conversion records the owner; analysis
 decides capture and boxing before code generation assigns storage."
   ;; conversion: the name (for messages and special bindings), whether the binding is special, and
   ;; the function whose frame holds the binding
   (name nil :read-only t) (special nil :read-only t) owner
+  (check nil :read-only t)              ; required on binding and every lexical store
+  (bounds nil)                         ; code generation: proven inclusive fixnum interval
   ;; analysis: referenced from a function other than its owner; the target of a SET node
   (captured nil) (assigned nil)
   ;; optimization: its REF and SET nodes; the node that stands for its value (a CONST, or a REF of
@@ -183,6 +185,8 @@ the predicate KIND-NODE?."
   (name :symbol))
 (define-node :prim "The primitive NAME (clc-codegen.lisp DEFPRIM) on ARGS."
   (name :symbol) (args :nodes))
+(define-node :checked "Check VALUE's primary result against CHECK, preserving all returned values."
+  (check :symbol) (value :node))
 (define-node :block "Evaluate BODY with BLK as a lexical exit, accepting either normal results or a matching RETURN-FROM."
   (blk :blk) (body :node))
 (define-node :return "RETURN-FROM BLK with VALUE; ID, if any, designates the exit (a non-local exit)."

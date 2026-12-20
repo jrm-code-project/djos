@@ -222,13 +222,12 @@ negative errno, or NIL to end the thread."
         (+sys-epoll-ctl+ (sys-epoll-ctl process a0 a1 a2 a3))
         ((+sys-epoll-wait+ +sys-epoll-pwait+) (sys-epoll-wait task block a0 a1 a2 (if (< a3 0) nil a3)))
         (+sys-poll+ (sys-poll task block a0 a1 (if (< (int32 a2) 0) nil (* (int32 a2) 1000000))))
-        (+sys-ppoll+                                                                ; its mask unused
-         (if (and (/= a2 0) (null (user-timespec space a2)))
-             (- +efault+)
-             (sys-poll task block a0 a1 (and (/= a2 0) (user-timespec space a2)))))
+        (+sys-ppoll+
+         (multiple-value-bind (ns failure) (poll-timeout space a2)
+           (or failure (sys-poll task block a0 a1 ns))))
         (+sys-epoll-pwait2+
-         (sys-epoll-wait task block a0 a1 a2
-                          (if (= a3 0) nil (let ((ns (user-timespec space a3))) (and ns (ceiling ns 1000000))))))
+         (multiple-value-bind (ns failure) (poll-timeout space a3)
+           (or failure (sys-epoll-wait task block a0 a1 a2 (and ns (ceiling ns 1000000))))))
         (+sys-ioctl+
          (let ((d (fd a0)))
            (cond ((null d) (- +ebadf+))

@@ -404,9 +404,10 @@ Leave the tagged count in RCX; the variable number of pushes is not tracked in *
 
 (defun push-unwind-entry (kind resume &optional tag-in-rax)
   "Pushes an unwind entry (the catch tag is RAX if TAG-IN-RAX) and makes it the chain's head."
-  (emit `(push ,(fixnum-value kind))
+  (emit `(push ,(djos-constants:unwind-kind kind))
         `(mov :r8d ,(thread-operand +interrupt-mask-offset+))
-        '(mov (@ (+ :rsp 4)) :r8d)
+        `(mov (@ (+ :rsp ,(- (djos-constants:unwind-offset :mask)
+                             (djos-constants:unwind-offset :kind)))) :r8d)
         `(lea :r8 (@ ,resume)) '(push :r8)
         `(mov :r8 ,(thread-operand +binding-offset+)) '(push :r8)
         '(push :rbp)
@@ -414,7 +415,7 @@ Leave the tagged count in RCX; the variable number of pushes is not tracked in *
         `(mov :r8 ,(thread-operand +chain-offset+)) '(push :r8)
         ;; Only the final store publishes the fully initialized record.
         `(mov ,(thread-operand +chain-offset+) :rsp))
-  (incf *depth* 6)
+  (incf *depth* djos-constants:+unwind-words+)
   (push (cons *base* *depth*) *unwind-entries*))
 
 (defun pop-unwind-entry ()
@@ -422,8 +423,8 @@ Leave the tagged count in RCX; the variable number of pushes is not tracked in *
 compile-time stack depth and unwind positions to match the normal fall-through path."
   (emit '(mov :r8 (@ :rsp))
         `(mov ,(thread-operand +chain-offset+) :r8)
-        '(add :rsp 48))
-  (decf *depth* 6)
+        `(add :rsp ,djos-constants:+unwind-bytes+))
+  (decf *depth* djos-constants:+unwind-words+)
   (pop *unwind-entries*))
 
 (defun local-exit (base depth entries)

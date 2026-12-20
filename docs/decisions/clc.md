@@ -624,3 +624,31 @@ an exit from a thunk cannot run the corresponding cleanup prematurely.
 Reverse the exchanges on the way back in, restore the capture mask and
 deliver the invocation's arguments as multiple values. The original copy
 remains available for subsequent invocations.
+
+## D148. Checked integer bounds
+
+Ordinary CLC code checks `fixnum` and `(unsigned-byte 8)` on lexical
+bindings (including parameters and multiple-value bindings), on assignments
+before changing the slot or box, and on the primary result of `the`.
+For example, `(declare (type (unsigned-byte 8) x y))` checks both inputs
+before `(+ (* x 3) (* y 5))` can use unchecked arithmetic. A failed check
+signals `type-error` with the offending value and expected type. Checks
+still run if the value is unused or optimization is disabled. A successful
+`the` preserves secondary values; only a proven check can pass tail
+position through to its operand.
+
+This is not general declaration enforcement. Special variables, free
+declarations, other type specifiers, interpreted forms and restricted
+kernel code are unchanged. The optimizer must not discard a binding
+whose check can signal. An assigned variable retains only the bounds
+checked on every write. Unassigned lexicals can also inherit initializer
+bounds; a `fixnum?` test refines an unassigned lexical only in its true arm.
+
+Code generation uses inclusive intervals within the target's signed
+63-bit range. Literals, checked results, byte loads and character codes
+can supply bounds. For `+`, `-` and `*`, compute endpoints using exact
+integer arithmetic, considering all four products for multiplication.
+If any result could overflow, retain the overflow branch and generic
+operation. A missing proof never means a fixnum. For indexing, knowing
+the tag does not establish that an index is in bounds: the unsigned
+length comparison stays. No global function's name proves its return type.

@@ -81,6 +81,9 @@ Requirements and current limits:
 
 `sbcl --non-interactive --load run-tests.lisp --end-toplevel-options` runs every suite. `CLC-QEMU`
 boots QEMU, in five shards side by side; `--no-qemu` skips it.
+The runner uses its own checkout and the sibling `lap` directory. Set
+`DJOS_QEMU` and `DJOS_FIRMWARE` to absolute paths to override the test
+executable and OVMF code image (`QEMU` and `OVMF` are fallbacks).
 
 ## Reading order
 

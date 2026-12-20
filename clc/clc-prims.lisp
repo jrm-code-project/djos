@@ -74,6 +74,16 @@ operand on success so it can be used in a scaled address or arithmetic instructi
     (type-error-trap (check-type-code :fixnum))
     (emit `(:label ,ok))))
 
+(defun check-integer-result (check)
+  "Validate RAX without disturbing the multiple-value count or buffer on success."
+  (ecase check
+    (:fixnum (check-fixnum :rax))
+    (:octet
+     (let ((bad (new-label "BADBYTE")) (ok (new-label "BYTEOK")))
+       (emit '(test :al 1) `(jne ,bad) '(cmp :rax 510) `(jbe ,ok) `(:label ,bad))
+       (type-error-trap (check-type-code :octet))
+       (emit `(:label ,ok))))))
+
 (defun check-widetag (widetag type &optional (register :rax))
   "Check the other-pointer lowtag before reading the header byte of REGISTER (RAX, RCX or R9).
 Signal a TYPE error for a bad pointer tag or a header byte other than WIDETAG."
@@ -313,12 +323,32 @@ argument. The result is an unsigned fixnum."
 
 ;;; fixnum arithmetic: a fast path, else the generic function in the runtime
 
+(defun branch-non-fixnums (left right slow)
+  "Test just the operands whose low bits are not already known. RAX and RCX stay intact."
+  (cond ((and left right) nil)
+        (left (emit '(test :cl 1) `(jne ,slow)))
+        (right (emit '(test :al 1) `(jne ,slow)))
+        (t (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow)))))
+
+(defun emit-fixnum-product ()
+  "Multiply without promotion where overflow is excluded. Never expose an untagged root."
+  (pa-begin)
+  (emit '(sar :rax 1) '(imul :rax :rcx))
+  (pa-end))
+
 (defun cg-arith (args ctx op slow)
   "Inline binary fixnum OP (+, - or *). Preserve both operands for a call to SLOW if either is
 not a fixnum or if the tagged result overflows."
   (cg-args args)
-  (let ((slow-label (new-label "SLOW")) (done (new-label "ARITH")))
-    (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow-label))
+  (let ((left (integer-bounds (first args))) (right (integer-bounds (second args)))
+        (slow-label (new-label "SLOW")) (done (new-label "ARITH")))
+    (when (arithmetic-bounds op left right)
+      (ecase op
+        (+ (emit '(add :rax :rcx)))
+        (- (emit '(sub :rax :rcx)))
+        (* (emit-fixnum-product)))
+      (return-from cg-arith (single ctx)))
+    (branch-non-fixnums left right slow-label)
     (ecase op
       (+ (emit '(mov :r8 :rax) '(add :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8)))
       (- (emit '(mov :r8 :rax) '(sub :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8)))
@@ -351,10 +381,12 @@ not a fixnum or if the tagged result overflows."
   "Compare two tagged fixnums and convert the condition selected by JUMP to a Lisp boolean.
 For other operands invoke the named runtime comparison SLOW."
   (cg-args args)
-  (let ((slow-label (new-label "SLOW")) (done (new-label "CMP")))
-    (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow-label)
-          '(cmp :rax :rcx))
+  (let ((left (integer-bounds (first args))) (right (integer-bounds (second args)))
+        (slow-label (new-label "SLOW")) (done (new-label "CMP")))
+    (branch-non-fixnums left right slow-label)
+    (emit '(cmp :rax :rcx))
     (boolean-result jump)
+    (when (and left right) (return-from cg-compare (single ctx)))
     (emit `(jmp ,done) `(:label ,slow-label) '(push :rax) '(push :rcx))
     (load-global-function slow)
     (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
@@ -394,7 +426,7 @@ overflow checks. The sequence must leave one tagged result in RAX."
   (cg-fixnum-op args ctx '((and :rax :rcx))))
 (defprim djos-system::%fx* (2) (args ctx)
   "Multiply known fixnums without overflow checks, untagging one factor to leave a tagged product."
-  (cg-args args) (pa-begin) (emit '(sar :rax 1) '(imul :rax :rcx)) (pa-end) (single ctx))
+  (cg-args args) (emit-fixnum-product) (single ctx))
 (defprim djos-system::%fx< (2) (args ctx)
   "Compare two known fixnums as signed words and return T if the first is smaller."
   (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'jl) (single ctx))
@@ -458,11 +490,11 @@ select an arithmetic right shift followed by clearing the tag bit."
 
 ;;; objects
 
-(defun cg-index-check (object-register index-register)
+(defun cg-index-check (object-register index-register index)
   "Check that INDEX-REGISTER holds a nonnegative fixnum strictly below the length stored in
 the vector-shaped object in OBJECT-REGISTER. An unsigned comparison also rejects negative indices."
   (let ((ok (new-label "IDXOK")))
-    (check-fixnum index-register)
+    (unless (integer-bounds index) (check-fixnum index-register))
     (emit `(cmp ,index-register (@ (+ ,object-register ,(- 8 djos-constants:+other-lowtag+)))) `(jb ,ok))
     (emit `(mov :rax ,index-register))
     (type-error-trap (check-type-code :index))
@@ -472,7 +504,7 @@ the vector-shaped object in OBJECT-REGISTER. An unsigned comparison also rejects
   "Check the simple-vector tag and index bounds before reading the selected descriptor."
   (cg-args args)
   (check-widetag (djos-constants:widetag :simple-vector) :simple-vector)
-  (cg-index-check :rax :rcx)
+  (cg-index-check :rax :rcx (second args))
   (emit `(mov :rax (@ (+ :rax (* :rcx 4) ,(element-offset 0)))))
   (single ctx))
 
@@ -481,7 +513,7 @@ the vector-shaped object in OBJECT-REGISTER. An unsigned comparison also rejects
 pseudo-atomic section. Return the stored value."
   (cg-args args)
   (check-widetag (djos-constants:widetag :simple-vector) :simple-vector)
-  (cg-index-check :rax :rcx)
+  (cg-index-check :rax :rcx (second args))
   (pa-begin)
   (emit `(lea :r8 (@ (+ :rax (* :rcx 4) ,(element-offset 0))))
         '(mov (@ :r8) :r9)

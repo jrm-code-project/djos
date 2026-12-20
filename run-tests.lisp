@@ -30,10 +30,12 @@
 
 (load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))
 
-(dolist (dir '(#p"D:/repositories/lap/" #p"D:/repositories/djos/"))
-  (pushnew dir asdf:*central-registry* :test #'equal))
+(let ((root (uiop:pathname-directory-pathname *load-truename*)))
+  (dolist (dir (list (merge-pathnames "../lap/" root) root))
+    (push (truename dir) asdf:*central-registry*)))
 
 (defvar *failed* nil)
+(defparameter *reported-test-paths* nil)
 
 ;; --accel NAME: the QEMU accelerator of every QEMU suite (whpx, the default on Windows; tcg, the
 ;; default elsewhere; kvm, hvf);
@@ -46,6 +48,13 @@
 (defun load-suite-system (system)
   (asdf:find-system (subseq system 0 (position #\/ system)))
   (ql:quickload system :silent t)
+  (when (and (string= system "djos-clc/test") (not *reported-test-paths*)
+             (not (uiop:getenvp "DJOS_QEMU_PORT_OFFSET")))
+    (format t "~&DJOS: ~A~%LAP: ~A~%QEMU: ~A~%Firmware: ~A~%"
+            (asdf:system-source-directory "djos-clc") (asdf:system-source-directory "lap")
+            (symbol-value (find-symbol "*QEMU*" "DJOS-CLC-TEST"))
+            (symbol-value (find-symbol "*FIRMWARE*" "DJOS-CLC-TEST")))
+    (setq *reported-test-paths* t))
   (when (and *accel* (find-package "DJOS-KERNEL"))
     (setf (symbol-value (find-symbol "*QEMU-ACCELERATOR*" "DJOS-KERNEL"))
           (intern (string-upcase *accel*) "KEYWORD"))))

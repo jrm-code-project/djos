@@ -57,6 +57,7 @@
            "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*KEYBOARD-LAYOUTS*" "KEYMAP-BYTES" "KEYMAP-OCTETS" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
            "*BOOT-PHASES*" "BOOT-STAMP-ADDRESS"
            "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
+           "*UNWIND-FIELDS*" "UNWIND-OFFSET" "+UNWIND-BYTES+" "+UNWIND-WORDS+" "UNWIND-KIND"
            "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+" "+FRAME-SIGRETURN+"
            "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-DEVICE+" "+PTE-OWNED+" "+PTE-REGION+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+" "+THREAD-STACK-BYTES+" "+STACK-SOFT-LIMIT-BYTES+" "+STACK-HANDLER-LIMIT-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+"
            "+PE-CORE-MAGIC+"))
@@ -606,6 +607,20 @@ interrupt frame, aligned down, may be right below it).")
 (defconstant +tls-start+ +thread-header-bytes+ "The TLS area's first cell (THREADS.md 4).")
 (defconstant +values-slots+ 256 "Words in the values buffer.")
 (defconstant +tls-slots+ (/ (- +values-offset+ +tls-start+) 8) "TLS cells: 3802.")
+
+(defparameter *unwind-fields*
+  '(:previous 0 :tag 8 :frame 16 :bindings 24 :resume 32 :kind 40 :mask 44)
+  "CLC exit record. The last word packs the tagged kind and the raw interrupt mask.")
+(defconstant +unwind-words+ 6)
+(defconstant +unwind-bytes+ (* +unwind-words+ +word-bytes+))
+
+(defun unwind-offset (field)
+  "Byte offset from the base of a CLC exit record."
+  (field-offset *unwind-fields* field "unwind"))
+
+(defun unwind-kind (kind)
+  "The tagged fixnum stored in the low dword, not the ordinal."
+  (ash (ecase kind (:catch 0) (:lexical 1) (:protect 2)) +fixnum-tag-bits+))
 
 (defparameter *frame-fields*
   '(:rax 0 :rcx 8 :rdx 16 :rbx 24
