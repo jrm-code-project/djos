@@ -44,21 +44,29 @@
         n)))
 
 (%defun-raw %unpack-integer-tree (bytes)
-  "Decode a well-formed reverse-prefix stream from CLC's PACKED-INTEGER-TREE.
-Each cons consumes its car and cdr, in that order, from the value stack."
+  "Decode a well-formed reverse-prefix stream from CLC's PACKED-LITERAL-TREE.
+Cons and intern pop two values: car and cdr, or symbol and package names."
   (do ((i 0) (stack nil))
       ((%fx= i (%string-length bytes)) (%car stack))
     (let ((tag (char-code (schar bytes i))))
-      (setq stack
-            (if (%fx= tag 0)
-                (cons nil stack)
-                (if (%fx= tag 1)
-                    (cons (cons (%car stack) (%car (%cdr stack))) (%cdr (%cdr stack)))
-                    (cons (%raw-call %packed-integer
-                                     (%raw-call %packed-word bytes (%fx+ i 1))
-                                     (%raw-call %packed-word bytes (%fx+ i 5)))
-                          stack))))
-      (setq i (%fx+ i (if (%fx< tag 2) 1 9))))))
+      (setq i (%fx+ i 1))
+      (cond ((%fx= tag 0) (setq stack (cons nil stack)))
+            ((%fx= tag 1)
+             (setq stack (cons (cons (%car stack) (%car (%cdr stack))) (%cdr (%cdr stack)))))
+            ((%fx= tag 2)
+             (setq stack (cons (%raw-call %packed-integer
+                                          (%raw-call %packed-word bytes i)
+                                          (%raw-call %packed-word bytes (%fx+ i 4)))
+                               stack)
+                   i (%fx+ i 8)))
+            ((%fx= tag 3)
+             (let* ((n (%raw-call %packed-word bytes i)) (s (%make-string n)))
+               (setq i (%fx+ i 4))
+               (do ((j 0 (%fx+ j 1))) ((%fx= j n))
+                 (%set-schar s j (schar bytes (%fx+ i j))))
+               (setq stack (cons s stack) i (%fx+ i n))))
+            (t (setq stack (cons (%raw-call %intern-for-load (%car stack) (%car (%cdr stack)))
+                                 (%cdr (%cdr stack)))))))))
 
 (%defun-raw %string-hash (s)
   "Compute the 24-bit rolling hash used to choose a package symbol bucket."
@@ -79,16 +87,16 @@ Each cons consumes its car and cdr, in that order, from the value stack."
        (if (%fx< i 512) (progn (%svset v i nil) (setq i (%fx+ i 1)) (go next))))
     v))
 
-(%defun-raw %table-find (table name)
-  "Search the bucket for NAME and return the matching symbol or NIL."
-  (let ((l (svref table (logand (%raw-call %string-hash name) 511))) (found nil))
+(%defun-raw %table-find-cell (table name)
+  "Return the bucket cell for NAME, so a cell holding CL:NIL differs from a miss."
+  (let ((l (svref table (logand (%raw-call %string-hash name) 511))))
     (tagbody
      next
        (if l
            (if (%raw-call %raw-string= (%raw-call %raw-symbol-name (%car l)) name)
-               (setq found (%car l))
+               nil
                (progn (setq l (%cdr l)) (go next)))))
-    found))
+    l))
 
 (%defun-raw %table-add (table symbol)
   "Prepend SYMBOL to its hash bucket in TABLE and return SYMBOL."
@@ -179,12 +187,12 @@ Each cons consumes its car and cdr, in that order, from the value stack."
 (%defun-raw %intern-for-load (name package-name)
   "Ensure a symbol is present in the named package, creating the package when necessary."
   (let* ((p (%raw-call %find-or-make-package package-name))
-         (found (%raw-call %table-find (%object-ref p 6) name)))
+         (found (%raw-call %table-find-cell (%object-ref p 6) name)))
     (if found
-        found
-        (let ((found (%raw-call %table-find (%object-ref p 5) name)))
+        (%car found)
+        (let ((found (%raw-call %table-find-cell (%object-ref p 5) name)))
           (if found
-              found
+              (%car found)
               (let ((s (%raw-call %raw-make-symbol name))
                     (keyword (%raw-call %raw-string= package-name "KEYWORD")))
                 (%symbol-set s 4 p)

@@ -86,7 +86,7 @@
   "Whether the #. reader macro may evaluate the form it reads.")
 (defvar *read-suppress* nil
   "When true, consume input for a skipped form without interpreting ordinary tokens.")
-(defvar *features* '(:common-lisp :ansi-cl :djos :x86-64 :64-bit :ieee-floating-point :little-endian)
+(defvar *features* '(:common-lisp :ansi-cl :djos :sb-thread :x86-64 :64-bit :ieee-floating-point :little-endian)
   "Feature names tested by the #+ and #- conditional reader macros.")
 (defvar *labels* nil
   "Associations from #n= numbers to placeholder/object pairs for the current read.")            ; #n= labels: alist n -> (placeholder . object)

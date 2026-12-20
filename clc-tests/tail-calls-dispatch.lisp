@@ -66,6 +66,11 @@
 (eval '(defun tail-interpreted-exit (n) (if (= n 0) (return-from tail-interpreted-exit :exited) (tail-interpreted-exit (- n 1)))))
 (tail-interpreted-exit 100)
 (eval '(block nil (dolist (x '(1 2 3)) (when (= x 2) (return x)))))
+;; A macro can introduce a named exit without mentioning its target at the call site.
+(defmacro tail-next-clause () '(return-from clause (values :next 42)))
+(eval '(block clause (tail-next-clause) :missed))
+(eval '(macrolet ((leave () '(return-from outer :left)))
+         (block outer (leave) :missed)))
 ;; three mutually tail-recursive generic functions, each reached through a different path: a class
 ;; specializer, an EQL specializer with CALL-NEXT-METHOD, and an :AROUND method over an AND combination
 (defclass tail-token () ((n :initarg :n :reader tail-token-n)))

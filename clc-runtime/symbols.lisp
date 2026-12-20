@@ -143,7 +143,7 @@
 ;;; ---- macros and special operators
 
 (defparameter *special-operators*
-  '(block catch eval-when flet function go if labels let let* load-time-value locally macrolet
+  '(block catch compiler-let eval-when flet function go if labels let let* load-time-value locally macrolet
     multiple-value-call multiple-value-prog1 progn progv quote return-from setq symbol-macrolet
     tagbody the throw unwind-protect)
   "Symbols recognized as Common Lisp special operators.")

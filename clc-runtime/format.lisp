@@ -111,13 +111,13 @@
   "Format ARGUMENTS using CONTROL; return a string for NIL or write to DESTINATION and return NIL."
   (cond ((null destination)
          (with-output-to-string (s) (format-to s control arguments)))
-        ((eq destination t) (format-to *standard-output* control arguments) nil)
-        ((streamp destination) (format-to destination control arguments) nil)
+        ((eq destination t) (format-to (resolve-output-stream nil) control arguments) nil)
+        ((native-stream? destination) (format-to destination control arguments) nil)
         ((and (stringp destination) (array-has-fill-pointer-p destination))
          (let ((s (make-fill-pointer-output-stream destination)))
            (format-to s control arguments))
          nil)
-        (t (error 'type-error :datum destination :expected-type '(or null (eql t) stream string)))))
+        (t (format-to (resolve-output-stream destination) control arguments) nil)))
 
 (defun make-fill-pointer-output-stream (string)
   "Make a character sink that extends STRING at its fill pointer."

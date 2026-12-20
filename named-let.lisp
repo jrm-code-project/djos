@@ -10,12 +10,13 @@
 ;;; DJOS-LET:LET as CL:LET, and on the target DJOS-LET:LET is CL:LET itself.
 ;;;
 ;;; FOLD-LEFT and FOLD-RIGHT, the list folds, are here too; on the target they are the runtime's
-;;; (lists.lisp), which the target's DJOS-LET exports.
+;;; (lists.lisp), which the target's DJOS-LET exports. COMPILER-LET names
+;;; CLC's special operator so the host can read explicitly qualified forms.
 
 (defpackage "DJOS-LET"
   (:use "COMMON-LISP")
   (:shadow "LET")
-  (:export "LET" "FOLD-LEFT" "FOLD-RIGHT"))
+  (:export "LET" "COMPILER-LET" "FOLD-LEFT" "FOLD-RIGHT"))
 
 (in-package "DJOS-LET")
 

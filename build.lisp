@@ -30,6 +30,11 @@
 ;; the listener disk (COLD.md 6.9, D43, D97): the kernel with only CLC's genesis unit, and an initrd
 ;; of the runtime modules, the compiler and the listener; .\run-qemu.ps1 and .\run-hyperv.ps1 boot it
 (ql:quickload "djos-clc/test" :silent t)
+;; Build release media from source, never from a previously booted disk.
+(when (member "--release" (uiop:command-line-arguments) :test #'string=)
+  (funcall (find-symbol "BUILD-GENESIS-DISK!" "DJOS-CLC-TEST")
+           (merge-pathnames "build/release/" cl-user::*djos-directory*) :name "djos-boot" :quicklisp t)
+  (uiop:quit 0))
 ;; ASDF, UIOP and the Quicklisp client are loaded before the listener starts (cross-compiled; the
 ;; client is downloaded into build/quicklisp/ the first time)
 (multiple-value-bind (image vhdx)

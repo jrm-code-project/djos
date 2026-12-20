@@ -488,7 +488,7 @@ the accessing form."
     "LET* bindings that destructure VALUE (a variable) by LAMBDA-LIST."
     (let ((bindings '()) (tail value) (state :required) (rest-seen nil))
       (flet ((bind (pattern form)
-               (if (consp pattern)
+               (if (listp pattern)
                    (let ((g (gensym "D")))
                      (push (list g form) bindings)
                      (dolist (b (destructuring-bindings pattern g)) (push b bindings)))
@@ -510,8 +510,6 @@ the accessing form."
                        (&whole (bind (pop lambda-list) value))
                        (t (ecase state
                             (:required
-                             ;; NIL names no variable (CLHS 3.4.4)
-                             (when (null item) (error 'program-error))
                              (let ((g (gensym "TAIL")))
                                (push (list g `(destructure-pop ,tail ',lambda-list)) bindings)
                                (bind item `(car ,g))
@@ -583,7 +581,7 @@ the accessing form."
 
 (eval-when (:compile-toplevel)
   (defvar *structures* (make-hash-table :test #'eq)
-    "name -> (slots type named initial-offset); slots are (name default type read-only)")
+    "name -> (slots type named offset spec accessors); slots are (name default type read-only)")
   (defun struct-slots (name)
     "Look up the slot descriptions of a previously defined structure by NAME."
     (first (gethash name *structures*))))
@@ -641,6 +639,11 @@ the accessing form."
                                       s)))
                               (and include (struct-slots include))))
            (slots (append inherited own))
+           (inherited-accessors (and include (sixth (gethash include *structures*))))
+           (accessors (mapcar (lambda (slot)
+                                (if conc-name (symbolicate conc-name (first slot)) (first slot)))
+                              slots))
+           (all-accessors (union accessors inherited-accessors))
            (vector-type (and type (if (consp type) 'vector type)))
            (offset (+ initial-offset (if (and type named) 1 0)
                       (if (and include type) (fourth (gethash include *structures*)) 0)))
@@ -660,7 +663,7 @@ the accessing form."
                                ((null tail) (nreverse positions))))
            (name-index (+ (length parent-spec) initial-offset)))
       (declare (ignorable offset))
-      (setf (gethash name *structures*) (list slots type named offset spec))
+      (setf (gethash name *structures*) (list slots type named offset spec all-accessors))
       (flet ((accessor-index (k) (if type (nth k slot-positions) (+ 1 k)))
              (constructor-body (values)
                (let ((elements (mapcar (lambda (e) (if (eq (first e) :slot) (pop values) `',(second e))) spec)))
@@ -671,12 +674,15 @@ the accessing form."
                        (t `(make-structure ,layout ,@values))))))
         `(progn
            (eval-when (:compile-toplevel)
-             (setf (gethash ',name *structures*) ',(list slots type named offset spec)))
+             (setf (gethash ',name *structures*) ',(list slots type named offset spec all-accessors)))
            ,@(unless type
                `((define-structure ',name ',include ',(mapcar #'first slots))
                  ,@(when print-function
+                     ;; A named printer may be defined after the structure it prints.
                      `((set-structure-printer ',name
-                                               ,(if (symbolp print-function) `#',print-function `#',print-function))))
+                                               ,(if (symbolp print-function)
+                                                    `(lambda (o s d) (,print-function o s d))
+                                                    `#',print-function))))
                  ,@(when print-object
                      `((set-structure-printer ',name
                                                (lambda (o s d) (declare (ignore d))
@@ -732,10 +738,11 @@ the accessing form."
                           (vector-type `(copy-seq ,object))
                           (t `(copy-structure (check-structure ,object ,layout)))))))
            ,@(let ((k -1))
-               (mapcan (lambda (s)
-                         (let ((accessor (if conc-name (symbolicate conc-name (first s)) (first s)))
-                               (index (accessor-index (incf k))))
-                           (list* `(defun ,accessor (,object)
+               (mapcan (lambda (s accessor)
+                         (let ((index (accessor-index (incf k))))
+                           ;; A shared accessor must still accept the parent and siblings.
+                           (unless (member accessor inherited-accessors)
+                             (list* `(defun ,accessor (,object)
                                      "Read this slot from the structure instance."
                                      ,(cond ((eq vector-type 'list) `(nth ,index ,object))
                                             (vector-type `(elt ,object ,index))
@@ -746,8 +753,8 @@ the accessing form."
                                              ,(cond ((eq vector-type 'list) `(setf (nth ,index ,object) value))
                                                     (vector-type `(setf (elt ,object ,index) value))
                                                     (t `(%instance-set (check-structure ,object ,layout)
-                                                                       ,index value)))))))))
-                       slots))
+                                                                       ,index value))))))))))
+                       slots accessors))
            ',name)))))
 
 (defmacro deftype (name lambda-list &body body)
@@ -793,7 +800,7 @@ the accessing form."
   ;; no parents means CONDITION
   (let* ((parent-types (or parent-types (if (eq name 'condition) '() '(condition))))
          (parent (first parent-types))
-         (inherited (and parent (gethash parent *condition-slots*)))
+         (inherited (and parent (gethash parent *condition-slots* (get parent 'condition-slot-specs))))
          (own (mapcar (lambda (spec)
                         (let ((spec (if (consp spec) spec (list spec))))
                           (let ((initargs '()) (initform nil) (initform-p nil) (readers '()) (writers '()))
@@ -810,7 +817,7 @@ the accessing form."
          ;; secondary parents contribute their slots too
          (extra (mapcan (lambda (p)
                           (copy-list (remove-if (lambda (s) (or (assoc (first s) inherited) (assoc (first s) own)))
-                                                (gethash p *condition-slots*))))
+                                                (gethash p *condition-slots* (get p 'condition-slot-specs)))))
                         (rest parent-types)))
          (slots (append (remove-if (lambda (s) (assoc (first s) own)) inherited) extra own))
          (default-initargs (rest (assoc :default-initargs options)))
@@ -819,6 +826,8 @@ the accessing form."
     (setf (gethash name *condition-slots*) slots)
     `(progn
        (eval-when (:compile-toplevel) (setf (gethash ',name *condition-slots*) ',slots))
+       ;; Built-in conditions load before hash tables and the target macro expander.
+       (setf (get ',name 'condition-slot-specs) ',slots)
        (define-structure ',name ',parent ',(mapcar #'first slots))
        (set-condition-parents ',name ',parent-types)
        (set-condition-info
@@ -1160,7 +1169,8 @@ the accessing form."
                             (if (and (eq (car ,form) 'funcall) (consp (cadr ,form)) (eq (car (cadr ,form)) 'function))
                                 (cddr ,form)
                                 (cdr ,form))
-                          ,@body))))
+                          ,@(multiple-value-bind (decls forms) (split-body body t)
+                              `(,@decls (block ,(if (consp name) (second name) name) ,@forms)))))))
               ',name))))
 
 (defmacro time (form)

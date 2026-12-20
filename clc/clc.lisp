@@ -46,7 +46,7 @@ emit LAP or a relocatable COFF unit.")
 operations in both host-read and target-read sources.")
   (:use "COMMON-LISP")
   (:shadowing-import-from "DJOS-LET" "LET")
-  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
+  (:import-from "DJOS-LET" "COMPILER-LET" "FOLD-LEFT" "FOLD-RIGHT"))
 
 ;;; The metaobject protocol (D40): the runtime defines SB-MOP's own symbols, which the target's
 ;;; SB-MOP package exports as SBCL's does.
@@ -59,6 +59,7 @@ operations in both host-read and target-read sources.")
 (defpackage "DJOS-CL-USER"
   (:documentation "Host reading environment for programs destined for COMMON-LISP-USER, isolated from extensions
 in the host's own user package.")
+  (:import-from "DJOS-LET" "COMPILER-LET")
   (:use "COMMON-LISP"))
 
 (in-package "DJOS-CLC")
@@ -69,11 +70,12 @@ in the host's own user package.")
 
 (defparameter *host-symbol-aliases*
   '(("DJOS-LET" "LET" . "COMMON-LISP")
+    ("DJOS-LET" "COMPILER-LET" . "DJOS-SYSTEM")
     ("DJOS-LET" "FOLD-LEFT" . "DJOS-SYSTEM")
     ("DJOS-LET" "FOLD-RIGHT" . "DJOS-SYSTEM"))
   "(host-package symbol-name . target-package): host symbols that are another package's on the
 target, one way only.  DJOS-LET:LET, the host's LET with the named form (named-let.lisp), is CL:LET
-there; the folds, DJOS-LET:FOLD-LEFT and FOLD-RIGHT, are the runtime's (lists.lisp), whose home is
+there; COMPILER-LET and the folds, DJOS-LET:FOLD-LEFT and FOLD-RIGHT, have their home in
 DJOS-SYSTEM (the target's DJOS-LET exports them), so CLC built on the host names them as CLC built
 on the target does.  Unlike
 *HOST-TO-TARGET-PACKAGES*, never mapped back (APPLY-PACKAGE-OPTIONS would make a target COMMON-LISP the
@@ -498,6 +500,25 @@ host-only definitions."
        (macro-function (car form))
        t))
 
+(defun call-with-compiler-let (form env receiver)
+  "Evaluate initializers in the compiler's global environment, then process
+the body under parallel dynamic bindings. Only declarations extend ENV."
+  (destructuring-bind (operator bindings &rest body) form
+    (declare (ignore operator))
+    (let ((names (mapcar (lambda (binding)
+                           (let ((name (if (consp binding) (first binding) binding)))
+                             (unless (and (symbolp name) name (not (eq name t)) (not (keywordp name))
+                                          (or (atom binding) (null (cdr binding))
+                                              (and (consp (cdr binding)) (null (cddr binding)))))
+                               (error "Invalid COMPILER-LET binding: ~S" binding))
+                             name))
+                         bindings)))
+      (progv names (mapcar (lambda (binding)
+                             (when (consp binding) (host-eval (second binding))))
+                           bindings)
+        (multiple-value-bind (decls forms) (parse-body body)
+          (funcall receiver forms (bind-environment nil env decls)))))))
+
 (defun process-toplevel (form env compile-time-too)
   "Process FORM in its lexical environment, separating host evaluation from emitted target
 initialization. COMPILE-TIME-TOO carries the enclosing EVAL-WHEN requirement into nested
@@ -514,6 +535,10 @@ forms."
     (cond ((atom form) (when form (add-code-node form env)))
           ((eq (car form) 'progn)
            (dolist (f (cdr form)) (process-toplevel f env compile-time-too)))
+          ((eq (car form) 'djos-let:compiler-let)
+           (call-with-compiler-let form env
+             (lambda (forms inner)
+               (dolist (f forms) (process-toplevel f inner compile-time-too)))))
           ((eq (car form) 'locally)
            (add-code-node form env))
           ((eq (car form) (sys "TARGET-CODE"))
@@ -700,8 +725,9 @@ value cell and constant flag at load time."
           ',name))
 
 (define-builtin-macro define-symbol-macro (name expansion)
-  "Record EXPANSION for compile-time substitution of NAME without evaluating the expansion."
+  "Record EXPANSION during compilation and install it unevaluated when the unit loads."
   `(progn (eval-when (:compile-toplevel) (,(sys "NOTE-SYMBOL-MACRO") ',name ',expansion))
+          (setf (get ',name 'djos-system::%symbol-macro) (list ',expansion))
           ',name))
 
 (define-builtin-macro declaim (&rest specs)

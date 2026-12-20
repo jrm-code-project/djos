@@ -189,8 +189,9 @@
       nil))
 
 (defparameter *char-names*
-  '((0 . "Nul") (7 . "Bel") (8 . "Backspace") (9 . "Tab") (10 . "Newline") (12 . "Page")
-    (13 . "Return") (27 . "Esc") (32 . "Space") (127 . "Rubout"))
+  '((0 . "Nul") (7 . "Bel") (8 . "Backspace") (9 . "Tab") (10 . "Newline") (11 . "Vt")
+    (12 . "Page") (13 . "Return") (27 . "Esc") (32 . "Space") (127 . "Rubout")
+    (133 . "Next-Line") (160 . "NO-BREAK_SPACE") (12288 . "IDEOGRAPHIC_SPACE"))
   "Association list mapping selected character codes to their preferred names.")
 
 (defparameter *char-name-aliases*

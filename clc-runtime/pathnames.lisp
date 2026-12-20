@@ -436,11 +436,24 @@
 (defvar *file-clock* 3900000000
   "Counter supplying successive write dates for files on the in-memory volume.")
 
+(defun resolve-parent-directories (path)
+  "Resolve :UP only at filesystem lookup, not when merging pathname components."
+  (let ((dir (pathname-directory path)))
+    (if (and (consp dir) (member :up dir))
+        (let next ((parts (cdr dir)) (stack nil))
+          (cond ((null parts)
+                 (make-pathname :directory (cons (car dir) (nreverse stack)) :defaults path))
+                ((eq (car parts) :up)
+                 (unless (stringp (car stack)) (error 'file-error :pathname path))
+                 (next (cdr parts) (cdr stack)))
+                (t (next (cdr parts) (cons (car parts) stack)))))
+        path)))
+
 (defun file-key (pathname)
   "Merge and translate PATHNAME into a physical namestring, rejecting wildcard paths."
   (let ((p (translate-logical-pathname (merge-pathnames pathname))))
     (when (wild-pathname-p p) (error 'file-error :pathname pathname))
-    (namestring p)))
+    (namestring (resolve-parent-directories p))))
 
 ;;; Mounted volumes (fat.lisp, D50): a key under a mount point, such as "/djos/src/a.lisp" under
 ;;; "/djos/", belongs to the volume, whose handler is called with an operation and the rest of the
@@ -454,6 +467,7 @@
 ;;;   :MAKE-DIRECTORY rest   -> makes one directory, whose parent exists
 ;;;   :FILES rest recursive  -> the rests of the files in a directory (and its subdirectories)
 ;;;   :OPERATIONS rest       -> the operations below the volume does itself (D90; REST is ignored)
+;;;   :DIRECTORY-ENTRIES rest -> immediate file and directory rests (trailing slash for directories)
 ;;; and, files by range (D90), done by the volume when :OPERATIONS names them, else here over :ENTRY
 ;;; and :STORE (FILE-SIZE and the functions after it), so that callers see one protocol:
 ;;;   :SIZE rest                      -> the file's length in bytes, or NIL when there is no such file
@@ -574,7 +588,7 @@ past its end (zeros in a gap) and creating it when there is none."
   "Return a resolved pathname for an existing file or directory, otherwise NIL."
   ;; a directory exists on the volume in memory once it is made or holds a file (Quicklisp's setup
   ;; asks whether its dists/ exists); a mounted volume knows its own
-  (let ((p (translate-logical-pathname (merge-pathnames pathspec))))
+  (let ((p (resolve-parent-directories (translate-logical-pathname (merge-pathnames pathspec)))))
     (cond ((file-date p) (parse-namestring (file-key p)))
           ((and (null (pathname-name p)) (null (pathname-type p)) (not (wild-pathname-p p)))
            (if (directory-exists? (namestring p)) p nil))
@@ -636,7 +650,7 @@ past its end (zeros in a gap) and creating it when there is none."
 (defun ensure-directories-exist (pathspec &key verbose)
   "Create missing parent directories and return PATHSPEC and whether any directory was made."
   (when (wild-pathname-p (pathname pathspec)) (error 'file-error :pathname pathspec))
-  (let* ((p (translate-logical-pathname (merge-pathnames pathspec)))
+  (let* ((p (resolve-parent-directories (translate-logical-pathname (merge-pathnames pathspec))))
          (directory (pathname-directory p))
          (created nil))
     (when (consp directory)
@@ -661,7 +675,7 @@ past its end (zeros in a gap) and creating it when there is none."
                (some (lambda (a b) (and (member a '(:absolute :wild-inferiors)) (member b '(:up :back))))
                      dir (cdr dir)))
       (error 'file-error :pathname pathspec)))
-  (let ((pattern (translate-logical-pathname (merge-pathnames pathspec))) (result '()))
+  (let ((pattern (resolve-parent-directories (translate-logical-pathname (merge-pathnames pathspec)))) (result '()))
     (maphash (lambda (key entry)
                (declare (ignore entry))
                (when (pathname-match-p key pattern) (push (parse-namestring key) result)))
@@ -689,9 +703,9 @@ past its end (zeros in a gap) and creating it when there is none."
     (sort result #'string< :key #'namestring)))
 
 (defun user-homedir-pathname (&optional host)
-  "Return the absolute /home/ directory pathname regardless of HOST."
+  "Return the data disk's root directory /data/ regardless of HOST."
   (declare (ignore host))
-  (build-pathname nil nil '(:absolute "home") nil nil nil))
+  (build-pathname nil nil '(:absolute "data") nil nil nil))
 
 ;;; ---- file streams
 
@@ -836,13 +850,14 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
   (declare (ignore external-format))
   (if (streamp filespec)
       (load-stream filespec print)
-      (let ((pathname (merge-pathnames filespec)))
-        (unless (probe-file pathname)
-          (when (and (null (pathname-type pathname)) (probe-file (make-pathname :type "lisp" :defaults pathname)))
-            (setq pathname (make-pathname :type "lisp" :defaults pathname))))
-        (if (not (probe-file pathname))
+      (let* ((pathname (merge-pathnames filespec))
+             (true (probe-file pathname)))
+        (when (and (not true) (null (pathname-type pathname)))
+          (let ((source (make-pathname :type "lisp" :defaults pathname)))
+            (when (setq true (probe-file source)) (setq pathname source))))
+        (if (not true)
             (if if-does-not-exist (error 'file-error :pathname pathname) nil)
-            (let ((*load-pathname* pathname) (*load-truename* (truename pathname)))
+            (let ((*load-pathname* pathname) (*load-truename* true))
               (when verbose (format t "~&; loading ~A~%" (namestring *load-truename*)))
               (let ((contents (car (file-entry pathname))))
                 (if (native-fasl? contents)

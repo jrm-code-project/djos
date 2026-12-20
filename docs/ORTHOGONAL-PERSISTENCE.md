@@ -132,13 +132,15 @@ The writer runs the save hooks, snapshots the heap and code, writes the
 inactive 192 MiB bank (disk offset 320 or 512 MiB), then flushes before
 publishing and flushing sector 8. This sector contains `DJOSRSM1`, the
 bank index, original image byte length and CRC-32 at offsets 8, 12 and 16,
-the packed length at offset 20 (zero for an uncompressed image), and
+the packed length at offset 20 (zero for an uncompressed image), the
+packed codec at offset 24 (0 for byte masks, 1 for LZ), and
 the CRC-32 of the first 508 bytes at offset 508. These banks lie above
 the redo log and below the first possible mapped page. A torn descriptor
 or invalid image CRC skips recovery rather than selecting an older bank.
 The checksums detect damage, not forgery.
 
-Images over 192 MiB are packed automatically (D144). The original image
+Images over 192 MiB are compressed automatically (D145). The boot loader
+also reads the earlier D144 byte-mask format. The original image
 must be at most 512 MiB and the packed bytes must fit in 192 MiB. If either
 limit is exceeded, the last published checkpoint remains active. This
 does not require reformatting the store. Use an updated boot disk for

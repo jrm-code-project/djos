@@ -12,7 +12,7 @@
 #   .\run-qemu.ps1 -NoDataDisk  without the data disk
 #   .\run-qemu.ps1 -LinuxDisk .\data\djos-linux.vhdx  attach OpenSSL alongside /data/
 #   .\run-qemu.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store
-#   .\run-qemu.ps1 -Cpus 4      give the machine 4 CPUs (default 1): CLC's threads run on all of them
+#   .\run-qemu.ps1 -Cpus 8      give the machine 8 CPUs (default and minimum 6)
 #                               (DECISIONS.md D45)
 #   .\run-qemu.ps1 -Accel tcg   run on QEMU's emulator instead of the Windows Hypervisor Platform
 #                               (the default is $env:DJOS_QEMU_ACCEL, else whpx)
@@ -44,7 +44,7 @@ param(
     [switch]$NoDataDisk,
     [string]$StoreDisk,
     [int]$MemoryMB = 16384,
-    [int]$Cpus = 1,
+    [int]$Cpus = 6,
     [int]$HttpPort = 0,
     [string]$Qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe',
     [string]$Firmware = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd',
@@ -54,6 +54,7 @@ param(
     [string]$Name
 )
 $ErrorActionPreference = 'Stop'
+$Cpus = [Math]::Max(6, $Cpus)
 $disk = Join-Path $PSScriptRoot $(if ($Image) { 'build\image\djos-image.img' } else { 'build\genesis\djos-genesis.img' })
 
 if ($Image) {

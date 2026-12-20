@@ -22,7 +22,8 @@
 
 (in-package "QL-IMPL-UTIL")
 
-(defimplementation (directory-entries :for ql-impl::djos) (directory)
+(defun inferred-directory-entries (directory)
+  "Collect immediate entries for volumes that only enumerate files."
   ;; DJOS's DIRECTORY lists files only: the subdirectories are those the files below DIRECTORY
   ;; are in, and the empty ones made on the volume in memory
   (let* ((directory (merge-pathnames directory))
@@ -45,7 +46,16 @@
                               (equal (subseq (pathname-directory p) 0 depth) (pathname-directory directory)))
                      (note p))))
                djos-system::*directories*))
-    (sort entries #'string< :key #'namestring)))
+    entries))
+
+(defimplementation (directory-entries :for ql-impl::djos) (directory)
+  (let* ((key (djos-system::file-key directory))
+         (mount (djos-system::mount-of key)))
+    (sort (if (djos-system::native-operation? mount :directory-entries)
+              (mapcar (lambda (rest) (pathname (concatenate 'string (car mount) rest)))
+                      (djos-system::mount-call mount :directory-entries key))
+              (inferred-directory-entries directory))
+          #'string< :key #'namestring)))
 
 (defimplementation (delete-directory :for ql-impl::djos) (entry)
   (djos-system::delete-directory entry))
@@ -84,6 +94,23 @@ of individual insertions. Keep the downloaded source intact and cache the port."
              (string= "quri" (asdf:component-name (asdf:component-system file))))
         (cons (quri-etld-input (first inputs)) (rest inputs))
         inputs)))
+
+(defmethod asdf:perform :around ((operation asdf:compile-op) (file asdf:cl-source-file))
+  ;; Let PPCRE hoist constant scanners into LOAD-TIME-VALUE instead of
+  ;; recompiling each regex for every Unicode data field.
+  (let ((djos-clc::*use-compiler-macros*
+          (or djos-clc::*use-compiler-macros*
+              (member (asdf:component-name (asdf:component-system file))
+                      '("cl-unicode/base" "cl-unicode/build" "cl-unicode") :test #'equal))))
+    (declare (special djos-clc::*use-compiler-macros*))
+    (call-next-method)))
+
+(defmethod asdf:perform :after ((operation asdf:load-op) (file asdf:cl-source-file))
+  ;; SERIES 2.2.11 imports COMPILER-LET by implementation. Supply DJOS's
+  ;; symbol after S-PACKAGE loads and before the reader interns it in S-CODE.
+  (when (and (string= "s-package" (asdf:component-name file))
+             (string= "series" (asdf:component-name (asdf:component-system file))))
+    (import 'djos-let:compiler-let "SERIES")))
 
 (defun seed-dist ()
   "Copies the dist's index files from the boot volume (/boot-volume/quicklisp/dists/quicklisp/, put
@@ -133,48 +160,55 @@ Returns true when something was written."
                                                           :element-type '(unsigned-byte 8))
                            (write-sequence octets out))
                          (setf written t)))))))
-      ;; written here because MAKE-SYSTEM-INDEX (truename, :rename-and-delete) does not work on the target
-      (let ((asds '()))
-        (with-open-file (in manifest)
-          (loop for line = (read-line in nil)
-                while line
-                do (let ((name (string-trim '(#\Space #\Return) line)))
-                     (when (and (> (length name) 4) (string-equal ".asd" name :start2 (- (length name) 4)))
-                       (push name asds)))))
-        (with-open-file (out (merge-pathnames "system-index.txt" target) :direction :output :if-exists :supersede)
-          (dolist (name (sort asds #'string<))
-            (write-line name out)))))
+      ;; Include user projects too, even when the old index predates a
+      ;; nested .asd that did not change the top-level directory date.
+      (make-system-index target))
     written))
 
+(defvar *build-fingerprint* nil
+  "Cache key captured before Quicklisp loads user systems, retained across volume changes.")
+
 (defun build-fingerprint ()
-  "A short string that changes whenever the boot volume's compiler or runtime modules change, so
-FASLs cached on /data/ by another build (which may call functions this one lacks) are not reused."
-  (let ((h 0))
-    (ignore-errors
-     (dolist (p (append (directory "/boot-volume/boot/*.fasl") (directory "/boot-volume/warm/*.fasl")))
-       (with-open-file (s p :element-type '(unsigned-byte 8))
-         (setf h (logand (+ (* h 31) (file-length s) 1) #xFFFFFFFF)))))
-    (format nil "~(~36R~)" h)))
+  "Fingerprint the linked build's original COFF bytes, independent of boot volume availability."
+  (or *build-fingerprint*
+      (let ((units (djos-system::image-units)))
+        (unless units (error "No linked units for the Quicklisp cache."))
+        (setf *build-fingerprint*
+              (format nil "units-~(~36R~)"
+                      (djos-system::fold-left
+                       (lambda (hash unit)
+                         (let ((crc (djos-system::%memory-crc32 (third unit) (fourth unit))))
+                           (logand #xffffffff (+ (* 31 hash) crc))))
+                       0 units))))))
 
 (defun cache-directory (root)
   "ASDF's FASL cache under ROOT for this build."
   (merge-pathnames (format nil "cache/common-lisp/~A/" (build-fingerprint)) root))
 
-(defun boot-setup ()
-  "What the listener does at boot: Quicklisp's home goes on /data/ when that volume is mounted
-writable, else stays in memory; the dist's index files are seeded from the boot volume; then SETUP.
-Nothing here needs the network."
-  (let ((root (probe-file "/data/")))
+(defun setup-quicklisp-home (root install)
+  "Select the home and project search path before seeding or running local init files.
+On a read-only FAT volume use the existing index and keep new FASLs in memory."
+  (let* ((volume (and root (find (namestring root) djos-system::*volumes*
+                                 :key #'djos-system::fat-volume/mount-point :test #'string-equal)))
+         (read-only (and volume (djos-system::fat-volume/read-only volume))))
     (when root
-      (setf ql-setup::*quicklisp-home* (merge-pathnames "quicklisp/" root)
-            uiop::*user-cache* (cache-directory root))
-      (asdf:clear-output-translations)))
-  (seed-dist)
-  (progn (seed-local-projects)
-    (when (probe-file (merge-pathnames "dists/quicklisp/distinfo.txt" ql-setup::*quicklisp-home*))
-      (setup)
-      (setf *local-project-directories* (list (merge-pathnames "local-projects/" ql-setup::*quicklisp-home*)))))
-  ql-setup::*quicklisp-home*)
+      (let ((home (merge-pathnames "quicklisp/" root)))
+        (setf ql-setup::*quicklisp-home* home
+              *local-project-directories* (list (merge-pathnames "local-projects/" home))
+              uiop::*user-cache* (cache-directory (if read-only #p"/tmp/" root))))
+      (asdf:clear-output-translations))
+    (unless read-only
+      (seed-dist)
+      (seed-local-projects))
+    (when (or (and install (not read-only))
+              (probe-file (merge-pathnames "dists/quicklisp/distinfo.txt" ql-setup::*quicklisp-home*)))
+      (setup))
+    ql-setup::*quicklisp-home*))
+
+(defun boot-setup ()
+  "Use /data/ when mounted, otherwise the in-memory home. Seed and set up without network access."
+  (build-fingerprint)
+  (setup-quicklisp-home (probe-file "/data/") nil))
 
 (defun use-volume (root &key (install t))
   "Keeps Quicklisp's files under ROOT, a mounted volume's directory such as \"/data/\" (D59): its home
@@ -185,14 +219,6 @@ with INSTALL false, SETUP runs only when the dist is already there.  Returns the
   (let ((root (pathname root)))
     (unless (probe-file root)
       (error "~A is not a mounted volume's directory." (namestring root)))
-    (setf ql-setup::*quicklisp-home* (merge-pathnames "quicklisp/" root)
-          uiop::*user-cache* (cache-directory root))
-    (asdf:clear-output-translations)
-    (seed-dist)
-    (progn (seed-local-projects)
-      (when (or install (probe-file (merge-pathnames "dists/" ql-setup::*quicklisp-home*)))
-        (setup)
-        (setf *local-project-directories* (list (merge-pathnames "local-projects/" ql-setup::*quicklisp-home*)))))
-    ql-setup::*quicklisp-home*))
+    (setup-quicklisp-home root install)))
 
 (export 'use-volume "QUICKLISP-CLIENT") ; *PACKAGE* is not this package when the FASL loads

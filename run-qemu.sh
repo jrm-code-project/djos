@@ -18,7 +18,7 @@
 #                                   (http-serve), browse http://localhost:8080/
 #
 # MEMORY=4096 gives the machine 4 GiB (default 16384 MiB).
-# CPUS=4 gives the machine 4 CPUs (default 1); CLC's threads run on all of them (DECISIONS.md D45).
+# CPUS=8 gives the machine 8 CPUs (default and minimum 6; DECISIONS.md D45).
 # DJOS_QEMU_ACCEL=kvm (or hvf, whpx) runs on a hardware accelerator instead of QEMU's emulator, tcg.
 #
 # OVMF is looked for in the usual places; set OVMF=/path/to/OVMF_CODE.fd to choose one (and
@@ -70,7 +70,9 @@ if [ -z "$OVMF" ]; then
 fi
 if [ -z "$OVMF" ]; then echo "OVMF firmware not found; set OVMF=" >&2; exit 1; fi
 
-set -- -machine q35 -m "${MEMORY:-16384}" -smp "${CPUS:-1}" -no-reboot -rtc base=localtime \
+cpus=${CPUS:-6}
+if ! [ "$cpus" -ge 6 ]; then cpus=6; fi
+set -- -machine q35 -m "${MEMORY:-16384}" -smp "$cpus" -no-reboot -rtc base=localtime \
     -drive "if=pflash,format=raw,readonly=on,file=$OVMF" \
     -drive "file=$image,format=raw" \
     -serial stdio -accel "${DJOS_QEMU_ACCEL:-tcg}" \

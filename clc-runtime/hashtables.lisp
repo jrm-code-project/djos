@@ -1,11 +1,16 @@
 ;;; -*- mode: lisp; -*-
 ;;; Hash tables (CLHS 18), SXHASH and EQUALP.
 ;;;
-;;; Buckets are lists of (key . value) conses.  EQ and EQL tables hash heap objects by address,
+;;; Bucket chains and insertion order are independent. EQ and EQL tables hash heap objects by address,
 ;;; and the collector moves objects, so such a table remembers the collection count at which it
 ;;; was last hashed and rehashes itself when a collection has happened since (D38).
 
 (in-package "DJOS-SYSTEM")
+
+(defstruct (hash-entry (:conc-name hash-entry/) (:copier nil) (:predicate hash-entry?)
+                       (:constructor make-hash-entry (key value next older)))
+  "NEXT links a bucket. OLDER and NEWER link the table in insertion order across rehashes."
+  (key nil :read-only t) value next older newer)
 
 (defstruct (hash-table (:conc-name hash-table/)
                        (:constructor build-hash-table) (:copier nil) (:predicate hash-table-p))
@@ -18,7 +23,8 @@
   (rehash-size 1.5 :read-only t)
   (rehash-threshold 1.0 :read-only t)
   (stamp -1)            ; GC count when hashed, or NIL if no key is hashed by address
-  (weakness nil :read-only t))
+  (weakness nil :read-only t)
+  newest)
 
 (defun hash-table-count (object) (hash-table/count object))
 
@@ -149,28 +155,32 @@ inside may signal a condition or wait, and the equality tests are the built-in o
 
 (defun rehash (table size)
   "Redistribute existing entries into SIZE buckets and record whether GC invalidated the result."
-  (let ((old (hash-table/buckets table))
-        (new (%make-vector size)))
+  (let ((new (%make-vector size)))
     (dotimes (i size) (%svset new i nil))
     (setf (hash-table/buckets table) new)
     (setf (hash-table/stamp table) nil)
     (let ((count (gc-count)))
-      (dotimes (i (%vector-length old))
-        (dolist (entry (svref old i))
-          (let ((index (bucket-index table (car entry))))
-            (%svset new index (cons entry (svref new index))))))
+      (let next ((entry (hash-table/newest table)))
+        (when entry
+          (let ((index (bucket-index table (hash-entry/key entry))))
+            (setf (hash-entry/next entry) (svref new index))
+            (%svset new index entry))
+          (next (hash-entry/older entry))))
       ;; NIL: no address-hashed key; otherwise the count the hashing is valid for
       (when (hash-table/stamp table)
         (setf (hash-table/stamp table) (if (= count (gc-count)) count -1))))))
 
 (defun find-entry (table key)
-  "Search the current bucket for KEY and return its entry cons or NIL, without checking the GC stamp."
-  (let ((test (hash-table/test-function table)))
-    (dolist (entry (svref (hash-table/buckets table) (bucket-index table key)) nil)
-      (when (funcall test key (car entry)) (return entry)))))
+  "Return KEY's entry and its bucket predecessor and index, or NIL on a miss."
+  (let ((test (hash-table/test-function table)) (index (bucket-index table key)))
+    (let next ((entry (svref (hash-table/buckets table) index)) (previous nil))
+      (when entry
+        (if (funcall test key (hash-entry/key entry))
+            (values entry previous index)
+            (next (hash-entry/next entry) entry))))))
 
 (defun lookup-hash-entry (table key)
-  "Return the entry cons for KEY or NIL, retrying a miss if GC may have moved address-hashed keys."
+  "Return FIND-ENTRY's values, retrying a miss if GC may have moved address-hashed keys."
   ;; the entry of KEY.  The collection count is read before the table's stamp is checked, and
   ;; the search is made again when a collection happened between the two: it may have moved KEY
   ;; or the table's keys away from their buckets
@@ -179,15 +189,15 @@ inside may signal a condition or wait, and the equality tests are the built-in o
       (nil)
     (if (and stamp (/= stamp count))
         (rehash table (hash-table-size table))
-        (let ((entry (find-entry table key)))
+        (multiple-value-bind (entry previous index) (find-entry table key)
           (when (or entry (null stamp) (= count (gc-count)))
-            (return entry))))))
+            (return (values entry previous index)))))))
 
 (defun gethash (key table &optional default)
   "Return the value for KEY and T if present, otherwise DEFAULT and NIL."
   (with-table-lock (table)
     (let ((entry (lookup-hash-entry table key)))
-      (if entry (values (cdr entry) t) (values default nil)))))
+      (if entry (values (hash-entry/value entry) t) (values default nil)))))
 
 (defun puthash (key table value)
   "Insert or update KEY, growing the buckets or repairing address hashes as needed. Return VALUE."
@@ -195,12 +205,16 @@ inside may signal a condition or wait, and the equality tests are the built-in o
   (with-table-lock (table)
     (let* ((count (gc-count)) (entry (lookup-hash-entry table key)))
       (if entry
-          (rplacd entry value)
+          (setf (hash-entry/value entry) value)
           (progn
             (when (> (+ (hash-table/count table) 1) (* (hash-table-size table) 2))
               (rehash table (* 2 (hash-table-size table))))
-            (let ((index (bucket-index table key)) (buckets (hash-table/buckets table)))
-              (%svset buckets index (cons (cons key value) (svref buckets index))))
+            (let* ((index (bucket-index table key)) (buckets (hash-table/buckets table))
+                   (older (hash-table/newest table))
+                   (new (make-hash-entry key value (svref buckets index) older)))
+              (when older (setf (hash-entry/newer older) new))
+              (setf (hash-table/newest table) new)
+              (%svset buckets index new))
             (setf (hash-table/count table) (+ (hash-table/count table) 1))
             (when (and (hash-table/stamp table) (/= count (gc-count)))
               ;; a collection during the insertion may have invalidated the new key's hash
@@ -217,11 +231,16 @@ inside may signal a condition or wait, and the equality tests are the built-in o
 (defun remhash (key table)
   "Remove the entry for KEY and return true if it was present."
   (with-table-lock (table)
-    (let ((entry (lookup-hash-entry table key)))
+    (multiple-value-bind (entry previous index) (lookup-hash-entry table key)
       (when entry
-        ;; (the entry's bucket, found without allocating after the lookup)
-        (let ((index (bucket-index table key)) (buckets (hash-table/buckets table)))
-          (%svset buckets index (delete entry (svref buckets index) :test #'eq)))
+        (if previous
+            (setf (hash-entry/next previous) (hash-entry/next entry))
+            (%svset (hash-table/buckets table) index (hash-entry/next entry)))
+        (let ((older (hash-entry/older entry)) (newer (hash-entry/newer entry)))
+          (if newer
+              (setf (hash-entry/older newer) older)
+              (setf (hash-table/newest table) older))
+          (when older (setf (hash-entry/newer older) newer)))
         (setf (hash-table/count table) (- (hash-table/count table) 1))
         t))))
 
@@ -231,16 +250,17 @@ inside may signal a condition or wait, and the equality tests are the built-in o
     (check-table table)
     (let ((buckets (hash-table/buckets table)))
       (dotimes (i (%vector-length buckets)) (%svset buckets i nil)))
-    (setf (hash-table/count table) 0)
+    (setf (hash-table/count table) 0 (hash-table/newest table) nil)
     table))
 
 (defun hash-table-alist (table)
-  "Snapshot TABLE as a list of fresh key-value conses."
+  "Snapshot TABLE as fresh key-value conses in insertion order, independent of bucket layout."
   (with-table-lock (table)
-    (check-table table)
-    (let ((result nil) (buckets (hash-table/buckets table)))
-      (dotimes (i (%vector-length buckets) result)
-        (dolist (entry (svref buckets i)) (push (cons (car entry) (cdr entry)) result))))))
+    (let next ((entry (hash-table/newest table)) (result nil))
+      (if entry
+          (next (hash-entry/older entry)
+                (cons (cons (hash-entry/key entry) (hash-entry/value entry)) result))
+          result))))
 
 (defun maphash (function table)
   "Call FUNCTION with each key and value from a snapshot of TABLE, then return NIL."

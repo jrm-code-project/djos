@@ -163,8 +163,9 @@ Metaobject Protocol* (chapters 5 and 6), as SBCL provides it in `SB-MOP`.
   of its values, as CLHS 7.6.6.4 wants, where they used to return one).
 - **The CLC interpreter** evaluates a body's last form as a tail call (`eval-body` is a recursion,
   not a loop), and a BLOCK establishes its CATCH only when its body might leave it
-  (`block-exit-possible-p`): it says RETURN-FROM the name or mentions the name other than as an
-  operator or in `#'name` (a lambda expression's body is searched), or, for NIL, says RETURN, MACROLET, or uses a local function or a non-standard macro.
+  (`block-exit-possible?`): it says RETURN-FROM the name or mentions the name other than as an
+  operator or in `#'name` (a lambda expression's body is searched), says MACROLET, uses a
+  non-standard macro that could introduce a named exit, or, for NIL, says RETURN.
   Every interpreted DEFUN body is a BLOCK, and a self-call names the function only as an operator.
 - **The old compiler** already turned tail calls, FUNCALL included (closures too), into jumps. It
   gains APPLY (`compile-apply`): at most six arguments, so the spread list's length picks one call
@@ -493,10 +494,16 @@ so no handler ever saw the stack of the error.
     outside any named function shows as "(a toplevel form)" or `??` instead of borrowing a
     neighbour's name.
   - `backtrace-names` returns the same names to programs.
+  - `:b`, `:frame`, `:up` and `:down` show calls such as `(foo "test")`
+    with live locals below. `:v` shows named arguments and locals. The `DBG1` trailer in
+    each new CLC unit maps code ranges to parameter names, frame slots
+    and closure captures. The debugger uses the caller's saved RBP and
+    the last byte of the call to select the scope. It follows shared
+    value cells, skips optimized-away locals and never guesses at the
+    layout of raw code or older units.
 
 **Not done.**
-- Local variables (`:v`) and returning from a frame (`:r`): compiled code records no variable
-  names or frame layouts, and returning would need the frame's unwinding (special bindings,
+- Returning from a frame (`:r`) would need the frame's unwinding (special bindings,
   `unwind-protect`) without a catch point. The debugger says so when asked.
 - Lambdas are named after the global function whose code precedes theirs, and frames replaced by
   tail calls (D46) do not appear.

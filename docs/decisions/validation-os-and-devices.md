@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- QEMU launchers (2026-12-19). Both default to six virtual CPUs, raise
+  smaller counts to six and preserve eight. The PowerShell launch booted
+  to the listener with `DJOS: 6 CPUs online` and shut down with `(quit)`.
+
+- Listener compression (D145, 2026-12-19). On a disposable 8 GiB store,
+  a 373,981,905-byte image including 300 MiB of repeated CLC unit objects
+  occupied 120,286,918 bytes. A fresh QEMU process resumed the evaluation,
+  matched the sample CRC and returned zero from `gc-verify`. Kernel
+  assembler parity and `sls-listener-checkpoint` passed 35 checks,
+  including raw and compressed restore, discard and cold boot.
 - Dexador checkpoint (D144, 2026-12-18). A fresh Quicklisp compilation
   on a 16 GiB QEMU guest produced a 269,077,007-byte listener checkpoint
   packed into 158,529,447 bytes on a temporary 8 GiB store. A new guest

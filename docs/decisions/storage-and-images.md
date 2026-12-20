@@ -905,3 +905,18 @@ the complete inactive bank.
 EFI bounds the stored length to a bank and the expanded length to 512 MiB.
 It stages the packed stream above the page-rounded output, requires exact
 input consumption and verifies the original image CRC before handoff.
+
+## D145. Listener checkpoint compression
+
+Keep D144's bank layout, size limits, CRC and publication protocol. For
+packed images the u32 at descriptor offset 24 selects the decoder: zero
+for D144 masks, one for new LZ streams. Reject other packed codecs.
+
+A token below 128 precedes `token + 1` literal bytes. Otherwise copy
+`token - 124` bytes forward from the following little-endian u16 distance
+behind the output cursor. Overlap is allowed, but the distance must be
+nonzero and within the bytes already produced. Bound both cursors and
+require exact input and output lengths. The writer searches only within
+each DMA chunk and keeps the input separate from its compressed output
+so that backward matches always refer to original bytes. Chunk boundaries
+need no framing.

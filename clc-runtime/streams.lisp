@@ -8,10 +8,11 @@
 (in-package "DJOS-SYSTEM")
 
 (defstruct (stream (:conc-name stream/)
-                   (:constructor make-callback-stream ()) (:copier nil) (:predicate streamp))
+                   (:constructor make-callback-stream ()) (:copier nil) (:predicate native-stream?))
   "Common I/O state and callbacks for reading, writing, flushing and closing a stream."
   (open t) (column 0) (out nil) (in nil) (pending nil) (listen-fn nil) (close-fn nil)
-  (column-fn nil) (etype 'character) (unread-fn nil) (line-number 0) (flush-fn nil))
+  (column-fn nil) (etype 'character) (unread-fn nil) (line-number 0) (flush-fn nil) (string-out nil)
+  (sequence-in nil))
 
 (defstruct (console-stream (:conc-name console-stream/) (:predicate console-stream?)
                            (:include stream) (:constructor make-console-stream ()))
@@ -321,19 +322,41 @@ empty line is end of file; the escape sequences of the cursor and function keys 
 
 ;;; ---- stream designators
 
+(defvar *output-stream-adapter* nil
+  "Optional resolver for extensible output streams, installed by Trivial Gray Streams.")
+
+(defvar *input-stream-adapter* nil
+  "Optional resolver for extensible input streams, installed by Trivial Gray Streams.")
+
+(defvar *extensible-stream-predicate* nil
+  "Recognize non-native streams without constructing an adapter.")
+
+(defun streamp (object)
+  "Recognize native streams and registered extensible streams."
+  (or (native-stream? object)
+      (and *extensible-stream-predicate* (funcall *extensible-stream-predicate* object))))
+
 (defun resolve-output-stream (designator)
   "Resolve an output designator, mapping NIL to standard output and T to terminal I/O."
-  (cond ((null designator) *standard-output*)
-        ((eq designator t) *terminal-io*)
-        ((streamp designator) designator)
-        (t (error 'type-error :datum designator :expected-type 'stream-designator))))
+  (let ((stream (cond ((null designator) *standard-output*)
+                      ((eq designator t) *terminal-io*)
+                      (t designator))))
+    (or (and (native-stream? stream) stream)
+        (and *output-stream-adapter* (funcall *output-stream-adapter* stream))
+        (error 'type-error :datum designator :expected-type 'stream-designator))))
+
+(defun input-stream-source (stream)
+  "Return a native source for STREAM, or NIL for an invalid input stream."
+  (or (and (native-stream? stream) stream)
+      (and *input-stream-adapter* (funcall *input-stream-adapter* stream))))
 
 (defun resolve-input-stream (designator)
   "Resolve an input designator, mapping NIL to standard input and T to terminal I/O."
-  (cond ((null designator) *standard-input*)
-        ((eq designator t) *terminal-io*)
-        ((streamp designator) designator)
-        (t (error 'type-error :datum designator :expected-type 'stream-designator))))
+  (let ((stream (cond ((null designator) *standard-input*)
+                      ((eq designator t) *terminal-io*)
+                      (t designator))))
+    (or (input-stream-source stream)
+        (error 'type-error :datum designator :expected-type 'stream-designator))))
 
 (defun check-open (s)
   "Return S if open or signal a stream error."
@@ -490,19 +513,19 @@ empty line is end of file; the escape sequences of the cursor and function keys 
 
 (defun input-stream-p (s)
   "Test whether S supports input, resolving the current target of a synonym stream."
-  (unless (streamp s) (error 'type-error :datum s :expected-type 'stream))
+  (check-stream s)
   (if (typep s 'synonym-stream)
       (input-stream-p (symbol-value (synonym-stream/symbol s)))
       (and (stream/in s) (not (typep s 'broadcast-stream)) t)))
 (defun output-stream-p (s)
   "Test whether S supports output, following synonym streams to their targets."
-  (unless (streamp s) (error 'type-error :datum s :expected-type 'stream))
+  (check-stream s)
   (if (typep s 'synonym-stream)
       (output-stream-p (symbol-value (synonym-stream/symbol s)))
       (and (stream/out s) (not (typep s 'concatenated-stream)) t)))
 (defun open-stream-p (s)
   "Return the open flag of S after checking that it is a stream."
-  (unless (streamp s) (error 'type-error :datum s :expected-type 'stream))
+  (check-stream s)
   (stream/open s))
 (defun interactive-stream-p (s)
   "Return true for console streams and false for other streams."
@@ -510,7 +533,7 @@ empty line is end of file; the escape sequences of the cursor and function keys 
   (typep s 'console-stream))
 (defun stream-element-type (s)
   "Return the element type of S, consulting the relevant component of a composite stream."
-  (unless (streamp s) (error 'type-error :datum s :expected-type 'stream))
+  (check-stream s)
   ;; a composite stream transfers what its components do
   (cond ((typep s 'broadcast-stream)
          (let ((l (broadcast-stream/streams s))) (if l (stream-element-type (car (last l))) t)))
@@ -527,7 +550,7 @@ empty line is end of file; the escape sequences of the cursor and function keys 
 (defun close (stream &key abort)
   "Run the close hook once, mark STREAM closed and return T. ABORT is ignored."
   (declare (ignore abort))
-  (unless (streamp stream) (error 'type-error :datum stream :expected-type 'stream))
+  (check-stream stream)
   (when (stream/open stream)
     (when (stream/close-fn stream) (funcall (stream/close-fn stream)))
     (setf (stream/open stream) nil))
@@ -690,6 +713,8 @@ DIRECTION (:INPUT or :OUTPUT)."
   "Fill the selected range of SEQUENCE until END or EOF and return the first unfilled index."
   (let* ((s (resolve-input-stream stream)) (binary (binary-stream? s)))
     (multiple-value-bind (start end) (bounds sequence start end)
+      (when (and (stream/sequence-in s) (not (stream/pending s)))
+        (return-from read-sequence (funcall (stream/sequence-in s) sequence start end)))
       (when (and (vectorp sequence) (file-stream-bulk? s :input))
         (return-from read-sequence (file-stream-read s sequence start end)))
       (do ((i start (+ i 1))) ((>= i end) i)
@@ -705,10 +730,19 @@ DIRECTION (:INPUT or :OUTPUT)."
   "Write CHARACTER to the designated stream and return CHARACTER."
   (stream-write-char (resolve-output-stream stream) character))
 
+(defun update-output-column (stream string start end)
+  "Account for a bulk write that bypassed STREAM-WRITE-CHAR."
+  (let ((newline (position #\Newline string :start start :end end :from-end t)))
+    (setf (stream/column stream) (if newline (- end newline 1) (+ (stream/column stream) (- end start))))))
+
 (defun write-string (string &optional stream &key (start 0) end)
   "Write the selected substring to STREAM and return the original STRING."
   (let ((s (resolve-output-stream stream)))
     (multiple-value-bind (start end) (bounds string start end)
+      (when (stream/string-out s)
+        (funcall (stream/string-out s) string start end)
+        (update-output-column s string start end)
+        (return-from write-string string))
       (let ((data (and (stringp string) (file-stream-text-data s :output))))
         (if data
             ;; a character file stream: the range into its data at its position in one copy
@@ -720,8 +754,7 @@ DIRECTION (:INPUT or :OUTPUT)."
                 (setf (array-header/fill-pointer data) new-end))
               (replace data string :start1 i :start2 start :end2 end)
               (setf (file-stream/position s) new-end (file-stream/dirty s) t)
-              (let ((newline (position #\Newline string :start start :end end :from-end t)))
-                (setf (stream/column s) (if newline (- end newline 1) (+ (stream/column s) (- end start))))))
+              (update-output-column s string start end))
             (do ((i start (+ i 1))) ((>= i end)) (stream-write-char s (char string i)))))))
   string)
 
@@ -786,7 +819,8 @@ DIRECTION (:INPUT or :OUTPUT)."
 (defun read-byte (stream &optional (eof-error-p t) eof-value)
   "Read an integer or the code of a character, applying the requested EOF policy."
   ;; a file stream holds the integers themselves; another stream gives character codes
-  (let ((c (stream-read-char (check-stream stream))))
+  (let ((c (stream-read-char (or (input-stream-source stream)
+                                 (error 'type-error :datum stream :expected-type 'stream)))))
     (cond ((null c) (handle-end-of-file stream eof-error-p eof-value))
           ((integerp c) c)
           (t (char-code c)))))
@@ -800,7 +834,7 @@ DIRECTION (:INPUT or :OUTPUT)."
   '(or stream (member nil t)))
 (defun check-stream (s)
   "Return S if it is a stream, rejecting non-stream designators with a type error."
-  (if (streamp s) s (error 'type-error :datum s :expected-type 'stream)))
+  (if (native-stream? s) s (error 'type-error :datum s :expected-type 'stream)))
 
 (defun file-position (stream &optional (position nil position-p))
   "Query the stream position or attempt to set it, returning NIL for unsupported operations."

@@ -84,29 +84,21 @@
 
 (defun package-find-own (name p)
   "The symbol named NAME present in P and :EXTERNAL or :INTERNAL, or NIL NIL."
-  (let ((s (%raw-call %table-find (%object-ref p 6) name)))
-    ;; the symbol NIL is found as NIL: tell it apart from no symbol
-    (when (and (null s) (string= name "NIL") (eq p (find-package "COMMON-LISP")))
-      (return-from package-find-own (values nil :external)))
-    (if s
-        (values s :external)
-        (let ((s (%raw-call %table-find (%object-ref p 5) name)))
-          (if s (values s :internal) (values nil nil))))))
+  (let ((cell (%raw-call %table-find-cell (%object-ref p 6) name)))
+    (if cell
+        (values (car cell) :external)
+        (let ((cell (%raw-call %table-find-cell (%object-ref p 5) name)))
+          (if cell (values (car cell) :internal) (values nil nil))))))
 
 (defun find-symbol (name &optional (package *package*))
   "Return the accessible symbol and its status, or two NILs when NAME is inaccessible."
   (let ((p (find-package-or-lose package)) (name (name-string name)))
     (multiple-value-bind (s status) (package-find-own name p)
-      (cond
-        (status (values s status))
-        ;; NIL is static, in no table: it is external in COMMON-LISP
-        ((and (string= name "NIL") (eq p (find-package "COMMON-LISP"))) (values nil :external))
-        (t
+      (if status
+          (values s status)
           (dolist (used (%object-ref p 3) (values nil nil))
-            (let ((s (%raw-call %table-find (%object-ref used 6) name)))
-              (when s (return (values s :inherited)))
-              (when (and (string= name "NIL") (eq used (find-package "COMMON-LISP")))
-                (return (values nil :inherited))))))))))
+            (let ((cell (%raw-call %table-find-cell (%object-ref used 6) name)))
+              (when cell (return (values (car cell) :inherited)))))))))
 
 (defun intern (name &optional (package *package*))
   "Return the accessible symbol and status or create a new symbol and return it with NIL."
@@ -222,10 +214,10 @@
   (let ((p (find-package-or-lose package)))
     (dolist (s (symbol-list symbols) t)
       (multiple-value-bind (found status) (package-find-own (symbol-name s) p)
-        (when (and status (not (eq found s)))
-          (%raw-call %table-remove (%object-ref p (if (eq status :external) 6 5)) found)))
-      (unless (eq (nth-value 0 (package-find-own (symbol-name s) p)) s)
-        (%raw-call %table-add (%object-ref p 5) s))
+        (unless (and status (eq found s))
+          (when status
+            (%raw-call %table-remove (%object-ref p (if (eq status :external) 6 5)) found))
+          (%raw-call %table-add (%object-ref p 5) s)))
       (%object-set p 7 (adjoin s (%object-ref p 7))))))
 
 (defun use-package (packages &optional (package *package*))
@@ -258,8 +250,8 @@
         ;; removing a shadowing symbol must not expose two inherited symbols of its name
         (let ((seen '()))
           (dolist (used (%object-ref p 3))
-            (let ((other (%raw-call %table-find (%object-ref used 6) (symbol-name s))))
-              (when other (pushnew other seen))))
+            (let ((cell (%raw-call %table-find-cell (%object-ref used 6) (symbol-name s))))
+              (when cell (pushnew (car cell) seen))))
           (when (cdr seen)
             (cerror "Unintern it anyway." 'simple-package-error :package p
                     :format-control "Uninterning ~S from ~A exposes conflicting symbols ~S."
@@ -267,7 +259,7 @@
       (if (and status (eq s symbol))
           (progn (%raw-call %table-remove (%object-ref p (if (eq status :external) 6 5)) s)
                  (%object-set p 7 (remove s (%object-ref p 7)))
-                 (when (eq (%symbol-ref s 4) p) (%symbol-set s 4 nil))
+                 (when (eq (symbol-package s) p) (%symbol-set s 4 nil))
                  t)
           nil))))
 
@@ -299,7 +291,7 @@
        ;; its symbols lose their home package
        (dolist (table (list (%object-ref p 5) (%object-ref p 6)))
          (dolist (s (table-symbols table))
-           (when (eq (%symbol-ref s 4) p) (%symbol-set s 4 nil))))
+           (when (eq (symbol-package s) p) (%symbol-set s 4 nil))))
        (%static-set #.(djos-constants:static-root :runtime-registry) (remove p (%raw-call %registry)))
        (%object-set p 1 nil)
        t))))

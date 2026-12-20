@@ -162,6 +162,7 @@ writes; a change to the FAT invalidates the cached cluster chains."
   (next-free 2)
   (chains (make-hash-table) :read-only t)            ; first cluster -> its chain, a simple vector (D90); emptied
                                         ; whenever the FAT changes
+  (directories (make-hash-table) :read-only t)       ; first cluster -> directory snapshot under the volume mutex
   mount-point
   (mutex (make-mutex :name "volume") :read-only t))
 
@@ -386,6 +387,7 @@ the base and extension case bits."
 
 (defun write-directory-range (v bytes chain start end)
   "Write the sectors of directory BYTES on CHAIN that overlap bytes START through END exclusive."
+  (remhash (first chain) (fat-volume/directories v))
   (let ((cb (cluster-bytes v)) (last (floor (- end 1) +block-sector-bytes+)))
     (do ((k (floor start +block-sector-bytes+) (+ k 1))) ((> k last))
       (let ((cluster (nth (floor (* k +block-sector-bytes+) cb) chain)))
@@ -401,29 +403,30 @@ the base and extension case bits."
           (when (plusp (length part)) (push part parts)))
         (if slash (next (+ slash 1)) (nreverse parts))))))
 
-(defvar *boot-directories* nil
-  "Read-only directory snapshots shared only while loading the boot volume's modules.")
-
 (defun directory-for-lookup (v cluster)
-  "Return directory bytes, chain and parsed entries. During boot, read and decode
-each immutable directory once rather than once per module."
-  (let* ((key (and *boot-directories* (fat-volume/read-only v) (cons v cluster)))
-         (cached (and key (gethash key *boot-directories*))))
+  "Cache directory bytes, chain, a case-insensitive index of both FAT names and entries.
+Keep the first entry for each spelling, as a linear scan in disk order would."
+  (let* ((cache (fat-volume/directories v))
+         (cached (gethash cluster cache)))
     (if cached
         (values-list cached)
         (multiple-value-bind (bytes chain) (read-directory v cluster)
-          (let ((entries (parse-directory bytes)))
-            (when key (setf (gethash key *boot-directories*) (list bytes chain entries)))
-            (values bytes chain entries))))))
+          (let ((index (make-hash-table :test 'equalp)) (entries (parse-directory bytes)))
+            (dolist (e entries)
+              (let ((name (dirent/name e)) (offset (dirent/offset e)))
+                (unless (gethash name index) (setf (gethash name index) e))
+                (when (/= offset (dirent/first-offset e))
+                  (let ((alias (short-display-name bytes offset)))
+                    (unless (gethash alias index) (setf (gethash alias index) e))))))
+            (when (>= (hash-table-count cache) 64) (clrhash cache))
+            (setf (gethash cluster cache) (list bytes chain index entries))
+            (values bytes chain index entries))))))
 
 (defun find-dirent (v cluster name)
   "The entry named NAME (without regard to case) in the directory at CLUSTER, or NIL; then the
 directory's bytes and chain."
-  (multiple-value-bind (bytes chain entries) (directory-for-lookup v cluster)
-    (values (find-if (lambda (e) (or (string-equal (dirent/name e) name)
-                                     (string-equal (short-display-name bytes (dirent/offset e)) name)))
-                     entries)
-            bytes chain)))
+  (multiple-value-bind (bytes chain index) (directory-for-lookup v cluster)
+    (values (gethash name index) bytes chain)))
 
 (defun resolve-directory (v parts)
   "The cluster of the directory named by the components PARTS, or NIL."
@@ -532,6 +535,7 @@ zeroed cluster when there is no room; the offset of the last one."
                      (when (= run k) (return (- o (* #.djos-constants:+fat-dirent-bytes+ (- k 1)))))))))
       (unless slot
         ;; one more cluster: zeroed and flushed before the FAT links it
+        (remhash directory (fat-volume/directories v))
         (let ((new (first (allocate-fat-clusters v 1))))
           (write-chain v (list new) (zero-octets 0))
           (vflush v)
@@ -658,6 +662,7 @@ freeing its chain; return NIL if the entry is missing or of the wrong kind."
       (when (and directory-wanted (parse-directory (read-directory v (dirent/cluster e))))
         (signal-file-error rest "the directory ~A is not empty" rest))
       (let ((chain (fat-cluster-chain v (dirent/cluster e))))
+        (when directory-wanted (remhash (dirent/cluster e) (fat-volume/directories v)))
         (mark-deleted v directory e)
         (vflush v)
         (free-chain v chain)
@@ -726,6 +731,7 @@ old one deleted, flush."
           (vflush v)
           ;; a directory moved elsewhere: its .. names the new parent
           (when (and (dirent-directory? e) (/= to directory))
+            (remhash (dirent/cluster e) (fat-volume/directories v))
             (let ((dots (read-chain v (list (dirent/cluster e)) (cluster-bytes v)))
                   (c (if (= to (fat-volume/root v)) 0 to)))
               (put-u16 dots (+ #.djos-constants:+fat-dirent-bytes+ 20) (ash c -16))
@@ -734,17 +740,19 @@ old one deleted, flush."
               (vflush v)))
           t)))))
 
-(defun vol-files (v rest recursive)
-  "The rests of the files in the directory REST, and in its subdirectories when RECURSIVE."
+(defun vol-files (v rest recursive &optional include-directories)
+  "List mount-relative files below REST. Optionally include directory names ending in slash."
   (let ((cluster (resolve-directory v (split-rest rest)))
         (prefix (if (or (string= rest "") (char= (char rest (- (length rest) 1)) #\/)) rest (concatenate 'string rest "/"))))
     (when cluster
       ;; every list spliced is fresh: VOL-FILES's result, or a LIST
       (mapcan (lambda (e)
                 (if (dirent-directory? e)
-                    (and recursive (vol-files v (concatenate 'string prefix (dirent/name e) "/") t))
+                    (let ((child (concatenate 'string prefix (dirent/name e) "/")))
+                      (cond (recursive (vol-files v child t))
+                            (include-directories (list child))))
                     (list (concatenate 'string prefix (dirent/name e)))))
-              (parse-directory (read-directory v cluster))))))
+              (nth-value 3 (directory-for-lookup v cluster))))))
 
 ;;; Files by range (D90): reads of the clusters that hold the range, writes in place, new clusters
 ;;; linked to the tail, then the directory entry
@@ -906,7 +914,8 @@ mutex."
           (:directory-p (vol-directory? v rest))
           (:make-directory (vol-make-directory v rest))
           (:files (vol-files v rest (first arguments)))
-          (:operations '(:size :read-range :write-range :truncate :flush :store-chunks))
+          (:directory-entries (vol-files v rest nil t))
+          (:operations '(:size :read-range :write-range :truncate :flush :store-chunks :directory-entries))
           (:flush (vflush v))
           (:size (vol-size v rest))
           (:read-range (vol-read-range v rest (first arguments) (second arguments)))
@@ -1095,8 +1104,7 @@ reads each, checks it and links and runs it as genesis does an initrd module (it
 the DMA pool, recorded in the unit table).  Returns the number of modules loaded; when the volume or
 a file is missing or damaged it says so and loads no more."
   (%mem-set64 #.(djos-constants:boot-stamp-address :initrd-modules) (read-tsc))
-  (let* ((*boot-directories* (make-hash-table :test 'equal))
-         (point (and files (boot-volume-find (first files))))
+  (let* ((point (and files (boot-volume-find (first files))))
          (loaded 0))
     (%mem-set64 #.(djos-constants:boot-stamp-address :find-boot-volume) (read-tsc))
     (cond ((null files) 0)

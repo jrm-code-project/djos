@@ -141,6 +141,40 @@ VALUE-SLOT in this thread."
         `(sub :dword ,(thread-operand +interrupt-mask-offset+) 1))
   (decf *depth* 3))
 
+(defvar *frame-records* nil
+  "Debug ranges in the current unit, in reverse emission order.")
+
+(defun frame-record (start end kind index name)
+  "Record a descriptor location valid in [START,END). KIND is 0 for the
+frame, 1 for a positional argument, 2/3 for a slot and 4/5 for a capture
+(odd means boxed for slots and captures)."
+  (push (list start end (+ kind (* 8 index)) (if name (symbol-name name) ""))
+        *frame-records*))
+
+(defun frame-data (entry)
+  "Append a relocatable scope table to the text, after all executable code.
+The last two dwords locate it without relying on a function's global name."
+  (when *frame-records*
+    (let ((table (new-label "FRAMES")))
+      (append `((:label ,table))
+              (mapcan (lambda (record)
+                        (destructuring-bind (start end location name) record
+                          (let ((codes (map 'list #'char-code name)))
+                            `((:data :dword (:diff ,start ,entry) (:diff ,end ,entry)
+                                     ,location ,(length codes) ,@codes)))))
+                      (reverse *frame-records*))
+              `((:data :dword (:diff ,table ,entry) #x31474244)))))) ; DBG1
+
+(defun frame-variable? (var)
+  "Exclude compiler temporaries and dynamic bindings from lexical frame data."
+  (let ((name (var/name var)))
+    (and name (symbolp name) (symbol-package name) (not (var/special var)))))
+
+(defun frame-variable (start end var kind index)
+  "Record a lexical binding and whether its value lives in a shared cell."
+  (when (frame-variable? var)
+    (frame-record start end (if (var-boxed? var) (1+ kind) kind) index (var/name var))))
+
 (defun cg-bind (vars inits mv-form body ctx &optional tail)
   "Stage parallel INITS or the values of MV-FORM in frame slots, padding missing values with NIL.
 Install lexical slots, shared boxes and special bindings before BODY. Only specials require
@@ -185,7 +219,16 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
                      (setf (var/slot var) temp))
                     (t (setf (var/slot var) temp))))
             vars temps)
-      (let ((*tail* (and tail (zerop specials)))) (cg body ctx))
+      (let* ((*tail* (and tail (zerop specials)))
+             (debug (and (not *restricted-code*) (not (fn/raw *fn*))
+                         (some #'frame-variable? vars)))
+             (start (and debug (new-label "SCOPE")))
+             (end (and debug (new-label "END"))))
+        (when debug
+          (emit `(:label ,start))
+          (mapc (lambda (v k) (frame-variable start end v 2 k)) vars temps))
+        (cg body ctx)
+        (when debug (emit `(:label ,end))))
       (dotimes (k specials) (unbind-special)))))
 
 (defun cg-closure (fn)
@@ -571,10 +614,20 @@ values. Compile the body relative to the resulting RSP, then restore the old cha
 its slots. Raw functions export their labels and need no constants vector. Restricted code also
 omits stack and arity checks and relies on the caller to exclude preemption and collection."
   (let* ((*fn* fn) (*code* '()) (*depth* 0) (*base* nil) (*unwind-entries* '()) (*nslots* 3)
-         (body-start (new-label "BODY")))
-    (declare (ignorable body-start))
+         (body-start (new-label "BODY"))
+         (end (unless (or *restricted-code* (fn/raw fn)) (new-label "FEND"))))
+    (when end
+      (frame-record body-start end 0 0 nil)
+      (multiple-value-bind (required optional) (parse-lambda-list (fn/lambda-list fn))
+        (let ((index -1))
+          (dolist (name (append required (mapcar #'first optional)))
+            (incf index)
+            (when (symbol-package name) (frame-record body-start end 1 index name)))))
+      (let ((index 1))
+        (dolist (v (fn/free fn)) (frame-variable body-start end v 4 (incf index)))))
     (let ((*tail* t)) (cg (fn/body fn) :mv))
     (emit '(mov :rdx :rax) '(mov :rsp :rbp) '(pop :rbp) '(ret))
+    (when end (emit `(:label ,end)))
     (let* ((nslots *nslots*)
            (body (%resolve-pseudo *code* nslots))
            (label (fn-entry-label fn))
@@ -600,4 +653,5 @@ omits stack and arity checks and relies on the caller to exclude preemption and 
               (jb :clc-stack-exhausted)
               ,@(when (plusp nreq) `((cmp :rcx ,(fixnum-value nreq)) (jl :clc-arity-error)))
               ,@(unless (fn/rest? fn) `((cmp :rcx ,(fixnum-value (+ nreq nopt))) (jg :clc-arity-error)))))
+        ,@(when end `((:label ,body-start)))
         . ,body))))

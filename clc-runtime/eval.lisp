@@ -294,6 +294,12 @@ use the global definition.")
   (if (and (second form) (symbolp (second form)))
       (eval-in-environment (expand-named-let form) env)
       (eval-let (second form) (cddr form) env nil)))
+(define-evaluator compiler-let (form env)
+  "Without a separate compilation phase, bind the variables dynamically during evaluation."
+  (let* ((bindings (second form))
+         (names (mapcar (lambda (b) (if (consp b) (first b) b)) bindings)))
+    (eval-let bindings (cons `(declare (special ,@names)) (cddr form)) env nil)))
+
 (define-evaluator let* (form env)
   "Evaluate each initializer in the environment extended by earlier bindings."
   (eval-let (second form) (cddr form) env t))
@@ -499,9 +505,8 @@ use the global definition.")
         (eval-body (cddr form) inner))))
 
 (defun block-exit-possible? (name body env)
-  "Whether BODY might leave the block NAME: it says RETURN-FROM NAME, or mentions NAME other than as
-an operator (a macro may build the RETURN-FROM), quoted data included (a MACROLET's template), or, for
-NIL, says RETURN or uses a macro that is not standard, which might expand into RETURN."
+  "Keep the catch for explicit exits, references to NAME, and user macros that
+can introduce a RETURN-FROM without mentioning NAME at the call site."
   (let ((seen 0))
     (labels ((walk (x)
                (when (consp x)
@@ -510,11 +515,10 @@ NIL, says RETURN or uses a macro that is not standard, which might expand into R
                    (cond ((and (eq head 'return-from) (consp (cdr x)) (eq (cadr x) name))
                           (return-from block-exit-possible? t))
                          ((and (null name) (eq head 'return)) (return-from block-exit-possible? t))
-                         ((and (null name) (symbolp head) head
+                         ((and (symbolp head) head
                                (or (eq head 'macrolet)
-                                   (env-fun env head)
-                                   (and (macro-function head)
-                                        (not (eq (symbol-package head) (find-package "COMMON-LISP"))))))
+                                   (and (not (eq (symbol-package head) (symbol-package 'car)))
+                                        (macro-function head env))))
                           (return-from block-exit-possible? t))
                          ;; #'NAME cannot leave a block, so a function naming itself keeps its tail
                          ;; calls; only a lambda expression's body is looked into

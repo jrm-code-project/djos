@@ -440,7 +440,11 @@ count, or up to LIMIT matching indices in ascending order for a forward editing 
                   ((and to from backward)
                    (do ((k (- n 1) (- k 1))) ((< k 0)) (%octet-set to (+ start1 k) (%octet-ref from (+ start2 k)))))
                   ((and to from)
-                   (dotimes (k n) (%octet-set to (+ start1 k) (%octet-ref from (+ start2 k)))))
+                   (%lap ((:rdi to) (:rsi from) (:rax start1 :raw) (:rdx start2 :raw) (:rcx n :raw))
+                       nil
+                     (lea :rdi (@ (+ :rdi :rax #.(- 16 djos-constants:+other-lowtag+))))
+                     (lea :rsi (@ (+ :rsi :rdx #.(- 16 djos-constants:+other-lowtag+))))
+                     (rep (movs :byte))))
                   (backward
                    (do ((k (- n 1) (- k 1))) ((< k 0)) (setf (aref target (+ start1 k)) (aref source (+ start2 k)))))
                   (t (dotimes (k n) (setf (aref target (+ start1 k)) (aref source (+ start2 k))))))

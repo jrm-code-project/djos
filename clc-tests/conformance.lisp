@@ -4,6 +4,11 @@
 
 ;;; Assorted standard behaviour: sequence keywords, arrays, numbers, characters, restarts, FORMAT and LOOP edge cases.
 
+(let ((tree (cons (list :input) :input)))
+  (nsubst :output :input tree)
+  tree)
+(nsubst :whole :root (list :root 1) :key (lambda (node) (and (consp node) (car node))))
+
 (remove 3 '(1 3 2 3 4 3) :count 2 :from-end t)
 (substitute-if 0 #'oddp #(1 2 3 4 5) :start 1 :end 4)
 (delete-duplicates (list 1 2 1 3 2 4) :from-end t)
@@ -82,6 +87,10 @@
 (list (digit-char-p #\7) (digit-char-p #\z 36) (digit-char 11 16) (char-code #\A) (code-char 97) (char-name #\Space))
 (list (char< #\a #\b #\c) (char-equal #\A #\a) (char-lessp #\a #\B) (alpha-char-p #\1) (alphanumericp #\_) (graphic-char-p #\Newline))
 (list (upper-case-p #\A) (both-case-p #\1) (char-code (char-upcase (code-char 223))) (name-char "LINEFEED") (char-int #\a))
+(mapcar (lambda (text)
+          (let ((c (read-from-string text)))
+            (list (char-code c) (char-name c) (eql c (name-char (char-name c))))))
+        '("#\\Vt" "#\\Next-Line" "#\\No-break_space" "#\\Ideographic_space"))
 (list (string-upcase "hello world" :start 6) (string-capitalize "hello WORLD foo-bar") (string-trim " x" " xhix ") (string-left-trim "a" "aab"))
 (list (string< "abc" "abd") (string>= "b" "abc") (string-equal "ABC" "abc") (string/= "abc" "abd") (string-not-lessp "b" "a"))
 (list (string 'foo) (string #\c) (make-string 3 :initial-element #\z) (char "abc" 1) (schar "abc" 2))

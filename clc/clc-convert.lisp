@@ -14,17 +14,17 @@
   "Load-time-value forms of the toplevel form being converted, newest first: (cell . form).")
 (defvar *ltv-cells* nil
   "LOAD-TIME-VALUE cells accumulated newest first; the unit assigns their slots in source order.")
-(defvar *literal-tables* nil
-  "Hash table objects and their load-time cells in the current unit.")
+(defvar *literal-cells* nil
+  "Objects rebuilt once per unit and their load-time cells, keyed by identity.")
 
 (defun hash-table-literal (table)
   "Rebuild TABLE once on the target, never dumping host buckets or function pointers.
 Register the empty table before visiting entries so shared and recursive references
 use the same load-time cell."
-  (let ((cell (cdr (assoc table *literal-tables* :test #'eq))))
+  (let ((cell (cdr (assoc table *literal-cells* :test #'eq))))
     (unless cell
       (setf cell (make-ltv-cell))
-      (push (cons table cell) *literal-tables*)
+      (push (cons table cell) *literal-cells*)
       (push cell *ltv-cells*)
       (push (make-ltv-init-node
              cell (make-gcall-node 'make-hash-table
@@ -40,6 +40,26 @@ use the same load-time cell."
                        *toplevel-nodes*))
                table))
     (make-ltv-ref-node cell)))
+
+(defun load-form-literal (object)
+  "Compile MAKE-LOAD-FORM in the unit's top-level scope. Publish the cell
+after creation but before initialization so slot values can refer back to it."
+  (let ((entry (assoc object *literal-cells* :test #'eq)))
+    (when entry
+      (unless (cdr entry) (error "Circular MAKE-LOAD-FORM creation for ~S." (type-of object)))
+      (return-from load-form-literal (make-ltv-ref-node (cdr entry))))
+    (let* ((cell (make-ltv-cell))
+           (pending (cons object nil))
+           (*current-fn* (let root ((fn *current-fn*))
+                           (if (fn/parent fn) (root (fn/parent fn)) fn)))
+           (*ltv-forms* nil))
+      (push pending *literal-cells*)
+      (push cell *ltv-cells*)
+      (multiple-value-bind (create init) (make-load-form object)
+        (add-toplevel-node (make-ltv-init-node cell (convert create nil)))
+        (setf (cdr pending) cell)
+        (when init (add-toplevel-node (convert init nil))))
+      (make-ltv-ref-node cell))))
 
 (defun const (x)
   "Construct IR for literal X. Rebuild hash tables, pathnames, named classes and nontrivial arrays on the
@@ -64,6 +84,8 @@ target rather than embedding host objects in the unit."
                             (list (make-const-node (array-dimensions x)) (make-const-node :element-type)
                                   (make-const-node (array-element-type x)) (make-const-node :initial-contents)
                                   (const (contents (array-dimensions x) 0))))))
+        #-sbcl
+        ((djos-system::needs-load-form? x) (load-form-literal x))
         ((and (or (consp x) (simple-vector-p x)) (rebuilt-literal-inside? x))
          ;; a list or vector holding such a literal: built by code too
          (if (consp x)
@@ -77,6 +99,8 @@ target rather than embedding host objects in the unit."
     (labels ((walk (y)
                (cond ((or (hash-table-p y) (pathnamep y) (typep y 'class)) t)
                      ((and (arrayp y) (not (simple-vector-p y)) (not (stringp y))) t)
+                     #-sbcl
+                     ((djos-system::needs-load-form? y) t)
                      ((gethash y seen) nil)
                      ((consp y) (setf (gethash y seen) t) (or (walk (car y)) (walk (cdr y))))
                      ((simple-vector-p y) (setf (gethash y seen) t) (some #'walk y))
@@ -150,6 +174,9 @@ consulting global expansions, constants and dynamic values."
                  (make-gref-node symbol))))
           (t (make-gref-node symbol)))))
 
+(defvar *use-compiler-macros* nil
+  "Opt in to global call expansion for units that do not rely on NOTINLINE declarations.")
+
 (defun convert-compound (form env)
   "Resolve the operator in a nonempty call. Lexical functions and macros take precedence over
 special converters, global macros, primitives and global calls."
@@ -165,7 +192,11 @@ special converters, global macros, primitives and global calls."
            (convert (expand-macro-form (global-macro-function op) form env) env))
           ((primitive? op (length (cdr form)))
            (make-prim-node op (convert-arguments (cdr form) env)))
-          (t (make-gcall-node op (convert-arguments (cdr form) env))))))
+          (t (let* ((expander (and *use-compiler-macros* (compiler-macro-function op)))
+                    (expanded (if expander (funcall expander form env) form)))
+               (if (eq expanded form)
+                   (make-gcall-node op (convert-arguments (cdr form) env))
+                   (convert expanded env)))))))
 
 ;;; ---- the special operators
 
@@ -273,11 +304,12 @@ store. VALUE is still a source form."
            (convert `(setf ,(global-symbol-macro name) ,value) env))
           (t (make-gset-node name (convert value env))))))
 
-(defun bind-environment (vars env specials)
-  "ENV extended with VARS and the free special declarations SPECIALS."
+(defun bind-environment (vars env decls)
+  "Extend ENV with bindings and the body's declaration specifiers for macro expanders."
   (let ((env env))
+    (when decls (push (list :declarations nil decls) env))
     (dolist (v vars) (push (list :var (var/name v) v) env))
-    (dolist (s specials)
+    (dolist (s (declared-specials decls))
       (unless (find s vars :key #'var/name) (push (list :special s) env)))
     env))
 
@@ -355,24 +387,28 @@ parallel bindings and SPECIAL declarations."
            (names (mapcar (lambda (b) (if (consp b) (first b) b)) bindings))
            (inits (mapcar (lambda (b) (if (and (consp b) (rest b)) (convert (second b) env) +nil-node+)) bindings))
            (vars (mapcar (lambda (n) (new-var n specials)) names)))
-      (make-bind-node vars inits (convert-body body (bind-environment vars env specials))))))
+      (make-bind-node vars inits (convert-body body (bind-environment vars env decls))))))
+
+(define-special djos-let:compiler-let (form env)
+  "Expand and convert the body without emitting runtime bindings."
+  (call-with-compiler-let form env #'convert-body))
 
 (define-special let* (form env)
   "Separate declarations from the body and convert each binding in the scope of its predecessors."
   (multiple-value-bind (decls body) (parse-body (cddr form))
-    (convert-let* (second form) body (declared-specials decls) env)))
+    (convert-let* (second form) body (declared-specials decls) env decls)))
 
-(defun convert-let* (bindings body specials env)
+(defun convert-let* (bindings body specials env decls)
   "Nest one binding node per initializer so later bindings see earlier values. Apply free SPECIAL
 declarations in the body scope."
   (if (null bindings)
-      (convert-body body (bind-environment '() env specials))
+      (convert-body body (bind-environment '() env decls))
       (let* ((b (first bindings))
              (name (if (consp b) (first b) b))
              (init (if (and (consp b) (rest b)) (convert (second b) env) +nil-node+))
              (var (new-var name specials))
              (inner (bind-environment (list var) env '())))
-        (make-bind-node (list var) (list init) (convert-let* (rest bindings) body specials inner)))))
+        (make-bind-node (list var) (list init) (convert-let* (rest bindings) body specials inner decls)))))
 
 (define-special djos-system::target-code (form env)
   "Convert target-only expressions as a sequence. Top-level processing suppresses host evaluation
@@ -384,7 +420,7 @@ even in compile-time-too mode."
   "Convert the body in ENV extended by its local special declarations without introducing new
 variable bindings."
   (multiple-value-bind (decls body) (parse-body (cdr form))
-    (convert-body body (bind-environment '() env (declared-specials decls)))))
+    (convert-body body (bind-environment '() env decls))))
 
 (define-special the (form env)
   "Convert only the value expression; this compiler does not insert a runtime check for the
@@ -527,7 +563,7 @@ converting the body."
            (closures (mapcar (lambda (d) (convert-lambda (second d) (local-function-body (first d) (cddr d)) env (first d))) definitions))
            (inner (append (mapcar (lambda (v) (list :fun (var/name v) v)) vars) env)))
       (make-bind-node vars closures
-                      (convert-body body (bind-environment '() inner (declared-specials decls)))))))
+                      (convert-body body (bind-environment '() inner decls))))))
 
 (define-special labels (form env)
   "Establish local function bindings before converting any definition so self and mutual
@@ -540,7 +576,7 @@ references resolve lexically."
       ;; each function is created in the scope of all of them; the variables are assigned once
       (make-bind-node vars (mapcar (lambda (v) (declare (ignore v)) +nil-node+) vars)
                       (make-seq-node (append (mapcar #'make-set-node vars closures)
-                                             (list (convert-body body (bind-environment '() inner (declared-specials decls))))))))))
+                                             (list (convert-body body (bind-environment '() inner decls)))))))))
 
 (define-special macrolet (form env)
   "Build lexical macro expanders using the surrounding environment and convert the body with
@@ -549,7 +585,7 @@ those expanders in scope."
     (let ((inner (append (mapcar (lambda (d) (list :macro (first d) (macro-lambda (second d) (cddr d) (first d) env)))
                                  (second form))
                          env)))
-      (convert-body body (bind-environment '() inner (declared-specials decls))))))
+      (convert-body body (bind-environment '() inner decls)))))
 
 (define-special symbol-macrolet (form env)
   "Extend the body scope with unevaluated symbol expansions, rejecting conflicts with constants
@@ -565,7 +601,7 @@ or special bindings."
                            :format-arguments '(,bad))
                    env)
           (let ((inner (append (mapcar (lambda (d) (list :symbol-macro (first d) (second d))) (second form)) env)))
-            (convert-body body (bind-environment '() inner (declared-specials decls))))))))
+            (convert-body body (bind-environment '() inner decls)))))))
 
 ;;; Not special operators in CL, but special to CLC.
 
@@ -594,7 +630,7 @@ its declarations."
     (let* ((specials (declared-specials decls))
            (vars (mapcar (lambda (n) (new-var n specials)) (second form))))
       (make-mvbind-node vars (convert (third form) env)
-                        (convert-body body (bind-environment vars env specials))))))
+                        (convert-body body (bind-environment vars env decls))))))
 
 (define-special values (form env)
   "Preserve the ordered result expressions in a primitive node, including the zero-value case."

@@ -2556,6 +2556,22 @@ The stub pushes `interrupt-rip`, the flags and volatile registers, saves the 2 K
 
 Checked by CLC-QEMU `thread-interrupts` (sleep, condition wait, order, a finished thread, a consing loop, mask, `destroy-thread` cleanup) and `thread-interrupts-smp` (four CPUs, 900 interrupts with consing handlers through collections, `gc-verify`).
 
+**SB-THREAD compatibility.** `clc-runtime/sb-thread.lisp` exposes the DJOS
+thread, mutex and waitqueue types through `SB-THREAD` (`:sb-thread` in
+`*features*`). Workers bind `*current-thread*` before enabling interrupts.
+`join-thread` preserves multiple values and distinguishes `:timeout`, `:abort`
+and `:self-join`. `symbol-value-in-thread` accesses only an existing TLS
+binding, not the global value. `thread-os-tid` is the DJOS scheduler ID.
+
+The package accepts relative timeouts in seconds. `condition-notify` wakes
+one waiter by default; `condition-broadcast` wakes all. A timed-out
+`condition-wait` returns without the mutex. The original DJOS functions keep
+their absolute deadlines, broadcast notifications and unconditional mutex
+reacquisition. Use one API consistently for a given waitqueue. Semaphores
+and reader/writer locks use DJOS mutexes and condition queues. `barrier`
+uses a full fence even for weaker requests. This is not an emulation of
+SBCL's foreign threads, session management or runtime diagnostics.
+
 ## D139. Large DMA pool
 
 The low boot heap ends at static space (240 MiB). A pool that cannot fit

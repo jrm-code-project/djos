@@ -206,6 +206,18 @@ the string table at STRINGS."
       (call-with-masked-mutex *link-lock* (lambda () (%link-unit bytes start length)))
       (%link-unit bytes start length)))
 
+(defun %copy-unit-bytes (bytes start count address)
+  "Copy a validated slice to COUNT writable bytes at non-heap ADDRESS.
+Displaced and general vectors retain the element-by-element path."
+  (let ((data (%octet-data bytes)))
+    (if data
+        (%lap ((:rsi data) (:rdx start :raw) (:rdi address :raw) (:rcx count :raw))
+            nil
+          (add :rsi #.(- 16 djos-constants:+other-lowtag+))
+          (add :rsi :rdx)
+          (rep (movs :byte)))
+        (dotimes (i count) (%mem-set8 (+ address i) (aref bytes (+ start i)))))))
+
 (defun %link-unit (bytes start length)
   "Links the COFF object of a CLC unit at START in BYTES, LENGTH bytes long: its code goes to the DMA
 pool's code memory (written through its alias, D108); returns the address of its entry (its first
@@ -222,29 +234,36 @@ its code again (D65). Requires exclusive access to the linker."
          (raw (+ start (little-endian-u32 bytes (+ section 20))))
          (relocations (+ start (little-endian-u32 bytes (+ section 24))))
          (relocation-count (u16 bytes (+ section 32)))
-         (code (%code-allocate (+ size 16)))
          (alias #.djos-constants:+code-alias-base+)
-         (resolved (make-hash-table :test 'equal)))
+         (code nil) (resolved nil))
+    (unless (and (<= 0 start raw (+ raw size) (+ start length) (length bytes))
+                 (<= strings (+ start length)))
+      (error "FASL: truncated code or symbol table"))
+    (setq code (%code-allocate (+ size 16)))
     (when (zerop code) (error "The DMA pool is exhausted (~D bytes of code)." size))
-    (dotimes (i size) (%mem-set8 (+ alias code i) (aref bytes (+ raw i))))
+    (%copy-unit-bytes bytes raw size (+ alias code))
+    ;; Relocations reference symbol indices; decode a name only on its first use.
+    (setq resolved (make-array symbol-count :initial-element nil))
     (dotimes (k relocation-count)
       (let* ((r (+ relocations (* 10 k)))
              (place (+ code (little-endian-u32 bytes r)))
-             (symbol (+ symbols (* 18 (little-endian-u32 bytes (+ r 4)))))
-             (target (if (= (u16 bytes (+ symbol 12)) 0)
-                         (let ((name (coff-symbol-name bytes symbol strings)))
-                           (or (gethash name resolved)
-                               (let ((address (kernel-resolve name)))
-                                 (when (zerop address) (error "FASL: unresolved symbol ~A" name))
-                                 (setf (gethash name resolved) address))))
-                         (+ code (little-endian-u32 bytes (+ symbol 8)))))
+             (index (little-endian-u32 bytes (+ r 4)))
+             (target (or (svref resolved index)
+                         (setf (svref resolved index)
+                               (let ((symbol (+ symbols (* 18 index))))
+                                 (if (= (u16 bytes (+ symbol 12)) 0)
+                                     (let* ((name (coff-symbol-name bytes symbol strings))
+                                            (address (kernel-resolve name)))
+                                       (when (zerop address) (error "FASL: unresolved symbol ~A" name))
+                                       address)
+                                     (+ code (little-endian-u32 bytes (+ symbol 8))))))))
              (value (+ (signed32 (%mem-ref32 place)) (- target (+ place 4)))))
         (unless (= (u16 bytes (+ r 8)) 4) (error "FASL: unsupported relocation type ~D" (u16 bytes (+ r 8))))
         (unless (<= (- (ash 1 31)) value (- (ash 1 31) 1)) (error "FASL: relocation out of range"))
         (%mem-set32 (+ alias place) (logand value #xFFFFFFFF))))
     (let ((object (%dma-allocate length)))
       (when (zerop object) (error "The DMA pool is exhausted (~D bytes of a unit's object)." length))
-      (dotimes (i length) (%mem-set8 (+ object i) (aref bytes (+ start i))))
+      (%copy-unit-bytes bytes start length object)
       (genesis-record-unit code size object length))
     (dotimes (k symbol-count (error "FASL member defines no external symbol."))
       (let ((symbol (+ symbols (* 18 k))))
@@ -1063,7 +1082,7 @@ Return the selected layout."
 
 (import '(cold-boot boot-timings load-warm-modules fasload fasl-binary-equal listener quit reboot
           save-lisp-and-die *save-hooks* *init-hooks* keyboard-layout set-keyboard-layout
-          named-let fold-left fold-right)
+          compiler-let named-let fold-left fold-right)
         "COMMON-LISP-USER")
 
 ;;; DJOS-LET: the host's packages shadow LET with DJOS-LET:LET, which takes the named form
@@ -1071,5 +1090,5 @@ Return the selected layout."
 ;;; takes it too, and the folds are lists.lisp's.  Forms printed on the host from such a package
 ;;; read back here.
 (let ((package (or (find-package "DJOS-LET") (make-package "DJOS-LET" :use '()))))
-  (import '(let fold-left fold-right) package)
-  (export '(let fold-left fold-right) package))
+  (import '(let compiler-let fold-left fold-right) package)
+  (export '(let compiler-let fold-left fold-right) package))

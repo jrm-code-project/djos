@@ -4,6 +4,224 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Gray input streams (2026-12-20). `STREAMP` recognizes Gray streams
+  while native slot access stays restricted to DJOS streams. Offline
+  `quicklisp-genesis-disk` passed 27 checks including byte ranges, EOF,
+  character pushback and output. On a disposable disk, Dexador's
+  `convert-body` wrapped two HTTP chunks in a keep-alive stream and
+  decoded `AéB` with the UTF-8 bytes of `é` split across chunks. The
+  next read returned EOF and the connection callback ran exactly once.
+
+- Quicklisp cache isolation (2026-12-20). Loading the old `0` cache's
+  CL-JSON encoder on a disposable volume reproduced the missing `DATUM`
+  slot; forcing an ASDF rebuild restored both inherited slots. Replacing
+  the fallible boot-directory length scan with CRCs of the linked objects
+  gave the same `units-` directory on two boots, both encoding nested
+  payloads correctly. Offline `quicklisp-genesis-disk` passed 25 checks,
+  including key stability after loading a user system.
+
+- Condition inheritance across builds (2026-12-20). `DEFINE-CONDITION`
+  now saves slot specifications at load time for parents absent from the
+  compiler's table. Previously even a fresh listener subclass of `TYPE-ERROR`
+  lacked `DATUM`. `native-compile-file` passed 12 checks including a subclass
+  with its own reader and a default `:expected-type`. On a disposable disk,
+  CL-JSON encoded both a flat alist and nested `contents`/`parts` arrays as
+  JSON offline, exercising its `UNENCODABLE-VALUE-ERROR` recovery path.
+
+- `SB-CONCURRENCY` mailboxes (2026-12-20). The warm module provides
+  `:sb-concurrency` at boot. CLC-QEMU `sb-thread` compiled and loaded a
+  client requiring it on two CPUs, checking FIFO order, partial and full
+  drains, NIL versus absence, timeout and cross-thread wakeup. The rebuilt
+  Quicklisp listener accepted `(require :sb-concurrency)` and returned
+  `:DELIVERED`, `T` for a message round trip. Only the mailbox API is provided.
+
+- `SB-EXT` UTF-8 conversions (2026-12-20). `genesis-disk-listener` passed
+  55 checks, including sliced input, a supplementary character, a truncated
+  sequence, null termination and the listener's empty `POSIX-ENVIRON`.
+  On a disposable data disk, `chatbot` compiled `inbox-polling` and its
+  quoted-printable and Base64 decoders both returned U+00E9. Loading stopped
+  later at `(require :sb-concurrency)` in `mcp`.
+
+- Re-exported `CL:NIL` (2026-12-20). Package lookup now returns the matching
+  bucket cell, distinguishing NIL from a miss even outside COMMON-LISP. The
+  symbols corpus matched SBCL for re-export, inheritance, shadowing import
+  and uninterning. The offline `quicklisp-genesis-disk` passed 24 checks:
+  a package using C2CL read `NIL`, then Closer MOP recompiled and reloaded
+  without conflict and `find-symbol` returned `NIL, :INHERITED`.
+
+- Flexi Streams external formats (2026-12-20). `quicklisp-genesis-disk`
+  passed 23 offline checks, including Latin-1 round trips and bounded list
+  input. On a six-CPU guest with a disposable data volume, Quicklisp loaded
+  `embeddings`; Drakma's header format was `:ISO-8859-1` and its URL encoder
+  returned `%E9` for U+00E9. No HTTP request was made.
+
+- Quicklisp local projects (2026-12-20). `quicklisp-genesis-disk` passed
+  21 offline checks, including a read-only reboot that quickloaded `my-local`.
+  A dirty FAT32 copy reproduced the stale `/quicklisp/local-projects/` path.
+  With the rebuilt listener, Quicklisp found 19 projects under
+  `/data/quicklisp/local-projects/` and loaded `trivial-gray-streams` without
+  writing to the volume.
+
+- Empty destructuring patterns (2026-12-20). `native-compile-file` and the
+  forms corpus passed 13 checks, including `(() &body body)` in compiled and
+  loaded macros and rejection of nonempty options. Recompiling Serapeum's
+  `level0/static-let` on a disposable volume produced no expansion errors;
+  `make-type-declaration` returned `(TYPE INTEGER FOO)`.
+
+- Global symbol macros in FASLs (2026-12-19). `native-compile-file` and the
+  objects corpus passed 12 checks. After removing the compile-time entries,
+  loading the unit restored both a NIL expansion and an assignable place.
+  Recompiled `serapeum/defining-types` on a disposable volume, then quickloaded
+  it on a fresh boot: `macroexpand-1` of `serapeum/unlocked:%union` returned
+  `NIL, T` and `defconstructor` produced a working `agroup` structure.
+
+- Compiler macro exits and optimization policy (2026-12-19). The environment
+  corpus and offline Quicklisp listener passed 21 checks. On a six-CPU guest,
+  ASDF loaded Serapeum's `level0/functions`; the compiler macro for `(fnil f)`
+  returned `(PROGN F)` and `SPACE` defaulted to 1. Nested declarations gave
+  `SPACE` 3 inside and 0 outside. Loading `completions` progressed to a
+  separate `%UNION` error in Serapeum's `level1/sequences`.
+
+- Macro-generated block exits (2026-12-19). `tail-calls-dispatch` matched
+  SBCL, including interpreted global and local macros introducing named exits
+  and 300,000-deep tail calls. On a disposable data volume the old Serapeum
+  FASL reproduced the missing `CLAUSE` catch. After forcing just
+  `serapeum/control-flow` through ASDF, a fresh boot quickloaded it normally
+  and `string-case` selected the second of two keys.
+
+- Unicode names and Trivia (2026-12-19). `native-compile-file` and
+  `quicklisp-genesis-disk` passed 35 checks, including interned and uninterned
+  names beginning with U+039B, a wide package name, and nested declarations.
+  The raw constant builder now constructs wide names like other wide strings.
+  On a six-CPU listener `ql:quickload` loaded `trivia.level2` and a macro in
+  a natively compiled file retrieved `:TEST` from a local `optimizer` declaration.
+  The `trivial-cltl2` port handles free `:declare` information in CLC environments,
+  not interpreter environments or the full CLtL2 environment API.
+
+- Structure literals and debugger printing (2026-12-19). `native-compile-file`
+  and `genesis-disk-listener` passed 61 checks, including shared and circular
+  references through `make-load-form` and mandatory breaks in a condition.
+  On a six-CPU listener, Quicklisp loaded `lisp-namespace`, a new namespace
+  returned `:BLUE` for `SKY`, and the built-in namespace's `NAME` slot was
+  `eq` to the symbol `NAMESPACE`. Its custom printer adds the quotes; debugger
+  reports now honor its line breaks and show one slot per line.
+
+- Gray character output (2026-12-19). On a six-CPU listener with a disposable
+  data disk, `ql:quickload` loaded `com.inuoe.jzon` 1.1.4. Parsing and
+  stringifying `[true,42,"hi"]` and writing the vector into a one-character
+  adjustable string produced identical JSON. Offline `quicklisp-genesis-disk`
+  and `asdf-load-system` passed 28 checks, including fallback and specialized
+  `stream-write-string` methods with substring bounds.
+
+- Debugger call display (2026-12-19). CLC-QEMU `genesis-disk-listener`
+  (52 checks) printed `(f1 "test")`, `(f2 5)` with `DELTA=7`, a closure
+  with `COUNTER=42`, and `(deep 0)` on overflow. `:v` retained `X=5`.
+
+- UIOP directory probes (2026-12-19). `PROBE-FILE*` now uses `PROBE-FILE`
+  instead of requiring a file write date on DJOS. CLC-QEMU `asdf-load-system`
+  (10 checks) found `/data/.config/googleapis/` through `XDG-CONFIG-PATHNAME`
+  and returned NIL for a missing directory.
+
+- Release media (2026-12-19). `build.lisp --end-toplevel-options --release`
+  builds fresh boot disks in `build/release/`. Synthetic `.config/googleapis/`
+  files at two depths were absent from the Quicklisp file list and manifest;
+  `googleapis-other` remained. The local release ZIP contained only the two
+  boot images, fresh store, three launchers and README.
+- File errors and debugger bindings (2026-12-19). `genesis-disk-listener`
+  reported the missing pathname for OPEN and DELETE-FILE, and showed
+  arguments, a lexical local and an updated boxed capture (50 checks).
+  Assembler parity, native compilation and the self-host compiler fixed
+  point also passed with the `DBG1` frame records.
+
+- ASDF and Quicklisp loading (2026-12-19). Indexed FAT32 directory snapshots
+  under the volume lock, immediate Quicklisp directory listings, one LOAD
+  probe, bulk octet copies and COFF symbol-index resolution. On QEMU/WHPX,
+  two local systems of ten files with 30 functions each on fresh FAT32:
+  ASDF/Quicklisp first compile 4736/2656 to 3734/1528 million TSC ticks,
+  cached after reboot 546/680 to 96/82 (single runs); already loaded
+  251/388 to 40/49 per call (median of six batches of five). Both systems
+  returned 47 and `gc-verify` zero. FAT32, ASDF, native compilation,
+  image restore, corpora and online Quicklisp passed 125 checks.
+
+- UIOP configuration directories (2026-12-19). DJOS defaults
+  `xdg-config-dirs` to a list containing `xdg-config-home` instead of
+  `/etc/xdg/`. All 10 `asdf-load-system` checks passed, including the
+  singleton pathname lists for `/data/.config/` and its `app/` subdirectory.
+
+- Data disk home directory (2026-12-19). `user-homedir-pathname` returns
+  `#P"/data/"`. `genesis-disk-listener` read `HELLO.TXT` relative to home
+  and `asdf-load-system` found native FASLs under `/data/.cache/` with
+  default output translations. All 55 checks passed.
+
+- Google and local SERIES 2.2.11 (2026-12-19). `DEFSTRUCT` now resolves
+  named printers when printing and keeps inherited accessors shared, so
+  `PRINT-SERIES` can be defined later and `ALTER-FN` accepts sibling
+  structures. Added UTF-8 `FLEXI-STREAMS:OCTETS-TO-STRING`. All 44
+  `corpora` and online `quicklisp-genesis-disk` checks passed. On a copy
+  of the data disk with the local `PROMISE` package (not the dist's
+  `ORG.SHIRAKUMO.PROMISE`), Google compiled and loaded, then loaded again
+  offline. Header lookup returned `"application/json"` and a scanned
+  series printed as `#Z(1 2 3)`.
+
+- Quicklisp STR (2026-12-19). Added `Vt`, `Next-Line`, `NO-BREAK_SPACE`
+  and `IDEOGRAPHIC_SPACE` to the runtime character name table. All 22
+  `corpora` checks and 20 online `quicklisp-genesis-disk` checks passed:
+  the reader and `char-name` agree with SBCL and the unmodified CL-STR
+  20261129 release trimmed all four whitespace characters around `"A"`.
+
+- CL-JSON then local JSONX (2026-12-19). Seeding Quicklisp now indexes
+  the entire local-projects directory, not only the ports in the boot
+  manifest. JSONX's load-time round trip requires object members in input
+  order. Hash entries now link insertion order separately from bucket
+  chains, so updates, growth and address rehashing preserve snapshot order.
+  QEMU loaded both systems in sequence on a copy of the data disk, first
+  compiling and then reusing cached FASLs after reboot. The nested JSON
+  round trip was byte-identical. All 44 checks passed across
+  `hash-table-insertion-order`, `hash-tables-smp`, `hash-table-literal`,
+  `corpora`, offline `quicklisp-genesis-disk` and `genesis-disk-fixed-point`.
+
+- Quicklisp CL-CHANGE-CASE 1.1.0 (2026-12-19). UIOP 3.2.1 had no DJOS
+  initializer for `*unspecific-pathname-type*`, so its docstring became the
+  extension of `version`. Select NIL on DJOS. All nine `asdf-load-system`
+  checks passed, including `:version (:read-file-line "version")`. The
+  unmodified Quicklisp release loaded on QEMU and converted `helloWorld`
+  to `hello_world` and `hello-world` to `helloWorld`.
+
+- Quicklisp CLOSER-MOP (2026-12-19). In the 20261129 release no reader
+  conditional selects a MOP package for DJOS, leaving `DIRECT-SLOT-DEFINITION`
+  in the package position of `:import-from`. The local project re-exports
+  DJOS's native SB-MOP symbols and adds Closer's helpers and C2CL packages.
+  All 13 offline `quicklisp-genesis-disk` checks passed. A second boot without
+  a NIC loaded the cached FASL, inspected the `PAYLOAD` slot and returned 42
+  through both generic dispatch and the computed effective method.
+
+- Quicklisp CL-UNICODE 20241012 (2026-12-19). The Flexi Streams override
+  now exports `octet` and decodes UTF-8 input with LF line endings. Enable
+  compiler macros for CL-UNICODE's ASDF compilation so PPCRE builds constant
+  scanners once at load time rather than for every field. Resolve `:up`
+  during physical lookup (`build/../methods.lisp`), and pack byte strings
+  and interned symbols alongside integers in CLC's large literal trees.
+  On a fresh FAT32 volume after SERIES, `quicklisp-genesis-disk` built the
+  tables on target and returned `(:UNICODE "Lu" "GREEK SMALL LETTER LAMDA")`
+  for the category of A and name of U+03BB. All 42 checks passed across
+  that test (including malformed UTF-8), `packed-integer-tree`, `corpora`
+  and `genesis-disk-fixed-point`.
+
+- Quicklisp SERIES 2.2.11 (2026-12-19). After ASDF loads `series/s-package`,
+  import `djos-let:compiler-let` before reading `s-code`. SERIES relies on
+  `nsubst` modifying its optimizer fragments even when it discards the return
+  value. The unmodified Quicklisp release now loads on the default 16 GiB
+  guest and `(series:collect-sum (series:scan '(1 2 3)))` returns 6.
+  `quicklisp-genesis-disk` (online, FAT32) and `corpora` passed 35 checks.
+  A 4 GiB probe exhausted the heap assembling `s-code` before the `nsubst` fix.
+
+- `compiler-let` (2026-12-19). Nested macro expansions saw parallel dynamic
+  bindings while compiled code saw the runtime value. `eval` bound and
+  restored the special, and native `compile-file` expanded a macro in a
+  top-level `compiler-let` without leaving the variable bound. 24 checks
+  passed across `compiler-let`, `named-let`, `native-compile-file`,
+  `compiler-source-is-portable` and `genesis-disk-fixed-point`.
+
 - Lisp source conventions (2026-12-19). All 212 DJOS and 25 LAP `.lisp` and
   `.asd` files start with the Lisp modeline, select a package within 20 lines
   and use LF. Both corpus readers consume the package declaration without

@@ -420,15 +420,21 @@
 (defun subst-if-not (new predicate tree &key key)
   "Substitute NEW for subtrees whose keyed roots fail PREDICATE."
   (subst-if new (complement predicate) tree :key key))
-(defun nsubst (new old tree &rest keys)
-  "Replace matching subtrees of TREE with NEW, comparing OLD to keyed nodes. DJOS delegates to SUBST."
-  (apply #'subst new old tree keys))
-(defun nsubst-if (new predicate tree &rest keys)
-  "Substitute NEW for subtrees whose keyed roots satisfy PREDICATE. DJOS delegates to SUBST-IF."
-  (apply #'subst-if new predicate tree keys))
-(defun nsubst-if-not (new predicate tree &rest keys)
-  "Substitute NEW for subtrees whose keyed roots fail PREDICATE. DJOS delegates to SUBST-IF-NOT."
-  (apply #'subst-if-not new predicate tree keys))
+(defun nsubst (new old tree &key key test test-not)
+  "Replace matching subtrees in place, returning NEW if the root matches."
+  (nsubst-if new (item-predicate old test test-not) tree :key key))
+(defun nsubst-if (new predicate tree &key key)
+  "Rewrite both links of retained conses without descending into replacements."
+  (let ((key (key-function key)))
+    (labels ((walk (x)
+               (cond ((funcall predicate (funcall key x)) new)
+                     ((atom x) x)
+                     (t (rplaca x (walk (car x)))
+                        (rplacd x (walk (cdr x)))))))
+      (walk tree))))
+(defun nsubst-if-not (new predicate tree &key key)
+  "Replace subtrees in place where the keyed root fails PREDICATE."
+  (nsubst-if new (complement predicate) tree :key key))
 (defun sublis (alist tree &key key test test-not)
   "Substitute association values for matching subtrees of TREE."
   (let ((key (key-function key)))

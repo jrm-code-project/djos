@@ -41,6 +41,24 @@ target architectures in this revision.
 
 ## 2. Pipeline
 
+`compiler-let` is a DJOS extension, available in `COMMON-LISP-USER` and as
+`djos-let:compiler-let`. Like `let`, it accepts bare names (default `nil`)
+and `(name init)` bindings. CLC evaluates the initializers left to right in
+the compiler's global environment **before** installing any of the dynamic
+bindings. They are in effect while processing the body, including nested
+macro expansion and top-level definitions, but not when the compiled code
+runs. Surrounding lexical bindings remain visible to the compiled body.
+
+```lisp
+(defmacro buffer-size () (symbol-value '*buffer-size*))
+(compiler-let ((*buffer-size* 256))
+  (defun new-buffer () (make-array (buffer-size))))
+```
+
+`new-buffer` needs no runtime binding of `*buffer-size*`. In the interpreter
+there is no separate compilation phase: `eval` dynamically binds the names
+for the duration of body evaluation.
+
 ```
  source forms
     |  read, macroexpand, source-path recording

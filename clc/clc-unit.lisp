@@ -423,9 +423,9 @@ verifying its IR after each phase when *VERIFY-IR*.  Returns FN."
     (when *verify-ir* (verify-ir fn :analyzed t)))
   fn)
 
-(defun packed-integer-tree (tree)
-  "Encode large tables of unsigned 64-bit integers as a byte string instead of
-generating allocation and initialization code for every cons and bignum.
+(defun packed-literal-tree (tree)
+  "Encode large tables of unsigned integers, byte strings and interned symbols
+as a byte string instead of generating initialization code for every cons.
 Reverse prefix order lets the loader rebuild even long lists without recursion."
   (let ((bytes nil) (count 0))
     (let visit ((x tree))
@@ -438,7 +438,19 @@ Reverse prefix order lets the loader rebuild even long lists without recursion."
              (incf count)
              (dotimes (i 8) (push (code-char (ldb (byte 8 (* i 8)) x)) bytes))
              (push (code-char 2) bytes))
-            (t (return-from packed-integer-tree nil))))
+            ((and (stringp x) (immediate-constant? x))
+             (incf count)
+             (let copy ((i (length x)))
+               (unless (zerop i)
+                 (push (char x (1- i)) bytes)
+                 (copy (1- i))))
+             (dotimes (i 4) (push (code-char (ldb (byte 8 (* i 8)) (length x))) bytes))
+             (push (code-char 3) bytes))
+            ((and (symbolp x) (symbol-package x))
+             (push (code-char 4) bytes)
+             (visit (symbol-name x))
+             (visit (target-package-name x)))
+            (t (return-from packed-literal-tree nil))))
     (when (>= count 256) (coerce bytes 'simple-string))))
 
 (defun constant-builder-fn (vector-var)
@@ -459,7 +471,7 @@ Reverse prefix order lets the loader rebuild even long lists without recursion."
                         (make-prim-node 'svref (list (make-ref-node vector-var) (const (gethash x *unit-constants*)))))
                        (t (build x))))
                (build-top (x)
-                 (let ((packed (and (consp x) (packed-integer-tree x))))
+                 (let ((packed (and (consp x) (packed-literal-tree x))))
                    (if packed
                        (make-prim-node (sys "%RAW-CALL")
                                        (list (const (sys "%UNPACK-INTEGER-TREE")) (const packed)))
@@ -469,10 +481,10 @@ Reverse prefix order lets the loader rebuild even long lists without recursion."
                        ((symbolp x)
                         (if (symbol-package x)
                             (make-prim-node (sys "%RAW-CALL")
-                                            (list (const (sys "%INTERN-FOR-LOAD")) (const (symbol-name x))
-                                                  (const (target-package-name x))))
+                                            (list (const (sys "%INTERN-FOR-LOAD")) (build (symbol-name x))
+                                                  (build (target-package-name x))))
                             (make-prim-node (sys "%RAW-CALL")
-                                            (list (const (sys "%MAKE-SYMBOL-FOR-LOAD")) (const (symbol-name x))))))
+                                            (list (const (sys "%MAKE-SYMBOL-FOR-LOAD")) (build (symbol-name x))))))
                        ((consp x) (make-prim-node 'cons (list (ref (car x)) (ref (cdr x)))))
                        ((simple-vector-p x)
                         (let ((tmp (make-var (gensym "V") nil builder)))
@@ -655,7 +667,7 @@ pairs including each entry's arguments. The external caller must supply the stat
 the verified stack space, valid memory operands and exclusion from preemption and GC."
   (unless (and (integerp budget) (plusp budget) (consp forms))
     (error "Restricted CLC needs DEFUNs and a positive byte budget"))
-  (let ((*restricted-conversion* t) (*current-fn* nil) (*ltv-forms* nil) (*ltv-cells* nil) (*literal-tables* nil) (*toplevel-nodes* nil)
+  (let ((*restricted-conversion* t) (*current-fn* nil) (*ltv-forms* nil) (*ltv-cells* nil) (*literal-cells* nil) (*toplevel-nodes* nil)
         (functions (make-hash-table :test #'eq)) (entries (make-hash-table :test #'eq))
         (bounds (make-hash-table :test #'eq)) (ordered nil))
     (dolist (form forms)
@@ -708,7 +720,8 @@ only standalone raw entries, returning their verified byte bounds as a second va
   (let* ((*package* *package*)
          (*toplevel-mode* :normal) (*dump-macros* *dump-macros*)
          (*unit-name* name) (*label-counter* 0)
-         (*toplevel-nodes* '()) (*ltv-forms* '()) (*ltv-cells* '()) (*literal-tables* nil)
+         (*toplevel-nodes* '()) (*ltv-forms* '()) (*ltv-cells* '()) (*literal-cells* nil)
+         (*frame-records* nil)
          (*pending-fns* '())
          (*unit-constants* (make-hash-table :test #'eql))
          (*unit-constant-list* '())
@@ -751,7 +764,7 @@ only standalone raw entries, returning their verified byte bounds as a second va
         (multiple-value-bind (routines literals) (if runtime (runtime-routines) (values nil *unit-literals*))
           (setf *unit-literals* literals)
           ;; Each CG-FUNCTION owns its spine. Prepend newest first, visiting each chunk once.
-          (let ((code (nconc builder-code (literal-data))))
+          (let ((code (nconc builder-code (literal-data) (frame-data entry))))
             (dolist (chunk chunks) (setf code (nconc chunk code)))
             (setf top-code (nconc top-code code)))
           (append

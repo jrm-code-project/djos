@@ -170,7 +170,7 @@ Options of `run-qemu.ps1`:
 | `-StoreDisk PATH` | Attach an existing single-level store VHDX |
 | `-LinuxDisk PATH` | Attach a separate read-only Linux library VHDX at `/linux/` for [Dexador HTTPS](CFFI.md#dexador-https) |
 | `-MemoryMB N` | Guest memory in MiB (default 16384) |
-| `-Cpus N` | Processors (default 1). The listener's threads use them all (section 4.3) |
+| `-Cpus N` | Virtual processors (default and minimum 6). The listener's threads use them all (section 4.3) |
 | `-HttpPort N` | Forward the host's 127.0.0.1:N to the guest's port 80, for `http-serve` (section 4.4) |
 | `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
 | `-Qemu PATH`, `-Firmware PATH`, `-FirmwareVars PATH` | Other QEMU or OVMF files |
@@ -178,7 +178,7 @@ Options of `run-qemu.ps1`:
 `-Genesis` is still accepted and changes nothing: the listener disk is the default.
 
 `run-qemu.sh` takes `--build`, `--headless`, `--quicklisp`, `--data-disk PATH` and
-`--no-data-disk`. Set `CPUS=N` for several processors, `MEMORY=MiB` for more or less than 16384 MiB, `OVMF=` (and `OVMF_VARS=`) if it
+`--no-data-disk`. Set `CPUS=N` for more than six processors, `MEMORY=MiB` for more or less than 16384 MiB, `OVMF=` (and `OVMF_VARS=`) if it
 can't find the firmware, and `QEMU=` for another `qemu-system-x86_64`.
 
 QEMU refuses to start while Windows has the data disk mounted. Run
@@ -269,18 +269,12 @@ when it starts and unmounts it at `(quit)` (DECISIONS.md D50). The disk is the o
 **Threads.** The listener runs preemptive threads with SBCL's names (DECISIONS.md D45):
 `make-thread`, `join-thread`, `thread-yield`, `current-thread`, mutexes (`make-mutex`,
 `grab-mutex`, `release-mutex`, `call-with-mutex`) and waitqueues (`condition-wait`,
-`condition-notify`). The machine has one CPU unless you ask for more, so give it several to run
-threads in parallel:
-
-```powershell
-.\run-qemu.ps1 -Cpus 4
-```
-
-The boot log then says `DJOS: 4 CPUs online`, and this keeps four CPUs busy:
+`condition-notify`). The QEMU launchers start at least six virtual CPUs. With the defaults,
+the boot log says `DJOS: 6 CPUs online`, and this keeps six CPUs busy:
 
 ```lisp
 (mapcar #'join-thread
-        (loop for i below 4
+        (loop for i below 6
               collect (let ((i i))
                         (make-thread (lambda () (loop for k below 20000000 sum (logand k i)))))))
 ```
@@ -342,9 +336,14 @@ be the status and an alist of headers. NIL is 404 and an error is 500, for examp
 
 The listener disk has ASDF 3.2.1, UIOP and the Quicklisp client
 loaded before the listener starts (DECISIONS.md D57-D62). When `/data/` is mounted at boot,
-`ql:*quicklisp-home*` is already `#P"/data/quicklisp/"` (and ASDF's cache is on `/data/cache/common-lisp/<build>/`, one directory per boot-volume build so a
-rebuilt disk never loads FASLs another build compiled);
-the beta Quicklisp dist's index files (`distinfo.txt`, `releases.txt`, `systems.txt`) are on the
+`ql:*quicklisp-home*` is `#P"/data/quicklisp/"` and Quicklisp searches
+`/data/quicklisp/local-projects/`. If FAT32 is mounted read-only, DJOS uses the existing
+indexes without refreshing them and caches new FASLs in memory under `/tmp/`.
+
+On writable volumes ASDF's cache is on `/data/cache/common-lisp/<build>/`, one directory
+per build. Quicklisp computes the `units-` cache key from the linked modules' contents
+at startup, even without a mounted boot volume. Older cache directories are left alone.
+The beta Quicklisp dist's index files (`distinfo.txt`, `releases.txt`, `systems.txt`) are on the
 boot volume and are copied into the home at boot, so `ql-dist` knows the dist offline and the first
 `quickload` fetches only the archives (that needs the network):
 

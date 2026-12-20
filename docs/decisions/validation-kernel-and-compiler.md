@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- SB-THREAD (2026-12-19). The same client ran on SBCL and compiled inside
+  a two-CPU DJOS listener: thread identity and multiple values, timeout and
+  abort joins, recursive and nonblocking locks, counted and broadcast wakeups,
+  semaphores, interrupts, TLS reads and writes, barriers and reader/writer
+  exclusion. CLC-QEMU `sb-thread`, `threads-smp`, `thread-interrupts`,
+  `thread-interrupts-smp`, `image-save-and-boot` and `asdf-load-system`:
+  70 checks passed.
+
 - Page hashing and ELF mapping runs (D93, 2026-12-19). `tools/page-bench.lisp` on QEMU/WHPX,
   2 GiB, three boots each of `e3130c0` and the optimized runtime. Medians in millions of guest
   TSC ticks, before → after. Each phase starts after a full collection, outside the timing.

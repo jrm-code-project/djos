@@ -9,6 +9,7 @@
 ;;;;   a number                   invokes that restart (interactively: it may ask for values)
 ;;;;   :b [n]                     the backtrace, or its first n frames
 ;;;;   :up :down :frame [n]       moves the current frame, or shows it
+;;;;   :v                         arguments and locals of the current frame
 ;;;;   :e                         the condition again
 ;;;;   :a                         the nearest ABORT restart that leaves this level
 ;;;;   :help                      the commands
@@ -24,8 +25,8 @@
 ;;;; - A lambda shows as the global function whose code comes before its own, usually the one it
 ;;;;   was written in.
 ;;;; - A frame replaced by a tail call is gone (D46).
-;;;; - Compiled code keeps no variable names, so the debugger shows no local variables, and it
-;;;;   cannot return a value from a frame.
+;;;; - CLC's DBG1 ranges identify live lexical slots and captures. Never interpret scratch
+;;;;   slots, raw frames or the return address itself as Lisp objects.
 
 (defvar *debugger-level* 0
   "Current nesting depth of the interactive debugger, used in its prompt.")
@@ -113,21 +114,110 @@ address."
   "Pair frame addresses with caller names, omitting debugger frames when identifiable."
   ;; the stack below the debugger: everything after INVOKE-DEBUGGER's caller
   (let* ((frames (backtrace-frames (%frame-pointer)))
-         (named (mapcar (lambda (frame) (cons (or (code-name (cdr frame)) '??) frame)) frames))
+         (named (mapcar (lambda (frame)
+                          (list* (or (code-name (cdr frame)) '??) (%stack-word (car frame)) (cdr frame)))
+                        frames))
          (start (position 'invoke-debugger named :key #'car)))
     (if start (nthcdr (1+ start) named) named)))
 
+(defun frame-locations (pc)
+  "Return the live (location . name) records at PC, or NIL for unmapped code.
+The last eight bytes of a CLC unit give its table offset and DBG1 signature."
+  (let ((unit (find-if (lambda (u) (< -1 (- pc (first u)) (second u))) (image-units))))
+    (when unit
+      (let* ((base (first unit)) (offset (- pc base)) (end (+ base (second unit) -8)))
+        (when (and (>= end base) (= (%mem-ref32 (+ end 4)) #x31474244))
+          (let next ((p (+ base (%mem-ref32 end))) (records nil))
+            (cond ((= p end) (and (assoc 0 records) (nreverse records)))
+                  ((> (+ p 16) end) nil)
+                  (t
+                   (let* ((n (%mem-ref32 (+ p 12))) (after (+ p 16 (* 4 n))))
+                     (when (and (<= after end) (<= (%mem-ref32 p) offset)
+                                (< offset (%mem-ref32 (+ p 4))))
+                       (let ((name (make-string n)))
+                         (dotimes (i n)
+                           (setf (char name i) (code-char (%mem-ref32 (+ p 16 (* 4 i))))))
+                         (push (cons (%mem-ref32 (+ p 8)) name) records)))
+                     (next after records))))))))))
+
+(defun debugger-value (value)
+  "Keep a long, circular or unprintable value from obscuring the rest of a trace."
+  (let ((*print-length* 6) (*print-level* 3) (*print-circle* t)
+        (*print-pretty* nil) (*print-readably* nil))
+    (handler-case
+        (if (and (stringp value) (> (length value) 100))
+            (format t "~S..." (subseq value 0 100))
+            (prin1 value))
+      (error () (write-string "#<unprintable>")))))
+
+(defun %frame-local (rbp location)
+  "Read only a live CLC slot or capture described by LOCATION for the suspended RBP."
+  (let* ((index (ash location -3))
+         (value (if (logbitp 2 location)
+                    (%lap ((:rax (%stack-object (- rbp 8))) (:rcx index :raw)) (:rax)
+                      (mov :rax (@ (+ :rax (* :rcx 8) 5))))
+                    (%stack-object (- rbp (* 8 (1+ index)))))))
+    (if (oddp location) (car value) value)))
+
+(defvar *debugger-locations* nil "PC to live bindings for one invocation of the debugger.")
+
+(defun debugger-print-bindings (frame &optional call?)
+  "Print arguments as a call in a trace, or as named bindings for :V.
+Use the last byte of the call, not the next instruction which may be outside
+the lexical scope. Arguments are pushed left to right above the caller's RBP."
+  (let* ((rbp (second frame)) (pc (1- (cddr frame)))
+         (records (or (gethash pc *debugger-locations*)
+                      (setf (gethash pc *debugger-locations*) (frame-locations pc))))
+         (count (and records (< (%frame-pointer) rbp (control-stack-high))
+                     (%stack-object (- rbp 16))))
+         (arguments nil) (locals nil))
+    (when call?
+      (write-char #\()
+      (let ((*print-case* :downcase)) (prin1 (car frame))))
+    (unless (and (typep count 'fixnum) (<= 0 count)
+                 (<= (+ rbp 16 (* 8 count)) (control-stack-high)))
+      (when call? (format t " ...)~%"))
+      (format t "     Bindings unavailable.~%")
+      (return-from debugger-print-bindings nil))
+    (unless call? (write-string "     Arguments:"))
+    (dotimes (i count)
+      (let ((name (cdr (assoc (+ 1 (* 8 i)) records)))
+            (value (%stack-object (+ rbp 8 (* 8 (- count i))))))
+        (when name (push (cons name value) arguments))
+        (write-char #\Space)
+        (when (and name (not call?)) (format t "~A=" name))
+        (debugger-value value)))
+    (cond (call? (write-char #\)))
+          ((zerop count) (write-string " (none)")))
+    (format t "~%     Locals:")
+    (dolist (record records)
+      (let ((location (car record)) (name (cdr record)))
+        (when (<= 2 (logand location 7) 5)
+          (let ((argument (assoc name arguments :test #'string=))
+                (value (%frame-local rbp location)))
+            ;; Suppress an unchanged parameter's duplicate slot, not a reassignment.
+            (when argument (setq arguments (remove argument arguments :count 1)))
+            (unless (and argument (eq value (cdr argument)))
+              (setq locals t)
+              (format t " ~A=" name)
+              (debugger-value value))))))
+    (unless locals (write-string " (none)"))
+    (terpri)))
+
 (defun debugger-print-frame (index frame)
-  "Print INDEX and the caller name, identifying top-level forms separately."
-  (if (eq (car frame) :toplevel)
-      (format t "~&~3D: (a toplevel form)~%" index)
-      (format t "~&~3D: ~S~%" index (car frame))))
+  "Print a numbered call with its lexical bindings below it."
+  (format t "~&~3D: " index)
+  (handler-case
+      (if (eq (car frame) :toplevel)
+          (format t "(a toplevel form)~%")
+          (debugger-print-bindings frame t))
+    (error () (format t "~&     Bindings unavailable.~%"))))
 
 (defun debugger-describe (condition)
   "Report CONDITION and the current thread, falling back if condition printing fails."
   (format t "~&~%debugger invoked on a ~S~@[ in thread ~S~]:~%  " (type-of condition)
           (let ((thread (current-thread-object))) (and thread (thread/name thread))))
-  (handler-case (format t "~A" condition)
+  (handler-case (let ((*print-pretty* t)) (format t "~A" condition))
     (error () (format t "#<~S, whose report failed>" (type-of condition))))
   (terpri))
 
@@ -149,13 +239,14 @@ own, and each leads to the same prompt or deeper."
 
 (defun debugger-help ()
   "Print the commands accepted at the interactive debugger prompt."
-  (format t "~&  a number     invoke that restart~%  :b [n]       backtrace~%  :up :down    move the current frame~%  :frame [n]   show or select a frame~%  :e           the condition~%  :a           abort this level~%  :help        this text~%  a form       evaluate it~%"))
+  (format t "~&  a number     invoke that restart~%  :b [n]       backtrace~%  :up :down    move the current frame~%  :frame [n]   show or select a frame~%  :v           arguments and locals~%  :e           the condition~%  :a           abort this level~%  :help        this text~%  a form       evaluate it~%"))
 
 (defun run-debugger (condition)
   "The interactive debugger for CONDITION.  Returns only when its input ends."
   (let* ((level (1+ *debugger-level*))
          (*debugger-level* level)
          (*debugger-hook* nil)
+         (*debugger-locations* (make-hash-table))
          (frames (debugger-frames))
          (current 0)
          (tag (list 'debugger level))
@@ -206,8 +297,8 @@ own, and each leads to the same prompt or deeper."
                          ((:a :abort)
                           (let ((outer (find 'abort (compute-restarts condition) :key #'restart-name :from-end t)))
                             (if outer (invoke-restart outer) (format t "~&No ABORT restart leaves this level.~%"))))
-                         ((:r :v)
-                          (format t "~&Compiled code keeps no variable names: no local variables, no return from a frame.~%"))
+                         ((:v) (when frames (debugger-print-bindings (nth current frames))))
+                         ((:r) (format t "~&Cannot return from a frame.~%"))
                          ((:help :h :?) (debugger-help))
                          (t (format t "~&Unknown command ~S; :help lists them.~%" form)))))
                     (t (let ((values (multiple-value-list (eval form))))

@@ -9,7 +9,7 @@
 (defstruct (thread (:conc-name thread/)
                    (:predicate thread?) (:constructor build-thread (name function)) (:copier nil))
   "Lisp execution state, including the entry function and completion information used by JOIN-THREAD."
-  (name nil :read-only t)
+  (name nil)
   (function nil :read-only t)
   (foreign-call nil)                    ; only a dedicated ring-3 CFFI worker
   (results nil)                         ; the function's values, once it returns
@@ -53,14 +53,24 @@
           (%set-current-thread-object main)
           main))))
 
+(defvar *current-thread* (current-thread)
+  "The initial thread globally, dynamically bound by each Lisp worker.")
+(defvar *main-thread* *current-thread*)
+
+(defun initialize-main-thread ()
+  "Replace the saved thread object after an image restore."
+  (setq *current-thread* (current-thread) *main-thread* *current-thread*))
+(push 'initialize-main-thread *init-hooks*)
+
 (defun run-thread (thread arguments)
   "The body of every thread but thread 0: calls its function and records how that ended.  The kernel
 ends the thread when this returns."
   (handler-case
-      (setf (thread/results thread)
-            (catch '%thread-destroyed
-              (call-with-interrupts
-               (lambda () (multiple-value-list (apply (thread/function thread) arguments))))))
+      (let ((*current-thread* thread))
+        (setf (thread/results thread)
+              (catch '%thread-destroyed
+                (call-with-interrupts
+                 (lambda () (multiple-value-list (apply (thread/function thread) arguments)))))))
     ;; a serious condition, not only an error: CONTROL-STACK-EXHAUSTED is a STORAGE-CONDITION (D115)
     (serious-condition (condition)
       (setf (thread/failure thread) condition)
@@ -196,7 +206,7 @@ DEFAULT when one is given, else signals an error."
 
 (defstruct (mutex (:conc-name mutex/) (:predicate mutex?) (:constructor make-mutex (&key name)) (:copier nil))
   "Mutual exclusion lock recording its owner and tracking abandonment when the owner exits."
-  (name nil :read-only t)
+  (name nil)
   (word (list 0) :read-only t)                       ; car: 0 free, 1 held
   (owner nil)
   (recovery (list 0) :read-only t)                   ; car: 1 while a thread takes the mutex over from a dead owner
@@ -275,7 +285,8 @@ the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
                       (:predicate waitqueue?) (:constructor make-waitqueue (&key name)) (:copier nil))
   "Condition wait set whose generation counter changes when a notification is issued."
   (name nil :read-only t)
-  (generation 0))                       ; counts notifications
+  (generation 0)                        ; counts notifications
+  (waiters nil))                        ; individually addressable SB-THREAD waiters
 
 (defun condition-wait (queue mutex &optional deadline)
   "Release MUTEX until notification or an absolute internal-time DEADLINE. Always retake it."

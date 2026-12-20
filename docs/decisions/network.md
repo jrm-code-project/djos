@@ -182,7 +182,8 @@ system, and leaves `getenv`, `getcwd` and the like unimplemented.
   - `directory-write-date`: the latest entry's write date, 0 for an empty directory;
   - `delete-directory`.
 **Result.** On the target, ASDF loads a system from `*central-registry*`: `compile-file` writes
-its FASLs under `/home/.cache/common-lisp/djos-0.2-djos-x64/`, and `load` loads them.
+its FASLs under `/data/.cache/common-lisp/djos-0.2-djos-x64/` by default
+(`user-homedir-pathname` returns `#P"/data/"`), and `load` loads them.
 `(ql:quickload "alexandria")` installs the release, then compiles and loads it, and its functions
 work.
 **Limitation.**

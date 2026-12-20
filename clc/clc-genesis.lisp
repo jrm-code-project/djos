@@ -635,14 +635,30 @@ ends the boot (test-hyperv-genesis.ps1)."
                     (is (search expected log) "~A" (subseq log (max 0 (- (length log) 1600)))))))
            (session 45961 '("(let ((x 73) (*print-base* 16)) (format t \"~A ~D\" (if (checkpoint!) :resumed :saved) (+ x *print-base*)))"
                             "(quit)") "SAVED 89" :network t)
-           (session 45963 '("(defvar *large* (make-array (* 200 1024 1024) :element-type '(unsigned-byte 8) :initial-element 0))"
+           ;; Repeat real COFF data: unlike a constant fill, it exercises long
+           ;; backward references interleaved with literal runs.
+           (session 45963 '("(defvar *large* (make-array (* 300 1024 1024) :element-type '(unsigned-byte 8)))"
+                            "(let ((p 0)) (dolist (u (djos-system::image-units)) (replace *large* (djos-system::%memory-bytes (third u) (fourth u)) :start1 p) (incf p (fourth u))) (let next ((n p)) (when (< n (length *large*)) (replace *large* *large* :start1 n :end2 n) (next (* 2 n)))))"
                             "(setf (aref *large* 17) 73 (aref *large* (1- (length *large*))) 91)"
-                            "(let ((x (list 101))) (when (checkpoint!) (format t \"latest ~D ~D ~D\" (car x) (aref *large* 17) (aref *large* (1- (length *large*))))))"
+                            "(let ((x (list 101)) (crc (djos-system::crc32 *large* 0 (length *large*)))) (when (checkpoint!) (format t \"latest ~D ~D ~D ~A\" (car x) (aref *large* 17) (aref *large* (1- (length *large*))) (= crc (djos-system::crc32 *large* 0 (length *large*))))))"
                             "(quit)") "RESUMED 89" :restored t :network t)
-           (session 45965 '("(discard-checkpoint!)" "(quit)") "latest 101 73 91" :restored t)
+           (session 45965 '("(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored t)
            (session 45967 '("(quit)") "DJOS listener:"))
       #+win32 (sleep 0.4) ; Windows can hold the VHDX briefly after QEMU exits.
       (delete-file file))))
+
+(test sb-thread
+  "Compile client code against the public package, then exercise it on two CPUs."
+  (let* ((source (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" "clc-tests/sb-thread.lisp")))
+         (image (build-genesis-disk! (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory))
+                                     :extra-files (list (cons "/src/threads.lisp" source))))
+         (output (listener-session
+                  image '("(sb-thread:main-thread-p)"
+                          "(load (compile-file \"/boot-volume/src/threads.lisp\" :output-file \"/tmp/threads.fasl\"))"
+                          "(quit)")
+                  :qemu-arguments '("-smp" "2") :timeout 120)))
+    (is (search (format nil "(sb-thread:main-thread-p)~%T") output))
+    (is (search "SB-THREAD OK" output) "~A" (subseq output (max 0 (- (length output) 1800))))))
 
 (test genesis-disk-listener
   "The genesis disk boots on its own: genesis links the runtime and the compiler from the initrd on
@@ -659,19 +675,34 @@ volume is clean again after QUIT."
                    (listener-session
                   image
                   `("(+ 1 2)"
+                    "(let ((s (sb-ext:octets-to-string #(0 65 195 169 240 159 152 128 0) :start 1 :end 8 :external-format :utf-8))) (list :sb-ext (map 'list #'char-code s) (coerce (sb-ext:string-to-octets s :start 1 :null-terminate t) 'list) (sb-ext:posix-environ)))"
+                    "(handler-case (sb-ext:octets-to-string #(195 169) :end 1) (error () :incomplete-utf8))"
                     "(defun sq (x) (* x x))"
                     "(sq 12)"
                     ;; the debugger (D81): an error two calls deep in compiled code, its backtrace, a form evaluated
                     ;; there, a nested error, :A twice back to the listener, a USE-VALUE restart
                     ;; that asks for its value, and BREAK continued
-                    "(with-open-file (s \"/tmp/d.lisp\" :direction :output) (write-string \"(defun f1 (x) (car x)) (defun f2 (x) (1+ (f1 x)))\" s))"
+                    "(with-open-file (s \"/tmp/d.lisp\" :direction :output) (write-string \"(defun f1 (x) (car x)) (defun f2 (x) (let ((delta (+ x 2))) (+ delta (f1 x)))) (defun f3 (counter) (lambda (step) (incf counter step) (+ (f1 step) counter)))\" s))"
                     "(compile-file \"/tmp/d.lisp\" :output-file \"/tmp/d.fasl\")"
                     "(fasload \"/tmp/d.fasl\")"
                     "(f2 5)"
                     ":b"
+                    ":frame 2"
+                    ":v"
                     "(+ 40 2)"
                     "(car 6)"
                     ":a"
+                    ":a"
+                    "(funcall (f3 30) 12)"
+                    ":b 5"
+                    ":a"
+                    "(f1 \"test\")"
+                    ":b 3"
+                    ":a"
+                    "(open \"/data/missing-file.txt\")"
+                    ":a"
+                    "(handler-case (delete-file \"/data/missing-file.txt\") (file-error (c) (princ-to-string c)))"
+                    "(error \"~:<~S ~S~:@_~S ~S~:>\" '(:name 'foo :accessor 'bar))"
                     ":a"
                     "(restart-case (error \"oops\") (use-value (v) :report \"Use a value.\" :interactive (lambda () (list 99)) v))"
                     "0"
@@ -697,7 +728,7 @@ volume is clean again after QUIT."
                     "(list :advised (cube 3) (length (list-advice 'cube)) (remove-advice 'cube :around 'extra) (cube 3))"
                     "(list :console-interrupts (plusp (djos-system::interrupt-count djos-system::*console-vector*)))"
                     "(mapcar #'namestring (directory \"/data/*.*\"))"
-                    "(with-open-file (s \"/data/HELLO.TXT\") (read-line s))"
+                    "(with-open-file (s (merge-pathnames \"HELLO.TXT\" (user-homedir-pathname))) (read-line s))"
                     "(with-open-file (s \"/data/sq.lisp\" :direction :output) (write-string \"(defun sq3 (x) (* x x x))\" s))"
                     "(compile-file \"/data/sq.lisp\" :output-file \"/data/sq.fasl\")"
                     "(fasload \"/data/sq.fasl\")"
@@ -739,12 +770,21 @@ volume is clean again after QUIT."
       (has "(:LAYOUT :LISP-DVORAK)")
       (has (format nil "(sq 12)~%144"))
       (has "debugger invoked on a TYPE-ERROR")
+      (has (format nil "(f2 5)~%     Locals: DELTA=7"))
+      (has (format nil " 12)~%     Locals: COUNTER=42"))
+      (has (format nil ": (f1 \"test\")~%"))
+      (has "Arguments: X=5")
+      (has "File error for #P\"/data/missing-file.txt\".")
+      (has "File error for \\\"/data/missing-file.txt\\\".")
+      (has "(:SB-EXT (65 233 128512) (195 169 240 159 152 128 0) NIL)")
+      (has ":INCOMPLETE-UTF8")
+      (has (format nil "(:NAME 'FOO~%   :ACCESSOR 'BAR)"))
       (has "0: [ABORT] Return to the listener.")
       (is (not (search "Return to debugger level" output)) "the debugger's own abort restarts are hidden")
       (let* ((b (search (format nil "~%1] :b") output))
-             (f1 (and b (search " F1" output :start2 b)))
-             (f2 (and f1 (search " F2" output :start2 f1)))
-             (listener (and f2 (search " LISTENER" output :start2 f2))))
+             (f1 (and b (search "(f1 5)" output :start2 b)))
+             (f2 (and f1 (search "(f2 5)" output :start2 f1)))
+             (listener (and f2 (search "(listener)" output :start2 f2))))
         (is (and b f1 f2 listener) "the backtrace lacks F1, F2, LISTENER in order:~%~A"
             (and b (subseq output b (min (length output) (+ b 1500))))))
       (has (format nil "(+ 40 2)~%42"))
@@ -757,7 +797,7 @@ volume is clean again after QUIT."
       (has "CONTROL-STACK-EXHAUSTED")
       (has "Control stack exhausted")
       (let ((b (search (format nil "~%1] :b 6") output)))
-        (is (and b (search " DEEP" output :start2 b)) "no DEEP in the overflow's backtrace:~%~A"
+        (is (and b (search "(deep 0)" output :start2 b)) "no DEEP in the overflow's backtrace:~%~A"
             (and b (subseq output b (min (length output) (+ b 600))))))
       (has "CONTROL-STACK-EXHAUSTED)")      ; (:CAUGHT ...CONTROL-STACK-EXHAUSTED)
       (has (format nil "(* 6 7)~%42"))

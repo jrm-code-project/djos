@@ -635,6 +635,31 @@ must tail-forward through both NEXT forms and the refreshed GF discriminator."
     (dolist (count '(1000001 300001 300003))
       (is (search (format nil "DEPTH (:DONE NIL) ~D" count) output) "~A" output))))
 
+(test compiler-let
+  "Compile under nested, parallel dynamic bindings without emitting them."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (defparameter *clt-mode* 99)
+             (djos-let:compiler-let ((*clt-mode* 7))
+               (defmacro clt-mode () (symbol-value '*clt-mode*))
+               (defun clt-probe (x)
+                 (list (clt-mode)
+                       (djos-let:compiler-let ((*clt-mode* 8)
+                                               (old (symbol-value '*clt-mode*)) unset)
+                         (macrolet ((previous () (symbol-value 'old))
+                                    (missing () (symbol-value 'unset)))
+                           (list x (clt-mode) (previous) (missing) *clt-mode*)))
+                       (clt-mode))))
+             (format t "~&CLT ~S~%" (clt-probe 42))
+             (format t "~&CLT-EVAL ~S~%"
+                     (list (special-operator-p 'djos-let:compiler-let)
+                           (eval '(djos-let:compiler-let ((*clt-mode* 17))
+                                    (symbol-value '*clt-mode*)))
+                           *clt-mode*))))))
+    (is (search "CLT (7 (42 8 7 NIL 99) 7)" output) "~A" output)
+    (is (search "CLT-EVAL (T 17 99)" output) "~A" output)))
+
 (test named-let
   "Scheme's named LET, a DJOS extension: (LET NAME ((VAR INIT) ...) ...) and the macro NAMED-LET
 (in COMMON-LISP-USER), compiled and interpreted.  A call in tail position loops a million times in
@@ -1029,8 +1054,9 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
       (is (search "HASH (42 T T T 0 EQ)" output) "~A" output))))
 
 (test packed-integer-tree
-  "Large literal tables preserve order, nesting and the fixnum/bignum boundary."
-  (let* ((row '(0 1 #x3fffffffffffffff #x4000000000000000 #xabcdef0123456789 #xffffffffffffffff))
+  "Large literal tables preserve strings, symbol identity, nesting and the fixnum/bignum boundary."
+  (let* ((row '(0 1 #x3fffffffffffffff #x4000000000000000 #xabcdef0123456789 #xffffffffffffffff
+                ("" . :empty) ("LATIN CAPITAL LETTER A" . 65) (car . :name)))
          (table (make-list 4096 :initial-element row))
          (output (boot-split
                   `((in-package "DJOS-CL-USER")
@@ -1562,6 +1588,32 @@ safe point) and the results stay exact."
     (is (eql 4 (output-number "CPUS-ONLINE" output)))
     (is (<= 3 (or (output-number "CPUS-USED" output) 0)) "threads ran on too few CPUs:~%~A" output)
     (check-threads-output output)))
+
+(test hash-table-insertion-order
+  "Object encoders need stable traversal through collisions, growth, moving GC and updates."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (let ((table (make-hash-table :test 'eq))
+                   (keys (make-list 40)) (seen nil))
+               (dotimes (i 40)
+                 (let ((key (if (oddp i) (list i) (* i 64))))
+                   (setf (nth i keys) key (gethash key table) i)))
+               (djos-system::%gc 3)
+               (setf (gethash (nth 2 keys) table) 42)
+               (dolist (i '(0 20 39)) (remhash (nth i keys) table))
+               (setf (gethash 0 table) 99)
+               (maphash (lambda (k v) (push (cons k v) seen) (remhash k table)) table)
+               (format t "~&ORDER ~S~%"
+                       (list (equal (mapcar #'car (reverse seen))
+                                    (append (subseq keys 1 20) (subseq keys 21 39) '(0)))
+                             (cdr (assoc 128 seen)) (cdar seen) (hash-table-count table)))
+               (setf (gethash :old table) t)
+               (clrhash table)
+               (setf (gethash :new table) t)
+               (format t "~&CLEARED ~S~%" (loop for k being the hash-keys of table collect k)))))))
+    (is (search "ORDER (T 42 99 0)" output) "~A" output)
+    (is (search "CLEARED (:NEW)" output) "~A" output)))
 
 (test hash-tables-smp
   "Hash tables are thread safe: four threads on four CPUs insert disjoint keys into one EQL table and
@@ -3603,6 +3655,12 @@ equal and the volume marked clean."
                           (format t "~&SRC ~S~%" (mapcar #'namestring (directory "/djos/src/*.lisp")))
                           (format t "~&ALL ~D~%" (length (remove "NvVars" (directory "/djos/**/*.*") :key #'pathname-name :test #'equal)))
                           (with-open-file (s "/djos/readme.txt") (format t "~&README ~S ~S~%" (read-line s) (read-line s)))
+                          (let* ((disk (djos-system::resolve-block-device 0))
+                                 (before (djos-system::block-device/reads disk)))
+                            (format t "~&CACHED ~S ~D~%"
+                                    (and (probe-file "/djos/A LONG File Name.text")
+                                         (not (probe-file "/djos/notes2.txt")))
+                                    (- (djos-system::block-device/reads disk) before)))
                           (format t "~&LONG ~S~%" (with-open-file (s "/djos/a long file name.TEXT") (read-line s)))
                           (with-open-file (s "/djos/BIG.BIN" :element-type '(unsigned-byte 8))
                             (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
@@ -3639,6 +3697,7 @@ equal and the volume marked clean."
              (has "SRC (\"/djos/src/hello.lisp\")")
              (has "ALL 4")
              (has "README \"hello from the host\" \"second line\"")
+             (has "CACHED T 0")
              (has "LONG \"long\"")
              (has "BIG 100000 OK")
              (has "LOADED (:HELLO 42)")
