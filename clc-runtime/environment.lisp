@@ -93,7 +93,7 @@
                  (cerror "Do not add the nickname." 'simple-package-error :package other
                          :format-control "~A already names the package ~A." :format-arguments (list n (package-name other))))
                 ((not (member n (package-nicknames p) :test #'string=))
-                 (%object-set p 2 (cons n (%object-ref p 2)))))))
+                 (setf (%object-ref p 2) (cons n (%object-ref p 2)))))))
       (shadow shadow p)
       (flet ((source-symbol (s from)
                ;; a missing symbol is a correctable package error (CONTINUE skips it)
@@ -737,7 +737,7 @@ copied."
           (next 0 (+ y 1) (+ cell 1))
           (next (+ x 1) y (+ cell 1))))))
 
-(defun %console-grid-byte (byte)
+(defun %console-grid-byte (byte &optional wrap-back)
   "Process a console byte on the text grid, updating the shadow, scrolling and drawing the cursor."
   (let* ((block (console-block))
          (shadow (%word (+ block #.(djos-constants:console-offset :shadow))))
@@ -755,7 +755,8 @@ copied."
           (t
            (%console-cell x y (%mem-ref8 cell) nil)
            (case byte
-             (8 (when (> x 0) (decf x)))
+             (8 (cond ((plusp x) (decf x))
+                      ((and wrap-back (plusp y)) (decf y) (setq x (1- cols)))))
              (9 (setq x (logand (+ x 8) -8)))
              (10 (setq x cols))
              (12 (%console-scroll shadow cols rows t) (setq x 0 y 0))
@@ -769,12 +770,12 @@ copied."
     (%word-set row y)
     (%console-cell x y (%mem-ref8 (+ shadow (* y cols) x)) t)))
 
-(defun console-byte (byte)
-  "Keep the cursor, shadow and UART newline state consistent across writers."
+(defun console-byte (byte &optional wrap-back)
+  "Keep the cursor, shadow and UART newline state consistent. Only line editing backs over wraps."
   (%with-kernel-lock
     (let ((flags (console-flags)))
       (console-serial byte flags)
-      (when (logtest flags 2) (%console-grid-byte byte)))))
+      (when (logtest flags 2) (%console-grid-byte byte wrap-back)))))
 
 ;;; Physical frame pool (D89, D90, D118). All changes, including the thread
 ;;; allocator's claims at the other end of a region, hold the kernel lock.

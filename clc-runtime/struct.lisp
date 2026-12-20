@@ -82,9 +82,9 @@
 (defun make-structure (layout &rest slots)
   "Allocate an instance with LAYOUT in word zero and fill slots in argument order."
   (let ((x (%make-instance-object (+ (svref layout 3) 1))))
-    (%object-set x 0 layout)
+    (setf (%object-ref x 0) layout)
     (let ((i 1))
-      (dolist (s slots) (%object-set x i s) (setq i (+ i 1))))
+      (dolist (s slots) (setf (%object-ref x i) s) (setq i (+ i 1))))
     x))
 
 (defun %instance-ref (x i)
@@ -92,12 +92,12 @@
   (%object-ref x i))
 (defun %instance-set (x i v)
   "Store V at the raw instance index I without looking up a slot name."
-  (%object-set x i v))
+  (setf (%object-ref x i) v))
 
 (defun copy-structure (x)
   "Shallow-copy X into a new instance sharing its layout and slot values."
   (let* ((n (%object-length x)) (copy (%make-instance-object n)))
-    (dotimes (i n) (%object-set copy i (%object-ref x i)))
+    (dotimes (i n) (setf (%object-ref copy i) (%object-ref x i)))
     copy))
 
 (defun structure-name (x)
@@ -143,7 +143,7 @@
 
 (defun set-condition-slot (instance name value)
   "Store VALUE in the condition slot identified by NAME."
-  (%object-set instance (condition-slot-index instance name) value))
+  (setf (%object-ref instance (condition-slot-index instance name)) value))
 
 ;;; DEFINE-CONDITION's readers and writers: methods of generic functions (CLHS DEFINE-CONDITION)
 ;;; once CLOS is loaded, plain functions for the conditions defined before it

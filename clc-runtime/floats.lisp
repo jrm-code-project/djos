@@ -24,8 +24,8 @@
 (defun make-double-from-halves (hi lo)
   "Construct a boxed IEEE double from its high and low 32-bit words."
   (let ((d (%make-object #.(djos-constants:widetag :double-float) 2)))
-    (%object-set d 0 hi)
-    (%object-set d 1 lo)
+    (setf (%object-ref d 0) hi)
+    (setf (%object-ref d 1) lo)
     d))
 
 ;;; ---- IEEE fields: (values negative biased-exponent mantissa)
@@ -342,9 +342,9 @@
         (t (let ((c (%make-object #.(djos-constants:widetag :complex) 2)))
              (if (or (floatp realpart) (floatp imagpart))
                  (let ((prototype (if (or (double? realpart) (double? imagpart)) 1d0 1.0)))
-                   (%object-set c 0 (float-like realpart prototype))
-                   (%object-set c 1 (float-like imagpart prototype)))
-                 (progn (%object-set c 0 realpart) (%object-set c 1 imagpart)))
+                   (setf (%object-ref c 0) (float-like realpart prototype))
+                   (setf (%object-ref c 1) (float-like imagpart prototype)))
+                 (progn (setf (%object-ref c 0) realpart) (setf (%object-ref c 1) imagpart)))
              c))))
 
 (defun realpart (z)

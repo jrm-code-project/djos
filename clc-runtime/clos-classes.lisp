@@ -174,7 +174,7 @@
 (dolist (spec *bootstrap-classes*)
   (standard-finalize-inheritance (gethash (first spec) *classes*)))
 (dolist (x *raw-objects*)
-  (%object-set x 2 (%class-wrapper (%object-ref x 0))))
+  (setf (%object-ref x 2) (%class-wrapper (%object-ref x 0))))
 (setq *raw-objects* '())
 (setq *bootstrapping* nil)
 (dolist (spec *bootstrap-classes*)
@@ -301,7 +301,7 @@
 (defun set-structure-slot-value (object name value)
   "Write a named structure slot or call SLOT-MISSING, returning VALUE."
   (let ((i (structure-slot-position object name)))
-    (if i (%object-set object (+ i 1) value) (slot-missing (class-of object) object name 'setf value))
+    (if i (setf (%object-ref object (+ i 1)) value) (slot-missing (class-of object) object name 'setf value))
     value))
 
 (defun slot-boundp (object slot-name)

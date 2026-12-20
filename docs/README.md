@@ -28,15 +28,15 @@ The build writes the listener disk, the Quicklisp disk and the self-host disk in
 ```
 
 Genesis links CLC's runtime and compiler from the disk's initrd, then the listener
-prompts `* `. It compiles what you type natively and has `compile-file` and
+prompts `CL-USER> `. It compiles what you type natively and has `compile-file` and
 `fasload`. Try:
 
 ```lisp
-* (+ 1 2)
-* (defun fact (n) (if (< n 2) 1 (* n (fact (1- n)))))
-* (fact 20)
-* (directory "/data/*.*")
-* (quit)
+CL-USER> (+ 1 2)
+CL-USER> (defun fact (n) (if (< n 2) 1 (* n (fact (1- n)))))
+CL-USER> (fact 20)
+CL-USER> (directory "/data/*.*")
+CL-USER> (quit)
 ```
 
 For Hyper-V, the data disk, real hardware and troubleshooting, see

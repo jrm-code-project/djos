@@ -127,7 +127,7 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
                                [Diagnostics.Stopwatch]$BootTimer) {
     # Relays this console to the VM's COM1 pipe until the VM goes away or Ctrl+] is pressed.  With
     # redirected input (scripts, tests), each input line is sent followed by CR once the output ends
-    # in a prompt ("* "), since the firmware reads and drops what arrives while it boots; the relay
+    # in a prompt ("PACKAGE> "), since the firmware reads and drops what arrives while it boots; the relay
     # then ends when the pipe does.  With EndPattern, a regex, the relay also ends once the output
     # has matched it and then stayed quiet for a second; it returns $true then, $false otherwise.
     $pipe = [System.IO.Pipes.NamedPipeClientStream]::new('.', $PipeName,
@@ -195,8 +195,8 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
             }
             if ($ended -and ([DateTime]::Now - $ended).TotalSeconds -ge 1) { return $true }
             if ($redirected) {
-                # the listener prompts "* " at the start of a line, its debugger "N] "
-                if ($tail.EndsWith('] ') -or $tail.EndsWith("`n* ")) {
+                # Also accept the old prompt from saved images.
+                if ($tail.EndsWith('] ') -or $tail.EndsWith("`n* ") -or $tail -match '(?:^|\n)\S+> $') {
                     $tail = ''
                     $text = [Console]::In.ReadLine()
                     if ($null -ne $text) {
@@ -210,11 +210,19 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
                 $key = [Console]::ReadKey($true)
                 $code = [int]$key.KeyChar
                 if ($code -eq 0x1D) { Write-Host "`nDetached; the VM is still running (-Attach to return)." -ForegroundColor DarkGray; break }
-                switch ($key.Key) {
-                    'Enter' { $code = 13 }
-                    'Backspace' { $code = 8 }
+                $bytes = switch ($key.Key) {
+                    'Enter'      { 13 }
+                    'Backspace'  { 8 }
+                    'UpArrow'    { 27,91,65 }
+                    'DownArrow'  { 27,91,66 }
+                    'RightArrow' { 27,91,67 }
+                    'LeftArrow'  { 27,91,68 }
+                    'Home'       { 27,91,72 }
+                    'End'        { 27,91,70 }
+                    'Delete'     { 27,91,51,126 }
+                    default      { if ($code -gt 0 -and $code -lt 256) { $code } }
                 }
-                if ($code -gt 0 -and $code -lt 256) { & $send ([byte[]]@($code)) }
+                if ($null -ne $bytes) { & $send ([byte[]]$bytes) }
             }
             if (-not $busy) { Start-Sleep -Milliseconds 10 }
         }

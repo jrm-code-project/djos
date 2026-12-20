@@ -4,6 +4,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Runtime object stores (2026-12-20). 72 calls on 68 lines now use
+  `(setf (%object-ref ...) ...)`. The simple setter expands directly to
+  `%object-set` even in the bootstrap layer. `kernel-probes` and `corpora`
+  passed 36 checks; `runtime-build-fixed-point` passed all 93 byte comparisons.
+
+- `(setf %object-ref)` (2026-12-20) delegates to `%object-set`.
+  `kernel-probes` passed 14 checks in QEMU, including the returned value
+  and an independent `svref` read of the updated slot.
+
 - Gray input streams (2026-12-20). `STREAMP` recognizes Gray streams
   while native slot access stays restricted to DJOS streams. Offline
   `quicklisp-genesis-disk` passed 27 checks including byte ranges, EOF,

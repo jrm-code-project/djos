@@ -85,8 +85,8 @@
           ((and (= n 3) (= (svref mag 2) 4) (= (svref mag 1) 0) (= (svref mag 0) 0) (< sign 0))
            most-negative-fixnum)
           (t (let ((b (%make-object #.(djos-constants:widetag :bignum) (+ n 1))))
-               (%object-set b 0 sign)
-               (dotimes (i n b) (%object-set b (+ i 1) (svref mag i))))))))
+               (setf (%object-ref b 0) sign)
+               (dotimes (i n b) (setf (%object-ref b (+ i 1)) (svref mag i))))))))
 
 (defun mag-compare (a b)
   "Compare unsigned magnitudes A and B, returning -1, 0 or 1 for less, equal or greater."
@@ -281,8 +281,8 @@
     (if (eql d 1)
         n
         (let ((r (%make-object #.(djos-constants:widetag :ratio) 2)))
-          (%object-set r 0 n)
-          (%object-set r 1 d)
+          (setf (%object-ref r 0) n)
+          (setf (%object-ref r 1) d)
           r))))
 
 (defun numerator (q)

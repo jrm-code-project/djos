@@ -805,6 +805,9 @@ port I/O reads the q35 host bridge's vendor ID through PCI configuration space."
                      (dotimes (n 4) (djos-system::%gc n) (push (gen l) gens))
                      (format t "~&KP-PROMOTE ~S ~S ~S~%" (reverse gens) l (verify)))
                    (format t "~&KP-IMMEDIATE ~S ~S ~S~%" (gen 5) (gen nil) (gen #\a))
+                   (let ((v (vector 0 1)))
+                     (format t "~&KP-OBJECT-SET ~S ~S~%"
+                             (setf (djos-system::%object-ref v 1) 42) (svref v 1)))
                    (let ((v (make-array 4)) (c (cons 0 0)))
                      (djos-system::%gc 2)
                      (let ((old (list (gen v) (gen c))))
@@ -857,6 +860,7 @@ port I/O reads the q35 host bridge's vendor ID through PCI configuration space."
     (is (search "KP-COUNT T 1" output) "~A" output)
     (is (search "KP-PROMOTE (0 1 2 3 3) (1 2 3) 0" output))
     (is (search "KP-IMMEDIATE -1 -1 -1" output))
+    (is (search "KP-OBJECT-SET 42 42" output))
     (is (search "KP-OLD-YOUNG (3 3) 199 (199 . 199) 0" output))
     (is (search "KP-LARGE 3" output))
     (is (search "KP-DEEP (0) (49) 49 0" output))

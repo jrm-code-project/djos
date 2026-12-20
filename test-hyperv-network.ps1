@@ -85,7 +85,7 @@ function Send-Line([string]$line) {
 function Eval([string]$line, [int]$seconds = 120) {
     $start = $script:text.Length
     Send-Line $line
-    $end = Read-Until "`n* " $start $seconds
+    $end = Read-Until "`nCL-USER> " $start $seconds
     if ($end -lt 0) { $null } else { $script:text.ToString().Substring($start, $end - $start) }
 }
 function Quit-Listener {
@@ -114,7 +114,7 @@ try {
 
     Write-Host "1. The listener disk, network adapter on '$Switch'"
     Start-Session $listenerDisk
-    $prompt = Read-Until "`n* " 0 $TimeoutSeconds
+    $prompt = Read-Until "`nCL-USER> " 0 $TimeoutSeconds
     Check ($prompt -ge 0) 'the listener prompts' (Tail $script:text.ToString())
     if ($prompt -ge 0) {
         if ($Trace -gt 0) { $null = Eval "(setq djos-system::*netvsc-trace* $Trace)" }
@@ -143,7 +143,7 @@ try {
         sbcl --noinform --non-interactive --eval "(defparameter cl-user::*data-disk* `"$($data -replace '\\', '/')`")" `
              --load (Join-Path $PSScriptRoot 'make-data-disk.lisp') | Out-Null
         Start-Session $quicklispDisk @($data)
-        $prompt = Read-Until "`n* " 0 $TimeoutSeconds
+        $prompt = Read-Until "`nCL-USER> " 0 $TimeoutSeconds
         $boot = $script:text.ToString()
         Check ($prompt -ge 0) 'the Quicklisp listener prompts' (Tail $boot)
         Write-Host "    first prompt $([int]([DateTime]::Now - $script:started).TotalSeconds) s after the VM started (the initrd)"
@@ -170,7 +170,7 @@ try {
 
         Write-Host '3. The next boot of the same disks starts from the image'
         Start-Session $quicklispDisk @($data)
-        $prompt = Read-Until "`n* " 0 $TimeoutSeconds
+        $prompt = Read-Until "`nCL-USER> " 0 $TimeoutSeconds
         $boot = $script:text.ToString()
         Check ($prompt -ge 0) 'the listener prompts' (Tail $boot)
         Write-Host "    first prompt $([int]([DateTime]::Now - $script:started).TotalSeconds) s after the VM started (the image)"
@@ -187,7 +187,7 @@ try {
 
         Write-Host '4. Another listener disk, another kernel: it starts the image''s own kernel (D68)'
         Start-Session $otherDisk @($data)
-        $prompt = Read-Until "`n* " 0 $TimeoutSeconds
+        $prompt = Read-Until "`nCL-USER> " 0 $TimeoutSeconds
         $boot = $script:text.ToString()
         Check ($prompt -ge 0) 'the listener prompts' (Tail $boot)
         Write-Host "    first prompt $([int]([DateTime]::Now - $script:started).TotalSeconds) s after the VM started (handed over)"

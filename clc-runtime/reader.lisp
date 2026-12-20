@@ -833,7 +833,7 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
                                      (setf (row-major-aref x i) (fix (row-major-aref x i)))
                                      (walk (row-major-aref x i))))
                        (t (dotimes (i (- (%object-length x) 1))
-                            (%object-set x (+ i 1) (fix (%object-ref x (+ i 1))))
+                            (setf (%object-ref x (+ i 1)) (fix (%object-ref x (+ i 1))))
                             (walk (%object-ref x (+ i 1)))))))))
       (let ((top (fix object))) (walk top) top))))
 

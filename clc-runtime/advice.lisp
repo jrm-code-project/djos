@@ -80,8 +80,8 @@ function cell, and restore a detached generic function's current discriminator."
     (when (and owner (not (eq owner previous)))
       (error "Generic function already advised as ~S." (advised/name owner)))
     (when (and previous (advised/gf previous) (not (eq gf (advised/gf previous))))
-      (%object-set (advised/gf previous) 2 (advised/target previous)))
-    (when gf (%object-set gf 2 wrapper))
+      (setf (%object-ref (advised/gf previous) 2) (advised/target previous)))
+    (when gf (setf (%object-ref gf 2) wrapper))
     (publish-definition symbol (or gf wrapper) nil)
     (setq *advised-functions* (if state (cons state others) others))))
 
@@ -93,7 +93,7 @@ function cell, and restore a detached generic function's current discriminator."
        (if old
            (publish-advice old (advised/name old) (advised/symbol old) instance
                            function (advised/hooks old))
-           (%object-set instance 2 function))))))
+           (setf (%object-ref instance 2) function))))))
 
 (defun install-definition (symbol function macro)
   "Replace the bootstrap writer. Keep hooks on function replacement and discard them
@@ -103,7 +103,7 @@ when SYMBOL is unbound or becomes a macro. Return the definition, not its wrappe
      (let ((old (find symbol *advised-functions* :key #'advised/symbol)))
        (cond ((not old) (publish-definition symbol function macro))
              ((or macro (not function))
-              (when (advised/gf old) (%object-set (advised/gf old) 2 (advised/target old)))
+              (when (advised/gf old) (setf (%object-ref (advised/gf old) 2) (advised/target old)))
               (setq *advised-functions* (remove old *advised-functions*))
               (publish-definition symbol function macro))
              ((eq function (or (advised/gf old) (advised/wrapper old))) function)

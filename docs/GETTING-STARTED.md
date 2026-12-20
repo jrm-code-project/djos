@@ -127,9 +127,9 @@ DJOS: fasloaded /boot-volume/boot/lfs.fasl, ...
 DJOS: fasloaded /boot-volume/warm/compiler.fasl, ...
 DJOS: mounted virtio-blk at ... ("DJOSDATA", ... MiB) at /data/
 DJOS listener: ...; (quit) leaves.
-* (+ 1 2)
+CL-USER> (+ 1 2)
 3
-* (quit)
+CL-USER> (quit)
 DJOS: unmounted /data/
 DJOS: listener done
 DJOS: compiled code returned ...
@@ -137,6 +137,37 @@ DJOS: compiled code returned ...
 
 The listener evaluates full Common Lisp in `COMMON-LISP-USER`. [LOADING.md](LOADING.md)
 section 4 shows how to compile files there.
+
+The prompt shows the shortest name or nickname of `*package*`, initially
+`CL-USER> `. It changes when you switch packages with `in-package`.
+
+At the listener, typing the final `)` at the end of the line evaluates the
+form immediately, even if it spans several lines. Use Enter for atoms, to
+continue an unfinished form, or to submit a recalled command. The debugger
+and ordinary `read-line` prompts still wait for Enter.
+
+To chat, type plain text such as `Hey, you there?` and press Enter. The
+listener passes the entire edited line to `chatbot:chat` as a string. If
+the `CHATBOT` package is absent, it tries `(ql:quickload "chatbot")` when
+Quicklisp is available. The chatbot may send the message to its configured
+service. A single word like `Hello` is a message unless it names a bound
+variable. Numbers, keywords, package-qualified symbols, quoted input and
+parenthesized forms still go to Lisp.
+
+Edit the current line in the listener or debugger:
+
+| Keys | Action |
+|---|---|
+| Left / Right or Ctrl-B / Ctrl-F | Move one character |
+| Home / End or Ctrl-A / Ctrl-E | Move to the start or end |
+| Backspace or Ctrl-H | Erase the preceding character |
+| Delete or Ctrl-D | Delete at the cursor. Ctrl-D on an empty line signals EOF. |
+| Ctrl-U / Ctrl-K | Cut from the start to the cursor / from the cursor to the end |
+| Ctrl-W / Ctrl-Y | Cut the preceding word / paste the last cut on this line |
+| Up / Down or Ctrl-P / Ctrl-N | Browse the last 64 listener lines. Down past the newest restores your draft. |
+
+History is local to the listener session. Debugger commands and input read by
+programs are not added to it.
 
 `(quit)` syncs the store, unmounts `/data/` and powers off QEMU. The window
 closes or, in headless mode, control returns to the terminal.
@@ -229,7 +260,7 @@ The test suites follow the same rule. `run-tests.lisp --accel NAME` or
 **Errors and the debugger.** An unhandled error enters the debugger (DECISIONS.md D81). It shows
 the condition and numbered restarts, and prompts with `1] `; a nested error raises the number.
 - Type a restart's number to invoke it. Only one `ABORT` is listed, `[ABORT] Return to the listener.`
-  (it also leaves nested debugger levels), and it goes back to `* `.
+  (it also leaves nested debugger levels), and it goes back to `CL-USER> `.
 - `:a` leaves the current level, and `:b` shows the backtrace.
 - `:e` shows the condition again, and `:help` lists the commands.
 - Any other form is evaluated in the debugger.
@@ -354,12 +385,12 @@ boot volume and are copied into the home at boot, so `ql-dist` knows the dist of
 ```
 DJOS: network: address 10.0.2.15 (DHCP), netmask 255.255.255.0, gateway 10.0.2.2, DNS 10.0.2.3
 ...
-* (ql:use-volume "/data/")
+CL-USER> (ql:use-volume "/data/")
 ; Fetching #<URL "http://beta.quicklisp.org/dist/quicklisp.txt">
 Installing dist "quicklisp" version "...".
 ...
 #P"/data/quicklisp/"
-* (ql:quickload "alexandria")
+CL-USER> (ql:quickload "alexandria")
 To load "alexandria":
   Load 1 ASDF system:
     asdf
@@ -367,7 +398,7 @@ To load "alexandria":
     alexandria
 ...
 ("alexandria")
-* (alexandria:flatten '((1 (2)) 3))
+CL-USER> (alexandria:flatten '((1 (2)) 3))
 (1 2 3)
 ```
 
@@ -412,7 +443,7 @@ interactive shell works, with its line editing and Ctrl-C. With a static busybox
 the data disk (as `busybox`; section 5.3 shows how to reach the volume from Windows):
 
 ```
-* (run-program "/data/busybox" :arguments '("sh" "-i") :terminal t
+CL-USER> (run-program "/data/busybox" :arguments '("sh" "-i") :terminal t
                :environment '("PS1=djos$ " "TERM=vt100"))
 djos$ echo hello $((6*7))
 hello 42

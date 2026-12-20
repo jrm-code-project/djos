@@ -296,7 +296,8 @@ key of djos-constants:*keyboard-layouts*)."
 (defun sendkey-name (char)
   "Translate CHAR into a QEMU monitor sendkey chord for the QWERTY layout.
 Use Shift for uppercase letters and signal an error for unsupported keys."
-  (cond ((cdr (assoc char *sendkey-names*)))
+  (cond ((keywordp char) (string-downcase (symbol-name char)))
+        ((cdr (assoc char *sendkey-names*)))
         ((lower-case-p char) (string char))
         ((upper-case-p char) (format nil "shift-~(~C~)" char))
         ((digit-char-p char) (string char))
@@ -342,10 +343,13 @@ console font exactly (cells in inverse video, like the cursor, read as spaces)."
             (push (string-right-trim " " line) lines)))))))
 
 (defun listener-prompt? (text)
-  "Whether TEXT ends in a prompt: the listener's \"* \" or the debugger's \"N] \" (D81), on a line
+  "Whether TEXT ends in a prompt: the listener's \"PACKAGE> \" or the debugger's \"N] \" (D81), on a line
 of its own."
   (let ((n (length text)))
-    (or (and (>= n 3) (string= (format nil "~%* ") text :start2 (- n 3)))
+    (or (and (>= n 4) (string= "> " text :start2 (- n 2))
+             (let ((start (position #\Newline text :end (- n 2) :from-end t)))
+               (and start (< (1+ start) (- n 2))
+                    (not (position #\Space text :start (1+ start) :end (- n 2))))))
         (and (>= n 4) (string= "] " text :start2 (- n 2))
              (let ((start (position #\Newline text :end (- n 2) :from-end t)))
                (and start (< (1+ start) (- n 2))
@@ -356,7 +360,8 @@ of its own."
   "Boot IMAGE in QEMU on MACHINE with MEMORY MiB, disk FORMAT (raw or vhdx)
 and extra QEMU-ARGUMENTS.  COM1 uses localhost PORT and the monitor PORT+1.
 At each listener or debugger prompt, send a string to COM1 or type (:KEYS
-string) through the monitor, followed by Return.  A preceding (:SCREEN path)
+string) through the monitor, followed by Return. (:RAW string) omits Return on COM1.
+A preceding (:SCREEN path)
 captures a binary PPM at that prompt without consuming another prompt.
 For (:AFTER pattern send &optional delay), wait instead for PATTERN in new
 output, delay that many seconds, then send a string plus Return or raw bytes
@@ -416,8 +421,11 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
                                 (dotimes (attempt 50) (when (probe-file ppm) (return)) (sleep 0.1))
                                 (sleep 0.5)))
                             (let ((line (pop lines)))
-                              (if (stringp line)
-                                  (progn (format stream "~A~C" line #\Return) (finish-output stream))
+                              (if (or (stringp line) (eq (first line) :raw))
+                                  (progn
+                                    (if (stringp line) (format stream "~A~C" line #\Return)
+                                        (write-string (second line) stream))
+                                    (finish-output stream))
                                   (let ((m (or monitor (setq monitor (monitor-stream monitor-port)))))
                                     (map nil (lambda (c)
                                                (format m "sendkey ~A~%" (sendkey-name c)) (finish-output m)
@@ -660,6 +668,18 @@ ends the boot (test-hyperv-genesis.ps1)."
     (is (search (format nil "(sb-thread:main-thread-p)~%T") output))
     (is (search "SB-THREAD OK" output) "~A" (subseq output (max 0 (- (length output) 1800))))))
 
+(defun edited-line (&rest keys)
+  "Serial test input: literal strings, control bytes and VT100 navigation keys."
+  (with-output-to-string (out)
+    (dolist (key keys)
+      (etypecase key
+        (string (write-string key out))
+        (integer (write-char (code-char key) out))
+        (keyword (write-char #\Escape out)
+                 (write-string (ecase key (:up "[A") (:down "[B") (:right "[C") (:left "[D")
+                                      (:home "[H") (:end "[F") (:delete "[3~"))
+                               out))))))
+
 (test genesis-disk-listener
   "The genesis disk boots on its own: genesis links the runtime and the compiler from the initrd on
 the disk, and the listener reads, compiles (natively) and runs what is typed on COM1, which
@@ -674,11 +694,28 @@ volume is clean again after QUIT."
                                                          :files (list (cons "hello.txt" (map 'vector #'char-code (format nil "from the host~%")))))
                    (listener-session
                   image
-                  `("(+ 1 2)"
+                  `((:raw "(+ 1 2)")
+                    (:raw ,(format nil "(list :auto ; )~%#| ) #| ) |# |# \"x)\" #\\) (+ 20 22))"))
+                    "(defpackage \"CHATBOT\" (:use \"CL\") (:export \"CHAT\"))"
+                    "(defun chatbot:chat (text) (list :message text))"
+                    "Hey,  you there? #.(error \"oops\") Still here!"
+                    "Hello"
+                    "*"
+                    "12345"
+                    (:raw ,(format nil "(let ((x 41))~%x~%(1+ x))"))
+                    "(defpackage \"PROMPT-TEST\" (:use \"CL\") (:nicknames \"LONGER\" \"PT\" \"ALIAS\"))"
+                    "(in-package \"PROMPT-TEST\")"
+                    "(in-package \"CHATBOT\")"
+                    "(in-package \"CL-USER\")"
                     "(let ((s (sb-ext:octets-to-string #(0 65 195 169 240 159 152 128 0) :start 1 :end 8 :external-format :utf-8))) (list :sb-ext (map 'list #'char-code s) (coerce (sb-ext:string-to-octets s :start 1 :null-terminate t) 'list) (sb-ext:posix-environ)))"
                     "(handler-case (sb-ext:octets-to-string #(195 169) :end 1) (error () :incomplete-utf8))"
                     "(defun sq (x) (* x x))"
                     "(sq 12)"
+                    ,(edited-line :up 2 8 "3")
+                    ,(edited-line "(sq 15" 2 16 14 :delete "4)")
+                    ,(edited-line :delete "x(sq 16x" :home :delete :end :left :left :right 4 ")")
+                    ,(edited-line "junk" 21 "(sq 99" 23 "17" 1 6 11 25 5 ")")
+                    ,(edited-line "(sq 18" :up :down 1 5 ")")
                     ;; the debugger (D81): an error two calls deep in compiled code, its backtrace, a form evaluated
                     ;; there, a nested error, :A twice back to the listener, a USE-VALUE restart
                     ;; that asks for its value, and BREAK continued
@@ -768,7 +805,17 @@ volume is clean again after QUIT."
       (has "(:RUNLIGHT T T T)")
       (has (format nil "~%(:DVORAK 3)"))
       (has "(:LAYOUT :LISP-DVORAK)")
+      (has (format nil "(+ 1 2)~%3~%CL-USER> "))
+      (has "(:AUTO \"x)\" #\\) 42)")
+      (has "PT> (in-package \"CHATBOT\")")
+      (has "CHATBOT> (in-package \"CL-USER\")")
+      (has (format nil "~%(:MESSAGE \"Hey,  you there? #.(error \\\"oops\\\") Still here!\")~%CL-USER> "))
+      (has (format nil "Hello~%(:MESSAGE \"Hello\")~%CL-USER> *~%(:MESSAGE \"Hello\")"))
+      (has (format nil "12345~%12345~%CL-USER> "))
+      (has (format nil "(1+ x))~%42~%CL-USER> "))
       (has (format nil "(sq 12)~%144"))
+      (dolist (answer '(169 196 256 289 324))
+        (has (format nil "~%~D~%CL-USER> " answer)))
       (has "debugger invoked on a TYPE-ERROR")
       (has (format nil "(f2 5)~%     Locals: DELTA=7"))
       (has (format nil " 12)~%     Locals: COUNTER=42"))
@@ -869,14 +916,16 @@ Hyper-V's generation 2) and answers on COM1."
               (ignore-errors (delete-file back)))))))
       (let* ((ppm (merge-pathnames (format nil "djos-screen-~D.ppm" (random 1000000 (make-random-state t))) directory))
              (output (listener-session image
-                                       `((:keys "(list (+ 1 2) \"Hi\" 'sym)")
+                                       `((:keys ,(append (coerce "(list (+ 1 9)" 'list)
+                                                         '(:left :left :delete #\2 :end)
+                                                         (coerce " \"Hi\" 'sym)" 'list)))
                                          (:screen ,ppm)
-                                         ,*vkbd-ring-form*
+                                         (:raw ,*vkbd-ring-form*)
                                          "(reboot)")
                                        :timeout 300)))
         (unwind-protect
              (let* ((lines (and (probe-file ppm) (screen-lines ppm)))
-                    (typed (position "* (list (+ 1 2) \"Hi\" 'sym)" lines :test #'string=)))
+                    (typed (position "CL-USER> (list (+ 1 2) \"Hi\" 'sym)" lines :test #'string=)))
                (is (find-if (lambda (line) (search "DJOS listener:" line)) lines) "~{~A~%~}" lines)
                (is-true typed "~{~A~%~}" lines)
                (when typed

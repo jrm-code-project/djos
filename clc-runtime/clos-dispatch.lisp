@@ -185,9 +185,9 @@
 (defun copy-metaobject (x)
   "Copy an ordinary metaobject's slot vector while sharing its class, wrapper and slot values."
   (let ((copy (%make-instance-object 3)))
-    (%object-set copy 0 (%object-ref x 0))
-    (%object-set copy 1 (copy-seq (%object-ref x 1)))
-    (%object-set copy 2 (%object-ref x 2))
+    (setf (%object-ref copy 0) (%object-ref x 0))
+    (setf (%object-ref copy 1) (copy-seq (%object-ref x 1)))
+    (setf (%object-ref copy 2) (%object-ref x 2))
     copy))
 
 (defun lookup-method-combination (spec)

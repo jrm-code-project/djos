@@ -8,7 +8,7 @@
   "Allocate an immutable weak reference no older than OBJECT. The collector
 owns the second slot: zero until the reference breaks, then fixnum one."
   (let ((cell (%make-object #.(djos-constants:widetag :weak-pointer) 2)))
-    (%object-set cell 0 object)
+    (setf (%object-ref cell 0) object)
     cell))
 
 (defun weak-pointer? (object)

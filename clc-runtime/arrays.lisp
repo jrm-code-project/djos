@@ -326,6 +326,9 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
 (defun (setf svref) (v s i)
   "Write V directly to simple vector S at index I."
   (%svset s i v))
+(defun (setf %object-ref) (value object index)
+  "Store and return VALUE. OBJECT must be vector-shaped and INDEX a valid fixnum payload index."
+  (%object-set object index value))
 (defun bit (a &rest subscripts)
   "Read a bit array element using one subscript per dimension."
   (apply #'aref a subscripts))

@@ -87,8 +87,8 @@
   ;; a structure of the class's layout, its slots NIL
   (let* ((layout (find-layout (%class-name class)))
          (x (%make-instance-object (+ 1 (length (svref layout 4))))))
-    (%object-set x 0 layout)
-    (dotimes (i (length (svref layout 4))) (%object-set x (+ i 1) nil))
+    (setf (%object-ref x 0) layout)
+    (dotimes (i (length (svref layout 4))) (setf (%object-ref x (+ i 1)) nil))
     x))
 (defmethod allocate-instance ((class class) &rest initargs)
   "Signal a SIMPLE-ERROR when no more specific method supplies an allocator for CLASS."

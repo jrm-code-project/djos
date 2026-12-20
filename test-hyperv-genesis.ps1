@@ -136,7 +136,7 @@ try {
         -1
     }
     $script:read = $read
-    $prompt = Read-Until "`n* " 0 $TimeoutSeconds
+    $prompt = Read-Until "`nCL-USER> " 0 $TimeoutSeconds
     $boot2 = $text.ToString()
     Check ($prompt -ge 0) 'the listener prompts' $(if ($boot2.Length -gt 3000) { $boot2.Substring($boot2.Length - 3000) } else { $boot2 })
     Check ($boot2.Contains('DJOS: VMBus keyboard ready')) 'the VMBus keyboard connects' $boot2
@@ -146,7 +146,7 @@ try {
         $keyboard = Get-CimAssociatedInstance -InputObject $vmc -ResultClassName Msvm_Keyboard
         $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeText -Arguments @{ asciiText = '(+ 40 2)' }
         $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeKey -Arguments @{ keyCode = 13 }
-        $e = Read-Until "`n* " $prompt 60
+        $e = Read-Until "`nCL-USER> " $prompt 60
         $r = $text.ToString().Substring($prompt)
         Check ($e -ge 0 -and $r -match "42") 'text typed on the VMBus keyboard evaluates' $r
         # the keyboard interrupts on the console's vector (SINT2, D54): its counter rises while a line
@@ -156,18 +156,18 @@ try {
         }
         $start = $text.Length
         Send-Com '(defun kc () (djos-system::interrupt-count djos-system::*console-vector*))'
-        $p1 = Read-Until "`n* " $start 60
+        $p1 = Read-Until "`nCL-USER> " $start 60
         Send-Com '(defparameter *c0* (kc))'
-        $p2 = Read-Until "`n* " $p1 60
+        $p2 = Read-Until "`nCL-USER> " $p1 60
         $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeText -Arguments @{ asciiText = '(list (- (kc) *c0*) djos-system::*keyboard-routed*)' }
         $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeKey -Arguments @{ keyCode = 13 }
-        $p3 = Read-Until "`n* " $p2 60
+        $p3 = Read-Until "`nCL-USER> " $p2 60
         $r = $text.ToString().Substring([Math]::Max(0, $p2))
         Check ($p3 -ge 0 -and $r -match '\(([1-9][0-9]*) :VMBUS\)') 'the VMBus keyboard interrupts on the console vector' $r
         function Listener-Result([string]$form) {
             $from = $text.Length
             Send-Com $form
-            if ((Read-Until "`n* " $from 10) -lt 0) { throw "No prompt: $($text.ToString().Substring($from))" }
+            if ((Read-Until "`nCL-USER> " $from 10) -lt 0) { throw "No prompt: $($text.ToString().Substring($from))" }
             $text.ToString().Substring($from)
         }
         $mouse = Get-CimAssociatedInstance -InputObject $vmc -ResultClassName Msvm_SyntheticMouse

@@ -5,6 +5,31 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Package prompt (2026-12-20). `genesis-disk-listener` and
+  `genesis-disk-console` passed 78 checks. The listener showed `CL-USER>`,
+  switched to `PT>` (shortest of three nicknames) and `CHATBOT>` (no
+  nickname), then returned to `CL-USER>`. The framebuffer showed it too.
+
+- Listener chat input (2026-12-20). `genesis-disk-listener` and
+  `genesis-disk-console` passed 76 checks. An offline `CHATBOT:CHAT` stand-in
+  received a greeting and a line containing double spaces, quotes and literal
+  `#.(error "oops")`. `*` recalled the result, and numeric input and a
+  multiline `let` stayed in Lisp.
+
+- Listener automatic submission (2026-12-20). `genesis-disk-listener` and
+  `genesis-disk-console` passed 72 checks. COM1 sent `(+ 1 2)` and a multiline
+  form without Return, waiting for a fresh prompt after each. The latter
+  included `)` in comments, a string and a character literal. The PS/2
+  edit of an inner list and synthetic keyboard `read-line` still worked.
+
+- Console line editing (2026-12-20). `genesis-disk-listener` and
+  `genesis-disk-console` passed 70 checks. COM1 edits exercised cursor
+  motion, deletion, cut and yank, recall and restoring a draft and its
+  cursor. PS/2 Left, Delete, insertion and End corrected a form before
+  Enter; the framebuffer showed the edited form and its result. The
+  Hyper-V relay's key translations were checked with synthetic console
+  keys, not a live Hyper-V session.
+
 - QEMU launchers (2026-12-19). Both default to six virtual CPUs, raise
   smaller counts to six and preserve eight. The PowerShell launch booted
   to the listener with `DJOS: 6 CPUs online` and shut down with `(quit)`.

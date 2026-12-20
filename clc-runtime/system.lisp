@@ -679,6 +679,20 @@ Nothing is written back first: unmount volumes before."
       (incf address 8))
     (values)))
 
+(defun listener-read-form (eof)
+  "Read Lisp normally, or pass an edited message as literal data to the optional chatbot."
+  (let ((message (catch 'listener-chat
+                   (let ((*listener-reading* :start))
+                     (return-from listener-read-form (read *standard-input* nil eof))))))
+    (unless (find-package "CHATBOT")
+      (let ((load (and (find-package "QL") (find-symbol "QUICKLOAD" "QL"))))
+        (when (and load (fboundp load)) (funcall load "chatbot"))))
+    (multiple-value-bind (chat status)
+        (when (find-package "CHATBOT") (find-symbol "CHAT" "CHATBOT"))
+      (unless (and (eq status :external) (fboundp chat))
+        (error "CHATBOT:CHAT is unavailable. Load the chatbot system first."))
+      (list chat message))))
+
 (defun listener ()
   "The read-eval-print loop on the console (streams.lisp): reads a form, evaluates it in
 COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An unhandled error enters the
@@ -737,10 +751,14 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
       (block nil                        ; end of file returns
         (let next ()
           (fresh-line)
-          (write-string "* ")
+          (write-string
+           (fold-left (lambda (best nickname)
+                        (if (< (length nickname) (length best)) nickname best))
+                      (package-name *package*) (package-nicknames *package*)))
+          (write-string "> ")
           (restart-case
               (let ((*debugger-interactive* t))
-                (let ((form (read *standard-input* nil eof)))
+                (let ((form (listener-read-form eof)))
                   (when (eq form eof) (return))
                   (let ((values (multiple-value-list (eval form))))
                     (setq +++ ++ ++ + + form *** ** ** * * (car values))
@@ -784,7 +802,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*hv-ready*) (*hypervisor-type* . :bare-metal) (*hypervisor-signature*) (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)
     (*hv-connection* . 0) (*hv-next-gpadl* . 1) (*hv-keyboard*) (*hv-offers*) (*hv-siefp* . 0)
     (*hv-keyboard-rings*) (*vmouse-channel*) (*hv-util-started*) (*vmbus-state* . :unknown) (*keyboard-routed*)
-    (*console-line*) (*console-after-cr*) (*console-vector* . 0) (*console-event-flag*)
+    (*console-line*) (*console-line-ending*) (*console-history*) (*console-vector* . 0) (*console-event-flag*)
     (*keystate*) (*scancode-prefix* . 0) (*kernel-input-event-queue*) (*input-bytes*)
     (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*iommu*) (*intx-vectors*)
     (*interface*) (*netvsc-nic*) (*block-devices* . :unknown) (*volumes*) (*lfs-mounts*) (*ntfs-mounts*) (*mounts*)

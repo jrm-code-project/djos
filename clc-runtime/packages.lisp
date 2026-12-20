@@ -78,7 +78,7 @@
               :report (lambda (s) (format s "Leave out the nickname ~S." n))
               (setq nicknames (remove n nicknames :test #'string=)))))))
     (let ((p (%raw-call %raw-make-package (copy-seq name))))
-      (%object-set p 2 (mapcar (lambda (n) (copy-seq (simple-string-of (string n)))) nicknames))
+      (setf (%object-ref p 2) (mapcar (lambda (n) (copy-seq (simple-string-of (string n)))) nicknames))
       (use-package use p)
       p)))
 
@@ -207,7 +207,7 @@
             (setq s (make-symbol (copy-seq name)))
             (%symbol-set s 4 p)
             (%raw-call %table-add (%object-ref p 5) s))
-          (%object-set p 7 (adjoin s (%object-ref p 7))))))))
+          (setf (%object-ref p 7) (adjoin s (%object-ref p 7))))))))
 
 (defun shadowing-import (symbols &optional (package *package*))
   "Install SYMBOLS as shadowing symbols, replacing conflicting present symbols."
@@ -218,7 +218,7 @@
           (when status
             (%raw-call %table-remove (%object-ref p (if (eq status :external) 6 5)) found))
           (%raw-call %table-add (%object-ref p 5) s)))
-      (%object-set p 7 (adjoin s (%object-ref p 7))))))
+      (setf (%object-ref p 7) (adjoin s (%object-ref p 7))))))
 
 (defun use-package (packages &optional (package *package*))
   "Check name conflicts before linking each used package to PACKAGE for inheritance."
@@ -232,15 +232,15 @@
               (error 'simple-package-error :package p
                      :format-control "Using ~A in ~A would make ~S and ~S clash."
                      :format-arguments (list (package-name used) (package-name p) s other)))))
-        (%object-set p 3 (append (%object-ref p 3) (list used)))
-        (%object-set used 4 (cons p (%object-ref used 4)))))))
+        (setf (%object-ref p 3) (append (%object-ref p 3) (list used)))
+        (setf (%object-ref used 4) (cons p (%object-ref used 4)))))))
 
 (defun unuse-package (packages &optional (package *package*))
   "Remove use relationships with PACKAGES in both directions."
   (let ((p (find-package-or-lose package)))
     (dolist (used (package-list packages) t)
-      (%object-set p 3 (remove used (%object-ref p 3)))
-      (%object-set used 4 (remove p (%object-ref used 4))))))
+      (setf (%object-ref p 3) (remove used (%object-ref p 3)))
+      (setf (%object-ref used 4) (remove p (%object-ref used 4))))))
 
 (defun unintern (symbol &optional (package *package*))
   "Remove a present SYMBOL, checking for exposed conflicts, and report success."
@@ -258,7 +258,7 @@
                     :format-arguments (list s (package-name p) seen)))))
       (if (and status (eq s symbol))
           (progn (%raw-call %table-remove (%object-ref p (if (eq status :external) 6 5)) s)
-                 (%object-set p 7 (remove s (%object-ref p 7)))
+                 (setf (%object-ref p 7) (remove s (%object-ref p 7)))
                  (when (eq (symbol-package s) p) (%symbol-set s 4 nil))
                  t)
           nil))))
@@ -266,8 +266,8 @@
 (defun rename-package (package new-name &optional new-nicknames)
   "Replace the package's name and nicknames with copies and return the package."
   (let ((p (find-package-or-lose package)))
-    (%object-set p 1 (copy-seq (simple-string-of (if (packagep new-name) (package-name new-name) (string new-name)))))
-    (%object-set p 2 (mapcar (lambda (n) (copy-seq (simple-string-of (string n)))) new-nicknames))
+    (setf (%object-ref p 1) (copy-seq (simple-string-of (if (packagep new-name) (package-name new-name) (string new-name)))))
+    (setf (%object-ref p 2) (mapcar (lambda (n) (copy-seq (simple-string-of (string n)))) new-nicknames))
     p))
 
 (defun delete-package (package)
@@ -293,7 +293,7 @@
          (dolist (s (table-symbols table))
            (when (eq (symbol-package s) p) (%symbol-set s 4 nil))))
        (%static-set #.(djos-constants:static-root :runtime-registry) (remove p (%raw-call %registry)))
-       (%object-set p 1 nil)
+       (setf (%object-ref p 1) nil)
        t))))
 
 (defun table-symbols (table)
@@ -357,7 +357,7 @@
   (let ((p (or (find-package name) (%raw-call %raw-make-package name))))
     (dolist (n nicknames)
       (unless (member n (%object-ref p 2) :test #'string=)
-        (%object-set p 2 (cons n (%object-ref p 2)))))
+        (setf (%object-ref p 2) (cons n (%object-ref p 2)))))
     (use-package use p)
     p))
 

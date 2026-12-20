@@ -82,7 +82,7 @@ You load your own code in the listener: `compile-file` and `fasload` for native 
    [orthogonal arena](ORTHOGONAL-PERSISTENCE.md) (`DJOS: SLS: DEVICE, START to END (exclusive)`).
    It starts networking before returning control, continuing offline if setup fails.
    It resumes a saved listener evaluation if present, otherwise it prompts
-   with `* `. Store pages are read on first access.
+   with `CL-USER> `. Store pages are read on first access.
 5. **The end.** `(quit)` syncs the store, unmounts the disks and prints `DJOS: listener done`.
    Under QEMU it requests firmware shutdown. Otherwise the kernel prints
    `DJOS: compiled code returned N` and halts.
@@ -104,13 +104,13 @@ and the same steps there keep the source and the FASL across boots. Create a fil
 it to native code and load the result:
 
 ```lisp
-* (with-open-file (s "/tmp/g.lisp" :direction :output)
+CL-USER> (with-open-file (s "/tmp/g.lisp" :direction :output)
     (write-string "(defun cube (x) (* x x x))" s))
-* (compile-file "/tmp/g.lisp" :output-file "/tmp/g.fasl")
-* (fasload "/tmp/g.fasl")
+CL-USER> (compile-file "/tmp/g.lisp" :output-file "/tmp/g.fasl")
+CL-USER> (fasload "/tmp/g.fasl")
 DJOS: fasloaded /tmp/g.fasl, ... bytes
 T
-* (cube 3)
+CL-USER> (cube 3)
 27
 ```
 
@@ -146,7 +146,7 @@ input, and the machine halts at the end.
 Once a program is loaded, save the whole system as an **image** on a mounted volume:
 
 ```lisp
-* (save-lisp-and-die "/data/my.core" :toplevel #'my-main)
+CL-USER> (save-lisp-and-die "/data/my.core" :toplevel #'my-main)
 DJOS: unmounted /data/
 DJOS: saved image /data/my.core, 15240689 bytes
 ```
@@ -165,9 +165,9 @@ DJOS: image started
 A session that has quickloaded its libraries keeps them this way:
 
 ```lisp
-* (ql:use-volume "/data/")
-* (ql:quickload "alexandria")
-* (save-lisp-and-die "/data/djos.core")
+CL-USER> (ql:use-volume "/data/")
+CL-USER> (ql:quickload "alexandria")
+CL-USER> (save-lisp-and-die "/data/djos.core")
 ```
 
 The next boot of the Quicklisp disk with the same data disk starts with alexandria loaded.
@@ -182,7 +182,7 @@ An image can also be one executable file, the kernel with the image inside (DECI
 D100):
 
 ```lisp
-* (save-lisp-and-die "/data/djos.efi" :executable t)
+CL-USER> (save-lisp-and-die "/data/djos.efi" :executable t)
 ```
 
 Copied to a FAT volume as `\EFI\BOOT\BOOTX64.EFI`, it boots by itself. The kernel finds the
@@ -198,8 +198,8 @@ a FAT32 boot volume whose only file is the executable `\EFI\BOOT\BOOTX64.EFI`
 A running system can write such a disk of itself onto a block device, and halt:
 
 ```lisp
-* (disks)                              ; find the disk; whatever it holds is lost
-* (save-image-disk (find 262144 (djos-system::block-devices) :key #'djos-system::block-device/sectors))
+CL-USER> (disks)                              ; find the disk; whatever it holds is lost
+CL-USER> (save-image-disk (find 262144 (djos-system::block-devices) :key #'djos-system::block-device/sectors))
 ```
 
 `save-image-disk` (`&key toplevel label`) partitions the device with `format-boot-disk` (a GPT with

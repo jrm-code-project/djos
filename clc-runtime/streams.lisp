@@ -111,7 +111,9 @@
 ;;; D97; the kernel only probes for the UART and the i8042).
 
 (defvar *console-line* nil "The characters of the input line not yet read, or :EOF.")
-(defvar *console-after-cr* nil "True when the last byte that ended a line was a carriage return.")
+(defvar *console-line-ending* nil "Pending optional LF after CR, or Enter after automatic submission.")
+(defvar *console-history* nil "Up to 64 submitted listener lines, newest first.")
+(defvar *listener-reading* nil "During listener READ, :START or a continuation's depth and lexical context.")
 
 (defvar *console-vector* 0
   "The interrupt vector of COM1's received bytes (system.lisp CONSOLE-INTERRUPTS-START), or 0.")
@@ -272,26 +274,160 @@ dropped.  The console's byte reading (INPUT-POLL) takes events from the same que
       (when (>= b 0) (return b))
       (%wait-word word seen 10))))
 
+(defun console-edit-key ()
+  "Translate VT100 cursor sequences to their Emacs equivalents. Ignore other function keys."
+  (let ((b (console-read-byte)))
+    (if (/= b 27) b
+        (let ((prefix (console-read-byte)))
+          (if (not (member prefix '(79 91))) prefix
+              (let next ((parameter nil))
+                (let ((final (console-read-byte)))
+                  (cond ((<= 32 final 63)
+                         (next (if parameter :multiple final)))
+                        ((= final 126)
+                         (case parameter ((49 55) 1) ((52 56) 5) (51 :delete)))
+                        ((< final 32) final)
+                        (t (case final (65 16) (66 14) (67 6) (68 2) (72 1) (70 5)))))))))))
+
+(defun console-echo-chars (chars)
+  "Echo the console's single-byte characters without changing the input stream."
+  (map nil (lambda (c) (console-output-byte (char-code c))) chars))
+
+(defun console-backward (count)
+  "Move back over COUNT previously echoed input cells."
+  (let next ((n count))
+    (when (plusp n)
+      (console-byte 8 t)
+      (next (1- n)))))
+
+(defun console-redraw-tail (right erased)
+  "Repaint the suffix, blank obsolete cells and return to the insertion point."
+  (console-echo-chars right)
+  (let next ((n erased))
+    (when (plusp n) (console-output-byte 32) (next (1- n))))
+  (console-backward (+ (length right) erased)))
+
+(defun listener-line-state (line)
+  "Scan edited characters without invoking reader macros or evaluating #. twice.
+Return the nesting depth, string/bar delimiter or block comment depth, and whether
+the last character closed the outermost list. A physical newline ends a ; comment."
+  (let scan ((chars line) (depth (if (eq *listener-reading* :start) 0 (car *listener-reading*)))
+             (context (unless (eq *listener-reading* :start) (cdr *listener-reading*))))
+    (let ((c (car chars)) (next (cadr chars)))
+      (cond ((null chars) (values depth context nil))
+            ((integerp context)
+             (cond ((and (eql c #\#) (eql next #\|))
+                    (scan (cddr chars) depth (1+ context)))
+                   ((and (eql c #\|) (eql next #\#))
+                    (scan (cddr chars) depth (when (> context 1) (1- context))))
+                   (t (scan (cdr chars) depth context))))
+            ((eql c #\\) (scan (cddr chars) depth context))
+            (context (scan (cdr chars) depth (unless (eql c context) context)))
+            ((eql c #\;) (values depth nil nil))
+            ((member c '(#\" #\|)) (scan (cdr chars) depth c))
+            ((and (eql c #\#) (eql next #\|)) (scan (cddr chars) depth 1))
+            ((and (eql c #\#) (eql next #\\)) (scan (cdddr chars) depth nil))
+            ((eql c #\() (scan (cdr chars) (1+ depth) nil))
+            ((eql c #\))
+             (if next (scan (cdr chars) (1- depth) nil)
+                 (values (1- depth) nil (= depth 1))))
+            (t (scan (cdr chars) depth nil))))))
+
+(defun listener-prose? (line)
+  "Recognize prose before READ can intern words or run reader macros.
+Keep explicit Lisp syntax, numeric literals and standalone bound variables."
+  (when (eq *listener-reading* :start)
+    (let ((text (string-trim '(#\Space #\Tab) (coerce line 'string))))
+      (and (plusp (length text))
+           (eq (syntax (char text 0) *readtable*) :constituent)
+           (not (char= (char text 0) #\:))
+           (or (find #\Space text)
+               (find #\Tab text)
+               (not (or (find #\: text)
+                        (nth-value 1 (parse-number-token text))
+                        (multiple-value-bind (symbol status) (find-symbol (string-upcase text))
+                          (and status (boundp symbol))))))))))
+
+(defun console-submit-line (line automatic)
+  "Echo a newline and deliver LINE once. Keep continuation syntax only for this listener READ."
+  (when (and *listener-reading* line (not (equal line (car *console-history*))))
+    (push line *console-history*)
+    (let ((last-entry (nthcdr 63 *console-history*)))
+      (when last-entry (setf (cdr last-entry) nil))))
+  (when automatic (setq *console-line-ending* :auto))
+  (write-utf-8 #\Newline)
+  (when (and *listener-reading* (not automatic)
+             (or (not (eq *listener-reading* :start))
+                 (let ((first (find-if-not (lambda (c) (member c '(#\Space #\Tab))) line)))
+                   (and first (not (eql first #\;))))))
+    (when (listener-prose? line)
+      (setf (stream/column *console*) 0)
+      (throw 'listener-chat (coerce line 'string)))
+    (multiple-value-bind (depth context) (listener-line-state line)
+      (setq *listener-reading* (cons depth context))))
+  (append line (list #\Newline)))
+
 (defun console-read-line-chars ()
-  "Reads a line from the console's input (COM1, the keyboards), echoing it: backspace or DEL erases, CR, LF or CR LF ends it, Ctrl-D on an
-empty line is end of file; the escape sequences of the cursor and function keys (ESC [ ... and ESC O x) are skipped.  Returns the line's characters ending in a newline, or :EOF."
-  (let ((chars '()) (escape 0))              ; escape: 1 after ESC, 2 in ESC [, 3 after ESC O
-    (do () (nil)
-      (let ((b (console-read-byte)))
-        (cond ((= escape 2) (when (and (>= b 64) (<= b 126)) (setq escape 0)))
-              ((= escape 3) (setq escape 0))
-              ((and (= escape 1) (or (= b 91) (= b 79))) (setq escape (if (= b 91) 2 3)))
-              (t (setq escape (if (= b 27) 1 0))
-                 (cond ((= b 10) (if *console-after-cr*
-                                     (setq *console-after-cr* nil)
-                                     (progn (write-utf-8 #\Newline) (return (nreverse (cons #\Newline chars))))))
-                       ((= b 13) (setq *console-after-cr* t)
-                        (write-utf-8 #\Newline) (return (nreverse (cons #\Newline chars))))
-                       (t (setq *console-after-cr* nil)
-                          (cond ((or (= b 8) (= b 127))
-                                 (when chars (pop chars) (console-output-byte 8) (console-output-byte 32) (console-output-byte 8)))
-                                ((= b 4) (when (null chars) (return :eof)))
-                                ((>= b 32) (push (code-char b) chars) (console-output-byte b)))))))))))
+  "Edit a physical line before making it available to the reader. LEFT is in reverse order;
+RIGHT starts at the cursor. Both lists may share tails with saved history positions."
+  (let ((left nil) (right nil) (killed nil)
+        (older (and *listener-reading* *console-history*)) (newer nil))
+    (flet ((erase-left (rest)
+             (let ((n (- (length left) (length rest))))
+               (when (plusp n)
+                 (setq killed (nreverse (subseq left 0 n)) left rest)
+                 (console-backward n)
+                 (console-redraw-tail right n))))
+           (recall (before after)
+             (let ((old (+ (length left) (length right))))
+               (console-backward (length left))
+               (setq left before right after)
+               (console-echo-chars (reverse left))
+               (console-redraw-tail right (max 0 (- old (length left) (length right)))))))
+      (let edit ()
+        (let* ((key (console-edit-key))
+               (skip (case *console-line-ending*
+                       (:cr (eql key 10))
+                       (:auto (and *listener-reading* (member key '(10 13)))))))
+          (setq *console-line-ending* (when (eql key 13) :cr))
+          (unless skip
+            (case key
+              ((10 13)
+               (console-echo-chars right)
+               (return-from console-read-line-chars (console-submit-line (revappend left right) nil)))
+              (1 (console-backward (length left)) (setq right (revappend left right) left nil))
+              (5 (console-echo-chars right) (setq left (revappend right left) right nil))
+              (2 (when left (push (pop left) right) (console-backward 1)))
+              (6 (when right (console-output-byte (char-code (car right))) (push (pop right) left)))
+              ((8 127)
+               (when left (pop left) (console-backward 1) (console-redraw-tail right 1)))
+              ((4 :delete)
+               (cond (right (pop right) (console-redraw-tail right 1))
+                     ((and (eql key 4) (null left)) (return-from console-read-line-chars :eof))))
+              (11 (when right (setq killed right right nil) (console-redraw-tail nil (length killed))))
+              (21 (erase-left nil))
+              (23 (erase-left (member #\Space (member-if-not (lambda (c) (char= c #\Space)) left))))
+              (25 (when killed
+                    (console-echo-chars killed)
+                    (setq left (revappend killed left))
+                    (console-redraw-tail right 0)))
+              (16 (when older
+                    (push (cons left right) newer)
+                    (recall (reverse (pop older)) nil)))
+              (14 (when newer
+                    (push (revappend left right) older)
+                    (let ((saved (pop newer))) (recall (car saved) (cdr saved)))))
+              (otherwise
+               (when (and (integerp key) (>= key 32))
+                 (push (code-char key) left)
+                 (console-output-byte key)
+                 (cond (right (console-redraw-tail right 0))
+                       ((and *listener-reading* (= key 41))
+                        (let ((line (reverse left)))
+                          (when (and (nth-value 2 (listener-line-state line))
+                                     (not (listener-prose? line)))
+                            (return-from console-read-line-chars (console-submit-line line t))))))))))
+          (edit))))))
 
 (defun console-enable-input ()
   "Makes the console read typed lines (COM1, and the keyboards of a console kernel)."

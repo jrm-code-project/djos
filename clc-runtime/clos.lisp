@@ -45,13 +45,13 @@
   (if (funcallable-instance? x) (%object-ref x 5) (%object-ref x 2)))
 (defun %set-instance-class (x class)
   "Replace the class field of an ordinary or funcallable instance."
-  (if (funcallable-instance? x) (%object-set x 3 class) (%object-set x 0 class)))
+  (if (funcallable-instance? x) (setf (%object-ref x 3) class) (setf (%object-ref x 0) class)))
 (defun %set-instance-slots (x slots)
   "Install SLOTS as X's slot vector without changing its wrapper."
-  (if (funcallable-instance? x) (%object-set x 4 slots) (%object-set x 1 slots)))
+  (if (funcallable-instance? x) (setf (%object-ref x 4) slots) (setf (%object-ref x 1) slots)))
 (defun %set-instance-wrapper (x wrapper)
   "Record WRAPPER as the layout corresponding to X's current slots."
-  (if (funcallable-instance? x) (%object-set x 5 wrapper) (%object-set x 2 wrapper)))
+  (if (funcallable-instance? x) (setf (%object-ref x 5) wrapper) (setf (%object-ref x 2) wrapper)))
 
 (defun set-funcallable-instance-function (instance function)
   "Install FUNCTION as INSTANCE's call target and return the funcallable instance."
@@ -59,7 +59,7 @@
     (error 'type-error :datum instance :expected-type 'funcallable-standard-object))
   (if (%symbol-ref 'install-advised-dispatch 1)
       (install-advised-dispatch instance function)
-      (%object-set instance 2 function))
+      (setf (%object-ref instance 2) function))
   instance)
 
 (defun standard-instance-access (instance location)
@@ -211,9 +211,9 @@
   "Allocate a bootstrap object with SIZE empty slots and defer installing its wrapper."
   ;; a standard instance whose wrapper is set at the end of the bootstrap
   (let ((x (%make-instance-object 3)))
-    (%object-set x 0 class)
-    (%object-set x 1 (make-array size :initial-element nil))
-    (%object-set x 2 nil)
+    (setf (%object-ref x 0) class)
+    (setf (%object-ref x 1) (make-array size :initial-element nil))
+    (setf (%object-ref x 2) nil)
     (push x *raw-objects*)
     x))
 
@@ -238,7 +238,7 @@
   (let ((direct-slot-class (gethash 'standard-direct-slot-definition *classes*)))
     (dolist (spec *bootstrap-classes*)
       (let ((c (gethash (first spec) *classes*)))
-        (%object-set c 0 (gethash (second spec) *classes*))
+        (setf (%object-ref c 0) (gethash (second spec) *classes*))
         (setf (%class-direct-superclasses c) (mapcar (lambda (n) (gethash n *classes*)) (third spec)))
         (dolist (s (%class-direct-superclasses c))
           (setf (%class-direct-subclasses s) (append (%class-direct-subclasses s) (list c))))
@@ -260,9 +260,9 @@
   (ensure-finalized class)
   (let ((wrapper (%class-wrapper class))
         (x (%make-instance-object 3)))
-    (%object-set x 0 class)
-    (%object-set x 1 (make-array (%vector-length wrapper) :initial-element (unbound-marker)))
-    (%object-set x 2 wrapper)
+    (setf (%object-ref x 0) class)
+    (setf (%object-ref x 1) (make-array (%vector-length wrapper) :initial-element (unbound-marker)))
+    (setf (%object-ref x 2) wrapper)
     x))
 
 (defun allocate-funcallable-instance (class)
@@ -270,12 +270,12 @@
   (ensure-finalized class)
   (let ((wrapper (%class-wrapper class))
         (x (%make-funcallable-instance)))
-    (%object-set x 2 (lambda (&rest arguments)
-                       (declare (ignore arguments))
-                       (error "The funcallable instance ~S has no function." x)))
-    (%object-set x 3 class)
-    (%object-set x 4 (make-array (%vector-length wrapper) :initial-element (unbound-marker)))
-    (%object-set x 5 wrapper)
+    (setf (%object-ref x 2) (lambda (&rest arguments)
+                              (declare (ignore arguments))
+                              (error "The funcallable instance ~S has no function." x)))
+    (setf (%object-ref x 3) class)
+    (setf (%object-ref x 4) (make-array (%vector-length wrapper) :initial-element (unbound-marker)))
+    (setf (%object-ref x 5) wrapper)
     x))
 
 ;;; ---- class objects

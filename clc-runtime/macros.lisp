@@ -348,6 +348,7 @@ the accessing form."
   (simple-setter tenth (x) v `(progn (rplaca (nthcdr 9 ,x) ,v) ,v))
   (simple-setter nth (n x) v `(progn (rplaca (nthcdr ,n ,x) ,v) ,v))
   (simple-setter svref (x i) v `(%svset ,x ,i ,v))
+  (simple-setter %object-ref (x i) v `(%object-set ,x ,i ,v))
   (simple-setter schar (s i) v `(%set-schar ,s ,i ,v))
   (simple-setter symbol-value (s) v `(set ,s ,v))
   (simple-setter symbol-function (s) v `(set-symbol-function ,s ,v))
