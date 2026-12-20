@@ -117,27 +117,32 @@ A mapping of no bytes is an error, as with mmap."
   (unless (mapped-file/region m) (error "~S has been unmapped" m))
   (mapped-file/region m))
 
+(defun dirty-page-range (dirty start end)
+  "Return dirty page indices in ascending order and the byte limit of the last dirty page."
+  (let ((limit (ceiling end 4096)))
+    (let next ((page (floor start 4096)) (pages nil) (top 0))
+      (cond ((>= page limit) (values (nreverse pages) top))
+            ((svref dirty page) (next (1+ page) (cons page pages) (* 4096 (1+ page))))
+            (t (next (1+ page) pages top))))))
+
 (defun sync-mapped (m start end)
   "Writes the dirty pages of the shared mapping M that meet its bytes START below END back to its
 file, making them read-only again (a write meanwhile dirties a page anew); returns true when it
 wrote.  Under M's mutex."
-  (let* ((dirty (mapped-file/dirty m))
-         (pages (let ((limit (ceiling end 4096)) (found '()))
-                  (do ((page (floor start 4096) (1+ page))) ((>= page limit) (nreverse found))
-                    (when (svref dirty page) (push page found))))))
+  (multiple-value-bind (pages page-limit) (dirty-page-range (mapped-file/dirty m) start end)
     (when pages
       (let ((mount (mapped-file/mount m)) (key (mapped-file/key m)) (length (mapped-file/length m)))
         (when (and mount (not (member mount *mounts*)))
           (error "~A is no longer mounted: ~S cannot be written back" (car mount) m))
         (let* ((octets (or (file-octets key mount)
                            (error "~A is gone: ~S cannot be written back" key m)))
-               (top (+ (mapped-file/offset m) (min length (* 4096 (1+ (reduce #'max pages))))))
+               (top (+ (mapped-file/offset m) (min length page-limit)))
                (new (make-array (max top (length octets)) :element-type '(unsigned-byte 8) :initial-element 0)))
           (replace new octets)
           (dolist (page pages)
             (let ((from (* page 4096)) (to (min length (* (1+ page) 4096))))
               ;; read-only first: a write from now on faults and dirties the page again
-              (setf (svref dirty page) nil)
+              (setf (svref (mapped-file/dirty m) page) nil)
               (protect-memory-region (mapped-file/region m) :read :start from :end to)
               (replace new (memory-region-octets (mapped-file/region m) :start from :end to)
                        :start1 (+ (mapped-file/offset m) from))))

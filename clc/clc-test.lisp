@@ -1032,27 +1032,64 @@ register survives the collections a loop's allocation causes; the interpreter re
               (djos-system::load-warm-modules :verbose nil)
               (defun link-usage ()
                 (list (length (djos-system::image-units))
+                      (djos-system::%static-ref #.(djos-constants:static-root :unit-table))
+                      (djos-system::iommu-console #.(djos-constants:console-offset :dma-limit))
                       (djos-system::iommu-console #.(djos-constants:console-offset :dma-next))
                       (djos-system::iommu-console #.(djos-constants:console-offset :code-next))))
               (let* ((bytes (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/bad")))
                      (reloc (djos-system::little-endian-u32 bytes 44))
                      (symbols (djos-system::little-endian-u32 bytes 8))
                      (failures 0))
-                (djos-system::kernel-resolve "missing-import")
                 (let ((before (link-usage)))
                   (flet ((reject ()
                            (dotimes (i 3)
                              (handler-case (djos-system::link-unit bytes 0)
                                (error () (incf failures))))))
                     (reject)
-                    (djos-system::put-u16 bytes (+ reloc 8) 0)
-                    (reject)
-                    (dotimes (i (djos-system::little-endian-u32 bytes 12))
-                      (setf (aref bytes (+ symbols (* 18 i) 16)) 0))
-                    (reject))
-                  (format t "~&LINK-FAILED ~D ~S~%" failures (equal before (link-usage))))))
+                    ;; Turn the import into a reference to the entry, with a REL32
+                    ;; addend that underflows when adjusted for the call's return PC.
+                    (let* ((place (+ (djos-system::little-endian-u32 bytes 40)
+                                     (djos-system::little-endian-u32 bytes reloc)))
+                           (table (second before))
+                           (capacity (djos-system::%word (+ table 8)))
+                           (cursor (+ (djos-system::console-block) #.(djos-constants:console-offset :dma-next))))
+                      (dotimes (i (djos-system::little-endian-u32 bytes 12))
+                        (when (= 1 (djos-system::u16 bytes (+ symbols (* 18 i) 12)))
+                          (djos-system::put-u32 bytes (+ reloc 4) i)))
+                      (djos-system::put-u32 bytes place #x80000000)
+                      (reject)
+                      (format t "~&REL32 ~D ~S~%" failures (equal before (link-usage)))
+                      (djos-system::put-u32 bytes place 0)
+                      (unwind-protect
+                           (progn
+                             (djos-system::%word-set cursor (third before))
+                             (let ((full (link-usage)))
+                               (reject)
+                               (format t "~&NO-OBJECT ~D ~S~%" failures (equal full (link-usage))))
+                             (djos-system::%word-set cursor (- (third before) 4096))
+                             (djos-system::%word-set (+ table 8) (first before))
+                             (let ((full (link-usage)))
+                               (reject)
+                               (format t "~&NO-TABLE ~D ~S~%" failures (equal full (link-usage)))))
+                        (djos-system::%word-set cursor (fourth before))
+                        (djos-system::%word-set (+ table 8) capacity)))
+                    (let ((valid (copy-seq bytes)))
+                      (djos-system::put-u16 bytes (+ reloc 8) 0)
+                      (reject)
+                      (dotimes (i (djos-system::little-endian-u32 bytes 12))
+                        (setf (aref bytes (+ symbols (* 18 i) 16)) 0))
+                      (reject)
+                      (format t "~&LINK-FAILED ~D ~S~%" failures (equal before (link-usage)))
+                      (let ((address (djos-system::link-unit valid 0)))
+                        (format t "~&LINK-RECOVERED ~S~%"
+                                (and (= (1+ (first before)) (first (link-usage)))
+                                     (= #xfffffffb (djos-system::%mem-ref32 (1+ address)))))))))))
             :extra-files (list (cons "/extra/bad" object)))))
-    (is (search "LINK-FAILED 9 T" output))))
+    (is (search "REL32 6 T" output) "~A" output)
+    (is (search "NO-OBJECT 9 T" output))
+    (is (search "NO-TABLE 12 T" output))
+    (is (search "LINK-FAILED 18 T" output))
+    (is (search "LINK-RECOVERED T" output) "~A" output)))
 
 (test boot-link
   "D125: the last member calls an earlier one by an eight-byte inline name
@@ -4204,6 +4241,81 @@ byte-for-byte checks after the file passes through a volume or guest program."
       (is (search "UNCOMMITTED 1048576" output))
       (is (search "TAIL 1048580 5 #(243 42 43 44 45)" output)))))
 
+(test room-report
+  "ROOM reports both spaces, counts an allocated byte vector and respects the detail level."
+  (let ((output
+          (boot-split
+           '((defvar *room-payload* (make-array 1048576 :element-type '(unsigned-byte 8)))
+             (let ((bins (make-array #.djos-constants:+room-slots+ :initial-element 0)))
+               (djos-system::%with-kernel-lock (djos-system::%heap-usage bins))
+               (multiple-value-bind (bytes count rows) (djos-system::room-dynamic bins)
+                 (format t "~&CENSUS ~S~%"
+                         (and (plusp count) (> bytes (length *room-payload*))
+                              (= bytes (let sum ((i #.djos-constants:+room-type-slots+) (total 0))
+                                         (if (= i (length bins)) total
+                                             (sum (+ i 4) (+ total (svref bins i) (svref bins (1+ i)))))))
+                              (>= (svref bins #.(* 2 (djos-constants:widetag :simple-array-unsigned-byte-8)))
+                                  (length *room-payload*))
+                              (every (lambda (row) (and (plusp (first row)) (plusp (second row)))) rows)))))
+             (format t "~&VALUES ~S~%" (multiple-value-list (room)))
+             (let ((short (with-output-to-string (*standard-output*) (room nil)))
+                   (full (with-output-to-string (*standard-output*) (room t))))
+               (format t "~&DETAIL ~S ~S ~D~%"
+                       (and (search "Control stack usage" short) (not (search "Breakdown" short)))
+                       (and (search "code 64 KiB to <1 MiB" full)
+                            (not (null (search "simple-array-unsigned-byte-8" full))))
+                       (djos-system::gc-verify))))
+           :qemu-arguments '("-smp" "2"))))
+    (is (search "CENSUS T" output) "~A" output)
+    (is (search "Dynamic space usage is:" output))
+    (is (search "0 nursery" output))
+    (is (search "3 old" output))
+    (is (search "Free for DMA or code:" output))
+    (is (search "dynamic objects (space total)" output))
+    (is (search "code objects" output))
+    (is (search "immobile objects (space total)" output))
+    (is (search "VALUES NIL" output))
+    (is (search "DETAIL T T 0" output) "~A" output)))
+
+(test pathname-captures
+  "Backtrack greedily without losing empty captures or reversing nested matches."
+  (let ((output
+          (boot-split
+           '((format t "~&GLOB ~S~%"
+                     (nth-value 1 (djos-system::glob-match "*a*b*" "xAyazB")))
+             (format t "~&DIR ~S~%"
+                     (nth-value 1
+                       (djos-system::directory-match
+                        '(:absolute "src" "a" "b" "lib" "tail")
+                        '(:absolute "s*" :wild-inferiors "lib" :wild :wild-inferiors))))
+             (format t "~&MISS ~S~%"
+                     (djos-system::glob-match "*z" (make-string 10000 :initial-element #\a)))))))
+    (is (search "GLOB (\"xAy\" \"z\" \"\")" output))
+    (is (search "DIR (\"rc\" (\"a\" \"b\") \"tail\" NIL)" output))
+    (is (search "MISS NIL" output))))
+
+(test concurrent-file-commits
+  "Two independently dirty streams race to create the same file. Exactly one wins."
+  (let ((output
+          (boot-split
+           '((let* ((go-now nil)
+                    (writers
+                      (mapcar (lambda (text)
+                                (let ((s (open "/race" :direction :output :if-exists :supersede)))
+                                  (write-string text s)
+                                  (djos-system::make-thread
+                                   (lambda ()
+                                     (let wait () (unless go-now (djos-system::thread-yield) (wait)))
+                                     (handler-case (progn (close s) text)
+                                       (file-error () (close s :abort t) nil))))))
+                              '("first" "second"))))
+               (setq go-now t)
+               (let ((winners (remove nil (mapcar #'djos-system::join-thread writers))))
+                 (format t "~&WINNER ~D ~S~%" (length winners)
+                         (equal winners (list (with-open-file (s "/race") (read-line s))))))))
+           :qemu-arguments '("-smp" "2"))))
+    (is (search "WINNER 1 T" output) "~A" output)))
+
 (test fat32-volume
   "The target finds the GPT of a disk the host wrote, mounts its FAT32 volume at /djos/ and through
 the CL file functions lists, reads and loads files (long names too), writes files and directories,
@@ -4253,6 +4365,18 @@ equal and the volume marked clean."
                                   (let ((new (contents)))
                                     (with-open-file (s path :direction :output :if-exists :supersede))
                                     (format t "~&COMMIT ~A ~S ~S ~S ~S~%" path absent old new (contents)))))
+                              (let ((stale (open path :direction :output :if-exists :supersede)))
+                                (write-string "old" stale)
+                                (finish-output stale)
+                                (write-string "stale" stale)
+                                (with-open-file (fresh (if (string= path "/commit.txt") path "/djos/COMMIT.TXT")
+                                                       :direction :output :if-exists :supersede)
+                                  (write-string "OLD" fresh))
+                                (format t "~&STALE ~A ~S ~S ~S~%" path
+                                        (handler-case (finish-output stale) (file-error () :conflict))
+                                        (handler-case (close stale) (file-error () :conflict))
+                                        (contents))
+                                (close stale :abort t))
                               (delete-file path)))
                           (with-open-file (s "/djos/BIG.BIN" :element-type '(unsigned-byte 8))
                             (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
@@ -4294,6 +4418,8 @@ equal and the volume marked clean."
              (has "BIG 100000 OK")
              (has "COMMIT /commit.txt T \"original\" \"new\" :EMPTY")
              (has "COMMIT /djos/commit.txt T \"original\" \"new\" :EMPTY")
+             (has "STALE /commit.txt :CONFLICT :CONFLICT \"OLD\"")
+             (has "STALE /djos/commit.txt :CONFLICT :CONFLICT \"OLD\"")
              (has "LOADED (:HELLO 42)")
              (has "PROBE NIL T T")
              (has "DATE SOME")

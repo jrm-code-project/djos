@@ -777,8 +777,8 @@ the verified stack space, valid memory operands and exclusion from preemption an
                             (error "Restricted CLC ~S needs ~D stack bytes, budget ~D" (fn/name fn) bytes budget))
                           (cons (fn/name fn) bytes)))
                       ordered)))
-        (values (reduce #'append ordered :from-end t
-                        :key (lambda (fn) (gethash (fn-entry-label fn) entries)))
+        (values (fold-right (lambda (fn tail) (append (gethash (fn-entry-label fn) entries) tail))
+                            ordered nil)
                 report)))))
 
 (defun compile-unit-to-lap (forms &key (name "U") runtime (restricted-stack-bytes nil restricted?))

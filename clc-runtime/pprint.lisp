@@ -426,7 +426,7 @@
                         (pprint-logical-block (stream nil :prefix "(" :suffix ")")
                           (let ((dim (car dimensions)))
                             (unless (zerop dim)
-                              (let* ((dims (cdr dimensions)) (step (reduce #'* dims)) (count 0))
+                              (let* ((dims (cdr dimensions)) (step (fold-left #'* 1 dims)) (count 0))
                                 (do () (nil)
                                   (pprint-pop)
                                   (guts stream index dims)

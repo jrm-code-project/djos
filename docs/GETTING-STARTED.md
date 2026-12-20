@@ -257,6 +257,14 @@ The test suites follow the same rule. `run-tests.lisp --accel NAME` or
 
 ### 4.3 Using the listener
 
+**Memory usage.** `(room)` reports allocation by generation and object type,
+linked code, current-thread stacks, DMA space and page frames. `(room nil)`
+prints just the summary; `(room t)` also groups compiled units by size.
+The heap census briefly pauses other threads but does not force a collection,
+so unreachable objects can still be counted. Bindings occupy control-stack
+space. Static space is a reservation, and saved COFF data can occupy DMA
+space; don't add the lines together as a physical memory total.
+
 **Errors and the debugger.** An unhandled error enters the debugger (DECISIONS.md D81). It shows
 the nesting level, condition type and thread above the error message. The number
 in the `1] ` prompt increases for nested errors.

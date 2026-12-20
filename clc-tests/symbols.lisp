@@ -42,6 +42,7 @@
  3)")
 (read-from-string "#2A((1 2) (3 4))")
 (read-from-string "#0A5")
+(list (aref #0A5) (array-dimensions #2A(() ())) (aref #3A(((1 2)) ((3 4))) 1 0 1))
 (read-from-string "#5*1")
 (read-from-string "|a\\|b|")
 (read-from-string "a\\b")

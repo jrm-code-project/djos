@@ -132,6 +132,12 @@ used storage of the expected kind and clean cards pointing into younger generati
   (emit '(call :generic-gc-verify))
   (single ctx))
 
+(defprim djos-system::%heap-usage (1) (args ctx)
+  "With the kernel lock held, fill a zeroed +ROOM-SLOTS+ simple vector with fixnums."
+  (cg-args args)
+  (emit '(call :generic-heap-usage))
+  (single ctx))
+
 (defprim djos-system::generation-of (1) (args ctx)
   "Query a heap object's current generation (0 through 3), returning -1 for non-heap values."
   (cg-args args) (pa-begin)

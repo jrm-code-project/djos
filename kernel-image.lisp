@@ -531,6 +531,54 @@ using the biased CARDS table to check references to younger objects."
               (next (%fx+ g 1) (%fx+ errors (%fx+ conses objects))))
             errors)))))
 
+(defun heap-accounting ()
+  "ROOM's allocation-free census. The world is stopped and BINS points to
+zeroed pairs of Lisp fixnums (bytes, count), indexed by widetag; zero is cons."
+  `((defun add-usage (bins tag bytes count)
+      (let ((slot (%fx+ bins (%fx-ash tag 4))))
+        (%mem-set-word slot (%fx+ (%mem-ref-word slot) (%fx-ash bytes 1)))
+        (%mem-set-word (%fx+ slot 8) (%fx+ (%mem-ref-word (%fx+ slot 8)) (%fx-ash count 1)))))
+    (defun count-objects (bins start limit)
+      (cl:let next ((p start))
+        (if (%fx< p limit)
+            (let* ((length (%fx-ash (%mem-ref-word (%fx+ p 8)) -1))
+                   (end (object-end p length (byte-object? p))))
+              (if (if (%fx< limit end) t (not (%fx< p end))) nil
+                  (progn (add-usage bins (%mem-ref8 p) (%fx- end p) 1)
+                         (next end))))
+            t)))
+    (defun discount-regions (bins nursery first)
+      "Each active nursery region ends in unused cons slots or one filler vector."
+      (cl:let next ((thread first))
+        (let ((conses (%fx- (%mem-ref-word (%fx+ thread ,(thread-offset :cons-free)))
+                            (%mem-ref-word (%fx+ thread ,(thread-offset :cons-end)))))
+              (boxed (%fx- (%mem-ref-word (%fx+ thread ,(thread-offset :boxed-free)))
+                           (%mem-ref-word (%fx+ thread ,(thread-offset :boxed-end)))))
+              (link (%mem-ref-word (%fx+ thread ,(thread-offset :next-thread)))))
+          (add-usage bins 0 conses (%fx-ash conses -4))
+          (if (%fx< boxed 0) (add-usage bins ,(djos-constants:widetag :simple-vector) boxed -1))
+          (%mem-set-word nursery (%fx+ (%mem-ref-word nursery) (%fx-ash conses 1)))
+          (%mem-set-word (%fx+ nursery 8) (%fx+ (%mem-ref-word (%fx+ nursery 8)) (%fx-ash boxed 1)))
+          (if (%fx= link first) t (next link)))))
+    (defun generation-usage (slot entry conses)
+      "Store Lisp fixnums. The kernel already keeps the collection count tagged."
+      (let ((vectors (%fx- (%mem-ref-word (%fx+ entry ,+gen-vector-free+)) (vector-base entry))))
+        (%mem-set-word slot (%fx-ash conses 1))
+        (%mem-set-word (%fx+ slot 8) (%fx-ash vectors 1))
+        (%mem-set-word (%fx+ slot 16) (%fx-ash (%mem-ref-word (%fx+ entry ,+gen-size+)) 1))
+        (%mem-set-word (%fx+ slot 24) (%mem-ref-word (%fx+ entry ,+gen-collections+)))))
+    (defun heap-usage (bins current)
+      (let ((nursery (%fx+ bins ,(* 8 djos-constants:+room-type-slots+))))
+        (cl:let next ((g 0))
+          (if (%fx< g ,+spare-generation+)
+              (let* ((entry (generation-entry g))
+                     (bytes (%fx- (%mem-ref-word (%fx+ entry ,+gen-cons-free+)) (%mem-ref-word entry))))
+                (generation-usage (%fx+ nursery (%fx-ash g 5)) entry bytes)
+                (add-usage bins 0 bytes (%fx-ash bytes -4))
+                (if (count-objects bins (vector-base entry) (%mem-ref-word (%fx+ entry ,+gen-vector-free+)))
+                    (next (%fx+ g 1)) nil))
+              (discount-regions bins nursery current)))))))
+
 (defun image-relocation ()
   "Relocate copied descriptors in place. Leave non-pointers untouched, including
 full-width immediates. Restore only the root slots owned by the image version."
@@ -619,7 +667,7 @@ allocation frontiers and restore only the static roots defined by the saved imag
   "Part of kernel text, never parked. Each entry includes its arguments and
 all nested calls in its bound, within both the lock and interrupt reserves."
   (djos-clc:compile-unit-to-lap (append (scheduler-policy) (collection-policy) (heap-walkers)
-                                        (heap-verification) (image-relocation))
+                                        (heap-verification) (heap-accounting) (image-relocation))
                                :name "KERNEL" :restricted-stack-bytes 1024))
 
 (lap:deflapmacro efi-call-checked (service failure)

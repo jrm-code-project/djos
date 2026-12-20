@@ -20,6 +20,7 @@
            "+PAGE-BYTES+" "+CARD-BYTES+" "+CARD-SHIFT+"
            "+CARD-DIRTY+" "+CARD-CLEAN+"
            "+GC-COUNT-OFFSET+" "+STATIC-ROOT-COUNT+" "+FRAME-COUNT-SHIFT+"
+           "+ROOM-TYPE-SLOTS+" "+ROOM-SLOTS+"
            "+REGION-ENTRY-SHIFT+" "+REGION-ENTRY-BYTES+" "+REGION-END+" "+REGION-COUNTS+" "+REGION-NEXT+"
            "+ENTRY-PML4-SLOT+" "+VKBD-RING-PAGES+" "+VKBD-DATA-BYTES+"
            "+LFB-MAGIC+" "+LFB-LENGTH+" "+LFB-INDEX+" "+LFB-CRC+" "+LFB-HEADER-BYTES+"
@@ -113,6 +114,9 @@
 (defconstant +other-immediate-2-lowtag+ #b1001)
 (defconstant +other-immediate-3-lowtag+ #b1101)
 (defconstant +widetag-mask+ #xFF)
+(defconstant +room-type-slots+ (* 2 (1+ +widetag-mask+)) "Byte and object counts per header byte.")
+(defconstant +room-slots+ (+ +room-type-slots+ (* 4 4))
+  "Type counts followed by cons bytes, vector bytes, capacity and collections for each generation.")
 
 ;;; Widetag i is 4i+1: its low nibble is always an other-immediate lowtag, so
 ;;; a heap walker can tell headers from pointers and fixnums (OBJECT-LAYOUT.md 4).

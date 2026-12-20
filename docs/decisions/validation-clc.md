@@ -4,6 +4,36 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- ROOM (2026-12-20). On two CPUs `room-report` checked that the
+  per-generation byte totals equal the sum over heap types, counted a
+  1 MiB octet vector, exercised all three detail levels and found zero
+  heap verification errors afterward. The census uses the collector's
+  object sizing under world stop and subtracts active thread-region
+  tails. Formatting runs after resumption. All 1,567 host checks, 60
+  guest checks (including kernel probes and image restore) and 98
+  compiler, runtime and disk fixed-point checks passed.
+
+- Functional traversals (2026-12-20). Host and target folds, bundle and
+  initrd writers, array literal reconstruction, printing, page accounting
+  and file and network size calculations passed 144 guest checks across
+  `named-let`, `corpora`, `native-compile-file`, `mapped-files`, `ntfs-volume`,
+  `elf-program`, `udp-dhcp-dns` and `image-save-and-boot`. The array corpus
+  covers rank zero, an empty dimension and nested rows.
+
+- Functional pathname matching (2026-12-20). `glob-match` and
+  `directory-match` share a greedy search that copies captures only on
+  success. `pathname-captures` checked nested and empty captures, case
+  folding and a 10,000-character miss. All 22 `corpora` checks passed.
+
+- File commits and warm linking (2026-12-20). `concurrent-file-commits`
+  produced one winner. `fat32-volume` rejected stale flush and close in
+  memory and through a differently cased FAT name without losing the newer
+  contents. `failed-links` preserved the allocation cursors and unit table
+  across 18 rejections, including REL32 overflow and insufficient space for
+  the saved object or table growth, then checked a successful relocation.
+  Passed 1,567 host checks, 165 targeted guest checks including image
+  restore, and both self-host fixed points (93 runtime and 3 compiler checks).
+
 - Checked integer bounds (D148, 2026-12-20). Compared with the checked
   compiler before specialization, summed COFF `.text` sizes for genesis
   and all warm runtime modules fell from 15,698,368 to 15,204,336 bytes

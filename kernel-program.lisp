@@ -1523,6 +1523,14 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (call :world-start)
       (call :kunlock)
       (ret)
+      ;; ROOM holds the kernel lock before passing the counter vector in RAX.
+      (:label :heap-usage)
+      (call :world-stop)
+      (add :rax ,(- 16 djos-constants:+other-lowtag+))
+      ,@(restricted-call 'heap-usage :rax :r13)
+      (mov :rax :rdx)
+      (call :world-start)
+      (ret)
       ;; (make-vector n): RAX = n (fixnum); returns the descriptor in RAX with every element 0.
       ;; Preserves RDX/RDI/RSI.  Stack: [rsp] = collected-already flag, [rsp+8] = n.
       (:label :vector-alloc)

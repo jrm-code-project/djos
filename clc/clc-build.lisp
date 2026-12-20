@@ -84,15 +84,15 @@ genesis.lisp, then the call that loads the warm modules from the initrd."
      ;; them already, from the runtime it runs: evaluating the files again would replace the running
      ;; system's macros and their helpers.
      #-djos '((djos-system::compile-mode :host-only))
-     #-djos (reduce #'append (mapcar read-file *macro-files*) :from-end t)
+     #-djos (fold-right #'append (mapcar read-file *macro-files*) nil)
      '((djos-system::compile-mode :normal :dump-macros t))
-     (reduce #'append
-             (mapcar (lambda (name)
-                       (append (traced-file-forms name (funcall read-file name))
-                               (when (string= name "boot")
-                                 (primitive-function-forms defined))))
-                     *genesis-files*)
-             :from-end t)
+     (fold-right #'append
+                 (mapcar (lambda (name)
+                           (append (traced-file-forms name (funcall read-file name))
+                                   (when (string= name "boot")
+                                     (primitive-function-forms defined))))
+                         *genesis-files*)
+                 nil)
      '((djos-system::%genesis-load)))))
 
 (defun warm-module-names ()
@@ -151,14 +151,16 @@ which keeps building a large initrd from allocating its size many times over."
   "A FASL bundle (FASL.md 11) of the byte vectors MEMBERS: each preceded by its 16-byte frame,
 \"LFB1\", length, index, CRC-32."
   (multiple-value-bind (out put)
-      (octet-writer (reduce #'+ members :key (lambda (m) (+ djos-constants:+lfb-header-bytes+ (length m))) :initial-value 0))
-    (do ((rest members (cdr rest)) (index 0 (1+ index)))
-        ((endp rest))
-      (let ((m (car rest)))
-        (funcall put djos-constants:+lfb-magic+)
-        (funcall put (length m)) (funcall put index) (funcall put (octets-crc32 m))
-        (funcall put m)))
-    out))
+      (octet-writer (fold-left (lambda (size m) (+ size djos-constants:+lfb-header-bytes+ (length m)))
+                               0 members))
+    (let emit ((remaining members) (index 0))
+      (if (endp remaining)
+          out
+          (let ((m (first remaining)))
+            (funcall put djos-constants:+lfb-magic+)
+            (funcall put (length m)) (funcall put index) (funcall put (octets-crc32 m))
+            (funcall put m)
+            (emit (rest remaining) (1+ index)))))))
 
 (defun write-initrd (files put)
   "Writes the initrd (clc-runtime/system.lisp) of FILES, a list of (name . contents), through PUT, a
@@ -181,11 +183,11 @@ an octet vector, or a function that returns one when the file is written."
 (defun initrd-bytes (files)
   "The initrd of FILES (WRITE-INITRD) as an octet vector; contents are strings or octet vectors."
   (multiple-value-bind (out put)
-      (octet-writer (+ 16 (reduce #'+ files
-                                  :key (lambda (file)
-                                         (let ((entry (+ 8 (length (car file)) (length (cdr file)))))
-                                           (+ entry (mod (- entry) 8))))
-                                  :initial-value 0)))
+      (octet-writer (fold-left (lambda (size file)
+                                 (destructuring-bind (name . contents) file
+                                   (let ((entry (+ 8 (length name) (length contents))))
+                                     (+ size entry (mod (- entry) 8)))))
+                               16 files))
     (write-initrd files put)
     out))
 

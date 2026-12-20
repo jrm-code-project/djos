@@ -75,11 +75,20 @@
 ;;; 32 bytes per unit: its code's address and size, and the address and length of its COFF object,
 ;;; which stays in memory (in the initrd, in the staged image, or copied into the DMA pool).
 
+(defun unit-table-growth (table)
+  "DMA bytes needed before the next append, shared with the warm linker's capacity check."
+  (if (%fx= table 0)
+      #.djos-constants:+initial-unit-table-bytes+
+      (let ((capacity (%genesis-word (%fx+ table 8))))
+        (if (%fx< (%genesis-word table) capacity)
+            0
+            (%fx* #.(* 2 djos-constants:+unit-record-bytes+) (%fx+ capacity 1))))))
+
 (defun genesis-record-unit (code size object length)
   "Append the code and COFF ranges to the unit table for subsequent image saves."
   (let ((table (%static-ref #.(djos-constants:static-root :unit-table))))
     (if (%fx= table 0)
-        (progn (setq table (%genesis-allocate #.djos-constants:+initial-unit-table-bytes+))
+        (progn (setq table (%genesis-allocate (unit-table-growth table)))
                (%genesis-set-word (%fx+ table 8) #.(1- (/ djos-constants:+initial-unit-table-bytes+ djos-constants:+unit-record-bytes+)))
                (%static-set #.(djos-constants:static-root :unit-table) table)))
     (let ((count (%genesis-word table)))
@@ -87,7 +96,7 @@
           nil
           ;; full: one twice the size, the entries copied
           (let* ((capacity (%genesis-word (%fx+ table 8)))
-                 (bigger (%genesis-allocate (%fx* #.(* 2 djos-constants:+unit-record-bytes+) (%fx+ capacity 1))))
+                 (bigger (%genesis-allocate (unit-table-growth table)))
                  (i 0)
                  (n (%fx+ #.djos-constants:+unit-record-bytes+ (%fx* #.djos-constants:+unit-record-bytes+ count))))
             (tagbody

@@ -20,15 +20,19 @@ reviewed in depth. Source locations refer to the revision above.
 1. **Abort:** creation and replacement wait for commit. Aborting discards
    pending writes, not a previous `finish-output`. Non-file cleanup still runs.
 2. **Stale close:** normal close shares the dirty check with `finish-output`.
-   `fat32-volume` covers both fixes in memory and on disk. This does not
-   serialize two dirty writers.
+   Dirty streams validate their last committed snapshot under the file
+   commit mutex. A conflict signals `file-error` and leaves the stream
+   open for abort. `concurrent-file-commits` races two creators;
+   `fat32-volume` covers stale writes in memory and through FAT case aliases.
 3. **Hash equality:** `equalp-vector-keys` exercises equivalent active
    vectors, including strings, in both directions across growth and GC.
 4. **Timeouts:** `threads-and-signals` checks both calls for unreadable,
    invalid and zero deadlines. Each timespec is read once.
-5. **Linking:** validate bounds, entry, imports and relocation kinds before
-   allocation. Nine rejected links left both cursors and unit count intact.
-   This is not rollback for late pool exhaustion or REL32 overflow.
+5. **Linking:** resolve imports and relocate each member in private storage.
+   Check space for code, the saved object and unit-table growth under the
+   kernel lock before allocating. `failed-links` rejected 18 attempts,
+   including REL32 overflow and pool exhaustion, without changing permanent
+   allocation or publication state, then linked a valid member.
 6. **Discovery:** report failed reads with context and continue probing
    other partitions. `disk-discovery` also checks quiet blank media.
 7. **Unwind ABI:** shared offsets and tagged kinds preserved emitted bytes.

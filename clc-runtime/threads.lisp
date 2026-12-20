@@ -508,6 +508,7 @@ the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
   (without-interrupts (call-with-mutex mutex thunk)))
 
 (setq *link-lock* (make-mutex :name "FASL linker"))
+(setq *file-commit-lock* (make-mutex :name "File commits"))
 
 (defun await-notification (queue deadline ready?)
   "Sample before checking READY? so a concurrent notification prevents sleeping."

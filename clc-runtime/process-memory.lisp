@@ -424,9 +424,10 @@ it is filled on first touch through the page cache (D93)."
 AT_PLATFORM and AT_EXECFN, the string EXECFN), and above them the strings and 16 random bytes.
 Returns the stack pointer, 16-byte aligned."
   ;; the pages the initial stack takes are mapped now, the rest of the stack on first touch
-  (let ((bytes (+ 4096 (reduce #'+ (mapcar (lambda (s) (+ 9 (length s))) (append arguments environment))))))
-    (unless (map-user-range space (- stack-top (page-up (* 2 bytes))) stack-top)
-      (error "No memory left for the program's stack.")))
+  (flet ((add-string (size string) (+ size 9 (length string))))
+    (let ((bytes (fold-left #'add-string (fold-left #'add-string 4096 arguments) environment)))
+      (unless (map-user-range space (- stack-top (page-up (* 2 bytes))) stack-top)
+        (error "No memory left for the program's stack."))))
   (let ((top stack-top))
     (flet ((put-string (string)
              (let ((b (make-array (1+ (length string)) :element-type '(unsigned-byte 8) :initial-element 0)))

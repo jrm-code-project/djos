@@ -772,8 +772,11 @@ with ADD, (reference key) lists."
   (let ((data (ntfs-find (ntfs-attributes fs n) #x80)))
     (cond ((null data) (values 0 0))
           ((ntfs-attr-resident? data) (values (ntfs-align8 (length (ntfs-attr/value data))) (length (ntfs-attr/value data))))
-          (t (values (* (ntfs-volume/cluster-bytes fs) (reduce #'+ (ntfs-attr/runs data) :key #'second))
-                     (ntfs-attr/data-size data))))))
+          (t (let ((runs (ntfs-attr/runs data)))
+               (let count-runs ((i 0) (clusters 0))
+                 (if (= i (length runs))
+                     (values (* (ntfs-volume/cluster-bytes fs) clusters) (ntfs-attr/data-size data))
+                     (count-runs (1+ i) (+ clusters (second (aref runs i)))))))))))
 
 (defun ntfs-key-for (fs n fn-blob time)
   "The index key of file N under its name FN-BLOB, with N's sizes and TIME."

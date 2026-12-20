@@ -61,6 +61,17 @@ after creation but before initialization so slot values can refer back to it."
         (when init (add-toplevel-node (convert init nil))))
       (make-ltv-ref-node cell))))
 
+(defun literal-array-contents (array dimensions index)
+  "Return nested initial contents and the next unread row-major index.
+An empty dimension consumes no elements; a scalar consumes exactly one."
+  (if (endp dimensions)
+      (values (row-major-aref array index) (1+ index))
+      (let collect-rows ((n (first dimensions)) (at index) (rows nil))
+        (if (zerop n)
+            (values (nreverse rows) at)
+            (multiple-value-bind (row next) (literal-array-contents array (rest dimensions) at)
+              (collect-rows (1- n) next (cons row rows)))))))
+
 (defun const (x)
   "Construct IR for literal X. Rebuild hash tables, pathnames, named classes and nontrivial arrays on the
 target rather than embedding host objects in the unit."
@@ -73,17 +84,11 @@ target rather than embedding host objects in the unit."
          (make-gcall-node 'find-class (list (make-const-node (class-name x)))))
         ((and (arrayp x) (not (simple-vector-p x)) (not (stringp x)))
          ;; a multidimensional or specialised array literal: rebuilt from its contents when evaluated
-         (labels ((contents (dims index)
-                    (if (null dims)
-                        (row-major-aref x index)
-                        (let ((step (reduce #'* (cdr dims))))
-                          (let ((rows '()))
-                            (dotimes (i (car dims) (nreverse rows))
-                              (push (contents (cdr dims) (+ index (* i step))) rows)))))))
+         (let ((dimensions (array-dimensions x)))
            (make-gcall-node 'make-array
-                            (list (make-const-node (array-dimensions x)) (make-const-node :element-type)
+                            (list (make-const-node dimensions) (make-const-node :element-type)
                                   (make-const-node (array-element-type x)) (make-const-node :initial-contents)
-                                  (const (contents (array-dimensions x) 0))))))
+                                  (const (literal-array-contents x dimensions 0))))))
         #-sbcl
         ((djos-system::needs-load-form? x) (load-form-literal x))
         ((and (or (consp x) (simple-vector-p x)) (rebuilt-literal-inside? x))

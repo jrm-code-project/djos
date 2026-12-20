@@ -845,7 +845,7 @@ labels longer than 63 characters."
         (when dot (next (+ dot 1)))))
     (setq labels (remove "" (nreverse labels) :test #'string=))
     (when (some (lambda (l) (> (length l) 63)) labels) (error "DNS label too long in ~A" name))
-    (let* ((length (+ 12 (reduce #'+ labels :key (lambda (l) (+ 1 (length l)))) 1 4))
+    (let* ((length (fold-left (lambda (size label) (+ size 1 (length label))) (+ 12 1 4) labels))
            (q (make-array length :element-type '(unsigned-byte 8) :initial-element 0))
            (i 12))
       (put-be16 q 0 id)

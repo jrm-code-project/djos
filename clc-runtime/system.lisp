@@ -188,21 +188,21 @@ the string table at STRINGS."
       (let ((end (or (position 0 bytes :start symbol :end (+ symbol 8)) (+ symbol 8))))
         (map 'string #'code-char (subseq bytes symbol end)))))
 
-(defvar *name-scratch* nil "A DMA page for passing names to the kernel's RESOLVE-NAME.")
-
 (defun kernel-resolve (name)
-  "The address of the kernel export or boot-linked function NAME, or 0."
-  (let ((scratch (or *name-scratch* (setq *name-scratch* (%dma-allocate 4096)))))
-    (when (zerop scratch) (error "The DMA pool is exhausted."))
-    (when (>= (length name) 4095) (error "Symbol name too long: ~A" name))
-    (dotimes (i (length name)) (%mem-set8 (+ scratch i) (char-code (char name i))))
-    (%mem-set8 (+ scratch (length name)) 0)
-    (genesis-resolve-name scratch)))
+  "Search the boot directory directly so even the first failed import consumes no DMA page."
+  (let ((n (length name)))
+    (let next ((entry (%word #.(djos-constants:static-address :boot-symbols))))
+      (let ((size (%mem-ref32 entry)))
+        (cond ((zerop size) 0)
+              ((and (< (+ 8 n) size) (zerop (%mem-ref8 (+ entry 8 n)))
+                    (%genesis-bytes= (+ entry 8) name))
+               (+ (%word #.(djos-constants:static-address :export-thunks)) (%mem-ref32 (+ entry 4))))
+              (t (next (+ entry size))))))))
 
 (defvar *link-lock* nil "Installed by threads.lisp before asynchronous loads are possible.")
 
 (defun link-unit (bytes start &optional (length (- (length bytes) start)))
-  "Serialize shared name scratch and unit publication, but not the unit's user toplevel forms."
+  "Serialize unit publication, but not the unit's user toplevel forms."
   (if *link-lock*
       (call-with-masked-mutex *link-lock* (lambda () (%link-unit bytes start length)))
       (%link-unit bytes start length)))
@@ -219,6 +219,38 @@ Displaced and general vectors retain the element-by-element path."
           (rep (movs :byte)))
         (dotimes (i count) (%mem-set8 (+ address i) (aref bytes (+ start i)))))))
 
+(defun %unit-code-address (size)
+  "Under the kernel lock, predict CODE-ALLOCATE's execution address including its 16-byte trailer."
+  (let* ((block (console-block))
+         (next (%word (+ block #.(djos-constants:console-offset :code-next))))
+         (top (if (zerop next)
+                  (logand (%word (+ block #.(djos-constants:console-offset :dma-limit)))
+                          #.(- djos-constants:+large-page-bytes+))
+                  next)))
+    (+ #.djos-constants:+immobile-space-start+ (logand (- top size 16) -16))))
+
+(defun %publish-unit (code text bytes)
+  "With the linker mutex held, commit a fully relocated unit. Retry if another code
+allocator moved the address. No allocator can intervene between the capacity check
+and publication. TEXT and BYTES must be private, contiguous octet vectors."
+  (%with-kernel-lock
+    (let* ((size (length text)) (length (length bytes))
+           (block (console-block))
+           (next (%word (+ block #.(djos-constants:console-offset :dma-next))))
+           (limit (min (%word (+ block #.(djos-constants:console-offset :dma-limit)))
+                       (logand (- code #.djos-constants:+immobile-space-start+)
+                               #.(- djos-constants:+large-page-bytes+))))
+           (growth (unit-table-growth (%static-ref #.(djos-constants:static-root :unit-table)))))
+      (when (= code (%unit-code-address size))
+        (flet ((pages (n) (logand (+ n #.djos-constants:+hw-page-mask+) #.(- djos-constants:+hw-page-bytes+))))
+          (unless (and (plusp next) (<= (+ next (pages length) (pages growth)) limit))
+            (error "The DMA pool has no room for the linked unit.")))
+        (let* ((address (%code-allocate (+ size 16)))
+               (object (%dma-allocate length)))
+          (%copy-unit-bytes text 0 size (+ address #.djos-constants:+code-alias-base+))
+          (%copy-unit-bytes bytes 0 length object)
+          (genesis-record-unit address size object length))))))
+
 (defun %link-unit (bytes start length)
   "Links the COFF object of a CLC unit at START in BYTES, LENGTH bytes long: its code goes to the DMA
 pool's code memory (written through its alias, D108); returns the address of its entry (its first
@@ -227,21 +259,21 @@ the unit table (genesis.lisp) with a copy of the object in the DMA pool, so that
 its code again (D65). Requires exclusive access to the linker."
   (unless (<= 0 start (+ start 60) (+ start length) (length bytes))
     (error "FASL: truncated header"))
-  (unless (= (u16 bytes start) #x8664) (error "FASL member is not an x86-64 COFF object."))
-  (unless (= (u16 bytes (+ start 2)) 1) (error "FASL member has more than one section."))
-  (let* ((symbols (+ start (little-endian-u32 bytes (+ start 8))))
-         (symbol-count (little-endian-u32 bytes (+ start 12)))
+  (setq bytes (octet-subseq bytes start (+ start length)))
+  (unless (= (u16 bytes 0) #x8664) (error "FASL member is not an x86-64 COFF object."))
+  (unless (= (u16 bytes 2) 1) (error "FASL member has more than one section."))
+  (let* ((symbols (little-endian-u32 bytes 8))
+         (symbol-count (little-endian-u32 bytes 12))
          (strings (+ symbols (* 18 symbol-count)))
-         (section (+ start 20))
+         (section 20)
          (size (little-endian-u32 bytes (+ section 16)))
-         (raw (+ start (little-endian-u32 bytes (+ section 20))))
-         (relocations (+ start (little-endian-u32 bytes (+ section 24))))
+         (raw (little-endian-u32 bytes (+ section 20)))
+         (relocations (little-endian-u32 bytes (+ section 24)))
          (relocation-count (u16 bytes (+ section 32)))
-         (alias #.djos-constants:+code-alias-base+)
-         (code nil) (resolved nil) (entry nil))
-    (unless (and (<= 0 start raw (+ raw size) (+ start length) (length bytes))
-                 (<= (+ relocations (* 10 relocation-count)) (+ start length))
-                 (<= strings (+ start length)))
+         (resolved nil) (entry nil))
+    (unless (and (<= (+ raw size) length)
+                 (<= (+ relocations (* 10 relocation-count)) length)
+                 (<= strings length))
       (error "FASL: truncated code or symbol table"))
     ;; The code and DMA pools are bump allocators. Reject bad members
     ;; before reserving either range, including imports used only once.
@@ -261,27 +293,23 @@ its code again (D65). Requires exclusive access to the linker."
         (unless (and (< index symbol-count) (<= (+ 4 (little-endian-u32 bytes r)) size))
           (error "FASL: invalid relocation"))
         (when (and (null (svref resolved index)) (zerop (u16 bytes (+ symbol 12))))
-          (let* ((name (coff-symbol-name bytes symbol strings (+ start length)))
+          (let* ((name (coff-symbol-name bytes symbol strings))
                  (address (kernel-resolve name)))
             (when (zerop address) (error "FASL: unresolved symbol ~A" name))
             (setf (svref resolved index) address)))))
-    (setq code (%code-allocate (+ size 16)))
-    (when (zerop code) (error "The DMA pool is exhausted (~D bytes of code)." size))
-    (%copy-unit-bytes bytes raw size (+ alias code))
-    (dotimes (k relocation-count)
-      (let* ((r (+ relocations (* 10 k)))
-             (place (+ code (little-endian-u32 bytes r)))
-             (index (little-endian-u32 bytes (+ r 4)))
-             (target (or (svref resolved index)
-                         (+ code (little-endian-u32 bytes (+ symbols (* 18 index) 8)))))
-             (value (+ (signed32 (%mem-ref32 place)) (- target (+ place 4)))))
-        (unless (<= (- (ash 1 31)) value (- (ash 1 31) 1)) (error "FASL: relocation out of range"))
-        (%mem-set32 (+ alias place) (logand value #xFFFFFFFF))))
-    (let ((object (%dma-allocate length)))
-      (when (zerop object) (error "The DMA pool is exhausted (~D bytes of a unit's object)." length))
-      (%copy-unit-bytes bytes start length object)
-      (genesis-record-unit code size object length))
-    (+ code entry)))
+    (let retry ()
+      (let ((code (%with-kernel-lock (%unit-code-address size)))
+            (text (octet-subseq bytes raw (+ raw size))))
+        (dotimes (k relocation-count)
+          (let* ((r (+ relocations (* 10 k)))
+                 (offset (little-endian-u32 bytes r))
+                 (index (little-endian-u32 bytes (+ r 4)))
+                 (target (or (svref resolved index)
+                             (+ code (little-endian-u32 bytes (+ symbols (* 18 index) 8)))))
+                 (value (+ (signed32 (little-endian-u32 text offset)) (- target (+ code offset 4)))))
+            (unless (<= (- (ash 1 31)) value (- (ash 1 31) 1)) (error "FASL: relocation out of range"))
+            (put-u32 text offset value)))
+        (if (%publish-unit code text bytes) (+ code entry) (retry))))))
 
 (defun fasl-frames (bytes)
   "The (start . length) of each member of the bundle BYTES, checked."
@@ -300,15 +328,19 @@ its code again (D65). Requires exclusive access to the linker."
 
 (defun fasl-bundle-bytes (members)
   "The bundle (FASL.md 11) of the MEMBERS, byte vectors."
-  (let* ((total (reduce #'+ members :key (lambda (m) (+ #.djos-constants:+lfb-header-bytes+ (length m)))))
-         (out (make-array total :element-type '(unsigned-byte 8)))
-         (i 0))
-    (flet ((u32 (v) (dotimes (k 4) (setf (aref out i) (ldb (byte 8 (* 8 k)) v)) (setq i (+ i 1)))))
-      (let ((index 0))
-        (dolist (m members out)
-          (u32 #.djos-constants:+lfb-magic+) (u32 (length m)) (u32 index) (u32 (crc32 m))
-          (replace out m :start1 i)
-          (setq i (+ i (length m)) index (+ index 1)))))))
+  (let* ((total (fold-left (lambda (size m) (+ size #.djos-constants:+lfb-header-bytes+ (length m)))
+                           0 members))
+         (out (make-array total :element-type '(unsigned-byte 8))))
+    (let emit ((remaining members) (index 0) (offset 0))
+      (if (endp remaining)
+          out
+          (let ((m (first remaining)) (start (+ offset #.djos-constants:+lfb-header-bytes+)))
+            (put-u32 out offset #.djos-constants:+lfb-magic+)
+            (put-u32 out (+ offset 4) (length m))
+            (put-u32 out (+ offset 8) index)
+            (put-u32 out (+ offset 12) (crc32 m))
+            (replace out m :start1 start)
+            (emit (rest remaining) (1+ index) (+ start (length m))))))))
 
 (defun fasload (filespec &key (verbose t))
   "Link each member of native FASL FILESPEC and run its toplevel forms. Return T."
@@ -810,7 +842,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   "Functions an image calls, in order, when it boots, before its toplevel function.")
 
 (defparameter *boot-state*
-  '((*madt* . :unknown) (*genesis-modules* . 0) (*name-scratch*) (*listener-frame*)
+  '((*madt* . :unknown) (*genesis-modules* . 0) (*listener-frame*)
     (*future-workers*) (*future-incoming*) (*future-pending*) (*park-page*)
     (*foreign-cages*) (*foreign-library*)
     (*hv-ready*) (*hypervisor-type* . :bare-metal) (*hypervisor-signature*) (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)

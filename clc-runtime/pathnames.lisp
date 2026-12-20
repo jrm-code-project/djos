@@ -302,19 +302,21 @@
           (or (wild-pathname-p p :name) (wild-pathname-p p :type) (wild-pathname-p p :directory)
               (wild-pathname-p p :version))))))
 
+(defun match-wildcard (sequence start match-rest)
+  "Try the longest capture first, including an empty one. Copy only a winning capture."
+  (let try ((end (length sequence)))
+    (multiple-value-bind (matched pieces) (funcall match-rest end)
+      (cond (matched (values t (cons (subseq sequence start end) pieces)))
+            ((> end start) (try (1- end)))))))
+
 (defun glob-match (pattern string)
   "Match STRING case-insensitively and return success and the substrings captured by stars."
-  ;; (values matched pieces): "*" in PATTERN matches any characters, the pieces are what it matched
-  (labels ((walk (p-index si pieces)
-             (cond ((= p-index (length pattern)) (if (= si (length string)) (values t (reverse pieces)) nil))
-                   ((char= (char pattern p-index) #\*)
-                    (do ((k (length string) (- k 1))) ((< k si) nil)
-                      (multiple-value-bind (ok found) (walk (+ p-index 1) k (cons (subseq string si k) pieces))
-                        (when ok (return (values t found))))))
-                   ((and (< si (length string)) (char-equal (char pattern p-index) (char string si)))
-                    (walk (+ p-index 1) (+ si 1) pieces))
-                   (t nil))))
-    (walk 0 0 '())))
+  (let walk ((p-index 0) (si 0))
+    (cond ((= p-index (length pattern)) (when (= si (length string)) (values t nil)))
+          ((char= (char pattern p-index) #\*)
+           (match-wildcard string si (lambda (end) (walk (1+ p-index) end))))
+          ((and (< si (length string)) (char-equal (char pattern p-index) (char string si)))
+           (walk (1+ p-index) (1+ si))))))
 
 (defun component-match (component pattern)
   "Match one component and return success and wildcard captures, treating NIL as unrestricted."
@@ -328,17 +330,17 @@
   (cond ((null pattern) (values t '()))
         ((null directory) (values (equal pattern '(:absolute :wild-inferiors)) '()))
         ((not (eq (car directory) (car pattern))) nil)
-        (t (labels ((walk (ds ps pieces)
-                      (cond ((null ps) (if (null ds) (values t (reverse pieces)) nil))
-                            ((eq (car ps) :wild-inferiors)
-                             (do ((k (length ds) (- k 1))) ((< k 0) nil)
-                               (multiple-value-bind (ok found)
-                                   (walk (nthcdr k ds) (cdr ps) (cons (subseq ds 0 k) pieces))
-                                 (when ok (return (values t found))))))
-                            ((null ds) nil)
-                            (t (multiple-value-bind (ok found) (component-match (car ds) (car ps))
-                                 (and ok (walk (cdr ds) (cdr ps) (append (reverse found) pieces))))))))
-             (walk (cdr directory) (cdr pattern) '())))))
+        (t (let walk ((ds (cdr directory)) (ps (cdr pattern)))
+             (cond ((null ps) (when (null ds) (values t nil)))
+                   ((eq (car ps) :wild-inferiors)
+                    (match-wildcard ds 0 (lambda (end) (walk (nthcdr end ds) (cdr ps)))))
+                   ((null ds) nil)
+                   (t (multiple-value-bind (ok captures) (component-match (car ds) (car ps))
+                        (when ok
+                          (if (null captures)
+                              (walk (cdr ds) (cdr ps))
+                              (multiple-value-bind (matched rest) (walk (cdr ds) (cdr ps))
+                                (when matched (values t (append captures rest)))))))))))))
 
 (defun pathname-match-p (pathname wildcard)
   "Check directory, name, type and version against WILDCARD without comparing host or device."
@@ -491,17 +493,31 @@
   "Functions (or their names) of a file key, called before the file changes: written, truncated,
 replaced, deleted or renamed (D93: the page cache forgets its pages).")
 
+(defvar *file-commit-lock* nil "Installed by threads.lisp before concurrent file operations.")
+(defvar *file-revision* 0 "Skip snapshot comparisons when no file has changed since OPEN.")
+
+(defun call-with-file-commit (thunk)
+  "Serialize snapshot validation and publication, including nested range and rename operations."
+  (if (or (null *file-commit-lock*) (holding-mutex? *file-commit-lock*))
+      (funcall thunk)
+      (call-with-masked-mutex *file-commit-lock* thunk)))
+
 (defun file-changing (key)
   "Notify each registered pre-change hook with the full file key."
+  (incf *file-revision*)
   (dolist (hook *file-change-hooks*) (funcall hook key)))
 
 (defun mount-call (mount operation key &rest arguments)
   "Notify change hooks for mutating operations and call the volume handler with a mount-relative key."
-  (when (member operation '(:store :store-chunks :write-range :truncate :delete :rename))
-    (file-changing key)
-    (when (and (eq operation :rename) (stringp (first arguments)))
-      (file-changing (concatenate 'string (car mount) (first arguments)))))
-  (apply (cdr mount) operation (subseq key (length (car mount))) arguments))
+  (flet ((dispatch () (apply (cdr mount) operation (subseq key (length (car mount))) arguments)))
+    (if (member operation '(:store :store-chunks :write-range :truncate :delete :rename))
+        (call-with-file-commit
+         (lambda ()
+           (file-changing key)
+           (when (and (eq operation :rename) (stringp (first arguments)))
+             (file-changing (concatenate 'string (car mount) (first arguments))))
+           (dispatch)))
+        (dispatch))))
 
 (defun file-entry (pathname)
   "Retrieve the contents and write-date pair for PATHNAME from its volume, or NIL if absent."
@@ -519,8 +535,10 @@ file for it."
   (let ((mount (mount-of key)))
     (if mount
         (mount-call mount :store key contents)
-        (progn (file-changing key)
-               (setf (gethash key *files*) (cons contents (setq *file-clock* (+ *file-clock* 1))))))))
+        (call-with-file-commit
+         (lambda ()
+           (file-changing key)
+           (setf (gethash key *files*) (cons contents (incf *file-clock*))))))))
 
 ;;; Files by range (D90): a volume's own operations, or the same done over :ENTRY and :STORE
 
@@ -560,6 +578,10 @@ NIL when there is no such file."
 (defun file-write-range (key offset octets)
   "Writes the octet vector OCTETS into the file KEY at OFFSET, making the file longer when they reach
 past its end (zeros in a gap) and creating it when there is none."
+  (call-with-file-commit (lambda () (%write-file-range key offset octets))))
+
+(defun %write-file-range (key offset octets)
+  "With the commit lock held, include any fallback read in the write transaction."
   (let ((mount (mount-of key)))
     (if (native-operation? mount :write-range)
         (mount-call mount :write-range key offset octets)
@@ -574,6 +596,10 @@ past its end (zeros in a gap) and creating it when there is none."
 
 (defun file-truncate (key size)
   "Makes the file KEY SIZE bytes long, cutting it or adding zeros; NIL when there is no such file."
+  (call-with-file-commit (lambda () (%truncate-file key size))))
+
+(defun %truncate-file (key size)
+  "With the commit lock held, truncate natively or replace from a consistent snapshot."
   (let ((mount (mount-of key)))
     (if (native-operation? mount :truncate)
         (mount-call mount :truncate key size)
@@ -612,12 +638,19 @@ past its end (zeros in a gap) and creating it when there is none."
   (let* ((key (file-key filespec)) (mount (mount-of key)))
     (if mount
         (unless (mount-call mount :delete key) (error 'file-error :pathname filespec))
-        (progn (unless (nth-value 1 (gethash key *files*)) (error 'file-error :pathname filespec))
-               (remhash key *files*)))
+        (call-with-file-commit
+         (lambda ()
+           (unless (nth-value 1 (gethash key *files*)) (error 'file-error :pathname filespec))
+           (file-changing key)
+           (remhash key *files*))))
     t))
 
 (defun rename-file (filespec new-name)
   "Move a file, copying across volumes, and return the merged destination and old and new physical paths."
+  (call-with-file-commit (lambda () (%rename-file filespec new-name))))
+
+(defun %rename-file (filespec new-name)
+  "With the commit lock held, invalidate snapshots of both names."
   (let* ((old (file-key filespec))
          (entry (gethash old *files*))
          (new-pathname (merge-pathnames new-name (truename filespec)))
@@ -627,7 +660,9 @@ past its end (zeros in a gap) and creating it when there is none."
           ((or from to)                 ; between volumes: copied, then deleted
            (store-file new (car (file-entry old)))
            (delete-file old))
-          (t (remhash old *files*)
+          (t (file-changing old)
+             (file-changing new)
+             (remhash old *files*)
              (setf (gethash new *files*) entry)))
     (values new-pathname (parse-namestring old) (parse-namestring new))))
 
@@ -771,16 +806,51 @@ an unexpected short read (e.g. concurrent truncation) is a file error."
                       at))))))
     s))
 
+(defun file-snapshot-current? (key mount original revision)
+  "Compare under the commit lock. Memory entries are replaced, never edited.
+Mounted timestamps can collide, even for different writes to the same name."
+  (and (eq mount (mount-of key))
+       (if mount
+           (or (= revision *file-revision*)
+               (let ((current (mount-call mount :entry key)))
+                 (or (eq original current)
+                     (and original current (not (mismatch (car original) (car current)))))))
+           (eq original (gethash key *files*)))))
+
+(defun file-committer (key mount original revision data)
+  "Commit DATA only if KEY still names the snapshot read at OPEN or our last flush."
+  (lambda ()
+    (let* ((contents (file-stream-contents data))
+           (stored (if mount (contents-octets contents) contents)))
+      (unless (call-with-file-commit
+               (lambda ()
+                 (when (file-snapshot-current? key mount original revision)
+                   (store-file key stored)
+                   (setq original (if mount (cons stored nil) (gethash key *files*))
+                         revision *file-revision*)
+                   t)))
+        (error 'simple-file-error :pathname (parse-namestring key) :format-control "File changed since open or flush: ~A"
+               :format-arguments (list key))))))
+
 (defun open (filespec &key (direction :input) (element-type 'character)
                            (if-exists nil if-exists-p) (if-does-not-exist nil if-does-not-exist-p)
                            (external-format :default))
   "Open a buffered file stream under the requested direction and existence policies, or NIL when specified."
   (let* ((pathname (merge-pathnames filespec))
          (key (file-key pathname))
-         (mount (and (eq direction :input) (equal element-type '(unsigned-byte 8)) (mount-of key)))
-         (ranges (and (native-operation? mount :size) (native-operation? mount :read-range)))
+         (mount (mount-of key))
+         (writing (member direction '(:output :io)))
+         (ranges (and (eq direction :input) (equal element-type '(unsigned-byte 8))
+                      (native-operation? mount :size) (native-operation? mount :read-range)))
          (size (and ranges (mount-call mount :size key)))
-         (entry (unless ranges (file-entry pathname)))
+         (revision nil)
+         (original (cond (writing
+                          (call-with-file-commit
+                           (lambda ()
+                             (setq revision *file-revision*)
+                             (file-entry pathname))))
+                         ((not ranges) (file-entry pathname))))
+         (entry original)
          ;; the default for version :NEWEST is :NEW-VERSION (CLHS OPEN)
          (if-exists (cond (if-exists-p if-exists)
                           ;; as given: merging supplies :NEWEST to any name
@@ -862,10 +932,8 @@ an unexpected short read (e.g. concurrent truncation) is a file error."
       (when (and (eq direction :probe) (null entry))
         (store-file key ""))
       (when (eq direction :probe) (setf (stream/open s) nil))
-      (setf (stream/close-fn s)
-            (lambda ()
-              (when (member direction '(:output :io))
-                (store-file key (file-stream-contents data)))))
+      (when writing
+        (setf (stream/close-fn s) (file-committer key mount original revision data)))
       s)))
 
 ;;; ---- loading and compiling files

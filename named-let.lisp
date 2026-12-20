@@ -60,7 +60,8 @@ comes after the lists.  Runs in constant stack (on reversed copies of the lists)
         (error "FOLD-RIGHT needs a list and a final value.")
         (if (endp (rest lists))
             (fold-left (lambda (state item) (funcall function item state)) final (reverse list))
-            (let ((count (reduce #'min (mapcar #'length lists))))
+            (let ((count (fold-left (lambda (n items) (min n (length items)))
+                                    (length list) (rest lists))))
               (apply #'fold-left
                      (lambda (state &rest items) (apply function (append items (list state))))
                      final
