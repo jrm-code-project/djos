@@ -37,8 +37,8 @@ first."
 (defun %iommu-set64 (u offset value)
   "Write the low and then high 32 bits of VALUE to the register pair at OFFSET in U."
   ;; low half first: a command's bit is in the high half
-  (%iommu-set32 u offset (logand value #xFFFFFFFF))
-  (%iommu-set32 u (+ offset 4) (ldb (byte 32 32) value)))
+  (setf (%iommu-ref32 u offset) (logand value #xFFFFFFFF)
+        (%iommu-ref32 u (+ offset 4)) (ldb (byte 32 32) value)))
 
 (defun iommu-wait (description test)
   "Yield until TEST succeeds, signalling an error naming DESCRIPTION after two seconds."
@@ -50,7 +50,7 @@ first."
 (defun iommu-command (u bit)
   "Sets global command BIT and waits for the same bit of the global status.  GCMD's other bits are
 the status's persistent ones (VT-d 11.4.4)."
-  (%iommu-set32 u #x18 (logior (logand (%iommu-ref32 u #x1C) #x96FFFFFF) (ash 1 bit)))
+  (setf (%iommu-ref32 u #x18) (logior (logand (%iommu-ref32 u #x1C) #x96FFFFFF) (ash 1 bit)))
   (iommu-wait (format nil "command bit ~D" bit) (lambda () (logbitp bit (%iommu-ref32 u #x1C)))))
 
 (defun iommu-invalidate (u)
@@ -142,8 +142,9 @@ device can reach the tables that confine it (D113)."
       (%mem-set64 (+ root (* 16 bus)) (logior context 1)))
     (setf (iommu-unit/root u) root)
     (unless (logbitp 0 (iommu-unit/ecap u)) (iommu-flush-caches))
-    (when (logbitp 4 cap) (%iommu-set32 u #x18 (logior (logand (%iommu-ref32 u #x1C) #x96FFFFFF) (ash 1 27)))
-          (iommu-wait "a write-buffer flush" (lambda () (not (logbitp 27 (%iommu-ref32 u #x1C))))))
+    (when (logbitp 4 cap)
+      (setf (%iommu-ref32 u #x18) (logior (logand (%iommu-ref32 u #x1C) #x96FFFFFF) (ash 1 27)))
+      (iommu-wait "a write-buffer flush" (lambda () (not (logbitp 27 (%iommu-ref32 u #x1C))))))
     (%iommu-set64 u #x20 root)                                       ; RTADDR, legacy format
     (iommu-command u 30)                                            ; SRTP
     (iommu-invalidate u)
@@ -199,7 +200,7 @@ and page count, and whether every unit has translation enabled."
                             :reason (ldb (byte 8 32) high)
                             :write (not (logbitp 62 high)))
                       faults))
-              (%iommu-set32 u (+ record 12) (ash 1 31)))))                 ; F: write 1 to clear
-        (%iommu-set32 u #x34 (logand (%iommu-ref32 u #x34) #x7F))))))     ; FSTS: clear PFO and the rest
+              (setf (%iommu-ref32 u (+ record 12)) (ash 1 31)))))          ; F: write 1 to clear
+        (setf (%iommu-ref32 u #x34) (logand (%iommu-ref32 u #x34) #x7F)))))) ; FSTS: clear PFO and the rest
 
 (import '(iommu-start iommu-status iommu-faults) "COMMON-LISP-USER")

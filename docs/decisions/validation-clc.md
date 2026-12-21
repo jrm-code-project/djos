@@ -4,6 +4,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- INLINE and NOTINLINE (2026-12-20). `optimizer-inline-policy`,
+  `inline-declarations` and `native-compile-file` checked lexical
+  shadowing, compiler macros, primitives, compile-time `proclaim`,
+  recursion, SETF names and replacement definitions. CLC copies small
+  converted bodies from local bindings and earlier definitions in the
+  same unit; nested closures, jump scopes and bodies over 512 nodes
+  fall back to calls. All 1,577 host checks and all three self-host
+  fixed points passed, including a serial rerun of the compiler build.
+  The only remaining QEMU failure, `quicklisp-volume`, also reproduced
+  on unmodified 214d0a4 (22 cached FASLs became 44 on the second boot).
+
 - ROOM (2026-12-20). On two CPUs `room-report` checked that the
   per-generation byte totals equal the sum over heap types, counted a
   1 MiB octet vector, exercised all three detail levels and found zero

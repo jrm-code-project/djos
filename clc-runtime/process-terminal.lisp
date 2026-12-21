@@ -115,8 +115,7 @@ holds the console lives.  It polls as CONSOLE-READ-BYTE does, waking at least ev
 look whether that process ended, so it never takes a byte meant for the listener."
   (let ((leader (tty/leader terminal)))
     (do () ((or (null leader) (process-ended? leader)))
-      (let ((flag *console-event-flag*))
-        (when flag (%mem-set32 (car flag) (logand (%mem-ref32 (car flag)) (lognot (cdr flag))))))
+      (unless *keyboard-owner* (arm-console-input))
       (let* ((word (interrupt-counter-address *console-vector*))
              (seen (%mem-ref32 word))
              (b (input-poll)))

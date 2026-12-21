@@ -174,10 +174,17 @@
 
 (defvar *compiler-macros* nil
   "Association list of global function names and their compiler macro expanders.")
+(defvar *compiler-macro-visible?* nil
+  "CLC's visibility check for compiler macros queried with a compiler environment.")
 (defun compiler-macro-function (name &optional environment)
-  "Return NAME's global compiler macro expander or NIL, ignoring ENVIRONMENT."
-  (declare (ignore environment))
-  (cdr (assoc name *compiler-macros* :test #'equal)))
+  "Return the global expander unless a local function or NOTINLINE hides it."
+  (let ((expander (cdr (assoc name *compiler-macros* :test #'equal))))
+    (when (and expander
+               (if (and *compiler-macro-visible?* (listp environment))
+                   (funcall *compiler-macro-visible?* name environment)
+                   (not (or (and environment (env-fun environment name))
+                            (eq (get (function-name-symbol name) 'inline-policy) 'notinline)))))
+      expander)))
 (defun (setf compiler-macro-function) (function name &optional environment)
   "Replace NAME's global compiler macro entry and return FUNCTION."
   (declare (ignore environment))

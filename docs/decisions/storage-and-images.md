@@ -893,8 +893,9 @@ the address ABI; a saved runtime is not upgraded by rebuilding the launcher.
 Keep both 192 MiB banks and the disk offsets of the redo log and mapped pages.
 The unused u32 at byte 20 of `DJOSRSM1` is the stored length for packed
 images, zero for existing raw images. Bytes 12 and 16 still describe the
-original image length and CRC. Only pack images larger than a bank, so
-older kernels reject them by length instead of parsing packed data.
+original image length and CRC. D144 initially packed only images larger
+than a bank so older kernels would reject them by length. D149 removes
+this size threshold.
 
 Each eight input bytes become one mask followed by the nonzero bytes in
 order, low bit first. Zero-pad the last group. Stream through the leased
@@ -920,3 +921,15 @@ require exact input and output lengths. The writer searches only within
 each DMA chunk and keeps the input separate from its compressed output
 so that backward matches always refer to original bytes. Chunk boundaries
 need no framing.
+
+## D149. Compress every listener checkpoint
+
+`checkpoint!` streams every image through D145 LZ, even when it would
+fit uncompressed. Always publish a positive stored length and codec 1.
+If the stream exceeds the bank, fail without replacing the published
+descriptor. The layout, size limits and flush order do not change.
+
+EFI selects the decoder by stored length and codec, not by expanded size.
+It expands and checks the image before starting Lisp, when the ring-3
+zlib worker is not yet available. Use a D145 or newer boot disk to read
+these checkpoints. Legacy raw and D144 byte-mask images remain readable.

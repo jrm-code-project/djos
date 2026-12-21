@@ -60,11 +60,11 @@ $disk = Join-Path $PSScriptRoot $(if ($Image) { 'build\image\djos-image.img' } e
 if ($Image) {
     if ($Build -or -not (Test-Path $disk)) {
         # the image comes from the data disk, so it must not be in use
-        sbcl --dynamic-space-size 4096 --noinform --non-interactive --load (Join-Path $PSScriptRoot 'make-image-disk.lisp')
+        sbcl --dynamic-space-size 8192 --noinform --non-interactive --load (Join-Path $PSScriptRoot 'make-image-disk.lisp')
         if ($LASTEXITCODE -ne 0) { throw "building the image disk failed ($LASTEXITCODE)" }
     }
 } elseif ($Build -or -not (Test-Path $disk)) {
-    sbcl --noinform --non-interactive --load (Join-Path $PSScriptRoot 'build.lisp')
+    sbcl --dynamic-space-size 8192 --noinform --non-interactive --load (Join-Path $PSScriptRoot 'build.lisp')
     if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 }
 foreach ($file in @($Qemu, $Firmware)) {
@@ -75,7 +75,7 @@ $arguments = @(
     '-machine', 'q35', '-m', "$MemoryMB", '-smp', "$Cpus", '-no-reboot', '-rtc', 'base=localtime',
     '-drive', "if=pflash,format=raw,readonly=on,file=$Firmware",
     '-drive', "file=$disk,format=raw",
-    '-serial', 'stdio',
+    '-chardev', 'stdio,id=console,signal=off', '-serial', 'chardev:console',
     '-accel', $Accel
 )
 if ($Name) { $arguments += @('-name', $Name) }
@@ -83,7 +83,7 @@ if (-not $NoDataDisk) {
     $DataDisk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDisk)
     if (-not (Test-Path $DataDisk)) {
         $lispPath = $DataDisk -replace '\\', '/'
-        sbcl --noinform --non-interactive --eval "(defparameter cl-user::*data-disk* `"$lispPath`")" `
+        sbcl --dynamic-space-size 8192 --noinform --non-interactive --eval "(defparameter cl-user::*data-disk* `"$lispPath`")" `
              --load (Join-Path $PSScriptRoot 'make-data-disk.lisp')
         if ($LASTEXITCODE -ne 0) { throw "creating the data disk failed ($LASTEXITCODE)" }
     }

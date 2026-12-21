@@ -345,6 +345,77 @@ masks interrupts. Return NIL for a finished or foreign thread. Self-delivery als
           (%interrupt-kick block)
           t)))))
 
+(defvar *console-monitor* nil "The listener's sole hardware input poller.")
+(defvar *uart-buffer* nil "Bounded COM1 typeahead for the listener and foreground terminal.")
+(defvar *uart-head* 0 "Next buffered byte to read.")
+(defvar *uart-tail* 0 "Next free position in the COM1 buffer.")
+
+(defun console-uart-byte ()
+  "Take one buffered byte, or -1 when no serial input is waiting."
+  (%with-kernel-lock
+    (if (= *uart-head* *uart-tail*) -1
+        (prog1 (aref *uart-buffer* *uart-head*)
+          (setq *uart-head* (mod (1+ *uart-head*) (length *uart-buffer*)))))))
+
+(defun call-with-keyboard (thunk)
+  "Give a Lisp console reader the listener's keyboard until its read unwinds."
+  (let ((owner *keyboard-owner*))
+    (if (or (null owner) (eq owner (current-thread)))
+        (funcall thunk)
+        (unwind-protect
+             (progn (setq *keyboard-owner* (current-thread)) (funcall thunk))
+          (setq *keyboard-owner* owner)))))
+
+(defun keyboard-interrupt ()
+  "Leave VINTR to the tty. Otherwise queue BREAK for safe delivery in the keyboard owner."
+  (let ((owner *keyboard-owner*))
+    (when (and owner (not (console-held?)))
+      (interrupt-thread
+       owner (lambda ()
+               (when (and (eq owner *keyboard-owner*) (not (console-held?)))
+                 (let ((*debugger-interactive* t) (*listener-reading* nil) (*console-line* nil)
+                       (*standard-input* *console*) (*standard-output* *console*))
+                   (break "Keyboard interrupt (Ctrl-C)"))))))))
+
+(defun buffer-console-input ()
+  "Drain one UART burst. Only the monitor writes TAIL; publish it after the byte.
+Keep checking for Ctrl-C even when ordinary typeahead has filled the ring."
+  (let drain ((remaining 256))
+    (when (plusp remaining)
+      (let ((byte (uart-poll)))
+        (when (>= byte 0)
+          (unless (and (= byte 3) (keyboard-interrupt))
+            (let ((next (mod (1+ *uart-tail*) (length *uart-buffer*))))
+              (unless (= next *uart-head*)
+                (setf (aref *uart-buffer* *uart-tail*) byte)
+                (setq *uart-tail* next))))
+          (drain (1- remaining)))))))
+
+(defun monitor-console-input ()
+  "Poll even when Lisp is computing. Preserve ordinary serial bytes and raw keyboard events."
+  (let ((word (interrupt-counter-address *console-vector*)))
+    (let poll ()
+      (when *keyboard-owner*
+        (arm-console-input)
+        (let ((seen (%mem-ref32 word)))
+          (buffer-console-input)
+          (input-pump)
+          (%wait-word word seen 10))
+        (poll)))))
+
+(defun start-console-monitor ()
+  "Start one input poller for this boot, before resuming any saved listener frames."
+  (when (thread-create-possible?)
+    (setq *uart-buffer* (make-array 4096 :element-type '(unsigned-byte 8))
+          *uart-head* 0 *uart-tail* 0 *keyboard-owner* (current-thread)
+          *console-monitor* (make-thread #'monitor-console-input :name "console input"))))
+
+(defun stop-console-monitor ()
+  "Stop polling before the listener tears down devices."
+  (setq *keyboard-owner* nil)
+  (when *console-monitor* (join-thread *console-monitor*))
+  (setq *console-monitor* nil *uart-buffer* nil))
+
 (defun destroy-thread (thread)
   "Ends THREAD asynchronously: an interrupt throws out of its function, running its cleanup forms,
 once it is outside WITHOUT-INTERRUPTS.  Returns true, or NIL when THREAD has finished."

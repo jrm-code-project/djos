@@ -45,6 +45,7 @@ decides capture and boxing before code generation assigns storage."
   ;; another variable), when it is never assigned; the FN of the closure it is bound to, when its
   ;; one use is a call that may inline it (:INLINED once inlined)
   (uses 0) (substitute nil) (inline nil)
+  (notinline nil)                       ; a local function referenced under NOTINLINE
   ;; code generation: the frame slot in its owner's frame
   (slot nil))
 

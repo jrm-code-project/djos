@@ -180,27 +180,95 @@ consulting global expansions, constants and dynamic values."
           (t (make-gref-node symbol)))))
 
 (defvar *use-compiler-macros* nil
-  "Opt in to global call expansion for units that do not rely on NOTINLINE declarations.")
+  "Opt in to compiler macro expansion of eligible global calls.")
+(defvar *optimize*)
+
+(defun convert-toplevel (form env)
+  "Keep the converted closure of a top-level DEFUN for later calls in this unit.
+Invalidate a previous definition before converting a replacement, including recursive calls."
+  (let ((name (and *inline-definitions* (consp form) (eq (first form) 'djos-system::install-definition)
+                   (consp (second form)) (eq (first (second form)) 'quote) (second (second form)))))
+    (when name (remhash name *inline-definitions*))
+    (let ((node (convert form env)))
+      (when (and name (gcall-node? node) (null (fourth form)))
+        (let ((closure (second (gcall-node/args node))))
+          (when (closure-node? closure)
+            (setf (gethash name *inline-definitions*) (closure-node/fn closure)))))
+      node)))
+
+(defun inline-copy (fn nargs)
+  "Copy a small converted function for the existing immediate-lambda inliner.
+Freshen its bindings and exits, not free references. Decline nested functions
+and jump scopes rather than sharing mutable analysis state. Never expand macros twice."
+  (when (and fn *optimize* (inlinable? fn nargs))
+    (let ((copy (make-fn :name (fn/name fn) :parent *current-fn* :lambda-list (fn/lambda-list fn)
+                         :nreq (fn/nreq fn) :nopt (fn/nopt fn) :rest? (fn/rest? fn)))
+          (bindings nil) (budget 512))
+      (labels ((fresh (var)
+                 (let ((v (make-var (var/name var) (var/special var) copy (var/check var))))
+                   (push (cons var v) bindings)
+                   v))
+               (resolve (old) (or (cdr (assoc old bindings)) old))
+               (rewrite (node)
+                 (when (minusp (decf budget)) (return-from inline-copy nil))
+                 (case (node/kind node)
+                   ((:closure :tagbody :go) (return-from inline-copy nil))
+                   (:ref (make-ref-node (resolve (ref-node/var node))))
+                   (:set (make-set-node (resolve (set-node/var node)) (rewrite (set-node/value node))))
+                   (:bind (make-bind-node (mapcar #'fresh (bind-node/vars node))
+                                          (mapcar #'rewrite (bind-node/inits node))
+                                          (rewrite (bind-node/body node))))
+                   (:mvbind (make-mvbind-node (mapcar #'fresh (mvbind-node/vars node))
+                                              (rewrite (mvbind-node/form node))
+                                              (rewrite (mvbind-node/body node))))
+                   (:block (let* ((old (block-node/blk node)) (new (make-blk :name (blk/name old) :owner copy)))
+                             (push (cons old new) bindings)
+                             (make-block-node new (rewrite (block-node/body node)))))
+                   (:return (make-return-node (resolve (return-node/blk node)) (rewrite (return-node/value node))))
+                   (t (map-node #'rewrite node)))))
+        (setf (fn/body copy) (rewrite (fn/body fn)))
+        (make-closure-node copy)))))
+
+(defun local-function-ref (entry policy)
+  "Retain a requested call boundary even if this is the binding's only use."
+  (when (eq policy 'notinline) (setf (var/notinline (third entry)) t))
+  (make-ref-node (third entry)))
+
+(defun convert-local-call (entry args env)
+  "Apply the call site's policy to the specific lexical binding in ENTRY."
+  (let ((policy (inline-policy (second entry) env)))
+    (make-call-node (or (and (eq policy 'inline) (inline-copy (fourth entry) (length args)))
+                        (local-function-ref entry policy))
+                    (convert-arguments args env))))
 
 (defun convert-compound (form env)
   "Resolve the operator in a nonempty call. Lexical functions and macros take precedence over
 special converters, global macros, primitives and global calls."
   (let* ((op (car form))
-         (entry (lookup :fun op env)))
+         (entry (lookup :fun op env))
+         (special (gethash op *special-operators*)))
     (cond ((and entry (eq (first entry) :fun))
-           (make-call-node (make-ref-node (third entry)) (convert-arguments (cdr form) env)))
+           (convert-local-call entry (rest form) env))
           ((and entry (eq (first entry) :macro))
            (convert (expand-macro-form (third entry) form env) env))
-          ((gethash op *special-operators*)
-           (funcall (gethash op *special-operators*) form env))
+          ((and special (not (and (member op '(funcall values)) (eq (inline-policy op env) 'notinline))))
+           (funcall special form env))
           ((global-macro-function op)
            (convert (expand-macro-form (global-macro-function op) form env) env))
-          ((primitive? op (length (cdr form)))
-           (make-prim-node op (convert-arguments (cdr form) env)))
-          (t (let* ((expander (and *use-compiler-macros* (compiler-macro-function op)))
+          (t (convert-global-call form env)))))
+
+(defun convert-global-call (form env)
+  "NOTINLINE requires a late global lookup, even for primitives and compiler macros."
+  (let* ((op (first form)) (args (rest form)) (policy (inline-policy op env)))
+    (cond ((eq policy 'notinline) (make-gcall-node op (convert-arguments args env)))
+          ((primitive? op (length args)) (make-prim-node op (convert-arguments args env)))
+          (t (let* ((expander (and *use-compiler-macros* (compiler-macro-function op #-sbcl env)))
                     (expanded (if expander (funcall expander form env) form)))
                (if (eq expanded form)
-                   (make-gcall-node op (convert-arguments (cdr form) env))
+                   (let ((copy (and (eq policy 'inline) *inline-definitions*
+                                    (inline-copy (gethash op *inline-definitions*) (length args))))
+                         (nodes (convert-arguments args env)))
+                     (if copy (make-call-node copy nodes) (make-gcall-node op nodes)))
                    (convert expanded env)))))))
 
 ;;; ---- the special operators
@@ -558,7 +626,7 @@ for a lambda expression."
            (make-gfun-node (setf-function-symbol (second name))))
           (t (let ((entry (lookup :fun name env)))
                (if (and entry (eq (first entry) :fun))
-                   (make-ref-node (third entry))
+                   (local-function-ref entry (inline-policy name env))
                    (make-gfun-node name)))))))
 
 (defun setf-function-symbol (name)
@@ -585,7 +653,7 @@ converting the body."
     (let* ((definitions (second form))
            (vars (mapcar (lambda (d) (make-var (first d) nil *current-fn*)) definitions))
            (closures (mapcar (lambda (d) (convert-lambda (second d) (local-function-body (first d) (cddr d)) env (first d))) definitions))
-           (inner (append (mapcar (lambda (v) (list :fun (var/name v) v)) vars) env)))
+           (inner (append (mapcar (lambda (v c) (list :fun (var/name v) v (closure-node/fn c))) vars closures) env)))
       (make-bind-node vars closures
                       (convert-body body (bind-environment '() inner decls))))))
 
@@ -596,11 +664,15 @@ references resolve lexically."
     (let* ((definitions (second form))
            (vars (mapcar (lambda (d) (make-var (first d) nil *current-fn*)) definitions))
            (inner (append (mapcar (lambda (v) (list :fun (var/name v) v)) vars) env))
-           (closures (mapcar (lambda (d) (convert-lambda (second d) (local-function-body (first d) (cddr d)) inner (first d))) definitions)))
+           (scope (bind-environment nil inner
+                                    (remove-if-not (lambda (d) (and (consp d) (member (first d) '(inline notinline))))
+                                                   decls)))
+           (closures (mapcar (lambda (d) (convert-lambda (second d) (local-function-body (first d) (cddr d)) scope (first d))) definitions))
+           (body-env (append (mapcar (lambda (v c) (list :fun (var/name v) v (closure-node/fn c))) vars closures) env)))
       ;; each function is created in the scope of all of them; the variables are assigned once
       (make-bind-node vars (mapcar (lambda (v) (declare (ignore v)) +nil-node+) vars)
                       (make-seq-node (append (mapcar #'make-set-node vars closures)
-                                             (list (convert-body body (bind-environment '() inner decls)))))))))
+                                             (list (convert-body body (bind-environment nil body-env decls)))))))))
 
 (define-special macrolet (form env)
   "Build lexical macro expanders using the surrounding environment and convert the body with
@@ -636,9 +708,12 @@ computed callee and arguments separately."
     (cond ((null (cdr form))
            ;; (FUNCALL) is a call with too few arguments
            (convert '(error 'program-error) env))
-          ((and (consp f) (eq (car f) 'function) (symbolp (second f))
-                (not (lookup :fun (second f) env)))
-           (convert `(,(second f) ,@(cddr form)) env))
+          ((and (consp f) (eq (car f) 'function)
+                (or (symbolp (second f)) (and (consp (second f)) (eq (first (second f)) 'setf))))
+           (let ((entry (lookup :fun (second f) env)))
+             (cond ((null entry) (convert `(,(inline-name (second f)) ,@(cddr form)) env))
+                   ((eq (first entry) :fun) (convert-local-call entry (cddr form) env))
+                   (t (make-call-node (convert f env) (convert-arguments (cddr form) env))))))
           (t (make-call-node (convert f env) (convert-arguments (cddr form) env))))))
 
 (define-special lambda (form env)

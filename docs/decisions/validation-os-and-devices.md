@@ -5,6 +5,47 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- All listener checkpoints compressed (D149, 2026-12-20). CLC-QEMU
+  `sls-listener-checkpoint` passed 38 checks across four boots. The two
+  codec 1 records held 64,843,794 bytes in 22,101,227 and 378,345,842 bytes
+  in 125,031,484. Both resumed inside the saved evaluation, including the
+  CRC check on 300 MiB of repeated COFF data. On a disposable store the
+  rebuilt listener also resumed a pre-change raw checkpoint, preserved a
+  new checkpoint after an empty write failed, and booted cold for both
+  an unknown codec with a valid descriptor CRC and a damaged LZ stream.
+
+- Early zlib (D98, D141, 2026-12-20). CLC-QEMU `early-zlib` booted only
+  through `zlib.fasl`, compressed 8,192 bytes, closed libz and decompressed
+  with a fresh worker. `genesis-disk-listener` called both names in CL-USER;
+  `genesis-disk-image` reopened libz on an image-only disk without an initrd.
+  On the rebuilt Quicklisp listener disk alone, `zlib.fasl` loaded after
+  CFFI and before NT and the compiler. The first form returned `(32 T)`
+  for the compressed length and byte comparison. Both functions were native
+  and the worker used `/zlib`.
+
+- Ring-3 zlib (D141, 2026-12-20). All 16 `linux-library-cages` checks
+  passed on two QEMU CPUs. With SQLite selected, Alpine zlib 1.3.1
+  round-tripped 8,193 binary bytes and empty input, returned `Z_BUF_ERROR`
+  and `Z_DATA_ERROR`, and left zero GC errors and no net pool frames
+  after close. The listener loaded `/linux/zlib.lisp` from a read-only
+  VHDX, compressed 8,192 repeated bytes to 32 and restored them, then
+  decoded a Python zlib stream to `(0 255 128 0 65)`.
+
+- Ctrl-C in Lisp (2026-12-20). `ctrl-c-listener` on two CPUs interrupted
+  a busy listener over COM1, inspected the thread in `break`, continued
+  the computation, then observed a pending interrupt inside
+  `without-interrupts` before the debugger opened outside it. A worker
+  reading the console received the next break and resumed its read;
+  PS/2 Ctrl-C then reached the listener again. All 203 checks passed
+  across this test, `ctrl-c-spinning-program`, `interactive-shell`,
+  `job-control`, `genesis-disk-console`, `genesis-disk-listener`,
+  `usb-keyboard`, `genesis-disk-image` and `sls-listener-checkpoint`.
+
+- VT-d register writes (2026-12-20). All 16 `iommu` checks passed
+  with `(setf (%iommu-ref32 u offset) value)` expanding to `%iommu-set32`.
+  The setter lives in `macros.lisp` because `iommu.lisp` loads before
+  the target's setter registry.
+
 - Package prompt (2026-12-20). `genesis-disk-listener` and
   `genesis-disk-console` passed 78 checks. The listener showed `CL-USER>`,
   switched to `PT>` (shortest of three nicknames) and `CHATBOT>` (no

@@ -62,15 +62,20 @@ You load your own code in the listener: `compile-file` and `fasload` for native 
    1. the runtime's warm modules, `/boot/lists.fasl` through `/boot/fat.fasl`: the
       language, the system, threads, the network and the storage drivers (virtio-blk,
       NVMe, AHCI, StorVSC) and FAT32;
-   2. `/boot/zz-volume.fasl`, which finds the **boot volume**: the FAT32 volume that holds
+   2. `/boot/zz-volume.fasl`, which installs the initrd's zlib worker, musl and
+      `libz.so.1` as binary files under `/zlib/` on the in-memory volume. It then
+      finds the **boot volume**: the FAT32 volume that holds
       the next module with the length and CRC-32 the initrd expects. It mounts it
       read-only (`DJOS: mounted DEVICE ("DJOS", N MiB) at /boot-volume/, read-only: asked`,
       then `DJOS: boot volume at /boot-volume/`) and links and runs, in order, the files the
-      disk keeps there: the later runtime modules (`/boot-volume/boot/lfs.fasl` through
-      `/boot-volume/boot/processes.fasl`), the compiler (`/boot-volume/warm/compiler.fasl`, the stage-0
+      disk keeps there: the later runtime modules, the compiler
+      (`/boot-volume/warm/compiler.fasl`, the stage-0
       compiler built on the host) and, on the Quicklisp disk only, ASDF, UIOP and the
       Quicklisp client (`/boot-volume/boot/ql-NN-NAME.fasl`). The compiler's source is there
-      too, `/boot-volume/src/compiler.lisp`;
+      too, `/boot-volume/src/compiler.lisp`. Once the process loader and CFFI are
+      in place, `/boot-volume/boot/zlib.fasl` makes [compress and decompress](CFFI.md#compress-and-decompress-with-zlib)
+      callable before the NT and Win32 modules, compiler or Quicklisp load.
+      Only a call starts the ring-3 worker;
    3. `/boot/zz-listener.fasl`, which starts the listener.
 
    Each line `DJOS: fasloaded NAME, N bytes` is one module. A failure in genesis prints

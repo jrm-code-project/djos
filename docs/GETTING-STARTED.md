@@ -6,8 +6,8 @@ Hyper-V. [LOADING.md](LOADING.md) continues from here: how DJOS loads its runtim
 compiler, and how to compile and load your own Lisp programs.
 
 DJOS is a 64-bit x86-64 Lisp operating system. It boots as a UEFI application and
-runs Common Lisp compiled to machine code by its own compiler, CLC. No C or external
-assembler is involved. The design is specified in the other documents of this
+runs Common Lisp compiled to machine code by its own compiler, CLC. The kernel
+and compiler need no C or external assembler. The design is specified in the other documents of this
 directory; the [README](../README.md) lists them in reading order.
 
 ## 1. What you can boot
@@ -39,6 +39,9 @@ Most people start with the listener disk; the run scripts boot it by default.
 
   `run-tests.lisp` expects them at `D:/repositories/lap/` and
   `D:/repositories/djos/`; `build.lisp` and the run scripts work from any location.
+- **Clang**, **LLD** (`ld.lld`) and **curl** on PATH for the listener disk's
+  ring-3 zlib worker. The build assembles `programs/cffi-linux.S` against
+  Alpine's musl, without a Linux sysroot or a C build of zlib.
 - **QEMU** for the QEMU boots. On Windows the scripts expect it in
   `C:\Program Files\qemu\`, with the OVMF firmware QEMU ships
   (`share\edk2-x86_64-code.fd` and `share\edk2-i386-vars.fd`). On Linux and macOS,
@@ -64,8 +67,10 @@ This writes the three disks of section 1 under `build/genesis/`:
 | `build/genesis/djos-genesis-selfhost.img`, `.vhdx` | The self-host disk |
 
 The first build downloads the Quicklisp client named by `quicklisp.sexp` into
-`build/quicklisp/`, so it needs the internet once, and cross-compiles it with ASDF for
-the Quicklisp disk.
+`build/quicklisp/` and the pinned Alpine minirootfs into `build/alpine/`, so
+it needs the internet once. The listener disk includes musl and `libz.so.1`
+for [compression and decompression](CFFI.md#compress-and-decompress-with-zlib)
+from the first prompt. No extra disk is needed for zlib.
 
 You rarely need to run the build by hand. The run scripts build when their disk is
 missing, and `-Build` (`--build` in `run-qemu.sh`) rebuilds first. Rebuild after you
@@ -73,7 +78,7 @@ change any source: the scripts don't check whether a disk is stale.
 
 ### The data disk
 
-For stock Linux SQLite, OpenSSL and zlib, [CFFI.md](CFFI.md) describes the
+For stock Linux SQLite and OpenSSL, [CFFI.md](CFFI.md) describes the
 optional `make-linux-library-disk.lisp` build and how to attach its `/linux/`
 volume in place of the normal data disk.
 
@@ -287,7 +292,12 @@ cleanups. They require a live compiled frame inside the listener. Raw frames
 and code built before frame transfers were supported can still appear in `:b`;
 recompile older functions to enable these commands.
 
-`(break)` enters the debugger with a `CONTINUE` restart.
+`(break)` enters the debugger with a `CONTINUE` restart. **Ctrl-C** does
+the same in the Lisp thread that owns the keyboard, even during a busy
+computation. If interrupts are masked, the break waits until delivery is
+safe. Choose `CONTINUE` to resume, or `ABORT` to return to the listener
+when that restart is available. While a program owns the terminal, its
+terminal settings apply instead (normally `SIGINT` to the foreground group).
 
 **Files on the data disk.** The listener mounts the data disk's FAT32 volume at `/data/`
 when it starts and unmounts it at `(quit)` (DECISIONS.md D50). The disk is the one

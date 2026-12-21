@@ -349,6 +349,7 @@ the accessing form."
   (simple-setter nth (n x) v `(progn (rplaca (nthcdr ,n ,x) ,v) ,v))
   (simple-setter svref (x i) v `(%svset ,x ,i ,v))
   (simple-setter %object-ref (x i) v `(%object-set ,x ,i ,v))
+  (simple-setter %iommu-ref32 (u offset) value `(%iommu-set32 ,u ,offset ,value))
   (simple-setter schar (s i) v `(%set-schar ,s ,i ,v))
   (simple-setter symbol-value (s) v `(set ,s ,v))
   (simple-setter symbol-function (s) v `(set-symbol-function ,s ,v))

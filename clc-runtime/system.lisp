@@ -141,6 +141,14 @@ time any Lisp code does."
   (store-file (file-key filespec) bytes)
   (parse-namestring (file-key filespec)))
 
+(defun install-initrd-binaries (names)
+  "Copy the named initrd files to the memory volume as octets, without loading any later FASLs."
+  (let ((files (initrd-files)))
+    (dolist (name names)
+      (destructuring-bind (key address length)
+          (or (assoc name files :test #'string=) (error "Missing initrd file ~A" name))
+        (write-file-bytes key (%memory-bytes address length))))))
+
 (defvar *genesis-modules* 0
   "In a genesis boot (genesis.lisp), the address of the DMA table of the modules genesis loaded: word
 0 the count, then the data address of each; otherwise 0.")
@@ -788,6 +796,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
           (funcall 'network-start))
       (error (e) (format t "~&DJOS: network: ~A~%" e))))
   (setq *listener-frame* (cons (%frame-pointer) (%thread-block-address)))
+  (start-console-monitor)
   (%mem-set64 #.(djos-constants:boot-stamp-address :listener-ready) (read-tsc))
   (when *listener-continuation* (funcall 'resume-listener))
   (format t "~&DJOS listener: ~A ~A; (quit) leaves.~%" (lisp-implementation-type) (lisp-implementation-version))
@@ -816,6 +825,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
               (fresh-line)
               (write-string ";; back in the listener")))
           (next))))
+    (stop-console-monitor)
     (setq *listener-frame* nil)
     (fresh-line)
     (cond ((fboundp 'store-shutdown!) (funcall 'store-shutdown!))
@@ -850,6 +860,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*hv-keyboard-rings*) (*vmouse-channel*) (*hv-util-started*) (*vmbus-state* . :unknown) (*keyboard-routed*)
     (*console-line*) (*console-line-ending*) (*console-history*) (*console-vector* . 0) (*console-event-flag*)
     (*keystate*) (*scancode-prefix* . 0) (*kernel-input-event-queue*) (*input-bytes*)
+    (*keyboard-owner*) (*console-monitor*) (*uart-buffer*) (*uart-head* . 0) (*uart-tail* . 0)
     (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*iommu*) (*intx-vectors*)
     (*interface*) (*netvsc-nic*) (*block-devices* . :unknown) (*volumes*) (*lfs-mounts*) (*ntfs-mounts*) (*mounts*)
     (*wake-words*) (*regions*) (*region-next* . :unknown) (*region-free*) (*mapped-files*) (*store-base*) (*store*) (*sls*) (*framebuffer*) (*processes*) (*open-files*) (*code-names*)

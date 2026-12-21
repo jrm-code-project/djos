@@ -29,12 +29,16 @@
                                   (error "Unknown foreign library ~S" designator)))
         (t (namestring designator))))
 
+(defun find-foreign-cage (library)
+  "Return the current boot's live handle for LIBRARY, or NIL if not loaded."
+  (if (cffi-cage? library)
+      (and (member library *foreign-cages*) library)
+      (and library (find (foreign-library-path library) *foreign-cages*
+                         :key #'cffi-cage/library-name :test #'string=))))
+
 (defun foreign-cage (&optional (library *foreign-library*))
   "Resolve a live library, rejecting handles saved before a reboot."
-  (or (if (cffi-cage? library)
-          (and (member library *foreign-cages*) library)
-          (and library (find (foreign-library-path library) *foreign-cages*
-                             :key #'cffi-cage/library-name :test #'string=)))
+  (or (find-foreign-cage library)
       (error "Foreign library not loaded")))
 
 (defun load-foreign-library (library &key linux-root writable-data)
@@ -47,7 +51,7 @@
      *cage-registry-lock*
      (lambda ()
        (setq *foreign-library*
-             (or (let ((old (find path *foreign-cages* :test #'string= :key #'cffi-cage/library-name)))
+             (or (let ((old (find-foreign-cage path)))
                    (when old
                      (unless (and (equal root (cage-linux-root old))
                                   (eq (not writable-data) (not (cage-writable-data? old))))

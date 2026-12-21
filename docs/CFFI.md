@@ -6,6 +6,37 @@ Pass `:linux-root` to use a distribution's dynamic linker and libc, or
 omit it for the smaller freestanding loader. Neither mode requires a
 Linux kernel. This is not a drop-in replacement for upstream CFFI.
 
+## Compress and decompress with zlib
+
+The standard listener disk includes zlib. At the first `CL-USER>` prompt,
+with **no** Linux disk, `load` or `use-foreign-library`:
+
+```lisp
+(let* ((bytes (make-array 8192 :element-type '(unsigned-byte 8) :initial-element 65))
+       (packed (compress bytes)))
+  (list (length packed)
+        (equalp bytes (decompress packed (length bytes))))) ; (32 T)
+(djos-zlib:version)                                         ; "1.3.1"
+```
+
+Other packages can call `djos-zlib:compress` and `djos-zlib:decompress`.
+`djos-zlib:uncompress` is a synonym for `decompress`. Both operations take
+non-displaced octet vectors and return just the bytes written. `compress`
+asks `compressBound` for space. `decompress` requires an output limit; it
+does not grow the buffer or trust the stream to size it. Input, output and
+the length slot share the 64 MiB transfer window. Catch `djos-zlib:zlib-error`
+and read `djos-zlib:get-status` for zlib's signed result, e.g. `-5` for
+insufficient space or `-3` for invalid data.
+
+The [native bindings](../clc-runtime/zlib.lisp) load immediately after CFFI,
+before NT, the compiler and Quicklisp. The first call starts a ring-3
+worker under `/zlib`, using the initrd's musl and `libz.so.1`. It does
+not change the caller's default foreign library. Subsequent calls reuse
+the worker. `(cffi:close-foreign-library 'djos-zlib:libz)` releases it;
+the next call can start a fresh one. To use the optional Linux disk's
+copy instead, close the bundled worker first if running, then call
+`(cffi:use-foreign-library djos-zlib:libz :linux-root "/linux")`.
+
 ## Try stock Linux libraries
 
 From the repository root on Windows, with the normal DJOS prerequisites

@@ -75,7 +75,7 @@ if ! [ "$cpus" -ge 6 ]; then cpus=6; fi
 set -- -machine q35 -m "${MEMORY:-16384}" -smp "$cpus" -no-reboot -rtc base=localtime \
     -drive "if=pflash,format=raw,readonly=on,file=$OVMF" \
     -drive "file=$image,format=raw" \
-    -serial stdio -accel "${DJOS_QEMU_ACCEL:-tcg}" \
+    -chardev stdio,id=console,signal=off -serial chardev:console -accel "${DJOS_QEMU_ACCEL:-tcg}" \
     -netdev "$netdev" -device virtio-net-pci,netdev=net0,disable-legacy=on
 if [ -n "$data" ]; then
     case "$data" in /*) ;; *) data="$(pwd)/$data" ;; esac

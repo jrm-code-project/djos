@@ -24,6 +24,11 @@ binaries from a pinned distribution).")
     :sha256 "6bc2cde3930ad088b3bb46fa45279e96d25bc3810f209850ecbe4722711874f9")
   "Ubuntu's base root file system, whose glibc programs and libraries the tests run.")
 
+(defun publish-rootfs-file (partial path)
+  "Publish a complete cache entry, allowing another QEMU shard to finish first."
+  (handler-case (unless (probe-file path) (rename-file partial path))
+    (file-error (e) (unless (probe-file path) (error e)))))
+
 (defun rootfs-tarball (pin)
   "The pinned root file system PIN, gunzipped: build/NAME/VERSION/rootfs.tar (made once from the
 tarball fetched with the host's curl, which is checked against its size and SHA-256)."
@@ -33,17 +38,20 @@ tarball fetched with the host's curl, which is checked against its size and SHA-
     (unless (probe-file tar)
       (ensure-directories-exist gz)
       (unless (probe-file gz)
-        (uiop:run-program (list "curl" "-sSfL" "--max-time" "300" "-o" (uiop:native-namestring gz)
-                                (getf pin :url))
-                          :error-output t))
+        (uiop:with-temporary-file (:directory directory :pathname partial :type "gz")
+          (uiop:run-program (list "curl" "-sSfL" "--max-time" "300" "-o" (uiop:native-namestring partial)
+                                  (getf pin :url))
+                            :error-output t)
+          (publish-rootfs-file partial gz)))
       (let* ((bytes (read-octets-file gz)) (sha (sha256-hex bytes)))
         (unless (and (= (length bytes) (getf pin :size)) (string= sha (getf pin :sha256)))
           (delete-file gz)
           (error "~A is ~D bytes with SHA-256 ~A; the pin says ~D and ~A."
                  gz (length bytes) sha (getf pin :size) (getf pin :sha256))))
-      (let ((partial (merge-pathnames "rootfs.tar.partial" directory)))
+      (uiop:with-temporary-file (:directory directory :pathname partial :type "tar")
+        (delete-file partial)
         (uiop:symbol-call "QL-GUNZIPPER" "GUNZIP" gz partial)
-        (rename-file partial tar)))
+        (publish-rootfs-file partial tar)))
     tar))
 
 (defun tar-string (octets start end)
@@ -299,25 +307,30 @@ fills it again.  The frame pool's use comes back after each run but for the cach
            (is (not (search "DJOS lacks system call" output))))
       (ignore-errors (delete-file disk)))))
 
-(defun linux-library-helper (dir interpreter libc-bytes)
+(defun linux-library-helper (interpreter libc-bytes)
   "Build the RPC executable against the pinned distribution's own libc, without host headers."
-  (let ((libc (merge-pathnames "cffi-libc.so" dir))
-        (obj (merge-pathnames "cffi-linux.o" dir))
-        (helper (merge-pathnames "djos-cffi" dir)))
+  ;; Listener disks build concurrently in different QEMU shards.
+  (uiop:with-temporary-file (:pathname libc :type "so")
     (write-octets-file libc libc-bytes)
-    (uiop:run-program (list "clang" "--target=x86_64-linux-gnu" "-c"
-                            (uiop:native-namestring (asdf:system-relative-pathname "djos-clc" "programs/cffi-linux.S"))
-                            "-o" (uiop:native-namestring obj)) :error-output t)
-    (uiop:run-program (list #+win32 "ld.lld.exe" #-win32 "ld.lld" "-pie" "-z" "now"
-                            "--dynamic-linker" interpreter
-                            "-o" (uiop:native-namestring helper) (uiop:native-namestring obj)
-                            (uiop:native-namestring libc)) :error-output t)
-    (cons "bin/djos-cffi" (file-octets helper))))
+    (uiop:with-temporary-file (:pathname obj :type "o")
+      (uiop:run-program (list "clang" "--target=x86_64-linux-gnu" "-c"
+                              (uiop:native-namestring (djos-build-file "programs/cffi-linux.S"))
+                              "-o" (uiop:native-namestring obj)) :error-output t)
+      (uiop:with-temporary-file (:pathname helper)
+        (uiop:run-program (list #+win32 "ld.lld.exe" #-win32 "ld.lld" "-pie" "-z" "now"
+                                "--dynamic-linker" interpreter
+                                "-o" (uiop:native-namestring helper) (uiop:native-namestring obj)
+                                (uiop:native-namestring libc)) :error-output t)
+        (cons "bin/djos-cffi" (file-octets helper))))))
+
+(defun zlib-worker-files ()
+  "The complete, read-only Linux root needed by libz, independent of SQLite and OpenSSL."
+  (let ((files (rootfs-files *alpine-rootfs* '("lib/ld-musl-x86_64.so.1" "usr/lib/libz.so.1"))))
+    (cons (linux-library-helper "/lib/ld-musl-x86_64.so.1" (cdar files)) files)))
 
 (defun linux-library-files ()
   "The musl worker and stock distribution files, including the pinned v3.21 SQLite package."
-  (let* ((files (rootfs-files *alpine-rootfs* '("lib/ld-musl-x86_64.so.1" "usr/lib/libcrypto.so.3"
-                                                "usr/lib/libssl.so.3" "usr/lib/libz.so.1"
+  (let* ((files (rootfs-files *alpine-rootfs* '("usr/lib/libcrypto.so.3" "usr/lib/libssl.so.3"
                                                 "etc/ssl/certs/ca-certificates.crt")))
          (dir (djos-build-file "build/alpine/3.21.3/"))
          (apk (merge-pathnames "sqlite-libs-3.48.0-r4.apk" dir))
@@ -331,9 +344,9 @@ fills it again.  The frame pool's use comes back after each run but for the cach
       (error "Unexpected Alpine SQLite package checksum"))
     (uiop:run-program (list "tar" "-xf" (uiop:native-namestring apk) "-C" (uiop:native-namestring dir)
                             "usr/lib/libsqlite3.so.0.8.6") :error-output t)
-    (list* (linux-library-helper dir "/lib/ld-musl-x86_64.so.1" (cdar files))
+    (list* (cons "zlib.lisp" (file-octets (djos-build-file "clc-runtime/zlib.lisp")))
            (cons "data/seed" #(0))
-           (cons "usr/lib/libsqlite3.so.0" (file-octets sql)) files)))
+           (cons "usr/lib/libsqlite3.so.0" (file-octets sql)) (append (zlib-worker-files) files))))
 
 (defun library-script-output (files script)
   "Read the script in the guest where CFFI is defined, not in the host's packages."
@@ -350,7 +363,8 @@ fills it again.  The frame pool's use comes back after each run but for the cach
   (let* ((script (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" "programs/cffi-linux-test.lisp")))
          (files (cons (cons "usr/lib/fixture.so" (cffi-test-library "gnu")) (linux-library-files)))
          (output (library-script-output files script)))
-    (dolist (line '("DSO MISSING T" "DSO HANDLE #<" "DSO ZLIB 3421780262" "DSO SQL 42"
+    (dolist (line '("DSO MISSING T" "DSO HANDLE #<" "DSO ZLIB 3421780262 1.3.1"
+                    "DSO ZLIB ROUNDTRIP T T" "DSO ZLIB ERRORS -5 -3" "DSO SQL 42"
                     "DSO DENIED T" "DSO DISK 73" "DSO BUSY 5"
                     "DSO OVERLAP 11 10" "DSO TLS T" "DSO SHA T" "DSO RANDOM T"
                     "DSO SSL T" "DSO FAULT 6" "DSO END 0 0"))
@@ -360,8 +374,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
   "Use the same RPC source with Ubuntu's versioned glibc and unmodified libssl."
   (let* ((files (rootfs-files *ubuntu-rootfs* '("usr/lib/x86_64-linux-gnu/libc.so.6" "lib64/ld-linux-x86-64.so.2"
                                                 "usr/lib/x86_64-linux-gnu/libssl.so.3" "usr/lib/x86_64-linux-gnu/libcrypto.so.3")))
-         (helper (linux-library-helper (djos-build-file "build/ubuntu/24.04.3/")
-                                       "/lib64/ld-linux-x86-64.so.2" (cdar files)))
+         (helper (linux-library-helper "/lib64/ld-linux-x86-64.so.2" (cdar files)))
          (output (library-script-output
                   (cons helper files)
                   "(cffi:load-foreign-library \"libssl.so.3\" :linux-root \"/djos\")

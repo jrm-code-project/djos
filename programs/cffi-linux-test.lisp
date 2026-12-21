@@ -8,14 +8,33 @@
 (format t "~&DSO MISSING ~S~%"
         (handler-case (progn (cffi:load-foreign-library "missing.so" :linux-root "/djos") nil)
           (error () t)))
-(format t "DSO HANDLE ~S~%" (cffi:load-foreign-library "libz.so.1" :linux-root "/djos"))
+(format t "DSO HANDLE ~S~%" (cffi:use-foreign-library djos-zlib:libz :linux-root "/djos"))
 (assert (null (ignore-errors (cffi:foreign-funcall "missing_symbol" :int))))
-(format t "~&DSO ZLIB ~D~%" (cffi:foreign-funcall "crc32" :unsigned-long 0 :string "123456789"
-                                                 :unsigned-int 9 :unsigned-long))
-(cffi:close-foreign-library "libz.so.1")
+(format t "~&DSO ZLIB ~D ~A~%" (cffi:foreign-funcall "crc32" :unsigned-long 0 :string "123456789"
+                                                    :unsigned-int 9 :unsigned-long)
+        (djos-zlib:version))
+
+(defun zlib-status (bytes capacity)
+  (handler-case (progn (djos-zlib:uncompress bytes capacity) 0)
+    (djos-zlib:zlib-error (e) (djos-zlib:get-status e))))
 
 (cffi:define-foreign-library sqlite (:djos "libsqlite3.so.0"))
 (cffi:use-foreign-library sqlite :linux-root "/djos")
+;; SQLite is now the default. The zlib bindings must still use libz's address space.
+(unwind-protect
+     (let ((bytes (make-array 8193 :element-type '(unsigned-byte 8) :initial-element 0))
+           (empty (make-array 0 :element-type '(unsigned-byte 8))))
+       (setf (aref bytes 4095) 255 (aref bytes 4096) 128 (aref bytes 8192) 42)
+       (let ((packed (djos-zlib:compress bytes)))
+         (format t "DSO ZLIB ROUNDTRIP ~S ~S~%"
+                 (and (< 0 (length packed) (length bytes))
+                      (equalp bytes (djos-zlib:uncompress packed 9000)))
+                 (equalp empty (djos-zlib:uncompress (djos-zlib:compress empty) 0)))
+         (let ((short (zlib-status packed 1)))
+           (setf (aref packed 0) 0)
+           (format t "DSO ZLIB ERRORS ~D ~D~%" short (zlib-status packed (length bytes))))))
+  (cffi:close-foreign-library 'djos-zlib:libz))
+
 (cffi:defcfun ("sqlite3_open" sql-open) :int (path :string) (handle :pointer))
 (cffi:with-foreign-pointer (slot 8)
   (assert (zerop (sql-open ":memory:" slot)))

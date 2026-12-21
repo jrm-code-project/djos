@@ -681,13 +681,15 @@ can introduce a RETURN-FROM without mentioning NAME at the call site."
   (do ((x x (cdr x))) ((atom x) (null x))))
 
 (defun proclaim (spec)
-  "Validate a global declaration specifier and mark proclaimed special variables."
+  "Validate global declarations and record special variables and function inlining policy."
   ;; a declaration specifier is a proper list headed by a symbol (or a type specifier)
   (unless (and (consp spec) (proper-list? spec)
                (or (not (member (car spec) '(type ftype))) (consp (cdr spec))))
     (error 'type-error :datum spec :expected-type '(cons t list)))
-  (when (and (consp spec) (eq (car spec) 'special))
-    (dolist (name (cdr spec)) (proclaim-special name)))
+  (case (first spec)
+    (special (dolist (name (rest spec)) (proclaim-special name)))
+    ((inline notinline)
+     (dolist (name (rest spec)) (setf (get (function-name-symbol name) 'inline-policy) (first spec)))))
   nil)
 
 ;;; ---- COMPILE

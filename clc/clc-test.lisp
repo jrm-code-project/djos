@@ -641,6 +641,58 @@ must tail-forward through both NEXT forms and the refreshed GF discriminator."
     (dolist (count '(1000001 300001 300003))
       (is (search (format nil "DEPTH (:DONE NIL) ~D" count) output) "~A" output))))
 
+(test inline-declarations
+  "Calls compiled INLINE retain the original body; NOTINLINE observes the replacement."
+  (let* ((djos-clc::*verify-ir* t)
+         (output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (declaim (inline inline-probe))
+             (defun below-zero (x) (minusp x))
+             (defun inline-probe (x &optional (y 1))
+               (when (below-zero x) (return-from inline-probe (values 0 y)))
+               (values (+ x y) x))
+             (defun early-probe (x) (inline-probe x))
+             (eval-when (:compile-toplevel) (proclaim '(notinline inline-probe)))
+             (defun proclaimed-probe (x) (inline-probe x))
+             (eval-when (:compile-toplevel) (proclaim '(inline inline-probe)))
+             (defun restored-probe (x) (inline-probe x))
+             (declaim (notinline inline-probe))
+             (defun late-probe (x) (inline-probe x))
+             (defun mixed-probe ()
+               (declare (inline inline-probe))
+               (let ((n 0))
+                 (flet ((below-zero (x) (declare (ignore x)) t))
+                   (list (multiple-value-list (inline-probe (incf n) (incf n)))
+                         (multiple-value-list (funcall #'inline-probe -1 7))
+                         (locally (declare (notinline inline-probe)) (inline-probe n))
+                         n))))
+             (defun inline-probe (x &optional y) (declare (ignore y)) (+ 100 x))
+             (format t "~&PROCLAIM ~D ~D~%" (proclaimed-probe 1) (restored-probe 1))
+             (declaim (inline countdown))
+             (defun countdown (n) (if (zerop n) :done (countdown (1- n))))
+             (format t "~&RECURSIVE ~S ~S~%" (countdown 10000)
+                     (labels ((down (n) (if (zerop n) :done (down (1- n)))))
+                       (declare (inline down))
+                       (down 10000)))
+             (declaim (inline (setf inline-cell)))
+             (defun (setf inline-cell) (value cell) (setf (car cell) value))
+             (defun early-store (x) (funcall #'(setf inline-cell) 42 x))
+             (defun (setf inline-cell) (value cell) (declare (ignore value cell)) :changed)
+             (format t "~&SETTER ~S~%" (early-store (list nil)))
+             (format t "~&INLINE ~S ~S ~S~%" (multiple-value-list (early-probe 4))
+                     (late-probe 4) (mixed-probe))
+             (format t "~&LOCAL ~S~%"
+                     (let ((n 3))
+                       (flet ((bump (x) (incf n x)))
+                         (declare (inline bump))
+                         (list (bump 2) (bump 4) (locally (declare (notinline bump)) (bump 1)) n))))))))
+    (is (search "INLINE (5 4) 104 ((3 1) (0 7) 102 2)" output) "~A" output)
+    (is (search "SETTER 42" output))
+    (is (search "PROCLAIM 101 2" output))
+    (is (search "RECURSIVE :DONE :DONE" output))
+    (is (search "LOCAL (5 9 10 10)" output))))
+
 (test compiler-let
   "Compile under nested, parallel dynamic bindings without emitting them."
   (let ((output
@@ -5804,6 +5856,28 @@ and reachable block exits.  A variable assigned by a closure must remain boxed."
   "Return true if KIND occurs by EQ anywhere in the cons tree SEXP.  This checks for
 surviving IR markers without depending on generated names or surrounding tree shape."
   (or (eq sexp kind) (and (consp sexp) (or (ir-contains? (car sexp) kind) (ir-contains? (cdr sexp) kind)))))
+
+(test optimizer-inline-policy
+  "Check call boundaries and declaration shadowing directly in optimized IR."
+  (is (ir-contains? (optimized-sexp '(flet ((h (x) (f x))) (declare (notinline h)) (h 1))) :call))
+  (is (ir-contains? (optimized-sexp '(labels ((h (x) (f x))) (declare (notinline h)) (funcall #'h 1))) :call))
+  (is (not (ir-contains? (optimized-sexp '(flet ((h (x) (f x))) (declare (inline h)) (h 1) (funcall #'h 2))) :call)))
+  (is (not (ir-contains? (optimized-sexp '(labels ((h (x) (f x))) (declare (inline h)) (h 1) (h 2))) :call)))
+  (is (not (ir-contains? (optimized-sexp '(locally (declare (notinline h)) (flet ((h () 1)) (h)))) :call)))
+  (is (equal '(:gcall car ((:gref x))) (optimized-sexp '(locally (declare (notinline car)) (car x)))))
+  (is (ir-contains? (optimized-sexp '(locally (declare (notinline car))
+                                       (locally (declare (inline car)) (car x)))) :prim))
+  (let ((djos-clc::*use-compiler-macros* t))
+    (unwind-protect
+         (progn
+           (setf (compiler-macro-function 'inline-cm-probe)
+                 (lambda (form env) (declare (ignore form env)) 42))
+           (is (equal '(:const 42) (optimized-sexp '(inline-cm-probe))))
+           (is (equal '(:gcall inline-cm-probe ())
+                      (optimized-sexp '(locally (declare (notinline inline-cm-probe)) (inline-cm-probe)))))
+           (is (null (djos-clc::host-compiler-macro-function
+                      'inline-cm-probe (djos-clc::bind-environment nil nil '((notinline inline-cm-probe)))))))
+      (setf (compiler-macro-function 'inline-cm-probe) nil))))
 
 (test optimizer-inlines
   "Check argument evaluation, optional defaults, rest lists and local exits after inlining

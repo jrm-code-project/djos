@@ -129,6 +129,41 @@ the target source."
 lexical variable bindings take precedence.")
 (defvar *specials* (make-hash-table :test #'eq)
   "Set of globally special names known to CLC, including proclamations from earlier compilation units.")
+(defvar *inline-policies* nil "Function declarations in source order in the current compilation unit.")
+(defvar *inline-definitions* nil "Converted definitions available to subsequent calls in this unit.")
+
+(defun inline-name (name)
+  "Use the same key for a SETF function name and its backing function cell."
+  (if (and (consp name) (eq (first name) 'setf)) (setf-function-symbol (second name)) name))
+
+(defun djos-system::note-inline-policy (spec)
+  "Apply a top-level INLINE or NOTINLINE declaration to subsequent forms."
+  (dolist (name (rest spec))
+    (setf (gethash (inline-name name) *inline-policies*) (first spec))))
+
+(defun host-proclaim (spec)
+  "Keep compile-time inlining directives in CLC, not in the cross-compiler's host Lisp."
+  (if (and *inline-policies* (consp spec) (member (first spec) '(inline notinline)))
+      (djos-system::note-inline-policy spec)
+      (proclaim spec)))
+
+(defun inline-policy (name env)
+  "Look up the innermost declaration, stopping at a fresh local function binding."
+  (let ((key (inline-name name)))
+    (let next ((entries env))
+      (if (endp entries)
+          (or (and *inline-policies* (gethash key *inline-policies*))
+              #-sbcl (get key 'djos-system::inline-policy))
+          (let ((entry (first entries)))
+            (case (first entry)
+              (:declarations
+               (or (some (lambda (spec)
+                           (and (consp spec) (member (first spec) '(inline notinline))
+                                (member key (rest spec) :key #'inline-name) (first spec)))
+                         (third entry))
+                   (next (rest entries))))
+              ((:fun :macro) (unless (equal name (second entry)) (next (rest entries))))
+              (t (next (rest entries)))))))))
 (defvar *constants* (make-hash-table :test #'eq)
   "Map DEFCONSTANT names to their compile-time values. Test for presence independently of a NIL value.")
 (defvar *setf-functions* (make-hash-table :test #'equal)
@@ -425,10 +460,14 @@ environment."
   "Use the host's global constant test for FORM when a compile-time helper supplies a CLC
 environment."
   (declare (ignore env)) (constantp form))
+(defun compiler-macro-visible? (name env)
+  "Only an unshadowed global call without NOTINLINE may use its compiler macro."
+  (not (or (lookup :fun name env) (eq (inline-policy name env) 'notinline))))
+
 (defun host-compiler-macro-function (name &optional env)
-  "Look up NAME's global compiler macro on the host, ignoring the optional CLC lexical
-environment."
-  (declare (ignore env)) (compiler-macro-function name))
+  "Hide compiler macros for shadowed and explicitly out-of-line calls."
+  (when (compiler-macro-visible? name env)
+    (compiler-macro-function name)))
 
 (defparameter *host-environment-functions*
   '((macroexpand . host-macroexpand) (macroexpand-1 . host-macroexpand-1)
@@ -436,7 +475,8 @@ environment."
     (upgraded-array-element-type . host-upgraded-array-element-type)
     (upgraded-complex-part-type . host-upgraded-complex-part-type)
     (typep . host-type?) (subtypep . host-subtype?) (constantp . host-constant?)
-    (compiler-macro-function . host-compiler-macro-function))
+    (compiler-macro-function . host-compiler-macro-function)
+    (proclaim . host-proclaim))
   "CL functions that take a lexical environment: code the host evaluates calls CLC's versions,
 since the environments it receives are CLC's.")
 
@@ -491,7 +531,7 @@ enclosing expansion is target-only."
   "Convert FORM in ENV and enqueue its initialization code unless the current pass is processing
 host-only definitions."
   (unless (eq *toplevel-mode* :host-only)
-    (add-toplevel-node (convert form env))))
+    (add-toplevel-node (convert-toplevel form env))))
 
 (defun standard-macro-form? (form)
   "True if FORM's operator is a macro of the COMMON-LISP package (not a special operator)."
@@ -541,19 +581,23 @@ forms."
              (lambda (forms inner)
                (dolist (f forms) (process-toplevel f inner compile-time-too)))))
           ((eq (car form) 'locally)
-           (add-code-node form env))
+           (multiple-value-bind (decls body) (parse-body (cdr form))
+             (let ((inner (bind-environment nil env decls)))
+               (dolist (f body) (process-toplevel f inner compile-time-too)))))
           ((eq (car form) (sys "TARGET-CODE"))
            (add-code-node form env))
           ((eq (car form) 'macrolet)
            (let ((inner (append (mapcar (lambda (d) (list :macro (first d) (macro-lambda (second d) (cddr d) (first d) env)))
                                         (second form))
                                 env)))
-             (dolist (f (nth-value 1 (parse-body (cddr form))))
-               (process-toplevel f inner compile-time-too))))
+             (multiple-value-bind (decls body) (parse-body (cddr form))
+               (let ((scope (bind-environment nil inner decls)))
+                 (dolist (f body) (process-toplevel f scope compile-time-too))))))
           ((eq (car form) 'symbol-macrolet)
            (let ((inner (append (mapcar (lambda (d) (list :symbol-macro (first d) (second d))) (second form)) env)))
-             (dolist (f (nth-value 1 (parse-body (cddr form))))
-               (process-toplevel f inner compile-time-too))))
+             (multiple-value-bind (decls body) (parse-body (cddr form))
+               (let ((scope (bind-environment nil inner decls)))
+                 (dolist (f body) (process-toplevel f scope compile-time-too))))))
           ((eq (car form) 'eval-when)
            (let* ((situations (second form))
                   (ct (or (member :compile-toplevel situations) (member 'compile situations)))
@@ -732,15 +776,17 @@ value cell and constant flag at load time."
           ',name))
 
 (define-builtin-macro declaim (&rest specs)
-  "Extract global SPECIAL declarations from SPECS for later name resolution during compilation."
+  "Apply SPECIAL and function inlining policies at compile time and when loaded."
   `(progn (eval-when (:compile-toplevel)
             ,@(mapcan (lambda (spec)
-                        (when (and (consp spec) (eq (car spec) 'special))
-                          (mapcar (lambda (n) `(,(sys "NOTE-SPECIAL") ',n)) (cdr spec))))
+                        (case (car spec)
+                          (special (mapcar (lambda (n) `(,(sys "NOTE-SPECIAL") ',n)) (cdr spec)))
+                          ((inline notinline) `((,(sys "NOTE-INLINE-POLICY") ',spec)))))
                       specs))
           ,@(mapcan (lambda (spec)
-                      (when (and (consp spec) (eq (car spec) 'special))
-                        (mapcar (lambda (n) `(,(sys "PROCLAIM-SPECIAL") ',n)) (cdr spec))))
+                      (case (car spec)
+                        (special (mapcar (lambda (n) `(,(sys "PROCLAIM-SPECIAL") ',n)) (cdr spec)))
+                        ((inline notinline) `((proclaim ',spec)))))
                     specs)
           nil))
 

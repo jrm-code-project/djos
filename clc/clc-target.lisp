@@ -7,6 +7,8 @@
 
 (in-package "DJOS-CLC")
 
+(setq djos-system::*compiler-macro-visible?* #'compiler-macro-visible?)
+
 ;;; The runtime's macros receive CLC's environments as &ENVIRONMENT (eval.lisp, foreign
 ;;; environments): CLC answers for its local macros and symbol macros, and for the macros it noted.
 (setq djos-system::*foreign-environment-macro*

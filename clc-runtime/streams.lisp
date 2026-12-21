@@ -143,8 +143,25 @@ SCANCODE-FEED (xhci.lisp's USB-INPUT-POLL once USB-START has found a controller,
 (defvar *input-bytes* '()
   "The bytes of the key event INPUT-POLL has begun to give, an escape sequence's rest (boot state).")
 
+(defvar *keyboard-owner* nil
+  "The Lisp thread controlling console input, unless a foreground program owns the terminal.")
+
+(defun console-reader? ()
+  "Only the current Lisp owner may consume input, and never while a tty has it."
+  (and (or (null *keyboard-owner*) (eq *keyboard-owner* (current-thread)))
+       (not (and (fboundp 'console-held?) (funcall 'console-held?)))))
+
+(defun arm-console-input ()
+  "Clear the Hyper-V keyboard event flag before the hardware poller samples its vector."
+  (let ((flag *console-event-flag*))
+    (when flag (%mem-set32 (car flag) (logand (%mem-ref32 (car flag)) (lognot (cdr flag)))))))
+
 (defun key-event-enqueue (event)
   "Adds the key event EVENT to the queue; true unless it is full."
+  (when (and *keyboard-owner* (or (key-event-ctrl? event) (eql (key-event-code event) (code-char 3)))
+             (equal (key-event->vt100-bytes event) '(3))
+             (keyboard-interrupt))
+    (return-from key-event-enqueue t))
   (do () ((eql (%swap-car-fixnum *input-event-lock* 1) 0)))
   (let ((room (< (length *kernel-input-event-queue*) +key-event-queue-limit+)))
     (when room (setq *kernel-input-event-queue* (append *kernel-input-event-queue* (list event))))
@@ -218,8 +235,10 @@ bytes (D124)."
 
 (defun next-key-event ()
   "The oldest queued key event (key-up events too), polling the keyboards if there is none; or NIL."
-  (or (key-event-dequeue)
-      (progn (input-pump) (key-event-dequeue))))
+  (if *keyboard-owner*
+      (call-without-interrupts #'key-event-dequeue)
+      (or (key-event-dequeue)
+          (progn (input-pump) (key-event-dequeue)))))
 
 (defun input-poll ()
   "The next input byte from COM1 or a keyboard (PS/2, Hyper-V, USB: the bytes a terminal sends for
@@ -227,7 +246,7 @@ the key events, KEY-EVENT->VT100-BYTES), or -1 at once when there is none.  The 
 the UART and the i8042 (console flags); the polling is Lisp since D97."
   (if *input-bytes*
       (pop *input-bytes*)
-      (let ((b (uart-poll)))
+      (let ((b (if *keyboard-owner* (console-uart-byte) (uart-poll))))
         (if (>= b 0)
             b
             (do () (nil)
@@ -242,13 +261,16 @@ the UART and the i8042 (console flags); the polling is Lisp since D97."
   "The next key event from the keyboards (see keyboard-events.lisp) whose :STATE is in STATES,
 waiting for it; NIL after TIMEOUT seconds when TIMEOUT is given.  Events that are not wanted are
 dropped.  The console's byte reading (INPUT-POLL) takes events from the same queue."
+  (call-with-keyboard (lambda () (wait-key-event timeout states))))
+
+(defun wait-key-event (timeout states)
+  "Wait for a keyboard event in STATES while the caller owns the keyboard."
   (let ((deadline (and timeout (+ (timer-ticks) (round (* timeout 1000))))))
     (do () (nil)
-      (let ((flag *console-event-flag*))
-        (when flag (%mem-set32 (car flag) (logand (%mem-ref32 (car flag)) (lognot (cdr flag))))))
+      (unless *keyboard-owner* (arm-console-input))
       (let* ((word (interrupt-counter-address *console-vector*))
              (seen (%mem-ref32 word))
-             (event (next-key-event)))
+             (event (and (console-reader?) (next-key-event))))
         (cond ((and event (member (key-event-state event) states)) (return event))
               (event)
               ((and deadline (>= (timer-ticks) deadline)) (return nil))
@@ -256,7 +278,7 @@ dropped.  The console's byte reading (INPUT-POLL) takes events from the same que
 
 (defun listen-key-event ()
   "True when a key-down event is waiting, polling the keyboards first."
-  (input-pump)
+  (unless *keyboard-owner* (input-pump))
   (and (member :down *kernel-input-event-queue* :key #'key-event-state) t))
 
 (defun console-read-byte ()
@@ -266,11 +288,10 @@ dropped.  The console's byte reading (INPUT-POLL) takes events from the same que
   ;; Hyper-V keyboard's SINT2), or for 10 ticks, after which it polls again; without a scheduler it
   ;; polls
   (do () (nil)
-    (let ((flag *console-event-flag*))
-      (when flag (%mem-set32 (car flag) (logand (%mem-ref32 (car flag)) (lognot (cdr flag))))))
+    (unless *keyboard-owner* (arm-console-input))
     (let* ((word (interrupt-counter-address *console-vector*))
            (seen (%mem-ref32 word))
-           (b (if (and (fboundp 'console-held?) (funcall 'console-held?)) -1 (input-poll))))
+           (b (if (console-reader?) (input-poll) -1)))
       (when (>= b 0) (return b))
       (%wait-word word seen 10))))
 
@@ -435,7 +456,7 @@ RIGHT starts at the cursor. Both lists may share tails with saved history positi
     (setf (stream/in s)
           (lambda ()
             (unless *console-line*
-              (setq *console-line* (console-read-line-chars))
+              (setq *console-line* (call-with-keyboard #'console-read-line-chars))
               (setf (stream/column s) 0))
             (if (eq *console-line* :eof)
                 (progn (setq *console-line* nil) nil)

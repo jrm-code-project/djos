@@ -793,6 +793,8 @@ only standalone raw entries, returning their verified byte bounds as a second va
       (return-from compile-unit-to-lap (compile-restricted-unit forms restricted-stack-bytes))))
   (let* ((*package* *package*)
          (*toplevel-mode* :normal) (*dump-macros* *dump-macros*)
+         (*inline-policies* (make-hash-table :test #'eq))
+         (*inline-definitions* (make-hash-table :test #'eq))
          (*unit-name* name) (*label-counter* 0)
          (*toplevel-nodes* '()) (*ltv-forms* '()) (*ltv-cells* '()) (*literal-cells* nil)
          (*frame-records* nil)

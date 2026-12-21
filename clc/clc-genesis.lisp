@@ -31,6 +31,11 @@ kernel when the one on the boot disk differs (D67, D68).")
   "On a listener disk (D98) the last runtime module in the initrd: the storage drivers and FAT32,
 which find the boot volume; the modules after it are files on that volume.")
 
+(defun zlib-initrd-files ()
+  "Keep the zlib worker's private root on the memory volume, independent of later disk mounts."
+  (mapcar (lambda (file) (cons (concatenate 'string "/zlib/" (car file)) (cdr file)))
+          (zlib-worker-files)))
+
 (defun genesis-disk-files (&key (final-forms *listener-forms*) (final-name "LISTENER") extra-files console
                                 image-file kernel-options boot-volume)
   "The kernel (BOOTX64.EFI bytes) and the initrd of a genesis disk: the runtime modules, the
@@ -39,8 +44,8 @@ FINAL-FORMS, /boot/zz-FINAL-NAME.fasl.  With CONSOLE the kernel has the console 
 framebuffer too, input from the PS/2 and Hyper-V keyboards as well as COM1.  With IMAGE-FILE the
 kernel also stages that file from the first volume holding it, an image genesis boots if it can.
 KERNEL-OPTIONS are more arguments to KERNEL-PROGRAM.
-With BOOT-VOLUME (D98) the initrd keeps only the modules up to *INITRD-LAST-MODULE*, then a unit
-that loads the rest from the boot volume (BOOT-VOLUME-LOAD), then the final unit; the third value
+With BOOT-VOLUME (D98) the initrd keeps the modules up to *INITRD-LAST-MODULE*, the zlib worker
+files and a unit that installs them and loads the rest from the boot volume, then the final unit; the third value
 is the files for the boot volume, ((name . contents) ...), each named as the initrd would name it
 (without the leading slash): the later modules, the compiler's source and the stage-0 compiler, and
 EXTRA-FILES."
@@ -60,9 +65,11 @@ EXTRA-FILES."
                           (list (cons "/src/compiler.lisp" (compiler-source-text))
                                 (cons "/warm/compiler.fasl" (fasl-bundle (list compiler))))
                           extra-files))
+           (binaries (when boot-volume (zlib-initrd-files)))
            (volume-unit (and boot-volume
                              (djos-clc::unit-object-bytes
-                              `((djos-system::boot-volume-load
+                              `((djos-system::install-initrd-binaries ',(mapcar #'car binaries))
+                                (djos-system::boot-volume-load
                                  ',(mapcar (lambda (file)
                                              (destructuring-bind (name . bytes) file
                                                (list name (length bytes) (djos-disk-image::crc32 bytes))))
@@ -70,6 +77,7 @@ EXTRA-FILES."
                               :name "VOLUME")))
            (initrd (initrd-bytes
                     (append (if cut (subseq module-files 0 cut) module-files)
+                            binaries
                             (if boot-volume
                                 (list (cons "/boot/zz-volume.fasl" (fasl-bundle (list volume-unit))))
                                 later)
@@ -544,6 +552,44 @@ stopped job in the background, and kill ends it."
                         "[1]+  Terminated                 sleep 1000"
                         (format nil "(+ 1 2)~%3"))))
 
+(test ctrl-c-listener
+  "Ctrl-C enters BREAK on the computing thread, defers under the mask and can abort a read."
+  (let* ((image (build-genesis-disk! (merge-pathnames "djos-ctrl-c/" (uiop:temporary-directory))))
+         (output
+           (listener-session
+            image
+            `("(defvar *running* t)"
+              "(defvar *owner* (djos-system::current-thread))"
+              "(progn (print :spinning) (do () ((not *running*) :resumed)))"
+              (:after ,(format nil "~%:SPINNING") (3))
+              "(list :owner (eq *owner* (djos-system::current-thread)))"
+              "(setq *running* nil)"
+              "0"
+              ,(format nil "(without-interrupts (print :masked) (do () ((plusp (djos-system::%mem-ref32 (+ (djos-system::current-thread-block) ~D))))) (print :safe))"
+                       (djos-constants:thread-offset :interrupt-pending))
+              (:after ,(format nil "~%:MASKED") (3))
+              ":a"
+              (:raw "(djos-system::join-thread (djos-system::make-thread (lambda () (print :reading) (list :read (read))) :name \"worker\"))")
+              (:after ,(format nil "~%:READING") (3) 1)
+              "(continue)"
+              (:after "(continue)" ":typed")
+              (:keys (:ctrl-c))
+              ":a"
+              "(list :ready (djos-system::%interrupt-mask))"
+              "(quit)")
+            :memory 2048 :timeout 60 :qemu-arguments '("-smp" "2")))
+         (safe (search ":SAFE" output))
+         (masked (search ":MASKED" output)))
+    (is (search "(:OWNER T)" output) "~A" output)
+    (is (search ":RESUMED" output))
+    (is (and masked safe (< masked safe)
+             (not (search "Keyboard interrupt" output :start2 masked :end2 safe))))
+    (is (search "Thread: \"worker\"" output) "~A" output)
+    (is (search "(:READ :TYPED)" output))
+    (is (= 4 (count-if (lambda (line) (search "Keyboard interrupt (Ctrl-C)" line))
+                       (uiop:split-string output :separator '(#\Newline)))))
+    (is (search "(:READY 0)" output))))
+
 (test ctrl-c-spinning-program
   "A ring-3 program that never yields or reads, started by the listener without :TERMINAL, is
 ended by Ctrl-C (RUN-PROGRAM attaches the console's terminal on the listener): sh's tight loop
@@ -607,12 +653,20 @@ ends the boot (test-hyperv-genesis.ps1)."
 (in-suite clc-qemu)
 
 (test sls-listener-checkpoint
-  "Resume inside an evaluation in a fresh QEMU process, then discard the checkpoint."
+  "Cold-resume compressed images both smaller and larger than a bank, then discard."
   (let* ((directory (merge-pathnames "djos-sls-listener/" (uiop:temporary-directory)))
          (disk (build-genesis-disk! directory :quicklisp t))
          (size (ash 8 30))
          (file (merge-pathnames (format nil "arena-~D.vhdx" (random 1000000000 (make-random-state t))) directory))
          (block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0))
+         (descriptor
+           (format nil "(let ((r (block-read (djos-system::page-store/device djos-system::*sls*) ~D 1))) ~
+                          (format t \"~~&EXPANDED ~~D~~%STORED ~~D~~%CODEC ~~D~~%\" ~
+                                  (djos-system::little-endian-u32 r 12) ~
+                                  (djos-system::little-endian-u32 r ~D) ~
+                                  (djos-system::little-endian-u32 r ~D)))"
+                   djos-constants:+sls-resume-sector+ djos-constants:+sls-packed-length-offset+
+                   djos-constants:+sls-codec-offset+))
          (drive (list "-drive" (format nil "file=~A,if=none,format=vhdx,id=sls" file)
                       "-device" "virtio-blk-pci,drive=sls,disable-legacy=on")))
     (replace block (djos-constants:sls-initial-header size))
@@ -625,7 +679,7 @@ ends the boot (test-hyperv-genesis.ps1)."
                                                       (format nil "(format t \"DMA-FREE ~~D~~%\" (- (djos-system::iommu-console ~D) (djos-system::iommu-console ~D)))"
                                                               (djos-constants:console-offset :dma-limit)
                                                               (djos-constants:console-offset :dma-next))
-                                                      lines)
+                                                      (if restored (cons descriptor lines) lines))
                                                :port (djos-kernel::qemu-port port)
                                                :timeout 600 :qemu-arguments
                                                (append drive (when network *qemu-network-arguments*)))))
@@ -634,6 +688,14 @@ ends the boot (test-hyperv-genesis.ps1)."
                           (ready (search (if restored "DJOS: checkpoint restored" "DJOS listener:") log)))
                       (is (and startup ready (< startup ready)) "~A" (subseq log (max 0 (- (length log) 1600)))))
                     (is (>= (output-number (format nil "~%DMA-FREE") log) (* 500 1024 1024)))
+                    (when restored
+                      (let ((expanded (output-number (format nil "~%EXPANDED") log))
+                            (stored (output-number (format nil "~%STORED") log))
+                            (limit (* 512 djos-constants:+sls-image-sectors+)))
+                        (format t "~&Checkpoint: ~D bytes compressed to ~D bytes~%" expanded stored)
+                        (is (eql djos-constants:+sls-lz-codec+ (output-number (format nil "~%CODEC") log)))
+                        (is (and expanded (if (eq restored :small) (<= expanded limit) (> expanded limit))))
+                        (is (and stored expanded (< 0 stored expanded) (<= stored limit)))))
                     (is (search "DJOS: boot timings" log))
                     (is (search (if restored "RESTORE-STACK " "VOLUME-MODULES ") log))
                     (is (not (search (if restored "VOLUME-MODULES " "RESTORE-STACK ") log)))
@@ -649,8 +711,8 @@ ends the boot (test-hyperv-genesis.ps1)."
                             "(let ((p 0)) (dolist (u (djos-system::image-units)) (replace *large* (djos-system::%memory-bytes (third u) (fourth u)) :start1 p) (incf p (fourth u))) (let next ((n p)) (when (< n (length *large*)) (replace *large* *large* :start1 n :end2 n) (next (* 2 n)))))"
                             "(setf (aref *large* 17) 73 (aref *large* (1- (length *large*))) 91)"
                             "(let ((x (list 101)) (crc (djos-system::crc32 *large* 0 (length *large*)))) (when (checkpoint!) (format t \"latest ~D ~D ~D ~A\" (car x) (aref *large* 17) (aref *large* (1- (length *large*))) (= crc (djos-system::crc32 *large* 0 (length *large*))))))"
-                            "(quit)") "RESUMED 89" :restored t :network t)
-           (session 45965 '("(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored t)
+                            "(quit)") "RESUMED 89" :restored :small :network t)
+           (session 45965 '("(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored :large)
            (session 45967 '("(quit)") "DJOS listener:"))
       #+win32 (sleep 0.4) ; Windows can hold the VHDX briefly after QEMU exits.
       (delete-file file))))
@@ -680,6 +742,25 @@ ends the boot (test-hyperv-genesis.ps1)."
                                       (:home "[H") (:end "[F") (:delete "[3~"))
                                out))))))
 
+(test early-zlib
+  "Boot only as far as zlib, without NT, the compiler, Quicklisp, a listener or a Linux disk."
+  (multiple-value-bind (genesis modules) (split-runtime)
+    (let* ((end (1+ (position "zlib" modules :key #'car :test #'string=)))
+           (*split-runtime* (list* *trace-load* genesis (subseq modules 0 end)))
+           (binaries (zlib-initrd-files))
+           (output (boot-split
+                    `((djos-system::install-initrd-binaries ',(mapcar #'car binaries))
+                      (let* ((bytes (make-array 8192 :element-type '(unsigned-byte 8) :initial-element 65))
+                             (packed (djos-system::compress bytes)))
+                        (djos-system::close-foreign-library 'djos-system::libz)
+                        (format t "~&EARLY-ZLIB ~S ~S ~S~%"
+                                (< (length packed) (length bytes))
+                                (equalp bytes (djos-system::decompress packed (length bytes)))
+                                (null djos-system::*foreign-library*))
+                        (djos-system::close-foreign-library 'djos-system::libz)))
+                    :extra-files binaries :memory 1024)))
+      (is (search "EARLY-ZLIB T T T" output) "~A" (subseq output (max 0 (- (length output) 900)))))))
+
 (test genesis-disk-listener
   "The genesis disk boots on its own: genesis links the runtime and the compiler from the initrd on
 the disk, and the listener reads, compiles (natively) and runs what is typed on COM1, which
@@ -695,6 +776,7 @@ volume is clean again after QUIT."
                    (listener-session
                   image
                   `((:raw "(+ 1 2)")
+                    "(let ((v (make-array 16 :element-type '(unsigned-byte 8) :initial-element 255))) (list :zlib (djos-zlib:version) (equalp v (decompress (compress v) 16)) (cffi:close-foreign-library 'djos-zlib:libz)))"
                     (:raw ,(format nil "(list :auto ; )~%#| ) #| ) |# |# \"x)\" #\\) (+ 20 22))"))
                     "(defpackage \"CHATBOT\" (:use \"CL\") (:export \"CHAT\"))"
                     "(defun chatbot:chat (text) (list :message text))"
@@ -820,6 +902,8 @@ volume is clean again after QUIT."
       (has "DJOS: mounted AHCI at 0:31.2 port 0 (QEMU HARDDISK) (\"DJOS\"")
       (has "DJOS: boot volume at /boot-volume/")
       (has "DJOS: fasloaded /boot-volume/boot/processes.fasl")
+      (has "DJOS: fasloaded /boot-volume/boot/zlib.fasl")
+      (has "(:ZLIB \"1.3.1\" T T)")
       (has "DJOS: fasloaded /boot-volume/warm/compiler.fasl")
       (has "DJOS listener:")
       (has "(:AMB 41)")
@@ -1053,6 +1137,7 @@ not an image is reported and the initrd boots as usual."
                   (only (build-image-disk! core directory :name "djos-genesis-image-only"))
                   (output (listener-session only '("(list (image-greeting \"only\") *second-boot* (gethash \"key\" *table*))"
                                                    "(funcall (compile nil '(lambda (x) (* x 3))) 14)"
+                                                   "(list :restored-zlib (djos-zlib:version) (cffi:close-foreign-library 'djos-zlib:libz))"
                                                    "(quit)")
                                             :port (djos-kernel::qemu-port 45956) :timeout 900)))
              (is (equalp (image-kernel core) (djos-disk-image:read-disk-file
@@ -1071,6 +1156,7 @@ not an image is reported and the initrd boots as usual."
              (lacks output "DJOS: genesis: initrd of")
              (has output "(\"hello only from (:SAVED 42)\" :YES VALUE)")
              (has output (format nil "14)~%42"))
+             (has output "(:RESTORED-ZLIB \"1.3.1\" T)")
              (has output "DJOS: listener done"))
            ;; 3. disk A: the image saved under the started kernel carries A's kernel, so A boots it
            ;; itself

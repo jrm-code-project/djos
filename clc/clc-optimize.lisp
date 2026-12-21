@@ -182,7 +182,8 @@ fold a constant test before simplifying THEN or ELSE, avoiding work on dead code
 (defun inline-call (callee args)
   "The inlined form of the call of CALLEE (simplified) with ARGS (simplified), or NIL."
   (let ((fn (cond ((closure-node? callee) (closure-node/fn callee))
-                  ((and (ref-node? callee) (fn? (var/inline (ref-node/var callee))))
+                  ((and (ref-node? callee) (not (var/notinline (ref-node/var callee)))
+                        (fn? (var/inline (ref-node/var callee))))
                    (var/inline (ref-node/var callee)))
                   (t nil))))
     (when (and fn (inlinable? fn (length args)))

@@ -687,15 +687,14 @@ even stale candidates must match four bytes inside the current chunk."
     (sub :rax :r11)))
 
 (defun write-listener-checkpoint! (disk length producer)
-  "Write the inactive image bank, flush, and switch the UEFI resume descriptor."
+  "Stream an LZ image to the inactive bank, flush, and switch the UEFI resume descriptor."
   (let* ((sector #.djos-constants:+sls-resume-sector+)
          (old (block-read disk sector 1)) (record (lfs-octets 512))
          (bank (if (and (= (u64 old 0) #.djos-constants:+sls-resume-magic+)
                         (zerop (little-endian-u32 old 8))) 1 0))
          (lba (+ #.djos-constants:+sls-image-lba+ (* bank #.djos-constants:+sls-image-sectors+)))
          (limit #.(* 512 djos-constants:+sls-image-sectors+))
-         (packed (> length limit))
-         (table (when packed (%make-octets 65536)))
+         (table (%make-octets 65536))
          (written 0) (stored 0) (crc 0))
     (when (> length #.djos-constants:+sls-image-limit+)
       (error "Listener image of ~D bytes exceeds the EFI staging limit of ~D bytes"
@@ -707,7 +706,7 @@ even stale candidates must match four bytes inside the current chunk."
       (lambda (buffer capacity consume)
         ;; Keep the whole match history intact. Reserve another sector each for
         ;; pending output and literal headers (a match saves at least one byte).
-        (let ((size (if packed (min 65536 (* 512 (floor (- capacity 1024) 1024))) capacity)))
+        (let ((size (min 65536 (* 512 (floor (- capacity 1024) 1024)))))
           (unless (plusp size) (error "Checkpoint buffer too small"))
           (funcall producer (+ buffer (- capacity size)) size consume)))
       (lambda (chunk count)
@@ -718,7 +717,7 @@ even stale candidates must match four bytes inside the current chunk."
         (incf written count)
         (let* ((base (block-device/buffer disk))
                (pending (mod stored 512))
-               (n (if packed (%pack-checkpoint chunk (+ base pending) count table) count))
+               (n (%pack-checkpoint chunk (+ base pending) count table))
                (used (+ pending n))
                (flush (if (= written length) (round-up used 512) (- used (mod used 512)))))
           (incf stored n)
@@ -730,11 +729,10 @@ even stale candidates must match four bytes inside the current chunk."
             (when (< flush used)
               (%lap ((:rdi base :raw) (:rsi (+ base flush) :raw) (:rcx (- used flush) :raw))
                   nil (rep (movs :byte))))))))
-    (unless (= written length) (error "Incomplete checkpoint"))
-    (when packed
-      (put-u32 record #.djos-constants:+sls-packed-length-offset+ stored)
-      (put-u32 record #.djos-constants:+sls-codec-offset+ #.djos-constants:+sls-lz-codec+))
+    (unless (and (= written length) (plusp stored)) (error "Incomplete checkpoint"))
     (put-u32 record 16 crc)
+    (put-u32 record #.djos-constants:+sls-packed-length-offset+ stored)
+    (put-u32 record #.djos-constants:+sls-codec-offset+ #.djos-constants:+sls-lz-codec+)
     (put-u32 record 508 (crc32 record 0 508))
     (block-flush disk)
     (block-write disk sector record)
