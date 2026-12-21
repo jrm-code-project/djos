@@ -514,8 +514,13 @@ CL-USER> (with-output-to-string (s)
 - A C++ program that says it needs `vcruntime140.dll` or `msvcp140.dll` was linked with Microsoft's library
   as DLLs. Copy them from a Windows machine's `C:\Windows\System32` into the program's directory (with
   `vcruntime140_1.dll`).
-- Overlapped I/O, completion ports and Windows' TLS are missing, so most programs built on asynchronous
-  network libraries do not run. DECISIONS.md D122, D150 and D151 have the details.
+- Overlapped I/O, completion ports, the thread pool, and named events and mutexes shared between programs
+  work. HTTPS works through Windows' own TLS functions (Schannel), which Windows' `curl.exe` and Go's
+  `net/http` use. DJOS trusts no certificate authority by default: give it the roots to trust first, e.g.
+  `(trust-certificates #p"/data/roots.pem")`. curl needs `--ssl-no-revoke`, because DJOS does not check revocation.
+- A Windows DLL can be called from Lisp through CFFI. It runs in ring 3 in a process of its own
+  ([CFFI.md](CFFI.md#windows-dlls)).
+- DECISIONS.md D122 and D150-D153 have the details.
 
 ### 4.7 Persistent segments (single-level store)
 

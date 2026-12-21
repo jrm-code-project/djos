@@ -46,4 +46,5 @@
                  (:file "clc-programs-hyperv" :depends-on ("clc-programs-linux"))
                  (:file "clc-programs-nt" :depends-on ("clc-programs-hyperv"))
                  (:file "clc-programs-nt-edu" :depends-on ("clc-programs-nt"))
-                 (:file "clc-programs-win32" :depends-on ("clc-programs-nt-edu"))))))
+                 (:file "clc-programs-win32" :depends-on ("clc-programs-nt-edu"))
+                 (:file "clc-tls" :depends-on ("clc-security" "clc-programs-win32"))))))

@@ -566,6 +566,14 @@ programs started after."
 (define-win32 w-filelength ("ucrtbase.dll" "_filelength" "_filelengthi64") ((fd :int)) "The size of a descriptor's file."
   (let ((file (w-fd fd))) (if file (w-file-length file) -1)))
 (define-win32 w-wopen ("ucrtbase.dll" "_wopen") ((name :wide) (flags :int)) "Open a file by its wide name: a descriptor, or -1."
+  (w-open-name name flags))
+(define-win32-both w-sopen-s ("ucrtbase.dll" ("_sopen_s") ("_wsopen_s")) (result (name :text) (flags :int))
+  "Open a file into *RESULT: zero, or errno with -1 there."
+  (let ((fd (w-open-name name flags)))
+    (w-put-u32 result (ldb (byte 32 0) fd))
+    (if (< fd 0) (w-u32 (w-errno-address)) 0)))
+(defun w-open-name (name flags)
+  "_open's work for the file NAME with the CRT's FLAGS: a descriptor, or -1 with errno."
   (let* ((there (w-find-file name))
          (mode (cond ((logtest flags #x200) (if (logtest flags 2) "w+" "w"))
                      ((logtest flags 8) "a")
@@ -973,7 +981,37 @@ with; NIL when neither is there."
 ;;; ---- messages
 
 (defparameter +w-error-texts+
-  '((0 . "The operation completed successfully.") (1 . "Incorrect function.") (2 . "The system cannot find the file specified.")
+  '((258 . "The wait operation timed out.")
+    (231 . "All pipe instances are busy.")
+    (995 . "The I/O operation has been aborted because of either a thread exit or an application request.")
+    (996 . "Overlapped I/O event is not in a signaled state.")
+    (997 . "Overlapped I/O operation is in progress.")
+    (1168 . "Element not found.")
+    (1225 . "The remote computer refused the network connection.")
+    (10004 . "A blocking operation was interrupted by a call to WSACancelBlockingCall.")
+    (10013 . "An attempt was made to access a socket in a way forbidden by its access permissions.")
+    (10014 . "The system detected an invalid pointer address in attempting to use a pointer argument in a call.")
+    (10022 . "An invalid argument was supplied.")
+    (10035 . "A non-blocking socket operation could not be completed immediately.")
+    (10038 . "An operation was attempted on something that is not a socket.")
+    (10040 . "A message sent on a datagram socket was larger than the internal message buffer or some other network limit, or the buffer used to receive a datagram into was smaller than the datagram itself.")
+    (10045 . "The attempted operation is not supported for the type of object referenced.")
+    (10047 . "An address incompatible with the requested protocol was used.")
+    (10048 . "Only one usage of each socket address (protocol/network address/port) is normally permitted.")
+    (10049 . "The requested address is not valid in its context.")
+    (10050 . "A socket operation encountered a dead network.")
+    (10051 . "A socket operation was attempted to an unreachable network.")
+    (10053 . "An established connection was aborted by the software in your host machine.")
+    (10054 . "An existing connection was forcibly closed by the remote host.")
+    (10056 . "A connect request was made on an already connected socket.")
+    (10057 . "A request to send or receive data was disallowed because the socket is not connected and (when sending on a datagram socket using a sendto call) no address was supplied.")
+    (10058 . "A request to send or receive data was disallowed because the socket had already been shut down in that direction with a previous shutdown call.")
+    (10060 . "A connection attempt failed because the connected party did not properly respond after a period of time, or established connection failed because connected host has failed to respond.")
+    (10061 . "No connection could be made because the target machine actively refused it.")
+    (10065 . "A socket operation was attempted to an unreachable host.")
+    (11001 . "No such host is known.")
+    (11004 . "The requested name is valid, but no data of the requested type was found.")
+    (0 . "The operation completed successfully.") (1 . "Incorrect function.") (2 . "The system cannot find the file specified.")
     (3 . "The system cannot find the path specified.") (5 . "Access is denied.") (6 . "The handle is invalid.")
     (8 . "Not enough memory resources are available to process this command.") (18 . "There are no more files.")
     (50 . "The request is not supported.") (80 . "The file exists.") (87 . "The parameter is incorrect.") (109 . "The pipe has been ended.")
@@ -1068,8 +1106,8 @@ conversion, NIL without one), %n a new line, %0 the end, %% and %c the character
 
 ;;; ---- what a program can ask of the machine and is told little about
 
-(define-win32 w-unsupported ("kernel32.dll" "OpenProcess" "OpenThread" "GetFileInformationByHandleEx" "SetFileInformationByHandle" "DeviceIoControl" "GetOverlappedResult"
-                             "CreateNamedPipeW" "CreateSymbolicLinkW" "CreateHardLinkW" "SetVolumeLabelW" "GetConsoleScreenBufferInfoEx" "GetCurrentConsoleFont" "GetCurrentConsoleFontEx"
+(define-win32 w-unsupported ("kernel32.dll" "OpenProcess" "OpenThread" "GetFileInformationByHandleEx" "SetFileInformationByHandle" "DeviceIoControl"
+                             "CreateSymbolicLinkW" "CreateHardLinkW" "SetVolumeLabelW" "GetConsoleScreenBufferInfoEx" "GetCurrentConsoleFont" "GetCurrentConsoleFontEx"
                              "AllocConsole" "AttachConsole" "FreeConsole" "GenerateConsoleCtrlEvent" "PeekConsoleInputW" "PeekConsoleInputA" "CreateToolhelp32Snapshot" "ReadDirectoryChangesW" "FindResourceW" "FindResourceExW")
     () "Fail with error 50 (not supported): these have no counterpart." (w-fail 50))
 (define-win32 w-affinity ("kernel32.dll" "GetProcessAffinityMask") (nil process-mask system-mask) "The program may use every processor."
@@ -1163,3 +1201,30 @@ conversion, NIL without one), %n a new line, %0 the end, %% and %c the character
 (define-win32 w-finite ("ucrtbase.dll" :ldexp "_finite") ((x :double)) "Whether a double is finite." (w-truth (w-finite? x)))
 (define-win32 w-dclass ("ucrtbase.dll" :ldexp "_dclass") ((x :double)) "FP_NAN, FP_INFINITE, FP_ZERO, FP_SUBNORMAL or FP_NORMAL."
   (cond ((/= x x) 2) ((not (w-finite? x)) 1) ((= x 0) 0) ((< (abs x) 2.2250738585072014d-308) -2) (t -1)))
+
+;;; ---- the version of Windows, compared
+
+(define-win32 w-ver-set-condition-mask ("kernel32.dll" "VerSetConditionMask") (mask (type :uint) (condition :uint))
+  "MASK with CONDITION (3 bits) for each VER_ field of TYPE, at three times the field's bit's position."
+  (let ((mask (ldb (byte 64 0) mask)))
+    (dotimes (bit 8 mask)
+      (when (logbitp bit type) (setq mask (dpb condition (byte 3 (* 3 bit)) mask))))))
+(defun w-version-compare? (ours theirs condition)
+  "Whether OURS stands to THEIRS (lists compared in order) as the VER_ CONDITION says."
+  (let ((order (do ((a ours (rest a)) (b theirs (rest b))) ((or (null a) (/= (first a) (first b))) (cond ((null a) 0) ((< (first a) (first b)) -1) (t 1))))))
+    (case condition (1 (= order 0)) (2 (> order 0)) (3 (>= order 0)) (4 (< order 0)) (5 (<= order 0)) (t nil))))
+(define-win32-both w-verify-version-info ("kernel32.dll" ("VerifyVersionInfoA") ("VerifyVersionInfoW")) (info (type :uint) mask)
+  "Compare Windows 10.0.19045, workstation, no service pack, with the OSVERSIONINFOEX's fields TYPE names, by the
+conditions of MASK: major, minor and service pack together, by the first condition given, the others alone."
+  (let* ((mask (ldb (byte 64 0) mask))
+         (sp (if wide? 276 148))
+         (fields (list (list 2 10 (w-u32 (+ info 4))) (list 1 0 (w-u32 (+ info 8)))
+                       (list #x20 0 (w-u16 (+ info sp))) (list #x10 0 (w-u16 (+ info sp 2)))))
+         (chosen (remove-if-not (lambda (f) (logtest type (first f))) fields))
+         (condition-of (lambda (bit) (ldb (byte 3 (* 3 (1- (integer-length bit)))) mask)))
+         (ok (and (or (null chosen)
+                      (w-version-compare? (mapcar #'second chosen) (mapcar #'third chosen) (funcall condition-of (first (first chosen)))))
+                  (or (not (logtest type 4)) (w-version-compare? '(19045) (list (w-u32 (+ info 12))) (funcall condition-of 4)))
+                  (or (not (logtest type 8)) (w-version-compare? '(2) (list (w-u32 (+ info 16))) (funcall condition-of 8)))
+                  (or (not (logtest type #x80)) (w-version-compare? '(1) (list (aref (w-read (+ info sp 6) 1) 0)) (funcall condition-of #x80))))))
+    (if ok 1 (w-fail 1150 0))))

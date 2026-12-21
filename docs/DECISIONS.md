@@ -181,6 +181,8 @@ subject, or in a new file listed here.
 | D149 | Compress every listener checkpoint and expand it in EFI before resuming. | [storage-and-images.md](decisions/storage-and-images.md#d149-compress-every-listener-checkpoint) |
 | D150 | Windows console programs as subprograms: `run-program` takes PE files, with stdin from a stream or the console, exit codes, child processes, pipes, the wide C runtime, and a stub that names each missing import when it is called | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D151 | Threads, structured and C++ exceptions, and sockets for Win32 programs: a ring-3 thread per Windows thread, unwinding by the image's own tables, loopback in Lisp and other addresses through net.lisp | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D152 | Asynchronous I/O for Win32 programs (overlapped operations, completion ports, APCs, the thread pool, named objects shared between programs) and Windows' own TLS (Schannel and CRYPT32 over a TLS client in Lisp) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D153 | Foreign PE libraries: `cffi:load-foreign-library` of a Windows DLL runs it in ring 3 in a Win32 process without a program, whose threads serve Lisp's calls through a mailbox per CFFI slot | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

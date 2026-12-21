@@ -1,7 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;;; win32-threads.lisp -- threads of Win32 programs (D151): waiting, KERNEL32's threads, events, mutexes,
 ;;;; semaphores and timers, thread-local slots, critical sections, slim locks, condition variables,
-;;;; WaitOnAddress, one-time initialization, interlocked lists, the thread pool's work, and how a thread and
+;;;; WaitOnAddress, one-time initialization, interlocked lists, and how a thread and
 ;;;; the process end.  Part of the Win32 runtime begun in win32.lisp.
 ;;;;
 ;;;; Lisp does one call of a program at a time, holding the program's lock (WIN32/LOCK), so the functions here
@@ -9,26 +9,39 @@
 
 (in-package "DJOS-SYSTEM")
 
+(defconstant +w-tls-values+ #x1480 "In a TEB: the values of the first 64 slots.")
+(defconstant +w-tls-more+ #x1780 "In a TEB: the address of the other 1024 slots' values, once there is one.")
+
 ;;; ---- waiting
+
+(defvar *w-waiters* '() "(task . keys) of each thread of a Win32 program that waits (D152).")
+(defvar *w-waiters-lock* (make-mutex :name "win32 waiters") "Over changes of *W-WAITERS*.")
+(defvar *w-alertable* nil "True in a wait that a queued function (an APC) of the thread's ends; :APC once one has.")
 
 (defun w-wait-until (test milliseconds &rest keys)
   "Block the running thread until TEST, called holding the program's lock, is true (:DONE), MILLISECONDS
-(NIL: no limit) pass (:TIMEOUT), or a signal or its end interrupts it (:INTERRUPTED).  W-NOTIFY of one of KEYS
-makes it look at once; without, it looks every 10 ms."
-  (if (funcall test)
-      :done
-      (let* ((w *w*) (task (w-thread/task *w-thread*)) (entry (cons task keys)))
-        (push entry (win32/waiters w))
-        (unwind-protect
-             (w-unlocked
-              (lambda ()
-                (task-wait (process-task/block task) (and milliseconds (deadline-after (* milliseconds 1000000)))
-                           (lambda () (call-with-w-lock w test)))))
-          (setf (win32/waiters w) (remove entry (win32/waiters w)))))))
+(NIL: no limit) pass (:TIMEOUT), an APC ends an alertable wait (:APC), or a signal or its end interrupts it
+(:INTERRUPTED).  W-NOTIFY of one of KEYS makes it look at once; without, it looks every 10 ms."
+  (flet ((apc? () (and *w-alertable* (w-thread/apcs *w-thread*) (setq *w-alertable* :apc))))
+    ;; as Windows does, queued functions come before a signalled object
+    (cond ((apc?) :apc)
+          ((funcall test) :done)
+          (t (let* ((w *w*) (task (w-thread/task *w-thread*)) (entry (cons task (cons *w-thread* keys))))
+               (call-with-mutex *w-waiters-lock* (lambda () (push entry *w-waiters*)))
+               (unwind-protect
+                    (let ((how (w-unlocked
+                                (lambda ()
+                                  (task-wait (process-task/block task) (and milliseconds (deadline-after (floor (* milliseconds 1000000))))
+                                             (lambda () (call-with-w-lock w (lambda () (or (apc?) (funcall test))))))))))
+                      (if (and (eq how :done) (eq *w-alertable* :apc)) :apc how))
+                 (call-with-mutex *w-waiters-lock* (lambda () (setq *w-waiters* (remove entry *w-waiters*))))))))))
 
 (defun w-notify (key)
-  "Something changed that the threads waiting with KEY want to see."
-  (dolist (entry (win32/waiters *w*)) (when (member key (rest entry)) (wake-task (first entry)))))
+  "Something changed that the threads waiting with KEY, of any program, want to see."
+  (dolist (entry *w-waiters*) (when (member key (rest entry)) (wake-task (first entry))))
+  (w-poke-services key))
+
+(defvar *w-objects-lock* (make-mutex :name "win32 objects") "Over the state of events, mutexes, semaphores and timers, which programs may share.")
 
 (defun w-signaled? (object take)
   "Whether a wait for OBJECT ends now; with TAKE it does: an auto-reset event or timer is reset, a semaphore
@@ -39,12 +52,11 @@ counted down, a mutex owned."
         ((atom object) t)
         (t (case (first object)
              (:thread (process-done? (cdr object)))
-             (:event (when (fourth object) (w-check-socket-events object)) ; WSAEventSelect's
-                     (and (second object)
+             (:event (and (second object)
                           (progn (when (and take (not (third object))) (setf (second object) nil)) t)))
              (:semaphore (and (> (second object) 0) (progn (when take (decf (second object))) t)))
              (:mutex (and (or (null (second object)) (eq (second object) *w-thread*))
-                          (progn (when take (setf (second object) *w-thread*) (incf (third object))) t)))
+                          (progn (when take (w-own-mutex object *w-thread*)) t)))
              (:timer (destructuring-bind (due period manual?) (rest object)
                        (and due (>= (monotonic-ns) due)
                             (progn (when (and take (not manual?))
@@ -52,35 +64,96 @@ counted down, a mutex owned."
                                    t))))
              (t t)))))
 
+(defun w-own-mutex (mutex thread)
+  "THREAD takes MUTEX, once more if it has it."
+  (unless (second mutex) (push mutex (w-thread/mutexes thread)))
+  (setf (second mutex) thread)
+  (incf (third mutex)))
+
+(defun w-acquire (objects all)
+  "If one of OBJECTS (every one with ALL) is signalled, end a wait for it: its index, plus 128 for a mutex whose
+owner ended without releasing it; else NIL."
+  (dolist (o objects) (when (and (consp o) (eq (first o) :event) (fourth o)) (w-check-socket-events o))) ; WSAEventSelect's
+  (call-with-mutex *w-objects-lock*
+    (lambda ()
+      (flet ((signaled? (o) (w-signaled? o nil)))
+        (let ((index (if all (and (every #'signaled? objects) 0) (position-if #'signaled? objects))) (abandoned 0))
+          (when index
+            (dolist (o (if all objects (list (nth index objects))) (+ index abandoned))
+              (when (and (consp o) (eq (first o) :mutex) (fourth o)) (setf (fourth o) nil abandoned 128))
+              (w-signaled? o t))))))))
+
+(defun w-timers-due (objects)
+  "Milliseconds until the first of OBJECTS that are timers is due, or NIL."
+  (let ((times (loop for o in objects when (and (consp o) (eq (first o) :timer) (second o)) collect (second o))))
+    (and times (max 0 (/ (- (reduce #'min times) (monotonic-ns)) 1000000)))))
+
 (defun w-wait-for (objects all milliseconds)
-  "Wait until one of OBJECTS (every one with ALL) is signalled: its index, plus 128 for a mutex whose owner
-ended without releasing it; 258 when MILLISECONDS (NIL: no limit) pass first, or #xFFFFFFFF when the wait is
-interrupted."
-  (flet ((ready () (if all
-                       (every (lambda (o) (w-signaled? o nil)) objects)
-                       (some (lambda (o) (w-signaled? o nil)) objects))))
-    (case (apply #'w-wait-until #'ready milliseconds objects)
-      (:done (let ((index (if all 0 (position-if (lambda (o) (w-signaled? o nil)) objects))) (abandoned 0))
-               (dolist (o (if all objects (list (nth index objects))))
-                 (when (and (consp o) (eq (first o) :mutex) (fourth o)) (setf (fourth o) nil abandoned 128))
-                 (w-signaled? o t)
-                 (when (process? o) (w-unlocked (lambda () (w-reap o)))))
-               (+ index abandoned)))
-      (:timeout 258)
-      (t #xFFFFFFFF))))
+  "Wait until one of OBJECTS (every one with ALL) is signalled: W-ACQUIRE's value; 258 when MILLISECONDS (NIL: no
+limit) pass first, 192 when an APC ends the wait, or #xFFFFFFFF when it is interrupted."
+  (let ((index nil) (deadline (and milliseconds (+ (monotonic-ns) (* milliseconds 1000000)))))
+    (let next ()
+      (let* ((left (and deadline (max 0 (/ (- deadline (monotonic-ns)) 1000000)))) (due (w-timers-due objects))
+             (how (apply #'w-wait-until (lambda () (setq index (w-acquire objects all)))
+                         (cond ((null due) left) ((null left) (max due 1/10)) (t (min left (max due 1/10)))) objects)))
+        (case how
+          (:done (dolist (o (if all objects (list (nth (logand index 127) objects))))
+                   (when (process? o) (w-unlocked (lambda () (w-reap o)))))
+                 index)
+          (:timeout (if (and deadline (>= (monotonic-ns) deadline)) 258 (next)))
+          (:apc 192)
+          (t #xFFFFFFFF))))))
 
 (defun w-milliseconds (n) "A wait's limit N, NIL for INFINITE." (if (= n #xFFFFFFFF) nil n))
 
-(define-win32 w-wait-for-single-object ("kernel32.dll" "WaitForSingleObject" "WaitForSingleObjectEx") (handle (limit :uint))
-  "Wait for a process or a thread to end, an event, a mutex, a semaphore or a timer."
+(defun w-wait-single (handle limit)
+  "Wait for HANDLE's object, LIMIT milliseconds at most: WaitForSingleObject's value."
   (let ((object (w-handle-object handle)))
     (if object (w-wait-for (list object) nil (w-milliseconds limit)) (w-fail 6 #xFFFFFFFF))))
-(define-win32 w-wait-for-multiple-objects ("kernel32.dll" "WaitForMultipleObjects" "WaitForMultipleObjectsEx")
-    ((count :uint) handles (all :int) (limit :uint))
-  "Wait for one or all of several objects."
+(defun w-wait-multiple (count handles all limit)
+  "Wait for one, or if ALL is not zero for all, of the COUNT handles at HANDLES: WaitForMultipleObjects' value."
   (let ((objects (loop for k below count collect (w-handle-object (w-u64 (+ handles (* 8 k)))))))
-    (if (member nil objects) (w-fail 6 #xFFFFFFFF) (w-wait-for objects (/= all 0) (w-milliseconds limit)))))
-(define-win32 w-sleep-ex ("kernel32.dll" "SleepEx") () "Sleep." (w-sleep))
+    (cond ((not (<= 1 count 64)) (w-fail 87 #xFFFFFFFF))
+          ((member nil objects) (w-fail 6 #xFFFFFFFF))
+          (t (w-wait-for objects (/= all 0) (w-milliseconds limit))))))
+
+(define-win32 w-wait-for-single-object ("kernel32.dll" "WaitForSingleObject") (handle (limit :uint))
+  "Wait for a process or a thread to end, an event, a mutex, a semaphore or a timer." (w-wait-single handle limit))
+(define-win32 w-wait-for-multiple-objects ("kernel32.dll" "WaitForMultipleObjects") ((count :uint) handles (all :int) (limit :uint))
+  "Wait for one or all of several objects." (w-wait-multiple count handles all limit))
+
+(defun w-alertably (alertable? wait)
+  "WAIT's value; when ALERTABLE?, functions queued to the thread (APCs) end the wait and are called, for which the
+call goes to the thread's Lisp thread first (D152)."
+  (cond ((not alertable?) (funcall wait))
+        (*w-frame* (list :callback (lambda () (w-alertably t wait))))
+        (t (let* ((*w-alertable* t) (result (funcall wait)))
+             (when (eq *w-alertable* :apc) (setq *w-alertable* nil) (w-run-apcs))
+             result))))
+(defun w-run-apcs ()
+  "Call the functions queued to the running thread, on its Lisp thread."
+  (do () ((null (w-thread/apcs *w-thread*)))
+    (apply #'%w-call-back (pop (w-thread/apcs *w-thread*)))))
+(defun w-queue-apc (thread function &rest arguments)
+  "Queue the program's FUNCTION, to be called with up to four ARGUMENTS in THREAD's next alertable wait."
+  (setf (w-thread/apcs thread) (append (w-thread/apcs thread) (list (cons function arguments))))
+  (w-notify thread))
+
+(define-win32 w-wait-for-single-object-ex ("kernel32.dll" "WaitForSingleObjectEx") (handle (limit :uint) (alertable :int))
+  "Wait for an object, or for a queued function." (w-alertably (/= alertable 0) (lambda () (w-wait-single handle limit))))
+(define-win32 w-wait-for-multiple-objects-ex ("kernel32.dll" "WaitForMultipleObjectsEx") ((count :uint) handles (all :int) (limit :uint) (alertable :int))
+  "Wait for several objects, or for a queued function." (w-alertably (/= alertable 0) (lambda () (w-wait-multiple count handles all limit))))
+(define-win32 w-sleep-ex ("kernel32.dll" "SleepEx") ((limit :uint) (alertable :int)) "Sleep, until a queued function comes."
+  (w-alertably (/= alertable 0) (lambda () (if (eq (w-wait-until (lambda () nil) (w-milliseconds limit)) :apc) 192 0))))
+(define-win32 w-queue-user-apc ("kernel32.dll" "QueueUserAPC") (function handle value) "Queue a function to a thread."
+  (let ((thread (w-handle-object handle)))
+    (cond ((not (w-thread? thread)) (w-fail 6)) ((w-thread/exit-code thread) (w-fail 31)) (t (w-queue-apc thread function value) 1))))
+(define-win32 w-signal-and-wait ("kernel32.dll" "SignalObjectAndWait") (signal handle (limit :uint) (alertable :int)) "Signal one object and wait for another."
+  (let ((object (w-handle-object signal)))
+    (when *w-frame*
+      (case (and (consp object) (first object))
+        (:event (w-signal-event object)) (:mutex (w-give-mutex object)) (:semaphore (w-count-up object 1)) (t (return-from w-signal-and-wait (w-fail 6 #xFFFFFFFF)))))
+    (w-alertably (/= alertable 0) (lambda () (w-wait-single handle limit)))))
 (define-win32 w-switch-to-thread ("kernel32.dll" "SwitchToThread") () "Let another thread run." (w-unlocked #'thread-yield) 1)
 
 ;;; ---- events, semaphores, mutexes and timers
@@ -90,12 +163,61 @@ interrupted."
   (let ((object (w-handle-object handle)))
     (if (and (consp object) (eq (first object) kind)) object (progn (w-fail 6) nil))))
 
-(define-win32 w-create-event ("kernel32.dll" "CreateEventW" "CreateEventA") (nil (manual :int) (state :int))
+;;; Their names are one table for every program (D152); Windows keeps one for each session and one for all.
+
+(defvar *w-names* '() "(name object handles) of the objects with a name, HANDLES counting those of every program.")
+(defvar *w-names-lock* (make-mutex :name "win32 names") "Over *W-NAMES*.")
+(defun call-with-w-names (thunk)
+  "Call THUNK holding the lock of the names."
+  (if (holding-mutex? *w-names-lock*) (funcall thunk) (call-with-mutex *w-names-lock* thunk)))
+(defun w-keep-name (object)
+  "Another handle has OBJECT, which may have a name."
+  (when *w-names* (call-with-w-names (lambda () (let ((entry (find object *w-names* :key #'second))) (when entry (incf (third entry))))))))
+(defun w-drop-name (object)
+  "A handle of OBJECT has closed; a name goes with the last."
+  (when *w-names*
+    (call-with-w-names (lambda ()
+                         (let ((entry (find object *w-names* :key #'second)))
+                           (when (and entry (<= (decf (third entry)) 0)) (setq *w-names* (remove entry *w-names*))))))))
+(defun w-plain-name (name)
+  "NAME without its session, NIL for none."
+  (cond ((or (null name) (string= name "")) nil)
+        ((eql (mismatch "Global\\" name) 7) (subseq name 7))
+        ((eql (mismatch "Local\\" name) 6) (subseq name 6))
+        (t name)))
+
+(defun w-create-named (name object)
+  "A handle of the object called NAME, with error 183 if there is one; else of OBJECT, a list, which gets the name
+unless that is NIL."
+  (let ((name (w-plain-name name)))
+    (call-with-w-names
+     (lambda ()
+       (let ((entry (and name (assoc name *w-names* :test #'string=))))
+         (cond ((null entry)
+                (when name (push (list name object 0) *w-names*))
+                (when (and (eq (first object) :mutex) (second object)) (push object (w-thread/mutexes *w-thread*)))
+                (w-fail 0 (w-add-handle object)))
+               ((not (eq (first (second entry)) (first object))) (w-fail 6))
+               (t (w-fail 183 (w-add-handle (second entry))))))))))
+(defun w-open-named (name kind)
+  "A handle of the object of KIND called NAME, or zero with an error."
+  (call-with-w-names
+   (lambda ()
+     (let ((entry (assoc (w-plain-name name) *w-names* :test #'equal)))
+       (cond ((null entry) (w-fail 2)) ((not (eq (first (second entry)) kind)) (w-fail 6)) (t (w-add-handle (second entry))))))))
+(define-win32-both w-open-event ("kernel32.dll" ("OpenEventA") ("OpenEventW")) (nil nil (name :text)) "A handle of a named event." (w-open-named name :event))
+(define-win32-both w-open-mutex ("kernel32.dll" ("OpenMutexA") ("OpenMutexW")) (nil nil (name :text)) "A handle of a named mutex." (w-open-named name :mutex))
+(define-win32-both w-open-semaphore ("kernel32.dll" ("OpenSemaphoreA") ("OpenSemaphoreW")) (nil nil (name :text)) "A handle of a named semaphore."
+  (w-open-named name :semaphore))
+(define-win32-both w-open-timer ("kernel32.dll" ("OpenWaitableTimerA") ("OpenWaitableTimerW")) (nil nil (name :text)) "A handle of a named timer."
+  (w-open-named name :timer))
+
+(define-win32-both w-create-event ("kernel32.dll" ("CreateEventA") ("CreateEventW")) (nil (manual :int) (state :int) (name :text))
   "Make an event: (:EVENT signalled manual-reset)."
-  (w-add-handle (list :event (/= state 0) (/= manual 0))))
-(define-win32 w-create-event-ex ("kernel32.dll" "CreateEventExW" "CreateEventExA") (nil nil (flags :uint))
+  (w-create-named name (list :event (/= state 0) (/= manual 0))))
+(define-win32-both w-create-event-ex ("kernel32.dll" ("CreateEventExA") ("CreateEventExW")) (nil (name :text) (flags :uint))
   "Make an event, manual-reset and signalled by the flags 1 and 2."
-  (w-add-handle (list :event (logtest flags 2) (logtest flags 1))))
+  (w-create-named name (list :event (logtest flags 2) (logtest flags 1))))
 (defun w-signal-event (event)
   "Signal EVENT, a list."
   (setf (second event) t)
@@ -105,43 +227,62 @@ interrupted."
 (define-win32 w-reset-event ("kernel32.dll" "ResetEvent") (handle) "Reset an event."
   (let ((event (w-object-of handle :event))) (when event (setf (second event) nil) 1)))
 
-(define-win32 w-create-semaphore ("kernel32.dll" "CreateSemaphoreW" "CreateSemaphoreA" "CreateSemaphoreExW") (nil (count :int) (limit :int))
+(define-win32-both w-create-semaphore ("kernel32.dll" ("CreateSemaphoreA" "CreateSemaphoreExA") ("CreateSemaphoreW" "CreateSemaphoreExW")) (nil (count :int) (limit :int) (name :text))
   "Make a semaphore: (:SEMAPHORE count limit)."
-  (if (<= 0 count limit) (w-add-handle (list :semaphore count limit)) (w-fail 87)))
+  (if (and (<= 0 count limit) (> limit 0)) (w-create-named name (list :semaphore count limit)) (w-fail 87)))
+(defun w-count-up (semaphore count)
+  "Count SEMAPHORE up by COUNT: what it was; NIL if it would pass its limit."
+  (prog1 (call-with-mutex *w-objects-lock*
+                          (lambda () (and (<= 1 count (- (third semaphore) (second semaphore)))
+                                          (prog1 (second semaphore) (incf (second semaphore) count)))))
+    (w-notify semaphore)))
 (define-win32 w-release-semaphore ("kernel32.dll" "ReleaseSemaphore") (handle (count :int) previous)
   "Count a semaphore up, unless it would pass its limit."
-  (let ((semaphore (w-object-of handle :semaphore)))
+  (let* ((semaphore (w-object-of handle :semaphore)) (was (and semaphore (w-count-up semaphore count))))
     (cond ((null semaphore) 0)
-          ((or (< count 1) (> (+ count (second semaphore)) (third semaphore))) (w-fail 298))
-          (t (when (/= previous 0) (w-put-u32 previous (second semaphore)))
-             (incf (second semaphore) count)
-             (w-notify semaphore)
-             1))))
+          ((null was) (w-fail 298))
+          (t (when (/= previous 0) (w-put-u32 previous was)) 1))))
 
-(defun w-new-mutex (owned?)
-  "A handle of a new mutex, (:MUTEX owner count abandoned), the running thread's when OWNED?."
-  (w-add-handle (list :mutex (and owned? *w-thread*) (if owned? 1 0) nil)))
-(define-win32 w-create-mutex ("kernel32.dll" "CreateMutexW" "CreateMutexA") (nil (owned :int)) "Make a mutex." (w-new-mutex (/= owned 0)))
-(define-win32 w-create-mutex-ex ("kernel32.dll" "CreateMutexExW") (nil nil (flags :uint)) "Make a mutex." (w-new-mutex (logtest flags 1)))
+(defun w-new-mutex (name owned?)
+  "A handle of the mutex NAME, or a new one: (:MUTEX owner count abandoned), the running thread's when OWNED?."
+  (w-create-named name (list :mutex (and owned? *w-thread*) (if owned? 1 0) nil)))
+(define-win32-both w-create-mutex ("kernel32.dll" ("CreateMutexA") ("CreateMutexW")) (nil (owned :int) (name :text)) "Make a mutex." (w-new-mutex name (/= owned 0)))
+(define-win32-both w-create-mutex-ex ("kernel32.dll" ("CreateMutexExA") ("CreateMutexExW")) (nil (name :text) (flags :uint)) "Make a mutex." (w-new-mutex name (logtest flags 1)))
+(defun w-give-mutex (mutex)
+  "The running thread gives MUTEX up, for others once as often as it took it: a BOOL."
+  (cond ((not (eq (second mutex) *w-thread*)) (w-fail 288))
+        (t (when (= (decf (third mutex)) 0)
+             (setf (w-thread/mutexes *w-thread*) (remove mutex (w-thread/mutexes *w-thread*)) (second mutex) nil)
+             (w-notify mutex))
+           1)))
+(defun w-abandon-mutexes (thread)
+  "THREAD has ended: who takes one of its mutexes next is told so."
+  (dolist (mutex (shiftf (w-thread/mutexes thread) '()))
+    (setf (third mutex) 0 (fourth mutex) t (second mutex) nil)
+    (w-notify mutex)))
 (define-win32 w-release-mutex ("kernel32.dll" "ReleaseMutex") (handle) "Give a mutex up, once for each time it was taken."
-  (let ((mutex (w-object-of handle :mutex)))
-    (cond ((null mutex) 0)
-          ((not (eq (second mutex) *w-thread*)) (w-fail 288))
-          (t (when (= (decf (third mutex)) 0) (setf (second mutex) nil) (w-notify mutex)) 1))))
+  (let ((mutex (w-object-of handle :mutex))) (if mutex (w-give-mutex mutex) 0)))
 
-(define-win32 w-create-timer ("kernel32.dll" "CreateWaitableTimerW" "CreateWaitableTimerA") (nil (manual :int))
-  "Make a timer: (:TIMER due period manual-reset), due by the monotonic clock." (w-add-handle (list :timer nil 0 (/= manual 0))))
-(define-win32 w-create-timer-ex ("kernel32.dll" "CreateWaitableTimerExW") (nil nil (flags :uint)) "Make a timer."
-  (w-add-handle (list :timer nil 0 (logtest flags 1))))
-(define-win32 w-set-timer-object ("kernel32.dll" "SetWaitableTimer" "SetWaitableTimerEx") (handle due (period :int))
-  "Start a timer: a negative time is relative, in 100 ns units.  A completion routine is not called."
-  (let ((timer (w-object-of handle :timer)) (time (w-s64 (w-u64 due))))
+(define-win32-both w-create-timer ("kernel32.dll" ("CreateWaitableTimerA") ("CreateWaitableTimerW")) (nil (manual :int) (name :text))
+  "Make a timer: (:TIMER due period manual-reset), due by the monotonic clock." (w-create-named name (list :timer nil 0 (/= manual 0))))
+(define-win32-both w-create-timer-ex ("kernel32.dll" ("CreateWaitableTimerExA") ("CreateWaitableTimerExW")) (nil (name :text) (flags :uint)) "Make a timer."
+  (w-create-named name (list :timer nil 0 (logtest flags 1))))
+(defun w-due (time)
+  "The monotonic clock's time, in ns, for a FILETIME, or for a negative one's absolute value from now."
+  (let ((time (w-s64 time))) (+ (monotonic-ns) (* 100 (max 0 (if (<= time 0) (- time) (- time (w-filetime))))))))
+(define-win32 w-set-timer-object ("kernel32.dll" "SetWaitableTimer" "SetWaitableTimerEx") (handle due (period :int) routine value)
+  "Start a timer: a negative time is relative, in 100 ns units.  ROUTINE is queued to the thread each time it is due."
+  (let ((timer (w-object-of handle :timer)) (period (max 0 period)) (thread *w-thread*))
     (when timer
-      (setf (second timer) (+ (monotonic-ns) (* 100 (max 0 (if (< time 0) (- time) (- time (w-filetime))))))
-            (third timer) (max 0 period))
+      (let ((at (w-due (w-u64 due))))
+        (setf (second timer) at (third timer) period)
+        (w-forget-alarm timer)
+        (when (/= routine 0)
+          (w-set-alarm timer at period (lambda () (let ((now (w-filetime))) (w-queue-apc thread routine value (ldb (byte 32 0) now) (ash now -32)))))))
+      (w-notify timer)
       1)))
 (define-win32 w-cancel-timer ("kernel32.dll" "CancelWaitableTimer") (handle) "Stop a timer."
-  (let ((timer (w-object-of handle :timer))) (when timer (setf (second timer) nil) 1)))
+  (let ((timer (w-object-of handle :timer))) (when timer (setf (second timer) nil) (w-forget-alarm timer) 1)))
 
 ;;; ---- ending the process and a thread
 
@@ -198,12 +339,7 @@ with DLL_PROCESS_DETACH) on this one, and the process ends with CODE."
   (let ((w *w*))
     (setf (w-thread/exit-code thread) code
           (win32/threads w) (remove thread (win32/threads w)))
-    (maphash (lambda (handle object)
-               (declare (ignore handle))
-               (when (and (consp object) (eq (first object) :mutex) (eq (second object) thread))
-                 (setf (second object) nil (third object) 0 (fourth object) t)
-                 (w-notify object)))
-             (win32/handles w))
+    (w-abandon-mutexes thread)
     (w-notify thread)))
 
 (define-win32 w-end-thread ("kernel32.dll" "DjosEndThread") ((code :uint))
@@ -392,34 +528,8 @@ asked for, 0 for the program's usual.  NIL with error 8 when there is no room."
           ((< room size) (w-fail 122))
           (t (loop for b in rows for at = buffer then (+ at (length b)) do (w-write at b)) 1))))
 
-;;; ---- the thread pool: each piece of work gets a thread of its own
-
-(defun w-run-work (work)
-  "Start a thread for one submission of WORK, (:WORK callback context pending address)."
-  (destructuring-bind (callback context pending address) (rest work)
-    (when (w-new-thread (w-function-address "DjosWorkDone") address :calls (list (list callback address context address)))
-      (setf (fourth work) (1+ pending)))))
-(define-win32 w-create-work ("kernel32.dll" "CreateThreadpoolWork") (callback context)
-  "Make a piece of work, known by a block of the program's heap."
-  (let ((address (w-allocate 64 t)))
-    (setf (gethash address (win32/works *w*)) (list :work callback context 0 address))
-    address))
-(define-win32 w-submit-work ("kernel32.dll" "SubmitThreadpoolWork") (address) "Have the work done."
-  (let ((work (gethash address (win32/works *w*)))) (when work (w-run-work work)) 0))
-(define-win32 w-work-done ("kernel32.dll" "DjosWorkDone") (address) "A thread has done its submission."
-  (let ((work (gethash address (win32/works *w*)))) (when work (decf (fourth work)) (w-notify work)) 0))
-(define-win32 w-wait-for-work ("kernel32.dll" "WaitForThreadpoolWorkCallbacks") (address) "Wait until every submission is done."
-  (let ((work (gethash address (win32/works *w*)))) (when work (w-wait-until (lambda () (= (fourth work) 0)) nil work)) 0))
-(define-win32 w-close-work ("kernel32.dll" "CloseThreadpoolWork") () "The work's block stays: a submission may still run." 0)
-(define-win32 w-submit-callback ("kernel32.dll" "TrySubmitThreadpoolCallback") (callback context) "Have a function called once."
-  (w-truth (w-new-thread (w-function-address "EncodePointer") 0 :calls (list (list callback +w-data+ context 0)))))
-(define-win32 w-queue-work-item ("kernel32.dll" "QueueUserWorkItem") (function context) "Have a function called once."
-  (w-truth (w-new-thread function context)))
 
 ;;; ---- thread-local and fiber-local slots, in the TEB
-
-(defconstant +w-tls-values+ #x1480 "In a TEB: the values of the first 64 slots.")
-(defconstant +w-tls-more+ #x1780 "In a TEB: the address of the other 1024 slots' values, once there is one.")
 
 (defun w-tls-cell (thread index make?)
   "Where THREAD keeps slot INDEX's value; NIL for a slot past the 64th before a value is set, unless MAKE?."

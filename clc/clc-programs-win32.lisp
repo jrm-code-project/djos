@@ -923,3 +923,146 @@ ways at once, the end, a port nobody listens on), and a server that the host con
       (is (equal (sb-thread:join-thread client :default nil :timeout 60) '("ONE" "TWO WORDS")))
       (funcall (sock "SOCKET-CLOSE") listener)
       (sb-thread:join-thread server :default nil :timeout 5))))
+
+;;; ---- asynchronous I/O, the thread pool, named objects and Windows' own TLS (D152)
+
+(test win32-async
+  "D152: completion ports, AcceptEx/ConnectEx/WSARecv/WSASend over a port, skipping the port on success, cancelling,
+an overlapped named pipe, ReadFileEx and alertable sleeps, user APCs, a waitable timer's routine, overlapped files,
+the thread pool's work, timers, waits and I/O, timer queues, registered waits, and named events, mutexes and
+semaphores shared with a child process.  Each check prints ok, as on Windows."
+  (let ((output (boot-split (guest-run-forms '(("ASYNC" "/async.exe")))
+                            :extra-files (win32-fixture-files '("async")) :qemu-arguments '("-smp" "2") :timeout 300)))
+    (check-guest-lines output "port ok" "child 7" "ASYNC (31 NIL)" "FRAMES 0")
+    (is (not (search "FAILED" output)) "~A" output)
+    (is (= 54 (count-matches " ok" output)) "~A" output)))
+
+(defun count-matches (pattern text)
+  "How many times PATTERN occurs in TEXT."
+  (do ((at (search pattern text) (search pattern text :start2 (1+ at))) (n 0 (1+ n))) ((null at) n)))
+
+(defun go-windows-octets (name)
+  "The Go program programs/NAME/ built for Windows (amd64) into build/go/NAME.exe, again when its source is newer."
+  (let ((source (djos-build-file (format nil "programs/~A/main.go" name)))
+        (binary (djos-build-file (format nil "build/go/~A.exe" name))))
+    (unless (and (probe-file binary) (>= (file-write-date binary) (file-write-date source)))
+      (let ((go (go-toolchain)) (cache (djos-build-file "build/go/cache/")))
+        (ensure-directories-exist cache)
+        (let ((process (sb-ext:run-program
+                        (uiop:native-namestring go)
+                        (list "build" "-trimpath" "-buildvcs=false" "-ldflags=-s" "-o" (uiop:native-namestring binary) ".")
+                        :directory (uiop:native-namestring (djos-build-file (format nil "programs/~A/" name)))
+                        :environment (append (list "GOOS=windows" "GOARCH=amd64" "CGO_ENABLED=0" "GOTOOLCHAIN=local"
+                                                   "GOFLAGS=" "GOWORK=off"
+                                                   (format nil "GOCACHE=~A" (uiop:native-namestring cache)))
+                                             (remove-if (lambda (v) (and (> (length v) 2) (string-equal "GO" v :end2 2)))
+                                                        (sb-ext:posix-environ)))
+                        :output *standard-output* :error *standard-output* :search nil)))
+          (unless (eql 0 (sb-ext:process-exit-code process))
+            (error "go build failed (~S)." (sb-ext:process-exit-code process))))))
+    (read-octets-file binary)))
+
+(defun host-openssl ()
+  "The host's openssl.exe (Git's, or one on the PATH), or NIL."
+  (or (find-if #'probe-file '("C:/Program Files/Git/mingw64/bin/openssl.exe" "C:/Program Files/Git/usr/bin/openssl.exe"))
+      (ignore-errors (string-trim '(#\Return #\Newline) (uiop:run-program '("where" "openssl") :output :string)))))
+
+(defun w-after-warm-load (forms run-forms)
+  "RUN-FORMS, GUEST-RUN-FORMS' result, with FORMS after its warm load, where the initrd's files are installed."
+  (destructuring-bind (in-package warm-load &rest rest) run-forms
+    (append (list in-package warm-load) forms rest)))
+
+(defun make-test-pki (openssl directory)
+  "Make in DIRECTORY, with OPENSSL, a test CA and a server certificate for localhost and 127.0.0.1 it signed, for an RSA
+key and a P-256 key: ca-rsa.pem leaf-rsa.pem leaf-rsa.key, ca-ec.pem leaf-ec.pem leaf-ec.key."
+  (flet ((openssl-run (&rest arguments)
+           (uiop:run-program (cons openssl arguments) :directory (uiop:native-namestring directory) :output nil :error-output nil)))
+    (with-open-file (out (merge-pathnames "ext.cnf" directory) :direction :output :if-exists :supersede)
+      (format out "subjectAltName=DNS:localhost,IP:127.0.0.1~%basicConstraints=CA:false~%"))
+    (dolist (kind '("rsa" "ec"))
+      (let ((key (if (string= kind "rsa") '("-newkey" "rsa:2048") '("-newkey" "ec" "-pkeyopt" "ec_paramgen_curve:P-256"))))
+        (apply #'openssl-run "req" "-x509" (append key (list "-nodes" "-keyout" (format nil "ca-~A.key" kind) "-out" (format nil "ca-~A.pem" kind)
+                                                    "-days" "3650" "-subj" (format nil "/CN=Test CA ~A" kind)
+                                                    "-addext" "basicConstraints=critical,CA:true" "-addext" "keyUsage=keyCertSign")))
+        (apply #'openssl-run "req" (append key (list "-nodes" "-keyout" (format nil "leaf-~A.key" kind) "-out" (format nil "leaf-~A.csr" kind)
+                                             "-subj" "/CN=localhost")))
+        (openssl-run "x509" "-req" "-in" (format nil "leaf-~A.csr" kind) "-CA" (format nil "ca-~A.pem" kind) "-CAkey" (format nil "ca-~A.key" kind)
+             "-CAcreateserial" "-out" (format nil "leaf-~A.pem" kind) "-days" "365" "-extfile" "ext.cnf")))))
+
+(test win32-tls
+  "D152: Windows' own TLS against OpenSSL's s_server on the host: tls.exe through Schannel (TLS 1.3 with an RSA
+certificate, TLS 1.2 with an ECDSA one: the handshake, the server's certificate and CRYPT32's chain and policy, a
+wrong name refused, Encrypt- and DecryptMessage, close_notify); a Go program's HTTPS, whose certificate Go checks with
+CRYPT32's chains; and this Windows' curl.exe, which uses Schannel."
+  (let ((openssl (host-openssl)))
+    (if (null openssl)
+        (skip "no openssl on the host")
+        (let* ((directory (merge-pathnames (format nil "djos-pki-~36R/" (random (expt 36 8) (make-random-state t))) (uiop:temporary-directory)))
+               (ports (list (unused-tcp-port) (unused-tcp-port)))
+               (servers '()))
+          (ensure-directories-exist directory)
+          (make-test-pki openssl directory)
+          (unwind-protect
+               (progn
+                 (loop for port in ports
+                       for (kind . options) in '(("rsa") ("ec" "-tls1_2"))
+                       do (push (uiop:launch-program (list* openssl "s_server" "-accept" (princ-to-string port) "-www"
+                                                            "-cert" (format nil "leaf-~A.pem" kind) "-key" (format nil "leaf-~A.key" kind) options)
+                                                     :directory (uiop:native-namestring directory) :output nil :error-output nil :input :stream)
+                                servers))
+                 (sleep 1)
+                 (let* ((curl (probe-file "C:/Windows/System32/curl.exe"))
+                        (output (boot-split
+                                 ;; after GUEST-RUN-FORMS' first two, which install the initrd's files
+                                 (w-after-warm-load
+                                  `((djos-system::network-start)
+                                    (djos-system::trust-certificates (map (quote string) (function code-char) (djos-system::w-file-octets "/w/ca-rsa.pem")))
+                                    (format t "~&ROOTS ~D~%" (djos-system::trust-certificates (map (quote string) (function code-char) (djos-system::w-file-octets "/w/ca-ec.pem")))))
+                                         (guest-run-forms
+                                          `(("TLS13" "/tls.exe" :arguments '("10.0.2.2" ,(princ-to-string (first ports)) "localhost"))
+                                            ("TLS12" "/tls.exe" :arguments '("10.0.2.2" ,(princ-to-string (second ports)) "localhost" "tls12"))
+                                            ("GO" "/go-net.exe" :arguments '(,(format nil "10.0.2.2:~D" (first ports))))
+                                            ,@(when curl
+                                                `(("CURL" "/curl.exe" :arguments '("-sS" "--ssl-no-revoke" "--resolve" ,(format nil "localhost:~D:10.0.2.2" (first ports))
+                                                                                    ,(format nil "https://localhost:~D/" (first ports))))
+                                                  ("CURL-NAME" "/curl.exe" :arguments '("-sS" "--resolve" ,(format nil "wrong:~D:10.0.2.2" (first ports))
+                                                                                         ,(format nil "https://wrong:~D/" (first ports)))))))))
+                                 :extra-files (append (win32-fixture-files '("tls"))
+                                                      (list (cons "/w/go-net.exe" (go-windows-octets "go-net"))
+                                                            (cons "/w/ca-rsa.pem" (read-octets-file (merge-pathnames "ca-rsa.pem" directory)))
+                                                            (cons "/w/ca-ec.pem" (read-octets-file (merge-pathnames "ca-ec.pem" directory))))
+                                                      (when curl (list (cons "/w/curl.exe" (read-octets-file curl)))))
+                                 :memory 2048 :qemu-arguments *qemu-network-arguments* :timeout 400)))
+                   (check-guest-lines output "ROOTS 2"
+                                      (format nil "protocol TLS 1.3~%protocol ok") "issuer Test CA rsa" "policy other.example: 800B010F"
+                                      (format nil "passed 17~%TLS13 (17 NIL)")
+                                      (format nil "protocol TLS 1.2~%protocol ok") "issuer Test CA ec" (format nil "passed 17~%TLS12 (17 NIL)")
+                                      (format nil "udp: datagram~%https localhost: 200 ok true localhost true~%https wrong.example: true~%GO (29 NIL)"))
+                   (when curl
+                     (check-guest-lines output "Ciphers supported in s_server binary" "CURL (0 NIL)" "SEC_E_WRONG_PRINCIPAL")
+                     (is (search "CURL-NAME (60 NIL)" output) "~A" output))
+                   (is (not (search "FAILED" output)) "~A" output)))
+            (dolist (server servers) (ignore-errors (uiop:terminate-process server :urgent t)))
+            (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))))
+
+(test win32-library
+  "D153: a Windows DLL called through CFFI runs in ring 3 in a Win32 process of its own.  Integer, floating-point
+and stack arguments, strings, the DLL's heap, transfer buffers, C++ and structured exceptions caught in it, a thread
+of its own, files, static TLS, two Lisp threads calling at once on two threads of the DLL's, a crash that is
+an access violation, recycling the library, and closing it, which gives back every frame."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (handler-case (djos-system::run-initrd-script "/library.lisp")
+                     (error (e) (format t "~&DLL-ERROR ~A~%" e))))
+                 :extra-files (append (list (cons "/library.lisp" (uiop:read-file-string
+                                                                    (asdf:system-relative-pathname "djos-clc" "programs/win32-library-test.lisp"))))
+                                      (list (cons "/w/library.dll"
+                                                  (read-octets-file (djos-build-file "clc-tests/win32/library.dll")))))
+                 :memory 1024 :qemu-arguments '("-smp" "2") :timeout 300)))
+    (dolist (line '("DLL ADD 5 -5" "DLL SUM8 87654321" "DLL FLOAT 10.0d0 15.5d0 1.5" "DLL STRING 6 hello from a DLL"
+                    "DLL HEAP ababab" "DLL BUFFER 360 15" "DLL SHARED (0 3 6 9)" "DLL EXCEPTIONS 18 7" "DLL THREAD 81"
+                    "DLL FILE T" "DLL TLS 1 2" "DLL CONCURRENT 1 T T" "DLL ATTACHED 3" "DLL FAULT 14" "DLL RECYCLED NIL 42"
+                    "DLL MISSING T" "DLL END 0"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))
+    (is (not (search "DLL-ERROR" output)) "~A" output)))

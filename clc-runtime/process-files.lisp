@@ -448,7 +448,10 @@ closes (D89), and a file's open file counts one description less (D90)."
   "Attempt to close every descriptor in PROCESS, continuing past individual close errors."
   (dotimes (fd (length (process/descriptors process)))
     (ignore-errors (fd-close process fd)))
-  (when (process/win32 process) (w-release-handles (process/win32 process))))
+  (when (process/win32 process)
+    (w-stop-service (process/win32 process))   ; its service thread, before the handles and the memory go (D152)
+    (w-shared-forget process)
+    (w-release-handles (process/win32 process))))
 
 (defun octet-buffer (bytes)
   "Copy BYTES into an adjustable octet vector with its fill pointer at the end."

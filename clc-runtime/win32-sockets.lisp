@@ -1,7 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;;; win32-sockets.lisp -- WS2_32 for Win32 programs (D151): stream and datagram sockets over IPv4 and IPv6,
 ;;;; blocking or not, select, WSAPoll and event objects, names and addresses.  Part of the Win32 runtime begun
-;;;; in win32.lisp, and its last file: its end puts every function in *W-FUNCTIONS*.
+;;;; in win32.lisp.
 ;;;;
 ;;;; The machine's own addresses are served here, between the sockets of all Win32 programs, whether or not there
 ;;;; is a network; other addresses by net.lisp.  Not here: overlapped operations and completion ports.
@@ -46,7 +46,9 @@ listener its queue of connected sockets and, when the network is to reach it, it
   (finished? nil)                       ; true once shut down for sending
   (options '())                         ; what setsockopt set: ((level . name) . value)
   (event nil) (mask 0)                  ; WSAEventSelect's event object and what it wants to hear of
-  (events 0) (told 0))                  ; what happened since it asked, and what is not said again yet
+  (events 0) (told 0)                   ; what happened since it asked, and what is not said again yet
+  (completion nil) (modes 0)            ; where its operations are told of, and how (D152, W-COMPLETION-TARGET)
+  (name nil) (message? nil))            ; a named pipe's end: its name, and whether it reads messages
 
 (defun call-with-sockets (thunk)
   "Call THUNK holding the lock of what the programs' sockets share."
@@ -66,6 +68,7 @@ listener its queue of connected sockets and, when the network is to reach it, it
     (call-with-sockets
      (lambda ()
        (setf (w-socket/state socket) :closed *w-ports* (remove socket *w-ports*))
+       (w-off-network socket)
        (when (w-socket/out socket) (setf (w-channel/ended (w-socket/out socket)) t (w-channel/broken (w-socket/in socket)) t))))
     (when (w-socket/stream? socket) (dolist (waiting (w-socket/queue socket)) (w-socket-close waiting)))
     (when (w-socket/open-port? socket) (ignore-errors (udp-close (w-socket/port socket))))
@@ -78,7 +81,9 @@ listener its queue of connected sockets and, when the network is to reach it, it
   "The socket of HANDLE, or NIL with WSAENOTSOCK."
   (let ((object (w-handle-object handle))) (if (w-socket? object) object (w-fail 10038 nil))))
 
-(defun w-socket-fail (code) "Set the error CODE; SOCKET_ERROR." (w-fail code +w-invalid-handle+))
+(defconstant +w-socket-error+ #xFFFFFFFF "SOCKET_ERROR as an int function returns it: -1 in EAX, the rest of RAX zero, which Go compares.")
+
+(defun w-socket-fail (code) "Set the error CODE; SOCKET_ERROR." (w-fail code +w-socket-error+))
 
 ;;; ---- addresses
 
@@ -270,16 +275,16 @@ WSAEFAULT's failure."
 (define-win32 w-make-socket ("ws2_32.dll" "socket" "WSASocketW" "WSASocketA") ((family :uint) (type :uint) (protocol :uint))
   "Make a stream (1) or datagram (2) socket over IPv4 or IPv6."
   (let ((type (if (= type 0) (if (= protocol 17) 2 1) type)))
-    (cond ((not (member family '(0 2 23))) (w-socket-fail 10047))
-          ((not (member type '(1 2))) (w-socket-fail 10044))
+    (cond ((not (member family '(0 2 23))) (w-fail 10047 +w-invalid-handle+))
+          ((not (member type '(1 2))) (w-fail 10044 +w-invalid-handle+))
           (t (w-add-handle (make-w-socket (if (= family 23) 23 2) (= type 1)))))))
 (define-win32 w-close-socket ("ws2_32.dll" "closesocket") (handle) "Close a socket."
-  (if (w-socket-of handle) (progn (w-close-handle-value handle) 0) +w-invalid-handle+))
+  (if (w-socket-of handle) (progn (w-close-handle-value handle) 0) +w-socket-error+))
 
 (define-win32 w-bind ("ws2_32.dll" "bind") (handle address) "Give a socket an address and a port."
   (let ((socket (w-socket-of handle)))
     (if (null socket)
-        +w-invalid-handle+
+        +w-socket-error+
         (multiple-value-bind (address port) (w-read-sockaddr address)
           (let ((code (if address (w-bind-socket socket address port) 10047)))
             (cond ((/= code 0) (w-socket-fail code))
@@ -287,7 +292,7 @@ WSAEFAULT's failure."
 
 (define-win32 w-listen ("ws2_32.dll" "listen") (handle (backlog :uint)) "Take connections to a socket's port."
   (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
+    (cond ((null socket) +w-socket-error+)
           ((not (w-socket/stream? socket)) (w-socket-fail 10045))
           ((or (= (w-socket/port socket) 0) (not (member (w-socket/state socket) '(:new :listening)))) (w-socket-fail 10022))
           (t (let ((backlog (max 1 (min backlog 128))))
@@ -332,7 +337,7 @@ WSAEFAULT's failure."
 (define-win32 w-connect ("ws2_32.dll" "connect" "WSAConnect") (handle address) "Connect a socket, or say whom its datagrams go to."
   (let ((socket (w-socket-of handle)))
     (if (null socket)
-        +w-invalid-handle+
+        +w-socket-error+
         (multiple-value-bind (address port) (w-read-sockaddr address)
           (w-settle socket)
           (let* ((address (cond ((null address) nil) ((= address 0) +w-localhost+) ((= address +w-ip6-flag+) +w-localhost-6+) (t address)))
@@ -366,13 +371,13 @@ WSAEFAULT's failure."
 (define-win32 w-accept ("ws2_32.dll" "accept" "WSAAccept") (handle address length) "The next connection to a listening socket, as a new one."
   (let ((listener (w-socket-of handle)))
     (cond ((null listener) +w-invalid-handle+)
-          ((not (eq (w-socket/state listener) :listening)) (w-socket-fail 10022))
+          ((not (eq (w-socket/state listener) :listening)) (w-fail 10022 +w-invalid-handle+))
           (t (let ((connection nil))
                (setf (w-socket/told listener) (logandc2 (w-socket/told listener) 8))
                (when (or (w-readable? listener) (w-socket/blocking? listener))
                  (w-socket-wait (list listener)
                                 (lambda () (or (eq (w-socket/state listener) :closed) (setq connection (w-next-connection listener)))) nil))
-               (cond ((null connection) (w-socket-fail (if (w-socket/blocking? listener) 10004 10035)))
+               (cond ((null connection) (w-fail (if (w-socket/blocking? listener) 10004 10035) +w-invalid-handle+))
                      (t (setf (w-socket/blocking? connection) (w-socket/blocking? listener))
                         (when (/= address 0) (w-store-sockaddr connection (w-socket/peer connection) (w-socket/peer-port connection) address length))
                         (w-add-handle connection))))))))
@@ -506,7 +511,7 @@ with the error set."
 SOCKET_ERROR."
   (let ((size (loop for (nil . n) in parts sum n)))
     (multiple-value-bind (octets from port) (w-receive-octets socket size flags)
-      (cond ((null octets) +w-invalid-handle+)
+      (cond ((null octets) +w-socket-error+)
             (t (let next ((parts parts) (at 0))
                  (when (and parts (< at (length octets)))
                    (let ((end (min (length octets) (+ at (cdr (first parts))))))
@@ -524,48 +529,25 @@ SOCKET_ERROR."
 
 (define-win32 w-send-call ("ws2_32.dll" "send") (handle buffer (count :uint)) "Send on a connected socket."
   (let ((socket (w-socket-of handle)))
-    (if socket (w-send-octets socket (w-buffers-octets (list (cons buffer count)))) +w-invalid-handle+)))
+    (if socket (w-send-octets socket (w-buffers-octets (list (cons buffer count)))) +w-socket-error+)))
 (define-win32 w-send-to ("ws2_32.dll" "sendto") (handle buffer (count :uint) nil address) "Send a datagram to an address."
   (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
+    (cond ((null socket) +w-socket-error+)
           (t (multiple-value-bind (address port) (if (= address 0) nil (w-read-sockaddr address))
                (w-send-octets socket (w-buffers-octets (list (cons buffer count))) address port))))))
 (define-win32 w-recv ("ws2_32.dll" "recv") (handle buffer (count :uint) (flags :uint)) "Receive; zero at the end."
   (let ((socket (w-socket-of handle)))
-    (if socket (w-receive socket (list (cons buffer count)) flags 0 0) +w-invalid-handle+)))
+    (if socket (w-receive socket (list (cons buffer count)) flags 0 0) +w-socket-error+)))
 (define-win32 w-recv-from ("ws2_32.dll" "recvfrom") (handle buffer (count :uint) (flags :uint) address length) "Receive, and from whom."
   (let ((socket (w-socket-of handle)))
-    (if socket (w-receive socket (list (cons buffer count)) flags address length) +w-invalid-handle+)))
+    (if socket (w-receive socket (list (cons buffer count)) flags address length) +w-socket-error+)))
 
 (defun w-sent (n result)
   "WSASend's and WSARecv's answer for N octets, stored at RESULT: zero, or SOCKET_ERROR."
-  (cond ((eql n +w-invalid-handle+) n) (t (when (/= result 0) (w-put-u32 result n)) 0)))
-(define-win32 w-wsa-send ("ws2_32.dll" "WSASend") (handle buffers (count :uint) result nil overlapped) "Send several buffers."
-  (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
-          ((/= overlapped 0) (w-socket-fail 10045))
-          (t (w-sent (w-send-octets socket (w-buffers-octets (w-buffers buffers count))) result)))))
-(define-win32 w-wsa-send-to ("ws2_32.dll" "WSASendTo") (handle buffers (count :uint) result nil address nil overlapped) "Send a datagram."
-  (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
-          ((/= overlapped 0) (w-socket-fail 10045))
-          (t (multiple-value-bind (address port) (if (= address 0) nil (w-read-sockaddr address))
-               (w-sent (w-send-octets socket (w-buffers-octets (w-buffers buffers count)) address port) result))))))
-(define-win32 w-wsa-recv ("ws2_32.dll" "WSARecv") (handle buffers (count :uint) result flags overlapped) "Receive into several buffers."
-  (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
-          ((/= overlapped 0) (w-socket-fail 10045))
-          (t (w-sent (w-receive socket (w-buffers buffers count) (w-u32 flags) 0 0) result)))))
-(define-win32 w-wsa-recv-from ("ws2_32.dll" "WSARecvFrom") (handle buffers (count :uint) result flags address length overlapped)
-  "Receive into several buffers, and from whom."
-  (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
-          ((/= overlapped 0) (w-socket-fail 10045))
-          (t (w-sent (w-receive socket (w-buffers buffers count) (w-u32 flags) address length) result)))))
-
+  (cond ((eql n +w-socket-error+) n) (t (when (/= result 0) (w-put-u32 result n)) 0)))
 (define-win32 w-shutdown ("ws2_32.dll" "shutdown") (handle (how :uint)) "Say that nothing more will be sent (1, 2)."
   (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
+    (cond ((null socket) +w-socket-error+)
           ((and (w-socket/stream? socket) (not (eq (w-socket/state socket) :connected))) (w-socket-fail 10057))
           (t (when (and (>= how 1) (not (w-socket/finished? socket)))
                (setf (w-socket/finished? socket) t)
@@ -626,7 +608,8 @@ SOCKET_ERROR."
 (define-win32 w-close-socket-event ("ws2_32.dll" "WSACloseEvent") (handle) "Close an event." (if (w-object-of handle :event) (progn (w-close-handle-value handle) 1) 0))
 (define-win32 w-set-socket-event ("ws2_32.dll" "WSASetEvent") () "Signal an event." (w-set-event))
 (define-win32 w-reset-socket-event ("ws2_32.dll" "WSAResetEvent") () "Reset an event." (w-reset-event))
-(define-win32 w-wait-for-socket-events ("ws2_32.dll" "WSAWaitForMultipleEvents") () "Wait for one or all of several events." (w-wait-for-multiple-objects))
+(define-win32 w-wait-for-socket-events ("ws2_32.dll" "WSAWaitForMultipleEvents") () "Wait for one or all of several events, or an APC."
+  (w-wait-for-multiple-objects-ex))
 
 (defun w-note-events (socket)
   "Record what has happened to SOCKET that its event object wants to hear of, and signal that."
@@ -650,7 +633,7 @@ SOCKET_ERROR."
 
 (define-win32 w-event-select ("ws2_32.dll" "WSAEventSelect") (handle event (mask :uint)) "Have an event signalled by what happens to a socket, which blocks no more."
   (let ((socket (w-socket-of handle)) (object (and (/= event 0) (w-handle-object event))))
-    (cond ((null socket) +w-invalid-handle+)
+    (cond ((null socket) +w-socket-error+)
           ((and (/= mask 0) (not (and (consp object) (eq (first object) :event)))) (w-socket-fail 10022))
           (t (let ((old (w-socket/event socket))) (when old (setf (fourth old) (remove socket (fourth old)))))
              (setf (w-socket/mask socket) mask (w-socket/events socket) 0 (w-socket/told socket) 0 (w-socket/blocking? socket) nil
@@ -661,7 +644,7 @@ SOCKET_ERROR."
              0))))
 (define-win32 w-network-events ("ws2_32.dll" "WSAEnumNetworkEvents") (handle event result) "Store what happened to a socket, and reset its event."
   (let ((socket (w-socket-of handle)) (b (make-array 44 :element-type '(unsigned-byte 8) :initial-element 0)))
-    (cond ((null socket) +w-invalid-handle+)
+    (cond ((null socket) +w-socket-error+)
           (t (when (w-socket/event socket) (w-note-events socket))
              (when (/= event 0) (let ((object (w-object-of event :event))) (when object (setf (second object) nil))))
              (put-u32 b 0 (w-socket/events socket))
@@ -674,7 +657,7 @@ SOCKET_ERROR."
 
 (define-win32 w-ioctl-socket ("ws2_32.dll" "ioctlsocket") (handle (command :uint) argument) "FIONBIO: whether a socket blocks; FIONREAD: what it has."
   (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
+    (cond ((null socket) +w-socket-error+)
           ((= command #x8004667E) (setf (w-socket/blocking? socket) (= (w-u32 argument) 0)) 0)
           ((= command #x4004667F)
            (w-poll-network (list socket))
@@ -686,18 +669,10 @@ SOCKET_ERROR."
            0)
           ((= command #x40047307) (w-put-u32 argument 1) 0)
           (t (w-socket-fail 10022)))))
-(define-win32 w-wsa-ioctl ("ws2_32.dll" "WSAIoctl") (handle (command :uint) in nil out nil result) "Keep-alive's times are taken as they are; ioctlsocket's commands; no extensions."
-  (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
-          ((= command #x98000004) (when (/= result 0) (w-put-u32 result 0)) 0)
-          ((= command #x8004667E) (setf (w-socket/blocking? socket) (= (w-u32 in) 0)) 0)
-          ((= command #x4004667F) (w-put-u32 out (length (w-socket/ahead socket))) 0)
-          (t (w-socket-fail 10022)))))
-
 (define-win32 w-set-option ("ws2_32.dll" "setsockopt") (handle (level :uint) (name :uint) value (length :uint))
   "Set an option; the time limits and SO_REUSEADDR have an effect."
   (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
+    (cond ((null socket) +w-socket-error+)
           (t (let ((n (cond ((>= length 4) (w-u32 value)) ((> length 0) (aref (w-read value 1) 0)) (t 0))) (key (cons level name)))
                (when (= level #xFFFF)
                  (case name
@@ -708,7 +683,7 @@ SOCKET_ERROR."
              0))))
 (define-win32 w-get-option ("ws2_32.dll" "getsockopt") (handle (level :uint) (name :uint) result length) "An option's value: what was set, or the usual."
   (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
+    (cond ((null socket) +w-socket-error+)
           (t (w-settle socket)
              (let ((n (or (and (= level #xFFFF)
                                (case name
@@ -723,12 +698,12 @@ SOCKET_ERROR."
 
 (define-win32 w-socket-name ("ws2_32.dll" "getsockname") (handle result length) "A socket's own address."
   (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
+    (cond ((null socket) +w-socket-error+)
           ((= (w-socket/port socket) 0) (w-socket-fail 10022))
           (t (w-store-sockaddr socket (w-socket/address socket) (w-socket/port socket) result length)))))
 (define-win32 w-peer-name ("ws2_32.dll" "getpeername") (handle result length) "The address a socket is connected to."
   (let ((socket (w-socket-of handle)))
-    (cond ((null socket) +w-invalid-handle+)
+    (cond ((null socket) +w-socket-error+)
           ((or (null (w-socket/peer socket)) (member (w-socket/state socket) '(:connecting))) (w-socket-fail 10057))
           (t (w-store-sockaddr socket (w-socket/peer socket) (w-socket/peer-port socket) result length)))))
 
@@ -845,4 +820,4 @@ SOCKET_ERROR."
 
 ;;; ---- the table: a later entry of a name is the one a program gets (W-SYSTEM-MODULES)
 
-(setq *w-functions* (coerce (append +w-functions+ +w-gui-functions+ (reverse *w-more-functions*)) 'vector))
+

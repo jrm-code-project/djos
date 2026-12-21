@@ -37,7 +37,7 @@ NIL skips one.  The body's value is the function's result."
 
 (defun w-fail (code &optional (result 0))
   "Set the program's last error to CODE and return RESULT, a failure's."
-  (setf (w-thread/last-error *w-thread*) code) result)
+  (when *w-thread* (setf (w-thread/last-error *w-thread*) code)) result)
 
 (defconstant +w-invalid-handle+ #xFFFFFFFFFFFFFFFF "INVALID_HANDLE_VALUE, and a call's failure as -1.")
 
@@ -68,7 +68,8 @@ error 122 the size needed when it does not fit."
     (setf (win32/next-handle *w*) (+ handle 4)
           (gethash handle (win32/handles *w*)) (cond ((w-file? object) (w-file-keep object))
                                                       ((w-socket? object) (w-socket-keep object))
-                                                      (t object)))
+                                                      ((w-port? object) (incf (w-port/refs object)) object)
+                                                      (t (w-keep-name object) object)))
     handle))
 
 (defun w-handle-object (handle)
@@ -83,7 +84,9 @@ thread for its pseudo-handle, -1 or -2; or NIL."
 (defun w-drop-object (object)
   "A handle of OBJECT has closed: a file's bytes are stored, and a pipe's end or a socket closes with its last."
   (cond ((w-file? object) (w-file-drop object))
-        ((w-socket? object) (w-socket-drop object))))
+        ((w-socket? object) (w-socket-drop object))
+        ((w-port? object) (w-port-drop object))
+        ((consp object) (w-drop-name object))))
 
 (defun w-handle-file (handle)
   "The W-FILE of HANDLE, or NIL with error 6 (invalid handle)."
@@ -97,7 +100,8 @@ thread for its pseudo-handle, -1 or -2; or NIL."
 
 (defun w-release-handles (w)
   "The program W has ended: its handles and descriptors close, so that the readers of its pipes see their
-end."
+end, and the owners of its mutexes are gone."
+  (mapc #'w-abandon-mutexes (win32/threads w))
   (maphash (lambda (handle object) (declare (ignore handle)) (w-drop-object object))
            (win32/handles w))
   (clrhash (win32/handles w))
@@ -114,11 +118,16 @@ end."
              (w-drop-object object)
              1))))
 
-(define-win32 w-duplicate-handle ("kernel32.dll" "DuplicateHandle") (nil handle nil result nil nil (options :uint))
-  "Make another handle of the same object, closing the first when the options have DUPLICATE_CLOSE_SOURCE."
-  (let ((object (w-handle-object handle)))
+(define-win32 w-duplicate-handle ("kernel32.dll" "DuplicateHandle") (nil handle to result nil nil (options :uint))
+  "Make another handle of the same object, in the program TO's table, closing the first when the options have
+DUPLICATE_CLOSE_SOURCE."
+  (let* ((object (w-handle-object handle)) (process (w-handle-object to)) (w (and (process? process) (process/win32 process))))
     (cond ((null object) (w-fail 6))
-          (t (w-put-u64 result (w-add-handle object))
+          ((or (null w) (and (not (eq process *w-process*)) (or (process/exit-code process) (process/signal process)))) (w-fail 6))
+          (t (let ((new (if (eq w *w*)
+                            (w-add-handle object)
+                            (w-unlocked (lambda () (call-with-w-lock w (lambda () (let ((*w* w)) (w-add-handle object)))))))))
+               (unless (= result 0) (w-put-u64 result new)))
              (when (logtest options 1) (w-close-handle-value handle))
              1))))
 
@@ -185,16 +194,30 @@ end."
                     (handler-case (progn (w-file-store file) file)
                       (error () (w-fail 5 nil)))))))))))))
 
+(defun w-pipe-name (name)
+  "The name of the pipe at the Windows path NAME (\\\\.\\pipe\\x), in lower case, or NIL."
+  (let ((prefix "\\\\.\\pipe\\"))
+    (and (> (length name) (length prefix)) (string-equal prefix name :end2 (length prefix)) (string-downcase (subseq name (length prefix))))))
+
+(defun w-invalid-handle? (handle)
+  "Whether HANDLE, an argument, is INVALID_HANDLE_VALUE."
+  (= (ldb (byte 64 0) handle) +w-invalid-handle+))
+
+(defun w-open-any (name access disposition directory-allowed)
+  "CreateFile's work: a W-FILE, or the client's end of a named pipe (win32-async.lisp), or NIL with the last error set."
+  (let ((pipe (w-pipe-name name)))
+    (if pipe (funcall 'w-pipe-connect pipe) (w-open-file name access disposition directory-allowed))))
+
 (define-win32 w-create-file ("kernel32.dll" "CreateFileW")
     ((name :wide) (access :uint) nil nil (disposition :uint) (flags :uint))
   "Open or make a file, a directory (with FILE_FLAG_BACKUP_SEMANTICS) or a console device."
-  (let ((file (w-open-file name access disposition (logtest flags #x02000000))))
+  (let ((file (w-open-any name access disposition (logtest flags #x02000000))))
     (if file (w-add-handle file) +w-invalid-handle+)))
 
 (define-win32 w-create-file-a ("kernel32.dll" "CreateFileA")
     ((name :narrow) (access :uint) nil nil (disposition :uint) (flags :uint))
   "CreateFileW with a narrow name."
-  (let ((file (w-open-file name access disposition (logtest flags #x02000000))))
+  (let ((file (w-open-any name access disposition (logtest flags #x02000000))))
     (if file (w-add-handle file) +w-invalid-handle+)))
 
 (defun w-terminal-of (file)
@@ -215,24 +238,6 @@ console's."
     (if (and terminal (logtest (tty/lflag terminal) +icanon+))
         (w-crlf (w-file-read file (max 1 (1- count))))
         (w-file-read file count))))
-
-(define-win32 w-read-file ("kernel32.dll" "ReadFile") (handle buffer (count :uint) result)
-  "Read bytes at a file's position, from a pipe or from the console; zero bytes and success at the end, but
-error 109 at the end of a pipe."
-  (let ((file (w-handle-file handle)))
-    (cond ((null file) 0)
-          (t (let ((v (w-handle-read file count)))
-               (when (> (length v) 0) (w-write buffer v))
-               (w-put-when result (length v))
-               (if (and (= (length v) 0) (> count 0) (eq (w-file/console file) :pipe-read)) (w-fail 109) 1))))))
-
-(define-win32 w-write-file ("kernel32.dll" "WriteFile" "WriteConsoleA") (handle buffer (count :uint) result)
-  "Write bytes at a file's position, into a pipe or on the console."
-  (let ((file (w-handle-file handle)))
-    (cond ((null file) 0)
-          (t (let ((n (w-file-write file (w-read buffer count))))
-               (w-put-when result (max n 0))
-               (if (< n 0) (w-fail (if (pipe? (w-file/data file)) 232 5)) 1))))))
 
 (define-win32 w-nt-write-file ("ntdll.dll" "NtWriteFile") (handle nil nil nil status buffer (count :uint) offset)
   "NtWriteFile, synchronous: the status block gets the status and the count."
@@ -857,17 +862,6 @@ output is redirected."
     (w-put-u64 read-handle (w-add-handle reader))
     (w-put-u64 write-handle (w-add-handle writer))
     1))
-
-(define-win32 w-peek-named-pipe ("kernel32.dll" "PeekNamedPipe") (handle nil nil nil available left)
-  "How much a pipe holds, or error 109 when it is empty and its writers are gone; none of it is given."
-  (let* ((file (w-handle-file handle)) (pipe (and file (w-file/data file)))
-         (count (if (pipe? pipe) (+ (pipe/count pipe) (length (w-file/pending file))) 0)))
-    (cond ((null file) 0)
-          ((not (pipe? pipe)) (w-fail 6))
-          ((and (= count 0) (= (pipe/writers pipe) 0)) (w-fail 109))
-          (t (w-put-when available count) (w-put-when left 0) 1))))
-
-;;; ---- child processes
 
 (defun w-exit-code (process)
   "PROCESS's exit code as Windows gives it: STILL_ACTIVE (259) while it runs; for a signal, Ctrl-C's status

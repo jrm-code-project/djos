@@ -17,7 +17,7 @@
 (defparameter +w-system-names+
   '("kernel32" "ntdll" "msvcrt" "ucrtbase" "user32" "gdi32" "advapi32" "comctl32" "shell32" "ole32" "oleaut32"
     "ws2_32" "wsock32" "iphlpapi" "secur32" "setupapi" "netapi32" "version" "winmm" "psapi" "shlwapi" "userenv"
-    "bcrypt" "bcryptprimitives" "crypt32" "comdlg32" "dbghelp" "rpcrt4" "powrprof" "dnsapi" "mpr" "imm32")
+    "bcrypt" "bcryptprimitives" "crypt32" "comdlg32" "dbghelp" "rpcrt4" "powrprof" "dnsapi" "mpr" "imm32" "sspicli" "wldap32" "normaliz")
   "The DLLs that are Windows' own (D150): a program may import them whatever DJOS has of them.")
 
 (defun w-system-name (name)
@@ -51,7 +51,8 @@ not in what one of a name does.  KERNEL32 stands for KERNELBASE, which has some 
            (some (lambda (twin) (gethash name (w-module/exports (w-system-module twin))))
                  (rest (assoc (w-module/name module)
                               '(("msvcrt.dll" "ucrtbase.dll") ("ucrtbase.dll" "msvcrt.dll")
-                                ("kernel32.dll" "ntdll.dll" "user32.dll" "advapi32.dll") ("ntdll.dll" "kernel32.dll"))
+                                ("kernel32.dll" "ntdll.dll" "user32.dll" "advapi32.dll") ("ntdll.dll" "kernel32.dll")
+                                ("sspicli.dll" "secur32.dll"))
                               :test #'string=))))))
 
 (defun w-module-at (handle)
@@ -59,8 +60,10 @@ not in what one of a name does.  KERNEL32 stands for KERNELBASE, which has some 
   (find handle (win32/modules *w*) :key #'w-module/base))
 
 (defun w-exe ()
-  "Return the executable module rather than one of the process's DLLs."
-  (find-if-not #'w-module/dll (win32/modules *w*)))
+  "Return the executable module rather than one of the process's DLLs; in a foreign library's process, which has
+none, the library, loaded after the DLLs it needs (D153)."
+  (or (find-if-not #'w-module/dll (win32/modules *w*))
+      (find-if-not #'w-module/system (win32/modules *w*) :from-end t)))
 
 (defun w-get-module-handle ()
   "Look up a module by narrow name, using the executable for NULL and setting error 126 on failure."

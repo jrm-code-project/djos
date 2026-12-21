@@ -1,6 +1,9 @@
-@rem Builds the Win32 programs that DJOS's tests of D151 run (clc/clc-programs-win32.lisp), with Microsoft's C++
+@rem Builds the Win32 programs that DJOS's tests of D151 and D152 run (clc/clc-programs-win32.lisp), with Microsoft's C++
 @rem compiler: NAME.exe has the C++ library inside, NAME-md.exe takes it from vcruntime140.dll and msvcp140.dll.
 @rem Run it here, in a "x64 Native Tools" command prompt.
 for %%f in (threads exceptions sockets network ending) do cl /nologo /EHs /std:c++20 /O2 /MT /Brepro %%f.cpp /Fe%%f.exe /link /Brepro synchronization.lib ws2_32.lib kernel32.lib
 for %%f in (threads exceptions network) do cl /nologo /EHs /std:c++20 /O2 /MD /Brepro %%f.cpp /Fe%%f-md.exe /link /Brepro synchronization.lib ws2_32.lib
-del *.obj
+cl /nologo /EHs /std:c++20 /O2 /MT /Brepro async.cpp /Feasync.exe /link /Brepro synchronization.lib ws2_32.lib kernel32.lib mswsock.lib
+cl /nologo /EHs /std:c++20 /O2 /MT /Brepro tls.cpp /Fetls.exe /link /Brepro ws2_32.lib secur32.lib crypt32.lib
+cl /nologo /EHa /std:c++20 /O2 /MT /Brepro /LD library.cpp /Felibrary.dll /link /Brepro kernel32.lib
+del *.obj *.exp *.lib

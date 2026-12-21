@@ -22,6 +22,7 @@
   (pml4-root 0 :read-only t)
   (library-name "" :read-only t)
   (linux-process nil :read-only t)
+  (windows-process nil :read-only t)    ; a foreign PE library's Win32 process (win32-library.lisp, D153)
   (entry-table (make-hash-table :test 'equal) :read-only t)
   (slots nil)
   (shared-buffer-base +cage-window+ :read-only t)
@@ -38,16 +39,20 @@
   (print-unreadable-object (cage stream :type t :identity t)
     (format stream "~S~:[~; faulted~]" (cffi-cage/library-name cage) (cffi-cage/failed cage))))
 
+(defun cage-process (cage)
+  "The process whose memory CAGE's library is in, a Linux library's or a PE library's, or NIL for a cage of its own."
+  (or (cffi-cage/linux-process cage) (cffi-cage/windows-process cage)))
+
 (defun cage-read (cage address count)
   "Read a bounded user range, never an address in the caller's address space."
-  (let ((*demand-process* (cffi-cage/linux-process cage)))
+  (let ((*demand-process* (cage-process cage)))
     (or (and (<= 0 address (+ address count) +process-user-limit+)
              (user-read (cffi-cage/pml4-root cage) address count))
         (error "Unreadable foreign range at ~X (~D bytes)" address count))))
 
 (defun cage-write (cage address bytes)
   "Copy to an already mapped writable user range."
-  (let ((*demand-process* (cffi-cage/linux-process cage)))
+  (let ((*demand-process* (cage-process cage)))
     (unless (and (<= 0 address (+ address (length bytes)) +process-user-limit+)
                  (user-write (cffi-cage/pml4-root cage) address bytes))
       (error "Unwritable foreign range at ~X" address))))

@@ -298,6 +298,81 @@ starting, dependencies first, or ending (0 and 3), dependencies last: their TLS 
                                         (list (list (w-module/entry m) (w-module/base m) reason 0)))))))
     (if (member reason '(0 3)) (reverse calls) calls)))
 
+;;; ---- KUSER_SHARED_DATA: the clocks a program reads without a call, one page that every program maps (D152)
+
+(defconstant +w-shared-data+ #x7FFE0000 "Where a program finds KUSER_SHARED_DATA.")
+(defvar *w-shared-frame* 0 "The frame of KUSER_SHARED_DATA, or 0 before the first program.")
+(defvar *w-shared-programs* '() "The processes that map it, while the thread that keeps its clocks runs.")
+(defvar *w-shared-lock* (make-mutex :name "win32 shared data") "Over *W-SHARED-PROGRAMS* and the frame's making.")
+(defvar *w-realtime-base* nil "The FILETIME, in 100 ns units, at monotonic time zero.")
+
+(defun w-shared-set-time (frame at value)
+  "Write VALUE as the KSYSTEM_TIME at AT in FRAME, in the order a reader that loops on High1Time = High2Time needs."
+  (%mem-set32 (+ frame at 8) (ldb (byte 32 32) value))
+  (%mem-set32 (+ frame at) (ldb (byte 32 0) value))
+  (%mem-set32 (+ frame at 4) (ldb (byte 32 32) value)))
+
+(defun w-shared-tick (frame)
+  "Bring FRAME's clocks to now: interrupt time and system time in 100 ns units, the tick count in milliseconds."
+  (let ((now (floor (monotonic-ns) 100)))
+    (unless *w-realtime-base* (setq *w-realtime-base* (- (+ (* (+ (w-unix-time) 11644473600) 10000000)) now)))
+    (w-shared-set-time frame #x08 now)
+    (w-shared-set-time frame #x14 (+ *w-realtime-base* now))
+    (w-shared-set-time frame #x320 (floor now 10000))
+    (%mem-set32 frame (ldb (byte 32 0) (floor now 10000)))))
+
+(defun w-shared-frame ()
+  "The frame of KUSER_SHARED_DATA, made and filled the first time."
+  (when (= *w-shared-frame* 0)
+    (let ((frame (%with-kernel-lock (%frame-allocate))))
+      (when (= frame 0) (error "No frame is left for KUSER_SHARED_DATA."))
+      (do ((at 0 (+ at 4))) ((>= at 4096)) (%mem-set32 (+ frame at) 0))
+      (%mem-set32 (+ frame 4) #x01000000)                 ; TickCountMultiplier: the tick count is in ms
+      (%mem-set32 (+ frame #x260) 19045)                  ; NtBuildNumber
+      (%mem-set32 (+ frame #x264) 1)                      ; NtProductType: a workstation
+      (%mem-set32 (+ frame #x268) 1)                      ; ProductTypeIsValid
+      (%mem-set32 (+ frame #x26C) 10)                     ; NtMajorVersion
+      (%mem-set32 (+ frame #x270) 0)                      ; NtMinorVersion
+      (%mem-set32 (+ frame #x2C0) 64)                     ; ActiveProcessorCount... of the processors' bits, enough
+      (w-shared-tick frame)
+      (setq *w-shared-frame* frame)))
+  *w-shared-frame*)
+
+(defun w-map-shared-data (process)
+  "Map KUSER_SHARED_DATA into PROCESS, read-only, and keep its clocks while a program maps it."
+  (call-with-mutex *w-shared-lock*
+    (lambda ()
+      (%user-map-frame (process/space process) +w-shared-data+ (w-shared-frame))
+      (unless *w-shared-programs*
+        (make-thread #'w-shared-clock :name "win32 clocks"))
+      (push process *w-shared-programs*))))
+
+(defun w-program-over? (process)
+  "Whether PROCESS, which may not have started its threads yet, has ended."
+  (and (or (process/tasks process) (process/exit-code process) (process/signal process)) (process-done? process)))
+
+(defun w-shared-clock ()
+  "Keep KUSER_SHARED_DATA's clocks every millisecond while a program that maps it runs."
+  (let next ()
+    (when (call-with-mutex *w-shared-lock*
+            (lambda ()
+              (setq *w-shared-programs* (remove-if #'w-program-over? *w-shared-programs*))
+              (when (and *w-shared-programs* (/= *w-shared-frame* 0))
+                (w-shared-tick *w-shared-frame*)
+                t)))
+      (sleep 1/1000)
+      (next))))
+
+(defun w-shared-forget (process)
+  "PROCESS has ended: it no longer keeps KUSER_SHARED_DATA, whose frame goes back with the last program's mapping."
+  (call-with-mutex *w-shared-lock*
+    (lambda ()
+      (setq *w-shared-programs* (remove process *w-shared-programs*))
+      (when (and (null *w-shared-programs*) (/= *w-shared-frame* 0))
+        (let ((frame *w-shared-frame*))
+          (setq *w-shared-frame* 0)
+          (%with-kernel-lock (%frame-release frame)))))))
+
 (defun w-prepare (process w thread exe-path exe-key files)
   "Lays out PROCESS's address space for the program EXE-KEY, a file's key or octets: the system image, its
 images, THREAD's TEB, the PEB, TLS, heap, stack and start table.  FILES are its standard W-FILEs or NIL (D150).
@@ -319,6 +394,7 @@ Returns the first RIP and RSP."
     (w-map process +w-data+ (+ +w-data+ #x1000) 3)
     (w-map process (+ +w-system-base+ +w-missing-stubs+) (+ +w-system-base+ +w-missing-stubs+ (* 32 +w-missing-limit+)) 5)
     (w-map process +w-teb+ (+ +w-peb+ #x1000) 3)
+    (w-map-shared-data process)
     ;; the heap and the stack: pages filled on first touch
     (setf (process/maps process)
           (cons (make-vma +w-heap-base+ (+ +w-heap-base+ +w-heap-bytes+) 3) (process/maps process)))
@@ -336,7 +412,10 @@ Returns the first RIP and RSP."
     (let* ((exe (w-load-module process w (subseq exe-path (1+ (position #\\ exe-path :from-end t))) exe-path exe-key))
            (images (remove-if #'w-module/system (win32/modules w)))
            (with-tls (remove-if-not #'w-module/tls images))
-           (table (list (list 0 (w-module/entry exe) +w-peb+ (w-function-address "ExitProcess")))))
+           ;; a program's entry; a foreign library's process serves Lisp's calls instead, once its DllMains have run (D153)
+           (table (list (if (win32/library w)
+                            (list 0 (w-function-address "DjosLibraryServe") 0 (w-function-address "ExitProcess"))
+                            (list 0 (w-module/entry exe) +w-peb+ (w-function-address "ExitProcess"))))))
       (setf (w-thread/tls-array thread) (w-allocate (* 8 +w-tls-slots+) t)
             (w-thread/id thread) (process/pid process))
       ;; TLS: each image's block, its index written where the image says

@@ -5,6 +5,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Foreign PE libraries (D153, 2026-12-21). CLC-QEMU `win32-library`, on two processors: `library.dll` (from
+  `clc-tests/win32/library.cpp`, built by Microsoft's compiler) through CFFI. Integer, `double`, `float` and stack
+  arguments; a UTF-8 string; a string the DLL allocated, freed by its `free`; `with-foreign-pointer` and a shared
+  buffer; a C++ exception and an access violation caught by `__try` in the DLL; a thread of the DLL's own; a
+  file read with `CreateFileA`; static TLS. Two Lisp threads each sleep a second in the DLL at once, on two of
+  its threads, in under 1.8 s. DllMain counts three attaches; a crash is vector 14; `recycle-cage` reloads the
+  library; closing it gives every frame back.
+- Asynchronous I/O and Windows' own TLS (D152, 2026-12-21). Host: `crypto-vectors` (14 checks against published
+  vectors), `crypto-curves-and-rsa` (11), and `tls-against-openssl` (40: the Lisp client against `openssl s_server`
+  with TLS 1.3 and 1.2, RSA and P-256 keys, a HelloRetryRequest to P-384, a wrong name, an untrusted root, and a
+  1.2-only client against a 1.3 server). CLC-QEMU `win32-async`, on two processors: `async.exe`'s 54 checks
+  (completion ports, AcceptEx/ConnectEx/WSARecv/WSASend, cancelling, an overlapped named pipe, ReadFileEx,
+  alertable sleeps and APCs, a waitable timer's routine, overlapped files, the thread pool's work, timers, waits
+  and I/O, timer queues, registered waits, and named events, mutexes and semaphores shared with a child, one of
+  them abandoned), as on Windows 11. `win32-tls`: `tls.exe`'s 17 SSPI checks against `s_server` with TLS 1.3/RSA and
+  1.2/P-256, Go's `net/http` client (`programs/go-net/`), and Windows' own `curl.exe`, which fetches the page and
+  refuses a wrong name with `SEC_E_WRONG_PRINCIPAL`. Every test checks that no frame is left.
 - Threads, exceptions and sockets of Win32 programs (D151, 2026-12-21). The test programs, in
   `clc-tests/win32/`, are built by Microsoft's C++ compiler, and their expected output is what they print on Windows 11.
   CLC-QEMU `win32-threads`, on four processors: `threads.exe` three times, `ending.exe` (it exits, or is interrupted,

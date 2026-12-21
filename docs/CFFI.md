@@ -1,6 +1,7 @@
 # Calling foreign code in DJOS
 
-DJOS provides an experimental **CFFI subset** for x86-64 ELF libraries.
+DJOS provides an experimental **CFFI subset** for x86-64 ELF libraries and
+Windows x64 DLLs ([below](#windows-dlls)).
 Lisp runs in ring 0. A library runs in a private ring-3 address space.
 Pass `:linux-root` to use a distribution's dynamic linker and libc, or
 omit it for the smaller freestanding loader. Neither mode requires a
@@ -241,6 +242,35 @@ returns NIL and leaves a faulted library unusable until closed.
 `cffi:recycle-cage` reloads fresh state without retrying the call, after
 enclosing buffer scopes release their mappings. Neither restart rolls back
 side effects. Kernel faults and double faults are not recoverable CFFI errors.
+
+## Windows DLLs
+
+`load-foreign-library` of a PE file (one that begins with `MZ`) runs the DLL in
+ring 3 in a Windows process of its own. The DLLs it needs load from beside it or
+from DJOS's own system DLLs, its DllMain runs, and then the process waits for
+calls. The calls follow Microsoft's x64 convention:
+
+```lisp
+(cffi:load-foreign-library "/data/library.dll")       ; C: is DJOS's /
+(cffi:defcfun ("add" dll-add) :int (a :int) (b :int))
+(dll-add 2 3)                                           ; 5
+(cffi:foreign-funcall "scale" :double 2.5d0 :int 4 :double) ; 10.0d0
+(cffi:foreign-funcall "greeting" :string)               ; "hello from a DLL"
+(cffi:close-foreign-library "/data/library.dll")
+```
+
+- The DLL can do whatever a Windows program on DJOS can: allocate, read files
+  (`C:\data\...`), start threads, and raise and catch C++ and structured exceptions.
+- A string argument is copied into the DLL's heap for the call. A pointer the
+  DLL returns is read with `mem-ref` and `foreign-string-to-lisp`. Free it with
+  the DLL's own function, since the memory belongs to the DLL's heap.
+- Each Lisp thread that calls has a thread of the DLL's own, so thread-local
+  state and `GetLastError` stay with it, and calls from several Lisp threads run
+  at once.
+- An exception the DLL does not catch ends its process. The call signals
+  `cffi-access-violation` (or another `cffi-foreign-fault`), and the library
+  refuses calls until `recycle-cage` reloads it, as for ELF libraries.
+- Structures by value and callbacks into Lisp are not supported.
 
 ## Supported ABI and loader
 

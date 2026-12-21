@@ -87,7 +87,8 @@ from its input and not read, and what ungetc pushed back (D150)."
   (refs 0)                              ; the handles and descriptors that hold it, in every program (D150)
   (data nil)                            ; the file's bytes, an adjustable octet vector, or a PIPE
   (position 0)
-  (writable nil) (dirty nil) (append nil) (eof nil))
+  (writable nil) (dirty nil) (append nil) (eof nil)
+  (completion nil) (modes 0))           ; where its operations are told of, and how (D152)
 
 (defstruct (win32 (:conc-name win32/) (:predicate win32?)
                   (:constructor make-win32 (root cwd arguments environment)) (:copier nil))
@@ -114,7 +115,7 @@ from its input and not read, and what ungetc pushed back (D150)."
   (lock (make-mutex :name "win32 calls") :read-only t) ; held while Lisp does a call of the program's (D151)
   (threads '())                         ; its W-THREADs that have not ended (D151)
   (free-tebs '()) (next-teb +w-tebs+)   ; TEBs of threads that ended, and the first never used
-  (waiters '())                         ; (task . keys) of the threads that wait (W-WAIT-UNTIL)
+  (service nil)                         ; its W-SERVICE: operations under way, alarms, the thread pool (D152)
   (works (make-hash-table) :read-only t) ; the thread pool's work by address (win32-threads.lisp)
   (parked '())                          ; (key woken) of the threads in WaitOnAddress or on a condition variable
   (claims '())                          ; the addresses its images take: (start . end)
@@ -122,7 +123,8 @@ from its input and not read, and what ungetc pushed back (D150)."
   (vectored '())                        ; AddVectoredExceptionHandler's functions, in calling order
   (exiting nil)                         ; true once ExitProcess was called
   (filter 0)                            ; SetUnhandledExceptionFilter's
-  (gui nil))                            ; windows, messages and GDI objects (win32-gui.lisp, D123)
+  (gui nil)                             ; windows, messages and GDI objects (win32-gui.lisp, D123)
+  (library nil))                        ; a W-LIBRARY when the process only serves a foreign library's calls (D153)
 
 (defstruct (w-thread (:conc-name w-thread/) (:predicate w-thread?) (:constructor make-w-thread (teb)) (:copier nil))
   "A thread of a Win32 program (D151): its TEB, stack and TLS blocks, the Lisp thread that does the calls
@@ -133,9 +135,11 @@ which call the program back, and how it ended."
   (tls-array 0)                         ; its array of TLS blocks, +W-TLS-SLOTS+ long (D150)
   (tls-blocks '())                      ; those blocks, for the heap
   (last-error nil)                      ; the error a running call set, for the TEB (W-WITH-ERROR), or NIL
-  (to-lisp (list nil) :read-only t)     ; the mailboxes between the program's thread and its Lisp
-  (to-program (list nil) :read-only t)  ; thread, which runs the calls that call it back (D123)
+  (to-lisp (cons nil (make-waitqueue)) :read-only t)     ; the mailboxes between the program's thread and its Lisp
+  (to-program (cons nil (make-waitqueue)) :read-only t)  ; thread, which runs the calls that call it back (D123)
   (lisp-thread nil)
+  (apcs '())                            ; (function . arguments) queued to it (D152)
+  (mutexes '())                         ; the mutexes it owns
   (under '())                           ; (rsp context dispatcher) of the calls handling an exception makes
   (stack nil)                           ; (start . bytes) of a stack made for it
   (start nil)                           ; (rsp table) until it runs
@@ -199,10 +203,12 @@ above the return address and the shadow space. On the Lisp thread use the saved 
   "Call THUNK holding the lock of the program W's calls, which the thread may hold already (D151)."
   (if (holding-mutex? (win32/lock w)) (funcall thunk) (call-with-mutex (win32/lock w) thunk)))
 
+(defvar *w-keep-lock* nil "True where W-UNLOCKED is not to let the lock go: what is done there does not wait (D152).")
+
 (defun w-unlocked (thunk)
   "Call THUNK, which may wait, without the program's lock, so that its other threads' calls go on (D151)."
   (let ((lock (win32/lock *w*)))
-    (if (holding-mutex? lock)
+    (if (and (holding-mutex? lock) (not *w-keep-lock*))
         (progn (release-mutex lock) (unwind-protect (funcall thunk) (grab-mutex lock)))
         (funcall thunk))))
 
@@ -215,17 +221,34 @@ that gives :ENDED ends the thread (D151)."
          (index (ldb (byte 32 0) (%frame-word frame #.(djos-constants:frame-offset :rax))))
          (entry (and (< index (length *w-functions*)) (aref *w-functions* index))))
     ;; a call that may call the program back, or the result of such a callback (D123)
-    (cond ((= index #xFFFF) (%w-resume (list :result (%frame-word frame #.(djos-constants:frame-offset :r10)))))
+    (cond ((= index #xFFFF) (%w-resume (list :result (%frame-word frame #.(djos-constants:frame-offset :r10))
+                                             ;; XMM0, a floating-point result (D153)
+                                             (ldb (byte 64 0) (%frame-word (- block #.djos-constants:+user-fxsave-bytes+) 160)))))
           ((and entry (eq (third entry) :callback)) (w-invoke (fourth entry)))
           (t
            (let ((result (handler-case
-                             (call-with-w-lock *w* (lambda () (if entry (w-with-error (fourth entry)) (w-call-missing *w-process* index))))
+                             (call-with-w-lock *w* (lambda () (if entry (w-traced entry (fourth entry)) (w-call-missing *w-process* index))))
                            (w-fault (c) (return-from %win32-call
                                           (w-invoke 'w-raise-fault (list (w-fault-address c) (if (w-fault-write c) 1 0))))))))
-             (case result
+             (case (if (consp result) (first result) result)
+               ;; it may call the program back after all, and begins again where it can
+               (:callback (w-invoke (second result)))
                (:resumed (%frame-set frame #.(djos-constants:frame-offset :vector) +process-frame-sigreturn+) t)
                (:ended nil)
                (t (%frame-result frame result))))))))
+
+(defvar *w-trace* nil "True to have every call of a Win32 program's printed on its error output, with its arguments and result.")
+
+(defun w-traced (entry function)
+  "W-WITH-ERROR of FUNCTION, the function of the table's ENTRY, printed when *W-TRACE*."
+  (if (not *w-trace*)
+      (w-with-error function)
+      (let ((arguments (loop for k below 6 collect (ldb (byte 64 0) (%w-arg k)))))
+        (let ((result (w-with-error function)))
+          (ignore-errors
+           (format (process/error-output *w-process*) "~&[~D ~A~{ ~X~}] ~S ~A~%" (w-thread/id *w-thread*) (second entry) arguments
+                   (if (integerp result) (ldb (byte 64 0) result) result) (or (w-thread/last-error *w-thread*) "")))
+          result))))
 
 (defun w-with-error (function)
   "The value of FUNCTION, zero for NIL.  An error it set goes to the TEB, where a program may look for it
@@ -270,18 +293,20 @@ anything else is a structured exception, for the program's handlers (D151, win32
 
 (defun w-post (box message)
   "Place MESSAGE in the single-slot mailbox BOX, replacing its contents."
-  (setf (car box) message))
+  (setf (car box) message)
+  (condition-notify (cdr box)))
 
 (defun w-take (box)
   "The message in BOX once there is one; throws to %W-STOP once the program or the thread has ended.  It
-yields for a while, then sleeps between looks (a program waiting for input leaves its Lisp thread here)."
+yields for a while, then sleeps until W-POST, or 10 ms to look whether the program has ended."
   (let ((looks 0) (process *w-process*))
     (loop
       (let ((m (car box)))
         (when m (setf (car box) nil) (return m)))
       (when (or (process/exit-code process) (process/signal process) (process/released process) (w-thread/exit-code *w-thread*))
         (throw '%w-stop nil))
-      (if (< (incf looks) 2000) (thread-yield) (sleep 1/500)))))
+      (if (< (incf looks) 2000) (thread-yield)
+          (await-notification (cdr box) (+ (get-internal-real-time) 10) (lambda () (car box)))))))
 
 (defun %w-run-invoke (message)
   "Do the call in MESSAGE, (:INVOKE function arguments frame block rsp), and return the answer for the
@@ -316,20 +341,29 @@ process ends."
     (when (and (or (process/exit-code process) (process/signal process)) (fboundp 'w-gui-process-ended))
       (funcall 'w-gui-process-ended w))))
 
-(defun %w-call-back (function &optional (a 0) (b 0) (c 0) (d 0) under)
+(defun w-call-back-more (function a b c d &rest more)
+  "%W-CALL-BACK for a function of more than four arguments, the others on the program's stack (D152)."
+  (let ((rsp (- (first (first *w-invokes*)) (* 16 (1+ (ceiling (length more) 2))))))
+    ;; CALLBACK-ENTRY takes #x28 for the shadow space: the fifth argument is at its end
+    (loop for word in more for at from (- rsp 8) by 8 do (w-put-u64 at word))
+    (%w-call-back function a b c d nil rsp)))
+
+(defun %w-call-back (function &optional (a 0) (b 0) (c 0) (d 0) under at xmm)
   "From a Lisp thread of the program's: calls FUNCTION (a ring-3 address) with A B C D on the program's
-thread, serving the calls it makes meanwhile; returns its result (a 64-bit word).  UNDER, (rsp context dispatcher),
-makes the call at the stack pointer rsp, which is 8 more than a multiple of 16, as if from the place the
-context describes: an unwinder that comes to the call goes on there (D151, W-PLACE-OF)."
+thread, serving the calls it makes meanwhile; returns its result (a 64-bit word) and XMM0's low 64 bits.  UNDER,
+(rsp context dispatcher), makes the call at the stack pointer rsp, which is 8 more than a multiple of 16, as if
+from the place the context describes: an unwinder that comes to the call goes on there (D151, W-PLACE-OF).  AT is
+a stack pointer alone.  XMM, (index . bits) each, sets XMM registers 0-3 for floating-point arguments (D153)."
   (let ((thread *w-thread*))
     (when under (push under (w-thread/under thread)))
-    (prog1 (w-unlocked
+    (multiple-value-prog1
+        (w-unlocked
             (lambda ()
-              (w-post (w-thread/to-program thread) (list :call function a b c d (if under (car under) (first (first *w-invokes*)))))
+              (w-post (w-thread/to-program thread) (list :call function a b c d (cond (under (car under)) (at at) (t (first (first *w-invokes*)))) xmm))
               (loop
                 (let ((m (w-take (w-thread/to-lisp thread))))
                   (if (eq (first m) :result)
-                      (return (second m))
+                      (return (values (second m) (third m)))
                       (w-post (w-thread/to-program thread) (%w-run-invoke m)))))))
       (when under (pop (w-thread/under thread))))))
 
@@ -368,7 +402,15 @@ the function, RCX RDX R8 R9 its arguments); or for the context the program goes 
         (case (first answer)
           (:resume (w-apply-context (second answer) frame *w-block*))
           (:call
-           (destructuring-bind (function a b c d rsp) (rest answer)
+           (destructuring-bind (function a b c d rsp &optional xmm) (rest answer)
+             ;; floating-point arguments: the low 64 bits of XMM0-3 in the image the return to ring 3 loads (D153)
+             (let ((image (- *w-block* #.djos-constants:+user-fxsave-bytes+)))
+               (dolist (entry xmm)
+                 (let ((at (+ image 160 (* 16 (car entry)))))
+                   (%mem-set32 at (ldb (byte 32 0) (cdr entry)))
+                   (%mem-set32 (+ at 4) (ldb (byte 32 32) (cdr entry)))
+                   (%mem-set32 (+ at 8) 0)
+                   (%mem-set32 (+ at 12) 0))))
              (set-word #.(djos-constants:frame-offset :rax) function)
              (set-word #.(djos-constants:frame-offset :rcx) a)
              (set-word #.(djos-constants:frame-offset :rdx) b)

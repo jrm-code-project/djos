@@ -61,6 +61,12 @@
                    (let ((cage (start-linux-library root path writable-data)))
                      (push cage *foreign-cages*)
                      cage))
+                 ;; a Windows DLL runs in a Win32 process of its own (win32-library.lisp, D153)
+                 (when (windows-library-file? path)
+                   (when writable-data (error "Writable data is for Linux libraries"))
+                   (let ((cage (start-windows-library path)))
+                     (push cage *foreign-cages*)
+                     cage))
                  (let* ((bytes (or (path-file-octets (normalize-path path "/"))
                                    (error "Cannot read ~A" path)))
                         (space (address-space-create)) (loaded nil))
@@ -87,9 +93,9 @@
           (foreign-cage cage)
           (setq *foreign-cages* (remove cage *foreign-cages*))
           (when (eq *foreign-library* cage) (setq *foreign-library* (car *foreign-cages*)))
-          (if (cffi-cage/linux-process cage)
-              (stop-linux-library (cffi-cage/linux-process cage))
-              (%address-space-free (cffi-cage/pml4-root cage)))
+          (cond ((cffi-cage/linux-process cage) (stop-linux-library (cffi-cage/linux-process cage)))
+                ((cffi-cage/windows-process cage) (stop-windows-library (cffi-cage/windows-process cage)))
+                (t (%address-space-free (cffi-cage/pml4-root cage))))
           t))))))
 
 (defun reload-foreign-cage (cage)
@@ -99,7 +105,14 @@
                         :writable-data (cage-writable-data? cage)))
 
 (defun %new-foreign-slot (cage)
-  "With the cage locked and interrupts deferred, map a stack leaving one page below it unmapped."
+  "With the cage locked and interrupts deferred, map a stack leaving one page below it unmapped.  A PE library's
+slot is a server thread of its process instead, which has its stack (D153)."
+  (when (cffi-cage/windows-process cage)
+    (let ((index (length (cffi-cage/slots cage))))
+      (when (>= index +cage-slot-count+) (error "All foreign stacks are in use"))
+      (let ((slot (make-cffi-thread-slot :stack-top 0 :rpc (w-library-server cage index))))
+        (push slot (cffi-cage/slots cage))
+        (return-from %new-foreign-slot slot))))
   (let* ((index (length (cffi-cage/slots cage)))
          (top (- +cage-stack+ (* index +cage-stack-stride+)))
          (base (- top +cage-stack-bytes+))
@@ -384,7 +397,10 @@ only. A live range pins the cage even when other callers finish out of order."
         (foreign-value result (if (member result '(:float :double)) (cdr returned) (car returned)))))))
 
 (defun cage-invoke (cage name args result)
-  "Resolve a Linux symbol in its own worker before marshalling the actual call."
+  "Resolve a Linux symbol in its own worker before marshalling the actual call.  A PE library's call goes to its
+process (D153)."
+  (when (cffi-cage/windows-process cage)
+    (return-from cage-invoke (windows-library-invoke cage name args result)))
   (let ((table (cffi-cage/entry-table cage)) (process (cffi-cage/linux-process cage)))
     (unless (and (stringp name) (not (find #\Null name))) (error "Invalid foreign name"))
     (when (and process (not (gethash name table)))

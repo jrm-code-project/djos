@@ -2725,16 +2725,95 @@ New code is in `clc-runtime/win32-threads.lisp`, `win32-exceptions.lisp` and `wi
 Win32 module. The programs that test it are in `clc-tests/win32/`, built by its `build.bat`.
 
 **Not yet.**
-- Overlapped I/O and completion ports: `WSASend` and `WSARecv` with an `OVERLAPPED` fail with error 10045. Programs built on them
-  (most asynchronous network libraries) do not run.
-- The thread pool's timers and waits, asynchronous procedure calls, a timer's completion routine, fibers, and `RtlInstallFunctionTableCallback`.
+- Overlapped I/O and completion ports, the thread pool's timers and waits, asynchronous procedure calls, a
+  timer's completion routine, TLS, and named events, mutexes and semaphores: D152 has since added them.
+- Fibers and `RtlInstallFunctionTableCallback`.
 - Threads' priorities and affinities are accepted and have no effect.
-- No TLS: `schannel` and the certificate functions are missing.
-- The names of events, mutexes and semaphores are ignored: each `Create` call makes a new object.
 
 **Alternatives.**
 - *Let several calls of a program run in Lisp at once.* Every table a program's threads share would need a lock
   of its own. Calls are short, and those that wait let the lock go.
 - *C++ exceptions in Lisp.* Their tables differ by compiler version, and the program or its DLL already has the code.
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D152. Asynchronous I/O, Windows' own TLS, the thread pool and named objects for Win32 programs (D151, D78, D44)
+**Problem.** Most network libraries for Windows (Go's runtime, libuv, ASIO, .NET's) are built on overlapped I/O
+and completion ports, and reach HTTPS through Schannel and CRYPT32. Under D151 they failed at their first
+`OVERLAPPED`. Thread-pool timers and named objects shared between processes were missing too.
+
+**Decision.**
+- *Operations.* An overlapped call (`ReadFile`, `WriteFile`, `WSARecv`, `WSASend`, `AcceptEx`, `ConnectEx`,
+  `TransmitFile`, a named pipe's `ConnectNamedPipe`) either finishes at once or becomes an operation of the
+  process's *service*, a Lisp thread that does the waiting. When an operation ends, it finishes as Windows does:
+  the status block is written, the event signalled, a packet goes to the completion port, or a completion
+  routine is queued to the thread as an APC. `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS` and `CancelIoEx` behave as on Windows.
+- *Completion ports* are the process's own objects: `GetQueuedCompletionStatus(Ex)` waits with `w-wait-until`,
+  LIFO, limited to the port's concurrency.
+- *APCs.* `QueueUserAPC`, `ReadFileEx`/`WriteFileEx` routines and a waitable timer's routine run when the thread
+  waits alertably (`SleepEx`, `WaitFor...Ex`, `GetQueuedCompletionStatusEx`), as on Windows.
+- *The thread pool.* The `Tp...` API (work, timers, waits, I/O) and the old one (`QueueUserWorkItem`, timer
+  queues, `RegisterWaitForSingleObject`) run their callbacks on pool threads. These are ring-3 threads of the program
+  that wait in `DjosPoolWorker` and end after ten seconds without work. The service keeps the alarms.
+- *Named objects.* Events, mutexes, semaphores and waitable timers with a name are shared by every program, in
+  one table, counted by handles. A mutex whose owner ended is abandoned (`WAIT_ABANDONED`).
+- *TLS.* `crypto.lisp` (hashes, HMAC, HKDF, AES-GCM, ChaCha20-Poly1305, X25519, P-256/P-384 ECDSA, RSA PKCS#1
+  and PSS), `x509.lisp` (DER, certificates, chains, host names) and `tls.lisp` (a sans-I/O TLS 1.3 and 1.2
+  client) are portable Lisp. `win32-schannel.lisp` is Schannel's SSPI over that client. Its CRYPT32 stores and
+  chains trust `*tls-trusted-roots*` (`trust-certificates`). The flags returned equal those asked for, since curl
+  checks them.
+- *KUSER_SHARED_DATA.* It is mapped read-only at `#x7FFE0000` in every program, with clocks kept every millisecond
+  while a program runs. The frame goes back to the pool with the last program.
+
+New code is in `clc-runtime/win32-async.lisp` and `win32-schannel.lisp`, and in the portable `crypto.lisp`,
+`x509.lisp` and `tls.lisp`.
+
+**Not yet.** TLS server contexts (`AcceptSecurityContext`), client certificates, renegotiation, session resumption,
+OCSP and revocation (curl needs `--ssl-no-revoke`), and the system's root store: DJOS trusts only the roots it is given.
+
+**Alternatives.**
+- *Do each overlapped operation on a Lisp thread of its own.* Programs keep thousands of sockets
+  open; one service thread per process waits for them all.
+- *Load Windows' own `schannel.dll` and `ncrypt.dll`.* Their dependencies reach far into the system, which DJOS
+  does not have.
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D153. Foreign PE libraries: Windows DLLs in ring 3, called through CFFI (D152, D150, D85)
+**Problem.** Lisp calls an ELF library's functions through CFFI: the library runs in a ring-3 cage, alone or
+in a Linux process, and Lisp reaches it only through a mailbox. A Windows DLL could only be loaded by a Windows program.
+
+**Decision.**
+- `cffi:load-foreign-library` of a PE file starts a Win32 process that has no program. It loads the DLL and the DLLs
+  it needs as D150 loads a program's, runs their DllMains and TLS callbacks, and then runs `DjosLibraryServe`
+  where a program's entry point would be. The DLL's exports are the cage's entry table.
+- *The transport.* Each CFFI slot (a Lisp thread's lease, as for ELF cages) has a server: a ring-3 thread of the
+  process, the first being its own thread. Its mailbox holds the state, request and result. The caller puts a
+  request in it and wakes the server, whose Lisp makes the call with `%w-call-back`, the same mechanism as a
+  program's callbacks, and puts the result back. The server follows Microsoft's convention: RCX RDX R8 R9,
+  XMM0-3 by position (and the integer register too, for variadic callees), then the stack above the shadow space.
+  The result is RAX or XMM0.
+- Nothing in the DLL's address space names a Lisp object or a kernel address. A string argument is copied into the
+  process's heap for the call's time. Pointers are the process's addresses, read and written with `cffi:mem-ref`.
+  Transfer buffers are mapped in the cage window, which the process's images are kept out of.
+- The DLL is a Windows program in all but its entry point. Its system calls are the Win32 personality's (heap,
+  files, threads, sockets, TLS, exceptions), and it may start threads of its own.
+- A fault the DLL does not handle ends the process. The call signals `cffi-access-violation` (or another
+  `cffi-foreign-fault`), and the cage refuses calls until `recycle-cage` reloads it. A call that takes longer than
+  30 s ends the process too. `cffi:close-foreign-library` closes every server: the process ends through
+  `ExitProcess`, so the DLLs hear of it, and every frame goes back.
+
+New code is in `clc-runtime/win32-library.lisp`, now the last Win32 module, with small changes to cffi.lisp
+and cffi-elf.lisp (`cage-process`, the slot and invoke paths). `%w-call-back` takes XMM arguments and returns XMM0
+as a second value.
+
+**Not yet.** Structures by value, callbacks from the DLL into Lisp functions, and 32-bit DLLs. A slot's server
+thread is not reclaimed until the library closes.
+
+**Alternatives.**
+- *Load the DLL into a bare cage, as an ELF library.* A DLL imports KERNEL32 and a C runtime, which DJOS has only as
+  the Win32 personality of a process. A cage of its own would need those imports bound to something else.
+- *Call on the caller's own stack through a ring-3 thread made per call, as a bare ELF cage does.* A DLL keeps
+  per-thread state (TLS, `GetLastError`, the C runtime's), so a Lisp thread keeps one DLL thread for its calls.
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.
