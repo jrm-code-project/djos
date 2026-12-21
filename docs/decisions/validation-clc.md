@@ -4,6 +4,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Integer FORMAT parameters (2026-12-21). `~V,V,'0R` consumed the value
+  before the field width, so CL-JSON printed an em dash as 8,211 zeros
+  followed by `4` instead of `2014`. Resolving the parameters first also
+  fixes remaining-argument counts (`~#D`). All 110 `conformance` forms
+  matched SBCL. On an isolated listener disk, the same uncached Google
+  request with the full persona shrank from 424,066 to 37,338 characters
+  and the decoded system instructions matched the original. With the
+  chatbot's optional greeting profile the request was 629 characters.
+
 - INLINE and NOTINLINE (2026-12-20). `optimizer-inline-policy`,
   `inline-declarations` and `native-compile-file` checked lexical
   shadowing, compiler macros, primitives, compile-time `proclaim`,

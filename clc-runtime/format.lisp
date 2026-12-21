@@ -234,10 +234,10 @@
           (t (princ object stream)))))
 
 (defun format-integer (stream d base)
-  "Print the next argument in BASE with optional sign, digit grouping and left padding."
-  (let ((x (next-argument d))
-        (mincol (format-parameter-value d 0 0)) (padchar (format-parameter-value d 1 #\Space))
-        (commachar (format-parameter-value d 2 #\,)) (interval (format-parameter-value d 3 3)))
+  "Resolve V and # parameters before consuming the value to print in BASE."
+  (let* ((mincol (format-parameter-value d 0 0)) (padchar (format-parameter-value d 1 #\Space))
+         (commachar (format-parameter-value d 2 #\,)) (interval (format-parameter-value d 3 3))
+         (x (next-argument d)))
     (if (integerp x)
         (let* ((digits (integer-to-string (abs x) base))
                (digits (if (format-directive/colon d) (group-digits digits commachar interval) digits))

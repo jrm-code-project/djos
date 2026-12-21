@@ -110,6 +110,8 @@
 (multiple-value-bind (v c) (ignore-errors (error "fail ~A" 1)) (list v (princ-to-string c)))
 (type-of (nth-value 1 (ignore-errors (error 'program-error))))
 (format nil "~5,'0D|~:D|~@D|~X|~O|~B|~36R" 42 1234567 5 255 8 5 35)
+(format nil "\\u~V,V,'0R|\\u~V,V,'0R" 16 4 #x2014 16 4 #xE9)
+(format nil "~V,VX|~#D~*" 5 #\0 171 7 nil)
 (format nil "~R|~:R|~@R|~:@R" 1234 3 1999 4)
 (format nil "~8,3F|~,2E|~G|~$|~10,4,,,'*F" 3.14159 12345.678 0.5 2.5 1.5)
 (format nil "~A|~10A|~10@A|~S" "x" "pad" "left" "str")
