@@ -72,14 +72,18 @@
                                  (concatenate 'string (w-trim-zeros (subseq s 0 epos)) (subseq s epos))
                                  (w-trim-zeros s))))))))))))
 
-(defun w-format (format next &optional wide)
+(defun w-format (format next &optional wide swapped)
   "The bytes printf makes of FORMAT (an octet vector) with the arguments NEXT gives, one 64-bit word
 at each call.  With WIDE (wsprintfW and the like), %s is a UTF-16 string and %S a narrow one, as in
-Windows' wide functions; %ls and %hs choose for themselves.  Characters above 255 come out as ?."
+Windows' wide functions; %ls and %hs choose for themselves.  Characters above 255 lose their high
+bits, unless WIDE is :UTF-8 (D150): then a string's UTF-16 units come out in UTF-8 (W-UNITS-OCTETS).
+SWAPPED makes a plain %s narrow all the same, ISO C's rule for the wide functions."
   (let ((out (make-array 64 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
         (i 0) (n (length format)))
     (flet ((emit (s) (if (stringp s)
-                         (loop for ch across s do (vector-push-extend (logand (char-code ch) 255) out))
+                         (if (eq wide :utf-8)
+                             (loop for b across (w-units-octets s) do (vector-push-extend b out))
+                             (loop for ch across s do (vector-push-extend (logand (char-code ch) 255) out)))
                          (loop for b across s do (vector-push-extend b out)))))
       (loop
         (when (>= i n) (return))
@@ -145,12 +149,14 @@ Windows' wide functions; %ls and %hs choose for themselves.  Characters above 25
                        (when (and alternate (/= v 0))
                          (setq prefix (case conversion (#\x "0x") (#\X "0X") (#\o "0") (t ""))))))
                     (#\p (setq body (format nil "~16,'0X" (ldb (byte 64 0) (funcall next)))))
-                    (#\c (setq body (string (code-char (logand (funcall next) 255)))))
+                    (#\c (setq body (string (code-char (logand (funcall next) (if (eq wide :utf-8) #xFFFF 255))))))
                     ((#\s #\S)
                      (let ((address (funcall next))
                            (utf-16 (case string-kind (:wide t) (:narrow nil)
-                                     (t (if (char= conversion #\s) wide (not wide))))))
+                                     (t (let ((wide (if swapped (not wide) wide))) (if (char= conversion #\s) wide (not wide)))))))
                        (setq body (cond ((eql address 0) "(null)")
+                                        ((and utf-16 (eq wide :utf-8)) (w-wstring address))
+                                        ((eq wide :utf-8) (w-octets-units (w-cbytes address)))
                                         (utf-16 (map 'string (lambda (c) (if (< (char-code c) 256) c #\?))
                                                      (w-wstring address)))
                                         (t (map 'string #'code-char (w-cbytes address)))))
@@ -309,11 +315,14 @@ conversion."
     (w-bits-of-double (if (zerop x) x (scale-float x (w-int 1))))))
 
 (defun w-sscanf ()
-  "sscanf(string, format, ...): %d %i %u %x %o %c %s %[...] %n %f %e %g, with *, widths and the
-length modifiers; returns the count of fields assigned, or -1 when the input ended first."
-  (let* ((input (w-cbytes (%w-arg 0))) (format (w-cbytes (%w-arg 1)))
-         (next (w-arguments-from 2))
-         (i 0) (j 0) (assigned 0) (n (length input)) (m (length format)))
+  "sscanf(string, format, ...): the count of fields assigned, or -1 when the input ended first."
+  (nth-value 0 (w-scan (w-cbytes (%w-arg 0)) (w-cbytes (%w-arg 1)) (w-arguments-from 2))))
+
+(defun w-scan (input format next)
+  "scanf's work on the octets INPUT and FORMAT, storing where NEXT's words say: %d %i %u %x %o %c %s
+%[...] %n %f %e %g, with *, widths and the length modifiers; returns the count of fields assigned, or -1
+when the input ended first, how many octets it took, and whether it looked past the input's end (D150)."
+  (let* ((i 0) (j 0) (assigned 0) (n (length input)) (m (length format)) (exact nil))
     (flet ((store (address value bytes)
              (let ((b (make-array bytes :element-type '(unsigned-byte 8))))
                (dotimes (k bytes) (setf (aref b k) (ldb (byte 8 (* 8 k)) value)))
@@ -321,6 +330,7 @@ length modifiers; returns the count of fields assigned, or -1 when the input end
       (loop
         (when (>= j m) (return))
         (let ((f (aref format j)))
+          (setq exact (not (w-space? f)))         ; a literal or %c needs no look at what follows
           (cond ((w-space? f)
                  (loop while (and (< i n) (w-space? (aref input i))) do (incf i))
                  (incf j))
@@ -348,7 +358,8 @@ length modifiers; returns the count of fields assigned, or -1 when the input end
                      (unless (member conversion '(#\c #\[ #\n))
                        (loop while (and (< i n) (w-space? (aref input i))) do (incf i)))
                      (when (and (>= i n) (not (eql conversion #\n)))
-                       (return-from w-sscanf (if (= assigned 0) -1 assigned)))
+                       (return-from w-scan (values (if (= assigned 0) -1 assigned) i t)))
+                     (setq exact (eql conversion #\c))
                      (let ((limit (if width (min n (+ i width)) n)))
                        (case conversion
                          ((#\d #\i #\u #\x #\X #\o)
@@ -401,5 +412,5 @@ length modifiers; returns the count of fields assigned, or -1 when the input end
                               (setq i end))))
                          (#\n (unless suppress (store (funcall next) i 4)))
                          (t (return))))))))))
-      assigned)))
+      (values assigned i (and (>= i n) (not exact))))))
 

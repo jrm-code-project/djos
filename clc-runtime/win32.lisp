@@ -77,10 +77,13 @@
 (defstruct (w-file (:conc-name w-file/)
                    (:predicate w-file?) (:constructor make-w-file (key console)) (:copier nil))
   "An open CRT file or console stream. For a disk file, POSITION is a byte offset in the buffered data
-and DIRTY marks changes that still need writing to the volume."
+and DIRTY marks changes that still need writing to the volume. PENDING holds a console's octets taken
+from its input and not read, and what ungetc pushed back (D150)."
   (key nil :read-only t)                                   ; the DJOS path, or NIL for the console
-  (console nil :read-only t)                               ; :INPUT, :OUTPUT, :ERROR or NIL
-  (data nil)                            ; the file's bytes, an adjustable octet vector
+  (console nil :read-only t)                               ; :INPUT, :OUTPUT, :ERROR, :NULL, :DIRECTORY, :PIPE-READ, :PIPE-WRITE or NIL
+  (pending nil)
+  (refs 0)                              ; the handles and descriptors that hold it, in every program (D150)
+  (data nil)                            ; the file's bytes, an adjustable octet vector, or a PIPE
   (position 0)
   (writable nil) (dirty nil) (append nil) (eof nil))
 
@@ -88,9 +91,18 @@ and DIRTY marks changes that still need writing to the volume."
                   (:constructor make-win32 (root cwd arguments environment)) (:copier nil))
   "Per-process Windows state, including the drive mapping, loaded modules, heap, files and callback mailboxes."
   (root nil :read-only t)                                  ; the DJOS directory that is C:\ ("/" or "/w")
-  (cwd nil :read-only t)                                   ; the working directory in the drive's terms ("/tcc")
+  (cwd nil)                                                ; the working directory in the drive's terms ("/tcc")
   (arguments nil :read-only t)                             ; argv, argv[0] first
-  (environment nil :read-only t)                           ; strings "NAME=value"
+  (environment nil)                                        ; strings "NAME=value"
+  (command-line nil)                    ; the command line as CreateProcess had it (D150), or NIL: made from argv
+  (missing (make-array 0 :adjustable t :fill-pointer 0) :read-only t) ; (dll . name) of the imports bound to a
+                                        ; stub that ends the program (D150)
+  (handles (make-hash-table) :read-only t)           ; KERNEL32 handle -> W-FILE, PROCESS or another object (D150)
+  (next-handle #x100)
+  (reservations (make-hash-table) :read-only t)      ; VirtualAlloc's: address -> bytes (D150)
+  (standard (list #x10 #x14 #x18))      ; the handles of stdin, stdout and stderr (D150)
+  (tls-array 0)                         ; the thread's array of TLS blocks, +W-TLS-SLOTS+ long (D150)
+  (exit-functions '())                  ; atexit's, the last registered first (D150)
   (modules '())                         ; the PE images and system DLLs, in load order
   (heap-next +w-heap-base+)
   (blocks (make-hash-table) :read-only t)            ; address -> size of a block in use
@@ -98,7 +110,7 @@ and DIRTY marks changes that still need writing to the volume."
   (files (make-hash-table) :read-only t)             ; FILE address -> W-FILE
   (descriptors (make-array 8 :initial-element nil :adjustable t :fill-pointer 0) :read-only t)
   (tls-values (make-array 8 :initial-element 0 :adjustable t :fill-pointer 0) :read-only t)
-  (last-error 0)
+  (last-error nil)                      ; the error a running call set, for the TEB (W-WITH-ERROR), or NIL
   (filter 0)                            ; SetUnhandledExceptionFilter's
   (gui nil)                             ; windows, messages and GDI objects (win32-gui.lisp, D123)
   (to-lisp (list nil) :read-only t)                  ; the mailboxes between the program's thread and its Lisp
@@ -166,10 +178,31 @@ whole (64 bits), which the kernel keeps."
                                 (loop for k from 0 below 12 collect (%w-arg k))))))))
     (let ((result
             (if (null entry)
-                (progn (format (process/error-output process) "~&DJOS: no Win32 function ~D~%" index) 0)
+                (w-call-missing process index)
                 (let ((*w* (process/win32 process)) (*w-process* process) (*w-frame* frame) (*w-block* block))
-                  (or (funcall (fourth entry)) 0)))))
+                  (w-with-error (fourth entry))))))
       (%frame-result frame result))))
+
+(defun w-with-error (function)
+  "The value of FUNCTION, zero for NIL.  An error it set goes to the TEB, where a program may look for it
+without a call, as Windows' own GetLastError does (D150)."
+  (let ((w *w*))
+    (setf (win32/last-error w) nil)
+    (let ((result (or (funcall function) 0)))
+      (when (win32/last-error w) (w-put-u32 (+ +w-teb+ #x68) (win32/last-error w)))
+      result)))
+
+(defconstant +w-missing-index+ #x10000 "The index in RAX of a program's first missing import (D150).")
+
+(defun w-call-missing (process index)
+  "A program called an import DJOS lacks (D150): says which, and ends it with Windows' status for an
+entry point not found, since no result could be right."
+  (let* ((missing (win32/missing (process/win32 process))) (k (- index +w-missing-index+))
+         (import (if (< -1 k (length missing)) (aref missing k) (cons "function" index))))
+    (format (process/error-output process) "~&DJOS: ~A called ~A!~A, which DJOS lacks; the program ends~%"
+            (process/path process) (car import) (cdr import))
+    (process-end process #xC0000139 nil)
+    0))
 
 (defun %win32-exception (task frame block)
   "An exception of a Win32 program's thread: a page of its mappings is filled, as for any program;
@@ -208,7 +241,7 @@ while, then sleeps between looks (a program waiting for input leaves its Lisp th
   "Invoke the Lisp function in MESSAGE with its saved Win32 arguments, reporting errors and
 returning zero on failure."
   (let ((*w-args* (third message)))
-    (handler-case (or (funcall (second message)) 0)
+    (handler-case (w-with-error (second message))
       (error (c)
         (ignore-errors (format (process/error-output *w-process*) "~&DJOS: ~A failed: ~A~%" (second message) c))
         0))))
@@ -413,6 +446,7 @@ growth leaves the old block intact."
 (defun w-drive-path (name)
   "The Windows path NAME in the drive's terms (\"/tcc/include/stdio.h\"), normalized."
   (let* ((name (substitute #\/ #\\ name))
+         (name (if (string-prefix? "//?/" name) (subseq name 4) name))   ; \\?\C:\..., D150
          (name (if (and (>= (length name) 2) (char= (char name 1) #\:) (alpha-char-p (char name 0)))
                    (subseq name 2)
                    name)))
@@ -426,14 +460,41 @@ growth leaves the old block intact."
   "Render a normalized drive path with a C: prefix and Windows backslashes."
   (concatenate 'string "C:" (substitute #\\ #\/ drive-path)))
 
+(defun w-find-path (name)
+  "The DJOS path of the existing file or directory the Windows path NAME names, or NIL, and whether it
+is a directory.  Names may differ in case, as on Windows (D150): where the path as given is not there,
+each component is looked for in its directory."
+  (let* ((drive-path (w-drive-path name)) (key (w-real-path drive-path)) (colon (position #\: name)))
+    (cond ((and colon (> colon 0) (char-not-equal (char name (1- colon)) #\C)) nil)      ; there is only drive C:
+          ((path-file-size key) (values key nil))
+          ((path-directory? key) (values key t))
+          (t (let ((at (w-real-path "/")))
+               (dolist (part (remove "" (split-string drive-path #\/) :test #'string=)
+                             (if (path-file-size at) (values at nil) (values at (path-directory? at))))
+                 (let ((found (find part (w-directory-names at) :test #'string-equal)))
+                   (unless found (return nil))
+                   (setq at (concatenate 'string (if (string= at "/") "" at) "/" found)))))))))
+
+(defun w-directory-names (path)
+  "The names in the directory PATH, as DIRECTORY-NAMES, with the empty directories made in the volume in
+memory."
+  (let ((names (directory-names path)) (key (directory-key path)))
+    (maphash (lambda (k v)
+               (declare (ignore v))
+               (when (and (> (length k) (length key)) (string-prefix? key k))
+                 (pushnew (subseq k (length key) (position #\/ k :start (length key))) names :test #'string=)))
+             *directories*)
+    (sort (copy-list names) #'string-lessp)))
+
 (defun w-find-file (name)
-  "The DJOS path of the existing file the Windows path NAME names, or NIL; a name in the volume in
-memory may differ in case, as on Windows."
-  (let ((key (w-real-path (w-drive-path name))))
-    (cond ((path-file-size key) key)
-          ((mount-of key) nil)
-          (t (let ((found nil))
-               (maphash (lambda (k v) (declare (ignore v)) (when (and (null found) (string-equal k key)) (setq found k)))
-                        *files*)
-               found)))))
+  "The DJOS path of the existing file the Windows path NAME names, in any case, or NIL."
+  (multiple-value-bind (key directory) (w-find-path name) (and key (not directory) key)))
+
+(defun w-new-path (name)
+  "The DJOS path a file to be made as the Windows path NAME gets: the existing one, else the name as
+given in its directory, found in any case; NIL when that directory is not there."
+  (or (w-find-path name)
+      (let* ((drive-path (w-drive-path name)) (slash (position #\/ drive-path :from-end t)))
+        (multiple-value-bind (directory there) (w-find-path (subseq drive-path 0 (max 1 slash)))
+          (and there (concatenate 'string (if (string= directory "/") "" directory) (subseq drive-path slash)))))))
 

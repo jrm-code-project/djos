@@ -46,6 +46,8 @@
   (futexes (make-hash-table) :read-only t)           ; address -> the tasks waiting there, first first
   (unknown '())                         ; system calls it made that DJOS lacks, reported once each
   (output nil :read-only t) (error-output nil :read-only t)                   ; the streams of descriptors 1 and 2
+  (input nil)                           ; descriptor 0's (stream . octets taken and not yet read), which
+                                        ; forks and Win32 children share (D150), or NIL: at its end
   (exit-code nil)                       ; its exit status, once it called exit
   (signal nil)                          ; the signal that ended it, if one did
   (released nil)                        ; true once its address space went back to the pool

@@ -2326,10 +2326,8 @@ program needs these pieces of Windows:
 - One thread: no `CreateThread`; critical sections do nothing.
 - No SEH: an exception ends the program. `SetUnhandledExceptionFilter` is recorded but not called.
 - `RtlAddFunctionTable` is accepted and ignored.
-- `atexit` and `_onexit` functions are not run.
-- No text-mode CR-LF translation.
-- `LoadLibraryA` finds only modules already loaded.
-- No console input; no wide-character functions; `_spawnvp` fails.
+- (D150 has since added `atexit`, CR LF in text files, `LoadLibrary`, console input, the wide-character
+  functions and child processes.)
 
 **Alternatives.**
 - *Running Microsoft's own msvcrt.dll and kernel32.dll.* They need ntdll and the NT system calls
@@ -2654,3 +2652,50 @@ a toucher. User code runs outside the dispatch lock.
 resolve nested dependencies without allocating more stacks, and works
 when no worker can be started. It does not resolve cyclic dependencies.
 Worker lists and queues are per-boot state, not persistent tasks.
+
+## D150. Windows console programs as subprograms: `run-program` takes PE files, with stdin, children and the console (D122, D89, D91)
+**Problem.** D122 ran `tcc.exe`, but not console programs in general. They had no stdin, no child
+processes, no wide-character functions and no `atexit`. `run-program` took ELF files only. One import
+DJOS lacked refused the whole program, even if the program never called it.
+
+**Decision.**
+- `run-program` looks at the file's first two bytes: `MZ` goes to `run-windows-program`, anything else
+  is an ELF file as before. Both take `:input`, a stream for stdin (ELF programs gain it too), and
+  `:terminal`, with the same default in the listener. `:arguments` may be a string for a PE program: the
+  rest of the command line as it is. Windows programs parse their own command line, and `cmd.exe` does
+  not read the quoting a list of words needs.
+- A missing import of a system DLL is bound to a stub of its own. Calling it ends the program with
+  `DJOS: X called DLL!Name, which DJOS lacks` and exit code `#xC0000139`. No made-up result is returned.
+  A missing DLL that is not Windows' own, or a missing export of one, still refuses the program.
+- API sets (`api-ms-win-*`) and KERNELBASE are KERNEL32; `api-ms-win-crt-*` and VCRUNTIME140 are UCRTBASE.
+  MSVCRT and UCRTBASE have each other's functions.
+- Files, pipes and the console are `w-file`s behind handles and descriptors alike. A child shares its
+  parent's standard `w-file`s, so their positions and unread input are shared too. A pipe's end closes
+  with the last handle or descriptor of it, or when the program that has it ends.
+- A child is a `process` with a parent, in its parent's process group: Ctrl-C reaches both. A program that
+  called `SetConsoleCtrlHandler` survives it; its handler is not called.
+- `GetConsoleMode` succeeds only when the program has the terminal, which is how Windows programs find that
+  they are redirected. Console modes are the terminal's termios flags.
+- The last error is in the TEB, and the PEB has process parameters: programs read both without a call.
+- Functions that call the program back (`exit` running `atexit`'s, `bsearch`, `LoadLibrary` running
+  `DllMain`) run on the program's Lisp thread (D123). `setjmp` and `longjmp` work on the call's frame.
+- Every code page is UTF-8, and local time is UTC.
+
+New code is in `clc-runtime/win32-console.lisp` (KERNEL32) and `win32-crt.lisp` (the C runtime, text,
+USER32 and SHELL32), declared with the macro `define-win32`.
+
+**Not yet.**
+- One thread: `CreateThread` fails with error 50.
+- No SEH and no C++ exceptions: `RaiseException` ends the program.
+- Only a child's three standard handles are inherited.
+- `longjmp` does not restore XMM6-XMM15.
+- No sockets, services, COM, Windows security or registry listing; the console's cursor position is not known.
+- `runtime-forms`, the single-unit runtime of the ANSI harness, leaves the two new files out: with them it
+  has more than the 65535 relocations a COFF section can count.
+
+**Alternatives.**
+- *Refuse a program with a missing import, as D122 did.* `cmd.exe` imports `GetFileSecurityW` and never
+  calls it in ordinary use.
+- *Return zero from missing functions.* The program would go on with wrong results.
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.

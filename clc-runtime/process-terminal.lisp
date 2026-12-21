@@ -149,8 +149,16 @@ thread, which it returns."
         (let ((n 0)) (dolist (item queue n) (if (vectorp item) (incf n (length item)) (return n)))))))
 
 (defun tty-read (process task terminal address count nonblock)
-  "read of the terminal (D91): canonical, from one line; raw, what there is up to COUNT bytes, at
-least one.  End of file once for VEOF on an empty line; else it waits, and a signal interrupts it.
+  "read of the terminal (D91): TTY-READ-OCTETS's bytes to ADDRESS; their count or a negative errno."
+  (let ((bytes (tty-read-octets process task terminal count nonblock)))
+    (cond ((integerp bytes) bytes)
+          ((user-write (process/space process) address bytes) (length bytes))
+          (t (- +efault+)))))
+
+(defun tty-read-octets (process task terminal count nonblock)
+  "What a read of the terminal gives (D91): canonical, from one line; raw, what there is up to COUNT
+bytes, at least one; an octet vector.  None at the end of file, once for VEOF on an empty line; else it
+waits, and a signal interrupts it: a negative errno.
 A process outside the foreground group stops by SIGTTIN first (D92)."
   (do () (nil)
     (let ((bytes nil) (eof nil) (check (tty-background-read process task terminal)))
@@ -187,8 +195,8 @@ A process outside the foreground group stops by SIGTTIN first (D92)."
                                     (dolist (chunk (nreverse taken) out)
                                       (replace out chunk :start1 at)
                                       (incf at (length chunk)))))))))))
-      (cond (bytes (return (if (user-write (process/space process) address bytes) (length bytes) (- +efault+))))
-            ((or eof (<= count 0)) (return 0))
+      (cond (bytes (return bytes))
+            ((or eof (<= count 0)) (return (make-array 0 :element-type '(unsigned-byte 8))))
             (nonblock (return (- +eagain+)))
             (t (call-with-mutex (tty/lock terminal) (lambda () (setf (tty/waiters terminal)
                                                                      (cons task (tty/waiters terminal)))))

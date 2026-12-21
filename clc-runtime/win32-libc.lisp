@@ -171,6 +171,21 @@ its address."
   "Flush buffered files and end the current process with the CRT exit status."
   (w-close-all) (w-exit-with (w-int 0)))
 
+(defun w-exit-running-functions ()
+  "The CRT's exit (D150): calls the functions atexit registered, the last first, then ends the program."
+  (let ((code (w-int 0)))
+    (do () ((null (win32/exit-functions *w*)))
+      (%w-call-back (pop (win32/exit-functions *w*))))
+    (w-close-all)
+    (w-exit-with code)))
+
+(defun w-at-exit ()
+  "Register the first argument, a function's address, to be called at exit; zero for success (D150)."
+  (push (%w-arg 0) (win32/exit-functions *w*)) 0)
+(defun w-on-exit ()
+  "Register the first argument to be called at exit, as W-AT-EXIT, and return it."
+  (push (%w-arg 0) (win32/exit-functions *w*)) (%w-arg 0))
+
 (defun w-close-all ()
   "Persist pending writes for all streams and descriptors before process exit."
   (maphash (lambda (a file) (declare (ignore a)) (w-file-store file)) (win32/files *w*))
@@ -195,6 +210,11 @@ its address."
     (w-put-u64 (+ v (* 8 (length strings))) 0)
     v))
 
+(defun w-command-line (w)
+  "The command line of the program W: as CreateProcess was given it, or made of its arguments (D150)."
+  (or (win32/command-line w)
+      (format nil "~{~A~^ ~}" (mapcar #'w-quote-argument (win32/arguments w)))))
+
 (defun w-set-arguments ()
   "Initialize the CRT argument count, narrow and wide argument and environment vectors, and both
 command lines."
@@ -205,7 +225,7 @@ command lines."
       (w-put-u64 (+ +w-data+ +w-environ+) envp)
       (w-put-u64 (+ +w-data+ +w-initenv+) envp))
     (w-put-u64 (+ +w-data+ +w-acmdln+)
-                (w-allocate-string (format nil "~{~A~^ ~}" (mapcar #'w-quote-argument (win32/arguments w)))))
+                (w-allocate-string (w-command-line w)))
     ;; the wide ones (D123)
     (flet ((wide (string) (let* ((o (w-wide-octets string)) (a (w-allocate (length o)))) (w-write a o) a))
            (wide-vector (strings)
@@ -216,7 +236,7 @@ command lines."
       (w-put-u64 (+ +w-data+ +w-wargv+) (wide-vector (win32/arguments w)))
       (w-put-u64 (+ +w-data+ +w-wenviron+) (wide-vector (win32/environment w)))
       (w-put-u64 (+ +w-data+ +w-wcmdln+)
-                  (wide (format nil "~{~A~^ ~}" (mapcar #'w-quote-argument (win32/arguments w))))))))
+                  (wide (w-command-line w))))))
 
 (defun w-getmainargs ()
   "Store the startup argument count, narrow argument vector and environment at the three supplied

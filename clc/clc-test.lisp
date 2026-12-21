@@ -98,11 +98,16 @@ host and self-hosted builds compile the same source forms."
     (with-input-from-string (stream (runtime-source-text name))
       (djos-clc::read-source-stream stream "DJOS-SYSTEM"))))
 
+(defparameter *separate-runtime-files* '("win32-console" "win32-crt")
+  "Runtime files RUNTIME-FORMS leaves out (D150): with them one unit has more than the 65535 relocations a
+COFF section can count, and nothing the single-unit runtime is booted for needs them.")
+
 (defun runtime-forms ()
-  "Return the complete runtime as one compilation unit's forms.  Install macros on the host
-first, insert wrappers for primitives not defined by the runtime after boot.lisp, and emit
+  "Return the runtime as one compilation unit's forms, without *SEPARATE-RUNTIME-FILES*.  Install macros on
+the host first, insert wrappers for primitives not defined by the runtime after boot.lisp, and emit
 the target's macro definitions last.  Restore normal compilation mode at the end."
-  (let* ((files (mapcar (lambda (name) (cons name (runtime-file-forms name))) *runtime-files*))
+  (let* ((files (mapcar (lambda (name) (cons name (runtime-file-forms name)))
+                        (remove-if (lambda (name) (member name *separate-runtime-files* :test #'string=)) *runtime-files*)))
          (defined (apply #'append (mapcar (lambda (file) (defined-function-names (cdr file))) files))))
     (flet ((macro-file? (file)
              "Identify a source entry compiled separately for host and target macro definitions."
@@ -5752,11 +5757,13 @@ duplicate bindings and missing free variables after analysis, but accept a valid
                            (djos-clc::make-bind-node (list x) (list djos-clc::+nil-node+) (djos-clc::make-ref-node x)))))))))
 
 (test ir-verifies-runtime
-  "Compile the entire runtime as one unit and each corpus separately with IR verification
+  "Compile the runtime as one unit, and each of *SEPARATE-RUNTIME-FILES* and each corpus separately, with IR verification
 enabled before and after analysis.  Require every compilation to emit a nonempty object."
   (let ((djos-clc::*verify-ir* t))
     (split-runtime)                     ; the runtime's macros, for the corpora
     (is (plusp (length (djos-clc::unit-object-bytes (runtime-forms) :name "RT" :runtime t))))
+    (dolist (file *separate-runtime-files*)
+      (is (plusp (length (djos-clc::unit-object-bytes (runtime-file-forms file) :name "RT" :runtime t)))))
     (dolist (corpus *corpora*)
       (is (plusp (length (djos-clc::unit-object-bytes (cons '(djos-system::compile-mode :normal :dump-macros t)
                                                              (read-test-forms corpus))

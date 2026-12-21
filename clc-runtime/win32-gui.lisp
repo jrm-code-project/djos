@@ -1177,7 +1177,7 @@ storage. Return zero on failure."
     ("ucrtbase.dll" "_set_app_type" :int w-zero)
     ("ucrtbase.dll" "_strdup" :int w-strdup)
     ("ucrtbase.dll" "_time64" :int w-time)
-    ("ucrtbase.dll" "exit" :int w-exit)
+    ("ucrtbase.dll" "exit" :callback w-exit-running-functions)
     ("ucrtbase.dll" "free" :int w-free-call)
     ("ucrtbase.dll" "malloc" :int w-malloc)
     ("ucrtbase.dll" "calloc" :int w-calloc)

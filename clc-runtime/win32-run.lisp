@@ -87,10 +87,33 @@ code."
           (if (logtest characteristics #x80000000) 2 0)
           (if (logtest characteristics #x20000000) 5 0)))
 
+(defconstant +w-missing-stubs+ #xC000 "The system image's offset of the stubs of missing imports (D150).")
+(defconstant +w-missing-limit+ 512 "The stubs of missing imports a program can have (D150).")
+
+(defun w-write-code (process address octets)
+  "Writes OCTETS, whole stubs, at ADDRESS in the system image, whose pages stay read and execute."
+  (let ((page (logandc2 address 4095)) (space (process/space process)))
+    (protect-pages space page (+ page 4096) 3)
+    (w-write address octets)
+    (protect-pages space page (+ page 4096) 5)))
+
+(defun w-missing-stub (process w dll name)
+  "The address of the stub for the import NAME of the system DLL named DLL, which DJOS lacks (D150): a call
+of it ends the program with a message (W-CALL-MISSING), so that a program runs which imports more than it
+calls."
+  (let* ((missing (win32/missing w))
+         (k (or (position-if (lambda (m) (and (string= (car m) dll) (equal (cdr m) name))) missing)
+                (progn (when (>= (length missing) +w-missing-limit+) (error "Too many imports DJOS lacks."))
+                       (vector-push-extend (cons dll name) missing)
+                       (1- (length missing)))))
+         (address (+ +w-system-base+ +w-missing-stubs+ (* 32 k))))
+    (w-write-code process address (coerce (w-stub-bytes (+ +w-missing-index+ k) :int) '(vector (unsigned-byte 8))))
+    address))
+
 (defun w-load-module (process w name path key)
-  "Loads the PE image in the file KEY (Windows path PATH) into PROCESS, its DLLs first; returns its
-W-MODULE."
-  (let ((bytes (w-file-octets key)))
+  "Loads the PE image in the file KEY (Windows path PATH), or the octets KEY, into PROCESS, its DLLs
+first; returns its W-MODULE."
+  (let ((bytes (if (stringp key) (w-file-octets key) key)))
     (unless bytes (error "There is no file ~A." path))
     (multiple-value-bind (image pe) (w-image bytes)
       (let* ((preferred (u64 image (+ pe 24 24)))
@@ -118,7 +141,9 @@ W-MODULE."
                             (target (or (let ((*w* w)) (w-module-named dll-name))
                                         (let* ((dir (subseq path 0 (1+ (position #\\ path :from-end t))))
                                                (dll-path (concatenate 'string dir dll-name))
-                                               (dll-key (let ((*w* w)) (w-find-file dll-path))))
+                                               (dll-key (let ((*w* w))
+                                                          (or (w-find-file dll-path)
+                                                              (w-find-file (setq dll-path (concatenate 'string "C:\\Windows\\System32\\" dll-name)))))))
                                           (if dll-key
                                               (w-load-module process w dll-name dll-path dll-key)
                                               (progn (push (format nil "~A (the DLL)" dll-name) missing) nil)))))
@@ -131,9 +156,9 @@ W-MODULE."
                                do (let* ((by-ordinal (logbitp 63 entry))
                                          (import (if by-ordinal (logand entry #xFFFF)
                                                      (w-cstring-in image (+ (logand entry #x7FFFFFFF) 2))))
-                                         (address (if by-ordinal
-                                                      (gethash import (w-module/ordinals target))
-                                                      (gethash import (w-module/exports target)))))
+                                         (address (or (let ((*w* w)) (w-export target import))
+                                                      (and (w-module/system target)
+                                                           (w-missing-stub process w dll-name import)))))
                                     (if address
                                         (put-u64 image (+ iat (* 8 k)) address)
                                         (push (format nil "~A!~A" dll-name import) missing)))))))))
@@ -183,12 +208,68 @@ memory runs out."
     (setf (process/maps process) (cons (make-vma start end protection) (process/maps process)))))
 
 (defun w-quote-argument (s)
-  "Enclose S in double quotes for the command line if it is empty or contains a space."
-  (if (or (= (length s) 0) (find #\Space s)) (format nil "\"~A\"" s) s))
+  "S as an argument on the command line: in double quotes if it is empty or has a space, a tab or a quote,
+with the backslashes that Microsoft's rules want before a quote (W-PARSE-COMMAND-LINE reads it back)."
+  (if (and (> (length s) 0) (notany (lambda (c) (find c '(#\Space #\Tab #\"))) s))
+      s
+      (with-output-to-string (out)
+        (let ((slashes 0))
+          (flet ((flush (n) (dotimes (i n) (write-char #\\ out)) (setq slashes 0)))
+            (write-char #\" out)
+            (dotimes (i (length s))
+              (let ((c (char s i)))
+                (cond ((char= c #\\) (incf slashes))
+                      ((char= c #\") (flush (1+ (* 2 slashes))) (write-char c out))
+                      (t (flush slashes) (write-char c out)))))
+            (flush (* 2 slashes))
+            (write-char #\" out))))))
 
-(defun w-prepare (process w exe-path exe-key)
-  "Lays out PROCESS's address space for the program EXE-KEY: the system image, its images, the TEB,
-PEB, TLS, heap, stack and start table.  Returns the first RIP and RSP."
+(defun w-parse-command-line (line)
+  "The arguments of the command line LINE by the C runtime's rules (D150): the program's name to a space or
+its closing quote, then each argument, where 2N backslashes before a quote are N and the quote toggles
+quoting, and 2N+1 are N and a quote; two quotes inside quotes are one."
+  (let ((arguments '()) (i 0) (n (length line)))
+    (flet ((space? (c) (find c '(#\Space #\Tab)))
+           (finish (out) (push (get-output-stream-string out) arguments)))
+      (let ((out (make-string-output-stream)) (quoted nil))
+        (do () ((or (>= i n) (and (not quoted) (space? (char line i)))))
+          (if (char= (char line i) #\") (setq quoted (not quoted)) (write-char (char line i) out))
+          (incf i))
+        (finish out))
+      (do () (nil)
+        (do () ((or (>= i n) (not (space? (char line i))))) (incf i))
+        (when (>= i n) (return))
+        (let ((out (make-string-output-stream)) (quoted nil))
+          (do () ((or (>= i n) (and (not quoted) (space? (char line i)))))
+            (let* ((end (or (position #\\ line :start i :test #'char/=) n)) (slashes (- end i)))
+              (setq i end)
+              (cond ((and (< i n) (char= (char line i) #\"))
+                     (dotimes (k (floor slashes 2)) (write-char #\\ out))
+                     (cond ((oddp slashes) (write-char #\" out))
+                           ((and quoted (< (1+ i) n) (char= (char line (1+ i)) #\")) (write-char #\" out) (incf i))
+                           (t (setq quoted (not quoted))))
+                     (incf i))
+                    (t (dotimes (k slashes) (write-char #\\ out))
+                       (when (and (= slashes 0) (< i n)) (write-char (char line i) out) (incf i))))))
+          (finish out))))
+    (nreverse arguments)))
+
+(defconstant +w-tls-slots+ 64 "The TLS blocks a program's images can have, those loaded later included.")
+
+(defun w-install-tls (w module index)
+  "Makes the thread's TLS block of MODULE, a copy of its template, the INDEXth of the program W's array,
+and writes the index where the image says."
+  (when (>= index +w-tls-slots+) (error "Too many modules with thread-local storage."))
+  (destructuring-bind (start end index-address zero-fill) (w-module/tls module)
+    (let ((block (w-allocate (+ (- end start) zero-fill 16) t)))
+      (when (> end start) (w-write block (w-read start (- end start))))
+      (w-put-u64 (+ (win32/tls-array w) (* 8 index)) block)
+      (unless (= index-address 0) (w-put-u32 index-address index)))))
+
+(defun w-prepare (process w exe-path exe-key files)
+  "Lays out PROCESS's address space for the program EXE-KEY, a file's key or octets: the system image, its
+images, the TEB, PEB, TLS, heap, stack and start table.  FILES are its standard W-FILEs or NIL (D150).
+Returns the first RIP and RSP."
   (let ((*w* w) (*w-process* process) (*demand-process* process))
     (setf (win32/modules w) (w-system-modules))
     ;; the system image: the ring-3 code and the stubs, read and execute; the data page
@@ -211,24 +292,21 @@ PEB, TLS, heap, stack and start table.  Returns the first RIP and RSP."
     (map-user-range (process/space process) (- +stack-top+ #x10000) +stack-top+)
     ;; the standard FILEs and descriptors 0-2
     (dotimes (k 3)
-      (let ((file (make-w-file nil (case k (0 :input) (1 :output) (t :error)))))
+      (let ((file (or (nth k files) (make-w-file nil (case k (0 :input) (1 :output) (t :error))))))
+        (setf (gethash (nth k (win32/standard w)) (win32/handles w)) (w-file-keep file))
         (setf (gethash (+ +w-data+ +w-iob+ (* 48 k)) (win32/files w)) file)
-        (vector-push-extend file (win32/descriptors w))
+        (vector-push-extend (w-file-keep file) (win32/descriptors w))
         (w-put-u32 (+ +w-data+ +w-iob+ (* 48 k) 24) k)))
     (w-set-arguments)
     (let* ((exe (w-load-module process w (subseq exe-path (1+ (position #\\ exe-path :from-end t))) exe-path exe-key))
            (images (remove-if #'w-module/system (win32/modules w)))
            (with-tls (remove-if-not #'w-module/tls images))
-           (tls-array (w-allocate (* 8 (max 1 (length with-tls)))))
+           (tls-array (setf (win32/tls-array w) (w-allocate (* 8 +w-tls-slots+) t)))
            (table (list (list 0 (w-module/entry exe) +w-peb+ (w-system-address
                                                                  (position "ExitProcess" *w-functions* :key #'second :test #'string=))))))
       ;; TLS: each image's block, its index written where the image says
       (loop for m in with-tls for index from 0
-            do (destructuring-bind (start end index-address zero-fill) (w-module/tls m)
-                 (let ((block (w-allocate (+ (- end start) zero-fill 16) t)))
-                   (when (> end start) (w-write block (w-read start (- end start))))
-                   (w-put-u64 (+ tls-array (* 8 index)) block)
-                   (unless (= index-address 0) (w-put-u32 index-address index)))))
+            do (w-install-tls w m index))
       ;; the start table: the DLLs (dependencies first), then the program's own TLS callbacks
       (dolist (m (reverse images))
         (let ((entries (append (mapcar (lambda (c) (list c (w-module/base m) 1 0)) (w-module/callbacks m))
@@ -252,34 +330,76 @@ PEB, TLS, heap, stack and start table.  Returns the first RIP and RSP."
         (w-write +w-teb+ teb))
       (w-put-u64 (+ +w-peb+ #x10) (w-module/base exe))
       (w-put-u64 (+ +w-peb+ #x30) +w-heap-base+)          ; ProcessHeap
+      ;; ProcessParameters, in the PEB's page: Microsoft's CRT reads its Flags at exit (D150)
+      (w-put-u64 (+ +w-peb+ #x20) (+ +w-peb+ #x800))
+      (loop for handle in (win32/standard w) for o from #x20 by 8 do (w-put-u64 (+ +w-peb+ #x800 o) handle))
       (values (+ +w-system-base+ (cdr (assoc :start +w-ring3-entries+)))
               (- +stack-top+ 64)))))
 
-(defun run-windows-program (program &key arguments environment (root "/") (directory "/") (wait t)
-                                         (output *standard-output*) (error-output *error-output*))
+(defparameter *w-default-environment*
+  '("COMSPEC=C:\\Windows\\System32\\cmd.exe" "PATH=C:\\Windows\\System32;C:\\Windows;C:\\"
+    "PATHEXT=.COM;.EXE;.BAT;.CMD" "SystemDrive=C:" "SystemRoot=C:\\Windows" "windir=C:\\Windows"
+    "TEMP=C:\\Temp" "TMP=C:\\Temp" "OS=Windows_NT" "USERNAME=djos" "USERPROFILE=C:\\")
+  "The environment a Windows program gets when RUN-WINDOWS-PROGRAM is given none (D150).")
+
+(defun run-windows-program (program &key arguments (environment *w-default-environment*) (root "/")
+                                         (directory "/") (wait t) input
+                                         (terminal nil terminal-supplied?)
+                                         (output *standard-output* output-supplied?)
+                                         (error-output *error-output* error-output-supplied?))
   "Runs PROGRAM, a Win32 x64 console or GUI program (a Windows path on drive C:, whose root is the DJOS
-directory ROOT), in ring 3 with ARGUMENTS after argv[0] and ENVIRONMENT (\"NAME=value\" strings),
-in the working DIRECTORY (in the drive's terms). Imports resolve against the built-in system DLLs
-or PE files beside the program. What it writes to stdout and stderr goes to OUTPUT and
-ERROR-OUTPUT.  With WAIT, returns its exit code once it ends (NIL and the signal when an exception
-ended it); without, the PROCESS (D122)."
+directory ROOT, or a PE file's octets), in ring 3 with ARGUMENTS after argv[0], a list, or a string: the
+rest of the command line as it is, which cmd.exe's /c takes better than quoted words; and ENVIRONMENT
+(\"NAME=value\" strings), in the working DIRECTORY (in the drive's terms). Imports resolve against the
+built-in system DLLs or PE files beside the program; calling one of a system DLL that DJOS lacks ends the
+program, which says so. What it writes to stdout and stderr goes to OUTPUT and ERROR-OUTPUT, and what it
+reads from stdin comes from the stream INPUT (NIL: it is at its end).  With TERMINAL, all three are the
+console; it defaults to true as RUN-PROGRAM's does.  With WAIT, returns its exit code once it ends (NIL
+and the signal when an exception or Ctrl-C ended it); without, the PROCESS (D122, D150)."
   (let* ((root (normalize-path (namestring root) "/"))
-         (w (make-win32 root (normalize-path directory "/") (cons program arguments) environment))
-         (exe-key (let ((*w* w)) (w-find-file program)))
-         (space (progn (unless exe-key (error 'file-error :pathname program))
-                       (address-space-create))))
+         (name (if (typep program '(or string pathname)) (namestring program) "C:\\program.exe"))
+         ;; a program looks for switches after a "/" in its command line
+         (name (if (string-prefix? "/" name) (w-windows-path name) name))
+         (w (make-win32 root (normalize-path directory "/")
+                        (if (stringp arguments)
+                            (w-parse-command-line (concatenate 'string (w-quote-argument name) " " arguments))
+                            (cons name arguments))
+                        environment))
+         (terminal (and (if terminal-supplied?
+                            terminal
+                            (and *debugger-interactive* wait (null input)
+                                 (not output-supplied?) (not error-output-supplied?)))
+                        (console-tty)))
+         (process (w-start w name (if (typep program '(or string pathname)) nil program) output error-output
+                           (lambda (process)
+                             (when (stringp arguments)
+                               (setf (win32/command-line w) (concatenate 'string (w-quote-argument name) " " arguments)))
+                             (when input (setf (process/input process) (list input)))
+                             (setf (process/terminal process) terminal))))
+         (tty-thread (and terminal (tty-attach terminal process))))
+    (cond (wait (process-wait process)
+                (when tty-thread (join-thread tty-thread))
+                (values (process/exit-code process) (process/signal process)))
+          (t process))))
+
+(defun w-start (w program image output error-output receiver &optional files)
+  "Starts PROGRAM, a Windows path, or the PE file's octets IMAGE, with the state W, as a new process with
+its streams OUTPUT and ERROR-OUTPUT; calls RECEIVER with the process before its thread runs, and returns
+it.  FILES are the W-FILEs of its stdin, stdout and stderr, NIL for the console's (D150)."
+  (let* ((exe-key (if image nil (let ((*w* w)) (or (w-find-file program) (error 'file-error :pathname program)))))
+         (space (address-space-create)))
     (when (eql space 0) (error "No memory left for an address space."))
-    (let ((thread (build-thread program nil))
-          (process nil) (started nil))
+    (let* ((thread (build-thread program nil))
+           (process (make-process space program thread output error-output))
+           (started nil))
       (unwind-protect
-           (progn
-             (setq process (make-process space program thread output error-output))
+           (let ((pid (next-pid)))
              (setf (process/win32 process) w
-                   (process/pid process) (call-with-mutex *process-lock* (lambda () (prog1 *next-pid* (incf *next-pid*)))))
-             (setf (process/pgid process) (process/pid process) (process/sid process) (process/pid process))
+                   (process/pid process) pid (process/pgid process) pid (process/sid process) pid)
+             (funcall receiver process)
              (multiple-value-bind (start rsp)
-                 (w-prepare process w (w-windows-path (let ((*w* w)) (w-drive-path program))) exe-key)
-               (let ((task (make-task process thread (process/pid process))))
+                 (w-prepare process w (w-windows-path (let ((*w* w)) (w-drive-path program))) (or image exe-key) files)
+               (let ((task (make-task process thread pid)))
                  (setf (process/tasks process) (list task))
                  (call-with-mutex *process-lock* (lambda () (push (cons thread task) *processes*)))
                  (let ((block (%thread-create-any nil thread space start rsp +w-teb+ nil)))
@@ -289,13 +409,12 @@ ended it); without, the PROCESS (D122)."
                          (process-task/block task) block
                          started t)))))
         (unless started
-          (when process
-            (call-with-mutex *process-lock*
-                             (lambda () (setq *processes* (remove thread *processes* :key #'car)))))
+          (w-release-handles w)
+          (let ((parent (process/parent process)))
+            (when parent (setf (process/children parent) (remove process (process/children parent)))))
+          (call-with-mutex *process-lock*
+                           (lambda () (setq *processes* (remove thread *processes* :key #'car))))
           (%address-space-free space)))
-      (if wait
-          (progn (process-wait process)
-                 (values (process/exit-code process) (process/signal process)))
-          process))))
+      process)))
 
 (import '(run-windows-program) "COMMON-LISP-USER")

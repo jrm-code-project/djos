@@ -487,7 +487,30 @@ Job control works as in a Linux shell: Ctrl-Z, `jobs`, `fg`, `bg`, `kill %1`.
 
 `:root "/data"` runs the program with the volume as its `/`, which a dynamically linked
 program needs for its loader and libraries. Without `:terminal` a program's output goes to
-`*standard-output*` and its input is at end of file. DECISIONS.md D85-D91 have the details.
+`*standard-output*`, and its input comes from the stream `:input`, or is at end of file without one.
+DECISIONS.md D85-D91 have the details.
+
+### 4.6a Windows programs
+
+`run-program` also runs Windows x64 console programs (PE files), in ring 3 on DJOS's own versions of the
+Windows DLLs. It returns the exit code:
+
+```
+CL-USER> (run-program "/data/rg.exe" :arguments '("-n" "defun" "C:\\data\\src"))
+CL-USER> (with-output-to-string (s)
+           (run-program "/data/rg.exe" :arguments '("two") :output s
+                        :input (make-string-input-stream (format nil "one~%two~%"))))
+```
+
+- The program sees one drive, `C:`, which is DJOS's `/`, or the directory `:root`. With `:root`, the
+  program's own path is inside that directory.
+- At the listener the program has the console, so an interactive `cmd.exe` (Wine's works) runs with line
+  editing, and Ctrl-C ends it.
+- `:arguments` may be one string, which is the rest of the command line as it is. `cmd.exe /c` needs that
+  when the command has quotes: `:arguments "/c type a.txt | find \"two\""`.
+- A program that calls a Windows function DJOS lacks ends with a message that names it.
+- Threads, C++ and structured exceptions, and sockets are missing, so many larger programs do not run.
+  Give programs with a thread option one thread (`rg -j1`). DECISIONS.md D122 and D150 have the details.
 
 ### 4.7 Persistent segments (single-level store)
 

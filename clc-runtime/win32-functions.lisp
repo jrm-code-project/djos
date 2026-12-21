@@ -10,7 +10,49 @@
   "The module whose file name is NAME (any case, \".dll\" added without an extension), or NIL."
   (let* ((name (string-downcase (subseq name (1+ (or (position-if (lambda (c) (member c '(#\\ #\/))) name :from-end t) -1)))))
          (name (if (position #\. name) name (concatenate 'string name ".dll"))))
-    (find name (win32/modules *w*) :key #'w-module/name :test #'string=)))
+    (or (find name (win32/modules *w*) :key #'w-module/name :test #'string=)
+        (let ((system (w-system-name name)))
+          (and system (w-system-module system))))))
+
+(defparameter +w-system-names+
+  '("kernel32" "ntdll" "msvcrt" "ucrtbase" "user32" "gdi32" "advapi32" "comctl32" "shell32" "ole32" "oleaut32"
+    "ws2_32" "wsock32" "iphlpapi" "secur32" "setupapi" "netapi32" "version" "winmm" "psapi" "shlwapi" "userenv"
+    "bcrypt" "bcryptprimitives" "crypt32" "comdlg32" "dbghelp" "rpcrt4" "powrprof" "dnsapi" "mpr" "imm32")
+  "The DLLs that are Windows' own (D150): a program may import them whatever DJOS has of them.")
+
+(defun w-system-name (name)
+  "The system DLL that the module NAME (lower case, with its extension) stands for (D150), or NIL: the API
+sets and KERNELBASE are KERNEL32 or the C runtime, and VCRUNTIME140's functions are the C runtime's."
+  (flet ((begins (prefix) (string-prefix? prefix name)))
+    (cond ((or (begins "api-ms-win-crt-") (begins "vcruntime")) "ucrtbase.dll")
+          ((or (begins "api-ms-win-") (begins "ext-ms-win-") (string= name "kernelbase.dll")) "kernel32.dll")
+          ((and (> (length name) 4) (string= name ".dll" :start1 (- (length name) 4))
+                (member (subseq name 0 (- (length name) 4)) +w-system-names+ :test #'string=))
+           name)
+          (t nil))))
+
+(defun w-system-module (name)
+  "The program's module for the system DLL NAME, an empty one made the first time DJOS has none of its
+functions (D150)."
+  (let ((w *w*))
+    (or (find name (win32/modules w) :key #'w-module/name :test #'string=)
+        (let ((m (make-w-module name (concatenate 'string "C:\\Windows\\System32\\" name)
+                                (+ +w-system-base+ #x800 (* 16 (1+ (count-if #'w-module/system (win32/modules w))))) 0)))
+          (setf (w-module/system m) t (w-module/dll m) t)
+          (setf (win32/modules w) (append (win32/modules w) (list m)))
+          m))))
+
+(defun w-export (module name)
+  "The address of MODULE's export NAME (a string or an ordinal), or NIL.  The C runtimes export each
+other's functions, and so do KERNEL32 and NTDLL (D150): MSVCRT and UCRTBASE differ in which they have,
+not in what one of a name does.  KERNEL32 stands for KERNELBASE, which has some of USER32 and ADVAPI32."
+  (or (gethash name (if (integerp name) (w-module/ordinals module) (w-module/exports module)))
+      (and (w-module/system module) (stringp name)
+           (some (lambda (twin) (gethash name (w-module/exports (w-system-module twin))))
+                 (rest (assoc (w-module/name module)
+                              '(("msvcrt.dll" "ucrtbase.dll") ("ucrtbase.dll" "msvcrt.dll")
+                                ("kernel32.dll" "ntdll.dll" "user32.dll" "advapi32.dll") ("ntdll.dll" "kernel32.dll"))
+                              :test #'string=))))))
 
 (defun w-module-at (handle)
   "Find the loaded module whose base equals HANDLE, or return NIL."
@@ -27,12 +69,6 @@
         (w-module/base (w-exe))
         (let ((m (w-module-named (w-string name))))
           (if m (w-module/base m) (progn (setf (win32/last-error *w*) 126) 0))))))
-
-(defun w-load-library ()
-  "Return an already loaded library's base; set error 126 and return zero rather than loading an
-unknown DLL."
-  (let ((m (w-module-named (w-string (%w-arg 0)))))
-    (if m (w-module/base m) (progn (setf (win32/last-error *w*) 126) 0))))
 
 (defun w-get-module-file-name ()
   "Copy a module's narrow path into the caller's buffer, reporting error 122 and the buffer size on
@@ -51,14 +87,12 @@ truncation."
   "Resolve an export by name or ordinal, setting error 127 and returning zero if it cannot be
 found."
   (let* ((m (w-module-at (%w-arg 0))) (name (%w-arg 1)))
-    (or (and m (if (< name #x10000)
-                   (gethash name (w-module/ordinals m))
-                   (gethash (w-string name) (w-module/exports m))))
+    (or (and m (w-export m (if (< name #x10000) name (w-string name))))
         (progn (setf (win32/last-error *w*) 127) 0))))
 
 (defun w-get-last-error ()
-  "Return the current program's saved Win32 error code."
-  (win32/last-error *w*))
+  "Return the current program's saved Win32 error code, the TEB's."
+  (w-u32 (+ +w-teb+ #x68)))
 (defun w-set-last-error ()
   "Replace the saved Win32 error code with the caller's unsigned 32-bit value."
   (setf (win32/last-error *w*) (w-uint 0)) 0)
@@ -89,8 +123,14 @@ found."
   "Report one million performance-counter ticks per second and return success."
   (w-put-u64 (%w-arg 0) 1000000) 1)
 (defun w-sleep ()
-  "Suspend the caller for the requested unsigned number of milliseconds."
-  (sleep (/ (w-uint 0) 1000)) 0)
+  "Suspend the caller for the requested unsigned number of milliseconds, or until Ctrl-C or the end of
+the program (D150)."
+  (let ((milliseconds (w-uint 0)))
+    (if (= milliseconds 0)
+        (thread-yield)
+        (task-wait *w-block* (if (= milliseconds #xFFFFFFFF) nil (deadline-after (* milliseconds 1000000)))
+                   (lambda () nil)))
+    0))
 (defun w-terminate-process ()
   "Flush the current program's files and terminate it with the supplied exit code, ignoring the
 process handle."
@@ -166,20 +206,6 @@ NUL."
                     (w-octets (format nil "~&~A: ~A~%" (or (w-string (%w-arg 2)) "Error") (or (w-string (%w-arg 1)) ""))))
   1)
 
-(defun w-write-console ()
-  "Route a standard-handle write to stdout or stderr and optionally store the number of bytes
-written."
-  ;; WriteFile / WriteConsoleA (handle, buffer, count, &written, ...) to a standard handle
-  (let* ((handle (%w-arg 0)) (count (w-uint 2))
-         (file (gethash (+ +w-data+ +w-iob+ (if (eql handle #xFFFFFFFFFFFFFFF4) 96 48)) (win32/files *w*))))
-    (w-file-write file (w-read (%w-arg 1) count))
-    (unless (eql (%w-arg 3) 0) (w-put-u32 (%w-arg 3) count))
-    1))
-
-(defun w-get-std-handle ()
-  "Use the standard stream selector itself as its Windows handle."
-  (%w-arg 0))
-
 ;;; ---- the function table
 
 (defparameter +w-functions+
@@ -201,7 +227,6 @@ written."
     ("kernel32.dll" "GetSystemDirectoryA" :int w-get-system-directory)
     ("kernel32.dll" "GetSystemTimeAsFileTime" :int w-get-system-time-as-file-time)
     ("kernel32.dll" "GetTickCount" :int w-get-tick-count)
-    ("kernel32.dll" "LoadLibraryA" :int w-load-library)
     ("kernel32.dll" "QueryPerformanceCounter" :int w-query-performance-counter)
     ("kernel32.dll" "QueryPerformanceFrequency" :int w-query-performance-frequency)
     ("kernel32.dll" "RtlAddFunctionTable" :int w-one)
@@ -209,7 +234,6 @@ written."
     ("kernel32.dll" "RtlCaptureContext" :int w-zero)
     ("kernel32.dll" "RtlLookupFunctionEntry" :int w-zero)
     ("kernel32.dll" "RtlVirtualUnwind" :int w-zero)
-    ("kernel32.dll" "SearchPathA" :int w-zero)
     ("kernel32.dll" "SetUnhandledExceptionFilter" :int w-set-unhandled-exception-filter)
     ("kernel32.dll" "UnhandledExceptionFilter" :int w-zero)
     ("kernel32.dll" "Sleep" :int w-sleep)
@@ -219,13 +243,10 @@ written."
     ("kernel32.dll" "TlsSetValue" :int w-tls-set-value)
     ("kernel32.dll" "VirtualProtect" :int w-virtual-protect)
     ("kernel32.dll" "VirtualQuery" :int w-virtual-query)
-    ("kernel32.dll" "GetStdHandle" :int w-get-std-handle)
-    ("kernel32.dll" "WriteFile" :int w-write-console)
-    ("kernel32.dll" "WriteConsoleA" :int w-write-console)
     ("user32.dll" "MessageBoxA" :int w-message-box)
     ("msvcrt.dll" "__dllonexit" :int w-first-argument)
-    ("msvcrt.dll" "_onexit" :int w-first-argument)
-    ("msvcrt.dll" "atexit" :int w-zero)
+    ("msvcrt.dll" "_onexit" :int w-on-exit)
+    ("msvcrt.dll" "atexit" :int w-at-exit)
     ("msvcrt.dll" "__getmainargs" :int w-getmainargs)
     ("msvcrt.dll" "__initenv" :data #x518)
     ("msvcrt.dll" "__argc" :data #x520)
@@ -241,15 +262,12 @@ written."
     ("msvcrt.dll" "_amsg_exit" :int w-amsg-exit)
     ("msvcrt.dll" "_cexit" :int w-zero)
     ("msvcrt.dll" "_controlfp" :int w-controlfp)
-    ("msvcrt.dll" "_cwait" :int w-minus-one)
-    ("msvcrt.dll" "_spawnvp" :int w-minus-one)
     ("msvcrt.dll" "_initterm" :code :initterm)
     ("msvcrt.dll" "qsort" :code :qsort)
     ("msvcrt.dll" "_lock" :int w-zero)
     ("msvcrt.dll" "_unlock" :int w-zero)
-    ("msvcrt.dll" "_setjmp" :int w-zero)
     ("msvcrt.dll" "_errno" :int w-errno-address)
-    ("msvcrt.dll" "exit" :int w-exit)
+    ("msvcrt.dll" "exit" :callback w-exit-running-functions)
     ("msvcrt.dll" "_exit" :int w-exit)
     ("msvcrt.dll" "abort" :int w-abort)
     ("msvcrt.dll" "signal" :int w-zero)
@@ -328,7 +346,7 @@ written."
     ("msvcrt.dll" "localtime" :int w-localtime))
   "The system DLLs' functions: (dll name kind lisp-function).  KIND :INT returns RAX; :DOUBLE returns
 the double whose bits the function gives in XMM0; :LDEXP takes a double in XMM0 (as its first
-argument's bits) and an int; :CODE is ring-3 code (the function's name is its entry in
+argument's bits) and an int; :MATH2 takes two doubles (D150); :CODE is ring-3 code (the function's name is its entry in
 +W-RING3-ENTRIES+); :DATA is a variable at an offset in the data page.")
 
 (defvar *w-functions* (coerce +w-functions+ 'vector)
@@ -346,10 +364,12 @@ KIND."
                                                  (ldb (byte 8 16) rel) (ldb (byte 8 24) rel))))
     (append (if (eq kind :ldexp)
                 '(#x66 #x49 #x0F #x7E #xC2)      ; movq r10, xmm0
-                '(#x4C #x8B #xD1))               ; mov r10, rcx
+                (if (eq kind :math2)
+                    '(#x66 #x49 #x0F #x7E #xC2 #x66 #x48 #x0F #x7E #xCA) ; movq r10, xmm0; movq rdx, xmm1
+                    '(#x4C #x8B #xD1)))          ; mov r10, rcx
             (list #xB8) i                        ; mov eax, index
             '(#x0F #x05)                         ; syscall
-            (if (member kind '(:double :ldexp))
+            (if (member kind '(:double :ldexp :math2))
                 '(#x66 #x48 #x0F #x6E #xC0 #xC3) ; movq xmm0, rax; ret
                 '(#xC3))))))
 

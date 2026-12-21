@@ -29,6 +29,7 @@ negative errno."
                                      (process/output parent) (process/error-output parent)))
                (child-task (make-task child thread pid)))
           (setf (process/pid child) pid
+                (process/input child) (process/input parent)
                 (process/parent child) parent
                 (process/root child) (process/root parent)
                 (process/exe child) (process/exe parent)

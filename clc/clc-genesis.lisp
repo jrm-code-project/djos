@@ -462,18 +462,20 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
 
 (in-suite clc-qemu)
 
-(defun shell-session (items &key (form "(run-program \"/bin/sh\" :root \"/djos\" :terminal t :arguments '(\"-i\") :environment '(\"PS1=djos$ \" \"PATH=/bin\" \"HOME=/\" \"TERM=vt100\"))"))
+(defun shell-session (items &key files (form "(run-program \"/bin/sh\" :root \"/djos\" :terminal t :arguments '(\"-i\") :environment '(\"PS1=djos$ \" \"PATH=/bin\" \"HOME=/\" \"TERM=vt100\"))"))
   "The output of a genesis listener session on a disk whose volume (/djos/) holds busybox as
-bin/sh, bin/wc, bin/sleep and bin/cat, which first evaluates FORM (by default: starts busybox sh -i
+bin/sh, bin/wc, bin/sleep and bin/cat, or FILES (path . octets) instead, which first evaluates FORM (by default: starts busybox sh -i
 with the console as its terminal (D91), prompt \"djos$ \"), then sends ITEMS (LISTENER-SESSION's).  Print
 up to 2,500 characters starting at the echoed RUN-PROGRAM call for diagnosis."
   (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory))
          (disk (merge-pathnames (format nil "djos-shell-~D.img" (random 1000000 (make-random-state t))) directory))
-         (busybox (busybox-octets))
+         (files (or files
+                    (let ((busybox (busybox-octets)))
+                      (mapcar (lambda (name) (cons (format nil "bin/~A" name) busybox)) '("sh" "wc" "sleep" "cat")))))
          (output (progn
                    (djos-disk-image:write-disk-image
-                    disk (mapcar (lambda (name) (cons (format nil "bin/~A" name) busybox)) '("sh" "wc" "sleep" "cat"))
+                    disk files
                     :size-mib 64)
                    (unwind-protect
                         (listener-session
@@ -515,6 +517,26 @@ returns to the listener, which reads Lisp again."
                     "(quit)"))))
     (check-shell-output output "hello 42" (format nil "~%abc~%") (format nil "~%2~%") "^C"
                         (format nil "~%after interrupt~%") (format nil "(+ 1 2)~%3"))))
+
+(test interactive-cmd
+  "The listener runs Wine's cmd.exe, a Windows PE program, with the console as its terminal (D150): typed
+on COM1, a command's output shows; a child reads the terminal to Ctrl-D; Ctrl-C ends a child that waits and
+cmd itself, which has no handler for it, and the listener reads Lisp again."
+  (let* ((prompt (format nil "~%C:\\>"))
+         (output (shell-session
+                  `((:after ,prompt "echo hello %OS%")
+                    (:after ,prompt "find \"b\"")
+                    (:after "find" "abc" 2)
+                    (:after "abc" (4) 1)                                         ; Ctrl-D
+                    (:after ,prompt "hostname")
+                    (:after ,prompt "find \"never\"")
+                    (:after "never" (3) 2)                                       ; Ctrl-C
+                    "(+ 1 2)"
+                    "(quit)")
+                  :files (wine-console-files "WINDOWS/SYSTEM32/")
+                  :form "(run-program \"/WINDOWS/SYSTEM32/cmd.exe\" :root \"/djos\")")))
+    (check-shell-output output "hello Windows_NT" (format nil "abc~%abc") "^C" (format nil "hostname~%DJOS")
+                        (format nil "(+ 1 2)~%3"))))
 
 (test job-control
   "Job control in busybox sh on the listener (D92): Ctrl-Z stops a foreground sleep, jobs lists

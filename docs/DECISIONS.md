@@ -179,6 +179,7 @@ subject, or in a new file listed here.
 | D147 | Deferred and parallel futures share one result; touching threads can claim queued work. | [threads-and-interrupts.md](decisions/threads-and-interrupts.md#d147-futures) |
 | D148 | Check lexical integer declarations and specialize operations using proven fixnum bounds. | [clc.md](decisions/clc.md#d148-checked-integer-bounds) |
 | D149 | Compress every listener checkpoint and expand it in EFI before resuming. | [storage-and-images.md](decisions/storage-and-images.md#d149-compress-every-listener-checkpoint) |
+| D150 | Windows console programs as subprograms: `run-program` takes PE files, with stdin from a stream or the console, exit codes, child processes, pipes, the wide C runtime, and a stub that names each missing import when it is called | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

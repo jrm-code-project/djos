@@ -174,24 +174,45 @@ it (:INTERRUPTED)."
     (call-with-mutex (pipe/lock pipe)
                      (lambda () (setf (pipe/waiters pipe) (remove task (pipe/waiters pipe) :count 1))))))
 
+(defun pipe-take (pipe count)
+  "Up to COUNT of the octets in PIPE, or NIL when it is empty, and whether that is the end: no writer is
+left."
+  (let ((bytes nil) (end nil))
+    (call-with-mutex
+     (pipe/lock pipe)
+     (lambda ()
+       (let ((n (min count (pipe/count pipe))))
+         (cond ((> n 0)
+                (let ((buffer (pipe/buffer pipe)) (start (pipe/start pipe)))
+                  (setq bytes (make-array n :element-type '(unsigned-byte 8)))
+                  (dotimes (i n) (setf (aref bytes i) (aref buffer (logand (+ start i) 65535))))
+                  (setf (pipe/start pipe) (logand (+ start n) 65535)
+                        (pipe/count pipe) (- (pipe/count pipe) n))))
+               ((= (pipe/writers pipe) 0) (setq end t))))))
+    (when bytes (pipe-wake pipe))
+    (values bytes end)))
+
+(defun pipe-put (pipe bytes start)
+  "Copies into PIPE what it has room for of BYTES from START; how many went, or NIL when no reader is left."
+  (prog1 (call-with-mutex
+          (pipe/lock pipe)
+          (lambda ()
+            (if (= (pipe/readers pipe) 0)
+                nil
+                (let ((n (min (- (length bytes) start) (- 65536 (pipe/count pipe))))
+                      (buffer (pipe/buffer pipe))
+                      (end (+ (pipe/start pipe) (pipe/count pipe))))
+                  (dotimes (i n) (setf (aref buffer (logand (+ end i) 65535)) (aref bytes (+ start i))))
+                  (setf (pipe/count pipe) (+ (pipe/count pipe) n))
+                  n))))
+    (pipe-wake pipe)))
+
 (defun read-from-pipe (process task descriptor address count)
   "read of a pipe: what is there, up to COUNT bytes; 0 at the end (no writer left); else it waits."
   (let ((pipe (file-descriptor/pipe descriptor)))
     (do () (nil)
-      (let ((bytes nil) (end nil))
-        (call-with-mutex
-         (pipe/lock pipe)
-         (lambda ()
-           (let ((n (min count (pipe/count pipe))))
-             (cond ((> n 0)
-                    (let ((buffer (pipe/buffer pipe)) (start (pipe/start pipe)))
-                      (setq bytes (make-array n :element-type '(unsigned-byte 8)))
-                      (dotimes (i n) (setf (aref bytes i) (aref buffer (logand (+ start i) 65535))))
-                      (setf (pipe/start pipe) (logand (+ start n) 65535)
-                            (pipe/count pipe) (- (pipe/count pipe) n))))
-                   ((= (pipe/writers pipe) 0) (setq end t))))))
-        (cond (bytes (pipe-wake pipe)
-                     (return (if (user-write (process/space process) address bytes) (length bytes) (- +efault+))))
+      (multiple-value-bind (bytes end) (pipe-take pipe count)
+        (cond (bytes (return (if (user-write (process/space process) address bytes) (length bytes) (- +efault+))))
               ((or end (<= count 0)) (return 0))
               ((file-descriptor/nonblock descriptor) (return (- +eagain+)))
               ((eq (pipe-wait pipe task (lambda () (or (> (pipe/count pipe) 0) (= (pipe/writers pipe) 0))))
@@ -202,19 +223,8 @@ it (:INTERRUPTED)."
   "write to a pipe: every byte, waiting for room; -EPIPE and SIGPIPE when no reader is left."
   (let ((pipe (file-descriptor/pipe descriptor)) (done 0) (total (length bytes)))
     (do () (nil)
-      (let ((broken nil))
-        (call-with-mutex
-         (pipe/lock pipe)
-         (lambda ()
-           (if (= (pipe/readers pipe) 0)
-               (setq broken t)
-               (let ((n (min (- total done) (- 65536 (pipe/count pipe))))
-                     (buffer (pipe/buffer pipe))
-                     (end (+ (pipe/start pipe) (pipe/count pipe))))
-                 (dotimes (i n) (setf (aref buffer (logand (+ end i) 65535)) (aref bytes (+ done i))))
-                 (setf (pipe/count pipe) (+ (pipe/count pipe) n))
-                 (setq done (+ done n))))))
-        (pipe-wake pipe)
+      (let* ((n (pipe-put pipe bytes done)) (broken (null n)))
+        (when n (incf done n))
         (cond (broken (signal-task task +sigpipe+)
                       (return (if (> done 0) done (- +epipe+))))
               ((>= done total) (return total))
@@ -437,7 +447,8 @@ closes (D89), and a file's open file counts one description less (D90)."
 (defun process-close-all (process)
   "Attempt to close every descriptor in PROCESS, continuing past individual close errors."
   (dotimes (fd (length (process/descriptors process)))
-    (ignore-errors (fd-close process fd))))
+    (ignore-errors (fd-close process fd)))
+  (when (process/win32 process) (w-release-handles (process/win32 process))))
 
 (defun octet-buffer (bytes)
   "Copy BYTES into an adjustable octet vector with its fill pointer at the end."
@@ -484,16 +495,46 @@ closes (D89), and a file's open file counts one description less (D90)."
         (let* ((data (file-descriptor/data descriptor)) (start (min offset (length data))))
           (octet-subseq data start (min (length data) (+ start count)))))))
 
+(defun input-line-octets (stream)
+  "The octets of STREAM's next line, its newline included, or at most 64 KiB of it; NIL at the end.
+A character stream's characters are bytes, as a program's output is (CONSOLE-WRITE-STREAM); one
+above 255 is its UTF-8 sequence (D150)."
+  (let ((out (octet-buffer '#())) (characters (subtypep (stream-element-type stream) 'character)))
+    (flet ((add (octet) (vector-push-extend octet out)))
+      (do ((item nil)) ((or (eql item 10) (>= (length out) 65536)))
+        (setq item (if characters (read-char stream nil nil) (read-byte stream nil nil)))
+        (cond ((null item) (return))
+              ((not characters) (add item))
+              (t (setq item (char-code item))
+                 (if (< item 256)
+                     (add item)
+                     (let ((extra (cond ((< item #x800) 1) ((< item #x10000) 2) (t 3))))
+                       (add (logior (logand #xFF (ash #xF00 (- extra))) (ash item (* -6 extra))))
+                       (do ((k (1- extra) (1- k))) ((< k 0))
+                         (add (logior #x80 (logand #x3F (ash item (* -6 k))))))))))))
+    (and (> (length out) 0) (octet-subseq out 0 (length out)))))
+
+(defun process-input-octets (process count)
+  "Up to COUNT octets of PROCESS's input stream (D150), an octet vector: what is left of the line
+last taken, else the next line, which may wait for whoever writes the stream; none at its end."
+  (let* ((input (process/input process))
+         (have (or (cdr input) (and input (input-line-octets (car input)))
+                   (make-array 0 :element-type '(unsigned-byte 8))))
+         (n (min count (length have))))
+    (when input (setf (cdr input) (and (< n (length have)) (octet-subseq have n (length have)))))
+    (octet-subseq have 0 n)))
+
 (defun fd-read (process descriptor address count)
   "Read up to COUNT bytes from DESCRIPTOR into PROCESS at ADDRESS.  Return the byte count, zero at
 EOF or a negative errno."
   (case (file-descriptor/kind descriptor)
     (:eventfd (eventfd-read process descriptor address count))
     (:epoll (- +einval+))
-    (:console (let ((terminal (file-descriptor/terminal descriptor)))  ; without a terminal: end of file
+    (:console (let ((terminal (file-descriptor/terminal descriptor)))  ; without a terminal: the input stream
                 (if terminal
                     (tty-read process (current-task) terminal address count (file-descriptor/nonblock descriptor))
-                    0)))
+                    (let ((bytes (process-input-octets process count)))
+                      (if (user-write (process/space process) address bytes) (length bytes) (- +efault+))))))
     (:null 0)
     (:pipe-read (read-from-pipe process (current-task) descriptor address count))
     (:pipe-write (- +ebadf+))

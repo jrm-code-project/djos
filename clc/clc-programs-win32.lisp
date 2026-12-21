@@ -259,43 +259,56 @@ it; tcc -o writes a PE executable to the volume, which DJOS then runs as a Win32
 (defparameter *wine*
   '(:url "https://deb.debian.org/debian/pool/main/w/wine/libwine_8.0~repack-4_amd64.deb"
     :sha256 "512b715f32fccf2ebec2b63f23d9d83394d30e27cc5570a8ef92c5d3627ef305"
-    :member "./usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winemine.exe"
-    :winemine-sha256 "21e69100b4be9df99b877a75609f0222954349a98d3f43368117ecabdb434a13")
+    :directory "./usr/lib/x86_64-linux-gnu/wine/x86_64-windows/"
+    :programs (("winemine.exe" . "21e69100b4be9df99b877a75609f0222954349a98d3f43368117ecabdb434a13")
+               ("cmd.exe" . "13234866089d6b12b956577a4d1a63b5407b193d3be8b98bebcd288cffcbe6cd")
+               ("find.exe" . "d9ae71194428db86b5c4f1e34dfcf751cd717c2882c18645b2403e9a1b22a857")
+               ("hostname.exe" . "2ae747136c343b3e8f677ff6ddaf94e955390448c6460a88759be7f3dd35efdb")))
   "Debian's libwine 8.0~repack-4 for amd64, whose Windows half holds Wine's PE builds; D123's test
-runs its winemine.exe (Wine's Minesweeper, a GUI program) as a Win32 program.")
+runs its winemine.exe (Wine's Minesweeper, a GUI program) as a Win32 program, and D150's its console
+programs.")
+
+(defun check-pinned-file (file sha)
+  "Delete FILE and signal an error if its SHA-256 differs from the pinned SHA; else return FILE."
+  (let ((actual (sha256-hex (read-octets-file file))))
+    (unless (string= actual sha)
+      (delete-file file)
+      (error "~A has SHA-256 ~A; the pin says ~A." file actual sha))
+    file))
+
+(defun fetch-pinned-file (url sha file)
+  "FILE, fetched from URL with the host's curl when it is not there, checked against its SHA-256."
+  (unless (probe-file file)
+    (ensure-directories-exist file)
+    (uiop:run-program (list "curl" "-sSfL" "--max-time" "900" "-o" (uiop:native-namestring file) url) :error-output t))
+  (check-pinned-file file sha))
+
+(defun wine-file (name)
+  "The program NAME (\"cmd.exe\") out of *WINE*'s package: the package fetched into
+build/wine/8.0-repack-4/, checked against its SHA-256, and the program taken out once with the
+host's tar (which reads the ar archive and the xz tarball inside); the program is checked against its
+SHA-256 too."
+  (let* ((dir (djos-build-file "build/wine/8.0-repack-4/"))
+         (exe (merge-pathnames name dir))
+         (member (concatenate 'string (getf *wine* :directory) name))
+         ;; its own: two test processes may take programs out at once
+         (work (merge-pathnames (format nil "extract-~36R/" (random (expt 36 8) (make-random-state t))) dir)))
+    (flet ((tar (archive wanted)
+             "Extract WANTED from ARCHIVE into WORK."
+             (uiop:run-program (list "tar" "-xf" (uiop:native-namestring archive) "-C" (uiop:native-namestring work) wanted)
+                               :error-output t)))
+      (unless (probe-file exe)
+        (let ((deb (fetch-pinned-file (getf *wine* :url) (getf *wine* :sha256) (merge-pathnames "libwine.deb" dir))))
+          (ensure-directories-exist work)
+          (tar deb "data.tar.xz")
+          (tar (merge-pathnames "data.tar.xz" work) member)
+          (rename-file (merge-pathnames (subseq member 2) work) exe)
+          (uiop:delete-directory-tree work :validate t)))
+      (check-pinned-file exe (cdr (assoc name (getf *wine* :programs) :test #'string=))))))
 
 (defun winemine-file ()
-  "winemine.exe out of *WINE*'s package: the package fetched into build/wine/8.0-repack-4/ with the
-host's curl, checked against its SHA-256, and the program taken out once with the host's tar (which
-reads the ar archive and the xz tarball inside); the program is checked against its SHA-256 too."
-  (let* ((dir (djos-build-file "build/wine/8.0-repack-4/"))
-         (deb (merge-pathnames "libwine.deb" dir))
-         (exe (merge-pathnames "winemine.exe" dir)))
-    (flet ((check (file sha)
-             "Delete FILE and signal an error if its SHA-256 differs from the pinned SHA."
-             (let ((actual (sha256-hex (read-octets-file file))))
-               (unless (string= actual sha)
-                 (delete-file file)
-                 (error "~A has SHA-256 ~A; the pin says ~A." file actual sha)))))
-      (unless (probe-file exe)
-        (unless (probe-file deb)
-          (ensure-directories-exist deb)
-          (uiop:run-program (list "curl" "-sSfL" "--max-time" "900" "-o" (uiop:native-namestring deb) (getf *wine* :url))
-                            :error-output t))
-        (check deb (getf *wine* :sha256))
-        (let ((work (merge-pathnames "extract/" dir)))
-          (ensure-directories-exist work)
-          (uiop:run-program (list "tar" "-xf" (uiop:native-namestring deb) "-C" (uiop:native-namestring work) "data.tar.xz")
-                            :error-output t)
-          (uiop:run-program (list "tar" "-xf" (uiop:native-namestring (merge-pathnames "data.tar.xz" work))
-                                  "-C" (uiop:native-namestring work) (getf *wine* :member))
-                            :error-output t)
-          (let ((bytes (read-octets-file (merge-pathnames (subseq (getf *wine* :member) 2) work))))
-            (with-open-file (out exe :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-              (write-sequence bytes out)))
-          (uiop:delete-directory-tree work :validate t)))
-      (check exe (getf *wine* :winemine-sha256))
-      exe)))
+  "winemine.exe out of *WINE*'s package."
+  (wine-file "winemine.exe"))
 
 (defparameter *winemine-forms*
   '((in-package "DJOS-CL-USER")
@@ -610,3 +623,178 @@ click on the close box ends the program.  The screendump shows the pointer."
                          (let ((i (* 3 (+ (* py width) px)))) (list (aref rgb i) (aref rgb (+ i 1)) (aref rgb (+ i 2))))))
                   (is (equal '(0 0 0) (pixel x y)) "tip ~S" (pixel x y))
                   (is (equal '(255 255 255) (pixel (1+ x) (+ y 2))) "inside ~S" (pixel (1+ x) (+ y 2))))))))))))
+
+;;; ---- console programs as subprograms (D150)
+
+(defparameter *win32-subprogram*
+  "#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <setjmp.h>
+#include <process.h>
+#include <io.h>
+#include <windows.h>
+
+static jmp_buf place;
+static void last(void) { printf(\"atexit last\\n\"); }
+static void first(void) { printf(\"atexit first\\n\"); }
+
+int main(int argc, char **argv) {
+    char line[100], word[20];
+    int n, sum = 0;
+    if (argc > 1 && !strcmp(argv[1], \"child\")) {
+        printf(\"child of %d:\", argc);
+        for (n = 2; n < argc; n++) printf(\" [%s]\", argv[n]);
+        printf(\"\\n\");
+        while (fgets(line, sizeof line, stdin)) printf(\"child read %s\", line);
+        return 5;
+    }
+    if (argc > 1) {
+        SetConsoleCtrlHandler(NULL, TRUE);
+        Sleep(1500);
+        SetConsoleCtrlHandler(NULL, FALSE);
+        Sleep(60000);
+        return 0;
+    }
+    atexit(last); atexit(first);
+    if (!isatty(0)) printf(\"not a terminal\\n\");
+    if (fgets(line, sizeof line, stdin)) printf(\"line: %s\", line);
+    if (scanf(\"%d %19s\", &n, word) == 2) printf(\"scanned %d and %s\\n\", n, word);
+    while (scanf(\"%d\", &n) == 1) sum += n;
+    printf(\"sum %d, eof %d\\n\", sum, feof(stdin) != 0);
+    if ((n = setjmp(place)) == 0) longjmp(place, 7);
+    printf(\"longjmp gave %d\\n\", n);
+    {
+        const char *args[] = { argv[0], \"child\", \"spawned\", NULL };
+        fflush(stdout);
+        printf(\"spawn exit %d\\n\", (int)_spawnv(_P_WAIT, argv[0], args));
+    }
+    {
+        SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+        STARTUPINFO si; PROCESS_INFORMATION pi; HANDLE in, w, r, out; DWORD got, code; char command[300];
+        memset(&si, 0, sizeof si); si.cb = sizeof si;
+        CreatePipe(&in, &w, &sa, 0); CreatePipe(&r, &out, &sa, 0);
+        si.dwFlags = STARTF_USESTDHANDLES; si.hStdInput = in; si.hStdOutput = out; si.hStdError = out;
+        sprintf(command, \"\\\"%s\\\" child \\\"two words\\\" q\\\\\\\"q \\\"\\\"\", argv[0]);
+        if (!CreateProcess(NULL, command, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) { printf(\"CreateProcess error %d\\n\", (int)GetLastError()); return 1; }
+        CloseHandle(in); CloseHandle(out);
+        WriteFile(w, \"through\\na pipe\\n\", 15, &got, NULL); CloseHandle(w);
+        while (ReadFile(r, line, sizeof line - 1, &got, NULL) && got) { line[got] = 0; printf(\"%s\", line); }
+        printf(\"pipe ended with error %d\\n\", (int)GetLastError());
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &code);
+        printf(\"child exit %d\\n\", (int)code);
+        CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(r);
+    }
+    exit(9);
+}
+"
+  "C source compiled by the guest's tcc.exe in WIN32-SUBPROGRAMS: it reads stdin with fgets, scanf and
+to its end, uses setjmp and atexit, and runs itself as a child, by _spawnv and by CreateProcess with
+pipes for its standard handles; with another argument it ignores Ctrl-C for 1.5 s, then waits.")
+
+(defun wine-console-files (directory)
+  "Wine's cmd, find and hostname as (path . octets) in DIRECTORY."
+  (loop for name in '("cmd.exe" "find.exe" "hostname.exe")
+        collect (cons (concatenate 'string directory name) (read-octets-file (wine-file name)))))
+
+(defun text-octets (string)
+  "STRING's character codes, all below 256, as octets."
+  (map '(vector (unsigned-byte 8)) #'char-code string))
+
+(defun check-guest-lines (output &rest expected)
+  "Check that OUTPUT, its CR LFs as line ends, has each of EXPECTED, showing its end when not."
+  (let ((output (remove #\Return output)))
+    (dolist (s expected)
+      (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))))
+
+(defun guest-run-forms (runs)
+  "Forms that call RUN-PROGRAM with each of RUNS, (label program . options), under :ROOT /w, and print
+what it returned as \"LABEL values\"; then the frames in use."
+  `((in-package "DJOS-CL-USER")
+    (djos-system::load-warm-modules :verbose nil)
+    ,@(loop for (label program . options) in runs
+            collect `(format t "~&~A ~S~%" ,label
+                             (multiple-value-list
+                              (handler-case (djos-system::run-program ,program :root "/w" ,@options)
+                                (error (c) (format nil "~A" c))))))
+    (format t "~&FRAMES ~D~%" (djos-system::pool-frames-used))))
+
+(test win32-subprograms
+  "D150: RUN-PROGRAM runs PE console programs as subprograms.  A program tcc.exe made on the target reads
+its stdin from a stream, returns its exit code, and runs children of its own; its output is captured in a
+string and its arguments keep their spaces and quotes; a PE file's octets run too; Wine's cmd.exe takes
+commands from /c and from stdin, starts find and hostname, and redirects their output."
+  (let ((output
+          (boot-split
+           (append
+            (guest-run-forms
+             `(("TCC" "/tcc/tcc.exe" :arguments '("-o" "C:\\t.exe" "C:\\t.c"))
+               ("PARENT" "/t.exe" :input (make-string-input-stream (format nil "first line~%12 abc~%1 2~%3~%")))
+               ("CMD-EXIT" "/windows/system32/cmd.exe" :arguments '("/c" "exit 7"))
+               ("CMD-PIPE" "/windows/system32/cmd.exe" :arguments "/c type a.txt | find \"two\"")
+               ("CMD-FOR" "/windows/system32/cmd.exe" :arguments "/c for %i in (1 2 3) do @echo item %i")
+               ("CMD-REDIRECT" "/windows/system32/cmd.exe" :arguments "/c hostname > h.txt & echo from %OS% >> h.txt & type h.txt")
+               ("CMD-STDIN" "/windows/system32/cmd.exe"
+                            :input (make-string-input-stream (format nil "set X=5~%echo value %X%~%md sub~%cd sub~%cd~%exit 3~%")))
+               ("ABSENT" "/windows/system32/nothing.exe")))
+            '((let ((p (djos-system::run-program "/t.exe" :root "/w" :arguments '("wait") :wait nil)))
+                (sleep 1/2)
+                (djos-system::process-kill p 2)
+                (sleep 1/2)
+                (format t "~&IGNORED ~S~%" (djos-system::process-status p))
+                (sleep 1)
+                (djos-system::process-kill p 2)
+                (djos-system::process-wait p)
+                (format t "~&INTERRUPTED ~S ~S~%" (djos-system::process-status p) (djos-system::process/signal p)))
+              (let ((s (make-string-output-stream)))
+                (djos-system::run-program "/t.exe" :root "/w" :arguments '("child" "a b" "c\"d" "e\\") :output s)
+                (format t "~&CAPTURED ~S~%" (get-output-stream-string s)))
+              (format t "~&OCTETS ~S~%" (multiple-value-list (djos-system::run-program (djos-system::w-file-octets "/w/t.exe") :root "/w" :arguments '("child"))))))
+           :extra-files (list* (cons "/w/t.c" (text-octets *win32-subprogram*))
+                               (cons "/w/a.txt" (text-octets (format nil "one~C~%two apples~C~%" #\Return #\Return)))
+                               (append (wine-console-files "/w/windows/system32/") (tcc-files)))
+           :timeout 300)))
+    (check-guest-lines
+     output "TCC (0 NIL)" "not a terminal" "line: first line" "scanned 12 and abc" "sum 6, eof 1" "longjmp gave 7"
+     "child of 3: [spawned]" "spawn exit 5" "child of 5: [two words] [q\"q] []" "child read through" "child read a pipe"
+     "pipe ended with error 109" "child exit 5" (format nil "atexit first~%atexit last~%PARENT (9 NIL)")
+     "CMD-EXIT (7 NIL)" (format nil "two apples~%CMD-PIPE (0 NIL)") (format nil "item 1~%item 2~%item 3~%CMD-FOR (0 NIL)")
+     (format nil "DJOS~%from Windows_NT") "CMD-REDIRECT (0 NIL)" "value 5" "C:\\sub" "CMD-STDIN (3 NIL)" "ABSENT (\"File error"
+     "FRAMES 0" "IGNORED :RUNNING" "INTERRUPTED :SIGNALED 2" "CAPTURED \"child of 5: [a b] [c\\\"d] [e\\\\]" "OCTETS (5 NIL)")
+    (is (not (search "which DJOS lacks" output)) "~A" output)))
+
+(defparameter *ripgrep*
+  '(:url "https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-x86_64-pc-windows-msvc.zip"
+    :sha256 "124510b94b6baa3380d051fdf4650eaa80a302c876d611e9dba0b2e18d87493a" :member "ripgrep-15.1.0-x86_64-pc-windows-msvc/rg.exe")
+  "ripgrep's official Windows build, a Rust program linked by Microsoft's linker with Microsoft's C runtime
+inside: WIN32-RIPGREP runs it.")
+
+(defun ripgrep-octets ()
+  "rg.exe out of *RIPGREP*'s archive, fetched into build/ripgrep/."
+  (let* ((dir (djos-build-file "build/ripgrep/15.1.0/")) (exe (merge-pathnames (getf *ripgrep* :member) dir)))
+    (unless (probe-file exe)
+      (uiop:run-program (list "tar" "-xf" (uiop:native-namestring (fetch-pinned-file (getf *ripgrep* :url) (getf *ripgrep* :sha256)
+                                                                                     (merge-pathnames "ripgrep.zip" dir)))
+                              "-C" (uiop:native-namestring dir) (getf *ripgrep* :member))
+                        :error-output t))
+    (read-octets-file exe)))
+
+(test win32-ripgrep
+  "D150: ripgrep's official x86_64-pc-windows-msvc build searches a directory tree and its stdin, with
+exit codes 0 for a match and 1 for none."
+  (let ((output
+          (boot-split
+           (guest-run-forms
+            '(("VERSION" "/rg.exe" :arguments '("--version"))
+              ("TREE" "/rg.exe" :arguments '("-n" "--sort" "path" "appl." "C:\\d"))
+              ("STDIN" "/rg.exe" :arguments '("apple" "-") :input (make-string-input-stream (format nil "pear~%an apple~%")))
+              ("NONE" "/rg.exe" :arguments '("nomatch" "C:\\d"))))
+           :extra-files (list (cons "/w/rg.exe" (ripgrep-octets))
+                              (cons "/w/d/a.txt" (text-octets (format nil "one~%two apples~%")))
+                              (cons "/w/d/e/b.txt" (text-octets (format nil "apply~%x~%"))))
+           :timeout 300)))
+    (check-guest-lines output "ripgrep 15.1.0" "VERSION (0 NIL)"
+                       (format nil "C:\\d\\a.txt:2:two apples~%C:\\d\\e\\b.txt:1:apply~%TREE (0 NIL)")
+                       (format nil "an apple~%STDIN (0 NIL)") "NONE (1 NIL)" "FRAMES 0")
+    (is (not (search "exception" output)) "~A" output)))

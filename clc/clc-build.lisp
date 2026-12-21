@@ -12,7 +12,8 @@
     "packages" "symbols" "conditions" "hashtables" "keyboard-events" "keystate" "ps2-keyboard" "vmbus-keyboard" "streams" "reader" "print" "format" "pprint" "eval" "clos" "clos-classes" "clos-generics" "clos-dispatch" "clos-standard" "clos-mop" "subtypep" "pathnames" "environment"
     "bytes" "acpi" "system" "debug" "threads" "weak-pointers" "random" "advice" "completion-ports" "security" "regions" "net" "net6" "graphics" "block" "nvme" "ahci" "storvsc" "netvsc" "e1000" "xhci" "iommu" "mouse" "hv-util" "hypervisor" "hyperv" "hypervisor-qemu" "fat" "lfs" "lfs-mount" "ntfs" "ntfs-write" "ntfs-mount" "mapped-files" "sha256" "store" "processes" "process-memory" "process-files" "syscalls" "process-signals" "process-fork" "process-terminal" "process-epoll" "run-program"
     "cffi-elf" "cffi-linux" "cffi" "zlib"
-    "nt" "win32" "win32-files" "win32-libc" "win32-functions" "win32-run" "win32-gui"
+    "nt" "win32" "win32-files" "win32-printf" "win32-libc" "win32-functions" "win32-run" "win32-gui"
+    "win32-console" "win32-crt"
     "sb-thread" "sb-concurrency" "sb-ext")
   "The runtime's files (clc-runtime/NAME.lisp) in load order.")
 

@@ -23,15 +23,35 @@ characters below 256 (an initrd's file) is those bytes, not their UTF-8."
   "Store N in the program's CRT errno cell and return N."
   (w-put-u32 (+ +w-data+ +w-errno+) n) n)
 
+(defun w-text-octets (octets)
+  "OCTETS with each CR LF as LF, as the CRT reads a text file (D150)."
+  (if (search '(13 10) octets)
+      (let ((out (octet-buffer '#())) (n (length octets)))
+        (dotimes (i n (octet-subseq out 0 (length out)))
+          (unless (and (= (aref octets i) 13) (< (1+ i) n) (= (aref octets (1+ i)) 10))
+            (vector-push-extend (aref octets i) out))))
+      octets))
+
+(defun w-null-device? (name)
+  "Whether the Windows path NAME is the device NUL, in any directory."
+  (string-equal "NUL" (subseq name (1+ (or (position-if (lambda (c) (find c "\\/")) name :from-end t) -1)))))
+
 (defun w-file-open (name mode-string)
-  "A W-FILE for the Windows path NAME opened as the fopen mode MODE-STRING (r, w, a, +), or NIL."
+  "A W-FILE for the Windows path NAME opened as the fopen mode MODE-STRING (r, w, a, +; t for text), or
+NIL."
   (let* ((read (find #\r mode-string)) (append (find #\a mode-string))
          (update (find #\+ mode-string))
-         (key (or (w-find-file name) (w-real-path (w-drive-path name))))
-         (existing (w-file-octets key)))
-    (when (and read (null existing))
+         (key (w-new-path name))
+         (existing (and key (w-file-octets key))))
+    (when (w-null-device? name) (return-from w-file-open (make-w-file nil :null)))
+    (when (member name '("CON" "CONIN$" "CONOUT$") :test #'string-equal)
+      (return-from w-file-open (make-w-file nil (if read :input :output))))
+    (when (or (null key) (and read (null existing)))
       (w-errno 2)
       (return-from w-file-open nil))
+    ;; text read only (D150): the CRT gives LF for CR LF
+    (when (and existing read (not update) (find #\t mode-string))
+      (setq existing (w-text-octets existing)))
     (let ((file (make-w-file key nil))
           (data (make-array (if (and existing (or read append)) (length existing) 0)
                             :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
@@ -57,7 +77,10 @@ flag."
 
 (defun w-console-write (file octets)
   "Write OCTETS as characters to the associated output or error stream and force output under the
-output lock."
+output lock; to the console as they are when it is the program's terminal (D150)."
+  (when (process/terminal *w-process*)
+    (call-with-masked-mutex *output-lock* (lambda () (dotimes (i (length octets)) (console-output-byte (aref octets i)))))
+    (return-from w-console-write nil))
   (let ((stream (if (eq (w-file/console file) :error)
                     (process/error-output *w-process*)
                     (process/output *w-process*)))
@@ -67,6 +90,8 @@ output lock."
 (defun w-file-write (file octets)
   "Writes OCTETS at FILE's position; returns their count, or -1."
   (cond ((member (w-file/console file) '(:output :error)) (w-console-write file octets) (length octets))
+        ((eq (w-file/console file) :null) (length octets))
+        ((pipe? (w-file/data file)) (w-pipe-write file octets))
         ((not (w-file/writable file)) -1)
         (t (let* ((data (w-file/data file))
                   (at (if (w-file/append file) (length data) (w-file/position file)))
@@ -82,10 +107,93 @@ output lock."
              (setf (w-file/position file) end (w-file/dirty file) t)
              (length octets)))))
 
+(defun w-pipe-read (file count)
+  "Up to COUNT octets of the pipe FILE reads, waiting for some; NIL at the end or when interrupted (D150)."
+  (let ((pipe (w-file/data file)))
+    (do () (nil)
+      (multiple-value-bind (bytes end) (pipe-take pipe count)
+        (when bytes (return bytes))
+        (when (or end (eq (pipe-wait pipe (first (process/tasks *w-process*))
+                                     (lambda () (or (> (pipe/count pipe) 0) (= (pipe/writers pipe) 0))))
+                          :interrupted))
+          (setf (w-file/eof file) t)
+          (return nil))))))
+
+(defun w-pipe-write (file octets)
+  "Writes all of OCTETS into the pipe FILE writes, waiting for room; their count, or -1 when no reader is
+left (D150)."
+  (let ((pipe (w-file/data file)) (done 0))
+    (do () ((>= done (length octets)) done)
+      (let ((n (pipe-put pipe octets done)))
+        (when (null n) (return -1))
+        (incf done n)
+        (when (and (< done (length octets))
+                   (eq (pipe-wait pipe (first (process/tasks *w-process*))
+                                  (lambda () (or (< (pipe/count pipe) 65536) (= (pipe/readers pipe) 0))))
+                       :interrupted))
+          (return -1))))))
+
+(defvar *w-files-lock* (make-mutex :name "win32 files") "Over the counts of W-FILEs' holders.")
+
+(defun w-file-keep (file)
+  "One more handle or descriptor of a program holds FILE: a pipe's end stays open (D150)."
+  (call-with-mutex *w-files-lock* (lambda () (incf (w-file/refs file))))
+  file)
+
+(defun w-file-drop (file)
+  "A handle or descriptor of FILE closed: its bytes are stored, and a pipe's end closes with its last."
+  (let ((pipe (w-file/data file))
+        (left (call-with-mutex *w-files-lock* (lambda () (decf (w-file/refs file))))))
+    (if (pipe? pipe)
+        (when (= left 0)
+          (call-with-mutex (pipe/lock pipe)
+                           (lambda () (if (eq (w-file/console file) :pipe-read)
+                                          (setf (pipe/readers pipe) 0)
+                                          (setf (pipe/writers pipe) 0))))
+          (pipe-wake pipe))
+        (w-file-store file))))
+
+(defun w-console-fetch (file)
+  "Puts the console's next octets in FILE's PENDING (D150): the terminal's next line, or its next keys when
+it reads raw, or the next line of the program's input stream.  NIL at the end or when interrupted."
+  (let* ((process *w-process*) (terminal (process/terminal process))
+         (octets (cond ((not (eq (w-file/console file) :input)) nil)
+                       ((null terminal) (process-input-octets process 65536))
+                       (t (let ((r (tty-read-octets process (first (process/tasks process)) terminal 65536 nil)))
+                            (and (vectorp r) r))))))
+    (if (and octets (> (length octets) 0))
+        (setf (w-file/pending file) octets)
+        (progn (setf (w-file/eof file) t) nil))))
+
+(defun w-console-read (file count)
+  "Up to COUNT of the console's octets, waiting for some; none at the end."
+  (let* ((have (or (w-file/pending file)
+                   (and (> count 0) (not (pipe? (w-file/data file))) (w-console-fetch file))
+                   (and (> count 0) (pipe? (w-file/data file)) (w-pipe-read file (max count 4096)))
+                   (make-array 0 :element-type '(unsigned-byte 8))))
+         (n (min count (length have))))
+    (setf (w-file/pending file) (and (< n (length have)) (octet-subseq have n (length have))))
+    (octet-subseq have 0 n)))
+
+(defun w-file-line (file limit)
+  "FILE's octets up to and with its next LF, LIMIT of them at most; none at the end."
+  (if (or (w-file/console file) (w-file/pending file))
+      (let ((out (octet-buffer '#())))
+        (do ((b nil)) ((or (eql b 10) (>= (length out) limit)))
+          (let ((v (w-file-read file 1)))
+            (when (= (length v) 0) (return))
+            (setq b (aref v 0))
+            (vector-push-extend b out)))
+        (octet-subseq out 0 (length out)))
+      (let* ((data (w-file/data file)) (at (min (w-file/position file) (length data)))
+             (end (min (length data) (+ at limit)))
+             (newline (position 10 data :start at :end end)))
+        (w-file-read file (- (if newline (1+ newline) end) at)))))
+
 (defun w-file-read (file count)
   "Up to COUNT bytes from FILE's position, an octet vector (empty at the end)."
-  (if (w-file/console file)
-      (make-array 0 :element-type '(unsigned-byte 8))
+  (if (or (w-file/console file) (w-file/pending file))
+      (w-console-read file count)
       (let* ((data (w-file/data file))
              (at (min (w-file/position file) (length data)))
              (n (max 0 (min count (- (length data) at))))
@@ -106,6 +214,7 @@ the new position, or -1 for a negative target."
   "Assign FILE the first unused descriptor, extending the program's descriptor table if necessary."
   (let ((table (win32/descriptors *w*)))
     (let ((free (position nil table)))
+      (w-file-keep file)
       (if free
           (progn (setf (aref table free) file) free)
           (progn (vector-push-extend file table) (1- (length table)))))))
@@ -120,32 +229,37 @@ the new position, or -1 for a negative target."
   (or (gethash address (win32/files *w*))
       (error "~X is not an open FILE." address)))
 
-(defun w-new-stream (file)
-  "A FILE (48 bytes in the heap) for FILE; its _file field is a descriptor of it."
+(defun w-new-stream (file &optional fd)
+  "A FILE (48 bytes in the heap) for FILE; its _file field is a descriptor of it, a new one unless FD is
+given."
   (let ((address (w-allocate 48 t)))
     (setf (gethash address (win32/files *w*)) file)
-    (w-put-u32 (+ address 24) (w-new-fd file))
+    (w-put-u32 (+ address 24) (or fd (w-new-fd file)))
     address))
 
 (defun w-fopen ()
   "Open the supplied Windows path in the given CRT mode and return a FILE pointer, or zero on
 failure."
-  (let ((file (w-file-open (w-string (%w-arg 0)) (w-string (%w-arg 1)))))
+  (w-fopen-named (w-string (%w-arg 0)) (w-string (%w-arg 1))))
+
+(defun w-fopen-named (name mode)
+  "A new FILE for the Windows path NAME opened in the fopen MODE, text unless MODE has b (D150), or zero."
+  (let ((file (w-file-open name (if (find #\b mode) (remove #\t mode) (concatenate 'string mode "t")))))
     (if file (w-new-stream file) 0)))
 
 (defun w-fdopen ()
   "Wrap an existing descriptor's file in a new FILE, returning zero for an invalid descriptor."
   (let ((file (w-fd (w-int 0))))
-    (if file (w-new-stream file) 0)))
+    (if file (w-new-stream file (w-int 0)) 0)))
 
 (defun w-fclose ()
   "Flush the FILE and release its stream and matching descriptor unless it is a console stream."
   (let* ((address (%w-arg 0)) (file (w-file-of address)))
     (w-file-store file)
-    (unless (w-file/console file)
+    (unless (member (w-file/console file) '(:input :output :error))
       (remhash address (win32/files *w*))
       (let ((fd (w-u32 (+ address 24))))
-        (when (eq (w-fd fd) file) (setf (aref (win32/descriptors *w*) fd) nil)))
+        (when (eq (w-fd fd) file) (setf (aref (win32/descriptors *w*) fd) nil) (w-file-drop file)))
       (w-free address))
     0))
 
@@ -171,9 +285,14 @@ failure."
   (let* ((size (%w-arg 1)) (count (%w-arg 2)))
     (if (eql (* size count) 0)
         0
-        (let ((v (w-file-read (w-file-of (%w-arg 3)) (* size count))))
-          (when (> (length v) 0) (w-write (%w-arg 0) v))
-          (floor (length v) size)))))
+        (let ((file (w-file-of (%w-arg 3))) (total (* size count)) (done 0))
+          ;; a console, or a file ungetc pushed back into, gives less than asked for before its end
+          (do () ((>= done total))
+            (let ((v (w-file-read file (- total done))))
+              (when (= (length v) 0) (return))
+              (w-write (+ (%w-arg 0) done) v)
+              (incf done (length v))))
+          (floor done size)))))
 
 (defun w-fseek ()
   "Seek a stream by a signed 32-bit offset and return zero on success or -1 on failure."
@@ -214,22 +333,13 @@ zero."
 
 (defun w-fgets ()
   "Read through a newline or the buffer limit, reserving space for NUL. Return the buffer pointer,
-or zero for EOF, console input or no space."
+or zero for EOF or no space."
   (let* ((buffer (%w-arg 0)) (n (w-int 1)) (file (w-file-of (%w-arg 2))))
-    (if (or (< n 1) (w-file/console file))
+    (if (< n 1)
         0
-        (let* ((data (w-file/data file))
-               (at (min (w-file/position file) (length data)))
-               (end (min (length data) (+ at (- n 1))))
-               (newline (position 10 data :start at :end end))
-               (stop (if newline (1+ newline) end)))
-          (if (= at (length data))
-              (progn (setf (w-file/eof file) t) 0)
-              (let ((v (make-array (- stop at) :element-type '(unsigned-byte 8))))
-                (replace v data :start2 at :end2 stop)
-                (setf (w-file/position file) stop)
-                (w-put-cstring buffer v)
-                buffer))))))
+        (let ((v (w-file-line file (- n 1))))
+          (cond ((and (= (length v) 0) (> n 1)) (setf (w-file/eof file) t) 0)
+                (t (w-put-cstring buffer v) buffer))))))
 
 (defun w-open ()
   "Translate CRT open flags to a stream mode and return a new descriptor, or -1 on failure."
@@ -240,7 +350,7 @@ or zero for EOF, console input or no space."
                      ((logtest flags 2) (if (or (logtest flags #x100) (w-find-file (w-string (%w-arg 0)))) "r+" "w+"))
                      ((logtest flags 1) (if (w-find-file (w-string (%w-arg 0))) "r+" "w"))
                      (t "r")))
-         (file (w-file-open (w-string (%w-arg 0)) mode)))
+         (file (w-file-open (w-string (%w-arg 0)) (if (logtest flags #x4000) (concatenate 'string mode "t") mode))))
     (if file (w-new-fd file) -1)))
 
 (defun w-read-fd ()
@@ -271,7 +381,7 @@ a bad descriptor."
   (let ((file (w-fd (w-int 0))))
     (if (null file)
         -1
-        (progn (w-file-store file)
+        (progn (w-file-drop file)
                (setf (aref (win32/descriptors *w*) (w-int 0)) nil)
                0))))
 

@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Windows console programs as subprograms (D150, 2026-12-21). CLC-QEMU `win32-subprograms`: `run-program`
+  runs a program that the guest's `tcc.exe` compiled. It reads stdin with `fgets` and `scanf`, uses
+  `longjmp` and `atexit`, starts itself with `_spawnv` and with `CreateProcess` over two pipes, returns 9,
+  and ends on Ctrl-C only once it stops ignoring it. Wine 8.0's `cmd.exe` runs commands from `/c` and from
+  stdin, starts `find` and `hostname`, redirects and pipes. No frames were left in use. `win32-ripgrep`:
+  ripgrep 15.1.0's official MSVC build searches a tree and its stdin, with exit codes 0 and 1.
+  `interactive-cmd`: `cmd.exe` on the listener's console, with Ctrl-D and Ctrl-C. This work also found that
+  `win32-printf` had dropped out of `*runtime-files*` in `cb2e9b4`; `tcc-program` failed until it was back.
 - All listener checkpoints compressed (D149, 2026-12-20). CLC-QEMU
   `sls-listener-checkpoint` passed 38 checks across four boots. The two
   codec 1 records held 64,843,794 bytes in 22,101,227 and 378,345,842 bytes

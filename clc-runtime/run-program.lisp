@@ -48,43 +48,68 @@ included."
                 (cons (make-vma (- stack-top +stack-bytes+) stack-top stack-protection)
                       (append maps interp-maps)))))))
 
-(defun run-program (program &key arguments environment (directory "/") root (wait t) library-rpc
+(defun pe-program? (program key)
+  "Whether PROGRAM, a file's octets, or the file KEY when it is a path, is a PE image: it begins with
+MZ (D150)."
+  (let ((magic (if (typep program '(or string pathname))
+                   (and (path-file-size key) (file-read-range key 0 2))
+                   program)))
+    (and magic (>= (length magic) 2) (eql (aref magic 0) 77) (eql (aref magic 1) 90))))
+
+(defun run-program (program &key arguments (environment '() environment-supplied?)
+                                 (directory "/") root (wait t) library-rpc input
                                  (terminal nil terminal-supplied?)
                                  (output *standard-output* output-supplied?)
                                  (error-output *error-output* error-output-supplied?))
-  "Runs PROGRAM, a Linux x86-64 executable (its pathname, or its bytes), in ring 3 with ARGUMENTS
-after argv[0] and ENVIRONMENT (strings \"NAME=value\"), in the working DIRECTORY; what it writes on
-descriptors 1 and 2 goes to OUTPUT and ERROR-OUTPUT.  ROOT, a directory, is the program's \"/\"
-(D88): PROGRAM, DIRECTORY, the dynamic loader it names and every path it gives are found under it.
+  "Runs PROGRAM, a Linux x86-64 executable or a Windows x64 console program (its pathname, or its
+bytes), in ring 3 with ARGUMENTS after argv[0] and ENVIRONMENT (strings \"NAME=value\"), in the working
+DIRECTORY; what it writes on descriptors 1 and 2 goes to OUTPUT and ERROR-OUTPUT, and what it reads on
+descriptor 0 comes from the stream INPUT (D150; NIL: it is at its end).  ROOT, a directory, is the
+program's \"/\" (D88), or its drive C: for a PE image, which RUN-WINDOWS-PROGRAM runs (D122, D150; its
+ARGUMENTS may be a string, the rest of the command line as it is):
+PROGRAM, DIRECTORY, the dynamic loader it names and every path it gives are found under it.
 With WAIT (the default), waits for it and returns its exit status, or NIL and the signal when a
 signal ended it; without, returns the PROCESS, for PROCESS-WAIT, PROCESS-KILL and PROCESS-STATUS.
 With TERMINAL, the program holds the console as its terminal (D91): descriptors 0, 1 and 2 are the
 terminal, which it reads what is typed from, and its group is the terminal's foreground.
 TERMINAL defaults to true when the listener calls this (it binds `*debugger-interactive*`), the
-call waits and OUTPUT and ERROR-OUTPUT are not given: Ctrl-C then reaches the program as SIGINT,
+call waits and INPUT, OUTPUT and ERROR-OUTPUT are not given: Ctrl-C then reaches the program as SIGINT,
 so a program that never reads cannot hold the listener."
   (let* ((terminal (if terminal-supplied?
                        terminal
-                       (and *debugger-interactive* wait
+                       (and *debugger-interactive* wait (null input)
                             (not output-supplied?) (not error-output-supplied?))))
          (path (if (typep program '(or string pathname)) (namestring program) "program"))
          (root (and root (let ((r (normalize-path (namestring root) "/"))) (and (string/= r "/") r))))
          (exe (if (typep program '(or string pathname)) (normalize-path path "/") path))
-         (bytes (cond ((not (typep program '(or string pathname))) program)
+         (key (cond ((not (typep program '(or string pathname))) nil)
+                    ((null root) (file-key program))
+                    (t (real-path root exe)))))
+    (if (pe-program? program key)
+        (apply #'run-windows-program (cond ((null key) program) (root exe) (t key))
+               :arguments arguments :directory directory :root (or root "/") :wait wait
+               :input input :terminal terminal :output output :error-output error-output
+               (and environment-supplied? (list :environment environment)))
+        (run-linux-program program path root exe key arguments environment directory wait library-rpc
+                           terminal input output error-output))))
+
+(defun run-linux-program (program path root exe key arguments environment directory wait library-rpc
+                          terminal input output error-output)
+  "RUN-PROGRAM of the ELF image PROGRAM: PATH is argv[0], EXE its path under ROOT and KEY its real path,
+NIL when PROGRAM is its octets."
+  (let* ((bytes (cond ((null key) program)
                       ((null root) (program-octets program))
-                      (t (or (path-file-octets (real-path root exe))
+                      (t (or (path-file-octets key)
                              (error 'file-error :pathname program)))))
          (space (address-space-create)))
     (when (eql space 0) (error "No memory left for an address space."))
-    (let ((thread (build-thread path nil)) (process nil) (started nil) (input nil))
+    (let ((thread (build-thread path nil)) (process nil) (started nil) (tty-thread nil))
       (unwind-protect
            (multiple-value-bind (start rsp top maps)
                (prepare-image space root bytes path exe arguments environment
-                               (cond ((not (typep program '(or string pathname))) nil)
-                                     ((null root) (file-key program))
-                                     (t (real-path root exe)))
-                               library-rpc)
+                               key library-rpc)
              (setq process (make-process space path thread output error-output))
+             (when input (setf (process/input process) (list input)))
              (when library-rpc (setf (process/map-next process) #x20000000))
              (let ((pid (call-with-mutex *process-lock* (lambda () (prog1 *next-pid* (incf *next-pid*))))))
                (setf (process/library-rpc process) library-rpc
@@ -113,7 +138,7 @@ so a program that never reads cannot hold the listener."
                        (process-task/block task) block
                        started t))))
         (when (and started (process/terminal process))
-          (setq input (tty-attach (process/terminal process) process)))
+          (setq tty-thread (tty-attach (process/terminal process) process)))
         (unless started
           (when process
             (call-with-mutex *process-lock*
@@ -122,7 +147,7 @@ so a program that never reads cannot hold the listener."
       (if wait
           (progn (process-wait process)
                  ;; the input thread ends within 10 ticks of the program: then the listener reads
-                 (when input (join-thread input))
+                 (when tty-thread (join-thread tty-thread))
                  (values (process/exit-code process) (process/signal process)))
           process))))
 
