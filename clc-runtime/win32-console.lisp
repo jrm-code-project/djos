@@ -2,7 +2,7 @@
 ;;;; win32-console.lisp -- what console programs need of KERNEL32 beyond D122's functions (D150):
 ;;;; handles, files and directories, pipes, the console, child processes, memory and the system.
 ;;;; Part of the Win32 runtime begun in win32.lisp.  A function is declared with its imports and its
-;;;; arguments' types by DEFINE-WIN32; win32-crt.lisp, the last file, puts all of them in *W-FUNCTIONS*.
+;;;; arguments' types by DEFINE-WIN32; win32-sockets.lisp, the last file, puts all of them in *W-FUNCTIONS*.
 
 (in-package "DJOS-SYSTEM")
 
@@ -37,7 +37,7 @@ NIL skips one.  The body's value is the function's result."
 
 (defun w-fail (code &optional (result 0))
   "Set the program's last error to CODE and return RESULT, a failure's."
-  (setf (win32/last-error *w*) code) result)
+  (setf (w-thread/last-error *w-thread*) code) result)
 
 (defconstant +w-invalid-handle+ #xFFFFFFFFFFFFFFFF "INVALID_HANDLE_VALUE, and a call's failure as -1.")
 
@@ -66,15 +66,24 @@ error 122 the size needed when it does not fit."
   "A new handle of OBJECT in the running program."
   (let ((handle (win32/next-handle *w*)))
     (setf (win32/next-handle *w*) (+ handle 4)
-          (gethash handle (win32/handles *w*)) (if (w-file? object) (w-file-keep object) object))
+          (gethash handle (win32/handles *w*)) (cond ((w-file? object) (w-file-keep object))
+                                                      ((w-socket? object) (w-socket-keep object))
+                                                      (t object)))
     handle))
 
 (defun w-handle-object (handle)
-  "The object of HANDLE: a W-FILE, a PROCESS, (:THREAD . process), an event or a mutex; the running
-program for its pseudo-handle -1, or NIL."
-  (if (eql (ldb (byte 64 0) handle) +w-invalid-handle+)
-      *w-process*
-      (gethash (ldb (byte 32 0) handle) (win32/handles *w*))))
+  "The object of HANDLE: a W-FILE, a PROCESS, (:THREAD . process) for a child's first thread, a W-THREAD, a
+W-SOCKET, or a list for an event, a mutex, a semaphore or a timer (win32-threads.lisp); the running program or
+thread for its pseudo-handle, -1 or -2; or NIL."
+  (case (ldb (byte 64 0) handle)
+    (#.(1- (expt 2 64)) *w-process*)
+    (#.(- (expt 2 64) 2) *w-thread*)
+    (t (gethash (ldb (byte 32 0) handle) (win32/handles *w*)))))
+
+(defun w-drop-object (object)
+  "A handle of OBJECT has closed: a file's bytes are stored, and a pipe's end or a socket closes with its last."
+  (cond ((w-file? object) (w-file-drop object))
+        ((w-socket? object) (w-socket-drop object))))
 
 (defun w-handle-file (handle)
   "The W-FILE of HANDLE, or NIL with error 6 (invalid handle)."
@@ -89,7 +98,7 @@ program for its pseudo-handle -1, or NIL."
 (defun w-release-handles (w)
   "The program W has ended: its handles and descriptors close, so that the readers of its pipes see their
 end."
-  (maphash (lambda (handle object) (declare (ignore handle)) (when (w-file? object) (w-file-drop object)))
+  (maphash (lambda (handle object) (declare (ignore handle)) (w-drop-object object))
            (win32/handles w))
   (clrhash (win32/handles w))
   (let ((table (win32/descriptors w)))
@@ -101,8 +110,8 @@ end."
   "Close a handle; a file's bytes are stored."
   (let ((object (w-handle-object handle)))
     (cond ((null object) (w-fail 6))
-          (t (when (w-file? object) (w-file-drop object))
-             (remhash (ldb (byte 32 0) handle) (win32/handles *w*))
+          (t (remhash (ldb (byte 32 0) handle) (win32/handles *w*))
+             (w-drop-object object)
              1))))
 
 (define-win32 w-duplicate-handle ("kernel32.dll" "DuplicateHandle") (nil handle nil result nil nil (options :uint))
@@ -116,8 +125,8 @@ end."
 (defun w-close-handle-value (handle)
   "Close HANDLE, a value rather than the call's argument."
   (let ((object (w-handle-object handle)))
-    (when (w-file? object) (w-file-drop object))
-    (remhash (ldb (byte 32 0) handle) (win32/handles *w*))))
+    (remhash (ldb (byte 32 0) handle) (win32/handles *w*))
+    (w-drop-object object)))
 
 (defun w-standard-index (selector)
   "Which standard handle STD_INPUT_HANDLE (-10), STD_OUTPUT_HANDLE or STD_ERROR_HANDLE names: 0, 1 or 2."
@@ -172,7 +181,7 @@ end."
                           (w-file/writable file) writable
                           (w-file/append file) (and (logtest access 4) (not (logtest access #x40000002)))
                           (w-file/dirty file) truncate)
-                    (setf (win32/last-error *w*) (if (and key (member disposition '(2 4))) 183 0))
+                    (setf (w-thread/last-error *w-thread*) (if (and key (member disposition '(2 4))) 183 0))
                     (handler-case (progn (w-file-store file) file)
                       (error () (w-fail 5 nil)))))))))))))
 
@@ -262,7 +271,7 @@ position's low half."
         (let* ((distance (if (= high 0) low (+ (ash (w-s32 (w-u32 high)) 32) (ldb (byte 32 0) low))))
                (to (w-file-seek file distance method)))
           (cond ((< to 0) (w-fail 131 #xFFFFFFFF))
-                (t (w-put-when high (ash to -32)) (setf (win32/last-error *w*) 0) (ldb (byte 32 0) to)))))))
+                (t (w-put-when high (ash to -32)) (setf (w-thread/last-error *w-thread*) 0) (ldb (byte 32 0) to)))))))
 
 (define-win32 w-set-file-pointer-ex ("kernel32.dll" "SetFilePointerEx") (handle distance result (method :uint))
   "Move a file's position by a 64-bit distance."
@@ -276,7 +285,7 @@ position's low half."
   "The size of a file, its high half at HIGH."
   (let ((file (w-handle-file handle)))
     (cond ((null file) #xFFFFFFFF)
-          (t (w-put-when high 0) (setf (win32/last-error *w*) 0) (w-file-length file)))))
+          (t (w-put-when high 0) (setf (w-thread/last-error *w-thread*) 0) (w-file-length file)))))
 
 (define-win32 w-get-file-size-ex ("kernel32.dll" "GetFileSizeEx") (handle result)
   "Store the 64-bit size of a file."
@@ -431,13 +440,17 @@ moved file by file."
   "Rename a file or directory, over an existing file with MOVEFILE_REPLACE_EXISTING."
   (w-move from to (logtest flags 1)))
 
-(define-win32 w-copy-file ("kernel32.dll" "CopyFileW") ((from :wide) (to :wide) (fail-if-there :int))
-  "Copy a file."
+(defun w-copy (from to new?)
+  "Copy the file FROM as TO, which must be new if NEW?."
   (let ((key (w-find-file from)) (new (w-new-path to)))
     (cond ((null key) (w-fail 2))
           ((null new) (w-fail 3))
-          ((and (/= fail-if-there 0) (w-find-path to)) (w-fail 80))
+          ((and new? (w-find-path to)) (w-fail 80))
           (t (w-changing (store-file new (w-file-octets key)) t)))))
+(define-win32 w-copy-file ("kernel32.dll" "CopyFileW") ((from :wide) (to :wide) (new :int)) "Copy a file." (w-copy from to (/= new 0)))
+(define-win32 w-copy-file-2 ("kernel32.dll" "CopyFile2") ((from :wide) (to :wide) parameters) "Copy a file: an HRESULT."
+  (if (eql (w-copy from to (and (/= parameters 0) (logtest (w-u32 (+ parameters 4)) 1))) 1) 0 (logior #x80070000 (w-get-last-error))))
+(define-win32 w-ansi-files ("kernel32.dll" "AreFileApisANSI") () "The narrow file functions use the ANSI code page." 1)
 
 ;;; directories' contents
 
@@ -939,9 +952,9 @@ and the PROCESS_INFORMATION."
                               (w-environment-block environment (logtest flags #x400)))
                           directory startup result))
 
-(define-win32 w-get-exit-code-process ("kernel32.dll" "GetExitCodeProcess" "GetExitCodeThread") (handle result)
+(define-win32 w-get-exit-code-process ("kernel32.dll" "GetExitCodeProcess") (handle result)
   "Store a process's exit code, STILL_ACTIVE while it runs."
-  (let* ((object (w-handle-object handle)) (process (if (consp object) (cdr object) object)))
+  (let ((process (w-handle-object handle)))
     (cond ((not (process? process)) (w-fail 6))
           (t (w-put-u32 result (w-exit-code process)) 1))))
 
@@ -949,25 +962,14 @@ and the PROCESS_INFORMATION."
   "End a process with an exit code."
   (let ((process (w-handle-object handle)))
     (cond ((not (process? process)) (w-fail 6))
-          ((eq process *w-process*) (w-close-all) (w-exit-with code) 1)
+          ((eq process *w-process*) (w-close-all) (w-exit-with code) :ended)
           (t (process-end process code nil) 1))))
 
-(define-win32 w-resume-thread ("kernel32.dll" "ResumeThread") () "A child's thread already runs: it was suspended once." 1)
 (define-win32 w-get-process-id ("kernel32.dll" "GetProcessId") (handle)
   "A process's identifier."
   (let ((process (w-handle-object handle))) (if (process? process) (process/pid process) (w-fail 6))))
 
 ;;; ---- waiting
-
-(defun w-signaled? (object take)
-  "Whether a wait for OBJECT ends now; with TAKE it does, which resets an auto-reset event."
-  (cond ((process? object) (process-done? object))
-        ((and (consp object) (eq (car object) :thread)) (process-done? (cdr object)))
-        ((and (consp object) (eq (car object) :event))
-         (and (second object)
-              (progn (when (and take (not (third object))) (setf (second object) nil)) t)))
-        ((and (w-file? object) (eq (w-file/console object) :input)) (> (w-typed-count object) 0))
-        (t t)))
 
 (defun w-reap (process)
   "The child PROCESS has ended and was waited for: its address space is given back."
@@ -977,48 +979,6 @@ and the PROCESS_INFORMATION."
       (setf (process/children parent) (remove process (process/children parent))
             (process/parent process) nil))))
 
-(defun w-wait-for (objects all milliseconds)
-  "Wait until one of OBJECTS (every one with ALL) is signalled: its index, 258 when MILLISECONDS (NIL: no
-limit) pass first, or #xFFFFFFFF when the wait is interrupted."
-  (flet ((ready () (if all
-                       (every (lambda (o) (w-signaled? o nil)) objects)
-                       (some (lambda (o) (w-signaled? o nil)) objects))))
-    (case (task-wait *w-block* (and milliseconds (deadline-after (* milliseconds 1000000))) #'ready)
-      (:done (let ((index (if all 0 (position-if (lambda (o) (w-signaled? o nil)) objects))))
-               (dolist (o (if all objects (list (nth index objects))))
-                 (w-signaled? o t)
-                 (when (process? o) (w-reap o)))
-               index))
-      (:timeout 258)
-      (t #xFFFFFFFF))))
-
-(defun w-milliseconds (n) "A wait's limit N, NIL for INFINITE." (if (= n #xFFFFFFFF) nil n))
-
-(define-win32 w-wait-for-single-object ("kernel32.dll" "WaitForSingleObject" "WaitForSingleObjectEx") (handle (limit :uint))
-  "Wait for a process to end, an event or a mutex."
-  (let ((object (w-handle-object handle)))
-    (if object (w-wait-for (list object) nil (w-milliseconds limit)) (w-fail 6 #xFFFFFFFF))))
-(define-win32 w-wait-for-multiple-objects ("kernel32.dll" "WaitForMultipleObjects" "WaitForMultipleObjectsEx")
-    ((count :uint) handles (all :int) (limit :uint))
-  "Wait for one or all of several objects."
-  (let ((objects (loop for k below count collect (w-handle-object (w-u64 (+ handles (* 8 k)))))))
-    (if (member nil objects) (w-fail 6 #xFFFFFFFF) (w-wait-for objects (/= all 0) (w-milliseconds limit)))))
-
-(define-win32 w-create-event ("kernel32.dll" "CreateEventW" "CreateEventA") (nil (manual :int) (state :int))
-  "Make an event: (:EVENT signalled manual-reset)."
-  (w-add-handle (list :event (/= state 0) (/= manual 0))))
-(define-win32 w-set-event ("kernel32.dll" "SetEvent") (handle)
-  "Signal an event."
-  (let ((event (w-handle-object handle)))
-    (cond ((and (consp event) (eq (car event) :event)) (setf (second event) t) 1) (t (w-fail 6)))))
-(define-win32 w-reset-event ("kernel32.dll" "ResetEvent") (handle)
-  "Reset an event."
-  (let ((event (w-handle-object handle)))
-    (cond ((and (consp event) (eq (car event) :event)) (setf (second event) nil) 1) (t (w-fail 6)))))
-(define-win32 w-create-mutex ("kernel32.dll" "CreateMutexW" "CreateMutexA" "CreateMutexExW") ()
-  "Make a mutex, which a program's one thread always gets." (w-add-handle (list :mutex)))
-(define-win32 w-sleep-ex ("kernel32.dll" "SleepEx") () "Sleep." (w-sleep))
-
 ;;; ---- modules
 
 (defun w-attach-modules (modules)
@@ -1026,7 +986,8 @@ limit) pass first, or #xFFFFFFFF when the wait is interrupted."
 thread."
   (dolist (m modules)
     (when (w-module/tls m)
-      (w-install-tls *w* m (count-if #'w-module/tls (ldiff (win32/modules *w*) (member m (win32/modules *w*))))))
+      (let ((index (position m (remove-if-not #'w-module/tls (win32/modules *w*)))))
+        (dolist (thread (win32/threads *w*)) (w-install-tls thread m index))))
     (dolist (c (w-module/callbacks m)) (%w-call-back c (w-module/base m) 1 0))
     (when (and (w-module/dll m) (/= (w-module/entry m) 0)) (%w-call-back (w-module/entry m) (w-module/base m) 1 0))))
 
@@ -1124,45 +1085,20 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
   "The bytes a heap block has, or -1." (or (gethash address (win32/blocks *w*)) +w-invalid-handle+))
 (define-win32 w-heap-create ("kernel32.dll" "HeapCreate") () "The program's one heap." +w-heap-base+)
 
-;;; ---- a program's one thread: locks and slots that need no waiting
+;;; ---- settings without an effect
 
-(define-win32 w-init-lock ("kernel32.dll" "InitializeCriticalSectionEx" "InitializeCriticalSectionAndSpinCount"
-                           "TryEnterCriticalSection" "TryAcquireSRWLockExclusive" "TryAcquireSRWLockShared")
-    ()
-  "A lock is made or taken: there is one thread." 1)
-(define-win32 w-no-lock ("kernel32.dll" "InitializeSRWLock" "AcquireSRWLockExclusive" "ReleaseSRWLockExclusive"
-                         "AcquireSRWLockShared" "ReleaseSRWLockShared" "InitializeConditionVariable"
-                         "WakeConditionVariable" "WakeAllConditionVariable" "WakeByAddressAll" "WakeByAddressSingle")
-    ()
-  "A lock needs nothing: there is one thread." 0)
-(define-win32 w-release-mutex ("kernel32.dll" "ReleaseMutex" "SwitchToThread" "TlsFree" "FlsFree" "SetThreadStackGuarantee"
-                               "SetThreadPriority" "HeapDestroy" "HeapSetInformation" "HeapValidate" "IsValidCodePage"
-                               "AddVectoredExceptionHandler" "SetHandleCount")
+(define-win32 w-accepted ("kernel32.dll" "SetThreadStackGuarantee" "SetThreadPriority" "SetThreadPriorityBoost" "HeapDestroy"
+                          "HeapSetInformation" "HeapValidate" "IsValidCodePage" "SetHandleCount" "DisableThreadLibraryCalls"
+                          "SetProcessAffinityMask" "SetPriorityClass" "FreeLibraryWhenCallbackReturns")
     ()
   "Success without an effect." 1)
 (define-win32 w-nothing ("kernel32.dll" "IsBadStringPtrW" "IsBadStringPtrA" "IsBadReadPtr" "IsDebuggerPresent"
-                         "OutputDebugStringA" "OutputDebugStringW" "SetErrorMode" "InterlockedFlushSList"
-                         "GetProcessWindowStation" "RemoveVectoredExceptionHandler" "CreateFileMappingW" "MapViewOfFile")
+                         "OutputDebugStringA" "OutputDebugStringW" "SetErrorMode" "SetThreadErrorMode"
+                         "GetProcessWindowStation" "CreateFileMappingW" "MapViewOfFile" "GetThreadPriority"
+                         "FlushProcessWriteBuffers" "GetCurrentProcessorNumber")
     ()
   "Zero: no, nothing, or a failure the program must expect." 0)
-(define-win32 w-fls-alloc ("kernel32.dll" "FlsAlloc") () "Fiber-local slots are thread-local ones." (w-tls-alloc))
-(define-win32 w-fls-get ("kernel32.dll" "FlsGetValue") () "Read a fiber-local slot." (w-tls-get-value))
-(define-win32 w-fls-set ("kernel32.dll" "FlsSetValue") () "Store in a fiber-local slot." (w-tls-set-value))
 (define-win32 w-identity ("kernel32.dll" "EncodePointer" "DecodePointer") (pointer) "A pointer as it is." pointer)
-(define-win32 w-initialize-list ("kernel32.dll" "InitializeSListHead") (address)
-  "Make an empty interlocked list." (w-put-u64 address 0) (w-put-u64 (+ address 8) 0) 0)
-(define-win32 w-current-thread ("kernel32.dll" "GetCurrentThread") () "The thread's pseudo-handle, -2." #xFFFFFFFFFFFFFFFE)
-(define-win32 w-init-once ("kernel32.dll" :callback "InitOnceExecuteOnce") (once function parameter context)
-  "Call an initialization function the first time."
-  (cond ((/= (w-u64 once) 0) 1)
-        ((/= (ldb (byte 32 0) (%w-call-back function once parameter context)) 0) (w-put-u64 once 2) 1)
-        (t 0)))
-(define-win32 w-raise-exception ("kernel32.dll" "RaiseException") ((code :uint))
-  "End the program with the exception's code: exceptions are not handled by programs here."
-  (format (process/error-output *w-process*) "~&DJOS: ~A raised exception ~X; the program ends~%"
-          (process/path *w-process*) code)
-  (w-close-all)
-  (w-exit-with code))
 
 ;;; ---- the system
 
@@ -1172,14 +1108,14 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
   "Whether the processor has a feature: MMX, SSE, RDTSC, PAE, NX, SSE2 and CMPXCHG16B, which every x64 has."
   (w-truth (member feature '(3 6 8 9 10 12 14))))
 (define-win32 w-get-system-info ("kernel32.dll" "GetSystemInfo" "GetNativeSystemInfo") (result)
-  "The page size, the address range and one processor, for the program's one thread."
+  "The page size, the address range and the processors."
   (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
     (put-u16 b 0 9)
     (put-u32 b 4 4096)
     (put-u64 b 8 #x10000)
     (put-u64 b 16 #x7FFFFFFEFFFF)
-    (put-u64 b 24 1)
-    (put-u32 b 32 1)
+    (put-u64 b 24 (1- (ash 1 (min 64 (w-processors)))))
+    (put-u32 b 32 (min 64 (w-processors)))
     (put-u32 b 36 8664)
     (put-u32 b 40 65536)
     (w-write result b)

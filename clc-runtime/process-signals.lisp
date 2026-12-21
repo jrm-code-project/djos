@@ -15,6 +15,28 @@
     (17 +sigbus+)                      ; #AC
     (t +sigsegv+)))
 
+(defun fill-faulted-page (process vector code address)
+  "The exception VECTOR with CODE at ADDRESS in PROCESS: T when it is a page fault in a mapping that allows
+the access, whose page is there now; :NONE when no memory is left for it; else NIL."
+  (and (= vector 14)
+       (call-with-mutex
+        (process/memory-lock process)
+        (lambda ()
+          (let* ((v (vma-at process address))
+                 (protection (if v (vma/protection v) 0))
+                 (space (process/space process))
+                 (page (logandc2 address #.djos-constants:+hw-page-mask+)))
+            (cond ((and v (logbitp 0 code) (logbitp 1 code) (logbitp 1 protection))
+                   ;; a write to a page shared since a fork (D89): a frame of its own
+                   (eql 1 (%user-unshare space page)))
+                  ((not (and v (not (logbitp 0 code))           ; not present
+                             (if (logbitp 1 code) (logbitp 1 protection) (/= protection 0))
+                             (or (not (logbitp 4 code)) (logbitp 2 protection))))
+                   nil)
+                  ((/= 0 (%user-query space page)) t)         ; another thread filled it first
+                  ((fill-page space v page) t)
+                  (t :none)))))))
+
 (defun %user-exception (task frame block)
   "An exception TASK took in ring 3: a page fault in a mapping that allows the access gets its page
 and the thread goes on (T); anything else is a signal, which a handler the program installed takes,
@@ -23,29 +45,10 @@ else it ends the process (NIL)."
          (vector (%mem-ref32 (+ block #.(djos-constants:thread-offset :fault))))
          (code (%frame-word block #.(djos-constants:thread-offset :fault-code)))
          (address (%frame-word block #.(djos-constants:thread-offset :fault-address))))
-    (when (= vector 14)
-      (let ((filled
-              (call-with-mutex
-               (process/memory-lock process)
-               (lambda ()
-                 (let* ((v (vma-at process address))
-                        (protection (if v (vma/protection v) 0))
-                        (space (process/space process))
-                        (page (logandc2 address #.djos-constants:+hw-page-mask+)))
-                   (cond ((and v (logbitp 0 code) (logbitp 1 code) (logbitp 1 protection))
-                          ;; a write to a page shared since a fork (D89): a frame of its own
-                          (eql 1 (%user-unshare space page)))
-                         ((not (and v (not (logbitp 0 code))           ; not present
-                                    (if (logbitp 1 code) (logbitp 1 protection) (/= protection 0))
-                                    (or (not (logbitp 4 code)) (logbitp 2 protection))))
-                          nil)
-                         ((/= 0 (%user-query space page)) t)         ; another thread filled it first
-                         ((fill-page space v page) t)
-                         (t :none)))))))
-        (case filled
-          ((t) (return-from %user-exception t))
-          (:none (process-end process nil +sigkill+)      ; no memory: as Linux's OOM killer
-                 (return-from %user-exception nil)))))
+    (case (fill-faulted-page process vector code address)
+      ((t) (return-from %user-exception t))
+      (:none (process-end process nil +sigkill+)      ; no memory: as Linux's OOM killer
+             (return-from %user-exception nil)))
     (when (process/library-rpc process)
       (record-library-fault (or (process-task/library-rpc task) (process/library-rpc process))
                             vector frame address code)

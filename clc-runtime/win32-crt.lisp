@@ -3,7 +3,7 @@
 ;;;; the wide and 64-bit string functions, stdin's functions and scanf, file status and directories,
 ;;;; dates, starting programs, start-up and exit, mathematics; then the text functions of KERNEL32,
 ;;;; USER32 and SHELL32.  MSVCRT and UCRTBASE have each other's functions (W-EXPORT).  Part of the Win32
-;;;; runtime begun in win32.lisp, and its last file: its end puts every function in *W-FUNCTIONS*.
+;;;; runtime begun in win32.lisp.
 
 (in-package "DJOS-SYSTEM")
 
@@ -340,6 +340,11 @@ the same without it, a small letter first."
     (unless (= end 0) (w-put-u64 end (+ address (* 2 index))))
     (w-bits-of-double (or x 0d0))))
 
+(define-win32 w-strtof ("ucrtbase.dll" :double "strtof") () "A float in text." (w-single-bits (w-strtod)))
+(define-win32 w-wcstof ("ucrtbase.dll" :double "wcstof") () "A float in wide text." (w-single-bits (w-wcstod)))
+(define-win32 w-strncnt ("ucrtbase.dll" "__strncnt") ((s :narrow) limit) "A string's length, at most LIMIT." (min (length s) limit))
+(define-win32 w-rand-s ("ucrtbase.dll" "rand_s") (result) "Store 32 random bits." (w-put-u32 result (secure-random-integer (ash 1 32))) 0)
+
 (defun w-number-text (value radix bits signed)
   "VALUE's low BITS in RADIX, in small letters; a minus sign only for radix 10 when SIGNED."
   (let* ((n (ldb (byte bits 0) value)) (n (if (and signed (= radix 10) (logbitp (1- bits) n)) (- n (ash 1 bits)) n)))
@@ -411,7 +416,7 @@ the same without it, a small letter first."
 (define-win32 w-ferror ("ucrtbase.dll" "ferror") () "No stream is in error." 0)
 (define-win32 w-clearerr ("ucrtbase.dll" "clearerr") (stream) "Forget a stream's end." (setf (w-file/eof (w-file-of stream)) nil) 0)
 (define-win32 w-perror ("ucrtbase.dll" "perror") ((s :narrow)) "Write a message and errno's meaning on stderr."
-  (let ((code (w-u32 (+ +w-data+ +w-errno+))))
+  (let ((code (w-u32 (w-errno-address))))
     (w-file-write (gethash (+ +w-data+ +w-iob+ 96) (win32/files *w*))
                   (w-octets (format nil "~@[~A: ~]~A~%" (and s (string/= s "") s)
                                     (case code (0 "No error") (2 "No such file or directory") (13 "Permission denied")
@@ -431,7 +436,10 @@ the same without it, a small letter first."
 (define-win32 w-rewind ("ucrtbase.dll" "rewind") (stream) "Move a stream to its start." (w-seek-stream stream 0 0) 0)
 (define-win32 w-fgetpos ("ucrtbase.dll" "fgetpos") (stream result) "Store a stream's position." (w-put-u64 result (w-file/position (w-file-of stream))) 0)
 (define-win32 w-fsetpos ("ucrtbase.dll" "fsetpos") (stream address) "Move a stream to a stored position." (w-seek-stream stream (w-u64 address) 0))
-(define-win32 w-stream-setting ("ucrtbase.dll" "setvbuf" "setbuf" "_lock_file" "_unlock_file" "_commit") () "Buffers and locks need nothing." 0)
+(define-win32 w-stream-pointers ("ucrtbase.dll" "_get_stream_buffer_pointers") (stream base next count)
+  "Store the addresses of a stream's buffer pointers and count, always zero in its FILE: its buffer is not the program's."
+  (w-put-u64 base (+ stream 16)) (w-put-u64 next stream) (w-put-u64 count (+ stream 8)) 0)
+(define-win32 w-stream-setting ("ucrtbase.dll" "setvbuf" "setbuf" "_lock_locales" "_unlock_locales" "_lock_file" "_unlock_file" "_commit") () "Buffers and locks need nothing." 0)
 (define-win32 w-setmode ("ucrtbase.dll" "_setmode" "setmode") () "Say that a descriptor's mode was _O_TEXT." #x4000)
 
 (define-win32 w-fopen-wide ("ucrtbase.dll" "_wfopen") ((name :wide) (mode :wide)) "Open a file by its wide name." (w-fopen-named name mode))
@@ -673,7 +681,7 @@ with errno when it does not start."
                                    (or environment (win32/environment *w*)) (w-standard-files)))))
     (cond ((null child) (w-errno (if path 8 2)) -1)
           ((= mode 0) (w-await child))
-          ((= mode 2) (let ((code (w-await child))) (w-close-all) (w-exit-with code) code))
+          ((= mode 2) (let ((code (w-await child))) (w-close-all) (w-exit-with code) :ended))
           (t (w-add-handle child)))))
 (defun w-pointer-strings (address wide?)
   "The strings of the NULL-terminated vector of pointers at ADDRESS."
@@ -751,14 +759,19 @@ with; NIL when neither is there."
 (define-win32 w-crt-nothing ("ucrtbase.dll" "_initialize_narrow_environment" "_initialize_onexit_table" "_execute_onexit_table" "_set_fmode"
                              "_set_new_mode" "_set_new_handler" "_configthreadlocale" "_register_thread_local_exe_atexit_callback" "_crt_at_quick_exit" "_controlfp_s"
                              "_callnewh" "_set_invalid_parameter_handler" "_set_error_mode" "_set_abort_behavior" "_CrtSetReportMode" "_flushall"
-                             "_beginthreadex" "_beginthread" "fegetround" "fesetround" "_clearfp" "_statusfp" "_XcptFilter")
+                             "fegetround" "fesetround" "_clearfp" "_statusfp" "_XcptFilter")
     () "Zero: a setting taken as it is, or no thread." 0)
 (define-win32 w-seh-filter ("ucrtbase.dll" "_seh_filter_exe" "_seh_filter_dll") () "Go on looking for a handler." 0)
-(define-win32 w-terminate ("ucrtbase.dll" "terminate" "_invalid_parameter_noinfo_noreturn" "_purecall") () "End the program as abort does." (w-abort))
+(define-win32 w-set-terminate ("ucrtbase.dll" "set_terminate") (function) "Set what terminate calls; what it called before."
+  (let ((old (gethash :terminate (win32/handles *w*) 0))) (setf (gethash :terminate (win32/handles *w*)) function) old))
+(define-win32 w-get-terminate ("ucrtbase.dll" "_get_terminate") () "What terminate calls, or zero." (gethash :terminate (win32/handles *w*) 0))
+(define-win32 w-terminate-call ("ucrtbase.dll" :callback "terminate") () "Call set_terminate's function, and end the program if it returns."
+  (let ((function (w-get-terminate))) (when (/= function 0) (%w-call-back function)) (w-abort)))
+(define-win32 w-terminate ("ucrtbase.dll" "_invalid_parameter_noinfo_noreturn" "_purecall") () "End the program as abort does." (w-abort))
 (define-win32 w-invalid-parameter ("ucrtbase.dll" "_invalid_parameter_noinfo") () "Set EINVAL." (w-errno 22) 0)
 (define-win32 w-set-errno ("ucrtbase.dll" "_set_errno") ((n :int)) "Set errno." (w-errno n) 0)
-(define-win32 w-get-errno ("ucrtbase.dll" "_get_errno") (result) "Store errno." (w-put-u32 result (w-u32 (+ +w-data+ +w-errno+))) 0)
-(define-win32 w-doserrno ("ucrtbase.dll" "__doserrno") () "Errno's address serves as _doserrno's." (+ +w-data+ +w-errno+))
+(define-win32 w-get-errno ("ucrtbase.dll" "_get_errno") (result) "Store errno." (w-put-u32 result (w-u32 (w-errno-address))) 0)
+(define-win32 w-doserrno ("ucrtbase.dll" "__doserrno") () "Errno's address serves as _doserrno's." (w-errno-address))
 (define-win32 w-p-argv ("ucrtbase.dll" "__p___argv") () "__argv's address." (+ +w-data+ +w-argv+))
 (define-win32 w-p-environ ("ucrtbase.dll" "__p__environ") () "_environ's address." (+ +w-data+ +w-environ+))
 (define-win32 w-p-wenviron ("ucrtbase.dll" "__p__wenviron") () "_wenviron's address." (+ +w-data+ +w-wenviron+))
@@ -790,6 +803,15 @@ with; NIL when neither is there."
                        (dotimes (k 8) (w-put-u64 (+ address 88 (* 8 k)) (if (= k 0) (w-new-text "." t) wide)))
                        address))))
 (define-win32 w-lc-codepage ("ucrtbase.dll" "___lc_codepage_func") () "The C locale's code page, UTF-8." 65001)
+(define-win32 w-lc-collate-codepage ("ucrtbase.dll" "___lc_collate_cp_func") () "The C locale's code page for order, UTF-8." 65001)
+(define-win32 w-lc-names ("ucrtbase.dll" "___lc_locale_name_func") () "The six categories' locale names, null pointers: all are C."
+  (w-cached :locale-names (lambda () (w-allocate 48 t))))
+(define-win32 w-pctype ("ucrtbase.dll" "__pctype_func") () "The types of the characters 0 to 255, 16 bits each; EOF's zero comes before them."
+  (w-cached :pctype (lambda ()
+                      (let ((b (make-array 514 :element-type '(unsigned-byte 8) :initial-element 0)) (address (w-allocate 514)))
+                        (dotimes (c 128) (put-u16 b (+ 2 (* 2 c)) (w-character-type c)))
+                        (w-write address b)
+                        (+ address 2)))))
 (define-win32 w-mb-cur-max ("ucrtbase.dll" "___mb_cur_max_func") () "A character has at most four bytes." 4)
 
 (define-win32 w-aligned-malloc ("ucrtbase.dll" "_aligned_malloc") (size alignment) "Allocate aligned: a block whose address is kept with the aligned one."
@@ -807,25 +829,6 @@ with; NIL when neither is there."
         (let* ((middle (floor (+ low high) 2)) (at (+ base (* middle size))) (order (w-s32 (%w-call-back compare key at))))
           (cond ((= order 0) at) ((< order 0) (next low middle)) (t (next (1+ middle) high)))))))
 
-;; setjmp and longjmp: the registers a function keeps, in Microsoft's _JUMP_BUFFER (not XMM6-15)
-(defparameter +w-jump-registers+
-  '((#x08 . #.(djos-constants:frame-offset :rbx)) (#x18 . #.(djos-constants:frame-offset :rbp)) (#x20 . #.(djos-constants:frame-offset :rsi))
-    (#x28 . #.(djos-constants:frame-offset :rdi)) (#x30 . #.(djos-constants:frame-offset :r12)) (#x38 . #.(djos-constants:frame-offset :r13))
-    (#x40 . #.(djos-constants:frame-offset :r14)) (#x48 . #.(djos-constants:frame-offset :r15)))
-  "Where a jump buffer has each register, and where the call's frame does.")
-(define-win32 w-setjmp ("ucrtbase.dll" "_setjmp" "_setjmpex" "setjmp") (buffer frame) "Keep the caller's registers and place; zero."
-  (let ((rsp (%frame-word *w-frame* #.(djos-constants:frame-offset :rsp))))
-    (w-put-u64 buffer frame)
-    (loop for (at . register) in +w-jump-registers+ do (w-put-u64 (+ buffer at) (%frame-word *w-frame* register)))
-    (w-put-u64 (+ buffer #x10) (+ rsp 8))
-    (w-put-u64 (+ buffer #x50) (w-u64 rsp))
-    0))
-(define-win32 w-longjmp ("ucrtbase.dll" "longjmp") (buffer (value :int)) "Return again from the setjmp that filled BUFFER, with VALUE."
-  (loop for (at . register) in +w-jump-registers+ do (%frame-set *w-frame* register (w-u64 (+ buffer at))))
-  (%frame-set *w-frame* #.(djos-constants:frame-offset :rsp) (w-u64 (+ buffer #x10)))
-  (%frame-set *w-frame* #.(djos-constants:frame-offset :rip) (w-u64 (+ buffer #x50)))
-  (if (= value 0) 1 value))
-
 ;;; ---- dates and times
 
 (defparameter +w-days+ '("Sunday" "Monday" "Tuesday" "Wednesday" "Thursday" "Friday" "Saturday") "The days' names, tm_wday's order.")
@@ -842,7 +845,7 @@ with; NIL when neither is there."
       (w-write address b)
       address)))
 (defun w-read-tm (address) "The nine ints of the struct tm at ADDRESS." (loop for k below 9 collect (w-s32 (w-u32 (+ address (* 4 k))))))
-(define-win32 w-gmtime ("ucrtbase.dll" "_gmtime64") (address) "A time as a struct tm, UTC." (w-write-tm (+ +w-data+ +w-tm+) (w-s64 (w-u64 address))))
+(define-win32 w-gmtime ("ucrtbase.dll" "_gmtime64") (address) "A time as a struct tm, UTC." (w-write-tm (w-tm-address) (w-s64 (w-u64 address))))
 (define-win32 w-localtime-s ("ucrtbase.dll" "_localtime64_s" "_gmtime64_s") (result address) "A time as the caller's struct tm; local time is UTC."
   (w-write-tm result (w-s64 (w-u64 address))) 0)
 (define-win32 w-mktime ("ucrtbase.dll" "_mktime64" "_mkgmtime64" "mktime") (address) "A struct tm's time; its fields are put in range."
@@ -863,7 +866,7 @@ with; NIL when neither is there."
 (define-win32 w-asctime ("ucrtbase.dll" "asctime") (address) "A struct tm in words."
   (w-put-cstring (w-cached :asctime (lambda () (w-allocate 32))) (w-octets (w-time-text (w-read-tm address)))) (w-cached :asctime (lambda () 0)))
 (define-win32 w-ctime ("ucrtbase.dll" "_ctime64") (address) "A time in words."
-  (let ((tm (w-write-tm (+ +w-data+ +w-tm+) (w-s64 (w-u64 address)))))
+  (let ((tm (w-write-tm (w-tm-address) (w-s64 (w-u64 address)))))
     (w-put-cstring (w-cached :asctime (lambda () (w-allocate 32))) (w-octets (w-time-text (w-read-tm tm)))) (w-cached :asctime (lambda () 0))))
 (defun w-strftime-text (format tm)
   "strftime's text of FORMAT, in the C locale."
@@ -891,6 +894,14 @@ with; NIL when neither is there."
                     (#\z (write-string "+0000" out)) (#\Z (write-string "UTC" out)) (#\n (terpri out)) (#\t (write-char #\Tab out)) (t (write-char (char format i) out)))))))))))
 (define-win32-both w-strftime ("ucrtbase.dll" ("strftime") ("wcsftime")) (buffer size (format :text) tm) "A struct tm by a format: its length, zero when it does not fit."
   (let ((s (w-strftime-text format (w-read-tm tm)))) (if (< (length s) size) (progn (w-put-text buffer s wide?) (length s)) 0)))
+
+;; for the C++ library's locales, which have only the C locale's names here: the last argument of _Strftime is _Gettnames's
+(define-win32-both w-formatted-time ("ucrtbase.dll" ("_Strftime") ("_Wcsftime")) () "strftime." (if wide? (w-strftime-wide) (w-strftime)))
+(define-win32-both w-day-names ("ucrtbase.dll" ("_Getdays") ("_W_Getdays")) () "The days' names, short and long, a colon before each, in a new block."
+  (w-new-text (format nil "~{:~A:~A~}" (loop for day in +w-days+ collect (subseq day 0 3) collect day)) wide?))
+(define-win32-both w-month-names ("ucrtbase.dll" ("_Getmonths") ("_W_Getmonths")) () "The months' names, short and long, a colon before each, in a new block."
+  (w-new-text (format nil "~{:~A:~A~}" (loop for month in +w-months+ collect (subseq month 0 3) collect month)) wide?))
+(define-win32 w-time-names ("ucrtbase.dll" "_Gettnames" "_W_Gettnames") () "A block that stands for the locale's names." (w-allocate 16 t))
 
 (defun w-write-system-time (address filetime)
   "Write the FILETIME as a SYSTEMTIME at ADDRESS; one."
@@ -1057,13 +1068,12 @@ conversion, NIL without one), %n a new line, %0 the end, %% and %c the character
 
 ;;; ---- what a program can ask of the machine and is told little about
 
-(define-win32 w-unsupported ("kernel32.dll" "CreateThread" "OpenProcess" "OpenThread" "GetFileInformationByHandleEx" "SetFileInformationByHandle" "DeviceIoControl" "GetOverlappedResult"
+(define-win32 w-unsupported ("kernel32.dll" "OpenProcess" "OpenThread" "GetFileInformationByHandleEx" "SetFileInformationByHandle" "DeviceIoControl" "GetOverlappedResult"
                              "CreateNamedPipeW" "CreateSymbolicLinkW" "CreateHardLinkW" "SetVolumeLabelW" "GetConsoleScreenBufferInfoEx" "GetCurrentConsoleFont" "GetCurrentConsoleFontEx"
                              "AllocConsole" "AttachConsole" "FreeConsole" "GenerateConsoleCtrlEvent" "PeekConsoleInputW" "PeekConsoleInputA" "CreateToolhelp32Snapshot" "ReadDirectoryChangesW" "FindResourceW" "FindResourceExW")
-    () "Fail with error 50 (not supported): a program has one thread, and these have no counterpart." (w-fail 50))
-(define-win32 w-exit-thread ("kernel32.dll" "ExitThread") ((code :uint)) "The program's one thread ends, so the program does." (w-close-all) (w-exit-with code))
-(define-win32 w-thread-description ("kernel32.dll" "SetThreadDescription") () "Accept a thread's name: S_OK." 0)
-(define-win32 w-affinity ("kernel32.dll" "GetProcessAffinityMask") (nil process-mask system-mask) "One processor." (w-put-u64 process-mask 1) (w-put-u64 system-mask 1) 1)
+    () "Fail with error 50 (not supported): these have no counterpart." (w-fail 50))
+(define-win32 w-affinity ("kernel32.dll" "GetProcessAffinityMask") (nil process-mask system-mask) "The program may use every processor."
+  (let ((mask (1- (ash 1 (min 64 (w-processors)))))) (w-put-u64 process-mask mask) (w-put-u64 system-mask mask) 1))
 (define-win32 w-process-times ("kernel32.dll" "GetProcessTimes" "GetThreadTimes") (nil created ended system user) "Zero times but now for the start."
   (w-put-u64 created (w-filetime)) (w-put-u64 ended 0) (w-put-u64 system 0) (w-put-u64 user 0) 1)
 (define-win32 w-memory-status ("kernel32.dll" "GlobalMemoryStatusEx") (result) "2 GiB, half of them free."
@@ -1076,6 +1086,31 @@ conversion, NIL without one), %n a new line, %0 the end, %% and %c the character
 (define-win32 w-mul-div ("kernel32.dll" "MulDiv") ((a :int) (b :int) (c :int)) "A times B over C, rounded." (if (= c 0) -1 (round (* a b) c)))
 
 ;;; ---- mathematics
+
+(defun w-single-bits (bits)
+  "The bits of the float nearest to the double whose bits are BITS."
+  (let ((x (w-double-bits bits)) (sign (ash (ldb (byte 1 63) bits) 31)))
+    (cond ((/= x x) #x7FC00000)
+          ((not (<= (abs x) 3.4028235677973366d38)) (logior sign #x7F800000))
+          ((< (abs x) 1.1754943508222875d-38) (logior sign (round (* (rational (abs x)) (expt 2 149)))))
+          (t (ldb (byte 32 0) (%single-bits (coerce x 'single-float)))))))
+(defun w-single (bits)
+  "The float whose bits are the low 32 of BITS, as a double's bits."
+  (let ((sign (ash (ldb (byte 1 31) bits) 63)) (exponent (ldb (byte 8 23) bits)) (fraction (ldb (byte 23 0) bits)))
+    (case exponent
+      (255 (logior sign (ash #x7FF 52) (ash fraction 29)))
+      (0 (logior sign (w-bits-of-double (scale-float (coerce fraction 'double-float) -149))))
+      (t (logior sign (ash (+ exponent 896) 52) (ash fraction 29))))))
+(defun w-log-gamma (x)
+  "The natural logarithm of the magnitude of the gamma function of the double X (Lanczos' approximation)."
+  (if (< x 1/2)
+      (- (log (abs (/ pi (sin (* pi x))))) (w-log-gamma (- 1 x)))
+      (let* ((x (- x 1)) (t0 (+ x 7.5d0))
+             (sum (loop with sum = 0.99999999999980993d0 for i from 1
+                        for c in '(676.5203681218851d0 -1259.1392167224028d0 771.32342877765313d0 -176.61502916214059d0 12.507343278686905d0
+                                   -0.13857109526572012d0 9.9843695780195716d-6 1.5056327351493116d-7)
+                        do (incf sum (/ c (+ x i))) finally (return sum))))
+        (+ (* 0.5d0 (log (* 2 pi))) (* (+ x 0.5d0) (log t0)) (- t0) (log sum)))))
 
 (defun w-calculate (thunk)
   "THUNK's number as a double's bits, NaN's when the operation has no value."
@@ -1112,11 +1147,19 @@ conversion, NIL without one), %n a new line, %0 the end, %% and %c the character
   (if (or (= x 0) (not (w-finite? x)))
       (progn (w-put-u32 result 0) (w-bits-of-double x))
       (multiple-value-bind (fraction exponent sign) (decode-float x) (w-put-u32 result exponent) (w-bits-of-double (* sign fraction)))))
+(define-win32 w-lgamma ("ucrtbase.dll" :ldexp "lgamma" "lgammal") ((x :double)) "The gamma function's logarithm; infinity's bits at its poles."
+  (if (and (w-finite? x) (<= x 0) (= x (ffloor x))) #x7FF0000000000000 (w-calculate (lambda () (w-log-gamma x)))))
+(define-win32 w-lgammaf ("ucrtbase.dll" :ldexp "lgammaf") (bits) "The gamma function's logarithm, of a float."
+  (let ((x (w-double-bits (w-single bits)))) (w-single-bits (if (and (w-finite? x) (<= x 0) (= x (ffloor x))) #x7FF0000000000000 (w-calculate (lambda () (w-log-gamma x)))))))
+(define-win32 w-powf ("ucrtbase.dll" :math2 "powf") (left right) "A float to the power of another."
+  (let ((x (w-double-bits (w-single left))) (y (w-double-bits (w-single right))))
+    (w-single-bits (w-calculate (lambda () (cond ((= y 0) 1) ((= y (ffloor y)) (expt x (floor y))) (t (expt x y))))))))
+(define-win32 w-dsign ("ucrtbase.dll" :ldexp "_dsign") (bits) "A double's sign bit, #x8000 when it is set." (ash (ldb (byte 1 63) bits) 15))
+(define-win32 w-fdsign ("ucrtbase.dll" :ldexp "_fdsign") (bits) "A float's sign bit, #x8000 when it is set." (ash (ldb (byte 1 31) bits) 15))
+(define-win32 w-fdclass ("ucrtbase.dll" :ldexp "_fdclass") (bits) "_dclass, of a float."
+  (let ((exponent (ldb (byte 8 23) bits)) (fraction (ldb (byte 23 0) bits)))
+    (case exponent (255 (if (= fraction 0) 1 2)) (0 (if (= fraction 0) 0 -2)) (t -1))))
 (define-win32 w-isnan ("ucrtbase.dll" :ldexp "_isnan") ((x :double)) "Whether a double is NaN." (w-truth (/= x x)))
 (define-win32 w-finite ("ucrtbase.dll" :ldexp "_finite") ((x :double)) "Whether a double is finite." (w-truth (w-finite? x)))
 (define-win32 w-dclass ("ucrtbase.dll" :ldexp "_dclass") ((x :double)) "FP_NAN, FP_INFINITE, FP_ZERO, FP_SUBNORMAL or FP_NORMAL."
   (cond ((/= x x) 2) ((not (w-finite? x)) 1) ((= x 0) 0) ((< (abs x) 2.2250738585072014d-308) -2) (t -1)))
-
-;;; ---- the table: a later entry of a name is the one a program gets (W-SYSTEM-MODULES)
-
-(setq *w-functions* (coerce (append +w-functions+ +w-gui-functions+ (reverse *w-more-functions*)) 'vector))

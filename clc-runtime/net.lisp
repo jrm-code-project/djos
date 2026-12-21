@@ -1290,9 +1290,8 @@ TCB once both sides have finished."
              (case error (:refused "refused") (:reset "reset by the peer") (:timed-out "timed out")
                (t (string-downcase (string error))))))))
 
-(defun tcp-connect (host port &key (timeout 10))
-  "Opens a TCP connection to PORT on HOST (a host name, or an IPv4 or IPv6 address as a string or an integer);
-the connection, or an error if it is refused or not answered within TIMEOUT seconds."
+(defun tcp-connect-start (host port)
+  "Begins TCP-CONNECT: the connection, whose state is :SYN-SENT until the peer answers."
   (call-with-net (current-interface) (lambda ()
     (let* ((interface (current-interface)) (remote (host-address host))
            (tcb (make-tcb interface (%tcp-local-port interface) remote port))
@@ -1301,7 +1300,14 @@ the connection, or an error if it is refused or not answered within TIMEOUT seco
             (tcb/local tcb) (ip-source-address interface remote))
       (%tcp-register tcb)
       (call-with-tcp tcb (lambda () (%tcp-transmit tcb +tcp-syn+ #() (tcp-mss-octets remote))))
-      (net-wait (lambda () (not (eq (tcp-connection-state tcb) :syn-sent))) (* 1000 timeout) interface)
+      tcb))))
+
+(defun tcp-connect (host port &key (timeout 10))
+  "Opens a TCP connection to PORT on HOST (a host name, or an IPv4 or IPv6 address as a string or an integer);
+the connection, or an error if it is refused or not answered within TIMEOUT seconds."
+  (call-with-net (current-interface) (lambda ()
+    (let ((tcb (tcp-connect-start host port)))
+      (net-wait (lambda () (not (eq (tcp-connection-state tcb) :syn-sent))) (* 1000 timeout) (tcb/interface tcb))
       (call-with-tcp tcb
         (lambda ()
           (when (eq (tcb/state tcb) :syn-sent) (%tcp-end tcb :timed-out))
@@ -1375,17 +1381,23 @@ Signals an error on timeout or a connection failure after buffered data has been
         (%tcp-ack tcb))
       (- i start))))
 
+(defun tcp-finish (tcb)
+  "Says on the connection TCB that no more data will be sent (FIN), after the data already sent; what the peer
+sends can still be read."
+  (call-with-net (tcb/interface tcb) (lambda ()
+    (call-with-tcp tcb
+      (lambda ()
+        (when (and (member (tcb/state tcb) '(:established :close-wait)) (not (tcb/fin-sent tcb)))
+          (setf (tcb/fin-sent tcb) t)
+          (%tcp-transmit tcb (logior +tcp-fin+ +tcp-ack+) #())
+          (%tcp-update-state tcb)))))))
+
 (defun tcp-close (tcb &key (timeout 5))
   "Closes the connection TCB: sends FIN after the data already sent and waits up to TIMEOUT seconds for
 the peer to acknowledge it and close too (data still arriving meanwhile is dropped); after that the
 connection is reset.  Returns T."
   (call-with-net (tcb/interface tcb) (lambda ()
-    (call-with-tcp tcb
-      (lambda ()
-        (when (member (tcb/state tcb) '(:established :close-wait))
-          (setf (tcb/fin-sent tcb) t)
-          (%tcp-transmit tcb (logior +tcp-fin+ +tcp-ack+) #())
-          (%tcp-update-state tcb))))
+    (tcp-finish tcb)
     (net-wait (lambda ()
                  (call-with-mutex (tcb/lock tcb)
                    (lambda ()

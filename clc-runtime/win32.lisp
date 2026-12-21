@@ -18,21 +18,23 @@
 (defconstant +w-stubs+ (+ #x7FF000000000 #x1000) "The functions' stubs, 32 bytes each.")
 (defconstant +w-data+ (+ #x7FF000000000 #x10000) "The system image's data page.")
 (defconstant +w-teb+ (+ #x7FF000000000 #x20000) "The thread's TEB (its GS base).")
-(defconstant +w-peb+ (+ #x7FF000000000 #x21000) "The PEB.")
+(defconstant +w-peb+ (+ #x7FF000000000 #x22000) "The PEB.")
+(defconstant +w-tebs+ (+ #x7FF000000000 #x24000) "The TEBs of the threads after the first, +W-TEB-BYTES+ each (D151).")
+(defconstant +w-teb-bytes+ #x2000 "A thread's TEB and, from +W-THREAD-STRERROR+, what the C runtime keeps per thread.")
+(defconstant +w-thread-strerror+ #x1E00 "In a TEB's pages: strerror's buffer, 256 bytes (D151).")
+(defconstant +w-thread-tm+ #x1F80 "In a TEB's pages: localtime's struct tm.")
+(defconstant +w-thread-errno+ #x1FF0 "In a TEB's pages: the C runtime's errno.")
 (defconstant +w-heap-base+ #x10000000000 "The heap's first byte.")
 (defconstant +w-heap-bytes+ (* 4 1024 1024 1024) "The heap's mapping, filled on first touch.")
 
 ;;; the data page: the start table at 0, then
 (defconstant +w-iob+ #x400 "stdin, stdout, stderr: three FILEs of 48 bytes.")
-(defconstant +w-errno+ #x500 "Byte offset of the CRT's 32-bit errno in the system data page.")
 (defconstant +w-fmode+ #x508 "Byte offset reserved for _fmode, the CRT's default file mode, in the system data page.")
 (defconstant +w-acmdln+ #x510 "Byte offset of the narrow command line pointer in the system data page.")
 (defconstant +w-initenv+ #x518 "Byte offset of the initial environment vector pointer in the system data page.")
 (defconstant +w-argc+ #x520 "__argc, an int.")
 (defconstant +w-argv+ #x528 "__argv, a char **.")
 (defconstant +w-environ+ #x530 "_environ, a char **.")
-(defconstant +w-tm+ #x540 "localtime's struct tm.")
-(defconstant +w-strerror+ #x600 "strerror's buffer, 256 bytes.")
 (defconstant +w-wargv+ #x700 "__wargv, a wchar_t ** (D123).")
 (defconstant +w-wenviron+ #x708 "_wenviron, a wchar_t **.")
 (defconstant +w-wcmdln+ #x710 "GetCommandLineW's string.")
@@ -54,7 +56,7 @@
     #x49 #x89 #xC2 #xB8 #xFF #xFF #x0 #x0 #xF #x5 #xEB #xE5 #xC3)
   "WIN32-RING3-LAP (clc-programs.lisp) assembled at the system image's base.")
 
-(defparameter +w-ring3-entries+ '((:start . 0) (:initterm . 62) (:qsort . 102) (:callback-entry . 235))
+(defparameter +w-ring3-entries+ '((:start . 0) (:start-next . 14) (:initterm . 62) (:qsort . 102) (:callback-entry . 235))
   "The offsets of the ring-3 routines in +W-RING3-CODE+.")
 
 ;;; ---- a program's state
@@ -101,7 +103,6 @@ from its input and not read, and what ungetc pushed back (D150)."
   (next-handle #x100)
   (reservations (make-hash-table) :read-only t)      ; VirtualAlloc's: address -> bytes (D150)
   (standard (list #x10 #x14 #x18))      ; the handles of stdin, stdout and stderr (D150)
-  (tls-array 0)                         ; the thread's array of TLS blocks, +W-TLS-SLOTS+ long (D150)
   (exit-functions '())                  ; atexit's, the last registered first (D150)
   (modules '())                         ; the PE images and system DLLs, in load order
   (heap-next +w-heap-base+)
@@ -109,18 +110,46 @@ from its input and not read, and what ungetc pushed back (D150)."
   (free (make-hash-table) :read-only t)              ; size -> addresses of free blocks of that size
   (files (make-hash-table) :read-only t)             ; FILE address -> W-FILE
   (descriptors (make-array 8 :initial-element nil :adjustable t :fill-pointer 0) :read-only t)
-  (tls-values (make-array 8 :initial-element 0 :adjustable t :fill-pointer 0) :read-only t)
-  (last-error nil)                      ; the error a running call set, for the TEB (W-WITH-ERROR), or NIL
+  (tls-slots (make-array 1088 :initial-element nil) :read-only t) ; TlsAlloc's: NIL, T or FlsAlloc's callback (D151)
+  (lock (make-mutex :name "win32 calls") :read-only t) ; held while Lisp does a call of the program's (D151)
+  (threads '())                         ; its W-THREADs that have not ended (D151)
+  (free-tebs '()) (next-teb +w-tebs+)   ; TEBs of threads that ended, and the first never used
+  (waiters '())                         ; (task . keys) of the threads that wait (W-WAIT-UNTIL)
+  (works (make-hash-table) :read-only t) ; the thread pool's work by address (win32-threads.lisp)
+  (parked '())                          ; (key woken) of the threads in WaitOnAddress or on a condition variable
+  (claims '())                          ; the addresses its images take: (start . end)
+  (function-tables '())                 ; RtlAddFunctionTable's: (table count base)
+  (vectored '())                        ; AddVectoredExceptionHandler's functions, in calling order
+  (exiting nil)                         ; true once ExitProcess was called
   (filter 0)                            ; SetUnhandledExceptionFilter's
-  (gui nil)                             ; windows, messages and GDI objects (win32-gui.lisp, D123)
-  (to-lisp (list nil) :read-only t)                  ; the mailboxes between the program's thread and its Lisp
-  (to-program (list nil) :read-only t)               ; thread, which runs the calls that call it back (D123)
-  (lisp-thread nil))
+  (gui nil))                            ; windows, messages and GDI objects (win32-gui.lisp, D123)
+
+(defstruct (w-thread (:conc-name w-thread/) (:predicate w-thread?) (:constructor make-w-thread (teb)) (:copier nil))
+  "A thread of a Win32 program (D151): its TEB, stack and TLS blocks, the Lisp thread that does the calls
+which call the program back, and how it ended."
+  (teb nil :read-only t)                ; its address
+  (id 0)                                ; its thread id
+  (task nil)                            ; its PROCESS-TASK, once it runs
+  (tls-array 0)                         ; its array of TLS blocks, +W-TLS-SLOTS+ long (D150)
+  (tls-blocks '())                      ; those blocks, for the heap
+  (last-error nil)                      ; the error a running call set, for the TEB (W-WITH-ERROR), or NIL
+  (to-lisp (list nil) :read-only t)     ; the mailboxes between the program's thread and its Lisp
+  (to-program (list nil) :read-only t)  ; thread, which runs the calls that call it back (D123)
+  (lisp-thread nil)
+  (under '())                           ; (rsp context dispatcher) of the calls handling an exception makes
+  (stack nil)                           ; (start . bytes) of a stack made for it
+  (start nil)                           ; (rsp table) until it runs
+  (suspended 0)                         ; its suspend count while it has not run
+  (exit-code nil)
+  (name ""))
 
 (defvar *w* nil "The running program's WIN32, during one of its calls.")
 (defvar *w-process* nil "The running program's PROCESS.")
 (defvar *w-frame* nil "The frame of the call, or NIL in the program's Lisp thread (D123).")
 (defvar *w-args* '() "The call's first 12 arguments, in the program's Lisp thread (D123).")
+(defvar *w-thread* nil "The running thread's W-THREAD, during one of its calls (D151).")
+(defvar *w-invokes* '() "In a Lisp thread: the calls it does, innermost first: (rsp frame block), which is also
+the catch tag that ends the call (D151).")
 (defvar *w-block* 0 "The thread block of the program's thread, during one of its calls.")
 
 (defun %w-space ()
@@ -160,36 +189,51 @@ above the return address and the shadow space. On the Lisp thread use the saved 
   (let ((x (coerce x 'double-float)))
     (+ (ash (%object-ref x 0) 32) (%object-ref x 1))))
 
+(define-condition w-fault (error)
+  ((address :initarg :address :reader w-fault-address) (write :initarg :write :reader w-fault-write))
+  (:report (lambda (c stream) (format stream "The program's memory at ~X is not ~:[readable~;writable~]."
+                                      (w-fault-address c) (w-fault-write c))))
+  (:documentation "A call was given an address the program cannot use: an access violation of its own (D151)."))
+
+(defun call-with-w-lock (w thunk)
+  "Call THUNK holding the lock of the program W's calls, which the thread may hold already (D151)."
+  (if (holding-mutex? (win32/lock w)) (funcall thunk) (call-with-mutex (win32/lock w) thunk)))
+
+(defun w-unlocked (thunk)
+  "Call THUNK, which may wait, without the program's lock, so that its other threads' calls go on (D151)."
+  (let ((lock (win32/lock *w*)))
+    (if (holding-mutex? lock)
+        (progn (release-mutex lock) (unwind-protect (funcall thunk) (grab-mutex lock)))
+        (funcall thunk))))
+
 (defun %win32-call (task frame block)
   "A Win32 program's SYSCALL: its function, by the index in RAX; the result goes to the frame's RAX
-whole (64 bits), which the kernel keeps."
-  (let* ((process (process-task/process task))
+whole (64 bits), which the kernel keeps.  A function that gives :RESUMED has set the frame itself, and one
+that gives :ENDED ends the thread (D151)."
+  (let* ((*w-process* (process-task/process task)) (*w* (process/win32 *w-process*)) (*w-thread* (process-task/win32 task))
+         (*w-frame* frame) (*w-block* block)
          (index (ldb (byte 32 0) (%frame-word frame #.(djos-constants:frame-offset :rax))))
          (entry (and (< index (length *w-functions*)) (aref *w-functions* index))))
     ;; a call that may call the program back, or the result of such a callback (D123)
-    (cond ((= index #xFFFF)
-           (return-from %win32-call
-             (%w-resume process frame (list :result (%frame-word frame #.(djos-constants:frame-offset :r10))))))
-          ((and entry (eq (third entry) :callback))
-           (return-from %win32-call
-             (%w-resume process frame
-                        (list :invoke (fourth entry)
-                              (let ((*w-frame* frame) (*w-process* process))
-                                (loop for k from 0 below 12 collect (%w-arg k))))))))
-    (let ((result
-            (if (null entry)
-                (w-call-missing process index)
-                (let ((*w* (process/win32 process)) (*w-process* process) (*w-frame* frame) (*w-block* block))
-                  (w-with-error (fourth entry))))))
-      (%frame-result frame result))))
+    (cond ((= index #xFFFF) (%w-resume (list :result (%frame-word frame #.(djos-constants:frame-offset :r10)))))
+          ((and entry (eq (third entry) :callback)) (w-invoke (fourth entry)))
+          (t
+           (let ((result (handler-case
+                             (call-with-w-lock *w* (lambda () (if entry (w-with-error (fourth entry)) (w-call-missing *w-process* index))))
+                           (w-fault (c) (return-from %win32-call
+                                          (w-invoke 'w-raise-fault (list (w-fault-address c) (if (w-fault-write c) 1 0))))))))
+             (case result
+               (:resumed (%frame-set frame #.(djos-constants:frame-offset :vector) +process-frame-sigreturn+) t)
+               (:ended nil)
+               (t (%frame-result frame result))))))))
 
 (defun w-with-error (function)
   "The value of FUNCTION, zero for NIL.  An error it set goes to the TEB, where a program may look for it
 without a call, as Windows' own GetLastError does (D150)."
-  (let ((w *w*))
-    (setf (win32/last-error w) nil)
+  (let ((thread *w-thread*))
+    (setf (w-thread/last-error thread) nil)
     (let ((result (or (funcall function) 0)))
-      (when (win32/last-error w) (w-put-u32 (+ +w-teb+ #x68) (win32/last-error w)))
+      (when (w-thread/last-error thread) (w-put-u32 (+ (w-thread/teb thread) #x68) (w-thread/last-error thread)))
       result)))
 
 (defconstant +w-missing-index+ #x10000 "The index in RAX of a program's first missing import (D150).")
@@ -206,16 +250,18 @@ entry point not found, since no result could be right."
 
 (defun %win32-exception (task frame block)
   "An exception of a Win32 program's thread: a page of its mappings is filled, as for any program;
-anything else ends it, reported."
-  (or (%user-exception task frame block)
-      (let ((process (process-task/process task)))
-        (ignore-errors
-         (format (process/error-output process)
-                 "~&DJOS: ~A took exception ~D at RIP ~X (address ~X); the program ends~%"
-                 (process/path process) (%mem-ref32 (+ block #.(djos-constants:thread-offset :fault)))
-                 (%frame-word frame #.(djos-constants:frame-offset :rip))
-                 (%frame-word block #.(djos-constants:thread-offset :fault-address))))
-        nil)))
+anything else is a structured exception, for the program's handlers (D151, win32-exceptions.lisp)."
+  (let* ((process (process-task/process task))
+         (vector (%mem-ref32 (+ block #.(djos-constants:thread-offset :fault))))
+         (code (%frame-word block #.(djos-constants:thread-offset :fault-code)))
+         (address (ldb (byte 64 0) (%frame-word block #.(djos-constants:thread-offset :fault-address)))))
+    (case (fill-faulted-page process vector code address)
+      ((t) t)
+      (:none (process-end process nil +sigkill+) nil)
+      (t (let ((*w-process* process) (*w* (process/win32 process)) (*w-thread* (process-task/win32 task))
+               (*w-frame* frame) (*w-block* block))
+           (w-invoke 'w-hardware-exception (list vector code address)
+                     (ldb (byte 64 0) (%frame-word frame #.(djos-constants:frame-offset :rsp)))))))))
 
 ;;; ---- calls that call the program back (D123): KeUserModeCallback's job, done by a Lisp thread
 ;;; of the program's own.  The call runs there; to call a window procedure it hands the program's
@@ -226,83 +272,131 @@ anything else ends it, reported."
   "Place MESSAGE in the single-slot mailbox BOX, replacing its contents."
   (setf (car box) message))
 
-(defun w-take (box process)
-  "The message in BOX once there is one; throws to %W-STOP once PROCESS has ended.  It yields for a
-while, then sleeps between looks (a program waiting for input leaves its Lisp thread here)."
-  (let ((looks 0))
+(defun w-take (box)
+  "The message in BOX once there is one; throws to %W-STOP once the program or the thread has ended.  It
+yields for a while, then sleeps between looks (a program waiting for input leaves its Lisp thread here)."
+  (let ((looks 0) (process *w-process*))
     (loop
       (let ((m (car box)))
         (when m (setf (car box) nil) (return m)))
-      (when (or (process/exit-code process) (process/signal process) (process/released process))
+      (when (or (process/exit-code process) (process/signal process) (process/released process) (w-thread/exit-code *w-thread*))
         (throw '%w-stop nil))
       (if (< (incf looks) 2000) (thread-yield) (sleep 1/500)))))
 
 (defun %w-run-invoke (message)
-  "Invoke the Lisp function in MESSAGE with its saved Win32 arguments, reporting errors and
-returning zero on failure."
-  (let ((*w-args* (third message)))
-    (handler-case (w-with-error (second message))
-      (error (c)
-        (ignore-errors (format (process/error-output *w-process*) "~&DJOS: ~A failed: ~A~%" (second message) c))
-        0))))
+  "Do the call in MESSAGE, (:INVOKE function arguments frame block rsp), and return the answer for the
+program's thread: (:RETURN value rsp), or (:RESUME context) when the call was left for another place in the
+program (W-RESUME-AT, D151)."
+  (destructuring-bind (function arguments frame block rsp) (rest message)
+    (let* ((tag (list rsp frame block)) (*w-invokes* (cons tag *w-invokes*)) (*w-args* arguments) (under (w-thread/under *w-thread*)))
+      (catch tag
+        (unwind-protect
+             (list :return
+                   (call-with-w-lock *w*
+                                     (lambda ()
+                                       (handler-case (w-with-error function)
+                                         (w-fault (c)
+                                           (setq *w-args* (list (w-fault-address c) (if (w-fault-write c) 1 0)))
+                                           (w-raise-fault))
+                                         (error (c)
+                                           (ignore-errors (format (process/error-output *w-process*) "~&DJOS: ~A failed: ~A~%" function c))
+                                           0))))
+                   rsp)
+          (setf (w-thread/under *w-thread*) under))))))
 
-(defun w-lisp-thread-loop (w process)
-  "Serve PROCESS's callback requests on its Lisp thread and remove its GUI windows when the process
-ends."
-  (let ((*w* w) (*w-process* process) (*w-frame* nil) (*demand-process* process))
+(defun w-lisp-thread-loop (w process thread)
+  "Serve the callback requests of PROCESS's THREAD on its Lisp thread and remove its GUI windows when the
+process ends."
+  (let ((*w* w) (*w-process* process) (*w-thread* thread) (*w-frame* nil) (*demand-process* process))
     (catch '%w-stop
       (loop
-        (let ((m (w-take (win32/to-lisp w) process)))
-          (w-post (win32/to-program w) (list :return (%w-run-invoke m))))))
+        (let ((m (w-take (w-thread/to-lisp thread))))
+          (w-post (w-thread/to-program thread) (%w-run-invoke m)))))
     ;; the program has ended: its windows go (win32-gui.lisp)
-    (when (fboundp 'w-gui-process-ended) (funcall 'w-gui-process-ended w))))
+    (when (and (or (process/exit-code process) (process/signal process)) (fboundp 'w-gui-process-ended))
+      (funcall 'w-gui-process-ended w))))
 
-(defun %w-call-back (function &optional (a 0) (b 0) (c 0) (d 0))
-  "From the program's Lisp thread: calls FUNCTION (a ring-3 address) with A B C D on the program's
-thread, serving the calls it makes meanwhile; returns its result (a 64-bit word)."
-  (let ((w *w*) (process *w-process*))
-    (w-post (win32/to-program w) (list :call function a b c d))
-    (loop
-      (let ((m (w-take (win32/to-lisp w) process)))
-        (if (eq (first m) :result)
-            (return (second m))
-            (w-post (win32/to-program w) (list :return (%w-run-invoke m))))))))
+(defun %w-call-back (function &optional (a 0) (b 0) (c 0) (d 0) under)
+  "From a Lisp thread of the program's: calls FUNCTION (a ring-3 address) with A B C D on the program's
+thread, serving the calls it makes meanwhile; returns its result (a 64-bit word).  UNDER, (rsp context dispatcher),
+makes the call at the stack pointer rsp, which is 8 more than a multiple of 16, as if from the place the
+context describes: an unwinder that comes to the call goes on there (D151, W-PLACE-OF)."
+  (let ((thread *w-thread*))
+    (when under (push under (w-thread/under thread)))
+    (prog1 (w-unlocked
+            (lambda ()
+              (w-post (w-thread/to-program thread) (list :call function a b c d (if under (car under) (first (first *w-invokes*)))))
+              (loop
+                (let ((m (w-take (w-thread/to-lisp thread))))
+                  (if (eq (first m) :result)
+                      (return (second m))
+                      (w-post (w-thread/to-program thread) (%w-run-invoke m)))))))
+      (when under (pop (w-thread/under thread))))))
 
-(defun %w-resume (process frame message)
+(defun w-invoke (function &optional (arguments (loop for k from 0 below 12 collect (%w-arg k)))
+                                    (rsp (ldb (byte 64 0) (%frame-word *w-frame* #.(djos-constants:frame-offset :rsp)))))
+  "On the program's thread: have its Lisp thread do FUNCTION with ARGUMENTS, where it may call the program
+back.  RSP is the program's stack pointer: at a return address, or anywhere for an exception."
+  (%w-resume (list :invoke function arguments *w-frame* *w-block* rsp)))
+
+(defparameter +w-context-registers+ '#.(mapcar #'djos-constants:frame-offset '(:rax :rcx :rdx :rbx :rsp :rbp :rsi :rdi :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15))
+  "Where the kernel's frame has the 16 registers a CONTEXT keeps from its byte #x78, in their order.")
+
+(defun w-apply-context (context frame block)
+  "Set the thread's registers in FRAME and its x87/SSE state in BLOCK from CONTEXT, a CONTEXT's 1232 octets (D151)."
+  (loop for register in +w-context-registers+ for at from #x78 by 8 do (%frame-set frame register (u64 context at)))
+  (%frame-set frame #.(djos-constants:frame-offset :rip) (u64 context #xF8))
+  ;; RFLAGS: the bits a program may change, IF on
+  (%frame-set frame #.(djos-constants:frame-offset :rflags) (logior #x202 (logand (little-endian-u32 context #x44) #xDD5)))
+  (let ((image (- block #.djos-constants:+user-fxsave-bytes+)))
+    (loop for i from 0 below #.djos-constants:+user-fxsave-bytes+ by 4
+          do (%mem-set32 (+ image i) (little-endian-u32 context (+ #x100 i))))
+    (%mem-set32 (+ image 24) (logand (little-endian-u32 context #x34) #xFFFF))      ; MXCSR: a reserved bit would fault
+    (%mem-set32 (+ image 28) 0)))
+
+(defun %w-resume (message)
   "On the program's thread: passes MESSAGE to its Lisp thread (started the first time), waits for the
 answer and sets the frame for CALLBACK-ENTRY: a return (R10 = 0, RAX) or a callback (R10 = 1, RAX
-the function, RCX RDX R8 R9 its arguments)."
-  (let ((w (process/win32 process)))
-    (unless (win32/lisp-thread w)
-      (setf (win32/lisp-thread w)
-            (make-thread (lambda () (w-lisp-thread-loop w process)) :name "win32 calls")))
-    (w-post (win32/to-lisp w) message)
-    (let ((answer (catch '%w-stop (w-take (win32/to-program w) process))))
-      (flet ((set (register value) (%frame-set frame register (ldb (byte 64 0) value))))
-        (if (and answer (eq (first answer) :call))
-            (destructuring-bind (function a b c d) (rest answer)
-              (set #.(djos-constants:frame-offset :rax) function)
-              (set #.(djos-constants:frame-offset :rcx) a)
-              (set #.(djos-constants:frame-offset :rdx) b)
-              (set #.(djos-constants:frame-offset :r8) c)
-              (set #.(djos-constants:frame-offset :r9) d)
-              (set #.(djos-constants:frame-offset :r10) 1))
-            (progn (set #.(djos-constants:frame-offset :rax) (if answer (second answer) 0))
-                   (set #.(djos-constants:frame-offset :r10) 0))))
+the function, RCX RDX R8 R9 its arguments); or for the context the program goes on in (D151)."
+  (let ((w *w*) (process *w-process*) (thread *w-thread*) (frame *w-frame*))
+    (unless (w-thread/lisp-thread thread)
+      (setf (w-thread/lisp-thread thread)
+            (make-thread (lambda () (w-lisp-thread-loop w process thread)) :name "win32 calls")))
+    (w-post (w-thread/to-lisp thread) message)
+    (let ((answer (catch '%w-stop (w-take (w-thread/to-program thread)))))
+      (flet ((set-word (register value) (%frame-set frame register (ldb (byte 64 0) value))))
+        (case (first answer)
+          (:resume (w-apply-context (second answer) frame *w-block*))
+          (:call
+           (destructuring-bind (function a b c d rsp) (rest answer)
+             (set-word #.(djos-constants:frame-offset :rax) function)
+             (set-word #.(djos-constants:frame-offset :rcx) a)
+             (set-word #.(djos-constants:frame-offset :rdx) b)
+             (set-word #.(djos-constants:frame-offset :r8) c)
+             (set-word #.(djos-constants:frame-offset :r9) d)
+             (set-word #.(djos-constants:frame-offset :r10) 1)
+             (set-word #.(djos-constants:frame-offset :rsp) rsp)))
+          (:return
+           (set-word #.(djos-constants:frame-offset :rax) (second answer))
+           (set-word #.(djos-constants:frame-offset :r10) 0)
+           (set-word #.(djos-constants:frame-offset :rsp) (third answer))))
+        (when (member (first answer) '(:call :return))
+          (set-word #.(djos-constants:frame-offset :rip) (+ +w-system-base+ 2 (cdr (assoc :callback-entry +w-ring3-entries+))))))
       (%frame-set frame #.(djos-constants:frame-offset :vector) +process-frame-sigreturn+)
-      t)))
+      ;; no answer: the program, or this thread, has ended
+      (and answer t))))
 
 ;;; ---- ring-3 memory
 
 (defun w-read (address count)
   "Copy COUNT bytes from program ADDRESS into an octet vector, signalling an error if unreadable."
   (or (user-read (%w-space) address count)
-      (error "The program's memory at ~X is not readable." address)))
+      (error 'w-fault :address address :write nil)))
 
 (defun w-write (address octets &optional (start 0) (end (length octets)))
   "Copy OCTETS from START up to END to program ADDRESS, signalling an error if unwritable."
   (or (user-write (%w-space) address octets :start start :end end)
-      (error "The program's memory at ~X is not writable." address)))
+      (error 'w-fault :address address :write t)))
 
 (defun w-u32 (address)
   "Read an unsigned little-endian 32-bit word from program ADDRESS."

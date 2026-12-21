@@ -2685,11 +2685,9 @@ New code is in `clc-runtime/win32-console.lisp` (KERNEL32) and `win32-crt.lisp` 
 USER32 and SHELL32), declared with the macro `define-win32`.
 
 **Not yet.**
-- One thread: `CreateThread` fails with error 50.
-- No SEH and no C++ exceptions: `RaiseException` ends the program.
+- Threads, exceptions and sockets: D151 has since added them.
 - Only a child's three standard handles are inherited.
-- `longjmp` does not restore XMM6-XMM15.
-- No sockets, services, COM, Windows security or registry listing; the console's cursor position is not known.
+- No services, COM, Windows security or registry listing; the console's cursor position is not known.
 - `runtime-forms`, the single-unit runtime of the ANSI harness, leaves the two new files out: with them it
   has more than the 65535 relocations a COFF section can count.
 
@@ -2697,5 +2695,46 @@ USER32 and SHELL32), declared with the macro `define-win32`.
 - *Refuse a program with a missing import, as D122 did.* `cmd.exe` imports `GetFileSecurityW` and never
   calls it in ordinary use.
 - *Return zero from missing functions.* The program would go on with wrong results.
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D151. Threads, exceptions and sockets of Win32 programs (D150, D123, D87, D44)
+**Problem.** A program that D150 runs had one thread, ended at its first exception, and had no sockets. Most
+C++ programs, and many Rust ones, need at least one of these.
+
+**Decision.**
+- *Threads.* A Windows thread is a ring-3 thread of the process with a TEB, a stack and thread-local storage of
+  its own. Lisp does one call of a program at a time, under the program's lock; whatever may wait lets the lock
+  go. A thread's `:callback` functions run on a Lisp thread of its own, made at the first such call.
+- *Waiting.* Everything that waits (`WaitForSingleObject`, `WaitForMultipleObjects`, critical sections, slim locks, condition variables,
+  `WaitOnAddress`, `InitOnce`, pipes, sockets) goes through `w-wait-until`, a predicate looked at again when something
+  is changed, on the thread's wake word. So Ctrl-C and `ExitProcess` end any of them.
+- *Exceptions.* A processor exception, or `RaiseException`, becomes an `EXCEPTION_RECORD` and a `CONTEXT` on the program's
+  stack. Vectored handlers come first, then a walk of the frames by the image's own unwind data (`.pdata`, `.xdata`). The language handlers
+  are the program's: C++'s are in its runtime (`__CxxFrameHandler3`, `4`). DJOS supplies `__C_specific_handler`,
+  `RtlUnwindEx`, `RtlVirtualUnwind`, `setjmp` and `longjmp`, which unwinds and restores XMM6-XMM15.
+- An exception nobody handles goes to `SetUnhandledExceptionFilter`'s filter, then ends the program with the
+  exception's code as its exit code. A line says where it happened.
+- *Sockets.* The machine's own addresses are served between the programs' sockets, with or without a network.
+  Other addresses go through net.lisp, whose `tcp-connect` is split so that a socket can connect without
+  blocking (`tcp-connect-start`) and end one direction (`tcp-finish`).
+- *DLLs.* `vcruntime140.dll` and `msvcp140.dll` beside a program are loaded as its own, and Microsoft's code in them does C++
+  exceptions. DJOS does not supply them: a program linked with `/MD` needs them copied beside it.
+
+New code is in `clc-runtime/win32-threads.lisp`, `win32-exceptions.lisp` and `win32-sockets.lisp`, the last
+Win32 module. The programs that test it are in `clc-tests/win32/`, built by its `build.bat`.
+
+**Not yet.**
+- Overlapped I/O and completion ports: `WSASend` and `WSARecv` with an `OVERLAPPED` fail with error 10045. Programs built on them
+  (most asynchronous network libraries) do not run.
+- The thread pool's timers and waits, asynchronous procedure calls, a timer's completion routine, fibers, and `RtlInstallFunctionTableCallback`.
+- Threads' priorities and affinities are accepted and have no effect.
+- No TLS: `schannel` and the certificate functions are missing.
+- The names of events, mutexes and semaphores are ignored: each `Create` call makes a new object.
+
+**Alternatives.**
+- *Let several calls of a program run in Lisp at once.* Every table a program's threads share would need a lock
+  of its own. Calls are short, and those that wait let the lock go.
+- *C++ exceptions in Lisp.* Their tables differ by compiler version, and the program or its DLL already has the code.
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.

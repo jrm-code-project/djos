@@ -14,6 +14,7 @@
     "cffi-elf" "cffi-linux" "cffi" "zlib"
     "nt" "win32" "win32-files" "win32-printf" "win32-libc" "win32-functions" "win32-run" "win32-gui"
     "win32-console" "win32-crt"
+    "win32-threads" "win32-exceptions" "win32-sockets"
     "sb-thread" "sb-concurrency" "sb-ext")
   "The runtime's files (clc-runtime/NAME.lisp) in load order.")
 

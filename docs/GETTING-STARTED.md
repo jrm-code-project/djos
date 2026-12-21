@@ -509,8 +509,13 @@ CL-USER> (with-output-to-string (s)
 - `:arguments` may be one string, which is the rest of the command line as it is. `cmd.exe /c` needs that
   when the command has quotes: `:arguments "/c type a.txt | find \"two\""`.
 - A program that calls a Windows function DJOS lacks ends with a message that names it.
-- Threads, C++ and structured exceptions, and sockets are missing, so many larger programs do not run.
-  Give programs with a thread option one thread (`rg -j1`). DECISIONS.md D122 and D150 have the details.
+- Threads, structured and C++ exceptions, and sockets work. Sockets reach other machines once `(network-start)`
+  has run; programs on DJOS can always connect to each other on `127.0.0.1`.
+- A C++ program that says it needs `vcruntime140.dll` or `msvcp140.dll` was linked with Microsoft's library
+  as DLLs. Copy them from a Windows machine's `C:\Windows\System32` into the program's directory (with
+  `vcruntime140_1.dll`).
+- Overlapped I/O, completion ports and Windows' TLS are missing, so most programs built on asynchronous
+  network libraries do not run. DECISIONS.md D122, D150 and D151 have the details.
 
 ### 4.7 Persistent segments (single-level store)
 

@@ -1,2 +1,5 @@
 *.lisp text eol=lf
 *.asd text eol=lf
+*.cpp text eol=lf
+*.bat text eol=crlf
+*.exe binary

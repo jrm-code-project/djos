@@ -87,7 +87,7 @@ code."
           (if (logtest characteristics #x80000000) 2 0)
           (if (logtest characteristics #x20000000) 5 0)))
 
-(defconstant +w-missing-stubs+ #xC000 "The system image's offset of the stubs of missing imports (D150).")
+(defconstant +w-missing-stubs+ #x12000 "The system image's offset of the stubs of missing imports, past its data page (D150, D151).")
 (defconstant +w-missing-limit+ 512 "The stubs of missing imports a program can have (D150).")
 
 (defun w-write-code (process address octets)
@@ -110,6 +110,20 @@ calls."
     (w-write-code process address (coerce (w-stub-bytes (+ +w-missing-index+ k) :int) '(vector (unsigned-byte 8))))
     address))
 
+(defun w-own-runtime? (w path name)
+  "Whether the DLL NAME that the image at PATH wants is Microsoft's VCRUNTIME, not loaded yet, whose file is
+there: it is better than the few functions of it that UCRTBASE stands in for, having the C++ exceptions (D151)."
+  (let ((*w* w))
+    (and (string-prefix? "vcruntime" (string-downcase name))
+         (not (find (string-downcase name) (win32/modules w) :key #'w-module/name :test #'string=))
+         (or (w-find-file (concatenate 'string (subseq path 0 (1+ (position #\\ path :from-end t))) name))
+             (w-find-file (concatenate 'string "C:\\Windows\\System32\\" name))))))
+
+(defun w-add-mapping (process start end protection)
+  "Record a mapping of PROCESS, whose other threads may change the list too (D151)."
+  (call-with-mutex (process/memory-lock process)
+                   (lambda () (setf (process/maps process) (cons (make-vma start end protection) (process/maps process))))))
+
 (defun w-load-module (process w name path key)
   "Loads the PE image in the file KEY (Windows path PATH), or the octets KEY, into PROCESS, its DLLs
 first; returns its W-MODULE."
@@ -120,11 +134,10 @@ first; returns its W-MODULE."
              (size (little-endian-u32 image (+ pe 24 56)))
              (dll (logtest (u16 image (+ pe 22)) #x2000))
              (base (let ((b preferred))
-                     (loop while (some (lambda (m) (and (not (w-module/system m))
-                                                        (< b (+ (w-module/base m) (w-module/size m)))
-                                                        (< (w-module/base m) (+ b size))))
-                                       (win32/modules w))
+                     (loop while (some (lambda (claim) (and (< b (cdr claim)) (< (car claim) (+ b size)))) (win32/claims w))
                            do (setq b (+ b #x10000000)))
+                     ;; claimed now: the DLLs it needs load before it is one of the modules
+                     (push (cons b (+ b size)) (win32/claims w))
                      b))
              (module (make-w-module (string-downcase name) path base size))
              (missing '()))
@@ -138,7 +151,7 @@ first; returns its W-MODULE."
             (loop for d from rva by 20
                   until (= (little-endian-u32 image (+ d 12)) 0)
                   do (let* ((dll-name (w-cstring-in image (little-endian-u32 image (+ d 12))))
-                            (target (or (let ((*w* w)) (w-module-named dll-name))
+                            (target (or (and (not (w-own-runtime? w path dll-name)) (let ((*w* w)) (w-module-named dll-name)))
                                         (let* ((dir (subseq path 0 (1+ (position #\\ path :from-end t))))
                                                (dll-path (concatenate 'string dir dll-name))
                                                (dll-key (let ((*w* w))
@@ -184,8 +197,7 @@ first; returns its W-MODULE."
             (error "No memory left for ~A." path))
           (w-write base image)
           (protect-pages space base (+ base (page-up (little-endian-u32 image (+ pe 24 60)))) 1)
-          (setf (process/maps process)
-                (cons (make-vma base (+ base (page-up (little-endian-u32 image (+ pe 24 60)))) 1) (process/maps process)))
+          (w-add-mapping process base (+ base (page-up (little-endian-u32 image (+ pe 24 60)))) 1)
           (let ((table (+ pe 24 (u16 image (+ pe 20)))))
             (dotimes (k (u16 image (+ pe 6)))
               (let* ((s (+ table (* 40 k)))
@@ -194,7 +206,7 @@ first; returns its W-MODULE."
                      (protection (w-section-protection (little-endian-u32 image (+ s 36)))))
                 (when (> end start)
                   (protect-pages space start end protection)
-                  (setf (process/maps process) (cons (make-vma start end protection) (process/maps process))))))))
+                  (w-add-mapping process start end protection))))))
         (setf (win32/modules w) (append (win32/modules w) (list module)))
         module))))
 
@@ -205,7 +217,7 @@ first; returns its W-MODULE."
 memory runs out."
   (let ((space (process/space process)))
     (unless (map-user-range space start end) (error "No memory left for the program."))
-    (setf (process/maps process) (cons (make-vma start end protection) (process/maps process)))))
+    (w-add-mapping process start end protection)))
 
 (defun w-quote-argument (s)
   "S as an argument on the command line: in double quotes if it is empty or has a space, a tab or a quote,
@@ -256,25 +268,47 @@ quoting, and 2N+1 are N and a quote; two quotes inside quotes are one."
 
 (defconstant +w-tls-slots+ 64 "The TLS blocks a program's images can have, those loaded later included.")
 
-(defun w-install-tls (w module index)
-  "Makes the thread's TLS block of MODULE, a copy of its template, the INDEXth of the program W's array,
+(defun w-install-tls (thread module index)
+  "Makes THREAD's TLS block of MODULE, a copy of its template, the INDEXth of the thread's array,
 and writes the index where the image says."
   (when (>= index +w-tls-slots+) (error "Too many modules with thread-local storage."))
   (destructuring-bind (start end index-address zero-fill) (w-module/tls module)
     (let ((block (w-allocate (+ (- end start) zero-fill 16) t)))
       (when (> end start) (w-write block (w-read start (- end start))))
-      (w-put-u64 (+ (win32/tls-array w) (* 8 index)) block)
+      (push block (w-thread/tls-blocks thread))
+      (w-put-u64 (+ (w-thread/tls-array thread) (* 8 index)) block)
       (unless (= index-address 0) (w-put-u32 index-address index)))))
 
-(defun w-prepare (process w exe-path exe-key files)
+(defun w-fill-teb (thread stack-top stack-bytes pid tid)
+  "Write THREAD's TEB (NT_TIB, ClientId, TLS array, PEB), the rest of its pages zero (D151)."
+  (let ((teb (make-array +w-teb-bytes+ :element-type '(unsigned-byte 8) :initial-element 0)) (address (w-thread/teb thread)))
+    (loop for (at word) in (list (list #x08 stack-top) (list #x10 (- stack-top stack-bytes)) (list #x30 address)
+                                 (list #x40 pid) (list #x48 tid) (list #x58 (w-thread/tls-array thread)) (list #x60 +w-peb+)
+                                 (list #x1478 (- stack-top stack-bytes))) ; DeallocationStack
+          do (put-u64 teb at word))
+    (w-write address teb)))
+
+(defun w-notifications (w reason)
+  "The calls (function base reason 0) that tell the modules of W of the process (REASON 1) or a thread (2)
+starting, dependencies first, or ending (0 and 3), dependencies last: their TLS callbacks and DllMains (D151)."
+  (let ((calls (loop for m in (win32/modules w)
+                     unless (w-module/system m)
+                       append (append (mapcar (lambda (c) (list c (w-module/base m) reason 0)) (w-module/callbacks m))
+                                      (when (and (w-module/dll m) (/= (w-module/entry m) 0))
+                                        (list (list (w-module/entry m) (w-module/base m) reason 0)))))))
+    (if (member reason '(0 3)) (reverse calls) calls)))
+
+(defun w-prepare (process w thread exe-path exe-key files)
   "Lays out PROCESS's address space for the program EXE-KEY, a file's key or octets: the system image, its
-images, the TEB, PEB, TLS, heap, stack and start table.  FILES are its standard W-FILEs or NIL (D150).
+images, THREAD's TEB, the PEB, TLS, heap, stack and start table.  FILES are its standard W-FILEs or NIL (D150).
 Returns the first RIP and RSP."
-  (let ((*w* w) (*w-process* process) (*demand-process* process))
+  (let ((*w* w) (*w-process* process) (*w-thread* thread) (*demand-process* process))
     (setf (win32/modules w) (w-system-modules))
     ;; the system image: the ring-3 code and the stubs, read and execute; the data page
     (let ((code (make-array #x10000 :element-type '(unsigned-byte 8) :initial-element #xCC)))
+      (when (> (* 32 (length *w-functions*)) #xF000) (error "Too many system functions for their stubs."))
       (replace code +w-ring3-code+)
+      (replace code (w-ring3-unwind-octets) :start1 +w-ring3-functions+)
       (dotimes (index (length *w-functions*))
         (let ((kind (third (aref *w-functions* index))))
           (unless (member kind '(:code :data))
@@ -283,6 +317,7 @@ Returns the first RIP and RSP."
       (w-write +w-system-base+ code)
       (protect-pages (process/space process) +w-system-base+ (+ +w-system-base+ #x10000) 5))
     (w-map process +w-data+ (+ +w-data+ #x1000) 3)
+    (w-map process (+ +w-system-base+ +w-missing-stubs+) (+ +w-system-base+ +w-missing-stubs+ (* 32 +w-missing-limit+)) 5)
     (w-map process +w-teb+ (+ +w-peb+ #x1000) 3)
     ;; the heap and the stack: pages filled on first touch
     (setf (process/maps process)
@@ -301,33 +336,21 @@ Returns the first RIP and RSP."
     (let* ((exe (w-load-module process w (subseq exe-path (1+ (position #\\ exe-path :from-end t))) exe-path exe-key))
            (images (remove-if #'w-module/system (win32/modules w)))
            (with-tls (remove-if-not #'w-module/tls images))
-           (tls-array (setf (win32/tls-array w) (w-allocate (* 8 +w-tls-slots+) t)))
-           (table (list (list 0 (w-module/entry exe) +w-peb+ (w-system-address
-                                                                 (position "ExitProcess" *w-functions* :key #'second :test #'string=))))))
+           (table (list (list 0 (w-module/entry exe) +w-peb+ (w-function-address "ExitProcess")))))
+      (setf (w-thread/tls-array thread) (w-allocate (* 8 +w-tls-slots+) t)
+            (w-thread/id thread) (process/pid process))
       ;; TLS: each image's block, its index written where the image says
       (loop for m in with-tls for index from 0
-            do (w-install-tls w m index))
+            do (w-install-tls thread m index))
       ;; the start table: the DLLs (dependencies first), then the program's own TLS callbacks
-      (dolist (m (reverse images))
-        (let ((entries (append (mapcar (lambda (c) (list c (w-module/base m) 1 0)) (w-module/callbacks m))
-                               (when (and (w-module/dll m) (/= (w-module/entry m) 0))
-                                 (list (list (w-module/entry m) (w-module/base m) 1 0))))))
-          (setq table (append entries table))))
+      (setq table (append (w-notifications w 1) table))
       (let ((b (make-array (* 32 (length table)) :element-type '(unsigned-byte 8) :initial-element 0)))
         (when (> (length b) #x400) (error "Too many modules to start."))
         (loop for entry in table for k from 0
               do (loop for word in entry for j from 0 do (put-u64 b (+ (* 32 k) (* 8 j)) word)))
         (w-write +w-data+ b))
-      ;; the TEB (NT_TIB, ClientId, TLS array, PEB) and the PEB (ImageBaseAddress)
-      (let ((teb (make-array #x100 :element-type '(unsigned-byte 8) :initial-element 0)))
-        (put-u64 teb #x08 +stack-top+)
-        (put-u64 teb #x10 (- +stack-top+ +stack-bytes+))
-        (put-u64 teb #x30 +w-teb+)
-        (put-u64 teb #x40 (process/pid process))
-        (put-u64 teb #x48 (process/pid process))
-        (put-u64 teb #x58 tls-array)
-        (put-u64 teb #x60 +w-peb+)
-        (w-write +w-teb+ teb))
+      ;; the TEB, and the PEB (ImageBaseAddress)
+      (w-fill-teb thread +stack-top+ +stack-bytes+ (process/pid process) (process/pid process))
       (w-put-u64 (+ +w-peb+ #x10) (w-module/base exe))
       (w-put-u64 (+ +w-peb+ #x30) +w-heap-base+)          ; ProcessHeap
       ;; ProcessParameters, in the PEB's page: Microsoft's CRT reads its Flags at exit (D150)
@@ -390,6 +413,7 @@ it.  FILES are the W-FILEs of its stdin, stdout and stderr, NIL for the console'
          (space (address-space-create)))
     (when (eql space 0) (error "No memory left for an address space."))
     (let* ((thread (build-thread program nil))
+           (w-thread (make-w-thread +w-teb+))
            (process (make-process space program thread output error-output))
            (started nil))
       (unwind-protect
@@ -398,9 +422,12 @@ it.  FILES are the W-FILEs of its stdin, stdout and stderr, NIL for the console'
                    (process/pid process) pid (process/pgid process) pid (process/sid process) pid)
              (funcall receiver process)
              (multiple-value-bind (start rsp)
-                 (w-prepare process w (w-windows-path (let ((*w* w)) (w-drive-path program))) (or image exe-key) files)
+                 (w-prepare process w w-thread (w-windows-path (let ((*w* w)) (w-drive-path program))) (or image exe-key) files)
                (let ((task (make-task process thread pid)))
-                 (setf (process/tasks process) (list task))
+                 (setf (process/tasks process) (list task)
+                       (process-task/win32 task) w-thread
+                       (w-thread/task w-thread) task
+                       (win32/threads w) (list w-thread))
                  (call-with-mutex *process-lock* (lambda () (push (cons thread task) *processes*)))
                  (let ((block (%thread-create-any nil thread space start rsp +w-teb+ nil)))
                    (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))

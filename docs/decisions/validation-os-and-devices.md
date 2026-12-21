@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Threads, exceptions and sockets of Win32 programs (D151, 2026-12-21). The test programs, in
+  `clc-tests/win32/`, are built by Microsoft's C++ compiler, and their expected output is what they print on Windows 11.
+  CLC-QEMU `win32-threads`, on four processors: `threads.exe` three times, `ending.exe` (it exits, or is interrupted,
+  while six threads spin, wait, fault and map memory; no thread, port or frame is left) and `rg -j4`. `win32-exceptions`: SEH, C++ exceptions,
+  `longjmp`, and the four ways a program ends by one. `win32-c++-library`: the same programs on
+  Microsoft's own `vcruntime140.dll` and `msvcp140.dll`, and C++ streams. `win32-sockets`: the checks of a program with
+  itself, without a network. `win32-network`: a client of a server on the host, and a server the host connects to.
 - Windows console programs as subprograms (D150, 2026-12-21). CLC-QEMU `win32-subprograms`: `run-program`
   runs a program that the guest's `tcc.exe` compiled. It reads stdin with `fgets` and `scanf`, uses
   `longjmp` and `atexit`, starts itself with `_spawnv` and with `CreateProcess` over two pipes, returns 9,

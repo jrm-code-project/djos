@@ -815,7 +815,7 @@ one otherwise."
       (when (or (process/exit-code process) (process/signal process)
                 (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
         (return 0))
-      (sleep 1/100))))
+      (w-unlocked (lambda () (sleep 1/100))))))
 
 (defun w-dispatch-message ()
   "Route a MSG to its timer callback or window procedure, clearing pending paint state after
@@ -1177,7 +1177,6 @@ storage. Return zero on failure."
     ("ucrtbase.dll" "_set_app_type" :int w-zero)
     ("ucrtbase.dll" "_strdup" :int w-strdup)
     ("ucrtbase.dll" "_time64" :int w-time)
-    ("ucrtbase.dll" "exit" :callback w-exit-running-functions)
     ("ucrtbase.dll" "free" :int w-free-call)
     ("ucrtbase.dll" "malloc" :int w-malloc)
     ("ucrtbase.dll" "calloc" :int w-calloc)

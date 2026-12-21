@@ -91,7 +91,8 @@
   (futex nil)                           ; the address it waits on in futex
   (woken nil)                           ; true once a FUTEX_WAKE chose it
   (exited nil)                          ; true once it called exit
-  (saved-mask nil))                     ; the mask rt_sigsuspend replaced, for the handler's frame (D89)
+  (saved-mask nil)                      ; the mask rt_sigsuspend replaced, for the handler's frame (D89)
+  (win32 nil))                          ; a Win32 program's thread: its W-THREAD (D151)
 
 (defun task-of-thread (thread)
   "Look up THREAD in the process registry, returning its ring-3 task or NIL."

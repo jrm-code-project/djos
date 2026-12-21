@@ -125,7 +125,7 @@ a full buffer."
 (defun w-strerror ()
   "Write a description of the supplied errno to the CRT's shared error buffer and return its
 address."
-  (let ((a (+ +w-data+ +w-strerror+)))
+  (let ((a (+ (w-thread/teb *w-thread*) +w-thread-strerror+)))
     (w-put-cstring a (w-octets (case (w-int 0) (2 "No such file or directory") (9 "Bad file descriptor")
                                    (12 "Not enough space") (13 "Permission denied") (22 "Invalid argument")
                                    (t (format nil "Unknown error ~D" (w-int 0))))))
@@ -143,11 +143,15 @@ address."
     (unless (eql (%w-arg 0) 0) (w-put-u64 (%w-arg 0) now))
     now))
 
+(defun w-tm-address ()
+  "Where the C runtime keeps the running thread's struct tm (D151)."
+  (+ (w-thread/teb *w-thread*) +w-thread-tm+))
+
 (defun w-localtime ()
   "Decode the pointed-to Unix time, or now for NULL, into the shared struct tm using UTC and return
 its address."
   (let ((time (if (eql (%w-arg 0) 0) (w-unix-time) (w-u64 (%w-arg 0))))
-        (a (+ +w-data+ +w-tm+)))
+        (a (w-tm-address)))
     (multiple-value-bind (second minute hour date month year day) (decode-universal-time (+ time 2208988800) 0)
       (let ((b (make-array 36 :element-type '(unsigned-byte 8) :initial-element 0))
             (yday (- (floor (- (+ time 2208988800) (encode-universal-time 0 0 0 1 1 year 0)) 86400) 0)))
@@ -166,18 +170,6 @@ its address."
   "End the current Windows process with the low 32 bits of CODE as its exit status."
   (process-end *w-process* (ldb (byte 32 0) code) nil)
   0)
-
-(defun w-exit ()
-  "Flush buffered files and end the current process with the CRT exit status."
-  (w-close-all) (w-exit-with (w-int 0)))
-
-(defun w-exit-running-functions ()
-  "The CRT's exit (D150): calls the functions atexit registered, the last first, then ends the program."
-  (let ((code (w-int 0)))
-    (do () ((null (win32/exit-functions *w*)))
-      (%w-call-back (pop (win32/exit-functions *w*))))
-    (w-close-all)
-    (w-exit-with code)))
 
 (defun w-at-exit ()
   "Register the first argument, a function's address, to be called at exit; zero for success (D150)."
@@ -258,7 +250,7 @@ if absent."
 
 (defun w-errno-address ()
   "Return the program address of the CRT's errno cell."
-  (+ +w-data+ +w-errno+))
+  (+ (w-thread/teb *w-thread*) +w-thread-errno+))
 (defun w-iob ()
   "Return the base address of the CRT array of standard FILE objects."
   (+ +w-data+ +w-iob+))

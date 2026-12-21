@@ -68,7 +68,7 @@ not in what one of a name does.  KERNEL32 stands for KERNELBASE, which has some 
     (if (eql name 0)
         (w-module/base (w-exe))
         (let ((m (w-module-named (w-string name))))
-          (if m (w-module/base m) (progn (setf (win32/last-error *w*) 126) 0))))))
+          (if m (w-module/base m) (progn (setf (w-thread/last-error *w-thread*) 126) 0))))))
 
 (defun w-get-module-file-name ()
   "Copy a module's narrow path into the caller's buffer, reporting error 122 and the buffer size on
@@ -81,21 +81,21 @@ truncation."
         (let ((path (w-octets (w-module/path m))))
           (if (< (length path) size)
               (progn (w-put-cstring (%w-arg 1) path) (length path))
-              (progn (w-put-cstring (%w-arg 1) (subseq path 0 (1- size))) (setf (win32/last-error *w*) 122) size))))))
+              (progn (w-put-cstring (%w-arg 1) (subseq path 0 (1- size))) (setf (w-thread/last-error *w-thread*) 122) size))))))
 
 (defun w-get-proc-address ()
   "Resolve an export by name or ordinal, setting error 127 and returning zero if it cannot be
 found."
   (let* ((m (w-module-at (%w-arg 0))) (name (%w-arg 1)))
     (or (and m (w-export m (if (< name #x10000) name (w-string name))))
-        (progn (setf (win32/last-error *w*) 127) 0))))
+        (progn (setf (w-thread/last-error *w-thread*) 127) 0))))
 
 (defun w-get-last-error ()
-  "Return the current program's saved Win32 error code, the TEB's."
-  (w-u32 (+ +w-teb+ #x68)))
+  "Return the running thread's saved Win32 error code, the TEB's."
+  (w-u32 (+ (w-thread/teb *w-thread*) #x68)))
 (defun w-set-last-error ()
   "Replace the saved Win32 error code with the caller's unsigned 32-bit value."
-  (setf (win32/last-error *w*) (w-uint 0)) 0)
+  (setf (w-thread/last-error *w-thread*) (w-uint 0)) 0)
 (defun w-current-process ()
   "Return the all-ones pseudo-handle for the current Windows process."
   #xFFFFFFFFFFFFFFFF)
@@ -127,30 +127,12 @@ found."
 the program (D150)."
   (let ((milliseconds (w-uint 0)))
     (if (= milliseconds 0)
-        (thread-yield)
-        (task-wait *w-block* (if (= milliseconds #xFFFFFFFF) nil (deadline-after (* milliseconds 1000000)))
-                   (lambda () nil)))
+        (w-unlocked #'thread-yield)
+        (w-wait-until (lambda () nil) (if (= milliseconds #xFFFFFFFF) nil milliseconds)))
     0))
-(defun w-terminate-process ()
-  "Flush the current program's files and terminate it with the supplied exit code, ignoring the
-process handle."
-  (w-close-all) (w-exit-with (w-uint 1)) 1)
 (defun w-set-unhandled-exception-filter ()
   "Replace the program's unhandled-exception filter and return its previous address."
   (prog1 (win32/filter *w*) (setf (win32/filter *w*) (%w-arg 0))))
-
-(defun w-tls-alloc ()
-  "Append a zero-initialized TLS slot to the program's vector and return its index."
-  (vector-push-extend 0 (win32/tls-values *w*))
-  (1- (length (win32/tls-values *w*))))
-(defun w-tls-get-value ()
-  "Read the requested TLS slot, returning zero for an out-of-range index."
-  (let ((v (win32/tls-values *w*)) (i (w-uint 0)))
-    (if (< i (length v)) (aref v i) 0)))
-(defun w-tls-set-value ()
-  "Store a word in an existing TLS slot and return one, or zero for an invalid index."
-  (let ((v (win32/tls-values *w*)) (i (w-uint 0)))
-    (if (< i (length v)) (progn (setf (aref v i) (%w-arg 1)) 1) 0)))
 
 (defun w-protection (page-protection)
   "A mapping's protection bits (read 1, write 2, execute 4) for a PAGE_ constant."
@@ -209,15 +191,9 @@ NUL."
 ;;; ---- the function table
 
 (defparameter +w-functions+
-  '(("kernel32.dll" "DeleteCriticalSection" :int w-zero)
-    ("kernel32.dll" "EnterCriticalSection" :int w-zero)
-    ("kernel32.dll" "InitializeCriticalSection" :int w-zero)
-    ("kernel32.dll" "LeaveCriticalSection" :int w-zero)
-    ("kernel32.dll" "ExitProcess" :int w-exit)
-    ("kernel32.dll" "FreeLibrary" :int w-one)
+  '(("kernel32.dll" "FreeLibrary" :int w-one)
     ("kernel32.dll" "GetCurrentProcess" :int w-current-process)
     ("kernel32.dll" "GetCurrentProcessId" :int w-pid)
-    ("kernel32.dll" "GetCurrentThreadId" :int w-pid)
     ("kernel32.dll" "GetLastError" :int w-get-last-error)
     ("kernel32.dll" "SetLastError" :int w-set-last-error)
     ("kernel32.dll" "GetModuleFileNameA" :int w-get-module-file-name)
@@ -229,18 +205,8 @@ NUL."
     ("kernel32.dll" "GetTickCount" :int w-get-tick-count)
     ("kernel32.dll" "QueryPerformanceCounter" :int w-query-performance-counter)
     ("kernel32.dll" "QueryPerformanceFrequency" :int w-query-performance-frequency)
-    ("kernel32.dll" "RtlAddFunctionTable" :int w-one)
-    ("kernel32.dll" "RtlDeleteFunctionTable" :int w-one)
-    ("kernel32.dll" "RtlCaptureContext" :int w-zero)
-    ("kernel32.dll" "RtlLookupFunctionEntry" :int w-zero)
-    ("kernel32.dll" "RtlVirtualUnwind" :int w-zero)
     ("kernel32.dll" "SetUnhandledExceptionFilter" :int w-set-unhandled-exception-filter)
-    ("kernel32.dll" "UnhandledExceptionFilter" :int w-zero)
     ("kernel32.dll" "Sleep" :int w-sleep)
-    ("kernel32.dll" "TerminateProcess" :int w-terminate-process)
-    ("kernel32.dll" "TlsAlloc" :int w-tls-alloc)
-    ("kernel32.dll" "TlsGetValue" :int w-tls-get-value)
-    ("kernel32.dll" "TlsSetValue" :int w-tls-set-value)
     ("kernel32.dll" "VirtualProtect" :int w-virtual-protect)
     ("kernel32.dll" "VirtualQuery" :int w-virtual-query)
     ("user32.dll" "MessageBoxA" :int w-message-box)
@@ -267,8 +233,6 @@ NUL."
     ("msvcrt.dll" "_lock" :int w-zero)
     ("msvcrt.dll" "_unlock" :int w-zero)
     ("msvcrt.dll" "_errno" :int w-errno-address)
-    ("msvcrt.dll" "exit" :callback w-exit-running-functions)
-    ("msvcrt.dll" "_exit" :int w-exit)
     ("msvcrt.dll" "abort" :int w-abort)
     ("msvcrt.dll" "signal" :int w-zero)
     ("msvcrt.dll" "raise" :int w-abort)
@@ -382,8 +346,20 @@ KIND."
       (:data (+ +w-data+ function))
       (t (+ +w-stubs+ (* 32 index))))))
 
+(defparameter +w-socket-ordinals+
+  '((1 . "accept") (2 . "bind") (3 . "closesocket") (4 . "connect") (5 . "getpeername") (6 . "getsockname") (7 . "getsockopt")
+    (8 . "htonl") (9 . "htons") (10 . "ioctlsocket") (11 . "inet_addr") (12 . "inet_ntoa") (13 . "listen") (14 . "ntohl") (15 . "ntohs")
+    (16 . "recv") (17 . "recvfrom") (18 . "select") (19 . "send") (20 . "sendto") (21 . "setsockopt") (22 . "shutdown") (23 . "socket")
+    (52 . "gethostbyname") (55 . "getservbyname") (57 . "gethostname") (111 . "WSAGetLastError") (112 . "WSASetLastError")
+    (115 . "WSAStartup") (116 . "WSACleanup") (151 . "__WSAFDIsSet"))
+  "WS2_32's exports that programs import by number (D151).")
+
+(defun w-function-address (name)
+  "The address of the system function NAME, for the tables of calls DJOS makes (W-WRITE-TABLE)."
+  (w-system-address (position name *w-functions* :key #'second :test #'string= :from-end t)))
+
 (defun w-system-modules ()
-  "Modules for this file's DLLs, their exports their functions' addresses."
+  "Modules for this file's DLLs, their exports their functions' addresses; WS2_32's have numbers too."
   (let ((modules '()) (k 0))
     (dotimes (index (length *w-functions*))
       (let ((dll (first (aref *w-functions* index))))
@@ -393,6 +369,9 @@ KIND."
                        (setf (w-module/system m) t (w-module/dll m) t)
                        (push m modules)
                        m))))
-          (setf (gethash (second (aref *w-functions* index)) (w-module/exports m)) (w-system-address index)))))
+          (setf (gethash (second (aref *w-functions* index)) (w-module/exports m)) (w-system-address index))
+          (let ((ordinal (and (string= dll "ws2_32.dll")
+                              (rassoc (second (aref *w-functions* index)) +w-socket-ordinals+ :test #'string=))))
+            (when ordinal (setf (gethash (car ordinal) (w-module/ordinals m)) (w-system-address index)))))))
     (nreverse modules)))
 

@@ -21,7 +21,7 @@ characters below 256 (an initrd's file) is those bytes, not their UTF-8."
 
 (defun w-errno (n)
   "Store N in the program's CRT errno cell and return N."
-  (w-put-u32 (+ +w-data+ +w-errno+) n) n)
+  (w-put-u32 (w-errno-address) n) n)
 
 (defun w-text-octets (octets)
   "OCTETS with each CR LF as LF, as the CRT reads a text file (D150)."
@@ -79,13 +79,15 @@ flag."
   "Write OCTETS as characters to the associated output or error stream and force output under the
 output lock; to the console as they are when it is the program's terminal (D150)."
   (when (process/terminal *w-process*)
-    (call-with-masked-mutex *output-lock* (lambda () (dotimes (i (length octets)) (console-output-byte (aref octets i)))))
+    (w-unlocked
+     (lambda ()
+       (call-with-masked-mutex *output-lock* (lambda () (dotimes (i (length octets)) (console-output-byte (aref octets i)))))))
     (return-from w-console-write nil))
   (let ((stream (if (eq (w-file/console file) :error)
                     (process/error-output *w-process*)
                     (process/output *w-process*)))
         (text (map 'string #'code-char octets)))
-    (call-with-masked-mutex *output-lock* (lambda () (write-string text stream) (force-output stream)))))
+    (w-unlocked (lambda () (call-with-masked-mutex *output-lock* (lambda () (write-string text stream) (force-output stream)))))))
 
 (defun w-file-write (file octets)
   "Writes OCTETS at FILE's position; returns their count, or -1."
@@ -107,14 +109,17 @@ output lock; to the console as they are when it is the program's terminal (D150)
              (setf (w-file/position file) end (w-file/dirty file) t)
              (length octets)))))
 
+(defun w-pipe-wait (pipe test)
+  "PIPE-WAIT for the running thread, without the program's lock (D151)."
+  (w-unlocked (lambda () (pipe-wait pipe (w-thread/task *w-thread*) test))))
+
 (defun w-pipe-read (file count)
   "Up to COUNT octets of the pipe FILE reads, waiting for some; NIL at the end or when interrupted (D150)."
   (let ((pipe (w-file/data file)))
     (do () (nil)
       (multiple-value-bind (bytes end) (pipe-take pipe count)
         (when bytes (return bytes))
-        (when (or end (eq (pipe-wait pipe (first (process/tasks *w-process*))
-                                     (lambda () (or (> (pipe/count pipe) 0) (= (pipe/writers pipe) 0))))
+        (when (or end (eq (w-pipe-wait pipe (lambda () (or (> (pipe/count pipe) 0) (= (pipe/writers pipe) 0))))
                           :interrupted))
           (setf (w-file/eof file) t)
           (return nil))))))
@@ -128,8 +133,7 @@ left (D150)."
         (when (null n) (return -1))
         (incf done n)
         (when (and (< done (length octets))
-                   (eq (pipe-wait pipe (first (process/tasks *w-process*))
-                                  (lambda () (or (< (pipe/count pipe) 65536) (= (pipe/readers pipe) 0))))
+                   (eq (w-pipe-wait pipe (lambda () (or (< (pipe/count pipe) 65536) (= (pipe/readers pipe) 0))))
                        :interrupted))
           (return -1))))))
 
@@ -158,8 +162,8 @@ left (D150)."
 it reads raw, or the next line of the program's input stream.  NIL at the end or when interrupted."
   (let* ((process *w-process*) (terminal (process/terminal process))
          (octets (cond ((not (eq (w-file/console file) :input)) nil)
-                       ((null terminal) (process-input-octets process 65536))
-                       (t (let ((r (tty-read-octets process (first (process/tasks process)) terminal 65536 nil)))
+                       ((null terminal) (w-unlocked (lambda () (process-input-octets process 65536))))
+                       (t (let ((r (w-unlocked (lambda () (tty-read-octets process (w-thread/task *w-thread*) terminal 65536 nil)))))
                             (and (vectorp r) r))))))
     (if (and octets (> (length octets) 0))
         (setf (w-file/pending file) octets)
