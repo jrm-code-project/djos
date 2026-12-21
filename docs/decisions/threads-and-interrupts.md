@@ -2807,13 +2807,110 @@ New code is in `clc-runtime/win32-library.lisp`, now the last Win32 module, with
 and cffi-elf.lisp (`cage-process`, the slot and invoke paths). `%w-call-back` takes XMM arguments and returns XMM0
 as a second value.
 
-**Not yet.** Structures by value, callbacks from the DLL into Lisp functions, and 32-bit DLLs. A slot's server
-thread is not reclaimed until the library closes.
+**Not yet.** Structures by value and 32-bit DLLs (callbacks came with D154). A slot's server thread is not
+reclaimed until the library closes.
 
 **Alternatives.**
 - *Load the DLL into a bare cage, as an ELF library.* A DLL imports KERNEL32 and a C runtime, which DJOS has only as
   the Win32 personality of a process. A cage of its own would need those imports bound to something else.
 - *Call on the caller's own stack through a ring-3 thread made per call, as a bare ELF cage does.* A DLL keeps
   per-thread state (TLS, `GetLastError`, the C runtime's), so a Lisp thread keeps one DLL thread for its calls.
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D154. Callbacks from foreign libraries into Lisp, for DLLs and ELF libraries (D153, D85)
+**Problem.** A foreign library often takes a function pointer: a comparison, a visitor, a completion routine. Lisp
+code lives in the Lisp heap and runs in ring 0, so a pointer to it in a ring-3 address space could only be a stub
+that crosses back, and the Lisp it reaches must run where the library's caller expects.
+
+**Decision.**
+- `cffi:defcallback name result ((variable type) ...) body` registers a Lisp function with its foreign signature
+  (`*foreign-callbacks*`; redefining keeps the index), and `(cffi:callback name)` is an address in the current
+  library's address space: a stub per library and callback, written the first time it is asked for.
+- *ELF cages.* The stub (16 bytes on the cage's stub page at `+cage-stubs+`+#x1000) is
+  `mov r10, rcx; mov rax, index<<32 | #xCF05; syscall; ret`. A freestanding cage's worker sends the request to
+  the Lisp thread that made the call and waits. A Linux-mode library (`linux-library-syscall`) does the same through
+  its `linux-rpc`. The arguments are read the System V way: integer registers RDI RSI RDX R10 (RCX's value, moved by
+  the stub) R8 R9, XMM0-7 as their own bank, the rest on the stack above the return address. The answer goes back in
+  RAX or XMM0.
+- *PE libraries.* The stub (32 bytes at the system image +#x16000) is `mov r10, rcx; mov rax, index<<32 |
+  position; jmp CALLBACK-ENTRY`, where `position` is the Win32 function `w-lisp-callback`'s. The library's ring-3 thread
+  enters Lisp as any `:callback` function does, and the arguments are read Microsoft's way: RCX RDX R8 R9 or XMM0-3
+  by position, then the stack above the shadow space.
+- *Where the Lisp runs.* A callback runs on the Lisp thread whose foreign call is in progress, the one that is
+  waiting for its result. Specials, handlers and restarts are therefore the caller's, as they would be with a
+  library in the same address space. The library's side waits meanwhile and serves any nested foreign call the
+  callback makes: a freestanding cage on another slot, which `call-with-cage` leases, and a DLL on the same server
+  thread. A callback from a thread the library started itself, which has no caller, runs on that thread's own Lisp
+  side.
+- *Errors.* A callback that unwinds (an error handled outside the call, a throw) ends the foreign call. The
+  library is then in an unknown state, so it is marked failed and refuses calls until `recycle-cage`, as after a
+  fault. An error inside a callback from a library's own thread is reported, and the callback returns 0.
+- Arguments of type `:string` are copied out of the library's memory; a callback cannot return a `:string`.
+
+**Alternatives.**
+- *Run the callback on the library's thread, in Lisp, without returning to the caller.* That loses the caller's
+  dynamic environment, and two Lisp threads would run for one logical call.
+- *Map Lisp code into the cage.* That contradicts D153: nothing in the library's address space names a Lisp object
+  or a kernel address.
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D155. Modal windows for Win32 programs: dialogs and message boxes (D123, D150)
+**Problem.** Many Windows programs are, or open, modal windows: a dialog from a template (`DialogBoxParam`), a
+message box. DJOS's Win32 personality drew windows that programs register and paint themselves, but it answered
+`DialogBoxParamW` with IDCANCEL and `MessageBoxW` by printing.
+
+**Decision.**
+- **`clc-runtime/win32-dialogs.lisp`** (a warm module before `win32-library`). A dialog is a top-level `w-window`
+  whose procedure is a Lisp function. That function calls the program's DLGPROC and then does DefDlgProc's work.
+  `w-send` calls a Lisp procedure directly and an address through `%w-call-back`.
+- *Templates.* DLGTEMPLATE and DLGTEMPLATEEX come from the image's RT_DIALOG resources or from memory
+  (`DialogBoxIndirectParam`, `CreateDialogIndirectParam`). Dialog units are two pixels each way, and the kernel font
+  is 8 by 16.
+- *Controls.* Push buttons, default buttons, check boxes, radio buttons with their groups, group boxes, static text,
+  single- and multi-line edit fields (ES_NUMBER, ES_UPPERCASE/LOWERCASE, ES_READONLY, ES_PASSWORD, ES_WANTRETURN),
+  list boxes, combo boxes (simple, drop-down, drop-down list) and comctl32's progress bars, trackbars and up-down
+  controls (a buddy, UDS_SETBUDDYINT, alignment, arrow keys) are `w-control`s. They have handles, which the dialog item functions and SendMessage accept, and
+  the dialog draws them and hit-tests them itself, with no window of their own.
+- *Input.* The default procedure handles the following:
+  - clicks: automatic check boxes and radio buttons, list rows, a combo box's arrow and its dropped list, a
+    trackbar's channel, an up-down control's halves;
+  - Tab, Enter (the focused button, else the default one; a new line in an ES_WANTRETURN field), Escape and
+    Space;
+  - arrow keys: radio groups, lists, trackbars, an up-down control's buddy;
+  - typing: into a field (EN_CHANGE, CBN_EDITCHANGE), or the first matching item in a list;
+  - mnemonics: Alt+letter, or the letter alone where the focus takes no text, which presses a button or moves to
+    the control after a label;
+  - the close box (IDCANCEL).
+  Notifications go out as Windows sends them: LBN_SELCHANGE, CBN_SELCHANGE/DROPDOWN/CLOSEUP, and
+  WM_HSCROLL/WM_VSCROLL with TB_ or SB_ codes.
+- *Modal loop.* A modal dialog runs its own message loop on the program's Lisp thread until `EndDialog`. The
+  program's other windows still get paints and timers but not input. Its owner window is disabled meanwhile, with
+  a gray caption, and `EnableWindow`/`IsWindowEnabled` work on windows too. `win32-wait-idle` works as for GetMessage.
+- *MessageBox.* `MessageBoxA`/`W` and `-ExA`/`W` build a template: wrapped text above a row of buttons for each
+  MB_ type. The focus starts on the MB_DEFBUTTONn button, and Escape is IDCANCEL (IDOK for an OK box). The text also
+  goes to the program's error output. A console program with no framebuffer gets the default button's answer at
+  once, as before, since no one could see the box.
+- *Dialog item functions.* `GetDlgItem`, `GetDlgCtrlID`, `Get`/`SetDlgItemText`(A/W), `Get`/`SetDlgItemInt`,
+  `CheckDlgButton`, `IsDlgButtonChecked`, `CheckRadioButton`, `SendDlgItemMessage`, `SendMessage` (text, BM_ and
+  EM_LIMITTEXT messages to controls), `Get`/`SetWindowText`, `EnableWindow`, `SetFocus`, `GetParent`,
+  `MapDialogRect`, `IsDialogMessage`, `DestroyWindow` and `CreateDialogParam` (modeless). The LB_ and CB_
+  messages (strings, insertion, deletion, sorting, selection, search, item data, the dropped state), PBM_, TBM_,
+  UDM_ and EM_GETLINECOUNT/REPLACESEL/SETREADONLY are supported, and so is `InitCommonControlsEx`.
+- *Driving dialogs from Lisp.* `win32-controls` lists a dialog's controls with their values. `win32-click-control`
+  clicks one by its text (without ampersands), its ID or its label's text. `win32-choose` picks an item of a list
+  or combo box by clicking. `win32-type` types into the focused field (WM_CHAR), `win32-key :alt t` types a
+  mnemonic, and `win32-window-enabled` tells whether a window takes input.
+
+**Not yet.** Common controls beyond the progress bar, trackbar and up-down control (list views, tree views,
+tabs, tooltips) are drawn as nothing. Controls are not windows: CreateWindowEx of a system class (BUTTON, EDIT)
+outside a dialog template fails, and subclassing a dialog's control is impossible. An edit field's caret is
+always at the end of its text, and lists select one item, with no LBS_EXTENDEDSEL or multiple selection.
+
+**Alternatives.**
+- *Make every control a real `w-window` with a class procedure in ring 3.* That needs USER32's control classes
+  as ring-3 code. A dialog's controls drawn by the dialog in Lisp keep it small, and a program sees the same
+  handles and messages.
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.

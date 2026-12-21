@@ -39,10 +39,12 @@
   "A window's identity, owner, appearance and screen rectangle in pixels. INVALID bounds the part of
 the client area awaiting repaint, in client coordinates."
   (handle nil :read-only t) (gui nil :read-only t) (class nil :read-only t)
-  (procedure nil :read-only t) (style nil :read-only t) (title nil :read-only t)
+  (procedure nil :read-only t)          ; a ring-3 address, or a Lisp function of (window message wparam lparam): a dialog's (D154)
+  (style nil :read-only t) (title nil)
   x y width height                      ; the window's rectangle on the screen
   (menu nil :read-only t)                                  ; its menu's handle, or 0
   (visible nil)
+  (enabled t)                           ; NIL: no input (EnableWindow, or a modal dialog's owner, D155)
   (invalid nil)                         ; the client area's region to paint, (x1 y1 x2 y2), or NIL
   (erase nil))
 
@@ -198,7 +200,7 @@ else the move is a WM_MOUSEMOVE."
           (left (+ x (if (w-has-border? style) +w-border+ 0)))
           (inner (- w (if (w-has-border? style) (* 2 +w-border+) 0))))
       (when (w-has-caption? style)
-        (let ((navy (w-color 0 0 128))
+        (let ((navy (if (w-window/enabled window) (w-color 0 0 128) (w-color 128 128 128)))
               (close-x (- (+ left inner) 18)))
           (fill-rectangle canvas left top inner +w-caption+ navy)
           ;; the title, on 8-pixel columns
@@ -523,8 +525,11 @@ absent."
         (find (string-upcase (w-wstring argument)) classes :key #'w-class/name :test #'string=))))
 
 (defun w-send (window message wparam lparam)
-  "Calls WINDOW's procedure (from the program's Lisp thread)."
-  (%w-call-back (w-window/procedure window) (w-window/handle window) message wparam lparam))
+  "Calls WINDOW's procedure (from the program's Lisp thread): the program's, or a dialog's Lisp one (D154)."
+  (let ((procedure (w-window/procedure window)))
+    (if (functionp procedure)
+        (funcall procedure window message wparam lparam)
+        (%w-call-back procedure (w-window/handle window) message wparam lparam))))
 
 (defun w-create-window ()
   "Create a window of the requested class, send WM_NCCREATE and WM_CREATE, and return its handle or
@@ -649,12 +654,6 @@ redraws the desktop."
            0)
           (t 0))))
 
-(defun w-send-message ()
-  "Call the addressed window's procedure synchronously and return its result, or zero for an unknown
-window."
-  (let ((window (lookup-w-window (%w-arg 0))))
-    (if window (w-send window (w-uint 1) (%w-arg 2) (%w-arg 3)) 0)))
-
 (defun w-get-system-metrics ()
   "Return the requested screen dimension or fixed GUI metric in pixels, or zero for an unknown
 index."
@@ -715,17 +714,6 @@ index."
   "Record the exit code for the program's message pump to deliver with WM_QUIT."
   (setf (w-gui/quit (current-w-gui)) (w-int 0)) 0)
 
-(defun w-message-box-w ()
-  "Print the wide caption and message to the program's error stream and report IDOK."
-  (format (process/error-output *w-process*) "~&~A: ~A~%"
-          (if (= (%w-arg 2) 0) "Error" (w-wstring (%w-arg 2))) (if (= (%w-arg 1) 0) "" (w-wstring (%w-arg 1))))
-  1)
-
-(defun w-dialog-box ()
-  "Report the unsupported dialog resource to the program's error stream and return IDCANCEL."
-  (format (process/error-output *w-process*) "~&DJOS: dialog ~A is not shown~%" (w-resource-key (%w-arg 1)))
-  2)                                    ; IDCANCEL
-
 (defun w-wsprintf ()
   "Format variadic arguments with wide %s strings, write a terminated wide result and return its
 length."
@@ -738,17 +726,22 @@ length."
 ;;; ---- messages
 
 (defun w-message-for-input (gui event)
-  "EVENT (:mouse x y message buttons) or (:key vk down-p) as a message: (hwnd message wparam
-lparam), or NIL."
-  (if (eq (first event) :key)
-      (let ((window (find-if (lambda (w) (and (eq (w-window/gui w) gui) (w-window/visible w))) *w-windows*)))
+  "EVENT (:mouse x y message buttons), (:key vk down-p alt-p) or (:char code) as a message: (hwnd message wparam
+lparam), or NIL.  Keys go to the program's topmost enabled window; a disabled window's mouse input is dropped."
+  (if (member (first event) '(:key :char))
+      (let ((window (find-if (lambda (w) (and (eq (w-window/gui w) gui) (w-window/visible w) (w-window/enabled w)))
+                             *w-windows*)))
         (and window
-             (list (w-window/handle window) (if (third event) #x100 #x101) (second event)
-                   (if (third event) 1 #xC0000001))))
+             (if (eq (first event) :char)
+                 (list (w-window/handle window) #x102 (second event) 1) ; WM_CHAR
+                 (destructuring-bind (vk down? &optional alt?) (rest event)
+                   ;; WM_KEYDOWN/UP, with Alt WM_SYSKEYDOWN/UP and the context bit
+                   (list (w-window/handle window) (+ (if down? #x100 #x101) (if alt? 4 0)) vk
+                         (logior (if down? 1 #xC0000001) (if alt? #x20000000 0)))))))
       (destructuring-bind (x y message buttons) (rest event)
         (let ((window (or (and (/= (w-gui/capture gui) 0) (lookup-w-window (w-gui/capture gui)))
                           (w-window-at x y))))
-          (when (and window (eq (w-window/gui window) gui))
+          (when (and window (eq (w-window/gui window) gui) (w-window/enabled window))
             (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
               (cond ((or (and (<= x1 x) (< x x2) (<= y1 y) (< y y2)) (/= (w-gui/capture gui) 0))
                      (list (w-window/handle window) message buttons
@@ -1130,13 +1123,9 @@ storage. Return zero on failure."
     ("user32.dll" "CheckMenuItem" :int w-check-menu-item)
     ("user32.dll" "CreateWindowExW" :callback w-create-window)
     ("user32.dll" "DefWindowProcW" :callback w-def-window-proc)
-    ("user32.dll" "DialogBoxParamW" :callback w-dialog-box)
     ("user32.dll" "DispatchMessageW" :callback w-dispatch-message)
-    ("user32.dll" "EndDialog" :int w-one)
     ("user32.dll" "EndPaint" :int w-end-paint)
     ("user32.dll" "GetDC" :int w-get-dc)
-    ("user32.dll" "GetDlgItemInt" :int w-zero)
-    ("user32.dll" "GetDlgItemTextW" :int w-zero)
     ("user32.dll" "GetMenu" :int w-get-menu)
     ("user32.dll" "GetMessageW" :int w-get-message)
     ("user32.dll" "GetMonitorInfoW" :int w-get-monitor-info)
@@ -1148,7 +1137,6 @@ storage. Return zero on failure."
     ("user32.dll" "LoadIconW" :int w-load-icon)
     ("user32.dll" "LoadImageW" :int w-load-icon)
     ("user32.dll" "LoadStringW" :int w-load-string)
-    ("user32.dll" "MessageBoxW" :int w-message-box-w)
     ("user32.dll" "MonitorFromRect" :int w-monitor-from-rect)
     ("user32.dll" "MoveWindow" :callback w-move-window)
     ("user32.dll" "PostQuitMessage" :int w-post-quit-message)
@@ -1156,10 +1144,7 @@ storage. Return zero on failure."
     ("user32.dll" "RegisterClassExW" :int w-register-class)
     ("user32.dll" "ReleaseCapture" :int w-release-capture)
     ("user32.dll" "ReleaseDC" :int w-release-dc)
-    ("user32.dll" "SendMessageW" :callback w-send-message)
     ("user32.dll" "SetCapture" :int w-set-capture)
-    ("user32.dll" "SetDlgItemInt" :int w-one)
-    ("user32.dll" "SetDlgItemTextW" :int w-one)
     ("user32.dll" "SetTimer" :int w-set-timer)
     ("user32.dll" "ShowWindow" :callback w-show-window)
     ("user32.dll" "TranslateAcceleratorW" :callback w-translate-accelerator)
@@ -1235,14 +1220,15 @@ or lets it go: the window under the point, or the one with the capture, gets the
   (win32-mouse x y :button button :down t)
   (win32-mouse x y :button button :down nil))
 
-(defun win32-key (vk &key (process nil))
-  "Presses and lets go the virtual key VK in PROCESS's topmost window (by default the topmost window's)."
+(defun win32-key (vk &key (process nil) (alt nil))
+  "Presses and lets go the virtual key VK in PROCESS's topmost window (by default the topmost window's); with
+ALT, Alt is held meanwhile (WM_SYSKEYDOWN), which is how a dialog's mnemonics are typed."
   (let ((window (if process
                     (find (win32/gui (process/win32 process)) *w-windows* :key #'w-window/gui)
                     (find-if #'w-window/visible *w-windows*))))
     (when window
-      (w-post-input (w-window/gui window) (list :key vk t))
-      (w-post-input (w-window/gui window) (list :key vk nil))
+      (w-post-input (w-window/gui window) (list :key vk t alt))
+      (w-post-input (w-window/gui window) (list :key vk nil alt))
       (w-window/handle window))))
 
 (defun win32-windows ()

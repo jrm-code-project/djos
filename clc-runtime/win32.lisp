@@ -224,6 +224,12 @@ that gives :ENDED ends the thread (D151)."
     (cond ((= index #xFFFF) (%w-resume (list :result (%frame-word frame #.(djos-constants:frame-offset :r10))
                                              ;; XMM0, a floating-point result (D153)
                                              (ldb (byte 64 0) (%frame-word (- block #.djos-constants:+user-fxsave-bytes+) 160)))))
+          ;; a Lisp callback of a foreign library's (D153): its id in RAX's high half, and XMM0-3 for its arguments
+          ((and entry (eq (fourth entry) 'w-lisp-callback))
+           (w-invoke 'w-lisp-callback
+                     (list* (ldb (byte 32 32) (%frame-word frame #.(djos-constants:frame-offset :rax)))
+                            (append (loop for k from 0 below 4 collect (user-xmm block k))
+                                    (loop for k from 0 below 12 collect (%w-arg k))))))
           ((and entry (eq (third entry) :callback)) (w-invoke (fourth entry)))
           (t
            (let ((result (handler-case
@@ -308,12 +314,15 @@ yields for a while, then sleeps until W-POST, or 10 ms to look whether the progr
       (if (< (incf looks) 2000) (thread-yield)
           (await-notification (cdr box) (+ (get-internal-real-time) 10) (lambda () (car box)))))))
 
+(defvar *w-return-xmm0* nil "Set by a call on the Lisp thread whose result is floating point: XMM0's bits (D153).")
+
 (defun %w-run-invoke (message)
   "Do the call in MESSAGE, (:INVOKE function arguments frame block rsp), and return the answer for the
 program's thread: (:RETURN value rsp), or (:RESUME context) when the call was left for another place in the
 program (W-RESUME-AT, D151)."
   (destructuring-bind (function arguments frame block rsp) (rest message)
-    (let* ((tag (list rsp frame block)) (*w-invokes* (cons tag *w-invokes*)) (*w-args* arguments) (under (w-thread/under *w-thread*)))
+    (let* ((tag (list rsp frame block)) (*w-invokes* (cons tag *w-invokes*)) (*w-args* arguments) (under (w-thread/under *w-thread*))
+           (*w-return-xmm0* nil))
       (catch tag
         (unwind-protect
              (list :return
@@ -326,7 +335,8 @@ program (W-RESUME-AT, D151)."
                                          (error (c)
                                            (ignore-errors (format (process/error-output *w-process*) "~&DJOS: ~A failed: ~A~%" function c))
                                            0))))
-                   rsp)
+                   rsp
+                   *w-return-xmm0*)
           (setf (w-thread/under *w-thread*) under))))))
 
 (defun w-lisp-thread-loop (w process thread)
@@ -404,13 +414,7 @@ the function, RCX RDX R8 R9 its arguments); or for the context the program goes 
           (:call
            (destructuring-bind (function a b c d rsp &optional xmm) (rest answer)
              ;; floating-point arguments: the low 64 bits of XMM0-3 in the image the return to ring 3 loads (D153)
-             (let ((image (- *w-block* #.djos-constants:+user-fxsave-bytes+)))
-               (dolist (entry xmm)
-                 (let ((at (+ image 160 (* 16 (car entry)))))
-                   (%mem-set32 at (ldb (byte 32 0) (cdr entry)))
-                   (%mem-set32 (+ at 4) (ldb (byte 32 32) (cdr entry)))
-                   (%mem-set32 (+ at 8) 0)
-                   (%mem-set32 (+ at 12) 0))))
+             (dolist (entry xmm) (user-xmm-set *w-block* (car entry) (cdr entry)))
              (set-word #.(djos-constants:frame-offset :rax) function)
              (set-word #.(djos-constants:frame-offset :rcx) a)
              (set-word #.(djos-constants:frame-offset :rdx) b)
@@ -420,6 +424,8 @@ the function, RCX RDX R8 R9 its arguments); or for the context the program goes 
              (set-word #.(djos-constants:frame-offset :rsp) rsp)))
           (:return
            (set-word #.(djos-constants:frame-offset :rax) (second answer))
+           ;; a floating-point result of a Lisp callback (D153)
+           (when (fourth answer) (user-xmm-set *w-block* 0 (fourth answer)))
            (set-word #.(djos-constants:frame-offset :r10) 0)
            (set-word #.(djos-constants:frame-offset :rsp) (third answer))))
         (when (member (first answer) '(:call :return))

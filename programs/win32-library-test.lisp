@@ -44,6 +44,26 @@
     (format t "~&DLL CONCURRENT ~D ~S ~S~%" (first other) (/= (second other) (first ids))
             (< (- (get-internal-real-time) start) (* 1.8 internal-time-units-per-second)))))
 (format t "~&DLL ATTACHED ~D~%" (cffi:foreign-funcall "attached" :int))
+;; callbacks: the DLL calls Lisp functions, which may call the DLL again
+(cffi:defcallback square :int ((x :int)) (* x x))
+(cffi:defcallback hundred-more :int ((x :int)) (dll-add x 100))
+(cffi:defcallback mix5 :double ((a :double) (b :int) (c :double) (d :int) (e :double)) (+ a b c d e))
+(defparameter *words* '())
+(cffi:defcallback note :void ((word :string)) (push word *words*))
+(format t "~&DLL CALLBACK ~D ~D ~S~%"
+        (cffi:foreign-funcall "apply_twice" :pointer (cffi:callback square) :int 3 :int)
+        (cffi:foreign-funcall "apply_twice" :pointer (cffi:callback hundred-more) :int 1 :int)
+        (cffi:foreign-funcall "combine" :pointer (cffi:callback mix5) :double))
+(cffi:foreign-funcall "each_word" :pointer (cffi:callback note) :void)
+(format t "~&DLL CALLBACK-WORDS ~S~%" (reverse *words*))
+(format t "~&DLL CALLBACK-THREAD ~D~%" (cffi:foreign-funcall "on_thread" :pointer (cffi:callback square) :int 7 :int))
+(cffi:defcallback refuse :int ((x :int)) (error "refused ~D" x))
+(format t "~&DLL CALLBACK-ERROR ~A~%"
+        (handler-case (cffi:foreign-funcall "apply_twice" :pointer (cffi:callback refuse) :int 5 :int)
+          (error (e) (princ-to-string e))))
+(format t "~&DLL CALLBACK-RECOVERED ~D~%"
+        (handler-bind ((error (lambda (c) (declare (ignore c)) (invoke-restart 'cffi:recycle-cage))))
+          (or (cffi:foreign-funcall "add" :int 1 :int 2 :int) (dll-add 1 2))))
 (format t "~&DLL FAULT ~S~%"
         (handler-case (progn (cffi:foreign-funcall "crash" :int) nil)
           (cffi:cffi-access-violation (c) (cffi:fault-vector c))))

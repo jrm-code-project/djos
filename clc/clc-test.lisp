@@ -99,7 +99,7 @@ host and self-hosted builds compile the same source forms."
       (djos-clc::read-source-stream stream "DJOS-SYSTEM"))))
 
 (defparameter *separate-runtime-files* '("win32-console" "win32-crt" "win32-threads" "win32-exceptions" "win32-sockets" "win32-async"
-                                                "crypto" "x509" "tls" "win32-schannel" "win32-library")
+                                                "crypto" "x509" "tls" "win32-schannel" "win32-dialogs" "win32-library")
   "Runtime files RUNTIME-FORMS leaves out (D150): with them one unit has more than the 65535 relocations a
 COFF section can count, and nothing the single-unit runtime is booted for needs them.")
 
@@ -2368,7 +2368,9 @@ the word at #x401008 is set, then executes HLT (a #GP in ring 3); a register fou
            :memory 1024 :qemu-arguments '("-smp" "2"))))
     (dolist (line '("CAGE-INVALID T" "CAGE-STATE 41 42" "CAGE-SEPARATE 41 43" "CAGE-SUM 36"
                     "CAGE-SSE T T" "CAGE-MEM -45 5 hello" "CAGE-IN 77" "CAGE-OUT 99 T"
-                    "CAGE-OVERLAP 11 10" "CAGE-RANGES T 77" "CAGE-PF 14 0 T" "CAGE-NEW 41" "CAGE-UD 6" "CAGE-END 0 0"))
+                    "CAGE-OVERLAP 11 10" "CAGE-RANGES T 77" "CAGE-PF 14 0 T" "CAGE-NEW 41"
+                    "CAGE-CALLBACK 81 201 13.0d0 7654321 (\"one\" \"two\")" "CAGE-CALLBACK-ERROR refused 5"
+                    "CAGE-CALLBACK-RECOVERED 16" "CAGE-UD 6" "CAGE-END 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 650)))))))
 
 (test ring3-thread

@@ -185,12 +185,6 @@ NUL."
   (let ((path (w-octets "C:\\Windows\\System32")))
     (if (< (length path) (w-uint 1)) (progn (w-put-cstring (%w-arg 0) path) (length path)) (1+ (length path)))))
 
-(defun w-message-box ()
-  "Print the narrow caption and message to stderr in lieu of a dialog and return IDOK."
-  (w-console-write (gethash (+ +w-data+ +w-iob+ 96) (win32/files *w*))
-                    (w-octets (format nil "~&~A: ~A~%" (or (w-string (%w-arg 2)) "Error") (or (w-string (%w-arg 1)) ""))))
-  1)
-
 ;;; ---- the function table
 
 (defparameter +w-functions+
@@ -212,7 +206,6 @@ NUL."
     ("kernel32.dll" "Sleep" :int w-sleep)
     ("kernel32.dll" "VirtualProtect" :int w-virtual-protect)
     ("kernel32.dll" "VirtualQuery" :int w-virtual-query)
-    ("user32.dll" "MessageBoxA" :int w-message-box)
     ("msvcrt.dll" "__dllonexit" :int w-first-argument)
     ("msvcrt.dll" "_onexit" :int w-on-exit)
     ("msvcrt.dll" "atexit" :int w-at-exit)

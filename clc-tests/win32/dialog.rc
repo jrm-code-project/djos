@@ -1,0 +1,41 @@
+// The modal dialog of dialog.exe (DJOS D154).
+#include <windows.h>
+#include <commctrl.h>
+#include "dialog.h"
+
+IDD_FORM DIALOGEX 0, 0, 200, 120
+STYLE DS_MODALFRAME | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Lisp form"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT           "&Name:", -1, 8, 8, 40, 10
+    EDITTEXT        IDC_NAME, 50, 6, 140, 12, ES_AUTOHSCROLL
+    LTEXT           "Count:", -1, 8, 26, 40, 10
+    EDITTEXT        IDC_COUNT, 50, 24, 40, 12, ES_NUMBER
+    AUTOCHECKBOX    "&Remember", IDC_CHECK, 8, 44, 80, 10
+    GROUPBOX        "Colour", -1, 100, 40, 90, 46
+    AUTORADIOBUTTON "Red", IDC_RED, 108, 52, 60, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Blue", IDC_BLUE, 108, 66, 60, 10
+    DEFPUSHBUTTON   "OK", IDOK, 40, 98, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 110, 98, 50, 14
+END
+
+IDD_MORE DIALOGEX 0, 0, 260, 170
+STYLE DS_MODALFRAME | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "More controls"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT           "&Fruit:", -1, 8, 8, 40, 10
+    LISTBOX         IDC_LIST, 50, 6, 80, 40, LBS_NOTIFY | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "&Size:", -1, 138, 8, 30, 10
+    COMBOBOX        IDC_COMBO, 170, 6, 82, 60, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "&Notes:", -1, 8, 52, 40, 10
+    EDITTEXT        IDC_NOTES, 50, 50, 202, 36, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL
+    CONTROL         "", IDC_PROGRESS, "msctls_progress32", WS_BORDER, 8, 94, 244, 10
+    CONTROL         "", IDC_TRACK, "msctls_trackbar32", TBS_HORZ | WS_TABSTOP, 8, 110, 120, 16
+    LTEXT           "&Quantity:", -1, 136, 112, 40, 10
+    EDITTEXT        IDC_QTY, 180, 110, 40, 12, ES_NUMBER
+    CONTROL         "", IDC_SPIN, UPDOWN_CLASS, UDS_AUTOBUDDY | UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS, 220, 110, 10, 12
+    PUSHBUTTON      "&Ask", IDC_ASK, 60, 148, 50, 14
+    DEFPUSHBUTTON   "&Done", IDOK, 150, 148, 50, 14
+END

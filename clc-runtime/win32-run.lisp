@@ -89,6 +89,8 @@ code."
 
 (defconstant +w-missing-stubs+ #x12000 "The system image's offset of the stubs of missing imports, past its data page (D150, D151).")
 (defconstant +w-missing-limit+ 512 "The stubs of missing imports a program can have (D150).")
+(defconstant +w-callback-stubs+ #x16000 "The system image's offset of a foreign library's stubs of Lisp callbacks (D153).")
+(defconstant +w-callback-limit+ 256 "The Lisp callbacks a foreign library's process can have stubs for (D153).")
 
 (defun w-write-code (process address octets)
   "Writes OCTETS, whole stubs, at ADDRESS in the system image, whose pages stay read and execute."
@@ -393,6 +395,8 @@ Returns the first RIP and RSP."
       (protect-pages (process/space process) +w-system-base+ (+ +w-system-base+ #x10000) 5))
     (w-map process +w-data+ (+ +w-data+ #x1000) 3)
     (w-map process (+ +w-system-base+ +w-missing-stubs+) (+ +w-system-base+ +w-missing-stubs+ (* 32 +w-missing-limit+)) 5)
+    (when (win32/library w)
+      (w-map process (+ +w-system-base+ +w-callback-stubs+) (+ +w-system-base+ +w-callback-stubs+ (* 32 +w-callback-limit+)) 5))
     (w-map process +w-teb+ (+ +w-peb+ #x1000) 3)
     (w-map-shared-data process)
     ;; the heap and the stack: pages filled on first touch

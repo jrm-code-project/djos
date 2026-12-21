@@ -68,6 +68,30 @@
                      (invoke-restart 'cffi:recycle-cage))))
     (cffi:foreign-funcall "peek" :pointer (cffi:mem-ref p :pointer) :int)))
 (format t "CAGE-NEW ~D~%" (tick))
+;; callbacks (D153): the library calls Lisp, which may call the library again meanwhile
+(cffi:defcallback square :int ((x :int)) (* x x))
+(cffi:defcallback hundred-more :int ((x :int))
+  (cffi:foreign-funcall "sum" :long x :long 100 :long 0 :long 0 :long 0 :long 0 :long 0 :long 0 :long))
+(cffi:defcallback mix5 :double ((a :double) (b :int) (c :double) (d :int) (e :double)) (+ a b c d e))
+(cffi:defcallback digits :long ((a :long) (b :long) (c :long) (d :long) (e :long) (f :long) (g :long))
+  (+ a (* 10 b) (* 100 c) (* 1000 d) (* 10000 e) (* 100000 f) (* 1000000 g)))
+(defparameter *words* '())
+(cffi:defcallback note :void ((word :string)) (push word *words*))
+(cffi:foreign-funcall "each_word" :pointer (cffi:callback note) :void)
+(format t "CAGE-CALLBACK ~D ~D ~S ~D ~S~%"
+        (cffi:foreign-funcall "apply_twice" :pointer (cffi:callback square) :int 3 :int)
+        (cffi:foreign-funcall "apply_twice" :pointer (cffi:callback hundred-more) :int 1 :int)
+        (cffi:foreign-funcall "combine" :pointer (cffi:callback mix5) :double)
+        (cffi:foreign-funcall "seventh" :pointer (cffi:callback digits) :long)
+        (reverse *words*))
+(cffi:defcallback refuse :int ((x :int)) (error "refused ~D" x))
+(format t "CAGE-CALLBACK-ERROR ~A~%"
+        (handler-case (cffi:foreign-funcall "apply_twice" :pointer (cffi:callback refuse) :int 5 :int)
+          (error (e) (princ-to-string e))))
+(format t "CAGE-CALLBACK-RECOVERED ~D~%"
+        (handler-bind ((error (lambda (c) (declare (ignore c)) (invoke-restart 'cffi:recycle-cage))))
+          (or (cffi:foreign-funcall "apply_twice" :pointer (cffi:callback square) :int 2 :int)
+              (cffi:foreign-funcall "apply_twice" :pointer (cffi:callback square) :int 2 :int))))
 (handler-bind ((cffi:cffi-illegal-instruction
                  (lambda (c) (format t "CAGE-UD ~D~%" (cffi:fault-vector c))
                    (invoke-restart 'cffi:abort-call))))

@@ -8,20 +8,29 @@
 ;;;; Every system call the DLL makes is the Win32 personality's, so it may use the heap, files, threads, sockets
 ;;;; and the rest as a program would; nothing in its address space names a Lisp object or a kernel address.  A
 ;;;; Lisp thread that calls holds a CFFI slot, and each slot has a server thread of its own, so calls from several
-;;;; Lisp threads run at once.  This is the last Win32 module: its end makes *W-FUNCTIONS*.
+;;;; Lisp threads run at once.  Callbacks go the other way (CFFI's DEFCALLBACK): a stub in the process enters
+;;;; DjosLispCallback, whose server hands the call back through the same mailbox to the Lisp thread waiting for the
+;;;; DLL, which runs the Lisp function and may call the DLL again meanwhile.  This is the last Win32 module: its
+;;;; end makes *W-FUNCTIONS*.
 
 (in-package "DJOS-SYSTEM")
 
 (defstruct (w-server (:conc-name w-server/) (:predicate w-server?) (:constructor make-w-server ()) (:copier nil))
-  "A ring-3 thread of a foreign library's process that makes Lisp's calls, one at a time, and its mailbox.
-STATE is :STARTING until the thread runs, then :IDLE, :PENDING (a request waits), :RUNNING, or :CLOSING."
+  "A ring-3 thread of a foreign library's process that makes Lisp's calls, one at a time, and its mailbox, which
+carries calls both ways: Lisp's REQUEST and its RESULT, and a Lisp CALLBACK the DLL makes meanwhile and its
+CALLBACK-RESULT.  STATE is :STARTING until the thread runs, then :IDLE, or :CLOSING."
   (state :starting)
+  (thread nil)                          ; its W-THREAD, once it runs
   (request nil)                         ; (address arguments): arguments are (type . bits) or (:string . text)
-  (result nil))                         ; (:values rax xmm0), or (:error condition)
+  (result nil)                          ; (:values rax xmm0), or (:error condition)
+  (callback nil)                        ; (FOREIGN-CALLBACK arguments), the arguments Lisp values
+  (callback-result nil))                ; (bits), or (:failed) when Lisp left the callback another way
 
 (defstruct (w-library (:conc-name w-library/) (:predicate w-library?) (:constructor make-w-library ()) (:copier nil))
-  "What a foreign library's Win32 process serves: its W-SERVERs, the first the process's own thread's."
-  (servers (make-array 4 :adjustable t :fill-pointer 0) :read-only t))
+  "What a foreign library's Win32 process serves: its W-SERVERs, the first the process's own thread's, and the
+stubs of the Lisp callbacks it was given, by callback index."
+  (servers (make-array 4 :adjustable t :fill-pointer 0) :read-only t)
+  (callbacks (make-hash-table) :read-only t))
 
 (defconstant +w-library-call-seconds+ 30 "How long a foreign library's call may take before its process is ended.")
 
@@ -65,23 +74,73 @@ bits.  A string argument is copied, as UTF-8 and a NUL, into the process's heap 
                      (%w-call-back address a b c d nil rsp xmm)))))
         (mapc #'w-free strings)))))
 
+(defun w-library-serve-request (server)
+  "On SERVER's Lisp thread: make the call its mailbox holds and put the result there."
+  (let ((request (shiftf (w-server/request server) nil)))
+    (setf (w-server/result server)
+          (handler-case (multiple-value-call #'list :values (w-library-perform request))
+            (error (c) (list :error c))))))
+
 (define-win32 w-library-serve ("kernel32.dll" :callback "DjosLibraryServe") (index)
   "A foreign library's server thread: make the calls Lisp asks of the W-SERVER at INDEX of the process's library
 until it is told to close; the result, 0, is the thread's exit code (the first server's is the process's)."
   (let ((server (aref (w-library/servers (win32/library *w*)) index)))
-    (setf (w-server/state server) :idle)
+    (setf (w-server/thread server) *w-thread* (w-server/state server) :idle)
     (let next ()
-      (if (and (eq (w-wait-until (lambda () (member (w-server/state server) '(:pending :closing))) nil server) :done)
-               (eq (w-server/state server) :pending))
-          (progn
-            (setf (w-server/state server) :running)
-            (setf (w-server/result server)
-                  (handler-case (multiple-value-call #'list :values (w-library-perform (w-server/request server)))
-                    (error (c) (list :error c)))
-                  (w-server/request server) nil
-                  (w-server/state server) :idle)
-            (next))
+      (if (and (eq (w-wait-until (lambda () (or (w-server/request server) (eq (w-server/state server) :closing))) nil server) :done)
+               (not (eq (w-server/state server) :closing)))
+          (progn (w-library-serve-request server) (next))
           0))))
+
+(defun w-callback-values (callback words xmm)
+  "The Lisp arguments of CALLBACK from the call's integer argument WORDS and XMM0-3's bits XMM: Microsoft's
+convention, a floating-point one among the first four in its XMM register."
+  (let next ((types (foreign-callback/arguments callback)) (k 0) (out '()))
+    (if (endp types)
+        (reverse out)
+        (let* ((type (first types))
+               (bits (if (and (< k 4) (member type '(:float :double))) (nth k xmm) (nth k words))))
+          (next (rest types) (1+ k)
+                (cons (if (eq type :string)
+                          (unless (zerop bits) (octets-to-string (w-cbytes bits)))
+                          (foreign-value type bits))
+                      out))))))
+
+(defun w-callback-result (callback bits)
+  "The result word of CALLBACK whose value's BITS Lisp gave, XMM0 set too for a floating-point one."
+  (when (member (foreign-callback/result callback) '(:float :double)) (setq *w-return-xmm0* bits))
+  bits)
+
+(define-win32 w-lisp-callback ("kernel32.dll" :callback "DjosLispCallback") ()
+  "A Lisp callback's stub was called: *W-ARGS* is its index, XMM0-3 and the integer arguments.  On a server's
+thread the Lisp thread that waits for the DLL runs it, and the server makes any call that thread makes meanwhile;
+on another thread of the DLL's it runs here, and an error in it is reported and gives 0."
+  (destructuring-bind (index x0 x1 x2 x3 &rest words) *w-args*
+    (let* ((callback (aref *foreign-callbacks* index))
+           (arguments (w-callback-values callback words (list x0 x1 x2 x3)))
+           (server (find *w-thread* (w-library/servers (win32/library *w*)) :key #'w-server/thread)))
+      (if (null server)
+          (w-callback-result
+           callback
+           (handler-case (foreign-callback-bits callback (apply (foreign-callback/function callback) arguments))
+             (error (c)
+               (ignore-errors (format (process/error-output *w-process*) "~&DJOS: callback ~S failed: ~A~%"
+                                      (foreign-callback/name callback) c))
+               0)))
+          (progn
+            (setf (w-server/callback-result server) nil
+                  (w-server/callback server) (list callback arguments))
+            (let next ()
+              (if (and (eq (w-wait-until (lambda () (or (w-server/callback-result server) (w-server/request server)
+                                                        (eq (w-server/state server) :closing)))
+                                         nil server)
+                           :done)
+                       (not (eq (w-server/state server) :closing)))
+                  (cond ((w-server/callback-result server)
+                         (let ((answer (shiftf (w-server/callback-result server) nil)))
+                           (if (eq (first answer) :failed) 0 (w-callback-result callback (first answer)))))
+                        (t (w-library-serve-request server) (next)))
+                  0)))))))
 
 ;;; ---- on Lisp's side
 
@@ -98,6 +157,57 @@ time DEADLINE has passed (:TIMEOUT)."
           ((process-done? process) nil)
           ((> (get-internal-real-time) deadline) :timeout)
           (t (thread-yield) (wait)))))
+
+(defun w-library-run-callback (cage process server)
+  "On the Lisp thread that waits for SERVER: run the callback the DLL made, whose result goes back to the DLL.
+Leaving it another way (an error unwinding, a throw) leaves the DLL's frames in a state nobody knows: the library's
+process ends, and the cage needs recycling."
+  (destructuring-bind (callback arguments) (shiftf (w-server/callback server) nil)
+    (let ((answer nil))
+      (unwind-protect
+           (setq answer (list (foreign-callback-bits callback (apply (foreign-callback/function callback) arguments))))
+        (unless answer
+          (setf (cffi-cage/failed cage) t)
+          (process-kill process))
+        (setf (w-server/callback-result server) (or answer (list :failed)))
+        (w-notify server)))))
+
+(defun w-library-await-result (cage process server)
+  "Wait for the result of the call SERVER makes, running the callbacks it hands back meanwhile: the result,
+NIL when the process ended, or :TIMEOUT when the DLL ran for longer than the call time without calling back."
+  (let wait ((deadline (w-library-deadline)))
+    (cond ((w-server/result server) (shiftf (w-server/result server) nil))
+          ((w-server/callback server)
+           (w-library-run-callback cage process server)
+           (wait (w-library-deadline)))
+          ((process-done? process) nil)
+          ((> (get-internal-real-time) deadline) :timeout)
+          (t (thread-yield) (wait deadline)))))
+
+(defun windows-callback-address (cage callback)
+  "The address of the stub in the library CAGE's process that calls CALLBACK, a FOREIGN-CALLBACK: written the
+first time: mov r10, rcx; mov rax, index << 32 | DjosLispCallback's; jmp CALLBACK-ENTRY."
+  (let* ((process (cffi-cage/windows-process cage)) (w (process/win32 process))
+         (stubs (w-library/callbacks (win32/library w)))
+         (index (foreign-callback/index callback)))
+    (or (gethash index stubs)
+        (call-with-mutex (cffi-cage/lock cage)
+          (lambda ()
+            (or (gethash index stubs)
+                (let ((k (hash-table-count stubs)))
+                  (when (>= k +w-callback-limit+) (error "Too many callbacks for ~A" (cffi-cage/library-name cage)))
+                  (let* ((address (+ +w-system-base+ +w-callback-stubs+ (* 32 k)))
+                         (rax (logior (ash index 32) (position 'w-lisp-callback *w-functions* :key #'fourth)))
+                         (rel (ldb (byte 32 0) (- (+ +w-system-base+ (cdr (assoc :callback-entry +w-ring3-entries+)))
+                                                  (+ address 18))))
+                         (code (make-array 32 :element-type '(unsigned-byte 8) :initial-element #xCC)))
+                    (replace code '(#x4C #x8B #xD1 #x48 #xB8))           ; mov r10, rcx; mov rax, imm64
+                    (put-u64 code 5 rax)
+                    (setf (aref code 13) #xE9)                             ; jmp rel32
+                    (put-u32 code 14 rel)
+                    (let ((*w* w) (*w-process* process) (*demand-process* process))
+                      (w-write-code process address code))
+                    (setf (gethash index stubs) address)))))))))
 
 (defun w-library-deadline ()
   "The internal real time by which a library's call or start must be done."
@@ -182,12 +292,11 @@ slot's server, and return its value as the type RESULT."
                                              out)))))))
     (unless (eq (w-server/state server) :idle) (error "The library's thread is not ready for a call."))
     (setf (w-server/result server) nil
-          (w-server/request server) (list address arguments)
-          (w-server/state server) :pending)
+          (w-server/request server) (list address arguments))
     (w-notify server)
-    (let ((how (w-library-await process server (w-library-deadline))))
-      (cond ((eq how t)
-             (let ((answer (w-server/result server)))
+    (let ((how (w-library-await-result cage process server)))
+      (cond ((consp how)
+             (let ((answer how))
                (when (eq (first answer) :error) (error (second answer)))
                (destructuring-bind (word xmm) (rest answer)
                  (foreign-value result (if (member result '(:float :double)) xmm word)))))

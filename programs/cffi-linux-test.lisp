@@ -114,6 +114,15 @@
              (lambda () (cffi:foreign-funcall "rendezvous" :int 0 :string "A" :int)))))
   (format t "DSO OVERLAP ~D ~D~%" (cffi:foreign-funcall "rendezvous" :int 1 :string "B" :int)
           (djos-system::join-thread peer)))
+;; callbacks into Lisp from a pthread of the library's process (D153), one calling the library again
+(cffi:defcallback dso-square :int ((x :int)) (* x x))
+(cffi:defcallback dso-hundred-more :int ((x :int))
+  (cffi:foreign-funcall "sum" :long x :long 100 :long 0 :long 0 :long 0 :long 0 :long 0 :long 0 :long))
+(cffi:defcallback dso-mix5 :double ((a :double) (b :int) (c :double) (d :int) (e :double)) (+ a b c d e))
+(format t "DSO CALLBACK ~D ~D ~S~%"
+        (cffi:foreign-funcall "apply_twice" :pointer (cffi:callback dso-square) :int 3 :int)
+        (cffi:foreign-funcall "apply_twice" :pointer (cffi:callback dso-hundred-more) :int 1 :int)
+        (cffi:foreign-funcall "combine" :pointer (cffi:callback dso-mix5) :double))
 (handler-case (cffi:foreign-funcall "illegal" :void)
   (cffi:cffi-illegal-instruction (e) (format t "DSO FAULT ~D~%" (cffi:fault-vector e))))
 (cffi:close-foreign-library "fixture.so")

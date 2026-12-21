@@ -1048,7 +1048,8 @@ CRYPT32's chains; and this Windows' curl.exe, which uses Schannel."
 (test win32-library
   "D153: a Windows DLL called through CFFI runs in ring 3 in a Win32 process of its own.  Integer, floating-point
 and stack arguments, strings, the DLL's heap, transfer buffers, C++ and structured exceptions caught in it, a thread
-of its own, files, static TLS, two Lisp threads calling at once on two threads of the DLL's, a crash that is
+of its own, files, static TLS, two Lisp threads calling at once on two threads of the DLL's, Lisp callbacks (one
+calling the DLL again, one with a stack argument, one from a thread of the DLL's, one that fails), a crash that is
 an access violation, recycling the library, and closing it, which gives back every frame."
   (let ((output (boot-split
                  '((in-package "DJOS-CL-USER")
@@ -1062,7 +1063,51 @@ an access violation, recycling the library, and closing it, which gives back eve
                  :memory 1024 :qemu-arguments '("-smp" "2") :timeout 300)))
     (dolist (line '("DLL ADD 5 -5" "DLL SUM8 87654321" "DLL FLOAT 10.0d0 15.5d0 1.5" "DLL STRING 6 hello from a DLL"
                     "DLL HEAP ababab" "DLL BUFFER 360 15" "DLL SHARED (0 3 6 9)" "DLL EXCEPTIONS 18 7" "DLL THREAD 81"
-                    "DLL FILE T" "DLL TLS 1 2" "DLL CONCURRENT 1 T T" "DLL ATTACHED 3" "DLL FAULT 14" "DLL RECYCLED NIL 42"
+                    "DLL FILE T" "DLL TLS 1 2" "DLL CONCURRENT 1 T T" "DLL ATTACHED 3"
+                    "DLL CALLBACK 81 201 13.0d0" "DLL CALLBACK-WORDS (\"one\" \"two\")" "DLL CALLBACK-THREAD 49"
+                    "DLL CALLBACK-ERROR refused 5" "DLL CALLBACK-RECOVERED 3" "DLL FAULT 14" "DLL RECYCLED NIL 42"
                     "DLL MISSING T" "DLL END 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))
     (is (not (search "DLL-ERROR" output)) "~A" output)))
+
+(test win32-dialogs
+  "D154: a Windows program whose user interface is modal (clc-tests/win32/dialog.cpp): a dialog from its resources
+with edit fields, a check box, radio buttons and push buttons, set up by its WM_INITDIALOG and read back by the
+dialog item functions once OK is clicked; a Yes/No/Cancel message box answered with Enter (its default button is
+the second), an OK one with Escape; a dialog from a template in memory; a template that is missing.  The script
+clicks controls by their text and types into the name field.  Then a dialog of list and combo boxes, a multi-line
+field, a progress bar, a trackbar and an up-down control with its buddy, driven by clicks, keys and mnemonics, and
+a message box it owns, during which it is disabled and a click on it is lost.  Then nothing is left: windows,
+dialogs, controls, frames."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (handler-case (djos-system::run-initrd-script "/dialog.lisp")
+                     (error (e) (format t "~&DIALOG-ERROR ~A~%" e))))
+                 :extra-files (cons (cons "/dialog.lisp" (uiop:read-file-string
+                                                          (asdf:system-relative-pathname "djos-clc" "programs/win32-dialog-test.lisp")))
+                                    (win32-fixture-files '("dialog")))
+                 :memory 1024 :timeout 300)))
+    (dolist (line '("DIALOG START" "INIT 102 1"
+                    "FORM-SHOWN (\"Lisp form\" ((:STATIC \"&Name:\") (:EDIT \"Lisp\") (:STATIC \"Count:\") (:EDIT \"42\") (:CHECKBOX \"&Remember\") (:GROUP \"Colour\") (:RADIO \"Red\") (:RADIO \"Blue\") (:DEFAULT-BUTTON \"OK\") (:BUTTON \"Cancel\")))"
+                    "CHECK 1"
+                    "FORM-STATE ((\"&Name:\" 0) (\"Lisp DJOS\" 0) (\"Count:\" 0) (\"42\" 0) (\"&Remember\" 1) (\"Colour\" 0) (\"Red\" 1) (\"Blue\" 0) (\"OK\" 0) (\"Cancel\" 0))"
+                    "FORM Lisp DJOS Lisp 42 1 1 1 0" "DIALOG RESULT 42"
+                    "BOX-SHOWN (\"Dialog test\" ((:STATIC \"Save the changes to the form?\") (:BUTTON \"&Yes\") (:DEFAULT-BUTTON \"&No\") (:BUTTON \"Cancel\")))"
+                    "MESSAGEBOX 7"
+                    "BOX-A-SHOWN (\"Dialog test\" ((:STATIC \"Nothing to save.\") (:DEFAULT-BUTTON \"OK\")))"
+                    "MESSAGEBOX-A 1" "SMALL Small one 3"
+                    "SMALL-SHOWN (\"Small one\" ((:STATIC \"Press Enter\") (:DEFAULT-BUTTON \"Go\")))"
+                    "INDIRECT 5" "MISSING -1 1813" "MORE INIT 4 Apricot 3 1 5"
+                    "MORE-SHOWN (\"More controls\" ((:STATIC \"&Fruit:\" 0) (:LIST \"\" 0) (:STATIC \"&Size:\" 0) (:COMBO \"Medium\" 1) (:STATIC \"&Notes:\" 0) (:EDIT \"first line\" 0) (:PROGRESS \"\" 30) (:TRACKBAR \"\" 4) (:STATIC \"&Quantity:\" 0) (:EDIT \"5\" 0) (:UPDOWN \"\" 5) (:BUTTON \"&Ask\" 0) (:DEFAULT-BUTTON \"&Done\" 0)))"
+                    "LIST 2" "COMBO 2" "COMBO DOWN" "COMBO 0" "TRACK 5" "TRACK 6"
+                    "SPIN 6" "SPIN 7"
+                    "MORE-STATE (\"More controls\" ((:STATIC \"&Fruit:\" 0) (:LIST \"\" 2) (:STATIC \"&Size:\" 0) (:COMBO \"Small\" 0) (:STATIC \"&Notes:\" 0) (:EDIT \"first line|/second\" 0) (:PROGRESS \"\" 30) (:TRACKBAR \"\" 6) (:STATIC \"&Quantity:\" 0) (:EDIT \"7\" 0) (:UPDOWN \"\" 7) (:BUTTON \"&Ask\" 0) (:DEFAULT-BUTTON \"&Done\" 0)))"
+                    "ASKING NIL \"More\"" "More: Really?" "ASK 1 1" "ASKED T"
+                    "MORE Apple 77 Small first line|/second lines 2 progress 40 track 6 qty 7 spin 7" "MORE RESULT 7"
+                    "DIALOG-EXIT 0" "DIALOG-END 0 0 0 0"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+    (let ((loop-at (search "#S(PROCESS" output)))
+      (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
+    (dolist (bad '("DIALOG-ERROR" "DIALOG-TIMEOUT" "DJOS lacks"))
+      (is (not (search bad output)) "~A" output))))

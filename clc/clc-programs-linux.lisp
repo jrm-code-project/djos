@@ -367,7 +367,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                     "DSO ZLIB ROUNDTRIP T T" "DSO ZLIB ERRORS -5 -3" "DSO SQL 42"
                     "DSO DENIED T" "DSO DISK 73" "DSO BUSY 5"
                     "DSO OVERLAP 11 10" "DSO TLS T" "DSO SHA T" "DSO RANDOM T"
-                    "DSO SSL T" "DSO FAULT 6" "DSO END 0 0"))
+                    "DSO SSL T" "DSO CALLBACK 81 201 13.0d0" "DSO FAULT 6" "DSO END 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 850)))))))
 
 (test glibc-library-cage

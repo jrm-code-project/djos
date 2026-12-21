@@ -183,6 +183,8 @@ subject, or in a new file listed here.
 | D151 | Threads, structured and C++ exceptions, and sockets for Win32 programs: a ring-3 thread per Windows thread, unwinding by the image's own tables, loopback in Lisp and other addresses through net.lisp | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D152 | Asynchronous I/O for Win32 programs (overlapped operations, completion ports, APCs, the thread pool, named objects shared between programs) and Windows' own TLS (Schannel and CRYPT32 over a TLS client in Lisp) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D153 | Foreign PE libraries: `cffi:load-foreign-library` of a Windows DLL runs it in ring 3 in a Win32 process without a program, whose threads serve Lisp's calls through a mailbox per CFFI slot | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D154 | Callbacks from foreign libraries into Lisp (`cffi:defcallback`, `cffi:callback`) for DLLs and ELF libraries: a stub per library and callback crosses to the Lisp thread whose call is in progress | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D155 | Modal windows for Win32 programs: dialogs from templates with their controls drawn in Lisp, a modal loop until EndDialog, message boxes, the dialog item functions | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

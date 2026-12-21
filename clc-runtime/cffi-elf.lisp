@@ -15,7 +15,8 @@
   "A guarded user stack and its persistent Linux mailbox, leased for one dynamic extent."
   (stack-top 0 :read-only t)
   (rpc nil :read-only t)
-  (owner nil))
+  (owner nil)
+  (in-callback nil))                    ; true while its Lisp thread runs a callback: nested calls lease another slot (D153)
 
 (defstruct (cffi-cage (:conc-name cffi-cage/) (:predicate cffi-cage?) (:copier nil))
   "One library instance. Only the owning boot's registry can authorize use of its PML4."
@@ -31,6 +32,7 @@
   (lock (make-mutex :name "foreign call") :read-only t)
   (transfers nil)                       ; live [start,end) ranges sorted by start
   (allocations nil)
+  (callbacks (make-hash-table) :read-only t) ; callback index -> its stub's address (D153)
   (recycle nil)
   (failed nil))
 

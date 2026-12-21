@@ -38,3 +38,8 @@ int rendezvous(int id, const char *text) {
     return id + 10;
 }
 void illegal(void) { __builtin_trap(); }
+/* Callbacks into Lisp (D153): SysV arguments, the seventh integer on the stack. */
+int apply_twice(int (*f)(int), int x) { return f(f(x)); }
+double combine(double (*f)(double, int, double, int, double)) { return f(1.5, 2, 2.5, 3, 4.0); }
+long seventh(long (*f)(long, long, long, long, long, long, long)) { return f(1, 2, 3, 4, 5, 6, 7); }
+void each_word(void (*f)(const char *)) { f("one"); f("two"); }

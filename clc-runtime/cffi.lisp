@@ -137,7 +137,10 @@ share a lease, keeping a sequence such as SSL_read and SSL_get_error on one pthr
              (lambda ()
                (foreign-cage cage)
                (when (cffi-cage/failed cage) (error "Faulted foreign library; recycle it before reuse"))
-               (setq slot (find thread (cffi-cage/slots cage) :key #'cffi-thread-slot/owner))
+               ;; a slot whose thread runs a callback is in a call: a nested call leases another (D153)
+               (setq slot (find-if (lambda (s) (and (eq (cffi-thread-slot/owner s) thread)
+                                                    (not (cffi-thread-slot/in-callback s))))
+                                   (cffi-cage/slots cage)))
                (unless slot
                  (setq slot (or (find nil (cffi-cage/slots cage) :key #'cffi-thread-slot/owner)
                                 (%new-foreign-slot cage)))
@@ -177,7 +180,9 @@ share a lease, keeping a sequence such as SSL_read and SSL_get_error on one pthr
   "Private mailbox shared by a caller and its dedicated user thread."
   (cage nil :read-only t)
   (result nil)
-  (fault nil))
+  (fault nil)
+  (callback nil)                        ; (FOREIGN-CALLBACK gp xmm rsp): a callback the worker made (D153)
+  (callback-result nil))                ; (bits), or (:failed)
 
 (defun cage-dispatch (call frame block)
   "Handle a cage thread's only permitted transitions. NIL terminates the worker.
@@ -205,7 +210,24 @@ No user register selects a Lisp object or a kernel address."
            (let ((size (%frame-word frame #.(djos-constants:frame-offset :rsi))))
              (if (or (minusp size) (minusp arg)) 0
                  (call-with-mutex (cffi-cage/lock cage) (lambda () (cage-allocate cage (* size arg)))))))
+          ;; a stub of a Lisp callback (D153): its index in RAX's high half
+          ((= (ldb (byte 32 0) number) #xcf05) (cage-callback-request call frame block (ldb (byte 32 32) number)))
           (t (setf (cage-call/fault call) (list -1 rip 0 number)) nil))))
+
+(defun cage-callback-request (call frame block index)
+  "On a cage's worker: hand the callback INDEX its stub was called for to the Lisp thread waiting for the call,
+and give ring 3 its result.  NIL (the worker ends) when Lisp left the callback another way."
+  (let ((callback (and (< index (length *foreign-callbacks*)) (aref *foreign-callbacks* index))))
+    (cond ((null callback)
+           (setf (cage-call/fault call) (list -1 (%frame-word frame #.(djos-constants:frame-offset :rip)) 0 index))
+           nil)
+          (t (setf (cage-call/callback-result call) nil
+                   (cage-call/callback call) (callback-registers callback frame block))
+             (let wait ()
+               (let ((answer (cage-call/callback-result call)))
+                 (cond ((null answer) (thread-yield) (wait))
+                       ((eq (first answer) :failed) nil)
+                       (t (callback-return callback frame block (first answer))))))))))
 
 (defun signal-cage-fault (cage fault)
   "Report a terminal worker fault on the calling Lisp thread."
@@ -236,11 +258,21 @@ No user register selects a Lisp object or a kernel address."
                 (thread/id worker) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id))))))
       (let wait ()
         (unless (thread-gone? worker)
-          (when (> (get-internal-real-time) deadline)
-            (%with-kernel-lock
-              (unless (thread-gone? worker)
-                (%mem-set32 (+ (thread/block worker) #.(djos-constants:thread-offset :kill)) 1)
-                (setf (cage-call/fault call) (list -2 rip 0 0)))))
+          (cond ((cage-call/callback call)
+                 ;; the worker called Lisp back (D153): run it here; leaving it another way fails the call
+                 (let ((answer nil))
+                   (unwind-protect
+                        (setq answer (list (call-foreign-callback cage (shiftf (cage-call/callback call) nil))))
+                     (setf (cage-call/callback-result call) (or answer (list :failed)))
+                     (unless answer
+                       (setf (cffi-cage/failed cage) t)
+                       (let gone () (unless (thread-gone? worker) (thread-yield) (gone))))))
+                 (setq deadline (+ (get-internal-real-time) (* 30 internal-time-units-per-second))))
+                ((> (get-internal-real-time) deadline)
+                 (%with-kernel-lock
+                   (unless (thread-gone? worker)
+                     (%mem-set32 (+ (thread/block worker) #.(djos-constants:thread-offset :kill)) 1)
+                     (setf (cage-call/fault call) (list -2 rip 0 0))))))
           (thread-yield)
           (wait))))
     (unless (cage-call/result call)
@@ -310,21 +342,23 @@ No user register selects a Lisp object or a kernel address."
 (defun foreign-string-to-lisp (pointer)
   "Decode a NUL-terminated UTF-8 user string, bounded to one MiB."
   (let ((cage (foreign-cage)))
-    (call-with-cage cage
-      (lambda ()
-        (let ((bytes (make-array 64 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
-          (let read-more ((at (pointer-address pointer)))
-            (when (>= (length bytes) #x100000) (error "Unterminated foreign string"))
-            (let* ((chunk (cage-read cage at (min 256 (- 4096 (mod at 4096)))))
-                   (end (position 0 chunk)))
-              (map nil (lambda (b) (vector-push-extend b bytes)) (if end (subseq chunk 0 end) chunk))
-              (unless end (read-more (+ at (length chunk))))))
-          (with-output-to-string (out)
-            (let decode ((i 0))
-              (when (< i (length bytes))
-                (multiple-value-bind (ch length) (utf-8-decode-at bytes i (length bytes))
-                  (write-char ch out)
-                  (decode (+ i length)))))))))))
+    (call-with-cage cage (lambda () (cage-string cage pointer)))))
+
+(defun cage-string (cage pointer)
+  "Decode the NUL-terminated UTF-8 string at POINTER in CAGE, bounded to one MiB."
+  (let ((bytes (make-array 64 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
+    (let read-more ((at (pointer-address pointer)))
+      (when (>= (length bytes) #x100000) (error "Unterminated foreign string"))
+      (let* ((chunk (cage-read cage at (min 256 (- 4096 (mod at 4096)))))
+             (end (position 0 chunk)))
+        (map nil (lambda (b) (vector-push-extend b bytes)) (if end (subseq chunk 0 end) chunk))
+        (unless end (read-more (+ at (length chunk))))))
+    (with-output-to-string (out)
+      (let decode ((i 0))
+        (when (< i (length bytes))
+          (multiple-value-bind (ch length) (utf-8-decode-at bytes i (length bytes))
+            (write-char ch out)
+            (decode (+ i length))))))))
 
 (defun %transfer-range (cage bytes)
   "With the cage locked, find the first free page-aligned interval of BYTES in its window."
@@ -463,12 +497,143 @@ process (D153)."
        (unless (%octet-data ,bytes) (error "Expected a non-displaced octet array"))
        (call-with-foreign-buffer (length ,bytes) ,bytes (lambda (,var) ,@body)))))
 
+;;; ---- callbacks: Lisp functions a foreign library calls (Windows DLLs only, D153)
+
+(defstruct (foreign-callback (:conc-name foreign-callback/) (:predicate foreign-callback?) (:copier nil))
+  "A Lisp function that foreign code may call: its name, index in *FOREIGN-CALLBACKS*, types and function."
+  (name nil :read-only t)
+  (index 0 :read-only t)
+  (result :void)
+  (arguments '())
+  (function nil))
+
+(defvar *foreign-callbacks* (make-array 8 :adjustable t :fill-pointer 0)
+  "Every callback DEFCALLBACK made, by index: the index is what a library's stub tells Lisp.")
+
+(defun register-foreign-callback (name result arguments function)
+  "Make or replace the callback NAME, whose FUNCTION takes values of the types ARGUMENTS and returns one of the
+type RESULT; return NAME.  A callback keeps its index when it is defined again, so stubs made for it stay valid."
+  (unless (eq result :void) (foreign-type-size result))
+  (when (eq result :string) (error "A callback cannot return a :STRING: nobody would free it"))
+  (mapc #'foreign-type-size arguments)
+  (let ((old (find name *foreign-callbacks* :key #'foreign-callback/name)))
+    (if old
+        (setf (foreign-callback/result old) result (foreign-callback/arguments old) arguments
+              (foreign-callback/function old) function)
+        (vector-push-extend (make-foreign-callback :name name :index (length *foreign-callbacks*) :result result
+                                                   :arguments arguments :function function)
+                            *foreign-callbacks*))
+    name))
+
+(defun foreign-callback-named (name)
+  "The callback DEFCALLBACK made with NAME."
+  (or (find name *foreign-callbacks* :key #'foreign-callback/name) (error "No callback named ~S" name)))
+
+(defun get-callback (name &optional (library *foreign-library*))
+  "The address in LIBRARY's address space that calls the callback NAME: a stub of its own there."
+  (let ((cage (foreign-cage library)) (callback (foreign-callback-named name)))
+    (if (cffi-cage/windows-process cage)
+        (windows-callback-address cage callback)
+        (elf-callback-address cage callback))))
+
+(defconstant +cage-callback-stubs+ (+ +cage-stubs+ #x1000) "An ELF cage's page of stubs of Lisp callbacks, 16 bytes each (D153).")
+
+(defun elf-callback-address (cage callback)
+  "The address of the stub in CAGE that calls CALLBACK, written the first time:
+mov r10, rcx; mov rax, index << 32 | #xCF05; syscall; ret.  The page is mapped with the first stub."
+  (let ((stubs (cffi-cage/callbacks cage)) (index (foreign-callback/index callback)))
+    (or (gethash index stubs)
+        (call-with-masked-mutex
+         (cffi-cage/lock cage)
+         (lambda ()
+           (or (gethash index stubs)
+               (let* ((k (hash-table-count stubs)) (space (cffi-cage/pml4-root cage))
+                      (page +cage-callback-stubs+) (address (+ page (* 16 k)))
+                      (code (make-array 16 :element-type '(unsigned-byte 8) :initial-element #xCC)))
+                 (when (>= k 256) (error "Too many callbacks for ~A" (cffi-cage/library-name cage)))
+                 (replace code '(#x4C #x8B #xD1 #x48 #xB8))
+                 (put-u64 code 5 (logior (ash index 32) #xcf05))
+                 (replace code '(#x0F #x05 #xC3) :start1 13)
+                 (if (zerop k) (cage-map cage page 4096) (protect-pages space page (+ page 4096) 3))
+                 (cage-write cage address code)
+                 (protect-pages space page (+ page 4096) 5)
+                 (setf (gethash index stubs) address))))))))
+
+(defun user-xmm (block index)
+  "The low 64 bits of XMM register INDEX of the ring-3 thread whose block is BLOCK, as it entered the kernel."
+  (ldb (byte 64 0) (%frame-word (- block #.djos-constants:+user-fxsave-bytes+) (+ 160 (* 16 index)))))
+
+(defun user-xmm-set (block index bits)
+  "Set the low 64 bits of XMM register INDEX of the ring-3 thread whose block is BLOCK to BITS, the high ones to
+zero, in the FXSAVE image the return to ring 3 loads."
+  (let ((at (+ (- block #.djos-constants:+user-fxsave-bytes+) 160 (* 16 index))))
+    (%mem-set32 at (ldb (byte 32 0) bits))
+    (%mem-set32 (+ at 4) (ldb (byte 32 32) bits))
+    (%mem-set32 (+ at 8) 0)
+    (%mem-set32 (+ at 12) 0)))
+
+(defun callback-registers (callback frame block)
+  "What a SysV callback's arguments are in, from a stub's system call: (CALLBACK gp xmm rsp), GP the six integer
+argument registers (RCX copied to R10 by the stub), XMM the eight vector ones' bits."
+  (list callback
+        (mapcar (lambda (register) (ldb (byte 64 0) (%frame-word frame register)))
+                '#.(mapcar #'djos-constants:frame-offset '(:rdi :rsi :rdx :r10 :r8 :r9)))
+        (loop for k from 0 below 8 collect (user-xmm block k))
+        (ldb (byte 64 0) (%frame-word frame #.(djos-constants:frame-offset :rsp)))))
+
+(defun callback-return (callback frame block bits)
+  "Give ring 3 the callback's result BITS in RAX, and in XMM0 for a floating-point one."
+  (when (member (foreign-callback/result callback) '(:float :double)) (user-xmm-set block 0 bits))
+  (%frame-result frame bits))
+
+(defun callback-sysv-arguments (cage callback gp xmm rsp)
+  "The Lisp arguments of CALLBACK, SysV's way: integers and pointers from GP, floating-point ones from XMM, the
+rest from the stack above the return address at RSP, in order."
+  (let next ((types (foreign-callback/arguments callback)) (gp gp) (xmm xmm) (at (+ rsp 8)) (out '()))
+    (if (endp types)
+        (reverse out)
+        (let* ((type (first types))
+               (float? (member type '(:float :double)))
+               (registers (if float? xmm gp))
+               (bits (if registers (first registers) (u64 (cage-read cage at 8) 0))))
+          (next (rest types)
+                (if (and gp (not float?)) (rest gp) gp)
+                (if (and xmm float?) (rest xmm) xmm)
+                (if registers at (+ at 8))
+                (cons (if (eq type :string) (unless (zerop bits) (cage-string cage bits)) (foreign-value type bits))
+                      out))))))
+
+(defun foreign-callback-bits (callback value)
+  "VALUE, CALLBACK's result, as the bits ring 3 gets."
+  (if (eq (foreign-callback/result callback) :void) 0 (foreign-bits (foreign-callback/result callback) value)))
+
+(defun call-foreign-callback (cage request)
+  "On the Lisp thread that waits for an ELF library's call: run the callback REQUEST, (callback gp xmm rsp), and
+return its result's bits.  Meanwhile the slot is marked, so that a call the callback makes leases another."
+  (destructuring-bind (callback gp xmm rsp) request
+    (let ((slot *foreign-slot*))
+      (setf (cffi-thread-slot/in-callback slot) t)
+      (unwind-protect
+           (foreign-callback-bits callback (apply (foreign-callback/function callback)
+                                                  (callback-sysv-arguments cage callback gp xmm rsp)))
+        (setf (cffi-thread-slot/in-callback slot) nil)))))
+
+(defmacro defcallback (name result arguments &body body)
+  "Define the callback NAME: a Lisp function of ARGUMENTS, (variable type) each, returning a value of the type
+RESULT, which a foreign library calls through the address (CALLBACK NAME)."
+  `(register-foreign-callback ',name ',result ',(mapcar #'second arguments)
+                              (lambda ,(mapcar #'first arguments) ,@body)))
+
+(defmacro callback (name)
+  "The address foreign code calls to call the callback NAME, in the current library."
+  `(get-callback ',name))
+
 (let ((package (or (find-package "CFFI") (make-package "CFFI" :use nil)))
       (symbols '(define-foreign-library use-foreign-library load-foreign-library close-foreign-library
                  defcfun foreign-funcall with-foreign-pointer with-shared-foreign-buffer
                  pointer-address inc-pointer null-pointer null-pointer-p mem-ref foreign-type-size
                  foreign-string-to-lisp cffi-foreign-fault cffi-access-violation cffi-illegal-instruction
                  fault-library fault-cage fault-address fault-vector fault-rip fault-error-code
-                 fault-signal-name abort-call recycle-cage)))
+                 fault-signal-name abort-call recycle-cage defcallback callback get-callback)))
   (import symbols package)
   (export symbols package))

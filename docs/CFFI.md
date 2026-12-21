@@ -270,7 +270,28 @@ calls. The calls follow Microsoft's x64 convention:
 - An exception the DLL does not catch ends its process. The call signals
   `cffi-access-violation` (or another `cffi-foreign-fault`), and the library
   refuses calls until `recycle-cage` reloads it, as for ELF libraries.
-- Structures by value and callbacks into Lisp are not supported.
+- Structures by value are not supported. Callbacks are (below).
+
+## Callbacks
+
+A library that takes a function pointer can be given a Lisp function (D154), in an ELF cage, a Linux-mode library or
+a DLL:
+
+```lisp
+(cffi:defcallback square :int ((x :int)) (* x x))
+(cffi:foreign-funcall "apply_twice" :pointer (cffi:callback square) :int 3 :int)   ; => 81
+```
+
+- `defcallback` takes the result type and `(variable type)` arguments: integers, pointers, `:float`, `:double`,
+  and `:string` arguments, which are copied out of the library's memory. A callback cannot return a `:string`.
+- `(callback name)` is an address in the current library (`get-callback` takes the library): a small stub there,
+  made the first time it is asked for. Pass it as a `:pointer`.
+- The callback runs on the Lisp thread that called into the library, inside that call, so its specials, handlers
+  and restarts are the caller's. It may call the library again: nested calls work.
+- A callback from a thread the library started itself runs on that thread's Lisp side. An error there is reported
+  and the callback returns 0.
+- If a callback unwinds out of the call (an error handled outside it, a `throw`), the foreign call is abandoned
+  and the library is marked failed, as after a fault. `recycle-cage` reloads it.
 
 ## Supported ABI and loader
 
@@ -281,7 +302,7 @@ calls. The calls follow Microsoft's x64 convention:
   It does not load dependencies or run constructors. The available imports
   are `malloc`, `calloc`, `free`, `memcpy`, `memset` and `strlen`.
 * Scalar SysV integers through 64 bits, pointers, strings, floats, doubles
-  and void results. No callbacks or by-value aggregates. Six integer and
+  and void results; callbacks (D154), no by-value aggregates. Six integer and
   eight SSE register slots are independent; excess arguments go on the
   aligned user stack. The return stub saves RAX in RDI before loading
   syscall `0xCF01`; floating results come from the saved XMM0.

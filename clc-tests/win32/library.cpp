@@ -99,3 +99,28 @@ EXPORT long long file_size(const char *path) {
     CloseHandle(h);
     return ok ? size.QuadPart : -1;
 }
+
+// callbacks into Lisp (D153): function pointers the DLL is given
+typedef int (*int_fn)(int);
+typedef double (*mix_fn)(double, int, double, int, double);
+typedef void (*text_fn)(const char *);
+
+EXPORT int apply_twice(int_fn f, int x) { return f(f(x)); }
+
+// the fifth argument goes on the stack
+EXPORT double combine(mix_fn f) { return f(1.5, 2, 2.5, 3, 4.0); }
+
+EXPORT void each_word(text_fn f) { f("one"); f("two"); }
+
+struct job { int_fn f; int x; int result; };
+static DWORD WINAPI run_job(LPVOID p) { job *j = (job *)p; j->result = j->f(j->x); return 0; }
+
+// a thread of the DLL's own calls back
+EXPORT int on_thread(int_fn f, int x) {
+    job j = { f, x, -1 };
+    HANDLE h = CreateThread(nullptr, 0, run_job, &j, 0, nullptr);
+    if (!h) return -2;
+    WaitForSingleObject(h, INFINITE);
+    CloseHandle(h);
+    return j.result;
+}

@@ -5,6 +5,40 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Modal windows of Win32 programs (D155, 2026-12-21). CLC-QEMU `win32-dialogs`: `dialog.exe` (from
+  `clc-tests/win32/dialog.cpp` and `dialog.rc`, a GUI program built by Microsoft's compiler) runs a DIALOGEX
+  resource. Its WM_INITDIALOG sets the name and count fields and a radio button through the dialog item functions.
+  The script then clicks the check box and the other radio button by their text, clicks into the name field, types
+  " DJOS" and clicks OK. The DLGPROC sees BN_CLICKED and reads back "Lisp DJOS" (wide, and narrow cut to 5), 42,
+  and the check states, and EndDialog's 42 comes back from DialogBoxParamW. A Yes/No/Cancel MessageBoxW with
+  MB_DEFBUTTON2 is answered by Enter with IDNO, and an OK MessageBoxA by Escape with IDOK. A
+  DialogBoxIndirectParamW template built in memory gets its title and parameter and ends by Enter on its default
+  button, returning 5. A missing template gives -1 with error 1813.
+
+  A second resource dialog has a list box filled by LB_ADDSTRING and LB_INSERTSTRING with item data, a CB_ADDSTRING
+  drop-down list, a multi-line field, a progress bar, a trackbar and an up-down control with UDS_AUTOBUDDY,
+  UDS_SETBUDDYINT, UDS_ALIGNRIGHT and UDS_ARROWKEYS. It is driven as follows:
+  - `win32-choose` clicks "Apple" in the list (LBN_SELCHANGE 2).
+  - Alt+S and Down select "Large" (CBN_SELCHANGE 2).
+  - `win32-choose` drops the combo box down (CBN_DROPDOWN) and clicks "Small" (CBN_SELCHANGE 0).
+  - Alt+N, Enter and typing give "first line\r\nsecond" in two lines.
+  - A click on the trackbar's middle (TRACK 5), then Right (6).
+  - Two clicks on the up-down control's upper half and one on its lower half, then Alt+Q and Up in the buddy
+    (SPIN 6 7 6 7). The buddy refuses an "x" (ES_NUMBER).
+  - Alt+A opens a message box owned by the dialog. Meanwhile the dialog is disabled and a click on its Done button
+    is lost. Enter answers IDOK, and the dialog is enabled again.
+  - Alt+D ends it. The DLGPROC reads back Apple, 77 and Small, the notes, 2 lines, progress 40 after PBM_STEPIT,
+    track 6, qty 7 and spin 7, and the dialog returns 7.
+
+  The program exits 0, and no windows, dialogs, controls or frames are left (38 checks). `winemine-program` (21
+  checks) and `win32-library` (23) pass after the change.
+- Callbacks from foreign libraries into Lisp (D154, 2026-12-21). CLC-QEMU `cffi-cages`: an ELF cage calls
+  `defcallback`s that square an int (81 through `apply_twice`) and call the library again from inside the callback
+  (201). One takes five mixed integer and double arguments (13.0d0), another a seventh, stacked long (7654321), and
+  another C strings ("one" "two"). A callback's error that unwinds out of the call fails the cage (`refused 5`), and
+  `recycle-cage` recovers it (16). `linux-library-cages` (17 checks) does the same in Linux mode through a musl `.so`.
+  `win32-library` (23 checks) does it with `library.dll`, Microsoft's convention, plus a callback from a thread
+  the DLL started (49).
 - Foreign PE libraries (D153, 2026-12-21). CLC-QEMU `win32-library`, on two processors: `library.dll` (from
   `clc-tests/win32/library.cpp`, built by Microsoft's compiler) through CFFI. Integer, `double`, `float` and stack
   arguments; a UTF-8 string; a string the DLL allocated, freed by its `free`; `with-foreign-pointer` and a shared

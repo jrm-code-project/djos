@@ -14,7 +14,9 @@
   (request nil)
   (result nil)
   (fault nil)
-  (diagnostic nil))
+  (diagnostic nil)
+  (callback nil)                        ; (task FOREIGN-CALLBACK gp xmm rsp): a callback its pthread made (D153)
+  (callback-result nil))                ; (bits), or (:failed)
 
 (defun cage-linux-root (cage)
   "Return the distribution root, or NIL for a freestanding library."
@@ -82,6 +84,9 @@
          (a0 (%frame-word frame #.(djos-constants:frame-offset :rdi)))
          (a1 (%frame-word frame #.(djos-constants:frame-offset :rsi)))
          (a2 (%frame-word frame #.(djos-constants:frame-offset :rdx))))
+    ;; a stub of a Lisp callback (D153): its index in RAX's high half
+    (when (= (ldb (byte 32 0) number) #xcf05)
+      (return-from linux-library-syscall (linux-library-callback task rpc frame block (ldb (byte 32 32) number))))
     (flet ((dispatch () (%syscall-dispatch task frame block)))
       (constant-case number
         ((#xcf10 #xcf11 #xcf13) (library-rendezvous task rpc frame block number))
@@ -138,12 +143,42 @@
          (dispatch))
         (t (- +enosys+))))))
 
+(defun linux-library-callback (task rpc frame block index)
+  "On a library's pthread: hand the callback INDEX to the Lisp thread waiting for its call and give ring 3 the
+result; NIL (the pthread ends) when Lisp left the callback another way or the wait was interrupted."
+  (let ((callback (and (< index (length *foreign-callbacks*)) (aref *foreign-callbacks* index))))
+    (when callback
+      (call-with-mutex (linux-rpc/lock rpc)
+        (lambda ()
+          (setf (linux-rpc/callback-result rpc) nil
+                (linux-rpc/callback rpc) (cons task (callback-registers callback frame block)))))
+      (when (eq :done (task-wait block nil (lambda () (linux-rpc/callback-result rpc))))
+        (let ((answer (shiftf (linux-rpc/callback-result rpc) nil)))
+          (unless (eq (first answer) :failed)
+            (callback-return callback frame block (first answer))))))))
+
+(defun run-linux-callback (rpc)
+  "On the Lisp thread waiting for RPC's call: run the callback its pthread made, in the current library, and
+wake the pthread with the result; leaving it another way fails the call and the library."
+  (destructuring-bind (task . request) (shiftf (linux-rpc/callback rpc) nil)
+    (let ((answer nil) (cage (foreign-cage)))
+      (unwind-protect (setq answer (list (call-foreign-callback cage request)))
+        (unless answer (setf (cffi-cage/failed cage) t))
+        (call-with-mutex (linux-rpc/lock rpc)
+          (lambda () (setf (linux-rpc/callback-result rpc) (or answer (list :failed)))))
+        (wake-task task)))))
+
 (defun wait-linux-library (process &optional (rpc (process/library-rpc process)))
-  "Return true at the next rendezvous. Stop and reap the worker on timeout, keeping its mappings."
+  "Return true at the next rendezvous, running the callbacks the call makes meanwhile. Stop and reap the worker
+on timeout, keeping its mappings."
   (let ((deadline (+ (get-internal-real-time) (* 30 internal-time-units-per-second))))
     (let wait ()
       (cond ((eq (linux-rpc/state rpc) :idle) t)
             ((process-done? process) nil)
+            ((linux-rpc/callback rpc)
+             (run-linux-callback rpc)
+             (setq deadline (+ (get-internal-real-time) (* 30 internal-time-units-per-second)))
+             (wait))
             ((>= (get-internal-real-time) deadline)
              (call-with-mutex (linux-rpc/lock rpc)
                (lambda ()
