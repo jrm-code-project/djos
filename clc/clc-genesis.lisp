@@ -653,9 +653,10 @@ ends the boot (test-hyperv-genesis.ps1)."
 (in-suite clc-qemu)
 
 (test sls-listener-checkpoint
-  "Cold-resume compressed images both smaller and larger than a bank, then discard."
+  "Cold-resume small and large images, refreshing a stale FORMAT between checkpoints."
   (let* ((directory (merge-pathnames "djos-sls-listener/" (uiop:temporary-directory)))
          (disk (build-genesis-disk! directory :quicklisp t))
+         (refresh (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" "tools/refresh-format.lisp")))
          (size (ash 8 30))
          (file (merge-pathnames (format nil "arena-~D.vhdx" (random 1000000000 (make-random-state t))) directory))
          (block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0))
@@ -689,6 +690,7 @@ ends the boot (test-hyperv-genesis.ps1)."
                       (is (and startup ready (< startup ready)) "~A" (subseq log (max 0 (- (length log) 1600)))))
                     (is (>= (output-number (format nil "~%DMA-FREE") log) (* 500 1024 1024)))
                     (when restored
+                      (is (search (if (eq restored :small) ":FORMAT-UPDATED" ":FORMAT-CURRENT") log))
                       (let ((expanded (output-number (format nil "~%EXPANDED") log))
                             (stored (output-number (format nil "~%STORED") log))
                             (limit (* 512 djos-constants:+sls-image-sectors+)))
@@ -703,16 +705,19 @@ ends the boot (test-hyperv-genesis.ps1)."
                     (let ((marker (search "DJOS: checkpoint restored" log)))
                       (is (if restored (and marker (< marker (or (search expected log) 0))) (null marker))))
                     (is (search expected log) "~A" (subseq log (max 0 (- (length log) 1600)))))))
-           (session 45961 '("(let ((x 73) (*print-base* 16)) (format t \"~A ~D\" (if (checkpoint!) :resumed :saved) (+ x *print-base*)))"
+           ;; Model the pre-fix ~V,V,'0R output in the saved runtime only.
+           (session 45961 '("(defun djos-system::format-radix (s d) (declare (ignore d)) (write-string (make-string 8211 :initial-element #\\0) s) (write-char #\\4 s))"
+                            "(let ((x 73) (*print-base* 16)) (format t \"~A ~D\" (if (checkpoint!) :resumed :saved) (+ x *print-base*)))"
                             "(quit)") "SAVED 89" :network t)
            ;; Repeat real COFF data: unlike a constant fill, it exercises long
            ;; backward references interleaved with literal runs.
-           (session 45963 '("(defvar *large* (make-array (* 300 1024 1024) :element-type '(unsigned-byte 8)))"
+           (session 45963 `(,refresh
+                            "(defvar *large* (make-array (* 300 1024 1024) :element-type '(unsigned-byte 8)))"
                             "(let ((p 0)) (dolist (u (djos-system::image-units)) (replace *large* (djos-system::%memory-bytes (third u) (fourth u)) :start1 p) (incf p (fourth u))) (let next ((n p)) (when (< n (length *large*)) (replace *large* *large* :start1 n :end2 n) (next (* 2 n)))))"
                             "(setf (aref *large* 17) 73 (aref *large* (1- (length *large*))) 91)"
                             "(let ((x (list 101)) (crc (djos-system::crc32 *large* 0 (length *large*)))) (when (checkpoint!) (format t \"latest ~D ~D ~D ~A\" (car x) (aref *large* 17) (aref *large* (1- (length *large*))) (= crc (djos-system::crc32 *large* 0 (length *large*))))))"
                             "(quit)") "RESUMED 89" :restored :small :network t)
-           (session 45965 '("(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored :large)
+           (session 45965 `(,refresh "(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored :large)
            (session 45967 '("(quit)") "DJOS listener:"))
       #+win32 (sleep 0.4) ; Windows can hold the VHDX briefly after QEMU exits.
       (delete-file file))))
