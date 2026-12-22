@@ -21,6 +21,15 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     is exhausted": one more 2 MiB code page), so test boots get 48 MiB (`+test-dma-pool-bytes+`, clc-test.lisp).
   - Host suites: CONSTANTS, GC-SIM, GC-GEN-SIM, SYSRAW, DISK (553 checks) and CLC in four parts (1129), no failures.
     The whole CLC-QEMU suite and CLC-SELFHOST `runtime-build-fixed-point` ran after this commit (next entry).
+- A GUI-subsystem DLL through CFFI (D153, 2026-12-22). CLC-QEMU `win32-gui-library` (14/14): clc-tests/win32/guilib.cpp,
+  linked `/SUBSYSTEM:WINDOWS` (its own header reads subsystem 2), registers a class, opens a window on DJOS's screen,
+  takes SendMessage, PeekMessage (PM_NOREMOVE, a window and range filter), a timer through GetMessage, GDI in a memory
+  DC, EnumWindows into a Lisp callback, FindWindow without case, a MessageBox shown as a dialog that another Lisp
+  thread answers (a console DLL's would answer at once), DestroyWindow's WM_QUIT once, UnregisterClass twice (the
+  second 1411); every line is what a driver calling the same DLL printed on Windows. New: PeekMessageW, EnumWindows,
+  FindWindowW, UnregisterClassW (win32-dialog-items.lisp); WM_QUIT is taken off once retrieved, and a modal loop
+  posts it again for the loop outside, as Windows does. `win32-library` (23/23), `win32-dialogs` (38/38),
+  `winemine-program` (21/21), `win32-child-windows` (30/30) unchanged.
 - Quicklisp's FASL cache key (2026-12-22). `quicklisp-volume` failed since at least 214d0a4 (validation-clc.md):
   the key (ql-djos.lisp `build-fingerprint`) folded every linked unit's CRC, the boot's own program unit too,
   so the online and offline boots, running different forms, had keys `units-dx6cm9` and `units-4uymwq` and ASDF

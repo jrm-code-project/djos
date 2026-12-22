@@ -509,7 +509,8 @@ program's other windows get their paints and timers, not their input."
              0)
             (t (let ((m (w-next-message gui)))
                  (cond ((null m) (unless (w-serve-requests gui) (w-unlocked (lambda () (sleep 1/100)))))
-                       ((= (second m) #x12) (setf (w-dialog/ended dialog) t (w-dialog/result dialog) 0))
+                       ;; WM_QUIT ends the dialog and is posted again for the loop outside, as Windows' modal loops do
+                       ((= (second m) #x12) (setf (w-gui/quit gui) (third m) (w-dialog/ended dialog) t (w-dialog/result dialog) 0))
                        (t (destructuring-bind (hwnd message wparam lparam) m
                             (let* ((window (lookup-w-window hwnd)) (control (w-control-of hwnd))
                                    (target (or control window))

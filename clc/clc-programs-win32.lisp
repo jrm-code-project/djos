@@ -1070,6 +1070,34 @@ an access violation, recycling the library, and closing it, which gives back eve
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))
     (is (not (search "DLL-ERROR" output)) "~A" output)))
 
+(defparameter *win32-gui-library-lines*
+  '("GUI SUBSYSTEM 21" "GUI WINDOW 1 1" "GUI SEND 42" "GUI PUMP 1123 1" "GUI TICK 3" "GUI DRAW 1e140a 3264c8"
+    "GUI ENUM 1 1 Gui library" "GUI FIND 1 1" "GUI CLOSE 7 9 1 0 1411")
+  "What a driver calling guilib.dll's functions in the same order printed on Windows (but for the ASK line, whose
+answer a thread of the driver's gave by posting IDYES).")
+
+(test win32-gui-library
+  "A Windows DLL linked for the GUI subsystem (clc-tests/win32/guilib.cpp, its header's subsystem 2) called through
+CFFI (D153): it registers a window class and opens a window on DJOS's screen, SendMessage reaches its procedure,
+PeekMessage takes posted messages without waiting (PM_NOREMOVE leaving one, a filter by window and range) and
+dispatches the paint, a timer's messages come through GetMessage, GDI draws in a memory DC, EnumWindows calls a Lisp
+callback, FindWindow finds the window by class and title without case, MessageBox is a dialog on the screen that
+another Lisp thread answers, and DestroyWindow's WM_QUIT comes once before UnregisterClass, which then refuses a
+second time with 1411.  Closing the library gives back every frame."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (handler-case (djos-system::run-initrd-script "/guilib.lisp")
+                     (error (e) (format t "~&GUI-ERROR ~A~%" e))))
+                 :extra-files (list (cons "/guilib.lisp" (uiop:read-file-string
+                                                          (asdf:system-relative-pathname "djos-clc" "programs/win32-gui-library-test.lisp")))
+                                    (cons "/w/guilib.dll" (read-octets-file (djos-build-file "clc-tests/win32/guilib.dll"))))
+                 :memory 1024 :timeout 300)))
+    (dolist (line (append *win32-gui-library-lines*
+                          '("GUI SCREEN (\"Gui library\")" "GUI ASK 6 T" "GUI GONE NIL" "GUI END 0")))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))
+    (is (not (search "GUI-ERROR" output)) "~A" output)))
+
 (test win32-dialogs
   "D154: a Windows program whose user interface is modal (clc-tests/win32/dialog.cpp): a dialog from its resources
 with edit fields, a check box, radio buttons and push buttons, set up by its WM_INITDIALOG and read back by the

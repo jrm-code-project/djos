@@ -495,6 +495,91 @@ own descendants) and LPARAM, until it answers 0."
           (when (= (ldb (byte 32 0) (%w-call-back procedure handle lparam 0 0)) 0) (return))))
       1)))
 
+;;; ---- PeekMessage, EnumWindows, FindWindow, UnregisterClass (a GUI DLL's, CLC-QEMU win32-gui-library)
+
+(defun w-message-matches? (m hwnd first last)
+  "Whether the queued message M, (hwnd message wparam lparam), passes PeekMessage's filters: HWND 0 for any window's or
+the thread's, -1 for only the thread's, else that window's or a descendant's; FIRST and LAST a range of messages, both
+0 for all."
+  (and (cond ((= hwnd 0) t)
+             ((or (= hwnd -1) (= hwnd #xFFFFFFFFFFFFFFFF)) (= (first m) 0))
+             (t (or (= (first m) hwnd)
+                    (let ((window (lookup-w-window (first m))) (target (lookup-w-window hwnd)))
+                      (and window target (w-descendant? window target))))))
+       (or (and (= first 0) (= last 0)) (<= first (second m) last))))
+
+(defun w-filtered-message (gui hwnd first last remove?)
+  "PeekMessage's message for a window or a range: the first posted one that passes the filters (W-MESSAGE-MATCHES?),
+taken off the queue when REMOVE?; else WM_QUIT, which passes any filter as on Windows; else WM_PAINT for an invalid
+window the filters let through.  Input and timers come only to an unfiltered PeekMessage or GetMessage."
+  (or (call-with-mutex
+       (w-gui/lock gui)
+       (lambda ()
+         (let ((m (find-if (lambda (m) (w-message-matches? m hwnd first last)) (w-gui/posted gui))))
+           (cond (m (when remove? (setf (w-gui/posted gui) (remove m (w-gui/posted gui) :count 1 :test #'eq))) m)
+                 ((w-gui/quit gui)
+                  (prog1 (list 0 #x12 (ldb (byte 32 0) (w-gui/quit gui)) 0)
+                    (when remove? (setf (w-gui/quit gui) nil))))))))
+      (let ((window (find-if (lambda (w) (and (eq (w-window/gui w) gui) (w-window/invalid w) (w-shown? w)
+                                              (w-message-matches? (list (w-window/handle w) #xF 0 0) hwnd first last)))
+                             (reverse *w-windows*))))
+        (and window (list (w-window/handle window) #xF 0 0)))))
+
+(define-win32 w-peek-message ("user32.dll" :callback "PeekMessageW") (msg hwnd (first :uint) (last :uint) (flags :uint))
+  "The next message at MSG without waiting: 1, or 0 when there is none.  Messages other programs send are served
+first, as GetMessage serves them.  Without filters it is GetMessage's choice (W-NEXT-MESSAGE) and, without PM_REMOVE
+(FLAGS bit 0), left first in the queue (WM_QUIT stays, WM_PAINT stays while the window is invalid); with HWND or a
+range of messages, W-FILTERED-MESSAGE's."
+  (let ((gui (current-w-gui)) (remove? (logtest flags 1)))
+    (w-serve-requests gui)
+    (let ((m (if (and (= hwnd 0) (= first 0) (= last 0))
+                 (let ((m (w-next-message gui)))
+                   (when (and m (not remove?))
+                     (case (second m)
+                       (#x12 (setf (w-gui/quit gui) (third m)))
+                       (#xF)
+                       (t (call-with-mutex (w-gui/lock gui) (lambda () (push m (w-gui/posted gui)))))))
+                   m)
+                 (w-filtered-message gui hwnd first last remove?))))
+      (cond (m (w-write-message gui msg m) 1)
+            (t 0)))))
+
+(defun w-window-class-name (window)
+  "The name WINDOW's class was registered under, upper case, or NIL for a window of no registered class."
+  (let ((class (w-window/class window))) (and (w-class? class) (w-class/name class))))
+
+(define-win32 w-enum-windows ("user32.dll" :callback "EnumWindows") (procedure lparam)
+  "Call PROCEDURE with each top-level window, every program's, topmost first, and LPARAM until it answers 0: then 0,
+else 1."
+  (dolist (window (remove-if #'w-window/parent *w-windows*) 1)
+    (when (lookup-w-window (w-window/handle window))
+      (when (= (ldb (byte 32 0) (%w-call-back procedure (w-window/handle window) lparam 0 0)) 0) (return 0)))))
+
+(define-win32 w-find-window ("user32.dll" "FindWindowW") (class title)
+  "The topmost top-level window, every program's, of the class CLASS (a name or one of this program's atoms; 0 for
+any) whose title is TITLE (0 for any), both compared without case; 0 with error 1400 for none."
+  (let ((name (and (>= class #x10000) (string-upcase (w-wstring class))))
+        (atom (and (/= class 0) (< class #x10000) (w-find-class class)))
+        (text (and (/= title 0) (w-wstring title))))
+    (let ((window (find-if (lambda (w)
+                             (and (null (w-window/parent w))
+                                  (cond (name (equal (w-window-class-name w) name))
+                                        (atom (eq (w-window/class w) atom))
+                                        ((/= class 0) nil)
+                                        (t t))
+                                  (or (null text) (string-equal (or (w-window/title w) "") text))))
+                           *w-windows*)))
+      (if window (w-window/handle window) (w-fail 1400 0)))))
+
+(define-win32 w-unregister-class ("user32.dll" "UnregisterClassW") (class instance)
+  "Forget this program's window class CLASS (a name or an atom): 1; 0 with error 1411 when there is no such class,
+1412 while a window of it remains."
+  (declare (ignore instance))
+  (let ((gui (current-w-gui)) (found (w-find-class class)))
+    (cond ((null found) (w-fail 1411 0))
+          ((find found *w-windows* :key #'w-window/class) (w-fail 1412 0))
+          (t (setf (w-gui/classes gui) (remove found (w-gui/classes gui))) 1))))
+
 (define-win32 w-map-dialog-rect ("user32.dll" "MapDialogRect") (hwnd rect)
   "Turn the RECT at RECT from dialog units into pixels: two each way."
   (declare (ignore hwnd))

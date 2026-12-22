@@ -1197,7 +1197,8 @@ only where it shows inside its parent's client area."
 
 (defun w-next-message (gui)
   "Select the next input, posted, quit, paint or timer message in that order. Mark GUI idle if none
-is ready.  An animated cursor (D162) shows its next frame meanwhile."
+is ready.  An animated cursor (D162) shows its next frame meanwhile.  WM_QUIT comes once, as on Windows: a program
+(or a DLL) that goes on pumping messages sees what is posted after it."
   (w-animate-cursor gui)
   (call-with-mutex
    (w-gui/lock gui)
@@ -1211,7 +1212,10 @@ is ready.  An animated cursor (D162) shows its next frame meanwhile."
          (and (w-gui/posted gui) (let ((items (w-gui/posted gui)))
                                    (setf (w-gui/posted gui) (cdr items))
                                    (car items)))
-         (and (w-gui/quit gui) (list 0 #x12 (ldb (byte 32 0) (w-gui/quit gui)) 0))
+         (let ((code (w-gui/quit gui)))
+           (when code
+             (setf (w-gui/quit gui) nil)
+             (list 0 #x12 (ldb (byte 32 0) code) 0)))
          ;; the bottommost first, so that a parent paints before its children (D157)
          (let ((window (find-if (lambda (w) (and (eq (w-window/gui w) gui) (w-window/invalid w) (w-shown? w)))
                                 (reverse *w-windows*))))
@@ -1224,6 +1228,18 @@ is ready.  An animated cursor (D162) shows its next frame meanwhile."
        (setf (w-gui/idle gui) (and (null m) (null (w-gui/requests gui))))
        m))))
 
+(defun w-write-message (gui address m)
+  "Write the message M, (hwnd message wparam lparam), at ADDRESS as a MSG, with the time and GUI's pointer."
+  (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
+    (put-u64 b 0 (first m))
+    (put-u32 b 8 (second m))
+    (put-u64 b 16 (ldb (byte 64 0) (third m)))
+    (put-u64 b 24 (ldb (byte 64 0) (fourth m)))
+    (put-u32 b 32 (w-tick))
+    (put-u32 b 36 (ldb (byte 32 0) (car (w-gui/point gui))))
+    (put-u32 b 40 (ldb (byte 32 0) (cdr (w-gui/point gui))))
+    (w-write address b)))
+
 (defun w-get-message ()
   "Poll for a message and write a timestamped MSG; return zero for WM_QUIT or process termination,
 one otherwise."
@@ -1232,15 +1248,7 @@ one otherwise."
     (loop
       (let ((m (w-next-message gui)))
         (when m
-          (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
-            (put-u64 b 0 (first m))
-            (put-u32 b 8 (second m))
-            (put-u64 b 16 (ldb (byte 64 0) (third m)))
-            (put-u64 b 24 (ldb (byte 64 0) (fourth m)))
-            (put-u32 b 32 (w-tick))
-            (put-u32 b 36 (ldb (byte 32 0) (car (w-gui/point gui))))
-            (put-u32 b 40 (ldb (byte 32 0) (cdr (w-gui/point gui))))
-            (w-write address b))
+          (w-write-message gui address m)
           (return (if (= (second m) #x12) 0 1))))
       (when (or (process/exit-code process) (process/signal process)
                 (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))

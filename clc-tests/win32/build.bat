@@ -6,6 +6,7 @@ for %%f in (threads exceptions network) do cl /nologo /EHs /std:c++20 /O2 /MD /B
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro async.cpp /Feasync.exe /link /Brepro synchronization.lib ws2_32.lib kernel32.lib mswsock.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro tls.cpp /Fetls.exe /link /Brepro ws2_32.lib secur32.lib crypt32.lib
 cl /nologo /EHa /std:c++20 /O2 /MT /Brepro /LD library.cpp /Felibrary.dll /link /Brepro kernel32.lib
+cl /nologo /EHs /std:c++20 /O2 /MT /Brepro /LD guilib.cpp /Feguilib.dll /link /Brepro /SUBSYSTEM:WINDOWS user32.lib gdi32.lib kernel32.lib
 rc /nologo dialog.rc
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro dialog.cpp dialog.res /Fedialog.exe /link /Brepro /SUBSYSTEM:WINDOWS user32.lib kernel32.lib comctl32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro controls.cpp /Fecontrols.exe /link /Brepro /SUBSYSTEM:WINDOWS user32.lib kernel32.lib
