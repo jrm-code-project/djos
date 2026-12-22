@@ -101,7 +101,7 @@ host and self-hosted builds compile the same source forms."
 (defparameter *separate-runtime-files* '("win32-console" "win32-crt" "win32-threads" "win32-exceptions" "win32-sockets" "win32-async"
                                                 "crypto" "x509" "tls" "win32-schannel" "win32-gdi" "win32-truetype" "win32-cff" "win32-font-variations"
                                                 "win32-font-raster" "win32-tt-instructions" "win32-fonts"
-                                                "win32-icons" "win32-images" "win32-ole-drag" "win32-clipboard" "win32-com" "win32-storage" "win32-com-classes"
+                                                "win32-icons" "win32-images" "win32-ole-drag" "win32-clipboard" "win32-com" "win32-storage" "win32-compound-files" "win32-com-classes"
                                                 "win32-dialogs" "win32-dialog-drawing" "win32-dialog-controls" "win32-dialog-input" "win32-dialog-items"
                                                 "win32-control-windows" "win32-common" "win32-listview" "win32-treeview" "win32-tabs" "win32-tooltips" "win32-library")
   "Runtime files RUNTIME-FORMS leaves out (D150): with them one unit has more than the 65535 relocations a

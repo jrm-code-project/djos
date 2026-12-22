@@ -3,3 +3,4 @@
 *.cpp text eol=lf
 *.bat text eol=crlf
 *.exe binary
+*.stg binary

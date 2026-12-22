@@ -5,6 +5,25 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Compound files; a file medium's keeper (D166, 2026-12-21).
+  - CLC-QEMU `win32-storage` (3/3). `storage.cpp` is a console program. It makes a docfile (20 small streams, a
+    5000-byte stream, a nested storage holding a stream of exactly 4096 bytes) and closes it without a Commit.
+    It checks it with StgIsStorageFile, is refused without STGM_CREATE, and opens it. It destroys, renames,
+    appends and adds elements, then transacts (Revert, Commit, a change dropped at Release). It also uses an
+    ILockBytes on an HGLOBAL (copied into a second one and opened there) and an ILockBytes of its own. Its
+    changes are refused where it opened to read, it uses StgCreateStorageEx, StgOpenStorageEx and
+    STGM_DELETEONRELEASE, and it reads `windows.stg`, which Windows 11 wrote with `storage make`. All 215 lines
+    are those Windows printed.
+  - On the host, `cfb-node` reads `windows.stg` and `cfb-octets` writes it back. Windows' `storage show` lists the
+    copy as it lists the original, and reads a 7.6 MB file of 300 streams (117 FAT sectors, one DIFAT sector).
+  - CLC-QEMU `win32-clipboard` (33/33), with clip.cpp's file medium keeper. Windows 11 printed `T-FILE
+    clipfile.txt Banana` in 5 runs of 5, where it was empty in 1 run of 3 before. Also `win32-shell` (51/51),
+    `genesis-disk-listener` (83/83), and the CLC host suite in four parts (1126 checks).
+  - CLC-SELFHOST: `disk-fixed-point` (2/2) and `genesis-disk-fixed-point` (3/3) pass. `runtime-build-fixed-point`
+    passes 130 of 132. The target's `win32-run` and `win32-gui` modules differ from the host's (613 and 679 bytes
+    shorter, the first difference in the frame's length). The new files and the ones D166 changed are equal.
+    Its last recorded pass was on 2026-12-20, with 93 modules, and these two files have changed since, so the
+    cause is still open.
 - Storage, files and bitmaps between programs; GDI's order for gvar and its scaler's rounding (D165, 2026-12-21).
   - CLC-QEMU `win32-clipboard` (33/33). `clip.cpp` now offers five formats: text (HGLOBAL), a stream, a storage
     (on CreateILockBytesOnHGlobal: class, state bits 5, streams Kiwi, Inner/Pulp and Ab), an 8x4 bitmap and a

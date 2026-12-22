@@ -3675,3 +3675,70 @@ variations or the rasterizer?
   read it.
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D166. Compound files; a file medium's keeper (D165)
+
+**Problem.** D165's Not yet. A storage on an ILockBytes lived in memory beside it, and its bytes were never
+written. StgCreateDocfile with a name and StgOpenStorage were refused. On Windows 11, clip.cpp's target read an
+empty file in 1 run of 3: its file medium had no pUnkForRelease, so the file could be deleted before the
+receiver read it.
+
+**Decision.**
+- *The Compound File Binary format* (win32-compound-files.lisp, a warm module after win32-storage):
+  - `cfb-octets` writes a storage's `w-storage-node` tree as a version 3 file (512-byte sectors). Large streams
+    come first, each in consecutive sectors. Then come the mini stream (streams under 4096 bytes, in 64-byte
+    sectors), the mini FAT, the directory, the FAT, and DIFAT sectors past the header's 109 FAT sectors.
+  - Each storage's children form a balanced tree in a compound file's order. Entries at the deepest level are
+    red and all others black, so every path has the same number of black entries.
+  - `cfb-node` reads version 3 and version 4 files through the FAT and the DIFAT chain. It answers NIL for a
+    file that is not one, or whose chains leave their table, loop, or form a directory tree that is not a tree.
+- *Roots with a backing* (`w-storage` slots `root`, `backing`, `snapshot`, `closed?`; a stream's `root`):
+  - The backing is a file (`(:file . path)`) or an ILockBytes (`(:lock-bytes . address)`).
+  - In direct mode the whole file is written again whenever something opened under the root is released, at
+    Commit, and at the root's last Release.
+  - A transacted root (STGM_TRANSACTED) keeps what it last committed. Revert goes back to it, Commit writes, and
+    a Release without a Commit writes nothing.
+  - A root opened only to read is never written.
+  - Another program's ILockBytes is written through SetSize, WriteAt and Flush, which only a callback can call.
+    So a storage's Release and Commit are callbacks (`DjosStorageRelease`, `DjosStorageCommit`), and a stream's
+    release under such a root leaves the write for the next of them.
+- *The functions:*
+  - StgCreateDocfile with a name makes the file at once. It answers STG_E_FILEALREADYEXISTS when the file
+    exists without STGM_CREATE, and STG_E_PATHNOTFOUND when its directory does not exist.
+  - StgOpenStorage answers STG_E_FILENOTFOUND, or STG_E_FILEALREADYEXISTS for a file that is not a compound
+    file, as Windows does.
+  - StgCreateDocfileOnILockBytes and StgOpenStorageOnILockBytes hold a reference to the ILockBytes until the
+    root's last Release. An empty ILockBytes gives STG_E_FILEALREADYEXISTS.
+  - StgIsStorageFile and StgIsStorageILockBytes.
+  - StgCreateStorageEx and StgOpenStorageEx for STGFMT_STORAGE and STGFMT_DOCFILE (and STGFMT_ANY to open), through
+    the interface asked for. Other formats answer STG_E_INVALIDPARAMETER.
+  - STGM_DELETEONRELEASE deletes a docfile at its root's last Release instead of writing it.
+  - A storage or a storage's stream opened only to read refuses every change with STG_E_ACCESSDENIED, as Windows
+    does: CreateStream, CreateStorage, DestroyElement, RenameElement, SetClass, SetStateBits, MoveElementTo
+    (other than a copy), Write and SetSize.
+  - CreateILockBytesOnHGlobal on an existing HGLOBAL now has that HGLOBAL's size.
+- *A file medium's keeper:*
+  - clip.cpp's file medium now has a pUnkForRelease (`FileKeeper`) whose last Release deletes the file. On
+    Windows its T-FILE line was then the same in 5 runs of 5.
+  - DJOS keeps such an object in the source program while the medium crosses (`w-file-medium` slot `keeper`,
+    `w-medium-take`). The receiver's medium gets a `:keeper` COM object as its pUnkForRelease. Its Release
+    releases the source's object on the source's thread and waits for it (`w-keeper-let-go`, `w-ask`), so the
+    file is gone when ReleaseStgMedium returns.
+  - A medium without a pUnkForRelease still passes the file to the receiver to delete.
+
+**Alternatives.**
+- *Windows' own layout, byte for byte.* Readers need only a sound file: Windows reads DJOS's (the 23 KB copy of
+  windows.stg and a 7.6 MB file with a DIFAT sector), and DJOS reads Windows'. The test compares what a
+  program sees, not the bytes.
+- *Writing each change as it happens in direct mode.* The whole file is written at each release instead. Only
+  another view of the same file or ILockBytes taken while an element is still open could tell the difference.
+
+**Not yet.**
+- Priority storages, SNB exclusions, element times, and the formats other than docfiles (NTFS property sets,
+  STGFMT_FILE).
+- A temporary docfile (StgCreateDocfile with a NULL name) stays in memory and has no name.
+- D165's mono bitmaps (270 of 1980 glyphs, and Inconsolata's 9 of 45 and 52 of 276).
+- CLC-SELFHOST `runtime-build-fixed-point`: the target builds `win32-run` and `win32-gui` shorter than the host
+  does (see the validation record).
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.

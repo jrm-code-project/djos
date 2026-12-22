@@ -12,17 +12,25 @@
 CLSID (16 bytes) and STATE-BITS."
   (elements '()) (clsid (w-byte-array 16)) (state-bits 0))
 
-(defstruct (w-storage (:conc-name w-storage/) (:constructor make-w-storage (node name mode)) (:copier nil))
-  "A DJOS IStorage (D165): the W-STORAGE-NODE it opens, its NAME (NIL for a root) and the MODE it was opened with."
-  (node nil :read-only t) (name nil :read-only t) (mode 0 :read-only t))
+(defstruct (w-storage (:conc-name w-storage/) (:constructor make-w-storage (node name mode root)) (:copier nil))
+  "A DJOS IStorage (D165): the W-STORAGE-NODE it opens, its NAME (NIL for a root in memory) and the MODE it was
+opened with; D166: the ROOT W-STORAGE it was opened under, and a root's BACKING ((:file . path) or (:lock-bytes .
+ILockBytes)), the SNAPSHOT a transacted root last committed, and whether it is CLOSED?."
+  (node nil :read-only t) (name nil :read-only t) (mode 0 :read-only t) (root nil :read-only t)
+  (backing nil) (snapshot nil) (closed? nil))
 
 (defun w-storage-of (this)
   "The W-STORAGE of the DJOS storage THIS, or NIL."
   (let ((com (w-com-of this))) (and com (eq (w-com/kind com) :storage) (w-com/state com))))
 
-(defun w-storage-new (node &optional name (mode #x12))
-  "A new DJOS IStorage (a W-COM, one reference) opening NODE."
-  (w-com-new :storage (make-w-storage node name mode)))
+(defun w-storage-new (node &optional name (mode #x12) root)
+  "A new DJOS IStorage (a W-COM, one reference) opening NODE, under the root W-STORAGE ROOT (D166)."
+  (w-com-new :storage (make-w-storage node name mode root)))
+
+(defun w-storage-root (storage)
+  "The root W-STORAGE what is opened in the W-STORAGE STORAGE is under: STORAGE's own root, else STORAGE when it
+is backed by a file or an ILockBytes (D166), else NIL."
+  (or (w-storage/root storage) (and (w-storage/backing storage) storage)))
 
 (defun w-storage-element (node name)
   "NODE's element NAME (case ignored, as a compound file compares names): (name . contents), or NIL."
@@ -75,11 +83,16 @@ CLSID (16 bytes) and STATE-BITS; no times."
   "Whether NAME can name a storage's element: 1 to 31 characters, none of ! : / \\."
   (and (< 0 (length name) 32) (notany (lambda (c) (find c "!:/\\")) name)))
 
+(defun w-storage-read-only? (this)
+  "Whether the DJOS storage THIS was opened only to read (STGM_READ), so that it refuses changes (D166)."
+  (zerop (logand (w-storage/mode (w-storage-of this)) 3)))
+
 (defun w-storage-make (this name mode out kind)
   "CreateStream or CreateStorage (KIND :stream or :storage) of the storage THIS: the element NAME made, or emptied
-and remade with STGM_CREATE (MODE bit #x1000), and opened at OUT."
+and remade with STGM_CREATE (MODE bit #x1000), and opened at OUT; STG_E_ACCESSDENIED in one opened to read."
   (let* ((storage (w-storage-of this)) (node (w-storage/node storage)))
     (cond ((zerop out) #x80030009)                                                  ; STG_E_INVALIDPOINTER
+          ((w-storage-read-only? this) (w-put-u64 out 0) #x80030005)              ; STG_E_ACCESSDENIED
           ((not (w-storage-name-ok? name)) (w-put-u64 out 0) #x800300FC)          ; STG_E_INVALIDNAME
           ((and (w-storage-element node name) (not (logtest mode #x1000)))
            (w-put-u64 out 0) #x80030050)                                            ; STG_E_FILEALREADYEXISTS
@@ -88,16 +101,18 @@ and remade with STGM_CREATE (MODE bit #x1000), and opened at OUT."
                (if old
                    (setf (car old) name (cdr old) contents)
                    (setf (w-storage-node/elements node) (append (w-storage-node/elements node) (list (cons name contents)))))
-               (w-put-u64 out (w-com/address (w-storage-open-element name contents mode)))
+               (w-put-u64 out (w-com/address (w-storage-open-element name contents mode (w-storage-root storage))))
                0)))))
 
-(defun w-storage-open-element (name contents mode)
-  "A new DJOS COM object opening the element NAME, CONTENTS (a stream or a storage), with MODE."
+(defun w-storage-open-element (name contents mode root)
+  "A new DJOS COM object opening the element NAME, CONTENTS (a stream or a storage), with MODE, under the root
+W-STORAGE ROOT (or NIL)."
   (if (w-storage-node-p contents)
-      (w-storage-new contents name mode)
+      (w-storage-new contents name mode root)
       (let ((com (w-stream-new nil 0 nil contents)))
         (incf (w-stream-store/open contents))
-        (setf (w-stream/name (w-com/state com)) name (w-stream/mode (w-com/state com)) mode)
+        (setf (w-stream/name (w-com/state com)) name (w-stream/mode (w-com/state com)) mode
+              (w-stream/root (w-com/state com)) root)
         com)))
 
 (define-win32 w-storage-create-stream ("ole32.dll" "DjosStorageCreateStream") (this (name :wide) (mode :uint) nil nil out)
@@ -111,11 +126,12 @@ and remade with STGM_CREATE (MODE bit #x1000), and opened at OUT."
 (defun w-storage-open (this name mode out kind)
   "OpenStream or OpenStorage (KIND :stream or :storage) of the storage THIS: its element NAME, opened at OUT with
 MODE; STG_E_FILENOTFOUND when it has no such element of that kind."
-  (let ((element (w-storage-element (w-storage/node (w-storage-of this)) name)))
+  (let* ((storage (w-storage-of this)) (element (w-storage-element (w-storage/node storage) name)))
     (cond ((zerop out) #x80030009)
           ((or (null element) (not (eq (w-storage-node-p (cdr element)) (eq kind :storage))))
            (w-put-u64 out 0) #x80030002)
-          (t (w-put-u64 out (w-com/address (w-storage-open-element (car element) (cdr element) mode))) 0))))
+          (t (w-put-u64 out (w-com/address (w-storage-open-element (car element) (cdr element) mode (w-storage-root storage))))
+             0))))
 
 (define-win32 w-storage-open-stream ("ole32.dll" "DjosStorageOpenStream") (this (name :wide) nil (mode :uint) nil out)
   "IStorage::OpenStream: the stream NAME (W-STORAGE-OPEN)."
@@ -171,16 +187,18 @@ not read (COUNT must be 0, else STG_E_INVALIDPARAMETER)."
 (define-win32 w-storage-move-element-to ("ole32.dll" :callback "DjosStorageMoveElementTo")
     (this (name :wide) target (new-name :wide) (flags :uint))
   "IStorage::MoveElementTo: the element NAME copied into the IStorage TARGET as NEW-NAME, then, unless FLAGS is
-STGMOVE_COPY (1), removed here."
+STGMOVE_COPY (1), removed here (STG_E_ACCESSDENIED when this storage was opened to read)."
   (let* ((node (w-storage/node (w-storage-of this))) (element (w-storage-element node name)))
-    (if (null element)
-        #x80030002
+    (cond
+      ((null element) #x80030002)
+      ((and (/= flags 1) (w-storage-read-only? this)) #x80030005)
+      (t
         (let ((holder (make-w-storage-node)))
           (setf (w-storage-node/elements holder) (list (cons new-name (cdr element))))
           (let ((result (w-storage-write-into holder target)))
             (when (and (not (logbitp 31 result)) (/= flags 1))
               (setf (w-storage-node/elements node) (remove element (w-storage-node/elements node))))
-            result)))))
+            result))))))
 
 (define-win32 w-storage-enum-elements ("ole32.dll" "DjosStorageEnumElements") (this nil nil nil out)
   "IStorage::EnumElements: an IEnumSTATSTG of the elements now, in a compound file's order (W-STORAGE-ORDER)."
@@ -190,27 +208,34 @@ STGMOVE_COPY (1), removed here."
     0))
 
 (define-win32 w-storage-destroy-element ("ole32.dll" "DjosStorageDestroyElement") (this (name :wide))
-  "IStorage::DestroyElement: the element NAME removed; STG_E_FILENOTFOUND."
+  "IStorage::DestroyElement: the element NAME removed; STG_E_FILENOTFOUND, STG_E_ACCESSDENIED."
   (let* ((node (w-storage/node (w-storage-of this))) (element (w-storage-element node name)))
-    (if element (progn (setf (w-storage-node/elements node) (remove element (w-storage-node/elements node))) 0) #x80030002)))
+    (cond ((w-storage-read-only? this) #x80030005)
+          (element (setf (w-storage-node/elements node) (remove element (w-storage-node/elements node))) 0)
+          (t #x80030002))))
 
 (define-win32 w-storage-rename-element ("ole32.dll" "DjosStorageRenameElement") (this (old :wide) (new :wide))
-  "IStorage::RenameElement: OLD named NEW; STG_E_FILENOTFOUND, STG_E_FILEALREADYEXISTS, STG_E_INVALIDNAME."
+  "IStorage::RenameElement: OLD named NEW; STG_E_FILENOTFOUND, STG_E_FILEALREADYEXISTS, STG_E_INVALIDNAME,
+STG_E_ACCESSDENIED."
   (let ((node (w-storage/node (w-storage-of this))))
     (let ((element (w-storage-element node old)))
-      (cond ((null element) #x80030002)
+      (cond ((w-storage-read-only? this) #x80030005)
+            ((null element) #x80030002)
             ((not (w-storage-name-ok? new)) #x800300FC)
             ((w-storage-element node new) #x80030050)
             (t (setf (car element) new) 0)))))
 
 (define-win32 w-storage-set-class ("ole32.dll" "DjosStorageSetClass") (this clsid)
-  "IStorage::SetClass: the storage's CLSID: S_OK."
-  (setf (w-storage-node/clsid (w-storage/node (w-storage-of this))) (w-read clsid 16))
-  0)
+  "IStorage::SetClass: the storage's CLSID: S_OK, STG_E_ACCESSDENIED."
+  (if (w-storage-read-only? this)
+      #x80030005
+      (progn (setf (w-storage-node/clsid (w-storage/node (w-storage-of this))) (w-read clsid 16))
+             0)))
 
 (define-win32 w-storage-set-state-bits ("ole32.dll" "DjosStorageSetStateBits") (this (bits :uint) (mask :uint))
-  "IStorage::SetStateBits: the bits of MASK set from BITS: S_OK."
+  "IStorage::SetStateBits: the bits of MASK set from BITS: S_OK, STG_E_ACCESSDENIED."
   (let ((node (w-storage/node (w-storage-of this))))
+    (when (w-storage-read-only? this) (return-from w-storage-set-state-bits #x80030005))
     (setf (w-storage-node/state-bits node) (logior (logand (w-storage-node/state-bits node) (lognot mask)) (logand bits mask)))
     0))
 
@@ -248,24 +273,6 @@ all, else S_FALSE."
     (w-put-u64 out (w-com/address (w-com-new :stat-enumerator (cons (car state) (cdr state)))))
     0))
 
-(define-win32 w-stg-create-docfile ("ole32.dll" "StgCreateDocfile") ((name :wide) (mode :uint) nil out)
-  "A new root storage at OUT: in memory for a NULL NAME (a temporary docfile); STG_E_INVALIDFUNCTION for a named one,
-DJOS not writing compound files."
-  (cond ((zerop out) #x80030009)
-        (name (w-put-u64 out 0) #x80030001)
-        (t (w-put-u64 out (w-com/address (w-storage-new (make-w-storage-node) nil mode))) 0)))
-
-(define-win32 w-stg-create-docfile-on-ilockbytes ("ole32.dll" "StgCreateDocfileOnILockBytes") (bytes (mode :uint) nil out)
-  "A new root storage at OUT on the ILockBytes BYTES: kept in memory, the bytes left as they are (DJOS writes no
-compound file).  S_OK."
-  (declare (ignore bytes))
-  (if (zerop out) #x80030009 (progn (w-put-u64 out (w-com/address (w-storage-new (make-w-storage-node) nil mode))) 0)))
-
-(define-win32 w-stg-open-storage ("ole32.dll" "StgOpenStorage" "StgOpenStorageOnILockBytes") (nil nil nil nil nil out)
-  "A compound file opened: STG_E_FILENOTFOUND, DJOS reading none."
-  (unless (zerop out) (w-put-u64 out 0))
-  #x80030002)
-
 (define-win32 w-write-class-stg ("ole32.dll" :callback "WriteClassStg") (storage clsid)
   "The IStorage STORAGE's class set to CLSID (its SetClass)."
   (w-com-call storage 15 clsid))
@@ -279,13 +286,13 @@ compound file).  S_OK."
       (w-free cells))))
 
 (define-win32 w-create-ilockbytes-on-hglobal ("ole32.dll" "CreateILockBytesOnHGlobal") (hglobal (delete :int) out)
-  "An ILockBytes at OUT of the HGLOBAL's bytes (NULL: none yet), freed with it when DELETE.  S_OK."
+  "An ILockBytes at OUT of the HGLOBAL's bytes (NULL: none yet), its size the HGLOBAL's (D166), freed with it when
+DELETE.  S_OK."
   (if (zerop out)
       #x80070057
-      (progn (w-put-u64 out (w-com/address
-                             (w-com-new :lock-bytes (make-w-stream-store (if (zerop hglobal) (w-byte-array 0) (w-global-octets hglobal))
-                                                                          0 hglobal (/= delete 0)))))
-             0)))
+      (let ((octets (if (zerop hglobal) (w-byte-array 0) (w-global-octets hglobal))))
+        (w-put-u64 out (w-com/address (w-com-new :lock-bytes (make-w-stream-store octets (length octets) hglobal (/= delete 0)))))
+        0)))
 
 (defun w-lock-bytes-of (this)
   "The W-STREAM-STORE of the DJOS ILockBytes THIS."
@@ -337,9 +344,17 @@ GetHGlobalFromStream).  S_OK, E_INVALIDARG."
 
 ;;; ---- media as values (D165): what a STGMEDIUM holds, independent of the program, to move it between programs
 
-(defstruct (w-file-medium (:conc-name w-file-medium/) (:constructor make-w-file-medium (name)) (:copier nil))
-  "A TYMED_FILE medium's file, by its Windows NAME (D165); the file is the receiver's to delete."
-  (name nil :read-only t))
+(defstruct (w-file-medium (:conc-name w-file-medium/) (:constructor make-w-file-medium (name keeper)) (:copier nil))
+  "A TYMED_FILE medium's file, by its Windows NAME (D165).  KEEPER, (gui . IUnknown), is the source program's
+pUnkForRelease, still held, whose Release frees the file there; without one the file is the receiver's to delete."
+  (name nil :read-only t)
+  (keeper nil :read-only t))
+
+(defun w-keeper-let-go (keeper)
+  "Release KEEPER's object, (gui . IUnknown), in its own program, and wait for it (D165: that program deletes its
+file then, so the file is gone when ReleaseStgMedium returns, as with Windows' marshalled Release)."
+  (destructuring-bind (gui . unknown) keeper
+    (w-ask gui (lambda () (w-com-call unknown 2)))))
 
 (defun w-storage-snapshot (storage)
   "The contents of the IStorage STORAGE of the current program as a new W-STORAGE-NODE: a DJOS storage's copied, any
@@ -384,8 +399,8 @@ other's read through its methods (Stat, EnumElements, OpenStream, OpenStorage)."
 (defun w-medium-take (medium)
   "Take what the STGMEDIUM at MEDIUM of the current program holds, as a value of no program's: (values tymed value),
 VALUE the bytes (TYMED_HGLOBAL, TYMED_ISTREAM), a copy of the W-BITMAP (TYMED_GDI), a W-FILE-MEDIUM (TYMED_FILE: the
-file not deleted, its name freed, the receiver now owning it) or a W-STORAGE-NODE (TYMED_ISTORAGE); the medium
-released.  NIL for an empty medium or another TYMED."
+file not deleted, its name freed, and its pUnkForRelease kept with it, else the receiver now owning the file) or a
+W-STORAGE-NODE (TYMED_ISTORAGE); the medium released.  NIL for an empty medium or another TYMED."
   (let* ((tymed (w-u32 medium)) (handle (w-u64 (+ medium 8))) (owner (w-u64 (+ medium 16)))
          (value (and (/= handle 0)
                      (case tymed
@@ -395,9 +410,10 @@ released.  NIL for an empty medium or another TYMED."
                              (and (w-bitmap? bitmap)
                                   (make-w-bitmap (w-bitmap/width bitmap) (w-bitmap/height bitmap)
                                                  (copy-seq (w-bitmap/pixels bitmap)) (w-bitmap/bits bitmap)))))
-                       (2 (make-w-file-medium (w-wstring handle)))
+                       (2 (make-w-file-medium (w-wstring handle) (and (/= owner 0) (cons (current-w-gui) owner))))
                        (8 (w-storage-snapshot handle))))))
     (if (= tymed 2)
-        (progn (when (/= handle 0) (w-free handle)) (when (/= owner 0) (w-com-call owner 2)))
+        (cond ((/= handle 0) (w-free handle))
+              ((/= owner 0) (w-com-call owner 2)))
         (w-release-medium medium))
     (values (and value tymed) value)))

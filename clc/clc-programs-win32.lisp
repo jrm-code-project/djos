@@ -1658,6 +1658,236 @@ metrics, a header's click).  The start-up lines up to SHOWN are those Windows 11
     (dolist (bad '("SHELL-ERROR" "SHELL-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
 
+(defparameter *win32-storage-output*
+  "CREATE 00000000
+IS-STORAGE 00000000 00000001 80030002
+NO-CREATE 80030050 1
+OPEN-PLAIN 80030050 1
+OPEN-MISSING 80030002
+WRITTEN 00000000
+  [class 78 bits 5]
+  S00 0 811c9dc5
+  S01 37 9ed2fe80
+  S02 74 8d15bb9c
+  S03 111 912c1e8b
+  S04 148 b7931835
+  S05 185 dad8f848
+  S06 222 b21979f0
+  S07 259 ba293d57
+  S08 296 cf515e55
+  S09 333 5b609c70
+  S10 370 98b6ad54
+  S11 407 5ff041db
+  S12 444 814d5285
+  S13 481 a397abb8
+  S14 518 34a9de98
+  S15 555 e33f5af7
+  S16 592 60126785
+  S17 629 b818b500
+  S18 666 d159714c
+  S19 703 84709c0b
+  Sub/
+    [class 00 bits 9]
+    Inner 100 f38ba09d
+    Deeper/
+      [class 00 bits 0]
+      Leaf 4096 3bb83dc5
+  Empty 0 811c9dc5
+  Large 5000 4c69be15
+  Small 21 2c1116c2
+CLASS 1
+DESTROY 00000000
+RENAME 00000000
+CHANGED 00000000
+  [class 78 bits 5]
+  S00 0 811c9dc5
+  S01 37 9ed2fe80
+  S02 74 8d15bb9c
+  S03 111 912c1e8b
+  S04 148 b7931835
+  S05 185 dad8f848
+  S06 222 b21979f0
+  S09 333 5b609c70
+  S10 370 98b6ad54
+  S11 407 5ff041db
+  S12 444 814d5285
+  S13 481 a397abb8
+  S14 518 34a9de98
+  S15 555 e33f5af7
+  S16 592 60126785
+  S17 629 b818b500
+  S18 666 d159714c
+  S19 703 84709c0b
+  Sub/
+    [class 00 bits 9]
+    Inner 100 f38ba09d
+    Deeper/
+      [class 00 bits 0]
+      Leaf 4096 3bb83dc5
+  Empty 0 811c9dc5
+  Large 5000 4c69be15
+  Later/
+    [class 00 bits 0]
+    Grown 4500 3d50ff41
+  Small 27 26de3b1e
+  Renamed 296 cf515e55
+REVERT 00000000
+COMMIT 00000000
+TRANSACTED 00000000
+  [class 78 bits 5]
+  S00 0 811c9dc5
+  S01 37 9ed2fe80
+  S02 74 8d15bb9c
+  S03 111 912c1e8b
+  S04 148 b7931835
+  S05 185 dad8f848
+  S06 222 b21979f0
+  S09 333 5b609c70
+  S10 370 98b6ad54
+  S11 407 5ff041db
+  S12 444 814d5285
+  S13 481 a397abb8
+  S14 518 34a9de98
+  S15 555 e33f5af7
+  S16 592 60126785
+  S17 629 b818b500
+  S18 666 d159714c
+  S19 703 84709c0b
+  Sub/
+    [class 00 bits 9]
+    Inner 100 f38ba09d
+    Deeper/
+      [class 00 bits 0]
+      Leaf 4096 3bb83dc5
+  Kept 10 53d8e758
+  Empty 0 811c9dc5
+  Large 5000 4c69be15
+  Later/
+    [class 00 bits 0]
+    Grown 4500 3d50ff41
+  Small 27 26de3b1e
+  Renamed 296 cf515e55
+ON-HGLOBAL 00000000
+COMMIT 00000000
+HGLOBAL signature 1 1
+OPEN-HGLOBAL 00000000
+  [class 78 bits 5]
+  Sub/
+    [class 00 bits 9]
+    Inner 100 f38ba09d
+    Deeper/
+      [class 00 bits 0]
+      Leaf 4095 8601babd
+  Empty 0 811c9dc5
+  Small 21 2c1116c2
+ON-OWN 00000000
+OWN signature 1 refs 1
+OPEN-EMPTY 80030050
+OPEN-OWN 00000000
+  [class 78 bits 5]
+  Sub/
+    [class 00 bits 9]
+    Inner 100 f38ba09d
+    Deeper/
+      [class 00 bits 0]
+      Leaf 4095 8601babd
+  Empty 0 811c9dc5
+  Small 21 2c1116c2
+OWN refs 1
+READ-ONLY create 80030005 destroy 80030005 rename 80030005 write 80030005
+UNCHANGED 00000000
+  [class 78 bits 5]
+  S00 0 811c9dc5
+  S01 37 9ed2fe80
+  S02 74 8d15bb9c
+  S03 111 912c1e8b
+  S04 148 b7931835
+  S05 185 dad8f848
+  S06 222 b21979f0
+  S09 333 5b609c70
+  S10 370 98b6ad54
+  S11 407 5ff041db
+  S12 444 814d5285
+  S13 481 a397abb8
+  S14 518 34a9de98
+  S15 555 e33f5af7
+  S16 592 60126785
+  S17 629 b818b500
+  S18 666 d159714c
+  S19 703 84709c0b
+  Sub/
+    [class 00 bits 9]
+    Inner 100 f38ba09d
+    Deeper/
+      [class 00 bits 0]
+      Leaf 4096 3bb83dc5
+  Kept 10 53d8e758
+  Empty 0 811c9dc5
+  Large 5000 4c69be15
+  Later/
+    [class 00 bits 0]
+    Grown 4500 3d50ff41
+  Small 27 26de3b1e
+  Renamed 296 cf515e55
+CREATE-EX 00000000
+OPEN-EX 00000000
+  [class 78 bits 5]
+  Sub/
+    [class 00 bits 9]
+    Inner 100 f38ba09d
+    Deeper/
+      [class 00 bits 0]
+      Leaf 4095 8601babd
+  Empty 0 811c9dc5
+  Small 21 2c1116c2
+DELETE-ON-RELEASE 00000000 there 1 after 0
+WINDOWS 00000000
+  [class 78 bits 5]
+  S00 0 811c9dc5
+  S01 37 9ed2fe80
+  S02 74 8d15bb9c
+  S03 111 912c1e8b
+  S04 148 b7931835
+  S05 185 dad8f848
+  S06 222 b21979f0
+  S07 259 ba293d57
+  S08 296 cf515e55
+  S09 333 5b609c70
+  S10 370 98b6ad54
+  S11 407 5ff041db
+  S12 444 814d5285
+  S13 481 a397abb8
+  S14 518 34a9de98
+  S15 555 e33f5af7
+  S16 592 60126785
+  S17 629 b818b500
+  S18 666 d159714c
+  S19 703 84709c0b
+  Sub/
+    [class 00 bits 9]
+    Inner 100 f38ba09d
+    Deeper/
+      [class 00 bits 0]
+      Leaf 4096 3bb83dc5
+  Empty 0 811c9dc5
+  Large 5000 4c69be15
+  Small 21 2c1116c2
+  From Windows 300 60bf698d
+END"
+  "What storage.cpp printed on Windows 11 (clc-tests/win32/storage.cpp; windows.stg is what \"storage make\" wrote).")
+
+(test win32-storage
+  "D166: compound files.  A console program makes a docfile and closes it without a Commit (direct mode writes
+through), tells it from a plain file, opens it, changes it, transacts on it (Revert, Commit, a change dropped),
+makes storages on an ILockBytes on an HGLOBAL and on an ILockBytes of its own, is refused changes where it opened
+to read, uses StgCreateStorageEx, StgOpenStorageEx and STGM_DELETEONRELEASE, and reads a compound file Windows
+wrote; its lines are those Windows printed."
+  (let ((output (boot-split (guest-run-forms '(("STORAGE" "/storage.exe")))
+                            :extra-files (list* (cons "/w/windows.stg" (read-octets-file (djos-build-file "clc-tests/win32/windows.stg")))
+                                                (win32-fixture-files '("storage")))
+                            :timeout 300)))
+    (check-guest-lines output (format nil "~A~%" *win32-storage-output*) "STORAGE (0 NIL)" "FRAMES 0")))
+
 (test win32-clipboard
   "D164: two programs and the clipboard and OLE between them (clc-tests/win32/clip.cpp, run as \"clip target\" and
 \"clip source\"): delayed rendering (SetClipboardData with NULL, WM_RENDERFORMAT sent to the source while the target
@@ -1668,8 +1898,8 @@ the source's Lisp thread makes, a format in a stream (CreateStreamOnHGlobal, TYM
 image (IDragSourceHelper) shown over the target.  D165: OLE's clipboard between the programs, and media in storages
 (StgCreateDocfileOnILockBytes, CreateILockBytesOnHGlobal, IStorage, IEnumSTATSTG), bitmaps (TYMED_GDI) and files
 (TYMED_FILE, asked of the source's object while it is on the clipboard), each read by the other program.  The
-program's lines are those Windows 11 printed (clipdrive.cpp; in one run of three, Windows' marshalling deleted the
-drag's file before the target read it)."
+program's lines are those Windows 11 printed (clipdrive.cpp, five runs alike: the file's medium has a pUnkForRelease
+that deletes it, D165, which DJOS keeps in the source until the target releases the medium)."
   (let ((output (boot-split
                  '((in-package "DJOS-CL-USER")
                    (djos-system::load-warm-modules :verbose nil)

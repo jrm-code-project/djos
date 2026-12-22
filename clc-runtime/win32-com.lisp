@@ -33,16 +33,17 @@ object it stands for)."
      "DjosComNotImplemented" "DjosProxyQueryGetData" "DjosComNotImplemented" "DjosComNotImplemented"
      "DjosProxyEnumFormatEtc" "DjosDataObjectNoAdvise" "DjosDataObjectNoAdvise" "DjosDataObjectNoAdvise")
     ;; D165
-    (:storage "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosStorageCreateStream"
+    (:storage "DjosComQueryInterface" "DjosComAddRef" "DjosStorageRelease" "DjosStorageCreateStream"
      "DjosStorageOpenStream" "DjosStorageCreateStorage" "DjosStorageOpenStorage" "DjosStorageCopyTo"
-     "DjosStorageMoveElementTo" "DjosStreamCommit" "DjosStreamCommit" "DjosStorageEnumElements"
+     "DjosStorageMoveElementTo" "DjosStorageCommit" "DjosStorageRevert" "DjosStorageEnumElements"
      "DjosStorageDestroyElement" "DjosStorageRenameElement" "DjosStreamCommit" "DjosStorageSetClass"
      "DjosStorageSetStateBits" "DjosStorageStat")
     (:stat-enumerator "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosEnumStatNext"
      "DjosEnumStatSkip" "DjosEnumStatReset" "DjosEnumStatClone")
     (:lock-bytes "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosLockBytesReadAt"
      "DjosLockBytesWriteAt" "DjosStreamCommit" "DjosLockBytesSetSize" "DjosStreamNoLocks" "DjosStreamNoLocks"
-     "DjosLockBytesStat"))
+     "DjosLockBytesStat")
+    (:keeper "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease"))
   "The methods of each vtable of DJOS's COM objects, by name of the system function each is, in vtable order.")
 
 (defparameter +w-com-interfaces+
@@ -57,7 +58,8 @@ object it stands for)."
     ;; D165: IStorage, IEnumSTATSTG, ILockBytes
     (:storage ("00000000-0000-0000-C000-000000000046" . 0) ("0000000B-0000-0000-C000-000000000046" . 0))
     (:stat-enumerator ("00000000-0000-0000-C000-000000000046" . 0) ("0000000D-0000-0000-C000-000000000046" . 0))
-    (:lock-bytes ("00000000-0000-0000-C000-000000000046" . 0) ("0000000A-0000-0000-C000-000000000046" . 0)))
+    (:lock-bytes ("00000000-0000-0000-C000-000000000046" . 0) ("0000000A-0000-0000-C000-000000000046" . 0))
+    (:keeper ("00000000-0000-0000-C000-000000000046" . 0)))
   "The interfaces each kind of DJOS COM object answers QueryInterface for: (IID . offset of its vtable pointer).")
 
 (defun w-guid (address)
@@ -111,7 +113,9 @@ object it stands for)."
 
 (defun w-com-unref (com)
   "One reference to the DJOS COM object COM less: the count after; at 0 the object is gone, and what it held with
-it (a stream's HGLOBAL when it was to be freed with it; a proxy's object in its own program, D164)."
+it (a stream's HGLOBAL when it was to be freed with it; a proxy's object in its own program, D164; a keeper's
+object, which another program gave as a file's pUnkForRelease, released there, D165; a storage's root written
+to its file or ILockBytes, D166)."
   (if (plusp (decf (w-com/refs com)))
       (w-com/refs com)
       (let ((address (w-com/address com)) (state (w-com/state com)))
@@ -123,12 +127,15 @@ it (a stream's HGLOBAL when it was to be freed with it; a proxy's object in its 
                      (when (and (zerop (decf (w-stream-store/open store))) (w-stream-store/delete? store)
                                 (/= (w-stream-store/hglobal store) 0))
                        (remhash (w-stream-store/hglobal store) (win32/global-sizes *w*))
-                       (w-free (w-stream-store/hglobal store)))))
+                       (w-free (w-stream-store/hglobal store)))
+                     (when (w-stream/root state) (w-storage-touched (w-stream/root state)))))   ; D166
+          (:storage (w-storage-gone state))                                                    ; D166
           (:lock-bytes (when (and (w-stream-store/delete? state) (/= (w-stream-store/hglobal state) 0))  ; D165
                          (remhash (w-stream-store/hglobal state) (win32/global-sizes *w*))
                          (w-free (w-stream-store/hglobal state))))
           (:proxy-data-object (destructuring-bind (gui . data) state
-                                (w-ask gui (lambda () (w-com-call data 2)) :wait? nil))))  ; Release, there
+                                (w-ask gui (lambda () (w-com-call data 2)) :wait? nil)))  ; Release, there
+          (:keeper (w-keeper-let-go state)))
         0)))
 
 (define-win32 w-com-release ("ole32.dll" "DjosComRelease") (this)
@@ -152,16 +159,19 @@ HBITMAP for CF_BITMAP)."
 (defun w-fill-medium (medium data tymeds)
   "Fill the STGMEDIUM at MEDIUM with DATA (bytes, a W-BITMAP, or D165's W-FILE-MEDIUM or W-STORAGE-NODE), in one of
 the media TYMEDS allows: a new HGLOBAL (TYMED_HGLOBAL), a new stream of the bytes (TYMED_ISTREAM, D164), an HBITMAP
-(TYMED_GDI), the file's name (TYMED_FILE) or a new storage of a copy of the node (TYMED_ISTORAGE), the program's to
-release; S_OK, or DV_E_TYMED when it allows none of those DATA can be."
-  (multiple-value-bind (tymed handle)
+(TYMED_GDI), the file's name (TYMED_FILE; with a keeper as pUnkForRelease when the source gave one, D165) or a new
+storage of a copy of the node (TYMED_ISTORAGE), the program's to release; S_OK, or DV_E_TYMED when it allows none of
+those DATA can be (a file's keeper then let go)."
+  (multiple-value-bind (tymed handle owner)
       (cond ((w-bitmap? data) (if (logtest tymeds 16) (values 16 (w-new-handle data)) (values nil 0)))
             ((w-file-medium-p data)
              (if (logtest tymeds 2)
-                 (let* ((octets (w-wide-octets (w-file-medium/name data))) (address (w-allocate (length octets))))
+                 (let* ((octets (w-wide-octets (w-file-medium/name data))) (address (w-allocate (length octets)))
+                        (keeper (w-file-medium/keeper data)))
                    (w-write address octets)
-                   (values 2 address))
-                 (values nil 0)))
+                   (values 2 address (if keeper (w-com/address (w-com-new :keeper keeper)) 0)))
+                 (progn (when (w-file-medium/keeper data) (w-keeper-let-go (w-file-medium/keeper data)))
+                        (values nil 0))))
             ((w-storage-node-p data)
              (if (logtest tymeds 8) (values 8 (w-com/address (w-storage-new (w-storage-copy data)))) (values nil 0)))
             ((logtest tymeds 1) (let ((address (w-allocate (length data))))
@@ -175,7 +185,7 @@ release; S_OK, or DV_E_TYMED when it allows none of those DATA can be."
         (progn (w-put-u32 medium tymed)
                (w-put-u32 (+ medium 4) 0)
                (w-put-u64 (+ medium 8) handle)
-               (w-put-u64 (+ medium 16) 0)
+               (w-put-u64 (+ medium 16) (or owner 0))
                0))))
 
 (define-win32 w-data-object-get-data ("ole32.dll" :callback "DjosDataObjectGetData") (this formatetc medium)
@@ -351,8 +361,8 @@ last of them when DELETE?; how many of them are OPEN."
 
 (defstruct (w-stream (:conc-name w-stream/) (:constructor make-w-stream (store)) (:copier nil))
   "A DJOS IStream (D164): its STORE (W-STREAM-STORE) and its seek POSITION; D165: its NAME in its storage (NIL for
-one on an HGLOBAL) and the MODE it was opened with."
-  (store nil :read-only t) (position 0) (name nil) (mode 2))
+one on an HGLOBAL) and the MODE it was opened with; D166: the ROOT W-STORAGE it was opened under, if any."
+  (store nil :read-only t) (position 0) (name nil) (mode 2) (root nil))
 
 (defun w-stream-new (octets &optional (hglobal 0) delete? (store (make-w-stream-store octets (length octets) hglobal delete?)))
   "A new DJOS stream (a W-COM of kind :stream, one reference) of OCTETS, or on STORE (a clone's)."
@@ -430,11 +440,20 @@ it holds them, else a new one it keeps (DJOS keeps a stream's bytes in Lisp).  S
       (replace bytes octets :start1 start))
     (setf (w-stream-store/size store) (max (w-stream-store/size store) end) (w-stream/position stream) end)))
 
+(defun w-stream-read-only? (stream)
+  "Whether the W-STREAM STREAM is a storage's element opened only to read (STGM_READ, D166)."
+  (and (w-stream/name stream) (zerop (logand (w-stream/mode stream) 3))))
+
 (define-win32 w-stream-write ("ole32.dll" "DjosStreamWrite") (this buffer (count :uint) done)
-  "ISequentialStream::Write: COUNT bytes from BUFFER at the position, how many at DONE: S_OK."
-  (w-stream-put (w-stream-of this) (w-read buffer count))
-  (unless (zerop done) (w-put-u32 done count))
-  0)
+  "ISequentialStream::Write: COUNT bytes from BUFFER at the position, how many at DONE: S_OK; STG_E_ACCESSDENIED for
+a storage's stream opened to read (D166)."
+  (let ((stream (w-stream-of this)))
+    (unless (zerop done) (w-put-u32 done 0))
+    (if (w-stream-read-only? stream)
+        #x80030005
+        (progn (w-stream-put stream (w-read buffer count))
+               (unless (zerop done) (w-put-u32 done count))
+               0))))
 
 (define-win32 w-stream-seek ("ole32.dll" "DjosStreamSeek") (this move (origin :uint) out)
   "IStream::Seek: the position MOVE (signed) from the start, the position or the end (ORIGIN 0, 1, 2), the new one
@@ -448,8 +467,10 @@ at OUT; STG_E_INVALIDFUNCTION before the start or for another origin."
                0))))
 
 (define-win32 w-stream-set-size ("ole32.dll" "DjosStreamSetSize") (this size)
-  "IStream::SetSize: the stream SIZE bytes long (zeros added): S_OK."
+  "IStream::SetSize: the stream SIZE bytes long (zeros added): S_OK; STG_E_ACCESSDENIED for a storage's stream
+opened to read (D166)."
   (let ((store (w-stream/store (w-stream-of this))))
+    (when (w-stream-read-only? (w-stream-of this)) (return-from w-stream-set-size #x80030005))
     (w-stream-ensure store size)
     (when (> size (w-stream-store/size store)) (fill (w-stream-store/bytes store) 0 :start (w-stream-store/size store) :end size))
     (setf (w-stream-store/size store) size)

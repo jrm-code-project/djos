@@ -242,6 +242,25 @@ struct Formats : IEnumFORMATETC {
     }
 };
 
+// a file medium's pUnkForRelease: its last Release deletes the file.  Without one, COM's marshalling stub in the
+// source releases the medium (deleting the file) as soon as it has sent it, and the target may find it gone first
+struct FileKeeper : IUnknown {
+    LONG refs = 1;
+    wchar_t name[MAX_PATH];
+    explicit FileKeeper(const wchar_t *file) { wcscpy(name, file); }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
+        if (iid == IID_IUnknown) { *out = this; AddRef(); return S_OK; }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        LONG left = --refs;
+        if (left == 0) { DeleteFileW(name); delete this; }
+        return left;
+    }
+};
+
 struct Data : IDataObject {
     LONG refs = 1;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
@@ -322,7 +341,7 @@ struct Data : IDataObject {
             medium->tymed = TYMED_FILE;
             medium->lpszFileName = (LPOLESTR)CoTaskMemAlloc(size);
             memcpy(medium->lpszFileName, name, size);
-            medium->pUnkForRelease = nullptr;
+            medium->pUnkForRelease = new FileKeeper(name);
             return S_OK;
         }
         return DV_E_FORMATETC;
