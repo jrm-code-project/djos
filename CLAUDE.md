@@ -52,7 +52,7 @@ sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options [
 | `djos-disk/test` | `DJOS-DISK-TEST` | `DISK` (disk builders, VHDX, data disk, keymaps, font) |
 | `djos-clc/test` | `DJOS-CLC-TEST` | `CLC` (host), `CLC-QEMU` (boots QEMU), `CLC-SELFHOST` (opt-in), `CLC-WINDOWS` (opt-in) |
 
-Probes of the kernel itself are CLC-QEMU tests (`kernel-probes`, `kernel-stops`, `kernel-lock-sections`, ...): `(run-target forms)` boots a runtime with the forms and compares what they print; `listener-session` (clc-genesis.lisp) types at a listener disk. Write host-side probe forms in package `DJOS-CLC-TEST`, not CL-USER: the user's CL-USER shadows `let` and `+`. Since D97 there is no KERNEL, OS-QEMU or COMPILER suite: the old cross-compiler, its OS session, the cold image and warm load, library FASLs and D37's images are gone (git history has them).
+Probes of the kernel itself are CLC-QEMU tests (`kernel-probes`, `kernel-stops`, `kernel-lock-sections`, ...): `(run-target forms)` boots a runtime with the forms and compares what they print; `listener-session` (clc-genesis.lisp) types at a listener disk. A harness function that boots a guest uses `start-qemu`/`stop-qemu` (clc-test.lisp): they wait until Windows can commit the guest's memory and as much again (at most 8 GiB), and report QEMU's own error if it gives up. Write host-side probe forms in package `DJOS-CLC-TEST`, not CL-USER: the user's CL-USER shadows `let` and `+`. Since D97 there is no KERNEL, OS-QEMU or COMPILER suite: the old cross-compiler, its OS session, the cold image and warm load, library FASLs and D37's images are gone (git history has them).
 
 ## Spec documents
 

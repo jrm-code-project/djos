@@ -4,6 +4,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Guests take turns for the host's memory (2026-12-22). The harness starts
+  every guest through `start-qemu`, which waits until Windows can commit
+  the guest's memory and as much again (at most 8 GiB), and signals QEMU's
+  own message if it gives up at once. `guests-wait-for-host-memory` and
+  `qemu-start-failures` check both. The host suites, the five CLC-QEMU
+  shards (1,224 checks) and the three self-host fixed points, side by side
+  on a host with a 93 GiB commit limit, passed in one run of 927 s; 16 GiB
+  guests waited 21 times.
+
 - ASSOC and MEMBER with a constant :TEST as loops (2026-12-22, D171). On a
   2 GiB guest under WHPX BOYER took 11.55 → 9.2 ms, `assoc` with `:test
   #'eq` of the third of three entries 78 → 8.7 ns and of an empty list 49 →

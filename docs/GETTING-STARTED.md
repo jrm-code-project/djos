@@ -717,9 +717,10 @@ sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options -
 
 The QEMU suites boot QEMU many times; run only one test run at a time. Within a run the
 QEMU suites run side by side, each in its own SBCL with its own temporary directory, so
-the whole run takes about as long as its longest suite. Use `--serial` to run one
-shard at a time when the host cannot accommodate concurrent 16 GiB guests. Each
-shard still gets a fresh SBCL process.
+the whole run takes about as long as its longest suite. Some tests use 16 GiB guests:
+on Windows a guest starts only once the host has twice its memory free, or its memory
+plus 8 GiB for a larger one; until then the test waits and says so. Use `--serial` to run one shard at a time on a host
+with room for only one such guest. Each shard still gets a fresh SBCL process.
 [CLAUDE.md](../CLAUDE.md) lists the suites, the options (`--accel`, `--windows`,
 `--lap`, `--selfhost`) and how to run a single suite.
 

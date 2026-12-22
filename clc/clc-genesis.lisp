@@ -386,25 +386,25 @@ per remaining byte, on completion, image save, EOF or expiry of TIMEOUT seconds.
 With EXPECT-POWER-OFF require QEMU to exit successfully without host intervention."
   (require :sb-bsd-sockets)
   (let* ((monitor-port (+ port 1))
-         (process (sb-ext:run-program
-                   *qemu*
-                   (list* "-machine" machine "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
-                          "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
-                          "-drive" (format nil "file=~A,format=~A" (namestring image) format)
-                          "-serial" (format nil "tcp:127.0.0.1:~D,server=on,wait=on" port)
-                          "-monitor" (format nil "tcp:127.0.0.1:~D,server=on,wait=off" monitor-port)
-                          (append qemu-arguments (djos-kernel:qemu-accelerator-arguments)))
-                   :wait nil :output nil :error nil))
+         (process (start-qemu memory
+                              (list* "-drive" (format nil "file=~A,format=~A" (namestring image) format)
+                                     "-serial" (format nil "tcp:127.0.0.1:~D,server=on,wait=on" port)
+                                     "-monitor" (format nil "tcp:127.0.0.1:~D,server=on,wait=off" monitor-port)
+                                     qemu-arguments)
+                              :machine machine))
          (monitor nil)
          (socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp))
          (text (make-array 0 :element-type 'character :adjustable t :fill-pointer 0)))
     (unwind-protect
          (progn
-           (dotimes (attempt 80)
+           (dotimes (attempt 80 (error "No connection to the guest's serial port ~D" port))
              (handler-case
                  (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
                         (return))
-               (error () (sleep 0.25))))
+               (error (c)
+                 (unless (sb-ext:process-alive-p process)
+                   (error "QEMU ended before its serial port ~D answered (~A): ~A" port c (qemu-messages process)))
+                 (sleep 0.25))))
            (let ((stream (funcall (find-symbol "SOCKET-MAKE-STREAM" "SB-BSD-SOCKETS") socket
                                   :input t :output t :buffering :none :external-format :latin-1))
                  (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second)))
@@ -460,8 +460,7 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
           (when (and (plusp attempts) (sb-ext:process-alive-p process))
             (sleep 0.1)
             (wait (1- attempts)))))
-      (when (sb-ext:process-alive-p process) (sb-ext:process-kill process 9))
-      (sb-ext:process-wait process))
+      (stop-qemu process))
     (when expect-power-off
       (is (eql 0 (sb-ext:process-exit-code process)) "QEMU did not power off cleanly after QUIT"))
     (remove #\Return (coerce text 'simple-string))))
@@ -1538,15 +1537,9 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
   "Boots the raw disk IMAGE in QEMU with nothing attached but the disk and the serial port, written to
 a file; returns the serial output once EXPECT (or a fatal message) shows up or TIMEOUT seconds pass."
   (let* ((serial (merge-pathnames (format nil "djos-unattended-~D.txt" (get-universal-time)) (uiop:temporary-directory)))
-         (process (sb-ext:run-program
-                   *qemu*
-                   (list* "-machine" "q35" "-m" (princ-to-string memory)
-                          "-display" "none" "-no-reboot" "-nic" "none"
-                          "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
-                          "-drive" (format nil "file=~A,format=raw" (namestring image))
-                          "-serial" (format nil "file:~A" (namestring serial))
-                          (djos-kernel:qemu-accelerator-arguments))
-                   :wait nil :output nil :error nil)))
+         (process (start-qemu memory
+                              (list "-drive" (format nil "file=~A,format=raw" (namestring image))
+                                    "-serial" (format nil "file:~A" (namestring serial))))))
     (unwind-protect
          (dotimes (poll (* 4 timeout))
            (when (let ((s (read-file-string serial)))
@@ -1560,8 +1553,7 @@ a file; returns the serial output once EXPECT (or a fatal message) shows up or T
            (unless (sb-ext:process-alive-p process)
              (return))
            (sleep 0.25))
-      (when (sb-ext:process-alive-p process) (sb-ext:process-kill process 9))
-      (sb-ext:process-wait process))
+      (stop-qemu process))
     (sleep 0.3)
     (prog1 (remove #\Return (read-file-string serial))
       (ignore-errors (delete-file serial)))))

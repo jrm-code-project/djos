@@ -233,6 +233,78 @@ Replace invalid or incomplete sequences with question marks so polling can race 
       (return))
     (sleep 0.1)))
 
+;;; ---- starting QEMU: every guest of the harness goes through START-QEMU and STOP-QEMU
+
+(defparameter *host-memory-reserve-mib* 8192
+  "The most memory a starting guest must leave for the rest of the host, in MiB. A smaller guest leaves
+its own size, so the many small ones run in what the 16 GiB ones left.")
+
+(defun host-memory-mib ()
+  "The memory the host can still promise to processes and the most it could, in MiB: Windows' available
+commit and commit limit, which a guest's whole memory counts against from its start. NIL elsewhere,
+where a guest takes its memory page by page."
+  #+win32
+  (let ((status (make-array 8 :element-type '(unsigned-byte 64) :initial-element 0)))
+    (setf (aref status 0) 64)           ; MEMORYSTATUSEX: its length, then seven sizes in bytes
+    (sb-sys:with-pinned-objects (status)
+      (sb-alien:alien-funcall
+       (sb-alien:extern-alien "GlobalMemoryStatusEx" (function sb-alien:int sb-sys:system-area-pointer))
+       (sb-sys:vector-sap status)))
+    (values (ash (aref status 4) -20) (ash (aref status 3) -20))))
+
+(defun wait-for-host-memory (memory &key (available #'host-memory-mib) (interval 2) (attempts 900))
+  "Wait until the host can give a guest MEMORY MiB and as much again, up to the reserve, so
+guests of test runs side by side take turns. Return true once it can, or when AVAILABLE cannot tell; NIL if it never could, or not
+within ATTEMPTS checks INTERVAL seconds apart (30 minutes)."
+  (let ((need (+ memory (min memory *host-memory-reserve-mib*))))
+    (dotimes (attempt attempts nil)
+      (multiple-value-bind (free limit) (funcall available)
+        (cond ((or (null free) (>= free need)) (return t))
+              ((< limit need) (return nil)))
+        (when (zerop attempt)
+          (format t "~&; a ~D MiB guest waits for memory: the host has ~D MiB free~%" memory free)
+          (finish-output)))
+      (sleep interval))))
+
+(defun qemu-messages (process)
+  "What PROCESS, started by START-QEMU, has written to its standard error."
+  (string-trim '(#\Return #\Newline #\Space) (read-file-string (getf (sb-ext:process-plist process) :messages))))
+
+(defun start-qemu (memory arguments &key (machine "q35"))
+  "Start a headless guest of MEMORY MiB on MACHINE with the firmware, no default NIC, ARGUMENTS and the
+accelerator, once the host has the memory. If QEMU gives up at once, wait again when another guest
+took the memory first, else signal an error with its message. The caller ends it with STOP-QEMU."
+  (dotimes (attempt 10 (error "QEMU found no memory for a ~D MiB guest" memory))
+    (let* ((room? (wait-for-host-memory memory))
+           (messages (merge-pathnames (format nil "qemu-messages-~D-~D.txt" (get-universal-time) (incf *boot-count*))
+                                      (uiop:temporary-directory)))
+           (process (sb-ext:run-program
+                     *qemu*
+                     ;; -nic none: no default NIC, whose option ROM OVMF would load (network tests add theirs)
+                     (list* "-machine" machine "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
+                            "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
+                            (append arguments (djos-kernel:qemu-accelerator-arguments)))
+                     :wait nil :output nil :error messages :if-error-exists :supersede)))
+      (setf (getf (sb-ext:process-plist process) :messages) messages)
+      ;; bad arguments and missing memory end it within 0.1 s
+      (dotimes (poll 10) (when (sb-ext:process-alive-p process) (sleep 0.025)))
+      (when (or (sb-ext:process-alive-p process) (eql (sb-ext:process-exit-code process) 0))
+        (return process))
+      (let ((text (qemu-messages process)))
+        (delete-file-patiently messages)
+        (unless (and room? (search "cannot set up guest memory" text))
+          (error "QEMU ended at once with code ~D: ~A" (sb-ext:process-exit-code process) text))))))
+
+(defun stop-qemu (process)
+  "End PROCESS, started by START-QEMU, if it still runs. If it had failed by itself, print why."
+  (if (sb-ext:process-alive-p process)
+      (progn (sb-ext:process-kill process 9)
+             (sb-ext:process-wait process))
+      (unless (eql (sb-ext:process-exit-code process) 0)
+        (format t "~&; QEMU ended with code ~D: ~A~%" (sb-ext:process-exit-code process) (qemu-messages process))
+        (finish-output)))
+  (delete-file-patiently (getf (sb-ext:process-plist process) :messages)))
+
 (defun boot-bundle (bundle &key (timeout 120) (expect "DJOS: compiled code returned") initrd (memory +test-memory-mib+)
                                 (dma-pool-bytes (* 4 1024 1024)) qemu-arguments poll)
   "Build a kernel carrying BUNDLE and boot it in QEMU with MEMORY MiB and DMA-POOL-BYTES
@@ -253,15 +325,10 @@ Return the serial log even if incomplete; the caller checks whether the boot suc
         (write-sequence initrd out)))
     (djos-kernel::build-kernel! (merge-pathnames "BOOTX64.EFI" boot) :bundle bundle
                                 :warm (and initrd :esp) :dma-pool-bytes dma-pool-bytes)
-    (let ((process (sb-ext:run-program
-                    *qemu*
-                    ;; -nic none: no default NIC, whose option ROM OVMF would load (network tests add theirs)
-                    (list* "-machine" "q35" "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
-                          "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
-                          "-drive" (format nil "file=fat:rw:~A,format=raw" (namestring (merge-pathnames "esp/" root)))
-                          "-serial" (format nil "file:~A" (namestring serial))
-                          (append qemu-arguments (djos-kernel:qemu-accelerator-arguments)))
-                    :wait nil :output nil :error nil)))
+    (let ((process (start-qemu memory
+                               (list* "-drive" (format nil "file=fat:rw:~A,format=raw" (namestring (merge-pathnames "esp/" root)))
+                                      "-serial" (format nil "file:~A" (namestring serial))
+                                      qemu-arguments))))
       (unwind-protect
            (dotimes (poll-count (* 20 timeout))
              (when (let ((s (read-file-string serial)))
@@ -271,10 +338,10 @@ Return the serial log even if incomplete; the caller checks whether the boot suc
                          (search "DJOS: stack overflow" s)
                          (search "CLC error" s) (search "CLC: " s)))
                (return))
+             (unless (sb-ext:process-alive-p process) (return))
              (when poll (funcall poll))
              (sleep 0.05))
-        (sb-ext:process-kill process 9)
-        (sb-ext:process-wait process))
+        (stop-qemu process))
       (read-file-string serial))))
 
 (defun defining-form? (form)
@@ -412,6 +479,16 @@ the host."
       (pass "~A: ~D forms" name (length forms)))))
 
 (in-suite clc-qemu)
+
+(test qemu-start-failures
+  "START-QEMU reports why QEMU gave up instead of leaving a test to wait for a guest that is not there."
+  (flet ((failure (memory arguments)
+           (handler-case (progn (stop-qemu (start-qemu memory arguments)) "started")
+             (error (c) (princ-to-string c)))))
+    (is (search "no-such-option" (failure 256 '("-no-such-option"))))
+    ;; 16 TiB is beyond any commit limit, so it is an error at once, not a wait
+    #+win32 (is (search "cannot set up guest memory" (failure (* 16 1024 1024) '())))
+    (is (equal "started" (failure 256 '())))))
 
 (defparameter *corpora*
   '("core" "library" "eval" "clos" "types" "files" "pprint" "combination" "environment" "conformance"
@@ -5630,6 +5707,24 @@ and collections go on."
 ;;; The IR (D74): conversion, analysis and the verifier, on the host
 
 (in-suite clc)
+
+(test guests-wait-for-host-memory
+  "WAIT-FOR-HOST-MEMORY waits while other guests hold the memory, and not when waiting cannot help."
+  (let ((*host-memory-reserve-mib* 1000) (free '(100 2999 3000 9000)) (checks 0))
+    (flet ((wait (memory limit)
+             (setq checks 0)
+             (let ((*standard-output* (make-broadcast-stream)))
+               (wait-for-host-memory memory :interval 0 :attempts 4
+                                            :available (lambda () (incf checks) (values (nth (1- checks) free) limit))))))
+      (is-true (wait 2000 10000))
+      (is (= 3 checks) "starts at the first check with the guest's memory and the reserve free")
+      (is-true (wait 50 10000))
+      (is (= 1 checks) "a small guest leaves its own size, not the reserve")
+      (is-false (wait 9500 20000) "gives up after ATTEMPTS checks")
+      (is (= 4 checks))
+      (is-false (wait 9500 10000) "a host too small for the guest")
+      (is (= 1 checks))
+      (is-true (wait-for-host-memory 2000 :available (lambda () nil)) "a host that cannot tell"))))
 
 (test restricted-stack
   "Check that the restricted stack bound includes the caller's live operand and argument
