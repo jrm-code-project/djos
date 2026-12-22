@@ -21,9 +21,12 @@ CLSID (16 bytes) and STATE-BITS; D166: its CTIME and MTIME, FILETIMEs (a stream 
 (defstruct (w-storage (:conc-name w-storage/) (:constructor make-w-storage (node name mode root)) (:copier nil))
   "A DJOS IStorage (D165): the W-STORAGE-NODE it opens, its NAME (NIL for a root in memory) and the MODE it was
 opened with; D166: the ROOT W-STORAGE it was opened under, and a root's BACKING ((:file . path) or (:lock-bytes .
-ILockBytes)), the SNAPSHOT a transacted root last committed, and whether it is CLOSED?."
+ILockBytes)), the SNAPSHOT a transacted root last committed, and whether it is CLOSED?; a file root's bytes as
+last WRITTEN or read, so that a write-back that changes nothing leaves the file and its date alone, and whether
+changes were written since its last Commit or Release (UNFLUSHED?: Windows' direct mode writes them only then,
+dating the file)."
   (node nil :read-only t) (name nil :read-only t) (mode 0 :read-only t) (root nil :read-only t)
-  (backing nil) (snapshot nil) (closed? nil))
+  (backing nil) (snapshot nil) (closed? nil) (written nil) (unflushed? nil))
 
 (defun w-storage-of (this)
   "The W-STORAGE of the DJOS storage THIS, or NIL."
@@ -302,9 +305,14 @@ STG_E_FILENOTFOUND for a stream, which has no times, or no such element; STG_E_A
          (node (if name
                    (let ((element (w-storage-element (w-storage/node storage) name)))
                      (and element (w-storage-node-p (cdr element)) (cdr element)))
-                   (w-storage/node storage))))
+                   (w-storage/node storage)))
+         (backing (w-storage/backing storage)))
     (cond ((null node) #x80030002)
           ((w-storage-read-only? this) #x80030005)
+          ((and (null name) backing (eq (car backing) :file))
+           ;; a file's root: the file's own write time, at once, as Windows does (the others DJOS's volumes lack)
+           (unless (zerop mtime) (file-set-date (cdr backing) (w-filetime-date (w-u64 mtime))))
+           0)
           (t (unless (zerop ctime) (setf (w-storage-node/ctime node) (w-u64 ctime)))
              (unless (zerop mtime) (setf (w-storage-node/mtime node) (w-u64 mtime)))
              0))))

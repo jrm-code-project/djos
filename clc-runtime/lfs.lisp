@@ -597,6 +597,18 @@ live blocks; signals LFS-ERROR on damage."
               (lfs-insert (car (last target)) e)
               (and old (list (lfs-entry/ref old))))))))))
 
+(defun lfs-set-date (fs rest date)
+  "Give the file REST the modification date DATE (a universal time), committed: T."
+  (lfs-change fs
+    (lambda (root)
+      (multiple-value-bind (nodes name) (lfs-parent fs root rest)
+        (let ((e (lfs-find (car (last nodes)) name)))
+          (unless (and e (= (lfs-entry/kind e) 1)) (signal-lfs-error "no file ~A" rest))
+          (lfs-touch nodes)
+          (setf (lfs-entry/mtime e) date)
+          nil))))
+  t)
+
 (defun lfs-statistics (fs)
   "A plist: the volume's blocks, live blocks, commit sequence, label and read-only reason."
   (list :blocks (lfs-volume/blocks fs) :live (lfs-volume/live fs) :sequence (lfs-volume/sequence fs)

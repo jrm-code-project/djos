@@ -369,8 +369,20 @@ a callback (another program's ILockBytes) or for a Commit (a transacted one's is
         (let ((octets (cfb-octets (or (w-storage/snapshot storage) (w-storage/node storage)))))
           (destructuring-bind (kind . target) backing
             (if (eq kind :file)
-                (progn (store-file target octets) t)
+                (progn (unless (equalp octets (w-storage/written storage))
+                         (store-file target octets)
+                         (setf (w-storage/written storage) octets (w-storage/unflushed? storage) t))
+                       t)
                 (w-lock-bytes-replace target octets)))))))
+
+(defun w-storage-flushed (storage)
+  "A Commit or the last Release of the root W-STORAGE STORAGE: a file it wrote changes to since the last one dated
+now, as Windows' direct mode writes them then (after a SetElementTimes of the root meanwhile, say)."
+  (when (w-storage/unflushed? storage)
+    (setf (w-storage/unflushed? storage) nil)
+    (let ((backing (w-storage/backing storage)))
+      (when (and backing (eq (car backing) :file))
+        (ignore-errors (file-set-date (cdr backing) (get-universal-time)))))))
 
 (defun w-storage-touched (storage)
   "Something opened under the root W-STORAGE STORAGE was released: a direct one written through (D166)."
@@ -384,7 +396,7 @@ its file deleted (STGM_DELETEONRELEASE), and its ILockBytes released; under a ro
          (destructuring-bind (kind . target) (w-storage/backing storage)
            (if (and (eq kind :file) (logtest (w-storage/mode storage) #x4000000))
                (ignore-errors (delete-file target))
-               (unless (w-storage/snapshot storage) (w-storage-write-back storage))))
+               (unless (w-storage/snapshot storage) (w-storage-write-back storage) (w-storage-flushed storage))))
          (setf (w-storage/closed? storage) t)
          (destructuring-bind (kind . target) (w-storage/backing storage)
            (when (eq kind :lock-bytes)
@@ -407,6 +419,7 @@ S_OK, or STG_E_ACCESSDENIED for one opened to read."
           (t (when (w-storage/snapshot root)
                (setf (w-storage/snapshot root) (w-storage-copy (w-storage/node root))))
              (w-storage-write-back root)
+             (w-storage-flushed root)
              0))))
 
 (define-win32 w-storage-revert ("ole32.dll" "DjosStorageRevert") (this)
@@ -472,13 +485,14 @@ Windows records it."
         (mode (if (and (logtest mode #x40000) (zerop (logand mode #x70))) (logior mode #x40) mode)))
     (cond ((zerop out) #x80030009)
           ((null key) (w-put-u64 out 0) #x80030002)
-          (t (let ((node (cfb-node (or (w-file-octets key) (w-byte-array 0)))))
+          (t (let* ((octets (or (w-file-octets key) (w-byte-array 0))) (node (cfb-node octets)))
                (if (null node)
                    (progn (w-put-u64 out 0) #x80030050)
-                   (progn (w-storage-exclude node snb)
-                          (w-put-u64 out (w-com/address (w-storage-backed node (w-windows-path (w-drive-path name)) mode
-                                                                          (cons :file key))))
-                          0)))))))
+                   (let ((com (progn (w-storage-exclude node snb)
+                                     (w-storage-backed node (w-windows-path (w-drive-path name)) mode (cons :file key)))))
+                     (setf (w-storage/written (w-com/state com)) octets)
+                     (w-put-u64 out (w-com/address com))
+                     0)))))))
 
 (define-win32 w-stg-open-storage ("ole32.dll" :callback "StgOpenStorage") ((name :wide) priority (mode :uint) snb nil out)
   "The compound file NAME opened as a root storage at OUT, the elements SNB names excluded (W-DOCFILE-OPEN).

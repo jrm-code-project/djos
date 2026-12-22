@@ -594,6 +594,16 @@ past its end (zeros in a gap) and creating it when there is none."
           (store-file key new)))
     t))
 
+(defun file-set-date (key date)
+  "Give the file KEY the write date DATE (a universal time): T, or NIL when there is no such file or its volume
+dates files only as it stores them (NTFS)."
+  (call-with-file-commit
+   (lambda ()
+     (let ((mount (mount-of key)))
+       (cond ((null mount) (let ((entry (gethash key *files*))) (and entry (progn (setf (cdr entry) date) t))))
+             ((native-operation? mount :set-date) (and (mount-call mount :set-date key date) t))
+             (t nil))))))
+
 (defun file-truncate (key size)
   "Makes the file KEY SIZE bytes long, cutting it or adding zeros; NIL when there is no such file."
   (call-with-file-commit (lambda () (%truncate-file key size))))

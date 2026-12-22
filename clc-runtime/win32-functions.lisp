@@ -353,8 +353,15 @@ KIND."
 (defparameter +w-system-ordinals+
   `(("ws2_32.dll" . ,+w-socket-ordinals+)
     ("oleaut32.dll" (2 . "SysAllocString") (4 . "SysAllocStringLen") (6 . "SysFreeString") (7 . "SysStringLen")
-                    (149 . "SysStringByteLen")))
-  "The exports of system DLLs that programs import by number: WS2_32's (D151), OLEAUT32's BSTR functions (D167).")
+                    (8 . "VariantInit") (9 . "VariantClear") (10 . "VariantCopy") (15 . "SafeArrayCreate")
+                    (16 . "SafeArrayDestroy") (17 . "SafeArrayGetDim") (18 . "SafeArrayGetElemsize")
+                    (19 . "SafeArrayGetUBound") (20 . "SafeArrayGetLBound") (21 . "SafeArrayLock") (22 . "SafeArrayUnlock")
+                    (23 . "SafeArrayAccessData") (24 . "SafeArrayUnaccessData") (25 . "SafeArrayGetElement")
+                    (26 . "SafeArrayPutElement") (27 . "SafeArrayCopy") (36 . "SafeArrayAllocDescriptor")
+                    (37 . "SafeArrayAllocData") (38 . "SafeArrayDestroyDescriptor") (39 . "SafeArrayDestroyData")
+                    (77 . "SafeArrayGetVartype") (148 . "SafeArrayPtrOfIndex") (149 . "SysStringByteLen")
+                    (411 . "SafeArrayCreateVector")))
+  "The exports of system DLLs that programs import by number: WS2_32's (D151), OLEAUT32's (D167).")
 
 (defun w-function-address (name)
   "The address of the system function NAME, for the tables of calls DJOS makes (W-WRITE-TABLE)."

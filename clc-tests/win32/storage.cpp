@@ -510,6 +510,50 @@ int main(int argc, char **argv) {
         DeleteFileW(L"root.stg");
     }
 
+    // a file root's SetElementTimes sets the file's write time at once (and a release that changes nothing keeps
+    // it); SetFileTime the same of a file (times FAT32 holds exactly: even seconds)
+    {
+        FILETIME first = {0x16006000, 0x01D710B4}, second = {0x8754B200, 0x01D892AA};
+        auto file_written = [](const wchar_t *name) {
+            HANDLE file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            FILETIME created, accessed, written = {};
+            GetFileTime(file, &created, &accessed, &written);
+            CloseHandle(file);
+            return written;
+        };
+        IStorage *storage = nullptr;
+        StgCreateDocfile(L"times.stg", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &storage);
+        put_text(storage, L"S", "abc");
+        HRESULT set = storage->SetElementTimes(nullptr, nullptr, nullptr, &first);
+        STATSTG stat;
+        storage->Stat(&stat, STATFLAG_NONAME);
+        int stat_first = CompareFileTime(&stat.mtime, &first) == 0;
+        storage->Release();
+        FILETIME written = file_written(L"times.stg");
+        printf("ROOT-SETTIMES %08lx stat %d file %d", set, stat_first, CompareFileTime(&written, &first) == 0);
+        StgOpenStorage(L"times.stg", nullptr, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, nullptr, 0, &storage);
+        storage->Stat(&stat, STATFLAG_NONAME);
+        printf(" reopened %d", CompareFileTime(&stat.mtime, &first) == 0);
+        set = storage->SetElementTimes(nullptr, nullptr, nullptr, &second);
+        storage->Release();
+        written = file_written(L"times.stg");
+        printf(" again %08lx %d", set, CompareFileTime(&written, &second) == 0);
+        StgOpenStorage(L"times.stg", nullptr, STGM_READ | STGM_SHARE_DENY_WRITE, nullptr, 0, &storage);
+        set = storage->SetElementTimes(nullptr, nullptr, nullptr, &first);
+        storage->Release();
+        written = file_written(L"times.stg");
+        printf(" read-only %08lx %d\n", set, CompareFileTime(&written, &second) == 0);
+        DeleteFileW(L"times.stg");
+        HANDLE file = CreateFileW(L"times.txt", GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        DWORD done = 0;
+        WriteFile(file, "abc", 3, &done, nullptr);
+        BOOL ok = SetFileTime(file, nullptr, nullptr, &first);
+        CloseHandle(file);
+        written = file_written(L"times.txt");
+        printf("FILE-TIME %d %d\n", ok != 0, CompareFileTime(&written, &first) == 0);
+        DeleteFileW(L"times.txt");
+    }
+
     show_file("WINDOWS", L"windows.stg");
     DeleteFileW(L"doc.stg");
     DeleteFileW(L"plain.txt");

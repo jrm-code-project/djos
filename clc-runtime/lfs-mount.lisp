@@ -64,7 +64,8 @@ errors."
                 (:directory-p (lfs-directory? fs rest))
                 (:make-directory (lfs-make-directory fs rest))
                 (:files (lfs-files fs rest (first arguments)))
-                (:operations '()))            ; files by range through pathnames.lisp (D90)
+                (:set-date (lfs-set-date fs rest (first arguments)))
+                (:operations '(:set-date)))   ; files by range through pathnames.lisp (D90)
             (lfs-error (e) (signal-file-error rest "~A: ~A" rest e))))))))
 
 (defun mount-lfs-volume (d p at read-only)

@@ -5,6 +5,23 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- D167's and D166's remainders: VT_DECIMAL, VT_ARRAY and OLE Automation's SAFEARRAYs and VARIANTs, stream and
+  storage properties, sets on a program's own IStream, Windows' unshrunk streams and deletion room; a file root's
+  SetElementTimes and SetFileTime (D166, D167, 2026-12-22).
+  - CLC-QEMU `win32-storage` (5/5): all 236 lines of `storage.cpp` and 259 of `properties.cpp` are those Windows 11
+    printed from a FAT32 volume (two runs alike). `storage.cpp` adds ROOT-SETTIMES (a root's times set, then a
+    Release after a write: the file dated by the flush; a reopen's SetElementTimes keeps; read-only 80030005) and
+    FILE-TIME. `properties.cpp` adds DELETE-ROOM (two of six deleted: room for one more), SHRINK-OPEN/-REOPEN/
+    -COMMIT, DECIMAL-BYTES (version 1), a 2-D I4 array, BSTR, VARIANT and I2 arrays with the SafeArray API's
+    answers (DISP_E_BADINDEX, DISP_E_ARRAYISLOCKED, E_UNEXPECTED), PropVariantCopy and VariantCopy of arrays,
+    INDIRECT (streams copied from their position, the program's own through its CopyTo; storages; the elements
+    `propN` listed, deleted with their properties; STG_E_PROPSETMISMATCHED in a simple set) and OWN
+    (StgCreatePropStg and StgOpenPropStg on the program's own IStream class). FRAMES 0.
+  - CLC-QEMU `win32-clipboard` (33/33), `fat32-volume` (31/31); `lfs-volume` ran its DMA pool out (AHCI "The DMA pool
+    is exhausted": one more 2 MiB code page), so test boots get 48 MiB (`+test-dma-pool-bytes+`, clc-test.lisp).
+  - Host suites: CONSTANTS, GC-SIM, GC-GEN-SIM, SYSRAW, DISK (553 checks) and CLC in four parts (1129), no failures.
+    The whole CLC-QEMU suite with the 48 MiB pool and CLC-SELFHOST `runtime-build-fixed-point` (the new module
+    `win32-automation`) were still running at this commit.
 - OLE property sets; the rest of D166 (D167, 2026-12-21).
   - CLC-QEMU `win32-storage` (5/5). `storage.cpp` adds CopyTo with every exclusion (none, IID_IStream,
     IID_IStorage, an SNB, another IID) merging into an existing substorage, a priority open (mode 40040) and a

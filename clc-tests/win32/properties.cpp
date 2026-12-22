@@ -42,20 +42,17 @@ static void dump(const char *label, IStorage *storage, const FMTID &fmtid) {
     wchar_t name[32];
     FmtIdToPropStgName(&fmtid, name);
     IStream *stream = nullptr;
+    IStorage *inner = nullptr;                // released after its stream is read: Windows reverts what it opened
     HRESULT hr = storage->OpenStream(name, nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stream);
-    if (FAILED(hr)) {
-        IStorage *inner;
-        if (SUCCEEDED(storage->OpenStorage(name, nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, nullptr, 0, &inner))) {
-            hr = inner->OpenStream(L"CONTENTS", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stream);
-            inner->Release();
-        }
-    }
+    if (FAILED(hr) && SUCCEEDED(storage->OpenStorage(name, nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, nullptr, 0, &inner)))
+        hr = inner->OpenStream(L"CONTENTS", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stream);
     printf("%s %08lx", label, hr);
     if (stream) {
         unsigned char bytes[4096];
         ULONG got = 0;
         stream->Read(bytes, sizeof bytes, &got);
         stream->Release();
+        if (inner) inner->Release();
         printf(" %lu", got);
         hex(bytes, got);
     }
@@ -63,6 +60,67 @@ static void dump(const char *label, IStorage *storage, const FMTID &fmtid) {
 }
 
 static void value(const PROPVARIANT &v);
+
+// an IStream of the program's own, over a byte array: DJOS reads and writes it through its methods
+class Bytes : public IStream {
+public:
+    LONG refs = 1;
+    unsigned char data[4096] = {};
+    ULONG size = 0, position = 0;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
+        if (iid == IID_IUnknown || iid == IID_IStream || iid == IID_ISequentialStream) { *out = this; AddRef(); return S_OK; }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+    HRESULT STDMETHODCALLTYPE Read(void *to, ULONG count, ULONG *done) override {
+        ULONG n = position >= size ? 0 : min(count, size - position);
+        memcpy(to, data + position, n);
+        position += n;
+        if (done) *done = n;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Write(const void *from, ULONG count, ULONG *done) override {
+        if (position + count > sizeof data) return STG_E_MEDIUMFULL;
+        memcpy(data + position, from, count);
+        position += count;
+        if (position > size) size = position;
+        if (done) *done = count;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER *at) override {
+        LONGLONG base = origin == STREAM_SEEK_SET ? 0 : origin == STREAM_SEEK_CUR ? position : size;
+        position = (ULONG)(base + move.QuadPart);
+        if (at) at->QuadPart = position;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER n) override {
+        if (n.QuadPart > sizeof data) return STG_E_MEDIUMFULL;
+        if (n.QuadPart > size) memset(data + size, 0, (size_t)(n.QuadPart - size));
+        size = (ULONG)n.QuadPart;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream *to, ULARGE_INTEGER count, ULARGE_INTEGER *read, ULARGE_INTEGER *written) override {
+        ULONG n = position >= size ? 0 : (ULONG)min(count.QuadPart, (ULONGLONG)(size - position)), done = 0;
+        HRESULT hr = to->Write(data + position, n, &done);
+        position += n;
+        if (read) read->QuadPart = n;
+        if (written) written->QuadPart = done;
+        return hr;
+    }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Revert() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return STG_E_INVALIDFUNCTION; }
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return STG_E_INVALIDFUNCTION; }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG *stat, DWORD) override {
+        memset(stat, 0, sizeof *stat);
+        stat->type = STGTY_STREAM;
+        stat->cbSize.QuadPart = size;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Clone(IStream **out) override { *out = nullptr; return E_NOTIMPL; }
+};
 
 // a name, its characters past ASCII as \uXXXX
 static void wname(const wchar_t *name) {
@@ -96,6 +154,7 @@ static void element(VARTYPE type, const void *at) {
         break;
     }
     case VT_VARIANT: value(*(const PROPVARIANT *)at); break;
+    case VT_DECIMAL: printf("decimal %u", ((const DECIMAL *)at)->scale); break;
     default: printf("?");
     }
 }
@@ -105,7 +164,7 @@ static size_t element_bytes(VARTYPE type) {
     case VT_I1: case VT_UI1: return 1;
     case VT_I2: case VT_UI2: case VT_BOOL: return 2;
     case VT_I4: case VT_UI4: case VT_R4: case VT_ERROR: return 4;
-    case VT_CLSID: return 16;
+    case VT_CLSID: case VT_DECIMAL: return 16;
     case VT_CF: return sizeof(CLIPDATA);
     case VT_VARIANT: return sizeof(PROPVARIANT);
     case VT_LPSTR: case VT_LPWSTR: case VT_BSTR: return sizeof(void *);
@@ -124,6 +183,39 @@ static void value(const PROPVARIANT &v) {
             element(type, (const char *)v.cac.pElems + k * element_bytes(type));
         }
         printf("]");
+    } else if (v.vt & VT_ARRAY) {
+        // dimensions, each [lower..upper] as SafeArrayCreate took them, then the elements in memory order
+        VARTYPE type = v.vt & ~VT_ARRAY, kept = 0;
+        SAFEARRAY *array = v.parray;
+        UINT dimensions = SafeArrayGetDim(array);
+        SafeArrayGetVartype(array, &kept);
+        printf("array %u of %u size %u", dimensions, kept, SafeArrayGetElemsize(array));
+        ULONG count = 1;
+        for (UINT d = 1; d <= dimensions; d++) {
+            LONG lower = 0, upper = 0;
+            SafeArrayGetLBound(array, d, &lower);
+            SafeArrayGetUBound(array, d, &upper);
+            printf(" [%ld..%ld]", lower, upper);
+            count *= (ULONG)(upper - lower + 1);
+        }
+        void *data = nullptr;
+        SafeArrayAccessData(array, &data);
+        printf(" {");
+        for (ULONG k = 0; k < count; k++) {
+            if (k) printf(" ");
+            element(type, (const char *)data + k * element_bytes(type));
+        }
+        printf("}");
+        SafeArrayUnaccessData(array);
+    } else if (v.vt == VT_DECIMAL) {
+        printf("decimal %u %u %lu %llu", v.decVal.scale, v.decVal.sign, v.decVal.Hi32, v.decVal.Lo64);
+    } else if (v.vt == VT_STREAM || v.vt == VT_STREAMED_OBJECT) {
+        char text[33] = {};
+        ULONG got = 0;
+        v.pStream->Read(text, 32, &got);
+        printf("stream '%s'", text);
+    } else if (v.vt == VT_STORAGE || v.vt == VT_STORED_OBJECT) {
+        printf("storage");
     } else if (v.vt == VT_BLOB) {
         printf("blob %lu", v.blob.cbSize);
         hex(v.blob.pBlobData, v.blob.cbSize);
@@ -636,6 +728,280 @@ int main(int argc, char **argv) {
         printf("BSTR %u %u %ls %u\n", SysStringLen(text), SysStringByteLen(text), part, SysStringLen(part));
         SysFreeString(text);
         SysFreeString(part);
+    }
+
+    // deleting leaves the pair table room for one more, however many go
+    {
+        IStorage *storage = temporary();
+        IPropertySetStorage *sets = sets_of(storage);
+        IPropertyStorage *set;
+        sets->Create(other, nullptr, PROPSETFLAG_DEFAULT, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        PROPSPEC specs[6];
+        PROPVARIANT values[6];
+        for (int k = 0; k < 6; k++) { specs[k] = id(2 + k); PropVariantInit(&values[k]); values[k].vt = VT_I4; values[k].lVal = k; }
+        set->WriteMultiple(6, specs, values, 2);
+        set->Release();
+        sets->Open(other, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        hr = set->DeleteMultiple(2, specs + 1);
+        set->Release();
+        printf("DELETE-ROOM %08lx\n", hr);
+        dump("DELETE-ROOM-BYTES", storage, other);
+        sets->Open(other, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        PropVariantInit(&v);
+        write_one(set, id(4), v);
+        set->Release();
+        dump("DELETE-EMPTY-BYTES", storage, other);
+        sets->Open(other, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        PropVariantInit(&v); v.vt = VT_I4; v.lVal = 9;
+        write_one(set, id(40), v);
+        set->Release();
+        dump("DELETE-ADD-BYTES", storage, other);
+        sets->Release();
+        storage->Release();
+    }
+
+    // a set that shrinks while open keeps its stream's size (Windows' Commit after a shrink is left out: it keeps the
+    // old bytes after the set one time and not the next)
+    {
+        IStorage *storage = temporary();
+        IPropertySetStorage *sets = sets_of(storage);
+        IPropertyStorage *set;
+        sets->Create(other, nullptr, PROPSETFLAG_DEFAULT, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        PropVariantInit(&v); v.vt = VT_LPSTR; v.pszVal = (char *)"a long string of forty characters......";
+        write_one(set, id(2), v);
+        v.pszVal = (char *)"short";
+        write_one(set, id(2), v);
+        set->Release();
+        dump("SHRINK-OPEN", storage, other);
+        sets->Open(other, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        v.pszVal = (char *)"x";
+        write_one(set, id(2), v);
+        set->Release();
+        dump("SHRINK-REOPEN", storage, other);
+        sets->Open(other, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        v.pszVal = (char *)"a long string of forty characters......";
+        write_one(set, id(2), v);
+        set->Commit(STGC_DEFAULT);
+        set->Release();
+        dump("SHRINK-COMMIT", storage, other);
+        sets->Release();
+        storage->Release();
+    }
+
+    // a DECIMAL alone, then arrays: of I4 in two dimensions, BSTRs, VARIANTs, I2s, a DECIMAL beside them
+    {
+        IStorage *storage = temporary();
+        IPropertySetStorage *sets = sets_of(storage);
+        IPropertyStorage *set;
+        sets->Create(custom, nullptr, PROPSETFLAG_DEFAULT, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        PropVariantInit(&v); v.vt = VT_DECIMAL;
+        v.decVal.scale = 2; v.decVal.sign = DECIMAL_NEG; v.decVal.Hi32 = 1; v.decVal.Lo64 = 12345;
+        write_one(set, id(2), v);
+        set->Release();
+        dump("DECIMAL-BYTES", storage, custom);
+        sets->Create(other, nullptr, PROPSETFLAG_DEFAULT, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        SAFEARRAYBOUND grid[2] = {{3, 0}, {2, 1}};
+        SAFEARRAY *numbers = SafeArrayCreate(VT_I4, 2, grid);
+        LONG at[2];
+        HRESULT put = S_OK;
+        for (LONG i = 0; i < 3; i++)
+            for (LONG j = 1; j < 3; j++) {
+                at[0] = i; at[1] = j;
+                LONG n = i * 10 + j;
+                put |= SafeArrayPutElement(numbers, at, &n);
+            }
+        at[0] = 3; at[1] = 1;
+        LONG n = 0;
+        HRESULT outside = SafeArrayPutElement(numbers, at, &n);
+        at[0] = 2; at[1] = 1;
+        HRESULT got = SafeArrayGetElement(numbers, at, &n);
+        void *pointer = nullptr;
+        SafeArrayPtrOfIndex(numbers, at, &pointer);
+        void *data = nullptr;
+        SafeArrayAccessData(numbers, &data);
+        HRESULT locked = SafeArrayDestroy(numbers);
+        SafeArrayUnaccessData(numbers);
+        HRESULT unlocked = SafeArrayUnlock(numbers);
+        LONG bound = 0;
+        HRESULT badDimension = SafeArrayGetLBound(numbers, 3, &bound);
+        printf("SAFEARRAY put %08lx outside %08lx get %08lx %ld offset %lld locked %08lx unlock %08lx dimension %08lx\n", put,
+               outside, got, n, (long long)((char *)pointer - (char *)data), locked, unlocked, badDimension);
+        SAFEARRAYBOUND pair = {2, 5};
+        SAFEARRAY *words = SafeArrayCreate(VT_BSTR, 1, &pair);
+        LONG five = 5, six = 6;
+        BSTR ab = SysAllocString(L"ab"), cde = SysAllocString(L"cde");
+        SafeArrayPutElement(words, &five, ab);
+        SafeArrayPutElement(words, &six, cde);
+        SAFEARRAY *mixed = SafeArrayCreate(VT_VARIANT, 1, &pair);
+        VARIANT item;
+        VariantInit(&item); item.vt = VT_I2; item.iVal = 7;
+        SafeArrayPutElement(mixed, &five, &item);
+        item.vt = VT_BSTR; item.bstrVal = ab;
+        SafeArrayPutElement(mixed, &six, &item);
+        SAFEARRAY *shorts = SafeArrayCreateVector(VT_I2, -1, 3);
+        short values3[3] = {1, -1, 300};
+        for (LONG k = 0; k < 3; k++) { LONG index = k - 1; SafeArrayPutElement(shorts, &index, &values3[k]); }
+        SAFEARRAY *copy = nullptr;
+        SafeArrayCopy(words, &copy);
+        BSTR second = nullptr;
+        SafeArrayGetElement(copy, &six, &second);
+        printf("SAFEARRAY copy '%ls' %u\n", second, SysStringLen(second));
+        SysFreeString(second);
+        SafeArrayDestroy(copy);
+        PROPSPEC specs[5] = {id(2), id(3), id(4), id(5), id(6)};
+        PROPVARIANT values[5];
+        for (auto &x : values) PropVariantInit(&x);
+        values[0].vt = VT_ARRAY | VT_I4; values[0].parray = numbers;
+        values[1].vt = VT_ARRAY | VT_BSTR; values[1].parray = words;
+        values[2].vt = VT_ARRAY | VT_VARIANT; values[2].parray = mixed;
+        values[3].vt = VT_ARRAY | VT_I2; values[3].parray = shorts;
+        values[4].vt = VT_DECIMAL; values[4].decVal.scale = 1; values[4].decVal.Lo64 = 5;
+        hr = set->WriteMultiple(5, specs, values, 2);
+        printf("ARRAYS %08lx\n", hr);
+        PROPVARIANT copied;
+        hr = PropVariantCopy(&copied, &values[1]);
+        printf("ARRAYS copy %08lx ", hr);
+        value(copied);
+        printf(" apart %d\n", copied.parray != values[1].parray);
+        PropVariantClear(&copied);
+        VARIANT plain, again;
+        VariantInit(&plain); VariantInit(&again);
+        plain.vt = VT_ARRAY | VT_VARIANT; plain.parray = mixed;
+        hr = VariantCopy(&again, &plain);
+        printf("ARRAYS variant-copy %08lx %u apart %d", hr, again.vt, again.parray != mixed);
+        hr = VariantClear(&again);
+        printf(" clear %08lx %u\n", hr, again.vt);
+        SysFreeString(ab);
+        SysFreeString(cde);
+        FreePropVariantArray(5, values);
+        properties(set);
+        set->Release();
+        dump("ARRAYS-BYTES", storage, other);
+        sets->Release();
+        storage->Release();
+    }
+
+    // a non-simple set's streams and storages: each kept in an element propN beside CONTENTS, read back opened on it
+    {
+        IStorage *storage = temporary();
+        IPropertySetStorage *sets = sets_of(storage);
+        IPropertyStorage *set;
+        sets->Create(nonsimple, nullptr, PROPSETFLAG_NONSIMPLE, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        IStream *data;
+        CreateStreamOnHGlobal(nullptr, TRUE, &data);
+        data->Write("hello", 5, nullptr);
+        LARGE_INTEGER one = {};
+        one.QuadPart = 1;
+        data->Seek(one, STREAM_SEEK_SET, nullptr);
+        IStorage *inner = temporary();
+        IStream *inside;
+        inner->CreateStream(L"Inside", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &inside);
+        inside->Write("xyz", 3, nullptr);
+        inside->Release();
+        Bytes own;
+        own.Write("--mine", 6, nullptr);
+        own.position = 2;                     // copied from here (its CopyTo), as a DJOS stream from its position
+        PROPSPEC specs[4] = {id(2), id(3), id(4), id(5)};
+        PROPVARIANT values[4];
+        for (auto &x : values) PropVariantInit(&x);
+        values[0].vt = VT_STREAM; values[0].pStream = data;
+        values[1].vt = VT_STORAGE; values[1].pStorage = inner;
+        values[2].vt = VT_I4; values[2].lVal = 5;
+        values[3].vt = VT_STREAM; values[3].pStream = &own;
+        hr = set->WriteMultiple(4, specs, values, 2);
+        ULARGE_INTEGER where = {};
+        LARGE_INTEGER none = {};
+        data->Seek(none, STREAM_SEEK_CUR, &where);
+        printf("INDIRECT %08lx refs %ld positions %llu %lu\n", hr, own.refs, where.QuadPart, own.position);
+        data->Release();
+        inner->Release();
+        PROPVARIANT read[2];
+        hr = set->ReadMultiple(2, specs, read);
+        printf("INDIRECT-READ %08lx %u %u", hr, read[0].vt, read[1].vt);
+        if (read[0].vt == VT_STREAM) {
+            char text[16] = {};
+            ULONG count = 0;
+            read[0].pStream->Read(text, 15, &count);
+            STATSTG stat;
+            read[0].pStream->Stat(&stat, STATFLAG_DEFAULT);
+            printf(" stream '%s' %ls mode %lx", text, stat.pwcsName, stat.grfMode);
+            CoTaskMemFree(stat.pwcsName);
+            hr = read[0].pStream->Write("Z", 1, nullptr);
+            printf(" write %08lx", hr);
+        }
+        if (read[1].vt == VT_STORAGE) {
+            IStream *opened = nullptr;
+            hr = read[1].pStorage->OpenStream(L"Inside", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &opened);
+            char text[16] = {};
+            ULONG count = 0;
+            if (opened) { opened->Read(text, 15, &count); opened->Release(); }
+            STATSTG stat;
+            read[1].pStorage->Stat(&stat, STATFLAG_DEFAULT);
+            printf(" storage %08lx '%s' %ls", hr, text, stat.pwcsName);
+            CoTaskMemFree(stat.pwcsName);
+        }
+        printf("\n");
+        FreePropVariantArray(2, read);
+        properties(set);
+        set->Commit(STGC_DEFAULT);
+        set->Release();
+        dump("INDIRECT-BYTES", storage, nonsimple);
+        wchar_t name[32];
+        FmtIdToPropStgName(&nonsimple, name);
+        IStorage *element;
+        storage->OpenStorage(name, nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, nullptr, 0, &element);
+        auto list = [](const char *label, IStorage *element) {
+            IEnumSTATSTG *all;
+            element->EnumElements(0, nullptr, 0, &all);
+            STATSTG stat;
+            printf("%s", label);
+            while (all->Next(1, &stat, nullptr) == S_OK) {
+                printf(" %ls/%lu/%llu", stat.pwcsName, stat.type, stat.cbSize.QuadPart);
+                CoTaskMemFree(stat.pwcsName);
+            }
+            printf("\n");
+            all->Release();
+        };
+        list("INDIRECT-ELEMENTS", element);
+        element->Release();
+        sets->Open(nonsimple, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        PropVariantInit(&v);
+        hr = set->WriteMultiple(1, specs, &v, 2);
+        HRESULT deleted = set->DeleteMultiple(1, specs + 3);
+        set->Release();
+        storage->OpenStorage(name, nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, nullptr, 0, &element);
+        printf("INDIRECT-DELETE %08lx %08lx\n", hr, deleted);
+        list("INDIRECT-LEFT", element);
+        element->Release();
+        sets->Create(custom, nullptr, PROPSETFLAG_DEFAULT, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        PropVariantInit(&v); v.vt = VT_STREAM; v.pStream = &own;
+        hr = set->WriteMultiple(1, specs, &v, 2);
+        set->Release();
+        printf("INDIRECT-SIMPLE %08lx refs %ld\n", hr, own.refs);
+        sets->Release();
+        storage->Release();
+    }
+
+    // a set on the program's own stream: written at Commit and Release, read back
+    {
+        Bytes own;
+        IPropertyStorage *set;
+        hr = StgCreatePropStg(&own, other, &test_class, PROPSETFLAG_DEFAULT, 0, &set);
+        printf("OWN %08lx", hr);
+        PropVariantInit(&v); v.vt = VT_I4; v.lVal = 33;
+        write_one(set, id(2), v);
+        hr = set->Commit(STGC_DEFAULT);
+        printf(" commit %08lx %lu", hr, own.size);
+        hex(own.data, own.size);
+        printf("\n");
+        PropVariantInit(&v); v.vt = VT_LPWSTR; v.pwszVal = (LPWSTR)L"more";
+        write_one(set, id(3), v);
+        set->Release();
+        printf("OWN released refs %ld size %lu\n", own.refs, own.size);
+        hr = StgOpenPropStg(&own, other, PROPSETFLAG_DEFAULT, 0, &set);
+        printf("OWN-OPEN %08lx\n", hr);
+        if (SUCCEEDED(hr)) { properties(set); set->Release(); }
+        printf("OWN-OPEN refs %ld\n", own.refs);
     }
 
     show_file("WINDOWS", L"windows-props.stg");

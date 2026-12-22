@@ -165,6 +165,10 @@ DUPLICATE_CLOSE_SOURCE."
   "The FILETIME of the universal time DATE, or zero for an unknown (zero) one."
   (if (= date 0) 0 (* (+ date 9435484800) 10000000)))
 
+(defun w-filetime-date (filetime)
+  "The universal time of FILETIME, to the second below (W-DATE-FILETIME's inverse)."
+  (max 0 (- (floor filetime 10000000) 9435484800)))
+
 (defun w-open-file (name access disposition directory-allowed)
   "CreateFile's work: a W-FILE for the Windows path NAME, or NIL with the last error set."
   (let ((writable (logtest access #x50000116)))   ; GENERIC_WRITE or _ALL, FILE_WRITE_DATA, _APPEND_DATA, ...
@@ -379,9 +383,15 @@ WIN32_FILE_ATTRIBUTE_DATA is."
           (t (let ((time (if (w-file/key file) (w-date-filetime (path-date (w-file/key file))) 0)))
                (dolist (address (list created accessed written) 1)
                  (unless (= address 0) (w-put-u64 address time))))))))
-(define-win32 w-set-file-time ("kernel32.dll" "SetFileTime") ()
-  "Accept a file's times; DJOS's volumes date a file when it is stored."
-  1)
+(define-win32 w-set-file-time ("kernel32.dll" "SetFileTime") (handle nil nil written)
+  "Give a file the last write time at WRITTEN (a FILETIME; NULL leaves it), its bytes stored first so that closing
+it keeps the date; DJOS's volumes keep no other time of a file, nor NTFS's any it is given: TRUE."
+  (let ((file (w-handle-file handle)))
+    (cond ((null file) 0)
+          (t (when (and (/= written 0) (w-file/key file))
+               (w-file-store file)
+               (file-set-date (w-file/key file) (w-filetime-date (w-u64 written))))
+             1))))
 
 (defmacro w-changing (&body body)
   "The value of BODY as a BOOL, a change of the volume: error 5 when it signals an error."

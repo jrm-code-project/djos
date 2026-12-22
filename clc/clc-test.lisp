@@ -101,7 +101,7 @@ host and self-hosted builds compile the same source forms."
 (defparameter *separate-runtime-files* '("win32-console" "win32-crt" "win32-threads" "win32-exceptions" "win32-sockets" "win32-async"
                                                 "crypto" "x509" "tls" "win32-schannel" "win32-gdi" "win32-truetype" "win32-cff" "win32-font-variations"
                                                 "win32-font-raster" "win32-tt-instructions" "win32-fonts"
-                                                "win32-icons" "win32-images" "win32-ole-drag" "win32-clipboard" "win32-com" "win32-storage" "win32-compound-files" "win32-property-sets" "win32-com-classes"
+                                                "win32-icons" "win32-images" "win32-ole-drag" "win32-clipboard" "win32-com" "win32-storage" "win32-compound-files" "win32-automation" "win32-property-sets" "win32-com-classes"
                                                 "win32-dialogs" "win32-dialog-drawing" "win32-dialog-controls" "win32-dialog-input" "win32-dialog-items"
                                                 "win32-control-windows" "win32-common" "win32-listview" "win32-treeview" "win32-tabs" "win32-tooltips" "win32-library")
   "Runtime files RUNTIME-FORMS leaves out (D150): with them one unit has more than the 65535 relocations a
@@ -157,8 +157,12 @@ host in load order (each unit sees the compile-time definitions of the ones befo
 (defconstant +test-memory-mib+ 768
   "Guest RAM for ordinary runtime boots, including the contiguous Lisp arena above 256 MiB.")
 
+(defconstant +test-dma-pool-bytes+ (* 48 1024 1024)
+  "The DMA pool of ordinary runtime boots: the warm modules' code (2 MiB pages from its top, D108) and the drivers'
+buffers.  32 MiB stopped leaving room for an LFS boot's AHCI ports once D167's modules took another code page.")
+
 (defun boot-split (unit-forms &key extra-files (timeout 120) (expect "DJOS: compiled code returned")
-                                   (memory +test-memory-mib+) (dma-pool-bytes (* 32 1024 1024)) (unit-name "TEST")
+                                   (memory +test-memory-mib+) (dma-pool-bytes +test-dma-pool-bytes+) (unit-name "TEST")
                                    qemu-arguments poll)
   "Boots the split runtime: the genesis unit in the kernel, an initrd holding the warm modules
 (/boot/NAME.fasl, in load order), EXTRA-FILES (a list of (name . contents)) and last, when
@@ -4611,7 +4615,7 @@ again, and that image boots too."
                     (let ((start (get-internal-real-time)))
                       (values (boot-bundle (member-frame (split-runtime) 0) :initrd image :memory 1536 :timeout 600
                                            ;; the kernel BOOT-SPLIT built: the same DMA pool
-                                           :dma-pool-bytes (* 32 1024 1024)
+                                           :dma-pool-bytes +test-dma-pool-bytes+
                                            :expect expect :qemu-arguments (disk-args))
                               (/ (- (get-internal-real-time) start) internal-time-units-per-second 1.0))))
                   (has (output s)

@@ -290,12 +290,15 @@ read-only and is an error."
 
 ;;; ---- times (FAT dates and times; the RTC, taken as UTC)
 
-(defun fat-now ()
-  "The FAT date and time of now: two values."
-  (multiple-value-bind (second minute hour day month year)
-      (decode-universal-time (or (ignore-errors (get-universal-time)) 3976214400) 0)
+(defun fat-date-time (universal)
+  "The FAT date and time of the universal time UNIVERSAL (UTC, to the 2 seconds below): two values."
+  (multiple-value-bind (second minute hour day month year) (decode-universal-time universal 0)
     (values (logior (ash (max 0 (- year 1980)) 9) (ash month 5) day)
             (logior (ash hour 11) (ash minute 5) (floor second 2)))))
+
+(defun fat-now ()
+  "The FAT date and time of now: two values."
+  (fat-date-time (or (ignore-errors (get-universal-time)) 3976214400)))
 
 (defun fat-universal-time (date time)
   "Decode the packed FAT DATE and TIME as UTC, treating zero month or day as one and returning zero
@@ -824,6 +827,20 @@ them; NIL when there is no such file."
       (write-directory-range v bytes chain o (+ o #.djos-constants:+fat-dirent-bytes+))))
   (vflush v))
 
+(defun vol-set-date (v rest date)
+  "Give the file REST the write date DATE (a universal time) in its directory entry, then flush: T, or NIL when
+there is no such file."
+  (check-writable v)
+  (multiple-value-bind (directory name e bytes chain) (resolve-fat-entry v rest)
+    (declare (ignore name))
+    (when (and directory e (not (dirent-directory? e)))
+      (multiple-value-bind (fat-date fat-time) (fat-date-time date)
+        (let ((o (dirent/offset e)))
+          (put-u16 bytes (+ o 22) fat-time) (put-u16 bytes (+ o 24) fat-date)
+          (write-directory-range v bytes chain o (+ o #.djos-constants:+fat-dirent-bytes+))))
+      (vflush v)
+      t)))
+
 (defun vol-write-range (v rest offset octets)
   "Writes OCTETS into the file REST at OFFSET (D90), creating it when there is none: the bytes in
 place, and in new clusters (zeros in a gap), flush; the new clusters linked to the tail, flush; the
@@ -915,7 +932,8 @@ mutex."
           (:make-directory (vol-make-directory v rest))
           (:files (vol-files v rest (first arguments)))
           (:directory-entries (vol-files v rest nil t))
-          (:operations '(:size :read-range :write-range :truncate :flush :store-chunks :directory-entries))
+          (:operations '(:size :read-range :write-range :truncate :flush :store-chunks :directory-entries :set-date))
+          (:set-date (vol-set-date v rest (first arguments)))
           (:flush (vflush v))
           (:size (vol-size v rest))
           (:read-range (vol-read-range v rest (first arguments) (second arguments)))

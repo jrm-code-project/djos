@@ -3762,12 +3762,19 @@ receiver read it.
     no property sets beside a file. STGFMT_NATIVE and creating with STGFMT_ANY answer STG_E_INVALIDPARAMETER.
   - A root on a file reports the file's times (`w-storage-stat`).
 
+  - *Added 2026-12-22:* SetElementTimes on a file root sets the file's write time at once (pathnames.lisp
+    `file-set-date`, run by a volume's `:set-date`: FAT32 writes the directory entry's date and time, LFS the
+    entry's mtime in one commit, memory files their date; NTFS does not yet). A write-back that changes nothing
+    leaves the file alone (`w-storage` `written`), and a root that wrote changes since its last Commit or Release
+    dates the file now at the next one (`unflushed?`, `w-storage-flushed`), as Windows' direct mode, which writes
+    them only then. SetFileTime sets a file's write time the same way, its bytes stored first.
+
 **Not yet.**
-- SetElementTimes on a file root does not change the file's times.
+- NTFS volumes keep the date a file was stored with; `file-set-date` answers NIL there.
 - D165's mono bitmaps (270 of 1980 glyphs, and Inconsolata's 9 of 45 and 52 of 276). No rule tried so far
   comes closer.
 
-**Result.** See validation-os-and-devices.md, 2026-12-21.
+**Result.** See validation-os-and-devices.md, 2026-12-21 and 2026-12-22.
 
 ## D167. OLE property sets (D166)
 
@@ -3797,9 +3804,14 @@ properties there. None of IPropertySetStorage, IPropertyStorage, PROPVARIANTs or
     second section (an empty document section made first when needed).
   - An ANSI set's code page is the program's (65001, where Windows writes its ANSI code page). Its strings are
     read and written in it.
-  - Types: the integers, floats, VT_BOOL, VT_ERROR, VT_CY, VT_DATE, VT_FILETIME, VT_CLSID, VT_LPSTR, VT_LPWSTR,
-    VT_BSTR, VT_BLOB, VT_CF, and VT_VECTOR of them and of VT_VARIANT. Another type answers
-    STG_E_INVALIDPARAMETER.
+  - Types: the integers, floats, VT_BOOL, VT_ERROR, VT_CY, VT_DATE, VT_FILETIME, VT_CLSID, VT_DECIMAL (16 bytes,
+    the first two zero), VT_LPSTR, VT_LPWSTR, VT_BSTR, VT_BLOB, VT_CF, VT_VECTOR of them and of VT_VARIANT, and
+    VT_ARRAY (element type, dimensions, each (size, lower bound) as SafeArrayCreate took them, then the elements in
+    memory order, written as a vector's are). Another type answers STG_E_INVALIDPARAMETER. A DECIMAL or an array
+    makes a version 1 set.
+  - Deleting leaves the pair table room for one more, however many go. A set written at Release has the largest
+    size its stream reached through the session's changes since the last Commit, padded with zeros, unless the
+    changes left fewer entries (`w-property-storage` `extent`); Commit writes it exactly.
 - *Element names* (FmtIdToPropStgName, PropStgNameToFmtId): `\005` then SummaryInformation,
   DocumentSummaryInformation, or 26 characters of the FMTID taken 5 bits at a time from the low bits, in
   "abcdefghijklmnopqrstuvwxyz012345", a character that starts a byte upper case.
@@ -3807,6 +3819,13 @@ properties there. None of IPropertySetStorage, IPropertyStorage, PROPVARIANTs or
   of 0000013A answers it): Create (STG_E_FILEALREADYEXISTS without STGM_CREATE), Open (STG_E_FILENOTFOUND), Delete,
   Enum (in element order: a stream's first set; no class, NONSIMPLE the only flag). PROPSETFLAG_NONSIMPLE sets are a
   storage holding a CONTENTS stream. StgCreatePropSetStg.
+- *Streams and storages as properties* (VT_STREAM, VT_STORAGE, VT_STREAMED_OBJECT, VT_STORED_OBJECT; a non-simple
+  set's, else STG_E_PROPSETMISMATCHED): the value is the name of an element `propN` beside CONTENTS
+  (`w-property-store-indirect`). A stream is copied from its seek position to its end, which moves the position,
+  as Windows has the source's CopyTo do it: a DJOS stream's bytes directly, the program's own through its
+  CopyTo into a DJOS stream on the element (a failure is WriteMultiple's answer, the rest done). A storage's
+  elements are copied (`w-storage-snapshot`). ReadMultiple opens the element (to read and write in a writable
+  set); deleting the property destroys it. WriteMultiple is a callback.
 - *IPropertyStorage* (`w-property-storage`, holding a reference to its storage):
   - ReadMultiple gives VT_EMPTY for what is missing, and S_FALSE when nothing was found.
   - WriteMultiple gives a new name the lowest free ID from propidNameFirst. IDs 0, 1 and those from 0x80000000
@@ -3818,11 +3837,18 @@ properties there. None of IPropertySetStorage, IPropertyStorage, PROPVARIANTs or
   - ReadPropertyNames gives NULL for a missing name, S_FALSE when all are missing.
   - Enum, SetClass, Stat (no times), Commit (written at each change, as in direct mode), Revert.
   - A set opened to read refuses every change with STG_E_ACCESSDENIED.
-  - StgCreatePropStg and StgOpenPropStg work on DJOS's streams and storages.
-- *PROPVARIANTs and BSTRs:* PropVariantClear, FreePropVariantArray, PropVariantCopy (deep); OLEAUT32's
-  SysAllocString, SysAllocStringLen, SysFreeString, SysStringLen, SysStringByteLen. OLEAUT32 is imported by
-  ordinal, so `+w-system-ordinals+` (win32-functions.lisp) now numbers any system DLL's exports (WS2_32's
-  before).
+  - StgCreatePropStg and StgOpenPropStg work on DJOS's streams and storages, and on the program's own IStream
+    (read through Stat, Seek and Read when opened, written through SetSize, Seek and Write at Commit and
+    Release, held with AddRef until then).
+- *PROPVARIANTs:* PropVariantClear, FreePropVariantArray, PropVariantCopy (deep; an interface counted).
+- *OLE Automation* (win32-automation.lisp, a warm module before win32-property-sets): BSTRs (SysAllocString,
+  SysAllocStringLen, SysFreeString, SysStringLen, SysStringByteLen); SAFEARRAYs laid out as Windows lays them out
+  (the element type 4 bytes before the descriptor, the bounds reversed, the first index given varying fastest):
+  SafeArrayCreate, CreateVector, AllocDescriptor, AllocData, Destroy, DestroyData, DestroyDescriptor, GetDim,
+  GetElemsize, GetLBound, GetUBound, Lock, Unlock, AccessData, UnaccessData, PtrOfIndex, GetElement,
+  PutElement, Copy, GetVartype (DISP_E_BADINDEX, DISP_E_ARRAYISLOCKED, E_UNEXPECTED as Windows answers);
+  VariantInit, VariantClear, VariantCopy. OLEAUT32 is imported by ordinal, so `+w-system-ordinals+`
+  (win32-functions.lisp) now numbers any system DLL's exports (WS2_32's before).
 
 **Alternatives.**
 - *A table with fixed room.* MS-OLEPS allows any room. Windows' rule was kept so that a set's bytes compare
@@ -3831,10 +3857,9 @@ properties there. None of IPropertySetStorage, IPropertyStorage, PROPVARIANTs or
   STG_E_PATHNOTFOUND, and DJOS answers the same.
 
 **Not yet.**
-- Stream- and storage-valued properties (VT_STREAM, VT_STORAGE and their _OBJECT forms), VT_DECIMAL, VT_ARRAY.
-- StgCreatePropStg and StgOpenPropStg on another program's IStream or IStorage.
-- Windows keeps a set's stream at its old size when the set shrinks while open; DJOS writes the new size. The
-  test avoids that sequence.
-- What deleting properties does to the room in Windows' table is not known. DJOS keeps the room.
+- After a Commit, Windows sometimes leaves a shrunk set's stream at its old size with the old bytes after the
+  set (once in a test run, not in a probe with the same calls); DJOS writes it exactly. The test leaves that out.
+- A non-simple set on the program's own IStorage (StgCreatePropStg with PROPSETFLAG_NONSIMPLE).
+- VT_UNKNOWN and VT_DISPATCH properties, VT_VERSIONED_STREAM, VT_RECORD arrays.
 
-**Result.** See validation-os-and-devices.md, 2026-12-21.
+**Result.** See validation-os-and-devices.md, 2026-12-21 and 2026-12-22.
