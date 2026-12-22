@@ -5,6 +5,38 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The clipboard and OLE's; the Shell's drag image helper; collapsible list view groups; variable fonts and CFF2
+  (D163, 2026-12-21).
+  - CLC-QEMU `win32-shell` (51/51): `shell.cpp` gained start-up lines, each as Windows 11 printed them:
+    - `CLIP-SET 1 1 1 1 1`, `CLIP-CLOSED 1 0 1 1`, `CLIP-TEXT Pear Pear 1 1 0` (CF_TEXT made from
+      CF_UNICODETEXT), `CLIP-FORMATS 4 13 16 1 7`, `CLIP-REGISTERED 1 1 15 DjosShellFormat xyz 0 1`.
+    - `EDIT-CUT [] Plum`, `EDIT-PASTE [PlumPlum]`, `EDIT-PASTE-LINE [Fig]` (Windows printed `[]` in 2 of 5 runs,
+      when a clipboard history had the clipboard open just then), `EDIT-CLEAR []`.
+    - `OLE-CLIP 0 0 Apple 1`, `OLE-GET 0 0 Apple 0`, `OLE-ENUM 1`, `OLE-FLUSH 0 1 Apple 1` (the data object's count
+      back to 1).
+    - `HELPER 80040154 0 0 1`, `HELPER-DRAG 0 0 0 0 0`, `GROUP-COLLAPSE 8 9 1 9`, `GROUP-EXPAND 8 1`,
+      `GROUP-METRICS 3 4`.
+  - Then on DJOS (`programs/win32-shell-test.lisp`):
+    - `SHELL-HELPER (220 200 24 24 12 12 176 255 0)`: the helper's image at DragOver's point, its hotspot, drawn
+      at 176, its orange column opaque and its green keyed out. A right click calls DragLeave: `HELPER-LEAVE 0`,
+      `SHELL-HELPER-GONE T`.
+    - Ctrl+A and Ctrl+C in the field "Kiwi" give `SHELL-COPIED "Kiwi"`, and Ctrl+V twice `EDIT-END [KiwiKiwi]`.
+    - A click on the header of the collapsible group "Far" collapses it: `GROUP-END 8 9`.
+    - D162's drags and lines are unchanged.
+  - shell.exe is built with /O1. Windows Defender's machine learning took the /O2 build for a trojan
+    (Trojan:Win32/Bearfoos.A!ml) after it ran natively, quarantined it, and refused to let the test read it.
+  - CLC-QEMU `win32-fonts` (34/34): Inconsolata's variable font (wdth and wght, TrueType, avar, gvar, HVAR) and
+    Source Code's CFF2 font (`*variable-fonts*`), as Windows 11 printed them:
+    - `VAR-ADD 74 7`: AddFontResourceEx's face counts.
+    - Eight `VAR face weight extent stem` lines, e.g. `VAR Inconsolata Condensed 700 64 4`,
+      `VAR Inconsolata UltraExpanded Black 900 160 6`, `VAR SourceCodeVF ExtraLight 200 96 1`.
+    - Four `VAR-MONO` bitmaps without antialiasing.
+    - On the host, the varied outlines (TrueType points and CFF2's on-curve points) and advances equal GDI's
+      unhinted GetGlyphOutline at em 1000 for every case tried. The mono bitmaps match in 21 of 45 cases (see D163,
+      Not yet). D162's `MONO-H15`/`n15`/`H24`/`n24` still match after dropout control.
+  - No change elsewhere: CLC-QEMU `win32-controls` 14, `win32-library` 23, `win32-explorer` 26, `win32-dialogs` 38,
+    `win32-child-windows` 30, `win32-drawing` 15, `win32-family` 24, `win32-views` 39, `win32-common-controls` 38,
+    `winemine-program` 21, all passing; the CLC host suite (49 tests in four parts) passes.
 - TrueType's own instructions; LVS_ALIGNLEFT and groups in the icon views; OLE drag and drop; a translucent drag
   image; animated cursors; GCLP_HCURSOR (D162, 2026-12-21).
   - CLC-QEMU `win32-fonts` gained four lines, Inconsolata's H and n at 15 and 24 pixels without antialiasing, pixel

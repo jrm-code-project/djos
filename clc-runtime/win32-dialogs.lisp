@@ -731,6 +731,27 @@ change its case."
                             (subseq text 0 (- n 2)))
                            (t (subseq text 0 (1- n))))))))
 
+(defun w-edit-copy (control)
+  "WM_COPY in the edit field CONTROL: its selection (all of its text, or nothing) onto the clipboard as text, but
+not a password's (D163); whether it copied."
+  (and (w-edit-all? control) (not (w-style? control #x20)) (w-clipboard-set-text (w-control/text control))))
+
+(defun w-edit-clear (control)
+  "WM_CLEAR in the edit field CONTROL: its selection deleted, unless it is read-only."
+  (when (and (w-edit-all? control) (not (w-control/read-only control)))
+    (setf (w-control/selection control) -1)
+    (w-edit-change (w-control/dialog control) control "")))
+
+(defun w-edit-paste (control)
+  "WM_PASTE in the edit field CONTROL: the clipboard's text typed in, a single-line field's up to its first line
+break (D163)."
+  (let ((text (w-clipboard-get-text)))
+    (when text
+      (w-edit-insert (w-control/dialog control) control
+                     (if (w-multiline? control)
+                         text
+                         (subseq text 0 (or (position-if (lambda (c) (member c '(#\Return #\Newline))) text) (length text))))))))
+
 (defun w-edit-line-count (control)
   "The lines the edit field CONTROL shows its text on."
   (if (w-multiline? control) (length (w-wrap-lines (w-control/text control) (w-edit-columns control))) 1))
@@ -934,7 +955,8 @@ button is pressed, or the label's next control takes the focus; the control whos
 
 (defun w-control-key (dialog control vk)
   "The key VK goes down in CONTROL of DIALOG (its WM_KEYDOWN): Enter in an ES_WANTRETURN field, Escape and Enter
-closing a combo box's list, Space on a button, Backspace in a field, and the arrows and their kin."
+closing a combo box's list, Space on a button, Backspace in a field, Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A in one
+(D163), and the arrows and their kin."
   (let ((kind (w-control/kind control))
         (dropped? (and (w-control/dropped control) (not (w-simple-combo? control)))))
     (when (and (w-edit-all? control) (member vk '(33 34 35 36 37 38 39 40)))   ; a key that moves the caret
@@ -947,6 +969,13 @@ closing a combo box's list, Space on a button, Backspace in a field, and the arr
       (27 (when dropped? (w-combo-drop dialog control nil)))
       (32 (when (member kind '(:button :default-button :checkbox :radio)) (w-control-click dialog control)))
       (8 (when (or (eq kind :edit) (and (eq kind :combo) (= (w-combo-type control) 2))) (w-edit-backspace dialog control)))
+      ;; D163: Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A in a field
+      ((65 67 86 88) (when (and (eq kind :edit) (member 17 (w-gui/keys (current-w-gui))))
+                       (case vk
+                         (65 (w-edit-message control #xB1 0 #xFFFFFFFF t))
+                         (67 (w-edit-copy control))
+                         (86 (w-edit-paste control))
+                         (88 (when (w-edit-copy control) (w-edit-clear control))))))
       ((33 34 35 36 37 38 39 40) (w-arrow-key dialog control vk)))
     ;; a common control's keys (D159)
     (when (w-common? control) (w-common-key dialog control vk))))
@@ -1580,6 +1609,10 @@ not one of theirs."
             (w-redraw-control control)
             0))
     (#xCF (setf (w-control/read-only control) (/= wparam 0)) (w-redraw-control control) 1) ; EM_SETREADONLY
+    (#x301 (w-edit-copy control) 0)                                               ; WM_COPY (D163)
+    (#x300 (when (w-edit-copy control) (w-edit-clear control)) 0)                 ; WM_CUT
+    (#x302 (w-edit-paste control) 0)                                              ; WM_PASTE
+    (#x303 (w-edit-clear control) 0)                                              ; WM_CLEAR
     (#xB8 0)                                                                      ; EM_GETMODIFY
     (t nil)))
 

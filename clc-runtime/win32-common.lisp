@@ -31,7 +31,9 @@ list's count and the items made for its indices, LVS_LIST's column width, the vi
 style's), the EDIT control of a label being edited
 and the item a click is to edit when its timer fires; D161: its groups, (id . header) each in order, whether group
 view is on, the tile size (width . height) LVM_SETTILEVIEWINFO gave (NIL: the default), the work areas, (x1 y1 x2
-y2) each, and where the left button went down on an item, (k x y), until a drag begins or the button comes up."
+y2) each, and where the left button went down on an item, (k x y), until a drag begins or the button comes up; D163:
+its groups' LVGS_ states, (id . state) each, and the metrics LVM_SETGROUPMETRICS gave (a vector of LVGROUPMETRICS's
+ten fields from Left to crFooter)."
   (columns (make-array 0 :adjustable t :fill-pointer t) :read-only t)
   (items (make-array 0 :adjustable t :fill-pointer t) :read-only t)
   (top 0)
@@ -47,7 +49,9 @@ y2) each, and where the left button went down on an item, (k x y), until a drag 
   (group-view nil)
   (tile-size nil)
   (work-areas '())
-  (press nil))
+  (press nil)
+  (group-states '())
+  (group-metrics (make-array 10 :initial-element 0) :read-only t))
 
 (defstruct (w-lvitem (:conc-name w-lvitem/) (:constructor make-w-lvitem (text param state)) (:copier nil))
   "A list view item: its texts, the item's first and its subitems' after it (:CALLBACK: asked for by
@@ -371,15 +375,45 @@ of a tree view's selected item (NIL: none), a tab control's selected tab, a tool
               (if (null columns) (reverse out) (next (+ x (second (first columns))) (rest columns) (cons x out))))
             columns)))
 
-(defun w-paint-group-header (canvas x1 y x2 header field)
-  "Draw a list view group's HEADER on CANVAS from X1 to X2 at Y: its text in blue and a line after it."
-  (let ((blue (w-color 0 51 153)))
+(defun w-paint-group-header (canvas x1 y x2 header field &optional (state 0))
+  "Draw a list view group's HEADER on CANVAS from X1 to X2 at Y: its text in blue and a line after it; a
+collapsible group's (STATE's LVGS_COLLAPSIBLE, D163) with a chevron at its end, down when it is collapsed."
+  (let ((blue (w-color 0 51 153)) (chevron? (logtest state 8)))
     (w-each-piece
      (lambda ()
        (w-draw-label canvas (+ x1 4) y (- x2 2) header nil blue field)
-       (let ((after (+ x1 12 (* 8 (length header)))))
-         (when (< after (- x2 4))
-           (fill-rectangle canvas after (+ y 8) (- x2 4 after) 1 blue)))))))
+       (let ((after (+ x1 12 (* 8 (length header)))) (end (if chevron? (- x2 20) (- x2 4))))
+         (when (< after end)
+           (fill-rectangle canvas after (+ y 8) (- end after) 1 blue)))
+       (when chevron?
+         (w-draw-label canvas (- x2 14) y (- x2 2) (if (logtest state 1) "v" "^") nil blue field))))))
+
+(defun w-listview-group-state (control id)
+  "The LVGS_ state of CONTROL's group ID (D163): LVGS_COLLAPSED 1, LVGS_HIDDEN 2, LVGS_COLLAPSIBLE 8 and the rest."
+  (or (cdr (assoc id (w-listview/group-states (w-listview-of control)))) 0))
+
+(defun w-listview-set-group-state (control id state mask)
+  "Set the bits MASK of CONTROL's group ID's state to STATE's."
+  (let* ((view (w-listview-of control)) (old (w-listview-group-state control id)))
+    (setf (w-listview/group-states view)
+          (acons id (logior (logand old (lognot mask)) (logand state mask))
+                 (remove id (w-listview/group-states view) :key #'car)))))
+
+(defun w-listview-group-at (control px py)
+  "The ID of the group whose header is at PX, PY of the grouped list view CONTROL, or NIL (D163)."
+  (cond ((w-listview-grouped? control)
+         (let ((row (floor (- py (w-listview-rows-top control)) +w-row+)))
+           (when (and (>= py (w-listview-rows-top control)) (< row (w-listview-rows control)))
+             (let ((line (nth (+ (w-listview/top (w-listview-of control)) row) (w-listview-lines control))))
+               (and (consp line) (second line))))))
+        ((w-listview-icon-groups? control)
+         (dolist (place (w-listview-group-layout control) nil)
+           (let ((entry (first place)))
+             (when (consp entry)
+               (let ((rect (w-listview-group-place control entry)))
+                 (when (and rect (<= (first rect) px) (< px (third rect)) (<= (second rect) py) (< py (fourth rect)))
+                   (return (second entry))))))))
+        (t nil)))
 
 (defun w-paint-listview (control canvas x y width height ink field focus?)
   "Draw the list view CONTROL: NM_CUSTOMDRAW's stages to its parent around it (D160) and, for an LVS_OWNERDATA
@@ -416,7 +450,8 @@ list, LVN_ODCACHEHINT first; its items as its view shows them."
                          for row below (w-listview-page control)
                          do (if (integerp line)
                                 (w-paint-lvitem control canvas x y line ink field focus? dc answer)
-                                (w-paint-group-header canvas (+ x 2) (+ y rows-top (* row +w-row+)) (+ x width -2) (third line) field)))
+                                (w-paint-group-header canvas (+ x 2) (+ y rows-top (* row +w-row+)) (+ x width -2) (third line) field
+                                                      (w-listview-group-state control (second line)))))
                    (if (w-listview-icon-groups? control)
                        ;; D162: the icon views in groups, a header across the view above each
                        (dolist (place (w-listview-group-layout control))
@@ -425,7 +460,8 @@ list, LVN_ODCACHEHINT first; its items as its view shows them."
                              (if (integerp entry)
                                  (w-paint-lvitem control canvas x y entry ink field focus? dc answer)
                                  (w-paint-group-header canvas (+ x (first rect)) (+ y (second rect) 2)
-                                                       (+ x (third rect)) (third entry) field)))))
+                                                       (+ x (third rect)) (third entry) field
+                                                       (w-listview-group-state control (second entry)))))))
                        (do ((k first (1+ k))) ((>= k last))
                          (w-paint-lvitem control canvas x y k ink field focus? dc answer)))))
              (w-each-piece
@@ -560,20 +596,27 @@ selecting an item of an LVS_SINGLESEL list view, or focusing one, takes that fro
   "The left button goes down at PX, PY of the list view CONTROL: a header click (LVN_COLUMNCLICK), else on a
 checkbox its item's check changes (D160), else the item there chosen (with Ctrl, an LVS_SINGLESEL-less one toggled)
 or, on no item, none selected; then NM_CLICK.  A press on the focused, selected item of an LVS_EDITLABELS list view
-edits its label half a second later, unless a double click comes first."
+edits its label half a second later, unless a double click comes first.  A press on a collapsible group's header
+opens or closes the group (D163)."
   (if (and (w-listview-header? control) (< py 22))
       (let ((column (w-listview-column-at control px)))
         (when column
           (w-control-notify control -108 64 (lambda (block)                      ; LVN_COLUMNCLICK
                                       (w-put-u32 (+ block 24) #xFFFFFFFF)
                                       (w-put-u32 (+ block 28) column)))))
-      (let* ((k (w-listview-at control px py))
+      (let* ((group (w-listview-group-at control px py))
+             (k (w-listview-at control px py))
              (item (and (>= k 0) (w-listview-item control k)))
              (ctrl? (and (not (w-style? control 4)) (member 17 (w-gui/keys (current-w-gui)))))
              (again? (and item (= (logand (w-lvitem/state item) 3) 3))))
         (w-listview-cancel-pending control)
         (setf (w-listview/press (w-listview-of control)) (and item (list k px py)))   ; a drag may begin (D161)
-        (cond ((and item (eq (w-listview-part control k px py) :state) (w-listview-checkboxes? control))
+        (cond ((and group (logtest (w-listview-group-state control group) 8))
+               ;; D163: a collapsible group's header opens or closes it
+               (w-listview-set-group-state control group (logxor (w-listview-group-state control group) 1) 1)
+               (setf (w-listview/top (w-listview-of control)) 0)
+               (w-redraw-control control))
+              ((and item (eq (w-listview-part control k px py) :state) (w-listview-checkboxes? control))
                (w-listview-toggle-check control k))
               ((and item ctrl?)
                (w-listview-set-state control k (logxor (w-lvitem/state item) 2) 2)
@@ -854,7 +897,7 @@ NIL."
                       0
                       (progn (setf (w-listview/group-view view) on (w-listview/top view) 0) (changed 1)))))
         (#x10AF (if (w-listview/group-view view) 1 0))                              ; ISGROUPVIEWENABLED
-        (#x1091 (let* ((b (w-read lparam 40)) (mask (little-endian-u32 b 4))        ; INSERTGROUP
+        (#x1091 (let* ((b (w-read lparam 48)) (mask (little-endian-u32 b 4))        ; INSERTGROUP
                        (id (w-s32 (little-endian-u32 b 36))))
                   (if (or (not (logtest mask #x10)) (assoc id groups))
                       -1
@@ -863,19 +906,37 @@ NIL."
                               (append (subseq groups 0 at)
                                       (list (cons id (if (logtest mask 1) (w-text-at (u64 b 8) t) "")))
                                       (nthcdr at groups)))
+                        (setf (w-listview/group-states view) (remove id (w-listview/group-states view) :key #'car))
+                        (when (logtest mask 4)                                          ; LVGF_STATE (D163)
+                          (w-listview-set-group-state control id (little-endian-u32 b 44) (little-endian-u32 b 40)))
                         (changed at)))))
         (#x1098 (length groups))                                                    ; GETGROUPCOUNT
         (#x10A1 (if (assoc k groups) 1 0))                                          ; HASGROUP
-        (#x1095 (let ((group (assoc k groups)) (b (w-read lparam 40)))              ; GETGROUPINFO
+        (#x1095 (let ((group (assoc k groups)) (b (w-read lparam 48)))              ; GETGROUPINFO
                   (cond ((null group) -1)
                         (t (when (logtest (little-endian-u32 b 4) 1)
                              (w-control-text-out (cdr group) (u64 b 8) (w-s32 (little-endian-u32 b 16)) t))
                            (when (logtest (little-endian-u32 b 4) #x10) (w-put-u32 (+ lparam 36) (ldb (byte 32 0) k)))
+                           (when (logtest (little-endian-u32 b 4) 4)                    ; LVGF_STATE (D163)
+                             (w-put-u32 (+ lparam 44) (logand (w-listview-group-state control k) (little-endian-u32 b 40))))
                            k))))
-        (#x1093 (let ((group (assoc k groups)) (b (w-read lparam 40)))              ; SETGROUPINFO
+        (#x1093 (let ((group (assoc k groups)) (b (w-read lparam 48)))              ; SETGROUPINFO
                   (cond ((null group) -1)
                         (t (when (logtest (little-endian-u32 b 4) 1) (setf (cdr group) (w-text-at (u64 b 8) t)))
+                           (when (logtest (little-endian-u32 b 4) 4)                    ; LVGF_STATE (D163)
+                             (w-listview-set-group-state control k (little-endian-u32 b 44) (little-endian-u32 b 40))
+                             (setf (w-listview/top view) 0))
                            (changed k)))))
+        (#x105C (logand (w-listview-group-state control k) (ldb (byte 32 0) lparam)))   ; GETGROUPSTATE (D163)
+        (#x109B (let ((mask (w-u32 (+ lparam 4))) (metrics (w-listview/group-metrics view)))  ; SETGROUPMETRICS
+                  (dotimes (j 10)
+                    (when (logtest mask (cond ((< j 4) 1) ((< j 8) 2) (t 4)))           ; LVGMF_BORDERSIZE, BORDERCOLOR, TEXTCOLOR
+                      (setf (aref metrics j) (w-u32 (+ lparam 8 (* 4 j))))))
+                  (changed 0)))
+        (#x109C (let ((mask (w-u32 (+ lparam 4))) (metrics (w-listview/group-metrics view)))  ; GETGROUPMETRICS
+                  (dotimes (j 10 0)
+                    (when (logtest mask (cond ((< j 4) 1) ((< j 8) 2) (t 4)))
+                      (w-put-u32 (+ lparam 8 (* 4 j)) (aref metrics j))))))
         (#x1096 (let ((at (position k groups :key #'car)))                          ; REMOVEGROUP
                   (if at (progn (setf (w-listview/groups view) (remove k groups :key #'car)) (changed at)) -1)))
         (#x10A0 (setf (w-listview/groups view) '()) (changed 0))                    ; REMOVEALLGROUPS
@@ -1910,7 +1971,8 @@ each group's items in rows under its own."
 (defun w-listview-group-layout (control)
   "Where the grouped icon view CONTROL puts things (D162), from its area's corner unscrolled: a list of (entry x y),
 an entry a group's header (:group id header) or an item's index; each group with items a header then its items in
-rows, the items in no group last; and, as a second value, the tops of its rows (headers and rows of items)."
+rows (D163: but a collapsed group's header alone, and nothing of a hidden one), the items in no group last; and, as
+a second value, the tops of its rows (headers and rows of items)."
   (multiple-value-bind (cell-width cell-height) (w-listview-cell control)
     (let* ((across (w-listview-grid control)) (groups (w-listview/groups (w-listview-of control)))
            (indices (w-listview-indices control)) (places '()) (tops '()) (y 0))
@@ -1923,12 +1985,14 @@ rows, the items in no group last; and, as a second value, the tops of its rows (
                    (when (= (incf column) across) (setq column 0) (incf y cell-height)))
                  (unless (zerop column) (incf y cell-height)))))
         (dolist (group groups)
-          (let ((items (remove (car group) indices :key #'group-of :test-not #'eql)))
-            (when items
+          (let ((items (remove (car group) indices :key #'group-of :test-not #'eql))
+                (state (w-listview-group-state control (car group))))
+            ;; D163: a hidden group shows nothing, a collapsed one its header only
+            (when (and items (not (logtest state 2)))
               (push (list (list :group (car group) (cdr group)) 0 y) places)
               (push y tops)
               (incf y +w-group-header-height+)
-              (lay-out items))))
+              (unless (logtest state 1) (lay-out items)))))
         (lay-out (remove-if (lambda (k) (assoc (group-of k) groups)) indices))
         (values (reverse places) (reverse tops))))))
 
@@ -1964,13 +2028,17 @@ or NIL when it is out of sight."
           (w-listview-group-layout control)))
 
 (defun w-listview-lines (control)
-  "The rows of the grouped CONTROL in order: for each group a header, (:group id header), then its items' indices;
-the items in no group last."
+  "The rows of the grouped CONTROL in order: for each group a header, (:group id header), then its items' indices
+(D163: a collapsed group's header alone, and nothing of a hidden one); the items in no group last."
   (let* ((groups (w-listview/groups (w-listview-of control))) (indices (w-listview-indices control)))
     (flet ((group-of (k) (w-lvitem/group (w-listview-item control k))))
+      ;; D163: a hidden group shows nothing, a collapsed one its header only
       (append (fold-right (lambda (group rows)
-                            (cons (list :group (car group) (cdr group))
-                                  (append (remove (car group) indices :key #'group-of :test-not #'eql) rows)))
+                            (let ((state (w-listview-group-state control (car group))))
+                              (cond ((logtest state 2) rows)
+                                    ((logtest state 1) (cons (list :group (car group) (cdr group)) rows))
+                                    (t (cons (list :group (car group) (cdr group))
+                                             (append (remove (car group) indices :key #'group-of :test-not #'eql) rows))))))
                           groups '())
               (remove-if (lambda (k) (assoc (group-of k) groups)) indices)))))
 

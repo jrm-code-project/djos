@@ -1275,7 +1275,27 @@ URL, the file under the repository, its size and SHA-256 (D161).")
 
 (defun inconsolata-cff-file ()
   "The pathname of *INCONSOLATA-CFF*'s file, fetched with the host's curl when missing and checked every time."
-  (destructuring-bind (url name size sha) *inconsolata-cff*
+  (pinned-file *inconsolata-cff*))
+
+(defparameter *variable-fonts*
+  '(("https://github.com/google/fonts/raw/0f203e3740b5eb77e0b179dff1e5869482676782/ofl/inconsolata/Inconsolata%5Bwdth,wght%5D.ttf"
+     "build/fonts-d163/Inconsolata-wdth-wght.ttf" 347180
+     "23ded25b447074d00659392bf9b1123d89df55cb07b0ad9bfef3366d199b5fcb")
+    ("https://github.com/adobe-fonts/source-code-pro/raw/2.042R-u/1.062R-i/1.026R-vf/VF/SourceCodeVF-Upright.otf"
+     "build/fonts-d163/SourceCodeVF-Upright.otf" 150744
+     "05a8c47f02c197ce909ede7a86566925b98a7a983e6d8790af14b3a030e8412c"))
+  "Two variable fonts (SIL Open Font License) for D163, as *INCONSOLATA-CFF* pins a file: Inconsolata's TrueType one
+from Google Fonts (axes wght and wdth, 74 named instances; gvar, avar, HVAR) and Adobe's Source Code CFF2 one (wght,
+7 named instances).")
+
+(defun variable-font-files ()
+  "The pathnames of *VARIABLE-FONTS*' files (PINNED-FILE)."
+  (mapcar #'pinned-file *variable-fonts*))
+
+(defun pinned-file (pin)
+  "The pathname of the file PIN names, (url path size sha256), PATH under the repository: fetched with the host's
+curl when missing, checked against its size and SHA-256 every time."
+  (destructuring-bind (url name size sha) pin
     (let ((path (djos-build-file name)))
       (unless (probe-file path)
         (ensure-directories-exist path)
@@ -1481,8 +1501,10 @@ TrueType file whose kerning pairs GDI reports (D161)."
 
 (defun font-test-files (directory)
   "The fonts of CLC-QEMU win32-fonts as extra files in DIRECTORY: Inconsolata 2.012, Levien's CFF Inconsolata, the
-console font as a .fon file and the kerned Inconsolata (D161)."
+console font as a .fon file and the kerned Inconsolata (D161), and *VARIABLE-FONTS* (D163)."
   (append (inconsolata-extra-files directory)
+          (mapcar (lambda (path) (cons (concatenate 'string directory (file-namestring path)) (read-octets-file path)))
+                  (variable-font-files))
           (list (cons (concatenate 'string directory "Inconsolata.otf") (read-octets-file (inconsolata-cff-file)))
                 (cons (concatenate 'string directory "djos-console.fon") (console-fon-octets))
                 (cons (concatenate 'string directory "inconsolata-kern.ttf") (kerned-font-octets)))))
@@ -1511,7 +1533,8 @@ pixels back; every line it prints is the one Windows 11 printed."
   "D161: fonts besides TrueType outlines and how GDI draws them (clc-tests/win32/fonts.cpp): Raph Levien's own
 Inconsolata (PostScript outlines in a CFF table), Inconsolata 2.012 hinted (the H's crossbar on whole rows) and
 drawn antialiased, with ClearType and not antialiased, the kerning pairs of a renamed Inconsolata with a kern table,
-and a bitmap font (.fon) made from the console font, at its size and twice it.  The program adds the fonts itself,
+and a bitmap font (.fon) made from the console font, at its size and twice it; D163: two variable fonts' named
+instances (TrueType with gvar, CFF2), and dropout control in non-antialiased text.  The program adds the fonts itself,
 reads its pixels back and prints what it found; every line is the one Windows 11 printed."
   (let ((output (boot-split
                  '((in-package "DJOS-CL-USER")
@@ -1531,7 +1554,16 @@ reads its pixels back and prints what it found; every line is the one Windows 11
                     "MONO-H24 ##......##/##......##/##......##/##......##/##......##/##......##/##......##/##########/##......##/##......##/##......##/##......##/##......##/##......##/##......##"
                     "MONO-n24 #..####./#.##.###/##....##/##.....#/#......#/#......#/#......#/#......#/#......#/#......#/#......#"
                     "KERN 1 Inconsolata Kern 3 3 AV-5 To-4 VA-5"
-                    "FON 1 DJOS Console 16 12 8 0 40 34 0" "FON32 32 80 136 0" "FONTS-EXIT" "FONTS-END 0 0"))
+                    "FON 1 DJOS Console 16 12 8 0 40 34 0" "FON32 32 80 136 0"
+                    ;; D163: each named instance a face; its outlines, advances and hinting at its coordinates
+                    "VAR-ADD 74 7" "VAR Inconsolata 400 80 2" "VAR Inconsolata 700 80 4" "VAR Inconsolata Condensed 700 64 4"
+                    "VAR Inconsolata ExtraLight 200 80 1" "VAR Inconsolata UltraExpanded Black 900 160 6"
+                    "VAR SourceCodeVF 400 96 3" "VAR SourceCodeVF Black 900 96 6" "VAR SourceCodeVF ExtraLight 200 96 1"
+                    "VAR-MONO 700 n15 #.##/##.#/#..#/#..#/#..#/#..#/#..#"
+                    "VAR-MONO 200 a12 ####/...#/.###/#..#/#..#/###."
+                    "VAR-MONO 200 o20 ..####../.#....#./#......#/#......#/#......#/#......#/#......#/.#....#./..####.."
+                    "VAR-MONO 900 a15 ...########../.###########./....########./.############/###.......###/#############/..#######.###"
+                    "FONTS-EXIT" "FONTS-END 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
     (dolist (bad '("FONTS-ERROR" "FONTS-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
@@ -1569,8 +1601,11 @@ DrawIconEx's steps, its frames shown in turn as the class's cursor, which SetCla
 GlobalAlloc's memory locked, list views in icon view down the columns (LVS_ALIGNLEFT) and in groups, and OLE drag
 and drop (RegisterDragDrop, DoDragDrop through the program's IDropSource, IDropTarget and IDataObject,
 ReleaseStgMedium): a drop on the target, which shows the ImageList drag image translucent, a drag cancelled with
-Escape, and one let go where nothing takes it (IDC_NO meanwhile).  The start-up lines up to SHOWN are those Windows 11
-printed."
+Escape, and one let go where nothing takes it (IDC_NO meanwhile).  D163: the clipboard (text formats made from each
+other, a registered format, an EDIT control's WM_CUT, WM_COPY, WM_PASTE and WM_CLEAR, Ctrl+A, Ctrl+C and Ctrl+V),
+OLE's clipboard (OleSetClipboard, OleGetClipboard, OleFlushClipboard), the Shell's drag image helper (CoCreateInstance
+of CLSID_DragDropHelper: its image shown, keyed and translucent, then taken away) and collapsible groups (states,
+metrics, a header's click).  The start-up lines up to SHOWN are those Windows 11 printed."
   (let ((output (boot-split
                  '((in-package "DJOS-CL-USER")
                    (djos-system::load-warm-modules :verbose nil)
@@ -1583,13 +1618,21 @@ printed."
                                       (inconsolata-extra-files "/w/Windows/Fonts/"))
                  :memory 1024 :timeout 300)))
     (dolist (line '("ANI 1 1 1 0 5 6" "ANI-STEPS ff0000 ffff00" "GLOBAL 1 1 100 0" "CLASS 1 1 1 1 1" "OLE 0 0 80040101"
-                    "ALIGNLEFT 1 1 1" "ICONGROUPS 1 1 1 1" "SHOWN"
+                    "ALIGNLEFT 1 1 1" "ICONGROUPS 1 1 1 1"
+                    ;; D163: Windows 11's lines too
+                    "CLIP-SET 1 1 1 1 1" "CLIP-CLOSED 1 0 1 1" "CLIP-TEXT Pear Pear 1 1 0" "CLIP-FORMATS 4 13 16 1 7"
+                    "CLIP-REGISTERED 1 1 15 DjosShellFormat xyz 0 1" "EDIT-CUT [] Plum" "EDIT-PASTE [PlumPlum]"
+                    "EDIT-PASTE-LINE [Fig]" "EDIT-CLEAR []" "OLE-CLIP 0 0 Apple 1" "OLE-GET 0 0 Apple 0" "OLE-ENUM 1"
+                    "OLE-FLUSH 0 1 Apple 1" "HELPER 80040154 0 0 1" "HELPER-DRAG 0 0 0 0 0" "GROUP-COLLAPSE 8 9 1 9"
+                    "GROUP-EXPAND 8 1" "GROUP-METRICS 3 4" "SHOWN"
                     "SHELL-ANI T T"
+                    "SHELL-HELPER (220 200 24 24 12 12 176 255 0)" "HELPER-LEAVE 0" "SHELL-HELPER-GONE T"
+                    "SHELL-COPIED \"Kiwi\""
                     "SHELL-NO T" "ENTER 1 1 3" "OVER 3" "SHELL-DRAG T 176 (39 39 215)" "DROP Apple 0 1"
                     "DODRAGDROP 40100 1 1 1" "SHELL-DROPPED T"
                     "LEAVE" "DODRAGDROP 40101 0 1 1"
                     "SHELL-NOTHING T" "DODRAGDROP 40100 0 1 1"
-                    "REVOKE 0" "SHELL-EXIT" "SHELL-END 0 0 0 0"))
+                    "EDIT-END [KiwiKiwi]" "GROUP-END 8 9" "REVOKE 0" "SHELL-EXIT" "SHELL-END 0 0 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
     (dolist (bad '("SHELL-ERROR" "SHELL-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))

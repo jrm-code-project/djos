@@ -1,7 +1,9 @@
 ;;; -*- mode: lisp; -*-
 ;;; A shell's pieces (clc-tests/win32/shell.cpp, D162): the class's animated cursor showing its frames in turn, then
 ;;; OLE drags of the red square: dropped on the drop target (its translucent drag image over it), cancelled with
-;;; Escape, and let go where nothing takes it (IDC_NO meanwhile).  The program's lines and these are checked by the
+;;; Escape, and let go where nothing takes it (IDC_NO meanwhile).  D163: the Shell's drag image helper's image as
+;;; the program left it (orange, its green keyed out), taken away by a right click; Ctrl+A, Ctrl+C and Ctrl+V in an
+;;; edit field; a click on a collapsible group's header collapsing it.  The program's lines and these are checked by the
 ;;; CLC-QEMU test win32-shell (clc-programs-win32.lisp).
 
 (in-package "COMMON-LISP-USER")
@@ -49,6 +51,40 @@
         (unless fb? (push '(255 255 0) seen))
         (format t "~&SHELL-ANI ~S ~S~%" (and (member '(255 0 0) seen :test #'equal) t)
                 (and (member '(255 255 0) seen :test #'equal) t)))
+      ;; D163: the drop target helper's image, the program's bitmap with its green keyed out, shown translucent
+      (let ((drag (djos-system::canvas/drag djos-system::*w-screen*)))
+        (format t "~&SHELL-HELPER ~S~%"
+                (and drag (destructuring-bind (x y image opacity) drag
+                            (destructuring-bind (width height pixels alpha hx hy) image
+                              (declare (ignore pixels))
+                              (list x y width height hx hy opacity
+                                    (djos-system::%octet-ref alpha 0) (djos-system::%octet-ref alpha 23)))))))
+      (win32-mouse (first (at 180 100)) (second (at 180 100)) :button :right)
+      (settle)
+      (win32-mouse (first (at 180 100)) (second (at 180 100)) :button :right :down nil)
+      (settle)
+      (format t "~&SHELL-HELPER-GONE ~S~%" (null (djos-system::canvas/drag djos-system::*w-screen*)))
+      ;; D163: Ctrl+A, Ctrl+C, then Ctrl+V twice in the field "Kiwi"
+      (let ((kiwi (find 72 (win32-controls (first main)) :key #'second)))
+        (destructuring-bind (x y width height) (fifth kiwi)
+          (move (list (+ x (floor width 2)) (+ y (floor height 2))) :down)
+          (move (list (+ x (floor width 2)) (+ y (floor height 2))) :up)))
+      (win32-key 65 :control t)
+      (win32-key 67 :control t)
+      (settle)
+      (format t "~&SHELL-COPIED ~S~%" (djos-system::w-clipboard-get-text))
+      (win32-key 86 :control t)
+      (win32-key 86 :control t)
+      (settle)
+      ;; D163: the group "Far"'s header clicked: the group collapses
+      (let* ((entry (find 71 (win32-controls (first main)) :key #'second))
+             (control (djos-system::w-control-of (first entry))))
+        (destructuring-bind (x1 y1 x2 y2) (djos-system::w-listview-group-place control '(:group 2 "Far"))
+          (declare (ignore y2))
+          (destructuring-bind (x y &rest size) (fifth entry)
+            (declare (ignore size))
+            (move (list (+ x (floor (+ x1 x2) 2)) (+ y y1 8)) :down)
+            (move (list (+ x (floor (+ x1 x2) 2)) (+ y y1 8)) :up))))
       ;; the red square dragged onto the drop target, which shows the drag image translucent
       (move (at 70 70) :down)
       (move (at 90 70))

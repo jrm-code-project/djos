@@ -1,7 +1,8 @@
 // Fonts GDI reads besides TrueType outlines, and how it draws them (DJOS D161): Raph Levien's own Inconsolata, an
 // OpenType font of PostScript (CFF) outlines; Inconsolata 2.012's hinted TrueType outlines at the four qualities
 // (antialiased, ClearType, not antialiased); kerning pairs (a renamed Inconsolata with a kern table); and a bitmap
-// font (.fon: an NE module of FONT resources, here the DJOS console font), at its size and scaled.  The test makes
+// font (.fon: an NE module of FONT resources, here the DJOS console font), at its size and scaled; and (D163) two
+// variable fonts, Inconsolata's TrueType one and Source Code's CFF2 one, each named instance a face.  The test makes
 // the font files (clc/clc-programs-win32.lisp font-test-files) and puts them beside the program, which adds them
 // for itself, draws, reads its pixels back with GetPixel and prints what it finds, so its lines are the same on
 // Windows (which printed the expected ones) and on DJOS.  CLC-QEMU test win32-fonts.  build.bat makes fonts.exe.
@@ -204,6 +205,49 @@ static void paint(HWND window) {
     SelectObject(dc, old);
     DeleteObject(bitmap);
     DeleteObject(bigger);
+
+    // variable fonts: the named instances of Inconsolata's TrueType one and Source Code's CFF2 one, each a face of
+    // its own; the face name, tmWeight, an extent and the stem of an l not antialiased, at each of eight
+    int vt = AddFontResourceExW(beside(L"Inconsolata-wdth-wght.ttf"), FR_PRIVATE, nullptr);
+    int vc = AddFontResourceExW(beside(L"SourceCodeVF-Upright.otf"), FR_PRIVATE, nullptr);
+    say("VAR-ADD %d %d\n", vt, vc);
+    struct Instance { const wchar_t *face; int weight; };
+    static const Instance instances[] = {
+        {L"Inconsolata", 400}, {L"Inconsolata", 700}, {L"Inconsolata Condensed", 700}, {L"Inconsolata ExtraLight", 200},
+        {L"Inconsolata UltraExpanded Black", 900}, {L"SourceCodeVF", 400}, {L"SourceCodeVF Black", 900},
+        {L"SourceCodeVF ExtraLight", 200}};
+    for (const Instance &i : instances) {
+        HFONT f = font(i.face, -40, NONANTIALIASED_QUALITY, i.weight);
+        HGDIOBJ before = SelectObject(dc, f);
+        name_of(dc, name, 64);
+        GetTextMetricsW(dc, &tm);
+        GetTextExtentPoint32W(dc, L"MMMM", 4, &extent);
+        RECT box = {300, 80, 400, 140};
+        FillRect(dc, &box, (HBRUSH)GetStockObject(WHITE_BRUSH));
+        TextOutW(dc, 300, 80, L"l", 1);
+        int stem = 0;
+        for (int x = 300; x < 400; x++) if (GetPixel(dc, x, 80 + tm.tmAscent - 12) == RGB(0, 0, 0)) stem++;
+        say("VAR %s %d %d %d\n", name, (int)tm.tmWeight, (int)extent.cx, stem);
+        SelectObject(dc, before);
+        DeleteObject(f);
+    }
+    // the font's own hinting at instances, pixel for pixel; the ExtraLight's thin strokes need dropout control
+    struct Sample { const wchar_t *face; int weight; int size; const wchar_t *letter; };
+    static const Sample samples[] = {
+        {L"Inconsolata Condensed", 700, 15, L"n"}, {L"Inconsolata ExtraLight", 200, 12, L"a"},
+        {L"Inconsolata ExtraLight", 200, 20, L"o"}, {L"Inconsolata UltraExpanded Black", 900, 15, L"a"}};
+    for (const Sample &i : samples) {
+        HFONT f = font(i.face, -i.size, NONANTIALIASED_QUALITY, i.weight);
+        HGDIOBJ before = SelectObject(dc, f);
+        RECT box = {300, 80, 340, 120};
+        FillRect(dc, &box, (HBRUSH)GetStockObject(WHITE_BRUSH));
+        TextOutW(dc, 300, 80, i.letter, 1);
+        char rows[2048];
+        ::bitmap(dc, 300, 80, 40, 40, rows);
+        say("VAR-MONO %d %c%d %s\n", i.weight, (char)i.letter[0], i.size, rows);
+        SelectObject(dc, before);
+        DeleteObject(f);
+    }
     EndPaint(window, &ps);
     PostMessageW(window, WM_CLOSE, 0, 0);
 }

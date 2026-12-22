@@ -42,7 +42,10 @@ glyphs made from it, a raster by key (W-GLYPH-KEY)."
   ;; table's pairs (where they start and how many) and, once asked for, the pairs by character (TT-KERNING-PAIRS)
   (kind :truetype) (cff nil) (strikes '()) (x-height nil) (cap-height nil) (kern nil) (kern-count 0) (kerning nil)
   ;; D162: its programs run at each size (TT-SIZE-EXEC), by pixels to the em
-  (programs (make-hash-table) :read-only t))
+  (programs (make-hash-table) :read-only t)
+  ;; D163: its tables, an alist of (tag . offset); a variable font's instance's normalized coordinates (a vector by
+  ;; fvar's axes, NIL for a font that does not vary), and its glyphs' advance deltas, by glyph, once worked out
+  (tables '()) (coordinates nil) (advances (make-hash-table) :read-only t))
 
 (defun tt-tables (data)
   "The tables of the TrueType file DATA: an alist of (tag . offset)."
@@ -80,9 +83,10 @@ CFF table), or NIL when it is not one DJOS reads."
        (let* ((tables (tt-tables data)) (face (make-tt-face key data)))
          (flet ((table (name) (cdr (assoc name tables :test #'string=))))
            (let ((head (table "head")) (hhea (table "hhea")) (maxp (table "maxp")) (os2 (table "OS/2"))
-                 (cmap (table "cmap")) (name (table "name")) (cff (table "CFF ")) (kern (table "kern")))
-             (when (and head hhea maxp cmap (table "hmtx") (or cff (and (table "loca") (table "glyf"))))
-               (setf (tt-face/units face) (tt-u16 data (+ head 18))
+                 (cmap (table "cmap")) (name (table "name")) (cff (table "CFF ")) (cff2 (table "CFF2")) (kern (table "kern")))
+             (when (and head hhea maxp cmap (table "hmtx") (or cff cff2 (and (table "loca") (table "glyf"))))
+               (setf (tt-face/tables face) tables
+                     (tt-face/units face) (tt-u16 data (+ head 18))
                      (tt-face/long-loca face) (= (tt-s16 data (+ head 50)) 1)
                      (tt-face/ascent face) (tt-s16 data (+ hhea 4))
                      (tt-face/descent face) (- (tt-s16 data (+ hhea 6)))
@@ -94,6 +98,8 @@ CFF table), or NIL when it is not one DJOS reads."
                      (tt-face/weight face) (if (logtest (tt-u16 data (+ head 44)) 1) 700 400))
                (when cff
                  (setf (tt-face/kind face) :cff (tt-face/cff face) (cff-read data cff)))
+               (when cff2
+                 (setf (tt-face/kind face) :cff (tt-face/cff face) (cff2-read data cff2)))
                ;; GDI's cell: usWinAscent and usWinDescent; version 2's x-height and cap height
                (when os2
                  (setf (tt-face/weight face) (tt-u16 data (+ os2 4))
@@ -197,9 +203,10 @@ worked out once: a pair whose glyphs no character maps to is left out."
       (t 0))))
 
 (defun tt-advance (face glyph)
-  "The advance width of GLYPH in FACE, in font units."
-  (let ((data (tt-face/data face)) (n (tt-face/metric-count face)))
-    (tt-u16 data (+ (tt-face/hmtx face) (* 4 (min glyph (1- n)))))))
+  "The advance width of GLYPH in FACE, in font units, at a variable font's instance its own (D163)."
+  (let* ((data (tt-face/data face)) (n (tt-face/metric-count face))
+         (width (tt-u16 data (+ (tt-face/hmtx face) (* 4 (min glyph (1- n)))))))
+    (if (tt-face/coordinates face) (+ width (tt-advance-delta face glyph)) width)))
 
 (defun tt-glyph-span (face glyph)
   "Where GLYPH's outline is in FACE's data, and its length (0: an empty glyph)."
@@ -219,9 +226,9 @@ outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the
         (if (or (zerop length) (> depth 8))
             '()
             (let* ((data (tt-face/data face)) (count (tt-s16 data at)))
-              (if (>= count 0)
-                  (tt-simple-contours data at count)
-                  (tt-composite-contours face data (+ at 10) depth)))))))
+              (cond ((minusp count) (tt-composite-contours face data (+ at 10) depth glyph))
+                    ((tt-face/coordinates face) (tt-vary-contours face glyph (tt-simple-contours data at count)))
+                    (t (tt-simple-contours data at count))))))))
 
 (defun tt-simple-contours (data at count)
   "The contours of the simple glyph at AT of DATA with COUNT contours."
@@ -259,9 +266,11 @@ outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the
                             collect (list (aref xs k) (aref ys k) (logtest (aref flags k) 1)))
                       contours))))))
 
-(defun tt-composite-contours (face data p depth)
-  "The contours of the composite glyph whose components start at P of DATA: each component's, moved and scaled."
-  (let ((contours '()))
+(defun tt-composite-contours (face data p depth glyph)
+  "The contours of the composite GLYPH whose components start at P of DATA: each component's, moved and scaled
+(a variable font's instance moving the components as its variation says, D163)."
+  (let ((contours '()) (component 0))
+    (multiple-value-bind (shift-x shift-y) (tt-component-shifts face glyph p)
     (loop
       (let* ((flags (tt-u16 data p)) (glyph (tt-u16 data (+ p 2))) (q (+ p 4))
              (dx 0) (dy 0) (a 1) (b 0) (c 0) (d 1))
@@ -271,6 +280,9 @@ outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the
                          dy (let ((v (aref data (1+ q)))) (if (> v 127) (- v 256) v)))
                    (incf q 2)))
         (unless (logtest flags 2) (setq dx 0 dy 0))                     ; point matching: not here
+        (when (and shift-x (logtest flags 2))
+          (incf dx (aref shift-x component)) (incf dy (aref shift-y component)))
+        (incf component)
         (flet ((f2dot14 (at) (/ (tt-s16 data at) 16384.0)))
           (cond ((logtest flags 8) (setq a (f2dot14 q) d a) (incf q 2))                     ; WE_HAVE_A_SCALE
                 ((logtest flags #x40) (setq a (f2dot14 q) d (f2dot14 (+ q 2))) (incf q 4))  ; X_AND_Y_SCALE
@@ -283,7 +295,7 @@ outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the
                         contour)
                 contours))
         (setq p q)
-        (unless (logtest flags #x20) (return))))                         ; MORE_COMPONENTS
+        (unless (logtest flags #x20) (return)))))                        ; MORE_COMPONENTS
     (reverse contours)))
 
 (defun tt-flatten (contour transform)
@@ -331,12 +343,13 @@ cubic ones become short lines."
 
 ;;; ---- PostScript outlines (D161): the CFF table and Type 2 charstrings
 
-(defun cff-index (data at)
-  "The CFF INDEX at AT of DATA: a vector of (start . end) of its objects, and where the INDEX ends."
-  (let ((count (tt-u16 data at)))
+(defun cff-index (data at &optional wide?)
+  "The CFF INDEX at AT of DATA: a vector of (start . end) of its objects, and where the INDEX ends.  WIDE?: CFF2's,
+whose count is 32 bits (D163)."
+  (let* ((head (if wide? 4 2)) (count (if wide? (tt-u32 data at) (tt-u16 data at))))
     (if (zerop count)
-        (values (vector) (+ at 2))
-        (let* ((size (aref data (+ at 2))) (offsets (+ at 3)) (base (+ offsets (* size (1+ count)) -1))
+        (values (vector) (+ at head))
+        (let* ((size (aref data (+ at head))) (offsets (+ at head 1)) (base (+ offsets (* size (1+ count)) -1))
                (objects (make-array count)))
           (flet ((offset (k) (let ((n 0)) (dotimes (b size n) (setq n (+ (ash n 8) (aref data (+ offsets (* k size) b))))))))
             (dotimes (k count) (setf (aref objects k) (cons (+ base (offset k)) (+ base (offset (1+ k))))))
@@ -344,11 +357,11 @@ cubic ones become short lines."
 
 (defun cff-dict (data start end)
   "The CFF DICT from START to END of DATA: an alist of (operator . operands), an escaped operator 12 N as 1200 + N
-(real operands read as 0: DJOS uses none)."
+(real operands read as 0: DJOS uses none); CFF2's vsindex, blend and vstore are 22, 23 and 24."
   (let ((operands '()) (entries '()) (p start))
     (do () ((>= p end) entries)
       (let ((b (aref data p)))
-        (cond ((<= b 21)
+        (cond ((<= b 24)
                (let ((operator (if (= b 12) (progn (incf p) (+ 1200 (aref data p))) b)))
                  (push (cons operator (reverse operands)) entries)
                  (setq operands '())
@@ -368,7 +381,7 @@ cubic ones become short lines."
               (t (incf p)))))))
 
 (defun cff-fd-select (data at count)
-  "The font dict of each of COUNT glyphs by the CFF FDSelect at AT of DATA (format 0 or 3): a vector."
+  "The font dict of each of COUNT glyphs by the CFF FDSelect at AT of DATA (format 0 or 3, or CFF2's 4): a vector."
   (let ((select (make-array count :initial-element 0)))
     (case (aref data at)
       (0 (dotimes (k count) (setf (aref select k) (aref data (+ at 1 k)))))
@@ -376,13 +389,19 @@ cubic ones become short lines."
            (dotimes (k ranges)
              (let ((first (tt-u16 data (+ at 3 (* 3 k)))) (fd (aref data (+ at 5 (* 3 k))))
                    (end (tt-u16 data (+ at 3 (* 3 (1+ k))))))
+               (do ((g first (1+ g))) ((or (>= g end) (>= g count))) (setf (aref select g) fd))))))
+      (4 (let ((ranges (tt-u32 data (+ at 1))))
+           (dotimes (k ranges)
+             (let ((first (tt-u32 data (+ at 5 (* 6 k)))) (fd (tt-u16 data (+ at 9 (* 6 k))))
+                   (end (tt-u32 data (+ at 5 (* 6 (1+ k))))))
                (do ((g first (1+ g))) ((or (>= g end) (>= g count))) (setf (aref select g) fd)))))))
     select))
 
 (defun cff-read (data at)
-  "What drawing the CFF table at AT of DATA takes: (charstrings global-subroutines local-subroutines select), the
-INDEXes as CFF-INDEX gives them, the local subroutines a vector by font dict, SELECT a vector of each glyph's font
-dict (a CID-keyed font's FDSelect) or NIL (one font dict)."
+  "What drawing the CFF table at AT of DATA takes: (charstrings global-subroutines local-subroutines select cff2?
+store vsindexes), the INDEXes as CFF-INDEX gives them, the local subroutines a vector by font dict, SELECT a vector
+of each glyph's font dict (a CID-keyed font's FDSelect) or NIL (one font dict); the last three are CFF2's
+(CFF2-READ), NIL here."
   (multiple-value-bind (names after) (cff-index data (+ at (aref data (+ at 2))))
     (declare (ignore names))
     (multiple-value-bind (tops after) (cff-index data after)
@@ -403,19 +422,53 @@ dict (a CID-keyed font's FDSelect) or NIL (one font dict)."
                 (let ((fds (cff-index data (+ at (first fd-array)))))
                   (list charstrings globals
                         (map 'vector (lambda (span) (locals (cdr (assoc 18 (cff-dict data (car span) (cdr span)))))) fds)
-                        (cff-fd-select data (+ at (first fd-select)) (length charstrings))))
-                (list charstrings globals (vector (locals (cdr (assoc 18 top)))) nil))))))))
+                        (cff-fd-select data (+ at (first fd-select)) (length charstrings))
+                        nil nil nil))
+                (list charstrings globals (vector (locals (cdr (assoc 18 top)))) nil nil nil nil))))))))
+
+(defun cff2-read (data at)
+  "What drawing the CFF2 table at AT of DATA takes (D163), as CFF-READ says: CFF2? true, STORE where its item
+variation store is (NIL: the font does not vary) and VSINDEXES each font dict's vsindex (its Private DICT's, else
+0).  CFF2 has no Name or String INDEX, 32-bit INDEX counts and a Top DICT of a length the header gives."
+  (let* ((top-start (+ at (aref data (+ at 2)))) (top-end (+ top-start (tt-u16 data (+ at 3))))
+         (top (cff-dict data top-start top-end))
+         (globals (cff-index data top-end t))
+         (charstrings (cff-index data (+ at (first (cdr (assoc 17 top)))) t))
+         (fd-array (cdr (assoc 1236 top))) (fd-select (cdr (assoc 1237 top))) (vstore (cdr (assoc 24 top)))
+         (fds (if fd-array (cff-index data (+ at (first fd-array)) t) (vector)))
+         ;; each font dict's Private DICT and where it starts: its Subrs are at its start plus their offset
+         (privates (map 'vector (lambda (span)
+                                  (let ((private (cdr (assoc 18 (cff-dict data (car span) (cdr span))))))
+                                    (if private
+                                        (let ((start (+ at (second private))))
+                                          (cons (cff-dict data start (+ start (first private))) start))
+                                        (cons '() 0))))
+                        fds)))
+    (list charstrings globals
+          (if (zerop (length privates))
+              (vector (vector))
+              (map 'vector (lambda (private)
+                             (let ((subrs (cdr (assoc 19 (car private)))))
+                               (if subrs (values (cff-index data (+ (cdr private) (first subrs)) t)) (vector))))
+                   privates))
+          (and fd-select (> (length fds) 1) (cff-fd-select data (+ at (first fd-select)) (length charstrings)))
+          t
+          (and vstore (+ at (first vstore) 2))                          ; past the VariationStore's length
+          (map 'vector (lambda (private) (let ((v (cdr (assoc 22 (car private))))) (if v (first v) 0))) privates))))
 
 (defun cff-contours (face glyph)
   "GLYPH's contours in FACE's CFF outlines by running its Type 2 charstring, in font units, as TT-CONTOURS gives
 them: points on the outline and :CUBIC control points.  Hints are skipped (TT-HINT finds edges itself), and so is
-the width a charstring may begin with (hmtx has the advance)."
-  (destructuring-bind (charstrings globals locals select) (tt-face/cff face)
+the width a charstring may begin with (hmtx has the advance).  CFF2's charstrings (D163) have no width and no
+endchar, and blend their operands by the item variation store's regions at the face's coordinates."
+  (destructuring-bind (charstrings globals locals select cff2? store vsindexes) (tt-face/cff face)
     (if (>= glyph (length charstrings))
         '()
         (let* ((data (tt-face/data face))
-               (local (aref locals (min (if select (aref select glyph) 0) (1- (length locals)))))
-               (stack '()) (x 0) (y 0) (stems 0) (width? nil) (ended nil) (depth 0)
+               (fd (min (if select (aref select glyph) 0) (1- (length locals))))
+               (local (aref locals fd))
+               (vsindex (if (and vsindexes (< fd (length vsindexes))) (aref vsindexes fd) 0)) (scalars nil)
+               (stack '()) (x 0) (y 0) (stems 0) (width? cff2?) (ended nil) (depth 0)
                (contour '()) (contours '()))
           (labels ((bias (index) (let ((n (length index))) (cond ((< n 1240) 107) ((< n 33900) 1131) (t 32768))))
                    (close-contour () (when contour (push (reverse contour) contours) (setq contour '())))
@@ -425,6 +478,26 @@ the width a charstring may begin with (hmtx has the advance)."
                    (curve (a b c d e f)
                      (incf x a) (incf y b) (point :cubic) (incf x c) (incf y d) (point :cubic) (incf x e) (incf y f) (point t))
                    (take () (prog1 (reverse stack) (setq stack '())))
+                   (blend ()
+                     ;; N values, then N times K deltas, K the regions of the vsindex's item variation data
+                     (let* ((n (pop stack))
+                            (scalars (or scalars
+                                         (setq scalars (if store
+                                                           (tt-region-scalars data store (tt-face/coordinates face) vsindex)
+                                                           (vector)))))
+                            (k (length scalars)) (all (reverse stack))
+                            (base (max 0 (- (length all) (* n (1+ k)))))
+                            (deltas (coerce (nthcdr (+ base n) all) 'vector))
+                            (i -1)
+                            (blended (mapcar (lambda (value)
+                                               (incf i)
+                                               (let ((sum value))
+                                                 (dotimes (j k sum)
+                                                   (let ((d (+ (* i k) j)))
+                                                     (when (< d (length deltas))
+                                                       (incf sum (* (aref scalars j) (aref deltas d))))))))
+                                             (subseq all base (min (length all) (+ base n))))))
+                       (setq stack (reverse (append (subseq all 0 base) blended)))))
                    (arguments (width-there?)
                      ;; the first stack-clearing operator may begin with the glyph's width
                      (let ((arguments (take)))
@@ -508,10 +581,402 @@ the width a charstring may begin with (hmtx has the advance)."
                                     (11 (return))
                                     (14 (arguments (oddp (length stack))) (close-contour) (setq ended t) (return))
                                     (12 (let ((operator (aref data p))) (incf p) (flex operator (take))))
+                                    (16 (if cff2? (blend) (setq stack '())))
+                                    (15 (if cff2? (setq vsindex (pop stack) scalars nil) (setq stack '())))
                                     (t (setq stack '()))))))))))
             (let ((span (aref charstrings glyph))) (run (car span) (cdr span)))
             (close-contour)
             (reverse contours))))))
+
+;;; ---- font variations (D163): fvar's named instances, avar, gvar, cvar, HVAR and CFF2's item variation store
+
+(defun tt-table (face name)
+  "Where FACE's table NAME starts in its data, or NIL."
+  (cdr (assoc name (tt-face/tables face) :test #'string=)))
+
+(defun tt-signed (data at size)
+  "The big-endian signed number of SIZE bytes at AT of DATA."
+  (let ((v 0))
+    (dotimes (k size)
+      (setq v (+ (ash v 8) (aref data (+ at k)))))
+    (if (logbitp (1- (* 8 size)) v) (- v (ash 1 (* 8 size))) v)))
+
+(defun tt-fixed (data at)
+  "The 16.16 number at AT of DATA."
+  (/ (tt-signed data at 4) 65536.0))
+
+(defun tt-tuple-at (data at count &optional (stride 2))
+  "COUNT F2DOT14 numbers from AT of DATA, STRIDE bytes apart: a vector."
+  (let ((tuple (make-array count)))
+    (dotimes (k count tuple)
+      (setf (aref tuple k) (/ (tt-s16 data (+ at (* stride k))) 16384.0)))))
+
+(defun tt-axes (data fvar)
+  "The axes of the fvar table at FVAR of DATA: a list of (tag minimum default maximum), user coordinates."
+  (let ((axes (+ fvar (tt-u16 data (+ fvar 4)))) (size (tt-u16 data (+ fvar 10))))
+    (loop for k below (tt-u16 data (+ fvar 8))
+          collect (let ((at (+ axes (* size k))))
+                    (list (map 'string #'code-char (subseq data at (+ at 4)))
+                          (tt-fixed data (+ at 4)) (tt-fixed data (+ at 8)) (tt-fixed data (+ at 12)))))))
+
+(defun tt-instances (data fvar)
+  "The named instances of the fvar table at FVAR of DATA: a list of (subfamily-name-id coordinates), the
+coordinates a list by axis, user coordinates."
+  (let* ((axis-count (tt-u16 data (+ fvar 8)))
+         (at (+ fvar (tt-u16 data (+ fvar 4)) (* axis-count (tt-u16 data (+ fvar 10)))))
+         (size (tt-u16 data (+ fvar 14))))
+    (loop for k below (tt-u16 data (+ fvar 12))
+          collect (let ((instance (+ at (* size k))))
+                    (list (tt-u16 data instance)
+                          (loop for a below axis-count collect (tt-fixed data (+ instance 4 (* 4 a)))))))))
+
+(defun tt-avar-map (data at count v)
+  "V mapped by the COUNT (from to) F2DOT14 pairs of an avar segment map at AT of DATA, piecewise linearly."
+  (flet ((from (k) (/ (tt-s16 data (+ at (* 4 k))) 16384.0))
+         (to (k) (/ (tt-s16 data (+ at (* 4 k) 2)) 16384.0)))
+    (let next ((k 0))
+      (cond ((>= k count) v)
+            ((= v (from k)) (to k))
+            ((< v (from k))
+             (if (zerop k)
+                 v
+                 (+ (to (1- k)) (* (- (to k) (to (1- k))) (/ (- v (from (1- k))) (- (from k) (from (1- k))))))))
+            (t (next (1+ k)))))))
+
+(defun tt-normalize (data avar axes coordinates)
+  "COORDINATES (user coordinates, a list by axis of AXES, TT-AXES's) normalized: -1 at an axis's minimum, 0 at its
+default, 1 at its maximum, then mapped by the avar table at AVAR (NIL: none) and rounded to F2DOT14, a vector."
+  (let ((normal (map 'vector (lambda (axis v)
+                               (destructuring-bind (tag low default high) axis
+                                 (declare (ignore tag))
+                                 (let ((v (max low (min high v))))
+                                   (cond ((and (< v default) (/= default low)) (/ (- v default) (- default low)))
+                                         ((and (> v default) (/= default high)) (/ (- v default) (- high default)))
+                                         (t 0.0)))))
+                     axes coordinates)))
+    (when avar
+      (let ((p (+ avar 8)))
+        (dotimes (k (min (length normal) (tt-u16 data (+ avar 6))))
+          (let ((count (tt-u16 data p)))
+            (setf (aref normal k) (tt-avar-map data (+ p 2) count (aref normal k)))
+            (setq p (+ p 2 (* 4 count)))))))
+    (map 'vector (lambda (v) (/ (round (* v 16384)) 16384.0)) normal)))
+
+(defun tt-tuple-scalar (coordinates peaks starts ends)
+  "How much of a variation applies at the normalized COORDINATES (a vector by axis; NIL: the default): its PEAKS,
+STARTS and ENDS are vectors by axis (STARTS and ENDS NIL for the region from 0 to the peak).  An axis whose peak is
+0, or whose region is not one (start above peak, peak above end, or zero inside it), does not count."
+  (let ((scalar 1.0))
+    (dotimes (k (length peaks) scalar)
+      (let* ((peak (aref peaks k)) (v (if (< k (length coordinates)) (aref coordinates k) 0.0))
+             (start (if starts (aref starts k) (min peak 0.0))) (end (if ends (aref ends k) (max peak 0.0))))
+        (cond ((zerop peak))
+              ((or (> start peak) (> peak end) (and (< start 0) (> end 0))))
+              ((= v peak))
+              ((or (<= v start) (>= v end)) (return 0.0))
+              ((< v peak) (setq scalar (* scalar (/ (- v start) (- peak start)))))
+              (t (setq scalar (* scalar (/ (- end v) (- end peak))))))))))
+
+(defun tt-packed-points (data p)
+  "The packed point numbers at P of DATA: a list of them, or :ALL; and where they end."
+  (let ((b (aref data p)))
+    (if (zerop b)
+        (values :all (1+ p))
+        (multiple-value-bind (count p) (if (logtest b #x80)
+                                           (values (logior (ash (logand b #x7F) 8) (aref data (1+ p))) (+ p 2))
+                                           (values b (1+ p)))
+          (let ((points '()) (n 0) (last 0))
+            (do () ((>= n count) (values (nreverse points) p))
+              (let* ((c (aref data p)) (words? (logtest c #x80)))
+                (incf p)
+                (dotimes (k (1+ (logand c #x7F)))
+                  (incf last (if words? (prog1 (tt-u16 data p) (incf p 2)) (prog1 (aref data p) (incf p))))
+                  (when (< n count) (push last points))
+                  (incf n)))))))))
+
+(defun tt-packed-deltas (data p count)
+  "COUNT packed deltas at P of DATA: a vector, and where they end."
+  (let ((deltas (make-array count :initial-element 0)) (n 0))
+    (do () ((>= n count) (values deltas p))
+      (let ((c (aref data p)))
+        (incf p)
+        (dotimes (k (1+ (logand c #x3F)))
+          (let ((d (case (logand c #xC0)
+                     (#x80 0)                                             ; DELTAS_ARE_ZERO
+                     (#x40 (prog1 (tt-s16 data p) (incf p 2)))            ; DELTAS_ARE_WORDS
+                     (#xC0 (prog1 (tt-signed data p 4) (incf p 4)))       ; DELTAS_ARE_LONGS
+                     (t (prog1 (tt-signed data p 1) (incf p))))))
+            (when (< n count) (setf (aref deltas n) d))
+            (incf n)))))))
+
+(defun tt-tuples (data headers count-word serialized axis-count shared-tuples coordinates point-count dimensions)
+  "The variations of a tuple variation store (gvar's for one glyph, or cvar's) that apply at COORDINATES: a list of
+(scalar points deltas...), POINTS a list of point numbers or :ALL (POINT-COUNT of them), then DIMENSIONS vectors
+of deltas (x and y for gvar, one for cvar) as long as POINTS.  HEADERS: where the tuple variation headers start;
+COUNT-WORD: tupleVariationCount; SERIALIZED: where the serialized data starts; SHARED-TUPLES: where gvar's shared
+tuples are."
+  (multiple-value-bind (shared p) (if (logtest count-word #x8000)
+                                      (tt-packed-points data serialized)
+                                      (values :all serialized))
+    (let ((h headers) (tuples '()))
+      (dotimes (k (logand count-word #x0FFF) (nreverse tuples))
+        (let* ((size (tt-u16 data h)) (index (tt-u16 data (+ h 2))) (q (+ h 4))
+               (peaks (if (logtest index #x8000)                         ; EMBEDDED_PEAK_TUPLE
+                          (prog1 (tt-tuple-at data q axis-count) (incf q (* 2 axis-count)))
+                          (tt-tuple-at data (+ shared-tuples (* 2 axis-count (logand index #x0FFF))) axis-count)))
+               (starts nil) (ends nil))
+          (when (logtest index #x4000)                                   ; INTERMEDIATE_REGION
+            (setq starts (tt-tuple-at data q axis-count) ends (tt-tuple-at data (+ q (* 2 axis-count)) axis-count))
+            (incf q (* 4 axis-count)))
+          (let ((scalar (tt-tuple-scalar coordinates peaks starts ends)))
+            (unless (zerop scalar)
+              (multiple-value-bind (points r) (if (logtest index #x2000)   ; PRIVATE_POINT_NUMBERS
+                                                  (tt-packed-points data p)
+                                                  (values shared p))
+                (let ((n (if (eq points :all) point-count (length points))) (sets '()))
+                  (dotimes (d dimensions)
+                    (multiple-value-bind (deltas after) (tt-packed-deltas data r n)
+                      (push deltas sets)
+                      (setq r after)))
+                  (push (list* scalar points (nreverse sets)) tuples)))))
+          (setq h q p (+ p size)))))))
+
+(defun tt-infer-contour (deltas coordinates given start end)
+  "Fill in the elements of DELTAS from START to END (one contour) that GIVEN does not mark from the marked ones
+around them, by the points' original COORDINATES (gvar's inferred deltas): between two such points' coordinates
+by interpolation, outside them the nearer one's delta; one marked point moves the whole contour."
+  (let ((marked (loop for k from start to end when (aref given k) collect k)) (n (1+ (- end start))))
+    (cond ((null marked))
+          ((null (rest marked))
+           (let ((d (aref deltas (first marked))))
+             (loop for k from start to end unless (aref given k) do (setf (aref deltas k) d))))
+          (t
+           (loop for (a b) on (append marked (list (first marked))) while b
+                 do (let ((x1 (aref coordinates a)) (x2 (aref coordinates b)) (d1 (aref deltas a)) (d2 (aref deltas b)))
+                      (when (> x1 x2) (rotatef x1 x2) (rotatef d1 d2))
+                      (do ((k (+ start (mod (- (1+ a) start) n)) (+ start (mod (- (1+ k) start) n)))) ((= k b))
+                        (let ((x (aref coordinates k)))
+                          (setf (aref deltas k)
+                                (cond ((<= x x1) d1)
+                                      ((>= x x2) d2)
+                                      (t (+ d1 (/ (* (- d2 d1) (- x x1)) (- x2 x1))))))))))))))
+
+(defun tt-glyph-variation (face glyph point-count &optional xs ys ends)
+  "GLYPH's deltas in FACE at the face's coordinates (gvar): two vectors of POINT-COUNT + 4 numbers (the outline's
+points, or a composite's components, then the four phantom points), or NIL when nothing moves.  XS, YS and ENDS
+are a simple glyph's points and contour ends, for the deltas of points a variation leaves out; without them those
+are 0."
+  (let ((gvar (tt-table face "gvar")) (coordinates (tt-face/coordinates face)) (data (tt-face/data face)))
+    (when (and gvar coordinates (some (lambda (c) (/= c 0)) coordinates))
+      (let ((axis-count (tt-u16 data (+ gvar 4))) (long? (logtest (tt-u16 data (+ gvar 14)) 1)))
+        (when (< glyph (tt-u16 data (+ gvar 12)))
+          (flet ((offset (k) (if long? (tt-u32 data (+ gvar 20 (* 4 k))) (* 2 (tt-u16 data (+ gvar 20 (* 2 k)))))))
+            (let ((start (offset glyph)) (end (offset (1+ glyph))))
+              (when (> end start)
+                (let* ((at (+ gvar (tt-u32 data (+ gvar 16)) start)) (total (+ point-count 4))
+                       (dx (make-array total :initial-element 0)) (dy (make-array total :initial-element 0)))
+                  (dolist (tuple (tt-tuples data (+ at 4) (tt-u16 data at) (+ at (tt-u16 data (+ at 2))) axis-count
+                                            (+ gvar (tt-u32 data (+ gvar 8))) coordinates total 2))
+                    (destructuring-bind (scalar points tx ty) tuple
+                      (if (eq points :all)
+                          (dotimes (k total)
+                            (incf (aref dx k) (* scalar (aref tx k))) (incf (aref dy k) (* scalar (aref ty k))))
+                          (let ((fx (make-array total :initial-element 0)) (fy (make-array total :initial-element 0))
+                                (given (make-array total :initial-element nil)) (j 0))
+                            (dolist (point points)
+                              (when (< point total)
+                                (setf (aref fx point) (aref tx j) (aref fy point) (aref ty j) (aref given point) t))
+                              (incf j))
+                            (when (and xs ends)
+                              (let ((first 0))
+                                (dotimes (c (length ends))
+                                  (tt-infer-contour fx xs given first (aref ends c))
+                                  (tt-infer-contour fy ys given first (aref ends c))
+                                  (setq first (1+ (aref ends c))))))
+                            (dotimes (k total)
+                              (incf (aref dx k) (* scalar (aref fx k))) (incf (aref dy k) (* scalar (aref fy k))))))))
+                  (values dx dy))))))))))
+
+(defun tt-vary-points (face glyph xs ys ends)
+  "The points XS and YS (vectors, font units) of the simple GLYPH of FACE, contours ending at ENDS, at the face's
+instance: moved by gvar and rounded, x measured from the left phantom point as it was (so the outline's origin
+stays where hmtx's side bearing puts it).  New vectors, or XS and YS when nothing moves."
+  (multiple-value-bind (dx dy) (tt-glyph-variation face glyph (length xs) xs ys ends)
+    (if (null dx)
+        (values xs ys)
+        (let ((shift (aref dx (length xs))) (vx (make-array (length xs))) (vy (make-array (length ys))))
+          (dotimes (k (length xs) (values vx vy))
+            (setf (aref vx k) (round (- (+ (aref xs k) (aref dx k)) shift))
+                  (aref vy k) (round (+ (aref ys k) (aref dy k)))))))))
+
+(defun tt-vary-contours (face glyph contours)
+  "CONTOURS (TT-SIMPLE-CONTOURS's) of the simple GLYPH of FACE at the face's instance (TT-VARY-POINTS)."
+  (let* ((points (apply #'append contours))
+         (ends (let ((n -1)) (map 'vector (lambda (c) (incf n (length c))) contours))))
+    (multiple-value-bind (vx vy) (tt-vary-points face glyph (map 'vector #'first points) (map 'vector #'second points) ends)
+      (let ((k -1))
+        (mapcar (lambda (contour)
+                  (mapcar (lambda (p) (incf k) (list (aref vx k) (aref vy k) (third p))) contour))
+                contours)))))
+
+(defun tt-component-count (data p)
+  "How many components the composite glyph whose components start at P of DATA has."
+  (let next ((p p) (n 1))
+    (let ((flags (tt-u16 data p)))
+      (if (logtest flags #x20)
+          (next (+ p 4 (if (logtest flags 1) 4 2)
+                   (cond ((logtest flags 8) 2) ((logtest flags #x40) 4) ((logtest flags #x80) 8) (t 0)))
+                (1+ n))
+          n))))
+
+(defun tt-component-shifts (face glyph p)
+  "How the components (starting at P of FACE's data) of the composite GLYPH move at the face's instance: two vectors
+by component (rounded, font units, less the left phantom point's move), or NIL."
+  (when (tt-face/coordinates face)
+    (let ((count (tt-component-count (tt-face/data face) p)))
+      (multiple-value-bind (dx dy) (tt-glyph-variation face glyph count)
+        (when dx
+          (let ((shift (aref dx count)))
+            (values (map 'vector (lambda (d) (round (- d shift))) (subseq dx 0 count))
+                    (map 'vector #'round (subseq dy 0 count)))))))))
+
+(defun tt-glyph-point-count (face glyph)
+  "How many points the TrueType GLYPH of FACE has, its components for a composite glyph; 0 for an empty glyph."
+  (multiple-value-bind (at length) (tt-glyph-span face glyph)
+    (if (zerop length)
+        0
+        (let* ((data (tt-face/data face)) (count (tt-s16 data at)))
+          (cond ((minusp count) (tt-component-count data (+ at 10)))
+                ((zerop count) 0)
+                (t (1+ (tt-u16 data (+ at 10 (* 2 (1- count)))))))))))
+
+(defun tt-advance-delta (face glyph)
+  "How GLYPH's advance in FACE changes at the face's instance, in font units: HVAR's, else gvar's phantom points'
+(the right one's move less the left one's).  Kept in the face."
+  (let ((advances (tt-face/advances face)))
+    (or (gethash glyph advances)
+        (setf (gethash glyph advances)
+              (let ((hvar (tt-table face "HVAR")))
+                (cond (hvar (round (tt-hvar-delta face hvar glyph)))
+                      ((eq (tt-face/kind face) :truetype)
+                       (let ((n (tt-glyph-point-count face glyph)))
+                         (let ((dx (tt-glyph-variation face glyph n)))
+                           (if dx (round (- (aref dx (1+ n)) (aref dx n))) 0))))
+                      (t 0)))))))
+
+(defun tt-hvar-delta (face hvar glyph)
+  "GLYPH's advance delta in FACE by the HVAR table at HVAR: its item variation store's delta set for the glyph,
+through the advance mapping when there is one, else the glyph's own (outer 0)."
+  (let* ((data (tt-face/data face)) (store (+ hvar (tt-u32 data (+ hvar 4)))) (mapping (tt-u32 data (+ hvar 8))))
+    (multiple-value-bind (outer inner) (if (zerop mapping)
+                                           (values 0 glyph)
+                                           (tt-delta-set-index data (+ hvar mapping) glyph))
+      (tt-item-delta data store (tt-face/coordinates face) outer inner))))
+
+(defun tt-delta-set-index (data at k)
+  "Entry K of the DeltaSetIndexMap at AT of DATA (past its end, its last): the outer and inner indexes."
+  (let* ((format (aref data at)) (entry (aref data (1+ at)))
+         (count (if (zerop format) (tt-u16 data (+ at 2)) (tt-u32 data (+ at 2))))
+         (start (+ at (if (zerop format) 4 6)))
+         (size (1+ (logand (ash entry -4) 3))) (inner-bits (1+ (logand entry 15)))
+         (k (max 0 (min k (1- count))))
+         (value (let ((v 0)) (dotimes (b size v) (setq v (+ (ash v 8) (aref data (+ start (* k size) b))))))))
+    (values (ash value (- inner-bits)) (logand value (1- (ash 1 inner-bits))))))
+
+(defun tt-region-scalars (data store coordinates outer)
+  "How much each region of the item variation data OUTER of the item variation store at STORE of DATA applies at
+COORDINATES: a vector in the order of the data's region indexes."
+  (if (>= outer (tt-u16 data (+ store 6)))
+      (vector)
+      (let* ((regions (+ store (tt-u32 data (+ store 2)))) (axis-count (tt-u16 data regions))
+             (item (+ store (tt-u32 data (+ store 8 (* 4 outer)))))
+             (scalars (make-array (tt-u16 data (+ item 4)))))
+        (dotimes (r (length scalars) scalars)
+          (let ((region (+ regions 4 (* 6 axis-count (tt-u16 data (+ item 6 (* 2 r)))))))
+            (setf (aref scalars r)
+                  (tt-tuple-scalar coordinates (tt-tuple-at data (+ region 2) axis-count 6)
+                                   (tt-tuple-at data region axis-count 6) (tt-tuple-at data (+ region 4) axis-count 6))))))))
+
+(defun tt-item-delta (data store coordinates outer inner)
+  "The delta of item INNER of the item variation data OUTER of the item variation store at STORE of DATA at
+COORDINATES: its deltas by region, each times its region's scalar, summed."
+  (if (>= outer (tt-u16 data (+ store 6)))
+      0
+      (let* ((item (+ store (tt-u32 data (+ store 8 (* 4 outer)))))
+             (word-count (tt-u16 data (+ item 2))) (long? (logtest word-count #x8000))
+             (words (logand word-count #x7FFF)) (count (tt-u16 data (+ item 4)))
+             (big (if long? 4 2)) (small (if long? 2 1)))
+        (if (>= inner (tt-u16 data item))
+            0
+            (let ((scalars (tt-region-scalars data store coordinates outer))
+                  (p (+ item 6 (* 2 count) (* inner (+ (* words big) (* (- count words) small)))))
+                  (sum 0))
+              (dotimes (r count sum)
+                (let ((size (if (< r words) big small)))
+                  (incf sum (* (aref scalars r) (tt-signed data p size)))
+                  (incf p size))))))))
+
+(defun tt-cvt-deltas (face count)
+  "How FACE's COUNT control values change at its instance (cvar): a vector in font units, or NIL."
+  (let ((cvar (tt-table face "cvar")) (fvar (tt-table face "fvar")) (coordinates (tt-face/coordinates face))
+        (data (tt-face/data face)))
+    (when (and cvar fvar coordinates)
+      (let ((deltas (make-array count :initial-element 0)))
+        (dolist (tuple (tt-tuples data (+ cvar 8) (tt-u16 data (+ cvar 4)) (+ cvar (tt-u16 data (+ cvar 6)))
+                                  (tt-u16 data (+ fvar 8)) 0 coordinates count 1)
+                       deltas)
+          (destructuring-bind (scalar points values) tuple
+            (if (eq points :all)
+                (dotimes (k count) (incf (aref deltas k) (* scalar (aref values k))))
+                (let ((j 0))
+                  (dolist (point points)
+                    (when (< point count) (incf (aref deltas point) (* scalar (aref values j))))
+                    (incf j))))))))))
+
+(defun tt-words (string)
+  "The words of STRING, split at spaces."
+  (let next ((start 0) (words '()))
+    (let ((space (position #\Space string :start start)))
+      (let ((words (if (> (or space (length string)) start) (cons (subseq string start space) words) words)))
+        (if space (next (1+ space) words) (nreverse words))))))
+
+(defun tt-read-faces (key data)
+  "The faces of the font file KEY whose bytes are DATA (a list; NIL when DJOS reads none): a variable font's named
+instances (fvar), each a face at its coordinates, named as GDI shows them: the family is the typographic family
+name (else the first) and the instance's name without Regular, Bold, Italic and Oblique, which are its style; its
+weight is the wght axis's.  Any other font file has one face."
+  (let ((face (tt-read-face key data)))
+    (when face
+      (let ((fvar (tt-table face "fvar")))
+        (if (null fvar)
+            (list face)
+            (let* ((axes (tt-axes data fvar)) (avar (tt-table face "avar")) (name (tt-table face "name"))
+                   (typographic (if name (tt-name data name 16) ""))
+                   (base (if (plusp (length typographic)) typographic (tt-face/family face)))
+                   (wght (position "wght" axes :key #'first :test #'string=))
+                   (instances (tt-instances data fvar)))
+              (if (null instances)
+                  (progn (setf (tt-face/coordinates face) (make-array (length axes) :initial-element 0.0))
+                         (list face))
+                  (mapcar (lambda (instance)
+                            (destructuring-bind (name-id coordinates) instance
+                              (let* ((face (tt-read-face key data))
+                                     (words (tt-words (if name (tt-name data name name-id) "")))
+                                     (styles '("Regular" "Bold" "Italic" "Oblique"))
+                                     (style (remove-if-not (lambda (w) (member w styles :test #'string-equal)) words))
+                                     (rest (remove-if (lambda (w) (member w styles :test #'string-equal)) words)))
+                                (setf (tt-face/coordinates face) (tt-normalize data avar axes coordinates)
+                                      (tt-face/family face)
+                                      (apply #'concatenate 'string base (mapcar (lambda (w) (concatenate 'string " " w)) rest))
+                                      (tt-face/subfamily face)
+                                      (if style
+                                          (fold-left (lambda (s w) (concatenate 'string s " " w)) (first style) (rest style))
+                                          "Regular")
+                                      (tt-face/italic face)
+                                      (or (tt-face/italic face) (some (lambda (w) (member w '("Italic" "Oblique") :test #'string-equal)) words)))
+                                (when wght (setf (tt-face/weight face) (round (nth wght coordinates))))
+                                face)))
+                          instances))))))))
 
 ;;; ---- hinting (D161)
 
@@ -568,28 +1033,88 @@ grayscale text: up and down only."
                                                  (let ((a (aref points (1- k))) (b (aref points k)))
                                                    (+ (cdr a) (* (- y (car a)) (/ (- (cdr b) (cdr a)) (- (car b) (car a)))))))))))))))))))
 
-(defun tt-rasterize-centers (polygons width height)
+(defun tt-spans (edges at vertical?)
+  "The spans inside EDGES by the nonzero rule along the row whose center is at y = AT, or with VERTICAL? the column
+at x = AT: a list of (from to edge edge), in order, each with the edges it starts and ends at.  An edge is
+(x0 y0 x1 y1 polygon index), POLYGON a vector of (x . y) points and INDEX its first point's."
+  (let ((crossings (sort (mapcan (lambda (edge)
+                                   (destructuring-bind (x0 y0 x1 y1 &rest more) edge
+                                     (declare (ignore more))
+                                     (when vertical? (rotatef x0 y0) (rotatef x1 y1))
+                                     (cond ((and (<= y0 at) (< at y1)) (list (list (+ x0 (* (- at y0) (/ (- x1 x0) (- y1 y0)))) 1 edge)))
+                                           ((and (<= y1 at) (< at y0)) (list (list (+ x0 (* (- at y0) (/ (- x1 x0) (- y1 y0)))) -1 edge)))
+                                           (t '()))))
+                                 edges)
+                         #'< :key #'first)))
+    (let next ((crossings crossings) (winding 0) (from nil) (spans '()))
+      (if (null crossings)
+          (nreverse spans)
+          (destructuring-bind (x direction edge) (first crossings)
+            (let ((w (+ winding direction)))
+              (next (rest crossings) w (if (and (= winding 0) (/= w 0)) (list x edge) from)
+                    (if (and (/= winding 0) (= w 0)) (cons (list (first from) x (second from) edge) spans) spans))))))))
+
+(defun tt-stub? (span at vertical?)
+  "Whether SPAN (TT-SPANS's, along the scan line at AT) is a stub: the outline joining its two edges turns back
+within a pixel of the scan line, on one side of it, so the span is the tip of a stroke and not a stroke the line
+crosses; unless the tip goes more than half a pixel past the line and the span is half a pixel wide (FreeType's
+reading of dropout control's stub rule)."
+  (destructuring-bind (from to a b) span
+    (and (eq (fifth a) (fifth b))
+         (let* ((polygon (fifth a)) (n (length polygon)))
+           (flet ((turns-back? (start end)
+                    ;; the points from START to END (indexes, going forward) all on one side of the line, within a pixel
+                    (let ((reach 0) (side 0))
+                      (do ((k start (mod (1+ k) n)) (steps 0 (1+ steps)))
+                          ((or (= steps n) (= k (mod (1+ end) n)))
+                           (and (< steps n) (plusp reach) (< reach 1)
+                                (not (and (>= reach 0.5) (>= (- to from) 0.5)))))
+                        (let* ((p (aref polygon k)) (d (- (if vertical? (car p) (cdr p)) at)))
+                          (cond ((zerop d))
+                                ((and (/= side 0) (/= side (signum d))) (return nil))
+                                (t (setq side (signum d) reach (max reach (abs d))))))))))
+             (or (turns-back? (mod (1+ (sixth a)) n) (sixth b))
+                 (turns-back? (mod (1+ (sixth b)) n) (sixth a))))))))
+
+(defun tt-rasterize-centers (polygons width height &optional dropout)
   "POLYGONS (as TT-RASTERIZE takes them) as a WIDTH by HEIGHT bitmap of opacities 0 or 255: a pixel is on when its
-center is inside, by the nonzero rule, as TrueType's scan converter decides (D162)."
-  (let ((edges (mapcan (lambda (polygon) (mapcar #'cons polygon (append (rest polygon) (list (first polygon))))) polygons))
-        (alpha (make-array (* width height) :element-type '(unsigned-byte 8) :initial-element 0)))
-    (dotimes (row height alpha)
-      (let* ((sy (+ row 0.5))
-             (crossings (sort (mapcan (lambda (edge)
-                                        (destructuring-bind ((x0 . y0) . (x1 . y1)) edge
-                                          (cond ((and (<= y0 sy) (< sy y1)) (list (cons (+ x0 (* (- sy y0) (/ (- x1 x0) (- y1 y0)))) 1)))
-                                                ((and (<= y1 sy) (< sy y0)) (list (cons (+ x0 (* (- sy y0) (/ (- x1 x0) (- y1 y0)))) -1)))
-                                                (t '()))))
-                                      edges)
-                              #'< :key #'car)))
-        (let next ((crossings crossings) (winding 0) (from 0))
-          (when crossings
-            (let* ((x (car (first crossings))) (w (+ winding (cdr (first crossings)))))
-              (when (and (/= winding 0) (= w 0))
-                ;; pixels whose centers are from FROM to X
-                (do ((px (max 0 (ceiling (- from 0.5))) (1+ px))) ((or (>= px width) (>= (+ px 0.5) x)))
-                  (setf (aref alpha (+ (* row width) px)) 255)))
-              (next (rest crossings) w (if (and (= winding 0) (/= w 0)) x from)))))))))
+center is inside, by the nonzero rule, as TrueType's scan converter decides (D162).  With DROPOUT, a SCANTYPE rule
+(D163), a span inside along a row or a column that holds no pixel center (a dropout) lights a pixel, so thin
+strokes do not vanish: the simple rules (0, 1) the one before it, the smart ones (4, 5) the one whose center is
+nearest its middle unless the pixel on its other side is on; rules 1 and 5 leave stubs (TT-STUB?) alone."
+  (let* ((polygons (mapcar (lambda (polygon) (coerce polygon 'vector)) polygons))
+         (edges (mapcan (lambda (polygon)
+                          (let ((n (length polygon)))
+                            (loop for k below n
+                                  collect (let ((p (aref polygon k)) (q (aref polygon (mod (1+ k) n))))
+                                            (list (car p) (cdr p) (car q) (cdr q) polygon k)))))
+                        polygons))
+         (alpha (make-array (* width height) :element-type '(unsigned-byte 8) :initial-element 0)))
+    (labels ((on? (x y) (and (< -1 x width) (< -1 y height) (= (aref alpha (+ x (* y width))) 255)))
+             (light (x y) (when (and (< -1 x width) (< -1 y height)) (setf (aref alpha (+ x (* y width))) 255)))
+             (empty? (span) (>= (+ (ceiling (- (first span) 0.5)) 0.5) (second span)))
+             (drop (span at line vertical?)
+               ;; the dropout SPAN on the scan line AT (row or column LINE)
+               (unless (and (member dropout '(1 5)) (tt-stub? span at vertical?))
+                 (let* ((before (floor (- (second span) 0.5))) (after (1+ before))
+                        (pixel (if (member dropout '(4 5)) (floor (/ (+ (first span) (second span)) 2)) before))
+                        (other (if (= pixel before) after before)))
+                   (unless (and (member dropout '(4 5)) (if vertical? (on? line other) (on? other line)))
+                     (if vertical? (light line pixel) (light pixel line)))))))
+      (dotimes (row height)
+        (let ((spans (tt-spans edges (+ row 0.5) nil)))
+          (dolist (span spans)
+            (unless (empty? span)
+              ;; pixels whose centers are from the span's start to its end
+              (do ((px (max 0 (ceiling (- (first span) 0.5))) (1+ px))) ((or (>= px width) (>= (+ px 0.5) (second span))))
+                (light px row))))
+          (when dropout
+            (dolist (span spans) (when (empty? span) (drop span (+ row 0.5) row nil))))))
+      (when dropout
+        (dotimes (column width)
+          (dolist (span (tt-spans edges (+ column 0.5) t))
+            (when (empty? span) (drop span (+ column 0.5) column t)))))
+      alpha)))
 
 (defun tt-rasterize (polygons width height)
   "The coverage of POLYGONS (lists of (x . y), in pixels of a WIDTH by HEIGHT box) by the nonzero rule: an octet
@@ -660,6 +1185,7 @@ font units; whether each is touched (bit 0 in x, bit 1 in y) and on the outline;
   "The state of a font's programs at one size: the stack, the control values (26.6), storage, functions and
 instruction definitions, the zones (twilight 0, glyph 1), and the graphics state."
   (ppem 0) (scale 1.0)
+  (coordinates nil)                                   ; D163: a variable font's instance's (GETVARIATION)
   (stack (make-array 64 :initial-element 0)) (sp 0)
   (cvt #()) (storage #())
   (functions (make-hash-table)) (idefs (make-hash-table))
@@ -670,13 +1196,15 @@ instruction definitions, the zones (twilight 0, glyph 1), and the graphics state
   (rp0 0) (rp1 0) (rp2 0) (zp0 1) (zp1 1) (zp2 1)
   (loop-count 1) (min-distance 64)
   (period 64) (phase 0) (threshold 32) (rounding t)
-  (cut-in 68) (sw-cut-in 0) (sw-value 0) (auto-flip t) (delta-base 9) (delta-shift 3) (instruct-control 0))
+  (cut-in 68) (sw-cut-in 0) (sw-value 0) (auto-flip t) (delta-base 9) (delta-shift 3) (instruct-control 0)
+  ;; D163: dropout control (SCANCTRL, for this size) and the scan converter's rule (SCANTYPE)
+  (scan-control nil) (scan-type 0))
 
 (defparameter +tt-state-slots+
   '(tt-exec/fv-x tt-exec/fv-y tt-exec/pv-x tt-exec/pv-y tt-exec/dv-x tt-exec/dv-y tt-exec/rp0 tt-exec/rp1 tt-exec/rp2
     tt-exec/zp0 tt-exec/zp1 tt-exec/zp2 tt-exec/loop-count tt-exec/min-distance tt-exec/period tt-exec/phase
     tt-exec/threshold tt-exec/rounding tt-exec/cut-in tt-exec/sw-cut-in tt-exec/sw-value tt-exec/auto-flip
-    tt-exec/delta-base tt-exec/delta-shift tt-exec/instruct-control)
+    tt-exec/delta-base tt-exec/delta-shift tt-exec/instruct-control tt-exec/scan-control tt-exec/scan-type)
   "The readers of the graphics state's fields, which the prep program leaves as every glyph program's start.")
 
 (defun tt-state (e)
@@ -685,14 +1213,14 @@ instruction definitions, the zones (twilight 0, glyph 1), and the graphics state
 
 (defun tt-restore-state! (e state)
   "Set E's graphics state to STATE, from TT-STATE; the reference points and zones as a glyph program starts."
-  (destructuring-bind (fx fy px py dx dy r0 r1 r2 z0 z1 z2 lc md per ph th ro ci sci swv af db ds ic) state
+  (destructuring-bind (fx fy px py dx dy r0 r1 r2 z0 z1 z2 lc md per ph th ro ci sci swv af db ds ic sc st) state
     (declare (ignore r0 r1 r2 z0 z1 z2 lc))
     (setf (tt-exec/fv-x e) fx (tt-exec/fv-y e) fy (tt-exec/pv-x e) px (tt-exec/pv-y e) py (tt-exec/dv-x e) dx
           (tt-exec/dv-y e) dy (tt-exec/rp0 e) 0 (tt-exec/rp1 e) 0 (tt-exec/rp2 e) 0 (tt-exec/zp0 e) 1 (tt-exec/zp1 e) 1
           (tt-exec/zp2 e) 1 (tt-exec/loop-count e) 1 (tt-exec/min-distance e) md (tt-exec/period e) per
           (tt-exec/phase e) ph (tt-exec/threshold e) th (tt-exec/rounding e) ro (tt-exec/cut-in e) ci
           (tt-exec/sw-cut-in e) sci (tt-exec/sw-value e) swv (tt-exec/auto-flip e) af (tt-exec/delta-base e) db
-          (tt-exec/delta-shift e) ds (tt-exec/instruct-control e) ic)))
+          (tt-exec/delta-shift e) ds (tt-exec/instruct-control e) ic (tt-exec/scan-control e) sc (tt-exec/scan-type e) st)))
 
 ;;; the stack
 
@@ -907,7 +1435,9 @@ their ENDF), or END."
                    (when (<= 1 selector 2)
                      (setf (tt-exec/instruct-control e)
                            (if (zerop value) (logandc2 (tt-exec/instruct-control e) selector) (logior (tt-exec/instruct-control e) selector))))))
-           ((#x7E #x7F #x85 #x8D #x4F) (pop!))                                          ; SANGW AA SCANCTRL SCANTYPE DEBUG
+           ((#x7E #x7F #x4F) (pop!))                                                    ; SANGW AA DEBUG
+           (#x85 (setf (tt-exec/scan-control e) (tt-scan-control e (pop!))))            ; SCANCTRL
+           (#x8D (setf (tt-exec/scan-type e) (logand (pop!) #xFFFF)))                   ; SCANTYPE
            ;; the stack
            (#x20 (let ((v (pop!))) (push! v) (push! v)))
            (#x21 (pop!))
@@ -965,7 +1495,11 @@ their ENDF), or END."
            ;; measuring
            (#x4B (push! (tt-exec/ppem e))) (#x4C (push! (tt-exec/ppem e)))
            (#x88 (let ((selector (pop!)))                                               ; GETINFO
-                   (push! (if (logtest selector 1) 35 0))))
+                   (push! (logior (if (logtest selector 1) 35 0)
+                                  (if (and (logtest selector 8) (tt-exec/coordinates e)) #x400 0))))) ; varies
+           (#x91 (let ((coordinates (tt-exec/coordinates e)))                            ; GETVARIATION
+                   (unless coordinates (tt-fail "GETVARIATION in a font that does not vary"))
+                   (map nil (lambda (c) (push! (round (* c 16384)))) coordinates)))
            ((#x46 #x47) (let* ((z (zone tt-exec/zp2)) (p (tt-check z (pop!))))         ; GC
                           (push! (round (if (= op #x46)
                                            (tt-project e (aref (tt-zone/cur-x z) p) (aref (tt-zone/cur-y z) p))
@@ -1029,6 +1563,16 @@ their ENDF), or END."
                     (destructuring-bind (c s f) idef (tt-run e c s f))
                     (tt-fail (format nil "instruction ~X" op)))))))))
     next))
+
+(defun tt-scan-control (e flags)
+  "Whether SCANCTRL's FLAGS turn dropout control on at E's size (D163): a threshold of 255 always, 0 never, else
+on at sizes up to it (bit 8) and off above it (bit 11); the glyphs are neither rotated nor stretched."
+  (let ((threshold (logand flags #xFF)) (ppem (tt-exec/ppem e)) (on (tt-exec/scan-control e)))
+    (cond ((= threshold #xFF) t)
+          ((zerop threshold) nil)
+          (t (when (and (logtest flags #x100) (<= ppem threshold)) (setq on t))
+             (when (and (logtest flags #x800) (> ppem threshold)) (setq on nil))
+             on))))
 
 (defun tt-store! (e vector k value)
   "Set element K of VECTOR (storage or control values) to VALUE."
@@ -1228,10 +1772,13 @@ prep left; NIL when FACE has no programs or they fail.  Kept by size in the face
                           (let* ((data (tt-face/data face)) (e (make-tt-exec))
                                  (scale (/ (* 64.0 ppem) (tt-face/units face))))
                             (setf (tt-exec/ppem e) ppem (tt-exec/scale e) scale
+                                  (tt-exec/coordinates e) (tt-face/coordinates face)
                                   (tt-exec/storage e) (make-array (max 1 storage) :initial-element 0)
-                                  (tt-exec/cvt e) (let ((v (make-array (floor cvt-length 2) :initial-element 0)))
+                                  (tt-exec/cvt e) (let* ((v (make-array (floor cvt-length 2) :initial-element 0))
+                                                         (deltas (tt-cvt-deltas face (length v))))
                                                     (dotimes (k (length v) v)
-                                                      (setf (aref v k) (round (* scale (tt-s16 data (+ cvt (* 2 k))))))))
+                                                      (setf (aref v k) (round (* scale (+ (tt-s16 data (+ cvt (* 2 k)))
+                                                                                          (if deltas (aref deltas k) 0)))))))
                                   (aref (tt-exec/zones e) 0) (tt-new-zone (max 1 twilight)))
                             (when fpgm (tt-run e data fpgm (+ fpgm fpgm-length)))
                             (setf (tt-exec/sp e) 0)
@@ -1242,8 +1789,9 @@ prep left; NIL when FACE has no programs or they fail.  Kept by size in the face
                         (error (c) (tt-given-up :size c)))))))))))
 
 (defun tt-glyph-outline (face glyph)
-  "GLYPH's simple outline in FACE: its points' x and y (font units), on-curve flags and contour ends (vectors), and
-where its instructions are in the face's data and how long; NIL for a composite or empty glyph."
+  "GLYPH's simple outline in FACE: its points' x and y (font units; at a variable font's instance, varied by
+TT-VARY-POINTS), on-curve flags and contour ends (vectors), where its instructions are in the face's data and how
+long, and its xMin; NIL for a composite or empty glyph."
   (multiple-value-bind (at length) (tt-glyph-span face glyph)
     (unless (zerop length)
       (let* ((data (tt-face/data face)) (count (tt-s16 data at)))
@@ -1252,8 +1800,10 @@ where its instructions are in the face's data and how long; NIL for a composite 
                  (points (apply #'append contours))
                  (ends (let ((n -1)) (map 'vector (lambda (c) (incf n (length c))) contours)))
                  (instructions (tt-u16 data (+ at 10 (* 2 count)))))
-            (values (map 'vector #'first points) (map 'vector #'second points) (map 'vector #'third points) ends
-                    (+ at 12 (* 2 count)) instructions (tt-s16 data (+ at 2)))))))))
+            (multiple-value-bind (xs ys) (if (tt-face/coordinates face)
+                                             (tt-vary-points face glyph (map 'vector #'first points) (map 'vector #'second points) ends)
+                                             (values (map 'vector #'first points) (map 'vector #'second points)))
+              (values xs ys (map 'vector #'third points) ends (+ at 12 (* 2 count)) instructions (tt-s16 data (+ at 2))))))))))
 
 (defun tt-lsb (face glyph)
   "GLYPH's left side bearing in FACE, in font units."
@@ -1266,15 +1816,17 @@ where its instructions are in the face's data and how long; NIL for a composite 
   "GLYPH's contours in FACE hinted by the font's own programs at PPEM pixels to the em: (x y kind) points in pixels,
 y up, each with its unhinted x as a fourth element; a composite glyph's components each hinted and placed (their
 offsets on whole pixels when the glyph asks).  NIL when the glyph is empty, scales a component, the font has no
-programs or they fail (the caller hints another way)."
+programs or they fail (the caller hints another way).  A second value: the scan converter's dropout rule (SCANTYPE)
+when the programs turned dropout control on (SCANCTRL), else NIL (D163)."
   (multiple-value-bind (at length) (tt-glyph-span face glyph)
     (cond ((or (zerop length) (> depth 8)) nil)
-          ((minusp (tt-s16 (tt-face/data face) at)) (tt-hinted-composite face (+ at 10) ppem depth))
+          ((minusp (tt-s16 (tt-face/data face) at)) (tt-hinted-composite face (+ at 10) ppem depth glyph))
           (t (tt-hinted-simple face glyph ppem)))))
 
-(defun tt-hinted-composite (face p ppem depth)
-  "The hinted contours of the composite glyph whose components start at P of FACE's data, or NIL."
-  (let ((data (tt-face/data face)) (scale (/ ppem (float (tt-face/units face)))) (contours '()))
+(defun tt-hinted-composite (face p ppem depth glyph)
+  "The hinted contours of the composite GLYPH whose components start at P of FACE's data, or NIL."
+  (let ((data (tt-face/data face)) (scale (/ ppem (float (tt-face/units face)))) (contours '()) (component 0) (dropout nil))
+    (multiple-value-bind (shift-x shift-y) (tt-component-shifts face glyph p)
     (loop
       (let* ((flags (tt-u16 data p)) (glyph (tt-u16 data (+ p 2))) (q (+ p 4)) (dx 0) (dy 0))
         (if (logtest flags 1)
@@ -1283,9 +1835,13 @@ programs or they fail (the caller hints another way)."
                          dy (let ((v (aref data (1+ q)))) (if (> v 127) (- v 256) v)))
                    (incf q 2)))
         (when (or (not (logtest flags 2)) (logtest flags #xC8)) (return-from tt-hinted-composite nil))
+        (when shift-x (incf dx (aref shift-x component)) (incf dy (aref shift-y component)))
+        (incf component)
         (let* ((x (* dx scale)) (y (* dy scale))
                (x (if (logtest flags 4) (round x) x)) (y (if (logtest flags 4) (round y) y))
-               (component (tt-hinted-contours face glyph ppem (1+ depth))))
+               (component (multiple-value-bind (contours rule) (tt-hinted-contours face glyph ppem (1+ depth))
+                            (setq dropout (or dropout rule))
+                            contours)))
           (unless component (return-from tt-hinted-composite nil))
           (dolist (contour component)
             (push (mapcar (lambda (point)
@@ -1293,8 +1849,8 @@ programs or they fail (the caller hints another way)."
                           contour)
                   contours)))
         (setq p q)
-        (unless (logtest flags #x20) (return))))
-    (reverse contours)))
+        (unless (logtest flags #x20) (return)))))
+    (values (reverse contours) dropout)))
 
 (defun tt-copy-zone (zone)
   "A copy of ZONE."
@@ -1347,7 +1903,9 @@ ClearType GASP_SYMMETRIC_GRIDFIT too; with no gasp table, yes."
                     (tt-run e (tt-face/data face) code-at (+ code-at code-length)))
                   (let next ((c 0) (start 0) (contours '()))
                     (if (>= c (length ends))
-                        (reverse contours)
+                        (values (reverse contours)
+                                (and (tt-exec/scan-control e) (not (member (tt-exec/scan-type e) '(2 6)))
+                                     (tt-exec/scan-type e)))
                         (next (1+ c) (1+ (aref ends c))
                               (cons (loop for k from start to (aref ends c)
                                           collect (list (/ (aref (tt-zone/cur-x zone) k) 64.0) (/ (aref (tt-zone/cur-y zone) k) 64.0)
@@ -1397,8 +1955,9 @@ otherwise, as GDI does; else TT-HINT's, in y."
   (let* ((glyph (tt-glyph-index face code)) (scale (/ em (float (tt-face/units face)))) (slant (if italic? 0.21 0))
          (factor (if (eq mode :subpixel) 3 1))
          (ppem (round em))
-         (hinted (and (eq (tt-face/kind face) :truetype) (= em ppem) (tt-gasp-hint? face ppem mode)
-                      (tt-hinted-contours face glyph ppem)))
+         (hinting (and (eq (tt-face/kind face) :truetype) (= em ppem) (tt-gasp-hint? face ppem mode)
+                       (multiple-value-list (tt-hinted-contours face glyph ppem))))
+         (hinted (first hinting)) (dropout (second hinting))
          (contours (or (and hinted (mapcar (lambda (contour)
                                              (mapcar (lambda (p) (list (if (eq mode :mono) (first p) (fourth p)) (second p) (third p)))
                                                      contour))
@@ -1417,11 +1976,12 @@ otherwise, as GDI does; else TT-HINT's, in y."
                    (top (floor (reduce #'min all :key #'cdr)))
                    (width (+ (max 1 (- (ceiling (reduce #'max all :key #'car) factor) left)) spread))
                    (height (max 1 (- (ceiling (reduce #'max all :key #'cdr)) top)))
-                   (cover (funcall (if (eq mode :mono) #'tt-rasterize-centers #'tt-rasterize)
-                                   (mapcar (lambda (polygon)
-                                             (mapcar (lambda (p) (cons (- (car p) (* factor left)) (- (cdr p) top))) polygon))
-                                           polygons)
-                                   (* factor width) height))
+                   (shifted (mapcar (lambda (polygon)
+                                      (mapcar (lambda (p) (cons (- (car p) (* factor left)) (- (cdr p) top))) polygon))
+                                    polygons))
+                   (cover (if (eq mode :mono)
+                              (tt-rasterize-centers shifted (* factor width) height dropout)
+                              (tt-rasterize shifted (* factor width) height)))
                    (cover (if bold? (w-embolden cover (* factor width) height factor) cover))
                    (width (if bold? (1+ width) width)))
               (case mode
@@ -1523,13 +2083,14 @@ moved right, a pixel every four rows)."
     (make-w-glyph 0 (- ascent) width height (+ (* w scale) (if bold? 1 0)) alpha)))
 
 (defun w-read-font-file (key data)
-  "The TT-FACE of the font file KEY whose bytes are DATA (TrueType, OpenType or a bitmap font), or NIL."
-  (or (tt-read-face key data) (fon-read-face key data)))
+  "The TT-FACEs of the font file KEY whose bytes are DATA (TrueType, OpenType or a bitmap font; a variable font's
+named instances, D163), a list."
+  (or (tt-read-faces key data) (let ((face (fon-read-face key data))) (and face (list face)))))
 
 ;;; ---- the faces a program has
 
 (defvar *w-font-faces* (make-hash-table :test 'equal)
-  "The TrueType faces read, by file key (NIL: not a face DJOS reads), shared by every program (D160).")
+  "The faces read, a list by file key (NIL: no face DJOS reads), shared by every program (D160).")
 (defvar *w-font-files* '()
   "Font files AddFontResourceEx added, DJOS paths, for every program.")
 (defvar *w-font-lock* (make-mutex :name "win32 fonts") "Guards *W-FONT-FACES* and the faces' glyphs.")
@@ -1546,7 +2107,7 @@ when no face of the name itself is there.")
 are there.")
 
 (defun w-font-face-at (key)
-  "The face of the font file KEY, read once."
+  "The faces of the font file KEY, a list, read once."
   (call-with-mutex *w-font-lock*
     (lambda ()
       (multiple-value-bind (face known?) (gethash key *w-font-faces*)
@@ -1559,13 +2120,13 @@ are there.")
   "The faces the current program has: the font files (.ttf, .otf, .fon) of its C:\\Windows\\Fonts and those
 AddFontResourceEx added."
   (let ((directory (multiple-value-bind (key directory?) (w-find-path "C:\\Windows\\Fonts") (and directory? key))))
-    (remove nil (mapcar #'w-font-face-at
+    (mapcan (lambda (key) (copy-list (w-font-face-at key)))
                         (append (and directory
                                      (mapcar (lambda (name) (concatenate 'string directory "/" name))
                                              (remove-if-not (lambda (name) (let ((n (length name)))
                                                                              (and (> n 4) (member (subseq name (- n 4)) '(".ttf" ".otf" ".fon") :test #'string-equal))))
                                                             (w-directory-names directory))))
-                                *w-font-files*)))))
+                                *w-font-files*))))
 
 (defun w-find-face (name weight italic?)
   "The face of the family NAME (or its substitute) nearest WEIGHT and ITALIC?, and whether bold and italic must be
@@ -1776,7 +2337,10 @@ ITALIC, UNDERLINE and STRIKEOUT when not 0."
           (w-put-u32 (+ metrics 12) (max 0 (- height (w-font-form/em form)))) ; tmInternalLeading
           (w-put-u32 (+ metrics 20) (w-font-form/average form))             ; tmAveCharWidth
           (w-put-u32 (+ metrics 24) (w-font-form/widest form))              ; tmMaxCharWidth
-          (w-put-u32 (+ metrics 28) (w-font/weight font))                   ; tmWeight
+          (w-put-u32 (+ metrics 28) (let ((face (w-font-form/face form)))    ; tmWeight: the face's (D163)
+                                      (cond ((or (null face) (w-font-form/strike form)) (w-font/weight font))
+                                            ((w-font-form/bold? form) 700)
+                                            (t (tt-face/weight face)))))
           (w-put-u32 (+ metrics 36) 96) (w-put-u32 (+ metrics 40) 96)       ; tmDigitizedAspectX, Y
           ;; first, last, default and break characters, then italic, underline, struck out, pitch and family, charset
           (let ((at (+ metrics 44)) (step (if wide? 2 1)))
@@ -1836,10 +2400,11 @@ ITALIC, UNDERLINE and STRIKEOUT when not 0."
 
 (define-win32-both w-add-font-resource ("gdi32.dll" ("AddFontResourceA" "AddFontResourceExA") ("AddFontResourceW" "AddFontResourceExW"))
     (path)
-  "Add the font file at the Windows path PATH for every program; the number of fonts added (0: none read)."
-  (let* ((key (w-find-file (w-text-at path wide?))) (face (and key (w-font-face-at key))))
-    (cond ((null face) 0)
-          (t (call-with-mutex *w-font-lock* (lambda () (pushnew key *w-font-files* :test #'string=))) 1))))
+  "Add the font file at the Windows path PATH for every program; the number of fonts added (0: none read; a variable
+font's named instances, D163)."
+  (let* ((key (w-find-file (w-text-at path wide?))) (faces (and key (w-font-face-at key))))
+    (cond ((null faces) 0)
+          (t (call-with-mutex *w-font-lock* (lambda () (pushnew key *w-font-files* :test #'string=))) (length faces)))))
 
 (define-win32-both w-remove-font-resource ("gdi32.dll" ("RemoveFontResourceA" "RemoveFontResourceExA")
                                                       ("RemoveFontResourceW" "RemoveFontResourceExW"))

@@ -1608,19 +1608,21 @@ or lets it go: the window under the point, or the one with the capture, gets the
   (win32-mouse x y :button button :down t)
   (win32-mouse x y :button button :down nil))
 
-(defun win32-key (vk &key (process nil) (alt nil) (shift nil))
+(defun win32-key (vk &key (process nil) (alt nil) (shift nil) (control nil))
   "Presses and lets go the virtual key VK in PROCESS's topmost window (by default the topmost window's); with
 ALT, Alt is held meanwhile (WM_SYSKEYDOWN), which is how a dialog's mnemonics are typed; with SHIFT, Shift goes
-down before and up after (D159)."
+down before and up after (D159), and with CONTROL, Ctrl (D163)."
   (let ((window (if process
                     (find (win32/gui (process/win32 process)) *w-windows* :key #'w-window/gui)
                     (find-if #'w-window/visible *w-windows*))))
     (when window
       (let ((gui (w-window/gui window)))
+        (when control (w-post-input gui (list :key 17 t nil)))
         (when shift (w-post-input gui (list :key 16 t nil)))
         (w-post-input gui (list :key vk t alt))
         (w-post-input gui (list :key vk nil alt))
-        (when shift (w-post-input gui (list :key 16 nil nil))))
+        (when shift (w-post-input gui (list :key 16 nil nil)))
+        (when control (w-post-input gui (list :key 17 nil nil))))
       (w-window/handle window))))
 
 (defun win32-windows ()

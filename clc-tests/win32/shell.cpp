@@ -2,22 +2,27 @@
 // an IDropTarget and an IDataObject of the program's own, ReleaseStgMedium) carrying an ImageList drag image, an
 // animated cursor (shell.ani as an ANICURSOR resource and as a file; DrawIconEx's steps), a class's cursor changed
 // with SetClassLongPtr (GCLP_HCURSOR), GlobalAlloc's memory locked, and list views in icon view laid out down the
-// columns (LVS_ALIGNLEFT) and in groups.  The start-up lines (up to SHOWN) are those Windows printed; DJOS's CLC-QEMU
+// columns (LVS_ALIGNLEFT) and in groups.  D163: the clipboard (text made from text, a registered format, an EDIT
+// control's cut, copy and paste), OLE's clipboard over it, the Shell's drag image helper (CoCreateInstance of
+// CLSID_DragDropHelper) and collapsible list view groups.  The start-up lines (up to SHOWN) are those Windows printed; DJOS's CLC-QEMU
 // test win32-shell (clc/clc-programs-win32.lisp) then drags with the mouse through programs/win32-shell-test.lisp.
 // build.bat makes shell.exe.
 #include <windows.h>
 #include <commctrl.h>
 #include <ole2.h>
+#include <shlobj.h>
 #include <stdio.h>
 
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='amd64' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
-enum { ID_ALIGNED = 70, ID_GROUPED = 71 };
+enum { ID_ALIGNED = 70, ID_GROUPED = 71, ID_KIWI = 72 };
 
 static HWND main_window, target_window, aligned, grouped;
 static HINSTANCE instance;
 static HIMAGELIST drag_images;
 static HCURSOR spinner;
+static HWND kiwi;
+static IDropTargetHelper *shown_helper;
 static int query_count, feedback_count;
 static bool said_over;
 
@@ -62,12 +67,57 @@ struct Data : IDataObject {
         out->ptd = nullptr;
         return E_NOTIMPL;
     }
-    HRESULT STDMETHODCALLTYPE SetData(FORMATETC *, STGMEDIUM *, BOOL) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD, IEnumFORMATETC **) override { return E_NOTIMPL; }
+    // D163: the drag image helper keeps its image in the data object; this one lets it go
+    HRESULT STDMETHODCALLTYPE SetData(FORMATETC *, STGMEDIUM *medium, BOOL release) override {
+        if (release) ReleaseStgMedium(medium);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD direction, IEnumFORMATETC **out) override;
     HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC *, DWORD, IAdviseSink *, DWORD *) override { return OLE_E_ADVISENOTSUPPORTED; }
     HRESULT STDMETHODCALLTYPE DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
     HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA **) override { return OLE_E_ADVISENOTSUPPORTED; }
 };
+
+// D163: Data's formats, for OleSetClipboard: CF_TEXT alone.
+struct Formats : IEnumFORMATETC {
+    LONG refs = 1;
+    int at = 0;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
+        if (iid == IID_IUnknown || iid == IID_IEnumFORMATETC) { *out = this; AddRef(); return S_OK; }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        LONG left = --refs;
+        if (left == 0) delete this;
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE Next(ULONG count, FORMATETC *formats, ULONG *fetched) override {
+        ULONG n = 0;
+        if (count > 0 && at == 0) {
+            formats[0] = {CF_TEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+            at = 1;
+            n = 1;
+        }
+        if (fetched) *fetched = n;
+        return n == count ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Skip(ULONG count) override { at += count; return at <= 1 ? S_OK : S_FALSE; }
+    HRESULT STDMETHODCALLTYPE Reset() override { at = 0; return S_OK; }
+    HRESULT STDMETHODCALLTYPE Clone(IEnumFORMATETC **out) override {
+        Formats *copy = new Formats;
+        copy->at = at;
+        *out = copy;
+        return S_OK;
+    }
+};
+
+HRESULT STDMETHODCALLTYPE Data::EnumFormatEtc(DWORD direction, IEnumFORMATETC **out) {
+    if (direction != DATADIR_GET) return E_NOTIMPL;
+    *out = new Formats;
+    return S_OK;
+}
 
 // The drag's source: Escape cancels, letting the left button go drops; the system's cursors.
 struct Source : IDropSource {
@@ -182,7 +232,21 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         EndPaint(window, &paint);
         return 0;
     }
-    case WM_DESTROY:
+    case WM_RBUTTONDOWN:
+        // D163: the drag image helper's image, shown since start-up, taken away
+        if (shown_helper) {
+            say("HELPER-LEAVE %lx\n", (unsigned long)shown_helper->DragLeave());
+            shown_helper->Release();
+            shown_helper = nullptr;
+        }
+        return 0;
+    case WM_DESTROY: {
+        wchar_t text[32] = {};
+        GetWindowTextW(kiwi, text, 32);
+        say("EDIT-END [%ls]\n", text);
+        say("GROUP-END %d %d\n", (int)SendMessageW(grouped, LVM_GETGROUPSTATE, 1, LVGS_COLLAPSED | LVGS_COLLAPSIBLE),
+            (int)SendMessageW(grouped, LVM_GETGROUPSTATE, 2, LVGS_COLLAPSED | LVGS_COLLAPSIBLE));
+    }
         say("REVOKE %lx\n", (unsigned long)RevokeDragDrop(target_window));
         PostQuitMessage(0);
         return 0;
@@ -209,6 +273,208 @@ static void add_items(HWND view, int count, const int *groups) {
         item.iGroupId = groups ? groups[k] : 0;
         SendMessageW(view, LVM_INSERTITEMW, 0, (LPARAM)&item);
     }
+}
+
+// ---- D163: the clipboard
+
+// The clipboard's text in FORMAT (CF_TEXT or CF_UNICODETEXT), as narrow text, into OUT; the clipboard open.
+static const char *clip_text(UINT format, char *out, int size) {
+    HANDLE handle = GetClipboardData(format);
+    out[0] = 0;
+    if (!handle) return "(none)";
+    void *p = GlobalLock(handle);
+    if (format == CF_UNICODETEXT) WideCharToMultiByte(CP_ACP, 0, (wchar_t *)p, -1, out, size, nullptr, nullptr);
+    else strncpy_s(out, size, (char *)p, _TRUNCATE);
+    GlobalUnlock(handle);
+    return out;
+}
+
+static HGLOBAL global_text(const wchar_t *text) {
+    size_t bytes = (wcslen(text) + 1) * sizeof(wchar_t);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    memcpy(GlobalLock(memory), text, bytes);
+    GlobalUnlock(memory);
+    return memory;
+}
+
+static void clipboard_tests() {
+    char a[64], b[64];
+    // text: CF_UNICODETEXT set, CF_TEXT and the rest made from it
+    DWORD sequence = GetClipboardSequenceNumber();
+    BOOL opened = OpenClipboard(main_window);
+    BOOL emptied = EmptyClipboard();
+    HANDLE set = SetClipboardData(CF_UNICODETEXT, global_text(L"Pear"));
+    say("CLIP-SET %d %d %d %d %d\n", opened, emptied, (int)(set != nullptr), (int)(GetClipboardOwner() == main_window),
+        (int)(GetOpenClipboardWindow() == main_window));
+    CloseClipboard();
+    say("CLIP-CLOSED %d %d %lu %d\n", (int)(GetClipboardData(CF_TEXT) == nullptr), (int)(GetLastError() == ERROR_CLIPBOARD_NOT_OPEN),
+        GetClipboardSequenceNumber() - sequence > 0 ? 1ul : 0ul, (int)(GetOpenClipboardWindow() == nullptr));
+    OpenClipboard(main_window);
+    say("CLIP-TEXT %s %s %d %d %d\n", clip_text(CF_TEXT, a, sizeof a), clip_text(CF_UNICODETEXT, b, sizeof b),
+        IsClipboardFormatAvailable(CF_TEXT), IsClipboardFormatAvailable(CF_OEMTEXT), IsClipboardFormatAvailable(CF_BITMAP));
+    say("CLIP-FORMATS %d", CountClipboardFormats());
+    for (UINT f = EnumClipboardFormats(0); f; f = EnumClipboardFormats(f)) say(" %u", f);
+    say("\n");
+    CloseClipboard();
+    // a registered format
+    UINT mine = RegisterClipboardFormatW(L"DjosShellFormat");
+    UINT again = RegisterClipboardFormatA("djosshellformat");
+    wchar_t name[64] = {};
+    int length = GetClipboardFormatNameW(mine, name, 64);
+    OpenClipboard(main_window);
+    EmptyClipboard();
+    HGLOBAL bytes = GlobalAlloc(GMEM_MOVEABLE, 3);
+    memcpy(GlobalLock(bytes), "xyz", 3);
+    GlobalUnlock(bytes);
+    SetClipboardData(mine, bytes);
+    CloseClipboard();
+    OpenClipboard(nullptr);
+    HANDLE got = GetClipboardData(mine);
+    char *p = got ? (char *)GlobalLock(got) : nullptr;
+    say("CLIP-REGISTERED %d %d %d %ls %c%c%c %d %d\n", (int)(mine >= 0xC000), (int)(again == mine), length, name,
+        p ? p[0] : '-', p ? p[1] : '-', p ? p[2] : '-', IsClipboardFormatAvailable(CF_TEXT), CountClipboardFormats());
+    if (got) GlobalUnlock(got);
+    CloseClipboard();
+    // an EDIT control's cut, copy and paste
+    HWND edit = CreateWindowW(L"EDIT", L"Plum", WS_CHILD | WS_BORDER, 20, 160, 120, 24, main_window, nullptr, instance, nullptr);
+    SendMessageW(edit, EM_SETSEL, 0, -1);
+    SendMessageW(edit, WM_CUT, 0, 0);
+    wchar_t text[32] = {};
+    GetWindowTextW(edit, text, 32);
+    OpenClipboard(main_window);
+    say("EDIT-CUT [%ls] %s\n", text, clip_text(CF_TEXT, a, sizeof a));
+    CloseClipboard();
+    SendMessageW(edit, WM_PASTE, 0, 0);
+    SendMessageW(edit, WM_PASTE, 0, 0);
+    GetWindowTextW(edit, text, 32);
+    say("EDIT-PASTE [%ls]\n", text);
+    OpenClipboard(main_window);
+    EmptyClipboard();
+    // a single-line field takes the first line.  (Windows sometimes prints [] here: its paste could not open the
+    // clipboard, which another program, a clipboard history, had open just then.)
+    SetClipboardData(CF_UNICODETEXT, global_text(L"Fig\r\nDate"));
+    CloseClipboard();
+    SendMessageW(edit, EM_SETSEL, 0, -1);
+    SendMessageW(edit, WM_PASTE, 0, 0);
+    GetWindowTextW(edit, text, 32);
+    say("EDIT-PASTE-LINE [%ls]\n", text);
+    SendMessageW(edit, EM_SETSEL, 0, -1);
+    SendMessageW(edit, WM_CLEAR, 0, 0);
+    GetWindowTextW(edit, text, 32);
+    say("EDIT-CLEAR [%ls]\n", text);
+    DestroyWindow(edit);
+
+    // OLE's clipboard: Data put on it, read back three ways, then flushed
+    HRESULT put = OleSetClipboard(&data);
+    HRESULT current = OleIsCurrentClipboard(&data);
+    OpenClipboard(main_window);
+    say("OLE-CLIP %lx %lx %s %d\n", (unsigned long)put, (unsigned long)current, clip_text(CF_TEXT, a, sizeof a),
+        IsClipboardFormatAvailable(CF_UNICODETEXT));
+    CloseClipboard();
+    IDataObject *object = nullptr;
+    HRESULT gotten = OleGetClipboard(&object);
+    FORMATETC text_format = {CF_TEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium = {};
+    HRESULT read = object ? object->GetData(&text_format, &medium) : E_FAIL;
+    char *q = read == S_OK ? (char *)GlobalLock(medium.hGlobal) : nullptr;
+    say("OLE-GET %lx %lx %s %lx\n", (unsigned long)gotten, (unsigned long)read, q ? q : "-",
+        object ? (unsigned long)object->QueryGetData(&text_format) : 0ul);
+    if (q) GlobalUnlock(medium.hGlobal);
+    if (read == S_OK) ReleaseStgMedium(&medium);
+    if (object) {
+        IEnumFORMATETC *formats = nullptr;
+        bool text_seen = false;
+        if (object->EnumFormatEtc(DATADIR_GET, &formats) == S_OK) {
+            FORMATETC f;
+            ULONG n;
+            while (formats->Next(1, &f, &n) == S_OK) if (f.cfFormat == CF_TEXT) text_seen = true;
+            formats->Release();
+        }
+        say("OLE-ENUM %d\n", (int)text_seen);
+        object->Release();
+    }
+    HRESULT flushed = OleFlushClipboard();
+    OpenClipboard(main_window);
+    say("OLE-FLUSH %lx %lx %s %ld\n", (unsigned long)flushed, (unsigned long)OleIsCurrentClipboard(&data),
+        clip_text(CF_TEXT, a, sizeof a), data.refs);
+    CloseClipboard();
+}
+
+// ---- D163: the Shell's drag image helper
+
+static void helper_tests() {
+    static const GUID nothing = {0x12345678, 0x1234, 0x1234, {1, 2, 3, 4, 5, 6, 7, 8}};
+    IUnknown *none = nullptr;
+    HRESULT absent = CoCreateInstance(nothing, nullptr, CLSCTX_INPROC_SERVER, IID_IUnknown, (void **)&none);
+    IDragSourceHelper *source_helper = nullptr;
+    HRESULT made = CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_IDragSourceHelper,
+                                    (void **)&source_helper);
+    IDropTargetHelper *target_helper = nullptr;
+    HRESULT asked = source_helper ? source_helper->QueryInterface(IID_IDropTargetHelper, (void **)&target_helper) : E_FAIL;
+    say("HELPER %lx %lx %lx %d\n", (unsigned long)absent, (unsigned long)made, (unsigned long)asked, (int)(none == nullptr));
+    if (!source_helper || !target_helper) return;
+    DWORD *bits = new DWORD[24 * 24];
+    for (int k = 0; k < 24 * 24; k++) bits[k] = (k % 24) < 12 ? 0xFFFF8000 : 0xFF00FF00;   // orange, then green (keyed out)
+    SHDRAGIMAGE image = {};
+    image.sizeDragImage = {24, 24};
+    image.ptOffset = {12, 12};
+    image.hbmpDragImage = CreateBitmap(24, 24, 1, 32, bits);
+    image.crColorKey = RGB(0, 255, 0);
+    delete[] bits;
+    HRESULT from_bitmap = source_helper->InitializeFromBitmap(&image, &data);
+    POINT at = {200, 200};
+    HRESULT entered = target_helper->DragEnter(main_window, &data, &at, DROPEFFECT_COPY);
+    at.x = 220;
+    HRESULT over = target_helper->DragOver(&at, DROPEFFECT_COPY);
+    HRESULT hidden = target_helper->Show(FALSE);
+    HRESULT shown = target_helper->Show(TRUE);
+    say("HELPER-DRAG %lx %lx %lx %lx %lx\n", (unsigned long)from_bitmap, (unsigned long)entered, (unsigned long)over,
+        (unsigned long)hidden, (unsigned long)shown);
+    shown_helper = target_helper;                 // shown until a right click (DragLeave)
+    source_helper->Release();
+}
+
+// ---- D163: collapsible groups
+
+static int group_state(int id) { return (int)SendMessageW(grouped, LVM_GETGROUPSTATE, id, LVGS_COLLAPSED | LVGS_COLLAPSIBLE | LVGS_HIDDEN); }
+
+static void set_group_state(int id, UINT state, UINT mask) {
+    LVGROUP group = {};
+    group.cbSize = sizeof group;
+    group.mask = LVGF_STATE;
+    group.state = state;
+    group.stateMask = mask;
+    SendMessageW(grouped, LVM_SETGROUPINFO, id, (LPARAM)&group);
+}
+
+static void group_tests() {
+    RECT far0 = item_rect(grouped, 1);
+    set_group_state(1, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
+    set_group_state(2, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
+    int collapsible = group_state(1);
+    set_group_state(1, LVGS_COLLAPSED, LVGS_COLLAPSED);
+    int collapsed = group_state(1);
+    RECT far1 = item_rect(grouped, 1);
+    LVGROUP info = {};
+    info.cbSize = sizeof info;
+    info.mask = LVGF_STATE;
+    info.stateMask = LVGS_COLLAPSED | LVGS_COLLAPSIBLE;
+    SendMessageW(grouped, LVM_GETGROUPINFO, 1, (LPARAM)&info);
+    say("GROUP-COLLAPSE %d %d %d %u\n", collapsible, collapsed, (int)(far1.top < far0.top), info.state);
+    set_group_state(1, 0, LVGS_COLLAPSED);
+    RECT far2 = item_rect(grouped, 1);
+    say("GROUP-EXPAND %d %d\n", group_state(1), (int)(far2.top == far0.top));
+    LVGROUPMETRICS metrics = {};
+    metrics.cbSize = sizeof metrics;
+    metrics.mask = LVGMF_BORDERSIZE;
+    metrics.Left = 3;
+    metrics.Top = 4;
+    SendMessageW(grouped, LVM_SETGROUPMETRICS, 0, (LPARAM)&metrics);
+    LVGROUPMETRICS back = {};
+    back.cbSize = sizeof back;
+    back.mask = LVGMF_BORDERSIZE;
+    SendMessageW(grouped, LVM_GETGROUPMETRICS, 0, (LPARAM)&back);
+    say("GROUP-METRICS %u %u\n", back.Left, back.Top);
 }
 
 static unsigned color_at(HDC dc, int x, int y) {
@@ -329,6 +595,12 @@ int WINAPI wWinMain(HINSTANCE instance_, HINSTANCE, PWSTR, int) {
     RECT g0 = item_rect(grouped, 0), g1 = item_rect(grouped, 1), g2 = item_rect(grouped, 2);
     say("ICONGROUPS %d %d %d %d\n", (int)(g2.top == g0.top && g2.left > g0.left), (int)(g1.top > g0.bottom),
         (int)(g1.left == g0.left), (int)(g0.top > 8));
+
+    clipboard_tests();
+    kiwi = CreateWindowW(L"EDIT", L"Kiwi", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 20, 160, 120, 24, main_window,
+                         (HMENU)ID_KIWI, instance, nullptr);
+    helper_tests();
+    group_tests();
 
     ShowWindow(main_window, SW_SHOW);
     UpdateWindow(main_window);

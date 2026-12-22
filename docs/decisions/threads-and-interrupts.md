@@ -3406,4 +3406,105 @@ cursors did not load, and a class's cursor could not be changed.
 - Groups in list view's arrangements other than rows (LVM_SETGROUPMETRICS, collapsible groups).
 - TrueType's instructions for CFF2 or variable fonts (gvar and the rest).
 
+(D163 did all of these.)
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D163. The clipboard and OLE's; the Shell's drag image helper; collapsible list view groups; variable fonts and CFF2 (D162)
+
+**Problem.** D162 left three things undone. Programs could not copy and paste: user32 had no clipboard, an EDIT
+control no WM_COPY or WM_PASTE, and ole32 no OleSetClipboard. The Shell's drag image helper (IDragSourceHelper,
+IDropTargetHelper), which Explorer-style programs use to show what they drag, needs CoCreateInstance. List view
+groups could not collapse. And variable fonts (gvar, HVAR, avar, cvar) and CFF2 outlines did not load, so a program
+that ships one, or the Windows 11 faces that are variable, fell back to the substitutes.
+
+**Decision.**
+- *The clipboard* (win32-images.lisp, "the clipboard (D163)"):
+  - One `w-clipboard` for every Win32 program (`*w-clipboard*`, under `*w-clipboard-lock*`). It keeps each
+    format's bytes in Lisp, since each program has its own address space. SetClipboardData copies an HGLOBAL's
+    bytes (GlobalAlloc's size, else its block's), and CloseClipboard frees the handles it was given.
+    GetClipboardData makes the reader its own HGLOBAL, made again only when the clipboard has changed (its
+    sequence number). CF_BITMAP keeps the `w-bitmap`.
+  - CF_TEXT, CF_OEMTEXT and CF_UNICODETEXT are made from one another, and CF_LOCALE comes beside them. The order
+    of EnumClipboardFormats is Windows' (13 16 1 7 after CF_UNICODETEXT).
+  - Also: OpenClipboard (refused while another running program has it), EmptyClipboard (the owner),
+    IsClipboardFormatAvailable, CountClipboardFormats, GetClipboardOwner, GetOpenClipboardWindow,
+    GetClipboardSequenceNumber, AddClipboardFormatListener and RemoveClipboardFormatListener (WM_CLIPBOARDUPDATE
+    posted at the close after a change).
+  - RegisterClipboardFormat and RegisterWindowMessage share one table of names from #xC000 (`w-atom`), as
+    Windows' global atoms do. GetClipboardFormatName reads it.
+  - GetClipboardData without the clipboard open returns NULL and leaves the last error alone, as Windows 11 does.
+  - An EDIT control has WM_COPY, WM_CUT, WM_PASTE and WM_CLEAR (`w-edit-copy`, `w-edit-paste`, `w-edit-clear`),
+    and Ctrl+A, Ctrl+C, Ctrl+X and Ctrl+V. A password field does not copy, and a single-line field pastes the
+    first line. `win32-key` has `:control`.
+- *OLE's clipboard:*
+  - OleSetClipboard asks the program's IDataObject for its formats (EnumFormatEtc) and the bytes of each in an
+    HGLOBAL (GetData) at once, so every program can read them at once. It keeps the object (AddRef) for
+    OleIsCurrentClipboard until OleFlushClipboard, or until the clipboard changes.
+  - OleGetClipboard gives an IDataObject of DJOS's own, which reads the clipboard when it is asked. Its
+    EnumFormatEtc gives an IEnumFORMATETC of DJOS's own.
+  - DJOS's own COM objects (`w-com`: a kind, an address in the program's heap, a count) have vtables of system
+    functions (`+w-com-methods+`, `Djos...` names found by `w-function-address`). They are kept by address in the
+    new `win32/com-objects` table, and QueryInterface answers from `+w-com-interfaces+` (`w-guid` reads an IID).
+- *The drag image helper:*
+  - CoCreateInstance knows one class, CLSID_DragDropHelper. Its object has two vtable pointers, IDragSourceHelper
+    at +0 and IDropTargetHelper at +8. Any other class gives REGDB_E_CLASSNOTREG. Also CoTaskMemAlloc and
+    CoTaskMemFree.
+  - InitializeFromBitmap makes a drag image from the SHDRAGIMAGE's bitmap: its color key's pixels clear, else
+    the bitmap's own alpha. It keeps the image by data object, and the bitmap becomes the system's.
+  - InitializeFromWindow takes a list view's first selected item as LVM_CREATEDRAGIMAGE draws it. Any other
+    window is sent the registered message ShellGetDragImage.
+  - The target's DragEnter, DragOver, DragLeave, Drop and Show draw the data object's image with
+    `set-canvas-drag` at `+w-drag-opacity+`.
+  - Windows' InitializeFromBitmap stores the image in the data object through SetData. DJOS keeps it itself, so
+    a data object without SetData works too.
+- *Collapsible groups* (win32-common.lisp):
+  - The list view keeps the groups' LVGS_ states (`w-listview/group-states`), set and read by LVGF_STATE in
+    LVM_INSERTGROUP, LVM_SETGROUPINFO and LVM_GETGROUPINFO, and by LVM_GETGROUPSTATE.
+  - A collapsed group shows only its header and a hidden one nothing, in report view (`w-listview-lines`) and in
+    the icon views (`w-listview-group-layout`).
+  - A collapsible group's header has a chevron, and a click on the header opens or closes the group
+    (`w-listview-group-at`).
+  - LVM_SETGROUPMETRICS and LVM_GETGROUPMETRICS keep the ten fields by LVGMF_ mask. Like comctl32 6, DJOS draws
+    nothing with them.
+- *Variable fonts and CFF2* (win32-fonts.lisp, "font variations (D163)"):
+  - `tt-read-faces` makes a face of every named instance in fvar, as GDI lists them. The family is the
+    typographic family (name 16, else 1) plus the instance's name without Regular, Bold, Italic or Oblique, and
+    the weight is the instance's. AddFontResource returns how many faces it added (74 for Inconsolata's variable
+    font).
+  - A face's coordinates are normalized through avar (`tt-normalize`). gvar's tuples (shared and private, with
+    intermediate regions, packed points and deltas, and the deltas of untouched points inferred per contour)
+    move a simple glyph's points (`tt-vary-points`) and a composite's component offsets
+    (`tt-component-shifts`).
+  - Advances come from HVAR, else from gvar's phantom points (`tt-advance-delta`). cvar varies the control value
+    table before the prep (`tt-size-exec`).
+  - CFF2 (`cff2-read`) has 32-bit INDEX counts, format 4 FDSelect, blend and vsindex in charstrings and in the
+    Private dictionary, and item variation stores (`tt-region-scalars`, `tt-item-delta`).
+  - The interpreter has GETVARIATION, GETINFO's "font varies" bit, and SCANCTRL and SCANTYPE. Text without
+    antialiasing applies the font's dropout control (`tt-rasterize-centers`): rules 1, 2, 4 and 5, with stubs
+    left out under rules 1 and 5. D162's static Inconsolata lines still match Windows'.
+
+**Alternatives.**
+- *Delayed rendering for OleSetClipboard* (Windows' way: WM_RENDERFORMAT to OLE's clipboard window). A program's
+  data object is code in its own address space, which another program cannot call, and DJOS has no message
+  between processes. Rendering every HGLOBAL format at once gives the same bytes. TYMED_ISTREAM, TYMED_ISTORAGE
+  and TYMED_GDI are not rendered.
+- *The drag helper's image in the data object* (SetData of "DragImageBits", as Windows does). Every data object
+  would need SetData, and the image would be rendered into the program's memory for nobody. Keeping it by data
+  object is enough within one program.
+- *Instancing variable fonts by their default only.* Programs choose a weight or width by face name (the
+  "Inconsolata Condensed Bold" instance), so every named instance is a face, as in GDI.
+
+**Not yet.**
+- Delayed rendering (SetClipboardData with NULL, WM_RENDERFORMAT), clipboard viewers (SetClipboardViewer), and
+  formats in media other than HGLOBAL and GDI.
+- A drag image that moves between programs. The helper's image belongs to the data object of the program that
+  made it.
+- MVAR, the variations of the font-wide metrics: ascent, descent and the underline. A variable face's
+  TEXTMETRIC is its default's.
+- Text without antialiasing in variable fonts does not yet match Windows' pixels everywhere: 24 of 45 cases of
+  Inconsolata's and Source Code's variable fonts differ by a pixel, some at the default instance too (an IUP
+  shift of the n's baseline at 20 pixels, the stems of ExtraLight). The outlines and advances match GDI's
+  unhinted ones exactly. cvar and GETVARIATION are implemented but no font tested uses them.
+
 **Result.** See validation-os-and-devices.md, 2026-12-21.
