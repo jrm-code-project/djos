@@ -17,4 +17,6 @@ cl /nologo /EHs /std:c++20 /O2 /MT /Brepro fonts.cpp /Fefonts.exe /link /Brepro 
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro views.cpp /Feviews.exe /link /Brepro /MANIFEST:EMBED /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib comctl32.lib
 rc /nologo explorer.rc
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro explorer.cpp explorer.res /Feexplorer.exe /link /Brepro /MANIFEST:EMBED /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib comctl32.lib
+rc /nologo shell.rc
+cl /nologo /EHs /std:c++20 /O2 /MT /Brepro shell.cpp shell.res /Feshell.exe /link /Brepro /MANIFEST:EMBED /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib comctl32.lib ole32.lib
 del *.obj *.exp *.lib *.res

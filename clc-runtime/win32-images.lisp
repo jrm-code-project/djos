@@ -20,6 +20,28 @@ opacities (an octet vector, one byte each); a cursor's HOTSPOT, (x . y), NIL for
   (width 0 :read-only t) (height 0 :read-only t) (pixels nil :read-only t) (alpha nil :read-only t)
   (hotspot nil :read-only t))
 
+(defstruct (w-ani-cursor (:conc-name w-ani-cursor/) (:predicate w-ani-cursor?)
+                         (:constructor make-w-ani-cursor (frames steps)) (:copier nil))
+  "An animated cursor (D162, a .ani file's): its FRAMES (cursors, W-ICONs) and STEPS, a vector of (frame . jiffies),
+a jiffy a sixtieth of a second; SHOWN is the frame the pointer shows of it."
+  (frames #() :read-only t) (steps #() :read-only t) (shown nil))
+
+(defun w-ani-cursor-step (cursor)
+  "The step of the animated CURSOR showing now, by the clock."
+  (let* ((steps (w-ani-cursor/steps cursor))
+         (total (reduce #'+ steps :key #'cdr))
+         (jiffy (mod (floor (* (get-internal-real-time) 60) internal-time-units-per-second) (max 1 total))))
+    (or (position-if (lambda (step) (minusp (decf jiffy (cdr step)))) steps) 0)))
+
+(defun w-icon-frame (object &optional step)
+  "The icon OBJECT shows: itself, an animated cursor's frame of STEP (by default the step showing now); else NIL."
+  (cond ((w-icon? object) object)
+        ((w-ani-cursor? object)
+         (let ((steps (w-ani-cursor/steps object)))
+           (aref (w-ani-cursor/frames object)
+                 (car (aref steps (if step (mod step (length steps)) (w-ani-cursor-step object)))))))
+        (t nil)))
+
 (defun w-new-octets (count &optional (value 0))
   "A new octet vector of COUNT bytes, VALUE each."
   (let ((v (%make-octets count))) (dotimes (k count v) (%octet-set v k value))))
@@ -242,15 +264,16 @@ a monochrome icon's mask alone, its upper half the AND mask and its lower the XO
 
 (define-win32 w-draw-icon ("user32.dll" "DrawIcon") (dc (x :int) (y :int) icon)
   "Draw ICON on DC at X, Y."
-  (let ((target (w-dc-of dc)) (object (w-object icon)))
-    (if (and target (w-icon? object)) (progn (w-draw-icon-on target object x y) 1) 0)))
+  (let ((target (w-dc-of dc)) (object (w-icon-frame (w-object icon))))
+    (if (and target object) (progn (w-draw-icon-on target object x y) 1) 0)))
 
 (define-win32 w-draw-icon-ex ("user32.dll" "DrawIconEx")
-    (dc (x :int) (y :int) icon (width :int) (height :int) nil brush (flags :uint))
+    (dc (x :int) (y :int) icon (width :int) (height :int) (step :uint) brush (flags :uint))
   "Draw ICON on DC at X, Y, WIDTH by HEIGHT (0: its own size, or the system's with DI_DEFAULTSIZE 8), over a
-rectangle filled with BRUSH when it is not 0; DI_MASK (1) alone draws the mask, black where the icon is."
-  (let ((target (w-dc-of dc)) (object (w-object icon)))
-    (if (and target (w-icon? object))
+rectangle filled with BRUSH when it is not 0; DI_MASK (1) alone draws the mask, black where the icon is.  An
+animated cursor's frame is that of STEP (D162)."
+  (let ((target (w-dc-of dc)) (object (w-icon-frame (w-object icon) step)))
+    (if (and target object)
         (let* ((default (logtest flags 8))
                (shown (w-icon-sized object (if (zerop width) (if default 32 0) width) (if (zerop height) (if default 32 0) height))))
           (unless (zerop brush)
@@ -264,7 +287,7 @@ rectangle filled with BRUSH when it is not 0; DI_MASK (1) alone draws the mask, 
 (define-win32 w-destroy-icon ("user32.dll" "DestroyIcon" "DestroyCursor") (icon)
   "Free ICON (a system cursor stays)."
   (let ((gui (current-w-gui)))
-    (when (and (w-icon? (w-object icon))
+    (when (and (w-icon-frame (w-object icon))
                (not (let ((stock? nil))
                       (maphash (lambda (id handle) (declare (ignore id)) (when (= handle icon) (setq stock? t)))
                                (w-gui/stock-cursors gui))
@@ -279,9 +302,12 @@ rectangle filled with BRUSH when it is not 0; DI_MASK (1) alone draws the mask, 
                 "  X.X  " "  X.X  " "  X.X  " "  X.X  " "  X.X  " "  X.X  " "  X.X  " "XXX XXX"))
     (32515 7 7 ("      X      " "      X      " "      X      " "      X      " "      X      " "      X      "
                 "XXXXXX XXXXXX" "      X      " "      X      " "      X      " "      X      " "      X      "
-                "      X      ")))
-  "The system cursors that are not the arrow, (IDC_ hotspot-x hotspot-y rows) each: IDC_IBEAM and IDC_CROSS; X
-black, . white.")
+                "      X      "))
+    (32648 7 7 ("     .....     " "   ..XXXXX..   " "  ..XXXXXXX..  " " ..XXX   XXX.. " " .XXXX.    XX. "
+                ".XXXXXX.   XXX." ".XX .XXX.   XX." ".XX  .XXX.  XX." ".XX   .XXX. XX." ".XXX   .XXXXXX."
+                " .XX    .XXXX. " " ..XXX   XXX.. " "  ..XXXXXXX..  " "   ..XXXXX..   " "     .....     ")))
+  "The system cursors that are not the arrow, (IDC_ hotspot-x hotspot-y rows) each: IDC_IBEAM, IDC_CROSS and IDC_NO
+(D162: OLE dragging where nothing takes the drop); X black, . white.")
 
 (defun w-pattern-cursor (rows hx hy)
   "A cursor from ROWS of characters (X black, . white, else clear) whose hotspot is HX, HY."
@@ -311,8 +337,15 @@ as Windows' are shared: the arrow for those without a shape of their own (+W-CUR
   (make-w-icon (w-icon/width icon) (w-icon/height icon) (w-icon/pixels icon) (w-icon/alpha icon) (cons hx hy)))
 
 (defun w-resource-cursor (module name width)
-  "The cursor of MODULE's cursor resource NAME (RT_GROUP_CURSOR, its images RT_CURSOR: a hotspot, then an icon
-image) nearest WIDTH pixels wide, or NIL."
+  "The cursor of MODULE's cursor resource NAME nearest WIDTH pixels wide, or NIL: an animated one (D162,
+RT_ANICURSOR, a .ani file), else RT_GROUP_CURSOR's, its images RT_CURSOR (a hotspot, then an icon image)."
+  (multiple-value-bind (rva size) (w-resource module 21 name)
+    (if rva
+        (w-ani-cursor (subseq (w-module/image module) rva (+ rva size)) width)
+        (w-group-cursor module name width))))
+
+(defun w-group-cursor (module name width)
+  "The cursor of MODULE's RT_GROUP_CURSOR resource NAME nearest WIDTH pixels wide, or NIL."
   (multiple-value-bind (rva size) (w-resource module 12 name)
     (declare (ignore size))
     (when rva
@@ -324,7 +357,55 @@ image) nearest WIDTH pixels wide, or NIL."
             (let ((icon (and at (> length 4) (w-decode-icon image (+ at 4) (- length 4)))))
               (when icon (return (w-cursor-of icon (u16 image at) (u16 image (+ at 2))))))))))))
 
+(defun w-fourcc (octets at)
+  "The four characters at AT of OCTETS, a RIFF chunk's ID."
+  (map 'string #'code-char (subseq octets at (+ at 4))))
+
+(defun w-ani-cursor (octets width)
+  "The animated cursor of the .ani file OCTETS (D162: RIFF ACON; its anih header, rate and seq chunks and LIST fram
+of icon chunks, each a .cur or .ico file), frames nearest WIDTH pixels wide; NIL when it is none."
+  (let ((length (w-octet-count octets)) (frames '()) (rates nil) (sequence nil) (header nil))
+    (when (and (>= length 12) (string= (w-fourcc octets 0) "RIFF") (string= (w-fourcc octets 8) "ACON"))
+      (flet ((chunks (from to receiver)
+               (do ((at from (+ at 8 (* 2 (ceiling (little-endian-u32 octets (+ at 4)) 2)))))
+                   ((> (+ at 8) to))
+                 (let ((size (little-endian-u32 octets (+ at 4))))
+                   (when (<= (+ at 8 size) to) (funcall receiver (w-fourcc octets at) (+ at 8) size)))))
+             (u32s (at size) (coerce (loop for k below (floor size 4) collect (little-endian-u32 octets (+ at (* 4 k)))) 'vector)))
+        (chunks 12 (min length (+ 8 (little-endian-u32 octets 4)))
+                (lambda (id at size)
+                  (cond ((and (string= id "anih") (>= size 36))
+                         (setq header (list (little-endian-u32 octets (+ at 4)) (little-endian-u32 octets (+ at 8))
+                                            (little-endian-u32 octets (+ at 28)))))
+                        ((string= id "rate") (setq rates (u32s at size)))
+                        ((string= id "seq ") (setq sequence (u32s at size)))
+                        ((and (string= id "LIST") (>= size 4) (string= (w-fourcc octets at) "fram"))
+                         (chunks (+ at 4) (+ at size)
+                                 (lambda (id at size)
+                                   (when (string= id "icon")
+                                     (let ((file (subseq octets at (+ at size))))
+                                       (push (or (w-file-cursor file width)
+                                                 (let ((icon (w-file-icon file width width))) (and icon (w-cursor-of icon 0 0))))
+                                             frames)))))))))
+        (let ((frames (coerce (reverse frames) 'vector)))
+          (when (and header (plusp (length frames)) (every #'identity frames))
+            (destructuring-bind (count steps rate) header
+              (declare (ignore count))
+              (let ((steps (max 1 (if sequence (length sequence) (if (plusp steps) steps (length frames))))))
+                (make-w-ani-cursor
+                 frames
+                 (coerce (loop for k below steps
+                               collect (cons (min (1- (length frames)) (if (and sequence (< k (length sequence))) (aref sequence k) (mod k (length frames))))
+                                             (max 1 (if (and rates (< k (length rates))) (aref rates k) (if (plusp rate) rate 10)))))
+                         'vector))))))))))
+
 (defun w-file-cursor (octets width)
+  "The cursor of the .cur file OCTETS nearest WIDTH pixels wide, or NIL; a .ani file's animated cursor (D162)."
+  (if (and (>= (w-octet-count octets) 12) (string= (w-fourcc octets 0) "RIFF"))
+      (w-ani-cursor octets width)
+      (w-still-cursor octets width)))
+
+(defun w-still-cursor (octets width)
   "The cursor of the .cur file OCTETS nearest WIDTH pixels wide, or NIL."
   (when (and (> (w-octet-count octets) 6) (= (u16 octets 2) 2))
     (let ((entries (loop for k below (u16 octets 4)
@@ -346,7 +427,7 @@ image) nearest WIDTH pixels wide, or NIL."
           (if cursor (w-new-handle cursor) (w-fail 1813 0))))))         ; ERROR_RESOURCE_TYPE_NOT_FOUND
 
 (define-win32-both w-load-cursor-from-file ("user32.dll" ("LoadCursorFromFileA") ("LoadCursorFromFileW")) (path)
-  "The cursor of the .cur file at the Windows path PATH, or 0."
+  "The cursor of the .cur or .ani file at the Windows path PATH, or 0."
   (let* ((key (w-find-file (w-text-at path wide?))) (octets (and key (w-file-octets key)))
          (cursor (and octets (w-file-cursor octets 32))))
     (if cursor (w-new-handle cursor) (w-fail 2 0))))
@@ -369,7 +450,8 @@ image) nearest WIDTH pixels wide, or NIL."
 
 (defun w-cursor-image (gui)
   "What the pointer looks like for GUI's cursor, as graphics.lisp's CURSOR-IMAGE: :NONE when hidden or none."
-  (let ((cursor (w-object (w-gui/cursor gui))))
+  (let* ((object (w-object (w-gui/cursor gui))) (cursor (w-icon-frame object)))
+    (when (w-ani-cursor? object) (setf (w-ani-cursor/shown object) cursor))
     (cond ((or (minusp (w-gui/cursor-count gui)) (zerop (w-gui/cursor gui))) :none)
           ((w-icon? cursor)
            (let ((hotspot (or (w-icon/hotspot cursor) (cons (floor (w-icon/width cursor) 2) (floor (w-icon/height cursor) 2)))))
@@ -381,6 +463,13 @@ image) nearest WIDTH pixels wide, or NIL."
   "Make CURSOR (a handle, 0 none) GUI's and the pointer's."
   (setf (w-gui/cursor gui) cursor)
   (set-canvas-cursor-image (w-screen) (w-cursor-image gui)))
+
+(defun w-animate-cursor (gui)
+  "Show the next frame of GUI's cursor when it is an animated one whose frame has changed (D162: from the message
+polls)."
+  (let ((object (w-object (w-gui/cursor gui))))
+    (when (and (w-ani-cursor? object) (not (eq (w-icon-frame object) (w-ani-cursor/shown object))))
+      (w-show-gui-cursor gui (w-gui/cursor gui)))))
 
 (define-win32 w-set-cursor ("user32.dll" "SetCursor") (cursor)
   "Make CURSOR (0: none) the pointer's; the one before."
@@ -425,13 +514,13 @@ image) nearest WIDTH pixels wide, or NIL."
 
 (define-win32 w-copy-icon ("user32.dll" "CopyIcon" "CopyCursor") (icon)
   "A new handle of the icon or cursor ICON, or 0."
-  (let ((object (w-object icon))) (if (w-icon? object) (w-new-handle object) (w-fail 6 0))))
+  (let ((object (w-object icon))) (if (w-icon-frame object) (w-new-handle object) (w-fail 6 0))))
 
 (define-win32 w-get-icon-info ("user32.dll" "GetIconInfo") (icon info)
   "The ICONINFO of the icon or cursor ICON at INFO: whether it is an icon, its hotspot (an icon's middle), and new
-mask (white where clear) and color bitmaps."
-  (let ((object (w-object icon)))
-    (if (not (w-icon? object))
+mask (white where clear) and color bitmaps; an animated cursor's frame showing now (D162)."
+  (let ((object (w-icon-frame (w-object icon))))
+    (if (not object)
         (w-fail 1402 0)                                                     ; ERROR_INVALID_CURSOR_HANDLE
         (let* ((width (w-icon/width object)) (height (w-icon/height object))
                (hotspot (or (w-icon/hotspot object) (cons (floor width 2) (floor height 2))))
@@ -462,7 +551,59 @@ I-beam) becomes the program's, over a frame the arrow.  TRUE."
           (unless (zerop cursor) (w-show-gui-cursor gui cursor))
           1))))
 
+;;; ---- a class's values (D162: GetClassLongPtr, SetClassLongPtr)
+
+(defun w-class-value (hwnd index)
+  "The value at INDEX of the class of the window or control HWND: GCLP_HCURSOR (-12), GCLP_HBRBACKGROUND (-10),
+GCLP_WNDPROC (-24), GCLP_HMODULE (-16), GCW_ATOM (-32), GCLP_MENUNAME (-8; a resource number only); a control's
+class gives the arrow (an EDIT the I-beam) and the built-in procedure; else 0."
+  (let ((window (lookup-w-window hwnd)) (control (w-control-of hwnd)))
+    (cond ((and window (w-class? (w-window/class window)))
+           (let ((class (w-window/class window)))
+             (case index
+               (-12 (w-class/cursor class))
+               (-10 (or (w-class/brush class) 0))
+               (-24 (let ((procedure (w-class/procedure class))) (if (integerp procedure) procedure (w-class-procedure-address))))
+               (-16 (or (w-class/instance class) 0))
+               (-32 (w-class/atom class))
+               (-8 (let ((menu (w-class/menu class))) (if (integerp menu) menu 0)))
+               (t 0))))
+          (control
+           (case index
+             (-12 (w-stock-cursor-handle (if (eq (w-control/kind control) :edit) 32513 32512)))
+             (-24 (w-class-procedure-address))
+             (t 0)))
+          (t (w-fail 1400) 0))))
+
+(defun w-set-class-value (hwnd index value)
+  "Put VALUE at INDEX of the class of the window HWND: its cursor (GCLP_HCURSOR) or background brush
+(GCLP_HBRBACKGROUND); other values stay as they are.  The value before."
+  (let* ((old (w-class-value hwnd index)) (window (lookup-w-window hwnd))
+         (class (and window (w-window/class window))))
+    (when (w-class? class)
+      (case index
+        (-12 (setf (w-class/cursor class) value))
+        (-10 (setf (w-class/brush class) value))))
+    old))
+
+(define-win32 w-get-class-long-ptr ("user32.dll" "GetClassLongPtrW" "GetClassLongPtrA") (hwnd (index :int))
+  "A value of a window's class (W-CLASS-VALUE)."
+  (ldb (byte 64 0) (w-class-value hwnd index)))
+(define-win32 w-get-class-long ("user32.dll" "GetClassLongW" "GetClassLongA") (hwnd (index :int))
+  "A value of a window's class, 32 bits of it."
+  (ldb (byte 32 0) (w-class-value hwnd index)))
+(define-win32 w-set-class-long-ptr ("user32.dll" "SetClassLongPtrW" "SetClassLongPtrA") (hwnd (index :int) value)
+  "Change a value of a window's class (W-SET-CLASS-VALUE); the value before."
+  (ldb (byte 64 0) (w-set-class-value hwnd index value)))
+(define-win32 w-set-class-long ("user32.dll" "SetClassLongW" "SetClassLongA") (hwnd (index :int) (value :uint))
+  "Change a value of a window's class, 32 bits of it; the value before, 32 bits of it."
+  (ldb (byte 32 0) (w-set-class-value hwnd index value)))
+
 ;;; ---- dragging an image (D161: ImageList_BeginDrag and the rest)
+
+(defparameter +w-drag-opacity+ 176
+  "How opaque a dragged image is drawn (D162: translucent, as the Shell draws its drag images, so what is under it
+shows through), of 255.")
 
 (defvar *w-image-drag* nil
   "The image being dragged: (image hotspot-x hotspot-y window-handle x y shown?), the image as graphics.lisp's
@@ -475,7 +616,7 @@ DRAW-OVERLAY takes it, X and Y from the window's corner; NIL when none.")
       (declare (ignore hx hy))
       (let ((window (and handle (lookup-w-window handle))))
         (if (and drag shown? window image)
-            (set-canvas-drag (w-screen) (+ (w-window/x window) x) (+ (w-window/y window) y) image)
+            (set-canvas-drag (w-screen) (+ (w-window/x window) x) (+ (w-window/y window) y) image +w-drag-opacity+)
             (when *w-screen* (set-canvas-drag *w-screen* 0 0 nil)))))))
 
 (define-win32 w-image-list-begin-drag ("comctl32.dll" "ImageList_BeginDrag") (handle (k :int) (hx :int) (hy :int))
@@ -934,3 +1075,158 @@ list's)."
           (unwind-protect (if (w-image-list-draw-on target handle k x y style) 1 0)
             (setf (w-image-list/background list) saved)))
         0)))
+
+;;; ---- OLE drag and drop (D162: ole32's DoDragDrop, RegisterDragDrop)
+
+(define-win32 w-ole-initialize ("ole32.dll" "OleInitialize" "CoInitialize") (nil)
+  "Ready COM and OLE on this thread: S_OK, there being nothing to ready." 0)
+(define-win32 w-co-initialize-ex ("ole32.dll" "CoInitializeEx") (nil nil)
+  "Ready COM on this thread: S_OK." 0)
+(define-win32 w-ole-uninitialize ("ole32.dll" "OleUninitialize" "CoUninitialize") ()
+  "The end of OLE or COM on this thread: nothing to do." 0)
+
+(defun w-call-words (address words)
+  "From the program's Lisp thread: call the program's function at ADDRESS with the argument WORDS, any after the
+fourth on the stack (Microsoft's convention); its result."
+  (destructuring-bind (&optional (a 0) (b 0) (c 0) (d 0) &rest more) words
+    (if (endp more)
+        (%w-call-back address a b c d)
+        ;; CALLBACK-ENTRY takes #x28 for the shadow space: the fifth argument is at its end (as win32-library.lisp)
+        (let ((rsp (- (first (first *w-invokes*)) (* 16 (1+ (ceiling (length more) 2))))))
+          (let next ((rest more) (at (- rsp 8)))
+            (unless (endp rest)
+              (w-put-u64 at (ldb (byte 64 0) (first rest)))
+              (next (rest rest) (+ at 8))))
+          (%w-call-back address a b c d nil rsp)))))
+
+(defun w-com-call (object slot &rest arguments)
+  "Call method SLOT of the program's COM OBJECT (its vtable's SLOTth entry) with ARGUMENTS; the HRESULT, 32 bits."
+  (ldb (byte 32 0) (w-call-words (w-u64 (+ (w-u64 object) (* 8 slot))) (cons object arguments))))
+
+(defvar *w-drop-targets* '()
+  "The windows RegisterDragDrop registered, (handle . IDropTarget) each, for every program (window handles being
+the system's).")
+
+(defun w-drop-target-at (x y)
+  "The window under the screen point X, Y that takes drops, or one of its ancestors that does: (handle . target),
+or NIL."
+  (let next ((window (w-window-at x y)))
+    (cond ((null window) nil)
+          ((assoc (w-window/handle window) *w-drop-targets*))
+          (t (next (w-window/parent window))))))
+
+(define-win32 w-register-drag-drop ("ole32.dll" :callback "RegisterDragDrop") (hwnd target)
+  "Make the IDropTarget TARGET the window HWND's (AddRef'd): S_OK, DRAGDROP_E_ALREADYREGISTERED, or
+DRAGDROP_E_INVALIDHWND."
+  (cond ((null (lookup-w-window hwnd)) #x80040102)
+        ((assoc hwnd *w-drop-targets*) #x80040101)
+        ((zerop target) #x80070057)                                             ; E_INVALIDARG
+        (t (w-com-call target 1)                                                ; AddRef
+           ;; those of windows gone are forgotten
+           (setf *w-drop-targets* (cons (cons hwnd target)
+                                        (remove-if-not (lambda (entry) (lookup-w-window (car entry))) *w-drop-targets*)))
+           0)))
+
+(define-win32 w-revoke-drag-drop ("ole32.dll" :callback "RevokeDragDrop") (hwnd)
+  "Take back the window HWND's drop target (Release'd): S_OK, or DRAGDROP_E_NOTREGISTERED."
+  (let ((entry (assoc hwnd *w-drop-targets*)))
+    (if (null entry)
+        #x80040100
+        (progn (setf *w-drop-targets* (remove entry *w-drop-targets*))
+               (w-com-call (cdr entry) 2)                                       ; Release
+               0))))
+
+(defun w-drag-key-state (gui buttons)
+  "The MK_ bits of a drag's key state: the mouse BUTTONS, Shift (MK_SHIFT 4) and Ctrl (MK_CONTROL 8) from GUI's keys."
+  (logior (logand buttons #x13) (if (member 16 (w-gui/keys gui)) 4 0) (if (member 17 (w-gui/keys gui)) 8 0)))
+
+(defun w-drag-paint (gui)
+  "Paint GUI's windows that wait for it, as a modal loop does."
+  (dolist (window (reverse *w-windows*))
+    (when (and (eq (w-window/gui window) gui) (w-window/invalid window) (w-shown? window))
+      (w-send window #xF 0 0)
+      (setf (w-window/invalid window) nil (w-window/erase window) nil))))
+
+(define-win32 w-do-drag-drop ("ole32.dll" :callback "DoDragDrop") (data source (allowed :uint) effect-address)
+  "OLE's drag and drop: until the IDropSource SOURCE says to drop or to cancel (QueryContinueDrag, asked at each
+mouse move, button and key), the IDropTarget of the window under the mouse hears of the IDataObject DATA (DragEnter,
+DragOver, DragLeave and, at the drop, Drop), its effect limited to ALLOWED; SOURCE gives the feedback
+(GiveFeedback; DRAGDROP_S_USEDEFAULTCURSORS: the arrow, or IDC_NO where nothing takes it).  The effect at
+EFFECT-ADDRESS; DRAGDROP_S_DROP or DRAGDROP_S_CANCEL."
+  (let* ((gui (current-w-gui)) (process *w-process*)
+         (cell (w-allocate 8 t))
+         (point (w-gui/point gui)) (buttons (w-gui/buttons gui)) (escape? nil)
+         (target nil) (effect 0) (old-cursor (w-gui/cursor gui)))
+    (flet ((pointl () (logior (ldb (byte 32 0) (car point)) (ash (ldb (byte 32 0) (cdr point)) 32)))
+           (keys () (w-drag-key-state gui buttons))
+           (ended? () (or (process/exit-code process) (process/signal process)
+                          (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))))
+      (flet ((ask-target (slot)
+               ;; DragEnter or DragOver of the target under the point, the effect from the allowed ones
+               (w-put-u32 cell allowed)
+               (let ((result (if (= slot 3)
+                                 (w-com-call (cdr target) 3 data (keys) (pointl) cell)
+                                 (w-com-call (cdr target) 4 (keys) (pointl) cell))))
+                 (setq effect (if (logbitp 31 result) 0 (logand (w-u32 cell) allowed)))))
+             (leave ()
+               (when target (w-com-call (cdr target) 5) (setq target nil))))
+        (unwind-protect
+             (let next ()
+               (let ((answer (w-com-call source 3 (if escape? 1 0) (keys))))      ; QueryContinueDrag
+                 (cond
+                   ((or (ended?) (= answer #x40101) (logbitp 31 answer))           ; DRAGDROP_S_CANCEL, or a failure
+                    (leave)
+                    (w-put-u32 effect-address 0)
+                    (if (logbitp 31 answer) answer #x40101))
+                   ((= answer #x40100)                                             ; DRAGDROP_S_DROP
+                    (cond ((and target (/= effect 0))
+                           (w-put-u32 cell effect)
+                           (let ((result (w-com-call (cdr target) 6 data (keys) (pointl) cell)))  ; Drop
+                             (setq target nil)
+                             (w-put-u32 effect-address (if (logbitp 31 result) 0 (logand (w-u32 cell) allowed)))
+                             (if (logbitp 31 result) result #x40100)))
+                          (t (leave)
+                             (w-put-u32 effect-address 0)
+                             #x40100)))
+                   (t
+                    ;; the window under the point hears of the drag
+                    (let ((under (w-drop-target-at (car point) (cdr point))))
+                      (cond ((and under target (= (car under) (car target))) (ask-target 4))
+                            (t (leave)
+                               (setq effect 0)
+                               (when under (setq target under) (ask-target 3)))))
+                    (when (= (w-com-call source 4 effect) #x40102)                 ; GiveFeedback: DRAGDROP_S_USEDEFAULTCURSORS
+                      (w-show-gui-cursor gui (w-stock-cursor-handle (if (zerop effect) 32648 32512))))
+                    ;; the next mouse move, button or key
+                    (let wait ()
+                      (w-drag-paint gui)
+                      (let ((event (call-with-mutex (w-gui/lock gui)
+                                                    (lambda ()
+                                                      ;; idle while it waits, as GetMessage is (WIN32-WAIT-IDLE)
+                                                      (let ((input (w-gui/input gui)))
+                                                        (setf (w-gui/idle gui) (null input))
+                                                        (when input (setf (w-gui/input gui) (rest input)) (first input)))))))
+                        (cond ((ended?))
+                              ((null event)
+                               (w-unlocked (lambda () (sleep 1/100)))
+                               (wait))
+                              ((eq (first event) :mouse)
+                               (destructuring-bind (x y message mouse-buttons) (rest event)
+                                 (declare (ignore message))
+                                 (setq point (cons x y) buttons mouse-buttons)))
+                              ((eq (first event) :key)
+                               (destructuring-bind (vk down? &optional alt?) (rest event)
+                                 (declare (ignore alt?))
+                                 (setf (w-gui/keys gui) (if down? (adjoin vk (w-gui/keys gui)) (remove vk (w-gui/keys gui))))
+                                 (when (and down? (= vk 27)) (setq escape? t))))
+                              (t (wait)))))
+                    (next)))))
+          (w-free cell)
+          (w-show-gui-cursor gui old-cursor))))))
+
+(define-win32 w-release-stg-medium ("ole32.dll" :callback "ReleaseStgMedium") (medium)
+  "Free the STGMEDIUM at MEDIUM: its pUnkForRelease's Release when it has one, else its HGLOBAL (TYMED_HGLOBAL)."
+  (let ((tymed (w-u32 medium)) (handle (w-u64 (+ medium 8))) (owner (w-u64 (+ medium 16))))
+    (cond ((/= owner 0) (w-com-call owner 2))
+          ((and (= tymed 1) (/= handle 0)) (remhash handle (win32/global-sizes *w*)) (w-free handle)))
+    0))

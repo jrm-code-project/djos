@@ -12,7 +12,7 @@ static bool reported;
 static wchar_t directory[MAX_PATH];
 
 static void say(const char *format, ...) {
-    char line[512];
+    char line[2048];
     va_list arguments;
     va_start(arguments, format);
     int n = vsnprintf(line, sizeof line, format, arguments);
@@ -66,6 +66,22 @@ static int partial_columns(HDC dc, int x, int y, int width) {
     int n = 0;
     for (int i = 0; i < width; i++) { int v = level(GetPixel(dc, x + i, y)); if (v > 48 && v < 207) n++; }
     return n;
+}
+
+// The ink of the WIDTH by HEIGHT box at X, Y as rows of # and . within its bounding box, joined by /.
+static void bitmap(HDC dc, int x, int y, int width, int height, char *out) {
+    int x1 = width, y1 = height, x2 = -1, y2 = -1;
+    for (int j = 0; j < height; j++)
+        for (int i = 0; i < width; i++)
+            if (GetPixel(dc, x + i, y + j) != RGB(255, 255, 255)) {
+                if (i < x1) x1 = i; if (i > x2) x2 = i; if (j < y1) y1 = j; if (j > y2) y2 = j;
+            }
+    int n = 0;
+    for (int j = y1; j <= y2; j++) {
+        for (int i = x1; i <= x2; i++) out[n++] = GetPixel(dc, x + i, y + j) == RGB(0, 0, 0) ? '#' : '.';
+        out[n++] = '/';
+    }
+    out[n ? n - 1 : 0] = 0;
 }
 
 static void name_of(HDC dc, char *name, int size) {
@@ -131,6 +147,23 @@ static void paint(HWND window) {
     say("GRAY %d %d\n", (int)(g.partial > 0), g.colored);
     say("CLEARTYPE %d\n", (int)(c.colored > 0));
     say("MONO %d %d\n", (int)(m.black > 20), m.partial);
+    // the font's own hinting, not antialiased: the H and the n at two sizes, pixel for pixel
+    static const int sizes[] = {15, 24};
+    static const wchar_t *letters[] = {L"H", L"n"};
+    for (int size : sizes) {
+        HFONT f = font(L"Inconsolata", -size, NONANTIALIASED_QUALITY);
+        HGDIOBJ before = SelectObject(dc, f);
+        for (const wchar_t *letter : letters) {
+            RECT box = {300, 80, 340, 120};
+            FillRect(dc, &box, (HBRUSH)GetStockObject(WHITE_BRUSH));
+            TextOutW(dc, 300, 80, letter, 1);
+            char rows[2048];
+            bitmap(dc, 300, 80, 40, 40, rows);
+            say("MONO-%c%d %s\n", (char)letter[0], size, rows);
+        }
+        SelectObject(dc, before);
+        DeleteObject(f);
+    }
     SelectObject(dc, old);
     DeleteObject(gray);
     DeleteObject(clear);

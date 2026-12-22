@@ -5,6 +5,34 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- TrueType's own instructions; LVS_ALIGNLEFT and groups in the icon views; OLE drag and drop; a translucent drag
+  image; animated cursors; GCLP_HCURSOR (D162, 2026-12-21).
+  - CLC-QEMU `win32-fonts` gained four lines, Inconsolata's H and n at 15 and 24 pixels without antialiasing, pixel
+    for pixel as Windows 11 drew them (`MONO-H15 #...##/...`, `MONO-n15`, `MONO-H24`, `MONO-n24`): the font's fpgm,
+    prep and glyph programs run by the interpreter, x and y. The earlier lines (`HINT 0 1`, `GRAY 1 0`,
+    `CLEARTYPE 1`, `MONO 1 0`) still match. 21/21 checks.
+  - CLC-QEMU `win32-shell`: `shell.exe` (`clc-tests/win32/shell.cpp`, `shell.rc`, `shell.ani`, made by a Python
+    script of two RIFF frames) and `programs/win32-shell-test.lisp`.
+    - Start-up lines as Windows 11 printed them: `ANI 1 1 1 0 5 6` (the ANICURSOR resource, the file by
+      LoadCursorFromFile and by LoadImage; GetIconInfo's hotspot), `ANI-STEPS ff0000 ffff00` (DrawIconEx's two
+      steps), `GLOBAL 1 1 100 0`, `CLASS 1 1 1 1 1` (GCLP_HCURSOR read, changed and read back; GCW_ATOM,
+      GCLP_HBRBACKGROUND), `OLE 0 0 80040101`, `ALIGNLEFT 1 1 1`, `ICONGROUPS 1 1 1 1`, `SHOWN`.
+    - Then on DJOS: `SHELL-ANI T T` (both frames on the pointer within a second); a drag of the red square:
+      `SHELL-NO T` (IDC_NO off the target), `ENTER 1 1 3`, `OVER 3`, `SHELL-DRAG T 176 (39 39 215)` (the blue
+      drag image blended over the gray target), `DROP Apple 0 1` (GetData, ReleaseStgMedium),
+      `DODRAGDROP 40100 1 1 1`, `SHELL-DROPPED T`; Escape over the target: `LEAVE`, `DODRAGDROP 40101 0 1 1`;
+      let go off the target: `SHELL-NOTHING T`, `DODRAGDROP 40100 0 1 1`; `REVOKE 0`, `SHELL-EXIT`,
+      `SHELL-END 0 0 0 0`. 27/27 checks.
+    - Windows' DoDragDrop asks nothing until the mouse or keyboard moves, so a drag the source cancels at once
+      cannot be a start-up line.
+  - The first run's two failures: GetDC(NULL) answered 0, so the screen-compatible bitmap was never made
+    (GetDC(NULL) is now a DC on the screen canvas's pixels), and GlobalSize gave the heap's rounded size (112);
+    it now keeps the size asked for.
+  - Also passed: `win32-explorer` 26/26, `win32-views` 39/39, `win32-drawing` 15/15, `win32-common-controls`
+    38/38, `win32-dialogs` 38/38, `win32-family` 24/24, `win32-child-windows` 30/30, `win32-controls` 14/14,
+    `winemine-program` 21/21, `win32-library` 23/23, `ps2-mouse-winemine` 13/13, `graphics-bochs` 25/25,
+    `win32-subprograms` 29/29; the CLC host suite in 4 chunks, 49 tests, no failures.
+
 - Hinting, kerning, CFF and bitmap fonts, ClearType; list view groups, tiles and work areas; dragging; cursors from
   resources; tooltip links and SysLink (D161, 2026-12-21).
   - CLC-QEMU `win32-fonts`: `fonts.exe` (`clc-tests/win32/fonts.cpp`) adds its fonts itself, draws, reads its

@@ -371,6 +371,16 @@ of a tree view's selected item (NIL: none), a tab control's selected tab, a tool
               (if (null columns) (reverse out) (next (+ x (second (first columns))) (rest columns) (cons x out))))
             columns)))
 
+(defun w-paint-group-header (canvas x1 y x2 header field)
+  "Draw a list view group's HEADER on CANVAS from X1 to X2 at Y: its text in blue and a line after it."
+  (let ((blue (w-color 0 51 153)))
+    (w-each-piece
+     (lambda ()
+       (w-draw-label canvas (+ x1 4) y (- x2 2) header nil blue field)
+       (let ((after (+ x1 12 (* 8 (length header)))))
+         (when (< after (- x2 4))
+           (fill-rectangle canvas after (+ y 8) (- x2 4 after) 1 blue)))))))
+
 (defun w-paint-listview (control canvas x y width height ink field focus?)
   "Draw the list view CONTROL: NM_CUSTOMDRAW's stages to its parent around it (D160) and, for an LVS_OWNERDATA
 list, LVN_ODCACHEHINT first; its items as its view shows them."
@@ -406,15 +416,18 @@ list, LVN_ODCACHEHINT first; its items as its view shows them."
                          for row below (w-listview-page control)
                          do (if (integerp line)
                                 (w-paint-lvitem control canvas x y line ink field focus? dc answer)
-                                (let ((gy (+ y rows-top (* row +w-row+))) (blue (w-color 0 51 153)) (header (third line)))
-                                  (w-each-piece
-                                   (lambda ()
-                                     (w-draw-label canvas (+ x 6) gy (+ x width -4) header nil blue field)
-                                     (let ((after (+ x 14 (* 8 (length header)))))
-                                       (when (< after (+ x width -6))
-                                         (fill-rectangle canvas after (+ gy 8) (- (+ x width -6) after) 1 blue))))))))
-                   (do ((k first (1+ k))) ((>= k last))
-                     (w-paint-lvitem control canvas x y k ink field focus? dc answer))))
+                                (w-paint-group-header canvas (+ x 2) (+ y rows-top (* row +w-row+)) (+ x width -2) (third line) field)))
+                   (if (w-listview-icon-groups? control)
+                       ;; D162: the icon views in groups, a header across the view above each
+                       (dolist (place (w-listview-group-layout control))
+                         (let* ((entry (first place)) (rect (w-listview-group-place control entry)))
+                           (when rect
+                             (if (integerp entry)
+                                 (w-paint-lvitem control canvas x y entry ink field focus? dc answer)
+                                 (w-paint-group-header canvas (+ x (first rect)) (+ y (second rect) 2)
+                                                       (+ x (third rect)) (third entry) field)))))
+                       (do ((k first (1+ k))) ((>= k last))
+                         (w-paint-lvitem control canvas x y k ink field focus? dc answer)))))
              (w-each-piece
               (lambda ()
                 (when grid?
@@ -479,12 +492,23 @@ selecting an item of an LVS_SINGLESEL list view, or focusing one, takes that fro
         (:report (let ((k (if (w-listview-grouped? control) (or (position k (w-listview-lines control)) 0) k)))
                    (cond ((< k (w-listview/top view)) (setf (w-listview/top view) (max 0 k)))
                          ((>= k (+ (w-listview/top view) down)) (setf (w-listview/top view) (max 0 (- k down -1)))))))
-        (:list (let ((column (floor k down)) (first (floor (w-listview/top view) down)))
-                 (cond ((< column first) (setf (w-listview/top view) (* column down)))
-                       ((>= column (+ first across)) (setf (w-listview/top view) (* down (- column across -1)))))))
-        (t (let ((row (floor k across)))
+        (t (cond
+             ((w-listview-icon-groups? control)
+              ;; D162: the row of K's place among the rows' tops
+              (multiple-value-bind (places tops) (w-listview-group-layout control)
+                (let ((place (assoc k places)))
+                  (when place
+                    (let ((row (position (third place) tops)) (old (w-listview/top view)))
+                      (setf (w-listview/top view) (min old row))
+                      (do () ((or (w-listview-group-place control k) (>= (w-listview/top view) row)))
+                        (incf (w-listview/top view))))))))
+             ((w-listview-down-columns? control)
+              (let ((column (floor k down)) (first (floor (w-listview/top view) down)))
+                (cond ((< column first) (setf (w-listview/top view) (* column down)))
+                      ((>= column (+ first across)) (setf (w-listview/top view) (* down (- column across -1)))))))
+             (t (let ((row (floor k across)))
              (cond ((< row (w-listview/top view)) (setf (w-listview/top view) row))
-                   ((>= row (+ (w-listview/top view) down)) (setf (w-listview/top view) (- row down -1))))))))))
+                   ((>= row (+ (w-listview/top view) down)) (setf (w-listview/top view) (- row down -1))))))))))))
 
 (defun w-listview-choose (control k)
   "Make item K the only selected item and the focused one, in sight."
@@ -512,8 +536,11 @@ selecting an item of an LVS_SINGLESEL list view, or focusing one, takes that fro
                   (values k (or (w-listview-column-at control px) 0))
                   -1))
             -1))
-      (let ((first (w-listview-first control)))
-        (or (loop for k from first below (min (w-listview-count control) (+ first (w-listview-page control)))
+      (let* ((first (w-listview-first control))
+             (ks (if (w-listview-icon-groups? control)
+                     (w-listview-shown control)
+                     (loop for k from first below (min (w-listview-count control) (+ first (w-listview-page control))) collect k))))
+        (or (loop for k in ks
                   do (destructuring-bind (x1 y1 x2 y2) (w-listview-item-rect control k)
                        (when (and (<= x1 px) (< px x2) (<= y1 py) (< py y2)) (return (values k 0)))))
             -1))))
@@ -572,7 +599,9 @@ selection as its view lays the items out, Space checks or unchecks a checkbox, F
   (w-control-notify control -155 32 (lambda (block) (w-put-u16 (+ block 24) vk)))    ; LVN_KEYDOWN
   (multiple-value-bind (across down) (w-listview-grid control)
     (let* ((n (w-listview-count control)) (focus (w-listview-next control -1 1)) (page (w-listview-page control))
-           (kind (w-listview-view control))
+           (kind (if (and (w-listview-down-columns? control) (not (eq (w-listview-view control) :list)))
+                     :list
+                     (w-listview-view control)))
            (k (case vk
                 (38 (case kind (:report (1- focus)) (:list (1- focus)) (t (- focus across))))
                 (40 (case kind (:report (1+ focus)) (:list (1+ focus)) (t (+ focus across))))
@@ -1861,6 +1890,79 @@ answer's CDRF_ bits and the text and background colors it left."
   (let ((view (w-listview-of control)))
     (and (w-listview/group-view view) (w-listview/groups view) (eq (w-listview-view control) :report))))
 
+(defun w-listview-icon-groups? (control)
+  "Whether CONTROL shows its items in groups in the icon, small-icon or tile view (D162): headers across the view,
+each group's items in rows under its own."
+  (let ((view (w-listview-of control)))
+    (and (w-listview/group-view view) (w-listview/groups view) (member (w-listview-view control) '(:icon :small :tile)))))
+
+(defun w-listview-down-columns? (control)
+  "Whether CONTROL lays its items out down columns: list view, and the icon and small-icon views under LVS_ALIGNLEFT
+(D162) when they are not in groups."
+  (case (w-listview-view control)
+    (:list t)
+    ((:icon :small) (and (w-style? control #x800) (not (w-listview-icon-groups? control))))
+    (t nil)))
+
+(defparameter +w-group-header-height+ 24
+  "The height of a group's header in the icon views (D162).")
+
+(defun w-listview-group-layout (control)
+  "Where the grouped icon view CONTROL puts things (D162), from its area's corner unscrolled: a list of (entry x y),
+an entry a group's header (:group id header) or an item's index; each group with items a header then its items in
+rows, the items in no group last; and, as a second value, the tops of its rows (headers and rows of items)."
+  (multiple-value-bind (cell-width cell-height) (w-listview-cell control)
+    (let* ((across (w-listview-grid control)) (groups (w-listview/groups (w-listview-of control)))
+           (indices (w-listview-indices control)) (places '()) (tops '()) (y 0))
+      (flet ((group-of (k) (w-lvitem/group (w-listview-item control k)))
+             (lay-out (items)
+               (let ((column 0))
+                 (dolist (k items)
+                   (when (zerop column) (push y tops))
+                   (push (list k (* column cell-width) y) places)
+                   (when (= (incf column) across) (setq column 0) (incf y cell-height)))
+                 (unless (zerop column) (incf y cell-height)))))
+        (dolist (group groups)
+          (let ((items (remove (car group) indices :key #'group-of :test-not #'eql)))
+            (when items
+              (push (list (list :group (car group) (cdr group)) 0 y) places)
+              (push y tops)
+              (incf y +w-group-header-height+)
+              (lay-out items))))
+        (lay-out (remove-if (lambda (k) (assoc (group-of k) groups)) indices))
+        (values (reverse places) (reverse tops))))))
+
+(defun w-listview-group-offset (control)
+  "How far down the grouped icon view CONTROL is scrolled, in pixels: the top of its row at its top."
+  (multiple-value-bind (places tops) (w-listview-group-layout control)
+    (declare (ignore places))
+    (or (nth (w-listview/top (w-listview-of control)) tops) 0)))
+
+(defun w-listview-group-place (control entry)
+  "Where ENTRY (an item's index or a header) of the grouped icon view CONTROL shows, (x1 y1 x2 y2) in its pixels,
+or NIL when it is out of sight."
+  (multiple-value-bind (cell-width cell-height) (w-listview-cell control)
+    (let* ((area (w-listview-area control))
+           (left (if area (first area) 2)) (top (if area (second area) (w-listview-rows-top control)))
+           (bottom (if area (fourth area) (- (w-control/height control) 2)))
+           (place (assoc entry (w-listview-group-layout control) :test #'equal))
+           (header? (consp entry)) (tile? (eq (w-listview-view control) :tile)))
+      (when place
+        (destructuring-bind (x y) (rest place)
+          (let* ((y1 (+ top (- y (w-listview-group-offset control))))
+                 (height (if header? +w-group-header-height+ cell-height))
+                 (x1 (+ left x)))
+            (when (and (>= y1 top) (<= (+ y1 height) bottom))
+              (if header?
+                  (list x1 y1 (- (if area (third area) (- (w-control/width control) 2)) 2) (+ y1 height))
+                  (list x1 y1 (+ x1 cell-width (if tile? -4 0)) (+ y1 cell-height (if tile? -2 0)))))))))))
+
+(defun w-listview-shown (control)
+  "The indices of the items the grouped icon view CONTROL shows now, in its order."
+  (mapcan (lambda (place)
+            (let ((k (first place))) (and (integerp k) (w-listview-group-place control k) (list k))))
+          (w-listview-group-layout control)))
+
 (defun w-listview-lines (control)
   "The rows of the grouped CONTROL in order: for each group a header, (:group id header), then its items' indices;
 the items in no group last."
@@ -1908,29 +2010,41 @@ else NIL."
               (max 1 (floor (- (w-control/height control) (w-listview-rows-top control) 2) cell-height))))))
 
 (defun w-listview-first (control)
-  "The first item CONTROL shows: its top, an item, in report and list view; its top row's first in the icon views."
+  "The first item CONTROL shows: its top, an item, in report and list view (and down columns, D162); its top row's
+first in the icon views; in groups (D162), the first in sight."
   (let ((top (w-listview/top (w-listview-of control))))
-    (if (member (w-listview-view control) '(:icon :small :tile)) (* top (w-listview-grid control)) top)))
+    (cond ((w-listview-icon-groups? control) (or (first (w-listview-shown control)) 0))
+          ((w-listview-down-columns? control) top)
+          ((member (w-listview-view control) '(:icon :small :tile)) (* top (w-listview-grid control)))
+          (t top))))
 
 (defun w-listview-page (control)
   "How many items CONTROL shows at once."
   (multiple-value-bind (across down) (w-listview-grid control)
-    (if (eq (w-listview-view control) :report) down (* across down))))
+    (cond ((eq (w-listview-view control) :report) down)
+          ((w-listview-icon-groups? control) (length (w-listview-shown control)))
+          (t (* across down)))))
 
 (defun w-listview-item-rect (control k)
   "Item K's cell in CONTROL's pixels, (x1 y1 x2 y2), or NIL when it is not in sight: report view a row (D161: its
 group's header before a group), list view down the columns, the icon and tile views across the rows (in the first
-work area, if any; a tile four pixels narrower and two lower than its cell, as Windows has them)."
+work area, if any; a tile four pixels narrower and two lower than its cell, as Windows has them); D162: the icon and
+small-icon views down the columns under LVS_ALIGNLEFT, and the icon views in groups each under its header."
+  (if (w-listview-icon-groups? control)
+      (w-listview-group-place control k)
+      (w-listview-cell-rect control k)))
+
+(defun w-listview-cell-rect (control k)
+  "Item K's cell in CONTROL's pixels when it is not in groups in an icon view (W-LISTVIEW-ITEM-RECT), or NIL."
   (multiple-value-bind (cell-width cell-height) (w-listview-cell control)
     (multiple-value-bind (across down) (w-listview-grid control)
       (let ((j (w-listview-line-of control k)) (area (w-listview-area control))
             (top (w-listview-rows-top control)) (tile? (eq (w-listview-view control) :tile)))
         (when (and j (< -1 j (w-listview-page control)))
           (multiple-value-bind (column row)
-              (case (w-listview-view control)
-                (:report (values 0 j))
-                (:list (floor j down))
-                (t (multiple-value-bind (r c) (floor j across) (values c r))))
+              (cond ((eq (w-listview-view control) :report) (values 0 j))
+                    ((w-listview-down-columns? control) (floor j down))
+                    (t (multiple-value-bind (r c) (floor j across) (values c r))))
             (let ((x1 (+ (if area (first area) 2) (* column cell-width))) (y1 (+ (if area (second area) top) (* row cell-height))))
               (list x1 y1 (+ x1 cell-width (if tile? -4 0)) (+ y1 cell-height (if tile? -2 0))))))))))
 

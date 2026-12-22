@@ -1072,9 +1072,21 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
                   1)))))))
 
 (define-win32 w-local-alloc ("kernel32.dll" "LocalAlloc" "GlobalAlloc") ((flags :uint) size)
-  "Allocate from the program's heap, zeroed with LMEM_ZEROINIT." (w-allocate size (logtest flags #x40)))
+  "Allocate from the program's heap, zeroed with LMEM_ZEROINIT; the size asked for is GlobalSize's (D162)."
+  (let ((address (w-allocate size (logtest flags #x40))))
+    (unless (zerop address) (setf (gethash address (win32/global-sizes *w*)) size))
+    address))
 (define-win32 w-local-free ("kernel32.dll" "LocalFree" "GlobalFree") (address)
-  "Free LocalAlloc's block; zero for success." (w-free address) 0)
+  "Free LocalAlloc's block; zero for success."
+  (remhash address (win32/global-sizes *w*))
+  (w-free address) 0)
+(define-win32 w-global-lock ("kernel32.dll" "GlobalLock" "LocalLock") (address)
+  "The memory of GlobalAlloc's block: the block itself, every block being fixed (D162)." address)
+(define-win32 w-global-unlock ("kernel32.dll" "GlobalUnlock" "LocalUnlock") (nil)
+  "Zero: the block is not locked any more, with ERROR_SUCCESS (D162)."
+  (w-fail 0 0))
+(define-win32 w-global-size ("kernel32.dll" "GlobalSize" "LocalSize") (address)
+  "The bytes GlobalAlloc's block was asked for, or 0 (D162)." (or (gethash address (win32/global-sizes *w*)) 0))
 (define-win32 w-heap-size ("kernel32.dll" "HeapSize") (nil nil address)
   "The bytes a heap block has, or -1." (or (gethash address (win32/blocks *w*)) +w-invalid-handle+))
 (define-win32 w-heap-create ("kernel32.dll" "HeapCreate") () "The program's one heap." +w-heap-base+)

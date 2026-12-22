@@ -358,7 +358,7 @@ dirty bounds. Return the rectangle, or NIL if CANVAS is clean or has no framebuf
               (when drag
                 (multiple-value-bind (dx dy dw dh) (overlay-box (third drag) (first drag) (second drag))
                   (when (and (< x1 (+ dx dw)) (< dx x2) (< y1 (+ dy dh)) (< dy y2))
-                    (draw-overlay canvas fb (third drag) (first drag) (second drag))))))
+                    (draw-overlay canvas fb (third drag) (first drag) (second drag) (or (fourth drag) 255))))))
             (let ((c (canvas/cursor canvas)))
               (when c
                 (multiple-value-bind (cx cy cw ch) (cursor-box canvas (car c) (cdr c))
@@ -410,10 +410,11 @@ top, width and height."
     (declare (ignore pixels alpha))
     (values (- x hx) (- y hy) width height)))
 
-(defun draw-overlay (canvas fb image x y)
+(defun draw-overlay (canvas fb image x y &optional (opacity 255))
   "Draw IMAGE, (width height pixels alpha hotspot-x hotspot-y) with pixels in the framebuffer's format (a canvas's), straight on
-FB with its hotspot at X, Y, its pixels at least half opaque, within FB and CANVAS (D161)."
-  (let ((memory (framebuffer-memory fb)) (pitch (framebuffer/pitch fb))
+FB with its hotspot at X, Y, within FB and CANVAS (D161): its pixels at least half opaque, or, with an OPACITY below
+255 (D162: a translucent drag image), each pixel blended over CANVAS's pixel under it by its alpha times OPACITY."
+  (let ((memory (framebuffer-memory fb)) (pitch (framebuffer/pitch fb)) (data (canvas/data canvas)) (cw (canvas/width canvas))
         (w (min (canvas/width canvas) (framebuffer/width fb))) (h (min (canvas/height canvas) (framebuffer/height fb))))
     (destructuring-bind (width height pixels alpha hx hy) image
       (dotimes (row height)
@@ -421,10 +422,19 @@ FB with its hotspot at X, Y, its pixels at least half opaque, within FB and CANV
           (when (< -1 py h)
             (dotimes (column width)
               (let ((px (+ x (- hx) column)) (k (+ (* row width) column)))
-                (when (and (< -1 px w) (>= (%octet-ref alpha k) 128))
-                  (%mem-set32 (+ memory (* py pitch) (* 4 px))
-                              (logior (%octet-ref pixels (* 4 k)) (ash (%octet-ref pixels (+ (* 4 k) 1)) 8)
-                                      (ash (%octet-ref pixels (+ (* 4 k) 2)) 16))))))))))))
+                (when (< -1 px w)
+                  (if (= opacity 255)
+                      (when (>= (%octet-ref alpha k) 128)
+                        (%mem-set32 (+ memory (* py pitch) (* 4 px))
+                                    (logior (%octet-ref pixels (* 4 k)) (ash (%octet-ref pixels (+ (* 4 k) 1)) 8)
+                                            (ash (%octet-ref pixels (+ (* 4 k) 2)) 16))))
+                      (let ((a (floor (* (%octet-ref alpha k) opacity) 255)) (under (* 4 (+ (* py cw) px))))
+                        (when (plusp a)
+                          (flet ((mix (c) (floor (+ (* a (%octet-ref pixels (+ (* 4 k) c)))
+                                                    (* (- 255 a) (%octet-ref data (+ under c))))
+                                                 255)))
+                            (%mem-set32 (+ memory (* py pitch) (* 4 px))
+                                        (logior (mix 0) (ash (mix 1) 8) (ash (mix 2) 16))))))))))))))))
 
 (defun restore-box (canvas fb x y width height)
   "Copy the rectangle X, Y, WIDTH, HEIGHT of CANVAS's back buffer to FB, clipped to both."
@@ -437,18 +447,18 @@ FB with its hotspot at X, Y, its pixels at least half opaque, within FB and CANV
 (defun redraw-drag (canvas fb)
   "Draw CANVAS's dragged image again, if there is one."
   (let ((drag (canvas/drag canvas)))
-    (when drag (draw-overlay canvas fb (third drag) (first drag) (second drag)))))
+    (when drag (draw-overlay canvas fb (third drag) (first drag) (second drag) (or (fourth drag) 255)))))
 
-(defun set-canvas-drag (canvas x y image)
+(defun set-canvas-drag (canvas x y image &optional (opacity 255))
   "Show IMAGE (as DRAW-OVERLAY takes it) with its hotspot at X, Y over CANVAS on its framebuffer, where it was taken
-away; NIL IMAGE: none (D161)."
+away; NIL IMAGE: none (D161).  An OPACITY below 255 shows it translucent (D162)."
   (let ((fb (canvas/framebuffer canvas)))
     (with-canvas (canvas)
       (let ((old (canvas/drag canvas)))
         (when (and fb old)
           (multiple-value-bind (ox oy ow oh) (overlay-box (third old) (first old) (second old))
             (restore-box canvas fb ox oy ow oh)))
-        (setf (canvas/drag canvas) (and image (list x y image)))
+        (setf (canvas/drag canvas) (and image (list x y image opacity)))
         (when fb
           (redraw-drag canvas fb)
           (let ((at (canvas/cursor canvas))) (when at (draw-cursor canvas fb (car at) (cdr at))))))))

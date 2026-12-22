@@ -3339,4 +3339,71 @@ SysLink control.
 - A translucent drag image, OLE drag and drop (DoDragDrop), animated cursors (.ani), and GCLP_HCURSOR.
 - Hinting of x, and TrueType's own instructions.
 
+(D162 did all of these.)
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D162. TrueType's own instructions; LVS_ALIGNLEFT and groups in the icon views; OLE drag and drop; a translucent drag image; animated cursors; GCLP_HCURSOR (D161)
+
+**Problem.** D161 left a list of things undone. Glyphs were hinted by an autohinter in y only, so text drawn
+without antialiasing did not match Windows' pixels. The icon views had no LVS_ALIGNLEFT and no groups. Drag and
+drop between windows needs OLE's DoDragDrop, which ole32 did not have. A dragged image hid what was under it. .ani
+cursors did not load, and a class's cursor could not be changed.
+
+**Decision.**
+- *TrueType instructions* (win32-fonts.lisp, "TrueType instructions (D162)"):
+  - An interpreter of the whole instruction set, after the specification and FreeType: the stack, storage,
+    control values, the graphics state, FDEF/IDEF/CALL/LOOPCALL, the jumps and IF/ELSE, rounding (all states,
+    SROUND, S45ROUND), the vectors (from axes, lines and the stack, dual projection), the moves (MDAP, MIAP, MDRP,
+    MIRP with the cut-in, minimum distance, single width and auto flip; MSIRP, SHP, SHC, SHZ, SHPIX, IP, ALIGNRP,
+    ALIGNPTS, ISECT, UTP, IUP by the outline's font units), DELTAP/DELTAC and GETINFO (version 35).
+  - `tt-size-exec` runs the fpgm, scales the control values and runs the prep once per size, kept by pixels to the
+    em in the face. `tt-hinted-contours` runs a glyph's own program on its points and four phantom points, the
+    advance's on the grid; a composite glyph's components each, placed by their offsets (on whole pixels when
+    ROUND_XY_TO_GRID).
+  - `tt-make-glyph` uses it where the font has programs and its gasp table allows: x and y for
+    NONANTIALIASED_QUALITY, y only for gray and ClearType text (GDI's way since Windows XP's ClearType); else
+    `tt-hint` as before. Any error, or a million steps, gives the glyph to `tt-hint` (`*tt-program-trace*` says
+    why).
+  - Text without antialiasing fills the pixels whose centers are inside (`tt-rasterize-centers`), as TrueType's
+    scan converter does. Inconsolata's H and n at 15 and 24 pixels match Windows' pixel for pixel.
+- *Icon views* (win32-common.lisp):
+  - LVS_ALIGNLEFT (#x800) lays the icon and small-icon views down the columns (`w-listview-down-columns?`), and
+    the keys move as in list view.
+  - Group view in the icon, small-icon and tile views (`w-listview-icon-groups?`): each group with items has a
+    header across the view (`+w-group-header-height+`) and its items in rows under it, the items in no group last
+    (`w-listview-group-layout`); the view scrolls by those rows. Windows' list view (LV_VIEW_LIST) shows no
+    groups, and neither does DJOS's.
+- *OLE drag and drop* (win32-images.lisp):
+  - ole32's OleInitialize, CoInitialize(Ex) and their ends, RegisterDragDrop/RevokeDragDrop (AddRef and Release,
+    `*w-drop-targets*` by window), ReleaseStgMedium, and DoDragDrop: a modal loop on the program's Lisp thread
+    that calls the program's IDropSource (QueryContinueDrag, GiveFeedback) and the IDropTarget of the window under
+    the mouse or its nearest ancestor that has one (DragEnter, DragOver, DragLeave, Drop) through their vtables
+    (`w-com-call`; `w-call-words` puts a fifth argument on the stack). It takes the mouse and key input itself,
+    paints the windows that wait for it, and is idle for WIN32-WAIT-IDLE while it waits.
+  - DRAGDROP_S_USEDEFAULTCURSORS shows the arrow, or IDC_NO (a system cursor now) where nothing takes the drop.
+  - kernel32's GlobalLock, GlobalUnlock and GlobalSize (and Local*): every block is fixed, so the handle is the
+    memory.
+- *A translucent drag image:* graphics.lisp `draw-overlay` blends an image over the canvas's pixels under it when
+  its opacity is below 255; ImageList drags are drawn at `+w-drag-opacity+` (176).
+- *Animated cursors:* `w-ani-cursor` reads a .ani file (RIFF ACON: anih, rate, seq, and a LIST fram of .cur or
+  .ico frames) from RT_ANICURSOR resources (LoadCursor and LoadImage try them first), from files (LoadCursorFromFile,
+  LoadImage with LR_LOADFROMFILE) and through DrawIconEx's step. GetMessage's polls and a modal dialog's loop show the
+  next frame when the clock says so (`w-animate-cursor`, from `w-next-message`).
+- *Class values:* GetClassLongPtr/GetClassLong and SetClassLongPtr/SetClassLong. GCLP_HCURSOR and
+  GCLP_HBRBACKGROUND can be changed; GCLP_WNDPROC, GCLP_HMODULE, GCW_ATOM and GCLP_MENUNAME are read.
+
+**Alternatives.**
+- *Hinting x in gray text too.* Windows does not (its ClearType and grayscale text hint vertically, as FreeType's
+  v40 interpreter does), so `HINT 0 1` would no longer match.
+- *A thread for DoDragDrop's loop.* The program's own thread must make the IDropSource and IDropTarget calls,
+  and its Lisp thread already serves its calls back.
+- *Animating the cursor from a timer thread.* A program shows its cursor only while it takes messages, so the
+  message polls suffice and need no locking against the program.
+
+**Not yet.**
+- IDragSourceHelper and IDropTargetHelper (the Shell's drag images), and OLE clipboard functions.
+- Groups in list view's arrangements other than rows (LVM_SETGROUPMETRICS, collapsible groups).
+- TrueType's instructions for CFF2 or variable fonts (gvar and the rest).
+
 **Result.** See validation-os-and-devices.md, 2026-12-21.

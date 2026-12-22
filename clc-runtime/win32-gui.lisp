@@ -35,10 +35,10 @@
 
 (defstruct (w-class (:conc-name w-class/) (:predicate w-class?)
                     (:constructor make-w-class (name atom procedure brush menu instance &optional (cursor 0))) (:copier nil))
-  "A window class registered by name and atom, supplying the procedure, background brush and menu for new windows,
-and its windows' CURSOR (D161: a handle, 0 none; SetClassLongPtr changes it)."
+  "A window class registered by name and atom, supplying the procedure, background BRUSH and menu for new windows,
+and its windows' CURSOR (D161: a handle, 0 none).  SetClassLongPtr (D162) changes the cursor and the brush."
   (name nil :read-only t) (atom nil :read-only t) (procedure nil :read-only t)
-  (brush nil :read-only t) (menu nil :read-only t) (instance nil :read-only t)
+  (brush nil) (menu nil :read-only t) (instance nil :read-only t)
   (cursor 0))
 
 (defstruct (w-window (:conc-name w-window/) (:predicate w-window?)
@@ -1140,7 +1140,8 @@ only where it shows inside its parent's client area."
 
 (defun w-next-message (gui)
   "Select the next input, posted, quit, paint or timer message in that order. Mark GUI idle if none
-is ready."
+is ready.  An animated cursor (D162) shows its next frame meanwhile."
+  (w-animate-cursor gui)
   (call-with-mutex
    (w-gui/lock gui)
    (lambda ()
@@ -1221,8 +1222,15 @@ WM_PAINT."
 
 (defun w-get-dc ()
   "Create a device context for the specified window and return its handle, or zero for an unknown
-window."
-  (if (lookup-w-window (%w-arg 0)) (w-new-handle (make-w-dc (lookup-w-window (%w-arg 0)) 0)) 0))
+window; for no window (NULL), the screen's (D162: a DC whose bitmap is the screen canvas's pixels, so that
+CreateCompatibleBitmap makes color bitmaps for it)."
+  (let ((handle (%w-arg 0)))
+    (cond ((lookup-w-window handle) (w-new-handle (make-w-dc (lookup-w-window handle) 0)))
+          ((zerop handle)
+           (let ((canvas (w-screen)))
+             (w-new-handle (make-w-dc nil (w-new-handle (make-w-bitmap (canvas/width canvas) (canvas/height canvas)
+                                                                       (canvas/pixels canvas)))))))
+          (t 0))))
 (defun w-release-dc ()
   "Remove the window DC handle supplied as the second argument and report success."
   (remhash (%w-arg 1) (w-gui/handles (current-w-gui))) 1)

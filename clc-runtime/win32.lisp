@@ -108,6 +108,7 @@ from its input and not read, and what ungetc pushed back (D150)."
   (modules '())                         ; the PE images and system DLLs, in load order
   (heap-next +w-heap-base+)
   (blocks (make-hash-table) :read-only t)            ; address -> size of a block in use
+  (global-sizes (make-hash-table) :read-only t)      ; address -> the size GlobalAlloc or LocalAlloc was asked for (D162)
   (free (make-hash-table) :read-only t)              ; size -> addresses of free blocks of that size
   (files (make-hash-table) :read-only t)             ; FILE address -> W-FILE
   (descriptors (make-array 8 :initial-element nil :adjustable t :fill-pointer 0) :read-only t)

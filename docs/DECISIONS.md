@@ -191,6 +191,7 @@ subject, or in a new file listed here.
 | D159 | Common controls (list view, tree view, tab control, tooltips), controls inside controls, double clicks, Shift+Tab and GetKeyState, GDI pens, shapes, fonts and regions, a frame clipped by its siblings | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D160 | Image lists and icons, the list view's four views, checkboxes, label editing, virtual and owner-drawn list views, NM_CUSTOMDRAW, tree lines, windows inside controls, tooltip delays, balloons and titles, dashed and geometric pens, arcs and pies, TrueType text (Inconsolata) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D161 | Hinting, kerning, CFF and bitmap fonts, ClearType; list view groups, tiles and work areas; dragging items; cursors from resources; tooltip links and SysLink | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D162 | TrueType's own instructions; LVS_ALIGNLEFT and groups in the icon views; OLE drag and drop; a translucent drag image; animated cursors; GCLP_HCURSOR | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 
