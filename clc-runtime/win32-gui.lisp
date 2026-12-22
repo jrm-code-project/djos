@@ -77,6 +77,10 @@ on the screen too, and moves with the parent's."
 one (D160: its pixels black or white)."
   (width nil :read-only t) (height nil :read-only t) (pixels nil :read-only t) (bits 32 :read-only t))                  ; pixels: an (UNSIGNED-BYTE 8) array in the screen's format
 
+;; before W-DC's slot defaults, which read it: a constant used before its DEFCONSTANT is a special variable to the
+;; host's compiler and a constant to the target's, which reads every file's definitions first
+(defconstant +w-stock-base+ #x00800000 "GetStockObject's handles: this plus 4 times the object.")
+
 (defstruct (w-dc (:conc-name w-dc/) (:predicate w-dc?) (:constructor make-w-dc (window bitmap)) (:copier nil))
   "A device context targeting a window's client area or, for a memory context, the selected bitmap; its text
 color, background color and mode (D158), COLORREFs and 1 TRANSPARENT or 2 OPAQUE."
@@ -133,7 +137,6 @@ controls, sending each WM_DESTROY when TELL?.")
 (defconstant +w-border+ 3 "Thickness in pixels of each edge of a bordered window.")
 (defconstant +w-caption+ 18 "Height in pixels reserved above the client area for a window caption.")
 (defconstant +w-menu-bar+ 18 "Height in pixels reserved above the client area for a menu bar.")
-(defconstant +w-stock-base+ #x00800000 "GetStockObject's handles: this plus 4 times the object.")
 (defconstant +w-default-bitmap+ #x00800100 "A memory DC's first bitmap (1x1).")
 
 (defun current-w-gui ()

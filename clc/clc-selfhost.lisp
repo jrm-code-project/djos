@@ -265,6 +265,52 @@ A section-relative reference to an undefined label must instead signal an error.
                          #x48 #xC7 #x05 #xFC #xFF #xFF #xFF 5 0 0 0
                          #xC3))))))
 
+;;; A constant the runtime uses before its DEFCONSTANT is a special variable to the host's compiler but a
+;;; constant to the target's, which reads every runtime file's definitions first, so the two builds of that
+;;; module differ (CLC-SELFHOST RUNTIME-BUILD-FIXED-POINT found win32-run and win32-gui so, D166).
+
+(defun runtime-text-constituent? (char)
+  "Whether CHAR can be part of a symbol's name in the runtime's sources, for finding a name in their text."
+  (or (alphanumericp char) (find char "+-*/%<>=!?&_.:$")))
+
+(defun runtime-early-constant-uses ()
+  "The constants of *RUNTIME-FILES* used in their text before the file and line that defines them:
+(name defining-file using-file) each.  Names are matched as whole tokens, in the case DEFCONSTANT writes them;
+COMMON-LISP's constants are left out."
+  (let ((texts (mapcar (lambda (name)
+                         (cons name (with-open-file (in (djos-build-file (format nil "clc-runtime/~A.lisp" name)))
+                                      (let ((text (make-string (file-length in))))
+                                        (subseq text 0 (read-sequence text in))))))
+                       *runtime-files*))
+        (problems '()))
+    (flet ((uses (text name end)
+             ;; whether TEXT has NAME as a token before END
+             (do ((at (search name text) (search name text :start2 (1+ at))))
+                 ((or (null at) (>= at end)) nil)
+               (let ((after (+ at (length name))))
+                 (when (and (or (zerop at) (not (runtime-text-constituent? (char text (1- at)))))
+                            (or (>= after (length text)) (not (runtime-text-constituent? (char text after)))))
+                   (return t))))))
+      (do ((rest texts (rest rest)) (seen '() (cons (first rest) seen))) ((endp rest))
+        (destructuring-bind (file . text) (first rest)
+          (do ((at (search "(defconstant " text) (search "(defconstant " text :start2 (1+ at)))) ((null at))
+            (let* ((start (+ at (length "(defconstant ")))
+                   (name (subseq text start (position-if (lambda (c) (find c '(#\Space #\Newline #\Tab #\) #\())) text :start start))))
+              ;; COMMON-LISP's own constants are constants to both compilers already
+              (when (multiple-value-bind (symbol status) (find-symbol (string-upcase name) "COMMON-LISP")
+                      (and status (constantp symbol)))
+                (setq name nil))
+              (when (and name (uses text name at)) (push (list name file file) problems))
+              (dolist (earlier seen)
+                (when (and name (uses (cdr earlier) name (length (cdr earlier))))
+                  (push (list name file (car earlier)) problems))))))))
+    (nreverse problems)))
+
+(test runtime-constants-before-use
+  "D166: no runtime file uses a constant before its DEFCONSTANT, in its own text or in an earlier file's, so the
+host and the target compile its uses alike (RUNTIME-EARLY-CONSTANT-USES)."
+  (is (null (runtime-early-constant-uses)) "used before defined: ~S" (runtime-early-constant-uses)))
+
 (test initrd-layout
   "Check a two-file initrd against the genesis reader's binary layout: magic,
 file count, name and payload lengths, byte order, and eight-byte alignment.

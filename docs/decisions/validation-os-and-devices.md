@@ -20,10 +20,11 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     clipfile.txt Banana` in 5 runs of 5, where it was empty in 1 run of 3 before. Also `win32-shell` (51/51),
     `genesis-disk-listener` (83/83), and the CLC host suite in four parts (1126 checks).
   - CLC-SELFHOST: `disk-fixed-point` (2/2) and `genesis-disk-fixed-point` (3/3) pass. `runtime-build-fixed-point`
-    passes 130 of 132. The target's `win32-run` and `win32-gui` modules differ from the host's (613 and 679 bytes
-    shorter, the first difference in the frame's length). The new files and the ones D166 changed are equal.
-    Its last recorded pass was on 2026-12-20, with 93 modules, and these two files have changed since, so the
-    cause is still open.
+    first passed 130 of 132: the target's `win32-run` and `win32-gui` were 613 and 679 bytes shorter. A probe
+    compared the units' COFF symbols, and the host's had extra `BOUND` labels, which are special-variable reads.
+    Two constants were used before their DEFCONSTANT. With them moved it passes 132/132. The new CLC test
+    `runtime-constants-before-use` passes. The host suite passes again in four parts (1127 checks), as do
+    `win32-drawing` (15), `win32-exceptions` (7) and `win32-subprograms` (29).
 - Storage, files and bitmaps between programs; GDI's order for gvar and its scaler's rounding (D165, 2026-12-21).
   - CLC-QEMU `win32-clipboard` (33/33). `clip.cpp` now offers five formats: text (HGLOBAL), a stream, a storage
     (on CreateILockBytesOnHGlobal: class, state bits 5, streams Kiwi, Inner/Pulp and Ab), an 8x4 bitmap and a

@@ -3717,6 +3717,14 @@ receiver read it.
     does: CreateStream, CreateStorage, DestroyElement, RenameElement, SetClass, SetStateBits, MoveElementTo
     (other than a copy), Write and SetSize.
   - CreateILockBytesOnHGlobal on an existing HGLOBAL now has that HGLOBAL's size.
+- *Constants before their uses:*
+  - A constant the runtime uses before its DEFCONSTANT is a special variable to the host's compiler. To the
+    target's, which reads every runtime file's definitions first, it is a constant. The two builds then differ,
+    which CLC-SELFHOST `runtime-build-fixed-point` found in `win32-gui` (`+w-stock-base+` in W-DC's slot
+    defaults, defined further down) and `win32-run` (`+w-ring3-functions+`, defined in win32-exceptions).
+  - Both are now defined before they are used.
+  - CLC `runtime-constants-before-use` (`runtime-early-constant-uses`) finds any such use in the text of
+    `*runtime-files*`, leaving out COMMON-LISP's constants.
 - *A file medium's keeper:*
   - clip.cpp's file medium now has a pUnkForRelease (`FileKeeper`) whose last Release deletes the file. On
     Windows its T-FILE line was then the same in 5 runs of 5.
@@ -3738,7 +3746,5 @@ receiver read it.
   STGFMT_FILE).
 - A temporary docfile (StgCreateDocfile with a NULL name) stays in memory and has no name.
 - D165's mono bitmaps (270 of 1980 glyphs, and Inconsolata's 9 of 45 and 52 of 276).
-- CLC-SELFHOST `runtime-build-fixed-point`: the target builds `win32-run` and `win32-gui` shorter than the host
-  does (see the validation record).
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.

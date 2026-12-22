@@ -91,6 +91,8 @@ code."
 (defconstant +w-missing-limit+ 512 "The stubs of missing imports a program can have (D150).")
 (defconstant +w-callback-stubs+ #x16000 "The system image's offset of a foreign library's stubs of Lisp callbacks (D153).")
 (defconstant +w-callback-limit+ 256 "The Lisp callbacks a foreign library's process can have stubs for (D153).")
+(defconstant +w-ring3-functions+ #x300 "The system image's offset of the RUNTIME_FUNCTIONs of +W-RING3-CODE+ (D151);
+win32-exceptions.lisp writes them.")
 
 (defun w-write-code (process address octets)
   "Writes OCTETS, whole stubs, at ADDRESS in the system image, whose pages stay read and execute."

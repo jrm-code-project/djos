@@ -61,7 +61,6 @@ left, with the Lisp that waits in it."
 
 ;;; ---- the ring-3 code's own unwind data
 
-(defconstant +w-ring3-functions+ #x300 "The system image's offset of the RUNTIME_FUNCTIONs of +W-RING3-CODE+ (D151).")
 (defconstant +w-ring3-function-count+ 4 "How many there are.")
 
 (defun w-ring3-unwind-octets ()
