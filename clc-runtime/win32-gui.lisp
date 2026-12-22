@@ -26,6 +26,7 @@
   (idle nil)                            ; true while GetMessageW waits with nothing to do
   (paints 0)                            ; BeginPaint calls
   (focus 0)                             ; the window SetFocus gave the focus (D157), or 0
+  (keys '())                            ; the virtual keys down, as the input events said (D159)
   (seed 1))                             ; rand's
 
 (defstruct (w-class (:conc-name w-class/) (:predicate w-class?)
@@ -65,7 +66,11 @@ on the screen too, and moves with the parent's."
 color, background color and mode (D158), COLORREFs and 1 TRANSPARENT or 2 OPAQUE."
   (window nil :read-only t)                                ; a window's client area, or NIL: a memory DC
   bitmap                                ; the selected bitmap's handle
-  (text-color 0) (background-color #xFFFFFF) (background-mode 2))
+  (text-color 0) (background-color #xFFFFFF) (background-mode 2)
+  ;; D159: the selected pen, brush and font (handles; stock objects at first), the current position, the clip
+  ;; region (rectangles in the DC's coordinates, or NIL) and the DC_BRUSH and DC_PEN colors
+  (pen (+ +w-stock-base+ (* 4 7))) (brush +w-stock-base+) (font (+ +w-stock-base+ (* 4 13)))
+  (position (cons 0 0)) (clip nil) (dc-brush-color #xFFFFFF) (dc-pen-color 0))
 
 (defstruct (w-brush (:conc-name w-brush/) (:predicate w-brush?) (:constructor make-w-brush (color)) (:copier nil))
   "A solid brush (D158): its COLORREF."
@@ -274,6 +279,32 @@ own."
                   append (mapcar #'w-window-rect (w-siblings-above w)))
           (mapcar #'w-window-rect (w-siblings-above (w-top-level window)))))
 
+(defun w-pieces-without (rect cuts)
+  "RECT without the rectangles CUTS, as a list of rectangles."
+  (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
+                 (fold-left (lambda (pieces cut) (mapcan (lambda (piece) (w-subtract piece cut)) pieces))
+                            (list rect) cuts)))
+
+(defun w-frame-pieces (window)
+  "The rectangles of the screen WINDOW's frame may draw on (D159): its rectangle within its parent's client area,
+without the siblings above it that it or an ancestor clips by WS_CLIPSIBLINGS."
+  (let ((parent (w-window/parent window)))
+    (if parent
+        (w-pieces-without (w-intersection (w-window-rect window) (w-clip-rect parent))
+                          (loop for w in (cons window (w-ancestors window))
+                                when (and (w-window/parent w) (logtest (w-window/style w) #x4000000))
+                                  append (mapcar #'w-window-rect (w-siblings-above w))))
+        (list (w-window-rect window)))))
+
+(defun w-region-intersect (left right)
+  "The rectangles where the rectangle lists LEFT and RIGHT overlap."
+  (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
+                 (mapcan (lambda (l) (mapcar (lambda (r) (w-intersection l r)) right)) left)))
+
+(defun w-region-subtract (left right)
+  "The rectangle list LEFT without the rectangles RIGHT."
+  (mapcan (lambda (rect) (w-pieces-without rect right)) left))
+
 (defun w-visible-pieces (window)
   "The rectangles of the screen WINDOW's client area may draw on: W-CLIP-RECT without W-EXCLUSIONS."
   (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
@@ -312,16 +343,18 @@ pair NIL to keep it; send WM_MOVE and WM_SIZE and draw again."
          (style (w-window/style window))
          (gray (w-color 192 192 192)) (white (w-color 255 255 255))
          (dark (w-color 64 64 64)) (shadow (w-color 128 128 128)) (black (w-color 0 0 0))
-         (clip (and (w-window/parent window) (w-clip-rect (w-window/parent window)))))
+         (pieces (w-frame-pieces window)))
    (flet ((fill-rectangle (canvas x y w h color)
-            ;; a child's frame shows only inside its parent's client area
-            (if clip
-                (destructuring-bind (x1 y1 x2 y2) (w-intersection clip (list x y (+ x w) (+ y h)))
-                  (when (and (< x1 x2) (< y1 y2)) (fill-rectangle canvas x1 y1 (- x2 x1) (- y2 y1) color)))
-                (fill-rectangle canvas x y w h color)))
+            ;; a child's frame shows only inside its parent's client area, and not under siblings above it that
+            ;; it clips (D159)
+            (dolist (piece pieces)
+              (destructuring-bind (x1 y1 x2 y2) (w-intersection piece (list x y (+ x w) (+ y h)))
+                (when (and (< x1 x2) (< y1 y2)) (fill-rectangle canvas x1 y1 (- x2 x1) (- y2 y1) color)))))
           (draw-string (canvas x y string &rest options)
-            (when (or (null clip)
-                      (destructuring-bind (x1 y1 x2 y2) clip (and (<= x1 x) (<= y1 y) (<= (+ x (* 8 (length string))) x2) (<= (+ y 16) y2))))
+            (when (some (lambda (piece)
+                          (destructuring-bind (x1 y1 x2 y2) piece
+                            (and (<= x1 x) (<= y1 y) (<= (+ x (* 8 (length string))) x2) (<= (+ y 16) y2))))
+                        pieces)
               (apply #'draw-string canvas x y string options))))
     (fill-rectangle canvas x y w h gray)
     (when (w-has-border? style)
@@ -436,10 +469,36 @@ the pieces it may draw on, which are the seventh value (D158)."
                    (pieces (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
                                           (mapcar (lambda (piece) (w-intersection piece screen)) (w-visible-pieces window)))))
               (values (canvas/pixels canvas) (canvas/width canvas) (canvas/height canvas) x1 y1
-                      (w-intersection (w-clip-rect window) screen) pieces))))
+                      (w-intersection (w-clip-rect window) screen) (w-dc-clipped dc pieces x1 y1)))))
         (let* ((bitmap (or (w-object (w-dc/bitmap dc)) (make-w-bitmap 1 1 (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0))))
                (all (list 0 0 (w-bitmap/width bitmap) (w-bitmap/height bitmap))))
-          (values (w-bitmap/pixels bitmap) (w-bitmap/width bitmap) (w-bitmap/height bitmap) 0 0 all (list all))))))
+          (values (w-bitmap/pixels bitmap) (w-bitmap/width bitmap) (w-bitmap/height bitmap) 0 0 all
+                  (w-dc-clipped dc (list all) 0 0))))))
+
+(defun w-dc-clipped (dc pieces ox oy)
+  "PIECES within DC's clip region (SelectClipRgn, D159), whose rectangles are relative to the origin OX, OY."
+  (let ((clip (w-dc/clip dc)))
+    (if clip
+        (w-region-intersect pieces (mapcar (lambda (r) (list (+ ox (first r)) (+ oy (second r)) (+ ox (third r)) (+ oy (fourth r))))
+                                           clip))
+        pieces)))
+
+(defun w-call-with-painter (dc receiver)
+  "Call RECEIVER with a function of (x1 y1 x2 y2 pixel) that fills that rectangle, in DC's coordinates, within the
+pieces DC may draw on (D159), the surface and its pieces worked out once; a window DC holds the canvas meanwhile."
+  (multiple-value-bind (pixels width height ox oy clip pieces) (w-dc-surface dc)
+    (declare (ignore height clip))
+    (let ((data (%octet-data pixels)) (window? (w-dc/window dc)))
+      (flet ((paint (x1 y1 x2 y2 pixel)
+               (let ((target (list (+ ox x1) (+ oy y1) (+ ox x2) (+ oy y2))))
+                 (dolist (piece pieces)
+                   (destructuring-bind (a1 b1 a2 b2) (w-intersection piece target)
+                     (when (and (< a1 a2) (< b1 b2))
+                       (do ((y b1 (1+ y))) ((>= y b2)) (%octets-fill32 data (* 4 (+ (* y width) a1)) (- a2 a1) pixel))
+                       (when window? (mark-dirty (w-screen) a1 b1 a2 b2))))))))
+        (if window?
+            (with-canvas ((w-screen)) (funcall receiver #'paint))
+            (funcall receiver #'paint))))))
 
 (defun w-blit (destination dx dy width height source sx sy)
   "Copies WIDTH x HEIGHT pixels from SX, SY of the DC SOURCE to DX, DY of DESTINATION, within the pieces it may
@@ -468,37 +527,30 @@ draw on."
 
 (defun w-surface-fill (dc rect pixel)
   "Fill RECT (x1 y1 x2 y2 in DC's coordinates) with PIXEL, within the pieces DC may draw on (D158)."
-  (multiple-value-bind (pixels width height ox oy clip pieces) (w-dc-surface dc)
-    (declare (ignore height clip))
-    (let ((data (%octet-data pixels))
-          (target (list (+ ox (first rect)) (+ oy (second rect)) (+ ox (third rect)) (+ oy (fourth rect)))))
-      (flet ((fill ()
-               (dolist (piece pieces)
-                 (destructuring-bind (x1 y1 x2 y2) (w-intersection piece target)
-                   (when (and (< x1 x2) (< y1 y2))
-                     (do ((y y1 (1+ y))) ((>= y y2)) (%octets-fill32 data (* 4 (+ (* y width) x1)) (- x2 x1) pixel))
-                     (when (w-dc/window dc) (mark-dirty (w-screen) x1 y1 x2 y2)))))))
-        (if (w-dc/window dc) (with-canvas ((w-screen)) (fill)) (fill))))))
+  (w-call-with-painter dc (lambda (paint) (funcall paint (first rect) (second rect) (third rect) (fourth rect) pixel))))
 
-(defun w-surface-text (dc x y string foreground background)
-  "Draw STRING at X, Y of DC in the 8 by 16 font, FOREGROUND pixels on BACKGROUND ones (NIL: transparent), within
-the pieces DC may draw on (D158)."
-  (multiple-value-bind (pixels width height ox oy clip pieces) (w-dc-surface dc)
-    (declare (ignore height clip))
-    (let ((data (%octet-data pixels)) (font (console-font-address)) (x0 (+ ox x)) (y0 (+ oy y)))
-      (flet ((draw ()
-               (dolist (piece pieces)
-                 (destructuring-bind (x1 y1 x2 y2) (w-intersection piece (list x0 y0 (+ x0 (* 8 (length string))) (+ y0 16)))
-                   (when (and (< x1 x2) (< y1 y2))
-                     (do ((py y1 (1+ py))) ((>= py y2))
-                       (do ((px x1 (1+ px))) ((>= px x2))
-                         (let* ((code (char-code (char string (floor (- px x0) 8))))
-                                (bits (%mem-ref8 (+ font (* 16 (- (if (<= 32 code 126) code 63) 32)) (- py y0))))
-                                (ink? (logbitp (- 7 (mod (- px x0) 8)) bits)))
-                           (when (or ink? background)
-                             (%octets-fill32 data (* 4 (+ (* py width) px)) 1 (if ink? foreground background))))))
-                     (when (w-dc/window dc) (mark-dirty (w-screen) x1 y1 x2 y2)))))))
-        (if (w-dc/window dc) (with-canvas ((w-screen)) (draw)) (draw))))))
+(defun w-surface-text (dc x y string foreground background &optional (scale 1))
+  "Draw STRING at X, Y of DC in the 8 by 16 font, each font pixel SCALE pixels square (D159), FOREGROUND on
+BACKGROUND (NIL: transparent), within the pieces DC may draw on (D158)."
+  (let ((font (console-font-address)))
+    (w-call-with-painter
+     dc (lambda (paint)
+          (when background
+            (funcall paint x y (+ x (* 8 scale (length string))) (+ y (* 16 scale)) background))
+          (dotimes (k (length string))
+            (let ((code (char-code (char string k))))
+              (dotimes (row 16)
+                (let ((bits (%mem-ref8 (+ font (* 16 (- (if (<= 32 code 126) code 63) 32)) row))))
+                  (unless (zerop bits)
+                    ;; runs of set bits, each one rectangle
+                    (let next ((column 0))
+                      (when (< column 8)
+                        (if (logbitp (- 7 column) bits)
+                            (let ((end (or (position-if-not (lambda (c) (logbitp (- 7 c) bits)) '(0 1 2 3 4 5 6 7) :start column) 8)))
+                              (funcall paint (+ x (* scale (+ (* 8 k) column))) (+ y (* scale row))
+                                       (+ x (* scale (+ (* 8 k) end))) (+ y (* scale (1+ row))) foreground)
+                              (next end))
+                            (next (1+ column))))))))))))))
 
 (defun w-surface-width (dc)
   "Return the width in pixels of the surface underlying DC."
@@ -952,6 +1004,8 @@ lparam), or NIL.  Keys go to the program's topmost enabled window; a disabled wi
              (let ((m (if (eq (first event) :char)
                           (list (w-window/handle window) #x102 (second event) 1) ; WM_CHAR
                           (destructuring-bind (vk down? &optional alt?) (rest event)
+                            ;; the keys down, for GetKeyState and Shift+Tab (D159)
+                            (setf (w-gui/keys gui) (if down? (adjoin vk (w-gui/keys gui)) (remove vk (w-gui/keys gui))))
                             ;; WM_KEYDOWN/UP, with Alt WM_SYSKEYDOWN/UP and the context bit
                             (list (w-window/handle window) (+ (if down? #x100 #x101) (if alt? 4 0)) vk
                                   (logior (if down? 1 #xC0000001) (if alt? #x20000000 0)))))))
@@ -1456,15 +1510,19 @@ or lets it go: the window under the point, or the one with the capture, gets the
   (win32-mouse x y :button button :down t)
   (win32-mouse x y :button button :down nil))
 
-(defun win32-key (vk &key (process nil) (alt nil))
+(defun win32-key (vk &key (process nil) (alt nil) (shift nil))
   "Presses and lets go the virtual key VK in PROCESS's topmost window (by default the topmost window's); with
-ALT, Alt is held meanwhile (WM_SYSKEYDOWN), which is how a dialog's mnemonics are typed."
+ALT, Alt is held meanwhile (WM_SYSKEYDOWN), which is how a dialog's mnemonics are typed; with SHIFT, Shift goes
+down before and up after (D159)."
   (let ((window (if process
                     (find (win32/gui (process/win32 process)) *w-windows* :key #'w-window/gui)
                     (find-if #'w-window/visible *w-windows*))))
     (when window
-      (w-post-input (w-window/gui window) (list :key vk t alt))
-      (w-post-input (w-window/gui window) (list :key vk nil alt))
+      (let ((gui (w-window/gui window)))
+        (when shift (w-post-input gui (list :key 16 t nil)))
+        (w-post-input gui (list :key vk t alt))
+        (w-post-input gui (list :key vk nil alt))
+        (when shift (w-post-input gui (list :key 16 nil nil))))
       (w-window/handle window))))
 
 (defun win32-windows ()

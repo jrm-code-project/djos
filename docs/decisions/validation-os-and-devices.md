@@ -5,6 +5,28 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Common controls, controls inside controls and GDI's shapes, fonts and regions (D159, 2026-12-21). CLC-QEMU
+  `win32-common-controls`: `common.exe` (`clc-tests/win32/common.cpp`, built by Microsoft's compiler; script
+  `programs/win32-common-test.lisp`). Its lines `CREATED 2 3 5 2`, `RGN 3 1 2 5 5 10 10 3 0` (CombineRgn's
+  types, PtInRegion, GetRgnBox), `PIXELS 0000ff 00ff00 ff0000 00ffff ffffff` (GetPixel on the ellipse, the
+  triangle, the thick line, the clipped fill and outside it) and `TM 1` are those Windows 11 printed.
+  - The screen: the ellipse, triangle, line and fill, and the large text in magenta. The lower panel's frame
+    leaves out the panel above it.
+  - Tooltips: hovering the Inner button (inside the tab control) shows "Press me", with TTN_SHOW to the tab
+    control. Hovering the tree view asks with TTN_GETDISPINFO and shows "Tree tip". Elsewhere no tip shows.
+  - The Inner button's BN_CLICKED goes to the tab control, which the program subclasses.
+  - The tree view: Fruits' button expands it, a click selects Pear, Left goes to Fruits and collapses it, and a
+    double click on Veg selects and expands it.
+  - Shift+Tab goes from the tree view back to the Inner button, then to the tab control, whose Right key turns to
+    page Two (TCN_SELCHANGE; the program hides the button and shows the list view).
+  - The list view inside the tab control: a click (LVN_ITEMCHANGED), a double click (LVN_ITEMACTIVATE), a header
+    click (LVN_COLUMNCLICK) and Up, all heard by the tab control; the selected row is navy across its columns.
+  - Escape ends the program, and nothing is left. 38/38.
+  - Fixed on the way: win32-gdi.lisp had no `in-package`, so DEFSTRUCT interned its accessors in another package
+    (the constructors and predicates, named explicitly, worked).
+  - With the same runtime: `win32-family` 24/24, `win32-child-windows` 30/30, `win32-controls` 14/14,
+    `win32-dialogs` 38/38, `winemine-program` 21/21, `win32-library` 23/23, `ps2-mouse-winemine` 13/13,
+    `graphics-bochs` 25/25.
 - Clipping, GDI colors, SetParent and the dialog manager over child windows (D158, 2026-12-21). CLC-QEMU
   `win32-family`: `family.exe` (`clc-tests/win32/family.cpp`, built by Microsoft's compiler). Its start-up line
   `CREATED 41 42 00ffffff` and paint order (main, A, B) are those Windows 11 printed. The script reads the screen:

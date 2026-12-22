@@ -1198,3 +1198,38 @@ colors it.  Escape sends IDCANCEL to the main window.  Then nothing is left."
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
     (dolist (bad '("FAMILY-ERROR" "FAMILY-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
+
+(test win32-common-controls
+  "D159: comctl32's tab control, list view, tree view and tooltips, controls inside controls, Shift+Tab, and GDI's
+shapes, pens, fonts and regions (clc-tests/win32/common.cpp).  The start-up, region and pixel lines are those
+Windows 11 printed.  The screen shows the ellipse, the triangle, the thick line and the large text, and the fill
+only inside its clip rectangle; a panel's frame leaves out the sibling above it.  Tooltips show for the Inner
+button (inside the tab control, its TTN_SHOW to the tab control) and the tree view (its text asked for by
+TTN_GETDISPINFO), and go away elsewhere.  The tree view expands by its button, selects by clicks and Left, collapses
+and expands by a double click.  Shift+Tab goes back through the tab stops; Right turns the tab control's page.  The
+list view inside the tab control tells the tab control (which the program subclasses) of selections, activation
+and a header click, full-row selected.  Then nothing is left."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (handler-case (djos-system::run-initrd-script "/common.lisp")
+                     (error (e) (format t "~&COMMON-ERROR ~A~%" e))))
+                 :extra-files (cons (cons "/common.lisp" (uiop:read-file-string
+                                                          (asdf:system-relative-pathname "djos-clc" "programs/win32-common-test.lisp")))
+                                    (win32-fixture-files '("common")))
+                 :memory 1024 :timeout 300)))
+    (dolist (line '("CREATED 2 3 5 2" "RGN 3 1 2 5 5 10 10 3 0" "PIXELS 0000ff 00ff00 ff0000 00ffff ffffff" "TM 1"
+                    "COMMON-SHOWN ((60 :TAB) (61 :BUTTON) (63 :TREEVIEW) (0 :TOOLTIP))"
+                    "COMMON-GDI (:RED :GREEN :BLUE :YELLOW :WHITE :WHITE) T" "COMMON-FRAME T T"
+                    "TIP SHOW 61" "COMMON-TIP \"Press me\"" "INNER 1" "TIP ASKED 63" "TIP SHOW 63" "COMMON-TIP \"Tree tip\""
+                    "COMMON-TIP NIL"
+                    "TREE EXPANDED Fruits 1" "TREE SEL Pear" "TREE SEL Fruits" "TREE EXPANDED Fruits 0" "TREE SEL Veg"
+                    "TREE EXPANDED Veg 1" "COMMON-TREE ((0 \"Fruits\" NIL NIL) (0 \"Veg\" T T) (1 \"Kale\" NIL NIL))"
+                    "COMMON-FOCUS 61" "COMMON-FOCUS 60" "TAB 1" "COMMON-TABS (1 (\"One\" \"Two\")) NIL"
+                    "LV SEL 1 101" "LV SEL 2 102" "LV ACTIVATE 2" "LV COLUMN 1"
+                    "COMMON-LIST (((\"alpha\" \"1\") NIL NIL) ((\"beta\" \"22\") T T) ((\"gamma\" \"333\") NIL NIL)) :NAVY"
+                    "CANCEL" "GONE 0 0" "COMMON-EXIT 0" "COMMON-END 0 0 0 0"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+    (is (= 2 (count-matches "LV SEL 1 101" output)) "~A" output)
+    (dolist (bad '("COMMON-ERROR" "COMMON-TIMEOUT" "DJOS lacks"))
+      (is (not (search bad output)) "~A" output))))

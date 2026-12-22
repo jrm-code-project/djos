@@ -211,12 +211,19 @@ cleared to black."
               (list (min x1 (first d)) (min y1 (second d)) (max x2 (third d)) (max y2 (fourth d)))
               (list x1 y1 x2 y2)))))
 
+(defvar *canvas-clip* nil
+  "NIL, or a rectangle (x1 y1 x2 y2), exclusive at the right and bottom, outside which FILL-RECTANGLE and the glyph
+functions draw nothing (D159: a Win32 control drawn piece by piece).")
+
 (defun clip (canvas x y width height)
-  "Intersect the requested rectangle with CANVAS. Return (left top right bottom) with exclusive
+  "Intersect the requested rectangle with CANVAS and *CANVAS-CLIP*. Return (left top right bottom) with exclusive
 upper bounds, or NIL for an empty intersection."
   ;; the part of the rectangle on CANVAS: X1 Y1 X2 Y2, or NIL
   (let ((x1 (max 0 x)) (y1 (max 0 y))
-        (x2 (min (canvas/width canvas) (+ x width))) (y2 (min (canvas/height canvas) (+ y height))))
+        (x2 (min (canvas/width canvas) (+ x width))) (y2 (min (canvas/height canvas) (+ y height)))
+        (limit *canvas-clip*))
+    (when limit
+      (setq x1 (max x1 (first limit)) y1 (max y1 (second limit)) x2 (min x2 (third limit)) y2 (min y2 (fourth limit))))
     (and (< x1 x2) (< y1 y2) (list x1 y1 x2 y2))))
 
 (defmacro with-canvas ((canvas) &body body)
@@ -257,14 +264,17 @@ upper bounds, or NIL for an empty intersection."
 and marking the visible part dirty."
   ;; one 8x16 cell, clipped; bit 7 of a row's byte is its leftmost pixel.  The font holds codes
   ;; 32-126; others draw as ?, as on the kernel's console.
-  (let ((font (console-font-address)) (pixels (canvas/data canvas)) (w (canvas/width canvas)) (h (canvas/height canvas)))
+  (let* ((font (console-font-address)) (pixels (canvas/data canvas)) (limit *canvas-clip*)
+         (left (if limit (max 0 (first limit)) 0)) (top (if limit (max 0 (second limit)) 0))
+         (w (canvas/width canvas)) (h (canvas/height canvas))
+         (right (if limit (min w (third limit)) w)) (bottom (if limit (min h (fourth limit)) h)))
     (dotimes (row 16)
       (let ((py (+ y row)))
-        (when (< -1 py h)
+        (when (and (<= top py) (< py bottom))
           (let ((bits (%mem-ref8 (+ font (* 16 (- (if (<= 32 code 126) code 63) 32)) row))))
             (dotimes (column 8)
               (let ((px (+ x column)))
-                (when (< -1 px w)
+                (when (and (<= left px) (< px right))
                   (%octets-fill32 pixels (* 4 (+ (* py w) px)) 1
                                   (if (logbitp (- 7 column) bits) foreground background)))))))))
     (let ((clip (clip canvas x y 8 16)))

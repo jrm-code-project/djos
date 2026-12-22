@@ -3051,6 +3051,91 @@ item of the program's own class became an inert control.
 
 **Not yet.** A control still cannot parent controls. Shift+Tab (the input events carry no Shift). The common
 controls beyond D155's (list view, tree view, tabs, tooltips). GDI has no lines, pens, fonts other than the
-kernel's, or regions. A child window's frame is not clipped by siblings above it.
+kernel's, or regions. A child window's frame is not clipped by siblings above it. All five came with D159.
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D159. Common controls, controls inside controls, Shift+Tab, and GDI's pens, shapes, fonts and regions (D158)
+**Problem.** D158 left five gaps. A control could not be the parent of other controls, but a tab control's pages
+usually are its children. Shift+Tab did not go back, because input events carried no Shift. There were no list
+views, tree views, tab controls or tooltips. GDI had no pens, lines, shapes, fonts or regions. A child window's
+frame was not clipped by the siblings above it.
+
+**Decision.**
+- **Controls inside controls (win32-dialogs.lisp).** A `w-control` has a `parent`, another control. Its rectangle
+  stays in the host's client pixels, and `w-shift-control` moves the controls inside along with it.
+  - `CreateWindowEx` with a control as the parent makes such a control. `SetParent` moves a control into one and
+    keeps its position relative to the parent's corner.
+  - `GetParent`, `IsChild` and `GetAncestor` know about parent controls. Destroying a control destroys the
+    controls inside it first.
+  - WM_COMMAND, WM_HSCROLL/WM_VSCROLL, WM_CTLCOLOR* and WM_NOTIFY go to the parent control's procedure, as on
+    Windows, where a program subclasses the parent to hear them.
+  - Shown and usable mean the control and every control it is inside (`w-control-shown?`, `w-control-usable?`).
+  - Controls are drawn in tree order (`w-control-order`), each one piece at a time of `w-control-pieces`: the
+    window's visible pieces within the parent controls. graphics.lisp's `*canvas-clip*` limits `fill-rectangle`
+    and the glyphs to the piece, so controls are also clipped by sibling windows above.
+  - `w-control-at` goes down into a control's children before taking the control itself.
+  - A dialog's background is filled only on its visible pieces.
+- **Double clicks.** A second press on the same control within half a second and four pixels is
+  WM_LBUTTONDBLCLK (`w-double-click?`), since the control classes have CS_DBLCLKS. A control's class procedure
+  treats it as a press, and a common control also as a double click.
+- **Keys.** `w-gui/keys` holds the virtual keys that are down, from the input events. `GetKeyState` and
+  `GetAsyncKeyState` read it, and the dialog manager's Tab goes back while Shift is down. `win32-key` takes
+  `:shift`.
+- **Common controls (`win32-common.lisp`, a warm module after `win32-dialogs`).** Each kind keeps its own state in
+  the control's `extra`. Notifications are WM_NOTIFY with an NMHDR and what follows it, in a zeroed block of the
+  program's heap (`w-control-notify`). A real dialog's answer is its DWLP_MSGRESULT. ITEMCHANGING, SELCHANGING,
+  ITEMEXPANDING and TCN_SELCHANGING can refuse a change.
+  - *List view:* report view with columns, a header whose clicks are LVN_COLUMNCLICK, full-row selection and
+    grid lines; its other views show one column. Single or multiple selection (Ctrl), the focused item,
+    LVN_ITEMCHANGING/CHANGED, NM_CLICK, NM_DBLCLK, LVN_ITEMACTIVATE and LVN_KEYDOWN. Sorted styles and
+    LVM_SORTITEMS (the program's comparison through `%w-call-back`). The LVM_ messages for items, subitems,
+    columns, states, finding and hit testing.
+  - *Tree view:* items under items, with handles of their own. Buttons (TVS_HASBUTTONS, TVS_LINESATROOT),
+    TVN_SELCHANGING/CHANGED and TVN_ITEMEXPANDING/EXPANDED (A or W by how the control was made), selection by
+    clicks and the arrows, Left/Right collapsing and expanding or moving to the parent or child, and double
+    clicks. TVM_INSERTITEM (TVI_FIRST, TVI_LAST, TVI_SORT), GETNEXTITEM, SELECTITEM, EXPAND, GET/SETITEM,
+    DELETEITEM, HITTEST, GETITEMRECT, ENSUREVISIBLE and SORTCHILDREN.
+  - *Tab control:* a row of tabs over its page. Clicks and Left/Right choose a tab through TCN_SELCHANGING and
+    TCN_SELCHANGE. TCM_SETCURSEL is silent. The TCM_ messages for items, ADJUSTRECT, GETITEMRECT, HITTEST and
+    SETITEMSIZE.
+  - *Tooltip:* a popup of its owner window, held in the owner's host, not drawn as a control. Tools are
+    rectangles or, with TTF_IDISHWND, controls and windows. Their text is given, or asked for with
+    TTN_GETDISPINFO, which is answered by `lpszText` or `szText`.
+    - `w-tooltips-see`, called from `w-child-input` under the GUI's lock, posts each mouse message of the owner and
+      its child windows to the tooltips there as WM_MOUSEMOVE, with the original message in WPARAM. So the tip
+      shows from the program's own DispatchMessage or IsDialogMessage, where calling ring 3 is allowed.
+    - A TTF_SUBCLASS tool's tip shows (TTN_SHOW) when the mouse comes over it and goes (TTN_POP) when it leaves or
+      a button goes down.
+    - TTM_RELAYEVENT, tracking tips (TTM_TRACKACTIVATE, TTM_TRACKPOSITION) and the TTM_ tool messages are served.
+    - The tip is drawn over the screen and again after each paint (`w-tips-redraw` from `*w-after-paint*`).
+  - `win32-controls` shows their state; `win32-tooltip`, `win32-common-state` and `win32-common-row` are for tests.
+- **GDI (win32-gdi.lisp).**
+  - A DC has a selected pen, brush and font, a current position, a clip region and the DC_BRUSH and DC_PEN colors.
+    `SelectObject` works for all of them, and a region selected becomes a copy as the clip region.
+    `GetStockObject` covers every stock object; `GetCurrentObject`; `DeleteObject` frees pens, fonts and regions.
+  - Pens: `CreatePen`, `CreatePenIndirect`; a width is a square brush, dashes are solid, PS_NULL draws nothing.
+    `CreateHatchBrush` is solid; `CreateBrushIndirect` (BS_NULL); `SetDCBrushColor`, `SetDCPenColor`.
+  - Drawing: `MoveToEx` and `LineTo` (Bresenham, the last point left out), `Polyline`, `Polygon` (alternate rule,
+    at pixel centers), `Rectangle`, `Ellipse`, `SetPixel`, `GetPixel` and `FrameRect`, all through
+    `w-call-with-painter`, which works the surface out once and fills spans within the DC's pieces.
+  - Fonts: `CreateFont` and `CreateFontIndirect` give the 8 by 16 font at the nearest whole multiple of the asked
+    height. TextOut, DrawText, GetTextExtentPoint32 and `GetTextMetrics` follow the scale.
+  - Regions: lists of rectangles. `CreateRectRgn`, `CreateRectRgnIndirect`, `CreateEllipticRgn` (a rectangle a
+    row), `SetRectRgn`, `CombineRgn` (AND, OR, XOR, DIFF, COPY), `OffsetRgn`, `PtInRegion`, `RectInRegion`,
+    `EqualRgn`, `GetRgnBox`, `FillRgn` and `PaintRgn`.
+  - A DC's clip region (`w-dc-clipped`, in its coordinates): `SelectClipRgn`, `ExtSelectClipRgn`,
+    `IntersectClipRect`, `ExcludeClipRect` and `GetClipBox`.
+- **Frames.** A child window's frame draws only on `w-frame-pieces`: its rectangle within its parent's client
+  area, without the siblings above it that it, or an ancestor, clips with WS_CLIPSIBLINGS.
+
+**Alternatives.**
+- *Child windows for tooltips' tips.* A tip drawn over the screen and redrawn after paints is enough for programs
+  that only show text, and needs no stacking of a popup above other programs' windows.
+
+**Not yet.** A window of a registered class inside a control (`CreateWindowEx`, `SetParent`: error 1406). Image
+lists, icons, state images, label editing, virtual list views, owner draw and NM_CUSTOMDRAW. A list view's other
+views as icons. A tree view's lines. Tooltip delays (a tip shows at once), balloons, multi-line tips and titles.
+Dashed pens, other line joins, arcs and pies, real fonts and italic or bold.
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.
