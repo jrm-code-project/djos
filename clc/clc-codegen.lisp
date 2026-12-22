@@ -298,7 +298,7 @@ If the thread's region is full, save both roots on the stack across the allocati
           `(jbe ,ok)
           '(push :rax)
           '(push :rcx)
-          '(call :generic-alloc-trap)
+          '(call :clc-unit-alloc-trap)
           '(pop :rcx)
           '(pop :rax)
           `(jmp ,retry)
@@ -307,6 +307,32 @@ If the thread's region is full, save both roots on the stack across the allocati
           '(mov (@ (+ :r8 -16)) :rax)
           '(mov (@ (+ :r8 -8)) :rcx)
           `(lea :rax (@ (+ :r8 ,(- djos-constants:+list-lowtag+ 16))))))))
+
+(defun emit-conses (n)
+  "Pop N > 0 descriptors, the last element first, into N adjacent fresh conses and return their list
+in RAX. The allocation trap promises room for one cons only, so abandon a region too short for all
+N (its rest stays zero) before the trap: the next chunk, or a collection, always has room."
+  (let ((retry (new-label "LIST")) (ok (new-label "LISTOK")))
+    (with-pseudo-atomic
+      (emit `(:label ,retry)
+          '(mov :r8 (@ :r13))
+          `(add :r8 ,(* 16 n))
+          `(cmp :r8 (@ (+ :r13 ,+cons-end-offset+)))
+          `(jbe ,ok)
+          `(mov :r8 (@ (+ :r13 ,+cons-end-offset+)))
+          '(mov (@ :r13) :r8)
+          '(call :clc-unit-alloc-trap)
+          `(jmp ,retry)
+          `(:label ,ok)
+          '(mov (@ :r13) :r8)
+          `(mov :ecx ,+nil+))
+      (dotimes (k n)
+        (let ((offset (* -16 (1+ k))))
+          (pop-reg :rax)
+          (emit `(mov (@ (+ :r8 ,offset)) :rax)
+                `(mov (@ (+ :r8 ,(+ offset 8))) :rcx)
+                `(lea :rcx (@ (+ :r8 ,(+ offset djos-constants:+list-lowtag+)))))))
+      (emit '(mov :rax :rcx)))))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Stack bases

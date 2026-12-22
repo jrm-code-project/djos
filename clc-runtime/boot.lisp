@@ -449,18 +449,25 @@ Cons and intern pop two values: car and cdr, or symbol and package names."
         nil)))
 
 (defun equal (x y)
-  "Compare cons trees recursively, using EQL, string comparison and the runtime equality hook."
-  (if (eql x y)
+  "Compare cons trees recursively, using EQL, string comparison and the runtime equality hook.
+Objects that are not EQ can be EQUAL only if both are conses or both are other-pointers, neither a
+symbol: most mismatches end there, without a call."
+  (if (eq x y)
       t
       (if (consp x)
           (if (consp y)
               (if (equal (car x) (car y)) (equal (cdr x) (cdr y)) nil)
               nil)
-          (if (widetag-is x #.(djos-constants:widetag :simple-base-string))
-              (if (widetag-is y #.(djos-constants:widetag :simple-base-string))
-                  (simple-string-equal x y)
-                  (equal-hook x y))
-              (equal-hook x y)))))
+          (if (if (other-pointer? x) (other-pointer? y) nil)
+              (let ((tag (%widetag x)) (other (%widetag y)))
+                (if (if (= tag #.(djos-constants:widetag :symbol)) t (= other #.(djos-constants:widetag :symbol)))
+                    nil
+                    (if (if (= tag #.(djos-constants:widetag :simple-base-string))
+                            (= other #.(djos-constants:widetag :simple-base-string))
+                            nil)
+                        (simple-string-equal x y)
+                        (if (eql x y) t (equal-hook x y)))))
+              nil))))
 
 ;;; Redefined once strings, bit-vectors and pathnames exist (non-simple strings and the rest).
 (defun equal-hook (x y)

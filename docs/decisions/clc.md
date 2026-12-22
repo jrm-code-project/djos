@@ -652,3 +652,32 @@ If any result could overflow, retain the overflow branch and generic
 operation. A missing proof never means a fixnum. For indexing, knowing
 the tag does not establish that an index is in bounds: the unsigned
 length comparison stays. No global function's name proves its return type.
+
+## D170. Open-coded ATOM, ENDP and LIST
+
+Profiling DERIV and BOYER from outside the guest (RIP sampled through QEMU's
+monitor) found almost no collection time: the cost was full calls to tiny
+functions, each with a frame, a stack check and an argument count.
+
+- `(atom x)` converts to `(not (consp x))`; as an IF's test the optimizer
+  drops the NOT.
+- `endp` is a primitive: a lowtag check, which signals the type error for
+  LIST, and a comparison with NIL.
+- `list` of up to 64 arguments is a primitive. It evaluates them in order
+  onto the stack, then allocates all the conses with one bump. Longer calls
+  use the function. The allocation trap promises room for only one cons, so
+  the retry first abandons a region too short for the whole list; otherwise
+  it could loop at the nursery's end.
+
+Allocation sites call the kernel's trap through one jump at the end of the
+unit's entry. Each `list` had added a relocation, and the runtime compiled as
+one unit passed COFF's limit of 65,535 (62,201 before, 71,883 after); with the
+jump it has 52,609.
+
+NOTINLINE and lexical functions of these names still get calls, and the
+global functions remain for FUNCALL and APPLY. As with CAR, redefining or
+tracing the global function does not affect open-coded calls.
+
+EQUAL decides more by itself. Objects that are not EQ can be EQUAL only if
+both are conses or both are other-pointers and neither is a symbol, so only
+those reach EQL and EQUAL-HOOK's string, bit-vector and pathname tests.

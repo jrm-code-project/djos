@@ -71,3 +71,31 @@
 ;; RETURN-FROM its own block, and GO out of an inlined LABELS function
 (labels ((inl-first-odd (list) (dolist (x list nil) (when (oddp x) (return-from inl-first-odd x))))) (inl-first-odd '(2 4 7 8)))
 (let ((n 0)) (tagbody again (labels ((inl-bump () (when (< (incf n) 4) (go again)))) (inl-bump))) n)
+
+;;; Open-coded ATOM, ENDP and LIST (D170), and the global functions behind them
+(mapcar (lambda (x) (list (atom x) (if (atom x) :atom :cons) (if (not (atom x)) :cons :atom))) (list nil t 1 'a "s" #\c 1.5 '(1) '(1 . 2)))
+(mapcar #'atom '(nil 1 (2)))
+(list (endp nil) (endp '(1)) (if (endp '()) :end :more) (mapcar #'endp '(nil (1))))
+(handler-case (endp 5) (type-error (c) (list (type-error-datum c) (type-error-expected-type c))))
+(handler-case (endp 'a) (type-error (c) (type-error-datum c)))
+(handler-case (endp "x") (type-error (c) (type-error-datum c)))
+(handler-case (funcall #'endp 7) (type-error (c) (list (type-error-datum c) (type-error-expected-type c))))
+(list (list) (list 1) (list 1 2 3 4 5 6 7 8 9 10 11 12) (list (values 1 2) (values)) (apply #'list 1 2 '(3 4)) (funcall #'list :a :b))
+(length (macrolet ((many (n) (cons 'list (let ((l nil)) (dotimes (i n l) (push i l)))))) (append (many 63) (many 64) (many 65))))
+(let ((trace '())) (list (progn (push 1 trace) :a) (list (progn (push 2 trace) :b) (progn (push 3 trace) :c)) (progn (push 4 trace) :d) (reverse trace)))
+(let ((a (list 1 2)) (b (list 1 2))) (setf (car a) 9 (cddr b) (list 3)) (list a b (eq a b)))
+(block out (list 1 2 (return-from out (list :left)) 4))
+(let ((n 0)) (list (catch 'k (list 1 (throw 'k :thrown))) (dolist (x '(1 2 3) (list n)) (incf n (length (list x x x))))))
+(multiple-value-list (list 1 2))
+(locally (declare (notinline atom endp list)) (list (atom 1) (endp nil) (list 2 3)))
+;; more lists than a chunk or a nursery half holds, of lengths that do not divide a chunk, all live data intact
+(let ((keep '()) (ok t))
+  (dotimes (i 300000) (let ((l (list i (list i i i) (list i i i i i)))) (when (zerop (mod i 1000)) (push l keep))))
+  (dolist (l keep (list ok (length keep)))
+    (let ((i (first l))) (unless (equal l (list i (list i i i) (list i i i i i))) (setq ok nil)))))
+;; EQUAL's shortcuts
+(let ((things (list nil t 'a :a 1 1.5 1.5d0 (expt 2 80) (expt 2 80) 3/4 3/4 #c(1 2) #c(1 2) #\a #\A "ab" "ab" "aB" ""
+                    (copy-seq "a") (make-array 2 :element-type 'character :adjustable t :fill-pointer 2 :initial-contents "ab")
+                    #*101 #*101 #*100 (vector 1 2) (vector 1 2) (list 1 "ab") (list 1 "ab") (cons 1 "ab") 0.0 -0.0
+                    (make-pathname :name "x") (make-pathname :name "x") #'car)))
+  (mapcar (lambda (x) (mapcar (lambda (y) (if (equal x y) 1 0)) things)) things))

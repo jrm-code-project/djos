@@ -5768,18 +5768,32 @@ duplicate bindings and missing free variables after analysis, but accept a valid
                          (let ((x (djos-clc::make-var 'x nil root)))
                            (djos-clc::make-bind-node (list x) (list djos-clc::+nil-node+) (djos-clc::make-ref-node x)))))))))
 
+(defun release-labels (unit-name)
+  "Unintern the labels CLC made for finished units named UNIT-NAME: the keywords UNIT-NAME-...N.  SBCL
+keeps interned symbols in a fixed 60 MB space, which the labels of many units in one process fill."
+  (let ((prefix (concatenate 'string unit-name "-")) (labels '()))
+    (do-symbols (symbol "KEYWORD")
+      (let ((name (symbol-name symbol)))
+        (when (and (eql (mismatch prefix name) (length prefix)) (digit-char-p (char name (1- (length name)))))
+          (push symbol labels))))
+    (dolist (label labels) (unintern label "KEYWORD"))))
+
 (test ir-verifies-runtime
   "Compile the runtime as one unit, and each of *SEPARATE-RUNTIME-FILES* and each corpus separately, with IR verification
 enabled before and after analysis.  Require every compilation to emit a nonempty object."
   (let ((djos-clc::*verify-ir* t))
     (split-runtime)                     ; the runtime's macros, for the corpora
     (is (plusp (length (djos-clc::unit-object-bytes (runtime-forms) :name "RT" :runtime t))))
+    (release-labels "RT")
+    (sb-ext:gc :full t)
     (dolist (file *separate-runtime-files*)
       (is (plusp (length (djos-clc::unit-object-bytes (runtime-file-forms file) :name "RT" :runtime t)))))
+    (release-labels "RT")
     (dolist (corpus *corpora*)
       (is (plusp (length (djos-clc::unit-object-bytes (cons '(djos-system::compile-mode :normal :dump-macros t)
                                                              (read-test-forms corpus))
-                                                       :name "TEST")))))))
+                                                       :name "TEST")))))
+    (release-labels "TEST")))
 
 ;;; The optimizer (D75)
 
@@ -5884,6 +5898,8 @@ surviving IR markers without depending on generated names or surrounding tree sh
   (is (not (ir-contains? (optimized-sexp '(labels ((h (x) (f x))) (declare (inline h)) (h 1) (h 2))) :call)))
   (is (not (ir-contains? (optimized-sexp '(locally (declare (notinline h)) (flet ((h () 1)) (h)))) :call)))
   (is (equal '(:gcall car ((:gref x))) (optimized-sexp '(locally (declare (notinline car)) (car x)))))
+  (is (equal '(:gcall atom ((:gref x))) (optimized-sexp '(locally (declare (notinline atom)) (atom x)))))
+  (is (equal '(:if (:prim consp ((:gref x))) (:const 2) (:const 1)) (optimized-sexp '(if (atom x) 1 2))))
   (is (ir-contains? (optimized-sexp '(locally (declare (notinline car))
                                        (locally (declare (inline car)) (car x)))) :prim))
   (let ((djos-clc::*use-compiler-macros* t))

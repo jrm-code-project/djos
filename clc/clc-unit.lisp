@@ -875,7 +875,11 @@ only standalone raw entries, returning their verified byte bounds as a second va
              (call (@ (+ :rax ,(fun-element-offset 0))))
              (mov :rsp :rbp)
              (pop :rbp)
-             (ret))
+             (ret)
+             ;; every cons and list allocation of the unit calls the kernel through this one jump: a
+             ;; relocation at each site would overflow COFF's 16-bit count in a unit the runtime's size
+             (:label :clc-unit-alloc-trap)
+             (jmp :generic-alloc-trap))
            routines
            top-code))))))
 

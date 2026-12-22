@@ -4,6 +4,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Open-coded ATOM, ENDP and LIST, and a faster EQUAL (2026-12-22, D170).
+  On a 2 GiB guest under WHPX DERIV took 1.62 → 1.09 ms and BOYER 13.2 →
+  11.6 ms; a three-element `list` 10 → 5 ns, `equal` of a symbol and a
+  cons 90 → 5.7 ns and of two short lists 119 → 20 ns. The `inlining`
+  corpus matches SBCL on ENDP's errors, evaluation order, calls of 63 to
+  65 arguments, 300,000 rounds of lists across collections and EQUAL on
+  every pair of 34 objects. All three self-host fixed points passed. The
+  first version overflowed COFF's relocation count in the single-unit
+  runtime (71,883); with one trap jump per unit it has 52,609.
+  `ir-verifies-runtime` then filled SBCL's 60 MB immobile space with
+  labels, so it now uninterns them after each batch of units.
+  `genesis-disk-image` missed its time limits with 13 test groups at once
+  and passed alone (41 checks).
+
 - Integer FORMAT parameters (2026-12-21). `~V,V,'0R` consumed the value
   before the field width, so CL-JSON printed an em dash as 8,211 zeros
   followed by `4` instead of `2014`. Resolving the parameters first also

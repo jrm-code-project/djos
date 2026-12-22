@@ -100,6 +100,14 @@ Signal a TYPE error for a bad pointer tag or a header byte other than WIDETAG."
   "Evaluate the CAR and CDR in order and allocate a fresh cons, returning its list descriptor."
   (cg-args args) (emit-cons) (single ctx))
 
+(defprim list (0 64) (args ctx)
+  "Evaluate the elements in order and allocate their conses at once. Longer calls go to the function."
+  (if (null args)
+      (emit `(mov :eax ,+nil+))
+      (progn (dolist (arg args) (cg arg :value) (push-rax))
+             (emit-conses (length args))))
+  (single ctx))
+
 (defun cg-car-cdr (args ctx offset checked)
   "Read the cons field at byte OFFSET from the list descriptor. CHECKED preserves NIL and rejects
 non-lists; unchecked callers must supply a cons."
@@ -193,6 +201,11 @@ return the original cons rather than the value stored."
                            "Compare the masked lowtag in EAX with the tag shared by NIL and conses."
                            (emit `(and :eax ,djos-constants:+lowtag-mask+)
                                  `(cmp :eax ,djos-constants:+list-lowtag+)))))
+(defprim endp (1) (args ctx)
+  "Test for NIL like NULL, but reject any other atom with a type error for LIST."
+  (cg-args args)
+  (check-lowtag djos-constants:+list-lowtag+ :list)
+  (emit `(cmp :rax ,+nil+)) (boolean-result 'je) (single ctx))
 (defprim djos-system::lowtag (1) (args ctx)
   "Mask the descriptor to its lowtag bits and return their unsigned value as a fixnum."
   (cg-args args) (emit `(and :eax ,djos-constants:+lowtag-mask+) '(shl :eax 1)) (single ctx))

@@ -261,6 +261,9 @@ special converters, global macros, primitives and global calls."
   "NOTINLINE requires a late global lookup, even for primitives and compiler macros."
   (let* ((op (first form)) (args (rest form)) (policy (inline-policy op env)))
     (cond ((eq policy 'notinline) (make-gcall-node op (convert-arguments args env)))
+          ;; ATOM is (NOT (CONSP x)): as the test of an IF, the optimizer drops the NOT
+          ((and (eq op 'atom) (= (length args) 1))
+           (make-prim-node 'not (list (make-prim-node 'consp (convert-arguments args env)))))
           ((primitive? op (length args)) (make-prim-node op (convert-arguments args env)))
           (t (let* ((expander (and *use-compiler-macros* (compiler-macro-function op #-sbcl env)))
                     (expanded (if expander (funcall expander form env) form)))

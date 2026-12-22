@@ -15,7 +15,7 @@
 
 (defun endp (l)
   "Test for the end of a list, signaling TYPE-ERROR for a non-NIL atom."
-  (cond ((null l) t) ((consp l) nil) (t (error 'type-error :datum l :expected-type 'list))))
+  (endp l))
 (defun list (&rest items)
   "Return a proper list of the arguments in their original order."
   items)
