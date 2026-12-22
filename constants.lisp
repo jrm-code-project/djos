@@ -45,6 +45,7 @@
            "+SLS-SB-LOG+" "+SLS-SB-HASH+" "SLS-INITIAL-HEADER" "SLS-PAGE-LBA"
            "+SLS-RESUME-SECTOR+" "+SLS-RESUME-MAGIC+" "+SLS-IMAGE-LBA+" "+SLS-IMAGE-SECTORS+"
            "+SLS-PACKED-LENGTH-OFFSET+" "+SLS-CODEC-OFFSET+" "+SLS-LZ-CODEC+" "+SLS-IMAGE-LIMIT+"
+           "+SLS-BANK-BYTES+" "+SLS-EXPANDED-LENGTH-OFFSET+" "+SLS-VERSION-TAG+" "+SLS-PAGE-START+"
            "+THREAD-BLOCK-BYTES+" "+THREAD-HEADER-BYTES+"
            "+TCB-PSEUDO-ATOMIC-DEPTH-OFFSET+" "+TCB-INTERRUPT-PENDING-OFFSET+"
            "+TCB-INTERRUPT-QUEUE-OFFSET+" "+TCB-INTERRUPTED-STATE-OFFSET+"
@@ -165,14 +166,26 @@
 (defconstant +sls-sb-cards+ #x40)
 (defconstant +sls-sb-log+ #x48)
 (defconstant +sls-sb-hash+ #x50)
+(defconstant +sls-version-tag+ #x3256
+  "\"V2\" as a little-endian u16 at +SLS-SB-HASH+ + 32: the D168 layout with 4 GiB checkpoint banks.
+D144's \"V1\" disks keep mapped pages where bank A now lies, so neither EFI nor MOUNT-SLS takes them.")
+;;; D168 disk layout (512-byte sectors): the superblock's 32 KiB (anchor at sector 0, the resume
+;;; descriptor at 8, the redo anchor at 32), the redo log from sector 64 (65536 records of nine
+;;; sectors, to 288 MiB), checkpoint bank A at 320 MiB and bank B 4 GiB above it (both 2 MiB
+;;; aligned, ending at 8512 MiB), then mapped pages from window address +SLS-PAGE-START+.
 (defconstant +sls-resume-sector+ 8)
-(defconstant +sls-resume-magic+ #x314D5352534F4A44) ; DJOSRSM1
-(defconstant +sls-image-lba+ (* 320 2048))
-(defconstant +sls-image-sectors+ (* 192 2048))
-(defconstant +sls-packed-length-offset+ 20 "Stored byte count, or zero for a raw checkpoint.")
-(defconstant +sls-codec-offset+ 24 "Packed checkpoint codec: zero for D144 byte masks.")
+(defconstant +sls-resume-magic+ #x324D5352534F4A44 "DJOSRSM2: the D168 descriptor with 64-bit lengths.")
+(defconstant +sls-bank-bytes+ #x100000000 "One checkpoint bank: 4 GiB (D168; 192 MiB before).")
+(defconstant +sls-image-lba+ (* 320 2048) "Bank A's first sector; bank B follows it directly.")
+(defconstant +sls-image-sectors+ (/ +sls-bank-bytes+ 512) "One bank in 512-byte sectors (8388608).")
+(defconstant +sls-expanded-length-offset+ 32 "u64: the original image's byte count.")
+(defconstant +sls-packed-length-offset+ 40 "u64: the compressed byte count, always positive.")
+(defconstant +sls-codec-offset+ 24 "u32: the packed checkpoint codec; D168 accepts only +SLS-LZ-CODEC+.")
 (defconstant +sls-lz-codec+ 1 "D145 literal runs and backward copies.")
-(defconstant +sls-image-limit+ (* 512 1024 1024) "Maximum expanded listener image staged by EFI.")
+(defconstant +sls-image-limit+ +sls-bank-bytes+ "Maximum expanded listener image staged by EFI.")
+(defconstant +sls-page-start+ (* 9 1024 1024 1024)
+  "The lowest SLS window address of a mapped page, GiB-aligned: its sector (SLS-PAGE-LBA) lies
+above bank B's end.  D144 used 1 GiB.")
 
 (defun sls-page-lba (address)
   "First 512-byte sector of the hardware page containing ADDRESS, excluding the anchor."
@@ -189,7 +202,8 @@
         (pages (ash (- bytes +sls-superblock-bytes+) (- +hw-page-shift+))))
     ;; The proposed ASCII signature is 18 bytes; keep the generation at #x10.
     (replace header (map 'vector #'char-code "DJOS-ORTHOGONAL-") :start1 +sls-sb-magic+)
-    (replace header (map 'vector #'char-code "V1") :start1 (+ +sls-sb-hash+ 32))
+    (setf (aref header (+ +sls-sb-hash+ 32)) (ldb (byte 8 0) +sls-version-tag+)
+          (aref header (+ +sls-sb-hash+ 33)) (ldb (byte 8 8) +sls-version-tag+))
     (dotimes (i 8 header)
       (setf (aref header (+ +sls-sb-pages+ i)) (ldb (byte 8 (* 8 i)) pages)))))
 (defconstant +static-size+ (* 16 1024 1024))

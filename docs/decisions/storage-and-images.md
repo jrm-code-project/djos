@@ -933,3 +933,30 @@ EFI selects the decoder by stored length and codec, not by expanded size.
 It expands and checks the image before starting Lisp, when the ring-3
 zlib worker is not yet available. Use a D145 or newer boot disk to read
 these checkpoints. Legacy raw and D144 byte-mask images remain readable.
+
+## D168. 4 GiB checkpoint banks
+
+Listener images that outgrew D144's 192 MiB banks, or its 512 MiB EFI
+staging limit, could not be checkpointed. Each bank is now 4 GiB
+(`+sls-bank-bytes+`, 8388608 sectors): bank A at 320 MiB, bank B at
+4416 MiB, both 2 MiB aligned, ending at 8512 MiB. Mapped pages keep
+SLS-PAGE-LBA's address-to-sector rule, but the lowest window address a
+mount may use rises from 1 GiB to 9 GiB (`+sls-page-start+`, sector
+64 + (9 GiB - 256 MiB) / 512), so no page shares a sector with a bank.
+Moving pages rather than banks keeps one disk offset per address.
+
+The anchor's revision bytes become `V2`. A `V1` disk's pages from 1 GiB
+overlap bank A, so `mount-sls` refuses it with a message and EFI ignores
+its checkpoint: reformat rather than migrate. The descriptor becomes
+`DJOSRSM2`: u32 bank +8, u32 image CRC +16, u32 codec +24 (LZ only), u64
+expanded length +32, u64 stored length +40, CRC of 508 bytes at +508. Raw
+and byte-mask images are no longer read; only D145 and later writers can
+produce V2 checkpoints, and they always pack with LZ (D149).
+
+The expanded image may be up to a bank (4 GiB). EFI first asks for pages
+below 4 GiB and otherwise below the 512 GiB identity map; PAGE-TABLE-SETUP
+already maps a staged image wherever it lies (D100). It reads the packed
+stream in 64 MiB ReadBlocks requests, since firmware drivers need not take
+a multi-GiB transfer. Image frame lengths stay u32 (D65): the heap frame
+must stay under 4 GiB. Sector size stays 512 bytes; EFI skips other disks.
+`(checkpoint-banks)` reports the geometry and the published bank.

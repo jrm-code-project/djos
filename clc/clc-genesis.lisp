@@ -683,21 +683,25 @@ ends the boot (test-hyperv-genesis.ps1)."
 (in-suite clc-qemu)
 
 (test sls-listener-checkpoint
-  "Cold-resume small and large images, refreshing a stale FORMAT between checkpoints."
+  "Cold-resume small and large images, refreshing a stale FORMAT between checkpoints.  The large
+image outgrows D144's 512 MiB staging limit; the two checkpoints use banks A then B (D168)."
   (let* ((directory (merge-pathnames "djos-sls-listener/" (uiop:temporary-directory)))
          (disk (build-genesis-disk! directory :quicklisp t))
          (refresh (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" "tools/refresh-format.lisp")))
-         (size (ash 8 30))
+         (size (ash 10 30))
          (file (merge-pathnames (format nil "arena-~D.vhdx" (random 1000000000 (make-random-state t))) directory))
          (block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0))
          (descriptor
-           (format nil "(let ((r (block-read (djos-system::page-store/device djos-system::*sls*) ~D 1))) ~
-                          (format t \"~~&EXPANDED ~~D~~%STORED ~~D~~%CODEC ~~D~~%\" ~
-                                  (djos-system::little-endian-u32 r 12) ~
-                                  (djos-system::little-endian-u32 r ~D) ~
-                                  (djos-system::little-endian-u32 r ~D)))"
-                   djos-constants:+sls-resume-sector+ djos-constants:+sls-packed-length-offset+
-                   djos-constants:+sls-codec-offset+))
+           (format nil "(let ((r (block-read (djos-system::page-store/device djos-system::*sls*) ~D 1)) ~
+                               (g (checkpoint-banks))) ~
+                          (format t \"~~&EXPANDED ~~D~~%STORED ~~D~~%CODEC ~~D~~%ACTIVE ~~D~~%BANKS ~~D ~~D ~~D ~~D~~%\" ~
+                                  (djos-system::u64 r ~D) ~
+                                  (djos-system::u64 r ~D) ~
+                                  (djos-system::little-endian-u32 r ~D) (getf g :active) ~
+                                  (getf g :bank-bytes) (getf g :bank-a-lba) (getf g :bank-b-lba) ~
+                                  (getf g :first-page-lba)))"
+                   djos-constants:+sls-resume-sector+ djos-constants:+sls-expanded-length-offset+
+                   djos-constants:+sls-packed-length-offset+ djos-constants:+sls-codec-offset+))
          (drive (list "-drive" (format nil "file=~A,if=none,format=vhdx,id=sls" file)
                       "-device" "virtio-blk-pci,drive=sls,disable-legacy=on")))
     (replace block (djos-constants:sls-initial-header size))
@@ -723,10 +727,17 @@ ends the boot (test-hyperv-genesis.ps1)."
                       (is (search (if (eq restored :small) ":FORMAT-UPDATED" ":FORMAT-CURRENT") log))
                       (let ((expanded (output-number (format nil "~%EXPANDED") log))
                             (stored (output-number (format nil "~%STORED") log))
-                            (limit (* 512 djos-constants:+sls-image-sectors+)))
+                            (limit djos-constants:+sls-bank-bytes+))
                         (format t "~&Checkpoint: ~D bytes compressed to ~D bytes~%" expanded stored)
                         (is (eql djos-constants:+sls-lz-codec+ (output-number (format nil "~%CODEC") log)))
-                        (is (and expanded (if (eq restored :small) (<= expanded limit) (> expanded limit))))
+                        (is (eql (if (eq restored :small) 0 1) (output-number (format nil "~%ACTIVE") log)))
+                        (is (search (format nil "BANKS ~D ~D ~D ~D" #x100000000 (* 320 2048)
+                                            (+ (* 320 2048) 8388608) (/ (+ 32768 (* 8960 1024 1024)) 512))
+                                    log))
+                        ;; Small fits D144's 192 MiB bank; large passes its 512 MiB EFI limit.
+                        (is (and expanded (if (eq restored :small)
+                                              (<= expanded (* 192 1024 1024))
+                                              (> expanded (* 512 1024 1024)))))
                         (is (and stored expanded (< 0 stored expanded) (<= stored limit)))))
                     (is (search "DJOS: boot timings" log))
                     (is (search (if restored "RESTORE-STACK " "VOLUME-MODULES ") log))
@@ -742,7 +753,7 @@ ends the boot (test-hyperv-genesis.ps1)."
            ;; Repeat real COFF data: unlike a constant fill, it exercises long
            ;; backward references interleaved with literal runs.
            (session 45963 `(,refresh
-                            "(defvar *large* (make-array (* 300 1024 1024) :element-type '(unsigned-byte 8)))"
+                            "(defvar *large* (make-array (* 640 1024 1024) :element-type '(unsigned-byte 8)))"
                             "(let ((p 0)) (dolist (u (djos-system::image-units)) (replace *large* (djos-system::%memory-bytes (third u) (fourth u)) :start1 p) (incf p (fourth u))) (let next ((n p)) (when (< n (length *large*)) (replace *large* *large* :start1 n :end2 n) (next (* 2 n)))))"
                             "(setf (aref *large* 17) 73 (aref *large* (1- (length *large*))) 91)"
                             "(let ((x (list 101)) (crc (djos-system::crc32 *large* 0 (length *large*)))) (when (checkpoint!) (format t \"latest ~D ~D ~D ~A\" (car x) (aref *large* 17) (aref *large* (1- (length *large*))) (= crc (djos-system::crc32 *large* 0 (length *large*))))))"
@@ -1570,6 +1581,9 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
        (crcs '() (cons (djos-disk-image::crc32 disk start (min (length disk) (+ start (* 1024 1024)))) crcs)))
       ((>= start (length disk)) (nreverse crcs))))
 
+(defparameter *disk-fixed-point-mib* 128
+  "The self-host disk's size in MiB, on both sides of DISK-FIXED-POINT (64 until its files outgrew it).")
+
 (defparameter *disk-build-script*
   (format nil "(cold-boot)
 (load-warm-modules)
@@ -1616,7 +1630,7 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
     (format t \"~~&DISK-BUILD crc ~~D ~~D~~%\" index
             (djos-system::crc32 disk start (min (length disk) (+ start (* 1024 1024)))))))
 (format t \"~~&DISK-BUILD DONE~~%\")
-" *kernel-source-files* *genesis-dma-pool-bytes* 64)
+" *kernel-source-files* *genesis-dma-pool-bytes* *disk-fixed-point-mib*)
   "Builds, on the target, the self-host disk it booted from: the kernel compiled and assembled there,
 the initrd written again from its files, and the GPT/FAT32 image by disk-image.lisp; prints the
 CRC-32 of each MiB.")
@@ -1630,7 +1644,7 @@ the length and CRC-32 of each MiB with the host disk as it was before boot."
            (remove #\Return (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" file)))))
     (let* ((image (build-genesis-disk!
                    (merge-pathnames "djos-disk-fixed-point/" (uiop:temporary-directory))
-                   :name "djos-disk-fixed-point" :image-mib 64 :selfhost *disk-build-script*
+                   :name "djos-disk-fixed-point" :image-mib *disk-fixed-point-mib* :selfhost *disk-build-script*
                    :extra-files (list* (cons "/src/genesis.obj" (split-runtime))
                                        (cons "/src/disk-image.lisp" (source "disk-image.lisp"))
                                        (mapcar (lambda (file) (cons (format nil "/src/kernel/~A" file) (source file)))

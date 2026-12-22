@@ -249,7 +249,7 @@ already be there: a crash keeps the old root and generation, not the old bytes. 
   "Build a clean or redo anchor. Generation zero is the formatter's original first sector."
   (let ((bytes (lfs-octets 512)))
     (replace bytes (lfs-utf8 "DJOS-ORTHOGONAL-"))
-    (replace bytes (lfs-utf8 "V1") :start1 #.(+ djos-constants:+sls-sb-hash+ 32))
+    (put-u16 bytes #.(+ djos-constants:+sls-sb-hash+ 32) #.djos-constants:+sls-version-tag+)
     (put-u64 bytes #.djos-constants:+sls-sb-pages+ (ash (- (block-device/sectors disk) +sls-log-sector+) -3))
     (put-u64 bytes #.djos-constants:+sls-sb-gen+ generation)
     (when (plusp count)
@@ -288,7 +288,7 @@ already be there: a crash keeps the old root and generation, not the old bytes. 
     (unless (and (= crc (crc32 record)) (= generation (u64 record 8))
                  (= index (little-endian-u32 record 16))
                  (zerop (mod sector 8))
-                 (<= (store-sector #x40000000) sector (- (block-device/sectors disk) 8)))
+                 (<= (store-sector #.djos-constants:+sls-page-start+) sector (- (block-device/sectors disk) 8)))
       (error "Damaged SLS redo record ~D" index))
     (values (subseq record 512) sector)))
 
@@ -308,6 +308,9 @@ already be there: a crash keeps the old root and generation, not the old bytes. 
 
 (defun %sls-recover (disk)
   "Before publishing any mappings, finish a committed but interrupted replay."
+  (when (= (u16 (block-read disk 0 1) #.(+ djos-constants:+sls-sb-hash+ 32)) #x3156)
+    (error "This SLS disk has D144's layout (V1, 192 MiB banks), where D168's checkpoint banks ~
+            overlap its pages; copy its data off and format a new disk"))
   (let ((clean (sls-valid-anchor disk 0 nil)))
     (multiple-value-bind (pending count) (sls-valid-anchor disk 32 t)
       (cond ((and pending (or (not clean) (> pending clean) (and (= pending clean) (plusp count))))
@@ -347,7 +350,7 @@ Without START take only the contiguous vacant suffix above the last boot mapping
             (t (+ at gib))))))
 
 (defun mount-sls (device &optional start end (limit 1024))
-  "Reserve [START,END) of an arena disk. START must be GiB-aligned.
+  "Reserve [START,END) of an arena disk. START must be GiB-aligned and at least +SLS-PAGE-START+.
 Automatic mounts use the dedicated slot above the identity map. Explicit
 intervals retain the original slot-zero addresses and overlap checks."
   (call-with-masked-mutex *store-lock*
@@ -355,6 +358,7 @@ intervals retain the original slot-zero addresses and overlap checks."
       (let* ((disk (resolve-block-device device))
              (bytes (* 512 (block-device/sectors disk)))
              (gib #.(ash 1 djos-constants:+pdpt-shift+))
+             (lowest #.djos-constants:+sls-page-start+)
              (end (or end (+ #.djos-constants:+sls-base+ (- bytes #.djos-constants:+sls-superblock-bytes+)))))
         (unless (and (not *sls*) (not (block-device/read-only disk))
                      (integerp limit) (<= 2 limit 65536)
@@ -362,13 +366,13 @@ intervals retain the original slot-zero addresses and overlap checks."
                      (zerop (mod bytes +region-page+))
                      (or (null start) (and (integerp start) (zerop (mod start gib))))
                      (integerp end) (zerop (mod end +region-page+))
-                     (<= gib (or start gib)) (< (or start gib) end)
+                     (<= lowest (or start lowest)) (< (or start lowest) end)
                      (<= end (+ #.djos-constants:+sls-base+ (- bytes #.djos-constants:+sls-superblock-bytes+))))
           (error "Invalid or unavailable SLS interval"))
         (let ((pager (make-page-store :device disk :ring (make-array limit :initial-element nil))))
           (if start
               (setq start (%with-kernel-lock (%sls-window-start start end gib)))
-              (setq start (+ +sls-window+ gib) end (+ +sls-window+ end)))
+              (setq start (+ +sls-window+ lowest) end (+ +sls-window+ end)))
           (setf (page-store/generation pager) (%sls-recover disk))
           (%with-kernel-lock
             (setq *sls* pager)
@@ -701,7 +705,7 @@ even stale candidates must match four bytes inside the current chunk."
              length #.djos-constants:+sls-image-limit+))
     (put-u64 record 0 #.djos-constants:+sls-resume-magic+)
     (put-u32 record 8 bank)
-    (put-u32 record 12 length)
+    (put-u64 record #.djos-constants:+sls-expanded-length-offset+ length)
     (call-with-block-output disk
       (lambda (buffer capacity consume)
         ;; Keep the whole match history intact. Reserve another sector each for
@@ -731,12 +735,27 @@ even stale candidates must match four bytes inside the current chunk."
                   nil (rep (movs :byte))))))))
     (unless (and (= written length) (plusp stored)) (error "Incomplete checkpoint"))
     (put-u32 record 16 crc)
-    (put-u32 record #.djos-constants:+sls-packed-length-offset+ stored)
+    (put-u64 record #.djos-constants:+sls-packed-length-offset+ stored)
     (put-u32 record #.djos-constants:+sls-codec-offset+ #.djos-constants:+sls-lz-codec+)
     (put-u32 record 508 (crc32 record 0 508))
     (block-flush disk)
     (block-write disk sector record)
     (block-flush disk)))
+
+(defun checkpoint-banks (&optional (device (page-store/device (or *sls* (error "No arena disk")))))
+  "Describe DEVICE's checkpoint banks (D168) as a plist: :BANK-BYTES, the first sectors :BANK-A-LBA
+and :BANK-B-LBA, :FIRST-PAGE-LBA (the lowest sector a mapped page can use), and the published
+checkpoint's :ACTIVE bank (0 or 1), :EXPANDED and :STORED byte counts, or :ACTIVE NIL when none."
+  (let* ((record (block-read device #.djos-constants:+sls-resume-sector+ 1))
+         (valid (and (= (u64 record 0) #.djos-constants:+sls-resume-magic+)
+                     (= (little-endian-u32 record 508) (crc32 record 0 508)))))
+    (list :bank-bytes #.djos-constants:+sls-bank-bytes+
+          :bank-a-lba #.djos-constants:+sls-image-lba+
+          :bank-b-lba #.(+ djos-constants:+sls-image-lba+ djos-constants:+sls-image-sectors+)
+          :first-page-lba (store-sector #.djos-constants:+sls-page-start+)
+          :active (and valid (little-endian-u32 record 8))
+          :expanded (and valid (u64 record #.djos-constants:+sls-expanded-length-offset+))
+          :stored (and valid (u64 record #.djos-constants:+sls-packed-length-offset+)))))
 
 (defun save-listener-checkpoint! ()
   "Capture the caller's continuation. Return NIL after publication and T on the restored stack."
@@ -783,5 +802,6 @@ Return :REQUESTED for a host request, :FLUSHED for durable storage, or NIL witho
 
 (push 'sync-store! *save-hooks*)
 (import '(mount-store mount-sls initialize-store! segment-address store-segments store-byte store-pointer sync-store!
-          store-root store-generation store-checkpoint! store-shutdown! checkpoint! discard-checkpoint! checkpoint-system)
+          store-root store-generation store-checkpoint! store-shutdown! checkpoint! discard-checkpoint! checkpoint-system
+          checkpoint-banks)
         "COMMON-LISP-USER")

@@ -19,11 +19,13 @@ is a separate disk format.
 
 Use an elevated PowerShell with Hyper-V, SBCL and QEMU's `qemu-io.exe`.
 The formatter creates a **new** fixed VHDX and refuses an existing path.
-The optional size is in MiB; omitting it reserves 500 GiB. Use a separate
+The optional size is in MiB; omitting it reserves 500 GiB. Mapped pages
+start above the two 4 GiB checkpoint banks (D168), so a disk needs more than
+8.75 GiB; 16 GiB is a practical minimum. Use a separate
 disk, not the existing `E:\djos-store.vhdx` if it contains named segments.
 
 ```powershell
-sbcl --script .\tools\format-sls.lisp E:\djos-arena.vhdx 8192
+sbcl --script .\tools\format-sls.lisp E:\djos-arena.vhdx 16384
 .\run-hyperv.ps1 -Build -NoDataDisk -StoreDisk E:\djos-arena.vhdx
 ```
 
@@ -31,21 +33,21 @@ sbcl --script .\tools\format-sls.lisp E:\djos-arena.vhdx 8192
 runtime. The boot disk occupies SCSI 0:0 and the store 0:1. If attached
 as well, the data disk occupies 0:2. Only one VM may own the store.
 
-The listener prints hexadecimal bounds, for example with an 8 GiB store:
+The listener prints hexadecimal bounds, for example with a 16 GiB store:
 
 ```text
-DJOS: SLS: Hyper-V SCSI 13, LUN 1, 8040000000 to 820FFF8000 (exclusive)
+DJOS: SLS: Hyper-V SCSI 13, LUN 1, 8240000000 to 840FFF8000 (exclusive)
 ```
 
 On a disposable disk **only if the printed range includes this address**,
 write the last byte, discard the resident frames and read it back:
 
 ```lisp
-(djos-system::%mem-set8 #x820fff7fff 185)
+(djos-system::%mem-set8 #x840fff7fff 185)
 (store-checkpoint!)                      ; => 1 on the first commit
 (store-generation)                       ; => 1
 (sync-store! :evict t)
-(djos-system::%mem-ref8 #x820fff7fff) ; => 185
+(djos-system::%mem-ref8 #x840fff7fff) ; => 185
 (quit)
 ```
 
@@ -129,26 +131,30 @@ checks cold recovery from the fixed VHDX, not a failure during publication
 or a physical host power loss.
 
 The writer runs the save hooks, snapshots the heap and code, writes the
-inactive 192 MiB bank (disk offset 320 or 512 MiB), then flushes before
-publishing and flushing sector 8. This sector contains `DJOSRSM1`, the
-bank index, original image byte length and CRC-32 at offsets 8, 12 and 16,
-the packed length at offset 20 (zero for a legacy raw image), the
-packed codec at offset 24 (0 for byte masks, 1 for LZ), and
-the CRC-32 of the first 508 bytes at offset 508. These banks lie above
-the redo log and below the first possible mapped page. A torn descriptor
+inactive 4 GiB bank (disk offset 320 MiB or 4416 MiB, D168), then flushes
+before publishing and flushing sector 8. This sector contains `DJOSRSM2`,
+the u32 bank index at offset 8, the u32 CRC-32 of the original image at 16,
+the u32 codec at 24 (1, LZ), the u64 original byte length at 32, the u64
+compressed length at 40, and the CRC-32 of the first 508 bytes at offset
+508. These banks lie above the redo log and below the first possible
+mapped page (window address 9 GiB, disk offset 8960 MiB plus the 32 KiB
+superblock). `(checkpoint-banks)` reports the geometry and the published
+bank. A torn descriptor
 or invalid image CRC skips recovery rather than selecting an older bank.
 The checksums detect damage, not forgery.
 
 `checkpoint!` automatically compresses every listener image with LZ
 (D149). On the next boot, EFI decompresses the image and verifies its
 original CRC before resuming the evaluation. The original image must be
-at most 512 MiB and the compressed bytes must fit in 192 MiB. If either
-limit is exceeded, the last published checkpoint remains active.
+at most 4 GiB and the compressed bytes must fit in a 4 GiB bank. EFI
+stages them below 4 GiB when it can, else anywhere under the 512 GiB
+identity map, and reads the bank in 64 MiB requests. If either limit is
+exceeded, the last published checkpoint remains active.
 
-Use a D145 or newer boot disk to restore these checkpoints. It also reads
-legacy raw and byte-mask images. No reformatting is needed. Cold boot the
-updated runtime to get the new writer; resuming an older checkpoint also
-resumes its old writer.
+Disks formatted before D168 (revision `V1`, 192 MiB banks) keep mapped
+pages where bank A now lies: `mount-sls` refuses them and EFI ignores
+their checkpoints. Copy anything needed off such a disk and format a new
+one. Use a D168 or newer boot disk to restore these checkpoints.
 
 ## Continuing a running computation on Hyper-V
 
@@ -193,7 +199,7 @@ the generation at offset 16, so the two revision bytes follow the hash.
 | `40` | reserved u64 card epoch |
 | `48` | u64 redo-log LBA, zero for a clean anchor |
 | `50` | 32-byte SHA-256 of this sector with the digest field zeroed |
-| `70` | ASCII `V1` |
+| `70` | ASCII `V2` (D168; `V1` disks are refused) |
 | `78` | u64 redo record count |
 
 The formatter uses `New-VHD -Fixed` because a fixed-format container can
@@ -208,7 +214,8 @@ all these mappings with non-present entries would also remove memory the
 pager needs to run. Automatic discovery uses slot 1 (D143). An explicit
 `(mount-sls device start end limit)` selects a narrower interval when
 automatic discovery cannot choose a disk. It checks the original slot-zero
-interval against the PDPT under the kernel lock. Start is GiB-aligned, end is
+interval against the PDPT under the kernel lock. Start is GiB-aligned and at
+least 9 GiB (`+sls-page-start+`, above the checkpoint banks), end is
 page-aligned and exclusive; limit defaults to 1024 resident pages.
 
 1. Vector 14 in `kernel-tables.lisp` uses `region-fault-check` in

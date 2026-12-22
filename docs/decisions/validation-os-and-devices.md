@@ -5,6 +5,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- 4 GiB listener checkpoint banks (D168, 2026-12-22): the V2 arena layout (bank A at 320 MiB, bank B at 4416 MiB,
+  mapped pages from window address 9 GiB), the `DJOSRSM2` descriptor with u64 lengths, EFI staging up to a 4 GiB
+  image in 64 MiB reads, `checkpoint-banks`.
+  - CLC-QEMU `sls-listener-checkpoint` (44/44, on a 10 GiB arena disk): the small image (91,138,283 bytes, LZ to
+    30,645,439) resumed from bank A; the large one, a 640 MiB array of repeated COFF data (760,947,347 bytes, LZ to
+    247,272,544: past both D144's 512 MiB staging limit and its 192 MiB bank), from bank B. Each restored session
+    prints `(checkpoint-banks)`: 4294967296 bytes, LBAs 655360 and 9043968, first page sector 18350144.
+  - CLC-QEMU `orthogonal-sls-pages` (4/4): pages at 9 GiB on an 11 GiB disk; an explicit mount below 9 GiB is refused.
+  - CLC-SELFHOST `runtime-build-fixed-point` (134/134), `genesis-disk-fixed-point` (3/3), `disk-fixed-point` (2/2);
+    CLC `assembler-matches-lap-for-the-kernel` (3/3); CONSTANTS (159/159).
+  - `disk-fixed-point` had failed before this change too ("The files do not fit in a 64 MiB image", also on a clean
+    checkout of 48819d5); host and target now share `*disk-fixed-point-mib*`, 128.
+  - Not exercised: EFI's fallback allocation above 4 GiB (the 761 MB image fit below it under QEMU's 16 GiB) and
+    `mount-sls` refusing a V1 disk.
 - D167's and D166's remainders: VT_DECIMAL, VT_ARRAY and OLE Automation's SAFEARRAYs and VARIANTs, stream and
   storage properties, sets on a program's own IStream, Windows' unshrunk streams and deletion room; a file root's
   SetElementTimes and SetFileTime (D166, D167, 2026-12-22).
