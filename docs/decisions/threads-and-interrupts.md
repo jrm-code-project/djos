@@ -2959,6 +2959,7 @@ Under D155 both failed.
 **Not yet.** A control cannot be a parent of controls of its own (a parent given as a control places the new one
 relative to it, in the same host). A program's own window classes do not nest inside a window either (WS_CHILD of a
 registered class is still a top-level window; D157 made them children). No `SetParent`. `WM_CTLCOLOR*` is not sent.
+(D158 added `SetParent` and `WM_CTLCOLOR*`; a control still cannot parent controls.)
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.
 
@@ -3001,6 +3002,55 @@ interface from panels, canvases and toolbars of their own classes were unusable.
 
 **Not yet.** `SetParent`, WS_CLIPCHILDREN and WS_CLIPSIBLINGS (a parent's painting is followed by its children's
 instead), WS_EX_CONTROLPARENT navigation through child windows in `IsDialogMessage`, and child windows inside a
-modal dialog (the modal loop sends input only to the dialog and its controls).
+modal dialog (the modal loop sends input only to the dialog and its controls). All four came with D158.
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D158. Clipping, GDI colors, SetParent and the dialog manager over child windows (D156, D157)
+**Problem.** After D157, a parent painted over its children and siblings over each other, so programs that rely on
+WS_CLIPCHILDREN or WS_CLIPSIBLINGS flickered or lost their drawing. GDI had only BitBlt: no brush, no FillRect,
+no text. Controls ignored their parent's `WM_CTLCOLOR*` answer. There was no `SetParent`. `IsDialogMessage` and
+the modal loop saw only one window's controls, so Tab stopped at a child window's edge, and a dialog template
+item of the program's own class became an inert control.
+
+**Decision.**
+- **Clipping (win32-gui.lisp).** A window's client area may draw on `w-visible-pieces`: `w-clip-rect` minus
+  `w-exclusions`. Those are its visible children under WS_CLIPCHILDREN, the siblings above it or above an
+  ancestor with WS_CLIPSIBLINGS, and the top-level windows above its own (`w-siblings-above`), cut by `w-subtract`
+  into at most four rectangles each. `w-dc-surface` returns the pieces as a seventh value, and `w-blit`,
+  `w-fill-client`, `w-surface-fill` and `w-surface-text` draw only inside them. A parent with WS_CLIPCHILDREN no
+  longer invalidates its children when it is invalidated.
+- **GDI (`win32-gdi.lisp`, a warm module before `win32-dialogs`).** A DC has a text color, a background color and
+  a background mode. `w-brush` is a solid brush (`CreateSolidBrush`). `w-brush-color` understands brushes, stock
+  objects and system colors + 1 (`GetSysColorBrush`). `GetSysColor` comes from `w-system-colorref`. The new
+  functions are `SetTextColor`, `SetBkColor`, `SetBkMode`, `GetTextColor`, `FillRect`, `TextOutA/W`,
+  `DrawTextA/W` (lines at newlines or DT_SINGLELINE; DT_CENTER, DT_RIGHT, DT_VCENTER, DT_BOTTOM, DT_CALCRECT) and
+  `GetTextExtentPoint32A/W` (8 by 16 a character). `DeleteObject` frees brushes too.
+- **`WM_CTLCOLOR*`.** `w-ask-colors` sends each visible control's message to its window, with a fresh DC and the
+  control's handle: EDIT, LISTBOX, BTN, or STATIC for labels, check boxes, radio buttons, read-only fields and
+  ranges. A dialog also gets WM_CTLCOLORDLG. A brush in the answer gives the paper and the DC's text color the
+  ink (`w-control/colors`, `w-dialog/paper`). This happens only on the paint path (the dialog's WM_PAINT and
+  `*w-after-paint*`), where calling ring 3 is safe; later redraws use what was answered. A DLGPROC's answer to
+  these messages is taken as a brush, not as a BOOL.
+- **`SetParent`.** A window and its descendants move to the new parent's subtree in `*w-windows*` at the same
+  position in its client coordinates (`w-reparent-window`). Parent 0 or `GetDesktopWindow`'s handle makes the
+  window top-level. A window cannot be moved into itself or a descendant. A control moves to the new window's
+  host (`w-reparent-control`).
+- **The dialog manager over a tree.** `w-dialog-navigate` works from a root window (the dialog, or `IsDialogMessage`'s
+  window, through `w-host`). `w-tab-walk` lists its controls and visible child windows in creation order (handles
+  grow), a WS_EX_CONTROLPARENT child replaced by its own walk. Tab moves among the WS_TABSTOP targets with
+  `w-give-focus` (WM_KILLFOCUS and WM_SETFOCUS), Enter finds the default push button anywhere in the walk, and
+  mnemonics reach every control in it. A focused child window keeps the keys its WM_GETDLGCODE wants.
+  `IsDialogMessage` and the modal loop deliver to any control or window under the root (`w-deliver` takes either).
+- **Templates.** A dialog template item whose class the program registered becomes a child window of that class
+  (`w-template-window-class`, `w-make-window`, the Lisp half of `CreateWindowEx`), made before WM_INITDIALOG.
+
+**Alternatives.**
+- *Region objects for clipping.* Rectangle lists are enough for rectangular windows and keep each drawing
+  primitive a loop over pieces.
+
+**Not yet.** A control still cannot parent controls. Shift+Tab (the input events carry no Shift). The common
+controls beyond D155's (list view, tree view, tabs, tooltips). GDI has no lines, pens, fonts other than the
+kernel's, or regions. A child window's frame is not clipped by siblings above it.
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.

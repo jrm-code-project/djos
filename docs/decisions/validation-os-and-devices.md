@@ -5,6 +5,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Clipping, GDI colors, SetParent and the dialog manager over child windows (D158, 2026-12-21). CLC-QEMU
+  `win32-family`: `family.exe` (`clc-tests/win32/family.cpp`, built by Microsoft's compiler). Its start-up line
+  `CREATED 41 42 00ffffff` and paint order (main, A, B) are those Windows 11 printed. The script reads the screen:
+  red main window outside its children (WS_CLIPCHILDREN), green panel A, blue where panel B overlaps it
+  (WS_CLIPSIBLINGS) and beyond, "Hi" drawn in blue by TextOut on A, and yellow behind A's label and check box from
+  A's WM_CTLCOLORSTATIC. Through IsDialogMessageW, Tab goes from A's field to its check box (A is
+  WS_EX_CONTROLPARENT), Space checks it, and Tab and Enter press the main window's Adopt button. SetParent puts B
+  into A at (150, 60), where it is clipped: blue inside A, red where it used to stick out. Alt+O reaches the check
+  box inside A. A modal dialog from a memory template makes its first item, a panel of the program's class, a
+  child window (DIALOG INIT finds it), which paints magenta on the dialog's cyan from WM_CTLCOLORDLG and gets a
+  click at (60, 30). Enter ends the dialog and Escape sends IDCANCEL to the main window. Nothing is left
+  afterwards. 24/24. With the same runtime: `win32-child-windows` 30/30, `win32-controls` 14/14,
+  `win32-dialogs` 38/38, `winemine-program` 21/21, `win32-library` 23/23, `ps2-mouse-winemine` 13/13.
 - Child windows of registered classes (D157, 2026-12-21). CLC-QEMU `win32-child-windows`: `children.exe`
   (`clc-tests/win32/children.cpp`, built by Microsoft's compiler) makes two panels of its class DjosPanel in its
   window, a third inside the first and a BUTTON inside the second. Its start-up line, `CREATED 23 1 1 1 1 20 20 4`

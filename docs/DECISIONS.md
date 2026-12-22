@@ -187,6 +187,7 @@ subject, or in a new file listed here.
 | D155 | Modal windows for Win32 programs: dialogs from templates with their controls drawn in Lisp, a modal loop until EndDialog, message boxes, the dialog item functions | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D156 | Controls are windows: CreateWindowEx of BUTTON, EDIT and the other system classes in any window, subclassing through SetWindowLongPtr and CallWindowProc, IsDialogMessage for any window | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D157 | Child windows of registered classes: parents, clipping, parent-first painting, a focus window, IDs, ScreenToClient/MapWindowPoints/EnumChildWindows | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D158 | WS_CLIPCHILDREN/WS_CLIPSIBLINGS clipping, a small GDI (brushes, FillRect, TextOut, DrawText), WM_CTLCOLOR*, SetParent, the dialog manager over child windows (WS_EX_CONTROLPARENT), template items of registered classes | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

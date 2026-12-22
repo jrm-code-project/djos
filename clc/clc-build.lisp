@@ -14,7 +14,7 @@
     "cffi-elf" "cffi-linux" "cffi" "zlib" "crypto" "x509" "tls"
     "nt" "win32" "win32-files" "win32-printf" "win32-libc" "win32-functions" "win32-run" "win32-gui"
     "win32-console" "win32-crt"
-    "win32-threads" "win32-exceptions" "win32-sockets" "win32-async" "win32-schannel" "win32-dialogs" "win32-library"
+    "win32-threads" "win32-exceptions" "win32-sockets" "win32-async" "win32-schannel" "win32-gdi" "win32-dialogs" "win32-library"
     "sb-thread" "sb-concurrency" "sb-ext")
   "The runtime's files (clc-runtime/NAME.lisp) in load order.")
 

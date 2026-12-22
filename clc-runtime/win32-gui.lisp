@@ -47,7 +47,8 @@ on the screen too, and moves with the parent's."
   (style nil :read-only t) (title nil)
   x y width height                      ; the window's rectangle on the screen
   (menu nil :read-only t)                                  ; its menu's handle, or 0
-  (parent nil :read-only t)                                ; a child window's parent window (D157), or NIL
+  (parent nil)                                             ; a child window's parent window (D157; SetParent, D158), or NIL
+  (ex-style 0)                                             ; CreateWindowEx's extended style (D158)
   (visible nil)
   (enabled t)                           ; NIL: no input (EnableWindow, or a modal dialog's owner, D155)
   (longs '())                           ; SetWindowLongPtr's values by index, (index . value) each (D156)
@@ -60,9 +61,15 @@ on the screen too, and moves with the parent's."
   (width nil :read-only t) (height nil :read-only t) (pixels nil :read-only t))                  ; pixels: an (UNSIGNED-BYTE 8) array in the screen's format
 
 (defstruct (w-dc (:conc-name w-dc/) (:predicate w-dc?) (:constructor make-w-dc (window bitmap)) (:copier nil))
-  "A device context targeting a window's client area or, for a memory context, the selected bitmap."
+  "A device context targeting a window's client area or, for a memory context, the selected bitmap; its text
+color, background color and mode (D158), COLORREFs and 1 TRANSPARENT or 2 OPAQUE."
   (window nil :read-only t)                                ; a window's client area, or NIL: a memory DC
-  bitmap)                               ; the selected bitmap's handle
+  bitmap                                ; the selected bitmap's handle
+  (text-color 0) (background-color #xFFFFFF) (background-mode 2))
+
+(defstruct (w-brush (:conc-name w-brush/) (:predicate w-brush?) (:constructor make-w-brush (color)) (:copier nil))
+  "A solid brush (D158): its COLORREF."
+  (color 0 :read-only t))
 
 (defstruct (w-menu-item (:conc-name w-menu-item/) (:predicate w-menu-item?)
                         (:constructor make-w-menu-item (text id flags items)) (:copier nil))
@@ -233,6 +240,46 @@ else the move is a WM_MOUSEMOVE."
   (fold-left (lambda (clip ancestor) (w-intersection clip (w-client-rect ancestor)))
              (w-client-rect window) (w-ancestors window)))
 
+(defun w-window-rect (window)
+  "WINDOW's rectangle on the screen: x1 y1 x2 y2."
+  (list (w-window/x window) (w-window/y window)
+        (+ (w-window/x window) (w-window/width window)) (+ (w-window/y window) (w-window/height window))))
+
+(defun w-subtract (rect cut)
+  "The parts of RECT outside CUT, as up to four rectangles."
+  (destructuring-bind (x1 y1 x2 y2) rect
+    (destructuring-bind (c1 d1 c2 d2) cut
+      (if (or (>= c1 x2) (>= x1 c2) (>= d1 y2) (>= y1 d2))
+          (list rect)
+          (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
+                         (list (list x1 y1 x2 d1)                                  ; above
+                               (list x1 d2 x2 y2)                                  ; below
+                               (list x1 (max y1 d1) c1 (min y2 d2))                ; left
+                               (list c2 (max y1 d1) x2 (min y2 d2))))))))          ; right
+
+(defun w-siblings-above (window)
+  "The visible windows above WINDOW with its parent (top-level ones, for a top-level window)."
+  (let ((parent (w-window/parent window)))
+    (loop for w in *w-windows* until (eq w window)
+          when (and (eq (w-window/parent w) parent) (w-window/visible w)) collect w)))
+
+(defun w-exclusions (window)
+  "The screen rectangles WINDOW's client area must not draw on (D158): its visible children under
+WS_CLIPCHILDREN, the siblings above it or above an ancestor with WS_CLIPSIBLINGS, the top-level windows above its
+own."
+  (append (and (logtest (w-window/style window) #x2000000)
+               (loop for child in (w-children window) when (w-window/visible child) collect (w-window-rect child)))
+          (loop for w in (cons window (w-ancestors window))
+                when (and (w-window/parent w) (logtest (w-window/style w) #x4000000))
+                  append (mapcar #'w-window-rect (w-siblings-above w)))
+          (mapcar #'w-window-rect (w-siblings-above (w-top-level window)))))
+
+(defun w-visible-pieces (window)
+  "The rectangles of the screen WINDOW's client area may draw on: W-CLIP-RECT without W-EXCLUSIONS."
+  (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
+                 (fold-left (lambda (pieces cut) (mapcan (lambda (piece) (w-subtract piece cut)) pieces))
+                            (list (w-clip-rect window)) (w-exclusions window))))
+
 (defun w-parent-origin (window)
   "The screen point WINDOW's position is relative to: its parent's client area's corner, or the screen's."
   (let ((parent (w-window/parent window)))
@@ -332,9 +379,10 @@ pair NIL to keep it; send WM_MOVE and WM_SIZE and draw again."
                       (max (third old) (third r)) (max (fourth old) (fourth r)))
                 r))
       (when erase (setf (w-window/erase window) t))
-      ;; a parent's painting covers its children, which paint after it (D157)
-      (dolist (child (w-children window))
-        (when (w-window/visible child) (w-invalidate child nil erase))))))
+      ;; a parent's painting covers its children, which paint after it (D157), unless it clips them (D158)
+      (unless (logtest (w-window/style window) #x2000000)
+        (dolist (child (w-children window))
+          (when (w-window/visible child) (w-invalidate child nil erase)))))))
 
 (defun w-gui-process-ended (w)
   "Called when a program's Lisp thread ends: its windows go."
@@ -348,9 +396,25 @@ pair NIL to keep it; send WM_MOVE and WM_SIZE and draw again."
 
 ;;; ---- drawing surfaces
 
+(defun w-colorref-pixel (colorref)
+  "The canvas pixel of the COLORREF #x00BBGGRR."
+  (w-color (ldb (byte 8 0) colorref) (ldb (byte 8 8) colorref) (ldb (byte 8 16) colorref)))
+
+(defun w-system-colorref (index)
+  "GetSysColor's COLORREF for the system color INDEX (COLOR_WINDOW, COLOR_BTNFACE, ...)."
+  (case index
+    (1 #x808000)                                   ; COLOR_DESKTOP
+    ((5 14) #xFFFFFF)                              ; COLOR_WINDOW, COLOR_HIGHLIGHTTEXT
+    ((7 8 9 18) #x000000)                          ; COLOR_WINDOWFRAME, COLOR_WINDOWTEXT, COLOR_CAPTIONTEXT, COLOR_BTNTEXT
+    ((2 13) #x800000)                              ; COLOR_ACTIVECAPTION, COLOR_HIGHLIGHT: navy
+    ((16 17) #x808080)                             ; COLOR_BTNSHADOW, COLOR_GRAYTEXT
+    (20 #xFFFFFF)                                  ; COLOR_BTNHIGHLIGHT
+    (t #xC0C0C0)))                                 ; COLOR_BTNFACE and the rest
+
 (defun w-brush-color (brush)
-  "Resolve a stock brush or system color index plus one to a canvas background pixel."
-  (cond ((and (>= brush +w-stock-base+) (< brush (+ +w-stock-base+ 64)))
+  "Resolve a stock brush, a system color index plus one or a solid brush's handle to a canvas pixel."
+  (cond ((w-brush? (w-object brush)) (w-colorref-pixel (w-brush/color (w-object brush))))
+        ((and (>= brush +w-stock-base+) (< brush (+ +w-stock-base+ 64)))
          (case (floor (- brush +w-stock-base+) 4)
            (0 (w-color 255 255 255)) (1 (w-color 192 192 192)) (2 (w-color 128 128 128))
            (3 (w-color 64 64 64)) (4 (w-color 0 0 0)) (t (w-color 255 255 255))))
@@ -361,58 +425,94 @@ pair NIL to keep it; send WM_MOVE and WM_SIZE and draw again."
         (t (w-color 255 255 255))))
 
 (defun w-dc-surface (dc)
-  "DC's pixels: the array, its width and height, the origin's position in it and the clip (x1 y1 x2 y2)."
+  "DC's pixels: the array, its width and height, the origin's position in it and the clip (x1 y1 x2 y2) bounding
+the pieces it may draw on, which are the seventh value (D158)."
   (let ((window (w-dc/window dc)))
     (if window
         (let ((canvas (w-screen)))
           (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
             (declare (ignore x2 y2))
-            (destructuring-bind (c1 d1 c2 d2) (w-clip-rect window)
+            (let* ((screen (list 0 0 (canvas/width canvas) (canvas/height canvas)))
+                   (pieces (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
+                                          (mapcar (lambda (piece) (w-intersection piece screen)) (w-visible-pieces window)))))
               (values (canvas/pixels canvas) (canvas/width canvas) (canvas/height canvas) x1 y1
-                      (list (max 0 c1) (max 0 d1) (min (canvas/width canvas) c2) (min (canvas/height canvas) d2))))))
-        (let ((bitmap (or (w-object (w-dc/bitmap dc)) (make-w-bitmap 1 1 (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0)))))
-          (values (w-bitmap/pixels bitmap) (w-bitmap/width bitmap) (w-bitmap/height bitmap) 0 0
-                  (list 0 0 (w-bitmap/width bitmap) (w-bitmap/height bitmap)))))))
+                      (w-intersection (w-clip-rect window) screen) pieces))))
+        (let* ((bitmap (or (w-object (w-dc/bitmap dc)) (make-w-bitmap 1 1 (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0))))
+               (all (list 0 0 (w-bitmap/width bitmap) (w-bitmap/height bitmap))))
+          (values (w-bitmap/pixels bitmap) (w-bitmap/width bitmap) (w-bitmap/height bitmap) 0 0 all (list all))))))
 
 (defun w-blit (destination dx dy width height source sx sy)
-  "Copies WIDTH x HEIGHT pixels from SX, SY of the DC SOURCE to DX, DY of DESTINATION."
-  (multiple-value-bind (dp dw dh dox doy dclip) (w-dc-surface destination)
-    (declare (ignore dh))
+  "Copies WIDTH x HEIGHT pixels from SX, SY of the DC SOURCE to DX, DY of DESTINATION, within the pieces it may
+draw on."
+  (multiple-value-bind (dp dw dh dox doy dclip pieces) (w-dc-surface destination)
+    (declare (ignore dh dclip))
     (multiple-value-bind (sp sw sh sox soy sclip) (w-dc-surface source)
       (declare (ignore sw sh))
-      ;; in surface coordinates, clipped on both sides
-      (let* ((x1 (+ dox dx)) (y1 (+ doy dy)) (u1 (+ sox sx)) (v1 (+ soy sy))
-             (left (max 0 (- (first dclip) x1) (- (first sclip) u1)))
-             (top (max 0 (- (second dclip) y1) (- (second sclip) v1)))
-             (right (min width (- (third dclip) x1) (- (third sclip) u1)))
-             (bottom (min height (- (fourth dclip) y1) (- (fourth sclip) v1))))
-        (when (and (< left right) (< top bottom))
-          (let ((sw (w-surface-width source)))
-            (flet ((copy ()
+      (let ((x1 (+ dox dx)) (y1 (+ doy dy)) (u1 (+ sox sx)) (v1 (+ soy sy)) (sw (w-surface-width source)))
+        (flet ((copy (piece)
+                 ;; in surface coordinates, clipped on both sides
+                 (let ((left (max 0 (- (first piece) x1) (- (first sclip) u1)))
+                       (top (max 0 (- (second piece) y1) (- (second sclip) v1)))
+                       (right (min width (- (third piece) x1) (- (third sclip) u1)))
+                       (bottom (min height (- (fourth piece) y1) (- (fourth sclip) v1))))
+                   (when (and (< left right) (< top bottom))
                      (do ((row top (1+ row))) ((>= row bottom))
                        (let ((d (* 4 (+ (* (+ y1 row) dw) x1 left)))
                              (s (* 4 (+ (* (+ v1 row) sw) u1 left))))
-                         (replace dp sp :start1 d :end1 (+ d (* 4 (- right left))) :start2 s)))))
-              (if (w-dc/window destination)
-                  (let ((canvas (w-screen)))
-                    (with-canvas (canvas)
-                      (copy)
-                      (mark-dirty canvas (+ x1 left) (+ y1 top) (+ x1 right) (+ y1 bottom))))
-                  (copy)))))))))
+                         (replace dp sp :start1 d :end1 (+ d (* 4 (- right left))) :start2 s)))
+                     (when (w-dc/window destination)
+                       (mark-dirty (w-screen) (+ x1 left) (+ y1 top) (+ x1 right) (+ y1 bottom)))))))
+          (if (w-dc/window destination)
+              (with-canvas ((w-screen)) (dolist (piece pieces) (copy piece)))
+              (dolist (piece pieces) (copy piece))))))))
+
+(defun w-surface-fill (dc rect pixel)
+  "Fill RECT (x1 y1 x2 y2 in DC's coordinates) with PIXEL, within the pieces DC may draw on (D158)."
+  (multiple-value-bind (pixels width height ox oy clip pieces) (w-dc-surface dc)
+    (declare (ignore height clip))
+    (let ((data (%octet-data pixels))
+          (target (list (+ ox (first rect)) (+ oy (second rect)) (+ ox (third rect)) (+ oy (fourth rect)))))
+      (flet ((fill ()
+               (dolist (piece pieces)
+                 (destructuring-bind (x1 y1 x2 y2) (w-intersection piece target)
+                   (when (and (< x1 x2) (< y1 y2))
+                     (do ((y y1 (1+ y))) ((>= y y2)) (%octets-fill32 data (* 4 (+ (* y width) x1)) (- x2 x1) pixel))
+                     (when (w-dc/window dc) (mark-dirty (w-screen) x1 y1 x2 y2)))))))
+        (if (w-dc/window dc) (with-canvas ((w-screen)) (fill)) (fill))))))
+
+(defun w-surface-text (dc x y string foreground background)
+  "Draw STRING at X, Y of DC in the 8 by 16 font, FOREGROUND pixels on BACKGROUND ones (NIL: transparent), within
+the pieces DC may draw on (D158)."
+  (multiple-value-bind (pixels width height ox oy clip pieces) (w-dc-surface dc)
+    (declare (ignore height clip))
+    (let ((data (%octet-data pixels)) (font (console-font-address)) (x0 (+ ox x)) (y0 (+ oy y)))
+      (flet ((draw ()
+               (dolist (piece pieces)
+                 (destructuring-bind (x1 y1 x2 y2) (w-intersection piece (list x0 y0 (+ x0 (* 8 (length string))) (+ y0 16)))
+                   (when (and (< x1 x2) (< y1 y2))
+                     (do ((py y1 (1+ py))) ((>= py y2))
+                       (do ((px x1 (1+ px))) ((>= px x2))
+                         (let* ((code (char-code (char string (floor (- px x0) 8))))
+                                (bits (%mem-ref8 (+ font (* 16 (- (if (<= 32 code 126) code 63) 32)) (- py y0))))
+                                (ink? (logbitp (- 7 (mod (- px x0) 8)) bits)))
+                           (when (or ink? background)
+                             (%octets-fill32 data (* 4 (+ (* py width) px)) 1 (if ink? foreground background))))))
+                     (when (w-dc/window dc) (mark-dirty (w-screen) x1 y1 x2 y2)))))))
+        (if (w-dc/window dc) (with-canvas ((w-screen)) (draw)) (draw))))))
 
 (defun w-surface-width (dc)
   "Return the width in pixels of the surface underlying DC."
   (multiple-value-bind (p w) (w-dc-surface dc) (declare (ignore p)) w))
 
 (defun w-fill-client (window rect color)
-  "Fill RECT with COLOR in client coordinates, clipping it to where WINDOW's client area shows."
+  "Fill RECT with COLOR in client coordinates, within the pieces of WINDOW's client area that show."
   (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
     (declare (ignore x2 y2))
-    (destructuring-bind (rx1 ry1 rx2 ry2)
-        (w-intersection (w-clip-rect window)
-                        (list (+ x1 (first rect)) (+ y1 (second rect)) (+ x1 (third rect)) (+ y1 (fourth rect))))
-      (when (and (< rx1 rx2) (< ry1 ry2))
-        (fill-rectangle (w-screen) rx1 ry1 (- rx2 rx1) (- ry2 ry1) color)))))
+    (dolist (piece (w-visible-pieces window))
+      (destructuring-bind (rx1 ry1 rx2 ry2)
+          (w-intersection piece (list (+ x1 (first rect)) (+ y1 (second rect)) (+ x1 (third rect)) (+ y1 (fourth rect))))
+        (when (and (< rx1 rx2) (< ry1 ry2))
+          (fill-rectangle (w-screen) rx1 ry1 (- rx2 rx1) (- ry2 ry1) color))))))
 
 ;;; ---- resources
 
@@ -635,58 +735,65 @@ WM_PAINT, its child controls are drawn (D156)."
   "Create a window of the requested class, send WM_NCCREATE and WM_CREATE, and return its handle or
 zero on failure."
   ;; CreateWindowExW (ex-style, class, name, style, x, y, width, height, parent, menu, instance, param)
-  (let ((class (w-find-class (%w-arg 1))))
+  (let ((class (w-find-class (%w-arg 1))) (default #x80000000))
     (if (null class)
         0
-        (let* ((style (w-uint 3))
-               (default #x80000000)
-               (parent (and (logtest style #x40000000) (lookup-w-window (%w-arg 8)))) ; WS_CHILD: a child window (D157)
-               (x (if (= (w-uint 4) default) (if parent 0 32) (w-int 4)))
-               (y (if (= (w-uint 4) default) (if parent 0 32) (w-int 5)))
-               (width (if (= (w-uint 6) default) 320 (w-int 6)))
-               (height (if (= (w-uint 6) default) 240 (w-int 7)))
-               (instance (%w-arg 10))
-               (menu (cond (parent 0)                                   ; a child's "menu" is its ID
-                           ((/= (%w-arg 9) 0) (%w-arg 9))
-                           ((w-class/menu class) (w-load-menu (w-instance-module instance) (w-class/menu class)))
-                           (t 0)))
-               (title (if (= (%w-arg 2) 0) "" (w-wstring (%w-arg 2))))
-               (handle (w-new-handle :window))
-               (window (multiple-value-bind (ox oy) (if parent (destructuring-bind (x1 y1 x2 y2) (w-client-rect parent)
-                                                                  (declare (ignore x2 y2))
-                                                                  (values x1 y1))
-                                                                (values 0 0))
-                         (make-w-window handle (current-w-gui) class (w-class/procedure class) style title (+ ox x) (+ oy y)
-                                        width height menu parent)))
-               (create (w-allocate 80 t)))
-          (w-screen)
-          (when parent (setf (w-window/longs window) (list (cons -12 (ldb (byte 32 0) (%w-arg 9)))))) ; GWLP_ID
-          ;; a child goes above its parent and the parent's other descendants
-          (call-with-mutex *w-windows-lock*
-            (lambda ()
-              (let ((k (and parent (position-if (lambda (w) (w-descendant? w parent)) *w-windows*))))
-                (setq *w-windows* (if k
-                                      (append (subseq *w-windows* 0 k) (list window) (nthcdr k *w-windows*))
-                                      (cons window *w-windows*))))))
-          ;; CREATESTRUCTW
-          (w-put-u64 create (%w-arg 11))
-          (w-put-u64 (+ create 8) instance)
-          (w-put-u64 (+ create 16) menu)
-          (w-put-u64 (+ create 24) (%w-arg 8))
-          (w-put-u32 (+ create 32) height)
-          (w-put-u32 (+ create 36) width)
-          (w-put-u32 (+ create 40) y)
-          (w-put-u32 (+ create 44) x)
-          (w-put-u32 (+ create 48) style)
-          (w-put-u64 (+ create 56) (%w-arg 2))
-          (w-put-u64 (+ create 64) (%w-arg 1))
-          (w-put-u32 (+ create 72) (w-uint 0))
-          (if (or (= (w-send window #x81 0 create) 0)                    ; WM_NCCREATE
-                  (= (w-send window #x1 0 create) #xFFFFFFFFFFFFFFFF))   ; WM_CREATE
-              (progn (w-destroy window) 0)
-              (progn
-                (when (logtest style #x10000000) (w-show window t))      ; WS_VISIBLE
-                handle))))))
+        (w-make-window class (if (= (%w-arg 2) 0) "" (w-wstring (%w-arg 2))) (w-uint 3)
+                       (if (= (w-uint 4) default) nil (w-int 4)) (if (= (w-uint 4) default) nil (w-int 5))
+                       (if (= (w-uint 6) default) 320 (w-int 6)) (if (= (w-uint 6) default) 240 (w-int 7))
+                       (%w-arg 8) (%w-arg 9) (%w-arg 10) (%w-arg 11)
+                       :ex-style (w-uint 0) :name-address (%w-arg 2) :class-address (%w-arg 1)))))
+
+(defun w-make-window (class title style x y width height parent-handle menu-or-id instance param
+                      &key (ex-style 0) (name-address 0) (class-address 0))
+  "Make a window of the registered CLASS with TITLE, STYLE and EX-STYLE at X, Y (NIL: the default; a child's in its
+parent's client coordinates), WIDTH by HEIGHT, send WM_NCCREATE and WM_CREATE with a CREATESTRUCTW (PARAM, and the
+program's NAME-ADDRESS and CLASS-ADDRESS) and show it under WS_VISIBLE; its handle, or 0 when its procedure refused.
+With WS_CHILD and a window PARENT-HANDLE it is that window's child and MENU-OR-ID is its ID (D157), else its menu."
+  (let* ((parent (and (logtest style #x40000000) (lookup-w-window parent-handle))) ; WS_CHILD: a child window (D157)
+         (x (or x (if parent 0 32)))
+         (y (or y (if parent 0 32)))
+         (menu (cond (parent 0)                                   ; a child's "menu" is its ID
+                     ((/= menu-or-id 0) menu-or-id)
+                     ((w-class/menu class) (w-load-menu (w-instance-module instance) (w-class/menu class)))
+                     (t 0)))
+         (handle (w-new-handle :window))
+         (window (multiple-value-bind (ox oy) (if parent (destructuring-bind (x1 y1 x2 y2) (w-client-rect parent)
+                                                            (declare (ignore x2 y2))
+                                                            (values x1 y1))
+                                                          (values 0 0))
+                   (make-w-window handle (current-w-gui) class (w-class/procedure class) style title (+ ox x) (+ oy y)
+                                  width height menu parent)))
+         (create (w-allocate 80 t)))
+    (w-screen)
+    (setf (w-window/ex-style window) ex-style)
+    (when parent (setf (w-window/longs window) (list (cons -12 (ldb (byte 32 0) menu-or-id))))) ; GWLP_ID
+    ;; a child goes above its parent and the parent's other descendants
+    (call-with-mutex *w-windows-lock*
+      (lambda ()
+        (let ((k (and parent (position-if (lambda (w) (w-descendant? w parent)) *w-windows*))))
+          (setq *w-windows* (if k
+                                (append (subseq *w-windows* 0 k) (list window) (nthcdr k *w-windows*))
+                                (cons window *w-windows*))))))
+    ;; CREATESTRUCTW
+    (w-put-u64 create param)
+    (w-put-u64 (+ create 8) instance)
+    (w-put-u64 (+ create 16) (if parent menu-or-id menu))
+    (w-put-u64 (+ create 24) parent-handle)
+    (w-put-u32 (+ create 32) height)
+    (w-put-u32 (+ create 36) width)
+    (w-put-u32 (+ create 40) y)
+    (w-put-u32 (+ create 44) x)
+    (w-put-u32 (+ create 48) style)
+    (w-put-u64 (+ create 56) name-address)
+    (w-put-u64 (+ create 64) class-address)
+    (w-put-u32 (+ create 72) ex-style)
+    (if (or (= (w-send window #x81 0 create) 0)                        ; WM_NCCREATE
+            (= (w-send window #x1 0 create) #xFFFFFFFFFFFFFFFF))       ; WM_CREATE
+        (progn (w-destroy window) 0)
+        (progn
+          (when (logtest style #x10000000) (w-show window t))          ; WS_VISIBLE
+          handle))))
 
 (defun w-destroy (window)
   "Send WINDOW's destruction messages, remove it and its timers, release its capture and redraw if
@@ -983,8 +1090,9 @@ window."
   (remhash (%w-arg 0) (w-gui/handles (current-w-gui))) 1)
 
 (defun w-delete-object ()
-  "Remove a bitmap handle; leave other GUI objects intact and report success."
-  (when (w-bitmap? (w-object (%w-arg 0))) (remhash (%w-arg 0) (w-gui/handles (current-w-gui))))
+  "Remove a bitmap or brush handle; leave other GUI objects intact and report success."
+  (let ((object (w-object (%w-arg 0))))
+    (when (or (w-bitmap? object) (w-brush? object)) (remhash (%w-arg 0) (w-gui/handles (current-w-gui)))))
   1)
 
 (defun w-get-stock-object ()

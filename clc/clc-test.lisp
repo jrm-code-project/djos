@@ -99,7 +99,7 @@ host and self-hosted builds compile the same source forms."
       (djos-clc::read-source-stream stream "DJOS-SYSTEM"))))
 
 (defparameter *separate-runtime-files* '("win32-console" "win32-crt" "win32-threads" "win32-exceptions" "win32-sockets" "win32-async"
-                                                "crypto" "x509" "tls" "win32-schannel" "win32-dialogs" "win32-library")
+                                                "crypto" "x509" "tls" "win32-schannel" "win32-gdi" "win32-dialogs" "win32-library")
   "Runtime files RUNTIME-FORMS leaves out (D150): with them one unit has more than the 65535 relocations a
 COFF section can count, and nothing the single-unit runtime is booted for needs them.")
 

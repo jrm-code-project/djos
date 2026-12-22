@@ -1168,3 +1168,33 @@ it.  Then nothing is left: windows, hosts, controls, frames."
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
     (dolist (bad '("CHILDREN-ERROR" "CHILDREN-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
+
+(test win32-family
+  "D158: clipping, colors, adoption and the dialog manager across child windows (clc-tests/win32/family.cpp).  The
+screen shows the main window's red only outside its children (WS_CLIPCHILDREN), panel A's green only where panel B
+does not overlap it (WS_CLIPSIBLINGS), A's \"Hi\" in blue by TextOut, and A's label and check box on the yellow
+its WM_CTLCOLORSTATIC answered.  IsDialogMessageW tabs from A's field to its check box (A is a
+WS_EX_CONTROLPARENT) and on to the main window's Adopt button, which Enter presses: SetParent moves B into A, where
+it is clipped.  An Alt mnemonic reaches the check box inside A.  A modal dialog from a memory template makes its
+first item, a panel of the program's class, a child window that is painted and clicked; its WM_CTLCOLORDLG
+colors it.  Escape sends IDCANCEL to the main window.  Then nothing is left."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (handler-case (djos-system::run-initrd-script "/family.lisp")
+                     (error (e) (format t "~&FAMILY-ERROR ~A~%" e))))
+                 :extra-files (cons (cons "/family.lisp" (uiop:read-file-string
+                                                          (asdf:system-relative-pathname "djos-clc" "programs/win32-family-test.lisp")))
+                                    (win32-fixture-files '("family")))
+                 :memory 1024 :timeout 300)))
+    (dolist (line '("CREATED 41 42 00ffffff" "PAINTED 0" "PAINTED 41" "PAINTED 42"
+                    "FAMILY-SHOWN (42 41)"
+                    "FAMILY-COLORS (:RED :GREEN :BLUE :BLUE :YELLOW :YELLOW)" "FAMILY-HI T T"
+                    "OK 1" "ADOPTED 1 1 150 60" "FAMILY-ADOPTED (41) (:BLUE :RED :RED)" "OK 0"
+                    "DIALOG INIT 51" "PAINTED 51" "FAMILY-DIALOG \"Family\" :CYAN :MAGENTA" "CLICK 51 60 30" "DIALOG 1"
+                    "CANCEL" "GONE 0 0" "FAMILY-EXIT 0" "FAMILY-END 0 0 0 0"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+    (let ((loop-at (search "#S(PROCESS" output)))
+      (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
+    (dolist (bad '("FAMILY-ERROR" "FAMILY-TIMEOUT" "DJOS lacks"))
+      (is (not (search bad output)) "~A" output))))
