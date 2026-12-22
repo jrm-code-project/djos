@@ -4,6 +4,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- ASSOC and MEMBER with a constant :TEST as loops (2026-12-22, D171). On a
+  2 GiB guest under WHPX BOYER took 11.55 → 9.2 ms, `assoc` with `:test
+  #'eq` of the third of three entries 78 → 8.7 ns and of an empty list 49 →
+  2.3 ns. The runtime as one unit grew by 14 KB to 14.7 MB, with the same
+  52,609 relocations. `optimizer-inline-policy` checks which calls stay
+  calls; the `inlining` corpus matches SBCL on argument order, dotted lists,
+  bad entries, and lexical functions beside quoted names. The host suites
+  and all three self-host fixed points passed. `image-disk-on-target`
+  failed beside the other shards and passed alone: its first guest never
+  wrote the disk. Several 16 GiB guests at once exceed the host's commit
+  limit, and QEMU then exits at once with an error the harness discards.
+
 - Open-coded ATOM, ENDP and LIST, and a faster EQUAL (2026-12-22, D170).
   On a 2 GiB guest under WHPX DERIV took 1.62 → 1.09 ms and BOYER 13.2 →
   11.6 ms; a three-element `list` 10 → 5 ns, `equal` of a symbol and a

@@ -681,3 +681,22 @@ tracing the global function does not affect open-coded calls.
 EQUAL decides more by itself. Objects that are not EQ can be EQUAL only if
 both are conses or both are other-pointers and neither is a symbol, so only
 those reach EQL and EQUAL-HOOK's string, bit-vector and pathname tests.
+
+## D171. ASSOC and MEMBER with a constant :TEST are loops
+
+A call of `assoc` or `member` whose only keyword argument is `:test #'name`
+or `:test 'name` converts to a loop that calls the test directly: `eq` is
+two instructions, any other function one call per element instead of three.
+The function had parsed keywords, coerced the test and called an identity
+key for every element.
+
+- The item and list are evaluated once, in order, before the loop's
+  variables are bound. The only user code inside is the test's name, so the
+  loop uses fixed names; GENSYM's could differ between host and target.
+- `#'name` may be a lexical function. `'name` means the global one, so a
+  lexical function of that name leaves the call alone.
+- Still calls: no keyword, `:key`, `:test-not`, a computed test, a LAMBDA,
+  NIL, and NOTINLINE.
+- ENDP and CAR keep the type errors for dotted lists and bad entries. An
+  undefined test function is reported when first called, so not at all for
+  an empty list.

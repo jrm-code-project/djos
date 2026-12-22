@@ -257,6 +257,44 @@ special converters, global macros, primitives and global calls."
            (convert (expand-macro-form (global-macro-function op) form env) env))
           (t (convert-global-call form env)))))
 
+(defun constant-test (keys env)
+  "The function form of a call's keyword arguments KEYS if they are exactly :TEST and #'NAME or 'NAME
+for an ordinary function, else NIL. A quoted name means the global function, so a lexical one of that
+name in ENV declines it."
+  (when (and (consp keys) (eq (first keys) :test) (consp (cdr keys)) (null (cddr keys)))
+    (let ((test (second keys)))
+      (when (and (consp test) (member (first test) '(quote function)) (consp (cdr test)) (null (cddr test)))
+        (let* ((name (second test)) (entry (and name (symbolp name) (lookup :fun name env))))
+          (when (and name (symbolp name)
+                     (if entry
+                         (and (eq (first test) 'function) (eq (first entry) :fun))
+                         (not (or (global-macro-function name) (gethash name *special-operators*)))))
+            `(function ,name)))))))
+
+(defun list-search-form (form env)
+  "FORM, a call of ASSOC or MEMBER, as a loop that calls its constant :TEST directly, or NIL if FORM
+is any other call. The loop binds its variables after evaluating the arguments and otherwise contains
+only the test's name, so the fixed names capture nothing (GENSYM names could differ between hosts)."
+  (let ((test (and (member (first form) '(assoc member)) (constant-test (cdddr form) env))))
+    (when test
+      `(cl:let ((djos-system::search-item ,(second form)) (djos-system::search-list ,(third form)))
+         (block djos-system::search
+           (tagbody
+            djos-system::search-next
+              (if (endp djos-system::search-list) (return-from djos-system::search nil) nil)
+              ,(if (eq (first form) 'member)
+                   `(if (funcall ,test djos-system::search-item (djos-system::%car djos-system::search-list))
+                        (return-from djos-system::search djos-system::search-list)
+                        nil)
+                   `(cl:let ((djos-system::search-pair (djos-system::%car djos-system::search-list)))
+                      (if (if djos-system::search-pair
+                              (funcall ,test djos-system::search-item (car djos-system::search-pair))
+                              nil)
+                          (return-from djos-system::search djos-system::search-pair)
+                          nil)))
+              (setq djos-system::search-list (djos-system::%cdr djos-system::search-list))
+              (go djos-system::search-next)))))))
+
 (defun convert-global-call (form env)
   "NOTINLINE requires a late global lookup, even for primitives and compiler macros."
   (let* ((op (first form)) (args (rest form)) (policy (inline-policy op env)))
@@ -266,7 +304,7 @@ special converters, global macros, primitives and global calls."
            (make-prim-node 'not (list (make-prim-node 'consp (convert-arguments args env)))))
           ((primitive? op (length args)) (make-prim-node op (convert-arguments args env)))
           (t (let* ((expander (and *use-compiler-macros* (compiler-macro-function op #-sbcl env)))
-                    (expanded (if expander (funcall expander form env) form)))
+                    (expanded (cond ((list-search-form form env)) (expander (funcall expander form env)) (t form))))
                (if (eq expanded form)
                    (let ((copy (and (eq policy 'inline) *inline-definitions*
                                     (inline-copy (gethash op *inline-definitions*) (length args))))

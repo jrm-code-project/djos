@@ -99,3 +99,30 @@
                     #*101 #*101 #*100 (vector 1 2) (vector 1 2) (list 1 "ab") (list 1 "ab") (cons 1 "ab") 0.0 -0.0
                     (make-pathname :name "x") (make-pathname :name "x") #'car)))
   (mapcar (lambda (x) (mapcar (lambda (y) (if (equal x y) 1 0)) things)) things))
+
+;;; ASSOC and MEMBER with a constant :TEST (D171)
+(let ((l '(a b c b))) (list (member 'b l :test #'eq) (member 'b l :test 'eq) (member 'z l :test #'eq) (member 'a nil :test #'eq)
+                            (eq (member 'c l :test #'eq) (cddr l)) (if (member 'c l :test #'eq) :in :out)))
+(let ((al '((a . 1) nil (b . 2) (nil . 3) (b . 4)))) (list (assoc 'b al :test #'eq) (assoc nil al :test #'eq) (assoc 'z al :test 'eq)
+                                                         (eq (assoc 'b al :test #'eq) (third al)) (assoc 'a '() :test #'eq)))
+(list (member "b" '("a" "b" "c") :test #'string=) (assoc "B" '(("a" . 1) ("b" . 2)) :test 'string-equal)
+      (member '(1) '((0) (1) (2)) :test #'equal) (assoc 2.0 '((1 . a) (2 . b)) :test #'=) (member 1.5d0 '(1 1.5d0 2) :test #'eql))
+;; the item is the test's first argument, the element or key its second
+(list (member 3 '(1 2 3 4 5) :test #'<) (assoc 3 '((1 . a) (4 . b)) :test '<))
+(let ((trace '())) (flet ((note (x v) (push x trace) v)) (list (member (note :item 2) (note :list '(1 2 3)) :test #'eql) (reverse trace))))
+(let ((n 0)) (list (assoc (incf n) '((1 . a) (2 . b)) :test #'eql) n))
+;; errors: a dotted end, not a list, an alist element that is no list
+(handler-case (member 'z '(a b . c) :test #'eq) (type-error (c) (type-error-datum c)))
+(member 'b '(a b . c) :test #'eq)
+(handler-case (assoc 'z 5 :test #'eq) (type-error (c) (type-error-datum c)))
+(handler-case (assoc 'z '((a . 1) 7) :test #'eq) (type-error (c) (type-error-datum c)))
+;; a lexical test function, a quoted name beside one, and variables and exits around the loop
+(flet ((near (a b) (<= (abs (- a b)) 1))) (list (member 5 '(1 9 4 8) :test #'near) (assoc 5 '((9 . x) (6 . y)) :test #'near)))
+(progn (defun inl-same (a b) (eql a b)) (flet ((inl-same (a b) (declare (ignore a b)) t)) (list (member 2 '(1 2 3) :test 'inl-same) (member 2 '(1 2 3) :test #'inl-same))))
+(let ((x 'c) (l '((a b) (c d)))) (dolist (item l :none) (when (member x item :test #'eq) (return (list x item)))))
+(mapcar (lambda (k) (cdr (assoc k '((x . 1) (y . 2)) :test #'eq))) '(y x z))
+(member (car (member 'b '(a b c) :test #'eq)) (cdr (assoc 'k '((k a b c)) :test #'eq)) :test #'eq)
+(multiple-value-list (assoc 'a '((a . 1)) :test #'eq))
+(locally (declare (notinline member assoc)) (list (member 2 '(1 2 3) :test #'eql) (assoc 2 '((2 . 3)) :test #'eql)))
+;; long lists, across collections
+(let ((l '()) (hits 0)) (dotimes (i 20000) (push (cons i (list i)) l)) (dolist (k '(0 1 19999 20000) hits) (when (equal (assoc k l :test #'eql) (list k k)) (incf hits)) (unless (member k l :test #'eq) (incf hits 10))))
