@@ -3663,6 +3663,11 @@ variations or the rasterizer?
 - *Coarser curve flattening for mono:* GDI's own outlines through DJOS's rasterizer match GDI's bits more often
   the finer the curves are flattened. Subdividing to a quarter of a pixel matched 864 glyphs, a sixteenth 1336,
   and DJOS's 16 steps a pixel 1760.
+- *Exact curves, or crossings in fixed point* (tried 2026-12-22, GDI's own outlines through DJOS's rasterizer):
+  flattening to within 1/64 of a pixel matched 1671 glyphs, 1/1024 1761, 1/16384 1768, the same as DJOS's 16 steps a
+  pixel, so the curves are converged. Rounding each crossing to a fixed point, as a scan converter working in
+  integers would, did worse at every precision (1/64 1663, 1/256 1737, 1/1024 1760; floored to 1/64, 1548). What is
+  left is dropout control's choices, not where an edge crosses a scan line.
 
 **Not yet.**
 - ILockBytes' bytes are never written: a storage on one lives in memory beside it.
