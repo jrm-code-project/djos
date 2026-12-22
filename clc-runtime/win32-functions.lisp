@@ -350,12 +350,19 @@ KIND."
     (115 . "WSAStartup") (116 . "WSACleanup") (151 . "__WSAFDIsSet"))
   "WS2_32's exports that programs import by number (D151).")
 
+(defparameter +w-system-ordinals+
+  `(("ws2_32.dll" . ,+w-socket-ordinals+)
+    ("oleaut32.dll" (2 . "SysAllocString") (4 . "SysAllocStringLen") (6 . "SysFreeString") (7 . "SysStringLen")
+                    (149 . "SysStringByteLen")))
+  "The exports of system DLLs that programs import by number: WS2_32's (D151), OLEAUT32's BSTR functions (D167).")
+
 (defun w-function-address (name)
   "The address of the system function NAME, for the tables of calls DJOS makes (W-WRITE-TABLE)."
   (w-system-address (position name *w-functions* :key #'second :test #'string= :from-end t)))
 
 (defun w-system-modules ()
-  "Modules for this file's DLLs, their exports their functions' addresses; WS2_32's have numbers too."
+  "Modules for this file's DLLs, their exports their functions' addresses, numbered too where
++W-SYSTEM-ORDINALS+ says."
   (let ((modules '()) (k 0))
     (dotimes (index (length *w-functions*))
       (let ((dll (first (aref *w-functions* index))))
@@ -366,8 +373,8 @@ KIND."
                        (push m modules)
                        m))))
           (setf (gethash (second (aref *w-functions* index)) (w-module/exports m)) (w-system-address index))
-          (let ((ordinal (and (string= dll "ws2_32.dll")
-                              (rassoc (second (aref *w-functions* index)) +w-socket-ordinals+ :test #'string=))))
+          (let ((ordinal (rassoc (second (aref *w-functions* index))
+                                 (cdr (assoc dll +w-system-ordinals+ :test #'string=)) :test #'string=)))
             (when ordinal (setf (gethash (car ordinal) (w-module/ordinals m)) (w-system-address index)))))))
     (nreverse modules)))
 

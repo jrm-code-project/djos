@@ -24,9 +24,18 @@ Compound File Binary format (`cfb-octets`, `cfb-node`: version 3 written, 3 and 
 backs root storages with a file or an ILockBytes (`w-storage` `backing`; direct mode writes at each release under
 the root, transacted at Commit, `snapshot` for Revert; a storage's Release and Commit are callbacks, for another
 program's ILockBytes): StgCreateDocfile with a name, StgOpenStorage, StgCreateDocfileOnILockBytes,
-StgOpenStorageOnILockBytes, StgIsStorageFile, StgIsStorageILockBytes; a file medium's pUnkForRelease stays in the
+StgOpenStorageOnILockBytes (SNB exclusions, `w-storage-exclude`), StgIsStorageFile, StgIsStorageILockBytes,
+StgCreateStorageEx/StgOpenStorageEx, temporary docfiles in the TEMP directory, element times (`w-storage-node` `ctime`/
+`mtime`, SetElementTimes); a storage or stream opened to read refuses changes; a file medium's pUnkForRelease stays in the
 source (`w-file-medium` `keeper`), the receiver's being a `:keeper` object whose Release waits for the source's.
-CLC-QEMU `win32-storage` (`storage.cpp`, `windows.stg` made by Windows).
+Later: CopyTo's IID/SNB exclusions and merging (`w-storage-write-into`), STGM_PRIORITY, STGFMT_FILE answers as on FAT, a
+file root's Stat gives the file's times. CLC-QEMU `win32-storage` (`storage.cpp`, `windows.stg` made by Windows).
+D167: **`win32-property-sets.lisp`** (after `win32-compound-files`): OLE property sets. `w-property-set` (`order` is
+the section's IDs in Windows' order, `capacity` the pair table's room, grown by `w-property-set-grow` as Windows
+does, so the bytes match), `w-property-stream-octets`/`-sets` (MS-OLEPS), IPropertySetStorage on every storage,
+IPropertyStorage (`w-property-storage`), PROPVARIANTs, BSTRs (OLEAUT32 imported by ordinal: win32-functions.lisp
+`+w-system-ordinals+`). CLC-QEMU `win32-storage` also runs `properties.cpp` and reads `windows-props.stg` (made by
+Windows). Expected lines come from Windows runs on a FAT32 volume (a scratch VHD), as DJOS's volumes behave.
 - **Mouse** (D124): **`clc-runtime/mouse.lisp`** (warm module after `iommu`): `mouse-start` enables the i8042's aux port (0xA8; the command byte's aux clock on, IRQ 12 off) and the mouse's reports (0xF6, 0xF4 through 0xD4), holding the i8042 meanwhile; a thread drains it at 100 Hz. streams.lisp `i8042-drain` is the only reader of port 0x60 (guarded by `*i8042-busy*` through `%swap-car-fixnum`): aux bytes to `*ps2-aux-byte*` (`mouse-byte`: 3-byte packets, resync on bit 3), keyboard bytes queued in `*ps2-keys*` for `ps2-poll`. `mouse-position` (x, y, buttons bit 0 left 1 right 2 middle, packets), `add-mouse-hook`/`remove-mouse-hook`, `mouse-stop`. The pointer is graphics.lisp `set-canvas-cursor` (drawn on the framebuffer, redrawn by `flush-canvas`); win32-gui.lisp starts the mouse with the screen and `w-mouse-hook` makes window messages. CLC-QEMU `ps2-mouse-winemine` (clc-programs.lisp: the guest prints MOVE/BUTTON requests, the host's `:poll` sends QEMU's monitor `mouse_move`/`mouse_button`, whose mask is 1 left, 2 right, 4 middle).
 - **Hyper-V integration services** (D134): **`clc-runtime/hv-util.lisp`** (warm module after `mouse`): `hv-util-start` (the listener calls it) opens the VMBus shutdown and heartbeat channels, a thread each; replies keep the packet and set icflags to 5 (transaction|response); a shutdown request unmounts and calls `%reset-system 2`; `*hv-shutdown-hook*` intercepts it. `Stop-VM` without `-TurnOff` is the test.
 - **Random numbers** (`clc-runtime/random.lisp`, after `threads`): `random` (floats.lisp) is a xorshift for simulations only; secrets use `secure-random-octets`/`-integer`/`-bits` (ChaCha20, fast key erasure, reseeded every MiB; entropy from RDSEED/RDRAND when CPUID offers them, else TSC jitter: `random-entropy-source`; `add-entropy` for drivers). `random-initialize` runs at listener start and as an init hook; its state is in `*boot-state*`.

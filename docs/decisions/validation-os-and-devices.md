@@ -5,6 +5,21 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- OLE property sets; the rest of D166 (D167, 2026-12-21).
+  - CLC-QEMU `win32-storage` (5/5). `storage.cpp` adds CopyTo with every exclusion (none, IID_IStream,
+    IID_IStorage, an SNB, another IID) merging into an existing substorage, a priority open (mode 40040) and a
+    reopen through it, a priority open for writing (800300FF), seven formats created, opened and tried on a plain
+    file, and a file root's times. All 234 lines are those Windows 11 printed from a FAT32 volume.
+  - `properties.cpp` covers element names both ways, a Unicode set of every kept type and a set of 17 types
+    (both dumped byte for byte), an ANSI set, 22 name and ID rules, a case-sensitive set, a set without names,
+    the sets of a storage, a set opened to read, a non-simple set, the user-defined properties beside the
+    document's (dumped), a set in a file and through StgOpenStorageEx, a set on a stream (dumped), PROPVARIANTs
+    and BSTRs. It then reads `windows-props.stg`, which Windows wrote with `properties make`. All 167 lines are
+    Windows', the same in two runs there; `FRAMES 0`.
+  - The pair table's room first differed in one dump (464 bytes on Windows, 472 on DJOS). Three probes on
+    Windows gave the growth rule of D167, and the dump then matched.
+  - `win32-clipboard` (33/33). CLC host suite in four parts (1128 checks). CLC-SELFHOST
+    `runtime-build-fixed-point` (133/133), with the new warm module.
 - Compound files; a file medium's keeper (D166, 2026-12-21).
   - CLC-QEMU `win32-storage` (3/3). `storage.cpp` is a console program. It makes a docfile (20 small streams, a
     5000-byte stream, a nested storage holding a stream of exactly 4096 bytes) and closes it without a Commit.
@@ -12,8 +27,9 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     appends and adds elements, then transacts (Revert, Commit, a change dropped at Release). It also uses an
     ILockBytes on an HGLOBAL (copied into a second one and opened there) and an ILockBytes of its own. Its
     changes are refused where it opened to read, it uses StgCreateStorageEx, StgOpenStorageEx and
-    STGM_DELETEONRELEASE, and it reads `windows.stg`, which Windows 11 wrote with `storage make`. All 215 lines
-    are those Windows printed.
+    STGM_DELETEONRELEASE, makes a temporary docfile (named, kept, deleted on release), sets element times
+    (storage, stream, missing, root) and opens with an SNB exclusion. It reads `windows.stg`, which Windows 11
+    wrote with `storage make`. All 219 lines are those Windows printed, the same in two runs there.
   - On the host, `cfb-node` reads `windows.stg` and `cfb-octets` writes it back. Windows' `storage show` lists the
     copy as it lists the original, and reads a 7.6 MB file of 300 streams (117 FAT sectors, one DIFAT sector).
   - CLC-QEMU `win32-clipboard` (33/33), with clip.cpp's file medium keeper. Windows 11 printed `T-FILE

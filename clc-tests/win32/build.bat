@@ -22,5 +22,6 @@ rc /nologo shell.rc
 cl /nologo /EHs /std:c++20 /O1 /MT /Brepro shell.cpp shell.res /Feshell.exe /link /Brepro /MANIFEST:EMBED /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib comctl32.lib ole32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro clip.cpp /Feclip.exe /link /Brepro /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib ole32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro storage.cpp /Festorage.exe /link /Brepro ole32.lib
+cl /nologo /EHs /std:c++20 /O2 /MT /Brepro properties.cpp /Feproperties.exe /link /Brepro ole32.lib oleaut32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro clipdrive.cpp /Feclipdrive.exe /link /Brepro user32.lib kernel32.lib
 del *.obj *.exp *.lib *.res

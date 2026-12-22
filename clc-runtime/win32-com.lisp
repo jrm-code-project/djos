@@ -10,7 +10,8 @@
 (defstruct (w-com (:conc-name w-com/) (:constructor make-w-com (kind address)) (:copier nil))
   "An object of DJOS's own that a program holds through COM (D163): its KIND (:data-object, :format-enumerator or
 :drag-helper; D164: :stream, :proxy-data-object) and ADDRESS in the program's heap, where its vtable pointers are
-(a :drag-helper has two: its IDragSourceHelper, then its IDropTargetHelper); its reference count, and what its kind
+(a :drag-helper has two: its IDragSourceHelper, then its IDropTargetHelper; D167: a :storage its IStorage, then
+its IPropertySetStorage); its reference count, and what its kind
 keeps (an enumerator: the formats left; a stream: a W-STREAM; a proxy: (gui . IDataObject) of the program whose
 object it stands for)."
   (kind nil :read-only t) (address 0 :read-only t) (refs 1) (state nil))
@@ -36,14 +37,25 @@ object it stands for)."
     (:storage "DjosComQueryInterface" "DjosComAddRef" "DjosStorageRelease" "DjosStorageCreateStream"
      "DjosStorageOpenStream" "DjosStorageCreateStorage" "DjosStorageOpenStorage" "DjosStorageCopyTo"
      "DjosStorageMoveElementTo" "DjosStorageCommit" "DjosStorageRevert" "DjosStorageEnumElements"
-     "DjosStorageDestroyElement" "DjosStorageRenameElement" "DjosStreamCommit" "DjosStorageSetClass"
+     "DjosStorageDestroyElement" "DjosStorageRenameElement" "DjosStorageSetElementTimes" "DjosStorageSetClass"
      "DjosStorageSetStateBits" "DjosStorageStat")
     (:stat-enumerator "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosEnumStatNext"
      "DjosEnumStatSkip" "DjosEnumStatReset" "DjosEnumStatClone")
     (:lock-bytes "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosLockBytesReadAt"
      "DjosLockBytesWriteAt" "DjosStreamCommit" "DjosLockBytesSetSize" "DjosStreamNoLocks" "DjosStreamNoLocks"
      "DjosLockBytesStat")
-    (:keeper "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease"))
+    (:keeper "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease")
+    ;; D167: a storage's IPropertySetStorage, IPropertyStorage and the enumerators
+    (:property-set-storage "DjosComQueryInterface" "DjosComAddRef" "DjosStorageRelease" "DjosPropertySetCreate"
+     "DjosPropertySetOpen" "DjosPropertySetDelete" "DjosPropertySetEnum")
+    (:property-storage "DjosComQueryInterface" "DjosComAddRef" "DjosPropertyRelease" "DjosPropertyReadMultiple"
+     "DjosPropertyWriteMultiple" "DjosPropertyDeleteMultiple" "DjosPropertyReadPropertyNames"
+     "DjosPropertyWritePropertyNames" "DjosPropertyDeletePropertyNames" "DjosPropertyCommit" "DjosPropertyRevert"
+     "DjosPropertyEnum" "DjosPropertySetTimes" "DjosPropertySetClass" "DjosPropertyStat")
+    (:property-enumerator "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosEnumPropertyNext"
+     "DjosEnumStatSkip" "DjosEnumStatReset" "DjosEnumPropertyClone")
+    (:property-set-enumerator "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosEnumPropertySetNext"
+     "DjosEnumStatSkip" "DjosEnumStatReset" "DjosEnumPropertyClone"))
   "The methods of each vtable of DJOS's COM objects, by name of the system function each is, in vtable order.")
 
 (defparameter +w-com-interfaces+
@@ -56,10 +68,15 @@ object it stands for)."
      ("0C733A30-2A1C-11CE-ADE5-00AA0044773D" . 0))
     (:proxy-data-object ("00000000-0000-0000-C000-000000000046" . 0) ("0000010E-0000-0000-C000-000000000046" . 0))
     ;; D165: IStorage, IEnumSTATSTG, ILockBytes
-    (:storage ("00000000-0000-0000-C000-000000000046" . 0) ("0000000B-0000-0000-C000-000000000046" . 0))
+    (:storage ("00000000-0000-0000-C000-000000000046" . 0) ("0000000B-0000-0000-C000-000000000046" . 0)
+     ("0000013A-0000-0000-C000-000000000046" . 8))                                     ; D167: IPropertySetStorage
     (:stat-enumerator ("00000000-0000-0000-C000-000000000046" . 0) ("0000000D-0000-0000-C000-000000000046" . 0))
     (:lock-bytes ("00000000-0000-0000-C000-000000000046" . 0) ("0000000A-0000-0000-C000-000000000046" . 0))
-    (:keeper ("00000000-0000-0000-C000-000000000046" . 0)))
+    (:keeper ("00000000-0000-0000-C000-000000000046" . 0))
+    ;; D167: IPropertyStorage, IEnumSTATPROPSTG, IEnumSTATPROPSETSTG
+    (:property-storage ("00000000-0000-0000-C000-000000000046" . 0) ("00000138-0000-0000-C000-000000000046" . 0))
+    (:property-enumerator ("00000000-0000-0000-C000-000000000046" . 0) ("00000139-0000-0000-C000-000000000046" . 0))
+    (:property-set-enumerator ("00000000-0000-0000-C000-000000000046" . 0) ("0000013B-0000-0000-C000-000000000046" . 0)))
   "The interfaces each kind of DJOS COM object answers QueryInterface for: (IID . offset of its vtable pointer).")
 
 (defun w-guid (address)
@@ -81,7 +98,10 @@ object it stands for)."
 
 (defun w-com-new (kind &optional state)
   "A new DJOS COM object of KIND holding STATE, one reference: its W-COM."
-  (let* ((vtables (if (eq kind :drag-helper) '(:drag-source-helper :drop-target-helper) (list kind)))
+  (let* ((vtables (case kind
+                     (:drag-helper '(:drag-source-helper :drop-target-helper))
+                     (:storage '(:storage :property-set-storage))                     ; D167
+                     (t (list kind))))
          (address (w-allocate (* 8 (length vtables)) t))
          (com (make-w-com kind address)))
     (setf (w-com/state com) state)
@@ -130,6 +150,7 @@ to its file or ILockBytes, D166)."
                        (w-free (w-stream-store/hglobal store)))
                      (when (w-stream/root state) (w-storage-touched (w-stream/root state)))))   ; D166
           (:storage (w-storage-gone state))                                                    ; D166
+          (:property-storage (w-property-storage-gone state))                                  ; D167
           (:lock-bytes (when (and (w-stream-store/delete? state) (/= (w-stream-store/hglobal state) 0))  ; D165
                          (remhash (w-stream-store/hglobal state) (win32/global-sizes *w*))
                          (w-free (w-stream-store/hglobal state))))
@@ -495,8 +516,7 @@ at READ and WRITTEN: S_OK, or TARGET's failure."
             (w-free buffer) (w-free cell))))))
 
 (define-win32 w-stream-commit ("ole32.dll" "DjosStreamCommit") ()
-  "IStream::Commit and Revert: S_OK, a stream on an HGLOBAL having nothing to do; D165: IStorage's Commit, Revert and
-SetElementTimes, and ILockBytes::Flush too (DJOS's storages are in memory, in direct mode)." 0)
+  "IStream::Commit and Revert: S_OK, a stream on an HGLOBAL having nothing to do; ILockBytes::Flush too (D165)." 0)
 (define-win32 w-stream-no-locks ("ole32.dll" "DjosStreamNoLocks") ()
   "IStream::LockRegion and UnlockRegion: STG_E_INVALIDFUNCTION, as a stream on an HGLOBAL answers." #x80030001)
 

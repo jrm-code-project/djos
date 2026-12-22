@@ -9,8 +9,14 @@
 
 (defstruct (w-storage-node (:conc-name w-storage-node/) (:constructor make-w-storage-node ()) (:copier nil))
   "A storage's contents, kept in Lisp (D165): its ELEMENTS, (name . W-STREAM-STORE or W-STORAGE-NODE) each; its
-CLSID (16 bytes) and STATE-BITS."
-  (elements '()) (clsid (w-byte-array 16)) (state-bits 0))
+CLSID (16 bytes) and STATE-BITS; D166: its CTIME and MTIME, FILETIMEs (a stream has none)."
+  (elements '()) (clsid (w-byte-array 16)) (state-bits 0) (ctime 0) (mtime 0))
+
+(defun w-storage-node-new ()
+  "A new empty storage node made now: its creation and modification times the present (D166)."
+  (let ((node (make-w-storage-node)) (now (w-filetime)))
+    (setf (w-storage-node/ctime node) now (w-storage-node/mtime node) now)
+    node))
 
 (defstruct (w-storage (:conc-name w-storage/) (:constructor make-w-storage (node name mode root)) (:copier nil))
   "A DJOS IStorage (D165): the W-STORAGE-NODE it opens, its NAME (NIL for a root in memory) and the MODE it was
@@ -41,6 +47,8 @@ is backed by a file or an ILockBytes (D166), else NIL."
   (let ((copy (make-w-storage-node)))
     (setf (w-storage-node/clsid copy) (copy-seq (w-storage-node/clsid node))
           (w-storage-node/state-bits copy) (w-storage-node/state-bits node)
+          (w-storage-node/ctime copy) (w-storage-node/ctime node)
+          (w-storage-node/mtime copy) (w-storage-node/mtime node)
           (w-storage-node/elements copy)
           (mapcar (lambda (element)
                     (destructuring-bind (name . contents) element
@@ -58,9 +66,10 @@ is backed by a file or an ILockBytes (D166), else NIL."
           (let ((a (car left)) (b (car right)))
             (if (/= (length a) (length b)) (< (length a) (length b)) (string< (string-upcase a) (string-upcase b)))))))
 
-(defun w-put-statstg (address name type size mode &optional (clsid nil) (state-bits 0))
+(defun w-put-statstg (address name type size mode &optional (clsid nil) (state-bits 0) (mtime 0) (ctime 0))
   "Write a STATSTG at ADDRESS: NAME (a new CoTaskMemAlloc string, or none), TYPE (1 storage, 2 stream), SIZE, MODE,
-CLSID (16 bytes) and STATE-BITS; no times."
+CLSID (16 bytes), STATE-BITS, and D166's MTIME and CTIME (the access time is the modification time, as a compound
+file keeps no other)."
   (w-write address (w-byte-array 80))
   (when name
     (let ((octets (w-wide-octets name)))
@@ -69,15 +78,19 @@ CLSID (16 bytes) and STATE-BITS; no times."
         (w-put-u64 address copy))))
   (w-put-u32 (+ address 8) type)
   (w-put-u64 (+ address 16) size)
+  (w-put-u64 (+ address 24) mtime)
+  (w-put-u64 (+ address 32) ctime)
+  (w-put-u64 (+ address 40) mtime)
   (w-put-u32 (+ address 48) mode)
   (when clsid (w-write (+ address 56) clsid))
   (w-put-u32 (+ address 72) state-bits))
 
 (defun w-storage-stat-of (name contents)
-  "What EnumElements says of the element NAME, CONTENTS: (name type size clsid state-bits)."
+  "What EnumElements says of the element NAME, CONTENTS: (name type size clsid state-bits mtime ctime)."
   (if (w-storage-node-p contents)
-      (list name 1 0 (w-storage-node/clsid contents) (w-storage-node/state-bits contents))
-      (list name 2 (w-stream-store/size contents) nil 0)))
+      (list name 1 0 (w-storage-node/clsid contents) (w-storage-node/state-bits contents)
+            (w-storage-node/mtime contents) (w-storage-node/ctime contents))
+      (list name 2 (w-stream-store/size contents) nil 0 0 0)))
 
 (defun w-storage-name-ok? (name)
   "Whether NAME can name a storage's element: 1 to 31 characters, none of ! : / \\."
@@ -97,7 +110,7 @@ and remade with STGM_CREATE (MODE bit #x1000), and opened at OUT; STG_E_ACCESSDE
           ((and (w-storage-element node name) (not (logtest mode #x1000)))
            (w-put-u64 out 0) #x80030050)                                            ; STG_E_FILEALREADYEXISTS
           (t (let ((old (w-storage-element node name))
-                   (contents (if (eq kind :stream) (make-w-stream-store (w-byte-array 0) 0 0 nil) (make-w-storage-node))))
+                   (contents (if (eq kind :stream) (make-w-stream-store (w-byte-array 0) 0 0 nil) (w-storage-node-new))))
                (if old
                    (setf (car old) name (cdr old) contents)
                    (setf (w-storage-node/elements node) (append (w-storage-node/elements node) (list (cons name contents)))))
@@ -141,19 +154,44 @@ MODE; STG_E_FILENOTFOUND when it has no such element of that kind."
   "IStorage::OpenStorage: the storage NAME (W-STORAGE-OPEN)."
   (w-storage-open this name mode out :storage))
 
-(defun w-storage-write-into (node target)
-  "Copy the storage NODE's elements, class and state bits into the IStorage TARGET: a DJOS storage directly, any
-other through its methods (CreateStream and Write, CreateStorage, SetClass, SetStateBits).  S_OK or the first
-failure."
-  (let ((mine (w-storage-of target)))
+(defun w-storage-copy-wanted (node streams? storages? excluded)
+  "NODE's elements a copy takes: streams unless not STREAMS?, storages unless not STORAGES?, none named in
+EXCLUDED (names)."
+  (remove-if (lambda (element)
+               (or (if (w-storage-node-p (cdr element)) (not storages?) (not streams?))
+                   (member (car element) excluded :test #'string-equal)))
+             (w-storage-node/elements node)))
+
+(defun w-storage-merge-into (into node streams?)
+  "Copy NODE's elements, class and state bits into the storage node INTO, as CopyTo does (D166): a stream replaces
+one of its name, a storage is merged into one of its name; streams only when STREAMS?, at every depth."
+  (dolist (element (w-storage-copy-wanted node streams? t '()))
+    (destructuring-bind (name . contents) element
+      (let ((old (w-storage-element into name)))
+        (cond ((and old (w-storage-node-p contents) (w-storage-node-p (cdr old)))
+               (w-storage-merge-into (cdr old) contents streams?))
+              (t (let ((copy (if (w-storage-node-p contents)
+                                 (let ((fresh (w-storage-node-new))) (w-storage-merge-into fresh contents streams?) fresh)
+                                 (let ((bytes (subseq (w-stream-store/bytes contents) 0 (w-stream-store/size contents))))
+                                   (make-w-stream-store bytes (length bytes) 0 nil)))))
+                   (if old
+                       (setf (cdr old) copy)
+                       (setf (w-storage-node/elements into) (append (w-storage-node/elements into) (list (cons name copy)))))))))))
+  (setf (w-storage-node/clsid into) (copy-seq (w-storage-node/clsid node))
+        (w-storage-node/state-bits into) (w-storage-node/state-bits node)))
+
+(defun w-storage-write-into (node target &key (streams? t) (storages? t) excluded)
+  "Copy the storage NODE's elements, class and state bits into the IStorage TARGET as CopyTo does (D166: a storage
+merged into one of its name), streams only when STREAMS? (at every depth), storages only when STORAGES?, none of the
+names EXCLUDED at the top: a DJOS storage directly, any other through its methods (OpenStorage else CreateStorage,
+CreateStream and Write, SetClass, SetStateBits).  S_OK or the first failure."
+  (let ((mine (w-storage-of target)) (wanted (w-storage-copy-wanted node streams? storages? excluded)))
     (if mine
-        (let ((into (w-storage/node mine)) (copy (w-storage-copy node)))
-          (dolist (element (w-storage-node/elements copy))
-            (let ((old (w-storage-element into (car element))))
-              (if old
-                  (setf (cdr old) (cdr element))
-                  (setf (w-storage-node/elements into) (append (w-storage-node/elements into) (list element))))))
-          (setf (w-storage-node/clsid into) (w-storage-node/clsid copy) (w-storage-node/state-bits into) (w-storage-node/state-bits copy))
+        (let ((selected (make-w-storage-node)))
+          (setf (w-storage-node/elements selected) wanted
+                (w-storage-node/clsid selected) (w-storage-node/clsid node)
+                (w-storage-node/state-bits selected) (w-storage-node/state-bits node))
+          (w-storage-merge-into (w-storage/node mine) selected streams?)
           0)
         (let ((cells (w-allocate 64 t)))
           (unwind-protect
@@ -161,17 +199,20 @@ failure."
                  (w-write cells (w-storage-node/clsid node))
                  (w-com-call target 15 cells)                                       ; SetClass
                  (w-com-call target 16 (w-storage-node/state-bits node) #xFFFFFFFF) ; SetStateBits
-                 (dolist (element (w-storage-node/elements node) 0)
+                 (dolist (element wanted 0)
                    (destructuring-bind (name . contents) element
                      (let* ((text (w-allocate (* 2 (1+ (length name)))))
                             (result (progn (w-put-wstring text name)
-                                           (w-com-call target (if (w-storage-node-p contents) 5 3) text #x1012 0 0 cells))))
+                                           (if (w-storage-node-p contents)
+                                               (let ((opened (w-com-call target 6 text 0 #x12 0 0 cells))) ; OpenStorage
+                                                 (if (logbitp 31 opened) (w-com-call target 5 text #x1012 0 0 cells) opened))
+                                               (w-com-call target 3 text #x1012 0 0 cells)))))
                        (w-free text)
                        (when (logbitp 31 result) (return result))
                        (let ((opened (w-u64 cells)))
                          (setq result
                                (if (w-storage-node-p contents)
-                                   (w-storage-write-into contents opened)
+                                   (w-storage-write-into contents opened :streams? streams?)
                                    (let* ((size (w-stream-store/size contents)) (buffer (w-allocate (max size 1))))
                                      (w-write buffer (w-stream-store/bytes contents) 0 size)
                                      (prog1 (w-com-call opened 4 buffer size 0) (w-free buffer)))))
@@ -179,10 +220,24 @@ failure."
                          (when (logbitp 31 result) (return result)))))))
             (w-free cells))))))
 
-(define-win32 w-storage-copy-to ("ole32.dll" :callback "DjosStorageCopyTo") (this (count :uint) nil nil target)
-  "IStorage::CopyTo: everything in this storage into the IStorage TARGET (W-STORAGE-WRITE-INTO); exclusions are
-not read (COUNT must be 0, else STG_E_INVALIDPARAMETER)."
-  (if (/= count 0) #x80030057 (w-storage-write-into (w-storage/node (w-storage-of this)) target)))
+(defun w-snb-names (snb)
+  "The names of the SNB at SNB (a NULL-ended array of wide strings; 0 for none)."
+  (if (zerop snb)
+      '()
+      (let collect ((at snb) (names '()))
+        (let ((name (w-u64 at)))
+          (if (zerop name) (nreverse names) (collect (+ at 8) (cons (w-wstring name) names)))))))
+
+(define-win32 w-storage-copy-to ("ole32.dll" :callback "DjosStorageCopyTo") (this (count :uint) iids snb target)
+  "IStorage::CopyTo: everything in this storage into the IStorage TARGET (W-STORAGE-WRITE-INTO) but what the COUNT
+IIDs at IIDS exclude (IID_IStream: every stream; IID_IStorage: the storages; others mean nothing) and the names of
+the SNB at SNB (at the top only) (D166)."
+  (let ((excluded (let collect ((k 0) (iids-seen '()))
+                    (if (= k count) iids-seen (collect (+ k 1) (cons (w-guid (+ iids (* 16 k))) iids-seen))))))
+    (w-storage-write-into (w-storage/node (w-storage-of this)) target
+                          :streams? (not (member "0000000C-0000-0000-C000-000000000046" excluded :test #'string=))
+                          :storages? (not (member "0000000B-0000-0000-C000-000000000046" excluded :test #'string=))
+                          :excluded (w-snb-names snb))))
 
 (define-win32 w-storage-move-element-to ("ole32.dll" :callback "DjosStorageMoveElementTo")
     (this (name :wide) target (new-name :wide) (flags :uint))
@@ -239,12 +294,30 @@ STG_E_ACCESSDENIED."
     (setf (w-storage-node/state-bits node) (logior (logand (w-storage-node/state-bits node) (lognot mask)) (logand bits mask)))
     0))
 
+(define-win32 w-storage-set-element-times ("ole32.dll" "DjosStorageSetElementTimes") (this (name :wide) ctime nil mtime)
+  "IStorage::SetElementTimes (D166): the creation and modification times of the storage NAME in this one (NULL: this
+storage's own) from the FILETIMEs at CTIME and MTIME, either NULL to leave it; the access time is not kept.  S_OK;
+STG_E_FILENOTFOUND for a stream, which has no times, or no such element; STG_E_ACCESSDENIED in one opened to read."
+  (let* ((storage (w-storage-of this))
+         (node (if name
+                   (let ((element (w-storage-element (w-storage/node storage) name)))
+                     (and element (w-storage-node-p (cdr element)) (cdr element)))
+                   (w-storage/node storage))))
+    (cond ((null node) #x80030002)
+          ((w-storage-read-only? this) #x80030005)
+          (t (unless (zerop ctime) (setf (w-storage-node/ctime node) (w-u64 ctime)))
+             (unless (zerop mtime) (setf (w-storage-node/mtime node) (w-u64 mtime)))
+             0))))
+
 (define-win32 w-storage-stat ("ole32.dll" "DjosStorageStat") (this statstg (flag :uint))
   "IStorage::Stat: a STATSTG at STATSTG: STGTY_STORAGE, the mode it was opened with, its class and state bits, and
-its name unless FLAG is STATFLAG_NONAME (a root made in memory has none): S_OK."
-  (let* ((storage (w-storage-of this)) (node (w-storage/node storage)))
-    (w-put-statstg statstg (and (/= flag 1) (w-storage/name storage)) 1 0 (w-storage/mode storage)
-                   (w-storage-node/clsid node) (w-storage-node/state-bits node))
+its name unless FLAG is STATFLAG_NONAME (a root made in memory has none): S_OK.  D166: its times, a file's root
+the file's own (one time on DJOS's volumes, as GetFileTime gives it)."
+  (let* ((storage (w-storage-of this)) (node (w-storage/node storage)) (backing (w-storage/backing storage))
+         (file-time (and backing (eq (car backing) :file) (ignore-errors (w-date-filetime (path-date (cdr backing)))))))
+    (w-put-statstg statstg (and (/= flag 1) (w-storage/name storage)) 1 0 (logandc2 (w-storage/mode storage) #x1000)
+                   (w-storage-node/clsid node) (w-storage-node/state-bits node)
+                   (or file-time (w-storage-node/mtime node)) (or file-time (w-storage-node/ctime node)))
     0))
 
 (define-win32 w-stat-enumerator-next ("ole32.dll" "DjosEnumStatNext") (this (count :uint) array fetched)
@@ -252,8 +325,8 @@ its name unless FLAG is STATFLAG_NONAME (a root made in memory has none): S_OK."
 all, else S_FALSE."
   (let ((state (w-com/state (w-com-of this))) (n 0))
     (do () ((or (>= n count) (null (cdr state))))
-      (destructuring-bind (name type size clsid state-bits) (pop (cdr state))
-        (w-put-statstg (+ array (* 80 n)) name type size 0 clsid state-bits))
+      (destructuring-bind (name type size clsid state-bits mtime ctime) (pop (cdr state))
+        (w-put-statstg (+ array (* 80 n)) name type size 0 clsid state-bits mtime ctime))
       (incf n))
     (unless (zerop fetched) (w-put-u32 fetched n))
     (if (= n count) 0 1)))
@@ -367,7 +440,9 @@ other's read through its methods (Stat, EnumElements, OpenStream, OpenStorage)."
                (progn
                  (unless (logbitp 31 (w-com-call storage 17 cells 1))               ; Stat
                    (setf (w-storage-node/clsid node) (w-read (+ cells 56) 16)
-                         (w-storage-node/state-bits node) (w-u32 (+ cells 72))))
+                         (w-storage-node/state-bits node) (w-u32 (+ cells 72))
+                         (w-storage-node/mtime node) (w-u64 (+ cells 24))
+                         (w-storage-node/ctime node) (w-u64 (+ cells 32))))
                  (unless (logbitp 31 (w-com-call storage 11 0 0 0 (+ cells 96))) ; EnumElements
                    (let ((enumerator (w-u64 (+ cells 96))))
                      (let next ()

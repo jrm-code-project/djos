@@ -196,6 +196,7 @@ subject, or in a new file listed here.
 | D164 | Requests between programs: delayed rendering, clipboard viewers, streams and drags between programs; MVAR; mono variable fonts | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D165 | Storage, files and bitmaps between programs; GDI's order for gvar and its scaler's rounding | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D166 | Compound files; a file medium's keeper | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D167 | OLE property sets | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

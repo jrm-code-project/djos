@@ -3717,6 +3717,15 @@ receiver read it.
     does: CreateStream, CreateStorage, DestroyElement, RenameElement, SetClass, SetStateBits, MoveElementTo
     (other than a copy), Write and SetSize.
   - CreateILockBytesOnHGlobal on an existing HGLOBAL now has that HGLOBAL's size.
+  - StgCreateDocfile with a NULL name makes a temporary docfile as Windows does: `~DF`, 16 hexadecimal digits and
+    `.TMP` in the program's directory for temporary files (`w-temporary-docfile-name`). Stat names it, and it
+    stays after the last Release unless STGM_DELETEONRELEASE. Stat's mode leaves out STGM_CREATE.
+  - Element times (`w-storage-node` `ctime`, `mtime`; the directory entry's FILETIMEs): a storage made now has
+    the present as both. SetElementTimes (`DjosStorageSetElementTimes`) sets a storage's own or an element's.
+    For a stream, which has no times, it answers STG_E_FILENOTFOUND. STATSTG's access time is the
+    modification time.
+  - StgOpenStorage and StgOpenStorageOnILockBytes take SNB exclusions (`w-storage-exclude`): a named stream opens
+    empty and a named storage with no elements, and the change is written as any other is.
 - *Constants before their uses:*
   - A constant the runtime uses before its DEFCONSTANT is a special variable to the host's compiler. To the
     target's, which reads every runtime file's definitions first, it is a constant. The two builds then differ,
@@ -3741,10 +3750,91 @@ receiver read it.
 - *Writing each change as it happens in direct mode.* The whole file is written at each release instead. Only
   another view of the same file or ILockBytes taken while an element is still open could tell the difference.
 
+- *Added later (2026-12-21):*
+  - CopyTo merges into the target as Windows does: an existing storage of the same name gets the copied
+    elements, and a stream of the same name is replaced (`w-storage-merge-into`, `w-storage-write-into`). An
+    excluded IID_IStream leaves out streams at every depth, and IID_IStorage leaves out storages. An SNB leaves
+    out names at the top only, and any other IID is ignored.
+  - STGM_PRIORITY opens to read only. With no share bits it adds STGM_SHARE_DENY_NONE to the mode, and with
+    write access it answers STG_E_INVALIDFLAG. StgOpenStorage with a NULL name and a priority storage releases
+    that storage and opens its file (so StgOpenStorage is a callback).
+  - STGFMT_FILE answers STG_E_PATHNOTFOUND for any interface, as on a FAT volume of Windows'. DJOS's volumes keep
+    no property sets beside a file. STGFMT_NATIVE and creating with STGFMT_ANY answer STG_E_INVALIDPARAMETER.
+  - A root on a file reports the file's times (`w-storage-stat`).
+
 **Not yet.**
-- Priority storages, SNB exclusions, element times, and the formats other than docfiles (NTFS property sets,
-  STGFMT_FILE).
-- A temporary docfile (StgCreateDocfile with a NULL name) stays in memory and has no name.
-- D165's mono bitmaps (270 of 1980 glyphs, and Inconsolata's 9 of 45 and 52 of 276).
+- SetElementTimes on a file root does not change the file's times.
+- D165's mono bitmaps (270 of 1980 glyphs, and Inconsolata's 9 of 45 and 52 of 276). No rule tried so far
+  comes closer.
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D167. OLE property sets (D166)
+
+**Problem.** D166's Not yet named the formats other than docfiles. On Windows they are NTFS's property sets
+beside a file. On a FAT volume, which is what DJOS's volumes resemble, they reduce to IPropertySetStorage on
+docfiles and on streams. Programs keep their summary information (title, author, dates) and their own
+properties there. None of IPropertySetStorage, IPropertyStorage, PROPVARIANTs or BSTRs existed.
+
+**Decision.**
+- *The property set stream* (win32-property-sets.lisp, a warm module after win32-compound-files), as MS-OLEPS
+  describes it and Windows 11 writes it:
+  - `w-property-stream-octets` writes a header (byte order, version, system 0x0002000A, class), then the
+    sections. `w-property-section-octets` writes each section's pairs in the order Windows adds them
+    (`w-property-set` `order`):
+    - a new set's code page and locale, with the behaviour first in a case-sensitive one;
+    - at each write, the dictionary when a property is first named;
+    - the code page and locale when the set lacks them (the user-defined properties start with none);
+    - then new properties.
+  - Version 1 is used for case-sensitive sets and for VT_I1, VT_INT and VT_UINT. Values are padded to 4.
+    Strings in a Unicode set are UTF-16, LPSTRs and BSTRs counted in bytes, LPWSTRs in characters. The
+    dictionary's entries are padded in a Unicode set; an ANSI set pads once at the end.
+  - Its pair table has room Windows' way (`capacity`, `w-property-set-grow`). A full table that one or two new
+    pairs outgrow gets 1 + count/10 more pairs than it needs. Any other outgrown table gets exactly what it
+    needs. The room is zeros, and a read takes it from the first value's offset. Three probes on Windows 11 fixed
+    the rule (a set written once or one property at a time, 2 to 42 pairs).
+  - `w-property-stream-sets` reads both; the document's summary stream holds the user-defined properties as a
+    second section (an empty document section made first when needed).
+  - An ANSI set's code page is the program's (65001, where Windows writes its ANSI code page). Its strings are
+    read and written in it.
+  - Types: the integers, floats, VT_BOOL, VT_ERROR, VT_CY, VT_DATE, VT_FILETIME, VT_CLSID, VT_LPSTR, VT_LPWSTR,
+    VT_BSTR, VT_BLOB, VT_CF, and VT_VECTOR of them and of VT_VARIANT. Another type answers
+    STG_E_INVALIDPARAMETER.
+- *Element names* (FmtIdToPropStgName, PropStgNameToFmtId): `\005` then SummaryInformation,
+  DocumentSummaryInformation, or 26 characters of the FMTID taken 5 bits at a time from the low bits, in
+  "abcdefghijklmnopqrstuvwxyz012345", a character that starts a byte upper case.
+- *IPropertySetStorage* on every DJOS storage (`:storage`'s vtable list gains `:property-set-storage`; QueryInterface
+  of 0000013A answers it): Create (STG_E_FILEALREADYEXISTS without STGM_CREATE), Open (STG_E_FILENOTFOUND), Delete,
+  Enum (in element order: a stream's first set; no class, NONSIMPLE the only flag). PROPSETFLAG_NONSIMPLE sets are a
+  storage holding a CONTENTS stream. StgCreatePropSetStg.
+- *IPropertyStorage* (`w-property-storage`, holding a reference to its storage):
+  - ReadMultiple gives VT_EMPTY for what is missing, and S_FALSE when nothing was found.
+  - WriteMultiple gives a new name the lowest free ID from propidNameFirst. IDs 0, 1 and those from 0x80000000
+    answer STG_E_INVALIDPARAMETER, as does a propidNameFirst below 2; one from 0x80000000 answers
+    ERROR_NOT_SUPPORTED's HRESULT. VT_EMPTY deletes.
+  - Names are case-insensitive unless PROPSETFLAG_CASE_SENSITIVE. WritePropertyNames moves a name to its new ID,
+    and any ID may have one, 0 and 1 included.
+  - DeleteMultiple keeps names. Missing deletes are S_OK.
+  - ReadPropertyNames gives NULL for a missing name, S_FALSE when all are missing.
+  - Enum, SetClass, Stat (no times), Commit (written at each change, as in direct mode), Revert.
+  - A set opened to read refuses every change with STG_E_ACCESSDENIED.
+  - StgCreatePropStg and StgOpenPropStg work on DJOS's streams and storages.
+- *PROPVARIANTs and BSTRs:* PropVariantClear, FreePropVariantArray, PropVariantCopy (deep); OLEAUT32's
+  SysAllocString, SysAllocStringLen, SysFreeString, SysStringLen, SysStringByteLen. OLEAUT32 is imported by
+  ordinal, so `+w-system-ordinals+` (win32-functions.lisp) now numbers any system DLL's exports (WS2_32's
+  before).
+
+**Alternatives.**
+- *A table with fixed room.* MS-OLEPS allows any room. Windows' rule was kept so that a set's bytes compare
+  with Windows' in the test.
+- *NTFS's own property sets* (STGFMT_FILE). DJOS's volumes have no alternate streams. FAT32 on Windows answers
+  STG_E_PATHNOTFOUND, and DJOS answers the same.
+
+**Not yet.**
+- Stream- and storage-valued properties (VT_STREAM, VT_STORAGE and their _OBJECT forms), VT_DECIMAL, VT_ARRAY.
+- StgCreatePropStg and StgOpenPropStg on another program's IStream or IStorage.
+- Windows keeps a set's stream at its old size when the set shrinks while open; DJOS writes the new size. The
+  test avoids that sequence.
+- What deleting properties does to the room in Windows' table is not known. DJOS keeps the room.
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.

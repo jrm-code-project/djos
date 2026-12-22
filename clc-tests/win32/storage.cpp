@@ -3,9 +3,12 @@
 // FILE" prints a compound file's tree; "storage" runs the test: a docfile made, closed without a Commit (direct
 // mode writes through), checked by StgIsStorageFile, refused without STGM_CREATE, opened and printed, changed and
 // printed, transacted (Revert, Commit, a release without one), on an ILockBytes on an HGLOBAL and on the program's
-// own ILockBytes, then the fixture Windows wrote.
+// own ILockBytes, a temporary docfile, element times and an SNB exclusion, CopyTo's exclusions and merging, a
+// priority open, the formats other than docfiles (run on a FAT volume to compare: DJOS's volumes are such), a file
+// root's times, then the fixture Windows wrote.
 #include <windows.h>
 #include <ole2.h>
+#include <propidl.h>
 #include <stdio.h>
 #include <string.h>
 #include <vector>
@@ -130,6 +133,40 @@ struct Bytes : ILockBytes {
         return S_OK;
     }
 };
+
+// a stream of text, and a storage's tree on one line: name/type/size, a storage's elements in braces
+static void put_text(IStorage *storage, const wchar_t *name, const char *text) {
+    IStream *stream;
+    if (SUCCEEDED(storage->CreateStream(name, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stream))) {
+        stream->Write(text, (ULONG)strlen(text), nullptr);
+        stream->Release();
+    }
+}
+
+static void tree(IStorage *storage) {
+    IEnumSTATSTG *elements;
+    if (FAILED(storage->EnumElements(0, nullptr, 0, &elements))) return;
+    STATSTG element;
+    while (elements->Next(1, &element, nullptr) == S_OK) {
+        printf(" %ls/%lu/%llu", element.pwcsName, element.type, element.cbSize.QuadPart);
+        IStorage *child;
+        if (element.type == STGTY_STORAGE &&
+            SUCCEEDED(storage->OpenStorage(element.pwcsName, nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, nullptr, 0, &child))) {
+            printf(" {");
+            tree(child);
+            printf(" }");
+            child->Release();
+        }
+        CoTaskMemFree(element.pwcsName);
+    }
+    elements->Release();
+}
+
+static IStorage *temporary() {
+    IStorage *storage = nullptr;
+    StgCreateDocfile(nullptr, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE | STGM_DELETEONRELEASE, 0, &storage);
+    return storage;
+}
 
 static bool signature(const unsigned char *bytes, size_t count) {
     static const unsigned char magic[8] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
@@ -294,6 +331,184 @@ int main(int argc, char **argv) {
     }
     printf("\n");
     DeleteFileW(L"ex.stg");
+
+    // a temporary docfile: a file of a new name in the directory for temporary files, kept unless DELETEONRELEASE
+    hr = StgCreateDocfile(nullptr, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &storage);
+    if (SUCCEEDED(hr)) {
+        STATSTG stat;
+        storage->Stat(&stat, STATFLAG_DEFAULT);
+        wchar_t temp[MAX_PATH], name[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        wcscpy(name, stat.pwcsName ? stat.pwcsName : L"");
+        size_t length = wcslen(name), prefix = wcslen(temp);
+        bool shaped = length == prefix + 23 && _wcsnicmp(name, temp, prefix) == 0 && wcsncmp(name + prefix, L"~DF", 3) == 0
+                      && _wcsicmp(name + length - 4, L".TMP") == 0;
+        printf("TEMP %08lx named %d mode %lx there %d", hr, shaped, stat.grfMode, GetFileAttributesW(name) != INVALID_FILE_ATTRIBUTES);
+        CoTaskMemFree(stat.pwcsName);
+        storage->Release();
+        printf(" kept %d", GetFileAttributesW(name) != INVALID_FILE_ATTRIBUTES);
+        DeleteFileW(name);
+        if (SUCCEEDED(StgCreateDocfile(nullptr, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE | STGM_DELETEONRELEASE, 0, &storage))) {
+            storage->Stat(&stat, STATFLAG_DEFAULT);
+            wcscpy(name, stat.pwcsName);
+            CoTaskMemFree(stat.pwcsName);
+            storage->Release();
+            printf(" deleted %d", GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES);
+        }
+        printf("\n");
+    }
+
+    // element times: a storage's creation and modification times are kept, a stream has none; SNB exclusions
+    if (SUCCEEDED(StgCreateDocfile(L"times.stg", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &storage))) {
+        IStorage *sub;
+        if (SUCCEEDED(storage->CreateStorage(L"Sub", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &sub))) sub->Release();
+        if (SUCCEEDED(storage->CreateStorage(L"Fresh", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &sub))) sub->Release();
+        write_stream(storage, L"Str", 2, 1);
+        FILETIME c = {0x11111111, 0x01d00000}, a = {0x33333333, 0x01d00002}, m = {0x22222222, 0x01d00001};
+        printf("TIMES sub %08lx stream %08lx missing %08lx root %08lx\n", storage->SetElementTimes(L"Sub", &c, &a, &m),
+               storage->SetElementTimes(L"Str", &c, &a, &m), storage->SetElementTimes(L"Nope", &c, &a, &m),
+               storage->SetElementTimes(nullptr, &c, &a, &m));
+        storage->Release();
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        wchar_t excluded[] = L"Str";
+        wchar_t *snb[] = {excluded, nullptr};
+        if (FAILED(StgOpenStorage(L"times.stg", nullptr, (pass ? STGM_READ : STGM_READWRITE) | STGM_SHARE_EXCLUSIVE,
+                                  pass ? nullptr : snb, 0, &storage)))
+            continue;
+        IEnumSTATSTG *elements;
+        storage->EnumElements(0, nullptr, 0, &elements);
+        STATSTG element;
+        printf("%s", pass ? "REOPENED" : "EXCLUDED");
+        while (elements->Next(1, &element, nullptr) == S_OK) {
+            if (wcscmp(element.pwcsName, L"Fresh") == 0)
+                printf(" Fresh made %d", element.ctime.dwHighDateTime != 0 && element.mtime.dwHighDateTime != 0);
+            else
+                printf(" %ls %llu %08lx%08lx %08lx%08lx %08lx%08lx", element.pwcsName, element.cbSize.QuadPart,
+                       element.ctime.dwHighDateTime, element.ctime.dwLowDateTime, element.atime.dwHighDateTime,
+                       element.atime.dwLowDateTime, element.mtime.dwHighDateTime, element.mtime.dwLowDateTime);
+            CoTaskMemFree(element.pwcsName);
+        }
+        printf("\n");
+        elements->Release();
+        storage->Release();
+    }
+    DeleteFileW(L"times.stg");
+
+    // CopyTo: a storage of the same name merged into, streams replaced; IID_IStream excludes streams at every depth,
+    // IID_IStorage the storages, an SNB names at the top, another IID nothing
+    {
+        static const struct { const char *label; int count; const IID *iid; bool snb; } copies[] = {
+            {"ALL", 0, nullptr, false}, {"NO-STREAMS", 1, &IID_IStream, false}, {"NO-STORAGES", 1, &IID_IStorage, false},
+            {"SNB", 0, nullptr, true}, {"OTHER-IID", 1, &IID_IUnknown, false}};
+        for (auto &copy : copies) {
+            IStorage *source = temporary(), *target = temporary(), *sub;
+            put_text(source, L"A", "aaa");
+            put_text(source, L"B", "bb");
+            if (SUCCEEDED(source->CreateStorage(L"Sub", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &sub))) {
+                put_text(sub, L"Y", "yyyy");
+                put_text(sub, L"A", "inner");
+                sub->Release();
+            }
+            put_text(target, L"B", "old");
+            if (SUCCEEDED(target->CreateStorage(L"Sub", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &sub))) {
+                put_text(sub, L"X", "x");
+                sub->Release();
+            }
+            wchar_t a[] = L"A";
+            wchar_t *snb[] = {a, nullptr};
+            hr = source->CopyTo(copy.count, copy.iid, copy.snb ? snb : nullptr, target);
+            printf("COPY-%s %08lx", copy.label, hr);
+            tree(target);
+            printf("\n");
+            source->Release();
+            target->Release();
+        }
+    }
+
+    // a priority open reads, shares with everyone, and is refused to write; StgOpenStorage opens its file again
+    if (SUCCEEDED(StgCreateDocfile(L"prio.stg", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &storage))) {
+        IStorage *sub;
+        put_text(storage, L"A", "aaa");
+        if (SUCCEEDED(storage->CreateStorage(L"Sub", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &sub))) sub->Release();
+        storage->Release();
+        IStorage *priority = nullptr;
+        hr = StgOpenStorage(L"prio.stg", nullptr, STGM_PRIORITY | STGM_DIRECT | STGM_READ, nullptr, 0, &priority);
+        printf("PRIORITY %08lx", hr);
+        if (SUCCEEDED(hr)) {
+            STATSTG stat;
+            priority->Stat(&stat, STATFLAG_NONAME);
+            printf(" mode %lx", stat.grfMode);
+            IStream *stream = nullptr;
+            hr = priority->OpenStream(L"A", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stream);
+            printf(" stream %08lx", hr);
+            if (stream) stream->Release();
+            IStorage *child = nullptr;
+            hr = priority->OpenStorage(L"Sub", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, nullptr, 0, &child);
+            printf(" storage %08lx", hr);
+            if (child) child->Release();
+            IStorage *again = nullptr;
+            hr = StgOpenStorage(nullptr, priority, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, nullptr, 0, &again);
+            printf(" again %08lx", hr);
+            if (again) {
+                again->Stat(&stat, STATFLAG_NONAME);
+                printf(" mode %lx", stat.grfMode);
+                tree(again);
+                again->Release();
+            }
+        }
+        printf("\n");
+        IStorage *refused = nullptr;
+        hr = StgOpenStorage(L"prio.stg", nullptr, STGM_PRIORITY | STGM_DIRECT | STGM_READWRITE, nullptr, 0, &refused);
+        printf("PRIORITY-WRITE %08lx\n", hr);
+        if (refused) refused->Release();
+        DeleteFileW(L"prio.stg");
+    }
+
+    // the formats other than docfiles (as on a FAT volume, which DJOS's volumes are): native, a file's property
+    // sets, any; property sets of a docfile through StgCreateStorageEx
+    {
+        HANDLE file = CreateFileW(L"plain.txt", GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        DWORD written;
+        WriteFile(file, "hello", 5, &written, nullptr);
+        CloseHandle(file);
+        static const struct { const char *label; STGFMT format; const IID *iid; } formats[] = {
+            {"NATIVE", STGFMT_NATIVE, &IID_IStorage}, {"FILE-STORAGE", STGFMT_FILE, &IID_IStorage},
+            {"FILE-SETS", STGFMT_FILE, &IID_IPropertySetStorage}, {"ANY-STORAGE", STGFMT_ANY, &IID_IStorage},
+            {"ANY-SETS", STGFMT_ANY, &IID_IPropertySetStorage}, {"DOCFILE-SETS", STGFMT_DOCFILE, &IID_IPropertySetStorage},
+            {"STORAGE-SETS", STGFMT_STORAGE, &IID_IPropertySetStorage}};
+        for (auto &format : formats) {
+            void *object = nullptr;
+            HRESULT made = StgCreateStorageEx(L"format.stg", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, format.format, 0,
+                                              nullptr, nullptr, *format.iid, &object);
+            if (object) ((IUnknown *)object)->Release();
+            object = nullptr;
+            HRESULT opened = StgOpenStorageEx(L"format.stg", STGM_READ | STGM_SHARE_EXCLUSIVE, format.format, 0, nullptr, nullptr,
+                                              *format.iid, &object);
+            if (object) ((IUnknown *)object)->Release();
+            object = nullptr;
+            HRESULT plain = StgOpenStorageEx(L"plain.txt", STGM_READ | STGM_SHARE_EXCLUSIVE, format.format, 0, nullptr, nullptr,
+                                             *format.iid, &object);
+            if (object) ((IUnknown *)object)->Release();
+            printf("FORMAT-%s %08lx %08lx %08lx\n", format.label, made, opened, plain);
+            DeleteFileW(L"format.stg");
+        }
+        DeleteFileW(L"plain.txt");
+    }
+
+    // a file's root storage reports the file's times
+    if (SUCCEEDED(StgCreateDocfile(L"root.stg", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &storage))) {
+        STATSTG stat;
+        storage->Stat(&stat, STATFLAG_NONAME);
+        HANDLE file = CreateFileW(L"root.stg", 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        FILETIME created, accessed, written;
+        GetFileTime(file, &created, &accessed, &written);
+        CloseHandle(file);
+        printf("ROOT-TIMES %d %d %d %d\n", CompareFileTime(&stat.ctime, &created) == 0, CompareFileTime(&stat.mtime, &written) == 0,
+               CompareFileTime(&stat.atime, &accessed) == 0, stat.mtime.dwHighDateTime != 0);
+        storage->Release();
+        DeleteFileW(L"root.stg");
+    }
 
     show_file("WINDOWS", L"windows.stg");
     DeleteFileW(L"doc.stg");

@@ -33,6 +33,11 @@
   (cfb-put-u16 octets at (ldb (byte 16 0) value))
   (cfb-put-u16 octets (+ at 2) (ldb (byte 16 16) value)))
 
+(defun cfb-put-u64 (octets at value)
+  "Store VALUE's low 64 bits little-endian at AT of OCTETS."
+  (cfb-put-u32 octets at (ldb (byte 32 0) value))
+  (cfb-put-u32 octets (+ at 4) (ldb (byte 32 32) value)))
+
 (defun cfb-octets? (octets)
   "Whether OCTETS begin as a compound file does."
   (and (>= (length octets) 512)
@@ -158,7 +163,9 @@ stream, the mini FAT, the directory, the FAT and any DIFAT sectors."
                     (cfb-put-u32 out (+ at 76) (cfb-entry/child entry))
                     (when (w-storage-node-p contents)
                       (replace out (w-storage-node/clsid contents) :start1 (+ at 80))
-                      (cfb-put-u32 out (+ at 96) (w-storage-node/state-bits contents)))
+                      (cfb-put-u32 out (+ at 96) (w-storage-node/state-bits contents))
+                      (cfb-put-u64 out (+ at 100) (w-storage-node/ctime contents))
+                      (cfb-put-u64 out (+ at 108) (w-storage-node/mtime contents)))
                     (cfb-put-u32 out (+ at 116) (if (= (cfb-entry/type entry) 1) 0 (cfb-entry/start entry)))
                     (cfb-put-u32 out (+ at 120) (cfb-entry/size entry))))))
           ;; the FAT, and the DIFAT beyond the header's 109
@@ -278,6 +285,8 @@ version 3 file's size being its low 32 bits)."
   (let ((node (make-w-storage-node)) (directory (cfb-file/directory file)))
     (setf (w-storage-node/clsid node) (subseq directory (cfb-field index 80) (cfb-field index 96))
           (w-storage-node/state-bits node) (cfb-entry-u32 file index 96)
+          (w-storage-node/ctime node) (+ (cfb-entry-u32 file index 100) (ash (cfb-entry-u32 file index 104) 32))
+          (w-storage-node/mtime node) (+ (cfb-entry-u32 file index 108) (ash (cfb-entry-u32 file index 112) 32))
           (w-storage-node/elements node)
           (fold-right (lambda (child elements)
                         (case (aref directory (cfb-field child 66))
@@ -407,20 +416,30 @@ S_OK, or STG_E_ACCESSDENIED for one opened to read."
       (let ((node (w-storage/node storage)) (copy (w-storage-copy snapshot)))
         (setf (w-storage-node/elements node) (w-storage-node/elements copy)
               (w-storage-node/clsid node) (w-storage-node/clsid copy)
-              (w-storage-node/state-bits node) (w-storage-node/state-bits copy))))
+              (w-storage-node/state-bits node) (w-storage-node/state-bits copy)
+              (w-storage-node/ctime node) (w-storage-node/ctime copy)
+              (w-storage-node/mtime node) (w-storage-node/mtime copy))))
     0))
 
+(defun w-temporary-docfile-name ()
+  "A name for a temporary docfile no file has, as Windows makes one: ~DF, 16 hexadecimal digits and .TMP in the
+program's directory for temporary files."
+  (let next ()
+    (let ((name (format nil "~A\\~~DF~8,'0X~8,'0X.TMP" (w-temporary-directory) (random #x100000000) (random #x100000000))))
+      (if (w-find-path name) (next) name))))
+
 (defun w-docfile-create (name mode out)
-  "StgCreateDocfile's work: a new root storage at OUT: in memory for a NULL NAME (a temporary docfile), else the
-compound file NAME, made now and written through (D166): STG_E_FILEALREADYEXISTS when it is there without
-STGM_CREATE, STG_E_PATHNOTFOUND when its directory is not."
+  "StgCreateDocfile's work: a new root storage at OUT, the compound file NAME made now and written through (D166):
+STG_E_FILEALREADYEXISTS when it is there without STGM_CREATE, STG_E_PATHNOTFOUND when its directory is not.  A NULL
+NAME makes a temporary docfile, as Windows does: a file of a new name in the directory for temporary files, which
+Stat names and which stays unless STGM_DELETEONRELEASE."
   (cond ((zerop out) #x80030009)
-        ((null name) (w-put-u64 out (w-com/address (w-storage-new (make-w-storage-node) nil mode))) 0)
+        ((null name) (w-docfile-create (w-temporary-docfile-name) (logior mode #x1000) out))
         ((and (w-find-file name) (not (logtest mode #x1000))) (w-put-u64 out 0) #x80030050)
         (t (let ((key (w-new-path name)))
              (if (null key)
                  (progn (w-put-u64 out 0) #x80030003)
-                 (let ((com (w-storage-backed (make-w-storage-node) (w-windows-path (w-drive-path name)) mode
+                 (let ((com (w-storage-backed (w-storage-node-new) (w-windows-path (w-drive-path name)) mode
                                               (cons :file key))))
                    (w-storage-write-back (w-com/state com))
                    (w-put-u64 out (w-com/address com))
@@ -430,22 +449,52 @@ STGM_CREATE, STG_E_PATHNOTFOUND when its directory is not."
   "A new root storage at OUT (W-DOCFILE-CREATE)."
   (w-docfile-create name mode out))
 
-(defun w-docfile-open (name mode out)
-  "StgOpenStorage's work: the compound file NAME opened as a root storage at OUT (D166): STG_E_FILENOTFOUND, or
-STG_E_FILEALREADYEXISTS for a file that is not one."
-  (let ((key (and name (w-find-file name))))
+(defun w-storage-exclude (node snb)
+  "Empty the elements of the storage NODE that the SNB at SNB names (a NULL-ended array of wide strings; 0 for
+none): a stream left with no bytes, a storage with no elements, as StgOpenStorage's exclusions open them."
+  (unless (zerop snb)
+    (let next ((at snb))
+      (let ((name (w-u64 at)))
+        (unless (zerop name)
+          (let ((element (w-storage-element node (w-wstring name))))
+            (when element
+              (if (w-storage-node-p (cdr element))
+                  (setf (w-storage-node/elements (cdr element)) '())
+                  (setf (cdr element) (make-w-stream-store (w-byte-array 0) 0 0 nil)))))
+          (next (+ at 8)))))))
+
+(defun w-docfile-open (name mode out &optional (snb 0))
+  "StgOpenStorage's work: the compound file NAME opened as a root storage at OUT (D166), the elements SNB names
+excluded (W-STORAGE-EXCLUDE): STG_E_FILENOTFOUND, or STG_E_FILEALREADYEXISTS for a file that is not one.  A
+priority open (STGM_PRIORITY, to read) without sharing flags shares with everyone (STGM_SHARE_DENY_NONE), as
+Windows records it."
+  (let ((key (and name (w-find-file name)))
+        (mode (if (and (logtest mode #x40000) (zerop (logand mode #x70))) (logior mode #x40) mode)))
     (cond ((zerop out) #x80030009)
           ((null key) (w-put-u64 out 0) #x80030002)
           (t (let ((node (cfb-node (or (w-file-octets key) (w-byte-array 0)))))
                (if (null node)
                    (progn (w-put-u64 out 0) #x80030050)
-                   (progn (w-put-u64 out (w-com/address (w-storage-backed node (w-windows-path (w-drive-path name)) mode
+                   (progn (w-storage-exclude node snb)
+                          (w-put-u64 out (w-com/address (w-storage-backed node (w-windows-path (w-drive-path name)) mode
                                                                           (cons :file key))))
                           0)))))))
 
-(define-win32 w-stg-open-storage ("ole32.dll" "StgOpenStorage") ((name :wide) nil (mode :uint) nil nil out)
-  "The compound file NAME opened as a root storage at OUT (W-DOCFILE-OPEN)."
-  (w-docfile-open name mode out))
+(define-win32 w-stg-open-storage ("ole32.dll" :callback "StgOpenStorage") ((name :wide) priority (mode :uint) snb nil out)
+  "The compound file NAME opened as a root storage at OUT, the elements SNB names excluded (W-DOCFILE-OPEN).
+D166: a priority open (STGM_PRIORITY) may only read (else STG_E_INVALIDFLAG); with no NAME, the file of the
+storage PRIORITY a priority open gave is opened again with MODE, PRIORITY released (STG_E_INVALIDNAME with
+neither)."
+  (cond ((zerop out) #x80030009)
+        ((and (logtest mode #x40000) (/= (logand mode 3) 0)) (w-put-u64 out 0) #x800300FF)
+        (name (w-docfile-open name mode out snb))
+        ((zerop priority) (w-put-u64 out 0) #x800300FC)
+        (t (let* ((storage (w-storage-of priority)) (backing (and storage (w-storage/backing storage))))
+             (if (not (and backing (eq (car backing) :file)))
+                 (progn (w-put-u64 out 0) #x80030057)
+                 (let ((file (w-storage/name storage)))
+                   (w-com-unref (w-com-of priority))
+                   (w-docfile-open file mode out snb)))))))
 
 (defun w-storage-ex (result cell iid out)
   "StgCreateStorageEx's and StgOpenStorageEx's answer: the storage RESULT left at CELL through the interface IID
@@ -459,19 +508,29 @@ at OUT (its QueryInterface, the storage's own reference then let go); RESULT whe
           (w-com-unref com)
           answer))))
 
+(defun w-storage-file-format (iid)
+  "STGFMT_FILE's answer on DJOS's volumes, as on a FAT volume of Windows', which keeps no property sets beside a
+file: STG_E_PATHNOTFOUND, whatever the interface IID (D167)."
+  (declare (ignore iid))
+  #x80030003)
+
 (define-win32 w-stg-create-storage-ex ("ole32.dll" "StgCreateStorageEx")
     ((name :wide) (mode :uint) (format :uint) nil nil nil iid out)
   "A new compound file as StgCreateDocfile makes it (FORMAT STGFMT_STORAGE or STGFMT_DOCFILE), through the interface
-IID at OUT (D166); STG_E_INVALIDPARAMETER for another format."
+IID at OUT (D166; IPropertySetStorage too, D167); STGFMT_FILE as on FAT (W-STORAGE-FILE-FORMAT),
+STG_E_INVALIDPARAMETER for another format."
   (cond ((zerop out) #x80030009)
+        ((= format 3) (w-put-u64 out 0) (w-storage-file-format iid))
         ((not (member format '(0 5))) (w-put-u64 out 0) #x80030057)
         (t (let ((cell (w-allocate 8 t))) (w-storage-ex (w-docfile-create name mode cell) cell iid out)))))
 
 (define-win32 w-stg-open-storage-ex ("ole32.dll" "StgOpenStorageEx")
     ((name :wide) (mode :uint) (format :uint) nil nil nil iid out)
   "A compound file opened as StgOpenStorage opens it (FORMAT STGFMT_STORAGE, STGFMT_ANY or STGFMT_DOCFILE), through
-the interface IID at OUT (D166); STG_E_INVALIDPARAMETER for another format."
+the interface IID at OUT (D166; IPropertySetStorage too, D167); STGFMT_FILE as on FAT (W-STORAGE-FILE-FORMAT),
+STG_E_INVALIDPARAMETER for another format."
   (cond ((zerop out) #x80030009)
+        ((= format 3) (w-put-u64 out 0) (w-storage-file-format iid))
         ((not (member format '(0 4 5))) (w-put-u64 out 0) #x80030057)
         (t (let ((cell (w-allocate 8 t))) (w-storage-ex (w-docfile-open name mode cell) cell iid out)))))
 
@@ -485,20 +544,21 @@ the interface IID at OUT (D166); STG_E_INVALIDPARAMETER for another format."
   "A new root storage at OUT on the ILockBytes BYTES, written into it now and through (D166).  S_OK."
   (if (zerop out)
       #x80030009
-      (let ((com (w-storage-backed (make-w-storage-node) nil mode (cons :lock-bytes bytes))))
+      (let ((com (w-storage-backed (w-storage-node-new) nil mode (cons :lock-bytes bytes))))
         (w-lock-bytes-hold bytes)
         (w-storage-write-back (w-com/state com))
         (w-put-u64 out (w-com/address com))
         0)))
 
 (define-win32 w-stg-open-storage-on-ilockbytes ("ole32.dll" :callback "StgOpenStorageOnILockBytes")
-    (bytes nil (mode :uint) nil nil out)
-  "The compound file the ILockBytes BYTES holds opened as a root storage at OUT (D166); STG_E_FILEALREADYEXISTS
-when it holds none."
+    (bytes nil (mode :uint) snb nil out)
+  "The compound file the ILockBytes BYTES holds opened as a root storage at OUT (D166), the elements SNB names
+excluded; STG_E_FILEALREADYEXISTS when it holds none."
   (let ((node (and (/= bytes 0) (cfb-node (w-lock-bytes-octets bytes)))))
     (cond ((zerop out) #x80030009)
           ((null node) (w-put-u64 out 0) #x80030050)
-          (t (w-lock-bytes-hold bytes)
+          (t (w-storage-exclude node snb)
+             (w-lock-bytes-hold bytes)
              (w-put-u64 out (w-com/address (w-storage-backed node nil mode (cons :lock-bytes bytes))))
              0))))
 
