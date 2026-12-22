@@ -14,7 +14,11 @@
     "cffi-elf" "cffi-linux" "cffi" "zlib" "crypto" "x509" "tls"
     "nt" "win32" "win32-files" "win32-printf" "win32-libc" "win32-functions" "win32-run" "win32-gui"
     "win32-console" "win32-crt"
-    "win32-threads" "win32-exceptions" "win32-sockets" "win32-async" "win32-schannel" "win32-gdi" "win32-fonts" "win32-images" "win32-dialogs" "win32-common" "win32-library"
+    "win32-threads" "win32-exceptions" "win32-sockets" "win32-async" "win32-schannel"
+    "win32-gdi" "win32-truetype" "win32-cff" "win32-font-variations" "win32-font-raster" "win32-tt-instructions" "win32-fonts"
+    "win32-icons" "win32-images" "win32-ole-drag" "win32-clipboard" "win32-com" "win32-storage" "win32-com-classes"
+    "win32-dialogs" "win32-dialog-drawing" "win32-dialog-controls" "win32-dialog-input" "win32-dialog-items"
+    "win32-control-windows" "win32-common" "win32-listview" "win32-treeview" "win32-tabs" "win32-tooltips" "win32-library"
     "sb-thread" "sb-concurrency" "sb-ext")
   "The runtime's files (clc-runtime/NAME.lisp) in load order.")
 

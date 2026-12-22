@@ -1,0 +1,502 @@
+;;; -*- mode: lisp; -*-
+;;;; The dialog item functions of Win32 programs (D155; split from win32-dialogs.lisp): GetDlgItem and its kin,
+;;;; item texts and numbers, check and radio buttons, and messages to controls (SendDlgItemMessage, SendMessage and
+;;;; PostMessage: the BM_, EM_, LB_, CB_ and range messages); window texts, EnableWindow, the focus (SetFocus), parents
+;;;; and ancestors (SetParent, D158), and mapping points between windows (ScreenToClient, MapWindowPoints,
+;;;; MapDialogRect).
+
+(in-package "DJOS-SYSTEM")
+
+;;; ---- the dialog item functions
+
+(defun w-control-text-out (text buffer size wide?)
+  "Copy TEXT to BUFFER of SIZE characters, NUL included, wide or narrow; the characters copied."
+  (if (or (<= size 0) (= buffer 0))
+      0
+      (let ((s (subseq text 0 (min (length text) (1- size)))))
+        (if wide? (w-put-wstring buffer s) (w-put-cstring buffer (map '(vector (unsigned-byte 8)) (lambda (c) (min 255 (char-code c))) s)))
+        (length s))))
+
+(defparameter +w-combo-messages+
+  '((#x143 . #x180) (#x144 . #x182) (#x146 . #x18B) (#x147 . #x188) (#x148 . #x189) (#x149 . #x18A)
+    (#x14A . #x181) (#x14B . #x184) (#x14C . #x18F) (#x14D . #x18C) (#x14E . #x186) (#x150 . #x199)
+    (#x151 . #x19A) (#x158 . #x1A2) (#x14F . :show-dropdown) (#x157 . :dropped-state) (#x141 . :limit-text))
+  "A combo box's CB_ messages as the list box's LB_ messages that do the same, or keywords for its own.")
+
+(defun w-list-message (dialog control message wparam lparam wide?)
+  "MESSAGE (LB_, or a keyword of +W-COMBO-MESSAGES+) sent to the list or combo box CONTROL of DIALOG: its result,
+or NIL when it is not one of these."
+  (let ((items (w-control/items control)) (index (w-s32 wparam)))
+    (flet ((valid? (k) (< -1 k (length items)))
+           (string-in () (or (if wide? (w-wstring lparam) (w-string lparam)) "")))
+      (case message
+        (#x180 (let ((text (string-in)))                                           ; LB_ADDSTRING
+                 (w-insert-item control (if (w-style? control (if (eq (w-control/kind control) :combo) #x100 2))
+                                            (w-sorted-position control text)
+                                            (length items))
+                                text)))
+        (#x181 (if (or (= index -1) (<= 0 index (length items)))                   ; LB_INSERTSTRING
+                   (w-insert-item control (if (= index -1) (length items) index) (string-in))
+                   -1))
+        (#x182 (if (valid? index) (progn (w-delete-item control index) (length items)) -1)) ; LB_DELETESTRING
+        (#x184 (setf (fill-pointer items) 0 (w-control/selection control) -1 (w-control/top control) 0) ; LB_RESETCONTENT
+               (when (eq (w-control/kind control) :combo) (setf (w-control/text control) ""))
+               (w-redraw-control control)
+               0)
+        (#x186 (if (or (= index -1) (valid? index))                                ; LB_SETCURSEL
+                   (progn (w-select-item dialog control index nil) index)
+                   -1))
+        (#x188 (w-control/selection control))                                      ; LB_GETCURSEL
+        (#x189 (if (valid? index)                                                  ; LB_GETTEXT
+                   (let ((text (car (aref items index)))) (w-control-text-out text lparam (1+ (length text)) wide?))
+                   -1))
+        (#x18A (if (valid? index) (length (car (aref items index))) -1))           ; LB_GETTEXTLEN
+        (#x18B (length items))                                                     ; LB_GETCOUNT
+        (#x18C (let ((k (w-find-item control index (string-in) nil)))             ; LB_SELECTSTRING
+                 (when (>= k 0) (w-select-item dialog control k nil))
+                 k))
+        (#x18E (w-control/top control))                                            ; LB_GETTOPINDEX
+        (#x197 (if (valid? index)                                                  ; LB_SETTOPINDEX
+                   (progn (setf (w-control/top control) index) (w-redraw-control control) 0)
+                   -1))
+        (#x18F (w-find-item control index (string-in) nil))                       ; LB_FINDSTRING
+        (#x1A2 (w-find-item control index (string-in) t))                         ; LB_FINDSTRINGEXACT
+        (#x199 (if (valid? index) (cdr (aref items index)) -1))                    ; LB_GETITEMDATA
+        (#x19A (if (valid? index) (progn (setf (cdr (aref items index)) lparam) 0) -1)) ; LB_SETITEMDATA
+        (#x1A1 16)                                                                 ; LB_GETITEMHEIGHT
+        (:show-dropdown (w-combo-drop dialog control (/= wparam 0)) 1)
+        (:dropped-state (if (w-control/dropped control) 1 0))
+        (:limit-text (setf (w-control/limit control) (if (zerop wparam) 30000 wparam)) 1)
+        (t nil)))))
+
+(defun w-range-message (dialog control message wparam lparam)
+  "MESSAGE sent to the progress bar, trackbar or up-down control CONTROL of DIALOG: its result, or NIL when it is
+not one of theirs."
+  (declare (ignore dialog))
+  (let ((low (w-control/low control)) (high (w-control/high control)) (position (w-control/position control)))
+    (flet ((redraw () (w-redraw-control control)))
+      (case (w-control/kind control)
+        (:progress
+         (case message
+           (#x401 (setf (w-control/low control) (ldb (byte 16 0) lparam) (w-control/high control) (ldb (byte 16 16) lparam)) ; PBM_SETRANGE
+            (redraw)
+            (logior (ldb (byte 16 0) low) (ash (ldb (byte 16 0) high) 16)))
+           (#x402 (setf (w-control/position control) (w-clamp control (w-s32 wparam))) (redraw) position) ; PBM_SETPOS
+           (#x403 (setf (w-control/position control) (w-clamp control (+ position (w-s32 wparam)))) (redraw) position) ; PBM_DELTAPOS
+           (#x404 (prog1 (w-control/step control) (setf (w-control/step control) (w-s32 wparam))))    ; PBM_SETSTEP
+           (#x405 (let ((new (+ position (w-control/step control))))                                  ; PBM_STEPIT: past the end, again
+                    (setf (w-control/position control) (if (> new (max low high)) (min low high) (w-clamp control new)))
+                    (redraw)
+                    position))
+           (#x406 (setf (w-control/low control) (w-s32 wparam) (w-control/high control) (w-s32 lparam)) ; PBM_SETRANGE32
+            (redraw)
+            (logior (ldb (byte 16 0) low) (ash (ldb (byte 16 0) high) 16)))
+           (#x407 (unless (= lparam 0) (w-put-u32 lparam (ldb (byte 32 0) low)) (w-put-u32 (+ lparam 4) (ldb (byte 32 0) high))) ; PBM_GETRANGE
+            (if (/= wparam 0) low high))
+           (#x408 position)                                                                           ; PBM_GETPOS
+           ((#x409 #x2001) 0)                                                                         ; PBM_SETBARCOLOR, PBM_SETBKCOLOR
+           (t nil)))
+        (:trackbar
+         (case message
+           (#x400 position) (#x401 low) (#x402 high)                              ; TBM_GETPOS, TBM_GETRANGEMIN, -MAX
+           (#x405 (setf (w-control/position control) (w-clamp control (w-s32 lparam))) (redraw) 0) ; TBM_SETPOS
+           (#x406 (setf (w-control/low control) (w-s16 lparam) (w-control/high control) (w-s16 (ash lparam -16))) ; TBM_SETRANGE
+            (setf (w-control/position control) (w-clamp control position))
+            (redraw)
+            0)
+           (#x407 (setf (w-control/low control) (w-s32 lparam)) (redraw) 0)      ; TBM_SETRANGEMIN
+           (#x408 (setf (w-control/high control) (w-s32 lparam)) (redraw) 0)     ; TBM_SETRANGEMAX
+           ((#x40F #x415 #x417 #x414) 0)                                          ; ticks, page and line size, TBM_CLEARTICS
+           (t nil)))
+        (:updown
+         (case message
+           (#x465 (setf (w-control/high control) (w-s16 lparam) (w-control/low control) (w-s16 (ash lparam -16))) 0) ; UDM_SETRANGE
+           (#x466 (logior (ldb (byte 16 0) high) (ash (ldb (byte 16 0) low) 16)))  ; UDM_GETRANGE
+           (#x467 (prog1 (w-updown-position control) (w-updown-set control (w-clamp control (w-s16 lparam))))) ; UDM_SETPOS
+           (#x468 (ldb (byte 16 0) (w-updown-position control)))                   ; UDM_GETPOS
+           (#x469 (prog1 (let ((b (w-control/buddy control))) (if b (w-control/handle b) 0)) ; UDM_SETBUDDY
+                    (setf (w-control/buddy control) (w-control-of wparam))))
+           (#x46A (let ((b (w-control/buddy control))) (if b (w-control/handle b) 0))) ; UDM_GETBUDDY
+           (#x46F (setf (w-control/low control) (w-s32 wparam) (w-control/high control) (w-s32 lparam)) 0) ; UDM_SETRANGE32
+           (#x470 (unless (= wparam 0) (w-put-u32 wparam (ldb (byte 32 0) low)))  ; UDM_GETRANGE32
+            (unless (= lparam 0) (w-put-u32 lparam (ldb (byte 32 0) high)))
+            0)
+           (#x471 (prog1 (w-updown-position control) (w-updown-set control (w-clamp control (w-s32 lparam))))) ; UDM_SETPOS32
+           (#x472 (unless (= lparam 0) (w-put-u32 lparam 0))                       ; UDM_GETPOS32
+            (w-updown-position control))
+           (t nil)))
+        (t nil)))))
+
+(defun w-edit-message (control message wparam lparam wide?)
+  "MESSAGE sent to the edit field CONTROL: its result, or NIL when it is not one of an edit field's own."
+  (case message
+    (#xBA (w-edit-line-count control))                                           ; EM_GETLINECOUNT
+    (#xC2 (setf (w-control/text control)                                         ; EM_REPLACESEL: at the end, the caret's place
+                (concatenate 'string (w-control/text control) (or (if wide? (w-wstring lparam) (w-string lparam)) "")))
+     (w-redraw-control control)
+     0)
+    (#xB0 (let ((n (length (w-control/text control))))                           ; EM_GETSEL
+            (logior (if (w-edit-all? control) 0 n) (ash n 16))))
+    (#xB1 (let ((start (w-s32 (ldb (byte 32 0) wparam))) (end (w-s32 (ldb (byte 32 0) lparam)))) ; EM_SETSEL: all of it, or none
+            (setf (w-control/selection control)
+                  (if (and (zerop start) (or (< end 0) (>= end (length (w-control/text control)))) (plusp (length (w-control/text control))))
+                      :all -1))
+            (w-redraw-control control)
+            0))
+    (#xCF (setf (w-control/read-only control) (/= wparam 0)) (w-redraw-control control) 1) ; EM_SETREADONLY
+    (#x301 (w-edit-copy control) 0)                                               ; WM_COPY (D163)
+    (#x300 (when (w-edit-copy control) (w-edit-clear control)) 0)                 ; WM_CUT
+    (#x302 (w-edit-paste control) 0)                                              ; WM_PASTE
+    (#x303 (w-edit-clear control) 0)                                              ; WM_CLEAR
+    (#xB8 0)                                                                      ; EM_GETMODIFY
+    (t nil)))
+
+(defun w-control-message (control message wparam lparam wide?)
+  "MESSAGE sent to CONTROL: its kind's own messages, then text, check state, a click, the edit limit and
+enabling; its result."
+  (let ((dialog (w-control/dialog control)) (kind (w-control/kind control)))
+    (or (case kind
+          (:list (w-list-message dialog control message wparam lparam wide?))
+        ((:listview :treeview :tab :tooltip :link) (w-common-message control message wparam lparam wide?))
+          (:combo (let ((as-list (cdr (assoc message +w-combo-messages+))))
+                    (and as-list (w-list-message dialog control as-list wparam lparam wide?))))
+          ((:progress :trackbar :updown) (w-range-message dialog control message wparam lparam))
+          (:edit (w-edit-message control message wparam lparam wide?)))
+        (case message
+          (#xC (setf (w-control/text control) (or (if wide? (w-wstring lparam) (w-string lparam)) ""))   ; WM_SETTEXT
+           (w-redraw-control control) 1)
+          (#xD (w-control-text-out (w-control/text control) lparam wparam wide?))                          ; WM_GETTEXT
+          (#xE (length (w-control/text control)))                                                           ; WM_GETTEXTLENGTH
+          (#xF0 (w-control/check control))                                                                  ; BM_GETCHECK
+          (#xF1 (setf (w-control/check control) (ldb (byte 2 0) wparam)) (w-redraw-control control) 0)    ; BM_SETCHECK
+          (#xF5 (w-control-click dialog control) 0)                                                         ; BM_CLICK
+          (#xC5 (setf (w-control/limit control) (if (zerop wparam) 30000 wparam)) 0)                        ; EM_LIMITTEXT
+          (#xA (setf (w-control/enabled control) (/= wparam 0)) (w-redraw-control control) 0)              ; WM_ENABLE
+          (t 0)))))
+
+(defun w-window-id (window)
+  "A child window's ID (its \"menu\" at creation, or SetWindowLongPtr's GWLP_ID), 32 bits."
+  (or (cdr (assoc -12 (w-window/longs window))) 0))
+
+(define-win32 w-get-dlg-item ("user32.dll" "GetDlgItem") (hwnd id)
+  "The handle of the control or child window ID of the window HWND, or 0."
+  (let* ((control (w-dialog-item hwnd id))
+         (window (and (null control) (lookup-w-window hwnd)))
+         (child (and window (find (ldb (byte 16 0) id) (w-children window) :key (lambda (w) (ldb (byte 16 0) (w-window-id w)))))))
+    (cond (control (w-control/handle control))
+          (child (w-window/handle child))
+          (t (w-fail 1421 0)))))
+
+(define-win32 w-get-dlg-ctrl-id ("user32.dll" "GetDlgCtrlID") (hwnd)
+  "A control's or child window's ID."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (cond (control (ldb (byte 32 0) (w-control/id control)))
+          ((and window (w-window/parent window)) (w-window-id window))
+          (t 0))))
+
+(define-win32-both w-get-dlg-item-text ("user32.dll" ("GetDlgItemTextA") ("GetDlgItemTextW")) (hwnd id buffer (size :int))
+  "Copy the text of the dialog's control ID; the characters copied."
+  (let ((control (w-dialog-item hwnd id)))
+    (if control (w-control-text-out (w-control/text control) buffer size wide?) (progn (w-control-text-out "" buffer size wide?) 0))))
+
+(define-win32-both w-set-dlg-item-text ("user32.dll" ("SetDlgItemTextA") ("SetDlgItemTextW")) (hwnd id (text :text))
+  "Set the text of the dialog's control ID."
+  (let ((control (w-dialog-item hwnd id)))
+    (if control (progn (setf (w-control/text control) (or text "")) (w-redraw-control control) 1) (w-fail 1421 0))))
+
+(define-win32 w-get-dlg-item-int ("user32.dll" "GetDlgItemInt") (hwnd id translated (signed :int))
+  "The number the dialog's control ID shows; *TRANSLATED says whether it is one."
+  (let* ((control (w-dialog-item hwnd id))
+         (text (string-trim " " (if control (w-control/text control) "")))
+         (value (ignore-errors (parse-integer text)))
+         (value (and value (if (zerop signed) (and (>= value 0) value) value))))
+    (unless (= translated 0) (w-put-u32 translated (if value 1 0)))
+    (if value (ldb (byte 32 0) value) 0)))
+
+(define-win32 w-set-dlg-item-int ("user32.dll" "SetDlgItemInt") (hwnd id value (signed :int))
+  "Show VALUE in the dialog's control ID, signed or not."
+  (let ((control (w-dialog-item hwnd id)))
+    (if control
+        (progn (setf (w-control/text control) (princ-to-string (if (zerop signed) (ldb (byte 32 0) value) (w-s32 value))))
+               (w-redraw-control control) 1)
+        (w-fail 1421 0))))
+
+(define-win32 w-check-dlg-button ("user32.dll" "CheckDlgButton") (hwnd id (check :uint))
+  "Set the check state of the dialog's button ID."
+  (let ((control (w-dialog-item hwnd id)))
+    (if control (progn (setf (w-control/check control) (ldb (byte 2 0) check)) (w-redraw-control control) 1) (w-fail 1421 0))))
+
+(define-win32 w-is-dlg-button-checked ("user32.dll" "IsDlgButtonChecked") (hwnd id)
+  "The check state of the dialog's button ID."
+  (let ((control (w-dialog-item hwnd id))) (if control (w-control/check control) 0)))
+
+(define-win32 w-check-radio-button ("user32.dll" "CheckRadioButton") (hwnd (first :uint) (last :uint) (id :uint))
+  "Check the radio button ID of the dialog and clear the others from FIRST to LAST."
+  (let ((dialog (w-dialog-of hwnd)))
+    (when dialog
+      (dolist (c (w-dialog/controls dialog))
+        (when (<= first (ldb (byte 16 0) (w-control/id c)) last)
+          (setf (w-control/check c) (if (= (ldb (byte 16 0) (w-control/id c)) id) 1 0))
+          (w-redraw-control c))))
+    (if dialog 1 0)))
+
+(define-win32-both w-send-dlg-item-message ("user32.dll" (:callback "SendDlgItemMessageA") (:callback "SendDlgItemMessageW"))
+    (hwnd id (message :uint) wparam lparam)
+  "Send MESSAGE to the dialog's control ID; its result."
+  (let ((control (w-dialog-item hwnd id))) (if control (w-send-control control message wparam lparam wide?) 0)))
+
+(define-win32-both w-send-message-any ("user32.dll" (:callback "SendMessageA") (:callback "SendMessageW"))
+    (hwnd (message :uint) wparam lparam)
+  "Send MESSAGE to a control, a dialog or another window; its result."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (cond (control (w-send-control control message wparam lparam wide?))
+          ((and window (member message '(#xC #xD #xE)))
+           (case message
+             (#xC (setf (w-window/title window) (or (if wide? (w-wstring lparam) (w-string lparam)) "")) (w-recompose) 1)
+             (#xD (w-control-text-out (w-window/title window) lparam wparam wide?))
+             (t (length (w-window/title window)))))
+          (window (w-send-across window message wparam lparam))                ; D164: another program's too
+          (t 0))))
+
+(define-win32-both w-post-message ("user32.dll" ("PostMessageA") ("PostMessageW")) (hwnd (message :uint) wparam lparam)
+  "Queue MESSAGE for the window or control HWND to come from GetMessage after the input before it (D160), in the
+program the window is (D164: another program's too); 0 with error 1400 for no such window.  NULL posts it to the
+thread, as PostThreadMessage does."
+  (let* ((control (w-control-of hwnd)) (window (lookup-w-window hwnd))
+         (gui (if window (w-window/gui window) (current-w-gui))))
+    (if (or control window (= hwnd 0))
+        (progn (call-with-mutex (w-gui/lock gui)
+                 (lambda () (setf (w-gui/posted gui) (append (w-gui/posted gui) (list (list hwnd message wparam lparam))))))
+               1)
+        (w-fail 1400 0))))
+
+(define-win32 w-set-foreground-window ("user32.dll" "SetForegroundWindow") (hwnd)
+  "Whether HWND is a window: every window of DJOS's screen takes input as the topmost of its program does."
+  (if (lookup-w-window hwnd) 1 0))
+
+(define-win32-both w-set-window-text ("user32.dll" ("SetWindowTextA") ("SetWindowTextW")) (hwnd (text :text))
+  "Set a window's title or a control's text."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (cond (control (setf (w-control/text control) (or text "")) (w-redraw-control control) 1)
+          (window (setf (w-window/title window) (or text "")) (when (w-window/visible window) (w-recompose)) 1)
+          (t (w-fail 1400 0)))))
+
+(define-win32-both w-get-window-text ("user32.dll" ("GetWindowTextA") ("GetWindowTextW")) (hwnd buffer (size :int))
+  "Copy a window's title or a control's text; the characters copied."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (w-control-text-out (cond (control (w-control/text control)) (window (w-window/title window)) (t "")) buffer size wide?)))
+
+(define-win32-both w-get-window-text-length ("user32.dll" ("GetWindowTextLengthA") ("GetWindowTextLengthW")) (hwnd)
+  "The length of a window's title or a control's text."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (length (cond (control (w-control/text control)) (window (w-window/title window)) (t "")))))
+
+(define-win32 w-enable-window ("user32.dll" "EnableWindow") (hwnd (enable :int))
+  "Enable or disable a control or a window (a disabled window takes no input and its caption is gray); whether
+it was disabled."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (cond (control (prog1 (if (w-control/enabled control) 0 1)
+                     (setf (w-control/enabled control) (/= enable 0))
+                     (w-redraw-control control)))
+          (window (prog1 (if (w-window/enabled window) 0 1)
+                    (unless (eq (w-window/enabled window) (/= enable 0))
+                      (setf (w-window/enabled window) (/= enable 0))
+                      (when (w-window/visible window) (w-recompose)))))
+          (t (w-fail 1400 0)))))
+
+(define-win32 w-is-window-enabled ("user32.dll" "IsWindowEnabled") (hwnd)
+  "Whether a control or window is enabled."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (cond (control (if (w-control/enabled control) 1 0))
+          (window (if (w-window/enabled window) 1 0))
+          (t 0))))
+
+(define-win32 w-init-common-controls-ex ("comctl32.dll" "InitCommonControlsEx") (nil)
+  "Make comctl32's classes ready: DJOS's dialogs know its progress bars, trackbars and up-down controls."
+  1)
+
+(defun w-focus-handle (gui)
+  "The handle of the window or control with GUI's focus, or 0: the focused control of the focus window's host, else
+that window."
+  (let* ((window (w-key-window gui))
+         (dialog (and window (w-dialog-of (w-window/handle window))))
+         (focus (and dialog (w-dialog/focus dialog))))
+    (cond (focus (w-control/handle focus)) (window (w-window/handle window)) (t 0))))
+
+(defun w-move-focus (handle thunk)
+  "Move the program's focus to HANDLE, a window or a control, by calling THUNK, which sets it; WM_KILLFOCUS to what
+had it (when that changes and it still exists), then WM_SETFOCUS to a window that took it.  From the program's Lisp
+thread only.  The handle that had it."
+  (let ((gui (current-w-gui)))
+    (let ((old (w-focus-handle gui)))
+      (funcall thunk)
+      (unless (= old handle)
+        (let ((control (w-control-of old)) (window (lookup-w-window old)))
+          (cond (control (w-send-control control #x8 handle 0))              ; WM_KILLFOCUS
+                (window (w-send window #x8 handle 0))))
+        (let ((window (lookup-w-window handle)))
+          (when window (w-send window #x7 old 0))))                          ; WM_SETFOCUS
+      old)))
+
+(define-win32 w-set-focus-call ("user32.dll" :callback "SetFocus") (hwnd)
+  "Give a control or a window the focus (a window's own controls lose it); WM_KILLFOCUS to what had it, WM_SETFOCUS
+to a window that takes it; the handle that had it."
+  (let ((target (w-target-of hwnd)))
+    (if target (w-give-focus target) (w-fail 1400 0))))
+
+(define-win32 w-get-parent ("user32.dll" "GetParent") (hwnd)
+  "A control's dialog or window, a child window's parent, else 0."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (cond ((and control (w-control/parent control)) (w-control/handle (w-control/parent control)))
+          (control (w-window/handle (w-dialog/window (w-control/dialog control))))
+          ((and window (w-window/container window)) (w-control/handle (w-window/container window)))   ; D160
+          ((and window (w-window/parent window)) (w-window/handle (w-window/parent window)))
+          (t 0))))
+
+(define-win32 w-is-child ("user32.dll" "IsChild") (parent hwnd)
+  "Whether HWND, a window or control, is a descendant of the window or control PARENT."
+  (let* ((control (w-control-of hwnd))
+         (window (if control (w-dialog/window (w-control/dialog control)) (lookup-w-window hwnd)))
+         (ancestor (lookup-w-window parent)) (ancestor-control (w-control-of parent)))
+    (cond (ancestor-control (if (or (and control (member ancestor-control (w-control-ancestors control)))
+                                    ;; a window inside it, or inside a control inside it (D160)
+                                    (and (null control) window
+                                         (some (lambda (w) (let ((c (w-window/container w)))
+                                                             (and c (or (eq c ancestor-control)
+                                                                        (member ancestor-control (w-control-ancestors c))))))
+                                               (cons window (w-ancestors window)))))
+                                1 0))
+          ((and window ancestor (or (and control (eq window ancestor)) (member ancestor (w-ancestors window)))) 1)
+          (t 0))))
+
+(define-win32 w-get-ancestor ("user32.dll" "GetAncestor") (hwnd (flags :uint))
+  "GA_PARENT (1): the parent; GA_ROOT (2) and GA_ROOTOWNER (3): the top-level window."
+  (let* ((control (w-control-of hwnd))
+         (window (if control (w-dialog/window (w-control/dialog control)) (lookup-w-window hwnd))))
+    (cond ((null window) 0)
+          ((= flags 1) (cond ((and control (w-control/parent control)) (w-control/handle (w-control/parent control)))
+                             (control (w-window/handle window))
+                             ((w-window/container window) (w-control/handle (w-window/container window)))
+                             ((w-window/parent window) (w-window/handle (w-window/parent window)))
+                             (t 0)))
+          (t (w-window/handle (w-top-level window))))))
+
+(defconstant +w-desktop-window+ #x10000 "GetDesktopWindow's handle: the parent of top-level windows (D158).")
+
+(define-win32 w-get-desktop-window ("user32.dll" "GetDesktopWindow") ()
+  "The desktop window's handle, which SetParent takes and gives for top-level windows."
+  +w-desktop-window+)
+
+(defun w-reparent-control (control window &optional parent)
+  "Move CONTROL into the host of WINDOW, inside the control PARENT of it or not (D159), at the same position relative
+to its parent's corner; the window or control it was in."
+  (let ((old (w-control/dialog control)) (new (w-host window)) (old-parent (w-control/parent control)))
+    (multiple-value-bind (ox oy) (w-control-origin control)
+      (setf (w-control/parent control) parent)
+      (multiple-value-bind (nx ny) (w-control-origin control)
+        (w-shift-control control (- nx ox) (- ny oy))))
+    (unless (eq old new)
+      (call-with-mutex *w-windows-lock*
+        (lambda ()
+          (setf (w-dialog/controls old) (remove control (w-dialog/controls old))
+                (w-dialog/controls new) (append (w-dialog/controls new) (list control))
+                (w-control/dialog control) new)
+          (dolist (c (w-dialog/controls old)) (when (eq (w-control/buddy c) control) (setf (w-control/buddy c) nil)))))
+      (when (eq (w-dialog/focus old) control) (setf (w-dialog/focus old) nil))
+      (when (eq (w-dialog/pressed old) control) (setf (w-dialog/pressed old) nil))
+      (w-refresh-host old))
+    (w-refresh-host new)
+    (or old-parent (w-dialog/window old))))
+
+(defun w-reparent-window (window parent &optional container)
+  "Make WINDOW (and its descendants) a child of PARENT, or top-level when PARENT is NIL, inside PARENT's control
+CONTAINER or not (D160), at the same position in the new parent's client coordinates (the control's), above the new
+parent's other descendants; its old parent or NIL, or the control it was inside."
+  (let ((old (or (w-window/container window) (w-window/parent window))))
+    (multiple-value-bind (ox oy) (w-parent-origin window)
+      (let ((dx (- (w-window/x window) ox)) (dy (- (w-window/y window) oy))
+            (subtree (remove-if-not (lambda (w) (w-descendant? w window)) *w-windows*)))
+        (call-with-mutex *w-windows-lock*
+          (lambda ()
+            (let ((others (remove-if (lambda (w) (member w subtree)) *w-windows*)))
+              (setf (w-window/parent window) parent (w-window/container window) container)
+              (let ((k (if parent (position-if (lambda (w) (w-descendant? w parent)) others) 0)))
+                (setq *w-windows* (append (subseq others 0 k) subtree (nthcdr k others)))))))
+        (multiple-value-bind (nx ny) (w-parent-origin window)
+          (w-shift window (- (+ nx dx) (w-window/x window)) (- (+ ny dy) (w-window/y window))))))
+    (w-recompose)
+    old))
+
+(define-win32 w-set-parent ("user32.dll" :callback "SetParent") (hwnd new-parent)
+  "Make the window or control HWND a child of the window or control NEW-PARENT (0 or the desktop: a top-level
+window; a window goes inside a control, D160), at the same position in its client coordinates; the old parent (the
+desktop for a top-level window), or 0."
+  (let* ((control (w-control-of hwnd)) (window (lookup-w-window hwnd))
+         (parent-control (w-control-of new-parent))
+         (parent (and (/= new-parent 0) (/= new-parent +w-desktop-window+)
+                      (if parent-control (w-dialog/window (w-control/dialog parent-control)) (lookup-w-window new-parent)))))
+    (flet ((handle-of (old) (cond ((null old) +w-desktop-window+) ((w-control? old) (w-control/handle old)) (t (w-window/handle old)))))
+      (cond ((and (/= new-parent 0) (/= new-parent +w-desktop-window+) (null parent)) (w-fail 1400 0))
+            ((and control parent-control (or (eq control parent-control) (member control (w-control-ancestors parent-control))))
+             (w-fail 87 0))
+            (control (if parent (w-target-handle (w-reparent-control control parent parent-control)) (w-fail 1400 0)))
+            ((null window) (w-fail 1400 0))
+            ((and parent (w-descendant? parent window)) (w-fail 87 0))      ; into itself
+            (t (handle-of (w-reparent-window window parent parent-control)))))))   ; into a control too (D160)
+
+(defun w-client-origin (hwnd)
+  "The screen point of the client area's corner of the window or control HWND, or NIL."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (cond (control (multiple-value-bind (x y) (w-control-rect control)
+                     (destructuring-bind (x1 y1 x2 y2) (w-client-rect (w-dialog/window (w-control/dialog control)))
+                       (declare (ignore x2 y2))
+                       (list (+ x1 x) (+ y1 y)))))
+          (window (subseq (w-client-rect window) 0 2))
+          ((= hwnd 0) (list 0 0))
+          (t nil))))
+
+(defun w-map-points (from to address count)
+  "Move the COUNT points at ADDRESS from the client coordinates of FROM to those of TO (0: the screen); true when
+both exist."
+  (let ((from-origin (w-client-origin from)) (to-origin (w-client-origin to)))
+    (when (and from-origin to-origin)
+      (let ((b (w-read address (* 8 count))) (dx (- (first from-origin) (first to-origin))) (dy (- (second from-origin) (second to-origin))))
+        (dotimes (k count)
+          (put-u32 b (* 8 k) (ldb (byte 32 0) (+ (w-s32 (little-endian-u32 b (* 8 k))) dx)))
+          (put-u32 b (+ (* 8 k) 4) (ldb (byte 32 0) (+ (w-s32 (little-endian-u32 b (+ (* 8 k) 4))) dy))))
+        (w-write address b)
+        (values t dx dy)))))
+
+(define-win32 w-screen-to-client ("user32.dll" "ScreenToClient") (hwnd point)
+  "Turn the POINT at POINT from the screen's coordinates into the client coordinates of HWND."
+  (if (w-map-points 0 hwnd point 1) 1 0))
+
+(define-win32 w-client-to-screen ("user32.dll" "ClientToScreen") (hwnd point)
+  "Turn the POINT at POINT from the client coordinates of HWND into the screen's."
+  (if (w-map-points hwnd 0 point 1) 1 0))
+
+(define-win32 w-map-window-points ("user32.dll" "MapWindowPoints") (from to points (count :uint))
+  "Move COUNT points at POINTS from FROM's client coordinates to TO's (0: the screen); the offset, x in the low
+16 bits and y in the high."
+  (multiple-value-bind (ok dx dy) (w-map-points from to points count)
+    (if ok (logior (ldb (byte 16 0) dx) (ash (ldb (byte 16 0) dy) 16)) (w-fail 1400 0))))
+
+(define-win32 w-enum-child-windows ("user32.dll" :callback "EnumChildWindows") (hwnd procedure lparam)
+  "Call PROCEDURE with each descendant of the window HWND (child windows and controls, each child before its
+own descendants) and LPARAM, until it answers 0."
+  (let ((window (lookup-w-window hwnd)))
+    (labels ((handles (window)
+               (append (let ((dialog (w-dialog-of (w-window/handle window))))
+                         (and dialog (mapcar #'w-control/handle (w-dialog/controls dialog))))
+                       (mapcan (lambda (child) (cons (w-window/handle child) (handles child)))
+                               (reverse (w-children window))))))
+      (when window
+        (dolist (handle (handles window))
+          (when (= (ldb (byte 32 0) (%w-call-back procedure handle lparam 0 0)) 0) (return))))
+      1)))
+
+(define-win32 w-map-dialog-rect ("user32.dll" "MapDialogRect") (hwnd rect)
+  "Turn the RECT at RECT from dialog units into pixels: two each way."
+  (declare (ignore hwnd))
+  (w-put-rect rect (mapcar (lambda (v) (* 2 v)) (w-get-rect rect)))
+  1)
