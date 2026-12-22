@@ -3136,6 +3136,136 @@ frame was not clipped by the siblings above it.
 **Not yet.** A window of a registered class inside a control (`CreateWindowEx`, `SetParent`: error 1406). Image
 lists, icons, state images, label editing, virtual list views, owner draw and NM_CUSTOMDRAW. A list view's other
 views as icons. A tree view's lines. Tooltip delays (a tip shows at once), balloons, multi-line tips and titles.
-Dashed pens, other line joins, arcs and pies, real fonts and italic or bold.
+Dashed pens, other line joins, arcs and pies, real fonts and italic or bold. (D160 did all of these.)
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D160. Image lists, icons, the list view's views, label editing, virtual and owner-drawn lists, custom drawing, tree lines, tooltip delays and balloons, and GDI's pens, arcs and TrueType text (D159)
+**Problem.** D159 left a list of things undone. A window of a registered class could not live inside a control.
+There were no image lists or icons, so list views, tree views and tab controls showed no pictures. There were no
+state images or checkboxes, no label editing, no virtual (LVS_OWNERDATA) list views, no owner drawing and no
+NM_CUSTOMDRAW. A list view's icon, small icon and list views were drawn as one column. Tree views had no lines.
+Tooltips showed at once, as plain boxes on one line. GDI drew every pen solid and square, had no arcs or pies, and
+its only font was the 8 by 16 console font scaled up.
+
+**Decision.**
+- **The paint path.** Drawing a list view, a tree view or an owner-drawn tab control now calls the program
+  (NM_CUSTOMDRAW, LVN_GETDISPINFO, TVN_GETDISPINFO, WM_DRAWITEM). That is only allowed where ring 3 may be called.
+  - `*w-painting*` (win32.lisp) is true only while controls are drawn on the paint path: a dialog's WM_PAINT,
+    `w-after-paint`, and a control's own WM_PAINT. `%w-call-back` binds it to NIL again.
+  - Anywhere else, `w-draw-control` invalidates such a control's rectangle in its window
+    (`w-common-calls-program?`), and the paint path draws it later.
+  - These controls are drawn once, not once per visible piece. `*w-pieces*` holds all the pieces, and each part
+    is drawn on every piece through `w-each-piece`. So the program is called once per item.
+  - The program draws through a DC that `w-control-dc` makes on the control: `w-dc` slots `shift` (the
+    control's corner) and `bounds` (the pieces).
+  - `w-redraw-control` also redraws the controls inside a control.
+- **Windows inside controls (win32-gui.lisp).** `CreateWindowEx` and `SetParent` accept a control as the parent.
+  The window's parent becomes the control's host window, and `w-window/container` is the control. Its position is
+  relative to the control's corner, and the control clips it (`*w-container-geometry*`, `w-container-limit`).
+  It moves and is destroyed with the control. `GetParent`, `IsChild` and `GetAncestor` answer the control.
+- **Images (win32-images.lisp).**
+  - *Icons* (`w-icon`: pixels and alpha) come from .ico files and RT_GROUP_ICON resources, by the size closest to
+    the one asked for, scaled when none matches. The stock IDI_ icons are drawn. Covered: `LoadIcon`,
+    `LoadImage` (bitmaps, icons and files; cursors are a placeholder), `CreateIconIndirect`, `DrawIcon`,
+    `DrawIconEx` and `DestroyIcon`.
+  - *Bitmaps*: `CreateBitmap` (including 1-bit), `CreateCompatibleBitmap` and `GetObject`.
+  - *Raster operations*: every ROP3 code is computed from its truth table (`w-rop-value`), with a fast path for a
+    plain copy. Also covered: conversion to and from monochrome, stretching (`StretchBlt`) and `TransparentBlt`.
+  - *Image lists*: `w-image-list`, with every image stored with its alpha. Covered: ImageList_Create, Add,
+    AddMasked, ReplaceIcon, Replace, Remove, the count and size calls, SetBkColor, SetOverlayImage, GetIcon,
+    LoadImage, Draw and DrawEx (blending for ILD_SELECTED and ILD_FOCUS).
+- **List views (win32-common.lisp).**
+  - *Views.* The four views each lay items out in cells (`w-listview-item-rect`):
+    - LVS_ICON: 76 by 60 cells across the rows, with the large image above the centred label.
+    - LVS_SMALLICON: 112 by 16 cells across.
+    - LVS_LIST: columns going down, as wide as LVM_SETCOLUMNWIDTH says.
+    - Report view: rows, as before.
+
+    Hit testing, the arrow keys and ensure-visible follow the layout. LVM_SETVIEW and LVM_GETVIEW change and read
+    the view (a control's style cannot change).
+  - *Images.* LVM_SETIMAGELIST takes LVSIL_NORMAL, SMALL and STATE. An item's image comes from LVITEM or, when it
+    is I_IMAGECALLBACK, is asked for.
+  - *State images and checkboxes.* LVS_EX_CHECKBOXES gives each item state image 1 (unchecked). A click on the
+    box or Space toggles it through LVN_ITEMCHANGING and LVN_ITEMCHANGED. A state image list is drawn when the
+    program gives one.
+  - *Text asked for.* LPSTR_TEXTCALLBACK texts and images come from LVN_GETDISPINFO (A or W), on the paint path.
+  - *Virtual lists (LVS_OWNERDATA).*
+    - LVM_SETITEMCOUNT sets the count.
+    - An item's state is made the first time its index is used.
+    - Text and images always come from LVN_GETDISPINFO.
+    - LVN_ODCACHEHINT is sent before each paint.
+  - *Owner drawing* (LVS_OWNERDRAWFIXED, report view) sends WM_DRAWITEM (ODT_LISTVIEW) per row.
+  - *NM_CUSTOMDRAW*: CDDS_PREPAINT, then each item's CDDS_ITEMPREPAINT when the answer asks for it, then the
+    POSTPAINT stages. The answer may skip the default drawing or change the text and background colors.
+  - *Label editing* (LVS_EDITLABELS):
+    - F2, LVM_EDITLABEL, or a click on the focused item's label that half a second passes without a double click
+      (control timer 7) starts an edit, after LVN_BEGINLABELEDIT.
+    - The edit is an EDIT control inside the list view (`w-label-edit-begin`).
+    - Enter or losing the focus ends it with the new text; Escape ends it with none (LVN_ENDLABELEDIT). A true
+      answer takes the text.
+    - LVM_GETEDITCONTROL and LVM_CANCELEDITLABEL are served.
+- **Tree views.**
+  - TVS_HASLINES draws dotted lines to each item's parent and siblings.
+  - TVSIL_NORMAL images, with the selected image for the selected item. TVSIL_STATE images, and TVS_CHECKBOXES
+    toggled by a click or Space.
+  - TVN_GETDISPINFO for LPSTR_TEXTCALLBACK and I_IMAGECALLBACK.
+  - NM_CUSTOMDRAW with the item's level.
+  - Label editing as in list views: TVS_EDITLABELS, F2, a delayed click, TVM_EDITLABEL, TVM_GETEDITCONTROL and
+    TVM_ENDEDITLABELNOW.
+- **Tab controls.** TCM_SETIMAGELIST with each tab's image beside its text. TCS_OWNERDRAWFIXED sends WM_DRAWITEM
+  (ODT_TAB) for each tab's inside.
+- **Control timers.** `w-control-set-timer` and `w-control-kill-timer` keep a control's timers in the program's
+  timer list, delivered as WM_TIMER to the control's procedure. `KillTimer` now exists.
+- **Tooltips.**
+  - A tip waits the initial delay (500 ms), or the reshow delay when another tip just went, before it shows
+    (timer 1). It goes after the autopop delay (timer 2). TTM_SETDELAYTIME and TTM_GETDELAYTIME change and read
+    the delays, and TTM_POPUP shows a tip at once.
+  - TTM_SETMAXTIPWIDTH breaks the text into lines at the given width, and at line breaks.
+  - TTM_SETTITLE gives a bold title, with a TTI_ icon or an icon handle.
+  - TTS_BALLOON draws a rounded balloon with a stem up to the point.
+- **GDI (win32-gdi.lisp).**
+  - *Pens.* `ExtCreatePen` and the PS_ styles. Geometric pens of any width have flat, square or round end caps
+    and miter (limit 10), bevel or round joins (`w-thick-path`). Dashes, dots and PS_USERSTYLE follow the path
+    across its corners (`w-dash-pieces`). A cosmetic dashed line fills its gaps with the background colour when
+    the background mode is OPAQUE. Rectangles and ellipses use the pen's dashes too.
+  - *Arcs.* `Arc`, `ArcTo`, `Pie`, `Chord` and `RoundRect`, in the DC's arc direction (`SetArcDirection`).
+- **Fonts (win32-fonts.lisp, a warm module after win32-gdi).**
+  - A TrueType reader (`tt-read-face`): the head, hhea, maxp, OS/2, cmap (formats 4 and 12), loca, glyf and hmtx
+    tables, simple and composite glyphs.
+  - A rasterizer (`tt-rasterize`) that flattens the quadratic contours and fills with the nonzero winding rule,
+    four subrows a pixel with exact coverage along each.
+  - A face comes from the program's `C:\Windows\Fonts` or from `AddFontResource(Ex)`. Raph Levien's Inconsolata
+    stands in for the usual system faces (Arial, Segoe UI, MS Shell Dlg, Courier New, ...) when they are not
+    there, as Windows' FontSubstitutes key would (`*w-font-substitutes*`).
+  - Bold and italic come from the family's own faces when it has them. Otherwise they are synthetic: each column
+    struck twice for bold, and a 0.21 shear for italic. Without TrueType the 8 by 16 font is used, scaled, with
+    the same synthetic styles.
+  - Glyphs are made once and blended onto the surface with their alpha (graphics.lisp `blend-image`).
+  - Covered: `CreateFont`, `CreateFontIndirect`, `GetTextMetrics` (usWinAscent and usWinDescent, as GDI's cell),
+    `GetTextFace`, `GetTextExtentPoint32`, `GetCharWidth(32)`, `SetTextAlign` and `GetTextAlign`, `TextOut`,
+    `ExtTextOut` (opaque and clipped), and `DrawText` (word breaks, prefixes, DT_CALCRECT, vertical centring).
+    Underline and strikeout lines are drawn.
+- **Smaller additions.** `RegisterClassW`, `PostMessageA`/`W` (onto the program's posted queue) and
+  `SetForegroundWindow`.
+- **Tests.** `clc-tests/win32/drawing.cpp` reads its own pixels back with `GetPixel`, so every line it prints is
+  checked against what Windows 11 printed. `clc-tests/win32/views.cpp` is driven by
+  `programs/win32-views-test.lisp`. The tests get Inconsolata 2.012 (Google Fonts' TrueType release, pinned by
+  size and SHA-256 in `*inconsolata*`, fetched into `build/inconsolata/2.012/`).
+
+**Alternatives.**
+- *DejaVu Sans as the stand-in face.* It is broader, but the user chose Inconsolata. A monospaced face also keeps
+  the controls' 8-pixel character layout close to what it was.
+- *Calling the program from wherever a control is redrawn.* Ring 3 can only be called from the program's own
+  thread inside one of its calls. The paint path is the place Windows itself calls custom drawing from.
+
+**Not yet.**
+- Hinting: glyphs are unhinted outlines, so stems may straddle pixels.
+- Kerning, and fonts other than TrueType outlines (CFF/OpenType PostScript, bitmap .fon).
+- ClearType.
+- The list view's working areas, groups, tiles and LVS_ALIGNLEFT.
+- Drag and drop of items.
+- Cursors from resources.
+- Tooltips with hyperlinks.
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.

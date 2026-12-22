@@ -47,7 +47,8 @@
   (destructuring-bind (x y width height) (fifth entry) (list (+ x (floor width 2)) (+ y (floor height 2)))))
 
 (defun click (point) (win32-click (first point) (second point)) (settle))
-(defun hover (point) (win32-mouse (first point) (second point)) (settle))
+;; a tip shows after its initial delay (500 ms, D160)
+(defun hover (point) (win32-mouse (first point) (second point)) (settle) (sleep 0.7) (settle))
 (defun focus-id ()
   "The ID of the control with the program's focus, or NIL."
   (let ((c (djos-system::w-control-of (djos-system::w-focus-handle (djos-system::w-window/gui (djos-system::lookup-w-window (first *main*)))))))

@@ -1233,3 +1233,86 @@ and a header click, full-row selected.  Then nothing is left."
     (is (= 2 (count-matches "LV SEL 1 101" output)) "~A" output)
     (dolist (bad '("COMMON-ERROR" "COMMON-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
+
+(defparameter *inconsolata*
+  '(:version "2.012"
+    :files (("Inconsolata-Regular.ttf" 110488 "97eca229383a03d8e3746f37ec93d70262a505e81bde10375feae87a331058b1")
+            ("Inconsolata-Bold.ttf" 120140 "66efef1fdaa1b2728d997abf817121be5331dca9e8ba1bf1fef18057dd23bdce")))
+  "Raph Levien's Inconsolata, the TrueType files of Google Fonts' release 2.012 (SIL Open Font License), the
+fonts D160's Win32 programs draw text with: name, size and SHA-256 of each.")
+
+(defun inconsolata-files ()
+  "The pathnames of *INCONSOLATA*'s files, fetched into build/inconsolata/VERSION/ with the host's curl when
+missing, and checked against their sizes and SHA-256 every time."
+  (let ((version (getf *inconsolata* :version)))
+    (mapcar (lambda (pin)
+              (destructuring-bind (name size sha) pin
+                (let ((path (djos-build-file (format nil "build/inconsolata/~A/~A" version name))))
+                  (unless (probe-file path)
+                    (ensure-directories-exist path)
+                    (uiop:run-program (list "curl" "-sSfL" "--max-time" "120" "-o" (uiop:native-namestring path)
+                                            (format nil "https://github.com/googlefonts/Inconsolata/releases/download/v~A/~A"
+                                                    version name))
+                                      :error-output t))
+                  (let* ((bytes (read-octets-file path)) (found (sha256-hex bytes)))
+                    (unless (and (= (length bytes) size) (string= found sha))
+                      (delete-file path)
+                      (error "~A has ~D bytes and SHA-256 ~A; the pin says ~D and ~A." path (length bytes) found size sha)))
+                  path)))
+            (getf *inconsolata* :files))))
+
+(defun inconsolata-extra-files (directory)
+  "*INCONSOLATA*'s files as extra files in DIRECTORY (\"/w/\": beside the programs; \"/w/Windows/Fonts/\": the
+system's fonts)."
+  (mapcar (lambda (path) (cons (concatenate 'string directory (file-namestring path)) (read-octets-file path)))
+          (inconsolata-files)))
+
+(test win32-drawing
+  "D160: GDI's dashed pens, geometric pens' caps and joins, pies, arcs and chords, and TrueType text in Inconsolata
+(regular, bold, italic) that the program adds for itself (clc-tests/win32/drawing.cpp).  The program reads its own
+pixels back; every line it prints is the one Windows 11 printed."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (handler-case (djos-system::run-initrd-script "/drawing.lisp")
+                     (error (e) (format t "~&DRAWING-ERROR ~A~%" e))))
+                 :extra-files (append (list (cons "/drawing.lisp" (uiop:read-file-string
+                                                                   (asdf:system-relative-pathname "djos-clc" "programs/win32-drawing-test.lisp"))))
+                                      (win32-fixture-files '("drawing"))
+                                      (inconsolata-extra-files "/w/"))
+                 :memory 1024 :timeout 300)))
+    (dolist (line '("ADDED 2" "DASH 1" "CAPS 1 1 1 1" "JOINS 1 1 1" "PIE 1 1 1" "ARC 1 0" "CHORD 1 1"
+                    "FONT Inconsolata 60 13 35 60" "TEXT 1 1 1" "DRAWING-EXIT" "DRAWING-END 0 0"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+    (dolist (bad '("DRAWING-ERROR" "DRAWING-TIMEOUT" "DJOS lacks" " failed: "))
+      (is (not (search bad output)) "~A" output))))
+
+(test win32-views
+  "D160: comctl32's image lists; a list view's images, checkboxes, a subitem asked for (LVN_GETDISPINFO), its text
+colored by NM_CUSTOMDRAW, label editing (F2, Enter, Escape) and its four views; a virtual (LVS_OWNERDATA),
+owner-drawn list view of 1000 rows (LVN_ODCACHEHINT, WM_DRAWITEM, End); a tree view's dotted lines, images,
+checkbox, an item's text asked for (TVN_GETDISPINFO) and label editing; an owner-drawn tab control; a balloon
+tooltip with a title and several lines after its initial delay (clc-tests/win32/views.cpp).  The start-up lines up
+to SHOWN are those Windows 11 printed.  Text is Inconsolata, standing in for the system's fonts."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (handler-case (djos-system::run-initrd-script "/views.lisp")
+                     (error (e) (format t "~&VIEWS-ERROR ~A~%" e))))
+                 :extra-files (append (list (cons "/views.lisp" (uiop:read-file-string
+                                                                 (asdf:system-relative-pathname "djos-clc" "programs/win32-views-test.lisp"))))
+                                      (win32-fixture-files '("views"))
+                                      (inconsolata-extra-files "/w/Windows/Fonts/"))
+                 :memory 1024 :timeout 300)))
+    (dolist (line '("IMAGES 3 3" "VIEW-START 1" "ITEMCOUNT 1000" "TV ASKED" "DELAYS 300 160" "CD PREPAINT" "LV ASKED"
+                    "CD ITEM" "HINT 0 1" "OD 0 1" "TAB DRAW 0 1" "SHOWN"
+                    "VIEWS-PAINT (:RED :GREEN :BLUE) T :YELLOW T"
+                    "CHECK 0 2" "BEGIN 1" "END 1 zed" "BEGIN 1" "END 1 (null)"
+                    "VIEWS-LIST ((\"red\" \"\") NIL NIL T) ((\"zed\" \"\") T T NIL) ((\"blue\" \"\") NIL NIL NIL)"
+                    "VIEW 0" "VIEWS-ICON (:RED :GREEN :BLUE)" "VIEW 2" "VIEWS-SMALL 112 0" "VIEW 3" "VIEWS-LIST-VIEW 0 16" "VIEW 1"
+                    "VSEL 2" "VIEWS-OWNER :CYAN" "VSEL 999" "OD 999"
+                    "TV END Dog" "VIEWS-TREE ((0 \"Animals\" T NIL NIL) (1 \"Dog\" NIL T T) (1 \"Called\" NIL NIL NIL) (0 \"Plants\" NIL NIL NIL))"
+                    "VIEWS-TIP T \"View\" T" "VIEWS-EXIT" "VIEWS-END 0 0 0 0"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+    (dolist (bad '("VIEWS-ERROR" "VIEWS-TIMEOUT" "DJOS lacks" " failed: "))
+      (is (not (search bad output)) "~A" output))))

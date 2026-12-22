@@ -22,42 +22,65 @@
   (member (w-control/kind control) '(:listview :treeview :tab :tooltip)))
 
 (defstruct (w-listview (:conc-name w-listview/) (:constructor make-w-listview ()) (:copier nil))
-  "A list view's columns, (text width format) each, its items (W-LVITEMs), the first item in sight, the extended
-style and the colors the program set (kept, not drawn)."
+  "A list view's columns, (text width format) each, its items (W-LVITEMs), the first item or row in sight, the
+extended style; D160: the handles of its LVSIL_NORMAL, LVSIL_SMALL and LVSIL_STATE image lists, an LVS_OWNERDATA
+list's count and the items made for its indices, LVS_LIST's column width, the view LVM_SETVIEW chose (NIL: its
+style's), the EDIT control of a label being edited
+and the item a click is to edit when its timer fires."
   (columns (make-array 0 :adjustable t :fill-pointer t) :read-only t)
   (items (make-array 0 :adjustable t :fill-pointer t) :read-only t)
   (top 0)
-  (extended 0))
+  (extended 0)
+  (images (make-array 3 :initial-element 0) :read-only t)
+  (virtual-count 0)
+  (virtual (make-hash-table) :read-only t)
+  (list-width 112)
+  (view nil)
+  (edit nil)
+  (pending nil))
 
 (defstruct (w-lvitem (:conc-name w-lvitem/) (:constructor make-w-lvitem (text param state)) (:copier nil))
-  "A list view item: its texts, the item's first and its subitems' after it, its LVIS_ state bits and lParam."
+  "A list view item: its texts, the item's first and its subitems' after it (:CALLBACK: asked for by
+LVN_GETDISPINFO, D160), its LVIS_ state bits and lParam, its image (-1: asked for) and the text the program gave
+for it last."
   text
   (subitems '())                        ; (subitem . text) each
   param
-  state)
+  state
+  (image 0)
+  (shown nil))
 
 (defstruct (w-tree (:conc-name w-tree/) (:constructor make-w-tree ()) (:copier nil))
   "A tree view's top items (W-TVITEMs), its items by handle, the selected item, the first row in sight and the
-next handle."
+next handle; D160: its TVSIL_NORMAL and TVSIL_STATE image lists' handles, the EDIT control of a label being edited
+and the item a click is to edit when its timer fires."
   (roots '())
   (items (make-hash-table) :read-only t)
   (selection nil)
   (top 0)
-  (next #x10010))
+  (next #x10010)
+  (images (make-array 3 :initial-element 0) :read-only t)
+  (edit nil)
+  (pending nil))
 
 (defstruct (w-tvitem (:conc-name w-tvitem/) (:constructor make-w-tvitem (handle parent text param state children-flag))
                      (:copier nil))
-  "A tree view item: its handle, parent item (or NIL), text, lParam, TVIS_ state bits (TVIS_EXPANDED #x20), the
-cChildren it was given (1: a button even without children) and its children."
+  "A tree view item: its handle, parent item (or NIL), text (:CALLBACK: asked for by TVN_GETDISPINFO, D160),
+lParam, TVIS_ state bits (TVIS_EXPANDED #x20, the state image in bits 12-15), the cChildren it was given (1: a
+button even without children), its children, its images (-1: asked for) and the text the program gave last."
   (handle nil :read-only t)
   parent text param state children-flag
-  (children '()))
+  (children '())
+  (image 0) (selected-image 0) (shown nil))
 
 (defstruct (w-tabs (:conc-name w-tabs/) (:constructor make-w-tabs ()) (:copier nil))
-  "A tab control's tabs, (text . param) each, the selected one (-1: none) and a fixed tab width (NIL: by text)."
+  "A tab control's tabs, (text . param) each, the selected one (-1: none), a fixed tab width (NIL: by text); D160:
+its image list's handle and its images' width, and the tabs' images by tab."
   (items (make-array 0 :adjustable t :fill-pointer t) :read-only t)
   (selection -1)
-  (width nil))
+  (width nil)
+  (image-list 0) (image-width 0)
+  (images (make-hash-table :test 'eq) :read-only t))
 
 (defstruct (w-tool (:conc-name w-tool/) (:constructor make-w-tool (window id flags rect text param)) (:copier nil))
   "A tooltip's tool: the window or control handle it belongs to, its ID (a handle with TTF_IDISHWND), its TTF_
@@ -66,12 +89,18 @@ lParam."
   (window nil :read-only t) (id nil :read-only t) flags rect text param)
 
 (defstruct (w-tips (:conc-name w-tips/) (:constructor make-w-tips ()) (:copier nil))
-  "A tooltip control's tools, whether it is active, the tool whose tip shows (or NIL) with the tip's text and its
-rectangle on the screen, and where a tracking tip goes."
+  "A tooltip control's tools, whether it is active, the tool whose tip shows (or NIL) with the tip's text, its lines
+and its rectangle on the screen, and where a tracking tip goes; D160: its delays in milliseconds (initial, until it
+goes, between tools), its widest line in pixels (-1: one line), the title and its icon (TTI_ or an icon), and the
+tool waiting for the initial delay, (tool x y)."
   (tools '())
   (active t)
-  (shown nil) (text "") (rect nil)
-  (track (cons 0 0)))
+  (shown nil) (text "") (rect nil) (lines '())
+  (track (cons 0 0))
+  (initial 500) (autopop 5000) (reshow 100)
+  (max-width -1)
+  (title "") (icon 0)
+  (pending nil))
 
 (defun w-common-setup (control)
   "Give the new CONTROL its common control's state, if it is one."
@@ -81,8 +110,12 @@ rectangle on the screen, and where a tracking tip goes."
           (t nil))))
 
 (defun w-common-gone (control)
-  "CONTROL is being destroyed: a tooltip's tip goes."
-  (when (eq (w-control/kind control) :tooltip) (w-tip-hide control nil)))
+  "CONTROL is being destroyed: a tooltip's tip goes, a label's edit ends, its timers stop."
+  (case (w-control/kind control)
+    (:tooltip (w-tip-hide control nil))
+    (:listview (setf (w-listview/edit (w-listview-of control)) nil))
+    (:treeview (setf (w-tree/edit (w-tree-of control)) nil)))
+  (w-control-kill-timer control nil))
 
 (defun w-signed (value)
   "VALUE, 64 bits, as a signed integer."
@@ -149,7 +182,8 @@ LVS_SHOWSELALWAYS or TVS_SHOWSELALWAYS, else NIL (not shown)."
 
 (defun w-paint-common (dialog control canvas x y width height ink face field focus?)
   "Draw the list view, tree view or tab control CONTROL of DIALOG at X, Y of CANVAS, WIDTH by HEIGHT, in INK on
-FIELD (FACE behind a tab control's tabs), FOCUS? when it has the focus."
+FIELD (FACE behind a tab control's tabs), FOCUS? when it has the focus: once, each part on every rectangle of
+*W-PIECES* (D160), the program called once for what it draws."
   (declare (ignore dialog))
   (case (w-control/kind control)
     (:listview (w-paint-listview control canvas x y width height ink field focus?))
@@ -197,7 +231,7 @@ of a tree view's selected item (NIL: none), a tab control's selected tab, a tool
   (let ((extra (w-control/extra control)))
     (case (w-control/kind control)
       (:listview (w-listview-next control -1 2))
-      (:treeview (let ((item (w-tree/selection extra))) (and item (w-tvitem/text item))))
+      (:treeview (let ((item (w-tree/selection extra))) (and item (w-tvitem-label item))))
       (:tab (w-tabs/selection extra))
       (:tooltip (and (w-tips/shown extra) (w-tips/text extra))))))
 
@@ -210,8 +244,8 @@ of a tree view's selected item (NIL: none), a tab control's selected tab, a tool
   (w-control/extra control))
 
 (defun w-listview-report? (control)
-  "Whether CONTROL shows report view (LVS_REPORT)."
-  (= (logand (w-control/style control) 3) 1))
+  "Whether CONTROL shows report view (LVS_REPORT, or LVM_SETVIEW's LV_VIEW_DETAILS)."
+  (eq (w-listview-view control) :report))
 
 (defun w-listview-header? (control)
   "Whether CONTROL shows a header: report view without LVS_NOCOLUMNHEADER."
@@ -222,21 +256,33 @@ of a tree view's selected item (NIL: none), a tab control's selected tab, a tool
   (if (w-listview-header? control) 22 2))
 
 (defun w-listview-rows (control)
-  "The rows CONTROL shows."
-  (max 1 (floor (- (w-control/height control) (w-listview-rows-top control) 2) +w-row+)))
+  "The rows of cells CONTROL shows."
+  (nth-value 1 (w-listview-grid control)))
 
 (defun w-listview-count (control)
-  "The number of CONTROL's items."
-  (length (w-listview/items (w-listview-of control))))
+  "The number of CONTROL's items: an LVS_OWNERDATA list's count (D160)."
+  (if (w-style? control #x1000)
+      (w-listview/virtual-count (w-listview-of control))
+      (length (w-listview/items (w-listview-of control)))))
 
 (defun w-listview-item (control k)
-  "CONTROL's item K, or NIL."
-  (let ((items (w-listview/items (w-listview-of control))))
-    (and (integerp k) (< -1 k (length items)) (aref items k))))
+  "CONTROL's item K, or NIL; an LVS_OWNERDATA list makes one for K the first time, its text and image asked for."
+  (let ((view (w-listview-of control)))
+    (cond ((not (and (integerp k) (< -1 k (w-listview-count control)))) nil)
+          ((w-style? control #x1000)
+           (or (gethash k (w-listview/virtual view))
+               (setf (gethash k (w-listview/virtual view))
+                     (let ((item (make-w-lvitem :callback 0 (if (logtest (w-listview/extended view) 4) #x1000 0))))
+                       (setf (w-lvitem/image item) -1)
+                       item))))
+          (t (aref (w-listview/items view) k)))))
 
 (defun w-lvitem-text (item subitem)
-  "ITEM's text in the column SUBITEM."
-  (if (zerop subitem) (w-lvitem/text item) (or (cdr (assoc subitem (w-lvitem/subitems item))) "")))
+  "ITEM's text in the column SUBITEM as last known: a callback's last answer, else \"\"."
+  (let ((text (if (zerop subitem) (w-lvitem/text item) (cdr (assoc subitem (w-lvitem/subitems item))))))
+    (cond ((stringp text) text)
+          ((and (eq text :callback) (zerop subitem)) (or (w-lvitem/shown item) ""))
+          (t ""))))
 
 (defun w-lvitem-set-text (item subitem text)
   "Set ITEM's text in the column SUBITEM."
@@ -252,49 +298,48 @@ of a tree view's selected item (NIL: none), a tab control's selected tab, a tool
             columns)))
 
 (defun w-paint-listview (control canvas x y width height ink field focus?)
-  "Draw the list view CONTROL."
-  (let* ((view (w-listview-of control)) (items (w-listview/items view))
-         (gray (w-color 192 192 192)) (top (w-listview/top view))
-         (rows-top (w-listview-rows-top control)) (selected (w-selection-colors control focus?))
-         (full-row? (or (not (w-listview-report? control)) (logtest (w-listview/extended view) #x20)))
-         (grid? (and (w-listview-report? control) (logtest (w-listview/extended view) 1))))
-    (fill-rectangle canvas x y width height field)
-    (multiple-value-bind (lefts columns) (w-listview-columns-x control)
-      (let ((report? (and (w-listview-report? control) columns))
-            (right (+ x width -2)))
-        (when (w-listview-header? control)
-          (fill-rectangle canvas (+ x 2) (+ y 2) (- width 4) 20 gray)
-          (mapc (lambda (left column)
-                  (w-draw-bevel canvas (+ x left) (+ y 2) (second column) 20 t)
-                  (w-draw-label canvas (+ x left 4) (+ y 4) (min right (+ x left (second column) -2)) (first column) nil ink gray))
-                lefts columns))
-        (dotimes (row (w-listview-rows control))
-          (let* ((k (+ top row)) (item (and (< k (length items)) (aref items k))) (ry (+ y rows-top (* row +w-row+))))
-            (when item
-              (let* ((selected? (and selected (logtest (w-lvitem/state item) 2)))
-                     (first-width (if report? (second (first columns)) (- width 4))))
-                (when selected?
-                  (fill-rectangle canvas (+ x 2) ry
-                                  (if full-row? (- width 4) (min first-width (+ 4 (* 8 (length (w-lvitem/text item))))))
-                                  +w-row+ (cdr selected)))
-                (if report?
-                    (mapc (lambda (left column)
-                            (let* ((subitem (position column columns))
-                                   (on? (and selected? (or full-row? (zerop subitem)))))
-                              (w-draw-label canvas (+ x left 2) ry (min right (+ x left (second column) -2))
-                                            (w-lvitem-text item subitem) nil (if on? (car selected) ink)
-                                            (if on? (cdr selected) field))))
-                          lefts columns)
-                    (w-draw-label canvas (+ x 4) ry right (w-lvitem/text item) nil
-                                  (if selected? (car selected) ink) (if selected? (cdr selected) field)))
-                (when (and focus? (logtest (w-lvitem/state item) 1))
-                  (w-draw-box canvas (+ x 2) ry (- width 4) +w-row+ (w-color 128 128 128)))))
-            (when grid?
-              (fill-rectangle canvas (+ x 2) (+ ry +w-row+ -1) (- width 4) 1 gray))))
-        (when grid?
-          (mapc (lambda (left column) (fill-rectangle canvas (+ x left (second column) -1) (+ y rows-top) 1 (- height rows-top 2) gray))
-                lefts columns))))
-    (w-draw-bevel canvas x y width height nil)))
+  "Draw the list view CONTROL: NM_CUSTOMDRAW's stages to its parent around it (D160) and, for an LVS_OWNERDATA
+list, LVN_ODCACHEHINT first; its items as its view shows them."
+  (let* ((view (w-listview-of control))
+         (count (w-listview-count control)) (first (w-listview-first control))
+         (last (min count (+ first (w-listview-page control))))
+         (rows-top (w-listview-rows-top control)) (gray (w-color 192 192 192))
+         (report? (eq (w-listview-view control) :report))
+         (grid? (and report? (logtest (w-listview/extended view) 1)))
+         (dc (and *w-painting* (w-control-dc control)))
+         (whole (list 0 0 (w-control/width control) (w-control/height control)))
+         (colors (cons (w-pixel-colorref ink) (w-pixel-colorref field))))
+    (unwind-protect
+         (let ((answer (if dc (w-custom-draw control 1 dc whole 0 0 0 colors) 0)))
+           (when (and dc (w-style? control #x1000) (< first last))
+             (w-control-notify control -113 32 (lambda (block)                       ; LVN_ODCACHEHINT
+                                                 (w-put-u32 (+ block 24) first) (w-put-u32 (+ block 28) (1- last)))))
+           (multiple-value-bind (lefts columns) (w-listview-columns-x control)
+             (w-each-piece
+              (lambda ()
+                (fill-rectangle canvas x y width height field)
+                (when (w-listview-header? control)
+                  (fill-rectangle canvas (+ x 2) (+ y 2) (- width 4) 20 gray)
+                  (mapc (lambda (left column)
+                          (w-draw-bevel canvas (+ x left) (+ y 2) (second column) 20 t)
+                          (w-draw-label canvas (+ x left 4) (+ y 4) (min (+ x width -2) (+ x left (second column) -2))
+                                        (first column) nil ink gray))
+                        lefts columns))))
+             (unless (logtest answer 4)                                               ; CDRF_SKIPDEFAULT
+               (do ((k first (1+ k))) ((>= k last))
+                 (w-paint-lvitem control canvas x y k ink field focus? dc answer)))
+             (w-each-piece
+              (lambda ()
+                (when grid?
+                  (dotimes (row (w-listview-rows control))
+                    (fill-rectangle canvas (+ x 2) (+ y rows-top (* (1+ row) +w-row+) -1) (- width 4) 1 gray))
+                  (mapc (lambda (left column)
+                          (fill-rectangle canvas (+ x left (second column) -1) (+ y rows-top) 1 (- height rows-top 2) gray))
+                        lefts columns))
+                (w-draw-bevel canvas x y width height nil))))
+           (when (and dc (logtest answer #x10))                                       ; CDRF_NOTIFYPOSTPAINT
+             (w-custom-draw control 2 dc whole 0 0 0 colors)))
+      (when dc (w-forget-dc dc)))))
 
 (defun w-listview-changed (control k old new)
   "Tell CONTROL's parent that item K's state went from OLD to NEW (LVN_ITEMCHANGED); first ask it
@@ -317,12 +362,12 @@ of a tree view's selected item (NIL: none), a tab control's selected tab, a tool
   "Set the MASK bits of item K's state (-1: every item's) to STATE's, telling CONTROL's parent of each change;
 selecting an item of an LVS_SINGLESEL list view, or focusing one, takes that from the others first."
   (if (= k -1)
-      (dotimes (j (w-listview-count control)) (w-listview-set-state control j state mask))
+      (dolist (j (w-listview-indices control)) (w-listview-set-state control j state mask))
       (let ((item (w-listview-item control k)))
         (when item
           (let ((taken (logand mask state (logior 1 (if (w-style? control 4) 2 0)))))
             (unless (zerop taken)
-              (dotimes (j (w-listview-count control))
+              (dolist (j (w-listview-indices control))
                 (let ((other (w-listview-item control j)))
                   (when (and (/= j k) (logtest (w-lvitem/state other) taken))
                     (w-listview-changed control j (w-lvitem/state other) (logandc2 (w-lvitem/state other) taken)))))))
@@ -332,19 +377,30 @@ selecting an item of an LVS_SINGLESEL list view, or focusing one, takes that fro
 
 (defun w-listview-next (control start flags)
   "The first item after START with the state FLAGS asks for (LVNI_FOCUSED 1, LVNI_SELECTED 2; 0: any), or -1."
-  (let ((items (w-listview/items (w-listview-of control))) (wanted (logand flags 3)))
-    (or (position-if (lambda (item) (= (logand (w-lvitem/state item) wanted) wanted)) items :start (max 0 (1+ start)))
-        -1)))
+  (let ((wanted (logand flags 3)) (count (w-listview-count control)))
+    (if (zerop wanted)
+        (if (< (1+ start) count) (max 0 (1+ start)) -1)
+        (or (find-if (lambda (k) (and (> k start) (= (logand (w-lvitem/state (w-listview-item control k)) wanted) wanted)))
+                     (w-listview-indices control))
+            -1))))
 
 (defun w-listview-ensure-visible (control k)
   "Scroll CONTROL so that item K shows."
-  (let ((view (w-listview-of control)) (rows (w-listview-rows control)))
-    (cond ((< k (w-listview/top view)) (setf (w-listview/top view) (max 0 k)))
-          ((>= k (+ (w-listview/top view) rows)) (setf (w-listview/top view) (max 0 (- k rows -1)))))))
+  (let ((view (w-listview-of control)))
+    (multiple-value-bind (across down) (w-listview-grid control)
+      (case (w-listview-view control)
+        (:report (cond ((< k (w-listview/top view)) (setf (w-listview/top view) (max 0 k)))
+                       ((>= k (+ (w-listview/top view) down)) (setf (w-listview/top view) (max 0 (- k down -1))))))
+        (:list (let ((column (floor k down)) (first (floor (w-listview/top view) down)))
+                 (cond ((< column first) (setf (w-listview/top view) (* column down)))
+                       ((>= column (+ first across)) (setf (w-listview/top view) (* down (- column across -1)))))))
+        (t (let ((row (floor k across)))
+             (cond ((< row (w-listview/top view)) (setf (w-listview/top view) row))
+                   ((>= row (+ (w-listview/top view) down)) (setf (w-listview/top view) (- row down -1))))))))))
 
 (defun w-listview-choose (control k)
   "Make item K the only selected item and the focused one, in sight."
-  (dotimes (j (w-listview-count control))
+  (dolist (j (w-listview-selected control))
     (unless (= j k) (w-listview-set-state control j 0 2)))
   (w-listview-set-state control k 3 3)
   (w-listview-ensure-visible control k)
@@ -360,13 +416,19 @@ selecting an item of an LVS_SINGLESEL list view, or focusing one, takes that fro
 
 (defun w-listview-at (control px py)
   "The item at PX, PY in CONTROL's pixels and its column, or -1."
-  (let ((row (floor (- py (w-listview-rows-top control)) +w-row+)))
-    (if (and (>= py (w-listview-rows-top control)) (< row (w-listview-rows control)))
-        (let ((k (+ (w-listview/top (w-listview-of control)) row)))
-          (if (< k (w-listview-count control))
-              (values k (or (w-listview-column-at control px) 0))
-              -1))
-        -1)))
+  (if (eq (w-listview-view control) :report)
+      (let ((row (floor (- py (w-listview-rows-top control)) +w-row+)))
+        (if (and (>= py (w-listview-rows-top control)) (< row (w-listview-rows control)))
+            (let ((k (+ (w-listview/top (w-listview-of control)) row)))
+              (if (< k (w-listview-count control))
+                  (values k (or (w-listview-column-at control px) 0))
+                  -1))
+            -1))
+      (let ((first (w-listview-first control)))
+        (or (loop for k from first below (min (w-listview-count control) (+ first (w-listview-page control)))
+                  do (destructuring-bind (x1 y1 x2 y2) (w-listview-item-rect control k)
+                       (when (and (<= x1 px) (< px x2) (<= y1 py) (< py y2)) (return (values k 0)))))
+            -1))))
 
 (defun w-listview-activate (control code k px py)
   "Tell CONTROL's parent of a click or activation CODE on item K at PX, PY: an NMITEMACTIVATE."
@@ -380,87 +442,118 @@ selecting an item of an LVS_SINGLESEL list view, or focusing one, takes that fro
                 (w-put-u64 (+ block 56) (if item (w-lvitem/param item) 0))))))
 
 (defun w-listview-press (control px py)
-  "The left button goes down at PX, PY of the list view CONTROL: a header click (LVN_COLUMNCLICK), else the item
-there chosen (with Ctrl, an LVS_SINGLESEL-less one toggled) or, on no item, none selected; then NM_CLICK."
+  "The left button goes down at PX, PY of the list view CONTROL: a header click (LVN_COLUMNCLICK), else on a
+checkbox its item's check changes (D160), else the item there chosen (with Ctrl, an LVS_SINGLESEL-less one toggled)
+or, on no item, none selected; then NM_CLICK.  A press on the focused, selected item of an LVS_EDITLABELS list view
+edits its label half a second later, unless a double click comes first."
   (if (and (w-listview-header? control) (< py 22))
       (let ((column (w-listview-column-at control px)))
         (when column
           (w-control-notify control -108 64 (lambda (block)                      ; LVN_COLUMNCLICK
                                       (w-put-u32 (+ block 24) #xFFFFFFFF)
                                       (w-put-u32 (+ block 28) column)))))
-      (let ((k (w-listview-at control px py))
-            (ctrl? (and (not (w-style? control 4)) (member 17 (w-gui/keys (current-w-gui))))))
-        (cond ((and (>= k 0) ctrl?)
-               (w-listview-set-state control k (logxor (w-lvitem/state (w-listview-item control k)) 2) 2)
+      (let* ((k (w-listview-at control px py))
+             (item (and (>= k 0) (w-listview-item control k)))
+             (ctrl? (and (not (w-style? control 4)) (member 17 (w-gui/keys (current-w-gui)))))
+             (again? (and item (= (logand (w-lvitem/state item) 3) 3))))
+        (w-listview-cancel-pending control)
+        (cond ((and item (eq (w-listview-part control k px py) :state) (w-listview-checkboxes? control))
+               (w-listview-toggle-check control k))
+              ((and item ctrl?)
+               (w-listview-set-state control k (logxor (w-lvitem/state item) 2) 2)
                (w-listview-set-state control k 1 1))
-              ((>= k 0) (w-listview-choose control k))
+              (item (w-listview-choose control k)
+                    (when (and again? (w-style? control #x200) (eq (w-listview-part control k px py) :label))   ; LVS_EDITLABELS
+                      (setf (w-listview/pending (w-listview-of control)) k)
+                      (w-control-set-timer control 7 500)))
               ((not ctrl?) (w-listview-set-state control -1 0 2)))
         (w-listview-activate control -2 k px py))))                     ; NM_CLICK
 
 (defun w-listview-double (control px py)
   "A double click at PX, PY of the list view CONTROL: NM_DBLCLK, and LVN_ITEMACTIVATE on an item."
+  (w-listview-cancel-pending control)
   (let ((k (w-listview-at control px py)))
     (w-listview-activate control -3 k px py)
     (when (>= k 0) (w-listview-activate control -114 k px py))))
 
 (defun w-listview-key (control vk)
   "The key VK in the list view CONTROL: LVN_KEYDOWN, then the arrows, Home, End and the page keys move the
-selection, and Enter activates the focused item."
+selection as its view lays the items out, Space checks or unchecks a checkbox, F2 edits the focused item's label
+(LVS_EDITLABELS), and Enter activates the focused item."
   (w-control-notify control -155 32 (lambda (block) (w-put-u16 (+ block 24) vk)))    ; LVN_KEYDOWN
-  (let* ((n (w-listview-count control)) (focus (w-listview-next control -1 1)) (rows (w-listview-rows control))
-         (k (case vk
-              ((38 37) (1- focus)) ((40 39) (1+ focus)) (36 0) (35 (1- n))
-              (33 (- focus rows)) (34 (+ focus rows)) (t nil))))
-    (cond ((and k (plusp n)) (w-listview-choose control (if (< focus 0) 0 (max 0 (min (1- n) k)))))
-          ((and (= vk 13) (>= focus 0)) (w-listview-activate control -114 focus 0 0)))))
+  (multiple-value-bind (across down) (w-listview-grid control)
+    (let* ((n (w-listview-count control)) (focus (w-listview-next control -1 1)) (page (w-listview-page control))
+           (kind (w-listview-view control))
+           (k (case vk
+                (38 (case kind (:report (1- focus)) (:list (1- focus)) (t (- focus across))))
+                (40 (case kind (:report (1+ focus)) (:list (1+ focus)) (t (+ focus across))))
+                (37 (case kind (:report (1- focus)) (:list (- focus down)) (t (1- focus))))
+                (39 (case kind (:report (1+ focus)) (:list (+ focus down)) (t (1+ focus))))
+                (36 0) (35 (1- n))
+                (33 (- focus page)) (34 (+ focus page)) (t nil))))
+      (cond ((and k (plusp n)) (w-listview-choose control (if (< focus 0) 0 (max 0 (min (1- n) k)))))
+            ((and (= vk 32) (>= focus 0) (w-listview-checkboxes? control)) (w-listview-toggle-check control focus))
+            ((and (= vk 113) (>= focus 0) (w-style? control #x200)) (w-label-edit-begin control focus))
+            ((and (= vk 13) (>= focus 0)) (w-listview-activate control -114 focus 0 0))))))
 
 (defun w-read-lvitem (address)
-  "The LVITEM at ADDRESS: mask, item, subitem, state, state mask, text address, text size and lParam."
+  "The LVITEM at ADDRESS: mask, item, subitem, state, state mask, text address (:CALLBACK for LPSTR_TEXTCALLBACK),
+text size, lParam and image."
   (let ((b (w-read address 48)))
     (values (little-endian-u32 b 0) (w-s32 (little-endian-u32 b 4)) (w-s32 (little-endian-u32 b 8))
-            (little-endian-u32 b 12) (little-endian-u32 b 16) (u64 b 24) (w-s32 (little-endian-u32 b 32)) (u64 b 40))))
+            (little-endian-u32 b 12) (little-endian-u32 b 16)
+            (if (= (u64 b 24) #xFFFFFFFFFFFFFFFF) :callback (u64 b 24))
+            (w-s32 (little-endian-u32 b 32)) (u64 b 40) (w-s32 (little-endian-u32 b 36)))))
 
 (defun w-listview-insert (control address wide?)
   "Insert the item the LVITEM at ADDRESS describes, sorted under LVS_SORTASCENDING or LVS_SORTDESCENDING; its
-index."
-  (multiple-value-bind (mask k subitem state state-mask text) (w-read-lvitem address)
-    (declare (ignore subitem))
-    (let* ((items (w-listview/items (w-listview-of control)))
-           (string (if (logtest mask 1) (w-text-at text wide?) ""))
-           (param (if (logtest mask 4) (u64 (w-read address 48) 40) 0))
-           (item (make-w-lvitem string param (if (logtest mask 8) (logand state state-mask) 0)))
-           (at (cond ((w-style? control #x10) (or (position-if (lambda (i) (string-lessp string (w-lvitem/text i))) items) (length items)))
-                     ((w-style? control #x20) (or (position-if (lambda (i) (string-greaterp string (w-lvitem/text i))) items) (length items)))
-                     (t (max 0 (min k (length items)))))))
-      (w-vector-insert items at item)
-      (w-redraw-control control)
-      at)))
+index (-1 for an LVS_OWNERDATA list, whose items are its count)."
+  (multiple-value-bind (mask k subitem state state-mask text size param image) (w-read-lvitem address)
+    (declare (ignore subitem size))
+    (if (w-style? control #x1000)
+        -1
+        (let* ((items (w-listview/items (w-listview-of control)))
+               (string (cond ((not (logtest mask 1)) "") ((eq text :callback) :callback) (t (w-text-at text wide?))))
+               (key (if (stringp string) string ""))
+               (item (make-w-lvitem string (if (logtest mask 4) param 0) (if (logtest mask 8) (logand state state-mask) 0)))
+               (at (cond ((w-style? control #x10) (or (position-if (lambda (i) (string-lessp key (w-lvitem-text i 0))) items) (length items)))
+                         ((w-style? control #x20) (or (position-if (lambda (i) (string-greaterp key (w-lvitem-text i 0))) items) (length items)))
+                         (t (max 0 (min k (length items)))))))
+          (when (logtest mask 2) (setf (w-lvitem/image item) image))
+          (when (and (w-listview-checkboxes? control) (zerop (ldb (byte 4 12) (w-lvitem/state item))))
+            (setf (w-lvitem/state item) (logior (w-lvitem/state item) #x1000)))
+          (w-vector-insert items at item)
+          (w-redraw-control control)
+          at))))
 
 (defun w-listview-get (control address wide?)
-  "Fill in the LVITEM at ADDRESS as its mask asks: the text of its subitem, the state, lParam."
+  "Fill in the LVITEM at ADDRESS as its mask asks: the text of its subitem, the state, lParam, the image."
   (multiple-value-bind (mask k subitem state state-mask text size) (w-read-lvitem address)
     (declare (ignore state))
     (let ((item (w-listview-item control k)))
       (when item
-        (when (logtest mask 1) (w-control-text-out (w-lvitem-text item subitem) text size wide?))
+        (when (and (logtest mask 1) (integerp text)) (w-control-text-out (w-lvitem-text item subitem) text size wide?))
         (when (logtest mask 8) (w-put-u32 (+ address 12) (logand (w-lvitem/state item) state-mask)))
         (when (logtest mask 4) (w-put-u64 (+ address 40) (w-lvitem/param item)))
+        (when (logtest mask 2) (w-put-u32 (+ address 36) (ldb (byte 32 0) (w-lvitem/image item))))
         1))))
 
 (defun w-listview-set (control address wide?)
-  "Change the item the LVITEM at ADDRESS names as its mask says: a subitem's text, the state, lParam."
-  (multiple-value-bind (mask k subitem state state-mask text) (w-read-lvitem address)
+  "Change the item the LVITEM at ADDRESS names as its mask says: a subitem's text, the state, lParam, the image."
+  (multiple-value-bind (mask k subitem state state-mask text size param image) (w-read-lvitem address)
+    (declare (ignore size))
     (let ((item (w-listview-item control k)))
       (when item
-        (when (logtest mask 1) (w-lvitem-set-text item subitem (w-text-at text wide?)))
-        (when (logtest mask 4) (setf (w-lvitem/param item) (u64 (w-read address 48) 40)))
+        (when (logtest mask 1) (w-lvitem-set-text item subitem (if (eq text :callback) :callback (w-text-at text wide?))))
+        (when (logtest mask 4) (setf (w-lvitem/param item) param))
+        (when (logtest mask 2) (setf (w-lvitem/image item) image))
         (when (logtest mask 8) (w-listview-set-state control k state state-mask))
         (w-redraw-control control)
         1))))
 
 (defun w-listview-delete (control k)
   "Delete item K, telling CONTROL's parent first (LVN_DELETEITEM)."
-  (let ((item (w-listview-item control k)))
+  (let ((item (and (not (w-style? control #x1000)) (w-listview-item control k))))
     (when item
       (w-control-notify control -103 64 (lambda (block)
                                   (w-put-u32 (+ block 24) k)
@@ -500,31 +593,41 @@ insertion sort, stable."
 (defun w-listview-message (control message wparam lparam)
   "MESSAGE sent to the list view CONTROL (LVM_*): its result, or NIL."
   (let* ((view (w-listview-of control)) (columns (w-listview/columns view)) (k (w-s32 (ldb (byte 32 0) wparam)))
-         (wide? (member message '(#x104B #x104C #x104D #x1053 #x1061 #x105F #x1060 #x1073 #x1074))))
+         (wide? (member message '(#x104B #x104C #x104D #x1053 #x1061 #x105F #x1060 #x1073 #x1074 #x1076 #x1057))))
     (case message
       (#x1004 (w-listview-count control))                                         ; GETITEMCOUNT
       ((#x1005 #x104B) (or (w-listview-get control lparam wide?) 0))              ; GETITEM
       ((#x1006 #x104C) (or (w-listview-set control lparam wide?) 0))              ; SETITEM
       ((#x1007 #x104D) (w-listview-insert control lparam wide?))                  ; INSERTITEM
       (#x1008 (or (w-listview-delete control k) 0))                               ; DELETEITEM
-      (#x1009 (w-control-notify control -104 64)                                          ; DELETEALLITEMS
-              (setf (fill-pointer (w-listview/items view)) 0 (w-listview/top view) 0)
+      (#x1009 (w-control-notify control -104 64)                                  ; DELETEALLITEMS
+              (w-label-edit-end control nil nil)
+              (setf (fill-pointer (w-listview/items view)) 0 (w-listview/top view) 0 (w-listview/virtual-count view) 0)
+              (clrhash (w-listview/virtual view))
               (w-redraw-control control) 1)
       (#x100C (w-listview-next control k lparam))                                 ; GETNEXTITEM
       ((#x100D #x1053)                                                            ; FINDITEM
        (let* ((b (w-read lparam 24)) (flags (little-endian-u32 b 0))
               (text (and (logtest flags 2) (w-text-at (u64 b 8) wide?))))
-         (or (position-if (lambda (item)
-                            (if (logtest flags 1)
-                                (= (w-lvitem/param item) (u64 b 16))
-                                (let ((name (w-lvitem/text item)))
-                                  (if (logtest flags 8)
-                                      (and (<= (length text) (length name)) (string-equal text name :end2 (length text)))
-                                      (string-equal text name)))))
-                          (w-listview/items view) :start (max 0 (1+ k)))
+         (or (find-if (lambda (j)
+                        (let ((item (w-listview-item control j)))
+                          (if (logtest flags 1)
+                              (= (w-lvitem/param item) (u64 b 16))
+                              (let ((name (w-lvitem-text item 0)))
+                                (if (logtest flags 8)
+                                    (and (<= (length text) (length name)) (string-equal text name :end2 (length text)))
+                                    (string-equal text name))))))
+                      (remove-if (lambda (j) (<= j k)) (w-listview-indices control)))
              -1)))
       (#x1013 (w-listview-ensure-visible control k) (w-redraw-control control) 1) ; ENSUREVISIBLE
-      ((#x1014 #x1015 #x102F) 1)                                                  ; SCROLL, REDRAWITEMS, SETITEMCOUNT
+      ((#x1014 #x1015 #x1016) (w-redraw-control control) 1)                       ; SCROLL, REDRAWITEMS, ARRANGE
+      (#x102F (when (w-style? control #x1000)                                     ; SETITEMCOUNT
+                (setf (w-listview/virtual-count view) (max 0 k))
+                (maphash (lambda (j item) (declare (ignore item)) (when (>= j k) (remhash j (w-listview/virtual view))))
+                         (w-listview/virtual view))
+                (setf (w-listview/top view) (max 0 (min (w-listview/top view) (1- k))))
+                (w-redraw-control control))
+              1)
       ((#x101B #x1061) (w-listview-column control lparam wide? k t))              ; INSERTCOLUMN
       ((#x101A #x1060) (w-listview-column control lparam wide? k nil))            ; SETCOLUMN
       ((#x1019 #x105F)                                                            ; GETCOLUMN
@@ -537,19 +640,30 @@ insertion sort, stable."
              1)
            0))
       (#x101C (if (< -1 k (length columns)) (progn (w-vector-delete columns k) (w-redraw-control control) 1) 0)) ; DELETECOLUMN
-      (#x101D (if (< -1 k (length columns)) (second (aref columns k)) 0))        ; GETCOLUMNWIDTH
-      (#x101E (if (< -1 k (length columns))                                       ; SETCOLUMNWIDTH (-1, -2: to fit)
-                  (let* ((column (aref columns k)) (asked (w-s32 (ldb (byte 32 0) lparam)))
-                         (fit (+ 12 (* 8 (reduce #'max (w-listview/items view)
-                                                 :key (lambda (item) (length (w-lvitem-text item k)))
-                                                 :initial-value (if (= asked -2) (length (first column)) 0))))))
-                    (setf (aref columns k) (list (first column) (if (< asked 0) fit asked) (third column)))
-                    (w-redraw-control control)
-                    1)
+      (#x101D (cond ((eq (w-listview-view control) :list) (w-listview/list-width view)) ; GETCOLUMNWIDTH
+                    ((< -1 k (length columns)) (second (aref columns k)))
+                    (t 0)))
+      (#x101E (cond ((eq (w-listview-view control) :list)                         ; SETCOLUMNWIDTH: LVS_LIST's columns
+                     (setf (w-listview/list-width view) (max 8 (w-s32 (ldb (byte 32 0) lparam))))
+                     (w-redraw-control control) 1)
+                    ((< -1 k (length columns))                                    ; (-1, -2: to fit)
+                     (let* ((column (aref columns k)) (asked (w-s32 (ldb (byte 32 0) lparam)))
+                            (fit (+ 12 (* 8 (reduce #'max (w-listview-indices control)
+                                                    :key (lambda (j) (length (w-lvitem-text (w-listview-item control j) k)))
+                                                    :initial-value (if (= asked -2) (length (first column)) 0))))))
+                       (setf (aref columns k) (list (first column) (if (< asked 0) fit asked) (third column)))
+                       (w-redraw-control control)
+                       1))
+                    (t 0)))
+      (#x101F 0)                                                                  ; GETHEADER
+      (#x1002 (if (< -1 k 3) (aref (w-listview/images view) k) 0))               ; GETIMAGELIST
+      (#x1003 (if (< -1 k 3)                                                      ; SETIMAGELIST
+                  (prog1 (aref (w-listview/images view) k)
+                    (setf (aref (w-listview/images view) k) lparam)
+                    (w-redraw-control control))
                   0))
-      ((#x101F #x1002 #x1003) 0)                                                  ; GETHEADER, GET/SETIMAGELIST
-      (#x1027 (w-listview/top view))                                              ; GETTOPINDEX
-      (#x1028 (w-listview-rows control))                                          ; GETCOUNTPERPAGE
+      (#x1027 (w-listview-first control))                                         ; GETTOPINDEX
+      (#x1028 (w-listview-page control))                                          ; GETCOUNTPERPAGE
       (#x102B (let ((b (w-read lparam 20)))                                       ; SETITEMSTATE
                 (w-listview-set-state control k (little-endian-u32 b 12) (little-endian-u32 b 16)) 1))
       (#x102C (let ((item (w-listview-item control k))) (if item (logand (w-lvitem/state item) lparam) 0))) ; GETITEMSTATE
@@ -562,30 +676,50 @@ insertion sort, stable."
       ((#x102E #x1074) (let ((item (w-listview-item control k)))                  ; SETITEMTEXT
                          (if item
                              (let ((b (w-read lparam 48)))
-                               (w-lvitem-set-text item (w-s32 (little-endian-u32 b 8)) (w-text-at (u64 b 24) wide?))
+                               (w-lvitem-set-text item (w-s32 (little-endian-u32 b 8))
+                                                  (if (= (u64 b 24) #xFFFFFFFFFFFFFFFF) :callback (w-text-at (u64 b 24) wide?)))
                                (w-redraw-control control) 1)
                              0)))
       (#x1030 (w-listview-sort control lparam wparam))                            ; SORTITEMS
-      (#x1032 (count-if (lambda (item) (logtest (w-lvitem/state item) 2)) (w-listview/items view))) ; GETSELECTEDCOUNT
+      (#x1032 (length (w-listview-selected control)))                             ; GETSELECTEDCOUNT
       (#x1036 (prog1 (w-listview/extended view)                                   ; SETEXTENDEDLISTVIEWSTYLE
-                (let ((mask (if (zerop wparam) #xFFFFFFFF wparam)))
-                  (setf (w-listview/extended view) (logior (logandc2 (w-listview/extended view) mask) (logand lparam mask))))
+                (let ((mask (if (zerop wparam) #xFFFFFFFF wparam)) (checkboxes? (w-listview-checkboxes? control)))
+                  (setf (w-listview/extended view) (logior (logandc2 (w-listview/extended view) mask) (logand lparam mask)))
+                  ;; LVS_EX_CHECKBOXES: every item unchecked (state image 1)
+                  (when (and (not checkboxes?) (w-listview-checkboxes? control))
+                    (dolist (j (w-listview-indices control))
+                      (let ((item (w-listview-item control j)))
+                        (when (zerop (ldb (byte 4 12) (w-lvitem/state item)))
+                          (setf (w-lvitem/state item) (logior (w-lvitem/state item) #x1000)))))))
                 (w-redraw-control control)))
       (#x1037 (w-listview/extended view))                                         ; GETEXTENDEDLISTVIEWSTYLE
       ((#x1001 #x1024 #x1026) 1)                                                  ; SETBKCOLOR, SETTEXTCOLOR, SETTEXTBKCOLOR
       ((#x1000 #x1025) #xFFFFFF) (#x1023 0)                                       ; GETBKCOLOR, GETTEXTBKCOLOR, GETTEXTCOLOR
-      (#x100E (let ((row (- k (w-listview/top view))))                            ; GETITEMRECT
-                (if (w-listview-item control k)
-                    (let ((y (+ (w-listview-rows-top control) (* row +w-row+))))
-                      (w-put-rect lparam (list 2 y (- (w-control/width control) 2) (+ y +w-row+))) 1)
-                    0)))
+      (#x100E (let ((rect (and (w-listview-item control k) (w-listview-item-rect control k)))) ; GETITEMRECT
+                (if rect (progn (w-put-rect lparam rect) 1) 0)))
+      (#x1010 (let ((rect (and (w-listview-item control k) (w-listview-item-rect control k)))) ; GETITEMPOSITION
+                (if rect (progn (w-put-u32 lparam (first rect)) (w-put-u32 (+ lparam 4) (second rect)) 1) 0)))
+      ((#x1011 #x1057) (* 8 (length (w-text-at lparam wide?))))                   ; GETSTRINGWIDTH
       ((#x1012 #x1039)                                                            ; HITTEST, SUBITEMHITTEST
-       (let ((b (w-read lparam 20)))
-         (multiple-value-bind (hit column) (w-listview-at control (w-s32 (little-endian-u32 b 0)) (w-s32 (little-endian-u32 b 4)))
-           (w-put-u32 (+ lparam 8) (if (>= hit 0) 6 1))                          ; LVHT_ONITEM, LVHT_NOWHERE
+       (let* ((b (w-read lparam 20)) (px (w-s32 (little-endian-u32 b 0))) (py (w-s32 (little-endian-u32 b 4))))
+         (multiple-value-bind (hit column) (w-listview-at control px py)
+           (w-put-u32 (+ lparam 8) (if (>= hit 0)
+                                       (case (w-listview-part control hit px py) (:state 8) (:image 2) (t 4)) ; LVHT_ONITEMSTATEICON, ICON, LABEL
+                                       1))                                        ; LVHT_NOWHERE
            (w-put-u32 (+ lparam 12) (ldb (byte 32 0) hit))
            (w-put-u32 (+ lparam 16) (if (>= hit 0) column 0))
            hit)))
+      ((#x1017 #x1076) (if (< k 0)                                                ; EDITLABEL
+                           (progn (w-label-edit-end control nil t) 0)
+                           (if (w-listview-item control k) (w-label-edit-begin control k) 0)))
+      (#x1018 (let ((edit (w-listview/edit view))) (if edit (w-control/handle edit) 0))) ; GETEDITCONTROL
+      (#x10B3 (w-label-edit-end control nil t) 0)                                 ; CANCELEDITLABEL
+      (#x108E (if (<= 0 k 3)                                                      ; SETVIEW
+                  (progn (setf (w-listview/view view) k (w-listview/top view) 0)
+                         (w-redraw-control control) 1)
+                  -1))
+      (#x108F (or (w-listview/view view) (logand (w-control/style control) 3)))   ; GETVIEW
+      (#x113 (when (= wparam 7) (w-listview-edit-timer control)) 0)               ; WM_TIMER: a click's label edit
       (t nil))))
 
 ;;; ---- tree views (SysTreeView32)
@@ -632,25 +766,22 @@ insertion sort, stable."
   (+ (w-tvitem-depth item) (if (w-style? control 4) 1 0)))
 
 (defun w-paint-tree (control canvas x y width height ink field focus?)
-  "Draw the tree view CONTROL."
-  (let* ((tree (w-tree-of control)) (rows (w-tree-visible control)) (selected (w-selection-colors control focus?))
-         (gray (w-color 128 128 128)) (black (w-color 0 0 0)) (white (w-color 255 255 255)))
-    (fill-rectangle canvas x y width height field)
-    (loop for item in (nthcdr (w-tree/top tree) rows)
-          for row below (w-tree-rows control)
-          do (let* ((ry (+ y 2 (* row +w-row+))) (level (w-tree-level control item))
-                    (tx (+ x 2 (* 16 level) 2))
-                    (on? (and selected (eq item (w-tree/selection tree)))))
-               (when (and (w-style? control 1) (w-tvitem-button? item) (plusp level))      ; TVS_HASBUTTONS
-                 (let ((bx (+ x 2 (* 16 (1- level)) 3)) (by (+ ry 3)))
-                   (fill-rectangle canvas bx by 9 9 white)
-                   (w-draw-box canvas bx by 9 9 gray)
-                   (fill-rectangle canvas (+ bx 2) (+ by 4) 5 1 black)
-                   (unless (w-tvitem-expanded? item) (fill-rectangle canvas (+ bx 4) (+ by 2) 1 5 black))))
-               (when on? (fill-rectangle canvas (- tx 2) ry (+ 4 (* 8 (length (w-tvitem/text item)))) +w-row+ (cdr selected)))
-               (w-draw-label canvas tx ry (+ x width -2) (w-tvitem/text item) nil
-                             (if on? (car selected) ink) (if on? (cdr selected) field))))
-    (w-draw-bevel canvas x y width height nil)))
+  "Draw the tree view CONTROL: NM_CUSTOMDRAW's stages to its parent around it (D160); its rows in sight with their
+lines (TVS_HASLINES), buttons, state images and images."
+  (let* ((tree (w-tree-of control)) (rows (w-tree-visible control))
+         (dc (and *w-painting* (w-control-dc control)))
+         (whole (list 0 0 (w-control/width control) (w-control/height control)))
+         (colors (cons (w-pixel-colorref ink) (w-pixel-colorref field))))
+    (unwind-protect
+         (let ((answer (if dc (w-custom-draw control 1 dc whole 0 0 0 colors) 0)))
+           (w-each-piece (lambda () (fill-rectangle canvas x y width height field)))
+           (unless (logtest answer 4)
+             (loop for item in (nthcdr (w-tree/top tree) rows)
+                   for row below (w-tree-rows control)
+                   do (w-paint-tvitem control canvas x y item row ink field focus? dc answer)))
+           (w-each-piece (lambda () (w-draw-bevel canvas x y width height nil)))
+           (when (and dc (logtest answer #x10)) (w-custom-draw control 2 dc whole 0 0 0 colors)))
+      (when dc (w-forget-dc dc)))))
 
 (defun w-put-tvitem (address item)
   "Write the handle, state and lParam of ITEM (or zeros) into the TVITEM at ADDRESS, mask TVIF_HANDLE, TVIF_STATE
@@ -715,32 +846,48 @@ changed."
       t)))
 
 (defun w-tree-at (control px py)
-  "The item at PX, PY of CONTROL and whether the point is on its button, or NIL."
+  "The item at PX, PY of CONTROL, whether the point is on its button, and the part of it there (:STATE :IMAGE
+:LABEL, or NIL to its left), or NIL."
   (let* ((row (floor (- py 2) +w-row+)) (k (+ (w-tree/top (w-tree-of control)) row))
          (item (and (>= py 2) (< row (w-tree-rows control)) (nth k (w-tree-visible control)))))
     (when item
       (let ((level (w-tree-level control item)))
-        (values item (and (w-style? control 1) (w-tvitem-button? item) (plusp level)
-                          (<= (+ 2 (* 16 (1- level))) px) (< px (+ 2 (* 16 level)))))))))
+        (multiple-value-bind (state-x image-x text-x) (w-tree-parts control item)
+          (values item
+                  (and (w-style? control 1) (w-tvitem-button? item) (plusp level)
+                       (<= (+ 2 (* 16 (1- level))) px) (< px (+ 2 (* 16 level))))
+                  (cond ((and state-x (<= state-x px) (< px (+ state-x 16))) :state)
+                        ((and image-x (<= image-x px) (< px (- text-x 2))) :image)
+                        ((<= (- text-x 2) px) :label)
+                        (t nil))))))))
 
 (defun w-tree-press (control px py)
   "The left button goes down at PX, PY of the tree view CONTROL: NM_CLICK (a true answer ends it), then a button
-toggles its item, else the item there is selected."
-  (multiple-value-bind (item button?) (w-tree-at control px py)
+toggles its item, a checkbox its check (D160), else the item there is selected; a press on the selected item's label
+of a TVS_EDITLABELS tree view edits it half a second later, unless a double click comes first."
+  (w-tree-cancel-pending control)
+  (multiple-value-bind (item button? part) (w-tree-at control px py)
     (when (zerop (w-control-notify control -2 24))                              ; NM_CLICK
       (cond (button? (w-tree-expand control item (not (w-tvitem-expanded? item)) t))
-            (item (w-tree-select control item 1))))))
+            ((and item (eq part :state) (w-style? control #x100)) (w-tree-toggle-check control item))
+            (item (let ((again? (eq item (w-tree/selection (w-tree-of control)))))
+                    (w-tree-select control item 1)
+                    (when (and again? (eq part :label) (w-style? control 8))              ; TVS_EDITLABELS
+                      (setf (w-tree/pending (w-tree-of control)) item)
+                      (w-control-set-timer control 7 500))))))))
 
 (defun w-tree-double (control px py)
   "A double click at PX, PY of the tree view CONTROL: NM_DBLCLK, then unless it answered true the item there
 expands or collapses."
+  (w-tree-cancel-pending control)
   (let ((item (w-tree-at control px py)))
     (when (and (zerop (w-control-notify control -3 24)) item (w-tvitem-button? item))   ; NM_DBLCLK
       (w-tree-expand control item (not (w-tvitem-expanded? item)) t))))
 
 (defun w-tree-key (control vk)
   "The key VK in the tree view CONTROL: TVN_KEYDOWN, then the arrows, Home and End move the selection or expand
-and collapse (also + and - on the keypad), Enter is NM_RETURN."
+and collapse (also + and - on the keypad), Space checks a checkbox, F2 edits the label (TVS_EDITLABELS), Enter is
+NM_RETURN."
   (w-control-notify control -412 32 (lambda (block) (w-put-u16 (+ block 24) vk)))    ; TVN_KEYDOWN
   (let* ((rows (w-tree-visible control)) (item (w-tree/selection (w-tree-of control)))
          (k (and item (position item rows))))
@@ -754,11 +901,14 @@ and collapse (also + and - on the keypad), Enter is NM_RETURN."
                            ((w-tvitem/parent item) (w-tree-select control (w-tvitem/parent item) 2))))
                  (107 (w-tree-expand control item t t))
                  (109 (w-tree-expand control item nil t))
+                 (32 (when (w-style? control #x100) (w-tree-toggle-check control item)))
+                 (113 (when (w-style? control 8) (w-label-edit-begin control item)))
                  (13 (w-control-notify control -4 24))))))))                    ; NM_RETURN
 
 (defun w-tree-insert (control address wide?)
   "Insert the item the TVINSERTSTRUCT at ADDRESS describes under its parent (TVI_ROOT: at the top), after
-TVI_FIRST, TVI_LAST, TVI_SORT or an item; its handle, or 0."
+TVI_FIRST, TVI_LAST, TVI_SORT or an item; its handle, or 0.  Its text may be asked for (LPSTR_TEXTCALLBACK), its
+images given; a TVS_CHECKBOXES tree view's item starts unchecked (D160)."
   (let* ((b (w-read address 72)) (tree (w-tree-of control))
          (parent-handle (w-signed (u64 b 0))) (after (w-signed (u64 b 8)))
          (mask (little-endian-u32 b 16))
@@ -766,18 +916,25 @@ TVI_FIRST, TVI_LAST, TVI_SORT or an item; its handle, or 0."
     (if (and (/= parent-handle 0) (/= parent-handle +w-tvi-root+) (null parent))
         0
         (let* ((handle (shiftf (w-tree/next tree) (+ (w-tree/next tree) 16)))
-               (item (make-w-tvitem handle parent (if (logtest mask 1) (w-text-at (u64 b 40) wide?) "")
+               (item (make-w-tvitem handle parent
+                                    (cond ((not (logtest mask 1)) "")
+                                          ((= (u64 b 40) #xFFFFFFFFFFFFFFFF) :callback)
+                                          (t (w-text-at (u64 b 40) wide?)))
                                     (if (logtest mask 4) (u64 b 64) 0)
                                     (if (logtest mask 8) (logand (little-endian-u32 b 32) (little-endian-u32 b 36) (lognot 2)) 0)
                                     (and (logtest mask #x40) (w-s32 (little-endian-u32 b 60)))))
                (siblings (if parent (w-tvitem/children parent) (w-tree/roots tree)))
                (k (cond ((= after +w-tvi-first+) 0)
                         ((= after +w-tvi-sort+)
-                         (or (position-if (lambda (s) (string-lessp (w-tvitem/text item) (w-tvitem/text s))) siblings) (length siblings)))
+                         (or (position-if (lambda (s) (string-lessp (w-tvitem-label item) (w-tvitem-label s))) siblings) (length siblings)))
                         ((w-tree-item control after) (let ((j (position (w-tree-item control after) siblings)))
                                                        (if j (1+ j) (length siblings))))
                         (t (length siblings))))
                (new (append (subseq siblings 0 k) (list item) (nthcdr k siblings))))
+          (when (logtest mask 2) (setf (w-tvitem/image item) (w-s32 (little-endian-u32 b 52))))
+          (when (logtest mask #x20) (setf (w-tvitem/selected-image item) (w-s32 (little-endian-u32 b 56))))
+          (when (and (w-style? control #x100) (zerop (ldb (byte 4 12) (w-tvitem/state item))))
+            (setf (w-tvitem/state item) (logior (w-tvitem/state item) #x1000)))
           (if parent (setf (w-tvitem/children parent) new) (setf (w-tree/roots tree) new))
           (setf (gethash handle (w-tree/items tree)) item)
           (w-redraw-control control)
@@ -820,36 +977,42 @@ NEXTVISIBLE 6, PREVIOUSVISIBLE 7, CARET 9, LASTVISIBLE 10), or NIL."
       (t nil))))
 
 (defun w-tree-get (control address wide?)
-  "Fill in the TVITEM at ADDRESS for its item as its mask asks: text, state, lParam, cChildren."
+  "Fill in the TVITEM at ADDRESS for its item as its mask asks: text, state, lParam, cChildren, images."
   (let* ((b (w-read address 56)) (mask (little-endian-u32 b 0)) (item (w-tree-item control (u64 b 8))))
     (when item
-      (when (logtest mask 1) (w-control-text-out (w-tvitem/text item) (u64 b 24) (w-s32 (little-endian-u32 b 32)) wide?))
+      (when (logtest mask 1) (w-control-text-out (w-tvitem-label item) (u64 b 24) (w-s32 (little-endian-u32 b 32)) wide?))
       (when (logtest mask 8) (w-put-u32 (+ address 16) (logand (w-tvitem/state item) (little-endian-u32 b 20))))
       (when (logtest mask 4) (w-put-u64 (+ address 48) (w-tvitem/param item)))
       (when (logtest mask #x40) (w-put-u32 (+ address 44) (if (w-tvitem-button? item) 1 0)))
+      (when (logtest mask 2) (w-put-u32 (+ address 36) (ldb (byte 32 0) (w-tvitem/image item))))
+      (when (logtest mask #x20) (w-put-u32 (+ address 40) (ldb (byte 32 0) (w-tvitem/selected-image item))))
       1)))
 
 (defun w-tree-set (control address wide?)
-  "Change the item of the TVITEM at ADDRESS as its mask says: text, state (TVIS_EXPANDED, not the selection),
-lParam, cChildren."
+  "Change the item of the TVITEM at ADDRESS as its mask says: text, state (TVIS_EXPANDED, the state image, not the
+selection), lParam, cChildren, images."
   (let* ((b (w-read address 56)) (mask (little-endian-u32 b 0)) (item (w-tree-item control (u64 b 8))))
     (when item
-      (when (logtest mask 1) (setf (w-tvitem/text item) (w-text-at (u64 b 24) wide?)))
+      (when (logtest mask 1)
+        (setf (w-tvitem/text item) (if (= (u64 b 24) #xFFFFFFFFFFFFFFFF) :callback (w-text-at (u64 b 24) wide?))))
       (when (logtest mask 8)
         (let ((state-mask (logandc2 (little-endian-u32 b 20) 2)))
           (setf (w-tvitem/state item) (logior (logandc2 (w-tvitem/state item) state-mask) (logand (little-endian-u32 b 16) state-mask)))))
       (when (logtest mask 4) (setf (w-tvitem/param item) (u64 b 48)))
       (when (logtest mask #x40) (setf (w-tvitem/children-flag item) (w-s32 (little-endian-u32 b 44))))
+      (when (logtest mask 2) (setf (w-tvitem/image item) (w-s32 (little-endian-u32 b 36))))
+      (when (logtest mask #x20) (setf (w-tvitem/selected-image item) (w-s32 (little-endian-u32 b 40))))
       (w-redraw-control control)
       1)))
 
 (defun w-tree-message (control message wparam lparam)
   "MESSAGE sent to the tree view CONTROL (TVM_*): its result, or NIL."
-  (let ((tree (w-tree-of control)) (wide? (member message '(#x1132 #x113E #x113F))))
+  (let ((tree (w-tree-of control)) (wide? (member message '(#x1132 #x113E #x113F #x1141))))
     (flet ((handle-of (item) (if item (w-tvitem/handle item) 0)))
       (case message
         ((#x1100 #x1132) (w-tree-insert control lparam wide?))                        ; INSERTITEM
         (#x1101 (let ((which (w-signed lparam)))                                      ; DELETEITEM
+                  (w-label-edit-end control nil nil)
                   (if (or (= which 0) (= which +w-tvi-root+))
                       (w-tree-delete control nil)
                       (let ((item (w-tree-item control lparam))) (if item (w-tree-delete control item) 0)))))
@@ -860,15 +1023,21 @@ lParam, cChildren."
         (#x1104 (let* ((item (w-tree-item control (w-u64 lparam)))                    ; GETITEMRECT
                        (row (and item (position item (w-tree-visible control)))))
                   (if row
-                      (let ((y (+ 2 (* +w-row+ (- row (w-tree/top tree))))) (level (w-tree-level control item)))
+                      (let ((y (+ 2 (* +w-row+ (- row (w-tree/top tree))))))
                         (w-put-rect lparam (if (/= wparam 0)
-                                               (list (* 16 level) y (+ (* 16 level) 6 (* 8 (length (w-tvitem/text item)))) (+ y +w-row+))
+                                               (let ((text-x (nth-value 2 (w-tree-parts control item))))
+                                                 (list (- text-x 2) y (+ text-x 2 (* 8 (length (w-tvitem-label item)))) (+ y +w-row+)))
                                                (list 0 y (w-control/width control) (+ y +w-row+))))
                         1)
                       0)))
         (#x1105 (hash-table-count (w-tree/items tree)))                               ; GETCOUNT
         (#x1106 16) (#x1107 1)                                                        ; GET/SETINDENT
-        ((#x1108 #x1109) 0)                                                           ; GET/SETIMAGELIST
+        (#x1108 (if (< -1 wparam 3) (aref (w-tree/images tree) wparam) 0))            ; GETIMAGELIST
+        (#x1109 (if (< -1 wparam 3)                                                   ; SETIMAGELIST
+                    (prog1 (aref (w-tree/images tree) wparam)
+                      (setf (aref (w-tree/images tree) wparam) lparam)
+                      (w-redraw-control control))
+                    0))
         (#x110A (handle-of (w-tree-next control wparam (w-tree-item control lparam)))) ; GETNEXTITEM
         (#x110B (case wparam                                                          ; SELECTITEM
                   (9 (w-tree-select control (w-tree-item control lparam) 0) 1)
@@ -877,14 +1046,18 @@ lParam, cChildren."
                   (t 1)))
         ((#x110C #x113E) (or (w-tree-get control lparam wide?) 0))                    ; GETITEM
         ((#x110D #x113F) (or (w-tree-set control lparam wide?) 0))                    ; SETITEM
+        ((#x110E #x1141) (let ((item (w-tree-item control lparam)))                   ; EDITLABEL
+                           (if item (w-label-edit-begin control item) 0)))
+        (#x110F (let ((edit (w-tree/edit tree))) (if edit (w-control/handle edit) 0))) ; GETEDITCONTROL
+        (#x1116 (w-label-edit-end control (zerop wparam) t) 1)                        ; ENDEDITLABELNOW
         (#x1110 (w-tree-rows control))                                                ; GETVISIBLECOUNT
         (#x1111 (let ((b (w-read lparam 24)))                                         ; HITTEST
-                  (multiple-value-bind (item button?) (w-tree-at control (w-s32 (little-endian-u32 b 0)) (w-s32 (little-endian-u32 b 4)))
-                    (w-put-u32 (+ lparam 8) (cond (button? #x10) (item 4) (t 1)))
+                  (multiple-value-bind (item button? part) (w-tree-at control (w-s32 (little-endian-u32 b 0)) (w-s32 (little-endian-u32 b 4)))
+                    (w-put-u32 (+ lparam 8) (cond (button? #x10) ((eq part :state) #x40) ((eq part :image) 2) (item 4) (t 1)))
                     (w-put-u64 (+ lparam 16) (handle-of item))
                     (handle-of item))))
         (#x1113 (let ((item (w-tree-item control lparam)))                            ; SORTCHILDREN
-                  (flet ((sorted (items) (stable-sort (copy-list items) #'string-lessp :key #'w-tvitem/text)))
+                  (flet ((sorted (items) (stable-sort (copy-list items) #'string-lessp :key #'w-tvitem-label)))
                     (if item
                         (setf (w-tvitem/children item) (sorted (w-tvitem/children item)))
                         (setf (w-tree/roots tree) (sorted (w-tree/roots tree)))))
@@ -898,6 +1071,7 @@ lParam, cChildren."
                   1))
         (#x1127 (let ((item (w-tree-item control wparam))) (if item (logand (w-tvitem/state item) lparam) 0))) ; GETITEMSTATE
         ((#x111D #x111E #x112C) 0)                                                    ; SET colors and the like
+        (#x113 (when (= wparam 7) (w-tree-edit-timer control)) 0)                     ; WM_TIMER: a click's label edit
         (t nil)))))
 
 ;;; ---- tab controls (SysTabControl32)
@@ -909,32 +1083,52 @@ lParam, cChildren."
   (w-control/extra control))
 
 (defun w-tab-rects (control)
-  "The rectangles of CONTROL's tabs in its own pixels, (x1 y1 x2 y2) each, in order."
+  "The rectangles of CONTROL's tabs in its own pixels, (x1 y1 x2 y2) each, in order; a tab with an image is wider
+by it (D160)."
   (let ((tabs (w-tabs-of control)))
     (let next ((k 0) (x 2) (out '()))
       (if (>= k (length (w-tabs/items tabs)))
           (reverse out)
-          (let ((width (or (w-tabs/width tabs) (+ 16 (* 8 (length (car (aref (w-tabs/items tabs) k))))))))
+          (let* ((item (aref (w-tabs/items tabs) k))
+                 (image? (and (>= (gethash item (w-tabs/images tabs) -1) 0) (plusp (w-tabs/image-width tabs))))
+                 (width (or (w-tabs/width tabs) (+ 16 (* 8 (length (car item))) (if image? (+ (w-tabs/image-width tabs) 4) 0)))))
             (next (1+ k) (+ x width) (cons (list x 2 (+ x width) +w-tab-height+) out)))))))
 
 (defun w-paint-tabs (control canvas x y width height ink face focus?)
-  "Draw the tab control CONTROL: the page below, then the tabs, the selected one raised over the page's edge."
-  (let* ((tabs (w-tabs-of control)) (selection (w-tabs/selection tabs)) (rects (w-tab-rects control)))
-    (fill-rectangle canvas x y width height face)
-    (fill-rectangle canvas x (+ y +w-tab-height+ -1) width (- height +w-tab-height+ -1) face)
-    (w-draw-bevel canvas x (+ y +w-tab-height+ -1) width (- height +w-tab-height+ -1) t)
-    (loop for rect in rects for k from 0
-          do (destructuring-bind (x1 y1 x2 y2) rect
-               (let* ((on? (= k selection))
-                      (left (+ x x1 (if on? -2 0))) (top (+ y y1 (if on? -2 0)))
-                      (right (+ x x2 (if on? 2 0))) (bottom (+ y y2 (if on? 1 0))))
-                 (fill-rectangle canvas left top (- right left) (- bottom top) face)
-                 (fill-rectangle canvas left top (- right left) 1 (w-color 255 255 255))
-                 (fill-rectangle canvas left top 1 (- bottom top) (w-color 255 255 255))
-                 (fill-rectangle canvas (1- right) top 1 (- bottom top) (w-color 64 64 64))
-                 (w-draw-label canvas (+ left 8) (+ top 3) (- right 2) (car (aref (w-tabs/items tabs) k)) nil ink face)
-                 (when (and on? focus?)
-                   (w-draw-box canvas (+ left 4) (+ top 3) (- right left 8) 16 (w-color 128 128 128))))))))
+  "Draw the tab control CONTROL: the page below, then the tabs, the selected one raised over the page's edge, with
+their images; under TCS_OWNERDRAWFIXED the program draws each tab's inside (WM_DRAWITEM, D160)."
+  (let* ((tabs (w-tabs-of control)) (selection (w-tabs/selection tabs)) (rects (w-tab-rects control))
+         (owner? (and *w-painting* (w-style? control #x2000))))
+    (w-each-piece
+     (lambda ()
+       (fill-rectangle canvas x y width height face)
+       (fill-rectangle canvas x (+ y +w-tab-height+ -1) width (- height +w-tab-height+ -1) face)
+       (w-draw-bevel canvas x (+ y +w-tab-height+ -1) width (- height +w-tab-height+ -1) t)
+       (loop for rect in rects for k from 0
+             do (destructuring-bind (x1 y1 x2 y2) rect
+                  (let* ((on? (= k selection)) (item (aref (w-tabs/items tabs) k))
+                         (image (gethash item (w-tabs/images tabs) -1))
+                         (left (+ x x1 (if on? -2 0))) (top (+ y y1 (if on? -2 0)))
+                         (right (+ x x2 (if on? 2 0))) (bottom (+ y y2 (if on? 1 0)))
+                         (text-x (+ left 8)))
+                    (fill-rectangle canvas left top (- right left) (- bottom top) face)
+                    (fill-rectangle canvas left top (- right left) 1 (w-color 255 255 255))
+                    (fill-rectangle canvas left top 1 (- bottom top) (w-color 255 255 255))
+                    (fill-rectangle canvas (1- right) top 1 (- bottom top) (w-color 64 64 64))
+                    (unless owner?
+                      (when (and (>= image 0) (/= (w-tabs/image-list tabs) 0))
+                        (w-image-list-paint canvas (w-tabs/image-list tabs) image (+ left 6) (+ top 3))
+                        (setq text-x (+ left 6 (w-tabs/image-width tabs) 4)))
+                      (w-draw-label canvas text-x (+ top 3) (- right 2) (car item) nil ink face))
+                    (when (and on? focus?)
+                      (w-draw-box canvas (+ left 4) (+ top 3) (- right left 8) 16 (w-color 128 128 128))))))))
+    (when owner?
+      (loop for rect in rects for k from 0
+            do (destructuring-bind (x1 y1 x2 y2) rect
+                 (let ((on? (= k selection)))
+                   (w-draw-item control 101 k (if on? 1 0)
+                                (list (+ x1 (if on? -2 0) 3) (+ y1 (if on? -2 0) 2) (- (+ x2 (if on? 2 0)) 3) (+ y2 (if on? 1 0)))
+                                (cdr (aref (w-tabs/items tabs) k)))))))))
 
 (defun w-tabs-choose (control k)
   "Select tab K of CONTROL as the user does: TCN_SELCHANGING (a true answer keeps the old one), then TCN_SELCHANGE."
@@ -963,8 +1157,10 @@ lParam, cChildren."
     (case message
       (#x1304 (length items))                                                       ; GETITEMCOUNT
       ((#x1307 #x133E)                                                              ; INSERTITEM
-       (let* ((b (w-read lparam 40)) (mask (little-endian-u32 b 0)) (at (max 0 (min k (length items)))))
-         (w-vector-insert items at (cons (if (logtest mask 1) (w-text-at (u64 b 16) wide?) "") (if (logtest mask 8) (u64 b 32) 0)))
+       (let* ((b (w-read lparam 40)) (mask (little-endian-u32 b 0)) (at (max 0 (min k (length items))))
+              (item (cons (if (logtest mask 1) (w-text-at (u64 b 16) wide?) "") (if (logtest mask 8) (u64 b 32) 0))))
+         (w-vector-insert items at item)
+         (when (logtest mask 2) (setf (gethash item (w-tabs/images tabs)) (w-s32 (little-endian-u32 b 28))))
          (cond ((< (w-tabs/selection tabs) 0) (setf (w-tabs/selection tabs) 0))
                ((<= at (w-tabs/selection tabs)) (incf (w-tabs/selection tabs))))
          (w-redraw-control control)
@@ -973,6 +1169,7 @@ lParam, cChildren."
        (if (< -1 k (length items))
            (let* ((b (w-read lparam 40)) (mask (little-endian-u32 b 0)))
              (when (logtest mask 1) (w-control-text-out (car (aref items k)) (u64 b 16) (w-s32 (little-endian-u32 b 24)) wide?))
+             (when (logtest mask 2) (w-put-u32 (+ lparam 28) (ldb (byte 32 0) (gethash (aref items k) (w-tabs/images tabs) -1))))
              (when (logtest mask 8) (w-put-u64 (+ lparam 32) (cdr (aref items k))))
              1)
            0))
@@ -980,6 +1177,7 @@ lParam, cChildren."
        (if (< -1 k (length items))
            (let* ((b (w-read lparam 40)) (mask (little-endian-u32 b 0)))
              (when (logtest mask 1) (setf (car (aref items k)) (w-text-at (u64 b 16) wide?)))
+             (when (logtest mask 2) (setf (gethash (aref items k) (w-tabs/images tabs)) (w-s32 (little-endian-u32 b 28))))
              (when (logtest mask 8) (setf (cdr (aref items k)) (u64 b 32)))
              (w-redraw-control control)
              1)
@@ -1014,7 +1212,12 @@ lParam, cChildren."
       (#x132C 1)                                                                    ; GETROWCOUNT
       ((#x132F) (w-tabs/selection tabs))                                            ; GETCURFOCUS
       (#x1330 (w-tabs-message control #x130C wparam 0) 0)                           ; SETCURFOCUS
-      ((#x1302 #x1303 #x130E) 0)                                                    ; GET/SETIMAGELIST, SETITEMEXTRA
+      (#x1302 (w-tabs/image-list tabs))                                             ; GETIMAGELIST
+      (#x1303 (prog1 (w-tabs/image-list tabs)                                       ; SETIMAGELIST
+                (let ((list (w-image-list-of lparam)))
+                  (setf (w-tabs/image-list tabs) lparam (w-tabs/image-width tabs) (if list (w-image-list/width list) 0)))
+                (w-redraw-control control)))
+      (#x130E 0)                                                                    ; SETITEMEXTRA
       (t nil))))
 
 ;;; ---- tooltips (tooltips_class32)
@@ -1083,50 +1286,57 @@ WINDOW and of the windows it is inside get it as a message posted to them, the p
 
 (defun w-tip-show (control tool x y)
   "Show TOOL's tip of CONTROL at the screen point X, Y (below the mouse, or a tracking tip's place): its text, then
-TTN_SHOW to its window, then the box drawn over the screen."
+TTN_SHOW to its window, then the box drawn over the screen: its title and icon, its lines (wrapped to
+TTM_SETMAXTIPWIDTH's width, D160), a balloon under TTS_BALLOON; it goes after the autopop delay unless it tracks."
   (let ((tips (w-tips-of control)))
     (w-tip-hide control nil)
     (let ((text (w-tip-text control tool)) (target (w-target-of (w-tool/window tool))))
       (unless (string= text "")
         (when target (w-control-notify control -521 24 nil target (w-tool/id tool)))     ; TTN_SHOW
-        (let* ((canvas (w-screen)) (width (+ 8 (* 8 (length text)))) (height 20)
+        (let* ((canvas (w-screen)) (lines (w-tip-lines text (w-tips/max-width tips)))
+               (title (w-tips/title tips)) (title? (plusp (length title))) (icon? (and title? (/= (w-tips/icon tips) 0)))
+               (balloon? (w-style? control #x40))
+               (pad (if balloon? 8 4))
+               (width (+ (* 2 pad) (max (* 8 (reduce #'max lines :key #'length :initial-value 0))
+                                        (if title? (+ (* 8 (length title)) 1 (if icon? 20 0)) 0))))
+               (height (+ 4 (* 16 (length lines)) (if title? 20 0) (if balloon? 18 0)))
                (left (max 0 (min x (- (canvas/width canvas) width)))) (top (max 0 (min y (- (canvas/height canvas) height)))))
-          (setf (w-tips/shown tips) tool (w-tips/text tips) text (w-tips/rect tips) (list left top (+ left width) (+ top height)))
+          (setf (w-tips/shown tips) tool (w-tips/text tips) text (w-tips/lines tips) lines
+                (w-tips/rect tips) (list left top (+ left width) (+ top height)))
+          (unless (logtest (w-tool/flags tool) #x20) (w-control-set-timer control 2 (max 10 (w-tips/autopop tips))))
           (w-tips-redraw))))))
 
 (defun w-tips-redraw ()
   "Draw every tip that shows again, after what was under it was painted."
   (maphash (lambda (handle control)
              (declare (ignore handle))
-             (when (eq (w-control/kind control) :tooltip)
-               (let* ((tips (w-tips-of control)) (rect (w-tips/rect tips)))
-                 (when rect
-                   (destructuring-bind (left top right bottom) rect
-                     (let ((canvas (w-screen)))
-                       (fill-rectangle canvas left top (- right left) (- bottom top) (w-color 255 255 225))
-                       (w-draw-box canvas left top (- right left) (- bottom top) (w-color 0 0 0))
-                       (draw-string canvas (+ left 4) (+ top 2) (w-tips/text tips)
-                                    :foreground (w-color 0 0 0) :background (w-color 255 255 225))))))))
+             (when (and (eq (w-control/kind control) :tooltip) (w-tips/rect (w-tips-of control)))
+               (w-tip-paint control)))
            *w-controls*))
 
 (defun w-tip-hide (control tell?)
   "Take CONTROL's tip away, if one shows: TTN_POP to its window when TELL?, and what was under it painted again."
   (let* ((tips (w-tips-of control)) (tool (w-tips/shown tips)))
     (when tool
-      (setf (w-tips/shown tips) nil (w-tips/text tips) "" (w-tips/rect tips) nil)
+      (setf (w-tips/shown tips) nil (w-tips/text tips) "" (w-tips/rect tips) nil (w-tips/lines tips) '())
+      (w-control-kill-timer control 2)
       (let ((target (w-target-of (w-tool/window tool))))
         (when (and tell? target) (w-control-notify control -522 24 nil target (w-tool/id tool))))   ; TTN_POP
       (w-recompose))))
 
 (defun w-tips-mouse (control message x y)
-  "The mouse MESSAGE at the screen point X, Y for the tooltip CONTROL: a tip shows for the tool under a moving
-mouse and goes when it leaves or a button goes down."
-  (let* ((tips (w-tips-of control)) (tool (and (= message #x200) (w-tool-at control x y))))
-    (cond ((not (eq tool (w-tips/shown tips)))
-           (unless (logtest (if (w-tips/shown tips) (w-tool/flags (w-tips/shown tips)) 0) #x20) ; a tracking tip stays
-             (w-tip-hide control t))
-           (when tool (w-tip-show control tool x (+ y 20))))
-          ((and tool (/= message #x200)) (w-tip-hide control t)))))
+  "The mouse MESSAGE at the screen point X, Y for the tooltip CONTROL: over a tool the mouse waits the initial delay
+(the reshow delay from another tool's tip) before the tool's tip shows (D160); it goes when the mouse leaves the
+tool or a button goes down.  A tracking tip stays."
+  (let* ((tips (w-tips-of control)) (shown (w-tips/shown tips))
+         (tool (and (= message #x200) (w-tool-at control x y))))
+    (cond ((and shown (logtest (w-tool/flags shown) #x20)) nil)
+          ((null tool) (w-tips-cancel control) (when shown (w-tip-hide control t)))
+          ((eq tool shown) nil)
+          ((eq tool (first (w-tips/pending tips))) (setf (w-tips/pending tips) (list tool x (+ y 20))))
+          (t (when shown (w-tip-hide control t))
+             (setf (w-tips/pending tips) (list tool x (+ y 20)))
+             (w-control-set-timer control 1 (max 10 (if shown (w-tips/reshow tips) (w-tips/initial tips))))))))
 
 (defun w-read-toolinfo (address wide?)
   "The tool the TOOLINFO at ADDRESS describes."
@@ -1157,15 +1367,36 @@ mouse and goes when it leaves or a button goes down."
       (w-control-text-out (w-tool/text tool) buffer 80 wide?))))
 
 (defun w-tips-message (control message wparam lparam)
-  "MESSAGE sent to the tooltip CONTROL (TTM_*, and the mouse messages posted to it): its result, or NIL."
+  "MESSAGE sent to the tooltip CONTROL (TTM_*, the mouse messages posted to it, its timers): its result, or NIL."
   (let* ((tips (w-tips-of control))
-         (wide? (member message '(#x432 #x433 #x434 #x435 #x436 #x438 #x439 #x43A #x43B))))
+         (wide? (member message '(#x432 #x433 #x434 #x435 #x436 #x438 #x439 #x43A #x43B #x421))))
     (flet ((point () (values (w-s16 lparam) (w-s16 (ash lparam -16)))))
       (case message
         (#x200 (multiple-value-bind (x y) (point) (w-tips-mouse control (if (zerop wparam) #x200 wparam) x y)) 0) ; posted by W-TOOLTIPS-SEE
+        (#x113 (w-tips-timer control wparam) 0)                                        ; WM_TIMER: the delays
         (#x401 (setf (w-tips/active tips) (/= wparam 0))                               ; ACTIVATE
-               (unless (w-tips/active tips) (w-tip-hide control t)) 0)
-        ((#x403 #x413 #x414 #x41A #x420 #x421 #x423) 0)                                ; delays, colors, margins, titles
+               (unless (w-tips/active tips) (w-tips-cancel control) (w-tip-hide control t)) 0)
+        (#x403 (let ((ms (w-s16 lparam)))                                              ; SETDELAYTIME
+                 (case wparam
+                   (0 (if (< ms 0)
+                          (setf (w-tips/initial tips) 500 (w-tips/autopop tips) 5000 (w-tips/reshow tips) 100)
+                          (setf (w-tips/initial tips) ms (w-tips/autopop tips) (* 10 ms) (w-tips/reshow tips) (floor ms 5))))
+                   (1 (setf (w-tips/reshow tips) (if (< ms 0) 100 ms)))
+                   (2 (setf (w-tips/autopop tips) (if (< ms 0) 5000 ms)))
+                   (3 (setf (w-tips/initial tips) (if (< ms 0) 500 ms)))))
+               0)
+        (#x415 (case wparam (1 (w-tips/reshow tips)) (2 (w-tips/autopop tips)) (t (w-tips/initial tips)))) ; GETDELAYTIME
+        (#x418 (prog1 (ldb (byte 32 0) (w-tips/max-width tips))                        ; SETMAXTIPWIDTH
+                 (setf (w-tips/max-width tips) (w-s32 (ldb (byte 32 0) lparam)))))
+        (#x419 (ldb (byte 32 0) (w-tips/max-width tips)))                              ; GETMAXTIPWIDTH
+        ((#x420 #x421) (setf (w-tips/icon tips) wparam                                 ; SETTITLE
+                             (w-tips/title tips) (w-text-at lparam wide?))
+                       1)
+        (#x423 (let ((b (w-read lparam 24)))                                           ; GETTITLE
+                 (w-put-u32 (+ lparam 4) (ldb (byte 32 0) (w-tips/icon tips)))
+                 (w-control-text-out (w-tips/title tips) (u64 b 16) (little-endian-u32 b 8) t)
+                 0))
+        ((#x413 #x414 #x41A) 0)                                                        ; colors, margins
         ((#x404 #x432)                                                                 ; ADDTOOL
          (let ((tool (w-read-toolinfo lparam wide?)))
            (setf (w-tips/tools tips)
@@ -1177,6 +1408,7 @@ mouse and goes when it leaves or a button goes down."
          (let ((tool (w-find-tool control lparam)))
            (when tool
              (when (eq tool (w-tips/shown tips)) (w-tip-hide control t))
+             (when (eq tool (first (w-tips/pending tips))) (w-tips-cancel control))
              (setf (w-tips/tools tips) (remove tool (w-tips/tools tips))))
            0))
         ((#x406 #x434) (let ((tool (w-find-tool control lparam)))                      ; NEWTOOLRECT
@@ -1222,13 +1454,675 @@ mouse and goes when it leaves or a button goes down."
                  (let ((tool (w-tips/shown tips)))
                    (when (and tool (logtest (w-tool/flags tool) #x20)) (w-tip-show control tool x y))))
                0)
-        (#x418 -1)                                                                     ; SETMAXTIPWIDTH
-        (#x41C (w-tip-hide control t) 0)                                               ; POP
+        (#x41C (w-tips-cancel control) (w-tip-hide control t) 0)                       ; POP
         (#x41D 0)                                                                      ; UPDATE
-        (#x422 (let ((tool (first (w-tips/tools tips))) (point (w-gui/point (current-w-gui)))) ; POPUP
+        (#x422 (let ((tool (or (first (w-tips/pending tips)) (first (w-tips/tools tips)))) ; POPUP: at once
+                     (point (w-gui/point (current-w-gui))))
+                 (w-tips-cancel control)
                  (when tool (w-tip-show control tool (car point) (+ (cdr point) 20)))
                  0))
         (t nil)))))
+
+(defun w-paint-lvitem (control canvas x y k ink field focus? dc notify)
+  "Draw item K of the list view CONTROL, whose corner is X, Y of CANVAS: the program draws it all under
+LVS_OWNERDRAWFIXED (WM_DRAWITEM), may change its colors or draw it itself when NOTIFY, the answer to CDDS_PREPAINT,
+asked for NM_CUSTOMDRAW's item stages; else its state image, image, text and subitems' texts, as its view shows
+them."
+  (let* ((view (w-listview-of control)) (item (w-listview-item control k)) (state (w-lvitem/state item))
+         (rect (w-listview-item-rect control k)) (kind (w-listview-view control))
+         (selected (w-selection-colors control focus?))
+         (selected? (and selected (logtest state 2)))
+         (item-state (logior (if (logtest state 2) 1 0) (if (and focus? (logtest state 1)) #x10 0)))
+         (colors (cons (w-pixel-colorref ink) (w-pixel-colorref field))))
+    (multiple-value-bind (answer text-color back-color)
+        (if (and dc (logtest notify #x20))                                            ; CDRF_NOTIFYITEMDRAW
+            (w-custom-draw control #x10001 dc rect k item-state (w-lvitem/param item) colors)
+            (values 0 (car colors) (cdr colors)))
+      (cond ((and dc (eq kind :report) (w-style? control #x400))                      ; LVS_OWNERDRAWFIXED
+             (w-draw-item control 102 k item-state (list 0 (second rect) (w-control/width control) (fourth rect))
+                          (w-lvitem/param item)))
+            ((logtest answer 4) nil)
+            (t
+             (multiple-value-bind (text image) (w-lvitem-shown control k item 0)
+               (let* ((ink (if (and (/= text-color (car colors)) (/= text-color #xFF000000)) (w-colorref-pixel text-color) ink))
+                      (paper (if (and (/= back-color (cdr colors)) (/= back-color #xFF000000)) (w-colorref-pixel back-color) field))
+                      (fore (if selected? (car selected) ink)) (back (if selected? (cdr selected) paper))
+                      (full-row? (and (eq kind :report) (logtest (w-listview/extended view) #x20)))
+                      (subitems (and (eq kind :report)
+                                     (multiple-value-bind (lefts columns) (w-listview-columns-x control)
+                                       (loop for left in (rest lefts) for column in (rest columns) for subitem from 1
+                                             collect (list left column (w-lvitem-shown control k item subitem)))))))
+                 (destructuring-bind (x1 y1 x2 y2) rect
+                   (multiple-value-bind (state-x state-y image-x image-y text-x text-y text-limit) (w-listview-parts control k)
+                     (let* ((shown (subseq text 0 (min (length text) (max 0 (floor (- text-limit text-x) 8)))))
+                            (text-width (* 8 (length shown)))
+                            (list-handle (aref (w-listview/images view) (if (eq kind :icon) 0 1))))
+                       (w-each-piece
+                        (lambda ()
+                          (when (/= paper field) (fill-rectangle canvas (+ x x1) (+ y y1) (- x2 x1) (- y2 y1) paper))
+                          (when selected?
+                            (if full-row?
+                                (fill-rectangle canvas (+ x x1) (+ y y1) (- x2 x1) (- y2 y1) (cdr selected))
+                                (fill-rectangle canvas (+ x text-x -2) (+ y text-y) (+ text-width 4) +w-row+ (cdr selected))))
+                          (when state-x (w-paint-state-image control canvas (+ x state-x) (+ y state-y) state))
+                          (when (and image-x (>= image 0) (/= list-handle 0))
+                            (w-image-list-paint canvas list-handle image (+ x image-x) (+ y image-y)
+                                                :style (if (and selected? focus?) 5 1)))
+                          (w-draw-label canvas (+ x text-x) (+ y text-y) (+ x text-limit) shown nil fore back)
+                          (dolist (s subitems)
+                            (destructuring-bind (left column subtext) s
+                              (let ((on? (and selected? full-row?)))
+                                (w-draw-label canvas (+ x left 2) (+ y y1) (min (+ x x2) (+ x left (second column) -2))
+                                              subtext nil (if on? (car selected) ink) (if on? (cdr selected) paper)))))
+                          (when (and focus? (logtest state 1))
+                            (if full-row?
+                                (w-draw-box canvas (+ x x1) (+ y y1) (- x2 x1) (- y2 y1) (w-color 128 128 128))
+                                (w-draw-box canvas (+ x text-x -2) (+ y text-y) (+ text-width 4) +w-row+ (w-color 128 128 128)))))))))))))
+      (when (and dc (logtest answer #x10))                                            ; CDRF_NOTIFYPOSTPAINT
+        (w-custom-draw control #x10002 dc rect k item-state (w-lvitem/param item) colors)))))
+
+(defun w-tvitem-label (item)
+  "ITEM's text as last known: a callback's last answer, else \"\"."
+  (let ((text (w-tvitem/text item))) (if (stringp text) text (or (w-tvitem/shown item) ""))))
+
+(defun w-paint-tvitem (control canvas x y item row ink field focus? dc notify)
+  "Draw ITEM of the tree view CONTROL in ROW from the top in sight, the control's corner X, Y of CANVAS: its lines,
+button, state image, image and text; NM_CUSTOMDRAW's item stages when NOTIFY asks for them."
+  (let* ((tree (w-tree-of control)) (ry (+ y 2 (* row +w-row+))) (level (w-tree-level control item))
+         (selected (w-selection-colors control focus?))
+         (on? (and selected (eq item (w-tree/selection tree))))
+         (gray (w-color 128 128 128)) (black (w-color 0 0 0)) (white (w-color 255 255 255))
+         (item-state (logior (if (eq item (w-tree/selection tree)) 1 0) (if (and focus? (eq item (w-tree/selection tree))) #x10 0)))
+         (rect (list 0 (- ry y) (w-control/width control) (+ (- ry y) +w-row+)))
+         (colors (cons (w-pixel-colorref ink) (w-pixel-colorref field))))
+    (multiple-value-bind (answer text-color back-color)
+        (if (and dc (logtest notify #x20))
+            (w-custom-draw control #x10001 dc rect (w-tvitem/handle item) item-state (w-tvitem/param item) colors
+                           (w-tvitem-depth item))
+            (values 0 (car colors) (cdr colors)))
+      (unless (logtest answer 4)
+        (multiple-value-bind (text image) (w-tvitem-shown control item (eq item (w-tree/selection tree)))
+          (multiple-value-bind (state-x image-x text-x) (w-tree-parts control item)
+            (let* ((ink (if (and (/= text-color (car colors)) (/= text-color #xFF000000)) (w-colorref-pixel text-color) ink))
+                   (paper (if (and (/= back-color (cdr colors)) (/= back-color #xFF000000)) (w-colorref-pixel back-color) field))
+                   (list-handle (aref (w-tree/images tree) 0)))
+              (w-each-piece
+               (lambda ()
+                 (when (and (w-style? control 2) (plusp level))                    ; TVS_HASLINES
+                   (w-tree-lines canvas x ry control item level gray))
+                 (when (and (w-style? control 1) (w-tvitem-button? item) (plusp level))      ; TVS_HASBUTTONS
+                   (let ((bx (+ x 2 (* 16 (1- level)) 3)) (by (+ ry 3)))
+                     (fill-rectangle canvas bx by 9 9 white)
+                     (w-draw-box canvas bx by 9 9 gray)
+                     (fill-rectangle canvas (+ bx 2) (+ by 4) 5 1 black)
+                     (unless (w-tvitem-expanded? item) (fill-rectangle canvas (+ bx 4) (+ by 2) 1 5 black))))
+                 (when state-x (w-paint-state-image control canvas (+ x state-x) ry (w-tvitem/state item)))
+                 (when (and image-x (>= image 0) (/= list-handle 0))
+                   (w-image-list-paint canvas list-handle image (+ x image-x) ry :style (if (and on? focus?) 5 1)))
+                 (let ((fore (if on? (car selected) ink)) (back (if on? (cdr selected) paper)))
+                   (when (or on? (/= paper field))
+                     (fill-rectangle canvas (+ x text-x -2) ry (+ 4 (* 8 (length text))) +w-row+ back))
+                   (w-draw-label canvas (+ x text-x) ry (+ x (w-control/width control) -2) text nil fore back))))))))
+      (when (and dc (logtest answer #x10))
+        (w-custom-draw control #x10002 dc rect (w-tvitem/handle item) item-state (w-tvitem/param item) colors
+                       (w-tvitem-depth item))))))
+
+;;; ---- D160: the program draws, on the paint path
+(defun w-common-calls-program? (control)
+  "Whether drawing CONTROL calls the program (D160), and so happens on the paint path only: list and tree views
+(NM_CUSTOMDRAW, texts and images asked for, owner drawing) and tab controls their owners draw."
+  (case (w-control/kind control)
+    ((:listview :treeview) t)
+    (:tab (w-style? control #x2000))
+    (t nil)))
+
+(defun w-each-piece (thunk)
+  "Call THUNK once for each rectangle of *W-PIECES*, *CANVAS-CLIP* bound to it; once as things are when there are
+none."
+  (if *w-pieces*
+      (dolist (piece *w-pieces*) (let ((*canvas-clip* piece)) (funcall thunk)))
+      (funcall thunk)))
+
+(defun w-send-target (target message wparam lparam)
+  "Send MESSAGE to TARGET, a control (its procedure) or a window; the answer."
+  (if (w-control? target) (w-send-control target message wparam lparam) (w-send target message wparam lparam)))
+
+(defun w-control-dc (control)
+  "A new DC handle for the program to draw on CONTROL with (owner and custom drawing): its origin CONTROL's corner,
+bounded by what CONTROL may draw on (*W-PIECES*).  W-FORGET-DC gives it up."
+  (let ((dc (make-w-dc (w-dialog/window (w-control/dialog control)) 0)))
+    (multiple-value-bind (x y) (w-control-rect control)
+      (setf (w-dc/shift dc) (cons x y)
+            (w-dc/bounds dc) (or *w-pieces* (w-control-pieces control))))
+    (w-new-handle dc)))
+
+(defun w-forget-dc (handle)
+  "Give up the DC HANDLE that W-CONTROL-DC made."
+  (remhash handle (w-gui/handles (current-w-gui))))
+
+(defun w-draw-item (control type k state rect data)
+  "Have CONTROL's parent draw item K of CONTROL (WM_DRAWITEM): a DRAWITEMSTRUCT of TYPE (ODT_LISTVIEW 102, ODT_TAB
+101), ODA_DRAWENTIRE, the ODS_ STATE, RECT in CONTROL's pixels and DATA, with a DC on CONTROL."
+  (let ((block (w-allocate 64 t)) (dc (w-control-dc control)))
+    (unwind-protect
+         (unless (zerop block)
+           (w-put-u32 block type)
+           (w-put-u32 (+ block 4) (w-control/id control))
+           (w-put-u32 (+ block 8) (ldb (byte 32 0) k))
+           (w-put-u32 (+ block 12) 1)
+           (w-put-u32 (+ block 16) state)
+           (w-put-u64 (+ block 24) (w-control/handle control))
+           (w-put-u64 (+ block 32) dc)
+           (w-put-rect (+ block 40) rect)
+           (w-put-u64 (+ block 56) data)
+           (w-send-target (w-notify-target control) #x2B (w-control/id control) block))
+      (unless (zerop block) (w-free block))
+      (w-forget-dc dc))))
+
+(defun w-custom-draw (control stage dc rect spec state param colors &optional (extra 0))
+  "Send CONTROL's parent NM_CUSTOMDRAW at STAGE (CDDS_PREPAINT 1, POSTPAINT 2, ITEMPREPAINT #x10001, ITEMPOSTPAINT
+#x10002) with the DC handle DC, RECT in CONTROL's pixels, the item SPEC, its CDIS_ STATE and PARAM, the text and
+background COLORREFs COLORS, (text . background), and EXTRA (a list view's subitem, a tree view's level); the
+answer's CDRF_ bits and the text and background colors it left."
+  (let ((text (car colors)) (back (cdr colors)))
+    (values (ldb (byte 32 0)
+                 (w-control-notify control -12 (if (eq (w-control/kind control) :treeview) 96 136)
+                                   (lambda (block)
+                                     (w-put-u32 (+ block 24) stage)
+                                     (w-put-u64 (+ block 32) dc)
+                                     (w-put-rect (+ block 40) rect)
+                                     (w-put-u64 (+ block 56) spec)
+                                     (w-put-u32 (+ block 64) state)
+                                     (w-put-u64 (+ block 72) param)
+                                     (w-put-u32 (+ block 80) text)
+                                     (w-put-u32 (+ block 84) back)
+                                     (w-put-u32 (+ block 88) extra))
+                                   (w-notify-target control) (w-control/id control)
+                                   (lambda (block) (setq text (w-u32 (+ block 80)) back (w-u32 (+ block 84))))))
+            text back)))
+
+;;; ---- D160: list views' views, images and checkboxes
+
+(defun w-listview-view (control)
+  "The view CONTROL shows: :ICON, :REPORT, :SMALL (LVS_SMALLICON) or :LIST."
+  (case (or (w-listview/view (w-listview-of control)) (logand (w-control/style control) 3))
+    (0 :icon) (1 :report) (2 :small) (t :list)))
+
+(defun w-listview-cell (control)
+  "The width and height of an item's cell in CONTROL's view."
+  (case (w-listview-view control)
+    (:icon (values 76 60))
+    (:small (values 112 +w-row+))
+    (:list (values (w-listview/list-width (w-listview-of control)) +w-row+))
+    (t (values (max 1 (- (w-control/width control) 4)) +w-row+))))
+
+(defun w-listview-grid (control)
+  "The cells across and the rows of cells down that CONTROL shows."
+  (multiple-value-bind (cell-width cell-height) (w-listview-cell control)
+    (values (max 1 (floor (- (w-control/width control) 4) cell-width))
+            (max 1 (floor (- (w-control/height control) (w-listview-rows-top control) 2) cell-height)))))
+
+(defun w-listview-first (control)
+  "The first item CONTROL shows: its top, an item, in report and list view; its top row's first in the icon views."
+  (let ((top (w-listview/top (w-listview-of control))))
+    (if (member (w-listview-view control) '(:icon :small)) (* top (w-listview-grid control)) top)))
+
+(defun w-listview-page (control)
+  "How many items CONTROL shows at once."
+  (multiple-value-bind (across down) (w-listview-grid control)
+    (if (eq (w-listview-view control) :report) down (* across down))))
+
+(defun w-listview-item-rect (control k)
+  "Item K's cell in CONTROL's pixels, (x1 y1 x2 y2), or NIL when it is not in sight: report view a row, list view
+down the columns, the icon views across the rows."
+  (multiple-value-bind (cell-width cell-height) (w-listview-cell control)
+    (multiple-value-bind (across down) (w-listview-grid control)
+      (let ((j (- k (w-listview-first control))) (top (w-listview-rows-top control)))
+        (when (< -1 j (w-listview-page control))
+          (multiple-value-bind (column row)
+              (case (w-listview-view control)
+                (:report (values 0 j))
+                (:list (floor j down))
+                (t (multiple-value-bind (r c) (floor j across) (values c r))))
+            (let ((x1 (+ 2 (* column cell-width))) (y1 (+ top (* row cell-height))))
+              (list x1 y1 (+ x1 cell-width) (+ y1 cell-height)))))))))
+
+(defun w-listview-indices (control)
+  "The indices of CONTROL's items, in order; an LVS_OWNERDATA list's those it has made."
+  (if (w-style? control #x1000)
+      (sort (let ((ks '())) (maphash (lambda (k item) (declare (ignore item)) (push k ks)) (w-listview/virtual (w-listview-of control))) ks)
+            #'<)
+      (loop for k below (w-listview-count control) collect k)))
+
+(defun w-listview-selected (control)
+  "The indices of CONTROL's selected items."
+  (remove-if-not (lambda (k) (logtest (w-lvitem/state (w-listview-item control k)) 2)) (w-listview-indices control)))
+
+(defun w-listview-checkboxes? (control)
+  "Whether CONTROL's items have checkboxes (LVS_EX_CHECKBOXES)."
+  (logtest (w-listview/extended (w-listview-of control)) 4))
+
+(defun w-image-list-width (handle &optional (default 16))
+  "The width of the images of the image list HANDLE, or DEFAULT."
+  (let ((list (w-image-list-of handle))) (if list (w-image-list/width list) default)))
+
+(defun w-listview-parts (control k)
+  "Where the parts of item K go in CONTROL's pixels: the state image's x and y (NIL: none), the image's x and y
+(NIL: none), the text's x and y, and the right end the text is cut at."
+  (let* ((view (w-listview-of control)) (lists (w-listview/images view))
+         (state? (or (/= (aref lists 2) 0) (w-listview-checkboxes? control))))
+    (destructuring-bind (x1 y1 x2 y2) (or (w-listview-item-rect control k) (list 0 0 0 0))
+      (declare (ignore y2))
+      (if (eq (w-listview-view control) :icon)
+          (let* ((size (w-image-list-width (aref lists 0) 32))
+                 (image-x (+ x1 (floor (- (- x2 x1) size) 2)))
+                 (text (w-lvitem-text (w-listview-item control k) 0))
+                 (text-width (min (* 8 (length text)) (- x2 x1 4))))
+            (values (and state? (- image-x 16)) (+ y1 2 size -16) image-x (+ y1 2)
+                    (+ x1 (floor (- (- x2 x1) text-width) 2)) (+ y1 4 size) (- x2 2)))
+          (let* ((x (+ x1 2))
+                 (state-x (when state? (prog1 x (incf x 18))))
+                 (image-x (when (/= (aref lists 1) 0) (prog1 x (incf x (+ 2 (w-image-list-width (aref lists 1))))))))
+            (values state-x y1 image-x y1 (+ x 2) y1
+                    (if (eq (w-listview-view control) :report)
+                        (let ((columns (w-listview/columns view)))
+                          (if (plusp (length columns)) (min (- x2 2) (+ 2 (second (aref columns 0)) -2)) (- x2 2)))
+                        (- x2 2))))))))
+
+(defun w-listview-part (control k px py)
+  "The part of item K of CONTROL at PX, PY: :STATE, :IMAGE or :LABEL."
+  (multiple-value-bind (state-x state-y image-x image-y text-x) (w-listview-parts control k)
+    (declare (ignore image-y))
+    (cond ((and state-x (<= state-x px) (< px (+ state-x 16)) (<= state-y py) (< py (+ state-y 16))) :state)
+          ((and image-x (<= image-x px) (< px (- text-x 2))) :image)
+          (t :label))))
+
+(defun w-paint-state-image (control canvas x y state)
+  "Draw the state image of the item STATE (its bits 12-15; 0: none) of CONTROL at X, Y: from its state image list,
+else a checkbox's (1 unchecked, 2 checked)."
+  (let* ((index (ldb (byte 4 12) state))
+         (handle (if (eq (w-control/kind control) :treeview)
+                     (aref (w-tree/images (w-tree-of control)) 2)
+                     (aref (w-listview/images (w-listview-of control)) 2))))
+    (cond ((zerop index))
+          ((/= handle 0) (w-image-list-paint canvas handle (1- index) x y))
+          ((<= index 2) (w-draw-checkbox canvas (+ x 1) (+ y 1) (= index 2))))))
+
+(defun w-draw-checkbox (canvas x y checked?)
+  "Draw a 13 by 13 checkbox at X, Y of CANVAS, CHECKED? or not."
+  (let ((black (w-color 0 0 0)))
+    (fill-rectangle canvas x y 13 13 (w-color 255 255 255))
+    (w-draw-box canvas x y 13 13 (w-color 128 128 128))
+    (when checked?
+      (dolist (p '((3 5) (4 6) (5 7) (6 6) (7 5) (8 4) (9 3)))
+        (fill-rectangle canvas (+ x (first p)) (+ y (second p)) 1 3 black)))))
+
+(defun w-listview-toggle-check (control k)
+  "Check or uncheck item K's checkbox, telling CONTROL's parent (LVN_ITEMCHANGING, LVN_ITEMCHANGED)."
+  (let ((state (w-lvitem/state (w-listview-item control k))))
+    (w-listview-set-state control k (if (= (ldb (byte 4 12) state) 2) #x1000 #x2000) #xF000)))
+
+(defun w-listview-dispinfo (control k subitem want-text? want-image? param)
+  "Ask CONTROL's parent for item K's text in the column SUBITEM (WANT-TEXT?) and image (WANT-IMAGE?) by
+LVN_GETDISPINFO, on the paint path; the text and the image."
+  (let* ((wide? (w-control/wide control)) (size 260)
+         (buffer (if want-text? (w-allocate (* 2 size) t) 0)) (text "") (image -2))
+    (unwind-protect
+         (w-control-notify control (if wide? -177 -150) 112
+                           (lambda (block)
+                             (w-put-u32 (+ block 24) (logior (if want-text? 1 0) (if want-image? 2 0)))
+                             (w-put-u32 (+ block 28) k)
+                             (w-put-u32 (+ block 32) subitem)
+                             (w-put-u64 (+ block 48) buffer)
+                             (w-put-u32 (+ block 56) (if want-text? size 0))
+                             (w-put-u64 (+ block 64) param))
+                           (w-notify-target control) (w-control/id control)
+                           (lambda (block)
+                             (when want-text?
+                               (let ((pointer (w-u64 (+ block 48))))
+                                 (setq text (if (or (zerop pointer) (= pointer #xFFFFFFFFFFFFFFFF)) "" (w-text-at pointer wide?)))))
+                             (when want-image? (setq image (w-s32 (w-u32 (+ block 60)))))))
+      (unless (zerop buffer) (w-free buffer)))
+    (values text image)))
+
+(defun w-lvitem-shown (control k item subitem)
+  "Item K's (ITEM's) text in the column SUBITEM and its image as they show: asked of the program on the paint path
+when they are callbacks (or the list's items are, LVS_OWNERDATA), else the last answers."
+  (let* ((virtual? (w-style? control #x1000))
+         (text (cond (virtual? :callback)
+                     ((zerop subitem) (w-lvitem/text item))
+                     (t (or (cdr (assoc subitem (w-lvitem/subitems item))) ""))))
+         (image (w-lvitem/image item))
+         (want-text? (eq text :callback))
+         (want-image? (and (zerop subitem) (eql image -1)
+                           (or (/= (aref (w-listview/images (w-listview-of control)) 0) 0)
+                               (/= (aref (w-listview/images (w-listview-of control)) 1) 0)))))
+    (if (and *w-painting* (or want-text? want-image?))
+        (multiple-value-bind (answer answer-image) (w-listview-dispinfo control k subitem want-text? want-image? (w-lvitem/param item))
+          (when (and want-text? (zerop subitem)) (setf (w-lvitem/shown item) answer))
+          (values (if want-text? answer text) (if want-image? answer-image image)))
+        (values (if (stringp text) text (if (zerop subitem) (or (w-lvitem/shown item) "") "")) (if (eql image -1) -2 image)))))
+
+(defun w-listview-cancel-pending (control)
+  "Forget the item a click was to edit."
+  (setf (w-listview/pending (w-listview-of control)) nil)
+  (w-control-kill-timer control 7))
+
+(defun w-listview-edit-timer (control)
+  "Half a second after a click on the focused item: its label is edited, unless something else happened."
+  (let ((k (w-listview/pending (w-listview-of control))))
+    (w-listview-cancel-pending control)
+    (when (and k (w-listview-item control k) (logtest (w-lvitem/state (w-listview-item control k)) 1))
+      (w-label-edit-begin control k))))
+
+;;; ---- D160: tree views' parts, lines, checkboxes and callbacks
+(defun w-tree-parts (control item)
+  "Where the parts of ITEM go across CONTROL's pixels: the state image's x (NIL: none), the image's x (NIL: none)
+and the text's x."
+  (let* ((lists (w-tree/images (w-tree-of control)))
+         (x (+ 2 (* 16 (w-tree-level control item))))
+         (state-x (when (or (/= (aref lists 2) 0) (w-style? control #x100)) (prog1 x (incf x 16))))
+         (image-x (when (/= (aref lists 0) 0) (prog1 x (incf x (+ 2 (w-image-list-width (aref lists 0))))))))
+    (values state-x image-x (+ x 2))))
+
+(defun w-tree-lines (canvas x y control item level color)
+  "Draw ITEM's dotted lines of the tree view CONTROL, whose corner is X, in its row at Y: to its parent and
+siblings, and on through the row for each ancestor that has a sibling below."
+  (flet ((center (column) (+ x 2 (* 16 column) 7))
+         (dots-down (cx from to) (do ((py from (1+ py))) ((>= py to)) (when (evenp (+ cx py)) (fill-rectangle canvas cx py 1 1 color))))
+         (next-sibling? (i) (rest (member i (w-tvitem-siblings control i)))))
+    (let ((cx (center (1- level))) (middle (+ y 8)))
+      (do ((px cx (1+ px))) ((>= px (+ cx 9))) (when (evenp (+ px middle)) (fill-rectangle canvas px middle 1 1 color)))
+      (dots-down cx (if (or (w-tvitem/parent item) (not (eq item (first (w-tree/roots (w-tree-of control)))))) y middle) middle)
+      (when (next-sibling? item) (dots-down cx middle (+ y +w-row+)))
+      (let up ((ancestor (w-tvitem/parent item)) (column (- level 2)))
+        (when (and ancestor (>= column 0))
+          (when (next-sibling? ancestor) (dots-down (center column) y (+ y +w-row+)))
+          (up (w-tvitem/parent ancestor) (1- column)))))))
+
+(defun w-tree-toggle-check (control item)
+  "Check or uncheck ITEM's checkbox (TVS_CHECKBOXES)."
+  (let ((state (w-tvitem/state item)))
+    (setf (w-tvitem/state item) (logior (logandc2 state #xF000) (if (= (ldb (byte 4 12) state) 2) #x1000 #x2000)))
+    (w-redraw-control control)))
+
+(defun w-tree-dispinfo (control item want-text? want-image?)
+  "Ask CONTROL's parent for ITEM's text (WANT-TEXT?) and images (WANT-IMAGE?) by TVN_GETDISPINFO, on the paint path;
+the text, the image and the selected image."
+  (let* ((wide? (w-control/wide control)) (size 260)
+         (buffer (if want-text? (w-allocate (* 2 size) t) 0)) (text "") (image -2) (selected -2))
+    (unwind-protect
+         (w-control-notify control (if wide? -452 -403) 80
+                           (lambda (block)
+                             (w-put-u32 (+ block 24) (logior (if want-text? 1 0) (if want-image? #x22 0)))
+                             (w-put-u64 (+ block 32) (w-tvitem/handle item))
+                             (w-put-u32 (+ block 40) (w-tvitem/state item))
+                             (w-put-u64 (+ block 48) buffer)
+                             (w-put-u32 (+ block 56) (if want-text? size 0))
+                             (w-put-u64 (+ block 72) (w-tvitem/param item)))
+                           (w-notify-target control) (w-control/id control)
+                           (lambda (block)
+                             (when want-text?
+                               (let ((pointer (w-u64 (+ block 48))))
+                                 (setq text (if (or (zerop pointer) (= pointer #xFFFFFFFFFFFFFFFF)) "" (w-text-at pointer wide?)))))
+                             (when want-image?
+                               (setq image (w-s32 (w-u32 (+ block 60))) selected (w-s32 (w-u32 (+ block 64)))))))
+      (unless (zerop buffer) (w-free buffer)))
+    (values text image selected)))
+
+(defun w-tvitem-shown (control item selected?)
+  "ITEM's text and its image (the selected one when SELECTED?) as they show: asked of the program on the paint path
+when they are callbacks, else the last answers."
+  (let* ((text (w-tvitem/text item))
+         (image (if selected? (w-tvitem/selected-image item) (w-tvitem/image item)))
+         (want-text? (eq text :callback))
+         (want-image? (and (eql image -1) (/= (aref (w-tree/images (w-tree-of control)) 0) 0))))
+    (if (and *w-painting* (or want-text? want-image?))
+        (multiple-value-bind (answer plain chosen) (w-tree-dispinfo control item want-text? want-image?)
+          (when want-text? (setf (w-tvitem/shown item) answer))
+          (values (if want-text? answer text) (if want-image? (if selected? chosen plain) image)))
+        (values (w-tvitem-label item) (if (eql image -1) -2 image)))))
+
+(defun w-tree-cancel-pending (control)
+  "Forget the item a click was to edit."
+  (setf (w-tree/pending (w-tree-of control)) nil)
+  (w-control-kill-timer control 7))
+
+(defun w-tree-edit-timer (control)
+  "Half a second after a click on the selected item: its label is edited, unless something else happened."
+  (let ((item (w-tree/pending (w-tree-of control))))
+    (w-tree-cancel-pending control)
+    (when (and item (eq item (w-tree/selection (w-tree-of control))))
+      (w-label-edit-begin control item))))
+
+;;; ---- D160: label editing
+(defun w-label-edit-owner (control)
+  "The list or tree view whose label CONTROL, an EDIT control, edits, or NIL."
+  (let ((extra (w-control/extra control))) (and (consp extra) (eq (first extra) :label-edit) (second extra))))
+
+(defun w-label-edit-of (control)
+  "The EDIT control editing a label of the list or tree view CONTROL, or NIL."
+  (case (w-control/kind control)
+    (:listview (w-listview/edit (w-listview-of control)))
+    (:treeview (w-tree/edit (w-tree-of control)))
+    (t nil)))
+
+(defun w-label-notify (control item code text)
+  "Send CONTROL's parent the label notification CODE for ITEM (a list view's index, a tree view's W-TVITEM): an
+NMLVDISPINFO or NMTVDISPINFO with TEXT (NIL: pszText NULL); the answer."
+  (let* ((wide? (w-control/wide control)) (tree? (eq (w-control/kind control) :treeview))
+         (buffer (if text (w-allocate (* 2 (1+ (length text))) t) 0)))
+    (unless (zerop buffer) (w-control-text-out text buffer (1+ (length text)) wide?))
+    (unwind-protect
+         (w-control-notify control code (if tree? 80 112)
+                           (lambda (block)
+                             (if tree?
+                                 (progn (w-put-u32 (+ block 24) #x1D)                 ; TVIF_TEXT TVIF_PARAM TVIF_STATE TVIF_HANDLE
+                                        (w-put-u64 (+ block 32) (w-tvitem/handle item))
+                                        (w-put-u32 (+ block 40) (w-tvitem/state item))
+                                        (w-put-u64 (+ block 48) buffer)
+                                        (w-put-u32 (+ block 56) (if text (1+ (length text)) 0))
+                                        (w-put-u64 (+ block 72) (w-tvitem/param item)))
+                                 (progn (w-put-u32 (+ block 24) #xD)                  ; LVIF_TEXT LVIF_PARAM LVIF_STATE
+                                        (w-put-u32 (+ block 28) item)
+                                        (w-put-u32 (+ block 36) (w-lvitem/state (w-listview-item control item)))
+                                        (w-put-u64 (+ block 48) buffer)
+                                        (w-put-u32 (+ block 56) (if text (1+ (length text)) 0))
+                                        (w-put-u64 (+ block 64) (w-lvitem/param (w-listview-item control item)))))))
+      (unless (zerop buffer) (w-free buffer)))))
+
+(defun w-label-edit-rect (control item)
+  "Where the EDIT control for ITEM's label goes, x, y and width in CONTROL's pixels."
+  (if (eq (w-control/kind control) :treeview)
+      (let* ((row (- (position item (w-tree-visible control)) (w-tree/top (w-tree-of control))))
+             (text-x (nth-value 2 (w-tree-parts control item))))
+        (list (- text-x 3) (+ 2 (* row +w-row+) -2)
+              (max 16 (min (- (w-control/width control) text-x 2) (max 64 (+ 24 (* 8 (length (w-tvitem-label item)))))))))
+      (multiple-value-bind (state-x state-y image-x image-y text-x text-y limit) (w-listview-parts control item)
+        (declare (ignore state-x state-y image-x image-y))
+        (let ((width (max 48 (+ 24 (* 8 (length (w-lvitem-text (w-listview-item control item) 0)))))))
+          (if (eq (w-listview-view control) :icon)
+              (destructuring-bind (x1 y1 x2 y2) (w-listview-item-rect control item)
+                (declare (ignore y1 y2))
+                (list x1 (- text-y 2) (- x2 x1)))
+              (list (- text-x 3) (- text-y 2) (max 16 (min width (- limit text-x -6) (- (w-control/width control) text-x 2)))))))))
+
+(defun w-label-edit-begin (control item)
+  "Edit the label of ITEM (a list view's index, a tree view's W-TVITEM) of CONTROL: LVN_BEGINLABELEDIT or
+TVN_BEGINLABELEDIT first, a true answer refusing; then an EDIT control over the label inside CONTROL, holding its
+text all selected, with the focus.  Its handle, or 0."
+  (w-label-edit-end control nil t)
+  (let* ((tree? (eq (w-control/kind control) :treeview)) (wide? (w-control/wide control))
+         (text (if tree? (w-tvitem-label item) (w-lvitem-text (w-listview-item control item) 0))))
+    (if (or (and tree? (null (position item (w-tree-visible control))))
+            (/= (w-label-notify control item (if tree? (if wide? -459 -410) (if wide? -175 -105)) text) 0))
+        0
+        (progn
+          (if tree? (w-tree-ensure-visible control item) (w-listview-ensure-visible control item))
+          (w-redraw-control control)
+          (destructuring-bind (x y width) (w-label-edit-rect control item)
+            (let* ((handle (w-create-control "EDIT" text #x50800080 x y width (+ +w-row+ 4) (w-control/handle control) 0 wide?))
+                   (edit (and (/= handle 0) (w-control-of handle))))
+              (if (null edit)
+                  0
+                  (progn
+                    (setf (w-control/extra edit) (list :label-edit control item))
+                    (if tree? (setf (w-tree/edit (w-tree-of control)) edit) (setf (w-listview/edit (w-listview-of control)) edit))
+                    (w-give-focus edit)
+                    (w-send-control edit #xB1 0 #xFFFFFFFFFFFFFFFF)               ; EM_SETSEL: all of it
+                    handle))))))))
+
+(defun w-label-edit-end (control commit? refocus?)
+  "End editing CONTROL's label, if one is being edited: LVN_ENDLABELEDIT or TVN_ENDLABELEDIT with the new text
+(COMMIT?) or none, a true answer taking the text; the EDIT control goes, and the focus comes back to CONTROL when
+REFOCUS? (Enter, Escape; not when the edit lost it).  Whether one was."
+  (let ((edit (w-label-edit-of control)))
+    (when edit
+      (let* ((tree? (eq (w-control/kind control) :treeview)) (wide? (w-control/wide control))
+             (item (third (w-control/extra edit)))
+             (text (and commit? (w-control/text edit))))
+        (if tree? (setf (w-tree/edit (w-tree-of control)) nil) (setf (w-listview/edit (w-listview-of control)) nil))
+        (let ((answer (w-label-notify control item (if tree? (if wide? -460 -411) (if wide? -176 -106)) text)))
+          (when (and text (/= answer 0))
+            (if tree?
+                (when (stringp (w-tvitem/text item)) (setf (w-tvitem/text item) text))
+                (let ((it (w-listview-item control item)))
+                  (when (and it (stringp (w-lvitem/text it))) (w-lvitem-set-text it 0 text))))))
+        (when refocus? (w-give-focus control))
+        (w-destroy-control edit)
+        (w-redraw-control control)
+        t))))
+
+(defun w-label-edit-message (edit message wparam)
+  "MESSAGE to EDIT, which edits a label: Enter takes the text, Escape drops it, losing the focus takes it, and the
+characters Enter, Escape and Tab do nothing more; its answer, or NIL for the EDIT control's own way."
+  (let ((owner (w-label-edit-owner edit)))
+    (when (and owner (eq edit (w-label-edit-of owner)))
+      (case message
+        (#x100 (case (ldb (byte 16 0) wparam)                                     ; WM_KEYDOWN
+                 (13 (w-label-edit-end owner t t) 0)
+                 (27 (w-label-edit-end owner nil t) 0)
+                 (t nil)))
+        (#x102 (if (member (ldb (byte 16 0) wparam) '(9 10 13 27)) 0 nil))         ; WM_CHAR
+        (#x87 #x8D)                                                                ; WM_GETDLGCODE: every key, characters
+        (#x8 (w-label-edit-end owner t nil) 0)                                     ; WM_KILLFOCUS
+        (t nil)))))
+
+;;; ---- D160: control timers, KillTimer
+(defun w-control-set-timer (control id milliseconds)
+  "Start (or restart) CONTROL's timer ID: WM_TIMER to it every MILLISECONDS."
+  (let ((gui (current-w-gui)) (handle (w-control/handle control)))
+    (setf (w-gui/timers gui)
+          (append (remove-if (lambda (timer) (and (eql (first timer) handle) (eql (second timer) id))) (w-gui/timers gui))
+                  (list (list handle id milliseconds 0
+                              (+ (get-internal-real-time) (floor (* milliseconds internal-time-units-per-second) 1000))))))))
+
+(defun w-control-kill-timer (control id)
+  "Stop CONTROL's timer ID (NIL: all of them)."
+  (let ((gui (current-w-gui)) (handle (w-control/handle control)))
+    (setf (w-gui/timers gui)
+          (remove-if (lambda (timer) (and (eql (first timer) handle) (or (null id) (eql (second timer) id)))) (w-gui/timers gui)))))
+
+(define-win32 w-kill-timer ("user32.dll" "KillTimer") (hwnd id)
+  "Stop the timer ID of HWND (or the timer SetTimer gave ID for 0); whether there was one."
+  (let* ((gui (current-w-gui)) (old (w-gui/timers gui)))
+    (setf (w-gui/timers gui) (remove-if (lambda (timer) (and (eql (first timer) hwnd) (eql (second timer) id))) old))
+    (if (= (length old) (length (w-gui/timers gui))) 0 1)))
+
+;;; ---- D160: tooltips' delays, lines, titles and balloons
+(defun w-tips-cancel (control)
+  "Forget the tool waiting for its tip."
+  (setf (w-tips/pending (w-tips-of control)) nil)
+  (w-control-kill-timer control 1))
+
+(defun w-tips-timer (control id)
+  "CONTROL's timer ID fired: 1, the initial (or reshow) delay is over and the waiting tool's tip shows; 2, the tip
+showing has been up its autopop delay and goes."
+  (let ((tips (w-tips-of control)))
+    (case id
+      (1 (let ((pending (w-tips/pending tips)))
+           (w-tips-cancel control)
+           (when (and pending (w-tips/active tips) (member (first pending) (w-tips/tools tips)))
+             (apply #'w-tip-show control pending))))
+      (2 (w-control-kill-timer control 2)
+         (let ((shown (w-tips/shown tips)))
+           (when (and shown (not (logtest (w-tool/flags shown) #x20))) (w-tip-hide control t)))))))
+
+(defun w-tip-lines (text max-width)
+  "TEXT's lines in a tip: one line, line breaks left out, when MAX-WIDTH is negative; else broken at its line
+breaks and between words to MAX-WIDTH pixels (8 a character)."
+  (let ((text (remove #\Return text)))
+    (if (< max-width 0)
+        (list (substitute #\Space #\Newline text))
+        (let ((columns (max 1 (floor (- max-width 8) 8))))
+          (mapcan (lambda (paragraph)
+                    (let ((lines '()) (line ""))
+                      (dolist (word (split-sequence-of #\Space paragraph))
+                        (let ((candidate (if (string= line "") word (concatenate 'string line " " word))))
+                          (if (and (> (length candidate) columns) (string/= line ""))
+                              (progn (push line lines) (setq line word))
+                              (setq line candidate))))
+                      (reverse (cons line lines))))
+                  (split-sequence-of #\Newline text))))))
+
+(defun w-tip-icon (icon)
+  "The 16 by 16 W-ICON of a tip's title icon ICON: TTI_INFO 1, TTI_WARNING 2, TTI_ERROR 3, or an icon's handle;
+NIL for none."
+  (case icon
+    (0 nil)
+    (1 (w-stock-icon 32516 16)) (2 (w-stock-icon 32515 16)) (3 (w-stock-icon 32513 16))
+    (t (let ((object (w-object icon))) (and (w-icon? object) (w-icon-sized object 16 16))))))
+
+(defun w-tip-paint (control)
+  "Draw the tip of the tooltip CONTROL that shows: a box, a balloon under TTS_BALLOON (rounded, its stem up to the
+point it is for), its title in bold with its icon, its lines."
+  (let* ((tips (w-tips-of control)) (canvas (w-screen))
+         (paper (w-color 255 255 225)) (black (w-color 0 0 0))
+         (balloon? (w-style? control #x40)) (title (w-tips/title tips)) (pad (if balloon? 8 4)))
+    (destructuring-bind (left top right bottom) (w-tips/rect tips)
+      (let ((body-top (if balloon? (+ top 10) top)) (width (- right left)))
+        (if balloon?
+            (progn
+              ;; the stem, from the top edge up to the point
+              (dotimes (k 10)
+                (fill-rectangle canvas (+ left 16) (- body-top k 1) (max 1 (- 10 k)) 1 paper)
+                (fill-rectangle canvas (+ left 16) (- body-top k 1) 1 1 black)
+                (fill-rectangle canvas (+ left 16 (max 1 (- 10 k)) -1) (- body-top k 1) 1 1 black))
+              ;; the body, its corners cut
+              (fill-rectangle canvas (+ left 3) body-top (- width 6) 1 black)
+              (fill-rectangle canvas (+ left 3) (1- bottom) (- width 6) 1 black)
+              (fill-rectangle canvas left (+ body-top 3) 1 (- bottom body-top 6) black)
+              (fill-rectangle canvas (1- right) (+ body-top 3) 1 (- bottom body-top 6) black)
+              (fill-rectangle canvas (+ left 1) (+ body-top 1) (- width 2) (- bottom body-top 2) paper)
+              (dolist (corner (list (list (+ left 1) (+ body-top 1)) (list (- right 3) (+ body-top 1))
+                                    (list (+ left 1) (- bottom 3)) (list (- right 3) (- bottom 3))))
+                (destructuring-bind (cx cy) corner
+                  (fill-rectangle canvas cx cy 2 2 black)))
+              (fill-rectangle canvas (+ left 17) body-top 8 1 paper))
+            (progn
+              (fill-rectangle canvas left top width (- bottom top) paper)
+              (w-draw-box canvas left top width (- bottom top) black)))
+        (let ((y (+ body-top 2)))
+          (when (plusp (length title))
+            (let ((icon (w-tip-icon (w-tips/icon tips))) (x (+ left pad)))
+              (when icon
+                (blend-image canvas x (+ y 1) 16 16 (w-octet-vector (w-icon/pixels icon)) (w-octet-vector (w-icon/alpha icon)))
+                (incf x 20))
+              (draw-string canvas x (+ y 1) title :foreground black :background paper)
+              (draw-string canvas (1+ x) (+ y 1) title :foreground black :background paper)
+              (incf y 20)))
+          (dolist (line (w-tips/lines tips))
+            (draw-string canvas (+ left pad) y line :foreground black :background paper)
+            (incf y 16)))))))
+
+(defun win32-tooltip-shape (handle)
+  "The tip the tooltip HANDLE shows, for tests: (lines title balloon? width height), or NIL."
+  (let* ((control (w-control-of handle)) (tips (and control (w-tips-of control))))
+    (when (and tips (w-tips/rect tips))
+      (destructuring-bind (left top right bottom) (w-tips/rect tips)
+        (list (w-tips/lines tips) (w-tips/title tips) (and (w-style? control #x40) t) (- right left) (- bottom top))))))
+
+(import '(win32-tooltip-shape) "COMMON-LISP-USER")
 
 ;;; ---- for tests and the listener
 
@@ -1241,33 +2135,44 @@ mouse and goes when it leaves or a button goes down."
         (let ((controls '())) (maphash (lambda (handle control) (declare (ignore handle)) (push control controls)) *w-controls*) controls)))
 
 (defun win32-common-state (handle)
-  "The state of the common control HANDLE, for tests: a list view's items, (texts selected? focused?) each; a tree
-view's rows in sight, (depth text expanded? selected?) each; a tab control's (selection texts)."
+  "The state of the common control HANDLE, for tests: a list view's items, (texts selected? focused?) each, and
+(D160) its check (NIL: no checkbox, else whether checked); a tree view's rows in sight, (depth text expanded?
+selected?) each, and its check; a tab control's (selection texts)."
   (let ((control (w-control-of handle)))
     (when control
       (case (w-control/kind control)
-        (:listview (map 'list (lambda (item)
-                                (list (cons (w-lvitem/text item)
-                                            (loop for k from 1 below (length (w-listview/columns (w-listview-of control)))
-                                                  collect (w-lvitem-text item k)))
-                                      (logtest (w-lvitem/state item) 2) (logtest (w-lvitem/state item) 1)))
-                        (w-listview/items (w-listview-of control))))
+        (:listview (mapcar (lambda (k)
+                             (let ((item (w-listview-item control k)))
+                               (append (list (cons (w-lvitem-text item 0)
+                                                   (loop for j from 1 below (length (w-listview/columns (w-listview-of control)))
+                                                         collect (w-lvitem-text item j)))
+                                             (logtest (w-lvitem/state item) 2) (logtest (w-lvitem/state item) 1))
+                                       (and (w-listview-checkboxes? control) (list (= (ldb (byte 4 12) (w-lvitem/state item)) 2))))))
+                           (if (w-style? control #x1000)
+                               (sort (copy-list (w-listview-indices control)) #'<)
+                               (loop for k below (w-listview-count control) collect k))))
         (:treeview (mapcar (lambda (item)
-                             (list (w-tvitem-depth item) (w-tvitem/text item) (w-tvitem-expanded? item)
-                                   (eq item (w-tree/selection (w-tree-of control)))))
+                             (append (list (w-tvitem-depth item) (w-tvitem-label item) (w-tvitem-expanded? item)
+                                           (eq item (w-tree/selection (w-tree-of control))))
+                                     (and (w-style? control #x100) (list (= (ldb (byte 4 12) (w-tvitem/state item)) 2)))))
                            (w-tree-visible control)))
         (:tab (list (w-tabs/selection (w-tabs-of control)) (map 'list #'car (w-tabs/items (w-tabs-of control)))))
         (t nil)))))
 
 (defun win32-common-row (handle k)
-  "The screen point in the middle of row K (from the top in sight) of the list view or tree view HANDLE, or of tab
-K of the tab control HANDLE."
+  "The screen point in the middle of row K (from the top in sight) of the list view or tree view HANDLE (item K's
+cell, from the first in sight, in a list view's other views), or of tab K of the tab control HANDLE."
   (let ((control (w-control-of handle)))
     (multiple-value-bind (x y width) (w-control-rect control)
       (destructuring-bind (x1 y1 x2 y2) (w-client-rect (w-dialog/window (w-control/dialog control)))
         (declare (ignore x2 y2))
         (case (w-control/kind control)
-          (:listview (list (+ x1 x 24) (+ y1 y (w-listview-rows-top control) (* k +w-row+) 8)))
+          (:listview (if (eq (w-listview-view control) :report)
+                         (list (+ x1 x 24) (+ y1 y (w-listview-rows-top control) (* k +w-row+) 8))
+                         (let ((rect (w-listview-item-rect control (+ k (w-listview-first control)))))
+                           (if rect
+                               (list (+ x1 x (floor (+ (first rect) (third rect)) 2)) (+ y1 y (floor (+ (second rect) (fourth rect)) 2)))
+                               (list (+ x1 x) (+ y1 y))))))
           (:treeview (let ((item (nth (+ k (w-tree/top (w-tree-of control))) (w-tree-visible control))))
                        (list (+ x1 x 2 (* 16 (if item (w-tree-level control item) 0)) 8) (+ y1 y 2 (* k +w-row+) 8))))
           (:tab (destructuring-bind (a b c d) (nth k (w-tab-rects control))

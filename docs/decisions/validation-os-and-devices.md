@@ -5,6 +5,35 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Image lists, the list view's views, label editing, virtual and owner-drawn lists, custom drawing, tree lines,
+  tooltip delays and balloons, and GDI's pens, arcs and TrueType text (D160, 2026-12-21).
+  - CLC-QEMU `win32-drawing`: `drawing.exe` (`clc-tests/win32/drawing.cpp`) adds Inconsolata 2.012 for itself,
+    draws, and reads its pixels back with GetPixel. Every line it prints is the one Windows 11 printed:
+    `ADDED 2`, `DASH 1`, `CAPS 1 1 1 1` (flat and round caps of 10-pixel pens), `JOINS 1 1 1` (miter and
+    bevel), `PIE 1 1 1`, `ARC 1 0`, `CHORD 1 1`, `FONT Inconsolata 60 13 35 60` (GetTextFace, the extent of
+    "Hello", tmAveCharWidth, tmHeight, the bold extent) and `TEXT 1 1 1` (ink, bold heavier, italic slanted).
+  - CLC-QEMU `win32-views`: `views.exe` (`clc-tests/win32/views.cpp`, comctl32 6 by its manifest; script
+    `programs/win32-views-test.lisp`). Its start-up lines up to `SHOWN` are those Windows 11 printed:
+    `IMAGES 3 3`, `VIEW-START 1`, `ITEMCOUNT 1000`, `TV ASKED`, `DELAYS 300 160`, `CD PREPAINT`, `LV ASKED`,
+    `CD ITEM`, `HINT 0 1`, `OD 0 1`, `TAB DRAW 0 1`. Then:
+    - The screen shows the list view's red, green and blue images and item 1's text in red (NM_CUSTOMDRAW).
+      The owner-drawn tab is yellow, and the tree view has dotted lines.
+    - A click on item 0's checkbox gives `CHECK 0 2`.
+    - F2 on item 1, "zed" and Enter give `BEGIN 1` and `END 1 zed`; F2, "q" and Escape give `END 1 (null)`.
+      The item keeps "zed".
+    - The View button turns the list view to icons (each large image under its cell's middle), small icons
+      (cells 112 pixels apart across), list (16 pixels apart down) and report again.
+    - The virtual list: a click on row 2 gives `VSEL 2`, and the program paints the row cyan (WM_DRAWITEM). End
+      gives `VSEL 999` and `OD 999`.
+    - The tree view: Cat checked by Space, then renamed "Dog" by F2 (`TV END Dog`). "Called" is shown from
+      TVN_GETDISPINFO.
+    - Hovering View for 0.7 s shows the balloon, with the title "View" and several lines.
+    - Escape ends the program, and no window, dialog, control or frame is left. No Win32 function failed.
+  - `win32-common-controls` (its hover now waits for the tip's initial delay), `win32-family`,
+    `win32-child-windows`, `win32-controls`, `win32-dialogs`, `winemine-program`, `win32-library`,
+    `ps2-mouse-winemine` and `graphics-bochs` pass.
+  - On the host, the TrueType reader and rasterizer read Inconsolata's faces (ascent plus descent 1458 units,
+    average width 522) and draw "H", "g" and an italic "@" legibly at 24 pixels.
 - Common controls, controls inside controls and GDI's shapes, fonts and regions (D159, 2026-12-21). CLC-QEMU
   `win32-common-controls`: `common.exe` (`clc-tests/win32/common.cpp`, built by Microsoft's compiler; script
   `programs/win32-common-test.lisp`). Its lines `CREATED 2 3 5 2`, `RGN 3 1 2 5 5 10 10 3 0` (CombineRgn's

@@ -189,6 +189,7 @@ subject, or in a new file listed here.
 | D157 | Child windows of registered classes: parents, clipping, parent-first painting, a focus window, IDs, ScreenToClient/MapWindowPoints/EnumChildWindows | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D158 | WS_CLIPCHILDREN/WS_CLIPSIBLINGS clipping, a small GDI (brushes, FillRect, TextOut, DrawText), WM_CTLCOLOR*, SetParent, the dialog manager over child windows (WS_EX_CONTROLPARENT), template items of registered classes | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D159 | Common controls (list view, tree view, tab control, tooltips), controls inside controls, double clicks, Shift+Tab and GetKeyState, GDI pens, shapes, fonts and regions, a frame clipped by its siblings | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D160 | Image lists and icons, the list view's four views, checkboxes, label editing, virtual and owner-drawn list views, NM_CUSTOMDRAW, tree lines, windows inside controls, tooltip delays, balloons and titles, dashed and geometric pens, arcs and pies, TrueType text (Inconsolata) | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

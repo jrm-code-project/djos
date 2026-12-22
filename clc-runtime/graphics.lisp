@@ -280,6 +280,40 @@ and marking the visible part dirty."
     (let ((clip (clip canvas x y 8 16)))
       (when clip (apply #'mark-dirty canvas clip)))))
 
+;;; D160: blending, for images with transparency and antialiased text
+
+(defun blend-into (data stride x1 y1 x2 y2 x y width height source alpha color)
+  "Blend into DATA, the octet vector of a 4-byte-a-pixel surface STRIDE pixels wide, the WIDTH by HEIGHT image at X,
+Y, only within X1 Y1 X2 Y2 (exclusive at the right and bottom, inside the surface): a pixel's color is SOURCE's (an
+octet vector, 4 bytes a pixel, row after row) or, when SOURCE is NIL, COLOR; its opacity ALPHA's (an octet vector,
+a byte a pixel, 0 transparent to 255 opaque) or, when ALPHA is NIL, full.  Each of a pixel's three color bytes is
+blended alike, so the surface's byte order does not matter.  Whether anything was drawn."
+  (let ((left (max x1 x)) (top (max y1 y)) (right (min x2 (+ x width))) (bottom (min y2 (+ y height))))
+    (when (and (< left right) (< top bottom))
+      (do ((py top (1+ py))) ((>= py bottom))
+        (do ((px left (1+ px))) ((>= px right))
+          (let* ((k (+ (* (- py y) width) (- px x)))
+                 (a (if alpha (%octet-ref alpha k) 255))
+                 (d (* 4 (+ (* py stride) px))))
+            (cond ((= a 0))
+                  ((and (= a 255) (null source)) (%octets-fill32 data d 1 color))
+                  (t (dotimes (b 3)
+                       (let ((s (if source (%octet-ref source (+ (* 4 k) b)) (ldb (byte 8 (* 8 b)) color))))
+                         (%octet-set data (+ d b)
+                                     (if (= a 255) s (floor (+ (* s a) (* (%octet-ref data (+ d b)) (- 255 a)) 127) 255))))))))))
+      t)))
+
+(defun blend-image (canvas x y width height source alpha &optional (color 0))
+  "Blend the WIDTH by HEIGHT image SOURCE (or COLOR) with opacities ALPHA (BLEND-INTO) onto CANVAS at X, Y, clipped
+to CANVAS and *CANVAS-CLIP*, marking what changed dirty."
+  (let ((clip (clip canvas x y width height)))
+    (when clip
+      (with-canvas (canvas)
+        (destructuring-bind (x1 y1 x2 y2) clip
+          (blend-into (canvas/data canvas) (canvas/width canvas) x1 y1 x2 y2 x y width height source alpha color)
+          (mark-dirty canvas x1 y1 x2 y2))))
+    canvas))
+
 (defun draw-character (canvas x y character &key (foreground #xE0E0E0) (background 0))
   "Draws CHARACTER in the 8x16 font (codes 32-126; others as ?) with its top left corner at X, Y."
   (with-canvas (canvas) (draw-glyph canvas x y (char-code character) foreground background))

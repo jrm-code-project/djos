@@ -316,6 +316,9 @@ yields for a while, then sleeps until W-POST, or 10 ms to look whether the progr
 
 (defvar *w-return-xmm0* nil "Set by a call on the Lisp thread whose result is floating point: XMM0's bits (D153).")
 
+(defvar *w-error-backtrace* nil
+  "True to have a Lisp error in a Win32 function print the stack's function names before it is reported.")
+
 (defun %w-run-invoke (message)
   "Do the call in MESSAGE, (:INVOKE function arguments frame block rsp), and return the answer for the
 program's thread: (:RETURN value rsp), or (:RESUME context) when the call was left for another place in the
@@ -328,7 +331,12 @@ program (W-RESUME-AT, D151)."
              (list :return
                    (call-with-w-lock *w*
                                      (lambda ()
-                                       (handler-case (w-with-error function)
+                                       (handler-case (handler-bind ((error (lambda (c)
+                                                                             (when *w-error-backtrace*
+                                                                               (ignore-errors
+                                                                                (format (process/error-output *w-process*) "~&DJOS: ~A: ~A~%~{  ~S~%~}"
+                                                                                        function c (subseq (backtrace-names) 0 24)))))))
+                                                       (w-with-error function))
                                          (w-fault (c)
                                            (setq *w-args* (list (w-fault-address c) (if (w-fault-write c) 1 0)))
                                            (w-raise-fault))
@@ -358,13 +366,17 @@ process ends."
     (loop for word in more for at from (- rsp 8) by 8 do (w-put-u64 at word))
     (%w-call-back function a b c d nil rsp)))
 
+(defvar *w-painting* nil
+  "True while Lisp draws controls on the paint path, where ring 3 may be called (D160: owner and custom drawing,
+virtual list views' texts); a call into ring 3 binds it false again for the calls nested in it.")
+
 (defun %w-call-back (function &optional (a 0) (b 0) (c 0) (d 0) under at xmm)
   "From a Lisp thread of the program's: calls FUNCTION (a ring-3 address) with A B C D on the program's
 thread, serving the calls it makes meanwhile; returns its result (a 64-bit word) and XMM0's low 64 bits.  UNDER,
 (rsp context dispatcher), makes the call at the stack pointer rsp, which is 8 more than a multiple of 16, as if
 from the place the context describes: an unwinder that comes to the call goes on there (D151, W-PLACE-OF).  AT is
 a stack pointer alone.  XMM, (index . bits) each, sets XMM registers 0-3 for floating-point arguments (D153)."
-  (let ((thread *w-thread*))
+  (let ((thread *w-thread*) (*w-painting* nil))
     (when under (push under (w-thread/under thread)))
     (multiple-value-prog1
         (w-unlocked

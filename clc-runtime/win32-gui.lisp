@@ -50,6 +50,7 @@ on the screen too, and moves with the parent's."
   (menu nil :read-only t)                                  ; its menu's handle, or 0
   (parent nil)                                             ; a child window's parent window (D157; SetParent, D158), or NIL
   (ex-style 0)                                             ; CreateWindowEx's extended style (D158)
+  (container nil)                                          ; D160: the control it is inside (its parent is that control's window)
   (visible nil)
   (enabled t)                           ; NIL: no input (EnableWindow, or a modal dialog's owner, D155)
   (longs '())                           ; SetWindowLongPtr's values by index, (index . value) each (D156)
@@ -57,9 +58,10 @@ on the screen too, and moves with the parent's."
   (erase nil))
 
 (defstruct (w-bitmap (:conc-name w-bitmap/)
-                     (:predicate w-bitmap?) (:constructor make-w-bitmap (width height pixels)) (:copier nil))
-  "A GDI bitmap with dimensions in pixels and pixel bytes in the screen canvas's format."
-  (width nil :read-only t) (height nil :read-only t) (pixels nil :read-only t))                  ; pixels: an (UNSIGNED-BYTE 8) array in the screen's format
+                     (:predicate w-bitmap?) (:constructor make-w-bitmap (width height pixels &optional (bits 32))) (:copier nil))
+  "A GDI bitmap with dimensions in pixels and pixel bytes in the screen canvas's format; BITS 1 for a monochrome
+one (D160: its pixels black or white)."
+  (width nil :read-only t) (height nil :read-only t) (pixels nil :read-only t) (bits 32 :read-only t))                  ; pixels: an (UNSIGNED-BYTE 8) array in the screen's format
 
 (defstruct (w-dc (:conc-name w-dc/) (:predicate w-dc?) (:constructor make-w-dc (window bitmap)) (:copier nil))
   "A device context targeting a window's client area or, for a memory context, the selected bitmap; its text
@@ -70,7 +72,11 @@ color, background color and mode (D158), COLORREFs and 1 TRANSPARENT or 2 OPAQUE
   ;; D159: the selected pen, brush and font (handles; stock objects at first), the current position, the clip
   ;; region (rectangles in the DC's coordinates, or NIL) and the DC_BRUSH and DC_PEN colors
   (pen (+ +w-stock-base+ (* 4 7))) (brush +w-stock-base+) (font (+ +w-stock-base+ (* 4 13)))
-  (position (cons 0 0)) (clip nil) (dc-brush-color #xFFFFFF) (dc-pen-color 0))
+  (position (cons 0 0)) (clip nil) (dc-brush-color #xFFFFFF) (dc-pen-color 0)
+  ;; D160: SetTextAlign's flags, SetArcDirection's direction (1 counterclockwise), and for a control's DC (owner
+  ;; and custom drawing) the control's corner in its window's client area, (dx . dy), and the screen rectangles it
+  ;; may draw on, or NIL
+  (text-align 0) (arc-direction 1) (shift nil) (bounds nil))
 
 (defstruct (w-brush (:conc-name w-brush/) (:predicate w-brush?) (:constructor make-w-brush (color)) (:copier nil))
   "A solid brush (D158): its COLORREF."
@@ -97,6 +103,10 @@ WINDOW to its focused child control: the message, or NIL.")
 (defvar *w-after-paint* nil
   "D156, set by win32-dialogs.lisp: a function of (window) called after WINDOW's procedure had WM_PAINT, which draws
 its child controls.")
+(defvar *w-container-geometry* nil
+  "D160, set by win32-dialogs.lisp: a function of (control) giving for a window inside the control CONTROL the
+screen rectangle it may show in (NIL while the control is hidden) and the screen point its position is relative to,
+the control's corner: three values.")
 (defvar *w-window-gone* nil
   "D156, set by win32-dialogs.lisp: a function of (window tell?) called when WINDOW is gone, which forgets its child
 controls, sending each WM_DESTROY when TELL?.")
@@ -218,9 +228,16 @@ else the move is a WM_MOUSEMOVE."
   "The top-level window WINDOW is, or is a descendant of."
   (let ((parent (w-window/parent window))) (if parent (w-top-level parent) window)))
 
+(defun w-container-clip (window)
+  "Where WINDOW, inside a control (D160), may show on the screen, or NIL while the control is hidden; T for a
+window inside none."
+  (let ((container (w-window/container window)))
+    (if (and container *w-container-geometry*) (values (funcall *w-container-geometry* container)) t)))
+
 (defun w-shown? (window)
-  "Whether WINDOW and every ancestor of it are visible."
-  (and (w-window/visible window) (every #'w-window/visible (w-ancestors window))))
+  "Whether WINDOW and every ancestor of it are visible, and the controls they are inside (D160) shown."
+  (and (w-window/visible window) (every #'w-window/visible (w-ancestors window))
+       (every #'w-container-clip (cons window (w-ancestors window)))))
 
 (defun w-usable? (window)
   "Whether WINDOW and every ancestor of it are enabled, so that it takes input."
@@ -240,10 +257,19 @@ else the move is a WM_MOUSEMOVE."
     (destructuring-bind (c1 d1 c2 d2) right
       (list (max a1 c1) (max b1 d1) (min a2 c2) (min b2 d2)))))
 
+(defun w-container-limit (rect window)
+  "RECT within the rectangles of the controls WINDOW and its ancestors are inside (D160)."
+  (fold-left (lambda (clip w)
+               (let ((limit (w-container-clip w)))
+                 (cond ((eq limit t) clip) (limit (w-intersection clip limit)) (t (list 0 0 0 0)))))
+             rect (cons window (w-ancestors window))))
+
 (defun w-clip-rect (window)
-  "The part of the screen WINDOW's client area shows in: its client rectangle within every ancestor's."
-  (fold-left (lambda (clip ancestor) (w-intersection clip (w-client-rect ancestor)))
-             (w-client-rect window) (w-ancestors window)))
+  "The part of the screen WINDOW's client area shows in: its client rectangle within every ancestor's, and within
+the controls it or they are inside (D160)."
+  (w-container-limit (fold-left (lambda (clip ancestor) (w-intersection clip (w-client-rect ancestor)))
+                                (w-client-rect window) (w-ancestors window))
+                     window))
 
 (defun w-window-rect (window)
   "WINDOW's rectangle on the screen: x1 y1 x2 y2."
@@ -290,7 +316,7 @@ own."
 without the siblings above it that it or an ancestor clips by WS_CLIPSIBLINGS."
   (let ((parent (w-window/parent window)))
     (if parent
-        (w-pieces-without (w-intersection (w-window-rect window) (w-clip-rect parent))
+        (w-pieces-without (w-container-limit (w-intersection (w-window-rect window) (w-clip-rect parent)) window)
                           (loop for w in (cons window (w-ancestors window))
                                 when (and (w-window/parent w) (logtest (w-window/style w) #x4000000))
                                   append (mapcar #'w-window-rect (w-siblings-above w))))
@@ -312,9 +338,13 @@ without the siblings above it that it or an ancestor clips by WS_CLIPSIBLINGS."
                             (list (w-clip-rect window)) (w-exclusions window))))
 
 (defun w-parent-origin (window)
-  "The screen point WINDOW's position is relative to: its parent's client area's corner, or the screen's."
-  (let ((parent (w-window/parent window)))
-    (if parent (destructuring-bind (x1 y1 x2 y2) (w-client-rect parent) (declare (ignore x2 y2)) (values x1 y1)) (values 0 0))))
+  "The screen point WINDOW's position is relative to: the corner of the control it is inside (D160), else its
+parent's client area's corner, or the screen's."
+  (let ((parent (w-window/parent window)) (container (w-window/container window)))
+    (cond ((and container *w-container-geometry*)
+           (multiple-value-bind (clip x y) (funcall *w-container-geometry* container) (declare (ignore clip)) (values x y)))
+          (parent (destructuring-bind (x1 y1 x2 y2) (w-client-rect parent) (declare (ignore x2 y2)) (values x1 y1)))
+          (t (values 0 0)))))
 
 (defun w-shift (window dx dy)
   "Move WINDOW and its descendants by DX, DY on the screen."
@@ -462,12 +492,15 @@ pair NIL to keep it; send WM_MOVE and WM_SIZE and draw again."
 the pieces it may draw on, which are the seventh value (D158)."
   (let ((window (w-dc/window dc)))
     (if window
-        (let ((canvas (w-screen)))
-          (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
+        (let ((canvas (w-screen)) (shift (w-dc/shift dc)) (bounds (w-dc/bounds dc)))
+          (destructuring-bind (cx1 cy1 x2 y2) (w-client-rect window)
             (declare (ignore x2 y2))
-            (let* ((screen (list 0 0 (canvas/width canvas) (canvas/height canvas)))
+            ;; a control's DC (D160): its origin the control's corner, only on the control's pieces
+            (let* ((x1 (+ cx1 (if shift (car shift) 0))) (y1 (+ cy1 (if shift (cdr shift) 0)))
+                   (screen (list 0 0 (canvas/width canvas) (canvas/height canvas)))
                    (pieces (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
-                                          (mapcar (lambda (piece) (w-intersection piece screen)) (w-visible-pieces window)))))
+                                          (mapcar (lambda (piece) (w-intersection piece screen))
+                                                  (if bounds (w-region-intersect (w-visible-pieces window) bounds) (w-visible-pieces window))))))
               (values (canvas/pixels canvas) (canvas/width canvas) (canvas/height canvas) x1 y1
                       (w-intersection (w-clip-rect window) screen) (w-dc-clipped dc pieces x1 y1)))))
         (let* ((bitmap (or (w-object (w-dc/bitmap dc)) (make-w-bitmap 1 1 (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0))))
@@ -499,6 +532,38 @@ pieces DC may draw on (D159), the surface and its pieces worked out once; a wind
         (if window?
             (with-canvas ((w-screen)) (funcall receiver #'paint))
             (funcall receiver #'paint))))))
+
+(defun w-octet-vector (array)
+  "The octet vector holding the (UNSIGNED-BYTE 8) ARRAY's elements: ARRAY itself when it is one (D160)."
+  (if (octets? array) array (%octet-data array)))
+
+(defun w-octet-count (vector)
+  "The number of bytes of VECTOR, an octet vector (whose length LENGTH does not know: it is the storage under an
+(UNSIGNED-BYTE 8) array) or any sequence."
+  (if (octets? vector) (%string-length vector) (length vector)))
+
+(defun w-call-with-surface (dc receiver)
+  "Call RECEIVER with DC's pixels' octet vector, its width in pixels, the screen or bitmap point of DC's origin,
+the pieces DC may draw on (in the pixels' coordinates) and a function of (x1 y1 x2 y2) marking what was drawn
+(D160); a window DC holds the canvas meanwhile."
+  (multiple-value-bind (pixels width height ox oy clip pieces) (w-dc-surface dc)
+    (declare (ignore height clip))
+    (let ((data (w-octet-vector pixels)))
+      (if (w-dc/window dc)
+          (let ((canvas (w-screen)))
+            (with-canvas (canvas)
+              (funcall receiver data width ox oy pieces (lambda (x1 y1 x2 y2) (mark-dirty canvas x1 y1 x2 y2)))))
+          (funcall receiver data width ox oy pieces (lambda (x1 y1 x2 y2) (declare (ignore x1 y1 x2 y2)) nil))))))
+
+(defun w-dc-blend (dc x y width height source alpha color)
+  "Blend the WIDTH by HEIGHT image SOURCE (an octet vector, 4 bytes a pixel, or NIL: COLOR) with the opacities
+ALPHA (an octet vector or NIL: opaque) onto DC at X, Y, in DC's coordinates, within what it may draw on (D160)."
+  (w-call-with-surface dc (lambda (data stride ox oy pieces mark)
+                            (dolist (piece pieces)
+                              (destructuring-bind (x1 y1 x2 y2) piece
+                                (when (blend-into data stride x1 y1 x2 y2 (+ ox x) (+ oy y) width height source alpha color)
+                                  (funcall mark (max x1 (+ ox x)) (max y1 (+ oy y))
+                                           (min x2 (+ ox x width)) (min y2 (+ oy y height)))))))))
 
 (defun w-blit (destination dx dy width height source sx sy)
   "Copies WIDTH x HEIGHT pixels from SX, SY of the DC SOURCE to DX, DY of DESTINATION, within the pieces it may
@@ -752,9 +817,10 @@ absent."
 ;;; ---- USER32: classes and windows
 
 (defun w-register-class ()
-  "Register the caller's WNDCLASSEXW in this program and return the assigned class atom."
-  ;; RegisterClassExW (WNDCLASSEXW *)
-  (let* ((b (w-read (%w-arg 0) 80))
+  "Register the caller's WNDCLASSEXW, or WNDCLASSW (RegisterClassW: the same offsets for all this reads), in this
+program and return the assigned class atom."
+  ;; RegisterClassExW (WNDCLASSEXW *), RegisterClassW (WNDCLASSW *)
+  (let* ((b (w-read (%w-arg 0) 72))
          (name-arg (u64 b 64))
          (name (if (< name-arg #x10000) (format nil "#~D" name-arg) (string-upcase (w-wstring name-arg))))
          (menu-arg (u64 b 56))
@@ -796,13 +862,23 @@ zero on failure."
                        (%w-arg 8) (%w-arg 9) (%w-arg 10) (%w-arg 11)
                        :ex-style (w-uint 0) :name-address (%w-arg 2) :class-address (%w-arg 1)))))
 
+(defvar *w-container-window* nil
+  "D160, set by win32-dialogs.lisp: a function of (handle) giving the control HANDLE is, when a window is made
+inside it, or NIL.")
+
+(defun w-container-host (control)
+  "The window whose client area the control CONTROL is in (D160)."
+  (w-dialog/window (w-control/dialog control)))
+
 (defun w-make-window (class title style x y width height parent-handle menu-or-id instance param
                       &key (ex-style 0) (name-address 0) (class-address 0))
   "Make a window of the registered CLASS with TITLE, STYLE and EX-STYLE at X, Y (NIL: the default; a child's in its
 parent's client coordinates), WIDTH by HEIGHT, send WM_NCCREATE and WM_CREATE with a CREATESTRUCTW (PARAM, and the
 program's NAME-ADDRESS and CLASS-ADDRESS) and show it under WS_VISIBLE; its handle, or 0 when its procedure refused.
 With WS_CHILD and a window PARENT-HANDLE it is that window's child and MENU-OR-ID is its ID (D157), else its menu."
-  (let* ((parent (and (logtest style #x40000000) (lookup-w-window parent-handle))) ; WS_CHILD: a child window (D157)
+  (let* ((container (and (logtest style #x40000000) *w-container-window* (funcall *w-container-window* parent-handle)))
+         (parent (and (logtest style #x40000000)                             ; WS_CHILD: a child window (D157)
+                      (if container (w-container-host container) (lookup-w-window parent-handle))))
          (x (or x (if parent 0 32)))
          (y (or y (if parent 0 32)))
          (menu (cond (parent 0)                                   ; a child's "menu" is its ID
@@ -810,12 +886,13 @@ With WS_CHILD and a window PARENT-HANDLE it is that window's child and MENU-OR-I
                      ((w-class/menu class) (w-load-menu (w-instance-module instance) (w-class/menu class)))
                      (t 0)))
          (handle (w-new-handle :window))
-         (window (multiple-value-bind (ox oy) (if parent (destructuring-bind (x1 y1 x2 y2) (w-client-rect parent)
-                                                            (declare (ignore x2 y2))
-                                                            (values x1 y1))
-                                                          (values 0 0))
-                   (make-w-window handle (current-w-gui) class (w-class/procedure class) style title (+ ox x) (+ oy y)
-                                  width height menu parent)))
+         (window (let ((made (make-w-window handle (current-w-gui) class (w-class/procedure class) style title x y
+                                            width height menu parent)))
+                   ;; inside a control (D160), its position from the control's corner
+                   (setf (w-window/container made) container)
+                   (multiple-value-bind (ox oy) (w-parent-origin made)
+                     (setf (w-window/x made) (+ ox x) (w-window/y made) (+ oy y)))
+                   made))
          (create (w-allocate 80 t)))
     (w-screen)
     (setf (w-window/ex-style window) ex-style)
@@ -1044,7 +1121,7 @@ only where it shows inside its parent's client area."
                             (<= (w-window/x w) x) (< x (+ (w-window/x w) (w-window/width w)))
                             (<= (w-window/y w) y) (< y (+ (w-window/y w) (w-window/height w)))
                             (or (null (w-window/parent w))
-                                (destructuring-bind (x1 y1 x2 y2) (w-clip-rect (w-window/parent w))
+                                (destructuring-bind (x1 y1 x2 y2) (w-container-limit (w-clip-rect (w-window/parent w)) w)
                                   (and (<= x1 x) (< x x2) (<= y1 y) (< y y2))))))
            *w-windows*))
 
@@ -1432,6 +1509,7 @@ storage. Return zero on failure."
     ("user32.dll" "PostQuitMessage" :int w-post-quit-message)
     ("user32.dll" "RedrawWindow" :callback w-redraw-window)
     ("user32.dll" "RegisterClassExW" :int w-register-class)
+    ("user32.dll" "RegisterClassW" :int w-register-class)
     ("user32.dll" "ReleaseCapture" :int w-release-capture)
     ("user32.dll" "ReleaseDC" :int w-release-dc)
     ("user32.dll" "SetCapture" :int w-set-capture)
