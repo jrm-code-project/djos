@@ -39,12 +39,14 @@
   "A window's identity, owner, appearance and screen rectangle in pixels. INVALID bounds the part of
 the client area awaiting repaint, in client coordinates."
   (handle nil :read-only t) (gui nil :read-only t) (class nil :read-only t)
-  (procedure nil :read-only t)          ; a ring-3 address, or a Lisp function of (window message wparam lparam): a dialog's (D154)
+  procedure                             ; a ring-3 address, or a Lisp function of (window message wparam lparam): a dialog's (D155);
+                                        ; SetWindowLongPtr may change it (D156)
   (style nil :read-only t) (title nil)
   x y width height                      ; the window's rectangle on the screen
   (menu nil :read-only t)                                  ; its menu's handle, or 0
   (visible nil)
   (enabled t)                           ; NIL: no input (EnableWindow, or a modal dialog's owner, D155)
+  (longs '())                           ; SetWindowLongPtr's values by index, (index . value) each (D156)
   (invalid nil)                         ; the client area's region to paint, (x1 y1 x2 y2), or NIL
   (erase nil))
 
@@ -70,6 +72,18 @@ the client area awaiting repaint, in client coordinates."
   "Mutex protecting changes to the shared window list and allocation of GUI handle numbers.")
 (defvar *w-next-handle* #x10010
   "Next GUI handle to issue across all programs; successive handles are four apart.")
+(defvar *w-child-input* nil
+  "D156, set by win32-dialogs.lisp: a function of (window message x y buttons) addressing mouse input at the client
+point X, Y of WINDOW to a child control there: the message, (hwnd message wparam lparam), or NIL.")
+(defvar *w-key-input* nil
+  "D156, set by win32-dialogs.lisp: a function of (window message) addressing a key or character message for
+WINDOW to its focused child control: the message, or NIL.")
+(defvar *w-after-paint* nil
+  "D156, set by win32-dialogs.lisp: a function of (window) called after WINDOW's procedure had WM_PAINT, which draws
+its child controls.")
+(defvar *w-window-gone* nil
+  "D156, set by win32-dialogs.lisp: a function of (window tell?) called when WINDOW is gone, which forgets its child
+controls, sending each WM_DESTROY when TELL?.")
 (defvar *w-registry* (make-hash-table :test 'equal)
   "The registry: a key's path (upper case, from HKEY_...) -> its values (name, upper case -> (type . octets)).")
 
@@ -249,8 +263,10 @@ else the move is a WM_MOUSEMOVE."
   "Called when a program's Lisp thread ends: its windows go."
   (let ((gui (win32/gui w)))
     (when (and gui (find gui *w-windows* :key #'w-window/gui))
-      (call-with-mutex *w-windows-lock*
-                       (lambda () (setq *w-windows* (remove gui *w-windows* :key #'w-window/gui))))
+      (let ((gone (remove gui *w-windows* :key #'w-window/gui :test-not #'eq)))
+        (call-with-mutex *w-windows-lock*
+                         (lambda () (setq *w-windows* (remove gui *w-windows* :key #'w-window/gui))))
+        (when *w-window-gone* (dolist (window gone) (funcall *w-window-gone* window nil))))
       (w-recompose))))
 
 ;;; ---- drawing surfaces
@@ -525,11 +541,14 @@ absent."
         (find (string-upcase (w-wstring argument)) classes :key #'w-class/name :test #'string=))))
 
 (defun w-send (window message wparam lparam)
-  "Calls WINDOW's procedure (from the program's Lisp thread): the program's, or a dialog's Lisp one (D154)."
-  (let ((procedure (w-window/procedure window)))
-    (if (functionp procedure)
-        (funcall procedure window message wparam lparam)
-        (%w-call-back procedure (w-window/handle window) message wparam lparam))))
+  "Calls WINDOW's procedure (from the program's Lisp thread): the program's, or a dialog's Lisp one (D155).  After
+WM_PAINT, its child controls are drawn (D156)."
+  (let* ((procedure (w-window/procedure window))
+         (result (if (functionp procedure)
+                     (funcall procedure window message wparam lparam)
+                     (%w-call-back procedure (w-window/handle window) message wparam lparam))))
+    (when (and (= message #xF) *w-after-paint*) (funcall *w-after-paint* window))
+    result))
 
 (defun w-create-window ()
   "Create a window of the requested class, send WM_NCCREATE and WM_CREATE, and return its handle or
@@ -579,6 +598,7 @@ zero on failure."
 visible."
   (when (lookup-w-window (w-window/handle window))
     (w-send window #x2 0 0)            ; WM_DESTROY
+    (when *w-window-gone* (funcall *w-window-gone* window t)) ; its child controls, which hear WM_DESTROY after it
     (w-send window #x82 0 0)           ; WM_NCDESTROY
     (call-with-mutex *w-windows-lock* (lambda () (setq *w-windows* (remove window *w-windows*))))
     (let ((gui (w-window/gui window)))
@@ -732,20 +752,24 @@ lparam), or NIL.  Keys go to the program's topmost enabled window; a disabled wi
       (let ((window (find-if (lambda (w) (and (eq (w-window/gui w) gui) (w-window/visible w) (w-window/enabled w)))
                              *w-windows*)))
         (and window
-             (if (eq (first event) :char)
-                 (list (w-window/handle window) #x102 (second event) 1) ; WM_CHAR
-                 (destructuring-bind (vk down? &optional alt?) (rest event)
-                   ;; WM_KEYDOWN/UP, with Alt WM_SYSKEYDOWN/UP and the context bit
-                   (list (w-window/handle window) (+ (if down? #x100 #x101) (if alt? 4 0)) vk
-                         (logior (if down? 1 #xC0000001) (if alt? #x20000000 0)))))))
+             (let ((m (if (eq (first event) :char)
+                          (list (w-window/handle window) #x102 (second event) 1) ; WM_CHAR
+                          (destructuring-bind (vk down? &optional alt?) (rest event)
+                            ;; WM_KEYDOWN/UP, with Alt WM_SYSKEYDOWN/UP and the context bit
+                            (list (w-window/handle window) (+ (if down? #x100 #x101) (if alt? 4 0)) vk
+                                  (logior (if down? 1 #xC0000001) (if alt? #x20000000 0)))))))
+               ;; to the focused child control, if any (D156)
+               (or (and *w-key-input* (funcall *w-key-input* window m)) m))))
       (destructuring-bind (x y message buttons) (rest event)
         (let ((window (or (and (/= (w-gui/capture gui) 0) (lookup-w-window (w-gui/capture gui)))
                           (w-window-at x y))))
           (when (and window (eq (w-window/gui window) gui) (w-window/enabled window))
             (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
               (cond ((or (and (<= x1 x) (< x x2) (<= y1 y) (< y y2)) (/= (w-gui/capture gui) 0))
-                     (list (w-window/handle window) message buttons
-                           (logior (ldb (byte 16 0) (- x x1)) (ash (ldb (byte 16 0) (- y y1)) 16))))
+                     ;; to the child control at the point, if any (D156)
+                     (or (and *w-child-input* (funcall *w-child-input* window message (- x x1) (- y y1) buttons))
+                         (list (w-window/handle window) message buttons
+                               (logior (ldb (byte 16 0) (- x x1)) (ash (ldb (byte 16 0) (- y y1)) 16)))))
                     ;; a left click on the close box
                     ((and (= message #x202) (w-has-caption? (w-window/style window))
                           (let ((cx (- x2 18)) (top (+ (w-window/y window) +w-border+)))

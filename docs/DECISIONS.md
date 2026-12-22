@@ -185,6 +185,7 @@ subject, or in a new file listed here.
 | D153 | Foreign PE libraries: `cffi:load-foreign-library` of a Windows DLL runs it in ring 3 in a Win32 process without a program, whose threads serve Lisp's calls through a mailbox per CFFI slot | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D154 | Callbacks from foreign libraries into Lisp (`cffi:defcallback`, `cffi:callback`) for DLLs and ELF libraries: a stub per library and callback crosses to the Lisp thread whose call is in progress | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D155 | Modal windows for Win32 programs: dialogs from templates with their controls drawn in Lisp, a modal loop until EndDialog, message boxes, the dialog item functions | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D156 | Controls are windows: CreateWindowEx of BUTTON, EDIT and the other system classes in any window, subclassing through SetWindowLongPtr and CallWindowProc, IsDialogMessage for any window | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

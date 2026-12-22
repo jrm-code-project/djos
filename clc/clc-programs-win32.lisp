@@ -1111,3 +1111,30 @@ dialogs, controls, frames."
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
     (dolist (bad '("DIALOG-ERROR" "DIALOG-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
+
+(test win32-controls
+  "D156: controls are windows (clc-tests/win32/controls.cpp): an ordinary window makes a label, an edit field, a
+check box, a list box and push buttons with CreateWindowExW in its WM_CREATE; the edit field is subclassed with
+SetWindowLongPtrW, its old procedure called with CallWindowProcW; IsDialogMessageW in the message loop gives Tab,
+Space, Enter and an Alt mnemonic their dialog meanings.  Clicks and typing reach the controls; ShowWindow hides the
+list; the children are gone with their parent.  Then nothing is left: windows, hosts, controls, frames."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (handler-case (djos-system::run-initrd-script "/controls.lisp")
+                     (error (e) (format t "~&CONTROLS-ERROR ~A~%" e))))
+                 :extra-files (cons (cons "/controls.lisp" (uiop:read-file-string
+                                                            (asdf:system-relative-pathname "djos-clc" "programs/win32-controls-test.lisp")))
+                                    (win32-fixture-files '("controls")))
+                 :memory 1024 :timeout 300)))
+    (dolist (line '("CREATED 10 12 1 1 1"
+                    "CONTROLS-SHOWN (\"Controls\" ((15 :STATIC \"&Name:\" 0) (10 :EDIT \"\" 0) (11 :CHECKBOX \"&Loud\" 0) (13 :LIST \"\" -1) (14 :BUTTON \"&Hide list\" 0) (12 :DEFAULT-BUTTON \"&Go\" 0)))"
+                    "PICKED 1" "HIDDEN 0"
+                    "CONTROLS-STATE (\"Controls\" ((15 :STATIC \"&Name:\" 0) (10 :EDIT \"abcDE\" 0) (11 :CHECKBOX \"&Loud\" 1) (14 :BUTTON \"&Hide list\" 0) (12 :DEFAULT-BUTTON \"&Go\" 0)))"
+                    "GO abcDE typed 6 loud 1 go 90x28" "DESTROYED 1" "CHILD GONE 0"
+                    "CONTROLS-EXIT 0" "CONTROLS-END 0 0 0 0"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+    (let ((loop-at (search "#S(PROCESS" output)))
+      (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
+    (dolist (bad '("CONTROLS-ERROR" "CONTROLS-TIMEOUT" "DJOS lacks"))
+      (is (not (search bad output)) "~A" output))))

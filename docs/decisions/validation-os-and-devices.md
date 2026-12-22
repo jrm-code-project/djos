@@ -5,6 +5,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Controls as windows (D156, 2026-12-21). CLC-QEMU `win32-controls`: `controls.exe` (`clc-tests/win32/controls.cpp`,
+  built by Microsoft's compiler) makes a label, an edit field, a check box, a list box and two push buttons with
+  `CreateWindowExW` in its window's WM_CREATE. It subclasses the field with `SetWindowLongPtrW` and reads back its
+  ID, its parent and both procedures. The script types "ab!c", which reaches the subclass: it swallows the "!" and
+  passes the rest on through `CallWindowProcW`. Tab and Space check "Loud" through `IsDialogMessageW`. A click into
+  the field and "de" add "DE", upper case because of the subclass. A click picks "green" (LBN_SELCHANGE).
+  Alt+H clicks "Hide list", whose `ShowWindow(SW_HIDE)` takes the list out of view. Enter presses the default
+  button: the program reads "abcDE", 6 characters typed, Loud checked and a 90x28 client rectangle, then destroys
+  its window. In WM_DESTROY the child still exists; after it, it does not. Nothing is left afterwards: windows,
+  hosts, controls, frames. 14/14. `win32-dialogs` 38/38, `winemine-program` 21/21 and `win32-library` 23/23 also
+  pass with the new input path.
 - Modal windows of Win32 programs (D155, 2026-12-21). CLC-QEMU `win32-dialogs`: `dialog.exe` (from
   `clc-tests/win32/dialog.cpp` and `dialog.rc`, a GUI program built by Microsoft's compiler) runs a DIALOGEX
   resource. Its WM_INITDIALOG sets the name and count fields and a radio button through the dialog item functions.

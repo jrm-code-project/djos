@@ -2904,13 +2904,60 @@ message box. DJOS's Win32 personality drew windows that programs register and pa
   mnemonic, and `win32-window-enabled` tells whether a window takes input.
 
 **Not yet.** Common controls beyond the progress bar, trackbar and up-down control (list views, tree views,
-tabs, tooltips) are drawn as nothing. Controls are not windows: CreateWindowEx of a system class (BUTTON, EDIT)
-outside a dialog template fails, and subclassing a dialog's control is impossible. An edit field's caret is
+tabs, tooltips) are drawn as nothing. (Controls became windows in D156: CreateWindowEx of a system class and
+subclassing work.) An edit field's caret is
 always at the end of its text, and lists select one item, with no LBS_EXTENDEDSEL or multiple selection.
 
 **Alternatives.**
 - *Make every control a real `w-window` with a class procedure in ring 3.* That needs USER32's control classes
   as ring-3 code. A dialog's controls drawn by the dialog in Lisp keep it small, and a program sees the same
   handles and messages.
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D156. Controls are windows: CreateWindowEx of a system class, subclassing (D155)
+**Problem.** Under D155 a control existed only inside a dialog template, and the dialog handled its input.
+Most Windows programs that are not dialogs make their controls themselves, with
+`CreateWindowExW(0, L"BUTTON", ...)` in the WM_CREATE of an ordinary window. Many also subclass a control:
+`SetWindowLongPtrW(GWLP_WNDPROC)` installs their own procedure, which calls the old one through `CallWindowProcW`.
+Under D155 both failed.
+
+**Decision.**
+- **A control is a window.** Its handle is a window handle for every user32 function a program calls on it:
+  `SendMessage`, `DispatchMessage`, `ShowWindow`, `MoveWindow`, `SetWindowPos`, `DestroyWindow`, `IsWindow`,
+  `IsWindowVisible`, `GetClientRect`, `GetWindowRect`, `InvalidateRect`, `SetFocus`/`GetFocus`, `GetParent`, and
+  `Get`/`SetWindowLong(Ptr)`. The `w-control` record stays: it has a `visible` slot (from WS_VISIBLE; a hidden
+  control is not drawn, hit or focused), a `procedure` slot (NIL means its class's) and `longs`.
+- **Hosts.** `CreateWindowEx` of BUTTON, EDIT, STATIC, LISTBOX, COMBOBOX or comctl32's progress bar, trackbar and
+  up-down control (`+w-system-classes+`), with WS_CHILD, makes a control of the parent window's **host**
+  (`w-host`). For a dialog the host is the dialog itself. For an ordinary window it is a `w-dialog` that is not
+  `real?`, made the first time and registered under the window's handle. Its controls are drawn after the window's
+  own WM_PAINT (`*w-after-paint*`, called by `w-send`). They go when it goes (`*w-window-gone*`: after its
+  WM_DESTROY, as in Windows, where `IsWindow` of a child is still true in the parent's WM_DESTROY).
+- **Input goes to the control.** `w-message-for-input` gives a mouse message to the child control under the point,
+  in that control's coordinates (`*w-child-input*`; a button release goes to the pressed control). It gives keys
+  and characters to the host's focused control (`*w-key-input*`). The program's GetMessage therefore sees the
+  control's handle, as on Windows.
+- **The class procedure is `w-control-default`.** It handles clicks, keys (`w-control-key`), characters
+  (`w-control-char`), WM_GETDLGCODE, WM_PAINT, WM_SETFOCUS and, through `w-control-message`, every control message
+  of D155. `w-send-control` calls a subclass's ring-3 procedure with `%w-call-back`, else that function.
+- **Subclassing.** `GetWindowLongPtr(GWLP_WNDPROC)` of a control, or of a dialog whose procedure is Lisp, answers
+  the stub address of the system function `DjosWindowProc`. Calling that address, directly or through
+  `CallWindowProc`, runs the class procedure of the window it is called for (`w-class-procedure`). Storing it back
+  removes the subclass.
+- **The dialog manager (`w-dialog-navigate`).** It serves Tab, Enter (unless an ES_WANTRETURN field or a dropped
+  combo box wants it), Escape, arrows in a radio group, and mnemonics: on WM_SYSKEYDOWN, or on WM_CHAR when the
+  focus takes no characters. Before the target's procedure gets a message, `w-deliver` gives it to the dialog
+  manager. This happens in the modal loop and in `IsDialogMessage`, which now serves any window that has a host,
+  as on Windows.
+
+**Alternatives.**
+- *Separate `w-window`s for controls.* Each would need a window on `*w-windows*`, a gui and its own composition, so
+  every walk over the program's windows would have to skip children. A host's control list already gives the
+  drawing order, the hit test and the focus.
+
+**Not yet.** A control cannot be a parent of controls of its own (a parent given as a control places the new one
+relative to it, in the same host). A program's own window classes do not nest inside a window either (WS_CHILD of a
+registered class is still a top-level window). No `SetParent`. `WM_CTLCOLOR*` is not sent.
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.
