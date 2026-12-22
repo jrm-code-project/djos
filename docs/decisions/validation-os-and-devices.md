@@ -20,8 +20,26 @@ the cold and warm loads, and the synthetic keyboard and mouse.
   - CLC-QEMU `win32-clipboard` (33/33), `fat32-volume` (31/31); `lfs-volume` ran its DMA pool out (AHCI "The DMA pool
     is exhausted": one more 2 MiB code page), so test boots get 48 MiB (`+test-dma-pool-bytes+`, clc-test.lisp).
   - Host suites: CONSTANTS, GC-SIM, GC-GEN-SIM, SYSRAW, DISK (553 checks) and CLC in four parts (1129), no failures.
-    The whole CLC-QEMU suite with the 48 MiB pool and CLC-SELFHOST `runtime-build-fixed-point` (the new module
-    `win32-automation`) were still running at this commit.
+    The whole CLC-QEMU suite and CLC-SELFHOST `runtime-build-fixed-point` ran after this commit (next entry).
+- VT_VERSIONED_STREAM, Windows' refusals of other types, and non-simple sets on a program's own IStorage (D167,
+  2026-12-22, second step); listener disks sized by what they hold.
+  - CLC-QEMU `win32-storage` (5/5): all 271 lines of `properties.cpp` are Windows 11's (FAT32, two runs alike):
+    VERSIONED (written from the stream's position, read back as a VERSIONEDSTREAM with its GUID, PropVariantCopy
+    of it), VT_UNKNOWN 80070032, VT_DISPATCH 8007000D, arrays of VT_UNKNOWN and VT_RECORD 80070032, a versioned
+    stream in a simple set 800300F0, VERSIONED-BYTES (version 1), and OWN-STORAGE (a delegating IStorage class:
+    CONTENTS, `prop3` and `prop4` made through it, read back, a deleted stream's element destroyed, a missing set
+    STG_E_FILENOTFOUND, every reference given back). `w-com-call` calls a DJOS object (which such a storage hands
+    back) through its method's Lisp function; `win32-clipboard` (33/33) and `win32-shell` (51/51) unchanged. New:
+    StringFromGUID2, StringFromCLSID, StringFromIID. `*w-error-backtrace*` printed nothing when the stack was
+    shorter than 24 frames (its SUBSEQ failed inside IGNORE-ERRORS).
+  - The whole CLC-QEMU suite in 5 shards with the 48 MiB pool: 979 checks; 12 tests failed on the host before
+    booting, every one building a listener disk: the 64 MiB disk no longer held the runtime, and disk-image.lisp
+    wrote past its FAT before saying so. The check now comes first, and `build-genesis-disk!` sizes the disk by
+    its files (`genesis-disk-mib`, at least 64 MiB, 128 with Quicklisp; the listener disk is 85 MiB). Rerun:
+    `genesis-disk-listener` 83, `genesis-disk-console` 10, `genesis-disk-image` 41, `interactive-cmd` 6,
+    `sb-thread` 2, `ctrl-c-listener` 7, `m8-exit` 18, `ctrl-c-spinning-program` 3, `interactive-shell` 7, no
+    failures; `image-disk-on-target`, `job-control` and `usb-keyboard` were still running at this commit. `quicklisp-volume` still recompiles on its second boot, as on 214d0a4 (validation-clc.md).
+    CLC-SELFHOST `runtime-build-fixed-point` 134/134 with `win32-automation`.
 - OLE property sets; the rest of D166 (D167, 2026-12-21).
   - CLC-QEMU `win32-storage` (5/5). `storage.cpp` adds CopyTo with every exclusion (none, IID_IStream,
     IID_IStorage, an SNB, another IID) merging into an existing substorage, a priority open (mode 40040) and a

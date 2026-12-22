@@ -3807,8 +3807,10 @@ properties there. None of IPropertySetStorage, IPropertyStorage, PROPVARIANTs or
   - Types: the integers, floats, VT_BOOL, VT_ERROR, VT_CY, VT_DATE, VT_FILETIME, VT_CLSID, VT_DECIMAL (16 bytes,
     the first two zero), VT_LPSTR, VT_LPWSTR, VT_BSTR, VT_BLOB, VT_CF, VT_VECTOR of them and of VT_VARIANT, and
     VT_ARRAY (element type, dimensions, each (size, lower bound) as SafeArrayCreate took them, then the elements in
-    memory order, written as a vector's are). Another type answers STG_E_INVALIDPARAMETER. A DECIMAL or an array
-    makes a version 1 set.
+    memory order, written as a vector's are). A DECIMAL, a versioned stream or an array makes a version 1 set.
+    Another type is refused as Windows refuses it: VT_UNKNOWN and arrays of VT_UNKNOWN, VT_DISPATCH or VT_RECORD
+    with ERROR_NOT_SUPPORTED's HRESULT, VT_DISPATCH with ERROR_INVALID_DATA's, the rest with
+    STG_E_INVALIDPARAMETER (`w-variant-refusal`).
   - Deleting leaves the pair table room for one more, however many go. A set written at Release has the largest
     size its stream reached through the session's changes since the last Commit, padded with zeros, unless the
     changes left fewer entries (`w-property-storage` `extent`); Commit writes it exactly.
@@ -3819,8 +3821,9 @@ properties there. None of IPropertySetStorage, IPropertyStorage, PROPVARIANTs or
   of 0000013A answers it): Create (STG_E_FILEALREADYEXISTS without STGM_CREATE), Open (STG_E_FILENOTFOUND), Delete,
   Enum (in element order: a stream's first set; no class, NONSIMPLE the only flag). PROPSETFLAG_NONSIMPLE sets are a
   storage holding a CONTENTS stream. StgCreatePropSetStg.
-- *Streams and storages as properties* (VT_STREAM, VT_STORAGE, VT_STREAMED_OBJECT, VT_STORED_OBJECT; a non-simple
-  set's, else STG_E_PROPSETMISMATCHED): the value is the name of an element `propN` beside CONTENTS
+- *Streams and storages as properties* (VT_STREAM, VT_STORAGE, VT_STREAMED_OBJECT, VT_STORED_OBJECT and
+  VT_VERSIONED_STREAM, whose GUID comes before the name and whose VERSIONEDSTREAM ReadMultiple allocates; a
+  non-simple set's, else STG_E_PROPSETMISMATCHED): the value is the name of an element `propN` beside CONTENTS
   (`w-property-store-indirect`). A stream is copied from its seek position to its end, which moves the position,
   as Windows has the source's CopyTo do it: a DJOS stream's bytes directly, the program's own through its
   CopyTo into a DJOS stream on the element (a failure is WriteMultiple's answer, the rest done). A storage's
@@ -3839,7 +3842,12 @@ properties there. None of IPropertySetStorage, IPropertyStorage, PROPVARIANTs or
   - A set opened to read refuses every change with STG_E_ACCESSDENIED.
   - StgCreatePropStg and StgOpenPropStg work on DJOS's streams and storages, and on the program's own IStream
     (read through Stat, Seek and Read when opened, written through SetSize, Seek and Write at Commit and
-    Release, held with AddRef until then).
+    Release, held with AddRef until then), and a non-simple set on the program's own IStorage, as Windows uses
+    one: QueryInterface for IStorage, CONTENTS made (mode 1012) or opened (mode 12) through it and kept open, each
+    `propN` made by CreateStream or CreateStorage (a DJOS source written into it, the program's own copied by its
+    CopyTo), opened by OpenStream or OpenStorage, destroyed by DestroyElement, the storage committed at Commit and
+    Release (`w-property-storage` `foreign-storage`, `w-foreign-element`). ReadMultiple and DeleteMultiple are
+    callbacks for it.
 - *PROPVARIANTs:* PropVariantClear, FreePropVariantArray, PropVariantCopy (deep; an interface counted).
 - *OLE Automation* (win32-automation.lisp, a warm module before win32-property-sets): BSTRs (SysAllocString,
   SysAllocStringLen, SysFreeString, SysStringLen, SysStringByteLen); SAFEARRAYs laid out as Windows lays them out
@@ -3859,7 +3867,7 @@ properties there. None of IPropertySetStorage, IPropertyStorage, PROPVARIANTs or
 **Not yet.**
 - After a Commit, Windows sometimes leaves a shrunk set's stream at its old size with the old bytes after the
   set (once in a test run, not in a probe with the same calls); DJOS writes it exactly. The test leaves that out.
-- A non-simple set on the program's own IStorage (StgCreatePropStg with PROPSETFLAG_NONSIMPLE).
-- VT_UNKNOWN and VT_DISPATCH properties, VT_VERSIONED_STREAM, VT_RECORD arrays.
+- Windows' second AddRef and its Stat calls on the program's own storage are not made: the program sees the
+  same elements and answers, not the same sequence of calls.
 
 **Result.** See validation-os-and-devices.md, 2026-12-21 and 2026-12-22.

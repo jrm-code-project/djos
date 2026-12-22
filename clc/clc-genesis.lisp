@@ -106,7 +106,12 @@ EXTRA-FILES."
 Only matching boot-volume entries go into the loader's checksum manifest."
   (let ((n (length name))) (and (>= n 5) (string= ".fasl" name :start2 (- n 5)))))
 
-(defun build-genesis-disk! (directory &key selfhost quicklisp (image-mib (if quicklisp 128 64)) (name "djos-genesis")
+(defun genesis-disk-mib (contents minimum)
+  "The MiB a genesis disk holding the files CONTENTS (octet vectors or strings) is given: at least MINIMUM, and room
+for them with a tenth to spare and 16 MiB for the GPT, the FATs and the directories."
+  (max minimum (+ 16 (ceiling (* 11/10 (reduce #'+ contents :key #'length)) (* 1024 1024)))))
+
+(defun build-genesis-disk! (directory &key selfhost quicklisp image-mib (name "djos-genesis")
                                            extra-files kernel-options)
   "Writes DIRECTORY/NAME.img and DIRECTORY/NAME.vhdx, a genesis disk; returns their pathnames.  The
 disk ends in the listener; with SELFHOST, instead, in the fixed-point script (*FIXED-POINT-SCRIPT*,
@@ -115,7 +120,8 @@ the boot.  With QUICKLISP the listener disk also loads ASDF, UIOP and the Quickl
 (QUICKLISP-GENESIS-FILES) before the listener starts.  A listener disk's kernel boots an image saved
 as \\djos.core on any volume (*IMAGE-FILE*, D67), under the kernel the image carries (D68).  The
 disk also includes EXTRA-FILES ((name . contents) ...).  IMAGE-MIB sets the raw disk size in
-MiB; KERNEL-OPTIONS go to KERNEL-PROGRAM.
+MiB (by default GENESIS-DISK-MIB: what the files need, at least 64, 128 with QUICKLISP); KERNEL-OPTIONS go to
+KERNEL-PROGRAM.
 A listener disk keeps only the runtime up to its storage drivers in the initrd (D98): the later
 modules, the compiler and EXTRA-FILES are files on the disk's FAT32 volume (boot/, warm/, src/),
 which the runtime finds, mounts read-only and loads them from.  The self-host disk keeps everything
@@ -134,7 +140,9 @@ in its initrd."
            (disk (djos-disk-image:make-disk-image (list* (cons "EFI/BOOT/BOOTX64.EFI" kernel)
                                                          (cons "warm.bundle" initrd)
                                                          volume-files)
-                                                  :size-mib image-mib)))
+                                                  :size-mib (or image-mib
+                                                                (genesis-disk-mib (list* kernel initrd (mapcar #'cdr volume-files))
+                                                                                  (if quicklisp 128 64))))))
       (ensure-directories-exist image)
       (with-open-file (out image :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
         (write-sequence disk out))

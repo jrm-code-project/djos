@@ -61,6 +61,36 @@ static void dump(const char *label, IStorage *storage, const FMTID &fmtid) {
 
 static void value(const PROPVARIANT &v);
 
+// an IStorage of the program's own, handing every call to a DJOS (or Windows) storage
+class Delegate : public IStorage {
+public:
+    IStorage *inner;
+    LONG refs = 1;
+    explicit Delegate(IStorage *storage) : inner(storage) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
+        if (iid == IID_IUnknown || iid == IID_IStorage) { *out = this; AddRef(); return S_OK; }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+    HRESULT STDMETHODCALLTYPE CreateStream(const OLECHAR *n, DWORD m, DWORD a, DWORD b, IStream **s) override { return inner->CreateStream(n, m, a, b, s); }
+    HRESULT STDMETHODCALLTYPE OpenStream(const OLECHAR *n, void *r, DWORD m, DWORD a, IStream **s) override { return inner->OpenStream(n, r, m, a, s); }
+    HRESULT STDMETHODCALLTYPE CreateStorage(const OLECHAR *n, DWORD m, DWORD a, DWORD b, IStorage **s) override { return inner->CreateStorage(n, m, a, b, s); }
+    HRESULT STDMETHODCALLTYPE OpenStorage(const OLECHAR *n, IStorage *p, DWORD m, SNB x, DWORD r, IStorage **s) override { return inner->OpenStorage(n, p, m, x, r, s); }
+    HRESULT STDMETHODCALLTYPE CopyTo(DWORD c, const IID *i, SNB x, IStorage *d) override { return inner->CopyTo(c, i, x, d); }
+    HRESULT STDMETHODCALLTYPE MoveElementTo(const OLECHAR *n, IStorage *d, const OLECHAR *t, DWORD f) override { return inner->MoveElementTo(n, d, t, f); }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD f) override { return inner->Commit(f); }
+    HRESULT STDMETHODCALLTYPE Revert() override { return inner->Revert(); }
+    HRESULT STDMETHODCALLTYPE EnumElements(DWORD a, void *b, DWORD c, IEnumSTATSTG **e) override { return inner->EnumElements(a, b, c, e); }
+    HRESULT STDMETHODCALLTYPE DestroyElement(const OLECHAR *n) override { return inner->DestroyElement(n); }
+    HRESULT STDMETHODCALLTYPE RenameElement(const OLECHAR *a, const OLECHAR *b) override { return inner->RenameElement(a, b); }
+    HRESULT STDMETHODCALLTYPE SetElementTimes(const OLECHAR *n, const FILETIME *a, const FILETIME *b, const FILETIME *c) override { return inner->SetElementTimes(n, a, b, c); }
+    HRESULT STDMETHODCALLTYPE SetClass(REFCLSID c) override { return inner->SetClass(c); }
+    HRESULT STDMETHODCALLTYPE SetStateBits(DWORD a, DWORD b) override { return inner->SetStateBits(a, b); }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG *s, DWORD f) override { return inner->Stat(s, f); }
+};
+
 // an IStream of the program's own, over a byte array: DJOS reads and writes it through its methods
 class Bytes : public IStream {
 public:
@@ -973,11 +1003,51 @@ int main(int argc, char **argv) {
         printf("INDIRECT-DELETE %08lx %08lx\n", hr, deleted);
         list("INDIRECT-LEFT", element);
         element->Release();
+        // a versioned stream: its GUID kept beside the element's name; VT_UNKNOWN, VT_DISPATCH, arrays of them refused
+        sets->Open(nonsimple, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+        own.position = 2;
+        VERSIONEDSTREAM versioned;
+        versioned.guidVersion = custom;
+        versioned.pStream = &own;
+        PropVariantInit(&v); v.vt = VT_VERSIONED_STREAM; v.pVersionedStream = &versioned;
+        hr = set->WriteMultiple(1, specs + 2, &v, 2);
+        printf("VERSIONED %08lx", hr);
+        PropVariantInit(&v); v.vt = VT_UNKNOWN; v.punkVal = &own;
+        printf(" unknown %08lx", set->WriteMultiple(1, specs, &v, 2));
+        v.vt = VT_DISPATCH;
+        printf(" dispatch %08lx", set->WriteMultiple(1, specs, &v, 2));
+        SAFEARRAYBOUND single = {1, 0};
+        v.vt = VT_ARRAY | VT_UNKNOWN; v.parray = SafeArrayCreate(VT_I4, 1, &single);
+        printf(" unknowns %08lx", set->WriteMultiple(1, specs, &v, 2));
+        v.vt = VT_ARRAY | VT_RECORD;
+        printf(" records %08lx", set->WriteMultiple(1, specs, &v, 2));
+        SafeArrayDestroy(v.parray);
+        PROPVARIANT back;
+        hr = set->ReadMultiple(1, specs + 2, &back);
+        printf(" read %08lx %u", hr, back.vt);
+        if (back.vt == VT_VERSIONED_STREAM) {
+            wchar_t guid[64];
+            StringFromGUID2(back.pVersionedStream->guidVersion, guid, 64);
+            char text[16] = {};
+            ULONG count = 0;
+            back.pVersionedStream->pStream->Read(text, 15, &count);
+            printf(" %ls '%s'", guid, text);
+            PROPVARIANT copy;
+            PropVariantCopy(&copy, &back);
+            printf(" copy %d", copy.pVersionedStream != back.pVersionedStream && copy.pVersionedStream->pStream == back.pVersionedStream->pStream);
+            PropVariantClear(&copy);
+        }
+        printf("\n");
+        PropVariantClear(&back);
+        set->Release();
+        dump("VERSIONED-BYTES", storage, nonsimple);
         sets->Create(custom, nullptr, PROPSETFLAG_DEFAULT, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
         PropVariantInit(&v); v.vt = VT_STREAM; v.pStream = &own;
         hr = set->WriteMultiple(1, specs, &v, 2);
+        v.vt = VT_VERSIONED_STREAM; v.pVersionedStream = &versioned;
+        HRESULT versionedSimple = set->WriteMultiple(1, specs, &v, 2);
         set->Release();
-        printf("INDIRECT-SIMPLE %08lx refs %ld\n", hr, own.refs);
+        printf("INDIRECT-SIMPLE %08lx %08lx refs %ld\n", hr, versionedSimple, own.refs);
         sets->Release();
         storage->Release();
     }
@@ -1002,6 +1072,81 @@ int main(int argc, char **argv) {
         printf("OWN-OPEN %08lx\n", hr);
         if (SUCCEEDED(hr)) { properties(set); set->Release(); }
         printf("OWN-OPEN refs %ld\n", own.refs);
+    }
+
+    // a non-simple set in the program's own storage: CONTENTS and the elements made and opened through its methods
+    {
+        IStorage *inner = temporary();
+        Delegate mine(inner);
+        IPropertyStorage *set;
+        hr = StgCreatePropStg(&mine, nonsimple, nullptr, PROPSETFLAG_NONSIMPLE, 0, &set);
+        printf("OWN-STORAGE %08lx", hr);
+        IStream *data;
+        CreateStreamOnHGlobal(nullptr, TRUE, &data);
+        data->Write("abc", 3, nullptr);
+        LARGE_INTEGER zero = {};
+        data->Seek(zero, STREAM_SEEK_SET, nullptr);
+        IStorage *held = temporary();
+        IStream *inside;
+        held->CreateStream(L"In", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &inside);
+        inside->Write("q", 1, nullptr);
+        inside->Release();
+        PROPSPEC specs[3] = {id(2), id(3), id(4)};
+        PROPVARIANT values[3];
+        for (auto &x : values) PropVariantInit(&x);
+        values[0].vt = VT_I4; values[0].lVal = 7;
+        values[1].vt = VT_STREAM; values[1].pStream = data;
+        values[2].vt = VT_STORAGE; values[2].pStorage = held;
+        hr = set->WriteMultiple(3, specs, values, 2);
+        printf(" write %08lx", hr);
+        hr = set->Commit(STGC_DEFAULT);
+        set->Release();
+        data->Release();
+        held->Release();
+        printf(" commit %08lx refs %ld\n", hr, mine.refs);
+        IEnumSTATSTG *all;
+        inner->EnumElements(0, nullptr, 0, &all);
+        STATSTG stat;
+        printf("OWN-STORAGE-ELEMENTS");
+        while (all->Next(1, &stat, nullptr) == S_OK) {
+            printf(" %ls/%lu/%llu", stat.pwcsName, stat.type, stat.cbSize.QuadPart);
+            CoTaskMemFree(stat.pwcsName);
+        }
+        printf("\n");
+        all->Release();
+        hr = StgOpenPropStg(&mine, nonsimple, PROPSETFLAG_NONSIMPLE, 0, &set);
+        printf("OWN-STORAGE-OPEN %08lx", hr);
+        if (SUCCEEDED(hr)) {
+            PROPVARIANT read[3];
+            hr = set->ReadMultiple(3, specs, read);
+            printf(" read %08lx %u %u %u", hr, read[0].vt, read[1].vt, read[2].vt);
+            if (read[1].vt == VT_STREAM) {
+                char text[8] = {};
+                ULONG count = 0;
+                read[1].pStream->Read(text, 7, &count);
+                printf(" '%s'", text);
+            }
+            if (read[2].vt == VT_STORAGE) {
+                IStream *opened = nullptr;
+                hr = read[2].pStorage->OpenStream(L"In", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &opened);
+                char text[8] = {};
+                ULONG count = 0;
+                if (opened) { opened->Read(text, 7, &count); opened->Release(); }
+                printf(" %08lx '%s'", hr, text);
+            }
+            FreePropVariantArray(3, read);
+            PropVariantInit(&v);
+            hr = set->WriteMultiple(1, specs + 1, &v, 2);
+            printf(" delete %08lx", hr);
+            set->Release();
+        }
+        IStream *gone = nullptr;
+        hr = inner->OpenStream(L"prop3", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &gone);
+        if (gone) gone->Release();
+        printf(" prop3 %08lx refs %ld\n", hr, mine.refs);
+        hr = StgOpenPropStg(&mine, custom, PROPSETFLAG_NONSIMPLE, 0, &set);
+        printf("OWN-STORAGE-MISSING %08lx\n", hr);
+        inner->Release();
     }
 
     show_file("WINDOWS", L"windows-props.stg");

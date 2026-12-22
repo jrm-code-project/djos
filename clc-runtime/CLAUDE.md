@@ -34,8 +34,9 @@ D167: **`win32-property-sets.lisp`** (after `win32-compound-files`): OLE propert
 the section's IDs in Windows' order, `capacity` the pair table's room, grown by `w-property-set-grow` as Windows
 does, so the bytes match), `w-property-stream-octets`/`-sets` (MS-OLEPS), IPropertySetStorage on every storage,
 IPropertyStorage (`w-property-storage`: `extent` for Windows' unshrunk streams, `node` for a non-simple set's
-`propN` stream and storage elements, `foreign` for a set on the program's own IStream), PROPVARIANTs (DECIMAL,
-VT_ARRAY as (bounds . elements)). **`win32-automation.lisp`** (before `win32-property-sets`): BSTRs, SAFEARRAYs (Windows'
+`propN` stream and storage elements, `foreign` for a set on the program's own IStream, `foreign-storage` for one on
+its own IStorage, reached through `w-foreign-element`), PROPVARIANTs (DECIMAL, VT_ARRAY as (bounds . elements),
+VT_VERSIONED_STREAM as (73 guid . name)). **`win32-automation.lisp`** (before `win32-property-sets`): BSTRs, SAFEARRAYs (Windows'
 layout: bounds reversed, the first index fastest), VARIANTs (OLEAUT32 imported by ordinal: win32-functions.lisp
 `+w-system-ordinals+`). File dates: pathnames.lisp `file-set-date` over a volume's `:set-date` (FAT32, LFS, memory
 files), used by SetFileTime and a file root's SetElementTimes. CLC-QEMU `win32-storage` also runs `properties.cpp` and reads `windows-props.stg` (made by

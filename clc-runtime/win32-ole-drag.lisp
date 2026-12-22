@@ -30,8 +30,17 @@ fourth on the stack (Microsoft's convention); its result."
           (%w-call-back address a b c d nil rsp)))))
 
 (defun w-com-call (object slot &rest arguments)
-  "Call method SLOT of the program's COM OBJECT (its vtable's SLOTth entry) with ARGUMENTS; the HRESULT, 32 bits."
-  (ldb (byte 32 0) (w-call-words (w-u64 (+ (w-u64 object) (* 8 slot))) (cons object arguments))))
+  "Call method SLOT of the COM OBJECT (its vtable's SLOTth entry) with ARGUMENTS; the HRESULT, 32 bits.  The program's
+own object is called in ring 3; a DJOS object (W-COM-OF, win32-com.lisp), which a program may hand back as its own
+(a storage of the program's that wraps a DJOS one), through its method's Lisp function directly, its arguments in
+*W-ARGS* as if from the program's Lisp thread."
+  (let* ((address (w-u64 (+ (w-u64 object) (* 8 slot))))
+         (index (and (w-com-of object) (>= address +w-stubs+) (floor (- address +w-stubs+) 32))))
+    (ldb (byte 32 0)
+         (if (and index (< index (length *w-functions*)))
+             ;; the method's stub is the system function INDEX's (W-SYSTEM-ADDRESS), whichever vtable it is in
+             (or (let ((*w-frame* nil) (*w-args* (cons object arguments))) (funcall (fourth (aref *w-functions* index)))) 0)
+             (w-call-words address (cons object arguments))))))
 
 (defvar *w-drop-targets* '()
   "The windows RegisterDragDrop registered, (handle . IDropTarget) each, for every program (window handles being

@@ -337,7 +337,7 @@ program (W-RESUME-AT, D151)."
                                                                              (when *w-error-backtrace*
                                                                                (ignore-errors
                                                                                 (format (process/error-output *w-process*) "~&DJOS: ~A: ~A~%~{  ~S~%~}"
-                                                                                        function c (subseq (backtrace-names) 0 24)))))))
+                                                                                        function c (let ((names (backtrace-names))) (subseq names 0 (min 24 (length names))))))))))
                                                        (w-with-error function))
                                          (w-fault (c)
                                            (setq *w-args* (list (w-fault-address c) (if (w-fault-write c) 1 0)))

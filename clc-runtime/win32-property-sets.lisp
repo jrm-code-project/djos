@@ -19,9 +19,32 @@ FILETIME CLSID DECIMAL (its first two bytes, where a PROPVARIANT keeps its type,
 (defparameter +w-array-types+ '(2 3 4 5 6 7 8 10 11 12 14 16 17 18 19 22 23)
   "The VARTYPEs a VT_ARRAY (a SAFEARRAY) may hold in a property set.")
 
-(defparameter +w-indirect-types+ '(66 67 68 69)
-  "VT_STREAM, VT_STORAGE, VT_STREAMED_OBJECT and VT_STORED_OBJECT: a non-simple set's properties whose value is
-the name of an element beside its CONTENTS stream (\"propN\"), which holds the data.")
+(defparameter +w-indirect-types+ '(66 67 68 69 73)
+  "VT_STREAM, VT_STORAGE, VT_STREAMED_OBJECT, VT_STORED_OBJECT and VT_VERSIONED_STREAM: a non-simple set's
+properties whose value is the name of an element beside its CONTENTS stream (\"propN\"), which holds the data
+(a versioned stream's GUID before the name).")
+
+(defun w-indirect-name (value)
+  "The element name a kept stream or storage property VALUE names: (type . name), or (73 guid . name)."
+  (if (= (car value) 73) (cddr value) (cdr value)))
+
+(defun w-indirect-pointer (value)
+  "The interface a program's stream or storage property VALUE gives: (type :object . interface), or
+(73 :versioned guid . stream)."
+  (if (eq (cadr value) :versioned) (cdddr value) (cddr value)))
+
+(defun w-indirect-stream? (type)
+  "Whether the indirect property TYPE is a stream (VT_STREAM, VT_STREAMED_OBJECT, VT_VERSIONED_STREAM)."
+  (member type '(66 68 73)))
+
+(defun w-variant-refusal (type)
+  "What WriteMultiple answers for a value of the VARTYPE TYPE DJOS does not keep, as Windows answers:
+ERROR_NOT_SUPPORTED's HRESULT for VT_UNKNOWN and an array of VT_UNKNOWN, VT_DISPATCH or VT_RECORD,
+ERROR_INVALID_DATA's for VT_DISPATCH, else STG_E_INVALIDPARAMETER."
+  (cond ((= type 13) #x80070032)
+        ((= type 9) #x8007000D)
+        ((and (= (logand type #xF000) #x2000) (member (logand type #xFFF) '(9 13 36))) #x80070032)
+        (t #x80030057)))
 
 (defparameter +w-vector-types+ '(2 3 4 5 6 7 10 11 12 16 17 18 19 20 21 30 31 8 64 71 72)
   "The VARTYPEs a VT_VECTOR may hold (VT_VARIANT 12 only so).")
@@ -152,6 +175,7 @@ unit."
 those)."
   (case type
     ((8 30 66 67 68 69) (w-ps-put-string out data codepage))
+    (73 (w-ps-put-octets out (car data)) (w-ps-put-string out (cdr data) codepage))
     (31 (w-ps-put out (1+ (length data)) 4) (w-ps-put-octets out (w-wide-octets data)) (w-ps-pad out))
     (65 (w-ps-put out (length data) 4) (w-ps-put-octets out data) (w-ps-pad out))
     (71 (w-ps-put out (+ 4 (length (cdr data))) 4) (w-ps-put out (car data) 4) (w-ps-put-octets out (cdr data)) (w-ps-pad out))
@@ -177,11 +201,11 @@ those)."
     (w-ps-pad out)))
 
 (defun w-property-set-version (set)
-  "The version a set needs: 1 when its names are case-sensitive or a value is an I1, INT, UINT, DECIMAL or
-VT_ARRAY, else 0."
+  "The version a set needs: 1 when its names are case-sensitive or a value is an I1, INT, UINT, DECIMAL,
+VT_VERSIONED_STREAM or VT_ARRAY, else 0."
   (labels ((needs? (value)
              (let ((type (logand (car value) #xFFF)))
-               (or (member type '(14 16 22 23))
+               (or (member type '(14 16 22 23 73))
                    (logtest (car value) #x2000)
                    (and (= (car value) #x100C) (some #'needs? (cdr value)))))))
     (if (or (w-property-set/case-sensitive? set) (some (lambda (p) (needs? (cdr p))) (w-property-set/properties set))) 1 0)))
@@ -277,6 +301,8 @@ for a fixed size)."
       (71 (let ((size (little-endian-u32 octets at)))
             (values (cons (little-endian-u32 octets (+ at 4)) (subseq octets (+ at 8) (+ at 4 size))) (+ at 4 (padded size)))))
       (12 (w-ps-read-value octets at codepage))
+      (73 (multiple-value-bind (name after) (w-ps-read-element octets (+ at 16) 8 codepage)
+            (values (cons (subseq octets at (+ at 16)) name) after)))
       (1 (values nil at))
       (14 (let ((data (subseq octets at (+ at 16)))) (setf (aref data 0) 0 (aref data 1) 0) (values data (+ at 16))))
       (t (let ((size (cdr (assoc type +w-variant-sizes+))))
@@ -431,12 +457,12 @@ allocated, the program's to free (PropVariantClear)."
 of what one may hold, or a stream or storage (a non-simple set's)."
   (cond ((logtest type #x1000) (and (= (logand type #xF000) #x1000) (member (logand type #xFFF) +w-vector-types+) t))
         ((logtest type #x2000) (and (= (logand type #xF000) #x2000) (member (logand type #xFFF) +w-array-types+) t))
-        (t (or (assoc type +w-variant-sizes+) (member type '(1 8 30 31 65 71 66 67 68 69))))))
+        (t (or (assoc type +w-variant-sizes+) (member type '(1 8 30 31 65 71 66 67 68 69 73))))))
 
 (defun w-propvariant-value (address)
   "The value of the PROPVARIANT at ADDRESS: (vartype . data), NIL for VT_EMPTY, or :UNSUPPORTED.  A VT_ARRAY's
 data is (bounds . elements), bounds (count . lower) as SafeArrayCreate takes them; a stream's or storage's
-(:object . address) of the interface."
+(:object . address) of the interface, a versioned stream's (:versioned guid . address)."
   (let ((type (w-u16 address)))
     (cond ((zerop type) nil)
           ((not (w-supported-variant? type)) :unsupported)
@@ -451,6 +477,10 @@ data is (bounds . elements), bounds (count . lower) as SafeArrayCreate takes the
            (let ((array (w-u64 (+ address 8))))
              (if (zerop array) :unsupported (cons type (w-safe-array-contents array (logand type #xFFF))))))
           ((= type 14) (cons type (w-variant-element address 14)))
+          ((= type 73) (let ((versioned (w-u64 (+ address 8))))       ; a VERSIONEDSTREAM: GUID, then the stream
+                         (if (zerop versioned)
+                             :unsupported
+                             (list* 73 :versioned (w-read versioned 16) (w-u64 (+ versioned 16))))))
           ((member type +w-indirect-types+) (cons type (cons :object (w-u64 (+ address 8)))))
           ((= type 72) (cons type (w-read (w-u64 (+ address 8)) 16)))
           ((= type 65) (cons type (w-read (w-u64 (+ address 16)) (w-u32 (+ address 8)))))
@@ -481,6 +511,10 @@ data is (bounds . elements), bounds (count . lower) as SafeArrayCreate takes the
           ((member type '(72)) (let ((p (w-u64 (+ address 8)))) (unless (zerop p) (w-free p))))
           ((logtest type #x2000) (let ((array (w-u64 (+ address 8)))) (unless (zerop array) (w-safe-array-free array))))
           ((member type '(9 13 66 67 68 69)) (w-interface-release (w-u64 (+ address 8))))
+          ((= type 73) (let ((versioned (w-u64 (+ address 8))))
+                         (unless (zerop versioned)
+                           (w-interface-release (w-u64 (+ versioned 16)))
+                           (w-free versioned))))
           ((member type '(8 30 31)) (w-free-variant-element (+ address 8) type)))
     (w-write address (w-byte-array 24))
     0))
@@ -499,8 +533,12 @@ STG_E_INVALIDPARAMETER for a type DJOS does not keep."
   (let ((value (w-propvariant-value source)))
     (cond ((eq value :unsupported) #x80030057)
           ((and value (member (car value) +w-indirect-types+))
-           (w-interface-add-ref (cddr value))
+           (w-interface-add-ref (w-indirect-pointer value))
            (w-write destination (w-read source 24))
+           (when (= (car value) 73)              ; a VERSIONEDSTREAM of its own
+             (let ((versioned (w-allocate 24)))
+               (w-write versioned (w-read (w-u64 (+ source 8)) 24))
+               (w-put-u64 (+ destination 8) versioned)))
            0)
           (t (w-put-propvariant destination value) 0))))
 
@@ -571,23 +609,44 @@ the first set of each (not the user-defined properties beside the document's), (
 it was opened with, whether it is NON-SIMPLE?, the ROOT W-STORAGE to write through, and the W-COM it holds a
 reference to (its storage or stream), let go with it; a non-simple set's NODE (the storage holding its CONTENTS
 and its streams' and storages' elements); the program's own IStream it is kept in (FOREIGN), if so, written at
-Commit and Release; the EXTENT of its stream since the last Commit (Windows does not shrink a stream before)."
+Commit and Release; the EXTENT of its stream since the last Commit (Windows does not shrink a stream before); a
+non-simple set on the program's own IStorage, FOREIGN-STORAGE (FOREIGN its CONTENTS stream), whose streams and
+storages are elements made and opened through its methods, committed at Commit and Release."
   (set nil) (store nil :read-only t) (mode 0 :read-only t) (non-simple? nil :read-only t) (root nil :read-only t)
-  (holder nil :read-only t) (node nil) (foreign nil) (extent 0))
+  (holder nil :read-only t) (node nil) (foreign nil) (extent 0) (foreign-storage nil))
 
 (defun w-property-storage-of (this)
   "The W-PROPERTY-STORAGE of the DJOS property storage THIS."
   (w-com/state (w-com-of this)))
 
-(defun w-property-storage-new (set store mode non-simple? root holder &optional node foreign)
+(defun w-property-storage-new (set store mode non-simple? root holder &optional node foreign foreign-storage)
   "A new DJOS IPropertyStorage (a W-COM, one reference) of SET kept in STORE, holding a reference to HOLDER (a DJOS
-object) or to FOREIGN (a program's IStream); NODE a non-simple set's storage."
+object) or to FOREIGN (a program's IStream); NODE a non-simple set's storage; FOREIGN-STORAGE the program's
+IStorage a non-simple set is in, whose reference (and FOREIGN's, then) it takes over."
   (when holder (incf (w-com/refs holder)))
-  (when foreign (w-com-call foreign 1))                                          ; AddRef
+  (when (and foreign (null foreign-storage)) (w-com-call foreign 1))             ; AddRef
   (let* ((com (w-com-new :property-storage (make-w-property-storage set store mode non-simple? root holder)))
          (storage (w-com/state com)))
-    (setf (w-property-storage/node storage) node (w-property-storage/foreign storage) foreign)
+    (setf (w-property-storage/node storage) node (w-property-storage/foreign storage) foreign
+          (w-property-storage/foreign-storage storage) foreign-storage)
     com))
+
+(defun w-foreign-element (storage method name mode)
+  "Call the IStorage method METHOD (:create-stream, :open-stream, :create-storage, :open-storage or :destroy) of
+the program's storage STORAGE on the element NAME with MODE: the HRESULT, and the interface made or opened."
+  (let ((text (w-allocate (* 2 (1+ (length name))))) (cell (w-allocate 8 t)))
+    (w-put-wstring text name)
+    (unwind-protect
+         (let ((result (ldb (byte 32 0)
+                            (ecase method
+                              (:create-stream (w-com-call storage 3 text mode 0 0 cell))
+                              (:open-stream (w-com-call storage 4 text 0 mode 0 cell))
+                              (:create-storage (w-com-call storage 5 text mode 0 0 cell))
+                              (:open-storage (w-com-call storage 6 text 0 mode 0 0 cell))
+                              (:destroy (w-com-call storage 12 text))))))
+           (values result (if (logbitp 31 result) 0 (w-u64 cell))))
+      (w-free text)
+      (w-free cell))))
 
 (defun w-property-storage-writable? (storage)
   "Whether the W-PROPERTY-STORAGE STORAGE was opened for writing."
@@ -595,11 +654,13 @@ object) or to FOREIGN (a program's IStream); NODE a non-simple set's storage."
 
 (defun w-property-storage-write (storage &optional exact?)
   "Write the W-PROPERTY-STORAGE STORAGE's set into its stream, and its root through: padded with zeros to its
-EXTENT unless EXACT? (a Commit, which starts a new extent); a program's own stream written through its methods."
+EXTENT unless EXACT? (a Commit, which starts a new extent); a program's own stream written through its methods,
+the program's own storage it is in then committed (as Windows does at Commit and Release)."
   (let ((store (w-property-storage/store storage)))
     (w-store-put-property-set store (w-property-storage/set storage) (if exact? 0 (w-property-storage/extent storage)))
     (when exact? (setf (w-property-storage/extent storage) 0))
-    (when (w-property-storage/foreign storage) (w-istream-replace (w-property-storage/foreign storage) (w-store-octets store))))
+    (when (w-property-storage/foreign storage) (w-istream-replace (w-property-storage/foreign storage) (w-store-octets store)))
+    (when (w-property-storage/foreign-storage storage) (w-com-call (w-property-storage/foreign-storage storage) 9 0)))  ; Commit
   (when (w-property-storage/root storage) (w-storage-touched (w-property-storage/root storage))))
 
 (defun w-istream-replace (stream octets)
@@ -629,47 +690,90 @@ exactly, one whose values shrank at the largest size they had)."
 go."
   (when (w-property-storage-writable? storage) (w-property-storage-write storage))
   (when (w-property-storage/holder storage) (w-com-unref (w-property-storage/holder storage)))
-  (when (w-property-storage/foreign storage) (w-com-call (w-property-storage/foreign storage) 2)))
+  (when (w-property-storage/foreign storage) (w-com-call (w-property-storage/foreign storage) 2))
+  (when (w-property-storage/foreign-storage storage) (w-com-call (w-property-storage/foreign-storage storage) 2)))
 
 (defun w-property-indirect-element (storage value)
   "The element (name . contents) of a non-simple set's storage that the stream or storage property VALUE names,
 or NIL."
   (let ((node (w-property-storage/node storage)))
-    (and node value (member (car value) +w-indirect-types+) (stringp (cdr value))
-         (w-storage-element node (cdr value)))))
+    (and node value (member (car value) +w-indirect-types+) (stringp (w-indirect-name value))
+         (w-storage-element node (w-indirect-name value)))))
 
 (defun w-property-drop-indirect (storage id)
-  "When the property ID of the W-PROPERTY-STORAGE STORAGE's set is a stream or storage, destroy its element."
-  (let ((element (w-property-indirect-element storage (cdr (assoc id (w-property-set/properties (w-property-storage/set storage)))))))
-    (when element
-      (let ((node (w-property-storage/node storage)))
-        (setf (w-storage-node/elements node) (remove element (w-storage-node/elements node)))))))
+  "When the property ID of the W-PROPERTY-STORAGE STORAGE's set is a stream or storage, destroy its element (in
+the program's own storage through DestroyElement)."
+  (let* ((value (cdr (assoc id (w-property-set/properties (w-property-storage/set storage)))))
+         (element (w-property-indirect-element storage value))
+         (foreign (w-property-storage/foreign-storage storage)))
+    (cond (element
+           (let ((node (w-property-storage/node storage)))
+             (setf (w-storage-node/elements node) (remove element (w-storage-node/elements node)))))
+          ((and foreign value (member (car value) +w-indirect-types+))
+           (w-foreign-element foreign :destroy (w-indirect-name value) 0)))))
+
+(defun w-stream-rest-octets (pointer)
+  "The bytes of the DJOS IStream POINTER from its seek position to its end, the position moved to the end (as a
+copy by CopyTo leaves it); NIL for the program's own stream."
+  (let ((stream (w-stream-of pointer)))
+    (and stream
+         (let* ((store (w-stream/store stream)) (size (w-stream-store/size store))
+                (from (min (w-stream/position stream) size)))
+           (setf (w-stream/position stream) size)
+           (subseq (w-stream-store/bytes store) from size)))))
+
+(defun w-property-store-foreign (storage name value)
+  "Keep the stream or storage VALUE in the element NAME of the program's own IStorage a non-simple set is in,
+made there through CreateStream or CreateStorage: a DJOS stream's bytes from its position written, the program's
+own stream's CopyTo into it, a DJOS storage's elements written into it, the program's own storage's CopyTo.  The
+HRESULT."
+  (let ((pointer (w-indirect-pointer value)) (foreign (w-property-storage/foreign-storage storage)))
+    (if (w-indirect-stream? (car value))
+        (multiple-value-bind (result target) (w-foreign-element foreign :create-stream name #x1012)
+          (if (logbitp 31 result)
+              result
+              (prog1 (let ((octets (w-stream-rest-octets pointer)))
+                       (ldb (byte 32 0)
+                            (if octets
+                                (let ((buffer (w-allocate (max 1 (length octets)))))
+                                  (w-write buffer octets)
+                                  (prog1 (w-com-call target 4 buffer (length octets) 0) (w-free buffer)))   ; Write
+                                (w-com-call pointer 7 target (1- (expt 2 64)) 0 0))))                       ; CopyTo
+                (w-com-call target 2))))
+        (multiple-value-bind (result target) (w-foreign-element foreign :create-storage name #x1012)
+          (if (logbitp 31 result)
+              result
+              (prog1 (let ((mine (w-storage-of pointer)))
+                       (ldb (byte 32 0)
+                            (if mine
+                                (w-storage-write-into (w-storage/node mine) target)
+                                (w-com-call pointer 7 0 0 0 target))))                                      ; CopyTo
+                (w-com-call target 2)))))))
 
 (defun w-property-store-indirect (storage id value)
   "Keep the stream or storage VALUE, (type :object . interface), of property ID in an element of the set's
 storage named propID: the stream's bytes from its seek position on (its own, the position moved to its end, or
 those its CopyTo writes, as Windows has them copied), or a copy of the storage's elements.  The value the set
 keeps, (type . element name), and the CopyTo's HRESULT (0 when there was none)."
-  (let* ((node (w-property-storage/node storage)) (name (format nil "prop~D" id)) (pointer (cddr value))
-         (stream (and (member (car value) '(66 68)) (w-stream-of pointer)))
-         (contents (cond (stream (let* ((store (w-stream/store stream)) (size (w-stream-store/size store))
-                                        (from (min (w-stream/position stream) size))
-                                        (octets (subseq (w-stream-store/bytes store) from size)))
-                                   (setf (w-stream/position stream) size)
-                                   (make-w-stream-store octets (length octets) 0 nil)))
-                         ((member (car value) '(66 68)) (make-w-stream-store (w-byte-array 0) 0 0 nil))
-                         (t (w-storage-snapshot pointer))))
-         (old (w-storage-element node name))
-         (result 0))
-    (if old
-        (setf (cdr old) contents)
-        (setf (w-storage-node/elements node) (append (w-storage-node/elements node) (list (cons name contents)))))
-    (when (and (member (car value) '(66 68)) (null stream))
-      ;; the program's own stream copies itself into the element, through a DJOS stream on it
-      (let ((target (w-storage-open-element name contents #x12 nil)))
-        (setf result (w-com-call pointer 7 (w-com/address target) (1- (expt 2 64)) 0 0))      ; CopyTo
-        (w-com-unref target)))
-    (values (cons (car value) name) (ldb (byte 32 0) result))))
+  (let* ((node (w-property-storage/node storage)) (name (format nil "prop~D" id)) (pointer (w-indirect-pointer value))
+         (kept (if (= (car value) 73) (list* 73 (caddr value) name) (cons (car value) name))))
+    (if (null node)
+        (values kept (w-property-store-foreign storage name value))
+        (let* ((octets (and (w-indirect-stream? (car value)) (w-stream-rest-octets pointer)))
+               (contents (cond (octets (make-w-stream-store octets (length octets) 0 nil))
+                               ((w-indirect-stream? (car value)) (make-w-stream-store (w-byte-array 0) 0 0 nil))
+                               (t (w-storage-snapshot pointer))))
+               (old (w-storage-element node name))
+               (result 0))
+          (if old
+              (setf (cdr old) contents)
+              (setf (w-storage-node/elements node) (append (w-storage-node/elements node) (list (cons name contents)))))
+          (when (and (w-indirect-stream? (car value)) (null octets))
+            ;; the program's own stream copies itself into the element, through a DJOS stream on it
+            (let ((target (w-storage-open-element name contents #x12 nil)))
+              (setf result (w-com-call pointer 7 (w-com/address target) (1- (expt 2 64)) 0 0))      ; CopyTo
+              (w-com-unref target)))
+          (values kept (ldb (byte 32 0) result))))))
 
 (defun w-property-name= (set left right)
   "Whether the names LEFT and RIGHT are the same in SET: case ignored unless its names are case-sensitive."
@@ -694,10 +798,10 @@ keeps, (type . element name), and the CopyTo's HRESULT (0 when there was none)."
         ((= id +w-property-locale+) (cons 19 (let ((b (w-byte-array 4))) (put-u32 b 0 (w-property-set/locale set)) b)))
         (t (cdr (assoc id (w-property-set/properties set))))))
 
-(define-win32 w-property-read-multiple ("ole32.dll" "DjosPropertyReadMultiple") (this (count :uint) specs variants)
+(define-win32 w-property-read-multiple ("ole32.dll" :callback "DjosPropertyReadMultiple") (this (count :uint) specs variants)
   "IPropertyStorage::ReadMultiple (D167): the COUNT properties the PROPSPECs at SPECS name into the PROPVARIANTs at
 VARIANTS (VT_EMPTY for one it lacks): S_OK, or S_FALSE when it has none of them.  A stream or storage comes opened
-on its element."
+on its element (a callback: in the program's own storage, through its methods)."
   (let* ((storage (w-property-storage-of this)) (set (w-property-storage/set storage)) (found 0))
     (dotimes (k count)
       (let* ((id (w-property-spec-id set (w-propspec (+ specs (* 16 k)))))
@@ -705,15 +809,27 @@ on its element."
              (at (+ variants (* 24 k))))
         (when value (incf found))
         (if (and value (member (car value) +w-indirect-types+))
-            ;; a stream or storage: its element opened, as the set was (to read and write, or to read)
-            (let ((element (w-property-indirect-element storage value)))
+            ;; a stream or storage: its element opened, as the set was (to read and write, or to read); in the
+            ;; program's own storage through OpenStream or OpenStorage
+            (let* ((element (w-property-indirect-element storage value))
+                   (mode (if (w-property-storage-writable? storage) #x12 #x10))
+                   (foreign (w-property-storage/foreign-storage storage))
+                   (opened (cond (element
+                                  (w-com/address (w-storage-open-element (car element) (cdr element) mode
+                                                                         (w-property-storage/root storage))))
+                                 (foreign
+                                  (nth-value 1 (w-foreign-element foreign (if (w-indirect-stream? (car value)) :open-stream :open-storage)
+                                                                  (w-indirect-name value) mode)))
+                                 (t 0))))
               (w-write at (w-byte-array 24))
-              (when element
+              (unless (zerop opened)
                 (w-put-u16 at (car value))
-                (w-put-u64 (+ at 8) (w-com/address (w-storage-open-element
-                                                    (car element) (cdr element)
-                                                    (if (w-property-storage-writable? storage) #x12 #x10)
-                                                    (w-property-storage/root storage))))))
+                (if (= (car value) 73)
+                    (let ((versioned (w-allocate 24)))       ; a VERSIONEDSTREAM: the GUID, then the stream
+                      (w-write versioned (cadr value))
+                      (w-put-u64 (+ versioned 16) opened)
+                      (w-put-u64 (+ at 8) versioned))
+                    (w-put-u64 (+ at 8) opened))))
             (w-put-propvariant at value))))
     (if (zerop found) 1 0)))
 
@@ -740,15 +856,15 @@ since the program's own stream or storage is read through its methods)."
                                              items))))))
     (cond
       ((not (w-property-storage-writable? storage)) #x80030005)
-      ((some (lambda (item)
-               (or (eq (cdr item) :unsupported)
-                   (and (eq (car (car item)) :id) (let ((id (cdr (car item)))) (or (< id 2) (>= id #x80000000))))))
+      ((member :unsupported items :key #'cdr)
+       (w-variant-refusal (w-u16 (+ variants (* 24 (position :unsupported items :key #'cdr))))))
+      ((some (lambda (item) (and (eq (car (car item)) :id) (let ((id (cdr (car item)))) (or (< id 2) (>= id #x80000000)))))
              items)
        #x80030057)
       ((and (some (lambda (item) (and (eq (car (car item)) :name) (null (w-property-named set (cdr (car item)))))) items)
             (or (< first 2) (>= first #x80000000)))
        (if (>= first #x80000000) #x80070032 #x80030057))
-      ((and (null (w-property-storage/node storage))
+      ((and (null (w-property-storage/node storage)) (null (w-property-storage/foreign-storage storage))
             (some (lambda (item) (and (consp (cdr item)) (member (car (cdr item)) +w-indirect-types+))) items))
        #x800300F0)
       (t ;; the new names first (the dictionary listed), then the code page and locale if the set lacks them
@@ -783,9 +899,10 @@ since the program's own stream or storage is read through its methods)."
   (setf (w-property-set/properties set) (remove id (w-property-set/properties set) :key #'car)
         (w-property-set/order set) (remove id (w-property-set/order set))))
 
-(define-win32 w-property-delete-multiple ("ole32.dll" "DjosPropertyDeleteMultiple") (this (count :uint) specs)
+(define-win32 w-property-delete-multiple ("ole32.dll" :callback "DjosPropertyDeleteMultiple") (this (count :uint) specs)
   "IPropertyStorage::DeleteMultiple (D167): the properties the COUNT PROPSPECs at SPECS name deleted, their names
-kept: S_OK (one it lacks is no error), STG_E_ACCESSDENIED in a set opened to read."
+kept: S_OK (one it lacks is no error), STG_E_ACCESSDENIED in a set opened to read.  A stream's or storage's element
+goes with it (a callback: in the program's own storage, through DestroyElement)."
   (let* ((storage (w-property-storage-of this)) (set (w-property-storage/set storage))
          (before (length (w-property-section-entries set))))
     (if (not (w-property-storage-writable? storage))
@@ -1055,42 +1172,65 @@ STG_E_INVALIDPARAMETER for another program's storage."
            (w-com-query com "0000013A-0000-0000-C000-000000000046" out))
           (t (w-put-u64 out 0) #x80030057))))
 
-(defun w-property-holder-store (holder simple?)
-  "The stream a property set given as the IUnknown HOLDER (a DJOS stream, a DJOS storage for a non-simple set, or
-the program's own IStream for a SIMPLE? set, read through its methods) is kept in, its root W-STORAGE, whether it is non-simple, the
-mode, the non-simple set's storage node, and the program's own stream; NIL for anything else (another program's
-storage)."
+(defun w-property-holder-store (holder simple? &optional create?)
+  "The stream a property set given as the IUnknown HOLDER (a DJOS stream, a DJOS storage for a non-simple set, the
+program's own IStream for a SIMPLE? set, read through its methods, or the program's own IStorage for a non-simple
+one, its CONTENTS stream made (CREATE?) or opened through its methods) is kept in, its root W-STORAGE, whether it
+is non-simple, the mode, the non-simple set's storage node, the program's own stream, and the program's own
+storage (their references the caller's); NIL for anything else, or for a program's storage without CONTENTS."
   (let ((com (w-com-of holder)))
     (case (and com (w-com/kind com))
       (:stream (let ((stream (w-com/state com))) (values (w-stream/store stream) (w-stream/root stream) nil (w-stream/mode stream))))
       (:storage (let ((storage (w-com/state com)))
                   (values (w-property-element-ensure (w-storage/node storage) "CONTENTS" nil) (w-storage-root storage) t
                           (w-storage/mode storage) (w-storage/node storage))))
-      ((nil) (if (and (/= holder 0) simple?)
-                 (let ((octets (w-stream-octets holder)))
-                   (values (make-w-stream-store octets (length octets) 0 nil) nil nil #x12 nil holder))
-                 nil))
+      ((nil) (cond ((zerop holder) nil)
+                   (simple? (let ((octets (w-stream-octets holder)))
+                              (values (make-w-stream-store octets (length octets) 0 nil) nil nil #x12 nil holder)))
+                   (t (let ((cell (w-allocate 8 t)))
+                        (unwind-protect
+                             (let ((iid (w-allocate 16)))
+                               (w-write iid (w-guid-octets "0000000B-0000-0000-C000-000000000046"))
+                               (multiple-value-prog1
+                                   (unless (logbitp 31 (w-com-call holder 0 iid cell))               ; QueryInterface
+                                        (let ((foreign (w-u64 cell)))
+                                          (multiple-value-bind (result contents)
+                                              (w-foreign-element foreign (if create? :create-stream :open-stream) "CONTENTS"
+                                                                 (if create? #x1012 #x12))
+                                            (if (logbitp 31 result)
+                                                (progn (w-com-call foreign 2) nil)
+                                                (let ((octets (if create? (w-byte-array 0) (w-stream-octets contents))))
+                                                  (values (make-w-stream-store octets (length octets) 0 nil) nil t #x12 nil
+                                                          contents foreign))))))
+                                 (w-free iid)))
+                          (w-free cell))))))
       (t nil))))
 
 (define-win32 w-stg-create-prop-stg ("ole32.dll" :callback "StgCreatePropStg") (holder fmtid clsid (flags :uint) nil out)
   "A new property set FMTID of the class at CLSID with FLAGS in the stream (a DJOS storage for a non-simple set)
 HOLDER, its IPropertyStorage at OUT (D167): S_OK, or STG_E_INVALIDPARAMETER for another program's object.  The
 program's own stream is written at Commit and Release."
-  (multiple-value-bind (store root non-simple? mode node foreign) (w-property-holder-store holder (not (logtest flags 1)))
+  (multiple-value-bind (store root non-simple? mode node foreign foreign-storage)
+      (w-property-holder-store holder (not (logtest flags 1)) t)
     (if (null store)
         (progn (w-put-u64 out 0) #x80030057)
         (let ((set (w-property-set-new (w-read fmtid 16) (and (/= clsid 0) (w-read clsid 16)) flags)))
           (w-store-replace store (w-property-stream-octets (list set)))
           (when root (w-storage-touched root))
-          (w-put-u64 out (w-com/address (w-property-storage-new set store mode non-simple? root (w-com-of holder) node foreign)))
+          (w-put-u64 out (w-com/address (w-property-storage-new set store mode non-simple? root (w-com-of holder) node foreign
+                                                                foreign-storage)))
           0))))
 
 (define-win32 w-stg-open-prop-stg ("ole32.dll" :callback "StgOpenPropStg") (holder fmtid (flags :uint) nil out)
   "The property set FMTID in the stream (a DJOS storage for a non-simple set) HOLDER, its IPropertyStorage at OUT
 (D167): S_OK, STG_E_FILENOTFOUND, or STG_E_INVALIDPARAMETER for another program's object."
-  (multiple-value-bind (store root non-simple? mode node foreign) (w-property-holder-store holder (not (logtest flags 1)))
+  (multiple-value-bind (store root non-simple? mode node foreign foreign-storage)
+      (w-property-holder-store holder (not (logtest flags 1)))
     (let ((set (and store (w-store-property-set store (w-read fmtid 16)))))
-      (cond ((null store) (w-put-u64 out 0) #x80030057)
-            ((null set) (w-put-u64 out 0) #x80030002)
-            (t (w-put-u64 out (w-com/address (w-property-storage-new set store mode non-simple? root (w-com-of holder) node foreign)))
+      (cond ((null store) (w-put-u64 out 0) (if (and (logtest flags 1) (null (w-com-of holder)) (/= holder 0)) #x80030002 #x80030057))
+            ((null set)
+             (when foreign-storage (w-com-call foreign 2) (w-com-call foreign-storage 2))
+             (w-put-u64 out 0) #x80030002)
+            (t (w-put-u64 out (w-com/address (w-property-storage-new set store mode non-simple? root (w-com-of holder) node foreign
+                                                                     foreign-storage)))
                0)))))

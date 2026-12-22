@@ -234,12 +234,12 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
                (let ((count (max 1 (ceiling bytes +sector-bytes+))))
                  (setf (node/cluster node) next-cluster
                        (node/clusters node) count)
+                 (when (> (+ next-cluster count) (+ cluster-count 2))
+                   (error "The files do not fit in a ~D MiB image." size-mib))
                  (do ((c next-cluster (1+ c))) ((>= c (+ next-cluster count -1)))
                    (setf (aref fat c) (1+ c)))
                  (setf (aref fat (+ next-cluster count -1)) +fat32-eoc+)
-                 (incf next-cluster count)
-                 (when (> next-cluster (+ cluster-count 2))
-                   (error "The files do not fit in a ~D MiB image." size-mib))))
+                 (incf next-cluster count)))
              (allocate-tree (node root?)
                ;; breadth first: a directory's clusters, then its files', then its subdirectories
                (allocate node (* +fat-dirent-bytes+ (directory-entries node root?)))

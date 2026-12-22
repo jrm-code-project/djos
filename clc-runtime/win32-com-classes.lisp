@@ -116,6 +116,19 @@ there (DATADIR_GET only)."
 (define-win32 w-co-task-mem-free ("ole32.dll" "CoTaskMemFree") (address)
   "Free CoTaskMemAlloc's block." (w-free address) 0)
 
+(define-win32 w-string-from-guid2 ("ole32.dll" "StringFromGUID2") (guid text (size :uint))
+  "The GUID at GUID as {8-4-4-4-12} upper-case hexadecimal digits at TEXT, which has room for SIZE characters: the
+characters written with the terminator (39), or 0 when they do not fit."
+  (let ((string (format nil "{~A}" (w-guid guid))))
+    (if (< size (1+ (length string))) 0 (progn (w-put-wstring text string) (1+ (length string))))))
+
+(define-win32 w-string-from-clsid ("ole32.dll" "StringFromCLSID" "StringFromIID") (guid out)
+  "The GUID at GUID as {8-4-4-4-12} upper-case hexadecimal digits in a block of CoTaskMemAlloc's, at OUT: S_OK."
+  (let* ((string (format nil "{~A}" (w-guid guid))) (text (w-allocate (* 2 (1+ (length string))))))
+    (w-put-wstring text string)
+    (w-put-u64 out text)
+    0))
+
 (defvar *w-drag-images* (make-hash-table :test 'equal)
   "The drag images IDragSourceHelper made, of every program (D164: a drag goes from one to another): the image (as
 DRAW-OVERLAY takes it, hotspot last) by (process . IDataObject address).")
