@@ -5,6 +5,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- A 2U nursery (D169, 2026-12-22). With aging triggers of U the simulator put 11,456 bytes into
+  an 8,192-byte half; with U/4 its new `full-cascade-fits` passes. Host suites, CLC-SELFHOST and
+  CLC-QEMU ran, the QEMU groups side by side. Three QEMU tests failed there. `image-save-and-boot`
+  sized its array by the nursery (now 2U) where it meant U: fixed. `image-disk-on-target` and
+  `genesis-disk-listener` got no output from a guest under that load. All three passed rerun
+  outside the full run. DERIV and BOYER under WHPX, before → after:
+
+  | Guest | Nursery, MiB | DERIV collections per 1,000 | DERIV, ms | BOYER collections per 300 | BOYER, ms |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 2 GiB | 52 → 104 | 143 → 72 | 1.66 → 1.65 | 62 → 31 | 12.8 → 12.8 |
+  | 8 GiB | 118 → 236 | 63 → 32 | 1.66 → 1.64 | 27 → 14 | 13.0 → 12.9 |
+
+  Half the collections, the same time: minor collections are not what these benchmarks wait for.
+
 - SB-THREAD (2026-12-19). The same client ran on SBCL and compiled inside
   a two-CPU DJOS listener: thread identity and multiple values, timeout and
   abort joins, recursive and nonblocking locks, counted and broadcast wakeups,

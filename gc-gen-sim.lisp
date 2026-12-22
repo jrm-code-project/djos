@@ -6,11 +6,12 @@
 ;;; on target (GC.md 4-6 and 13), on a byte vector with the real descriptor, forwarding and
 ;;; card-table encodings.
 ;;;
-;;; Layout from ARENA_BASE: [gen0 U][gen1 2U][gen2 4U][gen3 12U][spare 12U].  Every region has a
+;;; Layout from ARENA_BASE: [gen0 2U][gen1 4U][gen2 4U][gen3 10U][spare 10U].  Every region has a
 ;;; cons half and a vector half (vectors and strings) with separate bump pointers.  Collecting
 ;;; generation G condemns only G and copies its survivors to G+1 (generation 3 into the spare,
 ;;; after which the two swap).  A cascade then collects G+1 if its used cons or vector half is
-;;; over its trigger (half(G+1) - half(G)), or if the caller forces it.  Roots are the root
+;;; over its trigger, or if the caller forces it.  The triggers (U/4, U/4, 2.5U) leave room for a
+;;; whole cascade, which COLLECT-GENERATION! asserts.  Roots are the root
 ;;; vector plus every non-clean card of the generations above G, scanned over their used
 ;;; extents; vector areas are entered through the first-object table (one entry per card: the
 ;;; object covering the card's first byte).  Card states: 0 dirty, 1 clean, and 2 / 3 while a
@@ -56,9 +57,9 @@
   (total-count 0))
 
 (defun make-gen-heap (&key (unit 4096) (root-count 8))
-  "UNIT is the nursery size U in bytes (a multiple of 1024)."
+  "UNIT is U, half the nursery, in bytes (a multiple of 1024)."
   (assert (zerop (mod unit 1024)))
-  (let* ((total (* 31 unit))
+  (let* ((total (* 30 unit))
          (cards (ceiling total +card-bytes+)))
     (flet ((region-at (multiple size-multiple trigger)
              (make-region (+ +arena-base+ (* multiple unit)) (* size-multiple unit) trigger)))
@@ -66,11 +67,11 @@
        :memory (make-array total :element-type '(unsigned-byte 8) :initial-element 0)
        :cards (make-array cards :element-type '(unsigned-byte 8) :initial-element +card-clean+)
        :first-objects (make-array cards :initial-element 0)
-       :regions (vector (region-at 0 1 0)
-                        (region-at 1 2 (floor unit 2))
-                        (region-at 3 4 unit)
-                        (region-at 7 12 (floor (* 5 unit) 2))
-                        (region-at 19 12 (floor (* 5 unit) 2)))
+       :regions (vector (region-at 0 2 0)
+                        (region-at 2 4 (floor unit 4))
+                        (region-at 6 4 (floor unit 4))
+                        (region-at 10 10 (floor (* 5 unit) 2))
+                        (region-at 20 10 (floor (* 5 unit) 2)))
        :counts (make-array 5 :initial-element 0)
        :roots (make-array root-count :initial-element +nil-descriptor+)))))
 
@@ -332,6 +333,8 @@
           (setf (aref roots i) (evacuate (aref roots i)))))
       (scan-older-generations!)
       (cheney!)
+      (assert (and (<= cons-free (region-vec-base dest)) (<= vec-free (region-end dest))) ()
+              "Generation ~D's survivors overran the next generation" g)
       (do ((k (1+ g) (1+ k))) ((> k 3))
         (let ((region (region heap k)))
           (clean-cards! (region/base region) (region/cons-free region))

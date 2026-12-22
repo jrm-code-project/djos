@@ -584,14 +584,17 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov :rcx ,(static-address :roots))
       ,@(mapcar (lambda (k) `(mov :qword (@ (+ :rcx ,(* 8 k))) 0)) (integer-range 0 +static-root-count+))
       ;; Generations (GC.md 5): the arena [R13, R14) is divided into the nursery
-      ;; (generation 0, U bytes), generations 1 and 2 (2U and 4U), and two 12U spaces for
-      ;; generation 3 (the second is the spare to-space of a major collection): 31U of 32.  Every region
+      ;; (generation 0, 2U bytes), generations 1 and 2 (4U each), and two 10U spaces for
+      ;; generation 3 (the second is the spare to-space of a major collection): 30U of 32 (D169).  Every region
       ;; has a cons half and a vector half.  GC state block in static space: +8 U, +24 stack
       ;; top, +40/+48 vector scan/free during a collection, +56 total collections (fixnum),
       ;; +80 generation being collected, +88/+96 its source/destination entries, +104 highest
       ;; generation to collect unconditionally, +112 verifier error count.  Generation table
       ;; from +128, 64 bytes per generation: +0 base, +8 size, +16 cons free (the nursery's is
       ;; R13), +24 vector free, +32 trigger (bytes per half), +40 collections (fixnum).
+      ;; Nothing checks for room while copying, so the triggers must: a generation holds at most its
+      ;; trigger plus a whole cascade from below.  With a U nursery half and U/4 aging triggers that is
+      ;; 1.25U and 1.5U of the aging halves' 2U, and 2.5U + 1.5U = 4U, the hard limit, in generation 3.
       (mov :rbx ,*gc-state*)
       (mov :rax :r14)
       (sub :rax :r13)
@@ -602,7 +605,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (mov :qword (@ (+ :rbx ,+gc-count-offset+)) 0)
       (mov :rcx :r13)
       ,@(mappend (lambda (generation shift)
-                   `(,(if (< generation 3) '(mov :rdx :rax) '(lea :rdx (@ (+ :rax (* :rax 2)))))
+                   `(,(if (< generation 3) '(mov :rdx :rax) '(lea :rdx (@ (+ :rax (* :rax 4)))))
                      (shl :rdx ,shift)
                      (mov (@ (+ :rbx ,(gc-entry generation +gen-base+))) :rcx)
                      (mov (@ (+ :rbx ,(gc-entry generation +gen-size+))) :rdx)
@@ -613,12 +616,12 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
                      (mov (@ (+ :rbx ,(gc-entry generation +gen-vector-free+))) :r8)
                      (mov :r8 :rax)
                      ,@(case generation
-                         (1 '((shr :r8 1)))
-                         ((3 4) '((lea :r8 (@ (+ :rax (* :rax 4)))) (shr :r8 1))))   ; 2.5U: the heap-low zone above it takes what one cascade can add
+                         ((1 2) '((shr :r8 2)))   ; U/4
+                         ((3 4) '((lea :r8 (@ (+ :rax (* :rax 4)))) (shr :r8 1))))   ; 2.5U
                      (mov (@ (+ :rbx ,(gc-entry generation +gen-trigger+))) :r8)
                      (mov :qword (@ (+ :rbx ,(gc-entry generation +gen-collections+))) 0)
                      (add :rcx :rdx)))
-                 '(0 1 2 3 4) '(0 1 2 2 2))
+                 '(0 1 2 3 4) '(1 2 2 1 1))
       (mov :r14 (@ (+ :rbx ,(gc-entry +nursery+ +gen-vector-free+))))   ; cons limit = middle of the nursery
       ;; thread 0's block (THREADS.md 2-3, D45 step 2): zeroed, cons region = [R13, R14), self,
       ;; lisp_thread NIL, control stack top; from here on R13 is the block
@@ -1703,18 +1706,11 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ;; after a full collection: the object may use the half's reserve above the trigger, with the
       ;; heap-low signal raised; past the half's end, the arena is exhausted
       (:label :alloc-large-reserve)
-      (mov :r8 :r9)
-      (sub :r8 (@ (+ :rbx ,(gc-entry +old-generation+ +gen-base+))))   ; the half's size H
-      (add :r9 :r8)                        ; reserve limits count back from the vector half's end
-      (mov :r10 :r8)
-      (shr :r10 4)                         ; H/16
-      (mov :r11 :r9)
-      (sub :r11 :r10)
-      (shr :r10 1)
-      (sub :r11 :r10)                      ; the hard limit, H - H/16 - H/32 (5.44U)
-      (shl :r10 1)
-      (lea :r10 (@ (+ :r10 (* :r10 4))))
-      (sub :r9 :r10)                       ; the heap-low limit, H - 5H/16 (4.125U)
+      (add :r9 :r9)
+      (sub :r9 (@ (+ :rbx ,(gc-entry +old-generation+ +gen-base+))))   ; the vector half's end
+      (sub :r9 (@ (+ :rbx ,+gc-unit+)))
+      (mov :r11 :r9)                       ; the hard limit, U below the end (as in HEAP-PRESSURE)
+      (sub :r9 (@ (+ :rbx ,+gc-unit+)))    ; the heap-low limit, 2U below it
       (cmp :rdx :r9)
       (jbe :alloc-large-fit)
       (cmp :rdx :r11)

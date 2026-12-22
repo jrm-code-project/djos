@@ -960,3 +960,33 @@ stream in 64 MiB ReadBlocks requests, since firmware drivers need not take
 a multi-GiB transfer. Image frame lengths stay u32 (D65): the heap frame
 must stay under 4 GiB. Sector size stays 512 bytes; EFI skips other disks.
 `(checkpoint-banks)` reports the geometry and the published bank.
+
+## D169. A 2U nursery
+
+The arena is divided `[2U][4U][4U][10U][10U]`, U = arena/32, instead of
+`[U][2U][4U][12U][12U]`: a nursery twice as large, so half the minor
+collections. The arena itself is D143's (up to 128 GiB of high RAM); the
+4 GiB limit in KERNEL-PROGRAM bounds only the low extent, the fallback of
+small guests, and stays: `:map-high` records memory above 4 GiB for the
+frame pool, so a longer low extent would be handed out twice.
+
+Evacuation does not check for room, so the triggers must guarantee it. A
+half receives at most the whole half-contents of the generation below,
+which are that generation's trigger plus its own largest delivery:
+
+| Generation | Half | Trigger | Most it can hold |
+|---|---:|---:|---:|
+| 0 | U | | U |
+| 1 | 2U | U/4 | 1.25U |
+| 2 | 2U | U/4 | 1.5U |
+| 3 | 5U | 2.5U | 4U |
+
+Triggers of size/4 (U) for the two aging generations are wrong: generation
+1 could deliver 2U on top of U in generation 2, whose half is 2U.
+
+The limits after a major collection now count back from the half's end in
+units of U, half a nursery: over 3U signals HEAP-EXHAUSTED, over 4U halts.
+D48's fractions of the half (5/16, 3/32) would leave 0.47U above the hard
+limit for a nursery half of U. The cost is old space: HEAP-EXHAUSTED comes
+at 3U a half instead of 4.125U. The generation 3 trigger, which bounds
+image snapshots and installation, stays 2.5U.

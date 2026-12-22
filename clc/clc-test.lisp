@@ -4655,9 +4655,9 @@ again, and that image boots too."
                               (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/later.lfb"))))
                            *image-main-forms*
                            '((defvar *image-pressure*
-                               ;; 1.3U alone cannot fit twice below the 2.5U trigger.
+                               ;; 1.3U alone cannot fit twice below the 2.5U trigger (U: GC state +8).
                                (make-array (floor (* 13 (djos-system::%mem-ref32
-                                                         (+ (djos-system::static-space-base) 128 128 8))) 10)
+                                                         (+ (djos-system::static-space-base) 128 8))) 10)
                                            :element-type '(unsigned-byte 8) :initial-element 73))
                              (format t "~&FIRST-CLOSURE ~S~%" (funcall *image-closure*))
                              (format t "~&FIRST-LATER ~S~%" (linked-later 4))

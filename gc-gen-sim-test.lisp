@@ -98,17 +98,17 @@
 
 (test large-vectors-go-to-generation-3
   (let ((heap (make-gen-heap)))
-    (make-vector-root! heap 0 400)           ; 3216 bytes > half the nursery
+    (make-vector-root! heap 0 600)           ; 4816 bytes > half the nursery
     (is (= 3 (gen-generation-of heap (gen-root heap 0))))
     (push-number! heap 1 5)
-    (gen-svset! heap (gen-root heap 0) 399 (gen-root heap 1))
+    (gen-svset! heap (gen-root heap 0) 599 (gen-root heap 1))
     (gen-collect! heap)
-    (is (equal '(5) (read-list heap (gen-svref heap (gen-root heap 0) 399))))
+    (is (equal '(5) (read-list heap (gen-svref heap (gen-root heap 0) 599))))
     (is (zerop (gen-verify heap)))))
 
 (test major-collection-swaps-the-spare
   (let ((heap (make-gen-heap)))
-    (make-vector-root! heap 0 400)
+    (make-vector-root! heap 0 600)
     (let ((before (gen-root heap 0)))
       (gen-collect! heap 3)
       (is (/= before (gen-root heap 0)))
@@ -119,10 +119,29 @@
     (gen-collect! heap 3)
     (is (zerop (gen-generation-bytes heap 3)))))
 
+(test full-cascade-fits
+  "D169: with both aging generations exactly at their triggers and a full nursery, all of it live,
+the cascade's copies fit (COLLECT-GENERATION! asserts it)."
+  (let ((heap (make-gen-heap :unit 4096)))
+    (flet ((fill-root! (root count)
+             (dotimes (i count) (push-number! heap root i))))
+      (fill-root! 0 64)                      ; U/4 in generation 2
+      (gen-collect! heap 1)
+      (fill-root! 1 64)                      ; U/4 in generation 1
+      (gen-collect! heap)
+      (is (equal '(0 1024 1024 0) (mapcar (lambda (g) (gen-generation-bytes heap g)) '(0 1 2 3))))
+      (fill-root! 2 256)                     ; the nursery's whole cons half
+      (is (= 4096 (gen-generation-bytes heap 0)))
+      (gen-collect! heap)
+      (is (= 6144 (gen-generation-bytes heap 3)))
+      (is (zerop (gen-verify heap)))
+      (is (equal '(64 64 256)
+                 (mapcar (lambda (root) (length (read-list heap (gen-root heap root)))) '(0 1 2)))))))
+
 (test out-of-memory
   (let ((heap (make-gen-heap)))
     (signals gen-out-of-memory
-      (dotimes (i 100) (make-vector-root! heap (mod i 8) 400)))))
+      (dotimes (i 100) (make-vector-root! heap (mod i 8) 600)))))
 
 ;;; Random mutator over host mirrors of lists of numbers, a vector of lists and strings.
 (test stress-against-model

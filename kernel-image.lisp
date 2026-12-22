@@ -362,14 +362,15 @@ becomes -1, so its next compiled function entry signals HEAP-EXHAUSTED."
             (%mem-set-word ,(interrupt-address :heap-low) 1)
             (%mem-set-word (%fx+ current ,(thread-offset :stack-limit)) (%fx- 0 1)))))
     (defun heap-pressure (entry current)
-      "After a major collection into ENTRY (a half is 6U, the trigger 2.5U): a half over the heap-low
-limit (4.125U) raises the heap-low signal (once per episode) and one under it ends the episode.  Over
-the hard limit (about 5.44U) return -1: the next full nursery might not fit. Above the
+      "After a major collection into ENTRY (a half is 5U, the trigger 2.5U): a half over the heap-low
+limit (3U) raises the heap-low signal (once per episode) and one under it ends the episode.  Over
+the hard limit (4U) return -1: the next full nursery (U a half) might not fit. Above the
 trigger every collection is full, so the aging generations start empty."
-      (let ((half (%fx-ash (%mem-ref-word (%fx+ entry ,+gen-size+)) -1)))
-        (if (over-bytes? entry (%fx- half (%fx+ (%fx-ash half -4) (%fx-ash half -5))))
+      (let* ((unit (%mem-ref-word ,(+ *gc-state* +gc-unit+)))
+             (hard (%fx- (%fx-ash (%mem-ref-word (%fx+ entry ,+gen-size+)) -1) unit)))
+        (if (over-bytes? entry hard)
             -1
-            (if (over-bytes? entry (%fx- half (%fx+ (%fx-ash half -2) (%fx-ash half -4))))
+            (if (over-bytes? entry (%fx- hard unit))
                 (progn (raise-heap-low current) 0)
                 (progn (%mem-set-word ,(interrupt-address :heap-low) 0) 0)))))
     (defun clean-range (cards start end)
