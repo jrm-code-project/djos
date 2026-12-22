@@ -20,4 +20,6 @@ cl /nologo /EHs /std:c++20 /O2 /MT /Brepro explorer.cpp explorer.res /Feexplorer
 rem shell.exe with /O1: Defender's machine learning took the /O2 build for a trojan (Bearfoos.A!ml, D163)
 rc /nologo shell.rc
 cl /nologo /EHs /std:c++20 /O1 /MT /Brepro shell.cpp shell.res /Feshell.exe /link /Brepro /MANIFEST:EMBED /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib comctl32.lib ole32.lib
+cl /nologo /EHs /std:c++20 /O2 /MT /Brepro clip.cpp /Feclip.exe /link /Brepro /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib ole32.lib
+cl /nologo /EHs /std:c++20 /O2 /MT /Brepro clipdrive.cpp /Feclipdrive.exe /link /Brepro user32.lib kernel32.lib
 del *.obj *.exp *.lib *.res

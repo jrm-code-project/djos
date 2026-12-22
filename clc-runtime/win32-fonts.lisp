@@ -298,10 +298,11 @@ outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the
         (unless (logtest flags #x20) (return)))))                        ; MORE_COMPONENTS
     (reverse contours)))
 
-(defun tt-flatten (contour transform)
+(defun tt-flatten (contour transform &optional fine?)
   "CONTOUR, (x y kind) points in font units (TT-CONTOURS), as a closed polygon of pixel points (x . y), TRANSFORM a
 function of (x y) giving them: quadratic arcs (an implicit point on the outline between two control points) and
-cubic ones become short lines."
+cubic ones become short lines, of about a third of a pixel, or with FINE? a sixteenth (D164: a bitmap without
+antialiasing lights a pixel by its center, and a coarse chord leaves out centers just inside a convex arc)."
   (let* ((points (coerce (mapcar (lambda (p) (multiple-value-bind (x y) (funcall transform (first p) (second p)) (list x y (third p))))
                                  contour)
                          'vector))
@@ -311,7 +312,10 @@ cubic ones become short lines."
              (on? (p) (eq (third p) t))
              (mid (p q) (list (/ (+ (first p) (first q)) 2) (/ (+ (second p) (second q)) 2) t))
              (step-count (from to)
-               (max 2 (min 16 (ceiling (+ (abs (- (first to) (first from))) (abs (- (second to) (second from)))) 3)))))
+               (let ((length (+ (abs (- (first to) (first from))) (abs (- (second to) (second from))))))
+                 (if fine?
+                     (max 2 (min 512 (ceiling (* 16 length))))
+                     (max 2 (min 16 (ceiling length 3)))))))
         (let* ((first-on (position-if #'on? points))
                (start (if first-on (point first-on) (mid (point 0) (point 1))))
                (base (or first-on 0)))
@@ -933,6 +937,26 @@ COORDINATES: its deltas by region, each times its region's scalar, summed."
                     (when (< point count) (incf (aref deltas point) (* scalar (aref values j))))
                     (incf j))))))))))
 
+(defun tt-apply-metric-variations (face)
+  "Move FACE's metrics to its instance by its MVAR table (D164), when it has one: the cell's ascent and descent
+by 'hcla' and 'hcld' (usWinAscent and usWinDescent, which GDI's cell is) or, for a font without an OS/2 table,
+'hasc' and 'hdsc' (hhea's), and the x-height and cap height by 'xhgt' and 'cpht'.  The underline's and the
+strikeout's tags ('undo' 'unds' 'strs' 'stro') move nothing: DJOS draws those lines from the cell."
+  (let ((mvar (tt-table face "MVAR")) (coordinates (tt-face/coordinates face)) (data (tt-face/data face)))
+    (when (and mvar coordinates (>= (tt-u16 data (+ mvar 6)) 8) (plusp (tt-u16 data (+ mvar 10))))
+      (let ((size (tt-u16 data (+ mvar 6))) (store (+ mvar (tt-u16 data (+ mvar 10))))
+            (os2? (tt-table face "OS/2")))
+        (dotimes (k (tt-u16 data (+ mvar 8)))
+          (let* ((at (+ mvar 12 (* size k)))
+                 (tag (map 'string #'code-char (subseq data at (+ at 4))))
+                 (delta (round (tt-item-delta data store coordinates (tt-u16 data (+ at 4)) (tt-u16 data (+ at 6))))))
+            (cond ((string= tag (if os2? "hcla" "hasc")) (incf (tt-face/ascent face) delta))
+                  ((string= tag "hcld") (when os2? (incf (tt-face/descent face) delta)))
+                  ((string= tag "hdsc") (unless os2? (decf (tt-face/descent face) delta)))   ; hhea's descender is negative
+                  ((string= tag "xhgt") (when (tt-face/x-height face) (incf (tt-face/x-height face) delta)))
+                  ((string= tag "cpht") (when (tt-face/cap-height face) (incf (tt-face/cap-height face) delta))))))))
+    face))
+
 (defun tt-words (string)
   "The words of STRING, split at spaces."
   (let next ((start 0) (words '()))
@@ -940,17 +964,49 @@ COORDINATES: its deltas by region, each times its region's scalar, summed."
       (let ((words (if (> (or space (length string)) start) (cons (subseq string start space) words) words)))
         (if space (next (1+ space) words) (nreverse words))))))
 
+(defun tt-stat-words (data stat axes coordinates)
+  "The words naming the instance at COORDINATES (user coordinates by fvar's AXES) by the STAT table at STAT of
+DATA, as GDI names it (D164): for each design axis, in STAT's axis ordering, the name of the axis value the
+instance's coordinate is (format 1 or 3) or lies in (format 2), unless it is elidable; NIL when the table names
+none of them."
+  (let* ((name (cdr (assoc "name" (tt-tables data) :test #'string=)))
+         (axis-size (tt-u16 data (+ stat 4))) (axis-count (tt-u16 data (+ stat 6)))
+         (design (+ stat (tt-u32 data (+ stat 8))))
+         (value-count (tt-u16 data (+ stat 12))) (value-offsets (+ stat (tt-u32 data (+ stat 14))))
+         (axis-values (loop for k below value-count
+                       for at = (+ value-offsets (tt-u16 data (+ value-offsets (* 2 k))))
+                       for format = (tt-u16 data at)
+                       when (member format '(1 2 3))
+                         collect (list (tt-u16 data (+ at 2)) (tt-u16 data (+ at 4)) (tt-u16 data (+ at 6))
+                                       (tt-fixed data (+ at 8))
+                                       (if (= format 2) (tt-fixed data (+ at 12)) (tt-fixed data (+ at 8)))
+                                       (if (= format 2) (tt-fixed data (+ at 16)) (tt-fixed data (+ at 8))))))
+         (order (sort (loop for a below axis-count collect a) #'<
+                      :key (lambda (a) (tt-u16 data (+ design (* axis-size a) 6))))))
+    (when name
+      (mapcan (lambda (a)
+                (let* ((at (+ design (* axis-size a)))
+                       (tag (map 'string #'code-char (subseq data at (+ at 4))))
+                       (fvar-axis (position tag axes :key #'first :test #'string=))
+                       (c (and fvar-axis (nth fvar-axis coordinates)))
+                       (value (and c (find-if (lambda (v) (and (= (first v) a) (<= (fifth v) c (sixth v)))) axis-values))))
+                  (when (and value (not (logtest (second value) 2)))                ; ELIDABLE_AXIS_VALUE_NAME
+                    (tt-words (tt-name data name (third value))))))
+              order))))
+
 (defun tt-read-faces (key data)
   "The faces of the font file KEY whose bytes are DATA (a list; NIL when DJOS reads none): a variable font's named
 instances (fvar), each a face at its coordinates, named as GDI shows them: the family is the typographic family
-name (else the first) and the instance's name without Regular, Bold, Italic and Oblique, which are its style; its
-weight is the wght axis's.  Any other font file has one face."
+name (else the first) and the instance's name without Regular, Bold, Italic and Oblique, which are its style, cut
+to 31 characters (LF_FACESIZE); the instance's name is STAT's (TT-STAT-WORDS) when the font has that table, else
+fvar's; its weight is the wght axis's.  Any other font file has one face."
   (let ((face (tt-read-face key data)))
     (when face
       (let ((fvar (tt-table face "fvar")))
         (if (null fvar)
             (list face)
             (let* ((axes (tt-axes data fvar)) (avar (tt-table face "avar")) (name (tt-table face "name"))
+                   (stat (tt-table face "STAT"))
                    (typographic (if name (tt-name data name 16) ""))
                    (base (if (plusp (length typographic)) typographic (tt-face/family face)))
                    (wght (position "wght" axes :key #'first :test #'string=))
@@ -961,13 +1017,16 @@ weight is the wght axis's.  Any other font file has one face."
                   (mapcar (lambda (instance)
                             (destructuring-bind (name-id coordinates) instance
                               (let* ((face (tt-read-face key data))
-                                     (words (tt-words (if name (tt-name data name name-id) "")))
+                                     (words (or (and stat (tt-stat-words data stat axes coordinates))
+                                                (tt-words (if name (tt-name data name name-id) ""))))
                                      (styles '("Regular" "Bold" "Italic" "Oblique"))
                                      (style (remove-if-not (lambda (w) (member w styles :test #'string-equal)) words))
                                      (rest (remove-if (lambda (w) (member w styles :test #'string-equal)) words)))
                                 (setf (tt-face/coordinates face) (tt-normalize data avar axes coordinates)
                                       (tt-face/family face)
-                                      (apply #'concatenate 'string base (mapcar (lambda (w) (concatenate 'string " " w)) rest))
+                                      (let ((family (apply #'concatenate 'string base
+                                                           (mapcar (lambda (w) (concatenate 'string " " w)) rest))))
+                                        (subseq family 0 (min 31 (length family))))
                                       (tt-face/subfamily face)
                                       (if style
                                           (fold-left (lambda (s w) (concatenate 'string s " " w)) (first style) (rest style))
@@ -975,7 +1034,7 @@ weight is the wght axis's.  Any other font file has one face."
                                       (tt-face/italic face)
                                       (or (tt-face/italic face) (some (lambda (w) (member w '("Italic" "Oblique") :test #'string-equal)) words)))
                                 (when wght (setf (tt-face/weight face) (round (nth wght coordinates))))
-                                face)))
+                                (tt-apply-metric-variations face))))
                           instances))))))))
 
 ;;; ---- hinting (D161)
@@ -1057,19 +1116,22 @@ at x = AT: a list of (from to edge edge), in order, each with the edges it start
 (defun tt-stub? (span at vertical?)
   "Whether SPAN (TT-SPANS's, along the scan line at AT) is a stub: the outline joining its two edges turns back
 within a pixel of the scan line, on one side of it, so the span is the tip of a stroke and not a stroke the line
-crosses; unless the tip goes more than half a pixel past the line and the span is half a pixel wide (FreeType's
+crosses, and stays within half a pixel of the span along the line (a stroke's end, not a stroke running on beside
+it, D164); unless the tip goes more than half a pixel past the line and the span is half a pixel wide (FreeType's
 reading of dropout control's stub rule)."
   (destructuring-bind (from to a b) span
     (and (eq (fifth a) (fifth b))
          (let* ((polygon (fifth a)) (n (length polygon)))
            (flet ((turns-back? (start end)
                     ;; the points from START to END (indexes, going forward) all on one side of the line, within a pixel
-                    (let ((reach 0) (side 0))
+                    (let ((reach 0) (side 0) (low from) (high to))
                       (do ((k start (mod (1+ k) n)) (steps 0 (1+ steps)))
                           ((or (= steps n) (= k (mod (1+ end) n)))
                            (and (< steps n) (plusp reach) (< reach 1)
-                                (not (and (>= reach 0.5) (>= (- to from) 0.5)))))
-                        (let* ((p (aref polygon k)) (d (- (if vertical? (car p) (cdr p)) at)))
+                                (not (and (> reach 0.5) (>= (- to from) 0.5)))
+                                (>= low (- from 0.5)) (<= high (+ to 0.5))))
+                        (let* ((p (aref polygon k)) (d (- (if vertical? (car p) (cdr p)) at)) (along (if vertical? (cdr p) (car p))))
+                          (setq low (min low along) high (max high along))
                           (cond ((zerop d))
                                 ((and (/= side 0) (/= side (signum d))) (return nil))
                                 (t (setq side (signum d) reach (max reach (abs d))))))))))
@@ -1080,8 +1142,11 @@ reading of dropout control's stub rule)."
   "POLYGONS (as TT-RASTERIZE takes them) as a WIDTH by HEIGHT bitmap of opacities 0 or 255: a pixel is on when its
 center is inside, by the nonzero rule, as TrueType's scan converter decides (D162).  With DROPOUT, a SCANTYPE rule
 (D163), a span inside along a row or a column that holds no pixel center (a dropout) lights a pixel, so thin
-strokes do not vanish: the simple rules (0, 1) the one before it, the smart ones (4, 5) the one whose center is
-nearest its middle unless the pixel on its other side is on; rules 1 and 5 leave stubs (TT-STUB?) alone."
+strokes do not vanish: the simple rules (0, 1) the one before it.  The smart ones (4, 5) light nothing when either
+pixel is on already; else the one that joins the ink of the lines beside it, in its own column (or row) first,
+then diagonally, and when both or neither do, the one whose center is nearest the span's middle, as GDI does (D164:
+a thin stroke follows the stroke it meets).  The rows are done top down after every row's own pixels, then the
+columns from the left.  Rules 1 and 5 leave stubs (TT-STUB?) alone."
   (let* ((polygons (mapcar (lambda (polygon) (coerce polygon 'vector)) polygons))
          (edges (mapcan (lambda (polygon)
                           (let ((n (length polygon)))
@@ -1089,28 +1154,45 @@ nearest its middle unless the pixel on its other side is on; rules 1 and 5 leave
                                   collect (let ((p (aref polygon k)) (q (aref polygon (mod (1+ k) n))))
                                             (list (car p) (cdr p) (car q) (cdr q) polygon k)))))
                         polygons))
-         (alpha (make-array (* width height) :element-type '(unsigned-byte 8) :initial-element 0)))
+         (alpha (make-array (* width height) :element-type '(unsigned-byte 8) :initial-element 0))
+         (row-spans (make-array height)))
     (labels ((on? (x y) (and (< -1 x width) (< -1 y height) (= (aref alpha (+ x (* y width))) 255)))
+             (at? (along line vertical?) (if vertical? (on? line along) (on? along line)))
              (light (x y) (when (and (< -1 x width) (< -1 y height)) (setf (aref alpha (+ x (* y width))) 255)))
              (empty? (span) (>= (+ (ceiling (- (first span) 0.5)) 0.5) (second span)))
+             (joins? (along line vertical? diagonal?)
+               ;; ink on the lines beside LINE at ALONG (or, DIAGONAL?, next to it)
+               (some (lambda (side)
+                       (if diagonal?
+                           (or (at? (1- along) side vertical?) (at? along side vertical?) (at? (1+ along) side vertical?))
+                           (at? along side vertical?)))
+                     (list (1- line) (1+ line))))
              (drop (span at line vertical?)
                ;; the dropout SPAN on the scan line AT (row or column LINE)
                (unless (and (member dropout '(1 5)) (tt-stub? span at vertical?))
-                 (let* ((before (floor (- (second span) 0.5))) (after (1+ before))
-                        (pixel (if (member dropout '(4 5)) (floor (/ (+ (first span) (second span)) 2)) before))
-                        (other (if (= pixel before) after before)))
-                   (unless (and (member dropout '(4 5)) (if vertical? (on? line other) (on? other line)))
-                     (if vertical? (light line pixel) (light pixel line)))))))
+                 (let* ((before (floor (- (second span) 0.5))) (after (1+ before)))
+                   (if (not (member dropout '(4 5)))
+                       (if vertical? (light line before) (light before line))
+                       (unless (or (at? before line vertical?) (at? after line vertical?))
+                         (let ((pixel (flet ((pick (diagonal?)
+                                               (let ((b (joins? before line vertical? diagonal?)) (a (joins? after line vertical? diagonal?)))
+                                                 (cond ((and b (not a)) before) ((and a (not b)) after)))))
+                                        (or (pick nil) (pick t)
+                                            (if (< (- (/ (+ (first span) (second span)) 2) (+ before 0.5))
+                                                   (- (+ after 0.5) (/ (+ (first span) (second span)) 2)))
+                                                before after)))))
+                           (if vertical? (light line pixel) (light pixel line)))))))))
       (dotimes (row height)
         (let ((spans (tt-spans edges (+ row 0.5) nil)))
+          (setf (aref row-spans row) spans)
           (dolist (span spans)
             (unless (empty? span)
               ;; pixels whose centers are from the span's start to its end
               (do ((px (max 0 (ceiling (- (first span) 0.5))) (1+ px))) ((or (>= px width) (>= (+ px 0.5) (second span))))
-                (light px row))))
-          (when dropout
-            (dolist (span spans) (when (empty? span) (drop span (+ row 0.5) row nil))))))
+                (light px row))))))
       (when dropout
+        (dotimes (row height)
+          (dolist (span (aref row-spans row)) (when (empty? span) (drop span (+ row 0.5) row nil))))
         (dotimes (column width)
           (dolist (span (tt-spans edges (+ column 0.5) t))
             (when (empty? span) (drop span (+ column 0.5) column t)))))
@@ -1283,13 +1365,16 @@ touching it in the axes it moves along unless TOUCH is false."
       (setf (aref (tt-zone/cur-y zone) p) (round (+ (aref (tt-zone/cur-y zone) p) (/ (* distance fy) dot))))
       (when touch (setf (aref (tt-zone/touch zone) p) (logior (aref (tt-zone/touch zone) p) 2))))))
 
-(defun tt-shift! (zone p dx dy touch?)
-  "Move point P of ZONE by DX, DY, touching it in the axes it moves along when TOUCH?."
+(defun tt-shift! (zone p dx dy touch)
+  "Move point P of ZONE by DX, DY; with TOUCH (an exec, else NIL) touch it in the axes of TOUCH's freedom vector,
+however far it moves, even not at all (D164: a SHP by a reference point that stayed put still touches, as
+FreeType's Move_Zp2_Point does)."
   (setf (aref (tt-zone/cur-x zone) p) (round (+ (aref (tt-zone/cur-x zone) p) dx))
         (aref (tt-zone/cur-y zone) p) (round (+ (aref (tt-zone/cur-y zone) p) dy)))
-  (when touch?
+  (when touch
     (setf (aref (tt-zone/touch zone) p)
-          (logior (aref (tt-zone/touch zone) p) (if (zerop dx) 0 1) (if (zerop dy) 0 2)))))
+          (logior (aref (tt-zone/touch zone) p)
+                  (if (zerop (tt-exec/fv-x touch)) 0 1) (if (zerop (tt-exec/fv-y touch)) 0 2)))))
 
 (defun tt-round (e distance)
   "DISTANCE (26.6) rounded by E's round state, keeping its sign."
@@ -1539,18 +1624,18 @@ their ENDF), or END."
            ((#x30 #x31) (tt-interpolate-untouched e (if (= op #x31) :x :y)))          ; IUP
            ((#x32 #x33) (multiple-value-bind (dx dy) (tt-reference-shift e op)       ; SHP
                           (let ((z (zone tt-exec/zp2)))
-                            (tt-loop e (lambda (p) (tt-shift! z (tt-check z p) dx dy t))))))
+                            (tt-loop e (lambda (p) (tt-shift! z (tt-check z p) dx dy e))))))
            ((#x34 #x35) (multiple-value-bind (dx dy ref-zone ref) (tt-reference-shift e op) ; SHC
                           (let* ((z (zone tt-exec/zp2)) (c (pop!)) (ends (tt-zone/ends z)))
                             (unless (< -1 c (length ends)) (tt-fail "no such contour"))
                             (loop for p from (if (zerop c) 0 (1+ (aref ends (1- c)))) to (aref ends c)
-                                  unless (and (eq z ref-zone) (= p ref)) do (tt-shift! z p dx dy t)))))
+                                  unless (and (eq z ref-zone) (= p ref)) do (tt-shift! z p dx dy e)))))
            ((#x36 #x37) (multiple-value-bind (dx dy ref-zone ref) (tt-reference-shift e op) ; SHZ
                           (let* ((z (tt-zone-of e (pop!))) (ends (tt-zone/ends z)))
                             (dotimes (p (if (plusp (length ends)) (1+ (aref ends (1- (length ends)))) (length (tt-zone/cur-x z))))
                               (unless (and (eq z ref-zone) (= p ref)) (tt-shift! z p dx dy nil))))))
            (#x38 (let* ((d (pop!)) (z (zone tt-exec/zp2)))                              ; SHPIX
-                   (tt-loop e (lambda (p) (tt-shift! z (tt-check z p) (* d (tt-exec/fv-x e)) (* d (tt-exec/fv-y e)) t)))))
+                   (tt-loop e (lambda (p) (tt-shift! z (tt-check z p) (* d (tt-exec/fv-x e)) (* d (tt-exec/fv-y e)) e)))))
            (#x39 (tt-interpolate e))                                                   ; IP
            (#x80 (let ((z (zone tt-exec/zp0)))                                         ; FLIPPT
                    (tt-loop e (lambda (p) (tt-check z p) (setf (aref (tt-zone/on z) p) (not (aref (tt-zone/on z) p)))))))
@@ -1966,7 +2051,7 @@ otherwise, as GDI does; else TT-HINT's, in y."
          (hint (if hinted (lambda (y) y) (tt-hint face contours scale)))
          (x-scale (if hinted 1 scale)))
     (flet ((transform (x y) (let ((up (funcall hint y))) (values (* factor (+ (* x-scale x) (* slant up))) (- up)))))
-      (let* ((polygons (remove nil (mapcar (lambda (c) (tt-flatten c #'transform)) contours)))
+      (let* ((polygons (remove nil (mapcar (lambda (c) (tt-flatten c #'transform (eq mode :mono))) contours)))
              (advance (+ (round (* scale (tt-advance face glyph))) (if bold? 1 0))))
         (if (null polygons)
             (make-w-glyph 0 0 0 0 advance nil)
@@ -2130,8 +2215,9 @@ AddFontResourceEx added."
 
 (defun w-find-face (name weight italic?)
   "The face of the family NAME (or its substitute) nearest WEIGHT and ITALIC?, and whether bold and italic must be
-made the synthetic way; NIL when there is none."
+made the synthetic way; NIL when there is none.  NAME is cut to 31 characters, as a LOGFONT holds it."
   (let* ((faces (w-font-faces))
+         (name (subseq name 0 (min 31 (length name))))
          (family (cond ((find name faces :key #'tt-face/family :test #'string-equal) name)
                        ((member (string-upcase name) *w-font-substitutes* :test #'string=) *w-substitute-family*)
                        (t nil)))

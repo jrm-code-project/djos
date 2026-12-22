@@ -232,11 +232,9 @@ static void paint(HWND window) {
         DeleteObject(f);
     }
     // the font's own hinting at instances, pixel for pixel; the ExtraLight's thin strokes need dropout control
+    // (D164: its n's stems)
     struct Sample { const wchar_t *face; int weight; int size; const wchar_t *letter; };
-    static const Sample samples[] = {
-        {L"Inconsolata Condensed", 700, 15, L"n"}, {L"Inconsolata ExtraLight", 200, 12, L"a"},
-        {L"Inconsolata ExtraLight", 200, 20, L"o"}, {L"Inconsolata UltraExpanded Black", 900, 15, L"a"}};
-    for (const Sample &i : samples) {
+    auto glyph_rows = [&](const char *tag, const Sample &i) {
         HFONT f = font(i.face, -i.size, NONANTIALIASED_QUALITY, i.weight);
         HGDIOBJ before = SelectObject(dc, f);
         RECT box = {300, 80, 340, 120};
@@ -244,9 +242,27 @@ static void paint(HWND window) {
         TextOutW(dc, 300, 80, i.letter, 1);
         char rows[2048];
         ::bitmap(dc, 300, 80, 40, 40, rows);
-        say("VAR-MONO %d %c%d %s\n", i.weight, (char)i.letter[0], i.size, rows);
+        say("%s %d %c%d %s\n", tag, i.weight, (char)i.letter[0], i.size, rows);
         SelectObject(dc, before);
         DeleteObject(f);
+    };
+    static const Sample samples[] = {
+        {L"Inconsolata Condensed", 700, 15, L"n"}, {L"Inconsolata ExtraLight", 200, 20, L"n"},
+        {L"Inconsolata ExtraLight", 200, 20, L"o"}, {L"Inconsolata UltraExpanded Black", 900, 15, L"a"}};
+    for (const Sample &i : samples) glyph_rows("VAR-MONO", i);
+
+    // D164: Windows 11's own variable fonts, when they are beside the program: instances named by the STAT table
+    // (Segoe UI Variable's optical size first), the 31 characters of a LOGFONT's name, cvar's control values (the
+    // first two need them) and the Bold of a named family
+    int vs = AddFontResourceExW(beside(L"SegUIVar.ttf"), FR_PRIVATE, nullptr);
+    int vb = AddFontResourceExW(beside(L"bahnschrift.ttf"), FR_PRIVATE, nullptr);
+    if (vs && vb) {
+        static const Sample windows[] = {
+            {L"Segoe UI Variable Small Light", 300, 20, L"n"}, {L"Segoe UI Variable Small", 700, 24, L"o"},
+            {L"Segoe UI Variable Text", 700, 15, L"e"}, {L"Bahnschrift SemiBold SemiConden", 600, 16, L"R"}};
+        for (const Sample &i : windows) glyph_rows("WIN-MONO", i);
+    } else {
+        say("WIN-FONTS-ABSENT\n");
     }
     EndPaint(window, &ps);
     PostMessageW(window, WM_CLOSE, 0, 0);

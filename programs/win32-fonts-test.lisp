@@ -11,5 +11,11 @@
                                                   :output *standard-output* :error-output *standard-output*))
 (unless (win32-wait-idle *program* :timeout 120) (format t "~&FONTS-TIMEOUT~%"))
 (djos-system::process-wait *program*)
+;; D164: each instance's x-height after MVAR, for the fonts that vary it
+(dolist (name '("SourceCodeVF-Upright.otf" "SegUIVar.ttf"))
+  (let* ((key (concatenate 'string "/w/" name)) (octets (djos-system::w-file-octets key)))
+    (when octets
+      (format t "~&MVAR ~A~{ ~D~}~%" name
+              (mapcar #'djos-system::tt-face/x-height (djos-system::w-read-font-file key octets))))))
 (sleep 1/2)
 (format t "~&FONTS-END ~D ~D~%" (length (win32-windows)) (- (djos-system::pool-frames-used) *frames-before*))

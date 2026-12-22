@@ -5,6 +5,39 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Requests between programs: delayed rendering, clipboard viewers, streams and drags between programs; MVAR; mono
+  variable fonts (D164, 2026-12-21).
+  - CLC-QEMU `win32-clipboard` (25/25, new): `clip.cpp` runs as "clip target" and then "clip source", and
+    `programs/win32-clipboard-test.lisp` drives them as `clipdrive.cpp` does on Windows. The programs' lines are
+    those Windows 11 printed:
+    - `T-VIEWER first 1`, `T-REGISTER 1`, `S-VIEWER next 1 first 1`, `T-DESTROYCLIPBOARD`,
+      `S-DELAYED owner 1 text 1 fruit 1`.
+    - `S-RENDER text`, `T-PASTE Mango fruit 1`: the target pastes from its WM_DRAWCLIPBOARD, which the source
+      passed on, and the source renders while the target waits.
+    - `T-DRAGENTER formats 2 bitmap 0`, `T-DROP Papaya tymed 1`, `T-STREAM Kiwi stream tymed 4 size 12`,
+      `S-DRAGDROP drop effect 1`: the drag between the programs.
+    - `S-CHANGECBCHAIN removes-next 1`, `T-CHANGED 0`, `S-RENDERALL`, `S-RENDER fruit`, `S-END`, `T-END`.
+    - On DJOS: `CLIP-DRAG (24 16 12 8)` (the source's image over the target), `CLIP-DROPPED T`,
+      `CLIP-FRUIT Guava "Mango"` (rendered at the source's DestroyWindow; Windows' driver read `Guava` too) and
+      `CLIP-END 0 0` (no windows left, no frames lost).
+  - CLC-QEMU `win32-fonts` (40/40):
+    - `MVAR SourceCodeVF-Upright.otf 478 480 486 489 491 496 500` and the SegUIVar line (1049 for Small, 1024
+      for the others): x-heights varied by MVAR, as DirectWrite gives them on Windows.
+    - `VAR-MONO 200 n20` replaces `200 a12`, which still differs.
+    - When the host has Windows' SegUIVar.ttf and bahnschrift.ttf, they are copied in and four `WIN-MONO`
+      bitmaps checked against Windows' (Segoe UI Variable Small Light 300 n20, Small 700 o24, Text 700 e15,
+      Bahnschrift SemiBold SemiConden 600 R16); else `WIN-FONTS-ABSENT`.
+  - On the host, against GDI on Windows 11:
+    - Mono differences in 276 ExtraLight Inconsolata glyphs went from 125 to 53 (fine flattening 110, the
+      joins rule 93, the stub's extent 61, the stub's reach 53). Inconsolata and Source Code's 45 cases went
+      from 24 to 9, and D162's static MONO lines still match.
+    - Segoe UI Variable and Bahnschrift: 327 of 1980 bitmaps differ. Without cvar it is 364: cvar fixes 37 and
+      breaks none. Neither font executes GETVARIATION.
+    - All 88 named instances' names match EnumFontFamiliesEx.
+  - No change elsewhere: CLC-QEMU `win32-shell` 51, `win32-controls` 14, `win32-library` 23, `win32-explorer` 26,
+    `win32-dialogs` 38, `win32-child-windows` 30, `win32-drawing` 15, `win32-family` 24, `win32-views` 39,
+    `win32-common-controls` 38, `winemine-program` 21, `win32-subprograms` 29 and `win32-sockets` 5 all pass, and
+    the CLC host suite (four parts) passes.
 - The clipboard and OLE's; the Shell's drag image helper; collapsible list view groups; variable fonts and CFF2
   (D163, 2026-12-21).
   - CLC-QEMU `win32-shell` (51/51): `shell.cpp` gained start-up lines, each as Windows 11 printed them:

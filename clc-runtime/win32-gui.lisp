@@ -31,7 +31,15 @@
   ;; D161: the cursor SetCursor or WM_SETCURSOR chose (0: none), ShowCursor's count, the system's cursors by IDC_
   (cursor 0)
   (cursor-count 0)
-  (stock-cursors (make-hash-table) :read-only t))
+  (stock-cursors (make-hash-table) :read-only t)
+  ;; D164: its program, and what other programs asked of it (W-REQUESTs, oldest first)
+  (process nil)
+  (requests '()))
+
+(defstruct (w-request (:conc-name w-request/) (:constructor make-w-request (function)) (:copier nil))
+  "Something one program asks of another's Lisp thread (D164): FUNCTION, called there with no arguments, as a
+message sent to one of its windows or a call of one of its COM objects; once called, DONE and its RESULT."
+  (function nil :read-only t) (done nil) (result 0))
 
 (defstruct (w-class (:conc-name w-class/) (:predicate w-class?)
                     (:constructor make-w-class (name atom procedure brush menu instance &optional (cursor 0))) (:copier nil))
@@ -96,6 +104,9 @@ color, background color and mode (D158), COLORREFs and 1 TRANSPARENT or 2 OPAQUE
 
 (defvar *w-screen* nil "The canvas windows are drawn on, made when the first window is.")
 (defvar *w-windows* '() "The windows of every program, topmost first.")
+(defvar *w-dragging* nil
+  "The GUI state of the program in DoDragDrop, which has the mouse and keyboard meanwhile, as Windows' mouse capture
+gives them to it (D164), or NIL.")
 (defvar *w-windows-lock* (make-mutex :name "win32 windows")
   "Mutex protecting changes to the shared window list and allocation of GUI handle numbers.")
 (defvar *w-next-handle* #x10010
@@ -127,7 +138,50 @@ controls, sending each WM_DESTROY when TELL?.")
 
 (defun current-w-gui ()
   "Return the current program's GUI state, creating it on first use."
-  (or (win32/gui *w*) (setf (win32/gui *w*) (make-w-gui))))
+  (or (win32/gui *w*)
+      (let ((gui (make-w-gui)))
+        (setf (w-gui/process gui) *w-process*)
+        (setf (win32/gui *w*) gui))))
+
+(defun w-gui-ended? (gui)
+  "Whether the program whose GUI state GUI is has ended (D164)."
+  (let ((process (w-gui/process gui)))
+    (or (null process) (process/exit-code process) (process/signal process))))
+
+(defun w-serve-requests (gui)
+  "Do what other programs asked of GUI, the current program's (W-ASK), oldest first: only on its Lisp thread inside
+one of its calls, where ring 3 may be called; whether there was anything (D164)."
+  (when *w-invokes*
+    (let next ((any? nil))
+      (let ((request (call-with-mutex (w-gui/lock gui) (lambda () (pop (w-gui/requests gui))))))
+        (if (null request)
+            any?
+            (progn (setf (w-request/result request) (handler-case (funcall (w-request/function request)) (error () 0))
+                         (w-request/done request) t)
+                   (next t)))))))
+
+(defun w-ask (gui function &key (wait? t))
+  "Have the program whose GUI state is GUI call FUNCTION on its Lisp thread, where its message loop or any other
+wait of its serves it (W-SERVE-REQUESTS), as Windows delivers a message sent to another thread's window (D164);
+With WAIT?, its result (0 when that program ends first), the current program serving what others ask of it
+meanwhile, so that two programs asking each other at once both go on, and for the current program's own GUI the
+call made now; without, NIL at once, the call queued even for the current program (as SendNotifyMessage's)."
+  (let ((mine (and *w* (win32/gui *w*))))
+    (if (and wait? (eq gui mine))
+        (funcall function)
+        (let ((request (make-w-request function)))
+          (call-with-mutex (w-gui/lock gui)
+            (lambda () (setf (w-gui/requests gui) (append (w-gui/requests gui) (list request)) (w-gui/idle gui) nil)))
+          (when wait?
+            (let next ()
+              (cond ((w-request/done request) (w-request/result request))
+                    ((w-gui-ended? gui) 0)
+                    ((and mine (w-serve-requests mine)) (next))
+                    (t (w-unlocked (lambda () (sleep 1/100))) (next)))))))))
+
+(defun w-send-across (window message wparam lparam)
+  "W-SEND MESSAGE to WINDOW, of this program or another's (D164: on that program's Lisp thread, W-ASK); its result."
+  (w-ask (w-window/gui window) (lambda () (w-send window message wparam lparam))))
 
 (defun w-new-handle (object)
   "Assign OBJECT a fresh handle in this program's GUI table and return the handle."
@@ -1164,7 +1218,7 @@ is ready.  An animated cursor (D162) shows its next frame meanwhile."
            (when timer
              (setf (fifth timer) (+ now (floor (* (third timer) internal-time-units-per-second) 1000)))
              (list (first timer) #x113 (second timer) (fourth timer)))))))
-       (setf (w-gui/idle gui) (null m))
+       (setf (w-gui/idle gui) (and (null m) (null (w-gui/requests gui))))
        m))))
 
 (defun w-get-message ()
@@ -1188,7 +1242,8 @@ one otherwise."
       (when (or (process/exit-code process) (process/signal process)
                 (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
         (return 0))
-      (w-unlocked (lambda () (sleep 1/100))))))
+      (unless (w-serve-requests gui)                                      ; D164: other programs' sent messages
+        (w-unlocked (lambda () (sleep 1/100)))))))
 
 (defun w-dispatch-message ()
   "Route a MSG to its timer callback or window procedure, clearing pending paint state after
@@ -1515,7 +1570,7 @@ storage. Return zero on failure."
     ("user32.dll" "EndPaint" :int w-end-paint)
     ("user32.dll" "GetDC" :int w-get-dc)
     ("user32.dll" "GetMenu" :int w-get-menu)
-    ("user32.dll" "GetMessageW" :int w-get-message)
+    ("user32.dll" "GetMessageW" :callback w-get-message)
     ("user32.dll" "GetMonitorInfoW" :int w-get-monitor-info)
     ("user32.dll" "GetSystemMetrics" :int w-get-system-metrics)
     ("user32.dll" "IntersectRect" :int w-intersect-rect)
@@ -1587,11 +1642,12 @@ storage. Return zero on failure."
 
 (defun win32-mouse (x y &key button (down t))
   "Moves the mouse to X, Y on the screen and, with BUTTON (:left :right :middle), presses it (DOWN)
-or lets it go: the window under the point, or the one with the capture, gets the message."
+or lets it go: the window under the point, or the one with the capture, gets the message; the program in DoDragDrop
+during a drag (*W-DRAGGING*, D164)."
   (let* ((window (w-window-at x y))
-         (gui (if window (w-window/gui window)
-                  (let ((w (find-if (lambda (w) (/= (w-gui/capture (w-window/gui w)) 0)) *w-windows*)))
-                    (and w (w-window/gui w))))))
+         (gui (cond (*w-dragging*) (window (w-window/gui window))
+                  (t (let ((w (find-if (lambda (w) (/= (w-gui/capture (w-window/gui w)) 0)) *w-windows*)))
+                       (and w (w-window/gui w)))))))
     (when gui
       (setf (w-gui/point gui) (cons x y))
       (let* ((bit (case button (:left 1) (:right 2) (:middle #x10) (t 0)))

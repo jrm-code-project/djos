@@ -3507,4 +3507,94 @@ that ships one, or the Windows 11 faces that are variable, fell back to the subs
   shift of the n's baseline at 20 pixels, the stems of ExtraLight). The outlines and advances match GDI's
   unhinted ones exactly. cvar and GETVARIATION are implemented but no font tested uses them.
 
+(D164 did all of these.)
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D164. Requests between programs: delayed rendering, clipboard viewers, streams and drags between programs; MVAR; mono variable fonts (D163)
+
+**Problem.** D163's Not yet. A program's data object, its window procedure and its memory are its own: another
+program cannot call or read them. So DJOS could not render a format when it was asked for (WM_RENDERFORMAT),
+pass WM_DRAWCLIPBOARD down a viewer chain whose windows are in different programs, or drag an IDataObject onto
+another program's window. TYMED_ISTREAM had no IStream. MVAR was not read, so a variable face's metrics were its
+default's. Text without antialiasing in variable fonts still differed from Windows' in 24 of 45 cases. And cvar
+and GETVARIATION had not run on a real font.
+
+**Decision.**
+- *Requests between programs* (win32-gui.lisp, D164):
+  - Each program's GUI state (`w-gui`) has its process and a queue of requests (`w-request`: a function, its
+    answer, done or not). `w-ask gui function` runs FUNCTION on GUI's program's Lisp thread. It is called
+    directly when that is the current program. Otherwise it is queued, and with `:wait? t` the caller waits,
+    serving its own program's requests meanwhile, so two programs that ask each other do not deadlock. It answers
+    0 if that program ended.
+  - A program serves its requests (`w-serve-requests`) only inside a callback, where the function can call its
+    ring 3: GetMessageW (now a `:callback` system function), a modal loop's idle wait, and DoDragDrop's wait. A
+    program with a request waiting is not idle (`win32-wait-idle`).
+  - SendMessage to another program's window goes through `w-send-across` (its procedure runs on its own
+    thread), and PostMessage to another program's window posts to that program's queue.
+- *Delayed rendering* (win32-images.lisp):
+  - SetClipboardData with NULL keeps the format as `:delayed`. GetClipboardData (now a callback) and OLE's
+    clipboard object render it first. `w-clipboard-render` sends WM_RENDERFORMAT to the owner's window across
+    programs. While it renders, the owner may call SetClipboardData without having the clipboard open
+    (`rendering`), and the handle is freed at once, as Windows does.
+  - EmptyClipboard and OleSetClipboard send WM_DESTROYCLIPBOARD to the old owner. DestroyWindow of the owner
+    sends WM_RENDERALLFORMATS first (`w-clipboard-owner-going`). A format still delayed after its owner is gone
+    is dropped (`w-clipboard-entries`).
+- *Clipboard viewers:* SetClipboardViewer (returns the previous first viewer and sends WM_DRAWCLIPBOARD to the new
+  one), GetClipboardViewer and ChangeClipboardChain. ChangeClipboardChain returns 1 when the window removed was
+  first (as Wine does), else the WM_CHANGECBCHAIN result from the first viewer, which is 0 when the chain
+  procedure returns 0, as Windows 11 does. Each change also sends WM_DRAWCLIPBOARD to the first viewer, and the
+  programs pass it on themselves with SendMessage.
+- *Streams:* CreateStreamOnHGlobal and GetHGlobalFromStream, and a DJOS IStream (`w-stream`, kind `:stream`):
+  Read, Write, Seek, SetSize, CopyTo, Commit and Revert (S_OK), LockRegion and UnlockRegion
+  (STG_E_INVALIDFUNCTION), Stat and Clone.
+  - Its bytes are kept in Lisp in a `w-stream-store` that the clones share. GetHGlobalFromStream copies them into
+    the HGLOBAL. The HGLOBAL is freed with the last release when fDeleteOnRelease is set.
+  - ReleaseStgMedium releases a TYMED_ISTREAM medium's stream. OleSetClipboard reads a stream format's bytes
+    (`w-stream-octets`, through Stat, Seek and Read for a program's own stream), and OLE's clipboard object
+    offers those formats as TYMED_ISTREAM again.
+- *Drags between programs:*
+  - DoDragDrop calls a target in another program through `w-drop-target-call`: the target's program runs
+    DragEnter, DragOver, DragLeave and Drop, and gets the source's IDataObject as a proxy (`w-proxy-for`, kind
+    `:proxy-data-object`, which holds a reference to the source's object).
+  - The proxy's GetData, QueryGetData and EnumFormatEtc ask the source's Lisp thread (`w-data-object-fetch`,
+    `-query`, `-formats`), and the bytes come back in a new HGLOBAL or stream, as the FORMATETC allows
+    (`w-fill-medium`).
+  - During the drag the mouse and keys go to the dragging program (`*w-dragging*`), as Windows' capture gives
+    them to it.
+  - The helper's drag images are global (`*w-drag-images*`, keyed by (process . data object)), and a proxy
+    resolves to its source's (`w-drag-image`), so the target draws the source's image.
+- *MVAR* (`tt-apply-metric-variations`): a variable instance's ascent and descent (hcla and hcld, else hasc and
+  hdsc), x-height (xhgt) and cap height (cpht) through the item variation store. Underline and strikeout are
+  not read, because DJOS draws them from the cell.
+- *Instance names* (`tt-stat-words`): from STAT's axis values when the font has STAT, as GDI does. Formats 1, 2
+  and 3 are read, in the design axes' order, and elidable values are left out. This gives Segoe UI Variable's
+  "Small Light", "Text Semibold" and similar names, and all 88 faces of SegUIVar and bahnschrift match GDI's
+  EnumFontFamiliesEx. Family names are cut to 31 characters, as GDI's LF_FACESIZE cuts them ("Bahnschrift
+  SemiBold SemiConden"). GetTextFace still returns the whole name.
+- *Mono text in variable fonts* (`tt-rasterize-centers`):
+  - Mono glyphs flatten curves finely (`tt-flatten` with fine?).
+  - SHP, SHC and SHPIX touch a point even when it moves 0.
+  - All rows' centers are lit before any dropout. The smart rules light nothing when either pixel is already on;
+    otherwise they light the pixel that joins ink on the next lines (in its own column first, then
+    diagonally), else the nearer.
+  - A stub must also stay within half a pixel of the span along the line (`tt-stub?`).
+
+**Alternatives.**
+- *Marshalling COM between address spaces as Windows does* (an RPC proxy per interface, with the source's thread
+  blocked in a modal loop). DJOS runs every program's Lisp on its own thread already, so a request run there is
+  the same thing without a proxy for each interface. Only IDataObject crosses programs.
+- *Copying the whole data object's formats at DragEnter*, as D163 did for OleSetClipboard. That gives the same
+  bytes, but it renders every format for every drag, and the target's QueryGetData and EnumFormatEtc would not
+  see the source's answers.
+- *Keeping the drag image per program.* The image the source's helper made is what the target's helper must
+  draw.
+
+**Not yet.**
+- TYMED_ISTORAGE, TYMED_FILE and TYMED_GDI between programs.
+- Text without antialiasing in variable fonts still differs from Windows in places: 9 of 45 Inconsolata and
+  Source Code cases (the ExtraLight a at 12 pixels among them), and 53 of 276 glyphs of ExtraLight Inconsolata
+  against GDI's GGO_BITMAP. Segoe UI Variable and Bahnschrift differ in 327 of 1980 small glyphs (30 instances,
+  sizes 9-24, "naoHRe"). Their own hinting is long, and these fonts run no GETVARIATION.
+
 **Result.** See validation-os-and-devices.md, 2026-12-21.

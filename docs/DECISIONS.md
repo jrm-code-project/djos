@@ -193,6 +193,7 @@ subject, or in a new file listed here.
 | D161 | Hinting, kerning, CFF and bitmap fonts, ClearType; list view groups, tiles and work areas; dragging items; cursors from resources; tooltip links and SysLink | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D162 | TrueType's own instructions; LVS_ALIGNLEFT and groups in the icon views; OLE drag and drop; a translucent drag image; animated cursors; GCLP_HCURSOR | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 | D163 | The clipboard and OLE's; the Shell's drag image helper; collapsible list view groups; variable fonts and CFF2 | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
+| D164 | Requests between programs: delayed rendering, clipboard viewers, streams and drags between programs; MVAR; mono variable fonts | [threads-and-interrupts.md](decisions/threads-and-interrupts.md) |
 
 ## 3. Retained decisions
 

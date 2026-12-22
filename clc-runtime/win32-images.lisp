@@ -1147,14 +1147,40 @@ DRAGDROP_E_INVALIDHWND."
       (w-send window #xF 0 0)
       (setf (w-window/invalid window) nil (w-window/erase window) nil))))
 
+(defun w-drop-target-here (target slot data keys pointl effect)
+  "Call method SLOT of the current program's IDropTarget TARGET: DragEnter (3) or Drop (6) with the IDataObject
+DATA, DragOver (4), DragLeave (5); KEYS, the POINTL and the EFFECT offered.  (hresult . effect)."
+  (let ((cell (w-allocate 8 t)))
+    (unwind-protect
+         (progn (w-put-u32 cell effect)
+                (let ((result (case slot
+                                ((3 6) (w-com-call target slot data keys pointl cell))
+                                (4 (w-com-call target 4 keys pointl cell))
+                                (t (w-com-call target 5)))))
+                  (cons result (w-u32 cell))))
+      (w-free cell))))
+
+(defun w-drop-target-call (target slot data keys pointl effect)
+  "Call method SLOT of the drop target TARGET, (window . IDropTarget), for the drag of the current program's
+IDataObject DATA (W-DROP-TARGET-HERE): in the program its window is, on that program's Lisp thread (D164), DATA
+there a proxy (W-PROXY-FOR), let go after DragLeave and Drop.  (hresult . effect); E_FAIL when that program ended."
+  (let* ((window (lookup-w-window (car target))) (gui (and window (w-window/gui window))) (source (current-w-gui)))
+    (if (or (null gui) (eq gui source))
+        (w-drop-target-here (cdr target) slot data keys pointl effect)
+        (let ((answer (w-ask gui (lambda ()
+                                   (let ((proxy (w-proxy-for source data)))
+                                     (prog1 (w-drop-target-here (cdr target) slot (w-com/address proxy) keys pointl effect)
+                                       (when (member slot '(5 6)) (w-proxy-let-go source data))))))))
+          (if (consp answer) answer (cons #x80004005 0))))))
+
 (define-win32 w-do-drag-drop ("ole32.dll" :callback "DoDragDrop") (data source (allowed :uint) effect-address)
   "OLE's drag and drop: until the IDropSource SOURCE says to drop or to cancel (QueryContinueDrag, asked at each
 mouse move, button and key), the IDropTarget of the window under the mouse hears of the IDataObject DATA (DragEnter,
 DragOver, DragLeave and, at the drop, Drop), its effect limited to ALLOWED; SOURCE gives the feedback
 (GiveFeedback; DRAGDROP_S_USEDEFAULTCURSORS: the arrow, or IDC_NO where nothing takes it).  The effect at
-EFFECT-ADDRESS; DRAGDROP_S_DROP or DRAGDROP_S_CANCEL."
+EFFECT-ADDRESS; DRAGDROP_S_DROP or DRAGDROP_S_CANCEL.  The target may be another program's (D164,
+W-DROP-TARGET-CALL), which may ask for DATA's formats meanwhile."
   (let* ((gui (current-w-gui)) (process *w-process*)
-         (cell (w-allocate 8 t))
          (point (w-gui/point gui)) (buttons (w-gui/buttons gui)) (escape? nil)
          (target nil) (effect 0) (old-cursor (w-gui/cursor gui)))
     (flet ((pointl () (logior (ldb (byte 32 0) (car point)) (ash (ldb (byte 32 0) (cdr point)) 32)))
@@ -1163,13 +1189,11 @@ EFFECT-ADDRESS; DRAGDROP_S_DROP or DRAGDROP_S_CANCEL."
                           (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))))
       (flet ((ask-target (slot)
                ;; DragEnter or DragOver of the target under the point, the effect from the allowed ones
-               (w-put-u32 cell allowed)
-               (let ((result (if (= slot 3)
-                                 (w-com-call (cdr target) 3 data (keys) (pointl) cell)
-                                 (w-com-call (cdr target) 4 (keys) (pointl) cell))))
-                 (setq effect (if (logbitp 31 result) 0 (logand (w-u32 cell) allowed)))))
+               (destructuring-bind (result . answer) (w-drop-target-call target slot data (keys) (pointl) allowed)
+                 (setq effect (if (logbitp 31 result) 0 (logand answer allowed)))))
              (leave ()
-               (when target (w-com-call (cdr target) 5) (setq target nil))))
+               (when target (w-drop-target-call target 5 data 0 0 0) (setq target nil))))
+        (setq *w-dragging* gui)                                                    ; D164: the input is this program's
         (unwind-protect
              (let next ()
                (let ((answer (w-com-call source 3 (if escape? 1 0) (keys))))      ; QueryContinueDrag
@@ -1180,10 +1204,9 @@ EFFECT-ADDRESS; DRAGDROP_S_DROP or DRAGDROP_S_CANCEL."
                     (if (logbitp 31 answer) answer #x40101))
                    ((= answer #x40100)                                             ; DRAGDROP_S_DROP
                     (cond ((and target (/= effect 0))
-                           (w-put-u32 cell effect)
-                           (let ((result (w-com-call (cdr target) 6 data (keys) (pointl) cell)))  ; Drop
+                           (destructuring-bind (result . answer) (w-drop-target-call target 6 data (keys) (pointl) effect) ; Drop
                              (setq target nil)
-                             (w-put-u32 effect-address (if (logbitp 31 result) 0 (logand (w-u32 cell) allowed)))
+                             (w-put-u32 effect-address (if (logbitp 31 result) 0 (logand answer allowed)))
                              (if (logbitp 31 result) result #x40100)))
                           (t (leave)
                              (w-put-u32 effect-address 0)
@@ -1208,7 +1231,8 @@ EFFECT-ADDRESS; DRAGDROP_S_DROP or DRAGDROP_S_CANCEL."
                                                         (when input (setf (w-gui/input gui) (rest input)) (first input)))))))
                         (cond ((ended?))
                               ((null event)
-                               (w-unlocked (lambda () (sleep 1/100)))
+                               (unless (w-serve-requests gui)                 ; D164: other programs' requests
+                                 (w-unlocked (lambda () (sleep 1/100))))
                                (wait))
                               ((eq (first event) :mouse)
                                (destructuring-bind (x y message mouse-buttons) (rest event)
@@ -1221,15 +1245,21 @@ EFFECT-ADDRESS; DRAGDROP_S_DROP or DRAGDROP_S_CANCEL."
                                  (when (and down? (= vk 27)) (setq escape? t))))
                               (t (wait)))))
                     (next)))))
-          (w-free cell)
+          (when (eq *w-dragging* gui) (setq *w-dragging* nil))
           (w-show-gui-cursor gui old-cursor))))))
 
-(define-win32 w-release-stg-medium ("ole32.dll" :callback "ReleaseStgMedium") (medium)
-  "Free the STGMEDIUM at MEDIUM: its pUnkForRelease's Release when it has one, else its HGLOBAL (TYMED_HGLOBAL)."
+(defun w-release-medium (medium)
+  "Free the STGMEDIUM at MEDIUM: its pUnkForRelease's Release when it has one, else its HGLOBAL (TYMED_HGLOBAL) or
+its stream's Release (TYMED_ISTREAM, D164)."
   (let ((tymed (w-u32 medium)) (handle (w-u64 (+ medium 8))) (owner (w-u64 (+ medium 16))))
     (cond ((/= owner 0) (w-com-call owner 2))
-          ((and (= tymed 1) (/= handle 0)) (remhash handle (win32/global-sizes *w*)) (w-free handle)))
-    0))
+          ((and (= tymed 1) (/= handle 0)) (remhash handle (win32/global-sizes *w*)) (w-free handle))
+          ((and (= tymed 4) (/= handle 0)) (w-com-call handle 2)))))
+
+(define-win32 w-release-stg-medium ("ole32.dll" :callback "ReleaseStgMedium") (medium)
+  "Free the STGMEDIUM at MEDIUM (W-RELEASE-MEDIUM)."
+  (w-release-medium medium)
+  0)
 
 ;;; ---- the clipboard (D163): user32's, shared by every program, and OLE's over it
 
@@ -1239,9 +1269,14 @@ the bytes (kept here, each program having its own address space) or, for CF_BITM
 EmptyClipboard named; the PROCESS that has it open and the WINDOW it opened it for, and the HGLOBALs SetClipboardData
 was given meanwhile (GIVEN, freed at CloseClipboard); its SEQUENCE number, moved by each change, and whether it
 CHANGED since it was opened; the IDataObject OleSetClipboard put on it, (process . address); the windows
-AddClipboardFormatListener named; and the copies GetClipboardData made, (process format sequence address) each."
+AddClipboardFormatListener named; and the copies GetClipboardData made, (process format sequence address) each.
+D164: a format set for delayed rendering has the DATA :DELAYED until its owner renders it; the first window of the
+clipboard viewer chain (VIEWER, 0 for none); while the owner renders a format for another program (WM_RENDERFORMAT),
+RENDERING, (gui . format), which lets the owner put it without having the clipboard open; and the formats OLE got
+in a stream (STREAMS), which its IDataObject offers as TYMED_ISTREAM too."
   (formats '()) (owner 0) (process nil) (window 0) (given '()) (sequence 1) (changed nil)
-  (data-object nil) (listeners '()) (copies '()))
+  (data-object nil) (listeners '()) (copies '())
+  (viewer 0) (rendering nil) (streams '()))
 
 (defvar *w-clipboard* (make-w-clipboard) "The clipboard of every Win32 program (D163).")
 (defvar *w-clipboard-lock* (make-mutex :name "win32 clipboard") "Guards *W-CLIPBOARD* and *W-ATOMS*.")
@@ -1298,14 +1333,24 @@ for both, as Windows' global atoms are (D163).")
         (dotimes (k (length text) octets)
           (let ((code (char-code (char text k)))) (setf (aref octets k) (if (< code 256) code 63)))))))
 
+(defun w-clipboard-entries ()
+  "The clipboard's formats, (format . data) each, without those set for delayed rendering whose owner window is
+gone (D164)."
+  (let ((formats (w-clipboard/formats *w-clipboard*)))
+    (if (and (rassoc :delayed formats) (not (lookup-w-window (w-clipboard/owner *w-clipboard*))))
+        (remove :delayed formats :key #'cdr)
+        formats)))
+
 (defun w-clipboard-data (format)
   "What the clipboard has of FORMAT: its bytes (or a CF_BITMAP's W-BITMAP); a text format not there itself made
-from another, and CF_LOCALE (US English) beside any text; NIL when there is none."
-  (let ((formats (w-clipboard/formats *w-clipboard*)))
+from another, and CF_LOCALE (US English) beside any text; :DELAYED for one its owner has yet to render (D164); NIL
+when there is none."
+  (let ((formats (w-clipboard-entries)))
     (or (cdr (assoc format formats))
         (let ((text (find-if (lambda (f) (assoc f formats)) +w-text-formats+)))
           (and text
-               (cond ((member format +w-text-formats+)
+               (cond ((and (member format +w-text-formats+) (eq (cdr (assoc text formats)) :delayed)) :delayed)
+                     ((member format +w-text-formats+)
                       (w-text-clipboard-octets (w-clipboard-text (cdr (assoc text formats)) text) format))
                      ((= format 16) (let ((v (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0)))
                                       (setf (aref v 0) #x09 (aref v 1) #x04)
@@ -1314,7 +1359,7 @@ from another, and CF_LOCALE (US English) beside any text; NIL when there is none
 (defun w-clipboard-formats ()
   "The formats on the clipboard as EnumClipboardFormats gives them: those set, in their order, then those made from
 them (CF_LOCALE and the other text formats)."
-  (let* ((set (mapcar #'car (w-clipboard/formats *w-clipboard*)))
+  (let* ((set (mapcar #'car (w-clipboard-entries)))
          (text? (some (lambda (f) (member f set)) +w-text-formats+)))
     (append set
             (and text? (remove-if (lambda (f) (member f set)) '(16 13 1 7))))))
@@ -1325,7 +1370,11 @@ them (CF_LOCALE and the other text formats)."
   (setf (w-clipboard/changed *w-clipboard*) t))
 
 (defun w-clipboard-notify ()
-  "Post WM_CLIPBOARDUPDATE to every listening window that is still there."
+  "Post WM_CLIPBOARDUPDATE to every listening window that is still there, and send WM_DRAWCLIPBOARD to the first
+window of the viewer chain, which passes it on (D164; queued for its program, as SendNotifyMessage does)."
+  (let ((viewer (lookup-w-window (w-clipboard/viewer *w-clipboard*))))
+    (when viewer
+      (w-ask (w-window/gui viewer) (lambda () (w-send viewer #x308 0 0)) :wait? nil)))
   (setf (w-clipboard/listeners *w-clipboard*) (remove-if-not #'lookup-w-window (w-clipboard/listeners *w-clipboard*)))
   (dolist (handle (w-clipboard/listeners *w-clipboard*))
     (let* ((window (lookup-w-window handle)) (gui (and window (w-window/gui window))))
@@ -1337,7 +1386,7 @@ them (CF_LOCALE and the other text formats)."
   "A copy of the clipboard's FORMAT for the current program: an HGLOBAL in its heap (made again only when the
 clipboard changed), or a new handle of a CF_BITMAP's bitmap; 0 when it has none."
   (let ((data (w-clipboard-data format)))
-    (cond ((null data) 0)
+    (cond ((or (null data) (eq data :delayed)) 0)
           ((w-bitmap? data) (w-new-handle data))
           (t (let* ((clipboard *w-clipboard*) (sequence (w-clipboard/sequence clipboard))
                     (old (find-if (lambda (c) (and (eq (first c) *w-process*) (= (second c) format))) (w-clipboard/copies clipboard))))
@@ -1362,11 +1411,59 @@ clipboard changed), or a new handle of a CF_BITMAP's bitmap; 0 when it has none.
     (w-read handle size)))
 
 (defun w-clipboard-put! (format data)
-  "Put DATA (bytes, or a W-BITMAP) on the clipboard as FORMAT, in place of what it had of it."
-  (let ((clipboard *w-clipboard*))
-    (setf (w-clipboard/formats clipboard)
-          (append (remove format (w-clipboard/formats clipboard) :key #'car) (list (cons format data))))
-    (w-clipboard-changed!)))
+  "Put DATA (bytes, a W-BITMAP, or :DELAYED) on the clipboard as FORMAT, in place of what it had of it; rendering a
+delayed format (D164) is no change of the clipboard."
+  (let* ((clipboard *w-clipboard*) (entry (assoc format (w-clipboard/formats clipboard))))
+    (setf (w-clipboard/streams clipboard) (remove format (w-clipboard/streams clipboard)))
+    (if (and entry (eq (cdr entry) :delayed))
+        (setf (cdr entry) data)
+        (progn (setf (w-clipboard/formats clipboard)
+                     (append (remove format (w-clipboard/formats clipboard) :key #'car) (list (cons format data))))
+               (w-clipboard-changed!)))))
+
+;;; delayed rendering (D164)
+
+(defun w-clipboard-delayed-source (format)
+  "The format set for delayed rendering that FORMAT comes from (itself, or the text format a text format is made
+from), or NIL."
+  (let ((formats (w-clipboard-entries)))
+    (cond ((eq (cdr (assoc format formats)) :delayed) format)
+          ((and (member format +w-text-formats+) (not (assoc format formats)))
+           (let ((text (find-if (lambda (f) (assoc f formats)) +w-text-formats+)))
+             (and text (eq (cdr (assoc text formats)) :delayed) text))))))
+
+(defun w-clipboard-render (format)
+  "When FORMAT, or the text format it is made from, was set for delayed rendering: have the clipboard's owner render
+it, WM_RENDERFORMAT sent to its window, in whichever program (it puts the data with SetClipboardData meanwhile, the
+clipboard open or not).  Not holding the clipboard's lock; from a Win32 function that calls the program."
+  (let* ((source (call-with-w-clipboard (lambda () (w-clipboard-delayed-source format))))
+         (window (and source (lookup-w-window (w-clipboard/owner *w-clipboard*)))))
+    (when window
+      (call-with-w-clipboard (lambda () (setf (w-clipboard/rendering *w-clipboard*) (cons (w-window/gui window) source))))
+      (unwind-protect (w-send-across window #x305 source 0)                                 ; WM_RENDERFORMAT
+        (call-with-w-clipboard (lambda () (setf (w-clipboard/rendering *w-clipboard*) nil)))))))
+
+(defun w-clipboard-rendering? (format)
+  "Whether the current program is rendering FORMAT for another (WM_RENDERFORMAT): it may put it without having the
+clipboard open."
+  (let ((rendering (w-clipboard/rendering *w-clipboard*)))
+    (and rendering (eq (car rendering) (win32/gui *w*)) (= (cdr rendering) format))))
+
+(defun w-clipboard-destroy-notice ()
+  "Tell the clipboard's owner window, when it is still there, that its data goes: WM_DESTROYCLIPBOARD, sent to it in
+whichever program (D164).  Before emptying the clipboard, not holding its lock."
+  (let ((window (lookup-w-window (w-clipboard/owner *w-clipboard*))))
+    (when window (w-send-across window #x307 0 0))))
+
+(defun w-clipboard-owner-going (window)
+  "Before WINDOW is destroyed: when it owns the clipboard and formats wait for rendering, it renders them all
+(WM_RENDERALLFORMATS: it opens the clipboard and puts each); those it leaves go (D164)."
+  (when (and (= (w-window/handle window) (w-clipboard/owner *w-clipboard*))
+             (call-with-w-clipboard (lambda () (rassoc :delayed (w-clipboard/formats *w-clipboard*)))))
+    (w-send window #x306 0 0)
+    (call-with-w-clipboard
+      (lambda ()
+        (setf (w-clipboard/formats *w-clipboard*) (remove :delayed (w-clipboard/formats *w-clipboard*) :key #'cdr))))))
 
 (defun w-clipboard-release-object ()
   "Let go of the IDataObject OleSetClipboard put on the clipboard (Release, when it is the current program's)."
@@ -1389,7 +1486,8 @@ ERROR_ACCESS_DENIED when another program has it open."
 
 (define-win32 w-close-clipboard ("user32.dll" "CloseClipboard") ()
   "Close the clipboard the program opened, freeing the HGLOBALs it gave SetClipboardData; its listeners hear of a
-change (WM_CLIPBOARDUPDATE).  0 with ERROR_CLIPBOARD_NOT_OPEN when it had not."
+change (WM_CLIPBOARDUPDATE) and its viewers (WM_DRAWCLIPBOARD, D164).  0 with ERROR_CLIPBOARD_NOT_OPEN when it had
+not."
   (call-with-w-clipboard
     (lambda ()
       (if (w-clipboard-mine?)
@@ -1405,8 +1503,9 @@ change (WM_CLIPBOARDUPDATE).  0 with ERROR_CLIPBOARD_NOT_OPEN when it had not."
           (w-fail 1418 0)))))
 
 (define-win32 w-empty-clipboard ("user32.dll" :callback "EmptyClipboard") ()
-  "Empty the clipboard the program has open and make the window it opened it for its owner: 1, or 0 with
-ERROR_CLIPBOARD_NOT_OPEN."
+  "Empty the clipboard the program has open and make the window it opened it for its owner, the owner before told
+(WM_DESTROYCLIPBOARD, D164): 1, or 0 with ERROR_CLIPBOARD_NOT_OPEN."
+  (when (call-with-w-clipboard #'w-clipboard-mine?) (w-clipboard-destroy-notice))
   (call-with-w-clipboard
     (lambda ()
       (if (w-clipboard-mine?)
@@ -1420,25 +1519,32 @@ ERROR_CLIPBOARD_NOT_OPEN."
 (define-win32 w-set-clipboard-data ("user32.dll" "SetClipboardData") ((format :uint) handle)
   "Put the HGLOBAL HANDLE (an HBITMAP for CF_BITMAP) on the clipboard the program has open as FORMAT: its bytes
 are copied, and the handle is the system's until CloseClipboard frees it (a bitmap's stays the program's).
-HANDLE; 0 with ERROR_CLIPBOARD_NOT_OPEN, and 0 for delayed rendering (a NULL HANDLE), which DJOS lacks."
+HANDLE; 0 with ERROR_CLIPBOARD_NOT_OPEN.  A NULL HANDLE sets FORMAT for delayed rendering (D164): the owner renders
+it when a program asks for it (WM_RENDERFORMAT), and puts it then without having the clipboard open (its handle
+freed at once, the clipboard being another program's)."
   (call-with-w-clipboard
     (lambda ()
-      (cond ((not (w-clipboard-mine?)) (w-fail 1418 0))
-            ((zerop handle) 0)
-            ((= format 2)
-             (let ((bitmap (w-object handle)))
-               (if (w-bitmap? bitmap) (progn (w-clipboard-put! 2 bitmap) handle) (w-fail 6 0))))
-            (t (w-clipboard-put! format (w-global-octets handle))
-               (pushnew handle (w-clipboard/given *w-clipboard*))
-               handle)))))
+      (let ((rendering? (and (/= handle 0) (w-clipboard-rendering? format))))
+        (cond ((not (or (w-clipboard-mine?) rendering?)) (w-fail 1418 0))
+              ((zerop handle) (w-clipboard-put! format :delayed) 0)
+              ((= format 2)
+               (let ((bitmap (w-object handle)))
+                 (if (w-bitmap? bitmap) (progn (w-clipboard-put! 2 bitmap) handle) (w-fail 6 0))))
+              (t (w-clipboard-put! format (w-global-octets handle))
+                 (if (and rendering? (not (w-clipboard-mine?)))
+                     (progn (remhash handle (win32/global-sizes *w*)) (w-free handle))
+                     (pushnew handle (w-clipboard/given *w-clipboard*)))
+                 handle))))))
 
-(define-win32 w-get-clipboard-data ("user32.dll" "GetClipboardData") ((format :uint))
+(define-win32 w-get-clipboard-data ("user32.dll" :callback "GetClipboardData") ((format :uint))
   "What the clipboard the program has open holds of FORMAT (CF_TEXT, CF_OEMTEXT and CF_UNICODETEXT made from each
-other): an HGLOBAL in the program's heap, the system's (valid until the clipboard changes), or an HBITMAP; 0 when
-it has none or the program has not opened the clipboard (the last error left as it was, as Windows does)."
-  (call-with-w-clipboard
-    (lambda ()
-      (if (w-clipboard-mine?) (w-clipboard-copy format) 0))))
+other; one set for delayed rendering rendered by its owner first, D164): an HGLOBAL in the program's heap, the
+system's (valid until the clipboard changes), or an HBITMAP; 0 when it has none or the program has not opened the
+clipboard (the last error left as it was, as Windows does)."
+  (if (call-with-w-clipboard #'w-clipboard-mine?)
+      (progn (w-clipboard-render format)
+             (call-with-w-clipboard (lambda () (if (w-clipboard-mine?) (w-clipboard-copy format) 0))))
+      0))
 
 (define-win32 w-is-clipboard-format-available ("user32.dll" "IsClipboardFormatAvailable") ((format :uint))
   "Whether the clipboard has FORMAT, made or not."
@@ -1489,6 +1595,37 @@ same name (case ignored); 0 for no name."
   (if (lookup-w-window hwnd)
       (call-with-w-clipboard (lambda () (pushnew hwnd (w-clipboard/listeners *w-clipboard*)) 1))
       (w-fail 1400 0)))
+(define-win32 w-set-clipboard-viewer ("user32.dll" :callback "SetClipboardViewer") (hwnd)
+  "Put the window HWND first in the clipboard viewer chain (D164): it hears of each change (WM_DRAWCLIPBOARD, at
+once too) and passes it on to the window that was first, which this returns (0 for none)."
+  (let ((window (lookup-w-window hwnd)))
+    (if (null window)
+        (w-fail 1400 0)
+        (let ((next (call-with-w-clipboard
+                      (lambda ()
+                        (let ((next (if (lookup-w-window (w-clipboard/viewer *w-clipboard*)) (w-clipboard/viewer *w-clipboard*) 0)))
+                          (setf (w-clipboard/viewer *w-clipboard*) hwnd)
+                          next)))))
+          (w-send window #x308 0 0)                                                    ; WM_DRAWCLIPBOARD
+          next))))
+
+(define-win32 w-get-clipboard-viewer ("user32.dll" "GetClipboardViewer") ()
+  "The first window of the clipboard viewer chain, or 0 (D164)."
+  (let ((viewer (w-clipboard/viewer *w-clipboard*))) (if (lookup-w-window viewer) viewer 0)))
+
+(define-win32 w-change-clipboard-chain ("user32.dll" :callback "ChangeClipboardChain") (remove next)
+  "Take the window REMOVE out of the clipboard viewer chain, NEXT the window after it (D164): when it is first, NEXT
+is first now; else the first window hears of it (WM_CHANGECBCHAIN, sent in whichever program; each passes it on
+until the window before REMOVE takes NEXT for its next).  1 when REMOVE was first (as Wine does), else the message's
+result, as Windows 11 gives it (usually 0)."
+  (let ((first (call-with-w-clipboard
+                 (lambda ()
+                   (if (= (w-clipboard/viewer *w-clipboard*) remove)
+                       (progn (setf (w-clipboard/viewer *w-clipboard*) next) nil)
+                       (lookup-w-window (w-clipboard/viewer *w-clipboard*)))))))
+    (cond ((null first) 1)
+          (t (ldb (byte 32 0) (w-send-across first #x30D remove next))))))                      ; WM_CHANGECBCHAIN
+
 (define-win32 w-remove-clipboard-format-listener ("user32.dll" "RemoveClipboardFormatListener") (hwnd)
   "Stop the window HWND hearing of the clipboard's changes."
   (call-with-w-clipboard
@@ -1500,31 +1637,35 @@ same name (case ignored); 0 for no name."
 ;;; text to and from the clipboard, for DJOS's own controls (an edit field's copy and paste)
 
 (defun w-clipboard-set-text (text)
-  "Put TEXT on the clipboard as CF_UNICODETEXT, in place of what it had, as a program's copy does; whether it could
-(no other program had it open)."
+  "Put TEXT on the clipboard as CF_UNICODETEXT, in place of what it had, as a program's copy does (its owner told
+first, from a function that may call the program, D164); whether it could (no other program had it open)."
+  (when (and *w-invokes* (call-with-w-clipboard #'w-clipboard-free?)) (w-clipboard-destroy-notice))
   (call-with-w-clipboard
     (lambda ()
       (when (w-clipboard-free?)
         (let ((clipboard *w-clipboard*))
           (setf (w-clipboard/formats clipboard) (list (cons 13 (w-text-clipboard-octets text 13)))
-                (w-clipboard/owner clipboard) 0 (w-clipboard/data-object clipboard) nil)
+                (w-clipboard/owner clipboard) 0 (w-clipboard/data-object clipboard) nil (w-clipboard/streams clipboard) '())
           (w-clipboard-changed!)
           (setf (w-clipboard/changed clipboard) nil)
           (w-clipboard-notify)
           t)))))
 
 (defun w-clipboard-get-text ()
-  "The clipboard's text (CF_UNICODETEXT, made from another text format if need be), or NIL."
+  "The clipboard's text (CF_UNICODETEXT, made from another text format if need be; from a function that may call the
+program, rendered by its owner first when it was delayed, D164), or NIL."
+  (when *w-invokes* (w-clipboard-render 13))
   (call-with-w-clipboard
-    (lambda () (let ((data (w-clipboard-data 13))) (and data (w-clipboard-text data 13))))))
+    (lambda () (let ((data (w-clipboard-data 13))) (and (vectorp data) (w-clipboard-text data 13))))))
 
 ;;; ---- DJOS's own COM objects (D163): OleGetClipboard's IDataObject, CoCreateInstance's drag and drop helper
 
 (defstruct (w-com (:conc-name w-com/) (:constructor make-w-com (kind address)) (:copier nil))
   "An object of DJOS's own that a program holds through COM (D163): its KIND (:data-object, :format-enumerator or
-:drag-helper) and ADDRESS in the program's heap, where its vtable pointers are (a :drag-helper has two: its
-IDragSourceHelper, then its IDropTargetHelper); its reference count, and what its kind keeps (an enumerator: the
-formats left)."
+:drag-helper; D164: :stream, :proxy-data-object) and ADDRESS in the program's heap, where its vtable pointers are
+(a :drag-helper has two: its IDragSourceHelper, then its IDropTargetHelper); its reference count, and what its kind
+keeps (an enumerator: the formats left; a stream: a W-STREAM; a proxy: (gui . IDataObject) of the program whose
+object it stands for)."
   (kind nil :read-only t) (address 0 :read-only t) (refs 1) (state nil))
 
 (defparameter +w-com-methods+
@@ -1536,14 +1677,25 @@ formats left)."
     (:drag-source-helper "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosDragSourceFromBitmap"
      "DjosDragSourceFromWindow")
     (:drop-target-helper "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosDropTargetDragEnter"
-     "DjosDropTargetDragLeave" "DjosDropTargetDragOver" "DjosDropTargetDrop" "DjosDropTargetShow"))
+     "DjosDropTargetDragLeave" "DjosDropTargetDragOver" "DjosDropTargetDrop" "DjosDropTargetShow")
+    ;; D164
+    (:stream "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosStreamRead" "DjosStreamWrite"
+     "DjosStreamSeek" "DjosStreamSetSize" "DjosStreamCopyTo" "DjosStreamCommit" "DjosStreamCommit"
+     "DjosStreamNoLocks" "DjosStreamNoLocks" "DjosStreamStat" "DjosStreamClone")
+    (:proxy-data-object "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosProxyGetData"
+     "DjosComNotImplemented" "DjosProxyQueryGetData" "DjosComNotImplemented" "DjosComNotImplemented"
+     "DjosProxyEnumFormatEtc" "DjosDataObjectNoAdvise" "DjosDataObjectNoAdvise" "DjosDataObjectNoAdvise"))
   "The methods of each vtable of DJOS's COM objects, by name of the system function each is, in vtable order.")
 
 (defparameter +w-com-interfaces+
   '((:data-object ("00000000-0000-0000-C000-000000000046" . 0) ("0000010E-0000-0000-C000-000000000046" . 0))
     (:format-enumerator ("00000000-0000-0000-C000-000000000046" . 0) ("00000103-0000-0000-C000-000000000046" . 0))
     (:drag-helper ("00000000-0000-0000-C000-000000000046" . 0) ("DE5BF786-477A-11D2-839D-00C04FD918D0" . 0)
-     ("4657278B-411B-11D2-839A-00C04FD918D0" . 8)))
+     ("4657278B-411B-11D2-839A-00C04FD918D0" . 8))
+    ;; D164: IStream and ISequentialStream; another program's IDataObject
+    (:stream ("00000000-0000-0000-C000-000000000046" . 0) ("0000000C-0000-0000-C000-000000000046" . 0)
+     ("0C733A30-2A1C-11CE-ADE5-00AA0044773D" . 0))
+    (:proxy-data-object ("00000000-0000-0000-C000-000000000046" . 0) ("0000010E-0000-0000-C000-000000000046" . 0)))
   "The interfaces each kind of DJOS COM object answers QueryInterface for: (IID . offset of its vtable pointer).")
 
 (defun w-guid (address)
@@ -1595,52 +1747,73 @@ formats left)."
   "IUnknown::AddRef of DJOS's COM objects: the count after."
   (let ((com (w-com-of this))) (if com (incf (w-com/refs com)) 0)))
 
+(defun w-com-unref (com)
+  "One reference to the DJOS COM object COM less: the count after; at 0 the object is gone, and what it held with
+it (a stream's HGLOBAL when it was to be freed with it; a proxy's object in its own program, D164)."
+  (if (plusp (decf (w-com/refs com)))
+      (w-com/refs com)
+      (let ((address (w-com/address com)) (state (w-com/state com)))
+        (remhash address (win32/com-objects *w*))
+        (remhash (+ address 8) (win32/com-objects *w*))
+        (w-free address)
+        (case (w-com/kind com)
+          (:stream (let ((store (w-stream/store state)))
+                     (when (and (zerop (decf (w-stream-store/open store))) (w-stream-store/delete? store)
+                                (/= (w-stream-store/hglobal store) 0))
+                       (remhash (w-stream-store/hglobal store) (win32/global-sizes *w*))
+                       (w-free (w-stream-store/hglobal store)))))
+          (:proxy-data-object (destructuring-bind (gui . data) state
+                                (w-ask gui (lambda () (w-com-call data 2)) :wait? nil))))  ; Release, there
+        0)))
+
 (define-win32 w-com-release ("ole32.dll" "DjosComRelease") (this)
-  "IUnknown::Release of DJOS's COM objects: the count after; at 0 the object is gone."
-  (let ((com (w-com-of this)))
-    (cond ((null com) 0)
-          ((plusp (decf (w-com/refs com))) (w-com/refs com))
-          (t (let ((address (w-com/address com)))
-               (remhash address (win32/com-objects *w*))
-               (remhash (+ address 8) (win32/com-objects *w*))
-               (w-free address)
-               0)))))
+  "IUnknown::Release of DJOS's COM objects (W-COM-UNREF): the count after."
+  (let ((com (w-com-of this))) (if com (w-com-unref com) 0)))
 
 (define-win32 w-com-not-implemented ("ole32.dll" "DjosComNotImplemented") ()
   "E_NOTIMPL, for the methods DJOS's COM objects lack." #x80004001)
 
 ;;; the clipboard's IDataObject
 
-(defun w-put-formatetc (address format)
-  "Write a FORMATETC of FORMAT at ADDRESS: the content, every index, in an HGLOBAL (an HBITMAP for CF_BITMAP)."
+(defun w-put-formatetc (address format &optional tymed)
+  "Write a FORMATETC of FORMAT at ADDRESS: the content, every index, in TYMED's media (by default an HGLOBAL, an
+HBITMAP for CF_BITMAP)."
   (w-write address (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0))
   (w-put-u16 address format)
   (w-put-u32 (+ address 16) 1)                                                    ; DVASPECT_CONTENT
   (w-put-u32 (+ address 20) #xFFFFFFFF)                                           ; lindex -1
-  (w-put-u32 (+ address 24) (if (= format 2) 16 1)))                              ; TYMED_GDI, TYMED_HGLOBAL
+  (w-put-u32 (+ address 24) (or tymed (if (= format 2) 16 1))))                   ; TYMED_GDI, TYMED_HGLOBAL
 
-(define-win32 w-data-object-get-data ("ole32.dll" "DjosDataObjectGetData") (this formatetc medium)
+(defun w-fill-medium (medium data tymeds)
+  "Fill the STGMEDIUM at MEDIUM with DATA (bytes, or a W-BITMAP), in one of the media TYMEDS allows: a new HGLOBAL
+(TYMED_HGLOBAL), a new stream of the bytes (TYMED_ISTREAM, D164) or an HBITMAP (TYMED_GDI), the program's to
+release; S_OK, or DV_E_TYMED when it allows none of those DATA can be."
+  (multiple-value-bind (tymed handle)
+      (cond ((w-bitmap? data) (if (logtest tymeds 16) (values 16 (w-new-handle data)) (values nil 0)))
+            ((logtest tymeds 1) (let ((address (w-allocate (length data))))
+                                  (w-write address data)
+                                  (setf (gethash address (win32/global-sizes *w*)) (length data))
+                                  (values 1 address)))
+            ((logtest tymeds 4) (values 4 (w-com/address (w-stream-new data))))
+            (t (values nil 0)))
+    (if (null tymed)
+        #x80040069
+        (progn (w-put-u32 medium tymed)
+               (w-put-u32 (+ medium 4) 0)
+               (w-put-u64 (+ medium 8) handle)
+               (w-put-u64 (+ medium 16) 0)
+               0))))
+
+(define-win32 w-data-object-get-data ("ole32.dll" :callback "DjosDataObjectGetData") (this formatetc medium)
   "IDataObject::GetData of the clipboard's data object (OleGetClipboard): what the clipboard has of the FORMATETC's
-format, as a new HGLOBAL (or HBITMAP) in a STGMEDIUM at MEDIUM that the program releases; DV_E_FORMATETC when it has
-none, DV_E_TYMED when the medium asked for is not one DJOS gives."
+format (rendered by its owner first when it was delayed, D164), as a new HGLOBAL, stream (D164) or HBITMAP in a
+STGMEDIUM at MEDIUM that the program releases; DV_E_FORMATETC when it has none, DV_E_TYMED when the medium asked
+for is not one DJOS gives."
   (declare (ignore this))
   (let ((format (logand (w-u32 formatetc) #xFFFF)) (tymed (w-u32 (+ formatetc 24))))
-    (call-with-w-clipboard
-      (lambda ()
-        (let ((data (w-clipboard-data format)))
-          (cond ((null data) #x80040064)
-                ((not (logtest tymed (if (w-bitmap? data) 16 1))) #x80040069)
-                (t (let ((handle (if (w-bitmap? data)
-                                     (w-new-handle data)
-                                     (let ((address (w-allocate (length data))))
-                                       (w-write address data)
-                                       (setf (gethash address (win32/global-sizes *w*)) (length data))
-                                       address))))
-                     (w-put-u32 medium (if (w-bitmap? data) 16 1))
-                     (w-put-u32 (+ medium 4) 0)
-                     (w-put-u64 (+ medium 8) handle)
-                     (w-put-u64 (+ medium 16) 0)
-                     0))))))))
+    (w-clipboard-render format)
+    (let ((data (call-with-w-clipboard (lambda () (w-clipboard-data format)))))
+      (if (or (null data) (eq data :delayed)) #x80040064 (w-fill-medium medium data tymed)))))
 
 (define-win32 w-data-object-query-get-data ("ole32.dll" "DjosDataObjectQueryGetData") (this formatetc)
   "IDataObject::QueryGetData of the clipboard's data object: S_OK when the clipboard has the format, else
@@ -1655,7 +1828,11 @@ only)."
   (declare (ignore this))
   (if (/= direction 1)
       #x80004001
-      (let ((formats (call-with-w-clipboard #'w-clipboard-formats)))
+      (let ((formats (call-with-w-clipboard
+                       (lambda ()
+                         ;; those OLE got in a stream offered in one too (D164)
+                         (mapcar (lambda (f) (if (member f (w-clipboard/streams *w-clipboard*)) (cons f 5) f))
+                                 (w-clipboard-formats))))))
         (w-put-u64 out (w-com/address (w-com-new :format-enumerator (cons formats formats))))
         0)))
 
@@ -1663,11 +1840,15 @@ only)."
   "DAdvise and its kin: OLE_E_ADVISENOTSUPPORTED." #x80040003)
 
 (define-win32 w-enum-format-next ("ole32.dll" "DjosEnumFormatNext") (this (count :uint) array fetched)
-  "IEnumFORMATETC::Next: up to COUNT FORMATETCs into ARRAY, how many at FETCHED; S_OK when all, else S_FALSE."
+  "IEnumFORMATETC::Next: up to COUNT FORMATETCs into ARRAY, how many at FETCHED; S_OK when all, else S_FALSE.  An
+entry is a format, or (format . tymed) (D164)."
   (let* ((com (w-com-of this)) (state (and com (w-com/state com))) (n 0))
     (when state
       (do () ((or (>= n count) (null (cdr state))))
-        (w-put-formatetc (+ array (* 32 n)) (pop (cdr state)))
+        (let ((entry (pop (cdr state))))
+          (if (consp entry)
+              (w-put-formatetc (+ array (* 32 n)) (car entry) (cdr entry))
+              (w-put-formatetc (+ array (* 32 n)) entry)))
         (incf n)))
     (unless (zerop fetched) (w-put-u32 fetched n))
     (if (= n count) 0 1)))
@@ -1692,12 +1873,13 @@ only)."
 ;;; OLE's clipboard functions
 
 (define-win32 w-ole-set-clipboard ("ole32.dll" :callback "OleSetClipboard") (data)
-  "Put the IDataObject DATA on the clipboard (NULL: empty it): each format its EnumFormatEtc gives in an HGLOBAL is
-taken from GetData now, so every program sees it at once, and DATA is kept (AddRef) for OleIsCurrentClipboard
-until OleFlushClipboard or the clipboard changes.  S_OK, CLIPBRD_E_CANT_OPEN, or the object's failure."
+  "Put the IDataObject DATA on the clipboard (NULL: empty it): each format its EnumFormatEtc gives in an HGLOBAL,
+or in a stream (D164), is taken from GetData now, so every program sees it at once, and DATA is kept (AddRef) for
+OleIsCurrentClipboard until OleFlushClipboard or the clipboard changes; the clipboard's owner told first
+(WM_DESTROYCLIPBOARD).  S_OK, CLIPBRD_E_CANT_OPEN, or the object's failure."
   (if (not (call-with-w-clipboard #'w-clipboard-free?))
       #x800401D0
-      (let ((formats '()) (cells (w-allocate 64 t)))
+      (let ((formats '()) (streams '()) (cells (w-allocate 64 t)))
         ;; the formats and their bytes, asked of DATA before the clipboard is taken
         (unless (zerop data)
           (let ((result (w-com-call data 8 1 cells)))                              ; EnumFormatEtc(DATADIR_GET)
@@ -1706,20 +1888,22 @@ until OleFlushClipboard or the clipboard changes.  S_OK, CLIPBRD_E_CANT_OPEN, or
               (let next ()
                 (w-put-u32 cells 0)
                 (when (and (= (w-com-call enumerator 3 1 formatetc cells) 0) (= (w-u32 cells) 1)) ; Next
-                  (let ((format (logand (w-u32 formatetc) #xFFFF)))
-                    (when (and (logtest (w-u32 (+ formatetc 24)) 1) (not (assoc format formats)))
-                      (w-put-u32 (+ formatetc 24) 1)
+                  (let ((format (logand (w-u32 formatetc) #xFFFF)) (tymeds (w-u32 (+ formatetc 24))))
+                    ;; an HGLOBAL's, else a stream's (D164)
+                    (when (and (logtest tymeds 5) (not (assoc format formats)))
+                      (w-put-u32 (+ formatetc 24) (if (logtest tymeds 1) 1 4))
                       (when (= (w-com-call data 3 formatetc medium) 0)               ; GetData
-                        (let ((handle (w-u64 (+ medium 8))) (owner (w-u64 (+ medium 16))))
-                          (when (and (= (w-u32 medium) 1) (/= handle 0))
-                            (push (cons format (w-global-octets handle)) formats))
-                          ;; ReleaseStgMedium
-                          (cond ((/= owner 0) (w-com-call owner 2))
-                                ((and (= (w-u32 medium) 1) (/= handle 0))
-                                 (remhash handle (win32/global-sizes *w*)) (w-free handle)))))))
+                        (let ((handle (w-u64 (+ medium 8))))
+                          (when (/= handle 0)
+                            (case (w-u32 medium)
+                              (1 (push (cons format (w-global-octets handle)) formats))
+                              (4 (push (cons format (w-stream-octets handle)) formats)
+                                 (push format streams))))
+                          (w-release-medium medium)))))
                   (next)))
               (w-com-call enumerator 2))))                                         ; Release
         (w-free cells)
+        (w-clipboard-destroy-notice)
         (call-with-w-clipboard
           (lambda ()
             (let ((clipboard *w-clipboard*))
@@ -1727,7 +1911,8 @@ until OleFlushClipboard or the clipboard changes.  S_OK, CLIPBRD_E_CANT_OPEN, or
               (unless (zerop data)
                 (w-com-call data 1)                                                ; AddRef
                 (setf (w-clipboard/data-object clipboard) (cons *w-process* data)))
-              (setf (w-clipboard/formats clipboard) (reverse formats) (w-clipboard/owner clipboard) 0)
+              (setf (w-clipboard/formats clipboard) (reverse formats) (w-clipboard/owner clipboard) 0
+                    (w-clipboard/streams clipboard) streams)
               (w-clipboard-changed!)
               (setf (w-clipboard/changed clipboard) nil)
               (w-clipboard-notify))))
@@ -1750,6 +1935,259 @@ until OleFlushClipboard or the clipboard changes.  S_OK, CLIPBRD_E_CANT_OPEN, or
         (when (and object (eq (car object) *w-process*)) (w-clipboard-release-object))
         0))))
 
+;;; ---- streams on HGLOBALs (D164): CreateStreamOnHGlobal's IStream, and TYMED_ISTREAM
+
+(defun w-byte-array (count)
+  "A new (UNSIGNED-BYTE 8) array of COUNT zeros, as W-READ gives and W-WRITE takes."
+  (make-array count :element-type '(unsigned-byte 8) :initial-element 0))
+
+(defstruct (w-stream-store (:conc-name w-stream-store/) (:constructor make-w-stream-store (bytes size hglobal delete?))
+                           (:copier nil))
+  "What a stream on an HGLOBAL and its clones share (D164): its BYTES (an octet vector, kept in Lisp), the first SIZE
+of them the stream's; the HGLOBAL it was made on (0: one is made when GetHGlobalFromStream asks), freed with the
+last of them when DELETE?; how many of them are OPEN."
+  (bytes nil) (size 0) (hglobal 0) (delete? nil) (open 1))
+
+(defstruct (w-stream (:conc-name w-stream/) (:constructor make-w-stream (store)) (:copier nil))
+  "A DJOS IStream (D164): its STORE (W-STREAM-STORE) and its seek POSITION."
+  (store nil :read-only t) (position 0))
+
+(defun w-stream-new (octets &optional (hglobal 0) delete? (store (make-w-stream-store octets (length octets) hglobal delete?)))
+  "A new DJOS stream (a W-COM of kind :stream, one reference) of OCTETS, or on STORE (a clone's)."
+  (w-com-new :stream (make-w-stream store)))
+
+(defun w-stream-of (this)
+  "The W-STREAM of the DJOS stream THIS, or NIL."
+  (let ((com (w-com-of this))) (and com (eq (w-com/kind com) :stream) (w-com/state com))))
+
+(defun w-stream-ensure (store size)
+  "Make STORE's bytes hold at least SIZE."
+  (let ((bytes (w-stream-store/bytes store)))
+    (when (< (length bytes) size)
+      (let ((more (w-byte-array (max size (* 2 (length bytes)) 64))))
+        (replace more bytes :end2 (w-stream-store/size store))
+        (setf (w-stream-store/bytes store) more)))))
+
+(defun w-stream-octets (stream)
+  "The bytes of the IStream STREAM, from its start: a DJOS stream's own, else read through its methods (Stat for
+the size, Seek to the start, Read)."
+  (let ((mine (w-stream-of stream)))
+    (if mine
+        (let ((store (w-stream/store mine))) (subseq (w-stream-store/bytes store) 0 (w-stream-store/size store)))
+        (let ((cells (w-allocate 96 t)))
+          (unwind-protect
+               (if (logbitp 31 (w-com-call stream 12 cells 1))                       ; Stat(STATFLAG_NONAME)
+                   (w-byte-array 0)
+                   (let* ((size (w-u64 (+ cells 16))) (buffer (w-allocate (max size 1))))
+                     (w-com-call stream 5 0 0 0)                                       ; Seek(0, STREAM_SEEK_SET)
+                     (w-put-u32 cells 0)
+                     (w-com-call stream 3 buffer size cells)                           ; Read
+                     (prog1 (w-read buffer (min size (w-u32 cells))) (w-free buffer))))
+            (w-free cells))))))
+
+(define-win32 w-create-stream-on-hglobal ("ole32.dll" "CreateStreamOnHGlobal") (hglobal (delete :int) out)
+  "An IStream at OUT of the HGLOBAL's bytes (NULL: none yet), its seek position at the start; with DELETE, the
+HGLOBAL is freed with the stream's last release.  S_OK, E_INVALIDARG."
+  (if (zerop out)
+      #x80070057
+      (progn (w-put-u64 out (w-com/address (w-stream-new (if (zerop hglobal) (w-byte-array 0) (w-global-octets hglobal))
+                                                         hglobal (/= delete 0))))
+             0)))
+
+(define-win32 w-get-hglobal-from-stream ("ole32.dll" "GetHGlobalFromStream") (stream out)
+  "The HGLOBAL of the stream CreateStreamOnHGlobal made, holding its bytes now, at OUT: the one it was made on while
+it holds them, else a new one it keeps (DJOS keeps a stream's bytes in Lisp).  S_OK, E_INVALIDARG."
+  (let ((mine (w-stream-of stream)))
+    (if (or (null mine) (zerop out))
+        #x80070057
+        (let* ((store (w-stream/store mine)) (size (w-stream-store/size store)) (hglobal (w-stream-store/hglobal store)))
+          (when (or (zerop hglobal) (< (or (gethash hglobal (win32/blocks *w*)) 0) size))
+            (setq hglobal (w-allocate (max size 1)))
+            (setf (w-stream-store/hglobal store) hglobal))
+          (w-write hglobal (subseq (w-stream-store/bytes store) 0 size))
+          (setf (gethash hglobal (win32/global-sizes *w*)) size)
+          (w-put-u64 out hglobal)
+          0))))
+
+(define-win32 w-stream-read ("ole32.dll" "DjosStreamRead") (this buffer (count :uint) done)
+  "ISequentialStream::Read: up to COUNT bytes from the position into BUFFER, how many at DONE: S_OK."
+  (let* ((stream (w-stream-of this)) (store (w-stream/store stream))
+         (start (min (w-stream/position stream) (w-stream-store/size store)))
+         (n (min count (- (w-stream-store/size store) start))))
+    (when (plusp n) (w-write buffer (subseq (w-stream-store/bytes store) start (+ start n))))
+    (setf (w-stream/position stream) (+ start n))
+    (unless (zerop done) (w-put-u32 done n))
+    0))
+
+(defun w-stream-put (stream octets)
+  "Write OCTETS into the W-STREAM STREAM at its position, which moves past them; the size grows to hold them."
+  (let* ((store (w-stream/store stream)) (start (w-stream/position stream)) (end (+ start (length octets))))
+    (w-stream-ensure store end)
+    (let ((bytes (w-stream-store/bytes store)))
+      (fill bytes 0 :start (min (w-stream-store/size store) start) :end start)
+      (replace bytes octets :start1 start))
+    (setf (w-stream-store/size store) (max (w-stream-store/size store) end) (w-stream/position stream) end)))
+
+(define-win32 w-stream-write ("ole32.dll" "DjosStreamWrite") (this buffer (count :uint) done)
+  "ISequentialStream::Write: COUNT bytes from BUFFER at the position, how many at DONE: S_OK."
+  (w-stream-put (w-stream-of this) (w-read buffer count))
+  (unless (zerop done) (w-put-u32 done count))
+  0)
+
+(define-win32 w-stream-seek ("ole32.dll" "DjosStreamSeek") (this move (origin :uint) out)
+  "IStream::Seek: the position MOVE (signed) from the start, the position or the end (ORIGIN 0, 1, 2), the new one
+at OUT; STG_E_INVALIDFUNCTION before the start or for another origin."
+  (let* ((stream (w-stream-of this)) (move (if (logbitp 63 move) (- move (ash 1 64)) move))
+         (base (case origin (0 0) (1 (w-stream/position stream)) (2 (w-stream-store/size (w-stream/store stream))))))
+    (if (or (null base) (minusp (+ base move)))
+        #x80030001
+        (progn (setf (w-stream/position stream) (+ base move))
+               (unless (zerop out) (w-put-u64 out (w-stream/position stream)))
+               0))))
+
+(define-win32 w-stream-set-size ("ole32.dll" "DjosStreamSetSize") (this size)
+  "IStream::SetSize: the stream SIZE bytes long (zeros added): S_OK."
+  (let ((store (w-stream/store (w-stream-of this))))
+    (w-stream-ensure store size)
+    (when (> size (w-stream-store/size store)) (fill (w-stream-store/bytes store) 0 :start (w-stream-store/size store) :end size))
+    (setf (w-stream-store/size store) size)
+    0))
+
+(define-win32 w-stream-copy-to ("ole32.dll" :callback "DjosStreamCopyTo") (this target count read written)
+  "IStream::CopyTo: up to COUNT bytes from the position into the IStream TARGET (Write), how many read and written
+at READ and WRITTEN: S_OK, or TARGET's failure."
+  (let* ((stream (w-stream-of this)) (store (w-stream/store stream))
+         (start (min (w-stream/position stream) (w-stream-store/size store)))
+         (n (min count (- (w-stream-store/size store) start)))
+         (octets (subseq (w-stream-store/bytes store) start (+ start n)))
+         (other (w-stream-of target)))
+    (setf (w-stream/position stream) (+ start n))
+    (unless (zerop read) (w-put-u64 read n))
+    (if other
+        (progn (w-stream-put other octets) (unless (zerop written) (w-put-u64 written n)) 0)
+        (let ((buffer (w-allocate (max n 1))) (cell (w-allocate 8 t)))
+          (w-write buffer octets)
+          (prog1 (w-com-call target 4 buffer n cell)
+            (unless (zerop written) (w-put-u64 written (w-u32 cell)))
+            (w-free buffer) (w-free cell))))))
+
+(define-win32 w-stream-commit ("ole32.dll" "DjosStreamCommit") ()
+  "IStream::Commit and Revert: S_OK, a stream on an HGLOBAL having nothing to do." 0)
+(define-win32 w-stream-no-locks ("ole32.dll" "DjosStreamNoLocks") ()
+  "IStream::LockRegion and UnlockRegion: STG_E_INVALIDFUNCTION, as a stream on an HGLOBAL answers." #x80030001)
+
+(define-win32 w-stream-stat ("ole32.dll" "DjosStreamStat") (this statstg nil)
+  "IStream::Stat: a STATSTG at STATSTG, no name, STGTY_STREAM, its size, STGM_READWRITE: S_OK."
+  (w-write statstg (w-byte-array 80))
+  (w-put-u32 (+ statstg 8) 2)                                                       ; STGTY_STREAM
+  (w-put-u64 (+ statstg 16) (w-stream-store/size (w-stream/store (w-stream-of this))))
+  (w-put-u32 (+ statstg 48) 2)                                                      ; STGM_READWRITE
+  0)
+
+(define-win32 w-stream-clone ("ole32.dll" "DjosStreamClone") (this out)
+  "IStream::Clone: a new stream on the same bytes at the same position, at OUT: S_OK."
+  (let* ((stream (w-stream-of this)) (store (w-stream/store stream))
+         (com (w-stream-new nil 0 nil store)))
+    (incf (w-stream-store/open store))
+    (setf (w-stream/position (w-com/state com)) (w-stream/position stream))
+    (w-put-u64 out (w-com/address com))
+    0))
+
+;;; ---- another program's IDataObject (D164): a proxy whose calls that program's Lisp thread makes
+
+(defun w-data-object-fetch (data formatetc)
+  "In the program whose IDataObject DATA is: GetData of the FORMATETC's bytes FORMATETC (no target device), in an
+HGLOBAL or a stream as it allows; (hresult tymed bytes)."
+  (let ((cells (w-allocate 64 t)))
+    (unwind-protect
+         (progn (w-write cells formatetc)
+                (w-put-u64 (+ cells 8) 0)
+                (let ((result (w-com-call data 3 cells (+ cells 32))))
+                  (if (logbitp 31 result)
+                      (list result 0 nil)
+                      (let* ((medium (+ cells 32)) (tymed (w-u32 medium)) (handle (w-u64 (+ medium 8)))
+                             (bytes (and (/= handle 0) (case tymed (1 (w-global-octets handle)) (4 (w-stream-octets handle))))))
+                        (w-release-medium medium)
+                        (if bytes (list result tymed bytes) (list #x80040069 0 nil))))))
+      (w-free cells))))
+
+(defun w-data-object-query (data formatetc)
+  "In the program whose IDataObject DATA is: QueryGetData of the FORMATETC's bytes FORMATETC."
+  (let ((cell (w-allocate 32 t)))
+    (unwind-protect (progn (w-write cell formatetc) (w-put-u64 (+ cell 8) 0) (w-com-call data 5 cell))
+      (w-free cell))))
+
+(defun w-data-object-formats (data)
+  "In the program whose IDataObject DATA is: the formats its EnumFormatEtc gives, (format . tymed) each, or NIL."
+  (let ((cells (w-allocate 48 t)) (formats '()))
+    (unwind-protect
+         (unless (logbitp 31 (w-com-call data 8 1 cells))                          ; EnumFormatEtc(DATADIR_GET)
+           (let ((enumerator (w-u64 cells)))
+             (let next ()
+               (w-put-u32 cells 0)
+               (when (and (= (w-com-call enumerator 3 1 (+ cells 8) cells) 0) (= (w-u32 cells) 1))
+                 (push (cons (logand (w-u32 (+ cells 8)) #xFFFF) (w-u32 (+ cells 32))) formats)
+                 (next)))
+             (w-com-call enumerator 2)))
+      (w-free cells))
+    (nreverse formats)))
+
+(defun w-proxies ()
+  "The current program's proxies of other programs' IDataObjects: the W-COM by (gui . address)."
+  (let ((objects (win32/com-objects *w*)))
+    (or (gethash :proxies objects) (setf (gethash :proxies objects) (make-hash-table :test 'equal)))))
+
+(defun w-proxy-for (gui data)
+  "In the current program, the proxy of the IDataObject DATA of the program whose GUI state is GUI: made (holding a
+reference of DATA's, AddRef'd there) on first use, and held until W-PROXY-LET-GO."
+  (let ((key (cons gui data)))
+    (or (gethash key (w-proxies))
+        (progn (w-ask gui (lambda () (w-com-call data 1)) :wait? nil)              ; AddRef, there
+               (setf (gethash key (w-proxies)) (w-com-new :proxy-data-object key))))))
+
+(defun w-proxy-let-go (gui data)
+  "Let go of the current program's hold on its proxy of GUI's program's IDataObject DATA (the drag is over)."
+  (let ((com (gethash (cons gui data) (w-proxies))))
+    (when com
+      (remhash (cons gui data) (w-proxies))
+      (w-com-unref com))))
+
+(defun w-proxy-ask (this function)
+  "Call FUNCTION with the proxy THIS stands for, (gui . IDataObject), and give its answer: what FUNCTION gives that
+program's Lisp thread to do (W-ASK) gives; NIL when that program ended."
+  (let ((com (w-com-of this)))
+    (and com (eq (w-com/kind com) :proxy-data-object)
+         (destructuring-bind (gui . data) (w-com/state com)
+           (let ((answer (w-ask gui (funcall function data)))) (and (not (eql answer 0)) answer))))))
+
+(define-win32 w-proxy-get-data ("ole32.dll" :callback "DjosProxyGetData") (this formatetc medium)
+  "IDataObject::GetData of another program's data object: its GetData there, the bytes brought here into a new
+HGLOBAL or stream (as the FORMATETC allows) in the STGMEDIUM at MEDIUM; E_FAIL when that program ended."
+  (let* ((octets (w-read formatetc 32)) (tymeds (w-u32 (+ formatetc 24)))
+         (answer (w-proxy-ask this (lambda (data) (lambda () (w-data-object-fetch data octets))))))
+    (if (null answer)
+        #x80004005
+        (destructuring-bind (result tymed bytes) answer
+          (declare (ignore tymed))
+          (if (logbitp 31 result) result (w-fill-medium medium bytes tymeds))))))
+
+(define-win32 w-proxy-query-get-data ("ole32.dll" :callback "DjosProxyQueryGetData") (this formatetc)
+  "IDataObject::QueryGetData of another program's data object, asked there."
+  (let ((octets (w-read formatetc 32)))
+    (first (or (w-proxy-ask this (lambda (data) (lambda () (list (w-data-object-query data octets))))) '(#x80004005)))))
+
+(define-win32 w-proxy-enum-format-etc ("ole32.dll" :callback "DjosProxyEnumFormatEtc") (this (direction :uint) out)
+  "IDataObject::EnumFormatEtc of another program's data object: an IEnumFORMATETC here of the formats its own gives
+there (DATADIR_GET only)."
+  (if (/= direction 1)
+      #x80004001
+      (let ((formats (w-proxy-ask this (lambda (data) (lambda () (list (w-data-object-formats data)))))))
+        (if (null formats)
+            #x80004005
+            (let ((formats (first formats)))
+              (w-put-u64 out (w-com/address (w-com-new :format-enumerator (cons formats formats))))
+              0)))))
+
 ;;; ---- COM's classes: the Shell's drag and drop helper (D163)
 
 (define-win32 w-co-create-instance ("ole32.dll" "CoCreateInstance") (clsid nil nil iid out)
@@ -1768,10 +2206,29 @@ until OleFlushClipboard or the clipboard changes.  S_OK, CLIPBRD_E_CANT_OPEN, or
 (define-win32 w-co-task-mem-free ("ole32.dll" "CoTaskMemFree") (address)
   "Free CoTaskMemAlloc's block." (w-free address) 0)
 
-(defun w-drag-images ()
-  "The current program's drag images, by data object: (image hotspot-x hotspot-y) by IDataObject address."
-  (let ((objects (win32/com-objects *w*)))
-    (or (gethash :drag-images objects) (setf (gethash :drag-images objects) (make-hash-table)))))
+(defvar *w-drag-images* (make-hash-table :test 'equal)
+  "The drag images IDragSourceHelper made, of every program (D164: a drag goes from one to another): the image (as
+DRAW-OVERLAY takes it, hotspot last) by (process . IDataObject address).")
+(defvar *w-drag-images-lock* (make-mutex :name "win32 drag images") "Guards *W-DRAG-IMAGES*.")
+
+(defun w-drag-image (data)
+  "The drag image of the current program's IDataObject DATA, or, for a proxy of another program's object (D164),
+that object's; NIL when there is none."
+  (let* ((com (w-com-of data))
+         (key (if (and com (eq (w-com/kind com) :proxy-data-object))
+                  (destructuring-bind (gui . object) (w-com/state com) (cons (w-gui/process gui) object))
+                  (cons *w-process* data))))
+    (call-with-mutex *w-drag-images-lock* (lambda () (gethash key *w-drag-images*)))))
+
+(defun w-set-drag-image (data image)
+  "Make IMAGE the drag image of the current program's IDataObject DATA, forgetting those of programs that ended."
+  (call-with-mutex *w-drag-images-lock*
+    (lambda ()
+      (let ((ended '()))
+        (maphash (lambda (key value) (declare (ignore value)) (when (w-clipboard-ended? (car key)) (push key ended)))
+                 *w-drag-images*)
+        (dolist (key ended) (remhash key *w-drag-images*)))
+      (setf (gethash (cons *w-process* data) *w-drag-images*) image))))
 
 (defun w-bitmap-drag-image (bitmap x y key)
   "The drag image (as DRAW-OVERLAY takes it) of BITMAP, its hotspot at X, Y: a COLORREF KEY's pixels clear (CLR_NONE
@@ -1795,9 +2252,8 @@ drag image of the IDataObject DATA."
   (let ((bitmap (w-object (w-u64 (+ shdragimage 16)))))
     (if (not (w-bitmap? bitmap))
         #x80070057
-        (progn (setf (gethash data (w-drag-images))
-                     (w-bitmap-drag-image bitmap (w-s32 (w-u32 (+ shdragimage 8))) (w-s32 (w-u32 (+ shdragimage 12)))
-                                          (w-u32 (+ shdragimage 24))))
+        (progn (w-set-drag-image data (w-bitmap-drag-image bitmap (w-s32 (w-u32 (+ shdragimage 8)))
+                                                           (w-s32 (w-u32 (+ shdragimage 12))) (w-u32 (+ shdragimage 24))))
                (remhash (w-u64 (+ shdragimage 16)) (w-gui/handles (current-w-gui)))
                0))))
 
@@ -1822,9 +2278,8 @@ image (NULL: its middle).  E_FAIL when there is none."
              (let* ((handle (w-listview-drag-image control (first (w-listview-selected control)) 0))
                     (list (w-image-list-of handle)) (icon (aref (w-image-list/images list) 0)))
                (remhash handle (w-gui/handles (current-w-gui)))
-               (setf (gethash data (w-drag-images))
-                     (hotspot (list (w-icon/width icon) (w-icon/height icon) (w-octet-vector (w-icon/pixels icon))
-                                    (w-octet-vector (w-icon/alpha icon)) 0 0)))
+               (w-set-drag-image data (hotspot (list (w-icon/width icon) (w-icon/height icon) (w-octet-vector (w-icon/pixels icon))
+                                                     (w-octet-vector (w-icon/alpha icon)) 0 0)))
                0))
             (window
              (let ((shdragimage (w-allocate 32 t)))
@@ -1832,8 +2287,7 @@ image (NULL: its middle).  E_FAIL when there is none."
                     (if (and (/= (w-send window (w-atom "ShellGetDragImage") 0 shdragimage) 0)
                              (= (w-drag-source-from-bitmap shdragimage data) 0))
                         (progn (unless (zerop point)
-                                 (let ((image (gethash data (w-drag-images))))
-                                   (setf (gethash data (w-drag-images)) (hotspot image))))
+                                 (w-set-drag-image data (hotspot (w-drag-image data))))
                                0)
                         #x80004005)
                  (w-free shdragimage))))
@@ -1859,9 +2313,10 @@ has."
     0))
 
 (define-win32 w-drop-target-helper-drag-enter ("ole32.dll" "DjosDropTargetDragEnter") (this nil data point nil)
-  "IDropTargetHelper::DragEnter: the drag image of the IDataObject DATA (IDragSourceHelper's) shows at POINT."
+  "IDropTargetHelper::DragEnter: the drag image of the IDataObject DATA (IDragSourceHelper's; D164: of another
+program's, through its proxy) shows at POINT."
   (declare (ignore this))
-  (setf (first (w-drop-helper-state)) (gethash data (w-drag-images)))
+  (setf (first (w-drop-helper-state)) (w-drag-image data))
   (w-drop-helper-move point))
 
 (define-win32 w-drop-target-helper-drag-over ("ole32.dll" "DjosDropTargetDragOver") (this point nil)

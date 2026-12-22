@@ -1499,10 +1499,20 @@ TrueType file whose kerning pairs GDI reports (D161)."
   "The big-endian 32-bit word at AT of the octets DATA."
   (logior (ash (tt-u16* data at) 16) (tt-u16* data (+ at 2))))
 
+(defun windows-variable-font-files ()
+  "This Windows' Segoe UI Variable and Bahnschrift, when it has both (D164): fonts with STAT, cvar and MVAR tables
+that no pinned font has, and which only Windows may give out, so they are taken from the host and the test skips
+them elsewhere."
+  (let ((files (mapcar #'probe-file '("C:/Windows/Fonts/SegUIVar.ttf" "C:/Windows/Fonts/bahnschrift.ttf"))))
+    (and (every #'identity files) files)))
+
 (defun font-test-files (directory)
   "The fonts of CLC-QEMU win32-fonts as extra files in DIRECTORY: Inconsolata 2.012, Levien's CFF Inconsolata, the
-console font as a .fon file and the kerned Inconsolata (D161), and *VARIABLE-FONTS* (D163)."
+console font as a .fon file and the kerned Inconsolata (D161), *VARIABLE-FONTS* (D163) and, when the host has them,
+Windows' own variable fonts (D164)."
   (append (inconsolata-extra-files directory)
+          (mapcar (lambda (path) (cons (concatenate 'string directory (file-namestring path)) (read-octets-file path)))
+                  (windows-variable-font-files))
           (mapcar (lambda (path) (cons (concatenate 'string directory (file-namestring path)) (read-octets-file path)))
                   (variable-font-files))
           (list (cons (concatenate 'string directory "Inconsolata.otf") (read-octets-file (inconsolata-cff-file)))
@@ -1546,7 +1556,7 @@ reads its pixels back and prints what it found; every line is the one Windows 11
                                       (win32-fixture-files '("fonts"))
                                       (font-test-files "/w/"))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("CFF 1 Inconsolata 100 40 33 20" "CFF-INK 1 1 1" "REMOVED 1" "TT 1 22 15 8" "HINT 0 1" "GRAY 1 0"
+    (dolist (line (append '("CFF 1 Inconsolata 100 40 33 20" "CFF-INK 1 1 1" "REMOVED 1" "TT 1 22 15 8" "HINT 0 1" "GRAY 1 0"
                     "CLEARTYPE 1" "MONO 1 0"
                     ;; D162: the font's own instructions hint x and y in non-antialiased text, as Windows does
                     "MONO-H15 #...##/#...##/#...##/#...##/######/#...##/#...##/#...##/#...##"
@@ -1560,10 +1570,21 @@ reads its pixels back and prints what it found; every line is the one Windows 11
                     "VAR Inconsolata ExtraLight 200 80 1" "VAR Inconsolata UltraExpanded Black 900 160 6"
                     "VAR SourceCodeVF 400 96 3" "VAR SourceCodeVF Black 900 96 6" "VAR SourceCodeVF ExtraLight 200 96 1"
                     "VAR-MONO 700 n15 #.##/##.#/#..#/#..#/#..#/#..#/#..#"
-                    "VAR-MONO 200 a12 ####/...#/.###/#..#/#..#/###."
+                    "VAR-MONO 200 n20 .####./#....#/#....#/#....#/#....#/#....#/#....#/#....#"
                     "VAR-MONO 200 o20 ..####../.#....#./#......#/#......#/#......#/#......#/#......#/.#....#./..####.."
                     "VAR-MONO 900 a15 ...########../.###########./....########./.############/###.......###/#############/..#######.###"
-                    "FONTS-EXIT" "FONTS-END 0 0"))
+                    "FONTS-EXIT" "FONTS-END 0 0"
+                    ;; D164: MVAR's x-heights at SourceCodeVF's instances, as DirectWrite gives them
+                    "MVAR SourceCodeVF-Upright.otf 478 480 486 489 491 496 500")
+                  ;; D164: Windows' own variable fonts, when the host has them (lines Windows 11 printed; the x-heights
+                  ;; DirectWrite's)
+                  (if (windows-variable-font-files)
+                      '("WIN-MONO 300 n20 #.####../##....#./#.....##/#......#/#......#/#......#/#......#/#......#/#......#/#......#/#......#"
+                        "WIN-MONO 700 o24 ....######.../..#########../.###########./.####...#####/####.....####/####.....####/####.....####/####.....####/####.....####/.####...#####/.###########./..#########../....#####...."
+                        "WIN-MONO 700 e15 .####../######./##..###/#######/##...../##...#./#######/.####.."
+                        "WIN-MONO 600 R16 ######./#######/##...##/##...##/#######/######./##.##../##..##./##..##./##...##/##...##"
+                        "MVAR SegUIVar.ttf 1049 1049 1049 1049 1049 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024")
+                      '("WIN-FONTS-ABSENT"))))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
     (dolist (bad '("FONTS-ERROR" "FONTS-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
@@ -1635,6 +1656,34 @@ metrics, a header's click).  The start-up lines up to SHOWN are those Windows 11
                     "EDIT-END [KiwiKiwi]" "GROUP-END 8 9" "REVOKE 0" "SHELL-EXIT" "SHELL-END 0 0 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
     (dolist (bad '("SHELL-ERROR" "SHELL-TIMEOUT" "DJOS lacks" " failed: "))
+      (is (not (search bad output)) "~A" output))))
+
+(test win32-clipboard
+  "D164: two programs and the clipboard and OLE between them (clc-tests/win32/clip.cpp, run as \"clip target\" and
+\"clip source\"): delayed rendering (SetClipboardData with NULL, WM_RENDERFORMAT sent to the source while the target
+waits in GetClipboardData, WM_RENDERALLFORMATS at the source's DestroyWindow), WM_DESTROYCLIPBOARD, the clipboard viewer
+chain across programs (SetClipboardViewer, WM_DRAWCLIPBOARD passed on with SendMessage, ChangeClipboardChain and
+WM_CHANGECBCHAIN), and an OLE drag from one program onto the other: its IDataObject a proxy in the target whose calls
+the source's Lisp thread makes, a format in a stream (CreateStreamOnHGlobal, TYMED_ISTREAM), and the source's drag
+image (IDragSourceHelper) shown over the target.  The program's lines are those Windows 11 printed (clipdrive.cpp)."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (handler-case (djos-system::run-initrd-script "/clip.lisp")
+                     (error (e) (format t "~&CLIP-ERROR ~A~%" e))))
+                 :extra-files (append (list (cons "/clip.lisp" (uiop:read-file-string
+                                                               (asdf:system-relative-pathname "djos-clc" "programs/win32-clipboard-test.lisp"))))
+                                      (win32-fixture-files '("clip"))
+                                      (inconsolata-extra-files "/w/Windows/Fonts/"))
+                 :memory 1024 :timeout 300)))
+    (dolist (line '("T-VIEWER first 1" "T-REGISTER 1" "S-VIEWER next 1 first 1" "T-DESTROYCLIPBOARD"
+                    "S-DELAYED owner 1 text 1 fruit 1" "S-RENDER text" "T-PASTE Mango fruit 1"
+                    "T-DRAGENTER formats 2 bitmap 0" "CLIP-DRAG (24 16 12 8)" "T-DROP Papaya tymed 1"
+                    "T-STREAM Kiwi stream tymed 4 size 12" "S-DRAGDROP drop effect 1" "CLIP-DROPPED T"
+                    "S-CHANGECBCHAIN removes-next 1" "T-CHANGED 0" "S-RENDERALL" "S-RENDER fruit" "S-END"
+                    "CLIP-FRUIT Guava \"Mango\"" "T-END" "CLIP-END 0 0"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+    (dolist (bad '("CLIP-ERROR" "CLIP-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
 
 (test win32-views

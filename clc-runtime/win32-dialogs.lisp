@@ -1302,7 +1302,7 @@ program's other windows get their paints and timers, not their input."
                  (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
              0)
             (t (let ((m (w-next-message gui)))
-                 (cond ((null m) (w-unlocked (lambda () (sleep 1/100))))
+                 (cond ((null m) (unless (w-serve-requests gui) (w-unlocked (lambda () (sleep 1/100)))))
                        ((= (second m) #x12) (setf (w-dialog/ended dialog) t (w-dialog/result dialog) 0))
                        (t (destructuring-bind (hwnd message wparam lparam) m
                             (let* ((window (lookup-w-window hwnd)) (control (w-control-of hwnd))
@@ -1399,11 +1399,12 @@ as a dialog does, the dialog manager first (Tab, Enter, Escape, mnemonics), and 
           (t 0))))
 
 (define-win32 w-destroy-window ("user32.dll" :callback "DestroyWindow") (hwnd)
-  "Destroy the window HWND, or the child control HWND: WM_DESTROY, then gone; a window's controls go with it."
+  "Destroy the window HWND, or the child control HWND: WM_DESTROY, then gone; a window's controls go with it.  The
+clipboard's owner renders what it left for delayed rendering first (WM_RENDERALLFORMATS, D164)."
   (let ((window (lookup-w-window hwnd)) (dialog (w-dialog-of hwnd)) (control (w-control-of hwnd)))
     (cond (control (w-destroy-control control) 1)
           ((null window) (w-fail 1400 0))
-          (t (w-destroy window) (when dialog (w-forget-dialog dialog)) 1))))
+          (t (w-clipboard-owner-going window) (w-destroy window) (when dialog (w-forget-dialog dialog)) 1))))
 
 ;;; ---- MessageBox
 
@@ -1720,13 +1721,15 @@ enabling; its result."
              (#xC (setf (w-window/title window) (or (if wide? (w-wstring lparam) (w-string lparam)) "")) (w-recompose) 1)
              (#xD (w-control-text-out (w-window/title window) lparam wparam wide?))
              (t (length (w-window/title window)))))
-          (window (w-send window message wparam lparam))
+          (window (w-send-across window message wparam lparam))                ; D164: another program's too
           (t 0))))
 
 (define-win32-both w-post-message ("user32.dll" ("PostMessageA") ("PostMessageW")) (hwnd (message :uint) wparam lparam)
-  "Queue MESSAGE for the window or control HWND, of this program, to come from GetMessage after the input before it
-(D160); 0 with error 1400 for no such window.  NULL posts it to the thread, as PostThreadMessage does."
-  (let* ((gui (current-w-gui)) (control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+  "Queue MESSAGE for the window or control HWND to come from GetMessage after the input before it (D160), in the
+program the window is (D164: another program's too); 0 with error 1400 for no such window.  NULL posts it to the
+thread, as PostThreadMessage does."
+  (let* ((control (w-control-of hwnd)) (window (lookup-w-window hwnd))
+         (gui (if window (w-window/gui window) (current-w-gui))))
     (if (or control window (= hwnd 0))
         (progn (call-with-mutex (w-gui/lock gui)
                  (lambda () (setf (w-gui/posted gui) (append (w-gui/posted gui) (list (list hwnd message wparam lparam))))))
