@@ -3674,6 +3674,9 @@ variations or the rasterizer?
 - On Windows 11, the target's T-FILE line was empty in 1 run of 3: the source's file arrived after the target
   read it.
 
+(D166 did the first: a storage on an ILockBytes is written into it. The mono bitmaps are D166's Not yet; the empty
+T-FILE line is Windows' own timing, not DJOS's.)
+
 **Result.** See validation-os-and-devices.md, 2026-12-21.
 
 ## D166. Compound files; a file medium's keeper (D165)
