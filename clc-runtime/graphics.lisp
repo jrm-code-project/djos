@@ -191,7 +191,10 @@ to copy to the optional framebuffer on the next flush."
   (dirty nil)                           ; NIL, or (x1 y1 x2 y2), exclusive of x2 and y2
   (mutex (make-mutex :name "canvas") :read-only t)
   (flusher nil)                         ; the flushing thread, while there is one
-  (cursor nil))                         ; (x . y) of the mouse pointer drawn over it (D124), or NIL
+  (cursor nil)                          ; (x . y) of the mouse pointer drawn over it (D124), or NIL
+  (cursor-image nil)                    ; what the pointer looks like (D161): NIL the arrow, :NONE nothing, else
+                                        ; (width height pixels alpha hotspot-x hotspot-y), octet vectors
+  (drag nil))                           ; an image dragged over it (D161; ImageList_DragEnter), (x y image), or NIL
 
 (defun make-canvas (&key (framebuffer (framebuffer))
                          (width (and framebuffer (framebuffer/width framebuffer)))
@@ -282,20 +285,31 @@ and marking the visible part dirty."
 
 ;;; D160: blending, for images with transparency and antialiased text
 
-(defun blend-into (data stride x1 y1 x2 y2 x y width height source alpha color)
+(defun blend-into (data stride x1 y1 x2 y2 x y width height source alpha color &optional (channels 1))
   "Blend into DATA, the octet vector of a 4-byte-a-pixel surface STRIDE pixels wide, the WIDTH by HEIGHT image at X,
 Y, only within X1 Y1 X2 Y2 (exclusive at the right and bottom, inside the surface): a pixel's color is SOURCE's (an
 octet vector, 4 bytes a pixel, row after row) or, when SOURCE is NIL, COLOR; its opacity ALPHA's (an octet vector,
 a byte a pixel, 0 transparent to 255 opaque) or, when ALPHA is NIL, full.  Each of a pixel's three color bytes is
-blended alike, so the surface's byte order does not matter.  Whether anything was drawn."
+blended alike, so the surface's byte order does not matter; but with CHANNELS 3 (ClearType's text, D161) ALPHA
+has three opacities a pixel, its red, green and blue stripes left to right, for the bytes red, green and blue of a
+surface whose bytes are blue, green, red.  Whether anything was drawn."
   (let ((left (max x1 x)) (top (max y1 y)) (right (min x2 (+ x width))) (bottom (min y2 (+ y height))))
     (when (and (< left right) (< top bottom))
       (do ((py top (1+ py))) ((>= py bottom))
         (do ((px left (1+ px))) ((>= px right))
           (let* ((k (+ (* (- py y) width) (- px x)))
-                 (a (if alpha (%octet-ref alpha k) 255))
+                 (a (cond ((null alpha) 255)
+                          ((= channels 3) (let ((r (%octet-ref alpha (* 3 k))) (g (%octet-ref alpha (+ (* 3 k) 1)))
+                                                (b (%octet-ref alpha (+ (* 3 k) 2))))
+                                            (if (= r g b) r -1)))
+                          (t (%octet-ref alpha k))))
                  (d (* 4 (+ (* py stride) px))))
-            (cond ((= a 0))
+            (cond ((= a -1)
+                   ;; three opacities: byte B of the surface is the stripe 2 - B
+                   (dotimes (b 3)
+                     (let ((s (ldb (byte 8 (* 8 b)) color)) (o (%octet-ref alpha (+ (* 3 k) (- 2 b)))))
+                       (%octet-set data (+ d b) (floor (+ (* s o) (* (%octet-ref data (+ d b)) (- 255 o)) 127) 255)))))
+                  ((= a 0))
                   ((and (= a 255) (null source)) (%octets-fill32 data d 1 color))
                   (t (dotimes (b 3)
                        (let ((s (if source (%octet-ref source (+ (* 4 k) b)) (ldb (byte 8 (* 8 b)) color))))
@@ -339,10 +353,17 @@ dirty bounds. Return the rectangle, or NIL if CANVAS is clean or has no framebuf
               (do ((y y1 (+ y 1))) ((>= y y2))
                 (%octets-to-memory (canvas/data canvas) (* 4 (+ (* y w) x1))
                                    (+ memory (* y pitch) (* 4 x1)) (- x2 x1))))
-            ;; the pointer, when the copy went over it
+            ;; a dragged image and the pointer, when the copy went over them
+            (let ((drag (canvas/drag canvas)))
+              (when drag
+                (multiple-value-bind (dx dy dw dh) (overlay-box (third drag) (first drag) (second drag))
+                  (when (and (< x1 (+ dx dw)) (< dx x2) (< y1 (+ dy dh)) (< dy y2))
+                    (draw-overlay canvas fb (third drag) (first drag) (second drag))))))
             (let ((c (canvas/cursor canvas)))
-              (when (and c (< x1 (+ (car c) 12)) (< (car c) x2) (< y1 (+ (cdr c) 19)) (< (cdr c) y2))
-                (draw-cursor canvas fb (car c) (cdr c))))))
+              (when c
+                (multiple-value-bind (cx cy cw ch) (cursor-box canvas (car c) (cdr c))
+                  (when (and (< x1 (+ cx cw)) (< cx x2) (< y1 (+ cy ch)) (< cy y2))
+                    (draw-cursor canvas fb (car c) (cdr c))))))))
         (setf (canvas/dirty canvas) nil)
         dirty))))
 
@@ -355,26 +376,113 @@ dirty bounds. Return the rectangle, or NIL if CANVAS is clean or has no framebuf
     "X.X X..X"     "XX  X..X"     "X    X..X"    "     X..X"    "      X..X"   "       XX")
   "The pointer, 12 x 19 at most: X black, . white, the rest the canvas.")
 
+(defun cursor-box (canvas x y)
+  "The rectangle the pointer at X, Y covers on CANVAS: left, top, width and height (D161: its image's, placed by
+its hotspot)."
+  (let ((image (canvas/cursor-image canvas)))
+    (cond ((null image) (values x y 12 19))
+          ((eq image :none) (values x y 0 0))
+          (t (destructuring-bind (width height pixels alpha hx hy) image
+               (declare (ignore pixels alpha))
+               (values (- x hx) (- y hy) width height))))))
+
 (defun draw-cursor (canvas fb x y)
-  "Overlay the arrow at X,Y directly on FB within the shared bounds of FB and CANVAS, leaving the
-back buffer untouched."
+  "Overlay the pointer at X,Y directly on FB within the shared bounds of FB and CANVAS, leaving the
+back buffer untouched: the arrow, or the cursor image the canvas has (D161; its pixels at least half opaque)."
   (let ((memory (framebuffer-memory fb)) (pitch (framebuffer/pitch fb))
         (black (rgb 0 0 0 fb)) (white (rgb 255 255 255 fb))
+        (w (min (canvas/width canvas) (framebuffer/width fb))) (h (min (canvas/height canvas) (framebuffer/height fb)))
+        (image (canvas/cursor-image canvas)))
+    (cond ((null image)
+           (loop for line in +cursor-arrow+ for py from y
+                 when (< -1 py h)
+                   do (dotimes (i (length line))
+                        (let ((px (+ x i)) (c (char line i)))
+                          (when (and (< -1 px w) (char/= c #\Space))
+                            (%mem-set32 (+ memory (* py pitch) (* 4 px)) (if (char= c #\X) black white)))))))
+          ((eq image :none))
+          (t (draw-overlay canvas fb image x y)))))
+
+(defun overlay-box (image x y)
+  "The rectangle IMAGE, (width height pixels alpha hotspot-x hotspot-y), covers when its hotspot is at X, Y: left,
+top, width and height."
+  (destructuring-bind (width height pixels alpha hx hy) image
+    (declare (ignore pixels alpha))
+    (values (- x hx) (- y hy) width height)))
+
+(defun draw-overlay (canvas fb image x y)
+  "Draw IMAGE, (width height pixels alpha hotspot-x hotspot-y) with pixels in the framebuffer's format (a canvas's), straight on
+FB with its hotspot at X, Y, its pixels at least half opaque, within FB and CANVAS (D161)."
+  (let ((memory (framebuffer-memory fb)) (pitch (framebuffer/pitch fb))
         (w (min (canvas/width canvas) (framebuffer/width fb))) (h (min (canvas/height canvas) (framebuffer/height fb))))
-    (loop for line in +cursor-arrow+ for py from y
-          when (< -1 py h)
-            do (dotimes (i (length line))
-                 (let ((px (+ x i)) (c (char line i)))
-                   (when (and (< -1 px w) (char/= c #\Space))
-                     (%mem-set32 (+ memory (* py pitch) (* 4 px)) (if (char= c #\X) black white))))))))
+    (destructuring-bind (width height pixels alpha hx hy) image
+      (dotimes (row height)
+        (let ((py (+ y (- hy) row)))
+          (when (< -1 py h)
+            (dotimes (column width)
+              (let ((px (+ x (- hx) column)) (k (+ (* row width) column)))
+                (when (and (< -1 px w) (>= (%octet-ref alpha k) 128))
+                  (%mem-set32 (+ memory (* py pitch) (* 4 px))
+                              (logior (%octet-ref pixels (* 4 k)) (ash (%octet-ref pixels (+ (* 4 k) 1)) 8)
+                                      (ash (%octet-ref pixels (+ (* 4 k) 2)) 16))))))))))))
+
+(defun restore-box (canvas fb x y width height)
+  "Copy the rectangle X, Y, WIDTH, HEIGHT of CANVAS's back buffer to FB, clipped to both."
+  (let ((memory (framebuffer-memory fb)) (pitch (framebuffer/pitch fb)) (w (canvas/width canvas))
+        (x1 (max 0 x)) (x2 (min (+ x width) (canvas/width canvas) (framebuffer/width fb))))
+    (when (< x1 x2)
+      (do ((py (max 0 y) (1+ py))) ((>= py (min (+ y height) (canvas/height canvas) (framebuffer/height fb))))
+        (%octets-to-memory (canvas/data canvas) (* 4 (+ (* py w) x1)) (+ memory (* py pitch) (* 4 x1)) (- x2 x1))))))
+
+(defun redraw-drag (canvas fb)
+  "Draw CANVAS's dragged image again, if there is one."
+  (let ((drag (canvas/drag canvas)))
+    (when drag (draw-overlay canvas fb (third drag) (first drag) (second drag)))))
+
+(defun set-canvas-drag (canvas x y image)
+  "Show IMAGE (as DRAW-OVERLAY takes it) with its hotspot at X, Y over CANVAS on its framebuffer, where it was taken
+away; NIL IMAGE: none (D161)."
+  (let ((fb (canvas/framebuffer canvas)))
+    (with-canvas (canvas)
+      (let ((old (canvas/drag canvas)))
+        (when (and fb old)
+          (multiple-value-bind (ox oy ow oh) (overlay-box (third old) (first old) (second old))
+            (restore-box canvas fb ox oy ow oh)))
+        (setf (canvas/drag canvas) (and image (list x y image)))
+        (when fb
+          (redraw-drag canvas fb)
+          (let ((at (canvas/cursor canvas))) (when at (draw-cursor canvas fb (car at) (cdr at))))))))
+  canvas)
 
 (defun restore-under-cursor (canvas fb x y)
-  "Erase the arrow at X,Y by copying its clipped bounding box from CANVAS's back buffer to FB."
-  (let ((memory (framebuffer-memory fb)) (pitch (framebuffer/pitch fb)) (w (canvas/width canvas))
-        (x1 (max 0 x)) (x2 (min (+ x 12) (canvas/width canvas) (framebuffer/width fb))))
-    (when (< x1 x2)
-      (do ((py (max 0 y) (1+ py))) ((>= py (min (+ y 19) (canvas/height canvas) (framebuffer/height fb))))
-        (%octets-to-memory (canvas/data canvas) (* 4 (+ (* py w) x1)) (+ memory (* py pitch) (* 4 x1)) (- x2 x1))))))
+  "Erase the pointer at X,Y by copying its clipped bounding box from CANVAS's back buffer to FB, and a dragged image
+there again."
+  (multiple-value-bind (cx cy cw ch) (cursor-box canvas x y)
+    (restore-box canvas fb cx cy cw ch)
+    (redraw-drag canvas fb)))
+
+(defun set-canvas-cursor-image (canvas image)
+  "Make the pointer over CANVAS look like IMAGE (CANVAS's CURSOR-IMAGE: NIL the arrow, :NONE hidden, else a cursor
+image), redrawing it where it is (D161)."
+  (let ((fb (canvas/framebuffer canvas)))
+    (with-canvas (canvas)
+      (unless (equal image (canvas/cursor-image canvas))
+        (let ((at (canvas/cursor canvas)))
+          (when (and fb at) (restore-under-cursor canvas fb (car at) (cdr at)))
+          (setf (canvas/cursor-image canvas) image)
+          (when (and fb at) (draw-cursor canvas fb (car at) (cdr at)))))))
+  canvas)
+
+(defun canvas-pointer-pixel (canvas dx dy)
+  "The framebuffer's pixel DX, DY from the pointer's point over CANVAS, as (red green blue), or NIL (D161)."
+  (let ((fb (canvas/framebuffer canvas)) (at (canvas/cursor canvas)))
+    (when (and fb at)
+      (let ((x (+ (car at) dx)) (y (+ (cdr at) dy)))
+        (when (and (< -1 x (framebuffer/width fb)) (< -1 y (framebuffer/height fb)))
+          (let ((v (%mem-ref32 (+ (framebuffer-memory fb) (* y (framebuffer/pitch fb)) (* 4 x)))))
+            (if (eq (framebuffer/format fb) :rgbx)
+                (list (ldb (byte 8 0) v) (ldb (byte 8 8) v) (ldb (byte 8 16) v))
+                (list (ldb (byte 8 16) v) (ldb (byte 8 8) v) (ldb (byte 8 0) v)))))))))
 
 (defun set-canvas-cursor (canvas x y)
   "Shows the mouse pointer at X, Y over CANVAS on its framebuffer (NIL X: hides it)."

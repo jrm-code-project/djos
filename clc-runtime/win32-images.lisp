@@ -13,11 +13,12 @@
 
 ;;; ---- icons
 
-(defstruct (w-icon (:conc-name w-icon/) (:predicate w-icon?) (:constructor make-w-icon (width height pixels alpha))
+(defstruct (w-icon (:conc-name w-icon/) (:predicate w-icon?) (:constructor make-w-icon (width height pixels alpha &optional hotspot))
                    (:copier nil))
   "An icon: WIDTH by HEIGHT PIXELS in the screen's format (an octet vector, four bytes each) and their ALPHA
-opacities (an octet vector, one byte each)."
-  (width 0 :read-only t) (height 0 :read-only t) (pixels nil :read-only t) (alpha nil :read-only t))
+opacities (an octet vector, one byte each); a cursor's HOTSPOT, (x . y), NIL for an icon (D161)."
+  (width 0 :read-only t) (height 0 :read-only t) (pixels nil :read-only t) (alpha nil :read-only t)
+  (hotspot nil :read-only t))
 
 (defun w-new-octets (count &optional (value 0))
   "A new octet vector of COUNT bytes, VALUE each."
@@ -207,7 +208,13 @@ system's with LR_DEFAULTSIZE (#x40)."
                            (and octets (w-file-icon octets (max width 32) (max height 32))))
                          (w-find-icon instance key (max width 32) (max height 32)))))
            (if icon (w-new-handle (w-icon-sized icon width height)) (w-fail 1814 0))))
-      (2 (w-new-handle (list :icon key)))
+      (2 (let ((cursor (cond (file? (let* ((path (w-find-file key)) (octets (and path (w-file-octets path))))
+                                       (and octets (w-file-cursor octets (max width 32)))))
+                             ((and (zerop instance) (integerp key)) :stock)
+                             (t (w-resource-cursor (w-instance-module instance) key (max width 32))))))
+           (cond ((eq cursor :stock) (w-stock-cursor-handle key))
+                 (cursor (w-new-handle cursor))
+                 (t (w-fail 1814 0)))))
       (t (w-fail 87 0)))))
 
 (define-win32 w-create-icon-indirect ("user32.dll" "CreateIconIndirect") (info)
@@ -255,8 +262,286 @@ rectangle filled with BRUSH when it is not 0; DI_MASK (1) alone draws the mask, 
         0)))
 
 (define-win32 w-destroy-icon ("user32.dll" "DestroyIcon" "DestroyCursor") (icon)
-  "Free ICON."
-  (if (w-icon? (w-object icon)) (progn (remhash icon (w-gui/handles (current-w-gui))) 1) 1))
+  "Free ICON (a system cursor stays)."
+  (let ((gui (current-w-gui)))
+    (when (and (w-icon? (w-object icon))
+               (not (let ((stock? nil))
+                      (maphash (lambda (id handle) (declare (ignore id)) (when (= handle icon) (setq stock? t)))
+                               (w-gui/stock-cursors gui))
+                      stock?)))
+      (remhash icon (w-gui/handles gui)))
+    1))
+
+;;; ---- cursors (D161)
+
+(defparameter +w-cursor-shapes+
+  '((32513 3 8 ("XXX XXX" "  X.X  " "  X.X  " "  X.X  " "  X.X  " "  X.X  " "  X.X  " "  X.X  "
+                "  X.X  " "  X.X  " "  X.X  " "  X.X  " "  X.X  " "  X.X  " "  X.X  " "XXX XXX"))
+    (32515 7 7 ("      X      " "      X      " "      X      " "      X      " "      X      " "      X      "
+                "XXXXXX XXXXXX" "      X      " "      X      " "      X      " "      X      " "      X      "
+                "      X      ")))
+  "The system cursors that are not the arrow, (IDC_ hotspot-x hotspot-y rows) each: IDC_IBEAM and IDC_CROSS; X
+black, . white.")
+
+(defun w-pattern-cursor (rows hx hy)
+  "A cursor from ROWS of characters (X black, . white, else clear) whose hotspot is HX, HY."
+  (let* ((width (reduce #'max rows :key #'length)) (height (length rows))
+         (pixels (w-new-octets (* 4 width height))) (alpha (w-new-octets (* width height))))
+    (loop for row in rows for y from 0
+          do (dotimes (x (length row))
+               (let ((c (char row x)) (k (+ (* y width) x)))
+                 (when (member c '(#\X #\.))
+                   (%octets-fill32 pixels (* 4 k) 1 (if (char= c #\X) (w-color 0 0 0) (w-color 255 255 255)))
+                   (%octet-set alpha k 255)))))
+    (make-w-icon width height pixels alpha (cons hx hy))))
+
+(defun w-stock-cursor-handle (id)
+  "The current program's handle of the system cursor ID (IDC_ARROW 32512 ... IDC_HELP 32651), the same each time
+as Windows' are shared: the arrow for those without a shape of their own (+W-CURSOR-SHAPES+)."
+  (let ((gui (current-w-gui)))
+    (or (gethash id (w-gui/stock-cursors gui))
+        (setf (gethash id (w-gui/stock-cursors gui))
+              (w-new-handle (let ((shape (assoc id +w-cursor-shapes+)))
+                              (if shape
+                                  (w-pattern-cursor (fourth shape) (second shape) (third shape))
+                                  (w-pattern-cursor +cursor-arrow+ 0 0))))))))
+
+(defun w-cursor-of (icon hx hy)
+  "ICON as a cursor whose hotspot is HX, HY."
+  (make-w-icon (w-icon/width icon) (w-icon/height icon) (w-icon/pixels icon) (w-icon/alpha icon) (cons hx hy)))
+
+(defun w-resource-cursor (module name width)
+  "The cursor of MODULE's cursor resource NAME (RT_GROUP_CURSOR, its images RT_CURSOR: a hotspot, then an icon
+image) nearest WIDTH pixels wide, or NIL."
+  (multiple-value-bind (rva size) (w-resource module 12 name)
+    (declare (ignore size))
+    (when rva
+      (let* ((image (w-module/image module))
+             (entries (loop for k below (u16 image (+ rva 4))
+                            collect (let ((e (+ rva 6 (* 14 k)))) (list (u16 image e) (u16 image (+ e 6)) (u16 image (+ e 12)))))))
+        (dolist (entry (sort entries #'< :key (lambda (e) (- (* 64 (abs (- (first e) width))) (min 32 (second e))))) nil)
+          (multiple-value-bind (at length) (w-resource module 1 (third entry))
+            (let ((icon (and at (> length 4) (w-decode-icon image (+ at 4) (- length 4)))))
+              (when icon (return (w-cursor-of icon (u16 image at) (u16 image (+ at 2))))))))))))
+
+(defun w-file-cursor (octets width)
+  "The cursor of the .cur file OCTETS nearest WIDTH pixels wide, or NIL."
+  (when (and (> (w-octet-count octets) 6) (= (u16 octets 2) 2))
+    (let ((entries (loop for k below (u16 octets 4)
+                         collect (let ((e (+ 6 (* 16 k))))
+                                   (list (if (zerop (aref octets e)) 256 (aref octets e)) (u16 octets (+ e 4)) (u16 octets (+ e 6))
+                                         (little-endian-u32 octets (+ e 12)) (little-endian-u32 octets (+ e 8)))))))
+      (dolist (entry (sort entries #'< :key (lambda (e) (abs (- (first e) width)))) nil)
+        (destructuring-bind (w hx hy at length) entry
+          (declare (ignore w))
+          (let ((icon (w-decode-icon octets at length)))
+            (when icon (return (w-cursor-of icon hx hy)))))))))
+
+(define-win32-both w-load-cursor ("user32.dll" ("LoadCursorA") ("LoadCursorW")) (instance name)
+  "The cursor NAME of the module INSTANCE, or with instance 0 the system's IDC_ cursor; 0 when there is none."
+  (let ((name (w-icon-name name wide?)))
+    (if (and (zerop instance) (integerp name))
+        (w-stock-cursor-handle name)
+        (let ((cursor (w-resource-cursor (w-instance-module instance) name 32)))
+          (if cursor (w-new-handle cursor) (w-fail 1813 0))))))         ; ERROR_RESOURCE_TYPE_NOT_FOUND
+
+(define-win32-both w-load-cursor-from-file ("user32.dll" ("LoadCursorFromFileA") ("LoadCursorFromFileW")) (path)
+  "The cursor of the .cur file at the Windows path PATH, or 0."
+  (let* ((key (w-find-file (w-text-at path wide?))) (octets (and key (w-file-octets key)))
+         (cursor (and octets (w-file-cursor octets 32))))
+    (if cursor (w-new-handle cursor) (w-fail 2 0))))
+
+(define-win32 w-create-cursor ("user32.dll" "CreateCursor")
+    (instance (hx :int) (hy :int) (width :int) (height :int) and-plane xor-plane)
+  "A monochrome cursor WIDTH by HEIGHT from its AND and XOR planes (rows of bits, each a whole number of words): AND
+1 XOR 0 clear, AND 0 black or, with XOR 1, white; hotspot HX, HY."
+  (declare (ignore instance))
+  (let* ((stride (* 2 (ceiling width 16))) (ands (w-read and-plane (* stride height))) (xors (w-read xor-plane (* stride height)))
+         (pixels (w-new-octets (* 4 width height))) (alpha (w-new-octets (* width height))))
+    (dotimes (y height)
+      (dotimes (x width)
+        (let* ((at (+ (* y stride) (floor x 8))) (bit (- 7 (mod x 8))) (k (+ (* y width) x)))
+          (unless (and (logbitp bit (aref ands at)) (not (logbitp bit (aref xors at))))
+            (%octet-set alpha k 255)
+            (%octets-fill32 pixels (* 4 k) 1 (if (and (not (logbitp bit (aref ands at))) (logbitp bit (aref xors at)))
+                                                 (w-color 255 255 255) (w-color 0 0 0)))))))
+    (w-new-handle (make-w-icon width height pixels alpha (cons hx hy)))))
+
+(defun w-cursor-image (gui)
+  "What the pointer looks like for GUI's cursor, as graphics.lisp's CURSOR-IMAGE: :NONE when hidden or none."
+  (let ((cursor (w-object (w-gui/cursor gui))))
+    (cond ((or (minusp (w-gui/cursor-count gui)) (zerop (w-gui/cursor gui))) :none)
+          ((w-icon? cursor)
+           (let ((hotspot (or (w-icon/hotspot cursor) (cons (floor (w-icon/width cursor) 2) (floor (w-icon/height cursor) 2)))))
+             (list (w-icon/width cursor) (w-icon/height cursor) (w-octet-vector (w-icon/pixels cursor))
+                   (w-octet-vector (w-icon/alpha cursor)) (car hotspot) (cdr hotspot))))
+          (t nil))))
+
+(defun w-show-gui-cursor (gui cursor)
+  "Make CURSOR (a handle, 0 none) GUI's and the pointer's."
+  (setf (w-gui/cursor gui) cursor)
+  (set-canvas-cursor-image (w-screen) (w-cursor-image gui)))
+
+(define-win32 w-set-cursor ("user32.dll" "SetCursor") (cursor)
+  "Make CURSOR (0: none) the pointer's; the one before."
+  (let ((gui (current-w-gui))) (prog1 (w-gui/cursor gui) (w-show-gui-cursor gui cursor))))
+
+(define-win32 w-get-cursor ("user32.dll" "GetCursor") ()
+  "The pointer's cursor, as SetCursor or WM_SETCURSOR chose it."
+  (w-gui/cursor (current-w-gui)))
+
+(define-win32 w-show-cursor ("user32.dll" "ShowCursor") ((show :int))
+  "Count the pointer shown (SHOW true) or hidden; it shows while the count is not negative.  The count."
+  (let ((gui (current-w-gui)))
+    (setf (w-gui/cursor-count gui) (+ (w-gui/cursor-count gui) (if (zerop show) -1 1)))
+    (w-show-gui-cursor gui (w-gui/cursor gui))
+    (ldb (byte 32 0) (w-gui/cursor-count gui))))
+
+(define-win32 w-get-cursor-pos ("user32.dll" "GetCursorPos" "GetPhysicalCursorPos") (point)
+  "Where the mouse is on the screen, as a POINT at POINT."
+  (let ((at (w-gui/point (current-w-gui))))
+    (w-put-u32 point (ldb (byte 32 0) (car at))) (w-put-u32 (+ point 4) (ldb (byte 32 0) (cdr at)))
+    1))
+
+(define-win32 w-set-cursor-pos ("user32.dll" "SetCursorPos" "SetPhysicalCursorPos") ((x :int) (y :int))
+  "Move the mouse to X, Y on the screen: its windows hear WM_MOUSEMOVE."
+  (win32-mouse x y)
+  (when *w-screen* (set-canvas-cursor *w-screen* x y))
+  1)
+
+(define-win32 w-clip-cursor ("user32.dll" "ClipCursor") (rect)
+  "Keep the mouse in RECT: DJOS does not; TRUE."
+  (declare (ignore rect))
+  1)
+
+(define-win32 w-get-cursor-info ("user32.dll" "GetCursorInfo") (info)
+  "The CURSORINFO at INFO: whether the pointer shows, its cursor and where it is."
+  (let ((gui (current-w-gui)))
+    (w-put-u32 (+ info 4) (if (minusp (w-gui/cursor-count gui)) 0 1))
+    (w-put-u64 (+ info 8) (w-gui/cursor gui))
+    (w-put-u32 (+ info 16) (ldb (byte 32 0) (car (w-gui/point gui))))
+    (w-put-u32 (+ info 20) (ldb (byte 32 0) (cdr (w-gui/point gui))))
+    1))
+
+(define-win32 w-copy-icon ("user32.dll" "CopyIcon" "CopyCursor") (icon)
+  "A new handle of the icon or cursor ICON, or 0."
+  (let ((object (w-object icon))) (if (w-icon? object) (w-new-handle object) (w-fail 6 0))))
+
+(define-win32 w-get-icon-info ("user32.dll" "GetIconInfo") (icon info)
+  "The ICONINFO of the icon or cursor ICON at INFO: whether it is an icon, its hotspot (an icon's middle), and new
+mask (white where clear) and color bitmaps."
+  (let ((object (w-object icon)))
+    (if (not (w-icon? object))
+        (w-fail 1402 0)                                                     ; ERROR_INVALID_CURSOR_HANDLE
+        (let* ((width (w-icon/width object)) (height (w-icon/height object))
+               (hotspot (or (w-icon/hotspot object) (cons (floor width 2) (floor height 2))))
+               (alpha (w-octet-vector (w-icon/alpha object)))
+               (mask (w-new-octets (* 4 width height))))
+          (dotimes (k (* width height))
+            (when (< (%octet-ref alpha k) 128) (%octets-fill32 mask (* 4 k) 1 (w-color 255 255 255))))
+          (w-put-u32 info (if (w-icon/hotspot object) 0 1))
+          (w-put-u32 (+ info 4) (car hotspot)) (w-put-u32 (+ info 8) (cdr hotspot))
+          (w-put-u64 (+ info 16) (w-new-handle (make-w-bitmap width height (w-pixel-array mask))))
+          (w-put-u64 (+ info 24) (w-new-handle (make-w-bitmap width height (w-pixel-array (w-octet-vector (w-icon/pixels object))))))
+          1))))
+
+(defun w-default-set-cursor (window wparam lparam)
+  "DefWindowProc's WM_SETCURSOR for WINDOW, the mouse over the window WPARAM: a child window lets its parent answer
+first; then, over a client area (HTCLIENT), WPARAM's cursor (its class's, a control's system one: an EDIT's the
+I-beam) becomes the program's, over a frame the arrow.  TRUE."
+  (let ((parent (w-window/parent window)))
+    (if (and parent (/= 0 (ldb (byte 32 0) (w-send parent #x20 wparam lparam))))
+        1
+        (let* ((gui (w-window/gui window))
+               (cursor (if (= (ldb (byte 16 0) lparam) 1)
+                           (let ((target (lookup-w-window wparam)) (control (w-control-of wparam)))
+                             (cond (target (w-class/cursor (w-window/class target)))
+                                   (control (w-stock-cursor-handle (if (eq (w-control/kind control) :edit) 32513 32512)))
+                                   (t 0)))
+                           (w-stock-cursor-handle 32512))))
+          (unless (zerop cursor) (w-show-gui-cursor gui cursor))
+          1))))
+
+;;; ---- dragging an image (D161: ImageList_BeginDrag and the rest)
+
+(defvar *w-image-drag* nil
+  "The image being dragged: (image hotspot-x hotspot-y window-handle x y shown?), the image as graphics.lisp's
+DRAW-OVERLAY takes it, X and Y from the window's corner; NIL when none.")
+
+(defun w-image-drag-show ()
+  "Show the dragged image where it is now, or take it away when it is hidden or there is none."
+  (let ((drag *w-image-drag*))
+    (destructuring-bind (&optional image hx hy handle x y shown?) drag
+      (declare (ignore hx hy))
+      (let ((window (and handle (lookup-w-window handle))))
+        (if (and drag shown? window image)
+            (set-canvas-drag (w-screen) (+ (w-window/x window) x) (+ (w-window/y window) y) image)
+            (when *w-screen* (set-canvas-drag *w-screen* 0 0 nil)))))))
+
+(define-win32 w-image-list-begin-drag ("comctl32.dll" "ImageList_BeginDrag") (handle (k :int) (hx :int) (hy :int))
+  "Begin dragging image K of the image list HANDLE, its hotspot HX, HY; whether it began."
+  (let ((list (w-image-list-of handle)))
+    (if (and list (< -1 k (length (w-image-list/images list))))
+        (let ((icon (aref (w-image-list/images list) k)))
+          (setq *w-image-drag*
+                (list (list (w-icon/width icon) (w-icon/height icon) (w-octet-vector (w-icon/pixels icon))
+                            (w-octet-vector (w-icon/alpha icon)) hx hy)
+                      hx hy nil 0 0 nil))
+          1)
+        0)))
+
+(define-win32 w-image-list-drag-enter ("comctl32.dll" "ImageList_DragEnter") (window (x :int) (y :int))
+  "Show the dragged image over WINDOW (0: the screen) at X, Y from its corner."
+  (if *w-image-drag*
+      (progn (setf (fourth *w-image-drag*) (if (zerop window) nil window)
+                   (fifth *w-image-drag*) x (sixth *w-image-drag*) y (seventh *w-image-drag*) t)
+             (w-image-drag-show)
+             1)
+      0))
+
+(define-win32 w-image-list-drag-move ("comctl32.dll" "ImageList_DragMove") ((x :int) (y :int))
+  "Move the dragged image to X, Y from its window's corner."
+  (if *w-image-drag*
+      (progn (setf (fifth *w-image-drag*) x (sixth *w-image-drag*) y) (w-image-drag-show) 1)
+      0))
+
+(define-win32 w-image-list-drag-show ("comctl32.dll" "ImageList_DragShowNolock") ((show :int))
+  "Show (SHOW true) or hide the dragged image."
+  (if *w-image-drag*
+      (progn (setf (seventh *w-image-drag*) (/= show 0)) (w-image-drag-show) 1)
+      0))
+
+(define-win32 w-image-list-drag-leave ("comctl32.dll" "ImageList_DragLeave") (window)
+  "Take the dragged image away from WINDOW."
+  (declare (ignore window))
+  (when *w-image-drag* (setf (seventh *w-image-drag*) nil))
+  (w-image-drag-show)
+  1)
+
+(define-win32 w-image-list-end-drag ("comctl32.dll" "ImageList_EndDrag") ()
+  "End the drag: the image goes."
+  (setq *w-image-drag* nil)
+  (w-image-drag-show)
+  0)
+
+(define-win32 w-image-list-get-drag-image ("comctl32.dll" "ImageList_GetDragImage") (point hotspot)
+  "Where the dragged image is (POINT) and its hotspot (HOTSPOT); 0, there being no image list of it to give."
+  (let ((drag *w-image-drag*))
+    (when drag
+      (unless (zerop point) (w-put-u32 point (ldb (byte 32 0) (fifth drag))) (w-put-u32 (+ point 4) (ldb (byte 32 0) (sixth drag))))
+      (unless (zerop hotspot) (w-put-u32 hotspot (second drag)) (w-put-u32 (+ hotspot 4) (third drag))))
+    0))
+
+(defun w-mouse-set-cursor (hwnd message)
+  "Before the mouse MESSAGE goes to HWND (a window or a control), WM_SETCURSOR to it, a control's to its host: a
+dialog's Lisp procedure is answered by DefWindowProc's way."
+  (let* ((control (w-control-of hwnd))
+         (window (if control (w-dialog/window (w-control/dialog control)) (lookup-w-window hwnd)))
+         (lparam (logior 1 (ash message 16))))
+    (when window
+      (if (functionp (w-window/procedure window))
+          (w-default-set-cursor window hwnd lparam)
+          (w-send window #x20 hwnd lparam)))))
 
 ;;; ---- bitmaps
 

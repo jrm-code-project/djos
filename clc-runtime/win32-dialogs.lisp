@@ -177,7 +177,7 @@ each item (style x y cx cy id class title), CLASS an ordinal or an upper-case na
                                        ("SCROLLBAR" . #x84) ("COMBOBOX" . #x85) ("MSCTLS_PROGRESS32" . :progress)
                                        ("MSCTLS_TRACKBAR32" . :trackbar) ("MSCTLS_UPDOWN32" . :updown)
                                        ("SYSLISTVIEW32" . :listview) ("SYSTREEVIEW32" . :treeview)
-                                       ("SYSTABCONTROL32" . :tab) ("TOOLTIPS_CLASS32" . :tooltip))
+                                       ("SYSTABCONTROL32" . :tab) ("TOOLTIPS_CLASS32" . :tooltip) ("SYSLINK" . :link))
                                :test #'string=))
                    class)))
     (case class
@@ -187,7 +187,7 @@ each item (style x y cx cy id class title), CLASS an ordinal or an upper-case na
       (#x82 (if (member (logand style #x1F) '(3 14)) :other :static)) ; SS_ICON, SS_BITMAP
       (#x83 :list)
       (#x85 :combo)
-      ((:progress :trackbar :updown :listview :treeview :tab :tooltip) class)
+      ((:progress :trackbar :updown :listview :treeview :tab :tooltip :link) class)
       (t :other))))
 
 (defun w-control-ancestors (control)
@@ -885,7 +885,7 @@ TB_ CODE, then TB_ENDTRACK."
        (let ((first-half? (if (w-style? control #x40) (< px (+ x (floor width 2))) (< py (+ y (floor height 2))))))
          ;; up (vertical) or right (horizontal) is towards the high end
          (w-updown-step dialog control (if (w-style? control #x40) (if first-half? -1 1) (if first-half? 1 -1)))))
-      ((:listview :treeview :tab)
+      ((:listview :treeview :tab :link)
        (w-set-focus dialog control)
        (w-common-press dialog control (- px x) (- py y))))))
 
@@ -1124,7 +1124,11 @@ W-CONTROL-MESSAGE serves; its result."
         (#xF (let ((*w-painting* t)) (w-redraw-control control)) 0)      ; WM_PAINT
         (#x7 (w-set-focus dialog control) 0)                              ; WM_SETFOCUS
         ((#x1 #x2 #x8 #x20 #x30 #x31 #x82 #x84 #x101 #x105) 0)          ; nothing more to do
-        (#x200 (if (eq (w-control/kind control) :tooltip) (w-control-message control message wparam lparam wide?) 0))
+        (#x200 (case (w-control/kind control)                               ; WM_MOUSEMOVE
+                 (:tooltip (w-control-message control message wparam lparam wide?))
+                 ((:listview :treeview)                                     ; a drag may begin (D161)
+                  (w-common-move dialog control wparam (w-s16 lparam) (w-s16 (ash lparam -16))) 0)
+                 (t 0)))
         (t (w-control-message control message wparam lparam wide?))))))
 
 (defun w-send-control (control message wparam lparam &optional (wide? t))
@@ -1585,7 +1589,7 @@ enabling; its result."
   (let ((dialog (w-control/dialog control)) (kind (w-control/kind control)))
     (or (case kind
           (:list (w-list-message dialog control message wparam lparam wide?))
-        ((:listview :treeview :tab :tooltip) (w-common-message control message wparam lparam wide?))
+        ((:listview :treeview :tab :tooltip :link) (w-common-message control message wparam lparam wide?))
           (:combo (let ((as-list (cdr (assoc message +w-combo-messages+))))
                     (and as-list (w-list-message dialog control as-list wparam lparam wide?))))
           ((:progress :trackbar :updown) (w-range-message dialog control message wparam lparam))
@@ -1931,7 +1935,7 @@ own descendants) and LPARAM, until it answers 0."
 
 (defparameter +w-system-classes+
   '("BUTTON" "EDIT" "STATIC" "LISTBOX" "COMBOBOX" "MSCTLS_PROGRESS32" "MSCTLS_TRACKBAR32" "MSCTLS_UPDOWN32"
-    "SYSLISTVIEW32" "SYSTREEVIEW32" "SYSTABCONTROL32" "TOOLTIPS_CLASS32")
+    "SYSLISTVIEW32" "SYSTREEVIEW32" "SYSTABCONTROL32" "TOOLTIPS_CLASS32" "SYSLINK")
   "The window classes whose windows are W-CONTROLs: USER32's controls and comctl32's that DJOS has.")
 
 (defun w-host (window)
@@ -2027,7 +2031,11 @@ from its host."
 released for the one pressed), its coordinates the control's; NIL for WINDOW itself."
   (let ((dialog (w-dialog-of (w-window/handle window))))
     (w-tooltips-see window message x y)
-    (when (and dialog (<= #x200 message #x20E))
+    (when (and dialog (<= #x200 message #x20E)
+               ;; a tip with links over the point has the mouse (D161)
+               (not (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
+                      (declare (ignore x2 y2))
+                      (w-tip-covers? (+ x1 x) (+ y1 y)))))
       (let ((control (or (and (= message #x202) (w-dialog/pressed dialog)) (w-control-at dialog x y))))
         (when control
           (list (w-control/handle control) (if (= message #x201) (w-double-click? control x y) message) buttons
@@ -2063,8 +2071,13 @@ over it again (D159)."
       *w-after-paint* #'w-after-paint *w-window-gone* #'w-window-gone)
 
 (define-win32 w-dispatch-message-any ("user32.dll" :callback "DispatchMessageW" "DispatchMessageA") (msg)
-  "Send the MSG at MSG to its window's procedure, a child control's too; the result."
-  (let* ((b (w-read msg 32)) (control (w-control-of (u64 b 0))))
+  "Send the MSG at MSG to its window's procedure, a child control's too; the result.  A mouse message is preceded
+by WM_SETCURSOR to the window under the mouse, a control's host for a control, unless a window has the capture
+(D161: Windows sends it as the mouse moves, before GetMessage returns; here the procedure may be called)."
+  (let* ((b (w-read msg 32)) (control (w-control-of (u64 b 0))) (message (little-endian-u32 b 8)))
+    (when (and (<= #x200 message #x20E) (zerop (w-gui/capture (current-w-gui)))
+               (not (and control (eq (w-control/kind control) :tooltip))))    ; what W-TOOLTIPS-SEE posts
+      (w-mouse-set-cursor (u64 b 0) message))
     (if control
         (w-send-control control (little-endian-u32 b 8) (u64 b 16) (u64 b 24))
         (w-dispatch-message))))

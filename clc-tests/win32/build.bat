@@ -13,5 +13,8 @@ cl /nologo /EHs /std:c++20 /O2 /MT /Brepro children.cpp /Fechildren.exe /link /B
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro family.cpp /Fefamily.exe /link /Brepro /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro common.cpp /Fecommon.exe /link /Brepro /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib comctl32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro drawing.cpp /Fedrawing.exe /link /Brepro /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib
+cl /nologo /EHs /std:c++20 /O2 /MT /Brepro fonts.cpp /Fefonts.exe /link /Brepro /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro views.cpp /Feviews.exe /link /Brepro /MANIFEST:EMBED /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib comctl32.lib
+rc /nologo explorer.rc
+cl /nologo /EHs /std:c++20 /O2 /MT /Brepro explorer.cpp explorer.res /Feexplorer.exe /link /Brepro /MANIFEST:EMBED /SUBSYSTEM:WINDOWS user32.lib kernel32.lib gdi32.lib comctl32.lib
 del *.obj *.exp *.lib *.res

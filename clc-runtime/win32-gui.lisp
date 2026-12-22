@@ -27,13 +27,19 @@
   (paints 0)                            ; BeginPaint calls
   (focus 0)                             ; the window SetFocus gave the focus (D157), or 0
   (keys '())                            ; the virtual keys down, as the input events said (D159)
-  (seed 1))                             ; rand's
+  (seed 1)                              ; rand's
+  ;; D161: the cursor SetCursor or WM_SETCURSOR chose (0: none), ShowCursor's count, the system's cursors by IDC_
+  (cursor 0)
+  (cursor-count 0)
+  (stock-cursors (make-hash-table) :read-only t))
 
 (defstruct (w-class (:conc-name w-class/) (:predicate w-class?)
-                    (:constructor make-w-class (name atom procedure brush menu instance)) (:copier nil))
-  "A window class registered by name and atom, supplying the procedure, background brush and menu for new windows."
+                    (:constructor make-w-class (name atom procedure brush menu instance &optional (cursor 0))) (:copier nil))
+  "A window class registered by name and atom, supplying the procedure, background brush and menu for new windows,
+and its windows' CURSOR (D161: a handle, 0 none; SetClassLongPtr changes it)."
   (name nil :read-only t) (atom nil :read-only t) (procedure nil :read-only t)
-  (brush nil :read-only t) (menu nil :read-only t) (instance nil :read-only t))
+  (brush nil :read-only t) (menu nil :read-only t) (instance nil :read-only t)
+  (cursor 0))
 
 (defstruct (w-window (:conc-name w-window/) (:predicate w-window?)
                      (:constructor make-w-window (handle gui class procedure style title x y width height menu
@@ -555,13 +561,14 @@ the pieces DC may draw on (in the pixels' coordinates) and a function of (x1 y1 
               (funcall receiver data width ox oy pieces (lambda (x1 y1 x2 y2) (mark-dirty canvas x1 y1 x2 y2)))))
           (funcall receiver data width ox oy pieces (lambda (x1 y1 x2 y2) (declare (ignore x1 y1 x2 y2)) nil))))))
 
-(defun w-dc-blend (dc x y width height source alpha color)
+(defun w-dc-blend (dc x y width height source alpha color &optional (channels 1))
   "Blend the WIDTH by HEIGHT image SOURCE (an octet vector, 4 bytes a pixel, or NIL: COLOR) with the opacities
-ALPHA (an octet vector or NIL: opaque) onto DC at X, Y, in DC's coordinates, within what it may draw on (D160)."
+ALPHA (an octet vector or NIL: opaque; CHANNELS opacities a pixel, BLEND-INTO) onto DC at X, Y, in DC's
+coordinates, within what it may draw on (D160)."
   (w-call-with-surface dc (lambda (data stride ox oy pieces mark)
                             (dolist (piece pieces)
                               (destructuring-bind (x1 y1 x2 y2) piece
-                                (when (blend-into data stride x1 y1 x2 y2 (+ ox x) (+ oy y) width height source alpha color)
+                                (when (blend-into data stride x1 y1 x2 y2 (+ ox x) (+ oy y) width height source alpha color channels)
                                   (funcall mark (max x1 (+ ox x)) (max y1 (+ oy y))
                                            (min x2 (+ ox x width)) (min y2 (+ oy y height)))))))))
 
@@ -828,7 +835,7 @@ program and return the assigned class atom."
          (atom (+ #xC000 (length (w-gui/classes gui))))
          (menu (cond ((= menu-arg 0) nil) ((< menu-arg #x10000) menu-arg)
                      (t (string-upcase (w-wstring menu-arg)))))
-         (class (make-w-class name atom (u64 b 8) (u64 b 48) menu (u64 b 24))))
+         (class (make-w-class name atom (u64 b 8) (u64 b 48) menu (u64 b 24) (u64 b 40))))
     (setf (w-gui/classes gui) (cons class (w-gui/classes gui)))
     atom))
 
@@ -936,7 +943,11 @@ visible."
     (let ((gui (w-window/gui window)))
       (when (eql (w-gui/focus gui) (w-window/handle window)) (setf (w-gui/focus gui) 0))
       (setf (w-gui/timers gui) (remove (w-window/handle window) (w-gui/timers gui) :key #'first))
-      (when (eql (w-gui/capture gui) (w-window/handle window)) (setf (w-gui/capture gui) 0)))
+      (when (eql (w-gui/capture gui) (w-window/handle window)) (setf (w-gui/capture gui) 0))
+      ;; the program's last window gone, the pointer is the arrow again (D161)
+      (unless (or (null *w-screen*) (find gui *w-windows* :key #'w-window/gui))
+        (set-canvas-cursor-image *w-screen* nil)
+        (set-canvas-drag *w-screen* 0 0 nil)))
     (when (w-shown? window) (w-recompose))))
 
 (defun w-show (window show)
@@ -994,6 +1005,7 @@ redraws the desktop."
           ((= message #x10) (w-destroy window) 0)                  ; WM_CLOSE
           ((and (= message #x112) (= (logand (%w-arg 2) #xFFF0) #xF060)) ; WM_SYSCOMMAND SC_CLOSE
            (w-send window #x10 0 0) 0)
+          ((= message #x20) (w-default-set-cursor window (%w-arg 2) (%w-arg 3))) ; WM_SETCURSOR (D161)
           ((= message #xF)                                          ; WM_PAINT
            (when (w-window/erase window)
              (w-fill-client window (w-window/invalid window) (w-brush-color (w-class/brush (w-window/class window)))))
@@ -1094,8 +1106,9 @@ lparam), or NIL.  Keys go to the program's topmost enabled window; a disabled wi
           (when (and window (eq (w-window/gui window) gui) (w-usable? window))
             (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
               (cond ((or (and (<= x1 x) (< x x2) (<= y1 y) (< y y2)) (/= (w-gui/capture gui) 0))
-                     ;; to the child control at the point, if any (D156)
-                     (or (and *w-child-input* (funcall *w-child-input* window message (- x x1) (- y y1) buttons))
+                     ;; to the child control at the point, if any (D156), unless a window has the capture (D161)
+                     (or (and *w-child-input* (zerop (w-gui/capture gui))
+                              (funcall *w-child-input* window message (- x x1) (- y y1) buttons))
                          (list (w-window/handle window) message buttons
                                (logior (ldb (byte 16 0) (- x x1)) (ash (ldb (byte 16 0) (- y y1)) 16)))))
                     ;; a left click on the close box
@@ -1500,7 +1513,6 @@ storage. Return zero on failure."
     ("user32.dll" "IntersectRect" :int w-intersect-rect)
     ("user32.dll" "LoadAcceleratorsW" :int w-load-accelerators)
     ("user32.dll" "LoadBitmapW" :int w-load-bitmap)
-    ("user32.dll" "LoadCursorW" :int w-load-icon)
     ("user32.dll" "LoadIconW" :int w-load-icon)
     ("user32.dll" "LoadImageW" :int w-load-icon)
     ("user32.dll" "LoadStringW" :int w-load-string)

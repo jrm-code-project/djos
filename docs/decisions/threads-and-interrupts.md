@@ -3268,4 +3268,75 @@ its only font was the 8 by 16 console font scaled up.
 - Cursors from resources.
 - Tooltips with hyperlinks.
 
+(D161 did all of these except LVS_ALIGNLEFT.)
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D161. Hinting, kerning, CFF and bitmap fonts, ClearType; list view groups, tiles and work areas; dragging; cursors from resources; tooltip links and SysLink (D160)
+
+**Problem.** D160 left a list of things undone. Glyphs were unhinted outlines, so stems could straddle pixels.
+GDI read only TrueType outlines: no CFF (OpenType PostScript) fonts, no bitmap .fon fonts, no kerning and no
+ClearType. The list view had no groups, tiles or work areas. Items could not be dragged. A program's cursor
+resources were placeholders, and the pointer was always the arrow. Tooltips could not hold links, and there was no
+SysLink control.
+
+**Decision.**
+- *Fonts* (win32-fonts.lisp):
+  - `tt-read-face` accepts OpenType files with a `CFF ` table. `cff-contours` is a Type 2 charstring
+    interpreter: stems and hint masks skipped, every move, line and curve operator, flex, and local and global
+    subroutines with their bias. CID-keyed fonts get their private dictionary through FDSelect. Cubic points carry
+    `:cubic`, and `tt-flatten` splits them like the quadratic ones.
+  - `tt-hint` is a small autohinter. Horizontal edges are runs of points with equal y. A stem pairs a bottom edge
+    with the nearest top edge that overlaps it within a quarter em. A stem keeps at least one pixel and is
+    anchored at its bottom, or at its top when only the top is on the x-height or cap height. The other edges
+    are rounded, and y between them maps piecewise linearly. Like GDI's grayscale text, it hints vertically only.
+  - Quality comes from CreateFont's and LOGFONT's lfQuality:
+    - NONANTIALIASED (3): one bit a pixel, by threshold.
+    - CLEARTYPE (5, 6): three times the width, filtered 1 2 3 2 1. graphics.lisp `blend-into` blends each byte
+      with its own subpixel (`channels` 3, R G B left to right).
+    - Anything else: grayscale.
+  - The format-0 kern table: GetKerningPairs gives the pairs scaled to the font.
+  - Bitmap fonts: `fon-read-face` reads an NE file's FONT resources (FNT versions 2 and 3; every strike of the
+    first's face and weight). `w-strike-form` picks the largest strike not taller than asked, else the smallest,
+    scaled by a whole number. TEXTMETRIC tells a bitmap font from a vector one.
+  - RemoveFontResource(Ex) takes a face back out.
+- *List views* (win32-common.lisp):
+  - Groups (LVM_INSERTGROUP and the rest; an item's LVIF_GROUPID): in report view each group's header comes
+    before its items, and `w-listview-lines` gives the rows.
+  - Tiles: LV_VIEW_TILE lays cells of LVM_SETTILEVIEWINFO's size across the rows. An item's rectangle is 4 pixels
+    narrower and 2 lower than its cell, as Windows has it.
+  - Work areas: the icon and tile views lay items out in the first one.
+  - LVM_CREATEDRAGIMAGE draws the item into a new image list.
+- *Dragging:* a list or tree view item pressed and moved more than four pixels sends LVN_BEGINDRAG or
+  TVN_BEGINDRAG, and the press ends there. ImageList_BeginDrag and the rest show the image on the framebuffer
+  over the screen, as the pointer is drawn (graphics.lisp `set-canvas-drag`). While a window has the capture,
+  mouse messages skip the child controls. TVGN_DROPHILITE highlights the drop target in the selection's colors.
+- *Cursors* (win32-images.lisp):
+  - A cursor is a `w-icon` with a hotspot, from RT_GROUP_CURSOR/RT_CURSOR, a .cur file or CreateCursor.
+  - The system's cursors are each one handle per program, with an I-beam and a cross drawn; the others are
+    the arrow.
+  - DispatchMessage sends WM_SETCURSOR before a mouse message, unless a window has the capture.
+    DefWindowProc answers it with the class's cursor over a client area (WNDCLASS's hCursor, kept in
+    `w-class/cursor`), the arrow elsewhere.
+  - SetCursor, GetCursor, ShowCursor, GetIconInfo, GetCursorPos and SetCursorPos, CopyIcon and GetCursorInfo.
+  - The pointer is drawn from the cursor by its hotspot (graphics.lisp `canvas/cursor-image`; :none hides it).
+- *Links:*
+  - `w-parse-links` reads `<a href="..." id="...">`.
+  - A TTF_PARSELINKS tip shows its links blue and underlined and stays while the mouse is over it. A click on a
+    link sends TTN_LINKCLICK, and the mouse over the tip is the tip's own.
+  - SysLink (`:link` controls): links drawn, NM_CLICK with an NMLINK, LM_GETITEM, LM_HITTEST and
+    LM_GETIDEALHEIGHT.
+
+**Alternatives.**
+- *TrueType's own hinting instructions.* That needs a bytecode interpreter of the whole instruction set.
+  Inconsolata's outlines hint well enough from their edges, and an autohinter serves CFF fonts too, which have no
+  instructions.
+- *Drawing the drag image on the canvas.* The windows under it would need repainting at every move. An overlay on
+  the framebuffer, restored from the canvas, costs one rectangle.
+
+**Not yet.**
+- LVS_ALIGNLEFT, and groups outside report view.
+- A translucent drag image, OLE drag and drop (DoDragDrop), animated cursors (.ani), and GCLP_HCURSOR.
+- Hinting of x, and TrueType's own instructions.
+
 **Result.** See validation-os-and-devices.md, 2026-12-21.

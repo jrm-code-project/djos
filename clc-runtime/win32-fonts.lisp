@@ -6,7 +6,11 @@
 ;;;; and composite glyphs) rasterized with antialiasing (four subrows a pixel, exact coverage along each), bold and
 ;;;; italic from the family's own faces or made the same synthetic way.  Glyphs are kept once made.  TextOut,
 ;;;; ExtTextOut, DrawText, GetTextExtentPoint32, GetTextMetrics, GetCharWidth32 and GetTextFace measure and draw
-;;;; with the DC's font, its text alignment, text and background colors and background mode.
+;;;; with the DC's font, its text alignment, text and background colors and background mode.  D161: OpenType fonts
+;;;; of PostScript outlines (a CFF table, its Type 2 charstrings: cubic contours), bitmap fonts (.fon: FONT resources
+;;;; of an NE module, each size a W-STRIKE, scaled by whole numbers), outlines hinted up and down (TT-HINT: horizontal
+;;;; edges and stems on whole pixels), the LOGFONT's quality (antialiased, not antialiased, ClearType: three
+;;;; filtered coverages a pixel) and the kern table's pairs (GetKerningPairs).
 
 (in-package "DJOS-SYSTEM")
 
@@ -32,7 +36,11 @@ glyphs made from it, a raster by key (W-GLYPH-KEY)."
   (units 2048) (ascent 0) (descent 0) (average 0) (widest 0)
   (glyph-count 0) (metric-count 0) (hmtx 0) (loca 0) (long-loca nil) (glyf 0)
   (cmap-format nil) (cmap 0)
-  (glyphs (make-hash-table) :read-only t))
+  (glyphs (make-hash-table) :read-only t)
+  ;; D161: the outlines' KIND (:TRUETYPE, :CFF or :BITMAP), what drawing CFF outlines takes (CFF-READ), a bitmap
+  ;; font's sizes (W-STRIKEs), the x-height and cap height (font units, NIL when the OS/2 table has none), the kern
+  ;; table's pairs (where they start and how many) and, once asked for, the pairs by character (TT-KERNING-PAIRS)
+  (kind :truetype) (cff nil) (strikes '()) (x-height nil) (cap-height nil) (kern nil) (kern-count 0) (kerning nil))
 
 (defun tt-tables (data)
   "The tables of the TrueType file DATA: an alist of (tag . offset)."
@@ -62,15 +70,16 @@ glyphs made from it, a raster by key (W-GLYPH-KEY)."
                 (map 'string #'code-char (subseq data at (+ at length)))))))))
 
 (defun tt-read-face (key data)
-  "The TT-FACE of the TrueType file KEY whose bytes are DATA, or NIL when it is not one DJOS reads."
+  "The TT-FACE of the TrueType or OpenType file KEY whose bytes are DATA (TrueType outlines, or PostScript ones in a
+CFF table), or NIL when it is not one DJOS reads."
   (ignore-errors
    (let ((tag (tt-u32 data 0)))
-     (when (member tag '(#x00010000 #x74727565))                         ; 1.0, 'true'
+     (when (member tag '(#x00010000 #x74727565 #x4F54544F))              ; 1.0, 'true', 'OTTO'
        (let* ((tables (tt-tables data)) (face (make-tt-face key data)))
          (flet ((table (name) (cdr (assoc name tables :test #'string=))))
            (let ((head (table "head")) (hhea (table "hhea")) (maxp (table "maxp")) (os2 (table "OS/2"))
-                 (cmap (table "cmap")) (name (table "name")))
-             (when (and head hhea maxp cmap (table "loca") (table "glyf") (table "hmtx"))
+                 (cmap (table "cmap")) (name (table "name")) (cff (table "CFF ")) (kern (table "kern")))
+             (when (and head hhea maxp cmap (table "hmtx") (or cff (and (table "loca") (table "glyf"))))
                (setf (tt-face/units face) (tt-u16 data (+ head 18))
                      (tt-face/long-loca face) (= (tt-s16 data (+ head 50)) 1)
                      (tt-face/ascent face) (tt-s16 data (+ hhea 4))
@@ -78,19 +87,28 @@ glyphs made from it, a raster by key (W-GLYPH-KEY)."
                      (tt-face/widest face) (tt-u16 data (+ hhea 10))
                      (tt-face/metric-count face) (tt-u16 data (+ hhea 34))
                      (tt-face/glyph-count face) (tt-u16 data (+ maxp 4))
-                     (tt-face/hmtx face) (table "hmtx") (tt-face/loca face) (table "loca") (tt-face/glyf face) (table "glyf")
+                     (tt-face/hmtx face) (table "hmtx") (tt-face/loca face) (or (table "loca") 0) (tt-face/glyf face) (or (table "glyf") 0)
                      (tt-face/italic face) (logtest (tt-u16 data (+ head 44)) 2)
                      (tt-face/weight face) (if (logtest (tt-u16 data (+ head 44)) 1) 700 400))
-               ;; GDI's cell: usWinAscent and usWinDescent
+               (when cff
+                 (setf (tt-face/kind face) :cff (tt-face/cff face) (cff-read data cff)))
+               ;; GDI's cell: usWinAscent and usWinDescent; version 2's x-height and cap height
                (when os2
                  (setf (tt-face/weight face) (tt-u16 data (+ os2 4))
                        (tt-face/average face) (tt-s16 data (+ os2 2))
                        (tt-face/italic face) (or (tt-face/italic face) (logtest (tt-u16 data (+ os2 62)) 1))
                        (tt-face/ascent face) (tt-u16 data (+ os2 74))
-                       (tt-face/descent face) (tt-u16 data (+ os2 76))))
+                       (tt-face/descent face) (tt-u16 data (+ os2 76)))
+                 (when (>= (tt-u16 data os2) 2)
+                   (setf (tt-face/x-height face) (tt-s16 data (+ os2 86)) (tt-face/cap-height face) (tt-s16 data (+ os2 88)))))
                (when (zerop (tt-face/average face)) (setf (tt-face/average face) (floor (tt-face/widest face) 2)))
                (when name
                  (setf (tt-face/family face) (tt-name data name 1) (tt-face/subfamily face) (tt-name data name 2)))
+               ;; the kern table's first horizontal format 0 subtable (version 0, as GDI reads it)
+               (when (and kern (= (tt-u16 data kern) 0) (plusp (tt-u16 data (+ kern 2))))
+                 (let ((sub (+ kern 4)))
+                   (when (= (logand (tt-u16 data (+ sub 4)) #xFF03) 1)
+                     (setf (tt-face/kern face) (+ sub 14) (tt-face/kern-count face) (tt-u16 data (+ sub 6))))))
                ;; the character map: Windows' full Unicode one, else its BMP one, else Unicode's, else symbols
                (let* ((count (tt-u16 data (+ cmap 2)))
                       (maps (loop for k below count
@@ -105,6 +123,48 @@ glyphs made from it, a raster by key (W-GLYPH-KEY)."
                      (when (member format '(4 12))
                        (setf (tt-face/cmap-format face) format (tt-face/cmap face) (third chosen))))))
                (and (tt-face/cmap-format face) face)))))))))
+
+(defun tt-map-codes (face function)
+  "Call FUNCTION with each character code FACE's character map maps and its glyph (format 4 or 12)."
+  (let ((data (tt-face/data face)) (at (tt-face/cmap face)))
+    (case (tt-face/cmap-format face)
+      (4 (let* ((pairs (floor (tt-u16 data (+ at 6)) 2)) (ends (+ at 14)) (starts (+ ends (* 2 pairs) 2))
+                (deltas (+ starts (* 2 pairs))) (offsets (+ deltas (* 2 pairs))))
+           (dotimes (k pairs)
+             (let ((start (tt-u16 data (+ starts (* 2 k)))) (end (tt-u16 data (+ ends (* 2 k))))
+                   (delta (tt-u16 data (+ deltas (* 2 k)))) (range (tt-u16 data (+ offsets (* 2 k)))))
+               (unless (= start #xFFFF)
+                 (do ((code start (1+ code))) ((> code end))
+                   (let ((glyph (if (zerop range)
+                                    (ldb (byte 16 0) (+ code delta))
+                                    (let ((g (tt-u16 data (+ offsets (* 2 k) range (* 2 (- code start))))))
+                                      (if (zerop g) 0 (ldb (byte 16 0) (+ g delta)))))))
+                     (unless (zerop glyph) (funcall function code glyph)))))))))
+      (12 (dotimes (k (tt-u32 data (+ at 12)))
+            (let* ((g (+ at 16 (* 12 k))) (start (tt-u32 data g)))
+              (do ((code start (1+ code))) ((> code (tt-u32 data (+ g 4))))
+                (funcall function code (+ (tt-u32 data (+ g 8)) (- code start))))))))))
+
+(defun tt-kerning-pairs (face)
+  "FACE's kerning pairs, (first-code second-code amount) with the amount in font units, in its kern table's order,
+worked out once: a pair whose glyphs no character maps to is left out."
+  (or (tt-face/kerning face)
+      (setf (tt-face/kerning face)
+            (let ((data (tt-face/data face)) (at (tt-face/kern face)) (wanted (make-hash-table)) (codes (make-hash-table)))
+              (if (null at)
+                  :none
+                  (progn
+                    (dotimes (k (tt-face/kern-count face))
+                      (setf (gethash (tt-u16 data (+ at (* 6 k))) wanted) t (gethash (tt-u16 data (+ at (* 6 k) 2)) wanted) t))
+                    (tt-map-codes face (lambda (code glyph)
+                                         (when (and (gethash glyph wanted) (not (gethash glyph codes)))
+                                           (setf (gethash glyph codes) code))))
+                    (or (loop for k below (tt-face/kern-count face)
+                              for first = (gethash (tt-u16 data (+ at (* 6 k))) codes)
+                              for second = (gethash (tt-u16 data (+ at (* 6 k) 2)) codes)
+                              when (and first second)
+                                collect (list first second (tt-s16 data (+ at (* 6 k) 4))))
+                        :none)))))))
 
 (defun tt-glyph-index (face code)
   "The glyph of the character CODE in FACE, 0 (the missing glyph) when it has none."
@@ -149,14 +209,17 @@ glyphs made from it, a raster by key (W-GLYPH-KEY)."
             (values (+ (tt-face/glyf face) start) (- (offset (1+ glyph)) start)))))))
 
 (defun tt-contours (face glyph &optional (depth 0))
-  "GLYPH's contours in FACE, in font units: a list of contours, each a list of (x y on-curve?)."
-  (multiple-value-bind (at length) (tt-glyph-span face glyph)
-    (if (or (zerop length) (> depth 8))
-        '()
-        (let* ((data (tt-face/data face)) (count (tt-s16 data at)))
-          (if (>= count 0)
-              (tt-simple-contours data at count)
-              (tt-composite-contours face data (+ at 10) depth))))))
+  "GLYPH's contours in FACE, in font units: a list of contours, each a list of (x y kind), KIND T for a point on the
+outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the two before a cubic curve's end (CFF)."
+  (if (eq (tt-face/kind face) :cff)
+      (cff-contours face glyph)
+      (multiple-value-bind (at length) (tt-glyph-span face glyph)
+        (if (or (zerop length) (> depth 8))
+            '()
+            (let* ((data (tt-face/data face)) (count (tt-s16 data at)))
+              (if (>= count 0)
+                  (tt-simple-contours data at count)
+                  (tt-composite-contours face data (+ at 10) depth)))))))
 
 (defun tt-simple-contours (data at count)
   "The contours of the simple glyph at AT of DATA with COUNT contours."
@@ -222,34 +285,286 @@ glyphs made from it, a raster by key (W-GLYPH-KEY)."
     (reverse contours)))
 
 (defun tt-flatten (contour transform)
-  "CONTOUR, (x y on-curve?) points in font units, as a closed polygon of pixel points (x . y), TRANSFORM a function
-of (x y) giving them: quadratic arcs become short lines, an implicit point between two off-curve ones."
+  "CONTOUR, (x y kind) points in font units (TT-CONTOURS), as a closed polygon of pixel points (x . y), TRANSFORM a
+function of (x y) giving them: quadratic arcs (an implicit point on the outline between two control points) and
+cubic ones become short lines."
   (let* ((points (coerce (mapcar (lambda (p) (multiple-value-bind (x y) (funcall transform (first p) (second p)) (list x y (third p))))
                                  contour)
                          'vector))
          (n (length points)) (out '()))
     (when (>= n 2)
       (flet ((point (k) (aref points (mod k n)))
-             (mid (p q) (list (/ (+ (first p) (first q)) 2) (/ (+ (second p) (second q)) 2) t)))
-        (let* ((first-on (position-if #'third points))
+             (on? (p) (eq (third p) t))
+             (mid (p q) (list (/ (+ (first p) (first q)) 2) (/ (+ (second p) (second q)) 2) t))
+             (step-count (from to)
+               (max 2 (min 16 (ceiling (+ (abs (- (first to) (first from))) (abs (- (second to) (second from)))) 3)))))
+        (let* ((first-on (position-if #'on? points))
                (start (if first-on (point first-on) (mid (point 0) (point 1))))
                (base (or first-on 0)))
           (push (cons (first start) (second start)) out)
           (let ((current start))
             (do ((k 1 (1+ k))) ((> k n))
               (let ((p (point (+ base k))))
-                (cond ((third p) (push (cons (first p) (second p)) out) (setq current p))
+                (cond ((on? p) (push (cons (first p) (second p)) out) (setq current p))
+                      ((eq (third p) :cubic)
+                       (let* ((q (point (+ base k 1))) (end (point (+ base k 2))) (steps (step-count current end)))
+                         (do ((i 1 (1+ i))) ((> i steps))
+                           (let* ((u (/ i steps)) (v (- 1 u)))
+                             (flet ((at (key) (+ (* v v v (funcall key current)) (* 3 v v u (funcall key p))
+                                                 (* 3 v u u (funcall key q)) (* u u u (funcall key end)))))
+                               (push (cons (at #'first) (at #'second)) out))))
+                         (setq current end)
+                         (incf k 2)))
                       (t (let* ((following (point (+ base k 1)))
-                                (end (if (third following) following (mid p following)))
-                                (steps (max 2 (min 16 (ceiling (+ (abs (- (first end) (first current))) (abs (- (second end) (second current)))) 3)))))
+                                (end (if (on? following) following (mid p following)))
+                                (steps (step-count current end)))
                            (do ((i 1 (1+ i))) ((> i steps))
                              (let* ((u (/ i steps)) (v (- 1 u)))
                                (push (cons (+ (* v v (first current)) (* 2 u v (first p)) (* u u (first end)))
                                            (+ (* v v (second current)) (* 2 u v (second p)) (* u u (second end))))
                                      out)))
                            (setq current end)
-                           (when (third following) (incf k)))))))))))
+                           (when (on? following) (incf k)))))))))))
     (reverse out)))
+
+;;; ---- PostScript outlines (D161): the CFF table and Type 2 charstrings
+
+(defun cff-index (data at)
+  "The CFF INDEX at AT of DATA: a vector of (start . end) of its objects, and where the INDEX ends."
+  (let ((count (tt-u16 data at)))
+    (if (zerop count)
+        (values (vector) (+ at 2))
+        (let* ((size (aref data (+ at 2))) (offsets (+ at 3)) (base (+ offsets (* size (1+ count)) -1))
+               (objects (make-array count)))
+          (flet ((offset (k) (let ((n 0)) (dotimes (b size n) (setq n (+ (ash n 8) (aref data (+ offsets (* k size) b))))))))
+            (dotimes (k count) (setf (aref objects k) (cons (+ base (offset k)) (+ base (offset (1+ k))))))
+            (values objects (+ base (offset count))))))))
+
+(defun cff-dict (data start end)
+  "The CFF DICT from START to END of DATA: an alist of (operator . operands), an escaped operator 12 N as 1200 + N
+(real operands read as 0: DJOS uses none)."
+  (let ((operands '()) (entries '()) (p start))
+    (do () ((>= p end) entries)
+      (let ((b (aref data p)))
+        (cond ((<= b 21)
+               (let ((operator (if (= b 12) (progn (incf p) (+ 1200 (aref data p))) b)))
+                 (push (cons operator (reverse operands)) entries)
+                 (setq operands '())
+                 (incf p)))
+              ((= b 28) (push (tt-s16 data (1+ p)) operands) (incf p 3))
+              ((= b 29) (push (let ((v (tt-u32 data (1+ p)))) (if (logbitp 31 v) (- v (ash 1 32)) v)) operands) (incf p 5))
+              ((= b 30)
+               (incf p)
+               (do ((done nil)) (done)
+                 (let ((nibbles (aref data p)))
+                   (incf p)
+                   (setq done (or (= (logand nibbles 15) 15) (= (ash nibbles -4) 15)))))
+               (push 0 operands))
+              ((<= 32 b 246) (push (- b 139) operands) (incf p))
+              ((<= 247 b 250) (push (+ (* (- b 247) 256) (aref data (1+ p)) 108) operands) (incf p 2))
+              ((<= 251 b 254) (push (- (- (* (- b 251) 256)) (aref data (1+ p)) 108) operands) (incf p 2))
+              (t (incf p)))))))
+
+(defun cff-fd-select (data at count)
+  "The font dict of each of COUNT glyphs by the CFF FDSelect at AT of DATA (format 0 or 3): a vector."
+  (let ((select (make-array count :initial-element 0)))
+    (case (aref data at)
+      (0 (dotimes (k count) (setf (aref select k) (aref data (+ at 1 k)))))
+      (3 (let ((ranges (tt-u16 data (+ at 1))))
+           (dotimes (k ranges)
+             (let ((first (tt-u16 data (+ at 3 (* 3 k)))) (fd (aref data (+ at 5 (* 3 k))))
+                   (end (tt-u16 data (+ at 3 (* 3 (1+ k))))))
+               (do ((g first (1+ g))) ((or (>= g end) (>= g count))) (setf (aref select g) fd)))))))
+    select))
+
+(defun cff-read (data at)
+  "What drawing the CFF table at AT of DATA takes: (charstrings global-subroutines local-subroutines select), the
+INDEXes as CFF-INDEX gives them, the local subroutines a vector by font dict, SELECT a vector of each glyph's font
+dict (a CID-keyed font's FDSelect) or NIL (one font dict)."
+  (multiple-value-bind (names after) (cff-index data (+ at (aref data (+ at 2))))
+    (declare (ignore names))
+    (multiple-value-bind (tops after) (cff-index data after)
+      (multiple-value-bind (strings after) (cff-index data after)
+        (declare (ignore strings))
+        (let* ((globals (cff-index data after))
+               (top (cff-dict data (car (aref tops 0)) (cdr (aref tops 0))))
+               (charstrings (cff-index data (+ at (first (cdr (assoc 17 top))))))
+               (fd-array (cdr (assoc 1236 top))) (fd-select (cdr (assoc 1237 top))))
+          (flet ((locals (private)
+                   ;; PRIVATE is (size offset); its Subrs are at its own start plus their offset
+                   (if (null private)
+                       (vector)
+                       (let* ((start (+ at (second private))) (dict (cff-dict data start (+ start (first private))))
+                              (subrs (cdr (assoc 19 dict))))
+                         (if subrs (values (cff-index data (+ start (first subrs)))) (vector))))))
+            (if (and fd-array fd-select)
+                (let ((fds (cff-index data (+ at (first fd-array)))))
+                  (list charstrings globals
+                        (map 'vector (lambda (span) (locals (cdr (assoc 18 (cff-dict data (car span) (cdr span)))))) fds)
+                        (cff-fd-select data (+ at (first fd-select)) (length charstrings))))
+                (list charstrings globals (vector (locals (cdr (assoc 18 top)))) nil))))))))
+
+(defun cff-contours (face glyph)
+  "GLYPH's contours in FACE's CFF outlines by running its Type 2 charstring, in font units, as TT-CONTOURS gives
+them: points on the outline and :CUBIC control points.  Hints are skipped (TT-HINT finds edges itself), and so is
+the width a charstring may begin with (hmtx has the advance)."
+  (destructuring-bind (charstrings globals locals select) (tt-face/cff face)
+    (if (>= glyph (length charstrings))
+        '()
+        (let* ((data (tt-face/data face))
+               (local (aref locals (min (if select (aref select glyph) 0) (1- (length locals)))))
+               (stack '()) (x 0) (y 0) (stems 0) (width? nil) (ended nil) (depth 0)
+               (contour '()) (contours '()))
+          (labels ((bias (index) (let ((n (length index))) (cond ((< n 1240) 107) ((< n 33900) 1131) (t 32768))))
+                   (close-contour () (when contour (push (reverse contour) contours) (setq contour '())))
+                   (point (kind) (push (list x y kind) contour))
+                   (move (dx dy) (close-contour) (incf x dx) (incf y dy) (point t))
+                   (line (dx dy) (incf x dx) (incf y dy) (point t))
+                   (curve (a b c d e f)
+                     (incf x a) (incf y b) (point :cubic) (incf x c) (incf y d) (point :cubic) (incf x e) (incf y f) (point t))
+                   (take () (prog1 (reverse stack) (setq stack '())))
+                   (arguments (width-there?)
+                     ;; the first stack-clearing operator may begin with the glyph's width
+                     (let ((arguments (take)))
+                       (if (and width-there? (not width?)) (progn (setq width? t) (rest arguments)) (progn (setq width? t) arguments))))
+                   (lines (arguments horizontal)
+                     (dolist (d arguments) (if horizontal (line d 0) (line 0 d)) (setq horizontal (not horizontal))))
+                   (alternating (arguments vertical)
+                     (do ((a arguments)) ((< (length a) 4))
+                       (let ((last? (= (length a) 5)))
+                         ;; a curve that starts upright ends level, and the other way round
+                         (if vertical
+                             (curve 0 (first a) (second a) (third a) (fourth a) (if last? (fifth a) 0))
+                             (curve (first a) 0 (second a) (third a) (if last? (fifth a) 0) (fourth a)))
+                         (setq a (nthcdr (if last? 5 4) a) vertical (not vertical)))))
+                   (flex (operator a)
+                     (case operator
+                       (35 (when (>= (length a) 12) (apply #'curve (subseq a 0 6)) (apply #'curve (subseq a 6 12))))
+                       (34 (when (>= (length a) 7)
+                             (destructuring-bind (dx1 dx2 dy2 dx3 dx4 dx5 dx6 &rest more) a
+                               (declare (ignore more))
+                               (curve dx1 0 dx2 dy2 dx3 0) (curve dx4 0 dx5 (- dy2) dx6 0))))
+                       (36 (when (>= (length a) 9)
+                             (destructuring-bind (dx1 dy1 dx2 dy2 dx3 dx4 dx5 dy5 dx6 &rest more) a
+                               (declare (ignore more))
+                               (curve dx1 dy1 dx2 dy2 dx3 0) (curve dx4 0 dx5 dy5 dx6 (- (+ dy1 dy2 dy5))))))
+                       (37 (when (>= (length a) 11)
+                             (let ((dx (+ (nth 0 a) (nth 2 a) (nth 4 a) (nth 6 a) (nth 8 a)))
+                                   (dy (+ (nth 1 a) (nth 3 a) (nth 5 a) (nth 7 a) (nth 9 a))))
+                               (apply #'curve (subseq a 0 6))
+                               (if (> (abs dx) (abs dy))
+                                   (curve (nth 6 a) (nth 7 a) (nth 8 a) (nth 9 a) (nth 10 a) (- dy))
+                                   (curve (nth 6 a) (nth 7 a) (nth 8 a) (nth 9 a) (- dx) (nth 10 a))))))))
+                   (call (index k)
+                     (let ((k (+ k (bias index))))
+                       (when (and (< -1 k (length index)) (< depth 10))
+                         (incf depth)
+                         (run (car (aref index k)) (cdr (aref index k)))
+                         (decf depth))))
+                   (run (start end)
+                     (let ((p start))
+                       (loop
+                         (when (or ended (>= p end)) (return))
+                         (let ((b (aref data p)))
+                           (cond ((= b 28) (push (tt-s16 data (1+ p)) stack) (incf p 3))
+                                 ((= b 255) (push (/ (let ((v (tt-u32 data (1+ p)))) (if (logbitp 31 v) (- v (ash 1 32)) v)) 65536.0) stack)
+                                  (incf p 5))
+                                 ((<= 32 b 246) (push (- b 139) stack) (incf p))
+                                 ((<= 247 b 250) (push (+ (* (- b 247) 256) (aref data (1+ p)) 108) stack) (incf p 2))
+                                 ((<= 251 b 254) (push (- (- (* (- b 251) 256)) (aref data (1+ p)) 108) stack) (incf p 2))
+                                 (t
+                                  (incf p)
+                                  (case b
+                                    ((1 3 18 23) (incf stems (floor (length (arguments (oddp (length stack)))) 2)))
+                                    ((19 20) (incf stems (floor (length (arguments (oddp (length stack)))) 2))
+                                     (incf p (ceiling stems 8)))
+                                    (21 (let ((a (arguments (> (length stack) 2)))) (move (first a) (second a))))
+                                    (22 (let ((a (arguments (> (length stack) 1)))) (move (first a) 0)))
+                                    (4 (let ((a (arguments (> (length stack) 1)))) (move 0 (first a))))
+                                    (5 (do ((a (take) (cddr a))) ((null (cdr a))) (line (first a) (second a))))
+                                    (6 (lines (take) t))
+                                    (7 (lines (take) nil))
+                                    (8 (do ((a (take) (nthcdr 6 a))) ((< (length a) 6)) (apply #'curve (subseq a 0 6))))
+                                    (24 (let ((a (take)))
+                                          (do () ((< (length a) 8)) (apply #'curve (subseq a 0 6)) (setq a (nthcdr 6 a)))
+                                          (when (cdr a) (line (first a) (second a)))))
+                                    (25 (let ((a (take)))
+                                          (do () ((< (length a) 8)) (line (first a) (second a)) (setq a (cddr a)))
+                                          (when (>= (length a) 6) (apply #'curve (subseq a 0 6)))))
+                                    (26 (let* ((a (take)) (dx (if (oddp (length a)) (pop a) 0)))
+                                          (do () ((< (length a) 4))
+                                            (curve dx (first a) (second a) (third a) 0 (fourth a))
+                                            (setq dx 0 a (nthcdr 4 a)))))
+                                    (27 (let* ((a (take)) (dy (if (oddp (length a)) (pop a) 0)))
+                                          (do () ((< (length a) 4))
+                                            (curve (first a) dy (second a) (third a) (fourth a) 0)
+                                            (setq dy 0 a (nthcdr 4 a)))))
+                                    (30 (alternating (take) t))
+                                    (31 (alternating (take) nil))
+                                    (10 (call local (pop stack)))
+                                    (29 (call globals (pop stack)))
+                                    (11 (return))
+                                    (14 (arguments (oddp (length stack))) (close-contour) (setq ended t) (return))
+                                    (12 (let ((operator (aref data p))) (incf p) (flex operator (take))))
+                                    (t (setq stack '()))))))))))
+            (let ((span (aref charstrings glyph))) (run (car span) (cdr span)))
+            (close-contour)
+            (reverse contours))))))
+
+;;; ---- hinting (D161)
+
+(defun tt-hint (face contours scale)
+  "A function of a font-unit height giving its height in pixels above the baseline (SCALE pixels a unit) with
+CONTOURS' horizontal edges on whole pixels: each stem (an edge with ink above it and the nearest edge with ink
+below it over it, closer than a quarter of the em) keeps its thickness rounded (at least a pixel) and sits on its
+bottom edge rounded, or hangs from its top edge rounded when only that one is at the x-height or cap height; every
+other edge is rounded; between edges heights are interpolated, outside them moved with the nearest.  As GDI hints
+grayscale text: up and down only."
+  (let* ((units (tt-face/units face))
+         (top-sign (if (eq (tt-face/kind face) :cff) -1 1))
+         (edges '()))
+    ;; edges: (height ink-below? left right) of every horizontal piece of the outline
+    (dolist (contour contours)
+      (let* ((points (coerce contour 'vector)) (n (length points)))
+        (dotimes (k n)
+          (let ((p (aref points k)) (q (aref points (mod (1+ k) n))))
+            (when (and (= (second p) (second q)) (/= (first p) (first q)))
+              (push (list (second p) (plusp (* top-sign (- (first q) (first p)))) (min (first p) (first q)) (max (first p) (first q)))
+                    edges))))))
+    (let ((controls '())
+          (blues (remove-if-not (lambda (b) (and b (plusp b))) (list (tt-face/x-height face) (tt-face/cap-height face)))))
+      (flet ((blue? (y) (some (lambda (b) (<= (abs (- y b)) (* units 0.025))) blues))
+             (control (y pixels) (push (cons y pixels) controls)))
+        ;; stems
+        (dolist (bottom (remove-if #'second edges))
+          (let ((top (first (sort (remove-if-not (lambda (e) (and (second e) (> (first e) (first bottom))
+                                                                  (<= (- (first e) (first bottom)) (* units 0.25))
+                                                                  (< (third e) (fourth bottom)) (< (third bottom) (fourth e))))
+                                                 edges)
+                                  #'< :key #'first))))
+            (when top
+              (let ((thickness (max 1 (round (* scale (- (first top) (first bottom)))))))
+                (if (and (blue? (first top)) (not (blue? (first bottom))))
+                    (let ((at (round (* scale (first top))))) (control (first top) at) (control (first bottom) (- at thickness)))
+                    (let ((at (round (* scale (first bottom))))) (control (first bottom) at) (control (first top) (+ at thickness))))))))
+        (dolist (e edges)
+          (unless (assoc (first e) controls :test #'=) (control (first e) (round (* scale (first e)))))))
+      ;; in order, each height once, the pixels never going down
+      (let ((kept '()))
+        (dolist (c (sort controls #'< :key #'car))
+          (when (or (null kept) (and (> (car c) (car (first kept))) (>= (cdr c) (cdr (first kept)))))
+            (push c kept)))
+        (let ((points (coerce (reverse kept) 'vector)))
+          (if (zerop (length points))
+              (lambda (y) (* scale y))
+              (let ((n (length points)))
+                (lambda (y)
+                  (let ((first (aref points 0)) (last (aref points (1- n))))
+                    (cond ((<= y (car first)) (+ (cdr first) (* scale (- y (car first)))))
+                          ((>= y (car last)) (+ (cdr last) (* scale (- y (car last)))))
+                          (t (do ((k 1 (1+ k))) ((>= (car (aref points k)) y)
+                                                 (let ((a (aref points (1- k))) (b (aref points k)))
+                                                   (+ (cdr a) (* (- y (car a)) (/ (- (cdr b) (cdr a)) (- (car b) (car a)))))))))))))))))))
 
 (defun tt-rasterize (polygons width height)
   "The coverage of POLYGONS (lists of (x . y), in pixels of a WIDTH by HEIGHT box) by the nonzero rule: an octet
@@ -286,38 +601,65 @@ vector of opacities, four subrows a pixel, exact along each."
 
 ;;; ---- glyphs
 
-(defstruct (w-glyph (:conc-name w-glyph/) (:constructor make-w-glyph (left top width height advance alpha)) (:copier nil))
+(defstruct (w-glyph (:conc-name w-glyph/) (:constructor make-w-glyph (left top width height advance alpha &optional (channels 1)))
+                    (:copier nil))
   "A glyph as drawn: its box's corner from the pen's point on the baseline (LEFT, TOP: up is negative), its size,
-the pen's advance and the box's opacities (an octet vector, NIL when empty)."
+the pen's advance and the box's opacities (an octet vector, NIL when empty), CHANNELS a pixel: 1, or 3 for
+ClearType's red, green and blue (D161)."
   (left 0 :read-only t) (top 0 :read-only t) (width 0 :read-only t) (height 0 :read-only t)
-  (advance 0 :read-only t) (alpha nil :read-only t))
+  (advance 0 :read-only t) (alpha nil :read-only t) (channels 1 :read-only t))
 
-(defun w-embolden (alpha width height)
-  "ALPHA, WIDTH by HEIGHT, struck again one pixel to the right: an octet vector WIDTH + 1 wide."
-  (let ((out (make-array (* (1+ width) height) :element-type '(unsigned-byte 8) :initial-element 0)))
+(defun w-embolden (alpha width height &optional (shift 1))
+  "ALPHA, WIDTH by HEIGHT, struck again SHIFT columns to the right: an octet vector WIDTH + SHIFT wide."
+  (let* ((wide (+ width shift)) (out (make-array (* wide height) :element-type '(unsigned-byte 8) :initial-element 0)))
     (dotimes (y height out)
-      (dotimes (x (1+ width))
-        (setf (aref out (+ (* y (1+ width)) x))
-              (max (if (< x width) (aref alpha (+ (* y width) x)) 0) (if (> x 0) (aref alpha (+ (* y width) x -1)) 0)))))))
+      (dotimes (x wide)
+        (setf (aref out (+ (* y wide) x))
+              (max (if (< x width) (aref alpha (+ (* y width) x)) 0) (if (>= x shift) (aref alpha (+ (* y width) (- x shift))) 0)))))))
 
-(defun tt-make-glyph (face code em bold? italic?)
-  "The glyph of CODE in FACE at EM pixels to the em, made BOLD? and ITALIC? the synthetic way."
-  (let* ((glyph (tt-glyph-index face code)) (scale (/ em (float (tt-face/units face)))) (slant (if italic? 0.21 0)))
-    (flet ((transform (x y) (values (* scale (+ x (* slant y))) (- (* scale y)))))
-      (let* ((polygons (remove nil (mapcar (lambda (c) (tt-flatten c #'transform)) (tt-contours face glyph))))
+(defun w-subpixel-filter (cover width height)
+  "ClearType's coverages from COVER, WIDTH * 3 by HEIGHT coverages of the pixels' thirds: each third filtered with
+its neighbours (1 2 3 2 1, over 9), so a pixel has three, its red, green and blue stripes left to right."
+  (let* ((wide (* 3 width)) (out (make-array (* wide height) :element-type '(unsigned-byte 8) :initial-element 0)))
+    (dotimes (y height out)
+      (dotimes (i wide)
+        (let ((sum 0))
+          (loop for d from -2 to 2 for weight in '(1 2 3 2 1)
+                do (let ((j (+ i d))) (when (< -1 j wide) (incf sum (* weight (aref cover (+ (* y wide) j)))))))
+          (setf (aref out (+ (* y wide) i)) (min 255 (round sum 9))))))))
+
+(defun w-threshold (cover)
+  "COVER with each coverage full or none: text that is not antialiased."
+  (let ((out (make-array (length cover) :element-type '(unsigned-byte 8) :initial-element 0)))
+    (dotimes (k (length cover) out) (when (>= (aref cover k) 128) (setf (aref out k) 255)))))
+
+(defun tt-make-glyph (face code em bold? italic? &optional (mode :gray))
+  "The glyph of CODE in FACE at EM pixels to the em, hinted (TT-HINT), made BOLD? and ITALIC? the synthetic way, its
+coverage as MODE says: :GRAY (antialiased), :MONO (each pixel on or off) or :SUBPIXEL (ClearType)."
+  (let* ((glyph (tt-glyph-index face code)) (scale (/ em (float (tt-face/units face)))) (slant (if italic? 0.21 0))
+         (contours (tt-contours face glyph)) (hint (tt-hint face contours scale))
+         (factor (if (eq mode :subpixel) 3 1)))
+    (flet ((transform (x y) (let ((up (funcall hint y))) (values (* factor (+ (* scale x) (* slant up))) (- up)))))
+      (let* ((polygons (remove nil (mapcar (lambda (c) (tt-flatten c #'transform)) contours)))
              (advance (+ (round (* scale (tt-advance face glyph))) (if bold? 1 0))))
         (if (null polygons)
             (make-w-glyph 0 0 0 0 advance nil)
             (let* ((all (apply #'append polygons))
-                   (left (floor (reduce #'min all :key #'car))) (top (floor (reduce #'min all :key #'cdr)))
-                   (width (max 1 (- (ceiling (reduce #'max all :key #'car)) left)))
+                   (spread (if (= factor 3) 1 0))
+                   (left (- (floor (reduce #'min all :key #'car) factor) spread))
+                   (top (floor (reduce #'min all :key #'cdr)))
+                   (width (+ (max 1 (- (ceiling (reduce #'max all :key #'car) factor) left)) spread))
                    (height (max 1 (- (ceiling (reduce #'max all :key #'cdr)) top)))
-                   (alpha (tt-rasterize (mapcar (lambda (polygon) (mapcar (lambda (p) (cons (- (car p) left) (- (cdr p) top))) polygon))
+                   (cover (tt-rasterize (mapcar (lambda (polygon)
+                                                  (mapcar (lambda (p) (cons (- (car p) (* factor left)) (- (cdr p) top))) polygon))
                                                 polygons)
-                                        width height)))
-              (if bold?
-                  (make-w-glyph left top (1+ width) height advance (w-embolden alpha width height))
-                  (make-w-glyph left top width height advance alpha))))))))
+                                        (* factor width) height))
+                   (cover (if bold? (w-embolden cover (* factor width) height factor) cover))
+                   (width (if bold? (1+ width) width)))
+              (case mode
+                (:subpixel (make-w-glyph left top width height advance (w-subpixel-filter cover width height) 3))
+                (:mono (make-w-glyph left top width height advance (w-threshold cover)))
+                (t (make-w-glyph left top width height advance cover)))))))))
 
 (defun w-bitmap-glyph (code cell-width cell-height ascent bold? italic?)
   "The kernel font's glyph of CODE drawn CELL-WIDTH by CELL-HEIGHT (nearest pixels), BOLD? (each column struck
@@ -336,6 +678,85 @@ again to its right) and ITALIC? (rows above the baseline moved right, a pixel ev
                 (setf (aref alpha at) 255)
                 (when bold? (setf (aref alpha (1+ at)) 255))))))))
     (make-w-glyph 0 (- ascent) width cell-height cell-width alpha)))
+
+;;; ---- bitmap fonts (D161): .fon files
+
+(defstruct (w-strike (:conc-name w-strike/)
+                     (:constructor make-w-strike (height ascent leading average widest first last default widths offsets fixed?))
+                     (:copier nil))
+  "One size of a bitmap font: its cell HEIGHT, ASCENT and internal LEADING, AVERAGE and WIDEST character widths, the
+FIRST and LAST characters and the DEFAULT one (an index from FIRST), each character's width and where its bitmap is
+in the file (vectors by index from FIRST; a bitmap is byte columns of HEIGHT rows, bit 7 leftmost), and whether
+every character is as wide (FIXED?)."
+  (height 16 :read-only t) (ascent 12 :read-only t) (leading 0 :read-only t) (average 8 :read-only t)
+  (widest 8 :read-only t) (first 32 :read-only t) (last 126 :read-only t) (default 0 :read-only t)
+  (widths #() :read-only t) (offsets #() :read-only t) (fixed? t :read-only t))
+
+(defun fon-read-face (key data)
+  "The TT-FACE (of kind :BITMAP) of the bitmap font file KEY whose bytes are DATA: the raster FONT resources
+(versions 2 and 3) of its NE module of the first one's face and style, each size a W-STRIKE; NIL when it is not one
+DJOS reads."
+  (ignore-errors
+   (when (and (> (length data) #x40) (= (aref data 0) #x4D) (= (aref data 1) #x5A))
+     (let ((ne (little-endian-u32 data #x3C)))
+       (when (and (= (aref data ne) #x4E) (= (aref data (1+ ne)) #x45))
+         (let* ((table (+ ne (u16 data (+ ne #x24)))) (shift (u16 data table)) (fonts '()))
+           (do ((at (+ table 2))) ((zerop (u16 data at)))
+             (let ((type (u16 data at)) (count (u16 data (+ at 2))))
+               (when (= type #x8008)
+                 (dotimes (k count) (push (ash (u16 data (+ at 8 (* 12 k))) shift) fonts)))
+               (incf at (+ 8 (* 12 count)))))
+           (let ((face (make-tt-face key data)) (strikes '()))
+             (dolist (f (reverse fonts))
+               (let ((version (u16 data f)))
+                 (when (and (member version '(#x200 #x300)) (not (logtest (u16 data (+ f 66)) 1)))
+                   (let* ((name (let ((at (+ f (little-endian-u32 data (+ f 105)))))
+                                  (coerce (loop for k from at while (/= (aref data k) 0) collect (code-char (aref data k))) 'string)))
+                          (weight (u16 data (+ f 83))) (italic (/= (aref data (+ f 80)) 0))
+                          (first (aref data (+ f 95))) (last (aref data (+ f 96)))
+                          (count (1+ (- last first)))
+                          (entry (if (= version #x200) 4 6)) (table (+ f (if (= version #x200) 118 148)))
+                          (widths (make-array count)) (offsets (make-array count)))
+                     (when (null strikes)
+                       (setf (tt-face/kind face) :bitmap (tt-face/family face) name (tt-face/weight face) weight
+                             (tt-face/italic face) italic))
+                     (when (and (string= name (tt-face/family face)) (= weight (tt-face/weight face)))
+                       (dotimes (k count)
+                         (let ((e (+ table (* entry k))))
+                           (setf (aref widths k) (u16 data e)
+                                 (aref offsets k) (+ f (if (= version #x200) (u16 data (+ e 2)) (little-endian-u32 data (+ e 2)))))))
+                       (push (make-w-strike (u16 data (+ f 88)) (u16 data (+ f 74)) (u16 data (+ f 76)) (u16 data (+ f 91))
+                                            (u16 data (+ f 93)) first last (min (aref data (+ f 97)) (1- count)) widths offsets
+                                            (/= (u16 data (+ f 86)) 0))
+                             strikes))))))
+             (when strikes
+               (setf (tt-face/strikes face) (sort strikes #'< :key #'w-strike/height))
+               face))))))))
+
+(defun w-strike-glyph (data strike code scale bold? italic?)
+  "The glyph of CODE (the default character when the font has none) of the bitmap font STRIKE, whose file's bytes
+are DATA, each pixel SCALE by SCALE, BOLD? (struck again a pixel to the right) and ITALIC? (rows above the baseline
+moved right, a pixel every four rows)."
+  (let* ((k (if (<= (w-strike/first strike) code (w-strike/last strike)) (- code (w-strike/first strike)) (w-strike/default strike)))
+         (w (aref (w-strike/widths strike) k)) (h (w-strike/height strike)) (at (aref (w-strike/offsets strike) k))
+         (ascent (* scale (w-strike/ascent strike)))
+         (slant (if italic? (ceiling ascent 4) 0))
+         (width (+ (* w scale) slant (if bold? 1 0))) (height (* h scale))
+         (alpha (make-array (* width height) :element-type '(unsigned-byte 8) :initial-element 0)))
+    (dotimes (row h)
+      (dotimes (column w)
+        (when (logbitp (- 7 (mod column 8)) (aref data (+ at (* (floor column 8) h) row)))
+          (dotimes (dy scale)
+            (let* ((y (+ (* row scale) dy)) (shift (if italic? (max 0 (floor (- ascent y) 4)) 0)))
+              (dotimes (dx scale)
+                (let ((i (+ (* y width) (* column scale) dx shift)))
+                  (setf (aref alpha i) 255)
+                  (when bold? (setf (aref alpha (1+ i)) 255)))))))))
+    (make-w-glyph 0 (- ascent) width height (+ (* w scale) (if bold? 1 0)) alpha)))
+
+(defun w-read-font-file (key data)
+  "The TT-FACE of the font file KEY whose bytes are DATA (TrueType, OpenType or a bitmap font), or NIL."
+  (or (tt-read-face key data) (fon-read-face key data)))
 
 ;;; ---- the faces a program has
 
@@ -364,17 +785,17 @@ are there.")
         (if known?
             face
             (setf (gethash key *w-font-faces*)
-                  (let ((data (w-file-octets key))) (and data (tt-read-face key data)))))))))
+                  (let ((data (w-file-octets key))) (and data (w-read-font-file key data)))))))))
 
 (defun w-font-faces ()
-  "The faces the current program has: the TrueType files of its C:\\Windows\\Fonts and those AddFontResourceEx
-added."
+  "The faces the current program has: the font files (.ttf, .otf, .fon) of its C:\\Windows\\Fonts and those
+AddFontResourceEx added."
   (let ((directory (multiple-value-bind (key directory?) (w-find-path "C:\\Windows\\Fonts") (and directory? key))))
     (remove nil (mapcar #'w-font-face-at
                         (append (and directory
                                      (mapcar (lambda (name) (concatenate 'string directory "/" name))
                                              (remove-if-not (lambda (name) (let ((n (length name)))
-                                                                             (and (> n 4) (string-equal ".ttf" name :start2 (- n 4)))))
+                                                                             (and (> n 4) (member (subseq name (- n 4)) '(".ttf" ".otf" ".fon") :test #'string-equal))))
                                                             (w-directory-names directory))))
                                 *w-font-files*)))))
 
@@ -397,15 +818,19 @@ made the synthetic way; NIL when there is none."
 ;;; ---- fonts
 
 (defstruct (w-font (:conc-name w-font/) (:predicate w-font?)
-                   (:constructor make-w-font (name height width weight italic underline strikeout)) (:copier nil))
+                   (:constructor make-w-font (name height width weight italic underline strikeout &optional (quality 0)))
+                   (:copier nil))
   "A font as a program asked for it: a LOGFONT's face NAME, HEIGHT (negative: the em's; 0: the default), WIDTH (0:
-the face's), WEIGHT, ITALIC, UNDERLINE and STRIKEOUT; and, once found for its program, what draws it (W-FONT-FORM)."
+the face's), WEIGHT, ITALIC, UNDERLINE, STRIKEOUT and QUALITY; and, once found for its program, what draws it
+(W-FONT-FORM)."
   (name "" :read-only t) (height 0 :read-only t) (width 0 :read-only t) (weight 400 :read-only t)
   (italic nil :read-only t) (underline nil :read-only t) (strikeout nil :read-only t)
-  (form nil))
+  (form nil)
+  (quality 0 :read-only t))                                             ; the LOGFONT's lfQuality (D161)
 
 (defstruct (w-font-form (:conc-name w-font-form/) (:constructor make-w-font-form (face em ascent descent average widest
-                                                                                bold? italic? cell-width))
+                                                                                bold? italic? cell-width
+                                                                                &optional (mode :gray) strike (scale 1)))
                         (:copier nil))
   "How a font is drawn: a TrueType FACE at EM pixels, or the kernel font (FACE NIL) in cells CELL-WIDTH wide; its
 ASCENT and DESCENT in pixels, AVERAGE and WIDEST character widths, synthetic BOLD? and ITALIC?, and its glyphs by
@@ -413,7 +838,9 @@ character code."
   (face nil :read-only t) (em 16 :read-only t) (ascent 12 :read-only t) (descent 4 :read-only t)
   (average 8 :read-only t) (widest 8 :read-only t) (bold? nil :read-only t) (italic? nil :read-only t)
   (cell-width 8 :read-only t)
-  (glyphs (make-hash-table) :read-only t))
+  (glyphs (make-hash-table) :read-only t)
+  ;; D161: how outlines are covered (TT-MAKE-GLYPH's mode), and a bitmap font's W-STRIKE and how much it is scaled
+  (mode :gray :read-only t) (strike nil :read-only t) (scale 1 :read-only t))
 
 (defvar *w-system-font* (make-w-font "System" 16 8 400 nil nil nil)
   "The stock fonts', the kernel's 8 by 16 font.")
@@ -422,36 +849,60 @@ character code."
   "The W-FONT selected into DC."
   (let ((font (w-object (w-dc/font dc)))) (if (w-font? font) font *w-system-font*)))
 
+(defun w-font-mode (font)
+  "How FONT's outlines are covered, by its quality: NONANTIALIASED_QUALITY (3) :MONO, CLEARTYPE_QUALITY (5) and
+CLEARTYPE_NATURAL_QUALITY (6) :SUBPIXEL, any other :GRAY."
+  (case (w-font/quality font) (3 :mono) ((5 6) :subpixel) (t :gray)))
+
+(defun w-strike-form (face height bold? italic?)
+  "How the bitmap font FACE is drawn for a font of HEIGHT (positive: the cell's; negative: the em's; 0: 16): the
+largest size not taller, else the smallest, scaled by the whole number that fits."
+  (let* ((want (if (zerop height) 16 (abs height)))
+         (measure (lambda (s) (if (minusp height) (- (w-strike/height s) (w-strike/leading s)) (w-strike/height s))))
+         (strikes (tt-face/strikes face))
+         (fitting (remove-if (lambda (s) (> (funcall measure s) want)) strikes))
+         (strike (if fitting (car (last fitting)) (first strikes)))
+         (scale (max 1 (floor want (max 1 (funcall measure strike))))))
+    (make-w-font-form face (* scale (- (w-strike/height strike) (w-strike/leading strike))) (* scale (w-strike/ascent strike))
+                      (* scale (- (w-strike/height strike) (w-strike/ascent strike))) (* scale (w-strike/average strike))
+                      (* scale (w-strike/widest strike)) bold? italic? (* scale (w-strike/average strike)) :mono strike scale)))
+
 (defun w-font-form-of (font)
   "How FONT is drawn, worked out once."
   (or (w-font/form font)
       (setf (w-font/form font)
             (let ((height (w-font/height font)) (weight (w-font/weight font)) (italic? (w-font/italic font)))
               (multiple-value-bind (face bold? slant?) (w-find-face (w-font/name font) weight italic?)
-                (if face
-                    (let* ((units (tt-face/units face))
-                           (em (max 1 (cond ((< height 0) (- height))
-                                            (t (round (* (if (zerop height) 16 height) units)
-                                                      (+ (tt-face/ascent face) (tt-face/descent face)))))))
-                           (scale (/ em units)))
-                      (make-w-font-form face em (round (* scale (tt-face/ascent face))) (round (* scale (tt-face/descent face)))
-                                        (max 1 (round (* scale (tt-face/average face)))) (max 1 (round (* scale (tt-face/widest face))))
-                                        bold? slant? 0))
-                    (let* ((cell (max 1 (if (zerop height) 16 (abs height))))
-                           (cell-width (if (plusp (w-font/width font)) (w-font/width font) (max 1 (round (* 8 cell) 16))))
-                           (ascent (round (* 12 cell) 16)))
-                      (make-w-font-form nil cell ascent (- cell ascent) cell-width cell-width (>= weight 600) italic? cell-width))))))))
+                (cond ((and face (eq (tt-face/kind face) :bitmap)) (w-strike-form face height bold? slant?))
+                      (face
+                       (let* ((units (tt-face/units face))
+                              (em (max 1 (cond ((< height 0) (- height))
+                                               (t (round (* (if (zerop height) 16 height) units)
+                                                         (+ (tt-face/ascent face) (tt-face/descent face)))))))
+                              (scale (/ em units)))
+                         (make-w-font-form face em (round (* scale (tt-face/ascent face))) (round (* scale (tt-face/descent face)))
+                                           (max 1 (round (* scale (tt-face/average face)))) (max 1 (round (* scale (tt-face/widest face))))
+                                           bold? slant? 0 (w-font-mode font))))
+                      (t
+                       (let* ((cell (max 1 (if (zerop height) 16 (abs height))))
+                              (cell-width (if (plusp (w-font/width font)) (w-font/width font) (max 1 (round (* 8 cell) 16))))
+                              (ascent (round (* 12 cell) 16)))
+                         (make-w-font-form nil cell ascent (- cell ascent) cell-width cell-width (>= weight 600) italic? cell-width)))))))))
 
 (defun w-glyph-of (form code)
   "The glyph of the character CODE in the font drawn as FORM."
   (or (gethash code (w-font-form/glyphs form))
       (setf (gethash code (w-font-form/glyphs form))
             (let ((face (w-font-form/face form)))
-              (if face
-                  (call-with-mutex *w-font-lock*
-                    (lambda () (tt-make-glyph face code (w-font-form/em form) (w-font-form/bold? form) (w-font-form/italic? form))))
-                  (w-bitmap-glyph code (w-font-form/cell-width form) (+ (w-font-form/ascent form) (w-font-form/descent form))
-                                  (w-font-form/ascent form) (w-font-form/bold? form) (w-font-form/italic? form)))))))
+              (cond ((null face)
+                     (w-bitmap-glyph code (w-font-form/cell-width form) (+ (w-font-form/ascent form) (w-font-form/descent form))
+                                     (w-font-form/ascent form) (w-font-form/bold? form) (w-font-form/italic? form)))
+                    ((w-font-form/strike form)
+                     (w-strike-glyph (tt-face/data face) (w-font-form/strike form) code (w-font-form/scale form)
+                                     (w-font-form/bold? form) (w-font-form/italic? form)))
+                    (t (call-with-mutex *w-font-lock*
+                         (lambda () (tt-make-glyph face code (w-font-form/em form) (w-font-form/bold? form) (w-font-form/italic? form)
+                                                   (w-font-form/mode form))))))))))
 
 (defun w-text-width (form string)
   "STRING's width in pixels in the font drawn as FORM: its glyphs' advances."
@@ -471,7 +922,7 @@ list); the pen's end."
       (let ((glyph (w-glyph-of form (char-code (char string k)))))
         (when (w-glyph/alpha glyph)
           (w-dc-blend dc (+ pen (w-glyph/left glyph)) (+ baseline (w-glyph/top glyph)) (w-glyph/width glyph) (w-glyph/height glyph)
-                      nil (w-octet-vector (w-glyph/alpha glyph)) color))
+                      nil (w-octet-vector (w-glyph/alpha glyph)) color (w-glyph/channels glyph)))
         (incf pen (if advances (or (nth k advances) 0) (w-glyph/advance glyph)))))))
 
 (defun w-dc-draw-text (dc x y string &key advances opaque-rect clip-rect)
@@ -509,15 +960,15 @@ OPAQUE-RECT); only inside CLIP-RECT when there is one; underline and strikeout l
       (setf (w-dc/position dc) (cons (case (logand align 6) (2 (- x width)) (6 x) (t (+ x width))) y)))
     width))
 
-(defun w-make-font (name height width weight italic underline strikeout)
+(defun w-make-font (name height width weight italic underline strikeout &optional (quality 0))
   "A new font's handle."
-  (w-new-handle (make-w-font name height width weight italic underline strikeout)))
+  (w-new-handle (make-w-font name height width weight italic underline strikeout quality)))
 
 (defun w-logfont (address wide?)
-  "The font a LOGFONT at ADDRESS asks for: (name height width weight italic underline strikeout)."
+  "The font a LOGFONT at ADDRESS asks for: (name height width weight italic underline strikeout quality)."
   (let ((b (w-read address 28)))
     (list (w-text-at (+ address 28) wide?) (w-s32 (little-endian-u32 b 0)) (w-s32 (little-endian-u32 b 4))
-          (little-endian-u32 b 16) (/= (aref b 20) 0) (/= (aref b 21) 0) (/= (aref b 22) 0))))
+          (little-endian-u32 b 16) (/= (aref b 20) 0) (/= (aref b 21) 0) (/= (aref b 22) 0) (aref b 26))))
 
 (defun w-put-logfont (address font wide?)
   "Write FONT as a LOGFONT at ADDRESS."
@@ -528,19 +979,21 @@ OPAQUE-RECT); only inside CLIP-RECT when there is one; underline and strikeout l
   (w-put-u8 (+ address 20) (if (w-font/italic font) 1 0))
   (w-put-u8 (+ address 21) (if (w-font/underline font) 1 0))
   (w-put-u8 (+ address 22) (if (w-font/strikeout font) 1 0))
+  (w-put-u8 (+ address 26) (w-font/quality font))
   (w-control-text-out (w-font/name font) (+ address 28) 32 wide?))
 
 (define-win32-both w-create-font ("gdi32.dll" ("CreateFontA") ("CreateFontW"))
-    ((height :int) (width :int) nil nil (weight :int) (italic :uint) (underline :uint) (strikeout :uint) nil nil nil nil nil face)
-  "A font of the face FACE (a name; 0: the system's), HEIGHT (negative: the em's), WIDTH, WEIGHT, and ITALIC,
-UNDERLINE and STRIKEOUT when not 0."
+    ((height :int) (width :int) nil nil (weight :int) (italic :uint) (underline :uint) (strikeout :uint) nil nil nil
+     (quality :uint) nil face)
+  "A font of the face FACE (a name; 0: the system's), HEIGHT (negative: the em's), WIDTH, WEIGHT, QUALITY, and
+ITALIC, UNDERLINE and STRIKEOUT when not 0."
   (w-make-font (if (= face 0) "" (w-text-at face wide?)) height width (if (zerop weight) 400 weight)
-               (/= italic 0) (/= underline 0) (/= strikeout 0)))
+               (/= italic 0) (/= underline 0) (/= strikeout 0) (logand quality 255)))
 
 (define-win32-both w-create-font-indirect ("gdi32.dll" ("CreateFontIndirectA") ("CreateFontIndirectW")) (logfont)
   "A font from a LOGFONT."
-  (destructuring-bind (name height width weight italic underline strikeout) (w-logfont logfont wide?)
-    (w-make-font name height width (if (zerop weight) 400 weight) italic underline strikeout)))
+  (destructuring-bind (name height width weight italic underline strikeout quality) (w-logfont logfont wide?)
+    (w-make-font name height width (if (zerop weight) 400 weight) italic underline strikeout quality)))
 
 (define-win32-both w-get-text-metrics ("gdi32.dll" ("GetTextMetricsA") ("GetTextMetricsW")) (dc metrics)
   "The TEXTMETRIC of DC's font."
@@ -566,7 +1019,9 @@ UNDERLINE and STRIKEOUT when not 0."
               (w-put-u8 (+ flags 1) (if (w-font/underline font) 1 0))
               (w-put-u8 (+ flags 2) (if (w-font/strikeout font) 1 0))
               ;; TMPF_FIXED_PITCH set means variable; TMPF_VECTOR and TMPF_TRUETYPE for outlines
-              (w-put-u8 (+ flags 3) (if (w-font-form/face form) (logior 1 2 4) 0))))
+              (w-put-u8 (+ flags 3) (cond ((w-font-form/strike form) (if (w-strike/fixed? (w-font-form/strike form)) 0 1))
+                                          ((w-font-form/face form) (logior 1 2 4))
+                                          (t 0)))))
           1))))
 
 (define-win32-both w-get-text-face ("gdi32.dll" ("GetTextFaceA") ("GetTextFaceW")) (dc (size :int) buffer)
@@ -617,6 +1072,37 @@ UNDERLINE and STRIKEOUT when not 0."
   (let* ((key (w-find-file (w-text-at path wide?))) (face (and key (w-font-face-at key))))
     (cond ((null face) 0)
           (t (call-with-mutex *w-font-lock* (lambda () (pushnew key *w-font-files* :test #'string=))) 1))))
+
+(define-win32-both w-remove-font-resource ("gdi32.dll" ("RemoveFontResourceA" "RemoveFontResourceExA")
+                                                      ("RemoveFontResourceW" "RemoveFontResourceExW"))
+    (path)
+  "Take back the font file at the Windows path PATH that AddFontResource added; 1, or 0 when it had not (D161).
+Fonts already made with it keep drawing."
+  (let ((key (w-find-file (w-text-at path wide?))))
+    (call-with-mutex *w-font-lock*
+      (lambda ()
+        (if (and key (member key *w-font-files* :test #'string=))
+            (progn (setf *w-font-files* (remove key *w-font-files* :test #'string=)) 1)
+            0)))))
+
+(define-win32-both w-get-kerning-pairs ("gdi32.dll" ("GetKerningPairsA") ("GetKerningPairsW")) (dc (count :uint) pairs)
+  "The kerning pairs of DC's font (its kern table's, GDI reads no other) as COUNT KERNINGPAIRs at PAIRS (first and
+second characters, the amount in pixels at the font's size): how many were written, or, when PAIRS is 0, how many
+there are (D161)."
+  (let* ((target (w-dc-of dc)) (form (and target (w-font-form-of (w-font-of target))))
+         (face (and form (null (w-font-form/strike form)) (w-font-form/face form)))
+         (all (and face (call-with-mutex *w-font-lock* (lambda () (tt-kerning-pairs face)))))
+         (all (if (listp all) all '())))
+    (if (= pairs 0)
+        (length all)
+        (let ((n 0))
+          (dolist (pair all n)
+            (when (>= n count) (return n))
+            (destructuring-bind (first second amount) pair
+              (let ((at (+ pairs (* 8 n))))
+                (w-put-u16 at first) (w-put-u16 (+ at 2) second)
+                (w-put-u32 (+ at 4) (ldb (byte 32 0) (round (* amount (w-font-form/em form)) (tt-face/units face))))))
+            (incf n))))))
 
 ;;; ---- text
 

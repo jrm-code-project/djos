@@ -5,6 +5,38 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Hinting, kerning, CFF and bitmap fonts, ClearType; list view groups, tiles and work areas; dragging; cursors from
+  resources; tooltip links and SysLink (D161, 2026-12-21).
+  - CLC-QEMU `win32-fonts`: `fonts.exe` (`clc-tests/win32/fonts.cpp`) adds its fonts itself, draws, reads its
+    pixels back with GetPixel and prints what it found. Every line is the one Windows 11 printed:
+    - `CFF 1 Inconsolata 100 40 33 20`, `CFF-INK 1 1 1`: Raph Levien's Inconsolata.otf, pinned in
+      `*inconsolata-cff*`.
+    - `REMOVED 1`, `TT 1 22 15 8`.
+    - `HINT 0 1`: the H's crossbar on whole rows, its columns not.
+    - `GRAY 1 0`, `CLEARTYPE 1`, `MONO 1 0`.
+    - `KERN 1 Inconsolata Kern 3 3 AV-5 To-4 VA-5`: a renamed copy with a kern table, `kerned-font-octets`.
+    - `FON 1 DJOS Console 16 12 8 0 40 34 0` and `FON32 32 80 136 0`: an NE .fon made from the console font,
+      `console-fon-octets`.
+    - `FONTS-EXIT`, `FONTS-END 0 0`.
+    17/17 checks.
+  - CLC-QEMU `win32-explorer`: `explorer.exe` (`clc-tests/win32/explorer.cpp`, `explorer.rc`, `explorer.cur`) and
+    `programs/win32-explorer-test.lisp`.
+    - Start-up lines as Windows 11 printed them: `CURSOR 1 1 0 16 16 1`, `GROUPVIEW 1 0 1 1`,
+      `GROUPS 2 1 1 1` (Apple, Pear, then Hammer, Saw, a row apart), `GROUP Tools`, `TILE 1 1 1 4 196 48`,
+      `WORKAREAS 2 220 420`, `TIP 1`, `LINK 1 two 1`.
+    - Then the script:
+      - `OVER 1`: WM_SETCURSOR gave the class's cursor.
+      - `EXPLORER-POINTER (255 0 255) (0 0 0)`: the pointer drawn from it, at its hotspot and 4 pixels out.
+      - Apple dragged onto Tool shed: `BEGINDRAG 0 1`; `EXPLORER-DRAG T T` (the drag image, and the drop
+        highlight in navy); `DROP Apple Tool shed`; `EXPLORER-DROPPED T`.
+      - `TV BEGINDRAG Fruit bin`.
+      - `EXPLORER-TIP "Read the manual first"`, then `TIP LINK` and `EXPLORER-TIP-GONE T`.
+      - `SYSLINK 1 - two`.
+      - The close box: `EXPLORER-EXIT`, `EXPLORER-END 0 0 0 0`.
+    26/26 checks.
+  - The same day: `win32-views` 39/39, `win32-common-controls` 38/38, `win32-dialogs` 38/38, `win32-family`
+    24/24, `win32-child-windows` 30/30, `win32-controls` 14/14, `win32-drawing` 15/15, `winemine-program` 21/21,
+    `win32-library` 23/23, `ps2-mouse-winemine` 13/13, `graphics-bochs` 25/25.
 - Image lists, the list view's views, label editing, virtual and owner-drawn lists, custom drawing, tree lines,
   tooltip delays and balloons, and GDI's pens, arcs and TrueType text (D160, 2026-12-21).
   - CLC-QEMU `win32-drawing`: `drawing.exe` (`clc-tests/win32/drawing.cpp`) adds Inconsolata 2.012 for itself,
