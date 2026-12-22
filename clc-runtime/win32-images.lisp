@@ -1249,12 +1249,18 @@ W-DROP-TARGET-CALL), which may ask for DATA's formats meanwhile."
           (w-show-gui-cursor gui old-cursor))))))
 
 (defun w-release-medium (medium)
-  "Free the STGMEDIUM at MEDIUM: its pUnkForRelease's Release when it has one, else its HGLOBAL (TYMED_HGLOBAL) or
-its stream's Release (TYMED_ISTREAM, D164)."
+  "Free the STGMEDIUM at MEDIUM as ReleaseStgMedium does: a stream's or storage's Release in any case (TYMED_ISTREAM,
+D164; TYMED_ISTORAGE, D165), and then its pUnkForRelease's Release when it has one, else its HGLOBAL (TYMED_HGLOBAL),
+its bitmap (TYMED_GDI) or its file, deleted, and its name (TYMED_FILE)."
   (let ((tymed (w-u32 medium)) (handle (w-u64 (+ medium 8))) (owner (w-u64 (+ medium 16))))
+    (when (and (member tymed '(4 8)) (/= handle 0)) (w-com-call handle 2))
     (cond ((/= owner 0) (w-com-call owner 2))
-          ((and (= tymed 1) (/= handle 0)) (remhash handle (win32/global-sizes *w*)) (w-free handle))
-          ((and (= tymed 4) (/= handle 0)) (w-com-call handle 2)))))
+          ((zerop handle))
+          ((= tymed 1) (remhash handle (win32/global-sizes *w*)) (w-free handle))
+          ((= tymed 16) (when (w-bitmap? (w-object handle)) (remhash handle (w-gui/handles (current-w-gui)))))
+          ((= tymed 2) (let ((name (w-wstring handle)))
+                         (when (w-find-file name) (w-delete name))
+                         (w-free handle))))))
 
 (define-win32 w-release-stg-medium ("ole32.dll" :callback "ReleaseStgMedium") (medium)
   "Free the STGMEDIUM at MEDIUM (W-RELEASE-MEDIUM)."
@@ -1273,10 +1279,11 @@ AddClipboardFormatListener named; and the copies GetClipboardData made, (process
 D164: a format set for delayed rendering has the DATA :DELAYED until its owner renders it; the first window of the
 clipboard viewer chain (VIEWER, 0 for none); while the owner renders a format for another program (WM_RENDERFORMAT),
 RENDERING, (gui . format), which lets the owner put it without having the clipboard open; and the formats OLE got
-in a stream (STREAMS), which its IDataObject offers as TYMED_ISTREAM too."
+in a stream (STREAMS), which its IDataObject offers as TYMED_ISTREAM too.  D165: the formats OLE's object offers in
+media it is asked for anew each time (LIVE, (format . tymeds), TYMED_FILE's), while it is on the clipboard."
   (formats '()) (owner 0) (process nil) (window 0) (given '()) (sequence 1) (changed nil)
   (data-object nil) (listeners '()) (copies '())
-  (viewer 0) (rendering nil) (streams '()))
+  (viewer 0) (rendering nil) (streams '()) (live '()))
 
 (defvar *w-clipboard* (make-w-clipboard) "The clipboard of every Win32 program (D163).")
 (defvar *w-clipboard-lock* (make-mutex :name "win32 clipboard") "Guards *W-CLIPBOARD* and *W-ATOMS*.")
@@ -1388,6 +1395,7 @@ clipboard changed), or a new handle of a CF_BITMAP's bitmap; 0 when it has none.
   (let ((data (w-clipboard-data format)))
     (cond ((or (null data) (eq data :delayed)) 0)
           ((w-bitmap? data) (w-new-handle data))
+          ((not (vectorp data)) 0)                                                  ; D165: a storage OLE took
           (t (let* ((clipboard *w-clipboard*) (sequence (w-clipboard/sequence clipboard))
                     (old (find-if (lambda (c) (and (eq (first c) *w-process*) (= (second c) format))) (w-clipboard/copies clipboard))))
                (if (and old (= (third old) sequence))
@@ -1465,12 +1473,22 @@ whichever program (D164).  Before emptying the clipboard, not holding its lock."
       (lambda ()
         (setf (w-clipboard/formats *w-clipboard*) (remove :delayed (w-clipboard/formats *w-clipboard*) :key #'cdr))))))
 
+(defun w-process-gui (process)
+  "The GUI state of the Win32 PROCESS, or NIL (D165)."
+  (let ((w (and process (process/win32 process)))) (and w (win32/gui w))))
+
 (defun w-clipboard-release-object ()
-  "Let go of the IDataObject OleSetClipboard put on the clipboard (Release, when it is the current program's)."
+  "Let go of the IDataObject OleSetClipboard put on the clipboard (Release: now when it is the current program's,
+else queued in its own, D165) and of the formats only it gives (LIVE)."
   (let ((object (w-clipboard/data-object *w-clipboard*)))
-    (setf (w-clipboard/data-object *w-clipboard*) nil)
-    (when (and object (eq (car object) *w-process*))
-      (w-com-call (cdr object) 2))))
+    (setf (w-clipboard/data-object *w-clipboard*) nil (w-clipboard/live *w-clipboard*) '())
+    (when object
+      (destructuring-bind (process . data) object
+        (if (eq process *w-process*)
+            (w-com-call data 2)
+            (let ((gui (w-process-gui process)))
+              (when (and gui (not (w-gui-ended? gui)))
+                (w-ask gui (lambda () (w-com-call data 2)) :wait? nil))))))))
 
 (define-win32 w-open-clipboard ("user32.dll" "OpenClipboard") (hwnd)
   "Open the clipboard for the program (its window HWND, which EmptyClipboard makes the owner): 1, or 0 with
@@ -1644,8 +1662,10 @@ first, from a function that may call the program, D164); whether it could (no ot
     (lambda ()
       (when (w-clipboard-free?)
         (let ((clipboard *w-clipboard*))
+          (when (w-clipboard/data-object clipboard)
+            (if *w-invokes* (w-clipboard-release-object) (setf (w-clipboard/data-object clipboard) nil (w-clipboard/live clipboard) '())))
           (setf (w-clipboard/formats clipboard) (list (cons 13 (w-text-clipboard-octets text 13)))
-                (w-clipboard/owner clipboard) 0 (w-clipboard/data-object clipboard) nil (w-clipboard/streams clipboard) '())
+                (w-clipboard/owner clipboard) 0 (w-clipboard/streams clipboard) '())
           (w-clipboard-changed!)
           (setf (w-clipboard/changed clipboard) nil)
           (w-clipboard-notify)
@@ -1684,7 +1704,18 @@ object it stands for)."
      "DjosStreamNoLocks" "DjosStreamNoLocks" "DjosStreamStat" "DjosStreamClone")
     (:proxy-data-object "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosProxyGetData"
      "DjosComNotImplemented" "DjosProxyQueryGetData" "DjosComNotImplemented" "DjosComNotImplemented"
-     "DjosProxyEnumFormatEtc" "DjosDataObjectNoAdvise" "DjosDataObjectNoAdvise" "DjosDataObjectNoAdvise"))
+     "DjosProxyEnumFormatEtc" "DjosDataObjectNoAdvise" "DjosDataObjectNoAdvise" "DjosDataObjectNoAdvise")
+    ;; D165
+    (:storage "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosStorageCreateStream"
+     "DjosStorageOpenStream" "DjosStorageCreateStorage" "DjosStorageOpenStorage" "DjosStorageCopyTo"
+     "DjosStorageMoveElementTo" "DjosStreamCommit" "DjosStreamCommit" "DjosStorageEnumElements"
+     "DjosStorageDestroyElement" "DjosStorageRenameElement" "DjosStreamCommit" "DjosStorageSetClass"
+     "DjosStorageSetStateBits" "DjosStorageStat")
+    (:stat-enumerator "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosEnumStatNext"
+     "DjosEnumStatSkip" "DjosEnumStatReset" "DjosEnumStatClone")
+    (:lock-bytes "DjosComQueryInterface" "DjosComAddRef" "DjosComRelease" "DjosLockBytesReadAt"
+     "DjosLockBytesWriteAt" "DjosStreamCommit" "DjosLockBytesSetSize" "DjosStreamNoLocks" "DjosStreamNoLocks"
+     "DjosLockBytesStat"))
   "The methods of each vtable of DJOS's COM objects, by name of the system function each is, in vtable order.")
 
 (defparameter +w-com-interfaces+
@@ -1695,7 +1726,11 @@ object it stands for)."
     ;; D164: IStream and ISequentialStream; another program's IDataObject
     (:stream ("00000000-0000-0000-C000-000000000046" . 0) ("0000000C-0000-0000-C000-000000000046" . 0)
      ("0C733A30-2A1C-11CE-ADE5-00AA0044773D" . 0))
-    (:proxy-data-object ("00000000-0000-0000-C000-000000000046" . 0) ("0000010E-0000-0000-C000-000000000046" . 0)))
+    (:proxy-data-object ("00000000-0000-0000-C000-000000000046" . 0) ("0000010E-0000-0000-C000-000000000046" . 0))
+    ;; D165: IStorage, IEnumSTATSTG, ILockBytes
+    (:storage ("00000000-0000-0000-C000-000000000046" . 0) ("0000000B-0000-0000-C000-000000000046" . 0))
+    (:stat-enumerator ("00000000-0000-0000-C000-000000000046" . 0) ("0000000D-0000-0000-C000-000000000046" . 0))
+    (:lock-bytes ("00000000-0000-0000-C000-000000000046" . 0) ("0000000A-0000-0000-C000-000000000046" . 0)))
   "The interfaces each kind of DJOS COM object answers QueryInterface for: (IID . offset of its vtable pointer).")
 
 (defun w-guid (address)
@@ -1762,6 +1797,9 @@ it (a stream's HGLOBAL when it was to be freed with it; a proxy's object in its 
                                 (/= (w-stream-store/hglobal store) 0))
                        (remhash (w-stream-store/hglobal store) (win32/global-sizes *w*))
                        (w-free (w-stream-store/hglobal store)))))
+          (:lock-bytes (when (and (w-stream-store/delete? state) (/= (w-stream-store/hglobal state) 0))  ; D165
+                         (remhash (w-stream-store/hglobal state) (win32/global-sizes *w*))
+                         (w-free (w-stream-store/hglobal state))))
           (:proxy-data-object (destructuring-bind (gui . data) state
                                 (w-ask gui (lambda () (w-com-call data 2)) :wait? nil))))  ; Release, there
         0)))
@@ -1785,11 +1823,20 @@ HBITMAP for CF_BITMAP)."
   (w-put-u32 (+ address 24) (or tymed (if (= format 2) 16 1))))                   ; TYMED_GDI, TYMED_HGLOBAL
 
 (defun w-fill-medium (medium data tymeds)
-  "Fill the STGMEDIUM at MEDIUM with DATA (bytes, or a W-BITMAP), in one of the media TYMEDS allows: a new HGLOBAL
-(TYMED_HGLOBAL), a new stream of the bytes (TYMED_ISTREAM, D164) or an HBITMAP (TYMED_GDI), the program's to
+  "Fill the STGMEDIUM at MEDIUM with DATA (bytes, a W-BITMAP, or D165's W-FILE-MEDIUM or W-STORAGE-NODE), in one of
+the media TYMEDS allows: a new HGLOBAL (TYMED_HGLOBAL), a new stream of the bytes (TYMED_ISTREAM, D164), an HBITMAP
+(TYMED_GDI), the file's name (TYMED_FILE) or a new storage of a copy of the node (TYMED_ISTORAGE), the program's to
 release; S_OK, or DV_E_TYMED when it allows none of those DATA can be."
   (multiple-value-bind (tymed handle)
       (cond ((w-bitmap? data) (if (logtest tymeds 16) (values 16 (w-new-handle data)) (values nil 0)))
+            ((w-file-medium-p data)
+             (if (logtest tymeds 2)
+                 (let* ((octets (w-wide-octets (w-file-medium/name data))) (address (w-allocate (length octets))))
+                   (w-write address octets)
+                   (values 2 address))
+                 (values nil 0)))
+            ((w-storage-node-p data)
+             (if (logtest tymeds 8) (values 8 (w-com/address (w-storage-new (w-storage-copy data)))) (values nil 0)))
             ((logtest tymeds 1) (let ((address (w-allocate (length data))))
                                   (w-write address data)
                                   (setf (gethash address (win32/global-sizes *w*)) (length data))
@@ -1808,19 +1855,38 @@ release; S_OK, or DV_E_TYMED when it allows none of those DATA can be."
   "IDataObject::GetData of the clipboard's data object (OleGetClipboard): what the clipboard has of the FORMATETC's
 format (rendered by its owner first when it was delayed, D164), as a new HGLOBAL, stream (D164) or HBITMAP in a
 STGMEDIUM at MEDIUM that the program releases; DV_E_FORMATETC when it has none, DV_E_TYMED when the medium asked
-for is not one DJOS gives."
+for is not one DJOS gives.  D165: a storage or a bitmap OLE took too, and a format it could not take (a file's)
+asked of the object OleSetClipboard was given, in its own program, while it is on the clipboard."
   (declare (ignore this))
   (let ((format (logand (w-u32 formatetc) #xFFFF)) (tymed (w-u32 (+ formatetc 24))))
     (w-clipboard-render format)
-    (let ((data (call-with-w-clipboard (lambda () (w-clipboard-data format)))))
-      (if (or (null data) (eq data :delayed)) #x80040064 (w-fill-medium medium data tymed)))))
+    (let ((data (call-with-w-clipboard (lambda () (w-clipboard-data format))))
+          (source (call-with-w-clipboard
+                    (lambda () (and (assoc format (w-clipboard/live *w-clipboard*)) (w-clipboard/data-object *w-clipboard*))))))
+      (cond ((and data (not (eq data :delayed))) (w-fill-medium medium data tymed))
+            (source (w-clipboard-live-fetch source formatetc medium))
+            (t #x80040064)))))
+
+(defun w-clipboard-live-fetch (source formatetc medium)
+  "GetData of the FORMATETC at FORMATETC from SOURCE, (process . IDataObject), in that process (W-ASK), into the
+STGMEDIUM at MEDIUM here (D165); E_FAIL when that program is gone."
+  (destructuring-bind (process . data) source
+    (let ((gui (w-process-gui process)) (octets (w-read formatetc 32)) (tymeds (w-u32 (+ formatetc 24))))
+      (let ((answer (and gui (w-ask gui (lambda () (w-data-object-fetch data octets))))))
+        (if (not (consp answer))
+            #x80004005
+            (destructuring-bind (result tymed value) answer
+              (declare (ignore tymed))
+              (if (logbitp 31 result) result (w-fill-medium medium value tymeds))))))))
 
 (define-win32 w-data-object-query-get-data ("ole32.dll" "DjosDataObjectQueryGetData") (this formatetc)
   "IDataObject::QueryGetData of the clipboard's data object: S_OK when the clipboard has the format, else
 DV_E_FORMATETC."
   (declare (ignore this))
   (let ((format (logand (w-u32 formatetc) #xFFFF)))
-    (if (call-with-w-clipboard (lambda () (w-clipboard-data format))) 0 #x80040064)))
+    (if (call-with-w-clipboard (lambda () (or (w-clipboard-data format) (assoc format (w-clipboard/live *w-clipboard*)))))
+        0
+        #x80040064)))
 
 (define-win32 w-data-object-enum-format-etc ("ole32.dll" "DjosDataObjectEnumFormatEtc") (this (direction :uint) out)
   "IDataObject::EnumFormatEtc of the clipboard's data object: an IEnumFORMATETC of the formats it has now (DATADIR_GET
@@ -1830,9 +1896,16 @@ only)."
       #x80004001
       (let ((formats (call-with-w-clipboard
                        (lambda ()
-                         ;; those OLE got in a stream offered in one too (D164)
-                         (mapcar (lambda (f) (if (member f (w-clipboard/streams *w-clipboard*)) (cons f 5) f))
-                                 (w-clipboard-formats))))))
+                         ;; those OLE got in a stream offered in one too (D164); a storage or a bitmap as it is,
+                         ;; then the formats its object gives anew (D165)
+                         (append (mapcar (lambda (f)
+                                           (let ((data (w-clipboard-data f)))
+                                             (cond ((member f (w-clipboard/streams *w-clipboard*)) (cons f 5))
+                                                   ((w-storage-node-p data) (cons f 8))
+                                                   ((and (w-bitmap? data) (/= f 2)) (cons f 16))
+                                                   (t f))))
+                                         (w-clipboard-formats))
+                                 (copy-list (w-clipboard/live *w-clipboard*)))))))
         (w-put-u64 out (w-com/address (w-com-new :format-enumerator (cons formats formats))))
         0)))
 
@@ -1879,7 +1952,7 @@ OleIsCurrentClipboard until OleFlushClipboard or the clipboard changes; the clip
 (WM_DESTROYCLIPBOARD).  S_OK, CLIPBRD_E_CANT_OPEN, or the object's failure."
   (if (not (call-with-w-clipboard #'w-clipboard-free?))
       #x800401D0
-      (let ((formats '()) (streams '()) (cells (w-allocate 64 t)))
+      (let ((formats '()) (streams '()) (live '()) (cells (w-allocate 64 t)))
         ;; the formats and their bytes, asked of DATA before the clipboard is taken
         (unless (zerop data)
           (let ((result (w-com-call data 8 1 cells)))                              ; EnumFormatEtc(DATADIR_GET)
@@ -1889,17 +1962,18 @@ OleIsCurrentClipboard until OleFlushClipboard or the clipboard changes; the clip
                 (w-put-u32 cells 0)
                 (when (and (= (w-com-call enumerator 3 1 formatetc cells) 0) (= (w-u32 cells) 1)) ; Next
                   (let ((format (logand (w-u32 formatetc) #xFFFF)) (tymeds (w-u32 (+ formatetc 24))))
-                    ;; an HGLOBAL's, else a stream's (D164)
-                    (when (and (logtest tymeds 5) (not (assoc format formats)))
-                      (w-put-u32 (+ formatetc 24) (if (logtest tymeds 1) 1 4))
-                      (when (= (w-com-call data 3 formatetc medium) 0)               ; GetData
-                        (let ((handle (w-u64 (+ medium 8))))
-                          (when (/= handle 0)
-                            (case (w-u32 medium)
-                              (1 (push (cons format (w-global-octets handle)) formats))
-                              (4 (push (cons format (w-stream-octets handle)) formats)
-                                 (push format streams))))
-                          (w-release-medium medium)))))
+                    ;; an HGLOBAL's, else a stream's (D164), a storage's or a bitmap's (D165), taken now
+                    (unless (or (assoc format formats) (assoc format live))
+                      (if (logtest tymeds 29)
+                          (progn
+                            (w-put-u32 (+ formatetc 24) (find-if (lambda (m) (logtest tymeds m)) '(1 4 8 16)))
+                            (when (= (w-com-call data 3 formatetc medium) 0)          ; GetData
+                              (multiple-value-bind (tymed value) (w-medium-take medium)
+                                (when value
+                                  (push (cons format value) formats)
+                                  (when (= tymed 4) (push format streams))))))
+                          ;; D165: a file is made for each reader, by DATA while it is on the clipboard
+                          (push (cons format tymeds) live))))
                   (next)))
               (w-com-call enumerator 2))))                                         ; Release
         (w-free cells)
@@ -1912,7 +1986,7 @@ OleIsCurrentClipboard until OleFlushClipboard or the clipboard changes; the clip
                 (w-com-call data 1)                                                ; AddRef
                 (setf (w-clipboard/data-object clipboard) (cons *w-process* data)))
               (setf (w-clipboard/formats clipboard) (reverse formats) (w-clipboard/owner clipboard) 0
-                    (w-clipboard/streams clipboard) streams)
+                    (w-clipboard/streams clipboard) streams (w-clipboard/live clipboard) (reverse live))
               (w-clipboard-changed!)
               (setf (w-clipboard/changed clipboard) nil)
               (w-clipboard-notify))))
@@ -1949,8 +2023,9 @@ last of them when DELETE?; how many of them are OPEN."
   (bytes nil) (size 0) (hglobal 0) (delete? nil) (open 1))
 
 (defstruct (w-stream (:conc-name w-stream/) (:constructor make-w-stream (store)) (:copier nil))
-  "A DJOS IStream (D164): its STORE (W-STREAM-STORE) and its seek POSITION."
-  (store nil :read-only t) (position 0))
+  "A DJOS IStream (D164): its STORE (W-STREAM-STORE) and its seek POSITION; D165: its NAME in its storage (NIL for
+one on an HGLOBAL) and the MODE it was opened with."
+  (store nil :read-only t) (position 0) (name nil) (mode 2))
 
 (defun w-stream-new (octets &optional (hglobal 0) delete? (store (make-w-stream-store octets (length octets) hglobal delete?)))
   "A new DJOS stream (a W-COM of kind :stream, one reference) of OCTETS, or on STORE (a clone's)."
@@ -2072,17 +2147,19 @@ at READ and WRITTEN: S_OK, or TARGET's failure."
             (w-free buffer) (w-free cell))))))
 
 (define-win32 w-stream-commit ("ole32.dll" "DjosStreamCommit") ()
-  "IStream::Commit and Revert: S_OK, a stream on an HGLOBAL having nothing to do." 0)
+  "IStream::Commit and Revert: S_OK, a stream on an HGLOBAL having nothing to do; D165: IStorage's Commit, Revert and
+SetElementTimes, and ILockBytes::Flush too (DJOS's storages are in memory, in direct mode)." 0)
 (define-win32 w-stream-no-locks ("ole32.dll" "DjosStreamNoLocks") ()
   "IStream::LockRegion and UnlockRegion: STG_E_INVALIDFUNCTION, as a stream on an HGLOBAL answers." #x80030001)
 
-(define-win32 w-stream-stat ("ole32.dll" "DjosStreamStat") (this statstg nil)
-  "IStream::Stat: a STATSTG at STATSTG, no name, STGTY_STREAM, its size, STGM_READWRITE: S_OK."
-  (w-write statstg (w-byte-array 80))
-  (w-put-u32 (+ statstg 8) 2)                                                       ; STGTY_STREAM
-  (w-put-u64 (+ statstg 16) (w-stream-store/size (w-stream/store (w-stream-of this))))
-  (w-put-u32 (+ statstg 48) 2)                                                      ; STGM_READWRITE
-  0)
+(define-win32 w-stream-stat ("ole32.dll" "DjosStreamStat") (this statstg (flag :uint))
+  "IStream::Stat: a STATSTG at STATSTG: STGTY_STREAM, its size, the mode it was opened with (STGM_READWRITE for one
+on an HGLOBAL), and its name in its storage unless FLAG is STATFLAG_NONAME (D165; a stream on an HGLOBAL has none):
+S_OK."
+  (let ((stream (w-stream-of this)))
+    (w-put-statstg statstg (and (/= flag 1) (w-stream/name stream)) 2
+                   (w-stream-store/size (w-stream/store stream)) (w-stream/mode stream))
+    0))
 
 (define-win32 w-stream-clone ("ole32.dll" "DjosStreamClone") (this out)
   "IStream::Clone: a new stream on the same bytes at the same position, at OUT: S_OK."
@@ -2093,11 +2170,408 @@ at READ and WRITTEN: S_OK, or TARGET's failure."
     (w-put-u64 out (w-com/address com))
     0))
 
+;;; ---- structured storage in memory (D165): IStorage, IEnumSTATSTG and ILockBytes
+
+(defstruct (w-storage-node (:conc-name w-storage-node/) (:constructor make-w-storage-node ()) (:copier nil))
+  "A storage's contents, kept in Lisp (D165): its ELEMENTS, (name . W-STREAM-STORE or W-STORAGE-NODE) each; its
+CLSID (16 bytes) and STATE-BITS."
+  (elements '()) (clsid (w-byte-array 16)) (state-bits 0))
+
+(defstruct (w-storage (:conc-name w-storage/) (:constructor make-w-storage (node name mode)) (:copier nil))
+  "A DJOS IStorage (D165): the W-STORAGE-NODE it opens, its NAME (NIL for a root) and the MODE it was opened with."
+  (node nil :read-only t) (name nil :read-only t) (mode 0 :read-only t))
+
+(defun w-storage-of (this)
+  "The W-STORAGE of the DJOS storage THIS, or NIL."
+  (let ((com (w-com-of this))) (and com (eq (w-com/kind com) :storage) (w-com/state com))))
+
+(defun w-storage-new (node &optional name (mode #x12))
+  "A new DJOS IStorage (a W-COM, one reference) opening NODE."
+  (w-com-new :storage (make-w-storage node name mode)))
+
+(defun w-storage-element (node name)
+  "NODE's element NAME (case ignored, as a compound file compares names): (name . contents), or NIL."
+  (assoc name (w-storage-node/elements node) :test #'string-equal))
+
+(defun w-storage-copy (node)
+  "A copy of the storage NODE and everything in it, sharing nothing."
+  (let ((copy (make-w-storage-node)))
+    (setf (w-storage-node/clsid copy) (copy-seq (w-storage-node/clsid node))
+          (w-storage-node/state-bits copy) (w-storage-node/state-bits node)
+          (w-storage-node/elements copy)
+          (mapcar (lambda (element)
+                    (destructuring-bind (name . contents) element
+                      (cons name (if (w-storage-node-p contents)
+                                     (w-storage-copy contents)
+                                     (let ((bytes (subseq (w-stream-store/bytes contents) 0 (w-stream-store/size contents))))
+                                       (make-w-stream-store bytes (length bytes) 0 nil))))))
+                  (w-storage-node/elements node)))
+    copy))
+
+(defun w-storage-order (elements)
+  "ELEMENTS in a compound file's order, as EnumElements gives them: shorter names first, then by their upper case."
+  (sort (copy-list elements)
+        (lambda (left right)
+          (let ((a (car left)) (b (car right)))
+            (if (/= (length a) (length b)) (< (length a) (length b)) (string< (string-upcase a) (string-upcase b)))))))
+
+(defun w-put-statstg (address name type size mode &optional (clsid nil) (state-bits 0))
+  "Write a STATSTG at ADDRESS: NAME (a new CoTaskMemAlloc string, or none), TYPE (1 storage, 2 stream), SIZE, MODE,
+CLSID (16 bytes) and STATE-BITS; no times."
+  (w-write address (w-byte-array 80))
+  (when name
+    (let ((octets (w-wide-octets name)))
+      (let ((copy (w-allocate (length octets))))
+        (w-write copy octets)
+        (w-put-u64 address copy))))
+  (w-put-u32 (+ address 8) type)
+  (w-put-u64 (+ address 16) size)
+  (w-put-u32 (+ address 48) mode)
+  (when clsid (w-write (+ address 56) clsid))
+  (w-put-u32 (+ address 72) state-bits))
+
+(defun w-storage-stat-of (name contents)
+  "What EnumElements says of the element NAME, CONTENTS: (name type size clsid state-bits)."
+  (if (w-storage-node-p contents)
+      (list name 1 0 (w-storage-node/clsid contents) (w-storage-node/state-bits contents))
+      (list name 2 (w-stream-store/size contents) nil 0)))
+
+(defun w-storage-name-ok? (name)
+  "Whether NAME can name a storage's element: 1 to 31 characters, none of ! : / \\."
+  (and (< 0 (length name) 32) (notany (lambda (c) (find c "!:/\\")) name)))
+
+(defun w-storage-make (this name mode out kind)
+  "CreateStream or CreateStorage (KIND :stream or :storage) of the storage THIS: the element NAME made, or emptied
+and remade with STGM_CREATE (MODE bit #x1000), and opened at OUT."
+  (let* ((storage (w-storage-of this)) (node (w-storage/node storage)))
+    (cond ((zerop out) #x80030009)                                                  ; STG_E_INVALIDPOINTER
+          ((not (w-storage-name-ok? name)) (w-put-u64 out 0) #x800300FC)          ; STG_E_INVALIDNAME
+          ((and (w-storage-element node name) (not (logtest mode #x1000)))
+           (w-put-u64 out 0) #x80030050)                                            ; STG_E_FILEALREADYEXISTS
+          (t (let ((old (w-storage-element node name))
+                   (contents (if (eq kind :stream) (make-w-stream-store (w-byte-array 0) 0 0 nil) (make-w-storage-node))))
+               (if old
+                   (setf (car old) name (cdr old) contents)
+                   (setf (w-storage-node/elements node) (append (w-storage-node/elements node) (list (cons name contents)))))
+               (w-put-u64 out (w-com/address (w-storage-open-element name contents mode)))
+               0)))))
+
+(defun w-storage-open-element (name contents mode)
+  "A new DJOS COM object opening the element NAME, CONTENTS (a stream or a storage), with MODE."
+  (if (w-storage-node-p contents)
+      (w-storage-new contents name mode)
+      (let ((com (w-stream-new nil 0 nil contents)))
+        (incf (w-stream-store/open contents))
+        (setf (w-stream/name (w-com/state com)) name (w-stream/mode (w-com/state com)) mode)
+        com)))
+
+(define-win32 w-storage-create-stream ("ole32.dll" "DjosStorageCreateStream") (this (name :wide) (mode :uint) nil nil out)
+  "IStorage::CreateStream: a new stream NAME (W-STORAGE-MAKE)."
+  (w-storage-make this name mode out :stream))
+
+(define-win32 w-storage-create-storage ("ole32.dll" "DjosStorageCreateStorage") (this (name :wide) (mode :uint) nil nil out)
+  "IStorage::CreateStorage: a new storage NAME (W-STORAGE-MAKE)."
+  (w-storage-make this name mode out :storage))
+
+(defun w-storage-open (this name mode out kind)
+  "OpenStream or OpenStorage (KIND :stream or :storage) of the storage THIS: its element NAME, opened at OUT with
+MODE; STG_E_FILENOTFOUND when it has no such element of that kind."
+  (let ((element (w-storage-element (w-storage/node (w-storage-of this)) name)))
+    (cond ((zerop out) #x80030009)
+          ((or (null element) (not (eq (w-storage-node-p (cdr element)) (eq kind :storage))))
+           (w-put-u64 out 0) #x80030002)
+          (t (w-put-u64 out (w-com/address (w-storage-open-element (car element) (cdr element) mode))) 0))))
+
+(define-win32 w-storage-open-stream ("ole32.dll" "DjosStorageOpenStream") (this (name :wide) nil (mode :uint) nil out)
+  "IStorage::OpenStream: the stream NAME (W-STORAGE-OPEN)."
+  (w-storage-open this name mode out :stream))
+
+(define-win32 w-storage-open-storage ("ole32.dll" "DjosStorageOpenStorage") (this (name :wide) nil (mode :uint) nil nil out)
+  "IStorage::OpenStorage: the storage NAME (W-STORAGE-OPEN)."
+  (w-storage-open this name mode out :storage))
+
+(defun w-storage-write-into (node target)
+  "Copy the storage NODE's elements, class and state bits into the IStorage TARGET: a DJOS storage directly, any
+other through its methods (CreateStream and Write, CreateStorage, SetClass, SetStateBits).  S_OK or the first
+failure."
+  (let ((mine (w-storage-of target)))
+    (if mine
+        (let ((into (w-storage/node mine)) (copy (w-storage-copy node)))
+          (dolist (element (w-storage-node/elements copy))
+            (let ((old (w-storage-element into (car element))))
+              (if old
+                  (setf (cdr old) (cdr element))
+                  (setf (w-storage-node/elements into) (append (w-storage-node/elements into) (list element))))))
+          (setf (w-storage-node/clsid into) (w-storage-node/clsid copy) (w-storage-node/state-bits into) (w-storage-node/state-bits copy))
+          0)
+        (let ((cells (w-allocate 64 t)))
+          (unwind-protect
+               (progn
+                 (w-write cells (w-storage-node/clsid node))
+                 (w-com-call target 15 cells)                                       ; SetClass
+                 (w-com-call target 16 (w-storage-node/state-bits node) #xFFFFFFFF) ; SetStateBits
+                 (dolist (element (w-storage-node/elements node) 0)
+                   (destructuring-bind (name . contents) element
+                     (let* ((text (w-allocate (* 2 (1+ (length name)))))
+                            (result (progn (w-put-wstring text name)
+                                           (w-com-call target (if (w-storage-node-p contents) 5 3) text #x1012 0 0 cells))))
+                       (w-free text)
+                       (when (logbitp 31 result) (return result))
+                       (let ((opened (w-u64 cells)))
+                         (setq result
+                               (if (w-storage-node-p contents)
+                                   (w-storage-write-into contents opened)
+                                   (let* ((size (w-stream-store/size contents)) (buffer (w-allocate (max size 1))))
+                                     (w-write buffer (w-stream-store/bytes contents) 0 size)
+                                     (prog1 (w-com-call opened 4 buffer size 0) (w-free buffer)))))
+                         (w-com-call opened 2)
+                         (when (logbitp 31 result) (return result)))))))
+            (w-free cells))))))
+
+(define-win32 w-storage-copy-to ("ole32.dll" :callback "DjosStorageCopyTo") (this (count :uint) nil nil target)
+  "IStorage::CopyTo: everything in this storage into the IStorage TARGET (W-STORAGE-WRITE-INTO); exclusions are
+not read (COUNT must be 0, else STG_E_INVALIDPARAMETER)."
+  (if (/= count 0) #x80030057 (w-storage-write-into (w-storage/node (w-storage-of this)) target)))
+
+(define-win32 w-storage-move-element-to ("ole32.dll" :callback "DjosStorageMoveElementTo")
+    (this (name :wide) target (new-name :wide) (flags :uint))
+  "IStorage::MoveElementTo: the element NAME copied into the IStorage TARGET as NEW-NAME, then, unless FLAGS is
+STGMOVE_COPY (1), removed here."
+  (let* ((node (w-storage/node (w-storage-of this))) (element (w-storage-element node name)))
+    (if (null element)
+        #x80030002
+        (let ((holder (make-w-storage-node)))
+          (setf (w-storage-node/elements holder) (list (cons new-name (cdr element))))
+          (let ((result (w-storage-write-into holder target)))
+            (when (and (not (logbitp 31 result)) (/= flags 1))
+              (setf (w-storage-node/elements node) (remove element (w-storage-node/elements node))))
+            result)))))
+
+(define-win32 w-storage-enum-elements ("ole32.dll" "DjosStorageEnumElements") (this nil nil nil out)
+  "IStorage::EnumElements: an IEnumSTATSTG of the elements now, in a compound file's order (W-STORAGE-ORDER)."
+  (let ((stats (mapcar (lambda (e) (w-storage-stat-of (car e) (cdr e)))
+                       (w-storage-order (w-storage-node/elements (w-storage/node (w-storage-of this)))))))
+    (w-put-u64 out (w-com/address (w-com-new :stat-enumerator (cons stats stats))))
+    0))
+
+(define-win32 w-storage-destroy-element ("ole32.dll" "DjosStorageDestroyElement") (this (name :wide))
+  "IStorage::DestroyElement: the element NAME removed; STG_E_FILENOTFOUND."
+  (let* ((node (w-storage/node (w-storage-of this))) (element (w-storage-element node name)))
+    (if element (progn (setf (w-storage-node/elements node) (remove element (w-storage-node/elements node))) 0) #x80030002)))
+
+(define-win32 w-storage-rename-element ("ole32.dll" "DjosStorageRenameElement") (this (old :wide) (new :wide))
+  "IStorage::RenameElement: OLD named NEW; STG_E_FILENOTFOUND, STG_E_FILEALREADYEXISTS, STG_E_INVALIDNAME."
+  (let ((node (w-storage/node (w-storage-of this))))
+    (let ((element (w-storage-element node old)))
+      (cond ((null element) #x80030002)
+            ((not (w-storage-name-ok? new)) #x800300FC)
+            ((w-storage-element node new) #x80030050)
+            (t (setf (car element) new) 0)))))
+
+(define-win32 w-storage-set-class ("ole32.dll" "DjosStorageSetClass") (this clsid)
+  "IStorage::SetClass: the storage's CLSID: S_OK."
+  (setf (w-storage-node/clsid (w-storage/node (w-storage-of this))) (w-read clsid 16))
+  0)
+
+(define-win32 w-storage-set-state-bits ("ole32.dll" "DjosStorageSetStateBits") (this (bits :uint) (mask :uint))
+  "IStorage::SetStateBits: the bits of MASK set from BITS: S_OK."
+  (let ((node (w-storage/node (w-storage-of this))))
+    (setf (w-storage-node/state-bits node) (logior (logand (w-storage-node/state-bits node) (lognot mask)) (logand bits mask)))
+    0))
+
+(define-win32 w-storage-stat ("ole32.dll" "DjosStorageStat") (this statstg (flag :uint))
+  "IStorage::Stat: a STATSTG at STATSTG: STGTY_STORAGE, the mode it was opened with, its class and state bits, and
+its name unless FLAG is STATFLAG_NONAME (a root made in memory has none): S_OK."
+  (let* ((storage (w-storage-of this)) (node (w-storage/node storage)))
+    (w-put-statstg statstg (and (/= flag 1) (w-storage/name storage)) 1 0 (w-storage/mode storage)
+                   (w-storage-node/clsid node) (w-storage-node/state-bits node))
+    0))
+
+(define-win32 w-stat-enumerator-next ("ole32.dll" "DjosEnumStatNext") (this (count :uint) array fetched)
+  "IEnumSTATSTG::Next: up to COUNT STATSTGs into ARRAY (names CoTaskMemAlloc'd), how many at FETCHED; S_OK when
+all, else S_FALSE."
+  (let ((state (w-com/state (w-com-of this))) (n 0))
+    (do () ((or (>= n count) (null (cdr state))))
+      (destructuring-bind (name type size clsid state-bits) (pop (cdr state))
+        (w-put-statstg (+ array (* 80 n)) name type size 0 clsid state-bits))
+      (incf n))
+    (unless (zerop fetched) (w-put-u32 fetched n))
+    (if (= n count) 0 1)))
+
+(define-win32 w-stat-enumerator-skip ("ole32.dll" "DjosEnumStatSkip") (this (count :uint))
+  "IEnumSTATSTG::Skip: S_OK, or S_FALSE when fewer than COUNT were left."
+  (let ((state (w-com/state (w-com-of this))))
+    (dotimes (k count 0) (unless (cdr state) (return 1)) (pop (cdr state)))))
+
+(define-win32 w-stat-enumerator-reset ("ole32.dll" "DjosEnumStatReset") (this)
+  "IEnumSTATSTG::Reset: S_OK."
+  (let ((state (w-com/state (w-com-of this)))) (setf (cdr state) (car state)) 0))
+
+(define-win32 w-stat-enumerator-clone ("ole32.dll" "DjosEnumStatClone") (this out)
+  "IEnumSTATSTG::Clone: S_OK."
+  (let ((state (w-com/state (w-com-of this))))
+    (w-put-u64 out (w-com/address (w-com-new :stat-enumerator (cons (car state) (cdr state)))))
+    0))
+
+(define-win32 w-stg-create-docfile ("ole32.dll" "StgCreateDocfile") ((name :wide) (mode :uint) nil out)
+  "A new root storage at OUT: in memory for a NULL NAME (a temporary docfile); STG_E_INVALIDFUNCTION for a named one,
+DJOS not writing compound files."
+  (cond ((zerop out) #x80030009)
+        (name (w-put-u64 out 0) #x80030001)
+        (t (w-put-u64 out (w-com/address (w-storage-new (make-w-storage-node) nil mode))) 0)))
+
+(define-win32 w-stg-create-docfile-on-ilockbytes ("ole32.dll" "StgCreateDocfileOnILockBytes") (bytes (mode :uint) nil out)
+  "A new root storage at OUT on the ILockBytes BYTES: kept in memory, the bytes left as they are (DJOS writes no
+compound file).  S_OK."
+  (declare (ignore bytes))
+  (if (zerop out) #x80030009 (progn (w-put-u64 out (w-com/address (w-storage-new (make-w-storage-node) nil mode))) 0)))
+
+(define-win32 w-stg-open-storage ("ole32.dll" "StgOpenStorage" "StgOpenStorageOnILockBytes") (nil nil nil nil nil out)
+  "A compound file opened: STG_E_FILENOTFOUND, DJOS reading none."
+  (unless (zerop out) (w-put-u64 out 0))
+  #x80030002)
+
+(define-win32 w-write-class-stg ("ole32.dll" :callback "WriteClassStg") (storage clsid)
+  "The IStorage STORAGE's class set to CLSID (its SetClass)."
+  (w-com-call storage 15 clsid))
+
+(define-win32 w-read-class-stg ("ole32.dll" :callback "ReadClassStg") (storage out)
+  "The IStorage STORAGE's class at OUT (its Stat)."
+  (let ((cells (w-allocate 80 t)))
+    (prog1 (let ((result (w-com-call storage 17 cells 1)))
+             (unless (logbitp 31 result) (w-write out (w-read (+ cells 56) 16)))
+             result)
+      (w-free cells))))
+
+(define-win32 w-create-ilockbytes-on-hglobal ("ole32.dll" "CreateILockBytesOnHGlobal") (hglobal (delete :int) out)
+  "An ILockBytes at OUT of the HGLOBAL's bytes (NULL: none yet), freed with it when DELETE.  S_OK."
+  (if (zerop out)
+      #x80070057
+      (progn (w-put-u64 out (w-com/address
+                             (w-com-new :lock-bytes (make-w-stream-store (if (zerop hglobal) (w-byte-array 0) (w-global-octets hglobal))
+                                                                          0 hglobal (/= delete 0)))))
+             0)))
+
+(defun w-lock-bytes-of (this)
+  "The W-STREAM-STORE of the DJOS ILockBytes THIS."
+  (w-com/state (w-com-of this)))
+
+(define-win32 w-lock-bytes-read-at ("ole32.dll" "DjosLockBytesReadAt") (this offset buffer (count :uint) done)
+  "ILockBytes::ReadAt: up to COUNT bytes from OFFSET into BUFFER, how many at DONE: S_OK."
+  (let* ((store (w-lock-bytes-of this)) (start (min offset (w-stream-store/size store)))
+         (n (min count (- (w-stream-store/size store) start))))
+    (when (plusp n) (w-write buffer (w-stream-store/bytes store) start (+ start n)))
+    (unless (zerop done) (w-put-u32 done n))
+    0))
+
+(define-win32 w-lock-bytes-write-at ("ole32.dll" "DjosLockBytesWriteAt") (this offset buffer (count :uint) done)
+  "ILockBytes::WriteAt: COUNT bytes from BUFFER at OFFSET, how many at DONE: S_OK."
+  (let ((stream (make-w-stream (w-lock-bytes-of this))))
+    (setf (w-stream/position stream) offset)
+    (w-stream-put stream (w-read buffer count))
+    (unless (zerop done) (w-put-u32 done count))
+    0))
+
+(define-win32 w-lock-bytes-set-size ("ole32.dll" "DjosLockBytesSetSize") (this size)
+  "ILockBytes::SetSize: S_OK."
+  (let ((store (w-lock-bytes-of this)))
+    (w-stream-ensure store size)
+    (when (> size (w-stream-store/size store)) (fill (w-stream-store/bytes store) 0 :start (w-stream-store/size store) :end size))
+    (setf (w-stream-store/size store) size)
+    0))
+
+(define-win32 w-lock-bytes-stat ("ole32.dll" "DjosLockBytesStat") (this statstg nil)
+  "ILockBytes::Stat: STGTY_LOCKBYTES (3) and its size: S_OK."
+  (w-put-statstg statstg nil 3 (w-stream-store/size (w-lock-bytes-of this)) 2)
+  0)
+
+(define-win32 w-get-hglobal-from-ilockbytes ("ole32.dll" "GetHGlobalFromILockBytes") (bytes out)
+  "The HGLOBAL of the ILockBytes CreateILockBytesOnHGlobal made, holding its bytes now, at OUT (as
+GetHGlobalFromStream).  S_OK, E_INVALIDARG."
+  (let ((com (w-com-of bytes)))
+    (if (or (null com) (not (eq (w-com/kind com) :lock-bytes)) (zerop out))
+        #x80070057
+        (let* ((store (w-com/state com)) (size (w-stream-store/size store)) (hglobal (w-stream-store/hglobal store)))
+          (when (or (zerop hglobal) (< (or (gethash hglobal (win32/blocks *w*)) 0) size))
+            (setq hglobal (w-allocate (max size 1)))
+            (setf (w-stream-store/hglobal store) hglobal))
+          (w-write hglobal (w-stream-store/bytes store) 0 size)
+          (setf (gethash hglobal (win32/global-sizes *w*)) size)
+          (w-put-u64 out hglobal)
+          0))))
+
+;;; ---- media as values (D165): what a STGMEDIUM holds, independent of the program, to move it between programs
+
+(defstruct (w-file-medium (:conc-name w-file-medium/) (:constructor make-w-file-medium (name)) (:copier nil))
+  "A TYMED_FILE medium's file, by its Windows NAME (D165); the file is the receiver's to delete."
+  (name nil :read-only t))
+
+(defun w-storage-snapshot (storage)
+  "The contents of the IStorage STORAGE of the current program as a new W-STORAGE-NODE: a DJOS storage's copied, any
+other's read through its methods (Stat, EnumElements, OpenStream, OpenStorage)."
+  (let ((mine (w-storage-of storage)))
+    (if mine
+        (w-storage-copy (w-storage/node mine))
+        (let ((node (make-w-storage-node)) (cells (w-allocate 128 t)))
+          (unwind-protect
+               (progn
+                 (unless (logbitp 31 (w-com-call storage 17 cells 1))               ; Stat
+                   (setf (w-storage-node/clsid node) (w-read (+ cells 56) 16)
+                         (w-storage-node/state-bits node) (w-u32 (+ cells 72))))
+                 (unless (logbitp 31 (w-com-call storage 11 0 0 0 (+ cells 96))) ; EnumElements
+                   (let ((enumerator (w-u64 (+ cells 96))))
+                     (let next ()
+                       (w-put-u32 (+ cells 104) 0)
+                       (when (and (= (w-com-call enumerator 3 1 cells (+ cells 104)) 0) (= (w-u32 (+ cells 104)) 1))
+                         (let* ((name-address (w-u64 cells)) (name (w-wstring name-address)) (type (w-u32 (+ cells 8))))
+                           (w-free name-address)
+                           (when (member type '(1 2))
+                            (let ((text (w-allocate (* 2 (1+ (length name))))))
+                             (w-put-wstring text name)
+                             (w-put-u64 (+ cells 112) 0)
+                             (if (= type 1)
+                                 (w-com-call storage 6 text 0 #x10 0 0 (+ cells 112))      ; OpenStorage
+                                 (w-com-call storage 4 text 0 #x10 0 (+ cells 112)))       ; OpenStream
+                             (w-free text)
+                             (let ((opened (w-u64 (+ cells 112))))
+                               (when (/= opened 0)
+                                 (let ((contents (if (= type 1)
+                                                     (w-storage-snapshot opened)
+                                                     (let ((bytes (w-stream-octets opened)))
+                                                       (make-w-stream-store bytes (length bytes) 0 nil)))))
+                                   (setf (w-storage-node/elements node) (append (w-storage-node/elements node) (list (cons name contents)))))
+                                 (w-com-call opened 2))))))
+                         (next)))
+                     (w-com-call enumerator 2))))
+            (w-free cells))
+          node))))
+
+(defun w-medium-take (medium)
+  "Take what the STGMEDIUM at MEDIUM of the current program holds, as a value of no program's: (values tymed value),
+VALUE the bytes (TYMED_HGLOBAL, TYMED_ISTREAM), a copy of the W-BITMAP (TYMED_GDI), a W-FILE-MEDIUM (TYMED_FILE: the
+file not deleted, its name freed, the receiver now owning it) or a W-STORAGE-NODE (TYMED_ISTORAGE); the medium
+released.  NIL for an empty medium or another TYMED."
+  (let* ((tymed (w-u32 medium)) (handle (w-u64 (+ medium 8))) (owner (w-u64 (+ medium 16)))
+         (value (and (/= handle 0)
+                     (case tymed
+                       (1 (w-global-octets handle))
+                       (4 (w-stream-octets handle))
+                       (16 (let ((bitmap (w-object handle)))
+                             (and (w-bitmap? bitmap)
+                                  (make-w-bitmap (w-bitmap/width bitmap) (w-bitmap/height bitmap)
+                                                 (copy-seq (w-bitmap/pixels bitmap)) (w-bitmap/bits bitmap)))))
+                       (2 (make-w-file-medium (w-wstring handle)))
+                       (8 (w-storage-snapshot handle))))))
+    (if (= tymed 2)
+        (progn (when (/= handle 0) (w-free handle)) (when (/= owner 0) (w-com-call owner 2)))
+        (w-release-medium medium))
+    (values (and value tymed) value)))
+
 ;;; ---- another program's IDataObject (D164): a proxy whose calls that program's Lisp thread makes
 
 (defun w-data-object-fetch (data formatetc)
-  "In the program whose IDataObject DATA is: GetData of the FORMATETC's bytes FORMATETC (no target device), in an
-HGLOBAL or a stream as it allows; (hresult tymed bytes)."
+  "In the program whose IDataObject DATA is: GetData of the FORMATETC's bytes FORMATETC (no target device), the
+medium taken as a value (W-MEDIUM-TAKE, D165); (hresult tymed value)."
   (let ((cells (w-allocate 64 t)))
     (unwind-protect
          (progn (w-write cells formatetc)
@@ -2105,10 +2579,8 @@ HGLOBAL or a stream as it allows; (hresult tymed bytes)."
                 (let ((result (w-com-call data 3 cells (+ cells 32))))
                   (if (logbitp 31 result)
                       (list result 0 nil)
-                      (let* ((medium (+ cells 32)) (tymed (w-u32 medium)) (handle (w-u64 (+ medium 8)))
-                             (bytes (and (/= handle 0) (case tymed (1 (w-global-octets handle)) (4 (w-stream-octets handle))))))
-                        (w-release-medium medium)
-                        (if bytes (list result tymed bytes) (list #x80040069 0 nil))))))
+                      (multiple-value-bind (tymed value) (w-medium-take (+ cells 32))
+                        (if value (list result tymed value) (list #x80040069 0 nil))))))
       (w-free cells))))
 
 (defun w-data-object-query (data formatetc)

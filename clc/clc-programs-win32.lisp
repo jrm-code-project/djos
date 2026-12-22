@@ -1665,7 +1665,11 @@ waits in GetClipboardData, WM_RENDERALLFORMATS at the source's DestroyWindow), W
 chain across programs (SetClipboardViewer, WM_DRAWCLIPBOARD passed on with SendMessage, ChangeClipboardChain and
 WM_CHANGECBCHAIN), and an OLE drag from one program onto the other: its IDataObject a proxy in the target whose calls
 the source's Lisp thread makes, a format in a stream (CreateStreamOnHGlobal, TYMED_ISTREAM), and the source's drag
-image (IDragSourceHelper) shown over the target.  The program's lines are those Windows 11 printed (clipdrive.cpp)."
+image (IDragSourceHelper) shown over the target.  D165: OLE's clipboard between the programs, and media in storages
+(StgCreateDocfileOnILockBytes, CreateILockBytesOnHGlobal, IStorage, IEnumSTATSTG), bitmaps (TYMED_GDI) and files
+(TYMED_FILE, asked of the source's object while it is on the clipboard), each read by the other program.  The
+program's lines are those Windows 11 printed (clipdrive.cpp; in one run of three, Windows' marshalling deleted the
+drag's file before the target read it)."
   (let ((output (boot-split
                  '((in-package "DJOS-CL-USER")
                    (djos-system::load-warm-modules :verbose nil)
@@ -1676,10 +1680,17 @@ image (IDragSourceHelper) shown over the target.  The program's lines are those 
                                       (win32-fixture-files '("clip"))
                                       (inconsolata-extra-files "/w/Windows/Fonts/"))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("T-VIEWER first 1" "T-REGISTER 1" "S-VIEWER next 1 first 1" "T-DESTROYCLIPBOARD"
+    (dolist (line '("T-OLESET 00000000" "T-VIEWER first 1" "T-REGISTER 1"
+                    ;; D165: OLE's clipboard read by the other program, and the drag's media
+                    "S-STORAGE type 1 class 1 bits 5 Ab:2:2 Kiwi:2:6 Inner:1:0 kiwi Seeds pulp Juice again 80030050"
+                    "S-BITMAP 8 4 0000ff 00ff00" "S-FILE clipfile.txt Banana" "S-FILE-GONE 1"
+                    "S-VIEWER next 1 first 1"
                     "S-DELAYED owner 1 text 1 fruit 1" "S-RENDER text" "T-PASTE Mango fruit 1"
-                    "T-DRAGENTER formats 2 bitmap 0" "CLIP-DRAG (24 16 12 8)" "T-DROP Papaya tymed 1"
-                    "T-STREAM Kiwi stream tymed 4 size 12" "S-DRAGDROP drop effect 1" "CLIP-DROPPED T"
+                    "T-DRAGENTER formats 5 bitmap 1 file 1" "CLIP-DRAG (24 16 12 8)" "T-DROP Papaya tymed 1"
+                    "T-STREAM Kiwi stream tymed 4 size 12"
+                    "T-STORAGE type 1 class 1 bits 5 Ab:2:2 Kiwi:2:6 Inner:1:0 kiwi Seeds pulp Juice again 80030050"
+                    "T-BITMAP 8 4 0000ff 00ff00" "T-FILE clipfile.txt Banana" "T-FILE-GONE 1"
+                    "S-DRAGDROP drop effect 1" "CLIP-DROPPED T"
                     "S-CHANGECBCHAIN removes-next 1" "T-CHANGED 0" "S-RENDERALL" "S-RENDER fruit" "S-END"
                     "CLIP-FRUIT Guava \"Mango\"" "T-END" "CLIP-END 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))

@@ -5,6 +5,31 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Storage, files and bitmaps between programs; GDI's order for gvar and its scaler's rounding (D165, 2026-12-21).
+  - CLC-QEMU `win32-clipboard` (33/33). `clip.cpp` now offers five formats: text (HGLOBAL), a stream, a storage
+    (on CreateILockBytesOnHGlobal: class, state bits 5, streams Kiwi, Inner/Pulp and Ab), an 8x4 bitmap and a
+    file. The target puts its object on OLE's clipboard, and both programs read every medium back, as Windows 11
+    printed:
+    - `S-STORAGE type 1 class 1 bits 5 Ab:2:2 Kiwi:2:6 Inner:1:0 kiwi Seeds pulp Juice again 80030050`.
+    - `S-BITMAP 8 4 0000ff 00ff00`, `S-FILE clipfile.txt Banana`, `S-FILE-GONE 1`.
+    - In the drag: `T-DRAGENTER formats 5 bitmap 1 file 1`, `T-STORAGE ...` (as above), `T-BITMAP 8 4 0000ff
+      00ff00`, `T-FILE clipfile.txt Banana`, `T-FILE-GONE 1`.
+    - `T-OLESET 00000000`. `T-DESTROYCLIPBOARD` is gone, since OLE now owns the clipboard.
+    - Windows printed an empty T-FILE in 1 run of 3.
+  - On the host, against GDI on Windows 11 (Segoe UI Variable and Bahnschrift, 30 instances, sizes 9-24, "naoHRe"):
+    - Unhinted outlines at 2048 ppem: 180 of 180 match to the unit (99 before), with gvar's deltas scaled
+      before inference, inferred ones truncated, and halves rounded up.
+    - Hinted outlines: 1914 of 1980 match GDI's GGO_NATIVE to the 64th. Before: 517. Rounding the scaling halves
+      away gave 918, then original distances from units 1154, then IUP halves away 1187, then the gvar order
+      1914.
+    - Mono bitmaps: 270 of 1980 differ (327 before). GDI's outlines through DJOS's rasterizer match 1768 (1760
+      before the stub's extent rule).
+    - Inconsolata: 9 of 45 cases and 52 of 276 ExtraLight glyphs (53 before) differ. D162's static MONO lines and
+      win32-fonts' four VAR-MONO and four WIN-MONO lines are still Windows'.
+  - No change elsewhere: CLC-QEMU `win32-shell` 51, `win32-fonts` 40, `win32-library` 23, `win32-drawing` 15,
+    `winemine-program` 21, `win32-dialogs` 38, `win32-controls` 14, `win32-explorer` 26, `win32-views` 39,
+    `win32-common-controls` 38, `win32-child-windows` 30 and `win32-family` 24 all pass, and the CLC host suite
+    (four parts, 1105 checks) passes.
 - Requests between programs: delayed rendering, clipboard viewers, streams and drags between programs; MVAR; mono
   variable fonts (D164, 2026-12-21).
   - CLC-QEMU `win32-clipboard` (25/25, new): `clip.cpp` runs as "clip target" and then "clip source", and

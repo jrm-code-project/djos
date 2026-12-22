@@ -748,12 +748,13 @@ tuples are."
 (defun tt-infer-contour (deltas coordinates given start end)
   "Fill in the elements of DELTAS from START to END (one contour) that GIVEN does not mark from the marked ones
 around them, by the points' original COORDINATES (gvar's inferred deltas): between two such points' coordinates
-by interpolation, outside them the nearer one's delta; one marked point moves the whole contour."
+by interpolation, outside them the nearer one's delta; one marked point moves the whole contour.  An inferred
+delta is truncated toward zero, as GDI does (D165: its unhinted outlines at 2048 ppem show it)."
   (let ((marked (loop for k from start to end when (aref given k) collect k)) (n (1+ (- end start))))
     (cond ((null marked))
           ((null (rest marked))
            (let ((d (aref deltas (first marked))))
-             (loop for k from start to end unless (aref given k) do (setf (aref deltas k) d))))
+             (loop for k from start to end unless (aref given k) do (setf (aref deltas k) (truncate d)))))
           (t
            (loop for (a b) on (append marked (list (first marked))) while b
                  do (let ((x1 (aref coordinates a)) (x2 (aref coordinates b)) (d1 (aref deltas a)) (d2 (aref deltas b)))
@@ -761,15 +762,16 @@ by interpolation, outside them the nearer one's delta; one marked point moves th
                       (do ((k (+ start (mod (- (1+ a) start) n)) (+ start (mod (- (1+ k) start) n)))) ((= k b))
                         (let ((x (aref coordinates k)))
                           (setf (aref deltas k)
-                                (cond ((<= x x1) d1)
-                                      ((>= x x2) d2)
-                                      (t (+ d1 (/ (* (- d2 d1) (- x x1)) (- x2 x1))))))))))))))
+                                (truncate (cond ((<= x x1) d1)
+                                                ((>= x x2) d2)
+                                                (t (+ d1 (/ (* (- d2 d1) (- x x1)) (- x2 x1)))))))))))))))
 
 (defun tt-glyph-variation (face glyph point-count &optional xs ys ends)
   "GLYPH's deltas in FACE at the face's coordinates (gvar): two vectors of POINT-COUNT + 4 numbers (the outline's
 points, or a composite's components, then the four phantom points), or NIL when nothing moves.  XS, YS and ENDS
 are a simple glyph's points and contour ends, for the deltas of points a variation leaves out; without them those
-are 0."
+are 0.  Each variation's own deltas are scaled first and the ones left out inferred from the scaled ones (D165:
+GDI's order, which with TT-INFER-CONTOUR's truncation gives its unhinted outlines exactly)."
   (let ((gvar (tt-table face "gvar")) (coordinates (tt-face/coordinates face)) (data (tt-face/data face)))
     (when (and gvar coordinates (some (lambda (c) (/= c 0)) coordinates))
       (let ((axis-count (tt-u16 data (+ gvar 4))) (long? (logtest (tt-u16 data (+ gvar 14)) 1)))
@@ -789,7 +791,7 @@ are 0."
                                 (given (make-array total :initial-element nil)) (j 0))
                             (dolist (point points)
                               (when (< point total)
-                                (setf (aref fx point) (aref tx j) (aref fy point) (aref ty j) (aref given point) t))
+                                (setf (aref fx point) (* scalar (aref tx j)) (aref fy point) (* scalar (aref ty j)) (aref given point) t))
                               (incf j))
                             (when (and xs ends)
                               (let ((first 0))
@@ -798,20 +800,21 @@ are 0."
                                   (tt-infer-contour fy ys given first (aref ends c))
                                   (setq first (1+ (aref ends c))))))
                             (dotimes (k total)
-                              (incf (aref dx k) (* scalar (aref fx k))) (incf (aref dy k) (* scalar (aref fy k))))))))
+                              (incf (aref dx k) (aref fx k)) (incf (aref dy k) (aref fy k)))))))
                   (values dx dy))))))))))
 
 (defun tt-vary-points (face glyph xs ys ends)
   "The points XS and YS (vectors, font units) of the simple GLYPH of FACE, contours ending at ENDS, at the face's
-instance: moved by gvar and rounded, x measured from the left phantom point as it was (so the outline's origin
-stays where hmtx's side bearing puts it).  New vectors, or XS and YS when nothing moves."
+instance: moved by gvar and rounded (halves up, D165, as GDI does), x measured from the left phantom point as it
+was (so the outline's origin stays where hmtx's side bearing puts it).  New vectors, or XS and YS when nothing
+moves."
   (multiple-value-bind (dx dy) (tt-glyph-variation face glyph (length xs) xs ys ends)
     (if (null dx)
         (values xs ys)
         (let ((shift (aref dx (length xs))) (vx (make-array (length xs))) (vy (make-array (length ys))))
           (dotimes (k (length xs) (values vx vy))
-            (setf (aref vx k) (round (- (+ (aref xs k) (aref dx k)) shift))
-                  (aref vy k) (round (+ (aref ys k) (aref dy k)))))))))
+            (setf (aref vx k) (floor (+ 1/2 (- (+ (aref xs k) (aref dx k)) shift)))
+                  (aref vy k) (floor (+ 1/2 (+ (aref ys k) (aref dy k))))))))))
 
 (defun tt-vary-contours (face glyph contours)
   "CONTOURS (TT-SIMPLE-CONTOURS's) of the simple GLYPH of FACE at the face's instance (TT-VARY-POINTS)."
@@ -1117,7 +1120,8 @@ at x = AT: a list of (from to edge edge), in order, each with the edges it start
   "Whether SPAN (TT-SPANS's, along the scan line at AT) is a stub: the outline joining its two edges turns back
 within a pixel of the scan line, on one side of it, so the span is the tip of a stroke and not a stroke the line
 crosses, and stays within half a pixel of the span along the line (a stroke's end, not a stroke running on beside
-it, D164); unless the tip goes more than half a pixel past the line and the span is half a pixel wide (FreeType's
+it, D164), or within the span itself when it turns back less than half a pixel past the line (D165: GDI lights a
+pixel for a short tip that leans past the span); unless the tip goes more than half a pixel past the line and the span is half a pixel wide (FreeType's
 reading of dropout control's stub rule)."
   (destructuring-bind (from to a b) span
     (and (eq (fifth a) (fifth b))
@@ -1129,7 +1133,8 @@ reading of dropout control's stub rule)."
                           ((or (= steps n) (= k (mod (1+ end) n)))
                            (and (< steps n) (plusp reach) (< reach 1)
                                 (not (and (> reach 0.5) (>= (- to from) 0.5)))
-                                (>= low (- from 0.5)) (<= high (+ to 0.5))))
+                                (let ((slack (if (< reach 0.5) 0.01 0.5)))
+                                  (and (>= low (- from slack)) (<= high (+ to slack))))))
                         (let* ((p (aref polygon k)) (d (- (if vertical? (car p) (cdr p)) at)) (along (if vertical? (cdr p) (car p))))
                           (setq low (min low along) high (max high along))
                           (cond ((zerop d))
@@ -1348,9 +1353,16 @@ instruction definitions, the zones (twilight 0, glyph 1), and the graphics state
               (- (aref (tt-zone/cur-y zone-a) a) (aref (tt-zone/cur-y zone-b) b))))
 
 (defun tt-org-distance (e zone-a a zone-b b)
-  "The original distance from point B of ZONE-B to point A of ZONE-A along the dual projection vector."
-  (tt-dual-project e (- (aref (tt-zone/org-x zone-a) a) (aref (tt-zone/org-x zone-b) b))
-                   (- (aref (tt-zone/org-y zone-a) a) (aref (tt-zone/org-y zone-b) b))))
+  "The original distance from point B of ZONE-B to point A of ZONE-A along the dual projection vector: for two
+points of the glyph's own zone, from their font units scaled exactly, not from their rounded original positions,
+as GDI measures it (D165: an IP's or MIRP's distance a 64th off otherwise)."
+  (let ((glyph (aref (tt-exec/zones e) 1)))
+    (if (and (eq zone-a glyph) (eq zone-b glyph))
+        (let ((scale (tt-exec/scale e)))
+          (tt-dual-project e (* scale (- (aref (tt-zone/units-x zone-a) a) (aref (tt-zone/units-x zone-b) b)))
+                           (* scale (- (aref (tt-zone/units-y zone-a) a) (aref (tt-zone/units-y zone-b) b)))))
+        (tt-dual-project e (- (aref (tt-zone/org-x zone-a) a) (aref (tt-zone/org-x zone-b) b))
+                         (- (aref (tt-zone/org-y zone-a) a) (aref (tt-zone/org-y zone-b) b))))))
 
 (defun tt-move! (e zone p distance &optional (touch t))
   "Move point P of ZONE along the freedom vector so that it goes DISTANCE further along the projection vector,
@@ -1542,7 +1554,7 @@ their ENDF), or END."
            (#x42 (let* ((v (pop!)) (k (pop!))) (tt-store! e (tt-exec/storage e) k v)))
            (#x43 (push! (tt-fetch (tt-exec/storage e) (pop!))))
            (#x44 (let* ((v (pop!)) (k (pop!))) (tt-store! e (tt-exec/cvt e) k v)))
-           (#x70 (let* ((v (pop!)) (k (pop!))) (tt-store! e (tt-exec/cvt e) k (round (* v (tt-exec/scale e))))))
+           (#x70 (let* ((v (pop!)) (k (pop!))) (tt-store! e (tt-exec/cvt e) k (tt-round-half (* v (tt-exec/scale e))))))
            (#x45 (push! (tt-fetch (tt-exec/cvt e) (pop!))))
            ;; arithmetic and logic
            (#x50 (compare (< a b))) (#x51 (compare (<= a b))) (#x52 (compare (> a b))) (#x53 (compare (>= a b)))
@@ -1795,7 +1807,7 @@ by their font-unit places between them, or shift with the nearer one outside the
                            (setf (aref cur p)
                                  (cond ((<= u u1) (+ (aref org p) (- (aref cur lo) (aref org lo))))
                                        ((>= u u2) (+ (aref org p) (- (aref cur hi) (aref org hi))))
-                                       (t (round (+ (aref cur lo) (/ (* (- u u1) (- (aref cur hi) (aref cur lo))) (- u2 u1)))))))))
+                                       (t (tt-round-half (+ (aref cur lo) (/ (* (- u u1) (- (aref cur hi) (aref cur lo))) (- u2 u1)))))))))
                        (setq p (if (= p end) start (1+ p)))))))
             (if (null (rest touched))
                 (let* ((a (first touched)) (shift (- (aref cur a) (aref org a))))
@@ -1862,7 +1874,7 @@ prep left; NIL when FACE has no programs or they fail.  Kept by size in the face
                                   (tt-exec/cvt e) (let* ((v (make-array (floor cvt-length 2) :initial-element 0))
                                                          (deltas (tt-cvt-deltas face (length v))))
                                                     (dotimes (k (length v) v)
-                                                      (setf (aref v k) (round (* scale (+ (tt-s16 data (+ cvt (* 2 k)))
+                                                      (setf (aref v k) (tt-round-half (* scale (+ (tt-s16 data (+ cvt (* 2 k)))
                                                                                           (if deltas (aref deltas k) 0)))))))
                                   (aref (tt-exec/zones e) 0) (tt-new-zone (max 1 twilight)))
                             (when fpgm (tt-run e data fpgm (+ fpgm fpgm-length)))
@@ -1959,6 +1971,11 @@ ClearType GASP_SYMMETRIC_GRIDFIT too; with no gasp table, yes."
                 (let ((behavior (tt-u16 data (+ at 2))))
                   (return (logtest behavior (if (eq mode :subpixel) 5 1)))))))))))
 
+(defun tt-round-half (x)
+  "X rounded to an integer, halves away from zero, as the scaler rounds a size's original points, its control
+values and WCVTF (D165: CL's ROUND, halves to even, left GDI's hinted outlines a 64th off)."
+  (if (minusp x) (- (floor (+ (- x) 1/2))) (floor (+ x 1/2))))
+
 (defun tt-hinted-simple (face glyph ppem)
   "The hinted contours of the simple GLYPH of FACE (TT-HINTED-CONTOURS), or NIL."
   (let ((size (tt-size-exec face ppem)))
@@ -1973,7 +1990,7 @@ ClearType GASP_SYMMETRIC_GRIDFIT too; with no gasp table, yes."
                     (let ((ux (cond ((< k n) (aref xs k)) ((= k n) pp1) ((= k (1+ n)) (+ pp1 (tt-advance face glyph))) (t 0)))
                           (uy (if (< k n) (aref ys k) 0)))
                       (setf (aref (tt-zone/units-x zone) k) ux (aref (tt-zone/units-y zone) k) uy
-                            (aref (tt-zone/org-x zone) k) (round (* ux scale)) (aref (tt-zone/org-y zone) k) (round (* uy scale))
+                            (aref (tt-zone/org-x zone) k) (tt-round-half (* ux scale)) (aref (tt-zone/org-y zone) k) (tt-round-half (* uy scale))
                             (aref (tt-zone/on zone) k) (if (< k n) (aref on k) t))))
                   (replace (tt-zone/cur-x zone) (tt-zone/org-x zone))
                   (replace (tt-zone/cur-y zone) (tt-zone/org-y zone))

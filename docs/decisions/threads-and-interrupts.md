@@ -3597,4 +3597,81 @@ and GETVARIATION had not run on a real font.
   against GDI's GGO_BITMAP. Segoe UI Variable and Bahnschrift differ in 327 of 1980 small glyphs (30 instances,
   sizes 9-24, "naoHRe"). Their own hinting is long, and these fonts run no GETVARIATION.
 
+(D165 did all of these.)
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D165. Storage, files and bitmaps between programs; GDI's order for gvar and its scaler's rounding (D164)
+
+**Problem.** D164's Not yet. A STGMEDIUM of TYMED_ISTORAGE, TYMED_FILE or TYMED_GDI could not cross from one
+program to another, and DJOS had no IStorage at all. Text without antialiasing in variable fonts still differed
+from Windows': 327 of 1980 small glyphs of Segoe UI Variable and Bahnschrift. Was that the interpreter, the
+variations or the rasterizer?
+
+**Decision.**
+- *Media as values* (win32-images.lisp, "media as values (D165)"):
+  - A medium taken from a program (`w-medium-take`) becomes a value no program owns. HGLOBAL and stream media
+    become octets. A GDI medium becomes a copied `w-bitmap`. A FILE medium becomes a `w-file-medium` (the path).
+    An ISTORAGE medium becomes a `w-storage-node` tree (`w-storage-snapshot`), read through the program's own
+    IStorage when it is not DJOS's.
+  - `w-fill-medium` makes the value again in the receiving program: a new HGLOBAL, stream, bitmap, wide file
+    name or storage.
+  - A FILE medium passes ownership with it, as Windows does. The source's release does not delete the file, and
+    the receiver's ReleaseStgMedium does.
+  - `w-release-medium` behaves like ReleaseStgMedium. It releases a stream or storage, then calls
+    pUnkForRelease's Release when there is one. Otherwise it frees the HGLOBAL, deletes the GDI object, or
+    deletes the file and frees its name.
+- *Structured storage in memory* (win32-images.lisp, "structured storage in memory (D165)"):
+  - An IStorage (`w-storage` over a `w-storage-node`: elements, CLSID, state bits) supports CreateStream,
+    CreateStorage, OpenStream, OpenStorage, CopyTo, MoveElementTo, EnumElements (IEnumSTATSTG), DestroyElement,
+    RenameElement, SetClass, SetStateBits and Stat. Commit, Revert, SetElementTimes and the lock methods
+    answer S_OK.
+  - Names compare without case. Elements are listed in a compound file's order: shorter names first, then by
+    upper case.
+  - StgCreateDocfile with a NULL name, and StgCreateDocfileOnILockBytes, make one in memory.
+    CreateILockBytesOnHGlobal makes a DJOS ILockBytes, and GetHGlobalFromILockBytes returns its HGLOBAL.
+    WriteClassStg and ReadClassStg also work.
+  - IStream's Stat gives an element's name.
+- *OLE's clipboard:*
+  - OleSetClipboard keeps a snapshot of every format offered as HGLOBAL, ISTREAM, ISTORAGE or GDI.
+  - A format offered only as another medium (a file) stays `live`. GetData fetches it from the source's object on
+    demand (`w-clipboard-live-fetch`, through `w-ask` on the source's thread).
+  - The data object offers each snapshot format in its own medium, plus the live ones.
+  - Releasing the clipboard's object of another program goes through `w-ask :wait? nil`.
+- *GDI's arithmetic for variable outlines and hinting* (win32-fonts.lisp). GDI's GGO_NATIVE outlines, hinted at
+  the size and unhinted at 2048 ppem (one unit = one 64th), showed each step separately:
+  - gvar (`tt-glyph-variation`, `tt-infer-contour`, `tt-vary-points`): a variation's own deltas are scaled
+    first, the ones it leaves out are inferred from the scaled ones and truncated toward zero, and the summed
+    point is rounded with halves up. All 180 unhinted outlines (30 instances, "naoHRe") then match exactly; 99
+    did before.
+  - The scaler rounds a size's original points, the cvt and WCVTF with halves away from zero (`tt-round-half`).
+  - An original distance between two of the glyph's points is measured from their font units scaled exactly
+    (`tt-org-distance`), not from their rounded positions.
+  - IUP's interpolation rounds with halves away from zero.
+  - With all of these, 1914 of 1980 hinted outlines are GDI's to the 64th; 517 were.
+  - `tt-stub?`: a tip that turns back less than half a pixel past the line must stay within the span itself, not
+    within half a pixel of it.
+
+**Alternatives.**
+- *Marshalling an IStorage or a file between programs as COM does* (the receiver calling the source's
+  interface). A value copied once is simpler, and the source may release its medium at once.
+- *Named compound files on disk* (the Compound File Binary format). No test program needs one, so
+  StgCreateDocfile with a name answers STG_E_INVALIDFUNCTION, and StgOpenStorage and
+  StgOpenStorageOnILockBytes answer STG_E_FILENOTFOUND.
+- *FreeType's arithmetic:* fixed-point IUP (FT_MulFix, FT_DivFix), deltas kept fractional, and gasp's
+  SYMMETRIC_GRIDFIT for mono. None of these brought DJOS closer to GDI.
+- *Coarser curve flattening for mono:* GDI's own outlines through DJOS's rasterizer match GDI's bits more often
+  the finer the curves are flattened. Subdividing to a quarter of a pixel matched 864 glyphs, a sixteenth 1336,
+  and DJOS's 16 steps a pixel 1760.
+
+**Not yet.**
+- ILockBytes' bytes are never written: a storage on one lives in memory beside it.
+- Mono bitmaps: 270 of 1980 Segoe UI Variable and Bahnschrift glyphs still differ from Windows by a pixel or so.
+  Rasterizing GDI's own outlines gives the same bits in 1768 of them, so most of what is left is which spans
+  dropout control calls stubs. GDI lights some spans that FreeType's rule and DJOS's call stubs, and leaves
+  out some that they light, and the spans' geometry alone does not tell the two apart. Inconsolata's cases are
+  unchanged: 9 of 45, and 52 of 276 ExtraLight glyphs.
+- On Windows 11, the target's T-FILE line was empty in 1 run of 3: the source's file arrived after the target
+  read it.
+
 **Result.** See validation-os-and-devices.md, 2026-12-21.

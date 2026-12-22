@@ -1,10 +1,11 @@
-// Two programs and the clipboard and OLE between them (DJOS D164): run as "clip target" and then "clip source".
-// The target owns the clipboard first and is a clipboard viewer and a drop target with the Shell's drop target
-// helper.  The source empties the clipboard (the target hears WM_DESTROYCLIPBOARD), sets text and a registered
-// format for delayed rendering and joins the viewer chain in front of the target: its WM_DRAWCLIPBOARD passes on to
-// the target, which pastes, so the source renders the text (WM_RENDERFORMAT) while the target waits.  A press in the
-// source drags an IDataObject with text in an HGLOBAL, a registered format in a stream (CreateStreamOnHGlobal,
-// TYMED_ISTREAM) and a drag image (IDragSourceHelper) onto the target, which reads both formats in Drop.  C in the
+// Two programs and the clipboard and OLE between them (DJOS D164, D165): run as "clip target" and then "clip source".
+// The target puts its IDataObject on OLE's clipboard, and is a clipboard viewer and a drop target with the Shell's
+// drop target helper.  The source first reads OLE's clipboard (D165: a storage, a bitmap and a file, each in the
+// medium it comes in), empties the clipboard, sets text and a registered format for delayed rendering and joins the
+// viewer chain in front of the target: its WM_DRAWCLIPBOARD passes on to the target, which pastes, so the source
+// renders the text (WM_RENDERFORMAT) while the target waits.  A press in the source drags the same IDataObject (text
+// in an HGLOBAL, a registered format in a stream from CreateStreamOnHGlobal, D165's storage on an ILockBytes, bitmap
+// and file) with a drag image (IDragSourceHelper) onto the target, which reads every format in Drop.  C in the
 // target takes it out of the viewer chain (the source, first, hears WM_CHANGECBCHAIN); Q in the source destroys its
 // window, which renders the registered format then (WM_RENDERALLFORMATS); Q in the target ends it.  DJOS's CLC-QEMU
 // test win32-clipboard (clc/clc-programs-win32.lisp) drives both through programs/win32-clipboard-test.lisp; the
@@ -17,7 +18,9 @@
 
 static HWND window, next_viewer;
 static bool source_role, pasted, text_rendered, fruit_rendered;
-static UINT fruit, stream_format;
+static UINT fruit, stream_format, storage_format, file_format;
+static FORMATETC offered[5];
+static const CLSID kiwi_class = {0x12345678, 0x9ABC, 0xDEF0, {1, 2, 3, 4, 5, 6, 7, 8}};
 static IDropTargetHelper *drop_helper;
 
 static void say(const char *format, ...) {
@@ -36,6 +39,112 @@ static HGLOBAL global_text(const wchar_t *text) {
     memcpy(GlobalLock(memory), text, size);
     GlobalUnlock(memory);
     return memory;
+}
+
+// D165: what came in a storage, a bitmap or a file, printed with TAG
+
+static void write_stream(IStorage *storage, const wchar_t *name, const char *bytes) {
+    IStream *stream;
+    if (storage->CreateStream(name, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stream) == S_OK) {
+        stream->Write(bytes, (ULONG)strlen(bytes) + 1, nullptr);
+        stream->Release();
+    }
+}
+
+static void read_stream(IStorage *storage, const wchar_t *name, char *out, int size) {
+    IStream *stream;
+    out[0] = 0;
+    if (storage->OpenStream(name, nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stream) == S_OK) {
+        ULONG got = 0;
+        stream->Read(out, size - 1, &got);
+        out[got] = 0;
+        stream->Release();
+    } else {
+        strcpy(out, "(none)");
+    }
+}
+
+static void show_storage(IStorage *storage, const char *tag) {
+    STATSTG stat;
+    storage->Stat(&stat, STATFLAG_NONAME);
+    char elements[256] = "";
+    IEnumSTATSTG *each;
+    if (storage->EnumElements(0, nullptr, 0, &each) == S_OK) {
+        STATSTG e;
+        while (each->Next(1, &e, nullptr) == S_OK) {
+            char one[64];
+            snprintf(one, sizeof one, " %ls:%d:%d", e.pwcsName, (int)e.type, (int)e.cbSize.QuadPart);
+            strcat(elements, one);
+            CoTaskMemFree(e.pwcsName);
+        }
+        each->Release();
+    }
+    char kiwi[32], pulp[32] = "(none)";
+    read_stream(storage, L"kiwi", kiwi, sizeof kiwi);
+    IStorage *inner;
+    if (storage->OpenStorage(L"Inner", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, nullptr, 0, &inner) == S_OK) {
+        read_stream(inner, L"Pulp", pulp, sizeof pulp);
+        inner->Release();
+    }
+    IStream *again = nullptr;
+    HRESULT exists = storage->CreateStream(L"KIWI", STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &again);
+    if (again) again->Release();
+    say("%s-STORAGE type %d class %d bits %x%s kiwi %s pulp %s again %08x\n", tag, (int)stat.type,
+        IsEqualCLSID(stat.clsid, kiwi_class), (unsigned)stat.grfStateBits, elements, kiwi, pulp, (unsigned)exists);
+}
+
+static void show_file(const wchar_t *name, const char *tag) {
+    char bytes[32] = "";
+    HANDLE file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        DWORD got = 0;
+        ReadFile(file, bytes, sizeof bytes - 1, &got, nullptr);
+        bytes[got] = 0;
+        CloseHandle(file);
+    }
+    const wchar_t *base = wcsrchr(name, L'\\');
+    say("%s-FILE %ls %s\n", tag, base ? base + 1 : name, bytes);
+}
+
+static void show_bitmap(HBITMAP bitmap, const char *tag) {
+    BITMAP b = {};
+    GetObjectW(bitmap, sizeof b, &b);
+    HDC dc = CreateCompatibleDC(nullptr);
+    HGDIOBJ before = SelectObject(dc, bitmap);
+    COLORREF corner = GetPixel(dc, 0, 0), dot = GetPixel(dc, 1, 1);
+    SelectObject(dc, before);
+    DeleteDC(dc);
+    say("%s-BITMAP %d %d %06x %06x\n", tag, (int)b.bmWidth, (int)b.bmHeight, (unsigned)corner, (unsigned)dot);
+}
+
+// every medium of DATA (a data object of the other program's, through OLE) shown with TAG
+static void show_media(IDataObject *data, const char *tag) {
+    STGMEDIUM medium;
+    FORMATETC storage = {(CLIPFORMAT)storage_format, nullptr, DVASPECT_CONTENT, -1, TYMED_ISTORAGE};
+    if (data->GetData(&storage, &medium) == S_OK) {
+        show_storage(medium.pstg, tag);
+        ReleaseStgMedium(&medium);
+    } else {
+        say("%s-STORAGE none\n", tag);
+    }
+    FORMATETC bitmap = {CF_BITMAP, nullptr, DVASPECT_CONTENT, -1, TYMED_GDI};
+    if (data->GetData(&bitmap, &medium) == S_OK) {
+        show_bitmap(medium.hBitmap, tag);
+        ReleaseStgMedium(&medium);
+    } else {
+        say("%s-BITMAP none\n", tag);
+    }
+    FORMATETC file = {(CLIPFORMAT)file_format, nullptr, DVASPECT_CONTENT, -1, TYMED_FILE};
+    HRESULT result = data->GetData(&file, &medium);
+    if (result == S_OK) {
+        wchar_t name[MAX_PATH];
+        wcscpy(name, medium.lpszFileName);
+        show_file(name, tag);
+        ReleaseStgMedium(&medium);
+        say("%s-FILE-GONE %d\n", tag, GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES);
+    } else {
+        say("%s-FILE none %08x\n", tag, (unsigned)result);
+    }
 }
 
 // ---- the target's drop target
@@ -60,7 +169,8 @@ struct Target : IDropTarget {
             each->Release();
         }
         FORMATETC bitmap = {CF_BITMAP, nullptr, DVASPECT_CONTENT, -1, TYMED_GDI};
-        say("T-DRAGENTER formats %d bitmap %d\n", formats, data->QueryGetData(&bitmap) == S_OK);
+        FORMATETC file = {(CLIPFORMAT)file_format, nullptr, DVASPECT_CONTENT, -1, TYMED_FILE};
+        say("T-DRAGENTER formats %d bitmap %d file %d\n", formats, data->QueryGetData(&bitmap) == S_OK, data->QueryGetData(&file) == S_OK);
         *effect = DROPEFFECT_COPY;
         return S_OK;
     }
@@ -96,6 +206,7 @@ struct Target : IDropTarget {
             say("T-STREAM %s tymed %d size %d\n", bytes, (int)medium.tymed, (int)stat.cbSize.QuadPart);
             ReleaseStgMedium(&medium);
         }
+        show_media(data, "T");
         *effect = DROPEFFECT_COPY;
         return S_OK;
     }
@@ -117,16 +228,11 @@ struct Formats : IEnumFORMATETC {
     ULONG STDMETHODCALLTYPE Release() override { LONG n = --refs; if (n == 0) delete this; return n; }
     HRESULT STDMETHODCALLTYPE Next(ULONG count, FORMATETC *out, ULONG *fetched) override {
         ULONG n = 0;
-        while (n < count && at < 2) {
-            FORMATETC f = {at == 0 ? (CLIPFORMAT)CF_UNICODETEXT : (CLIPFORMAT)stream_format, nullptr, DVASPECT_CONTENT, -1,
-                           at == 0 ? (DWORD)TYMED_HGLOBAL : (DWORD)TYMED_ISTREAM};
-            out[n++] = f;
-            at++;
-        }
+        while (n < count && at < 5) out[n++] = offered[at++];
         if (fetched) *fetched = n;
         return n == count ? S_OK : S_FALSE;
     }
-    HRESULT STDMETHODCALLTYPE Skip(ULONG count) override { at += count; return at <= 2 ? S_OK : S_FALSE; }
+    HRESULT STDMETHODCALLTYPE Skip(ULONG count) override { at += count; return at <= 5 ? S_OK : S_FALSE; }
     HRESULT STDMETHODCALLTYPE Reset() override { at = 0; return S_OK; }
     HRESULT STDMETHODCALLTYPE Clone(IEnumFORMATETC **out) override {
         Formats *copy = new Formats;
@@ -164,11 +270,68 @@ struct Data : IDataObject {
             medium->pUnkForRelease = nullptr;
             return S_OK;
         }
+        if (f->cfFormat == storage_format && (f->tymed & TYMED_ISTORAGE)) {
+            ILockBytes *bytes;
+            IStorage *storage;
+            CreateILockBytesOnHGlobal(nullptr, TRUE, &bytes);
+            HRESULT made = StgCreateDocfileOnILockBytes(bytes, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &storage);
+            bytes->Release();
+            if (made != S_OK) return made;
+            storage->SetClass(kiwi_class);
+            storage->SetStateBits(5, 0xF);
+            write_stream(storage, L"Kiwi", "Seeds");
+            IStorage *inner;
+            if (storage->CreateStorage(L"Inner", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &inner) == S_OK) {
+                write_stream(inner, L"Pulp", "Juice");
+                inner->Release();
+            }
+            write_stream(storage, L"Ab", "x");
+            storage->Commit(STGC_DEFAULT);
+            medium->tymed = TYMED_ISTORAGE;
+            medium->pstg = storage;
+            medium->pUnkForRelease = nullptr;
+            return S_OK;
+        }
+        if (f->cfFormat == CF_BITMAP && (f->tymed & TYMED_GDI)) {
+            HDC screen = GetDC(nullptr);
+            HDC dc = CreateCompatibleDC(screen);
+            HBITMAP bitmap = CreateCompatibleBitmap(screen, 8, 4);
+            HGDIOBJ before = SelectObject(dc, bitmap);
+            RECT all = {0, 0, 8, 4};
+            HBRUSH red = CreateSolidBrush(RGB(255, 0, 0));
+            FillRect(dc, &all, red);
+            DeleteObject(red);
+            SetPixel(dc, 1, 1, RGB(0, 255, 0));
+            SelectObject(dc, before);
+            DeleteDC(dc);
+            ReleaseDC(nullptr, screen);
+            medium->tymed = TYMED_GDI;
+            medium->hBitmap = bitmap;
+            medium->pUnkForRelease = nullptr;
+            return S_OK;
+        }
+        if (f->cfFormat == file_format && (f->tymed & TYMED_FILE)) {
+            wchar_t name[MAX_PATH];
+            GetFullPathNameW(L"clipfile.txt", MAX_PATH, name, nullptr);
+            HANDLE file = CreateFileW(name, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+            if (file == INVALID_HANDLE_VALUE) return STG_E_ACCESSDENIED;
+            DWORD written;
+            WriteFile(file, "Banana", 6, &written, nullptr);
+            CloseHandle(file);
+            size_t size = (wcslen(name) + 1) * sizeof(wchar_t);
+            medium->tymed = TYMED_FILE;
+            medium->lpszFileName = (LPOLESTR)CoTaskMemAlloc(size);
+            memcpy(medium->lpszFileName, name, size);
+            medium->pUnkForRelease = nullptr;
+            return S_OK;
+        }
         return DV_E_FORMATETC;
     }
     HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC *, STGMEDIUM *) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC *f) override {
-        return f->cfFormat == CF_UNICODETEXT || f->cfFormat == stream_format ? S_OK : DV_E_FORMATETC;
+        for (FORMATETC &o : offered)
+            if (o.cfFormat == f->cfFormat) return S_OK;
+        return DV_E_FORMATETC;
     }
     HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC *, FORMATETC *out) override {
         out->ptd = nullptr;
@@ -205,8 +368,10 @@ struct Source : IDropSource {
     HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
 };
 
+static Data shared_data;
+
 static void drag() {
-    Data data;
+    Data &data = shared_data;
     Source source;
     // the drag image: 24 by 16, blue
     IDragSourceHelper *helper;
@@ -306,6 +471,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR arguments, int) {
     OleInitialize(nullptr);
     fruit = RegisterClipboardFormatW(L"DJOS Fruit");
     stream_format = RegisterClipboardFormatW(L"DJOS Stream");
+    storage_format = RegisterClipboardFormatW(L"DJOS Storage");
+    file_format = RegisterClipboardFormatW(L"DJOS File");
+    const UINT formats[5] = {CF_UNICODETEXT, stream_format, storage_format, CF_BITMAP, file_format};
+    const DWORD media[5] = {TYMED_HGLOBAL, TYMED_ISTREAM, TYMED_ISTORAGE, TYMED_GDI, TYMED_FILE};
+    for (int k = 0; k < 5; k++) offered[k] = {(CLIPFORMAT)formats[k], nullptr, DVASPECT_CONTENT, -1, media[k]};
     WNDCLASSW c = {};
     c.lpfnWndProc = procedure;
     c.hInstance = instance;
@@ -316,6 +486,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR arguments, int) {
     window = CreateWindowExW(0, c.lpszClassName, source_role ? L"Clip Source" : L"Clip Target", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                              source_role ? 40 : 400, 60, 300, 200, nullptr, nullptr, instance, nullptr);
     if (source_role) {
+        // D165: what the target put on OLE's clipboard
+        IDataObject *clip;
+        if (OleGetClipboard(&clip) == S_OK) {
+            show_media(clip, "S");
+            clip->Release();
+        }
         next_viewer = SetClipboardViewer(window);
         say("S-VIEWER next %d first %d\n", next_viewer != nullptr, GetClipboardViewer() == window);
         if (OpenClipboard(window)) {
@@ -327,11 +503,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR arguments, int) {
             CloseClipboard();
         }
     } else {
-        if (OpenClipboard(window)) {
-            EmptyClipboard();
-            SetClipboardData(CF_UNICODETEXT, global_text(L"Lime"));
-            CloseClipboard();
-        }
+        say("T-OLESET %08x\n", (unsigned)OleSetClipboard(&shared_data));
         next_viewer = SetClipboardViewer(window);
         say("T-VIEWER first %d\n", GetClipboardViewer() == window);
         CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_IDropTargetHelper, (void **)&drop_helper);
