@@ -404,8 +404,9 @@ loaded before the listener starts (DECISIONS.md D57-D62). When `/data/` is mount
 indexes without refreshing them and caches new FASLs in memory under `/tmp/`.
 
 On writable volumes ASDF's cache is on `/data/cache/common-lisp/<build>/`, one directory
-per build. Quicklisp computes the `units-` cache key from the linked modules' contents
-at startup, even without a mounted boot volume. Older cache directories are left alone.
+per build. Quicklisp computes the `units-` cache key from the contents of the modules linked
+up to and including its own client (the runtime, the compiler, ASDF, Quicklisp), so a program
+loaded after them does not change it; this works even without a mounted boot volume. Older cache directories are left alone.
 The beta Quicklisp dist's index files (`distinfo.txt`, `releases.txt`, `systems.txt`) are on the
 boot volume and are copied into the home at boot, so `ql-dist` knows the dist offline and the first
 `quickload` fetches only the archives (that needs the network):

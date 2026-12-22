@@ -21,6 +21,13 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     is exhausted": one more 2 MiB code page), so test boots get 48 MiB (`+test-dma-pool-bytes+`, clc-test.lisp).
   - Host suites: CONSTANTS, GC-SIM, GC-GEN-SIM, SYSRAW, DISK (553 checks) and CLC in four parts (1129), no failures.
     The whole CLC-QEMU suite and CLC-SELFHOST `runtime-build-fixed-point` ran after this commit (next entry).
+- Quicklisp's FASL cache key (2026-12-22). `quicklisp-volume` failed since at least 214d0a4 (validation-clc.md):
+  the key (ql-djos.lisp `build-fingerprint`) folded every linked unit's CRC, the boot's own program unit too,
+  so the online and offline boots, running different forms, had keys `units-dx6cm9` and `units-4uymwq` and ASDF
+  compiled alexandria again into the second (22 FASLs became 44). The key now covers the units linked when the
+  client's last file loads (`*build-unit-count*`). CLC-QEMU `quicklisp-volume` (16/16: 22 FASLs on both boots,
+  the offline quickload 0.54 s against 25.2 s), `quicklisp-genesis-disk` (34/34), `asdf-load-system` (10/10).
+  CLC-SELFHOST `runtime-build-fixed-point` 134/134 with `ntfs-set-date`.
 - NTFS file dates; the last listener-disk tests (D166, 2026-12-22, third step).
   - `ntfs-set-date` (ntfs-write.lisp, the NTFS mount's `:set-date`): $STANDARD_INFORMATION's write time, and the
     four times in the directory's index entries, which Windows' listings read (a first try that left the index

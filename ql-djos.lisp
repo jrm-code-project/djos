@@ -168,10 +168,18 @@ Returns true when something was written."
 (defvar *build-fingerprint* nil
   "Cache key captured before Quicklisp loads user systems, retained across volume changes.")
 
+(defvar *build-unit-count* (ignore-errors (length (djos-system::image-units)))
+  "How many units were linked when this file, the client's last, was loaded: the build (runtime, compiler, ASDF,
+the client), not the program linked after it, whose unit would otherwise change the cache key from one program to
+the next and have ASDF compile everything again in a new directory.  NIL on the host, which loads the client's
+files while cross-compiling them.")
+
 (defun build-fingerprint ()
-  "Fingerprint the linked build's original COFF bytes, independent of boot volume availability."
+  "Fingerprint the linked build's original COFF bytes (the units linked up to this client, *BUILD-UNIT-COUNT*),
+independent of boot volume availability and of the program that runs."
   (or *build-fingerprint*
-      (let ((units (djos-system::image-units)))
+      (let* ((all (djos-system::image-units))
+             (units (if *build-unit-count* (subseq all 0 (min *build-unit-count* (length all))) all)))
         (unless units (error "No linked units for the Quicklisp cache."))
         (setf *build-fingerprint*
               (format nil "units-~(~36R~)"
