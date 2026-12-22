@@ -3764,13 +3764,14 @@ receiver read it.
 
   - *Added 2026-12-22:* SetElementTimes on a file root sets the file's write time at once (pathnames.lisp
     `file-set-date`, run by a volume's `:set-date`: FAT32 writes the directory entry's date and time, LFS the
-    entry's mtime in one commit, memory files their date; NTFS does not yet). A write-back that changes nothing
+    entry's mtime in one commit, NTFS the record's $STANDARD_INFORMATION write time (`ntfs-set-date`, the change
+    time now) and the same times in the directory's index entries, which Windows' listings read (CLC-WINDOWS
+    `ntfs-windows-accepts-host-writes` checks the date Windows sees after chkdsk), memory files their date). A write-back that changes nothing
     leaves the file alone (`w-storage` `written`), and a root that wrote changes since its last Commit or Release
     dates the file now at the next one (`unflushed?`, `w-storage-flushed`), as Windows' direct mode, which writes
     them only then. SetFileTime sets a file's write time the same way, its bytes stored first.
 
 **Not yet.**
-- NTFS volumes keep the date a file was stored with; `file-set-date` answers NIL there.
 - D165's mono bitmaps (270 of 1980 glyphs, and Inconsolata's 9 of 45 and 52 of 276). No rule tried so far
   comes closer.
 

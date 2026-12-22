@@ -269,6 +269,7 @@ a hash table path -> octets."
       (store "victim.txt" (ntfs-octets "to be replaced"))
       (store "mover.txt" (ntfs-octets "moved over"))
       (move "mover.txt" "victim.txt")
+      (djos-ntfs::ntfs-set-date fs "made/inner.txt" (encode-universal-time 12 10 9 8 7 2022 0))   ; SetFileTime
       (djos-ntfs::ntfs-close fs))
     tree))
 
@@ -323,7 +324,13 @@ what was deleted are free again."
       (is (= (ntfs-free-clusters fs) (- free (ceiling 200000 4096))))
       (djos-ntfs::ntfs-delete fs "transient.bin")
       (is (= (ntfs-free-clusters fs) free))
-      (djos-ntfs::ntfs-close fs))))
+      ;; SetFileTime's write date (D166): the record's $STANDARD_INFORMATION, read back by a new session too
+      (let ((date (encode-universal-time 8 6 5 4 3 2021 0)))
+        (is (eq t (djos-ntfs::ntfs-set-date fs "readme.txt" date)))
+        (is (= date (djos-ntfs::ntfs-file-date fs "readme.txt")))
+        (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-set-date fs "no-such-file.txt" date))
+        (djos-ntfs::ntfs-close fs)
+        (is (= date (djos-ntfs::ntfs-file-date (writable-fixture-volume disk) "readme.txt")))))))
 
 (test ntfs-refuses-changes
   "A volume is changed only when Windows left it clean: not when it is dirty, nor when its
@@ -368,7 +375,8 @@ as it was."
 
 (defun windows-check-ntfs (disk)
   "Runs tools/check-ntfs-image.ps1 on DISK (octets): chkdsk's exit code and the files Windows sees,
-a hash table path -> (md5 . length), and the whole output."
+a hash table path -> (md5 . length), the whole output, and a hash table path -> write time (a string
+yyyyMMddHHmmss, UTC)."
   (let ((file (merge-pathnames (format nil "djos-ntfs-check-~D.img" (random 1000000 (make-random-state t)))
                                (uiop:temporary-directory))))
     (write-octets-file file disk)
@@ -380,16 +388,20 @@ a hash table path -> (md5 . length), and the whole output."
                                                     "-Image" (namestring file))
                                               :search t :output out :error out :external-format :utf-8)))
                 (files (make-hash-table :test #'equal))
+                (times (make-hash-table :test #'equal))
                 (code nil))
            (with-input-from-string (in output)
              (do ((line (read-line in nil) (read-line in nil))) ((null line))
                (let ((line (string-right-trim '(#\Return) line)))
                  (cond ((eql 0 (search "CHKDSK-EXIT " line)) (setq code (parse-integer line :start 12)))
+                       ((eql 0 (search "TIME " line))
+                        (let ((a (position #\Space line :start 5)))
+                          (setf (gethash (subseq line (+ a 1)) times) (subseq line 5 a))))
                        ((eql 0 (search "FILE " line))
                         (let* ((a (position #\Space line :start 5)) (b (position #\Space line :start (+ a 1))))
                           (setf (gethash (subseq line (+ b 1)) files)
                                 (cons (subseq line 5 a) (parse-integer line :start (+ a 1) :end b)))))))))
-           (values code files output))
+           (values code files output times))
       (ignore-errors (delete-file file)))))
 
 (defun check-windows-sees (expected disk)
@@ -413,7 +425,9 @@ Requires the elevated Windows environment used by the CLC-WINDOWS suite."
   "chkdsk finds no problem on the volume after the changes of CHANGE-NTFS-FIXTURE, and Windows reads
 every file as DJOS wrote it."
   (let* ((disk (unpack-ntfs-fixture)) (expected (change-ntfs-fixture disk)))
-    (check-windows-sees expected disk)))
+    (check-windows-sees expected disk)
+    ;; the write date NTFS-SET-DATE gave made/inner.txt (CHANGE-NTFS-FIXTURE), as Windows reads it
+    (is (equal "20220708091012" (gethash "made/inner.txt" (nth-value 3 (windows-check-ntfs disk)))))))
 
 (in-suite clc-qemu)
 

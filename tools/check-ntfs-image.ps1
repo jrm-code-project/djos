@@ -2,8 +2,8 @@
 # disk, as tools/make-ntfs-fixture.ps1 makes and clc-ntfs.lisp writes back) becomes a fixed VHD,
 # mounted read-only; the files Windows sees are listed with their MD5 hashes, then chkdsk checks the
 # volume without fixing anything.  Elevated, with the Hyper-V PowerShell module.  Prints, in
-# UTF-8, "CHKDSK-EXIT n" (0: no problems) and one "FILE <md5> <length> <path>" line per file; exits
-# with chkdsk's code.
+# UTF-8, "CHKDSK-EXIT n" (0: no problems), one "FILE <md5> <length> <path>" line per file and one
+# "TIME <yyyyMMddHHmmss, UTC> <path>" line with its write time; exits with chkdsk's code.
 param([Parameter(Mandatory)][string]$Image)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -23,12 +23,17 @@ try {
   try {
     # the files first: chkdsk dismounts the volume
     $md5 = [Security.Cryptography.MD5]::Create()
-    Get-ChildItem -LiteralPath "$dir\" -Recurse -Force -File |
-      Where-Object { $_.FullName -notmatch 'System Volume Information' } |
+    # System Volume Information is left out before it is entered: Windows refuses to list it, which under
+    # ErrorActionPreference Stop would end the script
+    Get-ChildItem -LiteralPath "$dir\" -Force |
+      Where-Object { $_.Name -ne 'System Volume Information' } |
+      ForEach-Object { if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -Force -File } else { $_ } } |
       ForEach-Object {
         # .NET's MD5: Windows PowerShell started with PowerShell 7's module path finds no Get-FileHash
         $h = [BitConverter]::ToString($md5.ComputeHash([IO.File]::ReadAllBytes($_.FullName))).Replace('-', '')
-        "FILE $h $($_.Length) $($_.FullName.Substring($dir.Length + 1).Replace('\', '/'))"
+        $path = $_.FullName.Substring($dir.Length + 1).Replace('\', '/')
+        "FILE $h $($_.Length) $path"
+        "TIME $($_.LastWriteTimeUtc.ToString('yyyyMMddHHmmss')) $path"
       }
     chkdsk $dir | ForEach-Object { "CHKDSK $_" }
     $code = $LASTEXITCODE

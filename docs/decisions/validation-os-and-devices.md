@@ -21,6 +21,18 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     is exhausted": one more 2 MiB code page), so test boots get 48 MiB (`+test-dma-pool-bytes+`, clc-test.lisp).
   - Host suites: CONSTANTS, GC-SIM, GC-GEN-SIM, SYSRAW, DISK (553 checks) and CLC in four parts (1129), no failures.
     The whole CLC-QEMU suite and CLC-SELFHOST `runtime-build-fixed-point` ran after this commit (next entry).
+- NTFS file dates; the last listener-disk tests (D166, 2026-12-22, third step).
+  - `ntfs-set-date` (ntfs-write.lisp, the NTFS mount's `:set-date`): $STANDARD_INFORMATION's write time, and the
+    four times in the directory's index entries, which Windows' listings read (a first try that left the index
+    showed Windows the time of the change). CLC `ntfs-writes-volume` (19/19: the date read back, again by a new
+    session, a missing file an error); CLC-WINDOWS `ntfs-windows-accepts-host-writes` (515/515: chkdsk clean,
+    Windows reads `made/inner.txt` as 2022-07-08 09:10:12 UTC) and `-target-writes` (473/473); CLC-QEMU
+    `ntfs-volume` (24/24). tools/check-ntfs-image.ps1 never reached chkdsk on this Windows build: listing
+    System Volume Information is refused, which ErrorActionPreference Stop made fatal; the top level is now
+    listed without it, and the script prints each file's write time.
+  - The rest of the listener-disk rerun: `job-control` (8/8), `usb-keyboard` (15/15), `image-disk-on-target`
+    (24/24, after its blank disk went from 128 to 192 MiB: the boot that saves a 68.7 MB executable over its own
+    file needs room for both, and said "the volume is full").
 - VT_VERSIONED_STREAM, Windows' refusals of other types, and non-simple sets on a program's own IStorage (D167,
   2026-12-22, second step); listener disks sized by what they hold.
   - CLC-QEMU `win32-storage` (5/5): all 271 lines of `properties.cpp` are Windows 11's (FAT32, two runs alike):

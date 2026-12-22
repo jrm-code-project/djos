@@ -554,6 +554,35 @@ attributes CLEAR-ATTRIBUTES cleared."
                 b))
           blobs))
 
+(defun ntfs-set-date (fs rest date)
+  "Give the file REST the write time DATE (a universal time) in its $STANDARD_INFORMATION, its change time now,
+as SetFileTime does on Windows, and the same times in its directory's index entries (which directory listings
+read: Windows keeps them up to date), the directory's own times left: T."
+  (ntfs-change
+   fs
+   (lambda ()
+     (let ((n (or (ntfs-file-record fs rest) (signal-ntfs-error "no file ~A" rest))))
+       (let* ((v (copy-seq (ntfs-record fs n))) (blobs (ntfs-blobs v))
+              (si (or (find-if (lambda (b) (ntfs-blob-is b #x10)) blobs) (signal-ntfs-error "~A has no $STANDARD_INFORMATION" rest)))
+              (new (copy-seq si))
+              (o (u16 si 20)))
+         (put-u64 new (+ o 8) (ntfs-filetime date))
+         (put-u64 new (+ o 16) (ntfs-now))
+         (ntfs-rewrite-record fs n v (substitute new si blobs))
+         ;; the index entries under each name: $STANDARD_INFORMATION's four times, in the key from offset 8
+         (multiple-value-bind (parent name) (ntfs-parent-and-name fs rest)
+           (declare (ignore name))
+           (let ((names (remove-if-not (lambda (b) (= (ldb (byte 48 0) (u64 (ntfs-blob-value b) 0)) parent))
+                                       (ntfs-fn-blobs fs n))))
+             (ntfs-change-index fs parent (list n)
+                                (mapcar (lambda (b)
+                                          (let ((key (ntfs-key-for fs n b 0)))
+                                            (dolist (k '(0 8 16 24) key) (put-u64 key (+ 8 k) (u64 new (+ o k))))
+                                            (list (ntfs-reference-of fs n) key)))
+                                        names)
+                                nil)))
+         t)))))
+
 (defun ntfs-security-id (fs n)
   "Read record N's security ID from $STANDARD_INFORMATION, or return zero when unavailable."
   (let ((si (find-if (lambda (b) (ntfs-blob-is b #x10)) (ntfs-blobs (ntfs-record fs n)))))

@@ -1224,7 +1224,8 @@ That boot saves an executable image over its own file, and the next boot starts 
   (let* ((directory (merge-pathnames "djos-image-disk-target/" (uiop:temporary-directory)))
          (listener-disk (build-genesis-disk! directory :name "djos-genesis-image-target"))
          (blank (merge-pathnames (format nil "djos-blank-~D.img" (random 1000000 (make-random-state t))) directory))
-         (sectors (* 128 2048))
+         ;; room for the executable image twice: the last boot saves a new one over its own file
+         (sectors (* 192 2048))
          (in-itself "DJOS: the image is a section of this kernel's own file"))
     (with-open-file (out blank :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
       ;; SECTORS sectors of zeros, but for old bytes where the FATs will be
