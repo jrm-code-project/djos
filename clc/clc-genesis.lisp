@@ -684,7 +684,9 @@ ends the boot (test-hyperv-genesis.ps1)."
 
 (test sls-listener-checkpoint
   "Cold-resume small and large images, refreshing a stale FORMAT between checkpoints.  The large
-image outgrows D144's 512 MiB staging limit; the two checkpoints use banks A then B (D168)."
+image outgrows D144's 512 MiB staging limit; the two checkpoints use banks A then B (D168).  The
+large one is restored with 1 GiB of RAM below 4 GiB, so EFI stages it above 4 GiB; with the anchor's
+revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
   (let* ((directory (merge-pathnames "djos-sls-listener/" (uiop:temporary-directory)))
          (disk (build-genesis-disk! directory :quicklisp t))
          (refresh (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" "tools/refresh-format.lisp")))
@@ -694,6 +696,7 @@ image outgrows D144's 512 MiB staging limit; the two checkpoints use banks A the
          (descriptor
            (format nil "(let ((r (block-read (djos-system::page-store/device djos-system::*sls*) ~D 1)) ~
                                (g (checkpoint-banks))) ~
+                          (format t \"~~&STAGED ~~D~~%\" (djos-system::%word (+ (djos-system::boot-info-address) 56))) ~
                           (format t \"~~&EXPANDED ~~D~~%STORED ~~D~~%CODEC ~~D~~%ACTIVE ~~D~~%BANKS ~~D ~~D ~~D ~~D~~%\" ~
                                   (djos-system::u64 r ~D) ~
                                   (djos-system::u64 r ~D) ~
@@ -708,16 +711,26 @@ image outgrows D144's 512 MiB staging limit; the two checkpoints use banks A the
     (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :error)
       (write-sequence (djos-disk-image::make-vhdx-from-blocks size (lambda (b) (when (zerop b) block))) out))
     (unwind-protect
-         (flet ((session (port lines expected &key restored network)
+         (flet ((revision! (digit)
+                  ;; The anchor's second revision byte, through the VHDX's virtual disk.
+                  (uiop:run-program (list (uiop:native-namestring (merge-pathnames #+win32 "qemu-io.exe" #-win32 "qemu-io" *qemu*)) "-f" "vhdx" "-c"
+                                          (format nil "write -P ~D ~D 1" (char-code digit)
+                                                  (+ djos-constants:+sls-sb-hash+ 33))
+                                          (uiop:native-namestring file))
+                                    :output t :error-output t))
+                (session (port lines expected &key restored network (machine "q35") v1 high)
                   (let ((log (listener-session disk
                                                (list* "(boot-timings)"
                                                       (format nil "(format t \"DMA-FREE ~~D~~%\" (- (djos-system::iommu-console ~D) (djos-system::iommu-console ~D)))"
                                                               (djos-constants:console-offset :dma-limit)
                                                               (djos-constants:console-offset :dma-next))
                                                       (if restored (cons descriptor lines) lines))
-                                               :port (djos-kernel::qemu-port port)
+                                               :port (djos-kernel::qemu-port port) :machine machine
                                                :timeout 600 :qemu-arguments
                                                (append drive (when network *qemu-network-arguments*)))))
+                    (when v1
+                      (is (search "DJOS: mounting SLS: This SLS disk has D144's layout" log)
+                          "~A" (subseq log (max 0 (- (length log) 1600)))))
                     (let ((startup (search (if network "DJOS: network: address 10.0.2.15 (DHCP)"
                                                "DJOS: network: no network device") log))
                           (ready (search (if restored "DJOS: checkpoint restored" "DJOS listener:") log)))
@@ -728,7 +741,11 @@ image outgrows D144's 512 MiB staging limit; the two checkpoints use banks A the
                       (let ((expanded (output-number (format nil "~%EXPANDED") log))
                             (stored (output-number (format nil "~%STORED") log))
                             (limit djos-constants:+sls-bank-bytes+))
-                        (format t "~&Checkpoint: ~D bytes compressed to ~D bytes~%" expanded stored)
+                        (format t "~&Checkpoint: ~D bytes compressed to ~D bytes, staged at ~X~%" expanded stored
+                                (output-number (format nil "~%STAGED") log))
+                        ;; Below 4 GiB unless HIGH, where the low RAM cannot hold it: EFI's fallback.
+                        (is (eq high
+                                (>= (or (output-number (format nil "~%STAGED") log) 0) (ash 1 32))))
                         (is (eql djos-constants:+sls-lz-codec+ (output-number (format nil "~%CODEC") log)))
                         (is (eql (if (eq restored :small) 0 1) (output-number (format nil "~%ACTIVE") log)))
                         (is (search (format nil "BANKS ~D ~D ~D ~D" #x100000000 (* 320 2048)
@@ -758,7 +775,12 @@ image outgrows D144's 512 MiB staging limit; the two checkpoints use banks A the
                             "(setf (aref *large* 17) 73 (aref *large* (1- (length *large*))) 91)"
                             "(let ((x (list 101)) (crc (djos-system::crc32 *large* 0 (length *large*)))) (when (checkpoint!) (format t \"latest ~D ~D ~D ~A\" (car x) (aref *large* 17) (aref *large* (1- (length *large*))) (= crc (djos-system::crc32 *large* 0 (length *large*))))))"
                             "(quit)") "RESUMED 89" :restored :small :network t)
-           (session 45965 `(,refresh "(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored :large)
+           (session 45965 `(,refresh "(quit)") "latest 101 73 91 T" :restored :large
+                    :machine "q35,max-ram-below-4g=1G" :high t)
+           (revision! #\1)
+           (session 45969 '("(quit)") "DJOS listener:" :v1 t)
+           (revision! #\2)
+           (session 45971 `(,refresh "(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored :large)
            (session 45967 '("(quit)") "DJOS listener:"))
       #+win32 (sleep 0.4) ; Windows can hold the VHDX briefly after QEMU exits.
       (delete-file file))))

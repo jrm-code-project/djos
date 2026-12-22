@@ -17,8 +17,12 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     CLC `assembler-matches-lap-for-the-kernel` (3/3); CONSTANTS (159/159).
   - `disk-fixed-point` had failed before this change too ("The files do not fit in a 64 MiB image", also on a clean
     checkout of 48819d5); host and target now share `*disk-fixed-point-mib*`, 128.
-  - Not exercised: EFI's fallback allocation above 4 GiB (the 761 MB image fit below it under QEMU's 16 GiB) and
-    `mount-sls` refusing a V1 disk.
+  - EFI's fallback and the V1 refusal, in the same test (70/70, six boots): restored on `q35,max-ram-below-4g=1G`,
+    the large image (760,948,755 bytes, 247,287,255 packed) was staged at #x483E78000, above 4 GiB, and resumed;
+    the small one at #x74747000 and the large one again, with the default machine, at #x3F9E4000. With the
+    anchor's revision byte rewritten to `1` by qemu-io, the boot ignored the published checkpoint (no restore,
+    a fresh listener) and printed `DJOS: mounting SLS: This SLS disk has D144's layout ...`; set back to `2`,
+    the checkpoint resumed and was discarded.
 - D167's and D166's remainders: VT_DECIMAL, VT_ARRAY and OLE Automation's SAFEARRAYs and VARIANTs, stream and
   storage properties, sets on a program's own IStream, Windows' unshrunk streams and deletion room; a file root's
   SetElementTimes and SetFileTime (D166, D167, 2026-12-22).
