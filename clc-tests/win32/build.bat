@@ -9,4 +9,5 @@ cl /nologo /EHa /std:c++20 /O2 /MT /Brepro /LD library.cpp /Felibrary.dll /link 
 rc /nologo dialog.rc
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro dialog.cpp dialog.res /Fedialog.exe /link /Brepro /SUBSYSTEM:WINDOWS user32.lib kernel32.lib comctl32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro controls.cpp /Fecontrols.exe /link /Brepro /SUBSYSTEM:WINDOWS user32.lib kernel32.lib
+cl /nologo /EHs /std:c++20 /O2 /MT /Brepro children.cpp /Fechildren.exe /link /Brepro /SUBSYSTEM:WINDOWS user32.lib kernel32.lib
 del *.obj *.exp *.lib *.res

@@ -5,6 +5,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Child windows of registered classes (D157, 2026-12-21). CLC-QEMU `win32-child-windows`: `children.exe`
+  (`clc-tests/win32/children.cpp`, built by Microsoft's compiler) makes two panels of its class DjosPanel in its
+  window, a third inside the first and a BUTTON inside the second. Its start-up line, `CREATED 23 1 1 1 1 20 20 4`
+  (ID, parent, GetDlgItem, IsChild, GetAncestor, the inner panel's position by ScreenToClient, four descendants by
+  EnumChildWindows), and its paint order (main, 21, 23, 22) are those Windows 11 printed for the same program. The
+  script clicks the inner panel (its client point arrives as such), types "q" into it, clicks the outer panel
+  (WM_KILLFOCUS, then WM_SETFOCUS) and clicks the button, which takes the focus from the panel. The button's
+  WM_COMMAND moves the outer panel to (10, 120) with MoveWindow, and the inner panel moves along: it is still at
+  (20, 20) in its parent. A click lands on the inner panel at its new place. Escape destroys the window: its
+  WM_DESTROY comes first, then the panels'. Nothing is left afterwards. 30/30. `win32-controls` 14/14,
+  `win32-dialogs` 38/38, `winemine-program` 21/21, `win32-library` 23/23 and `ps2-mouse-winemine` 13/13 pass with it.
 - Controls as windows (D156, 2026-12-21). CLC-QEMU `win32-controls`: `controls.exe` (`clc-tests/win32/controls.cpp`,
   built by Microsoft's compiler) makes a label, an edit field, a check box, a list box and two push buttons with
   `CreateWindowExW` in its window's WM_CREATE. It subclasses the field with `SetWindowLongPtrW` and reads back its

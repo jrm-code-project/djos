@@ -2958,6 +2958,49 @@ Under D155 both failed.
 
 **Not yet.** A control cannot be a parent of controls of its own (a parent given as a control places the new one
 relative to it, in the same host). A program's own window classes do not nest inside a window either (WS_CHILD of a
-registered class is still a top-level window). No `SetParent`. `WM_CTLCOLOR*` is not sent.
+registered class is still a top-level window; D157 made them children). No `SetParent`. `WM_CTLCOLOR*` is not sent.
+
+**Result.** See validation-os-and-devices.md, 2026-12-21.
+
+## D157. Child windows of registered classes (D123, D156)
+**Problem.** A window of a class the program registered, created with WS_CHILD and a parent, became a top-level
+window of its own: placed by screen coordinates, drawn over everything and given keys as if it were the program's
+main window. Its "menu" argument, a child's ID, was taken for a menu handle. Programs that build their user
+interface from panels, canvases and toolbars of their own classes were unusable.
+
+**Decision.**
+- **A window has a `parent`** (`w-window/parent`). Its rectangle stays in screen pixels, which the rest of the GUI
+  code already uses. `w-shift` moves a window and its descendants together, and `w-place-window` (MoveWindow,
+  SetWindowPos) takes a child's position in its parent's client coordinates. WM_MOVE reports the client area's corner
+  in those coordinates for a child and in screen coordinates for a top-level window.
+- **Order.** `CreateWindowEx` puts a child above its parent and the parent's other descendants in `*w-windows*`, so
+  the topmost-first walk finds a child before its parent. Painting goes bottom-up (`w-next-message` takes the
+  bottommost window to paint), so a parent paints before its children. Invalidating a window invalidates its visible
+  children too, since its painting covers them.
+- **Clipping.** `w-clip-rect` is a window's client rectangle within every ancestor's. A DC's clip, `w-fill-client`
+  and a child's frame use it. `w-window-at` finds a child only where it shows inside its parent.
+- **Visibility and input.** A window is shown only when it and all its ancestors are visible (`w-shown?`), and it
+  takes input only when they are all enabled (`w-usable?`).
+- **The focus.** `w-gui/focus` is the window `SetFocus` chose. Keys go to it while it is inside the program's topmost
+  usable top-level window, else to that window (`w-key-window`). A modal dialog therefore still takes the keys from
+  its owner. `w-move-focus` sends WM_KILLFOCUS to whatever had the focus (a control, through its procedure, or a
+  window) and WM_SETFOCUS to a window that takes it. A click on a control moves the focus to the control's window as
+  well.
+- **IDs.** A child's ID is GWLP_ID (`w-window-id`). `GetDlgItem` and `GetDlgCtrlID` find child windows as well as
+  controls. `GetParent`, GWLP_HWNDPARENT, `IsChild`, `GetAncestor`, `ScreenToClient`, `ClientToScreen`,
+  `MapWindowPoints` and `EnumChildWindows` (controls and child windows, each child before its own descendants) answer
+  for them.
+- **Destruction.** A window's WM_DESTROY comes first, then its controls' and its child windows', which still exist
+  during it, as on Windows.
+- **Lisp side.** `win32-windows` lists top-level windows only; `win32-child-windows` lists a window's children.
+
+**Alternatives.**
+- *Positions relative to the parent.* That is closer to Windows, but every user of `w-window/x` (frames, DCs, hit
+  tests, blits) would have to add up ancestors. Moving the descendants when a parent moves is cheaper, since
+  windows move rarely.
+
+**Not yet.** `SetParent`, WS_CLIPCHILDREN and WS_CLIPSIBLINGS (a parent's painting is followed by its children's
+instead), WS_EX_CONTROLPARENT navigation through child windows in `IsDialogMessage`, and child windows inside a
+modal dialog (the modal loop sends input only to the dialog and its controls).
 
 **Result.** See validation-os-and-devices.md, 2026-12-21.

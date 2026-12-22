@@ -871,7 +871,15 @@ W-CONTROL-MESSAGE serves; its result."
       (case message
         (#x201 (multiple-value-bind (x y) (point)                         ; WM_LBUTTONDOWN
                  (w-close-drops dialog control)
-                 (when (w-control/enabled control) (w-control-press dialog control x y)))
+                 (when (w-control/enabled control)
+                   ;; the program's focus comes to the control's window too (D157)
+                   (let ((window (w-dialog/window dialog)))
+                     (if (w-focusable? control)
+                         (w-move-focus (w-control/handle control)
+                                       (lambda ()
+                                         (setf (w-gui/focus (w-window/gui window)) (w-window/handle window))
+                                         (w-control-press dialog control x y)))
+                         (w-control-press dialog control x y)))))
                0)
         (#x202 (multiple-value-bind (x y) (point)                         ; WM_LBUTTONUP
                  (let ((pressed (shiftf (w-dialog/pressed dialog) nil)))
@@ -1331,13 +1339,25 @@ enabling; its result."
           (#xA (setf (w-control/enabled control) (/= wparam 0)) (w-redraw-control control) 0)              ; WM_ENABLE
           (t 0)))))
 
+(defun w-window-id (window)
+  "A child window's ID (its \"menu\" at creation, or SetWindowLongPtr's GWLP_ID), 32 bits."
+  (or (cdr (assoc -12 (w-window/longs window))) 0))
+
 (define-win32 w-get-dlg-item ("user32.dll" "GetDlgItem") (hwnd id)
-  "The handle of the dialog's control ID, or 0."
-  (let ((control (w-dialog-item hwnd id))) (if control (w-control/handle control) (w-fail 1421 0))))
+  "The handle of the control or child window ID of the window HWND, or 0."
+  (let* ((control (w-dialog-item hwnd id))
+         (window (and (null control) (lookup-w-window hwnd)))
+         (child (and window (find (ldb (byte 16 0) id) (w-children window) :key (lambda (w) (ldb (byte 16 0) (w-window-id w)))))))
+    (cond (control (w-control/handle control))
+          (child (w-window/handle child))
+          (t (w-fail 1421 0)))))
 
 (define-win32 w-get-dlg-ctrl-id ("user32.dll" "GetDlgCtrlID") (hwnd)
-  "A control's ID."
-  (let ((control (w-control-of hwnd))) (if control (ldb (byte 32 0) (w-control/id control)) 0)))
+  "A control's or child window's ID."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (cond (control (ldb (byte 32 0) (w-control/id control)))
+          ((and window (w-window/parent window)) (w-window-id window))
+          (t 0))))
 
 (define-win32-both w-get-dlg-item-text ("user32.dll" ("GetDlgItemTextA") ("GetDlgItemTextW")) (hwnd id buffer (size :int))
   "Copy the text of the dialog's control ID; the characters copied."
@@ -1444,18 +1464,116 @@ it was disabled."
   "Make comctl32's classes ready: DJOS's dialogs know its progress bars, trackbars and up-down controls."
   1)
 
-(define-win32 w-set-focus-call ("user32.dll" "SetFocus") (hwnd)
-  "Give a control the focus, or a window itself (its controls none); the control or window that had it."
-  (let ((control (w-control-of hwnd)) (dialog (w-dialog-of hwnd)))
-    (cond (control (let ((old (w-set-focus (w-control/dialog control) control)))
-                     (if old (w-control/handle old) (w-window/handle (w-dialog/window (w-control/dialog control))))))
-          (dialog (let ((old (w-set-focus dialog nil))) (if old (w-control/handle old) hwnd)))
-          (t 0))))
+(defun w-focus-handle (gui)
+  "The handle of the window or control with GUI's focus, or 0: the focused control of the focus window's host, else
+that window."
+  (let* ((window (w-key-window gui))
+         (dialog (and window (w-dialog-of (w-window/handle window))))
+         (focus (and dialog (w-dialog/focus dialog))))
+    (cond (focus (w-control/handle focus)) (window (w-window/handle window)) (t 0))))
+
+(defun w-move-focus (handle thunk)
+  "Move the program's focus to HANDLE, a window or a control, by calling THUNK, which sets it; WM_KILLFOCUS to what
+had it (when that changes and it still exists), then WM_SETFOCUS to a window that took it.  From the program's Lisp
+thread only.  The handle that had it."
+  (let ((gui (current-w-gui)))
+    (let ((old (w-focus-handle gui)))
+      (funcall thunk)
+      (unless (= old handle)
+        (let ((control (w-control-of old)) (window (lookup-w-window old)))
+          (cond (control (w-send-control control #x8 handle 0))              ; WM_KILLFOCUS
+                (window (w-send window #x8 handle 0))))
+        (let ((window (lookup-w-window handle)))
+          (when window (w-send window #x7 old 0))))                          ; WM_SETFOCUS
+      old)))
+
+(define-win32 w-set-focus-call ("user32.dll" :callback "SetFocus") (hwnd)
+  "Give a control or a window the focus (a window's own controls lose it); WM_KILLFOCUS to what had it, WM_SETFOCUS
+to a window that takes it; the handle that had it."
+  (let* ((control (w-control-of hwnd))
+         (window (if control (w-dialog/window (w-control/dialog control)) (lookup-w-window hwnd))))
+    (if (null window)
+        (w-fail 1400 0)
+        (w-move-focus hwnd (lambda ()
+                             (setf (w-gui/focus (w-window/gui window)) (w-window/handle window))
+                             (if control
+                                 (w-set-focus (w-control/dialog control) control)
+                                 (let ((dialog (w-dialog-of hwnd))) (when dialog (w-set-focus dialog nil)))))))))
 
 (define-win32 w-get-parent ("user32.dll" "GetParent") (hwnd)
-  "A control's dialog, else 0."
-  (let ((control (w-control-of hwnd)))
-    (if control (w-window/handle (w-dialog/window (w-control/dialog control))) 0)))
+  "A control's dialog or window, a child window's parent, else 0."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (cond (control (w-window/handle (w-dialog/window (w-control/dialog control))))
+          ((and window (w-window/parent window)) (w-window/handle (w-window/parent window)))
+          (t 0))))
+
+(define-win32 w-is-child ("user32.dll" "IsChild") (parent hwnd)
+  "Whether HWND, a window or control, is a descendant of the window PARENT."
+  (let* ((control (w-control-of hwnd))
+         (window (if control (w-dialog/window (w-control/dialog control)) (lookup-w-window hwnd)))
+         (ancestor (lookup-w-window parent)))
+    (if (and window ancestor (or (and control (eq window ancestor)) (member ancestor (w-ancestors window)))) 1 0)))
+
+(define-win32 w-get-ancestor ("user32.dll" "GetAncestor") (hwnd (flags :uint))
+  "GA_PARENT (1): the parent; GA_ROOT (2) and GA_ROOTOWNER (3): the top-level window."
+  (let* ((control (w-control-of hwnd))
+         (window (if control (w-dialog/window (w-control/dialog control)) (lookup-w-window hwnd))))
+    (cond ((null window) 0)
+          ((= flags 1) (cond (control (w-window/handle window))
+                             ((w-window/parent window) (w-window/handle (w-window/parent window)))
+                             (t 0)))
+          (t (w-window/handle (w-top-level window))))))
+
+(defun w-client-origin (hwnd)
+  "The screen point of the client area's corner of the window or control HWND, or NIL."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (cond (control (multiple-value-bind (x y) (w-control-rect control)
+                     (destructuring-bind (x1 y1 x2 y2) (w-client-rect (w-dialog/window (w-control/dialog control)))
+                       (declare (ignore x2 y2))
+                       (list (+ x1 x) (+ y1 y)))))
+          (window (subseq (w-client-rect window) 0 2))
+          ((= hwnd 0) (list 0 0))
+          (t nil))))
+
+(defun w-map-points (from to address count)
+  "Move the COUNT points at ADDRESS from the client coordinates of FROM to those of TO (0: the screen); true when
+both exist."
+  (let ((from-origin (w-client-origin from)) (to-origin (w-client-origin to)))
+    (when (and from-origin to-origin)
+      (let ((b (w-read address (* 8 count))) (dx (- (first from-origin) (first to-origin))) (dy (- (second from-origin) (second to-origin))))
+        (dotimes (k count)
+          (put-u32 b (* 8 k) (ldb (byte 32 0) (+ (w-s32 (little-endian-u32 b (* 8 k))) dx)))
+          (put-u32 b (+ (* 8 k) 4) (ldb (byte 32 0) (+ (w-s32 (little-endian-u32 b (+ (* 8 k) 4))) dy))))
+        (w-write address b)
+        (values t dx dy)))))
+
+(define-win32 w-screen-to-client ("user32.dll" "ScreenToClient") (hwnd point)
+  "Turn the POINT at POINT from the screen's coordinates into the client coordinates of HWND."
+  (if (w-map-points 0 hwnd point 1) 1 0))
+
+(define-win32 w-client-to-screen ("user32.dll" "ClientToScreen") (hwnd point)
+  "Turn the POINT at POINT from the client coordinates of HWND into the screen's."
+  (if (w-map-points hwnd 0 point 1) 1 0))
+
+(define-win32 w-map-window-points ("user32.dll" "MapWindowPoints") (from to points (count :uint))
+  "Move COUNT points at POINTS from FROM's client coordinates to TO's (0: the screen); the offset, x in the low
+16 bits and y in the high."
+  (multiple-value-bind (ok dx dy) (w-map-points from to points count)
+    (if ok (logior (ldb (byte 16 0) dx) (ash (ldb (byte 16 0) dy) 16)) (w-fail 1400 0))))
+
+(define-win32 w-enum-child-windows ("user32.dll" :callback "EnumChildWindows") (hwnd procedure lparam)
+  "Call PROCEDURE with each descendant of the window HWND (child windows and controls, each child before its
+own descendants) and LPARAM, until it answers 0."
+  (let ((window (lookup-w-window hwnd)))
+    (labels ((handles (window)
+               (append (let ((dialog (w-dialog-of (w-window/handle window))))
+                         (and dialog (mapcar #'w-control/handle (w-dialog/controls dialog))))
+                       (mapcan (lambda (child) (cons (w-window/handle child) (handles child)))
+                               (reverse (w-children window))))))
+      (when window
+        (dolist (handle (handles window))
+          (when (= (ldb (byte 32 0) (%w-call-back procedure handle lparam 0 0)) 0) (return))))
+      1)))
 
 (define-win32 w-map-dialog-rect ("user32.dll" "MapDialogRect") (hwnd rect)
   "Turn the RECT at RECT from dialog units into pixels: two each way."
@@ -1601,14 +1719,9 @@ SWP_HIDEWINDOW); the stacking order stays."
              (w-refresh-host (w-control/dialog control)))
            1)
           (window
-           (when move? (setf (w-window/x window) x (w-window/y window) y))
-           (when size? (setf (w-window/width window) (max 0 width) (w-window/height window) (max 0 height)))
-           (when size?
-             (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
-               (w-send window #x5 0 (logior (ldb (byte 16 0) (- x2 x1)) (ash (ldb (byte 16 0) (- y2 y1)) 16))))) ; WM_SIZE
+           (when (or move? size?) (w-place-window window (and move? x) y (and size? width) height))
            (cond ((logtest flags #x40) (w-show window t))
-                 ((logtest flags #x80) (w-show window nil))
-                 ((and (or move? size?) (w-window/visible window)) (w-recompose)))
+                 ((logtest flags #x80) (w-show window nil)))
            1)
           (t (w-fail 1400 0)))))
 
@@ -1620,16 +1733,13 @@ SWP_HIDEWINDOW); the stacking order stays."
   "Whether a window, or a child control and its window, is visible."
   (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
     (cond (control (if (and (w-control/visible control) (w-window/visible (w-dialog/window (w-control/dialog control)))) 1 0))
-          (window (if (w-window/visible window) 1 0))
+          (window (if (w-shown? window) 1 0))
           (t 0))))
 
 (define-win32 w-get-focus ("user32.dll" "GetFocus") ()
-  "The window with the focus: the focused control of the program's topmost window, else that window; 0 for none."
-  (let* ((gui (current-w-gui))
-         (window (find-if (lambda (w) (and (eq (w-window/gui w) gui) (w-window/visible w) (w-window/enabled w))) *w-windows*))
-         (dialog (and window (w-dialog-of (w-window/handle window))))
-         (focus (and dialog (w-dialog/focus dialog))))
-    (cond (focus (w-control/handle focus)) (window (w-window/handle window)) (t 0))))
+  "The control or window with the focus: SetFocus's window (or its focused control) while it is in the program's
+topmost window, else that window or its focused control; 0 for none."
+  (w-focus-handle (current-w-gui)))
 
 (define-win32 w-get-client-rect ("user32.dll" "GetClientRect") (hwnd rect)
   "The client area's size of a window or child control, as a RECT from 0, 0."
@@ -1708,6 +1818,7 @@ GWLP_HINSTANCE, else what SetWindowLongPtr put there (0)."
                (-4 (let ((p (w-window/procedure window))) (if (functionp p) (w-class-procedure-address) p)))
                (-16 (w-window/style window))
                (-6 (or (w-class/instance (w-window/class window)) 0))
+               (-8 (let ((parent (w-window/parent window))) (if parent (w-window/handle parent) 0)))
                (t (stored (w-window/longs window)))))
             (t (w-fail 1400 0))))))
 
@@ -1728,7 +1839,7 @@ procedure back); the value before."
                            (if (and dialog (w-dialog/real? dialog) (= value (w-class-procedure-address)))
                                (w-dialog-procedure dialog)
                                value))))
-               ((-16 -6))
+               ((-16 -6 -8))
                (t (setf (w-window/longs window) (store (w-window/longs window))))))))
     old))
 

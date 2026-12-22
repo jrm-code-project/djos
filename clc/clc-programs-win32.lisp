@@ -1138,3 +1138,33 @@ list; the children are gone with their parent.  Then nothing is left: windows, h
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
     (dolist (bad '("CONTROLS-ERROR" "CONTROLS-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
+
+(test win32-child-windows
+  "D157: child windows of a registered class (clc-tests/win32/children.cpp): two panels inside a window, a third
+inside the first and a BUTTON inside the second.  IDs, parents, GetDlgItem, IsChild, GetAncestor, ScreenToClient and
+EnumChildWindows answer as on Windows, and they paint parent first.  A click reaches the innermost panel under the
+pointer in its client coordinates, SetFocus sends WM_KILLFOCUS and WM_SETFOCUS, and characters go to the focus.  The
+button moves the first panel, and the panel inside it moves along.  Escape destroys the window, its children after
+it.  Then nothing is left: windows, hosts, controls, frames."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (handler-case (djos-system::run-initrd-script "/children.lisp")
+                     (error (e) (format t "~&CHILDREN-ERROR ~A~%" e))))
+                 :extra-files (cons (cons "/children.lisp" (uiop:read-file-string
+                                                            (asdf:system-relative-pathname "djos-clc" "programs/win32-children-test.lisp")))
+                                    (win32-fixture-files '("children")))
+                 :memory 1024 :timeout 300)))
+    (dolist (line '("CREATED 23 1 1 1 1 20 20 4" "PAINTED 0" "PAINTED 21" "PAINTED 23" "PAINTED 22"
+                    "CHILDREN-SHOWN 1 (22 21)" "CLICK 23 27 17" "FOCUS 23" "CHAR 23 q focus 1"
+                    "CLICK 21 100 80" "UNFOCUS 23" "FOCUS 21" "UNFOCUS 21" "PRESSED 22" "MOVED 10 120 INNER 20 20"
+                    "CHILDREN-MOVED (10 120)" "CLICK 23 1 1"
+                    "DESTROY 0 1" "DESTROY 21 1" "DESTROY 22 1" "DESTROY 23 1" "GONE 0 0"
+                    "CHILDREN-EXIT 0" "CHILDREN-END 0 0 0 0"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+    (is (< (search "PAINTED 0" output) (search "PAINTED 21" output) (search "PAINTED 23" output)) "Paint order: ~A" output)
+    (is (< (search "DESTROY 0 1" output) (search "DESTROY 21 1" output)) "Destroy order: ~A" output)
+    (let ((loop-at (search "#S(PROCESS" output)))
+      (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
+    (dolist (bad '("CHILDREN-ERROR" "CHILDREN-TIMEOUT" "DJOS lacks"))
+      (is (not (search bad output)) "~A" output))))
