@@ -75,6 +75,19 @@
 (let ((str (copy-seq "abc"))) (setf (char str 0) #\X (schar str 2) #\Z) str)
 (let ((v (vector 1 2 3))) (setf (svref v 1) 'mid (elt v 2) 'end) v)
 (let ((x (cons 1 2))) (setf (car x) 'a (cdr x) 'b) x)
+;; every CAR/CDR composition as a place, open-coded and through its SETF function
+(macrolet ((places (&rest names)
+             `(list ,@(mapcar (lambda (name)
+                                `(let ((a (tree 4 0)) (b (tree 4 0)))
+                                   (list ',name (setf (,name a) 'new) (,name a) a
+                                         (funcall #'(setf ,name) 'new b) (equal a b))))
+                              names))))
+  (labels ((tree (depth n) (if (= depth 0) n (cons (tree (- depth 1) (* 2 n)) (tree (- depth 1) (+ 1 (* 2 n)))))))
+    (places car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr caaaar caaadr
+            caadar caaddr cadaar cadadr caddar cadddr cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar
+            cddddr)))
+(let ((l (list 1 2 3 4)) (n 0)) (incf (caddr (progn (incf n) l)) 10) (push 'x (cdddr l)) (rotatef (cadr l) (cadddr l)) (list l n))
+(let ((l (list 1 (list 2 3)))) (eval `(setf (cadadr ',l) 'z)) (apply #'(setf caadr) 'y (list l)) l)
 (let ((p (list :a 1))) (setf (getf p :b) 2 (getf p :a) 0) p)
 (let ((sym (gensym))) (setf (symbol-value sym) 5 (get sym 'k) 'v) (list (symbol-value sym) (get sym 'k)))
 (let ((x 5) (y 10)) (setf x (+ x 1) y (* x 2)) (list x y))

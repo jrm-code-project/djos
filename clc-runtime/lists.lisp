@@ -154,6 +154,128 @@
   "Apply CDR, then CDR, then CDR, then CDR to L."
   (cdr (cdddr l)))
 
+;; SETF of these places is open-coded (macros.lisp); the functions are for #'(SETF CADAR) and APPLY
+(defun (setf car) (new l)
+  "Store NEW where CAR reads L, and return NEW."
+  (rplaca l new)
+  new)
+(defun (setf cdr) (new l)
+  "Store NEW where CDR reads L, and return NEW."
+  (rplacd l new)
+  new)
+(defun (setf caar) (new l)
+  "Store NEW where CAAR reads L, and return NEW."
+  (rplaca (car l) new)
+  new)
+(defun (setf cadr) (new l)
+  "Store NEW where CADR reads L, and return NEW."
+  (rplaca (cdr l) new)
+  new)
+(defun (setf cdar) (new l)
+  "Store NEW where CDAR reads L, and return NEW."
+  (rplacd (car l) new)
+  new)
+(defun (setf cddr) (new l)
+  "Store NEW where CDDR reads L, and return NEW."
+  (rplacd (cdr l) new)
+  new)
+(defun (setf caaar) (new l)
+  "Store NEW where CAAAR reads L, and return NEW."
+  (rplaca (caar l) new)
+  new)
+(defun (setf caadr) (new l)
+  "Store NEW where CAADR reads L, and return NEW."
+  (rplaca (cadr l) new)
+  new)
+(defun (setf cadar) (new l)
+  "Store NEW where CADAR reads L, and return NEW."
+  (rplaca (cdar l) new)
+  new)
+(defun (setf caddr) (new l)
+  "Store NEW where CADDR reads L, and return NEW."
+  (rplaca (cddr l) new)
+  new)
+(defun (setf cdaar) (new l)
+  "Store NEW where CDAAR reads L, and return NEW."
+  (rplacd (caar l) new)
+  new)
+(defun (setf cdadr) (new l)
+  "Store NEW where CDADR reads L, and return NEW."
+  (rplacd (cadr l) new)
+  new)
+(defun (setf cddar) (new l)
+  "Store NEW where CDDAR reads L, and return NEW."
+  (rplacd (cdar l) new)
+  new)
+(defun (setf cdddr) (new l)
+  "Store NEW where CDDDR reads L, and return NEW."
+  (rplacd (cddr l) new)
+  new)
+(defun (setf caaaar) (new l)
+  "Store NEW where CAAAAR reads L, and return NEW."
+  (rplaca (caaar l) new)
+  new)
+(defun (setf caaadr) (new l)
+  "Store NEW where CAAADR reads L, and return NEW."
+  (rplaca (caadr l) new)
+  new)
+(defun (setf caadar) (new l)
+  "Store NEW where CAADAR reads L, and return NEW."
+  (rplaca (cadar l) new)
+  new)
+(defun (setf caaddr) (new l)
+  "Store NEW where CAADDR reads L, and return NEW."
+  (rplaca (caddr l) new)
+  new)
+(defun (setf cadaar) (new l)
+  "Store NEW where CADAAR reads L, and return NEW."
+  (rplaca (cdaar l) new)
+  new)
+(defun (setf cadadr) (new l)
+  "Store NEW where CADADR reads L, and return NEW."
+  (rplaca (cdadr l) new)
+  new)
+(defun (setf caddar) (new l)
+  "Store NEW where CADDAR reads L, and return NEW."
+  (rplaca (cddar l) new)
+  new)
+(defun (setf cadddr) (new l)
+  "Store NEW where CADDDR reads L, and return NEW."
+  (rplaca (cdddr l) new)
+  new)
+(defun (setf cdaaar) (new l)
+  "Store NEW where CDAAAR reads L, and return NEW."
+  (rplacd (caaar l) new)
+  new)
+(defun (setf cdaadr) (new l)
+  "Store NEW where CDAADR reads L, and return NEW."
+  (rplacd (caadr l) new)
+  new)
+(defun (setf cdadar) (new l)
+  "Store NEW where CDADAR reads L, and return NEW."
+  (rplacd (cadar l) new)
+  new)
+(defun (setf cdaddr) (new l)
+  "Store NEW where CDADDR reads L, and return NEW."
+  (rplacd (caddr l) new)
+  new)
+(defun (setf cddaar) (new l)
+  "Store NEW where CDDAAR reads L, and return NEW."
+  (rplacd (cdaar l) new)
+  new)
+(defun (setf cddadr) (new l)
+  "Store NEW where CDDADR reads L, and return NEW."
+  (rplacd (cdadr l) new)
+  new)
+(defun (setf cdddar) (new l)
+  "Store NEW where CDDDAR reads L, and return NEW."
+  (rplacd (cddar l) new)
+  new)
+(defun (setf cddddr) (new l)
+  "Store NEW where CDDDDR reads L, and return NEW."
+  (rplacd (cdddr l) new)
+  new)
+
 (defun check-count (n)
   "Signal TYPE-ERROR unless N is a nonnegative integer."
   (unless (and (integerp n) (>= n 0)) (error 'type-error :datum n :expected-type 'unsigned-byte)))
