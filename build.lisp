@@ -10,6 +10,22 @@
 ;;; (RUN-HYPERV.PS1 -SelfHost).  LAP is expected in ../lap/ next to this directory, as for
 ;;; RUN-TESTS.LISP.
 
+;; The compiler and the Quicklisp disk need more than SBCL's default 1 GiB heap, whose size is fixed at
+;; startup: with a smaller one the build runs in a child SBCL with 4 GiB, which gets the arguments
+;; meant for this file, and exits with its code.  DJOS_BUILD_HEAP guards against starting it twice.
+(let ((mib 4096))
+  (when (and (< (sb-ext:dynamic-space-size) (* mib 1024 1024))
+             (not (sb-ext:posix-getenv "DJOS_BUILD_HEAP")))
+    (let ((child (sb-ext:run-program sb-ext:*runtime-pathname*
+                                     (list* "--dynamic-space-size" (princ-to-string mib)
+                                            "--non-interactive" "--load" (namestring *load-truename*)
+                                            ;; SBCL has removed its own options from the list
+                                            (and (rest sb-ext:*posix-argv*)
+                                                 (cons "--end-toplevel-options" (rest sb-ext:*posix-argv*))))
+                                     :input t :output t :error t
+                                     :environment (cons "DJOS_BUILD_HEAP=1" (sb-ext:posix-environ)))))
+      (sb-ext:exit :code (sb-ext:process-exit-code child) :abort t))))
+
 (load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))
 
 (defparameter cl-user::*djos-directory*
