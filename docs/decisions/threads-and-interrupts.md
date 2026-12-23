@@ -3907,3 +3907,26 @@ woke without cause.
 
 **Not yet.** On `mouse-stop` the mouse keeps reporting and IRQ 12 keeps counting; the bytes are dropped by
 the console's reader.
+
+## D175. A region fault that no longer holds is retried (D73)
+**Problem.** `%region-fault` judged a fault by whether its page was marked populated. Of two threads
+that touched a page at the same moment, one filled it; the other's fault could reach the handler just
+after, find the page populated and end in a `memory-fault-error` for an access that was allowed.
+
+**Decision.** The page tables decide (`%region-query`), not the fault:
+- An access the page's entry allows by now runs again, before any `:fault-handler` is asked. The CPU drops
+  its translation of an address that faults, so the retry sees the new entry. A reserved-bit fault is not
+  retried: it would repeat for ever.
+- In a demand region, a page that is not mapped, or whose recorded protection allows the access although its
+  entry did not, is being filled, released or protected by another thread. The handler goes through
+  `%region-populate`, which waits for the region's mutex and fills the page if it is still missing, and
+  the access runs again.
+- Anything else goes to the `:fault-handler` or is an error, as before.
+
+The entry and the region's vectors are read without the mutex, so the entry may be the older of the two.
+Comparing it with the populated mark is therefore not enough: an entry read while the page was being filled
+and a mark read just after give a false error. Only an entry and a recorded protection that both refuse
+mean that the access is refused.
+
+**Alternative.** *Taking the region's mutex for the whole decision.* It would hold it while a fault handler
+or an error runs, and the mutex is not recursive.

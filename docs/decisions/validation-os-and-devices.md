@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Region faults that no longer hold are retried (D175, 2026-12-22). `page-faults` now runs 600 rounds of four threads
+  after the same pages (4 and 6 false faults before, none after) and holds each half-changed state for 50 ms: a fault
+  already answered, an entry closed while the page is filled, a page unmapped but still marked populated. A first
+  fix, which compared the entry with the populated mark, passed three runs of the races and failed in the full run
+  (one false fault; one in about 15,000 rounds of a stress run); the held states fail on it every time. All 13
+  groups then passed in one run.
 - The PS/2 mouse by IRQ 12 (D174, 2026-12-22). CLC-QEMU `ps2-mouse-interrupts` (two CPUs, QEMU's monitor moving the
   mouse): single moves, a burst of 40 and a button add up to the motion sent; 13-15 packets took three interrupts
   each and called the hook once each, within one 1 ms clock tick of a packet's first interrupt; none while idle; a
@@ -13,7 +19,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
   - The full run had two failures, both in tests that never start the mouse; each passed when run again.
     `quicklisp-genesis-disk`: QEMU found its serial port taken, by what is not known. `page-faults`: an older race
     in `%region-fault`. A thread whose fault arrives just after another thread filled the page gets a
-    MEMORY-FAULT-ERROR instead of a retry (56 of about 10,600 threads in a stress run). Not fixed yet.
+    MEMORY-FAULT-ERROR instead of a retry (56 of about 10,600 threads in a stress run). Fixed by D175.
 - 4 GiB listener checkpoint banks (D168, 2026-12-22): the V2 arena layout (bank A at 320 MiB, bank B at 4416 MiB,
   mapped pages from window address 9 GiB), the `DJOSRSM2` descriptor with u64 lengths, EFI staging up to a 4 GiB
   image in 64 MiB reads, `checkpoint-banks`.

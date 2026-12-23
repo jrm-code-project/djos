@@ -5564,6 +5564,58 @@ region is left."
       (format t "~&THREADS ~S ~S~%" (mapcar #'djos-system::join-thread threads)
               (remove-duplicates (coerce fills 'list)))
       (djos-system::destroy-memory-region r))
+    ;; four threads after the same pages (D175): a fault may arrive after another thread has filled the
+    ;; page, or, in every other round, while the page is being released; the access is retried
+    (let ((wrong '()))
+      (dotimes (round 600)
+        (let* ((r (djos-system::make-memory-region (* 64 4096)
+                                                   :fill (lambda (region offset address)
+                                                           (declare (ignore region offset))
+                                                           (djos-system::%mem-set8 address 1))))
+               (threads (mapcar (lambda (k)
+                                  (declare (ignore k))
+                                  (djos-system::make-thread
+                                   (lambda ()
+                                     (handler-case (let ((sum 0))
+                                                     (dotimes (p 64 sum)
+                                                       (incf sum (djos-system::memory-region-ref8 r (* 4096 p)))))
+                                       (error () :fault)))))
+                                '(0 1 2 3))))
+          (when (oddp round) (dotimes (i 4) (djos-system::release-memory-region-pages r)))
+          (dolist (sum (mapcar #'djos-system::join-thread threads))
+            (unless (eql sum 64) (push (list (if (oddp round) :released :filled) sum) wrong)))
+          (djos-system::destroy-memory-region r)))
+      (format t "~&RACES ~D ~S~%" (length wrong) (remove-duplicates wrong :test #'equal)))
+    ;; the states those races pass through, held on purpose (D175): a fault already answered; a page
+    ;; whose entry another thread, holding the mutex, has closed or unmapped for 50 ms
+    (let* ((r (djos-system::make-memory-region 4096 :fill (lambda (region offset address)
+                                                            (declare (ignore region offset))
+                                                            (djos-system::%mem-set8 address 7))))
+           (at (djos-system::memory-region/address r)))
+      (flet ((meanwhile (change restore)
+               (let* ((ready nil)
+                      (other (djos-system::make-thread
+                              (lambda ()
+                                (djos-system::call-with-mutex (djos-system::memory-region/mutex r)
+                                  (lambda ()
+                                    (funcall change)
+                                    (setq ready t)
+                                    (sleep 1/20)
+                                    (funcall restore)))))))
+                 (do () (ready) (djos-system::thread-yield))
+                 (prog1 (fault-outcome (lambda () (djos-system::memory-region-ref8 r 0)))
+                   (djos-system::join-thread other)))))
+        (format t "~&STATES ~S ~S ~S ~S~%"
+                (djos-system::memory-region-ref8 r 0)
+                (fault-outcome (lambda () (djos-system::%region-fault at 0 0)))
+                (meanwhile (lambda () (djos-system::%region-protect at 1 0))
+                           (lambda () (djos-system::%region-protect at 1 3)))
+                (meanwhile (lambda () (djos-system::%region-unmap at 1))
+                           (lambda () (setf (svref (djos-system::memory-region/populated r) 0) nil))))
+        ;; a protection that does refuse is still an error
+        (djos-system::protect-memory-region r :none)
+        (format t "~&REFUSED ~S~%" (fault-outcome (lambda () (djos-system::memory-region-ref8 r 0)))))
+      (djos-system::destroy-memory-region r))
     (format t "~&REGIONS ~D~%" (length (djos-system::memory-regions))))
   "Guest forms for PAGE-FAULTS.  Report frame use and access outcomes as deferred pages
 are populated, including faults raised concurrently by several worker threads.")
@@ -5574,7 +5626,8 @@ pager when first touched (by the accessors, by a raw pseudo-atomic store, by an 
 pages), released and filled again, with protections given to pages not mapped yet; a collection
 inside a fault leaves what the faulting code holds intact; a fault handler opens pages for writing
 and the writes go on; one that answers without changing anything makes the fault an error; four
-threads touching one region fill each page once."
+threads touching one region fill each page once; 600 rounds of four threads after the same pages, some
+being released meanwhile, see no false fault (D175)."
   (let ((output (boot-split *page-fault-forms* :timeout 300 :qemu-arguments '("-smp" "4"))))
     (flet ((has (s)
              "Require S in the page fault probe's log, showing the tail on failure."
@@ -5592,6 +5645,9 @@ threads touching one region fill each page once."
       (has "HANDLED 1 5 :READ-WRITE :READ")
       (has "UNANSWERED (:FAULT :READ) 17")
       (has "THREADS (64 64 64 64) (1)")
+      (has "RACES 0 NIL")
+      (has "STATES 7 NIL 7 7")
+      (has "REFUSED (:FAULT :READ)")
       (has "REGIONS 0")
       (has "DJOS: compiled code returned"))))
 

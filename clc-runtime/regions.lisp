@@ -448,7 +448,8 @@ then given that protection."
 (defun %region-fault (address code pc)
   "Called by the kernel, in the faulting thread, for a page fault in the region window (static root
 slot 14; D73): returns when the fault is answered, and the access runs again; else signals the
-MEMORY-FAULT-ERROR.  CODE is the page fault's error code."
+MEMORY-FAULT-ERROR.  CODE is the page fault's error code.  Another thread may have mapped, released or
+opened the page since the fault, so the page tables decide, not the fault (D175)."
   (when (and (< address (region-window-base)) (handle-sls-page-fault address code))
     (return-from %region-fault nil))
   (when (and *store-base* (>= address *store-base*) (store-fault address code))
@@ -460,9 +461,22 @@ MEMORY-FAULT-ERROR.  CODE is the page fault's error code."
                           *regions*))
          (access (cond ((logbitp 4 code) :execute) ((logbitp 1 code) :write) (t :read)))
          (offset (and region (- address (memory-region/address region))))
-         (page (and region (floor offset +region-page+))))
+         (page (and region (floor offset +region-page+)))
+         (entry (if region (%region-query address) -1))
+         (needed (case access (:read 1) (:write 2) (t 4)))
+         (retry? (not (logbitp 3 code))))         ; never a reserved-bit fault: it would repeat for ever
     (cond ((null region))
-          ((and (memory-region/populated region) (not (svref (memory-region/populated region) page)))
+          ;; allowed by now (a fault leaves no stale translation)
+          ((and retry? (plusp entry) (logtest entry needed))
+           (return-from %region-fault nil))
+          ;; A page of a demand region that is not mapped, or that its recorded protection opens though
+          ;; its entry did not: another thread is filling, releasing or protecting it, under the mutex
+          ;; %REGION-POPULATE takes.  ENTRY may be older than the vectors, so an entry that refuses is
+          ;; an answer only when the recorded protection refuses too.
+          ((and (memory-region/populated region)
+                (or (minusp entry)
+                    (not (svref (memory-region/populated region) page))
+                    (and retry? (logtest (svref (memory-region/protections region) page) needed))))
            (%region-populate region page)
            (return-from %region-fault nil))
           ((memory-region/fault-handler region)
