@@ -4,6 +4,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Guests claim their memory one at a time (2026-12-22). Two full runs had
+  lost guests to QEMU's `WHPX: failed to map GPA range`: guests of
+  different test processes could count the same free memory. `start-qemu`
+  now looks and launches under a named mutex, not held while a guest waits
+  for memory. A QEMU whose serial port waits for a connection claims
+  nothing until it has one (measured: 0, then 16 GiB within 50 ms), so
+  `start-qemu` makes that connection too (`:serial-port`), under the lock.
+  Five 16 GiB guests started at the same moment all ran. New tests
+  `guest-start-lock` (CLC) and `guests-claim-memory-before-the-next-starts`
+  (CLC-QEMU). All 13 groups then passed in one run without that error.
+
 - ASSOC and MEMBER without keywords as loops (2026-12-22, D173). `assoc`
   of the third of three entries took 77 → 8.3 ns; BOYER and DERIV, whose
   calls pass `:test #'eq`, did not change. The runtime as one unit grew by

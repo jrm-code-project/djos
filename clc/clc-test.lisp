@@ -252,48 +252,115 @@ where a guest takes its memory page by page."
        (sb-sys:vector-sap status)))
     (values (ash (aref status 4) -20) (ash (aref status 3) -20))))
 
-(defun wait-for-host-memory (memory &key (available #'host-memory-mib) (interval 2) (attempts 900))
-  "Wait until the host can give a guest MEMORY MiB and as much again, up to the reserve, so
-guests of test runs side by side take turns. Return true once it can, or when AVAILABLE cannot tell; NIL if it never could, or not
-within ATTEMPTS checks INTERVAL seconds apart (30 minutes)."
+(defun host-room (memory &optional (available #'host-memory-mib))
+  "Whether a guest of MEMORY MiB may start now: true if AVAILABLE cannot tell or the host has the memory
+and as much again, up to the reserve; :NEVER if its limit is below that; else NIL. Also the free MiB."
   (let ((need (+ memory (min memory *host-memory-reserve-mib*))))
-    (dotimes (attempt attempts nil)
-      (multiple-value-bind (free limit) (funcall available)
-        (cond ((or (null free) (>= free need)) (return t))
-              ((< limit need) (return nil)))
-        (when (zerop attempt)
-          (format t "~&; a ~D MiB guest waits for memory: the host has ~D MiB free~%" memory free)
-          (finish-output)))
-      (sleep interval))))
+    (multiple-value-bind (free limit) (funcall available)
+      (values (cond ((or (null free) (>= free need)) t) ((< limit need) :never) (t nil)) free))))
+
+(defun wait-for-host-memory (memory &key (available #'host-memory-mib) (interval 2) (attempts 900))
+  "Wait until HOST-ROOM lets a guest of MEMORY MiB start, so guests of test runs side by side take
+turns. Return true once it does; NIL if it never could, or not within ATTEMPTS checks INTERVAL seconds
+apart (30 minutes)."
+  (dotimes (attempt attempts nil)
+    (multiple-value-bind (room free) (host-room memory available)
+      (when room (return (not (eq room :never))))
+      (when (zerop attempt)
+        (format t "~&; a ~D MiB guest waits for memory: the host has ~D MiB free~%" memory free)
+        (finish-output)))
+    (sleep interval)))
+
+(defun call-with-guest-start-lock (thunk)
+  "THUNK's values, computed while no other thread or test process of this Windows session is in here: a
+guest's memory is checked and taken before the next guest looks. The system releases the mutex of a
+process that dies. After 2 minutes go on without it, since a stuck holder must not stop every run."
+  #-win32 (funcall thunk)
+  #+win32
+  (let ((mutex (sb-alien:alien-funcall
+                (sb-alien:extern-alien "CreateMutexA" (function sb-alien:unsigned-long-long sb-alien:unsigned-long-long
+                                                                sb-alien:int sb-alien:c-string))
+                0 0 "Local\\djos-start-qemu"))
+        (locked? nil))
+    (when (zerop mutex) (error "CreateMutexA failed"))
+    (unwind-protect
+         (progn
+           ;; 0: acquired; #x80: acquired from a holder that died
+           (setq locked? (member (sb-alien:alien-funcall
+                                  (sb-alien:extern-alien "WaitForSingleObject" (function sb-alien:unsigned-int sb-alien:unsigned-long-long
+                                                                                         sb-alien:unsigned-int))
+                                  mutex 120000)
+                                 '(0 #x80)))
+           (funcall thunk))
+      (when locked?
+        (sb-alien:alien-funcall (sb-alien:extern-alien "ReleaseMutex" (function sb-alien:int sb-alien:unsigned-long-long)) mutex))
+      (sb-alien:alien-funcall (sb-alien:extern-alien "CloseHandle" (function sb-alien:int sb-alien:unsigned-long-long)) mutex))))
 
 (defun qemu-messages (process)
   "What PROCESS, started by START-QEMU, has written to its standard error."
   (string-trim '(#\Return #\Newline #\Space) (read-file-string (getf (sb-ext:process-plist process) :messages))))
 
-(defun start-qemu (memory arguments &key (machine "q35"))
+(defun connect-serial (process port)
+  "A socket connected to the serial port QEMU's PROCESS serves at localhost PORT, or NIL if it ended first."
+  (require :sb-bsd-sockets)
+  (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp)))
+    (dotimes (attempt 80 (error "No connection to the guest's serial port ~D" port))
+      (unless (sb-ext:process-alive-p process) (return nil))
+      (handler-case
+          (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
+                 (return socket))
+        (error () (sleep 0.25))))))
+
+(defun launch-qemu (memory arguments machine serial-port)
+  "Run QEMU as START-QEMU describes. Return its process, and the socket connected to SERIAL-PORT if
+given, once it has claimed its memory or ended."
+  (let* ((messages (merge-pathnames (format nil "qemu-messages-~D-~D.txt" (get-universal-time) (incf *boot-count*))
+                                    (uiop:temporary-directory)))
+         (process (sb-ext:run-program
+                   *qemu*
+                   ;; -nic none: no default NIC, whose option ROM OVMF would load (network tests add theirs)
+                   (list* "-machine" machine "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
+                          "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
+                          (append (and serial-port
+                                       (list "-serial" (format nil "tcp:127.0.0.1:~D,server=on,wait=on" serial-port)))
+                                  arguments (djos-kernel:qemu-accelerator-arguments)))
+                   :wait nil :output nil :error messages :if-error-exists :supersede)))
+    (setf (getf (sb-ext:process-plist process) :messages) messages)
+    (flet ((settle ()
+             "Give QEMU 0.25 s: it claims its memory, or ends for lack of it or for bad arguments, in 0.1 s."
+             (dotimes (poll 10) (when (sb-ext:process-alive-p process) (sleep 0.025)))))
+      (settle)
+      ;; a QEMU that waits for a connection claims its memory only after it
+      (let ((socket (and serial-port
+                         (handler-case (connect-serial process serial-port)
+                           (error (c) (stop-qemu process) (error c))))))
+        (when socket (settle))
+        (values process socket)))))
+
+(defun start-qemu (memory arguments &key (machine "q35") serial-port)
   "Start a headless guest of MEMORY MiB on MACHINE with the firmware, no default NIC, ARGUMENTS and the
-accelerator, once the host has the memory. If QEMU gives up at once, wait again when another guest
-took the memory first, else signal an error with its message. The caller ends it with STOP-QEMU."
-  (dotimes (attempt 10 (error "QEMU found no memory for a ~D MiB guest" memory))
-    (let* ((room? (wait-for-host-memory memory))
-           (messages (merge-pathnames (format nil "qemu-messages-~D-~D.txt" (get-universal-time) (incf *boot-count*))
-                                      (uiop:temporary-directory)))
-           (process (sb-ext:run-program
-                     *qemu*
-                     ;; -nic none: no default NIC, whose option ROM OVMF would load (network tests add theirs)
-                     (list* "-machine" machine "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
-                            "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
-                            (append arguments (djos-kernel:qemu-accelerator-arguments)))
-                     :wait nil :output nil :error messages :if-error-exists :supersede)))
-      (setf (getf (sb-ext:process-plist process) :messages) messages)
-      ;; bad arguments and missing memory end it within 0.1 s
-      (dotimes (poll 10) (when (sb-ext:process-alive-p process) (sleep 0.025)))
-      (when (or (sb-ext:process-alive-p process) (eql (sb-ext:process-exit-code process) 0))
-        (return process))
-      (let ((text (qemu-messages process)))
-        (delete-file-patiently messages)
-        (unless (and room? (search "cannot set up guest memory" text))
-          (error "QEMU ended at once with code ~D: ~A" (sb-ext:process-exit-code process) text))))))
+accelerator, once the host has the memory. With SERIAL-PORT, COM1 is that localhost port and the
+second value a socket connected to it before the guest runs; a serial port in ARGUMENTS must not make
+QEMU wait. If QEMU gives up at once, wait again when something else took the memory first, else signal
+an error with its message. The caller ends it with STOP-QEMU."
+  (let ((failures 0))
+    (do () (nil)
+      (let ((room? (wait-for-host-memory memory)))
+        ;; wait without the lock, so a large guest does not hold up small ones; look again with it
+        (multiple-value-bind (process socket)
+            (call-with-guest-start-lock
+             (lambda ()
+               (when (or (not room?) (host-room memory))
+                 (launch-qemu memory arguments machine serial-port))))
+          (when process
+            (when (or (sb-ext:process-alive-p process) (eql (sb-ext:process-exit-code process) 0))
+              (return (values process socket)))
+            (let ((text (qemu-messages process)))
+              (when socket (ignore-errors (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") socket)))
+              (delete-file-patiently (getf (sb-ext:process-plist process) :messages))
+              (unless (and room? (< (incf failures) 10)
+                           (or (search "cannot set up guest memory" text) (search "failed to map GPA range" text)))
+                (error "QEMU ended at once with code ~D: ~A" (sb-ext:process-exit-code process) text)))))))))
 
 (defun stop-qemu (process)
   "End PROCESS, started by START-QEMU, if it still runs. If it had failed by itself, print why."
@@ -489,6 +556,21 @@ the host."
     ;; 16 TiB is beyond any commit limit, so it is an error at once, not a wait
     #+win32 (is (search "cannot set up guest memory" (failure (* 16 1024 1024) '())))
     (is (equal "started" (failure 256 '())))))
+
+(test guests-claim-memory-before-the-next-starts
+  "START-QEMU returns with the guest's memory taken from the host, also for a guest with SERIAL-PORT,
+which waits for its connection first: otherwise the next guest would count the same memory as free."
+  (dolist (port (list nil (djos-kernel::qemu-port 45890)))
+    (let* ((free (progn (wait-for-host-memory 4096) (host-memory-mib))) (claimed nil))
+      (multiple-value-bind (process socket) (start-qemu 4096 '() :serial-port port)
+        (unwind-protect (setq claimed (and free (- free (host-memory-mib))))
+          (when socket (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") socket))
+          (stop-qemu process))
+        (is (eq (null port) (null socket)))
+        ;; other guests of a parallel run come and go meanwhile, so check the amount only when alone
+        (format t "~&; guest of 4096 MiB claimed ~D MiB~%" claimed)
+        (when (and claimed (zerop djos-kernel::*qemu-port-offset*))
+          (is (> claimed 3500) "only ~D MiB claimed" claimed))))))
 
 (defparameter *corpora*
   '("core" "library" "eval" "clos" "types" "files" "pprint" "combination" "environment" "conformance"
@@ -5707,6 +5789,23 @@ and collections go on."
 ;;; The IR (D74): conversion, analysis and the verifier, on the host
 
 (in-suite clc)
+
+(test guest-start-lock
+  "CALL-WITH-GUEST-START-LOCK lets one thread in at a time, returns values and is released by an exit."
+  (let ((inside 0) (most 0) (entered 0))
+    (flet ((enter ()
+             (call-with-guest-start-lock (lambda ()
+                                           (setq most (max most (incf inside)))
+                                           (sleep 0.02)
+                                           (decf inside)
+                                           (incf entered)))))
+      #+win32 (mapc #'sb-thread:join-thread
+                    (mapcar (lambda (k) (sb-thread:make-thread #'enter :name (format nil "guest ~D" k))) '(1 2 3 4 5 6)))
+      #+win32 (is (equal '(1 6) (list most entered)))
+      (is (equal '(1 2) (multiple-value-list (call-with-guest-start-lock (lambda () (values 1 2))))))
+      (is (eq :out (block nil (call-with-guest-start-lock (lambda () (return :out))))))
+      ;; still free for another thread
+      (is (eql 7 (sb-thread:join-thread (sb-thread:make-thread (lambda () (call-with-guest-start-lock (lambda () 7))))))))))
 
 (test guests-wait-for-host-memory
   "WAIT-FOR-HOST-MEMORY waits while other guests hold the memory, and not when waiting cannot help."
