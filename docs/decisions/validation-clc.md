@@ -4,6 +4,10 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- UTF-8 and scrollback on the framebuffer console (2026-12-23, D187). New
+  CLC-QEMU test `console-scrollback` reads screendumps: whole and malformed
+  sequences, a typed one edited, and paging to both ends of a full ring from
+  COM1 and the PS/2 keyboard.
 - The inspector and lexical environments (2026-12-23, D185, D186). New
   CLC-QEMU tests `inspector` and `lexical-environments`, and host test
   `runtime-functions-defined-once`, written after two of the new functions

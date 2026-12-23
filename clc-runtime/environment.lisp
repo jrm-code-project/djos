@@ -705,7 +705,9 @@ copied."
   (djos-system::%lap ((:rdi address :raw) (:rcx count :raw) (:rax value :raw)) nil
     (rep (stos :qword))))
 
-;;; Text console. Only the shadow is read during scrolling, never video memory.
+;;; Text console. Only the shadow is read during scrolling, never video memory.  The rows that leave the
+;;; shadow go to a ring in the heap, which Page Up shows (D187); its variables are in streams.lisp, and
+;;; only code that holds the kernel lock changes them.
 
 (defun %console-cell (column row code inverse)
   "Draw the 8 by 16 glyph for CODE at COLUMN and ROW, swapping ink and background if INVERSE."
@@ -725,8 +727,66 @@ copied."
             (pixels (+ x 1) (+ bits bits))))
         (scan (+ y 1) (+ line pitch))))))
 
+(defun %scrollback-save (shadow cols)
+  "Copy the shadow's top row, about to be lost, over the ring's oldest.  Under the kernel lock."
+  (let ((ring *scrollback*))
+    (when ring
+      (let ((base (* cols *scrollback-next*)))
+        (dotimes (x cols)
+          (setf (aref ring (+ base x)) (%mem-ref8 (+ shadow x)))))
+      (setq *scrollback-next* (mod (1+ *scrollback-next*) +scrollback-rows+)
+            *scrollback-count* (min (1+ *scrollback-count*) +scrollback-rows+)))))
+
+(defun %console-view-cell (view column row shadow cols)
+  "The code COLUMN and ROW of the screen show when it is VIEW rows back.  Under the kernel lock."
+  (let ((live (- row view)))             ; the row of the live screen, or -1 for the newest saved one
+    (if (minusp live)
+        (aref *scrollback* (+ (* cols (mod (+ *scrollback-next* live) +scrollback-rows+)) column))
+        (%mem-ref8 (+ shadow (* live cols) column)))))
+
+(defun %console-show (view)
+  "Show the screen VIEW rows back (0 the live one, with its cursor), repainting only changed cells.
+Under the kernel lock, with a framebuffer."
+  (let* ((block (console-block)) (old *console-view*)
+         (shadow (%word (+ block #.(djos-constants:console-offset :shadow))))
+         (cols (%mem-ref32 (+ block #.(djos-constants:console-offset :cols))))
+         (rows (%mem-ref32 (+ block #.(djos-constants:console-offset :rows))))
+         (x (%mem-ref32 (+ block #.(djos-constants:console-offset :col))))
+         (y (%mem-ref32 (+ block #.(djos-constants:console-offset :row)))))
+    (unless (= view old)
+      ;; the cursor's cell first: it is in inverse video, which the comparison below cannot see
+      (when (zerop old)
+        (%console-cell x y (%console-view-cell 0 x y shadow cols) nil))
+      (dotimes (row rows)
+        (dotimes (column cols)
+          (let ((code (%console-view-cell view column row shadow cols)))
+            (unless (= code (%console-view-cell old column row shadow cols))
+              (%console-cell column row code nil)))))
+      (when (zerop view)
+        (%console-cell x y (%console-view-cell 0 x y shadow cols) t))
+      (setq *console-view* view))))
+
+(defun console-page (pages)
+  "Move the screen PAGES pages back into the scrollback, or towards the live screen if negative.
+Pages overlap by one row.  Without a framebuffer do nothing."
+  (%with-kernel-lock
+    (when (logtest (console-flags) 2)
+      (let ((rows (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :rows)))))
+        (%console-show (max 0 (min *scrollback-count* (+ *console-view* (* pages (max 1 (1- rows)))))))))))
+
+(defun scrollback-start ()
+  "Begin keeping the rows that scroll off the framebuffer console, unless they are kept already."
+  (when (and (null *scrollback*) (logtest (console-flags) 2))
+    (let ((ring (make-array (* +scrollback-rows+
+                               (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :cols))))
+                            :element-type '(unsigned-byte 8) :initial-element 32)))
+      (%with-kernel-lock
+        (setq *scrollback-next* 0 *scrollback-count* 0 *console-view* 0 *scrollback* ring)))))
+
 (defun %console-scroll (shadow cols rows clear)
-  "Scroll the shadow grid up one row or blank it if CLEAR, repainting only changed cells."
+  "Scroll the shadow grid up one row, saving the top one, or blank it if CLEAR, repainting only changed
+cells."
+  (unless clear (%scrollback-save shadow cols))
   (let next ((x 0) (y 0) (cell shadow))
     (when (< y rows)
       (let ((code (if (or clear (= (+ y 1) rows)) 32 (%mem-ref8 (+ cell cols)))))
@@ -738,7 +798,8 @@ copied."
           (next (+ x 1) y (+ cell 1))))))
 
 (defun %console-grid-byte (byte &optional wrap-back)
-  "Process a console byte on the text grid, updating the shadow, scrolling and drawing the cursor."
+  "Process BYTE, a character's code, on the text grid, updating the shadow, scrolling and drawing the
+cursor.  A character the font lacks is a question mark."
   (let* ((block (console-block))
          (shadow (%word (+ block #.(djos-constants:console-offset :shadow))))
          (cols (%mem-ref32 (+ block #.(djos-constants:console-offset :cols))))
@@ -770,12 +831,40 @@ copied."
     (%word-set row y)
     (%console-cell x y (%mem-ref8 (+ shadow (* y cols) x)) t)))
 
+(defun utf-8-second-byte? (lead-bits left byte)
+  "Whether BYTE may follow a lead byte with the payload LEAD-BITS that announced LEFT more: false for
+overlong forms, surrogates and codes above #x10FFFF."
+  (cond ((= left 2) (case lead-bits (0 (>= byte #xA0)) (#xD (< byte #xA0)) (t t)))
+        ((= left 3) (case lead-bits (0 (>= byte #x90)) (4 (< byte #x90)) (t t)))
+        (t t)))
+
+(defun %console-grid-utf-8 (byte wrap-back)
+  "Give the text grid the character BYTE completes, if any (D187).  A malformed or interrupted sequence is
+one replacement character, and the byte that interrupted it counts afresh.  Under the kernel lock."
+  (cond ((and (plusp *console-utf-8-left*) (= (logand byte #xC0) #x80)
+              (utf-8-second-byte? *console-utf-8-code* *console-utf-8-left* byte))
+         (setq *console-utf-8-code* (logior (ash *console-utf-8-code* 6) (logand byte #x3F))
+               *console-utf-8-left* (1- *console-utf-8-left*))
+         (when (zerop *console-utf-8-left*) (%console-grid-byte *console-utf-8-code* wrap-back)))
+        (t
+         (when (plusp *console-utf-8-left*)
+           (setq *console-utf-8-left* 0)
+           (%console-grid-byte #xFFFD))
+         (let ((left (utf-8-bytes-after byte)))
+           (cond ((< byte #x80) (%console-grid-byte byte wrap-back))
+                 ((zerop left) (%console-grid-byte #xFFFD))
+                 (t (setq *console-utf-8-code* (logand byte (ash #x3F (- left)))
+                          *console-utf-8-left* left)))))))
+
 (defun console-byte (byte &optional wrap-back)
-  "Keep the cursor, shadow and UART newline state consistent. Only line editing backs over wraps."
+  "Keep the cursor, shadow and UART newline state consistent. Only line editing backs over wraps.
+COM1 gets BYTE as it is; the grid gets characters, and returns to the live screen first."
   (%with-kernel-lock
     (let ((flags (console-flags)))
       (console-serial byte flags)
-      (when (logtest flags 2) (%console-grid-byte byte wrap-back)))))
+      (when (logtest flags 2)
+        (unless (zerop *console-view*) (%console-show 0))
+        (%console-grid-utf-8 byte wrap-back)))))
 
 ;;; Physical frame pool (D89, D90, D118). All changes, including the thread
 ;;; allocator's claims at the other end of a region, hold the kernel lock.

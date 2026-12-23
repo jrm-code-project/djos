@@ -170,6 +170,7 @@ Edit the current line in the listener or debugger:
 | Ctrl-U / Ctrl-K | Cut from the start to the cursor / from the cursor to the end |
 | Ctrl-W / Ctrl-Y | Cut the preceding word / paste the last cut on this line |
 | Up / Down or Ctrl-P / Ctrl-N | Browse the last 64 listener lines. Down past the newest restores your draft. |
+| Page Up / Page Down | Look back through the last 1000 lines that scrolled off the window, a page at a time. Typing or new output returns to the present. |
 
 History is local to the listener session. Debugger commands and input read by
 programs are not added to it.

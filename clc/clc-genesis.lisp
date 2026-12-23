@@ -378,7 +378,8 @@ and extra QEMU-ARGUMENTS.  COM1 uses localhost PORT and the monitor PORT+1.
 At each listener or debugger prompt, send a string to COM1 or type (:KEYS
 string) through the monitor, followed by Return. (:RAW string) omits Return on COM1.
 A preceding (:SCREEN path)
-captures a binary PPM at that prompt without consuming another prompt.
+captures a binary PPM at that prompt without consuming another prompt, and a preceding (:PRESS keys)
+sends KEYS there: a string to COM1, or a list of the monitor's key names.
 For (:AFTER pattern send &optional delay), wait instead for PATTERN in new
 output, delay that many seconds, then send a string plus Return or raw bytes
 to COM1.  Return the serial transcript without carriage returns, one character
@@ -421,14 +422,22 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
                             (when (and (listener-prompt? text) lines
                                        (not (and (consp (first lines)) (eq (first (first lines)) :after))))
                               (setq sent (length text))
-                              (do () ((not (and (consp (first lines)) (eq (first (first lines)) :screen))))
-                                (let ((m (or monitor (setq monitor (monitor-stream monitor-port))))
-                                      (ppm (second (pop lines))))
-                                  (ignore-errors (delete-file ppm))
-                                  (format m "screendump ~A~%" (substitute #\/ #\\ (namestring ppm)))
-                                  (finish-output m)
-                                  (dotimes (attempt 50) (when (probe-file ppm) (return)) (sleep 0.1))
-                                  (sleep 0.5)))
+                              (do () ((not (and (consp (first lines)) (member (first (first lines)) '(:screen :press)))))
+                                (destructuring-bind (kind argument) (pop lines)
+                                  (let ((m (or monitor (setq monitor (monitor-stream monitor-port)))))
+                                    (cond ((eq kind :screen)
+                                           (ignore-errors (delete-file argument))
+                                           (format m "screendump ~A~%" (substitute #\/ #\\ (namestring argument)))
+                                           (finish-output m)
+                                           (dotimes (attempt 50) (when (probe-file argument) (return)) (sleep 0.1)))
+                                          ((stringp argument)
+                                           (write-string argument stream)
+                                           (finish-output stream))
+                                          (t (dolist (key argument)
+                                               (format m "sendkey ~A~%" key)
+                                               (finish-output m)
+                                               (sleep 0.15))))
+                                    (sleep 0.5))))
                               (let ((line (pop lines)))
                                 (if (or (stringp line) (eq (first line) :raw))
                                     (progn
@@ -1319,6 +1328,69 @@ Hyper-V's generation 2) and answers on COM1."
                (is (search "DJOS: listener done" output))
                (is (member "A       C" lines :test #'string=) "~{~A~%~}" lines))
           (ignore-errors (delete-file ppm)))))))
+
+(test console-scrollback
+  "D187: the framebuffer console shows one cell for each UTF-8 character, however its bytes arrive, and
+one for each malformed sequence, while COM1 gets the bytes; the line editor takes a typed sequence as
+one character.  Page Up and Page Down, from COM1 and from the keyboard, page through the last 1000 rows
+that scrolled off, stop at both ends, and typing returns to the live screen."
+  (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
+         (image (build-genesis-disk! directory))
+         (names '(:text :live :back :top :down :bottom :middle :typed))
+         (screens (mapcar (lambda (name) (merge-pathnames (format nil "scrollback-~(~A~).ppm" name) directory)) names))
+         (up (format nil "~C[5~~" #\Escape)) (down (format nil "~C[6~~" #\Escape)))
+    (flet ((screen (name) (list :screen (nth (position name names) screens)))
+           (times (n string) (apply #'concatenate 'string (make-list n :initial-element string)))
+           (octets (&rest codes) (map 'string #'code-char codes)))
+      (unwind-protect
+           (let ((output
+                   (listener-session
+                    image
+                    (list "(progn (write-char (code-char 12)) (format t \"~%[~A]~%\" (map 'string #'code-char '(233 8364 128512))) (values))"
+                          ;; cut short by [, a stray, cut short by ], overlong, a surrogate, a lone lead before a newline
+                          "(dolist (b '(91 #xC3 91 #x80 #xE2 #x82 93 #xE0 #x80 #x8A 93 #xED #xA0 #x80 93 #xF0 #x9F 10)) (djos-system::console-output-byte b))"
+                          (format nil "(list :typed (map 'list #'char-code \"a~A~Cb~A\"))"
+                                  (octets #xC3 #xA9) (code-char 127) (octets #xE2 #x82 #xAC))
+                          (format nil "(list :lone (map 'list #'char-code \"~A\"))" (octets #xE9))
+                          (screen :text)
+                          "(dotimes (i 1300) (format t \"row ~D~%\" i))"
+                          (screen :live)
+                          (list :press up) (screen :back)
+                          (list :press (times 30 up)) (screen :top)
+                          (list :press down) (screen :down)
+                          (list :press (times 30 down)) (screen :bottom)
+                          (list :press '("pgup" "pgup" "pgdn")) (screen :middle)
+                          "(list 'here 'again)"
+                          (screen :typed)
+                          "(quit)")
+                    :timeout 300)))
+             (is (search (format nil "[~A]" (octets #xC3 #xA9 #xE2 #x82 #xAC #xF0 #x9F #x98 #x80)) output)
+                 "COM1 did not get the bytes as they were:~%~A" output)
+             (is (search "(:TYPED (97 98 8364))" output) "~A" output)
+             (is (search "(:LONE (233))" output) "~A" output)
+             (is (every #'probe-file screens) "no screendump")
+             (when (every #'probe-file screens)
+               (flet ((lines (name) (screen-lines (nth (position name names) screens)))
+                      (number (line)
+                        (and (eql 0 (search "row " line)) (parse-integer line :start 4 :junk-allowed t))))
+                 (is (member "[???]" (lines :text) :test #'string=) "~{~A~%~}" (lines :text))
+                 (is (member "[?[??]???]???]?" (lines :text) :test #'string=) "~{~A~%~}" (lines :text))
+                 (is (find "(list :typed (map 'list #'char-code \"ab?\"))" (lines :text) :test #'search)
+                     "~{~A~%~}" (lines :text))
+                 (let* ((live (lines :live)) (rows (length live)) (first (number (first live))))
+                   (is-true first "~{~A~%~}" live)
+                   (when first
+                     (flet ((shows (name from)
+                              (is (equal (loop for i from from repeat rows collect i) (mapcar #'number (lines name)))
+                                  "~A should start at row ~D:~%~{~A~%~}" name from (lines name))))
+                       (shows :back (- first (1- rows)))
+                       (shows :top (- first 1000))
+                       (shows :down (+ (- first 1000) (1- rows)))
+                       (is (equal live (lines :bottom)) "~{~A~%~}" (lines :bottom))
+                       (shows :middle (- first (1- rows)))
+                       (is (member "(HERE AGAIN)" (lines :typed) :test #'string=) "~{~A~%~}" (lines :typed))
+                       (is (find "row 1299" (lines :typed) :test #'string=) "~{~A~%~}" (lines :typed))))))))
+        (dolist (screen screens) (ignore-errors (delete-file screen)))))))
 
 (test genesis-disk-image
   "D67, D68: a session on listener disk A saves itself as /data/djos.core on the data disk.  Listener

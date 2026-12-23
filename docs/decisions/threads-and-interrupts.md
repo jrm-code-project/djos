@@ -3930,3 +3930,22 @@ mean that the access is refused.
 
 **Alternative.** *Taking the region's mutex for the whole decision.* It would hold it while a fault handler
 or an error runs, and the mutex is not recursive.
+
+## D187. The framebuffer console decodes UTF-8 and keeps scrollback (D128)
+
+**Problem.** Streams give the console UTF-8 bytes, and the text grid drew a question mark for each: `λ` took two cells, an emoji four. A
+row that scrolled off the screen was lost.
+
+**Decision.**
+
+- **Decoding** is in `console-byte`, between COM1, which still gets the bytes as they are, and the grid, which gets characters. It is not in
+  `console-output-byte`, which feeds both. The state between bytes is changed only under the kernel lock. A malformed sequence (overlong,
+  a surrogate, cut short) shows one replacement character for each part that could not be used, and the byte that cut it short counts afresh.
+- **The font** still has only codes 32 to 126, so any other character is one question mark. Showing more takes a larger font and a shadow
+  with more than a byte per cell.
+- **The line editor** reads a typed UTF-8 sequence as one character. It took each byte for a character, which would no longer match the
+  cells on the screen.
+- **Scrollback** is a ring of 1000 rows in the heap, made when the listener turns input on. Page Up and Page Down in the line editor move the
+  screen by a page less one row. Any byte written to the console, an echo too, returns to the live screen first. A form feed clears the screen
+  without saving it. The ring is boot state (D67): an image does not bring back the screen of the machine that saved it.
+- **A program that holds the terminal** gets the page keys itself. Its canonical line editing still erases a byte at a time, as before.

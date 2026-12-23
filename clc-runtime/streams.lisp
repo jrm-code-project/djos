@@ -75,6 +75,24 @@
 
 ;;; ---- the console: raw serial until environment.lisp installs the text renderer
 
+;;; The renderer's state (D187), changed only under the kernel lock.  It is here because the renderer can
+;;; run as soon as its functions are installed, before the rest of environment.lisp has been loaded.
+
+(defconstant +scrollback-rows+ 1000
+  "The rows kept after they scroll off the framebuffer console.")
+
+(defvar *scrollback* nil
+  "The last +SCROLLBACK-ROWS+ rows that scrolled off the screen, a ring of octets, or NIL (boot state).")
+(defvar *scrollback-next* 0 "The row of *SCROLLBACK* to write next (boot state).")
+(defvar *scrollback-count* 0 "How many rows *SCROLLBACK* holds (boot state).")
+(defvar *console-view* 0 "How many rows back the screen shows; 0 is the live screen (boot state).")
+(defvar *console-utf-8-code* 0 "The bits so far of the UTF-8 sequence the screen is given (boot state).")
+(defvar *console-utf-8-left* 0 "How many of that sequence's bytes are still to come (boot state).")
+
+(defun utf-8-bytes-after (byte)
+  "How many bytes follow BYTE in a UTF-8 sequence it leads; 0 if it leads none."
+  (cond ((<= #xC2 byte #xDF) 1) ((<= #xE0 byte #xEF) 2) ((<= #xF0 byte #xF4) 3) (t 0)))
+
 (defun console-output-byte (byte)
   "Route BYTE to the installed console renderer or fall back to raw serial output."
   (if (and (logtest (console-flags) 8) (%symbol-ref 'console-byte 1))
@@ -297,10 +315,22 @@ dropped.  The console's byte reading (INPUT-POLL) takes events from the same que
       (when (>= b 0) (return b))
       (%wait-word word seen 10))))
 
+(defun console-character-key (lead)
+  "The code of the typed character whose first byte is LEAD, reading the rest of its UTF-8 sequence.
+A byte that starts no complete sequence is its own code, and what followed it is read again."
+  (let next ((bytes (list lead)) (left (utf-8-bytes-after lead)))
+    (if (zerop left)
+        (char-code (utf-8-decode-at (coerce (reverse bytes) 'vector) 0 (length bytes)))
+        (let ((b (console-read-byte)))
+          (cond ((= (logand b #xC0) #x80) (next (cons b bytes) (1- left)))
+                (t (setq *input-bytes* (append (cdr (reverse bytes)) (list b) *input-bytes*))
+                   lead))))))
+
 (defun console-edit-key ()
-  "Translate VT100 cursor sequences to their Emacs equivalents. Ignore other function keys."
+  "Translate VT100 cursor sequences to their Emacs equivalents. Page Up and Page Down move the screen
+through the scrollback. Ignore other function keys."
   (let ((b (console-read-byte)))
-    (if (/= b 27) b
+    (if (/= b 27) (console-character-key b)
         (let ((prefix (console-read-byte)))
           (if (not (member prefix '(79 91))) prefix
               (let next ((parameter nil))
@@ -308,13 +338,14 @@ dropped.  The console's byte reading (INPUT-POLL) takes events from the same que
                   (cond ((<= 32 final 63)
                          (next (if parameter :multiple final)))
                         ((= final 126)
-                         (case parameter ((49 55) 1) ((52 56) 5) (51 :delete)))
+                         (case parameter ((49 55) 1) ((52 56) 5) (51 :delete)
+                           (53 (console-page 1) nil) (54 (console-page -1) nil)))
                         ((< final 32) final)
                         (t (case final (65 16) (66 14) (67 6) (68 2) (72 1) (70 5)))))))))))
 
 (defun console-echo-chars (chars)
-  "Echo the console's single-byte characters without changing the input stream."
-  (map nil (lambda (c) (console-output-byte (char-code c))) chars))
+  "Echo CHARS on the console without changing the input stream."
+  (map nil #'write-utf-8 chars))
 
 (defun console-backward (count)
   "Move back over COUNT previously echoed input cells."
@@ -421,7 +452,7 @@ RIGHT starts at the cursor. Both lists may share tails with saved history positi
               (1 (console-backward (length left)) (setq right (revappend left right) left nil))
               (5 (console-echo-chars right) (setq left (revappend right left) right nil))
               (2 (when left (push (pop left) right) (console-backward 1)))
-              (6 (when right (console-output-byte (char-code (car right))) (push (pop right) left)))
+              (6 (when right (write-utf-8 (car right)) (push (pop right) left)))
               ((8 127)
                (when left (pop left) (console-backward 1) (console-redraw-tail right 1)))
               ((4 :delete)
@@ -443,7 +474,7 @@ RIGHT starts at the cursor. Both lists may share tails with saved history positi
               (otherwise
                (when (and (integerp key) (>= key 32))
                  (push (code-char key) left)
-                 (console-output-byte key)
+                 (write-utf-8 (code-char key))
                  (cond (right (console-redraw-tail right 0))
                        ((and *listener-reading* (= key 41))
                         (let ((line (reverse left)))
@@ -453,7 +484,9 @@ RIGHT starts at the cursor. Both lists may share tails with saved history positi
           (edit))))))
 
 (defun console-enable-input ()
-  "Makes the console read typed lines (COM1, and the keyboards of a console kernel)."
+  "Makes the console read typed lines (COM1, and the keyboards of a console kernel) and keep the
+framebuffer's scrollback."
+  (scrollback-start)
   (let ((s *console*))
     (setf (stream/in s)
           (lambda ()
