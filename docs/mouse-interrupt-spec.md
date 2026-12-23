@@ -1,5 +1,7 @@
 # DJOS Architectural Specification: Hardware-Interrupt Mouse Driver (IRQ 12)
 
+> **Implemented, with changes:** this is the original proposal; [D174](decisions/threads-and-interrupts.md) records what was built. The driver keeps its thread, which waits for IRQ 12 instead of polling.
+
 - **Target Systems:** Bare-Metal x86-64, QEMU (whpx/tcg/kvm), Hyper-V Generation 2 (VMBus fallback)
 - **Ring Level:** Ring 0 Native Common Lisp & LAP Assembler
 - **Files Affected:**

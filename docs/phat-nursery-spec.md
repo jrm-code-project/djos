@@ -1,5 +1,7 @@
 # DJOS Engineering Spec: The "Phat" Nursery & Young Generation Expansion
 
+> **Implemented in part, with changes:** this is the original proposal; [D169](decisions/storage-and-images.md#d169-a-2u-nursery) records what was built. The `[2U][4U][4U][10U][10U]` layout is in, with different collection triggers; the 4 GiB arena cap has not been raised.
+
 ## 1. Architectural Motivation
 Currently, DJOS divides the Lisp physical arena into 32 units (`U = Arena / 32`), distributed as:
 - Gen 0 (Nursery): `1U`
