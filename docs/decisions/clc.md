@@ -925,3 +925,30 @@ DISASSEMBLE only said that there was no disassembler, though LAP has one, and th
 - **The debugger.** `:dis` prints the selected frame's function around the call it is in, marked `=>`; `:dis n` and `:dis :all` print more.
 
 The runtime reaches the compiler's part through two variables, so a boot without the compiler still has DISASSEMBLE, which then says that the compiler is missing.
+
+## D185. The inspector
+
+INSPECT only called DESCRIBE. It is now interactive, in `clc-runtime/inspect.lisp`, loaded after `debug`.
+
+- **Parts.** `object-parts` knows the representations and gives a description, a count, and a function from an index to a part. A page of a big vector
+  makes only that page's parts. Lists, hash tables and slots are collected each time the object is shown, so changes made meanwhile appear.
+- **Writing.** A part has a writer where storing makes sense: elements, slots, hash values, a symbol's cells unless it is a constant, and captured
+  variables that are assigned. Standard objects go through the slot access protocol. A structure's declared slot types are not checked.
+- **Closures** show their unit's constants and their captures, named by the DBG1 table (D184); an interpreted function shows its source.
+- **Commands** are a line each at `inspect> `, keywords as in the debugger, and any other line is evaluated with `*inspected*` bound to the object. An error
+  there enters the debugger, with a restart back to the inspector.
+
+## D186. Browsing lexical environments
+
+`clc-runtime/lexical-environments.lisp` gives four representations one list of bindings, innermost first, with shadowed names marked: the interpreter's
+environment, a compiled closure's captures, the variables of a call suspended in the debugger, and the compiler's environment, which a macro
+gets as `&environment`.
+
+- **Names** in compiled code come from the DBG1 table (D184), which has no packages: a form evaluated in such a scope finds them in the current package.
+  Compiled code keeps only what it uses, so other variables of its scope are absent.
+- **Assignment.** A variable that is assigned and captured lives in a cons, which the browser shares; storing there is seen by the running code. Others are
+  kept by value, perhaps in several places, and cannot be set. `:eval` says so when a form assigns one.
+- **A suspended call's** variables are read from its frame each time, so its environment is valid only inside the debugger's `:env`, and refuses afterwards.
+- **The walker**, `walk-environment`, goes from a binding to the closure it holds and on, entering each environment once.
+- **Function names** are shared by all runtime files, and a later DEFUN silently replaces an earlier one. The first version of the inspector took
+  SUBTYPEP's `array-parts` that way, and no test noticed. The host test `runtime-functions-defined-once` now finds such pairs.

@@ -10,6 +10,8 @@
 ;;;;   :b [n]                     the backtrace, or its first n frames
 ;;;;   :up :down :frame [n]       moves the current frame, or shows it
 ;;;;   :v                         arguments and locals of the current frame
+;;;;   :env [:i]                  inspects the current frame's variables, or the environment of the
+;;;;                              interpreted code nearest to it
 ;;;;   :dis [n | :all]            the current frame's code around its call: n instructions each way
 ;;;;   :restart                   re-enter the current frame with its original arguments
 ;;;;   :return form               return the form's values to the current frame's caller
@@ -217,14 +219,19 @@ return NIL.  An interpreted function is compiled for this, but stays interpreted
             (prin1 value))
       (error () (write-string "#<unprintable>")))))
 
+(defun %frame-variable-word (rbp location)
+  "Read only a live CLC slot or capture described by LOCATION for the suspended RBP: the value, or
+the cons holding it if LOCATION is odd."
+  (let ((index (ash location -3)))
+    (if (logbitp 2 location)
+        (%lap ((:rax (%stack-object (- rbp 8))) (:rcx index :raw)) (:rax)
+          (mov :rax (@ (+ :rax (* :rcx 8) 5))))
+        (%stack-object (- rbp (* 8 (1+ index)))))))
+
 (defun %frame-local (rbp location)
-  "Read only a live CLC slot or capture described by LOCATION for the suspended RBP."
-  (let* ((index (ash location -3))
-         (value (if (logbitp 2 location)
-                    (%lap ((:rax (%stack-object (- rbp 8))) (:rcx index :raw)) (:rax)
-                      (mov :rax (@ (+ :rax (* :rcx 8) 5))))
-                    (%stack-object (- rbp (* 8 (1+ index)))))))
-    (if (oddp location) (car value) value)))
+  "The value of the variable at LOCATION, with %FRAME-WORD's requirements."
+  (let ((word (%frame-variable-word rbp location)))
+    (if (oddp location) (car word) word)))
 
 (defvar *debugger-locations* nil "PC to live bindings for one invocation of the debugger.")
 
@@ -312,7 +319,7 @@ own, and each leads to the same prompt or deeper."
 (defun debugger-help ()
   "Print the commands accepted at the interactive debugger prompt."
   (format t "~&~%Recovery~%  number       Invoke a listed restart~%  :a           Abort this level~%  :e           Show the condition again~%")
-  (format t "~%Stack~%  :b [n]       Show all frames or the first n~%  :frame [n]   Show or select a frame~%  :up / :down  Move toward the caller / callee~%  :v           Show arguments and locals~%  :dis [n]     Disassemble n instructions around the call, or :all~%")
+  (format t "~%Stack~%  :b [n]       Show all frames or the first n~%  :frame [n]   Show or select a frame~%  :up / :down  Move toward the caller / callee~%  :v           Show arguments and locals~%  :env [:i]    Inspect the frame's variables, or the interpreted code's~%  :dis [n]     Disassemble n instructions around the call, or :all~%")
   (format t "  :restart     Retry this frame with its original arguments~%  :return form Return the form's values from this frame~%")
   (format t "~%Evaluation~%  form         Evaluate a Lisp form~%  :help        Show these commands~%~%"))
 
@@ -397,6 +404,13 @@ Never transfer through the listener boundary or infer a closure from its printed
                           (let ((outer (find 'abort (compute-restarts condition) :key #'restart-name :from-end t)))
                             (if outer (invoke-restart outer) (format t "~&No ABORT restart leaves this level.~%"))))
                          ((:v) (when frames (debugger-print-bindings (nth current frames))))
+                         ((:env :environment)
+                          (cond ((null frames) (write-line "No frames."))
+                                ((eq argument eof) (inspect-frame-environment (nth current frames)))
+                                ((eq argument :i)
+                                 (let ((env (interpreter-environment (nthcdr current frames))))
+                                   (if env (inspect env) (write-line "No interpreted code with bindings here."))))
+                                (t (write-line "Usage: :env or :env :i"))))
                          ((:dis :disassemble)
                           (cond ((null frames) (write-line "No frames."))
                                 ((eq argument eof) (debugger-disassemble (nth current frames) 8))

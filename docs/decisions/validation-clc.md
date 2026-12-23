@@ -4,6 +4,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The inspector and lexical environments (2026-12-23, D185, D186). New
+  CLC-QEMU tests `inspector` and `lexical-environments`, and host test
+  `runtime-functions-defined-once`, written after two of the new functions
+  replaced others of the same name. SETF of all 30 CAR/CDR compositions,
+  open-coded and as functions, equals SBCL's (corpus `objects`). The host
+  suites, CLC-QEMU and CLC-SELFHOST pass.
 - DISASSEMBLE and the debugger's `:dis` (2026-12-23, D184), with LAP's
   disassembler in the target's compiler. New test `disassembler`: 64 KiB of
   pseudorandom bytes decode on the target as on the host, and compiled,

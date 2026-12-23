@@ -1266,9 +1266,6 @@ generations and heap types, and T also groups linked code by size. Return no val
 (defun ed (&optional x)
   "Report that there is no editor and return NIL."
   (declare (ignore x)) (format t "~&There is no editor.~%") nil)
-(defun inspect (object)
-  "Describe OBJECT without entering an interactive inspector and return no values."
-  (describe object) (values))
 (defun dribble (&optional pathname)
   "Do nothing and return no values; session transcripts are not supported."
   (declare (ignore pathname)) (values))

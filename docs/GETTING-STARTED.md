@@ -287,6 +287,7 @@ in the `1] ` prompt increases for nested errors.
   `:v` to inspect arguments and locals, including empty bindings omitted from the trace.
 - `:dis` disassembles the selected frame's function around the call it is in, which `=>` marks:
   8 instructions each way, `:dis n` for n, `:dis :all` for the whole function.
+- `:env` inspects the frame's variables (see **Lexical environments** below).
 - `:restart` runs the selected call again with its original closure and arguments.
   Side effects from the first attempt are not undone.
 - `:return form` (or `:r form`) evaluates the form in the debugger and sends
@@ -307,6 +308,34 @@ computation. If interrupts are masked, the break waits until delivery is
 safe. Choose `CONTINUE` to resume, or `ABORT` to return to the listener
 when that restart is available. While a program owns the terminal, its
 terminal settings apply instead (normally `SIGINT` to the foreground group).
+
+**The inspector.** `(inspect object)` shows an object and its numbered parts: a list's or an
+array's elements, a hash table's entries, the slots of structures, conditions and standard
+objects, a symbol's cells, a package's symbols, a closure's captured variables. It works at the
+debugger's prompt too. At `inspect> `:
+- A number inspects that part, and `:u` goes back. `:k n` inspects the key of a hash table's
+  entry n, and `:i form` any value.
+- `:n` and `:p` page through an object of more than 20 parts, and `:d` shows it again.
+- `:set n form` stores the form's value in part n. The declared type of a structure's slot is
+  not checked.
+- `:q` leaves, and `:help` lists the commands.
+- Other forms, a line at most, are evaluated; `*inspected*` is the object. After an error, the
+  debugger's `RETURN-TO-INSPECTOR` restart goes back.
+
+**Lexical environments.** `(inspect-environment function)` shows the variables a closure sees,
+innermost first, with outer ones of the same name marked `(shadowed)`. In a macro,
+`(inspect-environment env)` or `(print-environment env)` shows its `&environment`.
+- `:tree` in the inspector, or `(print-environment function)`, also shows the variables of the
+  closures found there, and of theirs. `(walk-environment f function)` calls `f` with the kind,
+  name, value and depth of each.
+- `:eval form` evaluates a form in that scope: `:eval (setq total 50)` changes a counter's
+  variable. Compiled code shares only variables that are both assigned and captured; for others
+  the inspector says that nothing was changed.
+- `:env` in the debugger inspects the selected frame's variables. `:env :i` inspects the
+  environment of the nearest interpreted code, such as a form typed at the listener.
+
+Compiled code has only the variables it uses. A frame's variables can be read only until you
+leave its `:env`.
 
 **Files on the data disk.** The listener mounts the data disk's FAT32 volume at `/data/`
 when it starts and unmounts it at `(quit)` (DECISIONS.md D50). The disk is the one

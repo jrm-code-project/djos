@@ -332,6 +332,29 @@ COMMON-LISP's constants are left out."
 host and the target compile its uses alike (RUNTIME-EARLY-CONSTANT-USES)."
   (is (null (runtime-early-constant-uses)) "used before defined: ~S" (runtime-early-constant-uses)))
 
+(defun runtime-functions-defined-twice ()
+  "The functions that two DEFUNs at the start of a line in *RUNTIME-FILES* name: (name file file) each.
+The later one silently replaces the earlier, also for the earlier one's callers.  Left out are the boot
+file's stand-ins, made to be replaced, and two older cases."
+  (let ((seen (make-hash-table :test #'equal)) (problems '()))
+    (dolist (file *runtime-files* (nreverse problems))
+      (with-open-file (in (djos-build-file (format nil "clc-runtime/~A.lisp" file)))
+        (loop for line = (read-line in nil) while line
+              when (and (> (length line) 7) (string= "(defun " line :end2 7))
+                do (let* ((setf? (char= #\( (char line 7)))
+                          (name (subseq line 7 (if setf?
+                                                   (1+ (position #\) line))
+                                                   (position #\Space line :start 7))))
+                          (earlier (gethash name seen)))
+                     (when (and earlier (string/= earlier "boot")
+                                (not (member name '("print-standard-object" "method-lambda-list-parts") :test #'string=)))
+                       (push (list name earlier file) problems))
+                     (setf (gethash name seen) file)))))))
+
+(test runtime-functions-defined-once
+  "No runtime file replaces another's function by using its name again (RUNTIME-FUNCTIONS-DEFINED-TWICE)."
+  (is (null (runtime-functions-defined-twice)) "defined twice: ~S" (runtime-functions-defined-twice)))
+
 (test initrd-layout
   "Check a two-file initrd against the genesis reader's binary layout: magic,
 file count, name and payload lengths, byte order, and eight-byte alignment.
