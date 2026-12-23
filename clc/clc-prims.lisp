@@ -621,13 +621,42 @@ descriptors in REGISTERS."
   (pa-end))
 
 (defprim djos-system::%aref1 (2) (args ctx)
-  "(AREF A I): read a simple vector's element in place, and call AREF1 for any other array or an error."
-  (let ((slow (new-label "SLOW")) (done (new-label "AREF")))
+  "(AREF A I): read an element of a simple vector or simple string (D182) in place, and call AREF1 for any
+other array or an error."
+  (let ((slow (new-label "SLOW")) (done (new-label "AREF")) (words (new-label "WORDS"))
+        (wide (new-label "WIDE")))
     (cg-args args)
-    (branch-unless-tagged :rax :eax (djos-constants:widetag :simple-vector) slow)
+    (emit '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,slow)
+          `(mov :r8d (@ (+ :rax ,(- djos-constants:+other-lowtag+)))) '(and :r8d 255)
+          `(cmp :r8d ,(djos-constants:widetag :simple-vector)) `(je ,words)
+          `(cmp :r8d ,(djos-constants:widetag :simple-base-string)) `(jne ,wide))
+    (branch-unless-index :rax :rcx :cl slow)
+    (read-base-char)
+    (emit `(jmp ,done) `(:label ,wide)
+          ;; a wide string holds a character, a descriptor, in each word
+          `(cmp :r8d ,(djos-constants:widetag :simple-character-string)) `(jne ,slow)
+          `(:label ,words))
     (branch-unless-index :rax :rcx :cl slow)
     (emit `(mov :rax (@ (+ :rax (* :rcx 4) ,(element-offset 0)))))
     (slow-call 'djos-system::aref1 '(:rax :rcx) slow done))
+  (single ctx))
+
+(defprim string (1) (args ctx)
+  "A simple string itself or a symbol's name in place (D182). For NIL, T, characters, other strings and
+errors call the function."
+  (let ((slow (new-label "SLOW")) (done (new-label "STRING")))
+    (cg-args args)
+    ;; NIL and T have no symbol slots
+    (emit `(cmp :rax ,+nil+) `(je ,slow) `(cmp :rax ,+t+) `(je ,slow)
+          '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
+          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,slow)
+          `(mov :r8d (@ (+ :rax ,(- djos-constants:+other-lowtag+)))) '(and :r8d 255)
+          `(cmp :r8d ,(djos-constants:widetag :simple-base-string)) `(je ,done)
+          `(cmp :r8d ,(djos-constants:widetag :simple-character-string)) `(je ,done)
+          `(cmp :r8d ,+symbol-widetag+) `(jne ,slow)
+          '(mov :rax (@ (+ :rax 25))))        ; the name, (%SYMBOL-REF S 3)
+    (slow-call 'string '(:rax) slow done))
   (single ctx))
 
 (defprim djos-system::%set-aref1 (3) (args ctx)

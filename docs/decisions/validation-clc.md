@@ -4,6 +4,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Arithmetic with more than two arguments nested, `aref`, `char` and `string`
+  open-coded for strings and symbols (2026-12-23, D182). Against SBCL, FRPOLY
+  with bignums went from 26 to 18 times and BROWSE from 7.6 to 2.8
+  (gabriel/REPORT.md). `optimizer-inline-policy` checks the conversion, and
+  corpus `open-coded` contagion, overflow, evaluation order, errors, and narrow,
+  wide, displaced and filled strings. Host suites, CLC-QEMU and CLC-SELFHOST
+  pass.
 - `/`, `eql` and `aref` with two subscripts open-coded, `sin` and `cos`
   without rationals (2026-12-23, D181). Against SBCL, FFT went from 89 to 24
   times and PUZZLE from 25 to 5.2 (gabriel/REPORT.md). New corpus

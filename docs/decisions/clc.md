@@ -856,3 +856,23 @@ and 35% its twenty calls of SIN and COS. Nearly all of PUZZLE was 760,000 calls 
 
 One operation in one guest, before and after: `/` of fixnums 250 and 1.5 ns, of floats 249 and 3 ns, AREF with two subscripts 21 and 2.5 ns, its
 setter 23.5 and 4 ns, EQL with 0 7 and 1.4 ns, SIN and COS 13.7 and 0.5 microseconds. FFT is now 24 times SBCL's time and PUZZLE 5.2 times.
+
+## D182. Arithmetic with more than two arguments nested; AREF, CHAR and STRING of strings open-coded
+
+FRPOLY with bignums took 26 times SBCL's time and BROWSE 7.6 times. Of FRPOLY, 80% was bignum `*` and `+`, whose loops add three
+numbers per digit, and `(+ a b c)` was a call of the general function with a list of its arguments: 15 ns. 60% of BROWSE
+was `(aref (string symbol) 0)`, 227,000 times at 74 ns.
+
+- **Nesting.** A call of `+`, `-`, `*`, `/`, `logand`, `logior` or `logxor` with more than two arguments is converted to primitives of two,
+  from the left, as the functions themselves work, so contagion and rounding are the same. A wrong type may now be signalled
+  before the later arguments are evaluated, as in SBCL. Comparisons, `max` and `min` stay calls: they use an argument twice.
+- **AREF** with one subscript also reads simple strings in place, a byte or a word per character. `(char s i)` is converted to the same
+  primitive. Writing characters still calls SET-AREF1, which checks what a base string can hold.
+- **STRING** returns a simple string or a symbol's name in place, and calls the function for NIL and T, which have no symbol slots,
+  for characters, for other strings and for errors.
+- **The byte goes through RCX.** SCHAR and %OCTET-REF loaded it into the low byte of the register that held the string. For one instruction
+  that register could look like a pointer to another object, and a collection by another thread could have changed
+  it. No failure was seen; the byte now goes into the register of the index, a small integer.
+
+A 5x5-digit product takes 290 ns, was 720; `(aref (string symbol) 0)` 4 ns, was 74. FRPOLY with bignums is now 18 times SBCL's time and BROWSE 2.8 times.
+The runtime's object grew by 0.7%.

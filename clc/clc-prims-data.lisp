@@ -83,6 +83,12 @@ so the caller can choose between byte and descriptor access."
     (type-error-trap (check-type-code :simple-string))
     (emit `(:label ,ok))))
 
+(defun read-base-char ()
+  "Replace the base string in RAX by its character at the checked fixnum index in RCX. The byte goes through RCX,
+a small integer: a byte in the string's own pointer could make it another object's while a thread is preempted."
+  (emit '(sar :rcx 1) `(mov :cl (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+)))) '(movzx :eax :cl)
+        '(shl :eax 8) `(or :eax ,(djos-constants:widetag :character))))
+
 (defprim schar (2) (args ctx)
   "Check a simple string and its index, then return the character. Convert a base-string byte
 to an immediate or read the existing character descriptor from a wide string."
@@ -90,9 +96,9 @@ to an immediate or read the existing character descriptor from a wide string."
   (check-simple-string)
   (cg-index-check :rax :rcx (second args))
   (let ((wide (new-label "WIDECHAR")) (done (new-label "SCHAR")))
-    (emit `(cmp :r8d ,(djos-constants:widetag :simple-character-string)) `(je ,wide)
-          '(sar :rcx 1) `(mov :al (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+)))) '(movzx :eax :al)
-          '(shl :eax 8) `(or :eax ,(djos-constants:widetag :character)) `(jmp ,done)
+    (emit `(cmp :r8d ,(djos-constants:widetag :simple-character-string)) `(je ,wide))
+    (read-base-char)
+    (emit `(jmp ,done)
           `(:label ,wide) `(mov :rax (@ (+ :rax (* :rcx 4) ,(element-offset 0))))
           `(:label ,done)))
   (single ctx))
@@ -147,7 +153,8 @@ octet-vector widetag. The collector sizes both byte layouts identically."
   (cg-args args)
   (check-octets)
   (cg-index-check :rax :rcx (second args))
-  (emit '(sar :rcx 1) `(mov :al (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+)))) '(movzx :eax :al) '(shl :eax 1))
+  ;; the byte through RCX, as in READ-BASE-CHAR
+  (emit '(sar :rcx 1) `(mov :cl (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+)))) '(movzx :eax :cl) '(shl :eax 1))
   (single ctx))
 
 (defprim djos-system::%octet-set (3) (args ctx)

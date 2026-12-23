@@ -380,10 +380,21 @@ compiler has seen it could differ between the host and the target."
   '((1+ + 1) (1- - 1) (zerop = 0) (plusp > 0) (minusp < 0))
   "Functions of one number that are a primitive of it and a constant (D176).")
 
+;; Not of comparisons, MAX or MIN: those would need their arguments twice.
+(defparameter *left-associative* '(+ - * / logand logior logxor)
+  "Functions whose call with more than two arguments is a chain of calls with two (D182).")
+
+(defun chained-node (op args env)
+  "A call of OP with more than two arguments as nested primitives of two, from the left as the function
+itself works, or NIL."
+  (when (and (> (length args) 2) (member op *left-associative*))
+    (let ((nodes (convert-arguments args env)))
+      (reduce (lambda (a b) (make-prim-node op (list a b))) nodes))))
+
 (defun aref-node (op args env)
   "A call of OP, AREF or its setter, with one or two subscripts as a primitive (D177, D181), or
-NIL. AREF itself takes more than one as a list."
-  (let ((read? (eq op 'aref)))
+NIL. AREF itself takes more than one as a list. CHAR reads like AREF (D182)."
+  (let ((read? (or (eq op 'aref) (and (eq op 'char) (= (length args) 2)))))
     (when (or read? (eq op (setf-function-symbol 'aref)))
       (case (- (length args) (if read? 1 2))
         (1 (make-prim-node (if read? 'djos-system::%aref1 'djos-system::%set-aref1) (convert-arguments args env)))
@@ -400,6 +411,7 @@ NIL. AREF itself takes more than one as a list."
           ((and (assoc op *steps-and-signs*) (= (length args) 1))
            (destructuring-bind (primitive constant) (rest (assoc op *steps-and-signs*))
              (make-prim-node primitive (append (convert-arguments args env) (list (const constant))))))
+          ((chained-node op args env))
           ((aref-node op args env))
           ((structure-function-node op args env))
           (t (let* ((expander (and *use-compiler-macros* (compiler-macro-function op #-sbcl env)))

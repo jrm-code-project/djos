@@ -29,3 +29,16 @@
 (let ((a (make-array '(2 2) :initial-element 0)) (log '())) (list (aref a (progn (push 1 log) 1) (progn (push 2 log) 0)) (setf (aref a (progn (push 3 log) 1) (progn (push 4 log) 1)) (progn (push 5 log) :v)) (reverse log) (incf (aref a 0 1) 5) a))
 ;; stores of young objects into an old matrix
 (let ((a (make-array '(50 60) :initial-element nil)) (ok t)) (dotimes (r 20) (dotimes (i 50) (dotimes (j 60) (setf (aref a i j) (list r i j)))) (make-list 20000)) (dotimes (i 50 ok) (dotimes (j 60) (unless (equal (aref a i j) (list 19 i j)) (setq ok (list i j))))))
+;; arithmetic with more than two arguments, nested from the left (D182): order, contagion, overflow, errors
+(progn (defun oc-many (a b c) (list (+ a b c) (- a b c) (* a b c))) (defun oc-bits (a b c d) (list (logand a b c d) (logior a b c d) (logxor a b c d))) nil)
+(list (oc-many 1 2 3) (oc-many 1 2 0.5) (oc-many 0.5 1/2 2) (oc-many 1d0 2.0 3) (oc-many 1/2 1/3 1/6) (oc-many #c(1 2) 3 #c(0 -2)) (oc-many -0.0 -0.0 -0.0) (oc-many (1- (expt 2 62)) 1 -1) (oc-many (- (expt 2 62)) -1 1) (oc-many (expt 2 100) 1 (- (expt 2 100))))
+(list (oc-many 16777216.0 1.0 1.0) (+ 1 2 0.1 0.2) (+ 0.1 0.2 1 2) (- 1e8 1 1 1 1) (* 1/3 3 0.1) (/ 1 3 0.5) (+ 1 2 3 4 5 6 7 8 9 10) (- 10 1 2 3) (apply #'+ '(1 2 3)))
+(list (oc-bits 255 -2 1020 7) (oc-bits (expt 2 70) -1 (1+ (expt 2 70)) 3) (oc-try #'oc-bits 1 2 3 'a) (oc-try #'oc-bits 1.0 2 3 4) (oc-try #'oc-many 'a 1 2) (oc-try #'oc-many 1 2 'a) (oc-try #'oc-many 1 nil 2))
+(let ((a 1) (log '())) (list (+ a (setq a 10) a) (- (progn (push :a log) 9) (progn (push :b log) 2) (progn (push :c log) 1) (progn (push :d log) 1)) (reverse log) (+ (values 1 2) (values 3 4) (values 5 6))))
+;; AREF and CHAR of strings, narrow and wide, with a fill pointer, displaced, and out of range; STRING
+(progn (defun oc-at (s i) (aref s i)) (defun oc-char (s i) (char s i)) (defun oc-string (x) (string x)) nil)
+(let ((wide (make-string 3 :initial-element #\c))) (setf (char wide 1) (code-char 955)) (list (oc-at "abc" 0) (oc-at "abc" 2) (oc-char "abc" 1) (char-code (oc-at wide 1)) (char-code (oc-char wide 1)) (oc-char wide 2) (char-code (oc-char (string (code-char 233)) 0)) (oc-at (vector 1 2) 1)))
+(let ((base (coerce "abcdef" 'simple-base-string)) (f (make-array 5 :element-type 'character :fill-pointer 2 :initial-element #\z)) (d (make-array 3 :element-type 'character :displaced-to (copy-seq "hello") :displaced-index-offset 2))) (list (oc-at base 5) (oc-char base 0) (oc-at f 4) (oc-char f 1) (oc-at d 0) (oc-char d 2) (oc-string f) (oc-string d) (eq (oc-string base) base) (eq (oc-string f) f)))
+(mapcar (lambda (s) (list (oc-try #'oc-at s 3) (oc-try #'oc-at s -1) (oc-try #'oc-at s 1.0) (oc-try #'oc-at s nil) (oc-try #'oc-at s (expt 2 70)))) (list (copy-seq "abc") (coerce "abc" 'simple-base-string) (vector 1 2 3)))
+(list (oc-try #'oc-at "" 0) (oc-try #'oc-at 'abc 0) (oc-try #'oc-at nil 0) (oc-try #'oc-at 5 0) (oc-string 'foo) (oc-string nil) (oc-string t) (oc-string :key) (oc-string #\x) (oc-string "s") (oc-string '#:gone) (oc-try #'oc-string 5) (oc-try #'oc-string '(a)) (oc-try #'oc-string 1.5) (eq (oc-string 'foo) (symbol-name 'foo)))
+(let ((s (make-string 300)) (n 0)) (dotimes (i 300) (setf (char s i) (code-char i))) (dotimes (i 300 n) (when (and (eql (char-code (oc-at s i)) i) (eql (oc-char s i) (oc-at s i))) (incf n))))
