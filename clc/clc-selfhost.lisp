@@ -20,7 +20,7 @@ assembler's SERIES shadows. Share CLC's LAP entry points with the host package."
   (:use "COMMON-LISP")
   (:shadow "DISASSEMBLE")
   (:import-from "LAP" "ASSEMBLE" "DEFLAPCONSTANT" "DEFLAPMACRO"
-                "MAP-INSTRUCTIONS" "LABEL-FOR" "@" "MOV" "CMP") ; clc-disassemble.lisp's
+                "MAP-INSTRUCTIONS" "LABEL-FOR" "@" "MOV" "CMP" "LEA") ; clc-disassemble.lisp's
   (:export "ASSEMBLE" "ASSEMBLY-ERROR" "DEFLAPCONSTANT" "DEFLAPMACRO" "DISASSEMBLE" "MAP-INSTRUCTIONS"))
 
 (in-package "DJOS-CLC-TEST")

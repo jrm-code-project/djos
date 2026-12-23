@@ -883,13 +883,17 @@ interpreted function interpreted; the debugger's :DIS marks the call of the sele
       (macrolet ((has (part &rest strings)
                    `(let ((part ,part))
                       (dolist (s (list ,@strings)) (is (search s part) "missing ~S in:~%~A" s part)))))
+        (is (notany (lambda (line) (and (search "(lea :rsp" line) (search " ; " line)))
+                    (uiop:split-string output :separator '(#\Newline)))
+            "a stack reset is labelled as a variable")
         (has (part "(disassemble 'f2)" "(:F2 NIL)")
+             "; F2:"
              "0  (push :rbp)" "(ret)" "; MARKER" "\"a string\"" "; DELTA" "; F1" "thread's stack-limit" "clc-stack-exhausted"
              "generic-alloc-trap" "; fixnum 2")
         (has (part "(list :lambda" "(:LAMBDA NIL)") "is interpreted; compiled, it is:" "; IN-LAMBDA" "(ret)")
-        (has (part "(list :typed" "(:TYPED NIL EARLY)") "; EARLY" "; LATE" "(ret)")
+        (has (part "(list :typed" "(:TYPED NIL EARLY)") "; TYPED is interpreted" "; EARLY" "; LATE" "(ret)")
         (has (part "(list :inner" "(:INNER NIL)") "has no machine code of its own")
-        (has (part "(list :generic" "(:GENERIC NIL)") "The discriminating function of" "(ret)")
+        (has (part "(list :generic" "(:GENERIC NIL)") "The discriminating function of PRINT-OBJECT:" "(ret)")
         (has (part "(list :macro" "(:MACRO NIL)") "(ret)")
         (has (part "(list :closure" "(:CLOSURE NIL)") "(ret)")
         (has output "(:TYPED NIL EARLY)" ":UNDEFINED" "Usage: :dis"

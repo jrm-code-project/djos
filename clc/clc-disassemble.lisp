@@ -91,7 +91,9 @@ A constant is an indexed load from the vector that PREVIOUS loaded from frame sl
         (immediate (find-if #'integerp (cdr instruction))))
     (multiple-value-bind (base displacement) (and memory (operand-base memory))
       (cond ((and (eq base :rbp) (minusp displacement) (zerop (mod displacement 8)))
-             (slot-variable displacement address records))
+             ;; LEA takes the slot's address, usually to reset RSP: that is not the variable
+             (and (not (eq (first instruction) 'lap::lea))
+                  (slot-variable displacement address records)))
             ((eq base :rbp) nil)
             ((eq base :rip) (let ((string (literal-string (+ next displacement) unit)))
                               (and string (value-text string))))
