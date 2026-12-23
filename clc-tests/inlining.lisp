@@ -126,3 +126,23 @@
 (locally (declare (notinline member assoc)) (list (member 2 '(1 2 3) :test #'eql) (assoc 2 '((2 . 3)) :test #'eql)))
 ;; long lists, across collections
 (let ((l '()) (hits 0)) (dotimes (i 20000) (push (cons i (list i)) l)) (dolist (k '(0 1 19999 20000) hits) (when (equal (assoc k l :test #'eql) (list k k)) (incf hits)) (unless (member k l :test #'eq) (incf hits 10))))
+
+;;; NUMBERP and GET (D172)
+(mapcar (lambda (x) (list (numberp x) (if (numberp x) :n :other) (if (not (numberp x)) :other :n)))
+        (list 0 -1 most-positive-fixnum most-negative-fixnum (expt 2 80) (- (expt 2 80)) 3/4 1.5 -0.0 1.5d0 #c(1 2) #c(1.0 2.0) #c(1d0 2d0)))
+(mapcar (lambda (x) (numberp x))
+        (list nil t 'a :a #\a #\1 "1" "" #*1 (vector 1) (list 1) #'car (make-hash-table) (find-package "CL") (make-pathname :name "x")
+              (make-array 2 :element-type 'double-float :initial-element 1d0) (make-array '(1 1)) (find-class 't) *standard-output*))
+(list (mapcar #'numberp '(1 a 2.0)) (funcall 'numberp 1/2) (count-if #'numberp '(1 x 2 y)) (locally (declare (notinline numberp)) (numberp 1)))
+(progn (setf (get 'inl-sym 'a) 1 (get 'inl-sym 'b) nil (get 'inl-sym 'c) '(3)) (symbol-name 'inl-sym))
+(list (get 'inl-sym 'a) (get 'inl-sym 'b :none) (get 'inl-sym 'c) (get 'inl-sym 'd) (get 'inl-sym 'd :none) (get 'inl-none 'a) (get 'inl-none 'a 7))
+(eq (get 'inl-sym 'c) (getf (symbol-plist 'inl-sym) 'c))
+(progn (setf (get nil 'inl-p) :of-nil (get t 'inl-p) :of-t) (list (get nil 'inl-p) (get t 'inl-p) (get nil 'inl-q 5) (get t 'inl-q)))
+(list (not (remprop nil 'inl-p)) (not (remprop t 'inl-p)) (get nil 'inl-p) (get t 'inl-p))
+(progn (setf (get :inl-key 'p) "k") (incf (get 'inl-sym 'n 10)) (push 1 (get 'inl-sym 'l)) (push 2 (get 'inl-sym 'l)) (list (get :inl-key 'p) (get 'inl-sym 'n) (get 'inl-sym 'l)))
+;; arguments once and in order, the default even when it is not needed
+(let ((trace '())) (flet ((note (x) (push x trace) x)) (list (get (note 'inl-sym) (note 'a) (note :default)) (reverse trace))))
+(mapcar (lambda (x) (handler-case (get x 'a) (type-error () :type-error))) (list 5 "s" '(a) #\a 1.5))
+(list (funcall #'get 'inl-sym 'a) (apply 'get 'inl-sym '(zz 9)) (locally (declare (notinline get)) (get 'inl-sym 'a)))
+(multiple-value-list (get 'inl-sym 'a))
+(let ((s (gensym))) (dotimes (i 300) (setf (get s i) (* i i))) (list (get s 0) (get s 150) (get s 299) (get s 300)))

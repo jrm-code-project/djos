@@ -38,7 +38,7 @@
   (or (rationalp x) (floatp x)))
 (defun numberp (x)
   "Recognize the real and complex values of the numeric tower."
-  (or (realp x) (complexp x)))
+  (numberp x))
 
 ;;; ---- magnitudes
 

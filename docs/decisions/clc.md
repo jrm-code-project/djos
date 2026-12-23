@@ -700,3 +700,18 @@ key for every element.
 - ENDP and CAR keep the type errors for dotted lists and bad entries. An
   undefined test function is reported when first called, so not at all for
   an empty list.
+
+## D172. Open-coded NUMBERP and GET
+
+- `numberp` is a primitive: the two immediate tags, then one range test of
+  the header byte. The widetags of bignum, ratio, complex and double-float
+  are consecutive, and the emitter refuses to compile if they are not. The
+  function had asked REALP, RATIONALP, INTEGERP and so on in turn, so a
+  symbol took seven calls to reject.
+- `get` with two or three arguments converts to a loop over the property
+  list, in the manner of D171. A heap symbol's list is read from its slot.
+  SYMBOL-PLIST is called only for NIL, T and arguments that are not
+  symbols. T needs its own test: it has a symbol's header but no slots, and
+  its list is kept aside.
+
+NOTINLINE, `#'get`, `#'numberp` and `(setf get)` are unchanged.

@@ -295,6 +295,33 @@ only the test's name, so the fixed names capture nothing (GENSYM names could dif
               (setq djos-system::search-list (djos-system::%cdr djos-system::search-list))
               (go djos-system::search-next)))))))
 
+(defun property-search-form (form)
+  "FORM, a call of GET, as a loop over the symbol's property list, or NIL if FORM is any other call or
+has a wrong number of arguments. SYMBOL-PLIST handles NIL and T, whose lists are kept aside, and the
+type error. The names capture nothing, as in LIST-SEARCH-FORM."
+  (when (and (eq (first form) 'get) (<= 2 (length (rest form)) 3))
+    `(cl:let ((djos-system::search-symbol ,(second form)) (djos-system::search-item ,(third form))
+              (djos-system::search-default ,(fourth form)))
+       (cl:let ((djos-system::search-list
+                  (if (if (djos-system::other-pointer? djos-system::search-symbol)
+                          ;; T has a symbol's header but no slots
+                          (if (eq djos-system::search-symbol t)
+                              nil
+                              (= (djos-system::%widetag djos-system::search-symbol) ,+symbol-widetag+))
+                          nil)
+                      (djos-system::%symbol-ref djos-system::search-symbol 2)
+                      (symbol-plist djos-system::search-symbol))))
+         (block djos-system::search
+           (tagbody
+            djos-system::search-next
+              (if djos-system::search-list
+                  (if (eq (car djos-system::search-list) djos-system::search-item)
+                      (return-from djos-system::search (car (cdr djos-system::search-list)))
+                      nil)
+                  (return-from djos-system::search djos-system::search-default))
+              (setq djos-system::search-list (cdr (cdr djos-system::search-list)))
+              (go djos-system::search-next)))))))
+
 (defun convert-global-call (form env)
   "NOTINLINE requires a late global lookup, even for primitives and compiler macros."
   (let* ((op (first form)) (args (rest form)) (policy (inline-policy op env)))
@@ -304,7 +331,7 @@ only the test's name, so the fixed names capture nothing (GENSYM names could dif
            (make-prim-node 'not (list (make-prim-node 'consp (convert-arguments args env)))))
           ((primitive? op (length args)) (make-prim-node op (convert-arguments args env)))
           (t (let* ((expander (and *use-compiler-macros* (compiler-macro-function op #-sbcl env)))
-                    (expanded (cond ((list-search-form form env)) (expander (funcall expander form env)) (t form))))
+                    (expanded (cond ((list-search-form form env)) ((property-search-form form)) (expander (funcall expander form env)) (t form))))
                (if (eq expanded form)
                    (let ((copy (and (eq policy 'inline) *inline-definitions*
                                     (inline-copy (gethash op *inline-definitions*) (length args))))

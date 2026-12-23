@@ -4,6 +4,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Open-coded NUMBERP and GET (2026-12-22, D172). On a 2 GiB guest under
+  WHPX BOYER took 9.2 → 4.7 ms and `get` of a second property 22.7 → 4.7
+  ns; the runtime as one unit grew by 7 KB. The `inlining` corpus matches
+  SBCL on every kind of number, 19 other objects, defaults, evaluation
+  order, type errors and the property lists of NIL and T. It caught a first
+  version that read T's list from a slot T does not have. The host suites,
+  the five CLC-QEMU shards (1,224 checks) and the three self-host fixed
+  points passed in one run.
+
 - Guests take turns for the host's memory (2026-12-22). The harness starts
   every guest through `start-qemu`, which waits until Windows can commit
   the guest's memory and as much again (at most 8 GiB), and signals QEMU's

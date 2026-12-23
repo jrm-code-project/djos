@@ -5995,6 +5995,12 @@ surviving IR markers without depending on generated names or surrounding tree sh
   (is (equal '(:gcall car ((:gref x))) (optimized-sexp '(locally (declare (notinline car)) (car x)))))
   (is (equal '(:gcall atom ((:gref x))) (optimized-sexp '(locally (declare (notinline atom)) (atom x)))))
   (is (equal '(:if (:prim consp ((:gref x))) (:const 2) (:const 1)) (optimized-sexp '(if (atom x) 1 2))))
+  ;; NUMBERP is a primitive and GET a loop (D172), whose only call is for NIL, T and errors
+  (is (equal '(:prim numberp ((:gref x))) (optimized-sexp '(numberp x))))
+  (is (equal '(:gcall numberp ((:gref x))) (optimized-sexp '(locally (declare (notinline numberp)) (numberp x)))))
+  (is (not (ir-contains? (optimized-sexp '(get x 'a)) 'get)))
+  (dolist (form '((get x) (get x 'a 1 2) (locally (declare (notinline get)) (get x 'a))))
+    (is (ir-contains? (optimized-sexp form) 'get) "~S should stay a call" form))
   ;; ASSOC and MEMBER with a constant :TEST are loops (D171); other calls stay calls
   (is (not (ir-contains? (optimized-sexp '(member x l :test #'eq)) :gcall)))
   (is (not (ir-contains? (optimized-sexp '(assoc x l :test 'eq)) :gcall)))
