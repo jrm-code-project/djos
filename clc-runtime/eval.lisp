@@ -316,17 +316,31 @@ the partial list, so reversing it must not change its links."
 
 ;;; ---- functions
 
+(defstruct (interpreted (:conc-name interpreted/) (:copier nil) (:predicate interpreted?)
+                        (:constructor make-interpreted (name lambda-list declarations env specials forms)))
+  "What an interpreted function is made of, the only object its closure captures: DISASSEMBLE finds it there."
+  (name nil :read-only t) (lambda-list nil :read-only t) (declarations nil :read-only t)
+  (env nil :read-only t) (specials nil :read-only t) (forms nil :read-only t))
+
+(defun function-source (function)
+  "The INTERPRETED object of FUNCTION, or NIL for compiled code."
+  ;; a closure's words are its entry, its unit's constants, then the captures
+  (and (= (%object-length function) 3)
+       (interpreted? (%object-ref function 2))
+       (%object-ref function 2)))
+
 (defun make-function (lambda-expression env name)
   "Close LAMBDA-EXPRESSION over ENV, using NAME for the implicit block when supplied."
   ;; (lambda lambda-list . body) as a closure over ENV; NAME, when given, also names a block
   (let* ((lambda-list (second lambda-expression))
          (body (cddr lambda-expression)))
     (multiple-value-bind (decls forms) (body-parts body t)
-      (let ((specials (eval-declared-specials decls))
-            (forms (if name `((block ,(if (consp name) (second name) name) ,@forms)) forms)))
-        (check-lambda-list lambda-list)
+      (check-lambda-list lambda-list)
+      (let ((source (make-interpreted name lambda-list decls env (eval-declared-specials decls)
+                                      (if name `((block ,(if (consp name) (second name) name) ,@forms)) forms))))
         (lambda (&rest arguments)
-          (bind-lambda-list lambda-list arguments env specials forms))))))
+          (bind-lambda-list (interpreted/lambda-list source) arguments (interpreted/env source)
+                            (interpreted/specials source) (interpreted/forms source)))))))
 
 (defun check-lambda-list (lambda-list)
   "Reject a lambda list that is neither NIL nor a cons."
@@ -630,8 +644,10 @@ can introduce a RETURN-FROM without mentioning NAME at the call site."
 (define-target-macro defun (name lambda-list &body body)
   "Install a named closure as the global function definition and return its name."
   (multiple-value-bind (decls forms) (body-parts body t)
-    `(progn (setf (fdefinition ',name)
-                  (function (named-lambda ,name ,lambda-list ,@decls ,@forms)))
+    ;; not a SETF form, whose bindings would close the function over an environment (DISASSEMBLE)
+    `(progn (funcall (function (setf fdefinition))
+                     (function (named-lambda ,name ,lambda-list ,@decls ,@forms))
+                     ',name)
             ',name)))
 
 (define-target-macro named-lambda (name lambda-list &body body)

@@ -362,7 +362,10 @@ register allocation (COMPILER.md 7) unless the function is naked
 - **Policy**: redundant or meaningless prefixes are emitted as data so
   re-assembly stays byte-exact; 67-prefixed implicit-address instructions
   appear as `(addr32 ...)`.
-- Used by the dumper (section 10), the monitor (OS.md 14), the golden tests of
+- `(map-instructions function bytes &optional offset end)` calls *function* on
+  each instruction, its start, its end and its branch target (or nil), for
+  callers that need addresses; `disassemble` and the dumper are built on it.
+- Used by DISASSEMBLE on the target (D184), the dumper (section 10), the monitor (OS.md 14), the golden tests of
   SYS-RAW.md 15, and the crash backtrace code that prints instructions around
   a faulting pc.
 
@@ -522,7 +525,9 @@ The full host system needs the libraries in section 1. For self-hosting (D126),
 `clc-selfhost.lisp` takes `lap.lisp`, `lap-assembler-core.lisp` and
 `lap-assembler.lisp` from the ASDF system alongside the generated encoding
 tables. DJOS compiles that source in a CL-only `LAP` package. `lap-target.lisp`
-supplies the table loader in place of the host's disassembler probes.
+supplies the table loader in place of the host's disassembler probes. The five
+`lap-disassembler*.lisp` files follow (D184), for DISASSEMBLE and the
+debugger's `:dis` on the target.
 
 ---
 

@@ -4,6 +4,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- DISASSEMBLE and the debugger's `:dis` (2026-12-23, D184), with LAP's
+  disassembler in the target's compiler. New test `disassembler`: 64 KiB of
+  pseudorandom bytes decode on the target as on the host, and compiled,
+  interpreted, generic and macro functions and a debugger frame are shown.
+  `genesis-disk-fixed-point` failed at first: the host read some LAP symbols in
+  two packages, so its compiler had constants twice. New host test
+  `compiler-source-shares-lap-symbols` finds that without a boot. Host suites,
+  CLC-QEMU, CLC-SELFHOST and LAP's suite pass; after that fix only the
+  self-host tests, `disassembler` and the two checks of the compiler's source
+  were run again.
 - Declared floats checked and float expressions computed in XMM registers
   (2026-12-23, D183). FFT went from 27 to 15 times SBCL's time. New test
   `float-declarations`, `checked-floats` (wrong declarations) and corpus

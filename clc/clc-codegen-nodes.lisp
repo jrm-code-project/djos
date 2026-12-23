@@ -739,6 +739,8 @@ omits stack and arity checks and relies on the caller to exclude preemption and 
          (end (unless (or *restricted-code* (fn/raw fn)) (new-label "FEND")))
          (*nslots* (if end 4 3)))
     (when end
+      ;; A kind-0 record with index 4 covers the prologue, so the table tells where a function starts.
+      (frame-record (fn-entry-label fn) body-start 0 4 nil)
       ;; A kind-0 record with index 3 advertises the saved entry mask in slot 3.
       (frame-record body-start end 0 3 nil)
       (multiple-value-bind (required optional) (parse-lambda-list (fn/lambda-list fn))

@@ -18,17 +18,21 @@
   (:documentation "Host namespace for reading the target LAP sources without the host
 assembler's SERIES shadows. Share CLC's LAP entry points with the host package.")
   (:use "COMMON-LISP")
-  (:import-from "LAP" "ASSEMBLE" "DEFLAPCONSTANT" "DEFLAPMACRO")
-  (:export "ASSEMBLE" "ASSEMBLY-ERROR" "DEFLAPCONSTANT" "DEFLAPMACRO"))
+  (:shadow "DISASSEMBLE")
+  (:import-from "LAP" "ASSEMBLE" "DEFLAPCONSTANT" "DEFLAPMACRO"
+                "MAP-INSTRUCTIONS" "LABEL-FOR" "@" "MOV" "CMP") ; clc-disassemble.lisp's
+  (:export "ASSEMBLE" "ASSEMBLY-ERROR" "DEFLAPCONSTANT" "DEFLAPMACRO" "DISASSEMBLE" "MAP-INSTRUCTIONS"))
 
 (in-package "DJOS-CLC-TEST")
 
 (defparameter *compiler-source-files*
   '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-optimize.lisp" "clc-lift.lisp" "clc-codegen.lisp" "clc-codegen-nodes.lisp" "clc-prims.lisp" "clc-floats.lisp" "clc-prims-data.lisp" "clc-prims-system.lisp"
     "lap.lisp" "lap-assembler-core.lisp" "lap-target.lisp" "lap-assembler.lisp"
-    "clc-asm.lisp" "clc-unit.lisp" "clc-build.lisp" "clc-target.lisp")
+    "lap-disassembler.lisp" "lap-disassembler-system.lisp" "lap-disassembler-legacy.lisp"
+    "lap-disassembler-evex.lisp" "lap-disassembler-extra.lisp"
+    "clc-asm.lisp" "clc-unit.lisp" "clc-build.lisp" "clc-target.lisp" "clc-disassemble.lisp")
   "Source names in bootstrap order for /src/compiler.lisp.  The host supplies
-constants and LAP alongside the CLC phases, build code and target adapters.")
+constants, LAP's assembler and its disassembler alongside the CLC phases, build code and target adapters.")
 
 (defparameter *target-features* '(:common-lisp :ansi-cl :djos :sb-thread :x86-64 :64-bit :ieee-floating-point :little-endian)
   "Target feature keywords used when reading compiler and library sources
@@ -67,11 +71,11 @@ target LAP package and frozen instruction templates before their first use."
     (dolist (file *compiler-source-files*)
       (format out "~%;;; ---- ~A~%~%" file)
       (when (string= file "lap.lisp")
-        (write-line "(defpackage \"LAP\" (:use \"COMMON-LISP\")
-  (:export \"ASSEMBLE\" \"ASSEMBLY-ERROR\" \"DEFLAPCONSTANT\" \"DEFLAPMACRO\"))" out))
+        (write-line "(defpackage \"LAP\" (:use \"COMMON-LISP\") (:shadow \"DISASSEMBLE\")
+  (:export \"ASSEMBLE\" \"ASSEMBLY-ERROR\" \"DEFLAPCONSTANT\" \"DEFLAPMACRO\" \"DISASSEMBLE\" \"MAP-INSTRUCTIONS\"))" out))
       (when (string= file "lap-target.lisp")
         (format out "(defparameter *template-data* ~S)~%" (lap-template-data)))
-      (let ((path (cond ((member file '("lap.lisp" "lap-assembler-core.lisp" "lap-assembler.lisp") :test #'string=)
+      (let ((path (cond ((and (eql 0 (search "lap" file)) (string/= file "lap-target.lisp"))
                          (asdf:system-relative-pathname "lap" file))
                         ((string= file "constants.lisp")
                          (asdf:system-relative-pathname "djos-constants" file))
@@ -180,6 +184,23 @@ own backquote)."
          (forms (read-target-source (compiler-source-text))))
     (is (> (length forms) 400))
     (is (null (remove 'sb-int:quasiquote (sbcl-symbols-in forms))))))
+
+(test compiler-source-shares-lap-symbols
+  "No symbol is read both in LAP and in its mirror DJOS-LAP: the host would make two constants where
+the target has one, and stage 1 would differ from the host's compiler."
+  (let ((names (make-hash-table :test #'equal)) (seen (make-hash-table :test #'eq)) (twice '()))
+    (labels ((walk (x)
+               "Note the home package of each LAP symbol in conses and vectors."
+               (cond ((and (symbolp x) (symbol-package x)
+                           (member (package-name (symbol-package x)) '("LAP" "DJOS-LAP") :test #'string=))
+                      (let ((other (gethash (symbol-name x) names)))
+                        (cond ((null other) (setf (gethash (symbol-name x) names) x))
+                              ((not (eq other x)) (pushnew (symbol-name x) twice :test #'string=)))))
+                     ((or (atom x) (gethash x seen))
+                      (when (simple-vector-p x) (map nil #'walk x)))
+                     (t (setf (gethash x seen) t) (walk (car x)) (walk (cdr x))))))
+      (walk (read-target-source (compiler-source-text))))
+    (is (null twice) "read in both packages: ~S" twice)))
 
 (test assembler-matches-lap
   "CLC's in-memory COFF writer agrees with LAP's section writer for the whole runtime unit."

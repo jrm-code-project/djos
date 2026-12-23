@@ -18,6 +18,16 @@
     (maphash (lambda (key value) (setf (gethash key copy) value)) source)
     copy))
 
+(defun starts-with-subseq (prefix string)
+  "Whether STRING starts with PREFIX, for the disassembler's instruction names."
+  (and (<= (length prefix) (length string))
+       (string= prefix string :end2 (length prefix))))
+
+(defun ends-with-subseq (suffix string)
+  "Whether STRING ends with SUFFIX, for the disassembler's instruction names."
+  (let ((start (- (length string) (length suffix))))
+    (and (>= start 0) (string= suffix string :start2 start))))
+
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defmacro with-gensyms (names &body body)
     "Bind the private parameters of a DEFLAPMACRO expander."

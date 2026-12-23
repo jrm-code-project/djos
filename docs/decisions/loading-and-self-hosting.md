@@ -438,7 +438,7 @@ The compiler in the initrd carries LAP's register tables, template definitions
 and assembler source from the same ASDF checkout. The host derives the templates
 with LAP's disassembler, sorts the groups for reproducible source and preserves
 candidate order within each group. `lap-target.lisp` restores the lookup tables
-on first use. No disassembler, SERIES or Quicklisp installation is needed to
+on first use. (D184 later added the disassembler, for DISASSEMBLE.) No SERIES or Quicklisp installation is needed to
 compile on DJOS. Stage 0 reads LAP in a CL-only mirror package (`DJOS-LAP`)
 mapped to `LAP` during cross-compilation, so host SERIES macros do not change
 the forms. The target reads them in `LAP` directly.

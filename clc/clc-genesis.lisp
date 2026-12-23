@@ -825,6 +825,81 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                     :extra-files binaries :memory 1024)))
       (is (search "EARLY-ZLIB T T T" output) "~A" (subseq output (max 0 (- (length output) 900)))))))
 
+(defparameter *disassembler-hashes*
+  '(let ((bytes (make-array 65536 :element-type '(unsigned-byte 8))) (state 12345)
+         (*package* (find-package "LAP")) (*print-case* :downcase) (*print-pretty* nil) (*print-base* 10))
+    (dotimes (i 65536)
+      (setq state (mod (+ (* state 1103515245) 12345) 2147483648))
+      (setf (aref bytes i)
+            ;; now and then an escape or prefix byte, to reach every opcode map
+            (if (zerop (mod i 11)) (aref #(#x62 #xC4 #xC5 #x0F #x66 #xF3 #xF2 #x48) (mod (floor state 65536) 8))
+                (mod (floor state 65536) 256))))
+    (let ((hashes '()))
+      (dotimes (k 16 (nreverse hashes))
+        (let ((hash 0))
+          (dolist (item (lap:disassemble bytes (* k 4096) (* (1+ k) 4096)))
+            (map nil (lambda (c) (setq hash (mod (+ (* hash 31) (char-code c)) 1073741789))) (prin1-to-string item)))
+          (push hash hashes)))))
+  "A form for host and target: hashes of what LAP makes of 64 KiB of pseudorandom bytes.")
+
+(test disassembler
+  "D184: LAP's disassembler decodes on the target as on the host.  DISASSEMBLE prints compiled,
+interpreted, generic and macro functions, names what their operands refer to, and leaves an
+interpreted function interpreted; the debugger's :DIS marks the call of the selected frame."
+  (let* ((image (build-genesis-disk! (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory))
+                                     :extra-files (list (cons "/src/hashes.lisp"
+                                                              (with-standard-io-syntax
+                                                                (let ((*package* (find-package "DJOS-CLC-TEST")))
+                                                                  (prin1-to-string *disassembler-hashes*)))))))
+         (output (listener-session
+                  image
+                  '("(with-open-file (s \"/tmp/d.lisp\" :direction :output) (write-string \"(defun f1 (x) (car x)) (defun f2 (x) (let ((delta (+ x 2))) (list 'marker \\\"a string\\\" delta (f1 x)))) (defun f3 (seed) (lambda (step) (list seed step)))\" s))"
+                    "(fasload (compile-file \"/tmp/d.lisp\" :output-file \"/tmp/d.fasl\"))"
+                    "(list :f2 (disassemble 'f2))"
+                    "(list :lambda (disassemble '(lambda (y) (declare (ignorable y)) (list 'in-lambda y))))"
+                    "(defun typed (z) \"Doc.\" (if z (return-from typed 'early) 'late))"
+                    "(list :typed (disassemble 'typed) (typed 1))"
+                    "(list :inner (disassemble (let ((q 1)) (lambda () q))))"
+                    "(list :generic (disassemble 'print-object))"
+                    "(list :macro (disassemble 'when))"
+                    "(list :closure (disassemble (f3 1)))"
+                    "(handler-case (disassemble 'no-such-function) (undefined-function () :undefined))"
+                    (:raw "(f2 5)")
+                    ":b 5"
+                    ":dis"
+                    ":frame 3"
+                    ":dis 4"
+                    ":dis :all"
+                    ":dis x"
+                    ":a"
+                    "(with-open-file (s \"/boot-volume/src/hashes.lisp\") (list :hashes (eval (read s))))"
+                    "(quit)")
+                  :timeout 300)))
+    (flet ((part (from to)
+             "The transcript from the echo of FROM to the next TO."
+             (let* ((start (or (search from output) (length output)))
+                    (end (or (search to output :start2 start) (length output))))
+               (subseq output start end))))
+      (macrolet ((has (part &rest strings)
+                   `(let ((part ,part))
+                      (dolist (s (list ,@strings)) (is (search s part) "missing ~S in:~%~A" s part)))))
+        (has (part "(disassemble 'f2)" "(:F2 NIL)")
+             "0  (push :rbp)" "(ret)" "; MARKER" "\"a string\"" "; DELTA" "; F1" "thread's stack-limit" "clc-stack-exhausted"
+             "generic-alloc-trap" "; fixnum 2")
+        (has (part "(list :lambda" "(:LAMBDA NIL)") "is interpreted; compiled, it is:" "; IN-LAMBDA" "(ret)")
+        (has (part "(list :typed" "(:TYPED NIL EARLY)") "; EARLY" "; LATE" "(ret)")
+        (has (part "(list :inner" "(:INNER NIL)") "has no machine code of its own")
+        (has (part "(list :generic" "(:GENERIC NIL)") "The discriminating function of" "(ret)")
+        (has (part "(list :macro" "(:MACRO NIL)") "(ret)")
+        (has (part "(list :closure" "(:CLOSURE NIL)") "(ret)")
+        (has output "(:TYPED NIL EARLY)" ":UNDEFINED" "Usage: :dis"
+             (format nil "(:HASHES (~{~D~^ ~}))" (eval *disassembler-hashes*)))
+        (let ((window (part "1] :dis 4" "1] :dis :all")) (all (part "1] :dis :all" "1] :dis x")))
+          (has window "; =>" "(call (@ (+ :rax 5)))" "...")
+          (is (not (search "(push :rbp)" window)))
+          (has all "; =>" "(push :rbp)" "(ret)" "; MARKER"))))
+))
+
 (test genesis-disk-listener
   "The genesis disk boots on its own: genesis links the runtime and the compiler from the initrd on
 the disk, and the listener reads, compiles (natively) and runs what is typed on COM1, which

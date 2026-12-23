@@ -1272,15 +1272,6 @@ generations and heap types, and T also groups linked code by size. Return no val
 (defun dribble (&optional pathname)
   "Do nothing and return no values; session transcripts are not supported."
   (declare (ignore pathname)) (values))
-(defun disassemble (fn)
-  "Resolve FN, compiling a lambda expression if needed, and report that no disassembler is
-available."
-  ;; a function, a function name, or a lambda expression (compiled first)
-  (let ((f (cond ((functionp fn) fn)
-                  ((and (consp fn) (eq (car fn) 'lambda)) (compile nil fn))
-                  (t (fdefinition fn)))))
-    (format t "~&; ~S is compiled to x86-64 code; there is no disassembler.~%" f)
-    nil))
 
 ;;; ---- miscellany
 

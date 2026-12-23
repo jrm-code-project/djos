@@ -270,6 +270,13 @@ so unreachable objects can still be counted. Bindings occupy control-stack
 space. Static space is a reservation, and saved COFF data can occupy DMA
 space; don't add the lines together as a physical memory total.
 
+**Machine code.** `(disassemble 'name)` prints a function's instructions in LAP's syntax
+(docs/LAP.md), with offsets in hexadecimal; the label `:l-1f` is offset `1F`. Comments name
+the constants, variables and thread fields the operands refer to. It also takes a function, a
+macro's name or a lambda expression. Functions typed at the listener are interpreted: one is
+compiled to be shown, but stays interpreted, and each time uses some code memory that is not
+reclaimed. A closure made inside other interpreted code has no machine code to show.
+
 **Errors and the debugger.** An unhandled error enters the debugger (DECISIONS.md D81). It shows
 the nesting level, condition type and thread above the error message. The number
 in the `1] ` prompt increases for nested errors.
@@ -278,6 +285,8 @@ in the `1] ` prompt increases for nested errors.
 - `:a` leaves the current level. `:b` shows the backtrace, with `>` marking
   the selected frame. Use `:frame n`, `:up` or `:down` to change frames and
   `:v` to inspect arguments and locals, including empty bindings omitted from the trace.
+- `:dis` disassembles the selected frame's function around the call it is in, which `=>` marks:
+  8 instructions each way, `:dis n` for n, `:dis :all` for the whole function.
 - `:restart` runs the selected call again with its original closure and arguments.
   Side effects from the first attempt are not undone.
 - `:return form` (or `:r form`) evaluates the form in the debugger and sends

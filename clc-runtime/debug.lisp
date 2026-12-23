@@ -10,6 +10,7 @@
 ;;;;   :b [n]                     the backtrace, or its first n frames
 ;;;;   :up :down :frame [n]       moves the current frame, or shows it
 ;;;;   :v                         arguments and locals of the current frame
+;;;;   :dis [n | :all]            the current frame's code around its call: n instructions each way
 ;;;;   :restart                   re-enter the current frame with its original arguments
 ;;;;   :return form               return the form's values to the current frame's caller
 ;;;;   :e                         the condition again
@@ -125,26 +126,83 @@ address."
 (defconstant +frame-mask-location+ 24
   "DBG1 kind 0, slot 3: this frame saves the interrupt mask for debugger transfers.")
 
-(defun frame-locations (pc)
-  "Return the live (location . name) records at PC, or NIL for unmapped code.
-The last eight bytes of a CLC unit give its table offset and DBG1 signature."
-  (let ((unit (find-if (lambda (u) (< -1 (- pc (first u)) (second u))) (image-units))))
+(defconstant +frame-entry-location+ 32
+  "DBG1 kind 0, slot 4: a function's prologue, from its entry to where its other records start.")
+
+(defun frame-records (low high)
+  "The (start end location . name) records that overlap the addresses from LOW below HIGH, in the
+unit holding LOW; NIL for unmapped code.  The last eight bytes of a CLC unit give its table's offset
+and DBG1 signature."
+  (let ((unit (find-if (lambda (u) (< -1 (- low (first u)) (second u))) (image-units))))
     (when unit
-      (let* ((base (first unit)) (offset (- pc base)) (end (+ base (second unit) -8)))
+      (let* ((base (first unit)) (end (+ base (second unit) -8)))
         (when (and (>= end base) (= (%mem-ref32 (+ end 4)) #x31474244))
           (let next ((p (+ base (%mem-ref32 end))) (records nil))
-            (cond ((= p end) (and (or (assoc 0 records) (assoc +frame-mask-location+ records))
-                                  (nreverse records)))
+            (cond ((= p end) (nreverse records))
                   ((> (+ p 16) end) nil)
                   (t
-                   (let* ((n (%mem-ref32 (+ p 12))) (after (+ p 16 (* 4 n))))
-                     (when (and (<= after end) (<= (%mem-ref32 p) offset)
-                                (< offset (%mem-ref32 (+ p 4))))
+                   (let* ((n (%mem-ref32 (+ p 12))) (after (+ p 16 (* 4 n)))
+                          (from (+ base (%mem-ref32 p))) (to (+ base (%mem-ref32 (+ p 4)))))
+                     (when (and (<= after end) (< from high) (< low to))
                        (let ((name (make-string n)))
                          (dotimes (i n)
                            (setf (char name i) (code-char (%mem-ref32 (+ p 16 (* 4 i))))))
-                         (push (cons (%mem-ref32 (+ p 8)) name) records)))
+                         (push (list* from to (%mem-ref32 (+ p 8)) name) records)))
                      (next after records))))))))))
+
+(defun frame-locations (pc)
+  "Return the live (location . name) records at PC, or NIL for unmapped code."
+  (let ((records (mapcar #'cddr (frame-records pc (1+ pc)))))
+    (and (or (assoc 0 records) (assoc +frame-mask-location+ records))
+         records)))
+
+(defun code-extent (address)
+  "The entry and the end of the compiled function whose code holds ADDRESS, or NIL where its unit
+does not record them (assembly routines, code compiled before D184)."
+  (flet ((record (location address)
+           (find location (frame-records address (1+ address)) :key #'third)))
+    (let* ((prologue (record +frame-entry-location+ address))
+           (body (record +frame-mask-location+ (if prologue (second prologue) address)))
+           (prologue (or prologue (and body (record +frame-entry-location+ (1- (first body)))))))
+      (when (and prologue body (= (second prologue) (first body)))
+        (values (first prologue) (second body))))))
+
+;;; ---- DISASSEMBLE (D184).  LAP's disassembler comes with the compiler, which sets these two.
+
+(defvar *code-printer* nil
+  "Function of an entry address, an end address, a closure or NIL, a return address or NIL and a
+number of instructions or NIL, which prints that code (clc-disassemble.lisp); NIL without the compiler.")
+(defvar *function-compiler* nil
+  "Function that compiles an interpreted function from its name, lambda list, declarations and forms.")
+(defvar *compiled-function* nil "Where a unit made by *FUNCTION-COMPILER* leaves its function.")
+
+(defun print-code (address function &key return-address context)
+  "Print the code of the compiled function holding ADDRESS, whose closure is FUNCTION if known."
+  (multiple-value-bind (entry end) (code-extent address)
+    (cond ((null *code-printer*)
+           (format t "~&; There is no disassembler: the compiler is not loaded.~%"))
+          (entry (funcall *code-printer* entry end function return-address context))
+          (t (format t "~&; The extent of the code at #x~X is not recorded.~%" address)))))
+
+(defun disassemble (designator)
+  "Print the machine code of a function, a function's or macro's name, or a lambda expression, and
+return NIL.  An interpreted function is compiled for this, but stays interpreted."
+  (let* ((function (cond ((functionp designator) designator)
+                         ((and (consp designator) (eq (car designator) 'lambda)) (compile nil designator))
+                         ((and (symbolp designator) (macro-function designator)))
+                         (t (fdefinition designator))))
+         (code (if (funcallable-instance? function) (%object-ref function 2) function))
+         (source (function-source code)))
+    (cond ((and source (interpreted/env source))
+           (format t "~&; ~S is interpreted, inside other interpreted code: it has no machine code of its own.~%" function))
+          ((and source *function-compiler*)
+           (let ((compiled (funcall *function-compiler* (interpreted/name source) (interpreted/lambda-list source)
+                                    (interpreted/declarations source) (interpreted/forms source))))
+             (format t "~&; ~S is interpreted; compiled, it is:~%" function)
+             (print-code (%function-entry compiled) compiled)))
+          (t (format t "~&; ~:[~;The discriminating function of ~]~S:~%" (not (eq code function)) function)
+             (print-code (%function-entry code) code)))
+    nil))
 
 (defun debugger-value (value)
   "Keep a long, circular or unprintable value from obscuring the rest of a trace."
@@ -251,9 +309,18 @@ own, and each leads to the same prompt or deeper."
 (defun debugger-help ()
   "Print the commands accepted at the interactive debugger prompt."
   (format t "~&~%Recovery~%  number       Invoke a listed restart~%  :a           Abort this level~%  :e           Show the condition again~%")
-  (format t "~%Stack~%  :b [n]       Show all frames or the first n~%  :frame [n]   Show or select a frame~%  :up / :down  Move toward the caller / callee~%  :v           Show arguments and locals~%")
+  (format t "~%Stack~%  :b [n]       Show all frames or the first n~%  :frame [n]   Show or select a frame~%  :up / :down  Move toward the caller / callee~%  :v           Show arguments and locals~%  :dis [n]     Disassemble n instructions around the call, or :all~%")
   (format t "  :restart     Retry this frame with its original arguments~%  :return form Return the form's values from this frame~%")
   (format t "~%Evaluation~%  form         Evaluate a Lisp form~%  :help        Show these commands~%~%"))
+
+(defun debugger-disassemble (frame context)
+  "Print FRAME's code, marking the call it is in: CONTEXT instructions each way, or all if NIL."
+  (let* ((rbp (second frame)) (pc (cddr frame))
+         ;; slot 0 holds a closure only in a function whose extent is recorded
+         (function (and (code-extent (1- pc)) (< (%frame-pointer) rbp (control-stack-high))
+                        (%stack-object (- rbp 8)))))
+    (format t "~&; In ~S:~%" (car frame))
+    (print-code (1- pc) (and (functionp function) function) :return-address pc :context context)))
 
 (defun debugger-frame-exit (frame restart form)
   "Unwind through FRAME only when its code advertises the entry mask in slot 3.
@@ -327,6 +394,12 @@ Never transfer through the listener boundary or infer a closure from its printed
                           (let ((outer (find 'abort (compute-restarts condition) :key #'restart-name :from-end t)))
                             (if outer (invoke-restart outer) (format t "~&No ABORT restart leaves this level.~%"))))
                          ((:v) (when frames (debugger-print-bindings (nth current frames))))
+                         ((:dis :disassemble)
+                          (cond ((null frames) (write-line "No frames."))
+                                ((eq argument eof) (debugger-disassemble (nth current frames) 8))
+                                ((typep argument '(integer 0)) (debugger-disassemble (nth current frames) argument))
+                                ((eq argument :all) (debugger-disassemble (nth current frames) nil))
+                                (t (write-line "Usage: :dis, :dis n or :dis :all"))))
                          ((:restart :restart-frame)
                           (debugger-frame-exit (nth current frames) t nil))
                          ((:r :return :return-from-frame)

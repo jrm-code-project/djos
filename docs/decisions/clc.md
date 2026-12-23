@@ -903,3 +903,25 @@ though it declares all its floats.
 FFT is 15 times SBCL's time, was 27. Declared code in one guest, before and after: a single polynomial of degree 4 21 and 6 ns, a double
 one 85 and 24, a Mandelbrot step 87 and 40, a dot product's step 22 and 12. SBCL needs 1 to 4 ns for each. A double kept in a variable is still
 allocated; leaving it unboxed in the frame is the next step.
+
+## D184. DISASSEMBLE, and the debugger's :DIS
+
+DISASSEMBLE only said that there was no disassembler, though LAP has one, and the debugger could not show the code of a frame.
+
+- **The decoder** is LAP's own, all of it: its five files follow the assembler in the compiler's source, with the two Alexandria functions it uses
+  in `lap-target.lisp`. The assembler's templates still come from the host. LAP got `map-instructions`, which DISASSEMBLE, the
+  dumper and CLC share.
+- **Extents.** Nothing said where a function starts or ends: names exist only for global functions, and lambdas lie between them. The DBG1
+  table (D81's frame ranges) has one more record per function, kind 0 with index 4, for its prologue. The existing record for the entry mask
+  covers the rest. Assembly routines and code compiled before this have no extent, and DISASSEMBLE says so.
+- **Comments** (`clc-disassemble.lisp`, target only) name what operands refer to: constants of the unit, through the closure's vector; variables in
+  frame slots, from DBG1; fields of the thread block; string literals; NIL, T, characters and fixnums. Calls out of the function show the
+  routine's name, from the directory the loader resolves names in.
+- **Interpreted functions.** A function typed at the listener, or made by COMPILE, is a closure of the interpreter. It now captures one object
+  that holds its source. DISASSEMBLE compiles that into a unit of its own, prints it and installs nothing; the unit's code memory
+  is not reclaimed. A closure inside other interpreted code is refused, since compiled alone it would be other code. The interpreter's DEFUN no
+  longer expands to a SETF form, whose bindings gave every function such an environment.
+- **Generic functions** show their discriminating function.
+- **The debugger.** `:dis` prints the selected frame's function around the call it is in, marked `=>`; `:dis n` and `:dis :all` print more.
+
+The runtime reaches the compiler's part through two variables, so a boot without the compiler still has DISASSEMBLE, which then says that the compiler is missing.
