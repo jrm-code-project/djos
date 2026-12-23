@@ -6004,7 +6004,14 @@ surviving IR markers without depending on generated names or surrounding tree sh
   ;; ASSOC and MEMBER with a constant :TEST are loops (D171); other calls stay calls
   (is (not (ir-contains? (optimized-sexp '(member x l :test #'eq)) :gcall)))
   (is (not (ir-contains? (optimized-sexp '(assoc x l :test 'eq)) :gcall)))
-  (dolist (form '((member x l) (member x l :test f) (member x l :test #'eq :key #'car) (member x l :test-not #'eq)
+  ;; without keywords the test is EQL (D173), called only for a number: never for a literal that is not
+  (dolist (form '((member 'a l) (assoc :k l) (member #\a l) (assoc 5 l :test #'eql) (member nil l)))
+    (is (not (ir-contains? (optimized-sexp form) :gcall)) "~S should call nothing" form))
+  (dolist (form '((member x l) (assoc x l) (member 1.5 l) (member (f) l :test 'eql)))
+    (is (ir-contains? (optimized-sexp form) 'eql))
+    (is (not (ir-contains? (optimized-sexp form) (first form)))))
+  (is (ir-contains? (optimized-sexp '(locally (declare (notinline assoc)) (assoc x l))) 'assoc))
+  (dolist (form '((member x) (member x l :test f) (member x l :test #'eq :key #'car) (member x l :test-not #'eq)
                   (member x l :test nil) (member x l :test 'nil) (assoc x l :key #'car) (assoc x l :test)
                   (assoc x l :test (function (lambda (a b) (eq a b))))
                   (locally (declare (notinline member)) (member x l :test #'eq))))

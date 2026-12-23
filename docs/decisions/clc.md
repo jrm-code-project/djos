@@ -695,7 +695,7 @@ key for every element.
   loop uses fixed names; GENSYM's could differ between host and target.
 - `#'name` may be a lexical function. `'name` means the global one, so a
   lexical function of that name leaves the call alone.
-- Still calls: no keyword, `:key`, `:test-not`, a computed test, a LAMBDA,
+- Still calls: no keyword (until D173), `:key`, `:test-not`, a computed test, a LAMBDA,
   NIL, and NOTINLINE.
 - ENDP and CAR keep the type errors for dotted lists and bad entries. An
   undefined test function is reported when first called, so not at all for
@@ -715,3 +715,17 @@ key for every element.
   its list is kept aside.
 
 NOTINLINE, `#'get`, `#'numberp` and `(setf get)` are unchanged.
+
+## D173. ASSOC and MEMBER without keywords compare with EQ where EQL would
+
+A call of `assoc` or `member` with no keyword, or with `:test #'eql`, is
+D171's loop with the test EQL. EQL differs from EQ only when both arguments
+are numbers, so the loop does not call it for every element:
+
+- A literal symbol, character or target fixnum as the item: EQ alone.
+- Any other item: whether it is a number that is no fixnum is decided once,
+  before the loop. Each element is compared with EQ, and only for such an
+  item then with EQL.
+
+`(notinline eql)` keeps a call of EQL per element. These are the commonest
+calls of the two functions: the runtime as one unit grew by 212 KB, 1.4%.

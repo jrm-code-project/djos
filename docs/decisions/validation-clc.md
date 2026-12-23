@@ -4,6 +4,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- ASSOC and MEMBER without keywords as loops (2026-12-22, D173). `assoc`
+  of the third of three entries took 77 → 8.3 ns; BOYER and DERIV, whose
+  calls pass `:test #'eq`, did not change. The runtime as one unit grew by
+  212 KB to 14.97 MB with the same 52,609 relocations. The `inlining`
+  corpus matches SBCL on bignums, ratios, both float formats, signed zeros,
+  complexes, the fixnum limits, NIL entries and type errors. The host
+  suites, the three self-host fixed points and CLC-QEMU passed, except that
+  one guest of `sls-listener-checkpoint` ended with QEMU's `WHPX: failed to
+  map GPA range` while the host was short of memory; the test then passed
+  twice, two copies side by side.
+
 - Open-coded NUMBERP and GET (2026-12-22, D172). On a 2 GiB guest under
   WHPX BOYER took 9.2 → 4.7 ms and `get` of a second property 22.7 → 4.7
   ns; the runtime as one unit grew by 7 KB. The `inlining` corpus matches

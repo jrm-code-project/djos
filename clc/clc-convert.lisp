@@ -271,29 +271,53 @@ name in ENV declines it."
                          (not (or (global-macro-function name) (gethash name *special-operators*)))))
             `(function ,name)))))))
 
+(defun eq-comparable-literal? (form)
+  "True if FORM is a constant that EQL compares as EQ does: a quoted symbol, a keyword, NIL, T, a
+character or an integer that is a fixnum on the target."
+  (or (null form) (eq form t) (keywordp form) (characterp form)
+      (typep form '(signed-byte 63))
+      (and (consp form) (eq (first form) 'quote) (consp (cdr form)) (symbolp (second form)))))
+
 (defun list-search-form (form env)
   "FORM, a call of ASSOC or MEMBER, as a loop that calls its constant :TEST directly, or NIL if FORM
-is any other call. The loop binds its variables after evaluating the arguments and otherwise contains
-only the test's name, so the fixed names capture nothing (GENSYM names could differ between hosts)."
-  (let ((test (and (member (first form) '(assoc member)) (constant-test (cdddr form) env))))
-    (when test
-      `(cl:let ((djos-system::search-item ,(second form)) (djos-system::search-list ,(third form)))
-         (block djos-system::search
-           (tagbody
-            djos-system::search-next
-              (if (endp djos-system::search-list) (return-from djos-system::search nil) nil)
-              ,(if (eq (first form) 'member)
-                   `(if (funcall ,test djos-system::search-item (djos-system::%car djos-system::search-list))
-                        (return-from djos-system::search djos-system::search-list)
-                        nil)
-                   `(cl:let ((djos-system::search-pair (djos-system::%car djos-system::search-list)))
-                      (if (if djos-system::search-pair
-                              (funcall ,test djos-system::search-item (car djos-system::search-pair))
-                              nil)
-                          (return-from djos-system::search djos-system::search-pair)
-                          nil)))
-              (setq djos-system::search-list (djos-system::%cdr djos-system::search-list))
-              (go djos-system::search-next)))))))
+is any other call. Without keywords the test is EQL, which differs from EQ only for numbers: whether
+the item is one is decided once, before the loop, or here for a literal item. The loop binds its
+variables after evaluating the arguments and otherwise contains only the test's name, so the fixed
+names capture nothing (GENSYM names could differ between hosts)."
+  (let* ((test (and (member (first form) '(assoc member)) (consp (cddr form))
+                    (if (cdddr form) (constant-test (cdddr form) env) '(function eql))))
+         (eql? (and (equal test '(function eql)) (not (eq (inline-policy 'eql env) 'notinline))))
+         (literal? (and eql? (eq-comparable-literal? (second form)))))
+    (flet ((matches (element)
+             "The form comparing the item with ELEMENT, a form that may be evaluated only once."
+             (cond (literal? `(eq djos-system::search-item ,element))
+                   (eql? `(cl:let ((djos-system::search-element ,element))
+                            (if (eq djos-system::search-item djos-system::search-element)
+                                t
+                                (if djos-system::search-number
+                                    (eql djos-system::search-item djos-system::search-element)
+                                    nil))))
+                   (t `(funcall ,test djos-system::search-item ,element)))))
+      (when test
+        `(cl:let ((djos-system::search-item ,(second form)) (djos-system::search-list ,(third form)))
+           (cl:let (,@(when (and eql? (not literal?))
+                        '((djos-system::search-number (if (djos-system::fixnum? djos-system::search-item)
+                                                          nil
+                                                          (numberp djos-system::search-item))))))
+             (block djos-system::search
+               (tagbody
+                djos-system::search-next
+                  (if (endp djos-system::search-list) (return-from djos-system::search nil) nil)
+                  ,(if (eq (first form) 'member)
+                       `(if ,(matches '(djos-system::%car djos-system::search-list))
+                            (return-from djos-system::search djos-system::search-list)
+                            nil)
+                       `(cl:let ((djos-system::search-pair (djos-system::%car djos-system::search-list)))
+                          (if (if djos-system::search-pair ,(matches '(car djos-system::search-pair)) nil)
+                              (return-from djos-system::search djos-system::search-pair)
+                              nil)))
+                  (setq djos-system::search-list (djos-system::%cdr djos-system::search-list))
+                  (go djos-system::search-next)))))))))
 
 (defun property-search-form (form)
   "FORM, a call of GET, as a loop over the symbol's property list, or NIL if FORM is any other call or
