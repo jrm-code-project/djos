@@ -35,7 +35,7 @@ it, and the listener then reads, compiles (natively) and runs full Common Lisp: 
 `fasload`, the debugger, threads, the network, `save-lisp-and-die` (COLD.md 6.9, DECISIONS.md D43,
 D97). Output goes to the GOP framebuffer and COM1; input comes from a PS/2 keyboard, Hyper-V's
 synthetic keyboard or COM1 (115200 8N1). `(quit)` leaves the listener, and the machine halts.
-`djos-genesis-quicklisp` also loads ASDF, UIOP and the Quicklisp client (`-Quicklisp`), and
+ASDF, UIOP and the Quicklisp client are loaded before the listener starts.
 `djos-genesis-selfhost` compiles the compiler on the target to a fixed point (`run-hyperv.ps1
 -SelfHost`).
 

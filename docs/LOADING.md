@@ -21,7 +21,7 @@ itself (section 5). An older cross-compiler for a Lisp subset, with its OS sessi
 cold image and library FASLs, is retired (DECISIONS.md D97).
 
 You load your own code in the listener: `compile-file` and `fasload` for native code,
-`load` for source (section 4), or with ASDF and Quicklisp on the Quicklisp disk
+`load` for source (section 4), or with ASDF and Quicklisp
 ([GETTING-STARTED.md](GETTING-STARTED.md) section 4.4).
 
 ## 2. Terms
@@ -70,7 +70,7 @@ You load your own code in the listener: `compile-file` and `fasload` for native 
       then `DJOS: boot volume at /boot-volume/`) and links and runs, in order, the files the
       disk keeps there: the later runtime modules, the compiler
       (`/boot-volume/warm/compiler.fasl`, the stage-0
-      compiler built on the host) and, on the Quicklisp disk only, ASDF, UIOP and the
+      compiler built on the host) and, on the listener disk, ASDF, UIOP and the
       Quicklisp client (`/boot-volume/boot/ql-NN-NAME.fasl`). The compiler's source is there
       too, `/boot-volume/src/compiler.lisp`. Once the process loader and CFFI are
       in place, `/boot-volume/boot/zlib.fasl` makes [compress and decompress](CFFI.md#compress-and-decompress-with-zlib)
@@ -136,7 +136,7 @@ Forms typed at the listener are evaluated, not compiled; use `compile-file` and
 
 To get a source file onto DJOS, write it on Windows (`.\run-hyperv.ps1 -MountData`, copy
 it to the drive it prints, then `-DismountData` or start DJOS) and compile it from
-`/data/`. On the Quicklisp disk, ASDF compiles and loads systems the same way, and writes
+`/data/`. ASDF compiles and loads systems the same way, and writes
 their FASLs under `/data/cache/` after `(ql:use-volume "/data/")`.
 
 ## 5. The self-host check
@@ -175,7 +175,7 @@ CL-USER> (ql:quickload "alexandria")
 CL-USER> (save-lisp-and-die "/data/djos.core")
 ```
 
-The next boot of the Quicklisp disk with the same data disk starts with alexandria loaded.
+The next boot of the listener disk with the same data disk starts with alexandria loaded.
 To boot the initrd again, `(delete-file "/data/djos.core")`. The image carries the kernel
 it was saved under. A listener disk with another kernel, for example one rebuilt since,
 starts that kernel from the image (`DJOS: starting the image's own kernel`), so an image

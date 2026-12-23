@@ -602,7 +602,7 @@ writes. Sync is not a transaction. See [D137](decisions/storage-and-images.md#d1
 ```powershell
 .\go-hyperv.ps1                          # DJOS with network, VM window, data, Linux and store disks
 .\run-hyperv.ps1                         # the listener: this terminal or the VM window
-.\run-hyperv.ps1 -Quicklisp -Network     # the listener with ASDF and Quicklisp, and a network
+.\run-hyperv.ps1 -Network                # the same with a network, for Quicklisp downloads
 .\run-hyperv.ps1 -SelfHost               # the unattended self-host run
 ```
 
@@ -638,7 +638,7 @@ to read the pointer coordinates, button mask and report count.
 
 **The network.** `-Network` gives the VM a network adapter on the Default Switch, which
 provides NAT, DHCP and DNS (`-Switch NAME` picks another virtual switch). The listener
-starts NetVSC automatically (DECISIONS.md D66), so the Quicklisp disk downloads as it
+starts NetVSC automatically (DECISIONS.md D66), so `quickload` downloads as it
 does under QEMU (section 4.4). Without `-Network`, `(network-start)` says
 `no network device`, and `quickload` loads only what an earlier session installed on the
 data disk.

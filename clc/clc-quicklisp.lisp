@@ -533,7 +533,7 @@ quickloads it from the volume without compiling anything.  Needs the host to rea
           (delete-file-patiently disk)))))
 
 (test quicklisp-genesis-disk
-  "The Quicklisp disk (build.lisp, run-qemu.ps1 -Quicklisp): the genesis listener disk with
+  "The listener disk as build.lisp writes it: the genesis listener disk with
 ASDF, UIOP and the Quicklisp client loaded before the listener.  Typed at the listener: ASDF finds a
 system on the data disk (FAT32, mounted at /data/), compiles it natively and loads it.  When the host
 can resolve beta.quicklisp.org, also the user's steps: NETWORK-START, QL:USE-VOLUME on /data/, then

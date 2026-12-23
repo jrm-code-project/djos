@@ -16,7 +16,7 @@ cd djos
 sbcl --non-interactive --load build.lisp                    # writes build/
 ```
 
-The build writes the listener disk, the Quicklisp disk and the self-host disk into
+The build writes the listener disk (with Quicklisp) and the self-host disk into
 `build/genesis/`. The run scripts also create the data disk on their first run.
 
 ```powershell

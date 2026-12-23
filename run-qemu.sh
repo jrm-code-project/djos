@@ -6,8 +6,8 @@
 #   ./run-qemu.sh                   build the disks if missing, then boot the listener disk in a window
 #   ./run-qemu.sh --build           rebuild first
 #   ./run-qemu.sh --headless        no window: the console is the serial port in this terminal
-#   ./run-qemu.sh --quicklisp       boot build/genesis/djos-genesis-quicklisp.img instead (ASDF, UIOP
-#                                   and the Quicklisp client loaded before the listener starts)
+#   ./run-qemu.sh --quicklisp       accepted, a no-op: the listener disk has ASDF, UIOP and the
+#                                   Quicklisp client loaded before the listener starts
 #   ./run-qemu.sh --image           boot build/image/djos-image.img, the image-only disk (M8): the
 #                                   kernel with the image inside; make-image-disk.lisp writes it
 #                                   (when missing, or with --build) from the djos.core that

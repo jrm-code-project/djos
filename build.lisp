@@ -10,7 +10,7 @@
 ;;; (RUN-HYPERV.PS1 -SelfHost).  LAP is expected in ../lap/ next to this directory, as for
 ;;; RUN-TESTS.LISP.
 
-;; The compiler and the Quicklisp disk need more than SBCL's default 1 GiB heap, whose size is fixed at
+;; Building the disks needs more than SBCL's default 1 GiB heap, whose size is fixed at
 ;; startup: with a smaller one the build runs in a child SBCL with 4 GiB, which gets the arguments
 ;; meant for this file, and exits with its code.  DJOS_BUILD_HEAP guards against starting it twice.
 (let ((mib 4096))

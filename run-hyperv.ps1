@@ -11,9 +11,9 @@
 #   .\run-hyperv.ps1 -LinuxDisk .\data\djos-linux.vhdx  attach Linux libraries alongside /data/
 #   .\run-hyperv.ps1 -Suspend     save the running VM, including CPU, RAM and virtual devices
 #   .\run-hyperv.ps1 -Resume      continue a saved VM without replacing or reattaching any disks
-#   .\run-hyperv.ps1 -Quicklisp -Network   boot the Quicklisp disk instead
-#                                 (djos-genesis-quicklisp.vhdx): the listener with ASDF and Quicklisp
-#                                 loaded; with -Network, networking starts before the prompt
+#   .\run-hyperv.ps1 -Quicklisp   accepted, a no-op: the listener disk has ASDF, UIOP and the
+#                                 Quicklisp client loaded; with -Network, networking starts before the
+#                                 prompt
 #   -Network [-Switch NAME]       give the VM a network adapter on a virtual switch (the Default Switch:
 #                                 NAT, DHCP and DNS), which the listener's (network-start) drives
 #                                 through NetVSC (DECISIONS.md D66)

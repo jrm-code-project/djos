@@ -9,11 +9,11 @@ DJOS is a 64-bit x86-64 Lisp OS modeled on SBCL, written in Lisp down to the met
 Requires SBCL with Quicklisp and fiveam; QEMU + OVMF at `C:/Program Files/qemu/` for the QEMU suites (`*qemu*` / `*firmware*` in `clc-test.lisp`), and on Windows the Windows Hypervisor Platform feature for QEMU's default accelerator, WHPX (or set `DJOS_QEMU_ACCEL=tcg`). Within one process the QEMU suites share temp ESP directories, so don't start two test runs at once; `run-tests.lisp` gives each of its parallel children its own TEMP.
 
 ```powershell
-sbcl --non-interactive --load build.lisp     # build/genesis/djos-genesis{,-quicklisp,-selfhost}.{img,vhdx} (CLC genesis disks)
-.\run-qemu.ps1 [-Headless] [-Quicklisp] [-HttpPort N]   # boot the listener disk (D97): CLC runtime + compiler from the initrd, listener on the
+sbcl --non-interactive --load build.lisp     # build/genesis/djos-genesis{,-selfhost}.{img,vhdx} (CLC genesis disks)
+.\run-qemu.ps1 [-Headless] [-HttpPort N]   # boot the listener disk (D97): CLC runtime + compiler from the initrd, listener on the
                                              # window and COM1 (this terminal); 2 GiB, NIC, data disk at /data/; ./run-qemu.sh on Linux/macOS;
-                                             # -Quicklisp: with ASDF, UIOP and the Quicklisp client loaded
-.\run-hyperv.ps1 [-Quicklisp|-SelfHost] [-Network] [-Window]   # the same disk (or the Quicklisp or self-host disk) in a Hyper-V gen 2
+                                             # ASDF, UIOP and the Quicklisp client are loaded
+.\run-hyperv.ps1 [-SelfHost] [-Network] [-Window]   # the same disk (or the self-host disk) in a Hyper-V gen 2
                                              # VM, input via the terminal (COM1 relay); -Network adds an adapter on the Default Switch
                                              # (NetVSC); VM off when the boot ends (-Genesis is still accepted, a no-op)
 .\test-hyperv-genesis.ps1                    # (elevated) the CLC runtime's StorVSC and synthetic keyboard in a Hyper-V VM (own VM, temp disks)
