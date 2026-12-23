@@ -68,6 +68,7 @@ boundary and therefore needs unwinding."
 exits that require a dynamic identity."
   (case (node/kind node)
     ((:ref) (note-reference (ref-node/var node)))
+    ((:value-cell) (note-reference (value-cell-node/var node)))
     ((:set)
      (let ((var (set-node/var node)))
        (note-reference var)

@@ -18,7 +18,7 @@
 ;;;   optimization                   IR -> IR (D75): rewrites the trees with what the analysis found
 ;;;     (clc-optimize.lisp)          (new nodes; a closure's FN gets a new body), using the
 ;;;                                  optimization fields, and analyzes the result again.
-;;;   lifting and drifting           IR -> IR (D178, D179): gives local functions their free variables as
+;;;   lifting and drifting           IR -> IR (D178-D180): gives local functions their free variables as
 ;;;     (clc-lift.lisp)              parameters, makes closures once or only where needed, and analyzes the
 ;;;                                  result again.
 ;;;   code generation                IR -> LAP: reads the analyzed tree, and keeps its own
@@ -51,12 +51,16 @@ decides capture and boxing before code generation assigns storage."
   (notinline nil)                       ; a local function referenced under NOTINLINE
   ;; lifting: the index of the argument it holds, when it is a parameter given to a lifted function
   (parameter nil)
+  ;; lifting: true if its value cell is passed to lifted functions; :GIVEN if it is a parameter that
+  ;; receives such a cell. Assignments may then be in another root function: it always counts as assigned
+  (shared nil)
   ;; code generation: the frame slot in its owner's frame
   (slot nil))
 
 (defun var-boxed? (var)
-  "True if VAR's value lives in a cons (a value cell): closed over and assigned.  After analysis."
-  (and (var/captured var) (var/assigned var) (not (var/special var))))
+  "True if VAR's value lives in a cons (a value cell): assigned, and closed over or shared with a
+lifted function.  After analysis."
+  (and (or (var/captured var) (var/shared var)) (var/assigned var) (not (var/special var))))
 
 (defstruct (fn (:conc-name fn/) (:predicate fn?) (:copier nil))
   "One function in the compilation unit, from its source lambda list and lexical parent through
@@ -170,6 +174,8 @@ the predicate KIND-NODE?."
   (cell :cell) (value :node))
 (define-node :ref "The value of the lexical variable VAR (a local function is a variable too)."
   (var :var))
+(define-node :value-cell "The cell that holds the value of the shared variable VAR, as an argument of a KCALL (clc-lift.lisp)."
+  (var :var))
 (define-node :set "Assigns VALUE to the lexical variable VAR."
   (var :var) (value :node))
 (define-node :gref "The dynamic value of the symbol NAME."
@@ -233,7 +239,7 @@ kinds instead of silently skipping children."
   "Can traversal skip this node's fields? Closure bodies belong to the nested FN, and
 GO is not a leaf here because it can carry an analysis-supplied identity reference."
   (case (node/kind node)
-    ((:const :ltv-ref :ref :gref :gfun :closure) t)))
+    ((:const :ltv-ref :ref :value-cell :gref :gfun :closure) t)))
 
 (defun map-children (function node)
   "Visit direct child expressions in evaluation order, skipping absent children and TAGBODY
@@ -366,6 +372,11 @@ identity.  Returns FN."
                  (check-type-of (second field) (funcall (third field) node) node))
                (case (node/kind node)
                  ((:ref) (check-reference (ref-node/var node) current scope node))
+                 ((:value-cell)
+                  (let ((var (value-cell-node/var node)))
+                    (check-reference var current scope node)
+                    (unless (and (var/shared var) (or (not analyzed) (var-boxed? var)))
+                      (ir-error "the cell of ~S is passed, but it has none" (var/name var)))))
                  ((:set)
                   (let ((var (set-node/var node)))
                     (check-reference var current scope node)

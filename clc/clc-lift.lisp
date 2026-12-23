@@ -8,9 +8,10 @@
 ;;; Lifting.  A local function (FLET, LABELS, named LET) whose every use is a call is given the
 ;;; variables it closes over as further parameters, and each call passes them.  It then closes over
 ;;; nothing: it is a root function, and its calls are KCALL nodes, which jump to its label.  No
-;;; closure is made, and for LABELS no value cell.  A variable that is assigned cannot be passed (its
-;;; value cell is shared), nor can the identity of an exit, whose BLOCK or TAGBODY the function must
-;;; stay inside; a function with a free variable of either kind keeps its closure.  What a function
+;;; closure is made, and for LABELS no value cell.  For a variable that is assigned, its value cell is
+;;; passed (a VALUE-CELL node), which it had already since the function closed over it (D180); the
+;;; parameter that receives it reads and assigns the same cell.  The identity of an exit cannot be passed,
+;;; as the function must stay inside its BLOCK or TAGBODY: such a function keeps its closure.  What a function
 ;;; needs includes what the lifted functions it calls need, so the answer is a greatest fixed point:
 ;;; all are assumed liftable, and those that fail are taken out until none does.
 ;;;
@@ -151,14 +152,18 @@ of the variables that hold the identity of an exit."
                (or (null extras)
                    (and (not (local-function/value? entry))
                         (<= (length extras) *maximum-lifted-variables*)
-                        (notany (lambda (var) (or (var/assigned var) (gethash var exits))) extras)
+                        (notany (lambda (var) (gethash var exits)) extras)
                         (fixed-frame? (local-function/fn entry)))))))
     (do ((failed t)) ((not failed))
       (setf failed nil)
       (propagate)
       ;; a function that fails becomes a variable its callers need
       (dolist (entry (remove-if #'possible? (remove-if-not #'local-function/liftable? entries)))
-        (setf (local-function/liftable? entry) nil failed t)))))
+        (setf (local-function/liftable? entry) nil failed t)))
+    (dolist (entry entries)
+      (when (local-function/liftable? entry)
+        (dolist (var (local-function/extras entry))
+          (when (var/assigned var) (setf (var/shared var) t)))))))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Lifting them
@@ -179,23 +184,25 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
            (lifted (var)
              (let ((entry (gethash var *local-functions*)))
                (and entry (local-function/liftable? entry) entry)))
-           (value-cell (entry)
+           (pass (var) (if (var/shared var) (make-value-cell-node (current var)) (make-ref-node (current var))))
+           (constant (entry)
              (or (local-function/cell entry)
                  (setf (local-function/cell entry) (constant-closure (local-function/fn entry)))))
            (walk (node)
              (case (node/kind node)
                ((:ref)
                 (let* ((var (ref-node/var node)) (entry (lifted var)))
-                  (cond (entry (make-ltv-ref-node (value-cell entry)))
+                  (cond (entry (make-ltv-ref-node (constant entry)))
                         ((assoc var substitutes) (make-ref-node (current var)))
                         (t node))))
+               ((:set) (make-set-node (current (set-node/var node)) (walk (set-node/value node))))
                ((:call)
                 (let* ((callee (call-node/callee node))
                        (entry (and (ref-node? callee) (lifted (ref-node/var callee)))))
                   (if entry
                       (make-kcall-node (local-function/fn entry)
                                        (append (mapcar #'walk (call-node/args node))
-                                               (mapcar (lambda (var) (make-ref-node (current var))) (local-function/extras entry))))
+                                               (mapcar #'pass (local-function/extras entry))))
                       (map-node #'walk node))))
                ((:bind)
                 (let ((doomed (remove-if-not #'lifted (bind-node/vars node))))
@@ -213,7 +220,11 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
 (defun lift-body (entry)
   "Make the function of ENTRY a root function that takes its extra variables after its own arguments."
   (let* ((fn (local-function/fn entry)) (extras (local-function/extras entry)) (first (fn/nreq fn))
-         (parameters (mapcar (lambda (var) (make-var (var/name var) nil fn)) extras))
+         (parameters (mapcar (lambda (var)
+                               (let ((parameter (make-var (var/name var) nil fn (var/check var))))
+                                 (when (var/shared var) (setf (var/shared parameter) :given (var/assigned parameter) t))
+                                 parameter))
+                             extras))
          (body (lift-calls (fn/body fn) (mapcar #'cons extras parameters))))
     (setf (fn/free fn) '()
           (fn/nreq fn) (+ first (length extras)))

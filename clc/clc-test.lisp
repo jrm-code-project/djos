@@ -6079,9 +6079,27 @@ enabled before and after analysis.  Require every compilation to emit a nonempty
     ;; used as a value too, closing over nothing: a constant and direct calls
     (let ((form '(lambda (l) (labels ((f (x) (if (g x) (mapcar #'f x) x))) (f l)))))
       (is (calls form)) (is (ir-contains? (lifted-sexps form) :ltv-ref)) (is (= 1 (functions form))))
-    ;; not lifted: an assigned free variable, an exit, a value that closes over a variable, a wrong count
-    (dolist (form '((lambda (n) (let ((c 0)) (labels ((f (x) (setq c (+ c x)) (if (g x) (f (- x 1)) c))) (f n))))
-                    (lambda (n) (block b (flet ((f (x) (if (g x) (return-from b n)))) (f 1) (f 2))))
+    ;; an assigned free variable: its value cell is passed (D180), and nothing is left to close over it
+    (let ((form '(lambda (n) (let ((c 0)) (labels ((f (x) (setq c (+ c x)) (if (g x) (f (- x 1)) c))) (list (f n) c))))))
+      (is (calls form)) (is (ir-contains? (lifted-sexps form) :value-cell)) (is (= 1 (closures form))))
+    ;; a function that keeps its closure is such a variable to those that call it
+    (let ((form '(lambda (n) (labels ((k (x) (if (g x) (mapcar #'k x) n)) (f (x) (if (g x) (f (k x)) (k n)))) (f n)))))
+      (is (calls form)) (is (= 2 (closures form))))
+    ;; the parent must not take the variable for constant, though no assignment is left in it
+    (let ((root (analyzed-ir '(lambda (n) (let ((c 0)) (labels ((f (x) (setq c x) (if (g x) (f (- x 1)) x))) (f n) c)))))
+          (djos-clc::*ltv-cells* '()) (vars '()))
+      (djos-clc::optimize-function root)
+      (djos-clc::lift-and-drift root)
+      (labels ((walk (node)
+                 (when (djos-clc::value-cell-node? node) (push (djos-clc::value-cell-node/var node) vars))
+                 (when (djos-clc::closure-node? node) (walk (djos-clc::fn/body (djos-clc::closure-node/fn node))))
+                 (djos-clc::map-children #'walk node)))
+        (djos-clc::map-unit-functions (lambda (fn) (walk (djos-clc::fn/body fn))) root))
+      (is (= 2 (length vars)))
+      (is (every #'djos-clc::var/assigned vars))
+      (is (every #'djos-clc::var-boxed? vars)))
+    ;; not lifted: an exit, a value that closes over a variable, a wrong count
+    (dolist (form '((lambda (n) (block b (flet ((f (x) (if (g x) (return-from b n)))) (f 1) (f 2))))
                     (lambda (n) (labels ((f (x) (if (g x) (mapcar #'f x) n))) (f n)))
                     (lambda (n) (labels ((f (x) (if (g x) (f) n))) (f n)))))
       (is (not (calls form)) "~S should keep its closure" form))

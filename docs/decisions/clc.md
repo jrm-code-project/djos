@@ -786,7 +786,7 @@ cell, checked for a function and jumped through it.
 - **Lifting.** A local function whose every use is a call takes the variables it closes over as further parameters.
   It then closes over nothing, and a KCALL node calls it by its label. All it needs from a closure is the
   unit's constants, which every closure of the unit has, so the caller passes its own.
-- **What is not lifted:** a function that needs an assigned variable (its value cell is shared), an exit of an enclosing BLOCK
+- **What is not lifted:** a function that needs an assigned variable (until D180), an exit of an enclosing BLOCK
   or TAGBODY, or more than 8 variables; one that needs parameters and has optional ones or is used as a value; and one called
   with a wrong number of arguments, which must signal. A function needs what the functions it calls need, so the choice is a greatest
   fixed point.
@@ -819,3 +819,19 @@ D178 now ends by moving such closures down to the innermost place that encloses 
 
 Measured in one guest, without and with it: a closure used in one arm, on the other path 12.6 and 4.6 ns a call; one after an early
 exit that is taken, the same; a LABELS pair, 27 and 4.7 ns. The paths that use the closure did not change.
+
+## D180. Lifting functions that share assigned variables
+
+D178 left a function its closure if it closed over an assigned variable, such as a counter or an accumulator. Such a
+variable already lives in a value cell, so the cell is what a lifted function now gets.
+
+- **The cell is the argument.** A KCALL passes it with a VALUE-CELL node. The parameter that receives it (`var/shared` is
+  `:given`) is a boxed variable that allocates no cell: it reads and assigns the caller's. No variable gets a cell that had none.
+- **A shared variable always counts as assigned.** Its assignments may all have moved to another root function, and
+  the function that binds it must not take its initial value for constant, nor a type test of it as lasting.
+- **Functions that keep their closure** are assigned variables to those that call them, so they no longer prevent lifting the callers.
+- Still not lifted: functions that leave an enclosing BLOCK or TAGBODY, and D178's other cases.
+
+Measured in one guest, lifting off and on: a counter loop 3.4 and 2.5 ns a step, a loop of four steps 31 and 13 ns, a tree walk that counts
+3.6 and 2.6 ns a node, one that pushes 4.0 and 2.9 ns. Two functions that call each other and share two counters got
+slower, 3.7 and 4.05 ns a step, since each call passes both cells.

@@ -98,6 +98,7 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
        (barriered-store `(@ (+ :r8 ,offset)) :rax))
      (single ctx))
     (:ref (load-var (ref-node/var node)) (single ctx))
+    (:value-cell (load-var-cell (value-cell-node/var node)) (single ctx))
     (:checked (cg-checked (checked-node/value node) (checked-node/check node) ctx tail))
     (:set
      (let ((var (set-node/var node)))
@@ -277,7 +278,8 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
                 vars temps))
         (mapc (lambda (var init temp)
                 "Save INIT's primary result in TEMP before any of the parallel bindings takes effect."
-                (cg-checked init (var/check var) :value nil)
+                ;; a value cell given to a lifted function is not itself the value
+                (cg-checked init (and (not (eq (var/shared var) :given)) (var/check var)) :value nil)
                 (emit `(mov ,(slot temp) :rax)))
               vars inits temps))
     (let ((specials 0) (remaining inits))
@@ -290,7 +292,7 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
               (cond ((var/special var)
                      (bind-special (var/name var) temp)
                      (incf specials))
-                    ((var-boxed? var)
+                    ((and (var-boxed? var) (not (eq (var/shared var) :given)))
                      (emit `(mov :rax ,(slot temp)) `(mov :ecx ,+nil+))
                      (emit-cons)
                      (emit `(mov ,(slot temp) :rax))
@@ -411,10 +413,11 @@ thread also learns that the heap is low; nothing is pending in tail position tha
   (let ((depth *depth*) (n (length args)) (stores '()) (index -1))
     (dolist (arg args)
       (incf index)
-      (unless (and (ref-node? arg) (eq (var/owner (ref-node/var arg)) *fn*) (eql (var/parameter (ref-node/var arg)) index))
-        (cg arg :value)
-        (push-rax)
-        (push `(mov (@ (+ :rbp ,(+ 8 (* 8 (- n index))))) :rax) stores)))
+      (let ((var (cond ((ref-node? arg) (ref-node/var arg)) ((value-cell-node? arg) (value-cell-node/var arg)))))
+        (unless (and var (eq (var/owner var) *fn*) (eql (var/parameter var) index))
+          (cg arg :value)
+          (push-rax)
+          (push `(mov (@ (+ :rbp ,(+ 8 (* 8 (- n index))))) :rax) stores))))
     (dolist (store stores) (pop-reg :rax) (emit store))
     (set-rsp nil 0)
     ;; the count, for the arity check after the stack check

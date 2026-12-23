@@ -4,6 +4,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Lifting functions that share assigned variables (2026-12-23, D180). Lifting
+  off and on in one guest: a counter loop 3.4 and 2.5 ns a step, a tree walk
+  that counts 3.6 and 2.6 ns a node, one that pushes 4.0 and 2.9 ns; two
+  functions that share two counters got slower, 3.7 and 4.05 ns a step. More
+  checks in host test `lambda-lifting`, 19 more forms in corpus `lifting`. Host
+  suites, CLC-QEMU and CLC-SELFHOST pass.
 - Lambda drifting (2026-12-23, D179). Without and with it in one guest: a
   closure used in one arm of an IF, on the other path 12.6 and 4.6 ns a call; a
   LABELS pair, 27 and 4.7 ns; the paths that use the closure unchanged. Host

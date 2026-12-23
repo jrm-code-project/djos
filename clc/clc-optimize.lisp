@@ -208,6 +208,7 @@ order, first thing in its body): a list of (var . closure-node).  Else NIL."
   "True if NODE, or a function it makes a closure of, refers to one of VARS."
   (or (and (ref-node? node) (member (ref-node/var node) vars) t)
       (and (set-node? node) (member (set-node/var node) vars) t)
+      (and (value-cell-node? node) (member (value-cell-node/var node) vars) t)
       (and (closure-node? node) (refers-to-any? (fn/body (closure-node/fn node)) vars))
       (block children
         (map-children (lambda (child) (when (refers-to-any? child vars) (return-from children t))) node)
@@ -330,7 +331,7 @@ effects and reachable local functions."
 
 (defun clear-analysis (node)
   "Empties the analysis fields of the bindings in NODE and of the functions it makes closures of."
-  (flet ((clear-var (var) (setf (var/captured var) nil (var/assigned var) nil)))
+  (flet ((clear-var (var) (setf (var/captured var) nil (var/assigned var) (and (var/shared var) t))))
     (case (node/kind node)
       ((:bind) (mapc #'clear-var (bind-node/vars node)))
       ((:mvbind) (mapc #'clear-var (mvbind-node/vars node)))
