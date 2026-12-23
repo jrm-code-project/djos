@@ -575,7 +575,7 @@ which waits for its connection first: otherwise the next guest would count the s
 (defparameter *corpora*
   '("core" "library" "eval" "clos" "types" "files" "pprint" "combination" "environment" "conformance"
     "forms" "objects" "floats" "symbols" "clos2" "mop" "iteration" "tail-calls" "tail-calls-dispatch"
-    "specials" "inlining" "lifting")
+    "specials" "inlining" "lifting" "open-coded")
   "File stems in clc-tests/ in evaluation order.  CHECK-CORPORA runs them in one boot and
 one shared host package, so definitions must be compatible across files.")
 
@@ -4685,6 +4685,10 @@ equal and the volume marked clean."
 (defparameter *image-main-forms*
   '((defun image-report (tag)
       (format t "~&~A-PRESSURE ~D~%" tag (aref *image-pressure* (1- (length *image-pressure*))))
+      (format t "~&~A-MATRIX ~S~%" tag       ; its layout's root came with the image (D181)
+              (and (eq (djos-system::%static-ref #.(djos-constants:static-root :array-layout))
+                       (djos-system::find-layout 'djos-system::array-header))
+                   t))
       (format t "~&~A-LIST ~S~%" tag *image-list*)
       (format t "~&~A-TABLE ~S ~S ~S~%" tag (gethash *image-key* *image-table*) (gethash 'image-symbol *image-table*)
               (hash-table-count *image-table*))
@@ -4784,6 +4788,7 @@ again, and that image boots too."
                     "Check the restored data and runtime operations reported under TAG in OUTPUT."
                     (has output (format nil "~A-PRESSURE 73" tag))
                     (has output (format nil "~A-LIST (1 2 3 \"three\" #\\x 1.5d0 1267650600228229401496703205376 3/4)" tag))
+                    (has output (format nil "~A-MATRIX T" tag))
                     (has output (format nil "~A-TABLE :FOUND :SYMBOL 2" tag))
                     (has output (format nil "~A-GF (:POINT 1) (:INTEGER 7)" tag))
                     (has output (format nil "~A-LATER (:LATER 5)" tag))
@@ -6239,11 +6244,11 @@ surviving IR markers without depending on generated names or surrounding tree sh
   (is (not (ir-contains? (optimized-sexp '(get x 'a)) 'get)))
   (dolist (form '((get x) (get x 'a 1 2) (locally (declare (notinline get)) (get x 'a))))
     (is (ir-contains? (optimized-sexp form) 'get) "~S should stay a call" form))
-  ;; steps and signs are arithmetic primitives, AREF with two subscripts a function of three arguments (D176)
+  ;; steps and signs are arithmetic primitives (D176), and so is AREF with two subscripts (D181)
   (is (equal '(:prim + ((:gref x) (:const 1))) (optimized-sexp '(1+ x))))
   (is (equal '(:prim = ((:gref x) (:const 0))) (optimized-sexp '(zerop x))))
   (is (equal '(:gcall 1+ ((:gref x))) (optimized-sexp '(locally (declare (notinline 1+)) (1+ x)))))
-  (is (equal '(:gcall djos-system::aref2 ((:gref a) (:gref i) (:gref j))) (optimized-sexp '(aref a i j))))
+  (is (equal '(:prim djos-system::%aref2 ((:gref a) (:gref i) (:gref j))) (optimized-sexp '(aref a i j))))
   ;; and with one a primitive (D177)
   (is (equal '(:prim djos-system::%aref1 ((:gref a) (:gref i))) (optimized-sexp '(aref a i))))
   (dolist (form '((aref a) (aref a i j k) (locally (declare (notinline aref)) (aref a i)) (locally (declare (notinline aref)) (aref a i j))))

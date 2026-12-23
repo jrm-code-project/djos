@@ -104,6 +104,7 @@
   '((:clc-float-add :clc-unit-float-add addss addsd)
     (:clc-float-subtract :clc-unit-float-subtract subss subsd)
     (:clc-float-multiply :clc-unit-float-multiply mulss mulsd)
+    (:clc-float-divide :clc-unit-float-divide divss divsd)
     (:clc-float-compare :clc-unit-float-compare ucomiss ucomisd))
   "The runtime's float routines (D176): label, a unit's jump to it, and the SSE instructions for
 single and double operands.")

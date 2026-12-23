@@ -381,13 +381,13 @@ compiler has seen it could differ between the host and the target."
   "Functions of one number that are a primitive of it and a constant (D176).")
 
 (defun aref-node (op args env)
-  "A call of OP, AREF or its setter, with one subscript as a primitive (D177) or with two as a call of
-a function of fixed arity (D176), or NIL. AREF itself takes more than one as a list."
+  "A call of OP, AREF or its setter, with one or two subscripts as a primitive (D177, D181), or
+NIL. AREF itself takes more than one as a list."
   (let ((read? (eq op 'aref)))
     (when (or read? (eq op (setf-function-symbol 'aref)))
       (case (- (length args) (if read? 1 2))
         (1 (make-prim-node (if read? 'djos-system::%aref1 'djos-system::%set-aref1) (convert-arguments args env)))
-        (2 (make-gcall-node (if read? 'djos-system::aref2 'djos-system::set-aref2) (convert-arguments args env)))))))
+        (2 (make-prim-node (if read? 'djos-system::%aref2 'djos-system::%set-aref2) (convert-arguments args env)))))))
 
 (defun convert-global-call (form env)
   "NOTINLINE requires a late global lookup, even for primitives and compiler macros."

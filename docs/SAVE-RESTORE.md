@@ -760,8 +760,8 @@ objects so that their code can be linked again wherever the DMA pool is.
    new unit table. Where its code lands is its load address.
 3. `image-install` copies the heap into generation 3 and relocates every word. A pointer into a
    saved half moves with the half. A pointer into a member's old text moves with the member: string
-   literals, closure entries, funcallable instances' trampoline. It installs static roots 0-4, 10, 11
-   and 13.
+   literals, closure entries, funcallable instances' trampoline. It installs static roots 0-4, 9 (D181),
+   10, 11 and 13.
 4. It restores the TLS counter, so symbols keep their TLS indexes. It sets the collection count
    above the saved one, so tables hashed by address rehash on first use.
 5. It calls root 13. `%image-start` sets each variable of `*boot-state*` back to its boot value:

@@ -21,6 +21,9 @@
   "Array header describing backing storage, shape, element type, fill pointer and displacement."
   data dimensions fill-pointer (element-type nil :read-only t) (adjustable nil :read-only t)
   displaced-to displaced-offset)
+;; open-coded AREF with two subscripts recognizes a header by it, and knows the slots' places (D181,
+;; *ARRAY-HEADER-SLOTS* in clc-prims.lisp)
+(%static-set #.(djos-constants:static-root :array-layout) (find-layout 'array-header))
 
 (defun simple-vector-p (x)
   "Test for a native simple vector of element type T."
@@ -278,7 +281,7 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
   value)
 
 ;;; AREF with one subscript is open-coded for a simple vector and otherwise calls AREF1 or SET-AREF1
-;;; (D177); with two it calls AREF2 or SET-AREF2 (D176); AREF itself would make a list of them.
+;;; (D177); with two, for a matrix over a simple vector, and otherwise calls AREF2 or SET-AREF2 (D181); AREF itself would make a list of them.
 
 (defun aref1 (a i)
   "(AREF A I)."

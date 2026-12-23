@@ -419,6 +419,31 @@ result is no fixnum or no finite float."
   "Multiply fixnums after untagging one factor, calling generic multiplication for overflow or other types."
   (cg-arith args ctx '* (sys "TWO-ARG-*")))
 
+(defprim / (2) (args ctx)
+  "Divide two fixnums in place when the quotient is an integer, and two floats of one format, or one and
+a small fixnum, in the unit's float routine (D181). Generic division makes the ratios and signals the errors."
+  (cg-args args)
+  (let ((left (integer-bounds (first args))) (right (integer-bounds (second args)))
+        (slow-label (new-label "SLOW")) (inexact (new-label "INEXACT")) (exact (new-label "EXACT")) (done (new-label "DIVIDE")))
+    (branch-non-fixnums left right slow-label)
+    (emit '(test :rcx :rcx) `(je ,slow-label))
+    (pa-begin)
+    ;; both tagged: an untagged quotient, a tagged remainder.  Only -2^62 by -1 is no fixnum
+    (emit '(mov :r8 :rax) '(cqo) '(idiv :rcx) '(test :rdx :rdx) `(jne ,inexact)
+          '(shl :rax 1) `(jno ,exact)
+          `(:label ,inexact) '(mov :rax :r8) '(xor :edx :edx))
+    (pa-end)
+    (emit `(jmp ,slow-label) `(:label ,exact))
+    (pa-end)
+    (emit `(jmp ,done) `(:label ,slow-label))
+    (try-float-routine :clc-float-divide left right done)
+    (emit '(push :rax) '(push :rcx))
+    (load-global-function (sys "TWO-ARG-/"))
+    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+    (set-rsp *base* *depth*)
+    (emit `(:label ,done)))
+  (single ctx))
+
 (defun cg-compare (args ctx jump slow)
   "Compare two tagged fixnums and convert the condition selected by JUMP to a Lisp boolean.
 Two floats of one format, or one and a small fixnum, are replaced by fixnums in the same order (D176). For other operands invoke
@@ -613,6 +638,81 @@ descriptors in REGISTERS."
     (branch-unless-index :rcx :r9 :r9b slow)
     (store-element `(@ (+ :rcx (* :r9 4) ,(element-offset 0))) :rax)
     (slow-call 'djos-system::set-aref1 '(:rax :rcx :r9) slow done))
+  (single ctx))
+
+(defun eq-constant? (node)
+  "Is NODE a constant that is EQL only to what is EQ to it, whatever the unit: a symbol, character or fixnum?"
+  (and (const-node? node)
+       (let ((x (const-node/value node)))
+         (or (symbolp x) (characterp x) (and (integerp x) (immediate-constant? x))))))
+
+(defprim eql (2) (args ctx)
+  "EQ decides, unless the first argument is a boxed number: then call the function (D181)."
+  (cg-args args)
+  (if (some #'eq-constant? args)
+      (progn (emit '(cmp :rax :rcx)) (boolean-result 'je))
+      (let ((first (djos-constants:widetag :bignum)) (last (djos-constants:widetag :double-float))
+            (yes (new-label "EQL")) (no (new-label "NOTEQL")) (slow (new-label "SLOW")) (done (new-label "EQLDONE")))
+        ;; the boxed numbers' widetags are consecutive (NUMBERP checks)
+        (emit '(cmp :rax :rcx) `(je ,yes)
+              '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
+              `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,no)
+              `(mov :r8d (@ (+ :rax ,(- djos-constants:+other-lowtag+))))
+              '(and :r8d 255) `(sub :r8d ,first) `(cmp :r8d ,(- last first)) `(jbe ,slow)
+              `(:label ,no) `(mov :eax ,+nil+) `(jmp ,done)
+              `(:label ,yes) `(mov :eax ,+t+))
+        (slow-call 'eql '(:rax :rcx) slow done)))
+  (single ctx))
+
+;;; Two subscripts (D181).  A matrix is an ARRAY-HEADER whose storage is another object.  Its layout is in
+;;; a static root, NIL or 0 until arrays.lisp has run, so a unit loaded before that calls the function.
+
+(defparameter *array-header-slots*
+  '(:data 1 :dimensions 2 :element-type 4 :displaced-to 6)
+  "Elements of an ARRAY-HEADER instance (arrays.lisp), after its layout.")
+
+(defun branch-unless-matrix (array low row column slow)
+  "Go to SLOW unless ARRAY, whose low half is LOW, is an undisplaced ARRAY-HEADER of two dimensions over a
+simple vector, and ROW and COLUMN are fixnums in range. Leave the storage in R11 and the element's index,
+a fixnum, in R8. Clobber RDX. Every register holds a descriptor throughout."
+  (flet ((element (slot) `(@ (+ ,array ,(element-offset (getf *array-header-slots* slot))))))
+    (branch-unless-tagged array low (djos-constants:widetag :instance) slow)
+    (emit `(mov :r8 (@ ,(djos-constants:static-root-address :array-layout)))
+          `(cmp (@ (+ ,array ,(element-offset 0))) :r8) `(jne ,slow)
+          `(cmp :qword ,(element :displaced-to) ,+nil+) `(jne ,slow)
+          `(mov :r8 ,row) `(or :r8 ,column) '(test :r8b 1) `(jne ,slow)
+          ;; the dimensions are a proper list of fixnums: it must have two
+          `(mov :rdx ,(element :dimensions))
+          `(cmp :rdx ,+nil+) `(je ,slow)
+          `(cmp ,row (@ (+ :rdx -7))) `(jae ,slow)
+          '(mov :rdx (@ (+ :rdx 1)))
+          `(cmp :rdx ,+nil+) `(je ,slow)
+          `(cmp ,column (@ (+ :rdx -7))) `(jae ,slow)
+          `(cmp :qword (@ (+ :rdx 1)) ,+nil+) `(jne ,slow)
+          ;; two tagged factors make four times the product, a fixnum too
+          '(mov :r8 (@ (+ :rdx -7))) `(imul :r8 ,row) '(sar :r8 1) `(add :r8 ,column)
+          `(mov :r11 ,(element :data))
+          `(cmp :byte (@ (+ :r11 ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :simple-vector)) `(jne ,slow)
+          `(cmp :r8 (@ (+ :r11 ,(- 8 djos-constants:+other-lowtag+)))) `(jae ,slow))))
+
+(defprim djos-system::%aref2 (3) (args ctx)
+  "(AREF A I J): read a matrix's element in place, and call AREF2 for any other array or an error."
+  (let ((slow (new-label "SLOW")) (done (new-label "AREF")))
+    (cg-args args)
+    (branch-unless-matrix :rax :eax :rcx :r9 slow)
+    (emit `(mov :rax (@ (+ :r11 (* :r8 4) ,(element-offset 0)))))
+    (slow-call 'djos-system::aref2 '(:rax :rcx :r9) slow done))
+  (single ctx))
+
+(defprim djos-system::%set-aref2 (4) (args ctx)
+  "(SETF (AREF A I J) VALUE), its arguments the value, the array and the subscripts. Only an array of
+element type T takes any value."
+  (let ((slow (new-label "SLOW")) (done (new-label "ASET")))
+    (cg-args args)
+    (branch-unless-matrix :rcx :ecx :r9 :r10 slow)
+    (emit `(cmp :qword (@ (+ :rcx ,(element-offset (getf *array-header-slots* :element-type)))) ,+t+) `(jne ,slow))
+    (store-element `(@ (+ :r11 (* :r8 4) ,(element-offset 0))) :rax)
+    (slow-call 'djos-system::set-aref2 '(:rax :rcx :r9 :r10) slow done))
   (single ctx))
 
 ;;; Functions of a structure the unit defined (D177).  An instance whose layout is exactly the

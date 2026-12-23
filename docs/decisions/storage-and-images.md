@@ -399,7 +399,8 @@ at the same addresses. CLC had no image at all.
     lands is the member's load address.
   - The kernel's install copies the heap into generation 3 and relocates it: by each half's move,
     and pointers into a member's code (string literals, closure entries, the funcallable-instance
-    trampoline) by that member's move. A version 2 image also installs roots 10, 11 and 13.
+    trampoline) by that member's move. A version 2 image also installs roots 10, 11 and 13
+    (and 9 since D181).
   - Genesis then sets the TLS counter, and a collection count above the saved one, so address-hashed
     tables rehash.
   - Last it calls root 13. `%image-start` sets the variables of `*boot-state*` (devices, DMA memory,

@@ -835,3 +835,24 @@ variable already lives in a value cell, so the cell is what a lifted function no
 Measured in one guest, lifting off and on: a counter loop 3.4 and 2.5 ns a step, a loop of four steps 31 and 13 ns, a tree walk that counts
 3.6 and 2.6 ns a node, one that pushes 4.0 and 2.9 ns. Two functions that call each other and share two counters got
 slower, 3.7 and 4.05 ns a step, since each call passes both cells.
+
+## D181. Division, EQL and AREF with two subscripts open-coded; SIN and COS without rationals
+
+FFT took 89 times SBCL's time and PUZZLE 25 times (gabriel/REPORT.md). Timed by parts, 40% of an FFT was `(/ k 2)` in the bit reversal
+and 35% its twenty calls of SIN and COS. Nearly all of PUZZLE was 760,000 calls of AREF2, at 21 ns each.
+
+- **Division.** `/` of two fixnums made a ratio and reduced it. Now it divides in place, and uses the quotient if nothing
+  remains and it is a fixnum. Floats go to a fifth routine of D176's kind. The generic function makes the ratios and signals
+  the errors: a division by zero gives an infinity or a NaN, which the routine refuses.
+- **AREF** and its setter with two subscripts work in place on an undisplaced matrix over a simple vector; storing also needs the element
+  type T. All else goes to AREF2 or SET-AREF2.
+- **Recognizing a matrix.** It is an instance of ARRAY-HEADER, a structure of another unit, which D177 does not open-code. The
+  layout is therefore in a static root (`:array-layout`, slot 9, which the old OS had). It is 0 until arrays.lisp has run, so earlier units call the
+  function. An image restores it with roots 10, 11 and 13. Without it the results would be right, but slow.
+- **EQL** was always a call. It is EQ if an operand is a constant symbol, character or fixnum, so CASE needs no calls. Otherwise the
+  function is called only if the first operand is a boxed number and the two are not EQ.
+- **SIN and COS** found the quadrant by rounding an exact rational. Below 10^6 they now truncate the double and correct it to the same integer.
+  The series ends at the first term that does not change the sum. The results are the same bits: 312,015 arguments compared.
+
+One operation in one guest, before and after: `/` of fixnums 250 and 1.5 ns, of floats 249 and 3 ns, AREF with two subscripts 21 and 2.5 ns, its
+setter 23.5 and 4 ns, EQL with 0 7 and 1.4 ns, SIN and COS 13.7 and 0.5 microseconds. FFT is now 24 times SBCL's time and PUZZLE 5.2 times.

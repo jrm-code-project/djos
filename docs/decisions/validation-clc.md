@@ -4,6 +4,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- `/`, `eql` and `aref` with two subscripts open-coded, `sin` and `cos`
+  without rationals (2026-12-23, D181). Against SBCL, FFT went from 89 to 24
+  times and PUZZLE from 25 to 5.2 (gabriel/REPORT.md). New corpus
+  `open-coded` (its hash of 8,000 float quotients equals SBCL's); the old and
+  new `sin` and `cos` gave the same bits for 312,015 arguments, both evaluated
+  by SBCL; `image-save-and-boot` checks static root 9, and failed while images
+  did not restore it. `m8-exit`'s data disk got 4 KiB clusters, since the
+  corpora no longer fitted its root directory. Host suites, CLC-QEMU and
+  CLC-SELFHOST pass, `m8-exit` in a rerun after that change.
 - Lifting functions that share assigned variables (2026-12-23, D180). Lifting
   off and on in one guest: a counter loop 3.4 and 2.5 ns a step, a tree walk
   that counts 3.6 and 2.6 ns a node, one that pushes 4.0 and 2.9 ns; two

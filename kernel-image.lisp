@@ -662,7 +662,7 @@ allocation frontiers and restore only the static roots defined by the saved imag
         (%mem-set-word vectors vector-end)
         ,@(mapcar (lambda (k) `(restore-root header ,k)) '(0 1 2 3 4))
         (if (%fx< (%mem-ref-word (%fx+ header 8)) 2) nil
-            (progn ,@(mapcar (lambda (k) `(restore-root header ,k)) '(10 11 13))))))))
+            (progn ,@(mapcar (lambda (k) `(restore-root header ,k)) '(9 10 11 13))))))))
 
 (defun restricted-kernel-code ()
   "Part of kernel text, never parked. Each entry includes its arguments and

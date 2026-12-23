@@ -1460,7 +1460,7 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
                       "-device" "virtio-blk-pci,drive=data,disable-legacy=on"))
          (in-itself "DJOS: the image is a section of this kernel's own file"))
     (djos-disk-image:write-data-disk
-     data :size-mib 256 :cluster-bytes 2048
+     data :size-mib 512 :cluster-bytes 4096      ; the root directory is one cluster, for all the corpora
           :files (cons (cons "m8-driver.lisp" (map '(vector (unsigned-byte 8)) #'char-code *m8-driver*))
                        (mapcar (lambda (name)
                                  (cons (format nil "m8-~A.lisp" name)

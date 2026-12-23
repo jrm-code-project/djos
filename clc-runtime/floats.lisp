@@ -458,11 +458,21 @@
         (%d+ (%d* (%fixnum-to-double exponent) +ln2-hi+)
              (%d+ (%d* (%fixnum-to-double exponent) +ln2-lo+) (%d* 2d0 sum)))))))
 
+(defun round-double (x)
+  "ROUND of a double small enough for a fixnum: to the nearest integer, and to the even one from halfway."
+  (let* ((k (%double-to-fixnum x)) (rest (%d- x (%fixnum-to-double k))))   ; exact
+    (cond ((%d< 0.5d0 rest) (+ k 1))
+          ((%d< rest -0.5d0) (- k 1))
+          ((eql (logand k 1) 0) k)
+          ((%d= rest 0.5d0) (+ k 1))
+          ((%d= rest -0.5d0) (- k 1))
+          (t k))))
+
 (defun reduce-pi/2 (x)
   "Return the reduced angle R and integer K such that X is approximately R + K*pi/2 and |R| is at most about pi/4."
   ;; (values r k): x = r + k*pi/2 with |r| <= pi/4 (roughly)
-  (if (%d< (float-abs x) 1d6)
-      (let* ((k (round (rational (%d/ x +pi/2+))))
+  (if (and (%d< x 1d6) (%d< -1d6 x))
+      (let* ((k (round-double (%d/ x +pi/2+)))
              (kd (%fixnum-to-double k)))
         (values (%d- (%d- (%d- x (%d* kd +pi/2-hi+)) (%d* kd +pi/2-lo+)) (%d* kd +pi/2-lo2+)) k))
       (let* ((q (rational x)) (half-pi (/ +rational-pi+ 2))
@@ -474,14 +484,20 @@
   (let ((r2 (%d* r r)) (term r) (sum r))
     (do ((i 3 (+ i 2))) ((> i 27) sum)
       (setq term (%d/ (%d- 0d0 (%d* term r2)) (%fixnum-to-double (* i (- i 1)))))
-      (setq sum (%d+ sum term)))))
+      ;; a term that leaves the sum as it is ends the series: the rest are smaller still
+      (let ((next (%d+ sum term)))
+        (when (%d= next sum) (return next))
+        (setq sum next)))))
 
 (defun dcos-kernel (r)
   "Approximate cosine of the reduced angle R by its even Taylor series through degree 28."
   (let ((r2 (%d* r r)) (term 1d0) (sum 1d0))
     (do ((i 2 (+ i 2))) ((> i 28) sum)
       (setq term (%d/ (%d- 0d0 (%d* term r2)) (%fixnum-to-double (* i (- i 1)))))
-      (setq sum (%d+ sum term)))))
+      ;; a term that leaves the sum as it is ends the series: the rest are smaller still
+      (let ((next (%d+ sum term)))
+        (when (%d= next sum) (return next))
+        (setq sum next)))))
 
 (defun dsin (x)
   "Compute double-precision sine of X radians by selecting a kernel and sign by quadrant."
