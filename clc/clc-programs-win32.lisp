@@ -624,6 +624,93 @@ click on the close box ends the program.  The screendump shows the pointer."
                   (is (equal '(0 0 0) (pixel x y)) "tip ~S" (pixel x y))
                   (is (equal '(255 255 255) (pixel (1+ x) (+ y 2))) "inside ~S" (pixel (1+ x) (+ y 2))))))))))))
 
+;;; ---- the PS/2 mouse by IRQ 12 (D174)
+
+(defparameter *mouse-interrupt-forms*
+  '((defvar *mouse-calls* 0)
+    (defun mouse-irqs () (djos-system::interrupt-count djos-system::*mouse-vector*))
+    (defun mouse-until (test)
+      ;; polls without sleeping, 10 s at most: the mouse's thread has the other CPU
+      (let ((end (+ (get-internal-real-time) (* 10 internal-time-units-per-second))))
+        (loop (when (funcall test) (return t))
+              (when (> (get-internal-real-time) end) (return nil)))))
+    (defun mouse-at? (x y buttons)
+      (multiple-value-bind (mx my b) (djos-system::mouse-position) (and (= mx x) (= my y) (= b buttons))))
+    (defun mouse-position-x () (values (djos-system::mouse-position)))
+    (defun mouse-packets () (nth-value 3 (djos-system::mouse-position)))
+    (format t "~&START ~S ~S~%" (djos-system::mouse-start :width 640 :height 480) (plusp djos-system::*mouse-vector*))
+    (djos-system::add-mouse-hook (lambda (x y b) (declare (ignore x y b)) (incf *mouse-calls*)))
+    (let ((worst 0) (irqs (mouse-irqs)) (calls *mouse-calls*) (packets (mouse-packets)))
+      ;; single moves: the time from a packet's first interrupt to its hooks
+      (dotimes (k 5)
+        (let ((i (mouse-irqs)) (p (mouse-packets)))
+          (format t "~&ASK mouse_move 4 -2~%")
+          (mouse-until (lambda () (/= i (mouse-irqs))))
+          (let ((t0 (get-internal-real-time)))
+            (mouse-until (lambda () (/= p (mouse-packets))))
+            (setq worst (max worst (- (get-internal-real-time) t0))))))
+      (format t "~&SINGLE ~S~%" (mouse-until (lambda () (mouse-at? 340 230 0))))
+      (format t "~&LATENCY ~D us at most~%" (round (* worst 1000000) internal-time-units-per-second))
+      ;; a burst, sent in one piece. QEMU merges moves when its queue of 16 bytes is full and sends
+      ;; the rest of their sum with the next event, so the button's packet completes it
+      (format t "~&ASK BURST~%")
+      (mouse-until (lambda () (> (mouse-position-x) 340)))
+      (format t "~&ASK mouse_button 1~%")
+      (format t "~&PRESSED ~S~%" (mouse-until (lambda () (mouse-at? 460 310 1))))
+      (format t "~&ASK mouse_button 0~%")
+      (format t "~&RELEASED ~S~%" (mouse-until (lambda () (mouse-at? 460 310 0))))
+      (let ((irqs (- (mouse-irqs) irqs)) (packets (- (mouse-packets) packets)))
+        (format t "~&COUNTS ~D interrupts, ~D packets~%" irqs packets)
+        (format t "~&DRIVEN ~S HOOKS ~S~%" (>= irqs packets 8) (= packets (- *mouse-calls* calls)))))
+    (let ((i (mouse-irqs)))
+      (sleep 1/2)
+      (format t "~&QUIET ~S~%" (= i (mouse-irqs))))
+    (let ((vector djos-system::*mouse-vector*))
+      (format t "~&STOP ~S ~S~%" (djos-system::mouse-stop) (djos-system::mouse-position))
+      (format t "~&AGAIN ~S ~S~%" (djos-system::mouse-start :width 640 :height 480) (= vector djos-system::*mouse-vector*)))
+    (format t "~&ASK mouse_move 10 10~%")
+    (format t "~&MOVED ~S~%" (mouse-until (lambda () (mouse-at? 330 250 0))))
+    ;; no vector: the driver polls instead
+    (djos-system::mouse-stop)
+    (let ((madt djos-system::*madt*))
+      (setq djos-system::*mouse-vector* 0 djos-system::*madt* nil)
+      (format t "~&POLLED ~S ~S~%" (djos-system::mouse-start :width 640 :height 480) djos-system::*mouse-vector*)
+      (format t "~&ASK mouse_move 10 10~%")
+      (format t "~&POLL-MOVED ~S~%" (mouse-until (lambda () (mouse-at? 330 250 0))))
+      (djos-system::mouse-stop)
+      (setq djos-system::*madt* madt)))
+  "Guest forms for PS2-MOUSE-INTERRUPTS: each line ASK gives the host a command for QEMU's monitor.")
+
+(test ps2-mouse-interrupts
+  "D174: the PS/2 mouse interrupts by IRQ 12 on a vector of its own.  Single moves, a burst of 40 and
+a button add up to the motion sent, each packet with its interrupts and one call of the hook; an idle mouse
+causes no interrupt; a restarted one keeps its vector; without a vector the driver polls."
+  (require :sb-bsd-sockets)
+  (let* ((port (djos-kernel::qemu-port 45976)) (monitor nil) (done 0)
+         (output (unwind-protect
+                      (boot-split *mouse-interrupt-forms* :timeout 90
+                                  :qemu-arguments (list "-smp" "2" "-monitor" (format nil "tcp:127.0.0.1:~D,server=on,wait=off" port))
+                                  :poll (lambda ()
+                                          (unless monitor (ignore-errors (setq monitor (monitor-stream port))))
+                                          (when monitor
+                                            (let ((serial (or (ignore-errors (read-file-string *boot-serial*)) "")))
+                                              (loop for at = (search (format nil "~%ASK ") serial :start2 done)
+                                                    for end = (and at (position #\Newline serial :start (1+ at)))
+                                                    while end
+                                                    do (let ((command (string-right-trim '(#\Return) (subseq serial (+ at 5) end))))
+                                                         (if (string= command "BURST")
+                                                             (dotimes (k 40) (format monitor "mouse_move 3 2~%"))
+                                                             (format monitor "~A~%" command))
+                                                         (finish-output monitor)
+                                                         (setq done end)))))))
+                   (when monitor (ignore-errors (close monitor))))))
+    (dolist (label '("LATENCY" "COUNTS"))
+      (let ((at (search (format nil "~%~A " label) output)))
+        (when at (format t "~&; mouse ~A~%" (subseq output (1+ at) (position #\Newline output :start (1+ at)))))))
+    (dolist (s '("START T T" "SINGLE T" "PRESSED T" "RELEASED T" "DRIVEN T HOOKS T" "QUIET T" "STOP T NIL"
+                 "AGAIN T T" "MOVED T" "POLLED T 0" "POLL-MOVED T"))
+      (is (search (format nil "~%~A" s) output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))))
+
 ;;; ---- console programs as subprograms (D150)
 
 (defparameter *win32-subprogram*

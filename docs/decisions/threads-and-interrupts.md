@@ -2455,7 +2455,7 @@ the aux port's bytes.
   anything else a WM_MOUSEMOVE. Winemine then shows the pressed cell under a held button.
 
 **Not yet.**
-- No wheel (IntelliMouse's 4-byte packets); no IRQ 12.
+- No wheel (IntelliMouse's 4-byte packets). IRQ 12 came with D174.
 - No USB mouse or tablet (QEMU's absolute `usb-tablet`, which Hyper-V lacks anyway; Hyper-V's
   synthetic mouse is a VMBus device).
 - No acceleration.
@@ -3880,3 +3880,30 @@ properties there. None of IPropertySetStorage, IPropertyStorage, PROPVARIANTs or
   same elements and answers, not the same sequence of calls.
 
 **Result.** See validation-os-and-devices.md, 2026-12-21 and 2026-12-22.
+
+## D174. The PS/2 mouse interrupts by IRQ 12 (D47, D51, D124)
+**Problem.** D124 polled the i8042 a hundred times a second: up to 10 ms of delay, and a thread that
+woke without cause.
+
+**Decision.**
+- `mouse-start` routes ISA IRQ 12 through the MADT (`route-isa-irq`) to a vector of the mouse's own from
+  `allocate-vector` (`*mouse-vector*`, kept across `mouse-stop`, boot state) and sets bit 1 of the i8042's
+  command byte.
+- The kernel's raw handler only counts, as for every device (D47). The mouse's thread waits for the count
+  (`%wait-word`), then drains the controller. It samples the count before it drains, so a byte that comes
+  later ends the wait.
+- `i8042-drain` returns NIL when another thread (the console's reader) was draining. That thread may have
+  looked before the last byte came, and no further edge follows until the byte is read, so the mouse's
+  thread tries again instead of waiting.
+- The wait ends after 100 ticks, to see `mouse-stop` and to recover should an edge be lost. Without a MADT,
+  an I/O APIC or a vector the thread polls as before.
+- The five mouse functions are exported from DJOS-SYSTEM.
+
+**Alternatives.**
+- *A raw handler that reads port 0x60.* The keyboard and the mouse share the port and its lock
+  (`*i8042-busy*`); a handler that interrupts the lock's holder could neither wait for it nor ignore it. It
+  could not call the hooks either: they are Lisp and may allocate.
+- *A fixed vector, 0x3C.* `allocate-vector` hands out 49-239, so another device could get it.
+
+**Not yet.** On `mouse-stop` the mouse keeps reporting and IRQ 12 keeps counting; the bytes are dropped by
+the console's reader.

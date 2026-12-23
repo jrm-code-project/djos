@@ -229,8 +229,9 @@ and rebinds the same sinks after a restore.
   caps/num tracking; auto-repeat by the timer heap (OS.md 6.6).
 - **Mouse:** 3-byte packets (IntelliMouse 4-byte if detected) into the same
   event ring as relative motion and buttons.
-  *Implemented (D124, `clc-runtime/mouse.lisp`):* polled at 100 Hz (IRQ 12 is
-  left off). The aux port is enabled (0xA8, clock on in the command byte), then
+  *Implemented (D124, `clc-runtime/mouse.lisp`):* a thread waits for IRQ 12
+  (D174; it polls at 100 Hz where the interrupt cannot be routed). The aux port is enabled
+  (0xA8, clock and interrupt on in the command byte), then
   the mouse gets 0xF6 (defaults) and 0xF4 (reporting). The keyboard and the mouse
   share one drain of port 0x60 (`i8042-drain`): aux bytes go to the mouse,
   keyboard bytes are queued for the console. Packets are 3-byte only, with no

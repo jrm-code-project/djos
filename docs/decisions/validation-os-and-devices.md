@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The PS/2 mouse by IRQ 12 (D174, 2026-12-22). CLC-QEMU `ps2-mouse-interrupts` (two CPUs, QEMU's monitor moving the
+  mouse): single moves, a burst of 40 and a button add up to the motion sent; 13-15 packets took three interrupts
+  each and called the hook once each, within one 1 ms clock tick of a packet's first interrupt; none while idle; a
+  restart keeps the vector; without a vector the driver polls. At a listener the mouse moved while forms were typed
+  on COM1 and by `sendkey`. `ps2-mouse-winemine` still passes. Not tried on real PS/2 hardware.
+  - The full run had two failures, both in tests that never start the mouse; each passed when run again.
+    `quicklisp-genesis-disk`: QEMU found its serial port taken, by what is not known. `page-faults`: an older race
+    in `%region-fault`. A thread whose fault arrives just after another thread filled the page gets a
+    MEMORY-FAULT-ERROR instead of a retry (56 of about 10,600 threads in a stress run). Not fixed yet.
 - 4 GiB listener checkpoint banks (D168, 2026-12-22): the V2 arena layout (bank A at 320 MiB, bank B at 4416 MiB,
   mapped pages from window address 9 GiB), the `DJOSRSM2` descriptor with u64 lengths, EFI staging up to a 4 GiB
   image in 64 MiB reads, `checkpoint-banks`.

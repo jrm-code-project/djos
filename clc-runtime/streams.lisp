@@ -204,17 +204,19 @@ keystate; a key event it completes is queued.  The PS/2, the Hyper-V and the USB
   "Reads the bytes waiting in the i8042, when a console kernel found one or a mouse is started, and no
 other thread is reading it: the aux port's go to *PS2-AUX-BYTE*, the keyboard's are queued for
 PS2-POLL.  The mouse's thread and the console's reader both drain it, so neither loses the other's
-bytes (D124)."
-  (when (and (or *ps2-aux-byte* (logtest (console-flags) 4))
-             (eql (%swap-car-fixnum *i8042-busy* 1) 0))
-    (dotimes (i 64)
-      (let ((status (%io-in8 #x64)))
-        (unless (logtest status 1) (return))
-        (let ((byte (%io-in8 #x60)))
-          (cond ((logtest status #x20) (let ((f *ps2-aux-byte*)) (when f (funcall f byte))))
-                ((< (length *ps2-keys*) 64) (setq *ps2-keys* (append *ps2-keys* (list byte))))))))
-    (%swap-car-fixnum *i8042-busy* 0))
-  nil)
+bytes (D124).  NIL if another thread was reading it, which may have looked before the last byte came;
+else true."
+  (cond ((not (or *ps2-aux-byte* (logtest (console-flags) 4))) t)
+        ((eql (%swap-car-fixnum *i8042-busy* 1) 0)
+         (dotimes (i 64)
+           (let ((status (%io-in8 #x64)))
+             (unless (logtest status 1) (return))
+             (let ((byte (%io-in8 #x60)))
+               (cond ((logtest status #x20) (let ((f *ps2-aux-byte*)) (when f (funcall f byte))))
+                     ((< (length *ps2-keys*) 64) (setq *ps2-keys* (append *ps2-keys* (list byte))))))))
+         (%swap-car-fixnum *i8042-busy* 0)
+         t)
+        (t nil)))
 
 (defun ps2-pump ()
   "Feeds the scan codes the PS/2 keyboard sent (also none without an i8042) to SCANCODE-FEED."

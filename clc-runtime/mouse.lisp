@@ -1,8 +1,8 @@
 ;;; -*- mode: lisp; -*-
 ;;; mouse.lisp - one pointer from PS/2 relative packets (D124) or Hyper-V absolute reports (D127)
 ;;;
-;;; One thread waits on the VMBus channel or drains the i8042 a hundred times a second
-;;; (I8042-DRAIN, streams.lisp, which the console's reader shares).
+;;; One thread waits on the VMBus channel, or for the i8042's IRQ 12 (D174) and then drains the
+;;; controller (I8042-DRAIN, streams.lisp, which the console's reader shares).
 
 (in-package "DJOS-SYSTEM")
 
@@ -133,18 +133,29 @@ meanwhile are queued for the console."
   "Sends BYTE to the mouse; true when it answers ACK (#xFA)."
   (and (i8042-write #x64 #xD4) (i8042-write #x60 byte) (eql (i8042-reply t) #xFA)))
 
-(defun mouse-enable ()
-  "Enable the i8042 auxiliary clock without IRQ 12, reset mouse defaults and enable reporting.
-Return true on success."
-  ;; the aux port on, its clock on and its interrupt off in the command byte, then the mouse's
-  ;; defaults and its reports.  The caller holds the i8042.
+(defvar *mouse-vector* 0
+  "The interrupt vector IRQ 12 counts on, kept across MOUSE-STOP until the next boot; 0 if none.")
+
+(defun mouse-interrupts-start ()
+  "Route ISA IRQ 12 through the MADT to a vector of the mouse's own (D174). Return the vector, or 0
+if there is no scheduler, vector or I/O APIC: the mouse is then polled."
+  (when (zerop *mouse-vector*)
+    (let ((vector (if (madt) (allocate-vector) 0)))
+      (when (and (plusp vector) (route-isa-irq 12 vector)) (setq *mouse-vector* vector))))
+  *mouse-vector*)
+
+(defun mouse-enable (interrupts?)
+  "Enable the i8042 auxiliary clock, with IRQ 12 if INTERRUPTS?, reset mouse defaults and enable
+reporting. Return true on success."
+  ;; the aux port on, its clock (bit 5 clear) and its interrupt (bit 1) in the command byte, then the
+  ;; mouse's defaults and its reports.  The caller holds the i8042.
   (and (/= (%io-in8 #x64) #xFF)
        (i8042-write #x64 #xA8)
        (i8042-write #x64 #x20)
        (let ((config (i8042-reply nil)))
          (and config
               (i8042-write #x64 #x60)
-              (i8042-write #x60 (logand config (lognot #x22)))))
+              (i8042-write #x60 (logior (logand config (lognot #x22)) (if interrupts? 2 0)))))
        (mouse-command #xF6)
        (mouse-command #xF4)))
 
@@ -171,7 +182,20 @@ motion on each overflowing axis."
     ;; Hold the i8042 so the console's reader takes no reply.
     (let acquire ()
       (unless (eql (%swap-car-fixnum *i8042-busy* 1) 0) (thread-yield) (acquire)))
-    (unwind-protect (mouse-enable) (%swap-car-fixnum *i8042-busy* 0))))
+    (unwind-protect (mouse-enable (plusp (mouse-interrupts-start))) (%swap-car-fixnum *i8042-busy* 0))))
+
+(defun ps2-mouse-run (m)
+  "Drain the i8042 whenever IRQ 12 counts, until stopped. The raw handler only counts (D47), so the
+bytes are read and the hooks run here. The wait ends after 100 ticks to see a stop, and in case an
+edge was lost; without an interrupt the i8042 is polled a hundred times a second."
+  (let* ((vector *mouse-vector*) (word (interrupt-counter-address vector)))
+    (let next ()
+      (when (car (mouse/run m))
+        (let ((seen (%mem-ref32 word)))           ; before the drain, so a later byte ends the wait
+          (cond ((not (i8042-drain)) (thread-yield))
+                ((plusp vector) (%wait-word word seen 100))
+                (t (sleep 1/100))))
+        (next)))))
 
 (defun mouse-start (&key (width (let ((fb (framebuffer))) (if fb (framebuffer/width fb) 640)))
                          (height (let ((fb (framebuffer))) (if fb (framebuffer/height fb) 480))))
@@ -187,10 +211,7 @@ framebuffer's): true if there is one (or it was started already)."
             (setf (mouse/thread m)
                   (if ch
                       (make-thread (lambda () (vmouse-run m ch)) :name "Hyper-V mouse")
-                      (make-thread (lambda ()
-                                     (let poll ()
-                                       (when (car (mouse/run m)) (i8042-drain) (sleep 1/100) (poll))))
-                                   :name "PS/2 mouse")))
+                      (make-thread (lambda () (ps2-mouse-run m)) :name "PS/2 mouse")))
             t)))))
 
 (defun mouse-stop ()
@@ -219,4 +240,5 @@ otherwise."
   (let ((m *mouse*))
     (when m (setf (mouse/hooks m) (remove function (mouse/hooks m))) t)))
 
+(export '(mouse-start mouse-stop mouse-position add-mouse-hook remove-mouse-hook) "DJOS-SYSTEM")
 (import '(mouse-start mouse-stop mouse-position add-mouse-hook remove-mouse-hook) "COMMON-LISP-USER")
