@@ -41,7 +41,7 @@ package for unqualified symbols and disable evaluation by the reader."
     (let ((*read-eval* nil) (*package* (find-package "KEYWORD")))
       (read in))))
 
-(defun md5-hex (file)
+(defun file-md5-hex (file)
   "Return the MD5 digest of FILE's bytes as 32 lowercase hexadecimal digits
 for comparison with the checksum published in the client metadata."
   (require :sb-md5)
@@ -62,7 +62,7 @@ fetched and checked when missing."
       (let ((partial (make-pathname :type "part" :defaults file)))
         (host-fetch (getf spec :url) partial)
         (let ((size (with-open-file (in partial :element-type '(unsigned-byte 8)) (file-length in)))
-              (md5 (md5-hex partial)))
+              (md5 (file-md5-hex partial)))
           (unless (and (eql size (getf spec :size)) (string-equal md5 (getf spec :md5)))
             (delete-file partial)
             (error "~A is ~D bytes with MD5 ~A; client-info says ~D and ~A."
