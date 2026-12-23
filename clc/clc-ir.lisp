@@ -34,14 +34,17 @@
 ;;; Binding objects
 
 (defstruct (var (:conc-name var/)
-                (:predicate var?) (:constructor make-var (name &optional special owner check)) (:copier nil))
+                (:predicate var?) (:constructor make-var (name &optional special owner check elements)) (:copier nil))
   "Binding identity shared by references and assignments. Conversion records the owner; analysis
 decides capture and boxing before code generation assigns storage."
   ;; conversion: the name (for messages and special bindings), whether the binding is special, and
   ;; the function whose frame holds the binding
   (name nil :read-only t) (special nil :read-only t) owner
   (check nil :read-only t)              ; required on binding and every lexical store
+  ;; the float format its declaration gives an array's elements: a hint, since arrays do not record it (D183)
+  (elements nil)
   (bounds nil)                         ; code generation: proven inclusive fixnum interval
+  (float nil) (float-certain nil)      ; code generation: the float format expected, and whether it is proven
   ;; analysis: referenced from a function other than its owner; the target of a SET node
   (captured nil) (assigned nil)
   ;; optimization: its REF and SET nodes; the node that stands for its value (a CONST, or a REF of

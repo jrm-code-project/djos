@@ -4,6 +4,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Declared floats checked and float expressions computed in XMM registers
+  (2026-12-23, D183). FFT went from 27 to 15 times SBCL's time. New test
+  `float-declarations`, `checked-floats` (wrong declarations) and corpus
+  `declared-floats`: overflow inside expressions, mixed formats, evaluation order, closures and
+  40 random expressions, bit for bit SBCL's. Of 900 more in two one-off runs
+  one differed: SBCL folds `(* d -3 1.0e10)` to a rounded single constant.
+  `kernel-stops` failed now and then, before this too: the harness stopped the
+  guest at "Unhandled " before the rest was written, and now waits for it.
+  Host suites, CLC-QEMU and CLC-SELFHOST pass, `m8-exit` and `kernel-stops` in
+  reruns after changes to the tests.
 - Arithmetic with more than two arguments nested, `aref`, `char` and `string`
   open-coded for strings and symbols (2026-12-23, D182). Against SBCL, FRPOLY
   with bignums went from 26 to 18 times and BROWSE from 7.6 to 2.8

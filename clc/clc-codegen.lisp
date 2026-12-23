@@ -168,6 +168,13 @@ single and double operands.")
   (logior (ash (ldb (byte 32 0) #+sbcl (sb-kernel:single-float-bits x) #-sbcl (djos-system::%single-bits x)) 32)
           (djos-constants:widetag :single-float)))
 
+(defun double-float-word (x)
+  "The 64 bits of the double X as an unsigned integer."
+  (ldb (byte 64 0)
+       #+sbcl (logior (ash (sb-kernel:double-float-high-bits x) 32) (sb-kernel:double-float-low-bits x))
+       ;; on the target a double's elements are the halves of its bits
+       #-sbcl (logior (ash (djos-system::%object-ref x 0) 32) (djos-system::%object-ref x 1))))
+
 (defun immediate-constant? (x)
   "Can CG-CONSTANT load X without the unit constants vector? This includes inline byte-string literals."
   (or (null x) (eq x t) (characterp x) (typep x 'single-float)

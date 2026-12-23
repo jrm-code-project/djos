@@ -120,6 +120,9 @@ inlining eligible calls while preserving evaluation order."
                (setf (var/inline var) nil)
                (cond ((propagatable? var init)
                       (setf (var/substitute var) init)
+                      ;; what a declaration says of the copy's elements holds for the original's
+                      (when (and (ref-node? init) (var/elements var) (null (var/elements (ref-node/var init))))
+                        (setf (var/elements (ref-node/var init)) (var/elements var)))
                       ;; a copy would be a second use of a local function
                       (when (ref-node? init) (setf (var/inline (ref-node/var init)) nil)))
                      ((and (not (var/special var)) (not (var/check var)) (not (var/assigned var)) (= (var/uses var) 1)

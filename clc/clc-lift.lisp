@@ -221,7 +221,7 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
   "Make the function of ENTRY a root function that takes its extra variables after its own arguments."
   (let* ((fn (local-function/fn entry)) (extras (local-function/extras entry)) (first (fn/nreq fn))
          (parameters (mapcar (lambda (var)
-                               (let ((parameter (make-var (var/name var) nil fn (var/check var))))
+                               (let ((parameter (make-var (var/name var) nil fn (var/check var) (var/elements var))))
                                  (when (var/shared var) (setf (var/shared parameter) :given (var/assigned parameter) t))
                                  parameter))
                              extras))

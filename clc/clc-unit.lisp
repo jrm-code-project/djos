@@ -547,12 +547,7 @@ across the entire unit. Interned symbols and other atomic constants need no tabl
                                  ((zerop m) (nreverse digits))
                                (push (ldb (byte 30 0) m) digits))))))
     (ratio (values (djos-constants:widetag :ratio) (list (numerator x) (denominator x))))
-    (double-float (let ((bits (ldb (byte 64 0)
-                                   #+sbcl (logior (ash (sb-kernel:double-float-high-bits x) 32)
-                                                  (sb-kernel:double-float-low-bits x))
-                                   ;; on the target a double's elements are the halves of its bits
-                                   #-sbcl (logior (ash (djos-system::%object-ref x 0) 32)
-                                                  (djos-system::%object-ref x 1)))))
+    (double-float (let ((bits (double-float-word x)))
                     (values (djos-constants:widetag :double-float) (list (ldb (byte 32 32) bits) (ldb (byte 32 0) bits)))))
     (complex (values (djos-constants:widetag :complex) (list (realpart x) (imagpart x))))))
 

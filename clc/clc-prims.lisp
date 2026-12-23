@@ -47,7 +47,7 @@ the stack, then arrange the descriptors in RAX, RCX, R9 and R10 in argument orde
 (defparameter *type-codes*
   '((:list . 0) (:cons . 1) (:fixnum . 2) (:symbol . 3) (:simple-vector . 4) (:simple-string . 5)
     (:character . 6) (:function . 7) (:index . 8) (:other . 9) (:base-char . 10) (:octets . 11)
-    (:octet . 12))
+    (:octet . 12) (:single-float . 13) (:double-float . 14))
   "Expected-type keywords and their untagged runtime error codes. TYPE-ERROR-TRAP tags the code
 before passing it to the unit's type-error handler.")
 
@@ -74,10 +74,16 @@ operand on success so it can be used in a scaled address or arithmetic instructi
     (type-error-trap (check-type-code :fixnum))
     (emit `(:label ,ok))))
 
-(defun check-integer-result (check)
+(defun check-primary-result (check)
   "Validate RAX without disturbing the multiple-value count or buffer on success."
   (ecase check
     (:fixnum (check-fixnum :rax))
+    (:double-float (check-widetag (djos-constants:widetag :double-float) :double-float))
+    (:single-float
+     (let ((ok (new-label "SINGLEOK")))
+       (emit `(cmp :al ,(djos-constants:widetag :single-float)) `(je ,ok))
+       (type-error-trap (check-type-code :single-float))
+       (emit `(:label ,ok))))
     (:octet
      (let ((bad (new-label "BADBYTE")) (ok (new-label "BYTEOK")))
        (emit '(test :al 1) `(jne ,bad) '(cmp :rax 510) `(jbe ,ok) `(:label ,bad))
@@ -378,7 +384,8 @@ the operands' known integer bounds: with both, neither is a float, so emit nothi
 (defun cg-arith (args ctx op slow)
   "Inline binary fixnum OP (+, - or *). Two floats of one format, or one and a small fixnum, go to the
 unit's float routine (D176). Preserve both operands for a call to SLOW if they are anything else, or if the
-result is no fixnum or no finite float."
+result is no fixnum or no finite float. If a float is expected, compile for that instead (D183)."
+  (when (cg-float-operation op args ctx) (return-from cg-arith nil))
   (cg-args args)
   (let ((left (integer-bounds (first args))) (right (integer-bounds (second args)))
         (slow-label (new-label "SLOW")) (done (new-label "ARITH")))
@@ -422,6 +429,10 @@ result is no fixnum or no finite float."
 (defprim / (2) (args ctx)
   "Divide two fixnums in place when the quotient is an integer, and two floats of one format, or one and
 a small fixnum, in the unit's float routine (D181). Generic division makes the ratios and signals the errors."
+  (unless (cg-float-operation '/ args ctx) (cg-divide args ctx)))
+
+(defun cg-divide (args ctx)
+  "Compile a division whose operands are not expected to be floats."
   (cg-args args)
   (let ((left (integer-bounds (first args))) (right (integer-bounds (second args)))
         (slow-label (new-label "SLOW")) (inexact (new-label "INEXACT")) (exact (new-label "EXACT")) (done (new-label "DIVIDE")))
@@ -447,7 +458,8 @@ a small fixnum, in the unit's float routine (D181). Generic division makes the r
 (defun cg-compare (args ctx jump slow)
   "Compare two tagged fixnums and convert the condition selected by JUMP to a Lisp boolean.
 Two floats of one format, or one and a small fixnum, are replaced by fixnums in the same order (D176). For other operands invoke
-the named runtime comparison SLOW."
+the named runtime comparison SLOW. If a float is expected, compile for that instead (D183)."
+  (when (cg-float-comparison args ctx jump slow) (return-from cg-compare nil))
   (cg-args args)
   (let ((left (integer-bounds (first args))) (right (integer-bounds (second args)))
         (slow-label (new-label "SLOW")) (compare (new-label "COMPARE")) (done (new-label "CMP")))

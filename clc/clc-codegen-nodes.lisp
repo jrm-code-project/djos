@@ -67,11 +67,14 @@ function names. Bound the lookahead so nested arithmetic takes linear compilatio
 (defun cg-checked (value check ctx tail)
   "Keep a proven assertion transparent, including for tail calls. Otherwise check even
 an unused primary value, without replacing a plural result with a single one."
-  (if (or (not check) (within-check? (integer-bounds value) check))
-      (let ((*tail* tail)) (cg value ctx))
-      (progn
-        (cg value (if (eq ctx :mv) :mv :value))
-        (check-integer-result check))))
+  (multiple-value-bind (format certain) (if (float-check check) (float-format value) (values nil nil))
+    (cond ((or (not check) (within-check? (integer-bounds value) check) (and certain (eq format check)))
+           (let ((*tail* tail)) (cg value ctx)))
+          ;; an operation done in the format checked needs no check but on its slow path
+          ((and format (eq format check) (prim-node? value) (member (prim-node/name value) '(+ - * /))
+                (cg-float-operation (prim-node/name value) (prim-node/args value) ctx check)))
+          (t (cg value (if (eq ctx :mv) :mv :value))
+             (check-primary-result check)))))
 
 (defun cg (node ctx)
   "Emit NODE for effects (:EFFECT), its primary value (:VALUE), or all values (:MV). Only :MV
@@ -274,7 +277,7 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
           (mapc (lambda (var temp)
                   (when (var/check var)
                     (emit `(mov :rax ,(slot temp)))
-                    (check-integer-result (var/check var))))
+                    (check-primary-result (var/check var))))
                 vars temps))
         (mapc (lambda (var init temp)
                 "Save INIT's primary result in TEMP before any of the parallel bindings takes effect."
@@ -288,7 +291,8 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
               (let ((init (pop remaining)))
                 (setf (var/bounds var)
                       (or (check-bounds (var/check var))
-                          (and init (not (var/special var)) (not (var/assigned var)) (integer-bounds init)))))
+                          (and init (not (var/special var)) (not (var/assigned var)) (integer-bounds init))))
+                (note-float-binding var init))
               (cond ((var/special var)
                      (bind-special (var/name var) temp)
                      (incf specials))

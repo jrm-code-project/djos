@@ -637,7 +637,7 @@ still run if the value is unused or optimization is disabled. A successful
 `the` preserves secondary values; only a proven check can pass tail
 position through to its operand.
 
-This is not general declaration enforcement. Special variables, free
+D183 adds the float formats. This is not general declaration enforcement. Special variables, free
 declarations, other type specifiers, interpreted forms and restricted
 kernel code are unchanged. The optimizer must not discard a binding
 whose check can signal. An assigned variable retains only the bounds
@@ -876,3 +876,30 @@ was `(aref (string symbol) 0)`, 227,000 times at 74 ns.
 
 A 5x5-digit product takes 290 ns, was 720; `(aref (string symbol) 0)` 4 ns, was 74. FRPOLY with bignums is now 18 times SBCL's time and BROWSE 2.8 times.
 The runtime's object grew by 0.7%.
+
+## D183. Declared floats: checked variables, and expressions computed in XMM registers
+
+Each float operation called a routine that found its operands' types and made an object of its result (D176). Most of FFT's time went there,
+though it declares all its floats.
+
+- **Checked declarations.** `single-float` and `double-float` (also `short-float`, `long-float` and forms with limits, which are not
+  checked) join `fixnum` in D148: a lexical binding, every assignment to it and `the` check the value, and a wrong one is a
+  `type-error`, as in SBCL. A type defined by `deftype`, a special variable, a structure slot and `ftype` are still not used.
+- **Expected formats.** FLOAT-FORMAT (clc-floats.lisp) derives an expression's format from literals, variables and operations, and whether it is
+  certain. An undeclared variable first bound to a float is expected to hold one. So is an element of an array whose declaration
+  names a float type. That is only a hint: such an array is an ordinary vector and may hold anything.
+- **One section per expression.** A `+`, `-`, `*`, `/` or comparison with an operand expected to be a float is compiled with the operations that
+  feed it. Their operands are evaluated and saved first; one pseudo-atomic section then loads, tests and computes in at most
+  eight XMM registers, and makes one object at the end. An integer or a single is converted in place where that is exact.
+  Each operation keeps its own format: in `(+ double (* single single))` the product is rounded to a single.
+- **Fallback.** If an operand is not as expected, or the result is infinite or not a number, the operations are done again from the saved
+  operands, one by one, by the routines and generic functions. They signal the errors. One test of the last result covers sums, differences
+  and products, but a computed divisor is tested by itself, since a quotient by an infinity is zero.
+- **Order.** An operand that could have effects is not evaluated before an earlier operation, which might signal an error; that operation's value is saved
+  instead. A variable that such an operand might assign is saved too.
+- **Related defaults.** `make-array` without initial contents fills an array of a float element type with zeros of that type, not NIL, and
+  LOOP's variables of a type such as `(single-float 0.0)` start as floats.
+
+FFT is 15 times SBCL's time, was 27. Declared code in one guest, before and after: a single polynomial of degree 4 21 and 6 ns, a double
+one 85 and 24, a Mandelbrot step 87 and 40, a dot product's step 22 and 12. SBCL needs 1 to 4 ns for each. A double kept in a variable is still
+allocated; leaving it unboxed in the frame is the next step.

@@ -113,7 +113,7 @@
   (defun loop-zero (type)
     "Choose an integer or floating-point zero appropriate for TYPE."
     ;; the initial value of a numeric accumulator or variable of TYPE
-    (case type ((float single-float short-float) 0.0) ((double-float long-float) 0d0) (t 0)))
+    (case (if (consp type) (car type) type) ((float single-float short-float) 0.0) ((double-float long-float) 0d0) (t 0)))
 
   (defun loop-main-clause-start? (token)
     "Recognize a token that can end a preceding clause and begin a new LOOP clause."

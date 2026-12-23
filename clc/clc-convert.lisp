@@ -208,7 +208,7 @@ and jump scopes rather than sharing mutable analysis state. Never expand macros 
                          :nreq (fn/nreq fn) :nopt (fn/nopt fn) :rest? (fn/rest? fn)))
           (bindings nil) (budget 512))
       (labels ((fresh (var)
-                 (let ((v (make-var (var/name var) (var/special var) copy (var/check var))))
+                 (let ((v (make-var (var/name var) (var/special var) copy (var/check var) (var/elements var))))
                    (push (cons var v) bindings)
                    v))
                (resolve (old) (or (cdr (assoc old bindings)) old))
@@ -542,18 +542,38 @@ store. VALUE is still a source form."
   "When true, lower named LET iteration to local IR branches so checked units need neither a
 recursive call nor a closure.")
 
-(defun integer-check (type)
+(defun float-type-format (type)
+  "The check for a float format's type specifier, whose limits, if any, are not checked, or NIL (D183)."
+  (case (if (consp type) (first type) type)
+    ((single-float short-float) :single-float)
+    ((double-float long-float) :double-float)))
+
+(defun float-check (check)
+  "CHECK if it is a float format's, else NIL."
+  (and (member check '(:single-float :double-float)) check))
+
+(defun type-check (type)
   "Return the runtime check for a supported type. Restricted units have no condition handler."
   (unless *restricted-conversion*
     (cond ((eq type 'fixnum) :fixnum)
-          ((equal type '(unsigned-byte 8)) :octet))))
+          ((equal type '(unsigned-byte 8)) :octet)
+          (t (float-type-format type)))))
+
+(defun binding-elements (name decls)
+  "The float format that DECLS give the elements of the array NAME, or NIL."
+  (dolist (decl decls nil)
+    (let* ((explicit (eq (first decl) 'type)) (type (if explicit (second decl) (first decl))))
+      (when (and (consp type) (member (first type) '(array simple-array vector)) (consp (rest type))
+                 (member name (if explicit (cddr decl) (cdr decl))))
+        (let ((format (float-type-format (second type))))
+          (when format (return format)))))))
 
 (defun binding-check (name decls)
   "Recognize bound declarations only. An octet declaration implies FIXNUM, not conversely."
   (let ((check nil))
     (dolist (decl decls check)
       (let* ((explicit (eq (first decl) 'type))
-             (kind (integer-check (if explicit (second decl) (first decl)))))
+             (kind (type-check (if explicit (second decl) (first decl)))))
         (when (and kind (member name (if explicit (cddr decl) (cdr decl))))
           (when (eq kind :octet) (return :octet))
           (setq check kind))))))
@@ -561,7 +581,8 @@ recursive call nor a closure.")
 (defun new-var (name specials &optional decls)
   "Dynamic bindings can change outside lexical stores; never infer a type from their declarations."
   (let ((special (and (special-binding? name specials) t)))
-    (make-var name special *current-fn* (unless special (binding-check name decls)))))
+    (make-var name special *current-fn* (unless special (binding-check name decls))
+              (unless special (binding-elements name decls)))))
 
 (defun named-let-form (form)
   "The plain form of a named LET, (LET NAME ((VAR INIT) ...) . BODY), Scheme's: a DJOS extension,
@@ -668,7 +689,7 @@ variable bindings."
 
 (define-special the (form env)
   "Retain supported primary-value assertions even in effect context."
-  (let ((check (integer-check (second form))) (value (convert (third form) env)))
+  (let ((check (type-check (second form))) (value (convert (third form) env)))
     (if check (make-checked-node check value) value)))
 
 (define-special eval-when (form env)

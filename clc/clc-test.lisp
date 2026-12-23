@@ -400,10 +400,13 @@ Return the serial log even if incomplete; the caller checks whether the boot suc
            (dotimes (poll-count (* 20 timeout))
              (when (let ((s (read-file-string serial)))
                      ;; the kernel's fatal messages end the run at once
-                     (or (search expect s) (search "DJOS: panic" s) (search "DJOS: PANIC" s)
-                         (search "arena exhausted" s) (search "Unhandled " s) (search "halted" s)
-                         (search "DJOS: stack overflow" s)
-                         (search "CLC error" s) (search "CLC: " s)))
+                     (or (search expect s)
+                         (and (or (search "DJOS: panic" s) (search "DJOS: PANIC" s)
+                                  (search "arena exhausted" s) (search "Unhandled " s) (search "halted" s)
+                                  (search "DJOS: stack overflow" s)
+                                  (search "CLC error" s) (search "CLC: " s))
+                              ;; the rest of the message may not be written yet
+                              (progn (sleep 1) t))))
                (return))
              (unless (sb-ext:process-alive-p process) (return))
              (when poll (funcall poll))
@@ -575,7 +578,7 @@ which waits for its connection first: otherwise the next guest would count the s
 (defparameter *corpora*
   '("core" "library" "eval" "clos" "types" "files" "pprint" "combination" "environment" "conformance"
     "forms" "objects" "floats" "symbols" "clos2" "mop" "iteration" "tail-calls" "tail-calls-dispatch"
-    "specials" "inlining" "lifting" "open-coded")
+    "specials" "inlining" "lifting" "open-coded" "declared-floats")
   "File stems in clc-tests/ in evaluation order.  CHECK-CORPORA runs them in one boot and
 one shared host package, so definitions must be compatible across files.")
 
@@ -1127,6 +1130,39 @@ bindings and a nested search. Workers must not inherit the listener's choices."
     (is (search "UNUSED (:BAD FIXNUM) (:BAD FIXNUM)" output))
     (is (search "MVB (:BAD FIXNUM)" output))
     (is (search "CHECKED-VALUES (1 :SECOND) 1" output))))
+
+(test checked-floats
+  "Declared floats (D183) are checked at bindings, stores and THE in compiled code, on an operation's fast
+and slow paths. Corpus declared-floats has the rest: these differ in the interpreter, which checks nothing."
+  (let ((output
+          (boot-split
+           '((defun rejection (function &rest arguments)
+               (handler-case (apply function arguments)
+                 (type-error (c) (list (type-error-datum c) (type-error-expected-type c)))))
+             (defun single-product (a b) (declare (single-float a b)) (* a b 2))
+             (defun double-sum (a b) (declare (type double-float a) (type (double-float 0d0) b)) (+ a b 1))
+             (defun accumulate (x) (let ((s 1.0)) (declare (single-float s)) (setq s (* s x)) s))
+             (format t "~&PARAMETERS ~S~%"
+                     (list (single-product 1.5 2.0) (rejection #'single-product 1 2.0) (rejection #'single-product 1.0 2d0)
+                           (double-sum 1d0 2d0) (rejection #'double-sum 1.0 2d0) (rejection #'double-sum 1d0 nil)))
+             (format t "~&RESULTS ~S~%"
+                     (list (accumulate 2.5) (accumulate 3) (accumulate 1/2) (rejection #'accumulate 2d0)
+                           (rejection #'accumulate #c(1.0 2.0)) (rejection #'accumulate :bad)))
+             (let ((s 1d0))
+               (declare (double-float s))
+               (format t "~&STORE ~S ~S~%" (rejection (lambda (x) (setq s x)) 1.0) s))
+             (format t "~&UNUSED ~S ~S~%"
+                     (rejection (lambda (x) (let ((y x)) (declare (single-float y)) :ignored)) 1d0)
+                     (rejection (lambda (x) (the double-float x) :ignored) 1.0))
+             (format t "~&MVB ~S~%"
+                     (rejection (lambda (x) (multiple-value-bind (a b) (values 1.0 x) (declare (single-float a b)) (+ a b))) 2))
+             (format t "~&FLOAT-VALUES ~S~%" (multiple-value-list (the single-float (values 1.0 :second))))))))
+    (is (search "PARAMETERS (6.0 (1 SINGLE-FLOAT) (2.0d0 SINGLE-FLOAT) 4.0d0 (1.0 DOUBLE-FLOAT) (NIL DOUBLE-FLOAT))" output) "~A" output)
+    (is (search "RESULTS (2.5 3.0 0.5 (2.0d0 SINGLE-FLOAT) (#C(1.0 2.0) SINGLE-FLOAT) (:BAD " output))
+    (is (search "STORE (1.0 DOUBLE-FLOAT) 1.0d0" output))
+    (is (search "UNUSED (1.0d0 SINGLE-FLOAT) (1.0 DOUBLE-FLOAT)" output))
+    (is (search "MVB (2 SINGLE-FLOAT)" output))
+    (is (search "FLOAT-VALUES (1.0 :SECOND)" output))))
 
 (test binding-parity
   "Run identical binding forms through CLC and EVAL, checking both against explicit results."
@@ -6227,6 +6263,21 @@ and reachable block exits.  A variable assigned by a closure must remain boxed."
   "Return true if KIND occurs by EQ anywhere in the cons tree SEXP.  This checks for
 surviving IR markers without depending on generated names or surrounding tree shape."
   (or (eq sexp kind) (and (consp sexp) (or (ir-contains? (car sexp) kind) (ir-contains? (cdr sexp) kind)))))
+
+(test float-declarations
+  "Which checks and hints declarations leave in the IR (D183)."
+  (is (equal '(:checked :single-float (:gref x)) (optimized-sexp '(the single-float x))))
+  (is (equal '(:checked :double-float (:gref x)) (optimized-sexp '(the (double-float 0d0 1d0) x))))
+  (is (equal '(:gref x) (optimized-sexp '(the float x))))
+  (flet ((var-of (form)
+           "The first variable FORM, a LET, binds."
+           (first (djos-clc::bind-node/vars (djos-clc::convert form nil)))))
+    (let ((djos-clc::*current-fn* (djos-clc::make-fn)))
+      (is (eq :double-float (djos-clc::var/check (var-of '(cl:let ((v 1d0)) (declare (type long-float v)) v)))))
+      (is (eq :single-float (djos-clc::var/check (var-of '(cl:let ((v 1.0)) (declare (single-float v)) v)))))
+      (is (null (djos-clc::var/check (var-of '(cl:let ((v 1.0)) (declare (type (or null single-float) v)) v)))))
+      (is (eq :double-float (djos-clc::var/elements (var-of '(cl:let ((v a)) (declare (type (simple-array double-float (* *)) v)) v)))))
+      (is (null (djos-clc::var/elements (var-of '(cl:let ((v a)) (declare (type (simple-array fixnum (*)) v)) v))))))))
 
 (test optimizer-inline-policy
   "Check call boundaries and declaration shadowing directly in optimized IR."

@@ -346,7 +346,7 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
 
 (defparameter *trap-types* #(list cons fixnum symbol simple-vector simple-string character function
                              (integer 0 *) t base-char (simple-array (unsigned-byte 8) (*))
-                             (unsigned-byte 8))
+                             (unsigned-byte 8) single-float double-float)
   "Expected type specifiers indexed by the numeric type codes of runtime traps.")
 
 (defvar *runtime-error-depth* 0
