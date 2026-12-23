@@ -1,0 +1,335 @@
+;;; -*- mode: lisp; -*-
+
+(in-package "DJOS-CLC")
+
+;;; CLC lambda lifting and lambda drifting (D178): IR -> IR, after optimization and before code
+;;; generation, on a unit's toplevel function.  Both remove closures.
+;;;
+;;; Lifting.  A local function (FLET, LABELS, named LET) whose every use is a call is given the
+;;; variables it closes over as further parameters, and each call passes them.  It then closes over
+;;; nothing: it is a root function, and its calls are KCALL nodes, which jump to its label.  No
+;;; closure is made, and for LABELS no value cell.  A variable that is assigned cannot be passed (its
+;;; value cell is shared), nor can the identity of an exit, whose BLOCK or TAGBODY the function must
+;;; stay inside; a function with a free variable of either kind keeps its closure.  What a function
+;;; needs includes what the lifted functions it calls need, so the answer is a greatest fixed point:
+;;; all are assumed liftable, and those that fail are taken out until none does.
+;;;
+;;; A local function that closes over nothing but such functions needs no parameters, so it may be
+;;; used as a value too: its calls are KCALLs, and as a value it is a constant (see drifting).
+;;;
+;;; A lifted function's tail call of itself is a loop in its frame (CG-SELF-TAIL-CALL), which does not
+;;; pass again the parameters that stay the same: passing them at each step made long loops slower
+;;; than their closures did.
+;;;
+;;; Drifting.  A closure is made as far out as what it closes over allows, without new parameters:
+;;;   - one that closes over nothing is made once, when the unit is loaded, and kept in a constant
+;;;     slot, as a LOAD-TIME-VALUE is;
+;;;   - one inside a loop (a TAGBODY with a GO backward) that closes over nothing bound in the loop is
+;;;     made once before the loop.  A value cell is made where its variable is bound, so sharing one
+;;;     closure shares the same cells.
+;;; Two evaluations of a FUNCTION form may thus return one object, which CLHS 3.1.2.1.3 permits.
+;;;
+;;; A closure in a conditional part of a loop is then made even if that part never runs, once for each
+;;; time the loop is entered.
+;;;
+;;; Decisions use hash tables only to look things up, never to enumerate, and names come from
+;;; MAKE-SYMBOL: the host's and the target's units must be identical.
+
+(defvar *lambda-lifting* t "Whether an optimized unit lifts its local functions and drifts its closures.")
+
+(defparameter *maximum-lifted-variables* 8
+  "The most variables a function is given as parameters. Each call pushes them, which for many would
+cost more than the closure.")
+
+(defstruct (local-function (:conc-name local-function/) (:copier nil) (:predicate nil))
+  "A local function that may be lifted."
+  (var nil :read-only t) (fn nil :read-only t)
+  (liftable? t)
+  (value? nil)                          ; referenced other than as the callee of a call
+  (assignments 0)                       ; its LABELS's is the only one allowed
+  (extras '())                          ; the variables it needs as parameters
+  (cell nil))                           ; the constant slot that holds it as a value
+
+(defvar *local-functions* nil "Variable -> its LOCAL-FUNCTION, for the root function being lifted.")
+(defvar *lifted-root* nil "The unit's toplevel function.")
+(defvar *constant-closures* '() "(cell . fn) for each closure made at load time, newest first.")
+
+;;; ------------------------------------------------------------------------------------------
+;;; Which functions can be lifted
+
+(defun accepts-count? (fn count)
+  "Does FN's lambda list accept COUNT arguments?"
+  (and (>= count (fn/nreq fn))
+       (or (fn/rest? fn) (<= count (+ (fn/nreq fn) (fn/nopt fn))))))
+
+(defun fixed-frame? (fn)
+  "Can FN take further arguments after its own? Not if it has optional ones or reads their count."
+  (and (zerop (fn/nopt fn)) (not (fn/rest? fn))
+       (labels ((ok? (node)
+                  (and (not (and (prim-node? node)
+                                 (member (prim-node/name node)
+                                         '(djos-system::%nargs djos-system::%arg-supplied? djos-system::%rest-list))))
+                       (block children
+                         (map-children (lambda (child) (unless (ok? child) (return-from children nil))) node)
+                         t))))
+         (ok? (fn/body fn)))))
+
+(defun collect-local-functions (root)
+  "Enter ROOT's local functions in *LOCAL-FUNCTIONS* with their uses. Return them in order, and a table
+of the variables that hold the identity of an exit."
+  (let ((found '()) (exits (make-hash-table :test #'eq)))
+    (labels ((enter (var fn)
+               (unless (fn/raw fn)
+                 (let ((entry (make-local-function :var var :fn fn)))
+                   (setf (gethash var *local-functions*) entry)
+                   (push entry found))))
+             (note-exit (id)
+               (when id (setf (gethash (ref-node/var id) exits) t)))
+             (walk (node)
+               (case (node/kind node)
+                 ((:bind)
+                  (dolist (entry (labels-functions node)) (enter (car entry) (closure-node/fn (cdr entry))))
+                  (mapc (lambda (var init)
+                          (when (and (closure-node? init) (not (var/special var)) (not (var/check var)) (not (var/assigned var)))
+                            (enter var (closure-node/fn init))))
+                        (bind-node/vars node) (bind-node/inits node))
+                  (map-children #'walk node))
+                 ((:ref)
+                  (let ((entry (gethash (ref-node/var node) *local-functions*)))
+                    (when entry (setf (local-function/value? entry) t))))
+                 ((:set)
+                  (let ((entry (gethash (set-node/var node) *local-functions*)))
+                    (when (and entry (> (incf (local-function/assignments entry)) 1))
+                      (setf (local-function/liftable? entry) nil)))
+                  (walk (set-node/value node)))
+                 ((:call)
+                  (let* ((callee (call-node/callee node))
+                         (entry (and (ref-node? callee) (gethash (ref-node/var callee) *local-functions*))))
+                    (cond ((null entry) (walk callee))
+                          ;; a call with a wrong number of arguments is left to signal
+                          ((not (accepts-count? (local-function/fn entry) (length (call-node/args node))))
+                           (setf (local-function/liftable? entry) nil)))
+                    (mapc #'walk (call-node/args node))))
+                 ((:closure) (walk (fn/body (closure-node/fn node))))
+                 ((:return) (note-exit (return-node/id node)) (map-children #'walk node))
+                 ((:go) (note-exit (go-node/id node)))
+                 (t (map-children #'walk node)))))
+      (walk (fn/body root)))
+    (values (nreverse found) exits)))
+
+(defun decide-lifting (entries exits)
+  "Leave LIFTABLE? true in those of ENTRIES that can be lifted, with their EXTRAS."
+  (labels ((lifted (var)
+             (let ((entry (gethash var *local-functions*)))
+               (and entry (local-function/liftable? entry) entry)))
+           (add (entry var)
+             (unless (member var (local-function/extras entry))
+               (setf (local-function/extras entry) (append (local-function/extras entry) (list var)))
+               t))
+           (propagate ()
+             ;; what each needs itself, then what the functions it calls need, until nothing is added
+             (dolist (entry entries)
+               (setf (local-function/extras entry)
+                     (remove-if #'lifted (fn/free (local-function/fn entry)))))
+             (do ((changed t)) ((not changed))
+               (setf changed nil)
+               (dolist (entry entries)
+                 (when (local-function/liftable? entry)
+                   (dolist (var (fn/free (local-function/fn entry)))
+                     (let ((callee (lifted var)))
+                       (when (and callee (not (eq callee entry)))
+                         (dolist (extra (local-function/extras callee))
+                           (when (add entry extra) (setf changed t))))))))))
+           (possible? (entry)
+             (let ((extras (local-function/extras entry)))
+               (or (null extras)
+                   (and (not (local-function/value? entry))
+                        (<= (length extras) *maximum-lifted-variables*)
+                        (notany (lambda (var) (or (var/assigned var) (gethash var exits))) extras)
+                        (fixed-frame? (local-function/fn entry)))))))
+    (do ((failed t)) ((not failed))
+      (setf failed nil)
+      (propagate)
+      ;; a function that fails becomes a variable its callers need
+      (dolist (entry (remove-if #'possible? (remove-if-not #'local-function/liftable? entries)))
+        (setf (local-function/liftable? entry) nil failed t)))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Lifting them
+
+(defun constant-closure (fn)
+  "Make FN, which closes over nothing, a closure of the toplevel function made when the unit is loaded.
+Return the constant slot's cell."
+  (let ((cell (make-ltv-cell)))
+    (push cell *ltv-cells*)
+    (push (cons cell fn) *constant-closures*)
+    (setf (fn/parent fn) *lifted-root*)
+    cell))
+
+(defun lift-calls (node substitutes)
+  "NODE without the bindings of the lifted functions, its calls of them passing their extra variables.
+SUBSTITUTES maps variables to the parameters that stand for them in the function NODE is in."
+  (labels ((current (var) (or (cdr (assoc var substitutes)) var))
+           (lifted (var)
+             (let ((entry (gethash var *local-functions*)))
+               (and entry (local-function/liftable? entry) entry)))
+           (value-cell (entry)
+             (or (local-function/cell entry)
+                 (setf (local-function/cell entry) (constant-closure (local-function/fn entry)))))
+           (walk (node)
+             (case (node/kind node)
+               ((:ref)
+                (let* ((var (ref-node/var node)) (entry (lifted var)))
+                  (cond (entry (make-ltv-ref-node (value-cell entry)))
+                        ((assoc var substitutes) (make-ref-node (current var)))
+                        (t node))))
+               ((:call)
+                (let* ((callee (call-node/callee node))
+                       (entry (and (ref-node? callee) (lifted (ref-node/var callee)))))
+                  (if entry
+                      (make-kcall-node (local-function/fn entry)
+                                       (append (mapcar #'walk (call-node/args node))
+                                               (mapcar (lambda (var) (make-ref-node (current var))) (local-function/extras entry))))
+                      (map-node #'walk node))))
+               ((:bind)
+                (let ((doomed (remove-if-not #'lifted (bind-node/vars node))))
+                  (dolist (var doomed) (lift-body (lifted var)))
+                  (if doomed
+                      (walk (remove-functions node doomed))
+                      (map-node #'walk node))))
+               ((:closure)
+                (let ((fn (closure-node/fn node)))
+                  (setf (fn/body fn) (walk (fn/body fn)))
+                  node))
+               (t (map-node #'walk node)))))
+    (walk node)))
+
+(defun lift-body (entry)
+  "Make the function of ENTRY a root function that takes its extra variables after its own arguments."
+  (let* ((fn (local-function/fn entry)) (extras (local-function/extras entry)) (first (fn/nreq fn))
+         (parameters (mapcar (lambda (var) (make-var (var/name var) nil fn)) extras))
+         (body (lift-calls (fn/body fn) (mapcar #'cons extras parameters))))
+    (setf (fn/free fn) '()
+          (fn/nreq fn) (+ first (length extras)))
+    ;; one used as a value has become, or will, a closure of the toplevel function
+    (unless (local-function/value? entry)
+      (setf (fn/parent fn) nil)
+      (push fn (fn/lifted *lifted-root*)))
+    (setf (fn/body fn)
+          (if extras
+              (let ((index (1- first)))
+                (make-bind-node parameters
+                                (mapcar (lambda (parameter)
+                                          (setf (var/parameter parameter) (incf index))
+                                          (make-prim-node 'djos-system::%arg (list (make-const-node index))))
+                                        parameters)
+                                body))
+              body))))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Drifting
+
+(defun drift-constants (node owner)
+  "NODE, in the function OWNER, with each closure that closes over nothing read from a constant slot."
+  (labels ((walk (node)
+             (if (closure-node? node)
+                 (let ((fn (closure-node/fn node)))
+                   (setf (fn/body fn) (drift-constants (fn/body fn) fn))
+                   ;; the toplevel function's own are made once already
+                   (if (or (fn/free fn) (fn/raw fn) (eq owner *lifted-root*))
+                       node
+                       (make-ltv-ref-node (constant-closure fn))))
+                 (map-node #'walk node))))
+    (walk node)))
+
+(defun looping-tagbody? (node)
+  "Does the TAGBODY NODE have a GO to a tag at or before the statement the GO is in?"
+  (let ((passed '()))
+    (labels ((goes-back? (node)
+               (or (and (go-node? node) (member (go-node/tag node) passed) t)
+                   (and (closure-node? node) (goes-back? (fn/body (closure-node/fn node))))
+                   (block children
+                     (map-children (lambda (child) (when (goes-back? child) (return-from children t))) node)
+                     nil))))
+      (dolist (item (tagbody-node/items node) nil)
+        (cond ((tag? item) (push item passed))
+              ((goes-back? item) (return t)))))))
+
+(defun variables-bound-in (node)
+  "A table of the variables bound in NODE, those of its closures' bodies and exits' identities included."
+  (let ((table (make-hash-table :test #'eq)))
+    (labels ((enter (var) (when var (setf (gethash var table) t)))
+             (walk (node)
+               (case (node/kind node)
+                 ((:bind) (mapc #'enter (bind-node/vars node)))
+                 ((:mvbind) (mapc #'enter (mvbind-node/vars node)))
+                 ((:block) (enter (blk/idvar (block-node/blk node))))
+                 ((:tagbody) (enter (tb/idvar (tagbody-node/tb node))))
+                 ((:closure) (walk (fn/body (closure-node/fn node)))))
+               (map-children #'walk node)))
+      (walk node))
+    table))
+
+(defun drift-from-loops (node owner)
+  "NODE, in the function OWNER, with the closures that do not depend on a loop made before it."
+  (labels ((walk (node)
+             (case (node/kind node)
+               ((:closure)
+                (let ((fn (closure-node/fn node)))
+                  (setf (fn/body fn) (drift-from-loops (fn/body fn) fn))
+                  node))
+               ((:tagbody) (if (looping-tagbody? node) (walk-loop node) (map-node #'walk node)))
+               (t (map-node #'walk node))))
+           (walk-loop (loop)
+             (let ((inside (variables-bound-in loop)) (vars '()) (closures '()))
+               (labels ((replace-closures (node)
+                          (if (and (closure-node? node) (not (fn/raw (closure-node/fn node)))
+                                   (notany (lambda (var) (gethash var inside)) (fn/free (closure-node/fn node))))
+                              (let ((var (make-var (make-symbol "DRIFTED") nil owner)))
+                                (push var vars)
+                                (push (walk node) closures)
+                                (make-ref-node var))
+                              (map-node #'replace-closures node))))
+                 (let ((rest (map-node #'walk (replace-closures loop))))
+                   (if vars
+                       (make-bind-node (nreverse vars) (nreverse closures) rest)
+                       rest))))))
+    (walk node)))
+
+;;; ------------------------------------------------------------------------------------------
+;;; The phase
+
+(defun map-unit-functions (function root)
+  "Call FUNCTION on ROOT and then on each function lifted out of it."
+  (funcall function root)
+  (mapc function (fn/lifted root)))
+
+(defun reanalyze (root)
+  "Analyze ROOT and the functions lifted out of it again after their trees changed."
+  (map-unit-functions (lambda (fn) (clear-analysis (fn/body fn))) root)
+  (map-unit-functions #'analyze-function root))
+
+(defun lift-and-drift (root)
+  "Lift the local functions of ROOT, a unit's analyzed toplevel function, and drift its closures.
+FN/LIFTED holds the lifted ones, themselves analyzed. Return ROOT."
+  (let ((*local-functions* (make-hash-table :test #'eq)) (*lifted-root* root) (*constant-closures* '())
+        (*optimizer-changed* nil))
+    (multiple-value-bind (entries exits) (collect-local-functions root)
+      (decide-lifting entries exits)
+      (setf (fn/body root) (lift-calls (fn/body root) '()))
+      (make-constant-closures root)
+      (reanalyze root))
+    (map-unit-functions (lambda (fn) (setf (fn/body fn) (drift-constants (fn/body fn) fn))) root)
+    (make-constant-closures root)
+    (map-unit-functions (lambda (fn) (setf (fn/body fn) (drift-from-loops (fn/body fn) fn))) root)
+    (reanalyze root)
+    root))
+
+(defun make-constant-closures (root)
+  "Store the closures drifted so far in their constant slots before anything else in ROOT runs."
+  (when *constant-closures*
+    (setf (fn/body root)
+          (make-seq-node (append (mapcar (lambda (entry) (make-ltv-init-node (car entry) (make-closure-node (cdr entry))))
+                                         (reverse *constant-closures*))
+                                 (list (fn/body root))))
+          *constant-closures* '())))

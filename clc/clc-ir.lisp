@@ -18,6 +18,9 @@
 ;;;   optimization                   IR -> IR (D75): rewrites the trees with what the analysis found
 ;;;     (clc-optimize.lisp)          (new nodes; a closure's FN gets a new body), using the
 ;;;                                  optimization fields, and analyzes the result again.
+;;;   lifting and drifting           IR -> IR (D178): gives local functions their free variables as
+;;;     (clc-lift.lisp)              parameters, makes closures once where it can, and analyzes the
+;;;                                  result again.
 ;;;   code generation                IR -> LAP: reads the analyzed tree, and keeps its own
 ;;;     (clc-codegen.lisp)           annotations in the code-generation fields (frame slots, labels,
 ;;;                                  exit points).
@@ -46,6 +49,8 @@ decides capture and boxing before code generation assigns storage."
   ;; one use is a call that may inline it (:INLINED once inlined)
   (uses 0) (substitute nil) (inline nil)
   (notinline nil)                       ; a local function referenced under NOTINLINE
+  ;; lifting: the index of the argument it holds, when it is a parameter given to a lifted function
+  (parameter nil)
   ;; code generation: the frame slot in its owner's frame
   (slot nil))
 
@@ -64,6 +69,8 @@ its IR body, free-variable ordering and generated entry."
   ;; analysis: the variables of enclosing functions it references, in the order of their first
   ;; references; its closure holds them (or their value cells)
   (free '())
+  ;; lifting, in a unit's toplevel function: the local functions made root functions, newest first
+  (lifted '())
   ;; code generation: the entry label; whether its code has been generated
   (label nil) (compiled nil))
 
@@ -111,6 +118,7 @@ constant-vector index before code generation."
 ;;; type says what it holds:
 ;;;   :node a node   :nodes a list of nodes   :items a list of nodes and tags (a tagbody's body)
 ;;;   :node? a node or NIL   :var a var   :vars a list of vars   :fn a fn   :blk a blk   :tag a tag
+;;;   :callee a fn called by its label, whose body is not part of the node
 ;;;   :tb a tb   :cell an ltv-cell   :symbol a symbol   :datum any object (a literal)
 ;;; Fields of types :node, :nodes, :node? and :items hold the node's children, in evaluation order.
 ;;; A field marked :analysis is not given to the constructor: the analysis phase sets it.
@@ -180,6 +188,8 @@ the predicate KIND-NODE?."
   (fn :fn))
 (define-node :call "Calls the function CALLEE evaluates to with ARGS."
   (callee :node) (args :nodes))
+(define-node :kcall "Calls the known function FN, which closes over nothing, with ARGS (clc-lift.lisp)."
+  (fn :callee) (args :nodes))
 (define-node :gcall "Calls the global function NAME with ARGS."
   (name :symbol) (args :nodes))
 (define-node :gfun "Look up the current function binding of NAME as a value, without calling it."
@@ -270,6 +280,7 @@ body), blocks, tagbodies and tags by name; for reading, not for compiling."
                ((:var) (list :var (var/name value)))
                ((:vars) (mapcar (lambda (v) (list :var (var/name v))) value))
                ((:fn) (list :fn (fn/name value) (fn/lambda-list value) (ir-sexp (fn/body value))))
+               ((:callee) (fn/name value))
                ((:blk) (blk/name value))
                ((:tb) :tagbody)
                ((:tag) (tag/name value))
@@ -304,6 +315,7 @@ identity.  Returns FN."
                          ((:var) (var? value))
                          ((:vars) (and (listp value) (every #'var? value)))
                          ((:fn) (fn? value))
+                         ((:callee) (and (fn? value) (not (fn/raw value)) (null (fn/free value))))
                          ((:blk) (blk? value))
                          ((:tb) (tb? value))
                          ((:tag) (tag? value))

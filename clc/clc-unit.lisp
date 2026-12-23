@@ -561,14 +561,17 @@ across the entire unit. Interned symbols and other atomic constants need no tabl
 (clc-ir.lisp VERIFY-IR).")
 
 (defun prepare-function (fn)
-  "Analyzes the root function FN and, when *OPTIMIZE*, optimizes it (which analyzes it again),
-verifying its IR after each phase when *VERIFY-IR*.  Returns FN."
+  "Analyzes the root function FN and, when *OPTIMIZE*, optimizes it, lifts its local functions and
+drifts its closures (each of which analyzes it again), verifying its IR after each phase when *VERIFY-IR*.  Returns FN."
   (when *verify-ir* (verify-ir fn))
   (analyze-function fn)
   (when *verify-ir* (verify-ir fn :analyzed t))
   (when *optimize*
     (optimize-function fn)
-    (when *verify-ir* (verify-ir fn :analyzed t)))
+    (when *verify-ir* (verify-ir fn :analyzed t))
+    (unless (or (fn/raw fn) (null *lambda-lifting*))
+      (lift-and-drift fn)
+      (when *verify-ir* (map-unit-functions (lambda (fn) (verify-ir fn :analyzed t)) fn))))
   fn)
 
 (defun packed-literal-tree (tree)
@@ -892,14 +895,14 @@ only standalone raw entries, returning their verified byte bounds as a second va
                 (process form)))
             (dolist (form forms) (process form)))))
     (setf (fn/body top) (make-seq-node (revappend *toplevel-nodes* (list +nil-node+))))
+    (prepare-function top)
+    (dolist (raw raw-fns) (prepare-function raw))
     ;; the load-time-value cells' constant slots come first, in the order of their forms
     (dolist (cell (reverse *ltv-cells*))
       (let ((placeholder (list :ltv)))
         (push placeholder *unit-constant-list*)
         (setf (ltv-cell/index cell)
               (setf (gethash placeholder *unit-constants*) (hash-table-count *unit-constants*)))))
-    (prepare-function top)
-    (dolist (raw raw-fns) (prepare-function raw))
     (let* ((chunks '())                 ; each function's code, newest first (appending each
            (top-code (cg-function top)))  ; to the whole would be quadratic)
       (do () ((null *pending-fns*))

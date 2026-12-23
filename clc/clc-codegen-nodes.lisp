@@ -116,6 +116,7 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
     (:mvbind (cg-bind (mvbind-node/vars node) nil (mvbind-node/form node) (mvbind-node/body node) ctx tail))
     (:closure (cg-closure (closure-node/fn node)) (single ctx))
     (:call (cg-call (call-node/callee node) (call-node/args node) tail))
+    (:kcall (cg-known-call (kcall-node/fn node) (kcall-node/args node) tail))
     (:gcall (if *restricted-code*
                 (cg-prim (sys "%RAW-CALL")
                          (cons (const (gcall-node/name node)) (gcall-node/args node)) ctx)
@@ -343,8 +344,8 @@ an indirect call, leaving the callable descriptor in RAX."
   "Compile ARGS left to right, pushing each primary value and tracking the resulting stack depth."
   (dolist (a args) (cg a :value) (push-rax)))
 
-(defun emit-tail-call (n)
-  "Jumps to the function in RAX with the N arguments at RSP (the first one deepest) in place of this
+(defun emit-tail-call (n &optional label)
+  "Jumps to the function in RAX (at LABEL, if given) with the N arguments at RSP (the first one deepest) in place of this
 frame.  The arguments move to end where this function's own arguments end (slot 1 has their count),
 under the return address, and RBP becomes the caller's again; the callee may take more arguments
 than this function did, since every caller restores RSP from its own frame."
@@ -360,7 +361,7 @@ than this function did, since every caller restores RSP from its own frame."
         '(mov (@ :rsp) :r8)
         '(mov :rbp :r9)
         `(mov :ecx ,(fixnum-value n))
-        `(jmp (@ (+ :rax ,(fun-element-offset 0))))))
+        `(jmp ,(or label `(@ (+ :rax ,(fun-element-offset 0)))))))
 
 (defun emit-tail-call-counted ()
   "EMIT-TAIL-CALL for a count known at run time: RCX = the count (a fixnum), the arguments at RSP."
@@ -397,6 +398,42 @@ a tail jump or an indirect call that moves the primary result to RAX and restore
         (progn (emit `(mov :ecx ,(fixnum-value n))
                      `(call (@ (+ :rax ,(fun-element-offset 0))))
                      '(mov :rax :rdx))
+               (set-rsp base depth)))
+    (setf *depth* depth)))
+
+(defvar *self-call-label* nil
+  "The label a tail call of the current function to itself jumps to, once there is one.")
+
+(defun cg-self-tail-call (args)
+  "Call the current function, which takes exactly ARGS, again in its own frame. A parameter lifting
+gave it that is passed on is in its place already. The jump goes to the stack check, by which a
+thread also learns that the heap is low; nothing is pending in tail position that needs a new frame."
+  (let ((depth *depth*) (n (length args)) (stores '()) (index -1))
+    (dolist (arg args)
+      (incf index)
+      (unless (and (ref-node? arg) (eq (var/owner (ref-node/var arg)) *fn*) (eql (var/parameter (ref-node/var arg)) index))
+        (cg arg :value)
+        (push-rax)
+        (push `(mov (@ (+ :rbp ,(+ 8 (* 8 (- n index))))) :rax) stores)))
+    (dolist (store stores) (pop-reg :rax) (emit store))
+    (set-rsp nil 0)
+    ;; the count, for the arity check after the stack check
+    (emit `(mov :ecx ,(fixnum-value n))
+          `(jmp ,(or *self-call-label* (setf *self-call-label* (new-label "SELF")))))
+    (setf *depth* depth)))
+
+(defun cg-known-call (fn args &optional tail)
+  "Call FN of this unit by its label. It closes over nothing, so all it needs from a closure is the
+unit's constants, and the current function's own closure serves."
+  (when (and tail (eq fn *fn*) (zerop (fn/nopt fn)) (not (fn/rest? fn)))
+    (return-from cg-known-call (cg-self-tail-call args)))
+  (push fn *pending-fns*)
+  (let ((n (length args)) (base *base*) (depth *depth*) (label (fn-entry-label fn)))
+    (push-arguments args)
+    (emit `(mov :rax ,(slot 0)))
+    (if tail
+        (emit-tail-call n label)
+        (progn (emit `(mov :ecx ,(fixnum-value n)) `(call ,label) '(mov :rax :rdx))
                (set-rsp base depth)))
     (setf *depth* depth)))
 
@@ -690,7 +727,7 @@ values. Compile the body relative to the resulting RSP, then restore the old cha
   "Return complete LAP for analyzed FN, resolving stack adjustments after the body has allocated
 its slots. Raw functions export their labels and need no constants vector. Restricted code also
 omits stack and arity checks and relies on the caller to exclude preemption and collection."
-  (let* ((*fn* fn) (*code* '()) (*depth* 0) (*base* nil) (*unwind-entries* '())
+  (let* ((*fn* fn) (*self-call-label* nil) (*code* '()) (*depth* 0) (*base* nil) (*unwind-entries* '())
          (body-start (new-label "BODY"))
          (end (unless (or *restricted-code* (fn/raw fn)) (new-label "FEND")))
          (*nslots* (if end 4 3)))
@@ -730,6 +767,7 @@ omits stack and arity checks and relies on the caller to exclude preemption and 
               (mov ,(slot 2) :r8)))
         ;; D115: entered below the thread's stack limit, with the frame's slots valid: signals
         ;; CONTROL-STACK-EXHAUSTED (OS.md 4.6)
+        ,@(when *self-call-label* `((:label ,*self-call-label*)))
         ,@(unless *restricted-code*
             `((cmp :rsp ,(thread-operand (djos-constants:thread-offset :stack-limit)))
               (jb :clc-stack-exhausted)

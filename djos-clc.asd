@@ -14,13 +14,14 @@
                  (:file "clc-convert" :depends-on ("clc-ir"))
                  (:file "clc-analyze" :depends-on ("clc-ir"))
                  (:file "clc-optimize" :depends-on ("clc-analyze"))
+                 (:file "clc-lift" :depends-on ("clc-optimize"))
                  (:file "clc-codegen" :depends-on ("clc-convert"))
                  (:file "clc-codegen-nodes" :depends-on ("clc-codegen"))
                  (:file "clc-prims" :depends-on ("clc-codegen-nodes"))
                  (:file "clc-prims-data" :depends-on ("clc-prims"))
                  (:file "clc-prims-system" :depends-on ("clc-prims-data"))
                  (:file "clc-asm" :depends-on ("clc"))
-                 (:file "clc-unit" :depends-on ("clc-optimize" "clc-prims-system" "clc-asm"))
+                 (:file "clc-unit" :depends-on ("clc-lift" "clc-prims-system" "clc-asm"))
                  (:file "clc-build" :depends-on ("clc-unit"))))))
 
 (defsystem "djos-clc/test"

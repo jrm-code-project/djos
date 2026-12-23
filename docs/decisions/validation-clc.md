@@ -4,6 +4,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Lambda lifting and lambda drifting (2026-12-23, D178). Off and on in one
+  guest: a loop over a free variable 3.3 and 2.1 ns a step, a loop of four
+  steps 29 and 11 ns, a closure over nothing 15 and 7.5 ns, one drifted from a
+  loop 16 and 7.6 ns; the Gabriel benchmarks did not change. New corpus
+  `lifting` and host test `lambda-lifting`; `ir-verifies-runtime` now verifies
+  the lifted functions too. Host suites, CLC-QEMU and CLC-SELFHOST pass.
 - `aref` with one subscript and structure functions open-coded (2026-12-23,
   D177). DJOS's time over SBCL's on the Gabriel benchmarks, before and after:
   TRIANGLE 7.2 and 2.4, TRAVERSE 7.2 and 1.8, FFT 173 and 89, PUZZLE 42 and 25

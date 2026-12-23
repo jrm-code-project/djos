@@ -575,7 +575,7 @@ which waits for its connection first: otherwise the next guest would count the s
 (defparameter *corpora*
   '("core" "library" "eval" "clos" "types" "files" "pprint" "combination" "environment" "conformance"
     "forms" "objects" "floats" "symbols" "clos2" "mop" "iteration" "tail-calls" "tail-calls-dispatch"
-    "specials" "inlining")
+    "specials" "inlining" "lifting")
   "File stems in clc-tests/ in evaluation order.  CHECK-CORPORA runs them in one boot and
 one shared host package, so definitions must be compatible across files.")
 
@@ -6053,6 +6053,46 @@ enabled before and after analysis.  Require every compilation to emit a nonempty
     (djos-clc::optimize-function root)
     (djos-clc::verify-ir root :analyzed t)
     (djos-clc::ir-sexp (djos-clc::fn/body root))))
+
+(defun lifted-sexps (form)
+  "The IR-SEXP of FORM's tree after lifting and drifting, and of each function lifted out of it, verified."
+  (let ((root (analyzed-ir form)) (djos-clc::*ltv-cells* '()) (sexps '()))
+    (djos-clc::optimize-function root)
+    (djos-clc::lift-and-drift root)
+    (djos-clc::map-unit-functions
+     (lambda (fn)
+       (djos-clc::verify-ir fn :analyzed t)
+       (push (djos-clc::ir-sexp (djos-clc::fn/body fn)) sexps))
+     root)
+    (nreverse sexps)))
+
+(test lambda-lifting
+  "Which local functions are lifted and which closures drift (D178). A form's own LAMBDA stands for a DEFUN's."
+  (flet ((calls (form) (ir-contains? (lifted-sexps form) :kcall))
+         (functions (form) (length (lifted-sexps form)))
+         (closures (form)
+           (labels ((walk (x) (if (consp x) (+ (if (eq (car x) :closure) 1 0) (walk (car x)) (walk (cdr x))) 0)))
+             (walk (lifted-sexps form)))))
+    ;; a loop over a free variable
+    (let ((form '(lambda (n) (labels ((next (i) (if (= i n) i (next (+ i 1))))) (next 0)))))
+      (is (calls form)) (is (= 2 (functions form))) (is (= 1 (closures form))))
+    ;; used as a value too, closing over nothing: a constant and direct calls
+    (let ((form '(lambda (l) (labels ((f (x) (if (g x) (mapcar #'f x) x))) (f l)))))
+      (is (calls form)) (is (ir-contains? (lifted-sexps form) :ltv-ref)) (is (= 1 (functions form))))
+    ;; not lifted: an assigned free variable, an exit, a value that closes over a variable, a wrong count
+    (dolist (form '((lambda (n) (let ((c 0)) (labels ((f (x) (setq c (+ c x)) (if (g x) (f (- x 1)) c))) (f n))))
+                    (lambda (n) (block b (flet ((f (x) (if (g x) (return-from b n)))) (f 1) (f 2))))
+                    (lambda (n) (labels ((f (x) (if (g x) (mapcar #'f x) n))) (f n)))
+                    (lambda (n) (labels ((f (x) (if (g x) (f) n))) (f n)))))
+      (is (not (calls form)) "~S should keep its closure" form))
+    ;; a closure in a loop is made before it unless it needs what the loop binds
+    (flet ((drifted (form)
+             (let ((sexp (lifted-sexps form)))
+               (labels ((loops (x) (cond ((atom x) '()) ((eq (car x) :tagbody) (list x)) (t (append (loops (car x)) (loops (cdr x)))))))
+                 (not (ir-contains? (loops sexp) :closure))))))
+      (is (drifted '(lambda (l n) (tagbody top (h l (lambda (x) (g x n))) (if (p) (go top))))))
+      (is (not (drifted '(lambda (l) (tagbody top (let ((n (q))) (h l (lambda (x) (g x n)))) (if (p) (go top)))))))
+      (is (not (drifted '(lambda (l n) (tagbody (if (p) (go end)) (h l (lambda (x) (g x n))) end))))))))
 
 (test host-let
   "The host's LET (named-let.lisp): this package's LET is DJOS-LET:LET, which runs the named form on
