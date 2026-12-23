@@ -4,6 +4,10 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Unicode glyphs on the console (2026-12-23, D188). New CLC-QEMU test
+  `console-unicode` compares screendumps with `console.font` bit for bit:
+  narrow, wide and missing glyphs, wrapping, overwritten halves, editing and
+  scrollback; a canvas draws the same. New host test `console-font-file`.
 - UTF-8 and scrollback on the framebuffer console (2026-12-23, D187). New
   CLC-QEMU test `console-scrollback` reads screendumps: whole and malformed
   sequences, a typed one edited, and paging to both ends of a full ring from

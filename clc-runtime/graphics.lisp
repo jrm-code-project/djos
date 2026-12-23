@@ -263,24 +263,25 @@ upper bounds, or NIL for an empty intersection."
     (logior (aref pixels i) (ash (aref pixels (+ i 1)) 8) (ash (aref pixels (+ i 2)) 16) (ash (aref pixels (+ i 3)) 24))))
 
 (defun draw-glyph (canvas x y code foreground background)
-  "Rasterize the 8 by 16 console glyph for CODE in the two supplied colors, clipping to CANVAS
-and marking the visible part dirty."
-  ;; one 8x16 cell, clipped; bit 7 of a row's byte is its leftmost pixel.  The font holds codes
-  ;; 32-126; others draw as ?, as on the kernel's console.
-  (let* ((font (console-font-address)) (pixels (canvas/data canvas)) (limit *canvas-clip*)
+  "Rasterize the glyph of CODE, 8 or 16 pixels wide (CONSOLE-COLUMNS) and 16 high, in the two supplied
+colors, clipping to CANVAS and marking the visible part dirty."
+  ;; a cell of 8x16 pixels at a time, clipped; bit 7 of a row's byte is its leftmost pixel
+  (let* ((pixels (canvas/data canvas)) (limit *canvas-clip*) (columns (console-columns code))
          (left (if limit (max 0 (first limit)) 0)) (top (if limit (max 0 (second limit)) 0))
          (w (canvas/width canvas)) (h (canvas/height canvas))
          (right (if limit (min w (third limit)) w)) (bottom (if limit (min h (fourth limit)) h)))
-    (dotimes (row 16)
-      (let ((py (+ y row)))
-        (when (and (<= top py) (< py bottom))
-          (let ((bits (%mem-ref8 (+ font (* 16 (- (if (<= 32 code 126) code 63) 32)) row))))
-            (dotimes (column 8)
-              (let ((px (+ x column)))
-                (when (and (<= left px) (< px right))
-                  (%octets-fill32 pixels (* 4 (+ (* py w) px)) 1
-                                  (if (logbitp (- 7 column) bits) foreground background)))))))))
-    (let ((clip (clip canvas x y 8 16)))
+    (dotimes (half columns)
+      (multiple-value-bind (font glyph) (console-glyph code (= half 1))
+        (dotimes (row 16)
+          (let ((py (+ y row)))
+            (when (and (<= top py) (< py bottom))
+              (let ((bits (if font (%octet-ref font (+ glyph row)) (%mem-ref8 (+ glyph row)))))
+                (dotimes (column 8)
+                  (let ((px (+ x (* 8 half) column)))
+                    (when (and (<= left px) (< px right))
+                      (%octets-fill32 pixels (* 4 (+ (* py w) px)) 1
+                                      (if (logbitp (- 7 column) bits) foreground background)))))))))))
+    (let ((clip (clip canvas x y (* 8 columns) 16)))
       (when clip (apply #'mark-dirty canvas clip)))))
 
 ;;; D160: blending, for images with transparency and antialiased text
@@ -329,15 +330,18 @@ to CANVAS and *CANVAS-CLIP*, marking what changed dirty."
     canvas))
 
 (defun draw-character (canvas x y character &key (foreground #xE0E0E0) (background 0))
-  "Draws CHARACTER in the 8x16 font (codes 32-126; others as ?) with its top left corner at X, Y."
+  "Draws CHARACTER in the console's font with its top left corner at X, Y."
   (with-canvas (canvas) (draw-glyph canvas x y (char-code character) foreground background))
   canvas)
 
 (defun draw-string (canvas x y string &key (foreground #xE0E0E0) (background 0))
-  "Draws STRING on one line from X, Y, 8 pixels a character."
+  "Draws STRING on one line from X, Y, 8 pixels a character, 16 for a wide one."
   (with-canvas (canvas)
-    (dotimes (i (length string))
-      (draw-glyph canvas (+ x (* 8 i)) y (char-code (aref string i)) foreground background)))
+    (let ((px x))
+      (dotimes (i (length string))
+        (let ((code (char-code (aref string i))))
+          (draw-glyph canvas px y code foreground background)
+          (incf px (* 8 (console-columns code)))))))
   canvas)
 
 (defun flush-canvas (canvas)
@@ -531,7 +535,7 @@ one is already running. Return CANVAS."
   "A text grid rendered on a canvas, retaining the characters in row order, the cursor's cell
 and the foreground and background colors for drawing."
   (canvas nil :read-only t) (columns nil :read-only t) (rows nil :read-only t)
-  (cells nil :read-only t)                                 ; a string, ROWS x COLUMNS characters
+  (cells nil :read-only t)               ; a string, ROWS x COLUMNS characters, #\Null right of a wide one
   (column 0) (row 0)
   (foreground #xE0E0E0 :read-only t) (background 0 :read-only t))
 
@@ -542,8 +546,8 @@ and the foreground and background colors for drawing."
 
 (defun terminal-line (terminal row)
   "The characters of ROW of TERMINAL's grid, trailing spaces removed."
-  (string-right-trim " " (subseq (terminal/cells terminal) (* row (terminal/columns terminal))
-                                 (* (1+ row) (terminal/columns terminal)))))
+  (string-right-trim " " (remove #\Null (subseq (terminal/cells terminal) (* row (terminal/columns terminal))
+                                                (* (1+ row) (terminal/columns terminal))))))
 
 (defun terminal-scroll (terminal)
   "Shift both the cell grid and its pixels up one row, blank the last row and mark the terminal
@@ -569,13 +573,25 @@ as needed. Return CHAR."
                  (terminal-scroll terminal))))
       (cond ((char= char #\Newline) (newline))
             ((char= char #\Return) (setf (terminal/column terminal) 0))
-            (t (when (>= (terminal/column terminal) columns) (newline))
-               (let ((col (terminal/column terminal)) (row (terminal/row terminal)))
-                 (setf (char (terminal/cells terminal) (+ (* row columns) col)) char)
-                 (draw-character (terminal/canvas terminal) (* 8 col) (* 16 row) char
-                                 :foreground (terminal/foreground terminal)
-                                 :background (terminal/background terminal))
-                 (incf (terminal/column terminal)))))))
+            (t (let ((width (min columns (console-columns (char-code char)))))
+                 (when (> (+ (terminal/column terminal) width) columns) (newline))
+                 (let* ((col (terminal/column terminal)) (row (terminal/row terminal)) (end (+ col width))
+                        (cells (terminal/cells terminal)) (start (* row columns)))
+                   (flet ((draw (col char)
+                            (draw-character (terminal/canvas terminal) (* 8 col) (* 16 row) char
+                                            :foreground (terminal/foreground terminal)
+                                            :background (terminal/background terminal))))
+                     ;; blank the halves of wide characters that this one cuts in two
+                     (when (and (plusp col) (char= (char cells (+ start col)) #\Null))
+                       (setf (char cells (+ start col -1)) #\Space)
+                       (draw (1- col) #\Space))
+                     (when (and (< end columns) (char= (char cells (+ start end)) #\Null))
+                       (setf (char cells (+ start end)) #\Space)
+                       (draw end #\Space))
+                     (setf (char cells (+ start col)) char)
+                     (when (= width 2) (setf (char cells (+ start col 1)) #\Null))
+                     (draw col char))
+                   (setf (terminal/column terminal) end)))))))
   char)
 
 (defun terminal-write-string (terminal string)

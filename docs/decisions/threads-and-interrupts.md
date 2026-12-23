@@ -3941,11 +3941,35 @@ row that scrolled off the screen was lost.
 - **Decoding** is in `console-byte`, between COM1, which still gets the bytes as they are, and the grid, which gets characters. It is not in
   `console-output-byte`, which feeds both. The state between bytes is changed only under the kernel lock. A malformed sequence (overlong,
   a surrogate, cut short) shows one replacement character for each part that could not be used, and the byte that cut it short counts afresh.
-- **The font** still has only codes 32 to 126, so any other character is one question mark. Showing more takes a larger font and a shadow
-  with more than a byte per cell.
+- **The font** had only codes 32 to 126, so any other character was one question mark, until D188.
 - **The line editor** reads a typed UTF-8 sequence as one character. It took each byte for a character, which would no longer match the
   cells on the screen.
 - **Scrollback** is a ring of 1000 rows in the heap, made when the listener turns input on. Page Up and Page Down in the line editor move the
   screen by a page less one row. Any byte written to the console, an echo too, returns to the live screen first. A form feed clears the screen
   without saving it. The ring is boot state (D67): an image does not bring back the screen of the machine that saved it.
 - **A program that holds the terminal** gets the page keys itself. Its canonical line editing still erases a byte at a time, as before.
+
+## D188. Glyphs for the Basic Multilingual Plane (D82, D98, D187)
+
+**Problem.** The console could decode any character and draw 95.
+
+**Decision.**
+
+- **Two fonts.** `tools/mkfont.py` rasterizes Inconsolata at 8x16 and takes GNU Unifont's glyph for each character Inconsolata lacks or an
+  8x16 cell would cut. Inconsolata gives 790 of the 57,021 glyphs. It has no Cyrillic and one Greek letter, so those scripts are Unifont's.
+- **Two places.** The kernel keeps codes 32 to 126 (1,520 bytes, `GENERIC-CONSOLE-FONT` as before), which boot messages, the runlight and
+  the Win32 fallback font use. The rest is `fonts/console.font`, 1.9 MB, a file on the listener disk's boot volume (D98) that the listener
+  checks (CRC-32) and reads into one octet vector in the heap. Neither the kernel nor the initrd grows. A saved image keeps the vector.
+- **Lookup** has two levels: a page number for the code's high byte, then an entry for its low byte with the glyph's offset and width. It
+  allocates nothing, since the console looks glyphs up under the kernel lock.
+- **Wide glyphs** are stored as two 8x16 cells, left then right, so the renderer only ever draws cells.
+- **The shadow** has 32 bits a cell instead of eight: the code, a flag for the right half of a wide character, and one for the blank last
+  cell of a row that a wide character did not fit. Overwriting half of a wide character blanks the other half. The scrollback keeps three
+  bytes a cell.
+- **Without a glyph**, a character is U+FFFD; without the font (before it is loaded, or if it is missing or damaged) a question mark.
+- **Editing** counts cells with `console-columns`, the width of the glyph on the screen. A terminal on COM1 may give some symbols another
+  width, and then its cursor is off by a column while a line holding them is edited.
+
+**Not done.** Planes above the first (emoji), and combining: a combining mark takes a cell of its own.
+
+**Alternative.** *The whole font in the kernel or the initrd.* Every kernel would carry it, those without a framebuffer too.

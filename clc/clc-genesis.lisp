@@ -36,6 +36,13 @@ which find the boot volume; the modules after it are files on that volume.")
   (mapcar (lambda (file) (cons (concatenate 'string "/zlib/" (car file)) (cdr file)))
           (zlib-worker-files)))
 
+(defun console-font-file ()
+  "The octets of fonts/console.font (D188), made by tools/mkfont.py."
+  (with-open-file (in (asdf:system-relative-pathname "djos-clc" "fonts/console.font") :element-type '(unsigned-byte 8))
+    (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
+      (read-sequence bytes in)
+      bytes)))
+
 (defun genesis-disk-files (&key (final-forms *listener-forms*) (final-name "LISTENER") extra-files console
                                 image-file kernel-options boot-volume)
   "The kernel (BOOTX64.EFI bytes) and the initrd of a genesis disk: the runtime modules, the
@@ -133,7 +140,8 @@ in its initrd."
                                                        (if (stringp selfhost) selfhost *fixed-point-script*))
                                                  extra-files))
           (genesis-disk-files :console t :image-file *image-file* :kernel-options kernel-options :boot-volume t
-                              :extra-files (append (and quicklisp (quicklisp-genesis-files)) extra-files)))
+                              :extra-files (append (list (cons "/boot/console.font" (console-font-file)))
+                                                   (and quicklisp (quicklisp-genesis-files)) extra-files)))
     (let* ((directory (uiop:ensure-directory-pathname directory))
            (image (merge-pathnames (format nil "~A.img" name) directory))
            (vhdx (merge-pathnames (format nil "~A.vhdx" name) directory))
@@ -337,26 +345,62 @@ Use Shift for uppercase letters and signal an error for unsupported keys."
         (assert (string= (token) "255"))
         (values width height (subseq bytes (1+ position)))))))
 
-(defun screen-lines (pathname)
-  "The text on a screendump of the console: each 8x16 cell whose lit pixels match a glyph of the
-console font exactly (cells in inverse video, like the cursor, read as spaces)."
+(defun font-glyph (font code)
+  "The cells of CODE's glyph in FONT, the octets of console.font: one or two integers of 128 bits, the top
+row in the highest eight; NIL without a glyph."
+  (flet ((u (at n) (let ((v 0)) (dotimes (i n v) (setf v (logior v (ash (aref font (+ at i)) (* 8 i))))))))
+    (let* ((page (if (> code #xFFFF) 0 (u (+ 16 (* 2 (ash code -8))) 2)))
+           (entry (if (zerop page) 0 (u (+ 528 (* 1024 (1- page)) (* 4 (logand code 255))) 4))))
+      (unless (zerop entry)
+        (loop for cell to (logand entry 1)
+              collect (let ((bits 0))
+                        (dotimes (y 16 bits)
+                          (setf bits (logior (ash bits 8) (aref font (+ (ash entry -1) (* 16 cell) y)))))))))))
+
+(defvar *screen-glyphs* nil
+  "Tables from the bits of a glyph, 128 of a narrow one or 256 of a wide one, to its first character.")
+
+(defun screen-glyphs ()
+  "*SCREEN-GLYPHS*, made on first use."
+  (or *screen-glyphs*
+      (let ((font (console-font-file)) (narrow (make-hash-table)) (wide (make-hash-table)))
+        (dotimes (code #x10000 (setf *screen-glyphs* (list narrow wide)))
+          (destructuring-bind (&optional left right) (font-glyph font code)
+            (cond (right (let ((bits (logior (ash left 128) right)))
+                           (unless (gethash bits wide) (setf (gethash bits wide) (code-char code)))))
+                  ((and left (not (gethash left narrow)))
+                   (setf (gethash left narrow) (code-char code)))))))))
+
+(defun screen-cells (pathname)
+  "The cells of a screendump of the console, an array of ROWS by COLUMNS integers as FONT-GLYPH gives."
   (multiple-value-bind (width height rgb) (read-ppm pathname)
-    (let ((glyphs (make-hash-table :test #'equalp)))
-      (do ((code djos-font:+first-glyph+ (1+ code))) ((> code djos-font:+last-glyph+))
-        (let ((start (* 16 (- code djos-font:+first-glyph+))))
-          (setf (gethash (subseq djos-font:*glyphs* start (+ start 16)) glyphs) (code-char code))))
-      (let ((lines '()))
-        (dotimes (row (floor height 16) (nreverse lines))
-          (let ((line (make-string (floor width 8))))
-            (dotimes (col (length line))
-              (setf (char line col)
-                    (let ((cell (make-array 16 :element-type '(unsigned-byte 8))))
-                      (dotimes (y 16)
-                        (dotimes (x 8)
-                          (when (> (aref rgb (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x))) 128)
-                            (setf (aref cell y) (logior (aref cell y) (ash #x80 (- x)))))))
-                      (gethash cell glyphs #\Space))))
-            (push (string-right-trim " " line) lines)))))))
+    (let ((cells (make-array (list (floor height 16) (floor width 8)))))
+      (dotimes (row (array-dimension cells 0) cells)
+        (dotimes (col (array-dimension cells 1))
+          (let ((bits 0))
+            (dotimes (y 16)
+              (dotimes (x 8)
+                (setf bits (logior (ash bits 1)
+                                   (if (> (aref rgb (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x))) 128) 1 0)))))
+            (setf (aref cells row col) bits)))))))
+
+(defun screen-lines (pathname)
+  "The text on a screendump of the console: each cell, or two, whose lit pixels match a glyph of the
+console's font exactly (other cells, such as the cursor in inverse video, read as spaces)."
+  (let ((cells (screen-cells pathname)))
+    (destructuring-bind (narrow wide) (screen-glyphs)
+      (loop for row below (array-dimension cells 0)
+            collect (string-right-trim
+                     " "
+                     (with-output-to-string (out)
+                       (let next ((col 0))
+                         (when (< col (array-dimension cells 1))
+                           (let* ((bits (aref cells row col))
+                                  (character (gethash bits narrow))
+                                  (pair (and (not character) (< (1+ col) (array-dimension cells 1))
+                                             (gethash (logior (ash bits 128) (aref cells row (1+ col))) wide))))
+                             (write-char (or character pair #\Space) out)
+                             (next (+ col (if pair 2 1))))))))))))
 
 (defun listener-prompt? (text)
   "Whether TEXT ends in a prompt: the listener's \"PACKAGE> \" or the debugger's \"N] \" (D81), on a line
@@ -1330,8 +1374,8 @@ Hyper-V's generation 2) and answers on COM1."
           (ignore-errors (delete-file ppm)))))))
 
 (test console-scrollback
-  "D187: the framebuffer console shows one cell for each UTF-8 character, however its bytes arrive, and
-one for each malformed sequence, while COM1 gets the bytes; the line editor takes a typed sequence as
+  "D187: the framebuffer console shows each UTF-8 character, however its bytes arrive, and a replacement
+character for each malformed sequence, while COM1 gets the bytes; the line editor takes a typed sequence as
 one character.  Page Up and Page Down, from COM1 and from the keyboard, page through the last 1000 rows
 that scrolled off, stop at both ends, and typing returns to the live screen."
   (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
@@ -1373,9 +1417,12 @@ that scrolled off, stop at both ends, and typing returns to the live screen."
                (flet ((lines (name) (screen-lines (nth (position name names) screens)))
                       (number (line)
                         (and (eql 0 (search "row " line)) (parse-integer line :start 4 :junk-allowed t))))
-                 (is (member "[???]" (lines :text) :test #'string=) "~{~A~%~}" (lines :text))
-                 (is (member "[?[??]???]???]?" (lines :text) :test #'string=) "~{~A~%~}" (lines :text))
-                 (is (find "(list :typed (map 'list #'char-code \"ab?\"))" (lines :text) :test #'search)
+                 (is (member (substitute (code-char #xFFFD) #\? (map 'string #'code-char '(91 233 8364 63 93)))
+                             (lines :text) :test #'string=)
+                     "~{~A~%~}" (lines :text))
+                 (is (member (substitute (code-char #xFFFD) #\? "[?[??]???]???]?") (lines :text) :test #'string=)
+                     "~{~A~%~}" (lines :text))
+                 (is (find (format nil "(list :typed (map 'list #'char-code \"ab~A\"))" (code-char 8364)) (lines :text) :test #'search)
                      "~{~A~%~}" (lines :text))
                  (let* ((live (lines :live)) (rows (length live)) (first (number (first live))))
                    (is-true first "~{~A~%~}" live)
@@ -1390,6 +1437,63 @@ that scrolled off, stop at both ends, and typing returns to the live screen."
                        (shows :middle (- first (1- rows)))
                        (is (member "(HERE AGAIN)" (lines :typed) :test #'string=) "~{~A~%~}" (lines :typed))
                        (is (find "row 1299" (lines :typed) :test #'string=) "~{~A~%~}" (lines :typed))))))))
+        (dolist (screen screens) (ignore-errors (delete-file screen)))))))
+
+(test console-unicode
+  "D188: the console draws the glyphs of console.font, from the boot volume: Inconsolata's, Unifont's narrow
+and wide ones, and U+FFFD for a character neither has.  A wide character takes two cells, moves to the
+next row when one is left, and leaves no half behind when it is overwritten, edited or paged back to.
+A canvas draws the same glyphs.  A damaged font is refused."
+  (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
+         (image (build-genesis-disk! directory))
+         (font (console-font-file))
+         (screens (mapcar (lambda (name) (merge-pathnames name directory)) '("unicode-1.ppm" "unicode-2.ppm" "unicode-3.ppm")))
+         (codes '(233 955 1046 9472 28450 23383 12354 44032 128512 #xE000 65)))
+    (labels ((octets (code)              ; UTF-8, a character a byte, as COM1 carries it
+               (map 'string #'code-char (sb-ext:string-to-octets (string (code-char code)) :external-format :utf-8)))
+             (glyphs (codes)
+               (mapcan (lambda (code) (copy-list (or (font-glyph font code) (font-glyph font #xFFFD)))) codes)))
+      (unwind-protect
+           (let ((output
+                   (listener-session
+                    image
+                    (list (format nil "(progn (defun w (&rest codes) (dolist (c codes) (write-char (code-char c)))) (defun columns () (djos-system::%mem-ref32 (+ (djos-system::console-block) ~D))) (list :columns (columns)))"
+                                  (djos-constants:console-offset :cols))
+                          (format nil "(progn (w 12 10) (w ~{~D~^ ~}) (w 10) (dotimes (i (1- (columns))) (w 45)) (w 28450 66 10) (w 28450 13 88 10) (w 28450 8 89 10) (w 45 28450 13 23383 10) (values))" codes)
+                          (list :screen (first screens))
+                          ;; 28450 23383 b, back over b and 23383, c; then Ctrl-A x Ctrl-E
+                          (format nil "(map 'list #'char-code \"~A~Ab~C~Cc\")" (octets 28450) (octets 23383) (code-char 127) (code-char 127))
+                          (list :screen (second screens))
+                          "(dotimes (i 60) (terpri))"
+                          (list :press (format nil "~C[5~~~C[5~~" #\Escape #\Escape))
+                          (list :screen (third screens))
+                          "(let* ((c (make-canvas :width 32 :height 32 :framebuffer nil)) (terminal (make-terminal c))) (terminal-write-string terminal (map 'string #'code-char '(65 28450 28450 66))) (list :canvas (map 'list #'char-code (terminal-line terminal 0)) (map 'list #'char-code (terminal-line terminal 1)) (let ((bits 0)) (dotimes (y 16 bits) (dotimes (x 16) (setq bits (+ (* 2 bits) (if (zerop (logand (canvas-pixel c (+ 8 x) y) 255)) 0 1))))))))"
+                          "(let ((bad (djos-system::file-read-range \"/boot-volume/boot/console.font\" 0 (djos-system::file-size \"/boot-volume/boot/console.font\")))) (setf (aref bad 5000) (logxor 1 (aref bad 5000))) (handler-case (djos-system::console-font-octets bad) (error (e) (list :refused (princ-to-string e)))))"
+                          "(quit)")
+                    :timeout 300)))
+             (is (search "(:REFUSED " output) "~A" output)
+             (is (search "(28450 99)" output) "the edited line:~%~A" output)
+             (destructuring-bind (left right) (font-glyph font 28450)
+               (let ((rows 0))
+                 (dotimes (y 16)
+                   (setf rows (logior (ash rows 16) (ash (ldb (byte 8 (* 8 (- 15 y))) left) 8)
+                                      (ldb (byte 8 (* 8 (- 15 y))) right))))
+                 (is (search (format nil "(:CANVAS (65 28450) (28450 66) ~D)" rows) output) "~D in:~%~A" rows output)))
+             (is (every #'probe-file screens) "no screendump")
+             (when (every #'probe-file screens)
+               (let ((cells (screen-cells (first screens))) (han (font-glyph font 28450))
+                     (space (font-glyph font 32)) (dash (font-glyph font 45)))
+                 (flet ((row (row count) (loop for col below count collect (aref cells row col))))
+                   (is (equal (glyphs codes) (row 1 (length (glyphs codes)))) "~{~A~%~}" (screen-lines (first screens)))
+                   (let ((columns (array-dimension cells 1)))
+                     (is (equal (append (loop repeat (1- columns) append dash) space) (row 2 columns))))
+                   (is (equal (append han (font-glyph font 66)) (row 3 3)) "the wide character that did not fit")
+                   (is (equal (append (font-glyph font 88) space space) (row 4 3)) "its left half overwritten")
+                   (is (equal (append space (font-glyph font 89) space) (row 5 3)) "its right half overwritten")
+                   (is (equal (append (font-glyph font 23383) space) (row 6 3)) "overwritten one cell off")))
+               (let ((typed (format nil "(map 'list #'char-code \"~Ac\")" (code-char 28450))))
+                 (is (find typed (screen-lines (second screens)) :test #'search) "~{~A~%~}" (screen-lines (second screens)))
+                 (is (find typed (screen-lines (third screens)) :test #'search) "~{~A~%~}" (screen-lines (third screens))))))
         (dolist (screen screens) (ignore-errors (delete-file screen)))))))
 
 (test genesis-disk-image

@@ -86,6 +86,8 @@
 (defvar *scrollback-next* 0 "The row of *SCROLLBACK* to write next (boot state).")
 (defvar *scrollback-count* 0 "How many rows *SCROLLBACK* holds (boot state).")
 (defvar *console-view* 0 "How many rows back the screen shows; 0 is the live screen (boot state).")
+(defvar *console-font* nil
+  "The octets of console.font (D188), once CONSOLE-FONT-LOAD has read it, or NIL.  An image keeps them.")
 (defvar *console-utf-8-code* 0 "The bits so far of the UTF-8 sequence the screen is given (boot state).")
 (defvar *console-utf-8-left* 0 "How many of that sequence's bytes are still to come (boot state).")
 
@@ -347,6 +349,11 @@ through the scrollback. Ignore other function keys."
   "Echo CHARS on the console without changing the input stream."
   (map nil #'write-utf-8 chars))
 
+(defun console-width (chars)
+  "How many cells CHARS take on the console."
+  (let next ((chars chars) (width 0))
+    (if (null chars) width (next (cdr chars) (+ width (console-columns (char-code (car chars))))))))
+
 (defun console-backward (count)
   "Move back over COUNT previously echoed input cells."
   (let next ((n count))
@@ -355,11 +362,11 @@ through the scrollback. Ignore other function keys."
       (next (1- n)))))
 
 (defun console-redraw-tail (right erased)
-  "Repaint the suffix, blank obsolete cells and return to the insertion point."
+  "Repaint the suffix, blank ERASED obsolete cells and return to the insertion point."
   (console-echo-chars right)
   (let next ((n erased))
     (when (plusp n) (console-output-byte 32) (next (1- n))))
-  (console-backward (+ (length right) erased)))
+  (console-backward (+ (console-width right) erased)))
 
 (defun listener-line-state (line)
   "Scan edited characters without invoking reader macros or evaluating #. twice.
@@ -430,14 +437,15 @@ RIGHT starts at the cursor. Both lists may share tails with saved history positi
              (let ((n (- (length left) (length rest))))
                (when (plusp n)
                  (setq killed (nreverse (subseq left 0 n)) left rest)
-                 (console-backward n)
-                 (console-redraw-tail right n))))
+                 (let ((width (console-width killed)))
+                   (console-backward width)
+                   (console-redraw-tail right width)))))
            (recall (before after)
-             (let ((old (+ (length left) (length right))))
-               (console-backward (length left))
+             (let ((old (+ (console-width left) (console-width right))))
+               (console-backward (console-width left))
                (setq left before right after)
                (console-echo-chars (reverse left))
-               (console-redraw-tail right (max 0 (- old (length left) (length right)))))))
+               (console-redraw-tail right (max 0 (- old (console-width left) (console-width right)))))))
       (let edit ()
         (let* ((key (console-edit-key))
                (skip (case *console-line-ending*
@@ -449,16 +457,19 @@ RIGHT starts at the cursor. Both lists may share tails with saved history positi
               ((10 13)
                (console-echo-chars right)
                (return-from console-read-line-chars (console-submit-line (revappend left right) nil)))
-              (1 (console-backward (length left)) (setq right (revappend left right) left nil))
+              (1 (console-backward (console-width left)) (setq right (revappend left right) left nil))
               (5 (console-echo-chars right) (setq left (revappend right left) right nil))
-              (2 (when left (push (pop left) right) (console-backward 1)))
+              (2 (when left (push (pop left) right) (console-backward (console-width (list (car right))))))
               (6 (when right (write-utf-8 (car right)) (push (pop right) left)))
               ((8 127)
-               (when left (pop left) (console-backward 1) (console-redraw-tail right 1)))
+               (when left
+                 (let ((width (console-width (list (pop left)))))
+                   (console-backward width)
+                   (console-redraw-tail right width))))
               ((4 :delete)
-               (cond (right (pop right) (console-redraw-tail right 1))
+               (cond (right (let ((width (console-width (list (pop right))))) (console-redraw-tail right width)))
                      ((and (eql key 4) (null left)) (return-from console-read-line-chars :eof))))
-              (11 (when right (setq killed right right nil) (console-redraw-tail nil (length killed))))
+              (11 (when right (setq killed right right nil) (console-redraw-tail nil (console-width killed))))
               (21 (erase-left nil))
               (23 (erase-left (member #\Space (member-if-not (lambda (c) (char= c #\Space)) left))))
               (25 (when killed

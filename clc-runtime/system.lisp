@@ -769,6 +769,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (handler-case (funcall 'usb-start)
       (error (e) (format t "~&DJOS: USB: ~A~%" e))))
   (console-enable-input)
+  (when (fboundp 'console-font-load) (funcall 'console-font-load))
   (console-interrupts-start)
   (keyboard-interrupts-start)
   (%mem-set64 #.(djos-constants:boot-stamp-address :console) (read-tsc))

@@ -192,8 +192,9 @@ and rebinds the same sinks after a restore.
 - **Find:** the boot info block (BOOT.md 3) gives base, width, height, stride
   and pixel format (BGRX/RGBX 32 bpp only; others are ignored).
 - **Mapping:** write-combining via `hal:map-mmio :type :wc` (HAL.md 8.4).
-- **Text mode:** 8x16 bitmap font compiled into static memory (CP437 +
-  Latin-1, 256 glyphs); cell grid from resolution; per-cell attribute byte
+- **Text mode:** 8x16 bitmap font compiled into the kernel for codes 32 to
+  126, and the Basic Multilingual Plane from the boot volume, wide characters
+  in two cells (DECISIONS.md D188); cell grid from resolution; per-cell attribute byte
   (16 colours). A back buffer in static memory is composed and copied to the
   framebuffer in dirty-row spans, avoiding slow reads from WC memory.
 - **Operations:** put cell, scroll (memmove inside the back buffer, flush),
