@@ -49,3 +49,16 @@
 (progn (defun lift-capture-set (n k) (labels ((f (i l) (if (= i n) (list (mapcar #'funcall l) (mapcar #'funcall l)) (f (+ i 1) (cons (lambda () (setq i (+ i k))) l))))) (f 0 '()))) (lift-capture-set 3 10))
 (progn (defun lift-cleanup (n k) (let ((log (list nil))) (labels ((f (i) (if (= i n) (list i k) (unwind-protect (f (+ i 1)) (push i (car log)))))) (list (f 0) log)))) (lift-cleanup 4 :k))
 (progn (defun lift-nested-loops (n k) (labels ((outer (i acc) (if (= i n) acc (outer (+ i 1) (let ((r (list i))) (labels ((inner (j) (if (= j 3) r (progn (push (+ j k) (cdr r)) (inner (+ j 1)))))) (cons (inner 0) acc))))))) (outer 0 '()))) (lift-nested-loops 3 100))
+
+;;; Lambda drifting (D179): closures made only on the paths that use them
+
+(progn (defun drift-arm (n p) (let ((f (lambda (x) (list x n)))) (if p (mapcar f '(1 2)) n))) (list (drift-arm 7 t) (drift-arm 7 nil)))
+;; the variable is assigned between the closure's place in the source and its use
+(progn (defun drift-assigned (n p) (let* ((c n) (f (lambda (x) (setq c (+ c x))))) (setq c (* c 10)) (if p (progn (setq c (+ c 1)) (mapc f '(1 2)) c) c))) (list (drift-assigned 7 t) (drift-assigned 7 nil)))
+(progn (defun drift-exit (n p) (let ((f (lambda (x) (list x n)))) (when p (return-from drift-exit :left)) (mapcar f (list n p)))) (list (drift-exit 7 t) (drift-exit 7 nil)))
+(progn (defun drift-chain (n p) (let* ((f (lambda (x) (+ x n))) (g (lambda (y) (mapcar f y)))) (cond ((eq p :one) (funcall g '(1 2))) ((eq p :two) (list n)) (t (block b (if p (return-from b 5)) 6))))) (list (drift-chain 1 :one) (drift-chain 1 :two) (drift-chain 1 t) (drift-chain 1 nil)))
+(progn (defun drift-labels (tree n p) (labels ((f (x) (if (consp x) (mapcar #'g x) (+ x n))) (g (x) (if (consp x) (mapcar #'f x) (- x n)))) (if p (list (mapcar #'f tree) (mapcar #'g tree)) :none))) (list (drift-labels '(1 (2 (3))) 10 t) (drift-labels '(1) 10 nil)))
+(defvar *drift-special* 1)
+(progn (defun drift-dynamic (n p) (let ((f (lambda () (list *drift-special* n)))) (let ((*drift-special* 2)) (if p (list (funcall f) (mapcar (lambda (x) (cons x (funcall f))) '(a))) 0)))) (list (drift-dynamic 7 t) (drift-dynamic 7 nil) *drift-special*))
+(progn (defun drift-loop (l n) (let ((f (lambda (x) (* x n))) (r '())) (dolist (x l (reverse r)) (if (consp x) (push (mapcar f x) r) (push x r))))) (drift-loop '(1 (2 3) 4 (5)) 10))
+(progn (defun drift-cleanup (n p) (let ((log '())) (let ((f (lambda (x) (push (+ x n) log)))) (catch 'out (unwind-protect (if p (throw 'out (mapc f '(1 2))) 3) (if p (mapc f '(5)) nil)))) log)) (list (drift-cleanup 10 t) (drift-cleanup 10 nil)))

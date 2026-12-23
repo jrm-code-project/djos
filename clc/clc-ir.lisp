@@ -18,8 +18,8 @@
 ;;;   optimization                   IR -> IR (D75): rewrites the trees with what the analysis found
 ;;;     (clc-optimize.lisp)          (new nodes; a closure's FN gets a new body), using the
 ;;;                                  optimization fields, and analyzes the result again.
-;;;   lifting and drifting           IR -> IR (D178): gives local functions their free variables as
-;;;     (clc-lift.lisp)              parameters, makes closures once where it can, and analyzes the
+;;;   lifting and drifting           IR -> IR (D178, D179): gives local functions their free variables as
+;;;     (clc-lift.lisp)              parameters, makes closures once or only where needed, and analyzes the
 ;;;                                  result again.
 ;;;   code generation                IR -> LAP: reads the analyzed tree, and keeps its own
 ;;;     (clc-codegen.lisp)           annotations in the code-generation fields (frame slots, labels,

@@ -562,7 +562,7 @@ across the entire unit. Interned symbols and other atomic constants need no tabl
 
 (defun prepare-function (fn)
   "Analyzes the root function FN and, when *OPTIMIZE*, optimizes it, lifts its local functions and
-drifts its closures (each of which analyzes it again), verifying its IR after each phase when *VERIFY-IR*.  Returns FN."
+hoists and drifts its closures (each of which analyzes it again), verifying its IR after each phase when *VERIFY-IR*.  Returns FN."
   (when *verify-ir* (verify-ir fn))
   (analyze-function fn)
   (when *verify-ir* (verify-ir fn :analyzed t))

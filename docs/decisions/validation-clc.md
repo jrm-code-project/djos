@@ -4,9 +4,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
-- Lambda lifting and lambda drifting (2026-12-23, D178). Off and on in one
+- Lambda drifting (2026-12-23, D179). Without and with it in one guest: a
+  closure used in one arm of an IF, on the other path 12.6 and 4.6 ns a call; a
+  LABELS pair, 27 and 4.7 ns; the paths that use the closure unchanged. Host
+  test `lambda-drifting`, more forms in corpus `lifting`. The new test pushed
+  one of the four host CLC shards past SBCL's immobile space, so there are now
+  five. Host suites, CLC-QEMU and CLC-SELFHOST pass.
+- Lambda lifting and closure hoisting (2026-12-23, D178; hoisting was first
+  called drifting). Off and on in one
   guest: a loop over a free variable 3.3 and 2.1 ns a step, a loop of four
-  steps 29 and 11 ns, a closure over nothing 15 and 7.5 ns, one drifted from a
+  steps 29 and 11 ns, a closure over nothing 15 and 7.5 ns, one hoisted from a
   loop 16 and 7.6 ns; the Gabriel benchmarks did not change. New corpus
   `lifting` and host test `lambda-lifting`; `ir-verifies-runtime` now verifies
   the lifted functions too. Host suites, CLC-QEMU and CLC-SELFHOST pass.

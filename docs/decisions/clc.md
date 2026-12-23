@@ -777,7 +777,7 @@ AREF with one subscript was a full call, and a structure accessor a full call th
 - The three structure primitives take constants as operands, so they have no functions of their own (`*frame-primitives*`).
 - AREF2 and SET-AREF2 (D176) use the accessors of ARRAY-HEADER again, now that these are open-coded in arrays.lisp.
 
-## D178. Lambda lifting and lambda drifting
+## D178. Lambda lifting and closure hoisting
 
 A phase after the optimizer (clc-lift.lisp) removes closures from a unit's toplevel function and all it contains.
 A LABELS function was a closure in a value cell, since its variable is assigned and closed over. Each call loaded the
@@ -793,7 +793,7 @@ cell, checked for a function and jumped through it.
 - **A tail call of itself** is a loop in the same frame that does not store again the parameters that stay the same. Without
   this, lifting made a long loop slower (4.3 ns a step, against 3.5). The jump goes to the stack check, by which a
   thread also learns that the heap is low.
-- **Drifting** moves a closure outward as far as what it closes over allows, without adding parameters. One that closes over nothing
+- **Hoisting** (first committed under the name drifting, which is D179) moves a closure outward as far as what it closes over allows, without adding parameters. One that closes over nothing
   is made once, when the unit is loaded, in a constant slot like LOAD-TIME-VALUE's. One in a loop that uses nothing
   bound there is made before the loop, even if the loop would not have reached it.
 - Two evaluations of one FUNCTION form may now return the same object, as CLHS 3.1.2.1.3 permits. Code must not
@@ -801,4 +801,21 @@ cell, checked for a function and jumped through it.
 - Constant slots are assigned after this phase, which adds some. Raw functions are left alone. `*lambda-lifting*` turns it off.
 
 Measured in one guest, off and on: a loop over a free variable 3.3 and 2.1 ns a step, a loop of four steps 29 and 11 ns, a closure
-over nothing 15 and 7.5 ns, one drifted from a loop 16 and 7.6 ns. The Gabriel benchmarks use hardly any local functions and did not change.
+over nothing 15 and 7.5 ns, one hoisted from a loop 16 and 7.6 ns. The Gabriel benchmarks use hardly any local functions and did not change.
+
+## D179. Lambda drifting
+
+A closure bound to a variable was made where the variable was bound, also on the paths that never use it. The phase of
+D178 now ends by moving such closures down to the innermost place that encloses their uses.
+
+- **What drifts:** a closure bound by FLET or LET to a variable that is not assigned, and the functions of a LABELS, which
+  refer to each other and move together. Inner bindings go first, so a function used only by one that has drifted follows it.
+- **Only for a gain.** It moves only if some path then never makes it: the place is in an arm of an IF, in a
+  TAGBODY, or after something that may leave by RETURN, GO or THROW. A closure that both arms use stays above the IF; it is not copied
+  into them.
+- **Never made more often.** It does not enter a loop or another function.
+- **It means the same.** The variables a closure closes over are either never assigned, or read through a value cell that is made
+  where they are bound, so when the closure is made cannot be seen.
+
+Measured in one guest, without and with it: a closure used in one arm, on the other path 12.6 and 4.6 ns a call; one after an early
+exit that is taken, the same; a LABELS pair, 27 and 4.7 ns. The paths that use the closure did not change.

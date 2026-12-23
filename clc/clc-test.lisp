@@ -6055,7 +6055,7 @@ enabled before and after analysis.  Require every compilation to emit a nonempty
     (djos-clc::ir-sexp (djos-clc::fn/body root))))
 
 (defun lifted-sexps (form)
-  "The IR-SEXP of FORM's tree after lifting and drifting, and of each function lifted out of it, verified."
+  "The IR-SEXP of FORM's tree after lifting, hoisting and drifting, and of each function lifted out of it, verified."
   (let ((root (analyzed-ir form)) (djos-clc::*ltv-cells* '()) (sexps '()))
     (djos-clc::optimize-function root)
     (djos-clc::lift-and-drift root)
@@ -6067,7 +6067,7 @@ enabled before and after analysis.  Require every compilation to emit a nonempty
     (nreverse sexps)))
 
 (test lambda-lifting
-  "Which local functions are lifted and which closures drift (D178). A form's own LAMBDA stands for a DEFUN's."
+  "Which local functions are lifted and which closures are hoisted (D178). A form's own LAMBDA stands for a DEFUN's."
   (flet ((calls (form) (ir-contains? (lifted-sexps form) :kcall))
          (functions (form) (length (lifted-sexps form)))
          (closures (form)
@@ -6086,13 +6086,38 @@ enabled before and after analysis.  Require every compilation to emit a nonempty
                     (lambda (n) (labels ((f (x) (if (g x) (f) n))) (f n)))))
       (is (not (calls form)) "~S should keep its closure" form))
     ;; a closure in a loop is made before it unless it needs what the loop binds
-    (flet ((drifted (form)
+    (flet ((hoisted (form)
              (let ((sexp (lifted-sexps form)))
                (labels ((loops (x) (cond ((atom x) '()) ((eq (car x) :tagbody) (list x)) (t (append (loops (car x)) (loops (cdr x)))))))
                  (not (ir-contains? (loops sexp) :closure))))))
-      (is (drifted '(lambda (l n) (tagbody top (h l (lambda (x) (g x n))) (if (p) (go top))))))
-      (is (not (drifted '(lambda (l) (tagbody top (let ((n (q))) (h l (lambda (x) (g x n)))) (if (p) (go top)))))))
-      (is (not (drifted '(lambda (l n) (tagbody (if (p) (go end)) (h l (lambda (x) (g x n))) end))))))))
+      (is (hoisted '(lambda (l n) (tagbody top (h l (lambda (x) (g x n))) (if (p) (go top))))))
+      (is (not (hoisted '(lambda (l) (tagbody top (let ((n (q))) (h l (lambda (x) (g x n)))) (if (p) (go top)))))))
+      (is (not (hoisted '(lambda (l n) (tagbody (if (p) (go end)) (h l (lambda (x) (g x n))) end))))))))
+
+(test lambda-drifting
+  "Closures move down to the paths that use them, and no further (D179). Each needs a closure, since it
+is a value that closes over a variable."
+  (labels ((find-kind (x kind)
+             (cond ((atom x) nil) ((eq (car x) kind) x) (t (or (find-kind (car x) kind) (find-kind (cdr x) kind)))))
+           (body (form) (find-kind (cddr (find-kind (lifted-sexps form) :fn)) :bind))
+           (in-arm? (form) (ir-contains? (cddr (find-kind (body form) :if)) :closure))
+           (first-closure-in (form kind) (ir-contains? (find-kind (body form) kind) :closure)))
+    ;; into the arm that uses it, with a use of its own or a chain of them, and a LABELS as a whole
+    (is (in-arm? '(lambda (n p) (let ((f (lambda (x) (g x n)))) (if p (h f) 0)))))
+    (is (in-arm? '(lambda (n p) (let ((f (lambda (x) (g x n)))) (if p (h f f) 0)))))
+    (is (in-arm? '(lambda (n p) (let ((f (lambda (x) (g x n)))) (let ((k (lambda (y) (f2 f y)))) (if p (h k) 0))))))
+    (is (in-arm? '(lambda (n p) (labels ((f (x) (if (g x) (mapcar #'f x) n))) (if p (h #'f) 0)))))
+    ;; past a statement that may leave
+    (is (first-closure-in '(lambda (n p) (block b (let ((f (lambda (x) (g x n)))) (if p (return-from b 0)) (h f f)))) :seq))
+    ;; but not past one that always goes on, which would gain nothing
+    (is (not (first-closure-in '(lambda (n p) (let ((f (lambda (x) (g x n)))) (if p (k 0)) (h f f))) :seq)))
+    ;; used by both arms or the test, it stays
+    (is (not (in-arm? '(lambda (n p) (let ((f (lambda (x) (g x n)))) (if p (h f) (k f)))))))
+    (is (not (in-arm? '(lambda (n) (let ((f (lambda (x) (g x n)))) (if (h f) (k f) 0))))))
+    ;; not into a loop
+    (is (not (first-closure-in '(lambda (n p) (let ((f (lambda (x) (g x n)))) (tagbody top (if (p) (h f)) (if (q) (go top))))) :tagbody)))
+    ;; nor into another function
+    (is (not (ir-contains? (find-kind (cddr (find-kind (lifted-sexps '(lambda (n) (let ((f (lambda (x) (g x n)))) (h (lambda (y) (if y (k f) 0)) f)))) :fn)) :if) :closure)))))
 
 (test host-let
   "The host's LET (named-let.lisp): this package's LET is DJOS-LET:LET, which runs the named form on

@@ -5,7 +5,7 @@
 ;;; Usage: sbcl --non-interactive --load run-tests.lisp [--no-qemu] [--windows] [--lap] [--selfhost]
 ;;;        [--accel tcg|whpx|kvm|hvf] [--serial]
 ;;; Loads LAP and DJOS from sibling directories and runs every test suite.  The host suites run first,
-;;; the last of them, CLC, in four shards side by side in child SBCLs;
+;;; the last of them, CLC, in five shards side by side in child SBCLs;
 ;;; then the QEMU suites do the same: CLC-QEMU in five shards, and with
 ;;; --selfhost each test of CLC-SELFHOST.  Each child has a temporary
 ;;; directory of its own (TEMP, TMP and TMPDIR), so the files the suites build in it cannot collide,
@@ -201,9 +201,9 @@ line by line with the group's first suite as prefix.  Records a group that fails
       (dolist (group groups) (run-suite-groups (list group)))
       (when groups (run-suite-groups groups))))
 
-;; the compiler's host suite in four shards: in one process it exhausts SBCL's immobile space, whose
+;; the compiler's host suite in five shards: in one process it exhausts SBCL's immobile space, whose
 ;; size is fixed however large the heap ("No more immobile pages available")
-(run-groups (shards "CLC" 4))
+(run-groups (shards "CLC" 5))
 ;; the QEMU suites: CLC-QEMU in five shards; --selfhost adds CLC compiling itself
 ;; on the target to fixed points (D42, D48), each of those long tests in a child of its own
 (let ((groups (append (and (not (option? "--no-qemu"))

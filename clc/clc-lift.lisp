@@ -2,8 +2,8 @@
 
 (in-package "DJOS-CLC")
 
-;;; CLC lambda lifting and lambda drifting (D178): IR -> IR, after optimization and before code
-;;; generation, on a unit's toplevel function.  Both remove closures.
+;;; CLC lambda lifting, closure hoisting (D178) and lambda drifting (D179): IR -> IR, after optimization
+;;; and before code generation, on a unit's toplevel function.  All three make fewer closures.
 ;;;
 ;;; Lifting.  A local function (FLET, LABELS, named LET) whose every use is a call is given the
 ;;; variables it closes over as further parameters, and each call passes them.  It then closes over
@@ -15,13 +15,13 @@
 ;;; all are assumed liftable, and those that fail are taken out until none does.
 ;;;
 ;;; A local function that closes over nothing but such functions needs no parameters, so it may be
-;;; used as a value too: its calls are KCALLs, and as a value it is a constant (see drifting).
+;;; used as a value too: its calls are KCALLs, and as a value it is a constant (see hoisting).
 ;;;
 ;;; A lifted function's tail call of itself is a loop in its frame (CG-SELF-TAIL-CALL), which does not
 ;;; pass again the parameters that stay the same: passing them at each step made long loops slower
 ;;; than their closures did.
 ;;;
-;;; Drifting.  A closure is made as far out as what it closes over allows, without new parameters:
+;;; Hoisting.  A closure is made as far out as what it closes over allows, without new parameters:
 ;;;   - one that closes over nothing is made once, when the unit is loaded, and kept in a constant
 ;;;     slot, as a LOAD-TIME-VALUE is;
 ;;;   - one inside a loop (a TAGBODY with a GO backward) that closes over nothing bound in the loop is
@@ -32,10 +32,16 @@
 ;;; A closure in a conditional part of a loop is then made even if that part never runs, once for each
 ;;; time the loop is entered.
 ;;;
+;;; Drifting.  A closure bound to a variable (an FLET or LET, or the functions of a LABELS together)
+;;; is made further down, at the innermost place that encloses its uses, when some path through the
+;;; function then never makes it: the place is in an arm of an IF, or after a statement that may have
+;;; left.  It does not enter a loop or another function, which would make it more often.  Making it later
+;;; changes nothing: a closed-over variable is either never assigned or read through its value cell.
+;;;
 ;;; Decisions use hash tables only to look things up, never to enumerate, and names come from
 ;;; MAKE-SYMBOL: the host's and the target's units must be identical.
 
-(defvar *lambda-lifting* t "Whether an optimized unit lifts its local functions and drifts its closures.")
+(defvar *lambda-lifting* t "Whether an optimized unit lifts its local functions, and hoists and drifts its closures.")
 
 (defparameter *maximum-lifted-variables* 8
   "The most variables a function is given as parameters. Each call pushes them, which for many would
@@ -52,7 +58,7 @@ cost more than the closure.")
 
 (defvar *local-functions* nil "Variable -> its LOCAL-FUNCTION, for the root function being lifted.")
 (defvar *lifted-root* nil "The unit's toplevel function.")
-(defvar *constant-closures* '() "(cell . fn) for each closure made at load time, newest first.")
+(defvar *constant-closures* '() "(cell . fn) for each closure to make at load time, newest first.")
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Which functions can be lifted
@@ -227,14 +233,14 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
               body))))
 
 ;;; ------------------------------------------------------------------------------------------
-;;; Drifting
+;;; Hoisting
 
-(defun drift-constants (node owner)
+(defun hoist-constants (node owner)
   "NODE, in the function OWNER, with each closure that closes over nothing read from a constant slot."
   (labels ((walk (node)
              (if (closure-node? node)
                  (let ((fn (closure-node/fn node)))
-                   (setf (fn/body fn) (drift-constants (fn/body fn) fn))
+                   (setf (fn/body fn) (hoist-constants (fn/body fn) fn))
                    ;; the toplevel function's own are made once already
                    (if (or (fn/free fn) (fn/raw fn) (eq owner *lifted-root*))
                        node
@@ -270,13 +276,13 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
       (walk node))
     table))
 
-(defun drift-from-loops (node owner)
+(defun hoist-from-loops (node owner)
   "NODE, in the function OWNER, with the closures that do not depend on a loop made before it."
   (labels ((walk (node)
              (case (node/kind node)
                ((:closure)
                 (let ((fn (closure-node/fn node)))
-                  (setf (fn/body fn) (drift-from-loops (fn/body fn) fn))
+                  (setf (fn/body fn) (hoist-from-loops (fn/body fn) fn))
                   node))
                ((:tagbody) (if (looping-tagbody? node) (walk-loop node) (map-node #'walk node)))
                (t (map-node #'walk node))))
@@ -285,7 +291,7 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
                (labels ((replace-closures (node)
                           (if (and (closure-node? node) (not (fn/raw (closure-node/fn node)))
                                    (notany (lambda (var) (gethash var inside)) (fn/free (closure-node/fn node))))
-                              (let ((var (make-var (make-symbol "DRIFTED") nil owner)))
+                              (let ((var (make-var (make-symbol "HOISTED") nil owner)))
                                 (push var vars)
                                 (push (walk node) closures)
                                 (make-ref-node var))
@@ -294,6 +300,84 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
                    (if vars
                        (make-bind-node (nreverse vars) (nreverse closures) rest)
                        rest))))))
+    (walk node)))
+
+;;; ------------------------------------------------------------------------------------------
+;;; Drifting
+
+(defun may-exit? (node)
+  "Does NODE contain a RETURN, GO or THROW of the function it is in?"
+  (or (exit-node? node)
+      (block children
+        (map-children (lambda (child) (when (may-exit? child) (return-from children t))) node)
+        nil)))
+
+(defun drift-down (node vars wrap)
+  "Move the bindings of VARS, which WRAP puts around a node, from NODE to the innermost place in it that
+encloses their uses. Return the new node, or NIL if every path would still make the closures."
+  (let ((gain nil))
+    (labels ((user (node)
+               ;; the one child of NODE that uses VARS, if it can hold their bindings
+               (let ((users '()))
+                 (map-children (lambda (child) (when (refers-to-any? child vars) (push child users))) node)
+                 (and users (null (rest users))
+                      (not (immutable-leaf? (first users)))
+                      (not (and (tagbody-node? node) (looping-tagbody? node)))
+                      (first users))))
+             (skipped? (node child)
+               ;; can control leave NODE without reaching CHILD?
+               (case (node/kind node)
+                 ((:if) (not (eq child (if-node/test node))))
+                 ((:tagbody) t)
+                 (t (block siblings
+                      (map-children (lambda (sibling)
+                                      (cond ((eq sibling child) (return-from siblings nil))
+                                            ((may-exit? sibling) (return-from siblings t))))
+                                    node)
+                      nil))))
+             (descend (node)
+               (let ((child (user node)))
+                 (cond (child
+                        (when (skipped? node child) (setf gain t))
+                        (map-node (lambda (n) (if (eq n child) (descend n) n)) node))
+                       (t (funcall wrap node))))))
+      (let ((new (descend node)))
+        (and gain new)))))
+
+(defun drift-closures (node)
+  "NODE with the closures it binds to variables made only on the paths that use them."
+  (labels ((walk (node)
+             (case (node/kind node)
+               ((:closure)
+                (let ((fn (closure-node/fn node)))
+                  (setf (fn/body fn) (drift-closures (fn/body fn)))
+                  node))
+               ;; the inner ones first: a function may be used only by one that has drifted
+               ((:bind) (drift (map-node #'walk node)))
+               (t (map-node #'walk node))))
+           (drift (node)
+             (let ((functions (labels-functions node)))
+               (if functions
+                   (or (drift-group node (length functions)) node)
+                   (drift-each node))))
+           (drift-group (node count)
+             ;; a LABELS's functions refer to each other through their variables, and stay together
+             (let ((vars (bind-node/vars node)) (nodes (seq-node/nodes (bind-node/body node))))
+               (drift-down (make-seq* (nthcdr count nodes)) vars
+                           (lambda (body)
+                             (make-bind-node vars (bind-node/inits node)
+                                             (make-seq-node (append (subseq nodes 0 count) (list body))))))))
+           (drift-each (node)
+             (let ((vars '()) (inits '()) (body (bind-node/body node)))
+               (mapc (lambda (var init)
+                       (let ((new (and (closure-node? init) (not (var/special var)) (not (var/check var)) (not (var/assigned var))
+                                       (drift-down body (list var) (lambda (body) (make-bind-node (list var) (list init) body))))))
+                         (cond (new (setf body new))
+                               (t (push var vars) (push init inits)))))
+                     (bind-node/vars node) (bind-node/inits node))
+               (cond ((null vars) body)
+                     ((eq body (bind-node/body node)) node)
+                     (t (make-bind-node (nreverse vars) (nreverse inits) body))))))
     (walk node)))
 
 ;;; ------------------------------------------------------------------------------------------
@@ -310,7 +394,7 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
   (map-unit-functions #'analyze-function root))
 
 (defun lift-and-drift (root)
-  "Lift the local functions of ROOT, a unit's analyzed toplevel function, and drift its closures.
+  "Lift the local functions of ROOT, a unit's analyzed toplevel function, and hoist and drift its closures.
 FN/LIFTED holds the lifted ones, themselves analyzed. Return ROOT."
   (let ((*local-functions* (make-hash-table :test #'eq)) (*lifted-root* root) (*constant-closures* '())
         (*optimizer-changed* nil))
@@ -319,14 +403,15 @@ FN/LIFTED holds the lifted ones, themselves analyzed. Return ROOT."
       (setf (fn/body root) (lift-calls (fn/body root) '()))
       (make-constant-closures root)
       (reanalyze root))
-    (map-unit-functions (lambda (fn) (setf (fn/body fn) (drift-constants (fn/body fn) fn))) root)
+    (map-unit-functions (lambda (fn) (setf (fn/body fn) (hoist-constants (fn/body fn) fn))) root)
     (make-constant-closures root)
-    (map-unit-functions (lambda (fn) (setf (fn/body fn) (drift-from-loops (fn/body fn) fn))) root)
+    (map-unit-functions (lambda (fn) (setf (fn/body fn) (hoist-from-loops (fn/body fn) fn))) root)
+    (map-unit-functions (lambda (fn) (setf (fn/body fn) (drift-closures (fn/body fn)))) root)
     (reanalyze root)
     root))
 
 (defun make-constant-closures (root)
-  "Store the closures drifted so far in their constant slots before anything else in ROOT runs."
+  "Store the closures hoisted to load time so far in their constant slots before anything else in ROOT runs."
   (when *constant-closures*
     (setf (fn/body root)
           (make-seq-node (append (mapcar (lambda (entry) (make-ltv-init-node (car entry) (make-closure-node (cdr entry))))
