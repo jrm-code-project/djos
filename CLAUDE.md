@@ -24,8 +24,8 @@ sbcl --non-interactive --load make-data-disk.lisp   # data/djos-data.vhdx (run s
 sbcl --dynamic-space-size 4096 --non-interactive --load make-image-disk.lisp   # build/image/djos-image.{img,vhdx}: an image-only
                                              # disk from data/djos-data.vhdx's \djos.core (D99; run-qemu.ps1 -Image)
 
-# the host suites in order: CONSTANTS, GC-SIM, GC-GEN-SIM, SYSRAW, DISK, CLC (about 40 s); then the
-# QEMU suites side by side in child SBCLs, output prefixed [GROUP]: CLC-QEMU in 5 shards (SUITE#K-N, the
+# the host suites in order: CONSTANTS, GC-SIM, GC-GEN-SIM, SYSRAW, DISK, then CLC in 4 shards side by side
+# (one SBCL runs out of immobile space on all of it); then the QEMU suites side by side in child SBCLs, output prefixed [GROUP]: CLC-QEMU in 5 shards (SUITE#K-N, the
 # Quicklisp tests together in the first, the others dealt round-robin) | with --selfhost one child per
 # CLC-SELFHOST test.  Each child has its own TEMP and its own fixed QEMU ports
 # (env DJOS_QEMU_PORT_OFFSET; a test's fixed port goes through djos-kernel::qemu-port).  Each prints
@@ -33,7 +33,7 @@ sbcl --dynamic-space-size 4096 --non-interactive --load make-image-disk.lisp   #
 sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options [--no-qemu] [--windows] [--lap] [--selfhost] [--serial]
 # --no-qemu skips the QEMU suites; --windows runs CLC-WINDOWS (elevated, Mount-VHD, chkdsk); --lap runs LAP's suite;
 # --selfhost adds CLC-SELFHOST (the target compiles CLC, its runtime, kernel and disk to fixed points;
-#   its longest test, runtime-build-fixed-point, about 3 min alone under WHPX); --serial runs the QEMU
+#   its longest test, runtime-build-fixed-point, about 3 min alone under WHPX); --serial runs all the
 #   shards in separate child processes, one after another.
 # --accel NAME picks QEMU's accelerator (djos-kernel:*qemu-accelerator*, env DJOS_QEMU_ACCEL): whpx is the
 #   default on Windows (CLC-QEMU 77 s against ~25 min under tcg), tcg elsewhere

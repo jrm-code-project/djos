@@ -4,8 +4,9 @@
 
 ;;; Usage: sbcl --non-interactive --load run-tests.lisp [--no-qemu] [--windows] [--lap] [--selfhost]
 ;;;        [--accel tcg|whpx|kvm|hvf] [--serial]
-;;; Loads LAP and DJOS from sibling directories and runs every test suite.  The host suites run first;
-;;; then the QEMU suites run side by side, in child SBCLs: CLC-QEMU in five shards, and with
+;;; Loads LAP and DJOS from sibling directories and runs every test suite.  The host suites run first,
+;;; the last of them, CLC, in four shards side by side in child SBCLs;
+;;; then the QEMU suites do the same: CLC-QEMU in five shards, and with
 ;;; --selfhost each test of CLC-SELFHOST.  Each child has a temporary
 ;;; directory of its own (TEMP, TMP and TMPDIR), so the files the suites build in it cannot collide,
 ;;; and its own fixed QEMU ports (DJOS_QEMU_PORT_OFFSET, djos-kernel:qemu-port); its output comes
@@ -13,7 +14,7 @@
 ;;; --serial runs the same child groups one at a time.
 ;;; (--suites A,B, used for the children, runs just those suites.)
 
-;; The suites share one process, and SBCL's default 1 GiB heap runs out (data-disk-default-size
+;; The first suites share one process, and SBCL's default 1 GiB heap runs out (data-disk-default-size
 ;; builds a 1 GiB disk after the earlier suites).  The heap size is fixed at startup, so with a
 ;; smaller heap the run starts again in a child SBCL with 4 GiB, passing on the arguments above and
 ;; exiting with its code.  DJOS_TESTS_HEAP guards against starting it more than once.
@@ -74,10 +75,11 @@ naming it LABEL (else SUITE)."
     (format t "~&SUITE ~A: ~D s~%" (or label suite) (round (- (get-internal-real-time) start) internal-time-units-per-second))
     (finish-output)))
 
-(defparameter *qemu-suites*
-  '(("CLC-QEMU" "djos-clc/test" "DJOS-CLC-TEST")
+(defparameter *child-suites*
+  '(("CLC" "djos-clc/test" "DJOS-CLC-TEST")
+    ("CLC-QEMU" "djos-clc/test" "DJOS-CLC-TEST")
     ("CLC-SELFHOST" "djos-clc/test" "DJOS-CLC-TEST"))
-  "The suites that boot QEMU: (suite system package).")
+  "The suites that run in child processes: (suite system package).")
 
 (defun suite-test-names (suite package)
   "The names of SUITE's tests, in definition order (SUITE's system is loaded)."
@@ -106,13 +108,13 @@ shard 1, the others dealt round-robin over the other shards (over all N when the
         (push name names)))))
 
 (defun run-named-suites (names)
-  "Runs the QEMU suites NAMES in order: a name SUITE runs the suite, SUITE/TEST one of its tests,
+  "Runs the child suites NAMES in order: a name SUITE runs the suite, SUITE/TEST one of its tests,
 SUITE#K-N shard K (from 1) of N of its tests (SHARD-TEST-NAMES)."
   (dolist (name names)
     (let* ((slash (position #\/ name))
            (hash (position #\# name))
            (suite (subseq name 0 (or slash hash))))
-      (destructuring-bind (system package) (rest (assoc suite *qemu-suites* :test #'string=))
+      (destructuring-bind (system package) (rest (assoc suite *child-suites* :test #'string=))
         (cond (slash (run-suite system package suite (list (subseq name (1+ slash))) name))
               (hash (let* ((dash (position #\- name :start hash))
                            (k (parse-integer name :start (1+ hash) :end dash))
@@ -132,11 +134,11 @@ SUITE#K-N shard K (from 1) of N of its tests (SHARD-TEST-NAMES)."
   (substitute #\- #\# (substitute #\- #\/ (first group))))
 
 (defun run-suite-groups (groups)
-  "Runs each group of QEMU suites (a list of names) in a child SBCL, all groups at once; their output,
+  "Runs each group of child suites (a list of names) in a child SBCL, all groups at once; their output,
 line by line with the group's first suite as prefix.  Records a group that fails in *FAILED*."
   ;; compile every test system here first: children compiling the same file into ASDF's cache at
   ;; once collide on Windows (the rename of a fresh FASL is refused)
-  (dolist (system (remove-duplicates (mapcar #'second *qemu-suites*) :test #'string=))
+  (dolist (system (remove-duplicates (mapcar #'second *child-suites*) :test #'string=))
     (load-suite-system system))
   (let ((lock (sb-thread:make-mutex))
         (children '()))
@@ -192,7 +194,16 @@ line by line with the group's first suite as prefix.  Records a group that fails
 (run-suite "djos-gc-sim/test" "DJOS-GC-GEN-SIM-TEST" "GC-GEN-SIM")
 (run-suite "sysraw/test" "DJOS-SYSRAW-TEST" "SYSRAW")
 (run-suite "djos-disk/test" "DJOS-DISK-TEST" "DISK")
-(run-suite "djos-clc/test" "DJOS-CLC-TEST" "CLC")
+
+(defun run-groups (groups)
+  "Runs GROUPS in child processes, all at once or, with --serial, one after another."
+  (if (option? "--serial")
+      (dolist (group groups) (run-suite-groups (list group)))
+      (when groups (run-suite-groups groups))))
+
+;; the compiler's host suite in four shards: in one process it exhausts SBCL's immobile space, whose
+;; size is fixed however large the heap ("No more immobile pages available")
+(run-groups (shards "CLC" 4))
 ;; the QEMU suites: CLC-QEMU in five shards; --selfhost adds CLC compiling itself
 ;; on the target to fixed points (D42, D48), each of those long tests in a child of its own
 (let ((groups (append (and (not (option? "--no-qemu"))
@@ -200,11 +211,7 @@ line by line with the group's first suite as prefix.  Records a group that fails
                       (and (option? "--selfhost")
                            (mapcar (lambda (test) (list (format nil "CLC-SELFHOST/~A" test)))
                                    (suite-test-names "CLC-SELFHOST" "DJOS-CLC-TEST"))))))
-  ;; A single host process can exhaust SBCL's immobile pages compiling Quicklisp
-  ;; after the compiler and guest tests, even with ample dynamic space.
-  (if (option? "--serial")
-      (dolist (group groups) (run-suite-groups (list group)))
-      (when groups (run-suite-groups groups))))
+  (run-groups groups))
 
 ;; NTFS volumes DJOS changed, checked by chkdsk (D71): needs an elevated shell and Hyper-V's
 ;; PowerShell module, for Mount-VHD
