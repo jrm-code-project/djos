@@ -395,11 +395,13 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
           (monitor nil)
           (text (make-array 0 :element-type 'character :adjustable t :fill-pointer 0)))
       (unwind-protect
-           (progn
+           (flet ((ends-with? (pattern)
+                    (let ((start (- (length text) (length pattern))))
+                      (and (>= start 0) (string= pattern text :start2 start)))))
              (let ((stream (funcall (find-symbol "SOCKET-MAKE-STREAM" "SB-BSD-SOCKETS") socket
                                     :input t :output t :buffering :none :external-format :latin-1))
                    (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second)))
-                   (sent 0))
+                   (sent 0) (ended nil) (returned nil))
                (do () ((>= (get-internal-real-time) deadline))
                  (let ((c (read-char-no-hang stream nil :eof)))
                    (cond ((eq c :eof) (return))
@@ -439,9 +441,13 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
                                                  (sleep 0.05))
                                            (second line))
                                       (format m "sendkey ret~%") (finish-output m)))))
-                            (when (or (search "DJOS: compiled code returned" text) (search "DJOS: genesis: " text :start2 (max 0 (- (length text) 200)))
-                                      (search "halted" text) (search "CLC error" text))
-                              (when (search "returned" text) (return)))
+                            ;; look only at the end for what this character completes: searching all of a long
+                            ;; transcript each time fell so far behind that a guest's last lines were lost
+                            ;; when it powered off
+                            (when (some #'ends-with? '("DJOS: compiled code returned" "halted" "CLC error")) (setq ended t))
+                            (when (ends-with? "returned") (setq returned t))
+                            (when (and returned (or ended (search "DJOS: genesis: " text :start2 (max 0 (- (length text) 200)))))
+                              (return))
                             (let ((k (search "DJOS: saved image " text :start2 (max 0 (- (length text) 300)))))
                               (when (and k (position #\Newline text :start k)) (return)))))))
                (ignore-errors (close stream))

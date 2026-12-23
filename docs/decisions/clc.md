@@ -729,3 +729,32 @@ are numbers, so the loop does not call it for every element:
 
 `(notinline eql)` keeps a call of EQL per element. These are the commonest
 calls of the two functions: the runtime as one unit grew by 212 KB, 1.4%.
+
+## D176. Float arithmetic, AREF with two subscripts and 1+ without generic calls
+
+The Gabriel benchmarks (gabriel/REPORT.md) had FFT at 1,447 times SBCL's time, PUZZLE at 260
+and FRPOLY on floats at 79. A float `+` was a call of TWO-ARG-+, which dispatched on both types and
+called FLOAT-OP. That widened, checked and narrowed through more calls.
+
+- **Floats.** When `+`, `-`, `*` or a comparison of two arguments meets a non-fixnum, its slow path
+  first calls one of four routines of the runtime (`:clc-float-add`, `-subtract`, `-multiply`,
+  `-compare`). Each works in SSE on two floats of one format, or on one and a fixnum
+  of at most 24 or 53 bits, whose conversion is exact. A comparison returns two fixnums in the same
+  order, and the site compares those. The types are found at run time, so declarations are
+  not needed, and still not used.
+- An infinite or NaN result, a NaN operand of a comparison and any other mixture are refused with the
+  operands unchanged. The generic function then does the work, so errors and exact comparisons are as
+  before. A single result is computed in single precision. It equals the former rounding of the
+  double result, since a double has more than twice a single's digits.
+- XMM registers are not saved at a thread switch, so each routine works inside one pseudo-atomic section.
+- A unit reaches a routine through one jump of its own, as for allocation (D170), and only for the routines
+  it uses: a unit linked before the runtime cannot refer to them.
+- **Steps and signs.** `1+`, `1-`, `zerop`, `plusp` and `minusp` convert to the primitive with a constant.
+  They were full calls, three of every seven that TAK made.
+- **AREF** and its setter with two subscripts call AREF2 and SET-AREF2, of fixed arity. AREF took the
+  subscripts as a list and applied ARRAY-ROW-MAJOR-INDEX to it. The two check the header once and
+  read its slots by index, because each structure accessor is a call that checks its argument again.
+  It is still a call, not open-coded. Anything but an undisplaced matrix with subscripts in range takes the former path.
+
+NOTINLINE keeps the calls, and the functions remain for FUNCALL and APPLY. `/` is unchanged, as are
+AREF with one subscript and unary `-`. The runtime as one unit grew by 1.6%.

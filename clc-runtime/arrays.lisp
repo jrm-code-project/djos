@@ -294,6 +294,42 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
                    (row-major-aref a (array-row-major-index a i)))))
             (t (row-major-aref a (array-row-major-index a i))))
       (row-major-aref a (apply #'array-row-major-index a (if i-p (cons i more) '())))))
+;;; CLC calls AREF2 and SET-AREF2 for AREF with two subscripts (D176), which AREF would make a list of.
+;;; They check the header once and then read its slots by index, since an accessor is a call that
+;;; checks again.  The index of a slot is its place in the DEFSTRUCT, counting the layout as 0.
+
+(defmacro with-matrix-element ((data index a i j) element general)
+  "ELEMENT with DATA and INDEX bound to the storage of A and the row-major index of I and J there, if A
+is an undisplaced two-dimensional array and the subscripts are in range; else GENERAL. A, I and J are
+variables."
+  `(if (and (array-header? ,a) (null (%object-ref ,a 6)) (fixnum? ,i) (fixnum? ,j)) ; displaced-to
+       (let ((,data (%object-ref ,a 1)) (,index -1) (dims (%object-ref ,a 2)))
+         (if (and (consp dims) (consp (cdr dims)) (null (cdr (cdr dims))))
+             (let ((columns (car (cdr dims))))
+               (if (and (>= ,i 0) (< ,i (car dims)) (>= ,j 0) (< ,j columns))
+                   (setq ,index (+ (* ,i columns) ,j))
+                   nil))
+             nil)
+         (if (>= ,index 0) ,element ,general))
+       ,general))
+
+(defun aref2 (a i j)
+  "(AREF A I J)."
+  (with-matrix-element (data index a i j)
+      (cond ((simple-vector-p data) (svref data index))
+            ((octets? data) (%octet-ref data index))
+            (t (schar data index)))
+    (row-major-aref a (array-row-major-index a i j))))
+
+(defun set-aref2 (value a i j)
+  "(SETF (AREF A I J) VALUE)."
+  (with-matrix-element (data index a i j)
+      (if (and (eq (%object-ref a 4) t) (simple-vector-p data)) ; element-type
+          (%svset data index value)
+          (setf (row-major-aref a index) value))
+    (setf (row-major-aref a (array-row-major-index a i j)) value))
+  value)
+
 (defun (setf aref) (value a &optional (i nil i-p) &rest more)
   "Store and return VALUE at the given subscripts, regardless of any fill pointer."
   ;; the same for one subscript into a simple vector or string, or into an ARRAY-HEADER of bytes

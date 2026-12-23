@@ -4,6 +4,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Float arithmetic, `aref` with two subscripts and `1+` without generic calls
+  (2026-12-23, D176). Gabriel benchmarks on WHPX, before and after: FFT 110.5
+  and 13.3 ms, FRPOLY on floats 54.8 and 1.44 ms, PUZZLE 176.5 and 29.0 ms, TAK
+  0.414 and 0.255 ms (gabriel/REPORT.md, with SBCL's times). The `inlining`
+  corpus compares exact results with SBCL's: signed zeros, denormals, floats
+  mixed with integers around 2^24 and 2^53, overflow, every kind of matrix.
+  It found an older bug: the function `+` summed from the integer 0, so
+  `(funcall #'+ -0.0 -0.0)` was `0.0`. `m8-exit` lost the guest's last lines
+  while the corpus printed exact denormals as fractions of hundreds of digits,
+  because `listener-session` searched its whole transcript for every character
+  and fell behind a guest that powers off. It now looks only at the end, and
+  the corpus prints residues. Host suites, CLC-QEMU and CLC-SELFHOST pass.
 - Guests claim their memory one at a time (2026-12-22). Two full runs had
   lost guests to QEMU's `WHPX: failed to map GPA range`: guests of
   different test processes could count the same free memory. `start-qemu`

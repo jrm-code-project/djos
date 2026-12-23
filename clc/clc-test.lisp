@@ -6156,6 +6156,13 @@ surviving IR markers without depending on generated names or surrounding tree sh
   (is (not (ir-contains? (optimized-sexp '(get x 'a)) 'get)))
   (dolist (form '((get x) (get x 'a 1 2) (locally (declare (notinline get)) (get x 'a))))
     (is (ir-contains? (optimized-sexp form) 'get) "~S should stay a call" form))
+  ;; steps and signs are arithmetic primitives, AREF with two subscripts a function of three arguments (D176)
+  (is (equal '(:prim + ((:gref x) (:const 1))) (optimized-sexp '(1+ x))))
+  (is (equal '(:prim = ((:gref x) (:const 0))) (optimized-sexp '(zerop x))))
+  (is (equal '(:gcall 1+ ((:gref x))) (optimized-sexp '(locally (declare (notinline 1+)) (1+ x)))))
+  (is (equal '(:gcall djos-system::aref2 ((:gref a) (:gref i) (:gref j))) (optimized-sexp '(aref a i j))))
+  (dolist (form '((aref a i) (aref a i j k) (locally (declare (notinline aref)) (aref a i j))))
+    (is (ir-contains? (optimized-sexp form) 'aref) "~S should call AREF" form))
   ;; ASSOC and MEMBER with a constant :TEST are loops (D171); other calls stay calls
   (is (not (ir-contains? (optimized-sexp '(member x l :test #'eq)) :gcall)))
   (is (not (ir-contains? (optimized-sexp '(assoc x l :test 'eq)) :gcall)))

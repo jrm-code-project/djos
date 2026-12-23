@@ -373,7 +373,11 @@
 
 (defun + (&rest numbers)
   "Sum NUMBERS from left to right, returning zero for no arguments."
-  (let ((acc 0)) (dolist (n numbers acc) (setq acc (+ acc n)))))
+  ;; from the first number, not from 0: (+ 0 -0.0) is 0.0
+  (cond ((null numbers) 0)
+        ((numberp (car numbers))
+         (let ((acc (car numbers))) (dolist (n (cdr numbers) acc) (setq acc (+ acc n)))))
+        (t (number-type-error (car numbers)))))
 (defun * (&rest numbers)
   "Multiply NUMBERS from left to right, returning one for no arguments."
   (let ((acc 1)) (dolist (n numbers acc) (setq acc (* acc n)))))

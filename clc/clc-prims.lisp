@@ -367,9 +367,18 @@ argument. The result is an unsigned fixnum."
   (emit '(sar :rax 1) '(imul :rax :rcx))
   (pa-end))
 
+(defun try-float-routine (routine left right success)
+  "At the start of a slow path, let the unit's float ROUTINE try the operands in RAX and RCX and
+continue at SUCCESS if it did the work; otherwise fall through with both intact. LEFT and RIGHT are
+the operands' known integer bounds: with both, neither is a float, so emit nothing."
+  (unless (or (and left right) *restricted-code*)
+    (pushnew routine *unit-float-routines*)
+    (emit `(call ,(second (assoc routine *float-routines*))) '(test :r8d :r8d) `(jne ,success))))
+
 (defun cg-arith (args ctx op slow)
-  "Inline binary fixnum OP (+, - or *). Preserve both operands for a call to SLOW if either is
-not a fixnum or if the tagged result overflows."
+  "Inline binary fixnum OP (+, - or *). Two floats of one format, or one and a small fixnum, go to the
+unit's float routine (D176). Preserve both operands for a call to SLOW if they are anything else, or if the
+result is no fixnum or no finite float."
   (cg-args args)
   (let ((left (integer-bounds (first args))) (right (integer-bounds (second args)))
         (slow-label (new-label "SLOW")) (done (new-label "ARITH")))
@@ -390,8 +399,10 @@ not a fixnum or if the tagged result overflows."
            (pa-end)
            (emit `(jmp ,slow-label) `(:label ,product))
            (pa-end))))
-    (emit `(jmp ,done) `(:label ,slow-label)
-          '(push :rax) '(push :rcx))
+    (emit `(jmp ,done) `(:label ,slow-label))
+    (try-float-routine (ecase op (+ :clc-float-add) (- :clc-float-subtract) (* :clc-float-multiply))
+                       left right done)
+    (emit '(push :rax) '(push :rcx))
     (load-global-function slow)
     (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
     (set-rsp *base* *depth*)
@@ -410,15 +421,18 @@ not a fixnum or if the tagged result overflows."
 
 (defun cg-compare (args ctx jump slow)
   "Compare two tagged fixnums and convert the condition selected by JUMP to a Lisp boolean.
-For other operands invoke the named runtime comparison SLOW."
+Two floats of one format, or one and a small fixnum, are replaced by fixnums in the same order (D176). For other operands invoke
+the named runtime comparison SLOW."
   (cg-args args)
   (let ((left (integer-bounds (first args))) (right (integer-bounds (second args)))
-        (slow-label (new-label "SLOW")) (done (new-label "CMP")))
+        (slow-label (new-label "SLOW")) (compare (new-label "COMPARE")) (done (new-label "CMP")))
     (branch-non-fixnums left right slow-label)
-    (emit '(cmp :rax :rcx))
+    (emit `(:label ,compare) '(cmp :rax :rcx))
     (boolean-result jump)
     (when (and left right) (return-from cg-compare (single ctx)))
-    (emit `(jmp ,done) `(:label ,slow-label) '(push :rax) '(push :rcx))
+    (emit `(jmp ,done) `(:label ,slow-label))
+    (try-float-routine :clc-float-compare left right compare)
+    (emit '(push :rax) '(push :rcx))
     (load-global-function slow)
     (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
     (set-rsp *base* *depth*)

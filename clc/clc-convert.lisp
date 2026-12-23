@@ -346,6 +346,16 @@ type error. The names capture nothing, as in LIST-SEARCH-FORM."
               (setq djos-system::search-list (cdr (cdr djos-system::search-list)))
               (go djos-system::search-next)))))))
 
+(defparameter *steps-and-signs*
+  '((1+ + 1) (1- - 1) (zerop = 0) (plusp > 0) (minusp < 0))
+  "Functions of one number that are a primitive of it and a constant (D176).")
+
+(defun fixed-arity-aref (op count)
+  "The runtime function for a call with COUNT arguments of OP, AREF or its setter, with two
+subscripts, or NIL. AREF itself takes them as a list (D176)."
+  (cond ((and (eq op 'aref) (= count 3)) 'djos-system::aref2)
+        ((and (= count 4) (eq op (setf-function-symbol 'aref))) 'djos-system::set-aref2)))
+
 (defun convert-global-call (form env)
   "NOTINLINE requires a late global lookup, even for primitives and compiler macros."
   (let* ((op (first form)) (args (rest form)) (policy (inline-policy op env)))
@@ -354,6 +364,11 @@ type error. The names capture nothing, as in LIST-SEARCH-FORM."
           ((and (eq op 'atom) (= (length args) 1))
            (make-prim-node 'not (list (make-prim-node 'consp (convert-arguments args env)))))
           ((primitive? op (length args)) (make-prim-node op (convert-arguments args env)))
+          ((and (assoc op *steps-and-signs*) (= (length args) 1))
+           (destructuring-bind (primitive constant) (rest (assoc op *steps-and-signs*))
+             (make-prim-node primitive (append (convert-arguments args env) (list (const constant))))))
+          ((fixed-arity-aref op (length args))
+           (make-gcall-node (fixed-arity-aref op (length args)) (convert-arguments args env)))
           (t (let* ((expander (and *use-compiler-macros* (compiler-macro-function op #-sbcl env)))
                     (expanded (cond ((list-search-form form env)) ((property-search-form form)) (expander (funcall expander form env)) (t form))))
                (if (eq expanded form)

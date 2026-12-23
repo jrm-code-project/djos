@@ -98,6 +98,17 @@
   "Alist of byte strings and LAP labels for literal data in this unit, newest entry first.")
 (defvar *literal-labels* nil
   "Per-unit EQUAL index into *UNIT-LITERALS*, which retains first-use order for emission.")
+;;; every slow path of float operands calls the runtime through its unit's own jump: a relocation at
+;;; each site would overflow COFF's 16-bit count in a unit the runtime's size
+(defparameter *float-routines*
+  '((:clc-float-add :clc-unit-float-add addss addsd)
+    (:clc-float-subtract :clc-unit-float-subtract subss subsd)
+    (:clc-float-multiply :clc-unit-float-multiply mulss mulsd)
+    (:clc-float-compare :clc-unit-float-compare ucomiss ucomisd))
+  "The runtime's float routines (D176): label, a unit's jump to it, and the SSE instructions for
+single and double operands.")
+(defvar *unit-float-routines* '()
+  "The routines this unit's code calls, so that a unit without float operations needs none of them.")
 (defvar *label-counter* 0
   "Serial number incremented for each fresh LAP label, shared across the functions of a unit.")
 (defvar *unit-name* "U"

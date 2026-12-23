@@ -80,6 +80,79 @@ Without a handler, prints MESSAGE-LABEL's string and aborts."
       (call :generic-write-string)
       (jmp :generic-abort))))
 
+(defun float-routine (name unit-label single-op double-op)
+  "LAP of one float routine: RAX and RCX = any two descriptors. It takes two floats of one format, or
+one and a fixnum that format holds exactly. If the result is finite, R8 = 1 and RAX = the result; for
+a comparison of ordered operands, RAX and RCX = fixnums in the same order. Otherwise R8 = 0 with RAX
+and RCX unchanged, and the caller uses the generic function, which signals the errors. Clobbers RBX,
+RDX, RDI, R9 and R10."
+  (declare (ignore unit-label))
+  (let* ((compare? (eq name :clc-float-compare)) (single-tag (djos-constants:widetag :single-float))
+         (*code* '())
+         (single (new-label "FSINGLE")) (refuse (new-label "FREFUSE")) (leave (new-label "FLEAVE")))
+    (labels ((fixnum-operand (register xmm convert digits other)
+               "Convert a fixnum of at most DIGITS bits in REGISTER, whose float is exact; go to OTHER
+if it is no fixnum."
+               (emit `(test ,(if (eq register :rax) :al :cl) 1) `(jne ,other)
+                     `(mov :r9 ,register) `(sar :r9 ,(1+ digits)) '(add :r9 1) '(cmp :r9 1) `(ja ,leave)
+                     `(mov :r9 ,register) '(sar :r9 1) `(,convert ,xmm :r9)))
+             (single-operand (register xmm)
+               (let ((float (new-label "FS")) (done (new-label "FSDONE")))
+                 (fixnum-operand register xmm 'cvtsi2ss 24 float)
+                 (emit `(jmp ,done) `(:label ,float)
+                       `(cmp ,(if (eq register :rax) :al :cl) ,single-tag) `(jne ,leave)
+                       `(mov :r9 ,register) '(shr :r9 32) `(movd ,xmm :r9d)
+                       `(:label ,done))))
+             (double-operand (register xmm)
+               (let ((float (new-label "FD")) (done (new-label "FDDONE")))
+                 (fixnum-operand register xmm 'cvtsi2sd 53 float)
+                 (emit `(jmp ,done) `(:label ,float)
+                       `(mov :r8d ,(if (eq register :rax) :eax :ecx)) `(and :r8d ,djos-constants:+lowtag-mask+)
+                       `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,leave)
+                       `(cmp :byte (@ (+ ,register ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :double-float))
+                       `(jne ,leave))
+                 (emit-load-double register xmm)
+                 (emit `(:label ,done))))
+             (succeed ()
+               (pa-end)
+               (emit '(mov :r8d 1) '(ret)))
+             (order ()
+               ;; parity: unordered, a NaN
+               (let ((above (new-label "FABOVE")) (below (new-label "FBELOW")) (ordered (new-label "FORDER")))
+                 (emit `(jp ,leave) `(ja ,above) `(jb ,below)
+                       '(xor :eax :eax) `(jmp ,ordered)
+                       `(:label ,above) `(mov :eax ,(fixnum-value 1)) `(jmp ,ordered)
+                       `(:label ,below) `(mov :rax ,(fixnum-value -1))
+                       `(:label ,ordered) '(xor :ecx :ecx)))))
+      (emit '(:align 16) `(:global ,name) `(:label ,name)
+            ;; two fixnums, whose sum or product overflowed
+            '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(je ,refuse))
+      (pa-begin)
+      (emit `(cmp :al ,single-tag) `(je ,single)
+            `(cmp :cl ,single-tag) `(je ,single))
+      (double-operand :rax :xmm0)
+      (double-operand :rcx :xmm1)
+      (emit `(,double-op :xmm0 :xmm1))
+      ;; an exponent of all ones is an infinity or a NaN
+      (if compare?
+          (order)
+          (progn (emit '(movq :r9 :xmm0) '(shl :r9 1) '(shr :r9 53) '(cmp :r9 #x7FF) `(je ,leave))
+                 (emit-box-double)))
+      (succeed)
+      (emit `(:label ,single))
+      (single-operand :rax :xmm0)
+      (single-operand :rcx :xmm1)
+      (emit `(,single-op :xmm0 :xmm1))
+      (if compare?
+          (order)
+          (emit '(movd :r9d :xmm0) '(mov :r10d :r9d) '(and :r10d #x7F800000) '(cmp :r10d #x7F800000) `(je ,leave)
+                '(mov :rax :r9) '(shl :rax 32) `(or :rax ,single-tag)))
+      (succeed)
+      (emit `(:label ,leave))
+      (pa-end)
+      (emit `(:label ,refuse) '(xor :r8d :r8d) '(ret)))
+    (reverse *code*)))
+
 (defun runtime-routines ()
   "Generate the shared LAP support code for runtime units, including error dispatch, dynamic
 binding, multiple values and nonlocal transfers."
@@ -244,6 +317,7 @@ binding, multiple values and nonlocal transfers."
                 (mov :rax :r8)
                 (mov :r8d ,+nil+)
                 ,@(call-error-handler (error-code :no-catch) (message "CLC: throw to a tag with no catch"))
+                ,@(mapcan (lambda (routine) (apply #'float-routine routine)) *float-routines*)
                 ;; CLC-SPECIAL-REF: RAX = a heap symbol; RAX = its value in this thread (its TLS
                 ;; cell, unless that says not bound here or it has no TLS index; else its value
                 ;; cell), the unbound marker included.  Clobbers R8.
@@ -799,6 +873,7 @@ only standalone raw entries, returning their verified byte bounds as a second va
          (*toplevel-nodes* '()) (*ltv-forms* '()) (*ltv-cells* '()) (*literal-cells* nil)
          (*frame-records* nil)
          (*pending-fns* '())
+         (*unit-float-routines* '())
          (*unit-constants* (make-hash-table :test #'eql))
          (*unit-constant-list* '())
          (*unit-literals* '())
@@ -879,7 +954,12 @@ only standalone raw entries, returning their verified byte bounds as a second va
              ;; every cons and list allocation of the unit calls the kernel through this one jump: a
              ;; relocation at each site would overflow COFF's 16-bit count in a unit the runtime's size
              (:label :clc-unit-alloc-trap)
-             (jmp :generic-alloc-trap))
+             (jmp :generic-alloc-trap)
+             ;; and so do its float operations reach the runtime's routines, those it uses
+             ,@(mapcan (lambda (routine)
+                         (when (member (first routine) *unit-float-routines*)
+                           `((:label ,(second routine)) (jmp ,(first routine)))))
+                       *float-routines*))
            routines
            top-code))))))
 
