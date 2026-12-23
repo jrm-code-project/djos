@@ -869,6 +869,7 @@ only standalone raw entries, returning their verified byte bounds as a second va
          (*toplevel-mode* :normal) (*dump-macros* *dump-macros*)
          (*inline-policies* (make-hash-table :test #'eq))
          (*inline-definitions* (make-hash-table :test #'eq))
+         (*structure-functions* (make-hash-table :test #'eq))
          (*unit-name* name) (*label-counter* 0)
          (*toplevel-nodes* '()) (*ltv-forms* '()) (*ltv-cells* '()) (*literal-cells* nil)
          (*frame-records* nil)

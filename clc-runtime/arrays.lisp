@@ -277,33 +277,50 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
         (t (check-array a)))
   value)
 
-(defun aref (a &optional (i nil i-p) &rest more)
-  "Read A at the given subscripts, using vector capacity rather than active length."
-  ;; one subscript into a vector goes straight to the data: no subscript list, no dispatch (an
-  ;; (UNSIGNED-BYTE 8) array is an ARRAY-HEADER whose data is an octet vector); anything else, the general path
-  (if (and i-p (null more))
-      (cond ((simple-vector-p a) (svref a i))
-            ((simple-string-representation? a) (schar a i))
-            ((and (array-header? a) (null (array-header/displaced-to a)))
-             (let ((dims (array-header/dimensions a)))
-               (if (and (consp dims) (null (cdr dims)) (integerp i) (>= i 0) (< i (car dims)))
-                   (let ((data (array-header/data a)))
-                     (cond ((octets? data) (%octet-ref data i))
-                           ((simple-vector-p data) (svref data i))
-                           (t (schar data i))))
-                   (row-major-aref a (array-row-major-index a i)))))
-            (t (row-major-aref a (array-row-major-index a i))))
-      (row-major-aref a (apply #'array-row-major-index a (if i-p (cons i more) '())))))
-;;; CLC calls AREF2 and SET-AREF2 for AREF with two subscripts (D176), which AREF would make a list of.
-;;; They check the header once and then read its slots by index, since an accessor is a call that
-;;; checks again.  The index of a slot is its place in the DEFSTRUCT, counting the layout as 0.
+;;; AREF with one subscript is open-coded for a simple vector and otherwise calls AREF1 or SET-AREF1
+;;; (D177); with two it calls AREF2 or SET-AREF2 (D176); AREF itself would make a list of them.
+
+(defun aref1 (a i)
+  "(AREF A I)."
+  ;; straight to the data: no subscript list, no dispatch (an (UNSIGNED-BYTE 8) array is an
+  ;; ARRAY-HEADER whose data is an octet vector); anything else, the general path
+  (cond ((simple-vector-p a) (svref a i))
+        ((array-header? a)
+         (let ((dims (array-header/dimensions a)))
+           (if (and (null (array-header/displaced-to a)) (consp dims) (null (cdr dims)) (integerp i) (>= i 0) (< i (car dims)))
+               (let ((data (array-header/data a)))
+                 (cond ((simple-vector-p data) (svref data i))
+                       ((octets? data) (%octet-ref data i))
+                       (t (schar data i))))
+               (row-major-aref a (array-row-major-index a i)))))
+        ((simple-string-representation? a) (schar a i))
+        (t (row-major-aref a (array-row-major-index a i)))))
+
+(defun set-aref1 (value a i)
+  "(SETF (AREF A I) VALUE)."
+  ;; out of range, the general path's error
+  (cond ((and (simple-vector-p a) (integerp i) (>= i 0) (< i (%vector-length a)))
+         (%svset a i value))
+        ((and (array-header? a) (null (array-header/displaced-to a)))
+         (let ((dims (array-header/dimensions a)) (data (array-header/data a)))
+           (cond ((not (and (consp dims) (null (cdr dims)) (integerp i) (>= i 0) (< i (car dims))))
+                  (setf (row-major-aref a (array-row-major-index a i)) value))
+                 ((octets? data) (%octet-set data i value)) ; which checks the value
+                 ((and (eq (array-header/element-type a) t) (simple-vector-p data)) (%svset data i value))
+                 ((and (characterp value) (eq (array-header/element-type a) 'character) (simple-character-string? data))
+                  (%set-schar data i value))
+                 (t (setf (row-major-aref a i) value)))))
+        ((and (simple-string-representation? a) (integerp i) (>= i 0) (< i (%string-length a)))
+         (%set-schar a i value))
+        (t (setf (row-major-aref a (array-row-major-index a i)) value)))
+  value)
 
 (defmacro with-matrix-element ((data index a i j) element general)
   "ELEMENT with DATA and INDEX bound to the storage of A and the row-major index of I and J there, if A
 is an undisplaced two-dimensional array and the subscripts are in range; else GENERAL. A, I and J are
 variables."
-  `(if (and (array-header? ,a) (null (%object-ref ,a 6)) (fixnum? ,i) (fixnum? ,j)) ; displaced-to
-       (let ((,data (%object-ref ,a 1)) (,index -1) (dims (%object-ref ,a 2)))
+  `(if (and (array-header? ,a) (null (array-header/displaced-to ,a)) (fixnum? ,i) (fixnum? ,j))
+       (let ((,data (array-header/data ,a)) (,index -1) (dims (array-header/dimensions ,a)))
          (if (and (consp dims) (consp (cdr dims)) (null (cdr (cdr dims))))
              (let ((columns (car (cdr dims))))
                (if (and (>= ,i 0) (< ,i (car dims)) (>= ,j 0) (< ,j columns))
@@ -324,31 +341,23 @@ variables."
 (defun set-aref2 (value a i j)
   "(SETF (AREF A I J) VALUE)."
   (with-matrix-element (data index a i j)
-      (if (and (eq (%object-ref a 4) t) (simple-vector-p data)) ; element-type
+      (if (and (eq (array-header/element-type a) t) (simple-vector-p data))
           (%svset data index value)
           (setf (row-major-aref a index) value))
     (setf (row-major-aref a (array-row-major-index a i j)) value))
   value)
 
+(defun aref (a &optional (i nil i-p) &rest more)
+  "Read A at the given subscripts, using vector capacity rather than active length."
+  (if (and i-p (null more))
+      (aref1 a i)
+      (row-major-aref a (apply #'array-row-major-index a (if i-p (cons i more) '())))))
+
 (defun (setf aref) (value a &optional (i nil i-p) &rest more)
   "Store and return VALUE at the given subscripts, regardless of any fill pointer."
-  ;; the same for one subscript into a simple vector or string, or into an ARRAY-HEADER of bytes
-  ;; (%OCTET-SET checks the value), characters or anything; out of range, the general path's error
-  (let ((one (and i-p (null more))))
-    (cond ((and one (simple-vector-p a) (integerp i) (>= i 0) (< i (%vector-length a)))
-           (%svset a i value) value)
-          ((and one (simple-string-representation? a) (integerp i) (>= i 0) (< i (%string-length a)))
-           (%set-schar a i value) value)
-          ((and one (array-header? a) (null (array-header/displaced-to a)))
-           (let ((dims (array-header/dimensions a)) (data (array-header/data a)))
-             (cond ((not (and (consp dims) (null (cdr dims)) (integerp i) (>= i 0) (< i (car dims))))
-                    (setf (row-major-aref a (array-row-major-index a i)) value))
-                   ((octets? data) (%octet-set data i value) value)
-                   ((and (eq (array-header/element-type a) t) (simple-vector-p data)) (%svset data i value) value)
-                   ((and (characterp value) (eq (array-header/element-type a) 'character) (simple-character-string? data))
-                    (%set-schar data i value) value)
-                   (t (setf (row-major-aref a i) value)))))
-          (t (setf (row-major-aref a (apply #'array-row-major-index a (if i-p (cons i more) '()))) value)))))
+  (if (and i-p (null more))
+      (set-aref1 value a i)
+      (setf (row-major-aref a (apply #'array-row-major-index a (if i-p (cons i more) '()))) value)))
 
 (defun char (s i)
   "Read the character at zero-based index I of S, including beyond its active length."

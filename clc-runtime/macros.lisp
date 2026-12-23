@@ -757,6 +757,16 @@ the accessing form."
                                                     (t `(%instance-set (check-structure ,object ,layout)
                                                                        ,index value))))))))))
                        slots accessors))
+           ;; the calls that follow in this unit are open-coded (D177)
+           ,@(unless type
+               `((eval-when (:compile-toplevel)
+                   (note-structure-functions ',name ',predicate
+                                             ',(let ((k 0))
+                                                 (mapcan (lambda (s accessor)
+                                                           (incf k)
+                                                           (unless (member accessor inherited-accessors)
+                                                             (list (list accessor k (and (fourth s) t)))))
+                                                         slots accessors))))))
            ',name)))))
 
 (defmacro deftype (name lambda-list &body body)

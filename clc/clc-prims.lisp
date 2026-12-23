@@ -567,6 +567,93 @@ pseudo-atomic section. Return the stored value."
   (pa-end)
   (single ctx))
 
+(defun branch-unless-tagged (register low widetag slow)
+  "Go to SLOW unless REGISTER, whose low half is LOW, holds an other-pointer to an object with WIDETAG."
+  (emit `(mov :r8d ,low) `(and :r8d ,djos-constants:+lowtag-mask+)
+        `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,slow)
+        `(cmp :byte (@ (+ ,register ,(- djos-constants:+other-lowtag+))) ,widetag) `(jne ,slow)))
+
+(defun branch-unless-index (vector index low slow)
+  "Go to SLOW unless INDEX, whose low byte is LOW, holds a fixnum in range for the simple vector in VECTOR."
+  (emit `(test ,low 1) `(jne ,slow)
+        `(cmp ,index (@ (+ ,vector ,(- 8 djos-constants:+other-lowtag+)))) `(jae ,slow)))
+
+(defun slow-call (function registers slow done)
+  "Finish an open-coded operation: skip to DONE, and at SLOW call the global FUNCTION with the
+descriptors in REGISTERS."
+  (emit `(jmp ,done) `(:label ,slow))
+  (dolist (register registers) (emit `(push ,register)))
+  (load-global-function function)
+  (emit `(mov :ecx ,(fixnum-value (length registers))) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+  (set-rsp *base* *depth*)
+  (emit `(:label ,done)))
+
+(defun store-element (address value)
+  "Store the descriptor in VALUE at ADDRESS inside an object, mark its card and leave it in RAX."
+  (pa-begin)
+  (emit `(lea :r8 ,address) `(mov (@ :r8) ,value) '(clc-mark-card :r8))
+  (unless (eq value :rax) (emit `(mov :rax ,value)))
+  (pa-end))
+
+(defprim djos-system::%aref1 (2) (args ctx)
+  "(AREF A I): read a simple vector's element in place, and call AREF1 for any other array or an error."
+  (let ((slow (new-label "SLOW")) (done (new-label "AREF")))
+    (cg-args args)
+    (branch-unless-tagged :rax :eax (djos-constants:widetag :simple-vector) slow)
+    (branch-unless-index :rax :rcx :cl slow)
+    (emit `(mov :rax (@ (+ :rax (* :rcx 4) ,(element-offset 0)))))
+    (slow-call 'djos-system::aref1 '(:rax :rcx) slow done))
+  (single ctx))
+
+(defprim djos-system::%set-aref1 (3) (args ctx)
+  "(SETF (AREF A I) VALUE), its arguments the value, the array and the subscript."
+  (let ((slow (new-label "SLOW")) (done (new-label "ASET")))
+    (cg-args args)
+    (branch-unless-tagged :rcx :ecx (djos-constants:widetag :simple-vector) slow)
+    (branch-unless-index :rcx :r9 :r9b slow)
+    (store-element `(@ (+ :rcx (* :r9 4) ,(element-offset 0))) :rax)
+    (slow-call 'djos-system::set-aref1 '(:rax :rcx :r9) slow done))
+  (single ctx))
+
+;;; Functions of a structure the unit defined (D177).  An instance whose layout is exactly the
+;;; structure's is handled in place; for any other object the function itself decides: it accepts an
+;;; instance of a structure that includes this one, and signals the errors.
+
+(defprim djos-system::%structure-read (4) (args ctx)
+  "Arguments: the object, the layout, and as constants the slot's index and the reader's name."
+  (destructuring-bind (object layout index name) args
+    (let ((slow (new-label "SLOW")) (done (new-label "SLOT")))
+      (cg-args (list object layout))
+      (branch-unless-tagged :rax :eax (djos-constants:widetag :instance) slow)
+      (emit `(cmp (@ (+ :rax ,(element-offset 0))) :rcx) `(jne ,slow)
+            `(mov :rax (@ (+ :rax ,(element-offset (const-node/value index))))))
+      (slow-call (const-node/value name) '(:rax) slow done)))
+  (single ctx))
+
+(defprim djos-system::%structure-write (5) (args ctx)
+  "Arguments: the value, the object, the layout, and as constants the slot's index and the writer's name."
+  (destructuring-bind (value object layout index name) args
+    (let ((slow (new-label "SLOW")) (done (new-label "SETSLOT")))
+      (cg-args (list value object layout))
+      (branch-unless-tagged :rcx :ecx (djos-constants:widetag :instance) slow)
+      (emit `(cmp (@ (+ :rcx ,(element-offset 0))) :r9) `(jne ,slow))
+      (store-element `(@ (+ :rcx ,(element-offset (const-node/value index)))) :rax)
+      (slow-call (const-node/value name) '(:rax :rcx) slow done)))
+  (single ctx))
+
+(defprim djos-system::%structure-test (4) (args ctx)
+  "Arguments: the object, the layout, an unused constant and the predicate's name. Only an instance
+of another layout, perhaps of a structure that includes this one, needs the call."
+  (destructuring-bind (object layout index name) args
+    (declare (ignore index))
+    (let ((slow (new-label "SLOW")) (no (new-label "NOTSTRUCT")) (done (new-label "STRUCT")) (end (new-label "TESTED")))
+      (cg-args (list object layout))
+      (branch-unless-tagged :rax :eax (djos-constants:widetag :instance) no)
+      (emit `(cmp (@ (+ :rax ,(element-offset 0))) :rcx) `(jne ,slow) `(mov :eax ,+t+))
+      (slow-call (const-node/value name) '(:rax) slow done)
+      (emit `(jmp ,end) `(:label ,no) `(mov :eax ,+nil+) `(:label ,end))))
+  (single ctx))
+
 (defprim djos-system::%make-vector (1) (args ctx)
   "Require a fixnum length and invoke the kernel's simple-vector allocator for that many elements."
   (cg-args args) (check-fixnum :rax)

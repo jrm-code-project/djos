@@ -64,7 +64,8 @@ generating duplicate primitive wrappers."
 
 (defparameter *frame-primitives*
   '(djos-system::%nargs djos-system::%arg djos-system::%arg-supplied? djos-system::%rest-list
-    djos-system::%raw-call djos-system::%lap)
+    djos-system::%raw-call djos-system::%lap
+    djos-system::%structure-read djos-system::%structure-write djos-system::%structure-test)
   "Primitives that have no function of their own: those that read the calling function's frame,
 and %LAP (D94), whose first argument is code.")
 

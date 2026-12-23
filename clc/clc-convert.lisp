@@ -188,7 +188,10 @@ consulting global expansions, constants and dynamic values."
 Invalidate a previous definition before converting a replacement, including recursive calls."
   (let ((name (and *inline-definitions* (consp form) (eq (first form) 'djos-system::install-definition)
                    (consp (second form)) (eq (first (second form)) 'quote) (second (second form)))))
-    (when name (remhash name *inline-definitions*))
+    (when name
+      (remhash name *inline-definitions*)
+      ;; a function of an accessor's name replaces it
+      (remhash name *structure-functions*))
     (let ((node (convert form env)))
       (when (and name (gcall-node? node) (null (fourth form)))
         (let ((closure (second (gcall-node/args node))))
@@ -346,15 +349,45 @@ type error. The names capture nothing, as in LIST-SEARCH-FORM."
               (setq djos-system::search-list (cdr (cdr djos-system::search-list)))
               (go djos-system::search-next)))))))
 
+(defun djos-system::note-structure-functions (name predicate accessors)
+  "At the end of a toplevel DEFSTRUCT of NAME, let the unit's later calls of its PREDICATE (or NIL) and of
+ACCESSORS, a list of (reader index read-only?), be open-coded. They share one constant, the layout,
+stored when the unit is loaded. A structure of another unit is not known here, since whether the
+compiler has seen it could differ between the host and the target."
+  (when (and *structure-functions* (not (eq *toplevel-mode* :host-only)))
+    (let ((cell (make-ltv-cell)))
+      (push cell *ltv-cells*)
+      (push (make-ltv-init-node cell (make-gcall-node 'djos-system::find-layout (list (const name)))) *toplevel-nodes*)
+      (when predicate
+        (setf (gethash predicate *structure-functions*) (list 'djos-system::%structure-test cell nil)))
+      (dolist (accessor accessors)
+        (destructuring-bind (reader index read-only?) accessor
+          (setf (gethash reader *structure-functions*) (list 'djos-system::%structure-read cell index))
+          (unless read-only?
+            (setf (gethash (setf-function-symbol reader) *structure-functions*)
+                  (list 'djos-system::%structure-write cell index))))))))
+
+(defun structure-function-node (op args env)
+  "The open-coded call of OP, a function of a structure this unit defined, or NIL."
+  (let ((entry (and *structure-functions* (gethash op *structure-functions*))))
+    (when entry
+      (destructuring-bind (primitive cell index) entry
+        (when (= (length args) (if (eq primitive 'djos-system::%structure-write) 2 1))
+          (make-prim-node primitive (append (convert-arguments args env)
+                                            (list (make-ltv-ref-node cell) (const index) (const op)))))))))
+
 (defparameter *steps-and-signs*
   '((1+ + 1) (1- - 1) (zerop = 0) (plusp > 0) (minusp < 0))
   "Functions of one number that are a primitive of it and a constant (D176).")
 
-(defun fixed-arity-aref (op count)
-  "The runtime function for a call with COUNT arguments of OP, AREF or its setter, with two
-subscripts, or NIL. AREF itself takes them as a list (D176)."
-  (cond ((and (eq op 'aref) (= count 3)) 'djos-system::aref2)
-        ((and (= count 4) (eq op (setf-function-symbol 'aref))) 'djos-system::set-aref2)))
+(defun aref-node (op args env)
+  "A call of OP, AREF or its setter, with one subscript as a primitive (D177) or with two as a call of
+a function of fixed arity (D176), or NIL. AREF itself takes more than one as a list."
+  (let ((read? (eq op 'aref)))
+    (when (or read? (eq op (setf-function-symbol 'aref)))
+      (case (- (length args) (if read? 1 2))
+        (1 (make-prim-node (if read? 'djos-system::%aref1 'djos-system::%set-aref1) (convert-arguments args env)))
+        (2 (make-gcall-node (if read? 'djos-system::aref2 'djos-system::set-aref2) (convert-arguments args env)))))))
 
 (defun convert-global-call (form env)
   "NOTINLINE requires a late global lookup, even for primitives and compiler macros."
@@ -367,8 +400,8 @@ subscripts, or NIL. AREF itself takes them as a list (D176)."
           ((and (assoc op *steps-and-signs*) (= (length args) 1))
            (destructuring-bind (primitive constant) (rest (assoc op *steps-and-signs*))
              (make-prim-node primitive (append (convert-arguments args env) (list (const constant))))))
-          ((fixed-arity-aref op (length args))
-           (make-gcall-node (fixed-arity-aref op (length args)) (convert-arguments args env)))
+          ((aref-node op args env))
+          ((structure-function-node op args env))
           (t (let* ((expander (and *use-compiler-macros* (compiler-macro-function op #-sbcl env)))
                     (expanded (cond ((list-search-form form env)) ((property-search-form form)) (expander (funcall expander form env)) (t form))))
                (if (eq expanded form)

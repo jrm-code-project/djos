@@ -4,6 +4,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- `aref` with one subscript and structure functions open-coded (2026-12-23,
+  D177). DJOS's time over SBCL's on the Gabriel benchmarks, before and after:
+  TRIANGLE 7.2 and 2.4, TRAVERSE 7.2 and 1.8, FFT 173 and 89, PUZZLE 42 and 25
+  (gabriel/REPORT.md). The `inlining` corpus compares with SBCL every kind of
+  vector, bad subscripts, included structures, wrong types, evaluation order
+  and stores into old objects across collections; `optimizer-inline-policy`
+  checks what is open-coded and what stays a call. Host suites, CLC-QEMU and
+  CLC-SELFHOST pass.
 - Float arithmetic, `aref` with two subscripts and `1+` without generic calls
   (2026-12-23, D176). Gabriel benchmarks on WHPX, before and after: FFT 110.5
   and 13.3 ms, FRPOLY on floats 54.8 and 1.44 ms, PUZZLE 176.5 and 29.0 ms, TAK

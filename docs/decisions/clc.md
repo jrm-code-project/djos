@@ -758,3 +758,21 @@ called FLOAT-OP. That widened, checked and narrowed through more calls.
 
 NOTINLINE keeps the calls, and the functions remain for FUNCALL and APPLY. `/` is unchanged, as are
 AREF with one subscript and unary `-`. The runtime as one unit grew by 1.6%.
+
+## D177. AREF with one subscript and structure functions open-coded
+
+AREF with one subscript was a full call, and a structure accessor a full call that checked its argument through more calls.
+
+- **AREF** and its setter with one subscript read or write a simple vector in place when the subscript is a
+  fixnum in range. Any other array, and every error, goes to AREF1 or SET-AREF1, of fixed arity.
+- **Structures.** At the end of a toplevel DEFSTRUCT the unit notes its slot readers, writers and predicate. Later calls
+  in that unit compare the object's layout with the structure's, kept in one constant of the unit. If they are the same they work in place.
+  For any other object they call the function, which accepts an instance of a structure that includes this one and
+  signals the errors. A predicate answers NIL without a call for anything that is not an instance.
+- **Only in the defining unit.** A structure of another unit keeps its calls. Whether the compiler has seen that unit can differ
+  between the host's build and the target's, whose units must be identical.
+- A later toplevel DEFUN of an accessor's name in the unit ends its open-coding. So do NOTINLINE, a local function of the name and
+  a wrong number of arguments. A redefinition from another unit is not seen by calls already compiled, which CLHS 3.2.2.3 allows
+  within a file.
+- The three structure primitives take constants as operands, so they have no functions of their own (`*frame-primitives*`).
+- AREF2 and SET-AREF2 (D176) use the accessors of ARRAY-HEADER again, now that these are open-coded in arrays.lisp.

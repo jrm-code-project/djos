@@ -131,6 +131,9 @@ lexical variable bindings take precedence.")
   "Set of globally special names known to CLC, including proclamations from earlier compilation units.")
 (defvar *inline-policies* nil "Function declarations in source order in the current compilation unit.")
 (defvar *inline-definitions* nil "Converted definitions available to subsequent calls in this unit.")
+(defvar *structure-functions* nil
+  "The slot readers, writers and predicates of the structures this unit has defined so far (D177): name
+-> (primitive layout-cell index).")
 
 (defun inline-name (name)
   "Use the same key for a SETF function name and its backing function cell."
