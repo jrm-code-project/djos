@@ -42,9 +42,11 @@ message sent to one of its windows or a call of one of its COM objects; once cal
   (function nil :read-only t) (done nil) (result 0))
 
 (defstruct (w-class (:conc-name w-class/) (:predicate w-class?)
-                    (:constructor make-w-class (name atom procedure brush menu instance &optional (cursor 0))) (:copier nil))
+                    (:constructor make-w-class (name atom procedure brush menu instance &optional (cursor 0) (wide t))) (:copier nil))
   "A window class registered by name and atom, supplying the procedure, background BRUSH and menu for new windows,
-and its windows' CURSOR (D161: a handle, 0 none).  SetClassLongPtr (D162) changes the cursor and the brush."
+and its windows' CURSOR (D161: a handle, 0 none).  SetClassLongPtr (D162) changes the cursor and the brush.
+WIDE is NIL for a class registered by RegisterClassA or RegisterClassExA: its procedure takes narrow text."
+  (wide t :read-only t)
   (name nil :read-only t) (atom nil :read-only t) (procedure nil :read-only t)
   (brush nil) (menu nil :read-only t) (instance nil :read-only t)
   (cursor 0))
@@ -880,28 +882,36 @@ absent."
 
 ;;; ---- USER32: classes and windows
 
-(defun w-register-class ()
+(defun w-register-class (&optional (wide? t))
   "Register the caller's WNDCLASSEXW, or WNDCLASSW (RegisterClassW: the same offsets for all this reads), in this
-program and return the assigned class atom."
+program and return the assigned class atom.  Without WIDE? the structure is the A function's, its strings narrow."
   ;; RegisterClassExW (WNDCLASSEXW *), RegisterClassW (WNDCLASSW *)
   (let* ((b (w-read (%w-arg 0) 72))
          (name-arg (u64 b 64))
-         (name (if (< name-arg #x10000) (format nil "#~D" name-arg) (string-upcase (w-wstring name-arg))))
+         (name (if (< name-arg #x10000) (format nil "#~D" name-arg) (string-upcase (if wide? (w-wstring name-arg) (w-string name-arg)))))
          (menu-arg (u64 b 56))
          (gui (current-w-gui))
          (atom (+ #xC000 (length (w-gui/classes gui))))
          (menu (cond ((= menu-arg 0) nil) ((< menu-arg #x10000) menu-arg)
-                     (t (string-upcase (w-wstring menu-arg)))))
-         (class (make-w-class name atom (u64 b 8) (u64 b 48) menu (u64 b 24) (u64 b 40))))
+                     (t (string-upcase (if wide? (w-wstring menu-arg) (w-string menu-arg))))))
+         (class (make-w-class name atom (u64 b 8) (u64 b 48) menu (u64 b 24) (u64 b 40) wide?)))
     (setf (w-gui/classes gui) (cons class (w-gui/classes gui)))
     atom))
 
-(defun w-find-class (argument)
-  "Find a registered window class by atom or by the case-insensitive wide name at ARGUMENT."
+(defun w-find-class (argument &optional (wide? t))
+  "Find a registered window class by atom or by the case-insensitive name, wide or narrow, at ARGUMENT."
   (let ((classes (w-gui/classes (current-w-gui))))
     (if (< argument #x10000)
         (find argument classes :key #'w-class/atom)
-        (find (string-upcase (w-wstring argument)) classes :key #'w-class/name :test #'string=))))
+        (find (string-upcase (if wide? (w-wstring argument) (w-string argument))) classes :key #'w-class/name :test #'string=))))
+
+(defun w-narrow-char (code)
+  "The character CODE of a WM_CHAR as narrow text has it, one byte as in W-STRING, a question mark for others."
+  (if (> (ldb (byte 16 0) code) 255) 63 code))
+
+(defun w-class-wide? (window)
+  "Whether WINDOW's procedure takes wide text."
+  (let ((class (w-window/class window))) (or (not (w-class? class)) (w-class/wide class))))
 
 (defun w-send (window message wparam lparam)
   "Calls WINDOW's procedure (from the program's Lisp thread): the program's, or a dialog's Lisp one (D155).  After
@@ -909,22 +919,42 @@ WM_PAINT, its child controls are drawn (D156)."
   (let* ((procedure (w-window/procedure window))
          (result (if (functionp procedure)
                      (funcall procedure window message wparam lparam)
-                     (%w-call-back procedure (w-window/handle window) message wparam lparam))))
+                     (%w-call-back procedure (w-window/handle window) message
+                                   (if (and (= message #x102) (not (w-class-wide? window))) (w-narrow-char wparam) wparam) ; WM_CHAR
+                                   lparam))))
     (when (and (= message #xF) *w-after-paint*) (funcall *w-after-paint* window))
     result))
 
-(defun w-create-window ()
+(defun w-recoded-text (address wide?)
+  "A new block of the program's heap with the text at ADDRESS, narrow, as wide text, or with WIDE? the other way round."
+  (if wide?
+      (let* ((text (w-wstring address)) (block (w-allocate (1+ (length text)))))
+        (w-put-cstring block (map '(vector (unsigned-byte 8)) (lambda (c) (w-narrow-char (char-code c))) text))
+        block)
+      (let* ((text (w-string address)) (block (w-allocate (* 2 (1+ (length text))))))
+        (w-put-wstring block text)
+        block)))
+
+(defun w-create-window (&optional (wide? t))
   "Create a window of the requested class, send WM_NCCREATE and WM_CREATE, and return its handle or
-zero on failure."
+zero on failure.  Without WIDE? the call is CreateWindowExA, its strings narrow."
   ;; CreateWindowExW (ex-style, class, name, style, x, y, width, height, parent, menu, instance, param)
-  (let ((class (w-find-class (%w-arg 1))) (default #x80000000))
-    (if (null class)
-        0
-        (w-make-window class (if (= (%w-arg 2) 0) "" (w-wstring (%w-arg 2))) (w-uint 3)
-                       (if (= (w-uint 4) default) nil (w-int 4)) (if (= (w-uint 4) default) nil (w-int 5))
-                       (if (= (w-uint 6) default) 320 (w-int 6)) (if (= (w-uint 6) default) 240 (w-int 7))
-                       (%w-arg 8) (%w-arg 9) (%w-arg 10) (%w-arg 11)
-                       :ex-style (w-uint 0) :name-address (%w-arg 2) :class-address (%w-arg 1)))))
+  (let ((class (w-find-class (%w-arg 1) wide?)) (default #x80000000) (copies '()))
+    (flet ((text-address (address)
+             ;; the procedure finds the strings in its CREATESTRUCT as its class has them
+             (if (or (< address #x10000) (eq (not wide?) (not (w-class/wide class))))
+                 address
+                 (car (push (w-recoded-text address wide?) copies)))))
+      (if (null class)
+          (w-fail 1407 0)                                           ; ERROR_CANNOT_FIND_WND_CLASS
+          (prog1
+              (w-make-window class (cond ((= (%w-arg 2) 0) "") (wide? (w-wstring (%w-arg 2))) (t (w-string (%w-arg 2)))) (w-uint 3)
+                             (if (= (w-uint 4) default) nil (w-int 4)) (if (= (w-uint 4) default) nil (w-int 5))
+                             (if (= (w-uint 6) default) 320 (w-int 6)) (if (= (w-uint 6) default) 240 (w-int 7))
+                             (%w-arg 8) (%w-arg 9) (%w-arg 10) (%w-arg 11)
+                             :ex-style (w-uint 0) :name-address (text-address (%w-arg 2))
+                             :class-address (text-address (%w-arg 1)))
+            (mapc #'w-free copies))))))
 
 (defvar *w-container-window* nil
   "D160, set by win32-dialogs.lisp: a function of (handle) giving the control HANDLE is, when a window is made
@@ -1240,15 +1270,17 @@ is ready.  An animated cursor (D162) shows its next frame meanwhile.  WM_QUIT co
     (put-u32 b 40 (ldb (byte 32 0) (cdr (w-gui/point gui))))
     (w-write address b)))
 
-(defun w-get-message ()
+(defun w-get-message (&optional (wide? t))
   "Poll for a message and write a timestamped MSG; return zero for WM_QUIT or process termination,
-one otherwise."
+one otherwise.  Without WIDE? the call is GetMessageA, a WM_CHAR's character narrow."
   ;; GetMessageW (msg, window, first, last): waits for a message
   (let ((gui (current-w-gui)) (process *w-process*) (address (%w-arg 0)))
     (loop
       (let ((m (w-next-message gui)))
         (when m
-          (w-write-message gui address m)
+          (w-write-message gui address (if (or wide? (/= (second m) #x102))
+                                           m
+                                           (list (first m) #x102 (w-narrow-char (third m)) (fourth m))))
           (return (if (= (second m) #x12) 0 1))))
       (when (or (process/exit-code process) (process/signal process)
                 (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))

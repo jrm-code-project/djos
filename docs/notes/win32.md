@@ -31,3 +31,4 @@ layout: bounds reversed, the first index fastest), VARIANTs (OLEAUT32 imported b
 `+w-system-ordinals+`). File dates: pathnames.lisp `file-set-date` over a volume's `:set-date` (FAT32, LFS, NTFS,
 memory files), used by SetFileTime and a file root's SetElementTimes. CLC-QEMU `win32-storage` also runs `properties.cpp` and reads `windows-props.stg` (made by
 Windows). Expected lines come from Windows runs on a FAT32 volume (a scratch VHD), as DJOS's volumes behave.
+- **Narrow windows**: `w-class/wide` is NIL for a class registered by `RegisterClassA`/`RegisterClassExA`; `w-send` and `w-create-window` then give the procedure narrow text (WM_CHAR, the CREATESTRUCT's strings). Messages are queued wide; `GetMessageA` narrows WM_CHAR. CLC-QEMU `win32-callbacks` (`win_callback_test.c`, `narrow.c`).

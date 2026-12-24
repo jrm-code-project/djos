@@ -1187,6 +1187,109 @@ second time with 1411.  Closing the library gives back every frame."
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))
     (is (not (search "GUI-ERROR" output)) "~A" output)))
 
+(defparameter *win32-callback-forms*
+  '((in-package "DJOS-CL-USER")
+    (djos-system::load-warm-modules :verbose nil)
+    (defun client () (djos-system::w-client-rect (djos-system::lookup-w-window (first (first (djos-system::win32-windows))))))
+    (defun color-at (x y)
+      (destructuring-bind (x1 y1 x2 y2) (client)
+        (declare (ignore x2 y2))
+        (djos-system::w-pixel-colorref (djos-system::canvas-pixel djos-system::*w-screen* (+ x1 x) (+ y1 y)))))
+    ;; the rectangle's middle and two corners, then the pixels just outside its four sides, as COLORREFs
+    (defun look (name step)
+      (format t "~&CB-~A ~A~{ ~6,'0X~} /~{ ~6,'0X~}~%" name step
+              (list (color-at 100 60) (color-at 20 20) (color-at 219 119))
+              (list (color-at 19 60) (color-at 100 19) (color-at 220 60) (color-at 100 120)))
+      (let ((places '()))
+        (dotimes (y 18) (dotimes (x 230) (unless (= #xFFFFFF (color-at (+ 20 x) (+ 140 y))) (push (cons x y) places))))
+        places))
+    (dolist (name '("CL" "TCC"))
+      (let* ((frames (djos-system::pool-frames-used))
+             (p (djos-system::run-windows-program (if (string= name "CL") "C:\\win_callback_test.exe" "C:\\win_callback_test-tcc.exe")
+                                                  :root "/w" :wait nil))
+             (texts '()))
+        (djos-system::win32-wait-idle p :timeout 60)
+        (if (null (djos-system::win32-windows))
+            (format t "~&CB-~A NO-WINDOW ~S~%" name (djos-system::process/exit-code p))
+            (progn
+              (push (look name 0) texts)
+              (dolist (step '(1 2 3))
+                (destructuring-bind (x1 y1 x2 y2) (client)
+                  (declare (ignore x2 y2))
+                  (djos-system::win32-click (+ x1 100) (+ y1 60)))
+                (djos-system::win32-wait-idle p)
+                (push (look name step) texts))
+              ;; the text is there, another for the other state, and the same when the state comes back
+              (destructuring-bind (d c b a) texts
+                (format t "~&CB-~A TEXT ~S~%" name (list (and a t) (and b t) (equal a c) (equal b d) (equal a b))))
+              ;; the close box
+              (let ((window (first (djos-system::win32-windows))))
+                (djos-system::win32-click (- (third (fourth window)) 10) (+ (second (third window)) 3 8)))
+              (djos-system::process-wait p)
+              (format t "~&CB-~A EXIT ~S ~S ~D~%" name (djos-system::process/exit-code p) (djos-system::win32-windows)
+                      (- (djos-system::pool-frames-used) frames))))))
+    (format t "~&NARROW-START~%")
+    (format t "~&NARROW-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/narrow.exe" :root "/w")))
+    (format t "~&CB-END~%"))
+  "Guest forms for WIN32-CALLBACKS: click in the program's window three times and close it, for each build, then run
+narrow.exe.")
+
+(defparameter *win32-narrow-output*
+  '("REGISTER 1 1"
+    "A of narrow"
+    "  narrow 0081 name 1 class 1"
+    "  narrow 0001 name 1 class 1"
+    "W of narrow"
+    "  narrow 0081 name 1 class 0"
+    "  narrow 0001 name 1 class 0"
+    "A of wide"
+    "  wide 0081 name 1 class 1"
+    "  wide 0001 name 1 class 1"
+    "W of wide"
+    "  wide 0081 name 1 class 1"
+    "  wide 0001 name 1 class 1"
+    "MISSING 0 1407"
+    "TITLE 5 1 5 1"
+    "TITLE 5 1 5 1"
+    "TITLE 5 1 5 1"
+    "TITLE 5 1 5 1"
+    "narrow window, narrow loop"
+    "  got 41"
+    "  narrow char 41"
+    "narrow window, narrow loop, U+4E2D"
+    "  got 3f"
+    "  narrow char 3f"
+    "narrow window, wide loop, U+4E2D"
+    "  got 4e2d"
+    "  narrow char 3f"
+    "wide window, wide loop, U+4E2D"
+    "  got 4e2d"
+    "  wide char 4e2d"
+    "wide window, narrow loop"
+    "  got 41"
+    "  wide char 41"
+    "NARROW-END")
+  "What clc-tests/win32/narrow.c printed on Windows 11.")
+
+(test win32-callbacks
+  "Window procedures of programs that use USER32's A functions: win_callback_test.c, built by Microsoft's compiler and by
+tcc, registers a class with RegisterClassExA, checks CreateWindowExA's parameter in WM_CREATE, draws a red rectangle
+and a line of text in WM_PAINT and turns it blue and back at each click; its pixels and exit code are the ones
+Windows 11 gave.  narrow.c: a procedure takes narrow or wide text by how its class was registered, whichever
+function made the window or the message; every line is the one Windows 11 printed."
+  (let ((output (remove #\Return (boot-split *win32-callback-forms*
+                                             :extra-files (win32-fixture-files '("win_callback_test" "win_callback_test-tcc" "narrow"))
+                                             :memory 1024 :timeout 120 :expect "CB-END"))))
+    (dolist (name '("CL" "TCC"))
+      (dolist (line '("0 0000FF 0000FF 0000FF / FFFFFF FFFFFF FFFFFF FFFFFF" "1 FF0000 FF0000 FF0000 / FFFFFF FFFFFF FFFFFF FFFFFF"
+                      "2 0000FF 0000FF 0000FF / FFFFFF FFFFFF FFFFFF FFFFFF" "3 FF0000 FF0000 FF0000 / FFFFFF FFFFFF FFFFFF FFFFFF"
+                      "TEXT (T T T T NIL)" "EXIT 0 NIL 0"))
+        (is (search (format nil "CB-~A ~A" name line) output) "Missing CB-~A ~A: ~A" name line
+            (subseq output (max 0 (- (length output) 3000))))))
+    (is (search (format nil "~{~A~%~}" *win32-narrow-output*) output) "narrow.exe: ~A"
+        (subseq output (or (search "NARROW-START" output) (max 0 (- (length output) 3000)))))
+    (is (not (search "DJOS lacks" output)) "~A" output)))
+
 (test win32-dialogs
   "D154: a Windows program whose user interface is modal (clc-tests/win32/dialog.cpp): a dialog from its resources
 with edit fields, a check box, radio buttons and push buttons, set up by its WM_INITDIALOG and read back by the

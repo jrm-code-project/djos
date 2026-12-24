@@ -25,4 +25,8 @@ cl /nologo /EHs /std:c++20 /O2 /MT /Brepro clip.cpp /Feclip.exe /link /Brepro /S
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro storage.cpp /Festorage.exe /link /Brepro ole32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro properties.cpp /Feproperties.exe /link /Brepro ole32.lib oleaut32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro clipdrive.cpp /Feclipdrive.exe /link /Brepro user32.lib kernel32.lib
+cl /nologo /W4 /O2 /MT /Brepro narrow.c /link /Brepro user32.lib
+cl /nologo /W4 /O2 /MT /Brepro win_callback_test.c /link /Brepro /SUBSYSTEM:WINDOWS user32.lib gdi32.lib
+rem the same program by the Tiny C Compiler 0.9.27 that the test tcc-program fetches
+..\..\build\tcc\extract\tcc\tcc.exe -mwindows -o win_callback_test-tcc.exe win_callback_test.c
 del *.obj *.exp *.lib *.res

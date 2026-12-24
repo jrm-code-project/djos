@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- USER32's A functions for a program's own windows (2026-12-24): `RegisterClassExA`, `RegisterClassA`, `GetMessageA`,
+  `DefWindowProcA`, and `CreateWindowExA` for classes the program registered (it refused them with 1407). As on
+  Windows, how a class was registered decides which text its procedure takes, whichever function made the window or the
+  message: the CREATESTRUCT's strings are converted when caller and class differ, and so is WM_CHAR. Narrow text in
+  windows is one byte a character, as before, and others become `?`. Not done: `SetWindowLongPtrA` does not make a
+  window's procedure narrow, and `PeekMessageA` and `UnregisterClassA` are still missing. CLC-QEMU `win32-callbacks`:
+  `win_callback_test.c`, built by cl and by tcc, has the pixels and exit code it had on Windows 11 (both builds ended at
+  `RegisterClassExA` before), and `narrow.c` prints the same lines. The clicks are injected, not the mouse's.
+  The full suite with CLC-SELFHOST passed, 4,196 checks, the stress tests among them for the first time.
 - Region faults that no longer hold are retried (D175, 2026-12-22). `page-faults` now runs 600 rounds of four threads
   after the same pages (4 and 6 false faults before, none after) and holds each half-changed state for 50 ms: a fault
   already answered, an entry closed while the page is filled, a page unmapped but still marked populated. A first

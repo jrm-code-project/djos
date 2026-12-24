@@ -62,8 +62,16 @@ progress bar, trackbar and up-down control), else a window of a class the progra
   (let ((name (and (>= klass #x10000) (string-upcase (if wide? (w-wstring klass) (w-string klass))))))
     (cond ((and name (member name +w-system-classes+ :test #'string=))
            (w-create-control name title style x y width height parent menu wide?))
-          (wide? (w-create-window))                                ; inside a control too (D160)
-          (t (w-fail 1407 0)))))
+          (t (w-create-window wide?)))))                           ; inside a control too (D160)
+
+;;; The A functions of a program's own windows; the W ones are in +W-GUI-FUNCTIONS+.  Windows a program makes of a class
+;;; it registered narrow have procedures that take narrow text, whichever function made the window.
+(define-win32 w-register-class-narrow ("user32.dll" "RegisterClassExA" "RegisterClassA") ()
+  "Register the caller's WNDCLASSEXA or WNDCLASSA; the class atom." (w-register-class nil))
+(define-win32 w-get-message-narrow ("user32.dll" :callback "GetMessageA") ()
+  "GetMessage, a WM_CHAR's character narrow." (w-get-message nil))
+(define-win32 w-def-window-proc-narrow ("user32.dll" :callback "DefWindowProcA") ()
+  "The default procedure: none of what it does takes text." (w-def-window-proc))
 
 (defun w-container-geometry (control)
   "*W-CONTAINER-GEOMETRY*: where a window inside CONTROL may show on the screen (CONTROL's rectangle within the
