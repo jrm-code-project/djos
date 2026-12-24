@@ -2174,6 +2174,50 @@ hangs over the desktop, which shows again; and before that a click on a window b
         (is (search line output) "Missing ~A: ~A" line (after "RAISE-EXIT")))
       (is (not (search "DJOS lacks" output)) "~A" output))))
 
+(defparameter *win32-owned-output*
+  '("one owned: b:destroy(2,hidden,first hidden) b:ncdestroy a:destroy(1,hidden,first hidden) a:ncdestroy | left, focus none"
+    "chain: d:destroy(5,hidden,first hidden) d:ncdestroy c:destroy(4,hidden,first hidden) c:ncdestroy b:destroy(3,hidden,first hidden) b:ncdestroy a:destroy(2,hidden,first hidden) a:ncdestroy | left other, focus other"
+    "  cleanup: other:destroy(1,hidden,first hidden) other:ncdestroy"
+    "middle: c:destroy(4,hidden,first shown) c:ncdestroy b:destroy(3,hidden,first shown) b:ncdestroy | left a x, focus x"
+    "  cleanup: a:destroy(2,hidden,first hidden) a:ncdestroy"
+    "  cleanup: x:destroy(1,hidden,first hidden) x:ncdestroy"
+    "children: b:destroy(4,hidden,first hidden) bkid:destroy(4,hidden,first hidden) bkid:ncdestroy b:ncdestroy a:destroy(2,hidden,first hidden) kid:destroy(2,hidden,first hidden) kid:ncdestroy a:ncdestroy | left, focus none"
+    "owner is a child's top: kid:destroy(3,hidden,first shown) kid:ncdestroy | left a b, focus b"
+    "  cleanup: b:destroy(2,hidden,first hidden) b:ncdestroy a:destroy(1,hidden,first hidden) a:ncdestroy"
+    "hidden owned: b:destroy(2,hidden,first hidden) b:ncdestroy a:destroy(1,hidden,first hidden) a:ncdestroy | left, focus none"
+    "WM_CLOSE: a:close b:destroy(2,hidden,first hidden) b:ncdestroy a:destroy(1,hidden,first hidden) a:ncdestroy | left, focus none"
+    "owned refuses to close: b:destroy(2,hidden,first hidden) b:ncdestroy a:destroy(1,hidden,first hidden) a:ncdestroy | left, focus none"
+    "destroyed while destroying: c:destroy(3,hidden,first hidden) b:destroy(3,hidden,first hidden) b:ncdestroy c:ncdestroy a:destroy(1,hidden,first hidden) a:ncdestroy | left, focus none"
+    "not owned: a:destroy(2,hidden,first hidden) a:ncdestroy | left b, focus b"
+    "  cleanup: b:destroy(1,hidden,first hidden) b:ncdestroy"
+    "dialog: dialog:destroy a:destroy(1,hidden,first hidden) a:ncdestroy | left, focus none"
+    "only what is owned: b:destroy(3,hidden,first shown) b:ncdestroy | left a other, focus a"
+    "  cleanup: a:destroy(2,hidden,first hidden) a:ncdestroy"
+    "  cleanup: other:destroy(1,hidden,first hidden) other:ncdestroy"
+    "modal: modal:destroy a:destroy(1,hidden,first hidden) a:ncdestroy result 0 | left, focus none"
+    "another thread's: a:destroy(1,hidden,first hidden) a:ncdestroy | left, focus none"
+    "  its window: there, shown"
+    "OWNED-END")
+  "What clc-tests/win32/owned.c printed on Windows 11.")
+
+(test win32-owned-windows
+  "owned.c: with a window go the windows it owns, theirs and its children, each hearing its messages in Windows 11's
+order, whether by DestroyWindow or WM_CLOSE; a modal dialog's loop ends when its owner is destroyed; another
+thread's window stays; and the focus is where Windows leaves it (D195).  Nothing is left after."
+  (let ((output (remove #\Return
+                        (boot-split
+                         '((in-package "DJOS-CL-USER")
+                           (djos-system::load-warm-modules :verbose nil)
+                           (format t "~&OWNED-START~%")
+                           (djos-system::run-program "/owned.exe" :root "/w")
+                           (format t "~&OWNED-END~%~&OWNED-LEFT ~S~%" (djos-system::win32-windows)))
+                         :extra-files (win32-fixture-files '("owned"))
+                         :memory 1024 :timeout 60))))
+    (is (search (format nil "~{~A~%~}" *win32-owned-output*) output)
+        "owned.exe: ~A" (subseq output (or (search "OWNED-START" output) (max 0 (- (length output) 3000)))))
+    (is (search "OWNED-LEFT NIL" output))
+    (is (not (search "DJOS lacks" output)) "~A" output)))
+
 (test win32-dialogs
   "D154: a Windows program whose user interface is modal (clc-tests/win32/dialog.cpp): a dialog from its resources
 with edit fields, a check box, radio buttons and push buttons, set up by its WM_INITDIALOG and read back by the

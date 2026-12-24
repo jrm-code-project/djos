@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Owned windows destroyed with their owner (D195, 2026-12-24).
+  - CLC-QEMU `win32-owned-windows`: `owned.c` prints the messages each window hears, what is left and the focus when
+    windows with owned windows, theirs and children are destroyed, by DestroyWindow, WM_CLOSE or from another's WM_DESTROY,
+    with a modal dialog and another thread's window among them. Every line is Windows 11's.
+  - `user-memory-steps` takes the best of 64 rounds for its shortest operation, not 8, its limit still 10%: 1% in 13 of 13
+    runs, 8 of them two at once; before, 2 of 44 runs were at 10% or more.
+  - Smoke and the 21 related Win32 tests passed; the full suite was not run.
 - Windows raised when activated, and combo boxes' lists over all windows (D194, 2026-12-24).
   - CLC-QEMU `win32-raised-windows-and-lists`: `raise.c` prints the order of its windows, the focus and the paints after
     SetFocus, SetActiveWindow, BringWindowToTop, SetForegroundWindow, SetWindowPos and ShowWindow, with an owned and a disabled

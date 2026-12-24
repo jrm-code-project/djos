@@ -919,7 +919,8 @@ the focus and the capture when a window of theirs has them."
               showed (loop for window in gone
                            when (and (w-shown? window) (not (member (w-window/parent window) gone)))
                              collect (cons window (w-frame-pieces window)))
-              *w-windows* (remove-if (lambda (window) (member window gone)) *w-windows*))))
+              *w-windows* (remove-if (lambda (window) (member window gone)) *w-windows*))
+        (dolist (window *w-windows*) (when (member (w-window/owner window) gone) (setf (w-window/owner window) nil)))))
     (when gone
       (when *w-window-gone* (dolist (window gone) (funcall *w-window-gone* window nil)))
       (loop for (window . pieces) in showed do (w-disappeared window pieces)))))
@@ -1512,9 +1513,14 @@ With WS_CHILD and a window PARENT-HANDLE it is that window's child and MENU-OR-I
 
 (defun w-destroy (window)
   "Send WINDOW's destruction messages, remove it and its timers, release its capture and redraw if
-visible."
+visible.  The windows it owns go before it is told, the topmost first and each with its own; one of another
+thread's stays and has no owner any more (D195).  Is WINDOW the clipboard's owner, it first renders what it left for
+delayed rendering (WM_RENDERALLFORMATS, D164)."
   (when (lookup-w-window (w-window/handle window))
+    (w-clipboard-owner-going window)
     (w-show window nil)                ; first, as on Windows: what goes inside it uncovers nothing
+    (dolist (owned (remove-if-not (lambda (w) (eq (w-window/owner w) window)) *w-windows*))
+      (if (eq (w-window/gui owned) (w-window/gui window)) (w-destroy owned) (setf (w-window/owner owned) nil)))
     (w-send window #x2 0 0)            ; WM_DESTROY
     (when *w-window-gone* (funcall *w-window-gone* window t)) ; its child controls, which hear WM_DESTROY after it
     (dolist (child (w-children window)) (w-destroy child)) ; and its child windows (D157)

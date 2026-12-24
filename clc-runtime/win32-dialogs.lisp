@@ -517,7 +517,7 @@ UDS_ALIGNLEFT puts it inside the buddy's edge, the buddy narrower by its width."
   (or (<= #x100 message #x109) (<= #x200 message #x20E)))
 
 (defun w-run-modal (dialog)
-  "On the program's Lisp thread: DIALOG's message loop, until EndDialog or the program's end; its result.  The
+  "On the program's Lisp thread: DIALOG's message loop, until EndDialog, its window's or the program's end; its result.  The
 program's other windows get their paints and timers, not their input."
   (let ((gui (current-w-gui)) (process *w-process*) (handle (w-window/handle (w-dialog/window dialog))))
     (let next ()
@@ -525,6 +525,7 @@ program's other windows get their paints and timers, not their input."
             ((or (process/exit-code process) (process/signal process)
                  (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
              0)
+            ((null (lookup-w-window handle)) 0)                              ; destroyed, as with its owner (D195)
             (t (let ((m (w-next-message gui)))
                  (cond ((null m) (unless (w-serve-requests gui) (w-unlocked (lambda () (sleep 1/100)))))
                        ;; WM_QUIT ends the dialog and is posted again for the loop outside, as Windows' modal loops do
@@ -631,7 +632,7 @@ made it may: 0 with error 5 for another's."
     (cond ((and (or window control) (not (eq (w-handle-gui hwnd) (current-w-gui)))) (w-fail 5 0))
           (control (w-destroy-control control) 1)
           ((null window) (w-fail 1400 0))
-          (t (w-clipboard-owner-going window) (w-destroy window) (when dialog (w-forget-dialog dialog)) 1))))
+          (t (w-destroy window) (when dialog (w-forget-dialog dialog)) 1))))
 
 ;;; ---- MessageBox
 

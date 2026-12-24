@@ -4194,5 +4194,18 @@ on a disabled window or control does nothing and returns 0.
 **Alternatives.** *Saving the pixels under the list.* The window may draw there while the list is down. *A window for the list.*
 It would need a class procedure and a handle in the window order for what only GetComboBoxInfo shows.
 
-**Not yet.** Child windows keep their order in SetWindowPos; HWND_TOPMOST is HWND_TOP; destroying an owner leaves what it
-owns; `GetComboBoxInfo`.
+**Not yet.** Child windows keep their order in SetWindowPos; HWND_TOPMOST is HWND_TOP;
+`GetComboBoxInfo`. What an owner owns is destroyed with it since D195.
+
+## D195. A window's owned windows are destroyed with it (D194)
+
+**Problem.** Destroying a window left the popups and dialogs it owned on the screen, with an owner that was gone.
+
+**Decision.** `w-destroy` hides the window, then destroys what it owns, the topmost first and each with its own, before the
+window hears WM_DESTROY: Windows 11's order. An owned window of another thread stays, without an owner, as it does there;
+the same goes for one whose owner's thread ends. A modal dialog's loop also ends when its window is gone, with the result
+0; it would wait for EndDialog for ever otherwise. The clipboard's owner renders what it left for
+delayed rendering however it is destroyed, WM_CLOSE included, no longer only by DestroyWindow.
+
+**Not yet.** When the active window goes and its owner is hidden, DJOS activates the topmost window left; Windows passes over
+the owner's own owner.

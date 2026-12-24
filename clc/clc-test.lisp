@@ -3794,9 +3794,9 @@ write still is refused."
       (let ((space (djos-system::address-space-create)))
         (dotimes (i pages space) (djos-system::%user-map space (+ #x10000000 (* i apart))))))
     ;; the shortest of the longest waits for the lock on another CPU, in percent of the operation's shortest time
-    (defun wait-percent (name make operate finish)
+    (defun wait-percent (name make operate finish &optional (rounds 8))
       (let ((waits '()) (times '()))
-        (dotimes (round 8)
+        (dotimes (round rounds)
           (let ((space (funcall make)))
             (setf (car *longest*) 0 (car *phase*) :on)
             ;; only waits begun from here on count
@@ -3824,7 +3824,8 @@ write still is refused."
                             (setf (car *longest*) (max (car *longest*) (- (djos-system::read-tsc) start)))))
                         (incf (car *turns*)))))))
       (wait-percent "SPARSE" (lambda () (space-of 128 2097152))
-                    (lambda (s) (djos-system::%user-unmap s #x10000000 (* 128 512))) free)
+                    (lambda (s) (djos-system::%user-unmap s #x10000000 (* 128 512))) free
+                    64)             ; so short that one interruption of a CPU spoils a round: 8 rounds failed 1 run in 20
       (wait-percent "UNMAP" dense (lambda (s) (djos-system::%user-unmap s #x10000000 4096)) free)
       (wait-percent "PROTECT" dense (lambda (s) (djos-system::%user-protect s #x10000000 4096 1)) free)
       (wait-percent "FORK" dense (lambda (s) (setq copy (djos-system::%address-space-fork s)))
@@ -3838,8 +3839,8 @@ write still is refused."
 (test user-memory-steps
   "Unmapping, protecting, forking, freeing and copying a program's memory leaves the kernel lock free between
 page tables (D191): meanwhile another CPU never waits for it for a third of the operation's time, 16 MiB of
-pages, nor for a tenth where each of 128 tables has one page (the best of eight rounds, as the hypervisor may
-stop either CPU)."
+pages, nor for a tenth where each of 128 tables has one page (the best of eight rounds, there of 64, as the
+hypervisor may stop either CPU)."
   (let ((output (boot-split *user-memory-forms* :timeout 120 :expect "UM-FRAMES 0" :memory 2048 :qemu-arguments '("-smp" "3"))))
     (loop for (name most) in '(("SPARSE" 10) ("UNMAP" 33) ("PROTECT" 33) ("FORK" 33) ("FREE" 33) ("COPY" 33))
           for percent = (output-number (format nil "UM-~A" name) output)
