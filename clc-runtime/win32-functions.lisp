@@ -148,7 +148,10 @@ the program (D150)."
 
 (defun w-virtual-protect ()
   "Change protection for all pages touched by the range and optionally report the first page's
-previous protection."
+previous protection; error 487 outside ring 3's half."
+  (unless (user-span? (%w-arg 0) (%w-arg 1))
+    (setf (w-thread/last-error *w-thread*) 487)
+    (return-from w-virtual-protect 0))
   (let* ((start (logandc2 (%w-arg 0) 4095))
          (end (page-up (+ (%w-arg 0) (%w-arg 1))))
          (protection (w-protection (w-uint 2)))

@@ -28,7 +28,8 @@ the access, whose page is there now; :NONE when no memory is left for it; else N
                  (page (logandc2 address #.djos-constants:+hw-page-mask+)))
             (cond ((and v (logbitp 0 code) (logbitp 1 code) (logbitp 1 protection))
                    ;; a write to a page shared since a fork (D89): a frame of its own
-                   (eql 1 (%user-unshare space page)))
+                   (or (eql 1 (%user-unshare space page))
+                       (user-page-writable? space page)))   ; another thread was first (D191)
                   ((not (and v (not (logbitp 0 code))           ; not present
                              (if (logbitp 1 code) (logbitp 1 protection) (/= protection 0))
                              (or (not (logbitp 4 code)) (logbitp 2 protection))))
@@ -186,6 +187,8 @@ resources.  Return zero or -EFAULT."
     (return-from sys-clone (sys-fork task block flags child-tid)))
   (unless (logtest flags +clone-thread+)
     (return-from sys-clone (- +enosys+)))             ; a process sharing memory: not yet
+  (unless (or (not (logtest flags +clone-settls+)) (user-span? tls 0))
+    (return-from sys-clone (- +eperm+)))              ; an FS base no WRMSR takes (D191)
   (let* ((process (process-task/process task))
          (space (process/space process))
          (tid (call-with-mutex *process-lock* (lambda () (prog1 *next-pid* (incf *next-pid*)))))

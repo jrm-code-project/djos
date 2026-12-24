@@ -19,8 +19,11 @@
 memory (%ADDRESS-SPACE-FORK), whose one thread returns 0 from the call; the child's pid, or a
 negative errno."
   (let* ((parent (process-task/process task))
+         (maps '())                       ; the mappings of the same moment as the pages (D191)
          (space (call-with-mutex (process/memory-lock parent)
-                                 (lambda () (%address-space-fork (process/space parent))))))
+                                 (lambda ()
+                                   (setq maps (copy-list (process/maps parent)))
+                                   (%address-space-fork (process/space parent))))))
     (if (eql space 0)
         (- +enomem+)
         (let* ((pid (next-pid))
@@ -41,7 +44,7 @@ negative errno."
                 (process/break-start child) (process/break-start parent)
                 (process/break child) (process/break parent)
                 (process/map-next child) (process/map-next parent)
-                (process/maps child) (copy-list (process/maps parent))
+                (process/maps child) maps
                 (process/actions child) (copy-seq (process/actions parent))
                 (process/descriptors child) (copy-seq (process/descriptors parent)))
           (maphash (lambda (fd value) (setf (gethash fd (process/cloexec child)) value)) (process/cloexec parent))

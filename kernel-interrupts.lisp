@@ -488,6 +488,25 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (mov :qword (@ (+ :rsp ,(frame-offset :vector))) ,+frame-signal+)
     (jmp :syscall-common)
     (:label :irq-return-user-go)
+    ;; WRMSR and IRETQ fault on an address that is not canonical, here in the kernel (IRETQ after SWAPGS, on
+    ;; ring 3's page tables).  The program chooses RIP (a signal handler, sigreturn, a CONTEXT) and could the
+    ;; FS base: one outside its half is its own #GP, delivered as USER-FAULT's are (D191)
+    (mov :rax (@ (+ :rdi ,(thread-offset :fs-base))))
+    (shr :rax ,(1- (integer-length djos-constants:+user-limit+)))
+    (je :irq-return-user-fs-good)
+    (mov :qword (@ (+ :rdi ,(thread-offset :fs-base))) 0)
+    (jmp :irq-return-user-bad)
+    (:label :irq-return-user-fs-good)
+    (mov :rax (@ (+ :rsp ,(frame-offset :rip))))
+    (shr :rax ,(1- (integer-length djos-constants:+user-limit+)))
+    (je :irq-return-user-good)
+    (:label :irq-return-user-bad)
+    (mov :dword (@ (+ :rdi ,(thread-offset :fault))) 13)
+    (mov :qword (@ (+ :rdi ,(thread-offset :fault-code))) 0)
+    (mov :qword (@ (+ :rdi ,(thread-offset :fault-address))) 0)
+    (mov :qword (@ (+ :rsp ,(frame-offset :vector))) ,+frame-exception+)
+    (jmp :syscall-common)
+    (:label :irq-return-user-good)
     ;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4); the frame keeps the registers
     (mov :rcx (@ (+ :rdi ,(thread-offset :control-stack-high))))
     (:data :byte #x48 #x0F #xAE #x89 #x00 #xFE #xFF #xFF)   ; fxrstor64 [rcx-512]

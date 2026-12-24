@@ -2577,7 +2577,7 @@ on the way) lets the others take it more than eight times; afterwards no CPU is 
     ;; the first lookup after a collection relinks 300,000 address-hashed entries, while a thread on
     ;; another CPU keeps taking the lock and notes its longest wait
     (let* ((n 300000) (keys (make-array n)) (table (make-hash-table :test 'eq :size n))
-           (phase (list nil)) (longest (list 0)) (waits nil) (lookups nil) (bad 0)
+           (phase (list nil)) (longest (list 0)) (turns (list 0)) (waits nil) (lookups nil) (bad 0)
            (prober (djos-system::make-thread
                     (lambda ()
                       (do () ((eq (car phase) :stop))
@@ -2586,7 +2586,8 @@ on the way) lets the others take it more than eight times; afterwards no CPU is 
                           (djos-system::%kernel-unlock)
                           (when (eq (car phase) :lookup)
                             (let ((wait (- (djos-system::read-tsc) start)))
-                              (when (> wait (car longest)) (setf (car longest) wait))))))))))
+                              (when (> wait (car longest)) (setf (car longest) wait)))))
+                        (incf (car turns)))))))
       (dotimes (i n) (setf (svref keys i) (list i) (gethash (svref keys i) table) i))
       (dotimes (round 8)
         (djos-system::%gc 0)
@@ -2595,6 +2596,8 @@ on the way) lets the others take it more than eight times; afterwards no CPU is 
           (unless (eql 7 (gethash (svref keys 7) table)) (incf bad))
           (unless (null (gethash (list 7) table)) (incf bad))
           (push (- (djos-system::read-tsc) start) lookups))
+        ;; the prober may only now come out of its longest wait: let it note that
+        (let ((before (car turns))) (do () ((> (car turns) (+ before 1)))))
         (setf (car phase) nil)
         (push (car longest) waits))
       (setf (car phase) :stop)
@@ -3501,6 +3504,299 @@ ended by PROCESS-KILL.  Afterwards the frame pool holds exactly as many frames i
       (dolist (key '("LIFE-SECONDS " "LIFE-FRAMES "))
         (let ((p (search key output)))
           (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))))))
+
+;;; addresses outside ring 3's half (D191)
+
+(defparameter *kernel-range-calls*
+  '(("munmap of the entry area" 22 11 -512 4096)
+    ("munmap past the half" 22 11 #x7FFFFFFFF000 8192)
+    ("munmap of 2^62 bytes" 22 11 #x10000000 #x4000000000000000)
+    ("madvise of the entry area" 22 28 -512 4096 4)
+    ("mmap of the entry area" 22 9 -512 4096 3 #x32 -1 0)
+    ("mprotect of the entry area" 12 10 -512 4096 1)
+    ("mprotect of -4096 bytes" 12 10 #x401000 -4096 1)
+    ("mprotect of nothing" 0 10 #x401000 0 1)
+    ("arch_prctl of 2^63" 1 158 #x1002 :top)
+    ("arch_prctl of the entry area" 1 158 #x1002 -512)
+    ("clone with TLS at 2^63" 1 56 #x3D0F00 #x500000 0 0 :top)
+    ("munmap of a hole" 0 11 #x10000000 4096)
+    ("mmap" 0 9 #x10000000 4096 3 #x32 -1 0))
+  "System calls: what, the errno expected (0 for success), the number and the arguments: -512 stands for
+the entry area's address, -512 GiB, and :TOP for 2^63, which is not canonical.")
+
+(defun kernel-range-elf ()
+  "A static executable that does what argv[1]'s first letter says: a, b, ... one of *KERNEL-RANGE-CALLS*, its
+exit status the errno; S: UD2 with a SIGILL handler at 2^63; R: a getpid with RSP there, exit 0 after it;
+F: loops forever."
+  (flet ((sys (n) `((mov :eax ,n) (:data :byte #x0F #x05)))
+         (constant (register value)
+           (case value
+             (-512 `((mov ,register -1) (shl ,register 39)))
+             (:top `((mov ,register 1) (shl ,register 63)))
+             (t `((mov ,register ,value)))))
+         (label (k) (intern (format nil "CALL-~D" k) "KEYWORD")))
+    (let ((code (lap:assemble
+                 `((mov :rax (@ (+ :rsp 16)))
+                   (mov :rax (@ :rax))
+                   (and :eax 255)
+                   ,@(loop for k below (length *kernel-range-calls*)
+                           append `((cmp :eax ,(+ k (char-code #\a))) (je ,(label k))))
+                   (cmp :eax ,(char-code #\S)) (je :signal)
+                   (cmp :eax ,(char-code #\R)) (je :stack)
+                   (:label :forever) (jmp :forever)
+                   ,@(loop for (nil nil number . arguments) in *kernel-range-calls* for k from 0
+                           append `((:label ,(label k))
+                                    ,@(loop for value in arguments for register in '(:rdi :rsi :rdx :r10 :r8 :r9)
+                                            append (constant register value))
+                                    ,@(sys number)
+                                    (jmp :done)))
+                   (:label :done)            ; an address is success too
+                   (xor :edi :edi)
+                   (cmp :rax 0) (jge :exit)
+                   (sub :rdi :rax)
+                   (:label :exit)
+                   ,@(sys 231)
+                   (:label :signal)
+                   (sub :rsp 64)
+                   ,@(constant :rax :top)
+                   (mov (@ :rsp) :rax) (mov :qword (@ (+ :rsp 8)) #x4000000)
+                   (mov (@ (+ :rsp 16)) :rax) (mov :qword (@ (+ :rsp 24)) 0)
+                   (mov :edi 4) (mov :rsi :rsp) (xor :edx :edx) (mov :r10d 8)
+                   ,@(sys 13)
+                   (:data :byte #x0F #x0B)
+                   (:label :stack)
+                   ,@(constant :rsp :top)
+                   ,@(sys 39)
+                   (xor :edi :edi)
+                   (jmp :exit))
+                 :origin #x401000 :enforce-pic nil)))
+      (djos-elf-image:elf-executable (list (djos-elf-image:elf-segment #x401000 code)) #x401000))))
+
+(defun bad-entry-elf ()
+  "An executable whose entry point is 2^63."
+  (djos-elf-image:elf-executable (list (djos-elf-image:elf-segment #x401000 (lap:assemble '((:data :byte #x0F #x0B)) :origin #x401000)))
+                                 (ash 1 63)))
+
+(test ring3-kernel-range
+  "Addresses outside ring 3's half, the kernel's or not canonical, cost a program an errno or its life and
+never the system (D191): in system calls, where a signal handler, the program's entry, its stack or its FS
+base should be, in brk near the half's end, and in Win32's VirtualAlloc, VirtualFree and VirtualProtect.  The
+kernel's own functions refuse them too."
+  (let ((output
+          (boot-split
+           `((in-package "DJOS-CL-USER")
+             (djos-system::load-warm-modules :verbose nil)
+             (dolist (name '("range" "entry"))
+               (djos-system::write-file-bytes
+                (concatenate 'string "/bin/" name)
+                (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes (concatenate 'string "/extra/" name)))))
+             (defun range (mode)
+               (multiple-value-list (djos-system::run-program "/bin/range" :arguments (list (string mode)))))
+             (format t "~&RK-START ~S~%" (range #\m))   ; a program that asks for nothing wrong
+             (let ((before (djos-system::pool-frames-used)))
+               (dotimes (k ,(length *kernel-range-calls*))
+                 (format t "~&RK-~D ~S~%" k (range (code-char (+ k 97)))))
+               (format t "~&RK-SIGNAL ~S~%" (range #\S))
+               (format t "~&RK-STACK ~S~%" (range #\R))
+               (format t "~&RK-ENTRY ~S~%" (multiple-value-list (djos-system::run-program "/bin/entry")))
+               ;; what no system call lets through: the FS base itself, at the next return to ring 3
+               (let ((p (djos-system::run-program "/bin/range" :arguments '("F") :wait nil)))
+                 (sleep 1/10)
+                 (djos-system::%frame-set (djos-system::process-task/block (first (djos-system::process/tasks p)))
+                                          ,(djos-constants:thread-offset :fs-base) (ash 1 63))
+                 (djos-system::process-wait p)
+                 (format t "~&RK-FS ~S~%" (djos-system::process/signal p)))
+               (format t "~&RK-FRAMES ~D~%" (- (djos-system::pool-frames-used) before)))
+             (let* ((space (djos-system::address-space-create)) (top (- (ash 1 47) 4096)) (entry (- (ash 1 39))))
+               (flet ((refused (function &rest arguments)
+                        (handler-case (progn (apply function arguments) nil) (error () t))))
+                 (format t "~&RK-FUNCTIONS ~S~%"
+                         (list (refused #'djos-system::%user-unmap space entry 1)
+                               (refused #'djos-system::%user-unmap space top 2)
+                               (refused #'djos-system::%user-unmap space 0 -1)
+                               (refused #'djos-system::%user-protect space entry 1 0)
+                               (djos-system::%user-query space entry)
+                               (djos-system::%user-unshare space entry)
+                               (djos-system::%user-unmap space top 1))))
+               ;; brk: the heap starts two pages below the end of the half
+               (let ((p (djos-system::make-process space "x" nil nil nil)))
+                 (setf (djos-system::process/break-start p) (- top 4096) (djos-system::process/break p) (- top 4096))
+                 (format t "~&RK-BRK ~S~%"
+                         (mapcar (lambda (a) (- (djos-system::sys-brk p a) top)) (list (+ top 4096) (+ top 4097) (- top 4096)))))
+               ;; Win32's calls, as their program's Lisp thread does them
+               (let* ((p (djos-system::make-process space "w" nil nil nil))
+                      (djos-system::*w-process* p) (djos-system::*w* (djos-system::make-win32 "/" "/" '() '()))
+                      (djos-system::*w-thread* (djos-system::make-w-thread 0)))
+                 (flet ((call (function &rest arguments)
+                          (setf (djos-system::w-thread/last-error djos-system::*w-thread*) 0)
+                          (let* ((djos-system::*w-args* arguments) (value (funcall function)))
+                            (list value (djos-system::w-thread/last-error djos-system::*w-thread*)))))
+                   (setf (djos-system::process/map-next p) #x20000000)
+                   (format t "~&RK-WIN ~S~%"
+                           (list (call 'djos-system::w-virtual-alloc entry 4096 #x3000 4)
+                                 (call 'djos-system::w-virtual-alloc top 8192 #x3000 4)
+                                 (call 'djos-system::w-virtual-alloc 0 -4096 #x3000 4)
+                                 (call 'djos-system::w-virtual-free entry 4096 #x4000)
+                                 (call 'djos-system::w-virtual-free top 8192 #x4000)
+                                 (call 'djos-system::w-virtual-protect entry 4096 2 0)
+                                 (call 'djos-system::w-virtual-protect top 8192 2 0)))
+                   (format t "~&RK-WIN-GOOD ~S~%"
+                           (list (call 'djos-system::w-virtual-alloc 0 8192 #x3000 4)
+                                 (call 'djos-system::w-virtual-protect #x20000000 4096 2 0)
+                                 (call 'djos-system::w-virtual-free #x20000000 4096 #x4000)
+                                 (call 'djos-system::w-virtual-free #x20000000 0 #x8000)))))
+               (djos-system::%address-space-free space))
+             (format t "~&RK-END~%"))
+           :extra-files (list (cons "/extra/range" (kernel-range-elf)) (cons "/extra/entry" (bad-entry-elf)))
+           :expect "RK-END" :qemu-arguments '("-smp" "2") :timeout 120)))
+    (flet ((line? (control &rest arguments)
+             (let ((line (apply #'format nil control arguments)))
+               (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))))
+      (line? "RK-START (0 NIL)")
+      (loop for (nil errno) in *kernel-range-calls* for k from 0 do (line? "RK-~D (~D NIL)" k errno))
+      (line? "RK-SIGNAL (NIL 11)")
+      (line? "RK-STACK (0 NIL)")
+      (line? "RK-ENTRY (NIL 11)")
+      (line? "RK-FS 11")
+      (line? "RK-FRAMES 0")
+      (line? "RK-FUNCTIONS (T T T T 0 0 0)")
+      (line? "RK-BRK (4096 4096 -4096)")
+      (line? "RK-WIN ((0 487) (0 487) (0 87) (0 487) (0 487) (0 487) (0 487))")
+      (line? "RK-WIN-GOOD ((~D 0) (1 0) (1 0) (1 0))" #x20000000)
+      (line? "RK-END"))))
+
+;;; long operations on ring 3's memory (D191)
+
+(test copy-on-write-second-fault
+  "Of two threads that write the same copy-on-write page, the second finds it writable already: its fault is
+resolved, not a SIGSEGV, and a system call that writes there does not fail (D191).  A page the program may not
+write still is refused."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (let* ((space (djos-system::address-space-create)) (p (djos-system::make-process space "x" nil nil nil)))
+                     (setf (djos-system::process/maps p) (list (djos-system::make-vma #x10000000 #x10002000 3)
+                                                               (djos-system::make-vma #x10002000 #x10003000 1)))
+                     (dotimes (k 3) (djos-system::%user-map space (+ #x10000000 (* k 4096))))
+                     (djos-system::%user-protect space #x10002000 1 1)
+                     (let ((copy (djos-system::%address-space-fork space)) (djos-system::*demand-process* p))
+                       (flet ((fault (page) (djos-system::fill-faulted-page p 14 7 page)))
+                         (format t "~&CW-FAULTS ~S~%" (list (fault #x10000000) (fault #x10000000) (fault #x10002000) (fault #x10003000))))
+                       (format t "~&CW-FILLS ~S~%" (list (djos-system::user-fill #x10001000 4096 t) (djos-system::user-fill #x10001000 4096 t)
+                                                         (djos-system::user-fill #x10001000 8192 t) (djos-system::user-fill #x10000000 12288 nil)))
+                       (djos-system::%address-space-free copy)
+                       (djos-system::%address-space-free space)))
+                   (format t "~&CW-FRAMES ~D~%" (djos-system::pool-frames-used)))
+                 :timeout 120 :expect "CW-FRAMES 0")))
+    (dolist (line '("CW-FAULTS (T T NIL NIL)" "CW-FILLS (T T NIL T)" "CW-FRAMES 0"))
+      (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 2000)))))))
+
+(defparameter *user-memory-forms*
+  '((in-package "DJOS-CL-USER")
+    (defvar *phase* (list nil))
+    (defvar *longest* (list 0))
+    (defvar *turns* (list 0))
+    (defun space-of (pages apart)
+      (let ((space (djos-system::address-space-create)))
+        (dotimes (i pages space) (djos-system::%user-map space (+ #x10000000 (* i apart))))))
+    ;; the shortest of the longest waits for the lock on another CPU, in percent of the operation's shortest time
+    (defun wait-percent (name make operate finish)
+      (let ((waits '()) (times '()))
+        (dotimes (round 8)
+          (let ((space (funcall make)))
+            (setf (car *longest*) 0 (car *phase*) :on)
+            (let ((start (djos-system::read-tsc)))
+              (funcall operate space)
+              (push (- (djos-system::read-tsc) start) times))
+            ;; the prober may only now come out of its longest wait: let it note that
+            (let ((turns (car *turns*))) (do () ((> (car *turns*) (+ turns 1)))))
+            (setf (car *phase*) nil)
+            (push (car *longest*) waits)
+            (funcall finish space)))
+        (format t "~&UM-~A ~D~%" name (floor (* 100 (reduce #'min waits)) (reduce #'min times)))))
+    (let* ((octets (djos-system::%octet-data (make-array 16777216 :element-type '(unsigned-byte 8)))) (copy 0)
+           (before (djos-system::pool-frames-used))
+           (dense (lambda () (space-of 4096 4096)))
+           (free #'djos-system::%address-space-free)
+           (prober (djos-system::make-thread
+                    (lambda ()
+                      (do () ((eq (car *phase*) :stop))
+                        (let ((start (djos-system::read-tsc)))
+                          (djos-system::%kernel-lock)
+                          (djos-system::%kernel-unlock)
+                          (when (eq (car *phase*) :on)
+                            (setf (car *longest*) (max (car *longest*) (- (djos-system::read-tsc) start)))))
+                        (incf (car *turns*)))))))
+      (wait-percent "SPARSE" (lambda () (space-of 128 2097152))
+                    (lambda (s) (djos-system::%user-unmap s #x10000000 (* 128 512))) free)
+      (wait-percent "UNMAP" dense (lambda (s) (djos-system::%user-unmap s #x10000000 4096)) free)
+      (wait-percent "PROTECT" dense (lambda (s) (djos-system::%user-protect s #x10000000 4096 1)) free)
+      (wait-percent "FORK" dense (lambda (s) (setq copy (djos-system::%address-space-fork s)))
+                    (lambda (s) (funcall free copy) (funcall free s)))
+      (wait-percent "FREE" dense free #'identity)
+      (wait-percent "COPY" dense (lambda (s) (djos-system::%user-copy-in octets s #x10000000 16777216)) free)
+      (setf (car *phase*) :stop)
+      (djos-system::join-thread prober)
+      (format t "~&UM-FRAMES ~D~%" (- (djos-system::pool-frames-used) before)))))
+
+(test user-memory-steps
+  "Unmapping, protecting, forking, freeing and copying a program's memory leaves the kernel lock free between
+page tables (D191): meanwhile another CPU never waits for it for a third of the operation's time, 16 MiB of
+pages, nor for a tenth where each of 128 tables has one page (the best of eight rounds, as the hypervisor may
+stop either CPU)."
+  (let ((output (boot-split *user-memory-forms* :timeout 120 :expect "UM-FRAMES 0" :memory 2048 :qemu-arguments '("-smp" "3"))))
+    (loop for (name most) in '(("SPARSE" 10) ("UNMAP" 33) ("PROTECT" 33) ("FORK" 33) ("FREE" 33) ("COPY" 33))
+          for percent = (output-number (format nil "UM-~A" name) output)
+          do (format t "~&; ~A: longest wait ~A% of the time~%" name percent)
+             (is (< (or percent 100) most) "~A ~A%: ~A" name percent (subseq output (max 0 (- (length output) 1500)))))
+    (is (search "UM-FRAMES 0" output))))
+
+(test user-memory-smp
+  "Four threads on four CPUs map, fill, fork, unshare, unmap and free address spaces of 1,300 pages with holes
+between, from one frame pool, while a fifth collects (D191): every page has the bytes it should in parent and
+child, and every frame comes back."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (defun page-at (i) (+ #x10000000 (* i 4096) (* (floor i 100) 2097152)))
+             (defun put (space i n)
+               (let ((b (make-array 4 :element-type '(unsigned-byte 8))))
+                 (dotimes (k 4) (setf (aref b k) (ldb (byte 8 (* 8 k)) n)))
+                 (djos-system::%user-copy-out (djos-system::%octet-data b) space (page-at i) 4)))
+             (defun get-back (space i)
+               (let ((b (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0)) (n 0))
+                 (and (= 4 (djos-system::%user-copy-in (djos-system::%octet-data b) space (page-at i) 4))
+                      (dotimes (k 4 n) (incf n (ash (aref b k) (* 8 k)))))))
+             (defun work (id)
+               (let ((bad 0) (n 1300))
+                 (flet ((check (true) (unless true (incf bad))))
+                   (dotimes (round 10 bad)
+                     (let ((space (djos-system::address-space-create)))
+                       (dotimes (i n) (djos-system::%user-map space (page-at i)) (put space i (+ (* id 1000000) i)))
+                       (let ((child (djos-system::%address-space-fork space)))
+                         (dotimes (i n)
+                           (when (= 0 (mod i 3))
+                             (check (eql 0 (put space i 1)))      ; copy-on-write: refused
+                             (check (eql 1 (djos-system::%user-unshare space (page-at i))))
+                             (put space i (+ 50000000 i))))
+                         (dotimes (i n)
+                           (check (eql (get-back child i) (+ (* id 1000000) i)))
+                           (check (eql (get-back space i) (+ (if (= 0 (mod i 3)) 50000000 (* id 1000000)) i))))
+                         (check (eql 650 (djos-system::%user-unmap child #x10000000 (floor (- (page-at 650) #x10000000) 4096))))
+                         (dotimes (i n) (check (eq (null (get-back child i)) (< i 650))))
+                         ;; the last page outlives the other address space, whichever goes first
+                         (let ((first (if (oddp round) space child)) (second (if (oddp round) child space)))
+                           (djos-system::%address-space-free first)
+                           (check (eql (get-back second 1298) (+ (* id 1000000) 1298)))
+                           (djos-system::%address-space-free second))))))))
+             (let* ((before (djos-system::pool-frames-used))
+                    (threads (mapcar (lambda (id) (djos-system::make-thread (lambda () (work id)))) '(1 2 3 4)))
+                    (collector (djos-system::make-thread (lambda () (dotimes (i 60 0) (djos-system::%gc 0) (sleep 1/100))))))
+               (format t "~&US-BAD ~S~%" (mapcar (lambda (th) (djos-system::join-thread th :default :failed)) (cons collector threads)))
+               (format t "~&US-FRAMES ~D VERIFY ~D~%" (- (djos-system::pool-frames-used) before) (djos-system::gc-verify))))
+           :timeout 200 :expect "US-FRAMES" :memory 2048 :qemu-arguments '("-smp" "4"))))
+    (dolist (line '("US-BAD (0 0 0 0 0)" "US-FRAMES 0 VERIFY 0"))
+      (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 2000)))))))
 
 ;;; threads and signals (D87, STRATEGY.md M11 step 6)
 

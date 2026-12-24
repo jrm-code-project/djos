@@ -4064,3 +4064,54 @@ in the test that keeps one CPU at it), and they no longer wait for it.
 stopped by its hypervisor, or a thread that ends while waiting, would stop every CPU behind it.
 *Hashes that do not depend on the address.* They would make relinking after a collection unnecessary, but a cons
 has no room for one. *Undoing a section that traps.* Every section would have to log what it changes.
+
+## D191. Ring 3's addresses are checked, and long work on its memory is done in steps (D85-D90, D189, D190)
+
+**Problem.** An audit of the kernel lock after D190 found four faults on the way between ring 3 and the kernel.
+
+- `munmap`, `madvise` or `mmap` with `MAP_FIXED` at an address in the kernel's half stopped the system.
+  Such an address reaches Lisp as a negative number and passed the checks. `%user-unmap` then walked slot 511, the
+  entry area shared with the kernel, and took the per-CPU blocks' 2 MiB page for a page table. Win32's
+  `VirtualFree` and `VirtualProtect` led there too.
+- An FS base or a RIP that is not canonical (`arch_prctl`, a signal handler, a program's entry) faulted in the
+  kernel, in the WRMSR or IRETQ of the return to ring 3.
+- `%user-unmap`, `%user-protect`, `%address-space-fork`, `%address-space-free` and `%user-copy` held the kernel lock for
+  as long as their range took. A program that unmapped 1 GiB with one page in each 2 MiB kept another CPU waiting
+  0.66 s, and since page tables outlive `munmap` it could repeat that without a page of its own.
+- When two threads wrote the same copy-on-write page, the second got SIGSEGV: `%user-unshare` returned 0
+  because the first had already made the page writable.
+
+**Decision.**
+
+- **Ranges are checked twice.** `check-user-range` in `%user-unmap` and `%user-protect` signals an ordinary error before
+  the lock is taken, whoever calls; `user-span?` in the system calls and the Win32 calls gives the program its answer:
+  -EINVAL, -ENOMEM for `mprotect`, error 487 for Win32. `brk` does not move past the half's end.
+- **The return to ring 3 checks RIP and the FS base**, in `:irq-return-user-go`, which every return passes. One
+  outside the lower half is delivered to the program as its own #GP, so SIGSEGV; a bad FS base is zeroed first.
+  `arch_prctl` and `clone` refuse one with -EPERM before that. RSP needs no check: IRETQ loads any value.
+- **One step is one page table's part of the range**, a section of its own, or at most 512 missing tables skipped.
+  - *Unmap* clears the entries, shoots the TLBs down and gives the frames back in the same section, so no
+    frame is free while a CPU can still reach it.
+  - *Fork* shares one table and shoots down if an entry was writable. A thread that writes a page already
+    shared waits for the process's memory lock, so the child is still one moment's copy: a write that
+    followed another is never in it without the other. `sys-fork` copies the mappings under the same lock.
+  - *Free* gives the PML4 back last, in the section that moves `:tlb-generation`, so no other address space
+    has its address while a PCID slot (D90) still matches.
+  - *Copy* frees the lock after every 512 pages.
+- **The caller holds the process's memory lock** (a CFFI cage's lock) for unmap, protect and fork: between steps any
+  thread may run.
+- **A page that is writable already** resolves a write fault, and `user-fill` succeeds whoever filled the pages.
+
+**Consequences.** Other threads of a process can see part of a range changed, as on Linux. A copy of more than
+2 MiB is no longer one section. The operations became faster too, since a table is found once for its 512
+entries and frames are counted without a nested section each.
+
+**Alternatives.** *Checks in the system calls only.* The next caller would forget them, as Win32's did. *Testing the user
+bit in the walk.* `%user-unmap` and PROT_NONE clear it on pages that are still the program's. *Checking RIP and the FS
+base where they are set.* There are five places today. *Steps of 512 pages, as for regions.* An
+empty table would cost as much as a full one, 0.6 ms a pass.
+
+**What remains.** `process-wait` frees the address space holding `*process-lock*`, a mutex every system call takes. A CPU
+that waits for the kernel lock with RFLAGS.IF clear cannot be parked, so a collection by the lock's holder would
+wait for it for ever; no path from Lisp or ring 3 does that, but an NT driver that executes CLI and then calls an
+import could.

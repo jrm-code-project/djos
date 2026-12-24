@@ -21,6 +21,8 @@ Runtime drivers and services of the CLC runtime (moved from the root CLAUDE.md, 
 - **Foreign programs** (Linux ELF programs in ring 3: `processes.lisp`, `process-*.lisp`, `syscalls.lisp`, `run-program.lisp`): before changing them, read `docs/notes/foreign-programs.md`. Always:
   - Dispatch on Linux's `%+name+` constants with `constant-case`, never `case`.
   - Touch ring-3 memory only through `%user-copy-in`/`-out` (pass `%octet-data`).
+  - Words from a program are signed: check an address and length with `user-span?` before using them (D191). Hold the
+    process's memory lock for `%user-unmap`, `%user-protect` and `%address-space-fork`, which free the kernel lock between page tables.
   - Every page with bytes is filled before it is mapped, never mapped and then copied into.
 - **Win32 programs, PE libraries, dialogs, fonts, OLE; callbacks into Lisp; TLS** (`win32*.lisp`, `cffi*.lisp`, `crypto.lisp`, `x509.lisp`, `tls.lisp`): before changing them, read `docs/notes/win32.md`. Always:
   - Waits go through `task-wait`, never `sleep`, or Ctrl-C cannot end them; a Win32 call that may block uses `w-wait-until` or `w-unlocked`.

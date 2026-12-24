@@ -179,14 +179,16 @@ negative errno, or NIL to end the thread."
                               (+sys-munmap+ (sys-munmap process a0 a1))
                               (t (sys-brk process a0))))))
         (+sys-madvise+
-         (if (and (member a2 '(4 8)) (= 0 (logand a0 #.djos-constants:+hw-page-mask+)) (> a1 0))
+         (cond
+           ((not (user-span? a0 (page-up a1))) (- +einval+))
+           ((and (member a2 '(4 8)) (= 0 (logand a0 #.djos-constants:+hw-page-mask+)) (> a1 0))
              ;; MADV_DONTNEED (4), MADV_FREE (8): the pages go and come back zero on their next
              ;; touch, which the Go runtime counts on when it reuses memory it gave back
              (call-with-mutex (process/memory-lock process)
                               (lambda ()
                                 (%user-unmap (process/space process) a0 (floor (page-up a1) #.djos-constants:+hw-page-bytes+))
-                                0))
-             0))
+                                0)))
+           (t 0)))
         (+sys-prctl+ (if (= a0 +pr-set-name+) 0 (- +einval+)))                  ; PR_SET_NAME only
         (+sys-rt-sigaction+ (sys-sigaction task a0 a1 a2))
         (+sys-rt-sigprocmask+ (sys-sigprocmask task a0 a1 a2))
@@ -413,9 +415,8 @@ negative errno, or NIL to end the thread."
         (+sys-getppid+ (let ((parent (process/parent process))) (if parent (process/pid parent) 1)))
         (+sys-arch-prctl+
          (constant-case a0
-           (+arch-set-fs+ (%mem-set32 (+ block #.(djos-constants:thread-offset :fs-base)) (ldb (byte 32 0) a1))
-                           (%mem-set32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4)) (ldb (byte 32 32) a1))
-                           0)
+           (+arch-set-fs+ (cond ((not (user-span? a1 0)) (- +eperm+))
+                                (t (%frame-set block #.(djos-constants:thread-offset :fs-base) a1) 0)))
            (+arch-get-fs+ (if (user-write-u64 space a1 (+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :fs-base)))
                                                             (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32)))
                                0 (- +efault+)))
@@ -449,10 +450,10 @@ negative errno, or NIL to end the thread."
            (- +enosys+))))))
 
 (defun sys-brk (process address)
-  "brk: moves the break to ADDRESS when it lies above the heap's start, within a GiB of it, and
+  "brk: moves the break to ADDRESS when it lies above the heap's start, within a GiB of it, in ring 3's half and
 clear of other mappings; returns the break.  The heap's pages are filled on first touch."
   (let ((start (process/break-start process)) (old (process/break process)))
-    (when (and (>= address start) (< address (+ start #x40000000)))
+    (when (and (>= address start) (< address (+ start #x40000000)) (<= (page-up address) +process-user-limit+))
       (let ((old-end (page-up old)) (new-end (page-up address)))
         (cond ((> new-end old-end)
                (unless (overlapping-mapping (process/maps process) old-end new-end)
@@ -524,7 +525,7 @@ was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last
                                (prog1 (process/map-next process)
                                  (setf (process/map-next process)
                                        (+ (process/map-next process) (+ size #.djos-constants:+hw-page-bytes+)))))))
-               (cond ((or (/= 0 (logand start #.djos-constants:+hw-page-mask+)) (>= (+ start size) +process-user-limit+)) (- +einval+))
+               (cond ((or (/= 0 (logand start #.djos-constants:+hw-page-mask+)) (minusp start) (>= (+ start size) +process-user-limit+)) (- +einval+))
                      ((and (logtest flags +map-fixed-noreplace+)
                            (overlapping-mapping (process/maps process) start (+ start size)))
                       (- +eexist+))
@@ -543,8 +544,10 @@ was there unmapped; MAP_FIXED_NOREPLACE refuses to replace), else above the last
 
 (defun sys-munmap (process address length)
   "Unmap LENGTH bytes rounded up to pages and remove their mapping records.  Return -EINVAL for an
-unaligned ADDRESS or nonpositive LENGTH, otherwise zero."
-  (cond ((or (/= 0 (logand address #.djos-constants:+hw-page-mask+)) (<= length 0)) (- +einval+))
+unaligned ADDRESS, a nonpositive LENGTH or a range not in ring 3's half, otherwise zero."
+  (cond ((or (/= 0 (logand address #.djos-constants:+hw-page-mask+)) (<= length 0)
+             (not (user-span? address (page-up length))))
+         (- +einval+))
         (t (let ((end (+ address (page-up length))))
              (%user-unmap (process/space process) address (floor (- end address) #.djos-constants:+hw-page-bytes+))
              (vma-remove process address end)
@@ -554,6 +557,8 @@ unaligned ADDRESS or nonpositive LENGTH, otherwise zero."
   "Changes the protection of the mapped part of the range; -ENOMEM when part of it is unmapped."
   (let ((end (+ address (page-up length))) (protection (linux-protection prot)))
     (cond ((/= 0 (logand address #.djos-constants:+hw-page-mask+)) (- +einval+))
+          ((= length 0) 0)
+          ((not (user-span? address (page-up length))) (- +enomem+))
           ((let gap? ((a address))
              (when (< a end)
                (let ((v (vma-at process a)))

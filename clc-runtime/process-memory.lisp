@@ -12,21 +12,20 @@ not yet filled fills it, as the program's own touch would (D86).")
 
 (defun user-fill (address count write)
   "Fills the pages of *DEMAND-PROCESS*'s mappings in [ADDRESS, ADDRESS + COUNT) that are not there
-yet, where the mapping allows the access (WRITE or read); true when it filled any."
-  (let ((process *demand-process*) (filled nil))
+yet, where the mapping allows the access (WRITE or read); true when every page allows it and memory
+sufficed, whoever filled them: another thread may have been first (D191)."
+  (let ((process *demand-process*) (whole nil))
     (when process
       (call-with-mutex (process/memory-lock process) (lambda ()
       (do ((page (logandc2 address #.djos-constants:+hw-page-mask+) (+ page #.djos-constants:+hw-page-bytes+)))
-          ((>= page (+ address count)))
+          ((>= page (+ address count)) (setq whole t))
         (let* ((v (vma-at process page)) (protection (if v (vma/protection v) 0)))
           (unless (if write (logbitp 1 protection) (/= protection 0)) (return))
           (cond ((eql 0 (%user-query (process/space process) page))
-                 (unless (fill-page (process/space process) v page) (return))
-                 (setq filled t))
+                 (unless (fill-page (process/space process) v page) (return)))
                 ;; a page shared since a fork gets a frame of its own (D89)
-                ((and write (eql 1 (%user-unshare (process/space process) page)))
-                 (setq filled t))))))))
-    filled))
+                (write (%user-unshare (process/space process) page))))))))
+    whole))
 
 (defun user-read (space address count)
   "COUNT bytes of SPACE's ring-3 memory from ADDRESS, an octet vector, or NIL when a page of them is
@@ -103,6 +102,10 @@ from SOURCE starting at byte OFFSET, or start zero-filled when SOURCE is NIL."
   (source nil :read-only t)                                ; a file mapping's (D88): its OPEN-FILE-STATE (D90) or an octet
                                         ; vector of its bytes; NIL: zeros
   (offset nil :read-only t))                               ; the file offset of START in SOURCE
+
+(defun user-span? (address length)
+  "Whether [ADDRESS, ADDRESS + LENGTH), signed words a program chose, lies in ring 3's half (D191)."
+  (and (<= 0 address) (<= 0 length) (<= (+ address length) +process-user-limit+)))
 
 (defun page-up (n)
   "Round N up to a multiple of the hardware page size."

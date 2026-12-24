@@ -5,6 +5,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Ring 3's addresses and long work on its memory (D191, 2026-12-24). The new tests also ran on fb3ce07.
+  `ring3-kernel-range`: there the first `munmap` of the entry area froze the guest, on two CPUs without a panic's
+  message; now 13 system calls, a signal handler, an entry point and an FS base at 2^63, `brk` at the half's end and
+  Win32's three calls give an errno, error 487 or SIGSEGV. `copy-on-write-second-fault` failed there.
+  `user-memory-steps`: another CPU's longest wait for the lock was 99% of the time of each operation on 16 MiB
+  of pages, and is 11-14% (1% for the unmap of 128 tables with a page each). `user-memory-smp` checks every page and
+  frame on four CPUs during collections. The full suite with CLC-SELFHOST passed, 3,431 checks; of the 43 tests it
+  does not run, 41 passed, and `win32-ripgrep` and `win32-fonts` failed as they did before D189.
+  `hash-table-relink-steps` could miss a wait that lasted until the end of the lookup; corrected, it still measures under
+  1% as the best of eight rounds, though in one of two runs half the rounds had waits of 2.5 ms, longer than the
+  lookups themselves, so not the relinking's.
 - Turns at the kernel lock, relinking in steps, traps inside a section (D190, 2026-12-24). The same forms ran on
   the kernel before and after. Four threads fighting for the lock on five CPUs: waits in which the others took it
   more than eight times fell from 61 and 517 in 10,000 (two runs) to 1 and 0. The first lookups after a
@@ -13,7 +24,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   `kernel-lock-contention` took about as long as before. New `kernel-lock-turns`, `hash-table-relink-steps` and
   `hash-tables-relinked-in-steps-smp`; `kernel-lock-sections` now expects a panic for a trap in a section. The
   full suite with CLC-SELFHOST passed, 3,395 checks. It does not run the tests of `clc-programs-linux`,
-  `-hyperv`, `-nt`, `-nt-edu` and `-win32`, whose files name no suite; run by name, 43 of those 45 passed.
+  `-hyperv`, `-nt`, `-nt-edu` and `-win32`, whose files name no suite; run by name, 41 of those 43 passed.
   `win32-ripgrep` (heap exhausted) and `win32-fonts` (DJOS Console's metrics) failed, and fail the same way on
   a404848, before D189.
 - Conditions inside `%with-kernel-lock`, and the REPL guard's removal (D189, 2026-12-24).

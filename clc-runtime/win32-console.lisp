@@ -1048,7 +1048,8 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
   "Reserve (MEM_RESERVE) and commit (MEM_COMMIT) pages, zeroed on their first touch; their address or zero."
   (let* ((process *w-process*) (committed (if (logtest type #x1000) (w-protection protection) 0)) (limit (ash 1 46)))
     (cond
-      ((or (= size 0) (>= size limit)) (w-fail 87))
+      ((or (<= size 0) (>= size limit)) (w-fail 87))
+      ((not (user-span? address size)) (w-fail 487))
       (t
        (w-with-memory
         (lambda ()
@@ -1075,6 +1076,7 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
        (cond ((logtest type #x8000)
               (cond ((null reserved) (w-fail 487))
                     (t (remhash address (win32/reservations *w*)) (sys-munmap process address reserved) 1)))
+             ((not (user-span? address size)) (w-fail 487))
              (t (let ((start (logandc2 address 4095)) (end (page-up (+ address (if (= size 0) (or reserved 0) size)))))
                   (when (< start end)
                     (sys-munmap process start (- end start))
