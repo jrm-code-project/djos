@@ -165,6 +165,7 @@ text are an <a href=\"URL\" id=\"ID\">'s (\"\" for one missing)."
   "CONTROL is being destroyed: a tooltip's tip goes, a label's edit ends, its timers stop."
   (case (w-control/kind control)
     (:tooltip (w-tip-hide control nil))
+    (:combo (w-close-list control))
     (:listview (setf (w-listview/edit (w-listview-of control)) nil))
     (:treeview (setf (w-tree/edit (w-tree-of control)) nil)))
   (w-control-kill-timer control nil))

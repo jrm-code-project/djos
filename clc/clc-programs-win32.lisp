@@ -2081,6 +2081,99 @@ state, its errors, and what each keeps when they part.  Every line is the one Wi
       (is (search "LEFT NIL NIL" output) "~A" (after "ATTACH-EXIT"))
       (is (not (search "DJOS lacks" output)) "~A" output))))
 
+(defparameter *win32-raise-output*
+  '("made: c b a, focus c, paints 1 1 1 0"
+    "was a"
+    "focus a: a c b, focus a, paints 0 0 0 0"
+    "was b"
+    "focus edit: b a c, focus edit, paints 0 0 0 0"
+    "was edit"
+    "focus b: b a c, focus b, paints 0 0 0 0"
+    "c hidden: b a, focus b, paints 0 0 0 0"
+    "c shown inactive: c b a, focus b, paints 0 0 1 0"
+    "a hidden: c b, focus b, paints 0 0 0 0"
+    "a shown: a c b, focus a, paints 1 0 0 0"
+    "c shown again: a c b, focus a, paints 0 0 0 0"
+    "b to the top: b a c, focus b, paints 0 0 0 0"
+    "was b, active a"
+    "a active: a b c, focus a, paints 0 0 0 0"
+    "c foreground: c a b, focus c, paints 0 0 0 0"
+    "owned made: owned a c b, focus owned, paints 0 0 0 1"
+    "focus b: b owned a c, focus b, paints 0 0 0 0"
+    "focus owner: owned a b c, focus a, paints 0 0 0 0"
+    "focus c: c owned a b, focus c, paints 0 0 0 0"
+    "focus owned: owned a c b, focus owned, paints 0 0 0 0"
+    "focus owner again: owned a c b, focus a, paints 0 0 0 0"
+    "disabled none"
+    "focus disabled: owned a c b, focus a, paints 0 0 0 0"
+    "owned gone: a c b, focus a, paints 0 0 0 0"
+    "b on top: b a c, focus a, paints 0 0 0 0"
+    "b at the bottom: a c b, focus a, paints 0 0 0 0"
+    "b under a: a b c, focus a, paints 0 0 0 0"
+    "c on top and active: c a b, focus c, paints 0 0 0 0"
+    "b moved: b c a, focus b, paints 0 0 0 0"
+    "a under b: a b c, focus a, paints 0 0 0 0"
+    "a at the bottom: b c a, focus a, paints 0 0 0 0"
+    "active hidden: b a, focus a, paints 0 0 0 0"
+    "c shown inactive: b c a, focus a, paints 0 0 1 0"
+    "c hidden: b a, focus a, paints 0 0 0 0"
+    "c shown: b c a, focus a, paints 0 0 1 0"
+    "combo"
+    "made: a b c, focus a, paints 1 0 0 0"
+    "made: down 0, dropdown 0 closeup 0 change 0, pixel 000000, size field"
+    "down: a b c, focus a, paints 0 0 0 0"
+    "down: down 1, dropdown 1 closeup 0 change 0, pixel 000000, size field"
+    "selected: a b c, focus a, paints 0 0 0 0"
+    "selected: down 1, dropdown 0 closeup 0 change 0, pixel 000000, size field"
+    "up: a b c, focus a, paints 0 0 0 0"
+    "up: down 0, dropdown 0 closeup 1 change 0, pixel 000000, size field"
+    "down: a b c, focus a, paints 0 0 0 0"
+    "down: down 1, dropdown 1 closeup 0 change 0, pixel 000000, size field"
+    "moved: a b c, focus a, paints 0 0 0 0"
+    "moved: down 1, dropdown 0 closeup 0 change 0, pixel 000000, size field"
+    "down with focus: a b c, focus combo, paints 0 0 0 0"
+    "down: down 1, dropdown 0 closeup 0 change 0, pixel 000000, size field"
+    "focus b: b a c, focus b, paints 0 0 0 0"
+    "focus lost: down 0, dropdown 0 closeup 1 change 0, pixel 000000, size field"
+    "down: b a c, focus b, paints 0 0 0 0"
+    "down: down 1, dropdown 1 closeup 0 change 0, pixel 000000, size field"
+    "combo hidden: b a c, focus b, paints 1 0 0 0"
+    "combo hidden: down 1, dropdown 0 closeup 0 change 0, pixel 000000, size field"
+    "down: b a c, focus b, paints 1 0 0 0"
+    "combo gone: b a c, focus b, paints 1 0 0 0"
+    "RAISE-END")
+  "What clc-tests/win32/raise.c printed on Windows 11.")
+
+(test win32-raised-windows-and-lists
+  "raise.c: SetFocus, SetActiveWindow, BringWindowToTop, SetWindowPos and ShowWindow bring a window to the top with its
+owner and what that owns, and nothing is painted for it; a combo box's list comes down over the windows, stays when they
+move, and nothing is painted when it goes: Windows 11's lines.  Then a list longer than its window is clicked on where it
+hangs over the desktop, which shows again; and before that a click on a window below another raises it."
+  (let ((output (remove #\Return
+                        (boot-split
+                         '((in-package "DJOS-CL-USER")
+                           (djos-system::load-warm-modules :verbose nil)
+                           (format t "~&RAISE-START~%")
+                           (format t "~&RAISE-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/raise.exe" :root "/w")))
+                           (let ((p (djos-system::run-program "/raise.exe" :root "/w" :arguments '("list") :wait nil)))
+                             (flet ((pixel (y) (ldb (byte 24 0) (djos-system::canvas-pixel djos-system::*w-screen* 180 y))))
+                               (loop repeat 1000 until (equal "click" (second (first (djos-system::win32-windows)))) do (sleep 1/50))
+                               (djos-system::win32-click 70 90)
+                               (loop repeat 1000 until (equal "down" (second (first (djos-system::win32-windows)))) do (sleep 1/50))
+                               ;; the window ends at y 160; the list is at 144 to 244, its row 4 at 210
+                               (let ((over (pixel 210)))
+                                 (djos-system::win32-click 180 218)
+                                 (djos-system::process-wait p)
+                                 (format t "~&LIST-PIXELS ~X ~X~%" over (pixel 210)))
+                               (format t "~&LIST-LEFT ~S ~S~%" (djos-system::win32-windows) djos-system::*w-popups*))))
+                         :extra-files (win32-fixture-files '("raise"))
+                         :memory 1024 :timeout 120))))
+    (flet ((after (mark) (subseq output (or (search mark output) (max 0 (- (length output) 3000))))))
+      (is (search (format nil "~{~A~%~}" *win32-raise-output*) output) "raise.exe: ~A" (after "RAISE-START"))
+      (dolist (line '("clicked: b a, focus b, paints 0 0 0 0" "chosen 4" "up: down 0, dropdown 1 closeup 1 change 1" "LIST-PIXELS FFFFFF 8080" "LIST-LEFT NIL NIL"))
+        (is (search line output) "Missing ~A: ~A" line (after "RAISE-EXIT")))
+      (is (not (search "DJOS lacks" output)) "~A" output))))
+
 (test win32-dialogs
   "D154: a Windows program whose user interface is modal (clc-tests/win32/dialog.cpp): a dialog from its resources
 with edit fields, a check box, radio buttons and push buttons, set up by its WM_INITDIALOG and read back by the

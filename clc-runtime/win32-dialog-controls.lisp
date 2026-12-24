@@ -112,17 +112,41 @@ change is told to DIALOG: CBN_SELCHANGE, or LBN_SELCHANGE for a list box with LB
         (w-dialog-command dialog (w-control/id control) 1 control)))
     k))
 
+(defun w-list-place (control)
+  "Where the combo box CONTROL's list goes on the screen: x1 y1 x2 y2, below the field, or above it where only that has room."
+  (multiple-value-bind (x y width) (w-control-rect control)
+    (destructuring-bind (cx cy x2 y2) (w-client-rect (w-dialog/window (w-control/dialog control)))
+      (declare (ignore x2 y2))
+      (let* ((left (+ cx x)) (field (+ cy y)) (below (+ field +w-combo-field+)) (height (+ 4 (* 16 (w-combo-rows control))))
+             (top (if (and (> (+ below height) (canvas/height (w-screen))) (>= field height)) (- field height) below)))
+        (list left top (+ left (max 1 width)) (+ top height))))))
+
+(defun w-open-list (control)
+  "Put the combo box CONTROL's list on the screen, over all windows (*W-POPUPS*): it has its own canvas, so that closing it has
+nothing painted, and it stays there when its window moves, as on Windows."
+  (destructuring-bind (x1 y1 x2 y2) (w-list-place control)
+    (let ((canvas (make-canvas :framebuffer nil :width (- x2 x1) :height (- y2 y1))))
+      (setf (canvas/x canvas) x1 (canvas/y canvas) y1 (w-control/popup control) canvas)
+      (call-with-mutex *w-windows-lock* (lambda () (setq *w-popups* (cons control (remove control *w-popups*)))))
+      (w-draw-list control))))
+
+(defun w-close-list (control)
+  "Take CONTROL's list, if it is down, off the screen."
+  (let ((canvas (w-control/popup control)))
+    (when canvas
+      (call-with-mutex *w-windows-lock* (lambda () (setq *w-popups* (remove control *w-popups*))))
+      (setf (w-control/popup control) nil)
+      (w-compose (w-canvas-rect canvas)))))
+
 (defun w-combo-drop (dialog control down?)
   "Drop the combo box CONTROL's list down (DOWN?) or close it, telling DIALOG (CBN_DROPDOWN, CBN_CLOSEUP)."
   (unless (or (w-simple-combo? control) (eq (not down?) (not (w-control/dropped control))))
     (if down?
         (progn (setf (w-control/top control) (w-drop-top control) (w-control/dropped control) t)
                (w-dialog-command dialog (w-control/id control) 7 control)
-               (w-redraw-control control))
-        (destructuring-bind (x1 y1 x2 y2) (w-control-corners control)
-               (setf (w-control/dropped control) nil)
-               ;; what the list was over is to be painted
-               (when (w-control-shown? control) (w-control-left dialog (list x1 (min y2 (+ y1 +w-combo-field+)) x2 y2)))
+               (when (w-control/dropped control) (w-open-list control)))
+        (progn (setf (w-control/dropped control) nil)
+               (w-close-list control)
                (w-redraw-control control)
                (w-dialog-command dialog (w-control/id control) 8 control)))))
 

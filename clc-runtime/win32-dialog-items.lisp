@@ -390,9 +390,38 @@ running thread, as PostThreadMessage does."
                1)
         (w-fail 1400 0))))
 
-(define-win32 w-set-foreground-window ("user32.dll" "SetForegroundWindow") (hwnd)
-  "Whether HWND is a window: every window of DJOS's screen takes input as the topmost of its program does."
-  (if (lookup-w-window hwnd) 1 0))
+(define-win32 w-set-foreground-window ("user32.dll" :callback "SetForegroundWindow") (hwnd)
+  "Bring the top-level window HWND to the top and, when it shows and is enabled, activate it, in its own thread; whether it
+is a window."
+  (let ((window (lookup-w-window hwnd)))
+    (cond ((null window) (w-fail 1400 0))
+          (t (let ((top (w-top-level window)))
+               (w-foreground (w-window/gui top))
+               (if (w-may-activate? top)
+                   (w-activate top)
+                   (progn (w-restack top :top)
+                          (unless (eq (w-window/gui top) (current-w-gui))
+                            (w-ask (w-window/gui top) (lambda () (when (w-may-activate? top) (w-activate top))) :wait? nil)))))
+             1))))
+
+(define-win32 w-bring-window-to-top ("user32.dll" :callback "BringWindowToTop") (hwnd)
+  "Bring a top-level window to the top and activate it, if this thread may; whether HWND is a window or control."
+  (let ((window (lookup-w-window hwnd)))
+    (cond ((and window (null (w-window/parent window)))
+           (if (w-may-activate? window) (w-activate window) (w-restack window :top)) 1)
+          ((or window (w-control-of hwnd)) 1)
+          (t (w-fail 1400 0)))))
+
+(define-win32 w-set-active-window ("user32.dll" :callback "SetActiveWindow") (hwnd)
+  "Activate a top-level window of this thread or one attached to it; the window that was active, or 0."
+  (let ((window (lookup-w-window hwnd)) (old (w-active-window (current-w-gui))))
+    (cond ((null window) (w-fail 1400 0))
+          ((w-may-activate? window) (w-activate window) (if old (w-window/handle old) 0))
+          (t 0))))
+
+(define-win32 w-get-active-window ("user32.dll" "GetActiveWindow") ()
+  "The active window of this thread and those attached to it, or 0."
+  (let ((window (w-active-window (current-w-gui)))) (if window (w-window/handle window) 0)))
 
 (define-win32-both w-set-window-text ("user32.dll" (:callback "SetWindowTextA") (:callback "SetWindowTextW")) (hwnd text)
   "Set a window's title or a control's text by WM_SETTEXT.  1 whatever the procedure answered, and even for no such window
@@ -511,16 +540,18 @@ LATER?: when its thread next looks for messages or waits."
 (define-win32 w-set-focus-call ("user32.dll" :callback "SetFocus") (hwnd)
   "Give a control or a window the focus (a window's own controls lose it); WM_KILLFOCUS to what had it, WM_SETFOCUS
 to a window that takes it; the handle that had it.  A window of a thread not attached to this one does not get it
-(error 5).  In another top-level window than the active one that window has the focus first, and then has had it, as
+(error 5), a disabled one neither.  In another top-level window than the active one that window comes to the top and has the focus first, and then has had it, as
 Windows does it."
   (let* ((target (w-target-of hwnd)) (window (and target (w-target-window target))) (gui (current-w-gui)))
     (cond ((null target) (w-fail 1400 0))
+          ((not (and (w-usable? window) (or (not (w-control? target)) (w-control-usable? target)))) 0)
           ((not (eq (w-gui/shared (w-window/gui window)) (w-gui/shared gui))) (w-fail 5 0))
           (t (let* ((top (w-top-level window)) (dialog (w-dialog-of (w-window/handle top))))
-               (if (or (eq top (w-active-window gui)) (not (w-shown? top)) (not (w-usable? top))
-                       (and dialog (w-dialog/real? dialog)))
-                   (w-give-focus target)
-                   (progn (w-give-focus top) (w-give-focus target t))))))))
+               (cond ((or (eq top (w-active-window gui)) (not (w-shown? top))) (w-give-focus target))
+                     (t (w-restack top :top)
+                        (if (and dialog (w-dialog/real? dialog))
+                            (w-give-focus target)
+                            (progn (w-give-focus top) (w-give-focus target t))))))))))
 
 (define-win32 w-get-parent ("user32.dll" "GetParent") (hwnd)
   "A control's dialog or window, a child window's parent, else 0."

@@ -193,6 +193,8 @@ by WM_SETCURSOR to the window under the mouse, a control's host for a control, u
     (when (and (<= #x200 message #x20E) (zerop (w-gui/capture (current-w-gui)))
                (not (and control (eq (w-control/kind control) :tooltip))))    ; what W-TOOLTIPS-SEE posts
       (w-mouse-set-cursor (u64 b 0) message))
+    (let ((target (or control (lookup-w-window (u64 b 0)))))
+      (when target (w-click-activates (w-target-window target) message)))
     (if control
         (w-send-control control (little-endian-u32 b 8) (u64 b 16) (u64 b 24))
         (w-dispatch-message))))
@@ -251,9 +253,10 @@ inside it along, and size it, WIDTH and HEIGHT; NIL leaves a pair as it is."
     (if control (progn (w-place-control control x y width height) 1) (w-move-window))))
 
 (define-win32 w-set-window-pos ("user32.dll" :callback "SetWindowPos")
-    (hwnd nil (x :int) (y :int) (width :int) (height :int) (flags :uint))
+    (hwnd after (x :int) (y :int) (width :int) (height :int) (flags :uint))
   "Move, size, show or hide a window or a child control as FLAGS say (SWP_NOSIZE, SWP_NOMOVE, SWP_SHOWWINDOW,
-SWP_HIDEWINDOW); the stacking order stays."
+SWP_HIDEWINDOW), and put a top-level window on top, at the bottom or below the window AFTER (unless SWP_NOZORDER) and
+activate it (unless SWP_NOACTIVATE), which raises it; children keep their order."
   (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd))
         (move? (not (logtest flags 2))) (size? (not (logtest flags 1))))
     (cond (control
@@ -263,8 +266,18 @@ SWP_HIDEWINDOW); the stacking order stays."
            1)
           (window
            (when (or move? size?) (w-place-window window (and move? x) y (and size? width) height))
-           (cond ((logtest flags #x40) (w-show window t))
+           (cond ((logtest flags #x40) (w-show window t nil))
                  ((logtest flags #x80) (w-show window nil)))
+           (cond ((w-window/parent window))
+                 ((and (not (logtest flags #x10)) (/= after 1) (w-may-activate? window)
+                       (not (eq window (w-active-window (current-w-gui)))))
+                  (w-activate window))
+                 ((not (logtest flags 4))
+                  (case after
+                    ((0 #xFFFFFFFFFFFFFFFF) (w-restack window :top))           ; HWND_TOP, HWND_TOPMOST
+                    (1 (w-restack window :bottom))                              ; HWND_BOTTOM
+                    (t (let ((above (lookup-w-window after)))
+                         (when (and above (null (w-window/parent above))) (w-restack window above)))))))
            1)
           (t (w-fail 1400 0)))))
 

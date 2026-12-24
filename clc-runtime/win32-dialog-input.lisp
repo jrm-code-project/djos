@@ -6,6 +6,19 @@
 
 ;;; ---- mouse and keyboard
 
+(defun w-list-y (control)
+  "The top of the combo box CONTROL's list in its window's client pixels: below its field, or where it came down."
+  (let ((list (w-control/popup control)))
+    (if list
+        (- (canvas/y list) (second (w-client-rect (w-dialog/window (w-control/dialog control)))))
+        (+ (w-control/y control) +w-combo-field+))))
+
+(defun w-point-in-list? (control x y)
+  "Whether the point X, Y of CONTROL's window's client area is in CONTROL's list, which is down."
+  (destructuring-bind (cx cy x2 y2) (w-client-rect (w-dialog/window (w-control/dialog control)))
+    (declare (ignore x2 y2))
+    (and (w-control/popup control) (eq control (w-popup-at (+ cx x) (+ cy y))))))
+
 (defun w-control-press (dialog control px py)
   "The left button goes down on CONTROL of DIALOG at the client point PX, PY."
   (multiple-value-bind (x y width height) (w-control-rect control)
@@ -21,8 +34,8 @@
          (when (< -1 k (length (w-control/items control))) (w-select-item dialog control k t))))
       (:combo
        (w-set-focus dialog control)
-       (cond ((and (w-control/dropped control) (>= py (+ y +w-combo-field+)))
-              (let ((k (+ (w-control/top control) (floor (- py y +w-combo-field+ 2) 16))))
+       (cond ((or (w-point-in-list? control px py) (and (w-simple-combo? control) (>= py (+ y +w-combo-field+))))
+              (let ((k (+ (w-control/top control) (floor (- py (w-list-y control) 2) 16))))
                 (when (< -1 k (length (w-control/items control))) (w-select-item dialog control k t))
                 (w-combo-drop dialog control nil)))
              ((or (= (w-combo-type control) 3) (>= px (+ x width -18)))
@@ -165,7 +178,7 @@ window becoming active; a combo box list of the old focus's window that is down 
 only."
   (let* ((window (w-target-window target)) (old (w-target-of (w-focus-handle (current-w-gui))))
          (old-host (and old (w-dialog-of (w-window/handle (w-target-window old))))))
-    (when old-host (w-close-drops old-host nil))
+    (when old-host (w-close-drops old-host target))
     (w-move-focus (w-target-handle target)
                   (lambda ()
                     (setf (w-gui/focus (w-window/gui window)) (w-window/handle window)
@@ -174,6 +187,25 @@ only."
                       (cond ((w-control? target) (w-set-focus host target))
                             (host (w-set-focus host nil)))))
                   again?)))
+
+(defun w-activate (window)
+  "Make the top-level WINDOW, of this thread or one attached to it, the active one and bring it to the top; the focus goes
+to it, in a dialog to the control that had it."
+  (w-restack window :top)
+  (let ((dialog (w-dialog-of (w-window/handle window))))
+    (unless (eq window (w-active-window (current-w-gui)))
+      (w-give-focus (or (and dialog (w-dialog/real? dialog) (w-dialog/focus dialog)) window)))))
+
+(defun w-may-activate? (window)
+  "Whether W-ACTIVATE may take WINDOW: a top-level one that shows and takes input."
+  (and (null (w-window/parent window)) (w-window/visible window) (w-window/enabled window)
+       (eq (w-gui/shared (w-window/gui window)) (w-gui/shared (current-w-gui)))))
+
+(defun w-click-activates (window message)
+  "Before MESSAGE goes to WINDOW: a button that went down activates its top-level window."
+  (when (and (member message '(#x201 #x204 #x207)) (w-may-activate? (w-top-level window))
+             (not (eq (w-top-level window) (w-active-window (current-w-gui)))))
+    (w-activate (w-top-level window))))
 
 (defun w-dialog-code-of (target)
   "WM_GETDLGCODE's answer for TARGET: a control's own, a window's procedure's."
@@ -309,6 +341,7 @@ for it, when that is another of the program's."
 (defun w-deliver (dialog target message wparam lparam)
   "Deliver MESSAGE to TARGET, a control or a window under DIALOG's window, as IsDialogMessage does: the dialog
 manager takes the keys it navigates by, the target's procedure gets the rest."
+  (w-click-activates (w-target-window target) message)
   (unless (and (member message '(#x100 #x102 #x104)) (w-dialog-navigate dialog message wparam))
     (if (w-control? target)
         (w-send-control target message wparam lparam)

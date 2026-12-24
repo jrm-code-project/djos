@@ -15,6 +15,7 @@
   "What AttachThreadInput makes threads share (W-ATTACH): the focus, the capture, the keys and buttons down."
   (focus 0)                             ; the window SetFocus gave the focus (D157), or 0
   (active nil)                          ; the top-level window last shown or given the focus; :NONE after threads parted
+  (front 0)                             ; when it last came to the foreground (W-FOREGROUND), 0 never
   (capture 0)
   (keys '())                            ; the virtual keys down, as the input events said (D159)
   (buttons 0))                          ; the MK_ bits of the buttons down
@@ -91,6 +92,7 @@ on the screen too, and moves with the parent's."
   (menu nil :read-only t)                                  ; its menu's handle, or 0
   (parent nil)                                             ; a child window's parent window (D157; SetParent, D158), or NIL
   (ex-style 0)                                             ; CreateWindowEx's extended style (D158)
+  (owner nil)                                              ; a top-level window's owner, which stays below it, or NIL
   (container nil)                                          ; D160: the control it is inside (its parent is that control's window)
   (visible nil)
   (enabled t)                           ; NIL: no input (EnableWindow, or a modal dialog's owner, D155)
@@ -155,6 +157,7 @@ WINDOW to its focused child control: the message, or NIL.")
 (defvar *w-after-paint* nil
   "D156, set by win32-dialogs.lisp: a function of (window) called after WINDOW's procedure had WM_PAINT, which draws
 its child controls.")
+(defvar *w-popups* '() "The combo boxes whose list is down, the last first: a W-CONTROL/POPUP each, over all windows.")
 (defvar *w-overlays* nil
   "Set by win32-tooltips.lisp: a function giving the screen rectangles drawn over the windows, the tips'.")
 (defvar *w-container-geometry* nil
@@ -599,11 +602,16 @@ and else left alone."
 
 (defun w-compose (rect)
   "Make the screen in RECT again out of the windows' surfaces, the topmost first, and the desktop where there is none; not
-under what is drawn over the windows (*W-OVERLAYS*)."
+under what is drawn over the windows (*W-OVERLAYS*).  Combo boxes' lists come before the windows (*W-POPUPS*)."
   (let ((screen *w-screen*))
     (when screen
       (with-canvas (screen)
         (let ((left (w-pieces-without (w-intersection rect (w-canvas-rect screen)) (and *w-overlays* (funcall *w-overlays*)))))
+          (dolist (control *w-popups*)
+            (let ((list (w-control/popup control)))
+              (when (and left list (w-popup-shows? control))
+                (dolist (piece (w-region-intersect left (list (w-canvas-rect list)))) (w-copy-pixels list screen piece))
+                (setq left (w-region-subtract left (list (w-canvas-rect list)))))))
           (dolist (window *w-windows*)
             (when (and left (null (w-window/parent window)) (w-window/visible window))
               (let ((own (list (w-window-rect window))) (surface (w-window/surface window)))
@@ -618,6 +626,49 @@ under what is drawn over the windows (*W-OVERLAYS*)."
   (let* ((surface (w-surface window))
          (dirty (with-canvas (surface) (prog1 (canvas/dirty surface) (setf (canvas/dirty surface) nil)))))
     (when (and dirty (w-window/visible (w-top-level window))) (w-compose dirty))))
+
+(defun w-popup-shows? (control)
+  "Whether the list of the combo box CONTROL shows, being down: while its window does, even when it is hidden itself, as
+on Windows."
+  (w-shown? (w-dialog/window (w-control/dialog control))))
+
+(defun w-popup-at (x y)
+  "The combo box whose list is at the screen point X, Y, or NIL."
+  (find-if (lambda (control)
+             (let ((list (w-control/popup control)))
+               (and list (w-popup-shows? control)
+                    (destructuring-bind (x1 y1 x2 y2) (w-canvas-rect list) (and (<= x1 x) (< x x2) (<= y1 y) (< y y2))))))
+           *w-popups*))
+
+(defun w-owner-group (window)
+  "The top-level WINDOW's owner, the owner's owner and so on, and all they own, in the order to raise them: WINDOW with
+what it owns above it, then the others as they are."
+  (labels ((root (w) (if (w-window/owner w) (root (w-window/owner w)) w))
+           (owned-by? (w owner) (and w (or (eq w owner) (owned-by? (w-window/owner w) owner)))))
+    (let ((group (remove-if-not (lambda (w) (and (null (w-window/parent w)) (eq (root w) (root window)))) *w-windows*)))
+      (append (remove-if-not (lambda (w) (and (not (eq w window)) (owned-by? w window))) group)
+              (list window)
+              (remove-if (lambda (w) (owned-by? w window)) group)))))
+
+(defun w-restack (window place)
+  "Put the top-level WINDOW with its owner's others (W-OWNER-GROUP) at PLACE: :TOP, :BOTTOM, or below another top-level window.
+Nothing is painted: their pixels show where they now do."
+  (let ((changed? nil) (group '()))
+    (call-with-mutex *w-windows-lock*
+      (lambda ()
+        (setq group (w-owner-group window))
+        (unless (member place group)
+          (flet ((tree (top) (remove-if-not (lambda (w) (eq (w-top-level w) top)) *w-windows*)))   ; children before parents
+            (let* ((moved (mapcan #'tree group))
+                   (others (remove-if (lambda (w) (member (w-top-level w) group)) *w-windows*))
+                   (k (case place
+                        (:top 0)
+                        (:bottom (length others))
+                        (t (let ((at (position place others))) (if at (1+ at) 0)))))
+                   (new (append (subseq others 0 k) moved (nthcdr k others))))
+              (setq changed? (some (lambda (a b) (not (eq a b))) new *w-windows*)
+                    *w-windows* new))))))
+    (when changed? (dolist (w group) (when (w-window/visible w) (w-compose (w-window-rect w)))))))
 
 (defun w-refresh-frame (window)
   "Draw WINDOW's frame again, its title or its being enabled having changed."
@@ -791,16 +842,19 @@ keep its pixels and have the rest painted."
                       when (and (member b found) (not (member a found))) collect a)))
       (if more (next (cons (first more) found)) found))))
 
+(defvar *w-fronts* 0 "How often a thread came to the foreground.")
+
+(defun w-foreground (gui)
+  "GUI's thread and those attached to it come to the foreground: the user clicked on a window of theirs, or it was shown or
+given to SetForegroundWindow.  SetFocus raises a window without this, as on Windows."
+  (setf (w-input/front (w-gui/shared gui)) (incf *w-fronts*)))
+
 (defun w-attach (gui to)
-  "Have the threads of GUI and TO share their input state: that of the one with the topmost window, whose keys the user
-types, as Windows keeps the foreground's.  The input state given up, or NIL when they shared one already."
+  "Have the threads of GUI and TO share their input state: that of the one last in the foreground, as Windows does.  The input state given up, or NIL when they shared one already."
   (call-with-mutex *w-windows-lock*
     (lambda ()
       (let* ((ours (w-gui/shared gui)) (theirs (w-gui/shared to))
-             (front (find-if (lambda (w) (and (null (w-window/parent w)) (w-window/visible w)
-                                              (member (w-gui/shared (w-window/gui w)) (list ours theirs))))
-                             *w-windows*))
-             (kept (if front (w-gui/shared (w-window/gui front)) theirs)))
+             (kept (if (> (w-input/front ours) (w-input/front theirs)) ours theirs)))
         (push (cons gui to) *w-attachments*)
         (unless (eq ours theirs)
           (dolist (g (w-attached gui)) (setf (w-gui/shared g) kept))
@@ -815,7 +869,8 @@ the focus and the capture when a window of theirs has them."
       (when (ours? (w-input/focus old)) (setf (w-input/focus new) (w-input/focus old)))
       (when (ours? (w-input/capture old)) (setf (w-input/capture new) (w-input/capture old)))
       (let ((active (w-active-window (first guis))))
-        (setf (w-input/active new) (if (and active (member (w-window/gui active) guis)) (w-window/handle active) :none))))
+        (setf (w-input/active new) (if (and active (member (w-window/gui active) guis)) (w-window/handle active) :none)))
+      (unless (eq (w-input/active new) :none) (setf (w-input/front new) (w-input/front old))))
     new))
 
 (defun w-separate (gui to)
@@ -1425,6 +1480,8 @@ With WS_CHILD and a window PARENT-HANDLE it is that window's child and MENU-OR-I
          (create (w-allocate 80 t)))
     (w-screen)
     (setf (w-window/ex-style window) ex-style)
+    (let ((owner (and (null parent) (lookup-w-window parent-handle))))
+      (when owner (setf (w-window/owner window) (w-top-level owner))))
     (when parent (setf (w-window/longs window) (list (cons -12 (ldb (byte 32 0) menu-or-id))))) ; GWLP_ID
     ;; a child goes above its parent and the parent's other descendants
     (call-with-mutex *w-windows-lock*
@@ -1472,15 +1529,19 @@ visible."
         (set-canvas-cursor-image *w-screen* nil)
         (set-canvas-drag *w-screen* 0 0 nil)))))
 
-(defun w-show (window show)
+(defun w-show (window show &optional (activate? t))
   "Set WINDOW's visibility from SHOW; when it changes, have painted what shows now.  A top-level window shown becomes the
-active one, whose keys these are."
+active one, whose keys these are, if ACTIVATE?."
   (unless (eq (not show) (not (w-window/visible window)))
     (let ((before (and (w-shown? window) (w-frame-pieces window))))
       (setf (w-window/visible window) (and show t))
-      (when (and show (null (w-window/parent window))) (setf (w-gui/active (w-window/gui window)) (w-window/handle window)))
+      (when (and show activate? (null (w-window/parent window)))
+        (w-restack window :top)
+        (w-foreground (w-window/gui window))
+        (setf (w-gui/active (w-window/gui window)) (w-window/handle window)))
       (cond ((not show) (when before (w-disappeared window before)))
-            ((w-shown? window) (w-appear window))))))
+            ((w-shown? window) (w-appear window)))
+      (dolist (control *w-popups*) (when (w-control/popup control) (w-compose (w-canvas-rect (w-control/popup control))))))))
 
 (defun w-paint-now (window)
   "Send WM_PAINT for a visible invalid WINDOW and clear its pending paint and erase requests."
@@ -1488,13 +1549,15 @@ active one, whose keys these are."
 
 (defun w-show-window ()
   "Show or hide the requested window, which hears WM_SHOWWINDOW when that is a change, and return one if it was
-previously visible, zero otherwise."
-  (let ((window (lookup-w-window (%w-arg 0))) (show? (/= (w-int 1) 0)))
+previously visible, zero otherwise.  A top-level window shown comes to the top, but by SW_SHOWNOACTIVATE."
+  (let* ((window (lookup-w-window (%w-arg 0))) (how (w-int 1)) (show? (/= how 0)))
     (if window
         (prog1 (if (w-window/visible window) 1 0)
           (when (and (w-own-gui? (w-window/gui window)) (not (eq show? (and (w-window/visible window) t))))
             (w-send window #x18 (if show? 1 0) 0))
-          (w-show window show?))
+          (when (and show? (not (w-window/visible window)) (null (w-window/parent window)) (/= how 4))
+            (w-restack window :top))
+          (w-show window show? (not (member how '(4 7 8)))))                 ; SW_SHOWNOACTIVATE, SHOWMINNOACTIVE, SHOWNA
         0)))
 
 (defun w-update-window ()
@@ -1648,15 +1711,20 @@ lparam), or NIL.  Keys go to the program's topmost enabled window; a disabled wi
                ;; to the focused child control, if any (D156)
                (or (and *w-key-input* (funcall *w-key-input* window m)) m))))
       (destructuring-bind (x y message buttons) (rest event)
-        (when (member message '(#x201 #x204 #x207))                  ; a click activates
-          (let ((hit (w-window-at x y)))
-            (when (and hit (eq (w-window/gui hit) gui) (w-window/enabled (w-top-level hit)))
-              (setf (w-gui/active gui) (w-window/handle (w-top-level hit))))))
+        (when (member message '(#x201 #x204 #x207))
+          ;; a click raises; it activates when its message is dispatched (W-CLICK-ACTIVATES), on the frame at once
+          (let* ((hit (w-window-at x y)) (top (and hit (w-top-level hit))))
+            (when (and hit (eq (w-window/gui hit) gui) (w-window/enabled top) (not (w-popup-at x y)))
+              (w-restack top :top)
+              (w-foreground gui)
+              (destructuring-bind (x1 y1 x2 y2) (w-client-rect top)
+                (unless (and (<= x1 x) (< x x2) (<= y1 y) (< y y2))
+                  (setf (w-gui/active gui) (w-window/handle top)))))))
         (let ((window (or (and (/= (w-gui/capture gui) 0) (lookup-w-window (w-gui/capture gui)))
                           (w-window-at x y))))
           (when (and window (eq (w-window/gui window) gui) (w-usable? window))
             (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
-              (cond ((or (and (<= x1 x) (< x x2) (<= y1 y) (< y y2)) (/= (w-gui/capture gui) 0))
+              (cond ((or (and (<= x1 x) (< x x2) (<= y1 y) (< y y2)) (/= (w-gui/capture gui) 0) (w-popup-at x y))
                      ;; to the child control at the point, if any (D156), unless a window has the capture (D161)
                      (or (and *w-child-input* (zerop (w-gui/capture gui))
                               (funcall *w-child-input* window message (- x x1) (- y y1) buttons))
@@ -1687,7 +1755,9 @@ it takes input, else the topmost that does; NIL after threads parted, until one 
 
 (defun w-window-at (x y)
   "Return the topmost visible window containing screen point X, Y, including its frame, or NIL; a child window
-only where it shows inside its parent's client area."
+only where it shows inside its parent's client area.  A combo box's list is its window's."
+  (let ((control (w-popup-at x y)))
+    (when control (return-from w-window-at (w-dialog/window (w-control/dialog control)))))
   (find-if (lambda (w) (and (w-shown? w)
                             (<= (w-window/x w) x) (< x (+ (w-window/x w) (w-window/width w)))
                             (<= (w-window/y w) y) (< y (+ (w-window/y w) (w-window/height w)))

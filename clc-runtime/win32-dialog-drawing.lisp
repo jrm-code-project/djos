@@ -78,6 +78,7 @@ them: a program that draws an item (owner or custom drawing) is called once with
   "Draw CONTROL of DIALOG on the screen, in its window's client area, unless it is hidden: one piece of what it may
 draw on at a time (*CANVAS-CLIP*).  A control whose drawing calls the program (D160: W-COMMON-CALLS-PROGRAM?) is
 drawn on the paint path only; elsewhere it is to be drawn at its window's next WM_PAINT."
+  (when (w-control/popup control) (w-draw-list control))
   (when (w-control-shown? control)
     (if (and (not *w-painting*) (w-common-calls-program? control))
         (w-control-due control)
@@ -232,6 +233,19 @@ the controls inside it."
     (let walk ((parent nil))
       (mapcan (lambda (c) (cons c (walk c)))
               (remove-if-not (lambda (c) (eq (w-control/parent c) parent)) controls)))))
+
+(defun w-draw-list (control)
+  "Draw the combo box CONTROL's list, which is down, on its own canvas, of another size when its items changed."
+  (let* ((canvas (w-control/popup control)) (x (canvas/x canvas)) (y (canvas/y canvas)) (width (canvas/width canvas))
+         (rows (w-combo-rows control)) (height (+ 4 (* 16 rows))) (colors (w-control/colors control)) (*canvas-clip* nil)
+         (ink (if (and colors (w-control/enabled control)) (car colors) (w-ink control)))
+         (paper (if colors (cdr colors) (w-color 255 255 255))))
+    (if (/= height (canvas/height canvas))
+        (progn (w-close-list control) (w-open-list control))
+        (progn (fill-rectangle canvas x y width height paper)
+               (w-draw-box canvas x y width height (w-color 0 0 0))
+               (w-draw-items canvas control (+ x 2) (+ y 2) (- width 4) rows (w-control/top control) ink paper)
+               (w-compose (w-canvas-rect canvas))))))
 
 (defun w-draw-controls (dialog)
   "Draw every control of DIALOG, those inside one after it, a combo box's list that is down last."

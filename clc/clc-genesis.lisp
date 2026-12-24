@@ -491,9 +491,13 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
                                     (let ((m (or monitor (setq monitor (monitor-stream monitor-port)))))
                                       (map nil (lambda (c)
                                                  (format m "sendkey ~A~%" (sendkey-name c)) (finish-output m)
-                                                 (sleep 0.05))
+                                                 ;; QEMU holds each key for 100 ms and queues the next
+                                                 (sleep 0.1))
                                            (second line))
-                                      (format m "sendkey ret~%") (finish-output m)))))
+                                      (format m "sendkey ret~%") (finish-output m)
+                                      ;; the listener answers at a form's last parenthesis: without this wait the
+                                      ;; Return could come in the middle of the next line, sent to COM1
+                                      (sleep 0.5)))))
                             ;; look only at the end for what this character completes: searching all of a long
                             ;; transcript each time fell so far behind that a guest's last lines were lost
                             ;; when it powered off

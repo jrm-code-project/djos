@@ -44,6 +44,7 @@ is what other programs' GetWindowText and SetWindowText see, apart from its text
   (selection -1)
   (top 0)
   (dropped nil)
+  (popup nil)                           ; a combo box's list that is down: its canvas, at its place on the screen (D194)
   (low 0) (high 100) (position 0) (step 10)
   (buddy nil)
   (visible t)
@@ -246,10 +247,10 @@ the items there are."
 
 (defun w-control-rect (control)
   "CONTROL's rectangle in its dialog's client pixels as it shows now: x, y, width, height.  A combo box is its
-field, and its list too when that is down."
+field, and its list too when that is always shown."
   (values (w-control/x control) (w-control/y control) (w-control/width control)
           (if (eq (w-control/kind control) :combo)
-              (if (w-control/dropped control)
+              (if (w-simple-combo? control)
                   (+ +w-combo-field+ 4 (* 16 (w-combo-rows control)))
                   (min (w-control/height control) +w-combo-field+))
               (w-control/height control))))
@@ -407,7 +408,10 @@ down comes first."
              (some (lambda (c) (and (inside? c) (w-control/enabled c)
                                     (or (among (w-control-children c)) (and (hit? c) c))))
                    controls)))
-    (or (find-if (lambda (c) (and (w-control/dropped c) (hit? c) (w-control-shown? c))) (w-dialog/controls dialog))
+    (or (destructuring-bind (x1 y1 x2 y2) (w-client-rect (w-dialog/window dialog))
+          (declare (ignore x2 y2))
+          (let ((c (w-popup-at (+ x1 x) (+ y1 y))))
+            (and c (eq (w-control/dialog c) dialog) (w-control/enabled c) c)))
         (among (remove-if (lambda (c) (w-control/parent c)) (w-dialog/controls dialog))))))
 
 ;;; ---- making and running a dialog
@@ -436,6 +440,7 @@ controls' procedures take and their notifications have narrow text."
                                   (max 0 (floor (- (canvas/width canvas) width) 2))
                                   (max 0 (floor (- (canvas/height canvas) height) 2))
                                   width height 0)))
+      (let ((over (lookup-w-window owner))) (when over (setf (w-window/owner window) (w-top-level over))))
       (setf (w-dialog/window dialog) window
             (w-dialog/wide dialog) wide? (w-window/wide window) wide?)
       (setf (w-dialog/controls dialog)
@@ -501,6 +506,7 @@ UDS_ALIGNLEFT puts it inside the buddy's edge, the buddy narrower by its width."
 
 (defun w-forget-dialog (dialog)
   "DIALOG's window is gone: forget it and its controls."
+  (mapc #'w-close-list (w-dialog/controls dialog))
   (call-with-mutex *w-windows-lock*
     (lambda ()
       (remhash (w-window/handle (w-dialog/window dialog)) *w-dialogs*)
@@ -765,7 +771,10 @@ control or the item is not in sight."
                          (row (- k (if dropped? (w-control/top control) (w-drop-top control)))))
                     (when (< -1 row (w-combo-rows control))
                       (unless dropped? (win32-click (+ x width -9) (+ y (floor +w-combo-field+ 2))))
-                      (win32-click (+ x 8) (+ y +w-combo-field+ 2 (* 16 row) 8))
+                      ;; the list, once the program has it down, may be above the field
+                      (loop repeat 500 until (w-control/popup control) do (sleep 1/100))
+                      (let ((list (w-control/popup control)))
+                        (win32-click (+ x 8) (+ (if list (canvas/y list) (+ y +w-combo-field+)) 2 (* 16 row) 8)))
                       (first entry)))))))))
 
 (defun win32-window-enabled (handle)

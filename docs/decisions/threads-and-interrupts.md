@@ -4161,8 +4161,8 @@ new. `AttachThreadInput` was missing: the focus, the capture and the keys were e
   too when a child appears in a parent that clips its children.
 - **Tips** are drawn on the screen's canvas, where `w-compose` leaves them alone (`*w-overlays*`).
 - **Shared input.** The focus, active window, capture, keys and buttons are a `w-input`, which attached threads' `w-gui`s share.
-  The state of the thread with the topmost window is kept, whichever way they are attached, as Windows keeps the
-  foreground's. When they part, each keeps the focus and capture only if its own window had them. SetFocus and SetCapture
+  The state of the thread that was last in the foreground is kept, whichever way they are attached, as on Windows
+  (`w-foreground`: a window shown or clicked on, or SetForegroundWindow; not SetFocus). When they part, each keeps the focus and capture only if its own window had them. SetFocus and SetCapture
   refuse windows of threads with another state.
 
 **Consequences.** A window costs 4 bytes a pixel. Every drawing call copies what it changed to the screen.
@@ -4170,5 +4170,29 @@ new. `AttachThreadInput` was missing: the focus, the capture and the keys were e
 **Alternatives.** *Painting only what a change uncovered, on one canvas.* It has more cases than composing and still paints where
 Windows does not. *Saving the pixels under a window that shows.* They are stale once the window below draws.
 
-**Not yet.** Closing a combo box's list has its window paint under it; on Windows the list is a window of its own.
-SetFocus does not raise the window it activates.
+**What remained**, the combo box's list and the order of the windows, was done in D194.
+
+## D194. Activating a window raises it, and a combo box's list is over all windows (D155, D158, D193)
+
+**Problem.** SetFocus made a window active where it was, below others. A combo box's list was drawn on its window: it was
+cut at the window's edge, and closing it had the window paint what was under it.
+
+**Decision.**
+
+- **Order.** Activating a top-level window puts it on top (`w-activate`, `w-restack`): SetFocus, SetActiveWindow,
+  SetForegroundWindow, BringWindowToTop, SetWindowPos without SWP_NOACTIVATE, ShowWindow and a click. SetWindowPos
+  also obeys the window to insert after. The surfaces of D193 are composed again; nothing is painted.
+- **Owners.** A top-level window remembers its owner (`w-window/owner`). An owner and all it owns move together, what is owned
+  above.
+- **Lists.** A list that is down has its own canvas (`w-control/popup`, `*w-popups*`), which `w-compose` puts over the windows.
+  It opens above the field when only that has room, stays where it opened when its window moves, and takes the mouse
+  outside its window too (`w-popup-at`). A combo box's rectangle is its field's.
+
+**Consequences.** A program that focuses a window below another now changes what the user sees, as it does on Windows. SetFocus
+on a disabled window or control does nothing and returns 0.
+
+**Alternatives.** *Saving the pixels under the list.* The window may draw there while the list is down. *A window for the list.*
+It would need a class procedure and a handle in the window order for what only GetComboBoxInfo shows.
+
+**Not yet.** Child windows keep their order in SetWindowPos; HWND_TOPMOST is HWND_TOP; destroying an owner leaves what it
+owns; `GetComboBoxInfo`.

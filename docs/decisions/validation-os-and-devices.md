@@ -5,6 +5,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Windows raised when activated, and combo boxes' lists over all windows (D194, 2026-12-24).
+  - CLC-QEMU `win32-raised-windows-and-lists`: `raise.c` prints the order of its windows, the focus and the paints after
+    SetFocus, SetActiveWindow, BringWindowToTop, SetForegroundWindow, SetWindowPos and ShowWindow, with an owned and a disabled
+    window among them, and a combo box's messages, state and paints as its list comes and goes. Every line is Windows
+    11's. Then a click raises a window below another, and one picks a row of a list that hangs over the desktop.
+  - `attach.c` failed at first: with SetFocus raising, the topmost window no longer tells which thread was in the
+    foreground, so that is recorded now (`w-foreground`).
+  - Smoke and the 20 related Win32 tests passed. Two full runs with CLC-SELFHOST, 4,227 checks each, had a different
+    failure each, neither from this change: `user-memory-steps` measured 10% where it wants less (main does so too, 1
+    run in 24), and `genesis-disk-listener` typed on the PS/2 keyboard faster than QEMU passes keys on, so that a Return
+    came in the middle of the next line on COM1. `listener-session` now types at QEMU's pace: 12 of 12 runs under
+    load, 11 of 12 before.
 - `AttachThreadInput`, and only what is new painted (D193, 2026-12-24).
   - CLC-QEMU `win32-paints-and-attached-input`: `paints.c` reports each WM_PAINT and its rectangle as windows are shown,
     covered, moved, sized, renamed, disabled and destroyed, and reads pixels drawn while covered; `attach.c` the
@@ -12,7 +24,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     Windows 11's.
   - Also new: `ValidateRect`, `GetKeyboardState`, `SetKeyboardState`; SetFocus on another thread's window fails with
     error 5.
-  - Still different: the entry below's messages from WM_USER up, and D193's "Not yet".
+  - Still different: the entry below's messages from WM_USER up, and what D194 did.
   - The full suite with CLC-SELFHOST passed, 4,220 checks.
 - A message queue for each thread, and the other differences from Windows the two entries below name (2026-12-24).
   - A `w-gui` is now a thread's (`w-thread/gui`): its queue, timers, focus, capture and keys; the program's first
