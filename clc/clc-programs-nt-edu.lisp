@@ -4,6 +4,8 @@
 
 (in-package "DJOS-CLC-TEST")
 
+(in-suite clc-qemu)
+
 ;;; ---- NT drivers: N2, IRQL, DPCs, timers, events and interrupts (D121)
 
 (defparameter *nt-edu-imports*

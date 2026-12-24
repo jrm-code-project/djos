@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- The full suite runs every test (2026-12-24). `clc-programs-linux`, `-hyperv`, `-nt`, `-nt-edu` and `-win32` had no
+  `in-suite`, so `run-tests.lisp` never ran their 43 tests; `every-test-has-a-suite` now checks that. Two of them
+  failed. `win32-fonts` expected the pixels of the console font D188 replaced: the new H has 26, not 34, and
+  `fonts.exe` on Windows 11 prints the test's new lines (`FON 1 DJOS Console 16 12 8 0 40 26 0`, `FON32 32 80 104 0`).
+  `win32-ripgrep` ran out of heap in 768 MiB: the harness passes `rg.exe` in the initrd, whose files
+  `load-warm-modules` keeps as strings, a word per character, so 34 MB of the 37 MB live. It and `win32-threads` have
+  1 GiB now, as the larger Win32 tests do. On the way: a string removed from a table or vector is collected, unless
+  a stale slot of a live frame still holds it. The full suite
+  passed without CLC-SELFHOST, 4,014 checks; the runtime had not changed since it passed with it.
 - Ring 3's addresses and long work on its memory (D191, 2026-12-24). The new tests also ran on fb3ce07.
   `ring3-kernel-range`: there the first `munmap` of the entry area froze the guest, on two CPUs without a panic's
   message; now 13 system calls, a signal handler, an entry point and an FS base at 2^63, `brk` at the half's end and

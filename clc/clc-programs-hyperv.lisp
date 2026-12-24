@@ -4,6 +4,8 @@
 
 (in-package "DJOS-CLC-TEST")
 
+(in-suite clc-qemu)
+
 ;;; ---- the kernel lock's contention (D117; STRATEGY.md section 11)
 
 (defun kernel-lock-figures (output)

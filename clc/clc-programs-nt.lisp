@@ -4,6 +4,8 @@
 
 (in-package "DJOS-CLC-TEST")
 
+(in-suite clc-qemu)
+
 ;;; ---- NT drivers (M10, WINDRV.md): N0, the PE loader (D119)
 
 (defparameter *nt-test-imports*

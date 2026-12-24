@@ -4,6 +4,8 @@
 
 (in-package "DJOS-CLC-TEST")
 
+(in-suite clc-qemu)
+
 ;;; Dynamically linked programs (D88, STRATEGY.md M11 step 7): Alpine Linux's minirootfs, pinned and
 ;;; checksummed, fetched once into build/alpine/.  Its files are read from the tarball on the host
 ;;; (gunzipped by the host Quicklisp's own gunzipper), symbolic links resolved, and written to a

@@ -4,6 +4,8 @@
 
 (in-package "DJOS-CLC-TEST")
 
+(in-suite clc-qemu)
+
 ;;; ---- Win32 programs in ring 3 (D122)
 
 (defun win32-ring3-lap ()
@@ -869,7 +871,7 @@ inside: WIN32-RIPGREP runs it.")
 
 (test win32-ripgrep
   "D150: ripgrep's official x86_64-pc-windows-msvc build searches a directory tree and its stdin, with
-exit codes 0 for a match and 1 for none."
+exit codes 0 for a match and 1 for none.  1 GiB, since LOAD-WARM-MODULES keeps the initrd's rg.exe as a string, 34 MB."
   (let ((output
           (boot-split
            (guest-run-forms
@@ -880,7 +882,7 @@ exit codes 0 for a match and 1 for none."
            :extra-files (list (cons "/w/rg.exe" (ripgrep-octets))
                               (cons "/w/d/a.txt" (text-octets (format nil "one~%two apples~%")))
                               (cons "/w/d/e/b.txt" (text-octets (format nil "apply~%x~%"))))
-           :timeout 300)))
+           :memory 1024 :timeout 300)))
     (check-guest-lines output "ripgrep 15.1.0" "VERSION (0 NIL)"
                        (format nil "C:\\d\\a.txt:2:two apples~%C:\\d\\e\\b.txt:1:apply~%TREE (0 NIL)")
                        (format nil "an apple~%STDIN (0 NIL)") "NONE (1 NIL)" "FRAMES 0")
@@ -933,7 +935,7 @@ Then a program that ends, and is interrupted, while its other threads run, wait,
                                                 (cons "/w/d/a.txt" (text-octets (format nil "needle~%hay~%needle~%")))
                                                 (cons "/w/d/b.txt" (text-octets (format nil "hay~%needle~%")))
                                                 (win32-fixture-files '("threads" "ending")))
-                            :qemu-arguments '("-smp" "4") :timeout 300)))
+                            :memory 1024 :qemu-arguments '("-smp" "4") :timeout 300)))
     (apply #'check-guest-lines output "ONE (21 NIL)" "TWO (21 NIL)" "THREE (21 NIL)" "processors 1"
            (format nil "C:\\d\\a.txt:2~%C:\\d\\b.txt:1~%SEARCH (0 NIL)") "FRAMES 0"
            (format nil "spun 1~%ENDING (4 NIL)") "KILLED :SIGNALED 2" "LEFT 0 NIL 1" *win32-thread-lines*)))
@@ -1449,7 +1451,7 @@ System32's coure.fon is) of the face \"DJOS Console\", the kernel's 8 by 16 font
     ;; the FONT resource: its header, the character table, the bitmaps (a byte column of 16 rows each) and the name
     (flet ((header (out entry?)
              (funcall out :u16 #x200) (funcall out :u32 size)
-             (let ((notice "DJOS console font, from DejaVu Sans Mono"))
+             (let ((notice "DJOS console font, from Inconsolata"))
                (funcall out :bytes (map 'vector #'char-code notice)) (funcall out :zeros (- 60 (length notice))))
              (funcall out :u16 0) (funcall out :u16 12) (funcall out :u16 96) (funcall out :u16 96)   ; type, points, resolutions
              (funcall out :u16 12) (funcall out :u16 0) (funcall out :u16 0)                       ; ascent, leadings
@@ -1679,7 +1681,7 @@ reads its pixels back and prints what it found; every line is the one Windows 11
                     "MONO-H24 ##......##/##......##/##......##/##......##/##......##/##......##/##......##/##########/##......##/##......##/##......##/##......##/##......##/##......##/##......##"
                     "MONO-n24 #..####./#.##.###/##....##/##.....#/#......#/#......#/#......#/#......#/#......#/#......#/#......#"
                     "KERN 1 Inconsolata Kern 3 3 AV-5 To-4 VA-5"
-                    "FON 1 DJOS Console 16 12 8 0 40 34 0" "FON32 32 80 136 0"
+                    "FON 1 DJOS Console 16 12 8 0 40 26 0" "FON32 32 80 104 0"
                     ;; D163: each named instance a face; its outlines, advances and hinting at its coordinates
                     "VAR-ADD 74 7" "VAR Inconsolata 400 80 2" "VAR Inconsolata 700 80 4" "VAR Inconsolata Condensed 700 64 4"
                     "VAR Inconsolata ExtraLight 200 80 1" "VAR Inconsolata UltraExpanded Black 900 160 6"

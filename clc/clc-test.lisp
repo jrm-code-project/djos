@@ -6454,6 +6454,19 @@ and collections go on."
 
 (in-suite clc)
 
+(test every-test-has-a-suite
+  "Every test of this package is in a suite RUN-TESTS.LISP knows.  A file without an IN-SUITE puts its tests in none,
+or in the suite some file loaded before it named, and they never run where they should: 43 did not."
+  (let ((known '()))
+    (dolist (suite '(clc clc-qemu clc-selfhost clc-windows))
+      (maphash (lambda (name test) (declare (ignore test)) (push name known))
+               (fiveam::%tests (fiveam::tests (fiveam:get-test suite)))))
+    (let ((stray (remove-if (lambda (name)
+                              (or (not (eq (symbol-package name) (find-package "DJOS-CLC-TEST"))) (member name known)
+                                  (typep (fiveam:get-test name) 'fiveam::test-suite)))
+                            (fiveam:test-names))))
+      (is (null stray) "In no suite: ~{~A~^ ~}" stray))))
+
 (test guest-start-lock
   "CALL-WITH-GUEST-START-LOCK lets one thread in at a time, returns values and is released by an exit."
   (let ((inside 0) (most 0) (entered 0))
