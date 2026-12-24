@@ -59,7 +59,8 @@ for both, as Windows' global atoms are (D163).")
   "CF_UNICODETEXT, CF_TEXT and CF_OEMTEXT: each is made from another when only that one is on the clipboard.")
 
 (defun w-clipboard-text (octets format)
-  "The text of the clipboard bytes OCTETS of the text FORMAT, up to its NUL."
+  "The text of the clipboard bytes OCTETS of the text FORMAT, up to its NUL; CF_TEXT and CF_OEMTEXT are UTF-8, the
+system's code page (W-NARROW-TEXT), whatever the program's own, as on Windows."
   (if (= format 13)
       (let ((out (make-string-output-stream)))
         (do ((k 0 (+ k 2))) ((>= (1+ k) (length octets)))
@@ -67,16 +68,14 @@ for both, as Windows' global atoms are (D163).")
             (when (zerop unit) (return))
             (write-char (code-char unit) out)))
         (get-output-stream-string out))
-      (map 'string #'code-char (subseq octets 0 (or (position 0 octets) (length octets))))))
+      (w-narrow-text (subseq octets 0 (or (position 0 octets) (length octets))))))
 
 (defun w-text-clipboard-octets (text format)
-  "TEXT as clipboard bytes of the text FORMAT, with its NUL: UTF-16 for CF_UNICODETEXT, else a byte a character
-(? for those past 255)."
+  "TEXT as clipboard bytes of the text FORMAT, with its NUL: UTF-16 for CF_UNICODETEXT, else UTF-8."
   (if (= format 13)
       (w-wide-octets text)
-      (let ((octets (make-array (1+ (length text)) :element-type '(unsigned-byte 8) :initial-element 0)))
-        (dotimes (k (length text) octets)
-          (let ((code (char-code (char text k)))) (setf (aref octets k) (if (< code 256) code 63)))))))
+      (let ((octets (w-units-octets text)))
+        (replace (make-array (1+ (length octets)) :element-type '(unsigned-byte 8) :initial-element 0) octets))))
 
 (defun w-clipboard-entries ()
   "The clipboard's formats, (format . data) each, without those set for delayed rendering whose owner window is

@@ -227,11 +227,11 @@ window keeps the keys its WM_GETDLGCODE wants.  True when it took the message, s
                  (and (or (<= 48 vk 57) (<= 65 vk 90)) (w-mnemonic-press dialog (code-char vk)) t)))
         (t nil)))))
 
-(defun w-dialog-default (dialog message wparam lparam)
+(defun w-dialog-default (dialog message wparam lparam &optional (wide? (w-dialog/wide dialog)))
   "DefDlgProc's part of MESSAGE for DIALOG's own window: a click on no control closes combo boxes' lists, and
-WM_CLOSE and the close box are IDCANCEL; its result."
-  (declare (ignore lparam))
+WM_CLOSE and the close box are IDCANCEL; its title, wide or narrow; its result."
   (case message
+    ((#xC #xD #xE) (w-default-text (w-dialog/window dialog) message wparam lparam wide?)) ; WM_SETTEXT, WM_GETTEXT, its length
     (#x201 (w-close-drops dialog nil) 0)                                  ; WM_LBUTTONDOWN
     (#x10 (w-dialog-command dialog 2 0 nil) 0)                            ; WM_CLOSE: IDCANCEL
     (#x112 (when (= (logand wparam #xFFF0) #xF060) (w-dialog-command dialog 2 0 nil)) 0) ; SC_CLOSE

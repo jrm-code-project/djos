@@ -72,7 +72,7 @@ progress bar, trackbar and up-down control), else a window of a class the progra
 (define-win32 w-get-message-narrow ("user32.dll" :callback "GetMessageA") ()
   "GetMessage, a WM_CHAR's character narrow." (w-get-message nil))
 (define-win32 w-def-window-proc-narrow ("user32.dll" :callback "DefWindowProcA") ()
-  "The default procedure: none of what it does takes text." (w-def-window-proc))
+  "DefWindowProc, a title's text narrow." (w-def-window-proc nil))
 
 (defun w-container-geometry (control)
   "*W-CONTAINER-GEOMETRY*: where a window inside CONTROL may show on the screen (CONTROL's rectangle within the
@@ -277,11 +277,13 @@ runs the right one for the window it is called for."
   (or (= address (w-class-procedure-address t)) (= address (w-class-procedure-address nil))))
 
 (defun w-class-procedure (hwnd message wparam lparam wide?)
-  "Run the procedure of HWND's class, a control's (the message's text wide or narrow) or a dialog's; its result."
+  "Run the procedure of HWND's class, a control's or a dialog's, the message's text wide or narrow; its result."
   (let ((control (w-control-of hwnd)) (dialog (w-dialog-of hwnd)))
     (cond (control (w-control-default control message wparam lparam wide?))
           ((and dialog (w-dialog/real? dialog))
-           (funcall (w-dialog-procedure dialog) (w-dialog/window dialog) message wparam lparam))
+           (w-call-procedure (lambda (message wparam lparam)
+                               (funcall (w-dialog-procedure dialog) (w-dialog/window dialog) message wparam lparam))
+                             (w-dialog/wide dialog) hwnd message wparam lparam wide?))
           (t 0))))
 
 (define-win32-both w-djos-window-proc ("user32.dll" (:callback "DjosWindowProcA") (:callback "DjosWindowProcW")) (hwnd (message :uint) wparam lparam)
@@ -299,7 +301,7 @@ the message's text as that one takes it (W-PROCEDURE-OF, W-CALL-PROCEDURE)."
 
 (define-win32-both w-def-dlg-proc ("user32.dll" (:callback "DefDlgProcA") (:callback "DefDlgProcW")) (hwnd (message :uint) wparam lparam)
   "The dialog's default procedure."
-  (let ((dialog (w-dialog-of hwnd))) (if dialog (w-dialog-default dialog message wparam lparam) 0)))
+  (let ((dialog (w-dialog-of hwnd))) (if dialog (w-dialog-default dialog message wparam lparam wide?) 0)))
 
 (defconstant +w-procedure-handles+ #xFFFF0000 "The first of the values that stand for a window procedure (W-PROCEDURE-VALUE).")
 
@@ -345,7 +347,8 @@ GWLP_ID, GWL_STYLE, GWLP_HWNDPARENT, GWLP_HINSTANCE, else what SetWindowLongPtr 
                (t (stored (w-control/longs control)))))
             (window
              (case index
-               (-4 (let ((p (w-window/procedure window))) (if (functionp p) (w-class-procedure-address wide?) (w-procedure-value p (w-window/wide window) wide?))))
+               (-4 (let ((p (w-window/procedure window)) (procedure-wide? (w-window/wide window)))
+                     (w-procedure-value (if (functionp p) (w-class-procedure-address procedure-wide?) p) procedure-wide? wide?)))
                (-16 (w-window/style window))
                (-6 (or (w-class/instance (w-window/class window)) 0))
                (-8 (let ((parent (w-window/parent window))) (if parent (w-window/handle parent) 0)))
@@ -373,7 +376,9 @@ back, a handle or DJOS's own, takes what it did."
                              (if (and dialog (w-dialog/real? dialog) (w-class-procedure-address? address))
                                  (w-dialog-procedure dialog)
                                  address))
-                           (w-window/wide window) (or (functionp (w-window/procedure window)) procedure-wide?))))
+                           (w-window/wide window) (if (functionp (w-window/procedure window))
+                                                      (w-dialog/wide (w-dialog-of hwnd))
+                                                      procedure-wide?))))
                ((-16 -6 -8))
                (t (setf (w-window/longs window) (store (w-window/longs window))))))))
     old))

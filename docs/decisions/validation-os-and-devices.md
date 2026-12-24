@@ -5,6 +5,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Window text goes through window procedures, and clipboard text is UTF-8 (2026-12-24), the two gaps the narrow text
+  entry below left.
+  - `SetWindowText`, `GetWindowText`, `GetWindowTextLength`, the dialog items' text and numbers, and SendMessage send
+    WM_SETTEXT, WM_GETTEXT and WM_GETTEXTLENGTH to the window's procedure, a control's subclass or a DLGPROC;
+    `DefWindowProc` and `DefDlgProc` do the work (`w-default-text`). A dialog made by an A function is narrow
+    (`w-dialog/wide`). Another program's window is still read and set directly, since its procedure could not reach the
+    text. `SetWindowText` answers 1 even for no such window (error 1400), as Windows 11 does.
+  - CF_TEXT and CF_OEMTEXT are made as UTF-8 and read as it. Windows takes the system's code page there, not the
+    manifest's; DJOS's is UTF-8.
+  - CLC-QEMU `win32-callbacks` also runs `title.c`, whose every line is the one Windows 11 printed, and `cliptext.c`.
+  - Found on the way and not done: `MsgWaitForMultipleObjects` is missing, and `SetWindowLongPtr(GWLP_ID)` does not
+    change a control's ID.
+  - The full suite with CLC-SELFHOST passed, 4,203 checks.
 - A smoke suite for the inner loop, CLC-SMOKE (`run-tests.lisp --smoke`, `smoke.ps1`, `smoke.sh`; 2026-12-24): one
   compile and one QEMU boot for three tests. `smoke-kernel`: the warm modules load, 20,000 lists survive three
   collections, GC-VERIFY finds nothing, and the guest powers off (QEMU's exit code 0). `smoke-elf`: HELLO-ELF exits with

@@ -67,6 +67,7 @@ result.  An ordinary window with child controls has one too, not REAL? (D156): i
   (pressed nil)                         ; the control the left button went down on
   (owner nil)
   (real? t)                             ; NIL: the host of the child controls of an ordinary window (D156)
+  (wide t)                              ; whether its DLGPROC takes wide text: made by a W function
   (paper nil)                           ; WM_CTLCOLORDLG's background pixel (D158), or NIL
   (ended nil)
   (result 0))
@@ -412,8 +413,8 @@ down comes first."
   "Make the dialog of TEMPLATE, W-PARSE-TEMPLATE's result, with the DLGPROC PROCEDURE, centered on the screen,
 send it WM_INITDIALOG with PARAM and show it; return the W-DIALOG.  OWNER is the owner window's handle or 0: a
 modal dialog disables it until it ends.  An item of a class the program registered is a child window of that
-class (D158), made before WM_INITDIALOG as the controls are.  Without WIDE? an A function makes it: its controls'
-procedures take and their notifications have narrow text."
+class (D158), made before WM_INITDIALOG as the controls are.  Without WIDE? an A function makes it: its DLGPROC and its
+controls' procedures take and their notifications have narrow text."
   (destructuring-bind (style x y cx cy title all-items) template
     (declare (ignore x y))
     (let* ((dialog (make-w-dialog procedure modal?))
@@ -430,7 +431,8 @@ procedures take and their notifications have narrow text."
                                   (max 0 (floor (- (canvas/width canvas) width) 2))
                                   (max 0 (floor (- (canvas/height canvas) height) 2))
                                   width height 0)))
-      (setf (w-dialog/window dialog) window)
+      (setf (w-dialog/window dialog) window
+            (w-dialog/wide dialog) wide? (w-window/wide window) wide?)
       (setf (w-dialog/controls dialog)
             (mapcar (lambda (item)
                       (destructuring-bind (item-style ix iy icx icy id class item-title) item

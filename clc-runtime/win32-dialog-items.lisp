@@ -186,31 +186,54 @@ enabling; its result."
           ((and window (w-window/parent window)) (w-window-id window))
           (t 0))))
 
-(define-win32-both w-get-dlg-item-text ("user32.dll" ("GetDlgItemTextA") ("GetDlgItemTextW")) (hwnd id buffer (size :int))
-  "Copy the text of the dialog's control ID; the characters copied."
-  (let ((control (w-dialog-item hwnd id)))
-    (if control (w-control-text-out (w-control/text control) buffer size wide?) (progn (w-control-text-out "" buffer size wide?) 0))))
+(defun w-mine? (window)
+  "Whether WINDOW is the current program's, whose procedures may be called here with addresses of its memory."
+  (eq (w-window/gui window) (current-w-gui)))
 
-(define-win32-both w-set-dlg-item-text ("user32.dll" ("SetDlgItemTextA") ("SetDlgItemTextW")) (hwnd id (text :text))
-  "Set the text of the dialog's control ID."
-  (let ((control (w-dialog-item hwnd id)))
-    (if control (progn (setf (w-control/text control) (or text "")) (w-redraw-control control) 1) (w-fail 1421 0))))
+(defun w-send-control-text (control message wparam lparam wide?)
+  "Send CONTROL the text message MESSAGE (WM_SETTEXT, WM_GETTEXT or its length): to its procedure, a subclass's too, or
+for another program's control straight to its text; the result."
+  (if (w-mine? (w-dialog/window (w-control/dialog control)))
+      (w-send-control control message wparam lparam wide?)
+      (w-control-message control message wparam lparam wide?)))
 
-(define-win32 w-get-dlg-item-int ("user32.dll" "GetDlgItemInt") (hwnd id translated (signed :int))
+(defun w-put-control-text (control text)
+  "Set CONTROL's text to the string TEXT by WM_SETTEXT."
+  (let ((block (w-new-window-text text t)))
+    (unwind-protect (w-send-control-text control #xC 0 block t) (w-free block))))
+
+(defun w-asked-control-text (control size)
+  "CONTROL's text as its procedure answers WM_GETTEXT, less than SIZE characters."
+  (let ((block (w-allocate (* 2 size) t)))
+    (unwind-protect (progn (w-send-control-text control #xD size block t) (w-window-text block t))
+      (w-free block))))
+
+(define-win32-both w-get-dlg-item-text ("user32.dll" (:callback "GetDlgItemTextA") (:callback "GetDlgItemTextW")) (hwnd id buffer (size :int))
+  "Copy the text of the dialog's control ID, asked of it by WM_GETTEXT; the characters copied."
+  (let ((control (w-dialog-item hwnd id)))
+    (cond ((or (<= size 0) (= buffer 0)) 0)
+          (control (ldb (byte 32 0) (w-send-control-text control #xD size buffer wide?)))
+          (t (w-control-text-out "" buffer size wide?)))))
+
+(define-win32-both w-set-dlg-item-text ("user32.dll" (:callback "SetDlgItemTextA") (:callback "SetDlgItemTextW")) (hwnd id text)
+  "Set the text of the dialog's control ID by WM_SETTEXT."
+  (let ((control (w-dialog-item hwnd id)))
+    (if control (progn (w-send-control-text control #xC 0 text wide?) 1) (w-fail 1421 0))))
+
+(define-win32 w-get-dlg-item-int ("user32.dll" :callback "GetDlgItemInt") (hwnd id translated (signed :int))
   "The number the dialog's control ID shows; *TRANSLATED says whether it is one."
   (let* ((control (w-dialog-item hwnd id))
-         (text (string-trim " " (if control (w-control/text control) "")))
+         (text (string-trim " " (if control (w-asked-control-text control 64) "")))
          (value (ignore-errors (parse-integer text)))
          (value (and value (if (zerop signed) (and (>= value 0) value) value))))
     (unless (= translated 0) (w-put-u32 translated (if value 1 0)))
     (if value (ldb (byte 32 0) value) 0)))
 
-(define-win32 w-set-dlg-item-int ("user32.dll" "SetDlgItemInt") (hwnd id value (signed :int))
+(define-win32 w-set-dlg-item-int ("user32.dll" :callback "SetDlgItemInt") (hwnd id value (signed :int))
   "Show VALUE in the dialog's control ID, signed or not."
   (let ((control (w-dialog-item hwnd id)))
     (if control
-        (progn (setf (w-control/text control) (princ-to-string (if (zerop signed) (ldb (byte 32 0) value) (w-s32 value))))
-               (w-redraw-control control) 1)
+        (progn (w-put-control-text control (princ-to-string (if (zerop signed) (ldb (byte 32 0) value) (w-s32 value)))) 1)
         (w-fail 1421 0))))
 
 (define-win32 w-check-dlg-button ("user32.dll" "CheckDlgButton") (hwnd id (check :uint))
@@ -237,18 +260,20 @@ enabling; its result."
   "Send MESSAGE to the dialog's control ID; its result."
   (let ((control (w-dialog-item hwnd id))) (if control (w-send-control control message wparam lparam wide?) 0)))
 
+(defun w-send-any (hwnd message wparam lparam wide?)
+  "Send MESSAGE, its text wide or narrow, to a control, a dialog or another window; its result, 0 for no such window.
+Another program's window has its title read and set without its procedure, which could not reach the text."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)) (text? (<= #xC message #xE)))
+    (cond ((and control text?) (w-send-control-text control message wparam lparam wide?))
+          (control (w-send-control control message wparam lparam wide?))
+          ((null window) 0)
+          ((and text? (not (w-mine? window))) (w-default-text window message wparam lparam wide?))
+          (t (w-send-across window message wparam lparam wide?)))))        ; D164: another program's too
+
 (define-win32-both w-send-message-any ("user32.dll" (:callback "SendMessageA") (:callback "SendMessageW"))
     (hwnd (message :uint) wparam lparam)
   "Send MESSAGE to a control, a dialog or another window; its result."
-  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
-    (cond (control (w-send-control control message wparam lparam wide?))
-          ((and window (member message '(#xC #xD #xE)))
-           (case message
-             (#xC (setf (w-window/title window) (or (w-window-text lparam wide?) "")) (w-recompose) 1)
-             (#xD (w-control-text-out (w-window/title window) lparam wparam wide?))
-             (t (w-text-length (w-window/title window) wide?))))
-          (window (w-send-across window message wparam lparam))                ; D164: another program's too
-          (t 0))))
+  (w-send-any hwnd message wparam lparam wide?))
 
 (define-win32-both w-post-message ("user32.dll" ("PostMessageA") ("PostMessageW")) (hwnd (message :uint) wparam lparam)
   "Queue MESSAGE for the window or control HWND to come from GetMessage after the input before it (D160), in the
@@ -266,22 +291,20 @@ thread, as PostThreadMessage does."
   "Whether HWND is a window: every window of DJOS's screen takes input as the topmost of its program does."
   (if (lookup-w-window hwnd) 1 0))
 
-(define-win32-both w-set-window-text ("user32.dll" ("SetWindowTextA") ("SetWindowTextW")) (hwnd (text :text))
-  "Set a window's title or a control's text."
-  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
-    (cond (control (setf (w-control/text control) (or text "")) (w-redraw-control control) 1)
-          (window (setf (w-window/title window) (or text "")) (when (w-window/visible window) (w-recompose)) 1)
-          (t (w-fail 1400 0)))))
+(define-win32-both w-set-window-text ("user32.dll" (:callback "SetWindowTextA") (:callback "SetWindowTextW")) (hwnd text)
+  "Set a window's title or a control's text by WM_SETTEXT.  1 whatever the procedure answered, and even for no such window
+(error 1400), as Windows 11 has it."
+  (if (or (w-control-of hwnd) (lookup-w-window hwnd))
+      (progn (w-send-any hwnd #xC 0 text wide?) 1)
+      (w-fail 1400 1)))
 
-(define-win32-both w-get-window-text ("user32.dll" ("GetWindowTextA") ("GetWindowTextW")) (hwnd buffer (size :int))
-  "Copy a window's title or a control's text; the characters copied."
-  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
-    (w-control-text-out (cond (control (w-control/text control)) (window (w-window/title window)) (t "")) buffer size wide?)))
+(define-win32-both w-get-window-text ("user32.dll" (:callback "GetWindowTextA") (:callback "GetWindowTextW")) (hwnd buffer (size :int))
+  "Copy a window's title or a control's text, asked of it by WM_GETTEXT; the characters copied."
+  (if (or (<= size 0) (= buffer 0)) 0 (w-send-any hwnd #xD size buffer wide?)))
 
-(define-win32-both w-get-window-text-length ("user32.dll" ("GetWindowTextLengthA") ("GetWindowTextLengthW")) (hwnd)
-  "The length of a window's title or a control's text."
-  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
-    (w-text-length (cond (control (w-control/text control)) (window (w-window/title window)) (t "")) wide?)))
+(define-win32-both w-get-window-text-length ("user32.dll" (:callback "GetWindowTextLengthA") (:callback "GetWindowTextLengthW")) (hwnd)
+  "The length of a window's title or a control's text, asked of it by WM_GETTEXTLENGTH."
+  (w-send-any hwnd #xE 0 0 wide?))
 
 (define-win32 w-enable-window ("user32.dll" "EnableWindow") (hwnd (enable :int))
   "Enable or disable a control or a window (a disabled window takes no input and its caption is gray); whether

@@ -1255,13 +1255,17 @@ second time with 1411.  Closing the library gives back every frame."
     (format t "~&SUBCLASS-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/subclass.exe" :root "/w")))
     (format t "~&CODEPAGE-START~%")
     (format t "~&CODEPAGE-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/codepage.exe" :root "/w")))
+    (format t "~&TITLE-START~%")
+    (format t "~&TITLE-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/title.exe" :root "/w")))
+    (format t "~&CLIPTEXT-START~%")
+    (format t "~&CLIPTEXT-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/cliptext.exe" :root "/w")))
     ;; text of another code page is a character a byte; a character's advances are its bytes' together
     (format t "~&ANSI ~S ~S~%" (map 'list #'char-code (djos-system::w-narrow-text (coerce '(233 116 233) '(vector (unsigned-byte 8)))))
             (djos-system::w-unit-advances '(1 2 3 4 5 6 7 8 9 10)
                                           (map 'string #'code-char '(#xE9 #x4E2D #xD83D #xDE00 33))))
     (format t "~&CB-END~%")))
   "Guest forms for WIN32-CALLBACKS: click in the program's window three times with the mouse and close it, for each
-build, then run narrow.exe, subclass.exe and codepage.exe.")
+build, then run narrow.exe, subclass.exe, codepage.exe, title.exe and cliptext.exe.")
 
 (defparameter *win32-narrow-output*
   '("REGISTER 1 1"
@@ -1459,6 +1463,114 @@ build, then run narrow.exe, subclass.exe and codepage.exe.")
     "CODEPAGE-END")
   "What clc-tests/win32/codepage.c printed on Windows 11.")
 
+(defparameter *win32-title-output*
+  '("wide"
+    "  wide gettext"
+    "got 5: 0066 0069 0072 0073 0074"
+    "  wide settext"
+    "set 1"
+    "  wide gettext"
+    "got 2: 00e9 4e2d"
+    "  wide settext"
+    "set A 1"
+    "  wide gettext"
+    "got 1: 00e9"
+    "  wide gettextlength"
+    "length 1"
+    "  wide gettext"
+    "got A 2 c3 a9"
+    "  wide settext"
+    "set NULL 1"
+    "  wide gettext"
+    "got 0:"
+    "  wide gettextlength"
+    "length 0"
+    "  wide settext"
+    "  wide gettext"
+    "short 7 7"
+    "none 0 78"
+    "sent"
+    "  wide settext"
+    "set 1"
+    "  wide gettextlength"
+    "length 4"
+    "  wide gettext"
+    "got 4 0"
+    "default"
+    "set 1"
+    "  wide gettext"
+    "got 6: 0064 0069 0072 0065 0063 0074"
+    "length 6"
+    "swallow"
+    "  wide settext"
+    "set 1"
+    "  wide gettext"
+    "got 6: 0064 0069 0072 0065 0063 0074"
+    "refuse"
+    "  wide settext"
+    "set 1"
+    "invent"
+    "  wide gettext"
+    "got 8: 0069 006e 0076 0065 006e 0074 0065 0064"
+    "  wide gettextlength"
+    "length 8"
+    "  wide gettext"
+    "got 6: 0064 0069 0072 0065 0063 0074"
+    "narrow"
+    "  narrow gettext"
+    "got 5: 0066 0069 0072 0073 0074"
+    "  narrow settext"
+    "set 1"
+    "  narrow gettext"
+    "got 3: 0061 0062 0063"
+    "edit"
+    "  sub settext"
+    "set 1"
+    "  sub gettext"
+    "got 5: 0066 0069 0065 006c 0064"
+    "  sub gettextlength"
+    "length 5"
+    "dialog item"
+    "  sub settext"
+    "set 1"
+    "  sub gettext"
+    "got 4 0"
+    "dialogs"
+    "unicode 0"
+    "  dialog A settext"
+    "  bytes c3 a9"
+    "set 1"
+    "  dialog A gettext"
+    "got 1: 00e9"
+    "  dialog A gettext"
+    "sent 2 c3"
+    "unicode 1"
+    "  dialog W settext"
+    "  unit 00e9"
+    "set 1"
+    "  dialog W gettext"
+    "got 1: 00e9"
+    "  sub settext"
+    "  dialog W settext"
+    "  unit 00e9"
+    "set 1"
+    "thread"
+    "  wide settext"
+    "other set 1"
+    "  wide gettext"
+    "got 10: 0066 0072 006f 006d 0020 0074 0068 0065 0072 0065"
+    "nobody 1 1400"
+    "TITLE-END")
+  "What clc-tests/win32/title.c printed on Windows 11.")
+
+(defparameter *win32-cliptext-output*
+  '("TEXT c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "OEM c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "UNICODE 00e9 4e2d 0021"
+    "OEM c3 a9 e4 b8 ad 21"
+    "CLIPTEXT-END")
+  "What clc-tests/win32/cliptext.c prints where the system's code page is UTF-8, as DJOS's is.")
+
 (test win32-callbacks
   "Window procedures of programs that use USER32's A functions: win_callback_test.c, built by Microsoft's compiler and by
 tcc, registers a class with RegisterClassExA, checks CreateWindowExA's parameter in WM_CREATE, draws a red rectangle
@@ -1466,10 +1578,12 @@ and a line of text in WM_PAINT and turns it blue and back at each click of QEMU'
 Windows 11 gave.  narrow.c: a procedure takes narrow or wide text by how its class was registered, whichever
 function made the window or the message; subclass.c: PeekMessageA, UnregisterClassA, and SetWindowLongPtrA or W
 changing which text a window's procedure takes; codepage.c: narrow text in UTF-8, controls whose procedure
-SetWindowLongPtrA or W replaced, and GetClassLongPtrA; every line of the three is the one Windows 11 printed."
+SetWindowLongPtrA or W replaced, and GetClassLongPtrA; title.c: SetWindowText, GetWindowText and the dialog item
+functions go through window procedures, subclasses and DLGPROCs; every line of the four is the one Windows 11 printed.
+cliptext.c: CF_TEXT and CF_OEMTEXT are UTF-8."
   (let ((output (remove #\Return (boot-with-mouse *win32-callback-forms* 45979 nil
                                                   :extra-files (win32-fixture-files '("win_callback_test" "win_callback_test-tcc"
-                                                                                      "narrow" "subclass" "codepage"))
+                                                                                      "narrow" "subclass" "codepage" "title" "cliptext"))
                                                   :memory 1024 :timeout 180 :expect "CB-END"))))
     (dolist (name '("CL" "TCC"))
       (dolist (line '("0 0000FF 0000FF 0000FF / FFFFFF FFFFFF FFFFFF FFFFFF" "1 FF0000 FF0000 FF0000 / FFFFFF FFFFFF FFFFFF FFFFFF"
@@ -1483,6 +1597,10 @@ SetWindowLongPtrA or W replaced, and GetClassLongPtrA; every line of the three i
         (subseq output (or (search "SUBCLASS-START" output) (max 0 (- (length output) 3000)))))
     (is (search (format nil "~{~A~%~}" *win32-codepage-output*) output) "codepage.exe: ~A"
         (subseq output (or (search "CODEPAGE-START" output) (max 0 (- (length output) 3000)))))
+    (is (search (format nil "~{~A~%~}" *win32-title-output*) output) "title.exe: ~A"
+        (subseq output (or (search "TITLE-START" output) (max 0 (- (length output) 3000)))))
+    (is (search (format nil "~{~A~%~}" *win32-cliptext-output*) output) "cliptext.exe: ~A"
+        (subseq output (or (search "CLIPTEXT-START" output) (max 0 (- (length output) 3000)))))
     (is (search "ANSI (233 116 233) (3 12 30 0 10)" output) "~A" (subseq output (or (search "ANSI (" output) (max 0 (- (length output) 300)))))
     (is (not (search "DJOS lacks" output)) "~A" output)))
 

@@ -188,9 +188,9 @@ call made now; without, NIL at once, the call queued even for the current progra
                     ((and mine (w-serve-requests mine)) (next))
                     (t (w-unlocked (lambda () (sleep 1/100))) (next)))))))))
 
-(defun w-send-across (window message wparam lparam)
+(defun w-send-across (window message wparam lparam &optional (wide? t))
   "W-SEND MESSAGE to WINDOW, of this program or another's (D164: on that program's Lisp thread, W-ASK); its result."
-  (w-ask (w-window/gui window) (lambda () (w-send window message wparam lparam))))
+  (w-ask (w-window/gui window) (lambda () (w-send window message wparam lparam wide?))))
 
 (defun w-new-handle (object)
   "Assign OBJECT a fresh handle in this program's GUI table and return the handle."
@@ -914,13 +914,15 @@ program and return the assigned class atom.  Without WIDE? the structure is the 
 Windows, a question mark for others."
   (if (> (ldb (byte 16 0) code) 255) 63 code))
 
-(defun w-send (window message wparam lparam)
-  "Calls WINDOW's procedure (from the program's Lisp thread): the program's, or a dialog's Lisp one (D155).  After
+(defun w-send (window message wparam lparam &optional (wide? t))
+  "Calls WINDOW's procedure (from the program's Lisp thread): the program's, or a dialog's Lisp one (D155), with the
+message's text, wide or without WIDE? narrow, as that one takes it (W-CALL-PROCEDURE).  After
 WM_PAINT, its child controls are drawn (D156)."
   (let* ((procedure (w-window/procedure window))
-         (result (if (functionp procedure)
-                     (funcall procedure window message wparam lparam)
-                     (w-call-procedure procedure (w-window/wide window) (w-window/handle window) message wparam lparam t))))
+         (result (w-call-procedure (if (functionp procedure)
+                                       (lambda (message wparam lparam) (funcall procedure window message wparam lparam))
+                                       procedure)
+                                   (w-window/wide window) (w-window/handle window) message wparam lparam wide?)))
     (when (and (= message #xF) *w-after-paint*) (funcall *w-after-paint* window))
     result))
 
@@ -960,11 +962,12 @@ characters); the characters copied."
 number of the message that gives the length of the text it writes, or for that message a list of the one that writes it.")
 
 (defun w-call-procedure (address to-wide? handle message wparam lparam from-wide?)
-  "Call the ring-3 window procedure ADDRESS, which takes wide text if TO-WIDE?, with MESSAGE as a wide (FROM-WIDE?) or a
+  "Call the ring-3 window procedure ADDRESS (or a Lisp function of message, wparam and lparam), which takes wide text if TO-WIDE?, with MESSAGE as a wide (FROM-WIDE?) or a
 narrow sender gave it: the text of +W-TEXT-MESSAGES+ and WM_CHAR's character are converted on the way there and back.
 Its result."
   (let ((kind (and (not (eq (not to-wide?) (not from-wide?))) (cdr (assoc message +w-text-messages+)))))
-    (flet ((ask (message wparam lparam) (values (%w-call-back address handle message wparam lparam)))
+    (flet ((ask (message wparam lparam)
+             (if (functionp address) (funcall address message wparam lparam) (values (%w-call-back address handle message wparam lparam))))
            (count-of (value) (let ((n (ldb (byte 32 0) value))) (if (logbitp 31 n) -1 n))))
       (flet ((fetch (get wparam size)
                ;; the text that the message GET writes into a buffer of SIZE characters
@@ -1139,12 +1142,23 @@ redraws the desktop."
                (w-paint-now window))))
     1))
 
-(defun w-def-window-proc ()
-  "Provide default processing for window creation, close requests and background painting."
+(defun w-default-text (window message wparam lparam wide?)
+  "DefWindowProc's part of WM_SETTEXT, WM_GETTEXT and WM_GETTEXTLENGTH: WINDOW's title itself; its result."
+  (case message
+    (#xC (setf (w-window/title window) (or (w-window-text lparam wide?) ""))
+     (when (w-window/visible window) (w-recompose))
+     1)
+    (#xD (w-control-text-out (w-window/title window) lparam wparam wide?))
+    (t (w-text-length (w-window/title window) wide?))))
+
+(defun w-def-window-proc (&optional (wide? t))
+  "Provide default processing for window creation, its title, close requests and background painting.  Without WIDE?
+the call is DefWindowProcA, its text narrow."
   ;; DefWindowProcW (window, message, wparam, lparam)
   (let ((window (lookup-w-window (%w-arg 0))) (message (w-uint 1)))
     (cond ((null window) 0)
           ((= message #x81) 1)                                      ; WM_NCCREATE
+          ((<= #xC message #xE) (w-default-text window message (%w-arg 2) (%w-arg 3) wide?))
           ((= message #x10) (w-destroy window) 0)                  ; WM_CLOSE
           ((and (= message #x112) (= (logand (%w-arg 2) #xFFF0) #xF060)) ; WM_SYSCOMMAND SC_CLOSE
            (w-send window #x10 0 0) 0)
