@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Conditions inside `%with-kernel-lock`, and the REPL guard's removal (D189, 2026-12-24).
+  `kernel-lock-sections` now checks that SIGNAL and WARN inside nested sections reach no handler outside them
+  and that a section's own handlers still work. It passed with 22 related tests, among them `kernel-stops`,
+  `stack-guards`, `heap-exhausted`, `driver-failures`, `genesis-disk-listener`, `kernel-lock-contention`,
+  `corpora`, `assembler-matches-lap-for-the-kernel` and `runtime-build-fixed-point`. BREAK has no test. The
+  first `corpora` run died before its guest booted, in the host's SBCL ("GC invariant lost", win32-os.c line
+  752); two reruns passed.
 - What runs under the kernel lock (D189, 2026-12-24). On the old hash tables a handler for a stack that ran
   out in `gethash` ran with interrupts off and the lock held, a yield there halted the system, and comparing
   two circular EQUAL keys stopped a second CPU for good; `hash-tables-outside-the-lock` now passes on both.

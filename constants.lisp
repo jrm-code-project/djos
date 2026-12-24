@@ -371,7 +371,7 @@ registers in between.")
 (defparameter *static-roots*
   '(:packages 0 :current-package 1 :gensym-counter 2 :keyword 3 :common-lisp 4 ; an image's roots
     :values-transfer 5                   ; the old compiler's multiple values (compiler.lisp)
-    :guard 6                             ; 6-8: the REPL guard
+    ;; 6-8: free (once the REPL guard, D189)
     :array-layout 9                      ; CLC: the layout of ARRAY-HEADER, for open-coded AREF (D181)
     :runtime-registry 10                 ; CLC: the runtime's package registry
     :runtime-error 11                    ; CLC: the function a runtime error calls

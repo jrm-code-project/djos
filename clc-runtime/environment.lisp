@@ -328,10 +328,13 @@ recursive, held by the CPU, and holds interrupts off, so no stop IPI parks the t
 thread runs on its CPU meanwhile.  THUNK may allocate (a collection then runs right there) but must
 not yield, wait, sleep or take a Lisp lock: the kernel stops the system with a message if it does.
 However THUNK ends, the lock is released; a serious condition signalled inside is signalled again
-outside the lock, so that no handler or debugger runs while it is held.  THUNK must signal no other
-condition (SIGNAL, WARN): its handlers would run inside."
+outside the lock, so that no handler or debugger runs while it is held.  Nor does one for any other
+condition (SIGNAL, WARN, BREAK): inside, only handlers THUNK itself establishes are seen, and there is
+no debugger (D189)."
   (handler-case
-      (progn
+      ;; the first cluster is this HANDLER-CASE's own
+      (let ((*handler-clusters* (list (car *handler-clusters*)))
+            (*break-on-signals* nil) (*debugger-hook* nil) (*debugger-interactive* nil))
         (%kernel-lock)
         (unwind-protect (funcall thunk) (%kernel-unlock)))
     (serious-condition (condition) (error condition))))

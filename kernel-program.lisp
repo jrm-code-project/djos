@@ -1838,31 +1838,15 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
             (:label :pe-core)
             (:data :byte ,@(make-list 16 :initial-element 0))
             (:label :pe-core-staged) (:data :asciz ,(crlf "DJOS: the image is a section of this kernel's own file"))))
-      ;; A compiled (guard-set) records RSP, a resume address and RBP in static root slots 6-8.  After a trap message,
-      ;; an armed guard disarms itself and resumes there with the fixnum 1 in RAX; otherwise the machine halts.
+      ;; After a trap's message: ends the running thread, giving up the kernel lock if its CPU holds
+      ;; it; thread 0, or a kernel without a scheduler, halts.
       (:label :trap-recover)
       (cmp :qword ,(interrupt-field :scheduler) 0)
-      (je :trap-recover-guard)
+      (je :halt)
       (mov :rax ,(cpu-field :current-thread))
       (cmp :rax ,(interrupt-field :thread-zero))
       (jne :thread-exit)
-      (:label :trap-recover-guard)
-      (mov :rcx ,(static-root-address :guard))
-      (mov :rax (@ :rcx))
-      (test :rax :rax)
-      (je :halt)
-      ;; a trap taken through an interrupt gate (a stack overflow's page fault) left IF clear
-      (cmp :qword ,(interrupt-field :enabled) 0)
-      (je :trap-recover-resume)
-      (sti)
-      (:label :trap-recover-resume)
-      (mov :rsp :rax)
-      (mov :r8 (@ (+ :rcx 8)))
-      (mov :rbp (@ (+ :rcx 16)))
-      (mov :rax 0)
-      (mov (@ :rcx) :rax)
-      (mov :rax 2)
-      (jmp :r8)
+      (jmp :halt)
       ;; Called by compiled code with RAX and RCX already pushed.  Collects with every word
       ;; between RSP and the stack top as a root (the range check in :gc-evacuate discards
       ;; return addresses, frame pointers and fixnums), then returns with the argument

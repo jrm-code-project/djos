@@ -4011,6 +4011,12 @@ row that scrolled off the screen was lost.
   with a message. **`:world-stop`** reports, once, a CPU that has not parked after 5000 rounds and keeps
   waiting, since the CPU may only be slow.
 
+- **`%with-kernel-lock`** hides the handlers established outside it, the debugger, its hook and
+  `*break-on-signals*`, so SIGNAL, WARN and BREAK run nothing of the user's inside either. D96 covered only
+  serious conditions, which are still signalled again outside, where every handler sees them.
+- **`:trap-recover`** no longer resumes at a REPL guard. Nothing set one since the old compiler went (D97), and
+  resuming would have left the lock held. A trap of thread 0 halts, as it already did.
+
 **What remains.** Relinking a big table (it grows, or a collection moved its address-hashed keys) still
 holds the lock for a time proportional to its entries. The lock has no queue, so a waiting CPU can be
 passed over. A thread that traps inside a section still releases the lock with its work half done (D96).

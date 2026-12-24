@@ -1875,6 +1875,20 @@ leaves the lock free.  A second boot yields inside a section, and the kernel sto
                               (format t "~&KL-ERROR ~S~%"
                                       (handler-case (djos-system::%with-kernel-lock (error "boom"))
                                         (error (e) (list (if-flag) (princ-to-string e)))))
+                              ;; D189: handlers outside see an error, after the section, and nothing else
+                              (let ((seen '()))
+                                (handler-bind ((condition (lambda (c) (push (list (type-of c) (if-flag)) seen))))
+                                  (djos-system::%with-kernel-lock
+                                    (djos-system::%with-kernel-lock (signal 'simple-condition))
+                                    (let ((*error-output* (make-broadcast-stream))) (warn "inside")))
+                                  (handler-case (djos-system::%with-kernel-lock
+                                                  (djos-system::%with-kernel-lock (error "boom")))
+                                    (error () nil)))
+                                (format t "~&KL-SIGNAL ~S~%" seen))
+                              (let ((own (djos-system::%with-kernel-lock
+                                           (handler-case (signal 'simple-condition)
+                                             (condition () :own)))))
+                                (format t "~&KL-OWN ~S~%" own))
                               (format t "~&KL-THROW ~S~%"
                                       (list (catch :out (djos-system::%with-kernel-lock (throw :out (if-flag))))
                                             (if-flag)))
@@ -1905,6 +1919,8 @@ leaves the lock free.  A second boot yields inside a section, and the kernel sto
                              :expect "held the kernel lock")))
     (is (search "KL-FLAGS (1 0 0 1)" output) "~A" output)
     (is (search "KL-ERROR (1 \"boom\")" output) "~A" output)
+    (is (search "KL-SIGNAL NIL" output) "~A" output)
+    (is (search "KL-OWN :OWN" output) "~A" output)
     (is (search "KL-THROW (0 1)" output) "~A" output)
     (is (search "KL-VALUES (1 2 3)" output) "~A" output)
     (is (eql 8000 (output-number "KL-COUNT" output)) "~A" output)
