@@ -5,6 +5,29 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Text messages between programs, control IDs that change, and EN_UPDATE (2026-12-24).
+  - SendMessage of a text message (WM_SETTEXT, WM_GETTEXT, LB_ADDSTRING and the like) to another program's window or
+    control runs its procedure in that program, the text carried between the two memories (`w-send-carried`). A
+    subclassed control of another program was called in the sender before.
+  - SetWindowText and GetWindowText of another program's window still go around its procedure: Windows 11 does the same.
+    Of an edit control they see a name of its own (`w-control/name`), the text it was made with, not what is in it.
+  - `SetWindowLongPtr(GWLP_ID)` changes a control's ID. An edit control sends EN_UPDATE before EN_CHANGE, and both when
+    a program changes its text, except WM_SETTEXT to a multi-line one.
+  - Not done: the EN_UPDATE and EN_CHANGE that Windows sends while an edit is created with a text; messages with other
+    addresses in them (EM_GETSEL, LB_GETITEMRECT) to another program's control skip its subclass.
+    A program that ends without destroying its windows may leave them listed for a moment after `process-wait` returns:
+    its Lisp thread removes them.
+  - CLC-QEMU `win32-message-wait` also runs `othertext.c`, whose every line is the one Windows 11 printed.
+- `MsgWaitForMultipleObjects`, its Ex form, `GetQueueStatus` and `WaitMessage` (2026-12-24).
+  - A message ends the wait only if it came since the program last looked at its queue (PeekMessage, GetMessage or
+    GetQueueStatus), as on Windows; MWMO_INPUTAVAILABLE counts the others too. `w-gui/seen` holds what was queued at
+    the last look (`w-look`), so whatever queues a message need not mark it; `w-queued` gives each its QS_ bits.
+  - `w-wait-for` takes the queue as one more object, after the handles: it comes before them, and MWMO_WAITALL waits for
+    it too. The wait looks at the queue every 10 ms at most, as GetMessage does.
+  - Differences: a program has one queue, which any of its threads waits for (Windows has one a thread); a posted input or
+    timer message counts as both posted and input or timer.
+  - CLC-QEMU `win32-message-wait` runs `msgwait.c`, whose every line is the one Windows 11 printed, then ends waits by a
+    key, a click and another program's SendMessage.
 - Window text goes through window procedures, and clipboard text is UTF-8 (2026-12-24), the two gaps the narrow text
   entry below left.
   - `SetWindowText`, `GetWindowText`, `GetWindowTextLength`, the dialog items' text and numbers, and SendMessage send

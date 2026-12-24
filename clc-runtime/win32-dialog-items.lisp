@@ -123,9 +123,12 @@ not one of theirs."
   "MESSAGE sent to the edit field CONTROL: its result, or NIL when it is not one of an edit field's own."
   (case message
     (#xBA (w-edit-line-count control))                                           ; EM_GETLINECOUNT
-    (#xC2 (setf (w-control/text control)                                         ; EM_REPLACESEL: at the end, the caret's place
-                (concatenate 'string (w-control/text control) (or (w-window-text lparam wide?) "")))
-     (w-redraw-control control)
+    (#xC2 (let ((new (or (w-window-text lparam wide?) "")))                      ; EM_REPLACESEL: at the end, the caret's place
+            (setf (w-control/text control) (concatenate 'string (w-control/text control) new))
+            (w-redraw-control control)
+            ;; a multi-line field (ES_MULTILINE) tells only of a change, any other always, as on Windows
+            (unless (and (string= new "") (logtest (w-control/style control) 4))
+              (w-edit-tell (w-control/dialog control) control)))
      0)
     (#xB0 (let ((n (length (w-control/text control))))                           ; EM_GETSEL
             (logior (if (w-edit-all? control) 0 n) (ash n 16))))
@@ -156,7 +159,9 @@ enabling; its result."
           (:edit (w-edit-message control message wparam lparam wide?)))
         (case message
           (#xC (setf (w-control/text control) (or (w-window-text lparam wide?) ""))   ; WM_SETTEXT
-           (w-redraw-control control) 1)
+           (w-redraw-control control)
+           (when (and (eq kind :edit) (not (logtest (w-control/style control) 4))) (w-edit-tell dialog control)) ; not of ES_MULTILINE
+           1)
           (#xD (w-control-text-out (w-control/text control) lparam wparam wide?))                          ; WM_GETTEXT
           (#xE (w-text-length (w-control/text control) wide?))                                                           ; WM_GETTEXTLENGTH
           (#xF0 (w-control/check control))                                                                  ; BM_GETCHECK
@@ -191,11 +196,15 @@ enabling; its result."
   (eq (w-window/gui window) (current-w-gui)))
 
 (defun w-send-control-text (control message wparam lparam wide?)
-  "Send CONTROL the text message MESSAGE (WM_SETTEXT, WM_GETTEXT or its length): to its procedure, a subclass's too, or
-for another program's control straight to its text; the result."
-  (if (w-mine? (w-dialog/window (w-control/dialog control)))
-      (w-send-control control message wparam lparam wide?)
-      (w-control-message control message wparam lparam wide?)))
+  "Do for SetWindowText, GetWindowText and their like the text message MESSAGE (WM_SETTEXT, WM_GETTEXT or its length):
+sent to CONTROL's procedure, a subclass's too, or for another program's control, as on Windows, straight to its text (an
+edit's name) without its procedure; the result."
+  (cond ((w-mine? (w-dialog/window (w-control/dialog control))) (w-send-control control message wparam lparam wide?))
+        ((not (eq (w-control/kind control) :edit)) (w-control-message control message wparam lparam wide?))
+        (t (case message
+             (#xC (setf (w-control/name control) (or (w-window-text lparam wide?) "")) 1)
+             (#xD (w-control-text-out (w-control/name control) lparam wparam wide?))
+             (t (w-text-length (w-control/name control) wide?))))))
 
 (defun w-put-control-text (control text)
   "Set CONTROL's text to the string TEXT by WM_SETTEXT."
@@ -258,17 +267,65 @@ for another program's control straight to its text; the result."
 (define-win32-both w-send-dlg-item-message ("user32.dll" (:callback "SendDlgItemMessageA") (:callback "SendDlgItemMessageW"))
     (hwnd id (message :uint) wparam lparam)
   "Send MESSAGE to the dialog's control ID; its result."
-  (let ((control (w-dialog-item hwnd id))) (if control (w-send-control control message wparam lparam wide?) 0)))
+  (let ((control (w-dialog-item hwnd id))) (if control (w-send-any (w-control/handle control) message wparam lparam wide?) 0)))
+
+(defparameter +w-pointer-messages+ '(#xB0 #xB2 #xB3 #xB4 #xC4 #xCB #x152 #x191 #x192 #x198)
+  "Messages to controls with addresses in them other than a text's: EM_GETSEL, EM_GETRECT, EM_SETRECT(NP), EM_GETLINE,
+EM_SETTABSTOPS, CB_GETDROPPEDCONTROLRECT, LB_GETSELITEMS, LB_SETTABSTOPS, LB_GETITEMRECT.")
+
+(defun w-send-carried (gui send message wparam lparam wide?)
+  "Call SEND with MESSAGE, WPARAM and LPARAM on the Lisp thread of GUI's program, another one (W-ASK); its result.  A
+text (+W-TEXT-MESSAGES+) is carried between the two programs' memories: SEND gets the address of a copy of its own."
+  (let* ((kind (cdr (assoc message +w-text-messages+)))
+         (kind (if (or (null kind) (consp kind) (< lparam #x10000)) nil kind)))
+    (flet ((fetch (size)
+             ;; there: the result and the text the message writes into a buffer of SIZE characters
+             (let ((block (w-allocate (* 2 (1+ size)) t)))
+               (unwind-protect (let ((n (funcall send message wparam block))) (cons n (w-window-text block wide?)))
+                 (w-free block))))
+           (count-of (value) (w-s32 (ldb (byte 32 0) value))))
+      (case kind
+        ((nil) (w-ask gui (lambda () (funcall send message wparam lparam))))
+        (:in (let ((text (w-window-text lparam wide?)))
+               (w-ask gui (lambda ()
+                            (let ((block (w-new-window-text text wide?)))
+                              (unwind-protect (funcall send message wparam block) (w-free block)))))))
+        (t (let ((answer (w-ask gui (lambda ()
+                                      (if (eq kind :get)
+                                          (progn
+                                            (when (> wparam 4096)
+                                              (setq wparam (min wparam (1+ (max 0 (count-of (funcall send #xE 0 0)))))))
+                                            (fetch wparam))
+                                          (let ((n (count-of (funcall send kind wparam 0))))
+                                            (if (< n 0) (ldb (byte 64 0) n) (fetch n))))))))
+             (cond ((atom answer) answer)                               ; no text, or the program ended
+                   (t (w-control-text-out (cdr answer) lparam (and (eq kind :get) wparam) wide?)
+                      (car answer)))))))))
 
 (defun w-send-any (hwnd message wparam lparam wide?)
-  "Send MESSAGE, its text wide or narrow, to a control, a dialog or another window; its result, 0 for no such window.
-Another program's window has its title read and set without its procedure, which could not reach the text."
-  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)) (text? (<= #xC message #xE)))
-    (cond ((and control text?) (w-send-control-text control message wparam lparam wide?))
-          (control (w-send-control control message wparam lparam wide?))
+  "Send MESSAGE, its text wide or narrow, to a control, a dialog or another window, this program's or another's (D164);
+its result, 0 for no such window.  Another program's control answers a message with other addresses in it, or one of its
+class's own (from WM_USER) while it has no subclass, here, where the addresses are the caller's."
+  (let* ((control (w-control-of hwnd)) (window (if control (w-dialog/window (w-control/dialog control)) (lookup-w-window hwnd))))
+    (flet ((send (message wparam lparam)
+             (if control
+                 (w-send-control control message wparam lparam wide?)
+                 (w-send window message wparam lparam wide?))))
+      (cond ((null window) 0)
+            ((w-mine? window) (send message wparam lparam))
+            ((and control (or (member message +w-pointer-messages+)
+                              (and (>= message #x400) (null (w-control/procedure control)))))
+             (w-control-default control message wparam lparam wide?))
+            (t (w-send-carried (w-window/gui window) #'send message wparam lparam wide?))))))
+
+(defun w-send-text (hwnd message wparam lparam wide?)
+  "Do a window text function's MESSAGE (WM_SETTEXT, WM_GETTEXT or its length) for HWND: sent to this program's window,
+but another program's has its title read or set directly, without its procedure, as on Windows; 0 for no such window."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (cond (control (w-send-control-text control message wparam lparam wide?))
           ((null window) 0)
-          ((and text? (not (w-mine? window))) (w-default-text window message wparam lparam wide?))
-          (t (w-send-across window message wparam lparam wide?)))))        ; D164: another program's too
+          ((w-mine? window) (w-send window message wparam lparam wide?))
+          (t (w-default-text window message wparam lparam wide?)))))
 
 (define-win32-both w-send-message-any ("user32.dll" (:callback "SendMessageA") (:callback "SendMessageW"))
     (hwnd (message :uint) wparam lparam)
@@ -295,16 +352,16 @@ thread, as PostThreadMessage does."
   "Set a window's title or a control's text by WM_SETTEXT.  1 whatever the procedure answered, and even for no such window
 (error 1400), as Windows 11 has it."
   (if (or (w-control-of hwnd) (lookup-w-window hwnd))
-      (progn (w-send-any hwnd #xC 0 text wide?) 1)
+      (progn (w-send-text hwnd #xC 0 text wide?) 1)
       (w-fail 1400 1)))
 
 (define-win32-both w-get-window-text ("user32.dll" (:callback "GetWindowTextA") (:callback "GetWindowTextW")) (hwnd buffer (size :int))
   "Copy a window's title or a control's text, asked of it by WM_GETTEXT; the characters copied."
-  (if (or (<= size 0) (= buffer 0)) 0 (w-send-any hwnd #xD size buffer wide?)))
+  (if (or (<= size 0) (= buffer 0)) 0 (w-send-text hwnd #xD size buffer wide?)))
 
 (define-win32-both w-get-window-text-length ("user32.dll" (:callback "GetWindowTextLengthA") (:callback "GetWindowTextLengthW")) (hwnd)
   "The length of a window's title or a control's text, asked of it by WM_GETTEXTLENGTH."
-  (w-send-any hwnd #xE 0 0 wide?))
+  (w-send-text hwnd #xE 0 0 wide?))
 
 (define-win32 w-enable-window ("user32.dll" "EnableWindow") (hwnd (enable :int))
   "Enable or disable a control or a window (a disabled window takes no input and its caption is gray); whether
@@ -530,6 +587,7 @@ window the filters let through.  Input and timers come only to an unfiltered Pee
   (or (call-with-mutex
        (w-gui/lock gui)
        (lambda ()
+         (w-look gui)
          (let ((m (find-if (lambda (m) (w-message-matches? m hwnd first last)) (w-gui/posted gui))))
            (cond (m (when remove? (setf (w-gui/posted gui) (remove m (w-gui/posted gui) :count 1 :test #'eq))) m)
                  ((w-gui/quit gui)
@@ -553,7 +611,8 @@ range of messages, W-FILTERED-MESSAGE's."
                      (case (second m)
                        (#x12 (setf (w-gui/quit gui) (third m)))
                        (#xF)
-                       (t (call-with-mutex (w-gui/lock gui) (lambda () (push m (w-gui/posted gui)))))))
+                       (t (call-with-mutex (w-gui/lock gui)
+                            (lambda () (push m (w-gui/posted gui)) (push m (w-gui/seen gui)))))))
                    m)
                  (w-filtered-message gui hwnd first last remove?))))
       (cond (m (w-write-message gui msg m wide?) 1)

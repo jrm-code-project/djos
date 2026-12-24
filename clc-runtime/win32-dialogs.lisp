@@ -24,17 +24,18 @@
 ;;; ---- state
 
 (defstruct (w-control (:conc-name w-control/) (:predicate w-control?)
-                      (:constructor make-w-control (handle dialog id kind style x y width height text))
+                      (:constructor make-w-control (handle dialog id kind style x y width height text &optional (name text)))
                       (:copier nil))
   "A control of a dialog: its handle and ID, KIND (:BUTTON :DEFAULT-BUTTON :CHECKBOX :RADIO :GROUP :STATIC
 :EDIT :LIST :COMBO :PROGRESS :TRACKBAR :UPDOWN :OTHER), window style, rectangle in the dialog's client pixels
 (an up-down control moves beside its buddy), text, check state and limit; a list or combo box's ITEMS, (text .
 data) each, SELECTION (-1: none), first row in sight TOP and, for a combo box, whether it is DROPPED down; the
 range LOW to HIGH, POSITION and STEP of a progress bar, trackbar or up-down control; an up-down's BUDDY.  A control
-is a window (D156): VISIBLE or not, and its PROCEDURE is its class's (NIL) or a subclass's in ring 3."
-  (handle nil :read-only t) dialog (id nil :read-only t) (kind nil :read-only t) ; DIALOG: SetParent may move it (D158)
+is a window (D156): VISIBLE or not, and its PROCEDURE is its class's (NIL) or a subclass's in ring 3.  An edit's NAME
+is what other programs' GetWindowText and SetWindowText see, apart from its text, as on Windows."
+  (handle nil :read-only t) dialog (id nil) (kind nil :read-only t) ; DIALOG: SetParent may move it (D158)
   (style nil :read-only t) x y width height
-  (text "")
+  (text "") (name "")
   (check 0)
   (enabled t)
   (read-only nil)
@@ -515,7 +516,8 @@ program's other windows get their paints and timers, not their input."
             (t (let ((m (w-next-message gui)))
                  (cond ((null m) (unless (w-serve-requests gui) (w-unlocked (lambda () (sleep 1/100)))))
                        ;; WM_QUIT ends the dialog and is posted again for the loop outside, as Windows' modal loops do
-                       ((= (second m) #x12) (setf (w-gui/quit gui) (third m) (w-dialog/ended dialog) t (w-dialog/result dialog) 0))
+                       ((= (second m) #x12) (w-post-quit gui (third m))
+                        (setf (w-dialog/ended dialog) t (w-dialog/result dialog) 0))
                        (t (destructuring-bind (hwnd message wparam lparam) m
                             (let* ((window (lookup-w-window hwnd)) (control (w-control-of hwnd))
                                    (target (or control window))

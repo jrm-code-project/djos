@@ -366,7 +366,8 @@ back, a handle or DJOS's own, takes what it did."
                (-4 (multiple-value-bind (address procedure-wide?) (w-procedure-of value wide?)
                      (setf (w-control/procedure control) (if (w-class-procedure-address? address) nil address)
                            (w-control/procedure-wide control) procedure-wide?)))
-               ((-12 -16 -8))
+               (-12 (setf (w-control/id control) value))
+               ((-16 -8))
                (t (setf (w-control/longs control) (store (w-control/longs control))))))
             (window
              (case index

@@ -18,6 +18,7 @@
   (posted '())                          ; posted messages, oldest first: (hwnd message wparam lparam)
   (input '())                           ; input messages, oldest first
   (quit nil)                            ; PostQuitMessage's code, once called
+  (seen '())                            ; what was queued when the program last looked (W-QUEUED's items)
   (timers '())                          ; (hwnd id milliseconds procedure due)
   (capture 0)
   (buttons 0)                           ; the MK_ bits of the buttons down
@@ -1226,9 +1227,14 @@ index."
                   (list (list window id ms (%w-arg 3) (+ (get-internal-real-time) (floor (* ms internal-time-units-per-second) 1000))))))
     id))
 
+(defun w-post-quit (gui code)
+  "Have GUI's message pump deliver WM_QUIT with CODE, a new message even if one before was looked at."
+  (call-with-mutex (w-gui/lock gui)
+    (lambda () (setf (w-gui/quit gui) code (w-gui/seen gui) (remove :quit (w-gui/seen gui))))))
+
 (defun w-post-quit-message ()
   "Record the exit code for the program's message pump to deliver with WM_QUIT."
-  (setf (w-gui/quit (current-w-gui)) (w-int 0)) 0)
+  (w-post-quit (current-w-gui) (w-int 0)) 0)
 
 (defun w-wsprintf ()
   "Format variadic arguments with wide %s strings, write a terminated wide result and return its
@@ -1295,6 +1301,49 @@ only where it shows inside its parent's client area."
                                   (and (<= x1 x) (< x x2) (<= y1 y) (< y y2))))))
            *w-windows*))
 
+(defun w-queued (gui)
+  "What waits for GUI's program, as (QS_ bits . item) each: requests of other programs, input, posted messages,
+WM_QUIT, windows to paint and timers due.  An item is EQL to itself as long as it is the same one: a window's is its
+region, which W-INVALIDATE makes anew, and a timer's the time it was due.  Call it holding GUI's lock."
+  (let ((now (get-internal-real-time)))
+    (append (mapcar (lambda (request) (cons #x40 request)) (w-gui/requests gui))                 ; QS_SENDMESSAGE
+            (mapcar (lambda (event)                                      ; QS_KEY, QS_MOUSEMOVE, QS_MOUSEBUTTON
+                      (cons (cond ((not (eq (first event) :mouse)) 1) ((= (fourth event) #x200) 2) (t 4)) event))
+                    (w-gui/input gui))
+            ;; QS_POSTMESSAGE and QS_ALLPOSTMESSAGE; input PeekMessage left here is still input too
+            (mapcar (lambda (m)
+                      (let ((message (second m)))
+                        (cons (logior #x108 (cond ((<= #x100 message #x109) 1) ((= message #x200) 2)
+                                                  ((<= #x201 message #x20E) 4) ((= message #x113) #x10) (t 0)))
+                              m)))
+                    (w-gui/posted gui))
+            (and (w-gui/quit gui) (list (cons #x108 :quit)))
+            (loop for w in *w-windows*                                   ; QS_PAINT
+                  when (and (eq (w-window/gui w) gui) (w-window/invalid w) (w-shown? w))
+                    collect (cons #x20 (w-window/invalid w)))
+            (loop for timer in (w-gui/timers gui)                        ; QS_TIMER
+                  when (>= now (fifth timer)) collect (cons #x10 (fifth timer))))))
+
+(defun w-look (gui &optional (mask -1))
+  "The program looks at its queue: what waits there now, of the kinds in MASK, is no longer new to
+MsgWaitForMultipleObjects and GetQueueStatus.  Another program's request stays new until it is served.  Call it
+holding GUI's lock, before taking a message, so that one that comes later is new."
+  (setf (w-gui/seen gui)
+        (loop for (bits . item) in (w-queued gui)
+              when (and (/= bits #x40) (or (logtest bits mask) (member item (w-gui/seen gui)))) collect item)))
+
+(defun w-queue-bits (gui &optional look)
+  "The QS_ bits of everything that waits for GUI's program, and of what is new since it last looked.  With LOOK, a mask,
+it looks at those kinds now (W-LOOK), in one step, so that no message in between is missed."
+  (call-with-mutex (w-gui/lock gui)
+    (lambda ()
+      (let ((all 0) (new 0))
+        (loop for (bits . item) in (w-queued gui)
+              do (setq all (logior all bits))
+                 (unless (member item (w-gui/seen gui)) (setq new (logior new bits))))
+        (when look (w-look gui look))
+        (values all new)))))
+
 (defun w-next-message (gui)
   "Select the next input, posted, quit, paint or timer message in that order. Mark GUI idle if none
 is ready.  An animated cursor (D162) shows its next frame meanwhile.  WM_QUIT comes once, as on Windows: a program
@@ -1303,6 +1352,7 @@ is ready.  An animated cursor (D162) shows its next frame meanwhile.  WM_QUIT co
   (call-with-mutex
    (w-gui/lock gui)
    (lambda ()
+     (w-look gui)
      (let ((m
      (or (loop while (w-gui/input gui)
                do (let ((input (w-gui/input gui)))

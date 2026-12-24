@@ -1604,6 +1604,231 @@ cliptext.c: CF_TEXT and CF_OEMTEXT are UTF-8."
     (is (search "ANSI (233 116 233) (3 12 30 0 10)" output) "~A" (subseq output (or (search "ANSI (" output) (max 0 (- (length output) 300)))))
     (is (not (search "DJOS lacks" output)) "~A" output)))
 
+(defparameter *win32-msgwait-output*
+  '("objects"
+    "nothing 258"
+    "no handles 258"
+    "second 1"
+    "first 0"
+    "taken 258"
+    "posted"
+    "other mask 258"
+    "posted 2"
+    "still there 2"
+    "looked at 258"
+    "available 2"
+    "new one 2"
+    "both 2"
+    "drained 0"
+    "looking"
+    "one of two 258"
+    "filtered 0"
+    "after filtered 258"
+    "  paint"
+    "invalid 0"
+    "paint message 1 1"
+    "  paint"
+    "painted 258"
+    "invalid again 0"
+    "  paint"
+    "status"
+    "empty queue now 0 new 0"
+    "posted queue now 8 new 8"
+    "again queue now 8 new 0"
+    "after status 258"
+    "masked queue now 0 new 0"
+    "drained queue now 0 new 0"
+    "timer 0"
+    "quit 0"
+    "quit message 1 1"
+    "all"
+    "no message 258"
+    "all 0"
+    "first taken 258"
+    "threads"
+    "message 2 1 7"
+    "event 0"
+    "  sent 9"
+    "sender 0 0"
+    "extended"
+    "not alertable 258 0"
+    "alertable 192 1"
+    "wait all 258"
+    "bad handle ffffffff 6"
+    "too many ffffffff 87"
+    "wait message"
+    "waited 1 1 8"
+    "time 258 1"
+    "MSGWAIT-END")
+  "What clc-tests/win32/msgwait.c printed on Windows 11.")
+
+(defparameter *win32-othertext-output*
+  '("found 1 1"
+    "window"
+    "get 5: 0066 0069 0072 0073 0074"
+    "length 5"
+    "  window gettext"
+    "sent get 5: 0066 0069 0072 0073 0074"
+    "  window gettext"
+    "sent get A 5 66 69 72 73 74"
+    "  window gettext"
+    "short 2: 0066 0069"
+    "  window gettextlength"
+    "sent length 5"
+    "set 1"
+    "get 2: 00e9 4e2d"
+    "length 2"
+    "  window gettext"
+    "sent get 2: 00e9 4e2d"
+    "  window gettext"
+    "sent get A 5 c3 a9 e4 b8 ad"
+    "  window gettext"
+    "short 2: 00e9 4e2d"
+    "  window gettextlength"
+    "sent length 2"
+    "  window settext"
+    "sent set 1"
+    "get 6: 0073 0065 0063 006f 006e 0064"
+    "length 6"
+    "  window gettext"
+    "sent get 6: 0073 0065 0063 006f 006e 0064"
+    "  window gettext"
+    "sent get A 6 73 65 63 6f 6e 64"
+    "  window gettext"
+    "short 2: 0073 0065"
+    "  window gettextlength"
+    "sent length 6"
+    "  window settext"
+    "sent set A 1"
+    "get 5: 0074 0068 0069 0072 0064"
+    "length 5"
+    "  window gettext"
+    "sent get 5: 0074 0068 0069 0072 0064"
+    "  window gettext"
+    "sent get A 5 74 68 69 72 64"
+    "  window gettext"
+    "short 2: 0074 0068"
+    "  window gettextlength"
+    "sent length 5"
+    "invented"
+    "get 5: 0074 0068 0069 0072 0064"
+    "length 5"
+    "  window gettext"
+    "sent get 8: 0069 006e 0076 0065 006e 0074 0065 0064"
+    "  window gettext"
+    "sent get A 8 69 6e 76 65 6e 74 65 64"
+    "  window gettext"
+    "short 2: 0074 0068"
+    "  window gettextlength"
+    "sent length 5"
+    "edit"
+    "get 5: 0074 0079 0070 0065 0064"
+    "length 5"
+    "  edit gettext"
+    "sent get 5: 0074 0079 0070 0065 0064"
+    "  edit gettext"
+    "sent get A 5 74 79 70 65 64"
+    "  edit gettext"
+    "short 2: 0074 0079"
+    "  edit gettextlength"
+    "sent length 5"
+    "set 1"
+    "get 7: 0063 0068 0061 006e 0067 0065 0064"
+    "length 7"
+    "  edit gettext"
+    "sent get 5: 0074 0079 0070 0065 0064"
+    "  edit gettext"
+    "sent get A 5 74 79 70 65 64"
+    "  edit gettext"
+    "short 2: 0074 0079"
+    "  edit gettextlength"
+    "sent length 5"
+    "  edit settext"
+    "  command 5 1024"
+    "  command 5 768"
+    "sent set 1"
+    "get 7: 0063 0068 0061 006e 0067 0065 0064"
+    "length 7"
+    "  edit gettext"
+    "sent get 5: 0061 0067 0061 0069 006e"
+    "  edit gettext"
+    "sent get A 5 61 67 61 69 6e"
+    "  edit gettext"
+    "short 2: 0061 0067"
+    "  edit gettextlength"
+    "sent length 5"
+    "item"
+    "item 7: 0063 0068 0061 006e 0067 0065 0064"
+    "set item 1"
+    "get 4: 0069 0074 0065 006d"
+    "length 4"
+    "  edit gettext"
+    "sent get 5: 0061 0067 0061 0069 006e"
+    "  edit gettext"
+    "sent get A 5 61 67 61 69 6e"
+    "  edit gettext"
+    "short 2: 0061 0067"
+    "  edit gettextlength"
+    "sent length 5"
+    "ended 0"
+    "id"
+    "id 5 5"
+    "changed 5 0"
+    "id 77 77"
+    "item 1 1"
+    "notify"
+    "  command 77 1024"
+    "  command 77 768"
+    "changed 77 id -3"
+    "item 1"
+    "changed -3 id 8"
+    "lines"
+    "replace"
+    "  command 6 1024"
+    "  command 6 768"
+    "nothing"
+    "OTHERTEXT-END")
+  "What clc-tests/win32/othertext.c printed on Windows 11.")
+
+(test win32-message-wait
+  "MsgWaitForMultipleObjects and its Ex form, GetQueueStatus and WaitMessage (msgwait.c): objects, posted messages,
+timers, WM_QUIT, WM_PAINT, messages already looked at, waits for all, queued functions, errors; every line is the one
+Windows 11 printed.  Then a key, a click and another program's SendMessage each end a wait for their kind.  othertext.c: WM_SETTEXT and WM_GETTEXT sent to
+another program's window and edit control reach their procedures, while SetWindowText and GetWindowText do not; a
+control's ID changes with SetWindowLongPtr: again Windows 11's lines."
+  (let ((output (remove #\Return
+                        (boot-split
+                         '((in-package "DJOS-CL-USER")
+                           (djos-system::load-warm-modules :verbose nil)
+                           (format t "~&MSGWAIT-START~%")
+                           (format t "~&MSGWAIT-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/msgwait.exe" :root "/w")))
+                           (let ((p (djos-system::run-program "/msgwait.exe" :root "/w" :arguments '("input") :wait nil)))
+                             ;; an idle program may still be about to empty its queue: its title says when it has
+                             (flet ((ready (title)
+                                      (loop repeat 1000 until (equal title (second (first (djos-system::win32-windows)))) do (sleep 1/50)
+                                            finally (format t "~&READY ~A ~S~%" title (second (first (djos-system::win32-windows)))))))
+                             (ready "key")
+                             (djos-system::win32-key 65)
+                             (ready "button")
+                             (let ((client (fourth (first (djos-system::win32-windows)))))
+                               (djos-system::win32-click (+ (first client) 10) (+ (second client) 10)))
+                             (ready "send"))
+                             (djos-system::run-program "/msgwait.exe" :root "/w" :arguments '("send"))
+                             (djos-system::process-wait p)
+                             (format t "~&INPUT-EXIT ~S ~S~%" (djos-system::process/exit-code p) (djos-system::win32-windows)))
+                           (format t "~&OTHERTEXT-START~%")
+                           (format t "~&OTHERTEXT-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/othertext.exe" :root "/w"))))
+                         :extra-files (win32-fixture-files '("msgwait" "othertext"))
+                         :memory 1024 :timeout 120))))
+    (is (search (format nil "~{~A~%~}" *win32-msgwait-output*) output) "msgwait.exe: ~A"
+        (subseq output (or (search "MSGWAIT-START" output) (max 0 (- (length output) 3000)))))
+    (is (search (format nil "~{~A~%~}" *win32-othertext-output*) output) "othertext.exe: ~A"
+        (subseq output (or (search "OTHERTEXT-START" output) (max 0 (- (length output) 3000)))))
+    (dolist (line '("MSGWAIT-EXIT (0" "key 1 1 100 65" "button 1 1 201" "other program 1" "  sent 5" "send 0"
+                    "INPUT-END" "INPUT-EXIT 0 NIL"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (or (search "MSGWAIT-EXIT" output) (max 0 (- (length output) 3000))))))
+    (is (not (search "DJOS lacks" output)) "~A" output)))
+
 (test win32-dialogs
   "D154: a Windows program whose user interface is modal (clc-tests/win32/dialog.cpp): a dialog from its resources
 with edit fields, a check box, radio buttons and push buttons, set up by its WM_INITDIALOG and read back by the

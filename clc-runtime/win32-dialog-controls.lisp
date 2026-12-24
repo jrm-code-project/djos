@@ -8,11 +8,17 @@
 
 ;;; ---- edit fields
 
+(defun w-edit-tell (dialog control)
+  "Tell DIALOG that the text of the edit field CONTROL changed, EN_UPDATE and EN_CHANGE, or a combo box's,
+CBN_EDITCHANGE."
+  (dolist (code (if (eq (w-control/kind control) :combo) '(5) '(#x400 #x300)))
+    (w-dialog-command dialog (w-control/id control) code control)))
+
 (defun w-edit-change (dialog control text)
-  "Set the edit field (or editable combo box) CONTROL's TEXT, draw it and tell DIALOG: EN_CHANGE, CBN_EDITCHANGE."
+  "Set the edit field (or editable combo box) CONTROL's TEXT, draw it and tell DIALOG (W-EDIT-TELL)."
   (setf (w-control/text control) text)
   (w-redraw-control control)
-  (w-dialog-command dialog (w-control/id control) (if (eq (w-control/kind control) :combo) 5 #x300) control))
+  (w-edit-tell dialog control))
 
 (defun w-edit-all? (control)
   "Whether the whole text of the edit field CONTROL is selected (EM_SETSEL from 0 to the end, D160), so that typing

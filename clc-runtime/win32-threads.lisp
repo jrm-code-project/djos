@@ -88,13 +88,19 @@ owner ended without releasing it; else NIL."
   (let ((times (loop for o in objects when (and (consp o) (eq (first o) :timer) (second o)) collect (second o))))
     (and times (max 0 (/ (- (reduce #'min times) (monotonic-ns)) 1000000)))))
 
-(defun w-wait-for (objects all milliseconds)
+(defun w-wait-for (objects all milliseconds &optional input?)
   "Wait until one of OBJECTS (every one with ALL) is signalled: W-ACQUIRE's value; 258 when MILLISECONDS (NIL: no
-limit) pass first, 192 when an APC ends the wait, or #xFFFFFFFF when it is interrupted."
+limit) pass first, 192 when an APC ends the wait, or #xFFFFFFFF when it is interrupted.  The function INPUT? is one
+more object, after the others, signalled when it returns true: it comes before them, and with ALL is waited for too."
   (let ((index nil) (deadline (and milliseconds (+ (monotonic-ns) (* milliseconds 1000000)))))
     (let next ()
       (let* ((left (and deadline (max 0 (/ (- deadline (monotonic-ns)) 1000000)))) (due (w-timers-due objects))
-             (how (apply #'w-wait-until (lambda () (setq index (w-acquire objects all)))
+             (how (apply #'w-wait-until
+                         (lambda ()
+                           (setq index (let ((input (and input? (funcall input?))))
+                                         (cond ((and input (not all)) (length objects))
+                                               ((and input? all (not input)) nil)
+                                               (t (w-acquire objects all))))))
                          (cond ((null due) left) ((null left) (max due 1/10)) (t (min left (max due 1/10)))) objects)))
         (case how
           (:done (dolist (o (if all objects (list (nth (logand index 127) objects))))
@@ -110,12 +116,15 @@ limit) pass first, 192 when an APC ends the wait, or #xFFFFFFFF when it is inter
   "Wait for HANDLE's object, LIMIT milliseconds at most: WaitForSingleObject's value."
   (let ((object (w-handle-object handle)))
     (if object (w-wait-for (list object) nil (w-milliseconds limit)) (w-fail 6 #xFFFFFFFF))))
-(defun w-wait-multiple (count handles all limit)
-  "Wait for one, or if ALL is not zero for all, of the COUNT handles at HANDLES: WaitForMultipleObjects' value."
-  (let ((objects (loop for k below count collect (w-handle-object (w-u64 (+ handles (* 8 k)))))))
-    (cond ((not (<= 1 count 64)) (w-fail 87 #xFFFFFFFF))
-          ((member nil objects) (w-fail 6 #xFFFFFFFF))
-          (t (w-wait-for objects (/= all 0) (w-milliseconds limit))))))
+(defun w-wait-multiple (count handles all limit &optional input?)
+  "Wait for one, or if ALL is not zero for all, of the COUNT handles at HANDLES: WaitForMultipleObjects' value.  With
+INPUT? (see W-WAIT-FOR) there may be none, and at most 63."
+  (if (not (if input? (<= count 63) (<= 1 count 64)))
+      (w-fail 87 #xFFFFFFFF)
+      (let ((objects (loop for k below count collect (w-handle-object (w-u64 (+ handles (* 8 k)))))))
+        (if (member nil objects)
+            (w-fail 6 #xFFFFFFFF)
+            (w-wait-for objects (/= all 0) (w-milliseconds limit) input?)))))
 
 (define-win32 w-wait-for-single-object ("kernel32.dll" "WaitForSingleObject") (handle (limit :uint))
   "Wait for a process or a thread to end, an event, a mutex, a semaphore or a timer." (w-wait-single handle limit))
@@ -143,6 +152,35 @@ call goes to the thread's Lisp thread first (D152)."
   "Wait for an object, or for a queued function." (w-alertably (/= alertable 0) (lambda () (w-wait-single handle limit))))
 (define-win32 w-wait-for-multiple-objects-ex ("kernel32.dll" "WaitForMultipleObjectsEx") ((count :uint) handles (all :int) (limit :uint) (alertable :int))
   "Wait for several objects, or for a queued function." (w-alertably (/= alertable 0) (lambda () (w-wait-multiple count handles all limit))))
+
+(defun w-message-wait (count handles limit mask flags)
+  "MsgWaitForMultipleObjectsEx: wait for the COUNT handles at HANDLES or a message of the kinds in MASK (QS_ bits) that
+came since the program last looked at its queue; COUNT for a message.  FLAGS: 1 waits for all and a message, 2 for
+queued functions too, 4 counts messages already looked at.  The queue is the program's, whichever thread waits."
+  (let ((gui (current-w-gui)))
+    (w-alertably (logtest flags 2)
+                 (lambda ()
+                   (w-wait-multiple count handles (logand flags 1) limit
+                                    (lambda ()
+                                      (w-animate-cursor gui)
+                                      (multiple-value-bind (all new) (w-queue-bits gui)
+                                        (logtest mask (if (logtest flags 4) all new)))))))))
+
+(define-win32 w-message-wait-for-multiple-objects ("user32.dll" "MsgWaitForMultipleObjects")
+    ((count :uint) handles (all :int) (limit :uint) (mask :uint))
+  "Wait for one of several objects or a new message; with ALL for every object and a message."
+  (w-message-wait count handles limit mask (if (= all 0) 0 1)))
+(define-win32 w-message-wait-for-multiple-objects-ex ("user32.dll" "MsgWaitForMultipleObjectsEx")
+    ((count :uint) handles (limit :uint) (mask :uint) (flags :uint))
+  "Wait for several objects, a message or a queued function (W-MESSAGE-WAIT)."
+  (w-message-wait count handles limit mask flags))
+(define-win32 w-wait-message ("user32.dll" "WaitMessage") () "Wait for a new message of any kind."
+  (if (= (w-message-wait 0 0 #xFFFFFFFF #x5FF 0) 0) 1 0))
+(define-win32 w-get-queue-status ("user32.dll" "GetQueueStatus") ((mask :uint))
+  "The kinds of messages in the queue (high word) and of those new since the last look (low word), which this is."
+  (multiple-value-bind (all new) (w-queue-bits (current-w-gui) mask)
+    (logior (ash (logand all mask #xFFFF) 16) (logand new mask #xFFFF))))
+
 (define-win32 w-sleep-ex ("kernel32.dll" "SleepEx") ((limit :uint) (alertable :int)) "Sleep, until a queued function comes."
   (w-alertably (/= alertable 0) (lambda () (if (eq (w-wait-until (lambda () nil) (w-milliseconds limit)) :apc) 192 0))))
 (define-win32 w-queue-user-apc ("kernel32.dll" "QueueUserAPC") (function handle value) "Queue a function to a thread."
