@@ -5,6 +5,22 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The gaps the entries below left in narrow window text (2026-12-24).
+  - A control has a narrow and a wide class procedure (`DjosWindowProcA`, `DjosWindowProcW`), and one that
+    `SetWindowLongPtrA` or W replaced gets the text that function says. `w-call-procedure` converts a message's text
+    between a sender and a procedure that differ, there and back: WM_SETTEXT, WM_GETTEXT and its length, EM_REPLACESEL,
+    the LB_ and CB_ string messages, WM_CHAR. The controls of a dialog that an A function made are narrow.
+  - `GetClassLongPtrA` gives a handle for a class whose procedure takes wide text, and W for a narrow one.
+  - Narrow text of USER32 and GDI32 is UTF-8, the code page DJOS reports, and lengths are in bytes; text that is no
+    UTF-8 is read a character a byte. WM_CHAR stays one byte with `?` for others, as Windows has it in UTF-8 too.
+  - The clicks of `win32-callbacks` come from QEMU's PS/2 mouse (`boot-with-mouse`, shared with `ps2-mouse-winemine`).
+  - `win32-callbacks` also runs `codepage.c`, with UTF-8 in its manifest, whose every line is the one Windows 11
+    printed. Two things of Windows' are not copied: it cuts wide text for a narrow procedure to as many bytes as there
+    were characters, and WM_GETTEXT answers more bytes than it copied. GDI is not compared, since on Windows it ignores
+    the manifest.
+  - Not done: `SetWindowText`, `GetWindowText` and WM_SETTEXT to a program's own window do not go through its
+    procedure (the text itself is right), and CF_TEXT on the clipboard is still a byte a character.
+  - The full suite with CLC-SELFHOST passed, 4,201 checks.
 - `PeekMessageA`, `UnregisterClassA`, `IsWindowUnicode`, and `SetWindowLongPtrA` and W deciding which text a window's
   procedure takes (2026-12-24). When a procedure and the function asked for it differ, `GetWindowLongPtr` and
   `SetWindowLongPtr` give a handle instead of the address, as Windows does; `CallWindowProc` calls through it with

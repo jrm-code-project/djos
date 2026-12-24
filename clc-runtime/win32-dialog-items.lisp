@@ -9,14 +9,6 @@
 
 ;;; ---- the dialog item functions
 
-(defun w-control-text-out (text buffer size wide?)
-  "Copy TEXT to BUFFER of SIZE characters, NUL included, wide or narrow; the characters copied."
-  (if (or (<= size 0) (= buffer 0))
-      0
-      (let ((s (subseq text 0 (min (length text) (1- size)))))
-        (if wide? (w-put-wstring buffer s) (w-put-cstring buffer (map '(vector (unsigned-byte 8)) (lambda (c) (min 255 (char-code c))) s)))
-        (length s))))
-
 (defparameter +w-combo-messages+
   '((#x143 . #x180) (#x144 . #x182) (#x146 . #x18B) (#x147 . #x188) (#x148 . #x189) (#x149 . #x18A)
     (#x14A . #x181) (#x14B . #x184) (#x14C . #x18F) (#x14D . #x18C) (#x14E . #x186) (#x150 . #x199)
@@ -28,7 +20,7 @@
 or NIL when it is not one of these."
   (let ((items (w-control/items control)) (index (w-s32 wparam)))
     (flet ((valid? (k) (< -1 k (length items)))
-           (string-in () (or (if wide? (w-wstring lparam) (w-string lparam)) "")))
+           (string-in () (or (w-window-text lparam wide?) "")))
       (case message
         (#x180 (let ((text (string-in)))                                           ; LB_ADDSTRING
                  (w-insert-item control (if (w-style? control (if (eq (w-control/kind control) :combo) #x100 2))
@@ -48,9 +40,9 @@ or NIL when it is not one of these."
                    -1))
         (#x188 (w-control/selection control))                                      ; LB_GETCURSEL
         (#x189 (if (valid? index)                                                  ; LB_GETTEXT
-                   (let ((text (car (aref items index)))) (w-control-text-out text lparam (1+ (length text)) wide?))
+                   (w-control-text-out (car (aref items index)) lparam nil wide?)
                    -1))
-        (#x18A (if (valid? index) (length (car (aref items index))) -1))           ; LB_GETTEXTLEN
+        (#x18A (if (valid? index) (w-text-length (car (aref items index)) wide?) -1))           ; LB_GETTEXTLEN
         (#x18B (length items))                                                     ; LB_GETCOUNT
         (#x18C (let ((k (w-find-item control index (string-in) nil)))             ; LB_SELECTSTRING
                  (when (>= k 0) (w-select-item dialog control k nil))
@@ -132,7 +124,7 @@ not one of theirs."
   (case message
     (#xBA (w-edit-line-count control))                                           ; EM_GETLINECOUNT
     (#xC2 (setf (w-control/text control)                                         ; EM_REPLACESEL: at the end, the caret's place
-                (concatenate 'string (w-control/text control) (or (if wide? (w-wstring lparam) (w-string lparam)) "")))
+                (concatenate 'string (w-control/text control) (or (w-window-text lparam wide?) "")))
      (w-redraw-control control)
      0)
     (#xB0 (let ((n (length (w-control/text control))))                           ; EM_GETSEL
@@ -163,10 +155,10 @@ enabling; its result."
           ((:progress :trackbar :updown) (w-range-message dialog control message wparam lparam))
           (:edit (w-edit-message control message wparam lparam wide?)))
         (case message
-          (#xC (setf (w-control/text control) (or (if wide? (w-wstring lparam) (w-string lparam)) ""))   ; WM_SETTEXT
+          (#xC (setf (w-control/text control) (or (w-window-text lparam wide?) ""))   ; WM_SETTEXT
            (w-redraw-control control) 1)
           (#xD (w-control-text-out (w-control/text control) lparam wparam wide?))                          ; WM_GETTEXT
-          (#xE (length (w-control/text control)))                                                           ; WM_GETTEXTLENGTH
+          (#xE (w-text-length (w-control/text control) wide?))                                                           ; WM_GETTEXTLENGTH
           (#xF0 (w-control/check control))                                                                  ; BM_GETCHECK
           (#xF1 (setf (w-control/check control) (ldb (byte 2 0) wparam)) (w-redraw-control control) 0)    ; BM_SETCHECK
           (#xF5 (w-control-click dialog control) 0)                                                         ; BM_CLICK
@@ -252,9 +244,9 @@ enabling; its result."
     (cond (control (w-send-control control message wparam lparam wide?))
           ((and window (member message '(#xC #xD #xE)))
            (case message
-             (#xC (setf (w-window/title window) (or (if wide? (w-wstring lparam) (w-string lparam)) "")) (w-recompose) 1)
+             (#xC (setf (w-window/title window) (or (w-window-text lparam wide?) "")) (w-recompose) 1)
              (#xD (w-control-text-out (w-window/title window) lparam wparam wide?))
-             (t (length (w-window/title window)))))
+             (t (w-text-length (w-window/title window) wide?))))
           (window (w-send-across window message wparam lparam))                ; D164: another program's too
           (t 0))))
 
@@ -289,7 +281,7 @@ thread, as PostThreadMessage does."
 (define-win32-both w-get-window-text-length ("user32.dll" ("GetWindowTextLengthA") ("GetWindowTextLengthW")) (hwnd)
   "The length of a window's title or a control's text."
   (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
-    (length (cond (control (w-control/text control)) (window (w-window/title window)) (t "")))))
+    (w-text-length (cond (control (w-control/text control)) (window (w-window/title window)) (t "")) wide?)))
 
 (define-win32 w-enable-window ("user32.dll" "EnableWindow") (hwnd (enable :int))
   "Enable or disable a control or a window (a disabled window takes no input and its caption is gray); whether

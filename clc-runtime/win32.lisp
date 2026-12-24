@@ -533,6 +533,59 @@ terminator."
   (let ((v (make-array (length string) :element-type '(unsigned-byte 8))))
     (dotimes (i (length string) v) (setf (aref v i) (logand (char-code (char string i)) 255)))))
 
+(defun w-units-octets (string)
+  "STRING, whose characters are UTF-16 units (or code points), in UTF-8."
+  (let ((out (octet-buffer '#())) (n (length string)) (i 0))
+    (flet ((put (b) (vector-push-extend b out)))
+      (do () ((>= i n))
+        (let ((c (char-code (char string i))))
+          (incf i)
+          (when (and (<= #xD800 c #xDBFF) (< i n) (<= #xDC00 (char-code (char string i)) #xDFFF))
+            (setq c (+ #x10000 (ash (- c #xD800) 10) (- (char-code (char string i)) #xDC00)))
+            (incf i))
+          (cond ((< c #x80) (put c))
+                ((< c #x800) (put (logior #xC0 (ash c -6))) (put (logior #x80 (logand c 63))))
+                ((< c #x10000) (put (logior #xE0 (ash c -12))) (put (logior #x80 (logand (ash c -6) 63)))
+                 (put (logior #x80 (logand c 63))))
+                (t (put (logior #xF0 (ash c -18))) (put (logior #x80 (logand (ash c -12) 63)))
+                   (put (logior #x80 (logand (ash c -6) 63))) (put (logior #x80 (logand c 63))))))))
+    (octet-subseq out 0 (length out))))
+
+(defun w-octets-units (octets)
+  "The UTF-8 OCTETS as a string of UTF-16 units; a byte that is no UTF-8 is U+FFFD."
+  (let ((n (length octets)) (i 0))
+    (with-output-to-string (out)
+      (do () ((>= i n))
+        (let* ((b (aref octets i))
+               (more (cond ((< b #x80) 0) ((<= #xC2 b #xDF) 1) ((<= #xE0 b #xEF) 2) ((<= #xF0 b #xF4) 3) (t -1)))
+               (end (+ i more 1)))
+          (cond ((= more 0) (write-char (code-char b) out) (incf i))
+                ((or (< more 0) (> end n)
+                     (do ((k (1+ i) (1+ k))) ((= k end) nil) (unless (= (logand (aref octets k) #xC0) #x80) (return t))))
+                 (write-char (code-char #xFFFD) out) (incf i))
+                (t (let ((c (logand b (ash #x3F (- more)))))
+                     (do ((k (1+ i) (1+ k))) ((= k end)) (setq c (logior (ash c 6) (logand (aref octets k) 63))))
+                     (cond ((< c #x10000) (write-char (code-char c) out))
+                           (t (write-char (code-char (+ #xD800 (ash (- c #x10000) -10))) out)
+                              (write-char (code-char (+ #xDC00 (logand (- c #x10000) #x3FF))) out)))
+                     (setq i end)))))))))
+
+(defun w-narrow-text (octets)
+  "The narrow window text OCTETS as a string of UTF-16 units: UTF-8, DJOS's code page, or a character a byte when they
+are no UTF-8 (a program written for another code page)."
+  (if (every (lambda (b) (< b #x80)) octets)
+      (map 'string #'code-char octets)
+      (let ((units (w-octets-units octets)))
+        (if (equalp (w-units-octets units) octets) units (map 'string #'code-char octets)))))
+
+(defun w-utf-8-string (address)
+  "The NUL-terminated narrow window text at ADDRESS (W-NARROW-TEXT), or NIL for a null pointer."
+  (if (eql address 0) nil (w-narrow-text (w-cbytes address))))
+
+(defun w-window-text (address wide?)
+  "The NUL-terminated text of a window function at ADDRESS, UTF-16 when WIDE?, else narrow; NIL for a null pointer."
+  (if wide? (w-wstring address) (w-utf-8-string address)))
+
 (defun w-put-cstring (address octets)
   "Writes OCTETS and a NUL at ADDRESS."
   (let ((v (make-array (1+ (length octets)) :element-type '(unsigned-byte 8) :initial-element 0)))

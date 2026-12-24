@@ -177,7 +177,7 @@ text are an <a href=\"URL\" id=\"ID\">'s (\"\" for one missing)."
   "The NUL-terminated text at ADDRESS, UTF-16 when WIDE?; \"\" for 0 or LPSTR_TEXTCALLBACK."
   (if (or (= address 0) (= (ldb (byte 64 0) address) #xFFFFFFFFFFFFFFFF))
       ""
-      (or (if wide? (w-wstring address) (w-string address)) "")))
+      (or (w-window-text address wide?) "")))
 
 (defun w-notify-send (target id block)
   "Send WM_NOTIFY with ID and the NMHDR at BLOCK to TARGET, a control (its procedure) or a window; the answer, a
@@ -410,8 +410,7 @@ answer's CDRF_ bits and the text and background colors it left."
   "Send CONTROL's parent the label notification CODE for ITEM (a list view's index, a tree view's W-TVITEM): an
 NMLVDISPINFO or NMTVDISPINFO with TEXT (NIL: pszText NULL); the answer."
   (let* ((wide? (w-control/wide control)) (tree? (eq (w-control/kind control) :treeview))
-         (buffer (if text (w-allocate (* 2 (1+ (length text))) t) 0)))
-    (unless (zerop buffer) (w-control-text-out text buffer (1+ (length text)) wide?))
+         (buffer (if text (w-new-window-text text wide?) 0)))
     (unwind-protect
          (w-control-notify control code (if tree? 80 112)
                            (lambda (block)

@@ -292,11 +292,11 @@ W-CONTROL-MESSAGE serves; its result."
         (t (w-control-message control message wparam lparam wide?))))))
 
 (defun w-send-control (control message wparam lparam &optional (wide? t))
-  "Send MESSAGE to CONTROL's procedure: a subclass's in ring 3 (from the program's Lisp thread, as W-SEND), else its
-class's; the result."
+  "Send MESSAGE, its text wide or narrow, to CONTROL's procedure: a subclass's in ring 3 (from the program's Lisp
+thread, as W-SEND), which gets the text it takes, else its class's; the result."
   (let ((procedure (w-control/procedure control)))
     (if procedure
-        (values (%w-call-back procedure (w-control/handle control) message wparam lparam))
+        (w-call-procedure procedure (w-control/procedure-wide control) (w-control/handle control) message wparam lparam wide?)
         (w-control-default control message wparam lparam wide?))))
 
 (defun w-deliver (dialog target message wparam lparam)

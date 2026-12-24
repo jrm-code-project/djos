@@ -483,47 +483,51 @@ saves its settings in the registry.  The screendump shows the title and the same
                                      4294967296)))))
                 (has (format nil "SUM ~D" sum))))))))))
 
+(defparameter *guest-mouse-forms*
+  '((defvar *mouse-request* 0)
+    (defun wait-mouse (test)
+      ;; until TEST of the pointer's x, y and buttons holds, 3 s at most
+      (let ((end (+ (get-internal-real-time) (* 3 internal-time-units-per-second))))
+        (loop (when (multiple-value-call test (djos-system::mouse-position)) (return t))
+              (when (> (get-internal-real-time) end) (return nil))
+              (sleep 1/50))))
+    (defun mouse-to (x y)
+      ;; asks the host to move QEMU's mouse until the pointer is at X, Y
+      (dotimes (try 20 nil)
+        (multiple-value-bind (mx my) (djos-system::mouse-position)
+          (when (and (= mx x) (= my y)) (return t))
+          (format t "~&MOVE ~D ~D ~D~%" (incf *mouse-request*) (- x mx) (- y my))
+          (wait-mouse (lambda (ax ay &rest r) (declare (ignore r)) (not (and (= ax mx) (= ay my))))))))
+    (defun mouse-buttons (qemu-mask bits process)
+      ;; asks the host for QEMU's buttons QEMU-MASK (1 left, 2 right, 4 middle), seen as BITS (the same)
+      (format t "~&BUTTON ~D ~D~%" (incf *mouse-request*) qemu-mask)
+      (wait-mouse (lambda (x y b &rest r) (declare (ignore x y r)) (= b bits)))
+      (djos-system::win32-wait-idle process)))
+  "Guest forms that ask the host, through BOOT-WITH-MOUSE, to move QEMU's PS/2 mouse and press its buttons.")
+
 (defparameter *winemine-mouse-forms*
   (append
    (butlast *winemine-forms*)
-   '((defvar *winemine-request* 0)
-     (defun winemine-wait-mouse (test)
-       ;; until TEST of the pointer's x, y and buttons holds, 3 s at most
-       (let ((end (+ (get-internal-real-time) (* 3 internal-time-units-per-second))))
-         (loop (when (multiple-value-call test (djos-system::mouse-position)) (return t))
-               (when (> (get-internal-real-time) end) (return nil))
-               (sleep 1/50))))
-     (defun winemine-mouse-to (x y)
-       ;; asks the host to move QEMU's mouse until the pointer is at X, Y
-       (dotimes (try 20 nil)
-         (multiple-value-bind (mx my) (djos-system::mouse-position)
-           (when (and (= mx x) (= my y)) (return t))
-           (format t "~&MOVE ~D ~D ~D~%" (incf *winemine-request*) (- x mx) (- y my))
-           (winemine-wait-mouse (lambda (ax ay &rest r) (declare (ignore r)) (not (and (= ax mx) (= ay my))))))))
-     (defun winemine-buttons (qemu-mask bits process)
-       ;; asks the host for QEMU's buttons QEMU-MASK (1 left, 2 right, 4 middle), seen as BITS (the same)
-       (format t "~&BUTTON ~D ~D~%" (incf *winemine-request*) qemu-mask)
-       (winemine-wait-mouse (lambda (x y b &rest r) (declare (ignore x y r)) (= b bits)))
-       (djos-system::win32-wait-idle process))
-     (let ((p (handler-case (djos-system::run-windows-program "C:\\winemine.exe" :root "/w" :wait nil)
+   *guest-mouse-forms*
+   '((let ((p (handler-case (djos-system::run-windows-program "C:\\winemine.exe" :root "/w" :wait nil)
                 (error (c) (format t "~&WINEMINE-ERROR ~A~%" c) nil))))
        (when p
          (format t "~&IDLE ~S~%" (djos-system::win32-wait-idle p :timeout 60))
          (format t "~&MOUSE-START ~S~%" (multiple-value-list (djos-system::mouse-position)))
          (winemine-show "START" p)
          ;; a left click on cell (4,4)
-         (format t "~&AT ~S~%" (apply #'winemine-mouse-to (winemine-cell 4 4)))
-         (winemine-buttons 1 1 p)
-         (winemine-buttons 0 0 p)
+         (format t "~&AT ~S~%" (apply #'mouse-to (winemine-cell 4 4)))
+         (mouse-buttons 1 1 p)
+         (mouse-buttons 0 0 p)
          (winemine-show "CLICKED" p)
          ;; a right click on the first covered cell
          (let* ((board (winemine-board p))
                 (row (position-if (lambda (line) (find #\# line)) board))
                 (column (and row (position #\# (nth row board)))))
            (when row
-             (apply #'winemine-mouse-to (winemine-cell column row))
-             (winemine-buttons 2 2 p)
-             (winemine-buttons 0 0 p)
+             (apply #'mouse-to (winemine-cell column row))
+             (mouse-buttons 2 2 p)
+             (mouse-buttons 0 0 p)
              (format t "~&FLAGGED ~S~%" (char (nth row (winemine-board p)) column))))
          (multiple-value-bind (x y b packets) (djos-system::mouse-position)
            (declare (ignore b))
@@ -534,9 +538,9 @@ saves its settings in the registry.  The screendump shows the title and the same
          (sleep 2)
          ;; the close box, clicked
          (let ((window (first (djos-system::win32-windows))))
-           (winemine-mouse-to (- (third (fourth window)) 10) (+ (second (third window)) 3 8)))
-         (winemine-buttons 1 1 p)
-         (winemine-buttons 0 0 p)
+           (mouse-to (- (third (fourth window)) 10) (+ (second (third window)) 3 8)))
+         (mouse-buttons 1 1 p)
+         (mouse-buttons 0 0 p)
          (djos-system::process-wait p)
          (format t "~&EXIT ~S~%" (djos-system::process/exit-code p))
          (format t "~&WINDOWS-AFTER ~S~%" (djos-system::win32-windows))))))
@@ -553,38 +557,47 @@ with the host's QEMU monitor and report cursor state, board changes and window c
           when (and words (integerp (second words)) (> (second words) done))
             collect (cons (second words) (cons (first words) (cddr words))))))
 
+(defun boot-with-mouse (forms fixed-port poll &rest arguments)
+  "BOOT-SPLIT FORMS, which include *GUEST-MOUSE-FORMS*, with ARGUMENTS, doing the guest's MOVE and BUTTON requests with
+QEMU's mouse through its monitor at QEMU-PORT of FIXED-PORT.  POLL, a function of the monitor's stream and the serial
+output so far, or NIL, is called after them each time.  The serial output."
+  (require :sb-bsd-sockets)
+  (let ((port (djos-kernel::qemu-port fixed-port)) (monitor nil) (done 0))
+    (unwind-protect
+         (apply #'boot-split forms
+                :qemu-arguments (list "-monitor" (format nil "tcp:127.0.0.1:~D,server=on,wait=off" port))
+                :poll (lambda ()
+                        (unless monitor (ignore-errors (setq monitor (monitor-stream port))))
+                        (when monitor
+                          (let ((serial (or (ignore-errors (read-file-string *boot-serial*)) "")))
+                            (dolist (r (mouse-requests serial done))
+                              (destructuring-bind (n kind a &optional b) r
+                                (if (string= (symbol-name kind) "MOVE")
+                                    (format monitor "mouse_move ~D ~D~%" a b)
+                                    (format monitor "mouse_button ~D~%" a))
+                                (finish-output monitor)
+                                (setq done n)))
+                            (when poll (funcall poll monitor serial)))))
+                arguments)
+      (when monitor (ignore-errors (close monitor))))))
+
 (test ps2-mouse-winemine
   "D124: the PS/2 mouse plays Wine's Minesweeper.  QEMU's PS/2 mouse, moved and clicked through the
 monitor (mouse_move, mouse_button) as the guest asks, sends packets the driver (mouse.lisp) reads
 from the i8042's aux port; the pointer, drawn over the screen, goes where they say, and its button
 changes become winemine's messages: a left click opens a cell, a right click flags one, and a
 click on the close box ends the program.  The screendump shows the pointer."
-  (require :sb-bsd-sockets)
-  (let* ((port (djos-kernel::qemu-port 45973))
-         (ppm (merge-pathnames (format nil "djos-mouse-~D.ppm" port) (uiop:temporary-directory)))
-         (monitor nil) (done 0) (shot nil))
+  (let* ((ppm (merge-pathnames (format nil "djos-mouse-~D.ppm" (djos-kernel::qemu-port 45973)) (uiop:temporary-directory)))
+         (shot nil))
     (ignore-errors (delete-file ppm))
-    (let ((output (unwind-protect
-                       (boot-split *winemine-mouse-forms*
+    (let ((output (boot-with-mouse *winemine-mouse-forms* 45973
+                                   (lambda (monitor serial)
+                                     (when (and (not shot) (search "SHOT 1" serial))
+                                       (setq shot t)
+                                       (format monitor "screendump ~A~%" (substitute #\/ #\\ (namestring ppm)))
+                                       (finish-output monitor)))
                                    :extra-files (list (cons "/w/winemine.exe" (read-octets-file (winemine-file))))
-                                   :timeout 300
-                                   :qemu-arguments (list "-monitor" (format nil "tcp:127.0.0.1:~D,server=on,wait=off" port))
-                                   :poll (lambda ()
-                                           (unless monitor (ignore-errors (setq monitor (monitor-stream port))))
-                                           (when monitor
-                                             (let ((serial (or (ignore-errors (read-file-string *boot-serial*)) "")))
-                                               (dolist (r (mouse-requests serial done))
-                                                 (destructuring-bind (n kind a &optional b) r
-                                                   (if (string= (symbol-name kind) "MOVE")
-                                                       (format monitor "mouse_move ~D ~D~%" a b)
-                                                       (format monitor "mouse_button ~D~%" a))
-                                                   (finish-output monitor)
-                                                   (setq done n)))
-                                               (when (and (not shot) (search "SHOT 1" serial))
-                                                 (setq shot t)
-                                                 (format monitor "screendump ~A~%" (substitute #\/ #\\ (namestring ppm)))
-                                                 (finish-output monitor))))))
-                    (when monitor (ignore-errors (close monitor))))))
+                                   :timeout 300)))
       (with-input-from-string (in output)
         (loop for line = (read-line in nil) while line
               when (or (search "WINEMINE" line) (search "DJOS:" line) (search "|" line)
@@ -1188,8 +1201,14 @@ second time with 1411.  Closing the library gives back every frame."
     (is (not (search "GUI-ERROR" output)) "~A" output)))
 
 (defparameter *win32-callback-forms*
+  (append
   '((in-package "DJOS-CL-USER")
-    (djos-system::load-warm-modules :verbose nil)
+    (djos-system::load-warm-modules :verbose nil))
+  *guest-mouse-forms*
+  '((defun click-at (x y p)
+      ;; a click of the mouse itself, which then goes away from the place
+      (mouse-to x y) (mouse-buttons 1 1 p) (mouse-buttons 0 0 p)
+      (mouse-to (+ x 200) y))
     (defun client () (djos-system::w-client-rect (djos-system::lookup-w-window (first (first (djos-system::win32-windows))))))
     (defun color-at (x y)
       (destructuring-bind (x1 y1 x2 y2) (client)
@@ -1216,7 +1235,7 @@ second time with 1411.  Closing the library gives back every frame."
               (dolist (step '(1 2 3))
                 (destructuring-bind (x1 y1 x2 y2) (client)
                   (declare (ignore x2 y2))
-                  (djos-system::win32-click (+ x1 100) (+ y1 60)))
+                  (click-at (+ x1 100) (+ y1 60) p))
                 (djos-system::win32-wait-idle p)
                 (push (look name step) texts))
               ;; the text is there, another for the other state, and the same when the state comes back
@@ -1224,7 +1243,9 @@ second time with 1411.  Closing the library gives back every frame."
                 (format t "~&CB-~A TEXT ~S~%" name (list (and a t) (and b t) (equal a c) (equal b d) (equal a b))))
               ;; the close box
               (let ((window (first (djos-system::win32-windows))))
-                (djos-system::win32-click (- (third (fourth window)) 10) (+ (second (third window)) 3 8)))
+                (mouse-to (- (third (fourth window)) 10) (+ (second (third window)) 3 8))
+                (mouse-buttons 1 1 p) (mouse-buttons 0 0 p))
+              (format t "~&CB-~A PACKETS ~S~%" name (> (nth-value 3 (djos-system::mouse-position)) 0))
               (djos-system::process-wait p)
               (format t "~&CB-~A EXIT ~S ~S ~D~%" name (djos-system::process/exit-code p) (djos-system::win32-windows)
                       (- (djos-system::pool-frames-used) frames))))))
@@ -1232,9 +1253,15 @@ second time with 1411.  Closing the library gives back every frame."
     (format t "~&NARROW-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/narrow.exe" :root "/w")))
     (format t "~&SUBCLASS-START~%")
     (format t "~&SUBCLASS-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/subclass.exe" :root "/w")))
-    (format t "~&CB-END~%"))
-  "Guest forms for WIN32-CALLBACKS: click in the program's window three times and close it, for each build, then run
-narrow.exe and subclass.exe.")
+    (format t "~&CODEPAGE-START~%")
+    (format t "~&CODEPAGE-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/codepage.exe" :root "/w")))
+    ;; text of another code page is a character a byte; a character's advances are its bytes' together
+    (format t "~&ANSI ~S ~S~%" (map 'list #'char-code (djos-system::w-narrow-text (coerce '(233 116 233) '(vector (unsigned-byte 8)))))
+            (djos-system::w-unit-advances '(1 2 3 4 5 6 7 8 9 10)
+                                          (map 'string #'code-char '(#xE9 #x4E2D #xD83D #xDE00 33))))
+    (format t "~&CB-END~%")))
+  "Guest forms for WIN32-CALLBACKS: click in the program's window three times with the mouse and close it, for each
+build, then run narrow.exe, subclass.exe and codepage.exe.")
 
 (defparameter *win32-narrow-output*
   '("REGISTER 1 1"
@@ -1301,26 +1328,162 @@ narrow.exe and subclass.exe.")
     "SUBCLASS-END")
   "What clc-tests/win32/subclass.c printed on Windows 11.")
 
+(defparameter *win32-codepage-output*
+  '("ACP 65001"
+    "OwnA class A own W handle"
+    "OwnA window A address W handle"
+    "OwnW class A handle W own"
+    "OwnW window A handle W address"
+    "edit W class A address W address"
+    "edit W window A handle W address"
+    "edit A class A address W address"
+    "edit A window A address W handle"
+    "own A, unicode 0"
+    "WM_SETTEXT A 1"
+    "GetWindowTextW 5: 00e9 4e2d d83d de00 0021"
+    "GetWindowTextA 10: c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "WM_SETTEXT W 1"
+    "WM_GETTEXT A 5: 70 6c 61 69 6e"
+    "WM_GETTEXT W 5: 0070 006c 0061 0069 006e"
+    "LENGTH A 10 W 5"
+    "WM_GETTEXTLENGTH A 10 W 5"
+    "own W, unicode 1"
+    "WM_SETTEXT A 1"
+    "GetWindowTextW 5: 00e9 4e2d d83d de00 0021"
+    "GetWindowTextA 10: c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "WM_SETTEXT W 1"
+    "WM_GETTEXT A 10: c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "WM_GETTEXT W 5: 00e9 4e2d d83d de00 0021"
+    "LENGTH A 10 W 5"
+    "WM_GETTEXTLENGTH A 10 W 5"
+    "edit W, unicode 1"
+    "WM_SETTEXT A 1"
+    "GetWindowTextW 5: 00e9 4e2d d83d de00 0021"
+    "GetWindowTextA 10: c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "WM_SETTEXT W 1"
+    "WM_GETTEXT A 10: c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "WM_GETTEXT W 5: 00e9 4e2d d83d de00 0021"
+    "LENGTH A 10 W 5"
+    "WM_GETTEXTLENGTH A 10 W 5"
+    "edit A, unicode 0"
+    "WM_SETTEXT A 1"
+    "GetWindowTextW 5: 00e9 4e2d d83d de00 0021"
+    "GetWindowTextA 10: c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "WM_SETTEXT W 1"
+    "WM_GETTEXT A 5: 70 6c 61 69 6e"
+    "WM_GETTEXT W 5: 0070 006c 0061 0069 006e"
+    "LENGTH A 10 W 5"
+    "WM_GETTEXTLENGTH A 10 W 5"
+    "size 3 0: c3 a9"
+    "size 4 0: c3 a9"
+    "size 6 0: c3 a9 e4 b8 ad"
+    "size 7 0: c3 a9 e4 b8 ad"
+    "size 8 0: c3 a9 e4 b8 ad"
+    "size 11 0: c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "LB_ADDSTRING 0"
+    "LB_GETTEXTLEN A 10 W 5"
+    "LB_GETTEXT 10: c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "LB_FINDSTRINGEXACT 0"
+    "type own A"
+    "  own A char e9"
+    "  own A char 3f"
+    " by A"
+    "  own A char 78"
+    "  own A char c3"
+    "  own A char a9"
+    "type own W"
+    "  own W char e9"
+    "  own W char 4e2d"
+    " by A"
+    "  own W char 78"
+    "  own W char c3"
+    "  own W char a9"
+    "type edit W"
+    " by A"
+    "typed 5: 00e9 4e2d 0078 00c3 00a9"
+    "post own A"
+    " got 3f"
+    "  own A char 3f"
+    " got e9"
+    "  own A char e9"
+    "post own W"
+    " got 3f"
+    "  own W char 3f"
+    " got e9"
+    "  own W char e9"
+    "SUBCLASS edit by A, unicode 0"
+    "edit sub A class A address W address"
+    "edit sub A window A address W handle"
+    "edit sub A, unicode 0"
+    "  sub A settext 0: c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "WM_SETTEXT A 1"
+    "GetWindowTextW 5: 00e9 4e2d d83d de00 0021"
+    "GetWindowTextA 10: c3 a9 e4 b8 ad f0 9f 98 80 21"
+    "  sub A settext 0: 70 6c 61 69 6e"
+    "WM_SETTEXT W 1"
+    "WM_GETTEXT A 5: 70 6c 61 69 6e"
+    "WM_GETTEXT W 5: 0070 006c 0061 0069 006e"
+    "LENGTH A 10 W 5"
+    "WM_GETTEXTLENGTH A 10 W 5"
+    "type edit sub A"
+    "  sub A char e9"
+    "  sub A char 3f"
+    " by A"
+    "  sub A char 78"
+    "  sub A char c3"
+    "  sub A char a9"
+    "typed 5: 00e9 003f 0078 00c3 00a9"
+    "post edit sub A"
+    " got 3f"
+    "  sub A char 3f"
+    " got e9"
+    "  sub A char e9"
+    "RESTORED by A, unicode 1"
+    "RESTORED by W, unicode 1"
+    "CALLED narrow 5: 00e9 4e2d d83d de00 0021"
+    "CALLED wide 5: 00e9 4e2d d83d de00 0021"
+    "SUBCLASS edit by W, unicode 1"
+    "  sub W settext 0: 00e9 4e2d d83d de00 0021"
+    "type edit sub W"
+    "  sub W char e9"
+    "  sub W char 4e2d"
+    " by A"
+    "  sub W char 78"
+    "  sub W char c3"
+    "  sub W char a9"
+    "post edit sub W"
+    " got 3f"
+    "  sub W char 3f"
+    " got e9"
+    "  sub W char e9"
+    "CODEPAGE-END")
+  "What clc-tests/win32/codepage.c printed on Windows 11.")
+
 (test win32-callbacks
   "Window procedures of programs that use USER32's A functions: win_callback_test.c, built by Microsoft's compiler and by
 tcc, registers a class with RegisterClassExA, checks CreateWindowExA's parameter in WM_CREATE, draws a red rectangle
-and a line of text in WM_PAINT and turns it blue and back at each click; its pixels and exit code are the ones
+and a line of text in WM_PAINT and turns it blue and back at each click of QEMU's PS/2 mouse; its pixels and exit code are the ones
 Windows 11 gave.  narrow.c: a procedure takes narrow or wide text by how its class was registered, whichever
 function made the window or the message; subclass.c: PeekMessageA, UnregisterClassA, and SetWindowLongPtrA or W
-changing which text a window's procedure takes; every line of both is the one Windows 11 printed."
-  (let ((output (remove #\Return (boot-split *win32-callback-forms*
-                                             :extra-files (win32-fixture-files '("win_callback_test" "win_callback_test-tcc" "narrow" "subclass"))
-                                             :memory 1024 :timeout 120 :expect "CB-END"))))
+changing which text a window's procedure takes; codepage.c: narrow text in UTF-8, controls whose procedure
+SetWindowLongPtrA or W replaced, and GetClassLongPtrA; every line of the three is the one Windows 11 printed."
+  (let ((output (remove #\Return (boot-with-mouse *win32-callback-forms* 45979 nil
+                                                  :extra-files (win32-fixture-files '("win_callback_test" "win_callback_test-tcc"
+                                                                                      "narrow" "subclass" "codepage"))
+                                                  :memory 1024 :timeout 180 :expect "CB-END"))))
     (dolist (name '("CL" "TCC"))
       (dolist (line '("0 0000FF 0000FF 0000FF / FFFFFF FFFFFF FFFFFF FFFFFF" "1 FF0000 FF0000 FF0000 / FFFFFF FFFFFF FFFFFF FFFFFF"
                       "2 0000FF 0000FF 0000FF / FFFFFF FFFFFF FFFFFF FFFFFF" "3 FF0000 FF0000 FF0000 / FFFFFF FFFFFF FFFFFF FFFFFF"
-                      "TEXT (T T T T NIL)" "EXIT 0 NIL 0"))
+                      "TEXT (T T T T NIL)" "PACKETS T" "EXIT 0 NIL 0"))
         (is (search (format nil "CB-~A ~A" name line) output) "Missing CB-~A ~A: ~A" name line
             (subseq output (max 0 (- (length output) 3000))))))
     (is (search (format nil "~{~A~%~}" *win32-narrow-output*) output) "narrow.exe: ~A"
         (subseq output (or (search "NARROW-START" output) (max 0 (- (length output) 3000)))))
     (is (search (format nil "~{~A~%~}" *win32-subclass-output*) output) "subclass.exe: ~A"
         (subseq output (or (search "SUBCLASS-START" output) (max 0 (- (length output) 3000)))))
+    (is (search (format nil "~{~A~%~}" *win32-codepage-output*) output) "codepage.exe: ~A"
+        (subseq output (or (search "CODEPAGE-START" output) (max 0 (- (length output) 3000)))))
+    (is (search "ANSI (233 116 233) (3 12 30 0 10)" output) "~A" (subseq output (or (search "ANSI (" output) (max 0 (- (length output) 300)))))
     (is (not (search "DJOS lacks" output)) "~A" output)))
 
 (test win32-dialogs

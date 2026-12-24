@@ -10,14 +10,14 @@
 (in-package "DJOS-SYSTEM")
 
 (defun w-counted-text (address count wide?)
-  "The text at ADDRESS: COUNT characters, or up to the NUL when COUNT is -1; UTF-16 when WIDE?, else bytes."
+  "The text at ADDRESS: COUNT characters, or up to the NUL when COUNT is -1; UTF-16 when WIDE?, else narrow, COUNT its bytes (W-NARROW-TEXT)."
   (cond ((= address 0) "")
-        ((= count -1) (or (if wide? (w-wstring address) (w-string address)) ""))
+        ((= count -1) (or (w-window-text address wide?) ""))
         (wide? (let ((b (w-read address (* 2 count))) (s (make-string count)))
                  (dotimes (k count s)
                    (setf (char s k) (code-char (logior (aref b (* 2 k)) (ash (aref b (1+ (* 2 k))) 8)))))))
-        (t (let ((b (w-read address count)) (s (make-string count)))
-             (dotimes (k count s) (setf (char s k) (code-char (aref b k))))))))
+        ((= count 0) "")
+        (t (w-narrow-text (w-read address count)))))
 
 (defun w-dc-of (handle)
   "The W-DC of HANDLE, or NIL."

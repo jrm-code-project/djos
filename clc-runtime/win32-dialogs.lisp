@@ -51,7 +51,8 @@ is a window (D156): VISIBLE or not, and its PROCEDURE is its class's (NIL) or a 
   (colors nil)                          ; its window's WM_CTLCOLOR* answer (D158): (ink . paper) pixels, or NIL
   (parent nil)                          ; the control it is a child of (D159), or NIL: its window
   (wide t)                              ; made by CreateWindowExW (or a template): its notifications' text is UTF-16
-  (extra nil))                          ; a common control's own state (win32-common.lisp, D159)
+  (extra nil)                           ; a common control's own state (win32-common.lisp, D159)
+  (procedure-wide t))                   ; whether its procedure, its class's or a subclass's, takes wide text
 
 (defstruct (w-dialog (:conc-name w-dialog/) (:predicate w-dialog?) (:constructor make-w-dialog (procedure modal?))
                      (:copier nil))
@@ -407,11 +408,12 @@ down comes first."
 
 (defvar *w-dialog-class* nil "The window class of dialogs, #32770.")
 
-(defun w-make-dialog (template procedure param owner modal?)
+(defun w-make-dialog (template procedure param owner modal? &optional (wide? t))
   "Make the dialog of TEMPLATE, W-PARSE-TEMPLATE's result, with the DLGPROC PROCEDURE, centered on the screen,
 send it WM_INITDIALOG with PARAM and show it; return the W-DIALOG.  OWNER is the owner window's handle or 0: a
 modal dialog disables it until it ends.  An item of a class the program registered is a child window of that
-class (D158), made before WM_INITDIALOG as the controls are."
+class (D158), made before WM_INITDIALOG as the controls are.  Without WIDE? an A function makes it: its controls'
+procedures take and their notifications have narrow text."
   (destructuring-bind (style x y cx cy title all-items) template
     (declare (ignore x y))
     (let* ((dialog (make-w-dialog procedure modal?))
@@ -437,6 +439,7 @@ class (D158), made before WM_INITDIALOG as the controls are."
                     items))
       (loop for (before control) on (cons nil (w-dialog/controls dialog))
             when (and control before) do (w-attach-buddy control before))
+      (dolist (c (w-dialog/controls dialog)) (setf (w-control/wide c) wide? (w-control/procedure-wide c) wide?))
       (let ((owner-window (and modal? (/= owner 0) (lookup-w-window owner))))
         (when (and owner-window (w-window/enabled owner-window))
           (setf (w-window/enabled owner-window) nil (w-dialog/owner dialog) owner-window)))
@@ -538,9 +541,9 @@ program's other windows get their paints and timers, not their input."
     (w-destroy window)
     (w-forget-dialog dialog)))
 
-(defun w-dialog-box (template procedure param owner)
-  "Run the modal dialog of TEMPLATE; its EndDialog result."
-  (let ((dialog (w-make-dialog template procedure param owner t)))
+(defun w-dialog-box (template procedure param owner &optional (wide? t))
+  "Run the modal dialog of TEMPLATE, made by a W function or without WIDE? an A one; its EndDialog result."
+  (let ((dialog (w-make-dialog template procedure param owner t wide?)))
     (unwind-protect (w-run-modal dialog)
       (w-end-of-dialog dialog))))
 
@@ -556,15 +559,15 @@ program's other windows get their paints and timers, not their input."
   (let ((template (if (or wide? (< name #x10000))
                       (w-resource-template instance name)
                       (let ((module (w-instance-module instance)))
-                        (and module (let ((found (w-resource module 5 (string-upcase (w-string name)))))
+                        (and module (let ((found (w-resource module 5 (string-upcase (w-utf-8-string name)))))
                                       (and found (w-parse-template (w-image-fetch (w-module/image module) found)))))))))
-    (if template (w-dialog-box template procedure param owner) (w-fail 1813 -1))))
+    (if template (w-dialog-box template procedure param owner wide?) (w-fail 1813 -1))))
 
 (define-win32-both w-dialog-box-indirect ("user32.dll" (:callback "DialogBoxIndirectParamA") (:callback "DialogBoxIndirectParamW"))
     (instance template owner procedure param)
   "Run the dialog of the template at TEMPLATE in memory until EndDialog; its result."
   (declare (ignore instance))
-  (w-dialog-box (w-parse-template (w-memory-fetch template)) procedure param owner))
+  (w-dialog-box (w-parse-template (w-memory-fetch template)) procedure param owner wide?))
 
 (define-win32-both w-create-dialog ("user32.dll" (:callback "CreateDialogParamA") (:callback "CreateDialogParamW"))
     (instance name owner procedure param)
@@ -572,17 +575,17 @@ program's other windows get their paints and timers, not their input."
   (let ((template (if (or wide? (< name #x10000))
                       (w-resource-template instance name)
                       (let ((module (w-instance-module instance)))
-                        (and module (let ((found (w-resource module 5 (string-upcase (w-string name)))))
+                        (and module (let ((found (w-resource module 5 (string-upcase (w-utf-8-string name)))))
                                       (and found (w-parse-template (w-image-fetch (w-module/image module) found)))))))))
     (if template
-        (w-window/handle (w-dialog/window (w-make-dialog template procedure param owner nil)))
+        (w-window/handle (w-dialog/window (w-make-dialog template procedure param owner nil wide?)))
         (w-fail 1813 0))))
 
 (define-win32-both w-create-dialog-indirect ("user32.dll" (:callback "CreateDialogIndirectParamA") (:callback "CreateDialogIndirectParamW"))
     (instance template owner procedure param)
   "Make the modeless dialog of the template at TEMPLATE in memory; its window."
   (declare (ignore instance))
-  (w-window/handle (w-dialog/window (w-make-dialog (w-parse-template (w-memory-fetch template)) procedure param owner nil))))
+  (w-window/handle (w-dialog/window (w-make-dialog (w-parse-template (w-memory-fetch template)) procedure param owner nil wide?))))
 
 (define-win32 w-end-dialog ("user32.dll" "EndDialog") (hwnd result)
   "End the dialog HWND with RESULT: a modal one's loop returns it, a modeless one is hidden."

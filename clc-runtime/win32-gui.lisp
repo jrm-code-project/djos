@@ -892,12 +892,12 @@ program and return the assigned class atom.  Without WIDE? the structure is the 
   ;; RegisterClassExW (WNDCLASSEXW *), RegisterClassW (WNDCLASSW *)
   (let* ((b (w-read (%w-arg 0) 72))
          (name-arg (u64 b 64))
-         (name (if (< name-arg #x10000) (format nil "#~D" name-arg) (string-upcase (if wide? (w-wstring name-arg) (w-string name-arg)))))
+         (name (if (< name-arg #x10000) (format nil "#~D" name-arg) (string-upcase (w-window-text name-arg wide?))))
          (menu-arg (u64 b 56))
          (gui (current-w-gui))
          (atom (+ #xC000 (length (w-gui/classes gui))))
          (menu (cond ((= menu-arg 0) nil) ((< menu-arg #x10000) menu-arg)
-                     (t (string-upcase (if wide? (w-wstring menu-arg) (w-string menu-arg))))))
+                     (t (string-upcase (w-window-text menu-arg wide?)))))
          (class (make-w-class name atom (u64 b 8) (u64 b 48) menu (u64 b 24) (u64 b 40) wide?)))
     (setf (w-gui/classes gui) (cons class (w-gui/classes gui)))
     atom))
@@ -907,10 +907,11 @@ program and return the assigned class atom.  Without WIDE? the structure is the 
   (let ((classes (w-gui/classes (current-w-gui))))
     (if (< argument #x10000)
         (find argument classes :key #'w-class/atom)
-        (find (string-upcase (if wide? (w-wstring argument) (w-string argument))) classes :key #'w-class/name :test #'string=))))
+        (find (string-upcase (w-window-text argument wide?)) classes :key #'w-class/name :test #'string=))))
 
 (defun w-narrow-char (code)
-  "The character CODE of a WM_CHAR as narrow text has it, one byte as in W-STRING, a question mark for others."
+  "The character CODE of a WM_CHAR as a narrow procedure gets it: one byte even where the code page is UTF-8, as on
+Windows, a question mark for others."
   (if (> (ldb (byte 16 0) code) 255) 63 code))
 
 (defun w-send (window message wparam lparam)
@@ -919,21 +920,75 @@ WM_PAINT, its child controls are drawn (D156)."
   (let* ((procedure (w-window/procedure window))
          (result (if (functionp procedure)
                      (funcall procedure window message wparam lparam)
-                     (%w-call-back procedure (w-window/handle window) message
-                                   (if (and (= message #x102) (not (w-window/wide window))) (w-narrow-char wparam) wparam) ; WM_CHAR
-                                   lparam))))
+                     (w-call-procedure procedure (w-window/wide window) (w-window/handle window) message wparam lparam t))))
     (when (and (= message #xF) *w-after-paint*) (funcall *w-after-paint* window))
     result))
 
+(defun w-text-length (text wide?)
+  "The length of TEXT for a window function: its UTF-16 units when WIDE?, else its UTF-8 bytes."
+  (if wide? (length text) (length (w-units-octets text))))
+
+(defun w-control-text-out (text buffer size wide?)
+  "Copy TEXT to BUFFER of SIZE characters (NIL: as many as it needs), NUL included, wide or narrow (UTF-8, cut between
+characters); the characters copied."
+  (cond ((or (= buffer 0) (and size (<= size 0))) 0)
+        (wide? (let ((s (if size (subseq text 0 (min (length text) (1- size))) text)))
+                 (w-put-wstring buffer s)
+                 (length s)))
+        (t (let* ((octets (w-units-octets text)) (n (length octets)) (end (if size (min n (1- size)) n)))
+             (when (< end n)
+               (loop while (and (plusp end) (= (logand (aref octets end) #xC0) #x80)) do (decf end)))
+             (w-put-cstring buffer (subseq octets 0 end))
+             end))))
+
+(defun w-new-window-text (text wide?)
+  "A new block of the program's heap with TEXT, wide or narrow."
+  (let ((block (w-allocate (* (if wide? 2 1) (1+ (w-text-length text wide?))))))
+    (w-control-text-out text block nil wide?)
+    block))
+
 (defun w-recoded-text (address wide?)
   "A new block of the program's heap with the text at ADDRESS, narrow, as wide text, or with WIDE? the other way round."
-  (if wide?
-      (let* ((text (w-wstring address)) (block (w-allocate (1+ (length text)))))
-        (w-put-cstring block (map '(vector (unsigned-byte 8)) (lambda (c) (w-narrow-char (char-code c))) text))
-        block)
-      (let* ((text (w-string address)) (block (w-allocate (* 2 (1+ (length text))))))
-        (w-put-wstring block text)
-        block)))
+  (w-new-window-text (w-window-text address wide?) (not wide?)))
+
+(defparameter +w-text-messages+
+  '((#xC . :in) (#xC2 . :in) (#xD . :get) (#xE #xD)                     ; WM_SETTEXT, EM_REPLACESEL, WM_GETTEXT, its length
+    (#x180 . :in) (#x181 . :in) (#x18C . :in) (#x18F . :in) (#x1A2 . :in) ; LB_ADD-, INSERT-, SELECT-, FINDSTRING(EXACT)
+    (#x143 . :in) (#x14A . :in) (#x14D . :in) (#x14C . :in) (#x158 . :in) ; CB_'s
+    (#x189 . #x18A) (#x148 . #x149) (#x18A #x189) (#x149 #x148))          ; LB_GETTEXT, CB_GETLBTEXT and their lengths
+  "The messages whose LPARAM is a window's text -> :IN (the procedure reads it), :GET (it writes WPARAM characters), the
+number of the message that gives the length of the text it writes, or for that message a list of the one that writes it.")
+
+(defun w-call-procedure (address to-wide? handle message wparam lparam from-wide?)
+  "Call the ring-3 window procedure ADDRESS, which takes wide text if TO-WIDE?, with MESSAGE as a wide (FROM-WIDE?) or a
+narrow sender gave it: the text of +W-TEXT-MESSAGES+ and WM_CHAR's character are converted on the way there and back.
+Its result."
+  (let ((kind (and (not (eq (not to-wide?) (not from-wide?))) (cdr (assoc message +w-text-messages+)))))
+    (flet ((ask (message wparam lparam) (values (%w-call-back address handle message wparam lparam)))
+           (count-of (value) (let ((n (ldb (byte 32 0) value))) (if (logbitp 31 n) -1 n))))
+      (flet ((fetch (get wparam size)
+               ;; the text that the message GET writes into a buffer of SIZE characters
+               (let ((block (w-allocate (* 2 (1+ size)) t)))
+                 (unwind-protect (progn (ask get wparam block) (w-window-text block to-wide?))
+                   (w-free block)))))
+        (cond ((= message #x102) (ask message (if (and from-wide? (not to-wide?)) (w-narrow-char wparam) wparam) lparam))
+              ((or (null kind) (and (not (consp kind)) (< lparam #x10000))) (ask message wparam lparam))
+              ((eq kind :in)
+               (let ((block (w-recoded-text lparam from-wide?)))
+                 (unwind-protect (ask message wparam block) (w-free block))))
+              ((eq kind :get)                                          ; a UTF-16 unit is at most three bytes
+               (let* ((size (if (> wparam 4096) (min wparam (1+ (max 0 (count-of (ask #xE 0 0))))) wparam))
+                      (n (if to-wide? size (* 3 size))))
+                 (w-control-text-out (if (= n 0) "" (fetch #xD n n)) lparam size from-wide?)))
+              ((consp kind)
+               (let ((n (count-of (ask message wparam lparam))))
+                 (if (<= n 0)
+                     (ldb (byte 64 0) n)
+                     (w-text-length (fetch (first kind) (if (= message #xE) (1+ n) wparam) (1+ n)) from-wide?))))
+              (t (let ((n (count-of (ask kind wparam 0))))
+                   (if (< n 0)
+                       (ldb (byte 64 0) n)
+                       (w-control-text-out (fetch message wparam (1+ n)) lparam nil from-wide?)))))))))
 
 (defun w-create-window (&optional (wide? t))
   "Create a window of the requested class, send WM_NCCREATE and WM_CREATE, and return its handle or
@@ -948,7 +1003,7 @@ zero on failure.  Without WIDE? the call is CreateWindowExA, its strings narrow.
       (if (null class)
           (w-fail 1407 0)                                           ; ERROR_CANNOT_FIND_WND_CLASS
           (prog1
-              (w-make-window class (cond ((= (%w-arg 2) 0) "") (wide? (w-wstring (%w-arg 2))) (t (w-string (%w-arg 2)))) (w-uint 3)
+              (w-make-window class (or (w-window-text (%w-arg 2) wide?) "") (w-uint 3)
                              (if (= (w-uint 4) default) nil (w-int 4)) (if (= (w-uint 4) default) nil (w-int 5))
                              (if (= (w-uint 6) default) 320 (w-int 6)) (if (= (w-uint 6) default) 240 (w-int 7))
                              (%w-arg 8) (%w-arg 9) (%w-arg 10) (%w-arg 11)

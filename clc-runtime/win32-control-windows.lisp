@@ -44,7 +44,8 @@ control, a popup, belongs to its owner PARENT's window.  Its handle."
                                          (+ y (if parent-control (w-control/y parent-control) 0))
                                          (max 0 width) (max 0 height) (or title "")))))
           (setf (w-control/parent control) (and (not tooltip?) parent-control)
-                (w-control/wide control) wide)
+                (w-control/wide control) wide
+                (w-control/procedure-wide control) wide)
           (w-common-setup control)
           (w-attach-buddy control (car (last (w-dialog/controls host))))
           (call-with-mutex *w-windows-lock*
@@ -59,7 +60,7 @@ control, a popup, belongs to its owner PARENT's window.  Its handle."
   "Create a window: a child control of a system class (BUTTON, EDIT, STATIC, LISTBOX, COMBOBOX and comctl32's
 progress bar, trackbar and up-down control), else a window of a class the program registered."
   (declare (ignore ex-style))
-  (let ((name (and (>= klass #x10000) (string-upcase (if wide? (w-wstring klass) (w-string klass))))))
+  (let ((name (and (>= klass #x10000) (string-upcase (w-window-text klass wide?)))))
     (cond ((and name (member name +w-system-classes+ :test #'string=))
            (w-create-control name title style x y width height parent menu wide?))
           (t (w-create-window wide?)))))                           ; inside a control too (D160)
@@ -265,32 +266,36 @@ topmost window, else that window or its focused control; 0 for none."
 
 ;;; class procedures in ring 3's terms
 
-(defun w-class-procedure-address ()
-  "The address DJOS gives every procedure of its own classes (a control's, a dialog's): DjosWindowProc's, which
+(defun w-class-procedure-address (&optional (wide? t))
+  "The address DJOS gives every procedure of its own classes (a control's, a dialog's): DjosWindowProcW's, or
+DjosWindowProcA's for narrow text, which
 runs the right one for the window it is called for."
-  (w-function-address "DjosWindowProc"))
+  (w-function-address (if wide? "DjosWindowProcW" "DjosWindowProcA")))
 
-(defun w-class-procedure (hwnd message wparam lparam)
-  "Run the procedure of HWND's class: a control's, or a dialog's; its result."
+(defun w-class-procedure-address? (address)
+  "Whether ADDRESS is W-CLASS-PROCEDURE-ADDRESS's, for wide or narrow text."
+  (or (= address (w-class-procedure-address t)) (= address (w-class-procedure-address nil))))
+
+(defun w-class-procedure (hwnd message wparam lparam wide?)
+  "Run the procedure of HWND's class, a control's (the message's text wide or narrow) or a dialog's; its result."
   (let ((control (w-control-of hwnd)) (dialog (w-dialog-of hwnd)))
-    (cond (control (w-control-default control message wparam lparam t))
+    (cond (control (w-control-default control message wparam lparam wide?))
           ((and dialog (w-dialog/real? dialog))
            (funcall (w-dialog-procedure dialog) (w-dialog/window dialog) message wparam lparam))
           (t 0))))
 
-(define-win32 w-djos-window-proc ("user32.dll" :callback "DjosWindowProc") (hwnd (message :uint) wparam lparam)
+(define-win32-both w-djos-window-proc ("user32.dll" (:callback "DjosWindowProcA") (:callback "DjosWindowProcW")) (hwnd (message :uint) wparam lparam)
   "The procedure of DJOS's own classes, as ring 3 sees it: GetWindowLongPtr(GWLP_WNDPROC) of a control or dialog."
-  (w-class-procedure hwnd message wparam lparam))
+  (w-class-procedure hwnd message wparam lparam wide?))
 
 (define-win32-both w-call-window-proc ("user32.dll" (:callback "CallWindowProcA") (:callback "CallWindowProcW"))
     (procedure hwnd (message :uint) wparam lparam)
   "Call the window procedure PROCEDURE, which a subclass kept: DJOS's own class procedure, or the program's, with
-WM_CHAR's character narrow for one that takes narrow text (W-PROCEDURE-OF)."
+the message's text as that one takes it (W-PROCEDURE-OF, W-CALL-PROCEDURE)."
   (multiple-value-bind (address to-wide?) (w-procedure-of procedure wide?)
     (cond ((= address 0) 0)
-          ((= address (w-class-procedure-address)) (w-class-procedure hwnd message wparam lparam))
-          (t (values (%w-call-back address hwnd message
-                                   (if (and (= message #x102) (not to-wide?)) (w-narrow-char wparam) wparam) lparam))))))
+          ((w-class-procedure-address? address) (w-class-procedure hwnd message wparam lparam wide?))
+          (t (w-call-procedure address to-wide? hwnd message wparam lparam wide?)))))
 
 (define-win32-both w-def-dlg-proc ("user32.dll" (:callback "DefDlgProcA") (:callback "DefDlgProcW")) (hwnd (message :uint) wparam lparam)
   "The dialog's default procedure."
@@ -312,15 +317,17 @@ the address, or when the two differ a handle that only CallWindowProc and SetWin
 
 (defun w-procedure-of (value wide?)
   "The address of the window procedure VALUE, a handle of W-PROCEDURE-VALUE's or an address, and whether it takes wide
-text: an address as WIDE? says, the function that was given it."
+text: DJOS's own procedures as their addresses say, another address as WIDE? does, the function that was given it."
   (let ((entry (and (<= +w-procedure-handles+ value #xFFFFFFFF)
                     (nth (- value +w-procedure-handles+) (w-gui/procedures (current-w-gui))))))
-    (if entry (values (car entry) (cdr entry)) (values value wide?))))
+    (cond (entry (values (car entry) (cdr entry)))
+          ((w-class-procedure-address? value) (values value (= value (w-class-procedure-address t))))
+          (t (values value wide?)))))
 
 (define-win32 w-is-window-unicode ("user32.dll" "IsWindowUnicode") (hwnd)
-  "Whether the procedure of the window HWND takes wide text; for a control, whether CreateWindowExW made it."
+  "Whether the procedure of the window or control HWND takes wide text."
   (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
-    (w-truth (cond (control (w-control/wide control)) (window (w-window/wide window))))))
+    (w-truth (cond (control (w-control/procedure-wide control)) (window (w-window/wide window))))))
 
 (defun w-long (hwnd index &optional (wide? t))
   "GetWindowLongPtr's value of HWND at INDEX, a signed offset: GWLP_WNDPROC (for the A function without WIDE?),
@@ -329,14 +336,16 @@ GWLP_ID, GWL_STYLE, GWLP_HWNDPARENT, GWLP_HINSTANCE, else what SetWindowLongPtr 
     (flet ((stored (longs) (or (cdr (assoc index longs)) 0)))
       (cond (control
              (case index
-               (-4 (or (w-control/procedure control) (w-class-procedure-address)))
+               (-4 (let ((procedure-wide? (w-control/procedure-wide control)))
+                     (w-procedure-value (or (w-control/procedure control) (w-class-procedure-address procedure-wide?))
+                                        procedure-wide? wide?)))
                (-12 (w-control/id control))
                (-16 (w-control/style control))
                (-8 (w-window/handle (w-dialog/window (w-control/dialog control))))
                (t (stored (w-control/longs control)))))
             (window
              (case index
-               (-4 (let ((p (w-window/procedure window))) (if (functionp p) (w-class-procedure-address) (w-procedure-value p (w-window/wide window) wide?))))
+               (-4 (let ((p (w-window/procedure window))) (if (functionp p) (w-class-procedure-address wide?) (w-procedure-value p (w-window/wide window) wide?))))
                (-16 (w-window/style window))
                (-6 (or (w-class/instance (w-window/class window)) 0))
                (-8 (let ((parent (w-window/parent window))) (if parent (w-window/handle parent) 0)))
@@ -345,13 +354,15 @@ GWLP_ID, GWL_STYLE, GWLP_HWNDPARENT, GWLP_HINSTANCE, else what SetWindowLongPtr 
 
 (defun w-set-long (hwnd index value &optional (wide? t))
   "SetWindowLongPtr: put VALUE at INDEX of HWND, a new procedure at GWLP_WNDPROC (a subclass, or DJOS's own class
-procedure back); the value before.  A window's new procedure takes wide text if WIDE?, narrow for the A function; one
-given back as a handle takes what it did.  A control's always gets wide text."
+procedure back); the value before.  The new procedure takes wide text if WIDE?, narrow for the A function; one given
+back, a handle or DJOS's own, takes what it did."
   (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)) (old (w-long hwnd index wide?)))
     (flet ((store (longs) (cons (cons index value) (remove index longs :key #'car))))
       (cond (control
              (case index
-               (-4 (setf (w-control/procedure control) (if (= value (w-class-procedure-address)) nil value)))
+               (-4 (multiple-value-bind (address procedure-wide?) (w-procedure-of value wide?)
+                     (setf (w-control/procedure control) (if (w-class-procedure-address? address) nil address)
+                           (w-control/procedure-wide control) procedure-wide?)))
                ((-12 -16 -8))
                (t (setf (w-control/longs control) (store (w-control/longs control))))))
             (window
@@ -359,10 +370,10 @@ given back as a handle takes what it did.  A control's always gets wide text."
                (-4 (multiple-value-bind (address procedure-wide?) (w-procedure-of value wide?)
                      (setf (w-window/procedure window)
                            (let ((dialog (w-dialog-of hwnd)))
-                             (if (and dialog (w-dialog/real? dialog) (= address (w-class-procedure-address)))
+                             (if (and dialog (w-dialog/real? dialog) (w-class-procedure-address? address))
                                  (w-dialog-procedure dialog)
                                  address))
-                           (w-window/wide window) procedure-wide?)))
+                           (w-window/wide window) (or (functionp (w-window/procedure window)) procedure-wide?))))
                ((-16 -6 -8))
                (t (setf (w-window/longs window) (store (w-window/longs window))))))))
     old))

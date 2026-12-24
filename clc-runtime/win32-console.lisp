@@ -11,7 +11,8 @@
 (defmacro define-win32 (name (dll &rest imports) arguments documentation &body body)
   "Defines the function NAME that does the DLL's functions IMPORTS (names; a keyword before them is their
 kind in +W-FUNCTIONS+, :INT unless given).  ARGUMENTS are the C arguments in order: a symbol is the 64-bit
-word; (symbol type) is an :INT, a :UINT, a :WIDE or a :NARROW string (NIL for a null pointer) or a :DOUBLE;
+word; (symbol type) is an :INT, a :UINT, a :WIDE, :NARROW (a character a byte) or :UTF-8 string (NIL for a null
+pointer) or a :DOUBLE;
 NIL skips one.  The body's value is the function's result."
   (let ((kind (if (keywordp (first imports)) (first imports) :int))
         (imports (if (keywordp (first imports)) (rest imports) imports))
@@ -27,6 +28,7 @@ NIL skips one.  The body's value is the function's result."
                           (:uint `(w-uint ,k))
                           (:wide `(w-wstring (%w-arg ,k)))
                           (:narrow `(w-string (%w-arg ,k)))
+                          (:utf-8 `(w-utf-8-string (%w-arg ,k)))
                           (:double `(w-double-bits (%w-arg ,k))))))
               bindings)))
     `(progn

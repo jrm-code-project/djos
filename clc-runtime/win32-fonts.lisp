@@ -555,6 +555,20 @@ there are (D161)."
   (let ((object (w-dc-of dc)))
     (if object (progn (w-dc-text object x y (w-counted-text text count wide?)) 1) 0)))
 
+(defun w-unit-advances (advances string)
+  "ADVANCES, one for each byte of a narrow text, as one for each unit of STRING, which the text is: the sum of the
+character's bytes', 0 for a second surrogate.  Unchanged when there is one for each unit already."
+  (if (<= (length advances) (length string))
+      advances
+      (let ((left advances))
+        (map 'list
+             (lambda (c)
+               (let* ((code (char-code c))
+                      (bytes (cond ((< code #x80) 1) ((< code #x800) 2) ((<= #xD800 code #xDBFF) 4) ((<= #xDC00 code #xDFFF) 0) (t 3)))
+                      (sum 0))
+                 (dotimes (k bytes sum) (incf sum (or (pop left) 0)))))
+             string))))
+
 (define-win32-both w-ext-text-out ("gdi32.dll" ("ExtTextOutA") ("ExtTextOutW"))
     (dc (x :int) (y :int) (options :uint) rect text (count :uint) advances)
   "Draw COUNT characters of TEXT at X, Y of DC: ETO_OPAQUE (2) fills the RECT at RECT with the background color
@@ -568,7 +582,8 @@ advances."
           (w-dc-draw-text object x y string
                           :advances (and (/= advances 0) (plusp count)
                                          (let ((b (w-read advances (* 4 count))))
-                                           (loop for k below count collect (w-s32 (little-endian-u32 b (* 4 k))))))
+                                           (w-unit-advances (loop for k below count collect (w-s32 (little-endian-u32 b (* 4 k))))
+                                                            string)))
                           :opaque-rect (and box (logtest options 2) box)
                           :clip-rect (and box (logtest options 4) box))
           1))))

@@ -194,7 +194,7 @@ resource NAME (an integer or an upper-case name) nearest WIDTH by HEIGHT."
 
 (defun w-icon-name (name wide?)
   "A resource name as a program passes it, narrow or WIDE?: an integer, or a string in upper case."
-  (if (< name #x10000) name (string-upcase (if wide? (w-wstring name) (w-string name)))))
+  (if (< name #x10000) name (string-upcase (w-window-text name wide?))))
 
 (define-win32-both w-load-image ("user32.dll" ("LoadImageA") ("LoadImageW"))
     (instance name (type :uint) (width :int) (height :int) (flags :uint))
@@ -550,17 +550,20 @@ I-beam) becomes the program's, over a frame the arrow.  TRUE."
 
 ;;; ---- a class's values (D162: GetClassLongPtr, SetClassLongPtr)
 
-(defun w-class-value (hwnd index)
+(defun w-class-value (hwnd index &optional (wide? t))
   "The value at INDEX of the class of the window or control HWND: GCLP_HCURSOR (-12), GCLP_HBRBACKGROUND (-10),
 GCLP_WNDPROC (-24), GCLP_HMODULE (-16), GCW_ATOM (-32), GCLP_MENUNAME (-8; a resource number only); a control's
-class gives the arrow (an EDIT the I-beam) and the built-in procedure; else 0."
+class gives the arrow (an EDIT the I-beam) and the built-in procedure; else 0.  A procedure is as GetClassLongPtrW
+(WIDE?) or A gives it (W-PROCEDURE-VALUE)."
   (let ((window (lookup-w-window hwnd)) (control (w-control-of hwnd)))
     (cond ((and window (w-class? (w-window/class window)))
            (let ((class (w-window/class window)))
              (case index
                (-12 (w-class/cursor class))
                (-10 (or (w-class/brush class) 0))
-               (-24 (let ((procedure (w-class/procedure class))) (if (integerp procedure) procedure (w-class-procedure-address))))
+               (-24 (let ((procedure (w-class/procedure class))) (if (integerp procedure)
+                                                                   (w-procedure-value procedure (w-class/wide class) wide?)
+                                                                   (w-class-procedure-address wide?))))
                (-16 (or (w-class/instance class) 0))
                (-32 (w-class/atom class))
                (-8 (let ((menu (w-class/menu class))) (if (integerp menu) menu 0)))
@@ -568,7 +571,7 @@ class gives the arrow (an EDIT the I-beam) and the built-in procedure; else 0."
           (control
            (case index
              (-12 (w-stock-cursor-handle (if (eq (w-control/kind control) :edit) 32513 32512)))
-             (-24 (w-class-procedure-address))
+             (-24 (w-class-procedure-address wide?))
              (t 0)))
           (t (w-fail 1400) 0))))
 
@@ -583,9 +586,9 @@ class gives the arrow (an EDIT the I-beam) and the built-in procedure; else 0."
         (-10 (setf (w-class/brush class) value))))
     old))
 
-(define-win32 w-get-class-long-ptr ("user32.dll" "GetClassLongPtrW" "GetClassLongPtrA") (hwnd (index :int))
+(define-win32-both w-get-class-long-ptr ("user32.dll" ("GetClassLongPtrA") ("GetClassLongPtrW")) (hwnd (index :int))
   "A value of a window's class (W-CLASS-VALUE)."
-  (ldb (byte 64 0) (w-class-value hwnd index)))
+  (ldb (byte 64 0) (w-class-value hwnd index wide?)))
 (define-win32 w-get-class-long ("user32.dll" "GetClassLongW" "GetClassLongA") (hwnd (index :int))
   "A value of a window's class, 32 bits of it."
   (ldb (byte 32 0) (w-class-value hwnd index)))
