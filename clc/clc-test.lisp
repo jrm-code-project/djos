@@ -2572,6 +2572,47 @@ on the way) lets the others take it more than eight times; afterwards no CPU is 
     (is (<= (or (output-number "KT-OVERTAKEN" output) 10000) 30) "~A" output)
     (is (eql 0 (output-number "KT-WAITERS" output)) "~A" output)))
 
+(test kernel-lock-interrupts-off
+  "A thread that waits for the kernel lock with RFLAGS.IF clear, as an NT driver's that executes CLI and then calls
+an import, parks for a collection by the lock's holder (D192), which waited for it for ever; interrupts stay off for
+it, and the timer still runs on every CPU afterwards."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (defun interrupts (on)
+                     (if on (djos-system::%lap () (nil :pa nil) (sti)) (djos-system::%lap () (nil :pa nil) (cli))))
+                   (defun interrupts-on? ()
+                     (logbitp 9 (djos-system::%lap () (:rax :raw) (pushfq) (pop :rax))))
+                   (let* ((stop (list nil)) (turns (list 0)) (on (list 0))
+                          (takers (mapcar (lambda (k)
+                                            (declare (ignore k))
+                                            (djos-system::make-thread
+                                             (lambda ()
+                                               (do () ((car stop) :done)
+                                                 (interrupts nil)
+                                                 (dotimes (i 20)
+                                                   (djos-system::%kernel-lock)
+                                                   (djos-system::%kernel-unlock)
+                                                   (when (interrupts-on?) (setf (car on) 1)))
+                                                 (interrupts t)
+                                                 (setf (car turns) (+ 1 (car turns)))))))
+                                          '(1 2))))
+                     (sleep 1/10)
+                     (format t "~&IO-START~%")
+                     (dotimes (i 300) (djos-system::%gc 0))
+                     (setf (car stop) t)
+                     (format t "~&IO-TAKERS ~S ~S ~D~%" (mapcar #'djos-system::join-thread takers) (> (car turns) 10) (car on))
+                     ;; threads that never yield still share the CPUs: every CPU's timer interrupts
+                     (let* ((go (list nil))
+                            (spinners (mapcar (lambda (k) (djos-system::make-thread (lambda () (do () ((car go) k))))) '(1 2 3 4 5 6))))
+                       (sleep 1/5)
+                       (setf (car go) t)
+                       (format t "~&IO-SPINNERS ~S~%" (mapcar #'djos-system::join-thread spinners)))
+                     (format t "~&IO-VERIFY ~D~%" (djos-system::gc-verify))))
+                 :timeout 60 :expect "IO-VERIFY" :qemu-arguments '("-smp" "3"))))
+    (dolist (line '("IO-TAKERS (:DONE :DONE) T 0" "IO-SPINNERS (1 2 3 4 5 6)" "IO-VERIFY 0"))
+      (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))
+    (is (not (search "does not stop" output)))))
+
 (defparameter *relink-wait-forms*
   '((in-package "DJOS-CL-USER")
     ;; the first lookup after a collection relinks 300,000 address-hashed entries, while a thread on
@@ -2581,10 +2622,10 @@ on the way) lets the others take it more than eight times; afterwards no CPU is 
            (prober (djos-system::make-thread
                     (lambda ()
                       (do () ((eq (car phase) :stop))
-                        (let ((start (djos-system::read-tsc)))
+                        (let ((counted (eq (car phase) :lookup)) (start (djos-system::read-tsc)))
                           (djos-system::%kernel-lock)
                           (djos-system::%kernel-unlock)
-                          (when (eq (car phase) :lookup)
+                          (when counted
                             (let ((wait (- (djos-system::read-tsc) start)))
                               (when (> wait (car longest)) (setf (car longest) wait)))))
                         (incf (car turns)))))))
@@ -2592,6 +2633,8 @@ on the way) lets the others take it more than eight times; afterwards no CPU is 
       (dotimes (round 8)
         (djos-system::%gc 0)
         (setf (car longest) 0 (car phase) :lookup)
+        ;; the prober may still come out of a wait for the collection: only waits begun from here on count
+        (let ((before (car turns))) (do () ((> (car turns) (+ before 1)))))
         (let ((start (djos-system::read-tsc)))
           (unless (eql 7 (gethash (svref keys 7) table)) (incf bad))
           (unless (null (gethash (list 7) table)) (incf bad))
@@ -3665,6 +3708,55 @@ kernel's own functions refuse them too."
       (line? "RK-WIN-GOOD ((~D 0) (1 0) (1 0) (1 0))" #x20000000)
       (line? "RK-END"))))
 
+(test process-exit-lock
+  "While a finished program's memory, 128 MiB of pages, goes back to the pool, another thread's look for its process,
+which every system call does, never waits for a third of that time (D192; the best of six rounds).  Two threads that
+wait for the same process both return only when the memory is back."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (defvar *phase* (list nil)) (defvar *longest* (list 0)) (defvar *turns* (list 0))
+                   (defun program (pages)
+                     (let ((space (djos-system::address-space-create)))
+                       (dotimes (i pages) (djos-system::%user-map space (+ #x10000000 (* i 4096))))
+                       (djos-system::make-process space "x" nil nil nil)))
+                   (let* ((before (djos-system::pool-frames-used)) (waits '()) (times '())
+                          (prober (djos-system::make-thread
+                                   (lambda ()
+                                     (do () ((eq (car *phase*) :stop))
+                                       (let ((counted (eq (car *phase*) :on)) (start (djos-system::read-tsc)))
+                                         (djos-system::task-of-thread nil)
+                                         (when counted
+                                           (setf (car *longest*) (max (car *longest*) (- (djos-system::read-tsc) start)))))
+                                       (setf (car *turns*) (+ 1 (car *turns*))))))))
+                     (dotimes (round 6)
+                       (let ((p (program 32768)))
+                         (setf (car *longest*) 0 (car *phase*) :on)
+                         (let ((turns (car *turns*))) (do () ((> (car *turns*) (+ turns 1)))))
+                         (let ((start (djos-system::read-tsc)))
+                           (djos-system::process-wait p)
+                           (push (- (djos-system::read-tsc) start) times))
+                         (let ((turns (car *turns*))) (do () ((> (car *turns*) (+ turns 1)))))
+                         (setf (car *phase*) nil)
+                         (push (car *longest*) waits)))
+                     (setf (car *phase*) :stop)
+                     (djos-system::join-thread prober)
+                     (format t "~&PX-PERCENT ~D~%" (floor (* 100 (reduce #'min waits)) (reduce #'min times)))
+                     (let ((early 0))
+                       (dotimes (round 10)
+                         (let* ((p (program 8192))
+                                (threads (mapcar (lambda (k)
+                                                   (declare (ignore k))
+                                                   (djos-system::make-thread
+                                                    (lambda () (djos-system::process-wait p) (- (djos-system::pool-frames-used) before))))
+                                                 '(1 2))))
+                           (dolist (thread threads) (unless (eql 0 (djos-system::join-thread thread)) (incf early)))))
+                       (format t "~&PX-EARLY ~D~%PX-FRAMES ~D~%" early (- (djos-system::pool-frames-used) before)))))
+                 :timeout 100 :expect "PX-FRAMES" :memory 2048 :qemu-arguments '("-smp" "3"))))
+    (format t "~&; longest wait ~A% of the time~%" (output-number "PX-PERCENT" output))
+    (is (< (or (output-number "PX-PERCENT" output) 100) 33) "~A" (subseq output (max 0 (- (length output) 1500))))
+    (dolist (line '("PX-EARLY 0" "PX-FRAMES 0")) (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))))
+
 ;;; long operations on ring 3's memory (D191)
 
 (test copy-on-write-second-fault
@@ -3705,6 +3797,8 @@ write still is refused."
         (dotimes (round 8)
           (let ((space (funcall make)))
             (setf (car *longest*) 0 (car *phase*) :on)
+            ;; only waits begun from here on count
+            (let ((turns (car *turns*))) (do () ((> (car *turns*) (+ turns 1)))))
             (let ((start (djos-system::read-tsc)))
               (funcall operate space)
               (push (- (djos-system::read-tsc) start) times))
@@ -3721,10 +3815,10 @@ write still is refused."
            (prober (djos-system::make-thread
                     (lambda ()
                       (do () ((eq (car *phase*) :stop))
-                        (let ((start (djos-system::read-tsc)))
+                        (let ((counted (eq (car *phase*) :on)) (start (djos-system::read-tsc)))
                           (djos-system::%kernel-lock)
                           (djos-system::%kernel-unlock)
-                          (when (eq (car *phase*) :on)
+                          (when counted
                             (setf (car *longest*) (max (car *longest*) (- (djos-system::read-tsc) start)))))
                         (incf (car *turns*)))))))
       (wait-percent "SPARSE" (lambda () (space-of 128 2097152))

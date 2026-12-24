@@ -157,9 +157,10 @@ NIL when PROGRAM is its octets."
 
 (defun process-wait (process)
   "Waits until every thread of PROCESS has ended, then gives its address space back (D86); returns
-PROCESS.  Its children become orphans, each released by a thread of its own when it ends (D89)."
+PROCESS.  Its children become orphans, each released by a thread of its own when it ends (D89).  The
+first caller frees the memory without *PROCESS-LOCK*, which every system call takes; others wait for it (D192)."
   (do () ((process-done? process)) (sleep 1/100))
-  (let ((orphans '()))
+  (let ((orphans '()) (first? nil))
     (call-with-mutex
      *process-lock*
      (lambda ()
@@ -168,11 +169,15 @@ PROCESS.  Its children become orphans, each released by a thread of its own when
            ;; the kernel ended it without Lisp knowing why (an exception Lisp did not see)
            (setf (process/signal process) +sigkill+))
          (process-close-all process)
-         (%address-space-free (process/space process))
-         (setf (process/released process) t
+         (setf (process/released process) :freeing
+               first? t
                orphans (process/children process)
                (process/children process) '())
          (setq *processes* (remove-if (lambda (entry) (eq (process-task/process (cdr entry)) process)) *processes*)))))
+    (if first?
+        (unwind-protect (%address-space-free (process/space process))
+          (setf (process/released process) t))
+        (do () ((eq (process/released process) t)) (sleep 1/1000)))
     (dolist (child orphans)
       (setf (process/parent child) nil)
       (let ((child child))

@@ -4111,7 +4111,31 @@ bit in the walk.* `%user-unmap` and PROT_NONE clear it on pages that are still t
 base where they are set.* There are five places today. *Steps of 512 pages, as for regions.* An
 empty table would cost as much as a full one, 0.6 ms a pass.
 
-**What remains.** `process-wait` frees the address space holding `*process-lock*`, a mutex every system call takes. A CPU
-that waits for the kernel lock with RFLAGS.IF clear cannot be parked, so a collection by the lock's holder would
-wait for it for ever; no path from Lisp or ring 3 does that, but an NT driver that executes CLI and then calls an
-import could.
+**What remained** was lifted by D192: `process-wait` freed the address space holding `*process-lock*`, and a CPU that
+waited for the kernel lock with interrupts off could not be parked.
+
+## D192. Waiting for the kernel lock with interrupts off, and freeing a program's memory (D45, D86, D190, D191)
+
+**Problem.** Two limits left by D191.
+
+- A collection stops the other CPUs with an IPI. A CPU that waits in `:klock` with RFLAGS.IF clear never takes it, while
+  the collector, which holds the lock, waits for that CPU: neither goes on. Nothing in Lisp or ring 3 waits so, but
+  an NT driver that executes CLI and then calls an import can.
+- `process-wait` gave a finished program's memory back holding `*process-lock*`, the mutex every system call takes to
+  find its process, so all programs waited for as long as that took.
+
+**Decision.**
+
+- **The waiting CPU parks itself.** In `:klock`'s loop, with interrupts off and `:stop-requested` set, it raises the
+  stop vector by INT. The handler parks it as it does a CPU that waits with interrupts on. It sends no EOI when the
+  interrupted code had them off: no IPI arrived, and the EOI would end the service of another interrupt.
+  Interrupts stay off for the code that waits, and it is not preempted.
+- **The first caller of `process-wait` claims the process** under `*process-lock*` (`process/released` is `:freeing`), gives
+  the memory back without the mutex and then sets it to T. Other callers wait for that, so every caller still
+  returns only when the memory is back.
+
+**Consequences.** Code that takes the lock with interrupts off must expect a collection there, as code with interrupts
+on does. An allocation could always collect, so this is no new demand on an import.
+
+**Alternatives.** *Enabling interrupts for the wait.* The driver turned them off for a reason, and a device's handler or a
+switch would come in between. *Refusing imports with interrupts off.* Windows allows several of them.

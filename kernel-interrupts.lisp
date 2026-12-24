@@ -347,6 +347,9 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     ;; not in kernel code (the collector sends the IPI again), except a thread spinning for the
     ;; kernel lock, which is at a safe point.  An idle CPU has nothing to park.
     (:label :irq-stop)
+    ;; from KLOCK with interrupts off (D192): no IPI, and an EOI would end another interrupt's service
+    (test :qword (@ (+ :rsp ,(frame-offset :rflags))) #x200)
+    (je :irq-stop-check)
     (mov :ecx #xB0)
     (xor :eax :eax)
     (call :lapic-write)
@@ -933,6 +936,14 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (pop :rax)
     (mov ,(cpu-field :tlb-generation) :rax)
     (:label :klock-tlb-current)
+    ;; nor does it take the stop IPI: the holder may be collecting, and would wait for this CPU for ever, so
+    ;; it raises the vector itself and parks here (D192)
+    (test :qword (@ (+ :rsp 24)) #x200)
+    (jne :klock-no-stop)
+    (cmp :qword ,(interrupt-field :stop-requested) 0)
+    (je :klock-no-stop)
+    (int ,+stop-vector+)
+    (:label :klock-no-stop)
     (cmp :qword ,(interrupt-field :kernel-lock) 0)
     (je :klock-free)
     (mov :edx ,+klock-patience+)

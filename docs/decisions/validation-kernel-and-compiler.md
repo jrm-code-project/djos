@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Waiting with interrupts off, and process exit (D192, 2026-12-24). `kernel-lock-interrupts-off`: two threads that take
+  the lock with RFLAGS.IF clear during 300 collections; on 2b29e1d the first ones never ended ("a collection is
+  waiting for a CPU that does not stop"). `process-exit-lock`: while 128 MiB of a program's pages were freed, a look for
+  a process waited 100% of the time, and now 2%; two waiters both return only when the memory is back. No NT driver
+  that executes CLI was run. The full suite with CLC-SELFHOST passed 4,162 of 4,163 checks on this kernel. The
+  other was `hash-table-relink-steps`' measurement: its prober could be waiting for the collection before the
+  lookup and count that wait, to the microsecond the collection's time, as the lookup's. In it,
+  `user-memory-steps` and `process-exit-lock` only waits begun during the operation count now. The three then passed
+  repeatedly, alone and three guests at once, and still fail on the code before D190, D191 and D192.
 - The full suite runs every test (2026-12-24). `clc-programs-linux`, `-hyperv`, `-nt`, `-nt-edu` and `-win32` had no
   `in-suite`, so `run-tests.lisp` never ran their 43 tests; `every-test-has-a-suite` now checks that. Two of them
   failed. `win32-fonts` expected the pixels of the console font D188 replaced: the new H has 26, not 34, and
@@ -23,8 +32,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   frame on four CPUs during collections. The full suite with CLC-SELFHOST passed, 3,431 checks; of the 43 tests it
   does not run, 41 passed, and `win32-ripgrep` and `win32-fonts` failed as they did before D189.
   `hash-table-relink-steps` could miss a wait that lasted until the end of the lookup; corrected, it still measures under
-  1% as the best of eight rounds, though in one of two runs half the rounds had waits of 2.5 ms, longer than the
-  lookups themselves, so not the relinking's.
+  1% as the best of eight rounds. (Waits of 2.5 ms in some rounds were the collection's before them: see D192.)
 - Turns at the kernel lock, relinking in steps, traps inside a section (D190, 2026-12-24). The same forms ran on
   the kernel before and after. Four threads fighting for the lock on five CPUs: waits in which the others took it
   more than eight times fell from 61 and 517 in 10,000 (two runs) to 1 and 0. The first lookups after a

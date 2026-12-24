@@ -50,7 +50,7 @@
                                         ; forks and Win32 children share (D150), or NIL: at its end
   (exit-code nil)                       ; its exit status, once it called exit
   (signal nil)                          ; the signal that ended it, if one did
-  (released nil)                        ; true once its address space went back to the pool
+  (released nil)                        ; :FREEING while its address space goes back to the pool, then T
   (maps '())                            ; its mappings (VMA), unordered
   (pid 0)
   (descriptors (make-array 16 :initial-element nil :adjustable t))
