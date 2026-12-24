@@ -11,6 +11,14 @@
 
 ;;; ---- state
 
+(defstruct (w-input (:conc-name w-input/) (:predicate w-input?) (:constructor make-w-input ()) (:copier nil))
+  "What AttachThreadInput makes threads share (W-ATTACH): the focus, the capture, the keys and buttons down."
+  (focus 0)                             ; the window SetFocus gave the focus (D157), or 0
+  (active nil)                          ; the top-level window last shown or given the focus; :NONE after threads parted
+  (capture 0)
+  (keys '())                            ; the virtual keys down, as the input events said (D159)
+  (buttons 0))                          ; the MK_ bits of the buttons down
+
 (defstruct (w-gui (:conc-name w-gui/) (:predicate w-gui?) (:constructor make-w-gui (handles thread process)) (:copier nil))
   "One thread's GUI state: its message queue, input state and timers; its windows name it.  HANDLES is one table for all
 threads of a program, and what else they share, CLASSES, PROCEDURES and POINT, is in the program's first (MAIN)."
@@ -24,14 +32,11 @@ threads of a program, and what else they share, CLASSES, PROCEDURES and POINT, i
   (quit nil)                            ; PostQuitMessage's code, once called
   (seen '())                            ; what was queued when the program last looked (W-QUEUED's items)
   (timers '())                          ; (hwnd id milliseconds procedure due)
-  (capture 0)
-  (buttons 0)                           ; the MK_ bits of the buttons down
+  (shared (make-w-input))               ; its W-INPUT, that of the threads attached to it too
   (point (cons 0 0))                    ; where the mouse is, on the screen
   (lock (make-mutex :name "win32 input") :read-only t)
   (idle :never)                         ; T while GetMessageW waits with nothing to do; :NEVER before it first looked
   (paints 0)                            ; BeginPaint calls
-  (focus 0)                             ; the window SetFocus gave the focus (D157), or 0
-  (keys '())                            ; the virtual keys down, as the input events said (D159)
   (seed 1)                              ; rand's
   ;; D161: the cursor SetCursor or WM_SETCURSOR chose (0: none), ShowCursor's count, the system's cursors by IDC_
   (cursor 0)
@@ -43,17 +48,28 @@ threads of a program, and what else they share, CLASSES, PROCEDURES and POINT, i
   ;; the window procedures given out as handles, oldest first: (address . wide?) (W-PROCEDURE-VALUE)
   (procedures '()))
 
+(defun w-gui/focus (gui) "GUI's input state's W-INPUT/FOCUS." (w-input/focus (w-gui/shared gui)))
+(defun (setf w-gui/focus) (value gui) (setf (w-input/focus (w-gui/shared gui)) value))
+(defun w-gui/active (gui) "GUI's input state's W-INPUT/ACTIVE." (w-input/active (w-gui/shared gui)))
+(defun (setf w-gui/active) (value gui) (setf (w-input/active (w-gui/shared gui)) value))
+(defun w-gui/capture (gui) "GUI's input state's W-INPUT/CAPTURE." (w-input/capture (w-gui/shared gui)))
+(defun (setf w-gui/capture) (value gui) (setf (w-input/capture (w-gui/shared gui)) value))
+(defun w-gui/keys (gui) "GUI's input state's W-INPUT/KEYS." (w-input/keys (w-gui/shared gui)))
+(defun (setf w-gui/keys) (value gui) (setf (w-input/keys (w-gui/shared gui)) value))
+(defun w-gui/buttons (gui) "GUI's input state's W-INPUT/BUTTONS." (w-input/buttons (w-gui/shared gui)))
+(defun (setf w-gui/buttons) (value gui) (setf (w-input/buttons (w-gui/shared gui)) value))
+
 (defstruct (w-request (:conc-name w-request/) (:constructor make-w-request (function)) (:copier nil))
   "Something one program asks of another's Lisp thread (D164): FUNCTION, called there with no arguments, as a
 message sent to one of its windows or a call of one of its COM objects; once called, DONE and its RESULT."
   (function nil :read-only t) (done nil) (result 0))
 
 (defstruct (w-class (:conc-name w-class/) (:predicate w-class?)
-                    (:constructor make-w-class (name atom procedure brush menu instance &optional (cursor 0) (wide t))) (:copier nil))
+                    (:constructor make-w-class (name atom procedure brush menu instance &optional (cursor 0) (wide t) (style 0))) (:copier nil))
   "A window class registered by name and atom, supplying the procedure, background BRUSH and menu for new windows,
 and its windows' CURSOR (D161: a handle, 0 none).  SetClassLongPtr (D162) changes the cursor and the brush.
 WIDE is NIL for a class registered by RegisterClassA or RegisterClassExA: its procedure takes narrow text."
-  (wide t :read-only t)
+  (wide t :read-only t) (style 0 :read-only t)             ; CS_HREDRAW 2, CS_VREDRAW 1: a new size paints it all
   (name nil :read-only t) (atom nil :read-only t) (procedure nil :read-only t)
   (brush nil) (menu nil :read-only t) (instance nil :read-only t)
   (cursor 0))
@@ -62,7 +78,7 @@ WIDE is NIL for a class registered by RegisterClassA or RegisterClassExA: its pr
                      (:constructor make-w-window (handle gui class procedure style title x y width height menu
                                                   &optional parent))
                       (:copier nil))
-  "A window's identity, owner, appearance and screen rectangle in pixels. INVALID bounds the part of
+  "A window's identity, owner, appearance and screen rectangle in pixels. INVALID bounds REGION, the part of
 the client area awaiting repaint, in client coordinates.  A child window (D157) has its PARENT; its rectangle is
 on the screen too, and moves with the parent's."
   (handle nil :read-only t) (gui nil :read-only t) (class nil :read-only t)
@@ -79,7 +95,11 @@ on the screen too, and moves with the parent's."
   (visible nil)
   (enabled t)                           ; NIL: no input (EnableWindow, or a modal dialog's owner, D155)
   (longs '())                           ; SetWindowLongPtr's values by index, (index . value) each (D156)
-  (invalid nil)                         ; the client area's region to paint, (x1 y1 x2 y2), or NIL
+  (surface nil)                         ; a top-level window's pixels, a canvas, and its descendants' (W-SURFACE)
+  (invalid nil)                         ; the region to paint's bounds, (x1 y1 x2 y2), empty ones too, or NIL
+  (region '())                          ; the region's rectangles
+  (inside '())                          ; rectangles where only its controls are to be drawn, not the window
+  (frame nil)                           ; whether its frame was painted over
   (erase nil))
 
 (defstruct (w-bitmap (:conc-name w-bitmap/)
@@ -117,7 +137,7 @@ color, background color and mode (D158), COLORREFs and 1 TRANSPARENT or 2 OPAQUE
   (text nil :read-only t) (id nil :read-only t) (flags nil :read-only t) (items nil :read-only t)
   (checked nil))
 
-(defvar *w-screen* nil "The canvas windows are drawn on, made when the first window is.")
+(defvar *w-screen* nil "The screen's canvas, composed of the windows' surfaces (W-COMPOSE), made when the first window is.")
 (defvar *w-windows* '() "The windows of every program, topmost first.")
 (defvar *w-dragging* nil
   "The GUI state of the program in DoDragDrop, which has the mouse and keyboard meanwhile, as Windows' mouse capture
@@ -135,6 +155,8 @@ WINDOW to its focused child control: the message, or NIL.")
 (defvar *w-after-paint* nil
   "D156, set by win32-dialogs.lisp: a function of (window) called after WINDOW's procedure had WM_PAINT, which draws
 its child controls.")
+(defvar *w-overlays* nil
+  "Set by win32-tooltips.lisp: a function giving the screen rectangles drawn over the windows, the tips'.")
 (defvar *w-container-geometry* nil
   "D160, set by win32-dialogs.lisp: a function of (control) giving for a window inside the control CONTROL the
 screen rectangle it may show in (NIL while the control is hidden) and the screen point its position is relative to,
@@ -265,7 +287,7 @@ by 480 canvas without a framebuffer."
              (canvas (if fb (make-canvas) (make-canvas :framebuffer nil :width 640 :height 480))))
         (setq *w-screen* canvas)
         (when fb (start-canvas-flusher canvas :interval 1/30))
-        (w-recompose)
+        (w-compose (w-canvas-rect canvas))
         ;; The PS/2 or Hyper-V mouse moves the pointer and clicks (D124, D127).
         (when (and fb (mouse-start :width (canvas/width canvas) :height (canvas/height canvas)))
           (add-mouse-hook #'w-mouse-hook)
@@ -392,14 +414,13 @@ the controls it or they are inside (D160)."
 
 (defun w-exclusions (window)
   "The screen rectangles WINDOW's client area must not draw on (D158): its visible children under
-WS_CLIPCHILDREN, the siblings above it or above an ancestor with WS_CLIPSIBLINGS, the top-level windows above its
-own."
+WS_CLIPCHILDREN, the siblings above it or above an ancestor with WS_CLIPSIBLINGS.  Other top-level windows have
+surfaces of their own."
   (append (and (logtest (w-window/style window) #x2000000)
                (loop for child in (w-children window) when (w-window/visible child) collect (w-window-rect child)))
           (loop for w in (cons window (w-ancestors window))
                 when (and (w-window/parent w) (logtest (w-window/style w) #x4000000))
-                  append (mapcar #'w-window-rect (w-siblings-above w)))
-          (mapcar #'w-window-rect (w-siblings-above (w-top-level window)))))
+                  append (mapcar #'w-window-rect (w-siblings-above w)))))
 
 (defun w-pieces-without (rect cuts)
   "RECT without the rectangles CUTS, as a list of rectangles."
@@ -428,10 +449,9 @@ without the siblings above it that it or an ancestor clips by WS_CLIPSIBLINGS."
   (mapcan (lambda (rect) (w-pieces-without rect right)) left))
 
 (defun w-visible-pieces (window)
-  "The rectangles of the screen WINDOW's client area may draw on: W-CLIP-RECT without W-EXCLUSIONS."
-  (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
-                 (fold-left (lambda (pieces cut) (mapcan (lambda (piece) (w-subtract piece cut)) pieces))
-                            (list (w-clip-rect window)) (w-exclusions window))))
+  "The rectangles of the screen WINDOW's client area may draw on: W-CLIP-RECT without W-EXCLUSIONS, none while it is
+hidden."
+  (and (w-shown? window) (w-pieces-without (w-clip-rect window) (w-exclusions window))))
 
 (defun w-parent-origin (window)
   "The screen point WINDOW's position is relative to: the corner of the control it is inside (D160), else its
@@ -443,33 +463,46 @@ parent's client area's corner, or the screen's."
           (t (values 0 0)))))
 
 (defun w-shift (window dx dy)
-  "Move WINDOW and its descendants by DX, DY on the screen."
+  "Move WINDOW and its descendants by DX, DY on the screen, and its surface."
   (incf (w-window/x window) dx)
   (incf (w-window/y window) dy)
+  (let ((surface (w-window/surface window)))
+    (when surface (setf (canvas/x surface) (w-window/x window) (canvas/y surface) (w-window/y window))))
   (dolist (child (w-children window)) (w-shift child dx dy)))
 
 (defun w-place-window (window x y width height)
   "Put WINDOW at X, Y (in its parent's client coordinates, or the screen's) and make it WIDTH by HEIGHT, either
-pair NIL to keep it; send WM_MOVE and WM_SIZE and draw again."
-  (when x
-    (multiple-value-bind (ox oy) (w-parent-origin window)
-      (w-shift window (- (+ ox x) (w-window/x window)) (- (+ oy y) (w-window/y window)))))
-  (when width (setf (w-window/width window) (max 0 width) (w-window/height window) (max 0 height)))
+pair NIL to keep it; what shows of it keeps its pixels, what is new and what it uncovered is to be painted; then send
+WM_MOVE and WM_SIZE."
+  (let* ((shown? (w-shown? window)) (x0 (w-window/x window)) (y0 (w-window/y window))
+         (width0 (w-window/width window)) (height0 (w-window/height window))
+         (before (and shown? (w-frame-pieces window))) (client (w-client-size window)))
+    (when x
+      (multiple-value-bind (ox oy) (w-parent-origin window)
+        (w-shift window (- (+ ox x) x0) (- (+ oy y) y0))))
+    (when width
+      (setf (w-window/width window) (max 0 width) (w-window/height window) (max 0 height)))
+    (unless (w-window/parent window) (w-resize-surface window))
+    (when shown?
+      (w-placed window x0 y0 width0 height0 before client)))
   (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
     (multiple-value-bind (ox oy) (w-parent-origin window)
       (when x (w-send window #x3 0 (logior (ldb (byte 16 0) (- x1 ox)) (ash (ldb (byte 16 0) (- y1 oy)) 16))))) ; WM_MOVE
-    (when width (w-send window #x5 0 (logior (ldb (byte 16 0) (- x2 x1)) (ash (ldb (byte 16 0) (- y2 y1)) 16))))) ; WM_SIZE
-  (when (w-shown? (w-top-level window)) (w-recompose)))
+    (when width (w-send window #x5 0 (logior (ldb (byte 16 0) (- x2 x1)) (ash (ldb (byte 16 0) (- y2 y1)) 16)))))) ; WM_SIZE
 
-(defun w-draw-frame (window)
-  "Clear WINDOW to gray and draw its border, caption, close box and menu as applicable."
-  (let* ((canvas (w-screen))
+(defun w-draw-frame (window &optional clear?)
+  "Draw WINDOW's border, caption, close box and menu as applicable on its surface, its client area made gray when CLEAR?
+and else left alone."
+  (setf (w-window/frame window) nil)
+  (let* ((canvas (w-surface window))
          (x (w-window/x window)) (y (w-window/y window))
          (w (w-window/width window)) (h (w-window/height window))
          (style (w-window/style window))
          (gray (w-color 192 192 192)) (white (w-color 255 255 255))
          (dark (w-color 64 64 64)) (shadow (w-color 128 128 128)) (black (w-color 0 0 0))
-         (pieces (w-frame-pieces window)))
+         (pieces (if clear?
+                     (w-frame-pieces window)
+                     (w-region-subtract (w-frame-pieces window) (list (w-client-rect window))))))
    (flet ((fill-rectangle (canvas x y w h color)
             ;; a child's frame shows only inside its parent's client area, and not under siblings above it that
             ;; it clips (D159)
@@ -518,34 +551,298 @@ pair NIL to keep it; send WM_MOVE and WM_SIZE and draw again."
                 (draw-string canvas mx (+ top 1) text :foreground black :background gray)
                 (incf mx (+ 16 (* 8 (length text)))))))))))))
 
-(defun w-recompose ()
-  "Draws the desktop and every visible window's frame again; their client areas are to be painted."
-  (let ((canvas (w-screen)))
-    (fill-rectangle canvas 0 0 (canvas/width canvas) (canvas/height canvas) (w-desktop-color))
-    (dolist (window (reverse *w-windows*))            ; bottom first: a parent before its children
-      (when (w-shown? window)
-        (w-draw-frame window)
-        (w-invalidate window nil t)))))
+;;; ---- surfaces: a top-level window and its descendants are drawn on a canvas of its own, whose pixels stay while others
+;;; cover it, move or go; the screen is composed of these
 
-(defun w-invalidate (window rect erase)
-  "Adds RECT (client coordinates; NIL: all of it) to WINDOW's region to paint."
-  (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
-    (let ((r (or rect (list 0 0 (- x2 x1) (- y2 y1))))
-          (old (w-window/invalid window)))
-      (setf (w-window/invalid window)
-            (if old
-                (list (min (first old) (first r)) (min (second old) (second r))
-                      (max (third old) (third r)) (max (fourth old) (fourth r)))
-                r))
-      (when erase (setf (w-window/erase window) t))
-      ;; a parent's painting covers its children, which paint after it (D157), unless it clips them (D158)
+(defun w-canvas-rect (canvas)
+  "CANVAS's rectangle on the screen: x1 y1 x2 y2."
+  (list (canvas/x canvas) (canvas/y canvas)
+        (+ (canvas/x canvas) (canvas/width canvas)) (+ (canvas/y canvas) (canvas/height canvas))))
+
+(defun w-make-surface (window)
+  "A gray canvas of WINDOW's size at its place."
+  (let ((canvas (make-canvas :framebuffer nil :width (max 1 (w-window/width window)) :height (max 1 (w-window/height window)))))
+    (setf (canvas/x canvas) (w-window/x window) (canvas/y canvas) (w-window/y window))
+    (clear-canvas canvas (w-color 192 192 192))
+    (setf (canvas/dirty canvas) nil)
+    canvas))
+
+(defun w-surface (window)
+  "The canvas WINDOW is drawn on, its top-level window's, made when first needed."
+  (let ((top (w-top-level window)))
+    (or (w-window/surface top)
+        (let ((made (w-make-surface top)))
+          (call-with-mutex *w-windows-lock*
+            (lambda () (or (w-window/surface top) (setf (w-window/surface top) made))))))))
+
+(defun w-copy-pixels (from to rect &optional (dx 0) (dy 0))
+  "Copy the pixels of the screen rectangle RECT of the canvas FROM to the canvas TO, DX, DY further, as far as both have them."
+  (destructuring-bind (x1 y1 x2 y2)
+      (w-intersection (w-intersection rect (w-canvas-rect from))
+                      (destructuring-bind (a b c d) (w-canvas-rect to) (list (- a dx) (- b dy) (- c dx) (- d dy))))
+    (when (and (< x1 x2) (< y1 y2))
+      (let ((source (canvas/pixels from)) (target (canvas/pixels to)) (bytes (* 4 (- x2 x1))))
+        (do ((y y1 (1+ y))) ((>= y y2))
+          (let ((s (* 4 (+ (* (- y (canvas/y from)) (canvas/width from)) (- x1 (canvas/x from)))))
+                (d (* 4 (+ (* (- (+ y dy) (canvas/y to)) (canvas/width to)) (- (+ x1 dx) (canvas/x to))))))
+            (replace target source :start1 d :end1 (+ d bytes) :start2 s :end2 (+ s bytes)))))
+      (mark-dirty to (+ x1 dx) (+ y1 dy) (+ x2 dx) (+ y2 dy)))))
+
+(defun w-resize-surface (window)
+  "Give the top-level WINDOW, if it has a surface, one of its present size with the same pixels."
+  (let ((old (w-window/surface window)))
+    (when (and old (not (and (= (canvas/width old) (max 1 (w-window/width window)))
+                             (= (canvas/height old) (max 1 (w-window/height window))))))
+      (let ((new (w-make-surface window)))
+        (w-copy-pixels old new (w-canvas-rect old))
+        (setf (w-window/surface window) new)))))
+
+(defun w-compose (rect)
+  "Make the screen in RECT again out of the windows' surfaces, the topmost first, and the desktop where there is none; not
+under what is drawn over the windows (*W-OVERLAYS*)."
+  (let ((screen *w-screen*))
+    (when screen
+      (with-canvas (screen)
+        (let ((left (w-pieces-without (w-intersection rect (w-canvas-rect screen)) (and *w-overlays* (funcall *w-overlays*)))))
+          (dolist (window *w-windows*)
+            (when (and left (null (w-window/parent window)) (w-window/visible window))
+              (let ((own (list (w-window-rect window))) (surface (w-window/surface window)))
+                (when surface
+                  (dolist (piece (w-region-intersect left own)) (w-copy-pixels surface screen piece)))
+                (setq left (w-region-subtract left own)))))
+          (dolist (piece left)
+            (destructuring-bind (x1 y1 x2 y2) piece (fill-pixels screen x1 y1 x2 y2 (w-desktop-color)))))))))
+
+(defun w-present (window)
+  "Show what was drawn on WINDOW's surface."
+  (let* ((surface (w-surface window))
+         (dirty (with-canvas (surface) (prog1 (canvas/dirty surface) (setf (canvas/dirty surface) nil)))))
+    (when (and dirty (w-window/visible (w-top-level window))) (w-compose dirty))))
+
+(defun w-refresh-frame (window)
+  "Draw WINDOW's frame again, its title or its being enabled having changed."
+  (when (w-shown? window)
+    (w-draw-frame window)
+    (w-present window)))
+
+;;; ---- what is to be painted
+
+(defun w-client-size (window)
+  "The width and height of WINDOW's client area, in a list."
+  (destructuring-bind (x1 y1 x2 y2) (w-client-rect window) (list (- x2 x1) (- y2 y1))))
+
+(defun w-moved-rect (rect dx dy)
+  "RECT moved by DX, DY."
+  (list (+ (first rect) dx) (+ (second rect) dy) (+ (third rect) dx) (+ (fourth rect) dy)))
+
+(defun w-bounds (rects)
+  "The smallest rectangle around RECTS, 0 0 0 0 for none."
+  (if (null rects)
+      (list 0 0 0 0)
+      (fold-left (lambda (a b) (list (min (first a) (first b)) (min (second a) (second b))
+                                     (max (third a) (third b)) (max (fourth a) (fourth b))))
+                 (copy-list (first rects)) (rest rects))))
+
+(defun w-painted (window)
+  "Nothing of WINDOW is to be painted any more."
+  (setf (w-window/invalid window) nil (w-window/region window) '() (w-window/inside window) '() (w-window/erase window) nil))
+
+(defun w-invalidate (window rect erase &optional all?)
+  "Add RECT (client coordinates; NIL: all of it) to WINDOW's region to paint, as far as it shows.  A parent's painting
+covers its children, which paint after it (D157), unless it clips them (D158): those are painted too only when ALL?."
+  (when (w-shown? window)
+    (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
+      (declare (ignore x2 y2))
+      (let* ((clips? (logtest (w-window/style window) #x2000000))
+             (showing (w-moved-rect (w-clip-rect window) (- x1) (- y1)))
+             (r (if rect (w-intersection rect showing) showing))
+             (children (remove-if-not #'w-window/visible (w-children window))))
+        (when (and (< (first r) (third r)) (< (second r) (fourth r)))
+          (w-add-region window
+                        (if clips?
+                            (w-pieces-without r (mapcar (lambda (child) (w-moved-rect (w-window-rect child) (- x1) (- y1))) children))
+                            (list r))
+                        erase)
+          (when (or all? (not clips?))
+            (dolist (child children)
+              (w-invalidate-screen child (w-moved-rect r x1 y1) erase all?))))))))
+
+(defun w-add-region (window rects erase)
+  "Add RECTS (none: a WM_PAINT with nothing to paint) to WINDOW's region to paint; a long region becomes its bounds."
+  (let ((region (append (w-region-subtract (w-window/region window) rects) rects)))
+    (setf (w-window/region window) region (w-window/invalid window) (w-bounds region))
+    (when erase (setf (w-window/erase window) t))
+    (when (> (length region) 32)
+      (setf (w-window/region window) (list (w-bounds region)))
+      ;; its painting covers more of its children than it did
       (unless (logtest (w-window/style window) #x2000000)
-        (dolist (child (w-children window))
-          (when (w-window/visible child) (w-invalidate child nil erase)))))))
+        (let ((client (w-client-rect window)))
+          (dolist (child (w-children window))
+            (when (w-window/visible child)
+              (w-invalidate-screen child (w-moved-rect (w-bounds region) (first client) (second client)) erase))))))))
+
+(defun w-invalidate-screen (window rect erase &optional all?)
+  "W-INVALIDATE for the screen rectangle RECT, which may reach WINDOW's frame, drawn again with it."
+  (let ((client (w-client-rect window)))
+    (when (w-region-subtract (w-region-intersect (list rect) (list (w-window-rect window))) (list client))
+      (setf (w-window/frame window) t))
+    (w-invalidate window (w-moved-rect rect (- (first client)) (- (second client))) erase all?)))
+
+(defun w-paint-frame (window)
+  "Draw WINDOW's frame again if its parent's painting or a move spoiled it."
+  (when (w-window/frame window) (w-refresh-frame window)))
+
+(defun w-paint (window)
+  "Send WINDOW WM_PAINT.  What its procedure did not paint counts as painted; what was invalidated meanwhile does not."
+  (let ((invalid (w-window/invalid window)))
+    (prog1 (w-send window #xF 0 0)
+      (when (eq (w-window/invalid window) invalid) (w-painted window)))))
+
+(defun w-uncovered (window rects)
+  "The screen rectangles RECTS no longer show the child WINDOW: its parent and what else is there is to be painted."
+  (let ((parent (w-window/parent window)))
+    (dolist (rect rects) (w-invalidate-screen parent rect t t))))
+
+(defun w-covered (window rects)
+  "The screen rectangles RECTS now show the child WINDOW.  Windows has the parent paint them too, or, where it clips its
+children, sends it a WM_PAINT with nothing to paint."
+  (let ((parent (w-window/parent window)))
+    (if (logtest (w-window/style parent) #x2000000)
+        (w-add-region parent '() nil)
+        (dolist (rect rects) (w-invalidate-screen parent rect t)))))
+
+(defun w-appear (window)
+  "WINDOW shows now: its frame and those inside it are drawn and all of them is to be painted."
+  (dolist (w (reverse *w-windows*))     ; bottom first: a parent before its children
+    (when (and (w-descendant? w window) (w-shown? w))
+      (w-draw-frame w t)))
+  (if (w-window/parent window)
+      (w-covered window (w-frame-pieces window))
+      (w-compose (w-window-rect window)))
+  (w-invalidate window nil t t)
+  (w-present window))
+
+(defun w-disappeared (window pieces)
+  "WINDOW no longer shows where it did, on the screen rectangles PIECES."
+  (if (w-window/parent window)
+      (when (w-shown? (w-window/parent window)) (w-uncovered window pieces))
+      (dolist (piece pieces) (w-compose piece))))
+
+(defun w-placed (window x0 y0 width0 height0 before client)
+  "WINDOW, which shows, was at X0, Y0, WIDTH0 by HEIGHT0, on the screen rectangles BEFORE, its client area's size CLIENT:
+keep its pixels and have the rest painted."
+  (let* ((dx (- (w-window/x window) x0)) (dy (- (w-window/y window) y0))
+         (sized? (not (and (= width0 (w-window/width window)) (= height0 (w-window/height window)))))
+         (size (w-client-size window)) (class (w-window/class window)) (style (if (w-class? class) (w-class/style class) 0))
+         (all? (or (and (logtest style 2) (/= (first size) (first client)))            ; CS_HREDRAW
+                   (and (logtest style 1) (/= (second size) (second client))))))       ; CS_VREDRAW
+    (unless (and (not sized?) (= dx 0) (= dy 0))
+      (if (null (w-window/parent window))
+          (progn
+            (when sized?
+              (w-draw-frame window)
+              (if all?
+                  (w-invalidate window nil t)
+                  (dolist (rect (w-subtract (list* 0 0 size) (list* 0 0 client))) (w-invalidate window rect t t))))
+            (w-compose (list x0 y0 (+ x0 width0) (+ y0 height0)))
+            (w-compose (w-window-rect window)))
+          (let* ((after (w-frame-pieces window))
+                 (kept (and (not all?)
+                            (destructuring-bind (cx1 cy1 cx2 cy2) (w-client-rect window)
+                              (declare (ignore cx2 cy2))
+                              (w-region-intersect
+                               (w-region-intersect (mapcar (lambda (r) (w-moved-rect r dx dy)) before) after)
+                               ;; the frame of another size is drawn again, not kept
+                               (list (if sized?
+                                         (list cx1 cy1 (+ cx1 (min (first size) (first client)))
+                                               (+ cy1 (min (second size) (second client))))
+                                         (w-window-rect window)))))))
+                 (surface (w-surface window)))
+            (when (and kept (not (and (= dx 0) (= dy 0))))
+              (let ((copy (w-make-surface window)))
+                ;; by way of a copy: the old and new places may overlap
+                (dolist (r kept) (w-copy-pixels surface copy (w-moved-rect r (- dx) (- dy)) dx dy))
+                (with-canvas (surface) (dolist (r kept) (w-copy-pixels copy surface r)))))
+            (when sized? (w-draw-frame window))
+            (w-uncovered window (w-region-subtract before after))
+            (let ((new (w-region-subtract after kept)))
+              (when sized? (setq new (w-region-intersect new (list (w-client-rect window)))))
+              (when new
+                (unless (logtest (w-window/style (w-window/parent window)) #x2000000)
+                  (dolist (rect new) (w-invalidate-screen (w-window/parent window) rect t)))
+                (dolist (rect new) (w-invalidate-screen window rect t t))))
+            (w-present window))))))
+
+(defun w-refresh-all ()
+  "Draw every window's frame again and have all of them painted."
+  (dolist (window (reverse *w-windows*))
+    (when (w-shown? window)
+      (w-refresh-frame window)
+      (w-invalidate window nil t t)))
+  (w-compose (w-canvas-rect (w-screen))))
+
+(defvar *w-attachments* '() "AttachThreadInput's attachments, (W-GUI . W-GUI) each, as often as it was called.")
+
+(defun w-attached (gui)
+  "GUI and those attached to it, directly or by others."
+  (let next ((found (list gui)))
+    (let ((more (loop for (a . b) in *w-attachments*
+                      when (and (member a found) (not (member b found))) collect b
+                      when (and (member b found) (not (member a found))) collect a)))
+      (if more (next (cons (first more) found)) found))))
+
+(defun w-attach (gui to)
+  "Have the threads of GUI and TO share their input state: that of the one with the topmost window, whose keys the user
+types, as Windows keeps the foreground's.  The input state given up, or NIL when they shared one already."
+  (call-with-mutex *w-windows-lock*
+    (lambda ()
+      (let* ((ours (w-gui/shared gui)) (theirs (w-gui/shared to))
+             (front (find-if (lambda (w) (and (null (w-window/parent w)) (w-window/visible w)
+                                              (member (w-gui/shared (w-window/gui w)) (list ours theirs))))
+                             *w-windows*))
+             (kept (if front (w-gui/shared (w-window/gui front)) theirs)))
+        (push (cons gui to) *w-attachments*)
+        (unless (eq ours theirs)
+          (dolist (g (w-attached gui)) (setf (w-gui/shared g) kept))
+          (if (eq kept ours) theirs ours))))))
+
+(defun w-part (guis)
+  "Give GUIS, attached to each other and no longer to others that share their input state, one of their own: the keys, and
+the focus and the capture when a window of theirs has them."
+  (let ((old (w-gui/shared (first guis))) (new (make-w-input)))
+    (flet ((ours? (handle) (let ((gui (w-handle-gui handle))) (and gui (member gui guis)))))
+      (setf (w-input/keys new) (w-input/keys old) (w-input/buttons new) (w-input/buttons old))
+      (when (ours? (w-input/focus old)) (setf (w-input/focus new) (w-input/focus old)))
+      (when (ours? (w-input/capture old)) (setf (w-input/capture new) (w-input/capture old)))
+      (let ((active (w-active-window (first guis))))
+        (setf (w-input/active new) (if (and active (member (w-window/gui active) guis)) (w-window/handle active) :none))))
+    new))
+
+(defun w-separate (gui to)
+  "After an attachment of GUI and TO went: when nothing else attaches them, each has an input state of its own again."
+  (let ((ours (w-attached gui)))
+    (unless (member to ours)
+      (let* ((theirs (w-attached to)) (a (w-part ours)) (b (w-part theirs)))
+        (dolist (g ours) (setf (w-gui/shared g) a))
+        (dolist (g theirs) (setf (w-gui/shared g) b))))))
+
+(defun w-detach (gui to)
+  "Undo one W-ATTACH of GUI to TO; whether there was one."
+  (let ((pair (find-if (lambda (pair) (and (eq (car pair) gui) (eq (cdr pair) to))) *w-attachments*)))
+    (when pair
+      (setq *w-attachments* (remove pair *w-attachments* :test #'eq))
+      (w-separate gui to)
+      t)))
+
+(defun w-detach-all (gui)
+  "Undo every attachment of GUI, whose thread ends."
+  (loop for pair = (find-if (lambda (pair) (or (eq (car pair) gui) (eq (cdr pair) gui))) *w-attachments*)
+        while pair do (w-detach (car pair) (cdr pair))))
 
 (defun w-gui-process-ended (w)
   "Called when a program has ended, by its Lisp threads and by whoever waits for it: its windows go."
   (let ((main (win32/gui w)))
+    (when main (dolist (gui (win32/guis w)) (w-detach-all gui)))
     (when main (w-windows-ended (lambda (window) (eq (w-gui/main (w-window/gui window)) main))))))
 
 (defun w-gui-thread-ended (thread)
@@ -553,20 +850,24 @@ pair NIL to keep it; send WM_MOVE and WM_SIZE and draw again."
   (let ((gui (w-thread/gui thread)))
     (when gui
       (setf (win32/guis *w*) (remove gui (win32/guis *w*)))
+      (w-detach-all gui)
       (w-windows-ended (lambda (window) (eq (w-window/gui window) gui))))))
 
 (defun w-windows-ended (test)
   "Forget the windows of which TEST is true, whose thread is no more, and those inside them."
-  (let ((gone '()))
+  (let ((gone '()) (showed '()))
     (call-with-mutex *w-windows-lock*
       (lambda ()
         (setq gone (remove-if-not (lambda (window)
                                     (do ((w window (w-window/parent w))) ((null w) nil) (when (funcall test w) (return t))))
                                   *w-windows*)
+              showed (loop for window in gone
+                           when (and (w-shown? window) (not (member (w-window/parent window) gone)))
+                             collect (cons window (w-frame-pieces window)))
               *w-windows* (remove-if (lambda (window) (member window gone)) *w-windows*))))
     (when gone
       (when *w-window-gone* (dolist (window gone) (funcall *w-window-gone* window nil)))
-      (w-recompose))))
+      (loop for (window . pieces) in showed do (w-disappeared window pieces)))))
 
 ;;; ---- drawing surfaces
 
@@ -600,24 +901,33 @@ pair NIL to keep it; send WM_MOVE and WM_SIZE and draw again."
 
 (defun w-dc-surface (dc)
   "DC's pixels: the array, its width and height, the origin's position in it and the clip (x1 y1 x2 y2) bounding
-the pieces it may draw on, which are the seventh value (D158)."
+the pieces it may draw on, which are the seventh value (D158); all in the array's coordinates.  For a window, the
+canvas is the eighth: whoever draws marks it (W-DC-MARK) and then calls W-PRESENT."
   (let ((window (w-dc/window dc)))
     (if window
-        (let ((canvas (w-screen)) (shift (w-dc/shift dc)) (bounds (w-dc/bounds dc)))
+        (let* ((canvas (w-surface window)) (left (canvas/x canvas)) (top (canvas/y canvas))
+               (shift (w-dc/shift dc)) (bounds (w-dc/bounds dc)))
           (destructuring-bind (cx1 cy1 x2 y2) (w-client-rect window)
             (declare (ignore x2 y2))
             ;; a control's DC (D160): its origin the control's corner, only on the control's pieces
-            (let* ((x1 (+ cx1 (if shift (car shift) 0))) (y1 (+ cy1 (if shift (cdr shift) 0)))
-                   (screen (list 0 0 (canvas/width canvas) (canvas/height canvas)))
-                   (pieces (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
-                                          (mapcar (lambda (piece) (w-intersection piece screen))
-                                                  (if bounds (w-region-intersect (w-visible-pieces window) bounds) (w-visible-pieces window))))))
+            (let* ((x1 (- (+ cx1 (if shift (car shift) 0)) left)) (y1 (- (+ cy1 (if shift (cdr shift) 0)) top))
+                   (all (list 0 0 (canvas/width canvas) (canvas/height canvas)))
+                   (pieces (w-region-intersect
+                            (mapcar (lambda (piece) (w-moved-rect piece (- left) (- top)))
+                                    (if bounds (w-region-intersect (w-visible-pieces window) bounds) (w-visible-pieces window)))
+                            (list all))))
               (values (canvas/pixels canvas) (canvas/width canvas) (canvas/height canvas) x1 y1
-                      (w-intersection (w-clip-rect window) screen) (w-dc-clipped dc pieces x1 y1)))))
+                      (w-intersection (w-moved-rect (w-clip-rect window) (- left) (- top)) all)
+                      (w-dc-clipped dc pieces x1 y1) canvas))))
         (let* ((bitmap (or (w-object (w-dc/bitmap dc)) (make-w-bitmap 1 1 (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0))))
                (all (list 0 0 (w-bitmap/width bitmap) (w-bitmap/height bitmap))))
           (values (w-bitmap/pixels bitmap) (w-bitmap/width bitmap) (w-bitmap/height bitmap) 0 0 all
                   (w-dc-clipped dc (list all) 0 0))))))
+
+(defun w-dc-mark (canvas x1 y1 x2 y2)
+  "Mark the rectangle, in CANVAS's own coordinates, as drawn."
+  (let ((x (canvas/x canvas)) (y (canvas/y canvas)))
+    (mark-dirty canvas (+ x x1) (+ y y1) (+ x x2) (+ y y2))))
 
 (defun w-dc-clipped (dc pieces ox oy)
   "PIECES within DC's clip region (SelectClipRgn, D159), whose rectangles are relative to the origin OX, OY."
@@ -630,18 +940,18 @@ the pieces it may draw on, which are the seventh value (D158)."
 (defun w-call-with-painter (dc receiver)
   "Call RECEIVER with a function of (x1 y1 x2 y2 pixel) that fills that rectangle, in DC's coordinates, within the
 pieces DC may draw on (D159), the surface and its pieces worked out once; a window DC holds the canvas meanwhile."
-  (multiple-value-bind (pixels width height ox oy clip pieces) (w-dc-surface dc)
+  (multiple-value-bind (pixels width height ox oy clip pieces canvas) (w-dc-surface dc)
     (declare (ignore height clip))
-    (let ((data (%octet-data pixels)) (window? (w-dc/window dc)))
+    (let ((data (%octet-data pixels)))
       (flet ((paint (x1 y1 x2 y2 pixel)
                (let ((target (list (+ ox x1) (+ oy y1) (+ ox x2) (+ oy y2))))
                  (dolist (piece pieces)
                    (destructuring-bind (a1 b1 a2 b2) (w-intersection piece target)
                      (when (and (< a1 a2) (< b1 b2))
                        (do ((y b1 (1+ y))) ((>= y b2)) (%octets-fill32 data (* 4 (+ (* y width) a1)) (- a2 a1) pixel))
-                       (when window? (mark-dirty (w-screen) a1 b1 a2 b2))))))))
-        (if window?
-            (with-canvas ((w-screen)) (funcall receiver #'paint))
+                       (when canvas (w-dc-mark canvas a1 b1 a2 b2))))))))
+        (if canvas
+            (prog1 (with-canvas (canvas) (funcall receiver #'paint)) (w-present (w-dc/window dc)))
             (funcall receiver #'paint))))))
 
 (defun w-octet-vector (array)
@@ -657,13 +967,13 @@ pieces DC may draw on (D159), the surface and its pieces worked out once; a wind
   "Call RECEIVER with DC's pixels' octet vector, its width in pixels, the screen or bitmap point of DC's origin,
 the pieces DC may draw on (in the pixels' coordinates) and a function of (x1 y1 x2 y2) marking what was drawn
 (D160); a window DC holds the canvas meanwhile."
-  (multiple-value-bind (pixels width height ox oy clip pieces) (w-dc-surface dc)
+  (multiple-value-bind (pixels width height ox oy clip pieces canvas) (w-dc-surface dc)
     (declare (ignore height clip))
     (let ((data (w-octet-vector pixels)))
-      (if (w-dc/window dc)
-          (let ((canvas (w-screen)))
-            (with-canvas (canvas)
-              (funcall receiver data width ox oy pieces (lambda (x1 y1 x2 y2) (mark-dirty canvas x1 y1 x2 y2)))))
+      (if canvas
+          (prog1 (with-canvas (canvas)
+                   (funcall receiver data width ox oy pieces (lambda (x1 y1 x2 y2) (w-dc-mark canvas x1 y1 x2 y2))))
+            (w-present (w-dc/window dc)))
           (funcall receiver data width ox oy pieces (lambda (x1 y1 x2 y2) (declare (ignore x1 y1 x2 y2)) nil))))))
 
 (defun w-dc-blend (dc x y width height source alpha color &optional (channels 1))
@@ -680,7 +990,7 @@ coordinates, within what it may draw on (D160)."
 (defun w-blit (destination dx dy width height source sx sy)
   "Copies WIDTH x HEIGHT pixels from SX, SY of the DC SOURCE to DX, DY of DESTINATION, within the pieces it may
 draw on."
-  (multiple-value-bind (dp dw dh dox doy dclip pieces) (w-dc-surface destination)
+  (multiple-value-bind (dp dw dh dox doy dclip pieces canvas) (w-dc-surface destination)
     (declare (ignore dh dclip))
     (multiple-value-bind (sp sw sh sox soy sclip) (w-dc-surface source)
       (declare (ignore sw sh))
@@ -696,10 +1006,10 @@ draw on."
                        (let ((d (* 4 (+ (* (+ y1 row) dw) x1 left)))
                              (s (* 4 (+ (* (+ v1 row) sw) u1 left))))
                          (replace dp sp :start1 d :end1 (+ d (* 4 (- right left))) :start2 s)))
-                     (when (w-dc/window destination)
-                       (mark-dirty (w-screen) (+ x1 left) (+ y1 top) (+ x1 right) (+ y1 bottom)))))))
-          (if (w-dc/window destination)
-              (with-canvas ((w-screen)) (dolist (piece pieces) (copy piece)))
+                     (when canvas
+                       (w-dc-mark canvas (+ x1 left) (+ y1 top) (+ x1 right) (+ y1 bottom)))))))
+          (if canvas
+              (progn (with-canvas (canvas) (dolist (piece pieces) (copy piece))) (w-present (w-dc/window destination)))
               (dolist (piece pieces) (copy piece))))))))
 
 (defun w-surface-fill (dc rect pixel)
@@ -741,7 +1051,14 @@ BACKGROUND (NIL: transparent), within the pieces DC may draw on (D158)."
       (destructuring-bind (rx1 ry1 rx2 ry2)
           (w-intersection piece (list (+ x1 (first rect)) (+ y1 (second rect)) (+ x1 (third rect)) (+ y1 (fourth rect))))
         (when (and (< rx1 rx2) (< ry1 ry2))
-          (fill-rectangle (w-screen) rx1 ry1 (- rx2 rx1) (- ry2 ry1) color))))))
+          (fill-rectangle (w-surface window) rx1 ry1 (- rx2 rx1) (- ry2 ry1) color))))
+    (w-present window)))
+
+(defun w-erase-region (window)
+  "Fill WINDOW's region to paint with its class's brush, if it is to be erased."
+  (when (w-window/erase window)
+    (let ((color (w-brush-color (w-class/brush (w-window/class window)))))
+      (dolist (rect (w-window/region window)) (w-fill-client window rect color)))))
 
 ;;; ---- resources
 
@@ -928,9 +1245,10 @@ absent."
 
 ;;; ---- USER32: classes and windows
 
-(defun w-register-class (&optional (wide? t))
+(defun w-register-class (&optional (wide? t) extended?)
   "Register the caller's WNDCLASSEXW, or WNDCLASSW (RegisterClassW: the same offsets for all this reads), in this
-program and return the assigned class atom.  Without WIDE? the structure is the A function's, its strings narrow."
+program and return the assigned class atom; EXTENDED? says which, for the style's place.  Without WIDE? the structure is the A
+function's, its strings narrow."
   ;; RegisterClassExW (WNDCLASSEXW *), RegisterClassW (WNDCLASSW *)
   (let* ((b (w-read (%w-arg 0) 72))
          (name-arg (u64 b 64))
@@ -940,9 +1258,13 @@ program and return the assigned class atom.  Without WIDE? the structure is the 
          (atom (+ #xC000 (length (w-gui/classes gui))))
          (menu (cond ((= menu-arg 0) nil) ((< menu-arg #x10000) menu-arg)
                      (t (string-upcase (w-window-text menu-arg wide?)))))
-         (class (make-w-class name atom (u64 b 8) (u64 b 48) menu (u64 b 24) (u64 b 40) wide?)))
+         (class (make-w-class name atom (u64 b 8) (u64 b 48) menu (u64 b 24) (u64 b 40) wide?
+                              (little-endian-u32 b (if extended? 4 0)))))
     (setf (w-gui/classes gui) (cons class (w-gui/classes gui)))
     atom))
+
+(defun w-register-class-ex ()
+  "RegisterClassExW." (w-register-class t t))
 
 (defun w-find-class (argument &optional (wide? t))
   "Find a registered window class by atom or by the case-insensitive name, wide or narrow, at ARGUMENT."
@@ -963,12 +1285,22 @@ WINDOW, waiting for it, when that is another of the program's.  After WM_PAINT, 
   (when (w-elsewhere? (w-window/gui window))
     (return-from w-send (w-ask (w-window/gui window) (lambda () (w-send window message wparam lparam wide?)))))
   (let* ((procedure (w-window/procedure window))
+         (update (and (= message #xF) (w-window/invalid window) (w-update-rects window)))
          (result (w-call-procedure (if (functionp procedure)
                                        (lambda (message wparam lparam) (funcall procedure window message wparam lparam))
                                        procedure)
                                    (w-window/wide window) (w-window/handle window) message wparam lparam wide?)))
-    (when (and (= message #xF) *w-after-paint*) (funcall *w-after-paint* window))
+    (when (= message #xF)
+      (w-paint-frame window)
+      (mapc #'w-paint-frame (w-children window))
+      (when *w-after-paint* (let ((*w-update* update)) (funcall *w-after-paint* window))))
     result))
+
+(defun w-update-rects (window)
+  "*W-UPDATE* for WINDOW's WM_PAINT: the screen rectangles of its region to paint and of its controls'."
+  (let ((client (w-client-rect window)))
+    (or (mapcar (lambda (r) (w-moved-rect r (first client) (second client))) (append (w-window/region window) (w-window/inside window)))
+        (list (list 0 0 0 0)))))
 
 (defun w-text-length (text wide?)
   "The length of TEXT for a window function: its UTF-16 units when WIDE?, else its UTF-8 bytes."
@@ -1125,6 +1457,7 @@ With WS_CHILD and a window PARENT-HANDLE it is that window's child and MENU-OR-I
   "Send WINDOW's destruction messages, remove it and its timers, release its capture and redraw if
 visible."
   (when (lookup-w-window (w-window/handle window))
+    (w-show window nil)                ; first, as on Windows: what goes inside it uncovers nothing
     (w-send window #x2 0 0)            ; WM_DESTROY
     (when *w-window-gone* (funcall *w-window-gone* window t)) ; its child controls, which hear WM_DESTROY after it
     (dolist (child (w-children window)) (w-destroy child)) ; and its child windows (D157)
@@ -1137,21 +1470,21 @@ visible."
       ;; the program's last window gone, the pointer is the arrow again (D161)
       (unless (or (null *w-screen*) (find (w-gui/main gui) *w-windows* :key (lambda (w) (w-gui/main (w-window/gui w)))))
         (set-canvas-cursor-image *w-screen* nil)
-        (set-canvas-drag *w-screen* 0 0 nil)))
-    (when (w-shown? window) (w-recompose))))
+        (set-canvas-drag *w-screen* 0 0 nil)))))
 
 (defun w-show (window show)
-  "Set WINDOW's visibility from SHOW, recomposing the desktop only when visibility changes."
+  "Set WINDOW's visibility from SHOW; when it changes, have painted what shows now.  A top-level window shown becomes the
+active one, whose keys these are."
   (unless (eq (not show) (not (w-window/visible window)))
-    (setf (w-window/visible window) show)
-    (w-recompose)))
+    (let ((before (and (w-shown? window) (w-frame-pieces window))))
+      (setf (w-window/visible window) (and show t))
+      (when (and show (null (w-window/parent window))) (setf (w-gui/active (w-window/gui window)) (w-window/handle window)))
+      (cond ((not show) (when before (w-disappeared window before)))
+            ((w-shown? window) (w-appear window))))))
 
 (defun w-paint-now (window)
   "Send WM_PAINT for a visible invalid WINDOW and clear its pending paint and erase requests."
-  (when (and (w-shown? window) (w-window/invalid window))
-    (w-send window #xF 0 0)            ; WM_PAINT
-    ;; a procedure that did not paint: the region counts as painted
-    (setf (w-window/invalid window) nil (w-window/erase window) nil)))
+  (when (and (w-shown? window) (w-window/invalid window)) (w-paint window)))
 
 (defun w-show-window ()
   "Show or hide the requested window, which hears WM_SHOWWINDOW when that is a change, and return one if it was
@@ -1182,9 +1515,10 @@ WM_SIZE and redraw."
 redraws the desktop."
   ;; RedrawWindow (window, rect, region, flags)
   (let ((window (lookup-w-window (%w-arg 0))) (flags (w-uint 3)))
-    (cond ((null window) (when (= (%w-arg 0) 0) (w-recompose)))
+    (cond ((null window) (when (= (%w-arg 0) 0) (w-refresh-all)))
           (t (when (logtest flags 1)    ; RDW_INVALIDATE
-               (w-invalidate window (if (= (%w-arg 1) 0) nil (w-get-rect (%w-arg 1))) (logtest flags 4)))
+               (w-invalidate window (if (= (%w-arg 1) 0) nil (w-get-rect (%w-arg 1))) (logtest flags 4)
+                             (logtest flags #x80))) ; RDW_ALLCHILDREN
              (when (logtest flags #x300) ; RDW_UPDATENOW, RDW_ERASENOW
                (w-paint-now window))))
     1))
@@ -1193,7 +1527,7 @@ redraws the desktop."
   "DefWindowProc's part of WM_SETTEXT, WM_GETTEXT and WM_GETTEXTLENGTH: WINDOW's title itself; its result."
   (case message
     (#xC (setf (w-window/title window) (or (w-window-text lparam wide?) ""))
-     (when (w-window/visible window) (w-recompose))
+     (w-refresh-frame window)
      1)
     (#xD (w-control-text-out (w-window/title window) lparam wparam wide?))
     (t (w-text-length (w-window/title window) wide?))))
@@ -1211,9 +1545,8 @@ the call is DefWindowProcA, its text narrow."
            (w-send window #x10 0 0) 0)
           ((= message #x20) (w-default-set-cursor window (%w-arg 2) (%w-arg 3))) ; WM_SETCURSOR (D161)
           ((= message #xF)                                          ; WM_PAINT
-           (when (w-window/erase window)
-             (w-fill-client window (w-window/invalid window) (w-brush-color (w-class/brush (w-window/class window)))))
-           (setf (w-window/invalid window) nil (w-window/erase window) nil)
+           (w-erase-region window)
+           (w-painted window)
            0)
           (t 0))))
 
@@ -1257,10 +1590,10 @@ index."
             (progn (w-put-rect (%w-arg 0) (list 0 0 0 0)) 0))))))
 
 (defun w-set-capture ()
-  "Give the requested window mouse capture and return this thread's previous capture handle; 0 for another thread's
-window, which gets none."
+  "Give the requested window mouse capture and return the previous one, of this thread and those attached to it; 0 for
+another thread's window, which gets none."
   (let ((gui (current-w-gui)))
-    (if (eq (or (w-handle-gui (%w-arg 0)) gui) gui)
+    (if (eq (w-gui/shared (or (w-handle-gui (%w-arg 0)) gui)) (w-gui/shared gui))
         (prog1 (w-gui/capture gui) (setf (w-gui/capture gui) (%w-arg 0)))
         0)))
 (defun w-release-capture ()
@@ -1303,6 +1636,7 @@ lparam), or NIL.  Keys go to the program's topmost enabled window; a disabled wi
   (if (member (first event) '(:key :char))
       (let ((window (w-key-window gui)))
         (and window
+             (or (eq (w-window/gui window) gui) (w-own-gui? (w-window/gui window)))   ; an attached thread's may be
              (let ((m (if (eq (first event) :char)
                           (list (w-window/handle window) #x102 (second event) 1) ; WM_CHAR
                           (destructuring-bind (vk down? &optional alt?) (rest event)
@@ -1314,6 +1648,10 @@ lparam), or NIL.  Keys go to the program's topmost enabled window; a disabled wi
                ;; to the focused child control, if any (D156)
                (or (and *w-key-input* (funcall *w-key-input* window m)) m))))
       (destructuring-bind (x y message buttons) (rest event)
+        (when (member message '(#x201 #x204 #x207))                  ; a click activates
+          (let ((hit (w-window-at x y)))
+            (when (and hit (eq (w-window/gui hit) gui) (w-window/enabled (w-top-level hit)))
+              (setf (w-gui/active gui) (w-window/handle (w-top-level hit))))))
         (let ((window (or (and (/= (w-gui/capture gui) 0) (lookup-w-window (w-gui/capture gui)))
                           (w-window-at x y))))
           (when (and window (eq (w-window/gui window) gui) (w-usable? window))
@@ -1331,13 +1669,20 @@ lparam), or NIL.  Keys go to the program's topmost enabled window; a disabled wi
                      (list (w-window/handle window) #x112 #xF060 0))
                     (t nil))))))))
 
+(defun w-active-window (gui)
+  "The active window of GUI's thread and those attached to it: the top-level window last shown or given the focus while
+it takes input, else the topmost that does; NIL after threads parted, until one is activated."
+  (let ((active (w-gui/active gui)))
+    (flet ((usable? (w) (and (w-window/visible w) (w-window/enabled w) (eq (w-gui/shared (w-window/gui w)) (w-gui/shared gui)))))
+      (unless (eq active :none)
+        (let ((window (and active (lookup-w-window active))))
+          (if (and window (null (w-window/parent window)) (usable? window))
+              window
+              (find-if (lambda (w) (and (null (w-window/parent w)) (usable? w))) *w-windows*)))))))
+
 (defun w-key-window (gui)
-  "The window GUI's keys go to: the focus window SetFocus chose, while it shows in the topmost window that takes
-input; else that window."
-  (let ((top (find-if (lambda (w) (and (eq (w-window/gui w) gui) (null (w-window/parent w)) (w-window/visible w)
-                                       (w-window/enabled w)))
-                      *w-windows*))
-        (focus (lookup-w-window (w-gui/focus gui))))
+  "The window GUI's keys go to: the focus window SetFocus chose, while it shows in the active window; else that window."
+  (let ((top (w-active-window gui)) (focus (lookup-w-window (w-gui/focus gui))))
     (if (and focus top (eq (w-top-level focus) top) (w-shown? focus) (w-usable? focus)) focus top)))
 
 (defun w-window-at (x y)
@@ -1467,8 +1812,7 @@ WM_PAINT."
         (let ((window (lookup-w-window hwnd)))
           (cond ((null window) 0)
                 ((= message #xF)
-                 (prog1 (w-send window message wparam lparam)
-                   (setf (w-window/invalid window) nil (w-window/erase window) nil)))
+                 (w-paint window))
                 (t (w-send window message wparam lparam)))))))
 
 (defun w-translate-accelerator ()
@@ -1535,12 +1879,15 @@ rectangle."
     (if (null window)
         0
         (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
-          (let ((rect (or (w-window/invalid window) (list 0 0 (- x2 x1) (- y2 y1))))
-                (b (make-array 72 :element-type '(unsigned-byte 8) :initial-element 0))
-                (dc (w-new-handle (make-w-dc window 0))))
-            (when (w-window/erase window)
-              (w-fill-client window rect (w-brush-color (w-class/brush (w-window/class window)))))
-            (setf (w-window/invalid window) nil (w-window/erase window) nil)
+          (declare (ignore x2 y2))
+          (let* ((rect (or (w-window/invalid window) (list 0 0 0 0)))
+                 (b (make-array 72 :element-type '(unsigned-byte 8) :initial-element 0))
+                 (context (make-w-dc window 0)) (dc (w-new-handle context)))
+            (w-paint-frame window)
+            (w-erase-region window)
+            ;; the DC draws on what is to be painted only
+            (setf (w-dc/bounds context) (or (mapcar (lambda (r) (w-moved-rect r x1 y1)) (w-window/region window)) (list (list 0 0 0 0))))
+            (w-painted window)
             (incf (w-gui/paints (w-window/gui window)))
             (put-u64 b 0 dc)
             (loop for v in rect for i from 12 by 4 do (put-u32 b i (ldb (byte 32 0) v)))
@@ -1795,7 +2142,7 @@ storage. Return zero on failure."
     ("user32.dll" "MoveWindow" :callback w-move-window)
     ("user32.dll" "PostQuitMessage" :int w-post-quit-message)
     ("user32.dll" "RedrawWindow" :callback w-redraw-window)
-    ("user32.dll" "RegisterClassExW" :int w-register-class)
+    ("user32.dll" "RegisterClassExW" :int w-register-class-ex)
     ("user32.dll" "RegisterClassW" :int w-register-class)
     ("user32.dll" "ReleaseCapture" :int w-release-capture)
     ("user32.dll" "ReleaseDC" :int w-release-dc)
@@ -1859,7 +2206,10 @@ during a drag (*W-DRAGGING*, D164)."
   (let* ((window (w-window-at x y))
          (gui (cond (*w-dragging*) (window (w-window/gui window))
                   (t (let ((w (find-if (lambda (w) (/= (w-gui/capture (w-window/gui w)) 0)) *w-windows*)))
-                       (and w (w-window/gui w)))))))
+                       (and w (w-window/gui w))))))
+         ;; the capture of an attached thread's window
+         (captor (and gui (not *w-dragging*) (lookup-w-window (w-gui/capture gui))))
+         (gui (if captor (w-window/gui captor) gui)))
     (when gui
       (setf (w-gui/point (w-gui/main gui)) (cons x y))
       (let* ((bit (case button (:left 1) (:right 2) (:middle #x10) (t 0)))
@@ -1888,7 +2238,7 @@ down before and up after (D159), and with CONTROL, Ctrl (D163)."
                     (w-process-window process)
                     (find-if #'w-window/visible *w-windows*))))
     (when window
-      (let ((gui (w-window/gui window)))
+      (let ((gui (w-window/gui (or (w-key-window (w-window/gui window)) window))))   ; the focus may be an attached thread's
         (when control (w-post-input gui (list :key 17 t nil)))
         (when shift (w-post-input gui (list :key 16 t nil)))
         (w-post-input gui (list :key vk t alt))

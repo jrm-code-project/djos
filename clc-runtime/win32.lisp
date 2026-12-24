@@ -370,6 +370,8 @@ process ends."
     (loop for word in more for at from (- rsp 8) by 8 do (w-put-u64 at word))
     (%w-call-back function a b c d nil rsp)))
 
+(defvar *w-update* nil
+  "While WM_PAINT is done, the rectangles of the screen the window's controls are drawn in again; NIL: everywhere.")
 (defvar *w-painting* nil
   "True while Lisp draws controls on the paint path, where ring 3 may be called (D160: owner and custom drawing,
 virtual list views' texts); a call into ring 3 binds it false again for the calls nested in it.")
@@ -380,7 +382,7 @@ thread, serving the calls it makes meanwhile; returns its result (a 64-bit word)
 (rsp context dispatcher), makes the call at the stack pointer rsp, which is 8 more than a multiple of 16, as if
 from the place the context describes: an unwinder that comes to the call goes on there (D151, W-PLACE-OF).  AT is
 a stack pointer alone.  XMM, (index . bits) each, sets XMM registers 0-3 for floating-point arguments (D153)."
-  (let ((thread *w-thread*) (*w-painting* nil))
+  (let ((thread *w-thread*) (*w-painting* nil) (*w-update* nil))
     (when under (push under (w-thread/under thread)))
     (multiple-value-prog1
         (w-unlocked

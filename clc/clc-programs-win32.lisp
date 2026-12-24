@@ -1925,6 +1925,162 @@ and which takes them with it when it ends: again Windows 11's lines."
       (is (search line output) "Missing ~A: ~A" line (subseq output (or (search "MSGWAIT-EXIT" output) (max 0 (- (length output) 3000))))))
     (is (not (search "DJOS lacks" output)) "~A" output)))
 
+(defparameter *win32-paints-output*
+  '("hidden:"
+    "shown: a 0,0-200,160"
+    "covered: b 0,0-100,80"
+    "disabled:"
+    "enabled:"
+    "title:"
+    "shown again:"
+    "cover moved:"
+    "uncovered:"
+    "back: b 0,0-100,80"
+    "moved:"
+    "wider: a 200,0-220,160"
+    "taller: a 0,160-220,180"
+    "smaller:"
+    "same:"
+    "no change:"
+    "whole shown: whole 0,0-100,100"
+    "whole moved:"
+    "whole wider: whole 0,0-110,100"
+    "invalid"
+    "part: a 10,20-30,40"
+    "two parts: a 10,20-70,80"
+    "all: a 0,0-200,160"
+    "redraw: a 10,20-30,40"
+    "cut: a 190,150-200,160"
+    "nothing:"
+    "children"
+    "child hidden:"
+    "child shown: a 20,20-80,70 c 0,0-60,50"
+    "second: a 120,20-160,60 d 0,0-40,40"
+    "child moved: a 20,20-80,70"
+    "child wider: a 80,90-100,140 c 60,0-80,50"
+    "child narrower: a 80,90-100,140"
+    "child disabled:"
+    "parent away: a 0,0-10,10"
+    "parent under: a 30,100-40,110 c 10,10-20,20"
+    "child alone: c 0,0-60,50"
+    "parent moved:"
+    "child gone: a 20,90-80,140"
+    "child destroyed: a 120,20-160,60"
+    "edit made: a 10,10-60,30"
+    "edit text:"
+    "edit moved: a 10,10-60,30"
+    "edit hidden: a 10,60-60,80"
+    "edit shown: a 10,60-60,80"
+    "edit destroyed: a 10,60-60,80"
+    "cover destroyed:"
+    "pixels"
+    "covered: b 0,0-100,80"
+    "uncovered:"
+    "kept 0000ff 000000"
+    "moved:"
+    "kept 0000ff 000000"
+    "clipping"
+    "shown: a 0,0-200,160"
+    "child made: a 0,0-0,0 c 0,0-60,50"
+    "child hidden: a 20,20-80,70"
+    "child shown: a 0,0-0,0 c 0,0-60,50"
+    "child moved: a 20,20-80,70 c 60,0-70,50"
+    "parent alone: a 0,0-200,160"
+    "child cut: a 0,0-0,0 d 0,0-20,20"
+    "edit made: a 0,0-0,0"
+    "edit moved: a 10,100-60,120"
+    "edit hidden: a 70,100-120,120"
+    "edit shown: a 0,0-0,0"
+    "clip 5,6-15,26"
+    "validated:"
+    "PAINTS-END")
+  "What clc-tests/win32/paints.c printed on Windows 11.")
+
+(defparameter *win32-attach-output*
+  '("apart"
+    "start: main own none, worker theirs none"
+    "focus theirs none 5"
+    "after: main own none, worker theirs none"
+    "capture theirs none 0"
+    "after: main own none, worker theirs none"
+    "errors"
+    "self 0 87"
+    "nobody 0 87"
+    "not attached 0 87"
+    "attached"
+    "attach 1"
+    "  own killfocus to none"
+    "shared: main theirs none, worker theirs none"
+    "  theirs killfocus to own"
+    "  own setfocus from theirs"
+    "  own killfocus to own"
+    "  own setfocus from own"
+    "focus own own"
+    "after: main own none, worker own none"
+    "  own killfocus to theirs"
+    "  theirs setfocus from own"
+    "  theirs killfocus to theirs"
+    "  theirs setfocus from theirs"
+    "focus theirs theirs"
+    "after: main theirs none, worker theirs none"
+    "  theirs killfocus to edit"
+    "focus edit theirs"
+    "after: main edit none, worker edit none"
+    "capture own none"
+    "after: main edit own, worker edit own"
+    "capture theirs own"
+    "after: main edit theirs, worker edit theirs"
+    "released: main edit none, worker edit none"
+    "key 1 1"
+    "again"
+    "twice 1"
+    "detach 1"
+    "once: main edit none, worker edit none"
+    "detach 1 0"
+    "apart: main none none, worker edit none"
+    "detach 0 87"
+    "key 0 1"
+    "the other way"
+    "  own setfocus from none"
+    "  own killfocus to own"
+    "  own setfocus from own"
+    "apart: main own none, worker edit none"
+    "attach 1"
+    "  own killfocus to none"
+    "shared: main edit none, worker edit none"
+    "focus edit edit"
+    "after: main edit none, worker edit none"
+    "detach 1"
+    "apart: main none none, worker edit none"
+    "attach 1"
+    "shared: main edit none, worker edit none"
+    "ended 0 87"
+    "focus own own"
+    "main own"
+    "ATTACH-END")
+  "What clc-tests/win32/attach.c printed on Windows 11.")
+
+(test win32-paints-and-attached-input
+  "paints.c: a window's pixels stay while another covers it, moves or goes, and it is moved itself; only what is new gets
+WM_PAINT, and for which part.  attach.c: AttachThreadInput, by which threads share the focus, the capture and the key
+state, its errors, and what each keeps when they part.  Every line is the one Windows 11 printed."
+  (let ((output (remove #\Return
+                        (boot-split
+                         '((in-package "DJOS-CL-USER")
+                           (djos-system::load-warm-modules :verbose nil)
+                           (format t "~&PAINTS-START~%")
+                           (format t "~&PAINTS-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/paints.exe" :root "/w")))
+                           (format t "~&ATTACH-START~%")
+                           (format t "~&ATTACH-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/attach.exe" :root "/w")))
+                           (format t "~&LEFT ~S ~S~%" (djos-system::win32-windows) djos-system::*w-attachments*))
+                         :extra-files (win32-fixture-files '("paints" "attach"))
+                         :memory 1024 :timeout 120))))
+    (flet ((after (mark) (subseq output (or (search mark output) (max 0 (- (length output) 3000))))))
+      (is (search (format nil "~{~A~%~}" *win32-paints-output*) output) "paints.exe: ~A" (after "PAINTS-START"))
+      (is (search (format nil "~{~A~%~}" *win32-attach-output*) output) "attach.exe: ~A" (after "ATTACH-START"))
+      (is (search "LEFT NIL NIL" output) "~A" (after "ATTACH-EXIT"))
+      (is (not (search "DJOS lacks" output)) "~A" output))))
+
 (test win32-dialogs
   "D154: a Windows program whose user interface is modal (clc-tests/win32/dialog.cpp): a dialog from its resources
 with edit fields, a check box, radio buttons and push buttons, set up by its WM_INITDIALOG and read back by the

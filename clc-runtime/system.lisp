@@ -872,7 +872,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*nt-alien-stacks*) (*nt-pool-free*) (*nt-pool-blocks*) (*nt-pool-regions*) (*nt-devices*)
     (*nt-completed-irps*) (*nt-messages*) (*nt-data*) (*nt-dpc-thread*) (*nt-timers*) (*nt-interrupts*)
     (*random-key*) (*random-pool*) (*random-pool-position* . 0) (*random-since-reseed* . 0) (*random-entropy-source* . :none)
-    (*w-screen*) (*w-windows*) (*w-ports*) (*w-shared-frame* . 0) (*w-shared-programs*) (*w-realtime-base*) (*w-services*) (*w-pump*) (*w-net-sockets*) (*w-names*) (*w-waiters*) (*ps2-aux-byte*) (*ps2-keys*) (*mouse*) (*mouse-vector* . 0) (*w-mouse-buttons* . 0))
+    (*w-screen*) (*w-windows*) (*w-attachments*) (*w-ports*) (*w-shared-frame* . 0) (*w-shared-programs*) (*w-realtime-base*) (*w-services*) (*w-pump*) (*w-net-sockets*) (*w-names*) (*w-waiters*) (*ps2-aux-byte*) (*ps2-keys*) (*mouse*) (*mouse-vector* . 0) (*w-mouse-buttons* . 0))
   "The variables that describe the machine of one boot (its devices and their DMA memory, the VMBus,
 the console's interrupts, the mounted volumes), each with the value a boot starts with.  An image
 sets them back when it boots (%IMAGE-START).  A runtime file that keeps such state adds its

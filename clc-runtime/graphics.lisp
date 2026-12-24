@@ -183,7 +183,9 @@ lambda idle).  A console kernel shows it from boot on the GOP framebuffer.  Retu
 (defstruct (canvas (:conc-name canvas/) (:predicate canvas?)
                    (:constructor build-canvas (width height pixels data framebuffer)) (:copier nil))
   "A row-major drawing surface with four bytes per pixel. A dirty rectangle bounds the changes
-to copy to the optional framebuffer on the next flush."
+to copy to the optional framebuffer on the next flush.  Drawing's coordinates and the dirty rectangle are the screen's:
+X and Y are the point of the canvas's corner, 0 but for a Win32 window's own surface."
+  (x 0) (y 0)
   (width nil :read-only t) (height nil :read-only t)
   (pixels nil :read-only t)                                ; an (UNSIGNED-BYTE 8) array, 4 a pixel, row after row
   (data nil :read-only t)                                  ; its octet vector, which the pixel primitives take
@@ -222,9 +224,10 @@ functions draw nothing (D159: a Win32 control drawn piece by piece).")
   "Intersect the requested rectangle with CANVAS and *CANVAS-CLIP*. Return (left top right bottom) with exclusive
 upper bounds, or NIL for an empty intersection."
   ;; the part of the rectangle on CANVAS: X1 Y1 X2 Y2, or NIL
-  (let ((x1 (max 0 x)) (y1 (max 0 y))
-        (x2 (min (canvas/width canvas) (+ x width))) (y2 (min (canvas/height canvas) (+ y height)))
-        (limit *canvas-clip*))
+  (let* ((left (canvas/x canvas)) (top (canvas/y canvas))
+         (x1 (max left x)) (y1 (max top y))
+         (x2 (min (+ left (canvas/width canvas)) (+ x width))) (y2 (min (+ top (canvas/height canvas)) (+ y height)))
+         (limit *canvas-clip*))
     (when limit
       (setq x1 (max x1 (first limit)) y1 (max y1 (second limit)) x2 (min x2 (third limit)) y2 (min y2 (fourth limit))))
     (and (< x1 x2) (< y1 y2) (list x1 y1 x2 y2))))
@@ -235,9 +238,9 @@ upper bounds, or NIL for an empty intersection."
 
 (defun fill-pixels (canvas x1 y1 x2 y2 color)
   "Paint the already clipped rectangle [X1,X2) by [Y1,Y2) in COLOR and mark it dirty."
-  (let ((pixels (canvas/data canvas)) (w (canvas/width canvas)))
+  (let ((pixels (canvas/data canvas)) (w (canvas/width canvas)) (left (canvas/x canvas)) (top (canvas/y canvas)))
     (do ((y y1 (+ y 1))) ((>= y y2))
-      (%octets-fill32 pixels (* 4 (+ (* y w) x1)) (- x2 x1) color))
+      (%octets-fill32 pixels (* 4 (+ (* (- y top) w) (- x1 left))) (- x2 x1) color))
     (mark-dirty canvas x1 y1 x2 y2)))
 
 (defun fill-rectangle (canvas x y width height color)
@@ -249,17 +252,17 @@ upper bounds, or NIL for an empty intersection."
 
 (defun clear-canvas (canvas &optional (color 0))
   "Fill all of CANVAS with COLOR (black by default) and return CANVAS."
-  (fill-rectangle canvas 0 0 (canvas/width canvas) (canvas/height canvas) color))
+  (fill-rectangle canvas (canvas/x canvas) (canvas/y canvas) (canvas/width canvas) (canvas/height canvas) color))
 
 (defun draw-pixel (canvas x y color)
   "Paint COLOR at X,Y if inside the back buffer and return CANVAS."
-  (when (and (< -1 x (canvas/width canvas)) (< -1 y (canvas/height canvas)))
+  (when (and (< -1 (- x (canvas/x canvas)) (canvas/width canvas)) (< -1 (- y (canvas/y canvas)) (canvas/height canvas)))
     (with-canvas (canvas) (fill-pixels canvas x y (1+ x) (1+ y) color)))
   canvas)
 
 (defun canvas-pixel (canvas x y)
   "The pixel at X, Y of CANVAS's back buffer."
-  (let ((pixels (canvas/pixels canvas)) (i (* 4 (+ (* y (canvas/width canvas)) x))))
+  (let ((pixels (canvas/pixels canvas)) (i (* 4 (+ (* (- y (canvas/y canvas)) (canvas/width canvas)) (- x (canvas/x canvas))))))
     (logior (aref pixels i) (ash (aref pixels (+ i 1)) 8) (ash (aref pixels (+ i 2)) 16) (ash (aref pixels (+ i 3)) 24))))
 
 (defun draw-glyph (canvas x y code foreground background)
@@ -267,9 +270,10 @@ upper bounds, or NIL for an empty intersection."
 colors, clipping to CANVAS and marking the visible part dirty."
   ;; a cell of 8x16 pixels at a time, clipped; bit 7 of a row's byte is its leftmost pixel
   (let* ((pixels (canvas/data canvas)) (limit *canvas-clip*) (columns (console-columns code))
-         (left (if limit (max 0 (first limit)) 0)) (top (if limit (max 0 (second limit)) 0))
-         (w (canvas/width canvas)) (h (canvas/height canvas))
-         (right (if limit (min w (third limit)) w)) (bottom (if limit (min h (fourth limit)) h)))
+         (ox (canvas/x canvas)) (oy (canvas/y canvas)) (w (canvas/width canvas))
+         (left (if limit (max ox (first limit)) ox)) (top (if limit (max oy (second limit)) oy))
+         (right (if limit (min (+ ox w) (third limit)) (+ ox w)))
+         (bottom (let ((end (+ oy (canvas/height canvas)))) (if limit (min end (fourth limit)) end))))
     (dotimes (half columns)
       (multiple-value-bind (font glyph) (console-glyph code (= half 1))
         (dotimes (row 16)
@@ -279,7 +283,7 @@ colors, clipping to CANVAS and marking the visible part dirty."
                 (dotimes (column 8)
                   (let ((px (+ x (* 8 half) column)))
                     (when (and (<= left px) (< px right))
-                      (%octets-fill32 pixels (* 4 (+ (* py w) px)) 1
+                      (%octets-fill32 pixels (* 4 (+ (* (- py oy) w) (- px ox))) 1
                                       (if (logbitp (- 7 column) bits) foreground background)))))))))))
     (let ((clip (clip canvas x y (* 8 columns) 16)))
       (when clip (apply #'mark-dirty canvas clip)))))
@@ -325,7 +329,9 @@ to CANVAS and *CANVAS-CLIP*, marking what changed dirty."
     (when clip
       (with-canvas (canvas)
         (destructuring-bind (x1 y1 x2 y2) clip
-          (blend-into (canvas/data canvas) (canvas/width canvas) x1 y1 x2 y2 x y width height source alpha color)
+          (let ((ox (canvas/x canvas)) (oy (canvas/y canvas)))
+            (blend-into (canvas/data canvas) (canvas/width canvas) (- x1 ox) (- y1 oy) (- x2 ox) (- y2 oy) (- x ox) (- y oy)
+                        width height source alpha color))
           (mark-dirty canvas x1 y1 x2 y2))))
     canvas))
 

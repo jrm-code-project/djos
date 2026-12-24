@@ -4139,3 +4139,36 @@ on does. An allocation could always collect, so this is no new demand on an impo
 
 **Alternatives.** *Enabling interrupts for the wait.* The driver turned them off for a reason, and a device's handler or a
 switch would come in between. *Refusing imports with interrupts off.* Windows allows several of them.
+
+## D193. A surface for each top-level window, and input states that threads share (D123, D157, D158, D159)
+
+**Problem.** Windows drew on one canvas, the screen. Showing, moving, hiding, renaming or enabling any window drew the
+desktop again and sent every window WM_PAINT. Windows 11 keeps a top-level window's pixels and asks only for what is
+new. `AttachThreadInput` was missing: the focus, the capture and the keys were each thread's alone.
+
+**Decision.**
+
+- **Surfaces.** A top-level window has a canvas of its own (`w-window/surface`), on which it, its child windows and their
+  controls are drawn, covered or not. The screen's canvas is composed of these, the topmost first (`w-compose`). Whoever
+  draws marks the surface and calls `w-present`. A canvas has a place on the screen (`canvas/x`, `canvas/y`), so drawing code keeps
+  screen coordinates.
+- **What is painted.** A window's region is a list of rectangles (`w-window/region`; `invalid` is its bounds). BeginPaint erases
+  it, and its DC draws only there. Showing a window invalidates it; moving a top-level one invalidates nothing, sizing it the
+  new part, or everything under CS_HREDRAW and CS_VREDRAW. A child that moves takes its pixels along, and its parent
+  paints what it uncovered. A new title or EnableWindow draws the frame only.
+- **Controls** are drawn after their window's WM_PAINT within its region. A control that shows without its window having to
+  paint waits in `w-window/inside`, for which the window gets a WM_PAINT with an empty rectangle: Windows sends that
+  too when a child appears in a parent that clips its children.
+- **Tips** are drawn on the screen's canvas, where `w-compose` leaves them alone (`*w-overlays*`).
+- **Shared input.** The focus, active window, capture, keys and buttons are a `w-input`, which attached threads' `w-gui`s share.
+  The state of the thread with the topmost window is kept, whichever way they are attached, as Windows keeps the
+  foreground's. When they part, each keeps the focus and capture only if its own window had them. SetFocus and SetCapture
+  refuse windows of threads with another state.
+
+**Consequences.** A window costs 4 bytes a pixel. Every drawing call copies what it changed to the screen.
+
+**Alternatives.** *Painting only what a change uncovered, on one canvas.* It has more cases than composing and still paints where
+Windows does not. *Saving the pixels under a window that shows.* They are stale once the window below draws.
+
+**Not yet.** Closing a combo box's list has its window paint under it; on Windows the list is a window of its own.
+SetFocus does not raise the window it activates.

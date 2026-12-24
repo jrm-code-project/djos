@@ -590,6 +590,19 @@ cell, from the first in sight, in a list view's other views), or of tab K of the
   "Whether the virtual key VK is down, as the input events said; VK_LSHIFT and its kin are VK_SHIFT's."
   (member (case vk ((160 161) 16) ((162 163) 17) ((164 165) 18) (t vk)) (w-gui/keys (current-w-gui))))
 
+(define-win32 w-get-keyboard-state ("user32.dll" "GetKeyboardState") (keys)
+  "Write the 256 virtual keys' states: bit 7 set while a key is down."
+  (w-write keys (let ((b (make-array 256 :element-type '(unsigned-byte 8) :initial-element 0)))
+                  (dotimes (vk 256) (when (w-key-down? vk) (setf (aref b vk) #x80)))
+                  b))
+  1)
+
+(define-win32 w-set-keyboard-state ("user32.dll" "SetKeyboardState") (keys)
+  "Take the 256 virtual keys' states, bit 7 of each, for this thread and those attached to it."
+  (let ((b (w-read keys 256)))
+    (setf (w-gui/keys (current-w-gui)) (loop for vk below 256 when (logbitp 7 (aref b vk)) collect vk)))
+  1)
+
 (define-win32 w-get-key-state ("user32.dll" "GetKeyState" "GetAsyncKeyState") ((vk :int))
   "The state of the virtual key VK: bit 15 set while it is down (a negative SHORT)."
   (if (w-key-down? vk) #xFFFF8000 0))

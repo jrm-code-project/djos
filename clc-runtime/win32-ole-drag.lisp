@@ -83,8 +83,7 @@ DRAGDROP_E_INVALIDHWND."
   "Paint GUI's windows that wait for it, as a modal loop does."
   (dolist (window (reverse *w-windows*))
     (when (and (eq (w-window/gui window) gui) (w-window/invalid window) (w-shown? window))
-      (w-send window #xF 0 0)
-      (setf (w-window/invalid window) nil (w-window/erase window) nil))))
+      (w-paint window))))
 
 (defun w-drop-target-here (target slot data keys pointl effect)
   "Call method SLOT of the current program's IDropTarget TARGET: DragEnter (3) or Drop (6) with the IDataObject

@@ -21,11 +21,39 @@
         (call-with-mutex *w-windows-lock* (lambda () (setf (gethash (w-window/handle window) *w-dialogs*) host)))
         host)))
 
-(defun w-refresh-host (dialog)
-  "Draw DIALOG's window again after a control moved or hid: a dialog at once, an ordinary window by WM_PAINT."
-  (let ((window (w-dialog/window dialog)))
-    (when (w-window/visible window)
-      (if (w-dialog/real? dialog) (w-draw-dialog dialog) (w-invalidate window nil t)))))
+(defun w-control-corners (control)
+  "CONTROL's rectangle as it shows now in its window's client pixels: x1 y1 x2 y2."
+  (multiple-value-bind (x y width height) (w-control-rect control) (list x y (+ x width) (+ y height))))
+
+(defun w-control-showing (control)
+  "W-CONTROL-CORNERS while CONTROL and its window show, else NIL."
+  (and (w-control-shown? control) (w-shown? (w-dialog/window (w-control/dialog control))) (w-control-corners control)))
+
+(defun w-control-left (dialog rect)
+  "A control no longer shows in RECT of DIALOG's window (NIL: it did not): what is there is to be painted."
+  (when rect (w-invalidate (w-dialog/window dialog) rect t t)))
+
+(defun w-control-due (control)
+  "Have CONTROL drawn when its window has WM_PAINT, for which the window itself has nothing more to paint."
+  (let ((window (w-dialog/window (w-control/dialog control))) (rect (w-control-showing control)))
+    (when rect
+      (push rect (w-window/inside window))
+      (w-add-region window '() nil))))
+
+(defun w-control-appears (control)
+  "CONTROL shows now: its window is to paint where it is, or only the control when the window clips its children, as
+Windows has it; and the windows inside it."
+  (let ((window (w-dialog/window (w-control/dialog control))) (rect (w-control-showing control)))
+    (when rect
+      (if (logtest (w-window/style window) #x2000000)
+          (let due ((c control)) (w-control-due c) (mapc #'due (w-control-children c)))
+          (w-invalidate window rect t))
+      (w-contents-appear control))))
+
+(defun w-contents-appear (control)
+  "Have the windows inside CONTROL and inside the controls in it painted."
+  (dolist (window (w-contained-windows control)) (when (w-shown? window) (w-appear window)))
+  (mapc #'w-contents-appear (w-control-children control)))
 
 (defun w-create-control (klass title style x y width height parent id &optional (wide t))
   "CreateWindowEx of the system class KLASS (upper case): a child control of the window PARENT, or inside the
@@ -52,7 +80,7 @@ control, a popup, belongs to its owner PARENT's window.  Its handle."
             (lambda ()
               (setf (gethash (w-control/handle control) *w-controls*) control
                     (w-dialog/controls host) (append (w-dialog/controls host) (list control)))))
-          (w-redraw-control control)
+          (w-control-appears control)
           (w-control/handle control)))))
 
 (define-win32-both w-create-window-any ("user32.dll" (:callback "CreateWindowExA") (:callback "CreateWindowExW"))
@@ -69,8 +97,10 @@ progress bar, trackbar and up-down control), else a window of a class the progra
 
 ;;; The A functions of a program's own windows; the W ones are in +W-GUI-FUNCTIONS+.  Windows a program makes of a class
 ;;; it registered narrow have procedures that take narrow text, whichever function made the window.
-(define-win32 w-register-class-narrow ("user32.dll" "RegisterClassExA" "RegisterClassA") ()
-  "Register the caller's WNDCLASSEXA or WNDCLASSA; the class atom." (w-register-class nil))
+(define-win32 w-register-class-narrow ("user32.dll" "RegisterClassA") ()
+  "Register the caller's WNDCLASSA; the class atom." (w-register-class nil))
+(define-win32 w-register-class-ex-narrow ("user32.dll" "RegisterClassExA") ()
+  "Register the caller's WNDCLASSEXA; the class atom." (w-register-class nil t))
 (define-win32 w-get-message-narrow ("user32.dll" :callback "GetMessageA") ()
   "GetMessage, a WM_CHAR's character narrow." (w-get-message nil))
 (define-win32 w-def-window-proc-narrow ("user32.dll" :callback "DefWindowProcA") ()
@@ -91,7 +121,7 @@ controls it is inside, NIL while it is hidden) and CONTROL's corner on the scree
 (defun w-destroy-control (control)
   "Destroy the child control CONTROL, the controls inside it first (D159): WM_DESTROY to its procedure, then gone
 from its host."
-  (let ((dialog (w-control/dialog control)))
+  (let ((dialog (w-control/dialog control)) (rect (w-control-showing control)))
     (mapc #'w-destroy-control (w-control-children control))
     (mapc #'w-destroy (w-contained-windows control))                   ; the windows inside it (D160)
     (w-common-gone control)
@@ -103,7 +133,7 @@ from its host."
         (dolist (c (w-dialog/controls dialog)) (when (eq (w-control/buddy c) control) (setf (w-control/buddy c) nil)))))
     (when (eq (w-dialog/focus dialog) control) (setf (w-dialog/focus dialog) nil))
     (when (eq (w-dialog/pressed dialog) control) (setf (w-dialog/pressed dialog) nil))
-    (w-refresh-host dialog)))
+    (w-control-left dialog rect)))
 
 (defun w-window-gone (window tell?)
   "WINDOW is gone (*W-WINDOW-GONE*): its child controls go too, each told by WM_DESTROY when TELL?."
@@ -145,13 +175,12 @@ four pixels (D159: the classes of controls have CS_DBLCLKS)."
     (and focus (w-control-shown? focus) (cons (w-control/handle focus) (rest message)))))
 
 (defun w-after-paint (window)
-  "*W-AFTER-PAINT*: an ordinary window painted; its child controls are drawn over it, and a tooltip's tip showing
-over it again (D159)."
+  "*W-AFTER-PAINT*: an ordinary window painted; its child controls are drawn over it, where it was to be painted
+(*W-UPDATE*)."
   (let ((dialog (w-dialog-of (w-window/handle window))))
     (when (and dialog (not (w-dialog/real? dialog)) (w-window/visible window))
       (w-ask-colors dialog)
-      (let ((*w-painting* t)) (w-draw-controls dialog)))
-    (w-tips-redraw)))
+      (let ((*w-painting* t)) (w-draw-controls dialog)))))
 
 (setq *w-child-input* #'w-child-input *w-key-input* #'w-key-input
       *w-after-paint* #'w-after-paint *w-window-gone* #'w-window-gone)
@@ -168,16 +197,22 @@ by WM_SETCURSOR to the window under the mouse, a control's host for a control, u
         (w-send-control control (little-endian-u32 b 8) (u64 b 16) (u64 b 24))
         (w-dispatch-message))))
 
+(defun w-control-set-visible (control show?)
+  "Show or hide CONTROL and have painted what changes."
+  (let ((rect (w-control-showing control)))
+    (setf (w-control/visible control) show?)
+    (cond ((not show?) (w-control-left (w-control/dialog control) rect))
+          ((null rect) (w-control-appears control)))))
+
 (define-win32 w-show-window-any ("user32.dll" :callback "ShowWindow") (hwnd (show :int))
   "Show or hide a window or a child control; whether it was visible."
   (let ((control (w-control-of hwnd)))
     (if control
         (prog1 (if (w-control/visible control) 1 0)
           (unless (eq (w-control/visible control) (/= show 0))
-            (setf (w-control/visible control) (/= show 0))
+            (w-control-set-visible control (/= show 0))
             (when (and (not (w-control/visible control)) (eq control (w-dialog/focus (w-control/dialog control))))
-              (setf (w-dialog/focus (w-control/dialog control)) nil))
-            (w-refresh-host (w-control/dialog control))))
+              (setf (w-dialog/focus (w-control/dialog control)) nil))))
         (w-show-window))))
 
 (defun w-shift-control (control dx dy)
@@ -190,11 +225,25 @@ by WM_SETCURSOR to the window under the mouse, a control's host for a control, u
 (defun w-place-control (control x y width height)
   "Move CONTROL to X, Y in its parent's client pixels (its parent control's, D159, else its host's), the controls
 inside it along, and size it, WIDTH and HEIGHT; NIL leaves a pair as it is."
-  (when x
-    (multiple-value-bind (ox oy) (w-control-origin control)
-      (w-shift-control control (- (+ ox x) (w-control/x control)) (- (+ oy y) (w-control/y control)))))
-  (when width (setf (w-control/width control) (max 0 width) (w-control/height control) (max 0 height)))
-  (w-refresh-host (w-control/dialog control)))
+  (let ((before (w-control-corners control)) (dialog (w-control/dialog control)) (showing? (w-control-showing control)))
+    (when x
+      (multiple-value-bind (ox oy) (w-control-origin control)
+        (w-shift-control control (- (+ ox x) (w-control/x control)) (- (+ oy y) (w-control/y control)))))
+    (when width (setf (w-control/width control) (max 0 width) (w-control/height control) (max 0 height)))
+    (let ((after (w-control-corners control)))
+      (when (and showing? (not (equal before after)))
+        (if (member (w-control/kind control) '(:group :other))
+            ;; the window shows through these
+            (progn (w-control-left dialog before) (w-control-appears control))
+            (progn
+              (dolist (rect (w-subtract before after)) (w-control-left dialog rect))
+              (if (some (lambda (other)
+                          (and (not (eq other control)) (w-control-shown? other)
+                               (w-region-intersect (list (w-control-corners other)) (list after))))
+                        (w-dialog/controls dialog))
+                  (let due ((c control)) (w-control-due c) (mapc #'due (w-control-children c)))
+                  (w-redraw-control control))
+              (w-contents-appear control)))))))
 
 (define-win32 w-move-window-any ("user32.dll" :callback "MoveWindow") (hwnd (x :int) (y :int) (width :int) (height :int) nil)
   "Move and size a window or a child control."
@@ -210,8 +259,7 @@ SWP_HIDEWINDOW); the stacking order stays."
     (cond (control
            (w-place-control control (and move? x) y (and size? width) height)
            (when (logtest flags #xC0)
-             (setf (w-control/visible control) (logtest flags #x40))
-             (w-refresh-host (w-control/dialog control)))
+             (w-control-set-visible control (logtest flags #x40)))
            1)
           (window
            (when (or move? size?) (w-place-window window (and move? x) y (and size? width) height))
@@ -263,8 +311,21 @@ topmost window, else that window or its focused control; 0 for none."
   (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
     (cond (control (w-redraw-control control) 1)
           (window (w-invalidate window (if (= rect 0) nil (w-get-rect rect)) (/= erase 0)) 1)
-          ((= hwnd 0) (w-recompose) 1)
+          ((= hwnd 0) (w-refresh-all) 1)
           (t 0))))
+
+(define-win32 w-validate-rect ("user32.dll" "ValidateRect") (hwnd rect)
+  "Take RECT, or all of it, out of a window's region to paint."
+  (let ((window (lookup-w-window hwnd)))
+    (cond ((and window (= rect 0)) (w-painted window) 1)
+          (window (when (w-window/invalid window)
+                    (let ((left (w-region-subtract (w-window/region window) (list (w-get-rect rect)))))
+                      (if left
+                          (setf (w-window/region window) left (w-window/invalid window) (w-bounds left))
+                          (w-painted window))))
+                  1)
+          ((w-control-of hwnd) 1)
+          (t (w-fail 1400 0)))))
 
 ;;; class procedures in ring 3's terms
 

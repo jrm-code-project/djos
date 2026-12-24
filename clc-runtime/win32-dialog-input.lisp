@@ -159,18 +159,21 @@ order they were made, a child window with WS_EX_CONTROLPARENT replaced by its ow
                        focusable)
         (remove-if-not #'w-control? focusable))))
 
-(defun w-give-focus (target)
-  "Give TARGET, a control or a window, the program's focus (W-MOVE-FOCUS: WM_KILLFOCUS and WM_SETFOCUS); a combo
-box list of the old focus's window that is down closes.  From the program's Lisp thread only."
+(defun w-give-focus (target &optional again?)
+  "Give TARGET, a control or a window, the program's focus (W-MOVE-FOCUS: WM_KILLFOCUS and WM_SETFOCUS), its top-level
+window becoming active; a combo box list of the old focus's window that is down closes.  From the program's Lisp thread
+only."
   (let* ((window (w-target-window target)) (old (w-target-of (w-focus-handle (current-w-gui))))
          (old-host (and old (w-dialog-of (w-window/handle (w-target-window old))))))
     (when old-host (w-close-drops old-host nil))
     (w-move-focus (w-target-handle target)
                   (lambda ()
-                    (setf (w-gui/focus (w-window/gui window)) (w-window/handle window))
+                    (setf (w-gui/focus (w-window/gui window)) (w-window/handle window)
+                          (w-gui/active (w-window/gui window)) (w-window/handle (w-top-level window)))
                     (let ((host (w-dialog-of (w-window/handle window))))
                       (cond ((w-control? target) (w-set-focus host target))
-                            (host (w-set-focus host nil))))))))
+                            (host (w-set-focus host nil)))))
+                  again?)))
 
 (defun w-dialog-code-of (target)
   "WM_GETDLGCODE's answer for TARGET: a control's own, a window's procedure's."
@@ -316,13 +319,14 @@ manager takes the keys it navigates by, the target's procedure gets the rest."
   (lambda (window message wparam lparam)
     (declare (ignore window))
     (cond ((= message #xF)                                            ; WM_PAINT: the background, the DLGPROC, the controls
-           (let ((window (w-dialog/window dialog)))
+           (let* ((window (w-dialog/window dialog)) (invalid (w-window/invalid window))
+                  (update (and invalid (w-update-rects window))))
              (w-ask-colors dialog)
-             (let ((*w-painting* t)) (w-draw-dialog dialog))
+             (let ((*w-painting* t) (*w-update* update)) (w-draw-dialog dialog))
              (setf (w-window/erase window) nil)
              (w-dialog-call dialog message wparam lparam)
-             (when (w-window/visible window) (let ((*w-painting* t)) (w-draw-controls dialog)))
-             (setf (w-window/invalid window) nil)
+             (when (w-window/visible window) (let ((*w-painting* t) (*w-update* update)) (w-draw-controls dialog)))
+             (when (eq (w-window/invalid window) invalid) (w-painted window))
              0))
           ((<= #x132 message #x138)                                   ; WM_CTLCOLOR*: the DLGPROC's brush itself
            (let ((procedure (w-dialog/procedure dialog)))

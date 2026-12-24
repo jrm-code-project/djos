@@ -99,25 +99,25 @@ TTM_SETMAXTIPWIDTH's width, D160), a balloon under TTS_BALLOON; it goes after th
                 (w-tips/rect tips) (list left top (+ left width) (+ top height)))
           ;; a tip with links stays while the mouse is over it (D161)
           (unless (logtest (w-tool/flags tool) #x1020) (w-control-set-timer control 2 (max 10 (w-tips/autopop tips))))
-          (w-tips-redraw))))))
+          (w-tip-paint control))))))
 
-(defun w-tips-redraw ()
-  "Draw every tip that shows again, after what was under it was painted."
-  (maphash (lambda (handle control)
-             (declare (ignore handle))
-             (when (and (eq (w-control/kind control) :tooltip) (w-tips/rect (w-tips-of control)))
-               (w-tip-paint control)))
-           *w-controls*))
+(defun w-tip-rects ()
+  "The screen rectangles of the tips that show, *W-OVERLAYS*: the windows' surfaces do not show there."
+  (loop for control being the hash-values of *w-controls*
+        for rect = (and (eq (w-control/kind control) :tooltip) (w-tips/rect (w-tips-of control)))
+        when rect collect rect))
+
+(setq *w-overlays* #'w-tip-rects)
 
 (defun w-tip-hide (control tell?)
   "Take CONTROL's tip away, if one shows: TTN_POP to its window when TELL?, and what was under it painted again."
-  (let* ((tips (w-tips-of control)) (tool (w-tips/shown tips)))
+  (let* ((tips (w-tips-of control)) (tool (w-tips/shown tips)) (rect (w-tips/rect tips)))
     (when tool
       (setf (w-tips/shown tips) nil (w-tips/text tips) "" (w-tips/rect tips) nil (w-tips/lines tips) '())
       (w-control-kill-timer control 2)
       (let ((target (w-target-of (w-tool/window tool))))
         (when (and tell? target) (w-control-notify control -522 24 nil target (w-tool/id tool))))   ; TTN_POP
-      (w-recompose))))
+      (when rect (w-compose rect)))))
 
 (defun w-tips-mouse (control message x y)
   "The mouse MESSAGE at the screen point X, Y for the tooltip CONTROL: over a tool the mouse waits the initial delay

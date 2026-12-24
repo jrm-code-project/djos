@@ -119,8 +119,11 @@ change is told to DIALOG: CBN_SELCHANGE, or LBN_SELCHANGE for a list box with LB
         (progn (setf (w-control/top control) (w-drop-top control) (w-control/dropped control) t)
                (w-dialog-command dialog (w-control/id control) 7 control)
                (w-redraw-control control))
-        (progn (setf (w-control/dropped control) nil)
-               (w-draw-dialog dialog)
+        (destructuring-bind (x1 y1 x2 y2) (w-control-corners control)
+               (setf (w-control/dropped control) nil)
+               ;; what the list was over is to be painted
+               (when (w-control-shown? control) (w-control-left dialog (list x1 (min y2 (+ y1 +w-combo-field+)) x2 y2)))
+               (w-redraw-control control)
                (w-dialog-command dialog (w-control/id control) 8 control)))))
 
 (defun w-close-drops (dialog except)

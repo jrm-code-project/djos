@@ -409,12 +409,29 @@ running thread, as PostThreadMessage does."
   "The length of a window's title or a control's text, asked of it by WM_GETTEXTLENGTH."
   (w-send-text hwnd #xE 0 0 wide?))
 
+(defun w-thread-gui (id)
+  "The GUI state of the running thread ID of any program; NIL when there is none or it made no USER32 call that needs it."
+  (let ((thread (loop for entry in *processes* for thread = (process-task/win32 (cdr entry))
+                      when (and (w-thread? thread) (= (w-thread/id thread) id) (null (w-thread/exit-code thread))) return thread)))
+    (and thread (if (eq thread *w-thread*) (current-w-gui) (w-thread/gui thread)))))
+
+(define-win32 w-attach-thread-input ("user32.dll" :callback "AttachThreadInput") ((id :uint) (to :uint) (attach :int))
+  "Have the threads ID and TO share the focus, the capture and the keys (W-ATTACH), or not any more; error 87 for one
+thread, threads without a queue and threads not attached.  The focus given up hears WM_KILLFOCUS afterwards, as on Windows."
+  (let ((gui (w-thread-gui id)) (other (w-thread-gui to)))
+    (cond ((or (null gui) (null other) (eq gui other)) (w-fail 87 0))
+          ((/= attach 0)
+           (let* ((shared (w-gui/shared gui)) (ours (w-focus-handle gui)) (theirs (w-focus-handle other))
+                  (lost (w-attach gui other)))
+             (when lost (w-tell-focus (if (eq lost shared) ours theirs) #x8 0 t))
+             1))
+          ((w-detach gui other) 1)
+          (t (w-fail 87 0)))))
+
 (define-win32 w-post-thread-message ("user32.dll" "PostThreadMessageA" "PostThreadMessageW") ((id :uint) (message :uint) wparam lparam)
   "Queue MESSAGE, of no window, for the thread ID of any program; 0 with error 1444 when there is none or it has no
 queue yet: it has one from its first USER32 call that needs it."
-  (let* ((thread (loop for entry in *processes* for thread = (process-task/win32 (cdr entry))
-                       when (and (w-thread? thread) (= (w-thread/id thread) id) (null (w-thread/exit-code thread))) return thread))
-         (gui (and thread (if (eq thread *w-thread*) (current-w-gui) (w-thread/gui thread)))))
+  (let ((gui (w-thread-gui id)))
     (cond ((null gui) (w-fail 1444 0))
           (t (call-with-mutex (w-gui/lock gui)
                (lambda () (setf (w-gui/posted gui) (append (w-gui/posted gui) (list (list 0 message wparam lparam))))))
@@ -450,7 +467,7 @@ it was disabled."
           (window (prog1 (if (w-window/enabled window) 0 1)
                     (unless (eq (w-window/enabled window) (/= enable 0))
                       (setf (w-window/enabled window) (/= enable 0))
-                      (when (w-window/visible window) (w-recompose))
+                      (w-refresh-frame window)
                       (when (w-mine? window) (w-send window #xA (if (= enable 0) 0 1) 0)))))  ; WM_ENABLE
           (t (w-fail 1400 0)))))
 
@@ -473,26 +490,37 @@ that window."
          (focus (and dialog (w-dialog/focus dialog))))
     (cond (focus (w-control/handle focus)) (window (w-window/handle window)) (t 0))))
 
-(defun w-move-focus (handle thunk)
+(defun w-move-focus (handle thunk &optional again?)
   "Move the program's focus to HANDLE, a window or a control, by calling THUNK, which sets it; WM_KILLFOCUS to what
-had it (when that changes and it still exists), then WM_SETFOCUS to a window that took it.  From the program's Lisp
-thread only.  The handle that had it."
-  (let ((gui (current-w-gui)))
-    (let ((old (w-focus-handle gui)))
-      (funcall thunk)
-      (unless (= old handle)
-        (let ((control (w-control-of old)) (window (lookup-w-window old)))
-          (cond (control (w-send-control control #x8 handle 0))              ; WM_KILLFOCUS
-                (window (w-send window #x8 handle 0))))
-        (let ((window (lookup-w-window handle)))
-          (when window (w-send window #x7 old 0))))                          ; WM_SETFOCUS
-      old)))
+had it (when that changes, or AGAIN?, and it still exists), then WM_SETFOCUS to a window that took it, each in its own
+thread.  From the program's Lisp thread only.  The handle that had it."
+  (let ((old (w-focus-handle (current-w-gui))))
+    (funcall thunk)
+    (when (or again? (/= old handle))
+      (w-tell-focus old #x8 handle)                                        ; WM_KILLFOCUS
+      (when (lookup-w-window handle) (w-tell-focus handle #x7 old)))       ; WM_SETFOCUS
+    old))
+
+(defun w-tell-focus (handle message other &optional later?)
+  "Send MESSAGE, WM_SETFOCUS or WM_KILLFOCUS, to HANDLE, a window or control or neither; OTHER lost or gets the focus.
+LATER?: when its thread next looks for messages or waits."
+  (let ((control (w-control-of handle)) (window (lookup-w-window handle)) (gui (w-handle-gui handle)))
+    (when (or control window)
+      (w-ask gui (lambda () (if control (w-send-control control message other 0) (w-send window message other 0))) :wait? (not later?)))))
 
 (define-win32 w-set-focus-call ("user32.dll" :callback "SetFocus") (hwnd)
   "Give a control or a window the focus (a window's own controls lose it); WM_KILLFOCUS to what had it, WM_SETFOCUS
-to a window that takes it; the handle that had it."
-  (let ((target (w-target-of hwnd)))
-    (if target (w-give-focus target) (w-fail 1400 0))))
+to a window that takes it; the handle that had it.  A window of a thread not attached to this one does not get it
+(error 5).  In another top-level window than the active one that window has the focus first, and then has had it, as
+Windows does it."
+  (let* ((target (w-target-of hwnd)) (window (and target (w-target-window target))) (gui (current-w-gui)))
+    (cond ((null target) (w-fail 1400 0))
+          ((not (eq (w-gui/shared (w-window/gui window)) (w-gui/shared gui))) (w-fail 5 0))
+          (t (let* ((top (w-top-level window)) (dialog (w-dialog-of (w-window/handle top))))
+               (if (or (eq top (w-active-window gui)) (not (w-shown? top)) (not (w-usable? top))
+                       (and dialog (w-dialog/real? dialog)))
+                   (w-give-focus target)
+                   (progn (w-give-focus top) (w-give-focus target t))))))))
 
 (define-win32 w-get-parent ("user32.dll" "GetParent") (hwnd)
   "A control's dialog or window, a child window's parent, else 0."
@@ -541,6 +569,7 @@ to a window that takes it; the handle that had it."
   "Move CONTROL into the host of WINDOW, inside the control PARENT of it or not (D159), at the same position relative
 to its parent's corner; the window or control it was in."
   (let ((old (w-control/dialog control)) (new (w-host window)) (old-parent (w-control/parent control)))
+    (w-control-left old (w-control-showing control))
     (multiple-value-bind (ox oy) (w-control-origin control)
       (setf (w-control/parent control) parent)
       (multiple-value-bind (nx ny) (w-control-origin control)
@@ -553,16 +582,16 @@ to its parent's corner; the window or control it was in."
                 (w-control/dialog control) new)
           (dolist (c (w-dialog/controls old)) (when (eq (w-control/buddy c) control) (setf (w-control/buddy c) nil)))))
       (when (eq (w-dialog/focus old) control) (setf (w-dialog/focus old) nil))
-      (when (eq (w-dialog/pressed old) control) (setf (w-dialog/pressed old) nil))
-      (w-refresh-host old))
-    (w-refresh-host new)
+      (when (eq (w-dialog/pressed old) control) (setf (w-dialog/pressed old) nil)))
+    (w-control-appears control)
     (or old-parent (w-dialog/window old))))
 
 (defun w-reparent-window (window parent &optional container)
   "Make WINDOW (and its descendants) a child of PARENT, or top-level when PARENT is NIL, inside PARENT's control
 CONTAINER or not (D160), at the same position in the new parent's client coordinates (the control's), above the new
 parent's other descendants; its old parent or NIL, or the control it was inside."
-  (let ((old (or (w-window/container window) (w-window/parent window))))
+  (let ((old (or (w-window/container window) (w-window/parent window))) (visible (w-window/visible window)))
+    (w-show window nil)
     (multiple-value-bind (ox oy) (w-parent-origin window)
       (let ((dx (- (w-window/x window) ox)) (dy (- (w-window/y window) oy))
             (subtree (remove-if-not (lambda (w) (w-descendant? w window)) *w-windows*)))
@@ -574,7 +603,8 @@ parent's other descendants; its old parent or NIL, or the control it was inside.
                 (setq *w-windows* (append (subseq others 0 k) subtree (nthcdr k others)))))))
         (multiple-value-bind (nx ny) (w-parent-origin window)
           (w-shift window (- (+ nx dx) (w-window/x window)) (- (+ ny dy) (w-window/y window))))))
-    (w-recompose)
+    (when parent (setf (w-window/surface window) nil))                   ; it is drawn on its new top-level window's
+    (when visible (w-show window t))
     old))
 
 (define-win32 w-set-parent ("user32.dll" :callback "SetParent") (hwnd new-parent)

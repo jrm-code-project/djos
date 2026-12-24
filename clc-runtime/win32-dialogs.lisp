@@ -449,7 +449,8 @@ controls' procedures take and their notifications have narrow text."
       (dolist (c (w-dialog/controls dialog)) (setf (w-control/wide c) wide? (w-control/procedure-wide c) wide?))
       (let ((owner-window (and modal? (/= owner 0) (lookup-w-window owner))))
         (when (and owner-window (w-window/enabled owner-window))
-          (setf (w-window/enabled owner-window) nil (w-dialog/owner dialog) owner-window)))
+          (setf (w-window/enabled owner-window) nil (w-dialog/owner dialog) owner-window)
+          (w-refresh-frame owner-window)))
       (call-with-mutex *w-windows-lock*
         (lambda ()
           (setf (gethash handle *w-dialogs*) dialog)
@@ -536,8 +537,7 @@ program's other windows get their paints and timers, not their input."
                                     ((null window))
                                     ((w-input-message? message))     ; the owner is disabled
                                     ((= message #xF)
-                                     (w-send window message wparam lparam)
-                                     (setf (w-window/invalid window) nil (w-window/erase window) nil))
+                                     (w-paint window))
                                     (t (w-send window message wparam lparam))))))))
                (next))))))
 
@@ -546,7 +546,7 @@ program's other windows get their paints and timers, not their input."
   (let ((window (w-dialog/window dialog)) (owner (w-dialog/owner dialog)))
     (when owner
       (setf (w-window/enabled owner) t)
-      (unless (w-window/visible window) (w-recompose)))
+      (w-refresh-frame owner))
     (w-destroy window)
     (w-forget-dialog dialog)))
 

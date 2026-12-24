@@ -58,14 +58,17 @@
 
 (defun w-control-pieces (control)
   "The rectangles of the screen CONTROL may draw on (D159): its window's visible pieces (W-VISIBLE-PIECES) within
-the controls it is inside."
-  (let* ((window (w-dialog/window (w-control/dialog control))) (origin (w-client-rect window)))
-    (fold-left (lambda (pieces parent)
-                 (multiple-value-bind (x y width height) (w-control-rect parent)
-                   (let ((x1 (+ (first origin) x)) (y1 (+ (second origin) y)))
-                     (w-region-intersect pieces (list (list x1 y1 (+ x1 width) (+ y1 height)))))))
-               (w-visible-pieces window)
-               (w-control-ancestors control))))
+the controls it is inside and, during WM_PAINT, within *W-UPDATE*, but not where the windows inside it (D160) show."
+  (let* ((window (w-dialog/window (w-control/dialog control))) (origin (w-client-rect window))
+         (pieces (fold-left (lambda (pieces parent)
+                              (multiple-value-bind (x y width height) (w-control-rect parent)
+                                (let ((x1 (+ (first origin) x)) (y1 (+ (second origin) y)))
+                                  (w-region-intersect pieces (list (list x1 y1 (+ x1 width) (+ y1 height)))))))
+                            (w-visible-pieces window)
+                            (w-control-ancestors control)))
+         (inside (loop for w in (w-contained-windows control) when (w-shown? w) append (w-frame-pieces w))))
+    (when *w-update* (setq pieces (w-region-intersect pieces *w-update*)))
+    (if inside (w-region-subtract pieces inside) pieces)))
 
 (defvar *w-pieces* nil
   "While a control is drawn, all the rectangles of the screen it may draw on (D160), *CANVAS-CLIP* being one of
@@ -74,12 +77,10 @@ them: a program that draws an item (owner or custom drawing) is called once with
 (defun w-draw-control (dialog control)
   "Draw CONTROL of DIALOG on the screen, in its window's client area, unless it is hidden: one piece of what it may
 draw on at a time (*CANVAS-CLIP*).  A control whose drawing calls the program (D160: W-COMMON-CALLS-PROGRAM?) is
-drawn on the paint path only; elsewhere its rectangle becomes part of its window's region to paint.  The windows
-inside it (D160) are painted again after it."
+drawn on the paint path only; elsewhere it is to be drawn at its window's next WM_PAINT."
   (when (w-control-shown? control)
     (if (and (not *w-painting*) (w-common-calls-program? control))
-        (multiple-value-bind (x y width height) (w-control-rect control)
-          (w-invalidate (w-dialog/window dialog) (list x y (+ x width) (+ y height)) nil))
+        (w-control-due control)
         (let ((pieces (w-control-pieces control)))
           (cond ((null pieces))
                 ((member (w-control/kind control) '(:listview :treeview :tab))
@@ -87,7 +88,7 @@ inside it (D160) are painted again after it."
                  (let ((*canvas-clip* nil) (*w-pieces* pieces)) (w-paint-control dialog control)))
                 (t (dolist (piece pieces)
                      (let ((*canvas-clip* piece) (*w-pieces* pieces)) (w-paint-control dialog control)))))
-          (dolist (window (w-contained-windows control)) (w-invalidate window nil t))))))
+          (when pieces (w-present (w-dialog/window dialog)))))))
 
 (defun w-contained-windows (control)
   "The windows inside CONTROL (D160), whose container it is."
@@ -97,7 +98,7 @@ inside it (D160) are painted again after it."
   "Draw CONTROL of DIALOG on the screen, in its window's client area."
   (destructuring-bind (cx cy cx2 cy2) (w-client-rect (w-dialog/window dialog))
     (multiple-value-bind (rx ry rw rh) (w-control-rect control)
-      (let* ((canvas (w-screen))
+      (let* ((canvas (w-surface (w-dialog/window dialog)))
              (x (+ cx rx)) (y (+ cy ry))
              (width (max 0 (min rw (- cx2 x)))) (height (max 0 (min rh (- cy2 y))))
              (gray (w-color 192 192 192)) (white (w-color 255 255 255)) (black (w-color 0 0 0))
@@ -246,9 +247,10 @@ the controls inside it."
     (when (w-window/visible window)
       (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
         ;; not over its child windows (D158's template items) or what covers it
-        (dolist (piece (w-visible-pieces window))
+        (dolist (piece (if *w-update* (w-region-intersect (w-visible-pieces window) *w-update*) (w-visible-pieces window)))
           (let ((*canvas-clip* piece))
-            (fill-rectangle (w-screen) x1 y1 (- x2 x1) (- y2 y1) (or (w-dialog/paper dialog) (w-color 192 192 192))))))
+            (fill-rectangle (w-surface window) x1 y1 (- x2 x1) (- y2 y1) (or (w-dialog/paper dialog) (w-color 192 192 192))))))
+      (w-present window)
       (w-draw-controls dialog))))
 
 (defun w-ctlcolor-message (control)

@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- `AttachThreadInput`, and only what is new painted (D193, 2026-12-24).
+  - CLC-QEMU `win32-paints-and-attached-input`: `paints.c` reports each WM_PAINT and its rectangle as windows are shown,
+    covered, moved, sized, renamed, disabled and destroyed, and reads pixels drawn while covered; `attach.c` the
+    focus, capture and keys of two threads apart, attached either way, attached twice and parted. Every line is
+    Windows 11's.
+  - Also new: `ValidateRect`, `GetKeyboardState`, `SetKeyboardState`; SetFocus on another thread's window fails with
+    error 5.
+  - Still different: the entry below's messages from WM_USER up, and D193's "Not yet".
+  - The full suite with CLC-SELFHOST passed, 4,220 checks.
 - A message queue for each thread, and the other differences from Windows the two entries below name (2026-12-24).
   - A `w-gui` is now a thread's (`w-thread/gui`): its queue, timers, focus, capture and keys; the program's first
     (`w-gui/main`) holds what threads share (window classes, procedure handles, the pointer) and one handle table serves
