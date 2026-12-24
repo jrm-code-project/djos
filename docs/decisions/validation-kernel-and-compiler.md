@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- What runs under the kernel lock (D189, 2026-12-24). On the old hash tables a handler for a stack that ran
+  out in `gethash` ran with interrupts off and the lock held, a yield there halted the system, and comparing
+  two circular EQUAL keys stopped a second CPU for good; `hash-tables-outside-the-lock` now passes on both.
+  The thread-exit race was provoked by a temporary delay after `:thread-exit`'s `:kunlock`, with full
+  collections back to back on four CPUs: without the `:stop-requested` check the heap was corrupted and the
+  system died; with it, 42,619 collections ran and `gc-verify` returned zero. New `hash-tables-relinked-smp`
+  and `kernel-lock-misuse` pass. One run of a benchmark, in millions of TSC ticks, old → new: 300,000 EQUAL
+  string lookups 313 → 113, 100,000 string updates 102 → 40, 300,000 fixnum misses 41 → 31; EQ and fixnum
+  hits about the same. The full suite with CLC-SELFHOST passed, 3,384 checks.
 - A 2U nursery (D169, 2026-12-22). With aging triggers of U the simulator put 11,456 bytes into
   an 8,192-byte half; with U/4 its new `full-cascade-fits` passes. Host suites, CLC-SELFHOST and
   CLC-QEMU ran, the QEMU groups side by side. Three QEMU tests failed there. `image-save-and-boot`

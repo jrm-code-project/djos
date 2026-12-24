@@ -192,11 +192,11 @@ transfers, interrupt masks and `runtime-build-fixed-point`.
 
 ### 8. Independent hash tables contend on the kernel lock
 
-`with-table-lock` takes the recursive kernel lock even for `gethash`.
-An address-dependent table can rebuild all buckets on its first lookup
-after GC, while still holding that lock
-(`clc-runtime/hashtables.lisp:131-148,156-173,183-211`). This protects
-moving keys; simply dropping the lock would invalidate that guarantee.
+Since D189 a lookup takes no lock, and insertion and removal hold the
+kernel lock only to change links. An address-dependent table still
+relinks all its entries under that lock on its first lookup after a GC,
+and any table does when it grows (`%relink-table`,
+`clc-runtime/hashtables.lisp`).
 
 Compare independent versus shared tables on one and four CPUs, using
 fixnum and heap keys, with and without forced collections. Record rehash

@@ -2421,6 +2421,136 @@ rehashes; the counts and every surviving value stay exact."
     (is (eql 0 (output-number "BAD" output)) "~A" output)
     (is (search "COUNTS 3000 3000" output) "~A" output)))
 
+(test hash-tables-outside-the-lock
+  "Hashing, key comparison and allocation run outside the kernel lock (D189): a handler for the stack
+running out in GETHASH, or the heap in PUTHASH, runs with interrupts on and no lock held, and may
+yield; and a thread comparing two circular EQUAL keys, for ever, holds up no other thread."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (defun lock-state ()
+                     (list (djos-system::%lap () (:rax :raw) (pushfq) (pop :rax) (shr :rax 9) (and :eax 1))
+                           (djos-system::interrupt-field #.(djos-constants:interrupt-offset :kernel-lock-depth))))
+                   (defvar *keys* (make-hash-table :test 'equal))
+                   (setf (gethash (list 1 2) *keys*) 1)
+                   (defun deep (n)
+                     (gethash (list 1 2) *keys*)
+                     (setf (gethash (mod n 8) *keys*) n)
+                     (remhash (mod n 8) *keys*)
+                     (+ 1 (deep (+ n 1))))
+                   (let ((seen nil))
+                     (dotimes (i 5)
+                       (handler-case (handler-bind ((storage-condition
+                                                      (lambda (c) (declare (ignore c))
+                                                        (push (lock-state) seen)
+                                                        (djos-system::%thread-yield))))
+                                       (deep i))
+                         (storage-condition () nil)))
+                     (format t "~&HL-STACK ~S ~S~%" (remove-duplicates seen :test 'equal) (lock-state)))
+                   (let ((seen nil) (table (make-hash-table)))
+                     (handler-case (handler-bind ((storage-condition (lambda (c) (declare (ignore c))
+                                                                       (setq seen (lock-state)))))
+                                     (do ((i 0 (+ i 1))) (nil) (setf (gethash i table) i)))
+                       (storage-condition () (setq table nil)))
+                     (format t "~&HL-HEAP ~S ~S~%" seen (lock-state)))
+                   (let ((a (list 1 2)) (b (list 1 2)) (table (make-hash-table :test 'equal)))
+                     (setf (cddr a) a (cddr b) b (gethash a table) t)
+                     (djos-system::make-thread (lambda () (gethash b table)))
+                     (sleep 1/2)
+                     (setf (gethash (list 3) table) :added)
+                     (make-list 1000000)
+                     (format t "~&HL-CIRCULAR ~S ~S~%" (gethash (list 3) table) (lock-state))))
+                 :expect "HL-CIRCULAR" :timeout 120 :qemu-arguments '("-smp" "2"))))
+    (is (search "HL-STACK ((1 0)) (1 0)" output) "~A" output)
+    (is (search "HL-HEAP (1 0) (1 0)" output) "~A" output)
+    (is (search "HL-CIRCULAR :ADDED (1 0)" output) "~A" output)))
+
+(test hash-tables-relinked-smp
+  "Searches walk buckets that other CPUs relink (D189): one thread grows and empties the tables, two
+insert and remove keys of their own, some hashed by address, and one collects garbage, while
+every thread looks up keys that never leave: no lookup misses, and each table's count, its list of
+entries and its removals agree at the end."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (defun churn (table fixed base rounds)
+                     (let ((bad 0) (n (length fixed)))
+                       (dotimes (round rounds bad)
+                         (let ((own (let ((keys nil))
+                                      (dotimes (i 300 keys)
+                                        (push (if (evenp i) (+ base i) (make-symbol "K")) keys)))))
+                           (dolist (key own) (setf (gethash key table) round))
+                           (dotimes (i 1000)
+                             (let ((k (mod (* i 7) n)))
+                               (unless (eql k (gethash (svref fixed k) table)) (incf bad))))
+                           (dolist (key own) (unless (eql round (gethash key table)) (incf bad)))
+                           (dolist (key own) (unless (remhash key table) (incf bad)))
+                           (dolist (key own) (when (gethash key table) (incf bad)))))))
+                   (dolist (test '(eq eql equal))
+                     (let ((bad 0) (left 0))
+                       (dotimes (i 20)
+                         (let* ((table (make-hash-table :test test))
+                                (fixed (let ((v (make-array 40)))
+                                         (dotimes (i 40 v)
+                                           (setf (svref v i) (if (evenp i) (make-symbol "F") (- -1 i)))))))
+                           (dotimes (i 40) (setf (gethash (svref fixed i) table) i))
+                           (let ((threads (mapcar (lambda (base)
+                                                    (djos-system::make-thread
+                                                     (lambda () (churn table fixed base 10))))
+                                                  '(1000 2000 3000)))
+                                 (collector (djos-system::make-thread
+                                             (lambda ()
+                                               (let ((bad 0))
+                                                 (dotimes (i 10 bad)
+                                                   (djos-system::%gc 0)
+                                                   (dotimes (j 40)
+                                                     (unless (eql j (gethash (svref fixed j) table))
+                                                       (incf bad)))))))))
+                             (dolist (thread (cons collector threads))
+                               (incf bad (djos-system::join-thread thread :default 1000000)))
+                             (unless (= 40 (hash-table-count table)
+                                        (let ((n 0)) (maphash (lambda (k v) k v (incf n)) table) n))
+                               (incf left)))))
+                       (format t "~&HR-~A ~D ~D~%" test bad left)))
+                   (format t "~&HR-VERIFY ~D~%" (djos-system::gc-verify)))
+                 :timeout 300 :qemu-arguments '("-smp" "4"))))
+    (dolist (line '("HR-EQ 0 0" "HR-EQL 0 0" "HR-EQUAL 0 0" "HR-VERIFY 0"))
+      (is (search line output) "~A: ~A" line output))))
+
+(test kernel-lock-misuse
+  "What would hang or corrupt the system silently stops it, or is reported, with a message (D189): a
+release by a CPU that does not hold the kernel lock; a page fault in a memory region while holding it;
+and, reported only, a CPU that keeps a collection waiting, which goes on once the CPU stops."
+  (let ((unowned (boot-split '((in-package "DJOS-CL-USER") (djos-system::%kernel-unlock))
+                             :expect "without holding it" :timeout 60))
+        (fault (boot-split '((in-package "DJOS-CL-USER")
+                             (let* ((region (djos-system::make-memory-region 4096 :populate nil))
+                                    (address (djos-system::memory-region/address region)))
+                               (format t "~&KM-BEFORE~%")
+                               (djos-system::%with-kernel-lock (djos-system::%mem-ref32 address))
+                               (format t "~&KM-AFTER~%")))
+                           :expect "in a memory region while" :timeout 60))
+        (slow (boot-split '((in-package "DJOS-CL-USER")
+                            (let* ((started (list nil))
+                                   (spinner (djos-system::make-thread
+                                            (lambda ()
+                                              (setf (car started) t)
+                                              (djos-system::%lap () (nil :pa nil)
+                                                (pushfq) (cli) (mov :ecx 300000000)
+                                                (:label :spin) (pause) (sub :ecx 1) (jne :spin)
+                                                (popfq))
+                                              :done))))
+                              ;; no SLEEP: the spinner may be on CPU 0, which counts the ticks
+                              (do () ((car started)))
+                              (dotimes (i 1000000))
+                              (djos-system::%gc 0)
+                              (format t "~&KM-COLLECTED ~S~%" (djos-system::join-thread spinner))))
+                          :timeout 200 :qemu-arguments '("-smp" "2"))))
+    (is (search "DJOS: a CPU released the kernel lock without holding it (D189)" unowned) "~A" unowned)
+    (is (search "KM-BEFORE" fault) "~A" fault)
+    (is (search "DJOS: a page fault in a memory region while holding the kernel lock (D189)" fault) "~A" fault)
+    (is (not (search "KM-AFTER" fault)))
+    (is (search "DJOS: a collection is waiting for a CPU that does not stop" slow) "~A" slow)
+    (is (search "KM-COLLECTED :DONE" slow) "~A" slow)))
+
 (test vector-regions-smp
   "Small vectors, strings and closures come from each thread's vector region without the kernel lock
 (D63): four threads on four CPUs keep objects with known contents while making enough garbage for

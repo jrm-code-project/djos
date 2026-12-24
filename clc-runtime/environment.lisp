@@ -328,7 +328,8 @@ recursive, held by the CPU, and holds interrupts off, so no stop IPI parks the t
 thread runs on its CPU meanwhile.  THUNK may allocate (a collection then runs right there) but must
 not yield, wait, sleep or take a Lisp lock: the kernel stops the system with a message if it does.
 However THUNK ends, the lock is released; a serious condition signalled inside is signalled again
-outside the lock, so that no handler or debugger runs while it is held."
+outside the lock, so that no handler or debugger runs while it is held.  THUNK must signal no other
+condition (SIGNAL, WARN): its handlers would run inside."
   (handler-case
       (progn
         (%kernel-lock)

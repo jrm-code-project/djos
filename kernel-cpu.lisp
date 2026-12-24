@@ -615,9 +615,14 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     ;; ambiguously, as a preempted thread's registers.  Should the function return, everything is
     ;; put back and IRETQ runs the faulting instruction again; it may instead signal an error, which
     ;; unwinds past this frame.  XMM registers are not saved: Lisp code keeps no float in them across
-    ;; a region access, which is a pseudo-atomic section of its own.
+    ;; a region access, which is a pseudo-atomic section of its own.  A fault taken holding the kernel
+    ;; lock stops the system (D189): the function takes mutexes and may read a disk.
     (:label :region-fault-entry)
     ,@(save-frame-registers *fault-saved-registers*)
+    (cmp :qword ,(interrupt-field :scheduler) 0)
+    (je :region-fault-unlocked)
+    ,@(kernel-lock-held-jump :region-fault-locked :rax)
+    (:label :region-fault-unlocked)
     (mov :rax ,(thread-field :pseudo-atomic-depth))
     (push :rax)
     (mov :qword ,(thread-field :pseudo-atomic-depth) 0)
@@ -636,7 +641,13 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (mov ,(thread-field :pseudo-atomic-depth) :rax)
     ,@(restore-frame-registers *fault-saved-registers*)
     (add :rsp 16)                        ; the error code and the address
-    (iretq)))
+    (iretq)
+    (:label :region-fault-locked)
+    (cli)
+    (serial-message :region-fault-locked-message)
+    (jmp :halt)
+    (:label :region-fault-locked-message)
+    (:data :asciz ,(crlf "DJOS: a page fault in a memory region while holding the kernel lock (D189)"))))
 
 (defun restricted-call (name &rest operands)
   "Enter a checked raw function with untagged word arguments. RDX is scratch
@@ -729,22 +740,23 @@ on thread 0 alone."
       (mov (@ :rax) :rdx)
       (mov ,(interrupt-field :free-areas) :rax)
       (call :kunlock)
-      ;; the next runnable thread that no CPU runs, else this CPU's idle thread
+      ;; the next runnable thread that no CPU runs, else this CPU's idle thread; the idle thread too
+      ;; while the world is stopped (D189): this CPU counts as stopped since its idle thread became
+      ;; current, so a collection may have begun, and :WORLD-STOP sends it nothing
       (call :sched-lock)
+      (cmp :qword ,(interrupt-field :stop-requested) 0)
+      (jne :thread-exit-idle)
       ,@(restricted-call 'pick-thread 0)
       (mov :rcx :rdx)
       (sar :rcx 1)
       (jne :thread-exit-to)
+      (:label :thread-exit-idle)
       (mov :rcx ,(cpu-field :idle-thread))
       (mov :qword ,(cpu-field :slice) 1)
       (jmp :thread-exit-go)
       (:label :thread-exit-to)
-      (mov :rdx ,(cpu-field :self))
-      (mov (@ (+ :rcx ,(thread-offset :cpu))) :rdx)
-      (mov ,(cpu-field :current-thread) :rcx)
       (mov :qword ,(cpu-field :slice) ,+slice-ticks+)
-      (add :qword ,(interrupt-field :switches) 1)
-      (jmp :irq-switch-tlb-current)
+      (jmp :irq-switch-claim)            ; claims it and flushes a TLB that is behind, as any switch
       (:label :thread-exit-go)
       (mov :rsp (@ (+ :rcx ,(thread-offset :saved-context))))
       (call :sched-unlock)

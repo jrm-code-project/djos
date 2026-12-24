@@ -57,7 +57,8 @@ to the caller, never falling through to SEND-IPI."
     ;; CPU that runs one, by VEC_IPI_STOP, sent again until each has parked (a thread inside a
     ;; pseudo-atomic section or kernel code parks later).  Idle CPUs check STOP-REQUESTED under the
     ;; scheduler lock before they pick a thread.  WORLD-START lets them go and waits until they
-    ;; have.  Both keep every register.
+    ;; have.  Both keep every register.  A CPU that has not parked after 5000 rounds (seconds) is
+    ;; reported once (D189), and the wait goes on: it may only be slow.
     (:label :world-stop)
     (cmp :qword ,(interrupt-field :cpus-online) 1)
     (jbe :world-stop-none)
@@ -66,9 +67,11 @@ to the caller, never falling through to SEND-IPI."
     (push :rdx)
     (push :r8)
     (push :r9)
+    (push :r10)
     (call :sched-lock)
     (mov :qword ,(interrupt-field :stop-requested) 1)
     (call :sched-unlock)
+    (xor :r10d :r10d)                    ; the rounds
     (:label :world-stop-round)
     (xor :r9d :r9d)
     (mov :rcx ,(interrupt-field :cpu-base))
@@ -97,6 +100,13 @@ to the caller, never falling through to SEND-IPI."
     (:label :world-stop-check)
     (test :r9d :r9d)
     (je :world-stopped)
+    (add :r10d 1)
+    (cmp :r10d 5000)
+    (jne :world-stop-pause)
+    (push :rsi)
+    (serial-message :world-stop-message)
+    (pop :rsi)
+    (:label :world-stop-pause)
     (mov :eax 20000)
     (:label :world-stop-wait)
     (pause)
@@ -104,6 +114,7 @@ to the caller, never falling through to SEND-IPI."
     (jne :world-stop-wait)
     (jmp :world-stop-round)
     (:label :world-stopped)
+    (pop :r10)
     (pop :r9)
     (pop :r8)
     (pop :rdx)
@@ -136,7 +147,9 @@ to the caller, never falling through to SEND-IPI."
     (pop :r8)
     (pop :rcx)
     (:label :world-start-none)
-    (ret)))
+    (ret)
+    (:label :world-stop-message)
+    (:data :asciz ,(crlf "DJOS: a collection is waiting for a CPU that does not stop"))))
 
 (defun interrupt-routines ()
   "The common interrupt entry, local APIC access and :INTERRUPT-SETUP, which enables the local APIC,
@@ -838,6 +851,8 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     ;; restores the flags of the outermost KLOCK.  A thread waiting for it spins with its caller's
     ;; IF, between :KLOCK-SPIN-START and :KLOCK-SPIN-END, where a stop IPI may park it: it holds
     ;; nothing there.  Without a scheduler (boot, one thread) both do nothing.  Keep every register.
+    ;; A KUNLOCK by a CPU that does not hold the lock stops the system (D189): it would take a level
+    ;; from the holder.
     (:label :klock)
     (cmp :qword ,(interrupt-field :scheduler) 0)
     (je :klock-none)
@@ -933,6 +948,11 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (:label :kunlock)
     (cmp :qword ,(interrupt-field :scheduler) 0)
     (je :kunlock-none)
+    (push :rax)
+    (mov :rax ,(cpu-field :self))
+    (cmp :rax ,(interrupt-field :kernel-lock))
+    (pop :rax)
+    (jne :kunlock-not-held)
     (sub :qword ,(interrupt-field :kernel-lock-depth) 1)
     (jne :kunlock-none)
     (push :rax)
@@ -950,6 +970,12 @@ channel 2, starts the timer at +TICK-HZ+ on +TIMER-VECTOR+ and sets RFLAGS.IF."
     (pop :rax)
     (:label :kunlock-none)
     (ret)
+    (:label :kunlock-not-held)
+    (cli)
+    (serial-message :kunlock-not-held-message)
+    (jmp :halt)
+    (:label :kunlock-not-held-message)
+    (:data :asciz ,(crlf "DJOS: a CPU released the kernel lock without holding it (D189)"))
     ,@(world-stop-routines)
     ;; SEND-IPI (HAL.md 6.5): RCX = the target's per-CPU block, EAX = vector; fixed, physical, edge.
     ;; Keeps every register.

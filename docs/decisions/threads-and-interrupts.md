@@ -1807,7 +1807,8 @@ be parked does not arise. The real dangers are these:
 **Decision.**
 - **New primitives:** kernel exports `GENERIC-KERNEL-LOCK` and `GENERIC-KERNEL-UNLOCK` (`:klock`,
   `:kunlock`), CLC primitives `%kernel-lock` and `%kernel-unlock`.
-- **A section:** Lisp code takes the lock only through `%with-kernel-lock` (environment.lisp;
+- **A section:** Lisp code takes the lock only through `%with-kernel-lock` (hash tables have a section of
+  their own, D189) (environment.lisp;
   `%call-with-kernel-lock`):
   - The body's values are returned.
   - `unwind-protect` releases the lock however the body ends.
@@ -3973,3 +3974,48 @@ row that scrolled off the screen was lost.
 **Not done.** Planes above the first (emoji), and combining: a combining mark takes a cell of its own.
 
 **Alternative.** *The whole font in the kernel or the initrd.* Every kernel would carry it, those without a framebuffer too.
+
+## D189. What may run under the kernel lock, and what the kernel checks (D38, D45, D70, D96)
+
+**Problem.** A review of the kernel lock's states found no exit that leaves it held, but these:
+
+1. **Hash tables ran everything under it.** `with-table-lock` called `%kernel-lock` without D96's re-signalling.
+   A stack that ran out in `gethash` ran its handlers with the lock held and interrupts off, and a handler
+   that yielded stopped the system. `equal` on two circular keys never returned, so every CPU that needed
+   the lock stood still for good.
+2. **A thread's exit could start another thread during a collection.** `:thread-exit` makes its CPU's idle
+   thread current, so `:world-stop` counts the CPU as stopped. Then it picked a thread without looking at
+   `:stop-requested`. If a collection began in between, the thread ran while its objects moved. It also
+   skipped the TLB generation.
+3. **Some mistakes were silent:** a `:kunlock` by a CPU that does not hold the lock, a region fault inside a
+   section (its handler takes mutexes and may read a disk), and a CPU that never parks for a collection.
+
+**Decision.**
+
+- **Hash tables** hash, compare and allocate outside the lock. The lock covers only changes to links.
+  - *Searching* takes no lock. Each table has a version that moves when entries change buckets and is odd
+    meanwhile. An entry found was in the table during the call. A miss counts only if the version is
+    unchanged and, for a key hashed by address, no collection has happened; otherwise the search is repeated.
+    This relies on x86 keeping stores, and loads, in order.
+  - *Inserting* makes the entry first, then links it only if the version, the bucket's head and (by address)
+    the collection count are what the search saw. *Removing* checks the version.
+  - *An entry keeps its key's hash* unless that depends on the address, so relinking calls no hash
+    function, and a search compares keys only when their hashes agree.
+  - *A section* (`with-table-section`) allocates and signals nothing. It sets the thread's `:stack-limit`
+    to 0 and puts it back, so a stack or heap running out is signalled at the first function entry after it.
+  - *`maphash` and the iterators* copy the entries without the lock. The copy is no longer one instant's:
+    entries added or removed meanwhile may or may not be in it; every other entry is, once.
+- **`:thread-exit`** looks at `:stop-requested` under the scheduler lock, as `:irq-switch` does, and goes to the
+  idle thread if it is set. Otherwise it joins `:irq-switch-claim`, which brings the TLB up to date.
+- **`:kunlock`** by a CPU that does not hold the lock, and a region fault while holding it, stop the system
+  with a message. **`:world-stop`** reports, once, a CPU that has not parked after 5000 rounds and keeps
+  waiting, since the CPU may only be slow.
+
+**What remains.** Relinking a big table (it grows, or a collection moved its address-hashed keys) still
+holds the lock for a time proportional to its entries. The lock has no queue, so a waiting CPU can be
+passed over. A thread that traps inside a section still releases the lock with its work half done (D96).
+
+**Alternatives.** *A mutex in each table.* Tables are used inside kernel-lock sections, where waiting is
+forbidden, and by functions `interrupt-thread` runs, which could wait for a mutex their own thread holds.
+*D96's `handler-case` around each operation.* It costs a closure and a handler for every lookup and does nothing
+for a comparison that does not end.

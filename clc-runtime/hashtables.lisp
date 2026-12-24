@@ -4,13 +4,21 @@
 ;;; Bucket chains and insertion order are independent. EQ and EQL tables hash heap objects by address,
 ;;; and the collector moves objects, so such a table remembers the collection count at which it
 ;;; was last hashed and rehashes itself when a collection has happened since (D38).
+;;;
+;;; Threads share tables freely (D189).  Hashing, the equality tests and allocation, which may signal
+;;; or never end, happen outside the kernel lock.  A search walks a bucket without it: an entry it
+;;; finds was in the table during the call, and a miss counts only if no relinking (VERSION) and, for
+;;; an address, no collection happened meanwhile.  Only the links change under the lock, once the
+;;; same facts have been checked again.
 
 (in-package "DJOS-SYSTEM")
 
 (defstruct (hash-entry (:conc-name hash-entry/) (:copier nil) (:predicate hash-entry?)
-                       (:constructor make-hash-entry (key value next older)))
-  "NEXT links a bucket. OLDER and NEWER link the table in insertion order across rehashes."
-  (key nil :read-only t) value next older newer)
+                       (:constructor make-hash-entry (key value hash next)))
+  "NEXT links a bucket. OLDER and NEWER link the table in insertion order across rehashes. HASH is
+KEY's hash, or NIL if that depends on its address. A removed entry keeps NEXT and OLDER, so that a
+search standing on it goes on."
+  (key nil :read-only t) value (hash nil :read-only t) next older newer)
 
 (defstruct (hash-table (:conc-name hash-table/)
                        (:constructor build-hash-table) (:copier nil) (:predicate hash-table-p))
@@ -22,7 +30,8 @@
   (count 0)
   (rehash-size 1.5 :read-only t)
   (rehash-threshold 1.0 :read-only t)
-  (stamp -1)            ; GC count when hashed, or NIL if no key is hashed by address
+  (stamp nil)           ; GC count when hashed, or NIL if no key is hashed by address
+  (version 0)           ; moves when entries change buckets; odd meanwhile
   (weakness nil :read-only t)
   newest)
 
@@ -131,77 +140,128 @@
 
 ;;; ---- the table operations
 
-(defmacro with-table-lock ((table) &body body)
-  "Run BODY with the kernel lock held, so that no other thread sees TABLE half updated (the
-lock is recursive, holds interrupts off and parks no thread).  TABLE is checked first: nothing
-inside may signal a condition or wait, and the equality tests are the built-in ones."
-  `(progn
-     (unless (hash-table-p ,table) (error 'type-error :datum ,table :expected-type 'hash-table))
-     (%kernel-lock)
-     (unwind-protect (progn ,@body) (%kernel-unlock))))
+(defmacro with-table-section (&body body)
+  "Run BODY, which changes a table's links, holding the kernel lock. BODY must not allocate, signal,
+wait or call anything of the user's. The functions it enters do not look at the thread's stack limit,
+so a stack or heap that is nearly exhausted is signalled after the section, never inside it (the
+kernel has checked that 16 KiB of stack are left)."
+  (let ((limit (gensym "LIMIT")))
+    `(progn
+       (%kernel-lock)
+       (let ((,limit (%lap () (:rax :raw)
+                       (mov :rax (@ (+ :r13 #.(djos-constants:thread-offset :stack-limit))))
+                       (mov :qword (@ (+ :r13 #.(djos-constants:thread-offset :stack-limit))) 0))))
+         (unwind-protect (progn ,@body)
+           (%lap ((:rax ,limit :raw)) nil
+             (mov (@ (+ :r13 #.(djos-constants:thread-offset :stack-limit))) :rax))
+           (%kernel-unlock))))))
 
-(defun check-table (table)
-  "Validate TABLE and rebuild stale address-based buckets until the GC stamp is current."
-  (unless (hash-table-p table) (error 'type-error :datum table :expected-type 'hash-table))
-  ;; an address-hashed table rehashes after a collection, again if one happens during the
-  ;; rehash (it allocates)
-  (do ((stamp (hash-table/stamp table) (hash-table/stamp table)))
-      ((not (and stamp (/= stamp (gc-count)))))
-    (rehash table (hash-table-size table)))
-  table)
+(defun check-hash-table (object)
+  "Signal a TYPE-ERROR unless OBJECT is a hash table."
+  (unless (hash-table-p object) (error 'type-error :datum object :expected-type 'hash-table)))
 
-(defun bucket-index (table key)
-  "Mask the hash of KEY to a bucket index and flag TABLE if the hash uses an address."
-  (multiple-value-bind (hash by-address) (funcall (hash-table/hash-function table) key)
-    (when by-address (unless (hash-table/stamp table) (setf (hash-table/stamp table) -1)))
-    (logand hash (- (hash-table-size table) 1))))
+(defun %relink-table (table buckets)
+  "Distribute TABLE's entries over the vector BUCKETS, whose contents do not matter. Call it only in a
+table section: it changes links that searches follow, and VERSION tells them so."
+  (let ((mask (- (%vector-length buckets) 1)) (count (gc-count)) (by-address nil))
+    (setf (hash-table/version table) (+ (hash-table/version table) 1))
+    (dotimes (i (+ mask 1)) (%svset buckets i nil))
+    (setf (hash-table/buckets table) buckets)
+    (do ((entry (hash-table/newest table) (hash-entry/older entry)))
+        ((null entry))
+      (let ((hash (hash-entry/hash entry)))
+        (unless hash
+          (setq by-address t)
+          (setq hash (eq-hash (hash-entry/key entry))))
+        (let ((index (logand hash mask)))
+          (setf (hash-entry/next entry) (svref buckets index))
+          (%svset buckets index entry))))
+    (setf (hash-table/stamp table) (if by-address count nil))
+    (setf (hash-table/version table) (+ (hash-table/version table) 1))))
 
-(defun rehash (table size)
-  "Redistribute existing entries into SIZE buckets and record whether GC invalidated the result."
-  (let ((new (%make-vector size)))
-    (dotimes (i size) (%svset new i nil))
-    (setf (hash-table/buckets table) new)
-    (setf (hash-table/stamp table) nil)
-    (let ((count (gc-count)))
-      (let next ((entry (hash-table/newest table)))
-        (when entry
-          (let ((index (bucket-index table (hash-entry/key entry))))
-            (setf (hash-entry/next entry) (svref new index))
-            (%svset new index entry))
-          (next (hash-entry/older entry))))
-      ;; NIL: no address-hashed key; otherwise the count the hashing is valid for
-      (when (hash-table/stamp table)
-        (setf (hash-table/stamp table) (if (= count (gc-count)) count -1))))))
+(defun refresh-addresses (table)
+  "Relink TABLE in place if a collection may have moved its address-hashed keys."
+  (with-table-section
+    (let ((stamp (hash-table/stamp table)))
+      (when (and stamp (/= stamp (gc-count)))
+        (%relink-table table (hash-table/buckets table))))))
+
+(defun grow-table (table size)
+  "Double TABLE's buckets unless another thread has changed their number from SIZE."
+  (let ((buckets (%make-vector (* 2 size))))
+    (with-table-section
+      (when (= size (%vector-length (hash-table/buckets table)))
+        (%relink-table table buckets)))))
+
+(defun chain-entry (table key hash entry)
+  "Return the first entry for KEY, whose stored hash is HASH, in the bucket chain from ENTRY, or NIL."
+  (let ((test (hash-table/test-function table)))
+    (do ((entry entry (hash-entry/next entry)))
+        ((null entry) nil)
+      (when (and (eq hash (hash-entry/hash entry))
+                 (funcall test key (hash-entry/key entry)))
+        (return entry)))))
 
 (defun find-entry (table key)
-  "Return KEY's entry and its bucket predecessor and index, or NIL on a miss."
-  (let ((test (hash-table/test-function table)) (index (bucket-index table key)))
-    (let next ((entry (svref (hash-table/buckets table) index)) (previous nil))
-      (when entry
-        (if (funcall test key (hash-entry/key entry))
-            (values entry previous index)
-            (next (hash-entry/next entry) entry))))))
+  "Search TABLE without the lock. Return KEY's entry or NIL, its bucket index, the hash to store in an
+entry for KEY (NIL if by address), and the table version, bucket head and GC count the search relied
+on, by which INSERT-ENTRY and REMOVE-ENTRY see whether it still holds."
+  ;; the version and the collection count are read before anything they vouch for
+  (do () (nil)
+    (let ((version (hash-table/version table)) (count (gc-count)))
+      (if (oddp version)
+          (with-table-section nil)      ; another CPU is relinking: wait until it is done
+          (multiple-value-bind (hash by-address) (funcall (hash-table/hash-function table) key)
+            (let ((stamp (hash-table/stamp table)))
+              (if (and by-address stamp (/= stamp count))
+                  (refresh-addresses table)
+                  (let* ((buckets (hash-table/buckets table))
+                         (index (logand hash (- (%vector-length buckets) 1)))
+                         (head (svref buckets index))
+                         (stored (if by-address nil hash))
+                         (entry (chain-entry table key stored head)))
+                    (when (or entry
+                              (and (= version (hash-table/version table))
+                                   (or stored (= count (gc-count)))))
+                      (return (values entry index stored version head count)))))))))))
 
-(defun lookup-hash-entry (table key)
-  "Return FIND-ENTRY's values, retrying a miss if GC may have moved address-hashed keys."
-  ;; the entry of KEY.  The collection count is read before the table's stamp is checked, and
-  ;; the search is made again when a collection happened between the two: it may have moved KEY
-  ;; or the table's keys away from their buckets
-  (unless (hash-table-p table) (error 'type-error :datum table :expected-type 'hash-table))
-  (do ((count (gc-count) (gc-count)) (stamp (hash-table/stamp table) (hash-table/stamp table)))
-      (nil)
-    (if (and stamp (/= stamp count))
-        (rehash table (hash-table-size table))
-        (multiple-value-bind (entry previous index) (find-entry table key)
-          (when (or entry (null stamp) (= count (gc-count)))
-            (return (values entry previous index)))))))
+(defun insert-entry (table new index version count)
+  "Link NEW, whose NEXT is the bucket head FIND-ENTRY saw, into bucket INDEX and return true, or return
+NIL if the table has changed since in a way that matters."
+  (with-table-section
+    (let ((buckets (hash-table/buckets table)) (older (hash-table/newest table)))
+      (when (and (= version (hash-table/version table))
+                 (eq (hash-entry/next new) (svref buckets index))
+                 (or (hash-entry/hash new) (= count (gc-count))))
+        (unless (hash-entry/hash new) (setf (hash-table/stamp table) count))
+        (setf (hash-entry/older new) older)
+        (when older (setf (hash-entry/newer older) new))
+        (setf (hash-table/newest table) new)
+        (%svset buckets index new)
+        (setf (hash-table/count table) (+ (hash-table/count table) 1))
+        t))))
+
+(defun remove-entry (table entry index version)
+  "Unlink ENTRY from bucket INDEX. Return true, NIL if another thread has already removed it, or
+:RETRY if the entries have changed buckets since FIND-ENTRY."
+  (with-table-section
+    (if (/= version (hash-table/version table))
+        :retry
+        (let ((buckets (hash-table/buckets table)))
+          (do ((this (svref buckets index) (hash-entry/next this)) (previous nil this))
+              ((null this) nil)
+            (when (eq this entry)
+              (let ((next (hash-entry/next entry))
+                    (older (hash-entry/older entry)) (newer (hash-entry/newer entry)))
+                (if previous (setf (hash-entry/next previous) next) (%svset buckets index next))
+                (if newer (setf (hash-entry/older newer) older) (setf (hash-table/newest table) older))
+                (when older (setf (hash-entry/newer older) newer))
+                (setf (hash-table/count table) (- (hash-table/count table) 1))
+                (return t))))))))
 
 (defun gethash (key table &optional default)
   "Return the value for KEY and T if present, otherwise DEFAULT and NIL."
-  ;; EQ keys are immutable in their entries. On x86 a hit at the head
-  ;; needs only ordered word loads: recheck both publications after reading
-  ;; the value. Never follow a changing chain or infer absence without the
-  ;; lock. In particular, a moved key can miss until the GC stamp is fixed.
+  ;; EQ keys are immutable in their entries, so a hit at the head of a bucket needs only word loads.
   (when (and (hash-table-p table)
              (or (eq (hash-table/test table) 'eq)
                  (and (fixnum? key) (eq (hash-table/test table) 'eql))))
@@ -209,37 +269,21 @@ inside may signal a condition or wait, and the equality tests are the built-in o
            (index (logand (eq-hash key) (1- (%vector-length buckets))))
            (entry (svref buckets index)))
       (when (and entry (eq key (hash-entry/key entry)))
-        (let ((value (hash-entry/value entry)))
-          (when (and (eq entry (svref buckets index))
-                     (eq buckets (hash-table/buckets table)))
-            (return-from gethash (values value t)))))))
-  (with-table-lock (table)
-    (let ((entry (lookup-hash-entry table key)))
-      (if entry (values (hash-entry/value entry) t) (values default nil)))))
+        (return-from gethash (values (hash-entry/value entry) t)))))
+  (check-hash-table table)
+  (let ((entry (find-entry table key)))
+    (if entry (values (hash-entry/value entry) t) (values default nil))))
 
 (defun puthash (key table value)
   "Insert or update KEY, growing the buckets or repairing address hashes as needed. Return VALUE."
-  ;; (COUNT is read before the lookup: a collection anywhere from there on may have moved KEY)
-  (with-table-lock (table)
-    (let* ((count (gc-count)) (entry (lookup-hash-entry table key)))
-      (if entry
-          (setf (hash-entry/value entry) value)
-          (progn
-            (when (> (+ (hash-table/count table) 1) (* (hash-table-size table) 2))
-              (rehash table (* 2 (hash-table-size table))))
-            (let* ((index (bucket-index table key)) (buckets (hash-table/buckets table))
-                   (older (hash-table/newest table))
-                   (new (make-hash-entry key value (svref buckets index) older)))
-              (when older (setf (hash-entry/newer older) new))
-              (setf (hash-table/newest table) new)
-              (%svset buckets index new))
-            (setf (hash-table/count table) (+ (hash-table/count table) 1))
-            (when (and (hash-table/stamp table) (/= count (gc-count)))
-              ;; a collection during the insertion may have invalidated the new key's hash
-              (setf (hash-table/stamp table) -1))
-            (when (eql (hash-table/stamp table) -1)
-              (rehash table (hash-table-size table)))))
-      value)))
+  (check-hash-table table)
+  (do () (nil)
+    (multiple-value-bind (entry index stored version head count) (find-entry table key)
+      (let ((size (hash-table-size table)))
+        (cond (entry (setf (hash-entry/value entry) value) (return value))
+              ((> (+ (hash-table/count table) 1) (* size 2)) (grow-table table size))
+              ((insert-entry table (make-hash-entry key value stored head) index version count)
+               (return value)))))))
 
 (defun (setf gethash) (value key table &optional default)
   "Associate KEY with VALUE in TABLE and return VALUE; DEFAULT does not affect assignment."
@@ -248,37 +292,31 @@ inside may signal a condition or wait, and the equality tests are the built-in o
 
 (defun remhash (key table)
   "Remove the entry for KEY and return true if it was present."
-  (with-table-lock (table)
-    (multiple-value-bind (entry previous index) (lookup-hash-entry table key)
-      (when entry
-        (if previous
-            (setf (hash-entry/next previous) (hash-entry/next entry))
-            (%svset (hash-table/buckets table) index (hash-entry/next entry)))
-        (let ((older (hash-entry/older entry)) (newer (hash-entry/newer entry)))
-          (if newer
-              (setf (hash-entry/older newer) older)
-              (setf (hash-table/newest table) older))
-          (when older (setf (hash-entry/newer older) newer)))
-        (setf (hash-table/count table) (- (hash-table/count table) 1))
-        t))))
+  (check-hash-table table)
+  (do () (nil)
+    (multiple-value-bind (entry index stored version) (find-entry table key)
+      (declare (ignore stored))
+      (let ((removed (if entry (remove-entry table entry index version) nil)))
+        (unless (eq removed :retry) (return removed))))))
 
 (defun clrhash (table)
   "Remove all entries without shrinking the buckets and return TABLE."
-  (with-table-lock (table)
-    (check-table table)
-    (let ((buckets (hash-table/buckets table)))
-      (dotimes (i (%vector-length buckets)) (%svset buckets i nil)))
-    (setf (hash-table/count table) 0 (hash-table/newest table) nil)
-    table))
+  (check-hash-table table)
+  (when (hash-table/newest table)
+    (let* ((size (hash-table-size table)) (buckets (%make-vector size)))
+      (with-table-section
+        (setf (hash-table/newest table) nil (hash-table/count table) 0)
+        (%relink-table table buckets))))
+  table)
 
 (defun hash-table-alist (table)
-  "Snapshot TABLE as fresh key-value conses in insertion order, independent of bucket layout."
-  (with-table-lock (table)
-    (let next ((entry (hash-table/newest table)) (result nil))
-      (if entry
-          (next (hash-entry/older entry)
-                (cons (cons (hash-entry/key entry) (hash-entry/value entry)) result))
-          result))))
+  "Copy TABLE's entries as fresh key-value conses in insertion order, independent of bucket layout.
+The copy is made without the lock: an entry another thread adds or removes meanwhile may or may not be
+in it, and every other entry is, once."
+  (check-hash-table table)
+  (do ((entry (hash-table/newest table) (hash-entry/older entry))
+       (result nil (cons (cons (hash-entry/key entry) (hash-entry/value entry)) result)))
+      ((null entry) result)))
 
 (defun maphash (function table)
   "Call FUNCTION with each key and value from a snapshot of TABLE, then return NIL."
