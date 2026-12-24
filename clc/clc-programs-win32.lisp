@@ -1230,9 +1230,11 @@ second time with 1411.  Closing the library gives back every frame."
                       (- (djos-system::pool-frames-used) frames))))))
     (format t "~&NARROW-START~%")
     (format t "~&NARROW-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/narrow.exe" :root "/w")))
+    (format t "~&SUBCLASS-START~%")
+    (format t "~&SUBCLASS-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/subclass.exe" :root "/w")))
     (format t "~&CB-END~%"))
   "Guest forms for WIN32-CALLBACKS: click in the program's window three times and close it, for each build, then run
-narrow.exe.")
+narrow.exe and subclass.exe.")
 
 (defparameter *win32-narrow-output*
   '("REGISTER 1 1"
@@ -1271,14 +1273,43 @@ narrow.exe.")
     "NARROW-END")
   "What clc-tests/win32/narrow.c printed on Windows 11.")
 
+(defparameter *win32-subclass-output*
+  '("UNICODE 0 1"
+    "PEEK none 0"
+    "PEEK A keep 1 3f"
+    "PEEK W keep 1 4e2d"
+    "PEEK A take 1 3f"
+    "PEEK gone 0"
+    "wide"
+    "  first 4e2d unicode 1"
+    "SET A on wide, unicode 0"
+    "wide, procedure set by A"
+    "  second A 3f unicode 0"
+    "  first 3f unicode 0"
+    "RESTORED by W, unicode 1"
+    "wide again"
+    "  first 4e2d unicode 1"
+    "SET W on narrow, unicode 1"
+    "narrow, procedure set by W"
+    "  second W 4e2d unicode 1"
+    "  first 3f unicode 1"
+    "USERDATA by A, unicode 1"
+    "UNREGISTER with a window 0 1412"
+    "UNREGISTER 1"
+    "UNREGISTER again 0 1411"
+    "UNREGISTER wide by A 1"
+    "SUBCLASS-END")
+  "What clc-tests/win32/subclass.c printed on Windows 11.")
+
 (test win32-callbacks
   "Window procedures of programs that use USER32's A functions: win_callback_test.c, built by Microsoft's compiler and by
 tcc, registers a class with RegisterClassExA, checks CreateWindowExA's parameter in WM_CREATE, draws a red rectangle
 and a line of text in WM_PAINT and turns it blue and back at each click; its pixels and exit code are the ones
 Windows 11 gave.  narrow.c: a procedure takes narrow or wide text by how its class was registered, whichever
-function made the window or the message; every line is the one Windows 11 printed."
+function made the window or the message; subclass.c: PeekMessageA, UnregisterClassA, and SetWindowLongPtrA or W
+changing which text a window's procedure takes; every line of both is the one Windows 11 printed."
   (let ((output (remove #\Return (boot-split *win32-callback-forms*
-                                             :extra-files (win32-fixture-files '("win_callback_test" "win_callback_test-tcc" "narrow"))
+                                             :extra-files (win32-fixture-files '("win_callback_test" "win_callback_test-tcc" "narrow" "subclass"))
                                              :memory 1024 :timeout 120 :expect "CB-END"))))
     (dolist (name '("CL" "TCC"))
       (dolist (line '("0 0000FF 0000FF 0000FF / FFFFFF FFFFFF FFFFFF FFFFFF" "1 FF0000 FF0000 FF0000 / FFFFFF FFFFFF FFFFFF FFFFFF"
@@ -1288,6 +1319,8 @@ function made the window or the message; every line is the one Windows 11 printe
             (subseq output (max 0 (- (length output) 3000))))))
     (is (search (format nil "~{~A~%~}" *win32-narrow-output*) output) "narrow.exe: ~A"
         (subseq output (or (search "NARROW-START" output) (max 0 (- (length output) 3000)))))
+    (is (search (format nil "~{~A~%~}" *win32-subclass-output*) output) "subclass.exe: ~A"
+        (subseq output (or (search "SUBCLASS-START" output) (max 0 (- (length output) 3000)))))
     (is (not (search "DJOS lacks" output)) "~A" output)))
 
 (test win32-dialogs

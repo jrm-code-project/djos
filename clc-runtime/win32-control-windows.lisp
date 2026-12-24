@@ -284,18 +284,47 @@ runs the right one for the window it is called for."
 
 (define-win32-both w-call-window-proc ("user32.dll" (:callback "CallWindowProcA") (:callback "CallWindowProcW"))
     (procedure hwnd (message :uint) wparam lparam)
-  "Call the window procedure PROCEDURE, which a subclass kept: DJOS's own class procedure, or the program's."
-  (cond ((= procedure 0) 0)
-        ((= procedure (w-class-procedure-address)) (w-class-procedure hwnd message wparam lparam))
-        (t (values (%w-call-back procedure hwnd message wparam lparam)))))
+  "Call the window procedure PROCEDURE, which a subclass kept: DJOS's own class procedure, or the program's, with
+WM_CHAR's character narrow for one that takes narrow text (W-PROCEDURE-OF)."
+  (multiple-value-bind (address to-wide?) (w-procedure-of procedure wide?)
+    (cond ((= address 0) 0)
+          ((= address (w-class-procedure-address)) (w-class-procedure hwnd message wparam lparam))
+          (t (values (%w-call-back address hwnd message
+                                   (if (and (= message #x102) (not to-wide?)) (w-narrow-char wparam) wparam) lparam))))))
 
 (define-win32-both w-def-dlg-proc ("user32.dll" (:callback "DefDlgProcA") (:callback "DefDlgProcW")) (hwnd (message :uint) wparam lparam)
   "The dialog's default procedure."
   (let ((dialog (w-dialog-of hwnd))) (if dialog (w-dialog-default dialog message wparam lparam) 0)))
 
-(defun w-long (hwnd index)
-  "GetWindowLongPtr's value of HWND at INDEX, a signed offset: GWLP_WNDPROC, GWLP_ID, GWL_STYLE, GWLP_HWNDPARENT,
-GWLP_HINSTANCE, else what SetWindowLongPtr put there (0)."
+(defconstant +w-procedure-handles+ #xFFFF0000 "The first of the values that stand for a window procedure (W-PROCEDURE-VALUE).")
+
+(defun w-procedure-value (address procedure-wide? wide?)
+  "The window procedure ADDRESS, which takes wide text if PROCEDURE-WIDE?, as GetWindowLongPtrW (WIDE?) or A gives it:
+the address, or when the two differ a handle that only CallWindowProc and SetWindowLongPtr understand, as on Windows."
+  (if (eq (not procedure-wide?) (not wide?))
+      address
+      (let* ((gui (current-w-gui)) (entry (cons address (and procedure-wide? t)))
+             (k (position entry (w-gui/procedures gui) :test #'equal)))
+        (unless k
+          (setq k (length (w-gui/procedures gui)))
+          (setf (w-gui/procedures gui) (append (w-gui/procedures gui) (list entry))))
+        (+ +w-procedure-handles+ k))))
+
+(defun w-procedure-of (value wide?)
+  "The address of the window procedure VALUE, a handle of W-PROCEDURE-VALUE's or an address, and whether it takes wide
+text: an address as WIDE? says, the function that was given it."
+  (let ((entry (and (<= +w-procedure-handles+ value #xFFFFFFFF)
+                    (nth (- value +w-procedure-handles+) (w-gui/procedures (current-w-gui))))))
+    (if entry (values (car entry) (cdr entry)) (values value wide?))))
+
+(define-win32 w-is-window-unicode ("user32.dll" "IsWindowUnicode") (hwnd)
+  "Whether the procedure of the window HWND takes wide text; for a control, whether CreateWindowExW made it."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
+    (w-truth (cond (control (w-control/wide control)) (window (w-window/wide window))))))
+
+(defun w-long (hwnd index &optional (wide? t))
+  "GetWindowLongPtr's value of HWND at INDEX, a signed offset: GWLP_WNDPROC (for the A function without WIDE?),
+GWLP_ID, GWL_STYLE, GWLP_HWNDPARENT, GWLP_HINSTANCE, else what SetWindowLongPtr put there (0)."
   (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
     (flet ((stored (longs) (or (cdr (assoc index longs)) 0)))
       (cond (control
@@ -307,17 +336,18 @@ GWLP_HINSTANCE, else what SetWindowLongPtr put there (0)."
                (t (stored (w-control/longs control)))))
             (window
              (case index
-               (-4 (let ((p (w-window/procedure window))) (if (functionp p) (w-class-procedure-address) p)))
+               (-4 (let ((p (w-window/procedure window))) (if (functionp p) (w-class-procedure-address) (w-procedure-value p (w-window/wide window) wide?))))
                (-16 (w-window/style window))
                (-6 (or (w-class/instance (w-window/class window)) 0))
                (-8 (let ((parent (w-window/parent window))) (if parent (w-window/handle parent) 0)))
                (t (stored (w-window/longs window)))))
             (t (w-fail 1400 0))))))
 
-(defun w-set-long (hwnd index value)
+(defun w-set-long (hwnd index value &optional (wide? t))
   "SetWindowLongPtr: put VALUE at INDEX of HWND, a new procedure at GWLP_WNDPROC (a subclass, or DJOS's own class
-procedure back); the value before."
-  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)) (old (w-long hwnd index)))
+procedure back); the value before.  A window's new procedure takes wide text if WIDE?, narrow for the A function; one
+given back as a handle takes what it did.  A control's always gets wide text."
+  (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)) (old (w-long hwnd index wide?)))
     (flet ((store (longs) (cons (cons index value) (remove index longs :key #'car))))
       (cond (control
              (case index
@@ -326,24 +356,26 @@ procedure back); the value before."
                (t (setf (w-control/longs control) (store (w-control/longs control))))))
             (window
              (case index
-               (-4 (setf (w-window/procedure window)
-                         (let ((dialog (w-dialog-of hwnd)))
-                           (if (and dialog (w-dialog/real? dialog) (= value (w-class-procedure-address)))
-                               (w-dialog-procedure dialog)
-                               value))))
+               (-4 (multiple-value-bind (address procedure-wide?) (w-procedure-of value wide?)
+                     (setf (w-window/procedure window)
+                           (let ((dialog (w-dialog-of hwnd)))
+                             (if (and dialog (w-dialog/real? dialog) (= address (w-class-procedure-address)))
+                                 (w-dialog-procedure dialog)
+                                 address))
+                           (w-window/wide window) procedure-wide?)))
                ((-16 -6 -8))
                (t (setf (w-window/longs window) (store (w-window/longs window))))))))
     old))
 
-(define-win32 w-get-window-long-ptr ("user32.dll" "GetWindowLongPtrW" "GetWindowLongPtrA") (hwnd (index :int))
+(define-win32-both w-get-window-long-ptr ("user32.dll" ("GetWindowLongPtrA") ("GetWindowLongPtrW")) (hwnd (index :int))
   "A window's or control's value at INDEX."
-  (ldb (byte 64 0) (w-long hwnd index)))
+  (ldb (byte 64 0) (w-long hwnd index wide?)))
 (define-win32 w-get-window-long ("user32.dll" "GetWindowLongW" "GetWindowLongA") (hwnd (index :int))
   "A window's or control's value at INDEX, 32 bits of it."
   (ldb (byte 32 0) (w-long hwnd index)))
-(define-win32 w-set-window-long-ptr ("user32.dll" "SetWindowLongPtrW" "SetWindowLongPtrA") (hwnd (index :int) value)
+(define-win32-both w-set-window-long-ptr ("user32.dll" ("SetWindowLongPtrA") ("SetWindowLongPtrW")) (hwnd (index :int) value)
   "Put VALUE at INDEX of a window or control; the value before."
-  (ldb (byte 64 0) (w-set-long hwnd index value)))
+  (ldb (byte 64 0) (w-set-long hwnd index value wide?)))
 (define-win32 w-set-window-long ("user32.dll" "SetWindowLongW" "SetWindowLongA") (hwnd (index :int) (value :int))
   "Put the 32-bit VALUE at INDEX of a window or control; the value before, 32 bits of it."
   (ldb (byte 32 0) (w-set-long hwnd index value)))

@@ -525,7 +525,7 @@ window the filters let through.  Input and timers come only to an unfiltered Pee
                              (reverse *w-windows*))))
         (and window (list (w-window/handle window) #xF 0 0)))))
 
-(define-win32 w-peek-message ("user32.dll" :callback "PeekMessageW") (msg hwnd (first :uint) (last :uint) (flags :uint))
+(define-win32-both w-peek-message ("user32.dll" (:callback "PeekMessageA") (:callback "PeekMessageW")) (msg hwnd (first :uint) (last :uint) (flags :uint))
   "The next message at MSG without waiting: 1, or 0 when there is none.  Messages other programs send are served
 first, as GetMessage serves them.  Without filters it is GetMessage's choice (W-NEXT-MESSAGE) and, without PM_REMOVE
 (FLAGS bit 0), left first in the queue (WM_QUIT stays, WM_PAINT stays while the window is invalid); with HWND or a
@@ -541,7 +541,7 @@ range of messages, W-FILTERED-MESSAGE's."
                        (t (call-with-mutex (w-gui/lock gui) (lambda () (push m (w-gui/posted gui)))))))
                    m)
                  (w-filtered-message gui hwnd first last remove?))))
-      (cond (m (w-write-message gui msg m) 1)
+      (cond (m (w-write-message gui msg m wide?) 1)
             (t 0)))))
 
 (defun w-window-class-name (window)
@@ -571,11 +571,11 @@ any) whose title is TITLE (0 for any), both compared without case; 0 with error 
                            *w-windows*)))
       (if window (w-window/handle window) (w-fail 1400 0)))))
 
-(define-win32 w-unregister-class ("user32.dll" "UnregisterClassW") (class instance)
+(define-win32-both w-unregister-class ("user32.dll" ("UnregisterClassA") ("UnregisterClassW")) (class instance)
   "Forget this program's window class CLASS (a name or an atom): 1; 0 with error 1411 when there is no such class,
 1412 while a window of it remains."
   (declare (ignore instance))
-  (let ((gui (current-w-gui)) (found (w-find-class class)))
+  (let ((gui (current-w-gui)) (found (w-find-class class wide?)))
     (cond ((null found) (w-fail 1411 0))
           ((find found *w-windows* :key #'w-window/class) (w-fail 1412 0))
           (t (setf (w-gui/classes gui) (remove found (w-gui/classes gui))) 1))))

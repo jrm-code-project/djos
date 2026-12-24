@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- `PeekMessageA`, `UnregisterClassA`, `IsWindowUnicode`, and `SetWindowLongPtrA` and W deciding which text a window's
+  procedure takes (2026-12-24). When a procedure and the function asked for it differ, `GetWindowLongPtr` and
+  `SetWindowLongPtr` give a handle instead of the address, as Windows does; `CallWindowProc` calls through it with
+  WM_CHAR's character as the procedure takes it, and setting it back restores the window's text too. A subclassed
+  control's procedure still always gets wide text, and `GetClassLongPtrA` gives the plain address. CLC-QEMU
+  `win32-callbacks` also runs `subclass.c`, whose every line is the one Windows 11 printed. The full suite with
+  CLC-SELFHOST passed, 4,197 checks.
 - USER32's A functions for a program's own windows (2026-12-24): `RegisterClassExA`, `RegisterClassA`, `GetMessageA`,
   `DefWindowProcA`, and `CreateWindowExA` for classes the program registered (it refused them with 1407). As on
   Windows, how a class was registered decides which text its procedure takes, whichever function made the window or the

@@ -34,7 +34,9 @@
   (stock-cursors (make-hash-table) :read-only t)
   ;; D164: its program, and what other programs asked of it (W-REQUESTs, oldest first)
   (process nil)
-  (requests '()))
+  (requests '())
+  ;; the window procedures given out as handles, oldest first: (address . wide?) (W-PROCEDURE-VALUE)
+  (procedures '()))
 
 (defstruct (w-request (:conc-name w-request/) (:constructor make-w-request (function)) (:copier nil))
   "Something one program asks of another's Lisp thread (D164): FUNCTION, called there with no arguments, as a
@@ -61,6 +63,8 @@ on the screen too, and moves with the parent's."
   (handle nil :read-only t) (gui nil :read-only t) (class nil :read-only t)
   procedure                             ; a ring-3 address, or a Lisp function of (window message wparam lparam): a dialog's (D155);
                                         ; SetWindowLongPtr may change it (D156)
+  (wide t)                              ; whether PROCEDURE takes wide text: as its class was registered, then as
+                                        ; SetWindowLongPtrA or W set it
   (style nil :read-only t) (title nil)
   x y width height                      ; the window's rectangle on the screen
   (menu nil :read-only t)                                  ; its menu's handle, or 0
@@ -909,10 +913,6 @@ program and return the assigned class atom.  Without WIDE? the structure is the 
   "The character CODE of a WM_CHAR as narrow text has it, one byte as in W-STRING, a question mark for others."
   (if (> (ldb (byte 16 0) code) 255) 63 code))
 
-(defun w-class-wide? (window)
-  "Whether WINDOW's procedure takes wide text."
-  (let ((class (w-window/class window))) (or (not (w-class? class)) (w-class/wide class))))
-
 (defun w-send (window message wparam lparam)
   "Calls WINDOW's procedure (from the program's Lisp thread): the program's, or a dialog's Lisp one (D155).  After
 WM_PAINT, its child controls are drawn (D156)."
@@ -920,7 +920,7 @@ WM_PAINT, its child controls are drawn (D156)."
          (result (if (functionp procedure)
                      (funcall procedure window message wparam lparam)
                      (%w-call-back procedure (w-window/handle window) message
-                                   (if (and (= message #x102) (not (w-class-wide? window))) (w-narrow-char wparam) wparam) ; WM_CHAR
+                                   (if (and (= message #x102) (not (w-window/wide window))) (w-narrow-char wparam) wparam) ; WM_CHAR
                                    lparam))))
     (when (and (= message #xF) *w-after-paint*) (funcall *w-after-paint* window))
     result))
@@ -983,7 +983,8 @@ With WS_CHILD and a window PARENT-HANDLE it is that window's child and MENU-OR-I
          (window (let ((made (make-w-window handle (current-w-gui) class (w-class/procedure class) style title x y
                                             width height menu parent)))
                    ;; inside a control (D160), its position from the control's corner
-                   (setf (w-window/container made) container)
+                   (setf (w-window/container made) container
+                         (w-window/wide made) (or (not (w-class? class)) (w-class/wide class)))
                    (multiple-value-bind (ox oy) (w-parent-origin made)
                      (setf (w-window/x made) (+ ox x) (w-window/y made) (+ oy y)))
                    made))
@@ -1258,12 +1259,13 @@ is ready.  An animated cursor (D162) shows its next frame meanwhile.  WM_QUIT co
        (setf (w-gui/idle gui) (and (null m) (null (w-gui/requests gui))))
        m))))
 
-(defun w-write-message (gui address m)
-  "Write the message M, (hwnd message wparam lparam), at ADDRESS as a MSG, with the time and GUI's pointer."
+(defun w-write-message (gui address m &optional (wide? t))
+  "Write the message M, (hwnd message wparam lparam), at ADDRESS as a MSG, with the time and GUI's pointer; without
+WIDE?, for GetMessageA and PeekMessageA, a WM_CHAR's character is narrow."
   (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
     (put-u64 b 0 (first m))
     (put-u32 b 8 (second m))
-    (put-u64 b 16 (ldb (byte 64 0) (third m)))
+    (put-u64 b 16 (ldb (byte 64 0) (if (or wide? (/= (second m) #x102)) (third m) (w-narrow-char (third m)))))
     (put-u64 b 24 (ldb (byte 64 0) (fourth m)))
     (put-u32 b 32 (w-tick))
     (put-u32 b 36 (ldb (byte 32 0) (car (w-gui/point gui))))
@@ -1278,9 +1280,7 @@ one otherwise.  Without WIDE? the call is GetMessageA, a WM_CHAR's character nar
     (loop
       (let ((m (w-next-message gui)))
         (when m
-          (w-write-message gui address (if (or wide? (/= (second m) #x102))
-                                           m
-                                           (list (first m) #x102 (w-narrow-char (third m)) (fourth m))))
+          (w-write-message gui address m wide?)
           (return (if (= (second m) #x12) 0 1))))
       (when (or (process/exit-code process) (process/signal process)
                 (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
