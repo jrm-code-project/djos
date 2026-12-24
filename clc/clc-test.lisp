@@ -378,13 +378,15 @@ an error with its message. The caller ends it with STOP-QEMU."
 reserved for DMA.  Write optional INITRD bytes to the ESP as warm.bundle (D42).  Append
 QEMU-ARGUMENTS to the launch options and call POLL with no arguments between serial checks.
 Stop QEMU on EXPECT, a fatal diagnostic or expiry of the TIMEOUT polling budget in seconds.
-Return the serial log even if incomplete; the caller checks whether the boot succeeded."
+Return the serial log even if incomplete; the caller checks whether the boot succeeded.  The second value is
+QEMU's exit code if the guest ended it (a power off: 0), else NIL."
   ;; A bare boot must not have to delete a previous boot's still-open warm.bundle on Windows.
   (let* ((root (merge-pathnames (if initrd "djos-clc-qemu/" "djos-clc-bare/")
                                 (uiop:temporary-directory)))
          (boot (merge-pathnames "esp/EFI/BOOT/" root))
          (warm (merge-pathnames "esp/warm.bundle" root))
-         (serial (merge-pathnames (format nil "serial-~D-~D.txt" (get-universal-time) (incf *boot-count*)) root)))
+         (serial (merge-pathnames (format nil "serial-~D-~D.txt" (get-universal-time) (incf *boot-count*)) root))
+         (code nil))
     (ensure-directories-exist boot)
     (setq *boot-serial* serial)
     (when initrd
@@ -408,11 +410,11 @@ Return the serial log even if incomplete; the caller checks whether the boot suc
                               ;; the rest of the message may not be written yet
                               (progn (sleep 1) t))))
                (return))
-             (unless (sb-ext:process-alive-p process) (return))
+             (unless (sb-ext:process-alive-p process) (setq code (sb-ext:process-exit-code process)) (return))
              (when poll (funcall poll))
              (sleep 0.05))
         (stop-qemu process))
-      (read-file-string serial))))
+      (values (read-file-string serial) code))))
 
 (defun defining-form? (form)
   "Forms reported by name, kept at toplevel so their compile-time effects happen."
@@ -6552,7 +6554,7 @@ and collections go on."
   "Every test of this package is in a suite RUN-TESTS.LISP knows.  A file without an IN-SUITE puts its tests in none,
 or in the suite some file loaded before it named, and they never run where they should: 43 did not."
   (let ((known '()))
-    (dolist (suite '(clc clc-qemu clc-selfhost clc-windows))
+    (dolist (suite '(clc clc-qemu clc-selfhost clc-windows clc-smoke))
       (maphash (lambda (name test) (declare (ignore test)) (push name known))
                (fiveam::%tests (fiveam::tests (fiveam:get-test suite)))))
     (let ((stray (remove-if (lambda (name)

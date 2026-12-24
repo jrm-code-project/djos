@@ -12,6 +12,7 @@
 ;;; and its own fixed QEMU ports (DJOS_QEMU_PORT_OFFSET, djos-kernel:qemu-port); its output comes
 ;;; prefixed with its group.
 ;;; --serial runs the same child groups one at a time.
+;;; --smoke runs only the suite CLC-SMOKE, one boot in this process, for a quick answer while working.
 ;;; (--suites A,B, used for the children, runs just those suites.)
 
 ;; The first suites share one process, and SBCL's default 1 GiB heap runs out (data-disk-default-size
@@ -187,6 +188,13 @@ line by line with the group's first suite as prefix.  Records a group that fails
     ;; a child of RUN-SUITE-GROUPS: just these suites
     (run-named-suites (uiop:split-string suites :separator ","))
     (sb-ext:exit :code (if *failed* 1 0))))
+
+;; the inner loop's quick answer, instead of everything below
+(when (option? "--smoke")
+  (run-suite "djos-clc/test" "DJOS-CLC-TEST" "CLC-SMOKE")
+  (format t "~&SMOKE ~A in ~D s~%" (if *failed* "RED" "GREEN") (round (get-internal-real-time) internal-time-units-per-second))
+  (finish-output)
+  (sb-ext:exit :code (if *failed* 1 0)))
 
 (run-suite "djos-constants/test" "DJOS-CONSTANTS-TEST" "CONSTANTS")
 

@@ -37,6 +37,9 @@ sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options [
 #   shards in separate child processes, one after another.
 # --accel NAME picks QEMU's accelerator (djos-kernel:*qemu-accelerator*, env DJOS_QEMU_ACCEL): whpx is the
 #   default on Windows (CLC-QEMU 77 s against ~25 min under tcg), tcg elsewhere
+# --smoke (.\smoke.ps1, ./smoke.sh) runs only CLC-SMOKE: one boot, under a minute, exit code 0 and "SMOKE GREEN" when heap and
+#   collector, a static ELF, a PE with window callbacks and the power off work.  For the inner loop; it does not replace the
+#   affected tests before a commit
 # filter noise: | ? { $_ -notmatch '^\[GC' } | ? { $_ -match 'Did |Fail:|rror|Unexp' }
 ```
 
@@ -50,7 +53,7 @@ sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options [
 | `djos-gc-sim/test` | `DJOS-GC-SIM-TEST`, `DJOS-GC-GEN-SIM-TEST` | `GC-SIM`, `GC-GEN-SIM` |
 | `sysraw/test` | `DJOS-SYSRAW-TEST` | `SYSRAW` |
 | `djos-disk/test` | `DJOS-DISK-TEST` | `DISK` (disk builders, VHDX, data disk, keymaps, font) |
-| `djos-clc/test` | `DJOS-CLC-TEST` | `CLC` (host), `CLC-QEMU` (boots QEMU), `CLC-SELFHOST` (opt-in), `CLC-WINDOWS` (opt-in) |
+| `djos-clc/test` | `DJOS-CLC-TEST` | `CLC` (host), `CLC-QEMU` (boots QEMU), `CLC-SELFHOST` (opt-in), `CLC-WINDOWS` (opt-in), `CLC-SMOKE` (`--smoke`; `clc-smoke.lisp`) |
 
 Probes of the kernel itself are CLC-QEMU tests (`kernel-probes`, `kernel-stops`, `kernel-lock-sections`, ...): `(run-target forms)` boots a runtime with the forms and compares what they print; `listener-session` (clc-genesis.lisp) types at a listener disk. A harness function that boots a guest uses `start-qemu`/`stop-qemu` (clc-test.lisp): they wait until Windows can commit the guest's memory and as much again (at most 8 GiB), start guests one at a time across test processes (a named mutex), and report QEMU's own error if it gives up. A serial port QEMU waits on goes through `start-qemu`'s `:serial-port`, never `wait=on` in the arguments: such a guest claims its memory only once connected. After changing the kernel lock, the stop of the world or `hashtables.lisp`, run the stress tests in `clc/clc-stress.lisp` with `DJOS_STRESS_SECONDS=60` or more (default 10; `DJOS_STRESS_SEED` varies them). Write host-side probe forms in package `DJOS-CLC-TEST`, not CL-USER: the user's CL-USER shadows `let` and `+`. Since D97 there is no KERNEL, OS-QEMU or COMPILER suite: the old cross-compiler, its OS session, the cold image and warm load, library FASLs and D37's images are gone (git history has them).
 

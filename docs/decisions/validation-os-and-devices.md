@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- A smoke suite for the inner loop, CLC-SMOKE (`run-tests.lisp --smoke`, `smoke.ps1`, `smoke.sh`; 2026-12-24): one
+  compile and one QEMU boot for three tests. `smoke-kernel`: the warm modules load, 20,000 lists survive three
+  collections, GC-VERIFY finds nothing, and the guest powers off (QEMU's exit code 0). `smoke-elf`: HELLO-ELF exits with
+  42. `smoke-win32`: `narrow.exe` prints Windows 11's lines through its window procedures. 41-46 s under WHPX, 10.8 s of
+  it the boot, and the same after an edit to the compiler. Each area broken on purpose turned it red: the collector not
+  scanning copied conses (a hang, 55 s), `write` returning one byte less, and a callback resuming at a wrong address.
+  Dynamic ELF files are left to CLC-QEMU, since theirs come from Alpine.
 - The gaps the entries below left in narrow window text (2026-12-24).
   - A control has a narrow and a wide class procedure (`DjosWindowProcA`, `DjosWindowProcW`), and one that
     `SetWindowLongPtrA` or W replaced gets the text that function says. `w-call-procedure` converts a message's text
