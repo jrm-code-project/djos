@@ -1827,7 +1827,7 @@ be parked does not arise. The real dangers are these:
     mutual exclusion.
   - `:pa-yield` leaves its deferred-switch bit set and returns, so the first pseudo-atomic end
     after the lock is released yields.
-  - `:thread-exit` releases the lock if the ending thread's CPU holds it.
+  - `:thread-exit` releases the lock if the ending thread's CPU holds it. (Since D190 the system stops.)
 - **Long sections:** while a section runs, the CPU takes no interrupts. On CPU 0, ticks are lost,
   and other CPUs wait for the lock. Sections should be as short as the kernel routines they
   replace.
@@ -4017,11 +4017,50 @@ row that scrolled off the screen was lost.
 - **`:trap-recover`** no longer resumes at a REPL guard. Nothing set one since the old compiler went (D97), and
   resuming would have left the lock held. A trap of thread 0 halts, as it already did.
 
-**What remains.** Relinking a big table (it grows, or a collection moved its address-hashed keys) still
-holds the lock for a time proportional to its entries. The lock has no queue, so a waiting CPU can be
-passed over. A thread that traps inside a section still releases the lock with its work half done (D96).
+**What remained** was lifted by D190: relinking a big table held the lock for a time proportional to its
+entries, the lock had no queue, and a thread that trapped inside a section released it with its work half done.
 
 **Alternatives.** *A mutex in each table.* Tables are used inside kernel-lock sections, where waiting is
 forbidden, and by functions `interrupt-thread` runs, which could wait for a mutex their own thread holds.
 *D96's `handler-case` around each operation.* It costs a closure and a handler for every lookup and does nothing
 for a comparison that does not end.
+
+## D190. Turns at the kernel lock, relinking in steps, and traps inside a section (D79, D96, D189)
+
+**Problem.** D189 left three limits. The first lookup in a big address-hashed table after a collection
+relinked all of it under the kernel lock. The lock had no queue: a CPU that released it and took it again at
+once usually won against those waiting. And a thread that trapped inside a section released the lock
+although what it guards could be half changed.
+
+**Decision.**
+
+- **Turns.** A CPU that waits says so in its block (`:klock-waiting`, counted in `:klock-waiters`). The outermost
+  `:kunlock`, if anyone waits, gives the turn (`:klock-turn`) to the next waiting CPU after its own, round the
+  per-CPU blocks; every other CPU then waits, the one that released the lock too.
+  - *A turn lapses* when a waiting CPU has seen the lock free 4096 times (`+klock-patience+`), with a pause
+    between. So a CPU that its hypervisor has stopped cannot hold the others up, nor can one whose thread
+    ended while it waited, which `:thread-exit` also takes off the list.
+  - Without waiters, taking the lock costs one more comparison and releasing it another.
+- **Relinking in steps.** The table holds how far relinking has come. A step, one section, empties up to
+  4096 buckets and links up to 256 entries; between steps the lock is free and interrupts are on. The version is
+  odd until the end, and whoever needs the table meanwhile takes the next step instead of waiting, so a
+  thread that is preempted or ends in the middle holds nobody up. New buckets are allocated and emptied
+  outside the lock.
+  - *A collection between two steps* moves the keys already linked by address, so relinking starts again,
+    with steps twice as long each time. Collections that keep coming therefore cannot keep a table from
+    being finished; the price is that such a table's steps grow.
+  - *Removal* no longer walks the bucket under the lock. The search returns the entry before the one
+    found, and a removed entry is marked, so a look at both shows whether they are still linked.
+- **A trap inside a section stops the system**, with "a trap in a thread that holds the kernel lock" and the
+  panic's report; so does a thread that ends there because its stack ran out. This reverses D96's release.
+  Code in a section is the kernel's, though it is written in Lisp: the same trap in the kernel's own text, under
+  the same lock, has always been a panic. The page tables, frame pool or thread areas it was changing cannot
+  be trusted, and running on could corrupt a disk. D79 still contains every other trap of a thread.
+
+**Consequences.** A lookup that relinks a big table takes longer while other CPUs want the lock (about 60%
+in the test that keeps one CPU at it), and they no longer wait for it.
+
+**Alternatives.** *A ticket lock.* Strictly first come, first served, but a ticket cannot lapse: a virtual CPU
+stopped by its hypervisor, or a thread that ends while waiting, would stop every CPU behind it.
+*Hashes that do not depend on the address.* They would make relinking after a collection unnecessary, but a cons
+has no room for one. *Undoing a section that traps.* Every section would have to log what it changes.

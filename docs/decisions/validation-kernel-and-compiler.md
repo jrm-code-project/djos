@@ -5,6 +5,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Turns at the kernel lock, relinking in steps, traps inside a section (D190, 2026-12-24). The same forms ran on
+  the kernel before and after. Four threads fighting for the lock on five CPUs: waits in which the others took it
+  more than eight times fell from 61 and 517 in 10,000 (two runs) to 1 and 0. The first lookups after a
+  collection in a table of 300,000 address-hashed entries: another CPU's longest wait for the lock fell from
+  99-100% of the time they took to under 1% (best of eight rounds). The four workloads of
+  `kernel-lock-contention` took about as long as before. New `kernel-lock-turns`, `hash-table-relink-steps` and
+  `hash-tables-relinked-in-steps-smp`; `kernel-lock-sections` now expects a panic for a trap in a section. The
+  full suite with CLC-SELFHOST passed, 3,395 checks. It does not run the tests of `clc-programs-linux`,
+  `-hyperv`, `-nt`, `-nt-edu` and `-win32`, whose files name no suite; run by name, 43 of those 45 passed.
+  `win32-ripgrep` (heap exhausted) and `win32-fonts` (DJOS Console's metrics) failed, and fail the same way on
+  a404848, before D189.
 - Conditions inside `%with-kernel-lock`, and the REPL guard's removal (D189, 2026-12-24).
   `kernel-lock-sections` now checks that SIGNAL and WARN inside nested sections reach no handler outside them
   and that a section's own handlers still work. It passed with 22 related tests, among them `kernel-stops`,

@@ -1855,8 +1855,8 @@ remapping tables are outside the DMA pool, and a read aimed at the root table is
 back on after it, nested or not; an error inside is signalled again outside, a THROW leaves the
 section and values come through.  Four threads each bump a word in DMA memory 2,000 times, read and
 written apart with allocation (and so collections, which stop the world) in between, while a fifth
-allocates outside any section: the count is exact.  A thread that traps inside a section ends and
-leaves the lock free.  A second boot yields inside a section, and the kernel stops with its message."
+allocates outside any section: the count is exact.  A second boot yields inside a section, and a third
+traps in a thread inside one (D190): the kernel stops with its message."
   (let ((output (boot-split '((in-package "DJOS-CL-USER")
                               (defun if-flag ()
                                 (djos-system::%lap () (:rax :raw) (pushfq) (pop :rax) (shr :rax 9) (and :eax 1)))
@@ -1905,18 +1905,19 @@ leaves the lock free.  A second boot yields inside a section, and the kernel sto
                                 (mapc #'djos-system::join-thread bumpers)
                                 (setf (car stop) t)
                                 (djos-system::join-thread garbage)
-                                (format t "~&KL-COUNT ~D~%" (djos-system::%mem-ref32 cell)))
-                              (let ((trapper (djos-system::make-thread
-                                              (lambda ()
-                                                (djos-system::%with-kernel-lock
-                                                  (djos-system::%lap () (nil :pa nil) (:data :byte #x0F #x0B)))))))
-                                (djos-system::join-thread trapper :default :ended)
-                                (format t "~&KL-AFTER-TRAP ~S ~S~%"
-                                        (djos-system::%with-kernel-lock :free) (if-flag))))
+                                (format t "~&KL-COUNT ~D~%" (djos-system::%mem-ref32 cell))))
                             :timeout 600 :qemu-arguments '("-smp" "4")))
         (blocked (boot-split '((in-package "DJOS-CL-USER")
                                (djos-system::%with-kernel-lock (djos-system::%thread-yield)))
-                             :expect "held the kernel lock")))
+                             :expect "held the kernel lock"))
+        (trapped (boot-split '((in-package "DJOS-CL-USER")
+                               (djos-system::join-thread
+                                (djos-system::make-thread
+                                 (lambda ()
+                                   (djos-system::%with-kernel-lock
+                                     (djos-system::%lap () (nil :pa nil) (:data :byte #x0F #x0B))))))
+                               (format t "~&KL-AFTER-TRAP~%"))
+                             :expect "PANIC: exception 6" :timeout 60)))
     (is (search "KL-FLAGS (1 0 0 1)" output) "~A" output)
     (is (search "KL-ERROR (1 \"boom\")" output) "~A" output)
     (is (search "KL-SIGNAL NIL" output) "~A" output)
@@ -1924,7 +1925,9 @@ leaves the lock free.  A second boot yields inside a section, and the kernel sto
     (is (search "KL-THROW (0 1)" output) "~A" output)
     (is (search "KL-VALUES (1 2 3)" output) "~A" output)
     (is (eql 8000 (output-number "KL-COUNT" output)) "~A" output)
-    (is (search "KL-AFTER-TRAP :FREE 1" output) "~A" output)
+    (is (search "DJOS: a trap in a thread that holds the kernel lock (D190)" trapped) "~A" trapped)
+    (is (search "DJOS: PANIC: exception 6" trapped) "~A" trapped)
+    (is (not (search "KL-AFTER-TRAP" trapped)))
     (is (search "DJOS: compiled code returned" output))
     (is (search "DJOS: a thread yielded or waited while it held the kernel lock (D96)" blocked) "~A" blocked)))
 
@@ -2529,6 +2532,128 @@ entries and its removals agree at the end."
                    (format t "~&HR-VERIFY ~D~%" (djos-system::gc-verify)))
                  :timeout 300 :qemu-arguments '("-smp" "4"))))
     (dolist (line '("HR-EQ 0 0" "HR-EQL 0 0" "HR-EQUAL 0 0" "HR-VERIFY 0"))
+      (is (search line output) "~A: ~A" line output))))
+
+(defparameter *klock-turns-forms*
+  '((in-package "DJOS-CL-USER")
+    ;; four threads take the lock again as soon as they have released it, holding it for a while; each
+    ;; counts how often the others took it more than eight times while it waited
+    (defvar *taken* (list 0))
+    (defun hog (go stop k results)
+      (do () ((car go)))
+      (do ((n 0 (+ n 1)) (overtaken 0)) ((car stop) (setf (svref results k) (cons n overtaken)))
+        (let ((before (car *taken*)))
+          (djos-system::%kernel-lock)
+          (let ((others (- (car *taken*) before)))
+            (setf (car *taken*) (+ (car *taken*) 1))
+            (djos-system::%lap () nil (mov :ecx 2000) (:label :spin) (sub :ecx 1) (jne :spin))
+            (djos-system::%kernel-unlock)
+            (when (> others 8) (incf overtaken))))))
+    (let* ((go (list nil)) (stop (list nil)) (results (make-array 4))
+           (threads (mapcar (lambda (k) (djos-system::make-thread (lambda () (hog go stop k results))))
+                            '(0 1 2 3))))
+      (setf (car go) t)
+      (let ((end (+ (djos-system::read-tsc) (floor (* 2000 (djos-system::interrupt-field 32)) 4))))
+        (do () ((> (djos-system::read-tsc) end))))
+      (setf (car stop) t)
+      (mapc #'djos-system::join-thread threads)
+      (let ((results (coerce results 'list)))
+        (format t "~&KT-RESULTS ~S~%KT-OVERTAKEN ~D~%" results
+                (floor (* 10000 (reduce #'+ (mapcar #'cdr results))) (reduce #'+ (mapcar #'car results)))))
+      (format t "~&KT-WAITERS ~D~%" (djos-system::%mem-ref32
+                                     (+ (djos-system::interrupt-state-address)
+                                        #.(djos-constants:interrupt-offset :klock-waiters)))))))
+
+(test kernel-lock-turns
+  "CPUs take turns at the kernel lock (D190): of four threads on five CPUs that each take it again as
+soon as they have released it, for two seconds, hardly any wait (at most 0.3%, for threads preempted
+on the way) lets the others take it more than eight times; afterwards no CPU is counted as waiting."
+  (let ((output (boot-split *klock-turns-forms* :timeout 120 :qemu-arguments '("-smp" "5"))))
+    (is (<= (or (output-number "KT-OVERTAKEN" output) 10000) 30) "~A" output)
+    (is (eql 0 (output-number "KT-WAITERS" output)) "~A" output)))
+
+(defparameter *relink-wait-forms*
+  '((in-package "DJOS-CL-USER")
+    ;; the first lookup after a collection relinks 300,000 address-hashed entries, while a thread on
+    ;; another CPU keeps taking the lock and notes its longest wait
+    (let* ((n 300000) (keys (make-array n)) (table (make-hash-table :test 'eq :size n))
+           (phase (list nil)) (longest (list 0)) (waits nil) (lookups nil) (bad 0)
+           (prober (djos-system::make-thread
+                    (lambda ()
+                      (do () ((eq (car phase) :stop))
+                        (let ((start (djos-system::read-tsc)))
+                          (djos-system::%kernel-lock)
+                          (djos-system::%kernel-unlock)
+                          (when (eq (car phase) :lookup)
+                            (let ((wait (- (djos-system::read-tsc) start)))
+                              (when (> wait (car longest)) (setf (car longest) wait))))))))))
+      (dotimes (i n) (setf (svref keys i) (list i) (gethash (svref keys i) table) i))
+      (dotimes (round 8)
+        (djos-system::%gc 0)
+        (setf (car longest) 0 (car phase) :lookup)
+        (let ((start (djos-system::read-tsc)))
+          (unless (eql 7 (gethash (svref keys 7) table)) (incf bad))
+          (unless (null (gethash (list 7) table)) (incf bad))
+          (push (- (djos-system::read-tsc) start) lookups))
+        (setf (car phase) nil)
+        (push (car longest) waits))
+      (setf (car phase) :stop)
+      (djos-system::join-thread prober)
+      (dotimes (i n) (unless (eql i (gethash (svref keys i) table)) (incf bad)))
+      (format t "~&RW-BAD ~D~%RW-LOOKUPS ~S~%RW-WAITS ~S~%RW-PERCENT ~D~%" bad lookups waits
+              (floor (* 100 (reduce #'min waits)) (reduce #'min lookups))))))
+
+(test hash-table-relink-steps
+  "Relinking a big table leaves the kernel lock free between steps (D190): while the first lookups after
+a collection relink 300,000 entries, another CPU never waits for the lock for as much as a tenth of
+the time they take (the best of eight rounds, as the hypervisor may stop either CPU)."
+  (let ((output (boot-split *relink-wait-forms* :timeout 120 :qemu-arguments '("-smp" "3"))))
+    (is (eql 0 (output-number "RW-BAD" output)) "~A" output)
+    (is (< (or (output-number "RW-PERCENT" output) 100) 10) "~A" output)))
+
+(test hash-tables-relinked-in-steps-smp
+  "Threads that insert, remove, clear and look up while tables of thousands of entries are relinked step
+by step, and collections interrupt that (D190), lose nothing: keys that never leave are always found,
+and each table's count agrees with its entries."
+  (let ((output (boot-split
+                 '((in-package "DJOS-CL-USER")
+                   (dolist (test '(eq equal))
+                     (let ((bad 0) (left 0) (cleared 0))
+                       (dotimes (round 6)
+                         (let* ((table (make-hash-table :test test)) (other (make-hash-table :test test))
+                                (fixed (make-array 100)))
+                           (dotimes (i 100)
+                             (setf (svref fixed i) (make-symbol "F") (gethash (svref fixed i) table) i))
+                           (let ((threads
+                                   (mapcar
+                                    (lambda (base)
+                                      (djos-system::make-thread
+                                       (lambda ()
+                                         (let ((bad 0) (own (make-array 3000)))
+                                           (dotimes (i 3000)
+                                             (let ((key (if (oddp i) (+ base i) (make-symbol "K"))))
+                                               (setf (svref own i) key (gethash key table) i (gethash key other) i))
+                                             (when (= 0 (mod i 1000)) (clrhash other))
+                                             (let ((k (mod i 100)))
+                                               (unless (eql k (gethash (svref fixed k) table)) (incf bad))))
+                                           (dotimes (i 3000)
+                                             (unless (eql i (gethash (svref own i) table)) (incf bad))
+                                             (unless (remhash (svref own i) table) (incf bad))
+                                             (when (gethash (svref own i) table) (incf bad)))
+                                           bad))))
+                                    '(10000 20000 30000)))
+                                 (collector (djos-system::make-thread
+                                             (lambda () (dotimes (i 100 0) (djos-system::%gc 0))))))
+                             (dolist (thread (cons collector threads))
+                               (incf bad (djos-system::join-thread thread :default 1000000)))
+                             (unless (= 100 (hash-table-count table) (length (djos-system::hash-table-alist table)))
+                               (incf left))
+                             (unless (= (hash-table-count other) (length (djos-system::hash-table-alist other)))
+                               (incf cleared)))))
+                       (format t "~&RS-~A ~D ~D ~D~%" test bad left cleared)))
+                   (format t "~&RS-VERIFY ~D~%" (djos-system::gc-verify)))
+                 :timeout 300 :qemu-arguments '("-smp" "4"))))
+    (dolist (line '("RS-EQ 0 0 0" "RS-EQUAL 0 0 0" "RS-VERIFY 0"))
       (is (search line output) "~A: ~A" line output))))
 
 (test kernel-lock-misuse

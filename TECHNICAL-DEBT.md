@@ -194,9 +194,9 @@ transfers, interrupt masks and `runtime-build-fixed-point`.
 
 Since D189 a lookup takes no lock, and insertion and removal hold the
 kernel lock only to change links. An address-dependent table still
-relinks all its entries under that lock on its first lookup after a GC,
-and any table does when it grows (`%relink-table`,
-`clc-runtime/hashtables.lisp`).
+relinks all its entries on its first lookup after a GC, and any table
+does when it grows, but in steps with the lock free in between (D190,
+`%relink-step`, `clc-runtime/hashtables.lisp`).
 
 Compare independent versus shared tables on one and four CPUs, using
 fixnum and heap keys, with and without forced collections. Record rehash

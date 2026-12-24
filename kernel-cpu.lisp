@@ -64,6 +64,10 @@ for.")
   "Memory operand for FIELD of the running CPU's block."
   `(@ :gs ,(cpu-offset field)))
 
+(defconstant +klock-patience+ 4096
+  "D190: how many times a CPU waiting for the kernel lock sees it free, with a pause between, before it
+takes it although it is another CPU's turn.")
+
 (defun kernel-lock-held-jump (label scratch)
   "Jumps to LABEL if the running CPU holds the kernel lock (D96); clobbers SCRATCH.  Only with the
 scheduler on (GS valid)."
@@ -712,12 +716,14 @@ on thread 0 alone."
       (je :halt)
       (mov :rsp ,(cpu-field :self))
       (add :rsp ,(cpu-offset :exit-stack))
-      ;; D96: a thread that ends inside a kernel-lock section (a trap, a kill) gives the lock up
-      (mov :rcx ,(cpu-field :self))
-      (cmp :rcx ,(interrupt-field :kernel-lock))
-      (jne :thread-exit-unlocked)
-      (mov :qword ,(interrupt-field :kernel-lock-depth) 0)
-      (mov :qword ,(interrupt-field :kernel-lock) 0)
+      ;; D190: a thread that ends inside a kernel-lock section (its stack ran out) leaves what the lock
+      ;; guards half changed: the system stops
+      ,@(kernel-lock-held-jump :thread-exit-locked :rcx)
+      ;; one that ends while it waits for the lock (an interrupt found its stack too short) waits no more
+      (cmp :qword ,(cpu-field :klock-waiting) 0)
+      (je :thread-exit-unlocked)
+      (mov :qword ,(cpu-field :klock-waiting) 0)
+      (lock (sub :dword ,(interrupt-field :klock-waiters) 1))
       (:label :thread-exit-unlocked)
       (call :sched-lock)
       (mov :rcx (@ (+ :rax ,(thread-offset :next-thread))))
@@ -761,6 +767,11 @@ on thread 0 alone."
       (mov :rsp (@ (+ :rcx ,(thread-offset :saved-context))))
       (call :sched-unlock)
       (jmp :irq-return)
+      (:label :thread-exit-locked)
+      (serial-message :thread-exit-locked-message)
+      (jmp :halt)
+      (:label :thread-exit-locked-message)
+      (:data :asciz ,(crlf "DJOS: a thread ended while it held the kernel lock (D190)"))
       ;; THREAD-YIELD (export GENERIC-THREAD-YIELD): lets the other runnable threads run first.
       ;; Keeps every register.
       (:label :thread-yield)

@@ -1838,8 +1838,8 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
             (:label :pe-core)
             (:data :byte ,@(make-list 16 :initial-element 0))
             (:label :pe-core-staged) (:data :asciz ,(crlf "DJOS: the image is a section of this kernel's own file"))))
-      ;; After a trap's message: ends the running thread, giving up the kernel lock if its CPU holds
-      ;; it; thread 0, or a kernel without a scheduler, halts.
+      ;; After a trap's message: ends the running thread; thread 0, or a kernel without a scheduler,
+      ;; halts.
       (:label :trap-recover)
       (cmp :qword ,(interrupt-field :scheduler) 0)
       (je :halt)

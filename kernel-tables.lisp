@@ -236,11 +236,14 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     (:label :eoi-in-service-done)
     (ret)
     (:label :stack-overflow) (:data :asciz ,(crlf "DJOS: stack overflow"))
+    (:label :isr-common-locked-message)
+    (:data :asciz ,(crlf "DJOS: a trap in a thread that holds the kernel lock (D190)"))
     (:label :thread-stack-overflow) (:data :asciz ,(crlf "DJOS: a thread's stack overflowed; the thread ends"))
     ;; [RSP] = vector, then the error code for the vectors that have one, then RIP: reports the
     ;; vector, RIP and CR2 and halts.  Contained (D79): an exception a thread other than thread 0
     ;; takes in compiled code, outside kernel text, ends that thread only (:TRAP-RECOVER), like a
-    ;; stack overflow.  Only the vectors a program's own code can raise qualify (#DE, #BP, #OF,
+    ;; stack overflow.  Not while its CPU holds the kernel lock (D190): such code is the kernel's, whatever
+    ;; text it is in, and what the lock guards may be half changed.  Only the vectors a program's own code can raise qualify (#DE, #BP, #OF,
     ;; #BR, #UD, #NM, #NP, #SS, #GP, #PF, #MF, #AC, #XM); NMI, #DF, #MC and the rest still halt.
     (:label :isr-common)
     ;; from ring 3 (D86), one of the vectors a program's own code raises: to Lisp, as a system
@@ -285,6 +288,7 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     (jne :isr-common-contained)
     (mov :rcx (@ :rax))
     ,@(jump-if-in-range :rcx :kernel-text-start :kernel-text-end :isr-common-panic :rdx)
+    ,@(kernel-lock-held-jump :isr-common-locked :rcx)
     (:label :isr-common-contained)
     (serial-message :thread-exception)
     (mov :rax (@ :rsp))
@@ -292,6 +296,8 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
     (call :isr-common-details)
     (serial-message :thread-exception-ends)
     (jmp :trap-recover)
+    (:label :isr-common-locked)
+    (serial-message :isr-common-locked-message)
     (:label :isr-common-panic)
     (serial-message :panic)
     (mov :rax (@ :rsp))

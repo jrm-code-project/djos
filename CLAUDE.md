@@ -68,7 +68,7 @@ The `clc*.lisp` sources and `lap-target.lisp` are in `clc/`, including the host 
 - **`sysraw.lisp`**: machine-code templates for SYS-RAW intrinsics (e.g. `:card-mark`), golden-bytes tested.
 - **Kernel** (`kernel.lisp` and the `kernel-*.lisp` files: boot, paging, interrupts, threads and SMP, ring 3, system calls, GC): before changing any of it, or runtime code that maps memory, takes the kernel lock or handles interrupts, read `docs/notes/kernel.md`. Always:
   - The heap must never hold code (static space and the arena are no-execute); code memory comes from `%code-allocate`.
-  - A kernel service that touches shared state must take `:klock`; Lisp takes it only through `%with-kernel-lock`, whose body may allocate but must not yield, wait, block or touch a memory region, and hash tables through `with-table-section`, whose body must not allocate or signal either (D189).
+  - A kernel service that touches shared state must take `:klock`; Lisp takes it only through `%with-kernel-lock`, whose body may allocate but must not yield, wait, block or touch a memory region, and hash tables through `with-table-section`, whose body must not allocate or signal either (D189). A trap inside a section stops the system (D190).
   - Never hold an interior heap pointer across `:klock`: the waiting thread can be parked and the object moved.
   - Raw interrupt handlers never touch the device; the driver's thread does.
   - Anything that can leave stale ring-3 TLB entries must move `:tlb-generation`.

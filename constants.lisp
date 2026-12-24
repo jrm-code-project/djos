@@ -476,6 +476,7 @@ per layout."
     :cpu-next 184                        ; per-CPU blocks handed out (the BSP's is 0)
     :cpu-base 192                        ; the per-CPU blocks, +MAX-CPUS+ of +CPU-BLOCK-BYTES+ (D85: in the entry area)
     :idtr 200                            ; the BSP's IDTR (10 bytes), for the APs
+    :klock-waiters 212                   ; D190: CPUs waiting for the kernel lock (32 bits)
     :gdtr 216                            ; the BSP's GDTR (10 bytes)
     :card-base 232                       ; R12 (the biased card table), for the APs
     :trampoline 240                      ; the AP start-up page below 1 MiB, or 0
@@ -510,7 +511,8 @@ per layout."
     :klock-taken-at 712                  ; the TSC when the holder took it
     :tlb-shootdown-cycles 720            ; TSC cycles TLB-SHOOTDOWN took (under the kernel lock)
     :sls-start 736 :sls-end 744          ; vacant arena interval reserved for SLS faults, else zero
-    :boot-stamps 752                     ; quarter-TSC samples, before interrupt counts at 1024
+    :boot-stamps 752                     ; quarter-TSC samples, up to KLOCK-TURN
+    :klock-turn 1016                     ; D190: the per-CPU block the kernel lock was released to, or 0
     :heap-low 728)                       ; 1 while a heap-low signal (HEAP-EXHAUSTED) has been raised and
                                          ; the old generation has not yet ended under its trigger
   "Byte offsets of the interrupt state block's fields.")
@@ -529,7 +531,7 @@ per layout."
 (defun boot-stamp-address (phase)
   "Address of PHASE's per-boot sample outside the restored heap."
   (let ((offset (+ (interrupt-offset :boot-stamps) (* 8 (position phase *boot-phases*)))))
-    (unless (< offset 1024) (error "Boot timestamps overlap interrupt counters"))
+    (unless (< offset (interrupt-offset :klock-turn)) (error "Boot timestamps overlap the next field"))
     (+ (static-address :interrupt-state) offset)))
 
 (defconstant +device-vector-start+ 48
@@ -564,7 +566,7 @@ unmasks it once it has quieted its device.")
   '(:self #x00 :cpu-id #x08 :apic-id #x10 :current-thread #x18 :idle-thread #x20
     :online #x58 :slice #x60 :parked #x70 :tlb-generation #x78
     :kernel-cr3 #x80 :entry-top #x88 :entry-scratch #x90 :user-cr3 #x98 :exit-rsp #xA0
-    :alias-delta #xA8 :pcid-on #xB0 :pcid-next #xB8 :pcid-slots #x200
+    :alias-delta #xA8 :pcid-on #xB0 :pcid-next #xB8 :klock-waiting #xC0 :pcid-slots #x200
     :gdt #x100 :gdtr #x140 :tss #x180 :idle-block #x400 :exit-stack #x1000
     :idle-stack #x5000 :ist-stack #x9000)
   "Byte offsets in a per-CPU block (OS.md 3.2); GS holds the running CPU's.  :CURRENT-THREAD is the
@@ -576,7 +578,7 @@ stack (TSS.RSP0), :ENTRY-SCRATCH a word the entry code saves a register in, :USE
 what the exit to ring 3 loads, :ALIAS-DELTA what is added to a kernel-text address to give its
 alias in the entry area.  D90: :PCID-ON 1 when CR4.PCIDE is on, :PCID-SLOTS 8 slots of 16 bytes
 (a PML4, then the TLB generation when its PCID, the slot's number plus 1, was last flushed),
-:PCID-NEXT the slot taken last.")
+:PCID-NEXT the slot taken last.  D190: :KLOCK-WAITING 1 while this CPU waits for the kernel lock.")
 
 (defun cpu-offset (field)
   (field-offset *cpu-fields* field "per-CPU"))
