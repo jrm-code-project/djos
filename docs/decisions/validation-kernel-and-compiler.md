@@ -5,6 +5,9 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- The kernel lock's changes on Hyper-V (D189-D192, 2026-12-24): the user ran the Hyper-V tests and reports
+  that they pass; the scripts proposed were `test-hyperv-genesis.ps1` and
+  `test-hyperv-pcid.ps1` (4 CPUs, four busybox processes at once). The stress tests have run only in QEMU.
 - Stress tests of the kernel lock and the hash tables (D189-D192, 2026-12-24), `clc/clc-stress.lisp`:
   `hash-table-stress-address`, `hash-table-stress-structural` and `kernel-lock-stress`. Random operations on more threads
   than CPUs, with collections of every generation, `interrupt-thread` and `destroy-thread`; what they check holds for every
